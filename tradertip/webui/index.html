@@ -87,6 +87,32 @@
   .stage.ready-buy{color:var(--green)} .stage.ready-sell{color:var(--red)} .stage.wait{color:var(--hold)}
   .mreason{color:var(--muted);font-size:11px}
 
+  /* строка статуса автоторговли — почему заявки (не) создаются */
+  .tradestat{padding:8px 18px;font-size:12px;font-weight:600;border-bottom:1px solid var(--border)}
+
+  /* колонка «Действие» (принудительная покупка) в таблице подготовки */
+  table.market .buybtn{font-size:11px;font-weight:700;padding:3px 9px;border:none;border-radius:6px;
+    background:var(--green);color:#fff;cursor:pointer;white-space:nowrap}
+  table.market .buybtn:hover{filter:brightness(1.1)}
+
+  /* модальное окно принудительной покупки */
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;
+    z-index:60}
+  .modal[hidden]{display:none !important}
+  .modal .box{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
+    width:min(360px,92vw);padding:18px}
+  .modal .box h3{margin:0 0 6px;font-size:16px}
+  .modal .box .mnote{font-size:12px;color:var(--muted);margin-bottom:10px}
+  .modal .box label{display:block;font-size:11px;color:var(--muted);margin:8px 0 3px}
+  .modal .box input[type=number]{width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:8px;
+    background:var(--bg);color:var(--text);font-size:14px;box-sizing:border-box}
+  .modal .box .mbtns{display:flex;gap:8px;margin-top:14px}
+  .modal .box .mbtns button{flex:1;padding:8px;border:none;border-radius:8px;font-weight:700;cursor:pointer}
+  .modal .box .mbtns .buy{background:var(--green);color:#fff}
+  .modal .box .mbtns .ghost{background:var(--bg);color:var(--muted)}
+  .merr{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--red-bg);color:var(--red);
+    font-size:12px;font-weight:600}
+
   table{width:100%;border-collapse:collapse;font-size:14px}
   th{text-align:left;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;
     padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600}
@@ -134,14 +160,21 @@
   .popup .risk{margin-top:7px;color:var(--muted);font-size:11px;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
   .popup .risk b.red{color:var(--red)} .popup .risk b.gr{color:var(--green)} .popup .risk b{color:var(--text)}
   .popup .hintlink{margin-top:6px;font-size:11px;color:#2563eb}
+
+  /* красивый loader до загрузки данных в блок */
+  .ldr{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:12px;padding:14px 18px}
+  .ldr i{width:15px;height:15px;border:2px solid var(--border);border-top-color:#2563eb;border-radius:50%;
+    animation:spin .8s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
   @media(max-width:700px){ #map{height:420px} }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>tradertip</h1>
-    <span class="sub">карта рынка · комплексный индикатор</span>
+    <h1>TraderTip</h1>
+    <span class="sub">Карта рынка · Комплексный индикатор</span>
     <span class="spacer"></span>
     <div class="deposit" title="Сумма депозита — хранится локально">
       Депозит
@@ -160,31 +193,15 @@
 
   <div class="card">
     <h2>Заявки и автоторговля
-      <span class="hint">рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
+      <span class="hint">Рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
     </h2>
-    <div id="ordersList" class="muted">загрузка…</div>
+    <div id="tradeStatus" class="tradestat"></div>
+    <div id="ordersList" class="ldr"><i></i>Загрузка заявок…</div>
   </div>
 
   <div class="card">
-    <h2>Риски <span class="hint">блок управления рисками: дневная просадка, лимит позиции, стопы</span></h2>
-    <div id="riskBody" class="muted" style="padding:14px 18px">загрузка…</div>
-  </div>
-
-  <div class="card">
-    <h2>Рынок · подготовка заявок <span class="hint">настроение рынка, волатильность и что движок готовит по каждой бумаге</span></h2>
-    <div class="moodbanner">
-      <span class="mood" id="mood">…</span>
-      <div class="met">
-        <div id="moodMet">загрузка…</div>
-        <div class="mdots" id="moodDots"></div>
-      </div>
-    </div>
-    <div style="overflow:auto">
-      <table class="market"><thead>
-        <tr><th>Тикер</th><th>Сигнал</th><th class="num">Скор</th><th>Режим</th><th class="num">Волат</th>
-            <th class="num">Стоп/Цель</th><th class="num">Бюджет</th><th>Стадия</th></tr>
-      </thead><tbody id="prepBody"></tbody></table>
-    </div>
+    <h2>Карта рынка <span class="hint">Чем больше прямоугольник — тем больше рекомендуется купить</span></h2>
+    <div id="map"><div class="ldr" style="height:100%;justify-content:center;align-items:center"><i></i>Загрузка карты рынка…</div></div>
   </div>
 
   <div class="legend">
@@ -194,12 +211,29 @@
   </div>
 
   <div class="card">
-    <h2>Карта рынка <span class="hint">чем больше прямоугольник — тем больше рекомендуется купить</span></h2>
-    <div id="map"></div>
+    <h2>Рынок · подготовка заявок <span class="hint">Настроение рынка, волатильность и что движок готовит по каждой бумаге</span></h2>
+    <div class="moodbanner">
+      <span class="mood" id="mood">…</span>
+      <div class="met">
+        <div id="moodMet" class="ldr" style="padding:0"><i></i>Загрузка…</div>
+        <div class="mdots" id="moodDots"></div>
+      </div>
+    </div>
+    <div style="overflow:auto">
+      <table class="market"><thead>
+        <tr><th>Тикер</th><th>Сигнал</th><th class="num">Скор</th><th>Режим</th><th class="num">Волат</th>
+            <th class="num">Стоп/Цель</th><th class="num">Бюджет</th><th>Стадия</th><th>Действие</th></tr>
+      </thead><tbody id="prepBody"><tr><td colspan="9"><div class="ldr"><i></i>Загрузка рынка…</div></td></tr></tbody></table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Риски <span class="hint">Блок управления рисками: дневная просадка, лимит позиции, стопы</span></h2>
+    <div id="riskBody" class="ldr"><i></i>Загрузка рисков…</div>
   </div>
 
   <div class="card" id="buySec">
-    <h2>Покупка <span class="hint">рекомендованная цена лимитной заявки подставляется автоматически</span></h2>
+    <h2>Покупка <span class="hint">Рекомендованная цена лимитной заявки подставляется автоматически</span></h2>
     <div class="addbuy">
       <select id="buyTicker"></select>
       <input id="buyQty" type="number" min="1" step="1" value="10" title="Количество акций">
@@ -209,14 +243,14 @@
   </div>
 
   <div class="card">
-    <h2>Портфель <span class="hint">сигнал «продавать» — только по бумагам в наличии</span></h2>
+    <h2>Портфель <span class="hint">Сигнал «продавать» — только по бумагам в наличии</span></h2>
     <table>
       <thead><tr>
         <th>Тикер</th><th class="num">В наличии</th><th class="num">Средняя цена</th>
         <th class="num">Цена</th><th class="num">Стоимость</th><th class="num">Прибыль</th>
         <th>Сигнал</th><th style="text-align:right">Продажа</th>
       </tr></thead>
-      <tbody id="posRows"></tbody>
+      <tbody id="posRows"><tr><td colspan="8"><div class="ldr"><i></i>Загрузка портфеля…</div></td></tr></tbody>
     </table>
     <p class="muted" id="posEmpty" style="padding:14px 18px;margin:0" hidden>
       Портфель пуст — добавьте покупку выше.
@@ -241,6 +275,22 @@
     <div class="risk" id="prise"></div>
     <div class="risk" id="pmtf"></div>
     <div class="hintlink" id="plink"></div>
+  </div>
+
+  <div class="modal" id="buyModal" hidden>
+    <div class="box">
+      <h3>Покупка</h3>
+      <div class="mnote" id="buymInfo"></div>
+      <label for="buymQty">Количество, шт</label>
+      <input id="buymQty" type="number" min="1" step="1" value="10">
+      <label for="buymPrice">Цена лимитной заявки, ₽</label>
+      <input id="buymPrice" type="number" min="0" step="any">
+      <div class="merr" id="buymErr" hidden></div>
+      <div class="mbtns">
+        <button class="buy" id="buymOk">Купить</button>
+        <button class="ghost" id="buymClose">Отмена</button>
+      </div>
+    </div>
   </div>
 
   <footer>
@@ -307,8 +357,9 @@ function squarify(items,x,y,w,h){
 /* ---------- карта рынка ---------- */
 function renderMap(){
   const map=$("#map"), W=map.clientWidth, H=map.clientHeight;
+  if(!quotes.length) return; // пока нет данных — оставляем loader
   map.innerHTML="";
-  if(!W||!H||!quotes.length) return;
+  if(!W||!H) return;
   const valid=quotes.filter(q=>!q.error);
   const maxBud=Math.max(0,...valid.map(q=>q.buyBudget||0));
   const base=Math.max(maxBud*0.04, 4);
@@ -490,13 +541,24 @@ async function loadMarket(){
     for(const k in cols){ const v=regs[k]||0; if(v) dots+=`<i style="background:${cols[k]}" title="${k}: ${v}"></i>`; }
     $("#moodDots").innerHTML = dots;
 
-    // подготовка заявок: таблица по тикерам
+    // подготовка заявок: динамическая сортировка — перспективные первыми
+    // (готовые покупки → готовые продажи → остальное, внутри — сила сигнала).
+    const prep=(m.prep||[]).slice();
+    const promise=p=>{ let base=0;
+      if(p.action==="купить") base = p.ready ? 40 : 20;
+      else if(p.action==="продать") base = p.ready ? 35 : 15;
+      const strength = p.action==="продать" ? -(p.score||0) : (p.score||0);
+      return base + strength; };
+    prep.sort((a,b)=>promise(b)-promise(a));
+
     const tb=$("#prepBody"); if(!tb) return;
     tb.innerHTML="";
-    for(const p of (m.prep||[])){
+    for(const p of prep){
       const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
       const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
                    : (p.action==="держать"?"":"wait");
+      // кнопка принудительной покупки ручному (не для строк «нет данных»)
+      const showBtn = !!p.ticker && p.stage!=="нет данных";
       const tr=document.createElement("tr");
       tr.innerHTML =
         `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
@@ -506,11 +568,42 @@ async function loadMarket(){
         `<td class="num">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
         `<td class="num">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
         `<td class="num">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
-        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`;
+        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`+
+        (showBtn?`<td><button class="buybtn" data-buy="${p.ticker}" data-price="${p.buyLimit||p.price||""}">Купить</button></td>`:"<td></td>");
       tb.appendChild(tr);
     }
   }catch(e){ met.textContent="недоступно"; }
 }
+
+// принудительная покупка вручную из таблицы «Рынок · подготовка заявок».
+let buyTicker=null;
+$("#prepBody").addEventListener("click", e=>{
+  const b=e.target.closest("button[data-buy]"); if(!b) return;
+  buyTicker=b.dataset.buy;
+  const q=quotes.find(x=>x.ticker===buyTicker)||{};
+  const price=b.dataset.price||q.buyLimit||q.price||0;
+  $("#buymInfo").textContent = `${buyTicker} (${q.name||""}) · сигнал ${q.signal||"—"}. `+
+    "Принудительная покупка вручную — независимо от ворот автоторговли.";
+  $("#buymQty").value = Math.max(1, Math.round((q.buyBudget||0)/price)||10);
+  $("#buymPrice").value = price;
+  $("#buymErr").hidden = true; // сбрасываем сообщение об ошибке при открытии
+  $("#buyModal").hidden=false;
+});
+function closeBuyModal(){ $("#buyModal").hidden=true; }
+$("#buymClose").addEventListener("click", closeBuyModal);
+$("#buyModal").addEventListener("click", e=>{ if(e.target===$("#buyModal")) closeBuyModal(); });
+$("#buymOk").addEventListener("click", async ()=>{
+  if(!buyTicker) return;
+  $("#buymErr").hidden = true;
+  try{
+    await api("/api/buy",{ticker:buyTicker, qty:parseInt($("#buymQty").value), price:parseFloat($("#buymPrice").value)});
+    closeBuyModal(); loadData(); flash("Куплено: "+buyTicker);
+  }catch(e){
+    // Заявка НЕ создана: показываем ошибку прямо в окне и явно это фиксируем.
+    $("#buymErr").textContent = "❌ Запрос НЕ выполнен, заявка НЕ создана: " + (e.message||"неизвестная ошибка");
+    $("#buymErr").hidden = false;
+  }
+});
 
 // строка состояния брокера/автоторговли (режим, баланс, журнал).
 async function loadBrokerStatus(){
@@ -518,7 +611,7 @@ async function loadBrokerStatus(){
     const b = await api("/api/broker");
     const row=$("#brokerRow");
     if(!b){ row.style.display="none"; return; }
-    let s = "брокер: "+(b.name||b.mode||"—");
+    let s = "Брокер: "+(b.name||b.mode||"—");
     if(b.balance!==undefined) s += " · баланс "+fmtMoney(b.balance)+" ₽";
     if(b.positions && b.positions.length) s += " · позиций "+b.positions.length;
     const last = (b.journal&&b.journal.length) ? b.journal[b.journal.length-1] : null;
@@ -535,6 +628,15 @@ async function loadOrders(){
   const box=$("#ordersList"); if(!box) return;
   try{
     const o = await api("/api/orders");
+    // почему заявки (не) создаются: рынок закрыт / автоторговля не запущена /
+    // пауза по риску / режим «вручную» / готов.
+    const ts=$("#tradeStatus");
+    if(ts && o.status){
+      ts.textContent = o.status;
+      if(!o.tradeOn || !o.marketOpen || /пауза/.test(o.status)) ts.style.color="var(--red)";
+      else if(/вручную/.test(o.status)) ts.style.color="var(--hold)";
+      else ts.style.color="var(--green)";
+    }
     const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
     let html="";
     const list = (o.orders && o.orders.length) ? o.orders : [];

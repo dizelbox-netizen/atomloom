@@ -14,6 +14,7 @@ import (
 
 	"tradertip/internal/broker"
 	"tradertip/internal/moex"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -404,11 +405,32 @@ func (d *dashboard) handleSell(body []byte) error {
 // ordersResp — все отслеживаемые заявки, предложенные на подтверждение и
 // последние события автоторговли.
 type ordersResp struct {
-	Manual  bool            `json:"manual"` // подтверждать заявки вручную
-	Live    bool            `json:"live"`
-	Pending []*PendingOrder `json:"pending"` // предложенные (ждут подтверждения)
-	Orders  []*PendingOrder `json:"orders"`  // все заявки сессии с фактическим статусом
-	Recent  []broker.Entry  `json:"recent"`  // последние события журнала
+	Manual     bool            `json:"manual"` // подтверждать заявки вручную
+	Live       bool            `json:"live"`
+	TradeOn    bool            `json:"tradeOn"`    // автоторговля запущена (--trade)
+	MarketOpen bool            `json:"marketOpen"` // биржа MOEX сейчас в торговые часы
+	Status     string          `json:"status"`     // почему заявки (не) создаются
+	Pending    []*PendingOrder `json:"pending"`    // предложенные (ждут подтверждения)
+	Orders     []*PendingOrder `json:"orders"`     // все заявки сессии с фактическим статусом
+	Recent     []broker.Entry  `json:"recent"`     // последние события журнала
+}
+
+// tradeStatus — человекочитаемое резюме, почему сейчас не создаются заявки
+// (или что автоторговля готова). Собирается из наличия движка, состояния рынка
+// и рискового движка, чтобы UI не выглядел «багом», когда сигналы есть, а заявок нет.
+func tradeStatus(eng *Engine, marketOpen bool) string {
+	switch {
+	case eng == nil:
+		return "автоторговля не запущена — добавьте --trade, чтобы заявки создавались"
+	case !marketOpen:
+		return "рынок закрыт — покупки только в торговые часы МСК 10:00–18:50"
+	case eng.RiskState().Halted:
+		return "пауза по риску: " + eng.RiskState().HaltReason
+	case eng.Manual():
+		return "режим «вручную»: сигналы создают «предложенные» заявки — подтверждайте их в этой карточке"
+	default:
+		return "автоторговля готова: заявки по сигналам будут создаваться"
+	}
 }
 
 // riskResp — состояние рискового движка для карточки «Риски» в UI.
@@ -622,8 +644,10 @@ func prepList(quotes []Quote, free float64, eng *Engine) []prepResp {
 }
 
 func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
-	resp := ordersResp{Live: d.liveBroker()}
+	open := risk.MarketOpen(time.Now())
+	resp := ordersResp{Live: d.liveBroker(), MarketOpen: open, Status: tradeStatus(d.eng, open)}
 	if d.eng != nil {
+		resp.TradeOn = true
 		resp.Manual = d.eng.Manual()
 		resp.Pending = d.eng.PendingOrders()
 		resp.Orders = d.eng.Orders()

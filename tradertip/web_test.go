@@ -56,6 +56,27 @@ func TestMarketSummaryNeutral(t *testing.T) {
 	}
 }
 
+func TestTradeStatus(t *testing.T) {
+	// Без движка (нет --trade) — статус подсказывает про --trade.
+	if s := tradeStatus(nil, true); !strings.Contains(s, "--trade") {
+		t.Fatalf("без движка должен быть намёк на --trade, got %q", s)
+	}
+	// Ручной режим.
+	man := NewEngine(EngineConfig{Manual: true}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if s := tradeStatus(man, true); !strings.Contains(s, "вручную") {
+		t.Fatalf("ручной режим должен сообщаться, got %q", s)
+	}
+	// Закрытый рынок — приоритетнее ручного режима.
+	if s := tradeStatus(man, false); !strings.Contains(s, "рынок закрыт") {
+		t.Fatalf("закрытый рынок должен сообщаться, got %q", s)
+	}
+	// Авто-режим готов.
+	auto := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if s := tradeStatus(auto, true); !strings.Contains(s, "готова") {
+		t.Fatalf("авто-режим должен быть «готова», got %q", s)
+	}
+}
+
 func TestMarketSummarySkipsErrors(t *testing.T) {
 	good := mq("SBER", strategy.Buy, 0.9)
 	bad := mq("GAZP", strategy.Sell, -0.9)
