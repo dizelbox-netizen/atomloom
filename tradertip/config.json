@@ -1,54 +1,405 @@
 {
   "stocks": [
-    {"ticker": "SBER", "name": "Сбербанк", "sector": "Финансы"},
-    {"ticker": "VTBR", "name": "ВТБ", "sector": "Финансы"},
-    {"ticker": "CBOM", "name": "МКБ", "sector": "Финансы"},
-    {"ticker": "LEAS", "name": "Европлан", "sector": "Лизинг"},
-    {"ticker": "MOEX", "name": "Мосбиржа", "sector": "Биржа"},
-    {"ticker": "GAZP", "name": "Газпром", "sector": "Нефть и газ"},
-    {"ticker": "LKOH", "name": "Лукойл", "sector": "Нефть и газ"},
-    {"ticker": "ROSN", "name": "Роснефть", "sector": "Нефть и газ"},
-    {"ticker": "SNGS", "name": "Сургутнефтегаз", "sector": "Нефть и газ"},
-    {"ticker": "NVTK", "name": "Новатэк", "sector": "Нефть и газ"},
-    {"ticker": "SIBN", "name": "Газпромнефть", "sector": "Нефть и газ"},
-    {"ticker": "TATN", "name": "Татнефть", "sector": "Нефть и газ"},
-    {"ticker": "TRNFP", "name": "Транснефть (пр)", "sector": "Нефть и газ"},
-    {"ticker": "BANE", "name": "Башнефть", "sector": "Нефть и газ"},
-    {"ticker": "GMKN", "name": "Норникель", "sector": "Металлургия"},
-    {"ticker": "CHMF", "name": "Северсталь", "sector": "Металлургия"},
-    {"ticker": "NLMK", "name": "НЛМК", "sector": "Металлургия"},
-    {"ticker": "MAGN", "name": "ММК", "sector": "Металлургия"},
-    {"ticker": "RUAL", "name": "Русал", "sector": "Металлургия"},
-    {"ticker": "VSMO", "name": "ВСМПО-Ависма", "sector": "Титан"},
-    {"ticker": "ENPG", "name": "Эн+", "sector": "Металлургия"},
-    {"ticker": "RASP", "name": "Распадская", "sector": "Уголь"},
-    {"ticker": "PLZL", "name": "Полюс", "sector": "Золотодобыча"},
-    {"ticker": "SELG", "name": "Селигдар", "sector": "Золотодобыча"},
-    {"ticker": "ALRS", "name": "АЛРОСА", "sector": "Алмазы и добыча"},
-    {"ticker": "PHOR", "name": "ФосАгро", "sector": "Химия"},
-    {"ticker": "AKRN", "name": "Акрон", "sector": "Химия"},
-    {"ticker": "KZOS", "name": "Казаньоргсинтез", "sector": "Химия"},
-    {"ticker": "HYDR", "name": "РусГидро", "sector": "Электроэнергетика"},
-    {"ticker": "IRAO", "name": "Интер РАО", "sector": "Электроэнергетика"},
-    {"ticker": "MSNG", "name": "Мосэнерго", "sector": "Электроэнергетика"},
-    {"ticker": "UPRO", "name": "Юнипро", "sector": "Электроэнергетика"},
-    {"ticker": "MTSS", "name": "МТС", "sector": "Телеком"},
-    {"ticker": "RTKM", "name": "Ростелеком", "sector": "Телеком"},
-    {"ticker": "YDEX", "name": "Яндекс", "sector": "IT", "tinkoff": "YNDX"},
-    {"ticker": "POSI", "name": "Positive", "sector": "IT"},
-    {"ticker": "VKCO", "name": "VK", "sector": "IT"},
-    {"ticker": "ASTR", "name": "Астра", "sector": "IT"},
-    {"ticker": "MGNT", "name": "Магнит", "sector": "Ритейл"},
-    {"ticker": "LENT", "name": "Лента", "sector": "Ритейл"},
-    {"ticker": "MVID", "name": "М.Видео", "sector": "Ритейл"},
-    {"ticker": "OZON", "name": "Ozon", "sector": "e-commerce"},
-    {"ticker": "GCHE", "name": "Черкизово", "sector": "Продовольствие"},
-    {"ticker": "AFLT", "name": "Аэрофлот", "sector": "Транспорт"},
-    {"ticker": "FESH", "name": "ДВМП", "sector": "Транспорт"},
-    {"ticker": "FLOT", "name": "Совкомфлот", "sector": "Транспорт"},
-    {"ticker": "LSRG", "name": "ЛСР", "sector": "Строительство"},
-    {"ticker": "PIKK", "name": "ПИК", "sector": "Строительство"},
-    {"ticker": "SMLT", "name": "Самолет", "sector": "Строительство"},
-    {"ticker": "MDMG", "name": "Мать и дитя", "sector": "Медицина"}
+    {
+      "ticker": "SBER",
+      "name": "Сбербанк",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "VTBR",
+      "name": "ВТБ",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "CBOM",
+      "name": "МКБ",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "LEAS",
+      "name": "Европлан",
+      "sector": "Лизинг"
+    },
+    {
+      "ticker": "MOEX",
+      "name": "Мосбиржа",
+      "sector": "Биржа"
+    },
+    {
+      "ticker": "GAZP",
+      "name": "Газпром",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "LKOH",
+      "name": "Лукойл",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "ROSN",
+      "name": "Роснефть",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "SNGS",
+      "name": "Сургутнефтегаз",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "NVTK",
+      "name": "Новатэк",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "SIBN",
+      "name": "Газпромнефть",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "TATN",
+      "name": "Татнефть",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "TRNFP",
+      "name": "Транснефть (пр)",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "BANE",
+      "name": "Башнефть",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "GMKN",
+      "name": "Норникель",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "CHMF",
+      "name": "Северсталь",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "NLMK",
+      "name": "НЛМК",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "MAGN",
+      "name": "ММК",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "RUAL",
+      "name": "Русал",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "VSMO",
+      "name": "ВСМПО-Ависма",
+      "sector": "Титан"
+    },
+    {
+      "ticker": "ENPG",
+      "name": "Эн+",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "RASP",
+      "name": "Распадская",
+      "sector": "Уголь"
+    },
+    {
+      "ticker": "PLZL",
+      "name": "Полюс",
+      "sector": "Золотодобыча"
+    },
+    {
+      "ticker": "SELG",
+      "name": "Селигдар",
+      "sector": "Золотодобыча"
+    },
+    {
+      "ticker": "ALRS",
+      "name": "АЛРОСА",
+      "sector": "Алмазы и добыча"
+    },
+    {
+      "ticker": "PHOR",
+      "name": "ФосАгро",
+      "sector": "Химия"
+    },
+    {
+      "ticker": "AKRN",
+      "name": "Акрон",
+      "sector": "Химия"
+    },
+    {
+      "ticker": "KZOS",
+      "name": "Казаньоргсинтез",
+      "sector": "Химия"
+    },
+    {
+      "ticker": "HYDR",
+      "name": "РусГидро",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "IRAO",
+      "name": "Интер РАО",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MSNG",
+      "name": "Мосэнерго",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "UPRO",
+      "name": "Юнипро",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MTSS",
+      "name": "МТС",
+      "sector": "Телеком"
+    },
+    {
+      "ticker": "RTKM",
+      "name": "Ростелеком",
+      "sector": "Телеком"
+    },
+    {
+      "ticker": "YDEX",
+      "name": "Яндекс",
+      "sector": "IT",
+      "tinkoff": "YNDX"
+    },
+    {
+      "ticker": "POSI",
+      "name": "Positive",
+      "sector": "IT"
+    },
+    {
+      "ticker": "VKCO",
+      "name": "VK",
+      "sector": "IT"
+    },
+    {
+      "ticker": "ASTR",
+      "name": "Астра",
+      "sector": "IT"
+    },
+    {
+      "ticker": "MGNT",
+      "name": "Магнит",
+      "sector": "Ритейл"
+    },
+    {
+      "ticker": "LENT",
+      "name": "Лента",
+      "sector": "Ритейл"
+    },
+    {
+      "ticker": "MVID",
+      "name": "М.Видео",
+      "sector": "Ритейл"
+    },
+    {
+      "ticker": "OZON",
+      "name": "Ozon",
+      "sector": "e-commerce"
+    },
+    {
+      "ticker": "GCHE",
+      "name": "Черкизово",
+      "sector": "Продовольствие"
+    },
+    {
+      "ticker": "AFLT",
+      "name": "Аэрофлот",
+      "sector": "Транспорт"
+    },
+    {
+      "ticker": "FESH",
+      "name": "ДВМП",
+      "sector": "Транспорт"
+    },
+    {
+      "ticker": "FLOT",
+      "name": "Совкомфлот",
+      "sector": "Транспорт"
+    },
+    {
+      "ticker": "LSRG",
+      "name": "ЛСР",
+      "sector": "Строительство"
+    },
+    {
+      "ticker": "PIKK",
+      "name": "ПИК",
+      "sector": "Строительство"
+    },
+    {
+      "ticker": "SMLT",
+      "name": "Самолет",
+      "sector": "Строительство"
+    },
+    {
+      "ticker": "MDMG",
+      "name": "Мать и дитя",
+      "sector": "Медицина"
+    },
+    {
+      "ticker": "PRTK",
+      "name": "Протек",
+      "sector": "Фармацевтика"
+    },
+    {
+      "ticker": "AFKS",
+      "name": "АФК «Система»",
+      "sector": "Холдинг"
+    },
+    {
+      "ticker": "TCSG",
+      "name": "Т-Технологии",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "SFIN",
+      "name": "ЭсЭфАй",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "BSPB",
+      "name": "Банк «Санкт-Петербург»",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "SBERP",
+      "name": "Сбербанк (прив.)",
+      "sector": "Финансы"
+    },
+    {
+      "ticker": "MTLR",
+      "name": "Мечел",
+      "sector": "Металлургия"
+    },
+    {
+      "ticker": "SGZH",
+      "name": "Сегежа Групп",
+      "sector": "Лесопром"
+    },
+    {
+      "ticker": "GLTR",
+      "name": "Globaltrans",
+      "sector": "Транспорт"
+    },
+    {
+      "ticker": "NMTP",
+      "name": "НМТП",
+      "sector": "Транспорт"
+    },
+    {
+      "ticker": "HEAD",
+      "name": "HeadHunter",
+      "sector": "IT"
+    },
+    {
+      "ticker": "SFTL",
+      "name": "Софтлайн",
+      "sector": "IT"
+    },
+    {
+      "ticker": "WUSH",
+      "name": "ВУШ Холдинг",
+      "sector": "IT"
+    },
+    {
+      "ticker": "DIAS",
+      "name": "Диасофт",
+      "sector": "IT"
+    },
+    {
+      "ticker": "MFON",
+      "name": "МегаФон",
+      "sector": "Телеком"
+    },
+    {
+      "ticker": "RTKMP",
+      "name": "Ростелеком (прив.)",
+      "sector": "Телеком"
+    },
+    {
+      "ticker": "ELFV",
+      "name": "ЭЛ5-Энерго",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "OGKB",
+      "name": "ОГК-2",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "TGKA",
+      "name": "ТГК-1",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MRKC",
+      "name": "Россети Центр",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MRKU",
+      "name": "Россети Урал",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MRKS",
+      "name": "Россети Сибирь",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MRKZ",
+      "name": "Россети Юг",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "MSRS",
+      "name": "Россети Московский регион",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "LSNG",
+      "name": "Россети Ленэнерго",
+      "sector": "Электроэнергетика"
+    },
+    {
+      "ticker": "SNGSP",
+      "name": "Сургутнефтегаз (прив.)",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "TATNP",
+      "name": "Татнефть (прив.)",
+      "sector": "Нефть и газ"
+    },
+    {
+      "ticker": "KAZT",
+      "name": "КуйбышевАзот",
+      "sector": "Химия"
+    },
+    {
+      "ticker": "NKNC",
+      "name": "Нижнекамскнефтехим",
+      "sector": "Нефтехимия"
+    },
+    {
+      "ticker": "HEND",
+      "name": "Хендерсон",
+      "sector": "Ритейл"
+    }
   ]
 }

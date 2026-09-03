@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"tradertip/internal/broker"
+	"tradertip/internal/execution"
+	"tradertip/internal/intraday"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -138,7 +141,7 @@ func (f *fakeBroker) Lot(string) int                     { return 1 }
 
 func TestEngineDefaultManual(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""))
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	if !eng.Manual() {
 		t.Fatalf("по умолчанию должен быть ручной режим подтверждения")
 	}
@@ -150,7 +153,7 @@ func TestEngineDefaultManual(t *testing.T) {
 
 func TestEngineProposeDedupsAndConfirm(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""))
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "тест"}
 	eng.propose(act)
 	eng.propose(act) // тот же тикер/направление — не должно дублировать
@@ -171,7 +174,7 @@ func TestEngineProposeDedupsAndConfirm(t *testing.T) {
 
 func TestEngineProposeCancel(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""))
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "x"})
 	pend := eng.PendingOrders()
 	if err := eng.Cancel(pend[0].ID); err != nil {
@@ -187,7 +190,7 @@ func TestEngineProposeCancel(t *testing.T) {
 
 func TestEngineConfirmUnknownOrder(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""))
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	if err := eng.Confirm(context.Background(), "nope"); err == nil {
 		t.Fatalf("подтверждение несуществующей заявки должно вернуть ошибку")
 	}
@@ -195,7 +198,7 @@ func TestEngineConfirmUnknownOrder(t *testing.T) {
 
 func TestEnginePlaceTracksRealOrder(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""))
+	eng := NewEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "сигнал покупки"}
 	eng.place(context.Background(), act, nil)
 	if fb.buys != 1 {
@@ -229,7 +232,7 @@ func (w *workingBroker) OrderStatus(string) (string, error) { return broker.Stat
 
 func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 	wb := &workingBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, wb, broker.NewJournal(""))
+	eng := NewEngine(EngineConfig{Manual: false}, wb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.place(context.Background(), Action{Ticker: "GAZP", IsBuy: true, Shares: 10, Price: 200, Reason: "x"}, nil)
 	if got := eng.Orders()[0].Status; got != statusWorking {
 		t.Fatalf("лимитная заявка должна быть «в работе», got %q", got)
@@ -237,5 +240,56 @@ func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 	eng.refreshWorking(context.Background()) // когда брокер сообщит об исполнении
 	if got := eng.Orders()[0].Status; got != statusFilled {
 		t.Fatalf("после подтверждения исполнения статус должен стать «исполнена», got %q", got)
+	}
+}
+
+func TestApplyRiskToBuySizesPosition(t *testing.T) {
+	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	eng := NewEngine(EngineConfig{Manual: false}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
+	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
+	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000)
+	// риск 1% = 1000₽; 1000/(100*0.05)=200 шт; лимит 0.2*100000/100=200 → 200.
+	if act.Shares != 200 {
+		t.Fatalf("блок рисков должен задать размер 200 шт, got %d", act.Shares)
+	}
+}
+
+func TestIntradayForceExit(t *testing.T) {
+	cfg := intraday.DefaultConfig()
+	cfg.HoldOvernight = []string{"SBER"}
+	s := intraday.New(cfg)
+	pos := map[string]int{"SBER": 10, "GAZP": 5, "LKOH": 3}
+	// GAZP уже закрывается по сигналу — его принудительно дублировать не надо.
+	acts := []Action{{Ticker: "GAZP", IsBuy: false, Shares: 5, Reason: "сигнал продажи"}}
+
+	out := forceIntradayExit(s, pos, acts)
+	if len(out) != 2 {
+		t.Fatalf("ожидали 2 действия (GAZP уже + принудительный LKOH), got %d: %+v", len(out), out)
+	}
+	last := out[1]
+	// SBER в HoldOvernight — не трогаем; LKOH закрываем рыночной ценой.
+	if last.Ticker != "LKOH" || last.IsBuy || last.Shares != 3 || last.Price != 0 {
+		t.Fatalf("ожидали принудительную продажу LKOH рыночной ценой, got %+v", last)
+	}
+	if last.Reason == "" {
+		t.Fatal("принудительному выходу нужна причина")
+	}
+}
+
+// При выключенном внутридневном режиме (даже подключённая сессия вне ExitZone)
+// принудительные продажи не добавляются.
+func TestIntradayForceExitNilSession(t *testing.T) {
+	pos := map[string]int{"LKOH": 3}
+	if out := forceIntradayExit(nil, pos, nil); len(out) != 0 {
+		t.Fatalf("nil-сессия не должна добавлять действий, got %+v", out)
+	}
+}
+
+func TestApplyRiskToBuyHaltsOnNoCapital(t *testing.T) {
+	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	eng := NewEngine(EngineConfig{Manual: false}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
+	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
+	if act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 0); act.Shares != 0 {
+		t.Fatalf("без капитала покупка должна быть отменена рисковым блоком, got %d", act.Shares)
 	}
 }

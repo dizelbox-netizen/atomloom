@@ -72,6 +72,21 @@
   .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:12px}
   .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 
+  /* сводка рынка и подготовка заявок */
+  .moodbanner{display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:12px 18px;border-bottom:1px solid var(--border)}
+  .moodbanner .mood{font-size:19px;font-weight:800}
+  .moodbanner .mood.bull{color:var(--green)} .moodbanner .mood.bear{color:var(--red)} .moodbanner .mood.neutral{color:var(--hold)}
+  .moodbanner .met{font-size:12px;color:var(--muted);line-height:1.5}
+  .mdots{display:flex;gap:6px;margin-top:3px}
+  .mdots i{width:9px;height:9px;border-radius:50%}
+  table.market{width:100%;border-collapse:collapse;font-size:13px}
+  table.market th,table.market td{padding:7px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+  table.market th{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.3px}
+  table.market td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .stage{font-weight:600}
+  .stage.ready-buy{color:var(--green)} .stage.ready-sell{color:var(--red)} .stage.wait{color:var(--hold)}
+  .mreason{color:var(--muted);font-size:11px}
+
   table{width:100%;border-collapse:collapse;font-size:14px}
   th{text-align:left;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;
     padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600}
@@ -148,6 +163,28 @@
       <span class="hint">рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
     </h2>
     <div id="ordersList" class="muted">загрузка…</div>
+  </div>
+
+  <div class="card">
+    <h2>Риски <span class="hint">блок управления рисками: дневная просадка, лимит позиции, стопы</span></h2>
+    <div id="riskBody" class="muted" style="padding:14px 18px">загрузка…</div>
+  </div>
+
+  <div class="card">
+    <h2>Рынок · подготовка заявок <span class="hint">настроение рынка, волатильность и что движок готовит по каждой бумаге</span></h2>
+    <div class="moodbanner">
+      <span class="mood" id="mood">…</span>
+      <div class="met">
+        <div id="moodMet">загрузка…</div>
+        <div class="mdots" id="moodDots"></div>
+      </div>
+    </div>
+    <div style="overflow:auto">
+      <table class="market"><thead>
+        <tr><th>Тикер</th><th>Сигнал</th><th class="num">Скор</th><th>Режим</th><th class="num">Волат</th>
+            <th class="num">Стоп/Цель</th><th class="num">Бюджет</th><th>Стадия</th></tr>
+      </thead><tbody id="prepBody"></tbody></table>
+    </div>
   </div>
 
   <div class="legend">
@@ -294,7 +331,7 @@ function renderMap(){
       el.dataset.ticker=q.ticker;
       el.dataset.url=q.url||"";
       el.style.left=r.x+"px"; el.style.top=r.y+"px"; el.style.width=r.w+"px"; el.style.height=r.h+"px";
-      el.title=((q.name||"")+" — "+(q.reason||"")+"\n(клик — купить в Т-Инвестициях)");
+      el.title=((q.name||"")+" — "+(q.reason||"")+(q.regime?"\nрежим рынка: "+q.regime:"")+"\n(клик — купить в Т-Инвестициях)");
       if(r.w>46 && r.h>30){
         if(sr.d.items.length===1){
           const sc=document.createElement("div"); sc.className="sector"; sc.textContent=sr.d.name; el.appendChild(sc);
@@ -408,9 +445,71 @@ async function loadData(){
     $("#dot").style.background="var(--green)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders();
+    loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket();
   }catch(e){ $("#dot").style.background="var(--red)";
     $("#updated").textContent="ошибка соединения — повтор…"; }
+}
+
+// риски: состояние рискового движка (дневная просадка, лимиты, стоп робота).
+async function loadRisk(){
+  const el=$("#riskBody"); if(!el) return;
+  try{
+    const rk = await api("/api/risk");
+    if(!rk || rk.maxPosShare===undefined){
+      el.textContent="Включите автоторговлю (--trade)."; el.style.color=""; return;
+    }
+    const pnl = ((rk.dayPnl||0)*100).toFixed(1);
+    let s = "дневная просадка "+(rk.dayPnl<0?"−":"+")+pnl+"% (лимит "+(rk.maxDailyLoss*100).toFixed(0)
+      +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"% · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
+    if(rk.intraday){ s += " · "+ (rk.intradayNote||"внутридневной режим включён"); }
+    if(rk.halted){ s = "⛔ "+(rk.reason||"Остановлен на день")+". Новые покупки не открываются. "+s; el.style.color="var(--red)"; }
+    else { el.style.color=""; }
+    el.textContent = s;
+  }catch(e){ el.textContent="недоступно"; }
+}
+
+// рынок: сводка (настроение/волатильность, широта) + живая подготовка заявок.
+async function loadMarket(){
+  const mood=$("#mood"), met=$("#moodMet"); if(!mood) return;
+  try{
+    const m = await api("/api/market");
+    const b = m.breadth||{buy:0,sell:0,hold:0,total:0};
+    // настроение рынка
+    const emoji = m.mood==="бычий"?"🐂":m.mood==="медвежий"?"🐻":"⚖";
+    mood.textContent = emoji+" "+m.mood+" рынок";
+    mood.className = "mood "+(m.mood==="бычий"?"bull":m.mood==="медвежий"?"bear":"neutral");
+    let s = "покупок "+b.buy+" · продаж "+b.sell+" · держать "+b.hold+" (всего "+b.total+")";
+    s += " · волатильность ~"+(m.vol&&m.vol.avg?m.vol.avg.toFixed(2)+"%":"—");
+    if(m.vol&&m.vol.mostVol) s += ", высокая: "+m.vol.mostVol;
+    if(m.topBuy) s += " · лидер покупок: "+m.topBuy;
+    if(m.topSell) s += " · лидер продаж: "+m.topSell;
+    met.textContent = s;
+    const regs=m.regimes||{};
+    const cols={тренд:"var(--green)",боковик:"var(--hold)",волатильность:"var(--red)"};
+    let dots="";
+    for(const k in cols){ const v=regs[k]||0; if(v) dots+=`<i style="background:${cols[k]}" title="${k}: ${v}"></i>`; }
+    $("#moodDots").innerHTML = dots;
+
+    // подготовка заявок: таблица по тикерам
+    const tb=$("#prepBody"); if(!tb) return;
+    tb.innerHTML="";
+    for(const p of (m.prep||[])){
+      const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
+      const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
+                   : (p.action==="держать"?"":"wait");
+      const tr=document.createElement("tr");
+      tr.innerHTML =
+        `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
+        `<td><span class="badge ${cls}">${p.signal||""}</span></td>`+
+        `<td class="num">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
+        `<td>${p.regime||"—"}</td>`+
+        `<td class="num">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
+        `<td class="num">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
+        `<td class="num">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
+        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`;
+      tb.appendChild(tr);
+    }
+  }catch(e){ met.textContent="недоступно"; }
 }
 
 // строка состояния брокера/автоторговли (режим, баланс, журнал).

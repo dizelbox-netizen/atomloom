@@ -9,14 +9,17 @@ import (
 
 // Entry — одна запись журнала автоторговли: намерение или исполненная заявка.
 type Entry struct {
-	Time    time.Time `json:"time"`
-	Ticker  string    `json:"ticker"`
-	IsBuy   bool      `json:"isBuy"`
-	Shares  int       `json:"shares"`
-	Price   float64   `json:"price"`
-	OrderID string    `json:"orderId,omitempty"`
-	Status  string    `json:"status,omitempty"` // предложена | исполнена | отменена | ошибка
-	Message string    `json:"message,omitempty"`
+	Time       time.Time `json:"time"`
+	Ticker     string    `json:"ticker"`
+	IsBuy      bool      `json:"isBuy"`
+	Shares     int       `json:"shares"`
+	Price      float64   `json:"price"`
+	FillPrice  float64   `json:"fillPrice,omitempty"`  // цена исполнения с учётом спреда (блок исполнения)
+	Commission float64   `json:"commission,omitempty"` // комиссия брокера, руб.
+	OrderID    string    `json:"orderId,omitempty"`
+	Status     string    `json:"status,omitempty"`   // предложена | в работе | исполнена | отменена | ошибка
+	StopLoss   float64   `json:"stopLoss,omitempty"` // привязанный стоп-лосс (блок рисков)
+	Message    string    `json:"message,omitempty"`
 }
 
 // Journal — потокобезопасный журнал сделок. Хранит последние Max записей

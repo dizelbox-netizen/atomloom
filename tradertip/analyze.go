@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"tradertip/internal/moex"
+	"tradertip/internal/regime"
 	"tradertip/internal/strategy"
 )
 
@@ -38,6 +39,13 @@ type Quote struct {
 	StopLoss   float64 `json:"stopLoss"`
 	TakeProfit float64 `json:"takeProfit"`
 
+	// Режим рынка (адаптация) и коэффициент размера позиции из него.
+	Regime     string  `json:"regime,omitempty"`
+	SizeFactor float64 `json:"sizeFactor,omitempty"`
+
+	// Volatility — реализованная волатильность, % (среднедневное движение цены).
+	Volatility float64 `json:"volatility,omitempty"`
+
 	// Url — страница бумаги для покупки в Т-Инвестициях (открывается по клику).
 	Url   string `json:"url"`
 	Error string `json:"error,omitempty"`
@@ -71,10 +79,16 @@ func baseQuote(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuf, s
 	// Ориентиры риска: стоп и цель на основе волатильности (приближение 2×/3× ATR).
 	if last > 0 {
 		v := strategy.RecentVol(prices)
+		q.Volatility = v * 100 // %
 		q.StopLoss = roundPrice(last * (1 - 2*v))
 		q.TakeProfit = roundPrice(last * (1 + 3*v))
 	}
 	q.Url = "https://www.tinkoff.ru/invest/stocks/" + s.TinkoffTicker() + "/"
+	// Режим рынка для адаптации (тренд/боковик/волатильность) и множитель размера.
+	if rg := regime.Detect(prices); rg.Mode != regime.Unknown {
+		q.Regime = rg.Mode.String()
+		q.SizeFactor = rg.SizeFactor
+	}
 	return q
 }
 

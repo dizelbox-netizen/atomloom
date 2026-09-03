@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"tradertip/internal/datacenter"
 )
 
 const issBase = "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities"
@@ -25,14 +27,30 @@ type Candle struct {
 	Begin  time.Time
 }
 
-// Client — HTTP-клиент к MOEX ISS.
+// Client — HTTP-клиент к MOEX ISS. Поддерживает контроль частоты запросов (RPS)
+// и ретраи (блок данных/исполнения) через datacenter.
 type Client struct {
-	http *http.Client
+	http    *http.Client
+	limiter *datacenter.RateLimiter
+	retry   datacenter.RetryOpts
 }
 
-// New создаёт клиента с заданным таймаутом на запрос.
+// New создаёт клиента с заданным таймаутом на запрос (без ретраев и лимита RPS).
 func New(timeout time.Duration) *Client {
-	return &Client{http: &http.Client{Timeout: timeout}}
+	return &Client{http: &http.Client{Timeout: timeout}, retry: datacenter.RetryOpts{Attempts: 1}}
+}
+
+// NewResilient создаёт клиента с ретраями и контролем RPS из блока данных.
+func NewResilient(timeout time.Duration, retry datacenter.RetryOpts, rps float64) *Client {
+	c := &Client{http: &http.Client{Timeout: timeout}}
+	if retry.Attempts <= 0 {
+		retry.Attempts = 1
+	}
+	c.retry = retry
+	if rps > 0 {
+		c.limiter = datacenter.NewRateLimiter(rps)
+	}
+	return c
 }
 
 // LastPrice возвращает последнюю цену (LAST) и название бумаги по тикеру.
@@ -178,7 +196,36 @@ func indexOf(cols []string, names ...string) colIdx {
 	return res
 }
 
+// get выполняет запрос с ретраями (datacenter.Retry) и под контролем RPS.
 func (c *Client) get(ctx context.Context, path string, v url.Values) (*http.Response, error) {
+	var resp *http.Response
+	call := func() error {
+		if c.limiter != nil {
+			if err := c.limiter.Wait(ctx); err != nil {
+				return err
+			}
+		}
+		r, err := c.singleGet(ctx, path, v)
+		if err != nil {
+			return err
+		}
+		resp = r
+		return nil
+	}
+	if c.retry.Attempts > 1 {
+		if err := datacenter.Retry(ctx, c.retry, call); err != nil {
+			return nil, err
+		}
+		return resp, nil
+	}
+	if err := call(); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// singleGet выполняет один запрос и закрывает тело при не-200 ответе.
+func (c *Client) singleGet(ctx context.Context, path string, v url.Values) (*http.Response, error) {
 	u := issBase + "/" + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {

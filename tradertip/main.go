@@ -1,38 +1,47 @@
 // Command tradertip — консольное приложение, которое в реальном времени
-// рассчитывает и показывает рекомендацию по торговле акцией российского рынка
-// (по умолчанию — Сбербанк, SBER) на основе технических индикаторов.
+// рассчитывает и показывает рекомендации по торговле акциями российского рынка
+// (по списку бумаг, по умолчанию — 80 ликвидных компаний) на основе технических
+// индикаторов.
 //
 // Данные берутся из бесплатного публичного API Московской биржи (MOEX ISS),
 // поэтому приложение работает без регистрации и платных ключей.
 //
 // Опционально можно включить автоторговлю через API Т-Инвестиций (--trade):
-// приложение выполняет заявки по сигналам стратегии и мониторит позиции.
-// По умолчанию — безопасный ручной режим (--execute manual): рекомендации
-// выводятся списком и исполняются после подтверждения в веб-интерфейсе.
+// приложение выполняет заявки по сигналам стратегии и мониторит позиции по всем
+// бумагам из списка. По умолчанию — безопасный ручной режим (--execute manual):
+// рекомендации выводятся списком и исполняются после подтверждения в веб-интерфейсе.
 //
 // Примеры запуска:
 //
-//	go run . --ticker SBER --interval 1 --refresh 30
-//	go run . --web --trade --broker paper            // автоторговля на бумажном портфеле
+//	go run . --web                                // дашборд по списку акций
+//	go run . --web --trade --broker paper         // автоторговля на бумажном портфеле
 //	go run . --web --trade --broker tinkoff --live   // реальный брокерский счёт
+//	go run . --backtest                           // бэктест по всем бумагам списка
 package main
 
 import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"tradertip/internal/backtest"
 	"tradertip/internal/broker"
+	"tradertip/internal/datacenter"
+	"tradertip/internal/execution"
+	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
 const (
-	clearScreen = "\033[2J\033[H"
 	// ANSI-цвета для сигналов.
 	colorGreen  = "\033[32m"
 	colorRed    = "\033[31m"
@@ -41,14 +50,12 @@ const (
 )
 
 func main() {
-	ticker := flag.String("ticker", "SBER", "тикер бумаги на MOEX (например SBER, GAZP, LKOH)")
 	interval := flag.Int("interval", 1, "интервал свечи в минутах (1 — внутридневной, 60 — часовой, 1440 — дневной)")
 	fast := flag.Int("fast", 9, "период быстрой скользящей средней")
 	slow := flag.Int("slow", 21, "период медленной скользящей средней")
 	rsiPeriod := flag.Int("rsi", 14, "период RSI")
 	refresh := flag.Int("refresh", 30, "период опроса в секундах")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
-	once := flag.Bool("once", false, "выполнить один цикл и выйти (без цикла реального времени)")
 	strategyName := flag.String("strategy", "composite", "стратегия: composite | combined | macd | bollinger")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
@@ -68,9 +75,40 @@ func main() {
 	executeMode := flag.String("execute", "manual", "режим исполнения рекомендаций: manual (вручную) | auto")
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
 	takeProfit := flag.Bool("takeprofit", false, "продавать также при достижении целевой цены")
-	maxShare := flag.Float64("max-share", 0.2, "максимальная доля свободного капитала на одну бумагу")
+	maxShare := flag.Float64("max-share", 0.05, "максимальная доля свободного капитала на одну бумагу")
 	figiCache := flag.String("figi-cache", "figi_cache.json", "файл кэша FIGI (пусто → без кэша)")
 	journalPath := flag.String("journal", "journal.json", "файл журнала автоторговли")
+
+	// 🔒 Блок рисков.
+	riskPerTrade := flag.Float64("risk-per-trade", 0.01, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
+	riskMaxPosShare := flag.Float64("risk-max-pos-share", 0.2, "лимит на размер позиции, доля капитала")
+	riskUseVolStop := flag.Bool("risk-use-vol-stop", true, "стоп/тейк из волатильности вместо фикс. процентов")
+	riskStopPct := flag.Float64("risk-stop-pct", 0.05, "стоп-лосс, доля цены (если не волатильный)")
+	riskTakePct := flag.Float64("risk-take-pct", 0.15, "тейк-профит, доля цены (если не волатильный)")
+	riskMaxDaily := flag.Float64("risk-max-daily-loss", 0.03, "дневная просадка, при которой робот останавливается")
+	tradeOnGap := flag.Bool("trade-on-gap", false, "разрешить вход вне торговых часов")
+	blackoutFile := flag.String("blackout-dates", "", "файл «чёрных» дат (строки YYYY-MM-DD): не открывать новые позиции")
+
+	// 📊 Блок исполнения (комиссии/спред/скольжение).
+	commissionPct := flag.Float64("commission", 0.0005, "комиссия брокера, доля от суммы (0.0005 => 0.05%)")
+	spreadPct := flag.Float64("spread", 0.0005, "половина спреда, доля цены")
+	slippagePct := flag.Float64("slippage", 0.0005, "проскальзывание, доля цены")
+
+	// 🌊 Блок адаптации.
+	regimeFlag := flag.Bool("regime", true, "учитывать режим рынка (тренд/боковик/волатильность)")
+
+	// ⏱ Блок внутридневной торговли (максимальный выход до закрытия дня).
+	intradayFlag := flag.Bool("intraday", false, "внутридневной режим: принудительный выход до закрытия торгового дня")
+	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
+
+	// 📡 Блок данных/исполнения.
+	retries := flag.Int("retries", 3, "число попыток запроса к API")
+	rps := flag.Float64("rps", 10, "максимум запросов в секунду к бирже")
+
+	// 🔁 Блок бэктеста/валидации.
+	btYears := flag.Int("backtest-years", 10, "глубина бэктеста в годах (дневные свечи)")
+	btOOS := flag.Float64("bt-oos", 0.2, "доля истории для out-of-sample проверки")
+	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
 	flag.Parse()
 
 	if *fast >= *slow {
@@ -81,7 +119,39 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	client := moex.New(20 * time.Second)
+	// Блок данных/исполнения: устойчивый клиент к бирже (таймаут + ретраи + RPS).
+	client := moex.NewResilient(20*time.Second,
+		datacenter.RetryOpts{Attempts: *retries, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second},
+		*rps)
+
+	// Блок рисков: конфиг из флагов + «чёрные» даты.
+	riskCfg := risk.DefaultConfig()
+	riskCfg.PerTradeRisk = *riskPerTrade
+	riskCfg.MaxPosShare = *riskMaxPosShare
+	riskCfg.UseVolStop = *riskUseVolStop
+	riskCfg.StopPct = *riskStopPct
+	riskCfg.TakePct = *riskTakePct
+	riskCfg.MaxDailyLoss = *riskMaxDaily
+	riskCfg.TradeOnGap = *tradeOnGap
+	if *blackoutFile != "" {
+		riskCfg.Blackouts = readDates(*blackoutFile)
+	}
+	riskEng := risk.New(riskCfg)
+
+	// Блок исполнения: модель комиссий/спреда/скольжения.
+	costModel := execution.CostModel{CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct}
+
+	// Блок внутридневной торговли: принудительный выход до закрытия торгового дня.
+	var iday *intraday.Session
+	if *intradayFlag {
+		idayCfg := intraday.DefaultConfig()
+		for _, t := range strings.Split(*intradayHold, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				idayCfg.HoldOvernight = append(idayCfg.HoldOvernight, t)
+			}
+		}
+		iday = intraday.New(idayCfg)
+	}
 
 	var ind strategy.Indicator
 	switch *strategyName {
@@ -98,21 +168,16 @@ func main() {
 		os.Exit(2)
 	}
 
-	fmt.Printf("%sОнлайн-советник tradertip%s\n", colorYellow, colorReset)
-	fmt.Printf("Бумага: %s | интервал свечи: %d мин | стратегия: %s | опрос каждые %d с\n\n",
-		strings.ToUpper(*ticker), *interval, *strategyName, *refresh)
-
-	// Автоторговля и/или web-дашборд требуют список акций, бумажный портфель
-	// для ручных операций UI и брокера (paper | tinkoff) для движка.
-	var err error
-	stocks := []Stock(nil)
-	if *webFlag || *tradeFlag {
-		stocks, err = loadStocks(*configPath)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+	// Список акций грузим всегда: по нему работают web-дашборд, автоторговля и бэктест.
+	stocks, err := loadStocks(*configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
+
+	fmt.Printf("%sОнлайн-советник tradertip%s\n", colorYellow, colorReset)
+	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | стратегия: %s | опрос каждые %d с\n\n",
+		len(stocks), *interval, *strategyName, *refresh)
 
 	var br broker.Broker
 	var jn *broker.Journal
@@ -194,7 +259,8 @@ func main() {
 	if *webFlag {
 		var eng *Engine
 		if *tradeFlag && br != nil {
-			eng = NewEngine(engCfg, br, jn)
+			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
+			eng.SetIntraday(iday)
 			go runTrade(ctx, client, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
@@ -205,99 +271,163 @@ func main() {
 
 	// Режим чистого автотрейдера (без web-интерфейса).
 	if *tradeFlag && br != nil {
-		runTrade(ctx, client, ind, stocks, NewEngine(engCfg, br, jn),
+		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
+		eng.SetIntraday(iday)
+		runTrade(ctx, client, ind, stocks, eng,
 			time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		return
 	}
 
-	// Ранняя проверка тикера: выводим название и последнюю цену до цикла.
-	if price, name, err := client.LastPrice(ctx, *ticker); err != nil {
-		fmt.Printf("предупреждение: %v\n", err)
-	} else {
-		fmt.Printf("Последняя цена %s: %.2f ₽ (%s)\n\n", *ticker, price, name)
-	}
-
-	// Режим бэктеста: загружаем историю, прогоняем стратегию и выходим.
+	// Режим бэктеста/валидации по всему списку: дневные свечи по каждой бумаге,
+	// комиссии, OOS, сводка по списку и Monte Carlo по агрегированным сделкам.
 	if *backtestFlag {
-		candles, err := client.Candles(ctx, *ticker, *interval, time.Now().AddDate(0, 0, -*daysBack), time.Now())
-		if err != nil {
-			fmt.Printf("ошибка загрузки данных: %v\n", err)
-			os.Exit(1)
+		from := time.Now().AddDate(0, 0, -365**btYears)
+		type btOut struct {
+			ticker, name string
+			label        string // ошибка загрузки/пустые данные
+			res          *backtest.Result
+			candles      int
 		}
-		Backtest(ind, candles)
+		outs := make([]btOut, len(stocks))
+		var wg sync.WaitGroup
+		for i, s := range stocks {
+			wg.Add(1)
+			i, s := i, s
+			go func() {
+				defer wg.Done()
+				outs[i].ticker, outs[i].name = s.Ticker, s.Name
+				candles, err := client.Candles(ctx, s.Ticker, 1440, from, time.Now())
+				if err != nil {
+					outs[i].label = "ошибка: " + err.Error()
+					return
+				}
+				params := backtest.Params{
+					Initial: 100_000,
+					Cost:    execution.CostModel{CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct},
+				}
+				if *btOOS > 0 {
+					params.OOSFrac = *btOOS
+				}
+				if *intradayFlag {
+					params.Intraday = true
+					params.HoldOvernight = holdOvernight(*intradayHold, s.Ticker)
+				}
+				outs[i].res = backtest.Run(ind, candles, params)
+				outs[i].candles = len(candles)
+			}()
+		}
+		wg.Wait()
+
+		var rets []float64
+		var allTrades []backtest.Trade
+		totalTrades, done := 0, 0
+		var retSum float64
+		for _, o := range outs {
+			if o.res == nil || o.candles == 0 {
+				fmt.Printf("\n%s── %s (%s): %s%s\n", colorYellow, o.ticker, o.name, o.label, colorReset)
+				continue
+			}
+			fmt.Printf("\n%s═══════ %s (%s) ═══════%s\n", colorYellow, o.ticker, o.name, colorReset)
+			printReport(o.res.Full)
+			if o.res.OOS.Trades > 0 {
+				printReport(o.res.OOS)
+			}
+			done++
+			retSum += o.res.Full.TotalRetPct
+			totalTrades += o.res.Full.Trades
+			rets = append(rets, o.res.Full.TotalRetPct)
+			allTrades = append(allTrades, o.res.Trades...)
+		}
+
+		// Сводка по рынку: средняя/медианная доходность стратегии и доля прибыльных.
+		if done > 0 {
+			sort.Float64s(rets)
+			avg := retSum / float64(done)
+			med := rets[len(rets)/2]
+			if len(rets)%2 == 0 {
+				med = (rets[len(rets)/2-1] + rets[len(rets)/2]) / 2
+			}
+			prof := 0
+			for _, r := range rets {
+				if r > 0 {
+					prof++
+				}
+			}
+			fmt.Printf("\n%s─── Сводка по рынку (%d бумаг) ───%s\n", colorYellow, done, colorReset)
+			fmt.Printf("Средняя доходность стратегии: %+.2f%% | медиана: %+.2f%%\n", avg, med)
+			fmt.Printf("Прибыльных стратегий: %d из %d (%.0f%%)\n", prof, done, float64(prof)/float64(done)*100)
+			fmt.Printf("Суммарно сделок: %d\n", totalTrades)
+		} else {
+			fmt.Println("\nБэктест: данные не получены ни по одной бумаге.")
+		}
+
+		if *btMC > 0 && len(allTrades) > 0 {
+			mc := backtest.MonteCarlo(allTrades, 100_000.0, *btMC, 0.3, 42)
+			fmt.Printf("\n%sMonte Carlo (%d симуляций по %d сделкам всего списка, bootstrap)%s\n",
+				colorYellow, mc.Runs, len(allTrades), colorReset)
+			fmt.Printf("Слив депозита (финал <= 30%% старта): %.2f%%\n", mc.RuinPct)
+			fmt.Printf("Макс. просадка: 5-й перцентиль %.2f%% | 95-й перцентиль (худший случай) %.2f%%\n",
+				mc.MCDD5*100, mc.MCDD95*100)
+			fmt.Printf("Медианная итоговая доходность: %+.2f%%\n", mc.MedRet)
+		} else if *btMC > 0 {
+			fmt.Println("\nMonte Carlo пропущен: нет закрытых сделок.")
+		}
 		return
 	}
 
-	first := true
-	for {
-		if !first {
-			fmt.Print(clearScreen)
-			fmt.Printf("%sОнлайн-советник tradertip • %s %s%s\n",
-				colorYellow, strings.ToUpper(*ticker), time.Now().Format("15:04:05"), colorReset)
-		}
-		first = false
-
-		run(ctx, client, ind, *ticker, *interval, *daysBack)
-		if *once {
-			return
-		}
-		fmt.Printf("\n(обновление каждые %d с; Ctrl+C — выход)\n", *refresh)
-
-		select {
-		case <-ctx.Done():
-			fmt.Println("\nЗавершение.")
-			return
-		case <-time.After(time.Duration(*refresh) * time.Second):
-		}
-	}
+	// Если ни web, ни автоторговля, ни бэктест не заданы — петли одной бумаги
+	// больше нет: все режимы работают по списку акций.
+	fmt.Println("Укажите режим работы:")
+	fmt.Println("  --web          — веб-дашборд по всем бумагам списка")
+	fmt.Println("  --trade        — автоторговля (по всем бумагам), обычно вместе с --web")
+	fmt.Println("  --backtest     — бэктест по всем бумагам списка")
+	fmt.Println("Список бумаг: --config <file.json> (по умолчанию — 80 ликвидных компаний).")
 }
 
-// run — один цикл: загружает свечи, считает индикаторы и печатает сигнал.
-func run(ctx context.Context, client *moex.Client, ind strategy.Indicator, ticker string, interval, daysBack int) {
-	from := time.Now().AddDate(0, 0, -daysBack)
-	candles, err := client.Candles(ctx, ticker, interval, from, time.Now())
-	if err != nil {
-		fmt.Printf("ошибка загрузки данных: %v\n", err)
-		return
-	}
+// printReport печатает метрики бэктест-отчёта (полный или OOS).
+func printReport(r backtest.Report) {
+	fmt.Printf("\n%sБэктест: %s%s\n", colorYellow, r.Label, colorReset)
+	fmt.Printf("Капитал: %.2f → %.2f (%+.2f%%)\n", 100_000.0, r.Capital, r.TotalRetPct)
+	fmt.Printf("Buy&Hold за период: %+.2f%%\n", r.BuyHoldPct)
+	fmt.Printf("Сделок: %d | выигрышных: %d (win rate %.1f%%) | profit factor %s\n",
+		r.Trades, r.Wins, r.WinRate, pfStr(r.ProfitFactor))
+	fmt.Printf("Макс. просадка: %.2f%% | Sharpe (год.): %.2f\n", r.MaxDrawdown*100, r.Sharpe)
+}
 
-	prices := make([]float64, 0, len(candles))
-	lastVolume := 0
-	lastTime := time.Time{}
-	for _, c := range candles {
-		prices = append(prices, c.Close)
-		if c.Begin.After(lastTime) {
-			lastTime = c.Begin
-			lastVolume = c.Volume
+func pfStr(v float64) string {
+	if math.IsInf(v, 1) {
+		return "∞"
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+// holdOvernight — держать ли тикер через ночь во внутридневном режиме бэктеста
+// (тикер есть в списке --intraday-hold, без учёта регистра).
+func holdOvernight(list, ticker string) bool {
+	for _, t := range strings.Split(list, ",") {
+		if strings.ToUpper(strings.TrimSpace(t)) == strings.ToUpper(ticker) {
+			return true
 		}
 	}
+	return false
+}
 
-	if len(prices) == 0 {
-		fmt.Println("свечей за выбранный период нет (рынок может быть закрыт).")
-		return
+// readDates читает «чёрные» даты из файла (по одной YYYY-MM-DD на строку; # — комментарий).
+func readDates(path string) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "предупреждение: не прочитан файл «чёрных» дат %s: %v\n", path, err)
+		return nil
 	}
-
-	sig, reason := ind.Signal(prices)
-	last := prices[len(prices)-1]
-	change := 0.0
-	if len(prices) > 1 {
-		change = (last - prices[len(prices)-2]) / prices[len(prices)-2] * 100
+	var out []string
+	for _, ln := range strings.Split(string(data), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" || strings.HasPrefix(ln, "#") {
+			continue
+		}
+		out = append(out, ln)
 	}
-
-	switch sig {
-	case strategy.Buy:
-		fmt.Printf("%sСигнал: %s %s\n", colorGreen, sig, colorReset)
-	case strategy.Sell:
-		fmt.Printf("%sСигнал: %s %s\n", colorRed, sig, colorReset)
-	default:
-		fmt.Printf("%sСигнал: %s %s\n", colorYellow, sig, colorReset)
-	}
-
-	fmt.Printf("Цена: %.2f ₽ (%.2f%% за свечу)\n", last, change)
-	fmt.Printf("Обоснование: %s\n", reason)
-	if !lastTime.IsZero() {
-		fmt.Printf("Последняя свеча: %s (объём %d)\n", lastTime.Format("2006-01-02 15:04"), lastVolume)
-	}
+	return out
 }
 
 // resolveToken определяет API-токен по приоритету: флаг --token, затем файл

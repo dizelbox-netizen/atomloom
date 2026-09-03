@@ -411,6 +411,216 @@ type ordersResp struct {
 	Recent  []broker.Entry  `json:"recent"`  // последние события журнала
 }
 
+// riskResp — состояние рискового движка для карточки «Риски» в UI.
+type riskResp struct {
+	Halted       bool    `json:"halted"` // робот остановлен до конца дня
+	Reason       string  `json:"reason,omitempty"`
+	DayPnL       float64 `json:"dayPnl"` // дневная просадка/прибыль, доля
+	MaxDailyLoss float64 `json:"maxDailyLoss"`
+	MaxPosShare  float64 `json:"maxPosShare"`
+	PerTradeRisk float64 `json:"perTradeRisk"`
+	Intraday     bool    `json:"intraday"`               // включён внутридневной режим
+	IntradayNote string  `json:"intradayNote,omitempty"` // человекочитаемая строка режима
+}
+
+func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if d.eng == nil {
+		_ = json.NewEncoder(w).Encode(riskResp{})
+		return
+	}
+	st := d.eng.RiskState()
+	cfg := d.eng.RiskConfig()
+	resp := riskResp{
+		Halted:       st.Halted,
+		Reason:       st.HaltReason,
+		DayPnL:       st.DayPnL,
+		MaxDailyLoss: cfg.MaxDailyLoss,
+		MaxPosShare:  cfg.MaxPosShare,
+		PerTradeRisk: cfg.PerTradeRisk,
+	}
+	if iday := d.eng.Intraday(); iday != nil && iday.Config().Enabled {
+		resp.Intraday = true
+		resp.IntradayNote = iday.Summary()
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// ---- Сводка рынка и подготовка заявок (/api/market) ----
+
+// marketBreadth — широта рынка: сколько бумаг на покупку/продажу/держание.
+type marketBreadth struct {
+	Buy, Sell, Hold, Total int
+}
+
+// marketVol — сводные характеристики волатильности, %.
+type marketVol struct {
+	Avg     float64 // средняя реализованная волатильность по бумагам
+	Max     float64 // максимальная
+	MostVol string  // тикер с максимальной волатильностью
+}
+
+// prepResp — подготовка заявки по одной бумаге в реальном времени: что движок
+// собирается сделать и на какой стадии (готова / ждёт / причина пропуска).
+type prepResp struct {
+	Ticker     string  `json:"ticker"`
+	Name       string  `json:"name"`
+	Action     string  `json:"action"` // купить | продать | держать
+	Stage      string  `json:"stage"`  // готова / набюдение / причина пропуска
+	Ready      bool    `json:"ready"`  // готова ли заявка к исполнению сейчас
+	Score      float64 `json:"score"`  // композитный балл силы [-1,1]
+	Signal     string  `json:"signal"` // ПОКУПАТЬ | ПРОДАВАТЬ | НЕ ТОРГОВАТЬ
+	Regime     string  `json:"regime,omitempty"`
+	Vol        float64 `json:"vol,omitempty"` // волатильность, %
+	BuyLimit   float64 `json:"buyLimit,omitempty"`
+	SellLimit  float64 `json:"sellLimit,omitempty"`
+	StopLoss   float64 `json:"stopLoss,omitempty"`
+	TakeProfit float64 `json:"takeProfit,omitempty"`
+	BuyBudget  float64 `json:"buyBudget,omitempty"`
+	Reason     string  `json:"reason,omitempty"`
+}
+
+// marketResp — сводка рынка: настроение (бычий/медвежий), волатильность,
+// режимы и подготовка заявок по всему списку.
+type marketResp struct {
+	Updated   time.Time      `json:"updated"`
+	Mood      string         `json:"mood"`      // бычий | медвежий | нейтральный | нет данных
+	MoodScore float64        `json:"moodScore"` // взвешенный балл рынка в [-1,1]
+	Breadth   marketBreadth  `json:"breadth"`
+	Vol       marketVol      `json:"vol"`
+	Regimes   map[string]int `json:"regimes"` // тренд/боковик/волатильность
+	TopBuy    string         `json:"topBuy,omitempty"`
+	TopSell   string         `json:"topSell,omitempty"`
+	Prep      []prepResp     `json:"prep"`
+}
+
+func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
+	d.mu.RLock()
+	quotes := d.quotes
+	free := d.freeCapital
+	d.mu.RUnlock()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(marketSummary(quotes, free, d.eng))
+}
+
+// marketSummary агрегирует котировки в сводку рынка и список подготовки заявок.
+// eng может быть nil (web-режим без автоторговли) — тогда гейты движка не
+// учитываются, карточка работает по котировкам и свободному капиталу.
+func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {
+	resp := marketResp{Updated: time.Now(), Regimes: map[string]int{}}
+	var valid, volN int
+	var moodSum, volSum, volMax, topBuyScore, topSellScore float64
+	topBuyScore, topSellScore = -2, 2
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		valid++
+		resp.Breadth.Total++
+		switch q.Signal {
+		case strategy.Buy:
+			resp.Breadth.Buy++
+			moodSum += q.Score
+			if q.Score > topBuyScore {
+				topBuyScore = q.Score
+				resp.TopBuy = q.Ticker
+			}
+		case strategy.Sell:
+			resp.Breadth.Sell++
+			moodSum += q.Score
+			if q.Score < topSellScore {
+				topSellScore = q.Score
+				resp.TopSell = q.Ticker
+			}
+		default:
+			resp.Breadth.Hold++
+		}
+		resp.Regimes[q.Regime]++
+		if q.Volatility > 0 {
+			volN++
+			volSum += q.Volatility
+			if q.Volatility > volMax {
+				volMax = q.Volatility
+				resp.Vol.MostVol = q.Ticker
+			}
+		}
+	}
+	if valid > 0 {
+		resp.MoodScore = moodSum / float64(valid)
+		resp.Vol.Avg = volSum / float64(volN)
+		resp.Vol.Max = volMax
+		switch {
+		case resp.MoodScore >= 0.15:
+			resp.Mood = "бычий"
+		case resp.MoodScore <= -0.15:
+			resp.Mood = "медвежий"
+		default:
+			resp.Mood = "нейтральный"
+		}
+	}
+	resp.Prep = prepList(quotes, free, eng)
+	return resp
+}
+
+// prepList строит «подготовку заявок» по каждой бумаге: действие и текущую стадию
+// (готова к исполнению либо причина ожидания/пропуска).
+func prepList(quotes []Quote, free float64, eng *Engine) []prepResp {
+	halted, haltReason := false, ""
+	entryOK, entryWhy := true, ""
+	now := time.Now()
+	if eng != nil {
+		st := eng.RiskState()
+		halted = st.Halted
+		haltReason = st.HaltReason
+		if iday := eng.Intraday(); iday != nil {
+			if ok, why := iday.EntryAllowed(now); !ok {
+				entryOK = false
+				entryWhy = why
+			}
+		}
+	}
+
+	out := make([]prepResp, 0, len(quotes))
+	for i := range quotes {
+		q := &quotes[i]
+		p := prepResp{Ticker: q.Ticker, Name: q.Name, Score: q.Score, Signal: string(q.Signal),
+			Regime: q.Regime, Vol: q.Volatility, BuyLimit: q.BuyLimit, SellLimit: q.SellLimit,
+			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit, BuyBudget: q.BuyBudget, Reason: q.Reason}
+		if q.Error != "" || q.Price <= 0 {
+			p.Action, p.Stage = "—", "нет данных"
+			out = append(out, p)
+			continue
+		}
+		switch q.Signal {
+		case strategy.Buy:
+			p.Action = "купить"
+			if q.Held > 0 {
+				p.Stage = "уже в портфеле"
+			} else if halted {
+				p.Stage = "пауза по риску: " + haltReason
+			} else if !entryOK {
+				p.Stage = "вход закрыт: " + entryWhy
+			} else if free <= 0 || q.BuyBudget <= 0 {
+				p.Stage = "нет свободного капитала"
+			} else {
+				p.Stage, p.Ready = "готова", true
+			}
+		case strategy.Sell:
+			p.Action = "продать"
+			if q.Held <= 0 {
+				p.Stage = "не в портфеле"
+			} else {
+				p.Stage, p.Ready = "готова", true
+			}
+		default:
+			p.Action, p.Stage = "держать", "наблюдение"
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 	resp := ordersResp{Live: d.liveBroker()}
 	if d.eng != nil {
@@ -504,6 +714,8 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux.HandleFunc("/api/buy", d.apiPostHandler(d.handleBuy))
 	mux.HandleFunc("/api/sell", d.apiPostHandler(d.handleSell))
 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
+	mux.HandleFunc("/api/risk", d.apiRiskHandler)
+	mux.HandleFunc("/api/market", d.apiMarketHandler)
 	mux.HandleFunc("/api/orders", d.apiOrdersHandler)
 	mux.HandleFunc("/api/orders/confirm", d.apiOrderConfirmHandler)
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)

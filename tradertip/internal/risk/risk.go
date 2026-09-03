@@ -1,0 +1,209 @@
+// Пакет risk — блок управления рисками (самый важный). Предоставляет чистую
+// логику и потокобезопасный движок состояния, чтобы робот не «разорился» даже
+// при прибыльной стратегии:
+//
+//   - гарантированные стоп-лосс и тейк-профит на каждую сделку;
+//   - лимит размера позиции (% капитала на 1 сделку + риск на сделку);
+//   - дневной circuit breaker — стоп всего робота при просадке за день;
+//   - запрет входа, когда рынок закрыт или на «чёрной» дате (отсечки, ЦБ).
+package risk
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MSK — часовой пояс торгов Московской биржи.
+var MSK = time.FixedZone("MSK", 3*60*60)
+
+// Config — настройки рискового движка.
+type Config struct {
+	MaxPosShare  float64  // верхний лимит на размер позиции, доля капитала (0..1)
+	PerTradeRisk float64  // риск на сделку, доля капитала (0.01 => 1% теряем при стопе)
+	UseVolStop   bool     // считать стоп/тейк из волатильности (вместо фиксированных %)
+	StopPct      float64  // стоп в долях цены, если UseVolStop=false (0.05 => 5%)
+	TakePct      float64  // тейк в долях цены, если UseVolStop=false
+	MaxDailyLoss float64  // дневная просадка, при которой робот останавливается (0..1)
+	TradeOnGap   bool     // разрешить вход, когда рынок формально закрыт (по умолч. false)
+	Blackouts    []string // «чёрные» даты YYYY-MM-DD: не открывать новые позиции
+}
+
+// DefaultConfig — безопасные значения по умолчанию.
+func DefaultConfig() Config {
+	return Config{
+		MaxPosShare:  0.2,  // не более 20% капитала в одной бумаге
+		PerTradeRisk: 0.01, // рискуем 1% капитала на сделку
+		UseVolStop:   true,
+		StopPct:      0.05,
+		TakePct:      0.15,
+		MaxDailyLoss: 0.03, // просадка -3% за день => стоп всего робота
+	}
+}
+
+// State — текущее состояние рискового движка (меняется со временем).
+type State struct {
+	Day           time.Time // дата (по МСК), к которой относятся показатели дня
+	DayStart      float64   // капитал на старте дня
+	DayPnL        float64   // дневная просадка/прибыль, доля от DayStart
+	Halted        bool      // робот остановлен до конца дня
+	HaltReason    string
+	OpenPositions int // число открытых позиций (контроль лимита портфеля)
+}
+
+// EntryResult — результат проверки разрешённости входа.
+type EntryResult struct {
+	Allow  bool
+	Reason string // причина отказа (пусто, если разрешено)
+}
+
+// Engine — потокобезопасный рисковый движок с конфигом и состоянием.
+type Engine struct {
+	mu  sync.Mutex
+	cfg Config
+	st  State
+}
+
+// New создаёт рисковый движок с конфигом.
+func New(cfg Config) *Engine { return &Engine{cfg: cfg} }
+
+// Config возвращает копию конфига.
+func (e *Engine) Config() Config {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg
+}
+
+// State возвращает копию состояния.
+func (e *Engine) State() State {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.st
+}
+
+// Update обновляет состояние на основе текущего капитала. Следит за сменой дня,
+// считает дневную просадку и включает circuit breaker при превышении MaxDailyLoss.
+func (e *Engine) Update(equity float64, now time.Time) State {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	day := now.In(MSK)
+	dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, MSK)
+
+	if e.st.Day.IsZero() || !e.st.Day.Equal(dayStart) {
+		// Новый день: сбрасываем дневной счётчик.
+		e.st = State{Day: dayStart, DayStart: equity, OpenPositions: e.st.OpenPositions}
+	}
+	if e.st.DayStart <= 0 {
+		e.st.DayStart = equity
+	}
+	e.st.Day = dayStart
+	e.st.DayPnL = (equity - e.st.DayStart) / e.st.DayStart
+	if e.cfg.MaxDailyLoss > 0 && e.st.DayPnL <= -e.cfg.MaxDailyLoss {
+		e.st.Halted = true
+		e.st.HaltReason = fmt.Sprintf("дневной лимит просадки: %.2f%% (порог -%.0f%%)",
+			e.st.DayPnL*100, e.cfg.MaxDailyLoss*100)
+	}
+	return e.st
+}
+
+// CanEnter проверяет, разрешён ли вход в новый рынок сейчас.
+func (e *Engine) CanEnter(now time.Time) EntryResult {
+	e.mu.Lock()
+	halted, reason := e.st.Halted, e.st.HaltReason
+	tradeOnGap := e.cfg.TradeOnGap
+	blackouts := e.cfg.Blackouts
+	e.mu.Unlock()
+
+	if halted {
+		return EntryResult{false, "робот остановлен: " + reason}
+	}
+	if !tradeOnGap && !MarketOpen(now) {
+		return EntryResult{false, "рынок закрыт (вход только в торговые часы МСК 10:00–18:50)"}
+	}
+	if b := blackoutOn(blackouts, now); b != "" {
+		return EntryResult{false, "чёрная дата: " + b}
+	}
+	return EntryResult{true, ""}
+}
+
+// PositionSize считает размер позиции: риск-ориентированный (теряем PerTradeRisk
+// капитала при срабатывании стопа на stopDist) и ограниченный сверху MaxPosShare
+// свободного капитала. Возвращает число акций и человекочитаемое обоснование.
+func (e *Engine) PositionSize(price, stopDist, free float64) (int, string) {
+	e.mu.Lock()
+	cfg := e.cfg
+	e.mu.Unlock()
+	return positionSize(cfg, price, stopDist, free)
+}
+
+// positionSize — чистая версия расчёта размера позиции.
+func positionSize(cfg Config, price, stopDist, free float64) (int, string) {
+	if price <= 0 || free <= 0 || stopDist <= 0 {
+		return 0, "недостаточно данных для расчёта размера"
+	}
+	// Риск-ориентированный размер: капитал на сделку = free*PerTradeRisk.
+	riskAmount := free * cfg.PerTradeRisk
+	shares := int(riskAmount / (price * stopDist))
+	// Ограничение сверху долей капитала на одну позицию.
+	maxShares := int(free * cfg.MaxPosShare / price)
+	if shares > maxShares {
+		shares = maxShares
+	}
+	if shares <= 0 {
+		return 0, "размер позиции меньше одной акции"
+	}
+	reason := fmt.Sprintf("риск %.0f%% кап. на сделку, стоп %.1f%% → %d шт (лимит %.0f%%/кап)",
+		cfg.PerTradeRisk*100, stopDist*100, shares, cfg.MaxPosShare*100)
+	return shares, reason
+}
+
+// Stops возвращает гарантированные стоп-лосс и тейк-профит для сделки по цене
+// price. Если UseVolStop и задана волатильность v>0 — из неё (2×/3×), иначе из
+// фиксированных процентов.
+func (e *Engine) Stops(price, vol float64) (stop, take float64) {
+	e.mu.Lock()
+	cfg := e.cfg
+	e.mu.Unlock()
+	return stops(cfg, price, vol)
+}
+
+func stops(cfg Config, price, vol float64) (stop, take float64) {
+	var stopPct, takePct float64
+	if cfg.UseVolStop && vol > 0 {
+		stopPct, takePct = 2*vol, 3*vol
+	} else {
+		stopPct, takePct = cfg.StopPct, cfg.TakePct
+	}
+	if stopPct <= 0 {
+		stopPct = 0.05
+	}
+	if takePct <= 0 {
+		takePct = 0.15
+	}
+	return price * (1 - stopPct), price * (1 + takePct)
+}
+
+// MarketOpen возвращает true, если биржа MOEX сейчас в торговые часы:
+// пн–пт, 10:00–18:50 по МСК.
+func MarketOpen(t time.Time) bool {
+	msk := t.In(MSK)
+	wd := msk.Weekday()
+	if wd == time.Saturday || wd == time.Sunday {
+		return false
+	}
+	minutes := msk.Hour()*60 + msk.Minute()
+	const openMin, closeMin = 10 * 60, 18*60 + 50
+	return minutes >= openMin && minutes <= closeMin
+}
+
+// blackoutOn возвращает «чёрную» дату из списка, совпадающую с t (пусто — нет).
+func blackoutOn(dates []string, t time.Time) string {
+	key := t.In(MSK).Format("2006-01-02")
+	for _, d := range dates {
+		if strings.TrimSpace(d) == key {
+			return key
+		}
+	}
+	return ""
+}
