@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tradertip — онлайн-советник</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --border: #242833;
+    --text: #e6e8ec;
+    --muted: #8b93a3;
+    --green: #1ec876;
+    --green-bg: rgba(30,200,118,.12);
+    --red: #ff4d5a;
+    --red-bg: rgba(255,77,90,.12);
+    --amber: #f5b942;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
+  h1 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: .2px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .statusline { display:flex; align-items:center; gap:10px; color: var(--muted); font-size: 13px; margin: 6px 0 20px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+  .legend { display:flex; gap:16px; margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
+  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  .legend i { width:10px; height:10px; border-radius:3px; display:inline-block; }
+
+  table { width:100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+  thead th {
+    text-align:left; font-weight: 600; color: var(--muted); font-size: 12px;
+    text-transform: uppercase; letter-spacing:.4px; padding: 10px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    position: sticky; top: 0; z-index: 2;
+  }
+  tbody td { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tbody tr { transition: background .2s; }
+  tr.buy { background: var(--green-bg); }
+  tr.sell { background: var(--red-bg); }
+  tr:hover { filter: brightness(1.06); }
+
+  .co { display:flex; flex-direction:column; }
+  .co .ticker { font-weight:700; }
+  .co .meta { color: var(--muted); font-size: 12px; }
+  .price { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .num { font-variant-numeric: tabular-nums; }
+  .badge {
+    display:inline-block; padding: 3px 10px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap;
+  }
+  .badge.buy { background: var(--green); color: #04220f; }
+  .badge.sell { background: var(--red); color: #2a0409; }
+  .badge.hold { background: var(--panel); color: var(--muted); border: 1px solid var(--border); }
+  .lim { display:flex; flex-direction:column; }
+  .lim .arr { font-size: 11px; color: var(--muted); }
+  .lim.buy .arr { color: var(--green); }
+  .lim.sell .arr { color: var(--red); }
+  .err { color: var(--red); font-size: 12.5px; }
+  .empty { color: var(--muted); text-align:center; padding: 40px 0; }
+  footer { margin-top: 26px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>tradertip</h1>
+    <span class="sub">онлайн-советник по акциям российского рынка</span>
+  </header>
+  <div class="statusline">
+    <span class="dot" id="dot"></span>
+    <span id="updated">загрузка…</span>
+    <span id="strategy"></span>
+  </div>
+  <div class="legend">
+    <span><i style="background:var(--green-bg);border:1px solid var(--green)"></i> покупать</span>
+    <span><i style="background:var(--red-bg);border:1px solid var(--red)"></i> продавать</span>
+    <span><i style="background:var(--panel);border:1px solid var(--border)"></i> не торговать</span>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Компания</th>
+        <th>Отрасль</th>
+        <th style="text-align:right">Цена</th>
+        <th style="text-align:right">Реком. покупка</th>
+        <th style="text-align:right">Реком. продажа</th>
+        <th>Сигнал</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p class="empty" id="empty" hidden>Данные ещё не загружены…</p>
+
+  <footer>
+    Рекомендуемые цены даны для лимитной заявки: покупка — чуть ниже рынка, продажа — чуть
+    выше, чтобы заявка получила приоритет исполнения. Инструмент носит образовательный
+    характер и не является инвестиционной рекомендацией.
+  </footer>
+</div>
+
+<script>
+"use strict";
+const ROWS = document.getElementById("rows");
+const EMPTY = document.getElementById("empty");
+const UPD = document.getElementById("updated");
+const DOT = document.getElementById("dot");
+const STRAT = document.getElementById("strategy");
+const prev = {};   // тикер → предыдущий сигнал (для звука)
+
+/* --- звуки: разные для покупки и продажи (WebAudio, без файлов) --- */
+let actx = null;
+function tone(kind) {
+  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === "suspended") actx.resume();
+  const t = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.connect(g); g.connect(actx.destination);
+  o.type = "sine";
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.22, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+  if (kind === "buy") {   // восходящая нота
+    o.frequency.setValueAtTime(392, t);
+    o.frequency.exponentialRampToValueAtTime(784, t + 0.28);
+  } else {                // нисходящая нота
+    o.frequency.setValueAtTime(784, t);
+    o.frequency.exponentialRampToValueAtTime(330, t + 0.28);
+  }
+  o.start(t); o.stop(t + 0.35);
+}
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  if (typeof text === "string") td.textContent = text;
+  return td;
+}
+
+/* точность под цену: у дешёвых бумаг больше знаков (как в бэкенде) */
+function fmtNum(v) {
+  if (v >= 10) return v.toFixed(2);
+  if (v >= 1) return v.toFixed(3);
+  return v.toFixed(4);
+}
+
+function render(list) {
+  ROWS.innerHTML = "";
+  EMPTY.hidden = list.length > 0;
+  let changed = false;
+  for (const q of list) {
+    // звук при изменении сигнала
+    const old = prev[q.ticker];
+    if (old && old !== q.signal) {
+      if (q.signal === "ПОКУПАТЬ") tone("buy");
+      else if (q.signal === "ПРОДАВАТЬ") tone("sell");
+      changed = true;
+    }
+    prev[q.ticker] = q.signal;
+
+    const tr = document.createElement("tr");
+    const cls = q.signal === "ПОКУПАТЬ" ? "buy" : q.signal === "ПРОДАВАТЬ" ? "sell" : "";
+    if (cls) tr.className = cls;
+
+    const co = document.createElement("div"); co.className = "co";
+    const tk = document.createElement("div"); tk.className = "ticker"; tk.textContent = q.ticker;
+    const nm = document.createElement("div"); nm.className = "meta"; nm.textContent = q.name;
+    co.append(tk, nm);
+    const tTicker = document.createElement("td"); tTicker.append(co);
+    tr.appendChild(tTicker);
+    tr.appendChild(cell(q.sector, "meta"));
+
+    if (q.error) {
+      tr.appendChild(cell("—", "num"));
+      tr.appendChild(cell("—", "num"));
+      tr.appendChild(cell("—", "num"));
+      const tErr = document.createElement("td");
+      const er = document.createElement("span"); er.className = "err"; er.textContent = q.error;
+      tErr.append(er);
+      tr.appendChild(tErr);
+    } else {
+      tr.appendChild(cell(fmtNum(q.price), "price num"));
+
+      const lb = document.createElement("td"); lb.className = "lim buy num";
+      lb.innerHTML = `<span class="arr">▲ ниже рынка</span> ` + fmtNum(q.buyLimit);
+      tr.appendChild(lb);
+
+      const ls = document.createElement("td"); ls.className = "lim sell num";
+      ls.innerHTML = `<span class="arr">▶ выше рынка</span> ` + fmtNum(q.sellLimit);
+      tr.appendChild(ls);
+
+      const tSig = document.createElement("td");
+      const b = document.createElement("span");
+      const sigCls = q.signal === "ПОКУПАТЬ" ? "buy" : q.signal === "ПРОДАВАТЬ" ? "sell" : "hold";
+      b.className = "badge " + sigCls;
+      b.textContent = q.signal;
+      b.title = q.reason;
+      tSig.append(b);
+      tr.appendChild(tSig);
+    }
+    ROWS.appendChild(tr);
+  }
+  if (changed && document.hidden === false) {
+    /* звук уже проигран выше (один раз на тикер) */
+  }
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/quotes");
+    const list = await r.json();
+    render(list);
+    UPD.textContent = "обновлено: " + new Date().toLocaleTimeString("ru-RU");
+    DOT.style.background = "var(--green)";
+  } catch (e) {
+    UPD.textContent = "ошибка соединения — повтор…";
+    DOT.style.background = "var(--red)";
+  }
+}
+load();
+setInterval(load, 5000);
+
+/* показать стратегию из URL (?strategy=), если передана */
+const qs = new URLSearchParams(location.search);
+if (qs.get("strategy")) STRAT.textContent = "стратегия: " + qs.get("strategy");
+</script>
+</body>
+</html>

@@ -1,0 +1,227 @@
+// Package moex предоставляет клиент к публичному API Московской биржи (ISS).
+// Источник: https://iss.moex.com — бесплатный, без авторизации.
+package moex
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+const issBase = "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities"
+
+// Candle — одна свеча (временной интервал OHLC).
+type Candle struct {
+	Open   float64
+	Close  float64
+	High   float64
+	Low    float64
+	Volume int
+	Begin  time.Time
+}
+
+// Client — HTTP-клиент к MOEX ISS.
+type Client struct {
+	http *http.Client
+}
+
+// New создаёт клиента с заданным таймаутом на запрос.
+func New(timeout time.Duration) *Client {
+	return &Client{http: &http.Client{Timeout: timeout}}
+}
+
+// LastPrice возвращает последнюю цену (LAST) и название бумаги по тикеру.
+func (c *Client) LastPrice(ctx context.Context, ticker string) (price float64, shortName string, err error) {
+	resp, err := c.get(ctx, ticker+".json", url.Values{
+		"iss.meta":           {"off"},
+		"iss.only":           {"securities,marketdata"},
+		"columns":            {"SECID,SHORTNAME,LAST"},
+		"marketdata.columns": {"SECID,LAST"},
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+
+	var doc struct {
+		MarketData struct {
+			Data [][]any `json:"data"`
+		} `json:"marketdata"`
+		Securities struct {
+			Data [][]any `json:"data"`
+		} `json:"securities"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return 0, "", fmt.Errorf("decode quote: %w", err)
+	}
+	if len(doc.MarketData.Data) == 0 || len(doc.MarketData.Data[0]) < 2 {
+		return 0, "", fmt.Errorf("тикер %q не найден на MOEX", ticker)
+	}
+	last := doc.MarketData.Data[0][1]
+	price, err = toFloat(last)
+	if err != nil {
+		return 0, "", fmt.Errorf("LAST: %w", err)
+	}
+	if len(doc.Securities.Data) > 0 && len(doc.Securities.Data[0]) > 1 {
+		if s, ok := doc.Securities.Data[0][1].(string); ok {
+			shortName = s
+		}
+	}
+	return price, shortName, nil
+}
+
+// Candles возвращает свечи заданного интервала (в минутах) за период [from, till].
+// Порядок — хронологический (от старой к новой). Метод сам выполняет пагинацию,
+// потому что MOEX отдаёт не более 500 свечей за один запрос.
+func (c *Client) Candles(ctx context.Context, ticker string, intervalMinutes int, from, till time.Time) ([]Candle, error) {
+	// MOEX использует отдельные коды интервалов: 1, 10, 15, 30, 60 (минуты)
+	// и 24 — для дневных свечей. Переводим понятное значение "1440 мин" в код 24.
+	intervalCode := intervalMinutes
+	if intervalMinutes == 1440 {
+		intervalCode = 24
+	}
+	v := url.Values{
+		"iss.meta": {"off"},
+		"from":     {from.Format("2006-01-02")},
+		"till":     {till.Format("2006-01-02")},
+		"interval": {strconv.Itoa(intervalCode)},
+	}
+	// columns как <block>.<column> в одном поле — отдаём открытый контракт на candles.
+	// MOEX по умолчанию отдаёт все колонки блока candles, поэтому columns не задаём.
+
+	idx := colIdx{}
+	parsed := false
+	var candles []Candle
+	for start := 0; ; start += 500 {
+		v.Set("start", strconv.Itoa(start))
+		page, err := c.candlePage(ctx, ticker, v)
+		if err != nil {
+			return nil, err
+		}
+		if !parsed {
+			idx = indexOf(page.columns, "close", "volume", "begin")
+			parsed = true
+		}
+		for _, row := range page.data {
+			c := Candle{}
+			if c.Close, err = toFloat(row[idx.close]); err != nil {
+				return nil, fmt.Errorf("close: %w", err)
+			}
+			if c.Volume, err = toInt(row[idx.volume]); err != nil {
+				return nil, fmt.Errorf("volume: %w", err)
+			}
+			if t, ok := row[idx.begin].(string); ok {
+				if parsedTime, perr := time.Parse("2006-01-02 15:04:05", t); perr == nil {
+					c.Begin = parsedTime
+				} else {
+					return nil, fmt.Errorf("begin %q: %w", t, perr)
+				}
+			}
+			candles = append(candles, c)
+		}
+		// Страница меньше лимита — данных больше нет.
+		if len(page.data) < 500 {
+			break
+		}
+	}
+	return candles, nil
+}
+
+type candlePage struct {
+	columns []string
+	data    [][]any
+}
+
+// candlePage выполняет один запрос страницы свечей (до 500 шт).
+func (c *Client) candlePage(ctx context.Context, ticker string, v url.Values) (candlePage, error) {
+	resp, err := c.get(ctx, ticker+"/candles.json", v)
+	if err != nil {
+		return candlePage{}, err
+	}
+	defer resp.Body.Close()
+
+	var doc struct {
+		Candles struct {
+			Columns []string `json:"columns"`
+			Data    [][]any  `json:"data"`
+		} `json:"candles"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return candlePage{}, fmt.Errorf("decode candles: %w", err)
+	}
+	return candlePage{columns: doc.Candles.Columns, data: doc.Candles.Data}, nil
+}
+
+type colIdx struct{ close, volume, begin int }
+
+func indexOf(cols []string, names ...string) colIdx {
+	res := colIdx{close: -1, volume: -1, begin: -1}
+	for i, c := range cols {
+		for _, n := range names {
+			if c == n {
+				switch n {
+				case "close":
+					res.close = i
+				case "volume":
+					res.volume = i
+				case "begin":
+					res.begin = i
+				}
+			}
+		}
+	}
+	return res
+}
+
+func (c *Client) get(ctx context.Context, path string, v url.Values) (*http.Response, error) {
+	u := issBase + "/" + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.RawQuery = v.Encode()
+	req.Header.Set("User-Agent", "tradertip/1.0")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		resp.Body.Close()
+		return nil, fmt.Errorf("MOEX: http %d: %s", resp.StatusCode, body)
+	}
+	return resp, nil
+}
+
+func toFloat(v any) (float64, error) {
+	switch t := v.(type) {
+	case float64:
+		return t, nil
+	case string:
+		return strconv.ParseFloat(t, 64)
+	case nil:
+		return 0, fmt.Errorf("пустое значение")
+	default:
+		return 0, fmt.Errorf("неожиданный тип %T", v)
+	}
+}
+
+func toInt(v any) (int, error) {
+	switch t := v.(type) {
+	case float64:
+		return int(t), nil
+	case int:
+		return t, nil
+	case string:
+		return strconv.Atoi(t)
+	case nil:
+		return 0, nil
+	default:
+		return 0, fmt.Errorf("неожиданный тип %T", v)
+	}
+}

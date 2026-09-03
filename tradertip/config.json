@@ -1,0 +1,24 @@
+{
+  "stocks": [
+    {"ticker": "SBER", "name": "Сбербанк", "sector": "Финансы"},
+    {"ticker": "VTBR", "name": "ВТБ", "sector": "Финансы"},
+    {"ticker": "MOEX", "name": "Мосбиржа", "sector": "Биржа"},
+    {"ticker": "GAZP", "name": "Газпром", "sector": "Нефть и газ"},
+    {"ticker": "LKOH", "name": "Лукойл", "sector": "Нефть и газ"},
+    {"ticker": "ROSN", "name": "Роснефть", "sector": "Нефть и газ"},
+    {"ticker": "SNGS", "name": "Сургутнефтегаз", "sector": "Нефть и газ"},
+    {"ticker": "NVTK", "name": "Новатэк", "sector": "Нефть и газ"},
+    {"ticker": "GMKN", "name": "Норникель", "sector": "Металлургия"},
+    {"ticker": "CHMF", "name": "Северсталь", "sector": "Металлургия"},
+    {"ticker": "NLMK", "name": "НЛМК", "sector": "Металлургия"},
+    {"ticker": "PLZL", "name": "Полюс", "sector": "Золотодобыча"},
+    {"ticker": "ALRS", "name": "АЛРОСА", "sector": "Алмазы и добыча"},
+    {"ticker": "YDEX", "name": "Яндекс", "sector": "IT"},
+    {"ticker": "MTSS", "name": "МТС", "sector": "Телеком"},
+    {"ticker": "MGNT", "name": "Магнит", "sector": "Ритейл"},
+    {"ticker": "LENT", "name": "Лента", "sector": "Ритейл"},
+    {"ticker": "HYDR", "name": "РусГидро", "sector": "Электроэнергетика"},
+    {"ticker": "IRAO", "name": "Интер РАО", "sector": "Электроэнергетика"},
+    {"ticker": "PHOR", "name": "ФосАгро", "sector": "Химия"}
+  ]
+}
