@@ -1,0 +1,124 @@
+// Пакет broker — абстракция «брокер» и реализация поверх официального SDK
+// Т-Инвестиций (github.com/russianinvestments/invest-api-go-sdk).
+//
+// Вся логика работает с биржевыми тикерами рабочего списка (как в конфиге
+// tradertip), а не с FIGI: перевод тикер -> FIGI/лот/шаг цены делает реализация,
+// вызывающему коду (стратегия/движок/UI) это не нужно.
+package broker
+
+import (
+	"math"
+
+	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+)
+
+// Position — позиция в портфеле брокера в штуках бумаг (не лотов).
+// Ticker — MOEX тикер из рабочего списка (см. Stock).
+type Position struct {
+	Ticker   string  `json:"ticker"`
+	Qty      int     `json:"qty"`
+	AvgPrice float64 `json:"avgPrice"` // средневзвешенная цена покупки
+}
+
+// Account — брокерский счёт.
+type Account struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Статусы заявок, которые сообщает брокерский API. Совпадают с текстом,
+// отображаемым в секции «Заявки и автоторговля» веб-интерфейса.
+const (
+	StatusFilled   = "исполнена"
+	StatusWorking  = "в работе"
+	StatusPartial  = "частично исполнена"
+	StatusRejected = "отклонена"
+)
+
+// Order — результат (или намерение) выставления заявки.
+type Order struct {
+	ID     string  `json:"id"`
+	Ticker string  `json:"ticker"`
+	IsBuy  bool    `json:"isBuy"`
+	Shares int     `json:"shares"`
+	Price  float64 `json:"price"`
+	// Status — фактический статус заявки со стороны брокера: StatusWorking
+	// (в работе на бирже) или StatusFilled (исполнена). Paper-брокер сразу
+	// возвращает StatusFilled.
+	Status string `json:"status,omitempty"`
+}
+
+// Ref — ссылка на бумагу рабочего списка с её тикером на Т-Инвестициях.
+type Ref struct {
+	Ticker  string // MOEX тикер (ключ во всех операциях)
+	Tinkoff string // тикер на Т-Инвестициях (обычно совпадает с MOEX)
+}
+
+// Broker — минимальный контракт фондового брокера, которым пользуются
+// автоторговый движок и статусная панель веб-интерфейса.
+type Broker interface {
+	// Name — имя реализации (paper | tinkoff).
+	Name() string
+	// Accounts — доступные счета.
+	Accounts() ([]Account, error)
+	// Positions — текущие позиции рабочего списка (ключ — MOEX тикер).
+	Positions() ([]Position, error)
+	// Balance — свободные рублёвые денежные средства.
+	Balance() (float64, error)
+	// Buy — заявка на покупку shares штук. limit<=0 — рыночная заявка,
+	// иначе — лимитная по цене limit.
+	Buy(ticker string, shares int, limit float64) (*Order, error)
+	// Sell — заявка на продажу shares штук. limit — как в Buy.
+	Sell(ticker string, shares int, limit float64) (*Order, error)
+	// OrderStatus — актуальный статус заявки (StatusFilled/StatusWorking/…).
+	// Возвращает текущее состояние ранее выставленной заявки по её биржевому
+	// идентификатору.
+	OrderStatus(orderID string) (string, error)
+	// Lot — размер лота бумаги в штуках (для расчёта количества заявки).
+	// У бумажного брокера всегда 1.
+	Lot(ticker string) int
+}
+
+// moneyToFloat переводит MoneyValue (units + nano) в float64 рублей.
+func moneyToFloat(m *pb.MoneyValue, currency string) float64 {
+	if m == nil || m.Currency != currency {
+		return 0
+	}
+	return float64(m.Units) + float64(m.Nano)/1e9
+}
+
+// quotationToFloat переводит Quotation (units + nano) в float64.
+func quotationToFloat(q *pb.Quotation) float64 {
+	if q == nil {
+		return 0
+	}
+	return float64(q.Units) + float64(q.Nano)/1e9
+}
+
+// quotationOf строит Quotation из float64 цены.
+func quotationOf(f float64) *pb.Quotation {
+	if f <= 0 {
+		return &pb.Quotation{}
+	}
+	units := int64(f)
+	fraction := f - math.Floor(f)
+	nano := int64(math.Round(fraction * 1e9))
+	if nano >= 1e9 {
+		units++
+		nano -= 1e9
+	}
+	if nano < 0 {
+		units--
+		nano += 1e9
+	}
+	return &pb.Quotation{Units: units, Nano: int32(nano)}
+}
+
+// stepRound округляет цену до ближайшего кратного минимальному шагу цены —
+// лимитная заявка с произвольной ценой может быть отклонена биржей.
+func stepRound(f, minStep float64) float64 {
+	if minStep <= 0 {
+		return f
+	}
+	return math.Round(f/minStep) * minStep
+}

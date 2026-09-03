@@ -1,0 +1,13 @@
+# Секреты — никогда не коммитить токены
+token
+token.txt
+*.token
+.env
+.env.*
+
+# Локальное состояние: портфель, кэш FIGI, журнал автоторговли
+portfolio.json
+figi_cache.json
+journal.json
+*/figi_cache.json
+/vendor/

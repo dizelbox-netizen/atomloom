@@ -64,6 +64,30 @@ func TestBuySellAveragePrice(t *testing.T) {
 	}
 }
 
+func TestPortfolioSync(t *testing.T) {
+	p := newTestPortfolio(t)
+	_ = p.Buy("SBER", 10, 100)
+	_ = p.SetDeposit(200_000)
+	// Sync полностью заменяет содержимое профиля данными реального счёта.
+	pos := []Position{{Ticker: "GAZP", Qty: 25, AvgPrice: 150.5}, {Ticker: "LKOH", Qty: 3, AvgPrice: 4300}}
+	if err := p.Sync(pos, 55_000); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if got := p.GetDeposit(); got != 55_000 {
+		t.Fatalf("депозит после Sync = %v, хотим 55000", got)
+	}
+	got := p.Snapshot()
+	if len(got) != 2 || got[0].Ticker != "GAZP" || got[0].Qty != 25 || got[0].AvgPrice != 150.5 {
+		t.Fatalf("позиции после Sync не совпали: %+v", got)
+	}
+	if p.Held("SBER") != 0 {
+		t.Fatalf("старая позиция SBER должна исчезнуть, held=%d", p.Held("SBER"))
+	}
+	if err := p.Sync(nil, -1); err == nil {
+		t.Fatal("отрицательный депозит в Sync должен возвращать ошибку")
+	}
+}
+
 func TestPortfolioPersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "portfolio.json")
 	p1, err := NewPortfolio(path)

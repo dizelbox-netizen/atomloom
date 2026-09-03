@@ -36,6 +36,22 @@
   button.buy{background:var(--green)} button.sell{background:var(--red)}
   .status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
   .dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
+  .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;
+    background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:6px 10px}
+  .ordrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 18px;border-bottom:1px solid var(--border);
+    font-size:13px}
+  .ordrow:last-child{border-bottom:none}
+  .ordrow .dir{font-weight:700}
+  .ordrow .buy{color:var(--green)} .ordrow .sell{color:var(--red)}
+  .ordrow .why{color:var(--muted);font-size:12px;flex:1 1 200px;min-width:160px}
+  .ordrow button{font-size:12px;padding:4px 9px}
+  .st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
+  .st.fill{background:var(--green-bg);color:var(--green)}
+  .st.work{background:#eef2ff;color:#4338ca}
+  .st.prop{background:var(--amber);color:#fff}
+  .st.part{background:#ffe4bf;color:#9a5b00}
+  .st.err{background:var(--red-bg);color:var(--red)}
+  .st.hold{background:var(--hold-bg);color:var(--muted)}
 
   .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
     margin-top:18px;overflow:hidden}
@@ -120,7 +136,19 @@
     <div class="stat"><span class="lbl">Свободный капитал</span><span class="val" id="free">—</span></div>
     <div class="stat"><span class="lbl">Вложено</span><span class="val" id="invested">—</span></div>
     <div class="status"><span class="dot" id="dot"></span><span id="updated">загрузка…</span></div>
+    <div class="status" id="brokerRow" style="display:none"><span class="lbl" id="brokerText"></span></div>
+    <label class="toggle" id="manualToggle" title="Вкл: рекомендации выводятся списком и исполняются после подтверждения. Выкл: выполняются автоматически.">
+      <input type="checkbox" id="manualExec" checked>
+      вручную
+    </label>
   </header>
+
+  <div class="card">
+    <h2>Заявки и автоторговля
+      <span class="hint">рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
+    </h2>
+    <div id="ordersList" class="muted">загрузка…</div>
+  </div>
 
   <div class="legend">
     <span><i style="background:var(--green)"></i>покупать (размер = сумма к покупке)</span>
@@ -133,7 +161,7 @@
     <div id="map"></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="buySec">
     <h2>Покупка <span class="hint">рекомендованная цена лимитной заявки подставляется автоматически</span></h2>
     <div class="addbuy">
       <select id="buyTicker"></select>
@@ -371,13 +399,92 @@ async function loadData(){
       }
       signals[it.ticker]=it.signal; }
     $("#deposit").value = p.deposit;
+    // Реальная торговля: баланс из API — депозит только для чтения, бумажные формы скрыты.
+    const live = !!p.live;
+    $("#deposit").readOnly = live;
+    $("#saveDeposit").disabled = live;
+    const buySec=$("#buySec"); if(buySec) buySec.style.display = live ? "none" : "";
     $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
     $("#dot").style.background="var(--green)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
+    loadBrokerStatus(); loadOrders();
   }catch(e){ $("#dot").style.background="var(--red)";
     $("#updated").textContent="ошибка соединения — повтор…"; }
 }
+
+// строка состояния брокера/автоторговли (режим, баланс, журнал).
+async function loadBrokerStatus(){
+  try{
+    const b = await api("/api/broker");
+    const row=$("#brokerRow");
+    if(!b){ row.style.display="none"; return; }
+    let s = "брокер: "+(b.name||b.mode||"—");
+    if(b.balance!==undefined) s += " · баланс "+fmtMoney(b.balance)+" ₽";
+    if(b.positions && b.positions.length) s += " · позиций "+b.positions.length;
+    const last = (b.journal&&b.journal.length) ? b.journal[b.journal.length-1] : null;
+    if(last) s += " · посл.: "+(last.isBuy?"купил":"продал")+" "+last.ticker+" "+last.shares+" шт";
+    $("#brokerText").textContent=s; row.style.display="";
+  }catch(e){ const row=$("#brokerRow"); if(row) row.style.display="none"; }
+}
+
+// заявки: предложенные на подтверждение и выставленные на счёт с фактическим
+// статусом исполнения + переключатель режима (вручную/авто).
+const stCls={ "в работе":"work", "исполнена":"fill", "предложена":"prop",
+  "отменена":"hold", "ошибка":"err", "частично исполнена":"part" };
+async function loadOrders(){
+  const box=$("#ordersList"); if(!box) return;
+  try{
+    const o = await api("/api/orders");
+    const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
+    let html="";
+    const list = (o.orders && o.orders.length) ? o.orders : [];
+    if(list.length){
+      for(const it of list){
+        const q = quotes.find(x=>x.ticker===it.ticker);
+        const cls = it.isBuy ? "buy" : "sell";
+        const st = stCls[it.status]||"hold";
+        html += `<div class="ordrow">
+          <span class="dir ${cls}">${it.isBuy?"ПОКУПКА":"ПРОДАЖА"}</span>
+          <span><b>${q?q.name+" · ":""}${it.ticker}</b> ${it.shares} шт · ${fmtNum(it.price)} ₽</span>
+          <span class="st ${st}">${it.status||""}</span>
+          <span class="why">${it.reason||""}</span>`+
+          (it.status==="предложена"
+            ? `<button class="buy" data-id="${it.id}" data-act="confirm">Исполнить</button>
+               <button data-id="${it.id}" data-act="cancel">Отмена</button>`
+            : "")+
+        `</div>`;
+      }
+    } else {
+      html = '<div style="padding:9px 18px;color:var(--muted)">Заявок нет.',
+        o.live ? ' Баланс и позиции — с реального брокерского счёта.' : ' Включите автоторговлю (--trade).',
+        '</div>';
+    }
+    if(o.recent && o.recent.length){
+      const last = o.recent.slice(-3).reverse().map(e=>
+        `${e.status?e.status+": ":""}${e.isBuy?"ПОКУПКА":"ПРОДАЖА"} ${e.ticker} ${e.shares}шт`+
+        (e.price?` @${fmtNum(e.price)}`:"")).join(" · ");
+      html += `<div style="padding:7px 18px;color:var(--muted);font-size:12px">недавно: ${last}</div>`;
+    }
+    box.innerHTML = html;
+  }catch(e){ box.innerHTML = '<div style="padding:9px 18px;color:var(--muted)">недоступно</div>'; }
+}
+
+$("#manualExec").addEventListener("change", async e=>{
+  try{
+    await api("/api/mode", {manual: e.target.checked});
+    flash("режим: " + (e.target.checked ? "подтверждать вручную" : "выполнять автоматически"));
+  }catch(err){ flash("не удалось: " + err.message); loadOrders(); }
+});
+
+$("#ordersList").addEventListener("click", async e=>{
+  const b=e.target.closest("button[data-act]"); if(!b) return;
+  try{
+    await api("/api/orders/"+b.dataset.act, {id: b.dataset.id});
+    loadOrders();
+    flash(b.dataset.act==="confirm" ? "Заявка исполнена" : "Заявка отменена");
+  }catch(err){ flash("ошибка: " + err.message); loadOrders(); }
+});
 /* ---------- всплывающий график при наведении ---------- */
 const POP=$("#popup");
 const histCache={};           // ticker -> {at, data}

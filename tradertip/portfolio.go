@@ -89,6 +89,20 @@ func (p *Portfolio) Snapshot() []Position {
 	return out
 }
 
+// Sync полностью заменяет содержимое профиля данными с реального брокерского
+// счёта: позиции и сумму депозита (баланс). Используется при запуске с реальным
+// токеном, чтобы локальный profile (portfolio.json) отражал фактическое владение.
+func (p *Portfolio) Sync(positions []Position, deposit float64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if deposit < 0 {
+		return fmt.Errorf("депозит не может быть отрицательным")
+	}
+	p.Deposit = deposit
+	p.Positions = positions
+	return p.saveLocked()
+}
+
 // Held возвращает количество акций тикера в портфеле.
 func (p *Portfolio) Held(ticker string) int {
 	p.mu.Lock()
