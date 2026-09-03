@@ -7,52 +7,164 @@ import (
 	"tradertip/internal/strategy"
 )
 
-// Quote — результат анализа одной бумаги.
+// maxBasketShare — верхний предел доли депозита на одну бумагу (не класть все
+// яйца в одну корзину): даже при высоком сигнале покупки берём не более 20%.
+const maxBasketShare = 0.2
+
+// Quote — результат анализа одной бумаги (с учётом наличия в портфеле).
 type Quote struct {
 	Ticker string          `json:"ticker"`
 	Name   string          `json:"name"`
 	Sector string          `json:"sector"`
 	Price  float64         `json:"price"`
-	Signal strategy.Signal `json:"signal"`
+	Score  float64         `json:"score"`  // композитный балл силы [-1,1]
+	Signal strategy.Signal `json:"signal"` // итоговый сигнал (с учётом портфеля)
+	Raw    strategy.Signal `json:"raw"`    // сырой сигнал стратегии
 	Reason string          `json:"reason"`
-	// BuyLimit / SellLimit — рекомендуемые цены лимитной заявки:
-	// чуть ниже рынка для покупки и чуть выше для продажи (чтобы заявка
-	// гарантированно имела приоритет исполнения и дала небольшую подушку).
+	// BuyLimit / SellLimit — рекомендуемые цены лимитной заявки.
 	BuyLimit  float64 `json:"buyLimit"`
 	SellLimit float64 `json:"sellLimit"`
-	Error     string  `json:"error,omitempty"`
+
+	Held     int     `json:"held"`     // акций в портфеле
+	AvgPrice float64 `json:"avgPrice"` // средняя цена покупки
+	Value    float64 `json:"value"`    // стоимость позиции по текущей цене
+	PnL      float64 `json:"pnl"`      // нереализованная прибыль
+	PnlPct   float64 `json:"pnlPct"`
+
+	BuyBudget float64 `json:"buyBudget"` // рекомендуемая сумма покупки (руб.)
+
+	// Ориентиры управления риском (на основе волатильности): защитный стоп и
+	// целевая прибыль для лимитной/условной заявки.
+	StopLoss   float64 `json:"stopLoss"`
+	TakeProfit float64 `json:"takeProfit"`
+
+	// Url — страница бумаги для покупки в Т-Инвестициях (открывается по клику).
+	Url   string `json:"url"`
+	Error string `json:"error,omitempty"`
 }
 
-// analyze строит ряд цен закрытия и считает сигнал стратегии плюс
-// рекомендуемые цены лимитных заявок по последней цене.
-func analyze(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuffer, sellBuffer float64) Quote {
+// baseQuote считает цену, балл и сырой сигнал стратегии (без учёта портфеля).
+func baseQuote(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuf, sellBuf float64) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
 		return q
 	}
 	prices := make([]float64, len(candles))
+	volumes := make([]float64, len(candles))
 	for i, c := range candles {
 		prices[i] = c.Close
+		volumes[i] = float64(c.Volume)
 	}
 	last := prices[len(prices)-1]
 	q.Price = last
-	q.Signal, q.Reason = ind.Signal(prices)
-	q.BuyLimit = roundPrice(last * (1 - buyBuffer))
-	q.SellLimit = roundPrice(last * (1 + sellBuffer))
+	q.Raw, q.Reason = ind.Signal(prices)
+	// Балл с подтверждением объёмом (если стратегия поддерживает) или обычный.
+	switch ind := ind.(type) {
+	case strategy.VolScored:
+		q.Score = ind.ScoreVol(prices, volumes)
+	case strategy.Scored:
+		q.Score = ind.Score(prices)
+	}
+	q.BuyLimit = roundPrice(last * (1 - buyBuf))
+	q.SellLimit = roundPrice(last * (1 + sellBuf))
+	// Ориентиры риска: стоп и цель на основе волатильности (приближение 2×/3× ATR).
+	if last > 0 {
+		v := strategy.RecentVol(prices)
+		q.StopLoss = roundPrice(last * (1 - 2*v))
+		q.TakeProfit = roundPrice(last * (1 + 3*v))
+	}
+	q.Url = "https://www.tinkoff.ru/invest/stocks/" + s.TinkoffTicker() + "/"
 	return q
 }
 
-// roundPrice округляет цену с точностью, зависящей от её величины: у дешёвых
-// бумаг (доли рубля) нужно больше знаков после запятой, иначе буфер между ценой
-// покупки и продажи стирается.
+// finalize накладывает портфель на сырые анализы: подставляет наличие, показывает
+// сигнал ПРОДАВАТЬ только по бумагам в наличии и распределяет сумму на покупки.
+func finalize(quotes []Quote, pf *Portfolio) ([]Quote, float64) {
+	positions := pf.Snapshot()
+	deposit := pf.GetDeposit()
+
+	holdingsValue := 0.0
+	for i := range quotes {
+		q := &quotes[i]
+		q.Held = pf.Held(q.Ticker)
+		if q.Error != "" {
+			continue
+		}
+		if q.Held > 0 {
+			q.AvgPrice = avgFor(positions, q.Ticker)
+			q.Value = float64(q.Held) * q.Price
+			q.PnL = q.Value - float64(q.Held)*q.AvgPrice
+			q.PnlPct = (q.Price/q.AvgPrice - 1) * 100
+			holdingsValue += q.Value
+		}
+		// Продажа — только по бумагам в наличии.
+		if q.Raw == strategy.Sell && q.Held == 0 {
+			q.Signal = strategy.Hold
+			q.Reason += " (нет в портфеле)"
+		} else {
+			q.Signal = q.Raw
+		}
+	}
+
+	freeCapital := deposit - holdingsValue
+	if freeCapital < 0 {
+		freeCapital = 0
+	}
+	return allocateBuys(quotes, deposit, freeCapital), freeCapital
+}
+
+func avgFor(positions []Position, ticker string) float64 {
+	for _, p := range positions {
+		if p.Ticker == ticker {
+			return p.AvgPrice
+		}
+	}
+	return 0
+}
+
+// allocateBuys распределяет свободный капитал между бумагами с сигналом ПОКУПАТЬ.
+// Вес бумаги равен её композитному баллу (сильный сигнал → больше денег), но не
+// более maxBasketShare от депозита на одну бумагу — диверсификация.
+func allocateBuys(quotes []Quote, deposit, freeCapital float64) []Quote {
+	type cand struct {
+		idx int
+		w   float64
+	}
+	var cands []cand
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Signal != strategy.Buy || q.Score <= 0 {
+			continue
+		}
+		cands = append(cands, cand{idx: i, w: q.Score})
+	}
+	if len(cands) == 0 || freeCapital <= 0 {
+		return quotes
+	}
+	sumW := 0.0
+	for _, c := range cands {
+		sumW += c.w
+	}
+	maxPer := deposit * maxBasketShare
+	for _, c := range cands {
+		b := freeCapital * (c.w / sumW)
+		if b > maxPer {
+			b = maxPer
+		}
+		quotes[c.idx].BuyBudget = math.Round(b)
+	}
+	return quotes
+}
+
+// roundPrice округляет цену с точностью, зависящей от её величины.
 func roundPrice(v float64) float64 {
 	switch {
 	case v >= 10:
-		return math.Round(v*100) / 100 // 2 знака
+		return math.Round(v*100) / 100
 	case v >= 1:
-		return math.Round(v*1000) / 1000 // 3 знака
+		return math.Round(v*1000) / 1000
 	default:
-		return math.Round(v*10000) / 10000 // 4 знака
+		return math.Round(v*10000) / 10000
 	}
 }

@@ -1,0 +1,114 @@
+package strategy
+
+import (
+	"math"
+	"testing"
+)
+
+func mkUptrend(n int) []float64 {
+	moves := []float64{1.2, -0.6, 1.0, -0.5, 1.1, -0.7}
+	p := make([]float64, 0, n)
+	x := 100.0
+	for i := 0; i < n; i++ {
+		x += moves[i%len(moves)]
+		p = append(p, x)
+	}
+	return p
+}
+
+func TestCompositeInsufficientData(t *testing.T) {
+	c := NewComposite()
+	if sig, _ := c.Signal([]float64{1, 2, 3}); sig != Hold {
+		t.Fatalf("при малом количестве данных хотим Hold, получили %v", sig)
+	}
+	if s := c.Score([]float64{1, 2, 3}); s != 0 {
+		t.Fatalf("балл при недостатке данных = %v, хотим 0", s)
+	}
+}
+
+func TestCompositeBulishOnUptrend(t *testing.T) {
+	c := NewComposite()
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += 0.6 // устойчивый рост
+		prices = append(prices, p)
+	}
+	if s := c.Score(prices); s <= 0 {
+		t.Fatalf("на растущем рынке хотим положительный балл, получили %v", s)
+	}
+}
+
+func TestCompositeSignalBuyOnUptrend(t *testing.T) {
+	// Восходящий тренд с откатами — композитный балл должен пробить порог покупки.
+	moves := []float64{1.2, -0.6, 1.0, -0.5, 1.1, -0.7}
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += moves[i%len(moves)]
+		prices = append(prices, p)
+	}
+	if sig, _ := NewComposite().Signal(prices); sig != Buy {
+		t.Fatalf("на восходящем тренде хотим Buy, получили %v", sig)
+	}
+}
+
+func TestRecentVol(t *testing.T) {
+	if v := RecentVol([]float64{100, 100, 100, 100, 100}); v != 0 {
+		t.Fatalf("волатильность константного ряда = %v, хотим 0", v)
+	}
+	// ряд с шагом 1% должен дать волатильность ~0.01
+	p := make([]float64, 0, 20)
+	for i := 0; i < 20; i++ {
+		p = append(p, 100*math.Pow(1.01, float64(i)))
+	}
+	if v := RecentVol(p); v < 0.005 || v > 0.02 {
+		t.Fatalf("волатильность ряда +1%% = %v, хотим ~0.01", v)
+	}
+}
+
+func TestScoreVolConfirmsByVolume(t *testing.T) {
+	c := NewComposite()
+	prices := mkUptrend(80)
+	n := len(prices)
+	// плоский объём — нейтральное подтверждение
+	flat := make([]float64, n)
+	for i := range flat {
+		flat[i] = 100
+	}
+	// растущий объём в конце — амплификация
+	rising := make([]float64, n)
+	for i := range rising {
+		rising[i] = 100
+	}
+	for i := n - 5; i < n; i++ {
+		rising[i] = 200
+	}
+	// падающий объём — ослабление
+	falling := make([]float64, n)
+	for i := range falling {
+		falling[i] = 100
+	}
+	for i := n - 5; i < n; i++ {
+		falling[i] = 30
+	}
+	sFlat := c.ScoreVol(prices, flat)
+	sRise := c.ScoreVol(prices, rising)
+	sFall := c.ScoreVol(prices, falling)
+	if !(sRise > sFlat && sFlat > sFall) {
+		t.Fatalf("ожидали рост объёма усиливает балл: rise=%v flat=%v fall=%v", sRise, sFlat, sFall)
+	}
+}
+
+func TestCompositeBearishOnDowntrend(t *testing.T) {
+	moves := []float64{-1.2, 0.6, -1.0, 0.5, -1.1, 0.7}
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += moves[i%len(moves)]
+		prices = append(prices, p)
+	}
+	if sig, _ := NewComposite().Signal(prices); sig != Sell {
+		t.Fatalf("на нисходящем тренде хотим Sell, получили %v", sig)
+	}
+}

@@ -3,233 +3,492 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tradertip — онлайн-советник</title>
+<title>tradertip — карта рынка</title>
 <style>
   :root {
-    --bg: #0f1115;
-    --panel: #171a21;
-    --border: #242833;
-    --text: #e6e8ec;
-    --muted: #8b93a3;
-    --green: #1ec876;
-    --green-bg: rgba(30,200,118,.12);
-    --red: #ff4d5a;
-    --red-bg: rgba(255,77,90,.12);
-    --amber: #f5b942;
-    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --bg:#f4f6f9; --panel:#ffffff; --border:#e3e7ee; --text:#16191f; --muted:#6a7280;
+    --green:#0e9f5f; --green-bg:#e3f6ec; --red:#d92d38; --red-bg:#fdecee;
+    --amber:#b7791f; --hold:#8b93a3; --hold-bg:#eef1f5;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --shadow:0 1px 3px rgba(16,24,40,.06),0 1px 2px rgba(16,24,40,.04);
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.5 var(--font); -webkit-font-smoothing: antialiased;
-  }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
-  header { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
-  h1 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: .2px; }
-  .sub { color: var(--muted); font-size: 13px; }
-  .statusline { display:flex; align-items:center; gap:10px; color: var(--muted); font-size: 13px; margin: 6px 0 20px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
-  .legend { display:flex; gap:16px; margin: 0 0 14px; font-size: 12.5px; color: var(--muted); }
-  .legend span { display:inline-flex; align-items:center; gap:6px; }
-  .legend i { width:10px; height:10px; border-radius:3px; display:inline-block; }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1240px;margin:0 auto;padding:22px 20px 60px}
+  header{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  h1{font-size:20px;margin:0;font-weight:700}
+  .sub{color:var(--muted);font-size:13px}
+  .spacer{flex:1}
+  .stat{display:flex;flex-direction:column;align-items:flex-end}
+  .stat .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .stat .val{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums}
+  .stat .val small{font-size:12px;color:var(--muted);font-weight:500}
 
-  table { width:100%; border-collapse: separate; border-spacing: 0; font-size: 14px; }
-  thead th {
-    text-align:left; font-weight: 600; color: var(--muted); font-size: 12px;
-    text-transform: uppercase; letter-spacing:.4px; padding: 10px 12px;
-    background: var(--panel); border-bottom: 1px solid var(--border);
-    position: sticky; top: 0; z-index: 2;
-  }
-  tbody td { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-  tbody tr { transition: background .2s; }
-  tr.buy { background: var(--green-bg); }
-  tr.sell { background: var(--red-bg); }
-  tr:hover { filter: brightness(1.06); }
+  .deposit{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--border);
+    padding:6px 8px 6px 14px;border-radius:10px;box-shadow:var(--shadow)}
+  .deposit input{width:130px;font-size:15px;font-weight:600;border:none;outline:none;background:transparent;
+    font-variant-numeric:tabular-nums;color:var(--text)}
+  button{font:inherit;cursor:pointer;border:none;border-radius:8px;padding:7px 14px;font-weight:600;
+    background:var(--text);color:#fff;transition:opacity .15s}
+  button:hover{opacity:.85}
+  button:disabled{opacity:.5;cursor:default}
+  button.ghost{background:var(--panel);color:var(--text);border:1px solid var(--border)}
+  button.buy{background:var(--green)} button.sell{background:var(--red)}
+  .status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
+  .dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
 
-  .co { display:flex; flex-direction:column; }
-  .co .ticker { font-weight:700; }
-  .co .meta { color: var(--muted); font-size: 12px; }
-  .price { font-variant-numeric: tabular-nums; font-weight: 600; }
-  .num { font-variant-numeric: tabular-nums; }
-  .badge {
-    display:inline-block; padding: 3px 10px; border-radius: 999px;
-    font-size: 12.5px; font-weight: 600; white-space: nowrap;
-  }
-  .badge.buy { background: var(--green); color: #04220f; }
-  .badge.sell { background: var(--red); color: #2a0409; }
-  .badge.hold { background: var(--panel); color: var(--muted); border: 1px solid var(--border); }
-  .lim { display:flex; flex-direction:column; }
-  .lim .arr { font-size: 11px; color: var(--muted); }
-  .lim.buy .arr { color: var(--green); }
-  .lim.sell .arr { color: var(--red); }
-  .err { color: var(--red); font-size: 12.5px; }
-  .empty { color: var(--muted); text-align:center; padding: 40px 0; }
-  footer { margin-top: 26px; color: var(--muted); font-size: 12px; }
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
+    margin-top:18px;overflow:hidden}
+  .card h2{font-size:14px;margin:0;padding:14px 18px;border-bottom:1px solid var(--border);font-weight:700;
+    display:flex;justify-content:space-between;align-items:center}
+  .card h2 .hint{font-size:12px;color:var(--muted);font-weight:500}
+
+  #map{position:relative;width:100%;height:560px}
+  .tile{position:absolute;overflow:hidden;border:1px solid rgba(255,255,255,.35);border-radius:5px;
+    display:flex;flex-direction:column;justify-content:flex-end;padding:5px 7px;cursor:pointer}
+  .tile.buy{background:var(--green)} .tile.sell{background:var(--red)} .tile.hold{background:var(--hold)}
+  .tile .tk{font-weight:700;font-size:13px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);line-height:1.15}
+  .tile .nm{font-size:11px;color:rgba(255,255,255,.85)}
+  .tile .amt{font-size:11px;font-weight:600;color:#fff;margin-top:2px;opacity:.95}
+  .tile .sector{font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--muted);
+    background:rgba(255,255,255,.75);border-radius:4px;padding:1px 5px;align-self:flex-start;margin-bottom:auto}
+
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:12px}
+  .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th{text-align:left;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;
+    padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600}
+  td{padding:10px 14px;border-bottom:1px solid var(--border);vertical-align:middle}
+  tr:last-child td{border-bottom:none}
+  .num{font-variant-numeric:tabular-nums;text-align:right}
+  .pos{font-weight:700}
+  .pos .q{font-weight:500;color:var(--muted);font-size:12px}
+  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
+  .badge.buy{background:var(--green);color:#fff}
+  .badge.sell{background:var(--red);color:#fff}
+  .badge.hold{background:var(--hold-bg);color:var(--muted)}
+  .pnl-up{color:var(--green);font-weight:600} .pnl-down{color:var(--red);font-weight:600}
+  form.inline{display:flex;gap:6px;align-items:center}
+  form.inline input{width:64px;font:inherit;padding:5px 8px;border:1px solid var(--border);border-radius:7px;
+    font-variant-numeric:tabular-nums}
+  form.inline select{font:inherit;padding:5px 8px;border:1px solid var(--border);border-radius:7px;background:#fff}
+  .muted{color:var(--muted)}
+  .addbuy{display:flex;gap:8px;flex-wrap:wrap;padding:14px 18px}
+  .addbuy select,.addbuy input{font:inherit;padding:8px 10px;border:1px solid var(--border);border-radius:8px;
+    font-variant-numeric:tabular-nums}
+  .addbuy input{width:110px}
+  footer{margin-top:22px;color:var(--muted);font-size:12px}
+
+  /* всплывающее окно с графиком */
+  .popup{position:fixed;width:348px;background:#fff;border:1px solid var(--border);border-radius:12px;
+    box-shadow:0 12px 32px rgba(16,24,40,.18);z-index:80;padding:12px;font-size:12px}
+  .popup .ph{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+  .popup .ph b{font-size:15px}
+  .popup .ph .prec{color:var(--green);font-weight:600;font-size:12px}
+  .popup .ranges{display:flex;gap:6px;margin-bottom:8px}
+  .popup .ranges button{font-size:12px;padding:4px 12px;border-radius:7px;background:var(--bg);color:var(--muted)}
+  .popup .ranges button.on{background:var(--text);color:#fff}
+  .popup .chart svg{display:block;width:100%;background:var(--bg);border-radius:8px}
+  .popup .chart path.pl{stroke:#1a2027;stroke-width:1.6;fill:none}
+  .popup .chart path.sm9{stroke:#d97706;stroke-width:1.1;fill:none;opacity:.85}
+  .popup .chart path.sm21{stroke:#2563eb;stroke-width:1.1;fill:none;opacity:.85}
+  .popup .chart .lab{fill:var(--muted);font-size:9px}
+  .popup .metarow{display:flex;justify-content:space-between;align-items:center;margin-top:7px}
+  .popup .comps{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+  .popup .comp{font-size:11px;padding:2px 7px;border-radius:6px;background:var(--bg);color:var(--muted)}
+  .popup .comp.up{background:var(--green-bg);color:var(--green)}
+  .popup .comp.down{background:var(--red-bg);color:var(--red)}
+  .popup .score{font-weight:700;display:inline-flex;align-items:center;gap:6px}
+  .popup .risk{margin-top:7px;color:var(--muted);font-size:11px;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
+  .popup .risk b.red{color:var(--red)} .popup .risk b.gr{color:var(--green)} .popup .risk b{color:var(--text)}
+  .popup .hintlink{margin-top:6px;font-size:11px;color:#2563eb}
+  @media(max-width:700px){ #map{height:420px} }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>tradertip</h1>
-    <span class="sub">онлайн-советник по акциям российского рынка</span>
+    <span class="sub">карта рынка · комплексный индикатор</span>
+    <span class="spacer"></span>
+    <div class="deposit" title="Сумма депозита — хранится локально">
+      Депозит
+      <input id="deposit" type="number" min="0" step="1000" inputmode="numeric">
+      <button id="saveDeposit" class="ghost">Сохранить</button>
+    </div>
+    <div class="stat"><span class="lbl">Свободный капитал</span><span class="val" id="free">—</span></div>
+    <div class="stat"><span class="lbl">Вложено</span><span class="val" id="invested">—</span></div>
+    <div class="status"><span class="dot" id="dot"></span><span id="updated">загрузка…</span></div>
   </header>
-  <div class="statusline">
-    <span class="dot" id="dot"></span>
-    <span id="updated">загрузка…</span>
-    <span id="strategy"></span>
-  </div>
+
   <div class="legend">
-    <span><i style="background:var(--green-bg);border:1px solid var(--green)"></i> покупать</span>
-    <span><i style="background:var(--red-bg);border:1px solid var(--red)"></i> продавать</span>
-    <span><i style="background:var(--panel);border:1px solid var(--border)"></i> не торговать</span>
+    <span><i style="background:var(--green)"></i>покупать (размер = сумма к покупке)</span>
+    <span><i style="background:var(--red)"></i>продавать (есть в портфеле)</span>
+    <span><i style="background:var(--hold)"></i>не торговать</span>
   </div>
 
-  <table>
-    <thead>
-      <tr>
-        <th>Компания</th>
-        <th>Отрасль</th>
-        <th style="text-align:right">Цена</th>
-        <th style="text-align:right">Реком. покупка</th>
-        <th style="text-align:right">Реком. продажа</th>
-        <th>Сигнал</th>
-      </tr>
-    </thead>
-    <tbody id="rows"></tbody>
-  </table>
-  <p class="empty" id="empty" hidden>Данные ещё не загружены…</p>
+  <div class="card">
+    <h2>Карта рынка <span class="hint">чем больше прямоугольник — тем больше рекомендуется купить</span></h2>
+    <div id="map"></div>
+  </div>
+
+  <div class="card">
+    <h2>Покупка <span class="hint">рекомендованная цена лимитной заявки подставляется автоматически</span></h2>
+    <div class="addbuy">
+      <select id="buyTicker"></select>
+      <input id="buyQty" type="number" min="1" step="1" value="10" title="Количество акций">
+      <input id="buyPrice" type="number" min="0" step="any" title="Цена за акцию">
+      <button id="doBuy" class="buy">Купить</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Портфель <span class="hint">сигнал «продавать» — только по бумагам в наличии</span></h2>
+    <table>
+      <thead><tr>
+        <th>Тикер</th><th class="num">В наличии</th><th class="num">Средняя цена</th>
+        <th class="num">Цена</th><th class="num">Стоимость</th><th class="num">Прибыль</th>
+        <th>Сигнал</th><th style="text-align:right">Продажа</th>
+      </tr></thead>
+      <tbody id="posRows"></tbody>
+    </table>
+    <p class="muted" id="posEmpty" style="padding:14px 18px;margin:0" hidden>
+      Портфель пуст — добавьте покупку выше.
+    </p>
+  </div>
+
+  <div class="popup" id="popup" hidden>
+    <div class="ph">
+      <b id="pticker"></b>
+      <span class="prec" id="prec"></span>
+    </div>
+    <div class="ranges">
+      <button data-r="1ч">1ч</button><button data-r="1д">1д</button>
+      <button data-r="1н">1н</button><button data-r="1г">1г</button>
+    </div>
+    <div class="chart" id="pchart"></div>
+    <div class="metarow">
+      <span class="score"><span id="pbadge"></span><span id="pscore"></span></span>
+      <span class="muted" id="pprice"></span>
+    </div>
+    <div class="comps" id="pcomps"></div>
+    <div class="risk" id="prise"></div>
+    <div class="risk" id="pmtf"></div>
+    <div class="hintlink" id="plink"></div>
+  </div>
 
   <footer>
-    Рекомендуемые цены даны для лимитной заявки: покупка — чуть ниже рынка, продажа — чуть
-    выше, чтобы заявка получила приоритет исполнения. Инструмент носит образовательный
-    характер и не является инвестиционной рекомендацией.
+    Рекомендуемые цены — для лимитной заявки (покупка чуть ниже рынка, продажа чуть выше).
+    Суммы к покупке распределяются от свободного капитала с ограничением ~20% депозита на одну
+    бумагу (диверсификация). Инструмент носит образовательный характер и не является инвестиционной
+    рекомендацией.
   </footer>
 </div>
 
 <script>
 "use strict";
-const ROWS = document.getElementById("rows");
-const EMPTY = document.getElementById("empty");
-const UPD = document.getElementById("updated");
-const DOT = document.getElementById("dot");
-const STRAT = document.getElementById("strategy");
-const prev = {};   // тикер → предыдущий сигнал (для звука)
+const $ = s => document.querySelector(s);
+const signals = { };
+let quotes = [], portfolio = { deposit:0, freeCapital:0, positions:[] };
 
-/* --- звуки: разные для покупки и продажи (WebAudio, без файлов) --- */
-let actx = null;
-function tone(kind) {
-  actx = actx || new (window.AudioContext || window.webkitAudioContext)();
-  if (actx.state === "suspended") actx.resume();
-  const t = actx.currentTime;
-  const o = actx.createOscillator(), g = actx.createGain();
-  o.connect(g); g.connect(actx.destination);
-  o.type = "sine";
-  g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(0.22, t + 0.02);
-  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
-  if (kind === "buy") {   // восходящая нота
-    o.frequency.setValueAtTime(392, t);
-    o.frequency.exponentialRampToValueAtTime(784, t + 0.28);
-  } else {                // нисходящая нота
-    o.frequency.setValueAtTime(784, t);
-    o.frequency.exponentialRampToValueAtTime(330, t + 0.28);
-  }
-  o.start(t); o.stop(t + 0.35);
+/* ---------- служебное ---------- */
+const fmtNum = v => v>=10 ? v.toFixed(2) : v>=1 ? v.toFixed(3) : v.toFixed(4);
+const fmtMoney = n => Math.round(n).toLocaleString('ru-RU');
+let actx=null;
+function tone(kind){
+  actx = actx || new (window.AudioContext||window.webkitAudioContext)();
+  if (actx.state==="suspended") actx.resume();
+  const t=actx.currentTime, o=actx.createOscillator(), g=actx.createGain();
+  o.connect(g); g.connect(actx.destination); o.type="sine";
+  g.gain.setValueAtTime(0.0001,t);
+  g.gain.exponentialRampToValueAtTime(0.22,t+0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+0.35);
+  if (kind==="buy"){ o.frequency.setValueAtTime(392,t); o.frequency.exponentialRampToValueAtTime(784,t+0.28); }
+  else { o.frequency.setValueAtTime(784,t); o.frequency.exponentialRampToValueAtTime(330,t+0.28); }
+  o.start(t); o.stop(t+0.35);
+}
+async function api(path, data){
+  const res = data ? await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+                   : await fetch(path);
+  if(!res.ok){ const t=await res.text(); throw new Error(t||res.status); }
+  return data ? res.json() : res.json();
 }
 
-function cell(text, cls) {
-  const td = document.createElement("td");
-  if (cls) td.className = cls;
-  if (typeof text === "string") td.textContent = text;
-  return td;
+/* ---------- treemap (squarified) ---------- */
+function squarify(items,x,y,w,h){
+  const out=[], total=items.reduce((s,i)=>s+i.w,0);
+  if(!total) return out;
+  const it=items.slice().sort((a,b)=>b.w-a.w);
+  let rx=x,ry=y,rw=w,rh=h,rem=total,row=[];
+  const aspect=(r,side)=>{ const s=r.reduce((a,b)=>a+b.w,0); let mn=Infinity,mx=0;
+    for(const a of r){ if(a.w<mn)mn=a.w; if(a.w>mx)mx=a.w; } const sq=side*side;
+    return Math.max(sq*mx/(s*s), s*s/(sq*mn)); };
+  const place=(r)=>{ const s=r.reduce((a,b)=>a+b.w,0);
+    if(rw>=rh){ const sw=(s/rem)*rw; let cx=rx;
+      for(const a of r){ const aw=(a.w/s)*sw; out.push({d:a.d,x:cx,y:ry,w:aw,h:rh}); cx+=aw; }
+      rx+=sw; rw-=sw; }
+    else { const sh=(s/rem)*rh; let cy=ry;
+      for(const a of r){ const ah=(a.w/s)*sh; out.push({d:a.d,x:rx,y:cy,w:rw,h:ah}); cy+=ah; }
+      ry+=sh; rh-=sh; }
+    rem-=s; };
+  for(const itm of it){ const nr=row.concat([itm]);
+    if(row.length && aspect(nr,Math.min(rw,rh))>aspect(row,Math.min(rw,rh))){ place(row); row=[itm]; }
+    else row=nr; }
+  if(row.length) place(row);
+  return out;
 }
 
-/* точность под цену: у дешёвых бумаг больше знаков (как в бэкенде) */
-function fmtNum(v) {
-  if (v >= 10) return v.toFixed(2);
-  if (v >= 1) return v.toFixed(3);
-  return v.toFixed(4);
-}
+/* ---------- карта рынка ---------- */
+function renderMap(){
+  const map=$("#map"), W=map.clientWidth, H=map.clientHeight;
+  map.innerHTML="";
+  if(!W||!H||!quotes.length) return;
+  const valid=quotes.filter(q=>!q.error);
+  const maxBud=Math.max(0,...valid.map(q=>q.buyBudget||0));
+  const base=Math.max(maxBud*0.04, 4);
+  const weight=q=> q.signal==="ПОКУПАТЬ" ? Math.max(q.buyBudget||0,base) : base;
 
-function render(list) {
-  ROWS.innerHTML = "";
-  EMPTY.hidden = list.length > 0;
-  let changed = false;
-  for (const q of list) {
-    // звук при изменении сигнала
-    const old = prev[q.ticker];
-    if (old && old !== q.signal) {
-      if (q.signal === "ПОКУПАТЬ") tone("buy");
-      else if (q.signal === "ПРОДАВАТЬ") tone("sell");
-      changed = true;
+  // уровень 1: сектора
+  const sectors=new Map();
+  for(const q of valid){ const s=q.sector||"Прочее";
+    if(!sectors.has(s)) sectors.set(s,{name:s,w:0,items:[]});
+    const sec=sectors.get(s); sec.w+=weight(q); sec.items.push(q); }
+  const secList=[...sectors.values()].sort((a,b)=>b.w-a.w);
+  const secRects=squarify(secList.map(s=>({d:s,w:s.w})),0,0,W,H);
+  for(const sr of secRects){
+    const items=sr.d.items;
+    const stocks=items.map(q=>({d:q,w:weight(q)}));
+    const rects=squarify(stocks,sr.x,sr.y,sr.w,sr.h);
+    for(const r of rects){
+      const q=r.d, el=document.createElement("div");
+      el.className="tile "+(q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold");
+      el.dataset.ticker=q.ticker;
+      el.dataset.url=q.url||"";
+      el.style.left=r.x+"px"; el.style.top=r.y+"px"; el.style.width=r.w+"px"; el.style.height=r.h+"px";
+      el.title=((q.name||"")+" — "+(q.reason||"")+"\n(клик — купить в Т-Инвестициях)");
+      if(r.w>46 && r.h>30){
+        if(sr.d.items.length===1){
+          const sc=document.createElement("div"); sc.className="sector"; sc.textContent=sr.d.name; el.appendChild(sc);
+        }
+        const tk=document.createElement("div"); tk.className="tk"; tk.textContent=q.ticker; el.appendChild(tk);
+        const nm=document.createElement("div"); nm.className="nm"; nm.textContent=q.name; el.appendChild(nm);
+        if(q.signal==="ПОКУПАТЬ" && q.buyBudget>0){
+          const amt=document.createElement("div"); amt.className="amt";
+          amt.textContent="до "+fmtMoney(q.buyBudget)+" ₽ · "+(q.buyLimit?fmtNum(q.buyLimit)+" ₽/шт":"");
+          el.appendChild(amt);
+        }
+      }
+      map.appendChild(el);
     }
-    prev[q.ticker] = q.signal;
-
-    const tr = document.createElement("tr");
-    const cls = q.signal === "ПОКУПАТЬ" ? "buy" : q.signal === "ПРОДАВАТЬ" ? "sell" : "";
-    if (cls) tr.className = cls;
-
-    const co = document.createElement("div"); co.className = "co";
-    const tk = document.createElement("div"); tk.className = "ticker"; tk.textContent = q.ticker;
-    const nm = document.createElement("div"); nm.className = "meta"; nm.textContent = q.name;
-    co.append(tk, nm);
-    const tTicker = document.createElement("td"); tTicker.append(co);
-    tr.appendChild(tTicker);
-    tr.appendChild(cell(q.sector, "meta"));
-
-    if (q.error) {
-      tr.appendChild(cell("—", "num"));
-      tr.appendChild(cell("—", "num"));
-      tr.appendChild(cell("—", "num"));
-      const tErr = document.createElement("td");
-      const er = document.createElement("span"); er.className = "err"; er.textContent = q.error;
-      tErr.append(er);
-      tr.appendChild(tErr);
-    } else {
-      tr.appendChild(cell(fmtNum(q.price), "price num"));
-
-      const lb = document.createElement("td"); lb.className = "lim buy num";
-      lb.innerHTML = `<span class="arr">▲ ниже рынка</span> ` + fmtNum(q.buyLimit);
-      tr.appendChild(lb);
-
-      const ls = document.createElement("td"); ls.className = "lim sell num";
-      ls.innerHTML = `<span class="arr">▶ выше рынка</span> ` + fmtNum(q.sellLimit);
-      tr.appendChild(ls);
-
-      const tSig = document.createElement("td");
-      const b = document.createElement("span");
-      const sigCls = q.signal === "ПОКУПАТЬ" ? "buy" : q.signal === "ПРОДАВАТЬ" ? "sell" : "hold";
-      b.className = "badge " + sigCls;
-      b.textContent = q.signal;
-      b.title = q.reason;
-      tSig.append(b);
-      tr.appendChild(tSig);
+    // подпись сектора, если у сектора несколько бумаг и он крупный
+    if(secRects.length>1 && sr.w>90 && sr.h>26){
+      const lab=document.createElement("div");
+      lab.style.cssText="position:absolute;left:"+(sr.x+6)+"px;top:"+(sr.y+6)+"px;font-size:11px;font-weight:600;color:var(--muted);background:rgba(255,255,255,.8);border-radius:5px;padding:1px 6px;z-index:2;pointer-events:none";
+      lab.textContent=sr.d.name;
+      map.appendChild(lab);
     }
-    ROWS.appendChild(tr);
-  }
-  if (changed && document.hidden === false) {
-    /* звук уже проигран выше (один раз на тикер) */
   }
 }
 
-async function load() {
-  try {
-    const r = await fetch("/api/quotes");
-    const list = await r.json();
-    render(list);
-    UPD.textContent = "обновлено: " + new Date().toLocaleTimeString("ru-RU");
-    DOT.style.background = "var(--green)";
-  } catch (e) {
-    UPD.textContent = "ошибка соединения — повтор…";
-    DOT.style.background = "var(--red)";
+/* ---------- портфель ---------- */
+function renderPositions(){
+  const tb=$("#posRows"); tb.innerHTML="";
+  $("#posEmpty").hidden = portfolio.positions.length>0;
+  const by=new Map(); for(const q of quotes) if(!q.error) by.set(q.ticker,q);
+  let invested=0;
+  for(const p of portfolio.positions){
+    const q=by.get(p.ticker)||{price:0,signal:"",name:""};
+    const value=p.qty*q.price;
+    invested+=value;
+    const pnl=value-p.qty*p.avgPrice, pnlPct=q.price? (q.price/p.avgPrice-1)*100 : 0;
+    const tr=document.createElement("tr");
+    tr.innerHTML =
+      `<td class="pos">${p.ticker} <span class="q">${q.name||""}</span></td>`+
+      `<td class="num">${p.qty}</td>`+
+      `<td class="num">${fmtNum(p.avgPrice)}</td>`+
+      `<td class="num">${q.price?fmtNum(q.price):"—"}</td>`+
+      `<td class="num">${q.price?fmtMoney(value):"—"}</td>`+
+      `<td class="num ${pnl>=0?"pnl-up":"pnl-down"}">${q.price?(pnl>=0?"+":"")+fmtMoney(pnl)+" ("+(pnlPct>=0?"+":"")+pnlPct.toFixed(1)+"%)":"—"}</td>`+
+      `<td>${q.signal?`<span class="badge ${q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold"}">${q.signal}</span>`:""}</td>`+
+      `<td style="text-align:right"><form class="inline" data-sell="${p.ticker}">
+          <input class="qty" type="number" min="1" max="${p.qty}" value="${p.qty}">
+          <button class="sell" type="submit">Продать</button>
+        </form></td>`;
+    tb.appendChild(tr);
   }
+  $("#invested").textContent = invested? fmtMoney(invested)+" ₽" : "—";
 }
-load();
-setInterval(load, 5000);
 
-/* показать стратегию из URL (?strategy=), если передана */
-const qs = new URLSearchParams(location.search);
-if (qs.get("strategy")) STRAT.textContent = "стратегия: " + qs.get("strategy");
+/* ---------- формы ---------- */
+function fillBuyForm(){
+  const sel=$("#buyTicker"), cur=sel.value;
+  sel.innerHTML="";
+  for(const q of quotes){
+    if(q.error) continue;
+    const op=document.createElement("option");
+    op.value=q.ticker; op.textContent=`${q.ticker} — ${q.name}`;
+    if(q.signal==="ПОКУПАТЬ") op.textContent+="  ●";
+    sel.appendChild(op);
+  }
+  sel.value=cur || (sel.options[0]?.value||"");
+  setBuyPrice();
+}
+function setBuyPrice(){
+  const t=$("#buyTicker").value, q=quotes.find(x=>x.ticker===t);
+  if(q) $("#buyPrice").value = q.buyLimit||q.price||"";
+}
+$("#buyTicker").addEventListener("change", setBuyPrice);
+$("#doBuy").addEventListener("click", async ()=>{
+  try{
+    await api("/api/buy",{ticker:$("#buyTicker").value, qty:parseInt($("#buyQty").value), price:parseFloat($("#buyPrice").value)});
+    loadData(); flash("Куплено");
+  }catch(e){ flash("Ошибка: "+e.message, true); }
+});
+$("#posRows").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  const form=e.target.closest("form"), ticker=form.dataset.sell, qty=parseInt(form.querySelector(".qty").value);
+  try{ await api("/api/sell",{ticker, qty}); loadData(); flash("Продано"); }
+  catch(err){ flash("Ошибка: "+err.message, true); }
+});
+$("#saveDeposit").addEventListener("click", async ()=>{
+  try{ await api("/api/deposit",{amount:parseFloat($("#deposit").value)}); loadData(); flash("Депозит сохранён"); }
+  catch(e){ flash("Ошибка: "+e.message, true); }
+});
+let flashTimer=null;
+function flash(msg,err){ const el=$("#updated"); el.textContent=msg; el.style.color=err?"var(--red)":"var(--green)";
+  clearTimeout(flashTimer); flashTimer=setTimeout(()=>{ el.style.color=""; },2500); }
+
+/* ---------- данные и цикл ---------- */
+async function loadData(){
+  try{
+    const [q,p] = await Promise.all([ api("/api/quotes"), api("/api/portfolio") ]);
+    quotes=q; portfolio=p;
+    // звук при смене сигнала
+    for(const it of q){ const old=signals[it.ticker];
+      if(old && old!==it.signal){
+        if(it.signal==="ПОКУПАТЬ") tone("buy"); else if(it.signal==="ПРОДАВАТЬ") tone("sell");
+      }
+      signals[it.ticker]=it.signal; }
+    $("#deposit").value = p.deposit;
+    $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
+    $("#dot").style.background="var(--green)";
+    $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
+    renderMap(); renderPositions(); fillBuyForm();
+  }catch(e){ $("#dot").style.background="var(--red)";
+    $("#updated").textContent="ошибка соединения — повтор…"; }
+}
+/* ---------- всплывающий график при наведении ---------- */
+const POP=$("#popup");
+const histCache={};           // ticker -> {at, data}
+let curHist=null, curRange="1д";
+
+const smaArr=(arr,n)=>{ const out=new Array(arr.length).fill(null); let s=0;
+  for(let i=0;i<arr.length;i++){ s+=arr[i]; if(i>=n) s-=arr[i-n]; if(i>=n-1) out[i]=s/n; } return out; };
+
+function drawChart(points){
+  const W=324,H=150,pad=3;
+  const closes=points.map(p=>p.close);
+  if(!closes.length) return '<div class="muted" style="padding:20px;text-align:center">нет данных</div>';
+  const lines=[ {data:closes,cls:"pl"},
+                {data:smaArr(closes,9),cls:"sm9"},
+                {data:smaArr(closes,21),cls:"sm21"} ];
+  let mn=Infinity,mx=-Infinity;
+  for(const l of lines) for(const v of l.data) if(v!=null){ if(v<mn)mn=v; if(v>mx)mx=v; }
+  const spread=(mx-mn)||1; mn-=spread*0.03; mx+=spread*0.03; const range=(mx-mn)||1;
+  const x=i=> pad + (i/(closes.length-1||1))*(W-pad*2);
+  const y=v=> pad + (1-(v-mn)/range)*(H-pad*2);
+  let svg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  for(const l of lines){ let d="";
+    for(let i=0;i<l.data.length;i++){ const v=l.data[i]; if(v==null) continue;
+      d+=(d?"L":"M")+x(i).toFixed(1)+" "+y(v).toFixed(1); }
+    if(d) svg+=`<path d="${d}" class="${l.cls}"/>`; }
+  svg+=`<text x="${pad}" y="${H-2}" class="lab">${fmtNum(mn)}</text>`;
+  svg+=`<text x="${pad}" y="11" class="lab">${fmtNum(closes[closes.length-1])}</text>`;
+  svg+="</svg>";
+  return svg;
+}
+
+function openPopup(ticker,data){
+  curHist=data; curRange = data.best in data.ranges ? data.best : "1д";
+  const q=quotes.find(x=>x.ticker===ticker);
+  $("#pticker").textContent = (q?q.name:"")+" · "+ticker;
+  $("#prec").textContent = data.best ? ("лучший горизонт: "+data.best) : "";
+  // управление риском: стоп и цель из котировки
+  const pris=$("#prise");
+  if(q && q.stopLoss){
+    pris.innerHTML = `<span>стоп <b class="red">${fmtNum(q.stopLoss)}</b></span><span>цель <b class="gr">${fmtNum(q.takeProfit)}</b></span>`;
+  } else pris.textContent="";
+  // MTF: консенсус сигналов по всем горизонтам
+  let buys=0,sells=0,total=0;
+  for(const k in data.ranges){ const s=data.ranges[k]; total++;
+    if(s.signal==="ПОКУПАТЬ")buys++; else if(s.signal==="ПРОДАВАТЬ")sells++; }
+  const mtf=[]; if(buys) mtf.push(buys+"/"+total+" за покупку"); if(sells) mtf.push(sells+"/"+total+" за продажу");
+  $("#pmtf").textContent = mtf.length ? "MTF: "+mtf.join(" · ") : "";
+  // ссылка на Т-Инвестиции
+  const link=$("#plink");
+  if(q && q.url){ link.textContent="Купить в Т-Инвестициях ↗"; link.style.cursor="pointer";
+    link.onclick=(ev)=>{ ev.stopPropagation(); window.open(q.url,"_blank"); };
+  } else link.textContent="";
+  renderPopupRange();
+  // позиция рядом с плиткой
+  const tile=document.querySelector(`.tile[data-ticker="${ticker}"]`); if(!tile) return;
+  const r=tile.getBoundingClientRect(); const PW=364;
+  let left=r.right+10; if(left+PW>innerWidth-8) left=r.left-PW-10; if(left<8) left=8;
+  let top=r.top+(r.height/2)-120; if(top<8) top=8; if(top+POP.offsetHeight>innerHeight-8) top=innerHeight-POP.offsetHeight-8;
+  POP.style.left=left+"px"; POP.style.top=Math.max(8,top)+"px";
+  POP.hidden=false;
+}
+function renderPopupRange(){
+  if(!curHist) return;
+  const s=curHist.ranges[curRange];
+  if(!s) return;
+  $("#pchart").innerHTML = drawChart(s.points||[]);
+  const q=quotes.find(x=>x.ticker===curHist.ticker);
+  $("#pprice").textContent = q? ("цена "+fmtNum(q.price)+" ₽") : "";
+  const bad=$("#pbadge"), sc=$("#pscore");
+  if(s.signal){ bad.className="badge "+(s.signal==="ПОКУПАТЬ"?"buy":s.signal==="ПРОДАВАТЬ"?"sell":"hold"); bad.textContent=s.signal; }
+  sc.textContent = "композит "+(s.score>=0?"+":"")+s.score.toFixed(2);
+  const comps=$("#pcomps"); comps.innerHTML="";
+  if(s.comps){
+    for(const k in s.comps){
+      const v=s.comps[k];
+      const el=document.createElement("span");
+      el.className="comp"+(v>0.05?" up":v<-0.05?" down":"");
+      el.textContent=`${k} ${v>0?"+":""}${v.toFixed(2)}`;
+      comps.appendChild(el);
+    }
+  }
+  document.querySelectorAll("#popup .ranges button").forEach(b=>b.classList.toggle("on",b.dataset.r===curRange));
+}
+$("#popup .ranges").addEventListener("click", e=>{
+  const b=e.target.closest("button"); if(!b) return; curRange=b.dataset.r; renderPopupRange();
+});
+async function showPopup(ticker){
+  const c=histCache[ticker];
+  if(c && Date.now()-c.at<60e3){ openPopup(ticker,c.data); return; }
+  try{
+    const d=await api("/api/history?ticker="+encodeURIComponent(ticker));
+    histCache[ticker]={at:Date.now(),data:d};
+    if(hoverTicker===ticker) openPopup(ticker,d);
+  }catch(_){}
+}
+let hoverTicker=null;
+const MAP=$("#map");
+MAP.addEventListener("mouseover", e=>{
+  const t=e.target.closest(".tile"); if(!t) return;
+  if(t.dataset.ticker===hoverTicker) return;
+  hoverTicker=t.dataset.ticker; showPopup(t.dataset.ticker);
+});
+MAP.addEventListener("mouseleave", ()=>{ hoverTicker=null; POP.hidden=true; });
+MAP.addEventListener("click", e=>{
+  const t=e.target.closest(".tile");
+  if(t && t.dataset.url) window.open(t.dataset.url,"_blank");
+});
+
+window.addEventListener("resize", ()=>requestAnimationFrame(renderMap));
+loadData();
+setInterval(loadData, 5000);
 </script>
 </body>
 </html>

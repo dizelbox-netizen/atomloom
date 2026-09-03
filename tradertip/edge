@@ -1,0 +1,10 @@
+176:    <div class="risk" id="prise"></div>
+177:    <div class="risk" id="pmtf"></div>
+178:    <div class="hintlink" id="plink"></div>
+267:      el.dataset.url=q.url||"";
+418:  const pris=$("#prise");
+422:  // MTF: консенсус сигналов по всем горизонтам
+427:  $("#pmtf").textContent = mtf.length ? "MTF: "+mtf.join(" · ") : "";
+428:  // ссылка на Т-Инвестиции
+429:  const link=$("#plink");
+486:  if(t && t.dataset.url) window.open(t.dataset.url,"_blank");

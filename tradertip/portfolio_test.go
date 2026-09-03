@@ -1,0 +1,87 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func newTestPortfolio(t *testing.T) *Portfolio {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "portfolio.json")
+	p, err := NewPortfolio(path)
+	if err != nil {
+		t.Fatalf("NewPortfolio: %v", err)
+	}
+	return p
+}
+
+func TestDeposit(t *testing.T) {
+	p := newTestPortfolio(t)
+	if got := p.GetDeposit(); got != 100_000 {
+		t.Fatalf("депозит по умолчанию = %v, хотим 100000", got)
+	}
+	if err := p.SetDeposit(250_000); err != nil {
+		t.Fatalf("SetDeposit: %v", err)
+	}
+	if got := p.GetDeposit(); got != 250_000 {
+		t.Fatalf("депозит после установки = %v, хотим 250000", got)
+	}
+	if err := p.SetDeposit(-5); err == nil {
+		t.Fatal("отрицательный депозит должен возвращать ошибку")
+	}
+}
+
+func TestBuySellAveragePrice(t *testing.T) {
+	p := newTestPortfolio(t)
+	_ = p.Buy("SBER", 10, 100) // 10 по 100
+	_ = p.Buy("SBER", 10, 140) // +10 по 140 → средняя 120
+	pos := p.Snapshot()
+	if len(pos) != 1 || pos[0].Ticker != "SBER" || pos[0].Qty != 20 || pos[0].AvgPrice != 120 {
+		t.Fatalf("покупки пересчитаны неверно: %+v", pos)
+	}
+	if got := p.Held("SBER"); got != 20 {
+		t.Fatalf("held = %d, хотим 20", got)
+	}
+	// продажа 5 → остаётся 15
+	if err := p.Sell("SBER", 5); err != nil {
+		t.Fatalf("Sell: %v", err)
+	}
+	if p.Held("SBER") != 15 {
+		t.Fatalf("held после продажи = %d, хотим 15", p.Held("SBER"))
+	}
+	// продажа больше наличия → ошибка
+	if err := p.Sell("SBER", 99); err == nil {
+		t.Fatal("продажа сверх наличия должна возвращать ошибку")
+	}
+	// продажа того, чего нет → ошибка
+	if err := p.Sell("GAZP", 1); err == nil {
+		t.Fatal("продажа отсутствующего тикера должна возвращать ошибку")
+	}
+	// продажа всего → позиция удаляется
+	if err := p.Sell("SBER", 15); err != nil || p.Held("SBER") != 0 {
+		t.Fatalf("полная продажа: err=%v held=%d", err, p.Held("SBER"))
+	}
+}
+
+func TestPortfolioPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "portfolio.json")
+	p1, err := NewPortfolio(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p1.SetDeposit(500_000)
+	_ = p1.Buy("LKOH", 30, 4000)
+
+	p2, err := NewPortfolio(path) // перечитать с диска
+	if err != nil {
+		t.Fatalf("перечтение: %v", err)
+	}
+	if p2.GetDeposit() != 500_000 {
+		t.Fatalf("депозит после перечтения = %v", p2.GetDeposit())
+	}
+	if p2.Held("LKOH") != 30 {
+		t.Fatalf("held после перечтения = %d", p2.Held("LKOH"))
+	}
+	_ = os.Remove(path)
+}

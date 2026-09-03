@@ -41,13 +41,14 @@ func main() {
 	refresh := flag.Int("refresh", 30, "период опроса в секундах")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
 	once := flag.Bool("once", false, "выполнить один цикл и выйти (без цикла реального времени)")
-	strategyName := flag.String("strategy", "combined", "стратегия: combined | macd | bollinger")
+	strategyName := flag.String("strategy", "composite", "стратегия: composite | combined | macd | bollinger")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
 	buyBuffer := flag.Float64("buy-buffer", 0.005, "буфер ниже рынка для цены покупки (доля, напр. 0.005 = 0.5%)")
 	sellBuffer := flag.Float64("sell-buffer", 0.005, "буфер выше рынка для цены продажи (доля)")
+	portfolioPath := flag.String("portfolio", "portfolio.json", "путь к файлу локального хранилища портфеля и депозита")
 	flag.Parse()
 
 	if *fast >= *slow {
@@ -62,6 +63,8 @@ func main() {
 
 	var ind strategy.Indicator
 	switch *strategyName {
+	case "composite":
+		ind = strategy.NewComposite()
 	case "combined":
 		ind = &strategy.Combined{Fast: *fast, Slow: *slow, RSI: *rsiPeriod}
 	case "macd":
@@ -69,7 +72,7 @@ func main() {
 	case "bollinger":
 		ind = strategy.NewBollinger()
 	default:
-		fmt.Printf("неизвестная стратегия %q (допустимо: combined, macd, bollinger)\n", *strategyName)
+		fmt.Printf("неизвестная стратегия %q (допустимо: composite, combined, macd, bollinger)\n", *strategyName)
 		os.Exit(2)
 	}
 
@@ -84,7 +87,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		d := newDashboard(stocks, client, ind, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
+		pf, err := NewPortfolio(*portfolioPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		d := newDashboard(stocks, client, ind, pf, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
 		runWeb(ctx, d)
 		return
 	}
