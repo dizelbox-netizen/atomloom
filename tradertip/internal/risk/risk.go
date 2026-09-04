@@ -20,7 +20,7 @@ var MSK = time.FixedZone("MSK", 3*60*60)
 
 // Config — настройки рискового движка.
 type Config struct {
-	MaxPosShare  float64  // верхний лимит на размер позиции, доля капитала (0..1)
+	MaxPosShare  float64  // верхний лимит суммы сделки по акции, доля общего депозита (0..1)
 	PerTradeRisk float64  // риск на сделку, доля капитала (0.01 => 1% теряем при стопе)
 	UseVolStop   bool     // считать стоп/тейк из волатильности (вместо фиксированных %)
 	StopPct      float64  // стоп в долях цены, если UseVolStop=false (0.05 => 5%)
@@ -33,7 +33,7 @@ type Config struct {
 // DefaultConfig — безопасные значения по умолчанию.
 func DefaultConfig() Config {
 	return Config{
-		MaxPosShare:  0.2,  // не более 20% капитала в одной бумаге
+		MaxPosShare:  0.05, // не более 5% общего депозита в одной бумаге
 		PerTradeRisk: 0.01, // рискуем 1% капитала на сделку
 		UseVolStop:   true,
 		StopPct:      0.05,
@@ -129,31 +129,32 @@ func (e *Engine) CanEnter(now time.Time) EntryResult {
 
 // PositionSize считает размер позиции: риск-ориентированный (теряем PerTradeRisk
 // капитала при срабатывании стопа на stopDist) и ограниченный сверху MaxPosShare
-// свободного капитала. Возвращает число акций и человекочитаемое обоснование.
-func (e *Engine) PositionSize(price, stopDist, free float64) (int, string) {
+// общего депозита (free+holdings) на одну бумагу. Возвращает число акций и
+// человекочитаемое обоснование.
+func (e *Engine) PositionSize(price, stopDist, free, deposit float64) (int, string) {
 	e.mu.Lock()
 	cfg := e.cfg
 	e.mu.Unlock()
-	return positionSize(cfg, price, stopDist, free)
+	return positionSize(cfg, price, stopDist, free, deposit)
 }
 
 // positionSize — чистая версия расчёта размера позиции.
-func positionSize(cfg Config, price, stopDist, free float64) (int, string) {
-	if price <= 0 || free <= 0 || stopDist <= 0 {
+func positionSize(cfg Config, price, stopDist, free, deposit float64) (int, string) {
+	if price <= 0 || free <= 0 || deposit <= 0 || stopDist <= 0 {
 		return 0, "недостаточно данных для расчёта размера"
 	}
 	// Риск-ориентированный размер: капитал на сделку = free*PerTradeRisk.
 	riskAmount := free * cfg.PerTradeRisk
 	shares := int(riskAmount / (price * stopDist))
-	// Ограничение сверху долей капитала на одну позицию.
-	maxShares := int(free * cfg.MaxPosShare / price)
+	// Ограничение сверху: сумма сделки по акции — не более MaxPosShare от общего депозита.
+	maxShares := int(deposit * cfg.MaxPosShare / price)
 	if shares > maxShares {
 		shares = maxShares
 	}
 	if shares <= 0 {
 		return 0, "размер позиции меньше одной акции"
 	}
-	reason := fmt.Sprintf("риск %.0f%% кап. на сделку, стоп %.1f%% → %d шт (лимит %.0f%%/кап)",
+	reason := fmt.Sprintf("риск %.0f%% кап. на сделку, стоп %.1f%% → %d шт (лимит %.0f%%/депозит)",
 		cfg.PerTradeRisk*100, stopDist*100, shares, cfg.MaxPosShare*100)
 	return shares, reason
 }

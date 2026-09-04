@@ -29,24 +29,31 @@ func TestStopsVol(t *testing.T) {
 func TestPositionSize(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.PerTradeRisk = 0.01
-	cfg.MaxPosShare = 0.2
+	cfg.MaxPosShare = 0.05
 	free := 100_000.0
+	deposit := 100_000.0
 	price := 100.0
 	stopDist := 0.05 // стоп 5%
-	// Риск = 1000₽; 1000/(100*0.05)=200 шт. Лимит = 0.2*100000/100=200. -> 200.
-	shares, _ := positionSize(cfg, price, stopDist, free)
-	if shares != 200 {
-		t.Fatalf("ожидали 200 шт, получили %d", shares)
+	// Риск = 1000₽; 1000/(100*0.05)=200 шт. Лимит = 0.05*100000/100=50 → режем до 50.
+	shares, _ := positionSize(cfg, price, stopDist, free, deposit)
+	if shares != 50 {
+		t.Fatalf("ожидали 50 шт (лимит 5%% депозита), получили %d", shares)
 	}
-	// Если риск даёт больше лимита — режем до лимита.
-	cfg.PerTradeRisk = 0.05 // риск 5000 → 1000 шт, но лимит 200
-	shares, _ = positionSize(cfg, price, stopDist, free)
+	// Когда лимит (5% депозита) не связывает — берём риск-ориентированный размер.
+	deposit = 1_000_000.0 // лимит = 0.05*1e6/100 = 500 шт — больше 200, не режет
+	shares, _ = positionSize(cfg, price, stopDist, free, deposit)
 	if shares != 200 {
-		t.Fatalf("лимит позиции не применён: %d", shares)
+		t.Fatalf("риск-ориентированный размер должен быть 200 шт, получили %d", shares)
 	}
-	// Маленький свободный капитал → ноль.
-	if shares, _ := positionSize(cfg, price, stopDist, 0); shares != 0 {
-		t.Fatalf("при free=0 должны быть 0 шт, получили %d", shares)
+	// Если риск даёт больше лимита — режем до лимита 5% депозита.
+	cfg.PerTradeRisk = 0.05 // риск 5000 → 1000 шт, но лимит = 0.05*1e6/100 = 500
+	shares, _ = positionSize(cfg, price, stopDist, free, deposit)
+	if shares != 500 {
+		t.Fatalf("лимит 5%% депозита не применён: %d", shares)
+	}
+	// Маленький депозит → ноль.
+	if shares, _ := positionSize(cfg, price, stopDist, free, 0); shares != 0 {
+		t.Fatalf("при deposit=0 должны быть 0 шт, получили %d", shares)
 	}
 }
 

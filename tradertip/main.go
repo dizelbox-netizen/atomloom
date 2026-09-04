@@ -91,7 +91,7 @@ func main() {
 
 	// 🔒 Блок рисков.
 	riskPerTrade := flag.Float64("risk-per-trade", 0.01, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
-	riskMaxPosShare := flag.Float64("risk-max-pos-share", 0.2, "лимит на размер позиции, доля капитала")
+	riskMaxPosShare := flag.Float64("risk-max-pos-share", 0.05, "лимит суммы сделки по акции, доля общего депозита")
 	riskUseVolStop := flag.Bool("risk-use-vol-stop", true, "стоп/тейк из волатильности вместо фикс. процентов")
 	riskStopPct := flag.Float64("risk-stop-pct", 0.05, "стоп-лосс, доля цены (если не волатильный)")
 	riskTakePct := flag.Float64("risk-take-pct", 0.15, "тейк-профит, доля цены (если не волатильный)")

@@ -458,7 +458,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 					continue
 				}
 			}
-			*a = applyRiskToBuy(e, *a, quotes, spendable)
+			*a = applyRiskToBuy(e, *a, quotes, spendable, free+holdings)
 			if a.Shares <= 0 {
 				continue
 			}
@@ -516,8 +516,9 @@ func forceIntradayExit(s *intraday.Session, pos map[string]int, acts []Action) [
 }
 
 // applyRiskToBuy пересчитывает размер покупки по рисковому движку (риск на сделку
-// + лимит позиции) и применяет множитель режима рынка (в волатильность — меньше).
-func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free float64) Action {
+// + лимит суммы сделки — не более MaxPosShare от общего депозита) и применяет
+// множитель режима рынка (в волатильность — меньше). deposit = свободные + позиции.
+func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) Action {
 	for i := range quotes {
 		q := &quotes[i]
 		if q.Ticker != a.Ticker || q.Price <= 0 {
@@ -527,7 +528,7 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free float64) Action {
 		if q.StopLoss > 0 && q.Price > q.StopLoss {
 			stopDist = (q.Price - q.StopLoss) / q.Price
 		}
-		shares, why := e.rk.PositionSize(q.Price, stopDist, free)
+		shares, why := e.rk.PositionSize(q.Price, stopDist, free, deposit)
 		if e.regimeOn && q.SizeFactor > 0 {
 			shares = int(float64(shares) * q.SizeFactor)
 		}

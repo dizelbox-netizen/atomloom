@@ -407,11 +407,11 @@ func TestReserved(t *testing.T) {
 }
 
 func TestApplyRiskToBuySizesPosition(t *testing.T) {
-	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.05, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
 	eng := NewEngine(EngineConfig{Manual: false}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
 	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
-	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000)
-	// риск 1% = 1000₽; 1000/(100*0.05)=200 шт; лимит 0.2*100000/100=200 → 200.
+	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
+	// риск 1% = 1000₽; 1000/(100*0.05)=200 шт; лимит 5% депозита = 0.05*500000/100=250 → 200.
 	if act.Shares != 200 {
 		t.Fatalf("блок рисков должен задать размер 200 шт, got %d", act.Shares)
 	}
@@ -616,7 +616,7 @@ func TestApplyRiskToBuyHaltsOnNoCapital(t *testing.T) {
 	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
 	eng := NewEngine(EngineConfig{Manual: false}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
 	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
-	if act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 0); act.Shares != 0 {
+	if act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 0, 0); act.Shares != 0 {
 		t.Fatalf("без капитала покупка должна быть отменена рисковым блоком, got %d", act.Shares)
 	}
 }
@@ -651,7 +651,7 @@ func TestApplyRiskToBuyRoundsToLot(t *testing.T) {
 	// риск 1% от 100 000 = 1000₽; stopDist=(100-10)/100=0.9 → 1000/(100*0.9)=11.1 → 11 шт,
 	// лот 10 → округление вниз до 10.
 	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 10, BuyLimit: 99.5}
-	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000)
+	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 100_000)
 	if act.Shares != 10 {
 		t.Fatalf("applyRiskToBuy: получили %d шт, ожидали 10 (кратно лоту)", act.Shares)
 	}
