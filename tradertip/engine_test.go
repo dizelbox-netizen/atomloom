@@ -14,6 +14,9 @@ import (
 	"tradertip/internal/trades"
 )
 
+// mskZone — часовой пояс МСК для проверки внутридневных рубежей (18:30 и др.).
+var mskZone = time.FixedZone("MSK", 3*60*60)
+
 func constLot(n string) func(string) int { return func(string) int { return 1 } }
 
 func mkQuote(ticker string, price, stop, take float64, sig strategy.Signal) Quote {
@@ -295,13 +298,39 @@ func TestExpireWorking(t *testing.T) {
 	eng.mu.Unlock()
 	eng.place(context.Background(), Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "свежая"}, nil)
 
-	eng.expireWorking(context.Background())
+	// Полдень МСК — до рубежа 18:30, снимается только застарелая заявка.
+	noon := time.Date(2025, 1, 1, 12, 0, 0, 0, mskZone)
+	eng.expireWorking(context.Background(), noon)
 	if hb.cancels != 1 {
 		t.Fatalf("ожидали 1 отмену застарелой заявки, получили %d", hb.cancels)
 	}
 	ords := eng.Orders()
 	if len(ords) != 1 || ords[0].Ticker != "GAZP" {
 		t.Fatalf("в списке должна остаться только свежая GAZP, получили: %+v", ords)
+	}
+}
+
+// TestExpireWorkingBuyCutoff: свежая заявка на покупку, «висящая» в работе после 18:30
+// МСК, снимается принудительно, даже если возраст меньше orderMaxAge; продажа не трогается.
+func TestExpireWorkingBuyCutoff(t *testing.T) {
+	hb := &hungBroker{}
+	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil) // свежая покупка
+	saleOrd := &PendingOrder{ID: "sale1", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200,
+		Status: statusWorking, OrderID: "g1", Updated: time.Now()}
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, saleOrd)
+	eng.mu.Unlock()
+
+	// 19:00 МСК — после рубежа 18:30: покупка снимается, продажа остаётся.
+	evening := time.Date(2025, 1, 1, 19, 0, 0, 0, mskZone)
+	eng.expireWorking(context.Background(), evening)
+	if hb.cancels != 1 {
+		t.Fatalf("ожидали 1 отмену (покупку после 18:30), получили %d", hb.cancels)
+	}
+	ords := eng.Orders()
+	if len(ords) != 1 || ords[0].Ticker != "GAZP" || ords[0].IsBuy {
+		t.Fatalf("должна остаться только продажа GAZP, получили: %+v", ords)
 	}
 }
 
@@ -325,6 +354,49 @@ func TestCancelAllWorking(t *testing.T) {
 	}
 	if ords := eng.Orders(); len(ords) != 0 {
 		t.Fatalf("все неисполненные заявки должны быть удалены, получили: %+v", ords)
+	}
+}
+
+// TestCancelTicker: «быстрая продажа» снимает все неисполненные заявки ТОЛЬКО по
+// выбранной акции (в работе — через брокера, предложенную — из списка), а исполненные
+// и заявки по другим бумагам не трогает.
+func TestCancelTicker(t *testing.T) {
+	hb := &hungBroker{}
+	eng := NewEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// По SBER: одна «в работе», одна «предложена», одна уже исполнена (её не трогаем).
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "в работе"}, nil)
+	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 3, Price: 100, Reason: "предложена"})
+	eng.mu.Lock()
+	eng.pending[0].Updated = time.Now().Add(-5 * time.Minute) // чтобы не снялась как застарелая
+	eng.pending = append(eng.pending, &PendingOrder{ID: "filled", Ticker: "SBER", IsBuy: false, Shares: 2,
+		Status: statusFilled, Updated: time.Now()})
+	eng.pending = append(eng.pending, &PendingOrder{ID: "other", Ticker: "GAZP", IsBuy: true, Shares: 4,
+		Status: statusWorking, OrderID: "g1", Updated: time.Now()})
+	eng.mu.Unlock()
+
+	n, err := eng.CancelTicker("SBER")
+	if err != nil {
+		t.Fatalf("CancelTicker: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("ожидали 2 отмены по SBER (в работе + предложена), получили %d", n)
+	}
+	if hb.cancels != 1 {
+		t.Fatalf("брокер должен снять 1 заявку («в работе»), получили %d", hb.cancels)
+	}
+	ords := eng.Orders()
+	byID := map[string]*PendingOrder{}
+	for _, o := range ords {
+		byID[o.ID] = o
+	}
+	if byID["filled"] == nil {
+		t.Fatal("исполненная заявка SBER должна остаться в списке")
+	}
+	if byID["other"] == nil {
+		t.Fatal("заявка по GAZP не должна быть снята")
+	}
+	if len(ords) != 2 {
+		t.Fatalf("в списке должны остаться исполненная SBER и GAZP, получили %d: %+v", len(ords), ords)
 	}
 }
 
@@ -581,34 +653,97 @@ func TestDedupeNoWorking(t *testing.T) {
 	}
 }
 
-func TestIntradayForceExit(t *testing.T) {
+// TestEODExitHardCut — в жёсткой зоне реза (ExitZone) закрываются ВСЕ позиции,
+// кроме HoldOvernight и тех, что уже закрываются в этом цикле; рыночной ценой.
+func TestEODExitHardCut(t *testing.T) {
 	cfg := intraday.DefaultConfig()
 	cfg.HoldOvernight = []string{"SBER"}
 	s := intraday.New(cfg)
+	now := time.Date(2026, 9, 3, 18, 47, 0, 0, risk.MSK) // жёсткий рез (18:45+)
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetIntraday(s)
+	eng.mu.Lock()
+	eng.ledger["GAZP"] = &ledgerPos{qty: 5, avg: 100}
+	eng.ledger["LKOH"] = &ledgerPos{qty: 3, avg: 200}
+	eng.mu.Unlock()
 	pos := map[string]int{"SBER": 10, "GAZP": 5, "LKOH": 3}
-	// GAZP уже закрывается по сигналу — его принудительно дублировать не надо.
+	quotes := []Quote{{Ticker: "SBER", Price: 10}, {Ticker: "GAZP", Price: 101}, {Ticker: "LKOH", Price: 201}}
+	// GAZP уже закрывается по сигналу — принудительно дублировать не надо.
 	acts := []Action{{Ticker: "GAZP", IsBuy: false, Shares: 5, Reason: "сигнал продажи"}}
 
-	out := forceIntradayExit(s, pos, acts)
+	out := eng.eodExit(now, pos, quotes, acts)
 	if len(out) != 2 {
 		t.Fatalf("ожидали 2 действия (GAZP уже + принудительный LKOH), got %d: %+v", len(out), out)
 	}
 	last := out[1]
 	// SBER в HoldOvernight — не трогаем; LKOH закрываем рыночной ценой.
 	if last.Ticker != "LKOH" || last.IsBuy || last.Shares != 3 || last.Price != 0 {
-		t.Fatalf("ожидали принудительную продажу LKOH рыночной ценой, got %+v", last)
+		t.Fatalf("ожидали принудительную продажу LKOH рыночной, got %+v", last)
 	}
 	if last.Reason == "" {
 		t.Fatal("принудительному выходу нужна причина")
 	}
 }
 
-// При выключенном внутридневном режиме (даже подключённая сессия вне ExitZone)
-// принудительные продажи не добавляются.
-func TestIntradayForceExitNilSession(t *testing.T) {
+// TestEODProfitSweep — в зоне фиксации прибыли сметаются только прибыльные после
+// издержек позиции; убыточным (не перекрывшим спред/комиссии) даём шанс.
+func TestEODProfitSweep(t *testing.T) {
+	s := intraday.New(intraday.DefaultConfig())
+	now := time.Date(2026, 9, 3, 18, 32, 0, 0, risk.MSK) // зона прибыли, до жёсткого реза
+	cost := execution.CostModel{CommissionPct: 0.0005, SpreadPct: 0.0005, SlippagePct: 0.0005}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, cost, false)
+	eng.SetIntraday(s)
+	eng.mu.Lock()
+	eng.ledger["GAZP"] = &ledgerPos{qty: 5, avg: 100} // прибыль 0.1% < порога издержек (~0.3%)
+	eng.ledger["LKOH"] = &ledgerPos{qty: 3, avg: 100} // прибыль 10% — сметаем
+	eng.mu.Unlock()
+	pos := map[string]int{"GAZP": 5, "LKOH": 3}
+	quotes := []Quote{{Ticker: "GAZP", Price: 100.1}, {Ticker: "LKOH", Price: 110}}
+	out := eng.eodExit(now, pos, quotes, nil)
+	if len(out) != 1 {
+		t.Fatalf("в зоне прибыли сметаем только прибыльную позицию, got %d: %+v", len(out), out)
+	}
+	if out[0].Ticker != "LKOH" || out[0].IsBuy || out[0].Price != 0 {
+		t.Fatalf("ожидали рыночную продажу прибыльной LKOH, got %+v", out[0])
+	}
+}
+
+// При отключённой внутридневной сессии выход не добавляет действий.
+func TestEODExitNilSession(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	pos := map[string]int{"LKOH": 3}
-	if out := forceIntradayExit(nil, pos, nil); len(out) != 0 {
+	if out := eng.eodExit(time.Now(), pos, nil, nil); len(out) != 0 {
 		t.Fatalf("nil-сессия не должна добавлять действий, got %+v", out)
+	}
+}
+
+// TestTrailStopsRatchetsUp — скользящий стоп двигается только вверх за ценой и не
+// опускается при откате; при закрытии позиции стоп удаляется.
+func TestTrailStopsRatchetsUp(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.01}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	pos := map[string]int{"SBER": 10}
+	// Цена 100, волатильность 0.5% → 2×0.5%=1% == пол MinStopPct 1% → стоп 99.
+	q := []Quote{{Ticker: "SBER", Price: 100, Volatility: 0.5, StopLoss: 95}}
+	eng.trailStops(q, pos)
+	if got := q[0].StopLoss; got < 98.99 || got > 99.01 {
+		t.Fatalf("стоп первого цикла = %.2f, ожидали ~99", got)
+	}
+	// Цена растёт до 110 → стоп поднимается до ~108.9.
+	q2 := []Quote{{Ticker: "SBER", Price: 110, Volatility: 0.5, StopLoss: 200}}
+	eng.trailStops(q2, pos)
+	if got := q2[0].StopLoss; got < 108.89 || got > 108.91 {
+		t.Fatalf("при росте цены стоп должен подняться до ~108.9, got %.2f", got)
+	}
+	// Цена откатывается до 105 — стоп НЕ опускается (остаётся ~108.9).
+	q3 := []Quote{{Ticker: "SBER", Price: 105, Volatility: 0.5, StopLoss: 100}}
+	eng.trailStops(q3, pos)
+	if got := q3[0].StopLoss; got < 108.89 || got > 108.91 {
+		t.Fatalf("стоп не должен опускаться при откате, got %.2f", got)
+	}
+	// Позиция закрыта — стоп удаляется.
+	eng.trailStops(q3, map[string]int{})
+	if _, ok := eng.stops["SBER"]; ok {
+		t.Fatal("стоп должен удаляться при отсутствии позиции")
 	}
 }
 

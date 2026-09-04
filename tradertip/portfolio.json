@@ -1,11 +1,6 @@
 {
-  "deposit": 305668.60205,
+  "deposit": 505878.44705,
   "positions": [
-    {
-      "ticker": "BANE",
-      "qty": 165,
-      "avgPrice": 1205
-    },
     {
       "ticker": "SNGS",
       "qty": 6300,

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -312,6 +313,35 @@ func TestRecentOrders(t *testing.T) {
 // отклонения заявок (30034 и т.п.) отбрасываются, а создание/исполнение/отмена
 // (в т.ч. снятые застарелые и по кнопке «Очистить в работе») остаются видимыми
 // и идут в обратном хронологическом порядке (самые новые — первыми).
+// TestEnrichOrders: к заявкам привязывается средняя цена тикера из портфеля и дельта
+// общей суммы между ценой заявки и портфельной ценой; для тикера без позиции — пусто.
+func TestEnrichOrders(t *testing.T) {
+	positions := []Position{
+		{Ticker: "SBER", AvgPrice: 250}, // в портфеле куплено по 250
+	}
+	orders := []*PendingOrder{
+		{ID: "b1", Ticker: "SBER", IsBuy: true, Shares: 10, Price: 260},  // дороже портфеля на 10 × 10 = 100 ₽
+		{ID: "s1", Ticker: "SBER", IsBuy: false, Shares: 10, Price: 245}, // дешевле портфеля на −5 × 10 = −50 ₽
+		{ID: "b2", Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 300},   // нет в портфеле — без дельты
+	}
+	out := enrichOrders(orders, positions)
+
+	if len(out) != 3 {
+		t.Fatalf("ожидали 3 заявки, получили %d", len(out))
+	}
+	b1 := out[0]
+	if b1.PfAvg != 250 || b1.DeltaTotal != 100 || math.Abs(b1.DeltaPct-4) > 1e-6 {
+		t.Fatalf("SBER покупка: ожидали pfAvg=250 delta=100 pct≈4, получили %v %v %v", b1.PfAvg, b1.DeltaTotal, b1.DeltaPct)
+	}
+	s1 := out[1]
+	if s1.PfAvg != 250 || s1.DeltaTotal != -50 {
+		t.Fatalf("SBER продажа: ожидали pfAvg=250 delta=-50, получили %v %v", s1.PfAvg, s1.DeltaTotal)
+	}
+	if out[2].PfAvg != 0 || out[2].DeltaTotal != 0 {
+		t.Fatalf("GAZP без позиции: дельта должна быть пустой, получили %+v", out[2])
+	}
+}
+
 func TestCleanEvents(t *testing.T) {
 	j := broker.NewJournal("")
 	base := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)

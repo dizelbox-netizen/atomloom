@@ -83,8 +83,12 @@ func baseQuote(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuf, s
 	case strategy.Scored:
 		q.Score = ind.Score(prices)
 	}
-	q.BuyLimit = roundPrice(last * (1 - buyBuf))
-	q.SellLimit = roundPrice(last * (1 + sellBuf))
+	// Маркетибельные лимитные заявки: чтобы реально исполниться на бирже, покупку
+	// ставим чуть ВЫШЕ рынка (пересекает спред → гарантированный вход), а продажу —
+	// чуть НИЖЕ рынка (гарантированный выход). Буфер играет роль «запаса на
+	// проскальзывание», плохого исполнения он всё равно не даст (лимит не хуже буфера).
+	q.BuyLimit = roundPrice(last * (1 + buyBuf))
+	q.SellLimit = roundPrice(last * (1 - sellBuf))
 	// Ориентиры риска: стоп и цель на основе волатильности (приближение 2×/3× ATR).
 	if last > 0 {
 		v := strategy.RecentVol(prices)

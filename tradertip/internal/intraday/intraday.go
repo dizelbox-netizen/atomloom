@@ -3,8 +3,11 @@
 // чтобы не тащить большинство позиций через ночь.
 //
 //   - новые входы прекращаются за EntryCutoff до закрытия MOEX (по умолч. 30 мин);
-//   - принудительный выход всех «внутридневных» позиций — за ExitBefore до закрытия
-//     (по умолч. 10 мин); торги MOEX закрываются в 18:50 МСК;
+//   - за ProfitExitBefore до закрытия начинаем «сметать» ПРИБЫЛЬНЫЕ внутридневные
+//     позиции (по умолч. 20 мин) — фиксируем прибыль, убыточным пока даём шанс;
+//   - жёсткий принудительный выход ВСЕХ «внутридневных» позиций — в последние
+//     ExitBefore минут (по умолч. 5 мин), чтобы гарантированно выйти к закрытию
+//     (18:50 МСК) и не тащить убыток через ночь;
 //   - отдельные тикеры (HoldOvernight) можно держать через ночь.
 package intraday
 
@@ -23,20 +26,26 @@ const DefaultCloseMinutes = 18*60 + 50
 // DefaultEntryCutoff — запрет новых входов за 30 минут до закрытия.
 const DefaultEntryCutoff = 30 * time.Minute
 
-// DefaultExitBefore — принудительный выход за 10 минут до закрытия.
-const DefaultExitBefore = 10 * time.Minute
+// DefaultProfitExitBefore — за 20 минут до закрытия начинаем фиксировать прибыль
+// (сметаем прибыльные позиции, убыточным даём время до жёсткого реза).
+const DefaultProfitExitBefore = 20 * time.Minute
+
+// DefaultExitBefore — жёсткий принудительный выход ВСЕХ позиций за 5 минут до закрытия.
+const DefaultExitBefore = 5 * time.Minute
 
 // Config — настройки внутридневного режима.
 type Config struct {
-	Enabled       bool          // включает ли внутридневной режим
-	EntryCutoff   time.Duration // запрет новых входов за N до закрытия
-	ExitBefore    time.Duration // принудительный выход за N до закрытия
-	HoldOvernight []string      // тикеры, разрешённые держать через ночь
+	Enabled          bool          // включает ли внутридневной режим
+	EntryCutoff      time.Duration // запрет новых входов за N до закрытия
+	ProfitExitBefore time.Duration // за N до закрытия фиксируем прибыльные позиции
+	ExitBefore       time.Duration // жёсткий выход всех позиций за N до закрытия
+	HoldOvernight    []string      // тикеры, разрешённые держать через ночь
 }
 
 // DefaultConfig — разумные умолчания.
 func DefaultConfig() Config {
-	return Config{Enabled: true, EntryCutoff: DefaultEntryCutoff, ExitBefore: DefaultExitBefore}
+	return Config{Enabled: true, EntryCutoff: DefaultEntryCutoff,
+		ProfitExitBefore: DefaultProfitExitBefore, ExitBefore: DefaultExitBefore}
 }
 
 // Session — внутридневная логика (без состояния, конфиг неизменяем).
@@ -78,8 +87,23 @@ func (s *Session) EntryAllowed(now time.Time) (bool, string) {
 	return true, ""
 }
 
-// ExitZone — пора ли принудительно закрывать внутридневные позиции (за ExitBefore
-// до закрытия, в торговый день).
+// ProfitExitZone — пора ли «сметать» прибыльные внутридневные позиции (за
+// ProfitExitBefore до закрытия, в торговый день): фиксируем прибыль, пока не
+// наступил жёсткий рез. Убыточные в этой зоне не трогаем.
+func (s *Session) ProfitExitZone(now time.Time) bool {
+	if s == nil || !s.cfg.Enabled {
+		return false
+	}
+	if !risk.MarketOpen(now) {
+		return false
+	}
+	msk := now.In(risk.MSK)
+	mins := msk.Hour()*60 + msk.Minute()
+	return mins >= DefaultCloseMinutes-int(s.cfg.ProfitExitBefore.Minutes())
+}
+
+// ExitZone — пора ли принудительно закрывать ВСЕ внутридневные позиции (жёсткий
+// рез за ExitBefore до закрытия, в торговый день), чтобы не тащить через ночь.
 func (s *Session) ExitZone(now time.Time) bool {
 	if s == nil || !s.cfg.Enabled {
 		return false
@@ -98,6 +122,7 @@ func (s *Session) Summary() string {
 		return "внутридневной режим выключен"
 	}
 	cut := DefaultCloseMinutes - int(s.cfg.EntryCutoff.Minutes())
+	px := DefaultCloseMinutes - int(s.cfg.ProfitExitBefore.Minutes())
 	ex := DefaultCloseMinutes - int(s.cfg.ExitBefore.Minutes())
 	holds := ""
 	if len(s.cfg.HoldOvernight) > 0 {
@@ -108,6 +133,6 @@ func (s *Session) Summary() string {
 		sort.Strings(h)
 		holds = " · ночь держим: " + strings.Join(h, ", ")
 	}
-	return fmt.Sprintf("внутридневной режим: входы до %02d:%02d, выход всех (кроме удержания) с %02d:%02d%s",
-		cut/60, cut%60, ex/60, ex%60, holds)
+	return fmt.Sprintf("внутридневной режим: входы до %02d:%02d, фикс прибыли с %02d:%02d, выход всех (кроме удержания) с %02d:%02d%s",
+		cut/60, cut%60, px/60, px%60, ex/60, ex%60, holds)
 }

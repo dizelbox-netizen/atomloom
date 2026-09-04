@@ -68,8 +68,8 @@ func main() {
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
-	buyBuffer := flag.Float64("buy-buffer", 0.005, "буфер ниже рынка для цены покупки (доля, напр. 0.005 = 0.5%)")
-	sellBuffer := flag.Float64("sell-buffer", 0.005, "буфер выше рынка для цены продажи (доля)")
+	buyBuffer := flag.Float64("buy-buffer", 0.002, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
+	sellBuffer := flag.Float64("sell-buffer", 0.002, "запас ниже рынка для цены продажи (доля)")
 	portfolioPath := flag.String("portfolio", "portfolio.json", "путь к файлу локального хранилища портфеля и депозита")
 
 	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
@@ -115,15 +115,21 @@ func main() {
 	regimeFlag := flag.Bool("regime", true, "учитывать режим рынка (тренд/боковик/волатильность)")
 
 	// ⏱ Блок внутридневной торговли (максимальный выход до закрытия дня).
-	intradayFlag := flag.Bool("intraday", false, "внутридневной режим: принудительный выход до закрытия торгового дня")
+	// Включён по умолчанию — робот торгует в течение дня и к закрытию максимально
+	// выходит из позиций (прибыльные сметает, убыточные режет в последние минуты).
+	intradayFlag := flag.Bool("intraday", true, "внутридневной режим: принудительный выход до закрытия торгового дня (--intraday=false — выключить)")
 	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
+	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
+	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
+	minStopPct := flag.Float64("min-stop-pct", 0.008, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
 	rps := flag.Float64("rps", 10, "максимум запросов в секунду к бирже")
 
 	// 🔁 Блок бэктеста/валидации.
-	btYears := flag.Int("backtest-years", 10, "глубина бэктеста в годах (дневные свечи)")
+	backtestBasketFlag := flag.Bool("backtest-basket", false, "корзинный бэктест по правилам реального движка (risk-размер, trailing, внутридневной выход, комиссии). Свечи: интервал --interval, глубина --history")
+	btYears := flag.Int("backtest-years", 10, "глубина бэктеста в годах (дневные свечи, --backtest)")
 	btOOS := flag.Float64("bt-oos", 0.2, "доля истории для out-of-sample проверки")
 	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
 	flag.Parse()
@@ -257,6 +263,8 @@ func main() {
 		TakeProfit: *takeProfit,
 		Cooldown:   *cooldown,
 		MaxShare:   *maxShare,
+		Trailing:   *trailFlag,
+		MinStopPct: *minStopPct,
 		Manual:     *executeMode != "auto",
 	}
 
@@ -328,6 +336,85 @@ func main() {
 		// Фоновый цикл опроса агрегаторов (каждые 5 минут).
 		go newsLoop(ctx, nan, httpClient)
 	}
+
+	// ── Подробный отчёт о запущенной конфигурации ───────────────────────────
+	// Печатаем в лог сразу после старта: режим, брокер, стратегия, риски,
+	// исполнение, внутридневной режим и анализаторы — чтобы было видно, с какими
+	// флагами запущена программа.
+	mode := "завершение (нет активного режима)"
+	switch {
+	case *webFlag && *tradeFlag:
+		mode = "веб-дашборд + автоторговля"
+	case *webFlag:
+		mode = "веб-дашборд (карта рынка)"
+	case *tradeFlag:
+		mode = "автотрейдер (без веб-интерфейса)"
+	case *backtestBasketFlag:
+		mode = "корзинный бэктест по правилам движка"
+	case *backtestFlag:
+		mode = "бэктест по бумагам"
+	}
+	execDesc := "автоматическое"
+	if *executeMode != "auto" {
+		execDesc = "вручную (с подтверждением)"
+	}
+	brokerLine := *brokerKind + " — брокер не задействован в этом режиме"
+	if br != nil {
+		switch *brokerKind {
+		case "tinkoff":
+			if *live {
+				brokerLine = "Т-Инвестиции: боевой контур (реальные заявки)"
+			} else {
+				brokerLine = "Т-Инвестиции: песочница (виртуальные деньги)"
+			}
+		default:
+			brokerLine = "paper — бумажный портфель"
+		}
+	}
+	intraDesc := "выключен"
+	if iday != nil && *intradayFlag {
+		// Summary уже начинается с «внутридневной режим: …» — не дублируем.
+		intraDesc = strings.TrimPrefix(iday.Summary(), "внутридневной режим: ")
+	}
+
+	fmt.Println("───────────────────────────")
+	fmt.Printf("%s██ Стартовая конфигурация%s\n", colorYellow, colorReset)
+	fmt.Printf("Режим: %s\n", mode)
+	fmt.Printf("Стратегия: %s | свеча: %d мин | история: %d дн | опрос: %d с\n",
+		*strategyName, *interval, *daysBack, *refresh)
+	fmt.Printf("Бумаг в списке: %d | конфиг: %s\n", len(stocks), *configPath)
+	fmt.Printf("Брокер: %s | исполнение: %s\n", brokerLine, execDesc)
+	fmt.Printf("Комиссия: %.3f%% | спред: %.3f%% | скольжение: %.3f%%\n",
+		*commissionPct*100, *spreadPct*100, *slippagePct*100)
+	fmt.Printf("Риски: риск/сделку %.1f%% | лимит позиции %.1f%% депозита | дневной стоп %.1f%% | доля на бумагу %.1f%%\n",
+		*riskPerTrade*100, *riskMaxPosShare*100, *riskMaxDaily*100, *maxShare*100)
+	fmt.Printf("Стоп/тейк: %s | пауза между покупками: %v\n",
+		volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), *cooldown)
+	fmt.Printf("Внутридневной режим: %s\n", intraDesc)
+
+	var onFlags []string
+	if *tradeFlag {
+		onFlags = append(onFlags, "автоторговля")
+	}
+	if *takeProfit {
+		onFlags = append(onFlags, "тейк-профит")
+	}
+	if *trailFlag {
+		onFlags = append(onFlags, fmt.Sprintf("скользящий стоп (мин %.2f%%)", *minStopPct*100))
+	}
+	if *modelFlag && an != nil {
+		onFlags = append(onFlags, "самообучаемый анализатор сделок")
+	}
+	if *newsFlag && nan != nil {
+		onFlags = append(onFlags, "анализатор новостного фона")
+	}
+	if *sandbox && *brokerKind == "tinkoff" {
+		onFlags = append(onFlags, "песочница")
+	}
+	if len(onFlags) > 0 {
+		fmt.Printf("Включено: %s\n", strings.Join(onFlags, ", "))
+	}
+	fmt.Println("───────────────────────────")
 
 	// Режим web-дашборда: список акций из конфига, HTTP-сервер со звуками.
 	if *webFlag {
@@ -473,6 +560,66 @@ func main() {
 		return
 	}
 
+	// Корзинный бэктест по правилам реального движка: общий капитал, риск-размер,
+	// trailing-стоп, внутридневной выход к закрытию дня, комиссии. Свечи берутся
+	// с интервалом --interval и глубиной --history (для сравнения внутридневной
+	// и длинной торговли).
+	if *backtestBasketFlag {
+		from := time.Now().AddDate(0, 0, -*daysBack)
+		var bsp []backtest.BasketStock
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for _, s := range stocks {
+			s := s
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				candles, err := client.Candles(ctx, s.Ticker, *interval, from, time.Now())
+				if err != nil || len(candles) == 0 {
+					return
+				}
+				mu.Lock()
+				bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: 1, Candles: candles})
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+		fmt.Printf("%s──▣─ Корзинный бэктест по правилам движка (%d бумаг, интервал %d мин, %d дней)%s\n",
+			colorYellow, len(bsp), *interval, *daysBack, colorReset)
+
+		// cooldown повторной покупки бумаги — в барах (10 мин на 1-мин интервале = 10 баров).
+		cooldownBars := 0
+		if *interval > 0 && *cooldown > 0 {
+			cooldownBars = int((*cooldown).Minutes() / float64(*interval))
+		}
+		var hold []string
+		for _, t := range strings.Split(*intradayHold, ",") {
+			if t = strings.ToUpper(strings.TrimSpace(t)); t != "" {
+				hold = append(hold, t)
+			}
+		}
+		res := backtest.RunBasket(ind, bsp, backtest.BasketParams{
+			Initial:       100_000,
+			Cost:          costModel,
+			Risk:          riskCfg,
+			Trailing:      *trailFlag,
+			MinStopPct:    *minStopPct,
+			Intraday:      *intradayFlag,
+			HoldOvernight: hold,
+			BuyBias:       *buyBuffer,
+			SellBias:      *sellBuffer,
+			Cooldown:      cooldownBars,
+		})
+		printReport(res.Full)
+		fmt.Printf("Просимуллировано шагов: %d | сделок: %d\n", res.Dates, len(res.Trades))
+		if len(res.Trades) > 0 && *btMC > 0 {
+			mc := backtest.MonteCarlo(res.Trades, 100_000.0, *btMC, 0.3, 42)
+			fmt.Printf("Monte Carlo (%d): слив депозита %.2f%% | медианная доходность %+.2f%% | просадка 5–95: %.0f%%..%.0f%%\n",
+				mc.Runs, mc.RuinPct, mc.MedRet, mc.MCDD5*100, mc.MCDD95*100)
+		}
+		return
+	}
+
 	// Если ни web, ни автоторговля, ни бэктест не заданы — петли одной бумаги
 	// больше нет: все режимы работают по списку акций.
 	fmt.Println("Укажите режим работы:")
@@ -490,6 +637,14 @@ func printReport(r backtest.Report) {
 	fmt.Printf("Сделок: %d | выигрышных: %d (win rate %.1f%%) | profit factor %s\n",
 		r.Trades, r.Wins, r.WinRate, pfStr(r.ProfitFactor))
 	fmt.Printf("Макс. просадка: %.2f%% | Sharpe (год.): %.2f\n", r.MaxDrawdown*100, r.Sharpe)
+}
+
+// volStopDesc описывает способ установки стоп/тейк для стартовой конфигурации.
+func volStopDesc(useVol bool, stopPct, takePct float64) string {
+	if useVol {
+		return "из волатильности (2×/3×)"
+	}
+	return fmt.Sprintf("фиксир. стоп %.1f%% / тейк %.1f%%", stopPct*100, takePct*100)
 }
 
 func pfStr(v float64) string {

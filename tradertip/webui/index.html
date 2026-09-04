@@ -37,6 +37,8 @@
   button:disabled{opacity:.5;cursor:default}
   button.ghost{background:var(--panel);color:var(--text);border:1px solid var(--border)}
   button.buy{background:var(--green)} button.sell{background:var(--red)}
+  button.qsell{font-size:11px;padding:4px 8px;background:var(--red);opacity:.9}
+  button.qsell:hover{opacity:1;filter:brightness(1.1)}
   .status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
   .dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
   .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;
@@ -47,6 +49,7 @@
   table.orders td.num{text-align:right;font-variant-numeric:tabular-nums}
   table.orders .dir{font-weight:700}
   table.orders .dir.buy{color:var(--green)} table.orders .dir.sell{color:var(--red)}
+  table.orders .d-up{color:var(--green)} table.orders .d-down{color:var(--red)}
   table.orders button{font-size:12px;padding:4px 9px}
   .ordempty{color:var(--muted);font-size:13px;padding:9px 18px}
   table.orders tr.ord-err td{color:var(--red);font-size:12px;line-height:1.45;padding:5px 12px 9px;background:var(--red-bg)}
@@ -296,9 +299,9 @@
       <thead><tr>
         <th>Тикер</th><th class="num">В наличии</th><th class="num">Средняя цена</th>
         <th class="num">Цена</th><th class="num">Стоимость</th><th class="num">Прибыль</th>
-        <th>Сигнал</th><th style="text-align:right">Продажа</th>
+        <th>Сигнал</th><th style="text-align:right">Продажа</th><th style="text-align:right">Быстрая продажа</th>
       </tr></thead>
-      <tbody id="posRows"><tr><td colspan="8"><div class="ldr"><i></i>Загрузка портфеля…</div></td></tr></tbody>
+      <tbody id="posRows"><tr><td colspan="9"><div class="ldr"><i></i>Загрузка портфеля…</div></td></tr></tbody>
     </table>
     <p class="muted" id="posEmpty" style="padding:14px 18px;margin:0" hidden>
       Портфель пуст — добавьте покупку выше.
@@ -572,7 +575,9 @@ function renderPositions(){
       `<td style="text-align:right"><form class="inline" data-sell="${p.ticker}">
           <input class="qty" type="number" min="1" max="${p.qty}" value="${p.qty}">
           <button class="sell" type="submit">Продать</button>
-        </form></td>`;
+        </form></td>`+
+      `<td style="text-align:right"><button class="sell qsell" data-ticker="${p.ticker}" data-qty="${p.qty}"
+          title="Снять текущие заявки по ${p.ticker} и продать по лучшей цене (мгновенный выход)">Продать быстро</button></td>`;
     tb.appendChild(tr);
   }
   $("#invested").textContent = invested? fmtMoney(invested)+" ₽" : "—";
@@ -608,6 +613,15 @@ $("#posRows").addEventListener("submit", async (e)=>{
   const form=e.target.closest("form"), ticker=form.dataset.sell, qty=parseInt(form.querySelector(".qty").value);
   try{ await api("/api/sell",{ticker, qty}); loadData(); flash("Продано"); }
   catch(err){ flash("Ошибка: "+err.message, true); }
+});
+// «Продать быстро»: снять текущие заявки по акции и продать по лучшей цене.
+$("#posRows").addEventListener("click", async (e)=>{
+  const btn=e.target.closest(".qsell");
+  if(!btn) return;
+  const ticker=btn.dataset.ticker, qty=parseInt(btn.dataset.qty);
+  if(!confirm(`Быстрая продажа ${ticker}: снять текущие заявки и продать ${qty} шт по лучшей цене?`)) return;
+  try{ await api("/api/sell/quick",{ticker, qty}); loadData(); flash("Быстрая продажа выполнена"); }
+  catch(err){ flash("Ошибка: "+err.message, true); loadData(); }
 });
 $("#saveDeposit").addEventListener("click", async ()=>{
   try{ await api("/api/deposit",{amount:parseFloat($("#deposit").value)}); loadData(); flash("Депозит сохранён"); }
@@ -918,7 +932,8 @@ async function loadOrders(){
     const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
     let html = '<table class="orders"><thead><tr>'+
       '<th>Направление</th><th>Тикер</th><th class="num">Кол-во</th><th class="num">Цена</th>'+
-      '<th class="num">Сумма</th><th>Статус</th><th></th></tr></thead><tbody>';
+      '<th class="num">Сумма</th><th class="num">Создана</th><th class="num">Δ портфель</th>'+
+      '<th>Статус</th><th></th></tr></thead><tbody>';
     const list = (o.orders && o.orders.length) ? o.orders : [];
     if(list.length){
       for(const it of list){
@@ -928,24 +943,40 @@ async function loadOrders(){
         if(it.status==="предложена")
           act = `<button class="buy" data-id="${it.id}" data-act="confirm">Исполнить</button>`+
                 `<button data-id="${it.id}" data-act="cancel">Отмена</button>`;
+        // Дата создания заявки (в подсказке — полная дата и время).
+        const cr = it.created ? new Date(it.created) : null;
+        const createdCell = cr
+          ? `<td class="num" title="${cr.toLocaleString("ru-RU")}">${cr.toLocaleTimeString("ru-RU")}</td>`
+          : `<td class="num">—</td>`;
+        // Дельта общей суммы между ценой заявки и средней ценой тикера в портфеле.
+        let deltaCell = `<td class="num">—</td>`;
+        if(it.pfAvg){
+          const up = it.deltaTotal>=0;
+          const sign = up?"+":"−";
+          deltaCell = `<td class="num ${up?"d-up":"d-down"}" `+
+            `title="портфель: ${fmtNum(it.pfAvg)} ₽ · Δ ${up?"+":""}${fmtNum(it.deltaPct)}%">`+
+            `${sign}${fmtNum(Math.abs(it.deltaTotal))} ₽</td>`;
+        }
         html += `<tr class="ordrow ${st}">`+
           `<td><span class="dir ${cls}">${it.isBuy?"ПОКУПКА":"ПРОДАЖА"}</span></td>`+
           `<td><b>${it.ticker}</b></td>`+
           `<td class="num">${it.shares}</td>`+
           `<td class="num">${fmtNum(it.price)} ₽</td>`+
           `<td class="num">${fmtNum(it.shares*it.price)} ₽</td>`+
+          createdCell+
+          deltaCell+
           `<td><span class="st ${st}" ${it.errMsg?`title="${esc(it.errMsg)}"`:""}>${it.status||""}</span></td>`+
           `<td style="text-align:right;white-space:nowrap">${act}</td>`+
           `</tr>`;
         // Отклонённая заявка: дополнительно показываем расшифровку ошибки (что именно не так).
         if(it.status==="ошибка" && it.errMsg)
-          html += `<tr class="ord-err"><td colspan="7">⚠ ${esc(it.errMsg)}</td></tr>`;
+          html += `<tr class="ord-err"><td colspan="9">⚠ ${esc(it.errMsg)}</td></tr>`;
       }
     } else {
       const hint = o.live
         ? ' Баланс и позиции — с реального брокерского счёта.'
         : ' Включите автоторговлю (--trade).';
-      html += `<tr><td colspan="7"><div class="ordempty">Заявок нет.${hint}</div></td></tr>`;
+      html += `<tr><td colspan="9"><div class="ordempty">Заявок нет.${hint}</div></td></tr>`;
     }
     html += '</tbody></table>';
     box.innerHTML = html;

@@ -43,6 +43,13 @@ type EngineConfig struct {
 	TakeProfit bool          // продавать также при достижении TakeProfit
 	Cooldown   time.Duration // не пере-открывать покупку по бумаге чаще этого интервала
 	MaxShare   float64       // верхняя доля свободного капитала на одну бумагу
+	// Trailing — скользящий стоп-лосс: стоп движется только вверх за ценой, чтобы
+	// прибыльные позиции «защёлкивали» прибыль и не скатывались в минус.
+	Trailing bool
+	// MinStopPct — нижняя граница стопа, доля цены. Защищает от ложных стопов на
+	// малой волатильности 1-минутных свечей (стоп не должен быть «теснее» этой доли)
+	// и одинаково влияет на размер позиции (чем шире стоп — тем меньше риск-размер).
+	MinStopPct float64
 	// Manual — не исполнять заявки автоматически, а выводить их в список
 	// «предложенных» и ждать ручного подтверждения в веб-интерфейсе.
 	Manual bool
@@ -99,6 +106,7 @@ type Engine struct {
 	model      *model.Analyzer       // самообучаемый анализатор (nil → выключен)
 	news       *news.Analyzer        // анализатор новостного фона (nil → выключен)
 	ledger     map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
+	stops      map[string]float64    // тикер → текущий эффективный стоп (ратчет вверх)
 	prevRegime map[string]string     // тикер → режим рынка последнего цикла
 	deposit    float64               // базовый депозит для кривой equity
 }
@@ -113,6 +121,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		rk: rk, cost: cost, regimeOn: regimeOn,
 		lastTrade:  map[string]time.Time{},
 		ledger:     map[string]*ledgerPos{},
+		stops:      map[string]float64{},
 		prevRegime: map[string]string{},
 	}
 }
@@ -197,6 +206,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			}
 			closed = &tr
 			lp.qty, lp.opened, lp.avg, lp.realized, lp.entryTime = 0, 0, 0, 0, time.Time{}
+			delete(e.stops, ticker) // позиция закрыта — её скользящий стоп больше не нужен
 		}
 	}
 	e.mu.Unlock()
@@ -398,8 +408,9 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	// Обновляем статусы ранее выставленных заявок («в работе» → «исполнена»),
 	// чтобы секция «Заявки и автоторговля» отражала фактическое исполнение.
 	e.refreshWorking(ctx)
-	// Заявки, «висящие» в работе дольше часа, снимаем через брокера и убираем из списка.
-	e.expireWorking(ctx)
+	// Заявки, «висящие» в работе дольше 30 минут или оставшиеся к покупке после
+	// 18:30 МСК, снимаем через брокера и убираем из списка.
+	e.expireWorking(ctx, time.Now())
 
 	now := time.Now()
 	// Средства, зарезервированные активными заявками на покупку у брокера
@@ -478,14 +489,19 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 		}
 	}
 
+	// Скользящий стоп «не в минус»: стоп движется только вверх за ценой — прибыльные
+	// позиции «защёлкивают» прибыль и не скатываются в минус. Нижняя граница MinStopPct
+	// страхует от ложных стопов на малой волатильности 1-минутных свечей.
+	e.trailStops(quotes, pos)
+
 	acts := decide(e.cfg, quotes, pos, spendable, e.br.Lot, lastTrade, now)
 
-	// Внутридневной режим «максимального выхода до закрытия дня»: когда наступает
-	// зона выхода (ExitBefore до закрытия MOEX), принудительно закрываем все
-	// удерживаемые позиции, кроме разрешённых держать через ночь и тех, что уже
-	// закрываются в этом цикле. Рыночная цена (Price=0) гарантирует заполнение.
-	if e.iday != nil && e.iday.ExitZone(now) {
-		acts = forceIntradayExit(e.iday, pos, acts)
+	// Внутридневной режим «максимального выхода до закрытия дня»: в зоне фиксации
+	// прибыли сметаем рыночной ценой прибыльные позиции (убыточным даём шанс), а с
+	// наступлением жёсткого реза закрываем все удерживаемые позиции, кроме разрешённых
+	// держать через ночь и тех, что уже закрываются в этом цикле.
+	if e.iday != nil && e.iday.ProfitExitZone(now) {
+		acts = e.eodExit(now, pos, quotes, acts)
 	}
 
 	for i := range acts {
@@ -541,23 +557,92 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	}
 }
 
-// forceIntradayExit дополняет список действий принудительными продажами позиций,
-// которые не удерживаются через ночь и ещё не закрываются в этом цикле, — рыночной
-// ценой (Price=0), чтобы гарантированно выйти из сделок до закрытия торгового дня.
-func forceIntradayExit(s *intraday.Session, pos map[string]int, acts []Action) []Action {
-	if s == nil {
+// trailStops обновляет скользящий стоп-лосс по удерживаемым позициям: стоп берётся
+// из текущей волатильности (не теснее MinStopPct) и никогда не опускается ниже
+// прежнего значения — движется только вверх за ценой. Так прибыль «защёлкивается»,
+// а ложные стопы на малой 1-минутной волатильности отсекаются нижней границей.
+func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
+	if !e.cfg.Trailing {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		if pos[q.Ticker] <= 0 {
+			delete(e.stops, q.Ticker)
+			continue
+		}
+		floor := e.cfg.MinStopPct
+		if floor <= 0 {
+			floor = 0.008 // запас по умолчанию, если не задан
+		}
+		stopPct := 2 * (q.Volatility / 100) // 2× волатильности (как в baseQuote)
+		if stopPct < floor {
+			stopPct = floor
+		}
+		cand := q.Price * (1 - stopPct)
+		// Ратчет: стоп не опускаем, даже если волатильность/цена снизились.
+		if prev, ok := e.stops[q.Ticker]; ok && prev > cand {
+			cand = prev
+		}
+		e.stops[q.Ticker] = cand
+		q.StopLoss = cand
+	}
+}
+
+// eodExit дополняет список действий выходом к закрытию дня. В зоне фиксации прибыли
+// (ProfitExitBefore) сметает рыночной ценой внутридневные позиции, прибыльные после
+// издержек: убыточным даёт шанс до жёсткого реза. При наступлении жёсткого реза
+// (ExitZone, последние ExitBefore минут) закрывает ВСЕ удерживаемые позиции, кроме
+// разрешённых держать через ночь и тех, что уже закрываются в этом цикле.
+func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts []Action) []Action {
+	if e.iday == nil {
 		return acts
 	}
+	hard := e.iday.ExitZone(now)
 	closing := map[string]bool{}
 	for _, a := range acts {
 		if !a.IsBuy {
 			closing[a.Ticker] = true
 		}
 	}
+	// Цена и средняя цена входа каждой позиции — чтобы отличать прибыль после издержек.
+	priceBy := map[string]float64{}
+	avgBy := map[string]float64{}
+	e.mu.Lock()
+	for _, q := range quotes {
+		if q.Price > 0 {
+			priceBy[q.Ticker] = q.Price
+		}
+	}
+	for t, lp := range e.ledger {
+		if lp != nil && lp.qty > 0 && lp.avg > 0 {
+			avgBy[t] = lp.avg
+		}
+	}
+	e.mu.Unlock()
+	// Порог «прибыли» относительно входа: покрыть комиссии/спред/скольжение на вход и выход.
+	hurdle := 1 + 2*(e.cost.CommissionPct+e.cost.SpreadPct+e.cost.SlippagePct)
+	if hurdle < 1.001 {
+		hurdle = 1.001
+	}
 	for t, qty := range pos {
-		if qty > 0 && !closing[t] && !s.HoldOvernight(t) {
+		if qty <= 0 || closing[t] || e.iday.HoldOvernight(t) {
+			continue
+		}
+		if hard {
 			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: qty,
-				Price: 0, Reason: "выход до закрытия дня"})
+				Price: 0, Reason: "выход до закрытия дня (жёсткий рез)"})
+			continue
+		}
+		price, avg := priceBy[t], avgBy[t]
+		if price > 0 && avg > 0 && price > avg*hurdle {
+			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: qty,
+				Price: 0, Reason: "фиксация прибыли к закрытию дня"})
 		}
 	}
 	return acts
@@ -575,6 +660,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		stopDist := e.rk.Config().StopPct // запас, если стоп не посчитан
 		if q.StopLoss > 0 && q.Price > q.StopLoss {
 			stopDist = (q.Price - q.StopLoss) / q.Price
+		}
+		// Стоп для расчёта размера не должен быть «теснее» нижней границы MinStopPct:
+		// иначе риск на сделку пересчитывается по слишком узкому стопу (частые ложные
+		// стопы на малой 1-минутной волатильности → размер позиции завышен).
+		if e.cfg.MinStopPct > 0 && stopDist < e.cfg.MinStopPct {
+			stopDist = e.cfg.MinStopPct
 		}
 		shares, why := e.rk.PositionSize(q.Price, stopDist, free, deposit)
 		if e.regimeOn && q.SizeFactor > 0 {
@@ -752,23 +843,42 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 }
 
 // expireWorking отменяет заявки, которые «висят» в работе/частично исполнена дольше
-// orderMaxAge (1 ч): снимает их через брокера и удаляет из списка движка. При ошибке
-// отмены заявку возвращаем в список — повторим в следующем цикле.
-func (e *Engine) expireWorking(ctx context.Context) {
+// orderMaxAge (30 мин) — лимитная цена могла не дойти до рынка; а также ПРИНУДИТЕЛЬНО
+// снимает оставшиеся заявки НА ПОКУПКУ после 18:30 МСК — во внутридневном режиме к
+// финалу дня входы уже не нужны, и деньги лучше освободить от резервирования, чтобы
+// не тащить незаполненную заявку через ночь. Снятые заявки удаляем из списка движка;
+// при ошибке отмены возвращаем в список — повторим в следующем цикле.
+func (e *Engine) expireWorking(ctx context.Context, now time.Time) {
+	// 18:30 МСК — рубеж, после которого висящие покупки снимаем принудительно.
+	msk := now.In(time.FixedZone("MSK", 3*60*60))
+	buyCut := msk.Hour()*60+msk.Minute() >= buyCutoffMinutes
+
 	e.mu.Lock()
-	var stale, kept []*PendingOrder
+	type staleOrder struct {
+		p   *PendingOrder
+		why string
+	}
+	var stale []staleOrder
+	kept := make([]*PendingOrder, 0, len(e.pending))
 	for _, p := range e.pending {
-		if (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" &&
-			time.Since(p.Updated) > orderMaxAge {
-			stale = append(stale, p)
-		} else {
+		if (p.Status != statusWorking && p.Status != statusPartial) || p.OrderID == "" {
+			kept = append(kept, p)
+			continue
+		}
+		switch {
+		case p.IsBuy && buyCut:
+			stale = append(stale, staleOrder{p, "снята после 18:30 — закрытие входов"})
+		case time.Since(p.Updated) > orderMaxAge:
+			stale = append(stale, staleOrder{p, "заявка висела дольше 30 минут — отменена"})
+		default:
 			kept = append(kept, p)
 		}
 	}
 	e.pending = kept
 	e.mu.Unlock()
 
-	for _, p := range stale {
+	for _, so := range stale {
+		p := so.p
 		if err := e.br.CancelOrder(p.OrderID); err != nil {
 			log.Printf("[engine] ошибка отмены застарелой заявки %s (%s): %v", p.ID, p.Ticker, err)
 			e.mu.Lock()
@@ -776,10 +886,10 @@ func (e *Engine) expireWorking(ctx context.Context) {
 			e.mu.Unlock()
 			continue
 		}
-		log.Printf("[engine] отменена застарелая заявка %s: %s %d шт (%s)", p.ID, arrow(p.IsBuy), p.Shares, p.Ticker)
+		log.Printf("[engine] отменена застарелая заявка %s: %s %d шт (%s): %s", p.ID, arrow(p.IsBuy), p.Shares, p.Ticker, so.why)
 		if e.jn != nil {
 			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
-				Status: statusCanceled, Message: "заявка висела дольше часа — отменена"})
+				Status: statusCanceled, Message: so.why})
 		}
 	}
 	_ = ctx
@@ -826,9 +936,15 @@ const (
 	statusError    = "ошибка"
 )
 
-// orderMaxAge — срок «жизни» заявки в работе: если заявка висит дольше часа, движок
-// снимает её через брокера (лимитная цена могла не дойти до рынка) и убирает из списка.
-const orderMaxAge = time.Hour
+// orderMaxAge — срок «жизни» заявки в работе: если заявка не исполнилась за 30 минут,
+// движок снимает её через брокера (лимитная цена могла не дойти до рынка) и убирает из
+// списка, чтобы слот не был занят и средства не были зарезервированы впустую.
+const orderMaxAge = 30 * time.Minute
+
+// buyCutoffMinutes — минуты от полуночи МСК, после которых висящие заявки на покупку
+// снимаются принудительно (18:30): во внутридневном режиме к финалу дня входы уже
+// не нужны, оставлять покупку висеть нет смысла.
+const buyCutoffMinutes = 18*60 + 30
 
 // minBuyInterval — минимальный интервал между заявками на покупку: движок размещает
 // не более одной покупки в минуту (глобально по всем бумагам), чтобы не заваливать
@@ -976,6 +1092,50 @@ func (e *Engine) CancelAllWorking() (int, error) {
 		if e.jn != nil {
 			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
 				Status: statusCanceled, Message: "заявка удалена по запросу «очистить»"})
+		}
+	}
+	return cancelled, firstErr
+}
+
+// CancelTicker отменяет и удаляет ВСЕ неисполненные заявки (покупки и продажи) по
+// одной акции — нужно для «быстрой продажи»: перед выходом снимаем висящие заявки,
+// чтобы они не мешали выставить продажу. «В работе»/«частично исполнена» снимаем
+// через брокера, «предложена» и «ошибка» (на счёт не ушли) просто убираем из списка.
+// Исполненные заявки данной акции остаются в истории. Возвращает число отменённых.
+func (e *Engine) CancelTicker(ticker string) (int, error) {
+	e.mu.Lock()
+	var stale, kept []*PendingOrder
+	for _, p := range e.pending {
+		if p.Status == statusFilled || p.Ticker != ticker {
+			kept = append(kept, p)
+		} else {
+			stale = append(stale, p)
+		}
+	}
+	e.pending = kept
+	e.mu.Unlock()
+
+	var firstErr error
+	cancelled := 0
+	for _, p := range stale {
+		// Заявки, реально выставленные на счёт, снимаем через брокера.
+		if (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
+			if err := e.br.CancelOrder(p.OrderID); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				log.Printf("[engine] ошибка отмены заявки %s (%s): %v", p.ID, p.Ticker, err)
+				e.mu.Lock()
+				e.pending = append(e.pending, p)
+				e.mu.Unlock()
+				continue
+			}
+		}
+		cancelled++
+		log.Printf("[engine] снята заявка %s: %s %d шт (%s) — быстрая продажа", p.ID, arrow(p.IsBuy), p.Shares, p.Ticker)
+		if e.jn != nil {
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
+				Status: statusCanceled, Message: "снята по запросу «быстрая продажа»"})
 		}
 	}
 	return cancelled, firstErr

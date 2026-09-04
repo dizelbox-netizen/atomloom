@@ -475,17 +475,48 @@ func (d *dashboard) handleSell(ctx context.Context, body []byte) error {
 	if err := json.Unmarshal(body, &in); err != nil {
 		return fmt.Errorf("неверный JSON: %w", err)
 	}
+	return d.sellPosition(ctx, in.Ticker, in.Qty, "ручная продажа из веб-интерфейса")
+}
+
+// sellPosition исполняет продажу позиции. Для бумажного портфеля сразу правит локальный
+// portfolio.json; для живого брокера выставляет маркет-заявку на продажу (цена 0 —
+// лучшая доступная цена, мгновенный выход), округлив количество до лота.
+func (d *dashboard) sellPosition(ctx context.Context, ticker string, qty int, reason string) error {
 	if d.liveBroker() {
-		qty := roundToLot(d.br.Lot(in.Ticker), in.Qty)
+		qty := roundToLot(d.br.Lot(ticker), qty)
 		if qty <= 0 {
-			return fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", in.Ticker, in.Qty, d.br.Lot(in.Ticker))
+			return fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", ticker, qty, d.br.Lot(ticker))
 		}
-		if err := d.placeManual(ctx, false, in.Ticker, qty, 0, "ручная продажа из веб-интерфейса"); err != nil {
-			return friendlyOrderErr(in.Ticker, err)
+		if err := d.placeManual(ctx, false, ticker, qty, 0, reason); err != nil {
+			return friendlyOrderErr(ticker, err)
 		}
 		return nil
 	}
-	return d.pf.Sell(in.Ticker, in.Qty)
+	return d.pf.Sell(ticker, qty)
+}
+
+// handleQuickSell — «Продать быстро»: отменяет все текущие заявки (покупки и продажи)
+// по выбранной акции, чтобы они не мешали выходу, и выставляет продажу по лучшей цене
+// (маркет-заявка — мгновенный выход из позиции).
+func (d *dashboard) handleQuickSell(ctx context.Context, body []byte) error {
+	var in struct {
+		Ticker string `json:"ticker"`
+		Qty    int    `json:"qty"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return fmt.Errorf("неверный JSON: %w", err)
+	}
+	// Снимаем текущие заявки по акции. Частичный/неудачный отзыв не блокирует продажу —
+	// просто логируем; висящие заявки движок снимет в следующем цикле (expireWorking).
+	if d.eng != nil {
+		n, err := d.eng.CancelTicker(in.Ticker)
+		if err != nil {
+			fmt.Printf("[web] быстрая продажа: снято заявок по %s: %d (остальные с ошибкой): %v\n", in.Ticker, n, err)
+		} else {
+			debugf("быстрая продажа: снято заявок по %s: %d", in.Ticker, n)
+		}
+	}
+	return d.sellPosition(ctx, in.Ticker, in.Qty, "быстрая продажа из веб-интерфейса")
 }
 
 // roundToLot округляет количество вниз до кратного лоту (безопасно и для продажи).
@@ -557,8 +588,38 @@ type ordersResp struct {
 	MarketOpen bool            `json:"marketOpen"` // биржа MOEX сейчас в торговые часы
 	Status     string          `json:"status"`     // почему заявки (не) создаются
 	Pending    []*PendingOrder `json:"pending"`    // предложенные (ждут подтверждения)
-	Orders     []*PendingOrder `json:"orders"`     // все заявки сессии с фактическим статусом
+	Orders     []*orderView    `json:"orders"`     // заявки сессии + связка с портфелем
 	Recent     []broker.Entry  `json:"recent"`     // последние события журнала
+}
+
+// orderView — заявка в блоке «Заявки и автоторговля»: к полям PendingOrder (в т.ч.
+// дата создания Created) добавляются средняя цена тикера в портфеле (PfAvg) и дельта
+// между ценой заявки и портфельной ценой (DeltaTotal = (цена − портфель) × кол-во),
+// чтобы видеть, дороже или дешевле текущей позиции выставляется заявка.
+type orderView struct {
+	*PendingOrder
+	PfAvg      float64 `json:"pfAvg,omitempty"`      // средняя цена покупки тикера в портфеле
+	DeltaTotal float64 `json:"deltaTotal,omitempty"` // дельта общей суммы (цена заявки − портфель) × кол-во
+	DeltaPct   float64 `json:"deltaPct,omitempty"`   // относительная дельта к портфельной цене, %
+}
+
+// enrichOrders добавляет каждой заявке связку с портфелем: среднюю цену тикера и
+// дельту общей суммы. Если тикера нет в портфеле или цена неизвестна — поля отсутствуют.
+func enrichOrders(orders []*PendingOrder, positions []Position) []*orderView {
+	out := make([]*orderView, 0, len(orders))
+	for _, p := range orders {
+		v := &orderView{PendingOrder: p}
+		if p.Price > 0 {
+			avg := avgFor(positions, p.Ticker)
+			if avg > 0 {
+				v.PfAvg = avg
+				v.DeltaTotal = (p.Price - avg) * float64(p.Shares)
+				v.DeltaPct = (p.Price/avg - 1) * 100
+			}
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // tradeStatus — человекочитаемое резюме, почему сейчас не создаются заявки
@@ -803,7 +864,11 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 		resp.Pending = d.eng.PendingOrders()
 		// Новейшие заявки — сверху; исполненные старше минуты скрываем из списка
 		// (в памяти движка и в журнале они остаются — просто не отдаются в UI).
-		resp.Orders = recentOrders(d.eng.Orders(), time.Now())
+		var positions []Position
+		if d.pf != nil {
+			positions = d.pf.Snapshot()
+		}
+		resp.Orders = enrichOrders(recentOrders(d.eng.Orders(), time.Now()), positions)
 	}
 	if d.jn != nil {
 		resp.Recent = cleanEvents(d.jn.Snapshot(), 25)
@@ -1228,6 +1293,7 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux.HandleFunc("/api/deposit", d.apiPostHandler(d.handleDeposit))
 	mux.HandleFunc("/api/buy", d.apiPostHandler(d.handleBuy))
 	mux.HandleFunc("/api/sell", d.apiPostHandler(d.handleSell))
+	mux.HandleFunc("/api/sell/quick", d.apiPostHandler(d.handleQuickSell))
 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
 	mux.HandleFunc("/api/risk", d.apiRiskHandler)
 	mux.HandleFunc("/api/market", d.apiMarketHandler)
