@@ -28,6 +28,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -38,9 +39,11 @@ import (
 	"tradertip/internal/datacenter"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
+	"tradertip/internal/model"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 const (
@@ -81,6 +84,10 @@ func main() {
 	maxShare := flag.Float64("max-share", 0.05, "максимальная доля свободного капитала на одну бумагу")
 	figiCache := flag.String("figi-cache", "figi_cache.json", "файл кэша FIGI (пусто → без кэша)")
 	journalPath := flag.String("journal", "journal.json", "файл журнала автоторговли")
+
+	// 📈 Аналитика и самообучаемый анализатор.
+	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
+	modelFlag := flag.Bool("model", true, "включить самообучаемый анализатор истории сделок (нейросеть)")
 
 	// 🔒 Блок рисков.
 	riskPerTrade := flag.Float64("risk-per-trade", 0.01, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
@@ -260,12 +267,44 @@ func main() {
 		}
 	}
 
+	// 📈 Хранилище закрытых сделок (data/) и самообучаемый анализатор истории.
+	// Хранилище создаём и в web-режиме (даже без --trade) — для просмотра накопленной
+	// аналитики и обучения модели.
+	var ts *trades.Store
+	if *webFlag || *tradeFlag {
+		ts, err = trades.NewStore(*dataDir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
+	var an *model.Analyzer
+	if *modelFlag {
+		if ts == nil {
+			fmt.Fprintln(os.Stderr, "предупреждение: --model требует указанный --data (хранилище недоступно)")
+		} else {
+			an, err = model.NewAnalyzer(filepath.Join(*dataDir, "model.json"))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "Самообучаемый анализатор включён (нейросеть + статистика).\n")
+			// Фоновая дообучение на всей истории сделок.
+			go learnLoop(ctx, ts, an)
+		}
+	}
+
 	// Режим web-дашборда: список акций из конфига, HTTP-сервер со звуками.
 	if *webFlag {
 		var eng *Engine
 		if *tradeFlag && br != nil {
 			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 			eng.SetIntraday(iday)
+			eng.SetTrades(ts)
+			eng.SetModel(an)
+			if pf != nil {
+				eng.SetDepositBase(pf.GetDeposit())
+			}
 			// Подгружаем активные заявки брокера, уже выставленные на счёт (после
 			// перезапуска), — чтобы учитывать зарезервированные ими средства.
 			if err := eng.SyncWorking(ctx); err != nil {
@@ -275,6 +314,7 @@ func main() {
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
 		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
+		d.SetTradesStore(ts)
 		runWeb(ctx, d)
 		return
 	}
@@ -283,6 +323,11 @@ func main() {
 	if *tradeFlag && br != nil {
 		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 		eng.SetIntraday(iday)
+		eng.SetTrades(ts)
+		eng.SetModel(an)
+		if pf != nil {
+			eng.SetDepositBase(pf.GetDeposit())
+		}
 		// Подгружаем активные заявки брокера, уже выставленные на счёт (после
 		// перезапуска), — чтобы учитывать зарезервированные ими средства.
 		if err := eng.SyncWorking(ctx); err != nil {
@@ -470,4 +515,32 @@ func readTokenFile(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// learnLoop — фоновая дообучение самообучаемого анализатора на всей истории
+// закрытых сделок: периодически перечитывает хранилище и переучивает модель
+// (статистику и нейросеть), чтобы рекомендации учитывали весь накопленный опыт.
+func learnLoop(ctx context.Context, ts *trades.Store, an *model.Analyzer) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	if all, err := ts.All(); err == nil && len(all) > 0 {
+		an.Rebuild(all)
+		log.Printf("[model] первичное обучение на %d сделках", len(all))
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			all, err := ts.All()
+			if err != nil {
+				log.Printf("[model] чтение сделок: %v", err)
+				continue
+			}
+			if len(all) == 0 {
+				continue
+			}
+			an.Rebuild(all)
+		}
+	}
 }

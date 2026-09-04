@@ -189,6 +189,19 @@
     animation:spin .8s linear infinite;flex:none}
   @keyframes spin{to{transform:rotate(360deg)}}
 
+  /* блок «Машинное обучение и рекомендации» */
+  .modelgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;padding:14px 18px}
+  .mtile{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  .mtile .mlbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
+  .mtile .mval{font-size:19px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}
+  .modelbar{display:flex;align-items:center;gap:12px;padding:10px 18px;border-top:1px solid var(--border)}
+  .modelbar button{background:var(--text);color:#fff;border:none;border-radius:8px;padding:8px 16px;font-weight:600;cursor:pointer}
+  .modelbar button:disabled{opacity:.5;cursor:default}
+  .msub{font-size:12px;margin:0;padding:10px 18px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
+  .bias-pos{color:var(--green);font-weight:700}
+  .bias-neg{color:var(--red);font-weight:700}
+  .bias-0{color:var(--hold)}
+
   @media(max-width:700px){ #map{height:420px} }
 </style>
 </head>
@@ -212,6 +225,7 @@
       <input type="checkbox" id="manualExec" checked>
       вручную
     </label>
+    <a href="/analytics" style="text-decoration:none;color:var(--text);border:1px solid var(--border);background:var(--panel);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600">Аналитика</a>
   </header>
 
   <div class="card">
@@ -284,6 +298,33 @@
     <p class="muted" id="posEmpty" style="padding:14px 18px;margin:0" hidden>
       Портфель пуст — добавьте покупку выше.
     </p>
+  </div>
+
+  <div class="card" id="modelCard" hidden>
+    <h2>Машинное обучение и рекомендации
+      <span class="hint">нейросеть обучается на истории сделок и в моменте корректирует базовые рекомендации</span>
+    </h2>
+    <div class="modelgrid">
+      <div class="mtile"><div class="mlbl">Анализатор</div><div class="mval" id="mEnabled">выключен</div></div>
+      <div class="mtile"><div class="mlbl">Проанализировано сделок</div><div class="mval" id="mTrades">0</div></div>
+      <div class="mtile"><div class="mlbl">Точность рекомендаций</div><div class="mval" id="mAcc">—</div></div>
+      <div class="mtile"><div class="mlbl">Win rate</div><div class="mval" id="mWR">—</div></div>
+      <div class="mtile"><div class="mlbl">Ожидаемая доходность</div><div class="mval" id="mEV">—</div></div>
+    </div>
+    <div class="modelbar">
+      <button id="learnBtn" disabled title="Переобучить нейросеть на всей накопленной истории сделок">Обучить сейчас</button>
+      <span class="muted" id="learnNote"></span>
+    </div>
+    <div style="border-top:1px solid var(--border)">
+      <h3 class="msub">Что нейросеть рекомендует сейчас (по накопленному опыту)</h3>
+      <table class="orders"><thead><tr>
+        <th>Тикер</th><th class="num">Балл</th><th class="num">Смещение</th><th>Эффект</th>
+        <th class="num">Win rate</th><th class="num">EV, п.п.</th>
+      </tr></thead><tbody id="modelRows">
+        <tr><td colspan="6"><div class="ordempty">Загрузка…</div></td></tr>
+      </tbody></table>
+      <div class="ordrecent" id="modelNote"></div>
+    </div>
   </div>
 
   <div class="popup" id="popup" hidden>
@@ -558,7 +599,7 @@ async function loadData(){
     $("#dot").style.background="var(--green)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket();
+    loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket(); loadModel();
   }catch(e){ $("#dot").style.background="var(--red)";
     $("#updated").textContent="ошибка соединения — повтор…"; }
 }
@@ -637,6 +678,44 @@ async function loadMarket(){
   }catch(e){ met.textContent="недоступно"; }
 }
 
+// Машинное обучение и рекомендации: что выучила нейросеть, насколько точна, какие
+// даёт рекомендации в настоящий момент.
+async function loadModel(){
+  const card=$("#modelCard"); if(!card) return;
+  try{
+    const m = await api("/api/model");
+    card.hidden=false;
+    const en = !!m.enabled;
+    $("#mEnabled").textContent = en ? "активен" : "выключен (--model)";
+    $("#mEnabled").style.color = en ? "var(--green)" : "var(--hold)";
+    const info = m.info||{trades:0, accuracy:0, global:{}};
+    $("#mTrades").textContent = (info.trades||0).toLocaleString('ru-RU');
+    $("#mAcc").textContent = info.accuracy ? (info.accuracy*100).toFixed(1)+"%" : "нет данных";
+    const g = info.global||{};
+    $("#mWR").textContent = g.winRate!=null ? (g.winRate*100).toFixed(1)+"%" : "—";
+    $("#mEV").textContent = g.ev!=null ? ((g.ev>=0?"+":"")+g.ev.toFixed(2)+" п.п.") : "—";
+    $("#learnBtn").disabled = !en;
+    $("#learnBtn").title = !en ? "Модель выключена (запустите с флагом --model)" : "Переобучить на всей истории сделок";
+    $("#modelNote").textContent = en
+      ? "Обучение идёт автоматически в фоне каждые 5 минут на закрытых сделках. Точность — доля сделок, чей результат совпал с ожиданием модели."
+      : "";
+    const rows=$("#modelRows");
+    const recs = m.recs||[];
+    rows.innerHTML="";
+    if(!recs.length){ rows.innerHTML='<tr><td colspan="6"><div class="ordempty">Нейросеть пока ничего не рекомендует — накопите сделки (запустите --model и --trade).</div></td></tr>'; return; }
+    for(const it of recs){
+      const bCls = Math.abs(it.bias)>0.2 ? (it.bias>0?"bias-pos":"bias-neg") : "bias-0";
+      rows.insertAdjacentHTML("beforeend",
+        `<tr><td><b>${esc(it.ticker)}</b></td>`+
+        `<td class="num">${it.score!=null?((it.score>=0?"+":"")+it.score.toFixed(2)):"—"}</td>`+
+        `<td class="num ${bCls}">${it.bias!=null?((it.bias>=0?"+":"")+it.bias.toFixed(2)):"0.00"}</td>`+
+        `<td>${esc(it.effect||"")}</td>`+
+        `<td class="num">${it.winRate!=null?(it.winRate*100).toFixed(0)+"%":"—"}</td>`+
+        `<td class="num">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
+    }
+  }catch(e){ $("#modelCard").hidden=true; }
+}
+
 // принудительная покупка вручную из таблицы «Рынок · подготовка заявок».
 let buyTicker=null;
 $("#prepBody").addEventListener("click", e=>{
@@ -684,12 +763,30 @@ async function loadBrokerStatus(){
     const row=$("#brokerRow");
     if(!b){ row.style.display="none"; return; }
     let s = "Брокер: "+(b.name||b.mode||"—");
-    if(b.balance!==undefined) s += " · баланс "+fmtMoney(b.balance)+" ₽";
+    if(b.balance!==undefined) s += " · Баланс "+fmtMoney(b.balance)+" ₽";
     if(b.positions && b.positions.length) s += " · позиций "+b.positions.length;
     const last = (b.journal&&b.journal.length) ? b.journal[b.journal.length-1] : null;
     if(last) s += " · посл.: "+(last.isBuy?"купил":"продал")+" "+last.ticker+" "+last.shares+" шт";
     $("#brokerText").textContent=s; row.style.display="";
   }catch(e){ const row=$("#brokerRow"); if(row) row.style.display="none"; }
+}
+
+// refreshBalance перечитывает «баланс» и позиции из API (депозит, свободный капитал,
+// зарезервировано) без пересчёта всей карты — вызывается сразу после каждой сделки
+// или заявки, чтобы суммы были актуальными, а не ждали следующего цикла опроса.
+async function refreshBalance(){
+  try{
+    const p = await api("/api/portfolio");
+    portfolio = p;
+    $("#deposit").value = p.deposit;
+    const live = !!p.live;                       // реальный счёт: баланс только для чтения
+    $("#deposit").readOnly = live;
+    $("#saveDeposit").disabled = live;
+    $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
+    $("#reserved").textContent = p.reserved? fmtMoney(p.reserved)+" ₽" : "—";
+    renderPositions();
+    loadBrokerStatus();
+  }catch(e){}
 }
 
 // заявки: предложенные на подтверждение и выставленные на счёт с фактическим
@@ -778,6 +875,7 @@ $("#ordersList").addEventListener("click", async e=>{
   try{
     await api("/api/orders/"+b.dataset.act, {id: b.dataset.id});
     loadOrders();
+    refreshBalance(); // после сделки/заявки — актуальное значение «Баланс» из API
     flash(b.dataset.act==="confirm" ? "Заявка исполнена" : "Заявка отменена");
   }catch(err){ flash("ошибка: " + err.message); loadOrders(); }
 });
@@ -793,6 +891,7 @@ $("#clearWorking").addEventListener("click", async ()=>{
   }catch(err){ flash("ошибка: " + err.message); }
   btn.disabled=false;
   loadOrders();
+  refreshBalance(); // отменённые заявки освобождают зарезервированные средства — обновляем «Баланс»
 });
 /* ---------- всплывающий график при наведении ---------- */
 const POP=$("#popup");
@@ -900,6 +999,18 @@ MAP.addEventListener("mouseleave", ()=>{ hoverTicker=null; POP.hidden=true; });
 MAP.addEventListener("click", e=>{
   const t=e.target.closest(".tile");
   if(t && t.dataset.url) window.open(t.dataset.url,"_blank");
+});
+
+// Кнопка «Обучить сейчас»: принудительно переобучает нейросеть на всей истории сделок.
+$("#learnBtn").addEventListener("click", async ()=>{
+  const btn=$("#learnBtn"), note=$("#learnNote");
+  btn.disabled=true; note.textContent="обучаю…";
+  try{
+    await fetch("/api/model/learn",{method:"POST"});
+    note.textContent="Модель переобучена на всей истории — рекомендации обновлены.";
+  }catch(e){ note.textContent="ошибка обучения: "+e.message; }
+  btn.disabled=false;
+  loadModel();
 });
 
 window.addEventListener("resize", ()=>requestAnimationFrame(renderMap));

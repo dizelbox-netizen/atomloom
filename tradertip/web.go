@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"sort"
@@ -14,9 +15,11 @@ import (
 	"time"
 
 	"tradertip/internal/broker"
+	"tradertip/internal/model"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 // historyRanges — набор горизонтов для всплывающего графика и рекомендации
@@ -58,6 +61,9 @@ type histEntry struct {
 //go:embed webui/index.html
 var indexHTML string
 
+//go:embed webui/analytics.html
+var analyticsHTML string
+
 // dashboard хранит актуальный снимок анализов по всем бумагам и портфель,
 // раздаёт их через HTTP. Фоновый цикл опрашивает MOEX для всего списка параллельно.
 type dashboard struct {
@@ -70,6 +76,7 @@ type dashboard struct {
 	br  broker.Broker
 	jn  *broker.Journal
 	eng *Engine
+	tr  *trades.Store // хранилище закрытых сделок для «Аналитики» (nil — недоступна)
 
 	refresh  time.Duration
 	interval int
@@ -188,6 +195,14 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(indexHTML))
+}
+
+// SetTradesStore подключает хранилище закрытых сделок (для «Аналитики»).
+func (d *dashboard) SetTradesStore(s *trades.Store) { d.tr = s }
+
+func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(analyticsHTML))
 }
 
 func (d *dashboard) apiQuotesHandler(w http.ResponseWriter, r *http.Request) {
@@ -596,14 +611,17 @@ func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
 
 // marketBreadth — широта рынка: сколько бумаг на покупку/продажу/держание.
 type marketBreadth struct {
-	Buy, Sell, Hold, Total int
+	Buy   int `json:"buy"`
+	Sell  int `json:"sell"`
+	Hold  int `json:"hold"`
+	Total int `json:"total"`
 }
 
 // marketVol — сводные характеристики волатильности, %.
 type marketVol struct {
-	Avg     float64 // средняя реализованная волатильность по бумагам
-	Max     float64 // максимальная
-	MostVol string  // тикер с максимальной волатильностью
+	Avg     float64 `json:"avg"`     // средняя реализованная волатильность по бумагам
+	Max     float64 `json:"max"`     // максимальная
+	MostVol string  `json:"mostVol"` // тикер с максимальной волатильностью
 }
 
 // prepResp — подготовка заявки по одной бумаге в реальном времени: что движок
@@ -694,7 +712,9 @@ func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {
 	}
 	if valid > 0 {
 		resp.MoodScore = moodSum / float64(valid)
-		resp.Vol.Avg = volSum / float64(volN)
+		if volN > 0 {
+			resp.Vol.Avg = volSum / float64(volN)
+		}
 		resp.Vol.Max = volMax
 		switch {
 		case resp.MoodScore >= 0.15:
@@ -795,6 +815,7 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 // повторяются каждый цикл и засоряли блок «Заявки». Жизненные события — создание,
 // исполнение и отмена (в т.ч. снятые застарелые и по кнопке «Очистить в работе») —
 // остаются видны. Консоль и журнал journal.json фиксируют всё без фильтра.
+// Возвращаются в обратном хронологическом порядке (самые новые — первыми).
 func cleanEvents(j []broker.Entry, n int) []broker.Entry {
 	out := make([]broker.Entry, 0, len(j))
 	for _, e := range j {
@@ -805,6 +826,10 @@ func cleanEvents(j []broker.Entry, n int) []broker.Entry {
 	}
 	if n < len(out) {
 		out = out[len(out)-n:]
+	}
+	// Самое новое событие — в начало ленты UI.
+	for i, k := 0, len(out)-1; i < k; i, k = i+1, k-1 {
+		out[i], out[k] = out[k], out[i]
 	}
 	return out
 }
@@ -892,6 +917,208 @@ func (d *dashboard) handleOrderAction(w http.ResponseWriter, r *http.Request, ca
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
+// modelRec — текущая рекомендация нейросети по одной бумаге.
+type modelRec struct {
+	Ticker  string  `json:"ticker"`
+	Bias    float64 `json:"bias"`              // смещение рекомендации модели в [-1,1]
+	Score   float64 `json:"score"`             // базовый балл стратегии
+	Effect  string  `json:"effect"`            // усиливает / ослабляет / нейтрально
+	WinRate float64 `json:"winRate,omitempty"` // выученный win rate тикера
+	EV      float64 `json:"ev,omitempty"`      // выученная ожидаемая доходность, п.п.
+}
+
+// modelResp — снимок состояния модели и её текущие рекомендации.
+type modelResp struct {
+	Enabled bool       `json:"enabled"`
+	Info    model.Info `json:"info"`
+	Recs    []modelRec `json:"recs"`
+}
+
+func (d *dashboard) modelAnalyzer() *model.Analyzer {
+	if d.eng == nil {
+		return nil
+	}
+	return d.eng.Model()
+}
+
+// apiModelHandler — «Машинное обучение и рекомендации»: что выучила нейросеть,
+// сколько данных проанализировала, насколько точны её рекомендации и что она
+// рекомендует в текущий момент по каждой бумаге.
+func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	an := d.modelAnalyzer()
+	resp := modelResp{Enabled: an != nil && an.Enabled()}
+
+	tradesList, _ := tradesRange(d.tr)
+	if an != nil {
+		resp.Info = an.Info(tradesList)
+	}
+	if an != nil && an.Enabled() {
+		d.mu.RLock()
+		quotes := d.quotes
+		d.mu.RUnlock()
+		now := time.Now()
+		for i := range quotes {
+			q := &quotes[i]
+			if q.Error != "" || q.Price <= 0 {
+				continue
+			}
+			b := an.Bias(model.Features{
+				Ticker: q.Ticker, Score: q.Score, Vol: q.Volatility,
+				Regime: q.Regime, Weekday: now.Weekday(),
+			})
+			rec := modelRec{Ticker: q.Ticker, Bias: b, Score: q.Score}
+			switch {
+			case b > 0.2:
+				rec.Effect = "усиливает рекомендацию"
+			case b < -0.2:
+				rec.Effect = "ослабляет (перестраховка)"
+			default:
+				rec.Effect = "нейтрально"
+			}
+			for _, sl := range resp.Info.ByTicker {
+				if sl.Ticker == q.Ticker {
+					rec.WinRate = sl.WinRate
+					rec.EV = sl.EV
+					break
+				}
+			}
+			resp.Recs = append(resp.Recs, rec)
+		}
+		// Самые «уверенные» решения — сверху.
+		sort.SliceStable(resp.Recs, func(i, j int) bool {
+			return math.Abs(resp.Recs[i].Bias) > math.Abs(resp.Recs[j].Bias)
+		})
+		if len(resp.Recs) > 25 {
+			resp.Recs = resp.Recs[:25]
+		}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// apiModelLearnHandler — принудительный запуск самообучения нейросети на всей
+// накопленной истории сделок (дообучение + пересчёт статистики).
+func (d *dashboard) apiModelLearnHandler(w http.ResponseWriter, r *http.Request) {
+	an := d.modelAnalyzer()
+	if an == nil || !an.Enabled() {
+		http.Error(w, "модель не включена (запустите с --model)", http.StatusBadRequest)
+		return
+	}
+	if d.tr == nil {
+		http.Error(w, "хранилище сделок не подключено", http.StatusBadRequest)
+		return
+	}
+	tl, err := d.tr.All()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	an.Rebuild(tl)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// tradesRange удобный доступ к сделкам хранилища (пусто, если хранилища нет).
+func tradesRange(tr *trades.Store) ([]trades.Trade, error) {
+	if tr == nil {
+		return nil, nil
+	}
+	return tr.All()
+}
+
+// parseRange разбирает параметры from/to (YYYY-MM-DD, необязательные) из запроса.
+func parseRange(r *http.Request) (from, to time.Time) {
+	if v := r.URL.Query().Get("from"); v != "" {
+		if t, err := time.ParseInLocation("2006-01-02", v, risk.MSK); err == nil {
+			from = t
+		}
+	}
+	if v := r.URL.Query().Get("to"); v != "" {
+		if t, err := time.ParseInLocation("2006-01-02", v, risk.MSK); err == nil {
+			// «to» — эксклюзивная верхняя граница: берём следующий день.
+			to = t.AddDate(0, 0, 1)
+		}
+	}
+	return
+}
+
+// analyticsResp — ответ страницы «Аналитика»: период, сводка, equity, группы, сделки.
+type analyticsResp struct {
+	Summary trades.Summary       `json:"summary"`
+	Equity  []trades.EquityPoint `json:"equity"`
+	Groups  []trades.Group       `json:"groups"`
+	Trades  []trades.Trade       `json:"trades"`
+	Deposit float64              `json:"deposit"`
+}
+
+func (d *dashboard) apiAnalyticsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if d.tr == nil {
+		http.Error(w, "хранилище сделок не подключено (запустите с --trade и --data)", http.StatusNotFound)
+		return
+	}
+	from, to := parseRange(r)
+	tr, err := d.tr.Range(from, to)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	group := r.URL.Query().Get("group")
+	if group == "" {
+		group = "ticker"
+	}
+	resp := analyticsResp{
+		Summary: trades.SummaryTrades(tr),
+		Equity:  trades.Equity(tr, d.analyticsDeposit()),
+		Groups:  trades.GroupTrades(tr, group),
+		Trades:  tr,
+		Deposit: d.analyticsDeposit(),
+	}
+	// Фильтр по тикеру для таблицы сделок.
+	if tk := r.URL.Query().Get("ticker"); tk != "" {
+		filtered := resp.Trades[:0]
+		for _, t := range resp.Trades {
+			if t.Ticker == tk {
+				filtered = append(filtered, t)
+			}
+		}
+		resp.Trades = filtered
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// analyticsDeposit — базовый депозит для кривой equity: из движка, иначе из портфеля.
+func (d *dashboard) analyticsDeposit() float64 {
+	if d.pf != nil {
+		return d.pf.GetDeposit()
+	}
+	return 0
+}
+
+func (d *dashboard) apiAnalyticsTradesHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if d.tr == nil {
+		http.Error(w, "хранилище сделок не подключено", http.StatusNotFound)
+		return
+	}
+	from, to := parseRange(r)
+	tr, err := d.tr.Range(from, to)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if tk := r.URL.Query().Get("ticker"); tk != "" {
+		filtered := tr[:0]
+		for _, t := range tr {
+			if t.Ticker == tk {
+				filtered = append(filtered, t)
+			}
+		}
+		tr = filtered
+	}
+	_ = json.NewEncoder(w).Encode(tr)
+}
+
 // runWeb запускает HTTP-сервер дашборда до завершения ctx.
 func runWeb(ctx context.Context, d *dashboard) {
 	d.ctx = ctx
@@ -905,6 +1132,11 @@ func runWeb(ctx context.Context, d *dashboard) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.indexHandler)
+	mux.HandleFunc("/analytics", d.analyticsHandler)
+	mux.HandleFunc("/api/analytics", d.apiAnalyticsHandler)
+	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)
+	mux.HandleFunc("/api/model", d.apiModelHandler)
+	mux.HandleFunc("/api/model/learn", d.apiModelLearnHandler)
 	mux.HandleFunc("/api/quotes", d.apiQuotesHandler)
 	mux.HandleFunc("/api/portfolio", d.apiPortfolioHandler)
 	mux.HandleFunc("/api/history", d.apiHistoryHandler)

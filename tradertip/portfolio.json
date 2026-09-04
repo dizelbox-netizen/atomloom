@@ -1,6 +1,11 @@
 {
-  "deposit": 468142.098465,
+  "deposit": 107898.614965,
   "positions": [
+    {
+      "ticker": "BANE",
+      "qty": 165,
+      "avgPrice": 1205
+    },
     {
       "ticker": "NVTK",
       "qty": 98,
@@ -13,8 +18,8 @@
     },
     {
       "ticker": "MOEX",
-      "qty": 260,
-      "avgPrice": 154.69
+      "qty": 780,
+      "avgPrice": 154.34
     },
     {
       "ticker": "TRNFP",
@@ -30,6 +35,11 @@
       "ticker": "ENPG",
       "qty": 316,
       "avgPrice": 314.2
+    },
+    {
+      "ticker": "SBER",
+      "qty": 291,
+      "avgPrice": 278.6
     }
   ]
 }

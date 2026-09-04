@@ -1,0 +1,103 @@
+package model
+
+import (
+	"encoding/json"
+	"math"
+	"math/rand"
+)
+
+// NIn — количество признаков сделки, подаваемых на вход сети.
+const NIn = 12
+
+// fanIn скрытого слоя (число нейронов).
+const nHidden = 8
+
+// mlp — простая сеть прямого распространения с одним скрытым слоем (tanh)
+// и сигмоидным выходом — вероятность «прибыльной» сделки в (0,1). Обучение —
+// онлайн-стохастический градиентный спуск (backprop, binary cross-entropy).
+type mlp struct {
+	W1 [nHidden][NIn]float64 // веса вход→скрытый
+	B1 [nHidden]float64      // смещения скрытого
+	W2 [nHidden]float64      // веса скрытый→выход
+	B2 float64               // смещение выхода
+}
+
+// newMLP инициализирует веса малыми случайными значениями (Xavier-подобно).
+func newMLP() *mlp {
+	m := &mlp{}
+	fan := float64(NIn)
+	for i := 0; i < nHidden; i++ {
+		for j := 0; j < NIn; j++ {
+			m.W1[i][j] = (rand.Float64()*2 - 1) / math.Sqrt(fan)
+		}
+		m.B1[i] = (rand.Float64()*2 - 1) / math.Sqrt(fan)
+		m.W2[i] = (rand.Float64()*2 - 1) / math.Sqrt(float64(nHidden))
+	}
+	return m
+}
+
+func tanh(x float64) float64 { return math.Tanh(x) }
+
+// predict возвращает вероятность прибыльной сделки для признаков x.
+func (m *mlp) predict(x [NIn]float64) float64 {
+	_, o := m.forward(x)
+	return o
+}
+
+// forward считает скрытый слой и выходную вероятность.
+func (m *mlp) forward(x [NIn]float64) (h [nHidden]float64, out float64) {
+	for i := 0; i < nHidden; i++ {
+		z := m.B1[i]
+		for j := 0; j < NIn; j++ {
+			z += m.W1[i][j] * x[j]
+		}
+		h[i] = tanh(z)
+	}
+	z := m.B2
+	for i := 0; i < nHidden; i++ {
+		z += m.W2[i] * h[i]
+	}
+	out = 1 / (1 + math.Exp(-z))
+	return
+}
+
+// trainOne — один шаг SGD для образца (x, label∈{0,1}) с шагом lr.
+func (m *mlp) trainOne(x [NIn]float64, label float64, lr float64) {
+	h, out := m.forward(x)
+	// Градиент бинарной кросс-энтропии по логиту: out - label.
+	deltaOut := out - label
+
+	// Скрытый слой: производная tanh = 1 - h².
+	var dH [nHidden]float64
+	for i := 0; i < nHidden; i++ {
+		dH[i] = m.W2[i] * deltaOut * (1 - h[i]*h[i])
+	}
+
+	// Обновляем W2, B2.
+	for i := 0; i < nHidden; i++ {
+		m.W2[i] -= lr * deltaOut * h[i]
+	}
+	m.B2 -= lr * deltaOut
+
+	// Обновляем W1, B1.
+	for i := 0; i < nHidden; i++ {
+		for j := 0; j < NIn; j++ {
+			m.W1[i][j] -= lr * dH[i] * x[j]
+		}
+		m.B1[i] -= lr * dH[i]
+	}
+}
+
+// serialize в JSON-виде (для сохранения модели на диск).
+func (m *mlp) marshal() ([]byte, error) {
+	return json.Marshal(struct {
+		W1 [nHidden][NIn]float64 `json:"w1"`
+		B1 [nHidden]float64      `json:"b1"`
+		W2 [nHidden]float64      `json:"w2"`
+		B2 float64               `json:"b2"`
+	}{m.W1, m.B1, m.W2, m.B2})
+}
+
+func (m *mlp) unmarshal(data []byte) error {
+	return json.Unmarshal(data, m)
+}

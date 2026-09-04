@@ -10,9 +10,11 @@ import (
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
+	"tradertip/internal/model"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 // debugEnabled — выводить подробный отладочный лог (флаг --debug): попытки создания
@@ -90,6 +92,13 @@ type Engine struct {
 	lastBuyAt time.Time            // момент последней заявки на покупку (глобальный лимит 1/мин)
 	pending   []*PendingOrder      // предложенные/обработанные заявки текущей сессии
 	nextOrdID int
+
+	// Учёт реализованной прибыли/убытка по сделкам (avg-cost) и самообучаемый анализатор.
+	trades     *trades.Store         // хранилище закрытых сделок (nil → не вести P/L)
+	model      *model.Analyzer       // самообучаемый анализатор (nil → выключен)
+	ledger     map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
+	prevRegime map[string]string     // тикер → режим рынка последнего цикла
+	deposit    float64               // базовый депозит для кривой equity
 }
 
 // NewEngine создаёт движок. Стартовый режим исполнения берётся из cfg.Manual.
@@ -100,7 +109,145 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 	}
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual,
 		rk: rk, cost: cost, regimeOn: regimeOn,
-		lastTrade: map[string]time.Time{}}
+		lastTrade:  map[string]time.Time{},
+		ledger:     map[string]*ledgerPos{},
+		prevRegime: map[string]string{},
+	}
+}
+
+// SetTrades подключает хранилище закрытых сделок (nil — не вести P/L).
+func (e *Engine) SetTrades(s *trades.Store) { e.trades = s }
+
+// SetModel подключает самообучаемый анализатор (nil — выключен).
+func (e *Engine) SetModel(m *model.Analyzer) { e.model = m }
+
+// SetDepositBase задаёт базовый депозит (для кривой equity на странице «Аналитика»).
+func (e *Engine) SetDepositBase(d float64) { e.deposit = d }
+
+// Model возвращает самообучаемый анализатор (nil — выключен).
+func (e *Engine) Model() *model.Analyzer { return e.model }
+
+// ledgerPos — средневзвешенная позиция движка для расчёта реализованного P/L.
+type ledgerPos struct {
+	qty       int
+	opened    int // сколько штук куплено за время жизни позиции (для размера сделки)
+	avg       float64
+	entryTime time.Time
+	realized  float64 // накопленный реализованный P/L открытой позиции
+}
+
+// applyFill обновляет средневзвешенную позицию при фактическом исполнении заявки
+// (покупка или продажа). При полном закрытии позиции (qty → 0) формирует сделку
+// (реализованный P/L по средней цене входа) и сохраняет её в хранилище сделок,
+// а также передаёт её самообучаемому анализатору.
+func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commission float64, reason string, t time.Time) {
+	if price <= 0 || shares <= 0 {
+		return
+	}
+	e.mu.Lock()
+	lp := e.ledger[ticker]
+	if lp == nil {
+		lp = &ledgerPos{}
+		e.ledger[ticker] = lp
+	}
+	var closed *trades.Trade
+	if isBuy {
+		if lp.qty == 0 {
+			lp.entryTime = t
+		}
+		newQty := lp.qty + shares
+		lp.avg = (lp.avg*float64(lp.qty) + price*float64(shares)) / float64(newQty)
+		lp.qty = newQty
+		lp.opened += shares
+	} else {
+		if shares > lp.qty {
+			shares = lp.qty // не продаём больше, чем числится в леджере
+		}
+		if lp.qty > 0 {
+			lp.realized += (price-lp.avg)*float64(shares) - commission
+		}
+		lp.qty -= shares
+		if lp.qty <= 0 {
+			pnlPct := 0.0
+			if lp.avg > 0 {
+				pnlPct = (price/lp.avg - 1) * 100
+			}
+			tr := trades.Trade{
+				ID:         fmt.Sprintf("%s-%d", ticker, time.Now().UnixNano()),
+				Ticker:     ticker,
+				Qty:        lp.opened,
+				EntryPrice: lp.avg,
+				ExitPrice:  price,
+				EntryTime:  lp.entryTime.Format(time.RFC3339),
+				ExitTime:   t.Format(time.RFC3339),
+				PnL:        lp.realized,
+				PnLPct:     pnlPct,
+				Commission: commission,
+				Reason:     reason,
+				Regime:     e.prevRegime[ticker],
+				Win:        lp.realized >= 0,
+			}
+			closed = &tr
+			lp.qty, lp.opened, lp.avg, lp.realized, lp.entryTime = 0, 0, 0, 0, time.Time{}
+		}
+	}
+	e.mu.Unlock()
+
+	if closed != nil {
+		if e.trades != nil {
+			if err := e.trades.Add(*closed); err != nil {
+				log.Printf("[engine] сохранение сделки %s: %v", closed.Ticker, err)
+			}
+		}
+		if e.model != nil {
+			e.model.Learn(*closed, e.modelFeatures(*closed))
+		}
+		log.Printf("[engine] закрыта сделка %s: %s %d шт, P/L %.2f (%.2f%%)",
+			closed.Ticker, arrow(!isBuy), closed.Qty, closed.PnL, closed.PnLPct)
+	}
+}
+
+// modelFeatures — признаковая карточка сделки для самообучаемого анализатора.
+func (e *Engine) modelFeatures(tr trades.Trade) model.Features {
+	f := model.Features{Ticker: tr.Ticker, Regime: tr.Regime, Score: 0.5}
+	if exit, err := time.Parse(time.RFC3339, tr.ExitTime); err == nil {
+		f.Weekday = exit.Weekday()
+	}
+	return f
+}
+
+// regimeFor возвращает режим рынка тикера последнего цикла (без блокировок — вызов
+// под e.mu).
+func (e *Engine) regimeFor(ticker string) string { return e.prevRegime[ticker] }
+
+// reconcile сверяет средневзвешенные позиции движка с фактическими позициями
+// брокера: для открытых позиций принимает брокерские qty/avg как источник истины,
+// отсутствующие у брокера позиции убирает из леджера. Защищает от дрейфа (частичные
+// исполнения, ручные сделки в UI), не пересчитывая P/L уже закрытых сделок.
+func (e *Engine) reconcile(ps []broker.Position) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	brokerQty := map[string]int{}
+	for _, p := range ps {
+		brokerQty[p.Ticker] = p.Qty
+		if lp := e.ledger[p.Ticker]; lp != nil && lp.qty != p.Qty {
+			if p.Qty == 0 {
+				delete(e.ledger, p.Ticker)
+				continue
+			}
+			lp.qty = p.Qty
+			lp.opened = p.Qty
+			lp.avg = p.AvgPrice
+			if lp.entryTime.IsZero() {
+				lp.entryTime = time.Now()
+			}
+		}
+	}
+	for ticker, lp := range e.ledger {
+		if lp.qty <= 0 || brokerQty[ticker] == 0 {
+			delete(e.ledger, ticker)
+		}
+	}
 }
 
 // RiskState возвращает копию текущего состояния рискового движка.
@@ -216,6 +363,15 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 			priceBy[q.Ticker] = q.Price
 		}
 	}
+	// Сверяем средневзвешенные позиции движка с фактическими позициями брокера
+	// (защита от дрейфа при частичных исполнениях и ручных сделках).
+	e.reconcile(posList)
+	// Запоминаем режим рынка по бумагам — для сделок, закрытых в этом цикле.
+	e.mu.Lock()
+	for _, q := range quotes {
+		e.prevRegime[q.Ticker] = q.Regime
+	}
+	e.mu.Unlock()
 
 	// Обновляем статусы ранее выставленных заявок («в работе» → «исполнена»),
 	// чтобы секция «Заявки и автоторговля» отражала фактическое исполнение.
@@ -246,6 +402,34 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	}
 	e.mu.Unlock()
 
+	// Самообучаемый анализатор: добавляет смещение к рекомендациям на основе
+	// исторического опыта (положительный опыт → покупки чуть увереннее, негативный →
+	// перестраховка). При сильном положительном смещении может усилить «держать» до
+	// «покупать»; противоположные сигналы не переворачивает.
+	if e.model != nil && e.model.Enabled() {
+		for i := range quotes {
+			q := &quotes[i]
+			if q.Error != "" || q.Price <= 0 {
+				continue
+			}
+			b := e.model.Bias(model.Features{
+				Ticker: q.Ticker, Score: q.Score, Vol: q.Volatility,
+				Regime: q.Regime, Weekday: now.Weekday(),
+			})
+			q.Score += 0.2 * b
+			if q.Score > 1 {
+				q.Score = 1
+			} else if q.Score < -1 {
+				q.Score = -1
+			}
+			if b > 0.45 && q.Score > 0.2 && q.Raw != strategy.Sell {
+				q.Raw = strategy.Buy // модель усиливает рекомендацию до покупки
+			} else if b < -0.45 && q.Raw == strategy.Buy {
+				q.Raw = strategy.Hold // негативный опыт — придержать покупку
+			}
+		}
+	}
+
 	acts := decide(e.cfg, quotes, pos, spendable, e.br.Lot, lastTrade, now)
 
 	// Внутридневной режим «максимального выхода до закрытия дня»: когда наступает
@@ -256,7 +440,8 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 		acts = forceIntradayExit(e.iday, pos, acts)
 	}
 
-	for _, a := range acts {
+	for i := range acts {
+		a := &acts[i]
 		if a.IsBuy {
 			// Блок рисков: не открываем новые позиции, если робот остановлен,
 			// рынок закрыт или сегодня «чёрная» дата. Защитные продажи и стопы
@@ -273,15 +458,27 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 					continue
 				}
 			}
-			a = applyRiskToBuy(e, a, quotes, spendable)
+			*a = applyRiskToBuy(e, *a, quotes, spendable)
 			if a.Shares <= 0 {
 				continue
 			}
 		}
 		debugf("решение по %s: %s %d шт по %.2f (%s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 		if e.isManual() {
-			e.propose(a) // ручной режим: выводим в список на подтверждение — без лимита
+			e.propose(*a) // ручной режим: выводим в список на подтверждение — без лимита
 		} else {
+			// Дедупликация: не создаём повторную заявку по той же бумаге/направлению,
+			// если уже есть «в работе». При более выгодной цене старую отменяем и
+			// создаём новую; для продажи также добираем недостающее до покрытия
+			// позиции количество.
+			skip, note := e.dedupeWorking(a, pos[a.Ticker])
+			if skip {
+				log.Printf("[engine] пропуск %s %s: %s", a.Ticker, arrow(a.IsBuy), note)
+				continue
+			}
+			if note != "" {
+				log.Printf("[engine] %s", note)
+			}
 			// Глобальный лимит частоты покупок в АВТОТОРГОВЛЕ: не более одной заявки
 			// на покупку в минуту. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
 			// не касается.
@@ -289,7 +486,9 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 				log.Printf("[engine] пропуск покупки %s: не более одной заявки на покупку в минуту", a.Ticker)
 				continue
 			}
-			e.place(ctx, a, nil) // создаём заявку на счёте через API и отслеживаем её
+			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
+				log.Printf("[engine] %v", err)
+			}
 		}
 	}
 }
@@ -347,6 +546,107 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free float64) Action {
 	return a
 }
 
+// dedupeWorking перед созданием новой заявки проверяет, нет ли уже «в работе»
+// заявки по той же бумаге и направлению, и решает, что делать:
+//   - покупка: если новая цена выгоднее (ниже) — отменяет старую и разрешает новую;
+//     иначе — пропускает (заявка уже стоит);
+//   - продажа: если размер существующей заявки покрывает позицию в портфеле —
+//     пропускает; иначе — заменяет на более выгодную (по цене) либо, если новая не
+//     выгоднее, уменьшает новую до недостающего до покрытия количества («добор»).
+//
+// Возвращает skip=true, если создавать заявку не нужно. Может изменять action:
+// для продажи при «доборе» корректирует Shares.
+func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
+	w := e.workingFor(a.Ticker, a.IsBuy)
+	if w == nil {
+		return false, "" // заявок «в работе» по этой бумаге нет — создаём
+	}
+	if a.IsBuy {
+		if betterBuy(a.Price, w.Price) {
+			if err := e.replaceOrder(w); err != nil {
+				return true, fmt.Sprintf("покупка %s уже в работе — не удалось отменить старую: %v", a.Ticker, err)
+			}
+			return false, fmt.Sprintf("заменяем покупку %s: цена %.2f → %.2f (выгоднее)", a.Ticker, w.Price, a.Price)
+		}
+		return true, fmt.Sprintf("заявка на покупку %s уже в работе (по %.2f) — новая не нужна", a.Ticker, w.Price)
+	}
+
+	// Продажа: если существующая заявка покрывает позицию — ничего не создаём.
+	if w.Shares >= held {
+		return true, fmt.Sprintf("заявка на продажу %s уже покрывает позицию (%d шт)", a.Ticker, w.Shares)
+	}
+	// Позиция не покрыта: либо заменяем полной продажей по более выгодной цене,
+	// либо добираем только недостающее количество отдельной заявкой.
+	if betterSell(a.Price, w.Price) {
+		if err := e.replaceOrder(w); err != nil {
+			return true, fmt.Sprintf("продажа %s уже в работе — не удалось отменить старую: %v", a.Ticker, err)
+		}
+		return false, fmt.Sprintf("заменяем продажу %s: цена %.2f → %.2f (выгоднее)", a.Ticker, w.Price, a.Price)
+	}
+	rem := held - w.Shares
+	if rem <= 0 {
+		return true, fmt.Sprintf("заявка на продажу %s уже покрывает позицию", a.Ticker)
+	}
+	a.Shares = rem // оставляем старую, продаём только недостающее
+	return false, fmt.Sprintf("заявка на продажу %s не покрывает позицию — добираем %d шт", a.Ticker, rem)
+}
+
+// workingFor возвращает первую «в работе»/«частично исполнена» заявку по тикеру
+// и направлению с биржевым OrderID (или nil).
+func (e *Engine) workingFor(ticker string, isBuy bool) *PendingOrder {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, p := range e.pending {
+		if p.Ticker == ticker && p.IsBuy == isBuy &&
+			(p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
+			return p
+		}
+	}
+	return nil
+}
+
+// replaceOrder отменяет у брокера «в работе» заявку, помечает её «отменена» и пишет
+// событие в журнал. Используется, когда новую заявку выгоднее создать вместо старой.
+func (e *Engine) replaceOrder(w *PendingOrder) error {
+	if err := e.br.CancelOrder(w.OrderID); err != nil {
+		log.Printf("[engine] ошибка отмены заявки %s (%s): %v", w.ID, w.Ticker, err)
+		return err
+	}
+	e.mu.Lock()
+	w.Status = statusCanceled
+	w.Updated = time.Now()
+	e.mu.Unlock()
+	if e.jn != nil {
+		e.jn.Add(broker.Entry{Ticker: w.Ticker, IsBuy: w.IsBuy, Shares: w.Shares, Price: w.Price,
+			Status: statusCanceled, Message: "отменена — заменяется более выгодной заявкой"})
+	}
+	log.Printf("[engine] отменена заявка %s (%s): заменяется новой", w.ID, w.Ticker)
+	return nil
+}
+
+// betterBuy — новая лимитная цена покупки выгоднее старой («ниже»). Рыночная (<=0)
+// считается выгоднее любой лимитной, т.к. гарантирует немедленное исполнение.
+func betterBuy(newPrice, oldPrice float64) bool {
+	if oldPrice <= 0 {
+		return false // у нас уже рыночная — заполнится, заменять не нужно
+	}
+	if newPrice <= 0 {
+		return true // новая рыночная
+	}
+	return newPrice < oldPrice
+}
+
+// betterSell — новая цена продажи выгоднее старой («выше»).
+func betterSell(newPrice, oldPrice float64) bool {
+	if oldPrice <= 0 {
+		return false
+	}
+	if newPrice <= 0 {
+		return true
+	}
+	return newPrice > oldPrice
+}
+
 // Orders возвращает копию всех отслеживаемых заявок текущей сессии (предложенные,
 // в работе, исполненные, отменённые), новые — последними.
 func (e *Engine) Orders() []*PendingOrder {
@@ -381,6 +681,7 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 		// запоминаем время покупки для cooldown.
 		internal := mapStatus(st)
 		e.mu.Lock()
+		wasFilled := p.Status == statusFilled || p.Status == statusPartial
 		if p.Status != internal {
 			p.Updated = time.Now()
 		}
@@ -389,6 +690,11 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 			e.lastTrade[p.Ticker] = time.Now()
 		}
 		e.mu.Unlock()
+		// Заявка «в работе» перешла в исполненную — фиксируем факт покупки/продажи
+		// для учёта P/L (в place учитываются только сразу исполнившиеся заявки).
+		if (internal == statusFilled || internal == statusPartial) && !wasFilled && p.Shares > 0 {
+			e.applyFill(p.Ticker, p.IsBuy, p.Shares, p.Price, 0, p.Reason, time.Now())
+		}
 		if internal != st {
 			log.Printf("[engine] заявка %s %s %s: %s", p.Ticker, arrow(p.IsBuy), p.OrderID, internal)
 		}
@@ -731,6 +1037,15 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		e.mu.Lock()
 		e.lastTrade[a.Ticker] = time.Now()
 		e.mu.Unlock()
+	}
+	// Фактическое исполнение — обновляем средневзвешенную позицию для расчёта P/L.
+	// При закрытии позиции здесь формируется сделка и пишется в хранилище.
+	if (st == statusFilled || st == statusPartial) && o != nil && o.Shares > 0 {
+		fillPrice := o.Price
+		if fillPrice <= 0 {
+			fillPrice = a.Price
+		}
+		e.applyFill(a.Ticker, a.IsBuy, o.Shares, fillPrice, fung, a.Reason, time.Now())
 	}
 	e.record(a, ref, st, brokerID, "")
 	log.Printf("[engine] %s %s %d шт → %s (заявка %s)", arrow(a.IsBuy), a.Ticker, a.Shares, st, brokerID)

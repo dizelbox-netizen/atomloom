@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tradertip — Аналитика</title>
+<style>
+  [hidden]{display:none !important}
+  :root {
+    --bg:#f4f6f9; --panel:#ffffff; --border:#e3e7ee; --text:#16191f; --muted:#6a7280;
+    --green:#0e9f5f; --green-bg:#e3f6ec; --red:#d92d38; --red-bg:#fdecee;
+    --amber:#b7791f; --hold:#8b93a3;
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --shadow:0 1px 3px rgba(16,24,40,.06),0 1px 2px rgba(16,24,40,.04);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 var(--font);-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1180px;margin:0 auto;padding:22px 20px 60px}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  h1{font-size:20px;margin:0;font-weight:700}
+  .sub{color:var(--muted);font-size:13px}
+  .spacer{flex:1}
+  a.back{color:var(--text);text-decoration:none;border:1px solid var(--border);background:var(--panel);
+    border-radius:8px;padding:7px 14px;font-weight:600;font-size:13px}
+  a.back:hover{background:var(--bg)}
+
+  .filters{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;background:var(--panel);
+    border:1px solid var(--border);border-radius:14px;padding:12px 16px;box-shadow:var(--shadow);margin-top:16px}
+  .filters label{display:flex;flex-direction:column;font-size:11px;color:var(--muted);gap:4px}
+  .filters input,.filters select{border:1px solid var(--border);border-radius:8px;padding:6px 9px;font:inherit;font-size:14px;background:#fff}
+  .filters button{border:none;border-radius:8px;padding:8px 16px;font-weight:600;background:var(--text);color:#fff;cursor:pointer}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:16px}
+  .tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+  .tile .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .tile .val{font-size:21px;font-weight:800;margin-top:3px;font-variant-numeric:tabular-nums}
+  .tile .val small{font-size:12px;color:var(--muted);font-weight:500}
+  .pos{color:var(--green)} .neg{color:var(--red)}
+
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
+    margin-top:18px;overflow:hidden}
+  .card h2{font-size:14px;margin:0;padding:14px 18px;border-bottom:1px solid var(--border);font-weight:700}
+  #chart{width:100%;height:300px;display:block}
+
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:8px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+  th{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.3px}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .empty{color:var(--muted);font-size:13px;padding:14px 18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Аналитика сделок</h1>
+    <span class="sub" id="sub">загрузка…</span>
+    <span class="spacer"></span>
+    <a class="back" href="/">← На карту рынка</a>
+  </header>
+
+  <div class="filters">
+    <label>От <input type="date" id="from"></label>
+    <label>До <input type="date" id="to"></label>
+    <label>Группировать по
+      <select id="group">
+        <option value="ticker">акции</option>
+        <option value="day">дни</option>
+        <option value="week">недели</option>
+        <option value="month">месяцы</option>
+        <option value="qtr">кварталы</option>
+        <option value="reason">причина выхода</option>
+        <option value="regime">режим рынка</option>
+        <option value="weekday">день недели</option>
+      </select>
+    </label>
+    <label>Тикер <input type="text" id="ticker" placeholder="SBER" style="width:110px"></label>
+    <button id="apply">Применить</button>
+  </div>
+
+  <div class="cards">
+    <div class="tile"><div class="lbl">Изменение депозита</div><div class="val" id="vDelta">—</div></div>
+    <div class="tile"><div class="lbl">Всего P/L</div><div class="val" id="vTotal">—</div></div>
+    <div class="tile"><div class="lbl">Сделок</div><div class="val" id="vCount">—</div></div>
+    <div class="tile"><div class="lbl">Win rate</div><div class="val" id="vWR">—</div></div>
+    <div class="tile"><div class="lbl">Profit factor</div><div class="val" id="vPF">—</div></div>
+    <div class="tile"><div class="lbl">Средняя сделка</div><div class="val" id="vAvg">—</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Изменение депозита (equity) за период</h2>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <div class="card">
+    <h2 id="groupsTitle">По акциям</h2>
+    <div id="groupsBox"><div class="empty">загрузка…</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Сделки</h2>
+    <div id="tradesBox"><div class="empty">загрузка…</div></div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmtMoney = n => (Math.sign(n)>=0?"+":"")+Math.round(n).toLocaleString('ru-RU')+" ₽";
+const fmtSmall = n => n>=10 ? n.toFixed(2) : n.toFixed(3);
+const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cls = v => v>=0 ? "pos" : "neg";
+
+async function api(path){
+  const res = await fetch(path);
+  if(!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+const WEEKDAYS = {Sunday:"вс", Monday:"пн", Tuesday:"вт", Wednesday:"ср", Thursday:"чт", Friday:"пт", Saturday:"сб"};
+
+async function load(){
+  const p=new URLSearchParams();
+  if($("#from").value) p.set("from", $("#from").value);
+  if($("#to").value) p.set("to", $("#to").value);
+  p.set("group", $("#group").value);
+  if($("#ticker").value) p.set("ticker", $("#ticker").value.trim().toUpperCase());
+  const q=p.toString();
+  try{
+    const d = await api("/api/analytics"+(q?"?"+q:""));
+    const s=d.summary, eq=d.equity||[];
+    $("#sub").textContent = (d.trades?d.trades.length:0)+" сделок за период";
+    // Изменение депозита = P/L периода (equity последняя точка накопленная).
+    const delta = s.total;
+    setVal($("#vDelta"), fmtMoney(delta), cls(delta));
+    setVal($("#vTotal"), fmtMoney(s.total), cls(s.total));
+    $("#vCount").textContent = s.count;
+    setVal($("#vWR"), (s.winRate*100).toFixed(1)+"%", s.winRate>=0.5?"pos":"neg");
+    $("#vPF").textContent = s.profitFactor<0 ? "∞ (нет убытков)" : s.profitFactor.toFixed(2);
+    setVal($("#vAvg"), fmtMoney(s.count?s.total/s.count:0), cls(s.total));
+    renderChart(eq);
+    renderGroups(d.groups||[]);
+    renderTrades(d.trades||[]);
+  }catch(e){
+    $("#sub").textContent = "ошибка: "+e.message;
+  }
+}
+
+function setVal(el, txt, k){
+  el.textContent = txt;
+  el.classList.remove("pos","neg");
+  if(k) el.classList.add(k);
+}
+
+// линейный график equity (накопленный P/L) на canvas: координаты {date,pnl}
+function renderChart(eq){
+  const cv=$("#chart"), ctx=cv.getContext("2d");
+  const W=cv.width=cv.clientWidth, H=cv.height=cv.clientHeight;
+  ctx.clearRect(0,0,W,H);
+  if(!eq.length){ ctx.fillStyle="#6a7280"; ctx.font="13px sans-serif"; ctx.fillText("нет данных за период",12,20); return; }
+  let lo=0, hi=0;
+  for(const p of eq){ if(p.pnl<lo)lo=p.pnl; if(p.pnl>hi)hi=p.pnl; }
+  const pad=42;
+  const y = v => pad + (H-2*pad)*(hi-v)/(hi-lo||1);
+  // сетка
+  ctx.strokeStyle="#e3e7ee"; ctx.fillStyle="#6a7280"; ctx.font="11px sans-serif";
+  for(let i=0;i<=4;i++){ const yy=pad+(H-2*pad)*i/4, v=hi-(hi-lo)*i/4;
+    ctx.beginPath(); ctx.moveTo(pad,yy); ctx.lineTo(W-6,yy); ctx.stroke();
+    ctx.fillText(Math.round(v).toLocaleString('ru-RU')+" ₽", 4, yy+4);
+  }
+  // линия
+  const step = (W-pad-6)/Math.max(eq.length-1,1);
+  ctx.strokeStyle = eq[eq.length-1].pnl>=0 ? "#0e9f5f" : "#d92d38";
+  ctx.lineWidth=2; ctx.beginPath();
+  eq.forEach((p,i)=>{ const x=pad+i*step, yy=y(p.pnl); i?ctx.lineTo(x,yy):ctx.moveTo(x,yy); });
+  ctx.stroke();
+  // подписи дат
+  ctx.fillStyle="#6a7280";
+  const n=Math.min(eq.length,8);
+  if(n===1){
+    // единственная точка: не делим на (n-1)=0, просто подписываем эту дату.
+    ctx.fillText(eq[0].date, pad, H-6);
+  } else {
+    for(let i=0;i<n;i++){ const idx=Math.round(i*(eq.length-1)/(n-1));
+      const x=pad+idx*step;
+      ctx.fillText(eq[idx].date, x-24, H-6);
+    }
+  }
+}
+
+function renderGroups(groups){
+  $("#groupsTitle").textContent = "Группировка: "+groupLabel($("#group").value);
+  const box=$("#groupsBox");
+  if(!groups.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
+  let html='<table><thead><tr><th>'+($("#group").value==="ticker"?"Акция":"Группа")+
+    '</th><th class="num">Сделок</th><th class="num">Прибыльных</th><th class="num">P/L</th>'+
+    '<th class="num">Win rate</th><th class="num">Средняя</th><th class="num">Profit factor</th></tr></thead><tbody>';
+  for(const g of groups){
+    html+='<tr><td><b>'+esc(g.key)+'</b></td><td class="num">'+g.count+'</td><td class="num">'+g.wins+'</td>'+
+      '<td class="num '+cls(g.pnl)+'">'+fmtMoney(g.pnl)+'</td><td class="num">'+(g.winRate*100).toFixed(0)+'%</td>'+
+      '<td class="num '+cls(g.avgPnl)+'">'+fmtMoney(g.avgPnl)+'</td>'+
+      '<td class="num">'+(g.profitFactor<0?"∞":g.profitFactor.toFixed(2))+'</td></tr>';
+  }
+  box.innerHTML=html+'</tbody></table>';
+}
+
+function groupLabel(v){
+  return {ticker:"акции",day:"дни",week:"недели",month:"месяцы",qtr:"кварталы",
+    reason:"причина выхода",regime:"режим рынка",weekday:"день недели"}[v]||v;
+}
+
+function renderTrades(trades){
+  const box=$("#tradesBox");
+  if(!trades.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
+  let html='<table><thead><tr><th>Тикер</th><th>Кол-во</th><th class="num">Вход</th>'+
+    '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th>'+
+    '<th>Причина</th><th>Дата закрытия</th></tr></thead><tbody>';
+  for(const t of trades){
+    html+='<tr><td><b>'+esc(t.ticker)+'</b></td><td class="num">'+t.qty+'</td>'+
+      '<td class="num">'+fmtSmall(t.entryPrice)+'</td><td class="num">'+fmtSmall(t.exitPrice)+'</td>'+
+      '<td class="num '+cls(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num '+cls(t.pnlPct)+'">'+
+      (t.pnlPct>=0?"+":"")+t.pnlPct.toFixed(2)+'%</td>'+
+      '<td>'+esc(t.reason||"")+'</td><td>'+esc((t.exitTime||"").slice(0,10))+'</td></tr>';
+  }
+  box.innerHTML=html+'</tbody></table>';
+}
+
+// границы периода по умолчанию: последние 90 дней
+(function(){
+  const to=new Date(), from=new Date(); from.setDate(to.getDate()-90);
+  $("#to").value=to.toISOString().slice(0,10);
+  $("#from").value=from.toISOString().slice(0,10);
+})();
+$("#apply").addEventListener("click", load);
+load();
+</script>
+</body>
+</html>

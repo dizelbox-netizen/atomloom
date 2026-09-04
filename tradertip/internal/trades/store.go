@@ -1,0 +1,230 @@
+// Пакет trades — хранилище реализованных сделок (прибыль/убыток по закрытым
+// позициям). Сделки сохраняются на диск в каталоге data/ с разбивкой по дням:
+// data/YYYY/MM/DD.json — JSON-массив сделок, закрытых в этот день (по времени
+// закрытия в московском поясе торгов). Позволяет агрегировать статистику
+// (P/L, win rate, profit factor, группировки) для страницы «Аналитика» и для
+// обучения модели-анализатора.
+package trades
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Trade — одна закрытая сделка (покупка→продажа позиции), реализованная
+// прибыль/убыток считается по средневзвешенной цене входа.
+type Trade struct {
+	ID         string  `json:"id"`
+	Ticker     string  `json:"ticker"`
+	Qty        int     `json:"qty"`
+	EntryPrice float64 `json:"entryPrice"` // средняя цена покупки позиции
+	ExitPrice  float64 `json:"exitPrice"`  // цена продажи (фактическое исполнение)
+	EntryTime  string  `json:"entryTime"`  // RFC3339
+	ExitTime   string  `json:"exitTime"`   // RFC3339
+	PnL        float64 `json:"pnl"`        // реализованный, с учётом комиссий
+	PnLPct     float64 `json:"pnlPct"`
+	Commission float64 `json:"commission"`
+	Reason     string  `json:"reason"` // стоп-лосс / тейк-профит / сигнал / выход…
+	Regime     string  `json:"regime,omitempty"`
+	Win        bool    `json:"win"`
+}
+
+// Store — потокобезопасный доступ к сделкам на диске (каталог data/).
+type Store struct {
+	mu  sync.Mutex
+	dir string
+}
+
+// NewStore открывает каталог сделок; при отсутствии создаёт его.
+// Возвращает nil, если dir == "" (хранилище отключено).
+func NewStore(dir string) (*Store, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("trades: каталог %s: %w", dir, err)
+	}
+	return &Store{dir: dir}, nil
+}
+
+// Enabled — включено ли хранилище.
+func (s *Store) Enabled() bool { return s != nil }
+
+// dailyJSON возвращает путь к файлу сделок за день ms (в поясе торгов MSK).
+func (s *Store) dailyJSON(t time.Time) string {
+	msk := t.In(riskMSK())
+	return filepath.Join(s.dir, fmt.Sprintf("%04d/%02d/%02d.json",
+		msk.Year(), int(msk.Month()), msk.Day()))
+}
+
+// Add дописывает сделку в файл дня её закрытия.
+func (s *Store) Add(t Trade) error {
+	if s == nil {
+		return nil
+	}
+	exit, err := time.Parse(time.RFC3339, t.ExitTime)
+	if err != nil {
+		exit = time.Now()
+	}
+	path := s.dailyJSON(exit)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var day []Trade
+	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+		if jerr := json.Unmarshal(data, &day); jerr != nil {
+			return fmt.Errorf("trades: чтение %s: %w", path, jerr)
+		}
+	}
+	day = append(day, t)
+	if err := writeAtomic(path, day); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeAtomic пишет JSON-массив сделок атомарно (временный файл + rename).
+func writeAtomic(path string, trades []Trade) error {
+	data, err := json.MarshalIndent(trades, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// All возвращает все сделки каталога, самые новые первыми.
+func (s *Store) All() ([]Trade, error) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadAllLocked()
+}
+
+// loadAllLocked совершает обход дерева; вызывается при удержании блокировки.
+// Читаются только файлы сделок вида data/ГГГГ/ММ/ДД.json — остальные .json-файлы
+// в каталоге (например data/model.json с весами нейросети) не являются сделками
+// и пропускаются.
+func (s *Store) loadAllLocked() ([]Trade, error) {
+	var out []Trade
+	err := filepath.Walk(s.dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() || filepath.Ext(path) != ".json" || strings.HasSuffix(path, ".tmp") {
+			return nil
+		}
+		if !isDayFile(s.dir, path) {
+			return nil // не файл сделки (например model.json)
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		var day []Trade
+		if jerr := json.Unmarshal(data, &day); jerr != nil {
+			return jerr
+		}
+		out = append(out, day...)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("trades: чтение %s: %w", s.dir, err)
+	}
+	// Новые первыми.
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].ExitTime > out[j].ExitTime
+	})
+	return out, nil
+}
+
+// Range возвращает сделки, закрытые в полуинтервале [from, to) по ExitTime
+// (любое из значений может быть нулевым — без ограничения). Новые первыми.
+func (s *Store) Range(from, to time.Time) ([]Trade, error) {
+	all, err := s.All()
+	if err != nil {
+		return nil, err
+	}
+	var out []Trade
+	for _, t := range all {
+		exit, perr := time.Parse(time.RFC3339, t.ExitTime)
+		if perr != nil {
+			continue
+		}
+		if !from.IsZero() && exit.Before(from) {
+			continue
+		}
+		if !to.IsZero() && !exit.Before(to) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+var dayFileRe = regexp.MustCompile(`^(\d{4})/(\d{2})/(\d{2})\.json$`)
+
+// isDayFile возвращает true, если файл в хранилище — файл сделок вида
+// data/ГГГГ/ММ/ДД.json (а не, например, data/model.json с весами модели).
+func isDayFile(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return dayFileRe.MatchString(filepath.ToSlash(rel))
+}
+
+// Dates возвращает отсортированное множество дат (YYYY-MM-DD, в МСК), для которых
+// в хранилище есть сделки. Используется для границ «Аналитики».
+func (s *Store) Dates() ([]string, error) {
+	if s == nil {
+		return nil, nil
+	}
+	set := map[string]bool{}
+	err := filepath.Walk(s.dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() || filepath.Ext(path) != ".json" {
+			return nil
+		}
+		rel, rerr := filepath.Rel(s.dir, path)
+		if rerr != nil {
+			return nil
+		}
+		if m := dayFileRe.FindStringSubmatch(filepath.ToSlash(rel)); m != nil {
+			set[m[1]+"-"+m[2]+"-"+m[3]] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for d := range set {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// riskMSK возвращает пояс торгов Московской биржи (UTC+3).
+func riskMSK() *time.Location {
+	return time.FixedZone("MSK", 3*60*60)
+}

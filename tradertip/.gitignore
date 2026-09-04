@@ -12,3 +12,7 @@ journal.json
 */figi_cache.json
 /vendor/
 /tradertip
+
+# Закрытые сделки и обученная модель (данные аналитики — накапливаются локально)
+data/
+model.json

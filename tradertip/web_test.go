@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -86,6 +87,36 @@ func TestMarketSummarySkipsErrors(t *testing.T) {
 	m := marketSummary([]Quote{good, bad}, 100_000, nil)
 	if m.Breadth.Total != 1 || m.TopBuy != "SBER" {
 		t.Fatalf("котировка с ошибкой не должна учитываться: %+v", m.Breadth)
+	}
+}
+
+// TestMarketSummaryJSON — поля сводки рынка сериализуются в JSON с теми ключами,
+// которые читает веб-интерфейс (lowerCamelCase: breadth.buy/sell/hold/total, vol.avg).
+// Раньше теги отсутствовали и ключи были с большой буквы — фронтенд показывал undefined.
+func TestMarketSummaryJSON(t *testing.T) {
+	quotes := []Quote{
+		mq("SBER", strategy.Buy, 0.8),
+		mq("GAZP", strategy.Sell, -0.6),
+		mq("LKOH", strategy.Hold, 0.1),
+	}
+	// волатильность задаём у первой бумаги (по умолчанию 2.5 в mq)
+	quotes[0].Volatility = 2.5
+	m := marketSummary(quotes, 100_000, nil)
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("маршалинг сводки не должен падать (NaN): %v", err)
+	}
+	s := string(data)
+	for _, key := range []string{
+		`"breadth":{"buy":1,"sell":1,"hold":1,"total":3}`,
+		`"avg":2.5`,
+		`"mood"`,
+		`"topBuy":"SBER"`,
+		`"topSell":"GAZP"`,
+	} {
+		if !strings.Contains(s, key) {
+			t.Fatalf("ожидали фрагмент %q в JSON, got %s", key, s)
+		}
 	}
 }
 
@@ -279,13 +310,15 @@ func TestRecentOrders(t *testing.T) {
 
 // TestCleanEvents — чистая лента событий журнала для UI: спамовые записи об ошибках
 // отклонения заявок (30034 и т.п.) отбрасываются, а создание/исполнение/отмена
-// (в т.ч. снятые застарелые и по кнопке «Очистить в работе») остаются видимыми.
+// (в т.ч. снятые застарелые и по кнопке «Очистить в работе») остаются видимыми
+// и идут в обратном хронологическом порядке (самые новые — первыми).
 func TestCleanEvents(t *testing.T) {
 	j := broker.NewJournal("")
-	j.Add(broker.Entry{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: statusFilled, Message: "сигнал покупки"})
-	j.Add(broker.Entry{Ticker: "NKNC", IsBuy: true, Shares: 191, Status: statusError, Message: "заявка отклонена брокером (код 30034)"})
-	j.Add(broker.Entry{Ticker: "LKOH", IsBuy: false, Shares: 5, Price: 300, Status: statusCanceled, Message: "заявка висела дольше часа — отменена"})
-	j.Add(broker.Entry{Ticker: "GAZP", IsBuy: true, Shares: 3, Status: statusError, Message: "недостаточно средств"})
+	base := time.Date(2026, 9, 4, 10, 0, 0, 0, time.UTC)
+	j.Add(broker.Entry{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: statusFilled, Message: "сигнал покупки", Time: base})
+	j.Add(broker.Entry{Ticker: "NKNC", IsBuy: true, Shares: 191, Status: statusError, Message: "заявка отклонена брокером (код 30034)", Time: base.Add(time.Minute)})
+	j.Add(broker.Entry{Ticker: "LKOH", IsBuy: false, Shares: 5, Price: 300, Status: statusCanceled, Message: "заявка висела дольше часа — отменена", Time: base.Add(2 * time.Minute)})
+	j.Add(broker.Entry{Ticker: "GAZP", IsBuy: true, Shares: 3, Status: statusError, Message: "недостаточно средств", Time: base.Add(3 * time.Minute)})
 
 	out := cleanEvents(j.Snapshot(), 25)
 	if len(out) != 2 {
@@ -295,6 +328,10 @@ func TestCleanEvents(t *testing.T) {
 		if e.Status == statusError {
 			t.Fatalf("записи об ошибках не должны попадать в чистую ленту: %+v", e)
 		}
+	}
+	// Обратный хронологический порядок: самое новое (отмена LKOH) — первым.
+	if out[0].Ticker != "LKOH" || out[1].Ticker != "SBER" {
+		t.Fatalf("ожидали обратный хронологический порядок (LKOH → SBER), получили: %+v", out)
 	}
 }
 

@@ -1,0 +1,146 @@
+package model
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"tradertip/internal/trades"
+)
+
+func mkWin(ticker string) trades.Trade {
+	return trades.Trade{Ticker: ticker, PnL: 1000, PnLPct: 5, Win: true,
+		ExitTime: "2026-09-03T12:00:00+03:00", Regime: "тренд"}
+}
+func mkLoss(ticker string) trades.Trade {
+	return trades.Trade{Ticker: ticker, PnL: -500, PnLPct: -3, Win: false,
+		ExitTime: "2026-09-04T12:00:00+03:00", Regime: "боковик"}
+}
+
+func TestStatsEVAndBias(t *testing.T) {
+	st := NewStats()
+	// Поначалу данных нет — win rate 0.5, EV 0.
+	if wr := st.WinRate("SBER"); wr != 0.5 {
+		t.Fatalf("без данных win rate=0.5, got %.2f", wr)
+	}
+	st.Learn(mkWin("SBER"))  // +5%
+	st.Learn(mkWin("SBER"))  // +5%
+	st.Learn(mkLoss("SBER")) // -3%
+	tick, glob := st.EV("SBER")
+	// wr=2/3; ev = 2/3*5 + 1/3*(-3) = 3.33 -1 = 2.33 п.п.
+	if math.Abs(tick-2.333) > 0.01 {
+		t.Fatalf("SBER EV = %.2f, ожидали ~2.33", tick)
+	}
+	if glob != tick {
+		t.Fatalf("единственный тикер → глобальный EV=%.2f должен совпадать", glob)
+	}
+	// Положительный опыт → положительное смещение.
+	if b := st.Bias("SBER"); b <= 0 {
+		t.Fatalf("положительный опыт даёт положительное смещение, got %.2f", b)
+	}
+}
+
+func TestMLPLearnable(t *testing.T) {
+	// Линейно разделимые данные: признак 0>0 → метка 1, иначе 0.
+	net := newMLP()
+	// Пустой признак по модулю мал — сеть должна выучить знак x[0].
+	xs := []float64{-0.9, -0.6, -0.3, 0.2, 0.5, 0.8}
+	for epoch := 0; epoch < 400; epoch++ {
+		for _, x := range xs {
+			var v [NIn]float64
+			v[0] = x
+			label := 0.0
+			if x > 0 {
+				label = 1
+			}
+			net.trainOne(v, label, 0.2)
+		}
+	}
+	var v1, v2 [NIn]float64
+	v1[0] = 0.9
+	v2[0] = -0.9
+	if p := net.predict(v1); p < 0.75 {
+		t.Fatalf("положительный признак должен давать высокую вероятность, got %.3f", p)
+	}
+	if p := net.predict(v2); p > 0.25 {
+		t.Fatalf("отрицательный признак должен давать низкую вероятность, got %.3f", p)
+	}
+}
+
+func TestAnalyzerBiasAndRebuild(t *testing.T) {
+	a, err := NewAnalyzer("") // без сохранения
+	if err != nil {
+		t.Fatalf("NewAnalyzer: %v", err)
+	}
+	// Пустой анализатор — без смещения.
+	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Score: 0.5}); b != 0 {
+		t.Fatalf("без сделок смещение 0, got %.3f", b)
+	}
+	// Только прибыльные сделки → положительное смещение после обучения.
+	a.Rebuild([]trades.Trade{mkWin("SBER"), mkWin("SBER")})
+	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Score: 0.5}); b <= 0 {
+		t.Fatalf("прибыльный опыт даёт положительное смещение, got %.3f", b)
+	}
+	// Убыточные — отрицательное.
+	a2, _ := NewAnalyzer("")
+	a2.Rebuild([]trades.Trade{mkLoss("GAZP"), mkLoss("GAZP")})
+	if b := a2.Bias(Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Score: 0.5}); b >= 0 {
+		t.Fatalf("убыточный опыт даёт отрицательное смещение, got %.3f", b)
+	}
+}
+
+func TestDisabledAnalyzer(t *testing.T) {
+	a, _ := NewAnalyzer("")
+	a.on = false
+	if a.Enabled() {
+		t.Fatal("выключенный анализатор не должен быть enabled")
+	}
+	if b := a.Bias(Features{Ticker: "SBER"}); b != 0 {
+		t.Fatalf("выключенный анализатор даёт 0, got %.3f", b)
+	}
+}
+
+// TestInfoAndAccuracy — панель самоанализа: счётик сделок, глобальная статистика,
+// per-тикер строки и «правильность» рекомендаций (доля совпадений с фактом).
+func TestInfoAndAccuracy(t *testing.T) {
+	a, _ := NewAnalyzer("")
+	// 3 прибыльных + 1 убыточная по SBER (EV>0), 1 убыточная по пустой статистике без EV.
+	trades := []trades.Trade{
+		mkWin("SBER"), mkWin("SBER"), mkWin("SBER"),
+		mkLoss("GAZP"), // по нему нет данных → EV=0, в accuracy не учитывается
+	}
+	// Обучаем: правильный знак → SBER прибыльные, GAZP убыточная.
+	a.Rebuild(trades)
+
+	info := a.Info(trades)
+	if !info.Enabled || info.Trades != len(trades) {
+		t.Fatalf("Info: enabled=%v trades=%d, ожидали enabled и %d", info.Enabled, info.Trades, len(trades))
+	}
+	if info.Global.Count != len(trades) || info.Global.Wins != 3 {
+		t.Fatalf("глобальная статистика неверна: %+v", info.Global)
+	}
+	// accuracy: только сделки с ненулевым EV тикера (SBER) учитываются, и все 3 совпали.
+	acc := a.Accuracy(trades)
+	if acc != 1.0 {
+		t.Fatalf("accuracy должна быть 1.0 (3/3 по SBER), got %.2f", acc)
+	}
+	// По тикерам есть SBER (3 сделки) — с ненулевым положительным смещением.
+	var sber *StatLine
+	for i := range info.ByTicker {
+		if info.ByTicker[i].Ticker == "SBER" {
+			sber = &info.ByTicker[i]
+		}
+	}
+	if sber == nil || sber.Bias <= 0 {
+		t.Fatalf("SBER должен быть в byTicker с положительным смещением: %+v", info.ByTicker)
+	}
+}
+
+// TestInfoDisabled — выключенный/пустой анализатор отдаёт корректный снимок.
+func TestInfoDisabled(t *testing.T) {
+	var a *Analyzer // nil
+	info := a.Info(nil)
+	if info.Enabled || info.Trades != 0 {
+		t.Fatalf("nil-анализатор: %+v", info)
+	}
+}

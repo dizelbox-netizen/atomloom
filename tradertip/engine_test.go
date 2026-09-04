@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"tradertip/internal/intraday"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 func constLot(n string) func(string) int { return func(string) int { return 1 } }
@@ -412,6 +414,170 @@ func TestApplyRiskToBuySizesPosition(t *testing.T) {
 	// риск 1% = 1000₽; 1000/(100*0.05)=200 шт; лимит 0.2*100000/100=200 → 200.
 	if act.Shares != 200 {
 		t.Fatalf("блок рисков должен задать размер 200 шт, got %d", act.Shares)
+	}
+}
+
+// TestLedgerPnl — при закрытии позиции по средневзвешенной цене движок формирует
+// сделку с корректным реализованным P/L и сохраняет её в хранилище.
+func TestLedgerPnl(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+
+	// Покупка 10 @100 и 10 @120 → средняя 110.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 120, Reason: "усреднение"}, nil)
+	// Продажа 15 @130 → P/L (130-110)*15 = 300, остаётся 5 шт.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 15, Price: 130, Reason: "частичная"}, nil)
+	if ti, _ := st.All(); len(ti) != 0 {
+		t.Fatalf("до закрытия позиции сделки быть не должно, got %d", len(ti))
+	}
+	// Закрытие остатка 5 @140 → +150, итого по позиции 450.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 5, Price: 140, Reason: "закрытие"}, nil)
+
+	ti, err := st.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(ti) != 1 {
+		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
+	}
+	tr := ti[0]
+	if tr.Ticker != "SBER" || tr.Qty != 20 || tr.Win != true {
+		t.Fatalf("сделка неверна: %+v", tr)
+	}
+	if tr.PnL < 449.9 || tr.PnL > 450.1 {
+		t.Fatalf("P/L = %.2f, ожидали 450", tr.PnL)
+	}
+	if tr.EntryPrice != 110 || tr.ExitPrice != 140 {
+		t.Fatalf("цены входа/выхода неверны: entry=%.2f exit=%.2f", tr.EntryPrice, tr.ExitPrice)
+	}
+}
+
+// TestLedgerNoPnlWithoutStore — без подключённого хранилища сделок закрытие позиции
+// не пишется и не ломает поток исполнения.
+func TestLedgerNoPnlWithoutStore(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Без SetTrades — сделки никуда не пишутся, ошибок нет.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 110, Reason: "закрытие"}, nil)
+}
+
+// addWorking добавляет в движок заявку «в работе» с биржевым OrderID (как после
+// SyncingWorking/размещения) для тестов дедупликации.
+func addWorking(eng *Engine, id, ticker string, isBuy bool, shares int, price float64) {
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: id, Ticker: ticker, IsBuy: isBuy, Shares: shares, Price: price,
+		Status: statusWorking, OrderID: "bx-" + id, Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+}
+
+// TestDedupeBuyReplaceBetter — существующая покупка «в работе», новая с более низкой
+// ценой: старую отменяем, новую создаём.
+func TestDedupeBuyReplaceBetter(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", true, 10, 100)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	skip, _ := eng.dedupeWorking(&act, 0)
+	if skip {
+		t.Fatal("более выгодная покупка должна заменить старую, а не пропускаться")
+	}
+	if fb.cancels != 1 {
+		t.Fatalf("старая заявка должна быть отменена, cancels=%d", fb.cancels)
+	}
+	// старая помечена отменённой, новая не должна быть «в работе»-дубликатом
+	for _, p := range eng.Orders() {
+		if p.ID == "p1" && (p.Status == statusWorking || p.Status == statusPartial) {
+			t.Fatalf("старая заявка должна быть отменена, got %s", p.Status)
+		}
+	}
+}
+
+// TestDedupeBuySkipWorse — существующая покупка «в работе» с лучшей/равной ценой:
+// новую не создаём.
+func TestDedupeBuySkipWorse(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", true, 10, 99)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100}
+	if skip, _ := eng.dedupeWorking(&act, 0); !skip {
+		t.Fatal("менее выгодная покупка должна пропускаться (старая лучше)")
+	}
+	if fb.cancels != 0 {
+		t.Fatalf("отменять старую не нужно, cancels=%d", fb.cancels)
+	}
+}
+
+// TestDedupeSellCoversPosition — существующая продажа покрывает позицию: новую не
+// создаём.
+func TestDedupeSellCoversPosition(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", false, 10, 100)
+	act := Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 101}
+	if skip, _ := eng.dedupeWorking(&act, 10); !skip {
+		t.Fatal("покрывающая продажа должна пропускаться")
+	}
+	if fb.cancels != 0 || act.Shares != 10 {
+		t.Fatalf("ничего менять не нужно: cancels=%d shares=%d", fb.cancels, act.Shares)
+	}
+}
+
+// TestDedupeSellTopUp — продажа не покрывает позицию и новая не выгоднее: старую
+// оставляем, новую уменьшаем до недостающего количества.
+func TestDedupeSellTopUp(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", false, 4, 100) // старая выше (лучше) — 100 > 99
+	act := Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 99}
+	if skip, _ := eng.dedupeWorking(&act, 10); skip {
+		t.Fatal("непокрытая продажа должна создаваться (добор)")
+	}
+	if act.Shares != 6 {
+		t.Fatalf("добор должен быть 6 шт (10-4), got %d", act.Shares)
+	}
+	if fb.cancels != 0 {
+		t.Fatalf("старую (более выгодную) отменять не нужно, cancels=%d", fb.cancels)
+	}
+}
+
+// TestDedupeSellReplaceBetter — продажа не покрывает позицию и новая выгоднее:
+// старую отменяем, новую создаём полным объёмом.
+func TestDedupeSellReplaceBetter(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", false, 4, 100) // старая ниже (хуже) — 100 < 102
+	act := Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 102}
+	if skip, _ := eng.dedupeWorking(&act, 10); skip {
+		t.Fatal("более выгодная продажа должна заменять старую")
+	}
+	if fb.cancels != 1 {
+		t.Fatalf("старая должна быть отменена, cancels=%d", fb.cancels)
+	}
+	if act.Shares != 10 {
+		t.Fatalf("полная продажа должна остаться 10 шт, got %d", act.Shares)
+	}
+}
+
+// TestDedupeNoWorking — без «в работе» заявок новая создаётся как есть.
+func TestDedupeNoWorking(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100}
+	if skip, note := eng.dedupeWorking(&act, 0); skip || note != "" {
+		t.Fatalf("без заявок не должно быть пропуска: skip=%v note=%q", skip, note)
+	}
+	if act.Shares != 10 {
+		t.Fatalf("размер не должен меняться, got %d", act.Shares)
 	}
 }
 
