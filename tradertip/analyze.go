@@ -9,8 +9,8 @@ import (
 )
 
 // maxBasketShare — верхний предел доли депозита на одну бумагу (не класть все
-// яйца в одну корзину): даже при высоком сигнале покупки берём не более 20%.
-const maxBasketShare = 0.2
+// яйца в одну корзину): даже при высоком сигнале покупки берём не более 10%.
+const maxBasketShare = 0.1
 
 // Quote — результат анализа одной бумаги (с учётом наличия в портфеле).
 type Quote struct {
@@ -31,6 +31,10 @@ type Quote struct {
 	Value    float64 `json:"value"`    // стоимость позиции по текущей цене
 	PnL      float64 `json:"pnl"`      // нереализованная прибыль
 	PnlPct   float64 `json:"pnlPct"`
+
+	// ChgPct — изменение цены за загруженный период, % (для «карты рынка»:
+	// последняя свеча к первой за окно). Окрашивает плитку карты в градиент.
+	ChgPct float64 `json:"chgPct,omitempty"`
 
 	BuyBudget float64 `json:"buyBudget"` // рекомендуемая сумма покупки (руб.)
 
@@ -66,6 +70,10 @@ func baseQuote(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuf, s
 	}
 	last := prices[len(prices)-1]
 	q.Price = last
+	// Изменение цены за период: последняя свеча к первой в загруженном окне.
+	if len(prices) >= 2 && prices[0] > 0 {
+		q.ChgPct = (last/prices[0] - 1) * 100
+	}
 	q.Raw, q.Reason = ind.Signal(prices)
 	// Балл с подтверждением объёмом (если стратегия поддерживает) или обычный.
 	switch ind := ind.(type) {

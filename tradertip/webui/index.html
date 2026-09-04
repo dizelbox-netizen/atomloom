@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — карта рынка</title>
 <style>
+  /* hidden должен всегда скрывать элемент, даже если у него display:flex/inline
+     (например лоадер .ldr) — иначе атрибут hidden не сработает */
+  [hidden]{display:none !important}
   :root {
     --bg:#f4f6f9; --panel:#ffffff; --border:#e3e7ee; --text:#16191f; --muted:#6a7280;
     --green:#0e9f5f; --green-bg:#e3f6ec; --red:#d92d38; --red-bg:#fdecee;
@@ -38,13 +41,21 @@
   .dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
   .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;
     background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:6px 10px}
-  .ordrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 18px;border-bottom:1px solid var(--border);
-    font-size:13px}
-  .ordrow:last-child{border-bottom:none}
-  .ordrow .dir{font-weight:700}
-  .ordrow .buy{color:var(--green)} .ordrow .sell{color:var(--red)}
-  .ordrow .why{color:var(--muted);font-size:12px;flex:1 1 200px;min-width:160px}
-  .ordrow button{font-size:12px;padding:4px 9px}
+  table.orders{width:100%;border-collapse:collapse;font-size:13px}
+  table.orders th,table.orders td{padding:8px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+  table.orders th{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.3px}
+  table.orders td.num{text-align:right;font-variant-numeric:tabular-nums}
+  table.orders .dir{font-weight:700}
+  table.orders .dir.buy{color:var(--green)} table.orders .dir.sell{color:var(--red)}
+  table.orders button{font-size:12px;padding:4px 9px}
+  .ordempty{color:var(--muted);font-size:13px;padding:9px 18px}
+  table.orders tr.ord-err td{color:var(--red);font-size:12px;line-height:1.45;padding:5px 12px 9px;background:var(--red-bg)}
+  .ordrecent{color:var(--muted);font-size:12px;padding:7px 18px;border-top:1px solid var(--border)}
+  .events{max-height:220px;overflow:auto;border-top:1px solid var(--border)}
+  .events .ev{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:5px 18px;color:var(--muted);white-space:nowrap}
+  .events .ev+.ev{border-top:1px dashed var(--border)}
+  .events .ev .msg{overflow:hidden;text-overflow:ellipsis}
+  .events .ev .dir.buy{color:var(--green)} .events .ev .dir.sell{color:var(--red)}
   .st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
   .st.fill{background:var(--green-bg);color:var(--green)}
   .st.work{background:#eef2ff;color:#4338ca}
@@ -60,17 +71,26 @@
   .card h2 .hint{font-size:12px;color:var(--muted);font-weight:500}
 
   #map{position:relative;width:100%;height:560px}
-  .tile{position:absolute;overflow:hidden;border:1px solid rgba(255,255,255,.35);border-radius:5px;
-    display:flex;flex-direction:column;justify-content:flex-end;padding:5px 7px;cursor:pointer}
-  .tile.buy{background:var(--green)} .tile.sell{background:var(--red)} .tile.hold{background:var(--hold)}
+  .tile{position:absolute;overflow:hidden;border:1px solid rgba(255,255,255,.4);border-radius:6px;
+    display:flex;flex-direction:column;justify-content:flex-start;padding:6px 8px;cursor:pointer;
+    box-shadow:inset 0 -16px 24px -20px rgba(0,0,0,.45)}
+  .tile .chg{font-weight:800;color:#fff;font-size:12px;text-shadow:0 1px 2px rgba(0,0,0,.3)}
+  .tile .pr{font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.3)}
+  .tile .head{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%}
   .tile .tk{font-weight:700;font-size:13px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);line-height:1.15}
+  .tile .stb{font-size:10px;font-weight:700;color:#fff;background:rgba(0,0,0,.28);
+    border-radius:9px;padding:1px 6px;letter-spacing:.2px;white-space:nowrap}
   .tile .nm{font-size:11px;color:rgba(255,255,255,.85)}
+  .tile .meta{font-size:10px;line-height:1.35;color:rgba(255,255,255,.9);margin-top:2px;
+    text-shadow:0 1px 2px rgba(0,0,0,.2)}
   .tile .amt{font-size:11px;font-weight:600;color:#fff;margin-top:2px;opacity:.95}
   .tile .sector{font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--muted);
     background:rgba(255,255,255,.75);border-radius:4px;padding:1px 5px;align-self:flex-start;margin-bottom:auto}
 
   .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:12px}
   .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  .chgleg{display:inline-block;width:140px;height:12px;border-radius:6px;vertical-align:middle;
+    background:linear-gradient(90deg,hsl(0,78%,42%),hsl(0,38%,57%),hsl(0,0%,62%),hsl(120,38%,57%),hsl(118,78%,42%))}
 
   /* сводка рынка и подготовка заявок */
   .moodbanner{display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:12px 18px;border-bottom:1px solid var(--border)}
@@ -112,6 +132,8 @@
   .modal .box .mbtns .ghost{background:var(--bg);color:var(--muted)}
   .merr{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--red-bg);color:var(--red);
     font-size:12px;font-weight:600}
+  .modal .box .ldr{justify-content:center;padding:10px 0}
+  .modal .box .mbtns button:disabled{opacity:.6;cursor:progress}
 
   table{width:100%;border-collapse:collapse;font-size:14px}
   th{text-align:left;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;
@@ -183,6 +205,7 @@
     </div>
     <div class="stat"><span class="lbl">Свободный капитал</span><span class="val" id="free">—</span></div>
     <div class="stat"><span class="lbl">Вложено</span><span class="val" id="invested">—</span></div>
+    <div class="stat"><span class="lbl">Зарезервировано</span><span class="val" id="reserved">—</span></div>
     <div class="status"><span class="dot" id="dot"></span><span id="updated">загрузка…</span></div>
     <div class="status" id="brokerRow" style="display:none"><span class="lbl" id="brokerText"></span></div>
     <label class="toggle" id="manualToggle" title="Вкл: рекомендации выводятся списком и исполняются после подтверждения. Выкл: выполняются автоматически.">
@@ -193,10 +216,14 @@
 
   <div class="card">
     <h2>Заявки и автоторговля
-      <span class="hint">Рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
+      <span style="display:flex;align-items:center;gap:10px">
+        <span class="hint">Рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
+        <button id="clearWorking" class="ghost" title="Снять через брокера и удалить из списка все заявки, которые ещё не исполнены (в работе, предложенные, с ошибкой)">Очистить в работе</button>
+      </span>
     </h2>
     <div id="tradeStatus" class="tradestat"></div>
     <div id="ordersList" class="ldr"><i></i>Загрузка заявок…</div>
+    <div id="ordersEvents" class="events"></div>
   </div>
 
   <div class="card">
@@ -205,9 +232,11 @@
   </div>
 
   <div class="legend">
-    <span><i style="background:var(--green)"></i>покупать (размер = сумма к покупке)</span>
-    <span><i style="background:var(--red)"></i>продавать (есть в портфеле)</span>
-    <span><i style="background:var(--hold)"></i>не торговать</span>
+    <span>Размер плитки = рекомендуемая сумма к покупке</span>
+    <span class="hint" style="display:flex;align-items:center;gap:8px">
+      <span>−2%</span><span class="chgleg"></span><span>+2%</span>
+    </span>
+    <span>цвет = динамика цены за период</span>
   </div>
 
   <div class="card">
@@ -286,6 +315,7 @@
       <label for="buymPrice">Цена лимитной заявки, ₽</label>
       <input id="buymPrice" type="number" min="0" step="any">
       <div class="merr" id="buymErr" hidden></div>
+      <div class="ldr" id="buymWait" hidden><i></i>Отправляем заявку…</div>
       <div class="mbtns">
         <button class="buy" id="buymOk">Купить</button>
         <button class="ghost" id="buymClose">Отмена</button>
@@ -295,7 +325,7 @@
 
   <footer>
     Рекомендуемые цены — для лимитной заявки (покупка чуть ниже рынка, продажа чуть выше).
-    Суммы к покупке распределяются от свободного капитала с ограничением ~20% депозита на одну
+    Суммы к покупке распределяются от свободного капитала с ограничением ~10% депозита на одну
     бумагу (диверсификация). Инструмент носит образовательный характер и не является инвестиционной
     рекомендацией.
   </footer>
@@ -332,25 +362,42 @@ async function api(path, data){
 
 /* ---------- treemap (squarified) ---------- */
 function squarify(items,x,y,w,h){
-  const out=[], total=items.reduce((s,i)=>s+i.w,0);
-  if(!total) return out;
+  // Почти квадратные плитки разного размера. Строка тянется вдоль ДЛИННОЙ стороны
+  // свободной области, а её толщина — вдоль короткой; в строки жадно набираются
+  // бумаги, пока добавление не ухудшает соотношение сторон (алгоритм Брюлса —
+  // Хёйзинга — ван Вейка). Это укладывает компактные прямоугольники без узких
+  // столбцов, в отличие от старого варианта, тянувшего строки вдоль короткой стороны.
   const it=items.slice().sort((a,b)=>b.w-a.w);
-  let rx=x,ry=y,rw=w,rh=h,rem=total,row=[];
-  const aspect=(r,side)=>{ const s=r.reduce((a,b)=>a+b.w,0); let mn=Infinity,mx=0;
-    for(const a of r){ if(a.w<mn)mn=a.w; if(a.w>mx)mx=a.w; } const sq=side*side;
-    return Math.max(sq*mx/(s*s), s*s/(sq*mn)); };
-  const place=(r)=>{ const s=r.reduce((a,b)=>a+b.w,0);
-    if(rw>=rh){ const sw=(s/rem)*rw; let cx=rx;
-      for(const a of r){ const aw=(a.w/s)*sw; out.push({d:a.d,x:cx,y:ry,w:aw,h:rh}); cx+=aw; }
-      rx+=sw; rw-=sw; }
-    else { const sh=(s/rem)*rh; let cy=ry;
-      for(const a of r){ const ah=(a.w/s)*sh; out.push({d:a.d,x:rx,y:cy,w:rw,h:ah}); cy+=ah; }
-      ry+=sh; rh-=sh; }
-    rem-=s; };
-  for(const itm of it){ const nr=row.concat([itm]);
-    if(row.length && aspect(nr,Math.min(rw,rh))>aspect(row,Math.min(rw,rh))){ place(row); row=[itm]; }
-    else row=nr; }
-  if(row.length) place(row);
+  const out=[], total=it.reduce((s,i)=>s+i.w,0);
+  if(!total) return out;
+  let rx=x,ry=y,rw=w,rh=h,rem=total,i=0;
+  // Худшее соотношение сторон строки row, если её положить в свободную область (rw,rh).
+  const worst=(row)=>{
+    let s=0,mx=0,mn=Infinity;
+    for(const r of row){ s+=r.w; if(r.w>mx)mx=r.w; if(r.w<mn)mn=r.w; }
+    if(s<=0||mn<=0) return Infinity;
+    return rw>=rh
+      ? Math.max(mx*rw*rem/(s*s*rh), s*s*rh/(mn*rw*rem))
+      : Math.max(mx*rh*rem/(s*s*rw), s*s*rw/(mn*rh*rem));
+  };
+  while(i<it.length){
+    let row=[it[i]]; i++;
+    while(i<it.length){
+      if(worst(row.concat([it[i]])) > worst(row)) break;
+      row.push(it[i]); i++;
+    }
+    const s=row.reduce((a,b)=>a+b.w,0);
+    if(rw>=rh){ // горизонтальная полоса: во всю ширину, толщина по высоте
+      const bandH=(s/rem)*rh; let cx=rx;
+      for(const r of row){ const aw=(r.w/s)*rw; out.push({d:r.d,x:cx,y:ry,w:aw,h:bandH}); cx+=aw; }
+      ry+=bandH; rh-=bandH;
+    } else { // вертикальная полоса: во всю высоту, толщина по ширине
+      const bandW=(s/rem)*rw; let cy=ry;
+      for(const r of row){ const ah=(r.w/s)*rh; out.push({d:r.d,x:rx,y:cy,w:bandW,h:ah}); cy+=ah; }
+      rx+=bandW; rw-=bandW;
+    }
+    rem-=s;
+  }
   return out;
 }
 
@@ -362,48 +409,62 @@ function renderMap(){
   if(!W||!H) return;
   const valid=quotes.filter(q=>!q.error);
   const maxBud=Math.max(0,...valid.map(q=>q.buyBudget||0));
-  const base=Math.max(maxBud*0.04, 4);
-  const weight=q=> q.signal==="ПОКУПАТЬ" ? Math.max(q.buyBudget||0,base) : base;
+  // Размер плитки — по рекомендуемой сумме покупки (buyBudget), но с ограниченным
+  // разбросом весов (максимальное отношение ~9:1), чтобы алгоритм укладывал почти
+  // квадратные плитки разного размера, а не вытянутые полосы: при сильном разбросе
+  // весов мелкие плитки «расплющивались» бы в узкие ленты.
+  const RATIO=5; // верхний вес покупки = 1+RATIO ≈ 6, минимальный вес = 1
+  const weight=q=>{
+    if(q.signal!=="ПОКУПАТЬ") return 1;
+    const r=maxBud>0 ? (q.buyBudget||0)/maxBud : 0;
+    return 1 + RATIO*Math.max(0,Math.min(1,r)); // от 1 до 9 относительно других плиток
+  };
 
-  // уровень 1: сектора
-  const sectors=new Map();
-  for(const q of valid){ const s=q.sector||"Прочее";
-    if(!sectors.has(s)) sectors.set(s,{name:s,w:0,items:[]});
-    const sec=sectors.get(s); sec.w+=weight(q); sec.items.push(q); }
-  const secList=[...sectors.values()].sort((a,b)=>b.w-a.w);
-  const secRects=squarify(secList.map(s=>({d:s,w:s.w})),0,0,W,H);
-  for(const sr of secRects){
-    const items=sr.d.items;
-    const stocks=items.map(q=>({d:q,w:weight(q)}));
-    const rects=squarify(stocks,sr.x,sr.y,sr.w,sr.h);
-    for(const r of rects){
-      const q=r.d, el=document.createElement("div");
-      el.className="tile "+(q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold");
-      el.dataset.ticker=q.ticker;
-      el.dataset.url=q.url||"";
-      el.style.left=r.x+"px"; el.style.top=r.y+"px"; el.style.width=r.w+"px"; el.style.height=r.h+"px";
-      el.title=((q.name||"")+" — "+(q.reason||"")+(q.regime?"\nрежим рынка: "+q.regime:"")+"\n(клик — купить в Т-Инвестициях)");
-      if(r.w>46 && r.h>30){
-        if(sr.d.items.length===1){
-          const sc=document.createElement("div"); sc.className="sector"; sc.textContent=sr.d.name; el.appendChild(sc);
-        }
-        const tk=document.createElement("div"); tk.className="tk"; tk.textContent=q.ticker; el.appendChild(tk);
-        const nm=document.createElement("div"); nm.className="nm"; nm.textContent=q.name; el.appendChild(nm);
-        if(q.signal==="ПОКУПАТЬ" && q.buyBudget>0){
-          const amt=document.createElement("div"); amt.className="amt";
-          amt.textContent="до "+fmtMoney(q.buyBudget)+" ₽ · "+(q.buyLimit?fmtNum(q.buyLimit)+" ₽/шт":"");
-          el.appendChild(amt);
-        }
-      }
-      map.appendChild(el);
-    }
-    // подпись сектора, если у сектора несколько бумаг и он крупный
-    if(secRects.length>1 && sr.w>90 && sr.h>26){
-      const lab=document.createElement("div");
-      lab.style.cssText="position:absolute;left:"+(sr.x+6)+"px;top:"+(sr.y+6)+"px;font-size:11px;font-weight:600;color:var(--muted);background:rgba(255,255,255,.8);border-radius:5px;padding:1px 6px;z-index:2;pointer-events:none";
-      lab.textContent=sr.d.name;
-      map.appendChild(lab);
-    }
+  // Цвет плитки — по динамике цены за период (как в тепловой карте рынка): сильный
+  // рост — зелёный, падение — красный, около нуля — серый. Масштаб подстраивается
+  // под максимальное изменение в данных (не менее ±2%), чтобы карта была контрастной.
+  let maxchg=2;
+  for(const q of valid){ const a=Math.abs(q.chgPct||0); if(a>maxchg) maxchg=a; }
+  const chgColor=c=>{
+    const t=Math.max(-1,Math.min(1,(c||0)/maxchg)), a=Math.abs(t);
+    const hue=t>=0?118-24*a:0;     // 118..94 — зелёный, 0 — красный
+    const sat=32+58*a;             // насыщенность растёт от центра к краям
+    const lig=50-9*a;              // к краям чуть темнее
+    return `hsl(${hue},${sat}%,${lig}%)`;
+  };
+  // «+1.8%» / «−0.6%» с явным знаком.
+  const fmtChg=c=> (c>0?"+":"−")+Math.abs(Number(c)||0).toFixed(1)+"%";
+
+  // Одна плоская карта: без группировки по отраслям.
+  const rects=squarify(valid.map(q=>({d:q,w:weight(q)})),0,0,W,H);
+  const sigCls=q=> q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold";
+  for(const r of rects){
+    const q=r.d, el=document.createElement("div");
+    el.className="tile "+sigCls(q);
+    el.dataset.ticker=q.ticker;
+    el.dataset.url=q.url||"";
+    el.style.left=r.x+"px"; el.style.top=r.y+"px"; el.style.width=r.w+"px"; el.style.height=r.h+"px";
+    el.style.background=chgColor(q.chgPct);
+
+    const big = r.w>64 && r.h>40;
+    const chg = fmtChg(q.chgPct);
+    // На плитке — только название акции, цена и рост за период (без лишней
+    // информации); на крупных плитках дополнительно — полное название компании.
+    let html = `<div class="head"><span class="tk">${q.ticker}</span>`+
+               `<span class="chg">${chg}</span></div>`;
+    if(big) html += `<div class="nm">${q.name||""}</div>`;
+    html += `<div class="pr">${fmtNum(q.price)} ₽</div>`;
+    el.title=(q.name||q.ticker)+
+      `\nцена: ${fmtNum(q.price)} ₽ · изменение: ${chg}`+
+      (q.signal?`\nсигнал: ${q.signal}`:"")+(q.reason?" — "+q.reason:"")+
+      (q.regime?`\nрежим рынка: ${q.regime}`:"")+
+      (q.volatility?`\nволатильность: ${q.volatility.toFixed(1)}%`:"")+
+      (q.held>0&&q.pnl!==undefined?`\nпортфель: ${q.held} шт · ${(q.pnl>=0?"+":"")+fmtMoney(q.pnl)} (${(q.pnlPct>=0?"+":"")+Number(q.pnlPct).toFixed(1)}%)`:"")+
+      (q.stopLoss?`\nстоп: ${fmtNum(q.stopLoss)}`:"")+(q.takeProfit?`\nцель: ${fmtNum(q.takeProfit)}`:"")+
+      (q.signal==="ПОКУПАТЬ"&&q.buyBudget>0?`\nсумма к покупке: ${fmtMoney(q.buyBudget)} ₽`:"")+
+      "\n(клик — купить в Т-Инвестициях)";
+    el.innerHTML = html;
+    map.appendChild(el);
   }
 }
 
@@ -493,6 +554,7 @@ async function loadData(){
     $("#saveDeposit").disabled = live;
     const buySec=$("#buySec"); if(buySec) buySec.style.display = live ? "none" : "";
     $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
+    $("#reserved").textContent = p.reserved? fmtMoney(p.reserved)+" ₽" : "—";
     $("#dot").style.background="var(--green)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
@@ -582,11 +644,15 @@ $("#prepBody").addEventListener("click", e=>{
   buyTicker=b.dataset.buy;
   const q=quotes.find(x=>x.ticker===buyTicker)||{};
   const price=b.dataset.price||q.buyLimit||q.price||0;
-  $("#buymInfo").textContent = `${buyTicker} (${q.name||""}) · сигнал ${q.signal||"—"}. `+
+  let inf = `${buyTicker} (${q.name||""}) · сигнал ${q.signal||"—"}. `+
     "Принудительная покупка вручную — независимо от ворот автоторговли.";
+  if(portfolio.live){ inf += " Реальная заявка будет выставлена на брокерский счёт Т-Инвестиций."; }
+  $("#buymInfo").textContent = inf;
   $("#buymQty").value = Math.max(1, Math.round((q.buyBudget||0)/price)||10);
   $("#buymPrice").value = price;
   $("#buymErr").hidden = true; // сбрасываем сообщение об ошибке при открытии
+  $("#buymWait").hidden = true; // и состояние отправки (лоадер выключен, кнопка активна)
+  $("#buymOk").disabled = false;
   $("#buyModal").hidden=false;
 });
 function closeBuyModal(){ $("#buyModal").hidden=true; }
@@ -594,14 +660,20 @@ $("#buymClose").addEventListener("click", closeBuyModal);
 $("#buyModal").addEventListener("click", e=>{ if(e.target===$("#buyModal")) closeBuyModal(); });
 $("#buymOk").addEventListener("click", async ()=>{
   if(!buyTicker) return;
+  const btn=$("#buymOk");
+  btn.disabled = true;                 // пока идёт запрос — кнопка неактивна
+  $("#buymWait").hidden = false;       // показываем лоадер
   $("#buymErr").hidden = true;
   try{
     await api("/api/buy",{ticker:buyTicker, qty:parseInt($("#buymQty").value), price:parseFloat($("#buymPrice").value)});
-    closeBuyModal(); loadData(); flash("Куплено: "+buyTicker);
+    closeBuyModal(); loadData(); flash("Куплено: "+buyTicker);  // успех — окно закрывается
   }catch(e){
     // Заявка НЕ создана: показываем ошибку прямо в окне и явно это фиксируем.
-    $("#buymErr").textContent = "❌ Запрос НЕ выполнен, заявка НЕ создана: " + (e.message||"неизвестная ошибка");
+    $("#buymErr").textContent = "❌ Заявка НЕ создана: " + (e.message||"неизвестная ошибка");
     $("#buymErr").hidden = false;
+  }finally{
+    btn.disabled = false;              // снова доступна кнопка
+    $("#buymWait").hidden = true;
   }
 });
 
@@ -622,6 +694,9 @@ async function loadBrokerStatus(){
 
 // заявки: предложенные на подтверждение и выставленные на счёт с фактическим
 // статусом исполнения + переключатель режима (вручную/авто).
+// экранирование HTML-спецсимволов для вывода произвольного текста (ошибки и т.п.).
+const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
 const stCls={ "в работе":"work", "исполнена":"fill", "предложена":"prop",
   "отменена":"hold", "ошибка":"err", "частично исполнена":"part" };
 async function loadOrders(){
@@ -638,36 +713,56 @@ async function loadOrders(){
       else ts.style.color="var(--green)";
     }
     const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
-    let html="";
+    let html = '<table class="orders"><thead><tr>'+
+      '<th>Направление</th><th>Тикер</th><th class="num">Кол-во</th><th class="num">Цена</th>'+
+      '<th class="num">Сумма</th><th>Статус</th><th></th></tr></thead><tbody>';
     const list = (o.orders && o.orders.length) ? o.orders : [];
     if(list.length){
       for(const it of list){
-        const q = quotes.find(x=>x.ticker===it.ticker);
         const cls = it.isBuy ? "buy" : "sell";
         const st = stCls[it.status]||"hold";
-        html += `<div class="ordrow">
-          <span class="dir ${cls}">${it.isBuy?"ПОКУПКА":"ПРОДАЖА"}</span>
-          <span><b>${q?q.name+" · ":""}${it.ticker}</b> ${it.shares} шт · ${fmtNum(it.price)} ₽</span>
-          <span class="st ${st}">${it.status||""}</span>
-          <span class="why">${it.reason||""}</span>`+
-          (it.status==="предложена"
-            ? `<button class="buy" data-id="${it.id}" data-act="confirm">Исполнить</button>
-               <button data-id="${it.id}" data-act="cancel">Отмена</button>`
-            : "")+
-        `</div>`;
+        let act = "";
+        if(it.status==="предложена")
+          act = `<button class="buy" data-id="${it.id}" data-act="confirm">Исполнить</button>`+
+                `<button data-id="${it.id}" data-act="cancel">Отмена</button>`;
+        html += `<tr class="ordrow ${st}">`+
+          `<td><span class="dir ${cls}">${it.isBuy?"ПОКУПКА":"ПРОДАЖА"}</span></td>`+
+          `<td><b>${it.ticker}</b></td>`+
+          `<td class="num">${it.shares}</td>`+
+          `<td class="num">${fmtNum(it.price)} ₽</td>`+
+          `<td class="num">${fmtNum(it.shares*it.price)} ₽</td>`+
+          `<td><span class="st ${st}" ${it.errMsg?`title="${esc(it.errMsg)}"`:""}>${it.status||""}</span></td>`+
+          `<td style="text-align:right;white-space:nowrap">${act}</td>`+
+          `</tr>`;
+        // Отклонённая заявка: дополнительно показываем расшифровку ошибки (что именно не так).
+        if(it.status==="ошибка" && it.errMsg)
+          html += `<tr class="ord-err"><td colspan="7">⚠ ${esc(it.errMsg)}</td></tr>`;
       }
     } else {
-      html = '<div style="padding:9px 18px;color:var(--muted)">Заявок нет.',
-        o.live ? ' Баланс и позиции — с реального брокерского счёта.' : ' Включите автоторговлю (--trade).',
-        '</div>';
+      const hint = o.live
+        ? ' Баланс и позиции — с реального брокерского счёта.'
+        : ' Включите автоторговлю (--trade).';
+      html += `<tr><td colspan="7"><div class="ordempty">Заявок нет.${hint}</div></td></tr>`;
     }
-    if(o.recent && o.recent.length){
-      const last = o.recent.slice(-3).reverse().map(e=>
-        `${e.status?e.status+": ":""}${e.isBuy?"ПОКУПКА":"ПРОДАЖА"} ${e.ticker} ${e.shares}шт`+
-        (e.price?` @${fmtNum(e.price)}`:"")).join(" · ");
-      html += `<div style="padding:7px 18px;color:var(--muted);font-size:12px">недавно: ${last}</div>`;
-    }
+    html += '</tbody></table>';
     box.innerHTML = html;
+    // Чистая лента последних событий автоторговли (создание/исполнение/отмена,
+    // в т.ч. снятые «висевшие» заявки и по кнопке «Очистить в работе»).
+    const evBox = $("#ordersEvents");
+    if(evBox){
+      const rec = (o.recent && o.recent.length) ? o.recent : [];
+      let eh = rec.map(it => {
+        const dir = it.isBuy ? "ПОКУПКА" : "ПРОДАЖА";
+        const st = stCls[it.status] || "hold";
+        const when = it.time ? new Date(it.time).toLocaleTimeString("ru-RU") : "";
+        return `<div class="ev"><span class="st ${st}">${it.status||""}</span>`+
+          `<span class="dir ${it.isBuy?'buy':'sell'}">${dir}</span><b>${it.ticker}</b>`+
+          (it.shares?` ${it.shares} шт`:"")+
+          (it.message?`<span class="msg">· ${it.message}</span>`:"")+
+          `<span style="margin-left:auto">${when}</span></div>`;
+      }).join("");
+      evBox.innerHTML = eh || '<div class="ordrecent">Событий пока нет</div>';
+    }
   }catch(e){ box.innerHTML = '<div style="padding:9px 18px;color:var(--muted)">недоступно</div>'; }
 }
 
@@ -685,6 +780,19 @@ $("#ordersList").addEventListener("click", async e=>{
     loadOrders();
     flash(b.dataset.act==="confirm" ? "Заявка исполнена" : "Заявка отменена");
   }catch(err){ flash("ошибка: " + err.message); loadOrders(); }
+});
+
+// «Очистить в работе» — снять через брокера и удалить все неисполненные заявки
+// (в работе, предложенные, с ошибкой). Исполненные остаются.
+$("#clearWorking").addEventListener("click", async ()=>{
+  if(!confirm("Очистить и удалить из списка все заявки, которые ещё не исполнены?")) return;
+  const btn=$("#clearWorking"); btn.disabled=true;
+  try{
+    const r = await api("/api/orders/clear", {});
+    flash(r.cancelled>0 ? "Удалено заявок: "+r.cancelled : "Неисполненных заявок нет");
+  }catch(err){ flash("ошибка: " + err.message); }
+  btn.disabled=false;
+  loadOrders();
 });
 /* ---------- всплывающий график при наведении ---------- */
 const POP=$("#popup");

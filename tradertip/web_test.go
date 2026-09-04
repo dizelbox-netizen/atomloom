@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
+	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
@@ -167,5 +169,161 @@ func TestPrepListIntradayEntryBlocked(t *testing.T) {
 	p := prepList([]Quote{q}, 100_000, eng)[0]
 	if p.Ready || p.Stage == "" || p.Stage == "готова" {
 		t.Fatalf("в зоне запрета внутридневного входа покупка не готова, got %+v", p)
+	}
+}
+
+// TestRoundToLot проверяет округление количества до кратного лоту — безопасное
+// и для покупки, и для продажи (вниз).
+func TestRoundToLot(t *testing.T) {
+	cases := []struct {
+		lot, qty, want int
+	}{
+		{10, 15, 10}, // больше лота — округляем вниз
+		{10, 20, 20}, // ровно лот
+		{10, 5, 0},   // меньше лота → 0 (обрабатывается как ошибка вызывающим)
+		{10, 0, 0},
+		{0, 7, 7}, // без информации о лоте — как есть
+		{1, 3, 3},
+	}
+	for _, c := range cases {
+		if got := roundToLot(c.lot, c.qty); got != c.want {
+			t.Fatalf("roundToLot(%d, %d) = %d, ожидалось %d", c.lot, c.qty, got, c.want)
+		}
+	}
+}
+
+// TestFriendlyOrderErr проверяет перевод типовых ошибок Т-Инвестиций в понятное
+// сообщение (код 30052 — инструмент не доступен для API-торговли).
+func TestFriendlyOrderErr(t *testing.T) {
+	// Код 30052 — инструмент не доступен для торговли через API: показываем код,
+	// официальное название и подсказку.
+	err30052 := errors.New("tinkoff: покупку 2 × YDEX: rpc error: code = InvalidArgument desc = 30052")
+	got := friendlyOrderErr("YDEX", err30052).Error()
+	if !strings.Contains(got, "код 30052") || !strings.Contains(got, "недоступна торговля через API") {
+		t.Fatalf("для 30052 ожидали расшифровку с кодом, получили: %q", got)
+	}
+
+	// Код 30034 — недостаточно средств: расшифровка из справочника.
+	err30034 := errors.New("tinkoff: покупку 191 × NKNC: rpc error: code = InvalidArgument desc = 30034")
+	got30034 := friendlyOrderErr("NKNC", err30034).Error()
+	if !strings.Contains(got30034, "30034") || !strings.Contains(got30034, "Недостаточно средств") {
+		t.Fatalf("для 30034 ожидали расшифровку, получили: %q", got30034)
+	}
+
+	// Подсказка для кода 30078 (шаг цены) тоже подставляется.
+	err30078 := errors.New("tinkoff: покупку 10 × SBER: rpc error: code = InvalidArgument desc = 30078")
+	if got3 := friendlyOrderErr("SBER", err30078).Error(); !strings.Contains(got3, "шага цены") {
+		t.Fatalf("для 30078 ожидали подсказку про шаг цены, получили: %q", got3)
+	}
+
+	// Неизвестная ошибка — возвращается как есть.
+	other := errors.New("прочие неполадки")
+	if friendlyOrderErr("SBER", other) != other {
+		t.Fatal("незнакомую ошибку нужно вернуть без изменений")
+	}
+}
+
+// TestTinkoffErrCodesCoverage — в справочнике есть основные коды ошибок Т-Инвестиций,
+// и код корректно извлекается из текста ошибки.
+func TestTinkoffErrCodesCoverage(t *testing.T) {
+	// Ключевые коды, встречающиеся при торговле заявками, должны быть в справочнике.
+	for _, code := range []int{30034, 30052, 30078, 30095, 30096, 30098, 30101, 40003, 50005, 80002, 90002, 90003} {
+		if _, ok := tinkoffErrCodes[code]; !ok {
+			t.Fatalf("в справочнике нет кода %d", code)
+		}
+	}
+	if len(tinkoffErrCodes) < 100 {
+		t.Fatalf("ожидали большинство кодов Т-Инвестиций (>=100), получили %d", len(tinkoffErrCodes))
+	}
+
+	// parseTinkoffCode: код из «desc = NNNNN» и из «просто кода» в тексте.
+	if c, ok := parseTinkoffCode("rpc error: code = InvalidArgument desc = 30078"); !ok || c != 30078 {
+		t.Fatalf("ожидали код 30078, получили %d (%v)", c, ok)
+	}
+	if _, ok := parseTinkoffCode("торги приостановлены, проверьте позже"); ok {
+		t.Fatal("текст без кода не должен давать код")
+	}
+}
+
+// TestRecentOrders проверяет подготовку списка заявок для веб-блока: новейшие сверху,
+// а исполненные старше минуты исключаются из списка.
+func TestRecentOrders(t *testing.T) {
+	now := time.Now()
+	mk := func(id string, created time.Time, st string, updated time.Time) *PendingOrder {
+		return &PendingOrder{ID: id, Created: created, Status: st, Updated: updated,
+			Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100}
+	}
+	orders := []*PendingOrder{
+		mk("newest", now.Add(-10*time.Second), statusFilled, now.Add(-10*time.Second)), // свежая исполненная — остаётся
+		mk("old-fill", now.Add(-5*time.Minute), statusFilled, now.Add(-2*time.Minute)), // исполнена давно — скрывается
+		mk("working", now.Add(-3*time.Minute), statusWorking, now.Add(-3*time.Minute)), // «в работе» — остаётся
+		mk("proposed", now.Add(-20*time.Minute), statusProposed, now.Add(-20*time.Minute)),
+	}
+	out := recentOrders(orders, now)
+
+	// Новейшая созданная — первой.
+	if len(out) != 3 || out[0].ID != "newest" {
+		t.Fatalf("ожидали [newest, …], получили %d: %s", len(out), out[0].ID)
+	}
+	seen := map[string]bool{}
+	for _, p := range out {
+		seen[p.ID] = true
+	}
+	if seen["old-fill"] {
+		t.Fatal("исполненная старше минуты должна быть скрыта из списка")
+	}
+	if !seen["working"] || !seen["proposed"] {
+		t.Fatal("новые исполненная / «в работе» / «предложена» должны остаться в списке")
+	}
+}
+
+// TestCleanEvents — чистая лента событий журнала для UI: спамовые записи об ошибках
+// отклонения заявок (30034 и т.п.) отбрасываются, а создание/исполнение/отмена
+// (в т.ч. снятые застарелые и по кнопке «Очистить в работе») остаются видимыми.
+func TestCleanEvents(t *testing.T) {
+	j := broker.NewJournal("")
+	j.Add(broker.Entry{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: statusFilled, Message: "сигнал покупки"})
+	j.Add(broker.Entry{Ticker: "NKNC", IsBuy: true, Shares: 191, Status: statusError, Message: "заявка отклонена брокером (код 30034)"})
+	j.Add(broker.Entry{Ticker: "LKOH", IsBuy: false, Shares: 5, Price: 300, Status: statusCanceled, Message: "заявка висела дольше часа — отменена"})
+	j.Add(broker.Entry{Ticker: "GAZP", IsBuy: true, Shares: 3, Status: statusError, Message: "недостаточно средств"})
+
+	out := cleanEvents(j.Snapshot(), 25)
+	if len(out) != 2 {
+		t.Fatalf("ожидали 2 «жизненных» события (без ошибок), получили %d: %+v", len(out), out)
+	}
+	for _, e := range out {
+		if e.Status == statusError {
+			t.Fatalf("записи об ошибках не должны попадать в чистую ленту: %+v", e)
+		}
+	}
+}
+
+// TestQuoteChgPct проверяет поле «динамика цены» для карты рынка: ChgPct — изменение
+// последней свечи загруженного окна к первой (100 → 110 = +10%), а Price — последняя цена.
+func TestQuoteChgPct(t *testing.T) {
+	ind := strategy.NewComposite()
+	s := Stock{Ticker: "SBER", Name: "Сбер", Sector: "Фин"}
+	base := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC)
+	candles := []moex.Candle{
+		{Open: 100, Close: 100, High: 101, Low: 99, Volume: 100, Begin: base},
+		{Open: 100, Close: 110, High: 111, Low: 99, Volume: 200, Begin: base.Add(time.Hour)},
+	}
+	q := baseQuote(ind, s, candles, 0.005, 0.005)
+	if q.Price != 110 {
+		t.Fatalf("Price = %.2f, ожидали 110", q.Price)
+	}
+	if q.ChgPct < 9.99 || q.ChgPct > 10.01 {
+		t.Fatalf("ChgPct = %.2f, ожидали ~+10%%", q.ChgPct)
+	}
+}
+
+// TestHoldingsMarketValue проверяет рыночную стоимость позиций: Σ кол-во×цена;
+// тикер без цены не учитывается.
+func TestHoldingsMarketValue(t *testing.T) {
+	ps := []broker.Position{{Ticker: "SBER", Qty: 10}, {Ticker: "GAZP", Qty: 5}, {Ticker: "LKOH", Qty: 2}}
+	prices := map[string]float64{"SBER": 100, "GAZP": 200} // LKOH — цены нет
+	want := 10*100.0 + 5*200                               // 2000
+	if got := holdingsMarketValue(ps, prices); got != want {
+		t.Fatalf("получили %.2f, ожидали %.2f", got, want)
 	}
 }

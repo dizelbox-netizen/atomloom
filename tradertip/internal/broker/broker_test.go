@@ -2,8 +2,10 @@ package broker
 
 import (
 	"math"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
 )
 
@@ -42,5 +44,22 @@ func TestStepRound(t *testing.T) {
 	// шаг <= 0 → без изменений
 	if v := stepRound(12.36, 0); v != 12.36 {
 		t.Fatalf("stepRound(step=0) должен вернуть вход, получили %v", v)
+	}
+}
+
+// TestGenOrderIDValidUUID — OrderId должен быть валидным UUID (36 символов), иначе
+// API Т-Инвестиций отклоняет заявку с ошибкой 30028 ("'order id' is invalid UUID").
+func TestGenOrderIDValidUUID(t *testing.T) {
+	for i := 0; i < 25; i++ {
+		id := genOrderID()
+		if _, err := uuid.Parse(id); err != nil {
+			t.Fatalf("genOrderID() = %q — не валидный UUID: %v", id, err)
+		}
+		if len(id) != 36 {
+			t.Fatalf("genOrderID() = %q, длина %d, ожидали 36", id, len(id))
+		}
+		if !strings.Contains(id, "-") {
+			t.Fatalf("genOrderID() = %q — нет дефисов UUID", id)
+		}
 	}
 }

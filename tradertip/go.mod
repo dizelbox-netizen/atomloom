@@ -2,13 +2,15 @@ module tradertip
 
 go 1.21
 
-require github.com/russianinvestments/invest-api-go-sdk v1.40.1
+require (
+	github.com/google/uuid v1.3.0
+	github.com/russianinvestments/invest-api-go-sdk v1.40.1
+)
 
 require (
 	cloud.google.com/go/compute v1.20.1 // indirect
 	cloud.google.com/go/compute/metadata v0.2.3 // indirect
 	github.com/golang/protobuf v1.5.3 // indirect
-	github.com/google/uuid v1.3.0 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.0.0-rc.5 // indirect
 	github.com/shopspring/decimal v1.3.1 // indirect
 	golang.org/x/net v0.14.0 // indirect

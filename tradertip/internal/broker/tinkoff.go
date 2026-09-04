@@ -2,14 +2,13 @@ package broker
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"sync"
 
+	"github.com/google/uuid"
 	"github.com/russianinvestments/invest-api-go-sdk/investgo"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
 )
@@ -352,6 +351,74 @@ func (t *Tinkoff) OrderStatus(orderID string) (string, error) {
 	return orderStatus(st.OrderState.ExecutionReportStatus), nil
 }
 
+// WorkingOrders возвращает активные неисполненные заявки брокера по счёту: для каждой —
+// биржевой id, MOEX-тикер, направление, количество в штуках и цену. Используется при
+// старте для синхронизации списка заявок и учёта зарезервированных средств. Заявки по
+// инструментам вне рабочего списка (тикер не сопоставлен по FIGI) пропускаются.
+func (t *Tinkoff) WorkingOrders() ([]Order, error) {
+	var resp *investgo.GetOrdersResponse
+	var err error
+	if t.sandbox {
+		resp, err = t.sandboxSvc.GetSandboxOrders(t.accID)
+	} else {
+		resp, err = t.orders.GetOrders(t.accID, nil)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("tinkoff: список активных заявок: %w", err)
+	}
+	if resp == nil || resp.GetOrdersResponse == nil {
+		return nil, nil
+	}
+	var out []Order
+	for _, st := range resp.GetOrdersResponse.Orders {
+		if st == nil {
+			continue
+		}
+		s := orderStatus(st.ExecutionReportStatus)
+		if s != StatusWorking && s != StatusPartial {
+			continue // (ещё) не исполненные
+		}
+		t.mu.RLock()
+		ticker, ok := t.byFigi[st.Figi]
+		info, infoOK := t.figis[ticker]
+		t.mu.RUnlock()
+		if !ok {
+			continue // инструмент вне рабочего списка — движок им не занимается
+		}
+		shares := int(st.LotsRequested)
+		if infoOK && info.lot > 0 {
+			shares *= info.lot
+		}
+		// Цена за 1 штуку: из цены инструмента, иначе из полной суммы заявки.
+		price := moneyToFloat(st.InitialSecurityPrice, "rub")
+		if price <= 0 && shares > 0 {
+			price = moneyToFloat(st.InitialOrderPrice, "rub") / float64(shares)
+		}
+		out = append(out, Order{
+			ID: st.OrderId, Ticker: ticker, IsBuy: st.Direction == pb.OrderDirection_ORDER_DIRECTION_BUY,
+			Shares: shares, Price: price, Status: s,
+		})
+	}
+	return out, nil
+}
+
+// CancelOrder отменяет ранее выставленную заявку по её биржевому id (тот же id и режим,
+// что в OrderStatus). Для песочницы — свой вызов API.
+func (t *Tinkoff) CancelOrder(orderID string) error {
+	if t.sandbox {
+		_, err := t.sandboxSvc.CancelSandboxOrder(t.accID, orderID)
+		if err != nil {
+			return fmt.Errorf("tinkoff: отмена заявки %s: %w", orderID, err)
+		}
+		return nil
+	}
+	_, err := t.orders.CancelOrder(t.accID, orderID, nil)
+	if err != nil {
+		return fmt.Errorf("tinkoff: отмена заявки %s: %w", orderID, err)
+	}
+	return nil
+}
+
 // loadFigiCache читает кэш FIGI из JSON-файла.
 func (t *Tinkoff) loadFigiCache(path string) {
 	if path == "" {
@@ -392,10 +459,8 @@ func (t *Tinkoff) saveFigiCache(path string) {
 }
 
 // genOrderID — уникальный клиентский идентификатор заявки (идempотентность).
+// API Т-Инвестиций требует, чтобы OrderId был валидным UUID (36 символов) — иначе
+// заявка отклоняется биржей с кодом 30028 ("'order id' is invalid UUID format").
 func genOrderID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("ord-%d", os.Getpid())
-	}
-	return hex.EncodeToString(b)
+	return uuid.NewString()
 }

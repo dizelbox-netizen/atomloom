@@ -15,6 +15,17 @@ import (
 	"tradertip/internal/strategy"
 )
 
+// debugEnabled — выводить подробный отладочный лог (флаг --debug): попытки создания
+// автоматических и ручных заявок и детали расчётов. По умолчанию выключено.
+var debugEnabled bool
+
+// debugf пишет отладочное сообщение в консоль только при --debug.
+func debugf(format string, args ...any) {
+	if debugEnabled {
+		log.Printf("[debug] "+format, args...)
+	}
+}
+
 // Action — решение автоторгового движка по одной бумаге.
 type Action struct {
 	Ticker string
@@ -47,9 +58,15 @@ type PendingOrder struct {
 	Price   float64   `json:"price"`
 	Reason  string    `json:"reason"`
 	Status  string    `json:"status"` // предложена | в работе | исполнена | отменена | ошибка | частично исполнена
+	// Updated — момент последнего изменения статуса (нужен, чтобы исполненные заявки
+	// авто-скрывались из списка через минуту после исполнения).
+	Updated time.Time `json:"updated"`
 	// OrderID — биржевой идентификатор заявки, присвоенный брокерским API
 	// (пустой, пока заявка ещё не выставлена на счёт).
 	OrderID string `json:"orderId,omitempty"`
+	// ErrMsg — расшифрованная ошибка Т-Инвестиций: код, что не так и что делать.
+	// Заполняется при статусе «ошибка» и показывается в блоке «Заявки».
+	ErrMsg string `json:"errMsg,omitempty"`
 }
 
 // Engine — автоторговый движок: получает сигналы стратегии по всему списку,
@@ -70,6 +87,7 @@ type Engine struct {
 	mu        sync.Mutex
 	manual    bool
 	lastTrade map[string]time.Time // тикер -> время последней покупки (для cooldown)
+	lastBuyAt time.Time            // момент последней заявки на покупку (глобальный лимит 1/мин)
 	pending   []*PendingOrder      // предложенные/обработанные заявки текущей сессии
 	nextOrdID int
 }
@@ -116,6 +134,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			l = 1
 		}
 
+		// Движок получает котировки от fetchAllQuotes (baseQuote), где заполняется только
+		// Raw (сырой сигнал стратегии); Signal выставляется в finalize только для веб-панели.
+		// Для решения движка нужен сырой сигнал: если Signal пуст — берём Raw, иначе
+		// автоторговля никогда не увидит рекомендацию «ПОКУПАТЬ» (ту же, что зелёная на карте).
+		sig := q.Signal
+		if sig == "" {
+			sig = q.Raw
+		}
+
 		// Защитный стоп: падение ниже StopLoss → немедленная продажа всего.
 		if held > 0 && q.StopLoss > 0 && q.Price <= q.StopLoss {
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
@@ -131,14 +158,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 		}
 
 		// Сигнал продажи — только по бумагам в наличии.
-		if held > 0 && q.Signal == strategy.Sell {
+		if held > 0 && sig == strategy.Sell {
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
 				Price: q.SellLimit, Reason: "сигнал продажи"})
 			continue
 		}
 
 		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
-		if held == 0 && q.Signal == strategy.Buy && q.Score > 0 {
+		if held == 0 && sig == strategy.Buy && q.Score > 0 {
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
 				continue // ещё не прошёл интервал между покупками
 			}
@@ -152,8 +179,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			}
 			shares := int(budget/q.Price/float64(l)) * l
 			if shares <= 0 {
+				debugf("покупка %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
 				continue
 			}
+			debugf("рекомендация ПОКУПАТЬ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
 				Price: q.BuyLimit, Reason: "сигнал покупки"})
 		}
@@ -191,8 +220,14 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	// Обновляем статусы ранее выставленных заявок («в работе» → «исполнена»),
 	// чтобы секция «Заявки и автоторговля» отражала фактическое исполнение.
 	e.refreshWorking(ctx)
+	// Заявки, «висящие» в работе дольше часа, снимаем через брокера и убираем из списка.
+	e.expireWorking(ctx)
 
 	now := time.Now()
+	// Средства, зарезервированные активными заявками на покупку у брокера
+	// («в работе»/«частично исполнена»): их нельзя потратить на новые заявки.
+	// При этом они всё ещё на счёте и учитываются в общем капитале для просадки.
+	reserved := e.Reserved()
 	// Капитал = свободные + стоимость позиций — для учёта дневной просадки.
 	holdings := 0.0
 	for t, qty := range pos {
@@ -200,6 +235,9 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	}
 	e.rk.Update(free+holdings, now)
 	canEnter := e.rk.CanEnter(now)
+	// Средства, реально доступные для новых заявок: из свободных вычитаем
+	// зарезервированные активными заявками на покупку.
+	spendable := free - reserved
 
 	e.mu.Lock()
 	lastTrade := make(map[string]time.Time, len(e.lastTrade))
@@ -208,7 +246,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	}
 	e.mu.Unlock()
 
-	acts := decide(e.cfg, quotes, pos, free, e.br.Lot, lastTrade, now)
+	acts := decide(e.cfg, quotes, pos, spendable, e.br.Lot, lastTrade, now)
 
 	// Внутридневной режим «максимального выхода до закрытия дня»: когда наступает
 	// зона выхода (ExitBefore до закрытия MOEX), принудительно закрываем все
@@ -235,14 +273,22 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 					continue
 				}
 			}
-			a = applyRiskToBuy(e, a, quotes, free)
+			a = applyRiskToBuy(e, a, quotes, spendable)
 			if a.Shares <= 0 {
 				continue
 			}
 		}
+		debugf("решение по %s: %s %d шт по %.2f (%s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 		if e.isManual() {
-			e.propose(a) // ручной режим: выводим в список на подтверждение
+			e.propose(a) // ручной режим: выводим в список на подтверждение — без лимита
 		} else {
+			// Глобальный лимит частоты покупок в АВТОТОРГОВЛЕ: не более одной заявки
+			// на покупку в минуту. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
+			// не касается.
+			if a.IsBuy && !e.buyAllowed() {
+				log.Printf("[engine] пропуск покупки %s: не более одной заявки на покупку в минуту", a.Ticker)
+				continue
+			}
 			e.place(ctx, a, nil) // создаём заявку на счёте через API и отслеживаем её
 		}
 	}
@@ -285,6 +331,11 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free float64) Action {
 		shares, why := e.rk.PositionSize(q.Price, stopDist, free)
 		if e.regimeOn && q.SizeFactor > 0 {
 			shares = int(float64(shares) * q.SizeFactor)
+		}
+		// Количество должно быть кратно лоту — иначе брокер отклонит заявку
+		// как «меньше одного лота». Округляем вниз до ближайшего кратного.
+		if lot := e.br.Lot(a.Ticker); lot > 1 {
+			shares = (shares / lot) * lot
 		}
 		a.Shares = shares
 		a.Price = q.BuyLimit
@@ -330,6 +381,9 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 		// запоминаем время покупки для cooldown.
 		internal := mapStatus(st)
 		e.mu.Lock()
+		if p.Status != internal {
+			p.Updated = time.Now()
+		}
 		p.Status = internal
 		if internal == statusFilled && p.IsBuy {
 			e.lastTrade[p.Ticker] = time.Now()
@@ -337,6 +391,40 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 		e.mu.Unlock()
 		if internal != st {
 			log.Printf("[engine] заявка %s %s %s: %s", p.Ticker, arrow(p.IsBuy), p.OrderID, internal)
+		}
+	}
+	_ = ctx
+}
+
+// expireWorking отменяет заявки, которые «висят» в работе/частично исполнена дольше
+// orderMaxAge (1 ч): снимает их через брокера и удаляет из списка движка. При ошибке
+// отмены заявку возвращаем в список — повторим в следующем цикле.
+func (e *Engine) expireWorking(ctx context.Context) {
+	e.mu.Lock()
+	var stale, kept []*PendingOrder
+	for _, p := range e.pending {
+		if (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" &&
+			time.Since(p.Updated) > orderMaxAge {
+			stale = append(stale, p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	e.pending = kept
+	e.mu.Unlock()
+
+	for _, p := range stale {
+		if err := e.br.CancelOrder(p.OrderID); err != nil {
+			log.Printf("[engine] ошибка отмены застарелой заявки %s (%s): %v", p.ID, p.Ticker, err)
+			e.mu.Lock()
+			e.pending = append(e.pending, p)
+			e.mu.Unlock()
+			continue
+		}
+		log.Printf("[engine] отменена застарелая заявка %s: %s %d шт (%s)", p.ID, arrow(p.IsBuy), p.Shares, p.Ticker)
+		if e.jn != nil {
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
+				Status: statusCanceled, Message: "заявка висела дольше часа — отменена"})
 		}
 	}
 	_ = ctx
@@ -383,6 +471,28 @@ const (
 	statusError    = "ошибка"
 )
 
+// orderMaxAge — срок «жизни» заявки в работе: если заявка висит дольше часа, движок
+// снимает её через брокера (лимитная цена могла не дойти до рынка) и убирает из списка.
+const orderMaxAge = time.Hour
+
+// minBuyInterval — минимальный интервал между заявками на покупку: движок размещает
+// не более одной покупки в минуту (глобально по всем бумагам), чтобы не заваливать
+// счёт и рынок серией одновременных заявок.
+const minBuyInterval = time.Minute
+
+// buyAllowed проверяет/резервирует «слот» на заявку на покупку по глобальному лимиту
+// «не более одной покупки в минуту». Возвращает true, если слот свободен (и сразу
+// резервирует его), и false, если с последней покупки ещё не прошла минута.
+func (e *Engine) buyAllowed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.lastBuyAt.IsZero() || time.Since(e.lastBuyAt) >= minBuyInterval {
+		e.lastBuyAt = time.Now()
+		return true
+	}
+	return false
+}
+
 // propose добавляет заявку в список «предложенных» (вручную на подтверждение).
 // Если для того же тикера и направления уже есть предложенная заявка, она
 // обновляется (а не дублируется), чтобы движок не плодил одинаковые заявки.
@@ -394,6 +504,7 @@ func (e *Engine) propose(a Action) {
 			p.Price = a.Price
 			p.Reason = a.Reason
 			p.Created = time.Now()
+			p.Updated = time.Now()
 			e.mu.Unlock()
 			return
 		}
@@ -402,7 +513,7 @@ func (e *Engine) propose(a Action) {
 	po := &PendingOrder{
 		ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
 		Ticker: a.Ticker, IsBuy: a.IsBuy, Shares: a.Shares, Price: a.Price,
-		Reason: a.Reason, Status: statusProposed,
+		Reason: a.Reason, Status: statusProposed, Updated: time.Now(),
 	}
 	e.pending = append(e.pending, po)
 	e.mu.Unlock()
@@ -448,8 +559,7 @@ func (e *Engine) Confirm(ctx context.Context, id string) error {
 
 	// Выставляем заявку на брокерский счёт через API; po получит фактический
 	// статус исполнения (в работе / исполнена / ошибка).
-	e.place(ctx, act, po)
-	return nil
+	return e.place(ctx, act, po)
 }
 
 // Cancel отменяет предложенную заявку.
@@ -462,16 +572,133 @@ func (e *Engine) Cancel(id string) error {
 				return fmt.Errorf("заявка %s уже обработана (%s)", id, p.Status)
 			}
 			p.Status = statusCanceled
+			p.Updated = time.Now()
 			return nil
 		}
 	}
 	return fmt.Errorf("заявка %s не найдена", id)
 }
 
+// CancelAllWorking отменяет и удаляет ВСЕ неисполненные заявки (кнопка «Очистить»):
+// «в работе»/«частично исполнена» снимает через брокера, «предложена» и «ошибка»
+// просто убирает из списка. Исполненные заявки остаются. Возвращает число удалённых
+// заявок (или количество снятых через брокера при сбоях).
+func (e *Engine) CancelAllWorking() (int, error) {
+	// Кнопка «Очистить» снимает и удаляет ВСЕ неисполненные заявки: «в работе» и
+	// «частично исполнена» снимаются через брокера (по OrderID), «предложена» и
+	// «ошибка» (на счёт не ушли) просто удаляются из списка. Исполненные остаются.
+	e.mu.Lock()
+	var stale, kept []*PendingOrder
+	for _, p := range e.pending {
+		if p.Status == statusFilled {
+			kept = append(kept, p)
+		} else {
+			stale = append(stale, p)
+		}
+	}
+	e.pending = kept
+	e.mu.Unlock()
+
+	var firstErr error
+	cancelled := 0
+	for _, p := range stale {
+		// Заявки, реально выставленные на счёт, снимаем через брокера.
+		if (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
+			if err := e.br.CancelOrder(p.OrderID); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				log.Printf("[engine] ошибка отмены заявки %s (%s): %v", p.ID, p.Ticker, err)
+				e.mu.Lock()
+				e.pending = append(e.pending, p)
+				e.mu.Unlock()
+				continue
+			}
+		}
+		cancelled++
+		log.Printf("[engine] удалена заявка %s: %s %d шт (%s) — по запросу «очистить»",
+			p.ID, arrow(p.IsBuy), p.Shares, p.Ticker)
+		if e.jn != nil {
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
+				Status: statusCanceled, Message: "заявка удалена по запросу «очистить»"})
+		}
+	}
+	return cancelled, firstErr
+}
+
+// SyncWorking подгружает активные неисполненные заявки брокера в список движка.
+// Вызывается при инициализации: после перезапуска движок «видит» заявки, уже
+// выставленные на счёт, и учитывает зарезервированные ими средства. Уже известные
+// заявки (по OrderID) не дублируются.
+func (e *Engine) SyncWorking(ctx context.Context) error {
+	ords, err := e.br.WorkingOrders()
+	if err != nil {
+		return err
+	}
+	if len(ords) == 0 {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	existing := map[string]bool{}
+	for _, p := range e.pending {
+		if p.OrderID != "" {
+			existing[p.OrderID] = true
+		}
+	}
+	added := 0
+	for _, o := range ords {
+		if existing[o.ID] {
+			continue
+		}
+		existing[o.ID] = true
+		e.nextOrdID++
+		e.pending = append(e.pending, &PendingOrder{
+			ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
+			Ticker: o.Ticker, IsBuy: o.IsBuy, Shares: o.Shares, Price: o.Price,
+			Reason: "заявка в работе на счёте", Status: mapStatus(o.Status),
+			OrderID: o.ID, Updated: time.Now(),
+		})
+		added++
+		log.Printf("[engine] синхронизирована заявка %s: %s %d шт (%s)", o.ID, arrow(o.IsBuy), o.Shares, o.Ticker)
+	}
+	_ = ctx
+	return nil
+}
+
+// Reserved возвращает сумму, зарезервированную активными заявками на покупку
+// «в работе»/«частично исполнена» у брокера (с биржевым OrderID). Эти деньги уже
+// заняты заявками и не могут быть потрачены на создание новых заявок.
+func (e *Engine) Reserved() float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var v float64
+	for _, p := range e.pending {
+		if p.IsBuy && (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
+			v += float64(p.Shares) * p.Price
+		}
+	}
+	return v
+}
+
+// ManualOrder — ручная заявка из веб-интерфейса: выставляет на брокерский счёт через
+// API и отслеживает её в списке заявок и в журнале (как заявку автоторговли). Только
+// для живого брокера; qty должно быть кратно лоту (лотирование делает вызывающий код).
+func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty int, price float64, reason string) error {
+	if qty <= 0 {
+		return fmt.Errorf("некорректное количество: %d", qty)
+	}
+	a := Action{Ticker: ticker, IsBuy: isBuy, Shares: qty, Price: price, Reason: reason}
+	return e.place(ctx, a, nil) // ref=nil → создаётся новая отслеживаемая заявка
+}
+
 // place выставляет заявку на брокерский счёт через API и отслеживает её: создаёт
 // (или обновляет, если передан ref) запись в списке заявок с фактическим статусом
-// исполнения, сообщённым брокером, и фиксирует событие в журнале.
-func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) {
+// исполнения, сообщённым брокером, и фиксирует событие в журнале. Возвращает ошибку
+// брокера, если заявку не удалось выставить (запись в списке и журнале всё равно
+// фиксируется со статусом ошибки).
+func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
+	debugf("создаю заявку на %s %s %d шт по %.2f (причина: %s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 	// Блок исполнения: цена исполнения с учётом спреда/скольжения и комиссия.
 	fill, fung := e.cost.TotalCost(a.Price, a.Shares, a.IsBuy)
 	ent := broker.Entry{Ticker: a.Ticker, IsBuy: a.IsBuy, Shares: a.Shares, Price: a.Price,
@@ -484,12 +711,13 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) {
 		o, err = e.br.Sell(a.Ticker, a.Shares, a.Price)
 	}
 	if err != nil {
+		errText := friendlyOrderErr(a.Ticker, err).Error()
 		ent.Status = statusError
-		ent.Message = a.Reason + " — ошибка: " + err.Error()
-		e.record(a, ref, statusError, "")
+		ent.Message = a.Reason + " — ошибка: " + errText
+		e.record(a, ref, statusError, "", errText)
 		log.Printf("[engine] ошибка %s %s: %v", arrow(a.IsBuy), a.Ticker, err)
 		e.jn.Add(ent)
-		return
+		return err
 	}
 	brokerID := ""
 	st := statusFilled
@@ -504,15 +732,16 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) {
 		e.lastTrade[a.Ticker] = time.Now()
 		e.mu.Unlock()
 	}
-	e.record(a, ref, st, brokerID)
+	e.record(a, ref, st, brokerID, "")
 	log.Printf("[engine] %s %s %d шт → %s (заявка %s)", arrow(a.IsBuy), a.Ticker, a.Shares, st, brokerID)
 	ent.Status = st
 	e.jn.Add(ent)
+	return nil
 }
 
 // record создаёт новую отслеживаемую заявку в списке движка либо обновляет
-// статус уже существующей (ref).
-func (e *Engine) record(a Action, ref *PendingOrder, st, brokerID string) {
+// статус уже существующей (ref), сохраняя расшифрованную ошибку (errMsg).
+func (e *Engine) record(a Action, ref *PendingOrder, st, brokerID, errMsg string) *PendingOrder {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if ref != nil {
@@ -520,15 +749,18 @@ func (e *Engine) record(a Action, ref *PendingOrder, st, brokerID string) {
 		if brokerID != "" {
 			ref.OrderID = brokerID
 		}
-		return
+		ref.ErrMsg = errMsg
+		ref.Updated = time.Now()
+		return ref
 	}
 	e.nextOrdID++
 	po := &PendingOrder{
 		ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
 		Ticker: a.Ticker, IsBuy: a.IsBuy, Shares: a.Shares, Price: a.Price,
-		Reason: a.Reason, Status: st, OrderID: brokerID,
+		Reason: a.Reason, Status: st, OrderID: brokerID, ErrMsg: errMsg, Updated: time.Now(),
 	}
 	e.pending = append(e.pending, po)
+	return po
 }
 
 func arrow(buy bool) string {
@@ -623,5 +855,11 @@ func (p *paperBroker) Sell(ticker string, shares int, limit float64) (*broker.Or
 
 // OrderStatus — у «бумажного» портфеля исполнение происходит мгновенно.
 func (p *paperBroker) OrderStatus(string) (string, error) { return broker.StatusFilled, nil }
+
+// CancelOrder — «бумажные» заявки исполняются сразу и не «висят», отменять нечего.
+func (p *paperBroker) CancelOrder(string) error { return nil }
+
+// WorkingOrders — у «бумажного» брокера нет реальных брокерских заявок в работе.
+func (p *paperBroker) WorkingOrders() ([]broker.Order, error) { return nil, nil }
 
 func (p *paperBroker) Lot(string) int { return 1 }

@@ -118,8 +118,10 @@ func TestDecideSkipsQuotesWithError(t *testing.T) {
 // fakeBroker — минимальный брокер для тестов ручного режима движка.
 type fakeBroker struct {
 	buys, sells int
+	cancels     int
 	positions   []broker.Position
 	balance     float64
+	working     []broker.Order
 }
 
 func (f *fakeBroker) Name() string                        { return "fake" }
@@ -136,8 +138,30 @@ func (f *fakeBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
 	f.sells++
 	return &broker.Order{ID: "s1", Ticker: t, Shares: s, Price: p, Status: broker.StatusFilled}, nil
 }
-func (f *fakeBroker) OrderStatus(string) (string, error) { return broker.StatusFilled, nil }
-func (f *fakeBroker) Lot(string) int                     { return 1 }
+func (f *fakeBroker) OrderStatus(string) (string, error)     { return broker.StatusFilled, nil }
+func (f *fakeBroker) CancelOrder(string) error               { f.cancels++; return nil }
+func (f *fakeBroker) WorkingOrders() ([]broker.Order, error) { return f.working, nil }
+func (f *fakeBroker) Lot(string) int                         { return 1 }
+
+// TestBuyRateLimit — глобальный лимит «не более одной заявки на покупку в минуту»:
+// первая покупка резервирует слот, вторая заявка в ту же минуту блокируется, после
+// истечения минуты слот снова свободен.
+func TestBuyRateLimit(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if !eng.buyAllowed() {
+		t.Fatal("первая покупка должна быть разрешена")
+	}
+	if eng.buyAllowed() {
+		t.Fatal("вторая покупка в ту же минуту должна быть заблокирована")
+	}
+	// Симулируем, что с последней покупки прошла минута — слот снова свободен.
+	eng.mu.Lock()
+	eng.lastBuyAt = time.Now().Add(-minBuyInterval - time.Second)
+	eng.mu.Unlock()
+	if !eng.buyAllowed() {
+		t.Fatal("после истечения минуты покупка должна быть снова разрешена")
+	}
+}
 
 func TestEngineDefaultManual(t *testing.T) {
 	fb := &fakeBroker{}
@@ -243,6 +267,143 @@ func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 	}
 }
 
+// hungBroker — брокер, у которого заявки «зависают» в работе (не исполняются), для
+// проверки вотчдога отмены застарелых заявок.
+type hungBroker struct {
+	fakeBroker
+	cancels int
+}
+
+func (h *hungBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
+	h.buys++
+	return &broker.Order{ID: "h1", Ticker: t, IsBuy: true, Shares: s, Price: p, Status: broker.StatusWorking}, nil
+}
+func (h *hungBroker) OrderStatus(string) (string, error) { return broker.StatusWorking, nil }
+func (h *hungBroker) CancelOrder(string) error           { h.cancels++; return nil }
+
+// TestExpireWorking: заявка, «висящая» в работе дольше часа, отменяется и удаляется
+// из списка; свежая «в работе» не трогается.
+func TestExpireWorking(t *testing.T) {
+	hb := &hungBroker{}
+	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Две «висящие» заявки: одна состарена > часа, вторая свежая.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "старая"}, nil)
+	eng.mu.Lock()
+	eng.pending[0].Updated = time.Now().Add(-2 * time.Hour)
+	eng.mu.Unlock()
+	eng.place(context.Background(), Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "свежая"}, nil)
+
+	eng.expireWorking(context.Background())
+	if hb.cancels != 1 {
+		t.Fatalf("ожидали 1 отмену застарелой заявки, получили %d", hb.cancels)
+	}
+	ords := eng.Orders()
+	if len(ords) != 1 || ords[0].Ticker != "GAZP" {
+		t.Fatalf("в списке должна остаться только свежая GAZP, получили: %+v", ords)
+	}
+}
+
+// TestCancelAllWorking: кнопка «Очистить» удаляет ВСЕ неисполненные заявки — «в работе»
+// снимает через брокера, «предложенные» просто убирает из списка. Исполненные остаются.
+func TestCancelAllWorking(t *testing.T) {
+	hb := &hungBroker{}
+	eng := NewEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "x"}, nil) // в работе
+	eng.propose(Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "y"})                           // предложена
+
+	n, err := eng.CancelAllWorking()
+	if err != nil {
+		t.Fatalf("CancelAllWorking: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("ожидали 2 удаления (в работе + предложена), получили %d", n)
+	}
+	if hb.cancels != 1 {
+		t.Fatalf("брокер должен снять 1 заявку (только «в работе»), получили %d", hb.cancels)
+	}
+	if ords := eng.Orders(); len(ords) != 0 {
+		t.Fatalf("все неисполненные заявки должны быть удалены, получили: %+v", ords)
+	}
+}
+
+// TestCancelAllWorkingKeepsFilled: исполненные заявки кнопка «Очистить» не трогает.
+func TestCancelAllWorkingKeepsFilled(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Покупка через fakeBroker исполняется сразу → «исполнена».
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "x"}, nil)
+	eng.propose(Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "y"})
+
+	if n, err := eng.CancelAllWorking(); err != nil || n != 1 {
+		t.Fatalf("ожидали удалить 1 (предложенную), получили n=%d err=%v", n, err)
+	}
+	ords := eng.Orders()
+	if len(ords) != 1 || ords[0].Ticker != "SBER" || ords[0].Status != statusFilled {
+		t.Fatalf("исполненная заявка должна остаться, получили: %+v", ords)
+	}
+}
+
+// TestSyncWorking — при инициализации движок подгружает активные заявки брокера
+// в список, помечает их «в работе» и сохраняет биржевой OrderID.
+func TestSyncWorking(t *testing.T) {
+	fb := &fakeBroker{working: []broker.Order{
+		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: broker.StatusWorking},
+		{ID: "w2", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200, Status: broker.StatusPartial},
+	}}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if err := eng.SyncWorking(context.Background()); err != nil {
+		t.Fatalf("SyncWorking: %v", err)
+	}
+	ords := eng.Orders()
+	if len(ords) != 2 {
+		t.Fatalf("ожидали 2 синхронизированные заявки, получили %d: %+v", len(ords), ords)
+	}
+	if ords[0].OrderID != "w1" || ords[0].Status != statusWorking || ords[0].Ticker != "SBER" {
+		t.Fatalf("заявка SBER должна быть «в работе» с OrderID w1, got %+v", ords[0])
+	}
+	if ords[1].OrderID != "w2" || ords[1].Status != statusPartial {
+		t.Fatalf("заявка GAZP должна быть «частично исполнена» с OrderID w2, got %+v", ords[1])
+	}
+}
+
+// TestSyncWorkingNoDup — уже известная движку заявка (по OrderID) не дублируется.
+func TestSyncWorkingNoDup(t *testing.T) {
+	fb := &fakeBroker{working: []broker.Order{
+		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: broker.StatusWorking},
+	}}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SyncWorking(context.Background())
+	if got := len(eng.Orders()); got != 1 {
+		t.Fatalf("после первого вызова — 1 заявка, got %d", got)
+	}
+	// Повторный вызов той же заявки не должен добавить дубликат.
+	if err := eng.SyncWorking(context.Background()); err != nil {
+		t.Fatalf("SyncWorking: %v", err)
+	}
+	if got := len(eng.Orders()); got != 1 {
+		t.Fatalf("заявки не должны дублироваться, got %d", got)
+	}
+}
+
+// TestReserved — зарезервированная сумма считается только по покупкам «в работе»/
+// «частично исполнена» с биржевым OrderID; продажи и предложенные не учитываются.
+func TestReserved(t *testing.T) {
+	fb := &fakeBroker{working: []broker.Order{
+		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: broker.StatusWorking}, // 1000 — резервирует
+		{ID: "w2", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200, Status: broker.StatusWorking}, // продажа — нет
+	}}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SyncWorking(context.Background())
+	if v := eng.Reserved(); v != 1000 {
+		t.Fatalf("Reserved должен быть 1000 (только покупка в работе), got %.2f", v)
+	}
+	// Предложенные без OrderID (ручной режим) не резервируют.
+	eng.propose(Action{Ticker: "LKOH", IsBuy: true, Shares: 3, Price: 50, Reason: "x"})
+	if v := eng.Reserved(); v != 1000 {
+		t.Fatalf("предложенные не должны резервировать, got %.2f", v)
+	}
+}
+
 func TestApplyRiskToBuySizesPosition(t *testing.T) {
 	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
 	eng := NewEngine(EngineConfig{Manual: false}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
@@ -291,5 +452,81 @@ func TestApplyRiskToBuyHaltsOnNoCapital(t *testing.T) {
 	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
 	if act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 0); act.Shares != 0 {
 		t.Fatalf("без капитала покупка должна быть отменена рисковым блоком, got %d", act.Shares)
+	}
+}
+
+// TestDecideBuyFromRawSignal — котировки движка (baseQuote/fetchAllQuotes) заполняют
+// только Raw, а Signal ставится в finalize исключительно для веб-панели. decide должен
+// видеть рекомендацию «ПОКУПАТЬ» (ту же, что зелёная на карте рынка) и создавать авто-заявку.
+func TestDecideBuyFromRawSignal(t *testing.T) {
+	q := Quote{Ticker: "SBER", Price: 100, Raw: strategy.Buy, Score: 0.8, BuyLimit: 99.5}
+	cfg := EngineConfig{MaxShare: 0.2}
+	acts := decide(cfg, []Quote{q}, map[string]int{}, 10_000, func(string) int { return 1 }, nil, time.Now())
+	if len(acts) != 1 || !acts[0].IsBuy || acts[0].Ticker != "SBER" {
+		t.Fatalf("ожидали авто-заявку на покупку по Raw-сигналу, получили %+v", acts)
+	}
+	// Без сигнала (ни Raw, ни Signal) покупка не создаётся.
+	noSig := Quote{Ticker: "GAZP", Price: 100, Score: 0.8, BuyLimit: 99.5}
+	if acts2 := decide(cfg, []Quote{noSig}, map[string]int{}, 10_000, func(string) int { return 1 }, nil, time.Now()); len(acts2) != 0 {
+		t.Fatalf("без сигнала покупка не должна создаваться, получили %+v", acts2)
+	}
+}
+
+// lotBroker — брокер с лотом 10 для проверки кратности количества в applyRiskToBuy.
+type lotBroker struct{ fakeBroker }
+
+func (b *lotBroker) Lot(string) int { return 10 }
+
+// TestApplyRiskToBuyRoundsToLot — количество при покупке должно быть кратно лоту,
+// иначе брокер отклонит заявку как «меньше одного лота».
+func TestApplyRiskToBuyRoundsToLot(t *testing.T) {
+	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	eng := NewEngine(EngineConfig{}, &lotBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	// риск 1% от 100 000 = 1000₽; stopDist=(100-10)/100=0.9 → 1000/(100*0.9)=11.1 → 11 шт,
+	// лот 10 → округление вниз до 10.
+	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 10, BuyLimit: 99.5}
+	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000)
+	if act.Shares != 10 {
+		t.Fatalf("applyRiskToBuy: получили %d шт, ожидали 10 (кратно лоту)", act.Shares)
+	}
+}
+
+// TestManualOrderPlacesViaBroker проверяет ручную заявку из веб-интерфейса:
+// она выставляется через брокера (API), попадает в список заявок движка со
+// статусом исполнения и валидирует количество.
+func TestManualOrderPlacesViaBroker(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+
+	// Покупка через брокера и её отслеживание в списке движка.
+	if err := eng.ManualOrder(context.Background(), true, "SBER", 10, 100, "тест"); err != nil {
+		t.Fatalf("ManualOrder (покупка): %v", err)
+	}
+	if fb.buys != 1 {
+		t.Fatalf("ожидали 1 покупку через брокера, получили %d", fb.buys)
+	}
+	orders := eng.Orders()
+	if len(orders) != 1 {
+		t.Fatalf("ожидали 1 заявку в списке движка, получили %d", len(orders))
+	}
+	if orders[0].Status != statusFilled {
+		t.Fatalf("статус заявки = %q, ожидалось %q", orders[0].Status, statusFilled)
+	}
+
+	// Продажа рыночной заявкой (price=0).
+	if err := eng.ManualOrder(context.Background(), false, "SBER", 5, 0, "тест"); err != nil {
+		t.Fatalf("ManualOrder (продажа): %v", err)
+	}
+	if fb.sells != 1 {
+		t.Fatalf("ожидали 1 продажу, получили %d", fb.sells)
+	}
+
+	// Неположительное количество — ошибка ещё до обращения к брокеру.
+	before := fb.buys
+	if err := eng.ManualOrder(context.Background(), true, "GAZP", 0, 100, ""); err == nil {
+		t.Fatal("ManualOrder с qty<=0 должна давать ошибку")
+	}
+	if fb.buys != before {
+		t.Fatal("покупка не должна уходить в брокера при qty<=0")
 	}
 }

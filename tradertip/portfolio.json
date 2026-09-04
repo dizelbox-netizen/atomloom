@@ -1,4 +1,35 @@
 {
-  "deposit": 1000000,
-  "positions": []
+  "deposit": 468142.098465,
+  "positions": [
+    {
+      "ticker": "NVTK",
+      "qty": 98,
+      "avgPrice": 1007
+    },
+    {
+      "ticker": "SNGS",
+      "qty": 6300,
+      "avgPrice": 15.56
+    },
+    {
+      "ticker": "MOEX",
+      "qty": 260,
+      "avgPrice": 154.69
+    },
+    {
+      "ticker": "TRNFP",
+      "qty": 94,
+      "avgPrice": 1058.4
+    },
+    {
+      "ticker": "VTBR",
+      "qty": 1877,
+      "avgPrice": 53
+    },
+    {
+      "ticker": "ENPG",
+      "qty": 316,
+      "avgPrice": 314.2
+    }
+  ]
 }

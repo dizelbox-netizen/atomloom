@@ -1,6 +1,6 @@
 // Command tradertip — консольное приложение, которое в реальном времени
 // рассчитывает и показывает рекомендации по торговле акциями российского рынка
-// (по списку бумаг, по умолчанию — 80 ликвидных компаний) на основе технических
+// (по списку бумаг, по умолчанию — 100 ликвидных компаний) на основе технических
 // индикаторов.
 //
 // Данные берутся из бесплатного публичного API Московской биржи (MOEX ISS),
@@ -8,8 +8,9 @@
 //
 // Опционально можно включить автоторговлю через API Т-Инвестиций (--trade):
 // приложение выполняет заявки по сигналам стратегии и мониторит позиции по всем
-// бумагам из списка. По умолчанию — безопасный ручной режим (--execute manual):
-// рекомендации выводятся списком и исполняются после подтверждения в веб-интерфейсе.
+// бумагам из списка. Заявки по сигналам выставляются автоматически (--execute auto —
+// режим по умолчанию). Для ручного подтверждения каждой заявки в веб-интерфейсе
+// используйте --execute manual (или переключатель режима в UI).
 //
 // Примеры запуска:
 //
@@ -23,6 +24,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"os/signal"
@@ -72,7 +74,8 @@ func main() {
 	sandbox := flag.Bool("sandbox", true, "работать с песочницей Т-Инвестиций (виртуальные деньги)")
 	live := flag.Bool("live", false, "боевой контур Т-Инвестиций (реальные заявки)")
 	tradeFlag := flag.Bool("trade", false, "включить автоторговлю")
-	executeMode := flag.String("execute", "manual", "режим исполнения рекомендаций: manual (вручную) | auto")
+	debugFlag := flag.Bool("debug", false, "подробный лог: попытки создания заявок и детали расчётов")
+	executeMode := flag.String("execute", "auto", "режим исполнения рекомендаций: auto (автоматически) | manual (вручную, с подтверждением)")
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
 	takeProfit := flag.Bool("takeprofit", false, "продавать также при достижении целевой цены")
 	maxShare := flag.Float64("max-share", 0.05, "максимальная доля свободного капитала на одну бумагу")
@@ -110,6 +113,8 @@ func main() {
 	btOOS := flag.Float64("bt-oos", 0.2, "доля истории для out-of-sample проверки")
 	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
 	flag.Parse()
+
+	debugEnabled = *debugFlag // включаем подробный лог, если задан --debug
 
 	if *fast >= *slow {
 		fmt.Println("параметр -fast должен быть меньше -slow")
@@ -261,6 +266,11 @@ func main() {
 		if *tradeFlag && br != nil {
 			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 			eng.SetIntraday(iday)
+			// Подгружаем активные заявки брокера, уже выставленные на счёт (после
+			// перезапуска), — чтобы учитывать зарезервированные ими средства.
+			if err := eng.SyncWorking(ctx); err != nil {
+				log.Printf("[main] синхронизация заявок брокера: %v", err)
+			}
 			go runTrade(ctx, client, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
@@ -273,6 +283,11 @@ func main() {
 	if *tradeFlag && br != nil {
 		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 		eng.SetIntraday(iday)
+		// Подгружаем активные заявки брокера, уже выставленные на счёт (после
+		// перезапуска), — чтобы учитывать зарезервированные ими средства.
+		if err := eng.SyncWorking(ctx); err != nil {
+			log.Printf("[main] синхронизация заявок брокера: %v", err)
+		}
 		runTrade(ctx, client, ind, stocks, eng,
 			time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		return
@@ -381,7 +396,7 @@ func main() {
 	fmt.Println("  --web          — веб-дашборд по всем бумагам списка")
 	fmt.Println("  --trade        — автоторговля (по всем бумагам), обычно вместе с --web")
 	fmt.Println("  --backtest     — бэктест по всем бумагам списка")
-	fmt.Println("Список бумаг: --config <file.json> (по умолчанию — 80 ликвидных компаний).")
+	fmt.Println("Список бумаг: --config <file.json> (по умолчанию — 100 ликвидных компаний).")
 }
 
 // printReport печатает метрики бэктест-отчёта (полный или OOS).

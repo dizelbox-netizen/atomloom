@@ -23,7 +23,7 @@ func (s Stock) TinkoffTicker() string {
 	return s.Ticker
 }
 
-// defaultStocks — 80 наиболее ликвидных и стабильных компаний российского
+// defaultStocks — 100 наиболее ликвидных и стабильных компаний российского
 // рынка, представляющих разные отрасли экономики. Все тикеры проверены
 // на доступность в секции TQBR Московской биржи.
 var defaultStocks = []Stock{
@@ -102,31 +102,56 @@ var defaultStocks = []Stock{
 	// Транспорт и логистика
 	{Sector: "Транспорт", Name: "Globaltrans", Ticker: "GLTR"},
 	{Sector: "Транспорт", Name: "НМТП", Ticker: "NMTP"},
-	// IT и телеком
-	{Sector: "IT", Name: "HeadHunter", Ticker: "HEAD"},
-	{Sector: "IT", Name: "Софтлайн", Ticker: "SFTL"},
-	{Sector: "IT", Name: "ВУШ Холдинг", Ticker: "WUSH"},
-	{Sector: "IT", Name: "Диасофт", Ticker: "DIAS"},
-	{Sector: "Телеком", Name: "МегаФон", Ticker: "MFON"},
-	{Sector: "Телеком", Name: "Ростелеком (прив.)", Ticker: "RTKMP"},
-	// Электроэнергетика
-	{Sector: "Электроэнергетика", Name: "ЭЛ5-Энерго", Ticker: "ELFV"},
-	{Sector: "Электроэнергетика", Name: "ОГК-2", Ticker: "OGKB"},
-	{Sector: "Электроэнергетика", Name: "ТГК-1", Ticker: "TGKA"},
-	{Sector: "Электроэнергетика", Name: "Россети Центр", Ticker: "MRKC"},
-	{Sector: "Электроэнергетика", Name: "Россети Урал", Ticker: "MRKU"},
-	{Sector: "Электроэнергетика", Name: "Россети Сибирь", Ticker: "MRKS"},
-	{Sector: "Электроэнергетика", Name: "Россети Юг", Ticker: "MRKZ"},
-	{Sector: "Электроэнергетика", Name: "Россети Московский регион", Ticker: "MSRS"},
-	{Sector: "Электроэнергетика", Name: "Россети Ленэнерго", Ticker: "LSNG"},
-	// Нефть и газ (привилегированные)
+	// Нефть и газ — привилегированные акции
 	{Sector: "Нефть и газ", Name: "Сургутнефтегаз (прив.)", Ticker: "SNGSP"},
 	{Sector: "Нефть и газ", Name: "Татнефть (прив.)", Ticker: "TATNP"},
-	// Химия и нефтехимия
-	{Sector: "Химия", Name: "КуйбышевАзот", Ticker: "KAZT"},
-	{Sector: "Нефтехимия", Name: "Нижнекамскнефтехим", Ticker: "NKNC"},
+	{Sector: "Нефть и газ", Name: "Башнефть (прив.)", Ticker: "BANEP"},
+	{Sector: "Нефть и газ", Name: "Роснефть (прив.)", Ticker: "RNFT"},
+	// Химия
+	{Sector: "Химия", Name: "Нижнекамскнефтехим", Ticker: "NKNC"},
+	{Sector: "Химия", Name: "ФосАгро (прив.)", Ticker: "PHSTP"},
+	{Sector: "Химия", Name: "НКНХ (прив.)", Ticker: "NKNCP"},
+	// Телеком и IT
+	{Sector: "Телеком", Name: "МегаФон", Ticker: "MFON"},
+	{Sector: "Телеком", Name: "Ростелеком (прив.)", Ticker: "RTKMP"},
+	{Sector: "IT", Name: "HeadHunter", Ticker: "HEAD"},
+	{Sector: "IT", Name: "Диасофт", Ticker: "DIAS"},
+	{Sector: "IT", Name: "Softline", Ticker: "SOFL"},
+	{Sector: "IT", Name: "ЦИАН", Ticker: "CIAN"},
+	// Электроэнергетика и сети
+	{Sector: "Электроэнергетика", Name: "ТГК-1", Ticker: "TGKA"},
+	{Sector: "Электроэнергетика", Name: "ТГК-2", Ticker: "TGKD"},
+	{Sector: "Электроэнергетика", Name: "ОГК-2", Ticker: "OGKB"},
+	{Sector: "Электроэнергетика", Name: "ЭЛ5-Энерго", Ticker: "ELFV"},
+	{Sector: "Электроэнергетика", Name: "Ленэнерго", Ticker: "LSNG"},
+	{Sector: "Электроэнергетика", Name: "Мосэнергосбыт", Ticker: "MSRS"},
+	{Sector: "Электроэнергетика", Name: "Россети Центр", Ticker: "MRKC"},
+	{Sector: "Электроэнергетика", Name: "Россети Северо-Запад", Ticker: "MRKS"},
+	{Sector: "Электроэнергетика", Name: "Россети Урал", Ticker: "MRKU"},
+	{Sector: "Электроэнергетика", Name: "Россети Волга", Ticker: "MRKZ"},
+	{Sector: "Электроэнергетика", Name: "Россети Приволжье", Ticker: "MRKP"},
+	{Sector: "Электроэнергетика", Name: "Россети МР", Ticker: "MRKV"},
+	{Sector: "Электроэнергетика", Name: "Россети (ФСК)", Ticker: "FEES"},
+	{Sector: "Электроэнергетика", Name: "Иркутскэнерго", Ticker: "IRKT"},
+	// Транспорт и машиностроение
+	{Sector: "Транспорт", Name: "Whoosh", Ticker: "WUSH"},
+	{Sector: "Транспорт", Name: "Делимобиль", Ticker: "DELI"},
+	{Sector: "Машиностроение", Name: "КамАЗ", Ticker: "KMAZ"},
 	// Ритейл
-	{Sector: "Ритейл", Name: "Хендерсон", Ticker: "HEND"},
+	{Sector: "Ритейл", Name: "Henderson", Ticker: "HEND"},
+	// Финансы и страхование
+	{Sector: "Финансы", Name: "Совкомбанк", Ticker: "SVCB"},
+	{Sector: "Финансы", Name: "Ренессанс Страхование", Ticker: "RENI"},
+	{Sector: "Финансы", Name: "Авангард", Ticker: "AVAN"},
+	// Медицина и фармацевтика
+	{Sector: "Медицина", Name: "Европейский медцентр", Ticker: "EUCB"},
+	{Sector: "Фармацевтика", Name: "Аптека «36,6»", Ticker: "APTK"},
+	// Продовольствие
+	{Sector: "Продовольствие", Name: "НКХП", Ticker: "NKT"},
+	{Sector: "Продовольствие", Name: "Новабев", Ticker: "BELU"},
+	// Металлургия
+	{Sector: "Металлургия", Name: "Мечел (прив.)", Ticker: "MTLRP"},
+	{Sector: "Металлургия", Name: "ЧТПЗ", Ticker: "TRMK"},
 }
 
 // loadStocks читает список бумаг из JSON-конфига вида {"stocks":[...]}.

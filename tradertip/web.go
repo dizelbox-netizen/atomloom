@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -199,6 +200,7 @@ func (d *dashboard) apiQuotesHandler(w http.ResponseWriter, r *http.Request) {
 type portfolioResp struct {
 	Deposit     float64    `json:"deposit"`
 	FreeCapital float64    `json:"freeCapital"`
+	Reserved    float64    `json:"reserved,omitempty"` // зарезервировано заявками на покупку «в работе»
 	Positions   []Position `json:"positions"`
 	Live        bool       `json:"live,omitempty"` // данные реального счёта брокера
 	Name        string     `json:"name,omitempty"`
@@ -219,6 +221,16 @@ func toMainPositions(bps []broker.Position) []Position {
 	return out
 }
 
+// holdingsMarketValue — рыночная стоимость позиций по текущим ценам: Σ кол-во×цена.
+// Тикер без цены не учитывается (даёт 0).
+func holdingsMarketValue(ps []broker.Position, price map[string]float64) float64 {
+	var v float64
+	for _, p := range ps {
+		v += float64(p.Qty) * price[p.Ticker]
+	}
+	return v
+}
+
 // syncPortfolioFromBroker считывает фактические позиции и баланс со счёта
 // брокера и записывает их в локальный профиль portfolio.json, чтобы при запуске
 // с реальным токеном список купленных бумаг в профиле совпадал с реальным счётом.
@@ -234,6 +246,20 @@ func syncPortfolioFromBroker(pf *Portfolio, br broker.Broker) error {
 	return pf.Sync(toMainPositions(ps), bal)
 }
 
+// positionMarketValue — рыночная стоимость позиций счёта по текущим котировкам
+// (d.quotes), для вычисления депозита живого брокера как equity.
+func (d *dashboard) positionMarketValue(ps []broker.Position) float64 {
+	d.mu.RLock()
+	prices := make(map[string]float64, len(d.quotes))
+	for _, q := range d.quotes {
+		if q.Price > 0 {
+			prices[q.Ticker] = q.Price
+		}
+	}
+	d.mu.RUnlock()
+	return holdingsMarketValue(ps, prices)
+}
+
 func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	resp := portfolioResp{}
@@ -242,11 +268,25 @@ func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) 
 		resp.Live = true
 		resp.Name = d.br.Name()
 		if bal, err := d.br.Balance(); err == nil {
-			resp.Deposit = bal
-			resp.FreeCapital = bal
+			// Часть свободных средств зарезервирована активными заявками на покупку
+			// «в работе» у брокера — их нельзя потратить на новые заявки, поэтому
+			// вычитаем из «Свободного капитала». Депозит их не теряет.
+			reserved := 0.0
+			if d.eng != nil {
+				reserved = d.eng.Reserved()
+			}
+			resp.Reserved = reserved
+			free := bal - reserved
+			if free < 0 {
+				free = 0
+			}
+			resp.FreeCapital = free
+			resp.Deposit = bal // равен «свободному капиталу»; ниже добавляем стоимость позиций
 		}
 		if ps, err := d.br.Positions(); err == nil {
 			resp.Positions = toMainPositions(ps)
+			// Депозит = свободный капитал + рыночная стоимость позиций (по текущим котировкам).
+			resp.Deposit += d.positionMarketValue(ps)
 		}
 		_ = json.NewEncoder(w).Encode(resp)
 		return
@@ -339,7 +379,8 @@ func (d *dashboard) apiHistoryHandler(w http.ResponseWriter, r *http.Request) {
 
 // apiPostHandler — общий обработчик мутирующих POST-эндпоинтов: разбирает тело,
 // вызывает fn, при ошибке отвечает 400, при успехе — принудительно обновляет снимок.
-func (d *dashboard) apiPostHandler(fn func(body []byte) error) http.HandlerFunc {
+// Контекст запроса передаётся в fn, чтобы выполняемая заявка отменялась вместе с запросом.
+func (d *dashboard) apiPostHandler(fn func(ctx context.Context, body []byte) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
@@ -350,7 +391,7 @@ func (d *dashboard) apiPostHandler(fn func(body []byte) error) http.HandlerFunc 
 			http.Error(w, "ошибка чтения тела", http.StatusBadRequest)
 			return
 		}
-		if err := fn(body); err != nil {
+		if err := fn(r.Context(), body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -360,7 +401,8 @@ func (d *dashboard) apiPostHandler(fn func(body []byte) error) http.HandlerFunc 
 	}
 }
 
-func (d *dashboard) handleDeposit(body []byte) error {
+func (d *dashboard) handleDeposit(ctx context.Context, body []byte) error {
+	_ = ctx
 	if d.liveBroker() {
 		return fmt.Errorf("при реальной торговле баланс берётся из API счёта — менять его нельзя")
 	}
@@ -373,10 +415,9 @@ func (d *dashboard) handleDeposit(body []byte) error {
 	return d.pf.SetDeposit(in.Amount)
 }
 
-func (d *dashboard) handleBuy(body []byte) error {
-	if d.liveBroker() {
-		return fmt.Errorf("при реальной торговле используйте предложенные заявки")
-	}
+// handleBuy — ручная покупка. С бумажным портфелем правит локальный portfolio.json,
+// с живым брокером (Т-Инвестиции) выставляет реальную заявку через API счёта.
+func (d *dashboard) handleBuy(ctx context.Context, body []byte) error {
 	var in struct {
 		Ticker string  `json:"ticker"`
 		Qty    int     `json:"qty"`
@@ -385,13 +426,26 @@ func (d *dashboard) handleBuy(body []byte) error {
 	if err := json.Unmarshal(body, &in); err != nil {
 		return fmt.Errorf("неверный JSON: %w", err)
 	}
+	if d.liveBroker() {
+		qty := roundToLot(d.br.Lot(in.Ticker), in.Qty)
+		if qty <= 0 {
+			return fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", in.Ticker, in.Qty, d.br.Lot(in.Ticker))
+		}
+		if in.Price <= 0 {
+			return fmt.Errorf("укажите цену лимитной заявки (в поле «Цена»)")
+		}
+		if err := d.placeManual(ctx, true, in.Ticker, qty, in.Price, "ручная покупка из веб-интерфейса"); err != nil {
+			return friendlyOrderErr(in.Ticker, err)
+		}
+		return nil
+	}
 	return d.pf.Buy(in.Ticker, in.Qty, in.Price)
 }
 
-func (d *dashboard) handleSell(body []byte) error {
-	if d.liveBroker() {
-		return fmt.Errorf("при реальной торговле используйте предложенные заявки")
-	}
+// handleSell — ручная продажа. С бумажным портфелем правит локальный portfolio.json,
+// с живым брокером выставляет рыночную заявку на продажу через API счёта (цена не
+// передаётся формой — продаём по рынку).
+func (d *dashboard) handleSell(ctx context.Context, body []byte) error {
 	var in struct {
 		Ticker string `json:"ticker"`
 		Qty    int    `json:"qty"`
@@ -399,7 +453,77 @@ func (d *dashboard) handleSell(body []byte) error {
 	if err := json.Unmarshal(body, &in); err != nil {
 		return fmt.Errorf("неверный JSON: %w", err)
 	}
+	if d.liveBroker() {
+		qty := roundToLot(d.br.Lot(in.Ticker), in.Qty)
+		if qty <= 0 {
+			return fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", in.Ticker, in.Qty, d.br.Lot(in.Ticker))
+		}
+		if err := d.placeManual(ctx, false, in.Ticker, qty, 0, "ручная продажа из веб-интерфейса"); err != nil {
+			return friendlyOrderErr(in.Ticker, err)
+		}
+		return nil
+	}
 	return d.pf.Sell(in.Ticker, in.Qty)
+}
+
+// roundToLot округляет количество вниз до кратного лоту (безопасно и для продажи).
+func roundToLot(lot, qty int) int {
+	if lot <= 0 {
+		return qty
+	}
+	return (qty / lot) * lot
+}
+
+// friendlyOrderErr переводит отказ Т-Инвестиций при выставлении заявки в
+// человекочитаемое сообщение: достаёт из текста числовой код ошибки и подставляет
+// его официальную расшифровку из tinkoffErrCodes (название + что не так + совет).
+// Если код неизвестен или его нет — возвращает исходную ошибку.
+func friendlyOrderErr(ticker string, err error) error {
+	msg := err.Error()
+	if code, ok := parseTinkoffCode(msg); ok {
+		if e, known := tinkoffErrCodes[code]; known {
+			s := fmt.Sprintf("%s: заявка отклонена — код %d: %s", ticker, code, e.Desc)
+			if e.Hint != "" {
+				s += " " + e.Hint
+			}
+			return fmt.Errorf("%s", s)
+		}
+		// Код есть, но он не из нашего справочника — показываем код и исходный текст.
+		return fmt.Errorf("%s: заявка отклонена (код %d): %s", ticker, code, msg)
+	}
+	if strings.Contains(msg, "недостаточно") || strings.Contains(msg, "INSUFFICIENT") {
+		return fmt.Errorf("%s: недостаточно свободных средств на счёте", ticker)
+	}
+	return err
+}
+
+// placeManual — ручная заявка на реальный брокерский счёт. Если автоторговля запущена,
+// заявка проходит через движок (отслеживается в списке заявок и пишется в журнал);
+// иначе — напрямую через брокера + запись в журнал.
+func (d *dashboard) placeManual(ctx context.Context, isBuy bool, ticker string, qty int, price float64, reason string) error {
+	debugf("ручная заявка: %s %d шт по %.2f (%s)", ticker, qty, price, reason)
+	if d.eng != nil {
+		return d.eng.ManualOrder(ctx, isBuy, ticker, qty, price, reason)
+	}
+	var o *broker.Order
+	var err error
+	if isBuy {
+		o, err = d.br.Buy(ticker, qty, price)
+	} else {
+		o, err = d.br.Sell(ticker, qty, price)
+	}
+	if err != nil {
+		return err
+	}
+	if d.jn != nil {
+		st := broker.StatusWorking
+		if o != nil && o.Status != "" {
+			st = o.Status
+		}
+		d.jn.Add(broker.Entry{Ticker: ticker, IsBuy: isBuy, Shares: qty, Price: price,
+			FillPrice: price, Status: st, Message: reason})
+	}
+	return nil
 }
 
 // ordersResp — все отслеживаемые заявки, предложенные на подтверждение и
@@ -650,18 +774,56 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 		resp.TradeOn = true
 		resp.Manual = d.eng.Manual()
 		resp.Pending = d.eng.PendingOrders()
-		resp.Orders = d.eng.Orders()
+		// Новейшие заявки — сверху; исполненные старше минуты скрываем из списка
+		// (в памяти движка и в журнале они остаются — просто не отдаются в UI).
+		resp.Orders = recentOrders(d.eng.Orders(), time.Now())
 	}
 	if d.jn != nil {
-		j := d.jn.Snapshot()
-		n := len(j)
-		if n > 25 {
-			n = 25
-		}
-		resp.Recent = j[len(j)-n:]
+		resp.Recent = cleanEvents(d.jn.Snapshot(), 25)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// recentOrders готовит список заявок для веб-блока «Заявки и автоторговля»: новейшие
+// созданные — сверху, а исполненные старше минуты скрываются из списка (лента заявок в
+// памяти движка и журнале не теряется). Отсчёт минуты после исполнения идёт от
+// таймстампа изменения статуса (Updated), а не создания — лимитная заявка может висеть
+// «в работе» долго и исполниться позже.
+// cleanEvents готовит последние n «жизненных» событий журнала для чистой ленты в UI:
+// пропускает спамовые записи об ошибках отклонения заявок (код 30034 и т.п.), которые
+// повторяются каждый цикл и засоряли блок «Заявки». Жизненные события — создание,
+// исполнение и отмена (в т.ч. снятые застарелые и по кнопке «Очистить в работе») —
+// остаются видны. Консоль и журнал journal.json фиксируют всё без фильтра.
+func cleanEvents(j []broker.Entry, n int) []broker.Entry {
+	out := make([]broker.Entry, 0, len(j))
+	for _, e := range j {
+		if e.Status == statusError {
+			continue
+		}
+		out = append(out, e)
+	}
+	if n < len(out) {
+		out = out[len(out)-n:]
+	}
+	return out
+}
+
+func recentOrders(orders []*PendingOrder, now time.Time) []*PendingOrder {
+	sorted := make([]*PendingOrder, len(orders))
+	copy(sorted, orders)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Created.After(sorted[j].Created)
+	})
+	cutoff := now.Add(-time.Minute)
+	out := make([]*PendingOrder, 0, len(sorted))
+	for _, p := range sorted {
+		if p.Status == statusFilled && p.Updated.Before(cutoff) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // apiModeHandler — переключает режим исполнения (вручную / автоматически).
@@ -690,6 +852,18 @@ func (d *dashboard) apiOrderConfirmHandler(w http.ResponseWriter, r *http.Reques
 // apiOrderCancelHandler — отменяет предложенную заявку.
 func (d *dashboard) apiOrderCancelHandler(w http.ResponseWriter, r *http.Request) {
 	d.handleOrderAction(w, r, true)
+}
+
+// apiOrderClearHandler — отменяет все заявки «в работе», ещё не исполненные (кнопка
+// «Очистить»). Неудачно снятые остаются в списке и вернутся в отчёте cancelled < всех.
+func (d *dashboard) apiOrderClearHandler(w http.ResponseWriter, r *http.Request) {
+	if d.eng == nil {
+		http.Error(w, "автоторговля выключена (запустите с --trade)", http.StatusBadRequest)
+		return
+	}
+	n, _ := d.eng.CancelAllWorking()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(fmt.Sprintf(`{"ok":true,"cancelled":%d}`, n)))
 }
 
 func (d *dashboard) handleOrderAction(w http.ResponseWriter, r *http.Request, cancel bool) {
@@ -743,6 +917,7 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux.HandleFunc("/api/orders", d.apiOrdersHandler)
 	mux.HandleFunc("/api/orders/confirm", d.apiOrderConfirmHandler)
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
+	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
 
 	srv := &http.Server{Addr: d.addr, Handler: mux}
