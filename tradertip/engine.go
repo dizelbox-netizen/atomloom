@@ -12,6 +12,7 @@ import (
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
 	"tradertip/internal/moex"
+	"tradertip/internal/news"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -96,6 +97,7 @@ type Engine struct {
 	// Учёт реализованной прибыли/убытка по сделкам (avg-cost) и самообучаемый анализатор.
 	trades     *trades.Store         // хранилище закрытых сделок (nil → не вести P/L)
 	model      *model.Analyzer       // самообучаемый анализатор (nil → выключен)
+	news       *news.Analyzer        // анализатор новостного фона (nil → выключен)
 	ledger     map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
 	prevRegime map[string]string     // тикер → режим рынка последнего цикла
 	deposit    float64               // базовый депозит для кривой equity
@@ -126,6 +128,12 @@ func (e *Engine) SetDepositBase(d float64) { e.deposit = d }
 
 // Model возвращает самообучаемый анализатор (nil — выключен).
 func (e *Engine) Model() *model.Analyzer { return e.model }
+
+// SetNewsAnalyzer подключает анализатор новостного фона (nil — выключен).
+func (e *Engine) SetNewsAnalyzer(n *news.Analyzer) { e.news = n }
+
+// NewsAnalyzer возвращает анализатор новостного фона (nil — выключен).
+func (e *Engine) NewsAnalyzer() *news.Analyzer { return e.news }
 
 // ledgerPos — средневзвешенная позиция движка для расчёта реализованного P/L.
 type ledgerPos struct {
@@ -202,6 +210,11 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 		if e.model != nil {
 			e.model.Learn(*closed, e.modelFeatures(*closed))
 		}
+		if e.news != nil {
+			// Самообучение новостного анализатора: сеть учится, был ли исход сделки
+			// прибыльным при данном новостном фоне бумаги.
+			e.news.Learn(*closed, e.newsFeatures(*closed))
+		}
 		log.Printf("[engine] закрыта сделка %s: %s %d шт, P/L %.2f (%.2f%%)",
 			closed.Ticker, arrow(!isBuy), closed.Qty, closed.PnL, closed.PnLPct)
 	}
@@ -214,6 +227,15 @@ func (e *Engine) modelFeatures(tr trades.Trade) model.Features {
 		f.Weekday = exit.Weekday()
 	}
 	return f
+}
+
+// newsFeatures — признаковая карточка новостного фона сделки (на момент закрытия)
+// для самообучения сети анализатора новостного фона.
+func (e *Engine) newsFeatures(tr trades.Trade) news.NewsFeatures {
+	if e.news == nil {
+		return news.NewsFeatures{}
+	}
+	return e.news.Features(tr.Ticker)
 }
 
 // regimeFor возвращает режим рынка тикера последнего цикла (без блокировок — вызов
@@ -426,6 +448,32 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 				q.Raw = strategy.Buy // модель усиливает рекомендацию до покупки
 			} else if b < -0.45 && q.Raw == strategy.Buy {
 				q.Raw = strategy.Hold // негативный опыт — придержать покупку
+			}
+		}
+	}
+
+	// Анализатор новостного фона: добавляет к баллу бумаги небольшое смещение по
+	// текущим новостям (позитив → чуть увереннее, негатив → перестраховка). Только
+	// очень сильный негатив может придержать покупку (Buy→Hold); сигналы в
+	// противоположные НЕ переворачиваются.
+	if e.news != nil && e.news.Enabled() {
+		for i := range quotes {
+			q := &quotes[i]
+			if q.Error != "" || q.Price <= 0 {
+				continue
+			}
+			b := e.news.Bias(q.Ticker)
+			if b == 0 {
+				continue
+			}
+			q.Score += 0.15 * b
+			if q.Score > 1 {
+				q.Score = 1
+			} else if q.Score < -1 {
+				q.Score = -1
+			}
+			if b < -0.45 && q.Raw == strategy.Buy {
+				q.Raw = strategy.Hold // сильный негативный новостной фон — придержать покупку
 			}
 		}
 	}

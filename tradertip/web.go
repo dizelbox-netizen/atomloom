@@ -17,6 +17,7 @@ import (
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
 	"tradertip/internal/moex"
+	"tradertip/internal/news"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -77,6 +78,9 @@ type dashboard struct {
 	jn  *broker.Journal
 	eng *Engine
 	tr  *trades.Store // хранилище закрытых сделок для «Аналитики» (nil — недоступна)
+	// Анализатор новостного фона (nil — выключен); нужен и без --trade, поэтому
+	// хранится на дашборде напрямую.
+	newsAn *news.Analyzer
 
 	refresh  time.Duration
 	interval int
@@ -199,6 +203,9 @@ func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
 
 // SetTradesStore подключает хранилище закрытых сделок (для «Аналитики»).
 func (d *dashboard) SetTradesStore(s *trades.Store) { d.tr = s }
+
+// SetNewsAnalyzer подключает анализатор новостного фона (для блока «Новостной фон»).
+func (d *dashboard) SetNewsAnalyzer(n *news.Analyzer) { d.newsAn = n }
 
 func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1018,6 +1025,83 @@ func (d *dashboard) apiModelLearnHandler(w http.ResponseWriter, r *http.Request)
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
+// newsAnalyzer возвращает анализатор новостного фона: напрямую подключённый к
+// дашборду, либо через движок (nil, если анализатор не включён).
+func (d *dashboard) newsAnalyzer() *news.Analyzer {
+	if d.newsAn != nil {
+		return d.newsAn
+	}
+	if d.eng != nil {
+		return d.eng.NewsAnalyzer()
+	}
+	return nil
+}
+
+// newsRec — новостной фон одной бумаги для панели.
+type newsRec struct {
+	Ticker    string  `json:"ticker"`
+	Sector    string  `json:"sector,omitempty"`
+	Sentiment float64 `json:"sentiment"` // -1..1 по новостям
+	Count     int     `json:"count"`     // сколько свежих новостей по бумаге
+	Score     float64 `json:"score"`     // текущий балл рекомендации
+	Effect    string  `json:"effect"`
+}
+
+// newsResp — ответ блока «Новостной фон».
+type newsResp struct {
+	Enabled bool      `json:"enabled"`
+	Info    news.Info `json:"info"`
+	Recs    []newsRec `json:"recs"`
+}
+
+// apiNewsHandler отдаёт снимок анализатора новостного фона для панели «Новостной фон».
+func (d *dashboard) apiNewsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	an := d.newsAnalyzer()
+	resp := newsResp{Enabled: an != nil && an.Enabled()}
+
+	tradesList, _ := tradesRange(d.tr)
+	if an != nil {
+		resp.Info = an.Info(tradesList)
+	}
+	if an != nil && an.Enabled() {
+		info := resp.Info
+		d.mu.RLock()
+		quotes := d.quotes
+		d.mu.RUnlock()
+		score := make(map[string]float64, len(quotes))
+		for i := range quotes {
+			q := &quotes[i]
+			if q.Error != "" || q.Price <= 0 {
+				continue
+			}
+			score[q.Ticker] = q.Score
+		}
+		for _, ts := range info.ByTicker {
+			rec := newsRec{Ticker: ts.Ticker, Sector: ts.Sector, Sentiment: ts.Sentiment, Count: ts.Count}
+			if s, ok := score[ts.Ticker]; ok {
+				rec.Score = s
+			}
+			switch {
+			case ts.Sentiment > 0.2:
+				rec.Effect = "позитивный фон"
+			case ts.Sentiment < -0.2:
+				rec.Effect = "негативный фон"
+			default:
+				rec.Effect = "нейтрально"
+			}
+			resp.Recs = append(resp.Recs, rec)
+		}
+		sort.SliceStable(resp.Recs, func(i, j int) bool {
+			return math.Abs(resp.Recs[i].Sentiment) > math.Abs(resp.Recs[j].Sentiment)
+		})
+		if len(resp.Recs) > 25 {
+			resp.Recs = resp.Recs[:25]
+		}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
 // tradesRange удобный доступ к сделкам хранилища (пусто, если хранилища нет).
 func tradesRange(tr *trades.Store) ([]trades.Trade, error) {
 	if tr == nil {
@@ -1137,6 +1221,7 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)
 	mux.HandleFunc("/api/model", d.apiModelHandler)
 	mux.HandleFunc("/api/model/learn", d.apiModelLearnHandler)
+	mux.HandleFunc("/api/news", d.apiNewsHandler)
 	mux.HandleFunc("/api/quotes", d.apiQuotesHandler)
 	mux.HandleFunc("/api/portfolio", d.apiPortfolioHandler)
 	mux.HandleFunc("/api/history", d.apiHistoryHandler)

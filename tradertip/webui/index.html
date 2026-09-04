@@ -202,6 +202,11 @@
   .bias-neg{color:var(--red);font-weight:700}
   .bias-0{color:var(--hold)}
 
+  /* блок «Новостной фон» */
+  .sent-pos{color:var(--green);font-weight:700}
+  .sent-neg{color:var(--red);font-weight:700}
+  .sent-0{color:var(--hold)}
+
   @media(max-width:700px){ #map{height:420px} }
 </style>
 </head>
@@ -324,6 +329,41 @@
         <tr><td colspan="6"><div class="ordempty">Загрузка…</div></td></tr>
       </tbody></table>
       <div class="ordrecent" id="modelNote"></div>
+    </div>
+  </div>
+
+  <div class="card" id="newsCard" hidden>
+    <h2>Новостной фон
+      <span class="hint">новости РФ 80% · СНГ 10% · мир 10% · сопоставляются с бумагами, отраслями и рынком в реальном времени</span>
+    </h2>
+    <div class="modelgrid">
+      <div class="mtile"><div class="mlbl">Анализатор</div><div class="mval" id="nEnabled">выключен</div></div>
+      <div class="mtile"><div class="mlbl">Проанализировано новостей</div><div class="mval" id="nArticles">0</div></div>
+      <div class="mtile"><div class="mlbl">За период</div><div class="mval" id="nPeriod">—</div></div>
+      <div class="mtile"><div class="mlbl">Общее настроение рынка</div><div class="mval" id="nMarket">—</div></div>
+    </div>
+    <div class="modelbar">
+      <span class="muted" id="nNote"></span>
+    </div>
+    <div style="border-top:1px solid var(--border)">
+      <h3 class="msub">Источники (сколько и какие агрегаторы проанализированы)</h3>
+      <div class="ordrecent" id="nSources"></div>
+    </div>
+    <div style="border-top:1px solid var(--border)">
+      <h3 class="msub">Новостной фон по бумагам (негатив / позитив)</h3>
+      <table class="orders"><thead><tr>
+        <th>Тикер</th><th>Отрасль</th><th class="num">Новостей</th><th class="num">Настроение</th><th>Эффект</th>
+      </tr></thead><tbody id="newsRows">
+        <tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr>
+      </tbody></table>
+    </div>
+    <div style="border-top:1px solid var(--border)">
+      <h3 class="msub">По отраслям</h3>
+      <div class="ordrecent" id="newsSectors"></div>
+    </div>
+    <div style="border-top:1px solid var(--border)">
+      <h3 class="msub">Последние новости</h3>
+      <div class="ordrecent" id="newsList"></div>
     </div>
   </div>
 
@@ -599,7 +639,7 @@ async function loadData(){
     $("#dot").style.background="var(--green)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket(); loadModel();
+    loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket(); loadModel(); loadNews();
   }catch(e){ $("#dot").style.background="var(--red)";
     $("#updated").textContent="ошибка соединения — повтор…"; }
 }
@@ -714,6 +754,72 @@ async function loadModel(){
         `<td class="num">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
     }
   }catch(e){ $("#modelCard").hidden=true; }
+}
+
+// Новостной фон: состояние анализатора, источники, новости по бумагам/отраслям/рынку.
+const sentCls = v => Math.abs(v)<=0.2 ? "sent-0" : (v>0 ? "sent-pos" : "sent-neg");
+const sentTxt = v => v>0.2 ? "позитив" : (v<-0.2 ? "негатив" : "нейтрально");
+async function loadNews(){
+  const card=$("#newsCard"); if(!card) return;
+  try{
+    const m = await api("/api/news");
+    card.hidden=false;
+    const on = !!m.enabled;
+    $("#nEnabled").textContent = on ? "активен" : "выключен (--news)";
+    $("#nEnabled").style.color = on ? "var(--green)" : "var(--hold)";
+    const info = m.info||{totalNews:0, market:{}, sources:[], byTicker:[], bySector:[], lastRun:""};
+    $("#nArticles").textContent = (info.totalNews||0).toLocaleString('ru-RU');
+    const per = info.periodFrom && info.periodTo ? info.periodFrom+" … "+info.periodTo : "—";
+    $("#nPeriod").textContent = per;
+    const mk = info.market||{sentiment:0, count:0};
+    $("#nMarket").textContent = (mk.count||0) ? sentTxt(mk.sentiment)+" · "+fmtMoney(mk.sentiment*100)+"%" : "нет данных";
+    $("#nMarket").className = "mval "+(mk.count?sentCls(mk.sentiment):"");
+    $("#nMarket").style.color = mk.count ? "" : "var(--hold)";
+    $("#nNote").textContent = on
+      ? "Фон обновляется каждые 5 минут из конфигурируемых RSS-агрегаторов (newsdata/sources.json). Точность — доля сделок, чей исход совпал со знаком новостного фона."
+      : "";
+
+    // источники
+    const srcs = info.sources||[];
+    const byR = {};
+    let perLine = "";
+    for(const s of srcs){
+      byR[s.region] = (byR[s.region]||0)+s.count;
+      const err = s.lastError ? ` <span class="sent-neg" title="${esc(s.lastError)}">• ошибка</span>` : "";
+      perLine += `<div class="ev"><b>${esc(s.name)}</b> (${s.region.toUpperCase()}) · новостей ${s.count}${err}</div>`;
+    }
+    $("#nSources").innerHTML = perLine ||
+      '<div class="ordrecent">Источники не загружаются — проверьте сеть и newsdata/sources.json</div>';
+
+    // по бумагам
+    const rows=$("#newsRows");
+    const recs=(m.recs||[]).slice().sort((a,b)=>Math.abs(b.sentiment)-Math.abs(a.sentiment));
+    rows.innerHTML="";
+    if(!recs.length){ rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Новостного фона по бумагам пока нет — накопите новости (запустите с --news).</div></td></tr>'; }
+    else for(const it of recs){
+      rows.insertAdjacentHTML("beforeend",
+        `<tr><td><b>${esc(it.ticker)}</b></td>`+
+        `<td>${esc(it.sector||"—")}</td>`+
+        `<td class="num">${it.count!=null?it.count:"—"}</td>`+
+        `<td class="num ${sentCls(it.sentiment)}">${fmtMoney(it.sentiment*100)}%</td>`+
+        `<td>${esc(it.effect||"")}</td></tr>`);
+    }
+
+    // по отраслям
+    const secs = (info.bySector||[]).slice().sort((a,b)=>b.count-a.count);
+    $("#newsSectors").innerHTML = secs.length ? secs.map(s=>
+      `<div class="ev">${esc(s.sector)} · новостей ${s.count} · <b class="${sentCls(s.sentiment)}">${sentTxt(s.sentiment)} (${fmtMoney(s.sentiment*100)}%)</b></div>`
+    ).join("") : '<div class="ordrecent">По отраслям пока нет данных</div>';
+
+    // лента последних новостей (самые новые — первыми)
+    const recent = (m.info&&m.info.recent)||[];
+    $("#newsList").innerHTML = recent.length ? recent.map(n=>
+      `<div class="ev"><span class="st ${sentCls(n.sentiment)}">${sentTxt(n.sentiment)}</span>`+
+      `<b>${esc(n.sourceName||n.source)}</b> · ${esc(n.title||"")}`+
+      (n.tickers&&n.tickers.length?` · <b>${esc(n.tickers.join(", "))}</b>`:"")+
+      `<span style="margin-left:auto">${n.published?new Date(n.published).toLocaleDateString("ru-RU"):""}</span></div>`
+    ).join("") : "";
+  }catch(e){ $("#newsCard").hidden=true; }
 }
 
 // принудительная покупка вручную из таблицы «Рынок · подготовка заявок».

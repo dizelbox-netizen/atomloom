@@ -1,15 +1,10 @@
 {
-  "deposit": 106990.160965,
+  "deposit": 305668.60205,
   "positions": [
     {
       "ticker": "BANE",
       "qty": 165,
       "avgPrice": 1205
-    },
-    {
-      "ticker": "NVTK",
-      "qty": 98,
-      "avgPrice": 1007
     },
     {
       "ticker": "SNGS",
@@ -25,16 +20,6 @@
       "ticker": "TRNFP",
       "qty": 94,
       "avgPrice": 1058.4
-    },
-    {
-      "ticker": "VTBR",
-      "qty": 1877,
-      "avgPrice": 53
-    },
-    {
-      "ticker": "KZOS",
-      "qty": 20,
-      "avgPrice": 45.4
     },
     {
       "ticker": "ENPG",

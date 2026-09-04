@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -41,6 +42,7 @@ import (
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
 	"tradertip/internal/moex"
+	"tradertip/internal/news"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -88,6 +90,11 @@ func main() {
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
 	modelFlag := flag.Bool("model", true, "включить самообучаемый анализатор истории сделок (нейросеть)")
+
+	// 📰 Анализатор новостного фона (РФ 80% / СНГ 10% / мир 10%).
+	newsFlag := flag.Bool("news", true, "включить фоновый анализатор новостного фона")
+	newsdataDir := flag.String("newsdata", "newsdata", "каталог хранения новостей и весов сети (newsdata/ГГГГ/ММ/ДД.json)")
+	newsSources := flag.String("news-sources", "newsdata/sources.json", "файл конфигурации источников-агрегаторов")
 
 	// 🔒 Блок рисков.
 	riskPerTrade := flag.Float64("risk-per-trade", 0.01, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
@@ -294,6 +301,34 @@ func main() {
 		}
 	}
 
+	// 📰 Анализатор новостного фона (фоновый процесс): собирает новости с агрегаторов
+	// РФ/СНГ/мир, сопоставляет с бумагами/отраслями/рынком и даёт смещение рекомендациям.
+	var nan *news.Analyzer
+	if *newsFlag {
+		newsStore, nerr := news.NewStore(*newsdataDir)
+		if nerr != nil {
+			fmt.Fprintln(os.Stderr, nerr)
+			os.Exit(1)
+		}
+		cfg, nerr := news.LoadConfig(*newsSources)
+		if nerr != nil {
+			fmt.Fprintln(os.Stderr, nerr)
+			os.Exit(1)
+		}
+		mapper := news.NewMapper(toListedStocks(stocks))
+		nan, nerr = news.NewAnalyzer(newsStore, mapper, cfg, filepath.Join(*newsdataDir, "net.json"))
+		if nerr != nil {
+			fmt.Fprintln(os.Stderr, nerr)
+			os.Exit(1)
+		}
+		rf, _ := news.RegionWeights(cfg)
+		fmt.Fprintf(os.Stderr, "Анализатор новостного фона включён (РФ %.0f%% / СНГ %.0f%% / мир %.0f%%).\n",
+			rf["ru"]*100, rf["cis"]*100, rf["world"]*100)
+		httpClient := &http.Client{Timeout: 15 * time.Second}
+		// Фоновый цикл опроса агрегаторов (каждые 5 минут).
+		go newsLoop(ctx, nan, httpClient)
+	}
+
 	// Режим web-дашборда: список акций из конфига, HTTP-сервер со звуками.
 	if *webFlag {
 		var eng *Engine
@@ -302,6 +337,7 @@ func main() {
 			eng.SetIntraday(iday)
 			eng.SetTrades(ts)
 			eng.SetModel(an)
+			eng.SetNewsAnalyzer(nan)
 			if pf != nil {
 				eng.SetDepositBase(pf.GetDeposit())
 			}
@@ -315,6 +351,7 @@ func main() {
 		}
 		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
 		d.SetTradesStore(ts)
+		d.SetNewsAnalyzer(nan)
 		runWeb(ctx, d)
 		return
 	}
@@ -325,6 +362,7 @@ func main() {
 		eng.SetIntraday(iday)
 		eng.SetTrades(ts)
 		eng.SetModel(an)
+		eng.SetNewsAnalyzer(nan)
 		if pf != nil {
 			eng.SetDepositBase(pf.GetDeposit())
 		}
@@ -541,6 +579,35 @@ func learnLoop(ctx context.Context, ts *trades.Store, an *model.Analyzer) {
 				continue
 			}
 			an.Rebuild(all)
+		}
+	}
+}
+
+// toListedStocks переводит рабочий список в лёгкие карточки для маппера новостей
+// (internal/news не может импортировать корневой пакет main).
+func toListedStocks(stocks []Stock) []news.ListedStock {
+	out := make([]news.ListedStock, 0, len(stocks))
+	for _, s := range stocks {
+		out = append(out, news.ListedStock{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector})
+	}
+	return out
+}
+
+// newsLoop — фоновый процесс анализатора новостного фона: сразу опрашивает все
+// источники, затем повторяет каждые 5 минут. Сбой одного источника не останавливает
+// остальные (учёт ошибок ведёт сам анализатор).
+func newsLoop(ctx context.Context, an *news.Analyzer, client *http.Client) {
+	an.Refresh(ctx, client)
+	log.Printf("[news] первичная выборка новостей завершена (%d новостей)",
+		an.Info(nil).TotalNews)
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			an.Refresh(ctx, client)
 		}
 	}
 }
