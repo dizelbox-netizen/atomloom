@@ -5,6 +5,7 @@ go 1.21
 require (
 	github.com/google/uuid v1.3.0
 	github.com/russianinvestments/invest-api-go-sdk v1.40.1
+	github.com/webview/webview_go v0.0.0-20240831120633-6173450d4dd6
 )
 
 require (

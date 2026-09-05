@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -386,6 +388,38 @@ func TestQuoteChgPct(t *testing.T) {
 
 // TestHoldingsMarketValue проверяет рыночную стоимость позиций: Σ кол-во×цена;
 // тикер без цены не учитывается.
+// TestDashboardHandlerRoutes проверяет, что единая точка регистрации маршрутов
+// (dashboard.handler()) — она же используется и графической оболочкой --gui —
+// отдаёт страницы дашборда, Аналитики, Документации и пользовательский CSS.
+// Рефакторинг не должен был сломать маршруты, общие для --web и --gui.
+func TestDashboardHandlerRoutes(t *testing.T) {
+	h := (&dashboard{}).handler()
+	cases := []struct {
+		path string
+		ct   string
+		want string
+	}{
+		{"/", "text/html", `<!DOCTYPE`},
+		{"/analytics", "text/html", `<!DOCTYPE`},
+		{"/docs", "text/html", `<!DOCTYPE`},
+		{"/assets/custom.css", "text/css", ""},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest("GET", c.path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: ожидали 200, получили %d", c.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, c.ct) {
+			t.Fatalf("%s: Content-Type = %q, ожидали содержащий %q", c.path, ct, c.ct)
+		}
+		if c.want != "" && !strings.Contains(rec.Body.String(), c.want) {
+			t.Fatalf("%s: тело не содержит %q", c.path, c.want)
+		}
+	}
+}
+
 func TestHoldingsMarketValue(t *testing.T) {
 	ps := []broker.Position{{Ticker: "SBER", Qty: 10}, {Ticker: "GAZP", Qty: 5}, {Ticker: "LKOH", Qty: 2}}
 	prices := map[string]float64{"SBER": 100, "GAZP": 200} // LKOH — цены нет

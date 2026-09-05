@@ -62,6 +62,7 @@ func main() {
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
+	guiFlag := flag.Bool("gui", false, "графическая оболочка: нативное окно с дашбордом (сборка с -tags gui)")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
 	buyBuffer := flag.Float64("buy-buffer", 0.002, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
@@ -213,9 +214,12 @@ func main() {
 	var br broker.Broker
 	var jn *broker.Journal
 	var pf *Portfolio
-	needLive := *tradeFlag || (*webFlag && *brokerKind == "tinkoff")
+	// «Нужен дашборд» — общий для web и графической оболочки. По нему поднимается
+	// портфель, брокер, хранилище сделок и перебор котировок.
+	wantDash := *webFlag || *guiFlag
+	needLive := *tradeFlag || (wantDash && *brokerKind == "tinkoff")
 
-	if *webFlag {
+	if wantDash {
 		pf, err = NewPortfolio(*portfolioPath)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -296,7 +300,7 @@ func main() {
 	// Хранилища создаём и в web-режиме (даже без --trade) — для просмотра накопленной
 	// аналитики и обучения модели.
 	var accountTS, allTS *trades.Store
-	if *webFlag || *tradeFlag {
+	if wantDash || *tradeFlag {
 		acct := sanitizeAccount(*account)
 		accountTS, err = trades.NewStore(filepath.Join(*dataDir, acct))
 		if err != nil {
@@ -367,8 +371,10 @@ func main() {
 	// флагами запущена программа.
 	mode := "завершение (нет активного режима)"
 	switch {
-	case *webFlag && *tradeFlag:
-		mode = "веб-дашборд + автоторговля"
+	case wantDash && *tradeFlag:
+		mode = "дашборд + автоторговля"
+	case *guiFlag:
+		mode = "графическая оболочка (дашборд в окне)"
 	case *webFlag:
 		mode = "веб-дашборд (карта рынка)"
 	case *tradeFlag:
@@ -447,8 +453,9 @@ func main() {
 	}
 	fmt.Println("───────────────────────────")
 
-	// Режим web-дашборда: список акций из конфига, HTTP-сервер со звуками.
-	if *webFlag {
+	// Режим дашборда (web или графическая оболочка): список акций из конфига,
+	// HTTP-сервер с теми же «контроллерами».
+	if wantDash {
 		var eng *Engine
 		if *tradeFlag && br != nil {
 			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
@@ -467,11 +474,21 @@ func main() {
 			go runTrade(ctx, client, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *buyBuffer, *sellBuffer, *addr)
+		// Для графической оболочки иной порт по умолчанию, чтобы не конфликтовать
+		// с одновременным --web (8080); явный --addr уважается.
+		appAddr := *addr
+		if *guiFlag && !flagSet("addr") {
+			appAddr = "127.0.0.1:8090"
+		}
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
-		runWeb(ctx, d)
+		if *guiFlag {
+			runGUI(ctx, d)
+		} else {
+			runWeb(ctx, d)
+		}
 		return
 	}
 
@@ -698,6 +715,19 @@ func holdOvernight(list, ticker string) bool {
 		}
 	}
 	return false
+}
+
+// flagSet сообщает, задан ли флаг с именем name явно в командной строке
+	// (независимо от значения по умолчанию). Нужно, чтобы для --gui брать иной
+	// порт по умолчанию, при этом уважая явный --addr.
+func flagSet(name string) bool {
+	set := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 // readDates читает «чёрные» даты из файла (по одной YYYY-MM-DD на строку; # — комментарий).

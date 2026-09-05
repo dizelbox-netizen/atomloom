@@ -898,6 +898,7 @@
           <div class="section-sub mb-1">Параметры</div>
           <h2 class="section-title mb-3">Запуск и параметры</h2>
           <pre style="font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#212529;color:#e9ecef;padding:12px 16px;border-radius:.5rem;overflow-x:auto">go run . --web --interval 60 --history 5              # web-дашборд на :8080
+go run . --gui --account main                         # графическая оболочка (сборка с -tags gui)
 go run . --ticker SBER --interval 1440 --history 30 --once   # одна рекомендация
 go run . --backtest --ticker GAZP --interval 60 --history 90 # бэктест
 go run . --trade --broker paper                              # автоторговля (paper)
@@ -923,6 +924,7 @@ go run . --trade --broker tinkoff --sandbox --token-file ... # автоторг�
             <tr><td><code>--regime / --intraday</code></td><td>true</td><td>режим рынка / внутридневной режим</td></tr>
             <tr><td><code>--rps / --retries</code></td><td>10 / 3</td><td>контроль RPS / ретраи MOEX</td></tr>
             <tr><td><code>--bt-oos / --monte-carlo</code></td><td>0.2 / 1000</td><td>OOS-доля / число симуляций</td></tr>
+            <tr><td><code>--gui</code></td><td>false</td><td>графическая оболочка: нативное окно с дашбордом (сборка <code>-tags gui</code>; порт по умолч. 8090)</td></tr>
             <tr><td><code>--trend-filter</code></td><td>0</td><td>трендовый гейт входов: окно SMA (>0), цена выше SMA — покупка</td></tr>
             <tr><td><code>--bt-trend</code></td><td>0</td><td>тот же фильтр внутри корзинного бэктеста</td></tr>
             <tr><td><code>--blackout-dates</code></td><td>—</td><td>«чёрные» даты</td></tr>

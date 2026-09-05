@@ -1322,17 +1322,10 @@ func (d *dashboard) apiAnalyticsTradesHandler(w http.ResponseWriter, r *http.Req
 	_ = json.NewEncoder(w).Encode(tr)
 }
 
-// runWeb запускает HTTP-сервер дашборда до завершения ctx.
-func runWeb(ctx context.Context, d *dashboard) {
-	d.ctx = ctx
-	go d.refreshLoop(ctx)
-
-	fmt.Printf("%sWeb-дашборд запущен%s\n", colorYellow, colorReset)
-	fmt.Printf("Откройте в браузере:   http://%s\n", d.addr)
-	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | опрос каждые %d с\n",
-		len(d.stocks), d.interval, int(d.refresh.Seconds()))
-	fmt.Printf("Портфель: %s\n", d.pf.path)
-
+// handler строит корневой http.Handler дашборда со всеми маршрутами и статикой.
+// Используется и web-режимом (--web), и графической оболочкой (--gui): единая
+// точка регистрации «контроллеров» REST-API и раздачи webui/*.
+func (d *dashboard) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.indexHandler)
 	mux.HandleFunc("/analytics", d.analyticsHandler)
@@ -1366,8 +1359,21 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
+	return mux
+}
 
-	srv := &http.Server{Addr: d.addr, Handler: mux}
+// runWeb запускает HTTP-сервер дашборда до завершения ctx.
+func runWeb(ctx context.Context, d *dashboard) {
+	d.ctx = ctx
+	go d.refreshLoop(ctx)
+
+	fmt.Printf("%sWeb-дашборд запущен%s\n", colorYellow, colorReset)
+	fmt.Printf("Откройте в браузере:   http://%s\n", d.addr)
+	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | опрос каждые %d с\n",
+		len(d.stocks), d.interval, int(d.refresh.Seconds()))
+	fmt.Printf("Портфель: %s\n", d.pf.path)
+
+	srv := &http.Server{Addr: d.addr, Handler: d.handler()}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
