@@ -1,0 +1,43 @@
+<!-- Общий сайдбар приложения: единый блок, вставляемый сервером (web.go) на всех страницах
+     (Карта рынка, Аналитика, Документация) вместо маркера-заглушки. Статичная часть —
+     «Разделы» + ссылки Аналитика/Документация; динамическая навигация по якорям страницы
+     (#sidebarNav / #canvasNav) заполняется JS самой страницы. Блок .sidebar-sections
+     скрывается на страницах без якорей-разделов (см. скрипты страниц). -->
+<aside class="sidebar d-none d-lg-flex flex-column flex-shrink-0 p-3 border-end bg-dark text-light"
+       aria-label="Разделы страницы">
+  <a href="/" class="d-flex align-items-center gap-2 mb-3 link-light text-decoration-none">
+    <i class="bi bi-graph-up-arrow fs-5"></i><span class="fs-5 fw-semibold">Разделы</span>
+  </a>
+  <div class="sidebar-sections">
+    <hr class="border-secondary">
+    <ul class="nav nav-pills flex-column gap-1 mb-auto" id="sidebarNav"></ul>
+  </div>
+  <hr class="border-secondary">
+  <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light" id="analyticsLink">
+    <i class="bi bi-bar-chart-line me-2"></i>Аналитика
+  </a>
+  <a href="/docs" class="nav-link d-flex gap-2 align-items-center text-light" id="docsLink">
+    <i class="bi bi-journal-text me-2"></i>Документация
+  </a>
+  <div class="small theme-muted px-1 mt-2">Быстрый переход по разделам</div>
+</aside>
+
+<!-- Мобильная версия сайдбара (offcanvas): содержимое то же, что в сайдбаре. -->
+<div class="offcanvas offcanvas-start bg-dark text-light" tabindex="-1" id="sidebarCanvas" aria-labelledby="sidebarCanvasLabel">
+  <div class="offcanvas-header">
+    <h5 class="offcanvas-title" id="sidebarCanvasLabel">Разделы</h5>
+    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas" aria-label="Закрыть"></button>
+  </div>
+  <div class="offcanvas-body d-flex flex-column">
+    <div class="sidebar-sections">
+      <ul class="nav nav-pills flex-column gap-1 mb-auto" id="canvasNav"></ul>
+    </div>
+    <hr class="border-secondary">
+    <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light">
+      <i class="bi bi-bar-chart-line me-2"></i>Аналитика
+    </a>
+    <a href="/docs" class="nav-link d-flex gap-2 align-items-center text-light">
+      <i class="bi bi-journal-text me-2"></i>Документация
+    </a>
+  </div>
+</div>

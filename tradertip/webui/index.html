@@ -10,38 +10,11 @@
 </head>
 <body class="d-flex flex-column min-vh-100 bg-body-tertiary sidebar-on">
 
-<!-- Сайдбар в стиле Bootstrap 5 sidebars: якоря на разделы дашборда для быстрого
-     перехода. На широких экранах — фиксирован слева; на узких прячется за кнопку-бургер
-     в шапке и открывается как offcanvas. -->
-<aside class="sidebar d-none d-lg-flex flex-column flex-shrink-0 p-3 border-end bg-dark text-light"
-       aria-label="Разделы страницы">
-  <a href="/" class="d-flex align-items-center gap-2 mb-3 link-light text-decoration-none">
-    <i class="bi bi-graph-up-arrow fs-5"></i><span class="fs-5 fw-semibold">Разделы</span>
-  </a>
-  <hr class="border-secondary">
-  <ul class="nav nav-pills flex-column mb-auto gap-1" id="sidebarNav"></ul>
-  <!-- Аналитика — в самом низу сайдбара -->
-  <hr class="border-secondary">
-  <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light" id="analyticsLink">
-    <i class="bi bi-bar-chart-line me-2"></i>Аналитика
-  </a>
-  <div class="small theme-muted px-1 mt-2">Быстрый переход по блокам дашборда</div>
-</aside>
-
-<!-- Мобильная версия сайдбара (offcanvas): содержимое то же, что в сайдбаре. -->
-<div class="offcanvas offcanvas-start bg-dark text-light" tabindex="-1" id="sidebarCanvas" aria-labelledby="sidebarCanvasLabel">
-  <div class="offcanvas-header">
-    <h5 class="offcanvas-title" id="sidebarCanvasLabel">Разделы</h5>
-    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas" aria-label="Закрыть"></button>
-  </div>
-  <div class="offcanvas-body d-flex flex-column">
-    <ul class="nav nav-pills flex-column gap-1 mb-auto" id="canvasNav"></ul>
-    <hr class="border-secondary">
-    <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light">
-      <i class="bi bi-bar-chart-line me-2"></i>Аналитика
-    </a>
-  </div>
-</div>
+<!-- Общий сайдбар приложения: единый блок шаблона, используемый во всех разделах
+     (Карта рынка, Аналитика, Документация); сервер вставляет его в web.go на место
+     маркера-заглушки ниже. На широких экранах — фиксирован слева; на узких скрыт и
+     открывается кнопкой-бургером в шапке как offcanvas. -->
+<!--SIDEBAR-->
 
 <header class="dark-hero border-bottom mb-3">
   <!-- Верхняя строка: мачт-заголовок в стиле Bootstrap Blog (крупный заголовок по центру,

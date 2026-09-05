@@ -67,6 +67,25 @@ var indexHTML string
 //go:embed webui/analytics.html
 var analyticsHTML string
 
+//go:embed webui/docs.html
+var docsHTML string
+
+//go:embed webui/sidebar.html
+var sidebarHTML string
+
+// sidebarMarker — маркер, на место которого в страницу вставляется общий блок сайдбара
+// (webui/sidebar.html). Так один и тот же блок шаблона переиспользуется на всех страницах:
+// Карта рынка (/), Аналитика (/analytics) и Документация (/docs).
+const sidebarMarker = "<!--SIDEBAR-->"
+
+// pageWithSidebar подставляет общий сайдбар вместо маркера в страницу.
+func pageWithSidebar(page string) string {
+	if !strings.Contains(page, sidebarMarker) {
+		return page
+	}
+	return strings.Replace(page, sidebarMarker, sidebarHTML, 1)
+}
+
 //go:embed webui/custom.css
 var customCSS string
 
@@ -211,7 +230,7 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 
 func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(indexHTML))
+	_, _ = w.Write([]byte(pageWithSidebar(indexHTML)))
 }
 
 // SetTradesStore подключает хранилище закрытых сделок запущенного аккаунта
@@ -227,7 +246,14 @@ func (d *dashboard) SetNewsAnalyzer(n *news.Analyzer) { d.newsAn = n }
 
 func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(analyticsHTML))
+	_, _ = w.Write([]byte(pageWithSidebar(analyticsHTML)))
+}
+
+// docsHandler отдаёт встроенную страницу «Документация» (статический технический
+// справочник по всем подсистемам программы).
+func (d *dashboard) docsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(pageWithSidebar(docsHTML)))
 }
 
 func (d *dashboard) apiQuotesHandler(w http.ResponseWriter, r *http.Request) {
@@ -1308,6 +1334,7 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.indexHandler)
 	mux.HandleFunc("/analytics", d.analyticsHandler)
+	mux.HandleFunc("/docs", d.docsHandler)
 	// Статика: Bootstrap-ассеты и пользовательский CSS (отдаются с /assets/...).
 	sub, err := fs.Sub(assetsFS, "webui/assets")
 	if err == nil {
