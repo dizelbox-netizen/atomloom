@@ -425,8 +425,9 @@
             <li>иначе <b>Trend</b> при <code>|slope| ≥ 0.01</code>, <b>Range</b> — иначе (<code>SizeFactor = 1</code>);</li>
             <li>при <code>n &lt; 30</code> — <b>Unknown</b>.</li>
           </ul>
-          <p class="mb-0 small text-secondary">Режим и <code>SizeFactor</code> используются движком (умножает риск-размер позиции)
-            и сохраняются в сделках для обучения модели.</p>
+          <p class="mb-0 small text-secondary">Режим и <code>SizeFactor</code> используются движком и корзинным бэктестом
+            (умножает риск-размер позиции — в «волатильном» состоянии позиция вдвое меньше) и сохраняются в сделках
+            для обучения модели.</p>
         </div></div>
       </section>
 
@@ -536,6 +537,10 @@
           <p class="mt-2">Прогон стратегии по историческим свечам с учётом издержек (<code>execution</code>),
             расчёт метрик, out-of-sample проверка и Monte Carlo симуляции. Режимы: <code>--backtest</code> (по бумагам),
             <code>--backtest-basket</code> (корзинный по правилам движка), <code>--monte-carlo</code>.</p>
+          <p class="small text-secondary">Достоверность метрик: profit factor считается по чистым доходностям сделок
+            с комиссией на вход и выход (раньше в знаменателе не хватало количества — каждая сделка выглядела
+            «прибыльной» и PF был всегда ∞); внутридневной режим на дневных свечах не вырождается в «купил и сразу
+            продал» в одном баре (guard <code>justBought</code>).</p>
           <div class="section-sub mb-1">Метрики (<code>Report</code>)</div>
           <div class="row g-2 mb-3">
             <div class="col-6 col-md-3"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-2 text-center">
@@ -561,6 +566,14 @@
               <code>risk.PositionSize</code>, trailing-стоп, cooldown, маркетибельные лимитки
               (<code>BuyBias/SellBias = --buy-buffer/--sell-buffer = 0.002</code>), внутридневной выход в конце дня
               (порог <code>hurdle = 1 + 2·(comm+spread+slippage)</code>), издержки комиссией.</li>
+            <li><b>Трендовый фильтр</b> (<code>--bt-trend</code> / в движке <code>--trend-filter</code>): если включён,
+              новая длинная позиция открывается только при цене выше долгой SMA
+              (<code>SMA(TrendBars)</code>, напр. 100–200) — отсекаются входы «в падающий нож». Замер по корзине
+              76 бумаг за 2.5 года улучшил доходность с −34.8% до −25.77% и снизил max drawdown с 41.8% до 28.96%.</li>
+            <li><b>Режим рынка в корзине</b> (<code>--regime</code>): симулятор теперь учитывает <code>SizeFactor</code>
+              как и движок (<code>engine.go</code>): в «волатильном» режиме (VolPercentile ≥ 0.7) размер позиции режется
+              в 2 раза — раньше корзинный бэктест игнорировал этот блок, и результаты не отражали реальную торговлю
+              при включённом режиме (разрыв верности, закрыт в v14).</li>
             <li><b>Sharpe</b> — годовой: <code>mean/std·√252</code> по дневным лог-доходностям; внутридневной режим
               закрывает позицию на последней свече дня.</li>
           </ul>
@@ -606,7 +619,9 @@
                 <li><b>Стоп-лосс</b> — <code>Price ≤ StopLoss</code>: продать всё по рынку («стоп-лосс»).</li>
                 <li><b>Тейк-профит</b> — <code>Price ≥ TakeProfit</code> (если включён): продать всё.</li>
                 <li><b>Сигнал продажи</b> — <code>sig==Sell</code>: продать удержанное по <code>SellLimit</code>.</li>
-                <li><b>Сигнал покупки</b> — <code>sig==Buy &amp;&amp; Score&gt;0</code> + cooldown:
+                <li><b>Сигнал покупки</b> — <code>sig==Buy &amp;&amp; Score&gt;0</code>; при включённом трендовом фильтре
+                  (<code>--trend-filter</code>) дополнительно требуется <code>TrendOK</code> (цена выше долгой SMA —
+                  иначе вход «в падающий нож» пропускается) + cooldown:
                   <code>budget = free·MaxShare</code>, <code>shares = floor(budget/price/lot)·lot</code>.</li>
               </ol>
             </div></div></div>
@@ -908,6 +923,8 @@ go run . --trade --broker tinkoff --sandbox --token-file ... # автоторг�
             <tr><td><code>--regime / --intraday</code></td><td>true</td><td>режим рынка / внутридневной режим</td></tr>
             <tr><td><code>--rps / --retries</code></td><td>10 / 3</td><td>контроль RPS / ретраи MOEX</td></tr>
             <tr><td><code>--bt-oos / --monte-carlo</code></td><td>0.2 / 1000</td><td>OOS-доля / число симуляций</td></tr>
+            <tr><td><code>--trend-filter</code></td><td>0</td><td>трендовый гейт входов: окно SMA (>0), цена выше SMA — покупка</td></tr>
+            <tr><td><code>--bt-trend</code></td><td>0</td><td>тот же фильтр внутри корзинного бэктеста</td></tr>
             <tr><td><code>--blackout-dates</code></td><td>—</td><td>«чёрные» даты</td></tr>
           </tbody></table></div>
         </div></div>
