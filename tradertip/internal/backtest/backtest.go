@@ -104,9 +104,13 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	// closeOut закрывает позицию по цене i-й свечи (выходной день), считает
 	// метрики сделки и освобождает капитал. Используется на сигнале продажи,
 	// на последней свече истории и на внутридневном принудительном выходе.
+	// Возврат — доходность на вложенный капитал (с комиссией на вход и выход),
+	// т.е. на entry*shares, как и в roe(); раньше в знаменателе не хватало
+	// множителя shares, из-за чего каждая сделка выглядела «прибыльной» и
+	// profit factor всегда был бесконечным.
 	closeOut := func(i int) {
 		proceeds := shares * prices[i] * (1 - p.Cost.CommissionPct)
-		ret := (proceeds/(entry+entry*p.Cost.CommissionPct) - 1) * 100
+		ret := (proceeds/(entry*shares*(1+p.Cost.CommissionPct)) - 1) * 100
 		if ret > 0 {
 			grossProfit += ret
 		} else {
@@ -130,6 +134,10 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 
 	for i := range prices {
 		sig, _, _ := strategy.Evaluate(ind, cs[:i+1])
+		// Признак покупки в текущем баре: позицию, только что открытую на
+		// последней свече дня, внутридневной выход не закрывает в том же баре
+		// (иначе сделка вырождается в «купил и сразу продал» с двойной комиссией).
+		justBought := false
 
 		switch {
 		case !inTrade && sig == strategy.Buy:
@@ -137,13 +145,15 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 			shares = cash / (prices[i] * (1 + p.Cost.CommissionPct))
 			cash = 0
 			inTrade = true
+			justBought = true
 		case inTrade && sig == strategy.Sell:
 			closeOut(i)
 		}
 
 		// Внутридневной режим «максимального выхода до закрытия дня»: позиция,
 		// которую не держим через ночь, закрывается на последней свече дня.
-		if inTrade && p.Intraday && !p.HoldOvernight && eod[i] {
+		// Открытая только что (justBought), она ещё не «прошла день» — не трогаем.
+		if inTrade && !justBought && p.Intraday && !p.HoldOvernight && eod[i] {
 			closeOut(i)
 		}
 
@@ -218,15 +228,18 @@ func collectTrades(ind interface{}, candles []moex.Candle, p Params) []Trade {
 
 	for i := range prices {
 		sig, _, _ := strategy.Evaluate(ind, cs[:i+1])
+		justBought := false
 		switch {
 		case !inTrade && sig == strategy.Buy:
 			entry = prices[i]
 			entryIdx = i
 			inTrade = true
+			justBought = true
 		case inTrade && sig == strategy.Sell:
 			close(i)
 		}
-		if inTrade && p.Intraday && !p.HoldOvernight && eod[i] {
+		// Внутридневной выход не трогает позицию, открытую в том же баре.
+		if inTrade && !justBought && p.Intraday && !p.HoldOvernight && eod[i] {
 			close(i)
 		}
 	}

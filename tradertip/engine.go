@@ -53,6 +53,9 @@ type EngineConfig struct {
 	// Manual — не исполнять заявки автоматически, а выводить их в список
 	// «предложенных» и ждать ручного подтверждения в веб-интерфейсе.
 	Manual bool
+	// TrendBars — трендовый фильтр НОВЫХ покупок: при > 0 открывать длинные позиции
+	// только при цене выше SMA(TrendBars) (не «ловить падающие ножи»). 0 — выключено.
+	TrendBars int
 }
 
 // PendingOrder — заявка, предложенная движком (в ручном режиме — на
@@ -394,6 +397,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 
 		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
 		if held == 0 && sig == strategy.Buy && q.Score > 0 {
+			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
+			// (избегаем «падения ножей»), если он включён.
+			if cfg.TrendBars > 0 && !q.TrendOK {
+				continue
+			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
 				continue // ещё не прошёл интервал между покупками
 			}
@@ -423,7 +431,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
-	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars)
 	posList, err := e.br.Positions()
 	if err != nil {
 		log.Printf("[engine] позиции: %v", err)
@@ -1349,7 +1357,7 @@ func arrow(buy bool) string {
 // fetchAllQuotes — параллельно загружает свечи по всем бумагам и считает
 // baseQuote (цену, сигнал, балл, стоп/цель, лимиты).
 func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars int) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := time.Now().AddDate(0, 0, -daysBack)
@@ -1363,7 +1371,7 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Error: err.Error()}
 				return
 			}
-			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf)
+			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars)
 		}(i, s)
 	}
 	wg.Wait()

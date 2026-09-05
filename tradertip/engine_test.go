@@ -55,6 +55,27 @@ func TestDecideNoBuyWithoutFreeCapital(t *testing.T) {
 	}
 }
 
+func TestDecideTrendFilterBlocksBuyBelowSMA(t *testing.T) {
+	// Фильтр включён (TrendBars>0) и тренд «вниз» (TrendOK=false) → покупка заблокирована.
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.TrendOK = false
+	cfg := EngineConfig{MaxShare: 0.2, TrendBars: 100}
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+		t.Fatalf("при TrendOK=false покупка не должна пройти, получили %+v", acts)
+	}
+	// При TrendOK=true — проходит.
+	q.TrendOK = true
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 1 {
+		t.Fatalf("при TrendOK=true ожидали покупку, получили %d", len(acts))
+	}
+	// Фильтр выключен (TrendBars==0) — покупка идёт независимо от TrendOK.
+	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	q2.TrendOK = false
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q2}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 1 {
+		t.Fatalf("при TrendBars==0 фильтр не применять, получили %d", len(acts))
+	}
+}
+
 func TestDecideNoReBuyWhenHeld(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}

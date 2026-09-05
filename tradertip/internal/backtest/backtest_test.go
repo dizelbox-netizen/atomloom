@@ -58,15 +58,32 @@ func TestRunHasOOS(t *testing.T) {
 	}
 }
 
+// intradayCandles строит внутридневные свечи: days торговых дней по perDay баров.
+func intradayCandles(start, step float64, days, perDay int) []moex.Candle {
+	var out []moex.Candle
+	price := start
+	for d := 0; d < days; d++ {
+		t := time.Date(2020, 1, 1, 10, 0, 0, 0, time.UTC).AddDate(0, 0, d)
+		for k := 0; k < perDay; k++ {
+			out = append(out, moex.Candle{Close: price, Begin: t})
+			price += step
+			t = t.Add(30 * time.Minute)
+		}
+	}
+	return out
+}
+
 func TestIntradayForceCloseAtEndOfDay(t *testing.T) {
-	candles := dailyCandles(100, 1, 10) // 10 отдельных торговых дней
+	// 3 торговых дня по 4 свечи. alwaysBuy открывает позицию утром; внутридневной
+	// режим закрывает её в конце каждого дня → по одной сделке на день.
+	candles := intradayCandles(100, 1, 3, 4)
 	p := Params{Initial: 100_000, Cost: execution.CostModel{CommissionPct: 0.001}, Intraday: true}
 	rep := Run(alwaysBuy{}, candles, p)
-	// alwaysBuy переоткрывает позицию каждый день, внутридневной режим закрывает
-	// её в конце того же дня → сделок должно быть много (≈ число дней).
-	if rep.Full.Trades < 8 {
-		t.Fatalf("внутридневной режим должен закрывать позицию в конце дня, got %d сделок", rep.Full.Trades)
+	if rep.Full.Trades != 3 {
+		t.Fatalf("внутридневной режим должен дать по одной сделке на день, got %d", rep.Full.Trades)
 	}
+	// Позиция, открытая в последней свече дня, не должна закрываться в том же баре
+	// (вырожденная сделка «купил-продал» с двойной комиссией).
 	// Без внутридневного режима — одна сквозная сделка на весь период.
 	rep2 := Run(alwaysBuy{}, candles, Params{Initial: 100_000, Cost: execution.CostModel{CommissionPct: 0.001}})
 	if rep2.Full.Trades != 1 {
@@ -75,11 +92,17 @@ func TestIntradayForceCloseAtEndOfDay(t *testing.T) {
 }
 
 func TestIntradayVSCountMatchesCollect(t *testing.T) {
-	candles := dailyCandles(100, 1, 10)
+	candles := intradayCandles(100, 1, 3, 4)
 	p := Params{Initial: 100_000, Cost: execution.CostModel{CommissionPct: 0.001}, Intraday: true}
 	tr := collectTrades(alwaysBuy{}, candles, p)
-	if len(tr) != 10 {
-		t.Fatalf("внутридневной выход должен дать сделки для каждого дня, got %d", len(tr))
+	if len(tr) != 3 {
+		t.Fatalf("внутридневной выход должен дать по одной сделке на день, got %d", len(tr))
+	}
+	// Сделка не должна открываться и закрываться в одном и том же баре.
+	for _, trd := range tr {
+		if trd.ExitTime == trd.EntryTime {
+			t.Fatalf("сделка открыта и закрыта в одном баре: %d", trd.EntryTime)
+		}
 	}
 }
 

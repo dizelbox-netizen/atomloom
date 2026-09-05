@@ -56,6 +56,11 @@ type Quote struct {
 	// и служат признаками для самообучаемой модели.
 	Indicators []float64 `json:"indicators,omitempty"`
 
+	// TrendOK — цена выше долгой SMA(trendBars): разрешён ли НОВЫЙ длинный вход
+	// по трендовому фильтру (не «ловить падающие ножи»). true при trendBars==0
+	// (фильтр выключен) или недостатке данных.
+	TrendOK bool `json:"-"`
+
 	// Url — страница бумаги для покупки в Т-Инвестициях (открывается по клику).
 	Url   string `json:"url"`
 	Error string `json:"error,omitempty"`
@@ -64,7 +69,8 @@ type Quote struct {
 // baseQuote считает цену, балл и сырой сигнал стратегии (без учёта портфеля).
 // ind — любая стратегия (legacy ряд цен закрытия или свечная OHLC+объём);
 // единообразно вызывается через strategy.Evaluate со свечами.
-func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64) Quote {
+// trendBars > 0 — включает трендовый фильтр новых входов: q.TrendOK = цена выше SMA(trendBars).
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars int) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -100,6 +106,14 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		q.Volatility = v * 100 // %
 		q.StopLoss = roundPrice(last * (1 - 2*v))
 		q.TakeProfit = roundPrice(last * (1 + 3*v))
+	}
+	// Трендовый фильтр новых входов (не «ловить падающие ножи»): цена выше SMA(trendBars).
+	// При trendBars==0 или недостатке данных фильтр считается разрешённым.
+	q.TrendOK = true
+	if trendBars > 0 && len(prices) >= trendBars {
+		if sma := strategy.SMA(prices, trendBars); !math.IsNaN(sma) {
+			q.TrendOK = last > sma
+		}
 	}
 	q.Url = "https://www.tinkoff.ru/invest/stocks/" + s.TinkoffTicker() + "/"
 	// Режим рынка для адаптации (тренд/боковик/волатильность) и множитель размера.

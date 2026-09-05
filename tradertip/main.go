@@ -119,6 +119,9 @@ func main() {
 	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
 	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
 	minStopPct := flag.Float64("min-stop-pct", 0.008, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
+	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
+	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
+	trendFilter := flag.Int("trend-filter", 0, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -129,6 +132,7 @@ func main() {
 	btYears := flag.Int("backtest-years", 10, "глубина бэктеста в годах (дневные свечи, --backtest)")
 	btOOS := flag.Float64("bt-oos", 0.2, "доля истории для out-of-sample проверки")
 	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
+	btTrend := flag.Int("bt-trend", 0, "трендовый фильтр новых входов в корзинном бэктесте: >0 — покупать только выше SMA(N); 0 — выключено")
 
 	// 🔍 Аудит: прогон всех 4 блоков на реальных данных (по умолчанию полгода, 100 ликвидных).
 	auditFlag := flag.Bool("audit", false, "аудит: прогнать реальные данные за период по 100 наиболее ликвидным акциям через все 4 блока, проверить корректность и сформировать отчёт")
@@ -268,6 +272,7 @@ func main() {
 		Trailing:   *trailFlag,
 		MinStopPct: *minStopPct,
 		Manual:     *executeMode != "auto",
+		TrendBars:  *trendFilter,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем
@@ -462,7 +467,7 @@ func main() {
 			go runTrade(ctx, client, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *buyBuffer, *sellBuffer, *addr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
@@ -520,10 +525,11 @@ func main() {
 				if *btOOS > 0 {
 					params.OOSFrac = *btOOS
 				}
-				if *intradayFlag {
-					params.Intraday = true
-					params.HoldOvernight = holdOvernight(*intradayHold, s.Ticker)
-				}
+				// --backtest всегда работает на дневных свечах (интервал 1440), поэтому
+				// внутридневной режим (принудительный выход в конце дня) к нему не
+				// применяется: на дневном баре он вырождал торговлю в мгновенные
+				// «купил-продал» с двойной комиссией. Intraday осмыслен только в
+				// корзинном бэктесте --backtest-basket на внутридневном интервале.
 				outs[i].res = backtest.Run(ind, candles, params)
 				outs[i].candles = len(candles)
 			}()
@@ -636,6 +642,8 @@ func main() {
 			BuyBias:       *buyBuffer,
 			SellBias:      *sellBuffer,
 			Cooldown:      cooldownBars,
+			TrendBars:     *btTrend,
+			Regime:        *regimeFlag,
 		})
 		printReport(res.Full)
 		fmt.Printf("Просимуллировано шагов: %d | сделок: %d\n", res.Dates, len(res.Trades))

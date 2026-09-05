@@ -13,6 +13,7 @@ import (
 
 	"tradertip/internal/execution"
 	"tradertip/internal/moex"
+	"tradertip/internal/regime"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
@@ -36,6 +37,14 @@ type BasketParams struct {
 	BuyBias       float64             // запас выше рынка для покупки (маркетибельная лимитка)
 	SellBias      float64             // запас ниже рынка для продажи
 	Cooldown      int                 // мин. баров между покупками одной бумаги
+	// TrendBars — трендовый фильтр на НОВЫЕ входы: если > 0, новая длинная позиция
+	// открывается только при цене выше SMA(TrendBars) (не «ловить падающие ножи»).
+	// 0 — фильтр выключен (текущее поведение).
+	TrendBars int
+	// Regime — учитывать режим рынка (internal/regime) при размере позиции, как это
+	// делает движок (engine.go: SizeFactor уменьшает размер в «волатильном» режиме).
+	// false — выключено (текущее поведение корзинного прогона).
+	Regime bool
 }
 
 // BasketResult — итог корзинного прогона.
@@ -230,11 +239,25 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
 				continue
 			}
+			// Трендовый фильтр: не покупаем, пока цена ниже долгой SMA — отсекаем входы
+			// «в падающий нож». При недостатке данных фильтр не применяем.
+			if p.TrendBars > 0 && len(st.prices) >= p.TrendBars {
+				if sma := strategy.SMA(st.prices, p.TrendBars); !math.IsNaN(sma) && b.p < sma {
+					continue
+				}
+			}
 			if cash <= 0 {
 				continue
 			}
 			stopDist := stopDistOf(st)
 			shares, _ := rk.PositionSize(b.p, stopDist, cash, equityTotal())
+			// Режим рынка режет размер в «волатильном» состоянии — как в движке
+			// (engine.go: SizeFactor). Повтор памятки: до округления до лота.
+			if p.Regime && len(st.prices) >= 30 {
+				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
+					shares = int(float64(shares) * rg.SizeFactor)
+				}
+			}
 			if l := lotOf[b.k]; l > 1 {
 				shares = (shares / l) * l
 			}

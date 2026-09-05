@@ -65,6 +65,71 @@ func TestBasketTradesAndProfit(t *testing.T) {
 	}
 }
 
+// buyOnce — стратегия для теста режима: держится, на 46-м баре покупает один раз
+// и дальше держит (без продаж), чтобы мерить размер открытой позиции по equity.
+type buyOnce struct{}
+
+func (buyOnce) Signal(prices []float64) (strategy.Signal, string) {
+	switch {
+	case len(prices) < 46:
+		return strategy.Hold, ""
+	case len(prices) == 46:
+		return strategy.Buy, ""
+	}
+	return strategy.Hold, ""
+}
+
+// TestBasketRegimeCutsSize проверяет, что флаг Regime режет размер позиции в
+// «волатильном» режиме (SizeFactor 0.5), как это делает движок (engine.go),
+// — а не игнорируется корзинным бэктестом (бывший пробел верности).
+// Сценарий: сперва спокойный участок, затем бурный (высокая реализованная
+// волатильность → режим «волатильность»), покупка на 46-м баре, дальше крутой
+// рост. Меньший размер позиции (Regime=true) даёт строго меньшую финальную
+// стоимость при том же росте цены.
+func TestBasketRegimeCutsSize(t *testing.T) {
+	var prices []float64
+	for i := 0; i < 34; i++ { // спокойный участок: плавный подъём, низкая волатильность
+		prices = append(prices, 100+float64(i))
+	}
+	for i := 0; i < 12; i++ { // бурный участок: резкие качели 134/146
+		if i%2 == 0 {
+			prices = append(prices, 134)
+		} else {
+			prices = append(prices, 146)
+		}
+	}
+	px := 130.0
+	for i := 0; i < 14; i++ { // крутой рост после точки покупки
+		px += 5
+		prices = append(prices, px)
+	}
+	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles(prices, start)}}
+	base := BasketParams{
+		Initial:  100_000,
+		Cost:     execution.Default(),
+		Risk:     risk.DefaultConfig(),
+		BuyBias:  0.002,
+		SellBias: 0.002,
+	}
+
+	off := RunBasket(buyOnce{}, stocks, base)
+	withRegime := RunBasket(buyOnce{}, stocks, func() BasketParams {
+		p := base
+		p.Regime = true
+		return p
+	}())
+
+	if off.Full.Capital <= 100_000 {
+		t.Fatalf("при росте и полном размере позиция должна быть прибыльной, capital=%.2f", off.Full.Capital)
+	}
+	// Режим режет размер → при том же росте меньше сделанный капитал.
+	if withRegime.Full.Capital >= off.Full.Capital {
+		t.Fatalf("Regime:true должен сократить вложенный капитал в волатильном режиме: off=%.2f on=%.2f",
+			off.Full.Capital, withRegime.Full.Capital)
+	}
+}
+
 func TestBasketIntradayExitsDaily(t *testing.T) {
 	prices := []float64{100, 101, 102, 103, 104} // каждый день +1
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)

@@ -115,6 +115,7 @@ type dashboard struct {
 	refresh  time.Duration
 	interval int
 	history  int
+	trendBars int // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
 	buyBuf   float64
 	sellBuf  float64
 	addr     string
@@ -129,23 +130,24 @@ type dashboard struct {
 }
 
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
-	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history int, buyBuf, sellBuf float64, addr string) *dashboard {
+	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars int, buyBuf, sellBuf float64, addr string) *dashboard {
 	return &dashboard{
-		stocks:    stocks,
-		client:    client,
-		ind:       ind,
-		pf:        pf,
-		br:        br,
-		jn:        jn,
-		eng:       eng,
-		account:   account,
-		refresh:   time.Duration(refreshSec) * time.Second,
-		interval:  interval,
-		history:   history,
-		buyBuf:    buyBuf,
-		sellBuf:   sellBuf,
-		addr:      addr,
-		histCache: make(map[string]histEntry),
+		stocks:     stocks,
+		client:     client,
+		ind:        ind,
+		pf:         pf,
+		br:         br,
+		jn:         jn,
+		eng:        eng,
+		account:    account,
+		refresh:    time.Duration(refreshSec) * time.Second,
+		interval:   interval,
+		history:    history,
+		trendBars:  trendBars,
+		buyBuf:     buyBuf,
+		sellBuf:    sellBuf,
+		addr:       addr,
+		histCache:  make(map[string]histEntry),
 	}
 }
 
@@ -216,7 +218,7 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Error: err.Error()}
 				return
 			}
-			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf)
+			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars)
 		}(i, s)
 	}
 	wg.Wait()
