@@ -58,12 +58,8 @@ const (
 
 func main() {
 	interval := flag.Int("interval", 1, "интервал свечи в минутах (1 — внутридневной, 60 — часовой, 1440 — дневной)")
-	fast := flag.Int("fast", 9, "период быстрой скользящей средней")
-	slow := flag.Int("slow", 21, "период медленной скользящей средней")
-	rsiPeriod := flag.Int("rsi", 14, "период RSI")
 	refresh := flag.Int("refresh", 30, "период опроса в секундах")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
-	strategyName := flag.String("strategy", "composite", "стратегия: composite | combined | macd | bollinger")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
@@ -92,7 +88,8 @@ func main() {
 	modelFlag := flag.Bool("model", true, "включить самообучаемый анализатор истории сделок (нейросеть)")
 
 	// 📰 Анализатор новостного фона (РФ 80% / СНГ 10% / мир 10%).
-	newsFlag := flag.Bool("news", true, "включить фоновый анализатор новостного фона")
+	newsFlag := flag.Bool("news", true, "включить анализатор новостного фона (смещение к рекомендациям)")
+	newsIndexFlag := flag.Bool("news-index", true, "включить индексатор новостей — сбор из агрегаторов (обычно одного запуска достаточно — в остальных укажите --news-index=false)")
 	newsdataDir := flag.String("newsdata", "newsdata", "каталог хранения новостей и весов сети (newsdata/ГГГГ/ММ/ДД.json)")
 	newsSources := flag.String("news-sources", "newsdata/sources.json", "файл конфигурации источников-агрегаторов")
 
@@ -134,12 +131,14 @@ func main() {
 	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
 	flag.Parse()
 
-	debugEnabled = *debugFlag // включаем подробный лог, если задан --debug
-
-	if *fast >= *slow {
-		fmt.Println("параметр -fast должен быть меньше -slow")
+	// Идентификатор счёта обязателен: по нему разделяется хранение сделок
+	// (data/<аккаунт>/…) и статистика «Аналитики».
+	if *account == "" {
+		fmt.Fprintln(os.Stderr, "параметр --account обязателен: укажите идентификатор счёта (например --account main или --account sandbox)")
 		os.Exit(2)
 	}
+
+	debugEnabled = *debugFlag // включаем подробный лог, если задан --debug
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -178,20 +177,10 @@ func main() {
 		iday = intraday.New(idayCfg)
 	}
 
-	var ind strategy.Indicator
-	switch *strategyName {
-	case "composite":
-		ind = strategy.NewComposite()
-	case "combined":
-		ind = &strategy.Combined{Fast: *fast, Slow: *slow, RSI: *rsiPeriod}
-	case "macd":
-		ind = strategy.NewMACD()
-	case "bollinger":
-		ind = strategy.NewBollinger()
-	default:
-		fmt.Printf("неизвестная стратегия %q (допустимо: composite, combined, macd, bollinger)\n", *strategyName)
-		os.Exit(2)
-	}
+	// Единственная стратегия программы — композитная: средневзвешенная рекомендация
+	// по всем доступным индикаторам (6 ценовых + 8 свечных) с равными весами, без
+	// выбора отдельной стратегии.
+	ind := strategy.NewComposite()
 
 	// Список акций грузим всегда: по нему работают web-дашборд, автоторговля и бэктест.
 	stocks, err := loadStocks(*configPath)
@@ -201,8 +190,8 @@ func main() {
 	}
 
 	fmt.Printf("%sОнлайн-советник tradertip%s\n", colorYellow, colorReset)
-	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | стратегия: %s | опрос каждые %d с\n\n",
-		len(stocks), *interval, *strategyName, *refresh)
+	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | индикатор: композит всех (14) с равными весами | опрос каждые %d с\n\n",
+		len(stocks), *interval, *refresh)
 
 	var br broker.Broker
 	var jn *broker.Journal
@@ -282,12 +271,21 @@ func main() {
 		}
 	}
 
-	// 📈 Хранилище закрытых сделок (data/) и самообучаемый анализатор истории.
-	// Хранилище создаём и в web-режиме (даже без --trade) — для просмотра накопленной
+	// 📈 Хранилища закрытых сделок и самообучаемый анализатор истории.
+	// Сделки каждого аккаунта хранятся отдельно: data/<аккаунт>/ГГГГ/ММ/ДД.json.
+	//  - accountTS — сделки ЗАПУЩЕННОГО аккаунта (учёт и страница «Аналитика»);
+	//  - allTS — ВСЕ аккаунты (data/), источник для обучения модели и нейросети.
+	// Хранилища создаём и в web-режиме (даже без --trade) — для просмотра накопленной
 	// аналитики и обучения модели.
-	var ts *trades.Store
+	var accountTS, allTS *trades.Store
 	if *webFlag || *tradeFlag {
-		ts, err = trades.NewStore(*dataDir)
+		acct := sanitizeAccount(*account)
+		accountTS, err = trades.NewStore(filepath.Join(*dataDir, acct))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		allTS, err = trades.NewStore(*dataDir)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -295,7 +293,7 @@ func main() {
 	}
 	var an *model.Analyzer
 	if *modelFlag {
-		if ts == nil {
+		if accountTS == nil {
 			fmt.Fprintln(os.Stderr, "предупреждение: --model требует указанный --data (хранилище недоступно)")
 		} else {
 			an, err = model.NewAnalyzer(filepath.Join(*dataDir, "model.json"))
@@ -304,8 +302,8 @@ func main() {
 				os.Exit(1)
 			}
 			fmt.Fprintf(os.Stderr, "Самообучаемый анализатор включён (нейросеть + статистика).\n")
-			// Фоновая дообучение на всей истории сделок.
-			go learnLoop(ctx, ts, an)
+			// Фоновая дообучение модели на данных ВСЕХ аккаунтов.
+			go learnLoop(ctx, allTS, an)
 		}
 	}
 
@@ -333,8 +331,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Анализатор новостного фона включён (РФ %.0f%% / СНГ %.0f%% / мир %.0f%%).\n",
 			rf["ru"]*100, rf["cis"]*100, rf["world"]*100)
 		httpClient := &http.Client{Timeout: 15 * time.Second}
-		// Фоновый цикл опроса агрегаторов (каждые 5 минут).
-		go newsLoop(ctx, nan, httpClient)
+		if *newsIndexFlag {
+			// Индексатор: качает новости из агрегаторов и пишет в newsdata/.
+			// Обычно достаточно одного такого запуска (одного инстанса).
+			fmt.Fprintf(os.Stderr, "Индексатор новостей включён: сбор новостей из агрегаторов.\n")
+			go newsLoop(ctx, nan, httpClient)
+		} else {
+			// Только анализ: периодически перечитываем newsdata/, собранное
+			// индексатором в другом запуске (без обращения к сети).
+			go newsReloadLoop(ctx, nan)
+		}
 	}
 
 	// ── Подробный отчёт о запущенной конфигурации ───────────────────────────
@@ -380,8 +386,8 @@ func main() {
 	fmt.Println("───────────────────────────")
 	fmt.Printf("%s██ Стартовая конфигурация%s\n", colorYellow, colorReset)
 	fmt.Printf("Режим: %s\n", mode)
-	fmt.Printf("Стратегия: %s | свеча: %d мин | история: %d дн | опрос: %d с\n",
-		*strategyName, *interval, *daysBack, *refresh)
+	fmt.Printf("Индикатор: композит всех (14), равные веса | свеча: %d мин | история: %d дн | опрос: %d с\n",
+		*interval, *daysBack, *refresh)
 	fmt.Printf("Бумаг в списке: %d | конфиг: %s\n", len(stocks), *configPath)
 	fmt.Printf("Брокер: %s | исполнение: %s\n", brokerLine, execDesc)
 	fmt.Printf("Комиссия: %.3f%% | спред: %.3f%% | скольжение: %.3f%%\n",
@@ -391,6 +397,10 @@ func main() {
 	fmt.Printf("Стоп/тейк: %s | пауза между покупками: %v\n",
 		volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), *cooldown)
 	fmt.Printf("Внутридневной режим: %s\n", intraDesc)
+	if accountTS != nil {
+		fmt.Printf("Счёт: %s | сделки аккаунта: %s | модель (все счета): %s\n",
+			*account, accountTS.Dir(), filepath.Join(*dataDir, "model.json"))
+	}
 
 	var onFlags []string
 	if *tradeFlag {
@@ -408,6 +418,9 @@ func main() {
 	if *newsFlag && nan != nil {
 		onFlags = append(onFlags, "анализатор новостного фона")
 	}
+	if *newsIndexFlag && nan != nil {
+		onFlags = append(onFlags, "индексатор новостей (сбор)")
+	}
 	if *sandbox && *brokerKind == "tinkoff" {
 		onFlags = append(onFlags, "песочница")
 	}
@@ -422,7 +435,7 @@ func main() {
 		if *tradeFlag && br != nil {
 			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 			eng.SetIntraday(iday)
-			eng.SetTrades(ts)
+			eng.SetTrades(accountTS)
 			eng.SetModel(an)
 			eng.SetNewsAnalyzer(nan)
 			if pf != nil {
@@ -436,8 +449,9 @@ func main() {
 			go runTrade(ctx, client, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
-		d.SetTradesStore(ts)
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *buyBuffer, *sellBuffer, *addr)
+		d.SetTradesStore(accountTS)
+		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
 		runWeb(ctx, d)
 		return
@@ -447,7 +461,7 @@ func main() {
 	if *tradeFlag && br != nil {
 		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 		eng.SetIntraday(iday)
-		eng.SetTrades(ts)
+		eng.SetTrades(accountTS)
 		eng.SetModel(an)
 		eng.SetNewsAnalyzer(nan)
 		if pf != nil {
@@ -765,4 +779,47 @@ func newsLoop(ctx context.Context, an *news.Analyzer, client *http.Client) {
 			an.Refresh(ctx, client)
 		}
 	}
+}
+
+// newsReloadLoop — периодическое перечитывание хранилища новостей для анализатора,
+// который НЕ запускает индексатор (--news-index=false): он подхватывает свежие новости,
+// собранные индексатором в другом запуске. Без сети; дедупликация по seen в Analyzer
+// не даёт задвоить статьи.
+func newsReloadLoop(ctx context.Context, an *news.Analyzer) {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			an.Reload()
+		}
+	}
+}
+
+// sanitizeAccount превращает идентификатор счёта --account в безопасный сегмент
+// пути хранения сделок data/<аккаунт>/…: оставляет буквы, цифры, . _ и -, а
+// прочие символы (в т.ч. пути и разделители) заменяет на '_'. Это защищает от
+// выхода за пределы каталога data/ и от подмены каталога через "../".
+func sanitizeAccount(s string) string {
+	if s == "" {
+		return "_"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	out := b.String()
+	// Пустые/служебные результаты не должны отображаться в пути как "." или "..".
+	if out == "" || out == "." || out == ".." {
+		return "_"
+	}
+	return out
 }

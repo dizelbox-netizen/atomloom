@@ -831,3 +831,56 @@ func TestManualOrderPlacesViaBroker(t *testing.T) {
 		t.Fatal("покупка не должна уходить в брокера при qty<=0")
 	}
 }
+
+// TestEntryIndicatorsInTrade — признаки на момент ВХОДА (Score/Vol/Regime) фиксируются
+// при покупке позиции и попадают в запись закрытой сделки, даже если к моменту закрытия
+// рынок изменился. Так модель обучается по индикаторам момента рекомендации/входа.
+func TestEntryIndicatorsInTrade(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatalf("trades.NewStore: %v", err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+
+	// Цикл до покупки: признаки бумаги «вошли» в предыдущий цикл.
+	eng.mu.Lock()
+	eng.prevRegime["SBER"] = "тренд"
+	eng.prevInd["SBER"] = fillVec(0.62)
+	eng.prevVol["SBER"] = 1.7
+	eng.mu.Unlock()
+	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", time.Now())
+
+	// К моменту закрытия рынок изменился — но в сделке должны остаться входные признаки.
+	eng.mu.Lock()
+	eng.prevRegime["SBER"] = "боковик"
+	eng.prevInd["SBER"] = fillVec(-0.3)
+	eng.prevVol["SBER"] = 0.9
+	eng.mu.Unlock()
+	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", time.Now())
+
+	all, err := sts.All()
+	if err != nil {
+		t.Fatalf("sts.All: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("ожидали 1 сделку, got %d", len(all))
+	}
+	tr := all[0]
+	if len(tr.Ind) != 14 || tr.Ind[0] != 0.62 || tr.Ind[7] != 0.62 {
+		t.Fatalf("в сделке должен быть входной вектор из 14 индикаторов = 0.62, got %v", tr.Ind)
+	}
+	if tr.Score != 0.62 || tr.Vol != 1.7 || tr.Regime != "тренд" {
+		t.Fatalf("в сделке должны быть индикаторы ВХОДА (score=0.62, vol=1.7, regime=тренд), got %+v", tr)
+	}
+}
+
+// fillVec возвращает вектор из 14 индикаторов со значением v.
+func fillVec(v float64) []float64 {
+	out := make([]float64, 14)
+	for i := range out {
+		out[i] = v
+	}
+	return out
+}

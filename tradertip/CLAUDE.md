@@ -17,7 +17,7 @@ API Т-Инвестиций. Код живёт в каталоге `tradertip/` 
 ```bash
 go run . --web --interval 60 --history 5     # web-дашборд (карта рынка) на 127.0.0.1:8080
 go run . --ticker SBER --interval 1440 --history 30 --once   # одна рекомендация и выход
-go run . --backtest --strategy macd --ticker GAZP --interval 60 --history 90  # бэктест
+go run . --backtest --ticker GAZP --interval 60 --history 90  # бэктест (композит всех индикаторов)
 go build ./...
 go vet ./...
 go test ./...                                # все тесты
@@ -41,12 +41,20 @@ go test -run TestName ./internal/strategy/   # один тест
 - **`internal/moex`** — клиент к бесплатному публичному API MOEX ISS (без авторизации).
   Отдаёт котировки и свечи. Важно: API отдаёт не более 500 свечей за запрос — клиент сам
   делает пагинацию (критично для бэктестов на минутных/часовых свечах).
-- **`internal/strategy`** — технические индикаторы (SMA, EMA, RSI, MACD, полосы Боллинджера)
-  и генерация сигналов. Базовая абстракция — интерфейс `Indicator` с методом
-  `Signal(prices []float64) (Signal, string)`. Стратегии, дающие численный балл силы
-  (`-1..1`), реализуют `Scored`, с подтверждением объёмом — `VolScored`. Сигналы:
-  `Buy`/`Sell`/`Hold`. Доступные стратегии: `composite` (по умолчанию, средневзвешенный
-  индикатор), `combined`, `macd`, `bollinger`.
+- **`internal/strategy`** — технические индикаторы (SMA, EMA, RSI, MACD, ADX, ATR, CCI,
+  StochRSI, полосы Боллинджера и др.) и генерация сигналов. Базовая абстракция — интерфейс
+  `Indicator` с методом `Signal(prices []float64) (Signal, string)`; численный балл силы
+  (`-1..1`) дают `Scored`/`VolScored`, свечные — `CandleIndicator`/`CandleScored`.
+  Сигналы: `Buy`/`Sell`/`Hold`. Тип `Candle` (High/Low/Close/Volume) и единая точка вызова
+  `Evaluate(s interface{}, candles []Candle) (Signal, string, float64)` — работает со
+  свечными стратегиями напрямую и с legacy (извлекая Close/Volume).
+  **Единственная стратегия программы — `Composite` (флага выбора больше нет):** среднее
+  14 индикаторов с РАВНЫМИ весами — 6 ценовых (тренд, RSI, MACD, моментум, диапазон,
+  полосы Боллинджера) и 8 свечных «лучших практик» (StochRSI, CCI, ADX/DMI, Supertrend,
+  Donchian, Parabolic SAR, Ichimoku, RSI(2) Ларри Вильямса). Через `Evaluate` она работает
+  в дашборде, движке и бэктесте; `ComponentsCandles` отдаёт 14 значений для модели и UI.
+  Все индикаторы (SMA/EMA/RSI/MACD/Боллинджер + свечные ATR, StochRSI, ADX/+DI/−DI, CCI,
+  DonchianHigh/Low, PSAR, Ichimoku) — в одном `indicators.go`.
 - **`internal/risk`** — блок управления рисками (самый важный): стоп-лосс/тейк-профит на
   каждую сделку, лимит размера позиции и риск на сделку (доля капитала), дневной
   circuit breaker (стоп всего робота при просадке за день), запрет входа на «чёрных» датах

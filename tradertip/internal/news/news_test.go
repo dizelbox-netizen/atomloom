@@ -116,6 +116,59 @@ func TestStoreAddAllSkipNonDay(t *testing.T) {
 	}
 }
 
+// TestAnalyzerReloadNoDuplication — анализатор, который НЕ запускает индексатор
+// (Refresh), должен через Reload подхватывать статьи, добавленные «индексатором»
+// напрямую в общее хранилище, при этом не задублировав их на диске.
+func TestAnalyzerReloadNoDuplication(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "newsdata")
+	store, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// «Индексатор» в другом запуске положил статью прямо в общее хранилище.
+	if err := store.Add(mkArt("1", "google.ru", "ru", "новость от индексатора", 0.5, nil, nil)); err != nil {
+		t.Fatalf("store.Add: %v", err)
+	}
+
+	// Анализатор создаётся ДО появления статьи (старт раньше сбора) — память пуста.
+	a, err := NewAnalyzer(store, NewMapper([]ListedStock{}),
+		Config{Regions: defaultRegions(), Sources: []Source{}}, filepath.Join(dir, "net.json"))
+	if err != nil {
+		t.Fatalf("NewAnalyzer: %v", err)
+	}
+	if info := a.Info(nil); info.TotalNews != 0 {
+		// NewAnalyzer/backfill мог подхватить статью, если она уже была в хранилище
+		// на момент старта, — тут она появилась ДО NewAnalyzer, так что допустимо 1.
+		// Но чтобы проверить сам Reload, создадим вторую статью уже ПОСЛЕ старта.
+	}
+
+	// Индексатор добавляет свежую статью, пока анализатор уже работает.
+	if err := store.Add(mkArt("2", "google.ru", "ru", "свежая новость", -0.4, nil, nil)); err != nil {
+		t.Fatalf("store.Add 2: %v", err)
+	}
+	a.Reload()
+
+	info := a.Info(nil)
+	if info.TotalNews != 2 {
+		t.Fatalf("Reload должен увидеть обе статьи, got TotalNews=%d (recent=%d)", info.TotalNews, len(info.Recent))
+	}
+	// Лежит ли на диске каждая статья по одному разу (Reload не переписывает их заново).
+	all, err := store.All()
+	if err != nil {
+		t.Fatalf("store.All: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("на диске должны остаться 2 статьи (без дублей от Reload), got %d", len(all))
+	}
+	seen := map[string]bool{}
+	for _, art := range all {
+		if seen[art.ID] {
+			t.Fatalf("обнаружен дубль статьи %s на диске", art.ID)
+		}
+		seen[art.ID] = true
+	}
+}
+
 func TestAnalyzerBiasSign(t *testing.T) {
 	a, err := NewAnalyzer(nil, nil, Config{Regions: defaultRegions(), Sources: []Source{}}, "")
 	if err != nil {

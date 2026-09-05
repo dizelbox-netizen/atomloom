@@ -4,417 +4,327 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — карта рынка</title>
-<style>
-  /* hidden должен всегда скрывать элемент, даже если у него display:flex/inline
-     (например лоадер .ldr) — иначе атрибут hidden не сработает */
-  [hidden]{display:none !important}
-  :root {
-    --bg:#f4f6f9; --panel:#ffffff; --border:#e3e7ee; --text:#16191f; --muted:#6a7280;
-    --green:#0e9f5f; --green-bg:#e3f6ec; --red:#d92d38; --red-bg:#fdecee;
-    --amber:#b7791f; --hold:#8b93a3; --hold-bg:#eef1f5;
-    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-    --shadow:0 1px 3px rgba(16,24,40,.06),0 1px 2px rgba(16,24,40,.04);
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 var(--font);-webkit-font-smoothing:antialiased}
-  .wrap{max-width:1240px;margin:0 auto;padding:22px 20px 60px}
-  header{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
-  h1{font-size:20px;margin:0;font-weight:700}
-  .sub{color:var(--muted);font-size:13px}
-  .spacer{flex:1}
-  .stat{display:flex;flex-direction:column;align-items:flex-end}
-  .stat .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
-  .stat .val{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums}
-  .stat .val small{font-size:12px;color:var(--muted);font-weight:500}
-
-  .deposit{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--border);
-    padding:6px 8px 6px 14px;border-radius:10px;box-shadow:var(--shadow)}
-  .deposit input{width:130px;font-size:15px;font-weight:600;border:none;outline:none;background:transparent;
-    font-variant-numeric:tabular-nums;color:var(--text)}
-  button{font:inherit;cursor:pointer;border:none;border-radius:8px;padding:7px 14px;font-weight:600;
-    background:var(--text);color:#fff;transition:opacity .15s}
-  button:hover{opacity:.85}
-  button:disabled{opacity:.5;cursor:default}
-  button.ghost{background:var(--panel);color:var(--text);border:1px solid var(--border)}
-  button.buy{background:var(--green)} button.sell{background:var(--red)}
-  button.qsell{font-size:11px;padding:4px 8px;background:var(--red);opacity:.9}
-  button.qsell:hover{opacity:1;filter:brightness(1.1)}
-  .status{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px}
-  .dot{width:9px;height:9px;border-radius:50%;background:var(--green)}
-  .toggle{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;
-    background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:6px 10px}
-  table.orders{width:100%;border-collapse:collapse;font-size:13px}
-  table.orders th,table.orders td{padding:8px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
-  table.orders th{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.3px}
-  table.orders td.num{text-align:right;font-variant-numeric:tabular-nums}
-  table.orders .dir{font-weight:700}
-  table.orders .dir.buy{color:var(--green)} table.orders .dir.sell{color:var(--red)}
-  table.orders .d-up{color:var(--green)} table.orders .d-down{color:var(--red)}
-  table.orders button{font-size:12px;padding:4px 9px}
-  .ordempty{color:var(--muted);font-size:13px;padding:9px 18px}
-  table.orders tr.ord-err td{color:var(--red);font-size:12px;line-height:1.45;padding:5px 12px 9px;background:var(--red-bg)}
-  .ordrecent{color:var(--muted);font-size:12px;padding:7px 18px;border-top:1px solid var(--border)}
-  .events{max-height:220px;overflow:auto;border-top:1px solid var(--border)}
-  .events .ev{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:5px 18px;color:var(--muted);white-space:nowrap}
-  .events .ev+.ev{border-top:1px dashed var(--border)}
-  .events .ev .msg{overflow:hidden;text-overflow:ellipsis}
-  .events .ev .dir.buy{color:var(--green)} .events .ev .dir.sell{color:var(--red)}
-  .st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
-  .st.fill{background:var(--green-bg);color:var(--green)}
-  .st.work{background:#eef2ff;color:#4338ca}
-  .st.prop{background:var(--amber);color:#fff}
-  .st.part{background:#ffe4bf;color:#9a5b00}
-  .st.err{background:var(--red-bg);color:var(--red)}
-  .st.hold{background:var(--hold-bg);color:var(--muted)}
-
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
-    margin-top:18px;overflow:hidden}
-  .card h2{font-size:14px;margin:0;padding:14px 18px;border-bottom:1px solid var(--border);font-weight:700;
-    display:flex;justify-content:space-between;align-items:center}
-  .card h2 .hint{font-size:12px;color:var(--muted);font-weight:500}
-
-  #map{position:relative;width:100%;height:560px}
-  .tile{position:absolute;overflow:hidden;border:1px solid rgba(255,255,255,.4);border-radius:6px;
-    display:flex;flex-direction:column;justify-content:flex-start;padding:6px 8px;cursor:pointer;
-    box-shadow:inset 0 -16px 24px -20px rgba(0,0,0,.45)}
-  .tile .chg{font-weight:800;color:#fff;font-size:12px;text-shadow:0 1px 2px rgba(0,0,0,.3)}
-  .tile .pr{font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.3)}
-  .tile .head{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%}
-  .tile .tk{font-weight:700;font-size:13px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);line-height:1.15}
-  .tile .stb{font-size:10px;font-weight:700;color:#fff;background:rgba(0,0,0,.28);
-    border-radius:9px;padding:1px 6px;letter-spacing:.2px;white-space:nowrap}
-  .tile .nm{font-size:11px;color:rgba(255,255,255,.85)}
-  .tile .meta{font-size:10px;line-height:1.35;color:rgba(255,255,255,.9);margin-top:2px;
-    text-shadow:0 1px 2px rgba(0,0,0,.2)}
-  .tile .amt{font-size:11px;font-weight:600;color:#fff;margin-top:2px;opacity:.95}
-  .tile .sector{font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--muted);
-    background:rgba(255,255,255,.75);border-radius:4px;padding:1px 5px;align-self:flex-start;margin-bottom:auto}
-
-  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:12px}
-  .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:5px;vertical-align:-1px}
-  .chgleg{display:inline-block;width:140px;height:12px;border-radius:6px;vertical-align:middle;
-    background:linear-gradient(90deg,hsl(0,78%,42%),hsl(0,38%,57%),hsl(0,0%,62%),hsl(120,38%,57%),hsl(118,78%,42%))}
-
-  /* сводка рынка и подготовка заявок */
-  .moodbanner{display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:12px 18px;border-bottom:1px solid var(--border)}
-  .moodbanner .mood{font-size:19px;font-weight:800}
-  .moodbanner .mood.bull{color:var(--green)} .moodbanner .mood.bear{color:var(--red)} .moodbanner .mood.neutral{color:var(--hold)}
-  .moodbanner .met{font-size:12px;color:var(--muted);line-height:1.5}
-  .mdots{display:flex;gap:6px;margin-top:3px}
-  .mdots i{width:9px;height:9px;border-radius:50%}
-  table.market{width:100%;border-collapse:collapse;font-size:13px}
-  table.market th,table.market td{padding:7px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
-  table.market th{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.3px}
-  table.market td.num{text-align:right;font-variant-numeric:tabular-nums}
-  .stage{font-weight:600}
-  .stage.ready-buy{color:var(--green)} .stage.ready-sell{color:var(--red)} .stage.wait{color:var(--hold)}
-  .mreason{color:var(--muted);font-size:11px}
-
-  /* строка статуса автоторговли — почему заявки (не) создаются */
-  .tradestat{padding:8px 18px;font-size:12px;font-weight:600;border-bottom:1px solid var(--border)}
-
-  /* колонка «Действие» (принудительная покупка) в таблице подготовки */
-  table.market .buybtn{font-size:11px;font-weight:700;padding:3px 9px;border:none;border-radius:6px;
-    background:var(--green);color:#fff;cursor:pointer;white-space:nowrap}
-  table.market .buybtn:hover{filter:brightness(1.1)}
-
-  /* модальное окно принудительной покупки */
-  .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;
-    z-index:60}
-  .modal[hidden]{display:none !important}
-  .modal .box{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
-    width:min(360px,92vw);padding:18px}
-  .modal .box h3{margin:0 0 6px;font-size:16px}
-  .modal .box .mnote{font-size:12px;color:var(--muted);margin-bottom:10px}
-  .modal .box label{display:block;font-size:11px;color:var(--muted);margin:8px 0 3px}
-  .modal .box input[type=number]{width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:8px;
-    background:var(--bg);color:var(--text);font-size:14px;box-sizing:border-box}
-  .modal .box .mbtns{display:flex;gap:8px;margin-top:14px}
-  .modal .box .mbtns button{flex:1;padding:8px;border:none;border-radius:8px;font-weight:700;cursor:pointer}
-  .modal .box .mbtns .buy{background:var(--green);color:#fff}
-  .modal .box .mbtns .ghost{background:var(--bg);color:var(--muted)}
-  .merr{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--red-bg);color:var(--red);
-    font-size:12px;font-weight:600}
-  .modal .box .ldr{justify-content:center;padding:10px 0}
-  .modal .box .mbtns button:disabled{opacity:.6;cursor:progress}
-
-  table{width:100%;border-collapse:collapse;font-size:14px}
-  th{text-align:left;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;
-    padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600}
-  td{padding:10px 14px;border-bottom:1px solid var(--border);vertical-align:middle}
-  tr:last-child td{border-bottom:none}
-  .num{font-variant-numeric:tabular-nums;text-align:right}
-  .pos{font-weight:700}
-  .pos .q{font-weight:500;color:var(--muted);font-size:12px}
-  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
-  .badge.buy{background:var(--green);color:#fff}
-  .badge.sell{background:var(--red);color:#fff}
-  .badge.hold{background:var(--hold-bg);color:var(--muted)}
-  .pnl-up{color:var(--green);font-weight:600} .pnl-down{color:var(--red);font-weight:600}
-  form.inline{display:flex;gap:6px;align-items:center}
-  form.inline input{width:64px;font:inherit;padding:5px 8px;border:1px solid var(--border);border-radius:7px;
-    font-variant-numeric:tabular-nums}
-  form.inline select{font:inherit;padding:5px 8px;border:1px solid var(--border);border-radius:7px;background:#fff}
-  .muted{color:var(--muted)}
-  .addbuy{display:flex;gap:8px;flex-wrap:wrap;padding:14px 18px}
-  .addbuy select,.addbuy input{font:inherit;padding:8px 10px;border:1px solid var(--border);border-radius:8px;
-    font-variant-numeric:tabular-nums}
-  .addbuy input{width:110px}
-  footer{margin-top:22px;color:var(--muted);font-size:12px}
-
-  /* всплывающее окно с графиком */
-  .popup{position:fixed;width:348px;background:#fff;border:1px solid var(--border);border-radius:12px;
-    box-shadow:0 12px 32px rgba(16,24,40,.18);z-index:80;padding:12px;font-size:12px}
-  .popup .ph{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
-  .popup .ph b{font-size:15px}
-  .popup .ph .prec{color:var(--green);font-weight:600;font-size:12px}
-  .popup .ranges{display:flex;gap:6px;margin-bottom:8px}
-  .popup .ranges button{font-size:12px;padding:4px 12px;border-radius:7px;background:var(--bg);color:var(--muted)}
-  .popup .ranges button.on{background:var(--text);color:#fff}
-  .popup .chart svg{display:block;width:100%;background:var(--bg);border-radius:8px}
-  .popup .chart path.pl{stroke:#1a2027;stroke-width:1.6;fill:none}
-  .popup .chart path.sm9{stroke:#d97706;stroke-width:1.1;fill:none;opacity:.85}
-  .popup .chart path.sm21{stroke:#2563eb;stroke-width:1.1;fill:none;opacity:.85}
-  .popup .chart .lab{fill:var(--muted);font-size:9px}
-  .popup .metarow{display:flex;justify-content:space-between;align-items:center;margin-top:7px}
-  .popup .comps{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
-  .popup .comp{font-size:11px;padding:2px 7px;border-radius:6px;background:var(--bg);color:var(--muted)}
-  .popup .comp.up{background:var(--green-bg);color:var(--green)}
-  .popup .comp.down{background:var(--red-bg);color:var(--red)}
-  .popup .score{font-weight:700;display:inline-flex;align-items:center;gap:6px}
-  .popup .risk{margin-top:7px;color:var(--muted);font-size:11px;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
-  .popup .risk b.red{color:var(--red)} .popup .risk b.gr{color:var(--green)} .popup .risk b{color:var(--text)}
-  .popup .hintlink{margin-top:6px;font-size:11px;color:#2563eb}
-
-  /* красивый loader до загрузки данных в блок */
-  .ldr{display:flex;align-items:center;gap:9px;color:var(--muted);font-size:12px;padding:14px 18px}
-  .ldr i{width:15px;height:15px;border:2px solid var(--border);border-top-color:#2563eb;border-radius:50%;
-    animation:spin .8s linear infinite;flex:none}
-  @keyframes spin{to{transform:rotate(360deg)}}
-
-  /* блок «Машинное обучение и рекомендации» */
-  .modelgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;padding:14px 18px}
-  .mtile{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
-  .mtile .mlbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
-  .mtile .mval{font-size:19px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}
-  .modelbar{display:flex;align-items:center;gap:12px;padding:10px 18px;border-top:1px solid var(--border)}
-  .modelbar button{background:var(--text);color:#fff;border:none;border-radius:8px;padding:8px 16px;font-weight:600;cursor:pointer}
-  .modelbar button:disabled{opacity:.5;cursor:default}
-  .msub{font-size:12px;margin:0;padding:10px 18px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
-  .bias-pos{color:var(--green);font-weight:700}
-  .bias-neg{color:var(--red);font-weight:700}
-  .bias-0{color:var(--hold)}
-
-  /* блок «Новостной фон» */
-  .sent-pos{color:var(--green);font-weight:700}
-  .sent-neg{color:var(--red);font-weight:700}
-  .sent-0{color:var(--hold)}
-
-  @media(max-width:700px){ #map{height:420px} }
-</style>
+<link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
+<link rel="stylesheet" href="/assets/custom.css">
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <h1>TraderTip</h1>
-    <span class="sub">Карта рынка · Комплексный индикатор</span>
-    <span class="spacer"></span>
-    <div class="deposit" title="Сумма депозита — хранится локально">
-      Депозит
-      <input id="deposit" type="number" min="0" step="1000" inputmode="numeric">
-      <button id="saveDeposit" class="ghost">Сохранить</button>
-    </div>
-    <div class="stat"><span class="lbl">Свободный капитал</span><span class="val" id="free">—</span></div>
-    <div class="stat"><span class="lbl">Вложено</span><span class="val" id="invested">—</span></div>
-    <div class="stat"><span class="lbl">Зарезервировано</span><span class="val" id="reserved">—</span></div>
-    <div class="status"><span class="dot" id="dot"></span><span id="updated">загрузка…</span></div>
-    <div class="status" id="brokerRow" style="display:none"><span class="lbl" id="brokerText"></span></div>
-    <label class="toggle" id="manualToggle" title="Вкл: рекомендации выводятся списком и исполняются после подтверждения. Выкл: выполняются автоматически.">
-      <input type="checkbox" id="manualExec" checked>
-      вручную
-    </label>
-    <a href="/analytics" style="text-decoration:none;color:var(--text);border:1px solid var(--border);background:var(--panel);border-radius:10px;padding:6px 10px;font-size:13px;font-weight:600">Аналитика</a>
-  </header>
+<body class="d-flex flex-column min-vh-100 bg-body-tertiary sidebar-on">
 
-  <div class="card">
-    <h2>Заявки и автоторговля
-      <span style="display:flex;align-items:center;gap:10px">
-        <span class="hint">Рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
-        <button id="clearWorking" class="ghost" title="Снять через брокера и удалить из списка все заявки, которые ещё не исполнены (в работе, предложенные, с ошибкой)">Очистить в работе</button>
+<!-- Сайдбар в стиле Bootstrap 5 sidebars: якоря на разделы дашборда для быстрого
+     перехода. На широких экранах — фиксирован слева; на узких прячется за кнопку-бургер
+     в шапке и открывается как offcanvas. -->
+<aside class="sidebar d-none d-lg-flex flex-column flex-shrink-0 p-3 border-end bg-dark text-light"
+       aria-label="Разделы страницы">
+  <a href="/" class="d-flex align-items-center gap-2 mb-3 link-light text-decoration-none">
+    <i class="bi bi-graph-up-arrow fs-5"></i><span class="fs-5 fw-semibold">Разделы</span>
+  </a>
+  <hr class="border-secondary">
+  <ul class="nav nav-pills flex-column mb-auto gap-1" id="sidebarNav"></ul>
+  <!-- Аналитика — в самом низу сайдбара -->
+  <hr class="border-secondary">
+  <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light" id="analyticsLink">
+    <i class="bi bi-bar-chart-line me-2"></i>Аналитика
+  </a>
+  <div class="small theme-muted px-1 mt-2">Быстрый переход по блокам дашборда</div>
+</aside>
+
+<!-- Мобильная версия сайдбара (offcanvas): содержимое то же, что в сайдбаре. -->
+<div class="offcanvas offcanvas-start bg-dark text-light" tabindex="-1" id="sidebarCanvas" aria-labelledby="sidebarCanvasLabel">
+  <div class="offcanvas-header">
+    <h5 class="offcanvas-title" id="sidebarCanvasLabel">Разделы</h5>
+    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="offcanvas" aria-label="Закрыть"></button>
+  </div>
+  <div class="offcanvas-body d-flex flex-column">
+    <ul class="nav nav-pills flex-column gap-1 mb-auto" id="canvasNav"></ul>
+    <hr class="border-secondary">
+    <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light">
+      <i class="bi bi-bar-chart-line me-2"></i>Аналитика
+    </a>
+  </div>
+</div>
+
+<header class="dark-hero border-bottom mb-3">
+  <!-- Верхняя строка: мачт-заголовок в стиле Bootstrap Blog (крупный заголовок по центру,
+       по краям — элементы управления) -->
+  <div class="container-xl py-3 lh-1">
+    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
+      <div class="col-4 pt-1 d-flex align-items-center">
+        <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
+                data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
+                aria-controls="sidebarCanvas" aria-label="Разделы страницы">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+      </div>
+      <div class="col-4 text-center">
+        <a class="blog-header-logo link-light text-decoration-none" href="/">TraderTip</a>
+        <div class="small theme-muted mt-1">Карта рынка · Комплексный индикатор</div>
+      </div>
+      <div class="col-4 d-flex justify-content-end align-items-center gap-3">
+        <div class="d-flex align-items-center gap-2 theme-muted small text-nowrap">
+          <span class="dot" id="dot"></span><span id="updated">загрузка…</span>
+        </div>
+        <div class="form-check form-switch mb-0 text-nowrap" id="manualToggle"
+             title="Вкл: рекомендации выводятся списком и исполняются после подтверждения. Выкл: выполняются автоматически.">
+          <input class="form-check-input" type="checkbox" role="switch" id="manualExec" checked>
+          <label class="form-check-label small" for="manualExec">вручную</label>
+        </div>
+      </div>
+    </div>
+  </div>
+  <!-- Нижняя полоса: показатели капитала, брокер и депозит (в стиле навигации блога) -->
+  <div class="border-top">
+    <div class="container-xl py-2 d-flex flex-wrap align-items-center gap-4 small">
+      <span class="text-nowrap fw-semibold text-light">Аккаунт: <span id="accountName" class="text-white">…</span></span>
+      <span class="text-nowrap">Свободный капитал <b class="ms-1 text-white" id="free">—</b></span>
+      <span class="text-nowrap">Вложено <b class="ms-1 text-white" id="invested">—</b></span>
+      <span class="text-nowrap">Зарезервировано <b class="ms-1 text-white" id="reserved">—</b></span>
+      <span class="text-nowrap theme-muted" id="brokerRow" style="display:none"><span id="brokerText"></span></span>
+      <span class="ms-auto py-1">
+        <span class="input-group input-group-sm" title="Сумма депозита — хранится локально">
+          <span class="input-group-text">Депозит</span>
+          <input id="deposit" class="form-control" type="number" min="0" step="1000" inputmode="numeric"
+                 style="width:110px;font-variant-numeric:tabular-nums">
+          <button id="saveDeposit" class="btn btn-outline-light" type="button">Сохранить</button>
+        </span>
       </span>
-    </h2>
-    <div id="tradeStatus" class="tradestat"></div>
-    <div id="ordersList" class="ldr"><i></i>Загрузка заявок…</div>
+    </div>
+  </div>
+</header>
+
+<main class="container-xl py-3 flex-grow-1 w-100">
+
+  <!-- Заявки и автоторговля -->
+  <div class="card shadow-sm mb-4" id="ordersSec">
+    <div class="card-header d-flex justify-content-between align-items-center py-2">
+      <span class="fw-semibold"><i class="bi bi-clipboard-check me-1 text-secondary"></i>Заявки и автоторговля
+        <span class="text-secondary fw-normal small">Рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
+      </span>
+      <button id="clearWorking" class="btn btn-outline-secondary btn-sm"
+        title="Снять через брокера и удалить из списка все заявки, которые ещё не исполнены (в работе, предложенные, с ошибкой)">Очистить в работе</button>
+    </div>
+    <div id="tradeStatus" class="px-3 py-2 small fw-semibold border-bottom"></div>
+    <div id="ordersList" class="ldr px-3 py-2"><i></i>Загрузка заявок…</div>
     <div id="ordersEvents" class="events"></div>
   </div>
 
-  <div class="card">
-    <h2>Карта рынка <span class="hint">Чем больше прямоугольник — тем больше рекомендуется купить</span></h2>
-    <div id="map"><div class="ldr" style="height:100%;justify-content:center;align-items:center"><i></i>Загрузка карты рынка…</div></div>
+  <!-- Карта рынка -->
+  <div class="card shadow-sm mb-3" id="mapSec">
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-grid-1x2 me-1 text-secondary"></i>Карта рынка</span>
+      <span class="text-secondary fw-normal small">Чем больше прямоугольник — тем больше рекомендуется купить</span>
+    </div>
+    <div id="map"><div class="ldr h-100 justify-content-center align-items-center"><i></i>Загрузка карты рынка…</div></div>
   </div>
-
-  <div class="legend">
+  <div class="d-flex flex-wrap gap-3 small text-secondary mb-3">
     <span>Размер плитки = рекомендуемая сумма к покупке</span>
-    <span class="hint" style="display:flex;align-items:center;gap:8px">
+    <span class="d-flex align-items-center gap-2">
       <span>−2%</span><span class="chgleg"></span><span>+2%</span>
     </span>
     <span>цвет = динамика цены за период</span>
   </div>
 
-  <div class="card">
-    <h2>Рынок · подготовка заявок <span class="hint">Настроение рынка, волатильность и что движок готовит по каждой бумаге</span></h2>
-    <div class="moodbanner">
-      <span class="mood" id="mood">…</span>
-      <div class="met">
-        <div id="moodMet" class="ldr" style="padding:0"><i></i>Загрузка…</div>
-        <div class="mdots" id="moodDots"></div>
+  <!-- Рынок · подготовка заявок -->
+  <div class="card shadow-sm mb-4" id="marketSec">
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-graph-up-arrow me-1 text-secondary"></i>Рынок · подготовка заявок</span>
+      <span class="text-secondary fw-normal small">Настроение рынка, волатильность и что движок готовит по каждой бумаге</span>
+    </div>
+    <div class="card-body py-3 d-flex gap-4 flex-wrap align-items-center">
+      <span id="mood">…</span>
+      <div class="small text-secondary">
+        <div id="moodMet" class="ldr py-0"><i></i>Загрузка…</div>
+        <div class="d-flex gap-2 mt-1" id="moodDots"></div>
       </div>
     </div>
-    <div style="overflow:auto">
-      <table class="market"><thead>
-        <tr><th>Тикер</th><th>Сигнал</th><th class="num">Скор</th><th>Режим</th><th class="num">Волат</th>
-            <th class="num">Стоп/Цель</th><th class="num">Бюджет</th><th>Стадия</th><th>Действие</th></tr>
-      </thead><tbody id="prepBody"><tr><td colspan="9"><div class="ldr"><i></i>Загрузка рынка…</div></td></tr></tbody></table>
+    <div class="table-responsive">
+      <table class="table tt-table mb-0">
+        <thead><tr>
+          <th>Тикер</th><th>Сигнал</th><th class="text-end">Скор</th><th>Режим</th><th class="text-end">Волат</th>
+          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th><th>Действие</th>
+        </tr></thead>
+        <tbody id="prepBody"><tr><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
+      </table>
     </div>
   </div>
 
-  <div class="card">
-    <h2>Риски <span class="hint">Блок управления рисками: дневная просадка, лимит позиции, стопы</span></h2>
-    <div id="riskBody" class="ldr"><i></i>Загрузка рисков…</div>
+  <!-- Риски -->
+  <div class="card shadow-sm mb-4" id="riskSec">
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-shield-check me-1 text-secondary"></i>Риски</span>
+      <span class="text-secondary fw-normal small">Блок управления рисками: дневная просадка, лимит позиции, стопы</span>
+    </div>
+    <div id="riskBody" class="px-3 py-2 small ldr"><i></i>Загрузка рисков…</div>
   </div>
 
-  <div class="card" id="buySec">
-    <h2>Покупка <span class="hint">Рекомендованная цена лимитной заявки подставляется автоматически</span></h2>
-    <div class="addbuy">
-      <select id="buyTicker"></select>
-      <input id="buyQty" type="number" min="1" step="1" value="10" title="Количество акций">
-      <input id="buyPrice" type="number" min="0" step="any" title="Цена за акцию">
-      <button id="doBuy" class="buy">Купить</button>
+  <!-- Покупка (бумажный портфель) -->
+  <div class="card shadow-sm mb-4" id="buySec">
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-cart-plus me-1 text-secondary"></i>Покупка</span>
+      <span class="text-secondary fw-normal small">Рекомендованная цена лимитной заявки подставляется автоматически</span>
+    </div>
+    <div class="card-body py-3 d-flex flex-wrap gap-2 align-items-center">
+      <select id="buyTicker" class="form-select form-select-sm w-auto"></select>
+      <input id="buyQty" class="form-control form-control-sm" type="number" min="1" step="1" value="10"
+             style="width:110px" title="Количество акций">
+      <input id="buyPrice" class="form-control form-control-sm" type="number" min="0" step="any"
+             style="width:130px" title="Цена за акцию">
+      <button id="doBuy" class="btn btn-success btn-sm" type="button">Купить</button>
     </div>
   </div>
 
-  <div class="card">
-    <h2>Портфель <span class="hint">Сигнал «продавать» — только по бумагам в наличии</span></h2>
-    <table>
-      <thead><tr>
-        <th>Тикер</th><th class="num">В наличии</th><th class="num">Средняя цена</th>
-        <th class="num">Цена</th><th class="num">Стоимость</th><th class="num">Прибыль</th>
-        <th>Сигнал</th><th style="text-align:right">Продажа</th><th style="text-align:right">Быстрая продажа</th>
-      </tr></thead>
-      <tbody id="posRows"><tr><td colspan="9"><div class="ldr"><i></i>Загрузка портфеля…</div></td></tr></tbody>
-    </table>
-    <p class="muted" id="posEmpty" style="padding:14px 18px;margin:0" hidden>
+  <!-- Портфель -->
+  <div class="card shadow-sm mb-4" id="portfolioSec">
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-briefcase me-1 text-secondary"></i>Портфель</span>
+      <span class="text-secondary fw-normal small">Сигнал «продавать» — только по бумагам в наличии</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table tt-table mb-0">
+        <thead><tr>
+          <th>Тикер</th><th class="text-end">В наличии</th><th class="text-end">Средняя цена</th>
+          <th class="text-end">Цена</th><th class="text-end">Стоимость</th><th class="text-end">Прибыль</th>
+          <th>Сигнал</th><th class="text-end">Продажа</th><th class="text-end">Быстрая продажа</th>
+        </tr></thead>
+        <tbody id="posRows"><tr><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка портфеля…</div></td></tr></tbody>
+      </table>
+    </div>
+    <div class="text-secondary small px-3 py-2" id="posEmpty" hidden>
       Портфель пуст — добавьте покупку выше.
-    </p>
-  </div>
-
-  <div class="card" id="modelCard" hidden>
-    <h2>Машинное обучение и рекомендации
-      <span class="hint">нейросеть обучается на истории сделок и в моменте корректирует базовые рекомендации</span>
-    </h2>
-    <div class="modelgrid">
-      <div class="mtile"><div class="mlbl">Анализатор</div><div class="mval" id="mEnabled">выключен</div></div>
-      <div class="mtile"><div class="mlbl">Проанализировано сделок</div><div class="mval" id="mTrades">0</div></div>
-      <div class="mtile"><div class="mlbl">Точность рекомендаций</div><div class="mval" id="mAcc">—</div></div>
-      <div class="mtile"><div class="mlbl">Win rate</div><div class="mval" id="mWR">—</div></div>
-      <div class="mtile"><div class="mlbl">Ожидаемая доходность</div><div class="mval" id="mEV">—</div></div>
-    </div>
-    <div class="modelbar">
-      <button id="learnBtn" disabled title="Переобучить нейросеть на всей накопленной истории сделок">Обучить сейчас</button>
-      <span class="muted" id="learnNote"></span>
-    </div>
-    <div style="border-top:1px solid var(--border)">
-      <h3 class="msub">Что нейросеть рекомендует сейчас (по накопленному опыту)</h3>
-      <table class="orders"><thead><tr>
-        <th>Тикер</th><th class="num">Балл</th><th class="num">Смещение</th><th>Эффект</th>
-        <th class="num">Win rate</th><th class="num">EV, п.п.</th>
-      </tr></thead><tbody id="modelRows">
-        <tr><td colspan="6"><div class="ordempty">Загрузка…</div></td></tr>
-      </tbody></table>
-      <div class="ordrecent" id="modelNote"></div>
     </div>
   </div>
 
-  <div class="card" id="newsCard" hidden>
-    <h2>Новостной фон
-      <span class="hint">новости РФ 80% · СНГ 10% · мир 10% · сопоставляются с бумагами, отраслями и рынком в реальном времени</span>
-    </h2>
-    <div class="modelgrid">
-      <div class="mtile"><div class="mlbl">Анализатор</div><div class="mval" id="nEnabled">выключен</div></div>
-      <div class="mtile"><div class="mlbl">Проанализировано новостей</div><div class="mval" id="nArticles">0</div></div>
-      <div class="mtile"><div class="mlbl">За период</div><div class="mval" id="nPeriod">—</div></div>
-      <div class="mtile"><div class="mlbl">Общее настроение рынка</div><div class="mval" id="nMarket">—</div></div>
+  <!-- Машинное обучение -->
+  <div class="card shadow-sm mb-4" id="modelCard" hidden>
+    <div class="card-header py-2 d-flex justify-content-between align-items-center">
+      <span class="fw-semibold"><i class="bi bi-cpu me-1 text-secondary"></i>Машинное обучение и рекомендации</span>
+      <span class="text-secondary fw-normal small">нейросеть обучается на истории сделок и в моменте корректирует базовые рекомендации</span>
     </div>
-    <div class="modelbar">
-      <span class="muted" id="nNote"></span>
+    <div class="card-body py-3">
+      <div class="row g-3">
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Анализатор</div><div class="mval" id="mEnabled">выключен</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Проанализировано сделок</div><div class="mval" id="mTrades">0</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Точность рекомендаций</div><div class="mval" id="mAcc">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Win rate</div><div class="mval" id="mWR">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Ожидаемая доходность</div><div class="mval" id="mEV">—</div></div></div>
+      </div>
+      <div class="d-flex align-items-center gap-3 mt-3">
+        <button id="learnBtn" class="btn btn-dark btn-sm" disabled
+          title="Переобучить нейросеть на всей накопленной истории сделок">Обучить сейчас</button>
+        <span class="small text-secondary" id="learnNote"></span>
+      </div>
     </div>
-    <div style="border-top:1px solid var(--border)">
-      <h3 class="msub">Источники (сколько и какие агрегаторы проанализированы)</h3>
-      <div class="ordrecent" id="nSources"></div>
+    <h3 class="msub mb-0">Что нейросеть рекомендует сейчас (по накопленному опыту)</h3>
+    <div class="table-responsive">
+      <table class="table tt-table mb-0">
+        <thead><tr><th>Тикер</th><th class="text-end">Балл</th><th class="text-end">Смещение</th><th>Эффект</th>
+          <th class="text-end">Win rate</th><th class="text-end">EV, п.п.</th></tr></thead>
+        <tbody id="modelRows"><tr><td colspan="6"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+      </table>
     </div>
-    <div style="border-top:1px solid var(--border)">
-      <h3 class="msub">Новостной фон по бумагам (негатив / позитив)</h3>
-      <table class="orders"><thead><tr>
-        <th>Тикер</th><th>Отрасль</th><th class="num">Новостей</th><th class="num">Настроение</th><th>Эффект</th>
-      </tr></thead><tbody id="newsRows">
-        <tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr>
-      </tbody></table>
-    </div>
-    <div style="border-top:1px solid var(--border)">
-      <h3 class="msub">По отраслям</h3>
-      <div class="ordrecent" id="newsSectors"></div>
-    </div>
-    <div style="border-top:1px solid var(--border)">
-      <h3 class="msub">Последние новости</h3>
-      <div class="ordrecent" id="newsList"></div>
-    </div>
+    <div class="ordrecent" id="modelNote"></div>
   </div>
 
+  <!-- Новостной фон -->
+  <div class="card shadow-sm mb-4" id="newsCard" hidden>
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-newspaper me-1 text-secondary"></i>Новостной фон</span>
+      <span class="text-secondary fw-normal small">новости РФ 80% · СНГ 10% · мир 10% · сопоставляются с бумагами, отраслями и рынком в реальном времени</span>
+    </div>
+    <div class="card-body py-3">
+      <div class="row g-3">
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Анализатор</div><div class="mval" id="nEnabled">выключен</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Проанализировано новостей</div><div class="mval" id="nArticles">0</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">За период</div><div class="mval" id="nPeriod">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Общее настроение рынка</div><div class="mval" id="nMarket">—</div></div></div>
+      </div>
+      <div class="small text-secondary mt-3" id="nNote"></div>
+    </div>
+    <h3 class="msub mb-0">Источники (сколько и какие агрегаторы проанализированы)</h3>
+    <div class="ordrecent" id="nSources"></div>
+    <h3 class="msub mb-0">Новостной фон по бумагам (негатив / позитив)</h3>
+    <div class="table-responsive">
+      <table class="table tt-table mb-0">
+        <thead><tr><th>Тикер</th><th>Отрасль</th><th class="text-end">Новостей</th><th class="text-end">Настроение</th><th>Эффект</th></tr></thead>
+        <tbody id="newsRows"><tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+      </table>
+    </div>
+    <h3 class="msub mb-0">По отраслям</h3>
+    <div class="ordrecent" id="newsSectors"></div>
+    <h3 class="msub mb-0">Последние новости</h3>
+    <div class="ordrecent" id="newsList"></div>
+  </div>
+
+  <!-- Всплывающий график при наведении на плитку карты -->
   <div class="popup" id="popup" hidden>
-    <div class="ph">
-      <b id="pticker"></b>
-      <span class="prec" id="prec"></span>
+    <div class="d-flex justify-content-between align-items-baseline mb-1">
+      <b id="pticker" class="fs-6"></b>
+      <span class="text-success small fw-semibold" id="prec"></span>
     </div>
     <div class="ranges">
       <button data-r="1ч">1ч</button><button data-r="1д">1д</button>
       <button data-r="1н">1н</button><button data-r="1г">1г</button>
     </div>
     <div class="chart" id="pchart"></div>
-    <div class="metarow">
-      <span class="score"><span id="pbadge"></span><span id="pscore"></span></span>
+    <div class="d-flex justify-content-between align-items-center mt-2">
+      <span class="score"><span id="pbadge"></span> <span id="pscore"></span></span>
       <span class="muted" id="pprice"></span>
     </div>
-    <div class="comps" id="pcomps"></div>
-    <div class="risk" id="prise"></div>
-    <div class="risk" id="pmtf"></div>
-    <div class="hintlink" id="plink"></div>
+    <div class="d-flex flex-wrap gap-2 mt-2" id="pcomps"></div>
+    <div class="muted mt-2 small d-flex justify-content-between flex-wrap gap-2" id="prise"></div>
+    <div class="muted mt-2 small d-flex justify-content-between flex-wrap gap-2" id="pmtf"></div>
+    <div class="text-primary mt-2 small" id="plink"></div>
   </div>
 
-  <div class="modal" id="buyModal" hidden>
-    <div class="box">
-      <h3>Покупка</h3>
-      <div class="mnote" id="buymInfo"></div>
-      <label for="buymQty">Количество, шт</label>
-      <input id="buymQty" type="number" min="1" step="1" value="10">
-      <label for="buymPrice">Цена лимитной заявки, ₽</label>
-      <input id="buymPrice" type="number" min="0" step="any">
-      <div class="merr" id="buymErr" hidden></div>
-      <div class="ldr" id="buymWait" hidden><i></i>Отправляем заявку…</div>
-      <div class="mbtns">
-        <button class="buy" id="buymOk">Купить</button>
-        <button class="ghost" id="buymClose">Отмена</button>
+</main>
+
+<!-- Футер страницы в тёмно-сером стиле (в тон шапке и сайдбару). -->
+<footer class="dark-hero mt-auto">
+  <div class="container-xl py-3 small">
+    <div class="d-flex flex-wrap justify-content-between gap-2">
+      <span>Рекомендуемые цены — для лимитной заявки (покупка чуть выше рынка, продажа чуть ниже).
+        Суммы к покупке распределяются от свободного капитала с ограничением ~5% депозита на одну
+        бумагу (дививерсификация).</span>
+      <span class="text-nowrap theme-muted">Инструмент носит образовательный характер и не является инвестиционной рекомендацией.</span>
+    </div>
+  </div>
+</footer>
+
+<!-- Модалка покупки (Bootstrap Modal) -->
+<div class="modal fade" id="buyModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Покупка</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+      </div>
+      <div class="modal-body">
+        <div class="small text-secondary mb-2" id="buymInfo"></div>
+        <label class="form-label" for="buymQty">Количество, шт</label>
+        <input id="buymQty" class="form-control" type="number" min="1" step="1" value="10">
+        <label class="form-label mt-2" for="buymPrice">Цена лимитной заявки, ₽</label>
+        <input id="buymPrice" class="form-control" type="number" min="0" step="any">
+        <div class="alert alert-danger mt-3 mb-0 py-2 small" id="buymErr" hidden></div>
+        <div class="spinner-border spinner-border-sm mt-3 text-primary" id="buymWait" hidden></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="buymClose">Отмена</button>
+        <button class="btn btn-success" id="buymOk">Купить</button>
       </div>
     </div>
   </div>
-
-  <footer>
-    Рекомендуемые цены — для лимитной заявки (покупка чуть ниже рынка, продажа чуть выше).
-    Суммы к покупке распределяются от свободного капитала с ограничением ~10% депозита на одну
-    бумагу (диверсификация). Инструмент носит образовательный характер и не является инвестиционной
-    рекомендацией.
-  </footer>
 </div>
 
+<!-- Тосты для быстрых сообщений -->
+<div class="toast-container position-fixed top-0 end-0 p-3" style="z-index:1100">
+  <div id="liveToast" class="toast text-bg-success" role="status" aria-live="polite" aria-atomic="true" data-bs-delay="3000">
+    <div class="d-flex">
+      <div class="toast-body tst-msg"></div>
+      <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Закрыть"></button>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -565,18 +475,18 @@ function renderPositions(){
     const pnl=value-p.qty*p.avgPrice, pnlPct=q.price? (q.price/p.avgPrice-1)*100 : 0;
     const tr=document.createElement("tr");
     tr.innerHTML =
-      `<td class="pos">${p.ticker} <span class="q">${q.name||""}</span></td>`+
-      `<td class="num">${p.qty}</td>`+
-      `<td class="num">${fmtNum(p.avgPrice)}</td>`+
-      `<td class="num">${q.price?fmtNum(q.price):"—"}</td>`+
-      `<td class="num">${q.price?fmtMoney(value):"—"}</td>`+
-      `<td class="num ${pnl>=0?"pnl-up":"pnl-down"}">${q.price?(pnl>=0?"+":"")+fmtMoney(pnl)+" ("+(pnlPct>=0?"+":"")+pnlPct.toFixed(1)+"%)":"—"}</td>`+
+      `<td class="fw-bold">${p.ticker} <span class="q">${q.name||""}</span></td>`+
+      `<td class="text-end">${p.qty}</td>`+
+      `<td class="text-end">${fmtNum(p.avgPrice)}</td>`+
+      `<td class="text-end">${q.price?fmtNum(q.price):"—"}</td>`+
+      `<td class="text-end">${q.price?fmtMoney(value):"—"}</td>`+
+      `<td class="text-end ${pnl>=0?"pnl-up":"pnl-down"}">${q.price?(pnl>=0?"+":"")+fmtMoney(pnl)+" ("+(pnlPct>=0?"+":"")+pnlPct.toFixed(1)+"%)":"—"}</td>`+
       `<td>${q.signal?`<span class="badge ${q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold"}">${q.signal}</span>`:""}</td>`+
-      `<td style="text-align:right"><form class="inline" data-sell="${p.ticker}">
-          <input class="qty" type="number" min="1" max="${p.qty}" value="${p.qty}">
-          <button class="sell" type="submit">Продать</button>
+      `<td class="text-end"><form class="input-group input-group-sm" data-sell="${p.ticker}">
+          <input class="form-control qty" type="number" min="1" max="${p.qty}" value="${p.qty}" style="width:72px">
+          <button class="btn btn-danger" type="submit">Продать</button>
         </form></td>`+
-      `<td style="text-align:right"><button class="sell qsell" data-ticker="${p.ticker}" data-qty="${p.qty}"
+      `<td class="text-end"><button class="btn btn-danger btn-sm qsell" data-ticker="${p.ticker}" data-qty="${p.qty}"
           title="Снять текущие заявки по ${p.ticker} и продать по лучшей цене (мгновенный выход)">Продать быстро</button></td>`;
     tb.appendChild(tr);
   }
@@ -627,9 +537,19 @@ $("#saveDeposit").addEventListener("click", async ()=>{
   try{ await api("/api/deposit",{amount:parseFloat($("#deposit").value)}); loadData(); flash("Депозит сохранён"); }
   catch(e){ flash("Ошибка: "+e.message, true); }
 });
+// flash — сообщение в индикатор обновления + всплывающий toast (Bootstrap).
 let flashTimer=null;
-function flash(msg,err){ const el=$("#updated"); el.textContent=msg; el.style.color=err?"var(--red)":"var(--green)";
-  clearTimeout(flashTimer); flashTimer=setTimeout(()=>{ el.style.color=""; },2500); }
+function flash(msg,err){
+  const el=$("#updated"); el.textContent=msg; el.style.color=err?"var(--bs-danger)":"var(--bs-success)";
+  clearTimeout(flashTimer); flashTimer=setTimeout(()=>{ el.style.color=""; },2500);
+  const t=$("#liveToast");
+  if(t && window.bootstrap){
+    const body=t.querySelector(".tst-msg"); if(body) body.textContent=msg;
+    t.classList.toggle("text-bg-danger",!!err);
+    t.classList.toggle("text-bg-success",!err);
+    bootstrap.Toast.getOrCreateInstance(t).show();
+  }
+}
 
 /* ---------- данные и цикл ---------- */
 async function loadData(){
@@ -650,11 +570,12 @@ async function loadData(){
     const buySec=$("#buySec"); if(buySec) buySec.style.display = live ? "none" : "";
     $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
     $("#reserved").textContent = p.reserved? fmtMoney(p.reserved)+" ₽" : "—";
-    $("#dot").style.background="var(--green)";
+    $("#dot").style.background="var(--bs-success)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
     loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket(); loadModel(); loadNews();
-  }catch(e){ $("#dot").style.background="var(--red)";
+    renderNav();
+  }catch(e){ $("#dot").style.background="var(--bs-danger)";
     $("#updated").textContent="ошибка соединения — повтор…"; }
 }
 
@@ -670,7 +591,7 @@ async function loadRisk(){
     let s = "дневная просадка "+(rk.dayPnl<0?"−":"+")+pnl+"% (лимит "+(rk.maxDailyLoss*100).toFixed(0)
       +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"% · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
     if(rk.intraday){ s += " · "+ (rk.intradayNote||"внутридневной режим включён"); }
-    if(rk.halted){ s = "⛔ "+(rk.reason||"Остановлен на день")+". Новые покупки не открываются. "+s; el.style.color="var(--red)"; }
+    if(rk.halted){ s = "⛔ "+(rk.reason||"Остановлен на день")+". Новые покупки не открываются. "+s; el.style.color="var(--bs-danger)"; }
     else { el.style.color=""; }
     el.textContent = s;
   }catch(e){ el.textContent="недоступно"; }
@@ -693,9 +614,9 @@ async function loadMarket(){
     if(m.topSell) s += " · лидер продаж: "+m.topSell;
     met.textContent = s;
     const regs=m.regimes||{};
-    const cols={тренд:"var(--green)",боковик:"var(--hold)",волатильность:"var(--red)"};
+    const cols={тренд:"var(--bs-success)",боковик:"var(--bs-secondary-color)",волатильность:"var(--bs-danger)"};
     let dots="";
-    for(const k in cols){ const v=regs[k]||0; if(v) dots+=`<i style="background:${cols[k]}" title="${k}: ${v}"></i>`; }
+    for(const k in cols){ const v=regs[k]||0; if(v) dots+=`<i class="dot" style="background:${cols[k]}" title="${k}: ${v}"></i>`; }
     $("#moodDots").innerHTML = dots;
 
     // подготовка заявок: динамическая сортировка — перспективные первыми
@@ -720,13 +641,13 @@ async function loadMarket(){
       tr.innerHTML =
         `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
         `<td><span class="badge ${cls}">${p.signal||""}</span></td>`+
-        `<td class="num">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
+        `<td class="text-end">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
         `<td>${p.regime||"—"}</td>`+
-        `<td class="num">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
-        `<td class="num">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
-        `<td class="num">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
+        `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
+        `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
+        `<td class="text-end">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
         `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`+
-        (showBtn?`<td><button class="buybtn" data-buy="${p.ticker}" data-price="${p.buyLimit||p.price||""}">Купить</button></td>`:"<td></td>");
+        (showBtn?`<td><button class="btn btn-success btn-sm buybtn" data-buy="${p.ticker}" data-price="${p.buyLimit||p.price||""}">Купить</button></td>`:"<td></td>");
       tb.appendChild(tr);
     }
   }catch(e){ met.textContent="недоступно"; }
@@ -741,7 +662,7 @@ async function loadModel(){
     card.hidden=false;
     const en = !!m.enabled;
     $("#mEnabled").textContent = en ? "активен" : "выключен (--model)";
-    $("#mEnabled").style.color = en ? "var(--green)" : "var(--hold)";
+    $("#mEnabled").style.color = en ? "var(--bs-success)" : "var(--bs-secondary-color)";
     const info = m.info||{trades:0, accuracy:0, global:{}};
     $("#mTrades").textContent = (info.trades||0).toLocaleString('ru-RU');
     $("#mAcc").textContent = info.accuracy ? (info.accuracy*100).toFixed(1)+"%" : "нет данных";
@@ -761,11 +682,11 @@ async function loadModel(){
       const bCls = Math.abs(it.bias)>0.2 ? (it.bias>0?"bias-pos":"bias-neg") : "bias-0";
       rows.insertAdjacentHTML("beforeend",
         `<tr><td><b>${esc(it.ticker)}</b></td>`+
-        `<td class="num">${it.score!=null?((it.score>=0?"+":"")+it.score.toFixed(2)):"—"}</td>`+
-        `<td class="num ${bCls}">${it.bias!=null?((it.bias>=0?"+":"")+it.bias.toFixed(2)):"0.00"}</td>`+
+        `<td class="text-end">${it.score!=null?((it.score>=0?"+":"")+it.score.toFixed(2)):"—"}</td>`+
+        `<td class="text-end ${bCls}">${it.bias!=null?((it.bias>=0?"+":"")+it.bias.toFixed(2)):"0.00"}</td>`+
         `<td>${esc(it.effect||"")}</td>`+
-        `<td class="num">${it.winRate!=null?(it.winRate*100).toFixed(0)+"%":"—"}</td>`+
-        `<td class="num">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
+        `<td class="text-end">${it.winRate!=null?(it.winRate*100).toFixed(0)+"%":"—"}</td>`+
+        `<td class="text-end">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
     }
   }catch(e){ $("#modelCard").hidden=true; }
 }
@@ -780,7 +701,7 @@ async function loadNews(){
     card.hidden=false;
     const on = !!m.enabled;
     $("#nEnabled").textContent = on ? "активен" : "выключен (--news)";
-    $("#nEnabled").style.color = on ? "var(--green)" : "var(--hold)";
+    $("#nEnabled").style.color = on ? "var(--bs-success)" : "var(--bs-secondary-color)";
     const info = m.info||{totalNews:0, market:{}, sources:[], byTicker:[], bySector:[], lastRun:""};
     $("#nArticles").textContent = (info.totalNews||0).toLocaleString('ru-RU');
     const per = info.periodFrom && info.periodTo ? info.periodFrom+" … "+info.periodTo : "—";
@@ -788,7 +709,7 @@ async function loadNews(){
     const mk = info.market||{sentiment:0, count:0};
     $("#nMarket").textContent = (mk.count||0) ? sentTxt(mk.sentiment)+" · "+fmtMoney(mk.sentiment*100)+"%" : "нет данных";
     $("#nMarket").className = "mval "+(mk.count?sentCls(mk.sentiment):"");
-    $("#nMarket").style.color = mk.count ? "" : "var(--hold)";
+    $("#nMarket").style.color = mk.count ? "" : "var(--bs-secondary-color)";
     $("#nNote").textContent = on
       ? "Фон обновляется каждые 5 минут из конфигурируемых RSS-агрегаторов (newsdata/sources.json). Точность — доля сделок, чей исход совпал со знаком новостного фона."
       : "";
@@ -814,8 +735,8 @@ async function loadNews(){
       rows.insertAdjacentHTML("beforeend",
         `<tr><td><b>${esc(it.ticker)}</b></td>`+
         `<td>${esc(it.sector||"—")}</td>`+
-        `<td class="num">${it.count!=null?it.count:"—"}</td>`+
-        `<td class="num ${sentCls(it.sentiment)}">${fmtMoney(it.sentiment*100)}%</td>`+
+        `<td class="text-end">${it.count!=null?it.count:"—"}</td>`+
+        `<td class="text-end ${sentCls(it.sentiment)}">${fmtMoney(it.sentiment*100)}%</td>`+
         `<td>${esc(it.effect||"")}</td></tr>`);
     }
 
@@ -838,6 +759,8 @@ async function loadNews(){
 
 // принудительная покупка вручную из таблицы «Рынок · подготовка заявок».
 let buyTicker=null;
+const buyModalEl=$("#buyModal");
+const bsBuyModal = buyModalEl && window.bootstrap ? new bootstrap.Modal(buyModalEl) : null;
 $("#prepBody").addEventListener("click", e=>{
   const b=e.target.closest("button[data-buy]"); if(!b) return;
   buyTicker=b.dataset.buy;
@@ -852,9 +775,10 @@ $("#prepBody").addEventListener("click", e=>{
   $("#buymErr").hidden = true; // сбрасываем сообщение об ошибке при открытии
   $("#buymWait").hidden = true; // и состояние отправки (лоадер выключен, кнопка активна)
   $("#buymOk").disabled = false;
-  $("#buyModal").hidden=false;
+  if(bsBuyModal) bsBuyModal.show(); else buyModalEl.hidden=false;
 });
-function closeBuyModal(){ $("#buyModal").hidden=true; }
+function closeBuyModal(){ if(bsBuyModal) bsBuyModal.hide(); else buyModalEl.hidden=true; }
+// Крестик/фон Bootstrap-модалки сами закрывают окно; дублируем ручное закрытие.
 $("#buymClose").addEventListener("click", closeBuyModal);
 $("#buyModal").addEventListener("click", e=>{ if(e.target===$("#buyModal")) closeBuyModal(); });
 $("#buymOk").addEventListener("click", async ()=>{
@@ -877,11 +801,48 @@ $("#buymOk").addEventListener("click", async ()=>{
 });
 
 // строка состояния брокера/автоторговли (режим, баланс, журнал).
+// Навигация сайдбара: якоря на разделы дашборда для быстрого перехода.
+// Общие для статичного сайдбара (sidebarNav) и его мобильной offcanvas-копии (canvasNav).
+const NAV=[
+  ["ordersSec","Заявки и автоторговля","bi-clipboard-check"],
+  ["mapSec","Карта рынка","bi-grid-1x2"],
+  ["marketSec","Рынок · заявки","bi-graph-up-arrow"],
+  ["riskSec","Риски","bi-shield-check"],
+  ["buySec","Покупка","bi-cart-plus"],
+  ["portfolioSec","Портфель","bi-briefcase"],
+  ["modelCard","Модель","bi-cpu"],
+  ["newsCard","Новостной фон","bi-newspaper"],
+];
+function renderNav(){
+  for(const id of ["sidebarNav","canvasNav"]){
+    const ul=document.getElementById(id); if(!ul) continue;
+    ul.innerHTML="";
+    for(const [cid,label,icon] of NAV){
+      const el=document.getElementById(cid);
+      if(el && el.hidden) continue; // скрытый раздел (например, модель выключена) не показываем
+      const li=document.createElement("li"); li.className="nav-item";
+      const a=document.createElement("a");
+      a.className="nav-link d-flex gap-2 align-items-center text-light";
+      a.href="#"+cid;
+      a.innerHTML='<i class="bi '+icon+'"></i><span>'+label+'</span>';
+      a.addEventListener("click", ()=>{
+        // На узких экранах после перехода закрываем offcanvas.
+        const oc=document.getElementById("sidebarCanvas");
+        if(oc && window.bootstrap && bootstrap.Offcanvas.getInstance(oc)) bootstrap.Offcanvas.getInstance(oc).hide();
+      });
+      li.appendChild(a); ul.appendChild(li);
+    }
+  }
+}
+
 async function loadBrokerStatus(){
   try{
     const b = await api("/api/broker");
     const row=$("#brokerRow");
     if(!b){ row.style.display="none"; return; }
+    // Идентификатор счёта, с которым работает программа (--account).
+    const an=$("#accountName");
+    if(an) an.textContent = b.launchAccount || "—";
     let s = "Брокер: "+(b.name||b.mode||"—");
     if(b.balance!==undefined) s += " · Баланс "+fmtMoney(b.balance)+" ₽";
     if(b.positions && b.positions.length) s += " · позиций "+b.positions.length;
@@ -925,15 +886,15 @@ async function loadOrders(){
     const ts=$("#tradeStatus");
     if(ts && o.status){
       ts.textContent = o.status;
-      if(!o.tradeOn || !o.marketOpen || /пауза/.test(o.status)) ts.style.color="var(--red)";
-      else if(/вручную/.test(o.status)) ts.style.color="var(--hold)";
-      else ts.style.color="var(--green)";
+      if(!o.tradeOn || !o.marketOpen || /пауза/.test(o.status)) ts.style.color="var(--bs-danger)";
+      else if(/вручную/.test(o.status)) ts.style.color="var(--bs-secondary-color)";
+      else ts.style.color="var(--bs-success)";
     }
     const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
-    let html = '<table class="orders"><thead><tr>'+
-      '<th>Направление</th><th>Тикер</th><th class="num">Кол-во</th><th class="num">Цена</th>'+
-      '<th class="num">Сумма</th><th class="num">Создана</th><th class="num">Δ портфель</th>'+
-      '<th>Статус</th><th></th></tr></thead><tbody>';
+    let html = '<table class="table tt-table align-middle mb-0 w-100"><thead><tr>'+
+      '<th>Направление</th><th>Тикер</th><th class="text-end">Кол-во</th><th class="text-end">Цена</th>'+
+      '<th class="text-end">Сумма</th><th class="text-end">Создана</th><th class="text-end">Δ портфель</th>'+
+      '<th>Статус</th><th class="text-end">Действие</th></tr></thead><tbody>';
     const list = (o.orders && o.orders.length) ? o.orders : [];
     if(list.length){
       for(const it of list){
@@ -941,32 +902,32 @@ async function loadOrders(){
         const st = stCls[it.status]||"hold";
         let act = "";
         if(it.status==="предложена")
-          act = `<button class="buy" data-id="${it.id}" data-act="confirm">Исполнить</button>`+
-                `<button data-id="${it.id}" data-act="cancel">Отмена</button>`;
+          act = `<button class="btn btn-success btn-sm" data-id="${it.id}" data-act="confirm">Исполнить</button>`+
+                `<button class="btn btn-outline-secondary btn-sm" data-id="${it.id}" data-act="cancel">Отмена</button>`;
         // Дата создания заявки (в подсказке — полная дата и время).
         const cr = it.created ? new Date(it.created) : null;
         const createdCell = cr
-          ? `<td class="num" title="${cr.toLocaleString("ru-RU")}">${cr.toLocaleTimeString("ru-RU")}</td>`
-          : `<td class="num">—</td>`;
+          ? `<td class="text-end" title="${cr.toLocaleString("ru-RU")}">${cr.toLocaleTimeString("ru-RU")}</td>`
+          : `<td class="text-end">—</td>`;
         // Дельта общей суммы между ценой заявки и средней ценой тикера в портфеле.
-        let deltaCell = `<td class="num">—</td>`;
+        let deltaCell = `<td class="text-end">—</td>`;
         if(it.pfAvg){
           const up = it.deltaTotal>=0;
           const sign = up?"+":"−";
-          deltaCell = `<td class="num ${up?"d-up":"d-down"}" `+
+          deltaCell = `<td class="text-end ${up?"d-up":"d-down"}" `+
             `title="портфель: ${fmtNum(it.pfAvg)} ₽ · Δ ${up?"+":""}${fmtNum(it.deltaPct)}%">`+
             `${sign}${fmtNum(Math.abs(it.deltaTotal))} ₽</td>`;
         }
         html += `<tr class="ordrow ${st}">`+
           `<td><span class="dir ${cls}">${it.isBuy?"ПОКУПКА":"ПРОДАЖА"}</span></td>`+
           `<td><b>${it.ticker}</b></td>`+
-          `<td class="num">${it.shares}</td>`+
-          `<td class="num">${fmtNum(it.price)} ₽</td>`+
-          `<td class="num">${fmtNum(it.shares*it.price)} ₽</td>`+
+          `<td class="text-end">${it.shares}</td>`+
+          `<td class="text-end">${fmtNum(it.price)} ₽</td>`+
+          `<td class="text-end">${fmtNum(it.shares*it.price)} ₽</td>`+
           createdCell+
           deltaCell+
           `<td><span class="st ${st}" ${it.errMsg?`title="${esc(it.errMsg)}"`:""}>${it.status||""}</span></td>`+
-          `<td style="text-align:right;white-space:nowrap">${act}</td>`+
+          `<td class="text-end"><span style="white-space:nowrap">${act}</span></td>`+
           `</tr>`;
         // Отклонённая заявка: дополнительно показываем расшифровку ошибки (что именно не так).
         if(it.status==="ошибка" && it.errMsg)
@@ -997,7 +958,7 @@ async function loadOrders(){
       }).join("");
       evBox.innerHTML = eh || '<div class="ordrecent">Событий пока нет</div>';
     }
-  }catch(e){ box.innerHTML = '<div style="padding:9px 18px;color:var(--muted)">недоступно</div>'; }
+  }catch(e){ box.innerHTML = '<div class="px-3 py-2 text-secondary small">недоступно</div>'; }
 }
 
 $("#manualExec").addEventListener("change", async e=>{

@@ -1,15 +1,17 @@
 // Пакет model — самообучаемый анализатор исторических сделок. Гибрид двух
 // моделей: лёгкой статистики по тикерам (быстрая оценка ожидаемого профита) и
-// небольшой нейросети (MLP), которая по признакам сделки (балл, волатильность,
-// режим рынка, день недели, прошлый опыт) предсказывает вероятность прибыльного
-// исхода. Анализатор обучается в фоне на закрытых сделках и в моменте добавляет
-// смещение к базовой рекомендации движка: положительный исторический опыт → сделки
-// этой бумаги рекомендуются чуть увереннее, негативный → перестраховка.
+// небольшой нейросети (MLP), которая по признакам сделки, зафиксированным на момент
+// входа (балл, волатильность, режим рынка, день недели, прошлый опыт), предсказывает
+// нормализованный ОЖИДАЕМЫЙ ИСХОД сделки (величину прибыли, а не только её знак).
+// Анализатор обучается в фоне на закрытых сделках и в моменте добавляет смещение к
+// базовой рекомендации движка: положительный исторический опыт → сделки этой бумаги
+// рекомендуются чуть увереннее, негативный → перестраховка.
 package model
 
 import (
 	"encoding/json"
-	"fmt"
+	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,11 +21,24 @@ import (
 	"tradertip/internal/trades"
 )
 
+// outcomeTau — масштаб нормализации исхода сделки (п.п.): сигмоида прибыли
+// становится «крутой» в диапазоне ±tau, где сеть должна различать величину результата.
+// tau≈4.5 п.п. покрывает типичный внутридневной разброс (±8 п.п. уже ≈0.98/0.02),
+// не склеивая умеренные прибыли/убытки.
+const outcomeTau = 4.5
+
+// outcomeLabel — целевое значение сети (0..1) для сделки с доходностью pnlPct (п.п.):
+// прибыль → ближе к 1, убыток → к 0; масштаб — outcomeTau. Сеть учится не только знаку,
+// но и ВЕЛИЧИНЕ прибыли/убытка (0 → 0.5), а clamp защищает от насыщения сигмоиды.
+func outcomeLabel(pnlPct float64) float64 {
+	return clamp(0.5+0.5*math.Tanh(pnlPct/outcomeTau), 0.02, 0.98)
+}
+
 // Features — признаковая карточка сделки/сигнала для модели.
 type Features struct {
-	Score   float64 // балл стратегии, ≈ [-1, 1]
-	Vol     float64 // волатильность, %
-	Regime  string  // режим рынка: "тренд"/"боковик"/"волатильность"…
+	Ind     []float64 // значения каждого из индикаторов-компонентов (порядок compositeNames), ≈[-1,1]
+	Vol     float64   // волатильность, %
+	Regime  string    // режим рынка: "тренд"/"боковик"/"волатильность"…
 	Weekday time.Weekday
 	Ticker  string
 }
@@ -39,13 +54,20 @@ type Analyzer struct {
 }
 
 // NewAnalyzer создаёт пустой анализатор. path — файл для сохранения ("" — без
-// персистенции). При наличии файла модель загружается.
+// персистенции). При наличии файла модель загружается; если файл модели
+// несовместим (например, старая размерность весов после изменения набора
+// индикаторов), модель не блокирует запуск — веса сбрасываются к новым
+// и обучение продолжится со свежей сети.
 func NewAnalyzer(path string) (*Analyzer, error) {
 	a := &Analyzer{stats: NewStats(), net: newMLP(), path: path, on: true}
 	if path != "" {
 		if data, err := os.ReadFile(path); err == nil {
 			if lerr := a.load(data); lerr != nil {
-				return nil, fmt.Errorf("model: загрузка %s: %w", path, lerr)
+				// Несовместимая/повреждённая модель: сбрасываем к чистому состоянию.
+				log.Print("model: сброс модели (несовместимый файл): ", lerr)
+				a.net = newMLP()
+				a.nTr = 0
+				a.stats = NewStats()
 			}
 		}
 	}
@@ -55,30 +77,46 @@ func NewAnalyzer(path string) (*Analyzer, error) {
 // Enabled — включён ли анализатор.
 func (a *Analyzer) Enabled() bool { return a != nil && a.on }
 
+// индексы признаков во входном векторе сети.
+const (
+	nInd        = 14        // сколько индикаторов-компонентов подаётся на вход
+	idxInd      = 0         // x[0..13] — значения каждого индикатора
+	idxVol      = nInd      // x[14] — волатильность
+	idxRegime   = nInd + 1  // x[15..17] — режим рынка (one-hot)
+	idxWeekday  = nInd + 4  // x[18..22] — день недели (one-hot)
+	idxGlobalEV = nInd + 9  // x[23] — глобальный EV тикера
+	idxWinRate  = nInd + 10 // x[24] — win rate тикера
+)
+
 // vec строит признаковый вектор из карточки (для MLP). Статистика читается через
 // собственные блокировки Stats — рекурсивных блокировок Analyzer не требуется.
+// В отличие от старой схемы (один итоговый балл Score), здесь на вход подаётся
+// КОМБИНАЦИЯ значений каждого индикатора-компонента: сеть учится, какое сочетание
+// индикаторов предсказывает прибыльный/убыточный исход сделки.
 func (a *Analyzer) vec(f Features) [NIn]float64 {
 	var x [NIn]float64
-	x[0] = clamp(f.Score, -1, 1)
-	x[1] = clamp(f.Vol/10, 0, 3) // волатильность ~% → компактный диапазон
-	// режим рынка (one-hot): тренд/боковик/волатильность/прочее → индексы 2..4
+	for i := 0; i < nInd && i < len(f.Ind); i++ {
+		x[idxInd+i] = clamp(f.Ind[i], -1, 1)
+	}
+	x[idxVol] = clamp(f.Vol/10, 0, 3) // волатильность ~% → компактный диапазон
+	// режим рынка (one-hot): тренд/боковик/волатильность/прочее
 	switch f.Regime {
 	case "тренд":
-		x[2] = 1
+		x[idxRegime] = 1
 	case "боковик":
-		x[3] = 1
+		x[idxRegime+1] = 1
 	case "волатильность":
-		x[4] = 1
+		x[idxRegime+2] = 1
 	}
-	// день недели (пн..пт) → индексы 5..9
+	// день недели (пн..пт)
 	if wd := int(f.Weekday); wd >= 1 && wd <= 5 {
-		x[4+wd] = 1 // пн(1)→5 … пт(5)→9
+		x[idxWeekday+wd-1] = 1 // пн(1)→18 … пт(5)→22
 	}
 	// прошлый опыт: глобальный EV (в п.п.) и win rate тикера
 	_, globalEV := a.stats.EV(f.Ticker)
 	wr := a.stats.WinRate(f.Ticker)
-	x[10] = clamp(globalEV/2, -1, 1) // ±2 п.п. → ±1
-	x[11] = wr
+	x[idxGlobalEV] = clamp(globalEV/2, -1, 1) // ±2 п.п. → ±1
+	x[idxWinRate] = wr
 	return x
 }
 
@@ -94,11 +132,11 @@ func (a *Analyzer) Bias(f Features) float64 {
 		a.mu.RUnlock()
 		return 0
 	}
-	prob := a.net.predict(a.vec(f))
+	out := a.net.predict(a.vec(f))
 	a.mu.RUnlock()
 	statBias := a.stats.Bias(f.Ticker)
-	// вероятность 0.5 → 0, 1 → +1 (масштаб до ±1, расходимость опыт-лаг).
-	netBias := (prob - 0.5) * 2
+	// ожидаемый исход 0.5 → 0 (нейтрально), 1 → +1 (уверенная прибыль): масштаб до ±1.
+	netBias := (out - 0.5) * 2
 	// статистика — «быстрый» сигнал, сеть — «медленный»; в сумме не выходим за ±1.
 	return 0.7*statBias + 0.3*netBias
 }
@@ -114,11 +152,9 @@ func (a *Analyzer) Learn(t trades.Trade, f Features) {
 	a.stats.Learn(t)
 	// Нейросеть учим в отдельном проходе (без рекурсивных блокировок поверх stats).
 	x := a.vecUnlocked(f)
-	label := 0.0
-	if t.Win {
-		label = 1.0
-	}
-	a.net.trainOne(x, label, learnRate)
+	// Метка — нормализованная ВЕЛИЧИНА прибыли сделки (не только знак): сеть учится,
+	// насколько «правильной» была рекомендация при данных индикаторах.
+	a.net.trainOne(x, outcomeLabel(t.PnLPct), learnRate)
 	a.nTr++
 	if a.path != "" && a.nTr%saveEvery == 0 {
 		_ = a.saveLocked()
@@ -141,15 +177,13 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 	// Дообучаем сеть на истории (эпохи), без сброса весов к нулю.
 	for epoch := 0; epoch < rebuildEpochs; epoch++ {
 		for _, t := range tradesList {
-			label := 0.0
-			if t.Win {
-				label = 1.0
+			// Признаки — индикаторы на момент входа (вектор Ind/Vol из сделки, день входа),
+			// метка — нормализованная ВЕЛИЧИНА прибыли сделки.
+			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol}
+			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
+				f.Weekday = entry.Weekday()
 			}
-			f := Features{Ticker: t.Ticker, Regime: t.Regime, Score: 0.5}
-			if exit, err := time.Parse(time.RFC3339, t.ExitTime); err == nil {
-				f.Weekday = exit.Weekday()
-			}
-			a.net.trainOne(a.vecUnlocked(f), label, learnRate)
+			a.net.trainOne(a.vecUnlocked(f), outcomeLabel(t.PnLPct), learnRate)
 		}
 	}
 	a.stats = st
@@ -241,22 +275,24 @@ func (a *Analyzer) Accuracy(tradesList []trades.Trade) float64 {
 // использует a.stats напрямую (без внутренней блокировки — уже удержана).
 func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
 	var x [NIn]float64
-	x[0] = clamp(f.Score, -1, 1)
-	x[1] = clamp(f.Vol/10, 0, 3)
+	for i := 0; i < nInd && i < len(f.Ind); i++ {
+		x[idxInd+i] = clamp(f.Ind[i], -1, 1)
+	}
+	x[idxVol] = clamp(f.Vol/10, 0, 3)
 	switch f.Regime {
 	case "тренд":
-		x[2] = 1
+		x[idxRegime] = 1
 	case "боковик":
-		x[3] = 1
+		x[idxRegime+1] = 1
 	case "волатильность":
-		x[4] = 1
+		x[idxRegime+2] = 1
 	}
 	if wd := int(f.Weekday); wd >= 1 && wd <= 5 {
-		x[4+wd] = 1
+		x[idxWeekday+wd-1] = 1
 	}
 	_, g := a.stats.EVUnlocked(f.Ticker)
-	x[10] = clamp(g/2, -1, 1)
-	x[11] = a.stats.WinRateUnlocked(f.Ticker)
+	x[idxGlobalEV] = clamp(g/2, -1, 1)
+	x[idxWinRate] = a.stats.WinRateUnlocked(f.Ticker)
 	return x
 }
 

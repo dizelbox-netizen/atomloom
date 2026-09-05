@@ -51,23 +51,30 @@ type Quote struct {
 	// Volatility — реализованная волатильность, % (среднедневное движение цены).
 	Volatility float64 `json:"volatility,omitempty"`
 
+	// Indicators — значения всех 14 индикаторов-компонентов композита на текущем
+	// баре (порядок см. strategy.compositeNames). Фиксируются при входе в сделку
+	// и служат признаками для самообучаемой модели.
+	Indicators []float64 `json:"indicators,omitempty"`
+
 	// Url — страница бумаги для покупки в Т-Инвестициях (открывается по клику).
 	Url   string `json:"url"`
 	Error string `json:"error,omitempty"`
 }
 
 // baseQuote считает цену, балл и сырой сигнал стратегии (без учёта портфеля).
-func baseQuote(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuf, sellBuf float64) Quote {
+// ind — любая стратегия (legacy ряд цен закрытия или свечная OHLC+объём);
+// единообразно вызывается через strategy.Evaluate со свечами.
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
 		return q
 	}
 	prices := make([]float64, len(candles))
-	volumes := make([]float64, len(candles))
+	cs := make([]strategy.Candle, len(candles))
 	for i, c := range candles {
 		prices[i] = c.Close
-		volumes[i] = float64(c.Volume)
+		cs[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
 	}
 	last := prices[len(prices)-1]
 	q.Price = last
@@ -75,13 +82,11 @@ func baseQuote(ind strategy.Indicator, s Stock, candles []moex.Candle, buyBuf, s
 	if len(prices) >= 2 && prices[0] > 0 {
 		q.ChgPct = (last/prices[0] - 1) * 100
 	}
-	q.Raw, q.Reason = ind.Signal(prices)
-	// Балл с подтверждением объёмом (если стратегия поддерживает) или обычный.
-	switch ind := ind.(type) {
-	case strategy.VolScored:
-		q.Score = ind.ScoreVol(prices, volumes)
-	case strategy.Scored:
-		q.Score = ind.Score(prices)
+	// Единая точка вызова стратегии: сигнал, причина и балл силы.
+	q.Raw, q.Reason, q.Score = strategy.Evaluate(ind, cs)
+	// Вектор значений всех индикаторов-компонентов композита (признаки для модели).
+	if com, ok := ind.(*strategy.Composite); ok {
+		q.Indicators = com.ComponentsCandles(cs)
 	}
 	// Маркетибельные лимитные заявки: чтобы реально исполниться на бирже, покупку
 	// ставим чуть ВЫШЕ рынка (пересекает спред → гарантированный вход), а продажу —

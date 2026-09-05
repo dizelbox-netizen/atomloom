@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -65,22 +67,31 @@ var indexHTML string
 //go:embed webui/analytics.html
 var analyticsHTML string
 
+//go:embed webui/custom.css
+var customCSS string
+
+//go:embed webui/assets
+var assetsFS embed.FS
+
 // dashboard хранит актуальный снимок анализов по всем бумагам и портфель,
 // раздаёт их через HTTP. Фоновый цикл опрашивает MOEX для всего списка параллельно.
 type dashboard struct {
 	stocks []Stock
 	client *moex.Client
-	ind    strategy.Indicator
+	ind    interface{} // стратегия: legacy (ряд цен) или свечная (OHLC+объём)
 	pf     *Portfolio
 
 	// Брокер, журнал и движок автоторговли (nil, если автоторговля не включена).
-	br  broker.Broker
-	jn  *broker.Journal
-	eng *Engine
-	tr  *trades.Store // хранилище закрытых сделок для «Аналитики» (nil — недоступна)
+	br    broker.Broker
+	jn    *broker.Journal
+	eng   *Engine
+	tr    *trades.Store // хранилище сделок запущенного аккаунта для «Аналитики» (nil — недоступна)
+	allTr *trades.Store // хранилище сделок ВСЕХ аккаунтов для обучения модели (nil — fallback на tr)
 	// Анализатор новостного фона (nil — выключен); нужен и без --trade, поэтому
 	// хранится на дашборде напрямую.
 	newsAn *news.Analyzer
+
+	account string // идентификатор счёта --account, с которым работает программа
 
 	refresh  time.Duration
 	interval int
@@ -98,8 +109,8 @@ type dashboard struct {
 	histCache map[string]histEntry
 }
 
-func newDashboard(stocks []Stock, client *moex.Client, ind strategy.Indicator, pf *Portfolio,
-	br broker.Broker, jn *broker.Journal, eng *Engine, refreshSec, interval, history int, buyBuf, sellBuf float64, addr string) *dashboard {
+func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
+	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history int, buyBuf, sellBuf float64, addr string) *dashboard {
 	return &dashboard{
 		stocks:    stocks,
 		client:    client,
@@ -108,6 +119,7 @@ func newDashboard(stocks []Stock, client *moex.Client, ind strategy.Indicator, p
 		br:        br,
 		jn:        jn,
 		eng:       eng,
+		account:   account,
 		refresh:   time.Duration(refreshSec) * time.Second,
 		interval:  interval,
 		history:   history,
@@ -120,17 +132,18 @@ func newDashboard(stocks []Stock, client *moex.Client, ind strategy.Indicator, p
 
 // brokerStatusResp — состояние брокера/автоторговли для панели в UI.
 type brokerStatusResp struct {
-	Mode      string            `json:"mode"` // "local" (бумажный) или "broker" (tinkoff)
-	Name      string            `json:"name"`
-	Account   string            `json:"account,omitempty"`
-	Balance   float64           `json:"balance"`
-	Positions []broker.Position `json:"positions"`
-	Journal   []broker.Entry    `json:"journal"`
-	Error     string            `json:"error,omitempty"`
+	Mode          string            `json:"mode"` // "local" (бумажный) или "broker" (tinkoff)
+	Name          string            `json:"name"`
+	Account       string            `json:"account,omitempty"`
+	LaunchAccount string            `json:"launchAccount,omitempty"` // --account запущенной программы
+	Balance       float64           `json:"balance"`
+	Positions     []broker.Position `json:"positions"`
+	Journal       []broker.Entry    `json:"journal"`
+	Error         string            `json:"error,omitempty"`
 }
 
 func (d *dashboard) apiBrokerStatusHandler(w http.ResponseWriter, r *http.Request) {
-	resp := brokerStatusResp{Mode: "local", Name: "paper"}
+	resp := brokerStatusResp{Mode: "local", Name: "paper", LaunchAccount: d.account}
 	if d.br != nil {
 		resp.Mode = "broker"
 		resp.Name = d.br.Name()
@@ -201,8 +214,13 @@ func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(indexHTML))
 }
 
-// SetTradesStore подключает хранилище закрытых сделок (для «Аналитики»).
+// SetTradesStore подключает хранилище закрытых сделок запущенного аккаунта
+// (для страницы «Аналитика»).
 func (d *dashboard) SetTradesStore(s *trades.Store) { d.tr = s }
+
+// SetAllTradesStore подключает хранилище закрытых сделок ВСЕХ аккаунтов — им
+// пользуется кнопка «Обучить сейчас» (модель обучается на общих данных).
+func (d *dashboard) SetAllTradesStore(s *trades.Store) { d.allTr = s }
 
 // SetNewsAnalyzer подключает анализатор новостного фона (для блока «Новостной фон»).
 func (d *dashboard) SetNewsAnalyzer(n *news.Analyzer) { d.newsAn = n }
@@ -216,7 +234,11 @@ func (d *dashboard) apiQuotesHandler(w http.ResponseWriter, r *http.Request) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(d.quotes)
+	if err := json.NewEncoder(w).Encode(d.quotes); err != nil {
+		// Например, нечисловое значение (NaN) у котировки — ловим явно, иначе
+		// фронт молча не получает результат.
+		log.Printf("[web] /api/quotes: %v", err)
+	}
 }
 
 type portfolioResp struct {
@@ -345,16 +367,14 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 			candles, err := d.client.Candles(ctx, ticker, rg.Interval, from, time.Now())
 			s := histSeries{}
 			if err == nil {
-				prices := make([]float64, 0, len(candles))
-				for _, c := range candles {
-					prices = append(prices, c.Close)
+				cs := make([]strategy.Candle, len(candles))
+				for i, c := range candles {
+					cs[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
 				}
-				s.Signal, _ = d.ind.Signal(prices)
-				if sc, ok := d.ind.(strategy.Scored); ok {
-					s.Score = sc.Score(prices)
-				}
+				// Единая точка вызова стратегии (свечной/legacy) для всплывающего графика.
+				s.Signal, _, s.Score = strategy.Evaluate(d.ind, cs)
 				if com, ok := d.ind.(*strategy.Composite); ok {
-					s.Comps = com.Components(prices)
+					s.Comps = com.ComponentsMap(cs)
 				}
 				for _, c := range candles {
 					s.Points = append(s.Points, histPoint{T: c.Begin.Unix(), Close: c.Close})
@@ -1036,7 +1056,7 @@ func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			b := an.Bias(model.Features{
-				Ticker: q.Ticker, Score: q.Score, Vol: q.Volatility,
+				Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
 				Regime: q.Regime, Weekday: now.Weekday(),
 			})
 			rec := modelRec{Ticker: q.Ticker, Bias: b, Score: q.Score}
@@ -1069,18 +1089,24 @@ func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiModelLearnHandler — принудительный запуск самообучения нейросети на всей
-// накопленной истории сделок (дообучение + пересчёт статистики).
+// накопленной истории сделок (дообучение + пересчёт статистики). В отличие от
+// «Аналитики» модель обучается на данных ВСЕХ аккаунтов (d.allTr), чтобы общие
+// веса учитывали общий опыт; при отсутствии allTr — на сделки аккаунта d.tr.
 func (d *dashboard) apiModelLearnHandler(w http.ResponseWriter, r *http.Request) {
 	an := d.modelAnalyzer()
 	if an == nil || !an.Enabled() {
 		http.Error(w, "модель не включена (запустите с --model)", http.StatusBadRequest)
 		return
 	}
-	if d.tr == nil {
+	src := d.allTr
+	if src == nil {
+		src = d.tr
+	}
+	if src == nil {
 		http.Error(w, "хранилище сделок не подключено", http.StatusBadRequest)
 		return
 	}
-	tl, err := d.tr.All()
+	tl, err := src.All()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1282,6 +1308,15 @@ func runWeb(ctx context.Context, d *dashboard) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.indexHandler)
 	mux.HandleFunc("/analytics", d.analyticsHandler)
+	// Статика: Bootstrap-ассеты и пользовательский CSS (отдаются с /assets/...).
+	sub, err := fs.Sub(assetsFS, "webui/assets")
+	if err == nil {
+		mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(sub))))
+	}
+	mux.HandleFunc("/assets/custom.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		_, _ = w.Write([]byte(customCSS))
+	})
 	mux.HandleFunc("/api/analytics", d.apiAnalyticsHandler)
 	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)
 	mux.HandleFunc("/api/model", d.apiModelHandler)

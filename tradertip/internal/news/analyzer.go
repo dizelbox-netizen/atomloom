@@ -298,6 +298,13 @@ func (a *Analyzer) Ingest(arts []Article) {
 
 // ingestLocked добавляет статьи в хранилище и агрегаты (при блокировке).
 func (a *Analyzer) ingestLocked(arts []Article) {
+	a.ingestLockedTo(arts, true)
+}
+
+// ingestLockedTo добавляет статьи в агрегаты; при persist=true также пишет их в
+// хранилище (использует сборщик-индексатор), при false — только в память (использует
+// перечитывающий анализатор, чтобы не дублировать файлы дней на диске).
+func (a *Analyzer) ingestLockedTo(arts []Article, persist bool) {
 	now := time.Now()
 	for i := range arts {
 		art := arts[i]
@@ -308,7 +315,7 @@ func (a *Analyzer) ingestLocked(arts []Article) {
 			continue // уже видели эту новость — не дублируем
 		}
 		a.seen[a.seenKey(art)] = true
-		if a.store != nil && a.store.Enabled() {
+		if persist && a.store != nil && a.store.Enabled() {
 			_ = a.store.Add(art)
 		}
 		a.totalNews++
@@ -328,6 +335,24 @@ func (a *Analyzer) ingestLocked(arts []Article) {
 	if len(a.recent) > maxRecent {
 		a.recent = a.recent[len(a.recent)-maxRecent:]
 	}
+}
+
+// Reload перечитывает хранилище и подхватывает статьи, появившиеся в нём с момента
+// запуска, — БЕЗ обращения к сети. Нужен процессам-анализаторам, которые не запускают
+// индексатор (Refresh): они должны видеть свежие новости, собранные индексатором в
+// другом запуске. Дедупликация по seen не даёт задвоить статьи, а persist=false —
+// перезаписать файлы дней.
+func (a *Analyzer) Reload() {
+	if a == nil || !a.Enabled() || a.store == nil || !a.store.Enabled() {
+		return
+	}
+	all, err := a.store.All()
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	a.ingestLockedTo(all, false)
+	a.mu.Unlock()
 }
 
 // recencyWeight — убывающий вес свежести: чем новее новость, тем сильнее влияние.

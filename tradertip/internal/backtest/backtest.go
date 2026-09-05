@@ -56,7 +56,9 @@ type Result struct {
 }
 
 // Run выполняет бэктест по свечам (дневным) в хронологическом порядке.
-func Run(ind strategy.Indicator, candles []moex.Candle, p Params) *Result {
+// ind — любая стратегия (legacy по Close или свечная OHLC+объём), оценивается
+// единообразно через strategy.Evaluate.
+func Run(ind interface{}, candles []moex.Candle, p Params) *Result {
 	if p.Initial <= 0 {
 		p.Initial = 100_000
 	}
@@ -75,10 +77,12 @@ func Run(ind strategy.Indicator, candles []moex.Candle, p Params) *Result {
 }
 
 // simulate прогоняет стратегию по сегменту свечей и возвращает метрики.
-func simulate(ind strategy.Indicator, candles []moex.Candle, p Params, label string) Report {
+func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Report {
 	prices := make([]float64, len(candles))
+	cs := make([]strategy.Candle, len(candles))
 	for i, c := range candles {
 		prices[i] = c.Close
+		cs[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
 	}
 	rep := Report{Label: label, Capital: p.Initial}
 	if len(prices) == 0 {
@@ -125,7 +129,7 @@ func simulate(ind strategy.Indicator, candles []moex.Candle, p Params, label str
 	}
 
 	for i := range prices {
-		sig, _ := ind.Signal(prices[:i+1])
+		sig, _, _ := strategy.Evaluate(ind, cs[:i+1])
 
 		switch {
 		case !inTrade && sig == strategy.Buy:
@@ -170,7 +174,7 @@ func simulate(ind strategy.Indicator, candles []moex.Candle, p Params, label str
 	rep.Sharpe = sharpe(logRets)
 	rep.ProfitFactor = ratio(grossProfit, grossLoss)
 
-	bh := buyHoldIndex(ind, prices)
+	bh := buyHoldIndex(ind, cs)
 	if bh >= 0 && prices[bh] > 0 {
 		rep.BuyHoldPct = (prices[len(prices)-1]/prices[bh] - 1) * 100
 	}
@@ -178,9 +182,9 @@ func simulate(ind strategy.Indicator, candles []moex.Candle, p Params, label str
 }
 
 // buyHoldIndex — первый индекс не-Hold сигнала (точка старта Buy&Hold).
-func buyHoldIndex(ind strategy.Indicator, prices []float64) int {
-	for i := range prices {
-		if s, _ := ind.Signal(prices[:i+1]); s != strategy.Hold {
+func buyHoldIndex(ind interface{}, cs []strategy.Candle) int {
+	for i := range cs {
+		if s, _, _ := strategy.Evaluate(ind, cs[:i+1]); s != strategy.Hold {
 			return i
 		}
 	}
@@ -188,10 +192,12 @@ func buyHoldIndex(ind strategy.Indicator, prices []float64) int {
 }
 
 // collectTrades возвращает список закрытых сделок (для Monte Carlo).
-func collectTrades(ind strategy.Indicator, candles []moex.Candle, p Params) []Trade {
+func collectTrades(ind interface{}, candles []moex.Candle, p Params) []Trade {
 	prices := make([]float64, len(candles))
+	cs := make([]strategy.Candle, len(candles))
 	for i, c := range candles {
 		prices[i] = c.Close
+		cs[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
 	}
 	var trades []Trade
 	entry := 0.0
@@ -211,7 +217,7 @@ func collectTrades(ind strategy.Indicator, candles []moex.Candle, p Params) []Tr
 	}
 
 	for i := range prices {
-		sig, _ := ind.Signal(prices[:i+1])
+		sig, _, _ := strategy.Evaluate(ind, cs[:i+1])
 		switch {
 		case !inTrade && sig == strategy.Buy:
 			entry = prices[i]

@@ -4,104 +4,100 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — Аналитика</title>
-<style>
-  [hidden]{display:none !important}
-  :root {
-    --bg:#f4f6f9; --panel:#ffffff; --border:#e3e7ee; --text:#16191f; --muted:#6a7280;
-    --green:#0e9f5f; --green-bg:#e3f6ec; --red:#d92d38; --red-bg:#fdecee;
-    --amber:#b7791f; --hold:#8b93a3;
-    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-    --shadow:0 1px 3px rgba(16,24,40,.06),0 1px 2px rgba(16,24,40,.04);
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 var(--font);-webkit-font-smoothing:antialiased}
-  .wrap{max-width:1180px;margin:0 auto;padding:22px 20px 60px}
-  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-  h1{font-size:20px;margin:0;font-weight:700}
-  .sub{color:var(--muted);font-size:13px}
-  .spacer{flex:1}
-  a.back{color:var(--text);text-decoration:none;border:1px solid var(--border);background:var(--panel);
-    border-radius:8px;padding:7px 14px;font-weight:600;font-size:13px}
-  a.back:hover{background:var(--bg)}
-
-  .filters{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;background:var(--panel);
-    border:1px solid var(--border);border-radius:14px;padding:12px 16px;box-shadow:var(--shadow);margin-top:16px}
-  .filters label{display:flex;flex-direction:column;font-size:11px;color:var(--muted);gap:4px}
-  .filters input,.filters select{border:1px solid var(--border);border-radius:8px;padding:6px 9px;font:inherit;font-size:14px;background:#fff}
-  .filters button{border:none;border-radius:8px;padding:8px 16px;font-weight:600;background:var(--text);color:#fff;cursor:pointer}
-
-  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:16px}
-  .tile{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
-  .tile .lbl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
-  .tile .val{font-size:21px;font-weight:800;margin-top:3px;font-variant-numeric:tabular-nums}
-  .tile .val small{font-size:12px;color:var(--muted);font-weight:500}
-  .pos{color:var(--green)} .neg{color:var(--red)}
-
-  .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);
-    margin-top:18px;overflow:hidden}
-  .card h2{font-size:14px;margin:0;padding:14px 18px;border-bottom:1px solid var(--border);font-weight:700}
-  #chart{width:100%;height:300px;display:block}
-
-  table{width:100%;border-collapse:collapse;font-size:13px}
-  th,td{padding:8px 12px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
-  th{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.3px}
-  td.num{text-align:right;font-variant-numeric:tabular-nums}
-  .empty{color:var(--muted);font-size:13px;padding:14px 18px}
-</style>
+<link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/custom.css">
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <h1>Аналитика сделок</h1>
-    <span class="sub" id="sub">загрузка…</span>
-    <span class="spacer"></span>
-    <a class="back" href="/">← На карту рынка</a>
-  </header>
+<body class="bg-body-tertiary">
 
-  <div class="filters">
-    <label>От <input type="date" id="from"></label>
-    <label>До <input type="date" id="to"></label>
-    <label>Группировать по
-      <select id="group">
-        <option value="ticker">акции</option>
-        <option value="day">дни</option>
-        <option value="week">недели</option>
-        <option value="month">месяцы</option>
-        <option value="qtr">кварталы</option>
-        <option value="reason">причина выхода</option>
-        <option value="regime">режим рынка</option>
-        <option value="weekday">день недели</option>
-      </select>
-    </label>
-    <label>Тикер <input type="text" id="ticker" placeholder="SBER" style="width:110px"></label>
-    <button id="apply">Применить</button>
+<header class="navbar navbar-expand-lg bg-white border-bottom sticky-top shadow-sm p-0">
+  <div class="container-xl py-2 d-flex flex-wrap gap-2">
+    <span class="navbar-brand fw-bold mb-0">Аналитика сделок</span>
+    <span class="text-secondary small" id="sub">загрузка…</span>
+    <a class="btn btn-outline-secondary btn-sm ms-auto" href="/">← На карту рынка</a>
+  </div>
+</header>
+
+<main class="container-xl py-3">
+
+  <!-- Фильтры -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-body py-3">
+      <div class="row g-3 align-items-end">
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="from">От</label>
+          <input class="form-control form-control-sm" type="date" id="from">
+        </div>
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="to">До</label>
+          <input class="form-control form-control-sm" type="date" id="to">
+        </div>
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="group">Группировать по</label>
+          <select class="form-select form-select-sm" id="group" style="width:auto">
+            <option value="ticker">акции</option>
+            <option value="day">дни</option>
+            <option value="week">недели</option>
+            <option value="month">месяцы</option>
+            <option value="qtr">кварталы</option>
+            <option value="reason">причина выхода</option>
+            <option value="regime">режим рынка</option>
+            <option value="weekday">день недели</option>
+          </select>
+        </div>
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="ticker">Тикер</label>
+          <input class="form-control form-control-sm" type="text" id="ticker" placeholder="SBER" style="width:110px">
+        </div>
+        <div class="col-auto">
+          <button class="btn btn-dark btn-sm" id="apply">Применить</button>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <div class="cards">
-    <div class="tile"><div class="lbl">Изменение депозита</div><div class="val" id="vDelta">—</div></div>
-    <div class="tile"><div class="lbl">Всего P/L</div><div class="val" id="vTotal">—</div></div>
-    <div class="tile"><div class="lbl">Сделок</div><div class="val" id="vCount">—</div></div>
-    <div class="tile"><div class="lbl">Win rate</div><div class="val" id="vWR">—</div></div>
-    <div class="tile"><div class="lbl">Profit factor</div><div class="val" id="vPF">—</div></div>
-    <div class="tile"><div class="lbl">Средняя сделка</div><div class="val" id="vAvg">—</div></div>
+  <!-- Метрики -->
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Изменение депозита</div>
+      <div class="fs-5 fw-bold" id="vDelta">—</div></div></div></div>
+    <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Всего P/L</div>
+      <div class="fs-5 fw-bold" id="vTotal">—</div></div></div></div>
+    <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Сделок</div>
+      <div class="fs-5 fw-bold" id="vCount">—</div></div></div></div>
+    <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Win rate</div>
+      <div class="fs-5 fw-bold" id="vWR">—</div></div></div></div>
+    <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Profit factor</div>
+      <div class="fs-5 fw-bold" id="vPF">—</div></div></div></div>
+    <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Средняя сделка</div>
+      <div class="fs-5 fw-bold" id="vAvg">—</div></div></div></div>
   </div>
 
-  <div class="card">
-    <h2>Изменение депозита (equity) за период</h2>
-    <canvas id="chart"></canvas>
+  <!-- График equity -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-header py-2"><span class="fw-semibold">Изменение депозита (equity) за период</span></div>
+    <div class="card-body"><canvas id="chart"></canvas></div>
   </div>
 
-  <div class="card">
-    <h2 id="groupsTitle">По акциям</h2>
-    <div id="groupsBox"><div class="empty">загрузка…</div></div>
+  <!-- Группировка -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-header py-2"><span class="fw-semibold" id="groupsTitle">По акциям</span></div>
+    <div class="table-responsive" id="groupsBox"><div class="empty">загрузка…</div></div>
   </div>
 
-  <div class="card">
-    <h2>Сделки</h2>
-    <div id="tradesBox"><div class="empty">загрузка…</div></div>
+  <!-- Сделки -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-header py-2"><span class="fw-semibold">Сделки</span></div>
+    <div class="table-responsive" id="tradesBox"><div class="empty">загрузка…</div></div>
   </div>
-</div>
 
+</main>
+
+<script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 const fmtMoney = n => (Math.sign(n)>=0?"+":"")+Math.round(n).toLocaleString('ru-RU')+" ₽";
@@ -190,7 +186,7 @@ function renderGroups(groups){
   $("#groupsTitle").textContent = "Группировка: "+groupLabel($("#group").value);
   const box=$("#groupsBox");
   if(!groups.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
-  let html='<table><thead><tr><th>'+($("#group").value==="ticker"?"Акция":"Группа")+
+  let html='<table class="table tt-table mb-0"><thead><tr><th>'+($("#group").value==="ticker"?"Акция":"Группа")+
     '</th><th class="num">Сделок</th><th class="num">Прибыльных</th><th class="num">P/L</th>'+
     '<th class="num">Win rate</th><th class="num">Средняя</th><th class="num">Profit factor</th></tr></thead><tbody>';
   for(const g of groups){
@@ -210,7 +206,7 @@ function groupLabel(v){
 function renderTrades(trades){
   const box=$("#tradesBox");
   if(!trades.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
-  let html='<table><thead><tr><th>Тикер</th><th>Кол-во</th><th class="num">Вход</th>'+
+  let html='<table class="table tt-table mb-0"><thead><tr><th>Тикер</th><th>Кол-во</th><th class="num">Вход</th>'+
     '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th>'+
     '<th>Причина</th><th>Дата закрытия</th></tr></thead><tbody>';
   for(const t of trades){

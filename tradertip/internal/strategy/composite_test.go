@@ -112,3 +112,44 @@ func TestCompositeBearishOnDowntrend(t *testing.T) {
 		t.Fatalf("на нисходящем тренде хотим Sell, получили %v", sig)
 	}
 }
+
+// TestCompositeCandleAll14 — свечной путь (основной в программе): Composite умеет
+// считать по свечам, выдаёт ровно 14 компонентов и среднее по ним; на восходящем
+// ряде балл положительный.
+func TestCompositeCandleAll14(t *testing.T) {
+	c := NewComposite()
+	cs := mkCandles(uptrend(120))
+	sc := c.ScoreCandles(cs)
+	if sc <= 0 {
+		t.Fatalf("на растущем рынке композитный балл должен быть > 0, got %v", sc)
+	}
+	comps := c.ComponentsCandles(cs)
+	if len(comps) != 14 {
+		t.Fatalf("ожидали 14 компонентов, got %d", len(comps))
+	}
+	// среднее компонентов совпадает с баллом
+	var sum float64
+	for _, v := range comps {
+		sum += v
+	}
+	if mean := sum / float64(len(comps)); math.Abs(mean-sc) > 1e-6 {
+		t.Fatalf("ScoreCandles должно равняться среднему компонентов: %v vs %v", sc, mean)
+	}
+}
+
+// TestCompositeNoNaN — балл и вектор компонентов всегда конечны при любой длине
+// ряда (иначе JSON веб-интерфейса ломается на NaN, и фронт не получает ответ).
+func TestCompositeNoNaN(t *testing.T) {
+	c := NewComposite()
+	for _, n := range []int{1, 2, 3, 5, 10, 37, 80, 220} {
+		cs := mkCandles(uptrend(n))
+		if sc := c.ScoreCandles(cs); math.IsNaN(sc) || math.IsInf(sc, 0) {
+			t.Fatalf("ScoreCandles неконечное значение для n=%d: %v", n, sc)
+		}
+		for _, v := range c.ComponentsCandles(cs) {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				t.Fatalf("компонент неконечное значение для n=%d: %v", n, v)
+			}
+		}
+	}
+}

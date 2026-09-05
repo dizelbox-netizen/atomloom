@@ -47,8 +47,9 @@ type BasketResult struct {
 
 // bpos — состояние одной бумаги внутри корзинной симуляции.
 type bpos struct {
-	prices  []float64 // накопленный ряд цен для стратегии
-	last    float64   // последняя известная цена
+	prices  []float64         // накопленный ряд цен закрытия (для волатильности)
+	candles []strategy.Candle // накопленные свечи для свечной стратегии
+	last    float64           // последняя известная цена
 	qty     int
 	avg     float64
 	stop    float64 // текущий (возможно скользящий) стоп
@@ -58,7 +59,7 @@ type bpos struct {
 // RunBasket прогоняет стратегию ind по «корзине» stocks и возвращает метрики,
 // повторяющие поведение движка: общий капитал, отдельные позиции на бумагу,
 // риск-размер, trailing-стоп, cooldown и внутридневной выход к закрытию дня.
-func RunBasket(ind strategy.Indicator, stocks []BasketStock, p BasketParams) *BasketResult {
+func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketResult {
 	if p.Initial <= 0 {
 		p.Initial = 100_000
 	}
@@ -76,14 +77,17 @@ func RunBasket(ind strategy.Indicator, stocks []BasketStock, p BasketParams) *Ba
 
 	// Общая шкала времени из всех свечей всех бумаг.
 	type bar struct {
-		t time.Time
-		k string
-		p float64
+		t      time.Time
+		k      string
+		p      float64 // цена закрытия
+		high   float64
+		low    float64
+		volume float64
 	}
 	var bars []bar
 	for _, s := range stocks {
 		for _, c := range s.Candles {
-			bars = append(bars, bar{c.Begin, s.Ticker, c.Close})
+			bars = append(bars, bar{c.Begin, s.Ticker, c.Close, c.High, c.Low, float64(c.Volume)})
 		}
 	}
 	if len(bars) == 0 {
@@ -197,6 +201,7 @@ func RunBasket(ind strategy.Indicator, stocks []BasketStock, p BasketParams) *Ba
 		}
 
 		st.prices = append(st.prices, b.p)
+		st.candles = append(st.candles, strategy.Candle{High: b.high, Low: b.low, Close: b.p, Volume: b.volume})
 		st.last = b.p
 		// Просадку отслеживаем на КАЖДОМ баре, а не только на границах дней — иначе
 		// внутридневные пики/впадины капитала мимо (max drawdown занижается).
@@ -216,12 +221,12 @@ func RunBasket(ind strategy.Indicator, stocks []BasketStock, p BasketParams) *Ba
 			closePos(st, b.p, i)
 			continue
 		}
-		sig, _ := ind.Signal(st.prices)
+		sig, _, sc := strategy.Evaluate(ind, st.candles)
 		if st.qty > 0 && sig == strategy.Sell {
 			closePos(st, b.p*(1-p.SellBias), i)
 			continue
 		}
-		if st.qty == 0 && sig == strategy.Buy && scoreOf(ind, st.prices) > 0 {
+		if st.qty == 0 && sig == strategy.Buy && sc > 0 {
 			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
 				continue
 			}
@@ -263,25 +268,6 @@ func RunBasket(ind strategy.Indicator, stocks []BasketStock, p BasketParams) *Ba
 	rep.Sharpe = sharpe(logRetsOf(eqSeries))
 	rep.ProfitFactor = ratio(profit, loss)
 	return &BasketResult{Full: rep, Trades: trades, Dates: len(bars)}
-}
-
-// scoreOf возвращает численный балл силы бумаги (0/Scored/VolScored), как в движке.
-func scoreOf(ind strategy.Indicator, prices []float64) float64 {
-	switch v := ind.(type) {
-	case strategy.VolScored:
-		return v.ScoreVol(prices, nil)
-	case strategy.Scored:
-		return v.Score(prices)
-	case strategy.Indicator:
-		s, _ := v.Signal(prices)
-		switch s {
-		case strategy.Buy:
-			return 1
-		case strategy.Sell:
-			return -1
-		}
-	}
-	return 0
 }
 
 // logRetsOf считает лог-доходности ряда (для годовой Sharpe).

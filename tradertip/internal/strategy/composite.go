@@ -5,32 +5,20 @@ import (
 	"math"
 )
 
-// Scored — стратегия, которая помимо сигнала возвращает численный балл силы
-// (в диапазоне [-1, 1], где > 0 — «бычий»/покупать). Балл нужен для размера
-// сделки и веса бумаги в диверсифицированной корзине.
-type Scored interface {
-	Indicator
-	Score(prices []float64) float64
-}
-
-// VolScored — стратегия, дополнительно подтверждающая балл объёмом торгов
-// («движение без объёма ненадёжно» — классика технического анализа).
-type VolScored interface {
-	Indicator
-	ScoreVol(prices, volumes []float64) float64
-}
-
-// Composite — «сложная» стратегия: считает набор технических индикаторов,
-// нормирует каждый в балл [-1, 1] и берёт их средневзвешенное значение —
-// композитный балл силы бумаги. Сигнал выводится из балла порогами.
+// Composite — «композитная» стратегия: считает ВСЕ доступные индикаторы, нормирует
+// каждый в балл [-1, 1] и берёт их СРЕДНЕЕ (все веса равны). Это единственная
+// стратегия программы: рекомендация всегда строится как средневзвешенный сигнал
+// по совокупности индикаторов, без выбора отдельной стратегии.
 //
-// Используемые индикаторы (все рассчитываемые из ряда цен закрытия):
-//   - тренд — положение цены относительно медленной SMA;
-//   - RSI — уровень перекупленности/перепроданности;
-//   - MACD — гистограмма (быстрая/медленная EMA + сигнальная);
-//   - моментум — скорость изменения цены за период (ROC);
-//   - позиция цены в диапазоне high/low за период (аналог %K стохастика);
-//   - полосы Боллинджера — положение цены относительно полос (возврат к среднему).
+// Компоненты (14, с равным весом):
+//   - 6 ценовых: тренд (цена vs медленная SMA), RSI, MACD-гистограмма, моментум,
+//     позиция в диапазоне (%K), полосы Боллинджера (возврат к среднему);
+//   - 8 свечных (лучшие практики трейдеров): StochRSI, CCI, ADX/DMI, Supertrend,
+//     Donchian, Parabolic SAR, Ichimoku, RSI(2).
+//
+// Значения всех 14 компонентов выдаются наружу (`ComponentsCandles`), чтобы
+// самообучаемая модель получала на вход комбинацию значений каждого индикатора,
+// а не один свёрнутый балл.
 type Composite struct {
 	Fast        int
 	Slow        int
@@ -43,33 +31,29 @@ type Composite struct {
 	BollPeriod  int
 	BollMult    float64
 
-	// Веса компонентов для средневзвешенного.
-	WtTrend    float64
-	WtRSI      float64
-	WtMACD     float64
-	WtMomentum float64
-	WtRange    float64
-	WtBoll     float64
-
 	BuyThr  float64 // балл >= BuyThr → ПОКУПАТЬ
 	SellThr float64 // балл <= -SellThr → ПРОДАВАТЬ
 }
 
-// NewComposite создаёт композитную стратегию с разумными значениями по умолчанию.
+// compositeNames — порядок и имена компонентов, соответствующий compositeScores().
+var compositeNames = []string{
+	"тренд", "RSI", "MACD", "мом", "диапазон", "бол",
+	"StochRSI", "CCI", "ADX", "Supertrend", "Donchian", "SAR", "Ichimoku", "RSI2",
+}
+
+// NewComposite создаёт композитную стратегию со значениями по умолчанию.
 func NewComposite() *Composite {
 	return &Composite{
 		Fast: 9, Slow: 21, RSI: 14,
 		MACDFast: 12, MACDSlow: 26, MACDSignal: 9,
 		Momentum: 10, RangePeriod: 14, BollPeriod: 20, BollMult: 2,
-		WtTrend: 1.0, WtRSI: 0.6, WtMACD: 1.0, WtMomentum: 0.6,
-		WtRange: 0.4, WtBoll: 0.4,
-		// Небольшой порог: полоса Боллинджера (возврат к среднему) выступает
+		// Небольшой порог: возврат к среднему (Боллинджер) и осцилляторы выступают
 		// противовесом трендовым компонентам, частично гася их.
 		BuyThr: 0.15, SellThr: 0.15,
 	}
 }
 
-// need возвращает минимальное число свечей для расчёта всех компонентов.
+// need возвращает минимальное число свечей для расчёта ценовых компонентов.
 func (c *Composite) need() int {
 	if c.Slow < c.MACDSlow {
 		return c.MACDSlow + c.MACDSignal + 2
@@ -77,43 +61,169 @@ func (c *Composite) need() int {
 	return c.Slow + c.MACDSignal + 2
 }
 
-// Score возвращает средневзвешенный балл силы бумаги в [-1, 1].
-// При недостатке данных возвращает 0 (нейтрально).
+// compositeScores вычисляет 14 нормированных баллов в порядке compositeNames.
+// Каждый компонент в [-1,1]; при недостатке данных для конкретного индикатора его
+// балл равен 0 (нейтрально, не искажает среднее опасным мусором). Возвращаемые
+// значения всегда конечные (NaN/Inf заменяются на 0) — это критично для
+// JSON-сериализации веб-интерфейса и корректности признаков модели.
+func (c *Composite) compositeScores(cs []Candle) []float64 {
+	prices := Closes(cs)
+	vals := []float64{
+		trendScore(prices, c.Fast, c.Slow),
+		rsiScore(prices, c.RSI),
+		macdScore(prices, c.MACDFast, c.MACDSlow, c.MACDSignal),
+		momentumScore(prices, c.Momentum),
+		rangeScore(prices, c.RangePeriod),
+		bollScore(prices, c.BollPeriod, c.BollMult),
+		NewStochRSI().ScoreCandles(cs),
+		NewCCI().ScoreCandles(cs),
+		NewADX().ScoreCandles(cs),
+		NewSupertrend().ScoreCandles(cs),
+		NewDonchian().ScoreCandles(cs),
+		NewSAR().ScoreCandles(cs),
+		NewIchimoku().ScoreCandles(cs),
+		NewRSI2().ScoreCandles(cs),
+	}
+	for i, v := range vals {
+		vals[i] = finite(v)
+	}
+	return vals
+}
+
+// finite заменяет NaN/±Inf на 0 (нейтральный балл), оставляя конечные значения.
+func finite(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+// ScoreCandles возвращает средний балл 14 компонентов в [-1, 1].
+// Свечной путь — основной в программе (вызывается через strategy.Evaluate).
+func (c *Composite) ScoreCandles(candidates []Candle) float64 {
+	if len(candidates) < c.need() {
+		return 0
+	}
+	return meanScore(c.compositeScores(candidates))
+}
+
+// ComponentsCandles возвращает 14 значений компонентов (в порядке compositeNames)
+// — входной вектор признаков для самообучаемой модели и подсветки UI. При
+// недостатке данных возвращает нулевой вектор (нейтрально), без NaN.
+func (c *Composite) ComponentsCandles(cs []Candle) []float64 {
+	if len(cs) < c.need() {
+		return make([]float64, len(compositeNames))
+	}
+	return c.compositeScores(cs)
+}
+
+// ComponentsMap возвращает компоненты как карту «имя → балл» (для UI-чипов).
+func (c *Composite) ComponentsMap(cs []Candle) map[string]float64 {
+	vals := c.ComponentsCandles(cs)
+	m := make(map[string]float64, len(vals))
+	for i, v := range vals {
+		m[compositeNames[i]] = v
+	}
+	return m
+}
+
+// SignalCandles выводит рекомендацию из среднего балла компонентов.
+func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
+	if len(cs) < c.need() {
+		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(cs))
+	}
+	sc := c.ScoreCandles(cs)
+	sig := Hold
+	switch {
+	case sc >= c.BuyThr:
+		sig = Buy
+	case sc <= -c.SellThr:
+		sig = Sell
+	}
+	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(cs))
+}
+
+func (c *Composite) detail(cs []Candle) string {
+	m := c.ComponentsMap(cs)
+	var s string
+	for i, n := range compositeNames {
+		if i > 0 {
+			s += " "
+		}
+		s += fmt.Sprintf("%s %+.2f", n, m[n])
+	}
+	return s
+}
+
+// ---------------- legacy-путь по ряду цен закрытия (для совместимости/тестов) ----------------
+// Производственный вызов идёт через свечной Evaluate; эти методы считают те же 6
+// ценовых компонентов с равными весами, но без свечных (нет High/Low).
+
+// Score возвращает среднее 6 ценовых компонентов в [-1, 1] (legacy).
 func (c *Composite) Score(prices []float64) float64 {
 	n := len(prices)
 	if n < c.need() {
 		return 0
 	}
-	comp := []struct {
-		w, v float64
-	}{
-		{c.WtTrend, trendScore(prices, c.Fast, c.Slow)},
-		{c.WtRSI, rsiScore(prices, c.RSI)},
-		{c.WtMACD, macdScore(prices, c.MACDFast, c.MACDSlow, c.MACDSignal)},
-		{c.WtMomentum, momentumScore(prices, c.Momentum)},
-		{c.WtRange, rangeScore(prices, c.RangePeriod)},
-		{c.WtBoll, bollScore(prices, c.BollPeriod, c.BollMult)},
+	sc := []float64{
+		trendScore(prices, c.Fast, c.Slow),
+		rsiScore(prices, c.RSI),
+		macdScore(prices, c.MACDFast, c.MACDSlow, c.MACDSignal),
+		momentumScore(prices, c.Momentum),
+		rangeScore(prices, c.RangePeriod),
+		bollScore(prices, c.BollPeriod, c.BollMult),
 	}
-	var wsum, acc float64
-	for _, s := range comp {
-		wsum += s.w
-		acc += s.w * s.v
-	}
-	if wsum == 0 {
-		return 0
-	}
-	return acc / wsum
+	return meanScore(sc)
 }
 
-// ScoreVol возвращает балл, дополнительно подтверждённый объёмом: растущий
-// объём усиливает движение, спад объёма — ослабляет его (по классике теханализа).
-// При отсутствии данных по объёму работает как обычный Score.
+// ScoreVol возвращает legacy-балл, подтверждённый объёмом.
 func (c *Composite) ScoreVol(prices, volumes []float64) float64 {
 	base := c.Score(prices)
 	if base == 0 {
 		return 0
 	}
 	return clamp(base*volumeConfirm(volumes), -1, 1)
+}
+
+func (c *Composite) Signal(prices []float64) (Signal, string) {
+	if len(prices) < c.need() {
+		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(prices))
+	}
+	sc := c.Score(prices)
+	sig := Hold
+	switch {
+	case sc >= c.BuyThr:
+		sig = Buy
+	case sc <= -c.SellThr:
+		sig = Sell
+	}
+	return sig, fmt.Sprintf("композит %+.2f", sc)
+}
+
+// Components возвращает legacy-карту 6 ценовых компонентов.
+func (c *Composite) Components(prices []float64) map[string]float64 {
+	if len(prices) < c.need() {
+		return nil
+	}
+	return map[string]float64{
+		"тренд":    trendScore(prices, c.Fast, c.Slow),
+		"RSI":      rsiScore(prices, c.RSI),
+		"MACD":     macdScore(prices, c.MACDFast, c.MACDSlow, c.MACDSignal),
+		"мом":      momentumScore(prices, c.Momentum),
+		"диапазон": rangeScore(prices, c.RangePeriod),
+		"бол":      bollScore(prices, c.BollPeriod, c.BollMult),
+	}
+}
+
+func meanScore(sc []float64) float64 {
+	if len(sc) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, v := range sc {
+		sum += v
+	}
+	return sum / float64(len(sc))
 }
 
 // volumeConfirm возвращает множитель [~0.85, 1.15] уверенности по объёму:
@@ -146,44 +256,6 @@ func sumVol(v []float64, a, b int) float64 {
 		s += v[i]
 	}
 	return s
-}
-
-// Signal выводит рекомендацию из композитного балла.
-func (c *Composite) Signal(prices []float64) (Signal, string) {
-	if len(prices) < c.need() {
-		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(prices))
-	}
-	sc := c.Score(prices)
-	sig := Hold
-	switch {
-	case sc >= c.BuyThr:
-		sig = Buy
-	case sc <= -c.SellThr:
-		sig = Sell
-	}
-	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(prices))
-}
-
-func (c *Composite) detail(prices []float64) string {
-	m := c.Components(prices)
-	return fmt.Sprintf("тренд %+.2f RSI %+.2f MACD %+.2f мом %+.2f диапазон %+.2f бол %+.2f",
-		m["тренд"], m["RSI"], m["MACD"], m["мом"], m["диапазон"], m["бол"])
-}
-
-// Components возвращает баллы отдельных индикаторов-компонентов (для подсветки).
-// При недостатке данных возвращает nil.
-func (c *Composite) Components(prices []float64) map[string]float64 {
-	if len(prices) < c.need() {
-		return nil
-	}
-	return map[string]float64{
-		"тренд":    trendScore(prices, c.Fast, c.Slow),
-		"RSI":      rsiScore(prices, c.RSI),
-		"MACD":     macdScore(prices, c.MACDFast, c.MACDSlow, c.MACDSignal),
-		"мом":      momentumScore(prices, c.Momentum),
-		"диапазон": rangeScore(prices, c.RangePeriod),
-		"бол":      bollScore(prices, c.BollPeriod, c.BollMult),
-	}
 }
 
 func clamp(v, lo, hi float64) float64 {

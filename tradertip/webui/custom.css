@@ -1,0 +1,162 @@
+/* Пользовательские стили поверх Bootstrap 5.3: то, чего нет в Bootstrap, и компактные
+   алиасы цветовых классов, которые использует JS. Компоновка/компоненты — Bootstrap. */
+
+/* hidden всегда прячет элемент, даже если класс задаёт display (у Bootstrap многие
+   классы задают display: alert, spinner, card и т.п.). */
+[hidden]{display:none !important}
+
+/* Тёмная тема шапки, сайдбара и футера — в стиле первого примера Sidebars (#212529).
+   Класс .dark-hero задаёт тёмно-серый фон и светлый текст; .theme-muted — приглушённый
+   светлый текст поверх тёмного фона (замена text-secondary в тёмных зонах). */
+.dark-hero{background:#212529;color:#f8f9fa}
+.theme-muted{color:#adb5bd}
+.dark-hero .blog-header-logo{color:#f8f9fa}
+.dark-hero .blog-header-logo:hover{text-decoration-color:rgba(255,255,255,.3)}
+.dark-hero .navbar-toggler-icon{filter:invert(1)}
+.dark-hero .border-top{border-color:rgba(255,255,255,.12)!important}
+.dark-hero .input-group-text{background:#2b3035;border-color:#495057;color:#e9ecef}
+.dark-hero .form-control{background:#2b3035;border-color:#495057;color:#e9ecef}
+.dark-hero .form-control::placeholder{color:#adb5bd}
+
+/* Навигация в тёмном сайдбаре (в т.ч. offcanvas): светлые пункты, выделение активного. */
+.sidebar .nav-link, .offcanvas .nav-link{color:#e9ecef;border-radius:.375rem}
+.sidebar .nav-link:hover, .offcanvas .nav-link:hover{background:#343a40;color:#fff}
+.offcanvas .nav-link{color:#e9ecef}
+
+/* Единый стиль таблиц дашборда: одинаковый размер шрифта, отступы ячеек, шапка и hover,
+   чтобы таблицы во всех блоках смотрелись согласованно. Поверх Bootstrap table. */
+.tt-table{font-size:.875rem}
+.tt-table thead th{font-weight:600;font-size:.75rem;color:var(--bs-secondary-color);
+  background:var(--bs-tertiary-bg);padding:.45rem .75rem;white-space:nowrap;
+  border-bottom:1px solid var(--bs-border-color)}
+.tt-table tbody td{padding:.55rem .75rem;vertical-align:middle}
+.tt-table tbody tr{border-bottom:1px solid var(--bs-border-color-translucent)}
+.tt-table tbody tr:last-child{border-bottom:0}
+.tt-table tbody tr:hover{background-color:var(--bs-secondary-bg-subtle)}
+.tt-table tbody td.num{font-variant-numeric:tabular-nums}
+.tt-table tbody td.dim{color:var(--bs-secondary-color);font-weight:400}
+
+/* Сайдбар-навигация в стиле Bootstrap sidebars: якоря на разделы дашборда.
+   На широких экранах сайдбар зафиксирован слева, а тело сдвигается на его ширину;
+   на узких — сайдбар скрыт и открывается кнопкой-бургером как offcanvas. */
+.sidebar{position:fixed;top:0;left:0;bottom:0;width:260px;overflow-y:auto;z-index:1030}
+@media (min-width:992px){body.sidebar-on{padding-left:260px}}
+@media (max-width:991.98px){body.sidebar-on{padding-left:0!important}}
+
+/* Плавный переход между разделами и отступ сверху, чтобы заголовок раздела не
+   прятался под фиксированной шапкой. */
+html{scroll-behavior:smooth}
+#ordersSec,#mapSec,#marketSec,#riskSec,#buySec,#portfolioSec,#modelCard,#newsCard{scroll-margin-top:14px}
+
+/* Алиасы старых CSS-переменных → Bootstrap (JS устанавливает style.color через них). */
+:root{--green:var(--bs-success);--red:var(--bs-danger);--hold:#8b93a3;
+  --border:var(--bs-border-color);--muted:var(--bs-secondary-color);
+  --green-bg:#d1e7dd;--red-bg:#f8d7da;--hold-bg:#e9ecef;--bg:#f7f8fa;--text:#16191f;--panel:#fff}
+
+/* Крупный «газетный» заголовок в шапке (стиль Bootstrap Blog). Используем локальный
+   serif-стек — без Google Fonts, чтобы страница оставалась офлайн. */
+.blog-header-logo{font-family:Georgia,"Times New Roman",serif;-webkit-text-size-adjust:100%;
+  font-size:2rem;font-weight:700;line-height:1;color:inherit}
+.blog-header-logo:hover{text-decoration:underline;text-decoration-color:rgba(0,0,0,.15)}
+
+/* Индикатор соединения */
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bs-success);display:inline-block}
+
+/* Треемап занимает область карточки; плитки позиционируются абсолютно. */
+#map{position:relative;width:100%;height:560px;background:var(--bs-secondary-bg);border-radius:.375rem}
+@media(max-width:700px){ #map{height:420px} }
+.tile{position:absolute;overflow:hidden;border:1px solid rgba(255,255,255,.4);border-radius:6px;
+  display:flex;flex-direction:column;justify-content:flex-start;padding:6px 8px;cursor:pointer;
+  box-shadow:inset 0 -16px 24px -20px rgba(0,0,0,.45)}
+.tile .chg{font-weight:800;color:#fff;font-size:12px;text-shadow:0 1px 2px rgba(0,0,0,.3)}
+.tile .pr{font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.3)}
+.tile .head{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%}
+.tile .tk{font-weight:700;font-size:13px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);line-height:1.15}
+.tile .stb{font-size:10px;font-weight:700;color:#fff;background:rgba(0,0,0,.28);
+  border-radius:9px;padding:1px 6px;letter-spacing:.2px;white-space:nowrap}
+.tile .nm{font-size:11px;color:rgba(255,255,255,.85)}
+.tile .meta{font-size:10px;line-height:1.35;color:rgba(255,255,255,.9);margin-top:2px;
+  text-shadow:0 1px 2px rgba(0,0,0,.2)}
+.tile .amt{font-size:11px;font-weight:600;color:#fff;margin-top:2px;opacity:.95}
+.tile .sector{font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--bs-secondary-color);
+  background:rgba(255,255,255,.75);border-radius:4px;padding:1px 5px;align-self:flex-start;margin-bottom:auto}
+
+/* Легенда тепловой карты — градиент от красного к зелёному. */
+.chgleg{display:inline-block;width:140px;height:12px;border-radius:6px;vertical-align:middle;
+  background:linear-gradient(90deg,hsl(0,78%,42%),hsl(0,38%,57%),hsl(0,0%,62%),hsl(120,38%,57%),hsl(118,78%,42%))}
+
+/* Всплывающий попап с графиком при наведении на плитку. */
+.popup{position:fixed;width:348px;background:#fff;border:1px solid var(--bs-border-color);border-radius:12px;
+  box-shadow:0 12px 32px rgba(16,24,40,.18);z-index:1080;padding:12px;font-size:12px}
+.popup .chart svg{display:block;width:100%;background:var(--bs-body-bg);border-radius:8px}
+.popup .chart path.pl{stroke:#1a2027;stroke-width:1.6;fill:none}
+.popup .chart path.sm9{stroke:#d97706;stroke-width:1.1;fill:none;opacity:.85}
+.popup .chart path.sm21{stroke:#2563eb;stroke-width:1.1;fill:none;opacity:.85}
+.popup .chart .lab{fill:var(--bs-secondary-color);font-size:9px}
+.popup .comp{font-size:11px;padding:2px 7px;border-radius:6px;background:var(--bs-secondary-bg);
+  color:var(--bs-secondary-color)}
+.popup .comp.up{background:#d1e7dd;color:#146c43}
+.popup .comp.down{background:#f8d7da;color:#b02a37}
+.popup .ranges{display:flex;gap:6px;margin-bottom:8px}
+.popup .ranges button{font-size:12px;padding:4px 12px;border-radius:7px;background:var(--bs-secondary-bg);
+  color:var(--bs-secondary-color);border:1px solid var(--bs-border-color)}
+.popup .ranges button.on{background:var(--bs-dark);color:#fff}
+.popup b.red{color:var(--bs-danger)} .popup b.gr{color:var(--bs-success)}
+
+/* Семантические цветовые классы (вводятся JS-шаблонами строк). */
+.pos{color:var(--bs-success);font-weight:700}
+.neg{color:var(--bs-danger);font-weight:700}
+.q{font-weight:500;color:var(--bs-secondary-color);font-size:.875em}
+.pnl-up{color:var(--bs-success);font-weight:600}
+.pnl-down{color:var(--bs-danger);font-weight:600}
+.muted{color:var(--bs-secondary-color)}
+.dir.buy{color:var(--bs-success)} .dir.sell{color:var(--bs-danger)}
+.d-up{color:var(--bs-success)} .d-down{color:var(--bs-danger)}
+.mood{font-size:1.25rem;font-weight:800}
+.mood.bull{color:var(--bs-success)} .mood.bear{color:var(--bs-danger)} .mood.neutral{color:var(--bs-secondary-color)}
+.mval{font-size:1.25rem;font-weight:800}
+.sent-pos{color:var(--bs-success);font-weight:700}
+.sent-neg{color:var(--bs-danger);font-weight:700}
+.sent-0{color:var(--bs-secondary-color)}
+.bias-pos{color:var(--bs-success);font-weight:700}
+.bias-neg{color:var(--bs-danger);font-weight:700}
+.bias-0{color:var(--bs-secondary-color)}
+.stage{font-weight:600}
+.stage.ready-buy{color:var(--bs-success)} .stage.ready-sell{color:var(--bs-danger)} .stage.wait{color:var(--bs-secondary-color)}
+
+/* Бейджи сигналов (ПОКУПАТЬ/ПРОДАВАТЬ/ДЕРЖАТЬ) и статусов заявок. */
+.badge.buy{background:var(--bs-success);color:#fff}
+.badge.sell{background:var(--bs-danger);color:#fff}
+.badge.hold{background:var(--bs-secondary-bg);color:var(--bs-secondary-color)}
+.st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
+.st.fill{background:var(--bs-success-bg-subtle);color:var(--bs-success)}
+.st.work{background:#eef2ff;color:#4338ca}
+.st.prop{background:#fff3cd;color:#664d03}
+.st.part{background:#fff3cd;color:#9a5b00}
+.st.err{background:var(--bs-danger-bg-subtle);color:var(--bs-danger)}
+.st.hold{background:var(--bs-secondary-bg);color:var(--bs-secondary-color)}
+
+/* Пустые состояния и примечания под таблицами. */
+.ordempty{color:var(--bs-secondary-color);font-size:13px;padding:9px 16px}
+.ordrecent{color:var(--bs-secondary-color);font-size:12px;padding:7px 16px;border-top:1px solid var(--bs-border-color)}
+.ord-err td{color:var(--bs-danger);font-size:12px;line-height:1.45;background:var(--bs-danger-bg-subtle)}
+
+/* Лента событий (заявок/новостей) — прокручиваемая. */
+.events{max-height:220px;overflow:auto;border-top:1px solid var(--bs-border-color)}
+.events .ev{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:5px 18px;color:var(--bs-secondary-color);white-space:nowrap}
+.events .ev+.ev{border-top:1px dashed var(--bs-border-color)}
+.events .ev .msg{overflow:hidden;text-overflow:ellipsis}
+
+/* Подзаголовок-раздел внутри карточки. */
+.msub{font-size:13px;padding:10px 18px;color:var(--bs-secondary-color);text-transform:uppercase;letter-spacing:.3px}
+
+/* Страница «Аналитика»: числовые ячейки, пустые состояния, график. */
+.num{font-variant-numeric:tabular-nums;text-align:right}
+.empty{color:var(--bs-secondary-color);font-size:13px;padding:14px 18px}
+#chart{width:100%;height:300px;display:block}
+
+/* Лоадер. */
+.ldr{display:flex;align-items:center;gap:9px;color:var(--bs-secondary-color);font-size:12px;padding:0}
+.ldr i{width:15px;height:15px;border:2px solid var(--bs-border-color);border-top-color:#0d6efd;border-radius:50%;
+  animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}

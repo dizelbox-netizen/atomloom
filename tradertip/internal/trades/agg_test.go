@@ -173,3 +173,90 @@ func TestAllSkipsNonDayFiles(t *testing.T) {
 		t.Fatalf("Dates должна вернуть только 2026-09-03, got %v", dates)
 	}
 }
+
+// TestAllAcrossAccounts — сделки хранятся отдельно для каждого аккаунта
+// (data/<аккаунт>/ГГГГ/ММ/ДД.json). Каталог аккаунта читает только свои сделки,
+// а корневой Store — все аккаунты (для обучения модели на всей истории);
+// model.json и *.tmp в корне по-прежнему игнорируются.
+func TestAllAcrossAccounts(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "data")
+	allS, err := NewStore(root) // корневой: все аккаунты
+	if err != nil {
+		t.Fatalf("NewStore(root): %v", err)
+	}
+	// Аккаунт A1 и аккаунт A2 — каждый в своём подкаталоге.
+	a1, err := NewStore(filepath.Join(root, "A1"))
+	if err != nil {
+		t.Fatalf("NewStore(A1): %v", err)
+	}
+	a2, err := NewStore(filepath.Join(root, "A2"))
+	if err != nil {
+		t.Fatalf("NewStore(A2): %v", err)
+	}
+	if err := a1.Add(mkTrade("SBER", 5, 100, true, "2026-09-03T12:00:00+03:00")); err != nil {
+		t.Fatalf("a1.Add: %v", err)
+	}
+	if err := a2.Add(mkTrade("GAZP", -3, -50, false, "2026-09-04T12:00:00+03:00")); err != nil {
+		t.Fatalf("a2.Add: %v", err)
+	}
+	// Посторонний model.json в корне — не должен попасть в сделки.
+	if err := os.WriteFile(filepath.Join(root, "model.json"), []byte(`{"n":1}`), 0o644); err != nil {
+		t.Fatalf("write model.json: %v", err)
+	}
+
+	// Каталог каждого аккаунта — только свои сделки.
+	onlyA1, err := a1.All()
+	if err != nil || len(onlyA1) != 1 || onlyA1[0].Ticker != "SBER" {
+		t.Fatalf("A1 должен содержать только SBER, got %d: %+v (err=%v)", len(onlyA1), onlyA1, err)
+	}
+	onlyA2, err := a2.All()
+	if err != nil || len(onlyA2) != 1 || onlyA2[0].Ticker != "GAZP" {
+		t.Fatalf("A2 должен содержать только GAZP, got %d: %+v (err=%v)", len(onlyA2), onlyA2, err)
+	}
+
+	// Корень — все аккаунты (A1 + A2), model.json игнорируется.
+	all, err := allS.All()
+	if err != nil {
+		t.Fatalf("root.All: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("root должен вернуть 2 сделки (A1+A2), got %d: %+v", len(all), all)
+	}
+
+	// Даты в корне — из всех аккаунтов.
+	dates, err := allS.Dates()
+	if err != nil {
+		t.Fatalf("root.Dates: %v", err)
+	}
+	if len(dates) != 2 || dates[0] != "2026-09-03" || dates[1] != "2026-09-04" {
+		t.Fatalf("root.Dates должен вернуть 03 и 04, got %v", dates)
+	}
+}
+
+// TestTradeScoreVolRoundTrip — индикаторы входа (Score/Vol/Ind) сохраняются на диск и
+// восстанавливаются при чтении сделок (нужны модели для согласованного обучения).
+func TestTradeScoreVolRoundTrip(t *testing.T) {
+	s := tmpStore(t)
+	tr := mkTrade("SBER", 5, 500, true, "2026-09-03T12:00:00+03:00")
+	tr.Score = 0.72
+	tr.Vol = 1.8
+	tr.Regime = "тренд"
+	tr.Ind = []float64{0.5, -0.3, 0.1, 0.9, -0.7, 0.2, 0.4, 0.8, -0.5, 0.6, 0.3, -0.2, 0.7, 0.0}
+	if err := s.Add(tr); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	all, err := s.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("ожидали 1 сделку, got %d", len(all))
+	}
+	got := all[0]
+	if got.Score != 0.72 || got.Vol != 1.8 || got.Regime != "тренд" {
+		t.Fatalf("Score/Vol/Regime не сохранились: %+v", got)
+	}
+	if len(got.Ind) != 14 || got.Ind[3] != 0.9 || got.Ind[4] != -0.7 {
+		t.Fatalf("вектор индикаторов Ind не сохранился: %v", got.Ind)
+	}
+}

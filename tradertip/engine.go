@@ -108,6 +108,8 @@ type Engine struct {
 	ledger     map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
 	stops      map[string]float64    // тикер → текущий эффективный стоп (ратчет вверх)
 	prevRegime map[string]string     // тикер → режим рынка последнего цикла
+	prevInd    map[string][]float64  // тикер → значения 14 индикаторов последнего цикла (для входных признаков сделки)
+	prevVol    map[string]float64    // тикер → волатильность последнего цикла (для метки сделки на входе)
 	deposit    float64               // базовый депозит для кривой equity
 }
 
@@ -123,6 +125,8 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		ledger:     map[string]*ledgerPos{},
 		stops:      map[string]float64{},
 		prevRegime: map[string]string{},
+		prevInd:    map[string][]float64{},
+		prevVol:    map[string]float64{},
 	}
 }
 
@@ -151,6 +155,11 @@ type ledgerPos struct {
 	avg       float64
 	entryTime time.Time
 	realized  float64 // накопленный реализованный P/L открытой позиции
+	// Индикаторы на момент открытия позиции — заносятся в сделку при закрытии, чтобы
+	// модель видела те же признаки, что при формировании рекомендации.
+	entryInd    []float64 // значения всех 14 индикаторов-компонентов на входе
+	entryVol    float64
+	entryRegime string
 }
 
 // applyFill обновляет средневзвешенную позицию при фактическом исполнении заявки
@@ -170,7 +179,11 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 	var closed *trades.Trade
 	if isBuy {
 		if lp.qty == 0 {
+			// Открываем позицию: фиксируем индикаторы входа для самообучаемой модели.
 			lp.entryTime = t
+			lp.entryInd = append([]float64(nil), e.prevInd[ticker]...)
+			lp.entryVol = e.prevVol[ticker]
+			lp.entryRegime = e.prevRegime[ticker]
 		}
 		newQty := lp.qty + shares
 		lp.avg = (lp.avg*float64(lp.qty) + price*float64(shares)) / float64(newQty)
@@ -201,7 +214,10 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				PnLPct:     pnlPct,
 				Commission: commission,
 				Reason:     reason,
-				Regime:     e.prevRegime[ticker],
+				Regime:     lp.entryRegime,
+				Score:      meanOf(lp.entryInd), // композит = среднее индикаторов входа
+				Vol:        lp.entryVol,
+				Ind:        lp.entryInd,
 				Win:        lp.realized >= 0,
 			}
 			closed = &tr
@@ -231,12 +247,27 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 }
 
 // modelFeatures — признаковая карточка сделки для самообучаемого анализатора.
+// Признаки берутся из индикаторов, зафиксированных на момент ВХОДА в позицию:
+// значения ВСЕХ 14 индикаторов (Ind), режим, волатильность и день входа (Weekday),
+// чтобы обучение совпало с моментом рекомендации. Vol масштабируется в vec().
 func (e *Engine) modelFeatures(tr trades.Trade) model.Features {
-	f := model.Features{Ticker: tr.Ticker, Regime: tr.Regime, Score: 0.5}
-	if exit, err := time.Parse(time.RFC3339, tr.ExitTime); err == nil {
-		f.Weekday = exit.Weekday()
+	f := model.Features{Ticker: tr.Ticker, Regime: tr.Regime, Ind: tr.Ind, Vol: tr.Vol}
+	if entry, err := time.Parse(time.RFC3339, tr.EntryTime); err == nil {
+		f.Weekday = entry.Weekday()
 	}
 	return f
+}
+
+// meanOf возвращает среднее арифметическое вектора (0 для пустого).
+func meanOf(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	var s float64
+	for _, x := range v {
+		s += x
+	}
+	return s / float64(len(v))
 }
 
 // newsFeatures — признаковая карточка новостного фона сделки (на момент закрытия)
@@ -371,7 +402,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 
 // Cycle — один цикл движка: получить котировки по всем бумагам, позиции и
 // остаток, принять решения и исполнить их.
-func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.Indicator,
+func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf)
@@ -398,10 +429,13 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 	// Сверяем средневзвешенные позиции движка с фактическими позициями брокера
 	// (защита от дрейфа при частичных исполнениях и ручных сделках).
 	e.reconcile(posList)
-	// Запоминаем режим рынка по бумагам — для сделок, закрытых в этом цикле.
+	// Запоминаем признаки рынка по бумагам последнего цикла — для сделок, открытых
+	// в этом цикле (индикаторы на момент входа идут в запись сделки для самообучения).
 	e.mu.Lock()
 	for _, q := range quotes {
 		e.prevRegime[q.Ticker] = q.Regime
+		e.prevInd[q.Ticker] = append([]float64(nil), q.Indicators...)
+		e.prevVol[q.Ticker] = q.Volatility
 	}
 	e.mu.Unlock()
 
@@ -446,7 +480,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind strategy.In
 				continue
 			}
 			b := e.model.Bias(model.Features{
-				Ticker: q.Ticker, Score: q.Score, Vol: q.Volatility,
+				Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
 				Regime: q.Regime, Weekday: now.Weekday(),
 			})
 			q.Score += 0.2 * b
@@ -1296,7 +1330,7 @@ func arrow(buy bool) string {
 
 // fetchAllQuotes — параллельно загружает свечи по всем бумагам и считает
 // baseQuote (цену, сигнал, балл, стоп/цель, лимиты).
-func fetchAllQuotes(ctx context.Context, client *moex.Client, ind strategy.Indicator,
+func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) []Quote {
 
 	quotes := make([]Quote, len(stocks))
@@ -1319,7 +1353,7 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind strategy.Indic
 }
 
 // runTrade — автоторговый цикл: каждые refresh делает Cycle до отмены ctx.
-func runTrade(ctx context.Context, client *moex.Client, ind strategy.Indicator, stocks []Stock, e *Engine,
+func runTrade(ctx context.Context, client *moex.Client, ind interface{}, stocks []Stock, e *Engine,
 	refresh time.Duration, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	log.Printf("[engine] автоторговля запущена: брокер %s, цикл %v", e.br.Name(), refresh)

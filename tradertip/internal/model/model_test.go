@@ -73,20 +73,29 @@ func TestAnalyzerBiasAndRebuild(t *testing.T) {
 		t.Fatalf("NewAnalyzer: %v", err)
 	}
 	// Пустой анализатор — без смещения.
-	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Score: 0.5}); b != 0 {
+	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5)}); b != 0 {
 		t.Fatalf("без сделок смещение 0, got %.3f", b)
 	}
 	// Только прибыльные сделки → положительное смещение после обучения.
 	a.Rebuild([]trades.Trade{mkWin("SBER"), mkWin("SBER")})
-	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Score: 0.5}); b <= 0 {
+	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5)}); b <= 0 {
 		t.Fatalf("прибыльный опыт даёт положительное смещение, got %.3f", b)
 	}
 	// Убыточные — отрицательное.
 	a2, _ := NewAnalyzer("")
 	a2.Rebuild([]trades.Trade{mkLoss("GAZP"), mkLoss("GAZP")})
-	if b := a2.Bias(Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Score: 0.5}); b >= 0 {
+	if b := a2.Bias(Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Ind: indVector(0.5)}); b >= 0 {
 		t.Fatalf("убыточный опыт даёт отрицательное смещение, got %.3f", b)
 	}
+}
+
+// indVector возвращает вектор значений индикаторов (14 компонентов) со значением v.
+func indVector(v float64) []float64 {
+	out := make([]float64, nInd)
+	for i := range out {
+		out[i] = v
+	}
+	return out
 }
 
 func TestDisabledAnalyzer(t *testing.T) {
@@ -142,5 +151,37 @@ func TestInfoDisabled(t *testing.T) {
 	info := a.Info(nil)
 	if info.Enabled || info.Trades != 0 {
 		t.Fatalf("nil-анализатор: %+v", info)
+	}
+}
+
+// TestOutcomeLabel — метка-величина: 0 → 0.5, прибыль > 0.5, убыток < 0.5, и чем
+// больше прибыль (убыток), тем ближе метка к 1 (0). Это «величина», а не только знак.
+func TestOutcomeLabel(t *testing.T) {
+	if v := outcomeLabel(0); v != 0.5 {
+		t.Fatalf("нулевая доходность должна давать 0.5, got %.3f", v)
+	}
+	if lp, lm := outcomeLabel(5), outcomeLabel(-5); !(lp > 0.5 && lm < 0.5) {
+		t.Fatalf("прибыль → >0.5, убыток → <0.5: +5=%.3f -5=%.3f", lp, lm)
+	}
+	if v := outcomeLabel(12); v <= outcomeLabel(5) {
+		t.Fatalf("большая прибыль должна приближать метку к 1: 5→%.3f, 12→%.3f", outcomeLabel(5), v)
+	}
+	if v := outcomeLabel(-12); v >= outcomeLabel(-5) {
+		t.Fatalf("больший убыток должен приближать метку к 0")
+	}
+}
+
+// TestTrainOnMagnitude — сеть может обучиться на метке-величине (не только на знаке):
+// после многократного обучения выход приближается к outcomeLabel.
+func TestTrainOnMagnitude(t *testing.T) {
+	net := newMLP()
+	var x [NIn]float64
+	x[0] = 0.8 // сильный положительный признак
+	lbl := outcomeLabel(6)
+	for i := 0; i < 2500; i++ {
+		net.trainOne(x, lbl, 0.4)
+	}
+	if p := net.predict(x); p < lbl-0.08 {
+		t.Fatalf("сеть не выучила величину исхода: out=%.3f label=%.3f", p, lbl)
 	}
 }
