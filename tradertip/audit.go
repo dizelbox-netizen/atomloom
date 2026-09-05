@@ -34,18 +34,19 @@ import (
 	"tradertip/internal/trades"
 )
 
-// auditTopN — сколько наиболее ликвидных бумаг участвует в аудите.
-const auditTopN = 50
-
 // runAudit — точка входа режима --audit. Возвращает код завершения (0 — успех).
-func runAudit(reportPath, configPath string) int {
+// days — глубина в днях, topN — сколько ликвидных бумаг, interval — интервал свечи (мин).
+func runAudit(reportPath string, days, topN, interval int) int {
 	ctx := context.Background()
 	start := time.Now()
-	rep := &auditReport{}
+	rep := &auditReport{PeriodDays: days, TopN: topN, Interval: interval}
 
-	stocks, err := loadStocks(configPath)
-	if err != nil || len(stocks) == 0 {
-		fmt.Fprintf(os.Stderr, "аудит: не получен список бумаг: %v\n", err)
+	// Пул аудита — полный встроенный список «100 наиболее ликвидных» из stocks.go.
+	// config.json может быть урезанным рабочим подмножеством (например 80 бумаг),
+	// поэтому для аудита берутся все 100 курируемых компаний.
+	stocks := defaultStocks
+	if len(stocks) == 0 {
+		fmt.Fprintln(os.Stderr, "аудит: пустой список бумаг")
 		return 2
 	}
 
@@ -54,15 +55,15 @@ func runAudit(reportPath, configPath string) int {
 
 	comp := strategy.NewComposite()
 
-	// 1–2. Неделя часовых свечей + отбор топ-50 по объёму.
-	from := time.Now().AddDate(0, 0, -7)
-	auditStocks, successes, fetchErr := auditFetch(ctx, client, stocks, from, time.Now())
+	// 1–2. Свечи за период + отбор топ-N по суммарному объёму торгов.
+	from := time.Now().AddDate(0, 0, -days)
+	auditStocks, successes, fetchErr := auditFetch(ctx, client, stocks, from, time.Now(), interval, topN)
 	if len(auditStocks) == 0 {
 		rep.AddLinef("Не удалось получить данные ни по одной бумаге (ошибка: %v).", fetchErr)
 		rep.Write(reportPath)
 		return 1
 	}
-	rep.AddLinef("Загружено недели часовых свечей по %d из %d бумаг списка (последние 7 дней).", successes, len(stocks))
+	rep.AddLinef("Загружено свечей (интервал %d мин) по %d из %d бумаг списка за последние %d дней.", interval, successes, len(stocks), days)
 	if fetchErr != "" {
 		rep.AddLinef("Частичные ошибки выборки: %s", fetchErr)
 	}
@@ -93,12 +94,12 @@ func runAudit(reportPath, configPath string) int {
 		buy, sell, hold, len(quotes))
 	rep.AddLinef("  Некорректных баллов (NaN/вне [-1,1]): %d.", nanCnt[0])
 
-	// 4–5. Синтетические сделки недели → самообучение блоков 2 и 4.
+	// 4–5. Синтетические сделки за период → самообучение блоков 2 и 4.
 	var allTrades []trades.Trade
 	for _, as := range auditStocks {
-		allTrades = append(allTrades, simulateWeekTrades(comp, as.s.Ticker, as.candles)...)
+		allTrades = append(allTrades, simulateTrades(comp, as.s.Ticker, as.candles)...)
 	}
-	rep.AddLinef("Сделок за неделю (синтетический прогон правил движка): %d.", len(allTrades))
+	rep.AddLinef("Сделок за период (синтетический прогон правил движка): %d.", len(allTrades))
 
 	// Блок 2 — самообучаемый анализатор сделок.
 	an, _ := model.NewAnalyzer("")
@@ -156,14 +157,15 @@ type auditStock struct {
 	volume  int64 // суммарный недельный объём торгов (прокси ликвидности)
 }
 
-// auditFetch скачивает неделю часовых свечей по всем бумагам и возвращает ТОП-50
-// по суммарному объёму торгов. Бумаги без данных пропускаются.
-func auditFetch(ctx context.Context, client *moex.Client, stocks []Stock, from, till time.Time) ([]auditStock, int, string) {
+// auditFetch скачивает свечи заданного интервала за период по всем бумагам и
+// возвращает ТОП-N по суммарному объёму торгов (прокси ликвидности). Бумаги без
+// данных пропускаются; клиент MOEX сам пагинирует (>500 свечей запрос).
+func auditFetch(ctx context.Context, client *moex.Client, stocks []Stock, from, till time.Time, interval, topN int) ([]auditStock, int, string) {
 	var rows []auditStock
 	successes := 0
 	var errs []string
 	for _, s := range stocks {
-		candles, err := client.Candles(ctx, s.Ticker, 60, from, till)
+		candles, err := client.Candles(ctx, s.Ticker, interval, from, till)
 		if err != nil {
 			errs = append(errs, s.Ticker+":"+err.Error())
 			continue
@@ -179,8 +181,8 @@ func auditFetch(ctx context.Context, client *moex.Client, stocks []Stock, from, 
 		successes++
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].volume > rows[j].volume })
-	if len(rows) > auditTopN {
-		rows = rows[:auditTopN]
+	if len(rows) > topN {
+		rows = rows[:topN]
 	}
 	// Объединяем ошибки в одну строку (без утечки токенов — их здесь нет).
 	return rows, successes, strings.Join(errs, "; ")
@@ -204,10 +206,37 @@ func toCandles(c []moex.Candle) []strategy.Candle {
 	return out
 }
 
-// simulateWeekTrades генерирует закрытые сделки недели по правилам движка: вход при
-// композитном балле >= BuyThr, выход при сигнале продажи или по истечении горизонта.
-// Фиксирует вектор индикаторов входа (признак модели) и время входа/выхода из свечей.
-func simulateWeekTrades(comp *strategy.Composite, ticker string, candles []moex.Candle) []trades.Trade {
+// simWindow — окно истории для расчёта индикаторов в симуляции сделок. Избыточно
+// по сравнению с need() композита (37), но ограничивает стоимость прогона на
+// полугодовых рядах часовых свечей (иначе индикаторы пересчитывались бы по всей
+// истории на каждом баре, давая квадратичный рост времени).
+const simWindow = 300
+
+// winCandles возвращает свечи баров [upto-W+1, upto] как свечные стратегии —
+// ограниченное окно для оценки композита на баре upto.
+func winCandles(c []moex.Candle, upto int) []strategy.Candle {
+	start := upto - simWindow + 1
+	if start < 0 {
+		start = 0
+	}
+	return toCandles(c[start : upto+1])
+}
+
+// winCloses возвращает цены закрытия в окне [upto-W+1, upto].
+func winCloses(c []moex.Candle, upto int) []float64 {
+	start := upto - simWindow + 1
+	if start < 0 {
+		start = 0
+	}
+	return closesOf(c[start : upto+1])
+}
+
+// simulateTrades генерирует закрытые сделки по правилам движка: вход при композитном
+// балле >= BuyThr, выход при сигнале продажи или по истечении горизонта. Фиксирует
+// вектор индикаторов входа (признак модели) и время входа/выхода из свечей.
+// Для длинных рядов (полгода часовых свечей) индикаторы считаются по ограниченному
+// окну [W, current], чтобы стоимость прогона не росла квадратично по глубине истории.
+func simulateTrades(comp *strategy.Composite, ticker string, candles []moex.Candle) []trades.Trade {
 	var out []trades.Trade
 	if len(candles) < 3 {
 		return out
@@ -216,7 +245,7 @@ func simulateWeekTrades(comp *strategy.Composite, ticker string, candles []moex.
 	for i < len(candles) {
 		entry := -1
 		for j := i; j < len(candles); j++ {
-			if comp.ScoreCandles(toCandles(candles[:j+1])) >= comp.BuyThr {
+			if comp.ScoreCandles(winCandles(candles, j)) >= comp.BuyThr {
 				entry = j
 				break
 			}
@@ -225,10 +254,10 @@ func simulateWeekTrades(comp *strategy.Composite, ticker string, candles []moex.
 			break
 		}
 		entryPrice := candles[entry].Close
-		win := toCandles(candles[:entry+1])
+		win := winCandles(candles, entry)
 		ind := append([]float64(nil), comp.ComponentsCandles(win)...)
-		vol := strategy.RecentVol(closesOf(candles[:entry+1]))
-		rg := regime.Detect(closesOf(candles[:entry+1]))
+		vol := strategy.RecentVol(winCloses(candles, entry))
+		rg := regime.Detect(winCloses(candles, entry))
 		regimeStr := ""
 		if rg.Mode != regime.Unknown {
 			regimeStr = rg.Mode.String()
@@ -241,7 +270,7 @@ func simulateWeekTrades(comp *strategy.Composite, ticker string, candles []moex.
 		}
 		exit := -1
 		for k := entry + 1; k <= limit; k++ {
-			if comp.ScoreCandles(toCandles(candles[:k+1])) <= -comp.SellThr {
+			if comp.ScoreCandles(winCandles(candles, k)) <= -comp.SellThr {
 				exit = k
 				break
 			}
@@ -394,6 +423,11 @@ type auditReport struct {
 	ModelNeg        int // бумаг с отрицательным смещением модели
 	NewsPos         int
 	NewsNeg         int
+
+	// Параметры прогона (для отчёта).
+	PeriodDays int
+	TopN       int
+	Interval   int
 }
 
 func (r *auditReport) AddLinef(format string, a ...interface{}) {
@@ -409,7 +443,7 @@ func (r *auditReport) AddSection(title string) {
 }
 
 func (r *auditReport) TableHeader() {
-	r.AddSection("Сводная таблица по бумагам (топ-50 по ликвидности)")
+	r.AddSection(fmt.Sprintf("Сводная таблица по бумагам (топ-%d по ликвидности)", r.TopN))
 	r.table = append(r.table, []string{
 		"Тикер", "Название", "Цена", "Балл", "Сигнал", "Bias модель", "Bias новостей",
 	})
@@ -427,7 +461,8 @@ func (r *auditReport) Print() {
 	if r.sections == 0 {
 		r.sections = 1
 	}
-	fmt.Printf("\n%sАудит tradertip (неделя реальных данных)%s\n", colorYellow, colorReset)
+	fmt.Printf("\n%sАудит tradertip (реальные данные: %d дней, топ-%d по ликвидности, интервал %d мин)%s\n",
+		colorYellow, r.PeriodDays, r.TopN, r.Interval, colorReset)
 	for _, l := range r.lines {
 		fmt.Println(l)
 	}
@@ -436,9 +471,11 @@ func (r *auditReport) Print() {
 // Write сохраняет отчёт в файл markdown.
 func (r *auditReport) Write(path string) {
 	var sb strings.Builder
-	sb.WriteString("# Аудит tradertip: неделя реальных данных по 50 ликвидным акциям\n\n")
+	sb.WriteString(fmt.Sprintf(
+		"# Аудит tradertip: реальные данные за %d дней по %d ликвидным акциям\n\n",
+		r.PeriodDays, r.TopN))
 	sb.WriteString("Прогон всех 4 блоков (рекомендации композита, модель сделок, индексатор " +
-		"новостей, новостная нейросеть) на реальных котировках MOEX за последнюю неделю, " +
+		"новостей, новостная нейросеть) на реальных котировках MOEX, " +
 		"проверка корректности вычислений рекомендаций и самообучения обеих нейросетей.\n\n")
 	sb.WriteString(r.methodology())
 	sb.WriteString("## Ход прогона\n\n")
@@ -448,12 +485,11 @@ func (r *auditReport) Write(path string) {
 	}
 	sb.WriteString("\n## Анализ результатов\n\n")
 	sb.WriteString(fmt.Sprintf(
-		"- Блок 1: %d ПОКУПАТЬ / %d ПРОДАВАТЬ / %d НЕ ТОРГОВАТЬ по 50 бумагам.",
-		r.Buy, r.Sell, r.Hold))
+		"- Блок 1: %d ПОКУПАТЬ / %d ПРОДАВАТЬ / %d НЕ ТОРГОВАТЬ по %d бумагам.",
+		r.Buy, r.Sell, r.Hold, r.TopN))
 	if r.Sell == 0 {
-		sb.WriteString(" ПРОДАВАТЬ за неделю не выдано ни одной бумаги — композит в булль-фазе " +
-			"или порог продажи `SellThr` не достигался (сигнал продажи дополнительно подавляется " +
-			"при отсутствии позиции в `finalize`).")
+		sb.WriteString(" ПРОДАВАТЬ не выдано — композит в булль-фазе или порог продажи `SellThr` " +
+			"не достигался (сигнал продажи дополнительно подавляется при отсутствии позиции в `finalize`).")
 	}
 	sb.WriteString("\n")
 	sb.WriteString(fmt.Sprintf(
@@ -462,25 +498,31 @@ func (r *auditReport) Write(path string) {
 		r.TradeCount, r.ModelPos, r.ModelNeg))
 	sb.WriteString(fmt.Sprintf(
 		"- Блок 4 (новостная сеть): смещение почти единообразно (положительных %d, отрицательных %d): "+
-			"за неделю по большинству бумаг нет узко-тикерных новостей, сеть учит в основном общий "+
+			"по большинству бумаг нет узко-тикерных новостей в период, сеть учит в основном общий "+
 			"(рыночный) фон. Ограничение новостного канала, не ошибка расчёта.\n",
 		r.NewsPos, r.NewsNeg))
 	sb.WriteString("\n## Найденные и исправленные в ходе аудита проблемы\n\n")
 	sb.WriteString(r.findings())
-	sb.WriteString("\n## Как повторить\n\n```bash\ngo run . --audit --audit-report AUDIT.md\n```\n")
+	sb.WriteString("\n## Как повторить\n\n```bash\ngo run . --audit --audit-days ")
+	sb.WriteString(fmt.Sprint(r.PeriodDays))
+	sb.WriteString(" --audit-top ")
+	sb.WriteString(fmt.Sprint(r.TopN))
+	sb.WriteString(" --audit-report AUDIT.md\n```\n")
 	if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "аудит: не записан отчёт %s: %v\n", path, err)
 	}
 }
 
-// methodology — постоянный раздел отчёта: данные, отбор топ-50, описание блоков.
+// methodology — раздел отчёта: данные, отбор топ-N, описание блоков.
 func (r *auditReport) methodology() string {
-	return `## Методология и данные
+	return fmt.Sprintf(`## Методология и данные
 
-- **Данные**: бесплатный публичный API MOEX ISS (internal/moex), часовые свечи за последние
-  7 дней по рабочему списку бумаг (stocks.go, 80 позиций), клиент с ретраями и лимитом RPS.
-- **Отбор топ-50 по ликвидности**: в коде нет готового ранжирования по обороту, поэтому топ-50
-  определяется в аудите по **суммарному недельному объёму торгов** (сумма Volume свечей) — это
+- **Данные**: бесплатный публичный API MOEX ISS (internal/moex), свечи интервала %d мин за
+  последние %d дней по полному встроенному списку из 100 наиболее ликвидных бумаг (stocks.go;
+  config.json может быть сокращённым рабочим подмножеством), клиент с ретраями, лимитом RPS
+  и автоматической пагинацией (>500 свечей на запрос).
+- **Отбор топ-%d по ликвидности**: в коде нет готового ранжирования по обороту, поэтому топ-%d
+  определяется в аудите по **суммарному объёму торгов за период** (сумма Volume свечей) — это
   объективная реальная прокси ликвидности и самостоятельная проверка «настоящести» данных.
 - **Блок 1** — strategy.Composite: среднее 14 индикаторов с равными весами (6 ценовых + 8
   свечных), нормировка каждого в [-1,1], пороги BuyThr/SellThr = 0.15. Проверяется: отсутствие
@@ -492,11 +534,13 @@ func (r *auditReport) methodology() string {
   классифицирует по тикерам/отраслям, считает взвешенную тональность.
 - **Блок 4** — новостная нейросеть newsMLP (4→8→1): учится на исходе закрытых сделок,
   смещение Score += 0.15*Bias. Признаки новостного фона фиксируются на **моменте входа**.
-- **Самообучение**: за неделю реальных бумажных сделок нет, поэтому для проверки обеих
-  нейросетей история сделок формируется **синтетическим прогоном правил движка** по тем же
-  реальным котировкам (вход при Score ≥ BuyThr, выход при продаже/горизонте).
+- **Самообучение**: реальных бумажных сделок в программе может не быть, поэтому для проверки
+  обеих нейросетей история сделок формируется **синтетическим прогоном правил движка** по тем же
+  реальным котировкам (вход при Score ≥ BuyThr, выход при продаже/горизонте). Индикаторы в
+  симуляции считаются по ограниченному окну (simWindow), чтобы прогон полгода/100 бумаг не был
+  квадратично дорогим.
 
-`
+`, r.Interval, r.PeriodDays, r.TopN, r.TopN)
 }
 
 // findings — постоянный раздел отчёта: список исправленных в ходе модернизации багов.
