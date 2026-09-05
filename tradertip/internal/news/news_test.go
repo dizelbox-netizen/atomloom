@@ -2,6 +2,7 @@ package news
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,77 @@ func TestSentimentLexicon(t *testing.T) {
 	}
 	if s := sentiment("погода сегодня хорошая"); s != 0 {
 		t.Fatalf("нейтральный текст без маркеров → 0, got %.2f", s)
+	}
+}
+
+// TestSentimentHomonyms — короткие шумные корни не должны цеплять чужие слова:
+// «российский» (Россия) не является ростoм и должно давать нейтральный тон, тогда
+// как «рост»/«выросла» остаются позитивными.
+func TestSentimentHomonyms(t *testing.T) {
+	if s := sentiment("российский рынок акций"); s != 0 {
+		t.Fatalf("«российский» не должен давать позитив (ложное срабатывание корня «рос»), got %.2f", s)
+	}
+	if s := sentiment("рост выручки компании"); s <= 0 {
+		t.Fatalf("«рост» должен оставаться позитивным, got %.2f", s)
+	}
+	if s := sentiment("прибыль выросла"); s <= 0 {
+		t.Fatalf("«выросла» должна оставаться позитивной, got %.2f", s)
+	}
+}
+
+// TestAnalyzerInfoWeightedAveraging — панель Info должна усреднять тональность на
+// СУММУ ВЕСОВ (как fold/Bias), а не на число статей, иначе значения занижаются.
+func TestAnalyzerInfoWeightedAveraging(t *testing.T) {
+	a, _ := NewAnalyzer(nil, nil, Config{Regions: defaultRegions()}, "")
+	// Свежая (+1.0, вес≈1) и старая (+1.0, 48 ч, вес≈0.02) статьи по SBER с одинаковой
+	// тональностью. fold/Info-на-весах ≈ 1.0; усреднение на число статей дало бы ~0.5.
+	old := mkArt("1", "google.ru", "ru", "старая", 1.0, []string{"SBER"}, nil)
+	old.FetchedAt = time.Now().Add(-48 * time.Hour)
+	a.Ingest([]Article{
+		mkArt("2", "google.ru", "ru", "свежая", 1.0, []string{"SBER"}, nil),
+		old,
+	})
+	info := a.Info(nil)
+	if len(info.ByTicker) != 1 {
+		t.Fatalf("ожидали один тикер, got %+v", info.ByTicker)
+	}
+	if s := info.ByTicker[0].Sentiment; s < 0.9 {
+		t.Fatalf("взвешенная тональность SBER должна быть ≈ +1.0, got %.3f (усредняется на число статей?)", s)
+	}
+}
+
+// TestFeaturesIndRoundTrip — компактный вектор новостных признаков входа сохраняется
+// и обратно восстанавливается без потерь.
+func TestFeaturesIndRoundTrip(t *testing.T) {
+	f := NewsFeatures{Sentiment: 0.7, SectorSent: -0.2, MarketSent: 0.1, ArticleCount: 9}
+	a, _ := NewAnalyzer(nil, nil, Config{Regions: defaultRegions()}, "")
+	v := a.FeaturesInd(f)
+	if len(v) != 4 {
+		t.Fatalf("FeaturesInd должен давать 4 признака, got %d", len(v))
+	}
+	got := FeaturesFromInd(v)
+	if got != f {
+		t.Fatalf("круговая перегонка изменила признаки: %+v != %+v", got, f)
+	}
+	if FeaturesFromInd(nil) != (NewsFeatures{}) {
+		t.Fatalf("пустой вектор должен давать пустую карточку")
+	}
+}
+
+// TestSeenBounded — дедупликация не растёт бесконечно: после превышения maxSeen
+// карта seen пересобирается из текущего окна свежих новостей.
+func TestSeenBounded(t *testing.T) {
+	a, _ := NewAnalyzer(nil, nil, Config{Regions: defaultRegions()}, "")
+	a.mu.Lock()
+	a.seen = make(map[string]bool, maxSeen+10)
+	for i := 0; i < maxSeen+10; i++ {
+		a.seen[fmt.Sprintf("src|заголовок-%d", i)] = true
+	}
+	a.trimSeenLocked()
+	n := len(a.seen)
+	a.mu.Unlock()
+	if n >= maxSeen {
+		t.Fatalf("после trimSeenLocked карта seen всё ещё велика: %d", n)
 	}
 }
 

@@ -25,6 +25,12 @@ const recencyWindow = 72 * time.Hour
 // maxRecent — верхний порог числа держимых в памяти свежих новостей.
 const maxRecent = 4000
 
+// maxSeen — верхний порог памяти дедупликации (ключи «источник|заголовок»). При
+// превышении — пересборка из текущего окна свежих новостей: старые заголовки из
+// памяти отбрасываются, а индексатор не копит память неограниченно за время жизни
+// процесса.
+const maxSeen = 200000
+
 const (
 	newsLR        = 0.1 // темп обучения новостной сети (данных меньше → чуть выше)
 	newsSaveEvery = 10  // сохранять сеть каждые N самообучений
@@ -171,6 +177,21 @@ func (a *Analyzer) backfillLocked(all []Article) {
 	if len(a.recent) > maxRecent {
 		a.recent = a.recent[len(a.recent)-maxRecent:]
 	}
+	a.trimSeenLocked()
+}
+
+// trimSeenLocked ограничивает размер дедупликации (при блокировке): если ключей
+// стало больше maxSeen, оставляет только те, что соответствуют свежим новостям
+// текущего окна (пересборка с нуля).
+func (a *Analyzer) trimSeenLocked() {
+	if len(a.seen) <= maxSeen {
+		return
+	}
+	prune := make(map[string]bool, len(a.recent))
+	for _, art := range a.recent {
+		prune[a.seenKey(art)] = true
+	}
+	a.seen = prune
 }
 
 // expandPeriod расширяет диапазон дат анализа.
@@ -335,6 +356,7 @@ func (a *Analyzer) ingestLockedTo(arts []Article, persist bool) {
 	if len(a.recent) > maxRecent {
 		a.recent = a.recent[len(a.recent)-maxRecent:]
 	}
+	a.trimSeenLocked()
 }
 
 // Reload перечитывает хранилище и подхватывает статьи, появившиеся в нём с момента
@@ -431,6 +453,33 @@ func (a *Analyzer) Features(ticker string) NewsFeatures {
 	return NewsFeatures{Sentiment: sent, SectorSent: secSent, MarketSent: mkt, ArticleCount: cnt}
 }
 
+// FeaturesInd возвращает плоский вектор признаков фона [тональность по бумаге,
+// по отрасли, по рынку, число статей] — компактная форма для фиксации в сделке
+// на момент ВХОДА в позицию. Порядок соответствует индексам 0..3 в vec().
+func (a *Analyzer) FeaturesInd(f NewsFeatures) []float64 {
+	return []float64{
+		clamp(f.Sentiment, -1, 1),
+		clamp(f.SectorSent, -1, 1),
+		clamp(f.MarketSent, -1, 1),
+		float64(f.ArticleCount),
+	}
+}
+
+// FeaturesFromInd восстанавливает признаковую карточку из плоского вектора
+// FeaturesInd (для сделок, где фоновые признаки зафиксированы на входе). Короткий
+// или пустой вектор (признаки входа не фиксировались) → пустая карточка.
+func FeaturesFromInd(v []float64) NewsFeatures {
+	if len(v) < 4 {
+		return NewsFeatures{}
+	}
+	return NewsFeatures{
+		Sentiment:    v[0],
+		SectorSent:   v[1],
+		MarketSent:   v[2],
+		ArticleCount: int(v[3]),
+	}
+}
+
 // articleHasTicker — относится ли статья к бумаге.
 func articleHasTicker(art Article, ticker string) bool {
 	for _, t := range art.Tickers {
@@ -483,8 +532,10 @@ func (a *Analyzer) Learn(t trades.Trade, f NewsFeatures) {
 	}
 }
 
-// Accuracy — истинная точность новостных рекомендаций на списке закрытых сделок:
-// доля сделок, где знак новостной тональности бумаги совпал с фактическим исходом.
+// Accuracy — точность новостных рекомендаций на списке закрытых сделок: доля сделок,
+// где знак новостной тональности бумаги совпал с фактическим исходом. Для сделок,
+// где на входе фиксировался новостной фон (NewsInd), берётся тональность ВХОДА
+// (момент рекомендации); для старых сделок без фиксации — текущая тональность.
 func (a *Analyzer) Accuracy(all []trades.Trade) float64 {
 	if !a.Enabled() || len(all) == 0 {
 		return 0
@@ -493,7 +544,12 @@ func (a *Analyzer) Accuracy(all []trades.Trade) float64 {
 	defer a.mu.RUnlock()
 	match, tot := 0, 0
 	for _, t := range all {
-		sent, _ := a.fold(func(art Article) bool { return articleHasTicker(art, t.Ticker) })
+		var sent float64
+		if len(t.NewsInd) >= 4 {
+			sent = FeaturesFromInd(t.NewsInd).Sentiment
+		} else {
+			sent, _ = a.fold(func(art Article) bool { return articleHasTicker(art, t.Ticker) })
+		}
 		if sent == 0 {
 			continue
 		}
@@ -536,12 +592,19 @@ func (a *Analyzer) Info(all []trades.Trade) Info {
 	}
 	info.Market.Sentiment, info.Market.Count = a.fold(nil)
 
-	// Поток свежих новостей — по тикерам и отраслям.
+	// Поток свежих новостей — по тикерам и отраслям. Усреднение — на СУММУ ВЕСОВ
+	// региона и свежести (как в fold), а не на число статей, чтобы панель UI не
+	// занижала тональность относительно фактического взвешенного смещения Bias.
 	tickerSent := map[string]*TickerStat{}
 	sectorSent := map[string]*SectorStat{}
+	tickerDen := map[string]float64{}
+	sectorDen := map[string]float64{}
 	now := time.Now()
 	for _, art := range a.recent {
 		w := a.cfg.regionWeight(art.Region) * recencyWeight(now.Sub(art.FetchedAt))
+		if w <= 0 {
+			continue // статья не участвует во взвешенном фоне (как в fold)
+		}
 		for _, t := range art.Tickers {
 			ts, ok := tickerSent[t]
 			if !ok {
@@ -553,6 +616,7 @@ func (a *Analyzer) Info(all []trades.Trade) Info {
 			}
 			ts.Count++
 			ts.Sentiment += w * art.Sentiment
+			tickerDen[t] += w
 		}
 		for _, sc := range art.Sectors {
 			ss, ok := sectorSent[sc]
@@ -562,17 +626,18 @@ func (a *Analyzer) Info(all []trades.Trade) Info {
 			}
 			ss.Count++
 			ss.Sentiment += w * art.Sentiment
+			sectorDen[sc] += w
 		}
 	}
 	for _, ts := range tickerSent {
-		if ts.Count > 0 {
-			ts.Sentiment = clamp(ts.Sentiment/float64(ts.Count), -1, 1)
+		if d := tickerDen[ts.Ticker]; d > 0 {
+			ts.Sentiment = clamp(ts.Sentiment/d, -1, 1)
 			info.ByTicker = append(info.ByTicker, *ts)
 		}
 	}
 	for _, ss := range sectorSent {
-		if ss.Count > 0 {
-			ss.Sentiment = clamp(ss.Sentiment/float64(ss.Count), -1, 1)
+		if d := sectorDen[ss.Sector]; d > 0 {
+			ss.Sentiment = clamp(ss.Sentiment/d, -1, 1)
 			info.BySector = append(info.BySector, *ss)
 		}
 	}

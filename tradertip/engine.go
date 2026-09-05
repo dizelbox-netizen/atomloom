@@ -160,6 +160,7 @@ type ledgerPos struct {
 	entryInd    []float64 // значения всех 14 индикаторов-компонентов на входе
 	entryVol    float64
 	entryRegime string
+	entryNews   []float64 // новостной фон на входе (4 признака), для сети новостей
 }
 
 // applyFill обновляет средневзвешенную позицию при фактическом исполнении заявки
@@ -184,6 +185,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			lp.entryInd = append([]float64(nil), e.prevInd[ticker]...)
 			lp.entryVol = e.prevVol[ticker]
 			lp.entryRegime = e.prevRegime[ticker]
+			lp.entryNews = e.newsEntryVec(ticker)
 		}
 		newQty := lp.qty + shares
 		lp.avg = (lp.avg*float64(lp.qty) + price*float64(shares)) / float64(newQty)
@@ -218,10 +220,12 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				Score:      meanOf(lp.entryInd), // композит = среднее индикаторов входа
 				Vol:        lp.entryVol,
 				Ind:        lp.entryInd,
+				NewsInd:    lp.entryNews,
 				Win:        lp.realized >= 0,
 			}
 			closed = &tr
 			lp.qty, lp.opened, lp.avg, lp.realized, lp.entryTime = 0, 0, 0, 0, time.Time{}
+			lp.entryInd, lp.entryVol, lp.entryRegime, lp.entryNews = nil, 0, "", nil
 			delete(e.stops, ticker) // позиция закрыта — её скользящий стоп больше не нужен
 		}
 	}
@@ -270,13 +274,27 @@ func meanOf(v []float64) float64 {
 	return s / float64(len(v))
 }
 
-// newsFeatures — признаковая карточка новостного фона сделки (на момент закрытия)
-// для самообучения сети анализатора новостного фона.
+// newsFeatures — признаковая карточка новостного фона сделки для самообучения сети
+// анализатора новостного фона. Для сделок, где фоновый вектор зафиксирован на ВХОДЕ
+// в позицию (NewsInd), используется именно он — момент рекомендации; для старых
+// сделок без фиксации — текущий фон бумаги.
 func (e *Engine) newsFeatures(tr trades.Trade) news.NewsFeatures {
 	if e.news == nil {
 		return news.NewsFeatures{}
 	}
+	if len(tr.NewsInd) == 4 {
+		return news.FeaturesFromInd(tr.NewsInd)
+	}
 	return e.news.Features(tr.Ticker)
+}
+
+// newsEntryVec — плоский вектор новостного фона (4 признака) на текущий момент, для
+// фиксации в открываемой позиции. nil, если анализатор новостей выключен.
+func (e *Engine) newsEntryVec(ticker string) []float64 {
+	if e.news == nil || !e.news.Enabled() {
+		return nil
+	}
+	return e.news.FeaturesInd(e.news.Features(ticker))
 }
 
 // regimeFor возвращает режим рынка тикера последнего цикла (без блокировок — вызов

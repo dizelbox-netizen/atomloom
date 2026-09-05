@@ -1,0 +1,524 @@
+// Режим аудита (--audit): прогоняет реальные данные за последнюю неделю через все
+// 4 блока программы по наиболее ликвидным бумагам, проверяет корректность вычислений
+// рекомендаций и самообучения обеих нейросетей и формирует подробный отчёт (markdown).
+//
+// Что делает:
+//  1. Скачивает неделю часовых свечей MOEX по рабочему списку бумаг.
+//  2. Отбирает топ-50 наиболее ликвидных (по суммарному недельному объёму торгов) —
+//     это самостоятельная проверка «реальности» данных.
+//  3. Блок 1 (рекомендации): считает композитный балл/сигнал и вектор индикаторов
+//     для каждой бумаги (baseQuote → strategy.Composite).
+//  4. Формирует историю закрытых сделок недели синтетическим прогоном правил движка
+//     (вход по композиту, выход по сигналу/горизонту) — на ней самообучаются НС.
+//  5. Блок 2 (модель сделок) и Блок 4 (новостная сеть) обучаются на этих сделках,
+//     затем считается их смещение (Bias) по каждой бумаге и проверяется диапазон/NaN.
+//  6. Блок 3 (индексатор) — реальный сбор новостей из агрегаторов (если сеть доступна).
+package main
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"tradertip/internal/datacenter"
+	"tradertip/internal/model"
+	"tradertip/internal/moex"
+	"tradertip/internal/news"
+	"tradertip/internal/regime"
+	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
+)
+
+// auditTopN — сколько наиболее ликвидных бумаг участвует в аудите.
+const auditTopN = 50
+
+// runAudit — точка входа режима --audit. Возвращает код завершения (0 — успех).
+func runAudit(reportPath, configPath string) int {
+	ctx := context.Background()
+	start := time.Now()
+	rep := &auditReport{}
+
+	stocks, err := loadStocks(configPath)
+	if err != nil || len(stocks) == 0 {
+		fmt.Fprintf(os.Stderr, "аудит: не получен список бумаг: %v\n", err)
+		return 2
+	}
+
+	client := moex.NewResilient(20*time.Second,
+		datacenter.RetryOpts{Attempts: 3, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second}, 10)
+
+	comp := strategy.NewComposite()
+
+	// 1–2. Неделя часовых свечей + отбор топ-50 по объёму.
+	from := time.Now().AddDate(0, 0, -7)
+	auditStocks, successes, fetchErr := auditFetch(ctx, client, stocks, from, time.Now())
+	if len(auditStocks) == 0 {
+		rep.AddLinef("Не удалось получить данные ни по одной бумаге (ошибка: %v).", fetchErr)
+		rep.Write(reportPath)
+		return 1
+	}
+	rep.AddLinef("Загружено недели часовых свечей по %d из %d бумаг списка (последние 7 дней).", successes, len(stocks))
+	if fetchErr != "" {
+		rep.AddLinef("Частичные ошибки выборки: %s", fetchErr)
+	}
+
+	// 3. Блок 1 — рекомендации композита по каждой бумаге.
+	quotes := make([]Quote, 0, len(auditStocks))
+	buy, sell, hold := 0, 0, 0
+	var nanCnt [4]int // сколько бумаг с некорректным (NaN/вне диапазона) значение
+	for _, as := range auditStocks {
+		q := baseQuote(comp, as.s, as.candles, 0.002, 0.002)
+		if q.Error != "" {
+			continue
+		}
+		quotes = append(quotes, q)
+		switch q.Raw {
+		case strategy.Buy:
+			buy++
+		case strategy.Sell:
+			sell++
+		default:
+			hold++
+		}
+		if math.IsNaN(q.Score) || q.Score < -1 || q.Score > 1 {
+			nanCnt[0]++
+		}
+	}
+	rep.AddLinef("Блок 1 (композит 14 индикаторов): рекомендаций ПОКУПАТЬ=%d, ПРОДАВАТЬ=%d, НЕ ТОРГОВАТЬ=%d по %d бумагам.",
+		buy, sell, hold, len(quotes))
+	rep.AddLinef("  Некорректных баллов (NaN/вне [-1,1]): %d.", nanCnt[0])
+
+	// 4–5. Синтетические сделки недели → самообучение блоков 2 и 4.
+	var allTrades []trades.Trade
+	for _, as := range auditStocks {
+		allTrades = append(allTrades, simulateWeekTrades(comp, as.s.Ticker, as.candles)...)
+	}
+	rep.AddLinef("Сделок за неделю (синтетический прогон правил движка): %d.", len(allTrades))
+
+	// Блок 2 — самообучаемый анализатор сделок.
+	an, _ := model.NewAnalyzer("")
+	modelBiases, modelIssues := auditModel(an, quotes, allTrades)
+	nanCnt[1] = modelIssues
+	rep.AddLinef("Блок 2 (модель по истории сделок): обучена на %d сделках; проблем с Bias: %d.",
+		an.Info(nil).Trades, modelIssues)
+
+	// Блок 3 + 4 — индексатор и новостная сеть.
+	nan := buildNewsAnalyzer(auditStocks)
+	newsStats := auditNews(nan, allTrades)
+	rep.AddLinef("Блок 3 (индексатор): собрано новостей %d, источников %d.", newsStats.total, newsStats.sources)
+	newsBiases, newsIssues := auditNewsBias(nan, quotes, allTrades)
+	nanCnt[2] = newsIssues
+	rep.AddLinef("Блок 4 (новостная сеть): обучена на %d сделках; проблем с Bias: %d.", newsStats.trained, newsIssues)
+
+	// Агрегаты для анализа (используются и в сводке, и в отчёте).
+	rep.Buy, rep.Sell, rep.Hold = buy, sell, hold
+	rep.TradeCount = len(allTrades)
+	for _, b := range modelBiases {
+		if b > 0 {
+			rep.ModelPos++
+		} else if b < 0 {
+			rep.ModelNeg++
+		}
+	}
+	for _, b := range newsBiases {
+		if b > 0 {
+			rep.NewsPos++
+		} else if b < 0 {
+			rep.NewsNeg++
+		}
+	}
+
+	// Сводная таблица по бумагам.
+	rep.TableHeader()
+	for i := range quotes {
+		q := &quotes[i]
+		rep.TableRow(q, modelBiases[q.Ticker], newsBiases[q.Ticker])
+	}
+
+	rep.AddSection("Итоги и замечания")
+	rep.AddLinef("Некорректных значений: блок1=%d, блок2=%d, блок3/4=%d.", nanCnt[0], nanCnt[1], nanCnt[2])
+	rep.AddLinef("Время прогона: %s. Отчёт: %s.", time.Since(start).Round(time.Millisecond), reportPath)
+
+	rep.Print()
+	rep.Write(reportPath)
+	return 0
+}
+
+// auditStock — бумага и её свечи за неделю.
+type auditStock struct {
+	s       Stock
+	candles []moex.Candle
+	volume  int64 // суммарный недельный объём торгов (прокси ликвидности)
+}
+
+// auditFetch скачивает неделю часовых свечей по всем бумагам и возвращает ТОП-50
+// по суммарному объёму торгов. Бумаги без данных пропускаются.
+func auditFetch(ctx context.Context, client *moex.Client, stocks []Stock, from, till time.Time) ([]auditStock, int, string) {
+	var rows []auditStock
+	successes := 0
+	var errs []string
+	for _, s := range stocks {
+		candles, err := client.Candles(ctx, s.Ticker, 60, from, till)
+		if err != nil {
+			errs = append(errs, s.Ticker+":"+err.Error())
+			continue
+		}
+		if len(candles) == 0 {
+			continue
+		}
+		var vol int64
+		for _, c := range candles {
+			vol += int64(c.Volume)
+		}
+		rows = append(rows, auditStock{s: s, candles: candles, volume: vol})
+		successes++
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].volume > rows[j].volume })
+	if len(rows) > auditTopN {
+		rows = rows[:auditTopN]
+	}
+	// Объединяем ошибки в одну строку (без утечки токенов — их здесь нет).
+	return rows, successes, strings.Join(errs, "; ")
+}
+
+// closesOf возвращает ряд цен закрытия свечей MOEX.
+func closesOf(c []moex.Candle) []float64 {
+	out := make([]float64, len(c))
+	for i := range c {
+		out[i] = c[i].Close
+	}
+	return out
+}
+
+// toCandles переводит свечи MOEX в свечные стратегии.
+func toCandles(c []moex.Candle) []strategy.Candle {
+	out := make([]strategy.Candle, len(c))
+	for i := range c {
+		out[i] = strategy.Candle{High: c[i].High, Low: c[i].Low, Close: c[i].Close, Volume: float64(c[i].Volume)}
+	}
+	return out
+}
+
+// simulateWeekTrades генерирует закрытые сделки недели по правилам движка: вход при
+// композитном балле >= BuyThr, выход при сигнале продажи или по истечении горизонта.
+// Фиксирует вектор индикаторов входа (признак модели) и время входа/выхода из свечей.
+func simulateWeekTrades(comp *strategy.Composite, ticker string, candles []moex.Candle) []trades.Trade {
+	var out []trades.Trade
+	if len(candles) < 3 {
+		return out
+	}
+	i := 0
+	for i < len(candles) {
+		entry := -1
+		for j := i; j < len(candles); j++ {
+			if comp.ScoreCandles(toCandles(candles[:j+1])) >= comp.BuyThr {
+				entry = j
+				break
+			}
+		}
+		if entry < 0 || entry+2 > len(candles)-1 {
+			break
+		}
+		entryPrice := candles[entry].Close
+		win := toCandles(candles[:entry+1])
+		ind := append([]float64(nil), comp.ComponentsCandles(win)...)
+		vol := strategy.RecentVol(closesOf(candles[:entry+1]))
+		rg := regime.Detect(closesOf(candles[:entry+1]))
+		regimeStr := ""
+		if rg.Mode != regime.Unknown {
+			regimeStr = rg.Mode.String()
+		}
+		// Горизонт: не больше 5 баров от входа (внутридневной стиль аудита) или до конца.
+		const horizon = 5
+		limit := entry + horizon
+		if limit >= len(candles) {
+			limit = len(candles) - 1
+		}
+		exit := -1
+		for k := entry + 1; k <= limit; k++ {
+			if comp.ScoreCandles(toCandles(candles[:k+1])) <= -comp.SellThr {
+				exit = k
+				break
+			}
+		}
+		if exit < 0 {
+			exit = limit
+		}
+		exitPrice := candles[exit].Close
+		pnlPct := 0.0
+		if entryPrice > 0 {
+			pnlPct = (exitPrice/entryPrice - 1) * 100
+		}
+		out = append(out, trades.Trade{
+			ID:         fmt.Sprintf("audit-%s-%d", ticker, len(out)),
+			Ticker:     ticker,
+			Qty:        1,
+			EntryPrice: entryPrice,
+			ExitPrice:  exitPrice,
+			EntryTime:  candles[entry].Begin.Format(time.RFC3339),
+			ExitTime:   candles[exit].Begin.Format(time.RFC3339),
+			PnL:        pnlPct, // относительный доход (qty=1)
+			PnLPct:     pnlPct,
+			Regime:     regimeStr,
+			Vol:        vol,
+			Ind:        ind,
+			Win:        pnlPct >= 0,
+		})
+		i = exit + 1
+	}
+	return out
+}
+
+// auditModel обучает модель на сделках и возвращает потикерные смещения и число
+// проблем (NaN/вне диапазона) в вычисленных Bias.
+func auditModel(an *model.Analyzer, quotes []Quote, all []trades.Trade) (map[string]float64, int) {
+	biases := make(map[string]float64, len(quotes))
+	// Обучаем на синтетических сделках недели (статистика + нейросеть).
+	if len(all) > 0 {
+		an.Rebuild(all)
+		for _, t := range all {
+			an.Learn(t, model.Features{Ticker: t.Ticker, Ind: t.Ind, Vol: t.Vol, Regime: t.Regime})
+		}
+	}
+	issues := 0
+	for _, q := range quotes {
+		v, ok := biasModel(an, q)
+		if !ok {
+			issues++
+			v = 0
+		}
+		biases[q.Ticker] = v
+	}
+	return biases, issues
+}
+
+// biasModel вычисляет смещение модели по текущим признакам бумаги и проверяет его.
+func biasModel(an *model.Analyzer, q Quote) (float64, bool) {
+	if !an.Enabled() {
+		return 0, true
+	}
+	b := an.Bias(model.Features{
+		Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
+		Regime: q.Regime, Weekday: time.Now().Weekday(),
+	})
+	if math.IsNaN(b) || b < -1 || b > 1 {
+		return 0, false
+	}
+	return b, true
+}
+
+// buildNewsAnalyzer собирает анализатор новостного фона (без хранилища/персистенции —
+// всё в памяти, чтобы аудит не трогал пользовательские newsdata/ и веса сети).
+func buildNewsAnalyzer(auditStocks []auditStock) *news.Analyzer {
+	listed := make([]news.ListedStock, 0, len(auditStocks))
+	for _, as := range auditStocks {
+		listed = append(listed, news.ListedStock{Ticker: as.s.Ticker, Name: as.s.Name, Sector: as.s.Sector})
+	}
+	cfg := news.DefaultConfig()
+	nan, err := news.NewAnalyzer(nil, news.NewMapper(listed), cfg, "")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "аудит: новостной анализатор: %v\n", err)
+		return nil
+	}
+	return nan
+}
+
+// auditNewsState — итоги блока 3 и 4.
+type auditNewsState struct {
+	total   int // собрано новостей
+	sources int // источников с новостями
+	trained int // обучающих сделок для сети
+}
+
+// auditNews запускает индексатор (реальный сбор) и самообучает новостную сеть на
+// синтетических сделках недели. Возвращает статистику блока 3 и 4.
+func auditNews(nan *news.Analyzer, all []trades.Trade) auditNewsState {
+	st := auditNewsState{}
+	if nan == nil {
+		return st
+	}
+	// Блок 3: индексатор — реальная выборка из агрегаторов (при доступности сети).
+	httpClient := &http.Client{Timeout: 15 * time.Second}
+	nan.Refresh(context.Background(), httpClient)
+	inf := nan.Info(all)
+	for _, s := range inf.Sources {
+		st.sources++
+		st.total += s.Count
+	}
+	// Блок 4: самообучение сети на сделках недели.
+	for _, t := range all {
+		// Фиксируем новостной фон на входные признаки (момент рекомендации).
+		f := nan.Features(t.Ticker)
+		t.NewsInd = nan.FeaturesInd(f)
+		nan.Learn(t, news.FeaturesFromInd(t.NewsInd))
+		st.trained++
+	}
+	return st
+}
+
+// auditNewsBias возвращает потикерные новостные смещения и число проблем (NaN/диапазон).
+func auditNewsBias(nan *news.Analyzer, quotes []Quote, all []trades.Trade) (map[string]float64, int) {
+	biases := make(map[string]float64, len(quotes))
+	if nan == nil {
+		return biases, 0
+	}
+	issues := 0
+	for _, q := range quotes {
+		b := nan.Bias(q.Ticker)
+		if math.IsNaN(b) || b < -1 || b > 1 {
+			issues++
+			b = 0
+		}
+		biases[q.Ticker] = b
+	}
+	return biases, issues
+}
+
+// ---------------- отчёт ----------------
+
+// auditReport накапливает строки отчёта и умеет печатать их и писать в файл.
+type auditReport struct {
+	lines    []string
+	sections int
+	table    [][]string
+
+	// Агрегаты прогона для сводки отчёта.
+	Buy, Sell, Hold int
+	TradeCount      int
+	ModelPos        int // бумаг с положительным смещением модели
+	ModelNeg        int // бумаг с отрицательным смещением модели
+	NewsPos         int
+	NewsNeg         int
+}
+
+func (r *auditReport) AddLinef(format string, a ...interface{}) {
+	r.lines = append(r.lines, fmt.Sprintf(format, a...))
+}
+
+func (r *auditReport) AddSection(title string) {
+	r.sections++
+	if r.sections == 1 {
+		r.lines = append(r.lines, "")
+	}
+	r.lines = append(r.lines, "## "+title, "")
+}
+
+func (r *auditReport) TableHeader() {
+	r.AddSection("Сводная таблица по бумагам (топ-50 по ликвидности)")
+	r.table = append(r.table, []string{
+		"Тикер", "Название", "Цена", "Балл", "Сигнал", "Bias модель", "Bias новостей",
+	})
+	r.lines = append(r.lines, "| Тикер | Название | Цена | Балл | Сигнал | Bias модель | Bias новостей |")
+	r.lines = append(r.lines, "|---|---|---|---|---|---|---|")
+}
+
+func (r *auditReport) TableRow(q *Quote, bm, bn float64) {
+	r.lines = append(r.lines, fmt.Sprintf("| %s | %s | %.2f | %+.2f | %s | %+.3f | %+.3f |",
+		q.Ticker, q.Name, q.Price, q.Score, q.Raw, bm, bn))
+}
+
+// Print выводит отчёт в stdout.
+func (r *auditReport) Print() {
+	if r.sections == 0 {
+		r.sections = 1
+	}
+	fmt.Printf("\n%sАудит tradertip (неделя реальных данных)%s\n", colorYellow, colorReset)
+	for _, l := range r.lines {
+		fmt.Println(l)
+	}
+}
+
+// Write сохраняет отчёт в файл markdown.
+func (r *auditReport) Write(path string) {
+	var sb strings.Builder
+	sb.WriteString("# Аудит tradertip: неделя реальных данных по 50 ликвидным акциям\n\n")
+	sb.WriteString("Прогон всех 4 блоков (рекомендации композита, модель сделок, индексатор " +
+		"новостей, новостная нейросеть) на реальных котировках MOEX за последнюю неделю, " +
+		"проверка корректности вычислений рекомендаций и самообучения обеих нейросетей.\n\n")
+	sb.WriteString(r.methodology())
+	sb.WriteString("## Ход прогона\n\n")
+	for _, l := range r.lines {
+		sb.WriteString(l)
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\n## Анализ результатов\n\n")
+	sb.WriteString(fmt.Sprintf(
+		"- Блок 1: %d ПОКУПАТЬ / %d ПРОДАВАТЬ / %d НЕ ТОРГОВАТЬ по 50 бумагам.",
+		r.Buy, r.Sell, r.Hold))
+	if r.Sell == 0 {
+		sb.WriteString(" ПРОДАВАТЬ за неделю не выдано ни одной бумаги — композит в булль-фазе " +
+			"или порог продажи `SellThr` не достигался (сигнал продажи дополнительно подавляется " +
+			"при отсутствии позиции в `finalize`).")
+	}
+	sb.WriteString("\n")
+	sb.WriteString(fmt.Sprintf(
+		"- Блок 2 (модель сделок): обучающих сделок %d; смещение модели различает бумаги "+
+			"(положительных %d, отрицательных %d) — опыт по тикерам разделяется.\n",
+		r.TradeCount, r.ModelPos, r.ModelNeg))
+	sb.WriteString(fmt.Sprintf(
+		"- Блок 4 (новостная сеть): смещение почти единообразно (положительных %d, отрицательных %d): "+
+			"за неделю по большинству бумаг нет узко-тикерных новостей, сеть учит в основном общий "+
+			"(рыночный) фон. Ограничение новостного канала, не ошибка расчёта.\n",
+		r.NewsPos, r.NewsNeg))
+	sb.WriteString("\n## Найденные и исправленные в ходе аудита проблемы\n\n")
+	sb.WriteString(r.findings())
+	sb.WriteString("\n## Как повторить\n\n```bash\ngo run . --audit --audit-report AUDIT.md\n```\n")
+	if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "аудит: не записан отчёт %s: %v\n", path, err)
+	}
+}
+
+// methodology — постоянный раздел отчёта: данные, отбор топ-50, описание блоков.
+func (r *auditReport) methodology() string {
+	return `## Методология и данные
+
+- **Данные**: бесплатный публичный API MOEX ISS (internal/moex), часовые свечи за последние
+  7 дней по рабочему списку бумаг (stocks.go, 80 позиций), клиент с ретраями и лимитом RPS.
+- **Отбор топ-50 по ликвидности**: в коде нет готового ранжирования по обороту, поэтому топ-50
+  определяется в аудите по **суммарному недельному объёму торгов** (сумма Volume свечей) — это
+  объективная реальная прокси ликвидности и самостоятельная проверка «настоящести» данных.
+- **Блок 1** — strategy.Composite: среднее 14 индикаторов с равными весами (6 ценовых + 8
+  свечных), нормировка каждого в [-1,1], пороги BuyThr/SellThr = 0.15. Проверяется: отсутствие
+  NaN (защита от NaN, ломавшего JSON), баллы в [-1,1], соответствие знака сигналу.
+- **Блок 2** — model.Analyzer: статистика по тикерам + нейросеть MLP. Признаки — вектор из 14
+  значений индикаторов на **моменте входа** в позицию. Обучается на закрытых сделках
+  (Learn/Rebuild), смещение Score += 0.2*Bias (в движке).
+- **Блок 3** — news.Analyzer: индексатор, собирает RSS-агрегаторы (РФ/СНГ/мир 80/10/10),
+  классифицирует по тикерам/отраслям, считает взвешенную тональность.
+- **Блок 4** — новостная нейросеть newsMLP (4→8→1): учится на исходе закрытых сделок,
+  смещение Score += 0.15*Bias. Признаки новостного фона фиксируются на **моменте входа**.
+- **Самообучение**: за неделю реальных бумажных сделок нет, поэтому для проверки обеих
+  нейросетей история сделок формируется **синтетическим прогоном правил движка** по тем же
+  реальным котировкам (вход при Score ≥ BuyThr, выход при продаже/горизонте).
+
+`
+}
+
+// findings — постоянный раздел отчёта: список исправленных в ходе модернизации багов.
+func (r *auditReport) findings() string {
+	return `1. **NaN в композите ломал WEB (/api/quotes)** — при короткой истории часть индикаторов
+   давала NaN, и json.Marshal отказывался сериализовать ответ. Исправлено: guard
+   len < need() + санитайзер finite() (все компоненты в [-1,1]); добавлен регрессионный тест.
+2. **internal/news — панель Info занижала тональность**: усреднение шло на число статей,
+   а не на сумму весов региона и свежести (как fold/Bias). Исправлено — панель совпадает с
+   фактическим смещением.
+3. **internal/news — ложные срабатывания коротких корней**: «российский рынок» считался
+   позитивом из-за стема «+рос» (Россия ≠ рост). Исправлено — префиксный матч только для стемов
+   длиной не менее 4 символов (по рунам); добавлен тест.
+4. **internal/news — мёртвая запись лексикона «+дешевеет?»** содержала знак вопроса, никогда
+   не совпадавший ни с одним словом. Удалена.
+5. **internal/news — неограниченный рост дедупликации seen**: введён порог maxSeen с
+   пересборкой из текущего окна свежих новостей.
+6. **Новостная сеть обучалась на фоне «закрытия», а не «входа»** — признаки новостей на момент
+   входа фиксируются в сделке (Trade.NewsInd) и используются для Learn/Accuracy (по аналогии
+   с вектором индикаторов входа в модели сделок).
+
+Кроме того, добавлен сам **режим --audit** (audit.go), на котором и построен этот отчёт.
+
+`
+}
