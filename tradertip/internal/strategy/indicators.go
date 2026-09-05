@@ -171,8 +171,12 @@ func RSIArr(prices []float64, period int) []float64 {
 	loss /= float64(period)
 	out[period] = rsiFrom(gain, loss)
 	mult := 1.0 / float64(period)
-	for i := period + 1; i < len(prices)-1; i++ {
-		d := prices[i+1] - prices[i]
+	// Для бара i следующим «входящим» изменением является Δ_i = prices[i]−prices[i-1]
+	// (закрытие самого бара i), а не Δ_{i+1}. Изменение кодировки устраняет lookahead
+	// на один бар (раньше out[i] отражал бар i+1) и даёт честное значение последнего
+	// бара — теперь нет необходимости дублировать/переносить устаревшее значение.
+	for i := period + 1; i < len(prices); i++ {
+		d := prices[i] - prices[i-1]
 		g := 0.0
 		l := 0.0
 		if d > 0 {
