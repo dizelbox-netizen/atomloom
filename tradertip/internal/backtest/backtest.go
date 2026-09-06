@@ -26,12 +26,19 @@ type Params struct {
 	// (единственную) бумагу разрешено держать через ночь, принудительный выход
 	// не применяется.
 	HoldOvernight bool
+	// Short — разрешена ли маржинальная торговля/шорты: по сильной рекомендации
+	// продажи (Score<0) без позиции открывается короткая позиция и покрывается к
+	// закрытию дня. P/L шорта — при падении цены.
+	Short bool
+	// Leverage — плечо при открытии шорта (маржа = notional/Leverage). 0 → 1.
+	Leverage float64
 }
 
 // Trade — одна закрытая сделка.
 type Trade struct {
 	EntryTime, ExitTime int
 	ReturnPct           float64 // чистая доходность сделки, % (с комиссиями)
+	Short               bool    // открыта как короткая позиция (шорт)
 }
 
 // Report — набор метрик одного прогона.
@@ -105,24 +112,54 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	// метрики сделки и освобождает капитал. Используется на сигнале продажи,
 	// на последней свече истории и на внутридневном принудительном выходе.
 	// Возврат — доходность на вложенный капитал (с комиссией на вход и выход),
-	// т.е. на entry*shares, как и в roe(); раньше в знаменателе не хватало
-	// множителя shares, из-за чего каждая сделка выглядела «прибыльной» и
-	// profit factor всегда был бесконечным.
+	// т.е. на entry*|shares|. Позиция знаковая: shares<0 — шорт, его P/L при падении
+	// цены (entry - exit), income только на покрытии.
 	closeOut := func(i int) {
-		proceeds := shares * prices[i] * (1 - p.Cost.CommissionPct)
-		ret := (proceeds/(entry*shares*(1+p.Cost.CommissionPct)) - 1) * 100
-		if ret > 0 {
-			grossProfit += ret
+		px := prices[i]
+		if shares > 0 {
+			proceeds := shares * px * (1 - p.Cost.CommissionPct)
+			invested := entry * shares * (1 + p.Cost.CommissionPct)
+			ret := (proceeds/invested - 1) * 100
+			if ret > 0 {
+				grossProfit += ret
+			} else {
+				grossLoss += -ret
+			}
+			if proceeds > invested {
+				wins++
+			}
+			cash = proceeds
 		} else {
-			grossLoss += -ret
+			// Шорт: на входе «продали» |shares| по entry (капитал высвобожден), на
+			// выходе выкупаем по px. Прибыль при падении цены, доходность на маржу.
+			s := -shares
+			pnl := (entry-px)*s - p.Cost.CommissionPct*(entry*s+px*s)
+			lev := p.Leverage
+			if lev <= 0 {
+				lev = 1
+			}
+			ret := pnl / (entry * s / lev) * 100
+			if ret > 0 {
+				grossProfit += ret
+			} else {
+				grossLoss += -ret
+			}
+			if pnl > 0 {
+				wins++
+			}
+			cash += pnl
 		}
-		if proceeds > entry*shares*(1+p.Cost.CommissionPct) {
-			wins++
-		}
-		cash = proceeds
 		shares = 0
 		trades++
 		inTrade = false
+	}
+
+	// Нереализованная стоимость позиции: лонг = shares*price, шорт = (entry-price)*|shares|.
+	unrealized := func(px float64) float64 {
+		if shares > 0 {
+			return shares * px
+		}
+		return (entry - px) * (-shares)
 	}
 
 	// Индексы последних свечей торговых дней (внутридневной режим).
@@ -133,10 +170,10 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	}
 
 	for i := range prices {
-		sig, _, _ := strategy.Evaluate(ind, cs[:i+1])
-		// Признак покупки в текущем баре: позицию, только что открытую на
-		// последней свече дня, внутридневной выход не закрывает в том же баре
-		// (иначе сделка вырождается в «купил и сразу продал» с двойной комиссией).
+		sig, _, score := strategy.Evaluate(ind, cs[:i+1])
+		// Признак входа в текущем баре: позицию, только что открытую на последней
+		// свече дня, внутридневной выход не закрывает в том же баре (иначе сделка
+		// вырождается в «купил и сразу продал» с двойной комиссией).
 		justBought := false
 
 		switch {
@@ -146,8 +183,20 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 			cash = 0
 			inTrade = true
 			justBought = true
-		case inTrade && sig == strategy.Sell:
+		case !inTrade && sig == strategy.Sell && p.Short && score < 0:
+			// Открытие шорта: маржа = notional/Leverage.
+			entry = prices[i]
+			lev := p.Leverage
+			if lev <= 0 {
+				lev = 1
+			}
+			shares = -(cash * lev) / (prices[i] * (1 + p.Cost.CommissionPct))
+			inTrade = true
+			justBought = true
+		case inTrade && sig == strategy.Sell && shares > 0:
 			closeOut(i)
+		case inTrade && sig == strategy.Buy && shares < 0:
+			closeOut(i) // покрытие шорта по сигналу покупки
 		}
 
 		// Внутридневной режим «максимального выхода до закрытия дня»: позиция,
@@ -157,7 +206,7 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 			closeOut(i)
 		}
 
-		eq := cash + shares*prices[i]
+		eq := cash + unrealized(prices[i])
 		if eq > peak {
 			peak = eq
 		}
@@ -213,10 +262,15 @@ func collectTrades(ind interface{}, candles []moex.Candle, p Params) []Trade {
 	entry := 0.0
 	entryIdx := 0
 	inTrade := false
+	short := false // текущая позиция — шорт
 
 	// Закрытие (по сигналу или внутридневному выходу) фиксирует сделку.
 	close := func(i int) {
-		trades = append(trades, Trade{EntryTime: entryIdx, ExitTime: i, ReturnPct: roe(entry, prices[i], p.Cost.CommissionPct)})
+		ret := roe(entry, prices[i], p.Cost.CommissionPct)
+		if short {
+			ret = -ret // прибыль шорта — при падении цены
+		}
+		trades = append(trades, Trade{EntryTime: entryIdx, ExitTime: i, ReturnPct: ret, Short: short})
 		inTrade = false
 	}
 
@@ -227,16 +281,25 @@ func collectTrades(ind interface{}, candles []moex.Candle, p Params) []Trade {
 	}
 
 	for i := range prices {
-		sig, _, _ := strategy.Evaluate(ind, cs[:i+1])
+		sig, _, score := strategy.Evaluate(ind, cs[:i+1])
 		justBought := false
 		switch {
 		case !inTrade && sig == strategy.Buy:
 			entry = prices[i]
 			entryIdx = i
 			inTrade = true
+			short = false
 			justBought = true
-		case inTrade && sig == strategy.Sell:
+		case !inTrade && sig == strategy.Sell && p.Short && score < 0:
+			entry = prices[i]
+			entryIdx = i
+			inTrade = true
+			short = true
+			justBought = true
+		case inTrade && sig == strategy.Sell && !short:
 			close(i)
+		case inTrade && sig == strategy.Buy && short:
+			close(i) // покрытие шорта
 		}
 		// Внутридневной выход не трогает позицию, открытую в том же баре.
 		if inTrade && !justBought && p.Intraday && !p.HoldOvernight && eod[i] {

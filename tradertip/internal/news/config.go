@@ -51,6 +51,7 @@ func defaultSources() []Source {
 		{ID: "lenta", Name: "Lenta.ru", Region: "ru", Type: "rss", Feed: "https://lenta.ru/rss/news"},
 		{ID: "rtrussian", Name: "RT на русском", Region: "ru", Type: "rss", Feed: "https://russian.rt.com/rss"},
 		{ID: "1prime", Name: "ПРАЙМ (экономика)", Region: "ru", Type: "rss", Feed: "https://1prime.ru/export/rss2/index.xml"},
+		{ID: "smartlab", Name: "Smart-Lab (финсообщество)", Region: "ru", Type: "rss", Feed: "https://smart-lab.ru/news/rss/"},
 		{ID: "gazeta", Name: "Газета.ру", Region: "ru", Type: "rss", Feed: "https://www.gazeta.ru/export/rss/first.xml"},
 		{ID: "regnum", Name: "Регнум", Region: "ru", Type: "rss", Feed: "https://regnum.ru/rss"},
 		{ID: "ura", Name: "URA.RU", Region: "ru", Type: "rss", Feed: "https://ura.news/rss"},

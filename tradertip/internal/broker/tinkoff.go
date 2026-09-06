@@ -218,9 +218,10 @@ func (t *Tinkoff) Positions() ([]Position, error) {
 			continue // бумага вне рабочего списка — пропускаем
 		}
 		qty := int(quotationToFloat(p.Quantity))
-		if qty <= 0 {
-			continue
+		if qty == 0 {
+			continue // нулевых позиций не бывает
 		}
+		// qty может быть отрицательным — это короткая позиция (шорт): оставляем знак.
 		avg := moneyToFloat(p.AveragePositionPrice, "rub")
 		out = append(out, Position{Ticker: ticker, Qty: qty, AvgPrice: avg})
 	}

@@ -552,6 +552,88 @@ func TestLedgerPnl(t *testing.T) {
 	}
 }
 
+// TestLedgerShortPnl — шорт: продажа 10 @100 (открытие), затем покрытие 10 @80.
+// Прибыль шорта (100-80)*10=200, сделка помечена IsShort.
+func TestLedgerShortPnl(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+
+	// Открытие шорта: продажа без позиции.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil)
+	if ti, _ := st.All(); len(ti) != 0 {
+		t.Fatalf("до покрытия сделки быть не должно, got %d", len(ti))
+	}
+	// Покрытие шорта: покупка 10 @80.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 80, Reason: "покрытие шорта"}, nil)
+
+	ti, err := st.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(ti) != 1 {
+		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
+	}
+	tr := ti[0]
+	if !tr.IsShort {
+		t.Fatalf("сделка должна быть помечена как шорт: %+v", tr)
+	}
+	if tr.PnL < 199.9 || tr.PnL > 202.1 {
+		t.Fatalf("P/L шорта = %.2f, ожидали ≈200", tr.PnL)
+	}
+	if tr.EntryPrice != 100 || tr.ExitPrice != 80 {
+		t.Fatalf("цены входа/выхода шорта неверны: entry=%.2f exit=%.2f", tr.EntryPrice, tr.ExitPrice)
+	}
+}
+
+// TestLedgerShortLosing — шорт в убыток: продали @100, цена выросла, покрыли @120.
+func TestLedgerShortLosing(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 120, Reason: "покрытие шорта"}, nil)
+	ti, _ := st.All()
+	if len(ti) != 1 || !ti[0].IsShort || ti[0].PnL >= 0 {
+		t.Fatalf("шорт в убыток должен дать P/L<0 и IsShort, got %+v", ti)
+	}
+}
+
+// TestEODExitClosesShortHard — при наступлении жёсткого реза короткая позиция
+// принудительно покрывается покупкой.
+func TestEODExitClosesShortHard(t *testing.T) {
+	now := time.Date(2026, 9, 5, 18, 48, 0, 0, mskZone)
+	iday := intraday.New(intraday.DefaultConfig())
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetIntraday(iday)
+	// Легдже должен знать среднюю шорта, чтобы посчитать прибыль.
+	eng.mu.Lock()
+	eng.ledger["SBER"] = &ledgerPos{qty: -5, opened: 5, avg: 100, entryTime: now.Add(-time.Hour)}
+	eng.mu.Unlock()
+
+	quotes := []Quote{mkQuote("SBER", 95, 0, 0, strategy.Hold)}
+	acts := eng.eodExit(now, map[string]int{"SBER": -5}, quotes, nil)
+	found := false
+	for _, a := range acts {
+		if a.Ticker == "SBER" && a.IsBuy && a.Shares == 5 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("жёсткий рез должен покрыть шорт покупкой 5 шт, got %+v", acts)
+	}
+}
+
 // TestLedgerNoPnlWithoutStore — без подключённого хранилища сделок закрытие позиции
 // не пишется и не ломает поток исполнения.
 func TestLedgerNoPnlWithoutStore(t *testing.T) {
@@ -904,4 +986,100 @@ func fillVec(v float64) []float64 {
 		out[i] = v
 	}
 	return out
+}
+
+// mkSellQuote строит котировку с сигналом продажи и отрицательным баллом — кандидат
+// на открытие шорта.
+func mkSellQuote(ticker string, price float64) Quote {
+	q := mkQuote(ticker, price, 0, 0, strategy.Sell)
+	q.Score = -0.6 // сильная рекомендация продавать
+	q.ShortStop = price * 1.05
+	q.ShortCover = price * 0.94
+	return q
+}
+
+// TestDecideOpensShort — при включённых шортах по сильной рекомендации продажи без
+// позиции открывается шорт (IsBuy=false, Short=true).
+func TestDecideOpensShort(t *testing.T) {
+	q := mkSellQuote("SBER", 100)
+	q.TrendDown = true
+	cfg := EngineConfig{Short: true, Leverage: 1}
+	acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now())
+	if len(acts) != 1 {
+		t.Fatalf("ожидали открытие шорта, получили %d действий", len(acts))
+	}
+	a := acts[0]
+	if a.IsBuy || !a.Short {
+		t.Fatalf("ожидали шорт (IsBuy=false, Short=true), получили %+v", a)
+	}
+	if a.Shares <= 0 {
+		t.Fatalf("шорт должен иметь положительный размер, получили %d", a.Shares)
+	}
+}
+
+// TestDecideShortDisabled — при выключенных шортах рекомендация продажи без позиции
+// не превращается в действие.
+func TestDecideShortDisabled(t *testing.T) {
+	q := mkSellQuote("GAZP", 200)
+	q.TrendDown = true
+	cfg := EngineConfig{Short: false, Leverage: 1}
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+		t.Fatalf("шорты выключены — действий быть не должно, got %+v", acts)
+	}
+}
+
+// TestDecideNoShortWhenHeld — при наличии позиции рекомендация продажи только продаёт
+// имеющееся, новый шорт не открывается.
+func TestDecideNoShortWhenHeld(t *testing.T) {
+	q := mkSellQuote("SBER", 100)
+	cfg := EngineConfig{Short: true}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 5}, 10000, constLot(""), nil, time.Now())
+	if len(acts) != 1 {
+		t.Fatalf("ожидали продажу 5 шт из наличия, получили %d", len(acts))
+	}
+	if acts[0].IsBuy || acts[0].Short {
+		t.Fatalf("продажа наличия — не шорт, got %+v", acts[0])
+	}
+}
+
+// TestDecideShortCoverOnBuy — при короткой позиции (held<0) сигнал покупки должен
+// породить покрытие (покупку) всего объёма шорта.
+func TestDecideShortCoverOnBuy(t *testing.T) {
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.Score = 0.5
+	cfg := EngineConfig{Short: true}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -7}, 10000, constLot(""), nil, time.Now())
+	if len(acts) != 1 {
+		t.Fatalf("ожидали покрытие шорта, получили %d", len(acts))
+	}
+	a := acts[0]
+	if !a.IsBuy || a.Shares != 7 {
+		t.Fatalf("ожидали покупку 7 шт (покрытие), got %+v", a)
+	}
+}
+
+// TestDecideShortStopLoss — при росте цены выше стопа шорта (ShortStop) короткая
+// позиция покрывается (стоп-лосс шорта инвертирован: срабатывает при росте).
+func TestDecideShortStopLoss(t *testing.T) {
+	q := mkQuote("SBER", 105, 0, 0, strategy.Hold) // сигнал нейтральный
+	q.ShortStop = 104                              // цена 105 ≥ стоп 104 → стоп шорта
+	q.Score = 0
+	cfg := EngineConfig{Short: true}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -5}, 10000, constLot(""), nil, time.Now())
+	if len(acts) != 1 {
+		t.Fatalf("ожидали срабатывание стоп-лосса шорта, получили %d", len(acts))
+	}
+	if !acts[0].IsBuy || acts[0].Shares != 5 {
+		t.Fatalf("стоп шорта = покрытие 5 шт, got %+v", acts[0])
+	}
+}
+
+// TestDecideShortNoOpenWhenUptrend — шорт не открывается, если тренд не нисходящий.
+func TestDecideShortNoOpenWhenUptrend(t *testing.T) {
+	q := mkSellQuote("SBER", 100)
+	q.TrendDown = false // тренд вверх — шорт запрещён фильтром
+	cfg := EngineConfig{Short: true, TrendBars: 100}
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+		t.Fatalf("при нисходящего тренде шорт не открывается, got %+v", acts)
+	}
 }

@@ -46,6 +46,10 @@ type Trade struct {
 	// том же фоне, что был при формировании рекомендации, а не на фоне закрытия.
 	NewsInd []float64 `json:"newsInd,omitempty"`
 	Win     bool      `json:"win"`
+	// IsShort — сделка была открыта как КОРОТКАЯ (шорт: продал то, чего не имел,
+	// и выкупил дешевле). Для шорта прибыль — при падении цены, EntryPrice — цена
+	// открытия, ExitPrice — цена покрытия.
+	IsShort bool `json:"isShort,omitempty"`
 }
 
 // Store — потокобезопасный доступ к сделкам на диске (каталог data/).

@@ -19,6 +19,7 @@ type Entry struct {
 	OrderID    string    `json:"orderId,omitempty"`
 	Status     string    `json:"status,omitempty"`   // предложена | в работе | исполнена | отменена | ошибка
 	StopLoss   float64   `json:"stopLoss,omitempty"` // привязанный стоп-лосс (блок рисков)
+	Short      bool      `json:"short,omitempty"`    // открытие шорта (продажа без позиции)
 	Message    string    `json:"message,omitempty"`
 }
 

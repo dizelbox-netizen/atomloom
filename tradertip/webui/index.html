@@ -41,6 +41,11 @@
           <input class="form-check-input" type="checkbox" role="switch" id="manualExec" checked>
           <label class="form-check-label small" for="manualExec">вручную</label>
         </div>
+        <div class="form-check form-switch mb-0 text-nowrap" id="shortToggle"
+             title="Вкл: по сильной рекомендации продажи без бумаги в портфеле открывается короткая позиция (шорт). Только внутридневно — закрывается к концу дня.">
+          <input class="form-check-input" type="checkbox" role="switch" id="shortExec">
+          <label class="form-check-label small" for="shortExec">шорты/маржа</label>
+        </div>
       </div>
     </div>
   </div>
@@ -308,6 +313,11 @@ let quotes = [], portfolio = { deposit:0, freeCapital:0, positions:[] };
 const fmtNum = v => v>=10 ? v.toFixed(2) : v>=1 ? v.toFixed(3) : v.toFixed(4);
 const fmtMoney = n => Math.round(n).toLocaleString('ru-RU');
 let actx=null;
+// shortOn — глобальное состояние переключателя «шорты/маржа» (обновляется из /api/orders).
+let shortOn=false;
+// isShortRec — рекомендация шорта: сигнал продажи без позиции в портфеле при включённых шортах.
+function isShortRec(q){ return shortOn && q.signal==="ПРОДАВАТЬ" && !q.held && /шорт/.test(q.reason||""); }
+
 function tone(kind){
   actx = actx || new (window.AudioContext||window.webkitAudioContext)();
   if (actx.state==="suspended") actx.resume();
@@ -429,6 +439,8 @@ function renderMap(){
       (q.held>0&&q.pnl!==undefined?`\nпортфель: ${q.held} шт · ${(q.pnl>=0?"+":"")+fmtMoney(q.pnl)} (${(q.pnlPct>=0?"+":"")+Number(q.pnlPct).toFixed(1)}%)`:"")+
       (q.stopLoss?`\nстоп: ${fmtNum(q.stopLoss)}`:"")+(q.takeProfit?`\nцель: ${fmtNum(q.takeProfit)}`:"")+
       (q.signal==="ПОКУПАТЬ"&&q.buyBudget>0?`\nсумма к покупке: ${fmtMoney(q.buyBudget)} ₽`:"")+
+      (isShortRec(q)?`\nстоп шорта: ${fmtNum(q.shortStop)} · цель: ${fmtNum(q.shortCover)}`:"")+
+      (isShortRec(q)&&q.shortBudget>0?`\nсумма для шорта: ${fmtMoney(q.shortBudget)} ₽`:"")+
       "\n(клик — купить в Т-Инвестициях)";
     el.innerHTML = html;
     map.appendChild(el);
@@ -608,12 +620,14 @@ async function loadMarket(){
       const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
       const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
                    : (p.action==="держать"?"":"wait");
-      // кнопка принудительной покупки ручному (не для строк «нет данных»)
-      const showBtn = !!p.ticker && p.stage!=="нет данных";
+      // Кнопка «Купить» — только для ГОТОВОЙ рекомендации покупки (в т.ч. в торговые
+      // часы): вне торговых часов сервер гасит сигнал в «держать», и заявка по
+      // рекомендации не предлагается.
+      const showBtn = !!p.ticker && p.action==="купить" && p.ready;
       const tr=document.createElement("tr");
       tr.innerHTML =
         `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
-        `<td><span class="badge ${cls}">${p.signal||""}</span></td>`+
+        `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span></td>`+
         `<td class="text-end">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
         `<td>${p.regime||"—"}</td>`+
         `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
@@ -864,6 +878,8 @@ async function loadOrders(){
       else ts.style.color="var(--bs-success)";
     }
     const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
+    shortOn = !!o.short;
+    const scb=$("#shortExec"); if(scb) scb.checked = shortOn;
     let html = '<table class="table tt-table align-middle mb-0 w-100"><thead><tr>'+
       '<th>Направление</th><th>Тикер</th><th class="text-end">Кол-во</th><th class="text-end">Цена</th>'+
       '<th class="text-end">Сумма</th><th class="text-end">Создана</th><th class="text-end">Δ портфель</th>'+
@@ -891,8 +907,9 @@ async function loadOrders(){
             `title="портфель: ${fmtNum(it.pfAvg)} ₽ · Δ ${up?"+":""}${fmtNum(it.deltaPct)}%">`+
             `${sign}${fmtNum(Math.abs(it.deltaTotal))} ₽</td>`;
         }
+        const dirlabel = it.short ? "ШОРТ" : (it.isBuy ? "ПОКУПКА" : "ПРОДАЖА");
         html += `<tr class="ordrow ${st}">`+
-          `<td><span class="dir ${cls}">${it.isBuy?"ПОКУПКА":"ПРОДАЖА"}</span></td>`+
+          `<td><span class="dir ${cls}">${dirlabel}</span></td>`+
           `<td><b>${it.ticker}</b></td>`+
           `<td class="text-end">${it.shares}</td>`+
           `<td class="text-end">${fmtNum(it.price)} ₽</td>`+
@@ -938,6 +955,13 @@ $("#manualExec").addEventListener("change", async e=>{
   try{
     await api("/api/mode", {manual: e.target.checked});
     flash("режим: " + (e.target.checked ? "подтверждать вручную" : "выполнять автоматически"));
+  }catch(err){ flash("не удалось: " + err.message); loadOrders(); }
+});
+
+$("#shortExec").addEventListener("change", async e=>{
+  try{
+    await api("/api/short", {short: e.target.checked});
+    flash("шорты: " + (e.target.checked ? "включены (маржинальная торговля)" : "выключены"));
   }catch(err){ flash("не удалось: " + err.message); loadOrders(); }
 });
 

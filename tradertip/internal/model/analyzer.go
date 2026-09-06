@@ -41,6 +41,7 @@ type Features struct {
 	Regime  string    // режим рынка: "тренд"/"боковик"/"волатильность"…
 	Weekday time.Weekday
 	Ticker  string
+	IsShort bool // сделка — короткая (шорт): прибыль при падении цены
 }
 
 // Analyzer объединяет статистику и нейросеть; потокобезопасен.
@@ -86,6 +87,7 @@ const (
 	idxWeekday  = nInd + 4  // x[18..22] — день недели (one-hot)
 	idxGlobalEV = nInd + 9  // x[23] — глобальный EV тикера
 	idxWinRate  = nInd + 10 // x[24] — win rate тикера
+	idxIsShort  = nInd + 11 // x[25] — направление: 1 = шорт, 0 = лонг
 )
 
 // vec строит признаковый вектор из карточки (для MLP). Статистика читается через
@@ -117,6 +119,9 @@ func (a *Analyzer) vec(f Features) [NIn]float64 {
 	wr := a.stats.WinRate(f.Ticker)
 	x[idxGlobalEV] = clamp(globalEV/2, -1, 1) // ±2 п.п. → ±1
 	x[idxWinRate] = wr
+	if f.IsShort {
+		x[idxIsShort] = 1
+	}
 	return x
 }
 
@@ -179,7 +184,7 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 		for _, t := range tradesList {
 			// Признаки — индикаторы на момент входа (вектор Ind/Vol из сделки, день входа),
 			// метка — нормализованная ВЕЛИЧИНА прибыли сделки.
-			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol}
+			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort}
 			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
 				f.Weekday = entry.Weekday()
 			}
@@ -293,6 +298,9 @@ func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
 	_, g := a.stats.EVUnlocked(f.Ticker)
 	x[idxGlobalEV] = clamp(g/2, -1, 1)
 	x[idxWinRate] = a.stats.WinRateUnlocked(f.Ticker)
+	if f.IsShort {
+		x[idxIsShort] = 1
+	}
 	return x
 }
 

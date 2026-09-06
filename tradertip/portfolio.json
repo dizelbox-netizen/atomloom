@@ -1,4 +1,11 @@
 {
   "deposit": 1003855.8922,
-  "positions": []
+  "positions": [
+    {
+      "ticker": "SBERP",
+      "qty": -1,
+      "avgPrice": 280.59
+    }
+  ],
+  "short": false
 }

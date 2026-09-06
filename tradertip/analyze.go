@@ -43,6 +43,12 @@ type Quote struct {
 	// целевая прибыль для лимитной/условной заявки.
 	StopLoss   float64 `json:"stopLoss"`
 	TakeProfit float64 `json:"takeProfit"`
+	// ShortStop / ShortCover — стоп и цель для КОРОТКОЙ позиции (инвертированы
+	// относительно лонга): стоп при росте цены наверх, цель — при падении вниз.
+	ShortStop   float64 `json:"shortStop"`
+	ShortCover  float64 `json:"shortCover"`
+	TrendDown   bool    `json:"-"`           // цена ниже долгой SMA: разрешён ли новый шорт
+	ShortBudget float64 `json:"shortBudget"` // рекомендуемая сумма для шорта (руб.)
 
 	// Режим рынка (адаптация) и коэффициент размера позиции из него.
 	Regime     string  `json:"regime,omitempty"`
@@ -106,13 +112,19 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		q.Volatility = v * 100 // %
 		q.StopLoss = roundPrice(last * (1 - 2*v))
 		q.TakeProfit = roundPrice(last * (1 + 3*v))
+		// Для шорта — инвертированные ориентиры: стоп при росте (2v вверх), цель при
+		// падении (3v вниз).
+		q.ShortStop = roundPrice(last * (1 + 2*v))
+		q.ShortCover = roundPrice(last * (1 - 3*v))
 	}
 	// Трендовый фильтр новых входов (не «ловить падающие ножи»): цена выше SMA(trendBars).
 	// При trendBars==0 или недостатке данных фильтр считается разрешённым.
 	q.TrendOK = true
+	q.TrendDown = false
 	if trendBars > 0 && len(prices) >= trendBars {
 		if sma := strategy.SMA(prices, trendBars); !math.IsNaN(sma) {
 			q.TrendOK = last > sma
+			q.TrendDown = last < sma
 		}
 	}
 	q.Url = "https://www.tinkoff.ru/invest/stocks/" + s.TinkoffTicker() + "/"
@@ -125,8 +137,13 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 }
 
 // finalize накладывает портфель на сырые анализы: подставляет наличие, показывает
-// сигнал ПРОДАВАТЬ только по бумагам в наличии и распределяет сумму на покупки.
-func finalize(quotes []Quote, pf *Portfolio) ([]Quote, float64) {
+// сигнал ПРОДАВАТЬ только по бумагам в наличии (а при включённых шортах — и по
+// бумагам без позиции как рекомендацию шорта) и распределяет сумму на покупки и шорты.
+// marketOpen — идут ли сейчас торговые часы МСК. Вне торговых часов НОВЫЕ входы
+// (покупка лонг и шорт-продажа) не предлагаются: их сигнал гасится в «держать» —
+// по рекомендации не формируется заявка на вход, пока биржа закрыта.
+// Выходы (продажа имеющегося, покрытие шорта) остаются доступными.
+func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen bool) ([]Quote, float64) {
 	positions := pf.Snapshot()
 	deposit := pf.GetDeposit()
 
@@ -143,12 +160,33 @@ func finalize(quotes []Quote, pf *Portfolio) ([]Quote, float64) {
 			q.PnL = q.Value - float64(q.Held)*q.AvgPrice
 			q.PnlPct = (q.Price/q.AvgPrice - 1) * 100
 			holdingsValue += q.Value
+		} else if q.Held < 0 {
+			// Короткая позиция: стоимость займа и П/L наоборот (прибыль при падении).
+			q.AvgPrice = avgFor(positions, q.Ticker)
+			q.Value = float64(-q.Held) * q.Price
+			q.PnL = (q.AvgPrice - q.Price) * float64(-q.Held)
+			q.PnlPct = (q.AvgPrice/q.Price - 1) * 100
+			holdingsValue += q.Value // заёмные бумаги тоже занимают капитал
 		}
-		// Продажа — только по бумагам в наличии.
-		if q.Raw == strategy.Sell && q.Held == 0 {
+		// Продажа — по бумагам в наличии; при включённых шортах без позиции оставляем
+		// как рекомендацию шорта.
+		switch {
+		case q.Raw == strategy.Sell && q.Held == 0:
+			if shortEnabled && marketOpen {
+				q.Signal = strategy.Sell // рекомендация шорта (в торговые часы)
+				q.Reason += " (шорт)"
+			} else if shortEnabled {
+				q.Signal = strategy.Hold // вход шорта вне торговых часов не предлагаем
+				q.Reason += " (вне торговых часов)"
+			} else {
+				q.Signal = strategy.Hold
+				q.Reason += " (нет в портфеле)"
+			}
+		case q.Raw == strategy.Buy && q.Held == 0 && !marketOpen:
+			// Покупка лонг по рекомендации вне торговых часов не предлагается.
 			q.Signal = strategy.Hold
-			q.Reason += " (нет в портфеле)"
-		} else {
+			q.Reason += " (вне торговых часов)"
+		default:
 			q.Signal = q.Raw
 		}
 	}
@@ -199,6 +237,46 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64) []Quote {
 			b = maxPer
 		}
 		quotes[c.idx].BuyBudget = math.Round(b)
+	}
+	return quotes
+}
+
+// allocateShorts распределяет маржевый капитал между кандидатами на шорт (бумаги
+// без позиции с сильной рекомендацией продажи, Score<0). Зеркало allocateBuys:
+// вес равен модулю балла, а лимит на одну бумагу — maxBasketShare от депозита,
+// умноженный на плечо (маржа = notional/плечо). Заполняет ShortBudget (руб.).
+func allocateShorts(quotes []Quote, deposit, leverage float64) []Quote {
+	if leverage <= 0 {
+		leverage = 1
+	}
+	type cand struct {
+		idx int
+		w   float64
+	}
+	var cands []cand
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Signal != strategy.Sell || q.Held != 0 || q.Score >= 0 {
+			continue
+		}
+		cands = append(cands, cand{idx: i, w: -q.Score})
+	}
+	if len(cands) == 0 {
+		return quotes
+	}
+	sumW := 0.0
+	for _, c := range cands {
+		sumW += c.w
+	}
+	if sumW <= 0 {
+		return quotes
+	}
+	maxPer := deposit * maxBasketShare * leverage
+	for _, c := range cands {
+		// Маржевый бюджет: без плеча он равен свободным средствам бумаги, но мы не
+		// знаем здесь свободных денег — поэтому ограничиваем только сверху долей.
+		b := maxPer * (c.w / sumW)
+		quotes[c.idx].ShortBudget = math.Round(b)
 	}
 	return quotes
 }

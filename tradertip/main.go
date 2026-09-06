@@ -81,6 +81,8 @@ func main() {
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
 	takeProfit := flag.Bool("takeprofit", false, "продавать также при достижении целевой цены")
 	maxShare := flag.Float64("max-share", 0.05, "максимальная доля свободного капитала на одну бумагу")
+	shortFlag := flag.Bool("short", false, "разрешить маржинальную торговлю/шорты: открывать короткую позицию по сильной рекомендации продажи без бумаги (в т.ч. бэктест)")
+	shortLeverage := flag.Float64("short-leverage", 1.0, "плечо при открытии шорта (маржа = notional/плечо)")
 	figiCache := flag.String("figi-cache", "figi_cache.json", "файл кэша FIGI (пусто → без кэша)")
 	journalPath := flag.String("journal", "journal.json", "файл журнала автоторговли")
 
@@ -239,6 +241,10 @@ func main() {
 				}
 			}
 			br = &paperBroker{pf: pf}
+			// Разрешение шортов в бумажном портфеле синхронизируем со стартовым флагом.
+			if *shortFlag {
+				pf.SetShort(true)
+			}
 		case "tinkoff":
 			endpoint := broker.EndpointSandbox
 			if *live || !*sandbox {
@@ -277,6 +283,8 @@ func main() {
 		MinStopPct: *minStopPct,
 		Manual:     *executeMode != "auto",
 		TrendBars:  *trendFilter,
+		Short:      *shortFlag,
+		Leverage:   *shortLeverage,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем
@@ -536,8 +544,10 @@ func main() {
 					return
 				}
 				params := backtest.Params{
-					Initial: 100_000,
-					Cost:    execution.CostModel{CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct},
+					Initial:  100_000,
+					Cost:     execution.CostModel{CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct},
+					Short:    *shortFlag,
+					Leverage: *shortLeverage,
 				}
 				if *btOOS > 0 {
 					params.OOSFrac = *btOOS
@@ -661,6 +671,8 @@ func main() {
 			Cooldown:      cooldownBars,
 			TrendBars:     *btTrend,
 			Regime:        *regimeFlag,
+			Short:         *shortFlag,
+			Leverage:      *shortLeverage,
 		})
 		printReport(res.Full)
 		fmt.Printf("Просимуллировано шагов: %d | сделок: %d\n", res.Dates, len(res.Trades))
@@ -718,8 +730,8 @@ func holdOvernight(list, ticker string) bool {
 }
 
 // flagSet сообщает, задан ли флаг с именем name явно в командной строке
-	// (независимо от значения по умолчанию). Нужно, чтобы для --gui брать иной
-	// порт по умолчанию, при этом уважая явный --addr.
+// (независимо от значения по умолчанию). Нужно, чтобы для --gui брать иной
+// порт по умолчанию, при этом уважая явный --addr.
 func flagSet(name string) bool {
 	set := false
 	flag.Visit(func(f *flag.Flag) {

@@ -112,14 +112,14 @@ type dashboard struct {
 
 	account string // идентификатор счёта --account, с которым работает программа
 
-	refresh  time.Duration
-	interval int
-	history  int
+	refresh   time.Duration
+	interval  int
+	history   int
 	trendBars int // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
-	buyBuf   float64
-	sellBuf  float64
-	addr     string
-	ctx      context.Context
+	buyBuf    float64
+	sellBuf   float64
+	addr      string
+	ctx       context.Context
 
 	mu          sync.RWMutex
 	quotes      []Quote
@@ -132,22 +132,22 @@ type dashboard struct {
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
 	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars int, buyBuf, sellBuf float64, addr string) *dashboard {
 	return &dashboard{
-		stocks:     stocks,
-		client:     client,
-		ind:        ind,
-		pf:         pf,
-		br:         br,
-		jn:         jn,
-		eng:        eng,
-		account:    account,
-		refresh:    time.Duration(refreshSec) * time.Second,
-		interval:   interval,
-		history:    history,
-		trendBars:  trendBars,
-		buyBuf:     buyBuf,
-		sellBuf:    sellBuf,
-		addr:       addr,
-		histCache:  make(map[string]histEntry),
+		stocks:    stocks,
+		client:    client,
+		ind:       ind,
+		pf:        pf,
+		br:        br,
+		jn:        jn,
+		eng:       eng,
+		account:   account,
+		refresh:   time.Duration(refreshSec) * time.Second,
+		interval:  interval,
+		history:   history,
+		trendBars: trendBars,
+		buyBuf:    buyBuf,
+		sellBuf:   sellBuf,
+		addr:      addr,
+		histCache: make(map[string]histEntry),
 	}
 }
 
@@ -223,11 +223,23 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	}
 	wg.Wait()
 
-	quotes, freeCapital := finalize(quotes, d.pf)
+	shortOn := d.eng != nil && d.eng.ShortEnabled()
+	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
+	// шорт-продажу) — см. finalize.
+	quotes, freeCapital := finalize(quotes, d.pf, shortOn, risk.MarketOpen(time.Now()))
+	allocateShorts(quotes, d.pf.GetDeposit(), d.engLeverage())
 	d.mu.Lock()
 	d.quotes = quotes
 	d.freeCapital = freeCapital
 	d.mu.Unlock()
+}
+
+// engLeverage — плечо маржи из движка (1, если движка нет или плечо не задано).
+func (d *dashboard) engLeverage() float64 {
+	if d.eng != nil {
+		return d.eng.ShortLeverage()
+	}
+	return 1
 }
 
 func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
@@ -540,7 +552,20 @@ func (d *dashboard) sellPosition(ctx context.Context, ticker string, qty int, re
 		}
 		return nil
 	}
-	return d.pf.Sell(ticker, qty)
+	// Для бумажного портфеля ценой открытия (в т.ч. шорта) берём текущую по рынку.
+	return d.pf.Sell(ticker, qty, d.quotePrice(ticker))
+}
+
+// quotePrice возвращает последнюю цену бумаги из текущего снимка дашборда (0, если нет).
+func (d *dashboard) quotePrice(ticker string) float64 {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	for _, q := range d.quotes {
+		if q.Ticker == ticker {
+			return q.Price
+		}
+	}
+	return 0
 }
 
 // handleQuickSell — «Продать быстро»: отменяет все текущие заявки (покупки и продажи)
@@ -631,6 +656,7 @@ func (d *dashboard) placeManual(ctx context.Context, isBuy bool, ticker string, 
 // последние события автоторговли.
 type ordersResp struct {
 	Manual     bool            `json:"manual"` // подтверждать заявки вручную
+	Short      bool            `json:"short"`  // разрешена маржинальная торговля (шорты)
 	Live       bool            `json:"live"`
 	TradeOn    bool            `json:"tradeOn"`    // автоторговля запущена (--trade)
 	MarketOpen bool            `json:"marketOpen"` // биржа MOEX сейчас в торговые часы
@@ -909,6 +935,7 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 	if d.eng != nil {
 		resp.TradeOn = true
 		resp.Manual = d.eng.Manual()
+		resp.Short = d.eng.ShortEnabled()
 		resp.Pending = d.eng.PendingOrders()
 		// Новейшие заявки — сверху; исполненные старше минуты скрываем из списка
 		// (в памяти движка и в журнале они остаются — просто не отдаются в UI).
@@ -985,6 +1012,29 @@ func (d *dashboard) apiModeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.eng.SetManual(in.Manual)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// apiShortHandler — включает/выключает маржинальную торговлю (шорты).
+func (d *dashboard) apiShortHandler(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Short bool `json:"short"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		http.Error(w, "неверный JSON", http.StatusBadRequest)
+		return
+	}
+	if d.eng == nil {
+		http.Error(w, "автоторговля выключена (запустите с --trade)", http.StatusBadRequest)
+		return
+	}
+	d.eng.SetShort(in.Short)
+	// У «бумажного» брокера шорт разрешается и в локальном портфеле, иначе pf.Sell
+	// отвергнет продажу без позиции вопреки включённому переключателю.
+	if d.pf != nil {
+		d.pf.SetShort(in.Short)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
@@ -1359,6 +1409,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
+	mux.HandleFunc("/api/short", d.apiShortHandler)
 	return mux
 }
 

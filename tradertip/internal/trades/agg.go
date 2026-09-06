@@ -30,6 +30,8 @@ type Summary struct {
 	WorstPnl     float64 `json:"worstPnl,omitempty"`
 	AvgWin       float64 `json:"avgWin,omitempty"`
 	AvgLoss      float64 `json:"avgLoss,omitempty"`
+	Longs        int     `json:"longs,omitempty"`  // сколько сделок было длинными
+	Shorts       int     `json:"shorts,omitempty"` // сколько сделок было шорт-сделками
 }
 
 // groupKey возвращает ключ группировки сделки по типу group.
@@ -65,6 +67,11 @@ func groupKey(t Trade, group string, loc *time.Location) string {
 		return msk.Format("2006-01")
 	case "qtr":
 		return msk.Format("2006") + "-Q" + itoa((int(msk.Month())+2)/3)
+	case "direction":
+		if t.IsShort {
+			return "шорт"
+		}
+		return "лонг"
 	default:
 		return t.Ticker
 	}
@@ -133,6 +140,13 @@ func SummaryTrades(trades []Trade) Summary {
 		s.Total += t.PnL
 	}
 	s.Count = len(trades)
+	for _, t := range trades {
+		if t.IsShort {
+			s.Shorts++
+		} else {
+			s.Longs++
+		}
+	}
 	if s.Count > 0 {
 		s.WinRate = float64(s.Wins) / float64(s.Count)
 	}

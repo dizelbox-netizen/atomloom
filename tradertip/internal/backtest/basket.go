@@ -45,6 +45,12 @@ type BasketParams struct {
 	// делает движок (engine.go: SizeFactor уменьшает размер в «волатильном» режиме).
 	// false — выключено (текущее поведение корзинного прогона).
 	Regime bool
+	// Short — разрешена ли маржинальная торговля/шорты: по сильной рекомендации
+	// продажи (Score<0) без позиции открывается короткая позиция (qty<0), покрывается
+	// покупкой и закрывается к закрытию дня. P/L шорта — при падении цены.
+	Short bool
+	// Leverage — плечо при открытии шорта (маржа = notional/Leverage). 0 → 1.
+	Leverage float64
 }
 
 // BasketResult — итог корзинного прогона.
@@ -138,59 +144,86 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		return d
 	}
-	// trail — скользящий стоп: движется только вверх за ценой.
+	// trail — скользящий стоп: для лонга движется только вверх за ценой, для шорта —
+	// вниз (стоп шорта при росте цены).
 	trail := func(st *bpos, price float64) {
-		if c := price * (1 - stopDistOf(st)); c > st.stop {
+		if c := price * (1 - stopDistOf(st)); st.qty > 0 && c > st.stop {
 			st.stop = c
+		} else if st.qty < 0 {
+			if c := price * (1 + stopDistOf(st)); st.stop == 0 || c < st.stop {
+				st.stop = c
+			}
 		}
 	}
-	// close — полная продажа позиции по цене fill; фиксирует сделку и прибыль.
+	// close — закрытие позиции по цене fill; фиксирует сделку и прибыль. Позиция
+	// знаковая: qty>0 — лонг (продажа), qty<0 — шорт (покрытие, прибыль при падении).
 	closePos := func(st *bpos, fill float64, barIdx int) {
-		if st.qty <= 0 {
+		if st.qty == 0 {
 			return
 		}
-		notional := st.avg * float64(st.qty)
-		buyComm := notional * p.Cost.CommissionPct
-		sellComm := fill * float64(st.qty) * p.Cost.CommissionPct
-		realized := (fill-st.avg)*float64(st.qty) - buyComm - sellComm
-		ret := 0.0
-		if notional > 0 {
-			ret = realized / notional * 100
+		s := float64(st.qty)
+		if s < 0 {
+			s = -s // размер шорта — положительный
+		}
+		notional := st.avg * s
+		var realized, ret float64
+		var isShort bool
+		if st.qty > 0 {
+			buyComm := notional * p.Cost.CommissionPct
+			sellComm := fill * s * p.Cost.CommissionPct
+			realized = (fill-st.avg)*s - buyComm - sellComm
+			if notional > 0 {
+				ret = realized / notional * 100
+			}
+			cash += fill * s
+		} else {
+			isShort = true
+			// Шорт: на входе «продали» по avg, на выходе выкупаем по fill.
+			inComm := notional * p.Cost.CommissionPct
+			outComm := fill * s * p.Cost.CommissionPct
+			realized = (st.avg-fill)*s - inComm - outComm
+			lev := p.Leverage
+			if lev <= 0 {
+				lev = 1
+			}
+			if notional > 0 {
+				ret = realized / (notional / lev) * 100 // доходность на маржу
+			}
+			cash += realized
 		}
 		if realized >= 0 {
 			profit += realized
 		} else {
 			loss += -realized
 		}
-		trades = append(trades, Trade{ExitTime: barIdx, ReturnPct: ret})
-		cash += fill * float64(st.qty)
-		st.qty, st.avg = 0, 0
+		trades = append(trades, Trade{ExitTime: barIdx, ReturnPct: ret, Short: isShort})
+		st.qty, st.avg, st.stop = 0, 0, 0
 	}
-	// equityTotal — свободный капитал + стоимость открытых позиций.
+	// equityTotal — свободный капитал + стоимость открытых позиций (для шорта —
+	// нереализованный P/L: прибыль при падении цены).
 	equityTotal := func() float64 {
 		total := cash
 		for _, st := range stOf {
 			if st.qty > 0 {
 				total += float64(st.qty) * st.last
+			} else if st.qty < 0 {
+				total += (st.avg - st.last) * float64(-st.qty)
 			}
 		}
 		return total
 	}
 	// eod — выход всех внутридневных позиций в конце дня (кроме HoldOvernight).
 	// Прибыльные «сметаем», убыточные закрываем, чтобы не тащить через ночь.
+	// Шорты закрываются так же (их прибыль — при падении).
 	eod := func(barIdx int) {
 		if !p.Intraday {
 			return
 		}
 		for k, st := range stOf {
-			if st.qty <= 0 || hold[k] {
+			if st.qty == 0 || hold[k] {
 				continue
 			}
-			if st.last > st.avg*hurdle {
-				closePos(st, st.last, barIdx) // фиксация прибыли
-				continue
-			}
-			closePos(st, st.last, barIdx) // жёсткий рез убытка к закрытию
+			closePos(st, st.last, barIdx)
 		}
 	}
 
@@ -222,17 +255,25 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 		}
 
-		if p.Trailing && st.qty > 0 {
+		if p.Trailing && st.qty != 0 {
 			trail(st, b.p)
 		}
-		// Стоп-лосс: цена пробила текущий стоп → продажа всего по рынку.
+		// Стоп-лосс: для лонга при пробитии вниз, для шорта (инвертирован) при росте.
 		if st.qty > 0 && st.stop > 0 && b.p <= st.stop {
+			closePos(st, b.p, i)
+			continue
+		}
+		if st.qty < 0 && st.stop > 0 && b.p >= st.stop {
 			closePos(st, b.p, i)
 			continue
 		}
 		sig, _, sc := strategy.Evaluate(ind, st.candles)
 		if st.qty > 0 && sig == strategy.Sell {
 			closePos(st, b.p*(1-p.SellBias), i)
+			continue
+		}
+		if st.qty < 0 && sig == strategy.Buy {
+			closePos(st, b.p*(1+p.BuyBias), i) // покрытие шорта по сигналу покупки
 			continue
 		}
 		if st.qty == 0 && sig == strategy.Buy && sc > 0 {
@@ -271,6 +312,46 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			cash -= fill * float64(shares) * (1 + p.Cost.CommissionPct)
 			st.qty, st.avg, st.lastBuy = shares, fill, i
 			st.stop = b.p * (1 - stopDist)
+			continue
+		}
+		// Открытие шорта: сильная рекомендация продажи (Score<0) без позиции.
+		if st.qty == 0 && sig == strategy.Sell && sc < 0 && p.Short {
+			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
+				continue
+			}
+			// Трендовый фильтр шорта: открываем только при нисходящем тренде.
+			if p.TrendBars > 0 && len(st.prices) >= p.TrendBars {
+				if sma := strategy.SMA(st.prices, p.TrendBars); !math.IsNaN(sma) && b.p > sma {
+					continue
+				}
+			}
+			if cash <= 0 {
+				continue
+			}
+			stopDist := stopDistOf(st)
+			shares, _ := rk.ShortSize(b.p, stopDist, cash, equityTotal())
+			if p.Regime && len(st.prices) >= 30 {
+				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
+					shares = int(float64(shares) * rg.SizeFactor)
+				}
+			}
+			if l := lotOf[b.k]; l > 1 {
+				shares = (shares / l) * l
+			}
+			if shares <= 0 {
+				continue
+			}
+			fill := b.p * (1 - p.SellBias)
+			lev := p.Leverage
+			if lev <= 0 {
+				lev = 1
+			}
+			// Маржа (замороженные средства) не должна превысить свободный капитал.
+			if fill*float64(shares)*(1+p.Cost.CommissionPct)/lev > cash {
+				continue
+			}
+			st.qty, st.avg, st.lastBuy = -shares, fill, i
+			st.stop = b.p * (1 + stopDist)
 		}
 	}
 	eod(len(bars) - 1)

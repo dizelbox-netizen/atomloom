@@ -148,3 +148,85 @@ func TestBasketIntradayExitsDaily(t *testing.T) {
 		t.Fatalf("внутридневной прогон должен дать сделки, got 0")
 	}
 }
+
+// sellThenBuyC — свечная стратегия: Sell первые nSell баров, дальше Buy (для теста
+// шорта в корзине; в корзине стратегия оценивается через Evaluate со свечами).
+type sellThenBuyC struct{ nSell int }
+
+func (s sellThenBuyC) SignalCandles(cs []strategy.Candle) (strategy.Signal, string) {
+	if len(cs) <= s.nSell {
+		return strategy.Sell, "коротко"
+	}
+	return strategy.Buy, "покрытие"
+}
+
+func (s sellThenBuyC) ScoreCandles(cs []strategy.Candle) float64 {
+	if len(cs) <= s.nSell {
+		return -1 // сильная рекомендация шорта
+	}
+	return 1
+}
+
+// TestBasketShortEntryAndCover — на падающем рынке с включающим шорты настройком
+// короткая позиция открывается по Sell и покрывается по Buy (прибыль на снижении).
+func TestBasketShortEntryAndCover(t *testing.T) {
+	prices := []float64{100, 98, 96, 94, 92, 90, 88, 86}
+	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles(prices, start)}}
+	res := RunBasket(sellThenBuyC{nSell: 3}, stocks, BasketParams{
+		Initial:  100_000,
+		Cost:     execution.Default(),
+		Risk:     risk.DefaultConfig(),
+		Short:    true,
+		Leverage: 1,
+		BuyBias:  0.001,
+		SellBias: 0.001,
+	})
+	if res.Full.Trades == 0 {
+		t.Fatalf("с шортами должны быть сделки, got 0")
+	}
+	// В прогоне должна быть как минимум одна КОРОТКАЯ сделка (шорт был открыт и покрыт).
+	hasShort := false
+	for _, tr := range res.Trades {
+		if tr.Short {
+			hasShort = true
+			break
+		}
+	}
+	if !hasShort {
+		t.Fatalf("должна быть хотя бы одна шорт-сделка, got %+v", res.Trades)
+	}
+}
+
+// TestBasketShortClosedAtEOD — шорт, не покрытый сигналом, принудительно закрывается
+// внутридневным выходом в конце дня (не тащится через ночь).
+func TestBasketShortClosedAtEOD(t *testing.T) {
+	// Падение в первый день: шорт открылся. Во второй день был бы рост — но позиция
+	// при внутридневном режиме закрывается в конце первого дня.
+	prices := []float64{110, 100, 101, 102, 103}
+	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles(prices, start)}}
+	// Стратегия всегда Sell: в конце первого дня (после 2 баров) шорт должен закрыться eod.
+	res := RunBasket(alwaysSellC{}, stocks, BasketParams{
+		Initial:  100_000,
+		Cost:     execution.Default(),
+		Risk:     risk.DefaultConfig(),
+		Short:    true,
+		Leverage: 1,
+		Intraday: true,
+		BuyBias:  0.001,
+		SellBias: 0.001,
+	})
+	if res.Full.Trades == 0 {
+		t.Fatalf("шорт должен закрываться внутридневно, got 0 сделок")
+	}
+}
+
+// alwaysSellC — свечная стратегия «всегда продавать».
+type alwaysSellC struct{}
+
+func (alwaysSellC) SignalCandles(_ []strategy.Candle) (strategy.Signal, string) {
+	return strategy.Sell, "всегда"
+}
+
+func (alwaysSellC) ScoreCandles(_ []strategy.Candle) float64 { return -1 }

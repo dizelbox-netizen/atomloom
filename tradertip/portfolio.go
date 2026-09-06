@@ -11,8 +11,8 @@ import (
 // Position — одна бумага в портфеле.
 type Position struct {
 	Ticker   string  `json:"ticker"`
-	Qty      int     `json:"qty"`      // количество акций
-	AvgPrice float64 `json:"avgPrice"` // средневзвешенная цена покупки
+	Qty      int     `json:"qty"`      // количество акций (отрицательное = шорт)
+	AvgPrice float64 `json:"avgPrice"` // средневзвешенная цена открытия
 }
 
 // Portfolio хранит сумму депозита и позиции и персистит их на диск в JSON-файл
@@ -23,6 +23,9 @@ type Portfolio struct {
 
 	Deposit   float64    `json:"deposit"`
 	Positions []Position `json:"positions"`
+	// Short — разрешена ли маржинальная торговля/шорты в бумажном портфеле.
+	// Когда false, Sell без имеющейся позиции запрещён (как раньше).
+	Short bool `json:"short"`
 }
 
 // NewPortfolio загружает портфель из файла path; если файла нет — создаёт
@@ -119,8 +122,9 @@ func (p *Portfolio) heldLocked(ticker string) int {
 	return 0
 }
 
-// Buy добавляет покупку: если позиция уже есть, пересчитывает среднюю цену
-// (взвешенно по количеству), иначе создаёт новую.
+// Buy добавляет покупку (или покрывает шорт). Если позиции нет — создаёт long.
+// Если есть КОРОТКАЯ позиция (Qty<0) — покрывает её к нулю; излишек сверх шорта
+// становится новой длинной позицией. Long-позиция усредняется взвешенно.
 func (p *Portfolio) Buy(ticker string, qty int, price float64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -131,36 +135,103 @@ func (p *Portfolio) Buy(ticker string, qty int, price float64) error {
 		return fmt.Errorf("цена должна быть > 0")
 	}
 	for i := range p.Positions {
-		if p.Positions[i].Ticker == ticker {
-			pos := &p.Positions[i]
-			total := pos.Qty + qty
-			pos.AvgPrice = (pos.AvgPrice*float64(pos.Qty) + price*float64(qty)) / float64(total)
-			pos.Qty = total
+		if p.Positions[i].Ticker != ticker {
+			continue
+		}
+		pos := &p.Positions[i]
+		if pos.Qty < 0 {
+			// Покрываем шорт: сводим к нулю, излишек — как обычную покупку.
+			cover := qty
+			if cover > -pos.Qty {
+				cover = -pos.Qty
+			}
+			remain := qty - cover
+			newQ := pos.Qty + cover
+			if newQ == 0 {
+				if remain > 0 {
+					pos.Qty, pos.AvgPrice = remain, price
+				} else {
+					*pos = p.Positions[len(p.Positions)-1]
+					p.Positions = p.Positions[:len(p.Positions)-1]
+				}
+			} else {
+				pos.Qty = newQ // частичное покрытие шорта: средняя цена шорта не меняется
+			}
 			return p.saveLocked()
 		}
+		// Длинная позиция: усреднение по количеству.
+		total := pos.Qty + qty
+		pos.AvgPrice = (pos.AvgPrice*float64(pos.Qty) + price*float64(qty)) / float64(total)
+		pos.Qty = total
+		return p.saveLocked()
 	}
 	p.Positions = append(p.Positions, Position{Ticker: ticker, Qty: qty, AvgPrice: price})
 	return p.saveLocked()
 }
 
-// Sell продаёт акции: уменьшает количество, удаляет позицию при обнулении.
-func (p *Portfolio) Sell(ticker string, qty int) error {
+// Sell продаёт акции (или открывает/наращивает шорт). price — цена открытия шорта
+// (для Avgerp). При позиции Qty>0 уменьшает её; если продаётся больше, чем есть,
+// а шорты разрешены (Short) — остаток становится короткой позицией. Без позиции
+// шорт открывается, только если Short.
+func (p *Portfolio) Sell(ticker string, qty int, price float64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if qty <= 0 {
 		return fmt.Errorf("количество должно быть > 0")
 	}
 	for i := range p.Positions {
-		if p.Positions[i].Ticker == ticker {
-			if qty > p.Positions[i].Qty {
-				return fmt.Errorf("нельзя продать %d акций %s (в наличии %d)", qty, ticker, p.Positions[i].Qty)
+		pos := &p.Positions[i]
+		if pos.Ticker != ticker {
+			continue
+		}
+		if pos.Qty > 0 {
+			if qty <= pos.Qty {
+				pos.Qty -= qty
+				if pos.Qty == 0 {
+					*pos = p.Positions[len(p.Positions)-1]
+					p.Positions = p.Positions[:len(p.Positions)-1]
+				}
+				return p.saveLocked()
 			}
-			p.Positions[i].Qty -= qty
-			if p.Positions[i].Qty == 0 {
-				p.Positions = append(p.Positions[:i], p.Positions[i+1:]...)
+			if !p.Short {
+				return fmt.Errorf("нельзя продать %d акций %s (в наличии %d)", qty, ticker, pos.Qty)
 			}
+			remain := qty - pos.Qty
+			*pos = p.Positions[len(p.Positions)-1]
+			p.Positions = p.Positions[:len(p.Positions)-1]
+			p.openShortLocked(ticker, remain, price)
 			return p.saveLocked()
 		}
+		// Уже шорт (Qty<0) — наращиваем короткую позицию.
+		if !p.Short {
+			return fmt.Errorf("продажа при шорте запрещена (включите шорты)")
+		}
+		p.openShortLockedAt(pos, qty, price)
+		return p.saveLocked()
 	}
-	return fmt.Errorf("тикер %s нет в портфеле", ticker)
+	if !p.Short {
+		return fmt.Errorf("тикер %s нет в портфеле", ticker)
+	}
+	p.openShortLocked(ticker, qty, price)
+	return p.saveLocked()
+}
+
+// openShortLocked открывает новую короткую позицию (отрицательный Qty).
+func (p *Portfolio) openShortLocked(ticker string, qty int, price float64) {
+	p.Positions = append(p.Positions, Position{Ticker: ticker, Qty: -qty, AvgPrice: price})
+}
+
+// openShortLockedAt наращивает существующую короткую позицию pos на qty (взвешенно).
+func (p *Portfolio) openShortLockedAt(pos *Position, qty int, price float64) {
+	cur := -pos.Qty
+	total := cur + qty
+	pos.AvgPrice = (pos.AvgPrice*float64(cur) + price*float64(qty)) / float64(total)
+	pos.Qty = -total
+}
+
+// SetShort включает/выключает разрешение шортов в бумажном портфеле.
+func (p *Portfolio) SetShort(v bool) {
+	p.mu.Lock()
+	p.Short = v
+	p.mu.Unlock()
 }

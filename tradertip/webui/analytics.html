@@ -50,6 +50,7 @@
             <option value="reason">причина выхода</option>
             <option value="regime">режим рынка</option>
             <option value="weekday">день недели</option>
+            <option value="direction">направление</option>
           </select>
         </div>
         <div class="col-auto">
@@ -211,17 +212,20 @@ function renderGroups(groups){
 
 function groupLabel(v){
   return {ticker:"акции",day:"дни",week:"недели",month:"месяцы",qtr:"кварталы",
-    reason:"причина выхода",regime:"режим рынка",weekday:"день недели"}[v]||v;
+    reason:"причина выхода",regime:"режим рынка",weekday:"день недели",direction:"направление"}[v]||v;
 }
 
 function renderTrades(trades){
   const box=$("#tradesBox");
   if(!trades.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
-  let html='<table class="table tt-table mb-0"><thead><tr><th>Тикер</th><th>Кол-во</th><th class="num">Вход</th>'+
+  let html='<table class="table tt-table mb-0"><thead><tr><th>Тикер</th><th>Направление</th><th>Кол-во</th><th class="num">Вход</th>'+
     '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th>'+
     '<th>Причина</th><th>Дата закрытия</th></tr></thead><tbody>';
   for(const t of trades){
-    html+='<tr><td><b>'+esc(t.ticker)+'</b></td><td class="num">'+t.qty+'</td>'+
+    const dir = t.isShort
+      ? '<span class="badge text-bg-danger">ШОРТ</span>'
+      : '<span class="badge text-bg-success">ЛОНГ</span>';
+    html+='<tr><td><b>'+esc(t.ticker)+'</b></td><td>'+dir+'</td><td class="num">'+t.qty+'</td>'+
       '<td class="num">'+fmtSmall(t.entryPrice)+'</td><td class="num">'+fmtSmall(t.exitPrice)+'</td>'+
       '<td class="num '+cls(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num '+cls(t.pnlPct)+'">'+
       (t.pnlPct>=0?"+":"")+t.pnlPct.toFixed(2)+'%</td>'+

@@ -28,17 +28,22 @@ type Config struct {
 	MaxDailyLoss float64  // дневная просадка, при которой робот останавливается (0..1)
 	TradeOnGap   bool     // разрешить вход, когда рынок формально закрыт (по умолч. false)
 	Blackouts    []string // «чёрные» даты YYYY-MM-DD: не открывать новые позиции
+	// Параметры МАРЖИНАЛЬНОЙ торговли / шортов.
+	MaxShortShare float64 // верхний лимит суммы шорт-позиции на бумагу, доля депозита (0.05 = 5%)
+	ShortLeverage float64 // плечо при открытии шорта: маржа = notional/leverage (1.0 = без плеча)
 }
 
 // DefaultConfig — безопасные значения по умолчанию.
 func DefaultConfig() Config {
 	return Config{
-		MaxPosShare:  0.05, // не более 5% общего депозита в одной бумаге
-		PerTradeRisk: 0.01, // рискуем 1% капитала на сделку
-		UseVolStop:   true,
-		StopPct:      0.05,
-		TakePct:      0.15,
-		MaxDailyLoss: 0.03, // просадка -3% за день => стоп всего робота
+		MaxPosShare:   0.05, // не более 5% общего депозита в одной бумаге
+		PerTradeRisk:  0.01, // рискуем 1% капитала на сделку
+		UseVolStop:    true,
+		StopPct:       0.05,
+		TakePct:       0.15,
+		MaxDailyLoss:  0.03, // просадка -3% за день => стоп всего робота
+		MaxShortShare: 0.05, // не более 5% депозита в одной шорт-позиции
+		ShortLeverage: 1.0,  // шорты без плеча по умолчанию
 	}
 }
 
@@ -156,6 +161,44 @@ func positionSize(cfg Config, price, stopDist, free, deposit float64) (int, stri
 	}
 	reason := fmt.Sprintf("риск %.0f%% кап. на сделку, стоп %.1f%% → %d шт (лимит %.0f%%/депозит)",
 		cfg.PerTradeRisk*100, stopDist*100, shares, cfg.MaxPosShare*100)
+	return shares, reason
+}
+
+// ShortSize считает размер ШОРТ-позиции (зеркало PositionSize для маржинальной
+// продажи): риск-ориентированный размер по риску на сделку, ограниченный сверху и
+// маржинальным плечом (маржа = notional/ShortLeverage ≤ free), и долей депозита на
+// бумагу MaxShortShare. Возвращает число акций для продажи без позиции.
+func (e *Engine) ShortSize(price, stopDist, free, deposit float64) (int, string) {
+	e.mu.Lock()
+	cfg := e.cfg
+	e.mu.Unlock()
+	return shortSize(cfg, price, stopDist, free, deposit)
+}
+
+// shortSize — чистая версия расчёта размера шорта.
+func shortSize(cfg Config, price, stopDist, free, deposit float64) (int, string) {
+	if price <= 0 || free <= 0 || deposit <= 0 || stopDist <= 0 {
+		return 0, "недостаточно данных для расчёта размера шорта"
+	}
+	lev := cfg.ShortLeverage
+	if lev <= 0 {
+		lev = 1
+	}
+	riskAmount := free * cfg.PerTradeRisk
+	shares := int(riskAmount / (price * stopDist))
+	// Плечо: маржа (замороженные средства) = notional/lev, не больше свободных денег.
+	if levShares := int(free * lev / price); shares > levShares {
+		shares = levShares
+	}
+	// Диверсификация: сумма шорт-позиции не более MaxShortShare от депозита.
+	if maxShares := int(deposit * cfg.MaxShortShare / price); shares > maxShares {
+		shares = maxShares
+	}
+	if shares <= 0 {
+		return 0, "размер шорта меньше одной акции"
+	}
+	reason := fmt.Sprintf("шорт: риск %.0f%% кап., плечо %.1f×, стоп %.1f%% → %d шт (лимит %.0f%%/депозит)",
+		cfg.PerTradeRisk*100, lev, stopDist*100, shares, cfg.MaxShortShare*100)
 	return shares, reason
 }
 

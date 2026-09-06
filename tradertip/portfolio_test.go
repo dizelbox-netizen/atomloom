@@ -44,23 +44,73 @@ func TestBuySellAveragePrice(t *testing.T) {
 		t.Fatalf("held = %d, хотим 20", got)
 	}
 	// продажа 5 → остаётся 15
-	if err := p.Sell("SBER", 5); err != nil {
+	if err := p.Sell("SBER", 5, 120); err != nil {
 		t.Fatalf("Sell: %v", err)
 	}
 	if p.Held("SBER") != 15 {
 		t.Fatalf("held после продажи = %d, хотим 15", p.Held("SBER"))
 	}
-	// продажа больше наличия → ошибка
-	if err := p.Sell("SBER", 99); err == nil {
+	// продажа больше наличия → ошибка (шорты выключены)
+	if err := p.Sell("SBER", 99, 120); err == nil {
 		t.Fatal("продажа сверх наличия должна возвращать ошибку")
 	}
 	// продажа того, чего нет → ошибка
-	if err := p.Sell("GAZP", 1); err == nil {
+	if err := p.Sell("GAZP", 1, 100); err == nil {
 		t.Fatal("продажа отсутствующего тикера должна возвращать ошибку")
 	}
 	// продажа всего → позиция удаляется
-	if err := p.Sell("SBER", 15); err != nil || p.Held("SBER") != 0 {
+	if err := p.Sell("SBER", 15, 120); err != nil || p.Held("SBER") != 0 {
 		t.Fatalf("полная продажа: err=%v held=%d", err, p.Held("SBER"))
+	}
+}
+
+// TestOpenShortAndCover — бумажный портфель при включённых шортах открывает
+// короткую позицию (отрицательный Qty) и покрывает её покупкой.
+func TestOpenShortAndCover(t *testing.T) {
+	p := newTestPortfolio(t)
+	p.SetShort(true)
+	// Без позиции — открываем шорт 10 по 200.
+	if err := p.Sell("SBER", 10, 200); err != nil {
+		t.Fatalf("открытие шорта: %v", err)
+	}
+	if got := p.Held("SBER"); got != -10 {
+		t.Fatalf("шорт held = %d, хотим -10", got)
+	}
+	// Наращиваем шорт ещё на 5 по 190 → средняя открытия (200*10+190*5)/15.
+	if err := p.Sell("SBER", 5, 190); err != nil {
+		t.Fatalf("наращивание шорта: %v", err)
+	}
+	pos := p.Snapshot()
+	if len(pos) != 1 || pos[0].Qty != -15 || pos[0].AvgPrice != (200*10+190*5)/15.0 {
+		t.Fatalf("шорт после наращивания: %+v", pos)
+	}
+	// Покрываем 8 → остаётся -7, средняя та же.
+	if err := p.Buy("SBER", 8, 185); err != nil {
+		t.Fatalf("покрытие шорта: %v", err)
+	}
+	if got := p.Held("SBER"); got != -7 {
+		t.Fatalf("после частичного покрытия held = %d, хотим -7", got)
+	}
+	// Полное покрытие → позиции нет.
+	if err := p.Buy("SBER", 7, 180); err != nil {
+		t.Fatalf("полное покрытие: %v", err)
+	}
+	if got := p.Held("SBER"); got != 0 {
+		t.Fatalf("после покрытия позиции быть не должно, held=%d", got)
+	}
+}
+
+// TestShortDisabled — при выключенных шортах открыть шорт без позиции нельзя.
+func TestShortDisabled(t *testing.T) {
+	p := newTestPortfolio(t)
+	if err := p.Sell("GAZP", 3, 200); err == nil {
+		t.Fatal("открытие шорта без разрешения должно давать ошибку")
+	}
+	// Шорт существующей длинной позиции сверх наличия тоже запрещён.
+	p.SetShort(false)
+	_ = p.Buy("SBER", 5, 100)
+	if err := p.Sell("SBER", 5, 100); err != nil {
+		t.Fatalf("продажа всех купленных: %v", err)
 	}
 }
 

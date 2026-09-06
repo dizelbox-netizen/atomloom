@@ -16,6 +16,68 @@ type alwaysBuy struct{}
 
 func (alwaysBuy) Signal([]float64) (strategy.Signal, string) { return strategy.Buy, "всегда" }
 
+// alwaysSell — стратегия «всегда продавать»: открывает шорт по самой первой свече
+// (Score<0), т.е. идеальный вход в начале падения.
+type alwaysSell struct{}
+
+func (alwaysSell) Signal([]float64) (strategy.Signal, string) { return strategy.Sell, "всегда" }
+
+// TestSimulateShortSellProfit — на падающем рынке с included Short стратегия «всегда
+// продавать» должна открыть шорт и заработать на снижении цены. Без Short сделок нет.
+func TestSimulateShortSellProfit(t *testing.T) {
+	candles := dailyCandles(100, -1, 30) // 100 → 71 падение
+	with := Run(alwaysSell{}, candles, Params{Initial: 100_000, Short: true, Leverage: 1.5})
+	if with.Full.Trades == 0 {
+		t.Fatalf("с шортами должны быть сделки, got 0")
+	}
+	if with.Full.Capital <= 100_000 {
+		t.Fatalf("на падении шорт должен дать прибыль, capital=%.2f", with.Full.Capital)
+	}
+	got := with.Full.TotalRetPct
+	if got <= 0 {
+		t.Fatalf("доходность шорта на падении должна быть положительной, got %.2f%%", got)
+	}
+	// Все сделки — шорты.
+	for _, tr := range with.Trades {
+		if !tr.Short {
+			t.Fatalf("все сделки должны быть помечены как шорт, got %+v", tr)
+		}
+	}
+	// Без разрешения шортов «всегда продавать» не даёт сделок (лонгом торговали бы на покупку).
+	without := Run(alwaysSell{}, candles, Params{Initial: 100_000})
+	if without.Full.Trades != 0 {
+		t.Fatalf("без шортов и без Buy-сигналов сделок быть не должно, got %d", without.Full.Trades)
+	}
+}
+
+// TestSimulateShortLosing — шорт в убыток: вход по высокому (Sell), затем рост цены
+// и покрытие (Buy) дороже входа → P/L<0.
+func TestSimulateShortLosing(t *testing.T) {
+	// Sell-окно на 3 первых барах (вход по 100), затем резкий рост и Buy (покрытие дороже).
+	prices := []float64{100, 99, 98, 150, 160, 170, 180}
+	candles := make([]moex.Candle, len(prices))
+	tm := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, p := range prices {
+		candles[i] = moex.Candle{Close: p, Begin: tm}
+		tm = tm.AddDate(0, 0, 1)
+	}
+	s := sellThenBuy{nSell: 3}
+	rep := Run(s, candles, Params{Initial: 100_000, Short: true, Intraday: false, Leverage: 1})
+	if rep.Full.Capital >= 100_000 {
+		t.Fatalf("шорт, покрытый дороже входа, должен дать убыток, capital=%.2f", rep.Full.Capital)
+	}
+}
+
+// sellThenBuy — Sell первые nSell баров, дальше Buy (для теста покрытия шорта).
+type sellThenBuy struct{ nSell int }
+
+func (s sellThenBuy) Signal(prices []float64) (strategy.Signal, string) {
+	if len(prices) <= s.nSell {
+		return strategy.Sell, "коротко"
+	}
+	return strategy.Buy, "покрытие"
+}
+
 func dailyCandles(start float64, step float64, n int) []moex.Candle {
 	out := make([]moex.Candle, n)
 	t := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
