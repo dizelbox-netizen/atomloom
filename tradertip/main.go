@@ -127,6 +127,16 @@ func main() {
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
 	trendFilter := flag.Int("trend-filter", 0, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
+	// ⏫ Старший таймфрейм (MTF, TrendSpider): подтверждение входа трендом дневного SMA.
+	htfFilter := flag.Int("htf-filter", 0, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
+	// 🧮 Каскадный тейк-профит (StockHero) и защита выхода по развороту сигнала.
+	guardExitProfit := flag.Bool("guard-exit-profit", true, "выходить по разворотному сигналу только если сделка уже в прибыли после издержек (StockHero «Minimum Profit»); убыточной дать дожить до стопа")
+	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
+	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
+	// 📡 Forward-метрики качества сигналов (Tickeron): точность/средний выигрыш/проигрыш.
+	signalTP := flag.Float64("signal-tp", 0.02, "целевая прибыль хита forward-метрик сигналов (доля цены; Tickeron: +2%)")
+	signalSL := flag.Float64("signal-sl", 0.02, "запас стопа-мисса forward-метрик сигналов (доля цены)")
+	signalHorizon := flag.Duration("signal-horizon", 6*time.Hour, "горизонт forward-проверки сигнала (мисс, если цель не достигнута за это время)")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -278,17 +288,24 @@ func main() {
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit:     *takeProfit,
-		Cooldown:       *cooldown,
-		MaxShare:       *maxShare,
-		Trailing:       *trailFlag,
-		MinStopPct:     *minStopPct,
-		Manual:         *executeMode != "auto",
-		TrendBars:      *trendFilter,
-		Short:          *shortFlag,
-		Leverage:       *shortLeverage,
-		LivePrice:      *livePriceFlag,
-		MaxOrderErrors: *maxOrderErrors,
+		TakeProfit:      *takeProfit,
+		Cooldown:        *cooldown,
+		MaxShare:        *maxShare,
+		Trailing:        *trailFlag,
+		MinStopPct:      *minStopPct,
+		Manual:          *executeMode != "auto",
+		TrendBars:       *trendFilter,
+		HTFBars:         *htfFilter,
+		Short:           *shortFlag,
+		Leverage:        *shortLeverage,
+		LivePrice:       *livePriceFlag,
+		MaxOrderErrors:  *maxOrderErrors,
+		GuardExitProfit: *guardExitProfit,
+		ScaleOut:        *scaleOut,
+		ScaleFirst:      *scaleFirst,
+		SignalTPPct:     *signalTP,
+		SignalSLPct:     *signalSL,
+		SignalHorizon:   *signalHorizon,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем
@@ -475,6 +492,7 @@ func main() {
 			eng.SetTrades(accountTS)
 			eng.SetModel(an)
 			eng.SetNewsAnalyzer(nan)
+			eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 			if pf != nil {
 				eng.SetDepositBase(pf.GetDeposit())
 			}
@@ -492,7 +510,7 @@ func main() {
 		if *guiFlag && !flagSet("addr") {
 			appAddr = "127.0.0.1:8090"
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *buyBuffer, *sellBuffer, appAddr)
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
@@ -511,6 +529,7 @@ func main() {
 		eng.SetTrades(accountTS)
 		eng.SetModel(an)
 		eng.SetNewsAnalyzer(nan)
+		eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 		if pf != nil {
 			eng.SetDepositBase(pf.GetDeposit())
 		}

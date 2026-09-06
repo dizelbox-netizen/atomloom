@@ -122,11 +122,29 @@ func (c *Client) Candles(ctx context.Context, ticker string, intervalMinutes int
 			return nil, err
 		}
 		if !parsed {
-			idx = indexOf(page.columns, "close", "volume", "begin")
+			idx = indexOf(page.columns, "open", "close", "high", "low", "volume", "begin")
 			parsed = true
 		}
 		for _, row := range page.data {
 			c := Candle{}
+			// OHLC: MOEX всегда отдаёт колонки open/close/high/low; защищаемся от их
+			// отсутствия (idx=-1), чтобы свечные индикаторы (ATR/StochRSI/ADX и др.)
+			// работали на полных данных High/Low, а не нулевых.
+			if idx.low >= 0 {
+				if c.Low, err = toFloat(row[idx.low]); err != nil {
+					return nil, fmt.Errorf("low: %w", err)
+				}
+			}
+			if idx.high >= 0 {
+				if c.High, err = toFloat(row[idx.high]); err != nil {
+					return nil, fmt.Errorf("high: %w", err)
+				}
+			}
+			if idx.open >= 0 {
+				if c.Open, err = toFloat(row[idx.open]); err != nil {
+					return nil, fmt.Errorf("open: %w", err)
+				}
+			}
 			if c.Close, err = toFloat(row[idx.close]); err != nil {
 				return nil, fmt.Errorf("close: %w", err)
 			}
@@ -175,16 +193,22 @@ func (c *Client) candlePage(ctx context.Context, ticker string, v url.Values) (c
 	return candlePage{columns: doc.Candles.Columns, data: doc.Candles.Data}, nil
 }
 
-type colIdx struct{ close, volume, begin int }
+type colIdx struct{ open, close, high, low, volume, begin int }
 
 func indexOf(cols []string, names ...string) colIdx {
-	res := colIdx{close: -1, volume: -1, begin: -1}
+	res := colIdx{open: -1, close: -1, high: -1, low: -1, volume: -1, begin: -1}
 	for i, c := range cols {
 		for _, n := range names {
 			if c == n {
 				switch n {
+				case "open":
+					res.open = i
 				case "close":
 					res.close = i
+				case "high":
+					res.high = i
+				case "low":
+					res.low = i
 				case "volume":
 					res.volume = i
 				case "begin":

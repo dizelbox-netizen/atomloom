@@ -1,0 +1,90 @@
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+// forward-метрики качества сигналов: достижение цели → хит, стоп/горизонт → мисс,
+// метрики точности и средних доходностей считаются корректно.
+func TestSignalTrackerSettles(t *testing.T) {
+	tr := NewSignalTracker("")
+	tr.TPPct = 0.02
+	tr.SLPct = 0.02
+	now := time.Now()
+
+	// Длинный сигнал: цена позже доходит до цели → хит.
+	tr.Open("long", "SBER", 100, 0.5, now)
+	// Длинный сигнал: цена уходит к стопу → мисс.
+	tr.Open("long", "GAZP", 100, 0.5, now)
+	// Длинный сигнал: никто не проснулся в течение горизонта → мисс (без движения).
+	tr.Open("long", "LKOH", 100, 0.5, now)
+	// Короткий сигнал: цена падает к цели → хит.
+	tr.Open("short", "MGNT", 100, -0.5, now)
+	// Короткий сигнал: цена растёт к стопу → мисс.
+	tr.Open("short", "NVTK", 100, -0.5, now)
+
+	// Обрабатываем цены с шагом времени вокруг горизонта.
+	tick := now
+	mkPrice := map[string]float64{
+		"SBER": 102.0, // >= 102 → хит
+		"GAZP": 98.0,  // <= 98  → мисс
+		"MGNT": 98.0,  // <= 98  → хит
+		"NVTK": 102.0, // >= 102 → мисс
+		"LKOH": 100.0, // без движения — ждём горизонта
+	}
+	// Не хватает до горизонта: LKOH остаётся открытым.
+	tr.Refresh(mkPrice, tick.Add(3*time.Hour))
+
+	m := tr.Metrics()
+	if m.Settled != 4 {
+		t.Fatalf("ожидали 4 закрытых сигнала, получили %+v", m)
+	}
+	if m.Hits != 2 || m.Misses != 2 {
+		t.Fatalf("ожидали 2 хита и 2 мисса, получили %+v", m)
+	}
+	if m.Open != 1 {
+		t.Fatalf("ожидали 1 открытый сигнал (горизонт ещё не истёк), получили %+v", m)
+	}
+	if m.HitRate != 0.5 {
+		t.Fatalf("ожидали точность 0.5, получили %v", m.HitRate)
+	}
+
+	// Дотягиваем до горизонта: LKOH закрывается как мисс по фактической доходности (≈0%).
+	tick2 := now.Add(7 * time.Hour)
+	tr.Refresh(mkPrice, tick2)
+
+	m = tr.Metrics()
+	if m.Settled != 5 || m.Misses != 3 || m.Open != 0 {
+		t.Fatalf("после горизонта LKOH должен быть миссом, получили %+v", m)
+	}
+	// Средние доходности: хиты ≈ +2%, миссы ≤ 0.
+	if m.AvgGainPct <= 1.5 || m.AvgGainPct >= 2.5 {
+		t.Fatalf("ожидали AvgGainPct≈2%%, получили %v", m.AvgGainPct)
+	}
+	if m.AvgLossPct > -1e-6 {
+		t.Fatalf("ожидали отрицательный AvgLossPct, получили %v", m.AvgLossPct)
+	}
+}
+
+// Невалидные входы (не long/short, нулевая цена) не создают записей.
+func TestSignalTrackerIgnoresBadOpen(t *testing.T) {
+	tr := NewSignalTracker("")
+	now := time.Now()
+	tr.Open("sideways", "SBER", 100, 0, now)
+	tr.Open("long", "SBER", 0, 0, now)
+	if m := tr.Metrics(); m.Total != 0 {
+		t.Fatalf("невалидные входы не учитывать, получили %+v", m)
+	}
+}
+
+// Peek возвращает последние записи (новые последними).
+func TestSignalTrackerPeek(t *testing.T) {
+	tr := NewSignalTracker("")
+	tr.Open("long", "SBER", 100, 0, time.Now())
+	tr.Open("long", "GAZP", 100, 0, time.Now())
+	recs := tr.Peek(1)
+	if len(recs) != 1 || recs[0].Ticker != "GAZP" {
+		t.Fatalf("Peek должен вернуть последнюю запись, получили %+v", recs)
+	}
+}

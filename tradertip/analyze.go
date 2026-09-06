@@ -70,13 +70,24 @@ type Quote struct {
 	// Url — страница бумаги для покупки в Т-Инвестициях (открывается по клику).
 	Url   string `json:"url"`
 	Error string `json:"error,omitempty"`
+
+	// Старший таймфрейм (MTF, TrendSpider): фильтр направления НОВЫХ входов по
+	// дневному тренду (SMA(htfBars) по дневным закрытиям). HTFOK — дневной тренд
+	// восходящий (разрешён новый лонг), HTFDown — нисходящий (шорт). Старшая выборка
+	// свечей приходит отдельной параллельной выборкой из fetchAllQuotes/refreshOnce.
+	HTFOK    bool    `json:"-"`                  // дневной тренд восходящий
+	HTFDown  bool    `json:"-"`                  // дневной тренд нисходящий
+	HTFScore float64 `json:"htfScore,omitempty"` // отклонение дневного закрытия от SMA, %
+	HTFTrend string  `json:"htfTrend,omitempty"` // восходящий | нисходящий | нет (для UI)
 }
 
 // baseQuote считает цену, балл и сырой сигнал стратегии (без учёта портфеля).
 // ind — любая стратегия (legacy ряд цен закрытия или свечная OHLC+объём);
 // единообразно вызывается через strategy.Evaluate со свечами.
 // trendBars > 0 — включает трендовый фильтр новых входов: q.TrendOK = цена выше SMA(trendBars).
-func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars int) Quote {
+// htfBars > 0 — включает старший таймфрейм (MTF): направление по дневным закрытиям htfCloses.
+// Дневные свечи строим по закрытиям (SMA), т.к. moex.Candles не отдаёт High/Low.
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -125,6 +136,26 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		if sma := strategy.SMA(prices, trendBars); !math.IsNaN(sma) {
 			q.TrendOK = last > sma
 			q.TrendDown = last < sma
+		}
+	}
+	// Старший таймфрейм (MTF): направление новых входов по дневному тренду. Значения
+	// по умолчанию разрешают вход (фильтр выключен при недостатке данных или htfBars==0).
+	q.HTFOK = true
+	q.HTFDown = false
+	if htfBars > 0 && len(htfCloses) >= htfBars {
+		if sma := strategy.SMA(htfCloses, htfBars); !math.IsNaN(sma) {
+			lastH := htfCloses[len(htfCloses)-1]
+			q.HTFScore = (lastH/sma - 1) * 100
+			q.HTFOK = lastH > sma
+			q.HTFDown = lastH < sma
+			switch {
+			case q.HTFOK:
+				q.HTFTrend = "восходящий"
+			case q.HTFDown:
+				q.HTFTrend = "нисходящий"
+			default:
+				q.HTFTrend = "нейтральный"
+			}
 		}
 	}
 	q.Url = "https://www.tinkoff.ru/invest/stocks/" + s.TinkoffTicker() + "/"

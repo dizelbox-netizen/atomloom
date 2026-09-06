@@ -38,7 +38,7 @@ func TestDecideBuysWithLotRounding(t *testing.T) {
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
 	// бюджет = 10 000 * 0.2 = 2 000 → при цене 100 и лоте 10: 2 лота = 20 шт.
 	lot := func(string) int { return 10 }
-	acts := decide(cfg, quotes, map[string]int{}, 10000, lot, nil, time.Now())
+	acts := decide(cfg, quotes, map[string]int{}, 10000, lot, nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 {
 		t.Fatalf("ожидали одну покупку, получили %d", len(acts))
 	}
@@ -51,7 +51,7 @@ func TestDecideBuysWithLotRounding(t *testing.T) {
 func TestDecideNoBuyWithoutFreeCapital(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
-	if acts := decide(cfg, quotes, map[string]int{}, 0, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, quotes, map[string]int{}, 0, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("без свободных денег не должно быть покупок, получили %+v", acts)
 	}
 }
@@ -61,18 +61,18 @@ func TestDecideTrendFilterBlocksBuyBelowSMA(t *testing.T) {
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
 	q.TrendOK = false
 	cfg := EngineConfig{MaxShare: 0.2, TrendBars: 100}
-	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("при TrendOK=false покупка не должна пройти, получили %+v", acts)
 	}
 	// При TrendOK=true — проходит.
 	q.TrendOK = true
-	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 1 {
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
 		t.Fatalf("при TrendOK=true ожидали покупку, получили %d", len(acts))
 	}
 	// Фильтр выключен (TrendBars==0) — покупка идёт независимо от TrendOK.
 	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
 	q2.TrendOK = false
-	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q2}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 1 {
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q2}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
 		t.Fatalf("при TrendBars==0 фильтр не применять, получили %d", len(acts))
 	}
 }
@@ -80,7 +80,7 @@ func TestDecideTrendFilterBlocksBuyBelowSMA(t *testing.T) {
 func TestDecideNoReBuyWhenHeld(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
-	if acts := decide(cfg, quotes, map[string]int{"SBER": 5}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, quotes, map[string]int{"SBER": 5}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("при наличии позиции не покупаем повторно, получили %+v", acts)
 	}
 }
@@ -90,11 +90,11 @@ func TestDecideSellOnlyWhenHeld(t *testing.T) {
 	q := mkQuote("SBER", 100, 0, 0, strategy.Sell)
 	q.Score = -0.5
 	// нет позиции → ничего не продаём
-	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("без позиции не продаём, получили %+v", acts)
 	}
 	// есть позиция → продаём всю
-	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 3}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 3}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 3 {
 		t.Fatalf("ожидали продажу 3 шт, получили %+v", acts)
 	}
@@ -104,7 +104,7 @@ func TestDecideStopLoss(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	// сигнал Buy, но цена пробила стоп → всё равно продаём (защита).
 	q := mkQuote("SBER", 90, 95, 0, strategy.Buy)
-	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 7}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 7}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 7 {
 		t.Fatalf("стоп-лосс должен продать всю позицию, получили %+v", acts)
 	}
@@ -113,7 +113,7 @@ func TestDecideStopLoss(t *testing.T) {
 func TestDecideTakeProfit(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, TakeProfit: true}
 	q := mkQuote("SBER", 130, 90, 120, strategy.Hold)
-	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 4 {
 		t.Fatalf("тейк-профит должен продать позицию, получили %+v", acts)
 	}
@@ -123,12 +123,12 @@ func TestDecideCooldownBlocksRebuy(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, Cooldown: 10 * time.Minute}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
 	last := map[string]time.Time{"SBER": time.Now().Add(-1 * time.Minute)}
-	if acts := decide(cfg, quotes, map[string]int{}, 10000, constLot(""), last, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, quotes, map[string]int{}, 10000, constLot(""), last, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("cooldown должен заблокировать повторную покупку, получили %+v", acts)
 	}
 	// если cooldown истёк — покупаем
 	last = map[string]time.Time{"SBER": time.Now().Add(-20 * time.Minute)}
-	if acts := decide(cfg, quotes, map[string]int{}, 10000, constLot(""), last, time.Now()); len(acts) != 1 {
+	if acts := decide(cfg, quotes, map[string]int{}, 10000, constLot(""), last, time.Now(), nil, nil, 0); len(acts) != 1 {
 		t.Fatalf("после cooldown покупка должна пройти, получили %+v", acts)
 	}
 }
@@ -137,7 +137,7 @@ func TestDecideSkipsQuotesWithError(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
 	q.Error = "нет данных"
-	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("котировка с ошибкой не торгуется, получили %+v", acts)
 	}
 }
@@ -885,13 +885,13 @@ func TestApplyRiskToBuyHaltsOnNoCapital(t *testing.T) {
 func TestDecideBuyFromRawSignal(t *testing.T) {
 	q := Quote{Ticker: "SBER", Price: 100, Raw: strategy.Buy, Score: 0.8, BuyLimit: 99.5}
 	cfg := EngineConfig{MaxShare: 0.2}
-	acts := decide(cfg, []Quote{q}, map[string]int{}, 10_000, func(string) int { return 1 }, nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{}, 10_000, func(string) int { return 1 }, nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 || !acts[0].IsBuy || acts[0].Ticker != "SBER" {
 		t.Fatalf("ожидали авто-заявку на покупку по Raw-сигналу, получили %+v", acts)
 	}
 	// Без сигнала (ни Raw, ни Signal) покупка не создаётся.
 	noSig := Quote{Ticker: "GAZP", Price: 100, Score: 0.8, BuyLimit: 99.5}
-	if acts2 := decide(cfg, []Quote{noSig}, map[string]int{}, 10_000, func(string) int { return 1 }, nil, time.Now()); len(acts2) != 0 {
+	if acts2 := decide(cfg, []Quote{noSig}, map[string]int{}, 10_000, func(string) int { return 1 }, nil, time.Now(), nil, nil, 0); len(acts2) != 0 {
 		t.Fatalf("без сигнала покупка не должна создаваться, получили %+v", acts2)
 	}
 }
@@ -1024,7 +1024,7 @@ func TestDecideOpensShort(t *testing.T) {
 	q := mkSellQuote("SBER", 100)
 	q.TrendDown = true
 	cfg := EngineConfig{Short: true, Leverage: 1}
-	acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 {
 		t.Fatalf("ожидали открытие шорта, получили %d действий", len(acts))
 	}
@@ -1043,7 +1043,7 @@ func TestDecideShortDisabled(t *testing.T) {
 	q := mkSellQuote("GAZP", 200)
 	q.TrendDown = true
 	cfg := EngineConfig{Short: false, Leverage: 1}
-	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("шорты выключены — действий быть не должно, got %+v", acts)
 	}
 }
@@ -1053,7 +1053,7 @@ func TestDecideShortDisabled(t *testing.T) {
 func TestDecideNoShortWhenHeld(t *testing.T) {
 	q := mkSellQuote("SBER", 100)
 	cfg := EngineConfig{Short: true}
-	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 5}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 5}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 {
 		t.Fatalf("ожидали продажу 5 шт из наличия, получили %d", len(acts))
 	}
@@ -1068,7 +1068,7 @@ func TestDecideShortCoverOnBuy(t *testing.T) {
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
 	q.Score = 0.5
 	cfg := EngineConfig{Short: true}
-	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -7}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -7}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 {
 		t.Fatalf("ожидали покрытие шорта, получили %d", len(acts))
 	}
@@ -1085,7 +1085,7 @@ func TestDecideShortStopLoss(t *testing.T) {
 	q.ShortStop = 104                              // цена 105 ≥ стоп 104 → стоп шорта
 	q.Score = 0
 	cfg := EngineConfig{Short: true}
-	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -5}, 10000, constLot(""), nil, time.Now())
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -5}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
 	if len(acts) != 1 {
 		t.Fatalf("ожидали срабатывание стоп-лосса шорта, получили %d", len(acts))
 	}
@@ -1099,7 +1099,7 @@ func TestDecideShortNoOpenWhenUptrend(t *testing.T) {
 	q := mkSellQuote("SBER", 100)
 	q.TrendDown = false // тренд вверх — шорт запрещён фильтром
 	cfg := EngineConfig{Short: true, TrendBars: 100}
-	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
 		t.Fatalf("при нисходящего тренде шорт не открывается, got %+v", acts)
 	}
 }
@@ -1209,5 +1209,128 @@ func TestErrStreakDisabledWhenZero(t *testing.T) {
 	}
 	if h, _ := eng.ErrHalted(); h {
 		t.Fatal("при MaxOrderErrors=0 ошибки не должны паузить входы")
+	}
+}
+
+// ————— Защита выхода по развороту сигнала только в прибыли (StockHero) —————
+
+func TestDecideGuardExitProfitLong(t *testing.T) {
+	hurl := 1.001
+	mk := func(price float64) Quote {
+		return Quote{Ticker: "SBER", Price: price, Score: 0.5, Raw: strategy.Sell,
+			Signal: strategy.Sell, StopLoss: 0, BuyLimit: price * 0.995, SellLimit: price * 1.005}
+	}
+	// Лонг в убытке (цена 90 < входа 100): разворотный Sell-сигнал НЕ выводит.
+	cfg := EngineConfig{GuardExitProfit: true}
+	acts := decide(cfg, []Quote{mk(90)}, map[string]int{"SBER": 10}, 10000, constLot(""),
+		nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl)
+	if len(acts) != 0 {
+		t.Fatalf("убыточный лонг не должен выходить по Sell-сигналу, получили %+v", acts)
+	}
+	// Лонг в прибыли (цена 102 > входа 100): выход по сигналу разрешён.
+	acts = decide(cfg, []Quote{mk(102)}, map[string]int{"SBER": 10}, 10000, constLot(""),
+		nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl)
+	if len(acts) != 1 || acts[0].IsBuy {
+		t.Fatalf("прибыльный лонг должен выходить по Sell-сигналу, получили %+v", acts)
+	}
+	// Защита выключена — убыточная позиция выходит по сигналу как раньше.
+	if acts := decide(EngineConfig{}, []Quote{mk(90)}, map[string]int{"SBER": 10}, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl); len(acts) != 1 {
+		t.Fatalf("при GuardExitProfit=false убыточный лонг выходит, получили %+v", acts)
+	}
+}
+
+func TestDecideGuardExitProfitStillStops(t *testing.T) {
+	// Даже при включённой защите стоп-лосс убыток режет безусловно.
+	q := Quote{Ticker: "SBER", Price: 88, Score: 0.5, Raw: strategy.Sell, Signal: strategy.Sell,
+		StopLoss: 90, BuyLimit: 90 * 0.995, SellLimit: 91 * 1.005}
+	acts := decide(EngineConfig{GuardExitProfit: true}, []Quote{q}, map[string]int{"SBER": 10},
+		10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 1.001)
+	if len(acts) != 1 || acts[0].IsBuy {
+		t.Fatalf("стоп-лосс должен сработать несмотря на защиту, получили %+v", acts)
+	}
+}
+
+func TestDecideGuardExitProfitShort(t *testing.T) {
+	hurl := 1.001
+	mk := func(price float64) Quote {
+		return Quote{Ticker: "SBER", Price: price, Score: -0.5, Raw: strategy.Buy,
+			Signal: strategy.Buy, ShortStop: 0, BuyLimit: price * 0.995, SellLimit: price * 1.005}
+	}
+	cfg := EngineConfig{Short: true, GuardExitProfit: true}
+	// Шорт в убытке (цена 102 > входа 100): закрытие по Buy-сигналу заблокировано.
+	if acts := decide(cfg, []Quote{mk(102)}, map[string]int{"SBER": -10}, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl); len(acts) != 0 {
+		t.Fatalf("убыточный шорт не должен закрываться по Buy-сигналу, получили %+v", acts)
+	}
+	// Шорт в прибыли (цена 98 < входа 100): закрытие разрешено.
+	if acts := decide(cfg, []Quote{mk(98)}, map[string]int{"SBER": -10}, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl); len(acts) != 1 {
+		t.Fatalf("прибыльный шорт должен закрываться по Buy-сигналу, получили %+v", acts)
+	}
+}
+
+// ————— Каскадный тейк-профит, выход частями (StockHero TTP) —————
+
+func TestDecideScaleOutPartialThenFull(t *testing.T) {
+	cfg := EngineConfig{TakeProfit: true, ScaleOut: true, ScaleFirst: 0.5, MaxShare: 0.2}
+	q := Quote{Ticker: "SBER", Price: 102, Score: 0.5, Raw: strategy.Hold, Signal: strategy.Hold,
+		StopLoss: 0, TakeProfit: 101, BuyLimit: 100, SellLimit: 104}
+	scaled := map[string]bool{}
+	// Первый тейк: фиксируем часть (50 из 100) и помечаем масштаб.
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 100}, 10000, constLot(""),
+		nil, time.Now(), map[string]float64{"SBER": 100}, scaled, 1.001)
+	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 50 {
+		t.Fatalf("ожидали частичную продажу 50, получили %+v", acts)
+	}
+	if !scaled["SBER"] {
+		t.Fatalf("первая фиксация должна пометить масштабирование")
+	}
+	// Повторный цикл (остаток 50, scaled уже true) → полный выход остатка.
+	acts = decide(cfg, []Quote{q}, map[string]int{"SBER": 50}, 10000, constLot(""),
+		nil, time.Now(), map[string]float64{"SBER": 100}, scaled, 1.001)
+	if len(acts) != 1 || acts[0].Shares != 50 {
+		t.Fatalf("ожидали продажу остатка 50, получили %+v", acts)
+	}
+}
+
+func TestDecideScaleOutOffSellsAll(t *testing.T) {
+	cfg := EngineConfig{TakeProfit: true, ScaleOut: false, MaxShare: 0.2}
+	q := Quote{Ticker: "SBER", Price: 102, Score: 0.5, Raw: strategy.Hold, Signal: strategy.Hold,
+		StopLoss: 0, TakeProfit: 101, BuyLimit: 100, SellLimit: 104}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 100}, 10000, constLot(""),
+		nil, time.Now(), map[string]float64{"SBER": 100}, nil, 1.001)
+	if len(acts) != 1 || acts[0].Shares != 100 {
+		t.Fatalf("без ScaleOut тейк продаёт всю позицию, получили %+v", acts)
+	}
+}
+
+// ————— Старший таймфрейм (MTF, TrendSpider) —————
+func TestDecideHTFFilterBlocksEntry(t *testing.T) {
+	buy := Quote{Ticker: "SBER", Price: 100, Score: 0.5, Raw: strategy.Buy, Signal: strategy.Buy,
+		StopLoss: 0, TakeProfit: 0, BuyLimit: 99.5, SellLimit: 100.5}
+	buy.TrendOK = true
+	sell := Quote{Ticker: "SBER", Price: 100, Score: -0.5, Raw: strategy.Sell, Signal: strategy.Sell,
+		StopLoss: 0, TakeProfit: 0, BuyLimit: 99.5, SellLimit: 100.5}
+	sell.TrendDown = true
+	cfg := EngineConfig{MaxShare: 0.2, HTFBars: 50, Short: true}
+	// Лонг при нисходящем старшем ТФ — заблокирован.
+	buyDel := buy
+	buyDel.HTFOK = false
+	if acts := decide(cfg, []Quote{buyDel}, map[string]int{}, 10000, constLot(""),
+		nil, time.Now(), nil, nil, 0); len(acts) != 0 {
+		t.Fatalf("при HTFOK=false лонг не должен проходить, получили %+v", acts)
+	}
+	// Шорт при восходящем старшем ТФ — заблокирован.
+	sellDel := sell
+	sellDel.HTFDown = false
+	if acts := decide(cfg, []Quote{sellDel}, map[string]int{}, 10000, constLot(""),
+		nil, time.Now(), nil, nil, 0); len(acts) != 0 {
+		t.Fatalf("при HTFDown=false шорт не должен проходить, получили %+v", acts)
+	}
+	// htfBars==0 → фильтр не влияет, даже если HTFOK=false.
+	if acts := decide(EngineConfig{MaxShare: 0.2, Short: true}, []Quote{buyDel}, map[string]int{},
+		10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
+		t.Fatalf("при HTFBars==0 фильтр не применять, получили %d", len(acts))
 	}
 }

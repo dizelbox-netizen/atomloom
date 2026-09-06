@@ -5,10 +5,12 @@ token.txt
 .env
 .env.*
 
-# Локальное состояние: портфель, кэш FIGI, журнал автоторговли
+# Локальное состояние: портфель, кэш FIGI, журнал автоторговли, forward-метрики сигналов
 portfolio.json
 figi_cache.json
 journal.json
+signals.json
+*/signals.json
 */figi_cache.json
 /vendor/
 /tradertip

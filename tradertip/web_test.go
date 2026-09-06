@@ -377,7 +377,7 @@ func TestQuoteChgPct(t *testing.T) {
 		{Open: 100, Close: 100, High: 101, Low: 99, Volume: 100, Begin: base},
 		{Open: 100, Close: 110, High: 111, Low: 99, Volume: 200, Begin: base.Add(time.Hour)},
 	}
-	q := baseQuote(ind, s, candles, 0.005, 0.005, 0)
+	q := baseQuote(ind, s, candles, 0.005, 0.005, 0, 0, nil)
 	if q.Price != 110 {
 		t.Fatalf("Price = %.2f, ожидали 110", q.Price)
 	}

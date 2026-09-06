@@ -73,6 +73,29 @@ type EngineConfig struct {
 	// брокером приостановить НОВЫЕ входы (аналог «Max not hedged» из «Викинга»).
 	// 0 — выключено (никогда не паузить). Защитные продажи/стопы не блокируются.
 	MaxOrderErrors int
+
+	// GuardExitProfit (из StockHero «Minimum Profit for Indicator Trigger»): выходить
+	// по разворотному сигналу (Sell для лонга / Buy для шорта) только если сделка уже
+	// в прибыли после издержек; убыточной позиции даём дожить до стопа. Стоп/тейк и
+	// жёсткий выход до закрытия дня не затрагиваются.
+	GuardExitProfit bool
+
+	// ScaleOut — каскадный тейк-профит (StockHero Trailing Take Profit): при первом
+	// достижении тейка фиксировать ScaleFirst-долю позиции (выход частями), остаток
+	// «ехать» дальше по скользящему стопу/сигналу. Действует только вместе с TakeProfit.
+	ScaleOut   bool
+	ScaleFirst float64 // доля позиции, фиксируемая на первом тейке (по умолчанию 0.5)
+
+	// HTFBars — старший таймфрейм как фильтр направления (TrendSpider multi-timeframe):
+	// новые длинные входы только при восходящем тренде дневного SMA(HTFBars), шорт — при
+	// нисходящем. 0 — выключено. При рабочем интервале >= 1440 не применяется.
+	HTFBars int
+
+	// SignalTPPct / SignalSLPct — целевая прибыль и запас стопа для forward-математики
+	// качества сигналов (Tickeron: +2% — хит, −2% — мисс). Горизонт — SignalHorizon.
+	SignalTPPct   float64
+	SignalSLPct   float64
+	SignalHorizon time.Duration
 }
 
 // PendingOrder — заявка, предложенная движком (в ручном режиме — на
@@ -139,7 +162,11 @@ type Engine struct {
 	prevRegime map[string]string     // тикер → режим рынка последнего цикла
 	prevInd    map[string][]float64  // тикер → значения 14 индикаторов последнего цикла (для входных признаков сделки)
 	prevVol    map[string]float64    // тикер → волатильность последнего цикла (для метки сделки на входе)
+	prevScore  map[string]float64    // тикер → балл композита последнего цикла (для метки сигнала на входе)
 	deposit    float64               // базовый депозит для кривой equity
+
+	sigTr  *SignalTracker  // forward-метрики качества сигналов (nil → выключен)
+	scaled map[string]bool // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
 }
 
 // NewEngine создаёт движок. Стартовый режим исполнения берётся из cfg.Manual.
@@ -157,7 +184,39 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		prevRegime: map[string]string{},
 		prevInd:    map[string][]float64{},
 		prevVol:    map[string]float64{},
+		prevScore:  map[string]float64{},
+		scaled:     map[string]bool{},
 	}
+}
+
+// SetSignalTracker подключает накопитель forward-метрик сигналов (nil — выключен)
+// и переносит в него параметры точности/горизонта из конфигурации движка.
+func (e *Engine) SetSignalTracker(t *SignalTracker) {
+	e.sigTr = t
+	if t == nil {
+		return
+	}
+	if e.cfg.SignalTPPct > 0 {
+		t.TPPct = e.cfg.SignalTPPct
+	}
+	if e.cfg.SignalSLPct > 0 {
+		t.SLPct = e.cfg.SignalSLPct
+	}
+	if e.cfg.SignalHorizon > 0 {
+		t.Horizon = e.cfg.SignalHorizon
+	}
+}
+
+// SignalTracker возвращает накопитель forward-метрик (nil — выключен).
+func (e *Engine) SignalTracker() *SignalTracker { return e.sigTr }
+
+// recordEntrySignal фиксирует открытый вход как «сигнал» для forward-метрик.
+// Вызывается из applyFill, где уже захвачен e.mu (prevScore читается под ним же).
+func (e *Engine) recordEntrySignal(ticker, dir string, price float64, t time.Time) {
+	if e.sigTr == nil || price <= 0 {
+		return
+	}
+	e.sigTr.Open(dir, ticker, price, e.prevScore[ticker], t)
 }
 
 // SetTrades подключает хранилище закрытых сделок (nil — не вести P/L).
@@ -228,11 +287,13 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				lp.resetPos()
 				lp.setEntry(e, ticker, t)
 				lp.avg, lp.qty, lp.opened = price, remain, remain
+				e.recordEntrySignal("long", ticker, price, t)
 			case newQ == 0:
 				closed = makeClosedTrade(ticker, lp, price, true, reason, t)
 				lp.resetPos()
 				delete(e.stops, ticker)
 				delete(e.shortStops, ticker)
+				delete(e.scaled, ticker) // позиция закрыта — каскадный тейк начинается заново
 			default:
 				lp.qty = newQ // частичное покрытие: средняя открытия шорта не меняется
 			}
@@ -240,6 +301,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			// Открываем длинную позицию: фиксируем индикаторы входа для самообучаемой модели.
 			lp.setEntry(e, ticker, t)
 			lp.avg, lp.qty, lp.opened = price, shares, shares
+			e.recordEntrySignal("long", ticker, price, t)
 		default:
 			// Усреднение длинной позиции вверх.
 			newQty := lp.qty + shares
@@ -250,6 +312,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 	} else {
 		// Продажа.
 		if lp.qty <= 0 {
+			openedShort := lp.qty == 0 // из отсутствия позиции — это новый шорт-вход
 			// Продажа при отсутствии/шорте = ОТКРЫТИЕ или НАРАЩИВАНИЕ шорта.
 			// Если была длинная позиция, а продали сверх — остаток становится шортом.
 			if lp.qty > 0 {
@@ -263,6 +326,9 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			}
 			lp.qty = newQ
 			lp.opened += shares
+			if openedShort {
+				e.recordEntrySignal("short", ticker, price, t)
+			}
 			if lp.entryTime.IsZero() {
 				lp.setEntry(e, ticker, t)
 			}
@@ -276,6 +342,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				closed = makeClosedTrade(ticker, lp, price, false, reason, t)
 				lp.resetPos()
 				delete(e.stops, ticker) // позиция закрыта — её скользящий стоп больше не нужен
+				delete(e.scaled, ticker)
 			}
 		}
 	}
@@ -417,6 +484,7 @@ func (e *Engine) reconcile(ps []broker.Position) {
 		if lp := e.ledger[p.Ticker]; lp != nil && lp.qty != p.Qty {
 			if p.Qty == 0 {
 				delete(e.ledger, p.Ticker)
+				delete(e.scaled, p.Ticker) // позиция закрыта/продана — сброс каскадного тейка
 				continue
 			}
 			lp.qty = p.Qty
@@ -437,6 +505,7 @@ func (e *Engine) reconcile(ps []broker.Position) {
 	for ticker, lp := range e.ledger {
 		if lp.qty == 0 || brokerQty[ticker] == 0 {
 			delete(e.ledger, ticker)
+			delete(e.scaled, ticker)
 		}
 	}
 }
@@ -457,8 +526,12 @@ func (e *Engine) Intraday() *intraday.Session { return e.iday }
 // baseQuote: Price/Score/Signal/StopLoss/TakeProfit), текущим позициям pos и
 // свободным деньгам free возвращает список действий. lastTrade/lot используется
 // для cooldown и лотности.
+// avgp — средняя цена входа по тикеру (для защиты выхода по развороту сигнала
+// только в прибыли), scaled — состояние каскадного тейка (мутируется), hurdle —
+// порог «прибыли после издержек» (как в eodExit).
 func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
-	lot func(string) int, lastTrade map[string]time.Time, now time.Time) []Action {
+	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
+	avgp map[string]float64, scaled map[string]bool, hurdle float64) []Action {
 
 	var acts []Action
 	for i := range quotes {
@@ -488,8 +561,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			continue
 		}
 
-		// Тейк-профит (по желанию).
+		// Тейк-профит (по желанию): каскадная фиксация — при первом тейке продаём
+		// ScaleFirst-долю позиции (выход частями), остаток оставляем «ехать» по
+		// скользящему стопу/развороту сигнала (StockHero Trailing Take Profit).
 		if held > 0 && cfg.TakeProfit && q.TakeProfit > 0 && q.Price >= q.TakeProfit {
+			if cfg.ScaleOut && !scaled[q.Ticker] {
+				sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
+				if sell >= l {
+					scaled[q.Ticker] = true
+					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: sell,
+						Price: 0, Reason: fmt.Sprintf("тейк-профит (фиксация %.0f%% позиции)", cfg.ScaleFirst*100)})
+					continue
+				}
+			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
 				Price: 0, Reason: fmt.Sprintf("тейк-профит (цена %.2f ≥ %.2f)", q.Price, q.TakeProfit)})
 			continue
@@ -497,6 +581,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 
 		// Сигнал продажи — только по бумагам в наличии.
 		if held > 0 && sig == strategy.Sell {
+			// Защита прибыли (StockHero «Minimum Profit»): по разворотному сигналу выходим
+			// только если позиция уже в прибыли после издержек; убыточной даём дожить до
+			// стопа/трейлинга, а не режем раньше времени.
+			if cfg.GuardExitProfit && avgp[q.Ticker] > 0 && q.Price <= avgp[q.Ticker]*hurdle {
+				continue
+			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
 				Price: q.SellLimit, Reason: "сигнал продажи"})
 			continue
@@ -511,12 +601,27 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 				continue
 			}
 			if cfg.TakeProfit && q.ShortCover > 0 && q.Price <= q.ShortCover {
+				// Каскадная фиксация шорта: первая часть покрывается раньше, остаток едет дальше.
+				if cfg.ScaleOut && !scaled[q.Ticker] {
+					cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
+					if cover >= l {
+						scaled[q.Ticker] = true
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: cover,
+							Price: 0, Reason: "тейк-профит шорта (частичное покрытие)"})
+						continue
+					}
+				}
 				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
 					Price: 0, Reason: fmt.Sprintf("тейк-профит шорта (цена %.2f ≤ %.2f)", q.Price, q.ShortCover)})
 				continue
 			}
 			// Сигнал покупки при шорте = закрытие шорта (выкупаем заёмные бумаги).
 			if sig == strategy.Buy {
+				// Защита прибыли шорта: закрывать по разворотному сигналу только в прибыли
+				// (падение цены ниже входа с учётом издержек); иначе ждём стоп шорта.
+				if cfg.GuardExitProfit && avgp[q.Ticker] > 0 && q.Price >= avgp[q.Ticker]/hurdle {
+					continue
+				}
 				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
 					Price: q.BuyLimit, Reason: "закрытие шорта по сигналу покупки"})
 				continue
@@ -528,6 +633,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
 			// (избегаем «падения ножей»), если он включён.
 			if cfg.TrendBars > 0 && !q.TrendOK {
+				continue
+			}
+			// Старший таймфрейм (MTF): новый лонг только при восходящем дневном тренде.
+			if cfg.HTFBars > 0 && !q.HTFOK {
 				continue
 			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
@@ -560,6 +669,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			if cfg.TrendBars > 0 && !q.TrendDown {
 				continue // шорт допустим только при нисходящем тренде
 			}
+			// Старший таймфрейм (MTF): шорт только при нисходящем дневном тренде.
+			if cfg.HTFBars > 0 && !q.HTFDown {
+				continue
+			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
 				continue // ещё не прошёл интервал между сделками
 			}
@@ -589,7 +702,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
-	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars)
+	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars)
 	posList, err := e.br.Positions()
 	if err != nil {
 		log.Printf("[engine] позиции: %v", err)
@@ -620,8 +733,15 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 		e.prevRegime[q.Ticker] = q.Regime
 		e.prevInd[q.Ticker] = append([]float64(nil), q.Indicators...)
 		e.prevVol[q.Ticker] = q.Volatility
+		e.prevScore[q.Ticker] = q.Score
 	}
 	e.mu.Unlock()
+
+	// Forward-метрики качества сигналов: проверяем открытые входы по текущей цене
+	// (достигли целевой прибыли / ушли к стопу / истёк горизонт).
+	if e.sigTr != nil {
+		e.sigTr.Refresh(priceBy, time.Now())
+	}
 
 	// Обновляем статусы ранее выставленных заявок («в работе» → «исполнена»),
 	// чтобы секция «Заявки и автоторговля» отражала фактическое исполнение.
@@ -722,7 +842,31 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	// стартовый cfg.Short, чтобы тумблер в интерфейсе вступал в силу немедленно.
 	effCfg := e.cfg
 	effCfg.Short = e.ShortEnabled()
-	acts := decide(effCfg, quotes, pos, spendable, e.br.Lot, lastTrade, now)
+	// Средняя цена входа по позициям — для защиты выхода по разворотному сигналу
+	// только в прибыли (StockHero). Источник истины — брокерские позиции.
+	avgp := make(map[string]float64, len(posList))
+	for _, p := range posList {
+		if p.AvgPrice > 0 {
+			avgp[p.Ticker] = p.AvgPrice
+		}
+	}
+	// Порог «прибыли после издержек» — тот же, что в eodExit (комиссия+спред+скольжение).
+	hurdle := 1 + 2*(e.cost.CommissionPct+e.cost.SpreadPct+e.cost.SlippagePct)
+	if hurdle < 1.001 {
+		hurdle = 1.001
+	}
+	// Состояние каскадного тейка передаём копией (Cycle и web могут трогать e.scaled
+	// из разных горутин) и записываем результат обратно под мутексом.
+	e.mu.Lock()
+	scaled := make(map[string]bool, len(e.scaled))
+	for k, v := range e.scaled {
+		scaled[k] = v
+	}
+	e.mu.Unlock()
+	acts := decide(effCfg, quotes, pos, spendable, e.br.Lot, lastTrade, now, avgp, scaled, hurdle)
+	e.mu.Lock()
+	e.scaled = scaled
+	e.mu.Unlock()
 
 	// Внутридневной режим «максимального выхода до закрытия дня»: в зоне фиксации
 	// прибыли сметаем рыночной ценой прибыльные позиции (убыточным даём шанс), а с
@@ -1698,11 +1842,21 @@ func arrow(buy bool) string {
 
 // fetchAllQuotes — параллельно загружает свечи по всем бумагам и считает
 // baseQuote (цену, сигнал, балл, стоп/цель, лимиты).
+// fetchAllQuotes параллельно загружает свечи по всем бумагам и считает Quote.
+// При htfBars>0 и рабочем интервале < 1440 дополнительно подтягивает ДНЕВНЫЕ свечи
+// (старший таймфрейм, MTF): дневные закрытия передаются в baseQuote для фильтра
+// направления новых входов. Дневные свечи меняются раз в день — выборка допустима.
 func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars int) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := time.Now().AddDate(0, 0, -daysBack)
+	// Старший таймфрейм: дневные свечи за ~400 дней (достаточно для длинной SMA).
+	useHTF := htfBars > 0 && interval < 1440
+	htfFrom := time.Time{}
+	if useHTF {
+		htfFrom = time.Now().AddDate(0, 0, -400)
+	}
 	var wg sync.WaitGroup
 	for i, s := range stocks {
 		wg.Add(1)
@@ -1713,7 +1867,16 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Error: err.Error()}
 				return
 			}
-			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars)
+			var htfCloses []float64
+			if useHTF {
+				if daily, derr := client.Candles(ctx, s.Ticker, 1440, htfFrom, time.Now()); derr == nil {
+					htfCloses = make([]float64, len(daily))
+					for j, d := range daily {
+						htfCloses[j] = d.Close
+					}
+				}
+			}
+			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses)
 		}(i, s)
 	}
 	wg.Wait()

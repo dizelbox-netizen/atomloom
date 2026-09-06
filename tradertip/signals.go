@@ -1,0 +1,224 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"sync"
+	"time"
+)
+
+// Forward-метрики качества сигналов (по образцу Tickeron/Composer): каждый открытый
+// вход фиксируется как «сигнал», а затем на горизонте проверяется его исход — сумела
+// ли цена пройти к целевой прибыли (хит) или ушла к стопу / истёк горизонт (мисс).
+// По накопленным исходам считаются точность, средний выигрыш при успехе и средний
+// проигрыш при провале — живая оценка работоспособности сигнальной стратегии.
+
+// SignalState — статус сигнала.
+type SignalState string
+
+const (
+	SignalOpen SignalState = "open"
+	SignalHit  SignalState = "hit"
+	SignalMiss SignalState = "miss"
+)
+
+// SignalRecord — одна запись открытого входа и его forward-исход.
+type SignalRecord struct {
+	Ticker   string      `json:"ticker"`
+	Dir      string      `json:"dir"` // long | short
+	OpenTime time.Time   `json:"openTime"`
+	Entry    float64     `json:"entry"`           // цена входа
+	Score    float64     `json:"score,omitempty"` // композитный балл на входе
+	Target   float64     `json:"target"`          // целевая цена (хит для лонга — выше входа)
+	Stop     float64     `json:"stop"`            // стоп (мисс для лонга — ниже входа)
+	State    SignalState `json:"state"`
+	Settle   float64     `json:"settle,omitempty"`  // цена, по которой сигнал закрыт (хит/мисс/экспайр)
+	GainPct  float64     `json:"gainPct,omitempty"` // исход в % от входа
+	Best     float64     `json:"best,omitempty"`    // макс. благоприятное отклонение, % (для лонга)
+}
+
+// SignalTracker — потокобезопасный накопитель сигналов. Держит последние Max записей
+// в памяти и, если задан файл, дописывает каждую строкой JSON (как broker.Journal).
+type SignalTracker struct {
+	mu      sync.Mutex
+	file    string
+	items   []SignalRecord
+	Max     int
+	TPPct   float64 // целевая прибыль хита, доля цены (Tickeron: +2%)
+	SLPct   float64 // запас стопа-мисса, доля цены
+	Horizon time.Duration
+}
+
+// NewSignalTracker создаёт накопитель. file может быть пустым (только в памяти).
+func NewSignalTracker(file string) *SignalTracker {
+	t := &SignalTracker{file: file, Max: 1000, TPPct: 0.02, SLPct: 0.02, Horizon: 6 * time.Hour}
+	if file != "" {
+		if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
+	}
+	return t
+}
+
+// Open фиксирует новый сигнал-вход (открытие позиции). target/stop рассчитываются
+// от цены входа по TPPct/SLPct в направлении Dir.
+func (t *SignalTracker) Open(dir, ticker string, entry, score float64, now time.Time) {
+	if dir != "long" && dir != "short" {
+		return
+	}
+	if entry <= 0 {
+		return
+	}
+	rec := SignalRecord{Ticker: ticker, Dir: dir, OpenTime: now, Entry: entry, Score: score, State: SignalOpen}
+	if dir == "long" {
+		rec.Target = entry * (1 + t.TPPct)
+		rec.Stop = entry * (1 - t.SLPct)
+	} else {
+		rec.Target = entry * (1 - t.TPPct)
+		rec.Stop = entry * (1 + t.SLPct)
+	}
+	t.append(rec)
+}
+
+// Refresh проверяет открытые сигналы по текущим ценам: достижение цели → hit,
+// достижение стопа → miss, истечение горизонта → miss. price: тикер → текущая цена.
+func (t *SignalTracker) Refresh(price map[string]float64, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	settled := false
+	for i := range t.items {
+		r := &t.items[i]
+		if r.State != SignalOpen {
+			continue
+		}
+		p, ok := price[r.Ticker]
+		if !ok || p <= 0 {
+			continue
+		}
+		// Наилучшее благоприятное отклонение (для лонга — рост, для шорта — падение).
+		if r.Dir == "long" {
+			if g := (p/r.Entry - 1) * 100; g > r.Best {
+				r.Best = g
+			}
+		} else {
+			if g := (1 - p/r.Entry) * 100; g > r.Best {
+				r.Best = g
+			}
+		}
+		hit, miss := false, false
+		if (r.Dir == "long" && p >= r.Target) || (r.Dir == "short" && p <= r.Target) {
+			hit = true
+		} else if (r.Dir == "long" && p <= r.Stop) || (r.Dir == "short" && p >= r.Stop) {
+			miss = true
+		}
+		switch {
+		case hit:
+			r.State, r.Settle = SignalHit, p
+			r.GainPct = t.gainPct(r, p)
+			settled = true
+		case miss:
+			r.State, r.Settle = SignalMiss, p
+			r.GainPct = t.gainPct(r, p)
+			settled = true
+		case now.After(r.OpenTime.Add(t.Horizon)):
+			// Горизонт истёк без цели: мисс (засчитываем фактическую доходность).
+			r.State, r.Settle = SignalMiss, p
+			r.GainPct = t.gainPct(r, p)
+			settled = true
+		}
+		if settled {
+			settled = false
+			t.persist(*r)
+		}
+	}
+}
+
+// gainPct считает доходность сигнала от входа по цене закрытия p.
+func (t *SignalTracker) gainPct(r *SignalRecord, p float64) float64 {
+	if r.Entry <= 0 {
+		return 0
+	}
+	if r.Dir == "long" {
+		return (p/r.Entry - 1) * 100
+	}
+	return (r.Entry/p - 1) * 100
+}
+
+// SignalsMetrics — сводная статистика по закрытым сигналам.
+type SignalsMetrics struct {
+	Total      int     `json:"total"`      // всего зафиксировано входов
+	Settled    int     `json:"settled"`    // закрыто (hit+miss)
+	Hits       int     `json:"hits"`       // достигли целевой прибыли
+	Misses     int     `json:"misses"`     // провал (стоп или истекший горизонт)
+	HitRate    float64 `json:"hitRate"`    // точность (доля хитов среди закрытых)
+	AvgGainPct float64 `json:"avgGainPct"` // средний выигрыш при успехе, %
+	AvgLossPct float64 `json:"avgLossPct"` // средний проигрыш при провале, % (отрицательный)
+	Open       int     `json:"open"`       // ещё не закрыто
+}
+
+// Metrics возвращает сводную статистику качества сигналов.
+func (t *SignalTracker) Metrics() SignalsMetrics {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m := SignalsMetrics{Total: len(t.items)}
+	for _, r := range t.items {
+		switch r.State {
+		case SignalOpen:
+			m.Open++
+		case SignalHit:
+			m.Settled++
+			m.Hits++
+			m.AvgGainPct += r.GainPct
+		case SignalMiss:
+			m.Settled++
+			m.Misses++
+			m.AvgLossPct += r.GainPct
+		}
+	}
+	if m.Hits > 0 {
+		m.AvgGainPct /= float64(m.Hits)
+	}
+	if m.Misses > 0 {
+		m.AvgLossPct /= float64(m.Misses)
+	}
+	if m.Settled > 0 {
+		m.HitRate = float64(m.Hits) / float64(m.Settled)
+	}
+	return m
+}
+
+// Peek возвращает копию последних записей (новые — последними).
+func (t *SignalTracker) Peek(n int) []SignalRecord {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if n <= 0 || n > len(t.items) {
+		n = len(t.items)
+	}
+	out := make([]SignalRecord, n)
+	copy(out, t.items[len(t.items)-n:])
+	return out
+}
+
+// append добавляет запись в память и персистит.
+func (t *SignalTracker) append(r SignalRecord) {
+	t.mu.Lock()
+	t.items = append(t.items, r)
+	if len(t.items) > t.Max {
+		t.items = t.items[len(t.items)-t.Max:]
+	}
+	t.mu.Unlock()
+	t.persist(r)
+}
+
+// persist дописывает запись строкой JSON в файл (если задан). Вызывается без t.mu.
+func (t *SignalTracker) persist(r SignalRecord) {
+	if t.file == "" {
+		return
+	}
+	if line, err := json.Marshal(r); err == nil {
+		if f, err := os.OpenFile(t.file, os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_, _ = f.Write(append(line, '\n'))
+			_ = f.Close()
+		}
+	}
+}

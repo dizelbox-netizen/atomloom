@@ -576,6 +576,12 @@ async function loadRisk(){
     let s = "дневная просадка "+(rk.dayPnl<0?"−":"+")+pnl+"% (лимит "+(rk.maxDailyLoss*100).toFixed(0)
       +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"% · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
     if(rk.intraday){ s += " · "+ (rk.intradayNote||"внутридневной режим включён"); }
+    if(rk.signals && rk.signals.settled){
+      const sg=rk.signals;
+      s += " · точность сигналов "+sg.hits+"/"+sg.settled+" ("+((sg.hitRate||0)*100).toFixed(0)+"%)"
+        +" ср.выигрыш "+(sg.avgGainPct||0).toFixed(1)+"% ср.проигрыш "+(sg.avgLossPct||0).toFixed(1)+"%"
+        +(sg.open?" · открыто "+sg.open:"");
+    }
     if(rk.halted){ s = "⛔ "+(rk.reason||"Остановлен на день")+". Новые покупки не открываются. "+s; el.style.color="var(--bs-danger)"; }
     else if(rk.errHalted){ s = "⚠️ Пауза новых входов: "+(rk.errReason||"ошибки заявок подряд")+". "+s; el.style.color="var(--bs-warning)"; }
     else { el.style.color=""; }

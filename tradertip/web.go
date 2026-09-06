@@ -116,6 +116,7 @@ type dashboard struct {
 	interval  int
 	history   int
 	trendBars int // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
+	htfBars   int // старший таймфрейм (MTF): SMA(N) по дневным закрытиям, 0 — выключен
 	buyBuf    float64
 	sellBuf   float64
 	addr      string
@@ -130,7 +131,7 @@ type dashboard struct {
 }
 
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
-	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars int, buyBuf, sellBuf float64, addr string) *dashboard {
+	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, buyBuf, sellBuf float64, addr string) *dashboard {
 	return &dashboard{
 		stocks:    stocks,
 		client:    client,
@@ -144,6 +145,7 @@ func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Port
 		interval:  interval,
 		history:   history,
 		trendBars: trendBars,
+		htfBars:   htfBars,
 		buyBuf:    buyBuf,
 		sellBuf:   sellBuf,
 		addr:      addr,
@@ -218,7 +220,18 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Error: err.Error()}
 				return
 			}
-			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars)
+			// Старший таймфрейм (MTF): дневные закрытия для фильтра направления новых входов.
+			var htfCloses []float64
+			if d.htfBars > 0 && d.interval < 1440 {
+				if daily, derr := d.client.Candles(ctx, s.Ticker, 1440,
+					time.Now().AddDate(0, 0, -400), time.Now()); derr == nil {
+					htfCloses = make([]float64, len(daily))
+					for j, dc := range daily {
+						htfCloses[j] = dc.Close
+					}
+				}
+			}
+			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses)
 		}(i, s)
 	}
 	wg.Wait()
@@ -726,6 +739,9 @@ type riskResp struct {
 	PerTradeRisk float64 `json:"perTradeRisk"`
 	Intraday     bool    `json:"intraday"`               // включён внутридневной режим
 	IntradayNote string  `json:"intradayNote,omitempty"` // человекочитаемая строка режима
+
+	// Signals — forward-метрики качества сигналов (точность/средний выигрыш/проигрыш).
+	Signals SignalsMetrics `json:"signals,omitempty"`
 }
 
 func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
@@ -750,6 +766,9 @@ func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
 	if iday := d.eng.Intraday(); iday != nil && iday.Config().Enabled {
 		resp.Intraday = true
 		resp.IntradayNote = iday.Summary()
+	}
+	if tr := d.eng.SignalTracker(); tr != nil {
+		resp.Signals = tr.Metrics()
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
