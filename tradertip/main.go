@@ -82,6 +82,8 @@ func main() {
 	takeProfit := flag.Bool("takeprofit", false, "продавать также при достижении целевой цены")
 	maxShare := flag.Float64("max-share", 0.05, "максимальная доля свободного капитала на одну бумагу")
 	shortFlag := flag.Bool("short", false, "разрешить маржинальную торговлю/шорты: открывать короткую позицию по сильной рекомендации продажи без бумаги (в т.ч. бэктест)")
+	livePriceFlag := flag.Bool("live-price", true, "при выставлении заявки дотаскивать лимитную цену до живой биржевой котировки (best ask/bid), если расчётная цена из свечей не пересекает спред; при недоступности L1 — расчётная цена")
+	maxOrderErrors := flag.Int("max-order-errors", 3, "после скольких подряд идущих ошибок размещения заявок брокером приостановить новые входы (0 — выключить)")
 	shortLeverage := flag.Float64("short-leverage", 1.0, "плечо при открытии шорта (маржа = notional/плечо)")
 	figiCache := flag.String("figi-cache", "figi_cache.json", "файл кэша FIGI (пусто → без кэша)")
 	journalPath := flag.String("journal", "journal.json", "файл журнала автоторговли")
@@ -276,15 +278,17 @@ func main() {
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit: *takeProfit,
-		Cooldown:   *cooldown,
-		MaxShare:   *maxShare,
-		Trailing:   *trailFlag,
-		MinStopPct: *minStopPct,
-		Manual:     *executeMode != "auto",
-		TrendBars:  *trendFilter,
-		Short:      *shortFlag,
-		Leverage:   *shortLeverage,
+		TakeProfit:     *takeProfit,
+		Cooldown:       *cooldown,
+		MaxShare:       *maxShare,
+		Trailing:       *trailFlag,
+		MinStopPct:     *minStopPct,
+		Manual:         *executeMode != "auto",
+		TrendBars:      *trendFilter,
+		Short:          *shortFlag,
+		Leverage:       *shortLeverage,
+		LivePrice:      *livePriceFlag,
+		MaxOrderErrors: *maxOrderErrors,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем

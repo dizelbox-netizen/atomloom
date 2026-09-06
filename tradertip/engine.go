@@ -64,6 +64,15 @@ type EngineConfig struct {
 	Short bool
 	// Leverage — плечо при открытии шорта (маржа = notional/Leverage). 0 → 1.
 	Leverage float64
+	// LivePrice — при выставлении заявки дотаскивать лимитную цену до живой
+	// биржевой котировки (лучшего ask для покупки / лучшего bid для продажи),
+	// если расчётная цена из свечей не пересекает спред. Если живая котировка
+	// недоступна (ErrNoLiveQuote) — используется расчётная цена.
+	LivePrice bool
+	// MaxOrderErrors — после скольких подряд идущих ошибок размещения заявок
+	// брокером приостановить НОВЫЕ входы (аналог «Max not hedged» из «Викинга»).
+	// 0 — выключено (никогда не паузить). Защитные продажи/стопы не блокируются.
+	MaxOrderErrors int
 }
 
 // PendingOrder — заявка, предложенная движком (в ручном режиме — на
@@ -113,6 +122,12 @@ type Engine struct {
 	lastBuyAt time.Time            // момент последней заявки на покупку (глобальный лимит 1/мин)
 	pending   []*PendingOrder      // предложенные/обработанные заявки текущей сессии
 	nextOrdID int
+	// Защита от «тихой» автопоражения: счётчик подряд идущих ошибок размещения
+	// заявок брокером. При превышении MaxOrderErrors новые входы паузируются
+	// (самовосстанавливается после успешной заявки).
+	errStreak     int
+	errHalted     bool
+	errHaltReason string
 
 	// Учёт реализованной прибыли/убытка по сделкам (avg-cost) и самообучаемый анализатор.
 	trades     *trades.Store         // хранилище закрытых сделок (nil → не вести P/L)
@@ -735,6 +750,15 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 				}
 				continue
 			}
+			// Пауза входов из-за подряд идущих ошибок размещения заявок брокером
+			// («Max not hedged»): новые входы не предлагаются, пока связь/брокер не
+			// восстановится (успешная заявка снимает паузу). Защитные выходы не трогаем.
+			if e.cfg.MaxOrderErrors > 0 {
+				if halted, why := e.ErrHalted(); halted {
+					log.Printf("[engine] пропуск %s %s: пауза входов — %s", a.Ticker, arrow(a.IsBuy), why)
+					continue
+				}
+			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
 			// вне зоны запрета перед закрытием.
 			if e.iday != nil {
@@ -1278,6 +1302,41 @@ func (e *Engine) buyAllowed() bool {
 	return false
 }
 
+// noteOrderError учитывает ещё одну ошибку размещения заявки брокером: при
+// превышении MaxOrderErrors приостанавливает НОВЫЕ входы (защита от «тихой»
+// автопоражения при сбое подключения/недоступности маржиналки).
+func (e *Engine) noteOrderError(a Action) {
+	limit := e.cfg.MaxOrderErrors
+	if limit <= 0 {
+		return // защита выключена
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.errStreak++
+	if e.errStreak >= limit {
+		e.errHalted = true
+		e.errHaltReason = fmt.Sprintf("N ошибок заявок подряд (%d ≥ %d) — пауза новых входов", e.errStreak, limit)
+		log.Printf("[engine] ВНИМАНИЕ: %s", e.errHaltReason)
+	}
+}
+
+// clearOrderErrors сбрасывает счётчик ошибок и снимает паузу входов после
+// успешного размещения заявки (самовосстановление при восстановлении связи).
+func (e *Engine) clearOrderErrors() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.errStreak = 0
+	e.errHalted = false
+	e.errHaltReason = ""
+}
+
+// ErrHalted возвращает состояние паузы входов из-за ошибок заявок (для UI/рисков).
+func (e *Engine) ErrHalted() (bool, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.errHalted, e.errHaltReason
+}
+
 // propose добавляет заявку в список «предложенных» (вручную на подтверждение).
 // Если для того же тикера и направления уже есть предложенная заявка, она
 // обновляется (а не дублируется), чтобы движок не плодил одинаковые заявки.
@@ -1522,11 +1581,36 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 }
 
 // place выставляет заявку на брокерский счёт через API и отслеживает её: создаёт
+// livePriceLift дотаскивает лимитную цену заявки до живой биржевой котировки
+// («lift to fill»): если расчётный прогноз из свечей не пересекает реальный спред,
+// покупку поднимаем до лучшего ask, продажу опускаем до лучшего bid — так заявка
+// реально исполнится. Улучшает вероятность исполнения при минимальной деградации
+// цены (лучше цена не становится хуже гарантированного уровня). Рыночные заявки
+// (Price<=0) и недоступность L1 (ErrNoLiveQuote) не трогаем.
+func (e *Engine) livePriceLift(a Action) Action {
+	if !e.cfg.LivePrice || a.Price <= 0 {
+		return a
+	}
+	q, err := e.br.Quote(a.Ticker)
+	if err != nil {
+		return a // живой котировки нет (paper/moex) — используем расчётную цену
+	}
+	if a.IsBuy && q.Ask > a.Price {
+		a.Price = q.Ask
+	} else if !a.IsBuy && q.Bid > 0 && q.Bid < a.Price {
+		a.Price = q.Bid
+	}
+	return a
+}
+
 // (или обновляет, если передан ref) запись в списке заявок с фактическим статусом
 // исполнения, сообщённым брокером, и фиксирует событие в журнале. Возвращает ошибку
 // брокера, если заявку не удалось выставить (запись в списке и журнале всё равно
 // фиксируется со статусом ошибки).
 func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
+	// Живые bid/offer (L1): дотаскиваем лимитную цену до лучшей биржевой цены,
+	// если расчётный прогноз не пересекает реальный спред (см. livePriceLift).
+	a = e.livePriceLift(a)
 	debugf("создаю заявку на %s %s %d шт по %.2f (причина: %s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 	// Блок исполнения: цена исполнения с учётом спреда/скольжения и комиссия.
 	fill, fung := e.cost.TotalCost(a.Price, a.Shares, a.IsBuy)
@@ -1546,8 +1630,11 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		e.record(a, ref, statusError, "", errText)
 		log.Printf("[engine] ошибка %s %s: %v", arrow(a.IsBuy), a.Ticker, err)
 		e.jn.Add(ent)
+		e.noteOrderError(a)
 		return err
 	}
+	// Успешное размещение — сбрасываем счётчик подряд идущих ошибок (восстановление).
+	e.clearOrderErrors()
 	brokerID := ""
 	st := statusFilled
 	if o != nil {
@@ -1703,3 +1790,8 @@ func (p *paperBroker) CancelOrder(string) error { return nil }
 func (p *paperBroker) WorkingOrders() ([]broker.Order, error) { return nil, nil }
 
 func (p *paperBroker) Lot(string) int { return 1 }
+
+// Quote — «бумажный» портфель живого L1 не даёт: считаем в движке по свечам MOEX.
+func (p *paperBroker) Quote(string) (broker.Quote, error) {
+	return broker.Quote{}, broker.ErrNoLiveQuote
+}

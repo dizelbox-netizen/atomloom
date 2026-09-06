@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -148,6 +149,10 @@ type fakeBroker struct {
 	positions   []broker.Position
 	balance     float64
 	working     []broker.Order
+	bid, ask    float64 // живая котировка L1 (0 → ErrNoLiveQuote)
+	quoteErr    error   // принудительная ошибка котировки
+	buyErr      error   // принудительная ошибка размещения покупки
+	sellErr     error   // принудительная ошибка размещения продажи
 }
 
 func (f *fakeBroker) Name() string                        { return "fake" }
@@ -158,16 +163,31 @@ func (f *fakeBroker) Positions() ([]broker.Position, error) {
 func (f *fakeBroker) Balance() (float64, error) { return f.balance, nil }
 func (f *fakeBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
 	f.buys++
+	if f.buyErr != nil {
+		return nil, f.buyErr
+	}
 	return &broker.Order{ID: "b1", Ticker: t, IsBuy: true, Shares: s, Price: p, Status: broker.StatusFilled}, nil
 }
 func (f *fakeBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
 	f.sells++
+	if f.sellErr != nil {
+		return nil, f.sellErr
+	}
 	return &broker.Order{ID: "s1", Ticker: t, Shares: s, Price: p, Status: broker.StatusFilled}, nil
 }
 func (f *fakeBroker) OrderStatus(string) (string, error)     { return broker.StatusFilled, nil }
 func (f *fakeBroker) CancelOrder(string) error               { f.cancels++; return nil }
 func (f *fakeBroker) WorkingOrders() ([]broker.Order, error) { return f.working, nil }
 func (f *fakeBroker) Lot(string) int                         { return 1 }
+func (f *fakeBroker) Quote(string) (broker.Quote, error) {
+	if f.quoteErr != nil {
+		return broker.Quote{}, f.quoteErr
+	}
+	if f.bid <= 0 || f.ask <= 0 {
+		return broker.Quote{}, broker.ErrNoLiveQuote
+	}
+	return broker.Quote{Bid: f.bid, Ask: f.ask}, nil
+}
 
 // TestBuyRateLimit — глобальный лимит «не более одной заявки на покупку в минуту»:
 // первая покупка резервирует слот, вторая заявка в ту же минуту блокируется, после
@@ -1081,5 +1101,113 @@ func TestDecideShortNoOpenWhenUptrend(t *testing.T) {
 	cfg := EngineConfig{Short: true, TrendBars: 100}
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now()); len(acts) != 0 {
 		t.Fatalf("при нисходящего тренде шорт не открывается, got %+v", acts)
+	}
+}
+
+// TestLivePriceLiftFill — живая котировка L1 «дотаскивает» лимитную цену до
+// лучшей биржевой, если расчётный прогноз не пересекает спред; не трогает цену,
+// если котировка недоступна/рыночная заявка/уже выгоднее.
+func TestLivePriceLiftFill(t *testing.T) {
+	mk := func(bid, ask float64, buyErr error) *fakeBroker {
+		return &fakeBroker{bid: bid, ask: ask}
+	}
+	// Покупка: расчётная лимитка (100) ниже ask (110) → поднимаем до ask.
+	fb := mk(99, 110, nil)
+	eng := NewEngine(EngineConfig{LivePrice: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	got := eng.livePriceLift(Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100})
+	if got.Price != 110 {
+		t.Fatalf("покупка должна быть поднята до ask 110, got %.2f", got.Price)
+	}
+
+	// Покупка уже выше ask (120) → не трогаем (и так пересекает спред).
+	fb2 := mk(99, 110, nil)
+	eng2 := NewEngine(EngineConfig{LivePrice: true}, fb2, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	got = eng2.livePriceLift(Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 120})
+	if got.Price != 120 {
+		t.Fatalf("покупка выше ask не должна меняться, got %.2f", got.Price)
+	}
+
+	// Продажа: расчётный лимит (100) выше bid (80) → опускаем до bid.
+	fb3 := mk(80, 90, nil)
+	eng3 := NewEngine(EngineConfig{LivePrice: true}, fb3, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	got = eng3.livePriceLift(Action{Ticker: "SBER", IsBuy: false, Shares: 1, Price: 100})
+	if got.Price != 80 {
+		t.Fatalf("продажа должна быть опущена до bid 80, got %.2f", got.Price)
+	}
+
+	// L1 недоступен (paper/moex) → используем расчётную цену как есть.
+	fb4 := &fakeBroker{} // bid/ask = 0 → ErrNoLiveQuote
+	eng4 := NewEngine(EngineConfig{LivePrice: true}, fb4, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	got = eng4.livePriceLift(Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100})
+	if got.Price != 100 {
+		t.Fatalf("без котировки цена не должна меняться, got %.2f", got.Price)
+	}
+
+	// LivePrice выключен → L1 не применяется.
+	fb5 := mk(99, 110, nil)
+	eng5 := NewEngine(EngineConfig{LivePrice: false}, fb5, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	got = eng5.livePriceLift(Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100})
+	if got.Price != 100 {
+		t.Fatalf("при выключенном LivePrice цена не должна меняться, got %.2f", got.Price)
+	}
+
+	// Рыночная заявка (Price<=0) → не трогаем даже с котировкой.
+	fb6 := mk(99, 110, nil)
+	eng6 := NewEngine(EngineConfig{LivePrice: true}, fb6, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	got = eng6.livePriceLift(Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 0})
+	if got.Price != 0 {
+		t.Fatalf("рыночная заявка не должна получать лимит от L1, got %.2f", got.Price)
+	}
+}
+
+// TestErrStreakHaltsAfterMaxAndResets — после MaxOrderErrors подряд идущих ошибок
+// заявок пауза входов включается, а успешная заявка её снимает.
+func TestErrStreakHaltsAfterMaxAndResets(t *testing.T) {
+	// 2 ошибки подряд → пауза (порог = 2).
+	fb := &fakeBroker{buyErr: errors.New("брокер недоступен")}
+	eng := NewEngine(EngineConfig{MaxOrderErrors: 2}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100, Reason: "тест"}
+	if err := eng.place(context.Background(), act, nil); err == nil {
+		t.Fatal("первая заявка должна упасть")
+	}
+	if h, _ := eng.ErrHalted(); h {
+		t.Fatalf("одна ошибка не должна паузить входы")
+	}
+	if err := eng.place(context.Background(), act, nil); err == nil {
+		t.Fatal("вторая заявка должна упасть")
+	}
+	if h, why := eng.ErrHalted(); !h {
+		t.Fatalf("после %d ошибок входы должны паузироваться (why=%q)", 2, why)
+	}
+	// Успешная заявка (снимаем buyErr) → сброс, пауза снята.
+	fb.buyErr = nil
+	if err := eng.place(context.Background(), act, nil); err != nil {
+		t.Fatalf("успешная заявка не должна упасть: %v", err)
+	}
+	if h, _ := eng.ErrHalted(); h {
+		t.Fatal("успешная заявка должна снять паузу входов")
+	}
+}
+
+// TestPaperBrokerNoLiveQuote — «бумажный» брокер живого L1 не даёт: движок
+// откатывается на расчётную цену из свечей.
+func TestPaperBrokerNoLiveQuote(t *testing.T) {
+	p := &paperBroker{pf: newTestPortfolio(t)}
+	if _, err := p.Quote("SBER"); err != broker.ErrNoLiveQuote {
+		t.Fatalf("paper должен вернуть ErrNoLiveQuote, got %v", err)
+	}
+}
+
+// TestErrStreakDisabledWhenZero — MaxOrderErrors=0 отключает защиту: ошибки
+// не ведут к паузе входов.
+func TestErrStreakDisabledWhenZero(t *testing.T) {
+	fb := &fakeBroker{buyErr: errors.New("сбой")}
+	eng := NewEngine(EngineConfig{MaxOrderErrors: 0}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100, Reason: "тест"}
+	for i := 0; i < 5; i++ {
+		_ = eng.place(context.Background(), act, nil)
+	}
+	if h, _ := eng.ErrHalted(); h {
+		t.Fatal("при MaxOrderErrors=0 ошибки не должны паузить входы")
 	}
 }

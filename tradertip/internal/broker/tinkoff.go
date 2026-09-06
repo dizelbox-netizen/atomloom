@@ -42,6 +42,7 @@ type Tinkoff struct {
 	orders      *investgo.OrdersServiceClient
 	operations  *investgo.OperationsServiceClient
 	sandboxSvc  *investgo.SandboxServiceClient
+	marketData  *investgo.MarketDataServiceClient
 
 	mu     sync.RWMutex
 	figis  map[string]figiInfo
@@ -92,6 +93,7 @@ func NewTinkoff(ctx context.Context, cfg TinkoffConfig) (*Tinkoff, error) {
 		orders:      client.NewOrdersServiceClient(),
 		operations:  client.NewOperationsServiceClient(),
 		sandboxSvc:  client.NewSandboxServiceClient(),
+		marketData:  client.NewMarketDataServiceClient(),
 	}
 	for _, r := range cfg.Watchlist {
 		t.pairs[r.Ticker] = r
@@ -251,6 +253,31 @@ func (t *Tinkoff) Lot(ticker string) int {
 		return 0
 	}
 	return info.lot
+}
+
+// Quote возвращает живую котировку уровня L1 (лучшие bid/ask) по инструменту из
+// биржевого стакана. Если FIGI не известен, стакан пуст или запрос упал — возвращает
+// broker.ErrNoLiveQuote: движок тогда использует расчётную цену из свечей MOEX.
+func (t *Tinkoff) Quote(ticker string) (Quote, error) {
+	info, err := t.figiFor(ticker)
+	if err != nil {
+		return Quote{}, ErrNoLiveQuote
+	}
+	ob, err := t.marketData.GetOrderBook(info.figi, 1)
+	if err != nil {
+		return Quote{}, ErrNoLiveQuote
+	}
+	q := Quote{}
+	if len(ob.GetOrderBookResponse.GetAsks()) > 0 {
+		q.Ask = quotationToFloat(ob.GetOrderBookResponse.GetAsks()[0].GetPrice())
+	}
+	if len(ob.GetOrderBookResponse.GetBids()) > 0 {
+		q.Bid = quotationToFloat(ob.GetOrderBookResponse.GetBids()[0].GetPrice())
+	}
+	if q.Ask <= 0 || q.Bid <= 0 {
+		return Quote{}, ErrNoLiveQuote
+	}
+	return q, nil
 }
 
 func (t *Tinkoff) Buy(ticker string, shares int, limit float64) (*Order, error) {

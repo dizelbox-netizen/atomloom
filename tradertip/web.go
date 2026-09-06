@@ -718,7 +718,9 @@ func tradeStatus(eng *Engine, marketOpen bool) string {
 type riskResp struct {
 	Halted       bool    `json:"halted"` // робот остановлен до конца дня
 	Reason       string  `json:"reason,omitempty"`
-	DayPnL       float64 `json:"dayPnl"` // дневная просадка/прибыль, доля
+	ErrHalted    bool    `json:"errHalted"`           // пауза новых входов из-за ошибок заявок
+	ErrReason    string  `json:"errReason,omitempty"` // причина паузы входов по ошибкам
+	DayPnL       float64 `json:"dayPnl"`              // дневная просадка/прибыль, доля
 	MaxDailyLoss float64 `json:"maxDailyLoss"`
 	MaxPosShare  float64 `json:"maxPosShare"`
 	PerTradeRisk float64 `json:"perTradeRisk"`
@@ -734,9 +736,12 @@ func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	st := d.eng.RiskState()
 	cfg := d.eng.RiskConfig()
+	eh, eReason := d.eng.ErrHalted()
 	resp := riskResp{
 		Halted:       st.Halted,
 		Reason:       st.HaltReason,
+		ErrHalted:    eh,
+		ErrReason:    eReason,
 		DayPnL:       st.DayPnL,
 		MaxDailyLoss: cfg.MaxDailyLoss,
 		MaxPosShare:  cfg.MaxPosShare,

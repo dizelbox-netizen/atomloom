@@ -7,6 +7,7 @@
 package broker
 
 import (
+	"errors"
 	"math"
 
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
@@ -21,6 +22,19 @@ type Position struct {
 	Qty      int     `json:"qty"`
 	AvgPrice float64 `json:"avgPrice"` // средневзвешенная цена покупки
 }
+
+// Quote — лучшие цены спроса и предложения (уровень L1) по инструменту.
+// Bid — лучшая цена покупки (какой максимум готовы заплатить покупатели),
+// Ask — лучшая цена продажи (минимум, за который готовы продать).
+type Quote struct {
+	Bid float64
+	Ask float64
+}
+
+// ErrNoLiveQuote — брокер/инструмент не даёт живой котировки уровня L1
+// (например, «бумажный» портфель или инструмент вне торговли). Движок в этом
+// случае откатывается на расчётную цену из свечей.
+var ErrNoLiveQuote = errors.New("живая котировка недоступна")
 
 // Account — брокерский счёт.
 type Account struct {
@@ -86,6 +100,10 @@ type Broker interface {
 	// Lot — размер лота бумаги в штуках (для расчёта количества заявки).
 	// У бумажного брокера всегда 1.
 	Lot(ticker string) int
+	// Quote — живая котировка уровня L1 (лучшие bid/offer) по тикеру.
+	// ErrNoLiveQuote — если инструмент/брокер живую котировку не даёт
+	// (движок тогда использует расчётную цену из свечей).
+	Quote(ticker string) (Quote, error)
 }
 
 // moneyToFloat переводит MoneyValue (units + nano) в float64 рублей.

@@ -577,6 +577,7 @@ async function loadRisk(){
       +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"% · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
     if(rk.intraday){ s += " · "+ (rk.intradayNote||"внутридневной режим включён"); }
     if(rk.halted){ s = "⛔ "+(rk.reason||"Остановлен на день")+". Новые покупки не открываются. "+s; el.style.color="var(--bs-danger)"; }
+    else if(rk.errHalted){ s = "⚠️ Пауза новых входов: "+(rk.errReason||"ошибки заявок подряд")+". "+s; el.style.color="var(--bs-warning)"; }
     else { el.style.color=""; }
     el.textContent = s;
   }catch(e){ el.textContent="недоступно"; }
