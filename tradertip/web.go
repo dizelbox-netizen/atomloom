@@ -112,15 +112,16 @@ type dashboard struct {
 
 	account string // идентификатор счёта --account, с которым работает программа
 
-	refresh   time.Duration
-	interval  int
-	history   int
-	trendBars int // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
-	htfBars   int // старший таймфрейм (MTF): SMA(N) по дневным закрытиям, 0 — выключен
-	buyBuf    float64
-	sellBuf   float64
-	addr      string
-	ctx       context.Context
+	refresh    time.Duration
+	interval   int
+	history    int
+	trendBars  int  // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
+	htfBars    int  // старший таймфрейм (MTF): SMA(N) по дневным закрытиям, 0 — выключен
+	inverseVol bool // риск-парити: распределять капитал обратно волатильности
+	buyBuf     float64
+	sellBuf    float64
+	addr       string
+	ctx        context.Context
 
 	mu          sync.RWMutex
 	quotes      []Quote
@@ -131,25 +132,26 @@ type dashboard struct {
 }
 
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
-	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, buyBuf, sellBuf float64, addr string) *dashboard {
+	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, inverseVol bool, buyBuf, sellBuf float64, addr string) *dashboard {
 	return &dashboard{
-		stocks:    stocks,
-		client:    client,
-		ind:       ind,
-		pf:        pf,
-		br:        br,
-		jn:        jn,
-		eng:       eng,
-		account:   account,
-		refresh:   time.Duration(refreshSec) * time.Second,
-		interval:  interval,
-		history:   history,
-		trendBars: trendBars,
-		htfBars:   htfBars,
-		buyBuf:    buyBuf,
-		sellBuf:   sellBuf,
-		addr:      addr,
-		histCache: make(map[string]histEntry),
+		stocks:     stocks,
+		client:     client,
+		ind:        ind,
+		pf:         pf,
+		br:         br,
+		jn:         jn,
+		eng:        eng,
+		account:    account,
+		refresh:    time.Duration(refreshSec) * time.Second,
+		interval:   interval,
+		history:    history,
+		trendBars:  trendBars,
+		htfBars:    htfBars,
+		inverseVol: inverseVol,
+		buyBuf:     buyBuf,
+		sellBuf:    sellBuf,
+		addr:       addr,
+		histCache:  make(map[string]histEntry),
 	}
 }
 
@@ -239,8 +241,8 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
 	// шорт-продажу) — см. finalize.
-	quotes, freeCapital := finalize(quotes, d.pf, shortOn, risk.MarketOpen(time.Now()))
-	allocateShorts(quotes, d.pf.GetDeposit(), d.engLeverage())
+	quotes, freeCapital := finalize(quotes, d.pf, shortOn, risk.MarketOpen(time.Now()), d.inverseVol)
+	allocateShorts(quotes, d.pf.GetDeposit(), d.engLeverage(), d.inverseVol)
 	d.mu.Lock()
 	d.quotes = quotes
 	d.freeCapital = freeCapital

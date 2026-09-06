@@ -57,6 +57,10 @@ type Quote struct {
 	// Volatility — реализованная волатильность, % (среднедневное движение цены).
 	Volatility float64 `json:"volatility,omitempty"`
 
+	// RVOL — относительный объём: сумма объёма последних k свечей к предыдущим k.
+	// >1 — повышенная активность/подтверждение пробоя (Scanz, TrendSpider).
+	RVOL float64 `json:"rvol,omitempty"`
+
 	// Indicators — значения всех 14 индикаторов-компонентов композита на текущем
 	// баре (порядок см. strategy.compositeNames). Фиксируются при входе в сделку
 	// и служат признаками для самообучаемой модели.
@@ -128,6 +132,20 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		q.ShortStop = roundPrice(last * (1 + 2*v))
 		q.ShortCover = roundPrice(last * (1 - 3*v))
 	}
+	// Относительный объём (RVOL): сумма объёма последних k свечей к предыдущим k.
+	if len(cs) >= 12 {
+		k := 5
+		recent, earlier := 0.0, 0.0
+		for _, c := range cs[len(cs)-k:] {
+			recent += c.Volume
+		}
+		for _, c := range cs[len(cs)-2*k : len(cs)-k] {
+			earlier += c.Volume
+		}
+		if earlier > 0 {
+			q.RVOL = recent / earlier
+		}
+	}
 	// Трендовый фильтр новых входов (не «ловить падающие ножи»): цена выше SMA(trendBars).
 	// При trendBars==0 или недостатке данных фильтр считается разрешённым.
 	q.TrendOK = true
@@ -174,7 +192,8 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 // (покупка лонг и шорт-продажа) не предлагаются: их сигнал гасится в «держать» —
 // по рекомендации не формируется заявка на вход, пока биржа закрыта.
 // Выходы (продажа имеющегося, покрытие шорта) остаются доступными.
-func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen bool) ([]Quote, float64) {
+// inverseVol — распределять капитал обратно пропорционально волатильности (риск-парити).
+func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVol bool) ([]Quote, float64) {
 	positions := pf.Snapshot()
 	deposit := pf.GetDeposit()
 
@@ -226,7 +245,7 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen bool) ([]Q
 	if freeCapital < 0 {
 		freeCapital = 0
 	}
-	return allocateBuys(quotes, deposit, freeCapital), freeCapital
+	return allocateBuys(quotes, deposit, freeCapital, inverseVol), freeCapital
 }
 
 func avgFor(positions []Position, ticker string) float64 {
@@ -241,7 +260,15 @@ func avgFor(positions []Position, ticker string) float64 {
 // allocateBuys распределяет свободный капитал между бумагами с сигналом ПОКУПАТЬ.
 // Вес бумаги равен её композитному баллу (сильный сигнал → больше денег), но не
 // более maxBasketShare от депозита на одну бумагу — диверсификация.
-func allocateBuys(quotes []Quote, deposit, freeCapital float64) []Quote {
+// При inverseVol вес делится на (0.5 + волатильность%): риск-парити отдаёт больше
+// низковолатильным бумагам при сопоставимой силе сигнала (Composer).
+func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool) []Quote {
+	weight := func(q *Quote) float64 {
+		if inverseVol && q.Volatility > 0 {
+			return q.Score / (0.5 + q.Volatility)
+		}
+		return q.Score
+	}
 	type cand struct {
 		idx int
 		w   float64
@@ -252,7 +279,7 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64) []Quote {
 		if q.Error != "" || q.Signal != strategy.Buy || q.Score <= 0 {
 			continue
 		}
-		cands = append(cands, cand{idx: i, w: q.Score})
+		cands = append(cands, cand{idx: i, w: weight(q)})
 	}
 	if len(cands) == 0 || freeCapital <= 0 {
 		return quotes
@@ -276,9 +303,16 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64) []Quote {
 // без позиции с сильной рекомендацией продажи, Score<0). Зеркало allocateBuys:
 // вес равен модулю балла, а лимит на одну бумагу — maxBasketShare от депозита,
 // умноженный на плечо (маржа = notional/плечо). Заполняет ShortBudget (руб.).
-func allocateShorts(quotes []Quote, deposit, leverage float64) []Quote {
+func allocateShorts(quotes []Quote, deposit, leverage float64, inverseVol bool) []Quote {
 	if leverage <= 0 {
 		leverage = 1
+	}
+	weight := func(q *Quote) float64 {
+		w := -q.Score
+		if inverseVol && q.Volatility > 0 {
+			w = -q.Score / (0.5 + q.Volatility)
+		}
+		return w
 	}
 	type cand struct {
 		idx int
@@ -290,7 +324,7 @@ func allocateShorts(quotes []Quote, deposit, leverage float64) []Quote {
 		if q.Error != "" || q.Signal != strategy.Sell || q.Held != 0 || q.Score >= 0 {
 			continue
 		}
-		cands = append(cands, cand{idx: i, w: -q.Score})
+		cands = append(cands, cand{idx: i, w: weight(q)})
 	}
 	if len(cands) == 0 {
 		return quotes

@@ -153,3 +153,74 @@ func TestCompositeNoNaN(t *testing.T) {
 		}
 	}
 }
+
+// Кворум (StockHero): сигнал требует согласия минимум MinAgree сильных компонентов;
+// иначе даже устойчивый восходящий тренд не даёт Buy при высоком пороге согласия.
+func TestQuorumRequiresAgreement(t *testing.T) {
+	moves := []float64{1.2, -0.6, 1.0, -0.5, 1.1, -0.7}
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += moves[i%len(moves)]
+		prices = append(prices, p)
+	}
+	cs := candlesOf(prices)
+
+	// По умолчанию (кворум выключен) — устойчивый Buy.
+	c := NewComposite()
+	if sig, _ := c.SignalCandles(cs); sig != Buy {
+		t.Fatalf("ожидали Buy при выключенном кворуме, получили %v", sig)
+	}
+	// С жёстким кворумом (должны согласиться ВСЕ компоненты) — сигнал гасится: не все
+	// 14 индикаторов дают сильный сигнал в одну сторону.
+	strict := NewComposite()
+	strict.MinAgree = 14
+	if sig, _ := strict.SignalCandles(cs); sig != Hold {
+		t.Fatalf("при строгом кворуме ожидали Hold, получили %v", sig)
+	}
+}
+
+// Вето (StockHero): обязательный компонент должен согласоваться с направлением.
+func TestVetoAgreesOnSameTrend(t *testing.T) {
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += 0.6
+		prices = append(prices, p)
+	}
+	cs := candlesOf(prices)
+	c := NewComposite()
+	c.Veto = "тренд"
+	// На восходящем тренде компонент «тренд» согласен — Buy сохраняется.
+	if sig, _ := c.SignalCandles(cs); sig != Buy {
+		t.Fatalf("с согласным вето «тренд» ожидали Buy, получили %v", sig)
+	}
+}
+
+// Неизвестное имя вето игнорируется — поведение как по умолчанию (без паники).
+func TestVetoUnknownIgnored(t *testing.T) {
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += 0.6
+		prices = append(prices, p)
+	}
+	cs := candlesOf(prices)
+	c := NewComposite()
+	c.Veto = "нет-такого-компонента"
+	if sig, _ := c.SignalCandles(cs); sig != Buy {
+		t.Fatalf("неизвестное вето не должно менять сигнал, получили %v", sig)
+	}
+	if c.vetoIndex() != -1 {
+		t.Fatalf("vetoIndex неизвестного компонента должен быть -1")
+	}
+}
+
+// candlesOf строит свечные ряды из цен закрытия.
+func candlesOf(prices []float64) []Candle {
+	cs := make([]Candle, len(prices))
+	for i, pr := range prices {
+		cs[i] = Candle{High: pr, Low: pr, Close: pr, Volume: 100}
+	}
+	return cs
+}

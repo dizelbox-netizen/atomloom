@@ -33,6 +33,18 @@ type Composite struct {
 
 	BuyThr  float64 // балл >= BuyThr → ПОКУПАТЬ
 	SellThr float64 // балл <= -SellThr → ПРОДАВАТЬ
+
+	// Кворум голосов индикаторов (StockHero): 0 — выключено. При MinAgree>0 сигнал Buy
+	// засчитывается, только если минимум MinAgree компонентов показали балл >= AgreeThr
+	// (Sell — если <= -AgreeThr). Это фильтрует сигналы, усреднённые из слабого
+	// большинства, требуя согласия по-настоящему сильных компонентов.
+	MinAgree int
+	AgreeThr float64
+
+	// Veto — имя обязательного компонента (из compositeNames, например «тренд»),
+	// который обязан согласоваться с направлением: без него вход не засчитывается,
+	// даже если все остальные согласны. "" — выключено.
+	Veto string
 }
 
 // compositeNames — порядок и имена компонентов, соответствующий compositeScores().
@@ -50,7 +62,23 @@ func NewComposite() *Composite {
 		// Небольшой порог: возврат к среднему (Боллинджер) и осцилляторы выступают
 		// противовесом трендовым компонентам, частично гася их.
 		BuyThr: 0.15, SellThr: 0.15,
+		// По умолчанию кворум и вето выключены — поведение «равновесное среднее» сохраняется.
+		MinAgree: 0, AgreeThr: 0.5, Veto: "",
 	}
+}
+
+// vetoIndex возвращает индекс обязательного компонента Veto в compositeNames
+// (или -1, если Veto пуст/не найден).
+func (c *Composite) vetoIndex() int {
+	if c.Veto == "" {
+		return -1
+	}
+	for i, n := range compositeNames {
+		if n == c.Veto {
+			return i
+		}
+	}
+	return -1
 }
 
 // need возвращает минимальное число свечей для расчёта ценовых компонентов.
@@ -133,11 +161,41 @@ func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
 		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(cs))
 	}
 	sc := c.ScoreCandles(cs)
+	votes := c.compositeScores(cs)
+	vi := c.vetoIndex()
+	// Число компонентов, согласных с направлением достаточно сильно (кворум).
+	pos, neg := 0, 0
+	for _, v := range votes {
+		if v >= c.AgreeThr {
+			pos++
+		}
+		if v <= -c.AgreeThr {
+			neg++
+		}
+	}
+	quorumBuy := pos >= c.MinAgree
+	quorumSell := neg >= c.MinAgree
 	sig := Hold
+	// Мандаторное вето (StockHero): обязательный компонент должен согласоваться с
+	// направлением, иначе вход не засчитываем даже при сильном среднем балле.
+	if vi >= 0 && vi < len(votes) {
+		switch {
+		case votes[vi] > 0.2 && sc >= c.BuyThr && quorumBuy:
+			sig = Buy
+		case votes[vi] < -0.2 && sc <= -c.SellThr && quorumSell:
+			sig = Sell
+		}
+		return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(cs))
+	}
+	// Без вето: кворум (если включён) либо обычный порог среднего балла.
 	switch {
-	case sc >= c.BuyThr:
+	case c.MinAgree > 0 && quorumBuy && sc >= c.BuyThr:
 		sig = Buy
-	case sc <= -c.SellThr:
+	case c.MinAgree > 0 && quorumSell && sc <= -c.SellThr:
+		sig = Sell
+	case c.MinAgree == 0 && sc >= c.BuyThr:
+		sig = Buy
+	case c.MinAgree == 0 && sc <= -c.SellThr:
 		sig = Sell
 	}
 	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(cs))

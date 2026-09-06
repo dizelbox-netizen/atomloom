@@ -51,7 +51,20 @@ type BasketParams struct {
 	Short bool
 	// Leverage — плечо при открытии шорта (маржа = notional/Leverage). 0 → 1.
 	Leverage float64
+
+	// Фильтры реального движка, перенесённые в корзинный прогон, чтобы честно
+	// настраивать на прибыль (все по умолчанию выключены). Кворум/вето композита
+	// сюда не выносятся — они приходят вместе со стратегией ind (NewComposite).
+	RVOLMin      float64 // RVOL-подтверждение входов: относительный объём (сумма последних 5 баров к предыдущим 5) >= порога; 0 — выкл
+	MaxPositions int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
+	MaxShorts    int     // лимит одновременных шортов; 0 — без ограничения
+	Rebalance    bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
+	TrimThresh   float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
+	InverseVol   bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
 }
+
+// maxBasketShare — верхний предел доли депозита на одну позицию (для ребаланс-тримма).
+const maxBasketShare = 0.05
 
 // BasketResult — итог корзинного прогона.
 type BasketResult struct {
@@ -226,6 +239,110 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			closePos(st, st.last, barIdx)
 		}
 	}
+	// counts — число одновременных длинных и коротких позиций.
+	counts := func() (int, int) {
+		lo, sh := 0, 0
+		for _, st := range stOf {
+			if st.qty > 0 {
+				lo++
+			} else if st.qty < 0 {
+				sh++
+			}
+		}
+		return lo, sh
+	}
+	// valueOf — текущая (грубая, по последней цене) стоимость позиции: |qty|·last.
+	valueOf := func(st *bpos) float64 {
+		if st.qty < 0 {
+			return float64(-st.qty) * st.last
+		}
+		return float64(st.qty) * st.last
+	}
+	// rvolOf — относительный объём последних 5 баров к предыдущим 5 внутри дня/истории.
+	// При недостатке данных возвращает 0 (вход блокируется RVOL-порогом, как в движке).
+	rvolOf := func(st *bpos) float64 {
+		n := len(st.candles)
+		if n < 12 {
+			return 0
+		}
+		recent, earlier := 0.0, 0.0
+		for _, c := range st.candles[n-5:] {
+			recent += c.Volume
+		}
+		for _, c := range st.candles[n-10 : n-5] {
+			earlier += c.Volume
+		}
+		if earlier <= 0 {
+			return 0
+		}
+		return recent / earlier
+	}
+	// trimPos режет позицию до targetQty (по знаку направления) частичным закрытием
+	// избытка по худшей цене исполнения; реализованную прибыль/убыток не считаем
+	// отдельной сделкой (чтобы не засорять win rate триммингом), но учитываем в P/L.
+	trimPos := func(st *bpos, targetQty, fill float64) {
+		if st.qty > 0 && targetQty < float64(st.qty) && targetQty >= 0 {
+			sell := float64(st.qty) - targetQty
+			realized := (fill-st.avg)*sell - st.avg*sell*p.Cost.CommissionPct - fill*sell*p.Cost.CommissionPct
+			cash += fill * sell
+			if realized >= 0 {
+				profit += realized
+			} else {
+				loss += -realized
+			}
+			st.qty = int(targetQty)
+			return
+		}
+		if st.qty < 0 && targetQty < float64(-st.qty) && targetQty >= 0 {
+			cover := float64(-st.qty) - targetQty
+			realized := (st.avg-fill)*cover - st.avg*cover*p.Cost.CommissionPct - fill*cover*p.Cost.CommissionPct
+			cash += realized
+			if realized >= 0 {
+				profit += realized
+			} else {
+				loss += -realized
+			}
+			st.qty = -int(targetQty)
+		}
+	}
+	// trimPortfolio — ребаланс-тримм на границе дня/конца истории: каждая позиция,
+	// чья доля депозита превышает maxBasketShare·TrimThresh, режется к целевому весу.
+	trimPortfolio := func(barIdx int) {
+		if !p.Rebalance || p.TrimThresh <= 0 {
+			return
+		}
+		dep := equityTotal()
+		if dep <= 0 {
+			return
+		}
+		targetVal := dep * maxBasketShare * p.TrimThresh
+		for k, st := range stOf {
+			if st.qty == 0 || st.last <= 0 {
+				continue
+			}
+			if v := valueOf(st); v <= targetVal {
+				continue
+			}
+			l := lotOf[k]
+			if l < 1 {
+				l = 1
+			}
+			over := int((valueOf(st)-targetVal)/st.last/float64(l)) * l
+			if over <= 0 {
+				continue
+			}
+			remaining := float64(st.qty)
+			if st.qty < 0 {
+				remaining = float64(-st.qty)
+			}
+			targetQty := remaining - float64(over)
+			fill := st.last * (1 - p.SellBias) // для шорта buyBias ниже
+			if st.qty < 0 {
+				fill = st.last * (1 + p.BuyBias)
+			}
+			trimPos(st, targetQty, fill)
+		}
+	}
 
 	for i, b := range bars {
 		st := stOf[b.k]
@@ -235,9 +352,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		day := dayOf(b.t)
 		if day != curDay {
-			// День закончился: внутридневной выход по ценам последнего бара дня и точка
-			// капитала на конец дня (для кривой equity/Sharpe).
+			// День закончился: внутридневной выход по ценам последнего бара дня, ребаланс-
+			// тримм перевесов и точка капитала на конец дня (для кривой equity/Sharpe).
 			eod(i)
+			trimPortfolio(i)
 			eqSeries = append(eqSeries, equityTotal())
 			curDay = day
 		}
@@ -287,6 +405,16 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					continue
 				}
 			}
+			// RVOL-подтверждение (Scanz/TrendSpider): вход только при повышенном объёме.
+			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
+				continue
+			}
+			// Топ-N ротация (Trade Ideas): при достигнутом лимите долгих позиций не входим.
+			if p.MaxPositions > 0 {
+				if lo, _ := counts(); lo >= p.MaxPositions {
+					continue
+				}
+			}
 			if cash <= 0 {
 				continue
 			}
@@ -297,6 +425,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.Regime && len(st.prices) >= 30 {
 				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
+				}
+			}
+			// Инверсия по волатильности (Composer): размер обратно пропорционален
+			// волатильности (после риск-размера, до округления до лота).
+			if p.InverseVol && len(st.prices) >= 20 {
+				if vp := strategy.RecentVol(st.prices) * 100; vp > 0 {
+					f := 3.5 / (0.5 + vp)
+					if f > 2 {
+						f = 2
+					} else if f < 0.5 {
+						f = 0.5
+					}
+					shares = int(float64(shares) * f)
 				}
 			}
 			if l := lotOf[b.k]; l > 1 {
@@ -325,6 +466,16 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					continue
 				}
 			}
+			// RVOL-подтверждение (Scanz/TrendSpider): вход только при повышенном объёме.
+			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
+				continue
+			}
+			// Топ-N ротация (Trade Ideas): при достигнутом лимите шортов не входим.
+			if p.MaxShorts > 0 {
+				if _, sh := counts(); sh >= p.MaxShorts {
+					continue
+				}
+			}
 			if cash <= 0 {
 				continue
 			}
@@ -333,6 +484,18 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.Regime && len(st.prices) >= 30 {
 				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
+				}
+			}
+			// Инверсия по волатильности (Composer) для шортов — зеркально.
+			if p.InverseVol && len(st.prices) >= 20 {
+				if vp := strategy.RecentVol(st.prices) * 100; vp > 0 {
+					f := 3.5 / (0.5 + vp)
+					if f > 2 {
+						f = 2
+					} else if f < 0.5 {
+						f = 0.5
+					}
+					shares = int(float64(shares) * f)
 				}
 			}
 			if l := lotOf[b.k]; l > 1 {
@@ -355,6 +518,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 	}
 	eod(len(bars) - 1)
+	trimPortfolio(len(bars) - 1)
 	eq := equityTotal()
 	eqSeries = append(eqSeries, eq)
 
@@ -371,6 +535,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	rep.MaxDrawdown = maxDD
 	rep.Sharpe = sharpe(logRetsOf(eqSeries))
 	rep.ProfitFactor = ratio(profit, loss)
+	// Годы считаем по числу дней в кривой капитала (len(eqSeries)), а не по слитому
+	// числу баров всех бумаг — иначе многобумажный корзинный прогон раздувает «годы»
+	// и Calmar схлопывается в ноль.
+	rep.Calmar = calmar(p.Initial, eq, len(eqSeries), maxDD)
 	return &BasketResult{Full: rep, Trades: trades, Dates: len(bars)}
 }
 

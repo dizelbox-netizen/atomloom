@@ -53,6 +53,7 @@ type Report struct {
 	MaxDrawdown  float64 // доля (0.2 => 20%)
 	Sharpe       float64 // годовая, по дневным изменениям капитала
 	ProfitFactor float64
+	Calmar       float64 // годовая доходность (CAGR) к максимальной просадке
 }
 
 // Result — итог прогона: полный отчёт + OOS-валидация + список сделок.
@@ -232,6 +233,7 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	rep.MaxDrawdown = maxDD
 	rep.Sharpe = sharpe(logRets)
 	rep.ProfitFactor = ratio(grossProfit, grossLoss)
+	rep.Calmar = calmar(p.Initial, cash, len(prices), maxDD)
 
 	bh := buyHoldIndex(ind, cs)
 	if bh >= 0 && prices[bh] > 0 {
@@ -368,4 +370,18 @@ func ratio(profit, loss float64) float64 {
 		return 0
 	}
 	return profit / loss
+}
+
+// calmar считает отношение годовой доходности (CAGR) к максимальной просадке.
+// bars — число свечей; годы аппроксимируем как bars/252 (торговых дней в году).
+func calmar(initial, final float64, bars int, maxDD float64) float64 {
+	if initial <= 0 || final <= 0 || maxDD <= 0 || bars <= 0 {
+		return 0
+	}
+	years := float64(bars) / 252
+	if years <= 0 {
+		return 0
+	}
+	cagr := math.Pow(final/initial, 1/years) - 1
+	return cagr / maxDD
 }

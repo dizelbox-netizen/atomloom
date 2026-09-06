@@ -199,3 +199,16 @@ func TestMonteCarloDeterministicAndBounds(t *testing.T) {
 		t.Fatal("Monte Carlo должен быть воспроизводим при фикс. seed")
 	}
 }
+
+// Calmar — отношение годовой доходности (CAGR) к максимальной просадке. Удвоение
+// капитала за год (год. доходность 100%) при просадке 20% даёт Calmar = 5.
+func TestCalmarComputed(t *testing.T) {
+	got := calmar(100_000, 200_000, 252, 0.2)
+	if got < 4.99 || got > 5.01 {
+		t.Fatalf("calmar удвоения капитала за год при просадке 20%% ожидали ≈5, got %.3f", got)
+	}
+	// Просадки нет — Calmar=0 (избегаем деления на ноль / бесконечности).
+	if v := calmar(100_000, 150_000, 252, 0); v != 0 {
+		t.Fatalf("при нулевой просадке calmar должен быть 0, got %v", v)
+	}
+}

@@ -126,9 +126,9 @@ func main() {
 	minStopPct := flag.Float64("min-stop-pct", 0.008, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
-	trendFilter := flag.Int("trend-filter", 0, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
+	trendFilter := flag.Int("trend-filter", 1, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
 	// ⏫ Старший таймфрейм (MTF, TrendSpider): подтверждение входа трендом дневного SMA.
-	htfFilter := flag.Int("htf-filter", 0, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
+	htfFilter := flag.Int("htf-filter", 1, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
 	// 🧮 Каскадный тейк-профит (StockHero) и защита выхода по развороту сигнала.
 	guardExitProfit := flag.Bool("guard-exit-profit", true, "выходить по разворотному сигналу только если сделка уже в прибыли после издержек (StockHero «Minimum Profit»); убыточной дать дожить до стопа")
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
@@ -137,6 +137,17 @@ func main() {
 	signalTP := flag.Float64("signal-tp", 0.02, "целевая прибыль хита forward-метрик сигналов (доля цены; Tickeron: +2%)")
 	signalSL := flag.Float64("signal-sl", 0.02, "запас стопа-мисса forward-метрик сигналов (доля цены)")
 	signalHorizon := flag.Duration("signal-horizon", 6*time.Hour, "горизонт forward-проверки сигнала (мисс, если цель не достигнута за это время)")
+	// 🗳 Кворум индикаторов и мандаторное вето (StockHero): сигнал только при согласии сильных компонентов.
+	agreeMin := flag.Int("agree-min", 3, "кворум: сигнал Buy/Sell засчитывается, только если минимум N компонентов согласны (балл >= --agree-thr); 0 — выключено")
+	agreeThr := flag.Float64("agree-thr", 0.5, "порог согласия компонента для кворума (0..1)")
+	veto := flag.String("veto", "тренд", "имя обязательного компонента-вето (например \"тренд\"), который обязан согласоваться с направлением; пусто — выключено")
+	// 💰 Топ-N ротация, ребаланс и RVOL-подтверждение (Trade Ideas/Scanz/TrendSpider).
+	maxPositions := flag.Int("max-positions", 0, "лимит одновременных длинных позиций (топ-N по силе); 0 — без ограничения")
+	maxShorts := flag.Int("max-shorts", 0, "лимит одновременных шортов; 0 — без ограничения")
+	rebalance := flag.Bool("rebalance", true, "ребаланс: подрезать перевесы позиций к целевому весу (частичный выход)")
+	trimThresh := flag.Float64("trim-thresh", 1.5, "множитель целевого веса позиции, после которого ребаланс начинает урезать")
+	inverseVol := flag.Bool("inverse-vol", false, "риск-парити: распределять капитал обратно пропорционально волатильности (Composer). Свип бэктестов показал, что по умолчанию отключает — режет прибыль (по умолч. false)")
+	rvol := flag.Float64("rvol", 0, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -144,10 +155,11 @@ func main() {
 
 	// 🔁 Блок бэктеста/валидации.
 	backtestBasketFlag := flag.Bool("backtest-basket", false, "корзинный бэктест по правилам реального движка (risk-размер, trailing, внутридневной выход, комиссии). Свечи: интервал --interval, глубина --history")
+	sweepFlag := flag.Bool("sweep", false, "свип параметров корзинного бэктеста: сетка кворум/veto, RVOL, топ-N, ребаланс, инверсия по волатильности → таблица Calmar/просадка (найти дефолты max-profit). Свечи: --interval, --history")
 	btYears := flag.Int("backtest-years", 10, "глубина бэктеста в годах (дневные свечи, --backtest)")
 	btOOS := flag.Float64("bt-oos", 0.2, "доля истории для out-of-sample проверки")
 	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
-	btTrend := flag.Int("bt-trend", 0, "трендовый фильтр новых входов в корзинном бэктесте: >0 — покупать только выше SMA(N); 0 — выключено")
+	btTrend := flag.Int("bt-trend", 1, "трендовый фильтр новых входов в корзинном бэктесте: >0 — покупать только выше SMA(N); 0 — выключено")
 
 	// 🔍 Аудит: прогон всех 4 блоков на реальных данных (по умолчанию полгода, 100 ликвидных).
 	auditFlag := flag.Bool("audit", false, "аудит: прогнать реальные данные за период по 100 наиболее ликвидным акциям через все 4 блока, проверить корректность и сформировать отчёт")
@@ -213,6 +225,10 @@ func main() {
 	// по всем доступным индикаторам (6 ценовых + 8 свечных) с равными весами, без
 	// выбора отдельной стратегии.
 	ind := strategy.NewComposite()
+	// Кворум индикаторов и мандаторное вето (StockHero) — по умолчанию выключены.
+	ind.MinAgree = *agreeMin
+	ind.AgreeThr = *agreeThr
+	ind.Veto = *veto
 
 	// Список акций грузим всегда: по нему работают web-дашборд, автоторговля и бэктест.
 	stocks, err := loadStocks(*configPath)
@@ -306,6 +322,11 @@ func main() {
 		SignalTPPct:     *signalTP,
 		SignalSLPct:     *signalSL,
 		SignalHorizon:   *signalHorizon,
+		RVOLMin:         *rvol,
+		MaxPositions:    *maxPositions,
+		MaxShorts:       *maxShorts,
+		Rebalance:       *rebalance,
+		TrimThresh:      *trimThresh,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем
@@ -510,7 +531,7 @@ func main() {
 		if *guiFlag && !flagSet("addr") {
 			appAddr = "127.0.0.1:8090"
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *buyBuffer, *sellBuffer, appAddr)
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *inverseVol, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
@@ -648,25 +669,7 @@ func main() {
 	// с интервалом --interval и глубиной --history (для сравнения внутридневной
 	// и длинной торговли).
 	if *backtestBasketFlag {
-		from := time.Now().AddDate(0, 0, -*daysBack)
-		var bsp []backtest.BasketStock
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		for _, s := range stocks {
-			s := s
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				candles, err := client.Candles(ctx, s.Ticker, *interval, from, time.Now())
-				if err != nil || len(candles) == 0 {
-					return
-				}
-				mu.Lock()
-				bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: 1, Candles: candles})
-				mu.Unlock()
-			}()
-		}
-		wg.Wait()
+		bsp := loadBasketStocks(ctx, client, stocks, *interval, *daysBack)
 		fmt.Printf("%s──▣─ Корзинный бэктест по правилам движка (%d бумаг, интервал %d мин, %d дней)%s\n",
 			colorYellow, len(bsp), *interval, *daysBack, colorReset)
 
@@ -707,6 +710,104 @@ func main() {
 		return
 	}
 
+	// Свип параметров корзинного бэктеста: прогоняет сетку фильтров движка
+	// (кворум/вето, RVOL, топ-N, ребаланс, инверсия по волатильности) на одних и тех
+	// же исторических данных и выводит таблицу «конфиг → Calmar/просадка», чтобы понять,
+	// какие дефолты дают наибольшую прибыль на единицу риска. Свечи загружаются один раз.
+	if *sweepFlag {
+		bsp := loadBasketStocks(ctx, client, stocks, *interval, *daysBack)
+		if len(bsp) == 0 {
+			fmt.Println("Свип: нет данных для бэктеста.")
+			return
+		}
+		// Базовая конфигурация корзинного бэктеста: одинаковая для всех вариантов сетки.
+		base := backtest.BasketParams{
+			Initial:    100_000,
+			Cost:       costModel,
+			Risk:       riskCfg,
+			Trailing:   *trailFlag,
+			MinStopPct: *minStopPct,
+			Intraday:   *intradayFlag,
+			BuyBias:    *buyBuffer,
+			SellBias:   *sellBuffer,
+			Short:      *shortFlag,
+			Leverage:   *shortLeverage,
+		}
+		if base.TrimThresh <= 0 {
+			base.TrimThresh = 1.5
+		}
+		if *interval > 0 && *cooldown > 0 {
+			base.Cooldown = int((*cooldown).Minutes() / float64(*interval))
+		}
+
+		// Сетка: композит (кворум/вето) × MaxPositions × Rebalance × RVOLMin × InverseVol.
+		type combo struct {
+			label string
+			ind   *strategy.Composite
+			p     backtest.BasketParams
+		}
+		baseComp := strategy.NewComposite()
+		comps, compLabels := []*strategy.Composite{baseComp}, []string{"кворум 0, veto –"}
+		mk := func(ma int, veto string, lbl string) {
+			c := *baseComp
+			c.MinAgree, c.AgreeThr, c.Veto = ma, baseComp.AgreeThr, veto
+			comps = append(comps, &c)
+			compLabels = append(compLabels, lbl)
+		}
+		mk(3, "тренд", "кворум 3, veto тренд")
+
+		var combos []combo
+		for ci := range comps {
+			for _, mp := range []int{0, 5, 10} {
+				for _, rb := range []bool{false, true} {
+					for _, rv := range []float64{0, 1.5} {
+						for _, iv := range []bool{false, true} {
+							p := base
+							p.MaxPositions, p.MaxShorts = mp, mp
+							p.Rebalance = rb
+							p.RVOLMin = rv
+							p.InverseVol = iv
+							combos = append(combos, combo{
+								label: fmt.Sprintf("%s | top-N %d | ребаланс %v | rvol %g | инверсия %v",
+									compLabels[ci], mp, rb, rv, iv),
+								ind: comps[ci], p: p,
+							})
+						}
+					}
+				}
+			}
+		}
+
+		type row struct {
+			label  string
+			calmar float64
+			dd     float64
+			ret    float64
+			sharpe float64
+			trades int
+		}
+		var rows []row
+		for _, c := range combos {
+			res := backtest.RunBasket(c.ind, bsp, c.p)
+			fmt.Printf("√ %s → Calmar %.2f | просадка %.1f%% | доход %+.1f%% | сделок %d\n",
+				c.label, res.Full.Calmar, res.Full.MaxDrawdown*100, res.Full.TotalRetPct, res.Full.Trades)
+			rows = append(rows, row{c.label, res.Full.Calmar, res.Full.MaxDrawdown, res.Full.TotalRetPct, res.Full.Sharpe, res.Full.Trades})
+		}
+		sort.Slice(rows, func(i, j int) bool { return rows[i].calmar > rows[j].calmar })
+
+		fmt.Printf("\n%s═══════ Свип параметров: топ-15 по Calmar (%d бумаг, интервал %d мин, %d дней)═══════%s\n",
+			colorYellow, len(bsp), *interval, *daysBack, colorReset)
+		fmt.Printf("%-3s %-42s %8s %8s %10s %7s %6s\n", "№", "конфиг", "Calmar", "просадка", "доход", "Sharpe", "сделок")
+		for i, r := range rows {
+			if i >= 15 {
+				break
+			}
+			fmt.Printf("%-3d %-42s %8.2f %7.1f%% %+9.1f%% %7.2f %6d\n",
+				i+1, r.label, r.calmar, r.dd*100, r.ret, r.sharpe, r.trades)
+		}
+		return
+	}
+
 	// Если ни web, ни автоторговля, ни бэктест не заданы — петли одной бумаги
 	// больше нет: все режимы работают по списку акций.
 	fmt.Println("Укажите режим работы:")
@@ -716,6 +817,31 @@ func main() {
 	fmt.Println("Список бумаг: --config <file.json> (по умолчанию — 100 ликвидных компаний).")
 }
 
+// loadBasketStocks параллельно тянет свечи всех бумаг списка для корзинного
+// бэктеста (интервал interval мин, глубина daysBack дней) и собирает их в корзину.
+func loadBasketStocks(ctx context.Context, client *moex.Client, stocks []Stock, interval, daysBack int) []backtest.BasketStock {
+	from := time.Now().AddDate(0, 0, -daysBack)
+	var bsp []backtest.BasketStock
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, s := range stocks {
+		s := s
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			candles, err := client.Candles(ctx, s.Ticker, interval, from, time.Now())
+			if err != nil || len(candles) == 0 {
+				return
+			}
+			mu.Lock()
+			bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: 1, Candles: candles})
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return bsp
+}
+
 // printReport печатает метрики бэктест-отчёта (полный или OOS).
 func printReport(r backtest.Report) {
 	fmt.Printf("\n%sБэктест: %s%s\n", colorYellow, r.Label, colorReset)
@@ -723,7 +849,8 @@ func printReport(r backtest.Report) {
 	fmt.Printf("Buy&Hold за период: %+.2f%%\n", r.BuyHoldPct)
 	fmt.Printf("Сделок: %d | выигрышных: %d (win rate %.1f%%) | profit factor %s\n",
 		r.Trades, r.Wins, r.WinRate, pfStr(r.ProfitFactor))
-	fmt.Printf("Макс. просадка: %.2f%% | Sharpe (год.): %.2f\n", r.MaxDrawdown*100, r.Sharpe)
+	fmt.Printf("Макс. просадка: %.2f%% | Sharpe (год.): %.2f | Calmar: %.2f\n",
+		r.MaxDrawdown*100, r.Sharpe, r.Calmar)
 }
 
 // volStopDesc описывает способ установки стоп/тейк для стартовой конфигурации.

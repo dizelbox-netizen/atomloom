@@ -1334,3 +1334,77 @@ func TestDecideHTFFilterBlocksEntry(t *testing.T) {
 		t.Fatalf("при HTFBars==0 фильтр не применять, получили %d", len(acts))
 	}
 }
+
+// Топ-N ротация (Trade Ideas): при достигнутом лимите одновременных длинных позиций
+// новый лонг не открывается.
+func TestDecideMaxPositions(t *testing.T) {
+	a := mkQuote("A", 100, 0, 0, strategy.Buy)
+	b := mkQuote("B", 100, 0, 0, strategy.Buy)
+	pos := map[string]int{"A": 5} // уже одна длинная позиция
+
+	// Лимит 1: длинных уже 1 → покупку B не предлагаем, у A позиция (не входим повторно).
+	acts := decide(EngineConfig{MaxShare: 0.2, MaxPositions: 1}, []Quote{a, b}, pos, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 0 {
+		t.Fatalf("при достигнутом лимите длинных позиций нового входа быть не должно, got %+v", acts)
+	}
+	// Лимит 2: лимит не достигнут → предлагаем покупку B.
+	acts = decide(EngineConfig{MaxShare: 0.2, MaxPositions: 2}, []Quote{a, b}, pos, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 1 || !acts[0].IsBuy || acts[0].Ticker != "B" {
+		t.Fatalf("ожидали покупку B при свободном лимите, got %+v", acts)
+	}
+	// Лимит выключен (0) — покупку предлагаем как обычно.
+	acts = decide(EngineConfig{MaxShare: 0.2}, []Quote{a, b}, pos, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 1 {
+		t.Fatalf("при MaxPositions==0 лимит не действует, got %+v", acts)
+	}
+}
+
+// Ребаланс-тримм (Composer): перевес позиции режется частичной продажей к целевому весу.
+func TestDecideRebalanceTrimsOverweight(t *testing.T) {
+	// Позиция A: 100 шт по 100 ₽ = 10 000 ₽. Депозит = free 100 000 + 10 000 = 110 000.
+	// Целевой вес одной бумаги = 5% × TrimThresh 1.5 = 7.5% → 8 250 ₽. Перевес 1 750 ₽
+	// при цене 100 и лоте 1 → продажа 17 шт.
+	q := mkQuote("A", 100, 0, 0, strategy.Hold)
+	acts := decide(EngineConfig{MaxShare: 0.2, Rebalance: true, TrimThresh: 1.5},
+		[]Quote{q}, map[string]int{"A": 100}, 100_000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 1 {
+		t.Fatalf("ожидали одно действие ребаланса, got %+v", acts)
+	}
+	a := acts[0]
+	if a.IsBuy || a.Shares != 17 {
+		t.Fatalf("ожидали частичную продажу 17 шт, got %+v", a)
+	}
+	// Без перевеса (позиция в пределах целевого веса) — действий нет.
+	small := mkQuote("A", 100, 0, 0, strategy.Hold)
+	acts = decide(EngineConfig{MaxShare: 0.2, Rebalance: true, TrimThresh: 1.5},
+		[]Quote{small}, map[string]int{"A": 10}, 100_000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 0 {
+		t.Fatalf("без перевеса ребаланс не должен торговать, got %+v", acts)
+	}
+	// Ребаланс выключен — никакого тримминга.
+	acts = decide(EngineConfig{MaxShare: 0.2, TrimThresh: 1.5},
+		[]Quote{q}, map[string]int{"A": 100}, 100_000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 0 {
+		t.Fatalf("при Rebalance=false тримминг не действует, got %+v", acts)
+	}
+}
+
+// RVOL-подтверждение (Scanz/TrendSpider): вход только при относительном объёме >= порога.
+func TestDecideRVOLConfirmsEntry(t *testing.T) {
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.RVOL = 1.2
+	// Порог выше RVOL → вход заблокирован.
+	if acts := decide(EngineConfig{MaxShare: 0.2, RVOLMin: 2}, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
+		t.Fatalf("RVOL ниже порога не должен давать вход, got %+v", acts)
+	}
+	// RVOL достиг порога → вход разрешён.
+	q.RVOL = 2.5
+	if acts := decide(EngineConfig{MaxShare: 0.2, RVOLMin: 2}, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
+		t.Fatalf("RVOL выше порога ожидали вход, got %+v", acts)
+	}
+	// Порог выключен (0) — входим независимо от RVOL.
+	q.RVOL = 0.1
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
+		t.Fatalf("при RVOLMin==0 подтверждение не требуется, got %+v", acts)
+	}
+}

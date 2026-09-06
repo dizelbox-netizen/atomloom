@@ -96,6 +96,23 @@ type EngineConfig struct {
 	SignalTPPct   float64
 	SignalSLPct   float64
 	SignalHorizon time.Duration
+
+	// RVOLMin — нижний порог относительного объёма для НОВЫХ входов (Scanz/TrendSpider):
+	// 0 — выключено. При >0 вход по шортиво/лонгу засчитывается только если q.RVOL >= RVOLMin
+	// (подтверждение движения объёмом).
+	RVOLMin float64
+
+	// MaxPositions — лимит числа одновременных ДЛИННЫХ позиций (топ-N по силе, Trade Ideas
+	// Money Machine). 0 — без ограничения. При достижении лимита новые лонги не открываются.
+	MaxPositions int
+	// MaxShorts — то же для одновременных шортов.
+	MaxShorts int
+
+	// Rebalance — тримминг перевесов к целевому весу (Composer): держать долю позиции в
+	// депозите не выше целевой доли (maxBasketShare), умноженной на TrimThresh. При
+	// превышении эмитируется частичная продажа/покрытие на избыток. 0 — выключено.
+	Rebalance  bool
+	TrimThresh float64 // множитель целевого веса, после которого начинаем урезать (по умолч. 1.5)
 }
 
 // PendingOrder — заявка, предложенная движком (в ручном режиме — на
@@ -534,6 +551,65 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 	avgp map[string]float64, scaled map[string]bool, hurdle float64) []Action {
 
 	var acts []Action
+
+	// Число одновременных позиций по направлениям — для топ-N лимита (Trade Ideas).
+	longCount, shortCount := 0, 0
+	for _, h := range pos {
+		if h > 0 {
+			longCount++
+		} else if h < 0 {
+			shortCount++
+		}
+	}
+
+	// Ребаланс-тримм (Composer): если доля позиции в депозите превышает целевой вес
+	// (maxBasketShare × TrimThresh), частично выходим на избыток. Тример — первый
+	// проход; такие бумаги в этом цикле больше не трогаем.
+	rebalanced := map[string]bool{}
+	if cfg.Rebalance && cfg.TrimThresh > 0 {
+		dep := free
+		for _, q := range quotes {
+			if h := pos[q.Ticker]; h != 0 && q.Price > 0 && q.Error == "" {
+				absH := h
+				if absH < 0 {
+					absH = -absH
+				}
+				dep += float64(absH) * q.Price
+			}
+		}
+		if dep <= 0 {
+			dep = free
+		}
+		target := dep * maxBasketShare * cfg.TrimThresh
+		for i := range quotes {
+			q := &quotes[i]
+			h := pos[q.Ticker]
+			if h == 0 || q.Price <= 0 || q.Error != "" {
+				continue
+			}
+			absH := h
+			if absH < 0 {
+				absH = -absH
+			}
+			val := float64(absH) * q.Price
+			if val <= target {
+				continue
+			}
+			extra := int((val-target)/q.Price/float64(lot(q.Ticker))) * lot(q.Ticker)
+			if extra <= 0 {
+				continue
+			}
+			if h > 0 {
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: extra,
+					Price: q.SellLimit, Reason: "ребаланс (перевес позиции)"})
+			} else {
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: extra,
+					Price: q.BuyLimit, Reason: "ребаланс (перевес шорта)"})
+			}
+			rebalanced[q.Ticker] = true
+		}
+	}
+
 	for i := range quotes {
 		q := &quotes[i]
 		if q.Error != "" || q.Price <= 0 {
@@ -543,6 +619,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 		l := lot(q.Ticker)
 		if l < 1 {
 			l = 1
+		}
+		if rebalanced[q.Ticker] {
+			continue
 		}
 
 		// Движок получает котировки от fetchAllQuotes (baseQuote), где заполняется только
@@ -639,6 +718,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			if cfg.HTFBars > 0 && !q.HTFOK {
 				continue
 			}
+			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
+			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+				continue
+			}
+			// Топ-N ротация (Trade Ideas): не открываем новый лонг при достигнутом лимите.
+			if cfg.MaxPositions > 0 && longCount >= cfg.MaxPositions {
+				continue
+			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
 				continue // ещё не прошёл интервал между покупками
 			}
@@ -671,6 +758,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			}
 			// Старший таймфрейм (MTF): шорт только при нисходящем дневном тренде.
 			if cfg.HTFBars > 0 && !q.HTFDown {
+				continue
+			}
+			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
+			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+				continue
+			}
+			// Топ-N ротация (Trade Ideas): не открываем новый шорт при достигнутом лимите.
+			if cfg.MaxShorts > 0 && shortCount >= cfg.MaxShorts {
 				continue
 			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
