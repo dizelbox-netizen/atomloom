@@ -125,7 +125,7 @@ func TestMarketSummaryJSON(t *testing.T) {
 
 func TestPrepListReadyBuy(t *testing.T) {
 	q := mq("SBER", strategy.Buy, 0.8)
-	prep := prepList([]Quote{q}, 100_000, nil)
+	prep := prepList([]Quote{q}, 100_000, nil, time.Now())
 	if len(prep) != 1 {
 		t.Fatalf("ожидали одну строку подготовки, got %d", len(prep))
 	}
@@ -138,7 +138,7 @@ func TestPrepListReadyBuy(t *testing.T) {
 func TestPrepListBuyNoCapital(t *testing.T) {
 	q := mq("SBER", strategy.Buy, 0.8)
 	q.BuyBudget = 0
-	p := prepList([]Quote{q}, 0, nil)[0]
+	p := prepList([]Quote{q}, 0, nil, time.Now())[0]
 	if p.Ready || p.Stage != "нет свободного капитала" {
 		t.Fatalf("без капитала покупка не готова, got %+v", p)
 	}
@@ -149,7 +149,7 @@ func TestPrepListBuyHeldAndSell(t *testing.T) {
 	buy.Held = 10 // уже есть в портфеле — повторно не покупаем
 	sell := mq("GAZP", strategy.Sell, -0.6)
 	sell.Held = 3
-	prep := prepList([]Quote{buy, sell}, 100_000, nil)
+	prep := prepList([]Quote{buy, sell}, 100_000, nil, time.Now())
 	if prep[0].Stage != "уже в портфеле" {
 		t.Fatalf("покупка уже-в-портфеле не готовится, got %+v", prep[0])
 	}
@@ -160,7 +160,7 @@ func TestPrepListBuyHeldAndSell(t *testing.T) {
 
 func TestPrepListSellNotHeld(t *testing.T) {
 	q := mq("LKOH", strategy.Sell, -0.5) // позиции нет
-	p := prepList([]Quote{q}, 100_000, nil)[0]
+	p := prepList([]Quote{q}, 100_000, nil, time.Now())[0]
 	if p.Ready || p.Stage != "не в портфеле" {
 		t.Fatalf("продажа без позиции не готова, got %+v", p)
 	}
@@ -168,7 +168,7 @@ func TestPrepListSellNotHeld(t *testing.T) {
 
 func TestPrepListHoldObserves(t *testing.T) {
 	q := mq("LKOH", strategy.Hold, 0.1)
-	p := prepList([]Quote{q}, 100_000, nil)[0]
+	p := prepList([]Quote{q}, 100_000, nil, time.Now())[0]
 	if p.Action != "держать" || p.Stage != "наблюдение" {
 		t.Fatalf("должно быть наблюдение, got %+v", p)
 	}
@@ -185,7 +185,7 @@ func TestPrepListRiskHalt(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, false)
 
 	q := mq("SBER", strategy.Buy, 0.8)
-	p := prepList([]Quote{q}, 100_000, eng)[0]
+	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
 	if p.Ready || !strings.HasPrefix(p.Stage, "пауза по риску") {
 		t.Fatalf("при остановке по риску покупка на паузе, got %+v", p)
 	}
@@ -198,9 +198,11 @@ func TestPrepListIntradayEntryBlocked(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetIntraday(iday)
 
-	// 18:25 МСК в торговый день — вход уже в зоне запрета внутреннего режима.
+	// 18:25 МСК в торговый день (пятница) — вход уже в зоне запрета внутреннего режима.
+	// Момент передаётся явно, чтобы тест не зависел от реального времени суток.
+	now := time.Date(2026, 9, 4, 18, 25, 0, 0, risk.MSK)
 	q := mq("SBER", strategy.Buy, 0.8)
-	p := prepList([]Quote{q}, 100_000, eng)[0]
+	p := prepList([]Quote{q}, 100_000, eng, now)[0]
 	if p.Ready || p.Stage == "" || p.Stage == "готова" {
 		t.Fatalf("в зоне запрета внутридневного входа покупка не готова, got %+v", p)
 	}

@@ -893,16 +893,16 @@ func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {
 			resp.Mood = "нейтральный"
 		}
 	}
-	resp.Prep = prepList(quotes, free, eng)
+	resp.Prep = prepList(quotes, free, eng, time.Now())
 	return resp
 }
 
 // prepList строит «подготовку заявок» по каждой бумаге: действие и текущую стадию
-// (готова к исполнению либо причина ожидания/пропуска).
-func prepList(quotes []Quote, free float64, eng *Engine) []prepResp {
+// (готова к исполнению либо причина ожидания/пропуска). now — текущий момент
+// (передаётся явно, чтобы тесты были детерминированы, а не зависели от времени суток).
+func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepResp {
 	halted, haltReason := false, ""
 	entryOK, entryWhy := true, ""
-	now := time.Now()
 	if eng != nil {
 		st := eng.RiskState()
 		halted = st.Halted

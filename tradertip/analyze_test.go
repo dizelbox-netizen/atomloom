@@ -93,6 +93,41 @@ func TestQuoteRVOL(t *testing.T) {
 	}
 }
 
+// Регрессия: вырожденное окно трендового/старшего таймфрейма (N=1) не должно
+// блокировать входы. При N=1 SMA(1) = сама последняя цена, поэтому «цена выше
+// SMA(1)» всегда ложна и отключила бы ВСЕ покупки/шорты, хотя рекомендации на
+// дашборде продолжали бы показываться (движок и веб расходятся). Окно <2 = фильтр
+// выключен (вход разрешён).
+func TestTrendHTFFilterWindowOneDoesNotBlock(t *testing.T) {
+	cs := make([]moex.Candle, 15)
+	for i := range cs {
+		cs[i].Close = 90 + float64(i) // восходящий ряд: последняя выше SMA
+		cs[i].High, cs[i].Low = cs[i].Close+1, cs[i].Close-1
+		cs[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
+		cs[i].Volume = 100
+	}
+	daily := make([]moex.Candle, 15)
+	for i := range daily {
+		daily[i].Close = 90 + float64(i)
+		daily[i].Begin = time.Now().Add(-time.Duration(15-i) * 24 * time.Hour)
+	}
+	htfCloses := make([]float64, len(daily))
+	for i, d := range daily {
+		htfCloses[i] = d.Close
+	}
+	// Окно 1 (вырожденное) — как у сломанного дефолта v18: фильтр должен быть выключен
+	// (вход разрешён), иначе при N=1 пропадали бы ВСЕ покупки/шорты.
+	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses)
+	if !q1.TrendOK || !q1.HTFOK {
+		t.Fatalf("окно фильтра N=1 вырождено и должно быть выключено (вход разрешён), got TrendOK=%v HTFOK=%v", q1.TrendOK, q1.HTFOK)
+	}
+	// Нормальное окно 5: восходящий тренд — цена выше SMA(5), фильтр пропускает.
+	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses)
+	if !q5.TrendOK || !q5.HTFOK {
+		t.Fatalf("при цене выше SMA(5) вход должен быть разрешён, got TrendOK=%v HTFOK=%v", q5.TrendOK, q5.HTFOK)
+	}
+}
+
 // Инверсия по волатильности (Composer): при равной силе сигнала низковолатильной
 // бумаге достаётся больший бюджет, чем высоковолатильной. Без инверсии — поровну.
 func TestAllocateInverseVolLowVolGetsMore(t *testing.T) {

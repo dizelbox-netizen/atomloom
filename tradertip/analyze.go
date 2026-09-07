@@ -147,20 +147,22 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		}
 	}
 	// Трендовый фильтр новых входов (не «ловить падающие ножи»): цена выше SMA(trendBars).
-	// При trendBars==0 или недостатке данных фильтр считается разрешённым.
+	// При trendBars<2 (SMA(1) = сама цена — фильтр всегда ложен и отключил бы все входы),
+	// trendBars==0 или недостатке данных фильтр считается разрешённым (вход не блокируем).
 	q.TrendOK = true
 	q.TrendDown = false
-	if trendBars > 0 && len(prices) >= trendBars {
+	if trendBars > 1 && len(prices) >= trendBars {
 		if sma := strategy.SMA(prices, trendBars); !math.IsNaN(sma) {
 			q.TrendOK = last > sma
 			q.TrendDown = last < sma
 		}
 	}
 	// Старший таймфрейм (MTF): направление новых входов по дневному тренду. Значения
-	// по умолчанию разрешают вход (фильтр выключен при недостатке данных или htfBars==0).
+	// по умолчанию разрешают вход (фильтр выключен при недостатке данных, htfBars==0
+	// или htfBars==1 — как и для TrendOK, SMA(1) вырождается в саму цену и всегда ложен).
 	q.HTFOK = true
 	q.HTFDown = false
-	if htfBars > 0 && len(htfCloses) >= htfBars {
+	if htfBars > 1 && len(htfCloses) >= htfBars {
 		if sma := strategy.SMA(htfCloses, htfBars); !math.IsNaN(sma) {
 			lastH := htfCloses[len(htfCloses)-1]
 			q.HTFScore = (lastH/sma - 1) * 100

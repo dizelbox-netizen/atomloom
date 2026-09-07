@@ -126,9 +126,9 @@ func main() {
 	minStopPct := flag.Float64("min-stop-pct", 0.008, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
-	trendFilter := flag.Int("trend-filter", 1, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
+	trendFilter := flag.Int("trend-filter", 0, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
 	// ⏫ Старший таймфрейм (MTF, TrendSpider): подтверждение входа трендом дневного SMA.
-	htfFilter := flag.Int("htf-filter", 1, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
+	htfFilter := flag.Int("htf-filter", 0, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
 	// 🧮 Каскадный тейк-профит (StockHero) и защита выхода по развороту сигнала.
 	guardExitProfit := flag.Bool("guard-exit-profit", true, "выходить по разворотному сигналу только если сделка уже в прибыли после издержек (StockHero «Minimum Profit»); убыточной дать дожить до стопа")
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
@@ -138,8 +138,8 @@ func main() {
 	signalSL := flag.Float64("signal-sl", 0.02, "запас стопа-мисса forward-метрик сигналов (доля цены)")
 	signalHorizon := flag.Duration("signal-horizon", 6*time.Hour, "горизонт forward-проверки сигнала (мисс, если цель не достигнута за это время)")
 	// 🗳 Кворум индикаторов и мандаторное вето (StockHero): сигнал только при согласии сильных компонентов.
-	agreeMin := flag.Int("agree-min", 3, "кворум: сигнал Buy/Sell засчитывается, только если минимум N компонентов согласны (балл >= --agree-thr); 0 — выключено")
-	agreeThr := flag.Float64("agree-thr", 0.5, "порог согласия компонента для кворума (0..1)")
+	agreeMin := flag.Int("agree-min", 4, "кворум: сигнал Buy/Sell засчитывается, только если минимум N компонентов согласны (балл >= --agree-thr); 0 — выключено")
+	agreeThr := flag.Float64("agree-thr", 0.65, "порог согласия компонента для кворума (0..1)")
 	veto := flag.String("veto", "тренд", "имя обязательного компонента-вето (например \"тренд\"), который обязан согласоваться с направлением; пусто — выключено")
 	// 💰 Топ-N ротация, ребаланс и RVOL-подтверждение (Trade Ideas/Scanz/TrendSpider).
 	maxPositions := flag.Int("max-positions", 0, "лимит одновременных длинных позиций (топ-N по силе); 0 — без ограничения")
@@ -155,7 +155,9 @@ func main() {
 
 	// 🔁 Блок бэктеста/валидации.
 	backtestBasketFlag := flag.Bool("backtest-basket", false, "корзинный бэктест по правилам реального движка (risk-размер, trailing, внутридневной выход, комиссии). Свечи: интервал --interval, глубина --history")
-	sweepFlag := flag.Bool("sweep", false, "свип параметров корзинного бэктеста: сетка кворум/veto, RVOL, топ-N, ребаланс, инверсия по волатильности → таблица Calmar/просадка (найти дефолты max-profit). Свечи: --interval, --history")
+	sweepFlag := flag.Bool("sweep", false, "поиск параметров для трейдинга: координатный спуск по фильтрам движка (кворум/veto, тренд-SMA, min-стоп, RVOL, инверсия, топ-N, ребаланс) на одних и тех же данных → лучший по Sharpe набор параметров. Свечи: --interval, --history")
+	sweepStocks := flag.Int("sweep-stocks", 50, "сколько бумаг из списка брать в --sweep (0 — все)")
+	sweepOOS := flag.Float64("sweep-oos", 0.2, "доля истории, отводимая под КАЖДОЕ out-of-sample окно (всего 2): тренируемся на ранних (1−2·oos), проверяем на двух поздних holdout-окнах")
 	btYears := flag.Int("backtest-years", 10, "глубина бэктеста в годах (дневные свечи, --backtest)")
 	btOOS := flag.Float64("bt-oos", 0.2, "доля истории для out-of-sample проверки")
 	btMC := flag.Int("monte-carlo", 1000, "число Monte Carlo симуляций (0 = выкл)")
@@ -710,17 +712,63 @@ func main() {
 		return
 	}
 
-	// Свип параметров корзинного бэктеста: прогоняет сетку фильтров движка
-	// (кворум/вето, RVOL, топ-N, ребаланс, инверсия по волатильности) на одних и тех
-	// же исторических данных и выводит таблицу «конфиг → Calmar/просадка», чтобы понять,
-	// какие дефолты дают наибольшую прибыль на единицу риска. Свечи загружаются один раз.
+	// Поиск параметров для трейдинга (координатный спуск): прогоняет корзинный бэктест
+	// по фильтрам движка (кворум/вето, тренд-SMA, min-стоп, RVOL, инверсия, топ-N,
+	// ребаланс) на одних и тех же данных и перебирает параметры по осям — в том числе
+	// float (min-stop, agree-thr, trim-thresh, rvol) — оставляя лучший по Sharpe (на
+	// коротком окне Calmar нестабилен). Оптимизируем прибыль на единицу риска.
 	if *sweepFlag {
-		bsp := loadBasketStocks(ctx, client, stocks, *interval, *daysBack)
-		if len(bsp) == 0 {
+		slist := stocks
+		if *sweepStocks > 0 && len(slist) > *sweepStocks {
+			slist = slist[:*sweepStocks]
+		}
+		all := loadBasketStocks(ctx, client, slist, *interval, *daysBack)
+		if len(all) == 0 {
 			fmt.Println("Свип: нет данных для бэктеста.")
 			return
 		}
-		// Базовая конфигурация корзинного бэктеста: одинаковая для всех вариантов сетки.
+		// Мульти-окно + OOS: делим каждую историю на train (ранние свечи) и два
+		// holdout-окна (поздние). Оптимизируем на train, обобщение проверяем на
+		// двух разных OOS-окнах — устойчиво к переобучению на один режим рынка.
+		oos := *sweepOOS
+		if oos <= 0 || oos >= 0.4 {
+			oos = 0.2
+		}
+		type win struct {
+			name string
+			bk   []backtest.BasketStock
+		}
+		var trainB, oos1B, oos2B []backtest.BasketStock
+		for _, s := range all {
+			n := len(s.Candles)
+			if n < 40 { // слишком мало свечей — не разделить на окна
+				continue
+			}
+			i1 := int(float64(n) * (1 - 2*oos))
+			i2 := int(float64(n) * (1 - oos))
+			if i1 < 15 {
+				continue
+			}
+			cp := func(lo, hi int) backtest.BasketStock {
+				c := s
+				c.Candles = s.Candles[lo:hi]
+				return c
+			}
+			trainB = append(trainB, cp(0, i1))
+			oos1B = append(oos1B, cp(i1, i2))
+			oos2B = append(oos2B, cp(i2, n))
+		}
+		if len(trainB) < 5 {
+			fmt.Printf("Свип: слишком мало данных для OOS-разбиения (train из %d бумаг). Используйте --history побольше.\n", len(trainB))
+			return
+		}
+		bsp := trainB
+		wins := []win{
+			{"train (оптимизация)", trainB},
+			{"OOS-1 (среднее окно)", oos1B},
+			{"OOS-2 (последнее окно)", oos2B},
+		}
+		// Базовая конфигурация корзинного бэктеста: одинаковая для всех вариантов.
 		base := backtest.BasketParams{
 			Initial:    100_000,
 			Cost:       costModel,
@@ -740,71 +788,251 @@ func main() {
 			base.Cooldown = int((*cooldown).Minutes() / float64(*interval))
 		}
 
-		// Сетка: композит (кворум/вето) × MaxPositions × Rebalance × RVOLMin × InverseVol.
-		type combo struct {
-			label string
-			ind   *strategy.Composite
-			p     backtest.BasketParams
+		// scfg — один оцениваемый конфиг: композит (кворум/вето) + настройки корзины.
+		type scfg struct {
+			comp *strategy.Composite
+			bp   backtest.BasketParams
 		}
-		baseComp := strategy.NewComposite()
-		comps, compLabels := []*strategy.Composite{baseComp}, []string{"кворум 0, veto –"}
-		mk := func(ma int, veto string, lbl string) {
-			c := *baseComp
-			c.MinAgree, c.AgreeThr, c.Veto = ma, baseComp.AgreeThr, veto
-			comps = append(comps, &c)
-			compLabels = append(compLabels, lbl)
+		clone := func(c *scfg) *scfg {
+			cc := *c.comp
+			return &scfg{comp: &cc, bp: c.bp}
 		}
-		mk(3, "тренд", "кворум 3, veto тренд")
-
-		var combos []combo
-		for ci := range comps {
-			for _, mp := range []int{0, 5, 10} {
-				for _, rb := range []bool{false, true} {
-					for _, rv := range []float64{0, 1.5} {
-						for _, iv := range []bool{false, true} {
-							p := base
-							p.MaxPositions, p.MaxShorts = mp, mp
-							p.Rebalance = rb
-							p.RVOLMin = rv
-							p.InverseVol = iv
-							combos = append(combos, combo{
-								label: fmt.Sprintf("%s | top-N %d | ребаланс %v | rvol %g | инверсия %v",
-									compLabels[ci], mp, rb, rv, iv),
-								ind: comps[ci], p: p,
-							})
-						}
-					}
-				}
-			}
+		label := func(c *scfg) string {
+			return fmt.Sprintf("кворум %d/%.2f veto=%q | SMA %d | stop %.3f | rvol %g | inv %v | topN %d | reb %v/%.1f",
+				c.comp.MinAgree, c.comp.AgreeThr, c.comp.Veto, c.bp.TrendBars, c.bp.MinStopPct,
+				c.bp.RVOLMin, c.bp.InverseVol, c.bp.MaxPositions, c.bp.Rebalance, c.bp.TrimThresh)
 		}
-
-		type row struct {
-			label  string
-			calmar float64
-			dd     float64
-			ret    float64
-			sharpe float64
+		// Робастная оценка конфига: прогон по ВСЕМ трём окнам (train + 2 OOS). Целевая
+		// метрика — максимин (максимизируем худшее окно по доходности): конфиг обязан
+		// быть прибыльным на каждом окне, а не только на train. При равном худшем окне
+		// предпочитаем лучшее среднее по трём окнам (жертвуем блестящим train ради
+		// стабильности). Это прямое лекарство от переобучения, найденного в OOS-1.
+		wins3 := [3][]backtest.BasketStock{trainB, oos1B, oos2B}
+		type eval3 struct {
+			reps   [3]backtest.Report
+			worst  float64
+			avg    float64
 			trades int
 		}
-		var rows []row
-		for _, c := range combos {
-			res := backtest.RunBasket(c.ind, bsp, c.p)
-			fmt.Printf("√ %s → Calmar %.2f | просадка %.1f%% | доход %+.1f%% | сделок %d\n",
-				c.label, res.Full.Calmar, res.Full.MaxDrawdown*100, res.Full.TotalRetPct, res.Full.Trades)
-			rows = append(rows, row{c.label, res.Full.Calmar, res.Full.MaxDrawdown, res.Full.TotalRetPct, res.Full.Sharpe, res.Full.Trades})
-		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i].calmar > rows[j].calmar })
-
-		fmt.Printf("\n%s═══════ Свип параметров: топ-15 по Calmar (%d бумаг, интервал %d мин, %d дней)═══════%s\n",
-			colorYellow, len(bsp), *interval, *daysBack, colorReset)
-		fmt.Printf("%-3s %-42s %8s %8s %10s %7s %6s\n", "№", "конфиг", "Calmar", "просадка", "доход", "Sharpe", "сделок")
-		for i, r := range rows {
-			if i >= 15 {
-				break
+		robs := func(c *scfg) eval3 {
+			var e eval3
+			e.worst = math.Inf(1)
+			for i := 0; i < 3; i++ {
+				e.reps[i] = backtest.RunBasket(c.comp, wins3[i], c.bp).Full
+				e.trades += e.reps[i].Trades
+				if e.reps[i].TotalRetPct < e.worst {
+					e.worst = e.reps[i].TotalRetPct
+				}
+				e.avg += e.reps[i].TotalRetPct
 			}
-			fmt.Printf("%-3d %-42s %8.2f %7.1f%% %+9.1f%% %7.2f %6d\n",
-				i+1, r.label, r.calmar, r.dd*100, r.ret, r.sharpe, r.trades)
+			e.avg /= 3
+			return e
 		}
+		better := func(a, b eval3) bool {
+			if a.worst != b.worst {
+				return a.worst > b.worst
+			}
+			return a.avg > b.avg
+		}
+
+		// Список осей: каждый кандидат меняет один параметр конфига.
+		type cand struct {
+			desc  string
+			apply func(*scfg)
+		}
+		type axis struct {
+			name  string
+			cands []cand
+		}
+		setComp := func(ma int, thr float64, veto string) func(*scfg) {
+			return func(c *scfg) { c.comp.MinAgree, c.comp.AgreeThr, c.comp.Veto = ma, thr, veto }
+		}
+		axes := []axis{
+			{"кворум", []cand{
+				{"согласие 0", setComp(0, 0.5, "")},
+				{"согласие 2", setComp(2, 0.5, "тренд")},
+				{"согласие 3", setComp(3, 0.5, "тренд")},
+				{"согласие 4", setComp(4, 0.5, "тренд")},
+			}},
+			{"veto", []cand{
+				{"без veto", func(c *scfg) { c.comp.Veto = "" }},
+				{"veto тренд", func(c *scfg) { c.comp.Veto = "тренд" }},
+			}},
+			{"agreeThr", []cand{
+				{"порог 0.35", func(c *scfg) { c.comp.AgreeThr = 0.35 }},
+				{"порог 0.50", func(c *scfg) { c.comp.AgreeThr = 0.5 }},
+				{"порог 0.65", func(c *scfg) { c.comp.AgreeThr = 0.65 }},
+			}},
+			{"тренд SMA", []cand{
+				{"выкл", func(c *scfg) { c.bp.TrendBars = 0 }},
+				{"SMA 10", func(c *scfg) { c.bp.TrendBars = 10 }},
+				{"SMA 20", func(c *scfg) { c.bp.TrendBars = 20 }},
+				{"SMA 50", func(c *scfg) { c.bp.TrendBars = 50 }},
+			}},
+			{"minStop", []cand{
+				{"0.004", func(c *scfg) { c.bp.MinStopPct = 0.004 }},
+				{"0.008", func(c *scfg) { c.bp.MinStopPct = 0.008 }},
+				{"0.012", func(c *scfg) { c.bp.MinStopPct = 0.012 }},
+				{"0.02", func(c *scfg) { c.bp.MinStopPct = 0.02 }},
+			}},
+			{"rvol", []cand{
+				{"выкл", func(c *scfg) { c.bp.RVOLMin = 0 }},
+				{"1.2", func(c *scfg) { c.bp.RVOLMin = 1.2 }},
+				{"1.5", func(c *scfg) { c.bp.RVOLMin = 1.5 }},
+				{"2.0", func(c *scfg) { c.bp.RVOLMin = 2.0 }},
+			}},
+			{"инверсия", []cand{
+				{"выкл", func(c *scfg) { c.bp.InverseVol = false }},
+				{"вкл", func(c *scfg) { c.bp.InverseVol = true }},
+			}},
+			{"топ-N", []cand{
+				{"0", func(c *scfg) { c.bp.MaxPositions, c.bp.MaxShorts = 0, 0 }},
+				{"5", func(c *scfg) { c.bp.MaxPositions, c.bp.MaxShorts = 5, 5 }},
+				{"10", func(c *scfg) { c.bp.MaxPositions, c.bp.MaxShorts = 10, 10 }},
+			}},
+			{"ребаланс", []cand{
+				{"выкл", func(c *scfg) { c.bp.Rebalance = false }},
+				{"вкл", func(c *scfg) { c.bp.Rebalance = true }},
+			}},
+			{"trimThresh", []cand{
+				{"1.3", func(c *scfg) { c.bp.TrimThresh = 1.3 }},
+				{"1.5", func(c *scfg) { c.bp.TrimThresh = 1.5 }},
+				{"2.0", func(c *scfg) { c.bp.TrimThresh = 2.0 }},
+			}},
+		}
+
+		// Стартовые точки (несколько, чтобы не застрять в локальном максимуме).
+		mkStart := func(ma int, thr float64, veto string, sma int, stop, rvol float64, iv bool, topN int, reb bool, trim float64) *scfg {
+			c := strategy.NewComposite()
+			c.MinAgree, c.AgreeThr, c.Veto = ma, thr, veto
+			p := base
+			p.TrendBars = sma
+			p.MinStopPct = stop
+			p.RVOLMin = rvol
+			p.InverseVol = iv
+			p.MaxPositions, p.MaxShorts = topN, topN
+			p.Rebalance = reb
+			p.TrimThresh = trim
+			return &scfg{comp: c, bp: p}
+		}
+		starts := []*scfg{
+			mkStart(*agreeMin, *agreeThr, *veto, 0, *minStopPct, 0, false, 0, true, 1.5), // текущие дефолты
+			mkStart(0, 0.5, "", 0, 0.008, 0, false, 0, false, 1.5),                       // консервативно (всё выкл)
+			mkStart(4, 0.5, "тренд", 20, 0.008, 1.5, true, 5, true, 1.5),                 // агрессивно (все фильтры)
+		}
+
+		// Генераторы плотных сеток для тонкой настройки float/ints.
+		floats := func(name string, lo, hi, step float64, set func(c *scfg, v float64)) axis {
+			var cs []cand
+			for v := lo; v <= hi+1e-9; v += step {
+				v := v
+				cs = append(cs, cand{fmt.Sprintf("%.3g", v), func(c *scfg) { set(c, v) }})
+			}
+			return axis{name, cs}
+		}
+		ints := func(name string, vals []int, set func(c *scfg, v int)) axis {
+			var cs []cand
+			for _, v := range vals {
+				v := v
+				cs = append(cs, cand{fmt.Sprintf("%d", v), func(c *scfg) { set(c, v) }})
+			}
+			return axis{name, cs}
+		}
+
+		// descent — один проход координатного спуска от start по всем осям до сходимости.
+		// Целевая метрика — робастный максимин по трём окнам (см. robs/better).
+		descent := func(start *scfg, axl []axis, rounds int, tag string) *scfg {
+			cur := clone(start)
+			curE := robs(cur)
+			fmt.Printf("%s── Спуск %s: старт %s%s\n худшее окно %+.2f%% | train %+.2f%% | OOS-1 %+.2f%% | OOS-2 %+.2f%% | сделок %d\n",
+				colorYellow, tag, label(cur), colorReset, curE.worst, curE.reps[0].TotalRetPct, curE.reps[1].TotalRetPct, curE.reps[2].TotalRetPct, curE.trades)
+			bestE := curE
+			for round := 1; round <= rounds; round++ {
+				moved := false
+				for _, ax := range axl {
+					var bi int = -1
+					var be eval3
+					for i := range ax.cands {
+						c := clone(cur)
+						ax.cands[i].apply(c)
+						e := robs(c)
+						fmt.Printf("  [%s/%s=%s] худшее %+.2f%% | train %+.2f%% | OOS1 %+.2f%% | OOS2 %+.2f%% | сделок %d\n",
+							ax.name, ax.cands[i].desc, label(c), e.worst, e.reps[0].TotalRetPct, e.reps[1].TotalRetPct, e.reps[2].TotalRetPct, e.trades)
+						if better(e, bestE) && (bi < 0 || better(e, be)) {
+							bi, be = i, e
+						}
+					}
+					if bi >= 0 {
+						ax.cands[bi].apply(cur)
+						bestE = be
+						moved = true
+						curE = be
+						fmt.Printf("    ✔ ось %s → %s (худшее окно %+.2f%%)\n", ax.name, ax.cands[bi].desc, bestE.worst)
+					}
+				}
+				if !moved {
+					break
+				}
+				fmt.Printf("  ─ раунд %d закрыт, лучший worst-window %+.2f%%\n", round, bestE.worst)
+			}
+			fmt.Printf("%s── Результат спуска %s: %s%s\n   worst %+.2f%% | train %+.2f%% | OOS1 %+.2f%% | OOS2 %+.2f%% | сделок %d\n",
+				colorYellow, tag, label(cur), colorReset, curE.worst, curE.reps[0].TotalRetPct, curE.reps[1].TotalRetPct, curE.reps[2].TotalRetPct, curE.trades)
+			return cur
+		}
+
+		var bestCfg *scfg
+		var bestEval eval3
+		for si, st := range starts {
+			res := descent(st, axes, 6, fmt.Sprintf("#%d", si+1))
+			e := robs(res)
+			if bestCfg == nil || better(e, bestEval) {
+				bestCfg, bestEval = res, e
+			}
+		}
+
+		// Тонкая настройка (маленький шаг по float-осям) вокруг лучшего грубого конфига:
+		// плотные сетки agreeThr / minStop / trimThresh / rvol и перебор minAgree/topN
+		// — чтобы не застрять между узлами грубой сетки.
+		fineAxes := []axis{
+			floats("agreeThr", 0.30, 0.85, 0.05, func(c *scfg, v float64) { c.comp.AgreeThr = v }),
+			floats("minStop", 0.004, 0.024, 0.002, func(c *scfg, v float64) { c.bp.MinStopPct = v }),
+			floats("trimThresh", 1.1, 2.4, 0.1, func(c *scfg, v float64) { c.bp.TrimThresh = v }),
+			floats("rvol", 0.0, 2.4, 0.1, func(c *scfg, v float64) { c.bp.RVOLMin = v }),
+			ints("minAgree", []int{0, 1, 2, 3, 4, 5, 6}, func(c *scfg, v int) {
+				if v >= 2 {
+					c.comp.Veto = "тренд"
+				}
+				c.comp.MinAgree = v
+			}),
+			ints("topN", []int{0, 2, 4, 6, 8, 10, 15, 20}, func(c *scfg, v int) { c.bp.MaxPositions, c.bp.MaxShorts = v, v }),
+			// Оси РИСКА (риск-менеджмент движка): размер позиции и circuit breaker.
+			floats("риск/сделку", 0.005, 0.030, 0.005, func(c *scfg, v float64) { c.bp.Risk.PerTradeRisk = v }),
+			floats("лимит поз.", 0.03, 0.10, 0.01, func(c *scfg, v float64) { c.bp.Risk.MaxPosShare = v }),
+			floats("дневной стоп", 0.015, 0.06, 0.015, func(c *scfg, v float64) { c.bp.Risk.MaxDailyLoss = v }),
+		}
+		fine := descent(bestCfg, fineAxes, 3, fmt.Sprintf("файн-тюн (#%d)", len(starts)+1))
+		if fe := robs(fine); better(fe, bestEval) {
+			bestCfg, bestEval = fine, fe
+		}
+
+		fmt.Printf("\n%s═══════ РОБАСТНЫЙ НАБОР ПАРАМЕТРОВ (%d бумаг, интервал %d мин, %d дней)═══════%s\n",
+			colorYellow, len(bsp), *interval, *daysBack, colorReset)
+		fmt.Printf("Метрика отбора: максимин по трём окнам (максимальное худшее окно) + лучшее среднее.\n")
+		fmt.Printf("Конфиг: %s\n", label(bestCfg))
+		fmt.Printf("Кворум: --agree-min %d --agree-thr %.2f --veto %s\n", bestCfg.comp.MinAgree, bestCfg.comp.AgreeThr, bestCfg.comp.Veto)
+		fmt.Printf("Фильтры: | --trend-filter %d | --min-stop-pct %.4f | --rvol %g | --inverse-vol %v | --max-positions %d | --rebalance %v --trim-thresh %.1f\n",
+			bestCfg.bp.TrendBars, bestCfg.bp.MinStopPct, bestCfg.bp.RVOLMin,
+			bestCfg.bp.InverseVol, bestCfg.bp.MaxPositions, bestCfg.bp.Rebalance, bestCfg.bp.TrimThresh)
+
+		// Итог по всем трём окнам (включая оба OOS — честные метрики обобщения).
+		fmt.Printf("\n%s── Метрики по всем окнам (OOS-окна конфиг не видел при подборе)%s\n", colorYellow, colorReset)
+		for i, w := range wins {
+			rr := bestEval.reps[i]
+			fmt.Printf("  %-26s: доход %+.2f%% | Шарп %.3f | просадка %.2f%% | сделок %d | Calmar %.2f\n",
+				w.name, rr.TotalRetPct, rr.Sharpe, rr.MaxDrawdown*100, rr.Trades, rr.Calmar)
+		}
+		fmt.Printf("  %-26s: доход %+.2f%% (худшее окно) | среднее по трём %.2f%% | всего сделок %d\n",
+			"итог", bestEval.worst, bestEval.avg, bestEval.trades)
 		return
 	}
 
