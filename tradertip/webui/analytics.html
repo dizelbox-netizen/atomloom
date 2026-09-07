@@ -12,16 +12,24 @@
 <!-- Общий сайдбар приложения (единый блок шаблона, подставляется сервером). -->
 <!--SIDEBAR-->
 
-<header class="navbar navbar-expand-lg bg-white border-bottom sticky-top shadow-sm p-0">
-  <div class="container-xl py-2 d-flex flex-wrap gap-2">
-    <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
-            data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
-            aria-controls="sidebarCanvas" aria-label="Разделы страницы">
-      <span class="navbar-toggler-icon"></span>
-    </button>
-    <span class="navbar-brand fw-bold mb-0">Аналитика сделок</span>
-    <span class="text-secondary small" id="sub">загрузка…</span>
-    <a class="btn btn-outline-secondary btn-sm ms-auto" href="/">← На карту рынка</a>
+<!-- Шапка в стиле главной страницы (dark-hero + Treemap-логотип) -->
+<header class="dark-hero border-bottom mb-3">
+  <div class="container-xl py-3 lh-1">
+    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
+      <div class="col-9 pt-1 d-flex align-items-center gap-3">
+        <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
+                data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
+                aria-controls="sidebarCanvas" aria-label="Разделы страницы">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <a class="blog-header-logo link-light text-decoration-none" href="/">TraderTip</a>
+        <span class="small theme-muted text-nowrap d-none d-md-inline">Аналитика · <span id="sub">загрузка…</span></span>
+      </div>
+      <div class="col-3 d-flex justify-content-end align-items-center gap-2">
+        <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
+        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
+      </div>
+    </div>
   </div>
 </header>
 
@@ -116,6 +124,9 @@ const fmtMoney = n => (Math.sign(n)>=0?"+":"")+Math.round(n).toLocaleString('ru-
 const fmtSmall = n => n>=10 ? n.toFixed(2) : n.toFixed(3);
 const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const cls = v => v>=0 ? "pos" : "neg";
+// Подсветка P/L в таблице сделок инлайн-цветом (надёжно, не зависит от кеша CSS):
+// плюс — зелёный с заливкой, минус — красный с заливкой, ноль — нейтрально.
+const pnlStyle = v => v>0 ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : (v<0 ? 'color:#a71d2a;font-weight:600;background:#f8d7da' : '');
 
 async function api(path){
   const res = await fetch(path);
@@ -203,8 +214,8 @@ function renderGroups(groups){
     '<th class="num">Win rate</th><th class="num">Средняя</th><th class="num">Profit factor</th></tr></thead><tbody>';
   for(const g of groups){
     html+='<tr><td><b>'+esc(g.key)+'</b></td><td class="num">'+g.count+'</td><td class="num">'+g.wins+'</td>'+
-      '<td class="num '+cls(g.pnl)+'">'+fmtMoney(g.pnl)+'</td><td class="num">'+(g.winRate*100).toFixed(0)+'%</td>'+
-      '<td class="num '+cls(g.avgPnl)+'">'+fmtMoney(g.avgPnl)+'</td>'+
+      '<td class="num" style="'+pnlStyle(g.pnl)+'">'+fmtMoney(g.pnl)+'</td><td class="num">'+(g.winRate*100).toFixed(0)+'%</td>'+
+      '<td class="num" style="'+pnlStyle(g.avgPnl)+'">'+fmtMoney(g.avgPnl)+'</td>'+
       '<td class="num">'+(g.profitFactor<0?"∞":g.profitFactor.toFixed(2))+'</td></tr>';
   }
   box.innerHTML=html+'</tbody></table>';
@@ -227,7 +238,7 @@ function renderTrades(trades){
       : '<span class="badge text-bg-success">ЛОНГ</span>';
     html+='<tr><td><b>'+esc(t.ticker)+'</b></td><td>'+dir+'</td><td class="num">'+t.qty+'</td>'+
       '<td class="num">'+fmtSmall(t.entryPrice)+'</td><td class="num">'+fmtSmall(t.exitPrice)+'</td>'+
-      '<td class="num '+cls(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num '+cls(t.pnlPct)+'">'+
+      '<td class="num" style="'+pnlStyle(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num" style="'+pnlStyle(t.pnlPct)+'">'+
       (t.pnlPct>=0?"+":"")+t.pnlPct.toFixed(2)+'%</td>'+
       '<td>'+esc(t.reason||"")+'</td><td>'+esc((t.exitTime||"").slice(0,10))+'</td></tr>';
   }

@@ -129,11 +129,18 @@ type dashboard struct {
 
 	histMu    sync.Mutex
 	histCache map[string]histEntry
+
+	// Реальное время: SSE-хаб для "/api/stream" и счётчик реализованного P/L сессии
+	// для "/metrics" (nil/выключено — если дашборд не создавался).
+	hub *realtimeHub
+	mtr *sessionMetrics
+
+	snapPath string // файл снапшота дашборда ("", если персистентность выключена)
 }
 
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
 	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, inverseVol bool, buyBuf, sellBuf float64, addr string) *dashboard {
-	return &dashboard{
+	d := &dashboard{
 		stocks:     stocks,
 		client:     client,
 		ind:        ind,
@@ -153,6 +160,32 @@ func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Port
 		addr:       addr,
 		histCache:  make(map[string]histEntry),
 	}
+	d.hub = newRealtimeHub()
+	d.mtr = &sessionMetrics{}
+	return d
+}
+
+// SetSnapshotPath включает персистентность снапшота дашборда (путь; "" — выключено).
+func (d *dashboard) SetSnapshotPath(path string) { d.snapPath = path }
+
+// LoadSnapshot восстанавливает последний снапшот дашборда после рестарта, чтобы
+// карта рынка мгновенно показывала прошлые котировки/баллы/индикаторы (до первого
+// полного цикла). Вызывается до старта refreshLoop.
+func (d *dashboard) LoadSnapshot() {
+	s, err := LoadSnapshot(d.snapPath)
+	if err != nil {
+		log.Printf("[web] восстановление снапшота: %v", err)
+		return
+	}
+	if s == nil {
+		return
+	}
+	d.mu.Lock()
+	d.quotes = s.Quotes
+	d.freeCapital = s.FreeCapital
+	d.mu.Unlock()
+	debugf("[персистентность] снапшот дашборда восстановлен: %d котировок, свободный капитал %.0f (карта покажет данные до первого цикла)",
+		len(s.Quotes), s.FreeCapital)
 }
 
 // brokerStatusResp — состояние брокера/автоторговли для панели в UI.
@@ -175,15 +208,23 @@ func (d *dashboard) apiBrokerStatusHandler(w http.ResponseWriter, r *http.Reques
 		if accs, err := d.br.Accounts(); err == nil && len(accs) > 0 {
 			resp.Account = accs[0].ID
 		}
-		if bal, err := d.br.Balance(); err == nil {
-			resp.Balance = bal
-		} else {
-			resp.Error = err.Error()
-		}
-		if ps, err := d.br.Positions(); err == nil {
-			resp.Positions = ps
+		// «Баланс» показываем как весь капитал счёта: свободные средства +
+		// рыночная стоимость позиций по текущим котировкам. Иначе при вложенных
+		// в бумаги деньгах свободные уходят в минус и баланс выглядит отрицательным,
+		// хотя сам счёт в прибыли/плюсе.
+		var ps []broker.Position
+		if p, err := d.br.Positions(); err == nil {
+			ps = p // порядок: сначала позиции — для оценки стоимости при расчёте баланса
 		} else if resp.Error == "" {
 			resp.Error = err.Error()
+		}
+		if bal, err := d.br.Balance(); err == nil {
+			resp.Balance = bal + d.positionMarketValue(ps)
+		} else if resp.Error == "" {
+			resp.Error = err.Error()
+		}
+		if ps != nil {
+			resp.Positions = ps
 		}
 	}
 	if d.jn != nil {
@@ -247,6 +288,14 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	d.quotes = quotes
 	d.freeCapital = freeCapital
 	d.mu.Unlock()
+	d.publishQuotes() // real-time: обновление котировок/рекомендаций подписчикам
+	if d.snapPath != "" {
+		// Персистентность: промежуточные значения (цены, баллы, индикаторы, стоп/тейк,
+		// режим) сохраняются после каждого цикла, чтобы переживали рестарт.
+		if err := SaveSnapshot(d.snapPath, quotes, freeCapital); err != nil {
+			log.Printf("[web] сохранение снапшота: %v", err)
+		}
+	}
 }
 
 // engLeverage — плечо маржи из движка (1, если движка нет или плечо не задано).
@@ -257,7 +306,15 @@ func (d *dashboard) engLeverage() float64 {
 	return 1
 }
 
+// noStore запрещает браузеру кешировать персональные страницы/CSS: ассеты
+// встроены в бинарь и меняются вместе с кодом, поэтому клиент всегда должен
+// запрашивать свежую версию (иначе обновления UI «застревают» в кеше).
+func noStore(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+}
+
 func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(pageWithSidebar(indexHTML)))
 }
@@ -274,6 +331,7 @@ func (d *dashboard) SetAllTradesStore(s *trades.Store) { d.allTr = s }
 func (d *dashboard) SetNewsAnalyzer(n *news.Analyzer) { d.newsAn = n }
 
 func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(pageWithSidebar(analyticsHTML)))
 }
@@ -281,6 +339,7 @@ func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
 // docsHandler отдаёт встроенную страницу «Документация» (статический технический
 // справочник по всем подсистемам программы).
 func (d *dashboard) docsHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(pageWithSidebar(docsHTML)))
 }
@@ -1412,6 +1471,7 @@ func (d *dashboard) handler() http.Handler {
 		mux.Handle("/assets/", http.StripPrefix("/assets/", http.FileServer(http.FS(sub))))
 	}
 	mux.HandleFunc("/assets/custom.css", func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write([]byte(customCSS))
 	})
@@ -1436,6 +1496,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
 	mux.HandleFunc("/api/short", d.apiShortHandler)
+	mux.HandleFunc("/api/stream", d.apiStreamHandler) // SSE: real-time торговля/рекомендации
+	mux.HandleFunc("/metrics", d.metricsHandler)      // Prometheus: метрики сделок
 	return mux
 }
 
@@ -1443,6 +1505,7 @@ func (d *dashboard) handler() http.Handler {
 func runWeb(ctx context.Context, d *dashboard) {
 	d.ctx = ctx
 	go d.refreshLoop(ctx)
+	d.startRealtime(ctx) // SSE-поток status/quote/trade
 
 	fmt.Printf("%sWeb-дашборд запущен%s\n", colorYellow, colorReset)
 	fmt.Printf("Откройте в браузере:   http://%s\n", d.addr)

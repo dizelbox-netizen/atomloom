@@ -58,15 +58,15 @@ const (
 
 func main() {
 	interval := flag.Int("interval", 1, "интервал свечи в минутах (1 — внутридневной, 60 — часовой, 1440 — дневной)")
-	refresh := flag.Int("refresh", 30, "период опроса в секундах")
+	refresh := flag.Int("refresh", 5, "период опроса в секундах (пересчёт рекомендаций)")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
 	guiFlag := flag.Bool("gui", false, "графическая оболочка: нативное окно с дашбордом (сборка с -tags gui)")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
-	buyBuffer := flag.Float64("buy-buffer", 0.002, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
-	sellBuffer := flag.Float64("sell-buffer", 0.002, "запас ниже рынка для цены продажи (доля)")
+	buyBuffer := flag.Float64("buy-buffer", 0.0005, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
+	sellBuffer := flag.Float64("sell-buffer", 0.0005, "запас ниже рынка для цены продажи (доля)")
 	portfolioPath := flag.String("portfolio", "portfolio.json", "путь к файлу локального хранилища портфеля и депозита")
 
 	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
@@ -87,6 +87,14 @@ func main() {
 	shortLeverage := flag.Float64("short-leverage", 1.0, "плечо при открытии шорта (маржа = notional/плечо)")
 	figiCache := flag.String("figi-cache", "figi_cache.json", "файл кэша FIGI (пусто → без кэша)")
 	journalPath := flag.String("journal", "journal.json", "файл журнала автоторговли")
+
+	// 🔁 Адаптивная обратная связь (рефлексия): по исходам закрытых сделок урезать
+	// размер входа после серии убытков и блокировать устойчиво убыточные бумаги.
+	adaptiveFlag := flag.Bool("adaptive", false, "включить адаптивную обратную связь (самоанализ: анти-мартингейл по серии убытков + блокировка убыточных тикеров)")
+	advStreak := flag.Int("adv-streak", 3, "после скольких подряд убыточных сделок входить мельче (0 — только блокировка)")
+	advScale := flag.Float64("adv-scale", 0.5, "множитель размера входа при активной серии убытков")
+	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
+	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
 
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
@@ -352,6 +360,9 @@ func main() {
 	// Хранилища создаём и в web-режиме (даже без --trade) — для просмотра накопленной
 	// аналитики и обучения модели.
 	var accountTS, allTS *trades.Store
+	accountDir := sanitizeAccount(*account)
+	snapPath := filepath.Join(*dataDir, accountDir, "snapshot.json")
+	statePath := filepath.Join(*dataDir, accountDir, "engine_state.json")
 	if wantDash || *tradeFlag {
 		acct := sanitizeAccount(*account)
 		accountTS, err = trades.NewStore(filepath.Join(*dataDir, acct))
@@ -417,6 +428,16 @@ func main() {
 		}
 	}
 
+	// 🔁 Контур адаптивной обратной связи (рефлексия): создаётся один раз и может
+	// подключаться и в дашборд-режиме, и в консольном автотрейдере.
+	var ad *adaptive
+	if *adaptiveFlag {
+		ad = NewAdaptive(adaptiveConfig{Streak: *advStreak, Scale: *advScale, BlockWR: *advBlockWR, MinTrades: *advMinTrades})
+		if !ad.Enabled() {
+			ad = nil
+		}
+	}
+
 	// ── Подробный отчёт о запущенной конфигурации ───────────────────────────
 	// Печатаем в лог сразу после старта: режим, брокер, стратегия, риски,
 	// исполнение, внутридневной режим и анализаторы — чтобы было видно, с какими
@@ -473,9 +494,15 @@ func main() {
 	fmt.Printf("Стоп/тейк: %s | пауза между покупками: %v\n",
 		volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), *cooldown)
 	fmt.Printf("Внутридневной режим: %s\n", intraDesc)
+	if ad != nil {
+		fmt.Printf("Адаптивная обратная связь: серия убытков ≥%d → вход ×%.0f%% | блокировка тикеров WinRate<%d%% после %d сделок\n",
+			*advStreak, *advScale*100, int(*advBlockWR*100), *advMinTrades)
+	}
 	if accountTS != nil {
 		fmt.Printf("Счёт: %s | сделки аккаунта: %s | модель (все счета): %s\n",
 			*account, accountTS.Dir(), filepath.Join(*dataDir, "model.json"))
+		fmt.Printf("Персистентность: снапшот дашборда %s | состояние движка %s\n",
+			snapPath, statePath)
 	}
 
 	var onFlags []string
@@ -513,12 +540,17 @@ func main() {
 			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 			eng.SetIntraday(iday)
 			eng.SetTrades(accountTS)
+			eng.SetAdaptive(ad)
 			eng.SetModel(an)
 			eng.SetNewsAnalyzer(nan)
 			eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 			if pf != nil {
 				eng.SetDepositBase(pf.GetDeposit())
 			}
+			// Персистентность: восстанавливаем внутреннее состояние движка (открытые
+			// позиции для P/L, стопы, cooldown, серию убытков) после рестарта.
+			eng.SetStatePath(statePath)
+			eng.RestoreState()
 			// Подгружаем активные заявки брокера, уже выставленные на счёт (после
 			// перезапуска), — чтобы учитывать зарезервированные ими средства.
 			if err := eng.SyncWorking(ctx); err != nil {
@@ -537,6 +569,15 @@ func main() {
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
+		// Каждую закрытую сделку движок передаёт дашборду: она уходит в SSE-поток
+		// ("trade") и в метрики сессии "/metrics".
+		if eng != nil {
+			eng.SetOnClosed(d.publishTrade)
+		}
+		// Персистентность дашборда: восстанавливаем снапшот (котировки/баллы/индикаторы)
+		// из прошлого запуска, чтобы карта была заполнена сразу, до первого цикла.
+		d.SetSnapshotPath(snapPath)
+		d.LoadSnapshot()
 		if *guiFlag {
 			runGUI(ctx, d)
 		} else {
@@ -550,12 +591,16 @@ func main() {
 		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 		eng.SetIntraday(iday)
 		eng.SetTrades(accountTS)
+		eng.SetAdaptive(ad)
 		eng.SetModel(an)
 		eng.SetNewsAnalyzer(nan)
 		eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 		if pf != nil {
 			eng.SetDepositBase(pf.GetDeposit())
 		}
+		// Персистентность: восстанавливаем внутреннее состояние движка после рестарта.
+		eng.SetStatePath(statePath)
+		eng.RestoreState()
 		// Подгружаем активные заявки брокера, уже выставленные на счёт (после
 		// перезапуска), — чтобы учитывать зарезервированные ими средства.
 		if err := eng.SyncWorking(ctx); err != nil {

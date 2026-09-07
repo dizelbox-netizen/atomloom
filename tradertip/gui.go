@@ -24,6 +24,7 @@ import (
 func runGUI(ctx context.Context, d *dashboard) {
 	d.ctx = ctx
 	go d.refreshLoop(ctx)
+	d.startRealtime(ctx) // SSE-поток status/quote/trade
 
 	fmt.Printf("%sГрафическая оболочка запущена%s\n", colorYellow, colorReset)
 	fmt.Printf("Дашборд:                http://%s\n", d.addr)

@@ -1,0 +1,224 @@
+package main
+
+import (
+	"sync"
+
+	"tradertip/internal/trades"
+)
+
+// adaptiveConfig — параметры адаптивной обратной связи (рефлексии): программа
+// следит за исходом закрытых сделок и меняет своё поведение, чтобы гасить серии
+// убытков и не входить в устойчиво убыточные бумаги.
+type adaptiveConfig struct {
+	Streak    int     // после N подряд идущих убыточных сделок — входить мельче
+	Scale     float64 // множитель размера входа при достигнутой серии убытков (0<Scale<=1)
+	BlockWR   float64 // блокировать тикер, если его Win Rate < этого значения (0 — выключено)
+	MinTrades int     // мин. число закрытых сделок тикера, чтобы решать о блокировке
+}
+
+// tickerStat — накопленная статистика закрытых сделок по одному тикеру.
+type tickerStat struct {
+	n    int     // число закрытых сделок
+	wins int     // из них прибыльных
+	pnl  float64 // суммарный реализованный P/L
+}
+
+// adaptive — замкнутый контур самоанализа. Накапливает статистику закрытых
+// сделок (серию убытков и per-ticker P/L) и выставляет движку два параметра:
+//   - scale()   — множитель размера новых входов (анти-мартингейл: после серии
+//     убытков входим мельче, чтобы серия потерь не разгонялась);
+//   - blocked() — нельзя ли открывать новые позиции по тикеру (устойчиво убыточные
+//     бумаги временно исключаются из торговли).
+//
+// nil-подобный компонент «выключен»: если серия/пороги нулевые, scale() всегда 1
+// и blocked() всегда false (поведение движка не меняется).
+type adaptive struct {
+	cfg adaptiveConfig
+	mu  sync.Mutex
+
+	lossStreak int                    // текущая серия убыточных сделок подряд
+	tickers    map[string]*tickerStat // тикер → статистика закрытых сделок
+	wins       int                    // всего прибыльных сделок
+	losses     int                    // всего убыточных сделок
+}
+
+// NewAdaptive создаёт контур адаптации с безопасными значениями по умолчанию:
+// неположительные пороги трактуются как «выключено».
+func NewAdaptive(cfg adaptiveConfig) *adaptive {
+	if cfg.Scale <= 0 || cfg.Scale > 1 {
+		cfg.Scale = 0.5
+	}
+	if cfg.MinTrades <= 0 {
+		cfg.MinTrades = 5
+	}
+	return &adaptive{cfg: cfg, tickers: map[string]*tickerStat{}}
+}
+
+// Enabled — участвует ли контур в принятии решений (масштабирование после серии
+// убытков и/или блокировка убыточных тикеров).
+func (a *adaptive) Enabled() bool { return a != nil && (a.cfg.Streak > 0 || a.cfg.BlockWR > 0) }
+
+// loadFromStore инициализирует статистику из последних закрытых сделок хранилища
+// (чтобы серия убытков и статистика по тикерам переживали рестарт).
+func (a *adaptive) loadFromStore(s *trades.Store, limit int) {
+	if a == nil || s == nil {
+		return
+	}
+	all, err := s.All() // новые первые
+	if err != nil {
+		return
+	}
+	if limit <= 0 {
+		limit = 300
+	}
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// Идём от самых старых к самым новым, чтобы серия убытков считалась с прошлого
+	// состояния (последняя закрытая сделка = конец счётчика).
+	for i := len(all) - 1; i >= 0; i-- {
+		a.accountLocked(all[i])
+	}
+}
+
+// account учитывает исход закрытой сделки в статистике контура.
+func (a *adaptive) account(t trades.Trade) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.accountLocked(t)
+}
+
+// accountLocked — внутренний счёт без блокировки (вызывается под a.mu).
+func (a *adaptive) accountLocked(t trades.Trade) {
+	if t.PnL < 0 {
+		a.lossStreak++
+		a.losses++
+	} else {
+		a.lossStreak = 0
+		a.wins++
+	}
+	st := a.tickers[t.Ticker]
+	if st == nil {
+		st = &tickerStat{}
+		a.tickers[t.Ticker] = st
+	}
+	st.n++
+	st.pnl += t.PnL
+	if t.PnL >= 0 {
+		st.wins++
+	}
+}
+
+// scale возвращает множитель размера новых входов: 1.0 в норме, Scale при активной
+// серии убытков (анти-мартингейл — входим мельче после серии потерь).
+func (a *adaptive) scale() float64 {
+	if a == nil || a.cfg.Streak <= 0 {
+		return 1
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.scaleLocked()
+}
+
+// blocked сообщает, нельзя ли открывать новые позиции по тикеру: блокируем бумагу,
+// по которой накоплено достаточно сделок, общий P/L отрицательный и Win Rate ниже
+// порога (устойчиво убыточный инструмент).
+func (a *adaptive) blocked(ticker string) bool {
+	if a == nil || a.cfg.BlockWR <= 0 {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := a.tickers[ticker]
+	if st == nil || st.n < a.cfg.MinTrades {
+		return false
+	}
+	if st.pnl >= 0 {
+		return false // прибыльная бумага — не блокируем
+	}
+	wr := float64(st.wins) / float64(st.n)
+	return wr < a.cfg.BlockWR
+}
+
+// Status — снимок состояния контура для UI/SSE/Prometheus.
+type adaptiveStatus struct {
+	Enabled       bool     `json:"enabled"`
+	LossStreak    int      `json:"lossStreak"`
+	LossStreakMax int      `json:"lossStreakMax"` // порог срабатывания Scale
+	Scale         float64  `json:"scale"`         // текущий множитель размера входа
+	Wins          int      `json:"wins"`
+	Losses        int      `json:"losses"`
+	Blocked       []string `json:"blocked"` // тикеры, которые сейчас заблокированы
+}
+
+// status возвращает текущий снимок контура для отображения.
+func (a *adaptive) status() adaptiveStatus {
+	s := adaptiveStatus{Enabled: a != nil && a.Enabled()}
+	if a == nil {
+		return s
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s.LossStreak = a.lossStreak
+	s.LossStreakMax = a.cfg.Streak
+	s.Wins = a.wins
+	s.Losses = a.losses
+	s.Scale = a.scaleLocked()
+	if a.cfg.BlockWR > 0 {
+		for t, st := range a.tickers {
+			if st.n >= a.cfg.MinTrades && st.pnl < 0 &&
+				float64(st.wins)/float64(st.n) < a.cfg.BlockWR {
+				s.Blocked = append(s.Blocked, t)
+			}
+		}
+	}
+	return s
+}
+
+// scaleLocked — scale() без блокировки (сьездить под a.mu уже захваченным).
+func (a *adaptive) scaleLocked() float64 {
+	if a.lossStreak >= a.cfg.Streak {
+		return a.cfg.Scale
+	}
+	return 1
+}
+
+// stateJSON собирает состояние контура для сохранения на диск (персистентность).
+func (a *adaptive) stateJSON() adaptiveStateJSON {
+	if a == nil {
+		return adaptiveStateJSON{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := adaptiveStateJSON{
+		LossStreak: a.lossStreak,
+		Wins:       a.wins,
+		Losses:     a.losses,
+		Tickers:    map[string]tickerStatJSON{},
+	}
+	for t, st := range a.tickers {
+		s.Tickers[t] = tickerStatJSON{N: st.n, Wins: st.wins, Pnl: st.pnl}
+	}
+	return s
+}
+
+// restore восстанавливает состояние контура из сохранённого на диск.
+func (a *adaptive) restore(s adaptiveStateJSON) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.lossStreak = s.LossStreak
+	a.wins = s.Wins
+	a.losses = s.Losses
+	a.tickers = map[string]*tickerStat{}
+	for t, st := range s.Tickers {
+		a.tickers[t] = &tickerStat{n: st.N, wins: st.Wins, pnl: st.Pnl}
+	}
+}

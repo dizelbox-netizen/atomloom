@@ -2,6 +2,7 @@ package trades
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -48,7 +49,7 @@ func groupKey(t Trade, group string, loc *time.Location) string {
 		if t.Reason == "" {
 			return "не указано"
 		}
-		return t.Reason
+		return normalizeReason(t.Reason)
 	case "regime":
 		if t.Regime == "" {
 			return "не указано"
@@ -75,6 +76,16 @@ func groupKey(t Trade, group string, loc *time.Location) string {
 	default:
 		return t.Ticker
 	}
+}
+
+// normalizeReason убирает из причины параметры в круглых скобках (например цены
+// стоп-лосса/тейка: «стоп-лосс (цена 41.49 ≤ 41.50)»). Без этого группировка по
+// причине размножала один и тот же тип выхода на группы с каждой встреченной ценой.
+func normalizeReason(r string) string {
+	if i := strings.Index(r, " ("); i >= 0 {
+		return r[:i]
+	}
+	return r
 }
 
 func itoa(v int) string {

@@ -1,0 +1,143 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// ── Персистентность промежуточных расчётов ─────────────────────────────────────
+// Программа сохраняет на диск промежуточные значения (снапшот дашборда и внутреннее
+// состояние движка), чтобы переживать рестарт без потери информации: котировки,
+// баллы, индикаторы и рекомендации восстанавливаются мгновенно, а расчёт realised
+// P/L, скользящие стопы и статистика адаптации продолжаются с того же места.
+
+// dashboardSnapshot — снапшот последнего пересчёта дашборда: по каждой бумаге цена,
+// балл, сигнал, индикаторы, стоп/тейк, режим и т.д. (полный набор полей Quote) плюс
+// свободный капитал. Позволяет сразу показать карту рынка после рестарта, пока MOEX
+// ещё не вернул свечи заново.
+type dashboardSnapshot struct {
+	SavedAt     time.Time `json:"savedAt"`
+	FreeCapital float64   `json:"freeCapital"`
+	Quotes      []Quote   `json:"quotes"`
+}
+
+// SaveSnapshot атомарно пишет снапшот дашборда. При path == "" — no-op.
+func SaveSnapshot(path string, quotes []Quote, free float64) error {
+	if path == "" {
+		return nil
+	}
+	return writeJSONAtomic(path, dashboardSnapshot{
+		SavedAt:     time.Now(),
+		FreeCapital: free,
+		Quotes:      quotes,
+	})
+}
+
+// LoadSnapshot читает ранее сохранённый снапшот дашборда. Отсутствие файла не
+// считается ошибкой (возвращает nil, nil).
+func LoadSnapshot(path string) (*dashboardSnapshot, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var s dashboardSnapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// ledgerPosJSON — сериализуемая копия средневзвешенной позиции движка.
+type ledgerPosJSON struct {
+	Qty         int       `json:"qty"`
+	Opened      int       `json:"opened"`
+	Avg         float64   `json:"avg"`
+	EntryTime   time.Time `json:"entryTime,omitempty"`
+	Realized    float64   `json:"realized"`
+	EntryInd    []float64 `json:"entryInd,omitempty"`
+	EntryVol    float64   `json:"entryVol,omitempty"`
+	EntryRegime string    `json:"entryRegime,omitempty"`
+	EntryNews   []float64 `json:"entryNews,omitempty"`
+}
+
+// adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.
+type adaptiveStateJSON struct {
+	LossStreak int                       `json:"lossStreak"`
+	Wins       int                       `json:"wins"`
+	Losses     int                       `json:"losses"`
+	Tickers    map[string]tickerStatJSON `json:"tickers,omitempty"`
+}
+
+// tickerStatJSON — сериализуемая статистика по тикеру в контуре адаптации.
+type tickerStatJSON struct {
+	N    int     `json:"n"`
+	Wins int     `json:"wins"`
+	Pnl  float64 `json:"pnl"`
+}
+
+// engineStateJSON — внутреннее состояние движка для восстановления после рестарта:
+// открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка,
+// cooldown по тикерам и статистика адаптации.
+type engineStateJSON struct {
+	SavedAt    time.Time                `json:"savedAt"`
+	Ledger     map[string]ledgerPosJSON `json:"ledger,omitempty"`
+	Stops      map[string]float64       `json:"stops,omitempty"`
+	ShortStops map[string]float64       `json:"shortStops,omitempty"`
+	Scaled     []string                 `json:"scaled,omitempty"`
+	LastTrade  map[string]time.Time     `json:"lastTrade,omitempty"`
+	Adaptive   *adaptiveStateJSON       `json:"adaptive,omitempty"`
+}
+
+// SaveEngineState атомарно пишет состояние движка. При path == "" — no-op.
+func SaveEngineState(path string, s engineStateJSON) error {
+	if path == "" {
+		return nil
+	}
+	s.SavedAt = time.Now()
+	return writeJSONAtomic(path, s)
+}
+
+// LoadEngineState читает ранее сохранённое состояние движка. Отсутствие файла не
+// считается ошибкой (возвращает nil, nil).
+func LoadEngineState(path string) (*engineStateJSON, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var s engineStateJSON
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// writeJSONAtomic пишет JSON-значение атомарно (временный файл + rename), создавая
+// каталог при необходимости.
+func writeJSONAtomic(path string, v interface{}) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

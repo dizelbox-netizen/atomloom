@@ -260,3 +260,46 @@ func TestTradeScoreVolRoundTrip(t *testing.T) {
 		t.Fatalf("вектор индикаторов Ind не сохранился: %v", got.Ind)
 	}
 }
+
+func TestGroupReasonNormalizesStopLoss(t *testing.T) {
+	// Причины стоп-лосс/тейк хранятся с ценой в скобках и должны сводиться к одной группе.
+	a := Trade{ID: "a", Ticker: "SBER", Reason: "стоп-лосс (цена 41.49 ≤ 41.50)", PnL: -10}
+	b := Trade{ID: "b", Ticker: "GAZP", Reason: "стоп-лосс (цена 120.30 ≤ 121.00)", PnL: -5}
+	c := Trade{ID: "c", Ticker: "NLMK", Reason: "тейк-профит (цена 85.00 ≥ 84.90)", PnL: 12}
+	d := Trade{ID: "d", Ticker: "MTLR", Reason: "закрытие шорта по сигналу покупки", PnL: 3}
+
+	groups := GroupTrades([]Trade{a, b, c, d}, "reason")
+	got := map[string]int{}
+	for _, g := range groups {
+		got[g.Key] = g.Count
+	}
+	if got["стоп-лосс"] != 2 {
+		t.Fatalf("стоп-лосс должен группироваться в одну группу, got %v", got)
+	}
+	if got["тейк-профит"] != 1 {
+		t.Fatalf("тейк-профит должен группироваться в одну группу, got %v", got)
+	}
+	if got["закрытие шорта по сигналу покупки"] != 1 {
+		t.Fatalf("причина без скобок должна сохраняться как есть: %v", got)
+	}
+	// В группах не должно быть сырых причин с ценой.
+	for _, g := range groups {
+		if len(g.Key) > 0 && g.Key[0] >= '0' && g.Key[0] <= '9' {
+			t.Fatalf("неожиданная группа с ценой: %q", g.Key)
+		}
+	}
+}
+
+func TestNormalizeReason(t *testing.T) {
+	cases := map[string]string{
+		"стоп-лосс (цена 41.49 ≤ 41.50)":   "стоп-лосс",
+		"тейк-профит (цена 85.00 ≥ 84.90)": "тейк-профит",
+		"сигнал продажи":                   "сигнал продажи",
+		"":                                 "",
+	}
+	for in, want := range cases {
+		if got := normalizeReason(in); got != want {
+			t.Fatalf("normalizeReason(%q) = %q, ждали %q", in, got, want)
+		}
+	}
+}

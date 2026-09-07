@@ -458,6 +458,10 @@ function renderPositions(){
     const value=p.qty*q.price;
     invested+=value;
     const pnl=value-p.qty*p.avgPrice, pnlPct=q.price? (q.price/p.avgPrice-1)*100 : 0;
+    // Подсветка прибыли инлайн-цветом (надёжно, не зависит от кеша CSS):
+    // плюс — зелёный с заливкой, минус — красный с заливкой, ноль — нейтрально.
+    const pnlStyle = pnl>0 ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : (pnl<0 ? 'color:#a71d2a;font-weight:600;background:#f8d7da' : '');
+    const pnlSign = pnl>0 ? "+" : (pnl<0 ? "-" : "");
     const tr=document.createElement("tr");
     tr.innerHTML =
       `<td class="fw-bold">${p.ticker} <span class="q">${q.name||""}</span></td>`+
@@ -465,7 +469,7 @@ function renderPositions(){
       `<td class="text-end">${fmtNum(p.avgPrice)}</td>`+
       `<td class="text-end">${q.price?fmtNum(q.price):"—"}</td>`+
       `<td class="text-end">${q.price?fmtMoney(value):"—"}</td>`+
-      `<td class="text-end ${pnl>=0?"pnl-up":"pnl-down"}">${q.price?(pnl>=0?"+":"")+fmtMoney(pnl)+" ("+(pnlPct>=0?"+":"")+pnlPct.toFixed(1)+"%)":"—"}</td>`+
+      `<td class="text-end" style="${pnlStyle}">${q.price?pnlSign+fmtMoney(Math.abs(pnl))+" ("+pnlSign+pnlPct.toFixed(1)+"%)":"—"}</td>`+
       `<td>${q.signal?`<span class="badge ${q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold"}">${q.signal}</span>`:""}</td>`+
       `<td class="text-end"><form class="input-group input-group-sm" data-sell="${p.ticker}">
           <input class="form-control qty" type="number" min="1" max="${p.qty}" value="${p.qty}" style="width:72px">
@@ -906,11 +910,13 @@ async function loadOrders(){
           ? `<td class="text-end" title="${cr.toLocaleString("ru-RU")}">${cr.toLocaleTimeString("ru-RU")}</td>`
           : `<td class="text-end">—</td>`;
         // Дельта общей суммы между ценой заявки и средней ценой тикера в портфеле.
+        // Подсветка инлайн-цветом как в «Портфеле»: плюс — зелёный, минус — красный.
         let deltaCell = `<td class="text-end">—</td>`;
         if(it.pfAvg){
           const up = it.deltaTotal>=0;
           const sign = up?"+":"−";
-          deltaCell = `<td class="text-end ${up?"d-up":"d-down"}" `+
+          const deltaStyle = up ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : 'color:#a71d2a;font-weight:600;background:#f8d7da';
+          deltaCell = `<td class="text-end" style="${deltaStyle}" `+
             `title="портфель: ${fmtNum(it.pfAvg)} ₽ · Δ ${up?"+":""}${fmtNum(it.deltaPct)}%">`+
             `${sign}${fmtNum(Math.abs(it.deltaTotal))} ₽</td>`;
         }

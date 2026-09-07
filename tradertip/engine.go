@@ -105,6 +105,11 @@ type EngineConfig struct {
 	// MaxPositions — лимит числа одновременных ДЛИННЫХ позиций (топ-N по силе, Trade Ideas
 	// Money Machine). 0 — без ограничения. При достижении лимита новые лонги не открываются.
 	MaxPositions int
+
+	// BlockedTickers — тикеры, по которым НЕЛЬЗЯ открывать новые входы (устойчиво
+	// убыточные бумаги из контура адаптивной обратной связи). Runtime-поле, заполняется
+	// в Cycle перед decide; в стабильный конфиг не входит.
+	BlockedTickers map[string]bool
 	// MaxShorts — то же для одновременных шортов.
 	MaxShorts int
 
@@ -159,7 +164,7 @@ type Engine struct {
 	manual    bool
 	short     bool                 // разрешены ли шорты прямо сейчас (изменяется в веб-интерфейсе)
 	lastTrade map[string]time.Time // тикер -> время последней покупки (для cooldown)
-	lastBuyAt time.Time            // момент последней заявки на покупку (глобальный лимит 1/мин)
+	lastBuyAt time.Time            // момент последней заявки на покупку (глобальный лимит 1/с)
 	pending   []*PendingOrder      // предложенные/обработанные заявки текущей сессии
 	nextOrdID int
 	// Защита от «тихой» автопоражения: счётчик подряд идущих ошибок размещения
@@ -184,6 +189,11 @@ type Engine struct {
 
 	sigTr  *SignalTracker  // forward-метрики качества сигналов (nil → выключен)
 	scaled map[string]bool // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
+
+	ad       *adaptive          // адаптивная обратная связь (рефлексия), nil → выключена
+	onClosed func(trades.Trade) // колбэк при закрытии сделки (SSE/метрики), nil → нет
+
+	statePath string // файл персистентности состояния движка ("", если выключено)
 }
 
 // NewEngine создаёт движок. Стартовый режим исполнения берётся из cfg.Manual.
@@ -238,6 +248,122 @@ func (e *Engine) recordEntrySignal(ticker, dir string, price float64, t time.Tim
 
 // SetTrades подключает хранилище закрытых сделок (nil — не вести P/L).
 func (e *Engine) SetTrades(s *trades.Store) { e.trades = s }
+
+// SetAdaptive подключает контур адаптивной обратной связи (nil — выключен) и
+// инициализирует его статистику из уже закрытых сделок хранилища.
+func (e *Engine) SetAdaptive(a *adaptive) {
+	e.ad = a
+	if a != nil {
+		a.loadFromStore(e.trades, 300)
+	}
+}
+
+// SetOnClosed задаёт колбэк, вызываемый при каждой закрытой сделке (после записи
+// в хранилище и обучения модели). Используется дашбордом для SSE-потока и метрик.
+func (e *Engine) SetOnClosed(fn func(trades.Trade)) { e.onClosed = fn }
+
+// SetStatePath включает персистентность состояния движка: состояние сохраняется
+// в конец каждого цикла и восстанавливается при RestoreState. Пустой путь — выключено.
+func (e *Engine) SetStatePath(path string) { e.statePath = path }
+
+// RestoreState восстанавливает сохранённое при прошлом запуске состояние движка:
+// открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка,
+// cooldown и статистику адаптации. Вызывается до начала торговли.
+func (e *Engine) RestoreState() {
+	if e.statePath == "" {
+		return
+	}
+	st, err := LoadEngineState(e.statePath)
+	if err != nil {
+		log.Printf("[engine] восстановление состояния: %v", err)
+		return
+	}
+	if st == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for t, j := range st.Ledger {
+		lp := &ledgerPos{
+			qty: j.Qty, opened: j.Opened, avg: j.Avg, entryTime: j.EntryTime,
+			realized: j.Realized,
+			entryInd: j.EntryInd, entryVol: j.EntryVol,
+			entryRegime: j.EntryRegime, entryNews: j.EntryNews,
+		}
+		// Скользящие стопы восстанавливаем только по тикерам с открытой позицией,
+		// чтобы не «оживлять» стопы закрытых позиций.
+		if lp.qty != 0 {
+			if v, ok := st.Stops[t]; ok && v > 0 {
+				e.stops[t] = v
+			}
+			if v, ok := st.ShortStops[t]; ok && v > 0 {
+				e.shortStops[t] = v
+			}
+		}
+		e.ledger[t] = lp
+	}
+	e.scaled = map[string]bool{}
+	for _, t := range st.Scaled {
+		e.scaled[t] = true
+	}
+	e.lastTrade = map[string]time.Time{}
+	for t, tm := range st.LastTrade {
+		e.lastTrade[t] = tm
+	}
+	if e.ad != nil && st.Adaptive != nil {
+		e.ad.restore(*st.Adaptive)
+	}
+	debugf("[персистентность] состояние движка восстановлено: позиций %d, стопов %d, защищено от потери после рестарта", len(st.Ledger), len(st.Stops))
+}
+
+// saveState сохраняет текущее внутреннее состояние движка на диск (no-op, если
+// персистентность выключена). Мутекс не захватывается — вызывается вне e.mu.
+func (e *Engine) saveState() {
+	if e.statePath == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := engineStateJSON{
+		Ledger:     make(map[string]ledgerPosJSON, len(e.ledger)),
+		Stops:      copyFMap(e.stops),
+		ShortStops: copyFMap(e.shortStops),
+		Scaled:     make([]string, 0, len(e.scaled)),
+		LastTrade:  make(map[string]time.Time, len(e.lastTrade)),
+	}
+	for t := range e.scaled {
+		st.Scaled = append(st.Scaled, t)
+	}
+	for t, tm := range e.lastTrade {
+		st.LastTrade[t] = tm
+	}
+	for t, lp := range e.ledger {
+		st.Ledger[t] = ledgerPosJSON{
+			Qty: lp.qty, Opened: lp.opened, Avg: lp.avg, EntryTime: lp.entryTime,
+			Realized: lp.realized,
+			EntryInd: lp.entryInd, EntryVol: lp.entryVol,
+			EntryRegime: lp.entryRegime, EntryNews: lp.entryNews,
+		}
+	}
+	if e.ad != nil {
+		a := e.ad.stateJSON()
+		st.Adaptive = &a
+	}
+	if err := SaveEngineState(e.statePath, st); err != nil {
+		log.Printf("[engine] сохранение состояния: %v", err)
+	} else if debugEnabled && len(e.ledger) > 0 {
+		debugf("[персистентность] состояние движка сохранено (%d позиций), переживёт рестарт", len(e.ledger))
+	}
+}
+
+// copyFMap — копия карты float64-значений (для безопасного сохранения).
+func copyFMap(m map[string]float64) map[string]float64 {
+	out := make(map[string]float64, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
 
 // SetModel подключает самообучаемый анализатор (nil — выключен).
 func (e *Engine) SetModel(m *model.Analyzer) { e.model = m }
@@ -378,6 +504,25 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			// Самообучение новостного анализатора: сеть учится, был ли исход сделки
 			// прибыльным при данном новостном фоне бумаги.
 			e.news.Learn(*closed, e.newsFeatures(*closed))
+		}
+		// Адаптивная обратная связь (рефлексия): учесть исход в серии убытков и
+		// статистике по тикеру, чтобы гасить серии потерь и блокировать убыточные бумаги.
+		if e.ad != nil {
+			e.ad.account(*closed)
+			if debugEnabled {
+				as := e.ad.status()
+				state := "серия убытков не активна"
+				if as.LossStreak >= as.LossStreakMax {
+					state = fmt.Sprintf("серия убытков %d (порог %d) — размер входа ×%.0f%%", as.LossStreak, as.LossStreakMax, as.Scale*100)
+				}
+				if e.ad.blocked(closed.Ticker) {
+					state += fmt.Sprintf("; %s заблокирован как убыточный", closed.Ticker)
+				}
+				debugf("[адаптация] учтена сделка %s: P/L %.2f → %s", closed.Ticker, closed.PnL, state)
+			}
+		}
+		if e.onClosed != nil {
+			e.onClosed(*closed)
 		}
 		dir := "продажа"
 		if closed.IsShort {
@@ -709,29 +854,40 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 
 		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
 		if held == 0 && sig == strategy.Buy && q.Score > 0 {
+			// Адаптивная обратная связь: не входим в устойчиво убыточные бумаги.
+			if cfg.BlockedTickers[q.Ticker] {
+				debugf("[адаптация] вход %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
+				continue
+			}
 			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
 			// (избегаем «падения ножей»), если он включён.
 			if cfg.TrendBars > 0 && !q.TrendOK {
+				debugf("[фильтр-тренд] вход %s отклонён: цена ниже SMA(%d) — «падающий нож»", q.Ticker, cfg.TrendBars)
 				continue
 			}
 			// Старший таймфрейм (MTF): новый лонг только при восходящем дневном тренде.
 			if cfg.HTFBars > 0 && !q.HTFOK {
+				debugf("[HTF-фильтр] вход %s отклонён: старший таймфрейм не восходящий", q.Ticker)
 				continue
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+				debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
 				continue
 			}
 			// Топ-N ротация (Trade Ideas): не открываем новый лонг при достигнутом лимите.
 			if cfg.MaxPositions > 0 && longCount >= cfg.MaxPositions {
+				debugf("[топ-N] вход %s отклонён: уже открыто %d длинных позиций (лимит %d)", q.Ticker, longCount, cfg.MaxPositions)
 				continue
 			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
+				debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
 				continue // ещё не прошёл интервал между покупками
 			}
 			// Лимит капитала на одну бумагу + ограничение свободными деньгами.
 			budget := free * cfg.MaxShare
 			if budget <= 0 || free <= 0 {
+				debugf("[лимит] вход %s отклонён: свободный капитал = %.2f", q.Ticker, free)
 				continue
 			}
 			if budget > free {
@@ -739,10 +895,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			}
 			shares := int(budget/q.Price/float64(l)) * l
 			if shares <= 0 {
-				debugf("покупка %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
+				debugf("[лимит] покупка %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
 				continue
 			}
-			debugf("рекомендация ПОКУПАТЬ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
+			debugf("[рекомендация] ПОКУПАТЬ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
 				Price: q.BuyLimit, Reason: "сигнал покупки"})
 			continue
@@ -753,25 +909,36 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 		// по отрицательному баллу и нисходящему тренду. Точный размер пересчитает
 		// applyRiskToShort в Cycle с учётом маржевых лимитов.
 		if held == 0 && cfg.Short && sig == strategy.Sell && q.Score < 0 {
+			// Адаптивная обратная связь: не открываем шорт по устойчиво убыточным бумагам.
+			if cfg.BlockedTickers[q.Ticker] {
+				debugf("[адаптация] шорт %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
+				continue
+			}
 			if cfg.TrendBars > 0 && !q.TrendDown {
+				debugf("[фильтр-тренд] шорт %s отклонён: тренд не нисходящий (цена выше SMA(%d))", q.Ticker, cfg.TrendBars)
 				continue // шорт допустим только при нисходящем тренде
 			}
 			// Старший таймфрейм (MTF): шорт только при нисходящем дневном тренде.
 			if cfg.HTFBars > 0 && !q.HTFDown {
+				debugf("[HTF-фильтр] шорт %s отклонён: старший таймфрейм не нисходящий", q.Ticker)
 				continue
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
 				continue
 			}
 			// Топ-N ротация (Trade Ideas): не открываем новый шорт при достигнутом лимите.
 			if cfg.MaxShorts > 0 && shortCount >= cfg.MaxShorts {
+				debugf("[топ-N] шорт %s отклонён: уже открыто %d шортов (лимит %d)", q.Ticker, shortCount, cfg.MaxShorts)
 				continue
 			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
+				debugf("[cooldown] шорт %s отклонён: с прошлой сделки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
 				continue // ещё не прошёл интервал между сделками
 			}
 			if free <= 0 {
+				debugf("[лимит] шорт %s отклонён: свободный капитал = %.2f", q.Ticker, free)
 				continue
 			}
 			lev := cfg.Leverage
@@ -781,10 +948,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			budget := free * lev
 			shares := int(budget/q.Price/float64(l)) * l
 			if shares <= 0 {
-				debugf("открытие шорта %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
+				debugf("[лимит] открытие шорта %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
 				continue
 			}
-			debugf("рекомендация ШОРТ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
+			debugf("[рекомендация] ШОРТ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Short: true, Shares: shares,
 				Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи"})
 		}
@@ -893,10 +1060,13 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 				q.Score = -1
 			}
 			if b > 0.45 && q.Score > 0.2 && q.Raw != strategy.Sell {
+				debugf("[модель] %s: положительный опыт усиливает до ПОКУПКИ (bias %+.2f)", q.Ticker, b)
 				q.Raw = strategy.Buy // модель усиливает рекомендацию до покупки
 			} else if b < -0.45 && q.Raw == strategy.Buy {
+				debugf("[модель] %s: негативный опыт придерживает покупку (bias %+.2f)", q.Ticker, b)
 				q.Raw = strategy.Hold // негативный опыт — придержать покупку
 			} else if e.ShortEnabled() && b < -0.45 && q.Raw != strategy.Sell && q.Held == 0 {
+				debugf("[модель] %s: сильный негативный опыт → рекомендация шорта (bias %+.2f)", q.Ticker, b)
 				q.Raw = strategy.Sell // сильный негативный опыт — рекомендация шорта
 			}
 		}
@@ -922,7 +1092,11 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 			} else if q.Score < -1 {
 				q.Score = -1
 			}
+			if debugEnabled && (b > 0.25 || b < -0.25) {
+				debugf("[новости] %s: смещение балла %+.2f (score → %.2f)", q.Ticker, b, q.Score)
+			}
 			if b < -0.45 && q.Raw == strategy.Buy {
+				debugf("[новости] %s: сильный негативный фон придерживает покупку (bias %+.2f)", q.Ticker, b)
 				q.Raw = strategy.Hold // сильный негативный новостной фон — придержать покупку
 			}
 		}
@@ -958,6 +1132,17 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 		scaled[k] = v
 	}
 	e.mu.Unlock()
+	// Адаптивная обратная связь: заранее вычисляем тикеры, по которым запрещены
+	// новые входы (устойчиво убыточные бумаги), и передаём в decide через cfg.
+	blocked := map[string]bool{}
+	if e.ad != nil {
+		for _, q := range quotes {
+			if e.ad.blocked(q.Ticker) {
+				blocked[q.Ticker] = true
+			}
+		}
+	}
+	effCfg.BlockedTickers = blocked
 	acts := decide(effCfg, quotes, pos, spendable, e.br.Lot, lastTrade, now, avgp, scaled, hurdle)
 	e.mu.Lock()
 	e.scaled = scaled
@@ -1033,10 +1218,10 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 				log.Printf("[engine] %s", note)
 			}
 			// Глобальный лимит частоты покупок в АВТОТОРГОВЛЕ: не более одной заявки
-			// на покупку в минуту. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
+			// на покупку в секунду. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
 			// не касается.
 			if a.IsBuy && !e.buyAllowed() {
-				log.Printf("[engine] пропуск покупки %s: не более одной заявки на покупку в минуту", a.Ticker)
+				log.Printf("[engine] пропуск покупки %s: не более одной заявки на покупку в секунду", a.Ticker)
 				continue
 			}
 			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
@@ -1044,6 +1229,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 			}
 		}
 	}
+	e.saveState() // персистентность: состояние движка после цикла/обработки заявок
 }
 
 // trailStops обновляет скользящий стоп-лосс по удерживаемым позициям: стоп берётся
@@ -1089,6 +1275,9 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
 		// Ратчет: стоп не опускаем, даже если волатильность/цена снизились.
 		if prev, ok := e.stops[q.Ticker]; ok && prev > cand {
 			cand = prev
+		}
+		if debugEnabled && e.stops[q.Ticker] != cand {
+			debugf("[стоп] %s: скользящий стоп = %.2f (2×волатильности %.2f%%) — движемся за ценой и защёлкиваем прибыль", q.Ticker, cand, q.Volatility)
 		}
 		e.stops[q.Ticker] = cand
 		q.StopLoss = cand
@@ -1137,10 +1326,12 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 		}
 		if hard {
 			if qty < 0 {
+				debugf("[интрадей] %s: жёсткий рез до закрытия дня — покрываю шорт %d шт", t, -qty)
 				// Шорт закрывается до конца дня без исключений: покрываем заёмные бумаги.
 				acts = append(acts, Action{Ticker: t, IsBuy: true, Short: qty < 0,
 					Shares: -qty, Price: 0, Reason: "выход до закрытия дня (жёсткий рез, шорт)"})
 			} else {
+				debugf("[интрадей] %s: жёсткий рез до закрытия дня — продаю %d шт (позиция не для овернайта)", t, qty)
 				acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: qty,
 					Price: 0, Reason: "выход до закрытия дня (жёсткий рез)"})
 			}
@@ -1153,12 +1344,14 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 		if qty < 0 {
 			// Прибыль шорта — при падении цены ниже входа (с учётом издержек).
 			if price < avg/hurdle {
+				debugf("[интрадей] %s: зона фиксации прибыли — закрываю шорт (цена %.2f < цели %.2f с учётом издержек)", t, price, avg/hurdle)
 				acts = append(acts, Action{Ticker: t, IsBuy: true, Short: true,
 					Shares: -qty, Price: 0, Reason: "фиксация прибыли шорта к закрытию дня"})
 			}
 			continue
 		}
 		if price > avg*hurdle {
+			debugf("[интрадей] %s: зона фиксации прибыли — продаю позицию (цена %.2f > цели %.2f с учётом издержек)", t, price, avg*hurdle)
 			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: qty,
 				Price: 0, Reason: "фиксация прибыли к закрытию дня"})
 		}
@@ -1188,6 +1381,13 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		shares, why := e.rk.PositionSize(q.Price, stopDist, free, deposit)
 		if e.regimeOn && q.SizeFactor > 0 {
 			shares = int(float64(shares) * q.SizeFactor)
+		}
+		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
+		if e.ad != nil {
+			if sc := e.ad.scale(); sc < 1 {
+				debugf("[адаптация] %s: серия убытков активна — размер входа ×%.0f%%", a.Ticker, sc*100)
+				shares = int(float64(shares) * sc)
+			}
 		}
 		// Количество должно быть кратно лоту — иначе брокер отклонит заявку
 		// как «меньше одного лота». Округляем вниз до ближайшего кратного.
@@ -1224,6 +1424,13 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 		shares, why := e.rk.ShortSize(q.Price, stopDist, free, deposit)
 		if e.regimeOn && q.SizeFactor > 0 {
 			shares = int(float64(shares) * q.SizeFactor)
+		}
+		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
+		if e.ad != nil {
+			if sc := e.ad.scale(); sc < 1 {
+				debugf("[адаптация] %s: серия убытков активна — размер входа ×%.0f%%", a.Ticker, sc*100)
+				shares = int(float64(shares) * sc)
+			}
 		}
 		if lot := e.br.Lot(a.Ticker); lot > 1 {
 			shares = (shares / lot) * lot
@@ -1524,13 +1731,13 @@ const orderMaxAge = 30 * time.Minute
 const buyCutoffMinutes = 18*60 + 30
 
 // minBuyInterval — минимальный интервал между заявками на покупку: движок размещает
-// не более одной покупки в минуту (глобально по всем бумагам), чтобы не заваливать
+// не более одной покупки в секунду (глобально по всем бумагам), чтобы не заваливать
 // счёт и рынок серией одновременных заявок.
-const minBuyInterval = time.Minute
+const minBuyInterval = time.Second
 
 // buyAllowed проверяет/резервирует «слот» на заявку на покупку по глобальному лимиту
-// «не более одной покупки в минуту». Возвращает true, если слот свободен (и сразу
-// резервирует его), и false, если с последней покупки ещё не прошла минута.
+// «не более одной покупки в секунду». Возвращает true, если слот свободен (и сразу
+// резервирует его), и false, если с последней покупки ещё не прошла секунда.
 func (e *Engine) buyAllowed() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

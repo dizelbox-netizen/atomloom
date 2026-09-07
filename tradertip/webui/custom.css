@@ -107,8 +107,10 @@ html{scroll-behavior:smooth}
 .pos{color:var(--bs-success);font-weight:700}
 .neg{color:var(--bs-danger);font-weight:700}
 .q{font-weight:500;color:var(--bs-secondary-color);font-size:.875em}
-.pnl-up{color:var(--bs-success);font-weight:600}
-.pnl-down{color:var(--bs-danger);font-weight:600}
+/* Прибыль/убыток в столбце «Прибыль» Портфеля: зелёная заливка+цвет для плюса,
+   красная — для минуса (ноль остаётся нейтральным, см. renderPositions). */
+.pnl-up{color:#146c43;font-weight:600;background:var(--bs-success-bg-subtle)}
+.pnl-down{color:#b02a37;font-weight:600;background:var(--bs-danger-bg-subtle)}
 .muted{color:var(--bs-secondary-color)}
 .dir.buy{color:var(--bs-success)} .dir.sell{color:var(--bs-danger)}
 .d-up{color:var(--bs-success)} .d-down{color:var(--bs-danger)}
