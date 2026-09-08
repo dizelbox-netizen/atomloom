@@ -301,6 +301,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
 				continue
 			}
+			// Кап волатильности: не входим в аномально «взвинченный» тикер — риск
+			// разрыва стопа (стоим далеко от рынка и на следующем опросе уже под стопом).
+			if cfg.MaxVol > 0 && q.Volatility/100 > cfg.MaxVol {
+				debugf("[кап-vol] лонг %s отклонён: волатильность %.1f%% выше порога %.0f%%", q.Ticker, q.Volatility, cfg.MaxVol*100)
+				continue
+			}
 			// Топ-N ротация (Trade Ideas): не открываем новый лонг при достигнутом лимите.
 			if cfg.MaxPositions > 0 && longCount >= cfg.MaxPositions {
 				debugf("[топ-N] вход %s отклонён: уже открыто %d длинных позиций (лимит %d)", q.Ticker, longCount, cfg.MaxPositions)
@@ -362,6 +368,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			// Страж шорта: не шортиро на резкий рост («восходящий нож»).
 			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct {
 				debugf("[фильтр-нож] шорт %s отклонён: имнульс %+.1f%% за 10 свечей — резкий рост", q.Ticker, q.DropPct)
+				continue
+			}
+			// Кап волатильности для шорта (зеркало лонга).
+			if cfg.MaxVol > 0 && q.Volatility/100 > cfg.MaxVol {
+				debugf("[кап-vol] шорт %s отклонён: волатильность %.1f%% выше порога %.0f%%", q.Ticker, q.Volatility, cfg.MaxVol*100)
 				continue
 			}
 			// Топ-N ротация (Trade Ideas): не открываем новый шорт при достигнутом лимите.

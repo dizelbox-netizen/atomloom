@@ -116,6 +116,16 @@ type EngineConfig struct {
 	// для шортов — блок при резком росте на тот же порог. 0 — выключено.
 	KnifePct float64
 
+	// MaxVol — кап волатильности для НОВЫХ входов (доля: 0.2 = 20%): при волатильности
+	// выше порога новый лонг/шорт не открывается (аномально «взвинченный» тикер — риск
+	// разрыва стопа). 0 — выключено.
+	MaxVol float64
+
+	// AfterLossCooldown — пауза повторного входа в тикер ПОСЛЕ убыточного закрытия
+	// (стоп-лосс): пока не прошло это время, новые заявки по этой бумаге не создаются.
+	// Защита от «покупки падающего ножа» (повторный вход в падающую бумагу). 0 — выключено.
+	AfterLossCooldown time.Duration
+
 	// MinEntryScore — минимальный балл композита для НОВЫХ входов (длинных и шортов),
 	// |Score| слабее порога не открывается. 0 — выключено. По дневным данным средний
 	// балл прибыльных и убыточных входов почти не различается, поэтому это не «отбор
@@ -184,6 +194,7 @@ type Engine struct {
 	manual    bool
 	short     bool                 // разрешены ли шорты прямо сейчас (изменяется в веб-интерфейсе)
 	lastTrade map[string]time.Time // тикер -> время последней покупки (для cooldown)
+	lastLoss  map[string]time.Time // тикер -> время последнего убыточного закрытия (для AfterLossCooldown)
 	lastBuyAt time.Time            // момент последней заявки на покупку (глобальный лимит 1/с)
 	pending   []*PendingOrder      // предложенные/обработанные заявки текущей сессии
 	nextOrdID int
@@ -233,6 +244,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual, short: cfg.Short,
 		rk: rk, cost: cost, regimeOn: regimeOn,
 		lastTrade:   map[string]time.Time{},
+		lastLoss:    map[string]time.Time{},
 		ledger:      map[string]*ledgerPos{},
 		stops:       map[string]float64{},
 		shortStops:  map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)

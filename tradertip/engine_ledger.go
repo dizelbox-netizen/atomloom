@@ -134,6 +134,13 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 	e.mu.Unlock()
 
 	if closed != nil {
+		// Запоминаем время убыточного закрытия (обычно стоп-лосс): повторный вход в
+		// этот тикер блокируется на AfterLossCooldown (защита от «покупки ножа»).
+		if closed.PnL < 0 {
+			e.mu.Lock()
+			e.lastLoss[closed.Ticker] = t
+			e.mu.Unlock()
+		}
 		if e.trades != nil {
 			if err := e.trades.Add(*closed); err != nil {
 				log.Printf("[engine] сохранение сделки %s: %v", closed.Ticker, err)

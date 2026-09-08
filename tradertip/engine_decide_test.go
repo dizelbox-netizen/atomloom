@@ -576,3 +576,39 @@ func TestDecidePriorityFlag(t *testing.T) {
 		t.Fatalf("действие по обычной GAZP должно иметь Priority=false, got %+v", acts)
 	}
 }
+
+func TestDecideMaxVolAndAfterLoss(t *testing.T) {
+	free := 10000.0
+	lot := constLot("")
+
+	// Кап волатильности: бумага с волатильностью выше порога не открывается в лонг.
+	hot := mkQuote("SBER", 100, 90, 130, strategy.Buy)
+	hot.Score = 0.9
+	hot.Volatility = 60 // 60% > 20% порога
+	calm := mkQuote("GAZP", 100, 90, 130, strategy.Buy)
+	calm.Score = 0.9
+	calm.Volatility = 10
+
+	cfg := EngineConfig{MaxShare: 0.01, MaxVol: 0.2}
+	acts := decide(cfg, []Quote{hot, calm}, map[string]int{}, free, lot, nil, time.Now(), nil, nil, 0, nil)
+	for _, a := range acts {
+		if a.Ticker == "SBER" {
+			t.Fatalf("вход в бумагу с волатильностью выше капа: %s", a.Ticker)
+		}
+		if a.Ticker == "GAZP" {
+			return // калм-бумага вошла — счёт открыт
+		}
+	}
+	t.Fatalf("ожидался вход только в спокойную бумагу, получили %d действий", len(acts))
+}
+
+// Кап волатильности выключен (MaxVol=0) — вход разрешён даже в «взвинченную» бумагу.
+func TestDecideMaxVolDisabled(t *testing.T) {
+	hot := mkQuote("SBER", 100, 90, 130, strategy.Buy)
+	hot.Score = 0.9
+	hot.Volatility = 90
+	acts := decide(EngineConfig{MaxShare: 0.01, MaxVol: 0}, []Quote{hot}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) == 0 {
+		t.Fatalf("при выключенном капе волатильности вход должен быть разрешён")
+	}
+}

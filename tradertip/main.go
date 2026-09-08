@@ -90,11 +90,11 @@ func main() {
 
 	// 🔁 Адаптивная обратная связь (рефлексия): по исходам закрытых сделок урезать
 	// размер входа после серии убытков и блокировать устойчиво убыточные бумаги.
-	adaptiveFlag := flag.Bool("adaptive", false, "включить адаптивную обратную связь (самоанализ: анти-мартингейл по серии убытков + блокировка убыточных тикеров)")
+	adaptiveFlag := flag.Bool("adaptive", true, "включить адаптивную обратную связь (самоанализ: анти-мартингейл по серии убытков + блокировка убыточных тикеров)")
 	advStreak := flag.Int("adv-streak", 2, "после скольких подряд убыточных сделок входить мельче (0 — только блокировка)")
 	advScale := flag.Float64("adv-scale", 0.5, "множитель размера входа при активной серии убытков")
 	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
-	advMinTrades := flag.Int("adv-min-trades", 2, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
+	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
 
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
@@ -131,17 +131,17 @@ func main() {
 	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
 	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
 	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
-	minStopPct := flag.Float64("min-stop-pct", 0.01, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
+	minStopPct := flag.Float64("min-stop-pct", 0.02, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
-	trendFilter := flag.Int("trend-filter", 0, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
+	trendFilter := flag.Int("trend-filter", 20, "трендовый фильтр новых входов: >0 — лонг только при цене выше SMA(N), шорт — только при цене ниже; 0 — выключено")
 	// ⏫ Старший таймфрейм (MTF, TrendSpider): подтверждение входа трендом дневного SMA.
 	htfFilter := flag.Int("htf-filter", 0, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
 	// 🧮 Каскадный тейк-профит (StockHero) и защита выхода по развороту сигнала.
 	guardExitProfit := flag.Bool("guard-exit-profit", true, "выходить по разворотному сигналу только если сделка уже в прибыли после издержек (StockHero «Minimum Profit»); убыточной дать дожить до стопа")
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
 	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
-	manageWinners := flag.Bool("manage-winners", false, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
+	manageWinners := flag.Bool("manage-winners", true, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
 	manageWinPct := flag.Float64("manage-win-pct", 0.008, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
 	// 📡 Forward-метрики качества сигналов (Tickeron): точность/средний выигрыш/проигрыш.
 	signalTP := flag.Float64("signal-tp", 0.02, "целевая прибыль хита forward-метрик сигналов (доля цены; Tickeron: +2%)")
@@ -158,8 +158,10 @@ func main() {
 	trimThresh := flag.Float64("trim-thresh", 1.5, "множитель целевого веса позиции, после которого ребаланс начинает урезать")
 	inverseVol := flag.Bool("inverse-vol", false, "риск-парити: распределять капитал обратно пропорционально волатильности (Composer). Свип бэктестов показал, что по умолчанию отключает — режет прибыль (по умолч. false)")
 	rvol := flag.Float64("rvol", 1.0, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
-	knifePct := flag.Float64("knife-pct", 1, "страж «падающего ножа»: не открывать лонг, если цена резко упала за последние ~10 свечей на эту долю (имнульс, напр. 0.02=2%); шорты — не на резкий рост; 0 — выключено")
-	minScore := flag.Float64("min-score", 0.25, "минимальный балл композита для НОВЫХ входов (длинных и шортов): входы со score слабее этого порога не открываются; 0 — выключено. По дневным данным score почти не отличает прибыльные входы от убыточных, поэтому порог отсекает в основном мелкие стопы и экономит комиссии")
+	knifePct := flag.Float64("knife-pct", 0.05, "страж «падающего ножа»: не открывать лонг, если цена резко упала за последние ~10 свечей на эту долю (имнульс, напр. 0.02=2%); шорты — не на резкий рост; 0 — выключено")
+	maxVol := flag.Float64("max-vol", 0.2, "кап волатильности для НОВЫХ входов (доля: 0.2=20%): при волатильности выше порога новый лонг/шорт не открывается (защита от «взвинченных» бумаг и разрыва стопа); 0 — выключено")
+	afterLossCooldown := flag.Duration("after-loss-cooldown", 60*time.Minute, "пауза повторного входа в тикер после убыточного закрытия (стоп-лосс): новые заявки по этой бумаге не создаются, пока не прошло это время (защита от «покупки падающего ножа»); 0 — выключено")
+	minScore := flag.Float64("min-score", 0.35, "минимальный балл композита для НОВЫХ входов (длинных и шортов): входы со score слабее этого порога не открываются; 0 — выключено. По дневным данным score почти не отличает прибыльные входы от убыточных, поэтому порог отсекает в основном мелкие стопы и экономит комиссии")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -346,33 +348,35 @@ func main() {
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit:      *takeProfit,
-		Cooldown:        *cooldown,
-		MaxShare:        *maxShare,
-		Trailing:        *trailFlag,
-		MinStopPct:      *minStopPct,
-		Manual:          *executeMode != "auto",
-		TrendBars:       *trendFilter,
-		HTFBars:         *htfFilter,
-		Short:           *shortFlag,
-		Leverage:        *shortLeverage,
-		LivePrice:       *livePriceFlag,
-		MaxOrderErrors:  *maxOrderErrors,
-		GuardExitProfit: *guardExitProfit,
-		ScaleOut:        *scaleOut,
-		ScaleFirst:      *scaleFirst,
-		ManageWinners:   *manageWinners,
-		ManageWinPct:    *manageWinPct,
-		SignalTPPct:     *signalTP,
-		SignalSLPct:     *signalSL,
-		SignalHorizon:   *signalHorizon,
-		RVOLMin:         *rvol,
-		KnifePct:        *knifePct,
-		MinEntryScore:   *minScore,
-		MaxPositions:    *maxPositions,
-		MaxShorts:       *maxShorts,
-		Rebalance:       *rebalance,
-		TrimThresh:      *trimThresh,
+		TakeProfit:        *takeProfit,
+		Cooldown:          *cooldown,
+		MaxShare:          *maxShare,
+		Trailing:          *trailFlag,
+		MinStopPct:        *minStopPct,
+		Manual:            *executeMode != "auto",
+		TrendBars:         *trendFilter,
+		HTFBars:           *htfFilter,
+		Short:             *shortFlag,
+		Leverage:          *shortLeverage,
+		LivePrice:         *livePriceFlag,
+		MaxOrderErrors:    *maxOrderErrors,
+		GuardExitProfit:   *guardExitProfit,
+		ScaleOut:          *scaleOut,
+		ScaleFirst:        *scaleFirst,
+		ManageWinners:     *manageWinners,
+		ManageWinPct:      *manageWinPct,
+		SignalTPPct:       *signalTP,
+		SignalSLPct:       *signalSL,
+		SignalHorizon:     *signalHorizon,
+		RVOLMin:           *rvol,
+		KnifePct:          *knifePct,
+		MaxVol:            *maxVol,
+		AfterLossCooldown: *afterLossCooldown,
+		MinEntryScore:     *minScore,
+		MaxPositions:      *maxPositions,
+		MaxShorts:         *maxShorts,
+		Rebalance:         *rebalance,
+		TrimThresh:        *trimThresh,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем

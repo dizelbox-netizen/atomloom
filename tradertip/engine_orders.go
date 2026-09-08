@@ -323,6 +323,23 @@ func (e *Engine) buyAllowed() bool {
 	return false
 }
 
+// lostRecently равно true, если по тикеру был убыточный выход (обычно стоп-лосс)
+// меньше AfterLossCooldown назад: новые входы в эту бумагу временно запрещены.
+// Возвращает прошедшее с момента убытка время. ПослеLossCooldown==0 — false.
+func (e *Engine) lostRecently(ticker string, now time.Time) (bool, time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg.AfterLossCooldown <= 0 {
+		return false, 0
+	}
+	lt, ok := e.lastLoss[ticker]
+	if !ok {
+		return false, 0
+	}
+	d := now.Sub(lt)
+	return d < e.cfg.AfterLossCooldown, d
+}
+
 // noteOrderError учитывает ещё одну ошибку размещения заявки брокером: при
 // превышении MaxOrderErrors приостанавливает НОВЫЕ входы (защита от «тихой»
 // автопоражения при сбое подключения/недоступности маржиналки).

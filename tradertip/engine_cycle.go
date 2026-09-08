@@ -268,6 +268,13 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 					continue
 				}
 			}
+			// Пауза после недавнего убыточного закрытия (стоп-лосс): не входим повторно
+			// в только что «слитую» бумагу (защита от «покупки падающего ножа»).
+			if lost, ago := e.lostRecently(a.Ticker, now); lost {
+				log.Printf("[engine] пропуск %s %s: недавний стоп-лосс (%v назад) — повторный вход запрещён на %v",
+					a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), e.cfg.AfterLossCooldown)
+				continue
+			}
 			if a.IsBuy {
 				*a = applyRiskToBuy(e, *a, quotes, spendable, free+holdings)
 			} else {
