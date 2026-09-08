@@ -134,6 +134,31 @@
     <div id="riskBody" class="px-3 py-2 small ldr"><i></i>Загрузка рисков…</div>
   </div>
 
+  <!-- Адаптивная обратная связь -->
+  <div class="card shadow-sm mb-4" id="adaptSec">
+    <div class="card-header py-2">
+      <span class="fw-semibold"><i class="bi bi-arrow-repeat me-1 text-secondary"></i>Адаптивная обратная связь</span>
+      <span class="text-secondary fw-normal small">рефлексия: движок следит за исходами сделок, мельчает в серию убытков и блокирует убыточные бумаги</span>
+    </div>
+    <div class="card-body py-3">
+      <div class="row g-3">
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Контур</div><div class="mval" id="aEnabled">выключен</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Серия убытков</div><div class="mval" id="aStreak">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Размер входа</div><div class="mval" id="aScale">×1</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Исходы сделок</div><div class="mval" id="aWL">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Заблокировано</div><div class="mval" id="aBlocked">—</div></div></div>
+      </div>
+      <div class="small text-secondary mt-3" id="aNote"></div>
+    </div>
+    <h3 class="msub mb-0">Статистика по тикерам (убыточные/заблокированные сверху)</h3>
+    <div class="table-responsive">
+      <table class="table tt-table mb-0">
+        <thead><tr><th>Тикер</th><th>Статус</th><th class="text-end">Сделок</th><th class="text-end">Win rate</th><th class="text-end">P/L, ₽</th></tr></thead>
+        <tbody id="adaptRows"><tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
   <!-- Покупка (бумажный портфель) -->
   <div class="card shadow-sm mb-4" id="buySec">
     <div class="card-header py-2">
@@ -562,7 +587,7 @@ async function loadData(){
     $("#dot").style.background="var(--bs-success)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders(); loadRisk(); loadMarket(); loadModel(); loadNews();
+    loadBrokerStatus(); loadOrders(); loadRisk(); loadAdaptive(); loadMarket(); loadModel(); loadNews();
     renderNav();
   }catch(e){ $("#dot").style.background="var(--bs-danger)";
     $("#updated").textContent="ошибка соединения — повтор…"; }
@@ -591,6 +616,48 @@ async function loadRisk(){
     else { el.style.color=""; }
     el.textContent = s;
   }catch(e){ el.textContent="недоступно"; }
+}
+
+// Адаптивная обратная связь: состояние контура самоанализа (серия убытков, масштаб
+// входа, заблокированные бумаги) и статистика по каждому тикеру.
+async function loadAdaptive(){
+  const el=$("#adaptSec"); if(!el) return;
+  try{
+    const a = await api("/api/adaptive");
+    const en = !!a.enabled;
+    $("#aEnabled").textContent = en ? "активен" : "выключен";
+    $("#aEnabled").style.color = en ? "var(--bs-success)" : "var(--bs-secondary-color)";
+    const act = a.lossStreak>0 && a.streakMax>0 && a.lossStreak>=a.streakMax;
+    $("#aStreak").textContent = a.lossStreak+" / "+a.streakMax;
+    $("#aStreak").style.color = act ? "var(--bs-danger)" : (a.lossStreak>0 ? "var(--bs-warning)" : "");
+    $("#aScale").textContent = "×"+(a.scale!=null?a.scale.toFixed(2):"1");
+    $("#aScale").style.color = act ? "var(--bs-danger)" : "";
+    $("#aWL").textContent = (a.wins||0)+" / "+(a.losses||0)+" (приб/уб)";
+    $("#aBlocked").textContent = (a.blocked&&a.blocked.length)? a.blocked.length : "0";
+    $("#aBlocked").style.color = (a.blocked&&a.blocked.length) ? "var(--bs-danger)" : "";
+    $("#aNote").textContent = a.note || "";
+    const rows=$("#adaptRows"); if(!rows) return;
+    const tbl = a.table||[];
+    rows.innerHTML="";
+    if(!tbl.length){
+      rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Ещё нет закрытых сделок — статистика появится по мере торговли (--trade).</div></td></tr>';
+      return;
+    }
+    for(const it of tbl){
+      const bl = it.blocked ? '<span class="badge sell">блок</span>'
+                : it.winRate>=0.5 ? '<span class="badge buy">прибыльная</span>'
+                : '<span class="badge hold">убыточная</span>';
+      const pnlCls = it.pnl>=0 ? "text-success" : "text-danger";
+      const tr=document.createElement("tr");
+      tr.innerHTML =
+        `<td><b>${it.ticker}</b></td>`+
+        `<td>${bl}</td>`+
+        `<td class="text-end">${it.n}</td>`+
+        `<td class="text-end">${(it.winRate*100).toFixed(0)}%</td>`+
+        `<td class="text-end ${pnlCls}">${it.pnl>=0?"+":""}${fmtMoney(it.pnl)} ₽</td>`;
+      rows.appendChild(tr);
+    }
+  }catch(e){ el.style.display="none"; }
 }
 
 // рынок: сводка (настроение/волатильность, широта) + живая подготовка заявок.
@@ -806,6 +873,7 @@ const NAV=[
   ["mapSec","Карта рынка","bi-grid-1x2"],
   ["marketSec","Рынок · заявки","bi-graph-up-arrow"],
   ["riskSec","Риски","bi-shield-check"],
+  ["adaptSec","Адаптация","bi-arrow-repeat"],
   ["buySec","Покупка","bi-cart-plus"],
   ["portfolioSec","Портфель","bi-briefcase"],
   ["modelCard","Модель","bi-cpu"],

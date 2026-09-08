@@ -305,6 +305,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/sell/quick", d.apiPostHandler(d.handleQuickSell))
 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
 	mux.HandleFunc("/api/risk", d.apiRiskHandler)
+	mux.HandleFunc("/api/adaptive", d.apiAdaptiveHandler)
 	mux.HandleFunc("/api/market", d.apiMarketHandler)
 	mux.HandleFunc("/api/orders", d.apiOrdersHandler)
 	mux.HandleFunc("/api/orders/confirm", d.apiOrderConfirmHandler)

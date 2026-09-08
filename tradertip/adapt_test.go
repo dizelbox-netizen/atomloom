@@ -92,3 +92,33 @@ func TestAdaptiveStatus(t *testing.T) {
 		t.Fatal("статус должен отмечать контур как включённый")
 	}
 }
+
+// TestAdaptiveTickerTable — детальная статистика по тикерам для блока
+// «Адаптивная обратная связь»: заблокированные бумаги идут первыми, убыточные —
+// перед прибыльными.
+func TestAdaptiveTickerTable(t *testing.T) {
+	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0.35, MinTrades: 3})
+	a.account(trades.Trade{Ticker: "ASTR", PnL: -10}) // 1/1 убыточная — не хватает MinTrades для блокировки
+	a.account(trades.Trade{Ticker: "ASTR", PnL: -10})
+	a.account(trades.Trade{Ticker: "ASTR", PnL: -10}) // 3 сделки, P/L<0, WR=0 → заблокирована
+	a.account(trades.Trade{Ticker: "SBER", PnL: 5})
+	a.account(trades.Trade{Ticker: "SBER", PnL: 5})
+	a.account(trades.Trade{Ticker: "GAZP", PnL: -3})
+	a.account(trades.Trade{Ticker: "GAZP", PnL: 2})
+
+	tt := a.tickerTable()
+	if len(tt) != 3 {
+		t.Fatalf("ожидали 3 тикера в таблице, получили %d", len(tt))
+	}
+	// Заблокированный тикер — первым в отсортированной таблице.
+	if !tt[0].Blocked || tt[0].Ticker != "ASTR" {
+		t.Fatalf("первым должен идти заблокированный ASTR: %+v", tt[0])
+	}
+	if tt[0].N != 3 || tt[0].Wins != 0 || tt[0].WinRate != 0 || tt[0].Pnl != -30 {
+		t.Fatalf("неверная статистика ASTR: %+v", tt[0])
+	}
+	// Среди незаблокированных самая убыточная (GAZP) идёт перед прибыльной (SBER).
+	if tt[1].Ticker != "GAZP" || tt[2].Ticker != "SBER" {
+		t.Fatalf("порядок: ожидали GAZP затем SBER, получили %s, %s", tt[1].Ticker, tt[2].Ticker)
+	}
+}

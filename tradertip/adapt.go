@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"sync"
 
 	"tradertip/internal/trades"
@@ -178,6 +179,43 @@ func (a *adaptive) status() adaptiveStatus {
 		}
 	}
 	return s
+}
+
+// adaptiveTickerStat — накопленная статистика закрытых сделок по одному тикеру для
+// блока «Адаптивная обратная связь» (сколько сделок, их исходы и не заблокирован ли).
+type adaptiveTickerStat struct {
+	Ticker  string  `json:"ticker"`
+	N       int     `json:"n"`
+	Wins    int     `json:"wins"`
+	WinRate float64 `json:"winRate"`
+	Pnl     float64 `json:"pnl"` // суммарный реализованный P/L по тикеру, ₽
+	Blocked bool    `json:"blocked"`
+}
+
+// tickerTable — детальная статистика по каждому тикеру для UI/SSE, отсортированная
+// так, что заблокированные бумаги первыми, далее — по убытку (самые проблемные сверху).
+func (a *adaptive) tickerTable() []adaptiveTickerStat {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]adaptiveTickerStat, 0, len(a.tickers))
+	for t, st := range a.tickers {
+		wr := 0.0
+		if st.n > 0 {
+			wr = float64(st.wins) / float64(st.n)
+		}
+		bl := a.cfg.BlockWR > 0 && st.n >= a.cfg.MinTrades && st.pnl < 0 && wr < a.cfg.BlockWR
+		out = append(out, adaptiveTickerStat{Ticker: t, N: st.n, Wins: st.wins, WinRate: wr, Pnl: st.pnl, Blocked: bl})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Blocked != out[j].Blocked {
+			return out[i].Blocked
+		}
+		return out[i].Pnl < out[j].Pnl
+	})
+	return out
 }
 
 // scaleLocked — scale() без блокировки (сьездить под a.mu уже захваченным).
