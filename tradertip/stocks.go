@@ -8,10 +8,11 @@ import (
 
 // Stock — бумага в портфеле для web-дашборда.
 type Stock struct {
-	Ticker  string `json:"ticker"`            // тикер на MOEX
-	Name    string `json:"name"`              // краткое название
-	Sector  string `json:"sector"`            // отрасль экономики
-	Tinkoff string `json:"tinkoff,omitempty"` // тикер на Т-Инвестициях (пусто → как MOEX)
+	Ticker   string `json:"ticker"`             // тикер на MOEX
+	Name     string `json:"name"`               // краткое название
+	Sector   string `json:"sector"`             // отрасль экономики
+	Tinkoff  string `json:"tinkoff,omitempty"`  // тикер на Т-Инвестициях (пусто → как MOEX)
+	Priority bool   `json:"priority,omitempty"` // «голубая фишка»: приоритет при создании заявок
 }
 
 // TinkoffTicker возвращает тикер для ссылки на страницу Т-Инвестиций:
@@ -166,32 +167,59 @@ var defaultStocks = []Stock{
 	{Sector: "Металлургия", Name: "ЧТПЗ", Ticker: "TRMK"},
 }
 
+// blueChips — «голубые фишки» российского рынка: крупнейшие ликвидные и надёжные
+// эмитенты, которым движок отдаёт приоритет при создании заявок. Признак можно
+// переопределить в config.json явным полем "priority" у конкретной бумаги.
+var blueChips = map[string]bool{
+	// Финансы и биржа
+	"SBER": true, "SBERP": true, "VTBR": true, "MOEX": true,
+	// Нефть и газ
+	"GAZP": true, "LKOH": true, "ROSN": true, "NVTK": true, "TATN": true, "TATNP": true, "SNGS": true,
+	// Металлургия и добыча
+	"GMKN": true, "CHMF": true, "NLMK": true, "RUAL": true, "PLZL": true,
+	// Потребительские/IT
+	"MGNT": true, "YDEX": true, "MTSS": true, "PHOR": true,
+}
+
+// applyPriority ставит бумагам признак «голубая фишка»: явное поле Priority из
+// конфига имеет приоритет, иначе — встроенный справочник blueChips. Возвращает
+// копию (не мутирует defaultStocks) с проставленным признаком.
+func applyPriority(stocks []Stock) []Stock {
+	out := make([]Stock, len(stocks))
+	for i, s := range stocks {
+		s.Priority = s.Priority || blueChips[s.Ticker]
+		out[i] = s
+	}
+	return out
+}
+
 // loadStocks читает список бумаг из JSON-конфига вида {"stocks":[...]}.
 // Если файл не указан или отсутствует / пуст — используется встроенный список.
 func loadStocks(path string) ([]Stock, error) {
-	if path == "" {
-		return defaultStocks, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return defaultStocks, nil
+	stocks := defaultStocks
+	if path != "" {
+		data, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			var cfg struct {
+				Stocks []Stock `json:"stocks"`
+			}
+			if uerr := json.Unmarshal(data, &cfg); uerr != nil {
+				return nil, fmt.Errorf("config %s: %w", path, uerr)
+			}
+			if len(cfg.Stocks) > 0 {
+				for _, s := range cfg.Stocks {
+					if s.Ticker == "" {
+						return nil, fmt.Errorf("config %s: бумага без тикера", path)
+					}
+				}
+				stocks = cfg.Stocks
+			}
+		case os.IsNotExist(err):
+			// нет файла — встроенный список
+		default:
+			return nil, fmt.Errorf("config %s: %w", path, err)
 		}
-		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
-	var cfg struct {
-		Stocks []Stock `json:"stocks"`
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("config %s: %w", path, err)
-	}
-	if len(cfg.Stocks) == 0 {
-		return defaultStocks, nil
-	}
-	for _, s := range cfg.Stocks {
-		if s.Ticker == "" {
-			return nil, fmt.Errorf("config %s: бумага без тикера", path)
-		}
-	}
-	return cfg.Stocks, nil
+	return applyPriority(stocks), nil
 }

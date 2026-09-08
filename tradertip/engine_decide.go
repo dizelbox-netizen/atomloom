@@ -18,6 +18,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 	if wp == nil { // на запись нужна не-nil карта (обычные вызовы движка передают её)
 		wp = map[string]float64{}
 	}
+	// Признак «голубая фишка» по тикеру — проставляется каждому решению после цикла
+	// (чтобы не дублировать поле в каждом месте создания Action).
+	prio := make(map[string]bool, len(quotes))
+	for _, q := range quotes {
+		prio[q.Ticker] = q.Priority
+	}
+	defer func() {
+		for i := range acts {
+			acts[i].Priority = prio[acts[i].Ticker]
+		}
+	}()
 
 	// Число одновременных позиций по направлениям — для топ-N лимита (Trade Ideas).
 	longCount, shortCount := 0, 0

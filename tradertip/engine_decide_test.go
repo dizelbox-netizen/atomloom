@@ -549,3 +549,30 @@ func TestDecideRVOLConfirmsEntry(t *testing.T) {
 		t.Fatalf("при RVOLMin==0 подтверждение не требуется, got %+v", acts)
 	}
 }
+
+// TestDecidePriorityFlag — признак «голубая фишка» (Priority) проставляется каждому
+// решению по своей котировке: приоритетная бумага → приоритетное действие, остальная — нет.
+func TestDecidePriorityFlag(t *testing.T) {
+	blue := Quote{Ticker: "SBER", Price: 100, Raw: strategy.Buy, Score: 0.8, BuyLimit: 99.5, Priority: true}
+	ordin := Quote{Ticker: "GAZP", Price: 100, Raw: strategy.Buy, Score: 0.8, BuyLimit: 99.5, Priority: false}
+	cfg := EngineConfig{MaxShare: 0.2}
+	acts := decide(cfg, []Quote{blue, ordin}, map[string]int{}, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 2 {
+		t.Fatalf("ожидали 2 покупки, got %d: %+v", len(acts), acts)
+	}
+	gotBlue, gotOrd := map[bool]bool{}, map[bool]bool{}
+	for _, a := range acts {
+		if a.Ticker == "SBER" {
+			gotBlue[a.Priority] = true
+		}
+		if a.Ticker == "GAZP" {
+			gotOrd[a.Priority] = true
+		}
+	}
+	if !gotBlue[true] {
+		t.Fatalf("действие по голубой фишке SBER должно иметь Priority=true, got %+v", acts)
+	}
+	if !gotOrd[false] {
+		t.Fatalf("действие по обычной GAZP должно иметь Priority=false, got %+v", acts)
+	}
+}

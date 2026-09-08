@@ -15,14 +15,15 @@ const maxBasketShare = 0.05
 
 // Quote — результат анализа одной бумаги (с учётом наличия в портфеле).
 type Quote struct {
-	Ticker string          `json:"ticker"`
-	Name   string          `json:"name"`
-	Sector string          `json:"sector"`
-	Price  float64         `json:"price"`
-	Score  float64         `json:"score"`  // композитный балл силы [-1,1]
-	Signal strategy.Signal `json:"signal"` // итоговый сигнал (с учётом портфеля)
-	Raw    strategy.Signal `json:"raw"`    // сырой сигнал стратегии
-	Reason string          `json:"reason"`
+	Ticker   string          `json:"ticker"`
+	Name     string          `json:"name"`
+	Sector   string          `json:"sector"`
+	Priority bool            `json:"priority,omitempty"` // «голубая фишка»: приоритет при создании заявок
+	Price    float64         `json:"price"`
+	Score    float64         `json:"score"`  // композитный балл силы [-1,1]
+	Signal   strategy.Signal `json:"signal"` // итоговый сигнал (с учётом портфеля)
+	Raw      strategy.Signal `json:"raw"`    // сырой сигнал стратегии
+	Reason   string          `json:"reason"`
 	// BuyLimit / SellLimit — рекомендуемые цены лимитной заявки.
 	BuyLimit  float64 `json:"buyLimit"`
 	SellLimit float64 `json:"sellLimit"`
@@ -97,7 +98,7 @@ type Quote struct {
 // htfBars > 0 — включает старший таймфрейм (MTF): направление по дневным закрытиям htfCloses.
 // Дневные свечи строим по закрытиям (SMA), т.к. moex.Candles не отдаёт High/Low.
 func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64) Quote {
-	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector}
+	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Priority: s.Priority}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
 		return q

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
 	"sync"
 	"time"
 	"tradertip/internal/model"
@@ -222,6 +223,15 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	if e.iday != nil && e.iday.ProfitExitZone(now) {
 		acts = e.eodExit(now, pos, quotes, acts)
 	}
+
+	// Приоритет «голубых фишек»: заявки по приоритетным бумагам обрабатываются и
+	// выставляются в первую очередь (порядок внутри групп сохраняется). Это важно,
+	// когда лимиты ограничивают входы — например слот «одна покупка за интервал»
+	// (buyAllowed) или последовательное расходование свободного капитала: первыми
+	// получают его голубые фишки, остальные — из того, что осталось.
+	sort.SliceStable(acts, func(i, j int) bool {
+		return acts[i].Priority && !acts[j].Priority
+	})
 
 	// Закрыт ли рынок сейчас — вне торговой сессии подавляем шумные построчные
 	// «пропуск …: рынок закрыт» (они дублируются для каждой бумаги в каждом цикле).
@@ -545,7 +555,7 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 			defer wg.Done()
 			candles, err := client.Candles(ctx, s.Ticker, interval, from, time.Now())
 			if err != nil {
-				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Error: err.Error()}
+				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Priority: s.Priority, Error: err.Error()}
 				return
 			}
 			var htfCloses []float64
