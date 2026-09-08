@@ -1,0 +1,338 @@
+package main
+
+// Файл engine_ledger.go — позиции и запись сделок: средневзвешенный леджер, фиксация
+// признаков входа (включая фильтры) и формирование записи закрытой сделки для самообучения.
+
+import (
+	"fmt"
+	"log"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/model"
+	"tradertip/internal/news"
+	"tradertip/internal/trades"
+)
+
+type ledgerPos struct {
+	qty       int
+	opened    int // сколько штук куплено за время жизни позиции (для размера сделки)
+	avg       float64
+	entryTime time.Time
+	realized  float64 // накопленный реализованный P/L открытой позиции
+	// Индикаторы на момент открытия позиции — заносятся в сделку при закрытии, чтобы
+	// модель видела те же признаки, что при формировании рекомендации.
+	entryInd    []float64 // значения всех 14 индикаторов-компонентов на входе
+	entryVol    float64
+	entryRegime string
+	entryNews   []float64 // новостной фон на входе (4 признака), для сети новостей
+	// Показатели-фильтры на момент входа — идут в сделку и самообучаемую модель
+	// (см. trades.Trade): RVOL, имнульс (нож) и трендовые фильтры.
+	entryRvol    float64
+	entryDrop    float64
+	entryTrendOK bool
+	entryHTFOK   bool
+	entryHTFDown bool
+}
+
+// applyFill обновляет средневзвешенную позицию при фактическом исполнении заявки
+// (покупка или продажа). Позиция знаковая: qty<0 — шорт. Покупка при шорте покрывает
+// его (прибыль при падении цены), продажа без позиции открывает шорт. При полном
+// закрытии позиции формирует сделку (реализованный P/L по средней цене входа), а
+// также передаёт её самообучаемому анализатору.
+
+func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commission float64, reason string, t time.Time) {
+	if price <= 0 || shares <= 0 {
+		return
+	}
+	e.mu.Lock()
+	lp := e.ledger[ticker]
+	if lp == nil {
+		lp = &ledgerPos{}
+		e.ledger[ticker] = lp
+	}
+	var closed *trades.Trade
+	if isBuy {
+		switch {
+		case lp.qty < 0:
+			// Покупка при шорте = ПОКРЫТИЕ. Прибыль — при падении цены: (entry - exit).
+			cover := shares
+			if cover > -lp.qty {
+				cover = -lp.qty
+			}
+			lp.realized += (lp.avg-price)*float64(cover) - commission
+			remain := shares - cover
+			newQ := lp.qty + cover
+			switch {
+			case newQ == 0 && remain > 0:
+				// Полностью покрыли шорт и докупили сверх → закрываем шорт-сделку и
+				// открываем новую длинную позицию на излишек.
+				closed = makeClosedTrade(ticker, lp, price, true, reason, t)
+				lp.resetPos()
+				lp.setEntry(e, ticker, t)
+				lp.avg, lp.qty, lp.opened = price, remain, remain
+				e.recordEntrySignal("long", ticker, price, t)
+			case newQ == 0:
+				closed = makeClosedTrade(ticker, lp, price, true, reason, t)
+				lp.resetPos()
+				delete(e.stops, ticker)
+				delete(e.shortStops, ticker)
+				delete(e.scaled, ticker)  // позиция закрыта — каскадный тейк начинается заново
+				delete(e.winPeak, ticker) // и контроль прибыли сбрасывается
+			default:
+				lp.qty = newQ // частичное покрытие: средняя открытия шорта не меняется
+			}
+		case lp.qty == 0:
+			// Открываем длинную позицию: фиксируем индикаторы входа для самообучаемой модели.
+			lp.setEntry(e, ticker, t)
+			lp.avg, lp.qty, lp.opened = price, shares, shares
+			e.recordEntrySignal("long", ticker, price, t)
+		default:
+			// Усреднение длинной позиции вверх.
+			newQty := lp.qty + shares
+			lp.avg = (lp.avg*float64(lp.qty) + price*float64(shares)) / float64(newQty)
+			lp.qty = newQty
+			lp.opened += shares
+		}
+	} else {
+		// Продажа.
+		if lp.qty <= 0 {
+			openedShort := lp.qty == 0 // из отсутствия позиции — это новый шорт-вход
+			// Продажа при отсутствии/шорте = ОТКРЫТИЕ или НАРАЩИВАНИЕ шорта.
+			// Если была длинная позиция, а продали сверх — остаток становится шортом.
+			if lp.qty > 0 {
+				lp.realized += (price - lp.avg) * float64(lp.qty)
+				lp.qty = 0
+			}
+			newQ := lp.qty - shares
+			if -newQ > 0 {
+				cur := -lp.qty
+				lp.avg = (lp.avg*float64(cur) + price*float64(shares)) / float64(-newQ)
+			}
+			lp.qty = newQ
+			lp.opened += shares
+			if openedShort {
+				e.recordEntrySignal("short", ticker, price, t)
+			}
+			if lp.entryTime.IsZero() {
+				lp.setEntry(e, ticker, t)
+			}
+		} else {
+			if shares > lp.qty {
+				shares = lp.qty // не продаём больше, чем числится в леджере
+			}
+			lp.realized += (price-lp.avg)*float64(shares) - commission
+			lp.qty -= shares
+			if lp.qty <= 0 {
+				closed = makeClosedTrade(ticker, lp, price, false, reason, t)
+				lp.resetPos()
+				delete(e.stops, ticker) // позиция закрыта — её скользящий стоп больше не нужен
+				delete(e.scaled, ticker)
+				delete(e.winPeak, ticker)
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	if closed != nil {
+		if e.trades != nil {
+			if err := e.trades.Add(*closed); err != nil {
+				log.Printf("[engine] сохранение сделки %s: %v", closed.Ticker, err)
+			}
+		}
+		if e.model != nil {
+			e.model.Learn(*closed, e.modelFeatures(*closed))
+		}
+		if e.news != nil {
+			// Самообучение новостного анализатора: сеть учится, был ли исход сделки
+			// прибыльным при данном новостном фоне бумаги.
+			e.news.Learn(*closed, e.newsFeatures(*closed))
+		}
+		// Адаптивная обратная связь (рефлексия): учесть исход в серии убытков и
+		// статистике по тикеру, чтобы гасить серии потерь и блокировать убыточные бумаги.
+		if e.ad != nil {
+			e.ad.account(*closed)
+			if debugEnabled {
+				as := e.ad.status()
+				state := "серия убытков не активна"
+				if as.LossStreak >= as.LossStreakMax {
+					state = fmt.Sprintf("серия убытков %d (порог %d) — размер входа ×%.0f%%", as.LossStreak, as.LossStreakMax, as.Scale*100)
+				}
+				if e.ad.blocked(closed.Ticker) {
+					state += fmt.Sprintf("; %s заблокирован как убыточный", closed.Ticker)
+				}
+				debugf("[адаптация] учтена сделка %s: P/L %.2f → %s", closed.Ticker, closed.PnL, state)
+			}
+		}
+		if e.onClosed != nil {
+			e.onClosed(*closed)
+		}
+		dir := "продажа"
+		if closed.IsShort {
+			dir = "покрытие"
+		}
+		log.Printf("[engine] закрыта сделка %s: %s %d шт, P/L %.2f (%.2f%%)",
+			closed.Ticker, dir, closed.Qty, closed.PnL, closed.PnLPct)
+	}
+}
+
+// ledgerPos.setEntry фиксирует признаки рынка на момент открытия позиции — для
+// самообучаемой модели (индикаторы, волатильность, режим, новостной фон входа).
+
+func (lp *ledgerPos) setEntry(e *Engine, ticker string, t time.Time) {
+	lp.entryTime = t
+	lp.entryInd = append([]float64(nil), e.prevInd[ticker]...)
+	lp.entryVol = e.prevVol[ticker]
+	lp.entryRegime = e.prevRegime[ticker]
+	lp.entryNews = e.newsEntryVec(ticker)
+	lp.entryRvol = e.prevRvol[ticker]
+	lp.entryDrop = e.prevDrop[ticker]
+	lp.entryTrendOK = e.prevTrendOK[ticker]
+	lp.entryHTFOK = e.prevHTFOK[ticker]
+	lp.entryHTFDown = e.prevHTFDown[ticker]
+}
+
+// makeClosedTrade собирает запись закрытой сделки по состоянию леджера lp (вызывается
+// под e.mu). isShort — сделка была открыта как шорт. Прибыль шорта — при падении цены.
+
+func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bool, reason string, t time.Time) *trades.Trade {
+	pnlPct := 0.0
+	if lp.avg > 0 && exitPrice > 0 {
+		if isShort {
+			pnlPct = (lp.avg/exitPrice - 1) * 100
+		} else {
+			pnlPct = (exitPrice/lp.avg - 1) * 100
+		}
+	}
+	return &trades.Trade{
+		ID:         fmt.Sprintf("%s-%d", ticker, time.Now().UnixNano()),
+		Ticker:     ticker,
+		Qty:        lp.opened,
+		EntryPrice: lp.avg,
+		ExitPrice:  exitPrice,
+		EntryTime:  lp.entryTime.Format(time.RFC3339),
+		ExitTime:   t.Format(time.RFC3339),
+		PnL:        lp.realized,
+		PnLPct:     pnlPct,
+		Commission: 0,
+		Reason:     reason,
+		Regime:     lp.entryRegime,
+		Score:      meanOf(lp.entryInd), // композит = среднее индикаторов входа
+		Vol:        lp.entryVol,
+		Ind:        lp.entryInd,
+		NewsInd:    lp.entryNews,
+		EntryRvol:  lp.entryRvol, EntryDrop: lp.entryDrop,
+		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
+		Win:     lp.realized >= 0,
+		IsShort: isShort,
+	}
+}
+
+// ledgerPos.resetPos обнуляет состояние позиции после полного закрытия.
+
+func (lp *ledgerPos) resetPos() {
+	lp.qty, lp.opened, lp.avg, lp.realized, lp.entryTime = 0, 0, 0, 0, time.Time{}
+	lp.entryInd, lp.entryVol, lp.entryRegime, lp.entryNews = nil, 0, "", nil
+	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
+}
+
+// modelFeatures — признаковая карточка сделки для самообучаемого анализатора.
+// Признаки берутся из индикаторов, зафиксированных на момент ВХОДА в позицию:
+// значения ВСЕХ 14 индикаторов (Ind), режим, волатильность и день входа (Weekday),
+// чтобы обучение совпало с моментом рекомендации. Vol масштабируется в vec().
+
+func (e *Engine) modelFeatures(tr trades.Trade) model.Features {
+	f := model.Features{Ticker: tr.Ticker, Regime: tr.Regime, Ind: tr.Ind, Vol: tr.Vol, IsShort: tr.IsShort,
+		Rvol: tr.EntryRvol, DropPct: tr.EntryDrop,
+		TrendOK: tr.EntryTrendOK, HTFOK: tr.EntryHTFOK, HTFDown: tr.EntryHTFDown}
+	if entry, err := time.Parse(time.RFC3339, tr.EntryTime); err == nil {
+		f.Weekday = entry.Weekday()
+	}
+	return f
+}
+
+// meanOf возвращает среднее арифметическое вектора (0 для пустого).
+
+func meanOf(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	var s float64
+	for _, x := range v {
+		s += x
+	}
+	return s / float64(len(v))
+}
+
+// newsFeatures — признаковая карточка новостного фона сделки для самообучения сети
+// анализатора новостного фона. Для сделок, где фоновый вектор зафиксирован на ВХОДЕ
+// в позицию (NewsInd), используется именно он — момент рекомендации; для старых
+// сделок без фиксации — текущий фон бумаги.
+
+func (e *Engine) newsFeatures(tr trades.Trade) news.NewsFeatures {
+	if e.news == nil {
+		return news.NewsFeatures{}
+	}
+	if len(tr.NewsInd) == 4 {
+		return news.FeaturesFromInd(tr.NewsInd)
+	}
+	return e.news.Features(tr.Ticker)
+}
+
+// newsEntryVec — плоский вектор новостного фона (4 признака) на текущий момент, для
+// фиксации в открываемой позиции. nil, если анализатор новостей выключен.
+
+func (e *Engine) newsEntryVec(ticker string) []float64 {
+	if e.news == nil || !e.news.Enabled() {
+		return nil
+	}
+	return e.news.FeaturesInd(e.news.Features(ticker))
+}
+
+// regimeFor возвращает режим рынка тикера последнего цикла (без блокировок — вызов
+// под e.mu).
+
+func (e *Engine) regimeFor(ticker string) string { return e.prevRegime[ticker] }
+
+// reconcile сверяет средневзвешенные позиции движка с фактическими позициями
+// брокера: для открытых позиций принимает брокерские qty/avg как источник истины,
+// отсутствующие у брокера позиции убирает из леджера. Защищает от дрейфа (частичные
+// исполнения, ручные сделки в UI), не пересчитывая P/L уже закрытых сделок.
+
+func (e *Engine) reconcile(ps []broker.Position) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	brokerQty := map[string]int{}
+	for _, p := range ps {
+		brokerQty[p.Ticker] = p.Qty
+		if lp := e.ledger[p.Ticker]; lp != nil && lp.qty != p.Qty {
+			if p.Qty == 0 {
+				delete(e.ledger, p.Ticker)
+				delete(e.scaled, p.Ticker) // позиция закрыта/продана — сброс каскадного тейка
+				delete(e.winPeak, p.Ticker)
+				continue
+			}
+			lp.qty = p.Qty
+			// opened — размер (положительный) позиции для записи сделки.
+			opened := p.Qty
+			if opened < 0 {
+				opened = -opened
+			}
+			lp.opened = opened
+			lp.avg = p.AvgPrice
+			if lp.entryTime.IsZero() {
+				lp.entryTime = time.Now()
+			}
+		}
+	}
+	// Убираем из леджера только позиции, которых вовсе нет у брокера (qty==0).
+	// Короткая (отрицательная) валидна — её держим.
+	for ticker, lp := range e.ledger {
+		if lp.qty == 0 || brokerQty[ticker] == 0 {
+			delete(e.ledger, ticker)
+			delete(e.scaled, ticker)
+			delete(e.winPeak, ticker)
+		}
+	}
+}
+
+// RiskState возвращает копию текущего состояния рискового движка.

@@ -67,7 +67,7 @@ func main() {
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
 	buyBuffer := flag.Float64("buy-buffer", 0.0001, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
 	sellBuffer := flag.Float64("sell-buffer", 0.0001, "запас ниже рынка для цены продажи (доля)")
-	portfolioPath := flag.String("portfolio", "portfolio.json", "путь к файлу локального хранилища портфеля и депозита")
+	portfolioPath := flag.String("portfolio", "", "путь к файлу локального хранилища портфеля и депозита (пусто → data/<аккаунт>/portfolio.json)")
 
 	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
 	token := flag.String("token", "", "API-токен Т-Инвестиций (приоритет над файлом)")
@@ -79,14 +79,14 @@ func main() {
 	debugFlag := flag.Bool("debug", false, "подробный лог: попытки создания заявок и детали расчётов")
 	executeMode := flag.String("execute", "auto", "режим исполнения рекомендаций: auto (автоматически) | manual (вручную, с подтверждением)")
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
-	takeProfit := flag.Bool("takeprofit", false, "продавать также при достижении целевой цены")
-	maxShare := flag.Float64("max-share", 0.05, "максимальная доля свободного капитала на одну бумагу")
+	takeProfit := flag.Bool("takeprofit", true, "продавать также при достижении целевой цены")
+	maxShare := flag.Float64("max-share", 0.01, "максимальная доля свободного капитала на одну бумагу")
 	shortFlag := flag.Bool("short", false, "разрешить маржинальную торговлю/шорты: открывать короткую позицию по сильной рекомендации продажи без бумаги (в т.ч. бэктест)")
 	livePriceFlag := flag.Bool("live-price", true, "при выставлении заявки дотаскивать лимитную цену до живой биржевой котировки (best ask/bid), если расчётная цена из свечей не пересекает спред; при недоступности L1 — расчётная цена")
 	maxOrderErrors := flag.Int("max-order-errors", 3, "после скольких подряд идущих ошибок размещения заявок брокером приостановить новые входы (0 — выключить)")
 	shortLeverage := flag.Float64("short-leverage", 1.0, "плечо при открытии шорта (маржа = notional/плечо)")
-	figiCache := flag.String("figi-cache", "figi_cache.json", "файл кэша FIGI (пусто → без кэша)")
-	journalPath := flag.String("journal", "journal.json", "файл журнала автоторговли")
+	figiCache := flag.String("figi-cache", "", "файл кэша FIGI (пусто → data/<аккаунт>/figi_cache.json; '' явно — без кэша)")
+	journalPath := flag.String("journal", "", "файл журнала автоторговли (пусто → data/<аккаунт>/journal.json; '' явно — только в памяти)")
 
 	// 🔁 Адаптивная обратная связь (рефлексия): по исходам закрытых сделок урезать
 	// размер входа после серии убытков и блокировать устойчиво убыточные бумаги.
@@ -142,7 +142,7 @@ func main() {
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
 	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
 	manageWinners := flag.Bool("manage-winners", false, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
-	manageWinPct := flag.Float64("manage-win-pct", 0, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
+	manageWinPct := flag.Float64("manage-win-pct", 0.008, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
 	// 📡 Forward-метрики качества сигналов (Tickeron): точность/средний выигрыш/проигрыш.
 	signalTP := flag.Float64("signal-tp", 0.02, "целевая прибыль хита forward-метрик сигналов (доля цены; Tickeron: +2%)")
 	signalSL := flag.Float64("signal-sl", 0.02, "запас стопа-мисса forward-метрик сигналов (доля цены)")
@@ -157,8 +157,8 @@ func main() {
 	rebalance := flag.Bool("rebalance", true, "ребаланс: подрезать перевесы позиций к целевому весу (частичный выход)")
 	trimThresh := flag.Float64("trim-thresh", 1.5, "множитель целевого веса позиции, после которого ребаланс начинает урезать")
 	inverseVol := flag.Bool("inverse-vol", false, "риск-парити: распределять капитал обратно пропорционально волатильности (Composer). Свип бэктестов показал, что по умолчанию отключает — режет прибыль (по умолч. false)")
-	rvol := flag.Float64("rvol", 1.1, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
-	knifePct := flag.Float64("knife-pct", 0, "страж «падающего ножа»: не открывать лонг, если цена резко упала за последние ~10 свечей на эту долю (имнульс, напр. 0.02=2%); шорты — не на резкий рост; 0 — выключено")
+	rvol := flag.Float64("rvol", 1.0, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
+	knifePct := flag.Float64("knife-pct", 1, "страж «падающего ножа»: не открывать лонг, если цена резко упала за последние ~10 свечей на эту долю (имнульс, напр. 0.02=2%); шорты — не на резкий рост; 0 — выключено")
 	minScore := flag.Float64("min-score", 0.25, "минимальный балл композита для НОВЫХ входов (длинных и шортов): входы со score слабее этого порога не открываются; 0 — выключено. По дневным данным score почти не отличает прибыльные входы от убыточных, поэтому порог отсекает в основном мелкие стопы и экономит комиссии")
 
 	// 📡 Блок данных/исполнения.
@@ -267,8 +267,32 @@ func main() {
 	wantDash := *webFlag || *guiFlag
 	needLive := *tradeFlag || (wantDash && *brokerKind == "tinkoff")
 
+	// Все локальные файлы аккаунта живут в едином каталоге data/<аккаунт>/:
+	// portfolio.json, figi_cache.json, journal.json, snapshot.json,
+	// engine_state.json, signals.json и закрытые сделки. Каталог создаём заранее,
+	// чтобы журнал, кэш FIGI и портфель могли создавать в нём свои файлы с первого
+	// запуска. Явные --portfolio/--figi-cache/--journal имеют приоритет над
+	// расположением по умолчанию.
+	accountPath := filepath.Join(*dataDir, sanitizeAccount(*account))
+	_ = os.MkdirAll(accountPath, 0o755)
+
+	portfolioFile := *portfolioPath
+	if portfolioFile == "" {
+		portfolioFile = filepath.Join(accountPath, "portfolio.json")
+	}
+	// Уважаем явный пустой флаг: oн отключает кэш FIGI / журнал (в отличие от
+	// неназначенного флага, который подставляет значение по умолчанию в каталог).
+	figiCacheFile := *figiCache
+	if !flagSet("figi-cache") && figiCacheFile == "" {
+		figiCacheFile = filepath.Join(accountPath, "figi_cache.json")
+	}
+	journalFile := *journalPath
+	if !flagSet("journal") && journalFile == "" {
+		journalFile = filepath.Join(accountPath, "journal.json")
+	}
+
 	if wantDash {
-		pf, err = NewPortfolio(*portfolioPath)
+		pf, err = NewPortfolio(portfolioFile)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -276,11 +300,11 @@ func main() {
 	}
 
 	if *tradeFlag || needLive {
-		jn = broker.NewJournal(*journalPath)
+		jn = broker.NewJournal(journalFile)
 		switch *brokerKind {
 		case "paper":
 			if pf == nil {
-				pf, err = NewPortfolio(*portfolioPath)
+				pf, err = NewPortfolio(portfolioFile)
 				if err != nil {
 					fmt.Fprintln(os.Stderr, err)
 					os.Exit(1)
@@ -307,7 +331,7 @@ func main() {
 			}
 			br, err = broker.NewTinkoff(ctx, broker.TinkoffConfig{
 				Token: tok, Endpoint: endpoint, AccountID: *account,
-				Watchlist: refs, FigiCache: *figiCache, FigiCacheSave: true,
+				Watchlist: refs, FigiCache: figiCacheFile, FigiCacheSave: true,
 			})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -513,8 +537,8 @@ func main() {
 	if accountTS != nil {
 		fmt.Printf("Счёт: %s | сделки аккаунта: %s | модель (все счета): %s\n",
 			*account, accountTS.Dir(), filepath.Join(*dataDir, "model.json"))
-		fmt.Printf("Персистентность: снапшот дашборда %s | состояние движка %s\n",
-			snapPath, statePath)
+		fmt.Printf("Персистентность: снапшот дашборда %s | состояние движка %s | портфель %s | журнал %s | кэш FIGI %s\n",
+			snapPath, statePath, portfolioFile, journalFile, figiCacheFile)
 	}
 
 	var onFlags []string
@@ -1100,224 +1124,4 @@ func main() {
 	fmt.Println("  --trade        — автоторговля (по всем бумагам), обычно вместе с --web")
 	fmt.Println("  --backtest     — бэктест по всем бумагам списка")
 	fmt.Println("Список бумаг: --config <file.json> (по умолчанию — 100 ликвидных компаний).")
-}
-
-// loadBasketStocks параллельно тянет свечи всех бумаг списка для корзинного
-// бэктеста (интервал interval мин, глубина daysBack дней) и собирает их в корзину.
-func loadBasketStocks(ctx context.Context, client *moex.Client, stocks []Stock, interval, daysBack int) []backtest.BasketStock {
-	from := time.Now().AddDate(0, 0, -daysBack)
-	var bsp []backtest.BasketStock
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, s := range stocks {
-		s := s
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			candles, err := client.Candles(ctx, s.Ticker, interval, from, time.Now())
-			if err != nil || len(candles) == 0 {
-				return
-			}
-			mu.Lock()
-			bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: 1, Candles: candles})
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
-	return bsp
-}
-
-// printReport печатает метрики бэктест-отчёта (полный или OOS).
-func printReport(r backtest.Report) {
-	fmt.Printf("\n%sБэктест: %s%s\n", colorYellow, r.Label, colorReset)
-	fmt.Printf("Капитал: %.2f → %.2f (%+.2f%%)\n", 100_000.0, r.Capital, r.TotalRetPct)
-	fmt.Printf("Buy&Hold за период: %+.2f%%\n", r.BuyHoldPct)
-	fmt.Printf("Сделок: %d | выигрышных: %d (win rate %.1f%%) | profit factor %s\n",
-		r.Trades, r.Wins, r.WinRate, pfStr(r.ProfitFactor))
-	fmt.Printf("Макс. просадка: %.2f%% | Sharpe (год.): %.2f | Calmar: %.2f\n",
-		r.MaxDrawdown*100, r.Sharpe, r.Calmar)
-}
-
-// volStopDesc описывает способ установки стоп/тейк для стартовой конфигурации.
-func volStopDesc(useVol bool, stopPct, takePct float64) string {
-	if useVol {
-		return "из волатильности (2×/3×)"
-	}
-	return fmt.Sprintf("фиксир. стоп %.1f%% / тейк %.1f%%", stopPct*100, takePct*100)
-}
-
-func pfStr(v float64) string {
-	if math.IsInf(v, 1) {
-		return "∞"
-	}
-	return fmt.Sprintf("%.2f", v)
-}
-
-// holdOvernight — держать ли тикер через ночь во внутридневном режиме бэктеста
-// (тикер есть в списке --intraday-hold, без учёта регистра).
-func holdOvernight(list, ticker string) bool {
-	for _, t := range strings.Split(list, ",") {
-		if strings.ToUpper(strings.TrimSpace(t)) == strings.ToUpper(ticker) {
-			return true
-		}
-	}
-	return false
-}
-
-// flagSet сообщает, задан ли флаг с именем name явно в командной строке
-// (независимо от значения по умолчанию). Нужно, чтобы для --gui брать иной
-// порт по умолчанию, при этом уважая явный --addr.
-func flagSet(name string) bool {
-	set := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == name {
-			set = true
-		}
-	})
-	return set
-}
-
-// readDates читает «чёрные» даты из файла (по одной YYYY-MM-DD на строку; # — комментарий).
-func readDates(path string) []string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "предупреждение: не прочитан файл «чёрных» дат %s: %v\n", path, err)
-		return nil
-	}
-	var out []string
-	for _, ln := range strings.Split(string(data), "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln == "" || strings.HasPrefix(ln, "#") {
-			continue
-		}
-		out = append(out, ln)
-	}
-	return out
-}
-
-// resolveToken определяет API-токен по приоритету: флаг --token, затем файл
-// --token-file (локальное хранилище), затем переменная окружения. Возвращает
-// сам токен и человекочитаемый источник (для лога).
-func resolveToken(cli, file, env string) (string, string) {
-	if cli != "" {
-		return cli, "из флага --token"
-	}
-	if v := readTokenFile(file); v != "" {
-		return v, "из файла " + file
-	}
-	if env != "" {
-		return env, "из переменной TINKOFF_TOKEN"
-	}
-	return "", "не найден"
-}
-
-// readTokenFile читает API-токен из локального файла (ведущие/хвостовые
-// пробелы и переводы строк обрезаются). Отсутствующий/пустой файл — пустая
-// строка (токен не задан).
-func readTokenFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
-}
-
-// learnLoop — фоновая дообучение самообучаемого анализатора на всей истории
-// закрытых сделок: периодически перечитывает хранилище и переучивает модель
-// (статистику и нейросеть), чтобы рекомендации учитывали весь накопленный опыт.
-func learnLoop(ctx context.Context, ts *trades.Store, an *model.Analyzer) {
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	if all, err := ts.All(); err == nil && len(all) > 0 {
-		an.Rebuild(all)
-		log.Printf("[model] первичное обучение на %d сделках", len(all))
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			all, err := ts.All()
-			if err != nil {
-				log.Printf("[model] чтение сделок: %v", err)
-				continue
-			}
-			if len(all) == 0 {
-				continue
-			}
-			an.Rebuild(all)
-		}
-	}
-}
-
-// toListedStocks переводит рабочий список в лёгкие карточки для маппера новостей
-// (internal/news не может импортировать корневой пакет main).
-func toListedStocks(stocks []Stock) []news.ListedStock {
-	out := make([]news.ListedStock, 0, len(stocks))
-	for _, s := range stocks {
-		out = append(out, news.ListedStock{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector})
-	}
-	return out
-}
-
-// newsLoop — фоновый процесс анализатора новостного фона: сразу опрашивает все
-// источники, затем повторяет каждые 5 минут. Сбой одного источника не останавливает
-// остальные (учёт ошибок ведёт сам анализатор).
-func newsLoop(ctx context.Context, an *news.Analyzer, client *http.Client) {
-	an.Refresh(ctx, client)
-	log.Printf("[news] первичная выборка новостей завершена (%d новостей)",
-		an.Info(nil).TotalNews)
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			an.Refresh(ctx, client)
-		}
-	}
-}
-
-// newsReloadLoop — периодическое перечитывание хранилища новостей для анализатора,
-// который НЕ запускает индексатор (--news-index=false): он подхватывает свежие новости,
-// собранные индексатором в другом запуске. Без сети; дедупликация по seen в Analyzer
-// не даёт задвоить статьи.
-func newsReloadLoop(ctx context.Context, an *news.Analyzer) {
-	ticker := time.NewTicker(1 * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			an.Reload()
-		}
-	}
-}
-
-// sanitizeAccount превращает идентификатор счёта --account в безопасный сегмент
-// пути хранения сделок data/<аккаунт>/…: оставляет буквы, цифры, . _ и -, а
-// прочие символы (в т.ч. пути и разделители) заменяет на '_'. Это защищает от
-// выхода за пределы каталога data/ и от подмены каталога через "../".
-func sanitizeAccount(s string) string {
-	if s == "" {
-		return "_"
-	}
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
-			r == '.', r == '_', r == '-':
-			b.WriteRune(r)
-		default:
-			b.WriteRune('_')
-		}
-	}
-	out := b.String()
-	// Пустые/служебные результаты не должны отображаться в пути как "." или "..".
-	if out == "" || out == "." || out == ".." {
-		return "_"
-	}
-	return out
 }

@@ -3,8 +3,8 @@ package main
 import "testing"
 
 func TestDefaultStocksCount(t *testing.T) {
-	if len(defaultStocks) != 100 {
-		t.Fatalf("ожидали ровно 100 бумаг в списке, got %d", len(defaultStocks))
+	if len(defaultStocks) != 112 {
+		t.Fatalf("ожидали ровно 112 бумаг в списке, got %d", len(defaultStocks))
 	}
 }
 

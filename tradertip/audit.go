@@ -311,7 +311,9 @@ func auditModel(an *model.Analyzer, quotes []Quote, all []trades.Trade) (map[str
 	if len(all) > 0 {
 		an.Rebuild(all)
 		for _, t := range all {
-			an.Learn(t, model.Features{Ticker: t.Ticker, Ind: t.Ind, Vol: t.Vol, Regime: t.Regime})
+			an.Learn(t, model.Features{Ticker: t.Ticker, Ind: t.Ind, Vol: t.Vol, Regime: t.Regime,
+				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
+				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown})
 		}
 	}
 	issues := 0
@@ -334,6 +336,8 @@ func biasModel(an *model.Analyzer, q Quote) (float64, bool) {
 	b := an.Bias(model.Features{
 		Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
 		Regime: q.Regime, Weekday: time.Now().Weekday(),
+		Rvol: q.RVOL, DropPct: q.DropPct,
+		TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
 	})
 	if math.IsNaN(b) || b < -1 || b > 1 {
 		return 0, false

@@ -1,0 +1,388 @@
+package main
+
+// Файл engine_decide.go — чистое решение движка: функция decide() превращает
+// котировки, позиции и свободные средства в список действий Action с учётом всех фильтров.
+
+import (
+	"fmt"
+	"time"
+	"tradertip/internal/strategy"
+)
+
+func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
+	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
+	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64) []Action {
+
+	var acts []Action
+	wp := winPeak
+	if wp == nil { // на запись нужна не-nil карта (обычные вызовы движка передают её)
+		wp = map[string]float64{}
+	}
+
+	// Число одновременных позиций по направлениям — для топ-N лимита (Trade Ideas).
+	longCount, shortCount := 0, 0
+	for _, h := range pos {
+		if h > 0 {
+			longCount++
+		} else if h < 0 {
+			shortCount++
+		}
+	}
+
+	// Ребаланс-тримм (Composer): если доля позиции в депозите превышает целевой вес
+	// (maxBasketShare × TrimThresh), частично выходим на избыток. Тример — первый
+	// проход; такие бумаги в этом цикле больше не трогаем.
+	rebalanced := map[string]bool{}
+	if cfg.Rebalance && cfg.TrimThresh > 0 {
+		dep := free
+		for _, q := range quotes {
+			if h := pos[q.Ticker]; h != 0 && q.Price > 0 && q.Error == "" {
+				absH := h
+				if absH < 0 {
+					absH = -absH
+				}
+				dep += float64(absH) * q.Price
+			}
+		}
+		if dep <= 0 {
+			dep = free
+		}
+		target := dep * maxBasketShare * cfg.TrimThresh
+		for i := range quotes {
+			q := &quotes[i]
+			h := pos[q.Ticker]
+			if h == 0 || q.Price <= 0 || q.Error != "" {
+				continue
+			}
+			absH := h
+			if absH < 0 {
+				absH = -absH
+			}
+			val := float64(absH) * q.Price
+			if val <= target {
+				continue
+			}
+			extra := int((val-target)/q.Price/float64(lot(q.Ticker))) * lot(q.Ticker)
+			if extra <= 0 {
+				continue
+			}
+			if h > 0 {
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: extra,
+					Price: q.SellLimit, Reason: "ребаланс (перевес позиции)"})
+			} else {
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: extra,
+					Price: q.BuyLimit, Reason: "ребаланс (перевес шорта)"})
+			}
+			rebalanced[q.Ticker] = true
+		}
+	}
+
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		held := pos[q.Ticker]
+		l := lot(q.Ticker)
+		if l < 1 {
+			l = 1
+		}
+		if rebalanced[q.Ticker] {
+			continue
+		}
+
+		// Движок получает котировки от fetchAllQuotes (baseQuote), где заполняется только
+		// Raw (сырой сигнал стратегии); Signal выставляется в finalize только для веб-панели.
+		// Для решения движка нужен сырой сигнал: если Signal пуст — берём Raw, иначе
+		// автоторговля никогда не увидит рекомендацию «ПОКУПАТЬ» (ту же, что зелёная на карте).
+		sig := q.Signal
+		if sig == "" {
+			sig = q.Raw
+		}
+
+		// Защитный стоп: падение ниже StopLoss → немедленная продажа всего.
+		if held > 0 && q.StopLoss > 0 && q.Price <= q.StopLoss {
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+				Price: 0, Reason: fmt.Sprintf("стоп-лосс (цена %.2f ≤ %.2f)", q.Price, q.StopLoss)})
+			continue
+		}
+
+		// «Контроль прибыли» (управление победителем): позиция уже взята на контроль
+		// после тейка — ведём её по скользящему пику. Пока бумага растёт (или откат не
+		// превысил допустимые колебания) держим, даже если пришёл сигнал продажи — не
+		// делаем поспешной рекомендации; фиксируем прибыль, когда рост завершился.
+		if cfg.TakeProfit && cfg.ManageWinners && held > 0 && wp[q.Ticker] > 0 {
+			if q.Price > wp[q.Ticker] {
+				wp[q.Ticker] = q.Price // рост продолжается — поднимаем пик
+			}
+			trail := cfg.ManageWinPct
+			if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
+				trail = 2 * (q.Volatility / 100)
+				if trail < 0.005 {
+					trail = 0.005
+				}
+			}
+			if q.Price >= wp[q.Ticker]*(1-trail) {
+				continue // держим: рост продолжается или колебания в допустимых пределах
+			}
+			// Рост завершён: откат от пика превысил допустимые колебания — фиксируем прибыль.
+			peak := wp[q.Ticker]
+			delete(wp, q.Ticker) // контроль закончен — позиция закрывается
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+				Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: рост завершён (откат от пика %.2f, колебания %.1f%%)", peak, trail*100)})
+			continue
+		}
+
+		// Тейк-профит (по желанию): каскадная фиксация — при первом тейке продаём
+		// ScaleFirst-долю позиции (выход частями), остаток оставляем «ехать» по
+		// скользящему стопу/развороту сигнала (StockHero Trailing Take Profit).
+		if held > 0 && cfg.TakeProfit && q.TakeProfit > 0 && q.Price >= q.TakeProfit {
+			// При «контроле прибыли» цель — не повод резать позицию: берём её на контроль
+			// по скользящему пику (при ScaleOut фиксируем первую долю, остаток едет).
+			if cfg.ManageWinners {
+				if cfg.ScaleOut && !scaled[q.Ticker] {
+					sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
+					if sell >= l {
+						scaled[q.Ticker] = true
+						wp[q.Ticker] = q.Price // остаток — на контроль
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: sell,
+							Price: 0, Reason: fmt.Sprintf("тейк-профит (фиксация %.0f%%, остаток на контроле)", cfg.ScaleFirst*100)})
+						continue
+					}
+				}
+				wp[q.Ticker] = q.Price // берём позицию на контроль (весь объём) и держим
+				continue
+			}
+			if cfg.ScaleOut && !scaled[q.Ticker] {
+				sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
+				if sell >= l {
+					scaled[q.Ticker] = true
+					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: sell,
+						Price: 0, Reason: fmt.Sprintf("тейк-профит (фиксация %.0f%% позиции)", cfg.ScaleFirst*100)})
+					continue
+				}
+			}
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+				Price: 0, Reason: fmt.Sprintf("тейк-профит (цена %.2f ≥ %.2f)", q.Price, q.TakeProfit)})
+			continue
+		}
+
+		// Сигнал продажи — только по бумагам в наличии.
+		if held > 0 && sig == strategy.Sell {
+			// Защита прибыли (StockHero «Minimum Profit»): по разворотному сигналу выходим
+			// только если позиция уже в прибыли после издержек; убыточной даём дожить до
+			// стопа/трейлинга, а не режем раньше времени.
+			if cfg.GuardExitProfit && avgp[q.Ticker] > 0 && q.Price <= avgp[q.Ticker]*hurdle {
+				continue
+			}
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+				Price: q.SellLimit, Reason: "сигнал продажи"})
+			continue
+		}
+
+		// ЗАЩИТА ШОРТА (короткая позиция, held<0): стоп — при росте цены, тейк — при
+		// падении; стоп/тейк шорта инвертированы относительно лонга.
+		if held < 0 && cfg.Short {
+			if q.ShortStop > 0 && q.Price >= q.ShortStop {
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+					Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
+				continue
+			}
+			// «Контроль прибыли» шорта: позиция на контроле — ведём по минимуму («дну»).
+			// Пока падение продолжается (или отскок не превысил допустимые колебания)
+			// держим, даже при сигнале покупки; покрываем, когда падение завершилось.
+			if cfg.TakeProfit && cfg.ManageWinners && held < 0 && wp[q.Ticker] > 0 {
+				if q.Price < wp[q.Ticker] {
+					wp[q.Ticker] = q.Price // падение продолжается — опускаем «дно»
+				}
+				trail := cfg.ManageWinPct
+				if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
+					trail = 2 * (q.Volatility / 100)
+					if trail < 0.005 {
+						trail = 0.005
+					}
+				}
+				if q.Price <= wp[q.Ticker]*(1+trail) {
+					continue // держим: падение или отскок в допустимых пределах
+				}
+				// Падение завершилось: отскок от дна превысил допустимые колебания — покрываем.
+				trough := wp[q.Ticker]
+				delete(wp, q.Ticker)
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+					Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: падение завершено (отскок от дна %.2f, колебания %.1f%%)", trough, trail*100)})
+				continue
+			}
+			if cfg.TakeProfit && q.ShortCover > 0 && q.Price <= q.ShortCover {
+				// При «контроле прибыли» цель шорта — не повод закрывать: берём на контроль
+				// по «дну» (при ScaleOut фиксируем первую долю, остаток едет).
+				if cfg.ManageWinners {
+					if cfg.ScaleOut && !scaled[q.Ticker] {
+						cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
+						if cover >= l {
+							scaled[q.Ticker] = true
+							wp[q.Ticker] = q.Price // остаток — на контроль
+							acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: cover,
+								Price: 0, Reason: "тейк-профит шорта (частичное покрытие, остаток на контроле)"})
+							continue
+						}
+					}
+					wp[q.Ticker] = q.Price // берём шорт на контроль (весь объём) и держим
+					continue
+				}
+				// Каскадная фиксация шорта: первая часть покрывается раньше, остаток едет дальше.
+				if cfg.ScaleOut && !scaled[q.Ticker] {
+					cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
+					if cover >= l {
+						scaled[q.Ticker] = true
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: cover,
+							Price: 0, Reason: "тейк-профит шорта (частичное покрытие)"})
+						continue
+					}
+				}
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+					Price: 0, Reason: fmt.Sprintf("тейк-профит шорта (цена %.2f ≤ %.2f)", q.Price, q.ShortCover)})
+				continue
+			}
+			// Сигнал покупки при шорте = закрытие шорта (выкупаем заёмные бумаги).
+			if sig == strategy.Buy {
+				// Защита прибыли шорта: закрывать по разворотному сигналу только в прибыли
+				// (падение цены ниже входа с учётом издержек); иначе ждём стоп шорта.
+				if cfg.GuardExitProfit && avgp[q.Ticker] > 0 && q.Price >= avgp[q.Ticker]/hurdle {
+					continue
+				}
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+					Price: q.BuyLimit, Reason: "закрытие шорта по сигналу покупки"})
+				continue
+			}
+		}
+
+		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
+		if held == 0 && sig == strategy.Buy && q.Score > 0 {
+			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
+			// отсекаем мелкие стопы — см. MinEntryScore).
+			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
+				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
+				continue
+			}
+			// Адаптивная обратная связь: не входим в устойчиво убыточные бумаги.
+			if cfg.BlockedTickers[q.Ticker] {
+				debugf("[адаптация] вход %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
+				continue
+			}
+			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
+			// (избегаем «падения ножей»), если он включён.
+			if cfg.TrendBars > 0 && !q.TrendOK {
+				debugf("[фильтр-тренд] вход %s отклонён: цена ниже SMA(%d) — «падающий нож»", q.Ticker, cfg.TrendBars)
+				continue
+			}
+			// Старший таймфрейм (MTF): новый лонг только при восходящем дневном тренде.
+			if cfg.HTFBars > 0 && !q.HTFOK {
+				debugf("[HTF-фильтр] вход %s отклонён: старший таймфрейм не восходящий", q.Ticker)
+				continue
+			}
+			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
+			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+				debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
+				continue
+			}
+			// Страж «падающего ножа»: не входим в лонг на свежем резком падении.
+			if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct {
+				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
+				continue
+			}
+			// Топ-N ротация (Trade Ideas): не открываем новый лонг при достигнутом лимите.
+			if cfg.MaxPositions > 0 && longCount >= cfg.MaxPositions {
+				debugf("[топ-N] вход %s отклонён: уже открыто %d длинных позиций (лимит %d)", q.Ticker, longCount, cfg.MaxPositions)
+				continue
+			}
+			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
+				debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
+				continue // ещё не прошёл интервал между покупками
+			}
+			// Лимит капитала на одну бумагу + ограничение свободными деньгами.
+			budget := free * cfg.MaxShare
+			if budget <= 0 || free <= 0 {
+				debugf("[лимит] вход %s отклонён: свободный капитал = %.2f", q.Ticker, free)
+				continue
+			}
+			if budget > free {
+				budget = free
+			}
+			shares := int(budget/q.Price/float64(l)) * l
+			if shares <= 0 {
+				debugf("[лимит] покупка %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
+				continue
+			}
+			debugf("[рекомендация] ПОКУПАТЬ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
+				Price: q.BuyLimit, Reason: "сигнал покупки"})
+			continue
+		}
+
+		// ОТКРЫТИЕ ШОРТА: по сильной рекомендации «продавать» без бумаги в портфеле
+		// (при включённой марже) открываем короткую позицию. Только до входа (held==0),
+		// по отрицательному баллу и нисходящему тренду. Точный размер пересчитает
+		// applyRiskToShort в Cycle с учётом маржевых лимитов.
+		if held == 0 && cfg.Short && sig == strategy.Sell && q.Score < 0 {
+			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.
+			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore {
+				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
+				continue
+			}
+			// Адаптивная обратная связь: не открываем шорт по устойчиво убыточным бумагам.
+			if cfg.BlockedTickers[q.Ticker] {
+				debugf("[адаптация] шорт %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
+				continue
+			}
+			if cfg.TrendBars > 0 && !q.TrendDown {
+				debugf("[фильтр-тренд] шорт %s отклонён: тренд не нисходящий (цена выше SMA(%d))", q.Ticker, cfg.TrendBars)
+				continue // шорт допустим только при нисходящем тренде
+			}
+			// Старший таймфрейм (MTF): шорт только при нисходящем дневном тренде.
+			if cfg.HTFBars > 0 && !q.HTFDown {
+				debugf("[HTF-фильтр] шорт %s отклонён: старший таймфрейм не нисходящий", q.Ticker)
+				continue
+			}
+			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
+			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
+				continue
+			}
+			// Страж шорта: не шортиро на резкий рост («восходящий нож»).
+			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct {
+				debugf("[фильтр-нож] шорт %s отклонён: имнульс %+.1f%% за 10 свечей — резкий рост", q.Ticker, q.DropPct)
+				continue
+			}
+			// Топ-N ротация (Trade Ideas): не открываем новый шорт при достигнутом лимите.
+			if cfg.MaxShorts > 0 && shortCount >= cfg.MaxShorts {
+				debugf("[топ-N] шорт %s отклонён: уже открыто %d шортов (лимит %d)", q.Ticker, shortCount, cfg.MaxShorts)
+				continue
+			}
+			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
+				debugf("[cooldown] шорт %s отклонён: с прошлой сделки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
+				continue // ещё не прошёл интервал между сделками
+			}
+			if free <= 0 {
+				debugf("[лимит] шорт %s отклонён: свободный капитал = %.2f", q.Ticker, free)
+				continue
+			}
+			lev := cfg.Leverage
+			if lev <= 0 {
+				lev = 1
+			}
+			budget := free * lev
+			shares := int(budget/q.Price/float64(l)) * l
+			if shares <= 0 {
+				debugf("[лимит] открытие шорта %s: бюджета недостаточно (free=%.2f, price=%.2f, lot=%d) — пропуск", q.Ticker, free, q.Price, l)
+				continue
+			}
+			debugf("[рекомендация] ШОРТ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Short: true, Shares: shares,
+				Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи"})
+		}
+	}
+	return acts
+}
+
+// Cycle — один цикл движка: получить котировки по всем бумагам, позиции и
+// остаток, принять решения и исполнить их.

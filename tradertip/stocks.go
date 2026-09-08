@@ -49,11 +49,13 @@ var defaultStocks = []Stock{
 	{Sector: "Металлургия", Name: "НЛМК", Ticker: "NLMK"},
 	{Sector: "Металлургия", Name: "ММК", Ticker: "MAGN"},
 	{Sector: "Металлургия", Name: "Русал", Ticker: "RUAL"},
+	{Sector: "Металлургия", Name: "ЕВРАЗ", Ticker: "EVRZ"},
 	{Sector: "Титан", Name: "ВСМПО-Ависма", Ticker: "VSMO"},
 	{Sector: "Металлургия", Name: "Эн+", Ticker: "ENPG"},
 	{Sector: "Уголь", Name: "Распадская", Ticker: "RASP"},
 	{Sector: "Золотодобыча", Name: "Полюс", Ticker: "PLZL"},
 	{Sector: "Золотодобыча", Name: "Селигдар", Ticker: "SELG"},
+	{Sector: "Золотодобыча", Name: "ЮГК", Ticker: "UGLD"},
 	{Sector: "Алмазы и добыча", Name: "АЛРОСА", Ticker: "ALRS"},
 	// Химия
 	{Sector: "Химия", Name: "ФосАгро", Ticker: "PHOR"},
@@ -67,16 +69,26 @@ var defaultStocks = []Stock{
 	// Телеком и IT
 	{Sector: "Телеком", Name: "МТС", Ticker: "MTSS"},
 	{Sector: "Телеком", Name: "Ростелеком", Ticker: "RTKM"},
+	{Sector: "Телеком", Name: "VEON", Ticker: "VEON-RX"},
 	{Sector: "IT", Name: "Яндекс", Ticker: "YDEX", Tinkoff: "YNDX"},
 	{Sector: "IT", Name: "Positive", Ticker: "POSI"},
 	{Sector: "IT", Name: "VK", Ticker: "VKCO"},
 	{Sector: "IT", Name: "Астра", Ticker: "ASTR"},
+	{Sector: "IT", Name: "Элемент", Ticker: "ELMT"},
+	{Sector: "IT", Name: "Аренадата", Ticker: "DATA"},
+	{Sector: "IT", Name: "В2В-РТС", Ticker: "BTBR"},
+	{Sector: "IT", Name: "ВИ.ру", Ticker: "VSEH"},
 	// Ритейл и продовольствие
 	{Sector: "Ритейл", Name: "Магнит", Ticker: "MGNT"},
 	{Sector: "Ритейл", Name: "Лента", Ticker: "LENT"},
 	{Sector: "Ритейл", Name: "М.Видео", Ticker: "MVID"},
+	{Sector: "Ритейл", Name: "Фикс Прайс", Ticker: "FIXR"},
+	{Sector: "Ритейл", Name: "Светофор Групп", Ticker: "SVET"},
+	{Sector: "Ритейл", Name: "X5", Ticker: "X5"},
 	{Sector: "e-commerce", Name: "Ozon", Ticker: "OZON"},
+	{Sector: "e-commerce", Name: "Озон Фармацевтика", Ticker: "OZPH"},
 	{Sector: "Продовольствие", Name: "Черкизово", Ticker: "GCHE"},
+	{Sector: "Продовольствие", Name: "Русагро", Ticker: "RAGR"},
 	// Транспорт
 	{Sector: "Транспорт", Name: "Аэрофлот", Ticker: "AFLT"},
 	{Sector: "Транспорт", Name: "ДВМП", Ticker: "FESH"},
@@ -85,22 +97,24 @@ var defaultStocks = []Stock{
 	{Sector: "Строительство", Name: "ЛСР", Ticker: "LSRG"},
 	{Sector: "Строительство", Name: "ПИК", Ticker: "PIKK"},
 	{Sector: "Строительство", Name: "Самолет", Ticker: "SMLT"},
+	{Sector: "Строительство", Name: "Эталон", Ticker: "ETLN"},
+	{Sector: "Строительство", Name: "ДОМ.РФ", Ticker: "DOMRF"},
 	// Медицина
 	{Sector: "Медицина", Name: "Мать и дитя", Ticker: "MDMG"},
+	{Sector: "Медицина", Name: "Юнайтед Медикал Груп", Ticker: "GEMC"},
 	// Фармацевтика и дистрибуция
-	{Sector: "Фармацевтика", Name: "Протек", Ticker: "PRTK"},
-	// Холдинги и новые отрасли
-	{Sector: "Холдинг", Name: "АФК «Система»", Ticker: "AFKS"},
-	{Sector: "Финансы", Name: "Т-Технологии", Ticker: "TCSG"},
+	// Холдинги и новые отрасли	{Sector: "Холдинг", Name: "АФК «Система»", Ticker: "AFKS"},
+	{Sector: "Финансы", Name: "Т-Технологии", Ticker: "T"},
 	{Sector: "Финансы", Name: "ЭсЭфАй", Ticker: "SFIN"},
 	{Sector: "Финансы", Name: "Банк «Санкт-Петербург»", Ticker: "BSPB"},
 	{Sector: "Финансы", Name: "Сбербанк (прив.)", Ticker: "SBERP"},
+	{Sector: "Финансы", Name: "МТС-Банк", Ticker: "MBNK"},
+	{Sector: "Биржа", Name: "СПБ Биржа", Ticker: "SPBE"},
 	// Металлургия и добыча
 	{Sector: "Металлургия", Name: "Мечел", Ticker: "MTLR"},
 	// Лесопромышленность
 	{Sector: "Лесопром", Name: "Сегежа Групп", Ticker: "SGZH"},
 	// Транспорт и логистика
-	{Sector: "Транспорт", Name: "Globaltrans", Ticker: "GLTR"},
 	{Sector: "Транспорт", Name: "НМТП", Ticker: "NMTP"},
 	// Нефть и газ — привилегированные акции
 	{Sector: "Нефть и газ", Name: "Сургутнефтегаз (прив.)", Ticker: "SNGSP"},
@@ -109,18 +123,16 @@ var defaultStocks = []Stock{
 	{Sector: "Нефть и газ", Name: "Роснефть (прив.)", Ticker: "RNFT"},
 	// Химия
 	{Sector: "Химия", Name: "Нижнекамскнефтехим", Ticker: "NKNC"},
-	{Sector: "Химия", Name: "ФосАгро (прив.)", Ticker: "PHSTP"},
 	{Sector: "Химия", Name: "НКНХ (прив.)", Ticker: "NKNCP"},
 	// Телеком и IT
-	{Sector: "Телеком", Name: "МегаФон", Ticker: "MFON"},
 	{Sector: "Телеком", Name: "Ростелеком (прив.)", Ticker: "RTKMP"},
 	{Sector: "IT", Name: "HeadHunter", Ticker: "HEAD"},
 	{Sector: "IT", Name: "Диасофт", Ticker: "DIAS"},
 	{Sector: "IT", Name: "Softline", Ticker: "SOFL"},
-	{Sector: "IT", Name: "ЦИАН", Ticker: "CIAN"},
+	{Sector: "IT", Name: "ЦИАН", Ticker: "CNRU"},
 	// Электроэнергетика и сети
 	{Sector: "Электроэнергетика", Name: "ТГК-1", Ticker: "TGKA"},
-	{Sector: "Электроэнергетика", Name: "ТГК-2", Ticker: "TGKD"},
+	{Sector: "Электроэнергетика", Name: "ТГК-2", Ticker: "TGKB"},
 	{Sector: "Электроэнергетика", Name: "ОГК-2", Ticker: "OGKB"},
 	{Sector: "Электроэнергетика", Name: "ЭЛ5-Энерго", Ticker: "ELFV"},
 	{Sector: "Электроэнергетика", Name: "Ленэнерго", Ticker: "LSNG"},
@@ -137,17 +149,17 @@ var defaultStocks = []Stock{
 	{Sector: "Транспорт", Name: "Whoosh", Ticker: "WUSH"},
 	{Sector: "Транспорт", Name: "Делимобиль", Ticker: "DELI"},
 	{Sector: "Машиностроение", Name: "КамАЗ", Ticker: "KMAZ"},
+	{Sector: "Машиностроение", Name: "ОВК", Ticker: "UWGN"},
 	// Ритейл
-	{Sector: "Ритейл", Name: "Henderson", Ticker: "HEND"},
+	{Sector: "Ритейл", Name: "Henderson", Ticker: "HNFG"},
 	// Финансы и страхование
 	{Sector: "Финансы", Name: "Совкомбанк", Ticker: "SVCB"},
 	{Sector: "Финансы", Name: "Ренессанс Страхование", Ticker: "RENI"},
 	{Sector: "Финансы", Name: "Авангард", Ticker: "AVAN"},
 	// Медицина и фармацевтика
-	{Sector: "Медицина", Name: "Европейский медцентр", Ticker: "EUCB"},
 	{Sector: "Фармацевтика", Name: "Аптека «36,6»", Ticker: "APTK"},
 	// Продовольствие
-	{Sector: "Продовольствие", Name: "НКХП", Ticker: "NKT"},
+	{Sector: "Продовольствие", Name: "НКХП", Ticker: "NKHP"},
 	{Sector: "Продовольствие", Name: "Новабев", Ticker: "BELU"},
 	// Металлургия
 	{Sector: "Металлургия", Name: "Мечел (прив.)", Ticker: "MTLRP"},

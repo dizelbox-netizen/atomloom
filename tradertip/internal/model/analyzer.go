@@ -42,6 +42,13 @@ type Features struct {
 	Weekday time.Weekday
 	Ticker  string
 	IsShort bool // сделка — короткая (шорт): прибыль при падении цены
+	// Показатели-фильтры входа в позицию (зафиксированы на момент рекомендации):
+	// сеть учится, при каких значениях этих фильтров сделка была прибыльной.
+	Rvol    float64 // относительный объём (RVOL)
+	DropPct float64 // имнульс цены за 10 свечей (нож), %
+	TrendOK bool    // тренд-фильтр разрешал новый лонг
+	HTFOK   bool    // старший ТФ восходящий (разрешал лонг)
+	HTFDown bool    // старший ТФ нисходящий (разрешал шорт)
 }
 
 // Analyzer объединяет статистику и нейросеть; потокобезопасен.
@@ -88,6 +95,12 @@ const (
 	idxGlobalEV = nInd + 9  // x[23] — глобальный EV тикера
 	idxWinRate  = nInd + 10 // x[24] — win rate тикера
 	idxIsShort  = nInd + 11 // x[25] — направление: 1 = шорт, 0 = лонг
+	// Показатели-фильтры входа.
+	idxRvol    = nInd + 12 // x[26] — относительный объём (RVOL)
+	idxDrop    = nInd + 13 // x[27] — имнульс цены (нож), %
+	idxTrendOK = nInd + 14 // x[28] — тренд-фильтр разрешал лонг
+	idxHTFOK   = nInd + 15 // x[29] — старший ТФ восходящий
+	idxHTFDown = nInd + 16 // x[30] — старший ТФ нисходящий
 )
 
 // vec строит признаковый вектор из карточки (для MLP). Статистика читается через
@@ -122,6 +135,12 @@ func (a *Analyzer) vec(f Features) [NIn]float64 {
 	if f.IsShort {
 		x[idxIsShort] = 1
 	}
+	// Показатели-фильтры входа: RVOL и имнульс (нож) масштабируем, булевы → 0/1.
+	x[idxRvol] = clamp(f.Rvol/3, 0, 1)      // RVOL ~норма 1, акцент 2..3+ → 0..1
+	x[idxDrop] = clamp(f.DropPct/20, -1, 1) // имнульс ±20% → ±1
+	x[idxTrendOK] = b2f(f.TrendOK)
+	x[idxHTFOK] = b2f(f.HTFOK)
+	x[idxHTFDown] = b2f(f.HTFDown)
 	return x
 }
 
@@ -184,7 +203,9 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 		for _, t := range tradesList {
 			// Признаки — индикаторы на момент входа (вектор Ind/Vol из сделки, день входа),
 			// метка — нормализованная ВЕЛИЧИНА прибыли сделки.
-			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort}
+			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort,
+				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
+				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown}
 			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
 				f.Weekday = entry.Weekday()
 			}
@@ -301,6 +322,12 @@ func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
 	if f.IsShort {
 		x[idxIsShort] = 1
 	}
+	// Показатели-фильтры входа: RVOL и имнульс (нож) масштабируем, булевы → 0/1.
+	x[idxRvol] = clamp(f.Rvol/3, 0, 1)      // RVOL ~норма 1, акцент 2..3+ → 0..1
+	x[idxDrop] = clamp(f.DropPct/20, -1, 1) // имнульс ±20% → ±1
+	x[idxTrendOK] = b2f(f.TrendOK)
+	x[idxHTFOK] = b2f(f.HTFOK)
+	x[idxHTFDown] = b2f(f.HTFDown)
 	return x
 }
 
@@ -379,6 +406,14 @@ func (a *Analyzer) load(data []byte) error {
 	}
 	a.stats = st
 	return nil
+}
+
+// b2f переводит булев признак в 0/1 для входа сети.
+func b2f(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func clamp(v, lo, hi float64) float64 {

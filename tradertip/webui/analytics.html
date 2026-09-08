@@ -63,7 +63,9 @@
         </div>
         <div class="col-auto">
           <label class="form-label small text-secondary mb-1" for="ticker">Тикер</label>
-          <input class="form-control form-control-sm" type="text" id="ticker" placeholder="SBER" style="width:110px">
+          <select class="form-select form-select-sm" id="ticker" style="width:auto">
+            <option value="">все акции</option>
+          </select>
         </div>
         <div class="col-auto">
           <button class="btn btn-dark btn-sm" id="apply">Применить</button>
@@ -252,11 +254,28 @@ function renderTrades(trades){
   box.innerHTML=html+'</tbody></table>';
 }
 
-// границы периода по умолчанию: последние 90 дней
+// границы периода по умолчанию: текущий день (от = до = сегодня). Используем локальную
+// дату браузера (не toISOString/UTC), чтобы для МСК, в котором бэкенд читает from/to,
+// день не «съезжал» на предыдущий вечером/ночью.
 (function(){
-  const to=new Date(), from=new Date(); from.setDate(to.getDate()-90);
-  $("#to").value=to.toISOString().slice(0,10);
-  $("#from").value=from.toISOString().slice(0,10);
+  const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+  const today=new Date();
+  $("#from").value=ymd(today);
+  $("#to").value=ymd(today);
+})();
+// Заполняем select «Тикер» из рабочего списка акций (/api/stocks): значение — тикер,
+// текст — «ТИКЕР — Название». Ошибка загрузки не блокирует страницу (останутся «все акции»).
+(async function(){
+  try{
+    const list = await api("/api/stocks");
+    const sel = $("#ticker");
+    for(const s of list){
+      const o = document.createElement("option");
+      o.value = s.ticker;
+      o.textContent = s.name ? `${s.ticker} — ${s.name}` : s.ticker;
+      sel.appendChild(o);
+    }
+  }catch(e){ /* список опционален — пропускаем */ }
 })();
 $("#apply").addEventListener("click", load);
 load();

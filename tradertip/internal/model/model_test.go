@@ -185,3 +185,53 @@ func TestTrainOnMagnitude(t *testing.T) {
 		t.Fatalf("сеть не выучила величину исхода: out=%.3f label=%.3f", p, lbl)
 	}
 }
+
+// TestVecFilterFeatures — показатели-фильтры входа раскладываются по правильным индексам
+// входного вектора с корректным масштабированием (RVOL/нож в диапазон, булевы → 0/1).
+func TestVecFilterFeatures(t *testing.T) {
+	if NIn != 31 {
+		t.Fatalf("после добавления фильтров ожидали NIn=31, got %d", NIn)
+	}
+	if idxHTFDown != nInd+16 {
+		t.Fatalf("неверная раскладка индексов: nInd=%d idxHTFDown=%d (ожидали %d)", nInd, idxHTFDown, nInd+16)
+	}
+	if idxHTFDown != NIn-1 {
+		t.Fatalf("idxHTFDown должен быть последним входом: NIn=%d idxHTFDown=%d", NIn, idxHTFDown)
+	}
+	a, _ := NewAnalyzer("")
+	x := a.vec(Features{
+		Ind: indVector(0), Rvol: 3, DropPct: -20,
+		TrendOK: true, HTFOK: true, HTFDown: false,
+	})
+	if x[idxRvol] < 0.99 || x[idxRvol] > 1.01 {
+		t.Fatalf("Rvol=3 должен масштабироваться к ~1, got %.3f", x[idxRvol])
+	}
+	if x[idxDrop] < -1.01 || x[idxDrop] > -0.99 {
+		t.Fatalf("DropPct=-20 должен масштабироваться к ~-1, got %.3f", x[idxDrop])
+	}
+	if x[idxTrendOK] != 1 || x[idxHTFOK] != 1 || x[idxHTFDown] != 0 {
+		t.Fatalf("булевы признаки должны давать 0/1: %v %v %v", x[idxTrendOK], x[idxHTFOK], x[idxHTFDown])
+	}
+}
+
+// TestTrainOnFilterFeature — сеть способна самообучаться по новому признаку-фильтру
+// (idxTrendOK): прибыль коррелирует с включённым трендовым фильтром → сеть это выучивает.
+func TestTrainOnFilterFeature(t *testing.T) {
+	net := newMLP()
+	for epoch := 0; epoch < 600; epoch++ {
+		for _, on := range []float64{1, 1, 1, 0, 0, 0} {
+			var v [NIn]float64
+			v[idxTrendOK] = on
+			net.trainOne(v, on, 0.3)
+		}
+	}
+	var vOn, vOff [NIn]float64
+	vOn[idxTrendOK] = 1
+	vOff[idxTrendOK] = 0
+	if p := net.predict(vOn); p < 0.75 {
+		t.Fatalf("включённый фильтр-признак должен давать высокую вероятность, got %.3f", p)
+	}
+	if p := net.predict(vOff); p > 0.25 {
+		t.Fatalf("выключенный фильтр-признак должен давать низкую вероятность, got %.3f", p)
+	}
+}

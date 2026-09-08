@@ -1,0 +1,181 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+	"tradertip/internal/broker"
+	"tradertip/internal/execution"
+	"tradertip/internal/trades"
+)
+
+func TestLedgerPnl(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+
+	// Покупка 10 @100 и 10 @120 → средняя 110.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 120, Reason: "усреднение"}, nil)
+	// Продажа 15 @130 → P/L (130-110)*15 = 300, остаётся 5 шт.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 15, Price: 130, Reason: "частичная"}, nil)
+	if ti, _ := st.All(); len(ti) != 0 {
+		t.Fatalf("до закрытия позиции сделки быть не должно, got %d", len(ti))
+	}
+	// Закрытие остатка 5 @140 → +150, итого по позиции 450.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 5, Price: 140, Reason: "закрытие"}, nil)
+
+	ti, err := st.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(ti) != 1 {
+		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
+	}
+	tr := ti[0]
+	if tr.Ticker != "SBER" || tr.Qty != 20 || tr.Win != true {
+		t.Fatalf("сделка неверна: %+v", tr)
+	}
+	if tr.PnL < 449.9 || tr.PnL > 450.1 {
+		t.Fatalf("P/L = %.2f, ожидали 450", tr.PnL)
+	}
+	if tr.EntryPrice != 110 || tr.ExitPrice != 140 {
+		t.Fatalf("цены входа/выхода неверны: entry=%.2f exit=%.2f", tr.EntryPrice, tr.ExitPrice)
+	}
+}
+
+// TestLedgerShortPnl — шорт: продажа 10 @100 (открытие), затем покрытие 10 @80.
+// Прибыль шорта (100-80)*10=200, сделка помечена IsShort.
+
+func TestLedgerShortPnl(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+
+	// Открытие шорта: продажа без позиции.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil)
+	if ti, _ := st.All(); len(ti) != 0 {
+		t.Fatalf("до покрытия сделки быть не должно, got %d", len(ti))
+	}
+	// Покрытие шорта: покупка 10 @80.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 80, Reason: "покрытие шорта"}, nil)
+
+	ti, err := st.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(ti) != 1 {
+		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
+	}
+	tr := ti[0]
+	if !tr.IsShort {
+		t.Fatalf("сделка должна быть помечена как шорт: %+v", tr)
+	}
+	if tr.PnL < 199.9 || tr.PnL > 202.1 {
+		t.Fatalf("P/L шорта = %.2f, ожидали ≈200", tr.PnL)
+	}
+	if tr.EntryPrice != 100 || tr.ExitPrice != 80 {
+		t.Fatalf("цены входа/выхода шорта неверны: entry=%.2f exit=%.2f", tr.EntryPrice, tr.ExitPrice)
+	}
+}
+
+// TestLedgerShortLosing — шорт в убыток: продали @100, цена выросла, покрыли @120.
+
+func TestLedgerShortLosing(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 120, Reason: "покрытие шорта"}, nil)
+	ti, _ := st.All()
+	if len(ti) != 1 || !ti[0].IsShort || ti[0].PnL >= 0 {
+		t.Fatalf("шорт в убыток должен дать P/L<0 и IsShort, got %+v", ti)
+	}
+}
+
+// TestEODExitClosesShortHard — при наступлении жёсткого реза короткая позиция
+// принудительно покрывается покупкой.
+
+func TestLedgerNoPnlWithoutStore(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Без SetTrades — сделки никуда не пишутся, ошибок нет.
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 110, Reason: "закрытие"}, nil)
+}
+
+// addWorking добавляет в движок заявку «в работе» с биржевым OrderID (как после
+// SyncingWorking/размещения) для тестов дедупликации.
+
+func TestEntryIndicatorsInTrade(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatalf("trades.NewStore: %v", err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+
+	// Цикл до покупки: признаки бумаги «вошли» в предыдущий цикл, включая фильтры входа.
+	eng.mu.Lock()
+	eng.prevRegime["SBER"] = "тренд"
+	eng.prevInd["SBER"] = fillVec(0.62)
+	eng.prevVol["SBER"] = 1.7
+	eng.prevRvol["SBER"] = 2.5
+	eng.prevDrop["SBER"] = -1.2
+	eng.prevTrendOK["SBER"] = true
+	eng.prevHTFOK["SBER"] = true
+	eng.prevHTFDown["SBER"] = false
+	eng.mu.Unlock()
+	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", time.Now())
+
+	// К моменту закрытия рынок изменился — но в сделке должны остаться входные признаки.
+	eng.mu.Lock()
+	eng.prevRegime["SBER"] = "боковик"
+	eng.prevInd["SBER"] = fillVec(-0.3)
+	eng.prevVol["SBER"] = 0.9
+	eng.prevRvol["SBER"] = 0.4
+	eng.prevDrop["SBER"] = -9.9
+	eng.prevTrendOK["SBER"] = false
+	eng.prevHTFOK["SBER"] = false
+	eng.prevHTFDown["SBER"] = true
+	eng.mu.Unlock()
+	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", time.Now())
+
+	all, err := sts.All()
+	if err != nil {
+		t.Fatalf("sts.All: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("ожидали 1 сделку, got %d", len(all))
+	}
+	tr := all[0]
+	if len(tr.Ind) != 14 || tr.Ind[0] != 0.62 || tr.Ind[7] != 0.62 {
+		t.Fatalf("в сделке должен быть входной вектор из 14 индикаторов = 0.62, got %v", tr.Ind)
+	}
+	if tr.Score != 0.62 || tr.Vol != 1.7 || tr.Regime != "тренд" {
+		t.Fatalf("в сделке должны быть индикаторы ВХОДА (score=0.62, vol=1.7, regime=тренд), got %+v", tr)
+	}
+	// Фильтры входа фиксируются при открытии, а не на момент закрытия.
+	if tr.EntryRvol != 2.5 || tr.EntryDrop != -1.2 || !tr.EntryTrendOK || !tr.EntryHTFOK || tr.EntryHTFDown {
+		t.Fatalf("в сделке должны быть фильтры ВХОДА (rvol=2.5, drop=-1.2, trendOK, htfOK, !htfDown), got %+v", tr)
+	}
+}
+
+// fillVec возвращает вектор из 14 индикаторов со значением v.

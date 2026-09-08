@@ -50,18 +50,20 @@ func (p *Portfolio) load() error {
 	return json.Unmarshal(data, p)
 }
 
-// saveLocked пишет файл; вызывается при удержании блокировки.
+// saveLocked пишет файл; вызывается при удержании блокировки. Каталог создаётся
+// при необходимости (по умолчанию портфель живёт в data/<аккаунт>/).
 func (p *Portfolio) saveLocked() error {
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(p.path)
+	if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
+		return err
+	}
 	tmp := p.path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
 		return err
 	}
-	_ = dir
 	return os.Rename(tmp, p.path)
 }
 

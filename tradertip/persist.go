@@ -66,6 +66,12 @@ type ledgerPosJSON struct {
 	EntryVol    float64   `json:"entryVol,omitempty"`
 	EntryRegime string    `json:"entryRegime,omitempty"`
 	EntryNews   []float64 `json:"entryNews,omitempty"`
+	// Показатели-фильтры на момент входа (см. trades.Trade) — переживают рестарт.
+	EntryRvol    float64 `json:"entryRvol,omitempty"`
+	EntryDrop    float64 `json:"entryDrop,omitempty"`
+	EntryTrendOK bool    `json:"entryTrendOK,omitempty"`
+	EntryHTFOK   bool    `json:"entryHTFOK,omitempty"`
+	EntryHTFDown bool    `json:"entryHTFDown,omitempty"`
 }
 
 // adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.
