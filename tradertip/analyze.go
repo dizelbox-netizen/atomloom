@@ -61,6 +61,11 @@ type Quote struct {
 	// >1 — повышенная активность/подтверждение пробоя (Scanz, TrendSpider).
 	RVOL float64 `json:"rvol,omitempty"`
 
+	// DropPct — краткосрочный имнульс цены: изменение за последние 10 свечей, %.
+	// Отрицательное — резкое падение («падающий нож»); используется фильтром KnifePct,
+	// чтобы не входить в свежий быстрый обвал. 0 — мало данных.
+	DropPct float64 `json:"dropPct,omitempty"`
+
 	// Indicators — значения всех 14 индикаторов-компонентов композита на текущем
 	// баре (порядок см. strategy.compositeNames). Фиксируются при входе в сделку
 	// и служат признаками для самообучаемой модели.
@@ -144,6 +149,14 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		}
 		if earlier > 0 {
 			q.RVOL = recent / earlier
+		}
+	}
+	// Краткосрочный имнульс за последние 10 свечей — для стража «падающего ножа»:
+	// не входить в лонг на свежем резком падении, в шорт — на резком росте.
+	const knifeLookback = 10
+	if len(prices) > knifeLookback {
+		if b := prices[len(prices)-1-knifeLookback]; b > 0 {
+			q.DropPct = (last/b - 1) * 100
 		}
 	}
 	// Трендовый фильтр новых входов (не «ловить падающие ножи»): цена выше SMA(trendBars).

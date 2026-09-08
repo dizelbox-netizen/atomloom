@@ -1,20 +1,25 @@
 {
-  "deposit": 3152.701665,
+  "deposit": 198892.01931,
   "positions": [
     {
       "ticker": "PIKK",
       "qty": 46,
-      "avgPrice": 542.7
+      "avgPrice": 541.8
     },
     {
-      "ticker": "AFLT",
-      "qty": 1500,
-      "avgPrice": 33.44
+      "ticker": "MDMG",
+      "qty": 38,
+      "avgPrice": 1311.1
     },
     {
       "ticker": "BSPB",
       "qty": 190,
       "avgPrice": 254.7
+    },
+    {
+      "ticker": "SNGS",
+      "qty": 1500,
+      "avgPrice": 15.935
     },
     {
       "ticker": "GCHE",
@@ -27,29 +32,19 @@
       "avgPrice": 2.4005
     },
     {
-      "ticker": "RASP",
-      "qty": 370,
-      "avgPrice": 136.3
+      "ticker": "KAZT",
+      "qty": 30,
+      "avgPrice": 379
     },
     {
-      "ticker": "SMLT",
-      "qty": 136,
-      "avgPrice": 369.4
-    },
-    {
-      "ticker": "SFIN",
-      "qty": 84,
-      "avgPrice": 597.2
+      "ticker": "HEAD",
+      "qty": 18,
+      "avgPrice": 2773
     },
     {
       "ticker": "LENT",
       "qty": 28,
       "avgPrice": 1778
-    },
-    {
-      "ticker": "UPRO",
-      "qty": 48000,
-      "avgPrice": 1.035
     },
     {
       "ticker": "MAGN",
@@ -62,14 +57,29 @@
       "avgPrice": 2688
     },
     {
+      "ticker": "NKNC",
+      "qty": 460,
+      "avgPrice": 46.65
+    },
+    {
       "ticker": "TATN",
       "qty": 85,
       "avgPrice": 593.7
     },
     {
-      "ticker": "PHOR",
-      "qty": 9,
-      "avgPrice": 5589
+      "ticker": "ELFV",
+      "qty": 70000,
+      "avgPrice": 0.3594
+    },
+    {
+      "ticker": "NMTP",
+      "qty": 3100,
+      "avgPrice": 6.95
+    },
+    {
+      "ticker": "MSNG",
+      "qty": 8000,
+      "avgPrice": 1.5015
     },
     {
       "ticker": "KZOS",
@@ -77,24 +87,9 @@
       "avgPrice": 45.9
     },
     {
-      "ticker": "VKCO",
-      "qty": 417,
-      "avgPrice": 120.95
-    },
-    {
       "ticker": "SBERP",
       "qty": -1,
       "avgPrice": 280.59
-    },
-    {
-      "ticker": "MGNT",
-      "qty": 29,
-      "avgPrice": 1691.5
-    },
-    {
-      "ticker": "AKRN",
-      "qty": 2,
-      "avgPrice": 17984
     },
     {
       "ticker": "RTKMP",
@@ -102,9 +97,14 @@
       "avgPrice": 42.85
     },
     {
-      "ticker": "VSMO",
-      "qty": 1,
-      "avgPrice": 23880
+      "ticker": "MRKC",
+      "qty": 33000,
+      "avgPrice": 0.6438
+    },
+    {
+      "ticker": "CBOM",
+      "qty": 5100,
+      "avgPrice": 9.768
     },
     {
       "ticker": "TATNP",
@@ -112,9 +112,9 @@
       "avgPrice": 573.6
     },
     {
-      "ticker": "CHMF",
-      "qty": 75,
-      "avgPrice": 672
+      "ticker": "RUAL",
+      "qty": 920,
+      "avgPrice": 27.095
     }
   ],
   "short": false

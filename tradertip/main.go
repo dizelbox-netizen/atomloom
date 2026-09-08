@@ -57,7 +57,7 @@ const (
 )
 
 func main() {
-	interval := flag.Int("interval", 5, "интервал свечи в минутах (1 — внутридневной, 60 — часовой, 1440 — дневной)")
+	interval := flag.Int("interval", 5, "интервал свечи в минутах (1-5-10 — внутридневной, 60 — часовой, 1440 — дневной). МОЕХ нативно отдаёт 1/10/60/1440; 5-мин и другие внутридневные агрегируются из 1-минутных")
 	refresh := flag.Int("refresh", 5, "период опроса в секундах (пересчёт рекомендаций)")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
@@ -107,7 +107,7 @@ func main() {
 	newsSources := flag.String("news-sources", "newsdata/sources.json", "файл конфигурации источников-агрегаторов")
 
 	// 🔒 Блок рисков.
-	riskPerTrade := flag.Float64("risk-per-trade", 0.01, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
+	riskPerTrade := flag.Float64("risk-per-trade", 0.008, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
 	riskMaxPosShare := flag.Float64("risk-max-pos-share", 0.05, "лимит суммы сделки по акции, доля общего депозита")
 	riskUseVolStop := flag.Bool("risk-use-vol-stop", true, "стоп/тейк из волатильности вместо фикс. процентов")
 	riskStopPct := flag.Float64("risk-stop-pct", 0.05, "стоп-лосс, доля цены (если не волатильный)")
@@ -141,6 +141,8 @@ func main() {
 	guardExitProfit := flag.Bool("guard-exit-profit", true, "выходить по разворотному сигналу только если сделка уже в прибыли после издержек (StockHero «Minimum Profit»); убыточной дать дожить до стопа")
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
 	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
+	manageWinners := flag.Bool("manage-winners", false, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
+	manageWinPct := flag.Float64("manage-win-pct", 0, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
 	// 📡 Forward-метрики качества сигналов (Tickeron): точность/средний выигрыш/проигрыш.
 	signalTP := flag.Float64("signal-tp", 0.02, "целевая прибыль хита forward-метрик сигналов (доля цены; Tickeron: +2%)")
 	signalSL := flag.Float64("signal-sl", 0.02, "запас стопа-мисса forward-метрик сигналов (доля цены)")
@@ -155,7 +157,8 @@ func main() {
 	rebalance := flag.Bool("rebalance", true, "ребаланс: подрезать перевесы позиций к целевому весу (частичный выход)")
 	trimThresh := flag.Float64("trim-thresh", 1.5, "множитель целевого веса позиции, после которого ребаланс начинает урезать")
 	inverseVol := flag.Bool("inverse-vol", false, "риск-парити: распределять капитал обратно пропорционально волатильности (Composer). Свип бэктестов показал, что по умолчанию отключает — режет прибыль (по умолч. false)")
-	rvol := flag.Float64("rvol", 0, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
+	rvol := flag.Float64("rvol", 1.5, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
+	knifePct := flag.Float64("knife-pct", 0, "страж «падающего ножа»: не открывать лонг, если цена резко упала за последние ~10 свечей на эту долю (имнульс, напр. 0.02=2%); шорты — не на резкий рост; 0 — выключено")
 	minScore := flag.Float64("min-score", 0.25, "минимальный балл композита для НОВЫХ входов (длинных и шортов): входы со score слабее этого порога не открываются; 0 — выключено. По дневным данным score почти не отличает прибыльные входы от убыточных, поэтому порог отсекает в основном мелкие стопы и экономит комиссии")
 
 	// 📡 Блок данных/исполнения.
@@ -334,10 +337,13 @@ func main() {
 		GuardExitProfit: *guardExitProfit,
 		ScaleOut:        *scaleOut,
 		ScaleFirst:      *scaleFirst,
+		ManageWinners:   *manageWinners,
+		ManageWinPct:    *manageWinPct,
 		SignalTPPct:     *signalTP,
 		SignalSLPct:     *signalSL,
 		SignalHorizon:   *signalHorizon,
 		RVOLMin:         *rvol,
+		KnifePct:        *knifePct,
 		MinEntryScore:   *minScore,
 		MaxPositions:    *maxPositions,
 		MaxShorts:       *maxShorts,

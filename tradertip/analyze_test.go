@@ -93,6 +93,34 @@ func TestQuoteRVOL(t *testing.T) {
 	}
 }
 
+// Страж «падающего ножа»: baseQuote считает краткосрочный имнульс DropPct за последние
+// 10 свечей — отрицательный при падающем ряде, положительный при растущем.
+func TestBaseQuoteDropPct(t *testing.T) {
+	down := make([]moex.Candle, 15)
+	for i := range down {
+		down[i].Close = 110 - float64(i) // падающий ряд: последняя (96) ниже цены 10 свечей назад (106)
+		down[i].High, down[i].Low = down[i].Close+1, down[i].Close-1
+		down[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
+		down[i].Volume = 100
+	}
+	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil)
+	if qd.DropPct >= 0 {
+		t.Fatalf("ожидали отрицательный имнульс на падающем ряде, got %.2f", qd.DropPct)
+	}
+
+	up := make([]moex.Candle, 15)
+	for i := range up {
+		up[i].Close = 100 + float64(i) // растущий ряд
+		up[i].High, up[i].Low = up[i].Close+1, up[i].Close-1
+		up[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
+		up[i].Volume = 100
+	}
+	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil)
+	if qu.DropPct <= 0 {
+		t.Fatalf("ожидали положительный имнульс на растущем ряде, got %.2f", qu.DropPct)
+	}
+}
+
 // Регрессия: вырожденное окно трендового/старшего таймфрейма (N=1) не должно
 // блокировать входы. При N=1 SMA(1) = сама последняя цена, поэтому «цена выше
 // SMA(1)» всегда ложна и отключила бы ВСЕ покупки/шорты, хотя рекомендации на

@@ -96,13 +96,43 @@ func (c *Client) LastPrice(ctx context.Context, ticker string) (price float64, s
 // Candles возвращает свечи заданного интервала (в минутах) за период [from, till].
 // Порядок — хронологический (от старой к новой). Метод сам выполняет пагинацию,
 // потому что MOEX отдаёт не более 500 свечей за один запрос.
+//
+// Публичный API MOEX ISS отдаёт нативно только интервалы 1, 10, 60 (минуты) и 1440 (день).
+// Остальные внутридневные интервалы (5, 15, 30 и т.п.) MOEX напрямую НЕ предоставляет,
+// поэтому они синтезируются: качаются 1-минутные свечи за тот же период и агрегируются
+// в целевой интервал (см. resampleMinutes).
 func (c *Client) Candles(ctx context.Context, ticker string, intervalMinutes int, from, till time.Time) ([]Candle, error) {
-	// MOEX использует отдельные коды интервалов: 1, 10, 15, 30, 60 (минуты)
-	// и 24 — для дневных свечей. Переводим понятное значение "1440 мин" в код 24.
-	intervalCode := intervalMinutes
-	if intervalMinutes == 1440 {
-		intervalCode = 24
+	// Нативные интервалы MOEX ISS (проверено эмпирически): 1, 10, 60 и 1440 (день).
+	if !moexServes(intervalMinutes) {
+		// 5-мин и другие нестандартные внутридневные — агрегируем из 1-минутных.
+		one, err := c.fetchInterval(ctx, ticker, 1, from, till)
+		if err != nil {
+			return nil, err
+		}
+		return resampleMinutes(one, intervalMinutes), nil
 	}
+	return c.fetchInterval(ctx, ticker, codeOf(intervalMinutes), from, till)
+}
+
+// moexServes — раздаёт ли MOEX ISS интервал нативно. Проверено живыми запросами:
+// данные приходят только для 1, 10, 60 минут и 1440 (день, код 24); для 3/5/15/30/120/240 —
+// пустой массив.
+func moexServes(minutes int) bool {
+	return minutes == 1 || minutes == 10 || minutes == 60 || minutes == 1440
+}
+
+// codeOf переводит интервал в минутах в код MOEX: "1440 мин" → 24 (дневные свечи),
+// остальные совпадают с числом минут.
+func codeOf(minutes int) int {
+	if minutes == 1440 {
+		return 24
+	}
+	return minutes
+}
+
+// fetchInterval выполняет постраничную загрузку свечей заданного кода интервала за период
+// [from, till]. Возвращает хронологический список.
+func (c *Client) fetchInterval(ctx context.Context, ticker string, intervalCode int, from, till time.Time) ([]Candle, error) {
 	v := url.Values{
 		"iss.meta": {"off"},
 		"from":     {from.Format("2006-01-02")},
@@ -166,6 +196,42 @@ func (c *Client) Candles(ctx context.Context, ticker string, intervalMinutes int
 		}
 	}
 	return candles, nil
+}
+
+// resampleMinutes агрегирует 1-минутные свечи в более крупные (минуты должно быть >= 1 и
+// нацело делить минуту — иначе без изменений). Бакет строится по целочисленной границе
+// интервала: Open — первая 1-мин свеча, High/Low — максимум/минимум, Close — последняя,
+// Volume — сумма, Begin — начало бакета. Вход хронологический; выход тоже.
+func resampleMinutes(candles []Candle, minutes int) []Candle {
+	if minutes <= 1 || len(candles) == 0 {
+		return candles
+	}
+	step := int64(minutes * 60)
+	out := make([]Candle, 0, len(candles)/minutes+1)
+	var cur *Candle
+	var curBucket int64 = -1
+	for i := range candles {
+		c := candles[i]
+		bucket := c.Begin.Unix() / step
+		if cur != nil && bucket == curBucket {
+			if c.High > cur.High {
+				cur.High = c.High
+			}
+			if c.Low < cur.Low {
+				cur.Low = c.Low
+			}
+			cur.Close = c.Close
+			cur.Volume += c.Volume
+			continue
+		}
+		// Новый бакет: начинаем с копии текущей свечи.
+		b := c
+		b.Begin = time.Unix(bucket*step, 0)
+		out = append(out, b)
+		cur = &out[len(out)-1]
+		curBucket = bucket
+	}
+	return out
 }
 
 type candlePage struct {

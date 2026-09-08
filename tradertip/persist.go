@@ -84,14 +84,15 @@ type tickerStatJSON struct {
 }
 
 // engineStateJSON — внутреннее состояние движка для восстановления после рестарта:
-// открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка,
-// cooldown по тикерам и статистика адаптации.
+// открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка и
+// контроля прибыли, cooldown по тикерам и статистика адаптации.
 type engineStateJSON struct {
 	SavedAt    time.Time                `json:"savedAt"`
 	Ledger     map[string]ledgerPosJSON `json:"ledger,omitempty"`
 	Stops      map[string]float64       `json:"stops,omitempty"`
 	ShortStops map[string]float64       `json:"shortStops,omitempty"`
 	Scaled     []string                 `json:"scaled,omitempty"`
+	WinPeak    map[string]float64       `json:"winPeak,omitempty"`
 	LastTrade  map[string]time.Time     `json:"lastTrade,omitempty"`
 	Adaptive   *adaptiveStateJSON       `json:"adaptive,omitempty"`
 }

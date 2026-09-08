@@ -86,6 +86,16 @@ type EngineConfig struct {
 	ScaleOut   bool
 	ScaleFirst float64 // доля позиции, фиксируемая на первом тейке (по умолчанию 0.5)
 
+	// ManageWinners — «контроль прибыли» (управление победителем): при достижении
+	// тейк-профита НЕ продавать сразу, а взять позицию на контроль и вести её по
+	// скользящему пику, пока бумага растёт; фиксировать прибыль только когда рост
+	// закончился — цена откатилась от пика на ManageWinPct (допустимые колебания).
+	// Максимизирует прибыль растущего тренда. Действует вместе с TakeProfit.
+	ManageWinners bool
+	// ManageWinPct — допустимый откат от пика (доля цены), после которого рост
+	// считается завершённым и прибыль фиксируется. 0 — по умолчанию 2×волатильности.
+	ManageWinPct float64
+
 	// HTFBars — старший таймфрейм как фильтр направления (TrendSpider multi-timeframe):
 	// новые длинные входы только при восходящем тренде дневного SMA(HTFBars), шорт — при
 	// нисходящем. 0 — выключено. При рабочем интервале >= 1440 не применяется.
@@ -101,6 +111,11 @@ type EngineConfig struct {
 	// 0 — выключено. При >0 вход по шортиво/лонгу засчитывается только если q.RVOL >= RVOLMin
 	// (подтверждение движения объёмом).
 	RVOLMin float64
+
+	// KnifePct — страж «падающего ножа»: минимальное свежее падение цены за последние
+	// ~10 свечей (имнульс, %), при котором НОВЫЙ длинный вход блокируется (не «ловить нож»);
+	// для шортов — блок при резком росте на тот же порог. 0 — выключено.
+	KnifePct float64
 
 	// MinEntryScore — минимальный балл композита для НОВЫХ входов (длинных и шортов),
 	// |Score| слабее порога не открывается. 0 — выключено. По дневным данным средний
@@ -193,8 +208,9 @@ type Engine struct {
 	prevScore  map[string]float64    // тикер → балл композита последнего цикла (для метки сигнала на входе)
 	deposit    float64               // базовый депозит для кривой equity
 
-	sigTr  *SignalTracker  // forward-метрики качества сигналов (nil → выключен)
-	scaled map[string]bool // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
+	sigTr   *SignalTracker     // forward-метрики качества сигналов (nil → выключен)
+	scaled  map[string]bool    // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
+	winPeak map[string]float64 // тикер → пик цены после взятия «на контроль» (>0 = позиция ведётся)
 
 	ad       *adaptive          // адаптивная обратная связь (рефлексия), nil → выключена
 	onClosed func(trades.Trade) // колбэк при закрытии сделки (SSE/метрики), nil → нет
@@ -219,6 +235,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		prevVol:    map[string]float64{},
 		prevScore:  map[string]float64{},
 		scaled:     map[string]bool{},
+		winPeak:    map[string]float64{},
 	}
 }
 
@@ -312,6 +329,13 @@ func (e *Engine) RestoreState() {
 	for _, t := range st.Scaled {
 		e.scaled[t] = true
 	}
+	// Контроль прибыли: восстанавливаем только по пикам с открытой позицией — как scaled.
+	e.winPeak = map[string]float64{}
+	for t, v := range st.WinPeak {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
+			e.winPeak[t] = v
+		}
+	}
 	e.lastTrade = map[string]time.Time{}
 	for t, tm := range st.LastTrade {
 		e.lastTrade[t] = tm
@@ -335,6 +359,7 @@ func (e *Engine) saveState() {
 		Stops:      copyFMap(e.stops),
 		ShortStops: copyFMap(e.shortStops),
 		Scaled:     make([]string, 0, len(e.scaled)),
+		WinPeak:    copyFMap(e.winPeak),
 		LastTrade:  make(map[string]time.Time, len(e.lastTrade)),
 	}
 	for t := range e.scaled {
@@ -442,7 +467,8 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				lp.resetPos()
 				delete(e.stops, ticker)
 				delete(e.shortStops, ticker)
-				delete(e.scaled, ticker) // позиция закрыта — каскадный тейк начинается заново
+				delete(e.scaled, ticker)  // позиция закрыта — каскадный тейк начинается заново
+				delete(e.winPeak, ticker) // и контроль прибыли сбрасывается
 			default:
 				lp.qty = newQ // частичное покрытие: средняя открытия шорта не меняется
 			}
@@ -492,6 +518,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				lp.resetPos()
 				delete(e.stops, ticker) // позиция закрыта — её скользящий стоп больше не нужен
 				delete(e.scaled, ticker)
+				delete(e.winPeak, ticker)
 			}
 		}
 	}
@@ -653,6 +680,7 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			if p.Qty == 0 {
 				delete(e.ledger, p.Ticker)
 				delete(e.scaled, p.Ticker) // позиция закрыта/продана — сброс каскадного тейка
+				delete(e.winPeak, p.Ticker)
 				continue
 			}
 			lp.qty = p.Qty
@@ -674,6 +702,7 @@ func (e *Engine) reconcile(ps []broker.Position) {
 		if lp.qty == 0 || brokerQty[ticker] == 0 {
 			delete(e.ledger, ticker)
 			delete(e.scaled, ticker)
+			delete(e.winPeak, ticker)
 		}
 	}
 }
@@ -696,12 +725,17 @@ func (e *Engine) Intraday() *intraday.Session { return e.iday }
 // для cooldown и лотности.
 // avgp — средняя цена входа по тикеру (для защиты выхода по развороту сигнала
 // только в прибыли), scaled — состояние каскадного тейка (мутируется), hurdle —
-// порог «прибыли после издержек» (как в eodExit).
+// порог «прибыли после издержек» (как в eodExit). winPeak — состояние «контроля
+// прибыли» (тикер → пик цены, мутируется); вызывает движок передаёт его копией.
 func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
-	avgp map[string]float64, scaled map[string]bool, hurdle float64) []Action {
+	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64) []Action {
 
 	var acts []Action
+	wp := winPeak
+	if wp == nil { // на запись нужна не-nil карта (обычные вызовы движка передают её)
+		wp = map[string]float64{}
+	}
 
 	// Число одновременных позиций по направлениям — для топ-N лимита (Trade Ideas).
 	longCount, shortCount := 0, 0
@@ -791,10 +825,52 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			continue
 		}
 
+		// «Контроль прибыли» (управление победителем): позиция уже взята на контроль
+		// после тейка — ведём её по скользящему пику. Пока бумага растёт (или откат не
+		// превысил допустимые колебания) держим, даже если пришёл сигнал продажи — не
+		// делаем поспешной рекомендации; фиксируем прибыль, когда рост завершился.
+		if cfg.TakeProfit && cfg.ManageWinners && held > 0 && wp[q.Ticker] > 0 {
+			if q.Price > wp[q.Ticker] {
+				wp[q.Ticker] = q.Price // рост продолжается — поднимаем пик
+			}
+			trail := cfg.ManageWinPct
+			if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
+				trail = 2 * (q.Volatility / 100)
+				if trail < 0.005 {
+					trail = 0.005
+				}
+			}
+			if q.Price >= wp[q.Ticker]*(1-trail) {
+				continue // держим: рост продолжается или колебания в допустимых пределах
+			}
+			// Рост завершён: откат от пика превысил допустимые колебания — фиксируем прибыль.
+			peak := wp[q.Ticker]
+			delete(wp, q.Ticker) // контроль закончен — позиция закрывается
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+				Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: рост завершён (откат от пика %.2f, колебания %.1f%%)", peak, trail*100)})
+			continue
+		}
+
 		// Тейк-профит (по желанию): каскадная фиксация — при первом тейке продаём
 		// ScaleFirst-долю позиции (выход частями), остаток оставляем «ехать» по
 		// скользящему стопу/развороту сигнала (StockHero Trailing Take Profit).
 		if held > 0 && cfg.TakeProfit && q.TakeProfit > 0 && q.Price >= q.TakeProfit {
+			// При «контроле прибыли» цель — не повод резать позицию: берём её на контроль
+			// по скользящему пику (при ScaleOut фиксируем первую долю, остаток едет).
+			if cfg.ManageWinners {
+				if cfg.ScaleOut && !scaled[q.Ticker] {
+					sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
+					if sell >= l {
+						scaled[q.Ticker] = true
+						wp[q.Ticker] = q.Price // остаток — на контроль
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: sell,
+							Price: 0, Reason: fmt.Sprintf("тейк-профит (фиксация %.0f%%, остаток на контроле)", cfg.ScaleFirst*100)})
+						continue
+					}
+				}
+				wp[q.Ticker] = q.Price // берём позицию на контроль (весь объём) и держим
+				continue
+			}
 			if cfg.ScaleOut && !scaled[q.Ticker] {
 				sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
 				if sell >= l {
@@ -830,7 +906,47 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 					Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
 				continue
 			}
+			// «Контроль прибыли» шорта: позиция на контроле — ведём по минимуму («дну»).
+			// Пока падение продолжается (или отскок не превысил допустимые колебания)
+			// держим, даже при сигнале покупки; покрываем, когда падение завершилось.
+			if cfg.TakeProfit && cfg.ManageWinners && held < 0 && wp[q.Ticker] > 0 {
+				if q.Price < wp[q.Ticker] {
+					wp[q.Ticker] = q.Price // падение продолжается — опускаем «дно»
+				}
+				trail := cfg.ManageWinPct
+				if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
+					trail = 2 * (q.Volatility / 100)
+					if trail < 0.005 {
+						trail = 0.005
+					}
+				}
+				if q.Price <= wp[q.Ticker]*(1+trail) {
+					continue // держим: падение или отскок в допустимых пределах
+				}
+				// Падение завершилось: отскок от дна превысил допустимые колебания — покрываем.
+				trough := wp[q.Ticker]
+				delete(wp, q.Ticker)
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+					Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: падение завершено (отскок от дна %.2f, колебания %.1f%%)", trough, trail*100)})
+				continue
+			}
 			if cfg.TakeProfit && q.ShortCover > 0 && q.Price <= q.ShortCover {
+				// При «контроле прибыли» цель шорта — не повод закрывать: берём на контроль
+				// по «дну» (при ScaleOut фиксируем первую долю, остаток едет).
+				if cfg.ManageWinners {
+					if cfg.ScaleOut && !scaled[q.Ticker] {
+						cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
+						if cover >= l {
+							scaled[q.Ticker] = true
+							wp[q.Ticker] = q.Price // остаток — на контроль
+							acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: cover,
+								Price: 0, Reason: "тейк-профит шорта (частичное покрытие, остаток на контроле)"})
+							continue
+						}
+					}
+					wp[q.Ticker] = q.Price // берём шорт на контроль (весь объём) и держим
+					continue
+				}
 				// Каскадная фиксация шорта: первая часть покрывается раньше, остаток едет дальше.
 				if cfg.ScaleOut && !scaled[q.Ticker] {
 					cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
@@ -885,6 +1001,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
 				debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
+				continue
+			}
+			// Страж «падающего ножа»: не входим в лонг на свежем резком падении.
+			if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct {
+				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
 				continue
 			}
 			// Топ-N ротация (Trade Ideas): не открываем новый лонг при достигнутом лимите.
@@ -943,6 +1064,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
 				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
+				continue
+			}
+			// Страж шорта: не шортиро на резкий рост («восходящий нож»).
+			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct {
+				debugf("[фильтр-нож] шорт %s отклонён: имнульс %+.1f%% за 10 свечей — резкий рост", q.Ticker, q.DropPct)
 				continue
 			}
 			// Топ-N ротация (Trade Ideas): не открываем новый шорт при достигнутом лимите.
@@ -1141,12 +1267,16 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	if hurdle < 1.001 {
 		hurdle = 1.001
 	}
-	// Состояние каскадного тейка передаём копией (Cycle и web могут трогать e.scaled
-	// из разных горутин) и записываем результат обратно под мутексом.
+	// Состояние каскадного тейка и контроля прибыли передаём копией (Cycle и web могут
+	// трогать e.scaled/e.winPeak из разных горутин) и записываем результат обратно под мутексом.
 	e.mu.Lock()
 	scaled := make(map[string]bool, len(e.scaled))
 	for k, v := range e.scaled {
 		scaled[k] = v
+	}
+	winPk := make(map[string]float64, len(e.winPeak))
+	for k, v := range e.winPeak {
+		winPk[k] = v
 	}
 	e.mu.Unlock()
 	// Адаптивная обратная связь: заранее вычисляем тикеры, по которым запрещены
@@ -1160,9 +1290,10 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 		}
 	}
 	effCfg.BlockedTickers = blocked
-	acts := decide(effCfg, quotes, pos, spendable, e.br.Lot, lastTrade, now, avgp, scaled, hurdle)
+	acts := decide(effCfg, quotes, pos, spendable, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
 	e.mu.Lock()
 	e.scaled = scaled
+	e.winPeak = winPk
 	e.mu.Unlock()
 
 	// Внутридневной режим «максимального выхода до закрытия дня»: в зоне фиксации
