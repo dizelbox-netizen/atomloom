@@ -122,6 +122,13 @@ document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
 const $ = s => document.querySelector(s);
 const fmtMoney = n => (Math.sign(n)>=0?"+":"")+Math.round(n).toLocaleString('ru-RU')+" ₽";
 const fmtSmall = n => n>=10 ? n.toFixed(2) : n.toFixed(3);
+// fmtDT форматирует момент закрытия сделки (RFC3339) в полную дату и время МСК:
+// «07.09.2026 18:45:12». Нечитаемое время → пустая строка.
+const fmtDT = s => {
+  const d = new Date(s||"");
+  if(isNaN(d)) return "";
+  return d.toLocaleString("ru-RU", {timeZone:"Europe/Moscow"});
+};
 const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const cls = v => v>=0 ? "pos" : "neg";
 // Подсветка P/L в таблице сделок инлайн-цветом (надёжно, не зависит от кеша CSS):
@@ -231,7 +238,7 @@ function renderTrades(trades){
   if(!trades.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
   let html='<table class="table tt-table mb-0"><thead><tr><th>Тикер</th><th>Направление</th><th>Кол-во</th><th class="num">Вход</th>'+
     '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th>'+
-    '<th>Причина</th><th>Дата закрытия</th></tr></thead><tbody>';
+    '<th>Причина</th><th>Дата/время закрытия (МСК)</th></tr></thead><tbody>';
   for(const t of trades){
     const dir = t.isShort
       ? '<span class="badge text-bg-danger">ШОРТ</span>'
@@ -240,7 +247,7 @@ function renderTrades(trades){
       '<td class="num">'+fmtSmall(t.entryPrice)+'</td><td class="num">'+fmtSmall(t.exitPrice)+'</td>'+
       '<td class="num" style="'+pnlStyle(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num" style="'+pnlStyle(t.pnlPct)+'">'+
       (t.pnlPct>=0?"+":"")+t.pnlPct.toFixed(2)+'%</td>'+
-      '<td>'+esc(t.reason||"")+'</td><td>'+esc((t.exitTime||"").slice(0,10))+'</td></tr>';
+      '<td>'+esc(t.reason||"")+'</td><td class="text-nowrap">'+esc(fmtDT(t.exitTime))+'</td></tr>';
   }
   box.innerHTML=html+'</tbody></table>';
 }

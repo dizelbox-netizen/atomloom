@@ -118,6 +118,7 @@ type dashboard struct {
 	trendBars  int  // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
 	htfBars    int  // старший таймфрейм (MTF): SMA(N) по дневным закрытиям, 0 — выключен
 	inverseVol bool // риск-парити: распределять капитал обратно волатильности
+	marketGate bool // ограничивать входы торговыми часами МСК (выкл. при --intraday=false)
 	buyBuf     float64
 	sellBuf    float64
 	addr       string
@@ -139,7 +140,7 @@ type dashboard struct {
 }
 
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
-	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, inverseVol bool, buyBuf, sellBuf float64, addr string) *dashboard {
+	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, inverseVol, marketGate bool, buyBuf, sellBuf float64, addr string) *dashboard {
 	d := &dashboard{
 		stocks:     stocks,
 		client:     client,
@@ -155,6 +156,7 @@ func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Port
 		trendBars:  trendBars,
 		htfBars:    htfBars,
 		inverseVol: inverseVol,
+		marketGate: marketGate,
 		buyBuf:     buyBuf,
 		sellBuf:    sellBuf,
 		addr:       addr,
@@ -282,7 +284,7 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
 	// шорт-продажу) — см. finalize.
-	quotes, freeCapital := finalize(quotes, d.pf, shortOn, risk.MarketOpen(time.Now()), d.inverseVol)
+	quotes, freeCapital := finalize(quotes, d.pf, shortOn, d.marketOpen(), d.inverseVol)
 	allocateShorts(quotes, d.pf.GetDeposit(), d.engLeverage(), d.inverseVol)
 	d.mu.Lock()
 	d.quotes = quotes
@@ -369,6 +371,16 @@ type portfolioResp struct {
 func (d *dashboard) liveBroker() bool {
 	_, ok := d.br.(*broker.Tinkoff)
 	return ok
+}
+
+// marketOpen — можно ли сейчас входить по рекомендациям. При --intraday=false
+// (рыночное гейтирование выключено) всегда true — заявки по рекомендациям создаются
+// и вне торговых часов МСК 10:00–18:50; иначе — фактическое состояние биржи.
+func (d *dashboard) marketOpen() bool {
+	if !d.marketGate {
+		return true
+	}
+	return risk.MarketOpen(time.Now())
 }
 
 func toMainPositions(bps []broker.Position) []Position {
@@ -1015,7 +1027,7 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 }
 
 func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
-	open := risk.MarketOpen(time.Now())
+	open := d.marketOpen()
 	resp := ordersResp{Live: d.liveBroker(), MarketOpen: open, Status: tradeStatus(d.eng, open)}
 	if d.eng != nil {
 		resp.TradeOn = true

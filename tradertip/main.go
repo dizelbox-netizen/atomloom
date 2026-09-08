@@ -57,7 +57,7 @@ const (
 )
 
 func main() {
-	interval := flag.Int("interval", 1, "интервал свечи в минутах (1 — внутридневной, 60 — часовой, 1440 — дневной)")
+	interval := flag.Int("interval", 5, "интервал свечи в минутах (1 — внутридневной, 60 — часовой, 1440 — дневной)")
 	refresh := flag.Int("refresh", 5, "период опроса в секундах (пересчёт рекомендаций)")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
@@ -65,8 +65,8 @@ func main() {
 	guiFlag := flag.Bool("gui", false, "графическая оболочка: нативное окно с дашбордом (сборка с -tags gui)")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
-	buyBuffer := flag.Float64("buy-buffer", 0.0005, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
-	sellBuffer := flag.Float64("sell-buffer", 0.0005, "запас ниже рынка для цены продажи (доля)")
+	buyBuffer := flag.Float64("buy-buffer", 0.0001, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
+	sellBuffer := flag.Float64("sell-buffer", 0.0001, "запас ниже рынка для цены продажи (доля)")
 	portfolioPath := flag.String("portfolio", "portfolio.json", "путь к файлу локального хранилища портфеля и депозита")
 
 	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
@@ -91,10 +91,10 @@ func main() {
 	// 🔁 Адаптивная обратная связь (рефлексия): по исходам закрытых сделок урезать
 	// размер входа после серии убытков и блокировать устойчиво убыточные бумаги.
 	adaptiveFlag := flag.Bool("adaptive", false, "включить адаптивную обратную связь (самоанализ: анти-мартингейл по серии убытков + блокировка убыточных тикеров)")
-	advStreak := flag.Int("adv-streak", 3, "после скольких подряд убыточных сделок входить мельче (0 — только блокировка)")
+	advStreak := flag.Int("adv-streak", 2, "после скольких подряд убыточных сделок входить мельче (0 — только блокировка)")
 	advScale := flag.Float64("adv-scale", 0.5, "множитель размера входа при активной серии убытков")
 	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
-	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
+	advMinTrades := flag.Int("adv-min-trades", 2, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
 
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
@@ -131,7 +131,7 @@ func main() {
 	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
 	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
 	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
-	minStopPct := flag.Float64("min-stop-pct", 0.008, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
+	minStopPct := flag.Float64("min-stop-pct", 0.01, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
 	trendFilter := flag.Int("trend-filter", 0, "трендовый фильтр новых покупок: >0 — только при цене выше SMA(N), 0 — выключено")
@@ -156,6 +156,7 @@ func main() {
 	trimThresh := flag.Float64("trim-thresh", 1.5, "множитель целевого веса позиции, после которого ребаланс начинает урезать")
 	inverseVol := flag.Bool("inverse-vol", false, "риск-парити: распределять капитал обратно пропорционально волатильности (Composer). Свип бэктестов показал, что по умолчанию отключает — режет прибыль (по умолч. false)")
 	rvol := flag.Float64("rvol", 0, "подтверждение входов объёмом: RVOL >= этого значения (относительный объём, ~1.5 +); 0 — выключено (по умолч. выкл: на бэктест-свипе порог 1.5 понижал Calmar)")
+	minScore := flag.Float64("min-score", 0.25, "минимальный балл композита для НОВЫХ входов (длинных и шортов): входы со score слабее этого порога не открываются; 0 — выключено. По дневным данным score почти не отличает прибыльные входы от убыточных, поэтому порог отсекает в основном мелкие стопы и экономит комиссии")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -210,7 +211,11 @@ func main() {
 	riskCfg.StopPct = *riskStopPct
 	riskCfg.TakePct = *riskTakePct
 	riskCfg.MaxDailyLoss = *riskMaxDaily
-	riskCfg.TradeOnGap = *tradeOnGap
+	// Рыночное гейтирование входов (блок «рынок закрыт») привязано к внутридневному
+	// режиму: при --intraday=false торговые часы не ограничивают создание заявок по
+	// рекомендациям (вход разрешён и вне сессии 10:00–18:50). Явный --trade-on-gap
+	// по-прежнему работает.
+	riskCfg.TradeOnGap = *tradeOnGap || !*intradayFlag
 	if *blackoutFile != "" {
 		riskCfg.Blackouts = readDates(*blackoutFile)
 	}
@@ -333,6 +338,7 @@ func main() {
 		SignalSLPct:     *signalSL,
 		SignalHorizon:   *signalHorizon,
 		RVOLMin:         *rvol,
+		MinEntryScore:   *minScore,
 		MaxPositions:    *maxPositions,
 		MaxShorts:       *maxShorts,
 		Rebalance:       *rebalance,
@@ -565,7 +571,7 @@ func main() {
 		if *guiFlag && !flagSet("addr") {
 			appAddr = "127.0.0.1:8090"
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *inverseVol, *buyBuffer, *sellBuffer, appAddr)
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)

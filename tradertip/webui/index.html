@@ -469,7 +469,7 @@ function renderPositions(){
       `<td class="text-end">${fmtNum(p.avgPrice)}</td>`+
       `<td class="text-end">${q.price?fmtNum(q.price):"—"}</td>`+
       `<td class="text-end">${q.price?fmtMoney(value):"—"}</td>`+
-      `<td class="text-end" style="${pnlStyle}">${q.price?pnlSign+fmtMoney(Math.abs(pnl))+" ("+pnlSign+pnlPct.toFixed(1)+"%)":"—"}</td>`+
+      `<td class="text-end" style="${pnlStyle}">${q.price?pnlSign+fmtMoney(Math.abs(pnl))+" ("+pnlSign+Math.abs(pnlPct).toFixed(1)+"%)":"—"}</td>`+
       `<td>${q.signal?`<span class="badge ${q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold"}">${q.signal}</span>`:""}</td>`+
       `<td class="text-end"><form class="input-group input-group-sm" data-sell="${p.ticker}">
           <input class="form-control qty" type="number" min="1" max="${p.qty}" value="${p.qty}" style="width:72px">

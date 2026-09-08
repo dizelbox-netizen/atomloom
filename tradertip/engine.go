@@ -102,6 +102,12 @@ type EngineConfig struct {
 	// (подтверждение движения объёмом).
 	RVOLMin float64
 
+	// MinEntryScore — минимальный балл композита для НОВЫХ входов (длинных и шортов),
+	// |Score| слабее порога не открывается. 0 — выключено. По дневным данным средний
+	// балл прибыльных и убыточных входов почти не различается, поэтому это не «отбор
+	// сильных» — порог отсекает в основном мелкие стопы и снижает оборот/комиссии.
+	MinEntryScore float64
+
 	// MaxPositions — лимит числа одновременных ДЛИННЫХ позиций (топ-N по силе, Trade Ideas
 	// Money Machine). 0 — без ограничения. При достижении лимита новые лонги не открываются.
 	MaxPositions int
@@ -854,6 +860,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 
 		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
 		if held == 0 && sig == strategy.Buy && q.Score > 0 {
+			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
+			// отсекаем мелкие стопы — см. MinEntryScore).
+			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
+				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
+				continue
+			}
 			// Адаптивная обратная связь: не входим в устойчиво убыточные бумаги.
 			if cfg.BlockedTickers[q.Ticker] {
 				debugf("[адаптация] вход %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
@@ -909,6 +921,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 		// по отрицательному баллу и нисходящему тренду. Точный размер пересчитает
 		// applyRiskToShort в Cycle с учётом маржевых лимитов.
 		if held == 0 && cfg.Short && sig == strategy.Sell && q.Score < 0 {
+			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.
+			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore {
+				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
+				continue
+			}
 			// Адаптивная обратная связь: не открываем шорт по устойчиво убыточным бумагам.
 			if cfg.BlockedTickers[q.Ticker] {
 				debugf("[адаптация] шорт %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
@@ -1221,7 +1238,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 			// на покупку в секунду. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
 			// не касается.
 			if a.IsBuy && !e.buyAllowed() {
-				log.Printf("[engine] пропуск покупки %s: не более одной заявки на покупку в секунду", a.Ticker)
+				log.Printf("[engine] пропуск покупки %s: задержка между заявками ещё не истекла (%v)", a.Ticker, minBuyInterval)
 				continue
 			}
 			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
@@ -1730,14 +1747,14 @@ const orderMaxAge = 30 * time.Minute
 // не нужны, оставлять покупку висеть нет смысла.
 const buyCutoffMinutes = 18*60 + 30
 
-// minBuyInterval — минимальный интервал между заявками на покупку: движок размещает
-// не более одной покупки в секунду (глобально по всем бумагам), чтобы не заваливать
-// счёт и рынок серией одновременных заявок.
-const minBuyInterval = time.Second
+// minBuyInterval — задержка между заявками на покупку. Сейчас 0 — движок не
+// ограничивает частоту покупок (заявки по всем бумагам размещаются без пауз).
+// Больше нуля — не более одной покупки за интервал (глобально по всем бумагам).
+const minBuyInterval = 0
 
-// buyAllowed проверяет/резервирует «слот» на заявку на покупку по глобальному лимиту
-// «не более одной покупки в секунду». Возвращает true, если слот свободен (и сразу
-// резервирует его), и false, если с последней покупки ещё не прошла секунда.
+// buyAllowed резервирует «слот» на заявку на покупку по глобальному ограничению
+// «не более одной покупки за minBuyInterval». Возвращает true, если слот свободен
+// (и сразу резервирует его). При minBuyInterval == 0 лимит выключен — всегда true.
 func (e *Engine) buyAllowed() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()

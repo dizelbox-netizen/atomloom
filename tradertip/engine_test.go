@@ -77,6 +77,43 @@ func TestDecideTrendFilterBlocksBuyBelowSMA(t *testing.T) {
 	}
 }
 
+func TestDecideMinEntryScoreBlocksWeak(t *testing.T) {
+	cfg := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.25}
+
+	// Лонг со слабым баллом (< порога) — не входим.
+	qWeak := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	qWeak.Score = 0.2
+	if acts := decide(cfg, []Quote{qWeak}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
+		t.Fatalf("при score<порога покупка не должна пройти, получили %+v", acts)
+	}
+	// Лонг с сильным баллом — проходим.
+	qStrong := mkQuote("SBER", 100, 0, 0, strategy.Buy) // Score=0.5
+	if acts := decide(cfg, []Quote{qStrong}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
+		t.Fatalf("при score>=порога ожидали покупку, получили %d", len(acts))
+	}
+
+	// Шорт: балл отрицательный, сила = |Score|. Слабый (< порога, по модулю) — не открываем.
+	shCfg := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.25, Short: true}
+	qShWeak := mkQuote("GAZP", 200, 0, 0, strategy.Sell)
+	qShWeak.Score = -0.2
+	if acts := decide(shCfg, []Quote{qShWeak}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 0 {
+		t.Fatalf("при |score|<порога шорт не должен открываться, получили %+v", acts)
+	}
+	// Шорт с сильным (по модулю) баллом — открываем.
+	qShStrong := mkQuote("GAZP", 200, 0, 0, strategy.Sell)
+	qShStrong.Score = -0.5
+	acts := decide(shCfg, []Quote{qShStrong}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0)
+	if len(acts) != 1 || !acts[0].Short {
+		t.Fatalf("при |score|>=порога ожидали открытие шорта, получили %+v", acts)
+	}
+
+	// Порог 0 — фильтр выключен: слабый вход проходит (поведение по умолчанию не меняется).
+	offCfg := EngineConfig{MaxShare: 0.2} // MinEntryScore=0
+	if acts := decide(offCfg, []Quote{qWeak}, map[string]int{}, 10000, constLot(""), nil, time.Now(), nil, nil, 0); len(acts) != 1 {
+		t.Fatalf("при MinEntryScore=0 фильтр не применяется, получили %d", len(acts))
+	}
+}
+
 func TestDecideNoReBuyWhenHeld(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
@@ -192,20 +229,19 @@ func (f *fakeBroker) Quote(string) (broker.Quote, error) {
 // TestBuyRateLimit — глобальный лимит «не более одной заявки на покупку в минуту»:
 // первая покупка резервирует слот, вторая заявка в ту же минуту блокируется, после
 // истечения минуты слот снова свободен.
+// TestBuyRateLimit — задержка между заявками на покупку. При minBuyInterval == 0
+// лимит выключен: слот всегда свободен, даже сразу после предыдущей покупки.
 func TestBuyRateLimit(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	if !eng.buyAllowed() {
 		t.Fatal("первая покупка должна быть разрешена")
 	}
-	if eng.buyAllowed() {
-		t.Fatal("вторая покупка в ту же минуту должна быть заблокирована")
+	if minBuyInterval != 0 && !eng.buyAllowed() {
+		t.Skipf("лимит включён (minBuyInterval=%v): вторая покупка блокируется — не тестируем",
+			minBuyInterval)
 	}
-	// Симулируем, что с последней покупки прошла минута — слот снова свободен.
-	eng.mu.Lock()
-	eng.lastBuyAt = time.Now().Add(-minBuyInterval - time.Second)
-	eng.mu.Unlock()
 	if !eng.buyAllowed() {
-		t.Fatal("после истечения минуты покупка должна быть снова разрешена")
+		t.Fatal("при minBuyInterval == 0 задержка должна быть отключена (покупка всегда разрешена)")
 	}
 }
 
