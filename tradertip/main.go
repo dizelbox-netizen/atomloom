@@ -278,6 +278,14 @@ func main() {
 	accountPath := filepath.Join(*dataDir, sanitizeAccount(*account))
 	_ = os.MkdirAll(accountPath, 0o755)
 
+	// В debug-режиме весь консольный лог (не только [debug], но и [engine]/[web]/…)
+	// дублируем в файл аккаунта data/<аккаунт>/debug.log, чтобы его можно было смотреть
+	// без прокрутки терминала. Как и раньше, события по-прежнему идут и в консоль.
+	if *debugFlag {
+		InitDebugLog(filepath.Join(accountPath, "debug.log"))
+		defer CloseDebugLog()
+	}
+
 	portfolioFile := *portfolioPath
 	if portfolioFile == "" {
 		portfolioFile = filepath.Join(accountPath, "portfolio.json")

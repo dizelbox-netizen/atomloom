@@ -9,7 +9,11 @@ import (
 	"tradertip/internal/strategy"
 )
 
-func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
+// decide превращает котировки, позиции и свободные средства в список действий.
+// free — средства, реально доступные для новых заявок (спендебл); deposit — полный
+// депозит (свободные + стоимость позиций + зарезервированные заявками), от которого
+// считаем долю капитала на одну бумагу (MaxShare).
+func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit float64,
 	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
 	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64) []Action {
 
@@ -316,8 +320,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free float64,
 				debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
 				continue // ещё не прошёл интервал между покупками
 			}
-			// Лимит капитала на одну бумагу + ограничение свободными деньгами.
-			budget := free * cfg.MaxShare
+			// Лимит капитала на одну бумагу: доля от ВСЕГО депозита (свободные + позиции +
+			// зарезервированные заявками), но не больше реально доступных свободных средств.
+			budget := deposit * cfg.MaxShare
 			if budget <= 0 || free <= 0 {
 				debugf("[лимит] вход %s отклонён: свободный капитал = %.2f", q.Ticker, free)
 				continue

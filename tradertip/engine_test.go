@@ -1,6 +1,10 @@
 package main
 
 import (
+	"log"
+	"os"
+	"strings"
+	"testing"
 	"time"
 
 	"tradertip/internal/broker"
@@ -156,3 +160,44 @@ func mkSellQuote(ticker string, price float64) Quote {
 
 // TestDecideOpensShort — при включённых шортах по сильной рекомендации продажи без
 // позиции открывается шорт (IsBuy=false, Short=true).
+
+func TestDebugfWritesToFile(t *testing.T) {
+	// Проверяем, что при включённом --debug строка [debug] дублируется в файл лога.
+	dir := t.TempDir()
+	path := dir + "/debug.log"
+
+	prev := debugEnabled
+	debugEnabled = true
+	defer func() { debugEnabled = prev }()
+
+	InitDebugLog(path)
+	defer CloseDebugLog()
+
+	debugf("тест %s цена=%.2f", "AKRN", 18250.0)
+	// В файл должен дублироваться ВЕСЬ консольный лог, а не только [debug].
+	log.Printf("[engine] обычный лог по %s", "SBER")
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("чтение файла лога: %v", err)
+	}
+	s := string(b)
+	if !strings.Contains(s, "[debug] тест AKRN цена=18250.00") {
+		t.Fatalf("в файле лога нет отладочной строки, получено: %q", s)
+	}
+	if !strings.Contains(s, "[engine] обычный лог по SBER") {
+		t.Fatalf("в файл должен попадать и обычный (не [debug]) лог, получено: %q", s)
+	}
+	if !strings.Contains(s, "20") || !strings.Contains(s, ":") {
+		t.Fatalf("в строке лога ожидался временной префикс, получено: %q", s)
+	}
+
+	// Закрытый журнал → отключение файловой записи: строка не должна попасть в файл.
+	CloseDebugLog()
+	debugf("после закрытия")
+	log.Printf("[engine] после закрытия")
+	b2, _ := os.ReadFile(path)
+	if strings.Contains(string(b2), "после закрытия") {
+		t.Fatalf("после CloseDebugLog строка не должна попасть в файл")
+	}
+}

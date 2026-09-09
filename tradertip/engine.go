@@ -1,7 +1,9 @@
 package main
 
 import (
+	"io"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -18,7 +20,52 @@ import (
 // автоматических и ручных заявок и детали расчётов. По умолчанию выключено
 var debugEnabled bool
 
-// debugf пишет отладочное сообщение в консоль только при --debug
+// debugLog — файл, в который при --debug дублируется ВЕСЬ консольный лог (строки
+// [debug], [engine], [web], [tinkoff] и т.д.) из data/<аккаунт>/debug.log.
+// nil — писать только в консоль. Доступ к переключению защищён мьютексом,
+// т.к. вызывается при старте; сам вывод log пакета потокобезопасен.
+var (
+	debugLogMu sync.Mutex
+	debugLog   *os.File
+)
+
+// InitDebugLog открывает (дописывает) файл отладочного лога и перенаправляет на него
+// вывод пакета log так, что каждая строка (не только [debug], но и [engine]/[web]/…)
+// дублируется: и в консоль, и в файл. path == "" — оставляет вывод только в консоли.
+// Вызывается при старте один раз, до запуска циклов движка.
+func InitDebugLog(path string) {
+	debugLogMu.Lock()
+	defer debugLogMu.Unlock()
+	if debugLog != nil {
+		debugLog.Close()
+		debugLog = nil
+	}
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Printf("debug: не удалось открыть файл лога %s: %v", path, err)
+		return
+	}
+	debugLog = f
+	// Весь лог (log.Printf/Print/Printf) дальше идёт параллельно и в консоль, и в файл.
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+}
+
+// CloseDebugLog закрывает файл отладочного лога и возвращает вывод только в консоль.
+func CloseDebugLog() {
+	debugLogMu.Lock()
+	defer debugLogMu.Unlock()
+	if debugLog != nil {
+		debugLog.Close()
+		debugLog = nil
+		log.SetOutput(os.Stderr)
+	}
+}
+
+// debugf пишет отладочное сообщение в консоль только при --debug. При открытом файле
+// лога строка (как и весь остальной log-вывод) дублируется в него через InitDebugLog.
 func debugf(format string, args ...any) {
 	if debugEnabled {
 		log.Printf("[debug] "+format, args...)

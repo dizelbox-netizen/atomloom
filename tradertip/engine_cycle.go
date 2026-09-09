@@ -87,6 +87,10 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	// Средства, реально доступные для новых заявок: из свободных вычитаем
 	// зарезервированные активными заявками на покупку.
 	spendable := free - reserved
+	// Полный депозит (свободные + стоимость позиций + зарезервированные заявками) —
+	// база для доли капитала на одну бумагу (MaxShare). Брокерский free уже включает
+	// резервы, поэтому полный капитал = free + holdings.
+	total := free + holdings
 
 	e.mu.Lock()
 	lastTrade := make(map[string]time.Time, len(e.lastTrade))
@@ -210,7 +214,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 		}
 	}
 	effCfg.BlockedTickers = blocked
-	acts := decide(effCfg, quotes, pos, spendable, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
+	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
 	e.mu.Lock()
 	e.scaled = scaled
 	e.winPeak = winPk
