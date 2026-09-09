@@ -16,6 +16,7 @@ import (
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 func mq(ticker string, sig strategy.Signal, score float64) Quote {
@@ -379,7 +380,7 @@ func TestQuoteChgPct(t *testing.T) {
 		{Open: 100, Close: 100, High: 101, Low: 99, Volume: 100, Begin: base},
 		{Open: 100, Close: 110, High: 111, Low: 99, Volume: 200, Begin: base.Add(time.Hour)},
 	}
-	q := baseQuote(ind, s, candles, 0.005, 0.005, 0, 0, nil)
+	q := baseQuote(ind, s, candles, 0.005, 0.005, 0, 0, nil, 0)
 	if q.Price != 110 {
 		t.Fatalf("Price = %.2f, ожидали 110", q.Price)
 	}
@@ -428,5 +429,77 @@ func TestHoldingsMarketValue(t *testing.T) {
 	want := 10*100.0 + 5*200                               // 2000
 	if got := holdingsMarketValue(ps, prices); got != want {
 		t.Fatalf("получили %.2f, ожидали %.2f", got, want)
+	}
+}
+
+// Маркеры сделок для графика: лонг даёт покупку на входе и продажу на выходе, шорт —
+// наоборот; посторонний тикер и события вне окна [from, to) отбрасываются.
+// TestHistMarkersForToday — на графике показываются только сделки ЗА СЕГОДНЯ (по МСК):
+// вчерашние сделки не дают отметок, сегодняшняя даёт пару «вход/выход».
+func TestHistMarkersForToday(t *testing.T) {
+	now := time.Now().In(risk.MSK)
+	ts := time.RFC3339
+	// Сегодняшняя сделка: вход и выход — в пределах текущего дня (не граничит с полночью).
+	today := []trades.Trade{
+		{Ticker: "NVTK",
+			EntryTime: now.Add(-2 * time.Hour).Format(ts), EntryPrice: 100,
+			ExitTime: now.Add(-time.Hour).Format(ts), ExitPrice: 99},
+		// Вчерашняя — попадает в Range, но НЕ должна попасть в сегодняшние отметки.
+		{Ticker: "NVTK",
+			EntryTime: now.AddDate(0, 0, -1).Add(-2 * time.Hour).Format(ts), EntryPrice: 90,
+			ExitTime: now.AddDate(0, 0, -1).Add(-time.Hour).Format(ts), ExitPrice: 91},
+	}
+	markers, n := histMarkersForToday(today, "NVTK")
+	if n != 1 {
+		t.Fatalf("ожидали 1 сделку за сегодня, получили %d", n)
+	}
+	if len(markers) != 2 {
+		t.Fatalf("ожидали 2 отметки (вход+выход) у сегодняшней сделки, получили %d: %+v", len(markers), markers)
+	}
+	// Чужой тикер — пусто.
+	if m, c := histMarkersForToday(today, "GAZP"); c != 0 || len(m) != 0 {
+		t.Fatalf("чужой тикер не должен давать сегодняшних сделок: %+v %d", m, c)
+	}
+}
+
+func TestHistMarkersFor(t *testing.T) {
+	in := time.Date(2026, 9, 3, 10, 0, 0, 0, time.UTC)
+	out := in.Add(3 * time.Hour)
+	ts := time.RFC3339
+	tr := []trades.Trade{
+		{Ticker: "SBER", EntryTime: in.Format(ts), EntryPrice: 100, ExitTime: out.Format(ts), ExitPrice: 105},                                                 // лонг: покупка→продажа
+		{Ticker: "GAZP", EntryTime: in.Format(ts), EntryPrice: 200, ExitTime: out.Format(ts), ExitPrice: 190, IsShort: true},                                  // шорт: продажа→покупка
+		{Ticker: "LKOH", EntryTime: in.Add(-10 * 24 * time.Hour).Format(ts), EntryPrice: 50, ExitTime: in.Add(-9 * 24 * time.Hour).Format(ts), ExitPrice: 53}, // вне окна — пропустить
+	}
+	from, to := in.Add(-24*time.Hour), in.Add(24*time.Hour)
+	m := histMarkersFor(tr, "SBER", from, to)
+	// Для SBER: вход-покупка и выход-продажа.
+	wantL := []struct {
+		side  string
+		price float64
+	}{{"покупка", 100}, {"продажа", 105}}
+	if len(m) != 2 {
+		t.Fatalf("SBER: ожидали 2 маркера, получили %d: %+v", len(m), m)
+	}
+	for i, w := range wantL {
+		if m[i].Side != w.side || m[i].Price != w.price {
+			t.Fatalf("SBER маркер %d: got %+v, ожидали side=%s price=%.0f", i, m[i], w.side, w.price)
+		}
+	}
+	// Для GAZP (шорт): вход-продажа → выход-покупка.
+	mG := histMarkersFor(tr, "GAZP", from, to)
+	if len(mG) != 2 || mG[0].Side != "продажа" || mG[1].Side != "покупка" {
+		t.Fatalf("GAZP шорт: ожидали продажа→покупка, получили %+v", mG)
+	}
+	if mG[0].Price != 200 || mG[1].Price != 190 {
+		t.Fatalf("GAZP цены маркеров неверны: %+v", mG)
+	}
+	// LKOH вне окна — маркеров нет.
+	if m := histMarkersFor(tr, "LKOH", from, to); len(m) != 0 {
+		t.Fatalf("сделки вне окна не должны давать маркеры, получили %+v", m)
+	}
+	// Несуществующий тикер — пусто.
+	if m := histMarkersFor(tr, "NLMK", from, to); len(m) != 0 {
+		t.Fatalf("чужой тикер не должен давать маркеры, получили %+v", m)
 	}
 }

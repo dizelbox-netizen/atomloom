@@ -19,7 +19,7 @@ import (
 func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
-	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars)
+	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct)
 	posList, err := e.br.Positions()
 	if err != nil {
 		log.Printf("[engine] позиции: %v", err)
@@ -73,6 +73,13 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	e.expireWorking(ctx, time.Now())
 
 	now := time.Now()
+
+	// Адаптация: новый торговый день сбрасывает серию убытков (анти-мартингейл не
+	// «висит» на вчерашних потерях). Каждый цикл дёшев — меняется только день.
+	if e.ad != nil {
+		e.ad.onDayStart(now)
+	}
+
 	// Средства, зарезервированные активными заявками на покупку у брокера
 	// («в работе»/«частично исполнена»): их нельзя потратить на новые заявки.
 	// При этом они всё ещё на счёте и учитываются в общем капитале для просадки.
@@ -99,6 +106,18 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	}
 	e.mu.Unlock()
 
+	// Трассировка решения для подробного debug-лога рекомендации: фиксируем «чистый»
+	// сигнал и балл индикаторов (до смещений моделью и новостями), чтобы в логе
+	// показать вклад каждого этапа цепочки в итоговый вердикт.
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		q.traceSignal = q.Raw
+		q.traceScore = q.Score
+	}
+
 	// Самообучаемый анализатор: добавляет смещение к рекомендациям на основе
 	// исторического опыта (положительный опыт → покупки чуть увереннее, негативный →
 	// перестраховка). При сильном положительном смещении может усилить «держать» до
@@ -120,6 +139,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 				Rvol: q.RVOL, DropPct: q.DropPct,
 				TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
 			})
+			q.traceModel = b // для трассировки решения (см. traceDesc)
 			q.Score += 0.2 * b
 			if q.Score > 1 {
 				q.Score = 1
@@ -150,6 +170,7 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 				continue
 			}
 			b := e.news.Bias(q.Ticker)
+			q.traceNews = b // для трассировки решения (см. traceDesc)
 			if b == 0 {
 				continue
 			}
@@ -207,9 +228,11 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	// новые входы (устойчиво убыточные бумаги), и передаём в decide через cfg.
 	blocked := map[string]bool{}
 	if e.ad != nil {
-		for _, q := range quotes {
+		for i := range quotes {
+			q := &quotes[i]
 			if e.ad.blocked(q.Ticker) {
 				blocked[q.Ticker] = true
+				q.traceBlocked = true // для трассировки решения (см. traceDesc)
 			}
 		}
 	}
@@ -487,6 +510,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		}
 		a.Shares = shares
 		a.Price = q.BuyLimit
+		// Минимальный размер позиции: заявку, чья стоимость съедается спредом и
+		// комиссией, не открываем — иначе портфель фрагментируется на «мелочь».
+		if e.cfg.MinPositionValue > 0 && float64(a.Shares)*a.Price < e.cfg.MinPositionValue {
+			debugf("[мин-позиция] вход %s отклонён: стоимость %.0f ₽ < минимальной %.0f ₽", a.Ticker, float64(a.Shares)*a.Price, e.cfg.MinPositionValue)
+			a.Shares = 0
+		}
 		if shares > 0 {
 			a.Reason = fmt.Sprintf("сигнал покупки — %s", why)
 		}
@@ -529,6 +558,11 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 		}
 		a.Shares = shares
 		a.Price = q.SellLimit
+		// Минимальный размер позиции (зеркало applyRiskToBuy): мелочь не открываем.
+		if e.cfg.MinPositionValue > 0 && float64(a.Shares)*a.Price < e.cfg.MinPositionValue {
+			debugf("[мин-позиция] шорт %s отклонён: стоимость %.0f ₽ < минимальной %.0f ₽", a.Ticker, float64(a.Shares)*a.Price, e.cfg.MinPositionValue)
+			a.Shares = 0
+		}
 		if shares > 0 {
 			a.Reason = fmt.Sprintf("открытие шорта — %s", why)
 		}
@@ -549,7 +583,7 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 // для продажи при «доборе» корректирует Shares.
 
 func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int, minStopPct float64) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := time.Now().AddDate(0, 0, -daysBack)
@@ -578,7 +612,7 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 					}
 				}
 			}
-			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses)
+			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, minStopPct)
 		}(i, s)
 	}
 	wg.Wait()

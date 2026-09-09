@@ -28,15 +28,20 @@ var historyRanges = []struct {
 	Interval int
 	Days     int
 }{
-	{"1ч", 1, 1},    // минутные свечи за день
-	{"1д", 60, 2},   // часовые за ~2 дня
-	{"1н", 24, 90},  // дневные за ~90 дней
-	{"1г", 24, 400}, // дневные за ~1.3 года
+	{"5м", 5, 5},      // 5-минутные свечи за ~неделю (основной график наведения)
+	{"1ч", 1, 1},      // минутные свечи за день
+	{"1д", 60, 2},     // часовые за ~2 дня
+	{"1н", 1440, 90},  // дневные за ~90 дней
+	{"1г", 1440, 400}, // дневные за ~1.3 года
 }
 
 type histPoint struct {
 	T     int64   `json:"t"`
+	Open  float64 `json:"open,omitempty"`
+	High  float64 `json:"high,omitempty"`
+	Low   float64 `json:"low,omitempty"`
 	Close float64 `json:"close"`
+	Vol   float64 `json:"vol,omitempty"`
 }
 
 type histSeries struct {
@@ -44,6 +49,19 @@ type histSeries struct {
 	Score  float64            `json:"score"`
 	Signal strategy.Signal    `json:"signal"`
 	Comps  map[string]float64 `json:"comps,omitempty"`
+	// Trades — отметки сделок (покупка/продажа) ТОЛЬКО за видимый период этого горизонта
+	// (вход/выход в пределах его окна свечей), а не за фиксированные 5 дней. NTrades —
+	// число закрытых сделок в этом окне.
+	Trades  []histMarker `json:"trades,omitempty"`
+	NTrades int          `json:"nTrades,omitempty"`
+}
+
+// histMarker — отметка сделки на графике: где была покупка или продажа.
+// Side: "покупка" | "продажа" (для шорта направление инвертировано).
+type histMarker struct {
+	T     int64   `json:"t"`
+	Price float64 `json:"price"`
+	Side  string  `json:"side"`
 }
 
 type histResp struct {
@@ -89,8 +107,13 @@ var assetsFS embed.FS
 type dashboard struct {
 	stocks []Stock
 	client *moex.Client
-	ind    interface{} // стратегия: legacy (ряд цен) или свечная (OHLC+объём)
-	pf     *Portfolio
+	// histClient — отдельный клиент для графика истории (/api/history). НЕ разделяет
+	// rate-limiter с циклом опроса: иначе при опросе всех бумаг каждые --refresh секунд
+	// запрос истории «голодает» в общей очереди и окно графика не заполняется.
+	// nil → используется d.client.
+	histClient *moex.Client
+	ind        interface{} // стратегия: legacy (ряд цен) или свечная (OHLC+объём)
+	pf         *Portfolio
 
 	// Брокер, журнал и движок автоторговли (nil, если автоторговля не включена).
 	br    broker.Broker
@@ -107,10 +130,11 @@ type dashboard struct {
 	refresh    time.Duration
 	interval   int
 	history    int
-	trendBars  int  // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
-	htfBars    int  // старший таймфрейм (MTF): SMA(N) по дневным закрытиям, 0 — выключен
-	inverseVol bool // риск-парити: распределять капитал обратно волатильности
-	marketGate bool // ограничивать входы торговыми часами МСК (выкл. при --intraday=false)
+	trendBars  int     // трендовый фильтр новых покупок (SMA(N)), 0 — выключен
+	htfBars    int     // старший таймфрейм (MTF): SMA(N) по дневным закрытиям, 0 — выключен
+	minStopPct float64 // нижняя граница стопа (пол), доля цены
+	inverseVol bool    // риск-парити: распределять капитал обратно волатильности
+	marketGate bool    // ограничивать входы торговыми часами МСК (выкл. при --intraday=false)
 	buyBuf     float64
 	sellBuf    float64
 	addr       string
@@ -132,7 +156,7 @@ type dashboard struct {
 }
 
 func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
-	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, inverseVol, marketGate bool, buyBuf, sellBuf float64, addr string) *dashboard {
+	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, minStopPct float64, inverseVol, marketGate bool, buyBuf, sellBuf float64, addr string) *dashboard {
 	d := &dashboard{
 		stocks:     stocks,
 		client:     client,
@@ -147,6 +171,7 @@ func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Port
 		history:    history,
 		trendBars:  trendBars,
 		htfBars:    htfBars,
+		minStopPct: minStopPct,
 		inverseVol: inverseVol,
 		marketGate: marketGate,
 		buyBuf:     buyBuf,
@@ -160,6 +185,18 @@ func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Port
 }
 
 func (d *dashboard) SetSnapshotPath(path string) { d.snapPath = path }
+
+// SetHistoryClient подключает отдельный клиент для /api/history (не конкурирующий
+// за rate-limiter с циклом опроса). nil — история ходит через основной d.client.
+func (d *dashboard) SetHistoryClient(c *moex.Client) { d.histClient = c }
+
+// historyClient возвращает клиент истории: отдельный, если он задан, иначе основной.
+func (d *dashboard) historyClient() *moex.Client {
+	if d.histClient != nil {
+		return d.histClient
+	}
+	return d.client
+}
 
 func (d *dashboard) LoadSnapshot() {
 	s, err := LoadSnapshot(d.snapPath)

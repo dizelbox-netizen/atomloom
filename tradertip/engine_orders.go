@@ -354,6 +354,7 @@ func (e *Engine) noteOrderError(a Action) {
 	e.errStreak++
 	if e.errStreak >= limit {
 		e.errHalted = true
+		e.errHaltAt = time.Now()
 		e.errHaltReason = fmt.Sprintf("N ошибок заявок подряд (%d ≥ %d) — пауза новых входов", e.errStreak, limit)
 		log.Printf("[engine] ВНИМАНИЕ: %s", e.errHaltReason)
 	}
@@ -368,13 +369,29 @@ func (e *Engine) clearOrderErrors() {
 	e.errStreak = 0
 	e.errHalted = false
 	e.errHaltReason = ""
+	e.errHaltAt = time.Time{}
 }
 
 // ErrHalted возвращает состояние паузы входов из-за ошибок заявок (для UI/рисков).
+// Пауза «липкая»: как только она включена, новые входы блокируются, и пока они
+// заблокированы, успешного размещения заявки (которое сняло бы паузу) не происходит.
+// Поэтому при заданном OrderErrorCooldown пауза снимается сама через это время
+// (сброс счётчика), чтобы дать движку новую попытку входа. Если ошибки продолжаются —
+// счётчик снова доберёт до предела и пауза включится вновь.
 
 func (e *Engine) ErrHalted() (bool, string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	cd := e.cfg.OrderErrorCooldown
+	if e.errHalted && cd > 0 && !e.errHaltAt.IsZero() && time.Since(e.errHaltAt) >= cd {
+		// Кулдаун истёк — пробуем входить снова: сбрасываем паузу и счётчик.
+		e.errStreak = 0
+		e.errHalted = false
+		e.errHaltReason = ""
+		e.errHaltAt = time.Time{}
+		log.Printf("[engine] пауза входов снята автоматически по истечении %v — пробуем новые входы", cd)
+		return false, ""
+	}
 	return e.errHalted, e.errHaltReason
 }
 

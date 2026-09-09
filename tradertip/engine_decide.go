@@ -9,6 +9,56 @@ import (
 	"tradertip/internal/strategy"
 )
 
+// signalLabel — человекочитаемая метка сигнала для лога рекомендации.
+func signalLabel(s strategy.Signal) string {
+	switch s {
+	case strategy.Buy:
+		return "ПОКУПАТЬ"
+	case strategy.Sell:
+		return "ПРОДАВАТЬ"
+	case strategy.Hold:
+		return "ДЕРЖАТЬ"
+	}
+	return string(s)
+}
+
+// clampScore — ограничение балла в [-1, 1] (как в Cycle при смещениях моделью/новостями).
+func clampScore(v float64) float64 {
+	if v > 1 {
+		return 1
+	}
+	if v < -1 {
+		return -1
+	}
+	return v
+}
+
+// traceDesc строит расшифровку решения по этапам (для --debug): показывает цепочку
+// «индикаторы → нейросеть сделок → новостная сеть → адаптация → итог» и вклад каждого
+// этапа в итоговый балл/сигнал. Возвращает "" — если трассировка не заполнена
+// (например, при вызове decide() из тестов или бэктеста без Cycle).
+func (q Quote) traceDesc(final strategy.Signal) string {
+	if q.traceSignal == "" {
+		return ""
+	}
+	s0 := clampScore(q.traceScore)
+	s1 := clampScore(s0 + 0.2*q.traceModel)
+	s2 := clampScore(s1 + 0.15*q.traceNews)
+	blocked := "не блокирован"
+	if q.traceBlocked {
+		blocked = "тикер БЛОКИРОВАН (устойчиво убыточный)"
+	}
+	return fmt.Sprintf("этапы: 1)индикаторы(композит 14): %s балл=%.3f → "+
+		"2)нейросеть сделок: bias=%+.3f (балл→%.3f) → "+
+		"3)новостная сеть: bias=%+.3f (балл→%.3f) → "+
+		"4)адаптация: %s → итог: %s балл=%.3f",
+		signalLabel(q.traceSignal), s0,
+		q.traceModel, s1,
+		q.traceNews, s2,
+		blocked,
+		signalLabel(final), q.Score)
+}
+
 // decide превращает котировки, позиции и свободные средства в список действий.
 // free — средства, реально доступные для новых заявок (спендебл); deposit — полный
 // депозит (свободные + стоимость позиций + зарезервированные заявками), от которого
@@ -273,6 +323,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 
 		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
 		if held == 0 && sig == strategy.Buy && q.Score > 0 {
+			// Режим «боковик»: направленности нет, входы сливаются шумом и спредом —
+			// новые лонги не открываем. Защитные выходы и стопы не затрагиваются.
+			if cfg.AvoidSideways && q.Regime == "боковик" {
+				debugf("[режим] вход %s отклонён: рынок в боковике — направленности нет", q.Ticker)
+				continue
+			}
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore).
 			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
@@ -336,6 +392,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			debugf("[рекомендация] ПОКУПАТЬ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
+			if td := q.traceDesc(sig); td != "" {
+				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
+			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
 				Price: q.BuyLimit, Reason: "сигнал покупки"})
 			continue
@@ -346,6 +405,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		// по отрицательному баллу и нисходящему тренду. Точный размер пересчитает
 		// applyRiskToShort в Cycle с учётом маржевых лимитов.
 		if held == 0 && cfg.Short && sig == strategy.Sell && q.Score < 0 {
+			// Режим «боковик»: направленности нет — новые шорты не открываем.
+			if cfg.AvoidSideways && q.Regime == "боковик" {
+				debugf("[режим] шорт %s отклонён: рынок в боковике — направленности нет", q.Ticker)
+				continue
+			}
 			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.
 			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore {
 				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
@@ -404,6 +468,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			debugf("[рекомендация] ШОРТ %s: score=%.2f, цена=%.2f, лот=%d, бюджет=%.2f → %d шт", q.Ticker, q.Score, q.Price, l, budget, shares)
+			if td := q.traceDesc(sig); td != "" {
+				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
+			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Short: true, Shares: shares,
 				Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи"})
 		}

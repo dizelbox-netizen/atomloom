@@ -80,10 +80,11 @@ func main() {
 	executeMode := flag.String("execute", "auto", "режим исполнения рекомендаций: auto (автоматически) | manual (вручную, с подтверждением)")
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
 	takeProfit := flag.Bool("takeprofit", true, "продавать также при достижении целевой цены")
-	maxShare := flag.Float64("max-share", 0.01, "максимальная доля свободного капитала на одну бумагу")
+	maxShare := flag.Float64("max-share", 0.03, "максимальная доля свободного капитала на одну бумагу")
 	shortFlag := flag.Bool("short", false, "разрешить маржинальную торговлю/шорты: открывать короткую позицию по сильной рекомендации продажи без бумаги (в т.ч. бэктест)")
 	livePriceFlag := flag.Bool("live-price", true, "при выставлении заявки дотаскивать лимитную цену до живой биржевой котировки (best ask/bid), если расчётная цена из свечей не пересекает спред; при недоступности L1 — расчётная цена")
 	maxOrderErrors := flag.Int("max-order-errors", 3, "после скольких подряд идущих ошибок размещения заявок брокером приостановить новые входы (0 — выключить)")
+	orderErrorCooldown := flag.Duration("order-error-cooldown", 5*time.Minute, "через сколько пауза входов (из-за max-order-errors) снимется сама и движок попробует входить снова (0 — держать паузу до первой успешной заявки)")
 	shortLeverage := flag.Float64("short-leverage", 1.0, "плечо при открытии шорта (маржа = notional/плечо)")
 	figiCache := flag.String("figi-cache", "", "файл кэша FIGI (пусто → data/<аккаунт>/figi_cache.json; '' явно — без кэша)")
 	journalPath := flag.String("journal", "", "файл журнала автоторговли (пусто → data/<аккаунт>/journal.json; '' явно — только в памяти)")
@@ -92,7 +93,7 @@ func main() {
 	// размер входа после серии убытков и блокировать устойчиво убыточные бумаги.
 	adaptiveFlag := flag.Bool("adaptive", true, "включить адаптивную обратную связь (самоанализ: анти-мартингейл по серии убытков + блокировка убыточных тикеров)")
 	advStreak := flag.Int("adv-streak", 2, "после скольких подряд убыточных сделок входить мельче (0 — только блокировка)")
-	advScale := flag.Float64("adv-scale", 0.5, "множитель размера входа при активной серии убытков")
+	advScale := flag.Float64("adv-scale", 0.7, "множитель размера входа при активной серии убытков")
 	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
 	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
 
@@ -112,7 +113,7 @@ func main() {
 	riskUseVolStop := flag.Bool("risk-use-vol-stop", true, "стоп/тейк из волатильности вместо фикс. процентов")
 	riskStopPct := flag.Float64("risk-stop-pct", 0.05, "стоп-лосс, доля цены (если не волатильный)")
 	riskTakePct := flag.Float64("risk-take-pct", 0.15, "тейк-профит, доля цены (если не волатильный)")
-	riskMaxDaily := flag.Float64("risk-max-daily-loss", 0.03, "дневная просадка, при которой робот останавливается")
+	riskMaxDaily := flag.Float64("risk-max-daily-loss", 0.02, "дневная просадка, при которой робот останавливается (блокирует новые входы, не трогая открытые позиции)")
 	tradeOnGap := flag.Bool("trade-on-gap", false, "разрешить вход вне торговых часов")
 	blackoutFile := flag.String("blackout-dates", "", "файл «чёрных» дат (строки YYYY-MM-DD): не открывать новые позиции")
 
@@ -123,6 +124,12 @@ func main() {
 
 	// 🌊 Блок адаптации.
 	regimeFlag := flag.Bool("regime", true, "учитывать режим рынка (тренд/боковик/волатильность)")
+	// 🛑 Качество входов: не открывать новые позиции в «боковике» (режим рынка с
+	// минимальной направленностью — там входы чаще всего сливаются шумом и спредом).
+	avoidSideways := flag.Bool("avoid-sideways", true, "не входить в новых лонг/шорт при режиме рынка «боковик» (режим РАСПОЗНАЁТСЯ по котировке)")
+	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
+	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
+	minPositionRub := flag.Float64("min-position-rub", 15000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
 
 	// ⏱ Блок внутридневной торговли (максимальный выход до закрытия дня).
 	// Включён по умолчанию — робот торгует в течение дня и к закрытию максимально
@@ -131,7 +138,7 @@ func main() {
 	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
 	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
 	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
-	minStopPct := flag.Float64("min-stop-pct", 0.02, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
+	minStopPct := flag.Float64("min-stop-pct", 0.04, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
 	trendFilter := flag.Int("trend-filter", 20, "трендовый фильтр новых входов: >0 — лонг только при цене выше SMA(N), шорт — только при цене ниже; 0 — выключено")
@@ -356,35 +363,38 @@ func main() {
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit:        *takeProfit,
-		Cooldown:          *cooldown,
-		MaxShare:          *maxShare,
-		Trailing:          *trailFlag,
-		MinStopPct:        *minStopPct,
-		Manual:            *executeMode != "auto",
-		TrendBars:         *trendFilter,
-		HTFBars:           *htfFilter,
-		Short:             *shortFlag,
-		Leverage:          *shortLeverage,
-		LivePrice:         *livePriceFlag,
-		MaxOrderErrors:    *maxOrderErrors,
-		GuardExitProfit:   *guardExitProfit,
-		ScaleOut:          *scaleOut,
-		ScaleFirst:        *scaleFirst,
-		ManageWinners:     *manageWinners,
-		ManageWinPct:      *manageWinPct,
-		SignalTPPct:       *signalTP,
-		SignalSLPct:       *signalSL,
-		SignalHorizon:     *signalHorizon,
-		RVOLMin:           *rvol,
-		KnifePct:          *knifePct,
-		MaxVol:            *maxVol,
-		AfterLossCooldown: *afterLossCooldown,
-		MinEntryScore:     *minScore,
-		MaxPositions:      *maxPositions,
-		MaxShorts:         *maxShorts,
-		Rebalance:         *rebalance,
-		TrimThresh:        *trimThresh,
+		TakeProfit:         *takeProfit,
+		Cooldown:           *cooldown,
+		MaxShare:           *maxShare,
+		Trailing:           *trailFlag,
+		MinStopPct:         *minStopPct,
+		Manual:             *executeMode != "auto",
+		TrendBars:          *trendFilter,
+		HTFBars:            *htfFilter,
+		Short:              *shortFlag,
+		Leverage:           *shortLeverage,
+		LivePrice:          *livePriceFlag,
+		MaxOrderErrors:     *maxOrderErrors,
+		OrderErrorCooldown: *orderErrorCooldown,
+		GuardExitProfit:    *guardExitProfit,
+		ScaleOut:           *scaleOut,
+		ScaleFirst:         *scaleFirst,
+		ManageWinners:      *manageWinners,
+		ManageWinPct:       *manageWinPct,
+		SignalTPPct:        *signalTP,
+		SignalSLPct:        *signalSL,
+		SignalHorizon:      *signalHorizon,
+		RVOLMin:            *rvol,
+		KnifePct:           *knifePct,
+		MaxVol:             *maxVol,
+		AvoidSideways:      *avoidSideways,
+		MinPositionValue:   *minPositionRub,
+		AfterLossCooldown:  *afterLossCooldown,
+		MinEntryScore:      *minScore,
+		MaxPositions:       *maxPositions,
+		MaxShorts:          *maxShorts,
+		Rebalance:          *rebalance,
+		TrimThresh:         *trimThresh,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем
@@ -613,10 +623,14 @@ func main() {
 		if *guiFlag && !flagSet("addr") {
 			appAddr = "127.0.0.1:8090"
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
+		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
+		// Отдельный клиент для графика истории: не делит rate-limiter с циклом опроса,
+		// поэтому /api/history не «голодает» и окно графика заполняется быстро даже при
+		// опросе всех бумаг каждые --refresh секунд.
+		d.SetHistoryClient(moex.New(20 * time.Second))
 		// Каждую закрытую сделку движок передаёт дашборду: она уходит в SSE-поток
 		// ("trade") и в метрики сессии "/metrics".
 		if eng != nil {

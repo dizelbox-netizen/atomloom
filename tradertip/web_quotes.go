@@ -12,6 +12,7 @@ import (
 	"tradertip/internal/broker"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 // Файл web_quotes.go — живой цикл дашборда и чтение данных: опрос MOEX по всем
@@ -55,7 +56,7 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 					}
 				}
 			}
-			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses)
+			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, d.minStopPct)
 		}(i, s)
 	}
 	wg.Wait()
@@ -223,7 +224,7 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 		}) {
 			defer wg.Done()
 			from := time.Now().AddDate(0, 0, -rg.Days)
-			candles, err := d.client.Candles(ctx, ticker, rg.Interval, from, time.Now())
+			candles, err := d.historyClient().Candles(ctx, ticker, rg.Interval, from, time.Now())
 			s := histSeries{}
 			if err == nil {
 				cs := make([]strategy.Candle, len(candles))
@@ -236,7 +237,15 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 					s.Comps = com.ComponentsMap(cs)
 				}
 				for _, c := range candles {
-					s.Points = append(s.Points, histPoint{T: c.Begin.Unix(), Close: c.Close})
+					s.Points = append(s.Points, histPoint{T: c.Begin.Unix(), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Vol: float64(c.Volume)})
+				}
+			}
+			// Отметки сделок ТОЛЬКО за сегодняшний день (по МСК), независимо от ширины
+			// окна выбранного горизонта: пользователь хочет видеть сделки, совершённые
+			// сегодня, а не всю историю. Нужно при подключённом хранилище сделок (--trade/--data).
+			if d.tr != nil {
+				if tr, terr := d.tr.Range(from, time.Now()); terr == nil {
+					s.Trades, s.NTrades = histMarkersForToday(tr, ticker)
 				}
 			}
 			ch <- res{rg.Name, s}
@@ -256,6 +265,71 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 	}
 	resp.Best = best
 	return resp
+}
+
+// histMarkersFor превращает закрытые сделки тикера в отметки для графика: для каждой
+// сделки до двух маркеров — на вход и на выход позиции. Для лонга вход = покупка, выход =
+// продажа; для шорта (IsShort) вход = продажа (открытие), выход = покупка (покрытие).
+// Включаются только отметки, попадающие в полуинтервал [from, to).
+func histMarkersFor(tr []trades.Trade, ticker string, from, to time.Time) []histMarker {
+	var out []histMarker
+	for _, t := range tr {
+		if t.Ticker != ticker {
+			continue
+		}
+		// Лонг: вход — покупка, выход — продажа; шорт — наоборот.
+		inSide, outSide := "покупка", "продажа"
+		if t.IsShort {
+			inSide, outSide = "продажа", "покупка"
+		}
+		if e, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
+			if !e.Before(from) && e.Before(to) {
+				out = append(out, histMarker{T: e.Unix(), Price: t.EntryPrice, Side: inSide})
+			}
+		}
+		if x, err := time.Parse(time.RFC3339, t.ExitTime); err == nil {
+			if !x.Before(from) && x.Before(to) {
+				out = append(out, histMarker{T: x.Unix(), Price: t.ExitPrice, Side: outSide})
+			}
+		}
+	}
+	return out
+}
+
+// histMarkersForToday — отметки сделок ТОЛЬКО за сегодняшний календарный день (по МСК),
+// от его начала до текущего момента, независимо от ширины окна выбранного горизонта.
+// Сделкой «за сегодня» считается та, у которой вход ИЛИ выход попадает в сегодня.
+// Возвращает отметки (вход/выход с направлениями, как histMarkersFor) и число таких сделок.
+func histMarkersForToday(tr []trades.Trade, ticker string) ([]histMarker, int) {
+	now := time.Now().In(risk.MSK)
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, risk.MSK)
+	var markers []histMarker
+	count := 0
+	for _, t := range tr {
+		if t.Ticker != ticker {
+			continue
+		}
+		entry, eerr := time.Parse(time.RFC3339, t.EntryTime)
+		exit, xerr := time.Parse(time.RFC3339, t.ExitTime)
+		entryToday := eerr == nil && !entry.Before(start) && entry.Before(now)
+		exitToday := xerr == nil && !exit.Before(start) && exit.Before(now)
+		if !entryToday && !exitToday {
+			continue // сделка не про сегодня — не показываем
+		}
+		count++
+		// Лонг: вход — покупка, выход — продажа; шорт — наоборот.
+		inSide, outSide := "покупка", "продажа"
+		if t.IsShort {
+			inSide, outSide = "продажа", "покупка"
+		}
+		if entryToday {
+			markers = append(markers, histMarker{T: entry.Unix(), Price: t.EntryPrice, Side: inSide})
+		}
+		if exitToday {
+			markers = append(markers, histMarker{T: exit.Unix(), Price: t.ExitPrice, Side: outSide})
+		}
+	}
+	return markers, count
 }
 
 func (d *dashboard) apiHistoryHandler(w http.ResponseWriter, r *http.Request) {

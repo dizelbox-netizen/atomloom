@@ -17,6 +17,11 @@ import (
 
 const issBase = "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities"
 
+// moscowLoc — биржевое время MOEX (МСК, UTC+3). Поле begin свечей API отдаёт в этом
+// поясе; без явного пояса time.Parse принял бы время за UTC и сдвинул бы момент на −3 ч
+// (часы на графиках/в истории «уезжали» бы вперёд на 3 ч от реального времени).
+var moscowLoc = time.FixedZone("MSK", 3*60*60)
+
 // Candle — одна свеча (временной интервал OHLC).
 type Candle struct {
 	Open   float64
@@ -182,7 +187,9 @@ func (c *Client) fetchInterval(ctx context.Context, ticker string, intervalCode 
 				return nil, fmt.Errorf("volume: %w", err)
 			}
 			if t, ok := row[idx.begin].(string); ok {
-				if parsedTime, perr := time.Parse("2006-01-02 15:04:05", t); perr == nil {
+				// begin — в биржевом времени МСК: парсим в московском поясе, иначе
+				// момент свечи уедет на 3 ч (см. moscowLoc).
+				if parsedTime, perr := time.ParseInLocation("2006-01-02 15:04:05", t, moscowLoc); perr == nil {
 					c.Begin = parsedTime
 				} else {
 					return nil, fmt.Errorf("begin %q: %w", t, perr)

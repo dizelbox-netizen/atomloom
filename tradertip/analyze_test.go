@@ -87,7 +87,7 @@ func TestQuoteRVOL(t *testing.T) {
 	for i := 10; i < 15; i++ {
 		cs[i].Volume = 200
 	}
-	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil)
+	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0)
 	if q.RVOL < 1.9 || q.RVOL > 2.1 {
 		t.Fatalf("ожидали RVOL≈2 (объём последних 5 вдвое выше), got %.3f", q.RVOL)
 	}
@@ -103,7 +103,7 @@ func TestBaseQuoteDropPct(t *testing.T) {
 		down[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
 		down[i].Volume = 100
 	}
-	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil)
+	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil, 0)
 	if qd.DropPct >= 0 {
 		t.Fatalf("ожидали отрицательный имнульс на падающем ряде, got %.2f", qd.DropPct)
 	}
@@ -115,7 +115,7 @@ func TestBaseQuoteDropPct(t *testing.T) {
 		up[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
 		up[i].Volume = 100
 	}
-	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil)
+	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil, 0)
 	if qu.DropPct <= 0 {
 		t.Fatalf("ожидали положительный имнульс на растущем ряде, got %.2f", qu.DropPct)
 	}
@@ -145,12 +145,12 @@ func TestTrendHTFFilterWindowOneDoesNotBlock(t *testing.T) {
 	}
 	// Окно 1 (вырожденное) — как у сломанного дефолта v18: фильтр должен быть выключен
 	// (вход разрешён), иначе при N=1 пропадали бы ВСЕ покупки/шорты.
-	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses)
+	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses, 0)
 	if !q1.TrendOK || !q1.HTFOK {
 		t.Fatalf("окно фильтра N=1 вырождено и должно быть выключено (вход разрешён), got TrendOK=%v HTFOK=%v", q1.TrendOK, q1.HTFOK)
 	}
 	// Нормальное окно 5: восходящий тренд — цена выше SMA(5), фильтр пропускает.
-	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses)
+	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses, 0)
 	if !q5.TrendOK || !q5.HTFOK {
 		t.Fatalf("при цене выше SMA(5) вход должен быть разрешён, got TrendOK=%v HTFOK=%v", q5.TrendOK, q5.HTFOK)
 	}
@@ -171,5 +171,42 @@ func TestAllocateInverseVolLowVolGetsMore(t *testing.T) {
 	flat := allocateBuys([]Quote{low, high}, 100_000, 2000, false)
 	if flat[0].BuyBudget != flat[1].BuyBudget {
 		t.Fatalf("без инверсии бюджеты должны быть равны: LOW=%.0f, HIG=%.0f", flat[0].BuyBudget, flat[1].BuyBudget)
+	}
+}
+
+// Стоп по ATR с гарантированной шириной (пол): при спокойном ряде (малый ATR)
+// стоп не должен сжиматься ниже пола minStopPct — иначе whipsaw (~0.2%) сливает
+// позицию шумом. Без пола (minStopPct=0) стоп может быть сколь угодно узким.
+func TestBaseQuoteATRStopFloor(t *testing.T) {
+	mk := func(close float64, rng float64) []moex.Candle {
+		cs := make([]moex.Candle, 20)
+		for i := range cs {
+			cs[i].Close = close
+			cs[i].High, cs[i].Low = close+rng, close-rng
+			cs[i].Begin = time.Now().Add(-time.Duration(20-i) * time.Hour)
+			cs[i].Volume = 100
+		}
+		return cs
+	}
+
+	// Спокойный ряд: разброс свечей мал, ATR≈rng ≈ 0.2 → 2·ATR/last ≈ 0.4%.
+	// С полом 4% стоп-дистанция должна быть НЕ ниже 4%.
+	cs := mk(100, 0.2)
+	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0.04)
+	dist := (100 - q.StopLoss) / 100
+	if dist < 0.04-1e-6 {
+		t.Fatalf("стоп-дистанция ниже пола 4%%: got %.4f (StopLoss=%.2f)", dist, q.StopLoss)
+	}
+	// Тейк должен быть шире стопа (1.5× с нижней границей 2%).
+	takeDist := (q.TakeProfit - 100) / 100
+	if takeDist < dist {
+		t.Fatalf("тейк-дистанция должна быть >= стоп-дистанции: take=%.4f stop=%.4f", takeDist, dist)
+	}
+
+	// Без пола (minStopPct=0) узкий стоп разрешён.
+	q0 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0)
+	dist0 := (100 - q0.StopLoss) / 100
+	if dist0 >= dist {
+		t.Fatalf("без пола стоп должен быть уже, чем с полом: dist0=%.4f dist=%.4f", dist0, dist)
 	}
 }

@@ -264,10 +264,14 @@
       <span class="text-success small fw-semibold" id="prec"></span>
     </div>
     <div class="ranges">
-      <button data-r="1ч">1ч</button><button data-r="1д">1д</button>
+      <button data-r="5м" class="on">5м</button><button data-r="1ч">1ч</button><button data-r="1д">1д</button>
       <button data-r="1н">1н</button><button data-r="1г">1г</button>
     </div>
     <div class="chart" id="pchart"></div>
+    <div class="legend">
+      <span class="leg buy"><span class="mk">▲</span>покупка</span>
+      <span class="leg sell"><span class="mk">▼</span>продажа</span>
+    </div>
     <div class="d-flex justify-content-between align-items-center mt-2">
       <span class="score"><span id="pbadge"></span> <span id="pscore"></span></span>
       <span class="muted" id="pprice"></span>
@@ -328,6 +332,7 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/candles.js"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -1072,39 +1077,21 @@ $("#clearWorking").addEventListener("click", async ()=>{
 /* ---------- всплывающий график при наведении ---------- */
 const POP=$("#popup");
 const histCache={};           // ticker -> {at, data}
-let curHist=null, curRange="1д";
+let curHist=null, curRange="5м";
 
-const smaArr=(arr,n)=>{ const out=new Array(arr.length).fill(null); let s=0;
-  for(let i=0;i<arr.length;i++){ s+=arr[i]; if(i>=n) s-=arr[i-n]; if(i>=n-1) out[i]=s/n; } return out; };
-
-function drawChart(points){
-  const W=324,H=150,pad=3;
-  const closes=points.map(p=>p.close);
-  if(!closes.length) return '<div class="muted" style="padding:20px;text-align:center">нет данных</div>';
-  const lines=[ {data:closes,cls:"pl"},
-                {data:smaArr(closes,9),cls:"sm9"},
-                {data:smaArr(closes,21),cls:"sm21"} ];
-  let mn=Infinity,mx=-Infinity;
-  for(const l of lines) for(const v of l.data) if(v!=null){ if(v<mn)mn=v; if(v>mx)mx=v; }
-  const spread=(mx-mn)||1; mn-=spread*0.03; mx+=spread*0.03; const range=(mx-mn)||1;
-  const x=i=> pad + (i/(closes.length-1||1))*(W-pad*2);
-  const y=v=> pad + (1-(v-mn)/range)*(H-pad*2);
-  let svg=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
-  for(const l of lines){ let d="";
-    for(let i=0;i<l.data.length;i++){ const v=l.data[i]; if(v==null) continue;
-      d+=(d?"L":"M")+x(i).toFixed(1)+" "+y(v).toFixed(1); }
-    if(d) svg+=`<path d="${d}" class="${l.cls}"/>`; }
-  svg+=`<text x="${pad}" y="${H-2}" class="lab">${fmtNum(mn)}</text>`;
-  svg+=`<text x="${pad}" y="11" class="lab">${fmtNum(closes[closes.length-1])}</text>`;
-  svg+="</svg>";
-  return svg;
+// Большой свечной график (5м по умолчанию) с маркерами сделок: покупка ▲ под свечой,
+// продажа ▼ над свечой. Рендер вынесен в общий модуль assets/candles.js (тот же график
+// используется и на странице «Аналитика»).
+function drawCandleChart(points, trades){
+  return CandleChart.draw(points, trades, curRange);
 }
 
-function openPopup(ticker,data){
-  curHist=data; curRange = data.best in data.ranges ? data.best : "1д";
+function openPopup(ticker,data,cx,cy){
+  curHist=data;
+  // Каждый новый навод — на большой 5-минутный график; переключение диапазонов — вручную.
+  curRange="5м";
   const q=quotes.find(x=>x.ticker===ticker);
   $("#pticker").textContent = (q?q.name:"")+" · "+ticker;
-  $("#prec").textContent = data.best ? ("лучший горизонт: "+data.best) : "";
   // управление риском: стоп и цель из котировки
   const pris=$("#prise");
   if(q && q.stopLoss){
@@ -1122,19 +1109,24 @@ function openPopup(ticker,data){
     link.onclick=(ev)=>{ ev.stopPropagation(); window.open(q.url,"_blank"); };
   } else link.textContent="";
   renderPopupRange();
-  // позиция рядом с плиткой
-  const tile=document.querySelector(`.tile[data-ticker="${ticker}"]`); if(!tile) return;
-  const r=tile.getBoundingClientRect(); const PW=364;
-  let left=r.right+10; if(left+PW>innerWidth-8) left=r.left-PW-10; if(left<8) left=8;
-  let top=r.top+(r.height/2)-120; if(top<8) top=8; if(top+POP.offsetHeight>innerHeight-8) top=innerHeight-POP.offsetHeight-8;
-  POP.style.left=left+"px"; POP.style.top=Math.max(8,top)+"px";
+  // Позиция рядом с курсором (устойчиво к пересозданию строк таблиц каждые 5 с).
+  placePopupAt(cx, cy);
   POP.hidden=false;
+}
+// placePopupAt позиционирует попап справа от координат курсора, клампая к вьюпорту.
+function placePopupAt(cx, cy){
+  const PW=960, PH=POP.offsetHeight||760;
+  let left=cx+16; if(left+PW>innerWidth-10) left=Math.max(10, cx-PW-16); left=Math.max(10,left);
+  let top=cy-60; if(top<10) top=10; if(top+PH>innerHeight-10) top=innerHeight-PH-10; if(top<10) top=10;
+  POP.style.left=left+"px"; POP.style.top=Math.max(10,top)+"px";
 }
 function renderPopupRange(){
   if(!curHist) return;
   const s=curHist.ranges[curRange];
   if(!s) return;
-  $("#pchart").innerHTML = drawChart(s.points||[]);
+  $("#pchart").innerHTML = drawCandleChart(s.points||[], s.trades||[]);
+  // Сводка «сделки за период» — ТОЛЬКО по видимому горизонту.
+  $("#prec").textContent = CandleChart.markerDays(s);
   const q=quotes.find(x=>x.ticker===curHist.ticker);
   $("#pprice").textContent = q? ("цена "+fmtNum(q.price)+" ₽") : "";
   const bad=$("#pbadge"), sc=$("#pscore");
@@ -1155,26 +1147,68 @@ function renderPopupRange(){
 $("#popup .ranges").addEventListener("click", e=>{
   const b=e.target.closest("button"); if(!b) return; curRange=b.dataset.r; renderPopupRange();
 });
-async function showPopup(ticker){
+// showPopup открывает окно МГНОВЕННО (с "загрузка…"), чтобы оно гарантированно
+// появлялось при наведении, и заполняет график, когда приходит /api/history. Даже
+// если данные не придут (старый бэкенд/ошибка) — окно остаётся с сообщением.
+function showPopup(ticker,cx,cy){
   const c=histCache[ticker];
-  if(c && Date.now()-c.at<60e3){ openPopup(ticker,c.data); return; }
-  try{
-    const d=await api("/api/history?ticker="+encodeURIComponent(ticker));
-    histCache[ticker]={at:Date.now(),data:d};
-    if(hoverTicker===ticker) openPopup(ticker,d);
-  }catch(_){}
+  if(c && Date.now()-c.at<60e3){ openPopup(ticker,c.data,cx,cy); return; }
+  statusPopup(ticker,cx,cy);
+  // Таймаут: даже если обращение к /api/history зависло (перегруженная сеть/сервер),
+  // «загрузка графика» не должна висеть вечно — через 10 с показываем сообщение.
+  const ctl=new AbortController();
+  const to=setTimeout(()=>ctl.abort(),10000);
+  fetch("/api/history?ticker="+encodeURIComponent(ticker),{signal:ctl.signal})
+    .then(r=>r.json()).then(d=>{
+      clearTimeout(to); histCache[ticker]={at:Date.now(),data:d};
+      if(hoverTicker===ticker) openPopup(ticker,d,cx,cy);
+    }).catch(()=>{
+      clearTimeout(to);
+      if(hoverTicker===ticker){ const q=quotes.find(x=>x.ticker===ticker);
+        $("#pchart").innerHTML=`<div class="muted" style="padding:30px;text-align:center">не удалось загрузить график</div>`;
+        $("#prec").textContent=q?("сделок: —"):"";
+      }
+    });
 }
+// statusPopup — мгновенное «загружающееся» окно без данных.
+function statusPopup(ticker,cx,cy){
+  const q=quotes.find(x=>x.ticker===ticker);
+  $("#pticker").textContent=(q?q.name:"")+" · "+ticker;
+  $("#prec").textContent=""; $("#prise").textContent=""; $("#pmtf").textContent="";
+  $("#pbadge").textContent=""; $("#pscore").textContent=""; $("#pcomps").innerHTML="";
+  $("#pchart").innerHTML=`<div class="muted" style="padding:40px;text-align:center;opacity:.7">загрузка графика…</div>`;
+  placePopupAt(cx,cy); POP.hidden=false;
+}
+// Один делегированный обработчик на document: наведение на акцию в любой из пяти
+// секций (карта, подготовка заявок, заявки, адаптация, портфель) показывает большой
+// график. Таблицы пересоздаются каждые 5 с, поэтому НЕ прячем попап по mouseleave
+// контейнера — иначе пересоздание строк под курсором успевало бы скрыть график и
+// сбить асинхронную загрузку. Прячем только когда курсор уходит со всех «акций».
 let hoverTicker=null;
-const MAP=$("#map");
-MAP.addEventListener("mouseover", e=>{
-  const t=e.target.closest(".tile"); if(!t) return;
-  if(t.dataset.ticker===hoverTicker) return;
-  hoverTicker=t.dataset.ticker; showPopup(t.dataset.ticker);
+function stockOf(target){
+  let el, t;
+  el=target.closest?.(".tile[data-ticker]"); if(el && (t=el.dataset.ticker)) return {ticker:t};
+  el=target.closest?.("#prepBody tr"); if(el && (t=(el.querySelector("td b")?.textContent||"").trim())) return {ticker:t};
+  el=target.closest?.("#ordersList tr.ordrow"); if(el && (t=(el.querySelector("td:nth-child(2) b")?.textContent||"").trim())) return {ticker:t};
+  el=target.closest?.("#adaptRows tr"); if(el && (t=(el.querySelector("td b")?.textContent||"").trim())) return {ticker:t};
+  el=target.closest?.("#posRows tr"); if(el && (t=(el.querySelector("[data-ticker]")?.dataset.ticker)||(el.querySelector("td.fw-bold")?.firstChild?.textContent||"").trim())) return {ticker:t};
+  return null;
+}
+document.addEventListener("mouseover", e=>{
+  const hit=stockOf(e.target);
+  if(!hit){ if(hoverTicker){ hoverTicker=null; POP.hidden=true; } return; }
+  if(hit.ticker===hoverTicker) return;
+  hoverTicker=hit.ticker; showPopup(hit.ticker, e.clientX, e.clientY);
 });
-MAP.addEventListener("mouseleave", ()=>{ hoverTicker=null; POP.hidden=true; });
-MAP.addEventListener("click", e=>{
+// Запасной способ при неполадках с mouseover: клик вне акции закрывает попап.
+document.addEventListener("click", e=>{
+  if(!stockOf(e.target) && hoverTicker){ hoverTicker=null; POP.hidden=true; }
+});
+// Клик по плитке карты открывает внешнюю ссылку (если она есть) — без открытия попапа повторно.
+const MAP=$("#map");
+if(MAP) MAP.addEventListener("click", e=>{
   const t=e.target.closest(".tile");
-  if(t && t.dataset.url) window.open(t.dataset.url,"_blank");
+  if(t && t.dataset.url) { e.stopPropagation(); window.open(t.dataset.url,"_blank"); }
 });
 
 // Кнопка «Обучить сейчас»: принудительно переобучает нейросеть на всей истории сделок.

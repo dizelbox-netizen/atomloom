@@ -2,7 +2,9 @@ package main
 
 import (
 	"testing"
+	"time"
 
+	"tradertip/internal/risk"
 	"tradertip/internal/trades"
 )
 
@@ -120,5 +122,38 @@ func TestAdaptiveTickerTable(t *testing.T) {
 	// Среди незаблокированных самая убыточная (GAZP) идёт перед прибыльной (SBER).
 	if tt[1].Ticker != "GAZP" || tt[2].Ticker != "SBER" {
 		t.Fatalf("порядок: ожидали GAZP затем SBER, получили %s, %s", tt[1].Ticker, tt[2].Ticker)
+	}
+}
+
+// Серия убытков «висит» только в пределах торгового дня: в новый календарный день
+// (МСК) анти-мартингейл сбрасывается — scale возвращается к 1, но статистика тикеров
+// (блокировка устойчиво убыточных) сохраняется.
+func TestAdaptiveResetsStreakOnDay(t *testing.T) {
+	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0.35, MinTrades: 3})
+	d1 := time.Date(2026, 9, 3, 12, 0, 0, 0, risk.MSK)
+	// Фиксируем первый день (как Cycle в начале цикла), затем копим серию убытков.
+	a.onDayStart(d1)
+	for i := 0; i < 3; i++ {
+		a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
+	}
+	if got := a.scale(); got != 0.5 {
+		t.Fatalf("в первый день после серии масштаб = %v, ждали 0.5", got)
+	}
+	// Новый календарный день (МСК) → серия обнулена, входим полным размером.
+	d2 := time.Date(2026, 9, 4, 10, 0, 0, 0, risk.MSK)
+	a.onDayStart(d2)
+	if got := a.scale(); got != 1 {
+		t.Fatalf("в новый день масштаб = %v, ждали 1 (серия сброшена)", got)
+	}
+	// Блокировка устойчиво убыточного тикера переживает смену дня.
+	if !a.blocked("GAZP") {
+		t.Fatal("GAZP с 3 убытками и WinRate 0 должен оставаться заблокированным и в новый день")
+	}
+	// Тот же день повторно не сбрасывает серию (no-op).
+	a.account(trades.Trade{Ticker: "NLMK", PnL: -5})
+	a.account(trades.Trade{Ticker: "NLMK", PnL: -5})
+	a.onDayStart(d2)
+	if got := a.scale(); got != 0.5 {
+		t.Fatalf("в рамках того же дня серия не должна сбрасываться повторно, масштаб = %v (ждали 0.5)", got)
 	}
 }

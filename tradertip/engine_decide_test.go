@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 	"tradertip/internal/strategy"
@@ -27,6 +28,43 @@ func TestDecideNoBuyWithoutFreeCapital(t *testing.T) {
 		t.Fatalf("без свободных денег не должно быть покупок, получили %+v", acts)
 	}
 }
+
+// Не входить в «боковике»: при режиме рынка «боковик» и включённом AvoidSideways
+// новые лонг и шорт не открываются; при выключенном флаге — открываются.
+func TestDecideAvoidSideways(t *testing.T) {
+	sideways := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	sideways.Regime = "боковик"
+	trend := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	trend.Regime = "тренд"
+
+	// Боковик + AvoidSideways=true (по умолчанию) → лонг не открываем.
+	if acts := decide(EngineConfig{MaxShare: 0.2, AvoidSideways: true}, []Quote{sideways}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("в боковике с AvoidSideways лонг не должен открываться, получили %+v", acts)
+	}
+	// Тренд + AvoidSideways=true → лонг открываем.
+	if acts := decide(EngineConfig{MaxShare: 0.2, AvoidSideways: true}, []Quote{trend}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("в тренде с AvoidSideways ожидали покупку, получили %d", len(acts))
+	}
+	// Боковик + AvoidSideways=false → лонг открываем (гейт выключен).
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{sideways}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("в боковике с AvoidSideways=false ожидали покупку, получили %d", len(acts))
+	}
+}
+
+// То же для шорта: в «боковике» новый шорт не открывается при AvoidSideways=true.
+func TestDecideAvoidSidewaysShort(t *testing.T) {
+	sideways := mkSellQuote("SBER", 100)
+	sideways.Regime = "боковик"
+	cfg := EngineConfig{MaxShare: 0.2, Short: true, AvoidSideways: true}
+	if acts := decide(cfg, []Quote{sideways}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("в боковике шорт не должен открываться, получили %+v", acts)
+	}
+	cfg.AvoidSideways = false
+	if acts := decide(cfg, []Quote{sideways}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("в боковике с AvoidSideways=false ожидали шорт, получили %d", len(acts))
+	}
+}
+
 func TestDecideTrendFilterBlocksBuyBelowSMA(t *testing.T) {
 	// Фильтр включён (TrendBars>0) и тренд «вниз» (TrendOK=false) → покупка заблокирована.
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
@@ -595,5 +633,33 @@ func TestDecideMaxVolDisabled(t *testing.T) {
 	acts := decide(EngineConfig{MaxShare: 0.01, MaxVol: 0}, []Quote{hot}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
 	if len(acts) == 0 {
 		t.Fatalf("при выключенном капе волатильности вход должен быть разрешён")
+	}
+}
+
+func TestQuoteTraceDesc(t *testing.T) {
+	// Детальный лог рекомендации показывает цепочку «индикаторы → нейросеть →
+	// новости → адаптация → итог» с вкладом каждого этапа.
+	q := Quote{
+		Ticker: "SBER", Price: 200, Score: 0.50, Raw: strategy.Buy, Signal: strategy.Buy,
+		traceSignal: strategy.Buy, traceScore: 0.50, traceModel: 0.10, traceNews: -0.05,
+	}
+	s := q.traceDesc(strategy.Buy)
+	for _, want := range []string{
+		"1)индикаторы", "2)нейросеть сделок", "3)новостная сеть",
+		"4)адаптация", "итог: ПОКУПАТЬ",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("traceDesc не содержит %q: %s", want, s)
+		}
+	}
+	// Адаптация, заблокировавшая тикер, помечается в логе.
+	q2 := q
+	q2.traceBlocked = true
+	if !strings.Contains(q2.traceDesc(strategy.Buy), "БЛОКИРОВАН") {
+		t.Fatalf("при traceBlocked=true лог должен отмечать блокировку: %s", q2.traceDesc(strategy.Buy))
+	}
+	// Без трассировки (тесты/бэктест) — пусто: ничего не логгируем.
+	if got := (Quote{Ticker: "A", Signal: strategy.Buy}).traceDesc(strategy.Buy); got != "" {
+		t.Fatalf("без traceSignal traceDesc должен быть пустым, получено: %q", got)
 	}
 }

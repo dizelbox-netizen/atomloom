@@ -85,14 +85,31 @@ html{scroll-behavior:smooth}
 .chgleg{display:inline-block;width:140px;height:12px;border-radius:6px;vertical-align:middle;
   background:linear-gradient(90deg,hsl(0,78%,42%),hsl(0,38%,57%),hsl(0,0%,62%),hsl(120,38%,57%),hsl(118,78%,42%))}
 
-/* Всплывающий попап с графиком при наведении на плитку. */
-.popup{position:fixed;width:348px;background:#fff;border:1px solid var(--bs-border-color);border-radius:12px;
-  box-shadow:0 12px 32px rgba(16,24,40,.18);z-index:1080;padding:12px;font-size:12px}
+/* Всплывающий попап с графиком при наведении на акцию. */
+.popup{position:fixed;width:960px;max-width:94vw;background:#fff;border:1px solid var(--bs-border-color);border-radius:12px;
+  box-shadow:0 12px 32px rgba(16,24,40,.18);z-index:1080;padding:14px;font-size:13px}
 .popup .chart svg{display:block;width:100%;background:var(--bs-body-bg);border-radius:8px}
 .popup .chart path.pl{stroke:#1a2027;stroke-width:1.6;fill:none}
 .popup .chart path.sm9{stroke:#d97706;stroke-width:1.1;fill:none;opacity:.85}
 .popup .chart path.sm21{stroke:#2563eb;stroke-width:1.1;fill:none;opacity:.85}
-.popup .chart .lab{fill:var(--bs-secondary-color);font-size:9px}
+.popup .chart .lab{fill:var(--bs-secondary-color);font-size:11px}
+.popup .chart .tl{fill:var(--bs-secondary-color);font-size:10px}
+/* Свечной график: тело свечи и тени. */
+.popup .chart rect.cnd{stroke-width:1}
+.popup .chart rect.cnd.up{fill:#198754;stroke:#198754}
+.popup .chart rect.cnd.down{fill:#dc3545;stroke:#dc3545}
+.popup .chart path.wick{stroke-width:1;fill:none}
+.popup .chart path.wick.up{stroke:#198754}
+.popup .chart path.wick.down{stroke:#dc3545}
+/* Маркеры сделок: покупка ▲ снизу, продажа ▼ сверху. */
+.popup .chart path.mkr{stroke:none}
+.popup .chart path.mkr.buy{fill:#198754}
+.popup .chart path.mkr.sell{fill:#dc3545}
+.popup .legend{display:flex;gap:14px;align-items:center;margin-top:6px;font-size:11px;color:var(--bs-secondary-color)}
+.popup .legend .leg{display:inline-flex;align-items:center;gap:4px}
+.popup .legend .leg .mk{font-size:13px;line-height:1}
+.popup .legend .leg.buy .mk{color:#198754}
+.popup .legend .leg.sell .mk{color:#dc3545}
 .popup .comp{font-size:11px;padding:2px 7px;border-radius:6px;background:var(--bs-secondary-bg);
   color:var(--bs-secondary-color)}
 .popup .comp.up{background:#d1e7dd;color:#146c43}

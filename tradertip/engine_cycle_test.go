@@ -34,6 +34,27 @@ func TestApplyRiskToBuySizesPosition(t *testing.T) {
 	}
 }
 
+// Минимальный размер позиции: заявку, чья стоимость ниже MinPositionValue, не открываем
+// (маленькая позиция съедается спредом/комиссией). Выше порога — открываем.
+func TestApplyRiskMinPositionValue(t *testing.T) {
+	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.05, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
+
+	// Порог 1 млн ₽ — позиция 200×99.5≈20 тыс. ₽ ниже порога → не открываем.
+	engBig := NewEngine(EngineConfig{MinPositionValue: 1_000_000}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
+	act := applyRiskToBuy(engBig, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
+	if act.Shares != 0 {
+		t.Fatalf("позиция ниже MinPositionValue не должна открываться, got %d шт", act.Shares)
+	}
+
+	// Порог выключен (0) или ниже стоимости — позиция открывается.
+	engOff := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
+	act = applyRiskToBuy(engOff, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
+	if act.Shares == 0 {
+		t.Fatal("с MinPositionValue=0 позиция должна открываться")
+	}
+}
+
 // TestLedgerPnl — при закрытии позиции по средневзвешенной цене движок формирует
 // сделку с корректным реализованным P/L и сохраняет её в хранилище.
 

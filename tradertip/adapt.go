@@ -3,7 +3,9 @@ package main
 import (
 	"sort"
 	"sync"
+	"time"
 
+	"tradertip/internal/risk"
 	"tradertip/internal/trades"
 )
 
@@ -41,6 +43,7 @@ type adaptive struct {
 	tickers    map[string]*tickerStat // тикер → статистика закрытых сделок
 	wins       int                    // всего прибыльных сделок
 	losses     int                    // всего убыточных сделок
+	day        time.Time              // календарный день (МСК) текущего состояния — для ежедневного сброса серии
 }
 
 // NewAdaptive создаёт контур адаптации с безопасными значениями по умолчанию:
@@ -53,6 +56,24 @@ func NewAdaptive(cfg adaptiveConfig) *adaptive {
 		cfg.MinTrades = 5
 	}
 	return &adaptive{cfg: cfg, tickers: map[string]*tickerStat{}}
+}
+
+// onDayStart сбрасывает серию убытков при наступлении нового календарного дня (МСК):
+// анти-мартингейл не должен «висеть» на вчерашней серии потерь — новый торговый день
+// начинает полный размер входа. Блокировка устойчиво убыточных тикеров (по накопленной
+// статистике) при этом сохраняется.
+func (a *adaptive) onDayStart(now time.Time) {
+	if a == nil {
+		return
+	}
+	day := now.In(risk.MSK)
+	dayStart := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, risk.MSK)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.day.IsZero() || !a.day.Equal(dayStart) {
+		a.lossStreak = 0
+		a.day = dayStart
+	}
 }
 
 // Enabled — участвует ли контур в принятии решений (масштабирование после серии

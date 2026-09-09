@@ -116,7 +116,27 @@
 
 </main>
 
+<!-- Всплывающий график при наведении на акцию (те же свечи и отметки ▲/▼, что на дашборде).
+     Стили .popup/.chart/.cnd/.mkr — из custom.css, отрисовка — из assets/candles.js. -->
+<div class="popup" id="popup" hidden>
+  <div class="d-flex justify-content-between align-items-baseline mb-1">
+    <b id="pticker" class="fs-6"></b>
+    <span class="text-success small fw-semibold" id="prec"></span>
+  </div>
+  <div class="ranges">
+    <button data-r="5м" class="on">5м</button><button data-r="1ч">1ч</button><button data-r="1д">1д</button>
+    <button data-r="1н">1н</button><button data-r="1г">1г</button>
+  </div>
+  <div class="chart" id="pchart"></div>
+  <div class="legend">
+    <span class="leg buy"><span class="mk">▲</span>покупка</span>
+    <span class="leg sell"><span class="mk">▼</span>продажа</span>
+  </div>
+  <div class="muted mt-2" id="pprice"></div>
+</div>
+
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/candles.js"></script>
 <script>
 // Общий сайдбар: на этой странице нет якорей-разделов, поэтому убираем их из списка
 // (динамическая навигация #sidebarNav/#canvasNav), оставляя ссылки Аналитика/Документация.
@@ -277,6 +297,74 @@ function renderTrades(trades){
     }
   }catch(e){ /* список опционален — пропускаем */ }
 })();
+/* ---------- всплывающий график при наведении на акцию (как на дашборде) ---------- */
+// Наводимся на тикер в «Группировке» (режим «акции») или в таблице «Сделки» — открывается
+// большой 5-минутный график со свечами и отметками покупок ▲ / продаж ▼ по /api/history.
+const POPA=$("#popup"), PCA=$("#pchart");
+let hoverT=null, curHist=null, curRange="5м", histCacheA={};
+function placePopupAtA(cx,cy){
+  const PW=960, PH=POPA.offsetHeight||760;
+  let left=cx+16; if(left+PW>innerWidth-10) left=Math.max(10,cx-PW-16); left=Math.max(10,left);
+  let top=cy-60; if(top<10) top=10; if(top+PH>innerHeight-10) top=innerHeight-PH-10;
+  POPA.style.left=left+"px"; POPA.style.top=Math.max(10,top)+"px";
+}
+function statusPopupA(ticker,cx,cy){
+  $("#pticker").textContent=ticker; $("#prec").textContent="";
+  PCA.innerHTML=`<div class="muted" style="padding:40px;text-align:center;opacity:.7">загрузка графика…</div>`;
+  placePopupAtA(cx,cy); POPA.hidden=false;
+}
+function renderPopupRangeA(){
+  if(!curHist) return;
+  const s=curHist.ranges[curRange];
+  if(!s) return;
+  // Отметки — только за видимый период этого горизонта, и сводка «сделки» по нему же.
+  PCA.innerHTML=CandleChart.draw(s.points||[], s.trades||[], curRange);
+  $("#prec").textContent=CandleChart.markerDays(s);
+  document.querySelectorAll("#popup .ranges button").forEach(b=>b.classList.toggle("on",b.dataset.r===curRange));
+}
+$("#popup .ranges").addEventListener("click", e=>{
+  const b=e.target.closest("button"); if(!b) return; curRange=b.dataset.r; renderPopupRangeA();
+});
+function showPopupA(ticker,cx,cy){
+  const c=histCacheA[ticker];
+  if(c && Date.now()-c.at<60e3){
+    curRange="5м"; curHist=c.data; $("#pticker").textContent=ticker;
+    renderPopupRangeA(); placePopupAtA(cx,cy); POPA.hidden=false; return;
+  }
+  statusPopupA(ticker,cx,cy);
+  const ctl=new AbortController(); const to=setTimeout(()=>ctl.abort(),10000);
+  api("/api/history?ticker="+encodeURIComponent(ticker))
+    .then(d=>{
+      clearTimeout(to); histCacheA[ticker]={at:Date.now(),data:d};
+      if(hoverT===ticker){
+        curRange="5м"; curHist=d; $("#pticker").textContent=ticker;
+        renderPopupRangeA(); placePopupAtA(cx,cy); POPA.hidden=false;
+      }
+    }).catch(()=>{ clearTimeout(to); if(hoverT===ticker){
+      PCA.innerHTML=`<div class="muted" style="padding:30px;text-align:center">не удалось загрузить график</div>`;
+    }});
+}
+// Один делегированный обработчик: наведение на тикер в «Сделках» (всегда) и в
+// «Группировке» (только в режиме «акции», где строка — это бумага) открывает график.
+function stockOfA(target){
+  let el,t;
+  el=target.closest?.("#tradesBox tr"); if(el && (t=(el.querySelector("td b")?.textContent||"").trim())) return {ticker:t};
+  if($("#group").value==="ticker"){
+    el=target.closest?.("#groupsBox tr"); if(el && (t=(el.querySelector("td b")?.textContent||"").trim())) return {ticker:t};
+  }
+  return null;
+}
+document.addEventListener("mouseover", e=>{
+  const hit=stockOfA(e.target);
+  if(!hit){ if(hoverT){ hoverT=null; POPA.hidden=true; } return; }
+  if(hit.ticker===hoverT) return;
+  hoverT=hit.ticker; showPopupA(hit.ticker, e.clientX, e.clientY);
+});
+// Запасной способ: клик вне акции закрывает попап.
+document.addEventListener("click", e=>{
+  if(!stockOfA(e.target) && hoverT){ hoverT=null; POPA.hidden=true; }
+});
+
 $("#apply").addEventListener("click", load);
 load();
 </script>

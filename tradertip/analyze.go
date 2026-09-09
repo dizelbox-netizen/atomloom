@@ -89,6 +89,16 @@ type Quote struct {
 	HTFDown  bool    `json:"-"`                  // дневной тренд нисходящий
 	HTFScore float64 `json:"htfScore,omitempty"` // отклонение дневного закрытия от SMA, %
 	HTFTrend string  `json:"htfTrend,omitempty"` // восходящий | нисходящий | нет (для UI)
+
+	// Трассировка решения для подробного debug-лога рекомендации (--debug): вклад
+	// каждого этапа цепочки «индикаторы → нейросеть сделок → новостная сеть →
+	// адаптация» в итоговое решение. Заполняются в Cycle перед решительным вызовом
+	// decide() и не влияют на логику (только на лог).
+	traceSignal  strategy.Signal `json:"-"` // сигнал индикаторов (до смещений)
+	traceScore   float64         `json:"-"` // балл индикаторов (до смещений)
+	traceModel   float64         `json:"-"` // смещение нейросети сделок
+	traceNews    float64         `json:"-"` // смещение новостной сети
+	traceBlocked bool            `json:"-"` // адаптация заблокировала тикер
 }
 
 // baseQuote считает цену, балл и сырой сигнал стратегии (без учёта портфеля).
@@ -97,7 +107,7 @@ type Quote struct {
 // trendBars > 0 — включает трендовый фильтр новых входов: q.TrendOK = цена выше SMA(trendBars).
 // htfBars > 0 — включает старший таймфрейм (MTF): направление по дневным закрытиям htfCloses.
 // Дневные свечи строим по закрытиям (SMA), т.к. moex.Candles не отдаёт High/Low.
-func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64) Quote {
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, minStopPct float64) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Priority: s.Priority}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -127,16 +137,32 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	// проскальзывание», плохого исполнения он всё равно не даст (лимит не хуже буфера).
 	q.BuyLimit = roundPrice(last * (1 + buyBuf))
 	q.SellLimit = roundPrice(last * (1 - sellBuf))
-	// Ориентиры риска: стоп и цель на основе волатильности (приближение 2×/3× ATR).
+	// Ориентиры риска: стоп и цель. Ширину стопа берём из ATR (устойчивый размах),
+	// но не уже гарантированного пола minStopPct — иначе на интрадей-шуме стоп выбивает
+	// мелкими долями (whipsaw). Тейк — 1.5× стопа (как было 2v/3v).
 	if last > 0 {
 		v := strategy.RecentVol(prices)
 		q.Volatility = v * 100 // %
-		q.StopLoss = roundPrice(last * (1 - 2*v))
-		q.TakeProfit = roundPrice(last * (1 + 3*v))
-		// Для шорта — инвертированные ориентиры: стоп при росте (2v вверх), цель при
-		// падении (3v вниз).
-		q.ShortStop = roundPrice(last * (1 + 2*v))
-		q.ShortCover = roundPrice(last * (1 - 3*v))
+		stopPct := 0.0
+		if atr := strategy.ATR(cs, 14); !math.IsNaN(atr) {
+			stopPct = 2 * atr / last
+		}
+		if stopPct <= 0 {
+			stopPct = 2 * v // запас при короткой истории (нет ATR)
+		}
+		if minStopPct > 0 && stopPct < minStopPct {
+			stopPct = minStopPct
+		}
+		takePct := 1.5 * stopPct
+		if takePct < 0.02 {
+			takePct = 0.02
+		}
+		q.StopLoss = roundPrice(last * (1 - stopPct))
+		q.TakeProfit = roundPrice(last * (1 + takePct))
+		// Для шорта — инвертированные ориентиры: стоп при росте (вверх), цель при
+		// падении (вниз).
+		q.ShortStop = roundPrice(last * (1 + stopPct))
+		q.ShortCover = roundPrice(last * (1 - takePct))
 	}
 	// Относительный объём (RVOL): сумма объёма последних k свечей к предыдущим k.
 	if len(cs) >= 12 {
