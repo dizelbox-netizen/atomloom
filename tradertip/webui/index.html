@@ -916,6 +916,7 @@ async function loadBrokerStatus(){
     if(an) an.textContent = b.launchAccount || "—";
     let s = "Брокер: "+(b.name||b.mode||"—");
     if(b.balance!==undefined) s += " · Баланс "+fmtMoney(b.balance)+" ₽";
+    if(b.marketValue!==undefined && b.marketValue>0) s += " (по рынку "+fmtMoney(b.marketValue)+" ₽)";
     if(b.positions && b.positions.length) s += " · позиций "+b.positions.length;
     const last = (b.journal&&b.journal.length) ? b.journal[b.journal.length-1] : null;
     if(last) s += " · посл.: "+(last.isBuy?"купил":"продал")+" "+last.ticker+" "+last.shares+" шт";

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 	"tradertip/internal/backtest"
-	"tradertip/internal/moex"
 )
 
 // Файл main_backtest.go — вспомогательные функции режима бэктеста: корзинный сбор
@@ -17,7 +16,7 @@ import (
 
 // loadBasketStocks параллельно тянет свечи всех бумаг списка для корзинного
 // бэктеста (интервал interval мин, глубина daysBack дней) и собирает их в корзину.
-func loadBasketStocks(ctx context.Context, client *moex.Client, stocks []Stock, interval, daysBack int) []backtest.BasketStock {
+func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, interval, daysBack int) []backtest.BasketStock {
 	from := time.Now().AddDate(0, 0, -daysBack)
 	var bsp []backtest.BasketStock
 	var mu sync.Mutex
@@ -27,7 +26,7 @@ func loadBasketStocks(ctx context.Context, client *moex.Client, stocks []Stock, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			candles, err := client.Candles(ctx, s.Ticker, interval, from, time.Now())
+			candles, err := src.Candles(ctx, s.Ticker, interval, from, time.Now())
 			if err != nil || len(candles) == 0 {
 				return
 			}

@@ -287,6 +287,7 @@ type Engine struct {
 	prevTrendOK map[string]bool    // тикер → тренд-фильтр разрешал новый лонг
 	prevHTFOK   map[string]bool    // тикер → старший ТФ восходящий
 	prevHTFDown map[string]bool    // тикер → старший ТФ нисходящий
+	prevPrice   map[string]float64 // тикер → последняя известная рыночная цена (fallback при оценке позиций)
 	deposit     float64            // базовый депозит для кривой equity
 
 	sigTr   *SignalTracker     // forward-метрики качества сигналов (nil → выключен)
@@ -321,6 +322,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		prevTrendOK: map[string]bool{},
 		prevHTFOK:   map[string]bool{},
 		prevHTFDown: map[string]bool{},
+		prevPrice:   map[string]float64{},
 		scaled:      map[string]bool{},
 		winPeak:     map[string]float64{},
 	}

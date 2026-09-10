@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"tradertip/internal/broker"
-	"tradertip/internal/moex"
 	"tradertip/internal/news"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -106,12 +105,12 @@ var assetsFS embed.FS
 // раздаёт их через HTTP. Фоновый цикл опрашивает MOEX для всего списка параллельно.
 type dashboard struct {
 	stocks []Stock
-	client *moex.Client
-	// histClient — отдельный клиент для графика истории (/api/history). НЕ разделяет
+	client CandleSource
+	// histClient — отдельный источник для графика истории (/api/history). НЕ разделяет
 	// rate-limiter с циклом опроса: иначе при опросе всех бумаг каждые --refresh секунд
 	// запрос истории «голодает» в общей очереди и окно графика не заполняется.
 	// nil → используется d.client.
-	histClient *moex.Client
+	histClient CandleSource
 	ind        interface{} // стратегия: legacy (ряд цен) или свечная (OHLC+объём)
 	pf         *Portfolio
 
@@ -155,7 +154,7 @@ type dashboard struct {
 	snapPath string // файл снапшота дашборда ("", если персистентность выключена)
 }
 
-func newDashboard(stocks []Stock, client *moex.Client, ind interface{}, pf *Portfolio,
+func newDashboard(stocks []Stock, client CandleSource, ind interface{}, pf *Portfolio,
 	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, minStopPct float64, inverseVol, marketGate bool, buyBuf, sellBuf float64, addr string) *dashboard {
 	d := &dashboard{
 		stocks:     stocks,
@@ -188,10 +187,10 @@ func (d *dashboard) SetSnapshotPath(path string) { d.snapPath = path }
 
 // SetHistoryClient подключает отдельный клиент для /api/history (не конкурирующий
 // за rate-limiter с циклом опроса). nil — история ходит через основной d.client.
-func (d *dashboard) SetHistoryClient(c *moex.Client) { d.histClient = c }
+func (d *dashboard) SetHistoryClient(c CandleSource) { d.histClient = c }
 
-// historyClient возвращает клиент истории: отдельный, если он задан, иначе основной.
-func (d *dashboard) historyClient() *moex.Client {
+// historyClient возвращает источник истории: отдельный, если он задан, иначе основной.
+func (d *dashboard) historyClient() CandleSource {
 	if d.histClient != nil {
 		return d.histClient
 	}
@@ -239,6 +238,7 @@ type brokerStatusResp struct {
 	Account       string            `json:"account,omitempty"`
 	LaunchAccount string            `json:"launchAccount,omitempty"` // --account запущенной программы
 	Balance       float64           `json:"balance"`
+	MarketValue   float64           `json:"marketValue"` // стоимость счёта «по рынку»: свободные + рыночная стоимость позиций
 	Positions     []broker.Position `json:"positions"`
 	Journal       []broker.Entry    `json:"journal"`
 	Error         string            `json:"error,omitempty"`
@@ -252,18 +252,37 @@ func (d *dashboard) apiBrokerStatusHandler(w http.ResponseWriter, r *http.Reques
 		if accs, err := d.br.Accounts(); err == nil && len(accs) > 0 {
 			resp.Account = accs[0].ID
 		}
-		// «Баланс» показываем как весь капитал счёта: свободные средства +
-		// рыночная стоимость позиций по текущим котировкам. Иначе при вложенных
-		// в бумаги деньгах свободные уходят в минус и баланс выглядит отрицательным,
-		// хотя сам счёт в прибыли/плюсе.
+		// «Баланс» показываем как полный депозит счёта: свободные средства +
+		// вложенные в позиции (по цене покупки) + зарезервированные активными
+		// заявками. Не по рыночной стоимости: она волатильна и при недоступной
+		// текущей котировке занижает баланс, хотя сам счёт в плюсе.
 		var ps []broker.Position
 		if p, err := d.br.Positions(); err == nil {
-			ps = p // порядок: сначала позиции — для оценки стоимости при расчёте баланса
+			ps = p // порядок: сначала позиции — для расчёта вложенных средств
 		} else if resp.Error == "" {
 			resp.Error = err.Error()
 		}
 		if bal, err := d.br.Balance(); err == nil {
-			resp.Balance = bal + d.positionMarketValue(ps)
+			balance := bal // свободные средства
+			// Вложенные: для лонгов — сумма покупки (кол-во × средняя цена входа),
+			// для шортов — залоговая маржа (стоимость позиции / плечо).
+			for _, p := range ps {
+				switch {
+				case p.Qty > 0:
+					balance += float64(p.Qty) * p.AvgPrice
+				case p.Qty < 0:
+					balance += -float64(p.Qty) * p.AvgPrice / d.engLeverage()
+				}
+			}
+			// Зарезервированные активными заявками на покупку «в работе».
+			if d.eng != nil {
+				balance += d.eng.Reserved()
+			}
+			resp.Balance = balance
+			// «По рынку» — полная стоимость счёта по текущим котировкам
+			// (свободные + рыночная стоимость позиций). Разница с депозитом —
+			// нереализованная прибыль/убыток портфеля.
+			resp.MarketValue = bal + d.positionMarketValue(ps)
 		} else if resp.Error == "" {
 			resp.Error = err.Error()
 		}

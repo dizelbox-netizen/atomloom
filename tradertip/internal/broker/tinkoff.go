@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/russianinvestments/invest-api-go-sdk/investgo"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
+
+	"tradertip/internal/datacenter"
 )
 
 // Эндпоинты Т-Инвестиций (см. https://tinkoff.github.io/investAPI/url_difference/).
@@ -24,12 +26,14 @@ const sandboxPayInRub = 1_000_000
 
 // TinkoffConfig — параметры подключения к Т-Инвестициям.
 type TinkoffConfig struct {
-	Token         string // API-токен (никогда не хардкодить)
-	Endpoint      string // EndpointSandbox или EndpointProd
-	AccountID     string // пусто → авто-выбор/открытие счёта
-	Watchlist     []Ref  // бумаги, которыми занимается движок
-	FigiCache     string // путь к файлу кэша figi→{figi,lot,step} (пусто → без кэша)
-	FigiCacheSave bool   // перезаписывать кэш при изменении
+	Token         string  // API-токен (никогда не хардкодить)
+	Endpoint      string  // EndpointSandbox или EndpointProd
+	AccountID     string  // пусто → авто-выбор/открытие счёта
+	Watchlist     []Ref   // бумаги, которыми занимается движок
+	FigiCache     string  // путь к файлу кэша figi→{figi,lot,step} (пусто → без кэша)
+	FigiCacheSave bool    // перезаписывать кэш при изменении
+	RPS           float64 // лимит запросов/сек к API (0 → без лимита). Защита от
+	// burst при параллельной загрузке свечей по всему списку.
 }
 
 // Tinkoff — реализация Broker поверх официального SDK Т-Инвестиций.
@@ -43,6 +47,8 @@ type Tinkoff struct {
 	operations  *investgo.OperationsServiceClient
 	sandboxSvc  *investgo.SandboxServiceClient
 	marketData  *investgo.MarketDataServiceClient
+
+	limiter *datacenter.RateLimiter // контроль RPS рыночных запросов (nil → нет)
 
 	mu     sync.RWMutex
 	figis  map[string]figiInfo
@@ -94,6 +100,9 @@ func NewTinkoff(ctx context.Context, cfg TinkoffConfig) (*Tinkoff, error) {
 		operations:  client.NewOperationsServiceClient(),
 		sandboxSvc:  client.NewSandboxServiceClient(),
 		marketData:  client.NewMarketDataServiceClient(),
+	}
+	if cfg.RPS > 0 {
+		t.limiter = datacenter.NewRateLimiter(cfg.RPS)
 	}
 	for _, r := range cfg.Watchlist {
 		t.pairs[r.Ticker] = r
@@ -159,6 +168,19 @@ func (t *Tinkoff) Name() string {
 		return "tinkoff (песочница)"
 	}
 	return "tinkoff (боевой)"
+}
+
+// Live — работает ли подключение с реальным (боевым) счётом Т-Инвестиций,
+// а не с песочницей. Используется при выборе источника данных по умолчанию.
+func (t *Tinkoff) Live() bool { return !t.sandbox }
+
+// waitRateLimit сериализует рыночные запросы к API под контроль RPS
+// (token bucket). nil-лимитер — без ограничения.
+func (t *Tinkoff) waitRateLimit(ctx context.Context) error {
+	if t.limiter == nil {
+		return nil
+	}
+	return t.limiter.Wait(ctx)
 }
 
 func (t *Tinkoff) accounts() ([]Account, error) {
@@ -261,6 +283,9 @@ func (t *Tinkoff) Lot(ticker string) int {
 func (t *Tinkoff) Quote(ticker string) (Quote, error) {
 	info, err := t.figiFor(ticker)
 	if err != nil {
+		return Quote{}, ErrNoLiveQuote
+	}
+	if err := t.waitRateLimit(context.Background()); err != nil {
 		return Quote{}, ErrNoLiveQuote
 	}
 	ob, err := t.marketData.GetOrderBook(info.figi, 1)

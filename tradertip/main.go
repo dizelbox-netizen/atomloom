@@ -70,6 +70,7 @@ func main() {
 	portfolioPath := flag.String("portfolio", "", "путь к файлу локального хранилища портфеля и депозита (пусто → data/<аккаунт>/portfolio.json)")
 
 	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
+	dataSource := flag.String("data-source", "auto", "источник рыночных данных (свечи для индикаторов): moex | tinkoff | auto (по умолч. auto: Т-Инвестиции на реальном счёте, иначе MOEX)")
 	token := flag.String("token", "", "API-токен Т-Инвестиций (приоритет над файлом)")
 	tokenFile := flag.String("token-file", "token", "путь к локальному файлу с API-токеном Т-Инвестиций")
 	account := flag.String("account", "", "идентификатор счёта Т-Инвестиций (пусто → авто-выбор/новый в песочнице)")
@@ -129,7 +130,7 @@ func main() {
 	avoidSideways := flag.Bool("avoid-sideways", true, "не входить в новых лонг/шорт при режиме рынка «боковик» (режим РАСПОЗНАЁТСЯ по котировке)")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
 	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
-	minPositionRub := flag.Float64("min-position-rub", 15000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
+	minPositionRub := flag.Float64("min-position-rub", 1000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
 
 	// ⏱ Блок внутридневной торговли (максимальный выход до закрытия дня).
 	// Включён по умолчанию — робот торгует в течение дня и к закрытию максимально
@@ -349,6 +350,7 @@ func main() {
 			br, err = broker.NewTinkoff(ctx, broker.TinkoffConfig{
 				Token: tok, Endpoint: endpoint, AccountID: *account,
 				Watchlist: refs, FigiCache: figiCacheFile, FigiCacheSave: true,
+				RPS: *rps,
 			})
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -361,6 +363,15 @@ func main() {
 			os.Exit(2)
 		}
 	}
+
+	// Источник рыночных данных (свечи для индикаторов и дашборда): MOEX ISS по
+	// умолчанию; при реальной торговле по токену (--data-source auto) — Т-Инвестиции.
+	src, srcName := resolveDataSource(*dataSource, br, client)
+	if src == nil {
+		fmt.Fprintln(os.Stderr, srcName)
+		os.Exit(2)
+	}
+	fmt.Printf("Источник рыночных данных: %s\n", srcName)
 
 	engCfg := EngineConfig{
 		TakeProfit:         *takeProfit,
@@ -614,7 +625,7 @@ func main() {
 			if err := eng.SyncWorking(ctx); err != nil {
 				log.Printf("[main] синхронизация заявок брокера: %v", err)
 			}
-			go runTrade(ctx, client, ind, stocks, eng,
+			go runTrade(ctx, src, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		}
 		// Для графической оболочки иной порт по умолчанию, чтобы не конфликтовать
@@ -623,14 +634,18 @@ func main() {
 		if *guiFlag && !flagSet("addr") {
 			appAddr = "127.0.0.1:8090"
 		}
-		d := newDashboard(stocks, client, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
+		d := newDashboard(stocks, src, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
-		// Отдельный клиент для графика истории: не делит rate-limiter с циклом опроса,
-		// поэтому /api/history не «голодает» и окно графика заполняется быстро даже при
-		// опросе всех бумаг каждые --refresh секунд.
-		d.SetHistoryClient(moex.New(20 * time.Second))
+		// Отдельный источник для графика истории: для MOEX — свежий клиент, не делящий
+		// rate-limiter с циклом опроса (иначе /api/history «голодает»); для Т-Инвестиций —
+		// тот же брокерский источник.
+		if _, isMoex := src.(*moex.Client); isMoex {
+			d.SetHistoryClient(moex.New(20 * time.Second))
+		} else {
+			d.SetHistoryClient(src)
+		}
 		// Каждую закрытую сделку движок передаёт дашборду: она уходит в SSE-поток
 		// ("trade") и в метрики сессии "/metrics".
 		if eng != nil {
@@ -668,7 +683,7 @@ func main() {
 		if err := eng.SyncWorking(ctx); err != nil {
 			log.Printf("[main] синхронизация заявок брокера: %v", err)
 		}
-		runTrade(ctx, client, ind, stocks, eng,
+		runTrade(ctx, src, ind, stocks, eng,
 			time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		return
 	}
@@ -691,7 +706,7 @@ func main() {
 			go func() {
 				defer wg.Done()
 				outs[i].ticker, outs[i].name = s.Ticker, s.Name
-				candles, err := client.Candles(ctx, s.Ticker, 1440, from, time.Now())
+				candles, err := src.Candles(ctx, s.Ticker, 1440, from, time.Now())
 				if err != nil {
 					outs[i].label = "ошибка: " + err.Error()
 					return
@@ -778,7 +793,7 @@ func main() {
 	// с интервалом --interval и глубиной --history (для сравнения внутридневной
 	// и длинной торговли).
 	if *backtestBasketFlag {
-		bsp := loadBasketStocks(ctx, client, stocks, *interval, *daysBack)
+		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack)
 		fmt.Printf("%s──▣─ Корзинный бэктест по правилам движка (%d бумаг, интервал %d мин, %d дней)%s\n",
 			colorYellow, len(bsp), *interval, *daysBack, colorReset)
 
@@ -829,7 +844,7 @@ func main() {
 		if *sweepStocks > 0 && len(slist) > *sweepStocks {
 			slist = slist[:*sweepStocks]
 		}
-		all := loadBasketStocks(ctx, client, slist, *interval, *daysBack)
+		all := loadBasketStocks(ctx, src, slist, *interval, *daysBack)
 		if len(all) == 0 {
 			fmt.Println("Свип: нет данных для бэктеста.")
 			return

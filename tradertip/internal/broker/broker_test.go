@@ -63,3 +63,28 @@ func TestGenOrderIDValidUUID(t *testing.T) {
 		}
 	}
 }
+
+// tinkoffInterval: известные интервалы маппятся точно, незнакомые — на час.
+func TestTinkoffInterval(t *testing.T) {
+	cases := []struct {
+		min  int
+		want pb.CandleInterval
+	}{
+		{1, pb.CandleInterval_CANDLE_INTERVAL_1_MIN},
+		{5, pb.CandleInterval_CANDLE_INTERVAL_5_MIN},
+		{10, pb.CandleInterval_CANDLE_INTERVAL_10_MIN},
+		{15, pb.CandleInterval_CANDLE_INTERVAL_15_MIN},
+		{30, pb.CandleInterval_CANDLE_INTERVAL_30_MIN},
+		{60, pb.CandleInterval_CANDLE_INTERVAL_HOUR},
+		{120, pb.CandleInterval_CANDLE_INTERVAL_2_HOUR},
+		{240, pb.CandleInterval_CANDLE_INTERVAL_4_HOUR},
+		{1440, pb.CandleInterval_CANDLE_INTERVAL_DAY},
+		{7, pb.CandleInterval_CANDLE_INTERVAL_HOUR}, // нестандартный → час
+	}
+	for _, c := range cases {
+		got, _ := tinkoffInterval(c.min)
+		if got != c.want {
+			t.Errorf("tinkoffInterval(%d) = %v, want %v", c.min, got, c.want)
+		}
+	}
+}

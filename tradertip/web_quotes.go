@@ -185,12 +185,20 @@ func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) 
 				free = 0
 			}
 			resp.FreeCapital = free
-			resp.Deposit = bal // равен «свободному капиталу»; ниже добавляем стоимость позиций
+			resp.Deposit = bal // равен «свободному капиталу»; ниже добавляем вложенные средства
 		}
 		if ps, err := d.br.Positions(); err == nil {
 			resp.Positions = toMainPositions(ps)
-			// Депозит = свободный капитал + рыночная стоимость позиций (по текущим котировкам).
-			resp.Deposit += d.positionMarketValue(ps)
+			// Депозит = свободные средства + вложенные в позиции (по цене покупки,
+			// не по рыночной — чтобы недоступная котировка не занижала депозит).
+			for _, p := range ps {
+				switch {
+				case p.Qty > 0:
+					resp.Deposit += float64(p.Qty) * p.AvgPrice
+				case p.Qty < 0:
+					resp.Deposit += -float64(p.Qty) * p.AvgPrice / d.engLeverage()
+				}
+			}
 		}
 		_ = json.NewEncoder(w).Encode(resp)
 		return

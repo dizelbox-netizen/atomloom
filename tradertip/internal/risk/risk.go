@@ -52,7 +52,7 @@ type State struct {
 	Day           time.Time // дата (по МСК), к которой относятся показатели дня
 	DayStart      float64   // капитал на старте дня
 	DayPnL        float64   // дневная просадка/прибыль, доля от DayStart
-	Halted        bool      // робот остановлен до конца дня
+	Halted        bool      // робот остановлен; снимается, когда капитал снова выше порога
 	HaltReason    string
 	OpenPositions int // число открытых позиций (контроль лимита портфеля)
 }
@@ -108,6 +108,12 @@ func (e *Engine) Update(equity float64, now time.Time) State {
 		e.st.Halted = true
 		e.st.HaltReason = fmt.Sprintf("дневной лимит просадки: %.2f%% (порог -%.0f%%)",
 			e.st.DayPnL*100, e.cfg.MaxDailyLoss*100)
+	} else if e.st.Halted {
+		// Капитал вернулся выше порога — размораживаем робота. Circuit breaker
+		// самовосстанавливается по ходу дня, а не лачится до конца дня из-за одного
+		// провала (например, транзиентного искажения оценки капитала).
+		e.st.Halted = false
+		e.st.HaltReason = ""
 	}
 	return e.st
 }

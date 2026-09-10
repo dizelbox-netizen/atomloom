@@ -116,3 +116,30 @@ func TestDayCircuitBreaker(t *testing.T) {
 		t.Fatal("в новый день робот должен возобновить торговлю")
 	}
 }
+
+func TestDayCircuitBreakerRecovers(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MaxDailyLoss = 0.03
+	e := New(cfg)
+	e.Update(100_000, at(10, 5))
+	// Просадка 4% — circuit breaker включился.
+	st := e.Update(96_000, at(14, 0))
+	if !st.Halted {
+		t.Fatal("просадка 4% должна остановить робота")
+	}
+	if r := e.CanEnter(at(14, 5)); r.Allow {
+		t.Fatal("вход должен быть запрещён во время просадки, got:", r.Reason)
+	}
+	// Капитал восстановился до просадки 1% (ниже порога) — робот размораживается.
+	st = e.Update(99_000, at(14, 30))
+	if st.Halted {
+		t.Fatal("при восстановлении капитала выше порога робот должен возобновить торговлю")
+	}
+	if r := e.CanEnter(at(14, 35)); !r.Allow {
+		t.Fatal("после восстановления капитала вход должен быть разрешён, got:", r.Reason)
+	}
+	// Снова ушли в просадку 4% — робот опять остановлен.
+	if st := e.Update(96_000, at(15, 0)); !st.Halted {
+		t.Fatal("вторичная просадка должна снова остановить робота")
+	}
+}

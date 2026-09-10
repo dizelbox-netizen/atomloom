@@ -11,15 +11,14 @@ import (
 	"sync"
 	"time"
 	"tradertip/internal/model"
-	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
-func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{},
+func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
-	quotes := fetchAllQuotes(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct)
+	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct)
 	posList, err := e.br.Positions()
 	if err != nil {
 		log.Printf("[engine] позиции: %v", err)
@@ -56,6 +55,9 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 		e.prevTrendOK[q.Ticker] = q.TrendOK
 		e.prevHTFOK[q.Ticker] = q.HTFOK
 		e.prevHTFDown[q.Ticker] = q.HTFDown
+		if q.Price > 0 {
+			e.prevPrice[q.Ticker] = q.Price // последняя известная рыночная цена
+		}
 	}
 	e.mu.Unlock()
 
@@ -85,10 +87,19 @@ func (e *Engine) Cycle(ctx context.Context, client *moex.Client, ind interface{}
 	// При этом они всё ещё на счёте и учитываются в общем капитале для просадки.
 	reserved := e.Reserved()
 	// Капитал = свободные + стоимость позиций — для учёта дневной просадки.
+	// Позицию без текущей котировки оцениваем по последней известной цене
+	// (prevPrice), а не в 0: транзиентный сбой котировки не должен превращаться
+	// в фантомную дневную просадку и останавливать робота.
 	holdings := 0.0
+	e.mu.Lock()
 	for t, qty := range pos {
-		holdings += float64(qty) * priceBy[t]
+		price := priceBy[t]
+		if price <= 0 {
+			price = e.prevPrice[t]
+		}
+		holdings += float64(qty) * price
 	}
+	e.mu.Unlock()
 	e.rk.Update(free+holdings, now)
 	canEnter := e.rk.CanEnter(now)
 	// Средства, реально доступные для новых заявок: из свободных вычитаем
@@ -582,7 +593,7 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 // Возвращает skip=true, если создавать заявку не нужно. Может изменять action:
 // для продажи при «доборе» корректирует Shares.
 
-func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
+func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int, minStopPct float64) []Quote {
 
 	quotes := make([]Quote, len(stocks))
@@ -598,14 +609,14 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 		wg.Add(1)
 		go func(i int, s Stock) {
 			defer wg.Done()
-			candles, err := client.Candles(ctx, s.Ticker, interval, from, time.Now())
+			candles, err := src.Candles(ctx, s.Ticker, interval, from, time.Now())
 			if err != nil {
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Priority: s.Priority, Error: err.Error()}
 				return
 			}
 			var htfCloses []float64
 			if useHTF {
-				if daily, derr := client.Candles(ctx, s.Ticker, 1440, htfFrom, time.Now()); derr == nil {
+				if daily, derr := src.Candles(ctx, s.Ticker, 1440, htfFrom, time.Now()); derr == nil {
 					htfCloses = make([]float64, len(daily))
 					for j, d := range daily {
 						htfCloses[j] = d.Close
@@ -621,7 +632,7 @@ func fetchAllQuotes(ctx context.Context, client *moex.Client, ind interface{},
 
 // runTrade — автоторговый цикл: каждые refresh делает Cycle до отмены ctx.
 
-func runTrade(ctx context.Context, client *moex.Client, ind interface{}, stocks []Stock, e *Engine,
+func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []Stock, e *Engine,
 	refresh time.Duration, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	log.Printf("[engine] автоторговля запущена: брокер %s, цикл %v", e.br.Name(), refresh)
@@ -632,7 +643,7 @@ func runTrade(ctx context.Context, client *moex.Client, ind interface{}, stocks 
 			return
 		default:
 		}
-		e.Cycle(ctx, client, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+		e.Cycle(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
 		select {
 		case <-ctx.Done():
 			log.Printf("[engine] остановка")
