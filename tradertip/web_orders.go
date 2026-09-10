@@ -29,12 +29,18 @@ type orderView struct {
 	PfAvg      float64 `json:"pfAvg,omitempty"`      // средняя цена покупки тикера в портфеле
 	DeltaTotal float64 `json:"deltaTotal,omitempty"` // дельта общей суммы (цена заявки − портфель) × кол-во
 	DeltaPct   float64 `json:"deltaPct,omitempty"`   // относительная дельта к портфельной цене, %
+	// ProtectPct — настроенная надбавка защитной продажи (доля): показывается в бейдже
+	// защитной заявки, когда pfAvg недоступен на живом счёте.
+	ProtectPct float64 `json:"protectPct,omitempty"`
 }
 
-func enrichOrders(orders []*PendingOrder, positions []Position) []*orderView {
+func enrichOrders(orders []*PendingOrder, positions []Position, protectPct float64) []*orderView {
 	out := make([]*orderView, 0, len(orders))
 	for _, p := range orders {
 		v := &orderView{PendingOrder: p}
+		if p.Protect {
+			v.ProtectPct = protectPct
+		}
 		if p.Price > 0 {
 			avg := avgFor(positions, p.Ticker)
 			if avg > 0 {
@@ -73,11 +79,18 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 		resp.Pending = d.eng.PendingOrders()
 		// Новейшие заявки — сверху; исполненные старше минуты скрываем из списка
 		// (в памяти движка и в журнале они остаются — просто не отдаются в UI).
+		// Среднюю цену тикера для столбца «Портфель» берём из источника истины: на живом
+		// счёте — из API брокера (portfolio.json может не содержать позицию), иначе из
+		// локального портфеля.
 		var positions []Position
-		if d.pf != nil {
+		if d.liveBroker() {
+			if ps, err := d.br.Positions(); err == nil {
+				positions = toMainPositions(ps)
+			}
+		} else if d.pf != nil {
 			positions = d.pf.Snapshot()
 		}
-		resp.Orders = enrichOrders(recentOrders(d.eng.Orders(), time.Now()), positions)
+		resp.Orders = enrichOrders(recentOrders(d.eng.Orders(), time.Now()), positions, d.eng.ProtectPct())
 	}
 	if d.jn != nil {
 		resp.Recent = cleanEvents(d.jn.Snapshot(), 25)

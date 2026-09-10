@@ -118,9 +118,9 @@
       <table class="table tt-table mb-0">
         <thead><tr>
           <th>Тикер</th><th>Сигнал</th><th class="text-end">Скор</th><th>Режим</th><th class="text-end">Волат</th>
-          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th><th>Действие</th>
+          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th>
         </tr></thead>
-        <tbody id="prepBody"><tr><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
+        <tbody id="prepBody"><tr><td colspan="8"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
       </table>
     </div>
   </div>
@@ -703,10 +703,6 @@ async function loadMarket(){
       const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
       const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
                    : (p.action==="держать"?"":"wait");
-      // Кнопка «Купить» — только для ГОТОВОЙ рекомендации покупки (в т.ч. в торговые
-      // часы): вне торговых часов сервер гасит сигнал в «держать», и заявка по
-      // рекомендации не предлагается.
-      const showBtn = !!p.ticker && p.action==="купить" && p.ready;
       const tr=document.createElement("tr");
       tr.innerHTML =
         `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
@@ -716,8 +712,7 @@ async function loadMarket(){
         `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
         `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
         `<td class="text-end">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
-        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`+
-        (showBtn?`<td><button class="btn btn-success btn-sm buybtn" data-buy="${p.ticker}" data-price="${p.buyLimit||p.price||""}">Купить</button></td>`:"<td></td>");
+        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`;
       tb.appendChild(tr);
     }
   }catch(e){ met.textContent="недоступно"; }
@@ -995,8 +990,14 @@ async function loadOrders(){
             `${sign}${fmtNum(Math.abs(it.deltaTotal))} ₽</td>`;
         }
         const dirlabel = it.short ? "ШОРТ" : (it.isBuy ? "ПОКУПКА" : "ПРОДАЖА");
+        // Защитная лимитная продажа после покупки — помечаем бейджем, чтобы отличать
+        // её от обычной заявки (движок такую заявку не снимает по времени).
+        // Процент надбавки защитной продажи: из портфельной средней цены, если она
+        // доступна, иначе — из настроенного --protect-pct (pfAvg может не быть на живом счёте).
+        const pc = it.pfAvg ? ((it.price/it.pfAvg-1)*100) : (it.protectPct? it.protectPct*100 : 0);
+        const protectBadge = it.protect ? ` <span class="badge" style="background:#0a7d3c">🛡 защита +${fmtNum(pc)}%</span>` : "";
         html += `<tr class="ordrow ${st}">`+
-          `<td><span class="dir ${cls}">${dirlabel}</span></td>`+
+          `<td><span class="dir ${cls}">${dirlabel}</span>${protectBadge}</td>`+
           `<td><b>${it.ticker}</b></td>`+
           `<td class="text-end">${it.shares}</td>`+
           `<td class="text-end">${fmtNum(it.price)} ₽</td>`+

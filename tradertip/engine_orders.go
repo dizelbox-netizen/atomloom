@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"time"
 	"tradertip/internal/broker"
 )
@@ -47,12 +48,17 @@ func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
 }
 
 // workingFor возвращает первую «в работе»/«частично исполнена» заявку по тикеру
-// и направлению с биржевым OrderID (или nil).
+// и направлению с биржевым OrderID (или nil). ЗАЩИТНЫЕ продажи (Protect) пропускаются:
+// это отдельная категория заявок, и дедупликация обычных входов/выходов их игнорирует
+// (иначе висящая защитная продажа «покрывала бы позицию» и проглатывала реальные выходы).
 
 func (e *Engine) workingFor(ticker string, isBuy bool) *PendingOrder {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, p := range e.pending {
+		if p.Protect {
+			continue
+		}
 		if p.Ticker == ticker && p.IsBuy == isBuy &&
 			(p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
 			return p
@@ -184,6 +190,13 @@ func (e *Engine) expireWorking(ctx context.Context, now time.Time) {
 	kept := make([]*PendingOrder, 0, len(e.pending))
 	for _, p := range e.pending {
 		if (p.Status != statusWorking && p.Status != statusPartial) || p.OrderID == "" {
+			kept = append(kept, p)
+			continue
+		}
+		// Защитные лимитные продажи НЕ снимаем по времени и не трогаем на рубеже дня:
+		// они держатся до срабатывания (+ProtectPct) или до выхода из позиции (см. place/
+		// ensureProtects). Отменяются только по стоп-лоссу и другим выходам.
+		if p.Protect {
 			kept = append(kept, p)
 			continue
 		}
@@ -606,12 +619,26 @@ func (e *Engine) SyncWorking(ctx context.Context) error {
 		}
 		existing[o.ID] = true
 		e.nextOrdID++
-		e.pending = append(e.pending, &PendingOrder{
+		po := &PendingOrder{
 			ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
 			Ticker: o.Ticker, IsBuy: o.IsBuy, Shares: o.Shares, Price: o.Price,
 			Reason: "заявка в работе на счёте", Status: mapStatus(o.Status),
 			OrderID: o.ID, Updated: time.Now(),
-		})
+		}
+		// После рестарта защитная лимитная продажа снова приходит из брокера как обычная
+		// заявка. Восстанавливаем её признак: если это лимитная продажа по цене ≈ цене
+		// входа × (1+ProtectPct) текущей длинной позиции — это защитный тейк-профит, и его
+		// движок не должен снимать по времени и мешать дедупликации настоящих выходов.
+		if !o.IsBuy && e.cfg.ProtectTake && e.cfg.ProtectPct > 0 {
+			if lp := e.ledger[o.Ticker]; lp != nil && lp.qty > 0 && lp.avg > 0 && o.Price > 0 {
+				target := lp.avg * (1 + e.cfg.ProtectPct)
+				if math.Abs(o.Price-target)/target < 0.002 {
+					po.Protect = true
+					po.Reason = "защитный тейк-профит (восстановлено после рестарта)"
+				}
+			}
+		}
+		e.pending = append(e.pending, po)
 		added++
 		log.Printf("[engine] синхронизирована заявка %s: %s %d шт (%s)", o.ID, arrow(o.IsBuy), o.Shares, o.Ticker)
 	}
@@ -677,9 +704,17 @@ func (e *Engine) livePriceLift(a Action) Action {
 // фиксируется со статусом ошибки).
 
 func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
-	// Живые bid/offer (L1): дотаскиваем лимитную цену до лучшей биржевой цены,
-	// если расчётный прогноз не пересекает реальный спред (см. livePriceLift).
-	a = e.livePriceLift(a)
+	// Защитная продажа «лежит» в стакане ВЫШЕ рынка — её цену НЕ тянем к живой котировке
+	// (иначе она опустилась бы до best bid и тут же исполнилась). Обычные заявки — лифтим.
+	if !a.Protect {
+		a = e.livePriceLift(a)
+	}
+	// Обычная продажа = выход из позиции (стоп-лосс, тейк-профит, сигнал, ребаланс, рез):
+	// снимаем висящую защитную продажу по этой бумаге, чтобы она не сработала по
+	// уже закрываемой позиции.
+	if !a.IsBuy && !a.Protect {
+		e.cancelProtects(a.Ticker, "выход из позиции — защитная продажа снята")
+	}
 	debugf("создаю заявку на %s %s %d шт по %.2f (причина: %s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 	// Блок исполнения: цена исполнения с учётом спреда/скольжения и комиссия.
 	fill, fung := e.cost.TotalCost(a.Price, a.Shares, a.IsBuy)
@@ -699,7 +734,10 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		e.record(a, ref, statusError, "", errText)
 		log.Printf("[engine] ошибка %s %s: %v", arrow(a.IsBuy), a.Ticker, err)
 		e.jn.Add(ent)
-		e.noteOrderError(a)
+		// Сбой защитной продажи не считается ошибкой входа и не паузит новые покупки.
+		if !a.Protect {
+			e.noteOrderError(a)
+		}
 		return err
 	}
 	// Успешное размещение — сбрасываем счётчик подряд идущих ошибок (восстановление).
@@ -754,6 +792,7 @@ func (e *Engine) record(a Action, ref *PendingOrder, st, brokerID, errMsg string
 		ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
 		Ticker: a.Ticker, IsBuy: a.IsBuy, Short: a.Short, Shares: a.Shares, Price: a.Price,
 		Reason: a.Reason, Status: st, OrderID: brokerID, ErrMsg: errMsg, Updated: time.Now(),
+		Protect: a.Protect,
 	}
 	e.pending = append(e.pending, po)
 	return po

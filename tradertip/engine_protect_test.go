@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"math"
+	"testing"
+	"time"
+
+	"tradertip/internal/broker"
+	"tradertip/internal/execution"
+)
+
+// mkProtectEngine создаёт движок с включённой защитной продажей и бумажным фейковым
+// брокером (защита активна проверяется в отдельном тесте; здесь тестируем логику
+// работы с самими заявками, не гейт по типам брокера).
+func mkProtectEngine() *Engine {
+	return NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015},
+		&fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+}
+
+// protectOrder добавляет во внутренний список движка «в работе» защитную продажу.
+func protectOrder(e *Engine, ticker string) *PendingOrder {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.nextOrdID++
+	p := &PendingOrder{
+		ID: "p-ord", Created: time.Now(), Updated: time.Now().Add(-time.Hour), // «висела» час
+		Ticker: ticker, IsBuy: false, Shares: 100, Price: 101.5,
+		Reason: "защитный тейк-профит +1.5%", Status: statusWorking, OrderID: "p-oid",
+		Protect: true,
+	}
+	e.pending = append(e.pending, p)
+	return p
+}
+
+func TestProtectTarget(t *testing.T) {
+	e := mkProtectEngine()
+	if got := e.protectTarget(100); math.Abs(got-101.5) > 1e-9 {
+		t.Fatalf("protectTarget(100) = %.6f, want ≈101.5", got)
+	}
+}
+
+// Защитная заявка не участвует в дедупликации обычных продаж: workingFor её не видит.
+func TestWorkingForSkipsProtect(t *testing.T) {
+	e := mkProtectEngine()
+	protectOrder(e, "SBER")
+	if w := e.workingFor("SBER", false); w != nil {
+		t.Fatalf("workingFor не должен видеть защитную продажу, нашёл %+v", w)
+	}
+}
+
+// expireWorking не снимает защитные заявки по времени, даже если они «висят» час.
+func TestExpireWorkingKeepsProtect(t *testing.T) {
+	e := mkProtectEngine()
+	protectOrder(e, "SBER")
+	e.expireWorking(context.Background(), time.Now())
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	found := false
+	for _, p := range e.pending {
+		if p.Protect && p.Ticker == "SBER" && p.Status == statusWorking {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("защитная заявка должна остаться в работе после expireWorking")
+	}
+}
+
+// cancelProtects снимает защитные заявки через брокера и помечает их «отменена».
+func TestCancelProtects(t *testing.T) {
+	fb := &fakeBroker{}
+	e := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	protectOrder(e, "SBER")
+	e.cancelProtects("SBER", "стоп-лосс")
+	if fb.cancels != 1 {
+		t.Fatalf("брокер должен был отменить 1 заявку, отменил %d", fb.cancels)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.pending) != 1 || e.pending[0].Status != statusCanceled {
+		t.Fatalf("защитная заявка должна быть помечена «отменена», got %+v", e.pending)
+	}
+}
+
+// protectActive выключен у неподходящего брокера (не Т-Инвестиций): на бумажном
+// портфеле/фейке защитную продажу не ставим (она бы исполнилась мгновенно).
+func TestProtectActiveGatedByBroker(t *testing.T) {
+	e := mkProtectEngine()
+	if e.protectActive() {
+		t.Fatal("protectActive должен быть false для не-Тинькофф брокера (бумажный портфель)")
+	}
+	// Выключение конфигом тоже блокирует.
+	e2 := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0}, &fakeBroker{}, nil, nil, execution.CostModel{}, false)
+	if e2.protectActive() {
+		t.Fatal("protectActive должен быть false при ProtectPct==0")
+	}
+}

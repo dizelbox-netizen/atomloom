@@ -329,7 +329,7 @@ func TestEnrichOrders(t *testing.T) {
 		{ID: "s1", Ticker: "SBER", IsBuy: false, Shares: 10, Price: 245}, // дешевле портфеля на −5 × 10 = −50 ₽
 		{ID: "b2", Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 300},   // нет в портфеле — без дельты
 	}
-	out := enrichOrders(orders, positions)
+	out := enrichOrders(orders, positions, 0.015)
 
 	if len(out) != 3 {
 		t.Fatalf("ожидали 3 заявки, получили %d", len(out))
