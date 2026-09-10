@@ -511,6 +511,16 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		if e.regimeOn && q.SizeFactor > 0 {
 			shares = int(float64(shares) * q.SizeFactor)
 		}
+		// Мягкий режим-фильтр «боковика»: если вход в боковике всё же допустим (входы
+		// не запрещены AvoidSideways), режем размер в RangeFactor раз или не входим вовсе
+		// (RangeFactor==0). По живым данным боковик убыточен, поэтому уменьшаем риск туда.
+		if e.cfg.RangeGuard && q.Regime == "боковик" {
+			if e.cfg.RangeFactor <= 0 {
+				shares = 0
+			} else if e.cfg.RangeFactor < 1 {
+				shares = int(float64(shares) * e.cfg.RangeFactor)
+			}
+		}
 		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
 		if e.ad != nil {
 			if sc := e.ad.scale(); sc < 1 {
@@ -560,6 +570,14 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 		shares, why := e.rk.ShortSize(q.Price, stopDist, free, deposit)
 		if e.regimeOn && q.SizeFactor > 0 {
 			shares = int(float64(shares) * q.SizeFactor)
+		}
+		// Мягкий режим-фильтр «боковика» для шорта (зеркально): режем размер/не входим.
+		if e.cfg.RangeGuard && q.Regime == "боковик" {
+			if e.cfg.RangeFactor <= 0 {
+				shares = 0
+			} else if e.cfg.RangeFactor < 1 {
+				shares = int(float64(shares) * e.cfg.RangeFactor)
+			}
 		}
 		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
 		if e.ad != nil {

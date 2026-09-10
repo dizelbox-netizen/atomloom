@@ -206,3 +206,26 @@ func TestApplyRiskToBuyRoundsToLot(t *testing.T) {
 // TestManualOrderPlacesViaBroker проверяет ручную заявку из веб-интерфейса:
 // она выставляется через брокера (API), попадает в список заявок движка со
 // статусом исполнения и валидирует количество.
+
+// Мягкий режим-фильтр «боковика» в applyRiskToBuy: в режиме «боковик» размер входа
+// режется в RangeFactor раз (0.4), а при RangeFactor=0 вход отменяется вовсе.
+func TestApplyRiskToBuyRangeCutsSize(t *testing.T) {
+	q := mkQuote("SBER", 100, 90, 0, strategy.Buy) // стоп ~10%
+	q.Regime = "боковик"
+	mk := func(factor float64) *Engine {
+		return &Engine{cfg: EngineConfig{RangeGuard: true, RangeFactor: factor},
+			rk: risk.New(risk.DefaultConfig()), br: &fakeBroker{}, regimeOn: true}
+	}
+	full := applyRiskToBuy(mk(1.0), Action{Ticker: "SBER", IsBuy: true}, []Quote{q}, 50000, 100000).Shares
+	cut := applyRiskToBuy(mk(0.4), Action{Ticker: "SBER", IsBuy: true}, []Quote{q}, 50000, 100000).Shares
+	skip := applyRiskToBuy(mk(0.0), Action{Ticker: "SBER", IsBuy: true}, []Quote{q}, 50000, 100000).Shares
+	if full <= 0 {
+		t.Fatalf("ожидали положительный размер без урезания, получили %d", full)
+	}
+	if cut <= 0 || float64(cut) > 0.51*float64(full) {
+		t.Fatalf("ожидали размер в боковике ~0.4 от %d (40%%), получили %d", full, cut)
+	}
+	if skip != 0 {
+		t.Fatalf("при RangeFactor=0 вход в боковике должен быть отменён, получили %d", skip)
+	}
+}

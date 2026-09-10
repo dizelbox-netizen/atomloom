@@ -663,3 +663,33 @@ func TestQuoteTraceDesc(t *testing.T) {
 		t.Fatalf("без traceSignal traceDesc должен быть пустым, получено: %q", got)
 	}
 }
+
+// Мягкий режим-фильтр «боковика» (RangeGuard): когда входы в боковике разрешены
+// (AvoidSideways=false), в режиме «боковик» требуем повышенный балл RangeMinScore.
+// Слабый вход (Score<RangeMinScore) не открываем, сильный — открываем; вне боковика
+// порог не применяется; RangeGuard=false — гейт выключен.
+func TestDecideRangeGuardMinScore(t *testing.T) {
+	base := mkQuote("SBER", 100, 0, 0, strategy.Buy) // Score=0.5
+	lo := base
+	lo.Regime = "боковик" // Score 0.5 < RangeMinScore 0.65
+	hi := base
+	hi.Regime = "боковик"
+	hi.Score = 0.8 // >= порога
+	trend := base
+	trend.Regime = "тренд"
+
+	cfg := EngineConfig{MaxShare: 0.2, AvoidSideways: false, RangeGuard: true, RangeMinScore: 0.65}
+	if acts := decide(cfg, []Quote{lo}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("в боковике слабый вход (0.5 < 0.65) не должен проходить, получили %+v", acts)
+	}
+	if acts := decide(cfg, []Quote{hi}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("в боковике сильный вход (0.8 >= 0.65) должен проходить, получили %d", len(acts))
+	}
+	if acts := decide(cfg, []Quote{trend}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("в тренде порог боковика не должен применяться, получили %d", len(acts))
+	}
+	// RangeGuard=false → гейт выключен, слабый балл проходит.
+	if acts := decide(EngineConfig{MaxShare: 0.2, RangeGuard: false, RangeMinScore: 0.65}, []Quote{lo}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("без RangeGuard слабый вход не должен блокироваться, получили %d", len(acts))
+	}
+}

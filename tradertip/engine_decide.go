@@ -329,6 +329,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[режим] вход %s отклонён: рынок в боковике — направленности нет", q.Ticker)
 				continue
 			}
+			// Мягкий режим-фильтр «боковика»: если входы в боковике разрешены, требуем
+			// повышенный балл (по живым данным в боковике входы убыточны).
+			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore {
+				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
+				continue
+			}
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore).
 			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
@@ -408,6 +414,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Режим «боковик»: направленности нет — новые шорты не открываем.
 			if cfg.AvoidSideways && q.Regime == "боковик" {
 				debugf("[режим] шорт %s отклонён: рынок в боковике — направленности нет", q.Ticker)
+				continue
+			}
+			// Мягкий режим-фильтр «боковика» для шорта: повышенный порог балла (по модулю).
+			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && -q.Score < cfg.RangeMinScore {
+				debugf("[режим] шорт %s отклонён: боковик — score=%.2f слабее повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				continue
 			}
 			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.

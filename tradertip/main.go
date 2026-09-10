@@ -127,7 +127,13 @@ func main() {
 	regimeFlag := flag.Bool("regime", true, "учитывать режим рынка (тренд/боковик/волатильность)")
 	// 🛑 Качество входов: не открывать новые позиции в «боковике» (режим рынка с
 	// минимальной направленностью — там входы чаще всего сливаются шумом и спредом).
-	avoidSideways := flag.Bool("avoid-sideways", true, "не входить в новых лонг/шорт при режиме рынка «боковик» (режим РАСПОЗНАЁТСЯ по котировке)")
+	avoidSideways := flag.Bool("avoid-sideways", false, "не входить в новых лонг/шорт при режиме рынка «боковик» (режим РАСПОЗНАЁТСЯ по котировке)")
+	// 🎚 Мягкий режим-фильтр «боковика»: когда входы в боковике разрешены (avoid-sideways=false),
+	// по живым данным боковик убыточен (−6557 ₽ против +1202 ₽ в «волатильности») — поэтому
+	// режем размер входа в RangeFactor раз и требуем балл не ниже RangeMinScore.
+	rangeGuard := flag.Bool("range-guard", true, "в режиме «боковик» резать размер входа и требовать выше порог балла (работает, когда входы в боковике не запрещены avoid-sideways)")
+	rangeFactor := flag.Float64("range-factor", 0.4, "множитель размера входа в режиме «боковик» (0.4 = 40 %); 0 — не входить вовсе")
+	rangeMinScore := flag.Float64("range-min-score", 0.65, "повышенный порог балла композита для входа в режиме «боковик» (0 — не повышать)")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
 	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
 	minPositionRub := flag.Float64("min-position-rub", 1000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
@@ -402,6 +408,9 @@ func main() {
 		KnifePct:           *knifePct,
 		MaxVol:             *maxVol,
 		AvoidSideways:      *avoidSideways,
+		RangeGuard:         *rangeGuard,
+		RangeFactor:        *rangeFactor,
+		RangeMinScore:      *rangeMinScore,
 		MinPositionValue:   *minPositionRub,
 		AfterLossCooldown:  *afterLossCooldown,
 		MinEntryScore:      *minScore,
