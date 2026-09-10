@@ -56,6 +56,7 @@ type BasketParams struct {
 	// настраивать на прибыль (все по умолчанию выключены). Кворум/вето композита
 	// сюда не выносятся — они приходят вместе со стратегией ind (NewComposite).
 	RVOLMin      float64 // RVOL-подтверждение входов: относительный объём (сумма последних 5 баров к предыдущим 5) >= порога; 0 — выкл
+	MinScore     float64 // мин. балл композита для НОВЫХ входов (лонга и шорта по модулю); 0 — выкл
 	MaxPositions int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
 	MaxShorts    int     // лимит одновременных шортов; 0 — без ограничения
 	Rebalance    bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
@@ -395,6 +396,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			continue
 		}
 		if st.qty == 0 && sig == strategy.Buy && sc > 0 {
+			// Мин. балл композита для входа (как MinEntryScore движка): отсекаем слабые.
+			if p.MinScore > 0 && sc < p.MinScore {
+				continue
+			}
 			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
 				continue
 			}
@@ -457,6 +462,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		// Открытие шорта: сильная рекомендация продажи (Score<0) без позиции.
 		if st.qty == 0 && sig == strategy.Sell && sc < 0 && p.Short {
+			// Мин. балл композита для шорта (по модулю) — отсекаем слабые рекомендации.
+			if p.MinScore > 0 && sc > -p.MinScore {
+				continue
+			}
 			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
 				continue
 			}

@@ -825,6 +825,8 @@ func main() {
 			SellBias:      *sellBuffer,
 			Cooldown:      cooldownBars,
 			TrendBars:     *btTrend,
+			RVOLMin:       *rvol,
+			MinScore:      *minScore,
 			Regime:        *regimeFlag,
 			Short:         *shortFlag,
 			Leverage:      *shortLeverage,
