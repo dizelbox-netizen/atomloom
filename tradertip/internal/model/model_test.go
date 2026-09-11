@@ -72,20 +72,32 @@ func TestAnalyzerBiasAndRebuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAnalyzer: %v", err)
 	}
-	// Пустой анализатор — без смещения.
+	// Пустой анализатор — без смещения и без «чистой» оценки сетапа сетью.
 	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5)}); b != 0 {
 		t.Fatalf("без сделок смещение 0, got %.3f", b)
 	}
-	// Только прибыльные сделки → положительное смещение после обучения.
+	if e := a.NetEdge(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5)}); e != 0 {
+		t.Fatalf("без сделок NetEdge 0, got %.3f", e)
+	}
+	// Только прибыльные сделки → положительное смещение и положительная оценка сети
+	// по такому же сетапу (опыт подсказывает: покупать выгодно).
 	a.Rebuild([]trades.Trade{mkWin("SBER"), mkWin("SBER")})
-	if b := a.Bias(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5)}); b <= 0 {
+	feat := Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5), Strats: indVector(0.5)}
+	if b := a.Bias(feat); b <= 0 {
 		t.Fatalf("прибыльный опыт даёт положительное смещение, got %.3f", b)
+	}
+	if e := a.NetEdge(feat); e <= 0 {
+		t.Fatalf("прибыльный опыт даёт положительный NetEdge, got %.3f", e)
 	}
 	// Убыточные — отрицательное.
 	a2, _ := NewAnalyzer("")
 	a2.Rebuild([]trades.Trade{mkLoss("GAZP"), mkLoss("GAZP")})
-	if b := a2.Bias(Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Ind: indVector(0.5)}); b >= 0 {
+	feat2 := Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Ind: indVector(0.5), Strats: indVector(0.5)}
+	if b := a2.Bias(feat2); b >= 0 {
 		t.Fatalf("убыточный опыт даёт отрицательное смещение, got %.3f", b)
+	}
+	if e := a2.NetEdge(feat2); e >= 0 {
+		t.Fatalf("убыточный опыт даёт отрицательный NetEdge, got %.3f", e)
 	}
 }
 
@@ -189,14 +201,14 @@ func TestTrainOnMagnitude(t *testing.T) {
 // TestVecFilterFeatures — показатели-фильтры входа раскладываются по правильным индексам
 // входного вектора с корректным масштабированием (RVOL/нож в диапазон, булевы → 0/1).
 func TestVecFilterFeatures(t *testing.T) {
-	if NIn != 31 {
-		t.Fatalf("после добавления фильтров ожидали NIn=31, got %d", NIn)
+	if NIn != 31+nStrats {
+		t.Fatalf("после добавления стратегий ожидали NIn=%d, got %d", 31+nStrats, NIn)
 	}
 	if idxHTFDown != nInd+16 {
 		t.Fatalf("неверная раскладка индексов: nInd=%d idxHTFDown=%d (ожидали %d)", nInd, idxHTFDown, nInd+16)
 	}
-	if idxHTFDown != NIn-1 {
-		t.Fatalf("idxHTFDown должен быть последним входом: NIn=%d idxHTFDown=%d", NIn, idxHTFDown)
+	if idxHTFDown != NIn-1-nStrats {
+		t.Fatalf("idxHTFDown должен предшествовать блоку стратегий: NIn=%d idxHTFDown=%d nStrats=%d (ожидали %d)", NIn, idxHTFDown, nStrats, NIn-1-nStrats)
 	}
 	a, _ := NewAnalyzer("")
 	x := a.vec(Features{

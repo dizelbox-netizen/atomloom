@@ -143,7 +143,7 @@ func TestEntryIndicatorsInTrade(t *testing.T) {
 	eng.prevHTFOK["SBER"] = true
 	eng.prevHTFDown["SBER"] = false
 	eng.mu.Unlock()
-	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", time.Now())
+	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now())
 
 	// К моменту закрытия рынок изменился — но в сделке должны остаться входные признаки.
 	eng.mu.Lock()
@@ -156,7 +156,7 @@ func TestEntryIndicatorsInTrade(t *testing.T) {
 	eng.prevHTFOK["SBER"] = false
 	eng.prevHTFDown["SBER"] = true
 	eng.mu.Unlock()
-	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", time.Now())
+	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", "", nil, time.Now())
 
 	all, err := sts.All()
 	if err != nil {

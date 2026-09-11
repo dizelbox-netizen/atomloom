@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"time"
 	"tradertip/internal/strategy"
 )
@@ -22,6 +23,31 @@ func signalLabel(s strategy.Signal) string {
 	return string(s)
 }
 
+// orEmpty возвращает s, либо запасной вариант, если s пуст.
+func orEmpty(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+// stratsLine — сила стратегий как отсортированная строка «имя ±балл» (для --debug).
+func stratsLine(m map[string]float64) string {
+	names := make([]string, 0, len(m))
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var s string
+	for i, n := range names {
+		if i > 0 {
+			s += " "
+		}
+		s += fmt.Sprintf("%s %+.2f", n, m[n])
+	}
+	return s
+}
+
 // clampScore — ограничение балла в [-1, 1] (как в Cycle при смещениях моделью/новостями).
 func clampScore(v float64) float64 {
 	if v > 1 {
@@ -31,6 +57,28 @@ func clampScore(v float64) float64 {
 		return -1
 	}
 	return v
+}
+
+// strongestOpposite — сила самого сильного ПРОТИВОПОЛОЖНОГО сигнала среди стратегий
+// набора (q.StratsMap: «имя → балл», положительный — бычий, отрицательный — медвежий).
+// Для лонга (wantBuy=true) ищет самые медвежьи стратегии (score<0) и возвращает |score|;
+// для шорта (wantBuy=false) — самые бычьи (score>0) и возвращает сам score. Стратегия,
+// выбранная как рекомендация (q.Strategy), исключается. Возвращает 0, если противоположных
+// сигналов нет. Поиск силы сопротивления композиту: композит может быть слабым усреднением
+// конфликтующих стратегий, и вход против заметного противоположного сигнала — рискованный.
+func strongestOpposite(q *Quote, wantBuy bool) float64 {
+	best := 0.0
+	for name, s := range q.StratsMap {
+		if name == q.Strategy {
+			continue
+		}
+		if wantBuy && s < 0 && -s > best {
+			best = -s
+		} else if !wantBuy && s > 0 && s > best {
+			best = s
+		}
+	}
+	return best
 }
 
 // traceDesc строит расшифровку решения по этапам (для --debug): показывает цепочку
@@ -48,11 +96,11 @@ func (q Quote) traceDesc(final strategy.Signal) string {
 	if q.traceBlocked {
 		blocked = "тикер БЛОКИРОВАН (устойчиво убыточный)"
 	}
-	return fmt.Sprintf("этапы: 1)индикаторы(композит 14): %s балл=%.3f → "+
+	return fmt.Sprintf("этапы: 1)стратегии(сработала: %s): %s балл=%.3f → "+
 		"2)нейросеть сделок: bias=%+.3f (балл→%.3f) → "+
 		"3)новостная сеть: bias=%+.3f (балл→%.3f) → "+
 		"4)адаптация: %s → итог: %s балл=%.3f",
-		signalLabel(q.traceSignal), s0,
+		orEmpty(q.Strategy, "нет"), signalLabel(q.traceSignal), s0,
 		q.traceModel, s1,
 		q.traceNews, s2,
 		blocked,
@@ -234,11 +282,25 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 
 		// Сигнал продажи — только по бумагам в наличии.
 		if held > 0 && sig == strategy.Sell {
-			// Защита прибыли (StockHero «Minimum Profit»): по разворотному сигналу выходим
-			// только если позиция уже в прибыли после издержек; убыточной даём дожить до
-			// стопа/трейлинга, а не режем раньше времени.
-			if cfg.GuardExitProfit && avgp[q.Ticker] > 0 && q.Price <= avgp[q.Ticker]*hurdle {
-				continue
+			// Политика выхода по разворотному сигналу — «полоса» вокруг точки входа, чтобы
+			// не резать победителей на шуме и не тащить убыток до широкого стопа:
+			//   - прибыль ещё не созрела (ниже MinExitProfit) → сигнал игнорируем, даём
+			//     победителю доехать до тейка/контроля прибыли (вчерашние +0.2–0.6% — не то,
+			//     что нужно фиксировать);
+			//   - убыток превысил EarlyExitLoss → выходим РАНО, не дожидаясь полного стопа.
+			if avgp[q.Ticker] > 0 {
+				ret := q.Price/avgp[q.Ticker] - 1 // нереализованная доходность позиции
+				// Ранний выход из явного убытка (до того, как он доедет до широкого стопа).
+				if cfg.EarlyExitLoss > 0 && ret <= -cfg.EarlyExitLoss {
+					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+						Price: q.SellLimit, Reason: fmt.Sprintf("ранний выход по сигналу (убыток %.1f%%)", ret*100)})
+					continue
+				}
+				// Победа ещё не созрела — не режем на шуме.
+				if cfg.MinExitProfit > 0 && ret < cfg.MinExitProfit {
+					continue
+				}
+				// Здесь ret >= MinExitProfit (при MinExitProfit>0): фиксируем созревшую победу.
 			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
 				Price: q.SellLimit, Reason: "сигнал продажи"})
@@ -310,10 +372,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Сигнал покупки при шорте = закрытие шорта (выкупаем заёмные бумаги).
 			if sig == strategy.Buy {
-				// Защита прибыли шорта: закрывать по разворотному сигналу только в прибыли
-				// (падение цены ниже входа с учётом издержек); иначе ждём стоп шорта.
-				if cfg.GuardExitProfit && avgp[q.Ticker] > 0 && q.Price >= avgp[q.Ticker]/hurdle {
-					continue
+				// Та же «полоса» выхода, зеркально для шорта: не покрывать на шуме, пока
+				// прибыль не созрела (MinExitProfit), а при убытке сверх EarlyExitLoss —
+				// покрывать рано вместо полного стопа шорта.
+				if avgp[q.Ticker] > 0 {
+					ret := avgp[q.Ticker]/q.Price - 1 // нереализованная доходность шорта (прибыль при падении цены)
+					if cfg.EarlyExitLoss > 0 && ret <= -cfg.EarlyExitLoss {
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+							Price: q.BuyLimit, Reason: fmt.Sprintf("раннее покрытие шорта (убыток %.1f%%)", ret*100)})
+						continue
+					}
+					if cfg.MinExitProfit > 0 && ret < cfg.MinExitProfit {
+						continue
+					}
 				}
 				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
 					Price: q.BuyLimit, Reason: "закрытие шорта по сигналу покупки"})
@@ -340,6 +411,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
 				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
 				continue
+			}
+			// «Конфликт-вето»: не входим, если хоть одна стратегия набора даёт противоположный
+			// сигнал заметной силы (композит может быть слабым усреднением конфликта — лонг с
+			// сильным медвежьим сигналом другой стратегии это «покупка падающего ножа»).
+			if cfg.ContradictThr > 0 {
+				if opp := strongestOpposite(q, true); opp >= cfg.ContradictThr {
+					debugf("[конфликт] лонг %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, cfg.ContradictThr)
+					continue
+				}
 			}
 			// Адаптивная обратная связь: не входим в устойчиво убыточные бумаги.
 			if cfg.BlockedTickers[q.Ticker] {
@@ -402,7 +482,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
 			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
-				Price: q.BuyLimit, Reason: "сигнал покупки"})
+				Price: q.BuyLimit, Reason: "сигнал покупки",
+				Strategy: q.Strategy, Strats: q.Strats})
 			continue
 		}
 
@@ -425,6 +506,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore {
 				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
 				continue
+			}
+			// «Конфликт-вето» для шорта (зеркало лонга): не шортиро, если хоть одна
+			// стратегия набора даёт противоположный (бычий) сигнал заметной силы.
+			if cfg.ContradictThr > 0 {
+				if opp := strongestOpposite(q, false); opp >= cfg.ContradictThr {
+					debugf("[конфликт] шорт %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, cfg.ContradictThr)
+					continue
+				}
 			}
 			// Адаптивная обратная связь: не открываем шорт по устойчиво убыточным бумагам.
 			if cfg.BlockedTickers[q.Ticker] {
@@ -483,7 +572,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
 			}
 			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Short: true, Shares: shares,
-				Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи"})
+				Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи",
+				Strategy: q.Strategy, Strats: q.Strats})
 		}
 	}
 	return acts

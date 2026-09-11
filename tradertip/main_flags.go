@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"tradertip/internal/strategy"
 )
 
 // Файл main_flags.go — вспомогательные функции работы с флагами/конфигом:
@@ -39,4 +41,51 @@ func readDates(path string) []string {
 		out = append(out, ln)
 	}
 	return out
+}
+
+// strategyFlagSet строит map «имя стратегии → включена» по флагам --strategy
+// (включить только перечисленные) и --no-strategy (исключить перечисленные).
+// Пустые оба флага → nil (все стратегии включены). Неизвестные имена игнорируются.
+func strategyFlagSet(include, exclude string) map[string]bool {
+	valid := func(n string) bool {
+		for _, v := range strategy.NameSet() {
+			if v == n {
+				return true
+			}
+		}
+		return false
+	}
+	var inc, exc []string
+	for _, n := range strings.Split(include, ",") {
+		n = strings.TrimSpace(n)
+		if n != "" && valid(n) {
+			inc = append(inc, n)
+		} else if n != "" {
+			fmt.Fprintf(os.Stderr, "предупреждение: неизвестная стратегия %q — игнорирую\n", n)
+		}
+	}
+	for _, n := range strings.Split(exclude, ",") {
+		n = strings.TrimSpace(n)
+		if n != "" && valid(n) {
+			exc = append(exc, n)
+		}
+	}
+	if len(inc) > 0 {
+		m := make(map[string]bool, len(inc))
+		for _, n := range inc {
+			m[n] = true
+		}
+		return m
+	}
+	if len(exc) > 0 {
+		m := make(map[string]bool)
+		for _, n := range strategy.NameSet() {
+			m[n] = true
+		}
+		for _, n := range exc {
+			delete(m, n)
+		}
+		return m
+	}
+	return nil
 }

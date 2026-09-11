@@ -49,6 +49,9 @@ type Features struct {
 	TrendOK bool    // тренд-фильтр разрешал новый лонг
 	HTFOK   bool    // старший ТФ восходящий (разрешал лонг)
 	HTFDown bool    // старший ТФ нисходящий (разрешал шорт)
+	// Strats — сила каждой стратегии набора (порядок strategy.defaultOrder), ≈[-1,1].
+	// Сеть учится, какие стратегии предсказывают прибыльный/убыточный исход сделки.
+	Strats []float64
 }
 
 // Analyzer объединяет статистику и нейросеть; потокобезопасен.
@@ -101,6 +104,9 @@ const (
 	idxTrendOK = nInd + 14 // x[28] — тренд-фильтр разрешал лонг
 	idxHTFOK   = nInd + 15 // x[29] — старший ТФ восходящий
 	idxHTFDown = nInd + 16 // x[30] — старший ТФ нисходящий
+	// Сила каждой стратегии набора.
+	idxStrats = idxHTFDown + 1 // x[31..40] — сила стратегий (strategy.NStrategies)
+	nStrats   = 10             // сколько стратегий в наборе (см. strategy.NStrategies)
 )
 
 // vec строит признаковый вектор из карточки (для MLP). Статистика читается через
@@ -141,6 +147,10 @@ func (a *Analyzer) vec(f Features) [NIn]float64 {
 	x[idxTrendOK] = b2f(f.TrendOK)
 	x[idxHTFOK] = b2f(f.HTFOK)
 	x[idxHTFDown] = b2f(f.HTFDown)
+	// Сила стратегий набора (порядок strategy.defaultOrder).
+	for i := 0; i < nStrats && i < len(f.Strats); i++ {
+		x[idxStrats+i] = clamp(f.Strats[i], -1, 1)
+	}
 	return x
 }
 
@@ -163,6 +173,28 @@ func (a *Analyzer) Bias(f Features) float64 {
 	netBias := (out - 0.5) * 2
 	// статистика — «быстрый» сигнал, сеть — «медленный»; в сумме не выходим за ±1.
 	return 0.7*statBias + 0.3*netBias
+}
+
+// NetEdge — «чистая» оценка нейросети для КОНКРЕТНОГО набора признаков входа
+// (какие индикаторы, фильтры и какие из 10 стратегий сработали прямо сейчас), без
+// подмешивания пер-тикерной статистики: (прогноз − 0.5)·2 ∈ [−1, 1], где
+//
+//	+1 — модель уверена, что подобные входы были прибыльны, −1 — убыточны,
+//	0  — нейтрально (или модель ещё ничего не видела, nTr==0).
+//
+// Используется движком для риск-ориентированной аллокации: уверенные сетапы
+// получают больше капитала, сомнительные — меньше (см. ModelFactor в Cycle).
+func (a *Analyzer) NetEdge(f Features) float64 {
+	if !a.Enabled() {
+		return 0
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.nTr == 0 {
+		return 0
+	}
+	out := a.net.predict(a.vec(f))
+	return (out - 0.5) * 2
 }
 
 // Learn добавляет одну закрытую сделку: обновляет статистику и делает один
@@ -205,7 +237,8 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 			// метка — нормализованная ВЕЛИЧИНА прибыли сделки.
 			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort,
 				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
-				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown}
+				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown,
+				Strats: t.EntryStrats}
 			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
 				f.Weekday = entry.Weekday()
 			}
@@ -213,7 +246,11 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 		}
 	}
 	a.stats = st
-	a.nTr += len(tradesList)
+	// Модель заново обучилась на полном списке tradesList, поэтому число
+	// «просмотренных» сделок — ровно len(tradesList), а НЕ накопление: иначе при
+	// каждом фоновом переобучении (каждые 5 мин) счётчик раздувался бы до сотен
+	// тысяч, не отражая реального количества сделок.
+	a.nTr = len(tradesList)
 	if a.path != "" {
 		_ = a.saveLocked()
 	}
@@ -328,6 +365,9 @@ func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
 	x[idxTrendOK] = b2f(f.TrendOK)
 	x[idxHTFOK] = b2f(f.HTFOK)
 	x[idxHTFDown] = b2f(f.HTFDown)
+	for i := 0; i < nStrats && i < len(f.Strats); i++ {
+		x[idxStrats+i] = clamp(f.Strats[i], -1, 1)
+	}
 	return x
 }
 
@@ -335,8 +375,9 @@ func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
 
 const (
 	learnRate     = 0.05
-	rebuildEpochs = 3
-	saveEvery     = 8 // сохраняться каждые N онлайн-сделок
+	rebuildEpochs = 6    // эпох дообучения на всей истории (фоновое «вспоминание»)
+	saveEvery     = 8    // сохраняться каждые N онлайн-сделок
+	wd            = 1e-4 // L2-затухание весов (регуляризация против переобучения)
 )
 
 type persisted struct {

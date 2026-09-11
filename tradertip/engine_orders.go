@@ -160,7 +160,7 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 		// Заявка «в работе» перешла в исполненную — фиксируем факт покупки/продажи
 		// для учёта P/L (в place учитываются только сразу исполнившиеся заявки).
 		if (internal == statusFilled || internal == statusPartial) && !wasFilled && p.Shares > 0 {
-			e.applyFill(p.Ticker, p.IsBuy, p.Shares, p.Price, 0, p.Reason, time.Now())
+			e.applyFill(p.Ticker, p.IsBuy, p.Shares, p.Price, 0, p.Reason, p.Strategy, p.Strats, time.Now())
 		}
 		if internal != st {
 			log.Printf("[engine] заявка %s %s %s: %s", p.Ticker, arrow(p.IsBuy), p.OrderID, internal)
@@ -763,7 +763,7 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		if fillPrice <= 0 {
 			fillPrice = a.Price
 		}
-		e.applyFill(a.Ticker, a.IsBuy, o.Shares, fillPrice, fung, a.Reason, time.Now())
+		e.applyFill(a.Ticker, a.IsBuy, o.Shares, fillPrice, fung, a.Reason, a.Strategy, a.Strats, time.Now())
 	}
 	e.record(a, ref, st, brokerID, "")
 	log.Printf("[engine] %s %s %d шт → %s (заявка %s)", arrow(a.IsBuy), a.Ticker, a.Shares, st, brokerID)
@@ -792,7 +792,7 @@ func (e *Engine) record(a Action, ref *PendingOrder, st, brokerID, errMsg string
 		ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
 		Ticker: a.Ticker, IsBuy: a.IsBuy, Short: a.Short, Shares: a.Shares, Price: a.Price,
 		Reason: a.Reason, Status: st, OrderID: brokerID, ErrMsg: errMsg, Updated: time.Now(),
-		Protect: a.Protect,
+		Protect: a.Protect, Strategy: a.Strategy, Strats: a.Strats,
 	}
 	e.pending = append(e.pending, po)
 	return po

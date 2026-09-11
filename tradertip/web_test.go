@@ -13,6 +13,7 @@ import (
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
+	"tradertip/internal/model"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
@@ -209,6 +210,38 @@ func TestPrepListIntradayEntryBlocked(t *testing.T) {
 	}
 }
 
+// TestPrepListModelAndStrats — разворачиваемая деталь «подготовки заявок» несёт
+// конкретные значения стратегий и рекомендации нейросети сделок по текущему сетапу.
+func TestPrepListModelAndStrats(t *testing.T) {
+	m, err := model.NewAnalyzer("") // без сохранения, модель «включена»
+	if err != nil {
+		t.Fatalf("NewAnalyzer: %v", err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetModel(m)
+
+	q := mq("SBER", strategy.Buy, 0.8)
+	q.StratsMap = map[string]float64{"композит": 0.6, "пробой-ретест": 0.4, "отскок-уровень": -0.1}
+	q.Strategy = "композит"
+	q.traceModel = 0.3
+	q.traceEdge = 0.4
+	q.traceNews = -0.1
+
+	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
+	// Стратегии переносятся «как есть».
+	if len(p.StratsMap) != 3 || p.Strategy != "композит" {
+		t.Fatalf("стратегии не перенесены, got %+v", p.StratsMap)
+	}
+	// Модель включена → рекомендация по сетапу заполнена из trace-полей.
+	if !p.ModelOn || p.ModelBias != 0.3 || p.ModelEdge != 0.4 {
+		t.Fatalf("оценка модели не заполнена, got %+v", p)
+	}
+	// Новостной блок в этом движке не подключён → фон off, но след новостей не появляется.
+	if p.NewsOn {
+		t.Fatalf("новостной фон не должен быть включён, got %+v", p)
+	}
+}
+
 // TestRoundToLot проверяет округление количества до кратного лоту — безопасное
 // и для покупки, и для продажи (вниз).
 func TestRoundToLot(t *testing.T) {
@@ -380,7 +413,7 @@ func TestQuoteChgPct(t *testing.T) {
 		{Open: 100, Close: 100, High: 101, Low: 99, Volume: 100, Begin: base},
 		{Open: 100, Close: 110, High: 111, Low: 99, Volume: 200, Begin: base.Add(time.Hour)},
 	}
-	q := baseQuote(ind, s, candles, 0.005, 0.005, 0, 0, nil, 0)
+	q := baseQuote(ind, s, candles, 0.005, 0.005, 0, 0, nil, 0, strategy.MTFCandles{})
 	if q.Price != 110 {
 		t.Fatalf("Price = %.2f, ожидали 110", q.Price)
 	}
@@ -406,6 +439,10 @@ func TestDashboardHandlerRoutes(t *testing.T) {
 		{"/analytics", "text/html", `<!DOCTYPE`},
 		{"/docs", "text/html", `<!DOCTYPE`},
 		{"/assets/custom.css", "text/css", ""},
+		{"/api/orders", "application/json", `"status"`},
+		{"/api/market", "application/json", `"prep"`},
+		{"/api/model", "application/json", `"enabled"`},
+		{"/api/news", "application/json", `"enabled"`},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest("GET", c.path, nil)

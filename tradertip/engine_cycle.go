@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 	"tradertip/internal/model"
+	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
@@ -18,7 +19,7 @@ import (
 func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
-	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct)
+	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440)
 	posList, err := e.br.Positions()
 	if err != nil {
 		log.Printf("[engine] позиции: %v", err)
@@ -48,6 +49,8 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	for _, q := range quotes {
 		e.prevRegime[q.Ticker] = q.Regime
 		e.prevInd[q.Ticker] = append([]float64(nil), q.Indicators...)
+		e.prevStrats[q.Ticker] = append([]float64(nil), q.Strats...)
+		e.prevStrat[q.Ticker] = q.Strategy
 		e.prevVol[q.Ticker] = q.Volatility
 		e.prevScore[q.Ticker] = q.Score
 		e.prevRvol[q.Ticker] = q.RVOL
@@ -127,79 +130,16 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		}
 		q.traceSignal = q.Raw
 		q.traceScore = q.Score
-	}
-
-	// Самообучаемый анализатор: добавляет смещение к рекомендациям на основе
-	// исторического опыта (положительный опыт → покупки чуть увереннее, негативный →
-	// перестраховка). При сильном положительном смещении может усилить «держать» до
-	// «покупать»; противоположные сигналы не переворачивает.
-	if e.model != nil && e.model.Enabled() {
-		for i := range quotes {
-			q := &quotes[i]
-			if q.Error != "" || q.Price <= 0 {
-				continue
-			}
-			// Для бумаг, где возможен шорт (включён и нет позиции, сырой сигнал —
-			// продажа), модель оценивает направление с учётом шорта: у неё отдельные
-			// веса на признаке IsShort, чтобы учитывать опыт сделок в обе стороны.
-			b := e.model.Bias(model.Features{
-				Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
-				Regime: q.Regime, Weekday: now.Weekday(),
-				IsShort: e.ShortEnabled() && q.Raw == strategy.Sell && q.Held == 0,
-				// Фильтры входа — те же, что фиксируются в сделке при открытии позиции.
-				Rvol: q.RVOL, DropPct: q.DropPct,
-				TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
-			})
-			q.traceModel = b // для трассировки решения (см. traceDesc)
-			q.Score += 0.2 * b
-			if q.Score > 1 {
-				q.Score = 1
-			} else if q.Score < -1 {
-				q.Score = -1
-			}
-			if b > 0.45 && q.Score > 0.2 && q.Raw != strategy.Sell {
-				debugf("[модель] %s: положительный опыт усиливает до ПОКУПКИ (bias %+.2f)", q.Ticker, b)
-				q.Raw = strategy.Buy // модель усиливает рекомендацию до покупки
-			} else if b < -0.45 && q.Raw == strategy.Buy {
-				debugf("[модель] %s: негативный опыт придерживает покупку (bias %+.2f)", q.Ticker, b)
-				q.Raw = strategy.Hold // негативный опыт — придержать покупку
-			} else if e.ShortEnabled() && b < -0.45 && q.Raw != strategy.Sell && q.Held == 0 {
-				debugf("[модель] %s: сильный негативный опыт → рекомендация шорта (bias %+.2f)", q.Ticker, b)
-				q.Raw = strategy.Sell // сильный негативный опыт — рекомендация шорта
-			}
+		// Детализация по стратегиям: какая сработала и с какой силой (для --debug).
+		if debugEnabled && len(q.StratsMap) > 0 {
+			debugf("[стратегии] %s: %s | сработала: %s | причина: %s", q.Ticker, stratsLine(q.StratsMap), q.Strategy, q.Reason)
 		}
 	}
 
-	// Анализатор новостного фона: добавляет к баллу бумаги небольшое смещение по
-	// текущим новостям (позитив → чуть увереннее, негатив → перестраховка). Только
-	// очень сильный негатив может придержать покупку (Buy→Hold); сигналы в
-	// противоположные НЕ переворачиваются.
-	if e.news != nil && e.news.Enabled() {
-		for i := range quotes {
-			q := &quotes[i]
-			if q.Error != "" || q.Price <= 0 {
-				continue
-			}
-			b := e.news.Bias(q.Ticker)
-			q.traceNews = b // для трассировки решения (см. traceDesc)
-			if b == 0 {
-				continue
-			}
-			q.Score += 0.15 * b
-			if q.Score > 1 {
-				q.Score = 1
-			} else if q.Score < -1 {
-				q.Score = -1
-			}
-			if debugEnabled && (b > 0.25 || b < -0.25) {
-				debugf("[новости] %s: смещение балла %+.2f (score → %.2f)", q.Ticker, b, q.Score)
-			}
-			if b < -0.45 && q.Raw == strategy.Buy {
-				debugf("[новости] %s: сильный негативный фон придерживает покупку (bias %+.2f)", q.Ticker, b)
-				q.Raw = strategy.Hold // сильный негативный новостной фон — придержать покупку
-			}
-		}
-	}
+	// Самообучаемый анализатор и новостной фон: применяем их смещения к котировкам.
+	// Общие методы — те же для движка и web-дашборда (см. applyModelToQuotes/applyNewsToQuotes).
+	e.applyModelToQuotes(quotes, now)
+	e.applyNewsToQuotes(quotes)
 
 	// Скользящий стоп «не в минус»: стоп движется только вверх за ценой — прибыльные
 	// позиции «защёлкивают» прибыль и не скатываются в минус. Нижняя граница MinStopPct
@@ -615,16 +555,122 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 // Возвращает skip=true, если создавать заявку не нужно. Может изменять action:
 // для продажи при «доборе» корректирует Shares.
 
+// applyModelToQuotes применяет к котировкам смещение самообучаемой модели сделок
+// (гибрид пер-тикерного опыта 70% + нейросеть 30%): на основе накопленного опыта сеть
+// отвечает «стоит ли покупать сейчас по этому сетапу» — положительный опыт усиливает
+// до покупки, негативный придерживает/разворачивает в шорт. Дополнительно проставляет
+// ModelFactor (риск-ориентированный размер входа) и traceModel/traceEdge для UI.
+// ЕДИНАЯ точка вызова для движка (Cycle) и web-дашборда (refreshOnce): иначе в карточках
+// дашборда «Нейросеть сделок» всегда показывала бы +0.00 (признаки не считались).
+func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
+	if e.model == nil || !e.model.Enabled() {
+		return
+	}
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		// Для бумаг, где возможен шорт (включён и нет позиции, сырой сигнал — продажа),
+		// модель оценивает направление с учётом шорта: у неё отдельные веса на признаке
+		// IsShort, чтобы учитывать опыт сделок в обе стороны.
+		feats := model.Features{
+			Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
+			Regime: q.Regime, Weekday: now.Weekday(),
+			IsShort: e.ShortEnabled() && q.Raw == strategy.Sell && q.Held == 0,
+			// Фильтры входа — те же, что фиксируются в сделке при открытии позиции.
+			Rvol: q.RVOL, DropPct: q.DropPct,
+			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
+			// Сила каждой стратегии — сеть учится, какие стратегии прибыльны.
+			Strats: q.Strats,
+		}
+		// b — гибрид для смещения балла и вердикта; edge — «чистая» оценка сети сетапа.
+		b := e.model.Bias(feats)
+		edge := e.model.NetEdge(feats)
+		q.ModelFactor = clampM(1+edge, 0.25, 1.5) // edge ∈ [−1,1] → фактор ~[0.25,1.5]
+		q.traceModel = b                          // для трассировки решения (см. traceDesc)
+		q.traceEdge = edge                        // «чистая» оценка сети сетапа — для UI/логов
+		q.Score += 0.2 * b
+		if q.Score > 1 {
+			q.Score = 1
+		} else if q.Score < -1 {
+			q.Score = -1
+		}
+		if b > 0.45 && q.Score > 0.2 && q.Raw != strategy.Sell {
+			debugf("[модель] %s: положительный опыт усиливает до ПОКУПКИ (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
+			q.Raw = strategy.Buy // модель усиливает рекомендацию до покупки
+		} else if b < -0.3 && q.Raw == strategy.Buy {
+			debugf("[модель] %s: негативный опыт придерживает покупку (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
+			q.Raw = strategy.Hold // негативный опыт — придержать покупку
+		} else if e.ShortEnabled() && b < -0.3 && q.Raw != strategy.Sell && q.Held == 0 {
+			debugf("[модель] %s: сильный негативный опыт → рекомендация шорта (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
+			q.Raw = strategy.Sell // сильный негативный опыт — рекомендация шорта
+		}
+	}
+}
+
+// applyNewsToQuotes применяет к котировкам смещение новостного фона (позитив → чуть
+// увереннее, сильный негатив придерживает покупку; сигналы в противоположные не
+// переворачиваются). Единая точка для движка и web-дашборда.
+func (e *Engine) applyNewsToQuotes(quotes []Quote) {
+	if e.news == nil || !e.news.Enabled() {
+		return
+	}
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		b := e.news.Bias(q.Ticker)
+		q.traceNews = b // для трассировки решения (см. traceDesc)
+		if b == 0 {
+			continue
+		}
+		q.Score += 0.15 * b
+		if q.Score > 1 {
+			q.Score = 1
+		} else if q.Score < -1 {
+			q.Score = -1
+		}
+		if debugEnabled && (b > 0.25 || b < -0.25) {
+			debugf("[новости] %s: смещение балла %+.2f (score → %.2f)", q.Ticker, b, q.Score)
+		}
+		if b < -0.45 && q.Raw == strategy.Buy {
+			debugf("[новости] %s: сильный негативный фон придерживает покупку (bias %+.2f)", q.Ticker, b)
+			q.Raw = strategy.Hold // сильный негативный новостной фон — придержать покупку
+		}
+	}
+}
+
+// fetchAllQuotes параллельно грузит свечи по всем бумагам и считает Quote для каждой.
+// useMTF — дополнительно догружать три таймфрейма (дневной/15м/5м) для трёхшагового
+// «пробоя-ретеста» (breakout.EvaluateMTF); в этом случае дневную выборку берём из
+// MTF-пути, чтобы не качать 1440 дважды при активном старшем ТФ.
 func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int, minStopPct float64) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int, minStopPct float64, useMTF bool) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := time.Now().AddDate(0, 0, -daysBack)
-	// Старший таймфрейм: дневные свечи за ~400 дней (достаточно для длинной SMA).
+	// «Пробой-ретест» работает только по закрытию вчерашнего дня и нужен лишь в первые
+	// 30 минут торговой сессии: вне окна выключаем стратегию и не качаем лишние ТФ.
+	inWindow := breakoutWindow(time.Now())
+	if set, ok := ind.(*strategy.Set); ok {
+		set.SetBreakoutWindow(inWindow)
+	}
+	useMTF = useMTF && inWindow
 	useHTF := htfBars > 0 && interval < 1440
-	htfFrom := time.Time{}
+	// MTF-окна: дневные — за ~6 дней (нужен вчерашний завершённый бар), внутридневные
+	// 15м/5м — за ~3 дня (закрытие за границей + ретест + разворотная свеча).
+	mtfDailyFrom := time.Now().AddDate(0, 0, -6)
+	mtfIntraFrom := time.Now().AddDate(0, 0, -3)
+	// Дневную выборку конвертируем один раз на бумагу (за пределами MTF-окна она всё
+	// равно приходит той же выборкой 1440): когда включён старший ТФ — широкое окно
+	// ~400 дней для его длинной SMA (в нём есть и вчерашний завершённый бар для MTF),
+	// иначе для MTF хватает короткого окна ~6 дней.
+	needDaily := useHTF || useMTF
+	dFrom := mtfDailyFrom
 	if useHTF {
-		htfFrom = time.Now().AddDate(0, 0, -400)
+		dFrom = time.Now().AddDate(0, 0, -400)
 	}
 	var wg sync.WaitGroup
 	for i, s := range stocks {
@@ -637,19 +683,75 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 				return
 			}
 			var htfCloses []float64
-			if useHTF {
-				if daily, derr := src.Candles(ctx, s.Ticker, 1440, htfFrom, time.Now()); derr == nil {
-					htfCloses = make([]float64, len(daily))
-					for j, d := range daily {
-						htfCloses[j] = d.Close
+			var mtf strategy.MTFCandles
+			if needDaily {
+				if daily, derr := src.Candles(ctx, s.Ticker, 1440, dFrom, time.Now()); derr == nil {
+					if useHTF {
+						htfCloses = mtfDailyCloses(daily)
+					}
+					if useMTF {
+						mtf.Daily = completedDaily(daily)
 					}
 				}
 			}
-			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, minStopPct)
+			if useMTF {
+				if m15, merr := src.Candles(ctx, s.Ticker, 15, mtfIntraFrom, time.Now()); merr == nil {
+					mtf.M15 = toStrategyCandles(m15)
+				}
+				if m5, merr := src.Candles(ctx, s.Ticker, 5, mtfIntraFrom, time.Now()); merr == nil {
+					mtf.M5 = toStrategyCandles(m5)
+				}
+			}
+			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, minStopPct, mtf)
 		}(i, s)
 	}
 	wg.Wait()
 	return quotes
+}
+
+// completedDaily отбрасывает текущий незавершённый дневной бар (сегодня), оставляя
+// только завершённые дни — именно вчерашний диапазон High/Low нужен «пробою-ретесту»
+// как основа уровня.
+func completedDaily(cs []moex.Candle) []strategy.Candle {
+	msk := time.FixedZone("MSK", 3*60*60)
+	now := time.Now().In(msk)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, msk)
+	out := make([]strategy.Candle, 0, len(cs))
+	for _, c := range cs {
+		if c.Begin.In(msk).Before(todayStart) {
+			out = append(out, strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)})
+		}
+	}
+	return out
+}
+
+// toStrategyCandles переводит свечи MOEX в стратегическую модель (High/Low/Close/Volume).
+func toStrategyCandles(cs []moex.Candle) []strategy.Candle {
+	out := make([]strategy.Candle, len(cs))
+	for i, c := range cs {
+		out[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
+	}
+	return out
+}
+
+// breakoutWindow — true, если сейчас первые 30 минут торговой сессии МСК (10:00–10:30).
+// «Пробой-ретест» строится по уже закрытому вчерашнему дню и имеет смысл сразу после
+// открытия: дальше пробойный уровень устаревает, и стратегию выключаем.
+func breakoutWindow(now time.Time) bool {
+	msk := time.FixedZone("MSK", 3*60*60)
+	t := now.In(msk)
+	open := time.Date(t.Year(), t.Month(), t.Day(), 10, 0, 0, 0, msk)
+	return !t.Before(open) && t.Before(open.Add(30*time.Minute))
+}
+
+// mtfDailyCloses возвращает закрытия дневных свечей — для старшего ТФ-фильтра,
+// когда дневная выборка уже загружена.
+func mtfDailyCloses(daily []moex.Candle) []float64 {
+	out := make([]float64, len(daily))
+	for i, d := range daily {
+		out[i] = d.Close
+	}
+	return out
 }
 
 // runTrade — автоторговый цикл: каждые refresh делает Cycle до отмены ctx.

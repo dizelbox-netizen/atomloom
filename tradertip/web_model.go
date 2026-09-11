@@ -60,6 +60,7 @@ func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 				Regime: q.Regime, Weekday: now.Weekday(),
 				Rvol: q.RVOL, DropPct: q.DropPct,
 				TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
+				Strats: q.Strats,
 			})
 			rec := modelRec{Ticker: q.Ticker, Bias: b, Score: q.Score}
 			switch {

@@ -143,6 +143,13 @@ html{scroll-behavior:smooth}
 .stage{font-weight:600}
 .stage.ready-buy{color:var(--bs-success)} .stage.ready-sell{color:var(--bs-danger)} .stage.wait{color:var(--bs-secondary-color)}
 
+/* Разворачиваемые детали «подготовки заявок»: стратегии + рекомендации нейросетей. */
+.prep-toggle{cursor:pointer;color:var(--bs-secondary-color);font-size:13px}
+.prep-detail-box{padding:.35rem .6rem;background:var(--bs-body-bg);border-left:3px solid var(--bs-secondary-color);border-radius:0 .4rem .4rem 0}
+.strat-head{font-size:12px;font-weight:700;color:var(--bs-secondary-color);margin-bottom:2px}
+.strat-grid{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px}
+.strat-winner{font-weight:700;text-decoration:underline;text-underline-offset:3px}
+
 /* Бейджи сигналов (ПОКУПАТЬ/ПРОДАВАТЬ/ДЕРЖАТЬ) и статусов заявок. */
 .badge.buy{background:var(--bs-success);color:#fff}
 .badge.sell{background:var(--bs-danger);color:#fff}

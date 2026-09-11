@@ -58,7 +58,11 @@ func (e *Engine) RestoreState() {
 	for t, tm := range st.LastTrade {
 		e.lastTrade[t] = tm
 	}
-	if e.ad != nil && st.Adaptive != nil {
+	// Контур адаптации не восстанавливаем из persisted-состояния, если он уже загружен
+	// из хранилища сделок (SetAdaptive → loadRecent по всем аккаунтам за 2 недели): иначе
+	// сохранённое per-account состояние (например пустое у нового аккаунта) перезаписало
+	// бы только что агрегированные данные и блок «Адаптивная обратная связь» опустел бы.
+	if e.ad != nil && st.Adaptive != nil && !e.adStoreLoaded {
 		e.ad.restore(*st.Adaptive)
 	}
 	debugf("[персистентность] состояние движка восстановлено: позиций %d, стопов %d, защищено от потери после рестарта", len(st.Ledger), len(st.Stops))

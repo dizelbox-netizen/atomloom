@@ -22,6 +22,8 @@ type ledgerPos struct {
 	// Индикаторы на момент открытия позиции — заносятся в сделку при закрытии, чтобы
 	// модель видела те же признаки, что при формировании рекомендации.
 	entryInd    []float64 // значения всех 14 индикаторов-компонентов на входе
+	entryStrats []float64 // сила каждой стратегии набора на входе (для модели)
+	entryStrat  string    // имя сильнейшей сработавшей стратегии на входе (аналитика)
 	entryVol    float64
 	entryRegime string
 	entryNews   []float64 // новостной фон на входе (4 признака), для сети новостей
@@ -40,7 +42,12 @@ type ledgerPos struct {
 // закрытии позиции формирует сделку (реализованный P/L по средней цене входа), а
 // также передаёт её самообучаемому анализатору.
 
-func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commission float64, reason string, t time.Time) {
+// applyFill применяет фактическое исполнение к позиции. entryStrategy/entryStrats —
+// стратегия входа и вектор силы стратегий, зафиксированные НА МОМЕНТ РЕШЕНИЯ (заявки):
+// передаются в setEntry, чтобы запись сделки сохранила стратегию даже если филл пришёл
+// позже и живая котировка тикера к тому моменту уже не имела данных стратегий. Пустые —
+// берётся последнее состояние цикла (prevStrat/prevStrats).
+func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commission float64, reason, entryStrategy string, entryStrats []float64, t time.Time) {
 	if price <= 0 || shares <= 0 {
 		return
 	}
@@ -68,7 +75,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				// открываем новую длинную позицию на излишек.
 				closed = makeClosedTrade(ticker, lp, price, true, reason, t)
 				lp.resetPos()
-				lp.setEntry(e, ticker, t)
+				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 				lp.avg, lp.qty, lp.opened = price, remain, remain
 				e.recordEntrySignal("long", ticker, price, t)
 			case newQ == 0:
@@ -83,7 +90,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			}
 		case lp.qty == 0:
 			// Открываем длинную позицию: фиксируем индикаторы входа для самообучаемой модели.
-			lp.setEntry(e, ticker, t)
+			lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 			lp.avg, lp.qty, lp.opened = price, shares, shares
 			e.recordEntrySignal("long", ticker, price, t)
 		default:
@@ -114,7 +121,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				e.recordEntrySignal("short", ticker, price, t)
 			}
 			if lp.entryTime.IsZero() {
-				lp.setEntry(e, ticker, t)
+				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 			}
 		} else {
 			if shares > lp.qty {
@@ -185,9 +192,20 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 // ledgerPos.setEntry фиксирует признаки рынка на момент открытия позиции — для
 // самообучаемой модели (индикаторы, волатильность, режим, новостной фон входа).
 
-func (lp *ledgerPos) setEntry(e *Engine, ticker string, t time.Time) {
+func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float64, t time.Time) {
 	lp.entryTime = t
 	lp.entryInd = append([]float64(nil), e.prevInd[ticker]...)
+	// Стратегия и вектор силы, зафиксированные на момент решения заявки, приоритетны:
+	// живой prevStrat/prevStrats к моменту позднего филла может уже не содержать данных
+	// (котировка тикера на миг без данных перезаписывает их пустыми).
+	if len(strats) == 0 {
+		strats = e.prevStrats[ticker]
+	}
+	lp.entryStrats = append([]float64(nil), strats...)
+	if strategy == "" {
+		strategy = e.prevStrat[ticker]
+	}
+	lp.entryStrat = strategy
 	lp.entryVol = e.prevVol[ticker]
 	lp.entryRegime = e.prevRegime[ticker]
 	lp.entryNews = e.newsEntryVec(ticker)
@@ -229,8 +247,10 @@ func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bo
 		NewsInd:    lp.entryNews,
 		EntryRvol:  lp.entryRvol, EntryDrop: lp.entryDrop,
 		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
-		Win:     lp.realized >= 0,
-		IsShort: isShort,
+		EntryStrats: lp.entryStrats,
+		Strategy:    lp.entryStrat,
+		Win:         lp.realized >= 0,
+		IsShort:     isShort,
 	}
 }
 
@@ -239,6 +259,7 @@ func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bo
 func (lp *ledgerPos) resetPos() {
 	lp.qty, lp.opened, lp.avg, lp.realized, lp.entryTime = 0, 0, 0, 0, time.Time{}
 	lp.entryInd, lp.entryVol, lp.entryRegime, lp.entryNews = nil, 0, "", nil
+	lp.entryStrats, lp.entryStrat = nil, ""
 	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
 }
 
@@ -250,7 +271,8 @@ func (lp *ledgerPos) resetPos() {
 func (e *Engine) modelFeatures(tr trades.Trade) model.Features {
 	f := model.Features{Ticker: tr.Ticker, Regime: tr.Regime, Ind: tr.Ind, Vol: tr.Vol, IsShort: tr.IsShort,
 		Rvol: tr.EntryRvol, DropPct: tr.EntryDrop,
-		TrendOK: tr.EntryTrendOK, HTFOK: tr.EntryHTFOK, HTFDown: tr.EntryHTFDown}
+		TrendOK: tr.EntryTrendOK, HTFOK: tr.EntryHTFOK, HTFDown: tr.EntryHTFDown,
+		Strats: tr.EntryStrats}
 	if entry, err := time.Parse(time.RFC3339, tr.EntryTime); err == nil {
 		f.Weekday = entry.Weekday()
 	}

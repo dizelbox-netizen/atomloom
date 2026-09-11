@@ -87,7 +87,7 @@ func TestQuoteRVOL(t *testing.T) {
 	for i := 10; i < 15; i++ {
 		cs[i].Volume = 200
 	}
-	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0)
+	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
 	if q.RVOL < 1.9 || q.RVOL > 2.1 {
 		t.Fatalf("ожидали RVOL≈2 (объём последних 5 вдвое выше), got %.3f", q.RVOL)
 	}
@@ -103,7 +103,7 @@ func TestBaseQuoteDropPct(t *testing.T) {
 		down[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
 		down[i].Volume = 100
 	}
-	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil, 0)
+	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
 	if qd.DropPct >= 0 {
 		t.Fatalf("ожидали отрицательный имнульс на падающем ряде, got %.2f", qd.DropPct)
 	}
@@ -115,7 +115,7 @@ func TestBaseQuoteDropPct(t *testing.T) {
 		up[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
 		up[i].Volume = 100
 	}
-	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil, 0)
+	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
 	if qu.DropPct <= 0 {
 		t.Fatalf("ожидали положительный имнульс на растущем ряде, got %.2f", qu.DropPct)
 	}
@@ -145,12 +145,12 @@ func TestTrendHTFFilterWindowOneDoesNotBlock(t *testing.T) {
 	}
 	// Окно 1 (вырожденное) — как у сломанного дефолта v18: фильтр должен быть выключен
 	// (вход разрешён), иначе при N=1 пропадали бы ВСЕ покупки/шорты.
-	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses, 0)
+	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses, 0, strategy.MTFCandles{})
 	if !q1.TrendOK || !q1.HTFOK {
 		t.Fatalf("окно фильтра N=1 вырождено и должно быть выключено (вход разрешён), got TrendOK=%v HTFOK=%v", q1.TrendOK, q1.HTFOK)
 	}
 	// Нормальное окно 5: восходящий тренд — цена выше SMA(5), фильтр пропускает.
-	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses, 0)
+	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses, 0, strategy.MTFCandles{})
 	if !q5.TrendOK || !q5.HTFOK {
 		t.Fatalf("при цене выше SMA(5) вход должен быть разрешён, got TrendOK=%v HTFOK=%v", q5.TrendOK, q5.HTFOK)
 	}
@@ -192,7 +192,7 @@ func TestBaseQuoteATRStopFloor(t *testing.T) {
 	// Спокойный ряд: разброс свечей мал, ATR≈rng ≈ 0.2 → 2·ATR/last ≈ 0.4%.
 	// С полом 4% стоп-дистанция должна быть НЕ ниже 4%.
 	cs := mk(100, 0.2)
-	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0.04)
+	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0.04, strategy.MTFCandles{})
 	dist := (100 - q.StopLoss) / 100
 	if dist < 0.04-1e-6 {
 		t.Fatalf("стоп-дистанция ниже пола 4%%: got %.4f (StopLoss=%.2f)", dist, q.StopLoss)
@@ -204,9 +204,73 @@ func TestBaseQuoteATRStopFloor(t *testing.T) {
 	}
 
 	// Без пола (minStopPct=0) узкий стоп разрешён.
-	q0 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0)
+	q0 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
 	dist0 := (100 - q0.StopLoss) / 100
 	if dist0 >= dist {
 		t.Fatalf("без пола стоп должен быть уже, чем с полом: dist0=%.4f dist=%.4f", dist0, dist)
+	}
+}
+
+// Защитный тейк при покупке по стратегии «канал» (боковик) формируется из границ
+// канала: цель — у ВЕРХНЕЙ границы (максимум торгов в канале), стоп — у НИЖНЕЙ
+// (минимум), а не из общего 1.5×волатильности.
+func TestBaseQuoteChannelTakeProfit(t *testing.T) {
+	set := strategy.NewSet(strategy.SetConfig{Enabled: map[string]bool{"канал": true}})
+	var cs []moex.Candle
+	for i := 0; i < 24; i++ {
+		c := 100.0
+		if i%2 == 0 {
+			c = 100.5
+		} else {
+			c = 99.5
+		}
+		cs = append(cs, moex.Candle{High: c + 0.5, Low: c - 0.5, Close: c, Volume: 1_000_000,
+			Begin: time.Date(2026, 1, 1, 10, i, 0, 0, time.UTC)})
+	}
+	// Бар-нырок к нижней границе и бычье закрытие внутри канала → покупка по «каналу».
+	cs = append(cs, moex.Candle{High: 99.5, Low: 98.9, Close: 99.3, Volume: 1_000_000,
+		Begin: time.Date(2026, 1, 1, 10, 24, 0, 0, time.UTC)})
+	// Канал ~[99.0, 101.0]: 20 баров до последнего дают lo=99, hi=101.
+	q := baseQuote(set, Stock{Ticker: "X", Name: "X"}, cs, 0, 0, 0, 0, nil, 0.02, strategy.MTFCandles{})
+	if q.Raw != strategy.Buy || q.Strategy != "канал" {
+		t.Fatalf("ожидали покупку по «каналу», got Raw=%s Strategy=%q", q.Raw, q.Strategy)
+	}
+	if q.TakeProfit < q.Price {
+		t.Fatalf("тейк канала должен быть выше входа: TP=%.2f price=%.2f", q.TakeProfit, q.Price)
+	}
+	// Тейк ≈ верхняя граница канала (~101), а не ~1.5×волатильность от входа.
+	if d := (q.TakeProfit - q.Price) / q.Price; d < 0.01 {
+		t.Fatalf("тейк канала должен быть заметно выше входа (≈верхняя граница ~101): got %.2f (%.2f%%)", q.TakeProfit, d*100)
+	}
+	// Стоп — у нижней границы канала, ниже входа (не выше рынка).
+	if q.StopLoss >= q.Price {
+		t.Fatalf("стоп канала должен быть ниже входа: SL=%.2f price=%.2f", q.StopLoss, q.Price)
+	}
+	if q.StopLoss <= 0 {
+		t.Fatalf("стоп должен быть положительным, got %.2f", q.StopLoss)
+	}
+}
+
+// «Пробой-ретест» считается только в первые 30 минут торговой сессии МСК (10:00–10:30):
+// вне окна breakoutWindow ложен.
+func TestBreakoutWindow(t *testing.T) {
+	msk := time.FixedZone("MSK", 3*60*60)
+	cases := []struct {
+		hh, mm int
+		want   bool
+	}{
+		{9, 59, false},  // до открытия
+		{10, 0, true},   // ровно открытие
+		{10, 15, true},  // середина окна
+		{10, 29, true},  // последний момент окна
+		{10, 30, false}, // ровно конец окна (полуинтервал)
+		{11, 0, false},  // после окна
+		{14, 0, false},  // середина дня
+	}
+	for _, c := range cases {
+		now := time.Date(2026, 9, 11, c.hh, c.mm, 0, 0, msk)
+		if got := breakoutWindow(now); got != c.want {
+			t.Fatalf("breakoutWindow(%02d:%02d МСК) = %v, ожидали %v", c.hh, c.mm, got, c.want)
+		}
 	}
 }

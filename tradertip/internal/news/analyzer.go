@@ -19,8 +19,10 @@ import (
 	"tradertip/internal/trades"
 )
 
-// recencyWindow — окно «свежих» новостей для текущего фона (часы): старее не влияют.
-const recencyWindow = 72 * time.Hour
+// recencyWindow — окно «свежих» новостей для текущего фона: старее не влияют.
+// 2 недели — именно за этот срок нейросеть новостного фона обучается на данных
+// новостей (набор для обучения формируется из окна recencyWindow).
+const recencyWindow = 14 * 24 * time.Hour
 
 // maxRecent — верхний порог числа держимых в памяти свежих новостей.
 const maxRecent = 4000

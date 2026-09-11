@@ -26,6 +26,16 @@ type tickerStat struct {
 	pnl  float64 // суммарный реализованный P/L
 }
 
+// losses возвращает число УБЫТОЧНЫХ закрытых сделок по тикеру. Порог блокировки
+// «устойчиво убыточного» тикера считается именно по ним (а не по общему числу сделок),
+// чтобы 2–3 мелких слива подряд не требовали десятков сделок для срабатывания.
+func (s *tickerStat) losses() int {
+	if s == nil {
+		return 0
+	}
+	return s.n - s.wins
+}
+
 // adaptive — замкнутый контур самоанализа. Накапливает статистику закрытых
 // сделок (серию убытков и per-ticker P/L) и выставляет движку два параметра:
 //   - scale()   — множитель размера новых входов (анти-мартингейл: после серии
@@ -80,26 +90,23 @@ func (a *adaptive) onDayStart(now time.Time) {
 // убытков и/или блокировка убыточных тикеров).
 func (a *adaptive) Enabled() bool { return a != nil && (a.cfg.Streak > 0 || a.cfg.BlockWR > 0) }
 
-// loadFromStore инициализирует статистику из последних закрытых сделок хранилища
-// (чтобы серия убытков и статистика по тикерам переживали рестарт).
-func (a *adaptive) loadFromStore(s *trades.Store, limit int) {
+// loadRecent инициализирует статистику контура из сделок, закрытых НЕ РАНЬШЕ from
+// (скользящее окно — адаптивные рекомендации строятся на этом наборе, напр. за
+// последние 2 недели). Через trades.Store.Range статистика собирается из каталога
+// сделок ВСЕХ аккаунтов, чтобы серия убытков и per-ticker блокировки отражали общую
+// историю, а не только текущий счёт.
+func (a *adaptive) loadRecent(s *trades.Store, from time.Time) {
 	if a == nil || s == nil {
 		return
 	}
-	all, err := s.All() // новые первые
+	all, err := s.Range(from, time.Time{}) // новые первыми
 	if err != nil {
 		return
-	}
-	if limit <= 0 {
-		limit = 300
-	}
-	if len(all) > limit {
-		all = all[:limit]
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// Идём от самых старых к самым новым, чтобы серия убытков считалась с прошлого
-	// состояния (последняя закрытая сделка = конец счётчика).
+	// состояния (последняя закрытая сделка = конец счётчика). Range отдаёт новые первыми.
 	for i := len(all) - 1; i >= 0; i-- {
 		a.accountLocked(all[i])
 	}
@@ -148,7 +155,8 @@ func (a *adaptive) scale() float64 {
 }
 
 // blocked сообщает, нельзя ли открывать новые позиции по тикеру: блокируем бумагу,
-// по которой накоплено достаточно сделок, общий P/L отрицательный и Win Rate ниже
+// по которой накоплено достаточно УБЫТОЧНЫХ сделок (MinTrades — лимит именно по
+// числу сливов, а не по общему числу сделок), общий P/L отрицательный и Win Rate ниже
 // порога (устойчиво убыточный инструмент).
 func (a *adaptive) blocked(ticker string) bool {
 	if a == nil || a.cfg.BlockWR <= 0 {
@@ -157,7 +165,7 @@ func (a *adaptive) blocked(ticker string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := a.tickers[ticker]
-	if st == nil || st.n < a.cfg.MinTrades {
+	if st == nil || st.losses() < a.cfg.MinTrades {
 		return false
 	}
 	if st.pnl >= 0 {
@@ -193,7 +201,7 @@ func (a *adaptive) status() adaptiveStatus {
 	s.Scale = a.scaleLocked()
 	if a.cfg.BlockWR > 0 {
 		for t, st := range a.tickers {
-			if st.n >= a.cfg.MinTrades && st.pnl < 0 &&
+			if st.losses() >= a.cfg.MinTrades && st.pnl < 0 &&
 				float64(st.wins)/float64(st.n) < a.cfg.BlockWR {
 				s.Blocked = append(s.Blocked, t)
 			}
@@ -227,7 +235,7 @@ func (a *adaptive) tickerTable() []adaptiveTickerStat {
 		if st.n > 0 {
 			wr = float64(st.wins) / float64(st.n)
 		}
-		bl := a.cfg.BlockWR > 0 && st.n >= a.cfg.MinTrades && st.pnl < 0 && wr < a.cfg.BlockWR
+		bl := a.cfg.BlockWR > 0 && st.losses() >= a.cfg.MinTrades && st.pnl < 0 && wr < a.cfg.BlockWR
 		out = append(out, adaptiveTickerStat{Ticker: t, N: st.n, Wins: st.wins, WinRate: wr, Pnl: st.pnl, Blocked: bl})
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -68,6 +68,26 @@ func TestAdaptiveBlockedTicker(t *testing.T) {
 	}
 }
 
+// Порог блокировки — по числу УБЫТОЧНЫХ сделок (MinTrades), а не по общему числу
+// сделок. 2 слива + 1 прибыль (WinRate 0.33 < 0.35, P/L<0) — убытков ещё 2<3, поэтому
+// НЕ блокируем; после третьего слива — блокируем.
+func TestAdaptiveBlockedByLossCount(t *testing.T) {
+	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0.35, MinTrades: 3})
+	// 2 убыточные + 1 прибыльная: общ. сделок 3 >= 3 (по-старому заблокировали бы),
+	// но убыточных 2 < 3 — блокировки не должно быть.
+	a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
+	a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
+	a.account(trades.Trade{Ticker: "GAZP", PnL: 12})
+	if a.blocked("GAZP") {
+		t.Fatal("2 убыточные сделки при лимите 3 ещё не должны блокировать тикер")
+	}
+	// Третий слив — вот теперь лимит убыточных достигнут → блокируем.
+	a.account(trades.Trade{Ticker: "GAZP", PnL: -5})
+	if !a.blocked("GAZP") {
+		t.Fatal("после 3 убыточных сделок тикер должен блокироваться")
+	}
+}
+
 func TestAdaptiveBlockDisabled(t *testing.T) {
 	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0, MinTrades: 3})
 	for i := 0; i < 3; i++ {

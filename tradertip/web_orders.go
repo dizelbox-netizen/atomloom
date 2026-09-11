@@ -26,9 +26,11 @@ type ordersResp struct {
 
 type orderView struct {
 	*PendingOrder
-	PfAvg      float64 `json:"pfAvg,omitempty"`      // средняя цена покупки тикера в портфеле
-	DeltaTotal float64 `json:"deltaTotal,omitempty"` // дельта общей суммы (цена заявки − портфель) × кол-во
-	DeltaPct   float64 `json:"deltaPct,omitempty"`   // относительная дельта к портфельной цене, %
+	PfAvg float64 `json:"pfAvg,omitempty"` // средняя цена покупки тикера в портфеле
+	// DeltaTotal/DeltaPct без omitempty: при значении 0 поле не должно пропадать из JSON —
+	// JS берёт их как числа (иначе undefined ломал рендер блока «Заявки» через fmtNum).
+	DeltaTotal float64 `json:"deltaTotal"` // дельта общей суммы (цена заявки − портфель) × кол-во
+	DeltaPct   float64 `json:"deltaPct"`   // относительная дельта к портфельной цене, %
 	// ProtectPct — настроенная надбавка защитной продажи (доля): показывается в бейдже
 	// защитной заявки, когда pfAvg недоступен на живом счёте.
 	ProtectPct float64 `json:"protectPct,omitempty"`

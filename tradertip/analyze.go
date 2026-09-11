@@ -72,6 +72,17 @@ type Quote struct {
 	// и служат признаками для самообучаемой модели.
 	Indicators []float64 `json:"indicators,omitempty"`
 
+	// Strats — сила каждой стратегии набора на текущем баре (порядок
+	// strategy.defaultOrder), для самообучаемой модели и UI.
+	Strats []float64 `json:"strats,omitempty"`
+	// Strategy — имя сильнейшей сработавшей стратегии (для аналитики/логов).
+	Strategy string `json:"strategy,omitempty"`
+	// StratsMap — сила стратегий как карта «имя → балл» (UI-чипы, debug-лог).
+	StratsMap map[string]float64 `json:"stratsMap,omitempty"`
+	// ModelFactor — множитель размера входа из самообучаемой модели (уверенный сетап
+	// → больше капитала, сомнительный → меньше); проставляется в Cycle, по умолчанию 1.
+	ModelFactor float64 `json:"modelFactor,omitempty"`
+
 	// TrendOK — цена выше долгой SMA(trendBars): разрешён ли НОВЫЙ длинный вход
 	// по трендовому фильтру (не «ловить падающие ножи»). true при trendBars==0
 	// (фильтр выключен) или недостатке данных.
@@ -96,7 +107,8 @@ type Quote struct {
 	// decide() и не влияют на логику (только на лог).
 	traceSignal  strategy.Signal `json:"-"` // сигнал индикаторов (до смещений)
 	traceScore   float64         `json:"-"` // балл индикаторов (до смещений)
-	traceModel   float64         `json:"-"` // смещение нейросети сделок
+	traceModel   float64         `json:"-"` // смещение нейросети сделок (гибрид: опыт+сеть)
+	traceEdge    float64         `json:"-"` // «чистая» оценка сети именно этого сетапа [-1,1]
 	traceNews    float64         `json:"-"` // смещение новостной сети
 	traceBlocked bool            `json:"-"` // адаптация заблокировала тикер
 }
@@ -107,7 +119,9 @@ type Quote struct {
 // trendBars > 0 — включает трендовый фильтр новых входов: q.TrendOK = цена выше SMA(trendBars).
 // htfBars > 0 — включает старший таймфрейм (MTF): направление по дневным закрытиям htfCloses.
 // Дневные свечи строим по закрытиям (SMA), т.к. moex.Candles не отдаёт High/Low.
-func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, minStopPct float64) Quote {
+// mtf — мультитаймфреймовые данные для MTF-стратегий (трёхшаговый «пробой-ретест»): при
+// наличии Daily/M15/M5 сигнал набора считается через EvaluateMTFResult, иначе — как раньше.
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, minStopPct float64, mtf strategy.MTFCandles) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Priority: s.Priority}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -127,8 +141,24 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	}
 	// Единая точка вызова стратегии: сигнал, причина и балл силы.
 	q.Raw, q.Reason, q.Score = strategy.Evaluate(ind, cs)
-	// Вектор значений всех индикаторов-компонентов композита (признаки для модели).
-	if com, ok := ind.(*strategy.Composite); ok {
+	// Вектор значений всех индикаторов-компонентов композита и сила каждой стратегии
+	// набора (признаки для модели, UI и аналитики).
+	if set, ok := ind.(*strategy.Set); ok {
+		q.Indicators = set.Components(cs)
+		q.Strats = set.Scores(cs)
+		q.Strategy = set.Winning(cs)
+		q.StratsMap = set.ScoreMap(cs)
+		// Мультитаймфреймовые данные поданы — считаем сигнал набора через MTF-путь
+		// (трёхшаговый «пробой-ретест» по дневному/15м/5м), остальные стратегии — по
+		// рабочим свечам. Компоненты композита не меняются.
+		if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
+			sig, score, reason, rs := set.EvaluateMTFResult(cs, mtf)
+			q.Raw, q.Score, q.Reason = sig, score, reason
+			q.Strats = set.ScoresFrom(rs)
+			q.Strategy = set.WinningFrom(rs)
+			q.StratsMap = set.ScoreMapFrom(rs)
+		}
+	} else if com, ok := ind.(*strategy.Composite); ok {
 		q.Indicators = com.ComponentsCandles(cs)
 	}
 	// Маркетибельные лимитные заявки: чтобы реально исполниться на бирже, покупку
@@ -153,7 +183,10 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		if minStopPct > 0 && stopPct < minStopPct {
 			stopPct = minStopPct
 		}
-		takePct := 1.5 * stopPct
+		// Цель — 2× ширины стопа (баланс риск/прибыль ≥ 2:1): редкая крупная победа
+		// перекрывает частые мелкие убытки. Раньше было 1.5× — при широком стопе цель
+		// уходила слишком далеко, победителей не доезжали и резали на микро-прибыли.
+		takePct := 2 * stopPct
 		if takePct < 0.02 {
 			takePct = 0.02
 		}
@@ -163,6 +196,39 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		// падении (вниз).
 		q.ShortStop = roundPrice(last * (1 + stopPct))
 		q.ShortCover = roundPrice(last * (1 - takePct))
+	}
+	// Стратегия «канал» (боковик) задаёт свои ориентиры на границах канала: тейк-профит
+	// у одной границы, защитный стоп у противоположной. Благодаря этому защитный тейк
+	// при покупке по стратегии боковика формируется исходя из максимума/минимума торгов
+	// в канале, а не из общего 1.5×волатильности. Уровни возвращает сильнейшая сработавшая
+	// стратегия; если она их не задала (TP/SL == 0) — остаётся общий расчёт выше.
+	if set, ok := ind.(*strategy.Set); ok {
+		if setTP, setSL := set.SignalLevels(cs); setTP > 0 || setSL > 0 {
+			switch q.Raw {
+			case strategy.Buy:
+				if setTP > 0 {
+					q.TakeProfit = roundPrice(setTP)
+				}
+				if setSL > 0 {
+					// Пол стопа — не ближе minStopPct от входа, иначе в канале у нижней
+					// границы стоп впритирку выбивало бы внутридневным шумом.
+					if minStopPct > 0 && last > 0 && setSL < last*(1-minStopPct) {
+						setSL = last * (1 - minStopPct)
+					}
+					q.StopLoss = roundPrice(setSL)
+				}
+			case strategy.Sell:
+				if setTP > 0 {
+					q.ShortCover = roundPrice(setTP)
+				}
+				if setSL > 0 {
+					if minStopPct > 0 && last > 0 && setSL > last*(1+minStopPct) {
+						setSL = last * (1 + minStopPct)
+					}
+					q.ShortStop = roundPrice(setSL)
+				}
+			}
+		}
 	}
 	// Относительный объём (RVOL): сумма объёма последних k свечей к предыдущим k.
 	if len(cs) >= 12 {
@@ -290,6 +356,17 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 	return allocateBuys(quotes, deposit, freeCapital, inverseVol), freeCapital
 }
 
+// clampM ограничивает v диапазоном [lo, hi].
+func clampM(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
 func avgFor(positions []Position, ticker string) float64 {
 	for _, p := range positions {
 		if p.Ticker == ticker {
@@ -306,10 +383,19 @@ func avgFor(positions []Position, ticker string) float64 {
 // низковолатильным бумагам при сопоставимой силе сигнала (Composer).
 func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool) []Quote {
 	weight := func(q *Quote) float64 {
+		var w float64
 		if inverseVol && q.Volatility > 0 {
-			return q.Score / (0.5 + q.Volatility)
+			w = q.Score / (0.5 + q.Volatility)
+		} else {
+			w = q.Score
 		}
-		return q.Score
+		// Самообучаемая модель корректирует размер: уверенный сетап → больше капитала
+		// (максимум прибыли), сомнительный/рисковый → меньше (минимум убытков).
+		// Фактор ~[0..2] от ModelFactor; если модель не выдала мнение (0), не меняем.
+		if q.ModelFactor > 0 {
+			w *= clampM(q.ModelFactor, 0.25, 1.5)
+		}
+		return w
 	}
 	type cand struct {
 		idx int

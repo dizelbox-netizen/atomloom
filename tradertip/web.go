@@ -48,6 +48,7 @@ type histSeries struct {
 	Score  float64            `json:"score"`
 	Signal strategy.Signal    `json:"signal"`
 	Comps  map[string]float64 `json:"comps,omitempty"`
+	Strats []float64          `json:"strats,omitempty"`
 	// Trades — отметки сделок (покупка/продажа) ТОЛЬКО за видимый период этого горизонта
 	// (вход/выход в пределах его окна свечей), а не за фиксированные 5 дней. NTrades —
 	// число закрытых сделок в этом окне.

@@ -96,7 +96,7 @@ func main() {
 	advStreak := flag.Int("adv-streak", 2, "после скольких подряд убыточных сделок входить мельче (0 — только блокировка)")
 	advScale := flag.Float64("adv-scale", 0.7, "множитель размера входа при активной серии убытков")
 	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
-	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число закрытых сделок тикера, чтобы блокировать его как убыточный")
+	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число УБЫТОЧНЫХ закрытых сделок тикера, чтобы блокировать его как устойчиво убыточный (лимит считается по сливам, а не по общему числу сделок)")
 
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
@@ -112,7 +112,7 @@ func main() {
 	riskPerTrade := flag.Float64("risk-per-trade", 0.008, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
 	riskMaxPosShare := flag.Float64("risk-max-pos-share", 0.05, "лимит суммы сделки по акции, доля общего депозита")
 	riskUseVolStop := flag.Bool("risk-use-vol-stop", true, "стоп/тейк из волатильности вместо фикс. процентов")
-	riskStopPct := flag.Float64("risk-stop-pct", 0.05, "стоп-лосс, доля цены (если не волатильный)")
+	riskStopPct := flag.Float64("risk-stop-pct", 0.01, "стоп-лосс, доля цены (если не волатильный)")
 	riskTakePct := flag.Float64("risk-take-pct", 0.15, "тейк-профит, доля цены (если не волатильный)")
 	riskMaxDaily := flag.Float64("risk-max-daily-loss", 0.02, "дневная просадка, при которой робот останавливается (блокирует новые входы, не трогая открытые позиции)")
 	tradeOnGap := flag.Bool("trade-on-gap", false, "разрешить вход вне торговых часов")
@@ -128,10 +128,11 @@ func main() {
 	// 🛑 Качество входов: не открывать новые позиции в «боковике» (режим рынка с
 	// минимальной направленностью — там входы чаще всего сливаются шумом и спредом).
 	avoidSideways := flag.Bool("avoid-sideways", false, "не входить в новых лонг/шорт при режиме рынка «боковик» (режим РАСПОЗНАЁТСЯ по котировке)")
-	// 🎚 Мягкий режим-фильтр «боковика»: когда входы в боковике разрешены (avoid-sideways=false),
-	// по живым данным боковик убыточен (−6557 ₽ против +1202 ₽ в «волатильности») — поэтому
-	// режем размер входа в RangeFactor раз и требуем балл не ниже RangeMinScore.
-	rangeGuard := flag.Bool("range-guard", true, "в режиме «боковик» резать размер входа и требовать выше порог балла (работает, когда входы в боковике не запрещены avoid-sideways)")
+	// Мягкий режим-фильтр «боковика» — опция (по умолч. ВЫКЛЮЧЕН, т.к. в наборе есть
+	// профильная стратегия покупки в боковике — см. channel.go). Когда входы в боковике
+	// разрешены (avoid-sideways=false), старый фильтр резал размер входа в RangeFactor раз
+	// и требовал балл не ниже RangeMinScore; теперь это не мешает боковик-стратегии.
+	rangeGuard := flag.Bool("range-guard", false, "в режиме «боковик» резать размер входа и требовать выше порог балла (по умолч. выкл: стратегия покупки в боковике не должна блокироваться порогом)")
 	rangeFactor := flag.Float64("range-factor", 0.4, "множитель размера входа в режиме «боковик» (0.4 = 40 %); 0 — не входить вовсе")
 	rangeMinScore := flag.Float64("range-min-score", 0.65, "повышенный порог балла композита для входа в режиме «боковик» (0 — не повышать)")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
@@ -145,14 +146,20 @@ func main() {
 	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
 	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
 	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
-	minStopPct := flag.Float64("min-stop-pct", 0.04, "нижняя граница стопа, доля цены (защита от ложных стопов на 1-минутной волатильности)")
+	minStopPct := flag.Float64("min-stop-pct", 0.02, "нижняя граница стопа, доля цены (защита от ложных стопов; 0.02 = 2% — суженный стоп, чтобы убытки не съедали мелкую прибыль)")
 	// Трендовый фильтр новых покупок: не открывать длинные позиции ниже долгой SMA —
 	// отсекает входы «в падающий нож», заметно снижает просадку (проверено на бэктестах).
 	trendFilter := flag.Int("trend-filter", 20, "трендовый фильтр новых входов: >0 — лонг только при цене выше SMA(N), шорт — только при цене ниже; 0 — выключено")
 	// ⏫ Старший таймфрейм (MTF, TrendSpider): подтверждение входа трендом дневного SMA.
 	htfFilter := flag.Int("htf-filter", 0, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
+	// 🪜 Трёхшаговый «пробой и ретест» по трём таймфреймам (дневной → 15м → 5м): стратегия
+	// «пробой-ретест» отрабатывает по дневному диапазону (вчерашние High/Low), закрытию
+	// 15-м за границей и ретесту уровня 5-м с разворотной свечой (молот/звезда/поглощение).
+	mtfBreakout := flag.Bool("mtf-breakout", true, "трёхшаговый «пробой-ретест» по трём таймфреймам (вкл); выключите, чтобы не качать лишние ТФ — тогда стратегия работает на одном рабочем ТФ")
 	// 🧮 Каскадный тейк-профит (StockHero) и защита выхода по развороту сигнала.
 	guardExitProfit := flag.Bool("guard-exit-profit", true, "выходить по разворотному сигналу только если сделка уже в прибыли после издержек (StockHero «Minimum Profit»); убыточной дать дожить до стопа")
+	minExitProfit := flag.Float64("min-exit-profit", 0.01, "мин. нереализованная прибыль, доля цены, для выхода по разворотному сигналу: ниже неё сигнал игнорируется (победителя не режем на шуме); 0 — выключено")
+	earlyExitLoss := flag.Float64("early-exit-loss", 0.01, "порог убытка, доля цены: при превышении выходить по разворотному сигналу рано, не дожидаясь полного стопа; 0 — выключено")
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
 	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
 	manageWinners := flag.Bool("manage-winners", true, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
@@ -168,6 +175,10 @@ func main() {
 	agreeMin := flag.Int("agree-min", 5, "кворум: сигнал Buy/Sell засчитывается, только если минимум N компонентов согласны (балл >= --agree-thr); 0 — выключено")
 	agreeThr := flag.Float64("agree-thr", 0.65, "порог согласия компонента для кворума (0..1)")
 	veto := flag.String("veto", "тренд", "имя обязательного компонента-вето (например \"тренд\"), который обязан согласоваться с направлением; пусто — выключено")
+	// 🎯 Состав набора стратегий: по умолчанию включены все; --strategy — только
+	// перечисленные, --no-strategy — исключить (имена см. в логе на старте).
+	strategyInclude := flag.String("strategy", "", "включить ТОЛЬКО перечисленные стратегии набора (через запятую; имена: композит, пробой-ретест, отскок-уровень, ложный-пробой, канал, паттерны, объёмы, фибоначчи, пивот, отскок-тренд)")
+	strategyExclude := flag.String("no-strategy", "", "исключить перечисленные стратегии из набора (через запятую)")
 	// 💰 Топ-N ротация, ребаланс и RVOL-подтверждение (Trade Ideas/Scanz/TrendSpider).
 	maxPositions := flag.Int("max-positions", 0, "лимит одновременных длинных позиций (топ-N по силе); 0 — без ограничения")
 	maxShorts := flag.Int("max-shorts", 0, "лимит одновременных шортов; 0 — без ограничения")
@@ -179,6 +190,11 @@ func main() {
 	maxVol := flag.Float64("max-vol", 0.2, "кап волатильности для НОВЫХ входов (доля: 0.2=20%): при волатильности выше порога новый лонг/шорт не открывается (защита от «взвинченных» бумаг и разрыва стопа); 0 — выключено")
 	afterLossCooldown := flag.Duration("after-loss-cooldown", 60*time.Minute, "пауза повторного входа в тикер после убыточного закрытия (стоп-лосс): новые заявки по этой бумаге не создаются, пока не прошло это время (защита от «покупки падающего ножа»); 0 — выключено")
 	minScore := flag.Float64("min-score", 0.5, "минимальный балл композита для НОВЫХ входов (длинных и шортов): входы со score слабее этого порога не открываются; 0 — выключено. По дневным данным score почти не отличает прибыльные входы от убыточных, поэтому порог отсекает в основном мелкие стопы и экономит комиссии")
+	// ⚖️ «Конфликт-вето»: не входить, если хоть одна стратегия набора даёт ПРОТИВОПОЛОЖНЫЙ
+	// сигнал заметной силы (например композит Buyer при медвежьем «отскок-уровне») — вход
+	// по «оспоренному» композиту слабый и часто убыточный. Порог — |score| противоположной
+	// стратегии; 0 — выключено.
+	conflictThr := flag.Float64("conflict-thr", 0.35, "конфликт-вето: если хоть одна стратегия набора даёт противоположный сигнал с |балл| ≥ порога — новый вход блокируется (слабый «оспоренный» композит не открываем); 0 — выключено")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -258,14 +274,16 @@ func main() {
 		iday = intraday.New(idayCfg)
 	}
 
-	// Единственная стратегия программы — композитная: средневзвешенная рекомендация
-	// по всем доступным индикаторам (6 ценовых + 8 свечных) с равными весами, без
-	// выбора отдельной стратегии.
-	ind := strategy.NewComposite()
+	// Набор стратегий: композит (среднее 14 индикаторов) + отдельные торговые
+	// стратегии (пробой-ретест, отскок от уровня, ложный пробой, канал, паттерны,
+	// объёмы, Фибоначчи, пивот, отскок по тренду). Итог — OR: если сработала любая
+	// стратегия, её сигнал становится рекомендацией.
+	composite := strategy.NewComposite()
 	// Кворум индикаторов и мандаторное вето (StockHero) — по умолчанию выключены.
-	ind.MinAgree = *agreeMin
-	ind.AgreeThr = *agreeThr
-	ind.Veto = *veto
+	composite.MinAgree = *agreeMin
+	composite.AgreeThr = *agreeThr
+	composite.Veto = *veto
+	ind := strategy.NewSet(strategy.SetConfig{Composite: composite, Enabled: strategyFlagSet(*strategyInclude, *strategyExclude)})
 
 	// Список акций грузим всегда: по нему работают web-дашборд, автоторговля и бэктест.
 	stocks, err := loadStocks(*configPath)
@@ -275,8 +293,8 @@ func main() {
 	}
 
 	fmt.Printf("%sОнлайн-советник tradertip%s\n", colorYellow, colorReset)
-	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | индикатор: композит всех (14) с равными весами | опрос каждые %d с\n\n",
-		len(stocks), *interval, *refresh)
+	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | стратегий: %d (%s) | опрос каждые %d с\n\n",
+		len(stocks), *interval, len(ind.Names()), strings.Join(ind.Names(), ", "), *refresh)
 
 	var br broker.Broker
 	var jn *broker.Journal
@@ -391,12 +409,15 @@ func main() {
 		Manual:             *executeMode != "auto",
 		TrendBars:          *trendFilter,
 		HTFBars:            *htfFilter,
+		MTFBreakout:        *mtfBreakout,
 		Short:              *shortFlag,
 		Leverage:           *shortLeverage,
 		LivePrice:          *livePriceFlag,
 		MaxOrderErrors:     *maxOrderErrors,
 		OrderErrorCooldown: *orderErrorCooldown,
 		GuardExitProfit:    *guardExitProfit,
+		MinExitProfit:      *minExitProfit,
+		EarlyExitLoss:      *earlyExitLoss,
 		ScaleOut:           *scaleOut,
 		ScaleFirst:         *scaleFirst,
 		ManageWinners:      *manageWinners,
@@ -414,6 +435,7 @@ func main() {
 		MinPositionValue:   *minPositionRub,
 		AfterLossCooldown:  *afterLossCooldown,
 		MinEntryScore:      *minScore,
+		ContradictThr:      *conflictThr,
 		MaxPositions:       *maxPositions,
 		MaxShorts:          *maxShorts,
 		Rebalance:          *rebalance,
@@ -578,7 +600,7 @@ func main() {
 		volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), *cooldown)
 	fmt.Printf("Внутридневной режим: %s\n", intraDesc)
 	if ad != nil {
-		fmt.Printf("Адаптивная обратная связь: серия убытков ≥%d → вход ×%.0f%% | блокировка тикеров WinRate<%d%% после %d сделок\n",
+		fmt.Printf("Адаптивная обратная связь: серия убытков ≥%d → вход ×%.0f%% | блокировка тикеров WinRate<%d%% после %d убыточных сделок\n",
 			*advStreak, *advScale*100, int(*advBlockWR*100), *advMinTrades)
 	}
 	if accountTS != nil {
@@ -610,6 +632,9 @@ func main() {
 	if *sandbox && *brokerKind == "tinkoff" {
 		onFlags = append(onFlags, "песочница")
 	}
+	if *conflictThr > 0 {
+		onFlags = append(onFlags, fmt.Sprintf("конфликт-вето (противоположный сигнал набора ≥%.2f → блок входа)", *conflictThr))
+	}
 	if len(onFlags) > 0 {
 		fmt.Printf("Включено: %s\n", strings.Join(onFlags, ", "))
 	}
@@ -623,6 +648,7 @@ func main() {
 			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 			eng.SetIntraday(iday)
 			eng.SetTrades(accountTS)
+			eng.SetAllTradesStore(allTS)
 			eng.SetAdaptive(ad)
 			eng.SetModel(an)
 			eng.SetNewsAnalyzer(nan)
@@ -682,6 +708,7 @@ func main() {
 		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
 		eng.SetIntraday(iday)
 		eng.SetTrades(accountTS)
+		eng.SetAllTradesStore(allTS)
 		eng.SetAdaptive(ad)
 		eng.SetModel(an)
 		eng.SetNewsAnalyzer(nan)

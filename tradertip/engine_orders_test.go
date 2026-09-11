@@ -20,8 +20,8 @@ func TestLostRecently(t *testing.T) {
 	}
 
 	// Фиксируем убыточное закрытие через applyFill (продажа по позиции в минус).
-	eng.applyFill("SBER", true, 10, 100, 0, "вход", now) // лонг по 100
-	eng.applyFill("SBER", false, 10, 90, 0, "стоп", now) // лонг продан по 90 → P/L = -100
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now) // лонг по 100
+	eng.applyFill("SBER", false, 10, 90, 0, "стоп", "", nil, now) // лонг продан по 90 → P/L = -100
 	if lost, _ := eng.lostRecently("SBER", now); !lost {
 		t.Fatalf("сразу после убытка lostRecently должен быть true")
 	}
@@ -30,8 +30,8 @@ func TestLostRecently(t *testing.T) {
 	}
 	// При кулдауне перекрывающем интервал.
 	eng2 := NewEngine(EngineConfig{AfterLossCooldown: 24 * time.Hour}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng2.applyFill("GAZP", true, 5, 50, 0, "вход", now)
-	eng2.applyFill("GAZP", false, 5, 45, 0, "стоп", now)
+	eng2.applyFill("GAZP", true, 5, 50, 0, "вход", "", nil, now)
+	eng2.applyFill("GAZP", false, 5, 45, 0, "стоп", "", nil, now)
 	if lost, _ := eng2.lostRecently("GAZP", now.Add(2*time.Hour)); !lost {
 		t.Fatalf("при кулдауне 24ч спустя 2ч lostRecently должен оставаться true")
 	}

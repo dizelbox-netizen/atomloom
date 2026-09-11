@@ -118,9 +118,9 @@
       <table class="table tt-table mb-0">
         <thead><tr>
           <th>Тикер</th><th>Сигнал</th><th class="text-end">Скор</th><th>Режим</th><th class="text-end">Волат</th>
-          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th>
+          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th><th class="text-end"><i class="bi bi-chevron-expand text-secondary" title="Стратегии и рекомендации нейросети"></i></th>
         </tr></thead>
-        <tbody id="prepBody"><tr><td colspan="8"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
+        <tbody id="prepBody"><tr><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
       </table>
     </div>
   </div>
@@ -340,7 +340,14 @@ const signals = { };
 let quotes = [], portfolio = { deposit:0, freeCapital:0, positions:[] };
 
 /* ---------- служебное ---------- */
-const fmtNum = v => v>=10 ? v.toFixed(2) : v>=1 ? v.toFixed(3) : v.toFixed(4);
+// fmtNum — форматирование числа; устойчиво к отсутствующим/нечисловым значениям
+// (поле может быть опущено в JSON из-за omitempty при значении 0 → undefined/NaN),
+// возвращает «—» вместо исключения, которое роняло блок «Заявки».
+const fmtNum = v => {
+  const n = Number(v);
+  if(!isFinite(n)) return "—";
+  return n>=10 ? n.toFixed(2) : n>=1 ? n.toFixed(3) : n.toFixed(4);
+};
 const fmtMoney = n => Math.round(n).toLocaleString('ru-RU');
 let actx=null;
 // shortOn — глобальное состояние переключателя «шорты/маржа» (обновляется из /api/orders).
@@ -704,6 +711,7 @@ async function loadMarket(){
       const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
                    : (p.action==="держать"?"":"wait");
       const tr=document.createElement("tr");
+      tr.className="prep-row";
       tr.innerHTML =
         `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
         `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span></td>`+
@@ -712,10 +720,77 @@ async function loadMarket(){
         `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
         `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
         `<td class="text-end">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
-        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`;
+        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`+
+        `<td class="text-end"><i class="bi bi-chevron-up prep-toggle" data-t=""></i></td>`;
       tb.appendChild(tr);
+      // Детали рассчётов по бумаге (стратегии + рекомендации нейросетей) — РАСКРЫТЫ
+      // по умолчанию, чтобы их было всегда видно; свернуть можно кликом по стрелке.
+      const dt=document.createElement("tr");
+      dt.className="prep-detail";
+      dt.innerHTML=`<td colspan="9"><div class="prep-detail-box">${prepDetail(p)}</div></td>`;
+      tb.appendChild(dt);
     }
   }catch(e){ met.textContent="недоступно"; }
+}
+
+// клик по стрелке в «подготовке заявок» — развернуть/свернуть детали стратегий и
+// рекомендаций нейросети (делегирование на document — экспонента одна, безопасно для
+// повторных перерисовок loadMarket).
+document.addEventListener("click", function(ev){
+  const t=ev.target.closest(".prep-toggle"); if(!t) return;
+  const tr=t.closest("tr");
+  const dt=tr.nextElementSibling;
+  if(dt && dt.classList.contains("prep-detail")){
+    const open = dt.style.display!=="none";
+    dt.style.display = open ? "none" : "";
+    t.className = "bi "+(open?"bi-chevron-down":"bi-chevron-up")+" prep-toggle";
+  }
+});
+
+// prepDetail — содержимое разворачиваемой строки «подготовки заявок»: конкретные
+// значения всех рассчитанных стратегий + рекомендация нейросети сделок по текущему
+// сетапу + рекомендация нейросети с новостями.
+function prepDetail(p){
+  let h='';
+  const strats = p.stratsMap||{};
+  const names = Object.keys(strats);
+  if(names.length){
+    h += '<div class="strat-head">Стратегии (сила):</div><div class="strat-grid">';
+    for(const n of names){
+      const v=strats[n];
+      const hl = p.strategy===n ? ' class="strat-winner"' : '';
+      const cls = Math.abs(v)<=0.15 ? 'sent-0' : (v>0?'sent-pos':'sent-neg');
+      h += `<span${hl}><span class="${cls}">${esc(n)}</span> ${v>=0?"+":""}${v.toFixed(2)}</span>`;
+    }
+    h += '</div>';
+  }
+  if(p.strategy) h += `<div class="mt-1 small">сработала: <b>${esc(p.strategy)}</b></div>`;
+  // нейросеть сделок: рекомендация по текущему набору стратегий.
+  if(p.modelOn){
+    const b=p.modelBias||0, e=p.modelEdge||0;
+    const bt = e>0.2 ? "рекомендует вход (позитивный опыт такого сетапа)"
+            : e<-0.2 ? "придерживает вход (негативный опыт такого сетапа)"
+            : "нейтрально (опыта по такому сетапу недостаточно)";
+    const bc = e>0.2 ? "sent-pos" : e<-0.2 ? "sent-neg" : "sent-0";
+    h += `<div class="mt-2 small"><span class="fw-semibold">Нейросеть сделок:</span> `+
+         `смещение <b class="${bc}">${b>=0?"+":""}${b.toFixed(2)}</b> · оценка сетапа `+
+         `<b class="${bc}">${e>=0?"+":""}${e.toFixed(2)}</b> — <span class="${bc}">${bt}</span></div>`;
+  } else {
+    h += `<div class="mt-2 small text-secondary">Нейросеть сделок выключена (--model)</div>`;
+  }
+  // новостной фон: рекомендация с учётом новостей.
+  if(p.newsOn){
+    const n=p.newsBias||0;
+    const nt = n>0.2 ? "позитивный фон — поддерживает вход"
+            : n<-0.2 ? "негативный фон — против входа"
+            : "нейтральный фон";
+    const nc = n>0.2 ? "sent-pos" : n<-0.2 ? "sent-neg" : "sent-0";
+    h += `<div class="mt-1 small"><span class="fw-semibold">Новости:</span> `+
+         `<b class="${nc}">${n>=0?"+":""}${n.toFixed(2)}</b> — ${nt}</div>`;
+  } else {
+    h += `<div class="mt-1 small text-secondary">Новостной фон выключен (--news)</div>`;
+  }
+  return h;
 }
 
 // Машинное обучение и рекомендации: что выучила нейросеть, насколько точна, какие
@@ -973,16 +1048,14 @@ async function loadOrders(){
         if(it.status==="предложена")
           act = `<button class="btn btn-success btn-sm" data-id="${it.id}" data-act="confirm">Исполнить</button>`+
                 `<button class="btn btn-outline-secondary btn-sm" data-id="${it.id}" data-act="cancel">Отмена</button>`;
-        // Дата создания заявки (в подсказке — полная дата и время).
-        const cr = it.created ? new Date(it.created) : null;
-        const createdCell = cr
-          ? `<td class="text-end" title="${cr.toLocaleString("ru-RU")}">${cr.toLocaleTimeString("ru-RU")}</td>`
-          : `<td class="text-end">—</td>`;
+        // Дата создания заявки (в подсказке — полная дата и время). Парсим безопасно:
+        // некорректный таймстамп не должен ронять рендер блока «Заявки».
+        const createdCell = fmtTimeCell(it.created, true);
         // Дельта общей суммы между ценой заявки и средней ценой тикера в портфеле.
         // Подсветка инлайн-цветом как в «Портфеле»: плюс — зелёный, минус — красный.
         let deltaCell = `<td class="text-end">—</td>`;
         if(it.pfAvg){
-          const up = it.deltaTotal>=0;
+          const up = (it.deltaTotal||0)>=0;
           const sign = up?"+":"−";
           const deltaStyle = up ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : 'color:#a71d2a;font-weight:600;background:#f8d7da';
           deltaCell = `<td class="text-end" style="${deltaStyle}" `+
@@ -1027,7 +1100,7 @@ async function loadOrders(){
       let eh = rec.map(it => {
         const dir = it.isBuy ? "ПОКУПКА" : "ПРОДАЖА";
         const st = stCls[it.status] || "hold";
-        const when = it.time ? new Date(it.time).toLocaleTimeString("ru-RU") : "";
+        const when = fmtTime(it.time, false);
         return `<div class="ev"><span class="st ${st}">${it.status||""}</span>`+
           `<span class="dir ${it.isBuy?'buy':'sell'}">${dir}</span><b>${it.ticker}</b>`+
           (it.shares?` ${it.shares} шт`:"")+
@@ -1036,7 +1109,29 @@ async function loadOrders(){
       }).join("");
       evBox.innerHTML = eh || '<div class="ordrecent">Событий пока нет</div>';
     }
-  }catch(e){ box.innerHTML = '<div class="px-3 py-2 text-secondary small">недоступно</div>'; }
+  }catch(e){ box.innerHTML = '<div class="px-3 py-2 text-secondary small">недоступно: '+esc(e&&e.message||e)+'</div>'; }
+}
+
+// fmtTimeCell / fmtTime — безопасный рендер таймстампа: некорректное/пустое значение
+// даёт «—» вместо исключения RangeError (не роняет блок «Заявки и автоторговля»).
+// full — показывать дату и время (для колонки, с title), иначе только время.
+function fmtTimeCell(raw, full){
+  const d = parseTS(raw);
+  if(!d) return `<td class="text-end">—</td>`;
+  const title = full ? ` title="${d.toLocaleString("ru-RU")}"` : "";
+  return `<td class="text-end"${title}>${d.toLocaleTimeString("ru-RU")}</td>`;
+}
+function fmtTime(raw, full){
+  const d = parseTS(raw);
+  return d ? d.toLocaleTimeString("ru-RU") : "";
+}
+function parseTS(raw){
+  if(!raw) return null;
+  try{
+    const d = new Date(raw);
+    if(isNaN(d.getTime())) return null;
+    return d;
+  }catch(e){ return null; }
 }
 
 $("#manualExec").addEventListener("change", async e=>{

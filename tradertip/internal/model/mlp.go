@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand"
 )
@@ -10,8 +11,8 @@ import (
 // nInd значений каждого индикатора-компонента (14) + волатильность + one-hot
 // режима (3) + one-hot дня недели (5) + прошлый опыт (global EV и win rate) +
 // направление (IsShort) + показатели-фильтры входа (RVOL, имнульс/нож, тренд-фильтр,
-// старший ТФ up/down) = 31.
-const NIn = 14 + 1 + 3 + 5 + 1 + 1 + 1 + 5
+// старший ТФ up/down) + сила каждой стратегии набора (nStrats) = 31 + 10 = 41.
+const NIn = 14 + 1 + 3 + 5 + 1 + 1 + 1 + 5 + nStrats
 
 // fanIn скрытого слоя (число нейронов).
 const nHidden = 8
@@ -67,6 +68,10 @@ func (m *mlp) forward(x [NIn]float64) (h [nHidden]float64, out float64) {
 }
 
 // trainOne — один шаг SGD для образца (x, label∈{0,1}) с шагом lr.
+// Веса скрытого и выходного слоёв дополнительно подтягиваются к нулю множителем
+// (1 − lr·wd) — лёгкая L2-регуляризация. При 41 признаке и сравнительно малом числе
+// сделок сеть легко переобучается; затухание весов сглаживает прогноз между похожими
+// сетапами, чтобы в-реальном-времени совет был устойчивым, а не шумом на отдельные сделки.
 func (m *mlp) trainOne(x [NIn]float64, label float64, lr float64) {
 	h, out := m.forward(x)
 	// Градиент бинарной кросс-энтропии по логиту: out - label.
@@ -78,16 +83,16 @@ func (m *mlp) trainOne(x [NIn]float64, label float64, lr float64) {
 		dH[i] = m.W2[i] * deltaOut * (1 - h[i]*h[i])
 	}
 
-	// Обновляем W2, B2.
+	// Обновляем W2 (с затуханием весов), B2.
 	for i := 0; i < nHidden; i++ {
-		m.W2[i] -= lr * deltaOut * h[i]
+		m.W2[i] = m.W2[i]*(1-lr*wd) - lr*deltaOut*h[i]
 	}
 	m.B2 -= lr * deltaOut
 
-	// Обновляем W1, B1.
+	// Обновляем W1 (с затуханием весов), B1.
 	for i := 0; i < nHidden; i++ {
 		for j := 0; j < NIn; j++ {
-			m.W1[i][j] -= lr * dH[i] * x[j]
+			m.W1[i][j] = m.W1[i][j]*(1-lr*wd) - lr*dH[i]*x[j]
 		}
 		m.B1[i] -= lr * dH[i]
 	}
@@ -104,5 +109,21 @@ func (m *mlp) marshal() ([]byte, error) {
 }
 
 func (m *mlp) unmarshal(data []byte) error {
+	// Проверяем размерность сохранённой сети. Размерность входов менялась между версиями
+	// программы (12 → 25 → 41); если загрузить более старую сеть, json.Unmarshal молча
+	// допишет недостающие веса нулями — сеть потеряет смысл и вернёт ~0.5 на любом входе,
+	// то есть «Нейросеть сделок» перестанет что-либо рекомендовать. Такая модель считается
+	// несовместимой → NewAnalyzer сбросит её к чистому состоянию и переобучит заново.
+	var probe struct {
+		W1 [][]float64 `json:"w1"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	for _, row := range probe.W1 {
+		if len(row) != NIn {
+			return fmt.Errorf("несовместимая размерность сети: на входе %d признаков, ожидается %d (модель устарела — переобучить)", len(row), NIn)
+		}
+	}
 	return json.Unmarshal(data, m)
 }

@@ -84,6 +84,15 @@ type prepResp struct {
 	TakeProfit float64 `json:"takeProfit,omitempty"`
 	BuyBudget  float64 `json:"buyBudget,omitempty"`
 	Reason     string  `json:"reason,omitempty"`
+
+	// Подробности расчётов (для разворачиваемой строки «подготовки заявок»).
+	StratsMap map[string]float64 `json:"stratsMap,omitempty"` // сила каждой стратегии набора
+	Strategy  string             `json:"strategy,omitempty"`  // имя сильнейшей сработавшей
+	ModelOn   bool               `json:"modelOn,omitempty"`   // включён ли анализатор сделок
+	ModelBias float64            `json:"modelBias,omitempty"` // смещение нейросети сделок по сетапу
+	ModelEdge float64            `json:"modelEdge,omitempty"` // «чистая» оценка сети сетапа [-1,1]
+	NewsOn    bool               `json:"newsOn,omitempty"`    // включён ли новостной фон
+	NewsBias  float64            `json:"newsBias,omitempty"`  // смещение новостной сети
 }
 
 // marketResp — сводка рынка: настроение (бычий/медвежий), волатильность,
@@ -191,7 +200,16 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 		q := &quotes[i]
 		p := prepResp{Ticker: q.Ticker, Name: q.Name, Score: q.Score, Signal: string(q.Signal),
 			Regime: q.Regime, Vol: q.Volatility, BuyLimit: q.BuyLimit, SellLimit: q.SellLimit,
-			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit, BuyBudget: q.BuyBudget, Reason: q.Reason}
+			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit, BuyBudget: q.BuyBudget, Reason: q.Reason,
+			StratsMap: q.StratsMap, Strategy: q.Strategy}
+		// Рекомендации нейросетей по текущему сетапу (заполнены в Cycle перед решительным
+		// вызовом decide): модель сделок и новостной фон, с флагом «включен ли блок».
+		if eng != nil && eng.model != nil && eng.model.Enabled() {
+			p.ModelOn, p.ModelBias, p.ModelEdge = true, q.traceModel, q.traceEdge
+		}
+		if eng != nil && eng.news != nil && eng.news.Enabled() {
+			p.NewsOn, p.NewsBias = true, q.traceNews
+		}
 		if q.Error != "" || q.Price <= 0 {
 			p.Action, p.Stage = "—", "нет данных"
 			out = append(out, p)

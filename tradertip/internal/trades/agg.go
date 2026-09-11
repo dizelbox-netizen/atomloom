@@ -68,6 +68,11 @@ func groupKey(t Trade, group string, loc *time.Location) string {
 		return msk.Format("2006-01")
 	case "qtr":
 		return msk.Format("2006") + "-Q" + itoa((int(msk.Month())+2)/3)
+	case "strategy":
+		if t.Strategy == "" {
+			return "не указано"
+		}
+		return t.Strategy
 	case "direction":
 		if t.IsShort {
 			return "шорт"

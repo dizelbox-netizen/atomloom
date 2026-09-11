@@ -53,7 +53,9 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	client := moex.NewResilient(20*time.Second,
 		datacenter.RetryOpts{Attempts: 3, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second}, 10)
 
-	comp := strategy.NewComposite()
+	// Набор стратегий — для рекомендаций Блока 1 (OR по стратегиям). Для синтетических
+	// сделок аудита используем отдельный композит (эвристика входа модели).
+	set := strategy.NewSet(strategy.SetConfig{})
 
 	// 1–2. Свечи за период + отбор топ-N по суммарному объёму торгов.
 	from := time.Now().AddDate(0, 0, -days)
@@ -68,12 +70,12 @@ func runAudit(reportPath string, days, topN, interval int) int {
 		rep.AddLinef("Частичные ошибки выборки: %s", fetchErr)
 	}
 
-	// 3. Блок 1 — рекомендации композита по каждой бумаге.
+	// 3. Блок 1 — рекомендации набора стратегий по каждой бумаге (OR).
 	quotes := make([]Quote, 0, len(auditStocks))
 	buy, sell, hold := 0, 0, 0
 	var nanCnt [4]int // сколько бумаг с некорректным (NaN/вне диапазона) значение
 	for _, as := range auditStocks {
-		q := baseQuote(comp, as.s, as.candles, 0.002, 0.002, 0, 0, nil, 0)
+		q := baseQuote(set, as.s, as.candles, 0.002, 0.002, 0, 0, nil, 0, strategy.MTFCandles{})
 		if q.Error != "" {
 			continue
 		}
@@ -90,14 +92,14 @@ func runAudit(reportPath string, days, topN, interval int) int {
 			nanCnt[0]++
 		}
 	}
-	rep.AddLinef("Блок 1 (композит 14 индикаторов): рекомендаций ПОКУПАТЬ=%d, ПРОДАВАТЬ=%d, НЕ ТОРГОВАТЬ=%d по %d бумагам.",
-		buy, sell, hold, len(quotes))
+	rep.AddLinef("Блок 1 (набор из %d стратегий, OR): рекомендаций ПОКУПАТЬ=%d, ПРОДАВАТЬ=%d, НЕ ТОРГОВАТЬ=%d по %d бумагам.",
+		len(set.Names()), buy, sell, hold, len(quotes))
 	rep.AddLinef("  Некорректных баллов (NaN/вне [-1,1]): %d.", nanCnt[0])
 
 	// 4–5. Синтетические сделки за период → самообучение блоков 2 и 4.
 	var allTrades []trades.Trade
 	for _, as := range auditStocks {
-		allTrades = append(allTrades, simulateTrades(comp, as.s.Ticker, as.candles)...)
+		allTrades = append(allTrades, simulateTrades(strategy.NewComposite(), as.s.Ticker, as.candles)...)
 	}
 	rep.AddLinef("Сделок за период (синтетический прогон правил движка): %d.", len(allTrades))
 

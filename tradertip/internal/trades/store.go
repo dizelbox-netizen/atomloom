@@ -54,7 +54,12 @@ type Trade struct {
 	EntryTrendOK bool    `json:"entryTrendOK,omitempty"` // тренд-фильтр разрешал новый лонг
 	EntryHTFOK   bool    `json:"entryHTFOK,omitempty"`   // старший ТФ восходящий (разрешал лонг)
 	EntryHTFDown bool    `json:"entryHTFDown,omitempty"` // старший ТФ нисходящий (разрешал шорт)
-	Win          bool    `json:"win"`
+	// EntryStrats — сила каждой стратегии набора на момент ВХОДА (вход модели),
+	// порядок strategy.defaultOrder. EntryStrategy — имя сильнейшей сработавшей
+	// стратегии на входе (для аналитики по стратегиям).
+	EntryStrats []float64 `json:"entryStrats,omitempty"`
+	Strategy    string    `json:"strategy,omitempty"`
+	Win         bool      `json:"win"`
 	// IsShort — сделка была открыта как КОРОТКАЯ (шорт: продал то, чего не имел,
 	// и выкупил дешевле). Для шорта прибыль — при падении цены, EntryPrice — цена
 	// открытия, ExitPrice — цена покрытия.

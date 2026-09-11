@@ -59,6 +59,7 @@
             <option value="regime">режим рынка</option>
             <option value="weekday">день недели</option>
             <option value="direction">направление</option>
+            <option value="strategy">стратегия</option>
           </select>
         </div>
         <div class="col-auto">
@@ -252,15 +253,15 @@ function renderGroups(groups){
 
 function groupLabel(v){
   return {ticker:"акции",day:"дни",week:"недели",month:"месяцы",qtr:"кварталы",
-    reason:"причина выхода",regime:"режим рынка",weekday:"день недели",direction:"направление"}[v]||v;
+    reason:"причина выхода",regime:"режим рынка",weekday:"день недели",direction:"направление",strategy:"стратегия"}[v]||v;
 }
 
 function renderTrades(trades){
   const box=$("#tradesBox");
   if(!trades.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
   let html='<table class="table tt-table mb-0"><thead><tr><th>Тикер</th><th>Направление</th><th>Кол-во</th><th class="num">Вход</th>'+
-    '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th>'+
-    '<th>Причина</th><th>Дата/время закрытия (МСК)</th></tr></thead><tbody>';
+    '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th><th>Стратегия</th>'+
+    '<th>Причина</th><th>Дата/время открытия (МСК)</th><th>Дата/время закрытия (МСК)</th></tr></thead><tbody>';
   for(const t of trades){
     const dir = t.isShort
       ? '<span class="badge text-bg-danger">ШОРТ</span>'
@@ -269,7 +270,9 @@ function renderTrades(trades){
       '<td class="num">'+fmtSmall(t.entryPrice)+'</td><td class="num">'+fmtSmall(t.exitPrice)+'</td>'+
       '<td class="num" style="'+pnlStyle(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num" style="'+pnlStyle(t.pnlPct)+'">'+
       (t.pnlPct>=0?"+":"")+t.pnlPct.toFixed(2)+'%</td>'+
-      '<td>'+esc(t.reason||"")+'</td><td class="text-nowrap">'+esc(fmtDT(t.exitTime))+'</td></tr>';
+      '<td>'+esc(t.strategy||"—")+'</td>'+
+      '<td>'+esc(t.reason||"")+'</td><td class="text-nowrap">'+esc(fmtDT(t.entryTime))+'</td>'+
+      '<td class="text-nowrap">'+esc(fmtDT(t.exitTime))+'</td></tr>';
   }
   box.innerHTML=html+'</tbody></table>';
 }

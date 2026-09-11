@@ -56,10 +56,18 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 					}
 				}
 			}
-			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, d.minStopPct)
+			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, d.minStopPct, strategy.MTFCandles{})
 		}(i, s)
 	}
 	wg.Wait()
+
+	// Применяем смещения самообучаемой модели сделок и новостного фона к котировкам
+	// (те же методы, что движок зовёт в Cycle), чтобы карточки дашборда показывали
+	// реальную оценку «Нейросеть сделок / новостной фон», а не фиксированный +0.00.
+	if d.eng != nil {
+		d.eng.applyModelToQuotes(quotes, time.Now())
+		d.eng.applyNewsToQuotes(quotes)
+	}
 
 	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
@@ -241,7 +249,10 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 				}
 				// Единая точка вызова стратегии (свечной/legacy) для всплывающего графика.
 				s.Signal, _, s.Score = strategy.Evaluate(d.ind, cs)
-				if com, ok := d.ind.(*strategy.Composite); ok {
+				if st, ok := d.ind.(*strategy.Set); ok {
+					s.Comps = st.ComponentsMap(cs)
+					s.Strats = st.Scores(cs)
+				} else if com, ok := d.ind.(*strategy.Composite); ok {
 					s.Comps = com.ComponentsMap(cs)
 				}
 				for _, c := range candles {

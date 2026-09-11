@@ -121,6 +121,46 @@ func TestDecideMinEntryScoreBlocksWeak(t *testing.T) {
 		t.Fatalf("при MinEntryScore=0 фильтр не применяется, получили %d", len(acts))
 	}
 }
+
+// TestDecideConflictVeto — «конфликт-вето»: новый вход блокируется, если хоть одна
+// стратегия набора даёт ПРОТИВОПОЛОЖНЫЙ сигнал силы ≥ ContradictThr. Без противоположного
+// сигнала вход проходит; при ContradictThr=0 фильтр выключен.
+func TestDecideConflictVeto(t *testing.T) {
+	// Лонг с сильной медвежьей стратегией набора (отскок-уровень −0.46) — блокируем.
+	cvc := EngineConfig{MaxShare: 0.2, ContradictThr: 0.35}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.StratsMap = map[string]float64{"канал": 0.4, "отскок-уровень": -0.46}
+	if acts := decide(cvc, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("лонг с противоположным сигналом ≥ порога не должен открываться, получили %+v", acts)
+	}
+	// Тот же сетап, но без противоположных стратегий — вход проходит.
+	ok := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	ok.StratsMap = map[string]float64{"канал": 0.4, "отскок-уровень": 0.3}
+	if acts := decide(cvc, []Quote{ok}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("лонг без противоположного сигнала должен открываться, получили %d", len(acts))
+	}
+	// Слабая противоположная стратегия (< порога) — не мешает.
+	weak := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	weak.StratsMap = map[string]float64{"канал": 0.4, "отскок-уровень": -0.2}
+	if acts := decide(cvc, []Quote{weak}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("слабый противоположный сигнал не должен блокировать вход, получили %d", len(acts))
+	}
+	// Шорт с сильной бычьей стратегией набора — блокируем (зеркало).
+	scfg := EngineConfig{MaxShare: 0.2, ContradictThr: 0.35, Short: true}
+	sq := mkQuote("GAZP", 200, 0, 0, strategy.Sell)
+	sq.Score = -0.5
+	sq.StratsMap = map[string]float64{"канал": -0.4, "отскок-уровень": 0.46}
+	if acts := decide(scfg, []Quote{sq}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("шорт с противоположным сигналом ≥ порога не должен открываться, получили %+v", acts)
+	}
+	// ContradictThr=0 — фильтр выключен: лонг с противоположным сигналом проходит.
+	off := EngineConfig{MaxShare: 0.2} // ContradictThr=0
+	qq := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	qq.StratsMap = map[string]float64{"канал": 0.4, "отскок-уровень": -0.46}
+	if acts := decide(off, []Quote{qq}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при ContradictThr=0 veto не применяется, получили %d", len(acts))
+	}
+}
 func TestDecideNoReBuyWhenHeld(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
@@ -393,26 +433,34 @@ func TestDecideShortNoOpenWhenUptrend(t *testing.T) {
 // лучшей биржевой, если расчётный прогноз не пересекает спред; не трогает цену,
 // если котировка недоступна/рыночная заявка/уже выгоднее.
 
-func TestDecideGuardExitProfitLong(t *testing.T) {
+func TestDecideExitBandLong(t *testing.T) {
 	hurl := 1.001
 	mk := func(price float64) Quote {
 		return Quote{Ticker: "SBER", Price: price, Score: 0.5, Raw: strategy.Sell,
 			Signal: strategy.Sell, StopLoss: 0, BuyLimit: price * 0.995, SellLimit: price * 1.005}
 	}
-	// Лонг в убытке (цена 90 < входа 100): разворотный Sell-сигнал НЕ выводит.
-	cfg := EngineConfig{GuardExitProfit: true}
+	// «Полоса» выхода по разворотному сигналу: [−EarlyExitLoss, +MinExitProfit].
+	cfg := EngineConfig{MinExitProfit: 0.01, EarlyExitLoss: 0.01}
+	// Убыток превысил порог (−10% < −1%) → ранний выход, не дожидаясь полного стопа.
 	acts := decide(cfg, []Quote{mk(90)}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil)
-	if len(acts) != 0 {
-		t.Fatalf("убыточный лонг не должен выходить по Sell-сигналу, получили %+v", acts)
-	}
-	// Лонг в прибыли (цена 102 > входа 100): выход по сигналу разрешён.
-	acts = decide(cfg, []Quote{mk(102)}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil)
 	if len(acts) != 1 || acts[0].IsBuy {
-		t.Fatalf("прибыльный лонг должен выходить по Sell-сигналу, получили %+v", acts)
+		t.Fatalf("убыток сверх EarlyExitLoss должен резаться рано, получили %+v", acts)
 	}
-	// Защита выключена — убыточная позиция выходит по сигналу как раньше.
+	// Малый плюс (+0.5% < MinExitProfit, не убыток) → в мёртвой зоне: победителя не режем.
+	if acts := decide(cfg, []Quote{mk(100.5)}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 0 {
+		t.Fatalf("маленький плюс не должен резаться по сигналу, получили %+v", acts)
+	}
+	// Мелкий убыток (−0.5%) → тоже мёртвая зона: доживаем до стопа.
+	if acts := decide(cfg, []Quote{mk(99.5)}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 0 {
+		t.Fatalf("мелкий убыток в мёртвой зоне не должен выводиться, получили %+v", acts)
+	}
+	// Созревшая победа (+2% ≥ MinExitProfit) → фиксируем по сигналу.
+	if acts := decide(cfg, []Quote{mk(102)}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 1 || acts[0].IsBuy {
+		t.Fatalf("прибыль ≥ MinExitProfit должна фиксироваться по сигналу, получили %+v", acts)
+	}
+	// Полоса выключена (0) — прежнее поведение: выход по любому Sell-сигналу.
 	if acts := decide(EngineConfig{}, []Quote{mk(90)}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 1 {
-		t.Fatalf("при GuardExitProfit=false убыточный лонг выходит, получили %+v", acts)
+		t.Fatalf("без полосы убыточный лонг выходит по сигналу, получили %+v", acts)
 	}
 }
 func TestDecideGuardExitProfitStillStops(t *testing.T) {
@@ -430,12 +478,17 @@ func TestDecideGuardExitProfitShort(t *testing.T) {
 		return Quote{Ticker: "SBER", Price: price, Score: -0.5, Raw: strategy.Buy,
 			Signal: strategy.Buy, ShortStop: 0, BuyLimit: price * 0.995, SellLimit: price * 1.005}
 	}
-	cfg := EngineConfig{Short: true, GuardExitProfit: true}
-	// Шорт в убытке (цена 102 > входа 100): закрытие по Buy-сигналу заблокировано.
-	if acts := decide(cfg, []Quote{mk(102)}, map[string]int{"SBER": -10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 0 {
-		t.Fatalf("убыточный шорт не должен закрываться по Buy-сигналу, получили %+v", acts)
+	// «Полоса» выхода для шорта зеркальна лонгу.
+	cfg := EngineConfig{Short: true, MinExitProfit: 0.01, EarlyExitLoss: 0.01}
+	// Шорт в убытке (цена 102: ret = 100/102−1 ≈ −2% < −1%) → раннее покрытие.
+	if acts := decide(cfg, []Quote{mk(102)}, map[string]int{"SBER": -10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 1 || !acts[0].IsBuy {
+		t.Fatalf("убыток шорта сверх порога должен покрываться рано, получили %+v", acts)
 	}
-	// Шорт в прибыли (цена 98 < входа 100): закрытие разрешено.
+	// Шорт в мелком убытке (цена 100.5: ret ≈ −0.5%) → мёртвая зона, держим.
+	if acts := decide(cfg, []Quote{mk(100.5)}, map[string]int{"SBER": -10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 0 {
+		t.Fatalf("мелкий убыток шорта не должен покрываться, получили %+v", acts)
+	}
+	// Шорт в прибыли (цена 98: ret ≈ +2% ≥ MinExitProfit) → закрытие разрешено.
 	if acts := decide(cfg, []Quote{mk(98)}, map[string]int{"SBER": -10}, 10000, 10000, constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, hurl, nil); len(acts) != 1 {
 		t.Fatalf("прибыльный шорт должен закрываться по Buy-сигналу, получили %+v", acts)
 	}
@@ -645,7 +698,7 @@ func TestQuoteTraceDesc(t *testing.T) {
 	}
 	s := q.traceDesc(strategy.Buy)
 	for _, want := range []string{
-		"1)индикаторы", "2)нейросеть сделок", "3)новостная сеть",
+		"1)стратегии", "2)нейросеть сделок", "3)новостная сеть",
 		"4)адаптация", "итог: ПОКУПАТЬ",
 	} {
 		if !strings.Contains(s, want) {
