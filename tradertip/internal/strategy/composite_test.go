@@ -211,8 +211,105 @@ func TestVetoUnknownIgnored(t *testing.T) {
 	if sig, _ := c.SignalCandles(cs); sig != Buy {
 		t.Fatalf("неизвестное вето не должно менять сигнал, получили %v", sig)
 	}
-	if c.vetoIndex() != -1 {
-		t.Fatalf("vetoIndex неизвестного компонента должен быть -1")
+	if len(c.vetoIndices()) != 0 {
+		t.Fatalf("vetoIndices неизвестного компонента должен быть пустым")
+	}
+}
+
+// Много-вето (список через запятую): парсинг и согласие КАЖДОГО обязательного компонента.
+func TestVetoList(t *testing.T) {
+	// Парсинг списка: "тренд,RSI2" → индексы {0, 13}; одиночное имя → {0}; пусто/неизв. → пусто.
+	if idx := NewComposite().vetoIndices(); len(idx) != 0 {
+		t.Fatalf("пустое вето должно давать пустой срез, получили %v", idx)
+	}
+	c := NewComposite()
+	c.Veto = "тренд, RSI2" // с пробелами после запятой
+	idx := c.vetoIndices()
+	if len(idx) != 2 || (idx[0] != 0 && idx[1] != 0) || (idx[0] != 13 && idx[1] != 13) {
+		t.Fatalf("vetoIndices \"тренд,RSI2\" ожидали {0,13}, получили %v", idx)
+	}
+	c2 := NewComposite()
+	c2.Veto = "тренд"
+	if idx := c2.vetoIndices(); len(idx) != 1 || idx[0] != 0 {
+		t.Fatalf("vetoIndices \"тренд\" ожидали {0}, получили %v", idx)
+	}
+
+	rising := func() []Candle {
+		prices := make([]float64, 0, 80)
+		p := 100.0
+		for i := 0; i < 80; i++ {
+			p += 0.6
+			prices = append(prices, p)
+		}
+		return candlesOf(prices)
+	}
+	falling := func() []Candle {
+		prices := make([]float64, 0, 80)
+		p := 100.0
+		for i := 0; i < 80; i++ {
+			p -= 0.6
+			prices = append(prices, p)
+		}
+		return candlesOf(prices)
+	}
+	// Оба компонента списка согласны на своих рядах (тренд и RSI совпадают): восходящий
+	// → Buy, нисходящий → Sell. RSI2 не подходит для согласия — он =0 на чистых трендах
+	// (это осциллятор, для него отдельное защитное вето OscVeto).
+	cb := NewComposite()
+	cb.Veto = "тренд,RSI"
+	if sig, _ := cb.SignalCandles(rising()); sig != Buy {
+		t.Fatalf("на восходящем ряду с вето «тренд,RSI» ожидали Buy, получили %v", sig)
+	}
+	cf := NewComposite()
+	cf.Veto = "тренд,RSI"
+	if sig, _ := cf.SignalCandles(falling()); sig != Sell {
+		t.Fatalf("на нисходящем ряду с вето «тренд,RSI» ожидали Sell, получили %v", sig)
+	}
+}
+
+// Защитное вето осциллятора (OscVeto): не требует согласия с направлением, а БЛОКИРУЕТ
+// вход, когда осциллятор сильно против. На чистом восходящем ряду RSI2=0.0 — нейтрален:
+// не должен препятствовать покупке. На дне падения (перепроданность) покупку-отскок от
+// короткого RSI лучше оставить — проверяем, что нейтральный/согласный осциллятор не мешает.
+func TestOscVetoNeutralDoesNotBlock(t *testing.T) {
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += 0.6
+		prices = append(prices, p)
+	}
+	cs := candlesOf(prices)
+	c := NewComposite()
+	c.OscVeto = "RSI2"
+	c.OscVetoThr = 0.6
+	if sig, _ := c.SignalCandles(cs); sig != Buy {
+		t.Fatalf("нейтральный RSI2=0 на восходящем тренде не должен блокировать Buy, получили %v", sig)
+	}
+}
+
+// Описывает реальный сбой SBER: общий бычий тренд даёт Buy, но осциллятор перекупленности
+// (здесь Bol = возврат к среднему) глубоко против направления (сильно ниже порога).
+// Защитное вето osc-veto должно погасить покупку → Hold. На чистом восходящем ряду Bol
+// действительно −0.82 (цена далеко над верхней полосой — перекупленность), тренд +1.0.
+func TestOscVetoBlocksOverheat(t *testing.T) {
+	prices := make([]float64, 0, 80)
+	p := 100.0
+	for i := 0; i < 80; i++ {
+		p += 0.6
+		prices = append(prices, p)
+	}
+	cs := candlesOf(prices)
+	plain := NewComposite()
+	psig, preason := plain.SignalCandles(cs)
+	if psig != Buy {
+		t.Fatalf("ожидали, что без вето ряд даёт Buy (сценарий перекупленности), получили %v (%s)", psig, preason)
+	}
+	c := NewComposite()
+	c.OscVeto = "бол"
+	c.OscVetoThr = 0.5
+	sig, reason := c.SignalCandles(cs)
+	if sig != Hold {
+		t.Fatalf("при перекупленности Bol защитное вето должно блокировать Buy, получили %v (%s)", sig, reason)
 	}
 }
 

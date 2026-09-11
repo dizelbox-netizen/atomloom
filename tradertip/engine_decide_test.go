@@ -300,6 +300,55 @@ func TestDecideKnifeShortBlocksRising(t *testing.T) {
 		t.Fatalf("резкий рост должен заблокировать шорт, получили %+v", acts)
 	}
 }
+
+// «Пик»-страж (зеркало ножа для лонга): не покупаем вершину резкого РОСТА.
+func TestDecidePeakBlocksRisingLong(t *testing.T) {
+	// Свежий резкий рост (имнульс +5% > порога 3%) → лонг не открываем («покупка вершины»).
+	cfg := EngineConfig{MaxShare: 0.2, PeakPct: 0.03}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.DropPct = 0.05
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("резкий рост должен заблокировать лонг (вершина), получили %+v", acts)
+	}
+}
+func TestDecidePeakAllowsSteadyLong(t *testing.T) {
+	// Умеренный рост (+0.5% < порога 3%) — не вершина, покупаем.
+	cfg := EngineConfig{MaxShare: 0.2, PeakPct: 0.03}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.DropPct = 0.005
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("умеренный рост не должен блокировать покупку, получили %+v", acts)
+	}
+}
+func TestDecidePeakDisabled(t *testing.T) {
+	// Порог 0 → страж выключен: даже при резком росте покупаем как раньше.
+	cfg := EngineConfig{MaxShare: 0.2} // PeakPct=0
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.DropPct = 0.05
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при PeakPct=0 фильтр не применяется, получили %+v", acts)
+	}
+}
+
+// Кап волатильности: блок при волатильности выше порога (q.Volatility — уже в %).
+func TestDecideMaxVolBlocksHotTicker(t *testing.T) {
+	// Волатильность 30% > порога 0.2 (20%) → не входим во «взвинченный» тикер.
+	cfg := EngineConfig{MaxShare: 0.2, MaxVol: 0.2}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.Volatility = 30 // percentage
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("волатильность выше порога должна заблокировать лонг, получили %+v", acts)
+	}
+}
+func TestDecideMaxVolAllowsCalm(t *testing.T) {
+	// Волатильность 10% < порога 20% — входим.
+	cfg := EngineConfig{MaxShare: 0.2, MaxVol: 0.2}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.Volatility = 10
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("волатильность ниже порога не должна блокировать, получили %+v", acts)
+	}
+}
 func TestDecideCooldownBlocksRebuy(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, Cooldown: 10 * time.Minute}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}

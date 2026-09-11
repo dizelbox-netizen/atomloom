@@ -196,13 +196,14 @@ func TestPrepListRiskHalt(t *testing.T) {
 // TestPrepListIntradayEntryBlocked — внутридневной режим закрывает входы в зоне
 // перед закрытием → покупка не готова с причиной.
 func TestPrepListIntradayEntryBlocked(t *testing.T) {
-	iday := intraday.New(intraday.DefaultConfig()) // входы запрещены с 18:20
+	iday := intraday.New(intraday.DefaultConfig()) // входы запрещены с 22:15
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetIntraday(iday)
 
-	// 18:25 МСК в торговый день (пятница) — вход уже в зоне запрета внутреннего режима.
-	// Момент передаётся явно, чтобы тест не зависел от реального времени суток.
-	now := time.Date(2026, 9, 4, 18, 25, 0, 0, risk.MSK)
+	// 22:25 МСК в торговый день (пятница) — вход уже в зоне запрета внутреннего режима
+	// (вечерняя сессия, рубеж закрытия 22:45). Момент передаётся явно, чтобы тест не
+	// зависел от реального времени суток.
+	now := time.Date(2026, 9, 4, 22, 25, 0, 0, risk.MSK)
 	q := mq("SBER", strategy.Buy, 0.8)
 	p := prepList([]Quote{q}, 100_000, eng, now)[0]
 	if p.Ready || p.Stage == "" || p.Stage == "готова" {

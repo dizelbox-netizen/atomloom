@@ -130,7 +130,7 @@ func (e *Engine) CanEnter(now time.Time) EntryResult {
 		return EntryResult{false, "робот остановлен: " + reason}
 	}
 	if !tradeOnGap && !MarketOpen(now) {
-		return EntryResult{false, "рынок закрыт (вход только в торговые часы МСК 10:00–18:50)"}
+		return EntryResult{false, "рынок закрыт (вход только в торговые часы МСК 10:00–22:45)"}
 	}
 	if b := blackoutOn(blackouts, now); b != "" {
 		return EntryResult{false, "чёрная дата: " + b}
@@ -235,7 +235,7 @@ func stops(cfg Config, price, vol float64) (stop, take float64) {
 }
 
 // MarketOpen возвращает true, если биржа MOEX сейчас в торговые часы:
-// пн–пт, 10:00–18:50 по МСК.
+// пн–пт, 10:00–22:45 по МСК (включает вечернюю сессию MOEX, продлено с 18:50).
 func MarketOpen(t time.Time) bool {
 	msk := t.In(MSK)
 	wd := msk.Weekday()
@@ -243,7 +243,7 @@ func MarketOpen(t time.Time) bool {
 		return false
 	}
 	minutes := msk.Hour()*60 + msk.Minute()
-	const openMin, closeMin = 10 * 60, 18*60 + 50
+	const openMin, closeMin = 10 * 60, 22*60 + 45
 	return minutes >= openMin && minutes <= closeMin
 }
 

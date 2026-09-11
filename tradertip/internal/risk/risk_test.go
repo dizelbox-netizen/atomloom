@@ -61,8 +61,11 @@ func TestMarketOpen(t *testing.T) {
 	if !MarketOpen(at(11, 0)) {
 		t.Fatal("середина торгового дня должна считаться открытой")
 	}
-	if MarketOpen(at(19, 30)) || MarketOpen(at(9, 30)) {
+	if MarketOpen(at(23, 0)) || MarketOpen(at(9, 30)) {
 		t.Fatal("вне торговых часов рынок должен быть закрыт")
+	}
+	if !MarketOpen(at(20, 0)) {
+		t.Fatal("вечерняя сессия (до 22:45) должна считаться открытой")
 	}
 	sun := time.Date(2026, 9, 6, 12, 0, 0, 0, MSK) // воскресенье
 	if MarketOpen(sun) {
@@ -74,8 +77,8 @@ func TestCanEnterGating(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Blackouts = []string{"2026-09-15"}
 	e := New(cfg)
-	// Вне торговых часов — вход запрещён.
-	if r := e.CanEnter(at(21, 0)); r.Allow {
+	// Вне торговых часов (ночь, после рубежа 22:45) — вход запрещён.
+	if r := e.CanEnter(at(23, 0)); r.Allow {
 		t.Fatal("вход вне торговых часов должен быть запрещён, got:", r.Reason)
 	}
 	// Чёрная дата (вторник 2026-09-15) — даже днём вход запрещён.

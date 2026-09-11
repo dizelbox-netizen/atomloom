@@ -3,6 +3,7 @@ package strategy
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // Composite — «композитная» стратегия: считает ВСЕ доступные индикаторы, нормирует
@@ -41,10 +42,22 @@ type Composite struct {
 	MinAgree int
 	AgreeThr float64
 
-	// Veto — имя обязательного компонента (из compositeNames, например «тренд»),
-	// который обязан согласоваться с направлением: без него вход не засчитывается,
-	// даже если все остальные согласны. "" — выключено.
+	// Veto — список обязательных компонентов (из compositeNames, через запятую, например
+	// "тренд,RSI2"), каждый из которых обязан согласоваться с направлением: без согласия
+	// ЛЮБОГО из них вход не засчитывается, даже если среднее и кворум согласны. Удобен
+	// для трендовых компонентов (тренд обязан подтвердить направление). "" — выключено.
 	Veto string
+
+	// OscVeto — ЗАЩИТНОЕ вето осцилляторов перекупленности/перепроданности (список имён
+	// из compositeNames через запятую, напр. "RSI2" или "RSI2,Bol"). В отличие от Veto,
+	// здесь НЕ требуется согласия с направлением: покупка блокируется, когда осциллятор
+	// СИЛЬНО против (значение ≤ −OscVetoThr — рыночная вершина), продажа — когда сильно
+	// за (≥ +OscVetoThr — перепроданное дно). Это лечит «покупку вершины» разогретого
+	// имнульса: Buy 0.40 при RSI2=−0.79 (общий тренд вверх, но короткий RSI перекуплен) —
+	// защитное вето не даст войти в лонг против перекупленности. "" — выключено.
+	OscVeto string
+	// OscVetoThr — порог силы защитного вето осциллятора (0..1): |балл| ≥ порога блокирует.
+	OscVetoThr float64
 }
 
 // compositeNames — порядок и имена компонентов, соответствующий compositeScores().
@@ -63,22 +76,14 @@ func NewComposite() *Composite {
 		// противовесом трендовым компонентам, частично гася их.
 		BuyThr: 0.15, SellThr: 0.15,
 		// По умолчанию кворум и вето выключены — поведение «равновесное среднее» сохраняется.
-		MinAgree: 0, AgreeThr: 0.5, Veto: "",
+		MinAgree: 0, AgreeThr: 0.5, Veto: "", OscVeto: "", OscVetoThr: 0.6,
 	}
 }
 
-// vetoIndex возвращает индекс обязательного компонента Veto в compositeNames
-// (или -1, если Veto пуст/не найден).
-func (c *Composite) vetoIndex() int {
-	if c.Veto == "" {
-		return -1
-	}
-	for i, n := range compositeNames {
-		if n == c.Veto {
-			return i
-		}
-	}
-	return -1
+// vetoIndices возвращает индексы обязательных компонентов Veto (список через запятую)
+// в compositeNames. Пустой/неизвестный список → пустой срез (вето не действует).
+func (c *Composite) vetoIndices() []int {
+	return c.nameIndices(c.Veto)
 }
 
 // need возвращает минимальное число свечей для расчёта ценовых компонентов.
@@ -162,7 +167,7 @@ func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
 	}
 	sc := c.ScoreCandles(cs)
 	votes := c.compositeScores(cs)
-	vi := c.vetoIndex()
+	vi := c.vetoIndices()
 	// Число компонентов, согласных с направлением достаточно сильно (кворум).
 	pos, neg := 0, 0
 	for _, v := range votes {
@@ -176,29 +181,95 @@ func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
 	quorumBuy := pos >= c.MinAgree
 	quorumSell := neg >= c.MinAgree
 	sig := Hold
-	// Мандаторное вето (StockHero): обязательный компонент должен согласоваться с
-	// направлением, иначе вход не засчитываем даже при сильном среднем балле.
-	if vi >= 0 && vi < len(votes) {
-		switch {
-		case votes[vi] > 0.2 && sc >= c.BuyThr && quorumBuy:
+	// Мандаторное вето (StockHero): КАЖДЫЙ обязательный компонент (список через запятую)
+	// должен согласоваться с направлением, иначе вход не засчитываем даже при сильном
+	// среднем балле — так можно требовать согласия и тренда, и осциллятора заодно.
+	if len(vi) > 0 {
+		vetoOK := true
+		for _, i := range vi {
+			if i < 0 || i >= len(votes) || votes[i] <= 0.2 {
+				vetoOK = false
+				break
+			}
+		}
+		if vetoOK && sc >= c.BuyThr && quorumBuy {
 			sig = Buy
-		case votes[vi] < -0.2 && sc <= -c.SellThr && quorumSell:
+		}
+		vetoOK = true
+		for _, i := range vi {
+			if i < 0 || i >= len(votes) || votes[i] >= -0.2 {
+				vetoOK = false
+				break
+			}
+		}
+		if vetoOK && sc <= -c.SellThr && quorumSell {
 			sig = Sell
 		}
-		return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(cs))
+	} else {
+		// Без вето: кворум (если включён) либо обычный порог среднего балла.
+		switch {
+		case c.MinAgree > 0 && quorumBuy && sc >= c.BuyThr:
+			sig = Buy
+		case c.MinAgree > 0 && quorumSell && sc <= -c.SellThr:
+			sig = Sell
+		case c.MinAgree == 0 && sc >= c.BuyThr:
+			sig = Buy
+		case c.MinAgree == 0 && sc <= -c.SellThr:
+			sig = Sell
+		}
 	}
-	// Без вето: кворум (если включён) либо обычный порог среднего балла.
-	switch {
-	case c.MinAgree > 0 && quorumBuy && sc >= c.BuyThr:
-		sig = Buy
-	case c.MinAgree > 0 && quorumSell && sc <= -c.SellThr:
-		sig = Sell
-	case c.MinAgree == 0 && sc >= c.BuyThr:
-		sig = Buy
-	case c.MinAgree == 0 && sc <= -c.SellThr:
-		sig = Sell
+	// Защитное вето осциллятора: НЕ блокирует вход при нейтральном/согласном осцилляторе,
+	// а гасит вход против сильной перекупленности/перепроданности:
+	//   - покупка (лонг): любой осциллятор ≤ −OscVetoThr → рынок на вершине → Hold;
+	//   - продажа (шорт): любой осциллятор ≥ +OscVetoThr → перепроданное дно → Hold.
+	if sig != Hold {
+		for _, i := range c.oscVetoIndices() {
+			if i < 0 || i >= len(votes) {
+				continue
+			}
+			if sig == Buy && votes[i] <= -c.OscVetoTrh() {
+				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≤ −%.2f: вершина)", sc, c.detail(cs), compositeNames[i], votes[i], c.OscVetoTrh())
+			}
+			if sig == Sell && votes[i] >= c.OscVetoTrh() {
+				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≥ %.2f: дно)", sc, c.detail(cs), compositeNames[i], votes[i], c.OscVetoTrh())
+			}
+		}
 	}
 	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(cs))
+}
+
+// oscVetoIndices — индексы защитных осцилляторов OscVeto (список через запятую) в compositeNames.
+func (c *Composite) oscVetoIndices() []int {
+	return c.nameIndices(c.OscVeto)
+}
+
+// nameIndices разбирает список имён компонентов через запятую в индексы compositeNames.
+func (c *Composite) nameIndices(list string) []int {
+	if list == "" {
+		return nil
+	}
+	var idx []int
+	for _, name := range strings.Split(list, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		for i, n := range compositeNames {
+			if n == name {
+				idx = append(idx, i)
+				break
+			}
+		}
+	}
+	return idx
+}
+
+// OscVetoTrh возвращает порог защитного вето (≥0; если не задан — дефолт 0.6).
+func (c *Composite) OscVetoTrh() float64 {
+	if c.OscVetoThr > 0 {
+		return c.OscVetoThr
+	}
+	return 0.6
 }
 
 func (c *Composite) detail(cs []Candle) string {

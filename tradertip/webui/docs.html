@@ -363,7 +363,8 @@
           </div>
           <p class="mt-2">Самый важный блок: стоп-лосс/тейк-профит на каждую сделку, лимит размера позиции и риск на
             сделку, дневной circuit breaker, запрет входа на «чёрных» датах и вне торговых часов. Торговое время —
-            фиксированный пояс <b>MSK</b> (UTC+3); MOEX закрывается в 18:50.</p>
+            фиксированный пояс <b>MSK</b> (UTC+3); MOEX открыт 10:00–22:45 (осн. сессия до 18:50 + вечерняя сессия,
+            рубеж 22:45).</p>
           <div class="section-sub mb-1">Конфигурация по умолчанию</div>
           <div class="table-responsive mb-3"><table class="table tt-table mb-0"><thead><tr><th>Параметр</th><th>Значение</th><th>Смысл</th></tr></thead><tbody>
             <tr><td><code>MaxPosShare</code></td><td>0.05 (5%)</td><td>лимит суммы сделки по акции — доля от <b>общего депозита</b></td></tr>
@@ -379,7 +380,7 @@
             <li><code>Update(equity, now)</code> — новый день (по МСК) сбрасывает <code>DayStart</code>;
               при <code>DayPnL ≤ −MaxDailyLoss</code> робот ставится на паузу до конца дня (circuit breaker).</li>
             <li><code>CanEnter(now)</code> — false, если робот остановлен, рынок закрыт
-              (<code>MarketOpen</code>: пн–пт, 10:00–18:50 МСК) или сегодня «чёрная» дата.</li>
+              (<code>MarketOpen</code>: пн–пт, 10:00–22:45 МСК) или сегодня «чёрная» дата.</li>
             <li><code>PositionSize(price, stopDist, free, deposit)</code> —
               <span class="formula" style="display:inline;padding:2px 6px">shares = min( free·PerTradeRisk / (price·stopDist), deposit·MaxPosShare / price )</span>
               — риск-ориентированный размер, ограниченный сверху долей депозита.</li>
@@ -438,10 +439,11 @@
             <span class="blk intraday" style="min-height:0;padding:4px 12px;height:auto"><span class="ic bi bi-clock-history"></span></span>
             <div><div class="section-sub">Блок</div><h3 class="section-title mb-0">Внутридневной — intraday</h3></div>
           </div>
-          <p class="mt-2">Внутридневной режим: запрет новых входов за <code>EntryCutoff</code> до закрытия и принудительный
-            выход позиций за <code>ExitBefore</code> до закрытия (MOEX закрывается в 18:50 МСК).</p>
+          <p class="mt-2">Внутридневной режим: запрет новых входов за <code>EntryCutoff</code> до рубежа закрытия и
+            принудительный выход позиций за <code>ExitBefore</code> до рубежа (рабочий рубеж 22:45 МСК —
+            включает вечернюю сессию MOEX; осн. сессия до 18:50).</p>
           <div class="table-responsive mb-3"><table class="table tt-table mb-0"><thead><tr><th>Параметр</th><th>Значение</th></tr></thead><tbody>
-            <tr><td><code>CloseMinutes</code></td><td>18:50 МСК (<code>18×60+50</code>)</td></tr>
+            <tr><td><code>CloseMinutes</code></td><td>22:45 МСК (<code>22×60+45</code>)</td></tr>
             <tr><td><code>EntryCutoff</code></td><td>30 минут — запрет входа в зону</td></tr>
             <tr><td><code>ProfitExitBefore</code></td><td>20 минут — зона фиксации прибыли</td></tr>
             <tr><td><code>ExitBefore</code></td><td>5 минут — жёсткий выход</td></tr>

@@ -447,9 +447,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
 				continue
 			}
+			// Страж «пика» (зеркало ножа): не входим в лонг на свежем резком РОСТЕ — не
+			// покупаем вершину разогретого имнульса (далее вероятен откат).
+			if cfg.PeakPct > 0 && q.DropPct >= cfg.PeakPct {
+				debugf("[фильтр-пик] лонг %s отклонён: имнульс %.1f%% за 10 свечей — покупка вершины", q.Ticker, q.DropPct)
+				continue
+			}
 			// Кап волатильности: не входим в аномально «взвинченный» тикер — риск
 			// разрыва стопа (стоим далеко от рынка и на следующем опросе уже под стопом).
-			if cfg.MaxVol > 0 && q.Volatility/100 > cfg.MaxVol {
+			// Волатильность q.Volatility уже в процентах (>0), порог cfg.MaxVol — доля;
+			// сравниваем в одних единицах (процентах).
+			if cfg.MaxVol > 0 && q.Volatility > cfg.MaxVol*100 {
 				debugf("[кап-vol] лонг %s отклонён: волатильность %.1f%% выше порога %.0f%%", q.Ticker, q.Volatility, cfg.MaxVol*100)
 				continue
 			}

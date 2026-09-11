@@ -61,7 +61,7 @@ func tradeStatus(eng *Engine, marketOpen bool) string {
 	case eng == nil:
 		return "автоторговля не запущена — добавьте --trade, чтобы заявки создавались"
 	case !marketOpen:
-		return "рынок закрыт — покупки только в торговые часы МСК 10:00–18:50"
+		return "рынок закрыт — покупки только в торговые часы МСК 10:00–22:45"
 	case eng.RiskState().Halted:
 		return "пауза по риску: " + eng.RiskState().HaltReason
 	case eng.Manual():

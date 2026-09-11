@@ -21,62 +21,62 @@ func TestEntryAllowed(t *testing.T) {
 	if ok, _ := s.EntryAllowed(thu(12, 0)); !ok {
 		t.Fatal("в середине дня вход разрешён")
 	}
-	// 18:17 ещё до cutoff 18:20 → разрешено.
-	if ok, _ := s.EntryAllowed(thu(18, 17)); !ok {
+	// 22:10 ещё до cutoff 22:15 → разрешено (вечерняя сессия).
+	if ok, _ := s.EntryAllowed(thu(22, 10)); !ok {
 		t.Fatal("до cutoff вход разрешён")
 	}
-	// 18:25 уже в зоне запрета входа.
-	if ok, r := s.EntryAllowed(thu(18, 25)); ok {
+	// 22:20 уже в зоне запрета входа.
+	if ok, r := s.EntryAllowed(thu(22, 20)); ok {
 		t.Fatalf("в зоне cutoff вход запрещён, got allow; reason=%q", r)
 	}
-	// Рынок закрыт в 21:00 → вход запрещён.
-	if ok, _ := s.EntryAllowed(thu(21, 0)); ok {
+	// Рынок закрыт в 23:00 → вход запрещён (после рубежа 22:45).
+	if ok, _ := s.EntryAllowed(thu(23, 0)); ok {
 		t.Fatal("вход при закрытом рынке запрещён")
 	}
 	// При выключенном режиме — всегда разрешено.
 	off := New(Config{Enabled: false})
-	if ok, _ := off.EntryAllowed(thu(18, 45)); !ok {
+	if ok, _ := off.EntryAllowed(thu(22, 45)); !ok {
 		t.Fatal("выключенный внутридневной режим не ограничивает вход")
 	}
 }
 
 func TestExitZone(t *testing.T) {
 	s := defaultSess()
-	if s.ExitZone(thu(18, 20)) {
-		t.Fatal("за 30 мин до закрытия жёсткий рез ещё не запускается")
+	if s.ExitZone(thu(22, 20)) {
+		t.Fatal("за 25 мин до закрытия жёсткий рез ещё не запускается")
 	}
-	if s.ExitZone(thu(18, 42)) {
-		t.Fatal("за 8 мин до закрытия жёсткий рез ещё не запускается (дефолт — 5 мин)")
+	if s.ExitZone(thu(22, 38)) {
+		t.Fatal("за 7 мин до закрытия жёсткий рез ещё не запускается (дефолт — 5 мин)")
 	}
-	if !s.ExitZone(thu(18, 47)) {
+	if !s.ExitZone(thu(22, 42)) {
 		t.Fatal("за 3 мин до закрытия должен запускаться жёсткий рез всех позиций")
 	}
-	sun := time.Date(2026, 9, 6, 18, 47, 0, 0, risk.MSK) // воскресенье
+	sun := time.Date(2026, 9, 6, 22, 42, 0, 0, risk.MSK) // воскресенье
 	if s.ExitZone(sun) {
 		t.Fatal("в выходной выход не запускается")
 	}
-	if New(Config{Enabled: false}).ExitZone(thu(18, 47)) {
+	if New(Config{Enabled: false}).ExitZone(thu(22, 42)) {
 		t.Fatal("выключенный режим не запускает выход")
 	}
 }
 
 func TestProfitExitZone(t *testing.T) {
 	s := defaultSess()
-	// До зоны прибыли (18:30) — не сметаем.
+	// До зоны прибыли (22:25) — не сметаем (вечерняя сессия).
 	for _, tt := range []struct {
 		h, m int
 		want bool
 	}{
-		{18, 25, false}, // до 18:30 — ещё рано
-		{18, 32, true},  // 18:30–18:45 — зона фиксации прибыли
-		{18, 45, true},  // граница с жёстким резом — тоже «сметаем»
+		{22, 20, false}, // до 22:25 — ещё рано
+		{22, 28, true},  // 22:25–22:40 — зона фиксации прибыли
+		{22, 40, true},  // граница с жёстким резом — тоже «сметаем»
 		{12, 0, false},  // середина дня — нет
 	} {
 		if got := s.ProfitExitZone(thu(tt.h, tt.m)); got != tt.want {
 			t.Errorf("ProfitExitZone(%02d:%02d)=%v, want %v", tt.h, tt.m, got, tt.want)
 		}
 	}
-	if New(Config{Enabled: false}).ProfitExitZone(thu(18, 32)) {
+	if New(Config{Enabled: false}).ProfitExitZone(thu(22, 28)) {
 		t.Fatal("выключенный режим не сметает прибыль")
 	}
 }
