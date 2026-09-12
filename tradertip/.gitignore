@@ -21,3 +21,5 @@ model.json
 
 # Новости и веса сети анализатора новостного фона
 newsdata/
+/.gocache/
+/.claude/

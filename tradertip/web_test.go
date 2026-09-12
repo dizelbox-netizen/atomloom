@@ -475,7 +475,7 @@ func TestHoldingsMarketValue(t *testing.T) {
 // TestHistMarkersForToday — на графике показываются только сделки ЗА СЕГОДНЯ (по МСК):
 // вчерашние сделки не дают отметок, сегодняшняя даёт пару «вход/выход».
 func TestHistMarkersForToday(t *testing.T) {
-	now := time.Now().In(risk.MSK)
+	now := time.Date(2026, 9, 3, 15, 0, 0, 0, risk.MSK)
 	ts := time.RFC3339
 	// Сегодняшняя сделка: вход и выход — в пределах текущего дня (не граничит с полночью).
 	today := []trades.Trade{
@@ -487,7 +487,7 @@ func TestHistMarkersForToday(t *testing.T) {
 			EntryTime: now.AddDate(0, 0, -1).Add(-2 * time.Hour).Format(ts), EntryPrice: 90,
 			ExitTime: now.AddDate(0, 0, -1).Add(-time.Hour).Format(ts), ExitPrice: 91},
 	}
-	markers, n := histMarkersForToday(today, "NVTK")
+	markers, n := histMarkersForTodayAt(today, "NVTK", now)
 	if n != 1 {
 		t.Fatalf("ожидали 1 сделку за сегодня, получили %d", n)
 	}
@@ -495,7 +495,7 @@ func TestHistMarkersForToday(t *testing.T) {
 		t.Fatalf("ожидали 2 отметки (вход+выход) у сегодняшней сделки, получили %d: %+v", len(markers), markers)
 	}
 	// Чужой тикер — пусто.
-	if m, c := histMarkersForToday(today, "GAZP"); c != 0 || len(m) != 0 {
+	if m, c := histMarkersForTodayAt(today, "GAZP", now); c != 0 || len(m) != 0 {
 		t.Fatalf("чужой тикер не должен давать сегодняшних сделок: %+v %d", m, c)
 	}
 }
@@ -539,5 +539,24 @@ func TestHistMarkersFor(t *testing.T) {
 	// Несуществующий тикер — пусто.
 	if m := histMarkersFor(tr, "NLMK", from, to); len(m) != 0 {
 		t.Fatalf("чужой тикер не должен давать маркеры, получили %+v", m)
+	}
+}
+
+// TestAPIRiskExposesShortLimit проверяет, что отдельный лимит шортов виден в UI/API.
+func TestAPIRiskExposesShortLimit(t *testing.T) {
+	rk := risk.New(risk.Config{MaxPosShare: 0.04, MaxShortShare: 0.03})
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/risk", nil)
+	(&dashboard{eng: eng}).apiRiskHandler(w, r)
+	var got struct {
+		MaxPosShare   float64 `json:"maxPosShare"`
+		MaxShortShare float64 `json:"maxShortShare"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxPosShare != 0.04 || got.MaxShortShare != 0.03 {
+		t.Fatalf("лимиты риска неверны: %+v", got)
 	}
 }

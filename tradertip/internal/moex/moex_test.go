@@ -36,12 +36,18 @@ func TestResampleMinutesBuckets(t *testing.T) {
 	if b0.Begin.Unix() != baseTime(0).Unix() {
 		t.Fatalf("бакет 1 должен начинаться в 10:00, got %v", b0.Begin)
 	}
+	if b0.Begin.Location() != moscowLoc {
+		t.Fatalf("бакет 1 должен быть в МСК, got %v", b0.Begin.Location())
+	}
 	b1 := out[1]
 	if b1.Open != 105 || b1.Close != 108 || b1.High != 109 || b1.Low != 104 || b1.Volume != 24 {
 		t.Fatalf("бакет 2 некорректен: %+v", b1)
 	}
 	if b1.Begin.Unix() != baseTime(5).Unix() {
 		t.Fatalf("бакет 2 должен начинаться в 10:05, got %v", b1.Begin)
+	}
+	if b1.Begin.Location() != moscowLoc {
+		t.Fatalf("бакет 2 должен быть в МСК, got %v", b1.Begin.Location())
 	}
 }
 

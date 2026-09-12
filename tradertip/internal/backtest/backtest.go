@@ -39,6 +39,10 @@ type Trade struct {
 	EntryTime, ExitTime int
 	ReturnPct           float64 // чистая доходность сделки, % (с комиссиями)
 	Short               bool    // открыта как короткая позиция (шорт)
+	// Margin — маржа/вложенный капитал сделки. Для лонга это номинал, для шорта —
+	// номинал/плечо. Если 0, Monte Carlo считает сделку полнослизовой (совместимость
+	// со старым одиночным бэктестом).
+	Margin float64
 }
 
 // Report — набор метрик одного прогона.
@@ -70,7 +74,7 @@ func Run(ind interface{}, candles []moex.Candle, p Params) *Result {
 	if p.Initial <= 0 {
 		p.Initial = 100_000
 	}
-	full := simulate(ind, candles, p, "полный")
+	full := simulate(ind, candles, p, "полный", 0)
 	var oos Report
 	if p.OOSFrac > 0 && p.OOSFrac < 1 {
 		cut := int(float64(len(candles)) * (1 - p.OOSFrac))
@@ -78,14 +82,22 @@ func Run(ind interface{}, candles []moex.Candle, p Params) *Result {
 			cut = 2
 		}
 		if cut < len(candles) {
-			oos = simulate(ind, candles[cut:], p, "out-of-sample")
+			// OOS получает прогрев индикаторов из предыдущих баров, но торговлю
+			// начинает только с cut. Без прогрева первая часть OOS была бы пустой
+			// из-за недостатка данных, а метрики были бы занижены.
+			warmup := 200
+			from := cut - warmup
+			if from < 0 {
+				from = 0
+			}
+			oos = simulate(ind, candles[from:], p, "out-of-sample", cut-from)
 		}
 	}
 	return &Result{Full: full, OOS: oos, Trades: collectTrades(ind, candles, p)}
 }
 
 // simulate прогоняет стратегию по сегменту свечей и возвращает метрики.
-func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Report {
+func simulate(ind interface{}, candles []moex.Candle, p Params, label string, tradeStart int) Report {
 	prices := make([]float64, len(candles))
 	cs := make([]strategy.Candle, len(candles))
 	for i, c := range candles {
@@ -102,7 +114,7 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	inTrade := false
 	entry := 0.0
 	trades, wins := 0, 0
-	grossProfit, grossLoss := 0.0, 0.0
+	profitAmount, lossAmount := 0.0, 0.0
 
 	peak := p.Initial
 	maxDD := 0.0
@@ -118,32 +130,36 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	closeOut := func(i int) {
 		px := prices[i]
 		if shares > 0 {
-			proceeds := shares * px * (1 - p.Cost.CommissionPct)
+			exitPx := p.Cost.FillPrice(px, false)
+			proceeds := shares * exitPx * (1 - p.Cost.CommissionPct)
 			invested := entry * shares * (1 + p.Cost.CommissionPct)
-			ret := (proceeds/invested - 1) * 100
-			if ret > 0 {
-				grossProfit += ret
+			pnl := proceeds - invested
+			if pnl >= 0 {
+				profitAmount += pnl
 			} else {
-				grossLoss += -ret
+				lossAmount += -pnl
 			}
-			if proceeds > invested {
+			if pnl > 0 {
 				wins++
 			}
 			cash = proceeds
 		} else {
 			// Шорт: на входе «продали» |shares| по entry (капитал высвобожден), на
-			// выходе выкупаем по px. Прибыль при падении цены, доходность на маржу.
+			// выходе выкупаем по цене исполнения buy-fill. Прибыль при падении цены,
+			// доходность на маржу.
 			s := -shares
-			pnl := (entry-px)*s - p.Cost.CommissionPct*(entry*s+px*s)
+			exitPx := p.Cost.FillPrice(px, true)
+			grossSell := entry * s
+			buyCost := exitPx * s
+			pnl := grossSell*(1-p.Cost.CommissionPct) - buyCost*(1+p.Cost.CommissionPct)
 			lev := p.Leverage
-			if lev <= 0 {
+			if lev < 1 {
 				lev = 1
 			}
-			ret := pnl / (entry * s / lev) * 100
-			if ret > 0 {
-				grossProfit += ret
+			if pnl >= 0 {
+				profitAmount += pnl
 			} else {
-				grossLoss += -ret
+				lossAmount += -pnl
 			}
 			if pnl > 0 {
 				wins++
@@ -171,6 +187,25 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	}
 
 	for i := range prices {
+		if i < tradeStart {
+			eq := cash + unrealized(prices[i])
+			if eq > peak {
+				peak = eq
+			}
+			if dd := (peak - eq) / peak; dd > maxDD {
+				maxDD = dd
+			}
+			// Прогрев не должен разбавлять Sharpe нулевыми доходностями:
+			// метрика считается только по торговому участку OOS.
+			if i >= tradeStart && i > 0 && prevEq > 0 {
+				logRets = append(logRets, math.Log(eq/prevEq))
+			}
+			prevEq = eq
+			continue
+		}
+		if setOf, ok := ind.(*strategy.Set); ok {
+			setOf.SetBreakoutWindow(breakoutOpenWindow(candles[i].Begin))
+		}
 		sig, _, score := strategy.Evaluate(ind, cs[:i+1])
 		// Признак входа в текущем баре: позицию, только что открытую на последней
 		// свече дня, внутридневной выход не закрывает в том же баре (иначе сделка
@@ -179,19 +214,19 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 
 		switch {
 		case !inTrade && sig == strategy.Buy:
-			entry = prices[i]
-			shares = cash / (prices[i] * (1 + p.Cost.CommissionPct))
+			entry = p.Cost.FillPrice(prices[i], true)
+			shares = cash / (entry * (1 + p.Cost.CommissionPct))
 			cash = 0
 			inTrade = true
 			justBought = true
 		case !inTrade && sig == strategy.Sell && p.Short && score < 0:
 			// Открытие шорта: маржа = notional/Leverage.
-			entry = prices[i]
+			entry = p.Cost.FillPrice(prices[i], false)
 			lev := p.Leverage
-			if lev <= 0 {
+			if lev < 1 {
 				lev = 1
 			}
-			shares = -(cash * lev) / (prices[i] * (1 + p.Cost.CommissionPct))
+			shares = -(cash * lev) / (entry * (1 + p.Cost.CommissionPct))
 			inTrade = true
 			justBought = true
 		case inTrade && sig == strategy.Sell && shares > 0:
@@ -232,24 +267,26 @@ func simulate(ind interface{}, candles []moex.Candle, p Params, label string) Re
 	}
 	rep.MaxDrawdown = maxDD
 	rep.Sharpe = sharpe(logRets)
-	rep.ProfitFactor = ratio(grossProfit, grossLoss)
-	rep.Calmar = calmar(p.Initial, cash, len(prices), maxDD)
+	// Profit factor считаем в деньгах, а не в процентах: при плече и изменяющемся
+	// капитале процентные потери/прибыли несопоставимы по вкладу в итог.
+	rep.ProfitFactor = ratio(profitAmount, lossAmount)
+	rep.Calmar = calmar(p.Initial, cash, len(prices)-tradeStart, maxDD)
 
-	bh := buyHoldIndex(ind, cs)
-	if bh >= 0 && prices[bh] > 0 {
+	bh := tradeStart
+	if bh >= 0 && bh < len(prices) && prices[bh] > 0 {
 		rep.BuyHoldPct = (prices[len(prices)-1]/prices[bh] - 1) * 100
 	}
 	return rep
 }
 
-// buyHoldIndex — первый индекс не-Hold сигнала (точка старта Buy&Hold).
-func buyHoldIndex(ind interface{}, cs []strategy.Candle) int {
-	for i := range cs {
-		if s, _, _ := strategy.Evaluate(ind, cs[:i+1]); s != strategy.Hold {
-			return i
-		}
+// buyHoldIndex — точка старта Buy&Hold. Возврат к первому доступному закрытию
+// делает базу честной: ранее она сдвигалась на первую рекомендацию и зависела
+// от прогрева индикаторов, что искажало сравнение стратегий.
+func buyHoldIndex(_ interface{}, cs []strategy.Candle) int {
+	if len(cs) == 0 || cs[0].Close <= 0 {
+		return -1
 	}
-	return -1
+	return 0
 }
 
 // collectTrades возвращает список закрытых сделок (для Monte Carlo).
@@ -268,9 +305,22 @@ func collectTrades(ind interface{}, candles []moex.Candle, p Params) []Trade {
 
 	// Закрытие (по сигналу или внутридневному выходу) фиксирует сделку.
 	close := func(i int) {
-		ret := roe(entry, prices[i], p.Cost.CommissionPct)
+		ret := 0.0
 		if short {
-			ret = -ret // прибыль шорта — при падении цены
+			// Вход шорта — продажа по sell-fill, покрытие — покупка по buy-fill.
+			// Возвращаем P/L на маржу, как в основном прогоне.
+			exitPx := p.Cost.FillPrice(prices[i], true)
+			pnl := entry*(1-p.Cost.CommissionPct) - exitPx*(1+p.Cost.CommissionPct)
+			lev := p.Leverage
+			if lev < 1 {
+				lev = 1
+			}
+			ret = pnl / (entry / lev) * 100
+		} else {
+			exitPx := p.Cost.FillPrice(prices[i], false)
+			proceeds := exitPx * (1 - p.Cost.CommissionPct)
+			invested := entry * (1 + p.Cost.CommissionPct)
+			ret = (proceeds/invested - 1) * 100
 		}
 		trades = append(trades, Trade{EntryTime: entryIdx, ExitTime: i, ReturnPct: ret, Short: short})
 		inTrade = false
@@ -283,17 +333,20 @@ func collectTrades(ind interface{}, candles []moex.Candle, p Params) []Trade {
 	}
 
 	for i := range prices {
+		if setOf, ok := ind.(*strategy.Set); ok {
+			setOf.SetBreakoutWindow(breakoutOpenWindow(candles[i].Begin))
+		}
 		sig, _, score := strategy.Evaluate(ind, cs[:i+1])
 		justBought := false
 		switch {
 		case !inTrade && sig == strategy.Buy:
-			entry = prices[i]
+			entry = p.Cost.FillPrice(prices[i], true)
 			entryIdx = i
 			inTrade = true
 			short = false
 			justBought = true
 		case !inTrade && sig == strategy.Sell && p.Short && score < 0:
-			entry = prices[i]
+			entry = p.Cost.FillPrice(prices[i], false)
 			entryIdx = i
 			inTrade = true
 			short = true
@@ -375,7 +428,15 @@ func ratio(profit, loss float64) float64 {
 // calmar считает отношение годовой доходности (CAGR) к максимальной просадке.
 // bars — число свечей; годы аппроксимируем как bars/252 (торговых дней в году).
 func calmar(initial, final float64, bars int, maxDD float64) float64 {
-	if initial <= 0 || final <= 0 || maxDD <= 0 || bars <= 0 {
+	if initial <= 0 || final <= 0 || bars <= 0 {
+		return 0
+	}
+	// Профит без просадки — лучший риск-скорректированный результат. Возвращаем
+	// +Inf, чтобы оптимизатор не предпочитал ему конечный Calmar с просадкой.
+	if maxDD <= 0 {
+		if final > initial {
+			return math.Inf(1)
+		}
 		return 0
 	}
 	years := float64(bars) / 252

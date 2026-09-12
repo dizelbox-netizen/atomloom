@@ -47,6 +47,24 @@ func TestStepRound(t *testing.T) {
 	}
 }
 
+func TestFillPriceFromOrderStateUsesAverageInstrumentPrice(t *testing.T) {
+	state := &pb.OrderState{
+		LotsExecuted:         2,
+		ExecutedOrderPrice:   &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000},
+		InitialSecurityPrice: &pb.MoneyValue{Currency: "rub", Units: 100},
+	}
+	// 120.50 — средняя цена одной бумаги, а не 60.25 после деления на 2 акции.
+	if p := fillPriceFromOrderState(state); math.Abs(p-120.5) > 1e-6 {
+		t.Fatalf("fillPriceFromOrderState = %.4f, ожидали 120.50", p)
+	}
+
+	// При отсутствии фактического исполнения используем начальную цену инструмента.
+	state.ExecutedOrderPrice = nil
+	if p := fillPriceFromOrderState(state); math.Abs(p-100) > 1e-6 {
+		t.Fatalf("fallback fillPriceFromOrderState = %.4f, ожидали 100", p)
+	}
+}
+
 // TestGenOrderIDValidUUID — OrderId должен быть валидным UUID (36 символов), иначе
 // API Т-Инвестиций отклоняет заявку с ошибкой 30028 ("'order id' is invalid UUID").
 func TestGenOrderIDValidUUID(t *testing.T) {

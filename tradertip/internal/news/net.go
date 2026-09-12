@@ -25,21 +25,26 @@ type newsMLP struct {
 	B2 float64                      // смещение выхода
 }
 
+// newsSeed делает инициализацию новостной сети воспроизводимой: одинаковые данные
+// должны давать одинаковые веса, а анализ — не зависеть от случайного старта.
+const newsSeed = 20260911
+
 // newNewsMLP создаёт сеть с Xavier-подобной инициализацией.
 func newNewsMLP() *newsMLP {
 	m := &newsMLP{}
+	rng := rand.New(rand.NewSource(newsSeed))
 	scale1 := 1 / math.Sqrt(NNewsIn)
 	for i := range m.W1 {
 		for j := range m.W1[i] {
-			m.W1[i][j] = (rand.Float64()*2 - 1) * scale1
+			m.W1[i][j] = (rng.Float64()*2 - 1) * scale1
 		}
-		m.B1[i] = (rand.Float64()*2 - 1) * scale1
+		m.B1[i] = (rng.Float64()*2 - 1) * scale1
 	}
 	scale2 := 1 / math.Sqrt(newsHidden)
 	for i := range m.W2 {
-		m.W2[i] = (rand.Float64()*2 - 1) * scale2
+		m.W2[i] = (rng.Float64()*2 - 1) * scale2
 	}
-	m.B2 = (rand.Float64()*2 - 1) * scale2
+	m.B2 = (rng.Float64()*2 - 1) * scale2
 	return m
 }
 

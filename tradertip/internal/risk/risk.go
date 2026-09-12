@@ -87,6 +87,18 @@ func (e *Engine) State() State {
 	return e.st
 }
 
+// SetState восстанавливает сохраненное дневное состояние (например после рестарта).
+// Update() дальше сам решает: если наступил новый день, состояние сбросится; если
+// капитал вернулся выше порога, circuit breaker разблокируется.
+func (e *Engine) SetState(st State) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if st.Day.IsZero() {
+		return
+	}
+	e.st = st
+}
+
 // Update обновляет состояние на основе текущего капитала. Следит за сменой дня,
 // считает дневную просадку и включает circuit breaker при превышении MaxDailyLoss.
 func (e *Engine) Update(equity float64, now time.Time) State {
@@ -158,9 +170,12 @@ func positionSize(cfg Config, price, stopDist, free, deposit float64) (int, stri
 	riskAmount := free * cfg.PerTradeRisk
 	shares := int(riskAmount / (price * stopDist))
 	// Ограничение сверху: сумма сделки по акции — не более MaxPosShare от общего депозита.
-	maxShares := int(deposit * cfg.MaxPosShare / price)
-	if shares > maxShares {
-		shares = maxShares
+	// Нулевое значение означает отключение лимита, а не запрет всех сделок.
+	if cfg.MaxPosShare > 0 {
+		maxShares := int(deposit * cfg.MaxPosShare / price)
+		if shares > maxShares {
+			shares = maxShares
+		}
 	}
 	if shares <= 0 {
 		return 0, "размер позиции меньше одной акции"
@@ -186,8 +201,9 @@ func shortSize(cfg Config, price, stopDist, free, deposit float64) (int, string)
 	if price <= 0 || free <= 0 || deposit <= 0 || stopDist <= 0 {
 		return 0, "недостаточно данных для расчёта размера шорта"
 	}
+	// Плечо меньше единицы сделало бы маржу больше номинала; считаем это без плеча.
 	lev := cfg.ShortLeverage
-	if lev <= 0 {
+	if lev < 1 {
 		lev = 1
 	}
 	riskAmount := free * cfg.PerTradeRisk
@@ -197,8 +213,13 @@ func shortSize(cfg Config, price, stopDist, free, deposit float64) (int, string)
 		shares = levShares
 	}
 	// Диверсификация: сумма шорт-позиции не более MaxShortShare от депозита.
-	if maxShares := int(deposit * cfg.MaxShortShare / price); shares > maxShares {
-		shares = maxShares
+	// Нулевое значение означает отключение лимита концентрации; маржевой предел
+	// продолжает работать.
+	if cfg.MaxShortShare > 0 {
+		maxShares := int(deposit * cfg.MaxShortShare / price)
+		if shares > maxShares {
+			shares = maxShares
+		}
 	}
 	if shares <= 0 {
 		return 0, "размер шорта меньше одной акции"

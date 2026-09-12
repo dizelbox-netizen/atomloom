@@ -11,16 +11,17 @@ import (
 
 // riskResp — состояние рискового движка для карточки «Риски» в UI.
 type riskResp struct {
-	Halted       bool    `json:"halted"` // робот остановлен до конца дня
-	Reason       string  `json:"reason,omitempty"`
-	ErrHalted    bool    `json:"errHalted"`           // пауза новых входов из-за ошибок заявок
-	ErrReason    string  `json:"errReason,omitempty"` // причина паузы входов по ошибкам
-	DayPnL       float64 `json:"dayPnl"`              // дневная просадка/прибыль, доля
-	MaxDailyLoss float64 `json:"maxDailyLoss"`
-	MaxPosShare  float64 `json:"maxPosShare"`
-	PerTradeRisk float64 `json:"perTradeRisk"`
-	Intraday     bool    `json:"intraday"`               // включён внутридневной режим
-	IntradayNote string  `json:"intradayNote,omitempty"` // человекочитаемая строка режима
+	Halted        bool    `json:"halted"` // робот остановлен до конца дня
+	Reason        string  `json:"reason,omitempty"`
+	ErrHalted     bool    `json:"errHalted"`           // пауза новых входов из-за ошибок заявок
+	ErrReason     string  `json:"errReason,omitempty"` // причина паузы входов по ошибкам
+	DayPnL        float64 `json:"dayPnl"`              // дневная просадка/прибыль, доля
+	MaxDailyLoss  float64 `json:"maxDailyLoss"`
+	MaxPosShare   float64 `json:"maxPosShare"`
+	MaxShortShare float64 `json:"maxShortShare"`
+	PerTradeRisk  float64 `json:"perTradeRisk"`
+	Intraday      bool    `json:"intraday"`               // включён внутридневной режим
+	IntradayNote  string  `json:"intradayNote,omitempty"` // человекочитаемая строка режима
 
 	// Signals — forward-метрики качества сигналов (точность/средний выигрыш/проигрыш).
 	Signals SignalsMetrics `json:"signals,omitempty"`
@@ -36,14 +37,15 @@ func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := d.eng.RiskConfig()
 	eh, eReason := d.eng.ErrHalted()
 	resp := riskResp{
-		Halted:       st.Halted,
-		Reason:       st.HaltReason,
-		ErrHalted:    eh,
-		ErrReason:    eReason,
-		DayPnL:       st.DayPnL,
-		MaxDailyLoss: cfg.MaxDailyLoss,
-		MaxPosShare:  cfg.MaxPosShare,
-		PerTradeRisk: cfg.PerTradeRisk,
+		Halted:        st.Halted,
+		Reason:        st.HaltReason,
+		ErrHalted:     eh,
+		ErrReason:     eReason,
+		DayPnL:        st.DayPnL,
+		MaxDailyLoss:  cfg.MaxDailyLoss,
+		MaxPosShare:   cfg.MaxPosShare,
+		MaxShortShare: cfg.MaxShortShare,
+		PerTradeRisk:  cfg.PerTradeRisk,
 	}
 	if iday := d.eng.Intraday(); iday != nil && iday.Config().Enabled {
 		resp.Intraday = true

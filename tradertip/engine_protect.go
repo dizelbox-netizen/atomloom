@@ -15,6 +15,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"time"
 
 	"tradertip/internal/broker"
@@ -41,6 +42,12 @@ func (e *Engine) protectTarget(avg float64) float64 {
 // средней цены (pfAvg может отсутствовать на живом счёте).
 func (e *Engine) ProtectPct() float64 { return e.cfg.ProtectPct }
 
+// protectedPosition — снимок длинной позиции для защитной заявки.
+type protectedPosition struct {
+	avg    float64
+	shares int
+}
+
 // ensureProtects выставляет защитные лимитные продажи по всем открытым длинным
 // позициям, у которых их ещё нет («сразу после покупки» — вызывается в конце каждого
 // цикла, после исполнения заявок), и снимает защитные заявки по позициям, которые уже
@@ -50,10 +57,14 @@ func (e *Engine) ensureProtects() {
 		return
 	}
 	e.mu.Lock()
-	longs := make(map[string]float64, 8) // тикер -> средняя цена входа
+	type protectedLong struct {
+		avg    float64
+		shares int
+	}
+	longs := make(map[string]protectedPosition, 8)
 	for t, lp := range e.ledger {
 		if lp != nil && lp.qty > 0 && lp.avg > 0 {
-			longs[t] = lp.avg
+			longs[t] = protectedPosition{avg: lp.avg, shares: lp.qty}
 		}
 	}
 	var stale []string
@@ -69,12 +80,75 @@ func (e *Engine) ensureProtects() {
 	for _, t := range stale {
 		e.cancelProtects(t, "позиция закрыта — защитная продажа снята")
 	}
-	for t, avg := range longs {
-		if len(e.protectsFor(t)) > 0 {
-			continue // защитная продажа по этой позиции уже стоит
+	for t, pos := range longs {
+		shares := pos.shares
+		if lot := e.br.Lot(t); lot > 1 {
+			shares = (shares / lot) * lot
+		}
+		if shares <= 0 {
+			continue
+		}
+		avg := pos.avg
+		target := e.protectTarget(avg)
+		rem, filled := e.protectRemainder(t)
+		if rem == 0 && filled >= shares {
+			// Защита уже частично исполнилась ровно на текущую позицию.
+			continue
+		}
+		if rem == shares {
+			// Объем совпадает. Если средняя изменилась, обновляем целевую цену;
+			// при частичном филле это также приводит к замене остатка.
+			existing := e.protectPrice(t)
+			if existing <= 0 || math.Abs(existing-target)/target < 0.0002 {
+				continue
+			}
+		}
+		if rem > 0 {
+			if err := e.replaceOrder(e.activeProtect(t)); err != nil {
+				continue
+			}
 		}
 		e.placeProtect(t, avg)
 	}
+}
+
+// protectRemainder возвращает суммарный неисполненный остаток и уже исполненный
+// объем активных защитных продаж по бумаге.
+func (e *Engine) protectRemainder(ticker string) (remaining, filled int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, p := range e.pending {
+		if !p.Protect || p.Ticker != ticker ||
+			(p.Status != statusWorking && p.Status != statusPartial) || p.OrderID == "" {
+			continue
+		}
+		parts := p.Shares - p.Filled
+		if parts > 0 {
+			remaining += parts
+		}
+		if p.Filled > 0 {
+			filled += p.Filled
+		}
+	}
+	return remaining, filled
+}
+
+// protectPrice возвращает лимитную цену первой активной защитной продажи.
+func (e *Engine) protectPrice(ticker string) float64 {
+	for _, p := range e.protectsFor(ticker) {
+		if p.Price > 0 {
+			return p.Price
+		}
+	}
+	return 0
+}
+
+// activeProtect возвращает первую активную защитную заявку по бумаге.
+func (e *Engine) activeProtect(ticker string) *PendingOrder {
+	if ps := e.protectsFor(ticker); len(ps) > 0 {
+		return ps[0]
+	}
+	return nil
 }
 
 // placeProtect выставляет защитную лимитную продажу позиции по цене входа + ProtectPct.
@@ -127,7 +201,7 @@ func (e *Engine) protectsFor(ticker string) []*PendingOrder {
 // cancelProtects снимает с брокера все защитные лимитные продажи по тикеру и помечает
 // их «отменена». Вызывается при выходе из позиции (например по стоп-лоссу), чтобы
 // оставшаяся в стакане защитная продажа не сработала по уже закрытой позиции.
-func (e *Engine) cancelProtects(ticker, msg string) {
+func (e *Engine) cancelProtects(ticker, msg string) int {
 	e.mu.Lock()
 	var targets []*PendingOrder
 	for _, p := range e.pending {
@@ -137,21 +211,29 @@ func (e *Engine) cancelProtects(ticker, msg string) {
 		}
 	}
 	e.mu.Unlock()
+	cancelled := 0
 	for _, p := range targets {
 		if err := e.br.CancelOrder(p.OrderID); err != nil {
 			log.Printf("[engine] ошибка отмены защитной продажи %s (%s): %v", p.ID, p.Ticker, err)
 			continue
 		}
+		e.refreshFinalFill(p)
 		e.mu.Lock()
 		p.Status = statusCanceled
 		p.Updated = time.Now()
 		e.mu.Unlock()
+		cancelled++
 		if msg != "" {
 			log.Printf("[engine] снята защитная продажа %s (%s): %s", p.ID, p.Ticker, msg)
 		}
 		if e.jn != nil {
-			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: false, Shares: p.Shares, Price: p.Price,
+			remaining := p.Shares - p.Filled
+			if remaining < 0 {
+				remaining = 0
+			}
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: false, Shares: remaining, Price: p.Price,
 				Status: statusCanceled, Message: msg})
 		}
 	}
+	return cancelled
 }

@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"tradertip/internal/risk"
 )
 
 // ── Персистентность промежуточных расчётов ─────────────────────────────────────
@@ -57,11 +59,13 @@ func LoadSnapshot(path string) (*dashboardSnapshot, error) {
 
 // ledgerPosJSON — сериализуемая копия средневзвешенной позиции движка.
 type ledgerPosJSON struct {
-	Qty         int       `json:"qty"`
-	Opened      int       `json:"opened"`
-	Avg         float64   `json:"avg"`
-	EntryTime   time.Time `json:"entryTime,omitempty"`
-	Realized    float64   `json:"realized"`
+	Qty       int       `json:"qty"`
+	Opened    int       `json:"opened"`
+	Avg       float64   `json:"avg"`
+	EntryTime time.Time `json:"entryTime,omitempty"`
+	Realized  float64   `json:"realized"`
+	// Комиссии уже понесенных филлов обязательны для корректного P/L после рестарта.
+	Commission  float64   `json:"commission,omitempty"`
 	EntryInd    []float64 `json:"entryInd,omitempty"`
 	EntryVol    float64   `json:"entryVol,omitempty"`
 	EntryRegime string    `json:"entryRegime,omitempty"`
@@ -72,6 +76,9 @@ type ledgerPosJSON struct {
 	EntryTrendOK bool    `json:"entryTrendOK,omitempty"`
 	EntryHTFOK   bool    `json:"entryHTFOK,omitempty"`
 	EntryHTFDown bool    `json:"entryHTFDown,omitempty"`
+	// Сработавшая стратегия и вектор сил нужны модели после позднего закрытия.
+	EntryStrats []float64 `json:"entryStrats,omitempty"`
+	EntryStrat  string    `json:"entryStrat,omitempty"`
 }
 
 // adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.
@@ -97,10 +104,15 @@ type engineStateJSON struct {
 	Ledger     map[string]ledgerPosJSON `json:"ledger,omitempty"`
 	Stops      map[string]float64       `json:"stops,omitempty"`
 	ShortStops map[string]float64       `json:"shortStops,omitempty"`
+	EntryStops map[string]float64       `json:"entryStops,omitempty"`
 	Scaled     []string                 `json:"scaled,omitempty"`
 	WinPeak    map[string]float64       `json:"winPeak,omitempty"`
 	LastTrade  map[string]time.Time     `json:"lastTrade,omitempty"`
+	LastLoss   map[string]time.Time     `json:"lastLoss,omitempty"`
 	Adaptive   *adaptiveStateJSON       `json:"adaptive,omitempty"`
+	// Дневное состояние рискового движка переживает рестарт: иначе просадка до
+	// рестарта «забывалась», и робот мог продолжить входы в тот же день.
+	RiskState *risk.State `json:"riskState,omitempty"`
 }
 
 // SaveEngineState атомарно пишет состояние движка. При path == "" — no-op.

@@ -47,3 +47,17 @@ func TestModeString(t *testing.T) {
 		t.Fatal("строки режимов не совпадают")
 	}
 }
+
+func TestFlatMarketIsRangeNotVolatile(t *testing.T) {
+	p := make([]float64, 200)
+	for i := range p {
+		p[i] = 100
+	}
+	r := Detect(p)
+	if r.Mode != Range {
+		t.Fatalf("ровный рынок должен быть боковиком, got %s (percentile=%.3f)", r.Mode, r.VolPercentile)
+	}
+	if r.SizeFactor != 1 {
+		t.Fatalf("в боковике без волатильности не нужно резать размер, got %.2f", r.SizeFactor)
+	}
+}

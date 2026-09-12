@@ -79,6 +79,9 @@ type Quote struct {
 	Strategy string `json:"strategy,omitempty"`
 	// StratsMap — сила стратегий как карта «имя → балл» (UI-чипы, debug-лог).
 	StratsMap map[string]float64 `json:"stratsMap,omitempty"`
+	// StratsFired — стратегии, действительно подавшие сигнал (Hold может иметь
+	// ненулевой балл и не должен попадать в конфликт-вето как «сигнал»).
+	StratsFired map[string]bool `json:"-"`
 	// ModelFactor — множитель размера входа из самообучаемой модели (уверенный сетап
 	// → больше капитала, сомнительный → меньше); проставляется в Cycle, по умолчанию 1.
 	ModelFactor float64 `json:"modelFactor,omitempty"`
@@ -139,27 +142,39 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	if len(prices) >= 2 && prices[0] > 0 {
 		q.ChgPct = (last/prices[0] - 1) * 100
 	}
-	// Единая точка вызова стратегии: сигнал, причина и балл силы.
-	q.Raw, q.Reason, q.Score = strategy.Evaluate(ind, cs)
 	// Вектор значений всех индикаторов-компонентов композита и сила каждой стратегии
 	// набора (признаки для модели, UI и аналитики).
+	var levelRs []strategy.Result
 	if set, ok := ind.(*strategy.Set); ok {
+		// Один проход по набору достаточно для сигнала и всех признаков. Повторные
+		// Scores/Winning/ScoreMap/FiredMap умножали нагрузку в несколько раз —
+		// это особенно заметно в корзинном бэктесте и rolling-свипе.
+		rs := set.EvaluateAll(cs)
+		q.Raw, q.Score, q.Reason = set.AggregateFrom(rs)
 		q.Indicators = set.Components(cs)
-		q.Strats = set.Scores(cs)
-		q.Strategy = set.Winning(cs)
-		q.StratsMap = set.ScoreMap(cs)
+		q.Strats = set.ScoresFrom(rs)
+		q.Strategy = set.WinningFrom(rs)
+		q.StratsMap = set.ScoreMapFrom(rs)
+		q.StratsFired = set.FiredMapFrom(rs)
+		levelRs = rs
 		// Мультитаймфреймовые данные поданы — считаем сигнал набора через MTF-путь
 		// (трёхшаговый «пробой-ретест» по дневному/15м/5м), остальные стратегии — по
 		// рабочим свечам. Компоненты композита не меняются.
 		if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
-			sig, score, reason, rs := set.EvaluateMTFResult(cs, mtf)
+			sig, score, reason, mrs := set.EvaluateMTFResult(cs, mtf)
 			q.Raw, q.Score, q.Reason = sig, score, reason
-			q.Strats = set.ScoresFrom(rs)
-			q.Strategy = set.WinningFrom(rs)
-			q.StratsMap = set.ScoreMapFrom(rs)
+			q.Strats = set.ScoresFrom(mrs)
+			q.Strategy = set.WinningFrom(mrs)
+			q.StratsMap = set.ScoreMapFrom(mrs)
+			q.StratsFired = set.FiredMapFrom(mrs)
+			levelRs = mrs
 		}
 	} else if com, ok := ind.(*strategy.Composite); ok {
+		q.Raw, q.Reason, q.Score = strategy.Evaluate(ind, cs)
 		q.Indicators = com.ComponentsCandles(cs)
+	} else {
+		// Остальные legacy/свечные стратегии продолжают идти через общую точку.
+		q.Raw, q.Reason, q.Score = strategy.Evaluate(ind, cs)
 	}
 	// Маркетибельные лимитные заявки: чтобы реально исполниться на бирже, покупку
 	// ставим чуть ВЫШЕ рынка (пересекает спред → гарантированный вход), а продажу —
@@ -203,7 +218,7 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	// в канале, а не из общего 1.5×волатильности. Уровни возвращает сильнейшая сработавшая
 	// стратегия; если она их не задала (TP/SL == 0) — остаётся общий расчёт выше.
 	if set, ok := ind.(*strategy.Set); ok {
-		if setTP, setSL := set.SignalLevels(cs); setTP > 0 || setSL > 0 {
+		if setTP, setSL := set.SignalLevelsFrom(levelRs); setTP > 0 || setSL > 0 {
 			switch q.Raw {
 			case strategy.Buy:
 				if setTP > 0 {
@@ -301,7 +316,16 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 // по рекомендации не формируется заявка на вход, пока биржа закрыта.
 // Выходы (продажа имеющегося, покрытие шорта) остаются доступными.
 // inverseVol — распределять капитал обратно пропорционально волатильности (риск-парити).
-func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVol bool) ([]Quote, float64) {
+func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVol bool, leverage, maxShare float64) ([]Quote, float64) {
+	if leverage < 1 {
+		leverage = 1
+	}
+	if maxShare <= 0 {
+		maxShare = maxBasketShare
+	}
+	if maxShare > 1 {
+		maxShare = 1
+	}
 	positions := pf.Snapshot()
 	deposit := pf.GetDeposit()
 
@@ -324,7 +348,8 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 			q.Value = float64(-q.Held) * q.Price
 			q.PnL = (q.AvgPrice - q.Price) * float64(-q.Held)
 			q.PnlPct = (q.AvgPrice/q.Price - 1) * 100
-			holdingsValue += q.Value // заёмные бумаги тоже занимают капитал
+			// Шорт занимает маржу, а не полный номинал займа; при плече это важно.
+			holdingsValue += q.Value / leverage
 		}
 		// Продажа — по бумагам в наличии; при включённых шортах без позиции оставляем
 		// как рекомендацию шорта.
@@ -353,7 +378,7 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 	if freeCapital < 0 {
 		freeCapital = 0
 	}
-	return allocateBuys(quotes, deposit, freeCapital, inverseVol), freeCapital
+	return allocateBuys(quotes, deposit, freeCapital, inverseVol, maxShare), freeCapital
 }
 
 // clampM ограничивает v диапазоном [lo, hi].
@@ -381,7 +406,13 @@ func avgFor(positions []Position, ticker string) float64 {
 // более maxBasketShare от депозита на одну бумагу — диверсификация.
 // При inverseVol вес делится на (0.5 + волатильность%): риск-парити отдаёт больше
 // низковолатильным бумагам при сопоставимой силе сигнала (Composer).
-func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool) []Quote {
+func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool, maxShare float64) []Quote {
+	if maxShare <= 0 {
+		maxShare = maxBasketShare
+	}
+	if maxShare > 1 {
+		maxShare = 1
+	}
 	weight := func(q *Quote) float64 {
 		var w float64
 		if inverseVol && q.Volatility > 0 {
@@ -404,7 +435,9 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool)
 	var cands []cand
 	for i := range quotes {
 		q := &quotes[i]
-		if q.Error != "" || q.Signal != strategy.Buy || q.Score <= 0 {
+		// Уже открытую позицию не усиливаем покупкой: движок открывает лонг только
+		// с нулевой позиции, и дашборд не должен показывать бюджет добора.
+		if q.Error != "" || q.Held != 0 || q.Signal != strategy.Buy || q.Score <= 0 {
 			continue
 		}
 		cands = append(cands, cand{idx: i, w: weight(q)})
@@ -416,7 +449,7 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool)
 	for _, c := range cands {
 		sumW += c.w
 	}
-	maxPer := deposit * maxBasketShare
+	maxPer := deposit * maxShare
 	for _, c := range cands {
 		b := freeCapital * (c.w / sumW)
 		if b > maxPer {
@@ -431,9 +464,15 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool)
 // без позиции с сильной рекомендацией продажи, Score<0). Зеркало allocateBuys:
 // вес равен модулю балла, а лимит на одну бумагу — maxBasketShare от депозита,
 // умноженный на плечо (маржа = notional/плечо). Заполняет ShortBudget (руб.).
-func allocateShorts(quotes []Quote, deposit, leverage float64, inverseVol bool) []Quote {
+func allocateShorts(quotes []Quote, deposit, marginAvailable, leverage, maxShare float64, inverseVol bool) []Quote {
 	if leverage <= 0 {
 		leverage = 1
+	}
+	if maxShare <= 0 {
+		maxShare = maxBasketShare
+	}
+	if maxShare > 1 {
+		maxShare = 1
 	}
 	weight := func(q *Quote) float64 {
 		w := -q.Score
@@ -464,10 +503,11 @@ func allocateShorts(quotes []Quote, deposit, leverage float64, inverseVol bool) 
 	if sumW <= 0 {
 		return quotes
 	}
-	maxPer := deposit * maxBasketShare * leverage
+	// Кандидатам доступен свободный маржевый ресурс с учетом плеча. Индивидуальный
+	// потолок — пользовательский лимит позиции, но сумма не превышает ресурс.
+	notionalAvailable := marginAvailable * leverage
+	maxPer := math.Min(deposit*maxShare, notionalAvailable)
 	for _, c := range cands {
-		// Маржевый бюджет: без плеча он равен свободным средствам бумаги, но мы не
-		// знаем здесь свободных денег — поэтому ограничиваем только сверху долей.
 		b := maxPer * (c.w / sumW)
 		quotes[c.idx].ShortBudget = math.Round(b)
 	}

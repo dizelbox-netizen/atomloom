@@ -14,11 +14,12 @@ import (
 )
 
 type ledgerPos struct {
-	qty       int
-	opened    int // сколько штук куплено за время жизни позиции (для размера сделки)
-	avg       float64
-	entryTime time.Time
-	realized  float64 // накопленный реализованный P/L открытой позиции
+	qty        int
+	opened     int // сколько штук куплено за время жизни позиции (для размера сделки)
+	avg        float64
+	entryTime  time.Time
+	realized   float64 // накопленный реализованный P/L открытой позиции (без комиссий)
+	commission float64 // накопленные комиссии всех филлов позиции
 	// Индикаторы на момент открытия позиции — заносятся в сделку при закрытии, чтобы
 	// модель видела те же признаки, что при формировании рекомендации.
 	entryInd    []float64 // значения всех 14 индикаторов-компонентов на входе
@@ -66,23 +67,30 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			if cover > -lp.qty {
 				cover = -lp.qty
 			}
-			lp.realized += (lp.avg-price)*float64(cover) - commission
+			lp.realized += (lp.avg - price) * float64(cover)
+			lp.commission += commission * float64(cover) / float64(shares)
 			remain := shares - cover
 			newQ := lp.qty + cover
 			switch {
 			case newQ == 0 && remain > 0:
 				// Полностью покрыли шорт и докупили сверх → закрываем шорт-сделку и
 				// открываем новую длинную позицию на излишек.
-				closed = makeClosedTrade(ticker, lp, price, true, reason, t)
-				lp.resetPos()
-				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
-				lp.avg, lp.qty, lp.opened = price, remain, remain
-				e.recordEntrySignal("long", ticker, price, t)
-			case newQ == 0:
-				closed = makeClosedTrade(ticker, lp, price, true, reason, t)
+				closed = makeClosedTrade(ticker, lp, price, true, reason, t, e.ShortLeverageLocked())
+				entryCommission := commission * float64(remain) / float64(shares)
 				lp.resetPos()
 				delete(e.stops, ticker)
 				delete(e.shortStops, ticker)
+				delete(e.entryStops, ticker)
+				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
+				lp.avg, lp.qty, lp.opened = price, remain, remain
+				lp.commission = entryCommission
+				e.recordEntrySignal("long", ticker, price, t)
+			case newQ == 0:
+				closed = makeClosedTrade(ticker, lp, price, true, reason, t, e.ShortLeverageLocked())
+				lp.resetPos()
+				delete(e.stops, ticker)
+				delete(e.shortStops, ticker)
+				delete(e.entryStops, ticker)
 				delete(e.scaled, ticker)  // позиция закрыта — каскадный тейк начинается заново
 				delete(e.winPeak, ticker) // и контроль прибыли сбрасывается
 			default:
@@ -92,6 +100,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			// Открываем длинную позицию: фиксируем индикаторы входа для самообучаемой модели.
 			lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 			lp.avg, lp.qty, lp.opened = price, shares, shares
+			lp.commission += commission
 			e.recordEntrySignal("long", ticker, price, t)
 		default:
 			// Усреднение длинной позиции вверх.
@@ -99,6 +108,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			lp.avg = (lp.avg*float64(lp.qty) + price*float64(shares)) / float64(newQty)
 			lp.qty = newQty
 			lp.opened += shares
+			lp.commission += commission
 		}
 	} else {
 		// Продажа.
@@ -117,6 +127,13 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			}
 			lp.qty = newQ
 			lp.opened += shares
+			lp.commission += commission
+			// Открыли шорт после полного/частичного разворота: старая стоп-дистанция
+			// лонга не должна использоваться для шорта.
+			if openedShort {
+				delete(e.stops, ticker)
+				delete(e.entryStops, ticker)
+			}
 			if openedShort {
 				e.recordEntrySignal("short", ticker, price, t)
 			}
@@ -124,17 +141,34 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 			}
 		} else {
-			if shares > lp.qty {
-				shares = lp.qty // не продаём больше, чем числится в леджере
+			// Продажа может закрыть лонг и открыть шорт одним филлом (ручной
+			// разворот). Сначала фиксируем закрытие длинной части, затем открываем
+			// новую короткую позицию только на излишек. Комиссию делим пропорционально
+			// фактическим частям, чтобы не искажать P/L обеих сделок.
+			requested := shares
+			closeQty := shares
+			if closeQty > lp.qty {
+				closeQty = lp.qty
 			}
-			lp.realized += (price-lp.avg)*float64(shares) - commission
-			lp.qty -= shares
+			closeComm := commission * float64(closeQty) / float64(requested)
+			lp.realized += (price - lp.avg) * float64(closeQty)
+			lp.commission += closeComm
+			lp.qty -= closeQty
 			if lp.qty <= 0 {
-				closed = makeClosedTrade(ticker, lp, price, false, reason, t)
+				closed = makeClosedTrade(ticker, lp, price, false, reason, t, e.ShortLeverageLocked())
+				shortComm := commission - closeComm
+				remain := requested - closeQty
 				lp.resetPos()
 				delete(e.stops, ticker) // позиция закрыта — её скользящий стоп больше не нужен
+				delete(e.shortStops, ticker)
+				delete(e.entryStops, ticker)
 				delete(e.scaled, ticker)
 				delete(e.winPeak, ticker)
+				if remain > 0 {
+					lp.qty, lp.opened, lp.avg, lp.commission = -remain, remain, price, shortComm
+					lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
+					e.recordEntrySignal("short", ticker, price, t)
+				}
 			}
 		}
 	}
@@ -219,14 +253,21 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 // makeClosedTrade собирает запись закрытой сделки по состоянию леджера lp (вызывается
 // под e.mu). isShort — сделка была открыта как шорт. Прибыль шорта — при падении цены.
 
-func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bool, reason string, t time.Time) *trades.Trade {
+func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bool, reason string, t time.Time, leverage float64) *trades.Trade {
+	// Чистый P/L учитывает комиссии всех филлов позиции: вход, выход и частичные
+	// закрытия. Доходность считается от номинала открытия, поэтому обучение модели
+	// не завышает результат при комиссиях.
+	pnl := lp.realized - lp.commission
+	notional := lp.avg * float64(lp.opened)
 	pnlPct := 0.0
-	if lp.avg > 0 && exitPrice > 0 {
-		if isShort {
-			pnlPct = (lp.avg/exitPrice - 1) * 100
-		} else {
-			pnlPct = (exitPrice/lp.avg - 1) * 100
-		}
+	// Для шортов доходность считаем на задействованную маржу, а не на номинал:
+	// при плече процентный результат на капитал отличается от доходности номинала.
+	denominator := notional
+	if isShort && leverage >= 1 {
+		denominator /= leverage
+	}
+	if notional > 0 {
+		pnlPct = pnl / denominator * 100
 	}
 	return &trades.Trade{
 		ID:         fmt.Sprintf("%s-%d", ticker, time.Now().UnixNano()),
@@ -236,9 +277,9 @@ func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bo
 		ExitPrice:  exitPrice,
 		EntryTime:  lp.entryTime.Format(time.RFC3339),
 		ExitTime:   t.Format(time.RFC3339),
-		PnL:        lp.realized,
+		PnL:        pnl,
 		PnLPct:     pnlPct,
-		Commission: 0,
+		Commission: lp.commission,
 		Reason:     reason,
 		Regime:     lp.entryRegime,
 		Score:      meanOf(lp.entryInd), // композит = среднее индикаторов входа
@@ -249,7 +290,7 @@ func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bo
 		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
 		EntryStrats: lp.entryStrats,
 		Strategy:    lp.entryStrat,
-		Win:         lp.realized >= 0,
+		Win:         pnl >= 0,
 		IsShort:     isShort,
 	}
 }
@@ -257,7 +298,7 @@ func makeClosedTrade(ticker string, lp *ledgerPos, exitPrice float64, isShort bo
 // ledgerPos.resetPos обнуляет состояние позиции после полного закрытия.
 
 func (lp *ledgerPos) resetPos() {
-	lp.qty, lp.opened, lp.avg, lp.realized, lp.entryTime = 0, 0, 0, 0, time.Time{}
+	lp.qty, lp.opened, lp.avg, lp.realized, lp.commission, lp.entryTime = 0, 0, 0, 0, 0, time.Time{}
 	lp.entryInd, lp.entryVol, lp.entryRegime, lp.entryNews = nil, 0, "", nil
 	lp.entryStrats, lp.entryStrat = nil, ""
 	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
@@ -333,6 +374,13 @@ func (e *Engine) reconcile(ps []broker.Position) {
 	brokerQty := map[string]int{}
 	for _, p := range ps {
 		brokerQty[p.Ticker] = p.Qty
+		if lp := e.ledger[p.Ticker]; lp != nil {
+			// Брокер — источник истины по средней цене даже при том же объеме:
+			// корпоративные действия и ручные операции могут менять avg.
+			if p.AvgPrice > 0 && lp.avg != p.AvgPrice {
+				lp.avg = p.AvgPrice
+			}
+		}
 		if lp := e.ledger[p.Ticker]; lp != nil && lp.qty != p.Qty {
 			if p.Qty == 0 {
 				delete(e.ledger, p.Ticker)
@@ -350,6 +398,18 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			lp.avg = p.AvgPrice
 			if lp.entryTime.IsZero() {
 				lp.entryTime = time.Now()
+			}
+		}
+		if e.ledger[p.Ticker] == nil && p.Qty != 0 {
+			// Позиция могла появиться вручную/в другом клиенте или потеряться
+			// после рестарта. Создаем леджер, иначе продажа будет ошибочно
+			// понята как открытие шорта, а не выход из лонга.
+			opened := p.Qty
+			if opened < 0 {
+				opened = -opened
+			}
+			e.ledger[p.Ticker] = &ledgerPos{
+				qty: p.Qty, opened: opened, avg: p.AvgPrice, entryTime: time.Now(),
 			}
 		}
 	}

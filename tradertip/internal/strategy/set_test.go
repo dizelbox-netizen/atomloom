@@ -76,6 +76,28 @@ func TestSetDisable(t *testing.T) {
 	}
 }
 
+// TestSetConcurrentBreakoutWindow защищает общее состояние набора при одновременной
+// работе автотрейдера и дашборда: окно пробоя переключается, а стратегии читаются.
+func TestSetConcurrentBreakoutWindow(t *testing.T) {
+	s := NewSet(SetConfig{})
+	cs := mkRange(80, 100, 0.8, 1e6)
+	done := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 100; j++ {
+				_ = s.EvaluateAll(cs)
+			}
+		}()
+	}
+	for j := 0; j < 200; j++ {
+		s.SetBreakoutWindow(j%2 == 0)
+	}
+	for i := 0; i < 4; i++ {
+		<-done
+	}
+}
+
 func TestSetPureOR(t *testing.T) {
 	// Набор с единственной стратегией-стабом, которая подаёт Buy — итог должен быть Buy.
 	cs := mkCandlesV([]float64{10, 10, 11, 12, 11, 11, 12, 13}, 100)

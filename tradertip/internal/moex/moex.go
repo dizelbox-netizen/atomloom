@@ -15,7 +15,9 @@ import (
 	"tradertip/internal/datacenter"
 )
 
-const issBase = "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR/securities"
+// issBoard — базовый URL доски TQBR; запросы идут к securities.json и
+// securities/<TICKER>/candles.json.
+const issBoard = "https://iss.moex.com/iss/engines/stock/markets/shares/boards/TQBR"
 
 // moscowLoc — биржевое время MOEX (МСК, UTC+3). Поле begin свечей API отдаёт в этом
 // поясе; без явного пояса time.Parse принял бы время за UTC и сдвинул бы момент на −3 ч
@@ -58,9 +60,62 @@ func NewResilient(timeout time.Duration, retry datacenter.RetryOpts, rps float64
 	return c
 }
 
+// LotSizes возвращает размеры лотов всех бумаг доски TQBR одним запросом ISS.
+// Значение 1 — запасной вариант, если колонка/тикер отсутствует. Реальные лоты
+// критичны для бэктеста: у дешёвых энергетиков они бывают 1 000–100 000 штук.
+func (c *Client) LotSizes(ctx context.Context) (map[string]int, error) {
+	resp, err := c.get(ctx, "securities.json", url.Values{
+		"iss.meta":           {"off"},
+		"iss.only":           {"securities"},
+		"securities.columns": {"SECID,LOTSIZE"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var doc struct {
+		Securities struct {
+			Columns []string `json:"columns"`
+			Data    [][]any  `json:"data"`
+		} `json:"securities"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return nil, fmt.Errorf("decode lot sizes: %w", err)
+	}
+	secIdx, lotIdx := -1, -1
+	for i, col := range doc.Securities.Columns {
+		switch col {
+		case "SECID":
+			secIdx = i
+		case "LOTSIZE":
+			lotIdx = i
+		}
+	}
+	if secIdx < 0 || lotIdx < 0 {
+		return nil, fmt.Errorf("MOEX: нет колонок SECID/LOTSIZE")
+	}
+	out := make(map[string]int, len(doc.Securities.Data))
+	for _, row := range doc.Securities.Data {
+		if len(row) <= secIdx || len(row) <= lotIdx {
+			continue
+		}
+		ticker, ok := row[secIdx].(string)
+		if !ok || ticker == "" {
+			continue
+		}
+		lot, err := toInt(row[lotIdx])
+		if err != nil || lot < 1 {
+			continue
+		}
+		out[ticker] = lot
+	}
+	return out, nil
+}
+
 // LastPrice возвращает последнюю цену (LAST) и название бумаги по тикеру.
 func (c *Client) LastPrice(ctx context.Context, ticker string) (price float64, shortName string, err error) {
-	resp, err := c.get(ctx, ticker+".json", url.Values{
+	resp, err := c.get(ctx, "securities/"+ticker+".json", url.Values{
 		"iss.meta":           {"off"},
 		"iss.only":           {"securities,marketdata"},
 		"columns":            {"SECID,SHORTNAME,LAST"},
@@ -233,7 +288,7 @@ func resampleMinutes(candles []Candle, minutes int) []Candle {
 		}
 		// Новый бакет: начинаем с копии текущей свечи.
 		b := c
-		b.Begin = time.Unix(bucket*step, 0)
+		b.Begin = time.Unix(bucket*step, 0).In(moscowLoc)
 		out = append(out, b)
 		cur = &out[len(out)-1]
 		curBucket = bucket
@@ -248,7 +303,7 @@ type candlePage struct {
 
 // candlePage выполняет один запрос страницы свечей (до 500 шт).
 func (c *Client) candlePage(ctx context.Context, ticker string, v url.Values) (candlePage, error) {
-	resp, err := c.get(ctx, ticker+"/candles.json", v)
+	resp, err := c.get(ctx, "securities/"+ticker+"/candles.json", v)
 	if err != nil {
 		return candlePage{}, err
 	}
@@ -323,7 +378,7 @@ func (c *Client) get(ctx context.Context, path string, v url.Values) (*http.Resp
 
 // singleGet выполняет один запрос и закрывает тело при не-200 ответе.
 func (c *Client) singleGet(ctx context.Context, path string, v url.Values) (*http.Response, error) {
-	u := issBase + "/" + path
+	u := issBoard + "/" + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err

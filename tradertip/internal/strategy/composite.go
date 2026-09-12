@@ -137,7 +137,8 @@ func (c *Composite) ScoreCandles(candidates []Candle) float64 {
 	if len(candidates) < c.need() {
 		return 0
 	}
-	return meanScore(c.compositeScores(candidates))
+	_, _, score := c.evaluateCandles(candidates)
+	return score
 }
 
 // ComponentsCandles возвращает 14 значений компонентов (в порядке compositeNames)
@@ -162,11 +163,18 @@ func (c *Composite) ComponentsMap(cs []Candle) map[string]float64 {
 
 // SignalCandles выводит рекомендацию из среднего балла компонентов.
 func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
+	sig, reason, _ := c.evaluateCandles(cs)
+	return sig, reason
+}
+
+// evaluateCandles вычисляет балл, кворум и оба вето за один проход. Так CandleScored
+// не оценивает композит дважды, а сигнал и балл всегда согласованы.
+func (c *Composite) evaluateCandles(cs []Candle) (Signal, string, float64) {
 	if len(cs) < c.need() {
-		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(cs))
+		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(cs)), 0
 	}
-	sc := c.ScoreCandles(cs)
 	votes := c.compositeScores(cs)
+	sc := meanScore(votes)
 	vi := c.vetoIndices()
 	// Число компонентов, согласных с направлением достаточно сильно (кворум).
 	pos, neg := 0, 0
@@ -228,14 +236,19 @@ func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
 				continue
 			}
 			if sig == Buy && votes[i] <= -c.OscVetoTrh() {
-				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≤ −%.2f: вершина)", sc, c.detail(cs), compositeNames[i], votes[i], c.OscVetoTrh())
+				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≤ −%.2f: вершина)", sc, c.detailFromScores(votes), compositeNames[i], votes[i], c.OscVetoTrh()), sc
 			}
 			if sig == Sell && votes[i] >= c.OscVetoTrh() {
-				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≥ %.2f: дно)", sc, c.detail(cs), compositeNames[i], votes[i], c.OscVetoTrh())
+				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≥ %.2f: дно)", sc, c.detailFromScores(votes), compositeNames[i], votes[i], c.OscVetoTrh()), sc
 			}
 		}
 	}
-	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detail(cs))
+	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detailFromScores(votes)), sc
+}
+
+// EvaluateCandles реализует оптимизированный интерфейс для strategy.Evaluate.
+func (c *Composite) EvaluateCandles(cs []Candle) (Signal, string, float64) {
+	return c.evaluateCandles(cs)
 }
 
 // oscVetoIndices — индексы защитных осцилляторов OscVeto (список через запятую) в compositeNames.
@@ -273,13 +286,20 @@ func (c *Composite) OscVetoTrh() float64 {
 }
 
 func (c *Composite) detail(cs []Candle) string {
-	m := c.ComponentsMap(cs)
+	return c.detailFromScores(c.ComponentsCandles(cs))
+}
+
+// detailFromScores формирует объяснение из уже рассчитанных компонентов: это
+// позволяет не пересчитывать все 14 индикаторов ради строки reason.
+func (c *Composite) detailFromScores(vals []float64) string {
 	var s string
 	for i, n := range compositeNames {
 		if i > 0 {
 			s += " "
 		}
-		s += fmt.Sprintf("%s %+.2f", n, m[n])
+		if i < len(vals) {
+			s += fmt.Sprintf("%s %+.2f", n, vals[i])
+		}
 	}
 	return s
 }

@@ -117,10 +117,17 @@ func percentileRank(xs []float64, v float64) float64 {
 		return 0
 	}
 	below := 0.0
+	equal := 0.0
 	for _, x := range xs {
 		if x <= v {
 			below++
 		}
+		if x == v {
+			equal++
+		}
 	}
-	return below / float64(len(xs))
+	// Связанные значения дают середину ранга. Иначе в абсолютно ровном рынке
+	// текущая нулевая волатильность получала ранг 1 и режим ошибочно считался
+	// «волатильным» с двукратным сжатием позиции.
+	return (below - 0.5*equal) / float64(len(xs))
 }

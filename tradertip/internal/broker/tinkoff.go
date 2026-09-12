@@ -372,7 +372,23 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	if priceFilled == 0 {
 		priceFilled = limit
 	}
-	return &Order{ID: orderID, Ticker: ticker, IsBuy: isBuy, Shares: lots * info.lot, Price: priceFilled, Status: st}, nil
+	// Для частичного исполнения в леджер должно попадать только исполненное
+	// количество. Полный requested объём здесь приводил к фантомной позиции до
+	// фактического филла.
+	executedShares := 0
+	if resp.PostOrderResponse != nil {
+		executedShares = int(resp.PostOrderResponse.GetLotsExecuted()) * info.lot
+	}
+	requestedShares := lots * info.lot
+	orderShares := requestedShares
+	if st == StatusFilled || st == StatusPartial {
+		orderShares = executedShares
+	}
+	return &Order{
+		ID: orderID, Ticker: ticker, IsBuy: isBuy,
+		Shares: orderShares, FilledShares: executedShares,
+		Price: priceFilled, Status: st,
+	}, nil
 }
 
 // orderStatus переводит статус исполнения из протокола Т-Инвестиций в
@@ -402,6 +418,33 @@ func (t *Tinkoff) OrderStatus(orderID string) (string, error) {
 		return StatusWorking, nil
 	}
 	return orderStatus(st.OrderState.ExecutionReportStatus), nil
+}
+
+// OrderState — расширенный статус заявки с фактически исполненным объемом и средней
+// ценой филла. Движок использует его для корректного учета последовательных филлов.
+func (t *Tinkoff) OrderState(orderID string) (*OrderState, error) {
+	st, err := t.orders.GetOrderState(t.accID, orderID, pb.PriceType_PRICE_TYPE_CURRENCY, nil)
+	if err != nil {
+		return nil, fmt.Errorf("tinkoff: статус заявки %s: %w", orderID, err)
+	}
+	if st == nil || st.OrderState == nil {
+		return &OrderState{Status: StatusWorking}, nil
+	}
+	state := st.OrderState
+	t.mu.RLock()
+	ticker := t.byFigi[state.Figi]
+	info := t.figis[ticker]
+	t.mu.RUnlock()
+	if ticker == "" || info.lot <= 0 {
+		return nil, fmt.Errorf("tinkoff: инструмент заявки %s вне рабочего списка (figi %s)", orderID, state.Figi)
+	}
+	filled := int(state.LotsExecuted) * info.lot
+	price := fillPriceFromOrderState(state)
+	return &OrderState{
+		Status:       orderStatus(state.ExecutionReportStatus),
+		FilledShares: filled,
+		Price:        price,
+	}, nil
 }
 
 // WorkingOrders возвращает активные неисполненные заявки брокера по счёту: для каждой —
@@ -438,18 +481,24 @@ func (t *Tinkoff) WorkingOrders() ([]Order, error) {
 		if !ok {
 			continue // инструмент вне рабочего списка — движок им не занимается
 		}
-		shares := int(st.LotsRequested)
+		remainingLots := st.LotsRequested - st.LotsExecuted
+		if remainingLots <= 0 {
+			continue
+		}
+		requested := int(st.LotsRequested)
+		filled := int(st.LotsExecuted)
 		if infoOK && info.lot > 0 {
-			shares *= info.lot
+			requested *= info.lot
+			filled *= info.lot
 		}
 		// Цена за 1 штуку: из цены инструмента, иначе из полной суммы заявки.
 		price := moneyToFloat(st.InitialSecurityPrice, "rub")
-		if price <= 0 && shares > 0 {
-			price = moneyToFloat(st.InitialOrderPrice, "rub") / float64(shares)
+		if price <= 0 && requested > 0 {
+			price = moneyToFloat(st.InitialOrderPrice, "rub") / float64(requested)
 		}
 		out = append(out, Order{
 			ID: st.OrderId, Ticker: ticker, IsBuy: st.Direction == pb.OrderDirection_ORDER_DIRECTION_BUY,
-			Shares: shares, Price: price, Status: s,
+			Shares: requested, FilledShares: filled, Price: price, Status: s,
 		})
 	}
 	return out, nil

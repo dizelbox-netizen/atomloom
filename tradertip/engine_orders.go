@@ -18,28 +18,96 @@ func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
 		return false, "" // заявок «в работе» по этой бумаге нет — создаём
 	}
 	if a.IsBuy {
+		remaining := w.Shares - w.Filled
+		if remaining < 0 {
+			remaining = 0
+		}
+		// Старая заявка могла частично исполниться. При замене нельзя выставить
+		// полный новый объем поверх уже купленной части.
+		if w.Filled > 0 && a.Shares > remaining {
+			a.Shares = remaining
+		}
 		if betterBuy(a.Price, w.Price) {
+			oldFilled := w.Filled
 			if err := e.replaceOrder(w); err != nil {
 				return true, fmt.Sprintf("покупка %s уже в работе — не удалось отменить старую: %v", a.Ticker, err)
 			}
+			// После отмены читаем актуальный леджер: филл мог произойти прямо перед
+			// отменой, и переданный held уже мог устареть.
+			actualHeld := 0
+			e.mu.Lock()
+			if lp := e.ledger[a.Ticker]; lp != nil {
+				actualHeld = lp.qty
+			}
+			e.mu.Unlock()
+			fillDelta := w.Filled - oldFilled
+			if actualHeld < 0 {
+				a.Shares = -actualHeld
+			} else {
+				a.Shares = remaining - fillDelta
+			}
+			if a.Shares <= 0 || (actualHeld == 0 && fillDelta > 0) {
+				return true, fmt.Sprintf("покупка %s исполнилась при замене — новая заявка не нужна (позиция %d шт)", a.Ticker, w.Filled-oldFilled)
+			}
 			return false, fmt.Sprintf("заменяем покупку %s: цена %.2f → %.2f (выгоднее)", a.Ticker, w.Price, a.Price)
+		}
+		// Для покрытия шорта сравниваем остаток старой покупки с размером шорта.
+		// Если она покрывает только часть, добираем остаток отдельной заявкой;
+		// полная замена допустима только по более выгодной цене выше.
+		if held < 0 {
+			need := -held - remaining
+			if need <= 0 {
+				return true, fmt.Sprintf("покупка %s уже покрывает шорт (остаток %d шт)", a.Ticker, remaining)
+			}
+			a.Shares = need
+			return false, fmt.Sprintf("покупка %s не покрывает шорт — добираем %d шт", a.Ticker, need)
 		}
 		return true, fmt.Sprintf("заявка на покупку %s уже в работе (по %.2f) — новая не нужна", a.Ticker, w.Price)
 	}
 
-	// Продажа: если существующая заявка покрывает позицию — ничего не создаём.
-	if w.Shares >= held {
-		return true, fmt.Sprintf("заявка на продажу %s уже покрывает позицию (%d шт)", a.Ticker, w.Shares)
+	// Продажа: учитываем только неисполненный остаток старой заявки, а не ее
+	// исходный объем. Иначе частичный филл приводил к лишнему объему в доборе.
+	remaining := w.Shares - w.Filled
+	if remaining < 0 {
+		remaining = 0
 	}
-	// Позиция не покрыта: либо заменяем полной продажей по более выгодной цене,
-	// либо добираем только недостающее количество отдельной заявкой.
+	if remaining >= held && !(held < 0 && a.Short) {
+		return true, fmt.Sprintf("заявка на продажу %s уже покрывает позицию (остаток %d шт)", a.Ticker, remaining)
+	}
+	// Позиция не покрыта: либо заменяем продажей текущего объема по более выгодной
+	// цене, либо добираем только недостающее количество отдельной заявкой.
 	if betterSell(a.Price, w.Price) {
+		oldFilled := w.Filled
 		if err := e.replaceOrder(w); err != nil {
 			return true, fmt.Sprintf("продажа %s уже в работе — не удалось отменить старую: %v", a.Ticker, err)
 		}
+		// Частичный филл старой продажи уже уменьшил позицию. Замена должна
+		// закрыть только фактический остаток, без дублирования исполненного объема.
+		// Продажа при короткой позиции — это наращивание шорта, а не выход:
+		// учитываем только филл при отмене, но не превращаем заявку в покрытие.
+		actualHeld := 0
+		fillDelta := w.Filled - oldFilled
+		e.mu.Lock()
+		if lp := e.ledger[a.Ticker]; lp != nil {
+			actualHeld = lp.qty
+		}
+		e.mu.Unlock()
+		switch {
+		case actualHeld > 0:
+			a.Shares = actualHeld
+		case actualHeld < 0 && a.Short:
+			a.Shares -= w.Filled - oldFilled
+		case actualHeld < 0:
+			a.Shares = -actualHeld
+		default:
+			a.Shares -= w.Filled - oldFilled
+		}
+		if a.Shares <= 0 || (actualHeld == 0 && fillDelta > 0) {
+			return true, fmt.Sprintf("продажа %s исполнилась при замене — новая заявка не нужна", a.Ticker)
+		}
 		return false, fmt.Sprintf("заменяем продажу %s: цена %.2f → %.2f (выгоднее)", a.Ticker, w.Price, a.Price)
 	}
-	rem := held - w.Shares
+	rem := held - remaining
 	if rem <= 0 {
 		return true, fmt.Sprintf("заявка на продажу %s уже покрывает позицию", a.Ticker)
 	}
@@ -75,15 +143,20 @@ func (e *Engine) replaceOrder(w *PendingOrder) error {
 		log.Printf("[engine] ошибка отмены заявки %s (%s): %v", w.ID, w.Ticker, err)
 		return err
 	}
+	e.refreshFinalFill(w)
 	e.mu.Lock()
 	w.Status = statusCanceled
 	w.Updated = time.Now()
 	e.mu.Unlock()
+	remaining := w.Shares - w.Filled
+	if remaining < 0 {
+		remaining = 0
+	}
 	if e.jn != nil {
-		e.jn.Add(broker.Entry{Ticker: w.Ticker, IsBuy: w.IsBuy, Shares: w.Shares, Price: w.Price,
+		e.jn.Add(broker.Entry{Ticker: w.Ticker, IsBuy: w.IsBuy, Shares: remaining, Price: w.Price,
 			Status: statusCanceled, Message: "отменена — заменяется более выгодной заявкой"})
 	}
-	log.Printf("[engine] отменена заявка %s (%s): заменяется новой", w.ID, w.Ticker)
+	log.Printf("[engine] отменена заявка %s (%s): остаток %d шт заменяется новой", w.ID, w.Ticker, remaining)
 	return nil
 }
 
@@ -126,9 +199,58 @@ func (e *Engine) Orders() []*PendingOrder {
 	return out
 }
 
-// refreshWorking опрашивает брокера о статусах выставленных заявок, которые ещё
-// не исполнились, и обновляет их в списке.
+// detailedOrderBroker умеет отдавать не только статус, но и исполненный объем заявки.
+type detailedOrderBroker interface {
+	OrderState(orderID string) (*broker.OrderState, error)
+}
 
+// refreshFinalFill догоняет исполнение, произошедшее непосредственно перед отменой
+// заявки. Без этого частичный филл терялся из леджера и обучающей истории, хотя
+// позиция у брокера уже изменилась.
+func (e *Engine) refreshFinalFill(p *PendingOrder) {
+	if p == nil || p.OrderID == "" {
+		return
+	}
+	db, ok := e.br.(detailedOrderBroker)
+	if !ok {
+		return
+	}
+	os, err := db.OrderState(p.OrderID)
+	if err != nil || os == nil {
+		return
+	}
+	var newly int
+	var fillPrice float64
+	e.mu.Lock()
+	filled := os.FilledShares
+	if filled <= 0 && mapStatus(os.Status) == statusFilled {
+		// Некоторые брокеры сообщают «исполнена» без фактически исполненного объема.
+		filled = p.Shares
+	}
+	if filled > p.Shares {
+		filled = p.Shares
+	}
+	if filled > p.Filled {
+		newly = filled - p.Filled
+		p.Filled = filled
+	}
+	e.mu.Unlock()
+	if newly <= 0 {
+		return
+	}
+	fillPrice = os.Price
+	if fillPrice <= 0 {
+		fillPrice = p.Price
+	}
+	_, commission := e.cost.TotalCost(fillPrice, newly, p.IsBuy)
+	e.applyFill(p.Ticker, p.IsBuy, newly, fillPrice, commission,
+		p.Reason, p.Strategy, p.Strats, time.Now())
+}
+
+// refreshWorking опрашивает брокера о статусах выставленных заявок и корректно
+// применяет только новый исполненный объем. Это особенно важно для частичных филлов:
+// без счетчика Filled первая часть применялась в place, а финальное исполнение
+// могло либо не примениться, либо примениться полным объемом повторно.
 func (e *Engine) refreshWorking(ctx context.Context) {
 	e.mu.Lock()
 	var working []*PendingOrder
@@ -138,31 +260,81 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 		}
 	}
 	e.mu.Unlock()
+
 	for _, p := range working {
-		st, err := e.br.OrderStatus(p.OrderID)
-		if err != nil {
-			log.Printf("[engine] статус заявки %s: %v", p.OrderID, err)
-			continue
+		var internal string
+		var brokerFilled = -1
+		var brokerPrice float64
+		if db, ok := e.br.(detailedOrderBroker); ok {
+			os, err := db.OrderState(p.OrderID)
+			if err != nil {
+				log.Printf("[engine] расширенный статус заявки %s: %v", p.OrderID, err)
+				continue
+			}
+			internal = mapStatus(os.Status)
+			brokerFilled = os.FilledShares
+			brokerPrice = os.Price
+		} else {
+			st, err := e.br.OrderStatus(p.OrderID)
+			if err != nil {
+				log.Printf("[engine] статус заявки %s: %v", p.OrderID, err)
+				continue
+			}
+			internal = mapStatus(st)
 		}
-		// Нормируем статус брокера к внутреннему и, если заявка исполнилась,
-		// запоминаем время покупки для cooldown.
-		internal := mapStatus(st)
+
+		var newly int
+		var fillPrice float64
 		e.mu.Lock()
-		wasFilled := p.Status == statusFilled || p.Status == statusPartial
+		oldStatus := p.Status
 		if p.Status != internal {
 			p.Updated = time.Now()
 		}
 		p.Status = internal
-		if internal == statusFilled && p.IsBuy {
+		switch {
+		case brokerFilled >= 0:
+			// Филл нужно учитывать даже при финальном статусе «отменена»/«ошибка»:
+			// часть могла исполниться непосредственно перед отменой заявки.
+			if brokerFilled > p.Shares {
+				brokerFilled = p.Shares
+			}
+			if brokerFilled > p.Filled {
+				newly = brokerFilled - p.Filled
+				p.Filled = brokerFilled
+			}
+			if brokerFilled == 0 && internal == statusFilled && p.Filled < p.Shares {
+				// Некоторые брокеры сообщают «исполнена» без фактического объема.
+				newly = p.Shares - p.Filled
+				p.Filled = p.Shares
+			}
+		case internal == statusFilled && p.Filled < p.Shares:
+			// Простая версия статуса не сообщает объем: считаем исполненным
+			// только остаток. Уже учтенный частичный филл не дублируется.
+			newly = p.Shares - p.Filled
+			p.Filled = p.Shares
+		}
+		if newly > 0 || internal == statusFilled || internal == statusPartial {
+			fillPrice = brokerPrice
+			if fillPrice <= 0 {
+				fillPrice = p.Price
+			}
+		}
+		// lastTrade нужен не только лонгам, но и шорт-входам: cooldown проверяется
+		// перед обоими направлениями. Покупка-покрытие тоже попадет сюда, но она
+		// не проходит через ветку новых входов, поэтому вреда нет.
+		if internal == statusFilled && (p.IsBuy || p.Short) {
 			e.lastTrade[p.Ticker] = time.Now()
 		}
 		e.mu.Unlock()
-		// Заявка «в работе» перешла в исполненную — фиксируем факт покупки/продажи
-		// для учёта P/L (в place учитываются только сразу исполнившиеся заявки).
-		if (internal == statusFilled || internal == statusPartial) && !wasFilled && p.Shares > 0 {
-			e.applyFill(p.Ticker, p.IsBuy, p.Shares, p.Price, 0, p.Reason, p.Strategy, p.Strats, time.Now())
+
+		if newly > 0 {
+			// Комиссию считаем только по новому объему. Для простого статуса без
+			// фактической цены используем лимитную цену заявки.
+			_, commission := e.cost.TotalCost(fillPrice, newly, p.IsBuy)
+			e.applyFill(p.Ticker, p.IsBuy, newly, fillPrice, commission,
+				p.Reason, p.Strategy, p.Strats, time.Now())
 		}
-		if internal != st {
+		if internal != oldStatus {
 			log.Printf("[engine] заявка %s %s %s: %s", p.Ticker, arrow(p.IsBuy), p.OrderID, internal)
 		}
 	}
@@ -221,9 +393,14 @@ func (e *Engine) expireWorking(ctx context.Context, now time.Time) {
 			e.mu.Unlock()
 			continue
 		}
-		log.Printf("[engine] отменена застарелая заявка %s: %s %d шт (%s): %s", p.ID, arrow(p.IsBuy), p.Shares, p.Ticker, so.why)
+		e.refreshFinalFill(p)
+		remaining := p.Shares - p.Filled
+		if remaining < 0 {
+			remaining = 0
+		}
+		log.Printf("[engine] отменена застарелая заявка %s: %s %d шт (%s): %s", p.ID, arrow(p.IsBuy), remaining, p.Ticker, so.why)
 		if e.jn != nil {
-			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: remaining, Price: p.Price,
 				Status: statusCanceled, Message: so.why})
 		}
 	}
@@ -240,6 +417,8 @@ func mapStatus(brStatus string) string {
 		return statusPartial
 	case broker.StatusRejected:
 		return statusError
+	case "отменена":
+		return statusCanceled
 	default:
 		return statusWorking
 	}
@@ -286,11 +465,7 @@ func (e *Engine) ShortEnabled() bool {
 func (e *Engine) ShortLeverage() float64 {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	lev := e.cfg.Leverage
-	if lev <= 0 {
-		lev = 1
-	}
-	return lev
+	return e.ShortLeverageLocked()
 }
 
 // Status записи в журнале/списке.
@@ -430,6 +605,7 @@ func (e *Engine) propose(a Action) {
 		ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
 		Ticker: a.Ticker, IsBuy: a.IsBuy, Short: a.Short, Shares: a.Shares, Price: a.Price,
 		Reason: a.Reason, Status: statusProposed, Updated: time.Now(),
+		Strategy: a.Strategy, Strats: append([]float64(nil), a.Strats...),
 	}
 	e.pending = append(e.pending, po)
 	e.mu.Unlock()
@@ -472,7 +648,8 @@ func (e *Engine) Confirm(ctx context.Context, id string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("заявка %s уже обработана (%s)", id, po.Status)
 	}
-	act := Action{Ticker: po.Ticker, IsBuy: po.IsBuy, Shares: po.Shares, Price: po.Price, Reason: po.Reason}
+	act := Action{Ticker: po.Ticker, IsBuy: po.IsBuy, Shares: po.Shares, Price: po.Price, Reason: po.Reason,
+		Strategy: po.Strategy, Strats: append([]float64(nil), po.Strats...)}
 	e.mu.Unlock()
 
 	// Выставляем заявку на брокерский счёт через API; po получит фактический
@@ -534,12 +711,17 @@ func (e *Engine) CancelAllWorking() (int, error) {
 				e.mu.Unlock()
 				continue
 			}
+			e.refreshFinalFill(p)
 		}
 		cancelled++
 		log.Printf("[engine] удалена заявка %s: %s %d шт (%s) — по запросу «очистить»",
 			p.ID, arrow(p.IsBuy), p.Shares, p.Ticker)
 		if e.jn != nil {
-			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
+			remaining := p.Shares - p.Filled
+			if remaining < 0 {
+				remaining = 0
+			}
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: remaining, Price: p.Price,
 				Status: statusCanceled, Message: "заявка удалена по запросу «очистить»"})
 		}
 	}
@@ -580,11 +762,16 @@ func (e *Engine) CancelTicker(ticker string) (int, error) {
 				e.mu.Unlock()
 				continue
 			}
+			e.refreshFinalFill(p)
 		}
 		cancelled++
 		log.Printf("[engine] снята заявка %s: %s %d шт (%s) — быстрая продажа", p.ID, arrow(p.IsBuy), p.Shares, p.Ticker)
 		if e.jn != nil {
-			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: p.Shares, Price: p.Price,
+			remaining := p.Shares - p.Filled
+			if remaining < 0 {
+				remaining = 0
+			}
+			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: p.IsBuy, Shares: remaining, Price: p.Price,
 				Status: statusCanceled, Message: "снята по запросу «быстрая продажа»"})
 		}
 	}
@@ -604,6 +791,16 @@ func (e *Engine) SyncWorking(ctx context.Context) error {
 	if len(ords) == 0 {
 		return nil
 	}
+	// Брокерский Order не несет признака Short. После рестарта определяем его по
+	// фактической позиции: продажа без достаточного лонга — это открытие/наращивание
+	// шорта и должна резервировать маржу.
+	posList, posErr := e.br.Positions()
+	heldBy := map[string]int{}
+	if posErr == nil {
+		for _, p := range posList {
+			heldBy[p.Ticker] = p.Qty
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	existing := map[string]bool{}
@@ -619,11 +816,32 @@ func (e *Engine) SyncWorking(ctx context.Context) error {
 		}
 		existing[o.ID] = true
 		e.nextOrdID++
+		requested := o.Shares
+		filled := o.FilledShares
+		if requested <= 0 && filled > 0 {
+			requested = filled
+		}
 		po := &PendingOrder{
 			ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: time.Now(),
-			Ticker: o.Ticker, IsBuy: o.IsBuy, Shares: o.Shares, Price: o.Price,
+			Ticker: o.Ticker, IsBuy: o.IsBuy, Shares: requested, Filled: filled, Price: o.Price,
 			Reason: "заявка в работе на счёте", Status: mapStatus(o.Status),
 			OrderID: o.ID, Updated: time.Now(),
+		}
+		// Продажа сверх текущей длинной позиции (или без нее) — это открытие/наращивание
+		// шорта. После рестарта иначе активный шорт-вход терял признак Short и не
+		// резервировал маржу.
+		if !o.IsBuy {
+			held := heldBy[o.Ticker]
+			if lp := e.ledger[o.Ticker]; lp != nil && (posErr != nil || held == 0) {
+				held = lp.qty
+			}
+			// Сравниваем с неисполненным остатком, а не с исходным объемом:
+			// частично исполненная продажа лонга не должна превращаться в шорт.
+			remaining := o.Shares - o.FilledShares
+			if remaining < 0 {
+				remaining = 0
+			}
+			po.Short = held < remaining
 		}
 		// После рестарта защитная лимитная продажа снова приходит из брокера как обычная
 		// заявка. Восстанавливаем её признак: если это лимитная продажа по цене ≈ цене
@@ -652,14 +870,43 @@ func (e *Engine) SyncWorking(ctx context.Context) error {
 
 func (e *Engine) Reserved() float64 {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	var v float64
 	for _, p := range e.pending {
-		if p.IsBuy && (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
-			v += float64(p.Shares) * p.Price
+		if p.Shares <= 0 || p.Price <= 0 {
+			continue
+		}
+		active := (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != ""
+		if !active {
+			continue
+		}
+		// Для частично исполненной заявки резервируется только остаток; уже
+		// исполненная часть учтена в позиции и свободном капитале.
+		remaining := p.Shares - p.Filled
+		if remaining <= 0 {
+			continue
+		}
+		if p.IsBuy {
+			v += float64(remaining) * p.Price * (1 + e.cost.CommissionPct + e.cost.SpreadPct + e.cost.SlippagePct)
+		} else if p.Short {
+			// Активная продажа без бумаги резервирует маржу, а не номинал. Комиссия
+			// и буфер исполнения платятся полностью.
+			costPct := e.cost.CommissionPct + e.cost.SpreadPct + e.cost.SlippagePct
+			v += float64(remaining) * p.Price * (1/e.ShortLeverageLocked() + costPct)
 		}
 	}
+	e.mu.Unlock()
 	return v
+}
+
+// ShortLeverageLocked возвращает эффективное плечо шорта. Источник истины —
+// рисковый движок: он использует то же значение и при расчете размера, и при
+// контроле маржи. Вызывается при удержании e.mu, но собственный mutex rk безопасен.
+func (e *Engine) ShortLeverageLocked() float64 {
+	lev := e.rk.Config().ShortLeverage
+	if lev < 1 {
+		return 1
+	}
+	return lev
 }
 
 // ManualOrder — ручная заявка из веб-интерфейса: выставляет на брокерский счёт через
@@ -671,7 +918,59 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 		return fmt.Errorf("некорректное количество: %d", qty)
 	}
 	a := Action{Ticker: ticker, IsBuy: isBuy, Shares: qty, Price: price, Reason: reason}
+	// Ручные входы не должны обходить дневной стоп и другие защитные гейты.
+	// Выход из позиции (продажа лонга или выкуп шорта) продолжает работать всегда.
+	held := 0
+	e.mu.Lock()
+	if lp := e.ledger[ticker]; lp != nil {
+		held = lp.qty
+	}
+	e.mu.Unlock()
+	if manualShort(a, held) {
+		a.Short = true
+	}
+	if manualShort(a, held) && !e.ShortEnabled() {
+		return fmt.Errorf("шорты выключены — продажа сверх позиции запрещена")
+	}
+	if manualEntry(a, held) {
+		if r := e.rk.CanEnter(time.Now()); !r.Allow {
+			return fmt.Errorf("вход запрещен риск-блоком: %s", r.Reason)
+		}
+		if e.cfg.MaxOrderErrors > 0 {
+			if halted, why := e.ErrHalted(); halted {
+				return fmt.Errorf("вход запрещен: %s", why)
+			}
+		}
+		if e.iday != nil {
+			if ok, why := e.iday.EntryAllowed(time.Now()); !ok {
+				return fmt.Errorf("вход запрещен: %s", why)
+			}
+		}
+		if lost, ago := e.lostRecently(ticker, time.Now()); lost {
+			return fmt.Errorf("вход запрещен: недавний стоп-лосс %v назад", ago.Round(time.Second))
+		}
+	}
 	return e.place(ctx, a, nil) // ref=nil → создаётся новая отслеживаемая заявка
+}
+
+// manualShort определяет, открывает ли ручная продажа новый шорт или разворот.
+// Обычный выход из лонга (в том числе частичный) к ней не относится.
+
+func manualShort(a Action, held int) bool {
+	return !a.IsBuy && (held <= 0 || a.Shares > held)
+}
+
+// manualEntry отличает ручной вход/наращивание от обычного выхода. Частичный выход
+// и разворот с объемом больше текущей позиции тоже считаются входом по риску.
+
+func manualEntry(a Action, held int) bool {
+	if held > 0 && !a.IsBuy && a.Shares <= held {
+		return false
+	}
+	if held < 0 && a.IsBuy && a.Shares <= -held {
+		return false
+	}
+	return true
 }
 
 // place выставляет заявку на брокерский счёт через API и отслеживает её: создаёт
@@ -709,11 +1008,47 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 	if !a.Protect {
 		a = e.livePriceLift(a)
 	}
+	// Paper-брокер не имеет стакана и не поддерживает рыночные заявки по цене 0.
+	// Для защитных выходов и EOD-реза берем последнюю расчетную цену из Cycle.
+	if a.Price <= 0 {
+		if _, isPaper := e.br.(*paperBroker); isPaper {
+			e.mu.Lock()
+			last := e.prevPrice[a.Ticker]
+			e.mu.Unlock()
+			if last > 0 {
+				a.Price = last
+			}
+		}
+	}
 	// Обычная продажа = выход из позиции (стоп-лосс, тейк-профит, сигнал, ребаланс, рез):
 	// снимаем висящую защитную продажу по этой бумаге, чтобы она не сработала по
 	// уже закрываемой позиции.
 	if !a.IsBuy && !a.Protect {
-		e.cancelProtects(a.Ticker, "выход из позиции — защитная продажа снята")
+		// Защитная заявка могла исполниться прямо перед отменой.refreshFinalFill
+		// уже изменил леджер; ужимаем выход под фактическую позицию, иначе
+		// повторная продажа/покрытие уйдет в переворот.
+		if canceled := e.cancelProtects(a.Ticker, "выход из позиции — защитная продажа снята"); canceled > 0 {
+			e.mu.Lock()
+			var held int
+			if lp := e.ledger[a.Ticker]; lp != nil {
+				held = lp.qty
+			}
+			e.mu.Unlock()
+			// Выход должен соответствовать фактическому знаку позиции. Если защитная
+			// заявка уже закрыла её, повторный выход не выставляем.
+			if (!a.IsBuy && held > 0 && a.Shares > held) ||
+				(a.IsBuy && held < 0 && a.Shares > -held) {
+				if !a.IsBuy {
+					a.Shares = held
+				} else {
+					a.Shares = -held
+				}
+			}
+			if a.Shares <= 0 || (!a.IsBuy && held <= 0) || (a.IsBuy && held >= 0) {
+				log.Printf("[engine] пропуск выхода %s: позиция уже закрыта защитной заявкой", a.Ticker)
+				return nil
+			}
+		}
 	}
 	debugf("создаю заявку на %s %s %d шт по %.2f (причина: %s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 	// Блок исполнения: цена исполнения с учётом спреда/скольжения и комиссия.
@@ -758,14 +1093,40 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 	}
 	// Фактическое исполнение — обновляем средневзвешенную позицию для расчёта P/L.
 	// При закрытии позиции здесь формируется сделка и пишется в хранилище.
-	if (st == statusFilled || st == statusPartial) && o != nil && o.Shares > 0 {
+	filledShares := 0
+	if o != nil {
+		filledShares = o.FilledShares
+		if o.Shares > 0 && filledShares > o.Shares {
+			filledShares = o.Shares
+		}
+		if filledShares <= 0 && (st == statusFilled || st == statusPartial) {
+			filledShares = o.Shares
+		}
+	}
+	if filledShares > 0 {
 		fillPrice := o.Price
 		if fillPrice <= 0 {
 			fillPrice = a.Price
 		}
-		e.applyFill(a.Ticker, a.IsBuy, o.Shares, fillPrice, fung, a.Reason, a.Strategy, a.Strats, time.Now())
+		// Комиссию пересчитываем по фактически исполненному объёму. Полная комиссия
+		// заявки при частичном филле завышала бы P/L и обучала модель на ложных убытках.
+		_, filledCommission := e.cost.TotalCost(fillPrice, filledShares, a.IsBuy)
+		ent.FillPrice = fillPrice
+		ent.Commission = filledCommission
+		ent.Shares = filledShares // журнал и сделка должны относиться к фактическому филлу
+		e.applyFill(a.Ticker, a.IsBuy, filledShares, fillPrice, filledCommission, a.Reason, a.Strategy, a.Strats, time.Now())
+		if tracked := e.record(a, ref, st, brokerID, ""); tracked != nil {
+			// Запоминаем уже учтенный филл, чтобы refreshWorking не применил его повторно.
+			e.mu.Lock()
+			tracked.Filled += filledShares
+			if tracked.Filled > tracked.Shares {
+				tracked.Filled = tracked.Shares
+			}
+			e.mu.Unlock()
+		}
+	} else {
+		e.record(a, ref, st, brokerID, "")
 	}
-	e.record(a, ref, st, brokerID, "")
 	log.Printf("[engine] %s %s %d шт → %s (заявка %s)", arrow(a.IsBuy), a.Ticker, a.Shares, st, brokerID)
 	ent.Status = st
 	e.jn.Add(ent)

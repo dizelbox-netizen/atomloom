@@ -79,9 +79,13 @@ func TestAnalyzerBiasAndRebuild(t *testing.T) {
 	if e := a.NetEdge(Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5)}); e != 0 {
 		t.Fatalf("без сделок NetEdge 0, got %.3f", e)
 	}
-	// Только прибыльные сделки → положительное смещение и положительная оценка сети
-	// по такому же сетапу (опыт подсказывает: покупать выгодно).
-	a.Rebuild([]trades.Trade{mkWin("SBER"), mkWin("SBER")})
+	// Только прибыльные сделки → положительное смещение. Сеть подключаем только
+	// после минимальной выборки: иначе ее выход на 1–2 сделках был бы шумом.
+	wins := make([]trades.Trade, 0, minNetTrades)
+	for i := 0; i < minNetTrades; i++ {
+		wins = append(wins, mkWin("SBER"))
+	}
+	a.Rebuild(wins)
 	feat := Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5), Strats: indVector(0.5)}
 	if b := a.Bias(feat); b <= 0 {
 		t.Fatalf("прибыльный опыт даёт положительное смещение, got %.3f", b)
@@ -91,7 +95,11 @@ func TestAnalyzerBiasAndRebuild(t *testing.T) {
 	}
 	// Убыточные — отрицательное.
 	a2, _ := NewAnalyzer("")
-	a2.Rebuild([]trades.Trade{mkLoss("GAZP"), mkLoss("GAZP")})
+	losses := make([]trades.Trade, 0, minNetTrades)
+	for i := 0; i < minNetTrades; i++ {
+		losses = append(losses, mkLoss("GAZP"))
+	}
+	a2.Rebuild(losses)
 	feat2 := Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Ind: indVector(0.5), Strats: indVector(0.5)}
 	if b := a2.Bias(feat2); b >= 0 {
 		t.Fatalf("убыточный опыт даёт отрицательное смещение, got %.3f", b)

@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestDefaultStocksCount(t *testing.T) {
 	if len(defaultStocks) != 112 {
@@ -49,5 +53,54 @@ func TestBlueChipsMarkedPriority(t *testing.T) {
 	}
 	if by["SGZH"] {
 		t.Fatal("SGZH не голубая фишка — Priority должен быть false")
+	}
+}
+
+// TestLoadStocksSupportsJSONArray проверяет формат из документации: config.json
+// может быть простым массивом записей Ticker/Name/Sector, а не только объектом
+// с полем stocks.
+func TestLoadStocksSupportsTickerArray(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`[" sber ", "gazp"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadStocks(path)
+	if err != nil {
+		t.Fatalf("loadStocks: %v", err)
+	}
+	if len(got) != 2 || got[0].Ticker != "SBER" || got[1].Ticker != "GAZP" {
+		t.Fatalf("краткий массив тикеров не распознан: %+v", got)
+	}
+}
+
+func TestLoadStocksSupportsTickerArrayInObject(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"stocks":["SBER","GAZP"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadStocks(path)
+	if err != nil {
+		t.Fatalf("loadStocks: %v", err)
+	}
+	if len(got) != 2 || got[0].Ticker != "SBER" || got[1].Ticker != "GAZP" {
+		t.Fatalf("краткий список внутри объекта не распознан: %+v", got)
+	}
+}
+
+func TestLoadStocksSupportsJSONArray(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	data := []byte(`[{"ticker":"SBER","name":"Сбербанк","sector":"Финансы","priority":true}]`)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadStocks(path)
+	if err != nil {
+		t.Fatalf("loadStocks: %v", err)
+	}
+	if len(got) != 1 || got[0].Ticker != "SBER" || got[0].Name != "Сбербанк" || !got[0].Priority {
+		t.Fatalf("неожиданный конфиг из массива: %+v", got)
 	}
 }

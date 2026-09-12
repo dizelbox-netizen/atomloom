@@ -34,8 +34,9 @@ const maxRecent = 4000
 const maxSeen = 200000
 
 const (
-	newsLR        = 0.1 // темп обучения новостной сети (данных меньше → чуть выше)
-	newsSaveEvery = 10  // сохранять сеть каждые N самообучений
+	newsLR           = 0.1 // темп обучения новостной сети (данных меньше → чуть выше)
+	newsSaveEvery    = 10  // сохранять сеть каждые N самообучений
+	minNewsNetTrades = 8   // до этой выборки сеть не вмешивается в Bias (шум инициализации)
 )
 
 // SourceStat — сколько и каких новостей дал агрегатор (для панели «Новостной фон»).
@@ -428,7 +429,7 @@ func (a *Analyzer) Bias(ticker string) float64 {
 	mkt, _ := a.fold(nil)
 	f := NewsFeatures{Sentiment: sent, SectorSent: secSent, MarketSent: mkt, ArticleCount: cnt}
 	var nb float64
-	if a.nTr > 0 {
+	if a.nTr >= minNewsNetTrades {
 		nb = (a.net.predict(a.vec(f)) - 0.5) * 2
 	}
 	a.mu.RUnlock()
@@ -515,8 +516,8 @@ func (a *Analyzer) vec(f NewsFeatures) [NNewsIn]float64 {
 	return x
 }
 
-// Learn — самообучение сети на исходе закрытой сделки: по новостному фону бумаги
-// (на момент закрытия) сеть учится предсказывать прибыльный исход.
+// Learn — самообучение сети на исходе закрытой сделки. Новостной фон берется на
+// момент ВХОДА (NewsInd), когда он был доступен для рекомендации, а не на закрытии.
 func (a *Analyzer) Learn(t trades.Trade, f NewsFeatures) {
 	if !a.Enabled() {
 		return
@@ -572,6 +573,9 @@ func (a *Analyzer) Info(all []trades.Trade) Info {
 	if a == nil {
 		return Info{}
 	}
+	// Accuracy берет свою read-блокировку. Не вызываем ее под уже удержанным RLock:
+	// если в этот момент придет writer, рекурсивный RLock может deadlock'нуться.
+	netAccuracy := a.Accuracy(all)
 	a.mu.RLock()
 	info := Info{
 		Enabled:     a.on,
@@ -579,7 +583,7 @@ func (a *Analyzer) Info(all []trades.Trade) Info {
 		NetTrades:   a.nTr,
 		LastRun:     a.lastRun,
 		LastError:   a.lastErr,
-		NetAccuracy: a.Accuracy(all),
+		NetAccuracy: netAccuracy,
 	}
 	for _, s := range a.cfg.Sources {
 		st := SourceStat{ID: s.ID, Name: s.Name, Region: s.Region, Count: a.srcCounts[s.ID]}

@@ -146,3 +146,45 @@ func TestDayCircuitBreakerRecovers(t *testing.T) {
 		t.Fatal("вторичная просадка должна снова остановить робота")
 	}
 }
+
+func TestShortSizeUsesMarginAndShortShare(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PerTradeRisk = 0.01
+	cfg.MaxShortShare = 0.05
+	cfg.ShortLeverage = 2
+
+	// Риск даёт 100 шт, но концентрация шорта ограничена 5% депозита.
+	shares, _ := shortSize(cfg, 100, 0.10, 100_000, 100_000)
+	if shares != 50 {
+		t.Fatalf("лимит MaxShortShare должен дать 50 шт, получили %d", shares)
+	}
+
+	// MaxShortShare=0 отключает лимит концентрации, но маржевой предел по-прежнему
+	// не позволяет увеличенный риск превысить доступное обеспечение.
+	cfg.MaxShortShare = 0
+	shares, _ = shortSize(cfg, 100, 0.10, 100_000, 100_000)
+	if shares != 100 {
+		t.Fatalf("риск-размер шорта должен остаться 100 шт, получили %d", shares)
+	}
+}
+
+func TestShortSizeNeverUsesLeverageBelowOne(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PerTradeRisk = 0.01
+	cfg.MaxShortShare = 0
+	cfg.ShortLeverage = 0.5 // ошибочная настройка < 1 должна считаться 1×
+	shares, _ := shortSize(cfg, 100, 0.10, 100_000, 100_000)
+	if shares != 100 {
+		t.Fatalf("плечо < 1 не должно увеличивать шорт, получили %d шт", shares)
+	}
+}
+
+func TestPositionSizeZeroShareLimitIsDisabled(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PerTradeRisk = 0.01
+	cfg.MaxPosShare = 0 // 0 означает «без лимита концентрации», а не запрет сделок
+	shares, _ := positionSize(cfg, 100, 0.10, 100_000, 100_000)
+	if shares != 100 {
+		t.Fatalf("риск-размер должен остаться 100 шт, получили %d", shares)
+	}
+}

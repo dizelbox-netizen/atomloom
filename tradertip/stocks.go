@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // Stock — бумага в портфеле для web-дашборда.
@@ -13,6 +14,7 @@ type Stock struct {
 	Sector   string `json:"sector"`             // отрасль экономики
 	Tinkoff  string `json:"tinkoff,omitempty"`  // тикер на Т-Инвестициях (пусто → как MOEX)
 	Priority bool   `json:"priority,omitempty"` // «голубая фишка»: приоритет при создании заявок
+	Lot      int    `json:"lot,omitempty"`      // размер лота MOEX; 0 — определить автоматически
 }
 
 // TinkoffTicker возвращает тикер для ссылки на страницу Т-Инвестиций:
@@ -24,7 +26,7 @@ func (s Stock) TinkoffTicker() string {
 	return s.Ticker
 }
 
-// defaultStocks — 100 наиболее ликвидных и стабильных компаний российского
+// defaultStocks — встроенный список ликвидных и стабильных компаний российского
 // рынка, представляющих разные отрасли экономики. Все тикеры проверены
 // на доступность в секции TQBR Московской биржи.
 var defaultStocks = []Stock{
@@ -201,19 +203,58 @@ func loadStocks(path string) ([]Stock, error) {
 		data, err := os.ReadFile(path)
 		switch {
 		case err == nil:
+			// Поддерживаем три формата: {"stocks":[...]} (внутренний), массив объектов
+			// и краткий массив тикеров ["SBER","GAZP"] для быстрых списков/бэктестов.
+			var tickers []string
+			if strErr := json.Unmarshal(data, &tickers); strErr == nil && len(tickers) > 0 {
+				list := make([]Stock, 0, len(tickers))
+				for _, ticker := range tickers {
+					ticker = strings.ToUpper(strings.TrimSpace(ticker))
+					if ticker == "" {
+						return nil, fmt.Errorf("config %s: пустой тикер", path)
+					}
+					list = append(list, Stock{Ticker: ticker})
+				}
+				stocks = list
+				break
+			}
+			var list []Stock
+			if arrErr := json.Unmarshal(data, &list); arrErr == nil && len(list) > 0 {
+				for _, s := range list {
+					if s.Ticker == "" {
+						return nil, fmt.Errorf("config %s: бумага без тикера", path)
+					}
+				}
+				stocks = list
+				break
+			}
 			var cfg struct {
-				Stocks []Stock `json:"stocks"`
+				Stocks json.RawMessage `json:"stocks"`
 			}
 			if uerr := json.Unmarshal(data, &cfg); uerr != nil {
 				return nil, fmt.Errorf("config %s: %w", path, uerr)
 			}
 			if len(cfg.Stocks) > 0 {
-				for _, s := range cfg.Stocks {
-					if s.Ticker == "" {
-						return nil, fmt.Errorf("config %s: бумага без тикера", path)
+				var objs []Stock
+				var tickers []string
+				switch {
+				case json.Unmarshal(cfg.Stocks, &objs) == nil && len(objs) > 0:
+					for _, st := range objs {
+						if st.Ticker == "" {
+							return nil, fmt.Errorf("config %s: бумага без тикера", path)
+						}
+					}
+					stocks = objs
+				case json.Unmarshal(cfg.Stocks, &tickers) == nil && len(tickers) > 0:
+					stocks = make([]Stock, 0, len(tickers))
+					for _, ticker := range tickers {
+						ticker = strings.ToUpper(strings.TrimSpace(ticker))
+						if ticker == "" {
+							return nil, fmt.Errorf("config %s: пустой тикер", path)
+						}
+						stocks = append(stocks, Stock{Ticker: ticker})
 					}
 				}
-				stocks = cfg.Stocks
 			}
 		case os.IsNotExist(err):
 			// нет файла — встроенный список

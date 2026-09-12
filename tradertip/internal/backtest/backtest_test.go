@@ -78,6 +78,35 @@ func (s sellThenBuy) Signal(prices []float64) (strategy.Signal, string) {
 	return strategy.Buy, "покрытие"
 }
 
+// TestCollectTradesUsesExecutionCosts защищает список сделок для Monte Carlo от
+// расхождения с основным прогоном: вход тоже должен быть по fill-цене, а шорт —
+// с комиссиями и маржой.
+func TestCollectTradesUsesExecutionCosts(t *testing.T) {
+	cost := execution.CostModel{CommissionPct: 0.01, SpreadPct: 0.01, SlippagePct: 0.01}
+
+	longTrades := collectTrades(alwaysBuy{}, dailyCandles(100, 10, 2), Params{Cost: cost})
+	if len(longTrades) != 1 {
+		t.Fatalf("ожидали одну лонг-сделку, got %+v", longTrades)
+	}
+	entry := 100 * 1.02
+	exit := 110 * 0.98
+	want := ((exit*0.99)/(entry*1.01) - 1) * 100
+	if math.Abs(longTrades[0].ReturnPct-want) > 1e-9 {
+		t.Fatalf("лонг ReturnPct=%.6f, ожидали %.6f", longTrades[0].ReturnPct, want)
+	}
+
+	shortTrades := collectTrades(alwaysSell{}, dailyCandles(100, -10, 2), Params{Cost: cost, Short: true, Leverage: 2})
+	if len(shortTrades) != 1 || !shortTrades[0].Short {
+		t.Fatalf("ожидали одну шорт-сделку, got %+v", shortTrades)
+	}
+	entry = 100 * 0.98
+	exit = 90 * 1.02
+	want = (entry*0.99 - exit*1.01) / (entry / 2) * 100
+	if math.Abs(shortTrades[0].ReturnPct-want) > 1e-9 {
+		t.Fatalf("шорт ReturnPct=%.6f, ожидали %.6f", shortTrades[0].ReturnPct, want)
+	}
+}
+
 func dailyCandles(start float64, step float64, n int) []moex.Candle {
 	out := make([]moex.Candle, n)
 	t := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -102,6 +131,34 @@ func TestRunUptrendProfit(t *testing.T) {
 	}
 	if !(rep.Full.MaxDrawdown >= 0 && rep.Full.MaxDrawdown < 1) {
 		t.Fatalf("просадка должна быть в [0,1), got %v", rep.Full.MaxDrawdown)
+	}
+}
+
+type twoCycle struct{}
+
+func (twoCycle) Signal(prices []float64) (strategy.Signal, string) {
+	switch len(prices) {
+	case 1, 3:
+		return strategy.Buy, "вход"
+	case 2, 4:
+		return strategy.Sell, "выход"
+	}
+	return strategy.Hold, ""
+}
+
+// TestProfitFactorUsesMoney проверяет, что profit factor считается по денежному P/L,
+// а не по средним процентам (это важно при изменении капитала и плече).
+func TestProfitFactorUsesMoney(t *testing.T) {
+	candles := dailyCandles(100, 0, 4)
+	candles[1].Close = 110
+	candles[2].Close = 100
+	candles[3].Close = 95
+	rep := Run(twoCycle{}, candles, Params{Initial: 100_000})
+	if rep.Full.Trades != 2 || rep.Full.Wins != 1 {
+		t.Fatalf("ожидали 2 сделки и 1 победу, got %+v", rep.Full)
+	}
+	if math.Abs(rep.Full.ProfitFactor-20.0/11.0) > 1e-9 {
+		t.Fatalf("profit factor = %.6f, ожидали %.6f", rep.Full.ProfitFactor, 20.0/11.0)
 	}
 }
 
@@ -181,6 +238,20 @@ func TestEndOfDayIndices(t *testing.T) {
 	}
 }
 
+// TestMonteCarloUsesPositionMargin проверяет, что сделки на половину маржи
+// влияют на equity вдвое слабее полнослизовых: иначе корзинный Monte Carlo
+// завышал риск маленьких позиций.
+func TestMonteCarloUsesPositionMargin(t *testing.T) {
+	full := MonteCarlo([]Trade{{ReturnPct: 10}}, 100_000, 1000, 0.3, 42)
+	half := MonteCarlo([]Trade{{ReturnPct: 10, Margin: 50_000}}, 100_000, 1000, 0.3, 42)
+	if math.Abs(full.MedRet-10) > 1e-9 {
+		t.Fatalf("полнослизовая сделка ожидалась +10%%, got %.4f%%", full.MedRet)
+	}
+	if math.Abs(half.MedRet-5) > 1e-9 {
+		t.Fatalf("сделка на 50%% маржи ожидалась +5%%, got %.4f%%", half.MedRet)
+	}
+}
+
 func TestMonteCarloDeterministicAndBounds(t *testing.T) {
 	trades := make([]Trade, 40)
 	for i := range trades {
@@ -207,8 +278,52 @@ func TestCalmarComputed(t *testing.T) {
 	if got < 4.99 || got > 5.01 {
 		t.Fatalf("calmar удвоения капитала за год при просадке 20%% ожидали ≈5, got %.3f", got)
 	}
-	// Просадки нет — Calmar=0 (избегаем деления на ноль / бесконечности).
-	if v := calmar(100_000, 150_000, 252, 0); v != 0 {
-		t.Fatalf("при нулевой просадке calmar должен быть 0, got %v", v)
+	// Просадки нет при прибыли — это лучший риск-профиль, оптимизатор должен
+	// видеть его как +Inf, а не как «нулевой» результат.
+	if v := calmar(100_000, 150_000, 252, 0); !math.IsInf(v, 1) {
+		t.Fatalf("при нулевой просадке и прибыли calmar должен быть +Inf, got %v", v)
+	}
+}
+
+// TestRunUsesSpreadAndSlippage проверяет, что одиночный прогон применяет модель
+// исполнения полностью, а не только комиссию.
+func TestRunUsesSpreadAndSlippage(t *testing.T) {
+	candles := dailyCandles(100, 2, 80)
+	zero := Run(alwaysBuy{}, candles, Params{Initial: 100_000})
+	withCost := Run(alwaysBuy{}, candles, Params{
+		Initial: 100_000,
+		Cost:    execution.CostModel{SpreadPct: 0.005, SlippagePct: 0.005},
+	})
+	if zero.Full.Capital <= 100_000 {
+		t.Fatalf("чистый восходящий тренд должен быть прибыльным без издержек, capital=%.2f", zero.Full.Capital)
+	}
+	if withCost.Full.Capital >= zero.Full.Capital {
+		t.Fatalf("спред/проскальзывание должны снижать результат: zero=%.2f, withCost=%.2f",
+			zero.Full.Capital, withCost.Full.Capital)
+	}
+}
+
+// TestRunBuyHoldUsesFirstCandle проверяет, что база Buy&Hold берётся от первого
+// доступного закрытия, а не от первой рекомендации после прогрева индикаторов.
+func TestRunBuyHoldUsesFirstCandle(t *testing.T) {
+	candles := dailyCandles(100, 1, 4)
+	rep := Run(alwaysBuy{}, candles, Params{Initial: 100_000})
+	if diff := math.Abs(rep.Full.BuyHoldPct - 3.0); diff > 1e-9 {
+		t.Fatalf("Buy&Hold = %.4f%%, ожидали 3.0000%%", rep.Full.BuyHoldPct)
+	}
+}
+
+// TestOOSWarmupAndBaseline проверяет два важных свойства OOS:
+// индикаторы получают прогрев до cut, но Buy&Hold считается от первого OOS-бара.
+func TestOOSWarmupAndBuyHoldStart(t *testing.T) {
+	candles := dailyCandles(100, 1, 200)
+	rep := Run(alwaysBuy{}, candles, Params{Initial: 100_000, OOSFrac: 0.2})
+	// cut = 160, цена на первом OOS-баре = 260, финал = 299.
+	want := (299.0/260.0 - 1) * 100
+	if diff := math.Abs(rep.OOS.BuyHoldPct - want); diff > 1e-9 {
+		t.Fatalf("OOS Buy&Hold = %.4f%%, ожидали %.4f%%", rep.OOS.BuyHoldPct, want)
+	}
+	if rep.OOS.Trades == 0 {
+		t.Fatal("после прогрева OOS должен торговать")
 	}
 }

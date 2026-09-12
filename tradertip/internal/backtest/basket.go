@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"tradertip/internal/execution"
+	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
 	"tradertip/internal/regime"
 	"tradertip/internal/risk"
@@ -20,23 +21,32 @@ import (
 
 // BasketStock — одна бумага корзины с историей свечей.
 type BasketStock struct {
-	Ticker  string
-	Lot     int
-	Candles []moex.Candle
+	Ticker     string
+	Lot        int
+	Candles    []moex.Candle
+	WarmupBars int // баров прогрева в начале среза без новых входов; 0 — выкл
 }
 
 // BasketParams — параметры корзинного прогона (зеркало настроек движка).
 type BasketParams struct {
-	Initial       float64             // стартовый капитал
-	Cost          execution.CostModel // комиссии/спред/скольжение
-	Risk          risk.Config         // риск-размер позиции (PerTradeRisk, MaxPosShare)
-	Trailing      bool                // скользящий стоп вверх за ценой
-	MinStopPct    float64             // нижняя граница стопа (против ложных стопов)
-	Intraday      bool                // внутридневной выход к закрытию дня
-	HoldOvernight []string            // тикеры, разрешённые держать через ночь
-	BuyBias       float64             // запас выше рынка для покупки (маркетибельная лимитка)
-	SellBias      float64             // запас ниже рынка для продажи
-	Cooldown      int                 // мин. баров между покупками одной бумаги
+	Initial    float64             // стартовый капитал
+	Cost       execution.CostModel // комиссии/спред/скольжение
+	Risk       risk.Config         // риск-размер позиции (PerTradeRisk, MaxPosShare, MaxShortShare)
+	Trailing   bool                // скользящий стоп вверх за ценой
+	MinStopPct float64             // нижняя граница стопа (против ложных стопов)
+	// Управление прибылью — зеркало live-движка: каскадный тейк и ведение
+	// победителя по пику/дну. Если ManageWinners выключен, первый тейк при
+	// ScaleOut фиксирует часть, а без ScaleOut закрывается вся позиция.
+	TakeProfit    bool
+	ManageWinners bool
+	ManageWinPct  float64 // откат от пика/дна; 0 → 2× волатильности
+	ScaleOut      bool
+	ScaleFirst    float64
+	Intraday      bool     // внутридневной выход к закрытию дня
+	HoldOvernight []string // тикеры, разрешённые держать через ночь
+	BuyBias       float64  // запас выше рынка для покупки (маркетибельная лимитка)
+	SellBias      float64  // запас ниже рынка для продажи
+	Cooldown      int      // мин. баров между покупками одной бумаги
 	// TrendBars — трендовый фильтр на НОВЫЕ входы: если > 0, новая длинная позиция
 	// открывается только при цене выше SMA(TrendBars) (не «ловить падающие ножи»).
 	// 0 — фильтр выключен (текущее поведение).
@@ -55,13 +65,29 @@ type BasketParams struct {
 	// Фильтры реального движка, перенесённые в корзинный прогон, чтобы честно
 	// настраивать на прибыль (все по умолчанию выключены). Кворум/вето композита
 	// сюда не выносятся — они приходят вместе со стратегией ind (NewComposite).
-	RVOLMin      float64 // RVOL-подтверждение входов: относительный объём (сумма последних 5 баров к предыдущим 5) >= порога; 0 — выкл
-	MinScore     float64 // мин. балл композита для НОВЫХ входов (лонга и шорта по модулю); 0 — выкл
-	MaxPositions int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
-	MaxShorts    int     // лимит одновременных шортов; 0 — без ограничения
-	Rebalance    bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
-	TrimThresh   float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
-	InverseVol   bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
+	RVOLMin  float64 // RVOL-подтверждение входов: относительный объём (сумма последних 5 баров к предыдущим 5) >= порога; 0 — выкл
+	MinScore float64 // мин. балл композита для НОВЫХ входов (лонга и шорта по модулю); 0 — выкл
+	// Фильтры качества входа из движка. Значения в долях цены/движения.
+	AvoidSideways bool    // запрещать новые входы в режиме «боковик»
+	RangeGuard    bool    // мягкий режим-фильтр в боковике: резать размер и повышать порог
+	RangeFactor   float64 // множитель размера входа в боковике
+	RangeMinScore float64 // повышенный |score| входа в боковике
+	MaxVol        float64 // кап реализованной волатильности новых входов; 0 — выкл
+	KnifePct      float64 // запрет входа на свежем резком падении/росте
+	PeakPct       float64 // запрет лонга на свежем резком росте; 0 — выкл
+	// Полоса выхода по разворотному сигналу, как в live-движке: разворот не режет
+	// позицию в шумовой зоне около входа. Убыток сверх EarlyExitLoss закрываем раньше
+	// полного стопа. 0 — соответствующий порог выключен.
+	MinExitProfit  float64
+	EarlyExitLoss  float64
+	LossCooldown   int     // баров паузы после убыточного закрытия тикера; 0 — выкл
+	MinPositionRub float64 // минимальная стоимость позиции в рублях; 0 — выкл
+	ContradictThr  float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
+	MaxPositions   int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
+	MaxShorts      int     // лимит одновременных шортов; 0 — без ограничения
+	Rebalance      bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
+	TrimThresh     float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
+	InverseVol     bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
 }
 
 // maxBasketShare — верхний предел доли депозита на одну позицию (для ребаланс-тримма).
@@ -76,13 +102,20 @@ type BasketResult struct {
 
 // bpos — состояние одной бумаги внутри корзинной симуляции.
 type bpos struct {
-	prices  []float64         // накопленный ряд цен закрытия (для волатильности)
-	candles []strategy.Candle // накопленные свечи для свечной стратегии
-	last    float64           // последняя известная цена
-	qty     int
-	avg     float64
-	stop    float64 // текущий (возможно скользящий) стоп
-	lastBuy int     // индекс шага последней покупки (для cooldown)
+	prices   []float64         // накопленный ряд цен закрытия (для волатильности)
+	candles  []strategy.Candle // накопленные свечи для свечной стратегии
+	last     float64           // последняя известная цена
+	qty      int
+	avg      float64
+	stop     float64 // текущий (возможно скользящий) стоп
+	take     float64 // целевая цена (для шорта — цена покрытия)
+	scaled   bool    // уже выполнен первый каскадный тейк
+	winPeak  float64 // пик лонга/дно шорта при управлении прибылью
+	opened   int     // полный размер позиции при входе (для корректного ReturnPct)
+	realized float64 // накопленный P/L частичных выходов
+	comm     float64 // комиссии по частичным выходам (для аналитики)
+	lastBuy  int     // индекс шага последней покупки (для cooldown), -1 = нет
+	lastLoss int     // индекс шага последнего убыточного закрытия (для after-loss cooldown), -1 = нет
 }
 
 // RunBasket прогоняет стратегию ind по «корзине» stocks и возвращает метрики,
@@ -99,11 +132,25 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	if p.MinStopPct <= 0 {
 		p.MinStopPct = 0.008
 	}
+	// Порог round-trip издержек, как в живом eodExit: в зоне прибыли закрываем
+	// только те позиции, чей gross-профит покрывает вход и выход.
 	hurdle := 1 + 2*(p.Cost.CommissionPct+p.Cost.SpreadPct+p.Cost.SlippagePct)
 	if hurdle < 1.001 {
 		hurdle = 1.001
 	}
-
+	// Плечо шорта должно быть одним источником истины для размера и маржи, иначе
+	// расчет размера допускает объем, который потом не проходит по обеспечению.
+	if p.Leverage > 0 && p.Leverage < 1 {
+		p.Leverage = 1
+	}
+	if p.Leverage > 0 {
+		p.Risk.ShortLeverage = p.Leverage
+	} else {
+		if p.Risk.ShortLeverage > 0 && p.Risk.ShortLeverage < 1 {
+			p.Risk.ShortLeverage = 1
+		}
+		p.Leverage = p.Risk.ShortLeverage
+	}
 	// Общая шкала времени из всех свечей всех бумаг.
 	type bar struct {
 		t      time.Time
@@ -129,19 +176,37 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		return bars[i].k < bars[j].k
 	})
 
+	msk := time.FixedZone("MSK", 3*60*60)
+	dayOf := func(t time.Time) string { return t.In(msk).Format("2006-01-02") }
+
 	stOf := map[string]*bpos{}
 	lotOf := map[string]int{}
+	warmOf := map[string]int{}
+	// Запоминаем последний бар каждого тикера в каждом дне. Во внутридневном режиме
+	// на этом баре новые входы не открываем: его закрытие в бэктесте известно после
+	// конца окна для исполнения, а live-сигнал на таком баре не успевает пройти EOD.
+	lastBarOfTickerDay := map[string]time.Time{}
+	for _, b := range bars {
+		lastBarOfTickerDay[b.k+"|"+dayOf(b.t)] = b.t
+	}
 	for _, s := range stocks {
 		l := s.Lot
 		if l < 1 {
 			l = 1
 		}
 		lotOf[s.Ticker] = l
+		if s.WarmupBars > warmOf[s.Ticker] {
+			warmOf[s.Ticker] = s.WarmupBars
+		}
 	}
 	rk := risk.New(p.Risk)
-	msk := time.FixedZone("MSK", 3*60*60)
-	dayOf := func(t time.Time) string { return t.In(msk).Format("2006-01-02") }
-
+	// Корзинный бэктест повторяет live-гейт: во внутридневном режиме не открываем
+	// новые позиции в 30-минутной зоне перед закрытием, чтобы не платить спред за
+	// вход, который сразу закроет EOD.
+	idayCfg := intraday.DefaultConfig()
+	idayCfg.Enabled = p.Intraday
+	idayCfg.HoldOvernight = p.HoldOvernight
+	iday := intraday.New(idayCfg)
 	cash := p.Initial
 	var trades []Trade
 	profit, loss := 0.0, 0.0
@@ -149,10 +214,49 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	var eqSeries []float64
 	peak, maxDD := p.Initial, 0.0
 	curDay := ""
+	dayStartEquity := p.Initial
+	dayHalted := false
+
+	setOf, _ := ind.(*strategy.Set)
+	// conflicted — зеркальная реализация конфликт-вето движка: если противоположную
+	// сторону подала другая сработавшая стратегия достаточно сильно, вход пропускаем.
+	conflicted := func(st *bpos, sig strategy.Signal) bool {
+		if p.ContradictThr <= 0 || setOf == nil {
+			return false
+		}
+		for _, r := range setOf.EvaluateAll(st.candles) {
+			if !r.Fired {
+				continue
+			}
+			if sig == strategy.Buy && r.Signal == strategy.Sell && -r.Score >= p.ContradictThr {
+				return true
+			}
+			if sig == strategy.Sell && r.Signal == strategy.Buy && r.Score >= p.ContradictThr {
+				return true
+			}
+		}
+		return false
+	}
 
 	// stopDistOf — расстояние стопа от цены (2× волатильности, но не теснее пола).
 	stopDistOf := func(st *bpos) float64 {
 		d := 2 * strategy.RecentVol(st.prices)
+		if d < p.MinStopPct {
+			d = p.MinStopPct
+		}
+		return d
+	}
+	// entryStopDistOf — как live baseQuote: первоначальный стоп от ATR(14),
+	// с fallback на 2×RecentVol при короткой истории. Скользящий стоп в live
+	// обновляется от реализованной волатильности, поэтому оставляем отдельный путь.
+	entryStopDistOf := func(st *bpos) float64 {
+		d := 0.0
+		if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
+			d = 2 * atr / st.last
+		}
+		if d <= 0 {
+			d = 2 * strategy.RecentVol(st.prices)
+		}
 		if d < p.MinStopPct {
 			d = p.MinStopPct
 		}
@@ -189,29 +293,48 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if notional > 0 {
 				ret = realized / notional * 100
 			}
-			cash += fill * s
+			// Продажа получает выручку минус комиссию выхода; realized уже содержит
+			// обе комиссии, поэтому в cash нельзя добавить полную выручку.
+			cash += fill*s - sellComm
 		} else {
 			isShort = true
 			// Шорт: на входе «продали» по avg, на выходе выкупаем по fill.
 			inComm := notional * p.Cost.CommissionPct
 			outComm := fill * s * p.Cost.CommissionPct
 			realized = (st.avg-fill)*s - inComm - outComm
-			lev := p.Leverage
-			if lev <= 0 {
-				lev = 1
-			}
+			lev := shortLeverageOf(p)
 			if notional > 0 {
 				ret = realized / (notional / lev) * 100 // доходность на маржу
 			}
-			cash += realized
+			// Возвращаем маржу и реализованный P/L. Комиссию входа добавляем обратно
+			// только в денежный поток: она уже уменьшила cash на входе, а realized
+			// нужен с ней для корректной метрики сделки. Иначе комиссия считается дважды.
+			cash += notional/lev + realized + inComm
 		}
 		if realized >= 0 {
 			profit += realized
 		} else {
 			loss += -realized
 		}
-		trades = append(trades, Trade{ExitTime: barIdx, ReturnPct: ret, Short: isShort})
-		st.qty, st.avg, st.stop = 0, 0, 0
+		totalRealized := st.realized + realized
+		fullNotional := st.avg * float64(st.opened)
+		fullMargin := fullNotional / shortLeverageOf(p)
+		if st.opened > 0 && fullNotional > 0 {
+			if isShort {
+				ret = totalRealized / fullMargin * 100
+			} else {
+				ret = totalRealized / fullNotional * 100
+			}
+		}
+		trades = append(trades, Trade{
+			EntryTime: st.lastBuy, ExitTime: barIdx, ReturnPct: ret, Short: isShort,
+			Margin: fullMargin,
+		})
+		if realized < 0 {
+			st.lastLoss = barIdx
+		}
+		st.qty, st.avg, st.stop, st.take, st.scaled, st.winPeak = 0, 0, 0, 0, false, 0
+		st.opened, st.realized, st.comm = 0, 0, 0
 	}
 	// equityTotal — свободный капитал + стоимость открытых позиций (для шорта —
 	// нереализованный P/L: прибыль при падении цены).
@@ -221,11 +344,24 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if st.qty > 0 {
 				total += float64(st.qty) * st.last
 			} else if st.qty < 0 {
+				// Для шорта cash уже уменьшен на маржу: учитываем её в equity плюс
+				// нереализованный P/L (прибыль при падении цены).
+				total += float64(-st.qty) * st.avg / shortLeverageOf(p)
 				total += (st.avg - st.last) * float64(-st.qty)
 			}
 		}
 		return total
 	}
+	// buyFill/sellFill — полная цена исполнения: буфер маркетибельной лимитки
+	// плюс спред и проскальзывание из модели издержек. Без этого корзинный бэктест
+	// занижал реальные издержки, потому что учитывал только комиссию.
+	buyFill := func(price float64) float64 {
+		return p.Cost.FillPrice(price*(1+p.BuyBias), true)
+	}
+	sellFill := func(price float64) float64 {
+		return p.Cost.FillPrice(price*(1-p.SellBias), false)
+	}
+
 	// eod — выход всех внутридневных позиций в конце дня (кроме HoldOvernight).
 	// Прибыльные «сметаем», убыточные закрываем, чтобы не тащить через ночь.
 	// Шорты закрываются так же (их прибыль — при падении).
@@ -237,7 +373,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if st.qty == 0 || hold[k] {
 				continue
 			}
-			closePos(st, st.last, barIdx)
+			// EOD тоже исполняется по худшей стороне цены: лонг продаем ниже,
+			// шорт покрываем выше. Иначе издержки принудительного выхода занижены.
+			if st.qty > 0 {
+				closePos(st, sellFill(st.last), barIdx)
+			} else {
+				closePos(st, buyFill(st.last), barIdx)
+			}
 		}
 	}
 	// counts — число одновременных длинных и коротких позиций.
@@ -281,11 +423,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	// trimPos режет позицию до targetQty (по знаку направления) частичным закрытием
 	// избытка по худшей цене исполнения; реализованную прибыль/убыток не считаем
 	// отдельной сделкой (чтобы не засорять win rate триммингом), но учитываем в P/L.
-	trimPos := func(st *bpos, targetQty, fill float64) {
+	trimPos := func(st *bpos, targetQty, fill float64, barIdx int) {
+		// Если ребаланс ужимает позицию до нуля, это фактическое закрытие:
+		// фиксируем сделку и сбрасываем состояние, как при обычном выходе.
+		if targetQty <= 0 && st.qty != 0 {
+			closePos(st, fill, barIdx)
+			return
+		}
 		if st.qty > 0 && targetQty < float64(st.qty) && targetQty >= 0 {
 			sell := float64(st.qty) - targetQty
 			realized := (fill-st.avg)*sell - st.avg*sell*p.Cost.CommissionPct - fill*sell*p.Cost.CommissionPct
-			cash += fill * sell
+			st.realized += realized
+			st.comm += st.avg*sell*p.Cost.CommissionPct + fill*sell*p.Cost.CommissionPct
+			cash += fill*sell - fill*sell*p.Cost.CommissionPct
 			if realized >= 0 {
 				profit += realized
 			} else {
@@ -297,7 +447,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if st.qty < 0 && targetQty < float64(-st.qty) && targetQty >= 0 {
 			cover := float64(-st.qty) - targetQty
 			realized := (st.avg-fill)*cover - st.avg*cover*p.Cost.CommissionPct - fill*cover*p.Cost.CommissionPct
-			cash += realized
+			st.realized += realized
+			st.comm += st.avg*cover*p.Cost.CommissionPct + fill*cover*p.Cost.CommissionPct
+			// Частичное покрытие высвобождает маржу по закрытой части. Входная комиссия
+			// этой части уже была списана, поэтому в денежный поток добавляем ее обратно.
+			inComm := st.avg * cover * p.Cost.CommissionPct
+			cash += st.avg*cover/shortLeverageOf(p) + realized + inComm
 			if realized >= 0 {
 				profit += realized
 			} else {
@@ -316,11 +471,26 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if dep <= 0 {
 			return
 		}
-		targetVal := dep * maxBasketShare * p.TrimThresh
+		// Жесткие пользовательские лимиты позиции и шорта (--max-share и
+		// --risk-max-short-share) попадают в Risk.MaxPosShare/MaxShortShare.
+		// Для каждой стороны используем более строгий из двух порогов.
+		longTargetShare := maxBasketShare
+		if p.Risk.MaxPosShare > 0 && p.Risk.MaxPosShare < longTargetShare {
+			longTargetShare = p.Risk.MaxPosShare
+		}
+		shortTargetShare := maxBasketShare
+		if p.Risk.MaxShortShare > 0 && p.Risk.MaxShortShare < shortTargetShare {
+			shortTargetShare = p.Risk.MaxShortShare
+		}
 		for k, st := range stOf {
 			if st.qty == 0 || st.last <= 0 {
 				continue
 			}
+			targetShare := longTargetShare
+			if st.qty < 0 {
+				targetShare = shortTargetShare
+			}
+			targetVal := dep * targetShare * p.TrimThresh
 			if v := valueOf(st); v <= targetVal {
 				continue
 			}
@@ -337,18 +507,154 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				remaining = float64(-st.qty)
 			}
 			targetQty := remaining - float64(over)
-			fill := st.last * (1 - p.SellBias) // для шорта buyBias ниже
+			// Цена исполнения включает буфер лимитки, спред и проскальзывание.
+			var fill float64
 			if st.qty < 0 {
-				fill = st.last * (1 + p.BuyBias)
+				fill = buyFill(st.last)
+			} else {
+				fill = sellFill(st.last)
 			}
-			trimPos(st, targetQty, fill)
+			trimPos(st, targetQty, fill, barIdx)
 		}
 	}
 
+	// pendingEntry — кандидат на вход в текущем баре. Он создаётся только после всех
+	// фильтров и расчёта размера, но исполняется после топ-N отбора. Это устраняет
+	// зависимость от алфавитного порядка бумаг.
+	type pendingEntry struct {
+		ticker   string
+		isShort  bool
+		shares   int
+		fill     float64
+		stopDist float64
+		score    float64
+		barIdx   int
+	}
+	pending := make([]pendingEntry, 0, 8)
+	// executeEntries отбирает кандидатов по силе сигнала и исполняет их. Топ-N
+	// считается отдельно для лонгов и шортов; при нехватке капитала приоритет
+	// получает более сильное направление, а не просто лонг.
+	executeEntries := func(cands []pendingEntry) {
+		if len(cands) == 0 || dayHalted {
+			return
+		}
+		// Сравниваем силу направления: для шорта более отрицательный балл сильнее.
+		// Иначе все лонги всегда стоят перед шортами даже при слабом балле.
+		strength := func(c pendingEntry) float64 {
+			if c.isShort {
+				return -c.score
+			}
+			return c.score
+		}
+		sort.SliceStable(cands, func(a, b int) bool { return strength(cands[a]) > strength(cands[b]) })
+		// Существующие позиции считаем один раз. Повторный counts() после каждого
+		// открытия плюс longUsed дважды учитывал только что открытые позиции и
+		// превращал лимит «топ-5» в «один вход за бар».
+		existingLong, existingShort := counts()
+		longUsed, shortUsed := 0, 0
+		for _, cand := range cands {
+			st := stOf[cand.ticker]
+			if st == nil || st.qty != 0 {
+				continue
+			}
+			if cand.isShort {
+				if p.MaxShorts > 0 && existingShort+shortUsed >= p.MaxShorts {
+					continue
+				}
+				lev := shortLeverageOf(p)
+				// Ужимаем объем до бюджета с учетом маржи и полной комиссии входа,
+				// чтобы заявка не отбрасывалась только из-за стоимости комиссии.
+				perShare := cand.fill/lev + cand.fill*p.Cost.CommissionPct
+				l := lotOf[cand.ticker]
+				if l < 1 {
+					l = 1
+				}
+				if affordable := int(cash / perShare); cand.shares > affordable {
+					cand.shares = (affordable / l) * l
+				}
+				if cand.shares <= 0 {
+					continue
+				}
+				if p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
+					continue
+				}
+				notional := cand.fill * float64(cand.shares)
+				margin := notional / lev
+				entryComm := notional * p.Cost.CommissionPct
+				if cash <= 0 || margin+entryComm > cash {
+					continue
+				}
+				// Комиссия входа платится полностью, а не делится на плечо;
+				// в реализованном P/L она уже учтена при закрытии.
+				cash -= margin + entryComm
+				st.qty, st.avg, st.lastBuy = -cand.shares, cand.fill, cand.barIdx
+				st.opened, st.realized, st.comm = cand.shares, 0, entryComm
+				st.stop = cand.fill * (1 + cand.stopDist)
+				st.take = cand.fill * (1 - 2*cand.stopDist)
+				st.scaled, st.winPeak = false, 0
+				shortUsed++
+				continue
+			}
+			if p.MaxPositions > 0 && existingLong+longUsed >= p.MaxPositions {
+				continue
+			}
+			// Для лонга тоже оставляем место на комиссию: ужимаем объем к бюджету,
+			// а не пропускаем целый сигнал из-за небольшой нехватки средств.
+			longLot := lotOf[cand.ticker]
+			if longLot < 1 {
+				longLot = 1
+			}
+			longPerShare := cand.fill * (1 + p.Cost.CommissionPct)
+			if affordable := int(cash / longPerShare); cand.shares > affordable {
+				cand.shares = (affordable / longLot) * longLot
+			}
+			if cand.shares <= 0 {
+				continue
+			}
+			if p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
+				continue
+			}
+			if cash <= 0 || cand.fill*float64(cand.shares)*(1+p.Cost.CommissionPct) > cash {
+				continue
+			}
+			cash -= cand.fill * float64(cand.shares) * (1 + p.Cost.CommissionPct)
+			st.qty, st.avg, st.lastBuy = cand.shares, cand.fill, cand.barIdx
+			st.opened, st.realized, st.comm = cand.shares, 0, cand.fill*float64(cand.shares)*p.Cost.CommissionPct
+			st.stop = cand.fill * (1 - cand.stopDist)
+			st.take = cand.fill * (1 + 2*cand.stopDist)
+			st.scaled, st.winPeak = false, 0
+			longUsed++
+		}
+	}
+
+	// updateDayHalted пересчитывает дневной circuit breaker после любого закрытия.
+	// Без вызова после стопа убыток одного тикера блокировал входы только со
+	// следующего бара, а другие бумаги успевали войти в том же баре.
+	updateDayHalted := func() {
+		if p.Risk.MaxDailyLoss <= 0 || dayStartEquity <= 0 {
+			return
+		}
+		eqNow := equityTotal()
+		lossLimit := dayStartEquity * (1 - p.Risk.MaxDailyLoss)
+		if dayHalted && eqNow >= lossLimit {
+			dayHalted = false
+		} else if !dayHalted && eqNow <= lossLimit {
+			dayHalted = true
+		}
+	}
+
+	// Все заявки одного бара исполняем только после обработки всех бумаг этого бара:
+	// иначе порядок тикеров, а не сила сигнала, определял бы, кто попал в топ-N.
+	barTime := bars[0].t
 	for i, b := range bars {
+		if !b.t.Equal(barTime) {
+			executeEntries(pending)
+			pending = pending[:0]
+			barTime = b.t
+		}
 		st := stOf[b.k]
 		if st == nil {
-			st = &bpos{}
+			st = &bpos{lastBuy: -1, lastLoss: -1}
 			stOf[b.k] = st
 		}
 		day := dayOf(b.t)
@@ -357,7 +663,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// тримм перевесов и точка капитала на конец дня (для кривой equity/Sharpe).
 			eod(i)
 			trimPortfolio(i)
-			eqSeries = append(eqSeries, equityTotal())
+			dayStartEquity = equityTotal()
+			eqSeries = append(eqSeries, dayStartEquity)
+			dayHalted = false
 			curDay = day
 		}
 
@@ -374,33 +682,237 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 		}
 
+		// Зоны внутридневного выхода повторяют живой движок: сначала сметаем
+		// прибыльные позиции после издержек, затем делаем жесткий рез всех.
+		if p.Intraday && st.qty != 0 && !hold[b.k] {
+			if iday.ExitZone(b.t) {
+				if st.qty > 0 {
+					closePos(st, sellFill(b.p), i)
+				} else {
+					closePos(st, buyFill(b.p), i)
+				}
+				continue
+			}
+			if iday.ProfitExitZone(b.t) {
+				profitAfterCosts := (st.qty > 0 && b.p > st.avg*hurdle) ||
+					(st.qty < 0 && b.p < st.avg/hurdle)
+				if profitAfterCosts {
+					if st.qty > 0 {
+						closePos(st, sellFill(b.p), i)
+					} else {
+						closePos(st, buyFill(b.p), i)
+					}
+					continue
+				}
+			}
+		}
 		if p.Trailing && st.qty != 0 {
 			trail(st, b.p)
 		}
 		// Стоп-лосс: для лонга при пробитии вниз, для шорта (инвертирован) при росте.
 		if st.qty > 0 && st.stop > 0 && b.p <= st.stop {
-			closePos(st, b.p, i)
+			closePos(st, sellFill(b.p), i)
+			updateDayHalted()
 			continue
 		}
 		if st.qty < 0 && st.stop > 0 && b.p >= st.stop {
-			closePos(st, b.p, i)
+			closePos(st, buyFill(b.p), i)
+			updateDayHalted()
 			continue
 		}
+		// Каскадный тейк и ведение победителя повторяют live-движок: первый тейк
+		// фиксирует часть, остаток ведется по пику (дну для шорта) до отката.
+		if p.TakeProfit && st.qty > 0 && st.take > 0 {
+			l := lotOf[b.k]
+			if l < 1 {
+				l = 1
+			}
+			if p.ManageWinners && st.winPeak > 0 {
+				if b.p > st.winPeak {
+					st.winPeak = b.p
+				}
+				trail := p.ManageWinPct
+				if trail <= 0 {
+					trail = 2 * strategy.RecentVol(st.prices)
+					if trail < 0.005 {
+						trail = 0.005
+					}
+				}
+				if b.p < st.winPeak*(1-trail) {
+					closePos(st, sellFill(b.p), i)
+					updateDayHalted()
+					continue
+				}
+			} else if b.p >= st.take {
+				if p.ScaleOut && !st.scaled {
+					sellQty := int(float64(st.qty) * p.ScaleFirst)
+					if sellQty < l {
+						sellQty = 0
+					}
+					sellQty -= sellQty % l
+					if sellQty >= st.qty {
+						closePos(st, sellFill(b.p), i)
+						updateDayHalted()
+						continue
+					}
+					if sellQty >= l {
+						trimPos(st, float64(st.qty-sellQty), sellFill(b.p), i)
+						st.scaled = true
+						if p.ManageWinners {
+							st.winPeak = b.p
+						}
+						continue
+					}
+				}
+				if p.ManageWinners {
+					st.winPeak = b.p
+					continue
+				}
+				closePos(st, sellFill(b.p), i)
+				updateDayHalted()
+				continue
+			}
+		}
+		if p.TakeProfit && st.qty < 0 && st.take > 0 {
+			l := lotOf[b.k]
+			if l < 1 {
+				l = 1
+			}
+			if p.ManageWinners && st.winPeak > 0 {
+				if b.p < st.winPeak {
+					st.winPeak = b.p
+				}
+				trail := p.ManageWinPct
+				if trail <= 0 {
+					trail = 2 * strategy.RecentVol(st.prices)
+					if trail < 0.005 {
+						trail = 0.005
+					}
+				}
+				if b.p > st.winPeak*(1+trail) {
+					closePos(st, buyFill(b.p), i)
+					updateDayHalted()
+					continue
+				}
+			} else if b.p <= st.take {
+				if p.ScaleOut && !st.scaled {
+					size := -st.qty
+					coverQty := int(float64(size) * p.ScaleFirst)
+					if coverQty < l {
+						coverQty = 0
+					}
+					coverQty -= coverQty % l
+					if coverQty >= size {
+						closePos(st, buyFill(b.p), i)
+						updateDayHalted()
+						continue
+					}
+					if coverQty >= l {
+						trimPos(st, -float64(size-coverQty), buyFill(b.p), i)
+						st.scaled = true
+						if p.ManageWinners {
+							st.winPeak = b.p
+						}
+						continue
+					}
+				}
+				if p.ManageWinners {
+					st.winPeak = b.p
+					continue
+				}
+				closePos(st, buyFill(b.p), i)
+				updateDayHalted()
+				continue
+			}
+		}
+		// Пробой-ретест в движке включен только в первые 30 минут сессии. Без
+		// этого фильтра корзинный бэктест превращал одноразовую стратегию
+		// открытия в постоянные сигналы и завышал частоту сделок.
+		if setOf != nil {
+			setOf.SetBreakoutWindow(breakoutOpenWindow(b.t))
+		}
 		sig, _, sc := strategy.Evaluate(ind, st.candles)
+		// Дневной circuit breaker, как в живом движке: при превышении дневного
+		// лимита просадки запрещаем только новые входы; стопы и выходы работают.
+		updateDayHalted()
 		if st.qty > 0 && sig == strategy.Sell {
-			closePos(st, b.p*(1-p.SellBias), i)
+			if st.avg > 0 && b.p > 0 {
+				ret := b.p/st.avg - 1
+				if p.MinExitProfit > 0 && ret < p.MinExitProfit &&
+					!(p.EarlyExitLoss > 0 && ret <= -p.EarlyExitLoss) {
+					// Победитель еще не созрел, а крупного убытка нет — ждем стоп/тейк.
+					goto entries
+				}
+			}
+			closePos(st, sellFill(b.p), i)
+			updateDayHalted()
 			continue
 		}
 		if st.qty < 0 && sig == strategy.Buy {
-			closePos(st, b.p*(1+p.BuyBias), i) // покрытие шорта по сигналу покупки
+			if st.avg > 0 && b.p > 0 {
+				ret := st.avg/b.p - 1
+				if p.MinExitProfit > 0 && ret < p.MinExitProfit &&
+					!(p.EarlyExitLoss > 0 && ret <= -p.EarlyExitLoss) {
+					goto entries
+				}
+			}
+			closePos(st, buyFill(b.p), i) // покрытие шорта по сигналу покупки
+			updateDayHalted()
 			continue
 		}
+	entries:
 		if st.qty == 0 && sig == strategy.Buy && sc > 0 {
+			if dayHalted {
+				continue
+			}
+			if ok, _ := iday.EntryAllowed(b.t); !ok {
+				continue
+			}
+			if p.Intraday && !hold[b.k] && lastBarOfTickerDay[b.k+"|"+day] == b.t {
+				continue // последний бар дня: сигнал не успевает исполниться до EOD
+			}
+			if w := warmOf[b.k]; w > 0 && len(st.prices) < w {
+				continue
+			}
 			// Мин. балл композита для входа (как MinEntryScore движка): отсекаем слабые.
 			if p.MinScore > 0 && sc < p.MinScore {
 				continue
 			}
-			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
+			if conflicted(st, strategy.Buy) {
+				continue
+			}
+			// Режим «боковик»: как в движке — либо запрет, либо повышенный порог
+			// и сокращение размера (см. RangeFactor ниже).
+			if len(st.prices) >= 30 {
+				if rg := regime.Detect(st.prices); rg.Mode == regime.Range {
+					if p.AvoidSideways {
+						continue
+					}
+					if p.RangeGuard && p.RangeMinScore > 0 && sc < p.RangeMinScore {
+						continue
+					}
+				}
+			}
+			// Кап волатильности для нового входа.
+			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {
+				continue
+			}
+			// Стражи ножа/пика (движение за 10 баров).
+			drop := 0.0
+			if n := len(st.prices); n > 10 && st.prices[n-11] > 0 {
+				drop = st.prices[n-1]/st.prices[n-11] - 1
+			}
+			if p.KnifePct > 0 && drop <= -p.KnifePct {
+				continue
+			}
+			if p.PeakPct > 0 && drop >= p.PeakPct {
+				continue
+			}
+			// Пауза после последнего убыточного закрытия.
+			if p.LossCooldown > 0 && st.lastLoss >= 0 && i-st.lastLoss < p.LossCooldown {
+				continue
+			}
+			if p.Cooldown > 0 && st.lastBuy >= 0 && i-st.lastBuy <= p.Cooldown {
 				continue
 			}
 			// Трендовый фильтр: не покупаем, пока цена ниже долгой SMA — отсекаем входы
@@ -414,16 +926,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
 				continue
 			}
-			// Топ-N ротация (Trade Ideas): при достигнутом лимите долгих позиций не входим.
-			if p.MaxPositions > 0 {
-				if lo, _ := counts(); lo >= p.MaxPositions {
-					continue
-				}
-			}
 			if cash <= 0 {
 				continue
 			}
-			stopDist := stopDistOf(st)
+			stopDist := entryStopDistOf(st)
 			shares, _ := rk.PositionSize(b.p, stopDist, cash, equityTotal())
 			// Режим рынка режет размер в «волатильном» состоянии — как в движке
 			// (engine.go: SizeFactor). Повтор памятки: до округления до лота.
@@ -451,22 +957,62 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if shares <= 0 {
 				continue
 			}
-			fill := b.p * (1 + p.BuyBias)
-			if fill*float64(shares)*(1+p.Cost.CommissionPct) > cash {
+			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
 				continue
 			}
-			cash -= fill * float64(shares) * (1 + p.Cost.CommissionPct)
-			st.qty, st.avg, st.lastBuy = shares, fill, i
-			st.stop = b.p * (1 - stopDist)
-			continue
+			pending = append(pending, pendingEntry{
+				ticker: b.k, shares: shares, fill: buyFill(b.p),
+				stopDist: stopDist, score: sc, barIdx: i,
+			})
 		}
 		// Открытие шорта: сильная рекомендация продажи (Score<0) без позиции.
 		if st.qty == 0 && sig == strategy.Sell && sc < 0 && p.Short {
+			if dayHalted {
+				continue
+			}
+			if ok, _ := iday.EntryAllowed(b.t); !ok {
+				continue
+			}
+			if p.Intraday && !hold[b.k] && lastBarOfTickerDay[b.k+"|"+day] == b.t {
+				continue // последний бар дня: сигнал не успевает исполниться до EOD
+			}
+			if w := warmOf[b.k]; w > 0 && len(st.prices) < w {
+				continue
+			}
 			// Мин. балл композита для шорта (по модулю) — отсекаем слабые рекомендации.
 			if p.MinScore > 0 && sc > -p.MinScore {
 				continue
 			}
-			if p.Cooldown > 0 && st.lastBuy > 0 && i-st.lastBuy < p.Cooldown {
+			if conflicted(st, strategy.Sell) {
+				continue
+			}
+			// Режим «боковик» для шорта.
+			if len(st.prices) >= 30 {
+				if rg := regime.Detect(st.prices); rg.Mode == regime.Range {
+					if p.AvoidSideways {
+						continue
+					}
+					if p.RangeGuard && p.RangeMinScore > 0 && -sc < p.RangeMinScore {
+						continue
+					}
+				}
+			}
+			// Кап волатильности для нового шорта.
+			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {
+				continue
+			}
+			// Шорт запрещён на свежем резком росте.
+			drop := 0.0
+			if n := len(st.prices); n > 10 && st.prices[n-11] > 0 {
+				drop = st.prices[n-1]/st.prices[n-11] - 1
+			}
+			if p.KnifePct > 0 && drop >= p.KnifePct {
+				continue
+			}
+			if p.LossCooldown > 0 && st.lastLoss >= 0 && i-st.lastLoss < p.LossCooldown {
+				continue
+			}
+			if p.Cooldown > 0 && st.lastBuy >= 0 && i-st.lastBuy <= p.Cooldown {
 				continue
 			}
 			// Трендовый фильтр шорта: открываем только при нисходящем тренде.
@@ -479,20 +1025,20 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
 				continue
 			}
-			// Топ-N ротация (Trade Ideas): при достигнутом лимите шортов не входим.
-			if p.MaxShorts > 0 {
-				if _, sh := counts(); sh >= p.MaxShorts {
-					continue
-				}
-			}
 			if cash <= 0 {
 				continue
 			}
-			stopDist := stopDistOf(st)
+			stopDist := entryStopDistOf(st)
 			shares, _ := rk.ShortSize(b.p, stopDist, cash, equityTotal())
 			if p.Regime && len(st.prices) >= 30 {
 				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
+				}
+			}
+			// Мягкий боковик-фильтр шорта.
+			if p.RangeGuard && p.RangeFactor >= 0 && p.RangeFactor < 1 && len(st.prices) >= 30 {
+				if rg := regime.Detect(st.prices); rg.Mode == regime.Range {
+					shares = int(float64(shares) * p.RangeFactor)
 				}
 			}
 			// Инверсия по волатильности (Composer) для шортов — зеркально.
@@ -513,25 +1059,38 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if shares <= 0 {
 				continue
 			}
-			fill := b.p * (1 - p.SellBias)
-			lev := p.Leverage
-			if lev <= 0 {
-				lev = 1
-			}
-			// Маржа (замороженные средства) не должна превысить свободный капитал.
-			if fill*float64(shares)*(1+p.Cost.CommissionPct)/lev > cash {
+			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
 				continue
 			}
-			st.qty, st.avg, st.lastBuy = -shares, fill, i
-			st.stop = b.p * (1 + stopDist)
+			pending = append(pending, pendingEntry{
+				ticker: b.k, isShort: true, shares: shares, fill: sellFill(b.p),
+				stopDist: stopDist, score: sc, barIdx: i,
+			})
 		}
 	}
+	executeEntries(pending)
+	pending = pending[:0]
+
 	eod(len(bars) - 1)
 	trimPortfolio(len(bars) - 1)
 	eq := equityTotal()
 	eqSeries = append(eqSeries, eq)
 
+	// Equal-weight Buy&Hold — независимая база сравнения для корзины: каждая бумага
+	// покупается по первому доступному закрытию и держится до конца своей истории.
+	var bhSum float64
+	bhCount := 0
+	for _, s := range stocks {
+		if len(s.Candles) > 1 && s.Candles[0].Close > 0 && s.Candles[len(s.Candles)-1].Close > 0 {
+			bhSum += (s.Candles[len(s.Candles)-1].Close/s.Candles[0].Close - 1) * 100
+			bhCount++
+		}
+	}
+
 	rep := Report{Label: "basket", Capital: eq, TotalRetPct: (eq - p.Initial) / p.Initial * 100}
+	if bhCount > 0 {
+		rep.BuyHoldPct = bhSum / float64(bhCount)
+	}
 	rep.Trades = len(trades)
 	for _, t := range trades {
 		if t.ReturnPct > 0 {
@@ -547,8 +1106,16 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	// Годы считаем по числу дней в кривой капитала (len(eqSeries)), а не по слитому
 	// числу баров всех бумаг — иначе многобумажный корзинный прогон раздувает «годы»
 	// и Calmar схлопывается в ноль.
-	rep.Calmar = calmar(p.Initial, eq, len(eqSeries), maxDD)
+	rep.Calmar = calmar(p.Initial, eq, len(eqSeries)-1, maxDD)
 	return &BasketResult{Full: rep, Trades: trades, Dates: len(bars)}
+}
+
+// shortLeverageOf возвращает эффективное плечо шорта (0 или отрицательное = 1).
+func shortLeverageOf(p BasketParams) float64 {
+	if p.Leverage < 1 {
+		return 1
+	}
+	return p.Leverage
 }
 
 // logRetsOf считает лог-доходности ряда (для годовой Sharpe).
@@ -563,4 +1130,13 @@ func logRetsOf(series []float64) []float64 {
 		}
 	}
 	return out
+}
+
+// breakoutOpenWindow возвращает true, если бар входит в первые 30 минут торговой
+// сессии МСК — окно действия стратегии «пробой-ретест».
+func breakoutOpenWindow(t time.Time) bool {
+	msk := time.FixedZone("MSK", 3*60*60)
+	x := t.In(msk)
+	open := time.Date(x.Year(), x.Month(), x.Day(), 10, 0, 0, 0, msk)
+	return !x.Before(open) && x.Before(open.Add(30*time.Minute))
 }

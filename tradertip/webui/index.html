@@ -615,7 +615,9 @@ async function loadRisk(){
     }
     const pnl = ((rk.dayPnl||0)*100).toFixed(1);
     let s = "дневная просадка "+(rk.dayPnl<0?"−":"+")+pnl+"% (лимит "+(rk.maxDailyLoss*100).toFixed(0)
-      +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"% · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
+      +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"%"
+      +(rk.maxShortShare!==undefined ? " · шорт ≤ "+(rk.maxShortShare*100).toFixed(0)+"%" : "")
+      +" · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
     if(rk.intraday){ s += " · "+ (rk.intradayNote||"внутридневной режим включён"); }
     if(rk.signals && rk.signals.settled){
       const sg=rk.signals;

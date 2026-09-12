@@ -16,10 +16,38 @@ import (
 	"tradertip/internal/strategy"
 )
 
+// isExitAction определяет, закрывает ли заявку текущую позицию (продажа лонга или
+// выкуп шорта). Частичные выходы и ребаланс-триммы тоже считаются выходами.
+
+func isExitAction(a Action, pos map[string]int) bool {
+	held := pos[a.Ticker]
+	return (held > 0 && !a.IsBuy && a.Shares <= held) ||
+		(held < 0 && a.IsBuy && a.Shares <= -held)
+}
+
+// sortActionsForExecution ставит выходы перед входами, а внутри входов поднимает
+// приоритетные («голубые фишки»). Сортировка стабильная, чтобы сохранять исходный
+// порядок внутри групп и повторяемость решений.
+
+func sortActionsForExecution(acts []Action, pos map[string]int) {
+	sort.SliceStable(acts, func(i, j int) bool {
+		exitI, exitJ := isExitAction(acts[i], pos), isExitAction(acts[j], pos)
+		if exitI != exitJ {
+			return exitI
+		}
+		return acts[i].Priority && !acts[j].Priority
+	})
+}
+
 func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440)
+	// Сначала обновляем статусы и применяем новые филлы, затем читаем позиции.
+	// Иначе reconcile уже подтянул филл из брокера, а refreshWorking применил его
+	// к леджеру второй раз.
+	e.refreshWorking(ctx)
+
 	posList, err := e.br.Positions()
 	if err != nil {
 		log.Printf("[engine] позиции: %v", err)
@@ -70,9 +98,6 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		e.sigTr.Refresh(priceBy, time.Now())
 	}
 
-	// Обновляем статусы ранее выставленных заявок («в работе» → «исполнена»),
-	// чтобы секция «Заявки и автоторговля» отражала фактическое исполнение.
-	e.refreshWorking(ctx)
 	// Заявки, «висящие» в работе дольше 30 минут или оставшиеся к покупке после
 	// 18:30 МСК, снимаем через брокера и убираем из списка.
 	e.expireWorking(ctx, time.Now())
@@ -105,9 +130,28 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	e.mu.Unlock()
 	e.rk.Update(free+holdings, now)
 	canEnter := e.rk.CanEnter(now)
+	// Открытые шорты тоже занимают маржу. Брокерский cash часто включает proceeds
+	// от короткой продажи; без вычета Robot мог использовать эти деньги повторно и
+	// нарастить gross exposure сверх разрешенного плеча. Для live это консервативная
+	// оценка, для paper — корректная.
+	shortMargin := 0.0
+	e.mu.Lock()
+	for t, qty := range pos {
+		if qty >= 0 {
+			continue
+		}
+		price := priceBy[t]
+		if price <= 0 {
+			price = e.prevPrice[t]
+		}
+		if price > 0 {
+			shortMargin += float64(-qty) * price / e.ShortLeverageLocked()
+		}
+	}
+	e.mu.Unlock()
 	// Средства, реально доступные для новых заявок: из свободных вычитаем
-	// зарезервированные активными заявками на покупку.
-	spendable := free - reserved
+	// резервы активных заявок и маржу уже открытых шортов.
+	spendable := free - reserved - shortMargin
 	// Полный депозит (свободные + стоимость позиций + зарезервированные заявками) —
 	// база для доли капитала на одну бумагу (MaxShare). Брокерский free уже включает
 	// резервы, поэтому полный капитал = free + holdings.
@@ -141,11 +185,6 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	e.applyModelToQuotes(quotes, now)
 	e.applyNewsToQuotes(quotes)
 
-	// Скользящий стоп «не в минус»: стоп движется только вверх за ценой — прибыльные
-	// позиции «защёлкивают» прибыль и не скатываются в минус. Нижняя граница MinStopPct
-	// страхует от ложных стопов на малой волатильности 1-минутных свечей.
-	e.trailStops(quotes, pos)
-
 	// Эффективная конфигурация: runtime-переключатель шортов (e.short) перекрывает
 	// стартовый cfg.Short, чтобы тумблер в интерфейсе вступал в силу немедленно.
 	effCfg := e.cfg
@@ -158,6 +197,10 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			avgp[p.Ticker] = p.AvgPrice
 		}
 	}
+	// Скользящий/фиксированный стоп должен знать среднюю цену входа. При выключенном
+	// trailing иначе q.StopLoss из baseQuote пересчитывался бы от текущей цены и
+	// фактически «уезжал» вниз вместе с убытком.
+	e.trailStops(quotes, pos, avgp)
 	// Порог «прибыли после издержек» — тот же, что в eodExit (комиссия+спред+скольжение).
 	hurdle := 1 + 2*(e.cost.CommissionPct+e.cost.SpreadPct+e.cost.SlippagePct)
 	if hurdle < 1.001 {
@@ -188,6 +231,32 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		}
 	}
 	effCfg.BlockedTickers = blocked
+	// Активные unfilled заявки занимают слоты топ-N так же, как позиции. Иначе
+	// несколько лимитных заявок в работе могли обойти MaxPositions/MaxShorts.
+	e.mu.Lock()
+	activeLongs, activeShorts := 0, 0
+	seenActive := map[string]bool{}
+	for _, p := range e.pending {
+		if p.Protect || seenActive[p.Ticker] {
+			continue
+		}
+		if p.Status != statusWorking && p.Status != statusPartial && p.Status != statusProposed {
+			continue
+		}
+		if p.Filled >= p.Shares {
+			continue
+		}
+		if p.IsBuy && !p.Short && pos[p.Ticker] == 0 {
+			activeLongs++
+			seenActive[p.Ticker] = true
+		} else if p.Short && !p.IsBuy && pos[p.Ticker] == 0 {
+			activeShorts++
+			seenActive[p.Ticker] = true
+		}
+	}
+	e.mu.Unlock()
+	effCfg.ActiveLongOrders = activeLongs
+	effCfg.ActiveShortOrders = activeShorts
 	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
 	e.mu.Lock()
 	e.scaled = scaled
@@ -202,24 +271,32 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		acts = e.eodExit(now, pos, quotes, acts)
 	}
 
-	// Приоритет «голубых фишек»: заявки по приоритетным бумагам обрабатываются и
-	// выставляются в первую очередь (порядок внутри групп сохраняется). Это важно,
-	// когда лимиты ограничивают входы — например слот «одна покупка за интервал»
-	// (buyAllowed) или последовательное расходование свободного капитала: первыми
-	// получают его голубые фишки, остальные — из того, что осталось.
-	sort.SliceStable(acts, func(i, j int) bool {
-		return acts[i].Priority && !acts[j].Priority
-	})
+	// Сначала исполняем выходы, затем приоритет «голубых фишек». Без этого
+	// приоритетная покупка могла обогнать неприоритетный стоп/тейк и временно
+	// увеличить экспозицию вместо сокращения.
+	sortActionsForExecution(acts, pos)
 
 	// Закрыт ли рынок сейчас — вне торговой сессии подавляем шумные построчные
 	// «пропуск …: рынок закрыт» (они дублируются для каждой бумаги в каждом цикле).
 	marketClosed := !risk.MarketOpen(now)
+	// entryFree — остаток свободных средств внутри этого цикла. Без последовательного
+	// резервирования несколько заявок рассчитывались от одного и того же free и могли
+	// вместе превысить доступный капитал.
+	entryFree := spendable
+	entryDeposit := free + holdings
+	lastEntryReserve := 0.0
+
+	// Новым входом считаем только открытие лонга при нулевой позиции или открытие
+	// шорта. Покупка при held<0 — это покрытие шорта, а не новый лонг: раньше такой
+	// выход ошибочно проходил через гейты и риск-размер новых входов и мог быть
+	// заблокирован дневным circuit breaker.
 	for i := range acts {
 		a := &acts[i]
-		if a.IsBuy || a.Short {
+		isLongEntry := isNewEntry(*a, pos[a.Ticker])
+		if isLongEntry {
 			// Блок рисков: не открываем новые позиции, если робот остановлен,
-			// рынок закрыт или сегодня «чёрная» дата. Защитные продажи и стопы
-			// не блокируются никогда.
+			// рынок закрыт или сегодня «чёрная» дата. Защитные продажи, стопы и
+			// покрытие шортов не блокируются никогда.
 			if !canEnter.Allow {
 				// Вне торговой сессии причина — «рынок закрыт»: она дублируется для
 				// каждой бумаги в каждом цикле десятками строк, поэтому такие логи
@@ -253,15 +330,30 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), e.cfg.AfterLossCooldown)
 				continue
 			}
-			if a.IsBuy {
-				*a = applyRiskToBuy(e, *a, quotes, spendable, free+holdings)
+			if isLongEntry {
+				*a = applyRiskToBuy(e, *a, quotes, entryFree, entryDeposit)
 			} else {
-				// Открытие шорта: явлений точный размер по маржевому движку риска.
-				*a = applyRiskToShort(e, *a, quotes, spendable, free+holdings)
+				// Открытие шорта: точный размер по маржевому движку риска.
+				*a = applyRiskToShort(e, *a, quotes, entryFree, entryDeposit)
 			}
 			if a.Shares <= 0 {
 				continue
 			}
+			// Лифтим цену до резерва: live ask может быть выше расчетного BuyLimit.
+			// Иначе резерв был по старой цене, а реальная заявка могла превысить его.
+			*a = e.livePriceLift(*a)
+			capEntryToRisk(e, a, entryDeposit)
+			if a.Shares <= 0 {
+				continue
+			}
+			reserve := entryCashReserve(e, a, entryFree)
+			if reserve <= 0 {
+				continue
+			}
+			entryFree -= reserve
+			lastEntryReserve = reserve
+		} else {
+			lastEntryReserve = 0
 		}
 		debugf("решение по %s: %s %d шт по %.2f (%s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
 		if e.isManual() {
@@ -273,6 +365,7 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			// позиции количество.
 			skip, note := e.dedupeWorking(a, pos[a.Ticker])
 			if skip {
+				entryFree += lastEntryReserve
 				log.Printf("[engine] пропуск %s %s: %s", a.Ticker, arrow(a.IsBuy), note)
 				continue
 			}
@@ -283,10 +376,12 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			// на покупку в секунду. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
 			// не касается.
 			if a.IsBuy && !e.buyAllowed() {
+				entryFree += lastEntryReserve
 				log.Printf("[engine] пропуск покупки %s: задержка между заявками ещё не истекла (%v)", a.Ticker, minBuyInterval)
 				continue
 			}
 			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
+				entryFree += lastEntryReserve
 				log.Printf("[engine] %v", err)
 			}
 		}
@@ -303,10 +398,7 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 // прежнего значения — движется только вверх за ценой. Так прибыль «защёлкивается»,
 // а ложные стопы на малой 1-минутной волатильности отсекаются нижней границей.
 
-func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
-	if !e.cfg.Trailing {
-		return
-	}
+func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for i := range quotes {
@@ -318,6 +410,7 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
 		if held == 0 {
 			delete(e.stops, q.Ticker)
 			delete(e.shortStops, q.Ticker)
+			delete(e.entryStops, q.Ticker)
 			continue
 		}
 		floor := e.cfg.MinStopPct
@@ -328,7 +421,37 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
 		if stopPct < floor {
 			stopPct = floor
 		}
+		// Первая дистанция стопа фиксируется на время жизни позиции. Иначе при
+		// trailing цель/стоп пересчитывались бы от текущей цены и цель «убегала»
+		// от уже прибыльной позиции. После рестарта значение восстанавливается.
+		entryPct, ok := e.entryStops[q.Ticker]
+		if !ok || entryPct <= 0 {
+			entryPct = stopPct
+			e.entryStops[q.Ticker] = entryPct
+		}
 		if held < 0 {
+			if !e.cfg.Trailing {
+				// Фиксированный стоп шорта считаем от средней цены открытия, а не от
+				// текущей цены: иначе стоп «уезжает» вместе с рынком.
+				base := avgp[q.Ticker]
+				if base <= 0 {
+					base = q.Price
+				}
+				cand := base * (1 + stopPct)
+				if prev, ok := e.shortStops[q.Ticker]; ok {
+					cand = prev
+				}
+				e.shortStops[q.Ticker] = cand
+				q.ShortStop = cand
+				if avg := avgp[q.Ticker]; avg > 0 {
+					takePct := 2 * entryPct
+					if takePct < 0.02 {
+						takePct = 0.02
+					}
+					q.ShortCover = avg * (1 - takePct)
+				}
+				continue
+			}
 			// Шорт: стоп при росте цены наверх, ратчет движется ВНИЗ за ценой падения.
 			cand := q.Price * (1 + stopPct)
 			if prev, ok := e.shortStops[q.Ticker]; ok && prev < cand {
@@ -336,6 +459,29 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
 			}
 			e.shortStops[q.Ticker] = cand
 			q.ShortStop = cand
+			if avg := avgp[q.Ticker]; avg > 0 {
+				takePct := 2 * entryPct
+				if takePct < 0.02 {
+					takePct = 0.02
+				}
+				q.ShortCover = avg * (1 - takePct)
+			}
+			continue
+		}
+		if !e.cfg.Trailing {
+			// Фиксированный стоп лонга строится от средней цены открытия. Без этого
+			// dynamic StopLoss из baseQuote позволял убытку «доезжать» сколь угодно
+			// глубоко при плавном падении.
+			base := avgp[q.Ticker]
+			if base <= 0 {
+				base = q.Price
+			}
+			cand := base * (1 - stopPct)
+			if prev, ok := e.stops[q.Ticker]; ok {
+				cand = prev
+			}
+			e.stops[q.Ticker] = cand
+			q.StopLoss = cand
 			continue
 		}
 		cand := q.Price * (1 - stopPct)
@@ -348,6 +494,13 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int) {
 		}
 		e.stops[q.Ticker] = cand
 		q.StopLoss = cand
+		if avg := avgp[q.Ticker]; avg > 0 {
+			takePct := 2 * entryPct
+			if takePct < 0.02 {
+				takePct = 0.02
+			}
+			q.TakeProfit = avg * (1 + takePct)
+		}
 	}
 }
 
@@ -362,10 +515,24 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 		return acts
 	}
 	hard := e.iday.ExitZone(now)
-	closing := map[string]bool{}
+	// Считаем не только факт «тикер уже закрывается», но и фактически
+	// запланированный объем. Частичный выход (например первый каскадный тейк)
+	// не должен отменять жесткий EOD-рез остатка, иначе позиция уйдет через ночь.
+	closingShares := map[string]int{}
 	for _, a := range acts {
-		if !a.IsBuy {
-			closing[a.Ticker] = true
+		qty := pos[a.Ticker]
+		if (qty > 0 && !a.IsBuy) || (qty < 0 && a.IsBuy) {
+			limit := qty
+			if limit < 0 {
+				limit = -limit
+			}
+			shares := a.Shares
+			if shares > limit {
+				shares = limit
+			}
+			if shares > 0 {
+				closingShares[a.Ticker] += shares
+			}
 		}
 	}
 	// Цена и средняя цена входа каждой позиции — чтобы отличать прибыль после издержек.
@@ -389,18 +556,23 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 		hurdle = 1.001
 	}
 	for t, qty := range pos {
-		if qty == 0 || closing[t] || e.iday.HoldOvernight(t) {
+		absQty := qty
+		if absQty < 0 {
+			absQty = -absQty
+		}
+		if qty == 0 || closingShares[t] >= absQty || e.iday.HoldOvernight(t) {
 			continue
 		}
+		remaining := absQty - closingShares[t]
 		if hard {
 			if qty < 0 {
-				debugf("[интрадей] %s: жёсткий рез до закрытия дня — покрываю шорт %d шт", t, -qty)
+				debugf("[интрадей] %s: жёсткий рез до закрытия дня — покрываю шорт %d шт", t, remaining)
 				// Шорт закрывается до конца дня без исключений: покрываем заёмные бумаги.
 				acts = append(acts, Action{Ticker: t, IsBuy: true, Short: qty < 0,
-					Shares: -qty, Price: 0, Reason: "выход до закрытия дня (жёсткий рез, шорт)"})
+					Shares: remaining, Price: 0, Reason: "выход до закрытия дня (жёсткий рез, шорт)"})
 			} else {
-				debugf("[интрадей] %s: жёсткий рез до закрытия дня — продаю %d шт (позиция не для овернайта)", t, qty)
-				acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: qty,
+				debugf("[интрадей] %s: жёсткий рез до закрытия дня — продаю %d шт (позиция не для овернайта)", t, remaining)
+				acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: remaining,
 					Price: 0, Reason: "выход до закрытия дня (жёсткий рез)"})
 			}
 			continue
@@ -414,17 +586,114 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 			if price < avg/hurdle {
 				debugf("[интрадей] %s: зона фиксации прибыли — закрываю шорт (цена %.2f < цели %.2f с учётом издержек)", t, price, avg/hurdle)
 				acts = append(acts, Action{Ticker: t, IsBuy: true, Short: true,
-					Shares: -qty, Price: 0, Reason: "фиксация прибыли шорта к закрытию дня"})
+					Shares: remaining, Price: 0, Reason: "фиксация прибыли шорта к закрытию дня"})
 			}
 			continue
 		}
 		if price > avg*hurdle {
 			debugf("[интрадей] %s: зона фиксации прибыли — продаю позицию (цена %.2f > цели %.2f с учётом издержек)", t, price, avg*hurdle)
-			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: qty,
+			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: remaining,
 				Price: 0, Reason: "фиксация прибыли к закрытию дня"})
 		}
 	}
 	return acts
+}
+
+// isNewEntry отличает открытие новой позиции от защитного выхода/покрытия. Покупка
+// при короткой позиции — это покрытие шорта, а не новый лонг.
+func isNewEntry(a Action, held int) bool {
+	return (a.IsBuy && !a.Short && held == 0) || (a.Short && !a.IsBuy && held == 0)
+}
+
+// inverseVolFactor — множитель риск-парити из Composer: низковолатильным бумагам
+// достается больше капитала. Диапазон сознательно ограничен, чтобы один «тихий»
+// сигнал не превращался в концентрированную позицию.
+func inverseVolFactor(volPct float64) float64 {
+	if volPct <= 0 {
+		return 1
+	}
+	f := 3.5 / (0.5 + volPct)
+	if f > 2 {
+		return 2
+	}
+	if f < 0.5 {
+		return 0.5
+	}
+	return f
+}
+
+// capEntryToRisk повторно применяет жесткий лимит позиции после live-лифтинга цены.
+// Риск-движок считал размер до того, как стал известен финальный ask/bid.
+func capEntryToRisk(e *Engine, a *Action, deposit float64) {
+	if a == nil || a.Shares <= 0 || a.Price <= 0 || deposit <= 0 {
+		a.Shares = 0
+		return
+	}
+	rc := e.rk.Config()
+	limit := rc.MaxPosShare
+	if a.Short {
+		limit = rc.MaxShortShare
+	}
+	// EngineConfig.MaxShare — пользовательский лимит на бумагу; он должен работать
+	// вместе с риск-движком, а не подменяться более мягким риск-лимитом.
+	if e.cfg.MaxShare > 0 && (limit <= 0 || e.cfg.MaxShare < limit) {
+		limit = e.cfg.MaxShare
+	}
+	if limit > 0 {
+		if maxShares := int(deposit * limit / a.Price); a.Shares > maxShares {
+			a.Shares = maxShares
+		}
+	}
+	lot := e.br.Lot(a.Ticker)
+	if lot < 1 {
+		lot = 1
+	}
+	a.Shares = (a.Shares / lot) * lot
+	if a.Shares <= 0 {
+		return
+	}
+	if e.cfg.MinPositionValue > 0 && float64(a.Shares)*a.Price < e.cfg.MinPositionValue {
+		a.Shares = 0
+	}
+}
+
+// entryCashReserve оценивает и при необходимости ужимает заявку до свободных средств.
+// Для лонга резервируем полную стоимость с комиссией/спредом/скольжением, для шорта —
+// маржу и полную комиссию входа. Возвращает сумму резерва; 0 означает «заявка не проходит».
+func entryCashReserve(e *Engine, a *Action, free float64) float64 {
+	if a == nil || a.Shares <= 0 || a.Price <= 0 || free <= 0 {
+		a.Shares = 0
+		return 0
+	}
+	comm := e.cost.CommissionPct + e.cost.SpreadPct + e.cost.SlippagePct
+	var perShare float64
+	if a.Short {
+		// Источник истины по плечу — риск-движок: именно он рассчитал ShortSize.
+		// Для шорта резерв делаем консервативно: считаем маржу от лимитной цены,
+		// хотя sell-fill обычно ниже, а полную комиссию — от той же базы.
+		rc := e.rk.Config()
+		lev := rc.ShortLeverage
+		if lev < 1 {
+			lev = 1
+		}
+		perShare = a.Price/lev + a.Price*comm
+	} else {
+		// Для лонга используем точную fill-цену: spread/slippage и комиссия
+		// усиливают друг друга, а не просто складываются.
+		longFill := e.cost.FillPrice(a.Price, true)
+		perShare = longFill * (1 + e.cost.CommissionPct)
+	}
+	lot := e.br.Lot(a.Ticker)
+	if lot < 1 {
+		lot = 1
+	}
+	if affordable := int(free / perShare); a.Shares > affordable {
+		a.Shares = (affordable / lot) * lot
+	}
+	if a.Shares <= 0 {
+		return 0
+	}
+	return perShare * float64(a.Shares)
 }
 
 // applyRiskToBuy пересчитывает размер покупки по рисковому движку (риск на сделку
@@ -468,13 +737,34 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 				shares = int(float64(shares) * sc)
 			}
 		}
+		// Самообучаемая модель уже перевзвешивает вход по историческому эджу сетапа.
+		// Это не «угадывание», а контроль размера: сильный позитивный опыт получает
+		// больше капитала, сомнительный — меньше.
+		if q.ModelFactor > 0 && q.ModelFactor != 1 {
+			shares = int(float64(shares) * q.ModelFactor)
+		}
+		// Риск-парити должно работать в автоторговле так же, как в корзинном бэктесте.
+		if e.cfg.InverseVol {
+			shares = int(float64(shares) * inverseVolFactor(q.Volatility))
+		}
+		// Модель может усиливать сетап, но не имеет права отменять жесткий лимит
+		// капитала на одну позицию. Пересчитываем потолок по фактической цене заявки.
+		entryPrice := q.BuyLimit
+		if entryPrice <= 0 {
+			entryPrice = q.Price
+		}
+		if rc := e.rk.Config(); rc.MaxPosShare > 0 && entryPrice > 0 {
+			if maxShares := int(deposit * rc.MaxPosShare / entryPrice); shares > maxShares {
+				shares = maxShares
+			}
+		}
 		// Количество должно быть кратно лоту — иначе брокер отклонит заявку
-		// как «меньше одного лота». Округляем вниз до ближайшего кратного.
+		// как «меньше одного лота». Округляем вниз после всех множителей.
 		if lot := e.br.Lot(a.Ticker); lot > 1 {
 			shares = (shares / lot) * lot
 		}
 		a.Shares = shares
-		a.Price = q.BuyLimit
+		a.Price = entryPrice
 		// Минимальный размер позиции: заявку, чья стоимость съедается спредом и
 		// комиссией, не открываем — иначе портфель фрагментируется на «мелочь».
 		if e.cfg.MinPositionValue > 0 && float64(a.Shares)*a.Price < e.cfg.MinPositionValue {
@@ -526,11 +816,28 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 				shares = int(float64(shares) * sc)
 			}
 		}
+		if q.ModelFactor > 0 && q.ModelFactor != 1 {
+			shares = int(float64(shares) * q.ModelFactor)
+		}
+		if e.cfg.InverseVol {
+			shares = int(float64(shares) * inverseVolFactor(q.Volatility))
+		}
+		// Усиление моделью тоже не должно обходить лимит номинала шорта.
+		entryPrice := q.SellLimit
+		if entryPrice <= 0 {
+			entryPrice = q.Price
+		}
+		if rc := e.rk.Config(); rc.MaxShortShare > 0 && entryPrice > 0 {
+			if maxShares := int(deposit * rc.MaxShortShare / entryPrice); shares > maxShares {
+				shares = maxShares
+			}
+		}
+		// Шорт тоже обязан быть кратен лоту после всех множителей размера.
 		if lot := e.br.Lot(a.Ticker); lot > 1 {
 			shares = (shares / lot) * lot
 		}
 		a.Shares = shares
-		a.Price = q.SellLimit
+		a.Price = entryPrice
 		// Минимальный размер позиции (зеркало applyRiskToBuy): мелочь не открываем.
 		if e.cfg.MinPositionValue > 0 && float64(a.Shares)*a.Price < e.cfg.MinPositionValue {
 			debugf("[мин-позиция] шорт %s отклонён: стоимость %.0f ₽ < минимальной %.0f ₽", a.Ticker, float64(a.Shares)*a.Price, e.cfg.MinPositionValue)
@@ -747,9 +1054,20 @@ func breakoutWindow(now time.Time) bool {
 // mtfDailyCloses возвращает закрытия дневных свечей — для старшего ТФ-фильтра,
 // когда дневная выборка уже загружена.
 func mtfDailyCloses(daily []moex.Candle) []float64 {
-	out := make([]float64, len(daily))
-	for i, d := range daily {
-		out[i] = d.Close
+	return mtfDailyClosesAt(daily, time.Now())
+}
+
+// mtfDailyClosesAt — чистая версия фильтра старшего ТФ с подставляемым временем.
+// Незавершённый сегодняшний дневной бар отбрасываем: иначе HTF-фильтр « repaint'ит »
+// тренд внутри дня и live-решения расходятся с бэктестом.
+func mtfDailyClosesAt(daily []moex.Candle, now time.Time) []float64 {
+	msk := time.FixedZone("MSK", 3*60*60)
+	todayStart := time.Date(now.In(msk).Year(), now.In(msk).Month(), now.In(msk).Day(), 0, 0, 0, 0, msk)
+	out := make([]float64, 0, len(daily))
+	for _, d := range daily {
+		if d.Begin.In(msk).Before(todayStart) {
+			out = append(out, d.Close)
+		}
 	}
 	return out
 }

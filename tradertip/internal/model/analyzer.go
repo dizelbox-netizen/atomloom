@@ -21,6 +21,11 @@ import (
 	"tradertip/internal/trades"
 )
 
+// minNetTrades — минимальное число сделок, после которого MLP участвует в решении.
+// На 1–3 сделках выход небольшой сети — в основном шум инициализации; статистика
+// по тикеру в это время полезнее и безопаснее.
+const minNetTrades = 8
+
 // outcomeTau — масштаб нормализации исхода сделки (п.п.): сигмоида прибыли
 // становится «крутой» в диапазоне ±tau, где сеть должна различать величину результата.
 // tau≈4.5 п.п. покрывает типичный внутридневной разброс (±8 п.п. уже ≈0.98/0.02),
@@ -166,11 +171,16 @@ func (a *Analyzer) Bias(f Features) float64 {
 		a.mu.RUnlock()
 		return 0
 	}
-	out := a.net.predict(a.vec(f))
+	stats := a.stats
+	var netBias float64
+	if a.nTr >= minNetTrades {
+		out := a.net.predict(a.vec(f))
+		// ожидаемый исход 0.5 → 0 (нейтрально), 1 → +1 (уверенная прибыль).
+		netBias = (out - 0.5) * 2
+	}
 	a.mu.RUnlock()
-	statBias := a.stats.Bias(f.Ticker)
-	// ожидаемый исход 0.5 → 0 (нейтрально), 1 → +1 (уверенная прибыль): масштаб до ±1.
-	netBias := (out - 0.5) * 2
+	// stats фиксируем под блокировкой Analyzer: Rebuild может подменить указатель.
+	statBias := stats.Bias(f.Ticker)
 	// статистика — «быстрый» сигнал, сеть — «медленный»; в сумме не выходим за ±1.
 	return 0.7*statBias + 0.3*netBias
 }
@@ -190,7 +200,7 @@ func (a *Analyzer) NetEdge(f Features) float64 {
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.nTr == 0 {
+	if a.nTr < minNetTrades {
 		return 0
 	}
 	out := a.net.predict(a.vec(f))
@@ -205,9 +215,10 @@ func (a *Analyzer) Learn(t trades.Trade, f Features) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.stats.Learn(t)
-	// Нейросеть учим в отдельном проходе (без рекурсивных блокировок поверх stats).
+	// Сначала строим вектор на момент ВХОДА: он не должен уже содержать результат
+	// текущей сделки (иначе признаки «утекают» в обучение).
 	x := a.vecUnlocked(f)
+	a.stats.Learn(t)
 	// Метка — нормализованная ВЕЛИЧИНА прибыли сделки (не только знак): сеть учится,
 	// насколько «правильной» была рекомендация при данных индикаторах.
 	a.net.trainOne(x, outcomeLabel(t.PnLPct), learnRate)
@@ -226,15 +237,23 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	st := NewStats()
-	for _, t := range tradesList {
-		st.Learn(t)
-	}
+	// Сортируем сделки по времени входа и учим сеть только на прошлом: вектор
+	// признака для сделки не должен включать ни её собственный исход, ни более
+	// поздние сделки. Иначе Rebuild использует утечку данных и переоценивает
+	// пригодность модели.
+	ordered := append([]trades.Trade(nil), tradesList...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		te, _ := time.Parse(time.RFC3339, ordered[i].EntryTime)
+		je, _ := time.Parse(time.RFC3339, ordered[j].EntryTime)
+		return te.Before(je)
+	})
 	// Дообучаем сеть на истории (эпохи), без сброса весов к нулю.
 	for epoch := 0; epoch < rebuildEpochs; epoch++ {
-		for _, t := range tradesList {
+		past := NewStats()
+		for _, t := range ordered {
 			// Признаки — индикаторы на момент входа (вектор Ind/Vol из сделки, день входа),
-			// метка — нормализованная ВЕЛИЧИНА прибыли сделки.
+			// метка — нормализованная ВЕЛИЧИНА прибыли сделки. Прошлый опыт для этой
+			// сделки не содержит ни её саму, ни будущие сделки.
 			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort,
 				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
 				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown,
@@ -242,8 +261,15 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
 				f.Weekday = entry.Weekday()
 			}
-			a.net.trainOne(a.vecUnlocked(f), outcomeLabel(t.PnLPct), learnRate)
+			a.stats = past
+			x := a.vecUnlocked(f)
+			a.net.trainOne(x, outcomeLabel(t.PnLPct), learnRate)
+			past.Learn(t)
 		}
+	}
+	st := NewStats()
+	for _, t := range ordered {
+		st.Learn(t)
 	}
 	a.stats = st
 	// Модель заново обучилась на полном списке tradesList, поэтому число
@@ -288,7 +314,8 @@ func (a *Analyzer) Info(tradesList []trades.Trade) Info {
 	a.mu.RLock()
 	on := a.on
 	n := a.nTr
-	global, byTick := a.stats.snapshot()
+	stats := a.stats
+	global, byTick := stats.snapshot()
 	a.mu.RUnlock()
 
 	el := StatLine{Count: global.N, Wins: global.Wins, WinRate: global.winRate(), EV: global.evPct()}
@@ -300,7 +327,7 @@ func (a *Analyzer) Info(tradesList []trades.Trade) Info {
 		}
 		rows = append(rows, StatLine{
 			Ticker: ticker, Count: s.N, Wins: s.Wins, WinRate: s.winRate(), EV: s.evPct(),
-			Bias: a.stats.Bias(ticker),
+			Bias: stats.Bias(ticker),
 		})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Count > rows[j].Count })

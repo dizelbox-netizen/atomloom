@@ -16,7 +16,9 @@ import (
 
 // loadBasketStocks параллельно тянет свечи всех бумаг списка для корзинного
 // бэктеста (интервал interval мин, глубина daysBack дней) и собирает их в корзину.
-func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, interval, daysBack int) []backtest.BasketStock {
+// lotSizes — реальные лоты MOEX; без них дешёвые бумаги с лотами 1000+ моделировались
+// бы фрагментацией по одной акции, что завышает число сделок и занижает минимальный бюджет.
+func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, interval, daysBack int, lotSizes map[string]int) []backtest.BasketStock {
 	from := time.Now().AddDate(0, 0, -daysBack)
 	var bsp []backtest.BasketStock
 	var mu sync.Mutex
@@ -30,8 +32,14 @@ func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, int
 			if err != nil || len(candles) == 0 {
 				return
 			}
+			lot := 1
+			if s.Lot > 0 {
+				lot = s.Lot
+			} else if l := lotSizes[s.Ticker]; l > 0 {
+				lot = l
+			}
 			mu.Lock()
-			bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: 1, Candles: candles})
+			bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: lot, Candles: candles})
 			mu.Unlock()
 		}()
 	}
@@ -56,6 +64,17 @@ func volStopDesc(useVol bool, stopPct, takePct float64) string {
 		return "из волатильности (2×/3×)"
 	}
 	return fmt.Sprintf("фиксир. стоп %.1f%% / тейк %.1f%%", stopPct*100, takePct*100)
+}
+
+// calmarStr печатает Calmar с учетом бесконечного риска-профиля (профит без DD).
+func calmarStr(v float64) string {
+	if math.IsInf(v, 1) {
+		return "∞"
+	}
+	if math.IsNaN(v) || math.IsInf(v, -1) {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2f", v)
 }
 
 func pfStr(v float64) string {

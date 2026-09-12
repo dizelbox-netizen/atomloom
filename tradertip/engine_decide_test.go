@@ -467,6 +467,23 @@ func TestDecideShortStopLoss(t *testing.T) {
 	}
 }
 
+// TestDecideExistingShortStopWithoutShortFlag проверяет, что отключение шортов
+// запрещает только новые входы: существующий шорт продолжает защищаться стопом.
+func TestDecideExistingShortStopWithoutShortFlag(t *testing.T) {
+	q := mkQuote("SBER", 105, 0, 0, strategy.Hold)
+	q.ShortStop = 104
+	q.Score = 0
+	cfg := EngineConfig{Short: false}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -5}, 10_000, 10_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 {
+		t.Fatalf("существующий шорт должен покрываться по стопу, got %+v", acts)
+	}
+	if !acts[0].IsBuy || acts[0].Shares != 5 {
+		t.Fatalf("ожидали покрытие 5 шт, got %+v", acts[0])
+	}
+}
+
 // TestDecideShortNoOpenWhenUptrend — шорт не открывается, если тренд не нисходящий.
 
 func TestDecideShortNoOpenWhenUptrend(t *testing.T) {
@@ -654,6 +671,50 @@ func TestDecideRebalanceTrimsOverweight(t *testing.T) {
 	}
 }
 
+// TestDecideTopNCountsActiveOrders проверяет, что unfilled заявки занимают слоты
+// топ-N; иначе несколько лимитных заявок могли обойти лимит позиций.
+func TestDecideTopNCountsActiveOrders(t *testing.T) {
+	a := mkQuote("A", 100, 0, 0, strategy.Buy)
+	b := mkQuote("B", 100, 0, 0, strategy.Buy)
+	cfg := EngineConfig{MaxShare: 0.2, MaxPositions: 1, ActiveLongOrders: 1}
+	if acts := decide(cfg, []Quote{a, b}, map[string]int{}, 10_000, 10_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("активная заявка должна занимать слот лонга, got %+v", acts)
+	}
+
+	sa := mkSellQuote("SA", 100)
+	sb := mkSellQuote("SB", 100)
+	scfg := EngineConfig{MaxShare: 0.2, Short: true, MaxShorts: 1, ActiveShortOrders: 1}
+	if acts := decide(scfg, []Quote{sa, sb}, map[string]int{}, 10_000, 10_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("активная заявка должна занимать слот шорта, got %+v", acts)
+	}
+}
+
+// TestDecideRebalanceUsesMaxShare проверяет, что пользовательский MaxShare .01
+// делает порог ребаланса жестче базового 5% лимита.
+func TestDecideRebalanceUsesTightMaxShare(t *testing.T) {
+	q := mkQuote("A", 100, 0, 0, strategy.Hold)
+	acts := decide(EngineConfig{MaxShare: 0.01, Rebalance: true, TrimThresh: 1.5},
+		[]Quote{q}, map[string]int{"A": 100}, 100_000, 100_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 83 {
+		t.Fatalf("ожидали тримминг 83 шт по лимиту 1%%, got %+v", acts)
+	}
+}
+
+// TestDecideRebalanceShortUsesMargin проверяет, что при оценке депозита шорт
+// занимает маржу (номинал / плечо), а не полный номинал займа.
+func TestDecideRebalanceShortUsesMargin(t *testing.T) {
+	q := mkQuote("A", 100, 0, 0, strategy.Hold)
+	acts := decide(EngineConfig{Rebalance: true, TrimThresh: 1.5, Leverage: 2},
+		[]Quote{q}, map[string]int{"A": -100}, 95_000, 100_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].IsBuy || acts[0].Shares != 25 {
+		t.Fatalf("ожидали частичное покрытие шорта 25 шт, got %+v", acts)
+	}
+}
+
 // RVOL-подтверждение (Scanz/TrendSpider): вход только при относительном объёме >= порога.
 
 func TestDecideRVOLConfirmsEntry(t *testing.T) {
@@ -793,5 +854,51 @@ func TestDecideRangeGuardMinScore(t *testing.T) {
 	// RangeGuard=false → гейт выключен, слабый балл проходит.
 	if acts := decide(EngineConfig{MaxShare: 0.2, RangeGuard: false, RangeMinScore: 0.65}, []Quote{lo}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
 		t.Fatalf("без RangeGuard слабый вход не должен блокироваться, получили %d", len(acts))
+	}
+}
+
+// TestConflictVetoIgnoresUnfiredScores проверяет, что конфликт-вето сравнивает
+// только реально сработавшие противоположные стратегии. Hold может иметь
+// ненулевой медвежий балл, но это не сигнал и не повод блокировать лонг.
+func TestConflictVetoIgnoresUnfiredScores(t *testing.T) {
+	mk := func(fired map[string]bool) Quote {
+		q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+		q.Raw, q.Score, q.Strategy = strategy.Buy, 0.6, "композит"
+		q.StratsMap = map[string]float64{"композит": 0.6, "отскок-уровень": -0.5}
+		q.StratsFired = fired
+		return q
+	}
+
+	notFired := mk(map[string]bool{"композит": true, "отскок-уровень": false})
+	if acts := decide(EngineConfig{MaxShare: 0.2, ContradictThr: 0.35}, []Quote{notFired}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("Hold с отрицательным баллом не должен блокировать вход: %+v", acts)
+	}
+
+	fired := mk(map[string]bool{"композит": true, "отскок-уровень": true})
+	if acts := decide(EngineConfig{MaxShare: 0.2, ContradictThr: 0.35}, []Quote{fired}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("сработавшая противоположная стратегия должна блокировать вход: %+v", acts)
+	}
+}
+
+// TestDecideTopNRanksByScore проверяет, что топ-N выбирает самые сильные сигналы,
+// а не первые по порядку тикеров. Это важно при равном доступном капитале и
+// одновременных сигналах по нескольким бумагам.
+func TestDecideTopNRanksByScore(t *testing.T) {
+	weak := mkQuote("WEAK", 100, 0, 0, strategy.Buy)
+	weak.Score = 0.60
+	strong := mkQuote("STRONG", 100, 0, 0, strategy.Buy)
+	strong.Score = 0.90
+	// Слабый тикер идёт первым: старая логика «первые N» выбрала бы его.
+	acts := decide(EngineConfig{MaxShare: 0.2, MaxPositions: 1},
+		[]Quote{weak, strong}, map[string]int{}, 10_000, 10_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || acts[0].Ticker != "STRONG" {
+		t.Fatalf("топ-N должен выбрать сильнейший сигнал, got %+v", acts)
+	}
+
+	acts = decide(EngineConfig{MaxShare: 0.2}, []Quote{weak, strong},
+		map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 2 {
+		t.Fatalf("без топ-N должны проходить оба сигнала, got %+v", acts)
 	}
 }

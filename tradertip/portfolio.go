@@ -15,8 +15,9 @@ type Position struct {
 	AvgPrice float64 `json:"avgPrice"` // средневзвешенная цена открытия
 }
 
-// Portfolio хранит сумму депозита и позиции и персистит их на диск в JSON-файл
-// (атомарно: запись во временный файл + переименование). Все методы потокобезопасны.
+// Portfolio хранит общий капитал бумажного счёта и позиции, персистит их на диск
+// (атомарно: временный файл + переименование). Deposit — это equity, а не свободные
+// деньги; закрытие позиций реализует P/L. Все методы потокобезопасны.
 type Portfolio struct {
 	mu   sync.Mutex
 	path string
@@ -67,14 +68,14 @@ func (p *Portfolio) saveLocked() error {
 	return os.Rename(tmp, p.path)
 }
 
-// GetDeposit возвращает сумму депозита.
+// GetDeposit возвращает общий капитал (equity), а не свободные средства.
 func (p *Portfolio) GetDeposit() float64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.Deposit
 }
 
-// SetDeposit задаёт новую сумму депозита.
+// SetDeposit задаёт новый общий капитал бумажного счёта.
 func (p *Portfolio) SetDeposit(v float64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -94,9 +95,9 @@ func (p *Portfolio) Snapshot() []Position {
 	return out
 }
 
-// Sync полностью заменяет содержимое профиля данными с реального брокерского
-// счёта: позиции и сумму депозита (баланс). Используется при запуске с реальным
-// токеном, чтобы локальный profile (portfolio.json) отражал фактическое владение.
+// Sync полностью заменяет содержимое профиля данными реального брокерского счёта:
+// позиции и общий капитал. Используется при запуске с реальным токеном, чтобы
+// локальный профиль (portfolio.json) отражал фактическое состояние счёта.
 func (p *Portfolio) Sync(positions []Position, deposit float64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -147,6 +148,8 @@ func (p *Portfolio) Buy(ticker string, qty int, price float64) error {
 			if cover > -pos.Qty {
 				cover = -pos.Qty
 			}
+			// Реализованный P/L покрытия сразу меняет капитал бумажного счёта.
+			p.Deposit += (pos.AvgPrice - price) * float64(cover)
 			remain := qty - cover
 			newQ := pos.Qty + cover
 			if newQ == 0 {
@@ -188,6 +191,9 @@ func (p *Portfolio) Sell(ticker string, qty int, price float64) error {
 		}
 		if pos.Qty > 0 {
 			if qty <= pos.Qty {
+				// Продажа лонга фиксирует P/L в капитале: цена входа уже была
+				// в позициях, поэтому депозит меняется только на разницу цен.
+				p.Deposit += (price - pos.AvgPrice) * float64(qty)
 				pos.Qty -= qty
 				if pos.Qty == 0 {
 					*pos = p.Positions[len(p.Positions)-1]
@@ -198,6 +204,8 @@ func (p *Portfolio) Sell(ticker string, qty int, price float64) error {
 			if !p.Short {
 				return fmt.Errorf("нельзя продать %d акций %s (в наличии %d)", qty, ticker, pos.Qty)
 			}
+			// Только после разрешения шорта фиксируем продажу всей длинной части.
+			p.Deposit += (price - pos.AvgPrice) * float64(pos.Qty)
 			remain := qty - pos.Qty
 			*pos = p.Positions[len(p.Positions)-1]
 			p.Positions = p.Positions[:len(p.Positions)-1]

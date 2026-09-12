@@ -1,11 +1,13 @@
 package main
 
 import (
+	"math"
 	"testing"
 	"time"
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
+	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
@@ -21,6 +23,30 @@ func TestBuyRateLimit(t *testing.T) {
 	}
 	if !eng.buyAllowed() {
 		t.Fatal("при minBuyInterval == 0 задержка должна быть отключена (покупка всегда разрешена)")
+	}
+}
+
+// TestMTFDailyClosesDropsIncompleteDay проверяет, что старший ТФ-фильтр не видит
+// незавершённый сегодняшний дневной бар: иначе он менялся бы внутридня и приводил
+// live-решения к «подглядыванию» за текущую свечу.
+func TestMTFDailyClosesDropsIncompleteDay(t *testing.T) {
+	msk := time.FixedZone("MSK", 3*60*60)
+	now := time.Date(2026, 9, 12, 12, 0, 0, 0, msk)
+	daily := []moex.Candle{
+		{Begin: time.Date(2026, 9, 9, 0, 0, 0, 0, msk), Close: 90},
+		{Begin: time.Date(2026, 9, 10, 0, 0, 0, 0, msk), Close: 100},
+		{Begin: time.Date(2026, 9, 11, 0, 0, 0, 0, msk), Close: 110},
+		{Begin: now.Truncate(24 * time.Hour), Close: 500}, // незавершенный день
+	}
+	got := mtfDailyClosesAt(daily, now)
+	want := []float64{90, 100, 110}
+	if len(got) != len(want) {
+		t.Fatalf("закрытия старшего ТФ = %v, ожидали %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("закрытие %d = %.2f, ожидали %.2f", i, got[i], want[i])
+		}
 	}
 }
 func TestApplyRiskToBuySizesPosition(t *testing.T) {
@@ -52,6 +78,78 @@ func TestApplyRiskMinPositionValue(t *testing.T) {
 	act = applyRiskToBuy(engOff, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
 	if act.Shares == 0 {
 		t.Fatal("с MinPositionValue=0 позиция должна открываться")
+	}
+}
+
+// TestApplyRiskInverseVol проверяет, что риск-парити реально применяется в
+// автоторговле, а не только в бэктесте: тихой бумаге достается больше размера.
+func TestApplyRiskInverseVol(t *testing.T) {
+	rk := risk.New(risk.Config{PerTradeRisk: 0.10, MaxPosShare: 1, UseVolStop: false,
+		StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	eng := NewEngine(EngineConfig{InverseVol: true}, &fakeBroker{}, broker.NewJournal(""),
+		rk, execution.CostModel{}, true)
+	low := Quote{Ticker: "LOW", Price: 100, StopLoss: 95, BuyLimit: 100, Volatility: 1}
+	high := Quote{Ticker: "HIGH", Price: 100, StopLoss: 95, BuyLimit: 100, Volatility: 10}
+	lowAct := applyRiskToBuy(eng, Action{Ticker: "LOW", IsBuy: true, Shares: 10_000}, []Quote{low}, 1_000_000, 1_000_000)
+	highAct := applyRiskToBuy(eng, Action{Ticker: "HIGH", IsBuy: true, Shares: 10_000}, []Quote{high}, 1_000_000, 1_000_000)
+	if lowAct.Shares <= highAct.Shares {
+		t.Fatalf("низковолатильная бумага должна получить больший размер: low=%d high=%d",
+			lowAct.Shares, highAct.Shares)
+	}
+}
+
+// TestTrailStopsFixedWhenTrailingOff проверяет, что при выключенном trailing стоп
+// строится от цены входа и не опускается вместе с текущей ценой.
+func TestTrailStopsFixedWhenTrailingOff(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: false, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	quotes := []Quote{{Ticker: "SBER", Price: 90, Volatility: 0}}
+	pos := map[string]int{"SBER": 10}
+	avgp := map[string]float64{"SBER": 100}
+	eng.trailStops(quotes, pos, avgp)
+	if got := eng.stops["SBER"]; got != 98 {
+		t.Fatalf("фиксированный стоп = %.2f, ожидали 98", got)
+	}
+	if quotes[0].StopLoss != 98 {
+		t.Fatalf("q.StopLoss = %.2f, ожидали 98", quotes[0].StopLoss)
+	}
+
+	quotes[0].Price = 80
+	eng.trailStops(quotes, pos, avgp)
+	if got := eng.stops["SBER"]; got != 98 {
+		t.Fatalf("фиксированный стоп не должен уезжать с ценой, got %.2f", got)
+	}
+}
+
+// TestTrailStopsAnchorsTakeProfitToEntry проверяет, что цель не пересчитывается
+// от текущей цены: иначе прибыльная позиция никогда не доходила до тейка.
+func TestTrailStopsAnchorsTakeProfitToEntry(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	avgp := map[string]float64{"LONG": 100, "SHORT": 200}
+
+	long := []Quote{{Ticker: "LONG", Price: 110, Volatility: 0}}
+	eng.trailStops(long, map[string]int{"LONG": 10}, avgp)
+	if got := long[0].TakeProfit; got != 104 {
+		t.Fatalf("тейк лонга = %.2f, ожидали 104 (вход 100 + 4%%)", got)
+	}
+
+	short := []Quote{{Ticker: "SHORT", Price: 180, Volatility: 0}}
+	eng.trailStops(short, map[string]int{"SHORT": -10}, avgp)
+	if got := short[0].ShortCover; got != 192 {
+		t.Fatalf("цель шорта = %.2f, ожидали 192 (вход 200 − 4%%)", got)
+	}
+
+	// Цель не должна «убегать» вслед за ростом/падением цены.
+	long[0].Price = 130
+	eng.trailStops(long, map[string]int{"LONG": 10}, avgp)
+	if got := long[0].TakeProfit; got != 104 {
+		t.Fatalf("тейк лонга не должен пересчитываться, got %.2f", got)
+	}
+	short[0].Price = 150
+	eng.trailStops(short, map[string]int{"SHORT": -10}, avgp)
+	if got := short[0].ShortCover; got != 192 {
+		t.Fatalf("цель шорта не должна пересчитываться, got %.2f", got)
 	}
 }
 
@@ -148,32 +246,49 @@ func TestEODExitNilSession(t *testing.T) {
 	}
 }
 
+// TestEODExitDoesNotDuplicateShortCover проверяет, что уже запланированное покрытие
+// шорта не дополняется вторым EOD-резом: иначе получился бы переворот в лонг.
+func TestEODExitDoesNotDuplicateShortCover(t *testing.T) {
+	cfg := intraday.DefaultConfig()
+	now := time.Date(2026, 9, 12, 22, 41, 0, 0, risk.MSK) // жёсткий рез
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.SetIntraday(intraday.New(cfg))
+	pos := map[string]int{"SBER": -5}
+	acts := []Action{{Ticker: "SBER", IsBuy: true, Shares: 5, Reason: "стоп шорта"}}
+	out := eng.eodExit(now, pos, nil, acts)
+	if len(out) != 1 || !out[0].IsBuy || out[0].Shares != 5 {
+		t.Fatalf("ожидали одно покрытие 5 шт, got %+v", out)
+	}
+}
+
 // TestTrailStopsRatchetsUp — скользящий стоп двигается только вверх за ценой и не
 // опускается при откате; при закрытии позиции стоп удаляется.
 
 func TestTrailStopsRatchetsUp(t *testing.T) {
 	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.01}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	pos := map[string]int{"SBER": 10}
+	avgp := map[string]float64{"SBER": 100}
 	// Цена 100, волатильность 0.5% → 2×0.5%=1% == пол MinStopPct 1% → стоп 99.
 	q := []Quote{{Ticker: "SBER", Price: 100, Volatility: 0.5, StopLoss: 95}}
-	eng.trailStops(q, pos)
+	eng.trailStops(q, pos, avgp)
 	if got := q[0].StopLoss; got < 98.99 || got > 99.01 {
 		t.Fatalf("стоп первого цикла = %.2f, ожидали ~99", got)
 	}
 	// Цена растёт до 110 → стоп поднимается до ~108.9.
 	q2 := []Quote{{Ticker: "SBER", Price: 110, Volatility: 0.5, StopLoss: 200}}
-	eng.trailStops(q2, pos)
+	eng.trailStops(q2, pos, avgp)
 	if got := q2[0].StopLoss; got < 108.89 || got > 108.91 {
 		t.Fatalf("при росте цены стоп должен подняться до ~108.9, got %.2f", got)
 	}
 	// Цена откатывается до 105 — стоп НЕ опускается (остаётся ~108.9).
 	q3 := []Quote{{Ticker: "SBER", Price: 105, Volatility: 0.5, StopLoss: 100}}
-	eng.trailStops(q3, pos)
+	eng.trailStops(q3, pos, avgp)
 	if got := q3[0].StopLoss; got < 108.89 || got > 108.91 {
 		t.Fatalf("стоп не должен опускаться при откате, got %.2f", got)
 	}
 	// Позиция закрыта — стоп удаляется.
-	eng.trailStops(q3, map[string]int{})
+	eng.trailStops(q3, map[string]int{}, avgp)
 	if _, ok := eng.stops["SBER"]; ok {
 		t.Fatal("стоп должен удаляться при отсутствии позиции")
 	}
@@ -227,5 +342,170 @@ func TestApplyRiskToBuyRangeCutsSize(t *testing.T) {
 	}
 	if skip != 0 {
 		t.Fatalf("при RangeFactor=0 вход в боковике должен быть отменён, получили %d", skip)
+	}
+}
+
+// TestIsNewEntryDistinguishesShortCover проверяет, что покупка для покрытия шорта
+// не считается новым лонгом и не проходит через лимиты новых входов.
+func TestIsNewEntryDistinguishesShortCover(t *testing.T) {
+	cases := []struct {
+		name string
+		act  Action
+		held int
+		want bool
+	}{
+		{"новый лонг", Action{IsBuy: true}, 0, true},
+		{"покрытие шорта", Action{IsBuy: true}, -5, false},
+		{"открытие шорта", Action{Short: true}, 0, true},
+		{"жёсткий рез шорта", Action{IsBuy: true, Short: true}, -5, false},
+		{"продажа лонга", Action{}, 5, false},
+	}
+	for _, c := range cases {
+		if got := isNewEntry(c.act, c.held); got != c.want {
+			t.Fatalf("%s: isNewEntry=%v, ожидали %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestEntryCashReserveShrinksToFree проверяет, что несколько входов в одном цикле
+// не могут вместе превысить свободный капитал: заявка ужимается с учётом издержек
+// и лота, а для шорта резервируется маржа, а не полный номинал.
+func TestEntryCashReserveShrinksToFree(t *testing.T) {
+	cost := execution.CostModel{CommissionPct: 0.01, SpreadPct: 0.01, SlippagePct: 0.01}
+
+	longEng := NewEngine(EngineConfig{}, &lotBroker{}, broker.NewJournal(""), nil, cost, false)
+	long := Action{Ticker: "SBER", IsBuy: true, Shares: 100, Price: 100}
+	reserve := entryCashReserve(longEng, &long, 1_040)
+	if long.Shares != 10 || math.Abs(reserve-1_030.20) > 1e-9 {
+		t.Fatalf("лонг: ожидали 10 шт и резерв 1030, got %d/%.2f", long.Shares, reserve)
+	}
+	if reserve := entryCashReserve(longEng, &Action{Ticker: "SBER", IsBuy: true, Shares: 100, Price: 100}, 1_029); reserve != 0 {
+		t.Fatalf("лонг дешевле лота не должен проходить, reserve=%.2f", reserve)
+	}
+
+	shortEng := NewEngine(EngineConfig{Leverage: 2}, &lotBroker{}, broker.NewJournal(""), nil, cost, false)
+	short := Action{Ticker: "SBER", Short: true, Shares: 100, Price: 100}
+	reserve = entryCashReserve(shortEng, &short, 540)
+	if short.Shares != 10 || math.Abs(reserve-530) > 1e-9 {
+		t.Fatalf("шорт: ожидали 10 шт и резерв 530, got %d/%.2f", short.Shares, reserve)
+	}
+}
+
+// TestRiskSizingKeepsLotAfterModelFactor защищает от заявки не кратной лоту:
+// ModelFactor применяется до округления, а не после него.
+func TestRiskSizingKeepsLotAfterModelFactor(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &lotBroker{}, broker.NewJournal(""), nil, execution.Default(), false)
+	q := mkQuote("SBER", 100, 95, 110, strategy.Buy)
+	q.ModelFactor = 0.7
+	a := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Price: 100},
+		[]Quote{q}, 100_000, 100_000)
+	if a.Shares == 0 || a.Shares%10 != 0 {
+		t.Fatalf("заявка должна быть кратна лоту 10, got %d", a.Shares)
+	}
+}
+
+// TestCapEntryToRiskAfterLivePrice проверяет, что после live-лифтинга цены размер
+// заявки ужимается к жесткому лимиту и остается кратным лоту.
+func TestCapEntryToRiskAfterLivePrice(t *testing.T) {
+	rk := risk.DefaultConfig()
+	rk.MaxPosShare = 0.02
+	eng := NewEngine(EngineConfig{}, &lotBroker{}, broker.NewJournal(""), risk.New(rk), execution.CostModel{}, false)
+	a := Action{Ticker: "SBER", IsBuy: true, Shares: 30, Price: 120}
+	capEntryToRisk(eng, &a, 100_000)
+	// Лимит 2000 / 120 = 16 шт, после лота 10 — 10 шт.
+	if a.Shares != 10 {
+		t.Fatalf("после лимита и лота ожидали 10 шт, got %d", a.Shares)
+	}
+
+	// Более жесткий пользовательский --max-share должен перекрывать мягкий
+	// риск-лимит движка.
+	eng2 := NewEngine(EngineConfig{MaxShare: 0.01}, &lotBroker{}, broker.NewJournal(""), risk.New(rk), execution.CostModel{}, false)
+	a2 := Action{Ticker: "SBER", IsBuy: true, Shares: 50, Price: 50}
+	capEntryToRisk(eng2, &a2, 100_000)
+	if a2.Shares != 20 {
+		t.Fatalf("MaxShare=1%% должен ограничить 20 шт, got %d", a2.Shares)
+	}
+}
+
+// TestModelFactorCannotBreakPositionCap проверяет, что усиление моделью не обходит
+// жесткий лимит капитала на одну позицию/шорт.
+func TestModelFactorCannotBreakPositionCap(t *testing.T) {
+	longRisk := risk.DefaultConfig()
+	longRisk.PerTradeRisk = 0.50
+	longRisk.MaxPosShare = 0.02
+	longEng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), risk.New(longRisk), execution.CostModel{}, false)
+	q := mkQuote("SBER", 100, 95, 110, strategy.Buy)
+	q.ModelFactor = 1.5
+	a := applyRiskToBuy(longEng, Action{Ticker: "SBER", IsBuy: true}, []Quote{q}, 100_000, 100_000)
+	if a.Shares != 20 {
+		t.Fatalf("лимит лонга должен оставить 20 шт, got %d", a.Shares)
+	}
+
+	shortRisk := risk.DefaultConfig()
+	shortRisk.PerTradeRisk = 0.50
+	shortRisk.MaxShortShare = 0.02
+	shortEng := NewEngine(EngineConfig{Short: true}, &fakeBroker{}, broker.NewJournal(""), risk.New(shortRisk), execution.CostModel{}, false)
+	sq := mkSellQuote("SBER", 100)
+	sq.ModelFactor = 1.5
+	sa := applyRiskToShort(shortEng, Action{Ticker: "SBER", Short: true}, []Quote{sq}, 100_000, 100_000)
+	if sa.Shares != 19 {
+		t.Fatalf("лимит шорта должен оставить 19 шт, got %d", sa.Shares)
+	}
+}
+
+// TestRiskSizingAppliesModelFactor проверяет, что самообучаемая модель влияет не
+// только на балл, но и на риск-размер позиции. Это критично: одинаковые входные
+// сигналы не должны получать одинаковый риск при разном историческом качестве сетапа.
+func TestRiskSizingAppliesModelFactor(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.Default(), false)
+	base := Action{Ticker: "SBER", IsBuy: true, Shares: 100, Price: 100, Reason: "тест"}
+	q := mkQuote("SBER", 100, 95, 110, strategy.Buy)
+	q.ModelFactor = 0.5
+	small := applyRiskToBuy(eng, base, []Quote{q}, 100_000, 100_000)
+	if small.Shares >= 100 {
+		t.Fatalf("ModelFactor 0.5 должен уменьшить размер, got %d", small.Shares)
+	}
+	q.ModelFactor = 1.5
+	large := applyRiskToBuy(eng, base, []Quote{q}, 100_000, 100_000)
+	if large.Shares <= small.Shares {
+		t.Fatalf("ModelFactor 1.5 должен дать больший размер: small=%d, large=%d", small.Shares, large.Shares)
+	}
+}
+
+// TestExitActionsSortBeforePriorityEntries проверяет, что даже приоритетный вход
+// не может обогнать неприоритетный выход: сначала снижаем риск, затем покупаем.
+func TestExitActionsSortBeforePriorityEntries(t *testing.T) {
+	pos := map[string]int{"SBER": 10}
+	acts := []Action{
+		{Ticker: "GAZP", IsBuy: true, Shares: 10, Priority: true, Reason: "вход"},
+		{Ticker: "SBER", IsBuy: false, Shares: 10, Reason: "стоп"},
+	}
+	sortActionsForExecution(acts, pos)
+	if acts[0].Ticker != "SBER" || acts[1].Ticker != "GAZP" {
+		t.Fatalf("выход должен идти раньше приоритетного входа: %+v", acts)
+	}
+	if !isExitAction(acts[0], pos) || isExitAction(acts[1], pos) {
+		t.Fatalf("классификация выхода/входа неверна: %+v", acts)
+	}
+}
+
+// TestEODExitCoversRemainderAfterPartialScaleOut проверяет, что частичный тейк
+// не блокирует жесткий EOD-рез: закрывается именно остаток позиции.
+func TestEODExitCoversRemainderAfterPartialScaleOut(t *testing.T) {
+	cfg := intraday.DefaultConfig()
+	now := time.Date(2026, 9, 11, 22, 41, 0, 0, risk.MSK)
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.SetIntraday(intraday.New(cfg))
+	pos := map[string]int{"SBER": 10}
+	acts := []Action{{Ticker: "SBER", IsBuy: false, Shares: 5, Reason: "тейк (частично)"}}
+	out := eng.eodExit(now, pos, nil, acts)
+	if len(out) != 2 {
+		t.Fatalf("ожидали частичный тейк и EOD-рез остатка, got %+v", out)
+	}
+	last := out[len(out)-1]
+	if last.Ticker != "SBER" || last.IsBuy || last.Shares != 5 || last.Price != 0 {
+		t.Fatalf("EOD должен закрывать остаток 5 шт, got %+v", last)
 	}
 }

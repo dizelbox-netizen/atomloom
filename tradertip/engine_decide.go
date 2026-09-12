@@ -10,6 +10,16 @@ import (
 	"tradertip/internal/strategy"
 )
 
+// entryCandidate — кандидат на новый вход внутри одного цикла decide(). Кандидаты
+// сначала собираются отдельно, затем при включённом топ-N сортируются по силе.
+// Так лимит позиций выбирает лучшие сетапы, а не первые по порядку тикеров.
+type entryCandidate struct {
+	quoteIdx int
+	long     bool
+	act      Action
+	score    float64
+}
+
 // signalLabel — человекочитаемая метка сигнала для лога рекомендации.
 func signalLabel(s strategy.Signal) string {
 	switch s {
@@ -69,7 +79,7 @@ func clampScore(v float64) float64 {
 func strongestOpposite(q *Quote, wantBuy bool) float64 {
 	best := 0.0
 	for name, s := range q.StratsMap {
-		if name == q.Strategy {
+		if name == q.Strategy || (q.StratsFired != nil && !q.StratsFired[name]) {
 			continue
 		}
 		if wantBuy && s < 0 && -s > best {
@@ -116,6 +126,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64) []Action {
 
 	var acts []Action
+	var entryCands []entryCandidate
 	wp := winPeak
 	if wp == nil { // на запись нужна не-nil карта (обычные вызовы движка передают её)
 		wp = map[string]float64{}
@@ -133,7 +144,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	}()
 
 	// Число одновременных позиций по направлениям — для топ-N лимита (Trade Ideas).
-	longCount, shortCount := 0, 0
+	longCount, shortCount := cfg.ActiveLongOrders, cfg.ActiveShortOrders
 	for _, h := range pos {
 		if h > 0 {
 			longCount++
@@ -147,20 +158,32 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	// проход; такие бумаги в этом цикле больше не трогаем.
 	rebalanced := map[string]bool{}
 	if cfg.Rebalance && cfg.TrimThresh > 0 {
+		lev := cfg.Leverage
+		if lev < 1 {
+			lev = 1
+		}
 		dep := free
 		for _, q := range quotes {
 			if h := pos[q.Ticker]; h != 0 && q.Price > 0 && q.Error == "" {
-				absH := h
-				if absH < 0 {
-					absH = -absH
+				if h > 0 {
+					dep += float64(h) * q.Price
+				} else {
+					// В депозите шорт занимает маржу, а не полный номинал займа.
+					dep += float64(-h) * q.Price / lev
 				}
-				dep += float64(absH) * q.Price
 			}
 		}
 		if dep <= 0 {
 			dep = free
 		}
-		target := dep * maxBasketShare * cfg.TrimThresh
+		// Пользовательский --max-share может быть жестче базового диверсификационного
+		// лимита. Ребаланс не должен ждать, пока позиция вырастет выше 5%, если
+		// трейдер разрешил только 3%.
+		targetShare := maxBasketShare
+		if cfg.MaxShare > 0 && cfg.MaxShare < targetShare {
+			targetShare = cfg.MaxShare
+		}
+		target := dep * targetShare * cfg.TrimThresh
 		for i := range quotes {
 			q := &quotes[i]
 			h := pos[q.Ticker]
@@ -308,8 +331,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		}
 
 		// ЗАЩИТА ШОРТА (короткая позиция, held<0): стоп — при росте цены, тейк — при
-		// падении; стоп/тейк шорта инвертированы относительно лонга.
-		if held < 0 && cfg.Short {
+		// падении; стоп/тейк шорта инвертированы относительно лонга. Флаг Short
+		// запрещает только НОВЫЕ шорты: уже открытую позицию нельзя оставлять без стопа.
+		if held < 0 {
 			if q.ShortStop > 0 && q.Price >= q.ShortStop {
 				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
 					Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
@@ -461,11 +485,6 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[кап-vol] лонг %s отклонён: волатильность %.1f%% выше порога %.0f%%", q.Ticker, q.Volatility, cfg.MaxVol*100)
 				continue
 			}
-			// Топ-N ротация (Trade Ideas): не открываем новый лонг при достигнутом лимите.
-			if cfg.MaxPositions > 0 && longCount >= cfg.MaxPositions {
-				debugf("[топ-N] вход %s отклонён: уже открыто %d длинных позиций (лимит %d)", q.Ticker, longCount, cfg.MaxPositions)
-				continue
-			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
 				debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
 				continue // ещё не прошёл интервал между покупками
@@ -489,9 +508,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if td := q.traceDesc(sig); td != "" {
 				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
 			}
-			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
-				Price: q.BuyLimit, Reason: "сигнал покупки",
-				Strategy: q.Strategy, Strats: q.Strats})
+			entryCands = append(entryCands, entryCandidate{
+				quoteIdx: i, long: true, score: q.Score,
+				act: Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
+					Price: q.BuyLimit, Reason: "сигнал покупки",
+					Strategy: q.Strategy, Strats: q.Strats},
+			})
 			continue
 		}
 
@@ -552,11 +574,6 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[кап-vol] шорт %s отклонён: волатильность %.1f%% выше порога %.0f%%", q.Ticker, q.Volatility, cfg.MaxVol*100)
 				continue
 			}
-			// Топ-N ротация (Trade Ideas): не открываем новый шорт при достигнутом лимите.
-			if cfg.MaxShorts > 0 && shortCount >= cfg.MaxShorts {
-				debugf("[топ-N] шорт %s отклонён: уже открыто %d шортов (лимит %d)", q.Ticker, shortCount, cfg.MaxShorts)
-				continue
-			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
 				debugf("[cooldown] шорт %s отклонён: с прошлой сделки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
 				continue // ещё не прошёл интервал между сделками
@@ -566,7 +583,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			lev := cfg.Leverage
-			if lev <= 0 {
+			if lev < 1 {
 				lev = 1
 			}
 			budget := free * lev
@@ -579,9 +596,48 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if td := q.traceDesc(sig); td != "" {
 				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
 			}
-			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Short: true, Shares: shares,
-				Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи",
-				Strategy: q.Strategy, Strats: q.Strats})
+			entryCands = append(entryCands, entryCandidate{
+				quoteIdx: i, long: false, score: q.Score,
+				act: Action{Ticker: q.Ticker, IsBuy: false, Short: true, Shares: shares,
+					Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи",
+					Strategy: q.Strategy, Strats: q.Strats},
+			})
+		}
+	}
+	// Топ-N ротация: сортируем кандидатов по силе своего направления. При равных
+	// баллах сохраняем исходный порядок. Лимиты лонгов и шортов считаются отдельно,
+	// но единая функция силы делает бэктест и движок согласанными.
+	if len(entryCands) > 0 {
+		strength := func(c entryCandidate) float64 {
+			if c.long {
+				return c.score
+			}
+			return -c.score
+		}
+		sort.SliceStable(entryCands, func(a, b int) bool {
+			return strength(entryCands[a]) > strength(entryCands[b])
+		})
+		longUsed, shortUsed := 0, 0
+		selected := make([]entryCandidate, 0, len(entryCands))
+		for _, cand := range entryCands {
+			if cand.long && cfg.MaxPositions > 0 && longCount+longUsed >= cfg.MaxPositions {
+				continue
+			}
+			if !cand.long && cfg.MaxShorts > 0 && shortCount+shortUsed >= cfg.MaxShorts {
+				continue
+			}
+			selected = append(selected, cand)
+			if cand.long {
+				longUsed++
+			} else {
+				shortUsed++
+			}
+		}
+		sort.SliceStable(selected, func(a, b int) bool {
+			return selected[a].quoteIdx < selected[b].quoteIdx
+		})
+		for _, cand := range selected {
+			acts = append(acts, cand.act)
 		}
 	}
 	return acts

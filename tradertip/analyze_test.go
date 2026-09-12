@@ -28,7 +28,7 @@ func TestFinalizeGatesEntriesOutsideHours(t *testing.T) {
 
 	// Вне торговых часов (marketOpen=false).
 	quotes := []Quote{buy, short, sellHeld, coverHeld}
-	out, _ := finalize(quotes, pf, true, false, false)
+	out, _ := finalize(quotes, pf, true, false, false, 1, 0.05)
 
 	by := map[string]strategy.Signal{}
 	for _, q := range out {
@@ -49,7 +49,7 @@ func TestFinalizeGatesEntriesOutsideHours(t *testing.T) {
 
 	// В торговые часы (marketOpen=true) — лонг-покупка и шорт снова предлагаются.
 	quotes2 := []Quote{buy, short}
-	out2, _ := finalize(quotes2, pf, true, true, false)
+	out2, _ := finalize(quotes2, pf, true, true, false, 1, 0.05)
 	by2 := map[string]strategy.Signal{}
 	for _, q := range out2 {
 		by2[q.Ticker] = q.Signal
@@ -67,7 +67,7 @@ func TestFinalizeGatesEntriesOutsideHours(t *testing.T) {
 func TestFinalizeNoShortWhenDisabled(t *testing.T) {
 	pf := newTestPortfolio(t)
 	q := Quote{Ticker: "A", Price: 100, Raw: strategy.Sell}
-	out, _ := finalize([]Quote{q}, pf, false, true, false)
+	out, _ := finalize([]Quote{q}, pf, false, true, false, 1, 0.05)
 	if out[0].Signal != strategy.Hold {
 		t.Fatalf("без шортов рекомендация шорта не предлагается, got %s", out[0].Signal)
 	}
@@ -163,12 +163,12 @@ func TestAllocateInverseVolLowVolGetsMore(t *testing.T) {
 	high := Quote{Ticker: "HIG", Signal: strategy.Buy, Score: 0.5, Volatility: 1.0}
 
 	// С инверсией — низкая волатильность получает больше.
-	inv := allocateBuys([]Quote{low, high}, 100_000, 2000, true)
+	inv := allocateBuys([]Quote{low, high}, 100_000, 2000, true, 0.05)
 	if !(inv[0].BuyBudget > inv[1].BuyBudget) {
 		t.Fatalf("инверсия должна дать большую долю низковолатильной бумаге: LOW=%.0f, HIG=%.0f", inv[0].BuyBudget, inv[1].BuyBudget)
 	}
 	// Без инверсии — поровну (равные баллы).
-	flat := allocateBuys([]Quote{low, high}, 100_000, 2000, false)
+	flat := allocateBuys([]Quote{low, high}, 100_000, 2000, false, 0.05)
 	if flat[0].BuyBudget != flat[1].BuyBudget {
 		t.Fatalf("без инверсии бюджеты должны быть равны: LOW=%.0f, HIG=%.0f", flat[0].BuyBudget, flat[1].BuyBudget)
 	}

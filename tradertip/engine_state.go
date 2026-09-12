@@ -25,11 +25,12 @@ func (e *Engine) RestoreState() {
 	for t, j := range st.Ledger {
 		lp := &ledgerPos{
 			qty: j.Qty, opened: j.Opened, avg: j.Avg, entryTime: j.EntryTime,
-			realized: j.Realized,
+			realized: j.Realized, commission: j.Commission,
 			entryInd: j.EntryInd, entryVol: j.EntryVol,
 			entryRegime: j.EntryRegime, entryNews: j.EntryNews,
 			entryRvol: j.EntryRvol, entryDrop: j.EntryDrop,
 			entryTrendOK: j.EntryTrendOK, entryHTFOK: j.EntryHTFOK, entryHTFDown: j.EntryHTFDown,
+			entryStrats: j.EntryStrats, entryStrat: j.EntryStrat,
 		}
 		// Скользящие стопы восстанавливаем только по тикерам с открытой позицией,
 		// чтобы не «оживлять» стопы закрытых позиций.
@@ -39,6 +40,9 @@ func (e *Engine) RestoreState() {
 			}
 			if v, ok := st.ShortStops[t]; ok && v > 0 {
 				e.shortStops[t] = v
+			}
+			if v, ok := st.EntryStops[t]; ok && v > 0 {
+				e.entryStops[t] = v
 			}
 		}
 		e.ledger[t] = lp
@@ -54,14 +58,29 @@ func (e *Engine) RestoreState() {
 			e.winPeak[t] = v
 		}
 	}
+	e.entryStops = map[string]float64{}
+	for t, v := range st.EntryStops {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 && v > 0 {
+			e.entryStops[t] = v
+		}
+	}
 	e.lastTrade = map[string]time.Time{}
 	for t, tm := range st.LastTrade {
 		e.lastTrade[t] = tm
+	}
+	// Cooldown после убыточного стопа тоже переживает рестарт: без этого новая
+	// сессия могла сразу вернуться в тикер, который только что дал стоп.
+	e.lastLoss = map[string]time.Time{}
+	for t, tm := range st.LastLoss {
+		e.lastLoss[t] = tm
 	}
 	// Контур адаптации не восстанавливаем из persisted-состояния, если он уже загружен
 	// из хранилища сделок (SetAdaptive → loadRecent по всем аккаунтам за 2 недели): иначе
 	// сохранённое per-account состояние (например пустое у нового аккаунта) перезаписало
 	// бы только что агрегированные данные и блок «Адаптивная обратная связь» опустел бы.
+	if st.RiskState != nil {
+		e.rk.SetState(*st.RiskState)
+	}
 	if e.ad != nil && st.Adaptive != nil && !e.adStoreLoaded {
 		e.ad.restore(*st.Adaptive)
 	}
@@ -81,9 +100,11 @@ func (e *Engine) saveState() {
 		Ledger:     make(map[string]ledgerPosJSON, len(e.ledger)),
 		Stops:      copyFMap(e.stops),
 		ShortStops: copyFMap(e.shortStops),
+		EntryStops: copyFMap(e.entryStops),
 		Scaled:     make([]string, 0, len(e.scaled)),
 		WinPeak:    copyFMap(e.winPeak),
 		LastTrade:  make(map[string]time.Time, len(e.lastTrade)),
+		LastLoss:   make(map[string]time.Time, len(e.lastLoss)),
 	}
 	for t := range e.scaled {
 		st.Scaled = append(st.Scaled, t)
@@ -91,15 +112,22 @@ func (e *Engine) saveState() {
 	for t, tm := range e.lastTrade {
 		st.LastTrade[t] = tm
 	}
+	for t, tm := range e.lastLoss {
+		st.LastLoss[t] = tm
+	}
 	for t, lp := range e.ledger {
 		st.Ledger[t] = ledgerPosJSON{
 			Qty: lp.qty, Opened: lp.opened, Avg: lp.avg, EntryTime: lp.entryTime,
-			Realized: lp.realized,
+			Realized: lp.realized, Commission: lp.commission,
 			EntryInd: lp.entryInd, EntryVol: lp.entryVol,
 			EntryRegime: lp.entryRegime, EntryNews: lp.entryNews,
 			EntryRvol: lp.entryRvol, EntryDrop: lp.entryDrop,
 			EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
+			EntryStrats: lp.entryStrats, EntryStrat: lp.entryStrat,
 		}
+	}
+	if rs := e.rk.State(); !rs.Day.IsZero() {
+		st.RiskState = &rs
 	}
 	if e.ad != nil {
 		a := e.ad.stateJSON()

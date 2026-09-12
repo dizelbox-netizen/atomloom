@@ -12,6 +12,12 @@ type Candle struct {
 	Volume float64 // объём торгов в баре
 }
 
+// CandleEvaluated — оптимизированный интерфейс для наборов стратегий: сигнал,
+// балл и причина вычисляются за один проход, а не повторным вызовом Signal+Score.
+type CandleEvaluated interface {
+	EvaluateCandles(candles []Candle) (Signal, string, float64)
+}
+
 // Closes возвращает ряд цен закрытия свечей (для legacy-индикаторов по Close).
 func Closes(c []Candle) []float64 {
 	out := make([]float64, len(c))
@@ -38,6 +44,9 @@ func Volumes(c []Candle) []float64 {
 // извлекающим Close и Volume из свечей, поэтому все стратегии одинаково работают
 // через одну функцию.
 func Evaluate(s interface{}, candles []Candle) (Signal, string, float64) {
+	if ev, ok := s.(CandleEvaluated); ok {
+		return ev.EvaluateCandles(candles)
+	}
 	switch v := s.(type) {
 	case CandleScored:
 		sig, reason := v.SignalCandles(candles)

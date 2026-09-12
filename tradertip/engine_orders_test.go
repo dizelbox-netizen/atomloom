@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"math"
+	"path/filepath"
 	"testing"
 	"time"
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
+	"tradertip/internal/risk"
+	"tradertip/internal/trades"
 )
 
 func TestLostRecently(t *testing.T) {
@@ -307,22 +311,50 @@ func TestSyncWorkingNoDup(t *testing.T) {
 	}
 }
 
-// TestReserved — зарезервированная сумма считается только по покупкам «в работе»/
-// «частично исполнена» с биржевым OrderID; продажи и предложенные не учитываются.
+// TestSyncWorkingPartialLongSaleIsNotShort проверяет, что частично исполненная
+// продажа лонга после рестарта не резервируется как маржинальный шорт.
+func TestSyncWorkingPartialLongSaleIsNotShort(t *testing.T) {
+	fb := &fakeBroker{
+		positions: []broker.Position{{Ticker: "SBER", Qty: 5, AvgPrice: 100}},
+		working: []broker.Order{{
+			ID: "partial-exit", Ticker: "SBER", IsBuy: false,
+			Shares: 10, FilledShares: 5, Price: 100, Status: broker.StatusPartial,
+		}},
+	}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if err := eng.SyncWorking(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ords := eng.Orders()
+	if len(ords) != 1 || ords[0].Short {
+		t.Fatalf("остаток продажи лонга не должен считаться шортом: %+v", ords)
+	}
+}
+
+// TestReserved — резервируются покупки и маржа активных шортов. После рестарта
+// продажа без достаточного лонга считается шортом; предложенные без OrderID нет.
 
 func TestReserved(t *testing.T) {
 	fb := &fakeBroker{working: []broker.Order{
 		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: broker.StatusWorking}, // 1000 — резервирует
-		{ID: "w2", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200, Status: broker.StatusWorking}, // продажа — нет
+		{ID: "w2", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200, Status: broker.StatusWorking}, // без лонга — шорт
 	}}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := NewEngine(EngineConfig{Leverage: 2}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SyncWorking(context.Background())
-	if v := eng.Reserved(); v != 1000 {
-		t.Fatalf("Reserved должен быть 1000 (только покупка в работе), got %.2f", v)
+	// Заявку шорта создаёт сам движок и помечает Short; брокерский Order этого поля
+	// не несет, поэтому в тесте добавляем её как рабочую запись движка.
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "short1", Ticker: "LKOH", IsBuy: false, Short: true, Shares: 4, Price: 100,
+		Status: statusWorking, OrderID: "w3", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	if v := eng.Reserved(); v != 1700 {
+		t.Fatalf("Reserved должен быть 1700 (покупка 1000 + шорты LKOH 200 и GAZP 500), got %.2f", v)
 	}
 	// Предложенные без OrderID (ручной режим) не резервируют.
 	eng.propose(Action{Ticker: "LKOH", IsBuy: true, Shares: 3, Price: 50, Reason: "x"})
-	if v := eng.Reserved(); v != 1000 {
+	if v := eng.Reserved(); v != 1700 {
 		t.Fatalf("предложенные не должны резервировать, got %.2f", v)
 	}
 }
@@ -343,6 +375,98 @@ func TestDedupeBuyReplaceBetter(t *testing.T) {
 		if p.ID == "p1" && (p.Status == statusWorking || p.Status == statusPartial) {
 			t.Fatalf("старая заявка должна быть отменена, got %s", p.Status)
 		}
+	}
+}
+
+// filledOnCancelBroker имитирует исполнение остатка в момент между запросом
+// отмены и сменой статуса в движке.
+type filledOnCancelBroker struct {
+	fakeBroker
+}
+
+func (b *filledOnCancelBroker) CancelOrder(orderID string) error {
+	b.fakeBroker.CancelOrder(orderID)
+	return nil
+}
+
+func (b *filledOnCancelBroker) OrderState(orderID string) (*broker.OrderState, error) {
+	if orderID == "bx-p1" {
+		return &broker.OrderState{Status: broker.StatusFilled, FilledShares: 10, Price: 100}, nil
+	}
+	st, _ := b.fakeBroker.OrderStatus(orderID)
+	return &broker.OrderState{Status: st}, nil
+}
+
+// TestDedupeBuySkipsIfReplacementFilled проверяет, что если старая покупка
+// исполнилась прямо перед отменой, новая покупка не создает незапланированный добор.
+func TestDedupeBuySkipsIfReplacementFilled(t *testing.T) {
+	br := &filledOnCancelBroker{}
+	eng := NewEngine(EngineConfig{}, br, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", true, 10, 100)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	skip, note := eng.dedupeWorking(&act, 0)
+	if !skip {
+		t.Fatalf("после филла при замене новая покупка не нужна, note=%q", note)
+	}
+	if got := eng.ledger["SBER"].qty; got != 10 {
+		t.Fatalf("после филла должно быть 10 шт, got %d", got)
+	}
+	if br.buys != 0 {
+		t.Fatalf("новая покупка не должна уходить брокеру, buys=%d", br.buys)
+	}
+}
+
+// TestDedupeSellSkipsIfReplacementFilled проверяет тот же случай для выхода:
+// если продажа исполнилась при отмене, повторная продажа не создается.
+func TestDedupeSellSkipsIfReplacementFilled(t *testing.T) {
+	br := &filledOnCancelBroker{}
+	eng := NewEngine(EngineConfig{}, br, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, time.Now())
+	// Частичный выход уже учтён в леджере; брокер по-прежнему показывает заявку
+	// как частично исполненную. Остаток исполнится прямо перед отменой.
+	eng.applyFill("SBER", false, 5, 101, 0, "выход", "", nil, time.Now())
+	addWorking(eng, "p1", "SBER", false, 10, 101)
+	eng.mu.Lock()
+	for _, p := range eng.pending {
+		if p.ID == "p1" {
+			p.Filled = 5
+		}
+	}
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 102}
+	skip, note := eng.dedupeWorking(&act, 10)
+	if !skip {
+		t.Fatalf("после филла при замене новая продажа не нужна, note=%q", note)
+	}
+	if got := eng.ledger["SBER"].qty; got != 0 {
+		t.Fatalf("после филла позиция должна быть закрыта, got %d", got)
+	}
+	if br.sells != 0 {
+		t.Fatalf("новая продажа не должна уходить брокеру, sells=%d", br.sells)
+	}
+}
+
+// TestDedupeBuyPartialReplaceUsesRemaining проверяет, что замена частично
+// исполненной покупки уменьшает новый объем на уже исполненную часть.
+func TestDedupeBuyPartialReplaceUsesRemaining(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: true, Shares: 10, Filled: 5, Price: 100,
+		Status: statusPartial, OrderID: "bx-p1", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	skip, _ := eng.dedupeWorking(&act, 5)
+	if skip {
+		t.Fatal("более выгодная замена остатка должна создаваться")
+	}
+	if act.Shares != 5 {
+		t.Fatalf("новая заявка должна быть на остаток 5 шт, got %d", act.Shares)
+	}
+	if fb.cancels != 1 {
+		t.Fatalf("старая заявка должна быть отменена, cancels=%d", fb.cancels)
 	}
 }
 
@@ -397,6 +521,51 @@ func TestDedupeSellTopUp(t *testing.T) {
 	}
 }
 
+// TestDedupeSellPartialTopUpUsesRemaining проверяет, что при доборе продажи
+// учитывается уже исполненный объем, а не исходный размер старой заявки.
+func TestDedupeSellPartialTopUpUsesRemaining(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: false, Shares: 10, Filled: 8, Price: 100,
+		Status: statusPartial, OrderID: "sx-p1", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 99}
+	skip, _ := eng.dedupeWorking(&act, 10)
+	if skip {
+		t.Fatal("непокрытый остаток должен добираться")
+	}
+	if act.Shares != 8 {
+		t.Fatalf("добор должен быть по остатку 8 шт, got %d", act.Shares)
+	}
+	if fb.cancels != 0 {
+		t.Fatalf("старую (более выгодную) отменять не нужно, cancels=%d", fb.cancels)
+	}
+}
+
+// TestDedupeSellPartialCoverSkips проверяет, что покрытие определяется по остатку,
+// а не по исходному объему частично исполненной заявки.
+func TestDedupeSellPartialCoverSkips(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: false, Shares: 10, Filled: 2, Price: 100,
+		Status: statusPartial, OrderID: "sx-p1", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: false, Shares: 8, Price: 101}
+	skip, _ := eng.dedupeWorking(&act, 8)
+	if !skip {
+		t.Fatal("остаток 8 шт должен покрывать позицию 8 шт")
+	}
+	if fb.cancels != 0 {
+		t.Fatalf("покрывающую заявку отменять не нужно, cancels=%d", fb.cancels)
+	}
+}
+
 // TestDedupeSellReplaceBetter — продажа не покрывает позицию и новая выгоднее:
 // старую отменяем, новую создаём полным объёмом.
 
@@ -435,7 +604,8 @@ func TestDedupeNoWorking(t *testing.T) {
 
 func TestManualOrderPlacesViaBroker(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	rk := risk.New(risk.Config{TradeOnGap: true})
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
 
 	// Покупка через брокера и её отслеживание в списке движка.
 	if err := eng.ManualOrder(context.Background(), true, "SBER", 10, 100, "тест"); err != nil {
@@ -567,6 +737,208 @@ func TestPaperBrokerNoLiveQuote(t *testing.T) {
 	}
 }
 
+// partialThenFullBroker имитирует частичный филл при выставлении и финальное
+// исполнение при следующем опросе статуса.
+type partialThenFullBroker struct {
+	fakeBroker
+}
+
+func (b *partialThenFullBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
+	return &broker.Order{ID: "partial-full", Ticker: t, IsBuy: true,
+		Shares: s / 2, FilledShares: s / 2, Price: p, Status: broker.StatusPartial}, nil
+}
+
+func (b *partialThenFullBroker) OrderState(string) (*broker.OrderState, error) {
+	return &broker.OrderState{Status: broker.StatusFilled, FilledShares: 10, Price: 100}, nil
+}
+
+// shortWorkingBroker имитирует шорт-заявку, исполненную только при опросе статуса.
+type shortWorkingBroker struct {
+	fakeBroker
+}
+
+func (b *shortWorkingBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
+	return &broker.Order{ID: "short-later", Ticker: t, IsBuy: false,
+		Shares: s, FilledShares: 0, Price: p, Status: broker.StatusWorking}, nil
+}
+
+func (b *shortWorkingBroker) OrderState(string) (*broker.OrderState, error) {
+	return &broker.OrderState{Status: broker.StatusFilled, FilledShares: 5, Price: 100}, nil
+}
+
+// TestRefreshWorkingSetsCooldownForShortEntry проверяет, что отложенный филл
+// шорт-входа попадает в cooldown так же, как немедленный филл.
+func TestRefreshWorkingSetsCooldownForShortEntry(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &shortWorkingBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	if err := eng.place(context.Background(),
+		Action{Ticker: "SBER", Short: true, Shares: 5, Price: 100, Reason: "шорт"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := eng.lastTrade["SBER"]; ok {
+		t.Fatal("заявка еще в работе — cooldown ставить нельзя")
+	}
+	eng.refreshWorking(context.Background())
+	if _, ok := eng.lastTrade["SBER"]; !ok {
+		t.Fatal("исполненный шорт должен попасть в cooldown")
+	}
+}
+
+// canceledPartialBroker имитирует частичный филл и последующую отмену остатка.
+type canceledPartialBroker struct {
+	fakeBroker
+}
+
+func (b *canceledPartialBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
+	return &broker.Order{ID: "partial-cancel", Ticker: t, IsBuy: true,
+		Shares: s / 2, FilledShares: s / 2, Price: p, Status: broker.StatusPartial}, nil
+}
+
+func (b *canceledPartialBroker) OrderState(string) (*broker.OrderState, error) {
+	return &broker.OrderState{Status: "отменена", FilledShares: 8, Price: 100}, nil
+}
+
+// TestRefreshWorkingHandlesCanceledPartialFill проверяет, что после отмены заявки
+// уже исполненная часть учитывается, а заявка не остается «в работе».
+func TestRefreshWorkingHandlesCanceledPartialFill(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &canceledPartialBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	if err := eng.place(context.Background(),
+		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eng.refreshWorking(context.Background())
+	orders := eng.Orders()
+	if len(orders) != 1 || orders[0].Status != statusCanceled || orders[0].Filled != 8 {
+		t.Fatalf("частично исполненная отмена обработана неверно: %+v", orders)
+	}
+	if got := eng.ledger["SBER"].qty; got != 8 {
+		t.Fatalf("после филла перед отменой должно быть 8 шт, got %d", got)
+	}
+}
+
+// canceledInitialPartialBroker имитирует ответ брокера «отменена» с уже
+// исполненными 8 шт из 10: такой филл нельзя потерять на этапе place.
+type canceledInitialPartialBroker struct {
+	fakeBroker
+}
+
+func (b *canceledInitialPartialBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
+	return &broker.Order{ID: "cancel-partial", Ticker: t, IsBuy: true,
+		Shares: s, FilledShares: 8, Price: p, Status: "отменена"}, nil
+}
+
+func TestPlaceAppliesFillBeforeCancellation(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &canceledInitialPartialBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	if err := eng.place(context.Background(),
+		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	orders := eng.Orders()
+	if len(orders) != 1 || orders[0].Status != statusCanceled || orders[0].Filled != 8 {
+		t.Fatalf("филл перед отменой должен быть учтен: %+v", orders)
+	}
+	if got := eng.ledger["SBER"].qty; got != 8 {
+		t.Fatalf("в леджере должно быть 8 шт, got %d", got)
+	}
+}
+
+// protectRaceBroker имитирует защитную продажу, которая полностью исполнилась
+// между refreshWorking и отменой перед обычным выходом.
+type protectRaceBroker struct {
+	fakeBroker
+}
+
+func (b *protectRaceBroker) CancelOrder(string) error { return nil }
+
+func (b *protectRaceBroker) OrderState(string) (*broker.OrderState, error) {
+	return &broker.OrderState{Status: broker.StatusFilled, FilledShares: 10, Price: 100}, nil
+}
+
+func TestPlaceSkipsExitClosedByProtect(t *testing.T) {
+	br := &protectRaceBroker{}
+	eng := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.01}, br, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100, entryTime: time.Now()}
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "protect", Ticker: "SBER", IsBuy: false, Shares: 10, Price: 101,
+		Status: statusWorking, OrderID: "protect", Protect: true,
+	})
+	if err := eng.place(context.Background(),
+		Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 100, Reason: "стоп"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Защитная продажа закрыла 10 шт; повторная продажа не должна уходить брокеру.
+	if br.sells != 0 {
+		t.Fatalf("повторный выход не должен выставляться, sells=%d", br.sells)
+	}
+	if got := eng.ledger["SBER"].qty; got != 0 {
+		t.Fatalf("после защитного филла должно быть 0 шт, got %d", got)
+	}
+}
+
+// TestReservedUsesRemainingPartialShares проверяет, что частично исполненная
+// заявка резервирует только еще не исполненный остаток.
+func TestReservedUsesRemainingPartialShares(t *testing.T) {
+	fb := &fakeBroker{working: []broker.Order{
+		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 20, FilledShares: 10,
+			Price: 100, Status: broker.StatusWorking},
+	}}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if err := eng.SyncWorking(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.Reserved(); got != 1000 {
+		t.Fatalf("резерв должен быть по остатку 10 шт = 1000, got %.2f", got)
+	}
+}
+
+// TestRefreshWorkingAppliesOnlyRemainingPartialFill защищает от двойного учета
+// частичного исполнения: 5 шт применяются сразу, затем только недостающие 5 шт.
+func TestRefreshWorkingAppliesOnlyRemainingPartialFill(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &partialThenFullBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	if err := eng.place(context.Background(),
+		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.ledger["SBER"].qty; got != 5 {
+		t.Fatalf("после частичного филла должно быть 5 шт, got %d", got)
+	}
+	eng.refreshWorking(context.Background())
+	if got := eng.ledger["SBER"].qty; got != 10 {
+		t.Fatalf("после финального филла должно быть 10 шт, got %d", got)
+	}
+	orders := eng.Orders()
+	if len(orders) != 1 || orders[0].Filled != 10 || orders[0].Shares != 10 {
+		t.Fatalf("счетчик филла должен быть закрыт, got %+v", orders)
+	}
+}
+
+// TestPaperMarketExitUsesLastPrice проверяет, что рыночная защитная продажа (Price=0)
+// в paper-брокере исполняется по последней расчетной цене, а не падает из-за price<=0.
+func TestPaperMarketExitUsesLastPrice(t *testing.T) {
+	pf := newTestPortfolio(t)
+	if err := pf.Buy("SBER", 5, 100); err != nil {
+		t.Fatal(err)
+	}
+	pb := &paperBroker{pf: pf}
+	eng := NewEngine(EngineConfig{}, pb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.prevPrice["SBER"] = 110
+	eng.mu.Unlock()
+	if err := eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 5}, nil); err != nil {
+		t.Fatalf("рыночный выход в paper не должен падать: %v", err)
+	}
+	if pf.Held("SBER") != 0 {
+		t.Fatalf("позиция должна быть закрыта, held=%d", pf.Held("SBER"))
+	}
+	if got := pf.GetDeposit(); got != 100_050 {
+		t.Fatalf("капитал после продажи = %.2f, ожидали 100550", got)
+	}
+}
+
 // TestErrStreakDisabledWhenZero — MaxOrderErrors=0 отключает защиту: ошибки
 // не ведут к паузе входов.
 
@@ -583,3 +955,201 @@ func TestErrStreakDisabledWhenZero(t *testing.T) {
 }
 
 // ————— Защита выхода по развороту сигнала только в прибыли (StockHero) —————
+
+// partialBuyBroker имитирует частичное исполнение покупки: заявку на 10 шт
+// брокер исполняет на 5 шт.
+type partialBuyBroker struct{ fakeBroker }
+
+func (b *partialBuyBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
+	b.buys++
+	return &broker.Order{ID: "partial", Ticker: t, IsBuy: true, Shares: s / 2, Price: p,
+		Status: broker.StatusPartial}, nil
+}
+
+// TestPlaceScalesCommissionToPartialFill проверяет, что комиссия заявки относится
+// к фактически исполненному объёму, а не к исходному количеству.
+func TestPlaceScalesCommissionToPartialFill(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatalf("trades.NewStore: %v", err)
+	}
+	fb := &partialBuyBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil,
+		execution.CostModel{CommissionPct: 0.0005}, false)
+	eng.SetTrades(sts)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil)
+	eng.applyFill("SBER", false, 5, 110, execution.CostModel{CommissionPct: 0.0005}.Commission(110*5), "выход", "", nil, time.Now())
+
+	all, err := sts.All()
+	if err != nil {
+		t.Fatalf("sts.All: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("ожидали одну закрытую сделку, got %d", len(all))
+	}
+	want := 50 - execution.CostModel{CommissionPct: 0.0005}.Commission(100*5) -
+		execution.CostModel{CommissionPct: 0.0005}.Commission(110*5)
+	if diff := math.Abs(all[0].PnL - want); diff > 1e-9 {
+		t.Fatalf("P/L частичного филла = %.4f, ожидали %.4f", all[0].PnL, want)
+	}
+}
+
+// TestDedupeShortCoverReplaceUsesFullPosition проверяет, что при замене выгодной
+// покупкой-покрытием маленькая старая заявка не ужимает выкуп всего шорта.
+func TestDedupeShortCoverReplaceUsesFullPosition(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 102, entryTime: time.Now()}
+	addWorking(eng, "p1", "SBER", true, 4, 103)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 101}
+	skip, _ := eng.dedupeWorking(&act, -10)
+	if skip {
+		t.Fatal("покрытие шорта должно заменять старую заявку")
+	}
+	if act.Shares != 10 {
+		t.Fatalf("выкуп должен закрыть весь шорт 10 шт, got %d", act.Shares)
+	}
+}
+
+// TestDedupeShortCoverPartialReplaceUsesRemaining проверяет, что уже исполненная
+// часть старой покупки-покрытия не дублируется при замене.
+func TestDedupeShortCoverPartialReplaceUsesRemaining(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 102, entryTime: time.Now()}
+	// Четыре штуки уже куплены для покрытия: леджер и счетчик филла согласованы.
+	eng.applyFill("SBER", true, 4, 103, 0, "покрытие", "", nil, time.Now())
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: true, Shares: 10, Filled: 4, Price: 103,
+		Status: statusPartial, OrderID: "bx-p1", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 101}
+	skip, _ := eng.dedupeWorking(&act, -10)
+	if skip {
+		t.Fatal("остаток покрытия должен заменяться")
+	}
+	if act.Shares != 6 {
+		t.Fatalf("после частичного филла нужно покрыть 6 шт, got %d", act.Shares)
+	}
+}
+
+// TestProposeKeepsStrategyForConfirm проверяет, что стратегия и вектор сил,
+// зафиксированные в ручной рекомендации, доходят до исполненной заявки и сделки.
+func TestProposeKeepsStrategyForConfirm(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "trades")
+	store, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(store)
+	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100,
+		Strategy: "пробой", Strats: []float64{0.8, -0.1}, Reason: "тест"})
+	po := eng.PendingOrders()[0]
+	if po.Strategy != "пробой" || len(po.Strats) != 2 {
+		t.Fatalf("стратегия заявки потеряна: %+v", po)
+	}
+	if err := eng.Confirm(context.Background(), po.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Закрываем открытый лонг: сделка должна сохранить стратегию из подтвержденного входа.
+	eng.applyFill("SBER", false, 10, 100, 0, "выход", "", nil, time.Now())
+	all, err := store.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ожидали одну сделку, got %v (%v)", all, err)
+	}
+	if all[0].Strategy != "пробой" || len(all[0].EntryStrats) != 2 {
+		t.Fatalf("стратегия сделки потеряна: %+v", all[0])
+	}
+}
+
+// TestDedupeShortTopUpReplaceKeepsNewSize проверяет, что приращение короткой
+// позиции не превращается в ее покрытие при замене частично исполненной продажи.
+func TestDedupeShortTopUpReplaceKeepsNewSize(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 100, entryTime: time.Now()}
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Filled: 4,
+		Price: 100, Status: statusPartial, OrderID: "sx-p1", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 102}
+	skip, _ := eng.dedupeWorking(&act, -10)
+	if skip {
+		t.Fatal("более выгодная продажа должна заменять старую")
+	}
+	if act.Shares != 10 {
+		t.Fatalf("новое наращивание шорта должно остаться 10 шт, got %d", act.Shares)
+	}
+}
+
+// TestManualEntryRespectsRiskHalt проверяет, что ручная покупка не может обойти
+// дневной circuit breaker, а выход из позиции продолжает работать.
+func TestManualEntryRespectsRiskHalt(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.rk.Update(100_000, time.Now())
+	eng.rk.Update(96_000, time.Now())
+	if err := eng.ManualOrder(context.Background(), true, "SBER", 1, 100, "ручной вход"); err == nil {
+		t.Fatal("ручной вход при halted должен блокироваться")
+	}
+	eng.ledger["SBER"] = &ledgerPos{qty: 1, opened: 1, avg: 100, entryTime: time.Now()}
+	if err := eng.ManualOrder(context.Background(), false, "SBER", 1, 100, "ручной выход"); err != nil {
+		t.Fatalf("ручной выход не должен блокироваться: %v", err)
+	}
+}
+
+// TestManualShortRequiresShortEnabled проверяет, что продажа без позиции не может
+// случайно открыть шорт при выключенной марже.
+func TestManualShortRequiresShortEnabled(t *testing.T) {
+	fb := &fakeBroker{}
+	rk := risk.New(risk.Config{TradeOnGap: true})
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	if err := eng.ManualOrder(context.Background(), false, "SBER", 1, 100, "ручная продажа"); err == nil {
+		t.Fatal("шорт при выключенной марже должен блокироваться")
+	}
+	eng.SetShort(true)
+	if err := eng.ManualOrder(context.Background(), false, "SBER", 1, 100, "ручной шорт"); err != nil {
+		t.Fatalf("разрешенный шорт не должен блокироваться: %v", err)
+	}
+	orders := eng.Orders()
+	if len(orders) == 0 || !orders[len(orders)-1].Short {
+		t.Fatalf("разрешенный ручной шорт должен быть помечен Short: %+v", orders)
+	}
+}
+
+// TestShortLeverageUsesRiskEngineConfig проверяет единый источник истины по плечу
+// шорта: если риск-движку передали 2×, резерв и расчет должны видеть то же плечо.
+func TestShortLeverageUsesRiskEngineConfig(t *testing.T) {
+	rk := risk.New(risk.Config{ShortLeverage: 2})
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	if got := eng.ShortLeverage(); got != 2 {
+		t.Fatalf("плечо из риск-движка = %g, ожидали 2", got)
+	}
+}
+
+// TestDedupeShortCoverTopUpUsesRemaining проверяет добор покупки, если активная
+// заявка покрывает только часть шорта, а новая цена не выгоднее.
+func TestDedupeShortCoverTopUpUsesRemaining(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 100, entryTime: time.Now()}
+	addWorking(eng, "p1", "SBER", true, 4, 99)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100}
+	skip, _ := eng.dedupeWorking(&act, -10)
+	if skip {
+		t.Fatal("частично покрывающую заявку нужно дополнять")
+	}
+	if act.Shares != 6 {
+		t.Fatalf("добор покрытия должен быть 6 шт, got %d", act.Shares)
+	}
+	if fb.cancels != 0 {
+		t.Fatalf("старую заявку отменять не нужно, cancels=%d", fb.cancels)
+	}
+}

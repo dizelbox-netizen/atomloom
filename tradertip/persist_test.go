@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"tradertip/internal/execution"
+	"tradertip/internal/risk"
 	"tradertip/internal/trades"
 )
 
@@ -40,14 +41,16 @@ func TestSaveEngineStateRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine_state.json")
 	st := engineStateJSON{
 		Ledger: map[string]ledgerPosJSON{
-			"SBER": {Qty: 10, Opened: 10, Avg: 100.5, Realized: 5.5,
+			"SBER": {Qty: 10, Opened: 10, Avg: 100.5, Realized: 5.5, Commission: 0.75,
 				EntryInd: []float64{1, 2}, EntryVol: 0.03, EntryRegime: "тренд",
-				EntryNews: []float64{0.1, 0}, EntryTime: time.Now()},
+				EntryNews: []float64{0.1, 0}, EntryStrats: []float64{0.4, -0.2},
+				EntryStrat: "пробой", EntryTime: time.Now()},
 		},
 		Stops:      map[string]float64{"SBER": 99},
 		ShortStops: map[string]float64{},
 		Scaled:     []string{"SBER"},
 		LastTrade:  map[string]time.Time{"GAZP": time.Now().Add(-time.Hour)},
+		LastLoss:   map[string]time.Time{"GAZP": time.Now().Add(-time.Minute)},
 		Adaptive: &adaptiveStateJSON{
 			LossStreak: 2, Wins: 3, Losses: 2,
 			Tickers: map[string]tickerStatJSON{"GAZP": {N: 5, Wins: 3, Pnl: 10}},
@@ -67,7 +70,8 @@ func TestSaveEngineStateRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatal("нет позиции SBER после восстановления")
 	}
-	if lp.Qty != 10 || lp.Avg != 100.5 || lp.Realized != 5.5 || len(lp.EntryInd) != 2 {
+	if lp.Qty != 10 || lp.Avg != 100.5 || lp.Realized != 5.5 || lp.Commission != 0.75 ||
+		len(lp.EntryInd) != 2 || len(lp.EntryStrats) != 2 || lp.EntryStrat != "пробой" {
 		t.Fatalf("неверная позиция после восстановления: %+v", lp)
 	}
 	if got.Stops["SBER"] != 99 {
@@ -78,6 +82,9 @@ func TestSaveEngineStateRoundTrip(t *testing.T) {
 	}
 	if _, ok := got.LastTrade["GAZP"]; !ok {
 		t.Fatal("нет lastTrade GAZP")
+	}
+	if _, ok := got.LastLoss["GAZP"]; !ok {
+		t.Fatal("нет lastLoss GAZP")
 	}
 	if got.Adaptive == nil || got.Adaptive.LossStreak != 2 {
 		t.Fatalf("неверная статистика адаптации: %+v", got.Adaptive)
@@ -110,12 +117,16 @@ func TestEngineRestoreStateIntegration(t *testing.T) {
 
 	e := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
 	e.SetStatePath(path)
+	e.rk.Update(100_000, time.Date(2026, 9, 12, 11, 0, 0, 0, risk.MSK))
+	e.rk.Update(97_000, time.Date(2026, 9, 12, 12, 0, 0, 0, risk.MSK)) // просадка 3%
 	e.mu.Lock()
 	e.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100.5, realized: 5.5,
-		entryInd: []float64{1, 2}, entryRegime: "боковик"}
+		commission: 0.75, entryInd: []float64{1, 2}, entryRegime: "боковик",
+		entryStrats: []float64{0.4, -0.2}, entryStrat: "пробой"}
 	e.stops["SBER"] = 99
 	e.scaled["SBER"] = true
 	e.lastTrade["GAZP"] = time.Now().Add(-time.Minute)
+	e.lastLoss["GAZP"] = time.Now().Add(-time.Minute)
 	e.mu.Unlock()
 	e.saveState()
 
@@ -123,6 +134,9 @@ func TestEngineRestoreStateIntegration(t *testing.T) {
 	e2 := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
 	e2.SetStatePath(path)
 	e2.RestoreState()
+	if st := e2.rk.State(); !st.Halted {
+		t.Fatalf("дневной circuit breaker не восстановлен: %+v", st)
+	}
 
 	e2.mu.Lock()
 	lp := e2.ledger["SBER"]
@@ -130,7 +144,8 @@ func TestEngineRestoreStateIntegration(t *testing.T) {
 		e2.mu.Unlock()
 		t.Fatal("позиция SBER не восстановлена")
 	}
-	if lp.qty != 10 || lp.avg != 100.5 || lp.realized != 5.5 || len(lp.entryInd) != 2 {
+	if lp.qty != 10 || lp.avg != 100.5 || lp.realized != 5.5 || lp.commission != 0.75 ||
+		len(lp.entryInd) != 2 || len(lp.entryStrats) != 2 || lp.entryStrat != "пробой" {
 		e2.mu.Unlock()
 		t.Fatalf("неверная восстановленная позиция: %+v", lp)
 	}
@@ -145,6 +160,10 @@ func TestEngineRestoreStateIntegration(t *testing.T) {
 	if _, ok := e2.lastTrade["GAZP"]; !ok {
 		e2.mu.Unlock()
 		t.Fatal("lastTrade GAZP не восстановлен")
+	}
+	if _, ok := e2.lastLoss["GAZP"]; !ok {
+		e2.mu.Unlock()
+		t.Fatal("lastLoss GAZP не восстановлен")
 	}
 	e2.mu.Unlock()
 }

@@ -33,6 +33,28 @@ func protectOrder(e *Engine, ticker string) *PendingOrder {
 	return p
 }
 
+// TestEnsureProtectsSkipsPartiallyFilledCover проверяет, что активная защитная
+// продажа, частично исполнившаяся на весь текущий лонг, не дублируется.
+func TestEnsureProtectsSkipsPartiallyFilledCover(t *testing.T) {
+	// Нулевой Tinkoff нужен только для гейта protectActive; сетевые методы в этом
+	// сценарии не вызываются, потому что покрытие уже закрывает текущую позицию.
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015},
+		&broker.Tinkoff{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["SBER"] = &ledgerPos{qty: 5, avg: 100}
+	e.mu.Lock()
+	e.nextOrdID++
+	e.pending = append(e.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: false, Shares: 5, Filled: 5, Price: 101.5,
+		Status: statusPartial, OrderID: "protect-1", Protect: true, Updated: time.Now(),
+	})
+	e.mu.Unlock()
+	e.ensureProtects()
+	orders := e.Orders()
+	if len(orders) != 1 || orders[0].Status != statusPartial {
+		t.Fatalf("защита не должна дублироваться: %+v", orders)
+	}
+}
+
 func TestProtectTarget(t *testing.T) {
 	e := mkProtectEngine()
 	if got := e.protectTarget(100); math.Abs(got-101.5) > 1e-9 {

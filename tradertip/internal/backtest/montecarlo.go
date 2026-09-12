@@ -24,9 +24,17 @@ func MonteCarlo(trades []Trade, initial float64, n int, ruinFrac float64, seed i
 		return rep
 	}
 	rng := rand.New(rand.NewSource(seed))
-	rets := make([]float64, len(trades))
+	type mcTrade struct {
+		ret    float64
+		weight float64
+	}
+	tradesMC := make([]mcTrade, len(trades))
 	for i, tr := range trades {
-		rets[i] = tr.ReturnPct / 100 // в доли
+		weight := tr.Margin / initial
+		if weight <= 0 {
+			weight = 1 // совместимость со старыми сделками без размера позиции
+		}
+		tradesMC[i] = mcTrade{ret: tr.ReturnPct / 100, weight: weight}
 	}
 	dd := make([]float64, 0, n)
 	finalMult := make([]float64, 0, n)
@@ -35,8 +43,17 @@ func MonteCarlo(trades []Trade, initial float64, n int, ruinFrac float64, seed i
 		eq := 1.0
 		peak := 1.0
 		maxD := 0.0
-		for range rets {
-			eq *= 1 + rets[rng.Intn(len(rets))]
+		for range tradesMC {
+			tr := tradesMC[rng.Intn(len(tradesMC))]
+			eq *= 1 + tr.ret*tr.weight
+			if eq <= 0 {
+				// Отрицательный капитал в реальном счете невозможен: это слив.
+				eq = 0
+				if maxD < 1 {
+					maxD = 1
+				}
+				break
+			}
 			if eq > peak {
 				peak = eq
 			}

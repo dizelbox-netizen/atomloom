@@ -28,16 +28,22 @@ type mlp struct {
 	B2 float64               // смещение выхода
 }
 
+// modelSeed — фиксированная инициализация MLP. Советчик должен быть
+// воспроизводимым: одинаковая история сделок должна давать одинаковую модель,
+// а тесты не должны зависеть от глобального состояния math/rand.
+const modelSeed = 20260911
+
 // newMLP инициализирует веса малыми случайными значениями (Xavier-подобно).
 func newMLP() *mlp {
 	m := &mlp{}
+	rng := rand.New(rand.NewSource(modelSeed))
 	fan := float64(NIn)
 	for i := 0; i < nHidden; i++ {
 		for j := 0; j < NIn; j++ {
-			m.W1[i][j] = (rand.Float64()*2 - 1) / math.Sqrt(fan)
+			m.W1[i][j] = (rng.Float64()*2 - 1) / math.Sqrt(fan)
 		}
-		m.B1[i] = (rand.Float64()*2 - 1) / math.Sqrt(fan)
-		m.W2[i] = (rand.Float64()*2 - 1) / math.Sqrt(float64(nHidden))
+		m.B1[i] = (rng.Float64()*2 - 1) / math.Sqrt(fan)
+		m.W2[i] = (rng.Float64()*2 - 1) / math.Sqrt(float64(nHidden))
 	}
 	return m
 }

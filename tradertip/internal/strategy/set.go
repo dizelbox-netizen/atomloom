@@ -13,6 +13,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Result — результат оценки одной стратегии по свечам.
@@ -47,6 +48,7 @@ type SetConfig struct {
 
 // Set — набор стратегий в фиксированном порядке (первая — «композит»).
 type Set struct {
+	mu        sync.RWMutex // защита mutable-состояния «пробоя-ретеста» при web+trade
 	list      []NamedStrategy
 	enabled   map[string]bool // nil — все включены
 	composite *Composite      // ссылка на композит для Components/ComponentsMap
@@ -121,7 +123,9 @@ func NewSet(cfg SetConfig) *Set {
 // только в первые 30 минут торговой сессии (по закрытию вчерашнего дня), вне окна — Hold.
 func (s *Set) SetBreakoutWindow(on bool) {
 	if s.breakout != nil {
+		s.mu.Lock()
 		s.breakout.Disabled = !on
+		s.mu.Unlock()
 	}
 }
 
@@ -144,7 +148,7 @@ func NameSet() []string {
 func (s *Set) EvaluateAll(cs []Candle) []Result {
 	out := make([]Result, len(s.list))
 	for i, st := range s.list {
-		out[i] = st.Evaluate(cs)
+		out[i] = s.evaluate(st, cs)
 	}
 	return out
 }
@@ -157,9 +161,11 @@ func (s *Set) EvaluateAllMTF(work []Candle, bias MTFCandles) []Result {
 	bias.Working = work
 	for i, st := range s.list {
 		if m, ok := st.(MTFStrategy); ok && len(bias.Daily)+len(bias.M15)+len(bias.M5) > 0 {
+			s.mu.RLock()
 			out[i] = m.EvaluateMTF(bias)
+			s.mu.RUnlock()
 		} else {
-			out[i] = st.Evaluate(work)
+			out[i] = s.evaluate(st, work)
 		}
 	}
 	return out
@@ -212,34 +218,33 @@ func (s *Set) ScoreMapFrom(rs []Result) map[string]float64 {
 	return m
 }
 
+// FiredMap возвращает карту «имя стратегии → подал ли она сигнал» для текущего бара.
+// Нужна движку для конфликт-вето: ненулевой балл стратегии в Hold — это сила тренда,
+// а не противоположная рекомендация, и вход блокировать нельзя.
+func (s *Set) FiredMap(cs []Candle) map[string]bool {
+	return s.FiredMapFrom(s.EvaluateAll(cs))
+}
+
+// FiredMapFrom переводит готовые результаты в карту сработавших стратегий.
+func (s *Set) FiredMapFrom(rs []Result) map[string]bool {
+	m := make(map[string]bool, len(rs))
+	for _, r := range rs {
+		m[r.Name] = r.Fired
+	}
+	return m
+}
+
 // Scores возвращает силу каждой стратегии набора в стабильном порядке defaultOrder
 // (признаковый вектор для самообучаемой модели). Отключённые стратегии дают 0 —
 // размер вектора всегда NStrategies.
 func (s *Set) Scores(cs []Candle) []float64 {
-	out := make([]float64, NStrategies)
-	if len(s.list) == 0 {
-		return out
-	}
-	byName := make(map[string]float64, len(s.list))
-	for _, st := range s.list {
-		byName[st.Name()] = st.Evaluate(cs).Score
-	}
-	for i, name := range defaultOrder {
-		if v, ok := byName[name]; ok {
-			out[i] = v
-		}
-	}
-	return out
+	return s.ScoresFrom(s.EvaluateAll(cs))
 }
 
 // ScoreMap возвращает силу каждой включённой стратегии как карту «имя → балл»
 // (для UI-чипов и debug-лога).
 func (s *Set) ScoreMap(cs []Candle) map[string]float64 {
-	m := make(map[string]float64, len(s.list))
-	for _, st := range s.list {
-		m[st.Name()] = st.Evaluate(cs).Score
-	}
-	return m
+	return s.ScoreMapFrom(s.EvaluateAll(cs))
 }
 
 // Components возвращает 14 значений композита (признаки модели) — в порядке
@@ -258,7 +263,7 @@ func (s *Set) ComponentsMap(cs []Candle) map[string]float64 {
 // Buy и Sell берётся сторона с большей |Score| (равенство → Hold). Reason — список
 // сработавших стратегий с деталями.
 func (s *Set) SignalCandles(cs []Candle) (Signal, string) {
-	sig, _, reason := s.aggregate(s.EvaluateAll(cs))
+	sig, reason, _ := s.EvaluateCandles(cs)
 	return sig, reason
 }
 
@@ -266,31 +271,48 @@ func (s *Set) SignalCandles(cs []Candle) (Signal, string) {
 // сработавшей стратегии со своим знаком; если ни одна не сработала — среднее
 // по всем (нейтральный «держать»).
 func (s *Set) ScoreCandles(cs []Candle) float64 {
-	_, score, _ := s.aggregate(s.EvaluateAll(cs))
+	_, _, score := s.EvaluateCandles(cs)
 	return score
+}
+
+// EvaluateCandles — единая точка для CandleEvaluated: один проход по набору
+// гарантирует, что сигнал и балл получены из одного и того же состояния стратегий.
+func (s *Set) EvaluateCandles(cs []Candle) (Signal, string, float64) {
+	sig, score, reason := s.AggregateFrom(s.EvaluateAll(cs))
+	return sig, reason, score
+}
+
+// AggregateFrom — чистая агрегация готовых результатов; позволяет считать набор
+// один раз и переиспользовать rs для модели/UI/уровней стратегии.
+func (s *Set) AggregateFrom(rs []Result) (Signal, float64, string) {
+	return s.aggregate(rs)
 }
 
 // Winning возвращает имя сильнейшей сработавшей стратегии («», если ни одна не сработала).
 // Используется для записи в аналитику и Trade.Strategy.
 func (s *Set) Winning(cs []Candle) string {
-	rs := s.EvaluateAll(cs)
-	best, bestAbs := "", 0.0
-	for _, r := range rs {
-		if !r.Fired {
-			continue
-		}
-		if a := math.Abs(r.Score); a > bestAbs {
-			best, bestAbs = r.Name, a
-		}
-	}
-	return best
+	return s.WinningFrom(s.EvaluateAll(cs))
+}
+
+// evaluate читает общее состояние набора под RLock: несколько горутин (автотрейдер
+// и дашборд) могут одновременно считать один и тот же ind.
+func (s *Set) evaluate(st NamedStrategy, cs []Candle) Result {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return st.Evaluate(cs)
 }
 
 // SignalLevels возвращает явные ориентиры (тейк-профит, стоп-лосс) сильнейшей
 // сработавшей стратегии — той же, что выбирает Winning. Если ни одна стратегия не
 // задала уровней (TP/SL == 0), возвращает (0, 0): движок использует общий расчёт.
 func (s *Set) SignalLevels(cs []Candle) (tp, sl float64) {
-	rs := s.EvaluateAll(cs)
+	return s.SignalLevelsFrom(s.EvaluateAll(cs))
+}
+
+// SignalLevelsFrom — чистая версия SignalLevels для уже посчитанных результатов.
+// Важно использовать ровно тот же rs, из которого собран сигнал: при MTF-пути
+// уровни «канала» иначе могут прийти от другого прохода по обычным свечам.
+func (s *Set) SignalLevelsFrom(rs []Result) (tp, sl float64) {
 	bestAbs := 0.0
 	for _, r := range rs {
 		if !r.Fired {

@@ -1,18 +1,14 @@
-// Режим аудита (--audit): прогоняет реальные данные за последнюю неделю через все
-// 4 блока программы по наиболее ликвидным бумагам, проверяет корректность вычислений
-// рекомендаций и самообучения обеих нейросетей и формирует подробный отчёт (markdown).
+// Режим аудита (--audit): прогоняет реальные данные за настраиваемый период через
+// все 4 блока программы по наиболее ликвидным бумагам, проверяет корректность
+// вычислений рекомендаций и самообучения нейросетей, формирует отчёт (markdown).
 //
 // Что делает:
-//  1. Скачивает неделю часовых свечей MOEX по рабочему списку бумаг.
-//  2. Отбирает топ-50 наиболее ликвидных (по суммарному недельному объёму торгов) —
-//     это самостоятельная проверка «реальности» данных.
-//  3. Блок 1 (рекомендации): считает композитный балл/сигнал и вектор индикаторов
-//     для каждой бумаги (baseQuote → strategy.Composite).
-//  4. Формирует историю закрытых сделок недели синтетическим прогоном правил движка
-//     (вход по композиту, выход по сигналу/горизонту) — на ней самообучаются НС.
-//  5. Блок 2 (модель сделок) и Блок 4 (новостная сеть) обучаются на этих сделках,
-//     затем считается их смещение (Bias) по каждой бумаге и проверяется диапазон/NaN.
-//  6. Блок 3 (индексатор) — реальный сбор новостей из агрегаторов (если сеть доступна).
+//  1. Скачивает свечи MOEX по встроенному списку бумаг за заданное число дней.
+//  2. Отбирает топ-N по обороту (volume×close) — проверка «реальности» данных.
+//  3. Блок 1 (рекомендации): считает композитный балл/сигнал и вектор индикаторов.
+//  4. Формирует историю закрытых сделок синтетическим прогоном правил движка.
+//  5. Блок 2 (модель сделок) и Блок 4 (новостная сеть) обучаются на этих сделках.
+//  6. Блок 3 (индексатор) — реальный сбор новостей из агрегаторов.
 package main
 
 import (
@@ -41,7 +37,7 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	start := time.Now()
 	rep := &auditReport{PeriodDays: days, TopN: topN, Interval: interval}
 
-	// Пул аудита — полный встроенный список «100 наиболее ликвидных» из stocks.go.
+	// Пул аудита — полный встроенный список ликвидных бумаг из stocks.go.
 	// config.json может быть урезанным рабочим подмножеством (например 80 бумаг),
 	// поэтому для аудита берутся все 100 курируемых компаний.
 	stocks := defaultStocks
@@ -57,7 +53,7 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	// сделок аудита используем отдельный композит (эвристика входа модели).
 	set := strategy.NewSet(strategy.SetConfig{})
 
-	// 1–2. Свечи за период + отбор топ-N по суммарному объёму торгов.
+	// 1–2. Свечи за период + отбор топ-N по обороту.
 	from := time.Now().AddDate(0, 0, -days)
 	auditStocks, successes, fetchErr := auditFetch(ctx, client, stocks, from, time.Now(), interval, topN)
 	if len(auditStocks) == 0 {
@@ -152,19 +148,31 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	return 0
 }
 
-// auditStock — бумага и её свечи за неделю.
+// auditStock — бумага и её свечи за период.
 type auditStock struct {
-	s       Stock
-	candles []moex.Candle
-	volume  int64 // суммарный недельный объём торгов (прокси ликвидности)
+	s        Stock
+	candles  []moex.Candle
+	turnover float64 // суммарный оборот volume×close — объективная прокси ликвидности
 }
 
 // auditFetch скачивает свечи заданного интервала за период по всем бумагам и
-// возвращает ТОП-N по суммарному объёму торгов (прокси ликвидности). Бумаги без
-// данных пропускаются; клиент MOEX сам пагинирует (>500 свечей запрос).
+// возвращает ТОП-N по обороту (volume×close). Объём в штуках завышает копеечные
+// бумаги и делает «топ ликвидности» нерепрезентативным для торговли; оборот
+// отражает реальный капитал, который можно прокрутить без экстремального влияния
+// на цену. Бумаги без данных пропускаются; клиент MOEX сам пагинирует запросы.
 func auditFetch(ctx context.Context, client *moex.Client, stocks []Stock, from, till time.Time, interval, topN int) ([]auditStock, int, string) {
+	rows, errs := auditRank(ctx, client, stocks, from, till, interval)
+	successes := len(rows)
+	if topN > 0 && len(rows) > topN {
+		rows = rows[:topN]
+	}
+	return rows, successes, errs
+}
+
+// auditRank загружает свечи и сортирует бумаги по обороту. Ошибки собираются в
+// строку, но не прерывают выборку: аудит должен работать при частичных сбоях API.
+func auditRank(ctx context.Context, client *moex.Client, stocks []Stock, from, till time.Time, interval int) ([]auditStock, string) {
 	var rows []auditStock
-	successes := 0
 	var errs []string
 	for _, s := range stocks {
 		candles, err := client.Candles(ctx, s.Ticker, interval, from, till)
@@ -175,19 +183,25 @@ func auditFetch(ctx context.Context, client *moex.Client, stocks []Stock, from, 
 		if len(candles) == 0 {
 			continue
 		}
-		var vol int64
+		turnover := 0.0
 		for _, c := range candles {
-			vol += int64(c.Volume)
+			if c.Close > 0 {
+				turnover += c.Close * float64(c.Volume)
+			}
 		}
-		rows = append(rows, auditStock{s: s, candles: candles, volume: vol})
-		successes++
+		if turnover <= 0 {
+			continue // нет достоверной цены/оборота — бумага не пригодна для оценки ликвидности
+		}
+		rows = append(rows, auditStock{s: s, candles: candles, turnover: turnover})
 	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].volume > rows[j].volume })
-	if len(rows) > topN {
-		rows = rows[:topN]
-	}
-	// Объединяем ошибки в одну строку (без утечки токенов — их здесь нет).
-	return rows, successes, strings.Join(errs, "; ")
+	rankAuditStocks(rows)
+	return rows, strings.Join(errs, "; ")
+}
+
+// rankAuditStocks сортирует загруженные бумаги по обороту. Функция выделена, чтобы
+// правило «оборот, а не штуки» можно было покрыть unit-тестом без сети.
+func rankAuditStocks(rows []auditStock) {
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].turnover > rows[j].turnover })
 }
 
 // closesOf возвращает ряд цен закрытия свечей MOEX.
@@ -311,12 +325,10 @@ func auditModel(an *model.Analyzer, quotes []Quote, all []trades.Trade) (map[str
 	biases := make(map[string]float64, len(quotes))
 	// Обучаем на синтетических сделках недели (статистика + нейросеть).
 	if len(all) > 0 {
+		// Rebuild уже сортирует сделки по времени и обучает сеть в expanding-window
+		// режиме. Повторный Learn здесь удваивал и сделки, и обучение, из-за чего
+		// аудит сообщал вдвое больше сделок, чем реально сгенерировано.
 		an.Rebuild(all)
-		for _, t := range all {
-			an.Learn(t, model.Features{Ticker: t.Ticker, Ind: t.Ind, Vol: t.Vol, Regime: t.Regime,
-				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
-				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown})
-		}
 	}
 	issues := 0
 	for _, q := range quotes {
@@ -338,8 +350,10 @@ func biasModel(an *model.Analyzer, q Quote) (float64, bool) {
 	b := an.Bias(model.Features{
 		Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
 		Regime: q.Regime, Weekday: time.Now().Weekday(),
-		Rvol: q.RVOL, DropPct: q.DropPct,
+		IsShort: q.Raw == strategy.Sell,
+		Rvol:    q.RVOL, DropPct: q.DropPct,
 		TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
+		Strats: q.Strats,
 	})
 	if math.IsNaN(b) || b < -1 || b > 1 {
 		return 0, false
@@ -449,7 +463,7 @@ func (r *auditReport) AddSection(title string) {
 }
 
 func (r *auditReport) TableHeader() {
-	r.AddSection(fmt.Sprintf("Сводная таблица по бумагам (топ-%d по ликвидности)", r.TopN))
+	r.AddSection(fmt.Sprintf("Сводная таблица по бумагам (топ-%d по обороту)", r.TopN))
 	r.table = append(r.table, []string{
 		"Тикер", "Название", "Цена", "Балл", "Сигнал", "Bias модель", "Bias новостей",
 	})
@@ -458,7 +472,11 @@ func (r *auditReport) TableHeader() {
 }
 
 func (r *auditReport) TableRow(q *Quote, bm, bn float64) {
-	r.lines = append(r.lines, fmt.Sprintf("| %s | %s | %.2f | %+.2f | %s | %+.3f | %+.3f |",
+	priceFormat := "%.2f"
+	if q.Price > 0 && q.Price < 1 {
+		priceFormat = "%.4f" // копеечные бумаги не должны отображаться как 0.00
+	}
+	r.lines = append(r.lines, fmt.Sprintf("| %s | %s | "+priceFormat+" | %+.2f | %s | %+.3f | %+.3f |",
 		q.Ticker, q.Name, q.Price, q.Score, q.Raw, bm, bn))
 }
 
@@ -467,7 +485,7 @@ func (r *auditReport) Print() {
 	if r.sections == 0 {
 		r.sections = 1
 	}
-	fmt.Printf("\n%sАудит tradertip (реальные данные: %d дней, топ-%d по ликвидности, интервал %d мин)%s\n",
+	fmt.Printf("\n%sАудит tradertip (реальные данные: %d дней, топ-%d по обороту, интервал %d мин)%s\n",
 		colorYellow, r.PeriodDays, r.TopN, r.Interval, colorReset)
 	for _, l := range r.lines {
 		fmt.Println(l)
@@ -524,12 +542,12 @@ func (r *auditReport) methodology() string {
 	return fmt.Sprintf(`## Методология и данные
 
 - **Данные**: бесплатный публичный API MOEX ISS (internal/moex), свечи интервала %d мин за
-  последние %d дней по полному встроенному списку из 100 наиболее ликвидных бумаг (stocks.go;
-  config.json может быть сокращённым рабочим подмножеством), клиент с ретраями, лимитом RPS
-  и автоматической пагинацией (>500 свечей на запрос).
-- **Отбор топ-%d по ликвидности**: в коде нет готового ранжирования по обороту, поэтому топ-%d
-  определяется в аудите по **суммарному объёму торгов за период** (сумма Volume свечей) — это
-  объективная реальная прокси ликвидности и самостоятельная проверка «настоящести» данных.
+  последние %d дней по полному встроенному списку ликвидных бумаг (stocks.go; config.json
+  может быть сокращённым рабочим подмножеством), клиент с ретраями, лимитом RPS и
+  автоматической пагинацией.
+- **Отбор топ-%d**: бумаги ранжируются по **обороту за период** (сумма Volume×Close), а не
+  по количеству акций. Оборот отражает реальную ликвидность и не выводит в топ копеечные
+  бумаги только из-за большого числа штук.
 - **Блок 1** — strategy.Composite: среднее 14 индикаторов с равными весами (6 ценовых + 8
   свечных), нормировка каждого в [-1,1], пороги BuyThr/SellThr = 0.15. Проверяется: отсутствие
   NaN (защита от NaN, ломавшего JSON), баллы в [-1,1], соответствие знака сигналу.
@@ -546,7 +564,7 @@ func (r *auditReport) methodology() string {
   симуляции считаются по ограниченному окну (simWindow), чтобы прогон полгода/100 бумаг не был
   квадратично дорогим.
 
-`, r.Interval, r.PeriodDays, r.TopN, r.TopN)
+`, r.Interval, r.PeriodDays, r.TopN)
 }
 
 // findings — постоянный раздел отчёта: список исправленных в ходе модернизации багов.

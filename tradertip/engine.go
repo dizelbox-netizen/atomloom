@@ -245,19 +245,28 @@ type EngineConfig struct {
 	// MaxPositions — лимит числа одновременных ДЛИННЫХ позиций (топ-N по силе, Trade Ideas
 	// Money Machine). 0 — без ограничения. При достижении лимита новые лонги не открываются.
 	MaxPositions int
-
+	// ActiveLongOrders — runtime-счетчик unfilled заявок на лонг. Без него топ-N
+	// мог отправить больше заявок, чем слотов, потому что позиции еще не открылись.
+	ActiveLongOrders int
 	// BlockedTickers — тикеры, по которым НЕЛЬЗЯ открывать новые входы (устойчиво
 	// убыточные бумаги из контура адаптивной обратной связи). Runtime-поле, заполняется
 	// в Cycle перед decide; в стабильный конфиг не входит.
 	BlockedTickers map[string]bool
 	// MaxShorts — то же для одновременных шортов.
 	MaxShorts int
+	// ActiveShortOrders — runtime-счетчик unfilled заявок на шорт.
+	ActiveShortOrders int
 
 	// Rebalance — тримминг перевесов к целевому весу (Composer): держать долю позиции в
 	// депозите не выше целевой доли (maxBasketShare), умноженной на TrimThresh. При
 	// превышении эмитируется частичная продажа/покрытие на избыток. 0 — выключено.
 	Rebalance  bool
 	TrimThresh float64 // множитель целевого веса, после которого начинаем урезать (по умолч. 1.5)
+
+	// InverseVol — риск-парити: размер входа обратно пропорционален волатильности.
+	// Раньше флаг работал только в бэктесте/аллокации дашборда, но не в risk-size
+	// автоторговли. Теперь live и корзинный бэктест считают его одинаково.
+	InverseVol bool
 
 	// ProtectTake — после успешной покупки сразу выставлять защитную ЛИМИТНУЮ продажу
 	// по цене входа + ProtectPct: при скачке цены бумага сразу уходит в прибыль. Заявка
@@ -283,7 +292,10 @@ type PendingOrder struct {
 	Shares  int       `json:"shares"`
 	Price   float64   `json:"price"`
 	Reason  string    `json:"reason"`
-	Status  string    `json:"status"` // предложена | в работе | исполнена | отменена | ошибка | частично исполнена
+	// Filled — сколько штук из этой заявки уже применено к леджеру. Он нужен,
+	// чтобы частичный филл, а затем финальное исполнение, не учитывались дважды.
+	Filled int    `json:"filled,omitempty"`
+	Status string `json:"status"` // предложена | в работе | исполнена | отменена | ошибка | частично исполнена
 	// Protect — защитная лимитная продажа после покупки (см. Action.Protect): её движок
 	// не снимает по времени и не принимает за обычную продажу в dedupeWorking.
 	Protect bool `json:"protect,omitempty"`
@@ -343,6 +355,7 @@ type Engine struct {
 	ledger        map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
 	stops         map[string]float64    // тикер → текущий эффективный стоп (ратчет вверх)
 	shortStops    map[string]float64    // тикер → текущий эффективный стоп шорта (ратчет вниз)
+	entryStops    map[string]float64    // тикер → стоп-дистанция, зафиксированная при входе
 	prevRegime    map[string]string     // тикер → режим рынка последнего цикла
 	prevInd       map[string][]float64  // тикер → значения 14 индикаторов последнего цикла (для входных признаков сделки)
 	prevStrats    map[string][]float64  // тикер → сила каждой стратегии последнего цикла (входной признак сделки)
@@ -375,6 +388,13 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 	if rk == nil {
 		rk = risk.New(risk.DefaultConfig())
 	}
+	// Плечо шорта должно быть одинаковым в EngineConfig и в риск-движке. Иначе
+	// ShortSize посчитает один объем, а контроль свободных средств — другую маржу.
+	if cfg.Leverage > 0 {
+		rc := rk.Config()
+		rc.ShortLeverage = cfg.Leverage
+		rk = risk.New(rc)
+	}
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual, short: cfg.Short,
 		rk: rk, cost: cost, regimeOn: regimeOn,
 		lastTrade:   map[string]time.Time{},
@@ -382,6 +402,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		ledger:      map[string]*ledgerPos{},
 		stops:       map[string]float64{},
 		shortStops:  map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
+		entryStops:  map[string]float64{},
 		prevRegime:  map[string]string{},
 		prevInd:     map[string][]float64{},
 		prevStrats:  map[string][]float64{},

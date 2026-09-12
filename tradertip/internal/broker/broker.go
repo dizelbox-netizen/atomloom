@@ -58,10 +58,29 @@ type Order struct {
 	IsBuy  bool    `json:"isBuy"`
 	Shares int     `json:"shares"`
 	Price  float64 `json:"price"`
+	// FilledShares — уже исполненный объём заявки. Для полной заявки равен Shares,
+	// для частично исполненной меньше, для новой «в работе» равен 0. Движку он нужен,
+	// чтобы не применить один и тот же филл дважды.
+	FilledShares int `json:"filledShares,omitempty"`
 	// Status — фактический статус заявки со стороны брокера: StatusWorking
 	// (в работе на бирже) или StatusFilled (исполнена). Paper-брокер сразу
 	// возвращает StatusFilled.
 	Status string `json:"status,omitempty"`
+}
+
+// OrderState — расширенный статус ранее выставленной заявки. Не все брокеры умеют
+// отдавать исполненный объём; движок использует реализацию через optional interface.
+type OrderState struct {
+	Status       string
+	FilledShares int
+	Price        float64 // средняя цена одной штуки по исполненному объему
+}
+
+// DetailedOrderStatus — опциональное расширение Broker: расширенный статус с
+// исполненным количеством и средней ценой. Если брокер его реализует, движок может
+// корректно учитывать последовательные частичные исполнения.
+type DetailedOrderBroker interface {
+	OrderState(orderID string) (*OrderState, error)
 }
 
 // Ref — ссылка на бумагу рабочего списка с её тикером на Т-Инвестициях.
@@ -93,9 +112,10 @@ type Broker interface {
 	// CancelOrder — отменяет ранее выставленную заявку по её биржевому id.
 	CancelOrder(orderID string) error
 	// WorkingOrders — список активных неисполненных заявок брокера по счёту
-	// («в работе» и «частично исполнена») с MOEX-тикером. У бумажного брокера — пусто.
-	// Нужен, чтобы при старте синхронизировать список заявок и учитывать средства,
-	// зарезервированные ими.
+	// («в работе» и «частично исполнена») с MOEX-тикером. Shares — запрошенный
+	// объем, FilledShares — уже исполненный объем. У бумажного брокера — пусто.
+	// Нужен, чтобы при старте синхронизировать список заявок, учитывать остаток
+	// резерва и не дублировать уже исполненные филлы.
 	WorkingOrders() ([]Order, error)
 	// Lot — размер лота бумаги в штуках (для расчёта количества заявки).
 	// У бумажного брокера всегда 1.
@@ -148,4 +168,18 @@ func stepRound(f, minStep float64) float64 {
 		return f
 	}
 	return math.Round(f/minStep) * minStep
+}
+
+// fillPriceFromOrderState извлекает среднюю цену исполнения одной бумаги.
+// По протоколу Т-Инвестиций ExecutedOrderPrice уже средняя цена одного инструмента,
+// а не суммарная стоимость заявки. Делить её на количество нельзя: иначе P/L и
+// самообучение модели получают заниженную фактическую цену сделки.
+func fillPriceFromOrderState(state *pb.OrderState) float64 {
+	if state == nil {
+		return 0
+	}
+	if p := moneyToFloat(state.ExecutedOrderPrice, "rub"); p > 0 {
+		return p
+	}
+	return moneyToFloat(state.InitialSecurityPrice, "rub")
 }

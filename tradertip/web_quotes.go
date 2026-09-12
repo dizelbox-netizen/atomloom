@@ -50,10 +50,7 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 			if d.htfBars > 0 && d.interval < 1440 {
 				if daily, derr := d.client.Candles(ctx, s.Ticker, 1440,
 					time.Now().AddDate(0, 0, -400), time.Now()); derr == nil {
-					htfCloses = make([]float64, len(daily))
-					for j, dc := range daily {
-						htfCloses[j] = dc.Close
-					}
+					htfCloses = mtfDailyCloses(daily)
 				}
 			}
 			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, d.minStopPct, strategy.MTFCandles{})
@@ -72,8 +69,12 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
 	// шорт-продажу) — см. finalize.
-	quotes, freeCapital := finalize(quotes, d.pf, shortOn, d.marketOpen(), d.inverseVol)
-	allocateShorts(quotes, d.pf.GetDeposit(), d.engLeverage(), d.inverseVol)
+	maxShare := 0.0
+	if d.eng != nil {
+		maxShare = d.eng.cfg.MaxShare
+	}
+	quotes, freeCapital := finalize(quotes, d.pf, shortOn, d.marketOpen(), d.inverseVol, d.engLeverage(), maxShare)
+	allocateShorts(quotes, d.pf.GetDeposit(), freeCapital, d.engLeverage(), maxShare, d.inverseVol)
 	d.mu.Lock()
 	d.quotes = quotes
 	d.freeCapital = freeCapital
@@ -155,7 +156,17 @@ func syncPortfolioFromBroker(pf *Portfolio, br broker.Broker) error {
 	if err != nil {
 		return fmt.Errorf("чтение баланса брокера: %w", err)
 	}
-	return pf.Sync(toMainPositions(ps), bal)
+	// Portfolio.Deposit — общий капитал, а не свободные деньги. Если записать сюда
+	// только cash, finalize вычтет стоимость позиций еще раз и занизит капитал.
+	// Шорты не добавляем: неизвестно, входят ли proceeds в cash; занижение депозита
+	// безопаснее завышения риска.
+	equity := bal
+	for _, p := range ps {
+		if p.Qty > 0 {
+			equity += float64(p.Qty) * p.AvgPrice
+		}
+	}
+	return pf.Sync(toMainPositions(ps), equity)
 }
 
 // positionMarketValue — рыночная стоимость позиций счёта по текущим котировкам
@@ -180,8 +191,8 @@ func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) 
 		resp.Live = true
 		resp.Name = d.br.Name()
 		if bal, err := d.br.Balance(); err == nil {
-			// Часть свободных средств зарезервирована активными заявками на покупку
-			// «в работе» у брокера — их нельзя потратить на новые заявки, поэтому
+			// Часть средств зарезервирована активными покупками и маржой активных
+			// шортов «в работе» — их нельзя потратить на новые входы, поэтому
 			// вычитаем из «Свободного капитала». Депозит их не теряет.
 			reserved := 0.0
 			if d.eng != nil {
@@ -320,7 +331,12 @@ func histMarkersFor(tr []trades.Trade, ticker string, from, to time.Time) []hist
 // Сделкой «за сегодня» считается та, у которой вход ИЛИ выход попадает в сегодня.
 // Возвращает отметки (вход/выход с направлениями, как histMarkersFor) и число таких сделок.
 func histMarkersForToday(tr []trades.Trade, ticker string) ([]histMarker, int) {
-	now := time.Now().In(risk.MSK)
+	return histMarkersForTodayAt(tr, ticker, time.Now().In(risk.MSK))
+}
+
+// histMarkersForTodayAt — чистая форма фильтра с подставляемым временем, чтобы
+// поведение на границе суток можно было проверять без зависимости от запуска теста.
+func histMarkersForTodayAt(tr []trades.Trade, ticker string, now time.Time) ([]histMarker, int) {
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, risk.MSK)
 	var markers []histMarker
 	count := 0

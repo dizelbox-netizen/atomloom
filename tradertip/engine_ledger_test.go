@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -179,3 +180,164 @@ func TestEntryIndicatorsInTrade(t *testing.T) {
 }
 
 // fillVec возвращает вектор из 14 индикаторов со значением v.
+
+// TestClosedTradeIncludesAllCommissions проверяет, что при записи закрытой сделки
+// учитываются комиссии и входа, и выхода. Раньше модель видела завышенный P/L,
+// потому что списывалась только комиссия закрывающего филла.
+func TestClosedTradeIncludesAllCommissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatalf("trades.NewStore: %v", err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+	eng.applyFill("SBER", true, 10, 100, 1, "вход", "", nil, time.Now())
+	eng.applyFill("SBER", false, 10, 110, 1, "выход", "", nil, time.Now())
+
+	all, err := sts.All()
+	if err != nil {
+		t.Fatalf("sts.All: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("ожидали одну сделку, got %d", len(all))
+	}
+	if got := all[0].PnL; got != 98 {
+		t.Fatalf("чистый P/L = %.2f, ожидали 98 (гросс 100 − комиссии 2)", got)
+	}
+	if got := all[0].PnLPct; math.Abs(got-9.8) > 1e-9 {
+		t.Fatalf("чистая доходность = %.4f%%, ожидали 9.8%%", got)
+	}
+	if all[0].Commission != 2 {
+		t.Fatalf("комиссия сделки = %.2f, ожидали 2", all[0].Commission)
+	}
+}
+
+// TestClosedShortPnLPctUsesMargin проверяет, что при плече доходность шорта
+// считается на маржу: PnLPct — это результат на капитал, а не на номинал.
+func TestClosedShortPnLPctUsesMargin(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(EngineConfig{Leverage: 2}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+	eng.applyFill("SBER", false, 10, 100, 0, "шорт", "", nil, time.Now())
+	eng.applyFill("SBER", true, 10, 90, 0, "покрытие", "", nil, time.Now())
+	all, err := sts.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || !all[0].IsShort {
+		t.Fatalf("ожидали одну короткую сделку, got %+v", all)
+	}
+	if math.Abs(all[0].PnLPct-20) > 1e-9 {
+		t.Fatalf("PnLPct = %.2f%%, ожидали 20%% (P/L 100 на маржу 500)", all[0].PnLPct)
+	}
+}
+
+// TestShortReversalResetsEntryStop проверяет, что после покрытия шорта с излишком
+// старая стоп-дистанция шорта не используется для новой длинной позиции.
+func TestShortReversalResetsEntryStop(t *testing.T) {
+	eng := NewEngine(EngineConfig{Leverage: 2}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.entryStops["SBER"] = 0.10
+	eng.applyFill("SBER", false, 5, 100, 0, "шорт", "", nil, time.Now())
+	eng.applyFill("SBER", true, 7, 90, 0, "разворот", "", nil, time.Now())
+	if eng.ledger["SBER"].qty != 2 {
+		t.Fatalf("после разворота ожидали лонг 2 шт, got %+v", eng.ledger["SBER"])
+	}
+	if v, ok := eng.entryStops["SBER"]; ok {
+		t.Fatalf("старая entryStops шорта не должна остаться, got %.2f", v)
+	}
+	if _, ok := eng.shortStops["SBER"]; ok {
+		t.Fatal("старый стоп шорта не должен остаться")
+	}
+}
+
+// TestReconcileCreatesMissingLongPosition проверяет, что существующая брокерская
+// позиция без леджера не превращает выход в открытие шорта.
+func TestReconcileCreatesMissingLongPosition(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}})
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now())
+	all, err := sts.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].IsShort || all[0].EntryPrice != 100 {
+		t.Fatalf("ожидали выход из лонга, got %+v", all)
+	}
+}
+
+// TestReconcileUpdatesAvgAtSameQty проверяет, что средняя цена берется у брокера
+// даже если количество не изменилось: иначе P/L выхода считался по устаревшей avg.
+func TestReconcileUpdatesAvgAtSameQty(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 90, entryTime: time.Now()}
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 105}})
+	if got := eng.ledger["SBER"].avg; got != 105 {
+		t.Fatalf("avg после reconcile = %.2f, ожидали 105", got)
+	}
+}
+
+// TestClosedTradeScalesCommissionOnOversell проверяет, что при попытке продать
+// больше, чем есть в леджере, комиссия относится только к фактическому объему.
+func TestClosedTradeScalesCommissionOnOversell(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "trades")
+	store, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := execution.CostModel{CommissionPct: 0.001}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, cost, false)
+	eng.SetTrades(store)
+
+	now := time.Now()
+	eng.applyFill("SBER", true, 10, 100, cost.Commission(100*10), "вход", "", nil, now)
+	// Комиссию передают по исходной заявке 15 шт, но позиция позволяет продать 10.
+	oversellCommission := cost.Commission(110 * 15)
+	eng.applyFill("SBER", false, 15, 110, oversellCommission, "выход", "", nil, now)
+
+	all, err := store.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ожидали одну закрытую сделку, got %v (%v)", all, err)
+	}
+	want := cost.Commission(100*10) + cost.Commission(110*10)
+	if got := all[0].Commission; math.Abs(got-want) > 1e-9 {
+		t.Fatalf("комиссия сделки = %.6f, ожидали %.6f", got, want)
+	}
+}
+
+// TestLedgerSellLongIntoShortOpensShort проверяет обработку одного филла,
+// закрывающего лонг и открывающего шорт: излишек не теряется, комиссии делятся.
+func TestLedgerSellLongIntoShortOpensShort(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil,
+		execution.CostModel{}, false)
+	now := time.Now()
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now)
+	eng.applyFill("SBER", false, 15, 110, 0.15, "разворот", "", nil, now)
+
+	eng.mu.Lock()
+	lp := eng.ledger["SBER"]
+	qty, opened, avg, comm := 0, 0, 0.0, 0.0
+	if lp != nil {
+		qty, opened, avg, comm = lp.qty, lp.opened, lp.avg, lp.commission
+	}
+	eng.mu.Unlock()
+	if qty != -5 || opened != 5 || avg != 110 {
+		t.Fatalf("после разворота ожидали шорт 5 шт по 110, got qty=%d opened=%d avg=%.2f", qty, opened, avg)
+	}
+	if math.Abs(comm-0.05) > 1e-9 {
+		t.Fatalf("комиссия новой шорт-части = %.6f, ожидали 0.050000", comm)
+	}
+}

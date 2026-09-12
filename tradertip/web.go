@@ -275,7 +275,7 @@ func (d *dashboard) apiBrokerStatusHandler(w http.ResponseWriter, r *http.Reques
 					balance += -float64(p.Qty) * p.AvgPrice / d.engLeverage()
 				}
 			}
-			// Зарезервированные активными заявками на покупку «в работе».
+			// Зарезервированные активными покупками и маржой активных шортов.
 			if d.eng != nil {
 				balance += d.eng.Reserved()
 			}
