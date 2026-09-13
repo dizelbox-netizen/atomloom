@@ -213,6 +213,9 @@ func (c *Client) fetchInterval(ctx context.Context, ticker string, intervalCode 
 		}
 		if !parsed {
 			idx = indexOf(page.columns, "open", "close", "high", "low", "volume", "begin")
+			if idx.close < 0 || idx.volume < 0 || idx.begin < 0 {
+				return nil, fmt.Errorf("MOEX: нет колонок close/volume/begin")
+			}
 			parsed = true
 		}
 		for _, row := range page.data {

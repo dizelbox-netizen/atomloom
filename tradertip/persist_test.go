@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -192,6 +193,47 @@ func TestEngineRestoreAdaptive(t *testing.T) {
 	}
 }
 
+// TestEngineRestoreAdaptivePrefersTradeStore проверяет, что persisted-состояние
+// адаптации не затирает статистику, восстановленную из общего хранилища сделок.
+func TestEngineRestoreAdaptivePrefersTradeStore(t *testing.T) {
+	root := t.TempDir()
+	store, err := trades.NewStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 12, 12, 0, 0, 0, risk.MSK)
+	for i := 0; i < 3; i++ {
+		tr := trades.Trade{
+			ID: fmt.Sprintf("GAZP-%d", i), Ticker: "GAZP", PnL: -10,
+			ExitTime: now.Add(-time.Duration(3-i) * time.Minute).Format(time.RFC3339),
+		}
+		if err := store.Add(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Первый движок агрегирует общую историю и сохраняет состояние.
+	e := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
+	e.SetAllTradesStore(store)
+	e.SetAdaptive(NewAdaptive(adaptiveConfig{Streak: 3, Scale: 0.5, BlockWR: 0.35, MinTrades: 3}))
+	if !e.adStoreLoaded {
+		t.Fatal("адаптация должна быть загружена из trade store")
+	}
+	path := filepath.Join(t.TempDir(), "engine_state.json")
+	e.SetStatePath(path)
+	e.saveState()
+
+	// Перезапуск: сначала снова загружаем общий trade store, затем RestoreState.
+	e2 := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
+	e2.SetAllTradesStore(store)
+	e2.SetAdaptive(NewAdaptive(adaptiveConfig{Streak: 3, Scale: 0.5, BlockWR: 0.35, MinTrades: 3}))
+	e2.SetStatePath(path)
+	e2.RestoreState()
+	if st := e2.ad.status(); st.Losses != 3 || st.LossStreak != 3 {
+		t.Fatalf("trade store не должен затираться persisted-состоянием: %+v", st)
+	}
+}
+
 func TestPersistEngineRejectsDirNotFileWhenLoadingMissing(t *testing.T) {
 	// Несуществующий каталог/файл — no error.
 	path := filepath.Join(t.TempDir(), "nope", "engine_state.json")
@@ -203,4 +245,27 @@ func TestPersistEngineRejectsDirNotFileWhenLoadingMissing(t *testing.T) {
 // mkTrade — короткая запись закрытой сделки для тестов.
 func mkTrade(ticker string, pnl float64) trades.Trade {
 	return trades.Trade{Ticker: ticker, PnL: pnl}
+}
+
+// TestEngineRestoreDropsScaledForClosedPosition проверяет, что stale scaled-флаг
+// закрытой позиции не блокирует каскадный тейк после повторного входа.
+func TestEngineRestoreDropsScaledForClosedPosition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine_state.json")
+	e := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
+	e.SetStatePath(path)
+
+	// Позиции уже нет, но stale-флаг остался (например после аварийного пути
+	// закрытия). Такой флаг не должен попасть в новую жизнь позиции.
+	e.mu.Lock()
+	e.ledger["GAZP"] = &ledgerPos{qty: 5, opened: 5, avg: 200, entryTime: time.Now()}
+	e.scaled["SBER"] = true
+	e.mu.Unlock()
+	e.saveState()
+
+	e2 := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
+	e2.SetStatePath(path)
+	e2.RestoreState()
+	if e2.scaled["SBER"] {
+		t.Fatal("scaled-флаг закрытой позиции не должен восстанавливаться")
+	}
 }

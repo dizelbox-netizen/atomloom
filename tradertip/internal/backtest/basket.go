@@ -572,6 +572,15 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				if affordable := int(cash / perShare); cand.shares > affordable {
 					cand.shares = (affordable / l) * l
 				}
+				// Риск-сайт считался по цене сигнального бара; перед исполнением лимитка
+				// включает смещение/издержки. Пересчитываем риск-потолок по фактической
+				// цене заявки, чтобы смещение не увеличивало риск на маржу.
+				if p.Risk.PerTradeRisk > 0 && cand.fill > 0 && cand.stopDist > 0 {
+					riskCap := int(p.Risk.PerTradeRisk * equityTotal() / (cand.fill * cand.stopDist))
+					if cand.shares > riskCap {
+						cand.shares = riskCap
+					}
+				}
 				if cand.shares <= 0 {
 					continue
 				}
@@ -607,6 +616,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			longPerShare := cand.fill * (1 + p.Cost.CommissionPct)
 			if affordable := int(cash / longPerShare); cand.shares > affordable {
 				cand.shares = (affordable / longLot) * longLot
+			}
+			// Риск-сайт считался по цене сигнального бара; заявка исполняется по
+			// fill с буфером/издержками. Не позволяем смещению увеличить риск на сделку.
+			if p.Risk.PerTradeRisk > 0 && cand.fill > 0 && cand.stopDist > 0 {
+				riskCap := int(p.Risk.PerTradeRisk * equityTotal() / (cand.fill * cand.stopDist))
+				if cand.shares > riskCap {
+					cand.shares = riskCap
+				}
 			}
 			if cand.shares <= 0 {
 				continue
@@ -773,6 +790,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 		}
+		if p.TakeProfit && st.qty < 0 {
+		}
 		if p.TakeProfit && st.qty < 0 && st.take > 0 {
 			l := lotOf[b.k]
 			if l < 1 {
@@ -808,7 +827,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 						continue
 					}
 					if coverQty >= l {
-						trimPos(st, -float64(size-coverQty), buyFill(b.p), i)
+						// targetQty для trimPos — положительный абсолютный остаток;
+						// знак направления trimPos определяет сам по st.qty.
+						trimPos(st, float64(size-coverQty), buyFill(b.p), i)
 						st.scaled = true
 						if p.ManageWinners {
 							st.winPeak = b.p
@@ -930,7 +951,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 			stopDist := entryStopDistOf(st)
-			shares, _ := rk.PositionSize(b.p, stopDist, cash, equityTotal())
+			riskShares, _ := rk.PositionSize(b.p, stopDist, cash, equityTotal())
+			shares := riskShares
 			// Режим рынка режет размер в «волатильном» состоянии — как в движке
 			// (engine.go: SizeFactor). Повтор памятки: до округления до лота.
 			if p.Regime && len(st.prices) >= 30 {
@@ -950,6 +972,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					}
 					shares = int(float64(shares) * f)
 				}
+			}
+			// Инверсия может отдать больше тихой бумаге, но не должна увеличивать
+			// риск на сделку относительно базового риск-сайзинга.
+			if shares > riskShares {
+				shares = riskShares
 			}
 			if l := lotOf[b.k]; l > 1 {
 				shares = (shares / l) * l
@@ -1029,7 +1056,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 			stopDist := entryStopDistOf(st)
-			shares, _ := rk.ShortSize(b.p, stopDist, cash, equityTotal())
+			riskShares, _ := rk.ShortSize(b.p, stopDist, cash, equityTotal())
+			shares := riskShares
 			if p.Regime && len(st.prices) >= 30 {
 				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
@@ -1053,6 +1081,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					shares = int(float64(shares) * f)
 				}
 			}
+			// Инверсия/режим — только фильтры размера, они не должны повышать
+			// исходный риск на сделку.
+			if shares > riskShares {
+				shares = riskShares
+			}
 			if l := lotOf[b.k]; l > 1 {
 				shares = (shares / l) * l
 			}
@@ -1068,7 +1101,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			})
 		}
 	}
-	executeEntries(pending)
+	// Кандидаты последнего бара не исполняем: их сигнал рассчитан по уже
+	// известному close, а исполнение в этот же close было бы скрытым lookahead.
+	// В live такая рекомендация ушла бы на следующий бар/сессию.
 	pending = pending[:0]
 
 	eod(len(bars) - 1)

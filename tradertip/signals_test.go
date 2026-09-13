@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -86,5 +87,21 @@ func TestSignalTrackerPeek(t *testing.T) {
 	recs := tr.Peek(1)
 	if len(recs) != 1 || recs[0].Ticker != "GAZP" {
 		t.Fatalf("Peek должен вернуть последнюю запись, получили %+v", recs)
+	}
+}
+
+// TestSignalTrackerRestoresHistory проверяет восстановление метрик после рестарта:
+// без загрузки JSON-lines файл оставался, а статистика в UI начиналась с нуля.
+func TestSignalTrackerRestoresHistory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "signals.json")
+	first := NewSignalTracker(file)
+	first.TPPct, first.SLPct = 0.02, 0.02
+	first.Open("long", "SBER", 100, 0.8, time.Now())
+	first.Refresh(map[string]float64{"SBER": 102}, time.Now().Add(time.Hour))
+
+	second := NewSignalTracker(file)
+	m := second.Metrics()
+	if m.Total != 1 || m.Settled != 1 || m.Hits != 1 {
+		t.Fatalf("история сигналов не восстановлена: %+v", m)
 	}
 }

@@ -231,7 +231,7 @@ func TestBasketShortClosedAtEOD(t *testing.T) {
 	}
 	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: candles}}
 	// Стратегия всегда Sell: шорт должен открыться на первом баре и закрыться EOD.
-	res := RunBasket(alwaysSellC{}, stocks, BasketParams{
+	res := RunBasket(sellThenBuyC{nSell: 3}, stocks, BasketParams{
 		Initial:  100_000,
 		Cost:     execution.Default(),
 		Risk:     risk.DefaultConfig(),
@@ -776,5 +776,76 @@ func TestBasketRebalanceUsesShortShareLimit(t *testing.T) {
 	if capped.Trades[0].Margin >= uncapped.Trades[0].Margin {
 		t.Fatalf("MaxShortShare должен ограничить объем шорта: capped=%.2f uncapped=%.2f",
 			capped.Trades[0].Margin, uncapped.Trades[0].Margin)
+	}
+}
+
+// finalBuyC подает Buy только на последнем баре истории.
+type finalBuyC struct{ total int }
+
+func (s finalBuyC) SignalCandles(cs []strategy.Candle) (strategy.Signal, string) {
+	if len(cs) == s.total {
+		return strategy.Buy, "финальный сигнал"
+	}
+	return strategy.Hold, ""
+}
+
+func (s finalBuyC) ScoreCandles(cs []strategy.Candle) float64 {
+	if len(cs) == s.total {
+		return 1
+	}
+	return 0
+}
+
+// TestBasketDoesNotExecuteFinalBarSignal защищает от скрытого lookahead:
+// сигнал по close последнего бара не должен исполняться этим же close.
+func TestBasketDoesNotExecuteFinalBarSignal(t *testing.T) {
+	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 110}, start)}}
+	res := RunBasket(finalBuyC{total: 2}, stocks, BasketParams{
+		Initial: 100_000,
+		Risk:    risk.Config{MaxPosShare: 1, PerTradeRisk: 1},
+		BuyBias: 0, SellBias: 0,
+	})
+	if res.Full.Trades != 0 {
+		t.Fatalf("финальный сигнал не должен открывать сделку, trades=%+v", res.Trades)
+	}
+	if math.Abs(res.Full.Capital-100_000) > 1e-9 {
+		t.Fatalf("финальный сигнал не должен менять капитал, got %.2f", res.Full.Capital)
+	}
+}
+
+// TestBasketShortScaleOutLeavesRemainder защищает каскадный тейк для шорта:
+// первая часть закрывается, но остаток должен продолжать работать, а не
+// закрываться целиком из-за неверного знака targetQty.
+func TestBasketShortScaleOutLeavesRemainder(t *testing.T) {
+	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
+	// Шорт по ~100; первое касание тейка (90), возврат к 95, затем стоп по 99.9.
+	candles := []moex.Candle{
+		{Begin: start, Close: 100, High: 100, Low: 100, Volume: 1_000_000},
+		{Begin: start.Add(time.Hour), Close: 89, High: 89, Low: 89, Volume: 1_000_000},
+		{Begin: start.Add(2 * time.Hour), Close: 95, High: 95, Low: 95, Volume: 1_000_000},
+		{Begin: start.Add(3 * time.Hour), Close: 99, High: 99, Low: 99, Volume: 1_000_000},
+	}
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: candles}}
+	res := RunBasket(sellThenBuyC{nSell: 3}, stocks, BasketParams{
+		Initial:    100_000,
+		Short:      true,
+		Leverage:   1,
+		MinStopPct: 0.005,
+		TakeProfit: true,
+		ScaleOut:   true,
+		ScaleFirst: 0.5,
+		Trailing:   true,
+		Risk:       risk.Config{PerTradeRisk: 1, MaxShortShare: 1, ShortLeverage: 1},
+		BuyBias:    0,
+		SellBias:   0,
+	})
+	if len(res.Trades) != 1 {
+		t.Fatalf("ожидали одну итоговую шорт-сделку, got %+v", res.Trades)
+	}
+	// При ошибке прежней логики вся позиция закрывалась на первом тейке и
+	// вторая фаза (возврат к 95) терялась. Теперь частичная фиксация оставляет остаток.
+	if res.Full.Capital <= 100_000 {
+		t.Fatalf("каскадный тейк шорта должен зафиксировать прибыль, capital=%.2f", res.Full.Capital)
 	}
 }

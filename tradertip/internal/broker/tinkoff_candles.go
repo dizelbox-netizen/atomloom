@@ -39,7 +39,7 @@ func (t *Tinkoff) Candles(ctx context.Context, ticker string, intervalMinutes in
 		if err := t.waitRateLimit(ctx); err != nil {
 			return nil, err
 		}
-		resp, err := t.marketData.GetCandles(info.figi, interval, winFrom, till,
+		resp, err := t.marketData.GetCandles(info.Figi, interval, winFrom, till,
 			pb.GetCandlesRequest_CANDLE_SOURCE_UNSPECIFIED, int32(max))
 		if err != nil {
 			return nil, fmt.Errorf("tinkoff candles %s: %w", ticker, err)

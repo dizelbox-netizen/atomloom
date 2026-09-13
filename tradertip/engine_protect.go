@@ -57,10 +57,6 @@ func (e *Engine) ensureProtects() {
 		return
 	}
 	e.mu.Lock()
-	type protectedLong struct {
-		avg    float64
-		shares int
-	}
 	longs := make(map[string]protectedPosition, 8)
 	for t, lp := range e.ledger {
 		if lp != nil && lp.qty > 0 && lp.avg > 0 {
@@ -104,7 +100,14 @@ func (e *Engine) ensureProtects() {
 			}
 		}
 		if rem > 0 {
-			if err := e.replaceOrder(e.activeProtect(t)); err != nil {
+			// Защитных заявок теоретически может быть несколько (например после
+			// восстановления состояния). Перед новой защитой снимаем все активные;
+			// если хотя бы одна не снялась, новую не ставим — иначе останется дубль.
+			if e.cancelProtects(t, "замена защитной продажи") == 0 {
+				continue
+			}
+			if left, _ := e.protectRemainder(t); left > 0 {
+				log.Printf("[engine] защитная продажа %s не снята полностью — новая не выставляется", t)
 				continue
 			}
 		}

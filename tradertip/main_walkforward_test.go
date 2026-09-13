@@ -47,3 +47,33 @@ func TestWalkForwardFoldsUsesSharedTimeline(t *testing.T) {
 		}
 	}
 }
+
+// TestWalkForwardFoldsSortsUnorderedCandles проверяет, что rolling-окна строятся
+// корректно, даже если источник вернул свечи не в хронологическом порядке.
+func TestWalkForwardFoldsSortsUnorderedCandles(t *testing.T) {
+	cs := mkWFCandles(20)
+	unordered := []backtest.BasketStock{
+		{Ticker: "A", Lot: 1, Candles: append([]moex.Candle(nil), cs...)},
+		{Ticker: "B", Lot: 1, Candles: append([]moex.Candle(nil), cs...)},
+	}
+	// Инвертируем порядок баров: без сортировки Search даст бессмысленные окна.
+	for i := range unordered {
+		for a, b := 0, len(unordered[i].Candles)-1; a < b; a, b = a+1, b-1 {
+			unordered[i].Candles[a], unordered[i].Candles[b] = unordered[i].Candles[b], unordered[i].Candles[a]
+		}
+	}
+
+	folds := walkForwardFolds(unordered, 0.6, 2, 2)
+	if len(folds) != 2 {
+		t.Fatalf("ожидали 2 окна после сортировки, got %d", len(folds))
+	}
+	for _, f := range folds {
+		for _, s := range f.Stocks {
+			for i := 1; i < len(s.Candles); i++ {
+				if s.Candles[i-1].Begin.After(s.Candles[i].Begin) {
+					t.Fatalf("свечи в OOS-срезе остались неупорядоченными: %+v", s.Candles)
+				}
+			}
+		}
+	}
+}

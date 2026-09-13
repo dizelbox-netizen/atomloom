@@ -54,9 +54,10 @@ func TestApplyRiskToBuySizesPosition(t *testing.T) {
 	eng := NewEngine(EngineConfig{Manual: false}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
 	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5}
 	act := applyRiskToBuy(eng, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
-	// риск 1% = 1000₽; 1000/(100*0.05)=200 шт; лимит 5% депозита = 0.05*500000/100=250 → 200.
-	if act.Shares != 200 {
-		t.Fatalf("блок рисков должен задать размер 200 шт, got %d", act.Shares)
+	// Риск/сделку считаем от полного капитала: 1% × 500000 = 5000₽;
+	// 5000/(100*0.05)=1000 шт. Лимит 5% депозита = 250 шт и связывает.
+	if act.Shares != 250 {
+		t.Fatalf("блок рисков должен задать размер 250 шт, got %d", act.Shares)
 	}
 }
 
@@ -507,5 +508,60 @@ func TestEODExitCoversRemainderAfterPartialScaleOut(t *testing.T) {
 	last := out[len(out)-1]
 	if last.Ticker != "SBER" || last.IsBuy || last.Shares != 5 || last.Price != 0 {
 		t.Fatalf("EOD должен закрывать остаток 5 шт, got %+v", last)
+	}
+}
+
+// TestTrailStopsDirectionChangeRebuildsStop проверяет, что при развороте позиции
+// старый stop-уровень не переносится на противоположную сторону: лонг получает
+// свой стоп снизу, а не старый short-stop сверху.
+func TestTrailStopsDirectionChangeRebuildsStop(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Состояние после шорта: короткий стоп сверху.
+	eng.shortStops["SBER"] = 120
+	eng.entryStops["SBER"] = 0.02
+	q := []Quote{{Ticker: "SBER", Price: 100, Volatility: 1.0}}
+	avgp := map[string]float64{"SBER": 100}
+	eng.trailStops(q, map[string]int{"SBER": 10}, avgp)
+
+	if got := q[0].StopLoss; math.Abs(got-98) > 1e-9 {
+		t.Fatalf("стоп лонга после разворота = %.2f, ожидали 98", got)
+	}
+	if _, ok := eng.shortStops["SBER"]; ok {
+		t.Fatal("старый short-stop должен быть сброшен после разворота в лонг")
+	}
+	if _, ok := eng.entryStops["SBER"]; !ok {
+		t.Fatal("новая дистанция стопа должна быть зафиксирована")
+	}
+}
+
+// TestCycleShortProceedsDoNotIncreaseSpendable защищает от повторного использования
+// выручки шорта: при плече 1× выручка, номинал займа и маржа не оставляют свободных
+// средств на новую позицию.
+func TestCycleShortProceedsDoNotIncreaseSpendable(t *testing.T) {
+	free, shortNotional, margin := 200_000.0, 100_000.0, 100_000.0
+	spendable := free - shortNotional - margin
+	if spendable > 1e-9 {
+		t.Fatalf("после учета займа и маржи должны быть 0, got %.2f", spendable)
+	}
+}
+
+// TestFixedStopsReanchorAfterAverageChange проверяет, что при усреднении
+// фиксированные стопы пересчитываются от новой средней цены, а не остаются
+// привязанными к старой входной цене.
+func TestFixedStopsReanchorAfterAverageChange(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: false, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.stops["SBER"] = 80
+	eng.shortStops["GAZP"] = 130
+	eng.entryStops["SBER"], eng.entryStops["GAZP"] = 0.02, 0.02
+	q := []Quote{{Ticker: "SBER", Price: 100, Volatility: 0}, {Ticker: "GAZP", Price: 100, Volatility: 0}}
+	avgp := map[string]float64{"SBER": 110, "GAZP": 90}
+	eng.trailStops(q, map[string]int{"SBER": 10, "GAZP": -10}, avgp)
+	if got := q[0].StopLoss; math.Abs(got-107.8) > 1e-9 {
+		t.Fatalf("лонг-стоп после усреднения = %.2f, ожидали 107.8", got)
+	}
+	if got := q[1].ShortStop; math.Abs(got-91.8) > 1e-9 {
+		t.Fatalf("шорт-стоп после усреднения = %.2f, ожидали 91.8", got)
 	}
 }

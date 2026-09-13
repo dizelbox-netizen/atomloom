@@ -6,7 +6,7 @@
 <title>tradertip — Документация</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css">
+<link rel="stylesheet" href="/assets/custom.css?v=28">
 <style>
 /* ===== Стили страницы «Документация» ===== */
 .doc-toc{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow-y:auto;font-size:.85rem}
@@ -100,6 +100,7 @@
           <li class="nav-item child"><a class="nav-link" href="#nn-mlp">Анализатор сделок (MLP)</a></li>
           <li class="nav-item child"><a class="nav-link" href="#nn-news">Нейросеть новостей</a></li>
           <li class="nav-item"><a class="nav-link" href="#sentiment">Новостной сентимент</a></li>
+          <li class="nav-item"><a class="nav-link" href="#ai-lstm">Торговый ИИ (BiLSTM)</a></li>
           <li class="nav-item"><a class="nav-link" href="#web">Web-дашборд и API</a></li>
           <li class="nav-item"><a class="nav-link" href="#run">Запуск и параметры</a></li>
           <li class="nav-item"><a class="nav-link" href="#conventions">Соглашения и стиль</a></li>
@@ -140,6 +141,7 @@
               <div class="mb-1 ps-3"><a class="text-decoration-none" href="#nn-mlp">Анализатор сделок (MLP)</a></div>
               <div class="mb-1 ps-3"><a class="text-decoration-none" href="#nn-news">Нейросеть новостей</a></div>
               <div class="mb-1"><a class="text-decoration-none" href="#sentiment">Новостной сентимент</a></div>
+              <div class="mb-1"><a class="text-decoration-none" href="#ai-lstm">Торговый ИИ (BiLSTM)</a></div>
               <div class="mb-1"><a class="text-decoration-none" href="#web">Web-дашборд и API</a></div>
               <div class="mb-1"><a class="text-decoration-none" href="#run">Запуск и параметры</a></div>
               <div class="mb-0"><a class="text-decoration-none" href="#conventions">Соглашения и стиль</a></div>
@@ -156,13 +158,13 @@
             <p class="doc-lead mb-4">
               <b>tradertip</b> — консольное Go-приложение (модуль <code>tradertip</code>) — автоторговый
               советник по акциям российского фондового рынка. В реальном времени оно получает котировки и свечи
-              из публичного API MOEX ISS, рассчитывает сигналы по списку из ~100 ликвидных бумаг (единственная
-              производственная стратегия — <b>Composite</b> из 14 индикаторов с равными весами), выводит результаты
+              из публичного API MOEX ISS, рассчитывает сигналы по списку из 112 ликвидных бумаг (производственный сигнал — <b>Composite</b> из 14 индикаторов
+              плюс Set из 10 профильных стратегий), выводит результаты
               в консоль или на web-дашборд и опционально исполняет заявки через брокера (paper-аккаунт или API
               Т-Инвестиций).
             </p>
             <p class="doc-lead mb-3">Документ описывает каждый блок программы, применяемые алгоритмы, поток данных
-              между блоками и встроенные самообучающиеся нейросети, встроенные в проект.</p>
+              между блоками и встроенные самообучающиеся нейросети и торговый ИИ-Модуль BiLSTM.</p>
 
             <div class="row g-2 mt-2">
               <div class="col-6 col-md-4 col-lg-3"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
@@ -182,7 +184,7 @@
                 <div class="fw-bold">Composite (14 индикаторов)</div></div></div></div>
               <div class="col-6 col-md-4 col-lg-3"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
                 <div class="small text-secondary text-uppercase" style="font-size:.68rem">Самообучение</div>
-                <div class="fw-bold">MLP сделок + нейросеть новостей</div></div></div></div>
+                <div class="fw-bold">MLP сделок + новости + BiLSTM</div></div></div></div>
               <div class="col-6 col-md-4 col-lg-3"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
                 <div class="small text-secondary text-uppercase" style="font-size:.68rem">Интерфейсы флагами</div>
                 <div class="fw-bold" style="font-size:.9rem">—web · —trade · —execute · —backtest · —broker</div></div></div></div>
@@ -218,6 +220,7 @@
               <div class="col-6 col-md-4"><div class="blk trades"><span class="ic bi bi-journal-check"></span>trades<br><span style="font-weight:400;font-size:.72rem">хранилище сделок, агрегации</span></div></div>
               <div class="col-6 col-md-4"><div class="blk datacenter"><span class="ic bi bi-database-fill-gear"></span>datacenter<br><span style="font-weight:400;font-size:.72rem">Retry, RateLimiter, Feed</span></div></div>
               <div class="col-6 col-md-4"><div class="blk backtest"><span class="ic bi bi-bar-chart"></span>backtest<br><span style="font-weight:400;font-size:.72rem">симуляция, OOS, Monte Carlo</span></div></div>
+              <div class="col-6 col-md-4"><div class="blk ml"><span class="ic bi bi-robot"></span>ai<br><span style="font-weight:400;font-size:.72rem">BiLSTM, hindsight-разметка, feedback</span></div></div>
             </div>
 
             <!-- Конвейер данных -->
@@ -267,6 +270,7 @@
                 <tr><td><code>news</code></td><td>Новостной фон, сентимент, нейросеть</td><td><code>Analyzer</code>, <code>newsMLP</code>, тональность</td></tr>
                 <tr><td><code>trades</code></td><td>Хранилище реализованных сделок и агрегации</td><td><code>Store</code>, <code>SummaryTrades</code>, <code>GroupTrades</code>, <code>Equity</code></td></tr>
                 <tr><td><code>backtest</code></td><td>Прогон стратегии по истории + метрики</td><td><code>Run</code>, <code>RunBasket</code>, <code>MonteCarlo</code></td></tr>
+                <tr><td><code>ai</code></td><td>Торговый ИИ-Модуль по рыночным снимкам</td><td><code>Snapshot</code>, <code>LabelSnapshots</code>, <code>LSTMModel</code>, <code>Service</code></td></tr>
               </tbody>
             </table></div>
           </div>
@@ -618,15 +622,17 @@
             <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
               <div class="fw-semibold mb-2">Приоритет решения decide()</div>
               <ol class="small mb-0 ps-3">
-                <li><b>Стоп-лосс</b> — <code>Price ≤ StopLoss</code>: продать всё по рынку («стоп-лосс»).</li>
-                <li><b>Тейк-профит</b> — <code>Price ≥ TakeProfit</code> (если включён): продать всё.</li>
-                <li><b>Сигнал продажи</b> — <code>sig==Sell</code>: продать удержанное по <code>SellLimit</code>.</li>
-                <li><b>Сигнал покупки</b> — <code>sig==Buy &amp;&amp; Score&gt;0</code>; при включённом трендовом фильтре
-                  (<code>--trend-filter</code>) дополнительно требуется <code>TrendOK</code> (цена выше долгой SMA —
-                  иначе вход «в падающий нож» пропускается) + cooldown:
-                  <code>budget = deposit·MaxShare</code> (deposit — полный депозит: свободные + позиции +
-                  зарезервированные заявками; бюджет не больше свободных средств),
-                  <code>shares = floor(budget/price/lot)·lot</code>.</li>
+                <li><b>Управление открытыми позициями:</b> стоп лонга/шорта, контроль прибыли,
+                  каскадная фиксация, ранний выход по убытку, разворотный сигнал и guard-exit-profit.</li>
+                <li><b>Новые входы</b> рассматриваются только при <code>held == 0</code>:
+                  лонг по сигналу покупки и положительному баллу, шорт — если включена маржа и сигнал
+                  продажи достаточно сильный.</li>
+                <li><b>Кандидаты фильтруются</b> минимальным баллом, трендом, старшим ТФ, RVOL,
+                  «падающим ножом»/пиком, волатильностью, конфликт-вето, cooldown, блокировкой тикера
+                  и режимом рынка.</li>
+                <li><b>Топ-N ротация:</b> лонги сортируются по силе бычьего балла, шорты — по силе
+                  медвежьего; затем применяются лимиты <code>--max-positions</code> и <code>--max-shorts</code>.</li>
+                <li><b>Ребаланс</b> частично сокращает перевес позиции раньше новых входов.</li>
               </ol>
             </div></div></div>
             <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
@@ -736,12 +742,11 @@
         <div class="card shadow-sm mb-4"><div class="card-body p-4">
           <div class="section-sub mb-1">Самообучение на исходе сделок</div>
           <h2 class="section-title mb-3">Встроенные нейросети</h2>
-          <p class="mb-2">В проект встроены две обучаемые сети прямого распространения, которые дообучаются на закрытых
-            сделках прямо во время работы:</p>
+          <p class="mb-2">В проект встроены две сети прямого распространения и последовательная модель BiLSTM:</p>
           <div class="row g-2 mb-3">
             <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
               <div class="fw-semibold mb-1"><span class="badge-alg nn">MLP сделок</span> — <code>internal/model</code></div>
-              <div class="small">25 признаков → скрытый слой (8 нейронов, tanh) → 1 выход (сигмоид): ожидаемый
+              <div class="small">41 признак → скрытый слой (8 нейронов, tanh) → 1 выход (сигмоид): ожидаемый
                 <b>нормализованный исход сделки</b>. Смещение добавляется движком к рекомендациям.</div>
             </div></div></div>
             <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
@@ -764,7 +769,7 @@
               <svg viewBox="0 0 760 230" style="max-width:760px;width:100%;height:auto" role="img" aria-label="Схема MLP-сети">
                 <line x1="120" y1="30" x2="120" y2="200" stroke="#cbd5e1" stroke-width="26" stroke-linecap="round"/>
                 <text x="120" y="222" text-anchor="middle" font-size="11" fill="#64748b">Вход</text>
-                <text x="120" y="16" text-anchor="middle" font-size="11" fill="#64748b">25 признаков</text>
+                <text x="120" y="16" text-anchor="middle" font-size="11" fill="#64748b">41 признак</text>
                 <line x1="300" y1="40" x2="300" y2="195" stroke="#e2e8f0" stroke-width="26" stroke-linecap="round"/>
                 <text x="300" y="222" text-anchor="middle" font-size="11" fill="#64748b">tanh</text>
                 <text x="300" y="16" text-anchor="middle" font-size="11" fill="#64748b">8 нейронов</text>
@@ -781,11 +786,11 @@
                   <line x1="315" y1="60" x2="455" y2="110"/><line x1="315" y1="100" x2="455" y2="112"/>
                   <line x1="315" y1="140" x2="455" y2="120"/><line x1="315" y1="180" x2="455" y2="118"/>
                 </g>
-                <text x="760" y="230" text-anchor="end" font-size="10" fill="#94a3b8">W1[8][25] + B1 · W2[8] + B2</text>
+                <text x="760" y="230" text-anchor="end" font-size="10" fill="#94a3b8">W1[8][41] + B1 · W2[8] + B2</text>
               </svg>
             </div></div>
 
-            <div class="section-sub mb-1 mt-3">Вход — вектор из 25 признаков</div>
+            <div class="section-sub mb-1 mt-3">Вход — вектор из 41 признака</div>
             <div class="table-responsive mb-3"><table class="table tt-table mb-0">
               <thead><tr><th>Индексы</th><th>Признак</th><th>Нормировка (clamp)</th></tr></thead><tbody>
                 <tr><td>0–13</td><td>14 значений индикаторов-компонентов Composite</td><td><code>[-1, 1]</code></td></tr>
@@ -794,6 +799,9 @@
                 <tr><td>18–22</td><td>день недели one-hot (пн–пт)</td><td>0/1</td></tr>
                 <tr><td>23</td><td>глобальный EV тикера</td><td><code>ev/2 → [-1, 1]</code></td></tr>
                 <tr><td>24</td><td>win rate тикера</td><td><code>[0, 1]</code> (0.5 без данных)</td></tr>
+                <tr><td>25</td><td>направление: 1 — шорт, 0 — лонг</td><td><code>[0, 1]</code></td></tr>
+                <tr><td>26–30</td><td>фильтры входа: RVOL, проседание цены, тренд OK, HTF OK, HTF down</td><td>нормированные / 0–1</td></tr>
+                <tr><td>31–40</td><td>сила каждой из 10 стратегий Set</td><td><code>[-1, 1]</code></td></tr>
               </tbody></table></div>
 
             <div class="section-sub mb-1">Обучение</div>
@@ -871,6 +879,126 @@
         </div></div>
       </section>
 
+      <!-- ============ AI LSTM ============ -->
+      <section class="sec" id="ai-lstm">
+        <div class="card shadow-sm mb-4"><div class="card-body p-4">
+          <div class="d-flex align-items-center gap-2 mb-1">
+            <span class="blk ml" style="min-height:0;padding:4px 12px;height:auto"><span class="ic bi bi-robot"></span></span>
+            <div><div class="section-sub">Модуль</div><h3 class="section-title mb-0">Торговый ИИ-Модуль: BiLSTM</h3></div>
+          </div>
+          <p class="mt-2 mb-3">Модуль работает по циклу «сбор рыночных снимков → hindsight-разметка →
+            обучение BiLSTM → рекомендация → обратная связь». Он не исполняет сделки сам; его сигналы
+            видны в панели «Торговый ИИ-Модуль».</p>
+
+          <div class="alert alert-secondary small">
+            <b>Порядок работы:</b> MOEX/Tinkoff свечи → отбрасывание формирующегося бара →
+            26 признаков → снимок <code>TICKER.json</code> → post-market разметка →
+            хронологическая выборка → BiLSTM → рекомендация → обратная связь.
+          </div>
+
+          <div class="section-sub mb-2">Признаки снимка</div>
+          <p class="small">Каждый снимок строится только по данным до текущего бара. Всего 26
+            числовых признаков; абсолютные цены заменяются относительными расстояниями.</p>
+          <div class="table-responsive mb-3"><table class="table tt-table mb-0">
+            <thead><tr><th>Группа</th><th>Признаки</th><th>Назначение</th></tr></thead><tbody>
+              <tr><td>Тренд</td><td>SMA20, SMA50, наклон SMA20, EMA12, EMA26</td><td>положение и скорость тренда</td></tr>
+              <tr><td>Осцилляторы</td><td>RSI14, MACD/ATR, StochRSI-подобное положение в баре</td><td>импульс и перегрев</td></tr>
+              <tr><td>Волатильность</td><td>ATR%, std20, Bollinger Z-score, High-Low</td><td>ширина рынка и риск</td></tr>
+              <tr><td>Объём</td><td><code>ln(1+volume)</code>, RVOL5, VWAP60</td><td>подтверждение движения</td></tr>
+              <tr><td>Структура</td><td>тело/тени, положение внутри бара, high/low 20, доходности 1/5/20</td><td>свечная структура и динамика</td></tr>
+              <tr><td>Ликвидность и время</td><td>спред, <code>sin/cos</code> минуты торговых суток</td><td>исполнение и сессионный контекст</td></tr>
+            </tbody></table></div>
+
+          <div class="section-sub mb-2">Hindsight-разметка</div>
+          <div class="row g-3 mb-3">
+            <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
+              <div class="fw-semibold mb-1">Формулы</div>
+              <div class="small">
+                <div class="formula mb-1">profitBuy = max(high[t+1..t+N]) / price[t] − 1 − 2·commission</div>
+                <div class="formula mb-1">profitSell = price[t] / min(low[t+1..t+N]) − 1 − 2·commission</div>
+                <div class="formula">profitPotential = max(profitBuy, profitSell, 0)</div>
+              </div>
+            </div></div></div>
+            <div class="col-md-6"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
+              <div class="fw-semibold mb-1">Метки</div>
+              <ul class="small mb-0">
+                <li><b>BUY</b> — достаточная прибыль лонга и она больше шорта.</li>
+                <li><b>SELL</b> — достаточная прибыль шорта и она больше лонга.</li>
+                <li><b>HOLD</b> — порог не достигнут.</li>
+              </ul>
+            </div></div></div>
+          </div>
+          <ul class="small mb-3">
+            <li>Горизонт должен быть полностью закрыт, иначе метки остаются <code>NULL</code>.</li>
+            <li>Разрыв внутри горизонта или пустой будущий бар делает метку невалидной.</li>
+            <li>Внутридневной горизонт не переходит на другой торговый день; дневные свечи разрешают регулярные выходные и праздники.</li>
+            <li>Post-market job начинается после <code>22:45 МСК + future_window × candle_interval + 5 минут</code>.</li>
+          </ul>
+
+          <div class="section-sub mb-2">Архитектура и обучение</div>
+          <div class="table-responsive mb-3"><table class="table tt-table mb-0">
+            <thead><tr><th>Этап</th><th>Алгоритм / значение</th></tr></thead><tbody>
+              <tr><td>Вход</td><td>окно <code>K×26</code>, по умолчанию <code>60×26</code></td></tr>
+              <tr><td>Кодировщик</td><td>двунаправленная LSTM (forward + backward), 4 гейта</td></tr>
+              <tr><td>Пуллинг</td><td>mean pooling скрытых состояний обеих веток</td></tr>
+              <tr><td>Классификатор</td><td>dense → ReLU → dense → softmax</td></tr>
+              <tr><td>Выход</td><td><code>[p_buy, p_sell, p_hold]</code></td></tr>
+              <tr><td>Loss</td><td>взвешенная кросс-энтропия; вес класса = обратная частота со сглаживанием</td></tr>
+              <tr><td>Разделение</td><td>80% train / последние 20% validation, без перемешивания дней</td></tr>
+              <tr><td>Embargo</td><td>разрыв <code>future_window × candle_interval</code> против утечки перекрывающихся окон</td></tr>
+              <tr><td>Остановка</td><td>early stopping по <code>val_loss</code>, восстановление лучшей модели</td></tr>
+              <tr><td>Метрики</td><td>train loss/accuracy, val loss/accuracy, F1 по BUY/SELL/HOLD</td></tr>
+            </tbody></table></div>
+
+          <div class="row g-3">
+            <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
+              <div class="fw-semibold mb-1">Хранилище</div>
+              <div class="small">Снимки: <code>stockdata/YYYY/MM/DD/TICKER.json</code>;
+                модель: <code>stockdata/model_weights.json</code>; журнал обучения:
+                <code>stockdata/training_log.csv</code>; рекомендации:
+                <code>stockdata/recommendations/…</code>; конфиг: <code>stockdata/ai.json</code>.</div>
+            </div></div></div>
+            <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
+              <div class="fw-semibold mb-1">API</div>
+              <div class="small"><code>GET /api/ai</code> — статус и рекомендации;
+                <code>POST /api/ai/train</code> — запуск обучения в фоне, ответ <code>202</code>.</div>
+            </div></div></div>
+            <div class="col-md-4"><div class="card h-100 border-0 shadow-sm"><div class="card-body p-3">
+              <div class="fw-semibold mb-1">Обратная связь</div>
+              <div class="small">Через <code>future_window × candle_interval</code> берется фактическая цена
+                и считается P/L с комиссией. Только оцененные <code>BUY/SELL</code> участвуют в win rate,
+                средней прибыли/убытке и Sharpe-like метрике.</div>
+            </div></div></div>
+          </div>
+
+          <div class="section-sub mt-4 mb-2">Рекомендация</div>
+          <div class="formula mb-2">BUY: p_buy &gt; confidence_threshold и p_buy &gt; p_sell<br>SELL: p_sell &gt; confidence_threshold<br>HOLD: иначе</div>
+          <p class="small mb-3">Непроинициализированная модель, несовместимая схема признаков, короткое
+            или разорванное окно не дают сигнала. <code>expected_profit</code> рассчитывается только для
+            направленных действий как средняя train-прибыль класса, взвешенная уверенностью.</p>
+
+          <div class="section-sub mb-2">Ключевые параметры</div>
+          <div class="table-responsive mb-3"><table class="table tt-table mb-0">
+            <thead><tr><th>Поле</th><th>По умолчанию</th><th>Смысл</th></tr></thead><tbody>
+              <tr><td><code>tickers</code></td><td><code>[]</code></td><td>пусто — все бумаги рабочего списка</td></tr>
+              <tr><td><code>candle_interval</code></td><td>1</td><td>интервал свечей, минуты</td></tr>
+              <tr><td><code>feature_window</code></td><td>60</td><td>K, размер входного окна</td></tr>
+              <tr><td><code>future_window</code></td><td>30</td><td>N, горизонт разметки</td></tr>
+              <tr><td><code>profit_threshold</code></td><td>0.003</td><td>порог hindsight-прибыли</td></tr>
+              <tr><td><code>confidence_threshold</code></td><td>0.65</td><td>порог уверенности сигнала</td></tr>
+              <tr><td><code>training_lookback_days</code></td><td>60</td><td>глубина обучения</td></tr>
+              <tr><td><code>model_type</code></td><td>BiLSTM</td><td>производственная реализация</td></tr>
+              <tr><td><code>retrain_schedule</code></td><td>daily</td><td>расписание дообучения</td></tr>
+              <tr><td><code>commission_per_trade</code></td><td>0.0005</td><td>комиссия одной стороны</td></tr>
+            </tbody></table></div>
+
+          <div class="alert alert-warning mt-3 mb-0 small">
+            BiLSTM не гарантирует прибыль. Сигналы модуля следует проверять на walk-forward
+            и бумажном контуре до использования в автоторговле.
+          </div>
+        </div></div>
+      </section>
+
       <!-- ============ WEB ============ -->
       <section class="sec" id="web">
         <div class="card shadow-sm mb-4"><div class="card-body p-4">
@@ -889,6 +1017,7 @@
             <tr><td>GET</td><td><code>/api/broker</code> · <code>/api/risk</code> · <code>/api/mode</code> · <code>/api/market</code></td><td>статусы блоков</td></tr>
             <tr><td>GET</td><td><code>/api/analytics</code> · <code>/api/analytics/trades</code></td><td>аналитика сделок (период, сводка, группы)</td></tr>
             <tr><td>GET/POST</td><td><code>/api/model</code> · <code>/api/model/learn</code></td><td>самообучаемая модель + «Обучить сейчас»</td></tr>
+            <tr><td>GET / POST</td><td><code>/api/ai</code> · <code>/api/ai/train</code></td><td>статус/рекомендации BiLSTM и принудительное обучение</td></tr>
             <tr><td>GET</td><td><code>/api/news</code></td><td>новостной фон</td></tr>
           </tbody></table></div>
           <p class="mb-0 small text-secondary">Аналитика: метрики, график equity, группировка сделок
@@ -901,36 +1030,40 @@
         <div class="card shadow-sm mb-4"><div class="card-body p-4">
           <div class="section-sub mb-1">Параметры</div>
           <h2 class="section-title mb-3">Запуск и параметры</h2>
-          <pre style="font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#212529;color:#e9ecef;padding:12px 16px;border-radius:.5rem;overflow-x:auto">go run . --web --interval 60 --history 5              # web-дашборд на :8080
-go run . --gui --account main                         # графическая оболочка (сборка с -tags gui)
-go run . --ticker SBER --interval 1440 --history 30 --once   # одна рекомендация
-go run . --backtest --ticker GAZP --interval 60 --history 90 # бэктест
-go run . --trade --broker paper                              # автоторговля (paper)
-go run . --trade --broker tinkoff --sandbox --token-file ... # автоторговля (песочница)</pre>
+          <pre style="font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#212529;color:#e9ecef;padding:12px 16px;border-radius:.5rem;overflow-x:auto">go run . --account main --web --interval 60 --history 5   # web-дашборд на :8080
+go run . --account main --gui                          # графическая оболочка (сборка с -tags gui)
+go run . --account main --ticker SBER --interval 1440 --history 30 --once   # одна рекомендация
+go run . --account main --backtest --ticker GAZP --interval 60 --history 90 # бэктест
+go run . --account main --trade --broker paper               # автоторговля (paper)
+go run . --account main --trade --broker tinkoff --sandbox --token-file ... # автоторговля (песочница)</pre>
           <div class="section-sub mb-1">Ключевые флаги (значения по умолчанию)</div>
           <div class="table-responsive"><table class="table tt-table mb-0"><thead><tr><th>Флаг</th><th>default</th><th>Смысл</th></tr></thead><tbody>
-            <tr><td><code>--interval</code></td><td>1 мин</td><td>интервал свечи</td></tr>
-            <tr><td><code>--refresh</code></td><td>30 с</td><td>период опроса / цикла движка</td></tr>
+            <tr><td><code>--interval</code></td><td>5 мин</td><td>интервал свечи</td></tr>
+            <tr><td><code>--refresh</code></td><td>5 с</td><td>период опроса / цикла движка</td></tr>
             <tr><td><code>--history</code></td><td>1 день</td><td>глубина истории свечей</td></tr>
             <tr><td><code>--broker</code></td><td>paper</td><td><code>paper</code> | <code>tinkoff</code></td></tr>
             <tr><td><code>--execute</code></td><td>auto</td><td>автоисполнение или ручной режим</td></tr>
             <tr><td><code>--sandbox / --live</code></td><td>sandbox</td><td>песочница / реальный счёт Tinkoff</td></tr>
             <tr><td><code>--cooldown</code></td><td>10m</td><td>пауза повторной покупки по акции</td></tr>
-            <tr><td><code>--max-share</code></td><td>0.05</td><td>доля всего депозита (свободные+позиции+резервы) на бумагу</td></tr>
-            <tr><td><code>--min-stop-pct</code></td><td>0.008</td><td>нижняя граница скользящего стопа</td></tr>
+            <tr><td><code>--max-share</code></td><td>0.03</td><td>доля всего депозита (свободные+позиции+резервы) на бумагу</td></tr>
+            <tr><td><code>--min-stop-pct</code></td><td>0.02</td><td>нижняя граница скользящего стопа</td></tr>
             <tr><td><code>--trail</code></td><td>true</td><td>скользящий стоп «не в минус»</td></tr>
-            <tr><td><code>--buy-buffer / --sell-buffer</code></td><td>0.002</td><td>буфер к лимитным ценам</td></tr>
-            <tr><td><code>--risk-per-trade</code></td><td>0.01</td><td>риск на сделку</td></tr>
+            <tr><td><code>--buy-buffer / --sell-buffer</code></td><td>0.0001</td><td>буфер к лимитным ценам</td></tr>
+            <tr><td><code>--risk-per-trade</code></td><td>0.008</td><td>риск на сделку</td></tr>
             <tr><td><code>--risk-max-pos-share</code></td><td>0.05</td><td>лимит позиции (доля депозита)</td></tr>
-            <tr><td><code>--risk-stop-pct / --risk-take-pct</code></td><td>0.05 / 0.15</td><td>фикс. стоп/тейк</td></tr>
-            <tr><td><code>--risk-max-daily-loss</code></td><td>0.03</td><td>дневной circuit breaker</td></tr>
+            <tr><td><code>--risk-stop-pct / --risk-take-pct</code></td><td>0.01 / 0.15</td><td>фикс. стоп/тейк</td></tr>
+            <tr><td><code>--risk-max-daily-loss</code></td><td>0.02</td><td>дневной circuit breaker</td></tr>
             <tr><td><code>--commission / --spread / --slippage</code></td><td>0.0005</td><td>модель издержек</td></tr>
             <tr><td><code>--regime / --intraday</code></td><td>true</td><td>режим рынка / внутридневной режим</td></tr>
             <tr><td><code>--rps / --retries</code></td><td>10 / 3</td><td>контроль RPS / ретраи MOEX</td></tr>
+            <tr><td><code>--ai</code></td><td>true</td><td>Торговый ИИ-Модуль: сбор снимков, разметка, BiLSTM</td></tr>
+            <tr><td><code>--ai-backfill-pause</code></td><td>300ms</td><td>пауза между тикерами при исторической загрузке ИИ</td></tr>
+            <tr><td><code>--ai-data / --ai-config</code></td><td>stockdata / stockdata/ai.json</td><td>каталог данных и конфиг ИИ</td></tr>
+            <tr><td><code>--ai-backfill / --ai-train-only</code></td><td>0 / false</td><td>историческая загрузка и режим «только обучение»</td></tr>
             <tr><td><code>--bt-oos / --monte-carlo</code></td><td>0.2 / 1000</td><td>OOS-доля / число симуляций</td></tr>
             <tr><td><code>--gui</code></td><td>false</td><td>графическая оболочка: нативное окно с дашбордом (сборка <code>-tags gui</code>; порт по умолч. 8090)</td></tr>
-            <tr><td><code>--trend-filter</code></td><td>0</td><td>трендовый гейт входов: окно SMA (>0), цена выше SMA — покупка</td></tr>
-            <tr><td><code>--bt-trend</code></td><td>0</td><td>тот же фильтр внутри корзинного бэктеста</td></tr>
+            <tr><td><code>--trend-filter</code></td><td>20</td><td>трендовый гейт входов: окно SMA (>0), цена выше SMA — покупка</td></tr>
+            <tr><td><code>--bt-trend</code></td><td>20</td><td>тот же фильтр внутри корзинного бэктеста</td></tr>
             <tr><td><code>--blackout-dates</code></td><td>—</td><td>«чёрные» даты</td></tr>
           </tbody></table></div>
         </div></div>

@@ -137,7 +137,7 @@ func (c *Composite) ScoreCandles(candidates []Candle) float64 {
 	if len(candidates) < c.need() {
 		return 0
 	}
-	_, _, score := c.evaluateCandles(candidates)
+	_, _, score, _ := c.evaluateCandlesDetailed(candidates)
 	return score
 }
 
@@ -163,15 +163,16 @@ func (c *Composite) ComponentsMap(cs []Candle) map[string]float64 {
 
 // SignalCandles выводит рекомендацию из среднего балла компонентов.
 func (c *Composite) SignalCandles(cs []Candle) (Signal, string) {
-	sig, reason, _ := c.evaluateCandles(cs)
+	sig, reason, _, _ := c.evaluateCandlesDetailed(cs)
 	return sig, reason
 }
 
-// evaluateCandles вычисляет балл, кворум и оба вето за один проход. Так CandleScored
-// не оценивает композит дважды, а сигнал и балл всегда согласованы.
-func (c *Composite) evaluateCandles(cs []Candle) (Signal, string, float64) {
+// evaluateCandlesDetailed — единый проход, который возвращает и сигнал, и 14
+// компонентов. Это позволяет набору/движку не пересчитывать композит отдельно
+// ради признаков модели и UI.
+func (c *Composite) evaluateCandlesDetailed(cs []Candle) (Signal, string, float64, []float64) {
 	if len(cs) < c.need() {
-		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(cs)), 0
+		return Hold, fmt.Sprintf("недостаточно данных (нужно >= %d свечей, есть %d)", c.need(), len(cs)), 0, make([]float64, len(compositeNames))
 	}
 	votes := c.compositeScores(cs)
 	sc := meanScore(votes)
@@ -193,25 +194,29 @@ func (c *Composite) evaluateCandles(cs []Candle) (Signal, string, float64) {
 	// должен согласоваться с направлением, иначе вход не засчитываем даже при сильном
 	// среднем балле — так можно требовать согласия и тренда, и осциллятора заодно.
 	if len(vi) > 0 {
-		vetoOK := true
+		buyVetoOK := true
 		for _, i := range vi {
 			if i < 0 || i >= len(votes) || votes[i] <= 0.2 {
-				vetoOK = false
+				buyVetoOK = false
 				break
 			}
 		}
-		if vetoOK && sc >= c.BuyThr && quorumBuy {
+		if buyVetoOK && sc >= c.BuyThr && quorumBuy {
 			sig = Buy
 		}
-		vetoOK = true
+		sellVetoOK := true
 		for _, i := range vi {
 			if i < 0 || i >= len(votes) || votes[i] >= -0.2 {
-				vetoOK = false
+				sellVetoOK = false
 				break
 			}
 		}
-		if vetoOK && sc <= -c.SellThr && quorumSell {
-			sig = Sell
+		// Если обе стороны одновременно прошли порог/кворум, выбираем более сильную.
+		// Иначе последовательная проверка всегда отдавала предпочтение Sell.
+		if sellVetoOK && sc <= -c.SellThr && quorumSell {
+			if sig == Hold || math.Abs(sc) > math.Abs(c.BuyThr) {
+				sig = Sell
+			}
 		}
 	} else {
 		// Без вето: кворум (если включён) либо обычный порог среднего балла.
@@ -236,19 +241,20 @@ func (c *Composite) evaluateCandles(cs []Candle) (Signal, string, float64) {
 				continue
 			}
 			if sig == Buy && votes[i] <= -c.OscVetoTrh() {
-				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≤ −%.2f: вершина)", sc, c.detailFromScores(votes), compositeNames[i], votes[i], c.OscVetoTrh()), sc
+				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≤ −%.2f: вершина)", sc, c.detailFromScores(votes), compositeNames[i], votes[i], c.OscVetoTrh()), sc, votes
 			}
 			if sig == Sell && votes[i] >= c.OscVetoTrh() {
-				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≥ %.2f: дно)", sc, c.detailFromScores(votes), compositeNames[i], votes[i], c.OscVetoTrh()), sc
+				return Hold, fmt.Sprintf("композит %+.2f | %s | osc-вето (%s %+.2f ≥ %.2f: дно)", sc, c.detailFromScores(votes), compositeNames[i], votes[i], c.OscVetoTrh()), sc, votes
 			}
 		}
 	}
-	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detailFromScores(votes)), sc
+	return sig, fmt.Sprintf("композит %+.2f | %s", sc, c.detailFromScores(votes)), sc, votes
 }
 
 // EvaluateCandles реализует оптимизированный интерфейс для strategy.Evaluate.
 func (c *Composite) EvaluateCandles(cs []Candle) (Signal, string, float64) {
-	return c.evaluateCandles(cs)
+	sig, reason, score, _ := c.evaluateCandlesDetailed(cs)
+	return sig, reason, score
 }
 
 // oscVetoIndices — индексы защитных осцилляторов OscVeto (список через запятую) в compositeNames.

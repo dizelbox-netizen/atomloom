@@ -1,8 +1,10 @@
 package broker
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -35,10 +37,42 @@ type Journal struct {
 // NewJournal создаёт журнал. file может быть пустым (только в памяти).
 func NewJournal(file string) *Journal {
 	j := &Journal{file: file, Max: 500}
-	if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-		_ = f.Close()
+	if file != "" {
+		if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
+		j.load()
 	}
 	return j
+}
+
+// load восстанавливает последние события из JSON-lines журнала: после рестарта
+// лента заявок и статусная история не начинаются с нуля.
+func (j *Journal) load() {
+	if j.file == "" {
+		return
+	}
+	f, err := os.Open(j.file)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var e Entry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		j.items = append(j.items, e)
+	}
+	if len(j.items) > j.Max {
+		j.items = j.items[len(j.items)-j.Max:]
+	}
 }
 
 // Add записывает событие в журнал.

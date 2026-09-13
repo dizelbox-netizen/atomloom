@@ -58,6 +58,36 @@ func (s *stat) evPct() float64 {
 	return wr*s.avgWinPct() + (1-wr)*s.avgLossPct()
 }
 
+// evWithout — leave-one-out EV по тикеру: исключает одну сделку из оценки.
+// Это нужно для честной метрики Accuracy: иначе текущий результат уже сидит
+// в EV, и метрика проверяет сама себя.
+func (s *stat) evWithout(t trades.Trade) float64 {
+	if s.N <= 1 {
+		return 0
+	}
+	c := *s
+	if t.Win || t.PnL >= 0 {
+		c.Wins--
+		c.WinSum -= t.PnL
+		c.WinSumPct -= t.PnLPct
+	} else {
+		c.LossSum -= t.PnL
+		c.LossSumPct -= t.PnLPct
+	}
+	if c.N <= 0 {
+		return 0
+	}
+	wr := float64(c.Wins) / float64(c.N)
+	var avgWin, avgLoss float64
+	if c.Wins > 0 {
+		avgWin = c.WinSumPct / float64(c.Wins)
+	}
+	if w := c.N - c.Wins; w > 0 {
+		avgLoss = c.LossSumPct / float64(w)
+	}
+	return wr*avgWin + (1-wr)*avgLoss
+}
+
 // confidence — уверенность в оценке (растёт с числом сделок, до 1).
 func (s *stat) confidence() float64 {
 	const K = 10.0
@@ -97,6 +127,12 @@ func (st *Stats) EV(ticker string) (tickEV, globalEV float64) {
 	}
 	globalEV = st.global.evPct()
 	return
+}
+
+// ByTickerUnlocked возвращает указатель на статистику тикера.
+// Вызывается только при удержании Stats.mu или Analyzer.mu.
+func (st *Stats) ByTickerUnlocked(ticker string) *stat {
+	return st.byTick[ticker]
 }
 
 // WinRate возвращает win rate тикера (0.5, если нет данных).

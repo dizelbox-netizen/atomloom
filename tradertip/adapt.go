@@ -107,8 +107,28 @@ func (a *adaptive) loadRecent(s *trades.Store, from time.Time) {
 	defer a.mu.Unlock()
 	// Идём от самых старых к самым новым, чтобы серия убытков считалась с прошлого
 	// состояния (последняя закрытая сделка = конец счётчика). Range отдаёт новые первыми.
+	seen := map[string]bool{}
+	// Дедупликация по ID защищает серию убытков и статистику тикеров от двойного
+	// учета при повторном импорте/старых файлах. Модель делает то же самое.
 	for i := len(all) - 1; i >= 0; i-- {
-		a.accountLocked(all[i])
+		tr := all[i]
+		if tr.ID != "" {
+			if seen[tr.ID] {
+				continue
+			}
+			seen[tr.ID] = true
+		}
+		a.accountLocked(tr)
+	}
+
+	// loadRecent восстанавливает и серию, и день ее действия. Без этого первый
+	// Cycle вызывал onDayStart с нулевым a.day и сбрасывал уже восстановленную
+	// серию текущего дня.
+	if len(all) > 0 {
+		if exitAt, err := time.Parse(time.RFC3339, all[0].ExitTime); err == nil {
+			day := exitAt.In(risk.MSK)
+			a.day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, risk.MSK)
+		}
 	}
 }
 
@@ -263,6 +283,7 @@ func (a *adaptive) stateJSON() adaptiveStateJSON {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := adaptiveStateJSON{
+		Day:        a.day,
 		LossStreak: a.lossStreak,
 		Wins:       a.wins,
 		Losses:     a.losses,
@@ -281,6 +302,7 @@ func (a *adaptive) restore(s adaptiveStateJSON) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.day = s.Day
 	a.lossStreak = s.LossStreak
 	a.wins = s.Wins
 	a.losses = s.Losses

@@ -7,6 +7,7 @@ package news
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -133,8 +134,11 @@ func NewAnalyzer(store *Store, mapper *Mapper, cfg Config, netPath string) (*Ana
 	}
 	if netPath != "" {
 		if data, err := os.ReadFile(netPath); err == nil {
+			// Старая или поврежденная сеть не должна запрещать старт: этот канал
+			// восстанавливается из фактических сделок. Сбрасываем к новой схеме и логируем.
 			if lerr := a.net.unmarshal(data); lerr != nil {
-				return nil, fmt.Errorf("news: загрузка сети %s: %w", netPath, lerr)
+				log.Printf("[news] сброс несовместимой сети %s: %v", netPath, lerr)
+				a.net = newNewsMLP()
 			}
 		}
 	}
@@ -705,7 +709,15 @@ func parsePubDate(s string, fallback time.Time) time.Time {
 	if s == "" {
 		return fallback
 	}
-	for _, layout := range []string{time.RFC1123Z, time.RFC1123, time.RFC822Z, "Mon, 02 Jan 2006 15:04:05 -0700"} {
+	for _, layout := range []string{
+		time.RFC1123Z, time.RFC1123, time.RFC822Z,
+		"Mon, 02 Jan 2006 15:04:05 -0700",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05",
+		"02.01.2006 15:04:05",
+		"02.01.2006",
+	} {
 		if t, err := time.Parse(layout, s); err == nil {
 			return t
 		}

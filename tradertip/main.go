@@ -35,6 +35,7 @@ import (
 	"sync"
 	"time"
 
+	"tradertip/internal/ai"
 	"tradertip/internal/backtest"
 	"tradertip/internal/broker"
 	"tradertip/internal/datacenter"
@@ -98,6 +99,14 @@ func main() {
 	advScale := flag.Float64("adv-scale", 0.7, "множитель размера входа при активной серии убытков")
 	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
 	advMinTrades := flag.Int("adv-min-trades", 5, "мин. число УБЫТОЧНЫХ закрытых сделок тикера, чтобы блокировать его как устойчиво убыточный (лимит считается по сливам, а не по общему числу сделок)")
+
+	// 🧠 Торговый ИИ-Модуль: реальные рыночные снимки, hindsight-разметка и обучение.
+	aiFlag := flag.Bool("ai", true, "включить Торговый ИИ-Модуль (сбор stockdata, post-market обучение, рекомендации)")
+	aiDataDir := flag.String("ai-data", "stockdata", "каталог ИИ-модуля: stockdata/ГГГГ/ММ/ДД/TICKER.json")
+	aiConfigPath := flag.String("ai-config", "", "конфиг ИИ-модуля (пусто → stockdata/ai.json)")
+	aiBackfillDays := flag.Int("ai-backfill", 0, "историческая загрузка N дней перед запуском/обучением (например 365)")
+	aiTrainOnly := flag.Bool("ai-train-only", false, "выполнить разметку/обучение и завершиться (для cron)")
+	aiBackfillPause := flag.Duration("ai-backfill-pause", 300*time.Millisecond, "пауза между бумагами при исторической загрузке")
 
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
@@ -495,17 +504,18 @@ func main() {
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit:         *takeProfit,
-		Cooldown:           *cooldown,
-		MaxShare:           *maxShare,
-		Trailing:           *trailFlag,
-		MinStopPct:         *minStopPct,
-		Manual:             *executeMode != "auto",
-		TrendBars:          *trendFilter,
-		HTFBars:            *htfFilter,
-		MTFBreakout:        *mtfBreakout,
-		Short:              *shortFlag,
-		Leverage:           *shortLeverage,
+		TakeProfit:  *takeProfit,
+		Cooldown:    *cooldown,
+		MaxShare:    *maxShare,
+		Trailing:    *trailFlag,
+		MinStopPct:  *minStopPct,
+		Manual:      *executeMode != "auto",
+		TrendBars:   *trendFilter,
+		HTFBars:     *htfFilter,
+		MTFBreakout: *mtfBreakout,
+		Short:       *shortFlag,
+		// Плечо в EngineConfig оставлено для совместимости; источник истины — riskCfg.
+		Leverage:           riskCfg.ShortLeverage,
 		LivePrice:          *livePriceFlag,
 		MaxOrderErrors:     *maxOrderErrors,
 		OrderErrorCooldown: *orderErrorCooldown,
@@ -639,6 +649,69 @@ func main() {
 		}
 	}
 
+	// 🧠 Инициализация ИИ-модуля.
+	// По умолчанию конфиг ИИ хранится вместе с его данными: stockdata/ai.json.
+	if *aiConfigPath == "" {
+		*aiConfigPath = filepath.Join(*aiDataDir, "ai.json")
+	}
+	var aiSvc *ai.Service
+	if *aiFlag || *aiTrainOnly || *aiBackfillDays > 0 {
+		// ИИ-цикл не должен делить rate-limiter с основным дашбордом: иначе при
+		// большом списке бумаг он забирает все запросы и UI остаётся в «загрузке».
+		aiSource := src
+		if _, isMOEX := src.(*moex.Client); isMOEX {
+			aiSource = moex.NewResilient(20*time.Second,
+				datacenter.RetryOpts{Attempts: *retries, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second},
+				math.Max(1, *rps/4))
+		}
+		aiSvc, err = ai.NewService(*aiDataDir, *aiConfigPath, ai.Config{CandleInterval: *interval})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if len(aiSvc.Config().Tickers) == 0 {
+			tickers := make([]string, 0, len(stocks))
+			for _, x := range stocks {
+				tickers = append(tickers, x.Ticker)
+			}
+			svc := aiSvc
+			svc.SetTickers(tickers)
+		}
+		aiLoopStarted := false
+		if *aiBackfillDays > 0 {
+			// В интерактивных режимах backfill/обучение не блокирует запуск UI:
+			// дашборд начинает отвечать сразу, а ИИ работает в фоне.
+			if wantDash || *guiFlag || *tradeFlag {
+				go func() {
+					if err := aiBackfillAndTrain(ctx, aiSource, stocks, aiSvc, *aiBackfillDays, *interval, *spreadPct, *aiBackfillPause); err != nil {
+						log.Printf("[ai-backfill] завершено с ошибкой: %v", err)
+						return
+					}
+					runAILoop(ctx, aiSource, stocks, aiSvc, *interval, *refresh, *spreadPct)
+				}()
+				aiLoopStarted = true
+			} else if err := aiBackfillAndTrain(ctx, aiSource, stocks, aiSvc, *aiBackfillDays, *interval, *spreadPct, *aiBackfillPause); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		} else if *aiTrainOnly {
+			if _, err := aiSvc.LabelAll(ctx); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			if _, err := aiSvc.Train(ctx); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+		// ИИ-цикл запускаем только в интерактивных/торговых режимах. В бэктестах,
+		// walk-forward и sweep он создал бы лишний сетевой/файловый шум и исказил бы замеры.
+		if !aiLoopStarted && (*webFlag || *guiFlag || *tradeFlag) {
+			go runAILoop(ctx, aiSource, stocks, aiSvc, *interval, *refresh, *spreadPct)
+		}
+	}
+
 	// ── Подробный отчёт о запущенной конфигурации ───────────────────────────
 	// Печатаем в лог сразу после старта: режим, брокер, стратегия, риски,
 	// исполнение, внутридневной режим и анализаторы — чтобы было видно, с какими
@@ -696,8 +769,8 @@ func main() {
 	fmt.Printf("Брокер: %s | исполнение: %s\n", brokerLine, execDesc)
 	fmt.Printf("Комиссия: %.3f%% | спред: %.3f%% | скольжение: %.3f%%\n",
 		*commissionPct*100, *spreadPct*100, *slippagePct*100)
-	fmt.Printf("Риски: риск/сделку %.1f%% | лимит позиции %.1f%% | лимит шорта %.1f%% | дневной стоп %.1f%% | доля на бумагу %.1f%%\n",
-		*riskPerTrade*100, *riskMaxPosShare*100, *riskMaxShortShare*100, *riskMaxDaily*100, *maxShare*100)
+	fmt.Printf("Риски: риск/сделку %.1f%% | лимит позиции %.1f%% | лимит шорта %.1f%% | плечо шорта %.1fx | дневной стоп %.1f%% | доля на бумагу %.1f%%\n",
+		*riskPerTrade*100, *riskMaxPosShare*100, *riskMaxShortShare*100, *shortLeverage, *riskMaxDaily*100, *maxShare*100)
 	fmt.Printf("Стоп/тейк: %s | пауза между покупками: %v\n",
 		volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), *cooldown)
 	fmt.Printf("Внутридневной режим: %s\n", intraDesc)
@@ -724,6 +797,9 @@ func main() {
 	}
 	if *modelFlag && an != nil {
 		onFlags = append(onFlags, "самообучаемый анализатор сделок")
+	}
+	if aiSvc != nil {
+		onFlags = append(onFlags, "Торговый ИИ-Модуль")
 	}
 	if *newsFlag && nan != nil {
 		onFlags = append(onFlags, "анализатор новостного фона")
@@ -786,6 +862,8 @@ func main() {
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetNewsAnalyzer(nan)
+		d.SetModel(an)
+		d.SetAI(aiSvc)
 		// Отдельный источник для графика истории: для MOEX — свежий клиент, не делящий
 		// rate-limiter с циклом опроса (иначе /api/history «голодает»); для Т-Инвестиций —
 		// тот же брокерский источник.
@@ -940,6 +1018,16 @@ func main() {
 	// basketBase — единая точка сборки конфига корзинного бэктеста. Она нужна
 	// обычному бэктесту, walk-forward валидации и свипу, чтобы тестировался один и тот
 	// же набор фильтров и рисков.
+	// В live-движке работает Set из 10 стратегий, включая конфликт-вето.
+	// Свипы не должны оценивать "голый" Composite, иначе отберут конфигурацию,
+	// которая на реальном механизме будет выглядеть иначе.
+	enabledStrategies := map[string]bool{}
+	for _, name := range ind.Names() {
+		enabledStrategies[name] = true
+	}
+	makeBasketInd := func(comp *strategy.Composite) interface{} {
+		return strategy.NewSet(strategy.SetConfig{Composite: comp, Enabled: enabledStrategies})
+	}
 	basketBase := func() backtest.BasketParams {
 		cooldownBars := 0
 		if *interval > 0 && *cooldown > 0 {
@@ -1218,6 +1306,8 @@ func main() {
 				p.TrimThresh = trim
 				return &wfCfg{comp: c, bp: p}
 			}
+			// Стартовые конфигурации клонируем: иначе один спуск мог изменить
+			// общий Composite в basketBase и повлиять на последующие старты.
 			starts := []*wfCfg{
 				mkStart(*agreeMin, *agreeThr, *veto, 0, *minStopPct, 0, false, 0, true, 1.5),
 				mkStart(0, 0.5, "", 0, 0.008, 0, false, 0, false, 1.5),
@@ -1225,7 +1315,7 @@ func main() {
 			}
 			descentOnFold := func(fold walkFold, start *wfCfg) (*wfCfg, backtest.Report) {
 				cur := cloneCfg(start)
-				bestR := backtest.RunBasket(cur.comp, fold.Train, cur.bp).Full
+				bestR := backtest.RunBasket(makeBasketInd(cur.comp), fold.Train, cur.bp).Full
 				for round := 1; round <= 4; round++ {
 					moved := false
 					for _, ax := range axes {
@@ -1234,7 +1324,7 @@ func main() {
 						for i := range ax.cands {
 							c := cloneCfg(cur)
 							ax.cands[i].apply(c)
-							r := backtest.RunBasket(c.comp, fold.Train, c.bp).Full
+							r := backtest.RunBasket(makeBasketInd(c.comp), fold.Train, c.bp).Full
 							if betterTrain(r, bestR) && (bi < 0 || betterTrain(r, be)) {
 								bi, be = i, r
 							}
@@ -1274,7 +1364,7 @@ func main() {
 			var runs []wfRun
 			for _, fold := range wfWindows {
 				cfg, trainR := optimizeFold(fold)
-				oosR := backtest.RunBasket(cfg.comp, fold.Stocks, cfg.bp).Full
+				oosR := backtest.RunBasket(makeBasketInd(cfg.comp), fold.Stocks, cfg.bp).Full
 				runs = append(runs, wfRun{fold: fold, cfg: cfg, train: trainR, oos: oosR})
 			}
 			if len(runs) == 0 {
@@ -1433,7 +1523,7 @@ func main() {
 			trades int
 		}
 		evalTrain := func(c *scfg) trainEval {
-			rr := backtest.RunBasket(c.comp, trainB, cappedParams(c)).Full
+			rr := backtest.RunBasket(makeBasketInd(c.comp), trainB, cappedParams(c)).Full
 			return trainEval{report: rr, trades: rr.Trades}
 		}
 		betterTrain := func(a, b trainEval) bool {
@@ -1647,7 +1737,7 @@ func main() {
 			e.worstCalmar = math.Inf(1)
 			windows := [][]backtest.BasketStock{oos1B, oos2B}
 			for i, bk := range windows {
-				rr := backtest.RunBasket(c.comp, bk, cappedParams(c)).Full
+				rr := backtest.RunBasket(makeBasketInd(c.comp), bk, cappedParams(c)).Full
 				e.reps[i] = rr
 				e.trades += rr.Trades
 				if rr.TotalRetPct < e.worst {
@@ -1664,7 +1754,7 @@ func main() {
 			return e
 		}
 		bestOOS := evalOOS(bestCfg)
-		trainReport := backtest.RunBasket(bestCfg.comp, trainB, cappedParams(bestCfg)).Full
+		trainReport := backtest.RunBasket(makeBasketInd(bestCfg.comp), trainB, cappedParams(bestCfg)).Full
 
 		fmt.Printf("\n%s═══════ РОБАСТНЫЙ НАБОР ПАРАМЕТРОВ (%d бумаг, интервал %d мин, %d дней)═══════%s\n",
 			colorYellow, len(bsp), *interval, *daysBack, colorReset)

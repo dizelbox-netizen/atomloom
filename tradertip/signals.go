@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,8 +59,47 @@ func NewSignalTracker(file string) *SignalTracker {
 		if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 			_ = f.Close()
 		}
+		t.load()
 	}
 	return t
+}
+
+// load восстанавливает историю сигналов из JSON-lines. Файл дописывается после
+// каждого изменения статуса, поэтому для одного сигнала может быть несколько
+// версий: в метрики берем только последнюю.
+func (t *SignalTracker) load() {
+	if t.file == "" {
+		return
+	}
+	versions := map[string][]SignalRecord{}
+	f, err := os.Open(t.file)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var r SignalRecord
+		if err := json.Unmarshal([]byte(line), &r); err != nil || r.Ticker == "" {
+			continue
+		}
+		id := r.Ticker + "|" + r.Dir + "|" + r.OpenTime.Format(time.RFC3339Nano)
+		versions[id] = append(versions[id], r)
+	}
+	for _, vs := range versions {
+		t.items = append(t.items, vs[len(vs)-1])
+	}
+	sort.SliceStable(t.items, func(i, j int) bool {
+		return t.items[i].OpenTime.Before(t.items[j].OpenTime)
+	})
+	if len(t.items) > t.Max {
+		t.items = t.items[len(t.items)-t.Max:]
+	}
 }
 
 // Open фиксирует новый сигнал-вход (открытие позиции). target/stop рассчитываются
@@ -128,6 +170,7 @@ func (t *SignalTracker) Refresh(price map[string]float64, now time.Time) {
 		}
 		if settled {
 			settled = false
+			t.upsertInMemory(*r)
 			t.persist(*r)
 		}
 	}
@@ -202,12 +245,26 @@ func (t *SignalTracker) Peek(n int) []SignalRecord {
 // append добавляет запись в память и персистит.
 func (t *SignalTracker) append(r SignalRecord) {
 	t.mu.Lock()
-	t.items = append(t.items, r)
+	t.upsertInMemory(r)
 	if len(t.items) > t.Max {
 		t.items = t.items[len(t.items)-t.Max:]
 	}
 	t.mu.Unlock()
 	t.persist(r)
+}
+
+// upsertInMemory заменяет последнюю версию того же сигнала в памяти. Файл —
+// журнал изменений, а метрики должны учитывать только финальное состояние.
+func (t *SignalTracker) upsertInMemory(r SignalRecord) {
+	id := r.Ticker + "|" + r.Dir + "|" + r.OpenTime.Format(time.RFC3339Nano)
+	for i := len(t.items) - 1; i >= 0; i-- {
+		old := t.items[i]
+		if old.Ticker+"|"+old.Dir+"|"+old.OpenTime.Format(time.RFC3339Nano) == id {
+			t.items[i] = r
+			return
+		}
+	}
+	t.items = append(t.items, r)
 }
 
 // persist дописывает запись строкой JSON в файл (если задан). Вызывается без t.mu.

@@ -32,6 +32,13 @@ func (e *Engine) RestoreState() {
 			entryTrendOK: j.EntryTrendOK, entryHTFOK: j.EntryHTFOK, entryHTFDown: j.EntryHTFDown,
 			entryStrats: j.EntryStrats, entryStrat: j.EntryStrat,
 		}
+		// После рестарта короткая позиция может существовать у брокера, но trades.Store
+		// содержит только закрытые сделки. В этом случае общий адаптивный контур не
+		// может восстановить текущую серию; сохраненное per-account состояние —
+		// единственный источник, поэтому разрешаем его восстановление для шортов.
+		if e.adStoreLoaded && lp.qty >= 0 {
+			continue
+		}
 		// Скользящие стопы восстанавливаем только по тикерам с открытой позицией,
 		// чтобы не «оживлять» стопы закрытых позиций.
 		if lp.qty != 0 {
@@ -49,7 +56,12 @@ func (e *Engine) RestoreState() {
 	}
 	e.scaled = map[string]bool{}
 	for _, t := range st.Scaled {
-		e.scaled[t] = true
+		// Каскадный тейк относится к конкретной жизни позиции. Если после
+		// сохранения позиция закрылась и тикер открылся заново, stale scaled=true
+		// не должен блокировать первую фиксацию прибыли.
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
+			e.scaled[t] = true
+		}
 	}
 	// Контроль прибыли: восстанавливаем только по пикам с открытой позицией — как scaled.
 	e.winPeak = map[string]float64{}

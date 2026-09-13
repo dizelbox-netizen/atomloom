@@ -64,6 +64,13 @@ func (s *Store) Add(a Article) error {
 			return fmt.Errorf("news: чтение %s: %w", path, jerr)
 		}
 	}
+	// Дедупликация по стабильному ID не дает повторным выборкам одного источника
+	// раздувать файлы и статистику. Уже сохраненную статью не перезаписываем.
+	for _, old := range day {
+		if old.ID != "" && old.ID == a.ID {
+			return nil
+		}
+	}
 	day = append(day, a)
 	return writeAtomic(path, day)
 }

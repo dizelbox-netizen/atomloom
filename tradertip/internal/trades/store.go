@@ -123,6 +123,14 @@ func (s *Store) Add(t Trade) error {
 			return fmt.Errorf("trades: чтение %s: %w", path, jerr)
 		}
 	}
+	// Дедупликация по ID защищает от повторной записи при ретраях или повторном
+	// импорте. Идентификатор генерируется движком из тикера и nanoseconds, поэтому
+	// коллизия между разными сделками практически исключена.
+	for _, old := range day {
+		if old.ID != "" && old.ID == t.ID {
+			return nil
+		}
+	}
 	day = append(day, t)
 	if err := writeAtomic(path, day); err != nil {
 		return err
@@ -186,9 +194,11 @@ func (s *Store) loadAllLocked() ([]Trade, error) {
 	if err != nil {
 		return nil, fmt.Errorf("trades: чтение %s: %w", s.dir, err)
 	}
-	// Новые первыми.
+	// Новые первыми. Сравниваем распарсенное время: строки RFC3339 с разными
+	// часовыми поясами при лексикографической сортировке идут неправильно.
 	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].ExitTime > out[j].ExitTime
+		ti, ji := exitTimeOrZero(out[i]), exitTimeOrZero(out[j])
+		return ti.After(ji)
 	})
 	return out, nil
 }
@@ -202,8 +212,8 @@ func (s *Store) Range(from, to time.Time) ([]Trade, error) {
 	}
 	var out []Trade
 	for _, t := range all {
-		exit, perr := time.Parse(time.RFC3339, t.ExitTime)
-		if perr != nil {
+		exit := exitTimeOrZero(t)
+		if exit.IsZero() {
 			continue
 		}
 		if !from.IsZero() && exit.Before(from) {
@@ -215,6 +225,16 @@ func (s *Store) Range(from, to time.Time) ([]Trade, error) {
 		out = append(out, t)
 	}
 	return out, nil
+}
+
+// exitTimeOrZero разбирает RFC3339 время закрытия; при ошибке возвращает zero,
+// чтобы сортировка и выборка не падали на исторических/ручных записях.
+func exitTimeOrZero(t Trade) time.Time {
+	ts, err := time.Parse(time.RFC3339, t.ExitTime)
+	if err != nil {
+		return time.Time{}
+	}
+	return ts
 }
 
 // dayFileRe — файл сделок: data/ГГГГ/ММ/ДД.json в каталоге аккаунта, либо

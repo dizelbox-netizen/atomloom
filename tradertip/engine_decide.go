@@ -335,7 +335,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		// запрещает только НОВЫЕ шорты: уже открытую позицию нельзя оставлять без стопа.
 		if held < 0 {
 			if q.ShortStop > 0 && q.Price >= q.ShortStop {
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 					Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
 				continue
 			}
@@ -359,7 +359,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				// Падение завершилось: отскок от дна превысил допустимые колебания — покрываем.
 				trough := wp[q.Ticker]
 				delete(wp, q.Ticker)
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 					Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: падение завершено (отскок от дна %.2f, колебания %.1f%%)", trough, trail*100)})
 				continue
 			}
@@ -385,12 +385,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
 					if cover >= l {
 						scaled[q.Ticker] = true
-						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: cover,
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: cover,
 							Price: 0, Reason: "тейк-профит шорта (частичное покрытие)"})
 						continue
 					}
 				}
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 					Price: 0, Reason: fmt.Sprintf("тейк-профит шорта (цена %.2f ≤ %.2f)", q.Price, q.ShortCover)})
 				continue
 			}
@@ -402,7 +402,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				if avgp[q.Ticker] > 0 {
 					ret := avgp[q.Ticker]/q.Price - 1 // нереализованная доходность шорта (прибыль при падении цены)
 					if cfg.EarlyExitLoss > 0 && ret <= -cfg.EarlyExitLoss {
-						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 							Price: q.BuyLimit, Reason: fmt.Sprintf("раннее покрытие шорта (убыток %.1f%%)", ret*100)})
 						continue
 					}
@@ -410,7 +410,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 						continue
 					}
 				}
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: -held,
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 					Price: q.BuyLimit, Reason: "закрытие шорта по сигналу покупки"})
 				continue
 			}

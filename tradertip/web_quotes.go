@@ -33,13 +33,21 @@ func (d *dashboard) refreshLoop(ctx context.Context) {
 }
 
 func (d *dashboard) refreshOnce(ctx context.Context) {
+	// На живом счете позиции и баланс меняются брокером/вручную. Обновляем
+	// локальный профиль перед расчетом бюджетов, иначе рекомендации используют
+	// устаревший портфель до следующего рестарта.
+	if d.pf != nil && d.liveBroker() {
+		if err := syncPortfolioFromBroker(d.pf, d.br); err != nil {
+			log.Printf("[web] синхронизация портфеля с брокером: %v", err)
+		}
+	}
 	quotes := make([]Quote, len(d.stocks))
 	var wg sync.WaitGroup
 	for i, s := range d.stocks {
 		wg.Add(1)
 		go func(i int, s Stock) {
 			defer wg.Done()
-			from := time.Now().AddDate(0, 0, -d.history)
+			from := historyFrom(time.Now(), d.interval, d.history)
 			candles, err := d.client.Candles(ctx, s.Ticker, d.interval, from, time.Now())
 			if err != nil {
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Error: err.Error()}
@@ -61,20 +69,36 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	// Применяем смещения самообучаемой модели сделок и новостного фона к котировкам
 	// (те же методы, что движок зовёт в Cycle), чтобы карточки дашборда показывали
 	// реальную оценку «Нейросеть сделок / новостной фон», а не фиксированный +0.00.
+	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	if d.eng != nil {
 		d.eng.applyModelToQuotes(quotes, time.Now())
 		d.eng.applyNewsToQuotes(quotes)
+	} else {
+		applyDashboardModelToQuotes(quotes, time.Now(), d.modelAnalyzer(), shortOn)
+		applyDashboardNewsToQuotes(quotes, d.newsAnalyzer())
 	}
 
-	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
-	// шорт-продажу) — см. finalize.
+	// шорт-продажу) — см. finalize. Плечо берем из риск-движка: это один источник
+	// истины для маржи и размеров шортов.
+	leverage := d.engLeverage()
 	maxShare := 0.0
+	shortMaxShare := 0.0
 	if d.eng != nil {
 		maxShare = d.eng.cfg.MaxShare
+		shortMaxShare = d.eng.RiskConfig().MaxShortShare
 	}
-	quotes, freeCapital := finalize(quotes, d.pf, shortOn, d.marketOpen(), d.inverseVol, d.engLeverage(), maxShare)
-	allocateShorts(quotes, d.pf.GetDeposit(), freeCapital, d.engLeverage(), maxShare, d.inverseVol)
+	quotes, freeCapital := finalize(quotes, d.pf, shortOn, d.marketOpen(), d.inverseVol, leverage, maxShare)
+	// Для шортов действуют оба лимита: общий на бумагу и отдельный лимит номинала шорта.
+	shortShareLimit := maxShare
+	if shortMaxShare > 0 && (shortShareLimit <= 0 || shortMaxShare < shortShareLimit) {
+		shortShareLimit = shortMaxShare
+	}
+	// Оба лимита = 0 означают «без отдельного лимита концентрации», а не запрет шортов.
+	if shortShareLimit <= 0 {
+		shortShareLimit = 1
+	}
+	allocateShorts(quotes, d.pf.GetDeposit(), freeCapital, leverage, shortShareLimit, d.inverseVol)
 	d.mu.Lock()
 	d.quotes = quotes
 	d.freeCapital = freeCapital
@@ -97,12 +121,14 @@ func (d *dashboard) engLeverage() float64 {
 }
 
 func (d *dashboard) apiQuotesHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	// Сначала копируем под RLock, потом пишем ответ: даже при очень медленном
+	// клиенте handler не удерживает блокировку и не мешает циклу обновления данных.
 	d.mu.RLock()
-	defer d.mu.RUnlock()
+	quotes := append([]Quote(nil), d.quotes...)
+	d.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if err := json.NewEncoder(w).Encode(d.quotes); err != nil {
-		// Например, нечисловое значение (NaN) у котировки — ловим явно, иначе
-		// фронт молча не получает результат.
+	if err := json.NewEncoder(w).Encode(quotes); err != nil {
 		log.Printf("[web] /api/quotes: %v", err)
 	}
 }
@@ -156,14 +182,17 @@ func syncPortfolioFromBroker(pf *Portfolio, br broker.Broker) error {
 	if err != nil {
 		return fmt.Errorf("чтение баланса брокера: %w", err)
 	}
-	// Portfolio.Deposit — общий капитал, а не свободные деньги. Если записать сюда
-	// только cash, finalize вычтет стоимость позиций еще раз и занизит капитал.
-	// Шорты не добавляем: неизвестно, входят ли proceeds в cash; занижение депозита
-	// безопаснее завышения риска.
+	// Portfolio.Deposit — общий капитал, а не свободные деньги. Лонги добавляем
+	// по средней цене. У шортов вычитаем номинал займа: брокерский cash часто
+	// включает proceeds от короткой продажи. Если нет — оценка станет консервативной,
+	// что безопаснее завышения доступного риска.
 	equity := bal
 	for _, p := range ps {
-		if p.Qty > 0 {
+		switch {
+		case p.Qty > 0:
 			equity += float64(p.Qty) * p.AvgPrice
+		case p.Qty < 0:
+			equity -= float64(-p.Qty) * p.AvgPrice
 		}
 	}
 	return pf.Sync(toMainPositions(ps), equity)
@@ -190,35 +219,43 @@ func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) 
 	if d.liveBroker() {
 		resp.Live = true
 		resp.Name = d.br.Name()
+		deposit := 0.0
+		longCost := 0.0
+		shortNotional := 0.0
 		if bal, err := d.br.Balance(); err == nil {
-			// Часть средств зарезервирована активными покупками и маржой активных
-			// шортов «в работе» — их нельзя потратить на новые входы, поэтому
-			// вычитаем из «Свободного капитала». Депозит их не теряет.
-			reserved := 0.0
-			if d.eng != nil {
-				reserved = d.eng.Reserved()
-			}
-			resp.Reserved = reserved
-			free := bal - reserved
-			if free < 0 {
-				free = 0
-			}
-			resp.FreeCapital = free
-			resp.Deposit = bal // равен «свободному капиталу»; ниже добавляем вложенные средства
+			deposit = bal
 		}
 		if ps, err := d.br.Positions(); err == nil {
 			resp.Positions = toMainPositions(ps)
-			// Депозит = свободные средства + вложенные в позиции (по цене покупки,
-			// не по рыночной — чтобы недоступная котировка не занижала депозит).
+			// Депозит = cash + лонги по цене покупки − номинал шортов. Cash часто
+			// уже содержит proceeds короткой продажи, поэтому его нельзя добавлять
+			// второй раз. Цена покупки используется, чтобы недоступная котировка
+			// не занижала оценку вложенного капитала.
 			for _, p := range ps {
 				switch {
 				case p.Qty > 0:
-					resp.Deposit += float64(p.Qty) * p.AvgPrice
+					cost := float64(p.Qty) * p.AvgPrice
+					longCost += cost
+					deposit += cost
 				case p.Qty < 0:
-					resp.Deposit += -float64(p.Qty) * p.AvgPrice / d.engLeverage()
+					liability := float64(-p.Qty) * p.AvgPrice
+					shortNotional += liability
+					deposit -= liability
 				}
 			}
 		}
+		reserved := 0.0
+		shortMargin := shortNotional / d.engLeverage()
+		if d.eng != nil {
+			reserved = d.eng.Reserved()
+		}
+		resp.Deposit = deposit
+		resp.Reserved = reserved + shortMargin
+		free := deposit - longCost - reserved - shortMargin
+		if free < 0 {
+			free = 0
+		}
+		resp.FreeCapital = free
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}

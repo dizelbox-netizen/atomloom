@@ -461,3 +461,73 @@ func TestRefreshPipeline(t *testing.T) {
 		t.Fatalf("GAZP должен иметь негативный фон: %+v", gazp)
 	}
 }
+
+// TestParsePubDateSupportsCommonFormats проверяет, что RSS/Atom и локальные
+// форматы даты не превращаются в fallback «сейчас» (иначе ломается вес свежести).
+func TestParsePubDateSupportsCommonFormats(t *testing.T) {
+	fallback := time.Date(2026, 9, 12, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		in   string
+		want time.Time
+	}{
+		{"Sat, 12 Sep 2026 10:00:00 +0000", time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)},
+		{"2026-09-12T10:00:00Z", time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)},
+		{"2026-09-12 10:00:00", time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)},
+		{"12.09.2026 10:00:00", time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		if got := parsePubDate(c.in, fallback); !got.Equal(c.want) {
+			t.Fatalf("parsePubDate(%q) = %v, ожидали %v", c.in, got, c.want)
+		}
+	}
+}
+
+// TestStoreAddDeduplicatesByID защищает от дублей при повторной выборке одного
+// и того же источника: статья со стабильным ID должна храниться один раз.
+func TestStoreAddDeduplicatesByID(t *testing.T) {
+	s, err := NewStore(filepath.Join(t.TempDir(), "news"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	art := Article{ID: "same", Source: "rss", Title: "заголовок", FetchedAt: time.Now()}
+	for i := 0; i < 2; i++ {
+		if err := s.Add(art); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("ожидали одну статью, got %d", len(all))
+	}
+}
+
+func TestNewsNetMarshalRoundtrip(t *testing.T) {
+	m := newNewsMLP()
+	data, err := m.marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out newsMLP
+	if err := out.unmarshal(data); err != nil {
+		t.Fatalf("новая сеть должна загружаться после сохранения: %v", err)
+	}
+	if out.FeatureSchema != NewsFeatureSchema() {
+		t.Fatalf("schema = %q, ожидали %q", out.FeatureSchema, NewsFeatureSchema())
+	}
+}
+
+func TestNewsNetRejectsOldFeatureSchema(t *testing.T) {
+	m := newNewsMLP()
+	m.FeatureSchema = "old"
+	data, err := m.marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out newsMLP
+	if err := out.unmarshal(data); err == nil {
+		t.Fatal("старая схема новостных признаков должна отклоняться")
+	}
+}

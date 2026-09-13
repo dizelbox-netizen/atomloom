@@ -365,3 +365,41 @@ func TestPaperBrokerLots(t *testing.T) {
 		t.Fatalf("лот без справочника = %d, ожидали 1", got)
 	}
 }
+
+// TestPaperBrokerShortEquityIsNotZeroed проверяет связку paper-брокера и движка:
+// баланс с выручкой шорта минус стоимость короткой позиции должен давать депозит,
+// иначе риск-движок видит почти нулевой капитал и блокирует торговлю.
+func TestPaperBrokerShortEquityIsNotZeroed(t *testing.T) {
+	pf := newTestPortfolio(t)
+	pf.SetShort(true)
+	pb := &paperBroker{pf: pf, leverage: 1}
+	if err := pf.SetDeposit(100_000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pb.Sell("SBER", 1000, 100); err != nil {
+		t.Fatal(err)
+	}
+	bal, err := pb.Balance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	equity := bal - 1000*100 // движок добавляет отрицательную позицию к балансу
+	if math.Abs(equity-100_000) > 1e-9 {
+		t.Fatalf("equity шорта = %.2f, ожидали 100000", equity)
+	}
+}
+
+// TestSyncPortfolioSubtractsShortLiability проверяет, что при синхронизации живого
+// счета выручка шорта не превращается в фиктивный депозит.
+func TestSyncPortfolioSubtractsShortLiability(t *testing.T) {
+	pf := newTestPortfolio(t)
+	fb := &fakeBroker{balance: 200_000, positions: []broker.Position{
+		{Ticker: "SBER", Qty: -1000, AvgPrice: 100},
+	}}
+	if err := syncPortfolioFromBroker(pf, fb); err != nil {
+		t.Fatal(err)
+	}
+	if got := pf.GetDeposit(); math.Abs(got-100_000) > 1e-9 {
+		t.Fatalf("депозит с шортом = %.2f, ожидали 100000", got)
+	}
+}

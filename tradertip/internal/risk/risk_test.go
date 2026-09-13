@@ -39,18 +39,23 @@ func TestPositionSize(t *testing.T) {
 	if shares != 50 {
 		t.Fatalf("ожидали 50 шт (лимит 5%% депозита), получили %d", shares)
 	}
-	// Когда лимит (5% депозита) не связывает — берём риск-ориентированный размер.
-	deposit = 1_000_000.0 // лимит = 0.05*1e6/100 = 500 шт — больше 200, не режет
+
+	// Риск считаем от общего капитала: депозит 1м, риск 1% → 10_000₽,
+	// 10_000/(100*0.05)=2000 шт. Поднимем лимит, чтобы он не связывал.
+	cfg.MaxPosShare = 1
+	deposit = 1_000_000.0
 	shares, _ = positionSize(cfg, price, stopDist, free, deposit)
-	if shares != 200 {
-		t.Fatalf("риск-ориентированный размер должен быть 200 шт, получили %d", shares)
+	if shares != 2000 {
+		t.Fatalf("риск-ориентированный размер должен быть 2000 шт, получили %d", shares)
 	}
-	// Если риск даёт больше лимита — режем до лимита 5% депозита.
-	cfg.PerTradeRisk = 0.05 // риск 5000 → 1000 шт, но лимит = 0.05*1e6/100 = 500
+
+	// Если риск дает больше лимита — режем до лимита 100% депозита.
+	cfg.PerTradeRisk = 0.05 // риск 50_000 → 10_000 шт, лимит = 1e6/100 = 10_000
 	shares, _ = positionSize(cfg, price, stopDist, free, deposit)
-	if shares != 500 {
-		t.Fatalf("лимит 5%% депозита не применён: %d", shares)
+	if shares != 10_000 {
+		t.Fatalf("лимит депозита не применён: %d", shares)
 	}
+
 	// Маленький депозит → ноль.
 	if shares, _ := positionSize(cfg, price, stopDist, free, 0); shares != 0 {
 		t.Fatalf("при deposit=0 должны быть 0 шт, получили %d", shares)
@@ -186,5 +191,51 @@ func TestPositionSizeZeroShareLimitIsDisabled(t *testing.T) {
 	shares, _ := positionSize(cfg, 100, 0.10, 100_000, 100_000)
 	if shares != 100 {
 		t.Fatalf("риск-размер должен остаться 100 шт, получили %d", shares)
+	}
+}
+
+func TestSetStateRestoresSameDayBaseline(t *testing.T) {
+	e := New(DefaultConfig())
+	day := time.Date(2026, 9, 11, 0, 0, 0, 0, MSK)
+	saved := State{Day: day, DayStart: 100_000, DayPnL: -0.01}
+	e.SetState(saved)
+
+	// Рестарт в тот же день не должен принять текущий капитал за старт дня,
+	// иначе уже понесенная просадка исчезает и circuit breaker не сработает.
+	st := e.Update(96_000, day.Add(3*time.Hour))
+	if st.DayStart != 100_000 {
+		t.Fatalf("DayStart после рестарта = %.2f, ожидали 100000", st.DayStart)
+	}
+	if !st.Halted {
+		t.Fatalf("просадка 4%% после рестарта должна остановить робота: %+v", st)
+	}
+}
+
+func TestZeroEquityHaltsTrading(t *testing.T) {
+	e := New(DefaultConfig())
+	st := e.Update(0, at(12, 0))
+	if !st.Halted {
+		t.Fatal("нулевой капитал должен останавливать робота")
+	}
+	if r := e.CanEnter(at(12, 5)); r.Allow {
+		t.Fatal("вход при нулевом капитале должен быть запрещен")
+	}
+	// Восстановление положительного капитала снимает запретительный стоп и
+	// начинает дневную базу с фактического капитала.
+	st = e.Update(50_000, at(12, 10))
+	if st.Halted || st.DayStart != 50_000 {
+		t.Fatalf("после восстановления капитала ожидали торговлю с DayStart=50000, got %+v", st)
+	}
+}
+
+func TestPositionSizeUsesEquityNotFreeCash(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PerTradeRisk = 0.01
+	cfg.MaxPosShare = 1
+	// Портфель уже вложен: свободно только 10%, но риск/сделку нужно считать
+	// от полного капитала, иначе фактический риск зависит от заполненности.
+	shares, _ := positionSize(cfg, 100, 0.05, 10_000, 100_000)
+	if shares != 200 {
+		t.Fatalf("риск от equity должен дать 200 шт, получили %d", shares)
 	}
 }

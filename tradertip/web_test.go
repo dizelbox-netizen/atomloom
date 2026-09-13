@@ -160,11 +160,11 @@ func TestPrepListBuyHeldAndSell(t *testing.T) {
 	}
 }
 
-func TestPrepListSellNotHeld(t *testing.T) {
-	q := mq("LKOH", strategy.Sell, -0.5) // позиции нет
+func TestPrepListShortNotAvailable(t *testing.T) {
+	q := mq("LKOH", strategy.Sell, -0.5) // позиции нет, бюджета шорта нет
 	p := prepList([]Quote{q}, 100_000, nil, time.Now())[0]
-	if p.Ready || p.Stage != "не в портфеле" {
-		t.Fatalf("продажа без позиции не готова, got %+v", p)
+	if p.Ready || p.Stage != "шорт недоступен" {
+		t.Fatalf("шорт без бюджета не должен быть готов, got %+v", p)
 	}
 }
 
@@ -429,6 +429,66 @@ func TestQuoteChgPct(t *testing.T) {
 // (dashboard.handler()) — она же используется и графической оболочкой --gui —
 // отдаёт страницы дашборда, Аналитики, Документации и пользовательский CSS.
 // Рефакторинг не должен был сломать маршруты, общие для --web и --gui.
+func TestAPIQuotesRespondsImmediately(t *testing.T) {
+	stocks := []Stock{{Ticker: "SBER", Name: "Сбербанк"}}
+	d := newDashboard(stocks, nil, nil, nil, nil, nil, nil, "test", 5, 5, 1, 0, 0, 0.02, false, true, 0.0001, 0.0001, "127.0.0.1:0")
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/quotes", nil)
+	d.apiQuotesHandler(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"ticker":"SBER"`) {
+		t.Fatalf("quotes should contain placeholder ticker, got %s", w.Body.String())
+	}
+}
+
+func TestWebUICardNesting(t *testing.T) {
+	for _, c := range []struct{ from, to string }{
+		{`id="aiCard"`, `id="modelCard"`},
+		{`id="modelCard"`, `id="newsCard"`},
+	} {
+		a, b := strings.Index(indexHTML, c.from), strings.Index(indexHTML, c.to)
+		if a < 0 || b < 0 || b <= a {
+			t.Fatalf("не найдены карточки: %q %q", c.from, c.to)
+		}
+		segment := indexHTML[a:b]
+		if strings.Count(segment, "<div") != strings.Count(segment, "</div>") {
+			t.Fatalf("карточка %s вложена в %s: div не закрыт", c.to, c.from)
+		}
+	}
+}
+
+func TestDashboardModelAnalyzerWithoutEngine(t *testing.T) {
+	an, err := model.NewAnalyzer("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &dashboard{}
+	if d.modelAnalyzer() != nil {
+		t.Fatal("без модели и движка анализатор должен быть nil")
+	}
+	d.SetModel(an)
+	if d.modelAnalyzer() != an {
+		t.Fatal("SetModel должен быть доступен и без --trade")
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/model", nil)
+	d.apiModelHandler(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var got struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Enabled {
+		t.Fatalf("модель должна быть активна в web-only режиме, got %+v", got)
+	}
+}
+
 func TestDashboardHandlerRoutes(t *testing.T) {
 	h := (&dashboard{}).handler()
 	cases := []struct {
@@ -444,6 +504,7 @@ func TestDashboardHandlerRoutes(t *testing.T) {
 		{"/api/market", "application/json", `"prep"`},
 		{"/api/model", "application/json", `"enabled"`},
 		{"/api/news", "application/json", `"enabled"`},
+		{"/api/ai", "application/json", `"enabled"`},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest("GET", c.path, nil)

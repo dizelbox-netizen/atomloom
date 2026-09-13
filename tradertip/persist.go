@@ -83,6 +83,7 @@ type ledgerPosJSON struct {
 
 // adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.
 type adaptiveStateJSON struct {
+	Day        time.Time                 `json:"day,omitempty"`
 	LossStreak int                       `json:"lossStreak"`
 	Wins       int                       `json:"wins"`
 	Losses     int                       `json:"losses"`

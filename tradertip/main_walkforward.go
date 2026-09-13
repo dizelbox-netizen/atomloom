@@ -48,6 +48,13 @@ func walkForwardFolds(stocks []backtest.BasketStock, initialTrain float64, folds
 	// по календарю, а не по количеству баров в отдельном тикере.
 	seen := map[time.Time]bool{}
 	var timeline []time.Time
+	// Сортируем свечи каждой бумаги, чтобы Search и сравнение окон не зависели
+	// от порядка возврата источником данных.
+	for _, s := range stocks {
+		sort.SliceStable(s.Candles, func(i, j int) bool {
+			return s.Candles[i].Begin.Before(s.Candles[j].Begin)
+		})
+	}
 	for _, s := range stocks {
 		for _, c := range s.Candles {
 			if !c.Begin.IsZero() && !seen[c.Begin] {

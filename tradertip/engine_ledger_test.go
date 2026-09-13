@@ -290,6 +290,28 @@ func TestReconcileUpdatesAvgAtSameQty(t *testing.T) {
 	}
 }
 
+// TestReconcileResetsLedgerOnReversal проверяет, что при смене знака позиции
+// брокера старые P/L и комиссии не попадают в новую сторону сделки.
+func TestReconcileResetsLedgerOnReversal(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100, realized: 120, commission: 3,
+		entryTime: time.Now(), entryStrat: "старый"}
+	eng.stops["SBER"] = 90
+	eng.entryStops["SBER"] = 0.02
+
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: -5, AvgPrice: 110}})
+	lp := eng.ledger["SBER"]
+	if lp == nil || lp.qty != -5 || lp.opened != 5 || lp.avg != 110 {
+		t.Fatalf("позиция после разворота должна быть шортом 5 шт по 110, got %+v", lp)
+	}
+	if lp.realized != 0 || lp.commission != 0 || lp.entryStrat != "" {
+		t.Fatalf("старая торговая метрика не сброшена: %+v", lp)
+	}
+	if _, ok := eng.stops["SBER"]; ok {
+		t.Fatal("старый лонг-стоп должен быть удален после разворота")
+	}
+}
+
 // TestClosedTradeScalesCommissionOnOversell проверяет, что при попытке продать
 // больше, чем есть в леджере, комиссия относится только к фактическому объему.
 func TestClosedTradeScalesCommissionOnOversell(t *testing.T) {
@@ -339,5 +361,38 @@ func TestLedgerSellLongIntoShortOpensShort(t *testing.T) {
 	}
 	if math.Abs(comm-0.05) > 1e-9 {
 		t.Fatalf("комиссия новой шорт-части = %.6f, ожидали 0.050000", comm)
+	}
+}
+
+// TestShortReversalToLongResetsWinnerControls проверяет, что при покрытии шорта
+// с разворотом в лонг состояние каскадного тейка старого шорта не наследуется.
+func TestShortReversalToLongResetsWinnerControls(t *testing.T) {
+	eng := NewEngine(EngineConfig{TakeProfit: true, ScaleOut: true, ManageWinners: true},
+		&fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.applyFill("SBER", false, 10, 110, 0, "шорт", "", nil, time.Now())
+	eng.scaled["SBER"] = true
+	eng.winPeak["SBER"] = 90
+
+	eng.applyFill("SBER", true, 15, 100, 0, "разворот", "", nil, time.Now())
+	if got := eng.ledger["SBER"].qty; got != 5 {
+		t.Fatalf("после разворота ожидали лонг 5 шт, got %d", got)
+	}
+	if eng.scaled["SBER"] {
+		t.Fatal("новый лонг не должен наследовать scaled=true от закрытого шорта")
+	}
+	if eng.winPeak["SBER"] != 0 {
+		t.Fatalf("новый лонг не должен наследовать winPeak шорта, got %.2f", eng.winPeak["SBER"])
+	}
+}
+
+// TestReconcilePreservesAvgWhenBrokerOmitsIt защищает P/L от обнуления, если
+// брокер вернул количество, но не среднюю цену позиции.
+func TestReconcilePreservesAvgWhenBrokerOmitsIt(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 5, opened: 5, avg: 100, entryTime: time.Now()}
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 0}})
+	lp := eng.ledger["SBER"]
+	if lp == nil || lp.qty != 10 || lp.avg != 100 {
+		t.Fatalf("avg должна сохраняться при нулевой брокерской цене: %+v", lp)
 	}
 }

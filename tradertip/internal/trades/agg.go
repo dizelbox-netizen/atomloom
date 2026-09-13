@@ -236,7 +236,16 @@ type EquityPoint struct {
 func Equity(trades []Trade, deposit float64) []EquityPoint {
 	sorted := make([]Trade, len(trades))
 	copy(sorted, trades)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].ExitTime < sorted[j].ExitTime })
+	// RFC3339-строки могут содержать разные смещения; строим кривую по
+	// распарсенному времени, а не по лексикографическому порядку.
+	sort.SliceStable(sorted, func(i, j int) bool {
+		ti, iErr := time.Parse(time.RFC3339, sorted[i].ExitTime)
+		tj, jErr := time.Parse(time.RFC3339, sorted[j].ExitTime)
+		if iErr != nil || jErr != nil {
+			return sorted[i].ExitTime < sorted[j].ExitTime
+		}
+		return ti.Before(tj)
+	})
 
 	var out []EquityPoint
 	cum := 0.0

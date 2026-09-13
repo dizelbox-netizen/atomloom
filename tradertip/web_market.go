@@ -19,6 +19,7 @@ type riskResp struct {
 	MaxDailyLoss  float64 `json:"maxDailyLoss"`
 	MaxPosShare   float64 `json:"maxPosShare"`
 	MaxShortShare float64 `json:"maxShortShare"`
+	ShortLeverage float64 `json:"shortLeverage"`
 	PerTradeRisk  float64 `json:"perTradeRisk"`
 	Intraday      bool    `json:"intraday"`               // включён внутридневной режим
 	IntradayNote  string  `json:"intradayNote,omitempty"` // человекочитаемая строка режима
@@ -45,6 +46,7 @@ func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
 		MaxDailyLoss:  cfg.MaxDailyLoss,
 		MaxPosShare:   cfg.MaxPosShare,
 		MaxShortShare: cfg.MaxShortShare,
+		ShortLeverage: cfg.ShortLeverage,
 		PerTradeRisk:  cfg.PerTradeRisk,
 	}
 	if iday := d.eng.Intraday(); iday != nil && iday.Config().Enabled {
@@ -71,21 +73,22 @@ type marketVol struct {
 }
 
 type prepResp struct {
-	Ticker     string  `json:"ticker"`
-	Name       string  `json:"name"`
-	Action     string  `json:"action"` // купить | продать | держать
-	Stage      string  `json:"stage"`  // готова / набюдение / причина пропуска
-	Ready      bool    `json:"ready"`  // готова ли заявка к исполнению сейчас
-	Score      float64 `json:"score"`  // композитный балл силы [-1,1]
-	Signal     string  `json:"signal"` // ПОКУПАТЬ | ПРОДАВАТЬ | НЕ ТОРГОВАТЬ
-	Regime     string  `json:"regime,omitempty"`
-	Vol        float64 `json:"vol,omitempty"` // волатильность, %
-	BuyLimit   float64 `json:"buyLimit,omitempty"`
-	SellLimit  float64 `json:"sellLimit,omitempty"`
-	StopLoss   float64 `json:"stopLoss,omitempty"`
-	TakeProfit float64 `json:"takeProfit,omitempty"`
-	BuyBudget  float64 `json:"buyBudget,omitempty"`
-	Reason     string  `json:"reason,omitempty"`
+	Ticker      string  `json:"ticker"`
+	Name        string  `json:"name"`
+	Action      string  `json:"action"` // купить | продать | держать
+	Stage       string  `json:"stage"`  // готова / набюдение / причина пропуска
+	Ready       bool    `json:"ready"`  // готова ли заявка к исполнению сейчас
+	Score       float64 `json:"score"`  // композитный балл силы [-1,1]
+	Signal      string  `json:"signal"` // ПОКУПАТЬ | ПРОДАВАТЬ | НЕ ТОРГОВАТЬ
+	Regime      string  `json:"regime,omitempty"`
+	Vol         float64 `json:"vol,omitempty"` // волатильность, %
+	BuyLimit    float64 `json:"buyLimit,omitempty"`
+	SellLimit   float64 `json:"sellLimit,omitempty"`
+	StopLoss    float64 `json:"stopLoss,omitempty"`
+	TakeProfit  float64 `json:"takeProfit,omitempty"`
+	BuyBudget   float64 `json:"buyBudget,omitempty"`
+	ShortBudget float64 `json:"shortBudget,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
 
 	// Подробности расчётов (для разворачиваемой строки «подготовки заявок»).
 	StratsMap map[string]float64 `json:"stratsMap,omitempty"` // сила каждой стратегии набора
@@ -202,7 +205,8 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 		q := &quotes[i]
 		p := prepResp{Ticker: q.Ticker, Name: q.Name, Score: q.Score, Signal: string(q.Signal),
 			Regime: q.Regime, Vol: q.Volatility, BuyLimit: q.BuyLimit, SellLimit: q.SellLimit,
-			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit, BuyBudget: q.BuyBudget, Reason: q.Reason,
+			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit,
+			BuyBudget: q.BuyBudget, ShortBudget: q.ShortBudget, Reason: q.Reason,
 			StratsMap: q.StratsMap, Strategy: q.Strategy}
 		// Рекомендации нейросетей по текущему сетапу (заполнены в Cycle перед решительным
 		// вызовом decide): модель сделок и новостной фон, с флагом «включен ли блок».
@@ -233,8 +237,16 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 			}
 		case strategy.Sell:
 			p.Action = "продать"
-			if q.Held <= 0 {
-				p.Stage = "не в портфеле"
+			if q.Held == 0 {
+				// Сигнал Sell без позиции — это шорт-кандидат, а не ошибка:
+				// он доступен только при включенной марже и при свободной марже.
+				if q.ShortBudget <= 0 {
+					p.Stage = "шорт недоступен"
+				} else {
+					p.Stage, p.Ready = "готова", true
+				}
+			} else if q.Held < 0 {
+				p.Stage = "уже короткая позиция"
 			} else {
 				p.Stage, p.Ready = "готова", true
 			}

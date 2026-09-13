@@ -111,8 +111,27 @@ func (e *Engine) Update(equity float64, now time.Time) State {
 		// Новый день: сбрасываем дневной счётчик.
 		e.st = State{Day: dayStart, DayStart: equity, OpenPositions: e.st.OpenPositions}
 	}
+	// Нулевой или отрицательный капитал — запретительный стоп. Не считаем
+	// процентную просадку от отрицательной базы и не даем открыть новые сделки.
+	if equity <= 0 {
+		e.st.Day = dayStart
+		if e.st.DayStart > 0 {
+			e.st.DayPnL = -1
+		} else {
+			e.st.DayStart = equity
+			e.st.DayPnL = 0
+		}
+		e.st.Halted = true
+		e.st.HaltReason = "капитал <= 0"
+		return e.st
+	}
 	if e.st.DayStart <= 0 {
+		// Восстановление после нулевого/отрицательного капитала: начинаем день
+		// с фактического положительного капитала и снимаем запретительный стоп.
 		e.st.DayStart = equity
+		e.st.DayPnL = 0
+		e.st.Halted = false
+		e.st.HaltReason = ""
 	}
 	e.st.Day = dayStart
 	e.st.DayPnL = (equity - e.st.DayStart) / e.st.DayStart
@@ -166,8 +185,10 @@ func positionSize(cfg Config, price, stopDist, free, deposit float64) (int, stri
 	if price <= 0 || free <= 0 || deposit <= 0 || stopDist <= 0 {
 		return 0, "недостаточно данных для расчёта размера"
 	}
-	// Риск-ориентированный размер: капитал на сделку = free*PerTradeRisk.
-	riskAmount := free * cfg.PerTradeRisk
+	// Риск-ориентированный размер считаем от общего капитала (deposit), а не от
+	// свободного остатка: иначе при заполненном портфеле риск на сделку незаметно
+	// падает и механика перестает соответствовать заданному % риска.
+	riskAmount := deposit * cfg.PerTradeRisk
 	shares := int(riskAmount / (price * stopDist))
 	// Ограничение сверху: сумма сделки по акции — не более MaxPosShare от общего депозита.
 	// Нулевое значение означает отключение лимита, а не запрет всех сделок.
@@ -206,7 +227,9 @@ func shortSize(cfg Config, price, stopDist, free, deposit float64) (int, string)
 	if lev < 1 {
 		lev = 1
 	}
-	riskAmount := free * cfg.PerTradeRisk
+	// Риск шорта тоже считаем от общего капитала; доступность ограничивается
+	// отдельным маржевым лимитом ниже.
+	riskAmount := deposit * cfg.PerTradeRisk
 	shares := int(riskAmount / (price * stopDist))
 	// Плечо: маржа (замороженные средства) = notional/lev, не больше свободных денег.
 	if levShares := int(free * lev / price); shares > levShares {

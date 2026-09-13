@@ -177,3 +177,70 @@ func TestAdaptiveResetsStreakOnDay(t *testing.T) {
 		t.Fatalf("в рамках того же дня серия не должна сбрасываться повторно, масштаб = %v (ждали 0.5)", got)
 	}
 }
+
+// TestAdaptiveLoadRecentDeduplicatesByID проверяет, что повторные исторические
+// записи не удваивают серию убытков и статистику тикера.
+func TestAdaptiveLoadRecentDeduplicatesByID(t *testing.T) {
+	dir := t.TempDir()
+	store, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 12, 12, 0, 0, 0, risk.MSK)
+	tr := trades.Trade{ID: "same", Ticker: "GAZP", PnL: -10, ExitTime: now.Format(time.RFC3339)}
+	for i := 0; i < 3; i++ {
+		if err := store.Add(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0.35, MinTrades: 3})
+	a.loadRecent(store, now.Add(-time.Hour))
+	st := a.status()
+	if st.Losses != 1 || st.LossStreak != 1 {
+		t.Fatalf("дубликаты не должны удваивать серию: %+v", st)
+	}
+	if got := a.tickers["GAZP"]; got == nil || got.n != 1 || got.pnl != -10 {
+		t.Fatalf("статистика тикера должна учитывать сделку один раз: %+v", got)
+	}
+}
+
+// TestAdaptiveStateKeepsDay проверяет, что серия убытков после рестарта не
+// сбрасывается раньше времени: день состояния тоже должен восстанавливаться.
+func TestAdaptiveStateKeepsDay(t *testing.T) {
+	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0, MinTrades: 3})
+	day := time.Date(2026, 9, 12, 0, 0, 0, 0, risk.MSK)
+	a.onDayStart(day)
+	a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
+	a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
+
+	restored := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0, MinTrades: 3})
+	restored.restore(a.stateJSON())
+	restored.onDayStart(day)
+	if got := restored.scale(); got != 0.5 {
+		t.Fatalf("серия в том же дне не должна сбрасываться, scale=%v", got)
+	}
+}
+
+// TestAdaptiveLoadRecentKeepsSameDayStreak проверяет, что после восстановления
+// статистики первый Cycle не сбрасывает серию убытков текущего дня.
+func TestAdaptiveLoadRecentKeepsSameDayStreak(t *testing.T) {
+	dir := t.TempDir()
+	store, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 12, 12, 0, 0, 0, risk.MSK)
+	for i, id := range []string{"loss-1", "loss-2"} {
+		tr := trades.Trade{ID: id, Ticker: "GAZP", PnL: -10,
+			ExitTime: now.Add(time.Duration(i) * time.Minute).Format(time.RFC3339)}
+		if err := store.Add(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0, MinTrades: 3})
+	a.loadRecent(store, now.Add(-time.Hour))
+	a.onDayStart(now)
+	if got := a.scale(); got != 0.5 {
+		t.Fatalf("серия текущего дня не должна сбрасываться, scale=%v", got)
+	}
+}

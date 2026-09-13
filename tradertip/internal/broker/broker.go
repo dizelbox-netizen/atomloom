@@ -10,6 +10,7 @@ import (
 	"errors"
 	"math"
 
+	"github.com/russianinvestments/invest-api-go-sdk/investgo"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
 )
 
@@ -182,4 +183,18 @@ func fillPriceFromOrderState(state *pb.OrderState) float64 {
 		return p
 	}
 	return moneyToFloat(state.InitialSecurityPrice, "rub")
+}
+
+// fillPriceFromPostOrder извлекает фактическую цену одного инструмента из ответа
+// на размещение заявки. В отличие от OrderState, здесь возможен частичный филл,
+// поэтому нельзя использовать InitialSecurityPrice как факт исполнения.
+func fillPriceFromPostOrder(resp *investgo.PostOrderResponse) float64 {
+	if resp == nil || resp.PostOrderResponse == nil {
+		return 0
+	}
+	pr := resp.PostOrderResponse
+	if p := moneyToFloat(pr.ExecutedOrderPrice, "rub"); p > 0 {
+		return p
+	}
+	return 0
 }

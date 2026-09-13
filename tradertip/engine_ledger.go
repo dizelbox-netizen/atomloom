@@ -81,6 +81,8 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.stops, ticker)
 				delete(e.shortStops, ticker)
 				delete(e.entryStops, ticker)
+				delete(e.scaled, ticker)  // старый шорт закрыт — каскадный тейк начинается заново
+				delete(e.winPeak, ticker) // и контроль прибыли не наследуется лонгом
 				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 				lp.avg, lp.qty, lp.opened = price, remain, remain
 				lp.commission = entryCommission
@@ -388,6 +390,17 @@ func (e *Engine) reconcile(ps []broker.Position) {
 				delete(e.winPeak, p.Ticker)
 				continue
 			}
+			// Если знак позиции изменился, это разворот: старые realized/commission
+			// и признаки входа другой стороны не должны попасть в новую сделку.
+			if (lp.qty > 0 && p.Qty < 0) || (lp.qty < 0 && p.Qty > 0) {
+				lp.resetPos()
+				delete(e.stops, p.Ticker)
+				delete(e.shortStops, p.Ticker)
+				delete(e.entryStops, p.Ticker)
+				delete(e.scaled, p.Ticker)
+				delete(e.winPeak, p.Ticker)
+				lp.entryTime = time.Now()
+			}
 			lp.qty = p.Qty
 			// opened — размер (положительный) позиции для записи сделки.
 			opened := p.Qty
@@ -395,7 +408,11 @@ func (e *Engine) reconcile(ps []broker.Position) {
 				opened = -opened
 			}
 			lp.opened = opened
-			lp.avg = p.AvgPrice
+			// Некоторые брокеры не отдают среднюю по позиции (или отдают 0 при
+			// транзиентной ошибке). Ноль нельзя записывать: он обнуляет P/L и стопы.
+			if p.AvgPrice > 0 {
+				lp.avg = p.AvgPrice
+			}
 			if lp.entryTime.IsZero() {
 				lp.entryTime = time.Now()
 			}

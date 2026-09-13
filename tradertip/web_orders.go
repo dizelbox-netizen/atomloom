@@ -123,10 +123,8 @@ func cleanEvents(j []broker.Entry, n int) []broker.Entry {
 	if n < len(out) {
 		out = out[len(out)-n:]
 	}
-	// Самое новое событие — в начало ленты UI.
-	for i, k := 0, len(out)-1; i < k; i, k = i+1, k-1 {
-		out[i], out[k] = out[k], out[i]
-	}
+	// Восстановленный журнал хронологический; в ленте UI самое новое — первым.
+	sort.SliceStable(out, func(i, k int) bool { return out[i].Time.After(out[k].Time) })
 	return out
 }
 

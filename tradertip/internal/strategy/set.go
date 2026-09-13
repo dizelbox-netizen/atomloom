@@ -29,6 +29,10 @@ type Result struct {
 	// тогда движок берёт общий расчёт из волатильности/ATR.
 	TP float64
 	SL float64
+	// Components — 14 баллов композита. Заполняется только результатом стратегии
+	// «композит»; поле позволяет переиспользовать один проход вместо повторного
+	// ComponentsCandles на каждом баре.
+	Components []float64
 }
 
 // NamedStrategy — торговая стратегия с именем и свечной оценкой.
@@ -253,6 +257,17 @@ func (s *Set) Components(cs []Candle) []float64 {
 	return s.composite.ComponentsCandles(cs)
 }
 
+// ComponentsFrom переиспользует вектор из уже посчитанного результата композита.
+// Если композит отключен, делает fallback-расчет, чтобы размер признаков не менялся.
+func (s *Set) ComponentsFrom(rs []Result, cs []Candle) []float64 {
+	for _, r := range rs {
+		if r.Name == "композит" && len(r.Components) == len(compositeNames) {
+			return r.Components
+		}
+	}
+	return s.composite.ComponentsCandles(cs)
+}
+
 // ComponentsMap возвращает компоненты композита как карту «имя → балл» (для UI-чипов).
 func (s *Set) ComponentsMap(cs []Candle) map[string]float64 {
 	return s.composite.ComponentsMap(cs)
@@ -385,8 +400,11 @@ type compositeNamed struct{ c *Composite }
 func (w compositeNamed) Name() string { return "композит" }
 
 func (w compositeNamed) Evaluate(cs []Candle) Result {
-	sig, det := w.c.SignalCandles(cs)
-	return Result{Name: "композит", Signal: sig, Score: w.c.ScoreCandles(cs), Fired: sig != Hold, Detail: det}
+	// Один проход сразу дает сигнал, балл и 14 компонентов; иначе ComponentsCandles
+	// повторно запускает все индикаторы на каждом баре.
+	sig, det, score, comps := w.c.evaluateCandlesDetailed(cs)
+	return Result{Name: "композит", Signal: sig, Score: score, Fired: sig != Hold,
+		Detail: det, Components: comps}
 }
 
 // --------- общие хелперы для стратегий ---------

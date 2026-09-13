@@ -7,6 +7,7 @@ package news
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand"
 )
@@ -19,10 +20,17 @@ const (
 
 // newsMLP — сеть прямого распространения с одним скрытым слоем.
 type newsMLP struct {
-	W1 [newsHidden][NNewsIn]float64 // веса вход→скрытый
-	B1 [newsHidden]float64          // смещения скрытого
-	W2 [newsHidden]float64          // веса скрытый→выход
-	B2 float64                      // смещение выхода
+	FeatureSchema string                       `json:"feature_schema,omitempty"`
+	W1            [newsHidden][NNewsIn]float64 `json:"w1"`
+	B1            [newsHidden]float64          `json:"b1"`
+	W2            [newsHidden]float64          `json:"w2"`
+	B2            float64                      `json:"b2"`
+}
+
+// NewsFeatureSchema — защита от загрузки старой сети после изменения порядка/смысла
+// признаков. Размерность может совпасть, но семантика вектора — нет.
+func NewsFeatureSchema() string {
+	return "v1:sentiment|sector|market|articles"
 }
 
 // newsSeed делает инициализацию новостной сети воспроизводимой: одинаковые данные
@@ -31,7 +39,7 @@ const newsSeed = 20260911
 
 // newNewsMLP создаёт сеть с Xavier-подобной инициализацией.
 func newNewsMLP() *newsMLP {
-	m := &newsMLP{}
+	m := &newsMLP{FeatureSchema: NewsFeatureSchema()}
 	rng := rand.New(rand.NewSource(newsSeed))
 	scale1 := 1 / math.Sqrt(NNewsIn)
 	for i := range m.W1 {
@@ -88,17 +96,27 @@ func (m *newsMLP) trainOne(x [NNewsIn]float64, label, lr float64) {
 	m.B2 -= lr * dOut
 }
 
-// marshal сериализует веса сети (для сохранения в net.json).
+// marshal сериализует веса и версию схемы признаков (для сохранения в net.json).
+// Версия обязательна в файле: без нее unmarshal корректно отклонит модель как
+// несовместимую, но новая модель после сохранения не смогла бы загрузиться.
 func (m *newsMLP) marshal() ([]byte, error) {
 	return json.Marshal(struct {
-		W1 [newsHidden][NNewsIn]float64 `json:"w1"`
-		B1 [newsHidden]float64          `json:"b1"`
-		W2 [newsHidden]float64          `json:"w2"`
-		B2 float64                      `json:"b2"`
-	}{m.W1, m.B1, m.W2, m.B2})
+		FeatureSchema string                       `json:"feature_schema"`
+		W1            [newsHidden][NNewsIn]float64 `json:"w1"`
+		B1            [newsHidden]float64          `json:"b1"`
+		W2            [newsHidden]float64          `json:"w2"`
+		B2            float64                      `json:"b2"`
+	}{m.FeatureSchema, m.W1, m.B1, m.W2, m.B2})
 }
 
 // unmarshal восстанавливает веса сети из байтов.
 func (m *newsMLP) unmarshal(data []byte) error {
+	var probe newsMLP
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return err
+	}
+	if probe.FeatureSchema != NewsFeatureSchema() {
+		return fmt.Errorf("несовместимая схема новостных признаков: %q, ожидалась %q", probe.FeatureSchema, NewsFeatureSchema())
+	}
 	return json.Unmarshal(data, m)
 }

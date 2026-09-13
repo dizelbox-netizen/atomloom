@@ -19,7 +19,7 @@ import (
 // lotSizes — реальные лоты MOEX; без них дешёвые бумаги с лотами 1000+ моделировались
 // бы фрагментацией по одной акции, что завышает число сделок и занижает минимальный бюджет.
 func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, interval, daysBack int, lotSizes map[string]int) []backtest.BasketStock {
-	from := time.Now().AddDate(0, 0, -daysBack)
+	from := historyFrom(time.Now(), interval, daysBack)
 	var bsp []backtest.BasketStock
 	var mu sync.Mutex
 	var wg sync.WaitGroup

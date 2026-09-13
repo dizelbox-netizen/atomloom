@@ -6,7 +6,7 @@
 <title>tradertip — карта рынка</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css">
+<link rel="stylesheet" href="/assets/custom.css?v=28">
 </head>
 <body class="d-flex flex-column min-vh-100 bg-body-tertiary sidebar-on">
 
@@ -196,6 +196,34 @@
     </div>
   </div>
 
+  <!-- Торговый ИИ-Модуль -->
+<div class="card shadow-sm mb-4" id="aiCard" hidden>
+  <div class="card-header py-2 d-flex justify-content-between align-items-center">
+    <span class="fw-semibold"><i class="bi bi-robot me-1 text-secondary"></i>Торговый ИИ-Модуль</span>
+    <span class="text-secondary fw-normal small">снимки рынка → hindsight-разметка → BiLSTM → BUY/SELL/HOLD</span>
+  </div>
+  <div class="card-body py-3">
+    <div class="row g-3">
+      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Модуль</div><div class="mval" id="aiEnabled">выключен</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Снимков</div><div class="mval" id="aiSnapshots">0</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Размечено</div><div class="mval" id="aiLabeled">0</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Win rate</div><div class="mval" id="aiWR">—</div></div></div>
+      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Обратная связь</div><div class="mval" id="aiSamples">0</div></div></div>
+    </div>
+    <div class="d-flex align-items-center gap-3 mt-3">
+      <button id="aiTrainBtn" class="btn btn-dark btn-sm" disabled>Обучить сейчас</button>
+      <span class="small text-secondary" id="aiNote"></span>
+    </div>
+  </div>
+  <h3 class="msub mb-0">Рекомендации ИИ-модуля</h3>
+  <div class="table-responsive">
+    <table class="table tt-table mb-0">
+      <thead><tr><th>Тикер</th><th>Действие</th><th class="text-end">Уверенность</th><th class="text-end">Ожидание</th><th>Окно</th></tr></thead>
+      <tbody id="aiRows"><tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+    </table>
+  </div>
+</div>
+
   <!-- Машинное обучение -->
   <div class="card shadow-sm mb-4" id="modelCard" hidden>
     <div class="card-header py-2 d-flex justify-content-between align-items-center">
@@ -290,7 +318,7 @@
     <div class="d-flex flex-wrap justify-content-between gap-2">
       <span>Рекомендуемые цены — для лимитной заявки (покупка чуть выше рынка, продажа чуть ниже).
         Суммы к покупке распределяются от свободного капитала с ограничением ~5% депозита на одну
-        бумагу (дививерсификация).</span>
+        бумагу (диверсификация).</span>
       <span class="text-nowrap theme-muted">Инструмент носит образовательный характер и не является инвестиционной рекомендацией.</span>
     </div>
   </div>
@@ -332,11 +360,22 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/candles.js"></script>
+<script src="/assets/candles.js?v=28"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
 const signals = { };
+// Отображаем любые JS-ошибки прямо в дашборде: иначе блоки могут остаться в
+// состоянии «Загрузка…», а причина будет только в консоли браузера.
+function uiError(msg){
+  const el=document.querySelector("#updated");
+  if(el){ el.textContent=msg; el.style.color="var(--bs-danger)"; }
+}
+window.addEventListener("error", ev => uiError("ошибка интерфейса: "+(ev.message||"unknown")));
+window.addEventListener("unhandledrejection", ev => {
+  const reason = ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason||"unknown");
+  uiError("ошибка интерфейса: "+reason);
+});
 let quotes = [], portfolio = { deposit:0, freeCapital:0, positions:[] };
 
 /* ---------- служебное ---------- */
@@ -418,10 +457,21 @@ function squarify(items,x,y,w,h){
 /* ---------- карта рынка ---------- */
 function renderMap(){
   const map=$("#map"), W=map.clientWidth, H=map.clientHeight;
-  if(!quotes.length) return; // пока нет данных — оставляем loader
+  if(!quotes.length){
+    map.innerHTML='<div class="ordempty">Данных по бумагам пока нет — проверьте /api/quotes и лог программы.</div>';
+    return;
+  }
   map.innerHTML="";
   if(!W||!H) return;
-  const valid=quotes.filter(q=>!q.error);
+  const valid=quotes.filter(q=>!q.error && q.price>0);
+  if(!valid.length){
+    const hasError=quotes.some(q=>q.error);
+    const msg=hasError
+      ? 'Данные по текущему списку недоступны (все запросы вернулись с ошибками).'
+      : 'Данные обновляются — первая выборка по бумагам еще не завершена.';
+    map.innerHTML='<div class="ordempty">'+msg+'</div>';
+    return;
+  }
   const maxBud=Math.max(0,...valid.map(q=>q.buyBudget||0));
   // Размер плитки — по рекомендуемой сумме покупки (buyBudget), но с ограниченным
   // разбросом весов (максимальное отношение ~9:1), чтобы алгоритм укладывал почти
@@ -580,29 +630,39 @@ function flash(msg,err){
 /* ---------- данные и цикл ---------- */
 async function loadData(){
   try{
-    const [q,p] = await Promise.all([ api("/api/quotes"), api("/api/portfolio") ]);
-    quotes=q; portfolio=p;
+    // Котировки и портфель читаем независимо: если портфель недоступен,
+    // карта рынка все равно должна обновиться, а не оставаться в загрузке.
+    const q = await api("/api/quotes");
+    quotes=q;
+    try{
+      const p = await api("/api/portfolio");
+      if(p && typeof p==="object"){ portfolio=p; }
+    }catch(err){ console.warn("портфель недоступен:",err); }
     // звук при смене сигнала
     for(const it of q){ const old=signals[it.ticker];
       if(old && old!==it.signal){
         if(it.signal==="ПОКУПАТЬ") tone("buy"); else if(it.signal==="ПРОДАВАТЬ") tone("sell");
       }
       signals[it.ticker]=it.signal; }
-    $("#deposit").value = p.deposit;
+    $("#deposit").value = portfolio.deposit;
     // Реальная торговля: баланс из API — депозит только для чтения, бумажные формы скрыты.
-    const live = !!p.live;
+    const live = !!portfolio.live;
     $("#deposit").readOnly = live;
     $("#saveDeposit").disabled = live;
     const buySec=$("#buySec"); if(buySec) buySec.style.display = live ? "none" : "";
-    $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
-    $("#reserved").textContent = p.reserved? fmtMoney(p.reserved)+" ₽" : "—";
+    $("#free").textContent = fmtMoney(portfolio.freeCapital)+" ₽";
+    $("#reserved").textContent = portfolio.reserved? fmtMoney(portfolio.reserved)+" ₽" : "—";
     $("#dot").style.background="var(--bs-success)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders(); loadRisk(); loadAdaptive(); loadMarket(); loadModel(); loadNews();
+    loadBrokerStatus(); loadOrders(); loadRisk(); loadAdaptive(); loadMarket(); loadModel(); loadNews(); loadAI();
     renderNav();
-  }catch(e){ $("#dot").style.background="var(--bs-danger)";
-    $("#updated").textContent="ошибка соединения — повтор…"; }
+  }catch(e){
+    $("#dot").style.background="var(--bs-danger)";
+    $("#updated").textContent="ошибка соединения — повтор…";
+    const map=$("#map");
+    if(map) map.innerHTML='<div class="ordempty">Данные недоступны — сервер вернул ошибку. Проверьте лог программы.</div>';
+  }
 }
 
 // риски: состояние рискового движка (дневная просадка, лимиты, стоп робота).
@@ -616,7 +676,9 @@ async function loadRisk(){
     const pnl = ((rk.dayPnl||0)*100).toFixed(1);
     let s = "дневная просадка "+(rk.dayPnl<0?"−":"+")+pnl+"% (лимит "+(rk.maxDailyLoss*100).toFixed(0)
       +"%) · позиция ≤ "+(rk.maxPosShare*100).toFixed(0)+"%"
-      +(rk.maxShortShare!==undefined ? " · шорт ≤ "+(rk.maxShortShare*100).toFixed(0)+"%" : "")
+      +(rk.maxShortShare===undefined ? ""
+        : (rk.maxShortShare > 0 ? " · шорт ≤ "+(rk.maxShortShare*100).toFixed(0)+"%" : " · шорт без отдельного лимита"))
+      +(rk.shortLeverage!==undefined ? " · плечо шорта ×"+Math.max(1,rk.shortLeverage).toFixed(1) : "")
       +" · риск/сделку "+(rk.perTradeRisk*100).toFixed(1)+"%";
     if(rk.intraday){ s += " · "+ (rk.intradayNote||"внутридневной режим включён"); }
     if(rk.signals && rk.signals.settled){
@@ -721,7 +783,7 @@ async function loadMarket(){
         `<td>${p.regime||"—"}</td>`+
         `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
         `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
-        `<td class="text-end">${p.buyBudget>0?(fmtMoney(p.buyBudget)+" ₽"):"—"}</td>`+
+        `<td class="text-end">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
         `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`+
         `<td class="text-end"><i class="bi bi-chevron-up prep-toggle" data-t=""></i></td>`;
       tb.appendChild(tr);
@@ -830,12 +892,73 @@ async function loadModel(){
         `<td class="text-end">${it.winRate!=null?(it.winRate*100).toFixed(0)+"%":"—"}</td>`+
         `<td class="text-end">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
     }
-  }catch(e){ $("#modelCard").hidden=true; }
+  }catch(e){
+    card.hidden=false;
+    $("#mEnabled").textContent="недоступен";
+    $("#mEnabled").style.color="var(--bs-danger)";
+    $("#mTrades").textContent="—";
+    $("#mAcc").textContent="—";
+    $("#mWR").textContent="—";
+    $("#mEV").textContent="—";
+    $("#learnBtn").disabled=true;
+    $("#modelNote").textContent="ошибка загрузки /api/model: "+e.message;
+  }
 }
 
 // Новостной фон: состояние анализатора, источники, новости по бумагам/отраслям/рынку.
 const sentCls = v => Math.abs(v)<=0.2 ? "sent-0" : (v>0 ? "sent-pos" : "sent-neg");
 const sentTxt = v => v>0.2 ? "позитив" : (v<-0.2 ? "негатив" : "нейтрально");
+async function loadAI(){
+  const card=$("#aiCard"); if(!card) return;
+  try{
+    const m=await api("/api/ai");
+    card.hidden=false;
+    const en=!!m.enabled;
+    $("#aiEnabled").textContent=en?"активен":"выключен (--ai)";
+    $("#aiEnabled").style.color=en?"var(--bs-success)":"var(--bs-secondary-color)";
+    $("#aiSnapshots").textContent=(m.snapshots||0).toLocaleString('ru-RU');
+    $("#aiLabeled").textContent=(m.labeled||0).toLocaleString('ru-RU');
+    const fb=m.feedback||{};
+    $("#aiWR").textContent=fb.win_rate!=null?(fb.win_rate*100).toFixed(1)+"%":"—";
+    $("#aiSamples").textContent=(fb.samples||0).toLocaleString('ru-RU');
+    const busy=!!m.training;
+    $("#aiTrainBtn").disabled=!en || busy;
+    $("#aiNote").textContent=!en ? "" :
+      busy ? "BiLSTM обучается в фоне…" :
+      (m.last_error ? "ошибка: "+m.last_error : "обучение после закрытия торгов, данные и исходы сигналов копятся автоматически");
+    const rows=$("#aiRows"), recs=m.recommendations||[];
+    rows.innerHTML="";
+    if(!recs.length){rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Рекомендаций пока нет — включите --ai и дождитесь сбора свечей.</div></td></tr>';return;}
+    for(const r of recs.slice(-12).reverse()){
+      const cls=r.action==="BUY"?"buy":r.action==="SELL"?"sell":"hold";
+      rows.insertAdjacentHTML("beforeend",`<tr><td><b>${esc(r.ticker)}</b></td><td><span class="badge ${cls}">${esc(r.action)}</span></td><td class="text-end">${((r.confidence||0)*100).toFixed(1)}%</td><td class="text-end">${r.expected_profit?((r.expected_profit>=0?"+":"")+(r.expected_profit*100).toFixed(2)+"%"):"—"}</td><td>${esc((r.window_start||"").slice(11,16))}–${esc((r.window_end||"").slice(11,16))}</td></tr>`);
+    }
+  }catch(e){
+    card.hidden=false;
+    $("#aiEnabled").textContent="недоступен";
+    $("#aiEnabled").style.color="var(--bs-danger)";
+    $("#aiSnapshots").textContent="—";
+    $("#aiLabeled").textContent="—";
+    $("#aiWR").textContent="—";
+    $("#aiSamples").textContent="—";
+    $("#aiTrainBtn").disabled=true;
+    $("#aiNote").textContent="ошибка загрузки /api/ai: "+e.message;
+    const rows=$("#aiRows");
+    if(rows) rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Данные ИИ недоступны.</div></td></tr>';
+  }
+}
+
+$("#aiTrainBtn").addEventListener("click", async ()=>{
+  const btn=$("#aiTrainBtn"), note=$("#aiNote");
+  btn.disabled=true; note.textContent="обучаю…";
+  try{
+    await api("/api/ai/train",{method:"POST"});
+    note.textContent="обучение запущено в фоне…";
+  }catch(e){ note.textContent="ошибка обучения: "+e.message; btn.disabled=false; }
+  loadAI();
+});
+
+// Новостной фон: состояние анализатора, источники, новости по бумагам/отраслям/рынку.
 async function loadNews(){
   const card=$("#newsCard"); if(!card) return;
   try{
@@ -896,7 +1019,15 @@ async function loadNews(){
       (n.tickers&&n.tickers.length?` · <b>${esc(n.tickers.join(", "))}</b>`:"")+
       `<span style="margin-left:auto">${n.published?new Date(n.published).toLocaleDateString("ru-RU"):""}</span></div>`
     ).join("") : "";
-  }catch(e){ $("#newsCard").hidden=true; }
+  }catch(e){
+    card.hidden=false;
+    $("#nEnabled").textContent="недоступен";
+    $("#nEnabled").style.color="var(--bs-danger)";
+    $("#nArticles").textContent="—";
+    $("#nPeriod").textContent="—";
+    $("#nMarket").textContent="—";
+    $("#nNote").textContent="ошибка загрузки /api/news: "+e.message;
+  }
 }
 
 // принудительная покупка вручную из таблицы «Рынок · подготовка заявок».
@@ -955,6 +1086,7 @@ const NAV=[
   ["portfolioSec","Портфель","bi-briefcase"],
   ["modelCard","Модель","bi-cpu"],
   ["newsCard","Новостной фон","bi-newspaper"],
+  ["aiCard","Торговый ИИ","bi-robot"],
 ];
 function renderNav(){
   for(const id of ["sidebarNav","canvasNav"]){

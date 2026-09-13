@@ -2,10 +2,12 @@ package broker
 
 import (
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/russianinvestments/invest-api-go-sdk/investgo"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
 )
 
@@ -104,5 +106,54 @@ func TestTinkoffInterval(t *testing.T) {
 		if got != c.want {
 			t.Errorf("tinkoffInterval(%d) = %v, want %v", c.min, got, c.want)
 		}
+	}
+}
+
+// TestFigiCacheRoundTripSkipsInvalidEntries проверяет атомарность и валидацию
+// кэша FIGI: поврежденные записи с пустым FIGI или нулевым лотом не восстанавливаются.
+func TestFigiCacheRoundTripSkipsInvalidEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "figi_cache.json")
+	src := &Tinkoff{figis: map[string]figiInfo{
+		"SBER": {Figi: "figi-sber", Lot: 10, MinStep: 0.1, Currency: "rub"},
+		"BAD":  {Figi: "", Lot: 1},
+	}, byFigi: map[string]string{"figi-sber": "SBER"}}
+	src.saveFigiCache(path)
+
+	dst := &Tinkoff{figis: map[string]figiInfo{}, byFigi: map[string]string{}}
+	dst.loadFigiCache(path)
+	if got, ok := dst.figis["SBER"]; !ok || got.Figi != "figi-sber" || got.Lot != 10 {
+		t.Fatalf("корректная запись кэша не восстановлена: %+v", dst.figis)
+	}
+	if _, ok := dst.figis["BAD"]; ok {
+		t.Fatal("запись без FIGI не должна восстанавливаться")
+	}
+	if dst.byFigi["figi-sber"] != "SBER" {
+		t.Fatalf("обратный индекс FIGI не восстановлен: %+v", dst.byFigi)
+	}
+}
+
+// TestFillPriceFromPostOrderUsesAverageInstrumentPrice проверяет, что цена из
+// ответа на размещение не делится на число исполненных лотов: ExecutedOrderPrice
+// в PostOrderResponse — это средняя цена одного инструмента.
+func TestFillPriceFromPostOrderUsesAverageInstrumentPrice(t *testing.T) {
+	resp := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
+		ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL,
+		LotsExecuted:          2,
+		ExecutedOrderPrice:    &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000},
+		InitialSecurityPrice:  &pb.MoneyValue{Currency: "rub", Units: 100},
+	}}
+	if got := fillPriceFromPostOrder(resp); math.Abs(got-120.5) > 1e-6 {
+		t.Fatalf("цена частичного филла = %.4f, ожидали 120.50", got)
+	}
+}
+
+func TestFillPriceFromPostOrderDoesNotUseInitialPriceForNewOrder(t *testing.T) {
+	resp := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
+		ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_NEW,
+		LotsExecuted:          0,
+		InitialSecurityPrice:  &pb.MoneyValue{Currency: "rub", Units: 120},
+	}}
+	if got := fillPriceFromPostOrder(resp); got != 0 {
+		t.Fatalf("NEW-заявка не должна выдавать фиктивный филл, got %.2f", got)
 	}
 }

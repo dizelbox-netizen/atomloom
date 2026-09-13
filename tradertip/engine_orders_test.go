@@ -53,7 +53,8 @@ func TestEngineDefaultManual(t *testing.T) {
 }
 func TestEngineProposeDedupsAndConfirm(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	rk := risk.New(risk.Config{TradeOnGap: true})
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "тест"}
 	eng.propose(act)
 	eng.propose(act) // тот же тикер/направление — не должно дублировать
@@ -451,6 +452,7 @@ func TestDedupeSellSkipsIfReplacementFilled(t *testing.T) {
 func TestDedupeBuyPartialReplaceUsesRemaining(t *testing.T) {
 	fb := &fakeBroker{}
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 5, opened: 5, avg: 100, entryTime: time.Now()}
 	eng.mu.Lock()
 	eng.pending = append(eng.pending, &PendingOrder{
 		ID: "p1", Ticker: "SBER", IsBuy: true, Shares: 10, Filled: 5, Price: 100,
@@ -1045,7 +1047,8 @@ func TestProposeKeepsStrategyForConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	rk := risk.New(risk.Config{TradeOnGap: true})
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
 	eng.SetTrades(store)
 	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100,
 		Strategy: "пробой", Strats: []float64{0.8, -0.1}, Reason: "тест"})
@@ -1151,5 +1154,160 @@ func TestDedupeShortCoverTopUpUsesRemaining(t *testing.T) {
 	}
 	if fb.cancels != 0 {
 		t.Fatalf("старую заявку отменять не нужно, cancels=%d", fb.cancels)
+	}
+}
+
+// TestConfirmStaleProposedEntryRejectsIfOpened проверяет, что заявка, ожидавшая
+// подтверждения, не исполнится, если позиция уже появилась из другого канала.
+func TestConfirmStaleProposedEntryRejectsIfOpened(t *testing.T) {
+	fb := &fakeBroker{}
+	rk := risk.New(risk.Config{TradeOnGap: true})
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "x"})
+	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100, entryTime: time.Now()}
+	po := eng.PendingOrders()[0]
+	if err := eng.Confirm(context.Background(), po.ID); err == nil {
+		t.Fatal("устаревший вход должен отклоняться")
+	}
+	if fb.buys != 0 {
+		t.Fatalf("устаревший вход не должен уходить брокеру, buys=%d", fb.buys)
+	}
+	if got := eng.Orders()[0].Status; got != statusCanceled {
+		t.Fatalf("устаревшая предложенная заявка должна отменяться, got %s", got)
+	}
+}
+
+// TestDedupeBuyReplaceKeepsDesiredSize проверяет, что маленькая старая заявка
+// не ужимает новый более сильный сигнал при замене по выгодной цене.
+func TestDedupeBuyReplaceKeepsDesiredSize(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", true, 4, 100)
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	skip, _ := eng.dedupeWorking(&act, 0)
+	if skip {
+		t.Fatal("выгодная покупка должна заменять старую заявку")
+	}
+	if act.Shares != 10 {
+		t.Fatalf("новый желаемый объем должен остаться 10 шт, got %d", act.Shares)
+	}
+}
+
+// TestDedupeBuyPartialReplaceUsesDesiredMinusFill проверяет, что при замене
+// частично исполненной старой заявки учитывается фактический леджер, а не размер
+// остатка исходной заявки.
+func TestDedupeBuyPartialReplaceUsesDesiredMinusFill(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 2, opened: 2, avg: 100, entryTime: time.Now()}
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "p1", Ticker: "SBER", IsBuy: true, Shares: 4, Filled: 2, Price: 100,
+		Status: statusPartial, OrderID: "bx-p1", Updated: time.Now(),
+	})
+	eng.mu.Unlock()
+	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	skip, _ := eng.dedupeWorking(&act, 2)
+	if skip {
+		t.Fatal("остаток желаемого объема должен заменяться")
+	}
+	if act.Shares != 8 {
+		t.Fatalf("нужно докупить 8 шт до желаемых 10, got %d", act.Shares)
+	}
+}
+
+// TestConfirmStaleShortCoverRejectsIfClosed проверяет, что предложенное покрытие
+// шорта после его закрытия не превращается в новый лонг.
+func TestConfirmStaleShortCoverRejectsIfClosed(t *testing.T) {
+	fb := &fakeBroker{}
+	rk := risk.New(risk.Config{TradeOnGap: true})
+	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	eng.propose(Action{Ticker: "SBER", IsBuy: true, Cover: true, Shares: 10,
+		Price: 100, Reason: "закрытие шорта"})
+	po := eng.PendingOrders()[0]
+	if err := eng.Confirm(context.Background(), po.ID); err == nil {
+		t.Fatal("покрытие закрытого шорта должно отклоняться")
+	}
+	if fb.buys != 0 {
+		t.Fatalf("покупка не должна уходить брокеру, buys=%d", fb.buys)
+	}
+	if got := eng.Orders()[0].Status; got != statusCanceled {
+		t.Fatalf("устаревшее покрытие должно отменяться, got %s", got)
+	}
+}
+
+// TestProposeUpdatesCoverSemantics проверяет, что при обновлении предложенной
+// заявки не остается устаревшего признака входа/покрытия.
+func TestProposeUpdatesCoverSemantics(t *testing.T) {
+	eng := NewEngine(EngineConfig{Manual: true}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"})
+	eng.propose(Action{Ticker: "SBER", IsBuy: true, Cover: true, Shares: 10, Price: 101,
+		Reason: "закрытие шорта", Strategy: "выход"})
+
+	po := eng.PendingOrders()[0]
+	if !po.Cover || po.Short || po.Strategy != "выход" || po.Price != 101 {
+		t.Fatalf("семантика предложенной заявки не обновлена: %+v", po)
+	}
+}
+
+// TestValidateConfirmedRejectsLongEntryAfterShortAppears проверяет, что устаревший
+// proposed-лонг не превращается в покрытие шорта.
+func TestValidateConfirmedRejectsLongEntryAfterShortAppears(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	_, err := eng.validateConfirmed(Action{IsBuy: true, Shares: 10, Price: 100}, -5)
+	if err == nil {
+		t.Fatal("лонг-вход при открытой короткой позиции должен отклоняться")
+	}
+}
+
+// TestRefreshFinalFillSetsCooldownForLateEntry проверяет, что филл, догнанный
+// при отмене, включает cooldown так же, как немедленное исполнение входа.
+func TestRefreshFinalFillSetsCooldownForLateEntry(t *testing.T) {
+	br := &filledOnCancelBroker{}
+	eng := NewEngine(EngineConfig{Cooldown: time.Hour}, br, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	addWorking(eng, "p1", "SBER", true, 10, 100)
+
+	eng.mu.Lock()
+	var po *PendingOrder
+	for _, p := range eng.pending {
+		if p.ID == "p1" {
+			po = p
+		}
+	}
+	eng.mu.Unlock()
+	if po == nil {
+		t.Fatal("заявка не найдена")
+	}
+
+	eng.refreshFinalFill(po)
+	orders := eng.Orders()
+	if len(orders) != 1 || orders[0].Filled != 10 {
+		t.Fatalf("поздний филл не применен: %+v", orders)
+	}
+	eng.mu.Lock()
+	_, ok := eng.lastTrade["SBER"]
+	eng.mu.Unlock()
+	if !ok {
+		t.Fatal("поздний филл должен попасть в cooldown")
+	}
+}
+
+// TestPlaceCancelsStaleProtectBeforeBuy проверяет, что перед новой покупкой
+// старая защитная продажа снимается и не может закрыть новую позицию.
+func TestPlaceCancelsStaleProtectBeforeBuy(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.pending = append(eng.pending, &PendingOrder{
+		ID: "stale", Ticker: "SBER", IsBuy: false, Shares: 10, Price: 101,
+		Status: statusWorking, OrderID: "stale-ord", Protect: true,
+	})
+	if err := eng.place(context.Background(),
+		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fb.cancels != 1 {
+		t.Fatalf("старая защита должна быть снята, cancels=%d", fb.cancels)
 	}
 }

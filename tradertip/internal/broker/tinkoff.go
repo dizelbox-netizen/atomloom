@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/google/uuid"
@@ -57,10 +58,10 @@ type Tinkoff struct {
 }
 
 type figiInfo struct {
-	figi     string
-	lot      int
-	minStep  float64
-	currency string
+	Figi     string  `json:"figi"`
+	Lot      int     `json:"lot"`
+	MinStep  float64 `json:"minStep"`
+	Currency string  `json:"currency"`
 }
 
 // sdkLogger — минимальный Logger для investgo (пишет в стандартный лог).
@@ -124,7 +125,7 @@ func NewTinkoff(ctx context.Context, cfg TinkoffConfig) (*Tinkoff, error) {
 		}
 		t.mu.Lock()
 		t.figis[r.Ticker] = info
-		t.byFigi[info.figi] = r.Ticker
+		t.byFigi[info.Figi] = r.Ticker
 		t.mu.Unlock()
 	}
 	if cfg.FigiCacheSave {
@@ -135,17 +136,28 @@ func NewTinkoff(ctx context.Context, cfg TinkoffConfig) (*Tinkoff, error) {
 	// в бою берём первый открытый.
 	if cfg.AccountID == "" {
 		if t.sandbox {
-			resp, err := t.sandboxSvc.OpenSandboxAccount()
-			if err != nil {
-				return nil, fmt.Errorf("tinkoff: открытие счёта песочницы: %w", err)
+			// Песочница переживает рестарты: если счет уже есть, продолжаем в нем,
+			// иначе каждый запуск создавал бы новый счет и новые виртуальные деньги.
+			accs, accErr := t.accounts()
+			switch {
+			case accErr != nil:
+				log.Printf("[tinkoff] список счетов песочницы: %v", accErr)
+			case len(accs) > 0:
+				t.accID = accs[0].ID
 			}
-			t.accID = resp.AccountId
-			if _, err := t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
-				AccountId: t.accID,
-				Currency:  "RUB",
-				Unit:      sandboxPayInRub,
-			}); err != nil {
-				log.Printf("[tinkoff] пополнение песочницы: %v", err)
+			if t.accID == "" {
+				resp, err := t.sandboxSvc.OpenSandboxAccount()
+				if err != nil {
+					return nil, fmt.Errorf("tinkoff: открытие счёта песочницы: %w", err)
+				}
+				t.accID = resp.AccountId
+				if _, err := t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
+					AccountId: t.accID,
+					Currency:  "RUB",
+					Unit:      sandboxPayInRub,
+				}); err != nil {
+					log.Printf("[tinkoff] пополнение песочницы: %v", err)
+				}
 			}
 		} else {
 			accs, err := t.accounts()
@@ -184,8 +196,13 @@ func (t *Tinkoff) waitRateLimit(ctx context.Context) error {
 }
 
 func (t *Tinkoff) accounts() ([]Account, error) {
-	users := t.client.NewUsersServiceClient()
-	resp, err := users.GetAccounts(nil)
+	var resp *investgo.GetAccountsResponse
+	var err error
+	if t.sandbox {
+		resp, err = t.sandboxSvc.GetSandboxAccounts()
+	} else {
+		resp, err = t.client.NewUsersServiceClient().GetAccounts(nil)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -200,6 +217,11 @@ func (t *Tinkoff) Accounts() ([]Account, error) { return t.accounts() }
 
 // resolveFigi определяет FIGI, лотность и шаг цены акции по её тикеру.
 func (t *Tinkoff) resolveFigi(ctx context.Context, r Ref) (figiInfo, error) {
+	// Справочник тоже внешнее API: при стартовой загрузке всего списка не должны
+	// обходить настроенный RPS и ловить Resource Exhausted.
+	if err := t.waitRateLimit(ctx); err != nil {
+		return figiInfo{}, err
+	}
 	resp, err := t.instruments.ShareByTicker(r.Tinkoff, "TQBR")
 	if err != nil {
 		return figiInfo{}, err
@@ -208,11 +230,14 @@ func (t *Tinkoff) resolveFigi(ctx context.Context, r Ref) (figiInfo, error) {
 	if s == nil {
 		return figiInfo{}, fmt.Errorf("инструмент %s не найден", r.Tinkoff)
 	}
+	if s.Figi == "" || s.Lot <= 0 || s.MinPriceIncrement == nil || quotationToFloat(s.MinPriceIncrement) <= 0 {
+		return figiInfo{}, fmt.Errorf("инструмент %s: пустой FIGI, некорректный лот (%d) или шаг цены", r.Tinkoff, s.Lot)
+	}
 	return figiInfo{
-		figi:     s.Figi,
-		lot:      int(s.Lot),
-		minStep:  quotationToFloat(s.MinPriceIncrement),
-		currency: s.Currency,
+		Figi:     s.Figi,
+		Lot:      int(s.Lot),
+		MinStep:  quotationToFloat(s.MinPriceIncrement),
+		Currency: s.Currency,
 	}, nil
 }
 
@@ -274,7 +299,7 @@ func (t *Tinkoff) Lot(ticker string) int {
 	if err != nil {
 		return 0
 	}
-	return info.lot
+	return info.Lot
 }
 
 // Quote возвращает живую котировку уровня L1 (лучшие bid/ask) по инструменту из
@@ -288,7 +313,7 @@ func (t *Tinkoff) Quote(ticker string) (Quote, error) {
 	if err := t.waitRateLimit(context.Background()); err != nil {
 		return Quote{}, ErrNoLiveQuote
 	}
-	ob, err := t.marketData.GetOrderBook(info.figi, 1)
+	ob, err := t.marketData.GetOrderBook(info.Figi, 1)
 	if err != nil {
 		return Quote{}, ErrNoLiveQuote
 	}
@@ -321,9 +346,9 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	if err != nil {
 		return nil, err
 	}
-	lots := shares / info.lot
+	lots := shares / info.Lot
 	if lots <= 0 {
-		return nil, fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", ticker, shares, info.lot)
+		return nil, fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", ticker, shares, info.Lot)
 	}
 	dir := pb.OrderDirection_ORDER_DIRECTION_BUY
 	op := "покупку"
@@ -335,10 +360,10 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	var price *pb.Quotation
 	if limit > 0 {
 		orderType = pb.OrderType_ORDER_TYPE_LIMIT
-		price = quotationOf(stepRound(limit, info.minStep))
+		price = quotationOf(stepRound(limit, info.MinStep))
 	}
 	req := &investgo.PostOrderRequest{
-		InstrumentId: info.figi,
+		InstrumentId: info.Figi,
 		Quantity:     int64(lots),
 		Price:        price,
 		Direction:    dir,
@@ -369,21 +394,32 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 			priceFilled = moneyToFloat(p, "rub")
 		}
 	}
+	// Для частичного филла InitialSecurityPrice — это лимитная цена, а не факт
+	// исполнения. Если ответ не содержит средней цены исполнения, оставляем 0:
+	// движок не запишет фантомный филл по невыгодной фиктивной цене.
 	if priceFilled == 0 {
+		priceFilled = fillPriceFromPostOrder(resp)
+	}
+	if priceFilled == 0 && limit > 0 && st == StatusWorking {
 		priceFilled = limit
+	}
+	// Без биржевого OrderId заявку нельзя отслеживать и отменять. Лучше вернуть
+	// ошибку, чем оставить на счете «невидимую» заявку для движка.
+	if orderID == "" {
+		return nil, fmt.Errorf("tinkoff: брокер не вернул OrderId для %s %d × %s", op, lots, ticker)
 	}
 	// Для частичного исполнения в леджер должно попадать только исполненное
 	// количество. Полный requested объём здесь приводил к фантомной позиции до
 	// фактического филла.
 	executedShares := 0
 	if resp.PostOrderResponse != nil {
-		executedShares = int(resp.PostOrderResponse.GetLotsExecuted()) * info.lot
+		executedShares = int(resp.PostOrderResponse.GetLotsExecuted()) * info.Lot
 	}
-	requestedShares := lots * info.lot
+	requestedShares := lots * info.Lot
+	// Отслеживаем исходный объем заявки, а не только уже исполненную часть.
+	// Если ответ API содержит частичный филл, позднее может исполниться остаток:
+	// иначе PendingOrder.Shares == Filled сразу и остаток терялся при опросе.
 	orderShares := requestedShares
-	if st == StatusFilled || st == StatusPartial {
-		orderShares = executedShares
-	}
 	return &Order{
 		ID: orderID, Ticker: ticker, IsBuy: isBuy,
 		Shares: orderShares, FilledShares: executedShares,
@@ -408,9 +444,18 @@ func orderStatus(es pb.OrderExecutionReportStatus) string {
 	}
 }
 
+// getOrderStateResponse возвращает состояние заявки из правильного контура:
+// заявки песочницы видны только sandbox-методом, а боевые — обычным orders.
+func (t *Tinkoff) getOrderStateResponse(orderID string) (*investgo.GetOrderStateResponse, error) {
+	if t.sandbox {
+		return t.sandboxSvc.GetSandboxOrderState(t.accID, orderID)
+	}
+	return t.orders.GetOrderState(t.accID, orderID, pb.PriceType_PRICE_TYPE_CURRENCY, nil)
+}
+
 // OrderStatus — актуальный статус ранее выставленной заявки по её биржевому id.
 func (t *Tinkoff) OrderStatus(orderID string) (string, error) {
-	st, err := t.orders.GetOrderState(t.accID, orderID, pb.PriceType_PRICE_TYPE_CURRENCY, nil)
+	st, err := t.getOrderStateResponse(orderID)
 	if err != nil {
 		return "", fmt.Errorf("tinkoff: статус заявки %s: %w", orderID, err)
 	}
@@ -423,7 +468,7 @@ func (t *Tinkoff) OrderStatus(orderID string) (string, error) {
 // OrderState — расширенный статус заявки с фактически исполненным объемом и средней
 // ценой филла. Движок использует его для корректного учета последовательных филлов.
 func (t *Tinkoff) OrderState(orderID string) (*OrderState, error) {
-	st, err := t.orders.GetOrderState(t.accID, orderID, pb.PriceType_PRICE_TYPE_CURRENCY, nil)
+	st, err := t.getOrderStateResponse(orderID)
 	if err != nil {
 		return nil, fmt.Errorf("tinkoff: статус заявки %s: %w", orderID, err)
 	}
@@ -435,10 +480,10 @@ func (t *Tinkoff) OrderState(orderID string) (*OrderState, error) {
 	ticker := t.byFigi[state.Figi]
 	info := t.figis[ticker]
 	t.mu.RUnlock()
-	if ticker == "" || info.lot <= 0 {
+	if ticker == "" || info.Lot <= 0 {
 		return nil, fmt.Errorf("tinkoff: инструмент заявки %s вне рабочего списка (figi %s)", orderID, state.Figi)
 	}
-	filled := int(state.LotsExecuted) * info.lot
+	filled := int(state.LotsExecuted) * info.Lot
 	price := fillPriceFromOrderState(state)
 	return &OrderState{
 		Status:       orderStatus(state.ExecutionReportStatus),
@@ -478,19 +523,17 @@ func (t *Tinkoff) WorkingOrders() ([]Order, error) {
 		ticker, ok := t.byFigi[st.Figi]
 		info, infoOK := t.figis[ticker]
 		t.mu.RUnlock()
-		if !ok {
-			continue // инструмент вне рабочего списка — движок им не занимается
+		// Без корректного лота нельзя перевести Lots* в штуки; такая заявка вне
+		// рабочего списка/кэша не должна искажать резервы и объемы.
+		if !ok || !infoOK || info.Lot <= 0 {
+			continue
 		}
 		remainingLots := st.LotsRequested - st.LotsExecuted
 		if remainingLots <= 0 {
 			continue
 		}
-		requested := int(st.LotsRequested)
-		filled := int(st.LotsExecuted)
-		if infoOK && info.lot > 0 {
-			requested *= info.lot
-			filled *= info.lot
-		}
+		requested := int(st.LotsRequested) * info.Lot
+		filled := int(st.LotsExecuted) * info.Lot
 		// Цена за 1 штуку: из цены инструмента, иначе из полной суммы заявки.
 		price := moneyToFloat(st.InitialSecurityPrice, "rub")
 		if price <= 0 && requested > 0 {
@@ -536,11 +579,11 @@ func (t *Tinkoff) loadFigiCache(path string) {
 	}
 	t.mu.Lock()
 	for ticker, info := range cached {
-		if info.figi == "" {
+		if ticker == "" || info.Figi == "" || info.Lot <= 0 || info.MinStep <= 0 {
 			continue
 		}
 		t.figis[ticker] = info
-		t.byFigi[info.figi] = ticker
+		t.byFigi[info.Figi] = ticker
 	}
 	t.mu.Unlock()
 }
@@ -556,8 +599,25 @@ func (t *Tinkoff) saveFigiCache(path string) {
 		m[k] = v
 	}
 	t.mu.RUnlock()
-	data, _ := json.MarshalIndent(m, "", "  ")
-	_ = os.WriteFile(path, data, 0o600)
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		log.Printf("[tinkoff] сериализация кэша FIGI: %v", err)
+		return
+	}
+	// Кэш читается на старте: пишем атомарно, чтобы прерванный запуск не оставил
+	// поврежденный JSON и не сбросил весь справочник FIGI.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("[tinkoff] каталог кэша FIGI %s: %v", path, err)
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		log.Printf("[tinkoff] запись кэша FIGI %s: %v", tmp, err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		log.Printf("[tinkoff] замена кэша FIGI %s: %v", path, err)
+	}
 }
 
 // genOrderID — уникальный клиентский идентификатор заявки (идempотентность).

@@ -151,7 +151,7 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		// это особенно заметно в корзинном бэктесте и rolling-свипе.
 		rs := set.EvaluateAll(cs)
 		q.Raw, q.Score, q.Reason = set.AggregateFrom(rs)
-		q.Indicators = set.Components(cs)
+		q.Indicators = set.ComponentsFrom(rs, cs)
 		q.Strats = set.ScoresFrom(rs)
 		q.Strategy = set.WinningFrom(rs)
 		q.StratsMap = set.ScoreMapFrom(rs)
@@ -237,7 +237,9 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 					q.ShortCover = roundPrice(setTP)
 				}
 				if setSL > 0 {
-					if minStopPct > 0 && last > 0 && setSL > last*(1+minStopPct) {
+					// Для шорта стоп находится выше цены. Пол — не ближе minStopPct,
+					// поэтому слишком низкий стратегический стоп поднимаем до пола.
+					if minStopPct > 0 && last > 0 && setSL < last*(1+minStopPct) {
 						setSL = last * (1 + minStopPct)
 					}
 					q.ShortStop = roundPrice(setSL)
@@ -348,7 +350,9 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 			q.Value = float64(-q.Held) * q.Price
 			q.PnL = (q.AvgPrice - q.Price) * float64(-q.Held)
 			q.PnlPct = (q.AvgPrice/q.Price - 1) * 100
-			// Шорт занимает маржу, а не полный номинал займа; при плече это важно.
+			// В Portfolio.Deposit лежит equity; при открытии шорта proceeds не добавляются.
+			// Поэтому для свободного капитала учитываем занятую маржу, а не вычитаем
+			// рыночную стоимость обязательства второй раз.
 			holdingsValue += q.Value / leverage
 		}
 		// Продажа — по бумагам в наличии; при включённых шортах без позиции оставляем
@@ -416,7 +420,9 @@ func allocateBuys(quotes []Quote, deposit, freeCapital float64, inverseVol bool,
 	weight := func(q *Quote) float64 {
 		var w float64
 		if inverseVol && q.Volatility > 0 {
-			w = q.Score / (0.5 + q.Volatility)
+			// Используем ту же ограниченную функцию, что и risk-size движка,
+			// иначе дашборд может раздувать бюджет тихих бумаг сильнее live.
+			w = q.Score * inverseVolFactor(q.Volatility)
 		} else {
 			w = q.Score
 		}
@@ -477,7 +483,7 @@ func allocateShorts(quotes []Quote, deposit, marginAvailable, leverage, maxShare
 	weight := func(q *Quote) float64 {
 		w := -q.Score
 		if inverseVol && q.Volatility > 0 {
-			w = -q.Score / (0.5 + q.Volatility)
+			w = -q.Score * inverseVolFactor(q.Volatility)
 		}
 		return w
 	}
@@ -493,7 +499,7 @@ func allocateShorts(quotes []Quote, deposit, marginAvailable, leverage, maxShare
 		}
 		cands = append(cands, cand{idx: i, w: weight(q)})
 	}
-	if len(cands) == 0 {
+	if len(cands) == 0 || marginAvailable <= 0 {
 		return quotes
 	}
 	sumW := 0.0

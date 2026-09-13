@@ -8,6 +8,7 @@ import (
 	"time"
 	"tradertip/internal/model"
 	"tradertip/internal/news"
+	"tradertip/internal/strategy"
 )
 
 // Файл web_model.go — самообучаемая модель и новостной фон: REST-обработчики
@@ -30,10 +31,86 @@ type modelResp struct {
 }
 
 func (d *dashboard) modelAnalyzer() *model.Analyzer {
+	if d.modelAn != nil {
+		return d.modelAn
+	}
 	if d.eng == nil {
 		return nil
 	}
 	return d.eng.Model()
+}
+
+// applyDashboardModelToQuotes применяет смещения моделей к котировкам в web-only
+// режиме. Движок в этом режиме не создается, но дашборд должен показывать тот же
+// итоговый балл и те же рекомендации, что и автоторговля.
+func applyDashboardModelToQuotes(quotes []Quote, now time.Time, an *model.Analyzer, shortEnabled bool) {
+	if an == nil || !an.Enabled() {
+		return
+	}
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		b := an.Bias(model.Features{
+			Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
+			Regime: q.Regime, Weekday: now.Weekday(),
+			IsShort: shortEnabled && q.Raw == strategy.Sell && q.Held == 0,
+			Rvol:    q.RVOL, DropPct: q.DropPct,
+			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
+			Strats: q.Strats,
+		})
+		edge := an.NetEdge(model.Features{
+			Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
+			Regime: q.Regime, Weekday: now.Weekday(),
+			IsShort: shortEnabled && q.Raw == strategy.Sell && q.Held == 0,
+			Rvol:    q.RVOL, DropPct: q.DropPct,
+			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
+			Strats: q.Strats,
+		})
+		q.ModelFactor = clampM(1+edge, 0.25, 1.5)
+		q.traceModel = b
+		q.traceEdge = edge
+		q.Score += 0.2 * b
+		if q.Score > 1 {
+			q.Score = 1
+		} else if q.Score < -1 {
+			q.Score = -1
+		}
+		if b > 0.45 && q.Score > 0.2 && q.Raw != strategy.Sell {
+			q.Raw = strategy.Buy
+		} else if b < -0.3 && q.Raw == strategy.Buy {
+			q.Raw = strategy.Hold
+		} else if shortEnabled && b < -0.3 && q.Raw != strategy.Sell && q.Held == 0 {
+			q.Raw = strategy.Sell
+		}
+	}
+}
+
+func applyDashboardNewsToQuotes(quotes []Quote, newsAn *news.Analyzer) {
+	if newsAn == nil || !newsAn.Enabled() {
+		return
+	}
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		b := newsAn.Bias(q.Ticker)
+		q.traceNews = b
+		if b == 0 {
+			continue
+		}
+		q.Score += 0.15 * b
+		if q.Score > 1 {
+			q.Score = 1
+		} else if q.Score < -1 {
+			q.Score = -1
+		}
+		if b < -0.45 && q.Raw == strategy.Buy {
+			q.Raw = strategy.Hold
+		}
+	}
 }
 
 func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +118,11 @@ func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 	an := d.modelAnalyzer()
 	resp := modelResp{Enabled: an != nil && an.Enabled()}
 
-	tradesList, _ := tradesRange(d.tr)
+	src := d.allTr
+	if src == nil {
+		src = d.tr
+	}
+	tradesList, _ := tradesRange(src)
 	if an != nil {
 		resp.Info = an.Info(tradesList)
 	}
@@ -145,7 +226,11 @@ func (d *dashboard) apiNewsHandler(w http.ResponseWriter, r *http.Request) {
 	an := d.newsAnalyzer()
 	resp := newsResp{Enabled: an != nil && an.Enabled()}
 
-	tradesList, _ := tradesRange(d.tr)
+	src := d.allTr
+	if src == nil {
+		src = d.tr
+	}
+	tradesList, _ := tradesRange(src)
 	if an != nil {
 		resp.Info = an.Info(tradesList)
 	}

@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"tradertip/internal/ai"
 	"tradertip/internal/broker"
+	"tradertip/internal/model"
 	"tradertip/internal/news"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -123,7 +125,9 @@ type dashboard struct {
 	allTr *trades.Store // хранилище сделок ВСЕХ аккаунтов для обучения модели (nil — fallback на tr)
 	// Анализатор новостного фона (nil — выключен); нужен и без --trade, поэтому
 	// хранится на дашборде напрямую.
-	newsAn *news.Analyzer
+	newsAn  *news.Analyzer
+	modelAn *model.Analyzer
+	aiSvc   *ai.Service
 
 	account string // идентификатор счёта --account, с которым работает программа
 
@@ -179,12 +183,26 @@ func newDashboard(stocks []Stock, client CandleSource, ind interface{}, pf *Port
 		addr:       addr,
 		histCache:  make(map[string]histEntry),
 	}
+	// Сразу отдаем пустые карточки по рабочему списку: /api/quotes не будет ждать
+	// первого цикла загрузки, а карта рынка покажет состояние “данные обновляются”.
+	quotes := make([]Quote, len(stocks))
+	for i, st := range stocks {
+		quotes[i] = Quote{Ticker: st.Ticker, Name: st.Name, Sector: st.Sector}
+	}
+	d.quotes = quotes
 	d.hub = newRealtimeHub()
 	d.mtr = &sessionMetrics{}
 	return d
 }
 
 func (d *dashboard) SetSnapshotPath(path string) { d.snapPath = path }
+
+// SetModel подключает самообучаемый анализатор сделок напрямую. Это нужно и в
+// web-режиме без --trade: анализатор создается по --model, но движка в этом режиме нет.
+func (d *dashboard) SetModel(an *model.Analyzer) { d.modelAn = an }
+
+// SetAI подключает Торговый ИИ-Модуль к дашборду.
+func (d *dashboard) SetAI(svc *ai.Service) { d.aiSvc = svc }
 
 // SetHistoryClient подключает отдельный клиент для /api/history (не конкурирующий
 // за rate-limiter с циклом опроса). nil — история ходит через основной d.client.
@@ -351,6 +369,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/analytics", d.apiAnalyticsHandler)
 	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)
 	mux.HandleFunc("/api/model", d.apiModelHandler)
+	mux.HandleFunc("/api/ai", d.apiAIHandler)
+	mux.HandleFunc("/api/ai/train", d.apiAITrainHandler)
 	mux.HandleFunc("/api/model/learn", d.apiModelLearnHandler)
 	mux.HandleFunc("/api/news", d.apiNewsHandler)
 	mux.HandleFunc("/api/quotes", d.apiQuotesHandler)
@@ -387,7 +407,12 @@ func runWeb(ctx context.Context, d *dashboard) {
 		len(d.stocks), d.interval, int(d.refresh.Seconds()))
 	fmt.Printf("Портфель: %s\n", d.pf.path)
 
-	srv := &http.Server{Addr: d.addr, Handler: d.handler()}
+	srv := &http.Server{
+		Addr:              d.addr,
+		Handler:           d.handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

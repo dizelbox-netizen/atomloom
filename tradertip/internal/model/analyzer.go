@@ -241,7 +241,19 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 	// признака для сделки не должен включать ни её собственный исход, ни более
 	// поздние сделки. Иначе Rebuild использует утечку данных и переоценивает
 	// пригодность модели.
-	ordered := append([]trades.Trade(nil), tradesList...)
+	// Старые файлы могли содержать дубли (например после повторного импорта):
+	// одна и та же сделка не должна попадать в обучение несколько раз.
+	seen := map[string]bool{}
+	ordered := make([]trades.Trade, 0, len(tradesList))
+	for _, t := range tradesList {
+		if t.ID != "" {
+			if seen[t.ID] {
+				continue
+			}
+			seen[t.ID] = true
+		}
+		ordered = append(ordered, t)
+	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		te, _ := time.Parse(time.RFC3339, ordered[i].EntryTime)
 		je, _ := time.Parse(time.RFC3339, ordered[j].EntryTime)
@@ -346,9 +358,15 @@ func (a *Analyzer) Accuracy(tradesList []trades.Trade) float64 {
 	defer a.mu.RUnlock()
 	match, tot := 0, 0
 	for _, t := range tradesList {
-		tickEV, _ := a.stats.EVUnlocked(t.Ticker)
+		s := a.stats.ByTickerUnlocked(t.Ticker)
+		if s == nil {
+			continue
+		}
+		// Leave-one-out: исключаем исход самой сделки из EV. Иначе Accuracy
+		// проверяет подпись агрегата, в который этот результат уже добавлен.
+		tickEV := s.evWithout(t)
 		if tickEV == 0 {
-			continue // по этой бумаге модель ещё не имеет собственного ожидания
+			continue // недостаточно данных для честной оценки
 		}
 		tot++
 		if (tickEV > 0) == t.Win {

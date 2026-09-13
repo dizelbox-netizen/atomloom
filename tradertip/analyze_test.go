@@ -160,7 +160,7 @@ func TestTrendHTFFilterWindowOneDoesNotBlock(t *testing.T) {
 // бумаге достаётся больший бюджет, чем высоковолатильной. Без инверсии — поровну.
 func TestAllocateInverseVolLowVolGetsMore(t *testing.T) {
 	low := Quote{Ticker: "LOW", Signal: strategy.Buy, Score: 0.5, Volatility: 0.1}
-	high := Quote{Ticker: "HIG", Signal: strategy.Buy, Score: 0.5, Volatility: 1.0}
+	high := Quote{Ticker: "HIG", Signal: strategy.Buy, Score: 0.5, Volatility: 10.0}
 
 	// С инверсией — низкая волатильность получает больше.
 	inv := allocateBuys([]Quote{low, high}, 100_000, 2000, true, 0.05)
@@ -272,5 +272,55 @@ func TestBreakoutWindow(t *testing.T) {
 		if got := breakoutWindow(now); got != c.want {
 			t.Fatalf("breakoutWindow(%02d:%02d МСК) = %v, ожидали %v", c.hh, c.mm, got, c.want)
 		}
+	}
+}
+
+// TestBaseQuoteShortChannelStopFloor проверяет инверсию пола стопа для шорта:
+// стратегический stop выше цены, но слишком близко; он должен подниматься до пола.
+func TestBaseQuoteShortChannelStopFloor(t *testing.T) {
+	set := strategy.NewSet(strategy.SetConfig{Enabled: map[string]bool{"канал": true}})
+	var cs []moex.Candle
+	for i := 0; i < 24; i++ {
+		c := 100.0
+		if i%2 == 0 {
+			c = 100.5
+		} else {
+			c = 99.5
+		}
+		cs = append(cs, moex.Candle{High: c + 0.5, Low: c - 0.5, Close: c, Volume: 1_000_000,
+			Begin: time.Date(2026, 1, 1, 10, i, 0, 0, time.UTC)})
+	}
+	// Бар на верхней границе и медвежье закрытие — сигнал шорта по «каналу».
+	cs = append(cs, moex.Candle{High: 101.1, Low: 100.5, Close: 100.7, Volume: 1_000_000,
+		Begin: time.Date(2026, 1, 1, 10, 24, 0, 0, time.UTC)})
+
+	q := baseQuote(set, Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0.02, strategy.MTFCandles{})
+	if q.Raw != strategy.Sell || q.Strategy != "канал" {
+		t.Fatalf("ожидали продажу по «каналу», got Raw=%s Strategy=%q", q.Raw, q.Strategy)
+	}
+	if q.ShortStop < q.Price*(1+0.02)-0.01 {
+		t.Fatalf("стоп шорта должен быть поднят до пола 2%%: stop=%.2f price=%.2f", q.ShortStop, q.Price)
+	}
+	if q.ShortCover >= q.Price {
+		t.Fatalf("цель шорта должна быть ниже входа: cover=%.2f price=%.2f", q.ShortCover, q.Price)
+	}
+}
+
+// TestFinalizeShortUsesMarginNotLiability защищает расчет свободного капитала
+// paper-портфеля: Deposit — equity, proceeds шорта в него не добавляются, поэтому
+// вычитать полную стоимость шорта второй раз нельзя.
+func TestFinalizeShortUsesMarginNotLiability(t *testing.T) {
+	pf := newTestPortfolio(t)
+	pf.SetShort(true)
+	if err := pf.Sell("SBER", 10, 100); err != nil {
+		t.Fatal(err)
+	}
+	q := Quote{Ticker: "SBER", Price: 100, Raw: strategy.Sell}
+	out, free := finalize([]Quote{q}, pf, true, true, false, 1, 0.05)
+	if len(out) != 1 || out[0].Signal != strategy.Sell {
+		t.Fatalf("ожидали активный шорт: %+v", out)
+	}
+	if free != 99_000 {
+		t.Fatalf("free capital = %.2f, want 99000 (1k занято маржей)", free)
 	}
 }
