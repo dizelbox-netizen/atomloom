@@ -849,3 +849,30 @@ func TestBasketShortScaleOutLeavesRemainder(t *testing.T) {
 		t.Fatalf("каскадный тейк шорта должен зафиксировать прибыль, capital=%.2f", res.Full.Capital)
 	}
 }
+
+func TestMomUp(t *testing.T) {
+	// Восходящий ряд: цена > SMA(30), SMA растёт, EMA(10) > EMA(30) → true.
+	var up []float64
+	x := 100.0
+	for i := 0; i < 60; i++ {
+		up = append(up, x)
+		x += 1.0
+	}
+	if !momUp(up) {
+		t.Fatalf("ожидали MomUp=true на восходящем ряде")
+	}
+	// Нисходящий ряд: цена ниже SMA(30), EMA(10) < EMA(30) → false.
+	var down []float64
+	x = 200.0
+	for i := 0; i < 60; i++ {
+		down = append(down, x)
+		x -= 1.0
+	}
+	if momUp(down) {
+		t.Fatalf("ожидали MomUp=false на нисходящем ряде")
+	}
+	// Недостаток данных → true (гейт не блокирует).
+	if !momUp([]float64{100, 101, 102}) {
+		t.Fatalf("при недостатке данных MomUp должен быть true")
+	}
+}

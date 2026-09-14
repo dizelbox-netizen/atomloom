@@ -83,6 +83,7 @@ type BasketParams struct {
 	LossCooldown   int     // баров паузы после убыточного закрытия тикера; 0 — выкл
 	MinPositionRub float64 // минимальная стоимость позиции в рублях; 0 — выкл
 	ContradictThr  float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
+	MomentumGate   bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
 	MaxPositions   int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
 	MaxShorts      int     // лимит одновременных шортов; 0 — без ограничения
 	Rebalance      bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
@@ -943,6 +944,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					continue
 				}
 			}
+			// «Моментум-гейт»: лонг только при бычьей структуре моментума (цена > SMA(30),
+			// SMA(30) растёт, EMA(10) > EMA(30)). Сама стратегия «моментум» по построению
+			// даёт Buy только внутри такой структуры, поэтому гейт применяется безусловно
+			// (эквивалентно освобождению «моментума» в движке).
+			if p.MomentumGate && len(st.prices) >= 34 && !momUp(st.prices) {
+				continue
+			}
 			// RVOL-подтверждение (Scanz/TrendSpider): вход только при повышенном объёме.
 			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
 				continue
@@ -1151,6 +1159,24 @@ func shortLeverageOf(p BasketParams) float64 {
 		return 1
 	}
 	return p.Leverage
+}
+
+// momUp — бычья структура по стратегии «моментум» (как in analyze.go/Quote.MomUp):
+// цена закрытия выше SMA(30), SMA(30) растёт, EMA(10) > EMA(30). При недостатке
+// данных возвращает true (гейт не блокирует).
+func momUp(p []float64) bool {
+	if len(p) < 34 {
+		return true
+	}
+	sma := strategy.SMA(p, 30)
+	smaPrev := strategy.SMA(p[:len(p)-3], 30)
+	emaF := strategy.EMA(p, 10)
+	emaS := strategy.EMA(p, 30)
+	last := p[len(p)-1]
+	if math.IsNaN(sma) || math.IsNaN(smaPrev) || len(emaF) == 0 || len(emaS) == 0 {
+		return true
+	}
+	return last > sma && sma > smaPrev && emaF[len(emaF)-1] > emaS[len(emaS)-1]
 }
 
 // logRetsOf считает лог-доходности ряда (для годовой Sharpe).

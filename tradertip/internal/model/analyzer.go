@@ -109,9 +109,9 @@ const (
 	idxTrendOK = nInd + 14 // x[28] — тренд-фильтр разрешал лонг
 	idxHTFOK   = nInd + 15 // x[29] — старший ТФ восходящий
 	idxHTFDown = nInd + 16 // x[30] — старший ТФ нисходящий
-	// Сила каждой стратегии набора (10 свечных + ИИ-модуль).
-	idxStrats = idxHTFDown + 1 // x[31..41] — сила стратегий (strategy.NStrategies)
-	nStrats   = 11             // сколько стратегий в наборе (см. strategy.NStrategies)
+	// Сила каждой стратегии набора (11 свечных + ИИ-модуль).
+	idxStrats = idxHTFDown + 1 // x[31..42] — сила стратегий (strategy.NStrategies)
+	nStrats   = 12             // сколько стратегий в наборе (см. strategy.NStrategies)
 )
 
 // vec строит признаковый вектор из карточки (для MLP). Статистика читается через

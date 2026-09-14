@@ -91,6 +91,10 @@ type Quote struct {
 	// (фильтр выключен) или недостатке данных.
 	TrendOK bool `json:"-"`
 
+	// MomUp — бычья структура по стратегии «моментум»: цена закрытия выше SMA(30),
+	// SMA(30) растёт и EMA(10) > EMA(30). true при недостатке данных (гейт не блокирует).
+	MomUp bool `json:"-"`
+
 	// Url — страница бумаги для покупки в Т-Инвестициях (открывается по клику).
 	Url   string `json:"url"`
 	Error string `json:"error,omitempty"`
@@ -280,6 +284,20 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		if sma := strategy.SMA(prices, trendBars); !math.IsNaN(sma) {
 			q.TrendOK = last > sma
 			q.TrendDown = last < sma
+		}
+	}
+	// «Моментум-гейт»: бычья структура по стратегии «моментум» (цена > SMA(30),
+	// SMA(30) растёт и EMA(10) > EMA(30)). При недостатке данных — true (не блокируем).
+	const momSlow, momFast = 30, 10
+	q.MomUp = true
+	if len(prices) >= momSlow+4 {
+		sma := strategy.SMA(prices, momSlow)
+		smaPrev := strategy.SMA(prices[:len(prices)-3], momSlow)
+		emaArrF := strategy.EMA(prices, momFast)
+		emaArrS := strategy.EMA(prices, momSlow)
+		lastP := prices[len(prices)-1]
+		if !math.IsNaN(sma) && !math.IsNaN(smaPrev) && len(emaArrF) > 0 && len(emaArrS) > 0 {
+			q.MomUp = lastP > sma && sma > smaPrev && emaArrF[len(emaArrF)-1] > emaArrS[len(emaArrS)-1]
 		}
 	}
 	// Старший таймфрейм (MTF): направление новых входов по дневному тренду. Значения

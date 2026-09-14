@@ -209,6 +209,7 @@ func main() {
 	// по «оспоренному» композиту слабый и часто убыточный. Порог — |score| противоположной
 	// стратегии; 0 — выключено.
 	conflictThr := flag.Float64("conflict-thr", 0.35, "конфликт-вето: если хоть одна стратегия набора даёт противоположный сигнал с |балл| ≥ порога — новый вход блокируется (слабый «оспоренный» композит не открываем); 0 — выключено")
+	momentumGate := flag.Bool("momentum-gate", true, "«моментум-гейт»: стратегия «моментум» как префильтр новых лонгов — лонги прочих стратегий открываются только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30)); входы самой «моментум» не ограничены (она по построению входит только в подтверждённый восходящий тренд); false — выключено")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -541,6 +542,7 @@ func main() {
 		AfterLossCooldown:  *afterLossCooldown,
 		MinEntryScore:      *minScore,
 		ContradictThr:      *conflictThr,
+		MomentumGate:       *momentumGate,
 		MaxPositions:       *maxPositions,
 		MaxShorts:          *maxShorts,
 		Rebalance:          *rebalance,
@@ -677,7 +679,7 @@ func main() {
 			svc := aiSvc
 			svc.SetTickers(tickers)
 		}
-		// «Торговый ИИ-Модуль» как 11-я strategy набора: его BUY/SELL (с уверенностью)
+		// «Торговый ИИ-Модуль» как 12-я strategy набора: его BUY/SELL (с уверенностью)
 		// участвуют в OR-агрегации рекомендации к покупке/продаже. Провайдер вешается на
 		// общий *strategy.Set (ind), чтобы сигнал был виден и движку, и дашборду.
 		ind.SetAIProvider(func(ticker string) strategy.Result {
@@ -1113,6 +1115,7 @@ func main() {
 			LossCooldown:   lossCooldownBars,
 			MinPositionRub: *minPositionRub,
 			ContradictThr:  *conflictThr,
+			MomentumGate:   *momentumGate,
 		}
 	}
 

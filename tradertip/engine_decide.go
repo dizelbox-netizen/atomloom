@@ -461,6 +461,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[HTF-фильтр] вход %s отклонён: старший таймфрейм не восходящий", q.Ticker)
 				continue
 			}
+			// «Моментум-гейт»: префильтр новых лонгов. Лонг по ЛЮБОЙ стратегии, кроме
+			// самой «моментум», гасится, пока бычья структура моментума не подтверждена
+			// (q.MomUp: цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30)). Сама «моментум»
+			// по построению входит только в подтверждённый восходящий тренд.
+			if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" {
+				debugf("[моментум-гейт] лонг %s отклонён: тренд не подтверждён моментумом (бычая структура отсутствует)", q.Ticker)
+				continue
+			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
 				debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)

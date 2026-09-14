@@ -85,6 +85,36 @@ func TestDecideTrendFilterBlocksBuyBelowSMA(t *testing.T) {
 		t.Fatalf("при TrendBars==0 фильтр не применять, получили %d", len(acts))
 	}
 }
+func TestDecideMomentumGateBlocksUnconfirmedTrend(t *testing.T) {
+	// Гейт включён, бычья структура моментума отсутствует (MomUp=false) → лонг другой
+	// стратегии заблокирован.
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.MomUp = false
+	q.Strategy = "композит"
+	cfg := EngineConfig{MaxShare: 0.2, MomentumGate: true}
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("при MomUp=false лонг не должен пройти, получили %+v", acts)
+	}
+	// При MomUp=true — проходит.
+	q.MomUp = true
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при MomUp=true ожидали покупку, получили %d", len(acts))
+	}
+	// Сама стратегия «моментум» не ограничена гейтом даже при MomUp=false.
+	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	q2.MomUp = false
+	q2.Strategy = "моментум"
+	if acts := decide(cfg, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("лонг самой «моментум» не гейтируется, получили %d", len(acts))
+	}
+	// Гейт выключен (MomentumGate=false) — лонг идёт при любом MomUp.
+	q3 := mkQuote("T", 300, 0, 0, strategy.Buy)
+	q3.MomUp = false
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q3}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при MomentumGate=false гейт не применять, получили %d", len(acts))
+	}
+}
+
 func TestDecideMinEntryScoreBlocksWeak(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.25}
 
