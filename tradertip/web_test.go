@@ -294,6 +294,26 @@ func TestFriendlyOrderErr(t *testing.T) {
 	}
 }
 
+// TestErrIsInsufficientFunds проверяет распознавание отказов из-за нехватки средств:
+// при нём движок останавливает новые входы цикла, чтобы не плодить повторные 30034.
+func TestErrIsInsufficientFunds(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{errors.New("tinkoff: покупку 42 × LSRG: rpc error: code = InvalidArgument desc = 30034"), true},
+		{errors.New("tinkoff: продажу 10 × SBER: rpc error: code = InvalidArgument desc = 30042"), true},
+		{errors.New("tinkoff: покупку 2 × YDEX: rpc error: code = InvalidArgument desc = 30078"), false}, // шаг цены — не нехватка средств
+		{errors.New("прочие неполадки"), false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := errIsInsufficientFunds(c.err); got != c.want {
+			t.Fatalf("errIsInsufficientFunds(%v) = %v, хотим %v", c.err, got, c.want)
+		}
+	}
+}
+
 // TestTinkoffErrCodesCoverage — в справочнике есть основные коды ошибок Т-Инвестиций,
 // и код корректно извлекается из текста ошибки.
 func TestTinkoffErrCodesCoverage(t *testing.T) {

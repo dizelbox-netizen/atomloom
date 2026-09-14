@@ -214,12 +214,23 @@
       <button id="aiTrainBtn" class="btn btn-dark btn-sm" disabled>Обучить сейчас</button>
       <span class="small text-secondary" id="aiNote"></span>
     </div>
+    <div class="col-12 mt-3">
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Обучение</div>
+      <div class="mt-1 small" id="aiMeta">—</div>
+    </div>
+  </div>
+  <h3 class="msub mb-0">История обучения (последние прогоны)</h3>
+  <div class="table-responsive">
+    <table class="table tt-table table-sm mb-0">
+      <thead><tr><th>Когда</th><th class="text-end">Эпоха</th><th class="text-end">Train acc</th><th class="text-end">Val acc</th><th class="text-end">Val loss</th><th class="text-end">F1 Buy</th><th class="text-end">F1 Sell</th><th class="text-end">F1 Hold</th><th class="text-end">Примеров</th><th class="text-end">Состав B/S/H</th></tr></thead>
+      <tbody id="aiHistRows"><tr><td colspan="10"><div class="ordempty">Истории ещё нет.</div></td></tr></tbody>
+    </table>
   </div>
   <h3 class="msub mb-0">Рекомендации ИИ-модуля</h3>
-  <div class="table-responsive">
+  <div class="table-responsive" style="max-height:520px;overflow-y:auto">
     <table class="table tt-table mb-0">
-      <thead><tr><th>Тикер</th><th>Действие</th><th class="text-end">Уверенность</th><th class="text-end">Ожидание</th><th>Окно</th></tr></thead>
-      <tbody id="aiRows"><tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+      <thead><tr><th>Тикер</th><th>Действие</th><th class="text-end">Вероятность B/S/H</th><th class="text-end">Уверенность</th><th class="text-end">Цена</th><th class="text-end">Ожидание</th><th class="text-end">Реализ. P&amp;L</th><th>Окно</th></tr></thead>
+      <tbody id="aiRows"><tr><td colspan="8"><div class="ordempty">Загрузка…</div></td></tr></tbody>
     </table>
   </div>
 </div>
@@ -388,6 +399,12 @@ const fmtNum = v => {
   return n>=10 ? n.toFixed(2) : n>=1 ? n.toFixed(3) : n.toFixed(4);
 };
 const fmtMoney = n => Math.round(n).toLocaleString('ru-RU');
+// fmtT/fmtDT — времена RFC3339 (UTC) в локальном (МСК у дашборда) поясе, как в остальных
+// блоках UI: `new Date().toLocaleTimeString('ru-RU')`. Раньше ИИ-«окно» резало сырую
+// строку (slice(11,16)) и показывало UTC, из-за чего живое окно «09:20–12:15» выглядело
+// как «06:20–08:50». fmtT — HH:MM, fmtDT — дата+время.
+const fmtT  = t => { const d=new Date(t); return isNaN(d)?"—":d.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"}); };
+const fmtDT = t => { const d=new Date(t); return isNaN(d)?"—":d.toLocaleString("ru-RU",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"}); };
 let actx=null;
 // shortOn — глобальное состояние переключателя «шорты/маржа» (обновляется из /api/orders).
 let shortOn=false;
@@ -926,12 +943,59 @@ async function loadAI(){
     $("#aiNote").textContent=!en ? "" :
       busy ? "BiLSTM обучается в фоне…" :
       (m.last_error ? "ошибка: "+m.last_error : "обучение после закрытия торгов, данные и исходы сигналов копятся автоматически");
+    // Блок «Обучение»: метаданные модели и состав обучающей выборки.
+    const cfgAi=m.config||{}, mt=m.last_train||{};
+    const meta=[];
+    if(m.trained_at) meta.push("Обучена: "+m.trained_at);
+    if(m.last_snapshot_at) meta.push("Последний снимок: "+m.last_snapshot_at);
+    meta.push("Признаков: "+((m.feature_names||[]).length));
+    meta.push("Сеть BiLSTM: hidden "+(cfgAi.hidden_size||"—")+", dense "+(cfgAi.dense_size||"—")+", lr "+(cfgAi.learning_rate||"—")+", эпох "+(cfgAi.epochs||"—"));
+    if(mt.samples){
+      meta.push("Примеров: "+mt.samples.toLocaleString('ru-RU')+" (train "+(mt.train_samples||0).toLocaleString('ru-RU')+", valid "+(mt.val_samples||0).toLocaleString('ru-RU')+")");
+      const cb=mt.class_buy||0, cs=mt.class_sell||0, ch=mt.class_hold||0, tot=Math.max(1,cb+cs+ch);
+      meta.push("Классы B/S/H: "+cb+"/"+cs+"/"+ch+" ("+(cb/tot*100).toFixed(1)+"%/"+(cs/tot*100).toFixed(1)+"%/"+(ch/tot*100).toFixed(1)+"%)");
+    }
+    $("#aiMeta").textContent = meta.length?meta.join(" · "):"Первый прогон обучения появится после накопления данных.";
+
+    // История обучения из training_log.csv (последние прогоны, свежие — вверху).
+    const hitr=$("#aiHistRows"); const hist=m.training_history||[];
+    hitr.innerHTML=hist.length?"":'<tr><td colspan="10"><div class="ordempty">Истории обучения ещё нет.</div></td></tr>';
+    const pq=v=>(v*100).toFixed(1)+"%";
+    for(const h of hist.slice(-10).reverse()){
+      const f=h.val_f1||[];
+      hitr.insertAdjacentHTML("beforeend",`<tr>
+        <td>${esc(fmtDT(h.finished_at))}</td>
+        <td class="text-end">${h.epoch}</td>
+        <td class="text-end">${h.train_accuracy!=null?pq(h.train_accuracy):"—"}</td>
+        <td class="text-end">${h.val_accuracy!=null?pq(h.val_accuracy):"—"}</td>
+        <td class="text-end">${h.val_loss!=null?h.val_loss.toFixed(3):"—"}</td>
+        <td class="text-end">${f[0]!=null?pq(f[0]):"—"}</td>
+        <td class="text-end">${f[1]!=null?pq(f[1]):"—"}</td>
+        <td class="text-end">${f[2]!=null?pq(f[2]):"—"}</td>
+        <td class="text-end">${h.samples}</td>
+        <td class="text-end">${(h.class_buy||0)}/${(h.class_sell||0)}/${(h.class_hold||0)}</td>
+      </tr>`);
+    }
+
     const rows=$("#aiRows"), recs=m.recommendations||[];
     rows.innerHTML="";
-    if(!recs.length){rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Рекомендаций пока нет — включите --ai и дождитесь сбора свечей.</div></td></tr>';return;}
-    for(const r of recs.slice(-12).reverse()){
+    if(!recs.length){rows.innerHTML='<tr><td colspan="8"><div class="ordempty">Рекомендаций пока нет — включите --ai и дождитесь сбора свечей.</div></td></tr>';return;}
+    // Бэкенд отдаёт последнюю рекомендацию по каждой бумаге (весь список); показываем все.
+    for(const r of recs){
       const cls=r.action==="BUY"?"buy":r.action==="SELL"?"sell":"hold";
-      rows.insertAdjacentHTML("beforeend",`<tr><td><b>${esc(r.ticker)}</b></td><td><span class="badge ${cls}">${esc(r.action)}</span></td><td class="text-end">${((r.confidence||0)*100).toFixed(1)}%</td><td class="text-end">${r.expected_profit?((r.expected_profit>=0?"+":"")+(r.expected_profit*100).toFixed(2)+"%"):"—"}</td><td>${esc((r.window_start||"").slice(11,16))}–${esc((r.window_end||"").slice(11,16))}</td></tr>`);
+      const p=r.probabilities||[];
+      const pStr=p.length===3?"B "+(p[0]*100).toFixed(0)+"% · S "+(p[1]*100).toFixed(0)+"% · H "+(p[2]*100).toFixed(0)+"%":"—";
+      const rcnl=(r.evaluated&&r.realized_pnl!=null) ? '<span style="color:'+(r.realized_pnl>=0?'var(--bs-success)':'var(--bs-danger)')+'">'+((r.realized_pnl>=0?"+":"")+(r.realized_pnl*100).toFixed(2)+"%")+'</span>' : "—";
+      rows.insertAdjacentHTML("beforeend",`<tr>
+        <td><b>${esc(r.ticker)}</b></td>
+        <td><span class="badge ${cls}">${esc(r.action)}</span></td>
+        <td class="text-end small">${pStr}</td>
+        <td class="text-end">${((r.confidence||0)*100).toFixed(1)}%</td>
+        <td class="text-end">${r.signal_price?r.signal_price.toFixed(2):"—"}</td>
+        <td class="text-end">${r.expected_profit?((r.expected_profit>=0?"+":"")+(r.expected_profit*100).toFixed(2)+"%"):"—"}</td>
+        <td class="text-end">${rcnl}</td>
+        <td>${esc(fmtT(r.window_start))}–${esc(fmtT(r.window_end))}</td>
+      </tr>`);
     }
   }catch(e){
     card.hidden=false;
@@ -944,7 +1008,7 @@ async function loadAI(){
     $("#aiTrainBtn").disabled=true;
     $("#aiNote").textContent="ошибка загрузки /api/ai: "+e.message;
     const rows=$("#aiRows");
-    if(rows) rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Данные ИИ недоступны.</div></td></tr>';
+    if(rows) rows.innerHTML='<tr><td colspan="8"><div class="ordempty">Данные ИИ недоступны.</div></td></tr>';
   }
 }
 

@@ -767,3 +767,75 @@ func TestHoldRecommendationHasZeroExpectedProfit(t *testing.T) {
 		t.Fatalf("HOLD expected profit = %v, want 0", rec.ExpectedProfit)
 	}
 }
+
+// TestTrainingLogOldFormat — чтение старого 10-колоночного журнала без class_*.
+func TestTrainingLogOldFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "training_log.csv")
+	hdr := "finished_at,epoch,train_loss,train_accuracy,val_loss,val_accuracy,val_f1_buy,val_f1_sell,val_f1_hold,samples\n"
+	row := "2026-09-12T15:31:07Z,8,0.5,0.70,0.76,0.56,0.0,0.72,0.0,20000\n"
+	if err := os.WriteFile(path, []byte(hdr+row), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readTrainingLog(path, 10)
+	if len(got) != 1 {
+		t.Fatalf("len = %d, want 1", len(got))
+	}
+	m := got[0]
+	if m.Epoch != 8 || m.Samples != 20000 || !m.FinishedAt.Equal(time.Date(2026, 9, 12, 15, 31, 7, 0, time.UTC)) {
+		t.Fatalf("недостаточно разобраны поля: %+v", m)
+	}
+	if m.ClassBuy != 0 || m.ClassSell != 0 || m.ClassHold != 0 || m.TrainSamples != 0 {
+		t.Fatalf("старые строки должны давать нули классов: %+v", m)
+	}
+}
+
+// TestTrainingLogNewFormat — чтение 13-колоночного журнала с составом классов.
+func TestTrainingLogNewFormat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "training_log.csv")
+	hdr := "finished_at,epoch,train_loss,train_accuracy,val_loss,val_accuracy,val_f1_buy,val_f1_sell,val_f1_hold,samples,class_buy,class_sell,class_hold\n"
+	row := "2026-09-13T08:49:07Z,3,0.45,0.84,1.23,0.56,0.12,0.10,0.72,1200,80,40,1080\n"
+	if err := os.WriteFile(path, []byte(hdr+row), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := readTrainingLog(path, 10)
+	if len(got) != 1 {
+		t.Fatalf("len = %d, want 1", len(got))
+	}
+	m := got[0]
+	if m.ClassBuy != 80 || m.ClassSell != 40 || m.ClassHold != 1080 {
+		t.Fatalf("классы разобраны неверно: %+v", m)
+	}
+	if m.TrainSamples != 0 || m.ValidSamples != 0 {
+		t.Fatalf("train/valid не пишутся в журнал и должны быть 0: %+v", m)
+	}
+	if m.Epoch != 3 || m.Samples != 1200 {
+		t.Fatalf("поля неверны: %+v", m)
+	}
+}
+
+// TestAppendTrainingLogHeaderCompatibility — к старому журналу дописываем строку
+// старого формата, к новому — нового; разбор в обоих случаях валиден.
+func TestAppendTrainingLogHeaderCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "old.csv")
+	if err := os.WriteFile(old, []byte("finished_at,epoch,train_loss,train_accuracy,val_loss,val_accuracy,val_f1_buy,val_f1_sell,val_f1_hold,samples\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := TrainMetrics{Samples: 5, ClassBuy: 1, ClassSell: 2, ClassHold: 3, FinishedAt: time.Now().UTC()}
+	if err := appendTrainingLog(old, m); err != nil {
+		t.Fatal(err)
+	}
+	got := readTrainingLog(old, 10)
+	if len(got) != 1 || got[0].Samples != 5 || got[0].Epoch != 0 {
+		t.Fatalf("старый формат: %+v", got)
+	}
+
+	neu := filepath.Join(dir, "new.csv")
+	if err := appendTrainingLog(neu, m); err != nil {
+		t.Fatal(err)
+	}
+	got = readTrainingLog(neu, 10)
+	if len(got) != 1 || got[0].ClassBuy != 1 || got[0].ClassSell != 2 || got[0].ClassHold != 3 {
+		t.Fatalf("новый формат: %+v", got)
+	}
+}

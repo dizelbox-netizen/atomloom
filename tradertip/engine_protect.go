@@ -111,6 +111,13 @@ func (e *Engine) ensureProtects() {
 				continue
 			}
 		}
+		// Backoff после отклонения: пока прошлая попытка выставить защиту закончилась
+		// ошибкой (напр. 30034 — недостаточно средств/бумаг на счёте), не повторяем её
+		// каждый цикл. Иначе брокер отклоняет новую RTKMP-защиту раз в ~30с и блок
+		// «Заявки» штампует свежие ошибки поверх неснятой старой заявки.
+		if lastErr := e.protectErrAt(t); !lastErr.IsZero() && time.Since(lastErr) < protectRetryWait {
+			continue
+		}
 		e.placeProtect(t, avg)
 	}
 }
@@ -181,9 +188,49 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 		Ticker: ticker, IsBuy: false, Shares: shares, Price: target, Protect: true,
 		Reason: fmt.Sprintf("защитный тейк-профит %+.1f%% (скачок в прибыль)", e.cfg.ProtectPct*100),
 	}
-	if err := e.place(context.Background(), a, nil); err != nil {
+	// Повторную попытку не плодим в блок «Заявки» новой строкой: если по тикеру уже есть
+	// защитная заявка, завершившаяся ошибкой (отклонена брокером), переиспользуем её как
+	// ref — новая попытка лишь обновляет статус/ошибку этой же записи, а не штампует
+	// очередной «RTKMP: заявка отклонена — код 30034».
+	var ref *PendingOrder
+	e.mu.Lock()
+	for _, p := range e.pending {
+		if p.Protect && p.Ticker == ticker && p.Status == statusError {
+			ref = p
+			break
+		}
+	}
+	e.mu.Unlock()
+	if err := e.place(context.Background(), a, ref); err != nil {
 		log.Printf("[engine] защитная продажа %s: %v", ticker, err)
 	}
+}
+
+// protectRetryWait — пауза между попытками выставить защитную продажу после того, как
+// предыдущая была отклонена брокером. Повтор каждый цикл приводил к спаму ошибок и
+// «новых» RTKMP-заявок поверх неснятых старых (код 30034 — недостаточно средств/бумаг).
+const protectRetryWait = 10 * time.Minute
+
+// protectErrAt возвращает момент последней ошибочной попытки выставить защиту по тикеру
+// (zero — ошибок не было; protectActive выключен/новая заявка ещё не отклонялась).
+func (e *Engine) protectErrAt(ticker string) time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.protectErr[ticker]
+}
+
+// setProtectErr отмечает, что защита по тикеру не выставилась из-за отклонения брокером.
+func (e *Engine) setProtectErr(ticker string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.protectErr[ticker] = time.Now()
+}
+
+// clearProtectErr сбрасывает backoff после успешной постановки защитной заявки.
+func (e *Engine) clearProtectErr(ticker string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.protectErr, ticker)
 }
 
 // protectsFor возвращает «в работе»/«частично исполнена» защитные заявки на продажу

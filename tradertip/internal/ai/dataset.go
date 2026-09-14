@@ -28,7 +28,11 @@ type TrainMetrics struct {
 	Samples       int        `json:"samples"`
 	TrainSamples  int        `json:"train_samples"`
 	ValidSamples  int        `json:"val_samples"`
-	FinishedAt    time.Time  `json:"finished_at"`
+	// Состав обучающей выборки по классам (что именно видел блок при обучении).
+	ClassBuy   int       `json:"class_buy"`
+	ClassSell  int       `json:"class_sell"`
+	ClassHold  int       `json:"class_hold"`
+	FinishedAt time.Time `json:"finished_at"`
 }
 
 // classWeights возвращает обратные к частоте веса классов, нормированные так,

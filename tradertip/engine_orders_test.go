@@ -24,8 +24,8 @@ func TestLostRecently(t *testing.T) {
 	}
 
 	// Фиксируем убыточное закрытие через applyFill (продажа по позиции в минус).
-	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now) // лонг по 100
-	eng.applyFill("SBER", false, 10, 90, 0, "стоп", "", nil, now) // лонг продан по 90 → P/L = -100
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now, false) // лонг по 100
+	eng.applyFill("SBER", false, 10, 90, 0, "стоп", "", nil, now, false) // лонг продан по 90 → P/L = -100
 	if lost, _ := eng.lostRecently("SBER", now); !lost {
 		t.Fatalf("сразу после убытка lostRecently должен быть true")
 	}
@@ -34,8 +34,8 @@ func TestLostRecently(t *testing.T) {
 	}
 	// При кулдауне перекрывающем интервал.
 	eng2 := NewEngine(EngineConfig{AfterLossCooldown: 24 * time.Hour}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng2.applyFill("GAZP", true, 5, 50, 0, "вход", "", nil, now)
-	eng2.applyFill("GAZP", false, 5, 45, 0, "стоп", "", nil, now)
+	eng2.applyFill("GAZP", true, 5, 50, 0, "вход", "", nil, now, false)
+	eng2.applyFill("GAZP", false, 5, 45, 0, "стоп", "", nil, now, false)
 	if lost, _ := eng2.lostRecently("GAZP", now.Add(2*time.Hour)); !lost {
 		t.Fatalf("при кулдауне 24ч спустя 2ч lostRecently должен оставаться true")
 	}
@@ -422,10 +422,10 @@ func TestDedupeBuySkipsIfReplacementFilled(t *testing.T) {
 func TestDedupeSellSkipsIfReplacementFilled(t *testing.T) {
 	br := &filledOnCancelBroker{}
 	eng := NewEngine(EngineConfig{}, br, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, time.Now())
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, time.Now(), false)
 	// Частичный выход уже учтён в леджере; брокер по-прежнему показывает заявку
 	// как частично исполненную. Остаток исполнится прямо перед отменой.
-	eng.applyFill("SBER", false, 5, 101, 0, "выход", "", nil, time.Now())
+	eng.applyFill("SBER", false, 5, 101, 0, "выход", "", nil, time.Now(), false)
 	addWorking(eng, "p1", "SBER", false, 10, 101)
 	eng.mu.Lock()
 	for _, p := range eng.pending {
@@ -981,7 +981,7 @@ func TestPlaceScalesCommissionToPartialFill(t *testing.T) {
 		execution.CostModel{CommissionPct: 0.0005}, false)
 	eng.SetTrades(sts)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil)
-	eng.applyFill("SBER", false, 5, 110, execution.CostModel{CommissionPct: 0.0005}.Commission(110*5), "выход", "", nil, time.Now())
+	eng.applyFill("SBER", false, 5, 110, execution.CostModel{CommissionPct: 0.0005}.Commission(110*5), "выход", "", nil, time.Now(), false)
 
 	all, err := sts.All()
 	if err != nil {
@@ -1021,7 +1021,7 @@ func TestDedupeShortCoverPartialReplaceUsesRemaining(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 102, entryTime: time.Now()}
 	// Четыре штуки уже куплены для покрытия: леджер и счетчик филла согласованы.
-	eng.applyFill("SBER", true, 4, 103, 0, "покрытие", "", nil, time.Now())
+	eng.applyFill("SBER", true, 4, 103, 0, "покрытие", "", nil, time.Now(), false)
 	eng.mu.Lock()
 	eng.pending = append(eng.pending, &PendingOrder{
 		ID: "p1", Ticker: "SBER", IsBuy: true, Shares: 10, Filled: 4, Price: 103,
@@ -1060,7 +1060,7 @@ func TestProposeKeepsStrategyForConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Закрываем открытый лонг: сделка должна сохранить стратегию из подтвержденного входа.
-	eng.applyFill("SBER", false, 10, 100, 0, "выход", "", nil, time.Now())
+	eng.applyFill("SBER", false, 10, 100, 0, "выход", "", nil, time.Now(), false)
 	all, err := store.All()
 	if err != nil || len(all) != 1 {
 		t.Fatalf("ожидали одну сделку, got %v (%v)", all, err)
@@ -1309,5 +1309,47 @@ func TestPlaceCancelsStaleProtectBeforeBuy(t *testing.T) {
 	}
 	if fb.cancels != 1 {
 		t.Fatalf("старая защита должна быть снята, cancels=%d", fb.cancels)
+	}
+}
+
+// TestProtectRejectReusesErrorOrder проверяет, что повторные отклонения защитной
+// продажи брокером (напр. код 30034 — недостаточно средств) НЕ плодят новую строку
+// «ошибка» в блоке «Заявки» каждый цикл: все попытки сливаются в одну запись, а после
+// отклонения включается backoff (protectErr), чтобы не долбить брокера защитой каждые 30с.
+func TestProtectRejectReusesErrorOrder(t *testing.T) {
+	fb := &fakeBroker{sellErr: errors.New("rpc error: 30034 недостаточно средств")}
+	eng := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.ledger["RTKMP"] = &ledgerPos{qty: 670, avg: 41.55}
+	eng.mu.Unlock()
+
+	// Несколько последовательных отклонённых попыток выставить защиту по одной бумаге.
+	eng.placeProtect("RTKMP", 41.55)
+	eng.placeProtect("RTKMP", 41.55)
+	eng.placeProtect("RTKMP", 41.55)
+
+	errs := 0
+	for _, p := range eng.Orders() {
+		if p.Protect && p.Ticker == "RTKMP" && p.Status == statusError {
+			errs++
+			if p.ErrMsg == "" {
+				t.Fatal("у ошибочной защитной заявки должен быть заполнен ErrMsg")
+			}
+		}
+	}
+	if errs != 1 {
+		t.Fatalf("повторные отклонения защиты должны сливаться в ОДНУ запись, а не штамповать новые; errs=%d", errs)
+	}
+	if at := eng.protectErrAt("RTKMP"); at.IsZero() {
+		t.Fatal("после отклонения защитной продажи должен стоять backoff (protectErr) для повторной попытки")
+	}
+	// Успешная постановка защиты сбрасывает backoff.
+	eng.mu.Lock()
+	eng.pending = nil // чистим ошибку: дальше защита «встаёт» нормально
+	eng.mu.Unlock()
+	fb.sellErr = nil
+	eng.placeProtect("RTKMP", 41.55)
+	if at := eng.protectErrAt("RTKMP"); !at.IsZero() {
+		t.Fatal("после успешной постановки защиты backoff должен сбрасываться")
 	}
 }

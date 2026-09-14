@@ -254,6 +254,10 @@ type Status struct {
 	LastError    string                  `json:"last_error,omitempty"`
 	Training     bool                    `json:"training,omitempty"`
 	LastTrain    TrainMetrics            `json:"last_train,omitempty"`
+	// History — последние прогоны обучения из training_log.csv (переживает рестарт).
+	History []TrainMetrics `json:"training_history,omitempty"`
+	// LastSnapshotAt — время самого свежего снимка в хранилище (макс. по by_ticker).
+	LastSnapshotAt string `json:"last_snapshot_at,omitempty"`
 }
 
 // TickerStatus — короткий статус по бумаге.

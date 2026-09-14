@@ -388,6 +388,17 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				continue
 			}
 			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
+				if errIsInsufficientFunds(err) {
+					// Достигнут потолок свободных средств: резерв отклонённой заявки НЕ
+					// возвращаем в entryFree и дальнейшие новые входы цикла отсекаем
+					// (entryCashReserve с free=0 вернёт 0). Иначе каждая следующая покупка
+					// цикла уходила бы на тот же переоценённый из-за запаздывающего cash
+					// бюджет и тоже отклонялась бы кодом 30034 («покупаем слишком много,
+					// плодя новые заявки вместо остановки»). Выходы/защиты цикл не трогает.
+					log.Printf("[engine] %v — новые входы в этом цикле остановлены (недостаточно средств)", err)
+					entryFree = 0
+					continue
+				}
 				entryFree += lastEntryReserve
 				log.Printf("[engine] %v", err)
 			}

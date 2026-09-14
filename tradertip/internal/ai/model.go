@@ -278,6 +278,13 @@ func (m *LSTMModel) Train(samples []Sample, cfg Config, seed int64) TrainMetrics
 		return TrainMetrics{Samples: len(samples)}
 	}
 	weights := classWeights(train)
+	// Состав всей обучающей выборки по классам — для панели «на чём обучен блок».
+	var classCounts [3]int
+	for _, s := range samples {
+		if s.Y >= 0 && s.Y < 3 {
+			classCounts[s.Y]++
+		}
+	}
 	// Средняя потенциальная прибыль нужна только для UI-оценки expected_profit.
 	// Считаем ее по train-выборке: использование валидации/теста здесь дало бы
 	// мета-утечку будущих исходов в метаданные модели.
@@ -327,6 +334,9 @@ func (m *LSTMModel) Train(samples []Sample, cfg Config, seed int64) TrainMetrics
 			Samples:       len(samples),
 			TrainSamples:  len(train),
 			ValidSamples:  len(valid),
+			ClassBuy:      classCounts[LabelBuy],
+			ClassSell:     classCounts[LabelSell],
+			ClassHold:     classCounts[LabelHold],
 			FinishedAt:    time.Now().UTC(),
 		}
 		if vloss < bestLoss-1e-7 {

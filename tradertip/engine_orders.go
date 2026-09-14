@@ -244,7 +244,7 @@ func (e *Engine) refreshFinalFill(p *PendingOrder) {
 	}
 	_, commission := e.cost.TotalCost(fillPrice, newly, p.IsBuy)
 	e.applyFill(p.Ticker, p.IsBuy, newly, fillPrice, commission,
-		p.Reason, p.Strategy, p.Strats, time.Now())
+		p.Reason, p.Strategy, p.Strats, time.Now(), !p.Short)
 	// Поздний филл входа должен попадать в cooldown так же, как немедленный.
 	// Иначе заявка, исполнившаяся прямо перед отменой/снятием, могла бы сразу
 	// заменить новой заявкой и обойти защиту от повторного входа.
@@ -340,7 +340,7 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 			// фактической цены используем лимитную цену заявки.
 			_, commission := e.cost.TotalCost(fillPrice, newly, p.IsBuy)
 			e.applyFill(p.Ticker, p.IsBuy, newly, fillPrice, commission,
-				p.Reason, p.Strategy, p.Strats, time.Now())
+				p.Reason, p.Strategy, p.Strats, time.Now(), !p.Short)
 		}
 		if internal != oldStatus {
 			log.Printf("[engine] заявка %s %s %s: %s", p.Ticker, arrow(p.IsBuy), p.OrderID, internal)
@@ -1190,11 +1190,18 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		// Сбой защитной продажи не считается ошибкой входа и не паузит новые покупки.
 		if !a.Protect {
 			e.noteOrderError(a)
+		} else {
+			// Backoff повторных попыток защитной продажи (см. ensureProtects/protectRetryWait):
+			// отклонённую заявку не перевыставляем каждый цикл.
+			e.setProtectErr(a.Ticker)
 		}
 		return err
 	}
 	// Успешное размещение — сбрасываем счётчик подряд идущих ошибок (восстановление).
 	e.clearOrderErrors()
+	if a.Protect {
+		e.clearProtectErr(a.Ticker)
+	}
 	brokerID := ""
 	st := statusFilled
 	if o != nil {
@@ -1232,7 +1239,7 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		ent.FillPrice = fillPrice
 		ent.Commission = filledCommission
 		ent.Shares = filledShares // журнал и сделка должны относиться к фактическому филлу
-		e.applyFill(a.Ticker, a.IsBuy, filledShares, fillPrice, filledCommission, a.Reason, a.Strategy, a.Strats, time.Now())
+		e.applyFill(a.Ticker, a.IsBuy, filledShares, fillPrice, filledCommission, a.Reason, a.Strategy, a.Strats, time.Now(), !a.Short)
 		if tracked := e.record(a, ref, st, brokerID, ""); tracked != nil {
 			// Запоминаем уже учтенный филл, чтобы refreshWorking не применил его повторно.
 			e.mu.Lock()

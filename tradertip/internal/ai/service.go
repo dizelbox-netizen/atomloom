@@ -2,12 +2,15 @@ package ai
 
 import (
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -436,24 +439,118 @@ func (s *Service) Train(ctx context.Context) (TrainMetrics, error) {
 	return metrics, nil
 }
 
+// appendTrainingLog дописывает строку в журнал обучения. Формат заголовка-зависимый:
+// существующий файл со старой 10-колоночной шапкой дополняем 10-колоночными строками,
+// иначе пишем 13-колоночные (с составом классов). Это сохраняет совместимость с уже
+// созданным журналом и не ломает разбор ни старых, ни новых строк.
 func appendTrainingLog(path string, m TrainMetrics) error {
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	exists := false
-	if _, err := os.Stat(path); err == nil {
-		exists = true
+	// Новый файл создаём сразу в 13-колоночном формате; у существующего смотрим шапку.
+	withClasses := true
+	if data, err := os.ReadFile(path); err == nil {
+		head := string(data)
+		if i := strings.IndexByte(head, '\n'); i >= 0 {
+			head = head[:i]
+		}
+		withClasses = strings.Contains(head, "class_buy")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if !exists {
-		_, _ = f.WriteString("finished_at,epoch,train_loss,train_accuracy,val_loss,val_accuracy,val_f1_buy,val_f1_sell,val_f1_hold,samples\n")
+	info, statErr := f.Stat()
+	if statErr == nil && info.Size() == 0 {
+		if withClasses {
+			_, _ = f.WriteString("finished_at,epoch,train_loss,train_accuracy,val_loss,val_accuracy,val_f1_buy,val_f1_sell,val_f1_hold,samples,class_buy,class_sell,class_hold\n")
+		} else {
+			_, _ = f.WriteString("finished_at,epoch,train_loss,train_accuracy,val_loss,val_accuracy,val_f1_buy,val_f1_sell,val_f1_hold,samples\n")
+		}
 	}
-	_, err = fmt.Fprintf(f, "%s,%d,%.8f,%.4f,%.8f,%.4f,%.4f,%.4f,%.4f,%d\n",
-		m.FinishedAt.Format(time.RFC3339), m.Epoch, m.TrainLoss, m.TrainAccuracy,
-		m.ValidLoss, m.ValidAccuracy, m.ValidF1[0], m.ValidF1[1], m.ValidF1[2], m.Samples)
+	if withClasses {
+		_, err = fmt.Fprintf(f, "%s,%d,%.8f,%.4f,%.8f,%.4f,%.4f,%.4f,%.4f,%d,%d,%d,%d\n",
+			m.FinishedAt.Format(time.RFC3339), m.Epoch, m.TrainLoss, m.TrainAccuracy,
+			m.ValidLoss, m.ValidAccuracy, m.ValidF1[0], m.ValidF1[1], m.ValidF1[2], m.Samples,
+			m.ClassBuy, m.ClassSell, m.ClassHold)
+	} else {
+		_, err = fmt.Fprintf(f, "%s,%d,%.8f,%.4f,%.8f,%.4f,%.4f,%.4f,%.4f,%d\n",
+			m.FinishedAt.Format(time.RFC3339), m.Epoch, m.TrainLoss, m.TrainAccuracy,
+			m.ValidLoss, m.ValidAccuracy, m.ValidF1[0], m.ValidF1[1], m.ValidF1[2], m.Samples)
+	}
 	return err
+}
+
+// readTrainingLog возвращает последние n прогонов обучения из training_log.csv.
+// Разбор ведётся по заголовку: отсутствующие в старом файле колонки (class_*,
+// train_samples) дают нули, а не ошибки, поэтому история всегда читается.
+func readTrainingLog(path string, n int) []TrainMetrics {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	records, err := csv.NewReader(f).ReadAll()
+	if err != nil || len(records) < 2 {
+		return nil
+	}
+	colIdx := make(map[string]int, len(records[0]))
+	for i, h := range records[0] {
+		colIdx[strings.TrimSpace(h)] = i
+	}
+	get := func(row []string, name string) float64 {
+		i, ok := colIdx[name]
+		if !ok || i >= len(row) {
+			return 0
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(row[i]), 64)
+		if err != nil {
+			return 0
+		}
+		return v
+	}
+	getInt := func(row []string, name string) int { return int(get(row, name)) }
+	getTime := func(row []string, name string) time.Time {
+		i, ok := colIdx[name]
+		if !ok || i >= len(row) {
+			return time.Time{}
+		}
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(row[i]))
+		if err != nil {
+			return time.Time{}
+		}
+		return t
+	}
+	rows := records[1:]
+	if n > 0 && len(rows) > n {
+		rows = rows[len(rows)-n:]
+	}
+	out := make([]TrainMetrics, 0, len(rows))
+	for _, row := range rows {
+		var m TrainMetrics
+		m.FinishedAt = getTime(row, "finished_at")
+		m.Epoch = getInt(row, "epoch")
+		m.TrainLoss = get(row, "train_loss")
+		m.TrainAccuracy = get(row, "train_accuracy")
+		m.ValidLoss = get(row, "val_loss")
+		m.ValidAccuracy = get(row, "val_accuracy")
+		m.ValidF1[0] = get(row, "val_f1_buy")
+		m.ValidF1[1] = get(row, "val_f1_sell")
+		m.ValidF1[2] = get(row, "val_f1_hold")
+		m.Samples = getInt(row, "samples")
+		m.TrainSamples = getInt(row, "train_samples")
+		m.ValidSamples = getInt(row, "val_samples")
+		m.ClassBuy = getInt(row, "class_buy")
+		m.ClassSell = getInt(row, "class_sell")
+		m.ClassHold = getInt(row, "class_hold")
+		out = append(out, m)
+	}
+	return out
+}
+
+// readTrainingHistory возвращает последние n прогонов обучения из журнала на диске.
+// Чтение маленького CSV дёшево, поэтому безопасно вызывать и в быстром статусе.
+func (s *Service) readTrainingHistory(n int) []TrainMetrics {
+	return readTrainingLog(filepath.Join(filepath.Dir(s.modelPath), "training_log.csv"), n)
 }
 
 // UpdateFeedback ищет рекомендации с наступившим горизонтом и записывает фактический P/L.
@@ -631,9 +728,22 @@ func (s *Service) buildStatus() {
 	if recsErr != nil {
 		lastErr = joinAIErrors(lastErr, recsErr)
 	}
-	if len(allRecs) > 24 {
-		allRecs = allRecs[len(allRecs)-24:]
+	// Показываем последнюю рекомендацию по КАЖДОЙ бумаге (весь список), а не только
+	// последние 24 записи хронологического журнала. Recommendations() возвращает журнал
+	// от старых к новым — по тикеру их может быть несколько за циклы/дни; для карточки
+	// оставляем самую свежую и сортируем по тикеру для стабильного порядка.
+	latestByTicker := make(map[string]Recommendation, len(allRecs))
+	for _, r := range allRecs {
+		if r.Ticker == "" {
+			continue
+		}
+		latestByTicker[r.Ticker] = r // идём от старых к новым — последняя побеждает
 	}
+	allRecs = allRecs[:0]
+	for _, r := range latestByTicker {
+		allRecs = append(allRecs, r)
+	}
+	sort.Slice(allRecs, func(i, j int) bool { return allRecs[i].Ticker < allRecs[j].Ticker })
 	status := Status{
 		Enabled:      true,
 		Training:     s.TrainingActive(),
@@ -651,12 +761,31 @@ func (s *Service) buildStatus() {
 		status.TrainedAt = model.TrainedAt.Format(time.RFC3339)
 	}
 	status.ByTicker = summary.ByTicker
+	status.History = s.readTrainingHistory(10)
+	status.LastSnapshotAt = lastSnapshotAt(summary.ByTicker)
 
 	s.statusMu.Lock()
 	cacheCopy := status
 	s.statusCache = &cacheCopy
 	s.statusCacheAt = time.Now()
 	s.statusMu.Unlock()
+}
+
+// lastSnapshotAt возвращает время самого свежего снимка по всем тикерам хранилища.
+func lastSnapshotAt(byTicker map[string]TickerStatus) string {
+	var last time.Time
+	for _, ts := range byTicker {
+		if ts.Last == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, ts.Last); err == nil && (last.IsZero() || t.After(last)) {
+			last = t
+		}
+	}
+	if last.IsZero() {
+		return ""
+	}
+	return last.Format(time.RFC3339)
 }
 
 // minimalStatus — быстрый ответ до первого пересчета. Он не блокирует сеть/IO
@@ -677,6 +806,7 @@ func (s *Service) minimalStatus() Status {
 		FeatureNames: FeatureNames(),
 		LastError:    lastErr,
 		LastTrain:    last,
+		History:      s.readTrainingHistory(10),
 	}
 	if model != nil && !model.TrainedAt.IsZero() {
 		out.TrainedAt = model.TrainedAt.Format(time.RFC3339)

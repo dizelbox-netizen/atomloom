@@ -352,6 +352,15 @@ type Engine struct {
 	errHalted     bool
 	errHaltReason string
 	errHaltAt     time.Time // момент включения паузы — для автовосстановления по времени
+	// Backoff защитных продаж: момент последней ОШИБОЧНОЙ попытки выставить защиту
+	// по тикеру. После отклонения (напр. 30034 — недостаточно средств/бумаг) не долбим
+	// брокера каждый цикл: повторяем не чаще protectRetryWait, иначе блок «Заявки»
+	// забивается повторными ошибками, а новая защита штампуется поверх неснятой старой.
+	protectErr map[string]time.Time
+
+	// ledgerSanitized — санитизация битой комиссии в reconcile уже выполнена (один раз
+	// после старта чистит перевёрнутые/ошибочные позиции с нереальным счётчиком комиссии).
+	ledgerSanitized bool
 
 	// Учёт реализованной прибыли/убытка по сделкам (avg-cost) и самообучаемый анализатор.
 	trades        *trades.Store         // хранилище закрытых сделок аккаунта (nil → не вести P/L)
@@ -406,6 +415,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		rk: rk, cost: cost, regimeOn: regimeOn,
 		lastTrade:   map[string]time.Time{},
 		lastLoss:    map[string]time.Time{},
+		protectErr:  map[string]time.Time{},
 		ledger:      map[string]*ledgerPos{},
 		stops:       map[string]float64{},
 		shortStops:  map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)

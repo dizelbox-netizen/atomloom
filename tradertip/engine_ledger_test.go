@@ -144,7 +144,7 @@ func TestEntryIndicatorsInTrade(t *testing.T) {
 	eng.prevHTFOK["SBER"] = true
 	eng.prevHTFDown["SBER"] = false
 	eng.mu.Unlock()
-	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now())
+	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now(), false)
 
 	// К моменту закрытия рынок изменился — но в сделке должны остаться входные признаки.
 	eng.mu.Lock()
@@ -157,7 +157,7 @@ func TestEntryIndicatorsInTrade(t *testing.T) {
 	eng.prevHTFOK["SBER"] = false
 	eng.prevHTFDown["SBER"] = true
 	eng.mu.Unlock()
-	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", "", nil, time.Now())
+	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", "", nil, time.Now(), false)
 
 	all, err := sts.All()
 	if err != nil {
@@ -192,8 +192,8 @@ func TestClosedTradeIncludesAllCommissions(t *testing.T) {
 	}
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetTrades(sts)
-	eng.applyFill("SBER", true, 10, 100, 1, "вход", "", nil, time.Now())
-	eng.applyFill("SBER", false, 10, 110, 1, "выход", "", nil, time.Now())
+	eng.applyFill("SBER", true, 10, 100, 1, "вход", "", nil, time.Now(), false)
+	eng.applyFill("SBER", false, 10, 110, 1, "выход", "", nil, time.Now(), false)
 
 	all, err := sts.All()
 	if err != nil {
@@ -224,8 +224,8 @@ func TestClosedShortPnLPctUsesMargin(t *testing.T) {
 	eng := NewEngine(EngineConfig{Leverage: 2}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.SetTrades(sts)
-	eng.applyFill("SBER", false, 10, 100, 0, "шорт", "", nil, time.Now())
-	eng.applyFill("SBER", true, 10, 90, 0, "покрытие", "", nil, time.Now())
+	eng.applyFill("SBER", false, 10, 100, 0, "шорт", "", nil, time.Now(), false)
+	eng.applyFill("SBER", true, 10, 90, 0, "покрытие", "", nil, time.Now(), false)
 	all, err := sts.All()
 	if err != nil {
 		t.Fatal(err)
@@ -244,8 +244,8 @@ func TestShortReversalResetsEntryStop(t *testing.T) {
 	eng := NewEngine(EngineConfig{Leverage: 2}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.entryStops["SBER"] = 0.10
-	eng.applyFill("SBER", false, 5, 100, 0, "шорт", "", nil, time.Now())
-	eng.applyFill("SBER", true, 7, 90, 0, "разворот", "", nil, time.Now())
+	eng.applyFill("SBER", false, 5, 100, 0, "шорт", "", nil, time.Now(), false)
+	eng.applyFill("SBER", true, 7, 90, 0, "разворот", "", nil, time.Now(), false)
 	if eng.ledger["SBER"].qty != 2 {
 		t.Fatalf("после разворота ожидали лонг 2 шт, got %+v", eng.ledger["SBER"])
 	}
@@ -268,13 +268,104 @@ func TestReconcileCreatesMissingLongPosition(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetTrades(sts)
 	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}})
-	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now())
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now(), false)
 	all, err := sts.All()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(all) != 1 || all[0].IsShort || all[0].EntryPrice != 100 {
 		t.Fatalf("ожидали выход из лонга, got %+v", all)
+	}
+}
+
+// TestReconcileAdoptedPositionBackfillsEntryData проверяет, что позиция, принятая от
+// брокера через reconcile (без фиксации признаков входа), при закрытии ВСЁ РАВНО даёт
+// сделку с полным набором данных (regime/score/vol/ind/newsInd и фильтров), а не схлопывает
+// JSON в минимальный формат: нейросеть и UI всегда получают полную карточку признаков.
+func TestReconcileAdoptedPositionBackfillsEntryData(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+
+	// Состояние последнего цикла по тикеру — источник до-заполнения признаков входа.
+	eng.prevInd["SBER"] = []float64{0.1, -0.2, 0.3, 0.4, -0.5, 0.6, 0.7, 0.8, 0.9, 1.0, -1.0, 0.11, 0.22, 0.33}
+	eng.prevStrats["SBER"] = []float64{0.5, -0.5, 0.5, 0.5, -0.5, 0.5, 0.5, 0.5, -0.5, 0.5, 0.5}
+	eng.prevStrat["SBER"] = "отскок-уровень"
+	eng.prevVol["SBER"] = 1.7
+	eng.prevRegime["SBER"] = "волатильность"
+	eng.prevRvol["SBER"] = 1.4
+	eng.prevDrop["SBER"] = -0.3
+	eng.prevTrendOK["SBER"] = true
+	eng.prevHTFOK["SBER"] = true
+
+	// Позиция принята от брокера: признаков входа у неё НЕТ (setEntry не вызывался).
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}})
+	if len(eng.ledger["SBER"].entryInd) != 0 {
+		t.Fatal("ожидали, что принятая позиция не имеет признаков входа")
+	}
+
+	// Закрываем и проверяем, что запись сделки получила ПОЛНЫЙ набор данных.
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now(), false)
+	all, err := sts.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ожидали одну закрытую сделку, got %v (%v)", all, err)
+	}
+	tr := all[0]
+	if len(tr.Ind) != len(eng.prevInd["SBER"]) || len(tr.EntryStrats) != len(eng.prevStrats["SBER"]) {
+		t.Fatalf("признаки входа не до-заполнены: Ind=%v Strats=%v", tr.Ind, tr.EntryStrats)
+	}
+	if tr.Regime != "волатильность" || tr.Vol != 1.7 || tr.Score == 0 {
+		t.Fatalf("контекстные поля не до-заполнены: %+v", tr)
+	}
+	if !tr.EntryTrendOK || !tr.EntryHTFOK || tr.EntryRvol != 1.4 || tr.EntryDrop != -0.3 {
+		t.Fatalf("показатели-фильтры не до-заполнены: %+v", tr)
+	}
+}
+
+// TestProtectSellDoesNotOpenShortOnClosedPosition проверяет, что висящая защитная
+// (или выходная) продажа, исполнившаяся уже после закрытия позиции, НЕ разворачивает
+// в шорт: случайный шорт открывает только явный вход с Short. Регрессия на NMTP-шорт
+// 19:11 (старая защита сработала по закрытому лонгу и открыла шорт 2400).
+func TestProtectSellDoesNotOpenShortOnClosedPosition(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Лонг открыт и полностью закрыт.
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, time.Now(), false)
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now(), false)
+	if lp := eng.ledger["SBER"]; lp != nil && lp.qty != 0 {
+		t.Fatalf("после закрытия позиция должна быть нулевой, got qty=%d", lp.qty)
+	}
+	// Висящая защитная продажа исполнилась по уже закрытой позиции (noShortOpen=true).
+	eng.applyFill("SBER", false, 10, 115, 0, "защитный тейк-профит +1.5%", "", nil, time.Now(), true)
+	if lp := eng.ledger["SBER"]; lp != nil && lp.qty < 0 {
+		t.Fatalf("защитная продажа без позиции не должна открывать шорт, got qty=%d", lp.qty)
+	}
+}
+
+// TestReconcileSanitizesImpossibleCommission проверяет, что reconcile сбрасывает
+// «комиссию», заметно превышающую номинал позиции (артефакт повторно применённых филлов
+// висящей защиты — как шорты NMTP/AFLT с commission 19 644 и 11 747 ₽). Иначе такая
+// битая комиссия искажала бы P/L и самообучение модели.
+func TestReconcileSanitizesImpossibleCommission(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Номинал позиции 2400×6.825 ≈ 16 380 ₽; «комиссия» 19 644 ₽ — это ~120% (невозможно).
+	eng.ledger["SBER"] = &ledgerPos{qty: -2400, opened: 2400, avg: 6.825, entryTime: time.Now(), commission: 19644.6}
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: -2400, AvgPrice: 6.825}})
+	if got := eng.ledger["SBER"].commission; got != 0 {
+		t.Fatalf("нереальная комиссия должна быть сброшена, got %.2f", got)
+	}
+}
+
+// TestExplicitShortEntryStillOpensShort проверяет, что ЯВНЫЙ вход в шорт (noShortOpen=false)
+// по-прежнему открывает короткую позицию — защита от переворота не ломает обычные шорты.
+func TestExplicitShortEntryStillOpensShort(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.applyFill("SBER", false, 10, 100, 0, "шорт", "", nil, time.Now(), false)
+	if lp := eng.ledger["SBER"]; lp == nil || lp.qty != -10 {
+		t.Fatalf("явный шорт должен открыться, got %+v", lp)
 	}
 }
 
@@ -325,10 +416,10 @@ func TestClosedTradeScalesCommissionOnOversell(t *testing.T) {
 	eng.SetTrades(store)
 
 	now := time.Now()
-	eng.applyFill("SBER", true, 10, 100, cost.Commission(100*10), "вход", "", nil, now)
+	eng.applyFill("SBER", true, 10, 100, cost.Commission(100*10), "вход", "", nil, now, false)
 	// Комиссию передают по исходной заявке 15 шт, но позиция позволяет продать 10.
 	oversellCommission := cost.Commission(110 * 15)
-	eng.applyFill("SBER", false, 15, 110, oversellCommission, "выход", "", nil, now)
+	eng.applyFill("SBER", false, 15, 110, oversellCommission, "выход", "", nil, now, false)
 
 	all, err := store.All()
 	if err != nil || len(all) != 1 {
@@ -346,8 +437,8 @@ func TestLedgerSellLongIntoShortOpensShort(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil,
 		execution.CostModel{}, false)
 	now := time.Now()
-	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now)
-	eng.applyFill("SBER", false, 15, 110, 0.15, "разворот", "", nil, now)
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now, false)
+	eng.applyFill("SBER", false, 15, 110, 0.15, "разворот", "", nil, now, false)
 
 	eng.mu.Lock()
 	lp := eng.ledger["SBER"]
@@ -369,11 +460,11 @@ func TestLedgerSellLongIntoShortOpensShort(t *testing.T) {
 func TestShortReversalToLongResetsWinnerControls(t *testing.T) {
 	eng := NewEngine(EngineConfig{TakeProfit: true, ScaleOut: true, ManageWinners: true},
 		&fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng.applyFill("SBER", false, 10, 110, 0, "шорт", "", nil, time.Now())
+	eng.applyFill("SBER", false, 10, 110, 0, "шорт", "", nil, time.Now(), false)
 	eng.scaled["SBER"] = true
 	eng.winPeak["SBER"] = 90
 
-	eng.applyFill("SBER", true, 15, 100, 0, "разворот", "", nil, time.Now())
+	eng.applyFill("SBER", true, 15, 100, 0, "разворот", "", nil, time.Now(), false)
 	if got := eng.ledger["SBER"].qty; got != 5 {
 		t.Fatalf("после разворота ожидали лонг 5 шт, got %d", got)
 	}

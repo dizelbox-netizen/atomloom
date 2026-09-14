@@ -57,15 +57,39 @@ type Set struct {
 	enabled   map[string]bool // nil — все включены
 	composite *Composite      // ссылка на композит для Components/ComponentsMap
 	breakout  *breakout       // ссылка на «пробой-ретест» для выключения вне окна сессии (nil, если не включён)
+	// aiProvider возвращает сигнал «Торгового ИИ-Модуля» для тикера (nil — ИИ выключен /
+	// не дал сигнала ⇒ стратегия всегда Hold). Держим на Set (а не на стратегии), т.к.
+	// провайдер присваивается уже после сборки набора (когда готов ai.Service).
+	aiProvider func(ticker string) Result
+}
+
+// SetAIProvider подключает источник сигнала ИИ-модуля. Вызывается один раз при старте
+// (в main), когда ai.Service уже создан; безопасно благодаря блокировке.
+func (s *Set) SetAIProvider(fn func(ticker string) Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.aiProvider = fn
+}
+
+// aiResult возвращает сигнал ИИ-стратегии для конкретного тикера. Без провайдера
+// (или вне ticker-aware оценки) — Hold. Caller держит mu (или вызывает до раздачи).
+func (s *Set) aiResult(ticker string) Result {
+	if s.aiProvider == nil {
+		return Result{Name: "ai", Signal: Hold}
+	}
+	return s.aiProvider(ticker)
 }
 
 // NStrategies — число стратегий набора (стабильный размер признакового вектора модели).
-const NStrategies = 10
+// 10 свечных стратегий + ИИ-модуль («Торговый ИИ-Модуль») — его сигнал формируется
+// по тикеру (не по свечам) и подставляется через ticker-aware оценку.
+const NStrategies = 11
 
 // defaultOrder — имена стратегий в порядке набора (стабильный порядок признаков модели).
+// «ai» — последний слот вектора силы стратегий (заполняется только при ticker-aware оценке).
 var defaultOrder = []string{
 	"композит", "пробой-ретест", "отскок-уровень", "ложный-пробой", "канал",
-	"паттерны", "объёмы", "фибоначчи", "пивот", "отскок-тренд",
+	"паттерны", "объёмы", "фибоначчи", "пивот", "отскок-тренд", "ai",
 }
 
 // MTFCandles — мультитаймфреймовые данные для MTF-стратегий (например трёхшагового
@@ -96,6 +120,9 @@ func NewSet(cfg SetConfig) *Set {
 	// «Пробой-ретест» — указатель, чтобы движок мог включать/выключать его по окну
 	// торговой сессии (первые 30 минут после открытия).
 	bk := &breakout{Period: 20, RVOLThr: 1.15}
+	ret := &Set{enabled: cfg.Enabled, composite: comp}
+	// 11-я стратегия — ИИ-модуль. Сигнал зависит от тикера и подставляется через
+	// ticker-aware оценку (EvaluateAllForTicker); без тикера/набора данных — Hold.
 	all := []NamedStrategy{
 		compositeNamed{comp},
 		bk,
@@ -107,6 +134,7 @@ func NewSet(cfg SetConfig) *Set {
 		fibonacci{Window: 60},
 		pivot{AVOLThr: 1.1},
 		trendBounce{Fast: 10, Slow: 30, ATRMult: 1.0},
+		&aiStrategy{},
 	}
 	list := make([]NamedStrategy, 0, len(all))
 	for _, s := range all {
@@ -115,7 +143,7 @@ func NewSet(cfg SetConfig) *Set {
 		}
 		list = append(list, s)
 	}
-	ret := &Set{list: list, enabled: cfg.Enabled, composite: comp}
+	ret.list = list
 	if len(cfg.Enabled) == 0 || cfg.Enabled["пробой-ретест"] {
 		ret.breakout = bk
 	}
@@ -181,6 +209,53 @@ func (s *Set) EvaluateMTFResult(work []Candle, bias MTFCandles) (Signal, float64
 	rs := s.EvaluateAllMTF(work, bias)
 	sig, score, reason := s.aggregate(rs)
 	return sig, score, reason, rs
+}
+
+// EvaluateAllForTicker — как EvaluateAll, но сигнал ИИ-модуля подставляется по тикеру
+// (а не Hold, как в безтикерном варианте). Используется там, где известна бумага
+// (baseQuote): только так ИИ участвует в OR-агрегации рекомендации.
+func (s *Set) EvaluateAllForTicker(cs []Candle, ticker string) []Result {
+	out := make([]Result, len(s.list))
+	for i, st := range s.list {
+		if _, ok := st.(*aiStrategy); ok {
+			s.mu.RLock()
+			out[i] = s.aiResult(ticker)
+			s.mu.RUnlock()
+			continue
+		}
+		out[i] = s.evaluate(st, cs)
+	}
+	return out
+}
+
+// EvaluateMTFResultForTicker — MTF-аналог с сигналом ИИ по тикеру (см. EvaluateMTFResult,
+// EvaluateAllForTicker). Возвращает сигнал, балл, причину и результаты компонентов.
+func (s *Set) EvaluateMTFResultForTicker(work []Candle, bias MTFCandles, ticker string) (Signal, float64, string, []Result) {
+	rs := s.EvaluateAllMTFForTicker(work, bias, ticker)
+	sig, score, reason := s.aggregate(rs)
+	return sig, score, reason, rs
+}
+
+// EvaluateAllMTFForTicker — ticker-aware версия EvaluateAllMTF.
+func (s *Set) EvaluateAllMTFForTicker(work []Candle, bias MTFCandles, ticker string) []Result {
+	out := make([]Result, len(s.list))
+	bias.Working = work
+	for i, st := range s.list {
+		if _, ok := st.(*aiStrategy); ok {
+			s.mu.RLock()
+			out[i] = s.aiResult(ticker)
+			s.mu.RUnlock()
+			continue
+		}
+		if m, ok := st.(MTFStrategy); ok && len(bias.Daily)+len(bias.M15)+len(bias.M5) > 0 {
+			s.mu.RLock()
+			out[i] = m.EvaluateMTF(bias)
+			s.mu.RUnlock()
+		} else {
+			out[i] = s.evaluate(st, work)
+		}
+	}
+	return out
 }
 
 // ScoresFrom переводит готовые результаты стратегий в признаковый вектор силы в
@@ -405,6 +480,17 @@ func (w compositeNamed) Evaluate(cs []Candle) Result {
 	sig, det, score, comps := w.c.evaluateCandlesDetailed(cs)
 	return Result{Name: "композит", Signal: sig, Score: score, Fired: sig != Hold,
 		Detail: det, Components: comps}
+}
+
+// aiStrategy — «Торговый ИИ-Модуль» как стратегия набора (11-я). Сигнал зависит от
+// тикера и приходит через Set.aiProvider, поэтому в обычной свечной оценке (без тикера)
+// всегда Hold; реальный сигнал подставляется ticker-aware методом EvaluateAllForTicker.
+type aiStrategy struct{}
+
+func (s *aiStrategy) Name() string { return "ai" }
+
+func (s *aiStrategy) Evaluate(cs []Candle) Result {
+	return Result{Name: "ai", Signal: Hold}
 }
 
 // --------- общие хелперы для стратегий ---------

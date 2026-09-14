@@ -149,7 +149,9 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		// Один проход по набору достаточно для сигнала и всех признаков. Повторные
 		// Scores/Winning/ScoreMap/FiredMap умножали нагрузку в несколько раз —
 		// это особенно заметно в корзинном бэктесте и rolling-свипе.
-		rs := set.EvaluateAll(cs)
+		// Оценка набора по тикеру: сигнал ИИ-модуля подставляется именно для этой бумаги
+		// (безтикерный EvaluateAll не знает тикера и вернул бы для ИИ всегда Hold).
+		rs := set.EvaluateAllForTicker(cs, s.Ticker)
 		q.Raw, q.Score, q.Reason = set.AggregateFrom(rs)
 		q.Indicators = set.ComponentsFrom(rs, cs)
 		q.Strats = set.ScoresFrom(rs)
@@ -161,7 +163,7 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		// (трёхшаговый «пробой-ретест» по дневному/15м/5м), остальные стратегии — по
 		// рабочим свечам. Компоненты композита не меняются.
 		if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
-			sig, score, reason, mrs := set.EvaluateMTFResult(cs, mtf)
+			sig, score, reason, mrs := set.EvaluateMTFResultForTicker(cs, mtf, s.Ticker)
 			q.Raw, q.Score, q.Reason = sig, score, reason
 			q.Strats = set.ScoresFrom(mrs)
 			q.Strategy = set.WinningFrom(mrs)

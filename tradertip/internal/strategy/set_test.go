@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -136,4 +137,64 @@ type fakeStrategy struct {
 func (f fakeStrategy) Name() string { return f.name }
 func (f fakeStrategy) Evaluate(cs []Candle) Result {
 	return Result{Name: f.name, Signal: f.sig, Score: f.score, Fired: f.sig != Hold, Detail: f.detail}
+}
+
+func TestAISetStrategy(t *testing.T) {
+	cs := mkRange(60, 100, 0.5, 1e6)
+	const ticker = "SBER"
+
+	// Без провайдера ИИ-стратегия всегда Hold (и в ticker-aware, и в обычной оценке).
+	s := NewSet(SetConfig{})
+	rs := s.EvaluateAllForTicker(cs, ticker)
+	if len(rs) != len(defaultOrder) {
+		t.Fatalf("res длины %d, ждали %d", len(rs), len(defaultOrder))
+	}
+	ai := rs[len(rs)-1]
+	if ai.Name != "ai" || ai.Signal != Hold || ai.Fired {
+		t.Fatalf("ИИ без провайдера должен быть Hold: %+v", ai)
+	}
+
+	// Провайдер: уверенный BUY → ИИ-стратегия срабатывает как OR-компонент.
+	s.SetAIProvider(func(tk string) Result {
+		if tk != ticker {
+			t.Fatalf("провайдер получил тикер %q, ждали %q", tk, ticker)
+		}
+		return Result{Name: "ai", Signal: Buy, Score: 0.7, Fired: true, Detail: "ИИ-модуль BUY"}
+	})
+	rs = s.EvaluateAllForTicker(cs, ticker)
+	ai = rs[len(rs)-1]
+	if ai.Signal != Buy || !ai.Fired || ai.Score != 0.7 {
+		t.Fatalf("ИИ с провайдером должен дать Buy 0.7: %+v", ai)
+	}
+	// Оставляем сработавшим только ИИ — тогда OR-агрегация определяется его сигналом.
+	rsOnlyAI := make([]Result, len(rs))
+	copy(rsOnlyAI, rs)
+	for i := range rsOnlyAI {
+		if rsOnlyAI[i].Name != "ai" {
+			rsOnlyAI[i].Fired = false
+			rsOnlyAI[i].Signal = Hold
+			rsOnlyAI[i].Score = 0
+		}
+	}
+	sig, score, reason := s.AggregateFrom(rsOnlyAI)
+	if sig != Buy || score != 0.7 {
+		t.Fatalf("OR-агрегация с одним ИИ должна выдать Buy: sig=%v score=%.2f", sig, score)
+	}
+	if !strings.Contains(reason, "ИИ-модуль") {
+		t.Fatalf("в причине должны упоминаться сработавшие стратегии: %q", reason)
+	}
+
+	// Вектор силы стратегий: длина NStrategies, ИИ — последний слот = conf.
+	sc := s.ScoresFrom(rs)
+	if len(sc) != NStrategies {
+		t.Fatalf("Scores длины %d, ждали %d", len(sc), NStrategies)
+	}
+	if sc[len(sc)-1] != 0.7 {
+		t.Fatalf("слот ИИ должен быть 0.7, got %v", sc[len(sc)-1])
+	}
+	// Обычный безтикерный EvaluateAll — ИИ Hold (сигнал не подставляется без тикера).
+	flat := s.EvaluateAll(cs)
+	if flat[len(flat)-1].Name != "ai" || flat[len(flat)-1].Fired {
+		t.Fatalf("безтикерная оценка не должна давать сигнал ИИ: %+v", flat[len(flat)-1])
+	}
 }
