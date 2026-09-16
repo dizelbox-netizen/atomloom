@@ -171,30 +171,39 @@ func stepRound(f, minStep float64) float64 {
 	return math.Round(f/minStep) * minStep
 }
 
-// fillPriceFromOrderState извлекает среднюю цену исполнения одной бумаги.
-// По протоколу Т-Инвестиций ExecutedOrderPrice уже средняя цена одного инструмента,
-// а не суммарная стоимость заявки. Делить её на количество нельзя: иначе P/L и
-// самообучение модели получают заниженную фактическую цену сделки.
-func fillPriceFromOrderState(state *pb.OrderState) float64 {
+// fillPriceFromOrderState извлекает цену исполнения ОДНОЙ бумаги из состояния заявки.
+// ExecutedOrderPrice — ОБЩАЯ стоимость исполненных лотов (в рублях), поэтому делим её
+// на число исполненных акций shares. Если shares неизвестен (≤0), возвращаем 0 и
+// полагаемся на InitialSecurityPrice (цена за единицу лимитной заявки). Раньше код
+// трактовал ExecutedOrderPrice как цену за единицу — это давало exitPrice = номинал
+// сделки и вздувало P/L в qty× раз (см. trades data: продажа 58000×0.478 давала 27724).
+func fillPriceFromOrderState(state *pb.OrderState, shares int) float64 {
 	if state == nil {
 		return 0
 	}
 	if p := moneyToFloat(state.ExecutedOrderPrice, "rub"); p > 0 {
-		return p
+		if shares > 0 {
+			return p / float64(shares)
+		}
+		return 0
 	}
 	return moneyToFloat(state.InitialSecurityPrice, "rub")
 }
 
-// fillPriceFromPostOrder извлекает фактическую цену одного инструмента из ответа
-// на размещение заявки. В отличие от OrderState, здесь возможен частичный филл,
+// fillPriceFromPostOrder извлекает цену исполнения одной бумаги из ответа на
+// размещение заявки. В отличие от OrderState, здесь возможен частичный филл,
 // поэтому нельзя использовать InitialSecurityPrice как факт исполнения.
-func fillPriceFromPostOrder(resp *investgo.PostOrderResponse) float64 {
+// ExecutedOrderPrice — общая стоимость исполненных лотов: делим на shares (акций).
+func fillPriceFromPostOrder(resp *investgo.PostOrderResponse, shares int) float64 {
 	if resp == nil || resp.PostOrderResponse == nil {
 		return 0
 	}
 	pr := resp.PostOrderResponse
 	if p := moneyToFloat(pr.ExecutedOrderPrice, "rub"); p > 0 {
-		return p
+		if shares > 0 {
+			return p / float64(shares)
+		}
+		return 0
 	}
 	return 0
 }

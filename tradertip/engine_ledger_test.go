@@ -487,3 +487,41 @@ func TestReconcilePreservesAvgWhenBrokerOmitsIt(t *testing.T) {
 		t.Fatalf("avg должна сохраняться при нулевой брокерской цене: %+v", lp)
 	}
 }
+
+// TestFillPriceSanity — защита от битой цены исполнения (инцидент 15.09: брокер/
+// конвертация вернула fill ≈ 0.01 при рыночной цене 10–1716). Если цена исполнения
+// аномально далека от последней известной котировки тикера (prevPrice), используем
+// котировку вместо случайного fill — чтобы не испортить среднюю входа и P/L сделки.
+func TestFillPriceSanity(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+	eng.prevPrice = map[string]float64{"SBER": 100}
+
+	// Битый fill покупки: fill 0.01 при котировке 100 → берём котировку (100).
+	eng.applyFill("SBER", true, 10, 0.01, 0, "вход", "", nil, time.Now(), false)
+	// Корректный выход по 110.
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now(), false)
+
+	ti, err := st.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(ti) != 1 {
+		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
+	}
+	tr := ti[0]
+	if math.Abs(tr.EntryPrice-100) > 0.01 {
+		t.Fatalf("EntryPrice = %.2f, ожидали 100 (средняя из санитизированного fill)", tr.EntryPrice)
+	}
+	if math.Abs(tr.ExitPrice-110) > 0.01 {
+		t.Fatalf("ExitPrice = %.2f, ожидали 110", tr.ExitPrice)
+	}
+	if tr.PnL < 99.9 || tr.PnL > 100.1 {
+		t.Fatalf("P/L = %.2f, ожидали 100", tr.PnL)
+	}
+}
