@@ -117,6 +117,19 @@ func (q Quote) traceDesc(final strategy.Signal) string {
 		signalLabel(final), q.Score)
 }
 
+// trendingStrategies — трендовые стратегии набора (по направленному движению). В режиме
+// «боковик» они дают ложные пробои и сливаются (живые данные 15.09: моментум 0/3, объёмы
+// 0/3, фибоначчи 0/2), тогда как контртрендовые/диапазонные (отскок-уровень, ложный-пробой,
+// канал, паттерны) живут во флэте. SidewaysTrendVeto гасит входы именно этих стратегий.
+var trendingStrategies = map[string]bool{
+	"пробой-ретест": true,
+	"объёмы":        true,
+	"фибоначчи":     true,
+	"пивот":         true,
+	"отскок-тренд":  true,
+	"моментум":      true,
+}
+
 // decide превращает котировки, позиции и свободные средства в список действий.
 // free — средства, реально доступные для новых заявок (спендебл); deposit — полный
 // депозит (свободные + стоимость позиций + зарезервированные заявками), от которого
@@ -136,6 +149,36 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	prio := make(map[string]bool, len(quotes))
 	for _, q := range quotes {
 		prio[q.Ticker] = q.Priority
+	}
+	// Дедлайн новых входов (--last-entry, минуты от 0:00 МСК): после него новые лонг/шорт
+	// не открываем — иначе вход во второй половине дня приходится принудительно закрывать
+	// к закрытию «жёстким резом» в минусе. Выходы, стопы и защитные продажи не затрагиваются.
+	allowEntries := true
+	if cfg.LastEntryMinute > 0 {
+		msk := now.In(time.FixedZone("MSK", 3*60*60))
+		if msk.Hour()*60+msk.Minute() >= cfg.LastEntryMinute {
+			allowEntries = false
+		}
+	}
+	// Рыночная широта (режим риск-он/риск-офф) для НОВЫХ лонгов: доля бумаг списка,
+	// торгующихся выше своего тренда (q.TrendOK). Считаем один раз за цикл. Если порог
+	// включён и большинство рынка падает — risk-off: новые лонги гасятся в buy-ветке.
+	marketUp := true
+	var upCnt, totCnt int
+	if cfg.BreadthMin > 0 {
+		for i := range quotes {
+			q := &quotes[i]
+			if len(q.Indicators) == 0 {
+				continue // нет данных по бумаге — не считаем в широту
+			}
+			totCnt++
+			if q.TrendOK && !q.TrendDown {
+				upCnt++
+			}
+		}
+		if totCnt > 0 {
+			marketUp = float64(upCnt)/float64(totCnt) >= cfg.BreadthMin
+		}
 	}
 	defer func() {
 		for i := range acts {
@@ -430,6 +473,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				continue
 			}
+			// В режиме «боковик» трендовые стратегии дают ложные пробои — их входы гасим,
+			// оставляя контртрендовые (отскок-уровень, ложный-пробой, канал, паттерны),
+			// которые живут диапазоном и дают прибыль (15.09: канал +188 ₽, паттерны win 3/8).
+			if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
+				debugf("[боковик-тренд] лонг %s отклонён: трендовая стратегия «%s» во флэте", q.Ticker, q.Strategy)
+				continue
+			}
+			// Дедлайн новых входов: после cfg.LastEntryMinute (МСК) новые входы не
+			// открываем — иначе вечером уходим «жёстким резом» в минусе.
+			if !allowEntries {
+				debugf("[дедлайн] лонг %s отклонён: входы закрыты после %.2d:%.2d МСК", q.Ticker, cfg.LastEntryMinute/60, cfg.LastEntryMinute%60)
+				continue
+			}
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore).
 			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
@@ -467,6 +523,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// по построению входит только в подтверждённый восходящий тренд.
 			if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" {
 				debugf("[моментум-гейт] лонг %s отклонён: тренд не подтверждён моментумом (бычая структура отсутствует)", q.Ticker)
+				continue
+			}
+			// Рыночная широта (risk-off): если большинство бумаг ниже своих трендов, новый
+			// лонг в «массовое падение» — почти всегда «покупка ножа», гасим все входы.
+			if cfg.BreadthMin > 0 && !marketUp {
+				debugf("[широта] лонг %s отклонён: рыночная широта %.1f%% < %.0f%% (risk-off)", q.Ticker, safePct(upCnt, totCnt), cfg.BreadthMin*100)
 				continue
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
@@ -538,6 +600,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Мягкий режим-фильтр «боковика» для шорта: повышенный порог балла (по модулю).
 			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && -q.Score < cfg.RangeMinScore {
 				debugf("[режим] шорт %s отклонён: боковик — score=%.2f слабее повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
+				continue
+			}
+			// В боковике трендовые стратегии (шорт по нисходящему пробою) дают ложные сигналы.
+			if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
+				debugf("[боковик-тренд] шорт %s отклонён: трендовая стратегия «%s» во флэте", q.Ticker, q.Strategy)
+				continue
+			}
+			if !allowEntries {
+				debugf("[дедлайн] шорт %s отклонён: входы закрыты после %.2d:%.2d МСК", q.Ticker, cfg.LastEntryMinute/60, cfg.LastEntryMinute%60)
 				continue
 			}
 			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.
@@ -653,3 +724,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 
 // Cycle — один цикл движка: получить котировки по всем бумагам, позиции и
 // остаток, принять решения и исполнить их.
+
+// safePct — доля a/b в процентах; 0 при нулевом знаменателе (для debug-логов).
+func safePct(a, b int) float64 {
+	if b <= 0 {
+		return 0
+	}
+	return float64(a) / float64(b) * 100
+}

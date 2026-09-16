@@ -383,6 +383,10 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	orderID := ""
 	priceFilled := 0.0
 	st := StatusWorking
+	// Для частичного исполнения в леджер должно попадать только исполненное
+	// количество. Полный requested объём здесь приводил к фантомной позиции до
+	// фактического филла.
+	executedShares := 0
 	if resp != nil && resp.PostOrderResponse != nil {
 		pr := resp.PostOrderResponse
 		orderID = pr.OrderId
@@ -390,7 +394,14 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 		if st == StatusRejected {
 			return nil, fmt.Errorf("tinkoff: заявка на %s %d × %s отклонена: %s", op, lots, ticker, pr.Message)
 		}
-		if p := pr.ExecutedOrderPrice; p != nil {
+		executedShares = int(pr.GetLotsExecuted()) * info.Lot
+		if p := pr.ExecutedOrderPrice; p != nil && executedShares > 0 {
+			// ExecutedOrderPrice — ОБЩАЯ стоимость исполненных лотов (в рублях),
+			// а не цена за единицу. Делим на число акций, чтобы получить пер-акцию:
+			// иначе леджер/аналитика получают номинал сделки как «цену» и P/L взлетает
+			// в qty× раз (пример: продажа 58000×0.478 ₽ давала exitPrice 27724 ₽).
+			priceFilled = moneyToFloat(p, "rub") / float64(executedShares)
+		} else if p != nil {
 			priceFilled = moneyToFloat(p, "rub")
 		}
 	}
@@ -398,7 +409,7 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	// исполнения. Если ответ не содержит средней цены исполнения, оставляем 0:
 	// движок не запишет фантомный филл по невыгодной фиктивной цене.
 	if priceFilled == 0 {
-		priceFilled = fillPriceFromPostOrder(resp)
+		priceFilled = fillPriceFromPostOrder(resp, executedShares)
 	}
 	if priceFilled == 0 && limit > 0 && st == StatusWorking {
 		priceFilled = limit
@@ -407,13 +418,6 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	// ошибку, чем оставить на счете «невидимую» заявку для движка.
 	if orderID == "" {
 		return nil, fmt.Errorf("tinkoff: брокер не вернул OrderId для %s %d × %s", op, lots, ticker)
-	}
-	// Для частичного исполнения в леджер должно попадать только исполненное
-	// количество. Полный requested объём здесь приводил к фантомной позиции до
-	// фактического филла.
-	executedShares := 0
-	if resp.PostOrderResponse != nil {
-		executedShares = int(resp.PostOrderResponse.GetLotsExecuted()) * info.Lot
 	}
 	requestedShares := lots * info.Lot
 	// Отслеживаем исходный объем заявки, а не только уже исполненную часть.
@@ -484,7 +488,7 @@ func (t *Tinkoff) OrderState(orderID string) (*OrderState, error) {
 		return nil, fmt.Errorf("tinkoff: инструмент заявки %s вне рабочего списка (figi %s)", orderID, state.Figi)
 	}
 	filled := int(state.LotsExecuted) * info.Lot
-	price := fillPriceFromOrderState(state)
+	price := fillPriceFromOrderState(state, filled)
 	return &OrderState{
 		Status:       orderStatus(state.ExecutionReportStatus),
 		FilledShares: filled,

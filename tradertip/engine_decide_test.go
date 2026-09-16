@@ -115,6 +115,41 @@ func TestDecideMomentumGateBlocksUnconfirmedTrend(t *testing.T) {
 	}
 }
 
+func TestDecideBreadthGateRiskOff(t *testing.T) {
+	withInd := func(q Quote) Quote {
+		q.Indicators = make([]float64, 14)
+		return q
+	}
+	buy := withInd(mkQuote("SBER", 100, 0, 0, strategy.Buy)) // лонг-кандидат (сам не считаем в широту отдельно)
+	tr := withInd(mkQuote("GAZP", 200, 0, 0, strategy.Hold))
+	tr.TrendOK = true
+	tr.TrendDown = false
+	dn := withInd(mkQuote("LKOH", 300, 0, 0, strategy.Hold))
+	dn.TrendOK = false
+	dn.TrendDown = true
+	dn2 := withInd(mkQuote("NLMK", 300, 0, 0, strategy.Hold))
+	dn2.TrendOK = false
+	dn2.TrendDown = true
+	cfg := EngineConfig{MaxShare: 0.2, BreadthMin: 0.5}
+	quotes := []Quote{buy, tr, dn, dn2}
+	// risk-off: выше тренда 1 из 4 = 25% < 50% → лонг заблокирован.
+	if acts := decide(cfg, quotes, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("при широте 25 процентов ниже порога лонг не должен пройти, получили %+v", acts)
+	}
+	// risk-on: выше тренда 2 из 4 = 50% ≥ 50% → покупка проходит.
+	dn2.TrendOK = true
+	dn2.TrendDown = false
+	if acts := decide(cfg, []Quote{buy, tr, dn, dn2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при широте половины корзины и пороге 0.5 ожидали покупку, получили %d", len(acts))
+	}
+	// BreadthMin=0 — фильтр выключен, лонг идёт даже при слабой широте.
+	dn2.TrendOK = false
+	dn2.TrendDown = true
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{buy, tr, dn, dn2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при BreadthMin=0 гейт не применять, получили %d", len(acts))
+	}
+}
+
 func TestDecideMinEntryScoreBlocksWeak(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.25}
 
@@ -930,5 +965,51 @@ func TestDecideTopNRanksByScore(t *testing.T) {
 		map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
 	if len(acts) != 2 {
 		t.Fatalf("без топ-N должны проходить оба сигнала, got %+v", acts)
+	}
+}
+
+// SidewaysTrendVeto: в режиме «боковик» трендовые стратегии (моментум/объёмы/фибоначчи…)
+// не должны давать вход, а контртрендовые (паттерны и пр.) — должны.
+func TestDecideSidewaysTrendVeto(t *testing.T) {
+	lot := constLot("")
+	// Трендовая стратегия в боковике → вход заблокирован.
+	tr := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	tr.Regime = "боковик"
+	tr.Strategy = "моментум"
+	cfg := EngineConfig{MaxShare: 0.2, SidewaysTrendVeto: true}
+	if acts := decide(cfg, []Quote{tr}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("трендовая стратегия в боковике не должна входить, got %+v", acts)
+	}
+	// Контртрендовая стратегия в боковике → вход разрешён.
+	ct := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	ct.Regime = "боковик"
+	ct.Strategy = "паттерны"
+	if acts := decide(cfg, []Quote{ct}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("контртрендовая стратегия в боковике должна входить, got %d", len(acts))
+	}
+	// В режиме «тренд» трендовая стратегия входит нормально.
+	tr.Regime = "тренд"
+	if acts := decide(cfg, []Quote{tr}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("в тренде трендовая стратегия должна входить, got %d", len(acts))
+	}
+}
+
+// LastEntryMinute: после дедлайна (минуты от 0:00 МСК) новые входы не открываются.
+func TestDecideLastEntryDeadline(t *testing.T) {
+	lot := constLot("")
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.Regime = "тренд"
+	cfg := EngineConfig{MaxShare: 0.2, LastEntryMinute: 930} // 15:30 МСК
+	msk := time.FixedZone("MSK", 3*60*60)
+
+	// До дедлайна (14:00 МСК) — вход разрешён.
+	early := time.Date(2026, 9, 15, 14, 0, 0, 0, msk)
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, early, nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("до дедлайна вход должен быть, got %d", len(acts))
+	}
+	// После дедлайна (16:00 МСК) — вход заблокирован.
+	late := time.Date(2026, 9, 15, 16, 0, 0, 0, msk)
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, late, nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("после дедлайна вход не должен быть, got %+v", acts)
 	}
 }

@@ -72,9 +72,12 @@ type BasketParams struct {
 	RangeGuard    bool    // мягкий режим-фильтр в боковике: резать размер и повышать порог
 	RangeFactor   float64 // множитель размера входа в боковике
 	RangeMinScore float64 // повышенный |score| входа в боковике
-	MaxVol        float64 // кап реализованной волатильности новых входов; 0 — выкл
-	KnifePct      float64 // запрет входа на свежем резком падении/росте
-	PeakPct       float64 // запрет лонга на свежем резком росте; 0 — выкл
+	// LastEntryMinute — дедлайн новых входов (минуты от 0:00 МСК, 930 = 15:30); после него
+	// входы не открываются (живое правило --last-entry). 0 — выключено.
+	LastEntryMinute int
+	MaxVol          float64 // кап реализованной волатильности новых входов; 0 — выкл
+	KnifePct        float64 // запрет входа на свежем резком падении/росте
+	PeakPct         float64 // запрет лонга на свежем резком росте; 0 — выкл
 	// Полоса выхода по разворотному сигналу, как в live-движке: разворот не режет
 	// позицию в шумовой зоне около входа. Убыток сверх EarlyExitLoss закрываем раньше
 	// полного стопа. 0 — соответствующий порог выключен.
@@ -84,6 +87,7 @@ type BasketParams struct {
 	MinPositionRub float64 // минимальная стоимость позиции в рублях; 0 — выкл
 	ContradictThr  float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
 	MomentumGate   bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
+	BreadthMin     float64 // рыночная широта: доля бумаг корзины выше SMA(20); лонги только при широте ≥ порога (risk-off гасим входы); 0 — выкл
 	MaxPositions   int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
 	MaxShorts      int     // лимит одновременных шортов; 0 — без ограничения
 	Rebalance      bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
@@ -915,6 +919,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					}
 				}
 			}
+			// Дедлайн новых входов (как --last-entry): после него не входим, чтобы
+			// не закрываться принудительно к закрытию дня («жёсткий рез»).
+			if p.LastEntryMinute > 0 {
+				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
+				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
+					continue
+				}
+			}
 			// Кап волатильности для нового входа.
 			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {
 				continue
@@ -949,6 +961,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// даёт Buy только внутри такой структуры, поэтому гейт применяется безусловно
 			// (эквивалентно освобождению «моментума» в движке).
 			if p.MomentumGate && len(st.prices) >= 34 && !momUp(st.prices) {
+				continue
+			}
+			// Рыночная широта (risk-off): лонг только если достаточно много бумаг корзины
+			// выше своего тренда (SMA20). В массовом падении индивидуальный отскок — «нож».
+			if p.BreadthMin > 0 && !breadthOK(stOf, p.BreadthMin) {
 				continue
 			}
 			// RVOL-подтверждение (Scanz/TrendSpider): вход только при повышенном объёме.
@@ -1030,6 +1047,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					if p.RangeGuard && p.RangeMinScore > 0 && -sc < p.RangeMinScore {
 						continue
 					}
+				}
+			}
+			// Дедлайн новых входов (как --last-entry): после него не входим, чтобы
+			// не закрываться принудительно к закрытию дня («жёсткий рез»).
+			if p.LastEntryMinute > 0 {
+				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
+				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
+					continue
 				}
 			}
 			// Кап волатильности для нового шорта.
@@ -1159,6 +1184,26 @@ func shortLeverageOf(p BasketParams) float64 {
 		return 1
 	}
 	return p.Leverage
+}
+
+// breadthOK — рыночная широта корзины: доля бумаг (с данными) выше своего тренда
+// SMA(20) ≥ порога. true при недостатке данных (гейт не блокирует).
+func breadthOK(stOf map[string]*bpos, min float64) bool {
+	var tot, up int
+	for _, st := range stOf {
+		if len(st.prices) < 21 {
+			continue
+		}
+		tot++
+		p := st.prices
+		if sma := strategy.SMA(p, 20); !math.IsNaN(sma) && p[len(p)-1] > sma {
+			up++
+		}
+	}
+	if tot == 0 {
+		return true
+	}
+	return float64(up)/float64(tot) >= min
 }
 
 // momUp — бычья структура по стратегии «моментум» (как in analyze.go/Quote.MomUp):

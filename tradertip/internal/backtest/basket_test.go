@@ -876,3 +876,35 @@ func TestMomUp(t *testing.T) {
 		t.Fatalf("при недостатке данных MomUp должен быть true")
 	}
 }
+
+func TestBreadthOK(t *testing.T) {
+	mk := func(prices []float64) *bpos { return &bpos{prices: prices} }
+	up := func(n int) []float64 {
+		p := make([]float64, n)
+		for i := range p {
+			p[i] = 100 + float64(i)
+		}
+		return p
+	}
+	down := func(n int) []float64 {
+		p := make([]float64, n)
+		for i := range p {
+			p[i] = 200 - float64(i)
+		}
+		return p
+	}
+	// все бумаги выше тренда → true.
+	stOf := map[string]*bpos{"a": mk(up(30)), "b": mk(up(30))}
+	if !breadthOK(stOf, 0.5) {
+		t.Fatalf("ожидали true при всей восходящей корзине")
+	}
+	// большинство ниже тренда → false (risk-off).
+	stOf = map[string]*bpos{"a": mk(down(30)), "b": mk(down(30)), "c": mk(up(30))}
+	if breadthOK(stOf, 0.5) {
+		t.Fatalf("ожидали false при 1/3 бумаг выше тренда")
+	}
+	// нет данных → true (гейт не блокирует).
+	if !breadthOK(map[string]*bpos{}, 0.5) {
+		t.Fatalf("пустая корзина не должна блокировать входы")
+	}
+}

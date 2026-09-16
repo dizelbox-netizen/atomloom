@@ -49,20 +49,26 @@ func TestStepRound(t *testing.T) {
 	}
 }
 
-func TestFillPriceFromOrderStateUsesAverageInstrumentPrice(t *testing.T) {
+func TestFillPriceFromOrderStateUsesTotalDividedByShares(t *testing.T) {
 	state := &pb.OrderState{
 		LotsExecuted:         2,
-		ExecutedOrderPrice:   &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000},
+		ExecutedOrderPrice:   &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000}, // 120.50 ₽ ВСЕГО
 		InitialSecurityPrice: &pb.MoneyValue{Currency: "rub", Units: 100},
 	}
-	// 120.50 — средняя цена одной бумаги, а не 60.25 после деления на 2 акции.
-	if p := fillPriceFromOrderState(state); math.Abs(p-120.5) > 1e-6 {
-		t.Fatalf("fillPriceFromOrderState = %.4f, ожидали 120.50", p)
+	// ExecutedOrderPrice — общая стоимость исполнения, делим на число акций (2 шт):
+	// цена за бумагу = 120.50 / 2 = 60.25, а НЕ 120.50 (иначе exitPrice=номинал сделки).
+	if p := fillPriceFromOrderState(state, 2); math.Abs(p-60.25) > 1e-6 {
+		t.Fatalf("fillPriceFromOrderState = %.4f, ожидали 60.25", p)
+	}
+	// shares неизвестен → не выводим фантомную цену из общей суммы, полагаемся на 0.
+	if p := fillPriceFromOrderState(state, 0); p != 0 {
+		t.Fatalf("shares=0 должен дать 0, получили %v", p)
 	}
 
-	// При отсутствии фактического исполнения используем начальную цену инструмента.
+	// При отсутствии фактического исполнения используем начальную цену инструмента
+	// (это уже цена за единицу — не делим).
 	state.ExecutedOrderPrice = nil
-	if p := fillPriceFromOrderState(state); math.Abs(p-100) > 1e-6 {
+	if p := fillPriceFromOrderState(state, 0); math.Abs(p-100) > 1e-6 {
 		t.Fatalf("fallback fillPriceFromOrderState = %.4f, ожидали 100", p)
 	}
 }
@@ -132,18 +138,23 @@ func TestFigiCacheRoundTripSkipsInvalidEntries(t *testing.T) {
 	}
 }
 
-// TestFillPriceFromPostOrderUsesAverageInstrumentPrice проверяет, что цена из
-// ответа на размещение не делится на число исполненных лотов: ExecutedOrderPrice
-// в PostOrderResponse — это средняя цена одного инструмента.
-func TestFillPriceFromPostOrderUsesAverageInstrumentPrice(t *testing.T) {
+// TestFillPriceFromPostOrderUsesTotalDividedByShares проверяет, что цена из ответа
+// на размещение считается как ОБЩАЯ стоимость исполнения, делённая на акции:
+// ExecutedOrderPrice в PostOrderResponse — общий объём, а не цена за единицу.
+func TestFillPriceFromPostOrderUsesTotalDividedByShares(t *testing.T) {
 	resp := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
 		ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL,
 		LotsExecuted:          2,
-		ExecutedOrderPrice:    &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000},
+		ExecutedOrderPrice:    &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000}, // 120.50 ₽ ВСЕГО
 		InitialSecurityPrice:  &pb.MoneyValue{Currency: "rub", Units: 100},
 	}}
-	if got := fillPriceFromPostOrder(resp); math.Abs(got-120.5) > 1e-6 {
-		t.Fatalf("цена частичного филла = %.4f, ожидали 120.50", got)
+	// 2 исполненные акции: цена за бумагу = 120.50 / 2 = 60.25.
+	if got := fillPriceFromPostOrder(resp, 2); math.Abs(got-60.25) > 1e-6 {
+		t.Fatalf("цена частичного филла = %.4f, ожидали 60.25", got)
+	}
+	// shares неизвестен → фантомную цену из общей суммы не выводим.
+	if got := fillPriceFromPostOrder(resp, 0); got != 0 {
+		t.Fatalf("shares=0 должен дать 0, got %.2f", got)
 	}
 }
 
@@ -153,7 +164,7 @@ func TestFillPriceFromPostOrderDoesNotUseInitialPriceForNewOrder(t *testing.T) {
 		LotsExecuted:          0,
 		InitialSecurityPrice:  &pb.MoneyValue{Currency: "rub", Units: 120},
 	}}
-	if got := fillPriceFromPostOrder(resp); got != 0 {
+	if got := fillPriceFromPostOrder(resp, 0); got != 0 {
 		t.Fatalf("NEW-заявка не должна выдавать фиктивный филл, got %.2f", got)
 	}
 }

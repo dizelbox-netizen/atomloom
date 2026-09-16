@@ -143,9 +143,14 @@ func main() {
 	// профильная стратегия покупки в боковике — см. channel.go). Когда входы в боковике
 	// разрешены (avoid-sideways=false), старый фильтр резал размер входа в RangeFactor раз
 	// и требовал балл не ниже RangeMinScore; теперь это не мешает боковик-стратегии.
-	rangeGuard := flag.Bool("range-guard", false, "в режиме «боковик» резать размер входа и требовать выше порог балла (по умолч. выкл: стратегия покупки в боковике не должна блокироваться порогом)")
+	// Мягкий режим-фильтр «боковика» (вкл. по умолч.): в режиме «боковик» контртрендовые
+	// входы (которые остаются разрешёнными после sideways-trend-veto) режутся по размеру в
+	// RangeFactor раз и требуют балл не ниже RangeMinScore. По живым данным боковик убыточен.
+	rangeGuard := flag.Bool("range-guard", true, "в режиме «боковик» резать размер входа и требовать выше порог балла")
 	rangeFactor := flag.Float64("range-factor", 0.4, "множитель размера входа в режиме «боковик» (0.4 = 40 %); 0 — не входить вовсе")
 	rangeMinScore := flag.Float64("range-min-score", 0.65, "повышенный порог балла композита для входа в режиме «боковик» (0 — не повышать)")
+	sidewaysTrendVeto := flag.Bool("sideways-trend-veto", true, "в режиме «боковик» не открывать входы ТРЕНДОВЫХ стратегий (моментум/объёмы/фибоначчи/пробой-ретест/пивот/отскок-тренд): во флэте они дают ложные пробои; контртрендовые (отскок-уровень, ложный-пробой, канал, паттерны) остаются")
+	lastEntryMinute := flag.Int("last-entry", 930, "дедлайн НОВЫХ входов — минуты от 0:00 МСК (930 = 15:30); после него новые лонг/шорт не открываются, чтобы не уходить «жёстким резом» к закрытию; 0 — выключено")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
 	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
 	minPositionRub := flag.Float64("min-position-rub", 1000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
@@ -210,6 +215,7 @@ func main() {
 	// стратегии; 0 — выключено.
 	conflictThr := flag.Float64("conflict-thr", 0.35, "конфликт-вето: если хоть одна стратегия набора даёт противоположный сигнал с |балл| ≥ порога — новый вход блокируется (слабый «оспоренный» композит не открываем); 0 — выключено")
 	momentumGate := flag.Bool("momentum-gate", true, "«моментум-гейт»: стратегия «моментум» как префильтр новых лонгов — лонги прочих стратегий открываются только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30)); входы самой «моментум» не ограничены (она по построению входит только в подтверждённый восходящий тренд); false — выключено")
+	breadthMin := flag.Float64("breadth-min", 0.5, "рыночная широта как риск-он/риск-офф фильтр НОВЫХ лонгов: доля бумаг списка выше своего тренда (цена > SMA(20)); если доля ниже порога — большинство рынка падает, новые лонги гасятся; 0 — выключено")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
@@ -217,6 +223,14 @@ func main() {
 
 	// 🔁 Блок бэктеста/валидации.
 	backtestBasketFlag := flag.Bool("backtest-basket", false, "корзинный бэктест по правилам реального движка (risk-размер, trailing, внутридневной выход, комиссии). Свечи: интервал --interval, глубина --history")
+	csBacktestFlag := flag.Bool("cs-backtest", false, "кросс-секционный long-short по относительной силе: ранжируем ВЕСЬ список по доходности за --cs-lookback, держим TopK сильнейших (лонг) и BottomK слабейших (шорт). Проверка другого класса альфы. Свечи: --interval, --history")
+	csLookback := flag.Int("cs-lookback", 20, "баров для расчёта силы (trailing return) в --cs-backtest")
+	csRebalance := flag.Int("cs-rebalance", 5, "через сколько баров ребаланс в --cs-backtest")
+	csTopK := flag.Int("cs-topk", 5, "сколько сильнейших держать в лонге в --cs-backtest")
+	csBottomK := flag.Int("cs-bottomk", 5, "сколько слабейших держать в шорте в --cs-backtest (0 — только лонги)")
+	csGrid := flag.Bool("cs-grid", false, "сетка конфигураций кросс-секционного long-short (лонг-только/лонг-шорт × lookback) за одну загрузку данных")
+	csOOS := flag.Bool("cs-oos", false, "out-of-sample раскол: прогнать сетку на РАННЕЙ и ПОЗДНЕЙ половинах истории независимо (проверка устойчивости lookback)")
+	overnightFlag := flag.Bool("overnight-backtest", false, "overnight/intraday декомпозиция: держим только close→open (overnight) или только open→close (intraday) по всей вселенной; вывод по всему окну и по ранней/поздней половинам (OOS)")
 	sweepFlag := flag.Bool("sweep", false, "поиск параметров для трейдинга: координатный спуск по фильтрам движка (кворум/veto, тренд-SMA, min-стоп, RVOL, инверсия, топ-N, ребаланс) на одних и тех же данных → лучший по Sharpe набор параметров. Свечи: --interval, --history")
 	sweepStocks := flag.Int("sweep-stocks", 50, "сколько бумаг из списка брать в --sweep (0 — все)")
 	sweepOOS := flag.Float64("sweep-oos", 0.2, "доля истории, отводимая под КАЖДОЕ out-of-sample окно (всего 2): тренируемся на ранних (1−2·oos), проверяем на двух поздних holdout-окнах")
@@ -538,11 +552,14 @@ func main() {
 		RangeGuard:         *rangeGuard,
 		RangeFactor:        *rangeFactor,
 		RangeMinScore:      *rangeMinScore,
+		SidewaysTrendVeto:  *sidewaysTrendVeto,
+		LastEntryMinute:    *lastEntryMinute,
 		MinPositionValue:   *minPositionRub,
 		AfterLossCooldown:  *afterLossCooldown,
 		MinEntryScore:      *minScore,
 		ContradictThr:      *conflictThr,
 		MomentumGate:       *momentumGate,
+		BreadthMin:         *breadthMin,
 		MaxPositions:       *maxPositions,
 		MaxShorts:          *maxShorts,
 		Rebalance:          *rebalance,
@@ -1087,35 +1104,37 @@ func main() {
 			ScaleFirst:    *scaleFirst,
 			// На дневных свечах EOD-выход вырождается в «закрыл на следующий день»;
 			// внутридневная логика имеет смысл только на внутридневных интервалах.
-			Intraday:       *intradayFlag && *interval != 1440,
-			HoldOvernight:  hold,
-			BuyBias:        *buyBuffer,
-			SellBias:       *sellBuffer,
-			Cooldown:       cooldownBars,
-			TrendBars:      *btTrend,
-			RVOLMin:        *rvol,
-			MinScore:       *minScore,
-			Regime:         *regimeFlag,
-			Short:          *shortFlag,
-			Leverage:       *shortLeverage,
-			MaxPositions:   *maxPositions,
-			MaxShorts:      *maxShorts,
-			Rebalance:      *rebalance,
-			TrimThresh:     *trimThresh,
-			InverseVol:     *inverseVol,
-			AvoidSideways:  *avoidSideways,
-			RangeGuard:     *rangeGuard,
-			RangeFactor:    *rangeFactor,
-			RangeMinScore:  *rangeMinScore,
-			MaxVol:         *maxVol,
-			KnifePct:       *knifePct,
-			PeakPct:        *peakPct,
-			MinExitProfit:  *minExitProfit,
-			EarlyExitLoss:  *earlyExitLoss,
-			LossCooldown:   lossCooldownBars,
-			MinPositionRub: *minPositionRub,
-			ContradictThr:  *conflictThr,
-			MomentumGate:   *momentumGate,
+			Intraday:        *intradayFlag && *interval != 1440,
+			HoldOvernight:   hold,
+			BuyBias:         *buyBuffer,
+			SellBias:        *sellBuffer,
+			Cooldown:        cooldownBars,
+			TrendBars:       *btTrend,
+			RVOLMin:         *rvol,
+			MinScore:        *minScore,
+			Regime:          *regimeFlag,
+			Short:           *shortFlag,
+			Leverage:        *shortLeverage,
+			MaxPositions:    *maxPositions,
+			MaxShorts:       *maxShorts,
+			Rebalance:       *rebalance,
+			TrimThresh:      *trimThresh,
+			InverseVol:      *inverseVol,
+			AvoidSideways:   *avoidSideways,
+			RangeGuard:      *rangeGuard,
+			RangeFactor:     *rangeFactor,
+			RangeMinScore:   *rangeMinScore,
+			LastEntryMinute: *lastEntryMinute,
+			MaxVol:          *maxVol,
+			KnifePct:        *knifePct,
+			PeakPct:         *peakPct,
+			MinExitProfit:   *minExitProfit,
+			EarlyExitLoss:   *earlyExitLoss,
+			LossCooldown:    lossCooldownBars,
+			MinPositionRub:  *minPositionRub,
+			ContradictThr:   *conflictThr,
+			MomentumGate:    *momentumGate,
+			BreadthMin:      *breadthMin,
 		}
 	}
 
@@ -1200,6 +1219,119 @@ func main() {
 			mc := backtest.MonteCarlo(res.Trades, 100_000.0, *btMC, 0.3, 42)
 			fmt.Printf("Monte Carlo (%d): слив депозита %.2f%% | медианная доходность %+.2f%% | просадка 5–95: %.0f%%..%.0f%%\n",
 				mc.Runs, mc.RuinPct, mc.MedRet, mc.MCDD5*100, mc.MCDD95*100)
+		}
+		return
+	}
+
+	// Кросс-секционный long-short по относительной силе — отдельный класс альфы
+	// (состояние всего списка, а не одного тикера). Другие данные/условия для
+	// проверки, даёт ли cross-sectional momentum устойчивый перевес.
+	if *csBacktestFlag {
+		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
+		fmt.Printf("%s──▣─ Кросс-секционный long-short (%d бумаг, интервал %d мин, %d дней)%s\n",
+			colorYellow, len(bsp), *interval, *daysBack, colorReset)
+		mkCS := func(lb, reb, top, bot int, lw, sw float64) backtest.CSCfg {
+			return backtest.CSCfg{
+				Lookback: lb, Rebalance: reb, TopK: top, BottomK: bot,
+				LongW: lw, ShortW: sw,
+				CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct,
+			}
+		}
+		if *csGrid {
+			type csRow struct {
+				label string
+				cfg   backtest.CSCfg
+			}
+			var rows []csRow
+			for _, lb := range []int{5, 10, 20, 40} {
+				rows = append(rows,
+					csRow{fmt.Sprintf("лонг-только LB=%d R=%d", lb, *csRebalance), mkCS(lb, *csRebalance, 3, 0, 0.5, 0)},
+					csRow{fmt.Sprintf("лонг-шорт LB=%d R=%d", lb, *csRebalance), mkCS(lb, *csRebalance, 3, 3, 0.5, 0.5)},
+				)
+			}
+			fmt.Printf("%s──▣─ Сетка кросс-секционного long-short (%d бумаг, интервал %d мин) — // B&H за период — //%s\n",
+				colorYellow, len(bsp), *interval, colorReset)
+			fmt.Printf("%-28s %10s %8s %8s %10s %9s\n", "конфиг", "капитал", "дох-ть", "B&H", "просадка", "Sharp")
+			for _, r := range rows {
+				rep := backtest.RunCrossSectional(bsp, r.cfg).Full
+				fmt.Printf("%-28s %10.0f %8.2f%% %8.2f%% %9.2f%% %9.2f\n",
+					r.label, rep.Capital, rep.TotalRetPct, rep.BuyHoldPct, rep.MaxDrawdown*100, rep.Sharpe)
+			}
+			return
+		}
+		if *csOOS {
+			type oosRow struct {
+				label string
+				cfg   backtest.CSCfg
+			}
+			var oRows []oosRow
+			for _, lb := range []int{10, 20, 40} {
+				oRows = append(oRows,
+					oosRow{fmt.Sprintf("лонг-только LB=%d", lb), mkCS(lb, *csRebalance, 3, 0, 0.5, 0)},
+					oosRow{fmt.Sprintf("лонг-шорт LB=%d", lb), mkCS(lb, *csRebalance, 3, 3, 0.5, 0.5)},
+				)
+			}
+			fmt.Printf("%s──▣─ OOS-раскол кросс-секции (%d бумаг) — ранняя(0-50%%) vs поздняя(50-100%%) половины%s\n",
+				colorYellow, len(bsp), colorReset)
+			fmt.Printf("%-26s %12s %12s\n", "конфиг", "ранняя дох-ть", "поздняя дох-ть")
+			for _, r := range oRows {
+				early := backtest.CrossOnRange(bsp, r.cfg, 0, 0.5).Full
+				late := backtest.CrossOnRange(bsp, r.cfg, 0.5, 1.0).Full
+				fmt.Printf("%-26s %10.2f%% %12.2f%%  // %-19s: +%.2f%%/B&H %.2f%% | мин+%.2f%%/B&H %.2f%%\n",
+					r.label, early.TotalRetPct, late.TotalRetPct, r.label,
+					early.TotalRetPct-early.BuyHoldPct, early.BuyHoldPct,
+					late.TotalRetPct-late.BuyHoldPct, late.BuyHoldPct)
+			}
+			return
+		}
+		res := backtest.RunCrossSectional(bsp, mkCS(*csLookback, *csRebalance, *csTopK, *csBottomK, 0.5, 0.5))
+		printReport(res.Full)
+		fmt.Printf("Лонг TopK=%d (вес 50%%) | Шорт BottomK=%d (вес 50%%)\n", *csTopK, *csBottomK)
+		return
+	}
+
+	// Overnight/intraday декомпозиция — микроструктура границ сессий, структурно
+	// другой класс альфы, чем тренд/моментум по close. Печатаем по всему окну и по
+	// ранней/поздней половинам (OOS): устойчив ли overnight-перевес над intraday.
+	if *overnightFlag {
+		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
+		costPct := *commissionPct + *spreadPct + *slippagePct
+		priner := func(label string, r *backtest.OVResult) {
+			fmt.Printf("%-14s overnight gross %8.2f%% / net %8.2f%% (Sharp %.2f, DD %.0f%%) | intraday gross %8.2f%% / net %8.2f%% | B&H %8.2f%% | дней=%d o>i=%4.1f%%\n",
+				label, r.OverRetPct, r.OverNetPct, r.OverSharpe, r.OverDD*100, r.IntrRetPct, r.IntrNetPct,
+				r.FullRetPct, r.NDays, r.OverWinRate)
+		}
+		fmt.Printf("%s──▣─ Overnight vs Intraday (%d бумаг, интервал %d мин, издержки/сделку %.3f%%)%s\n",
+			colorYellow, len(bsp), *interval, costPct*100, colorReset)
+		priner("весь период", backtest.RunOvernight(bsp, 100_000, costPct))
+		early := backtest.RunOvernight(backtest.RangeSlice(bsp, 0, 0.5), 100_000, costPct)
+		late := backtest.RunOvernight(backtest.RangeSlice(bsp, 0.5, 1.0), 100_000, costPct)
+		fmt.Printf("%sOOS-раскол: ранняя(0-50%%) / поздняя(50-100%%)%s\n", colorYellow, colorReset)
+		priner("ранняя(0-50%)", early)
+		priner("поздняя(50-100%)", late)
+		// Разбивка overnight по дням недели: если ночная прибыль концентрируется на
+		// одном дне, недельная селекция (оборот раз в неделю) может пережить издержки.
+		fmt.Printf("%sOvernight по дням недели (недельный оборот, издержки %.3f%%/сделку)%s\n",
+			colorYellow, costPct*100, colorReset)
+		wd := backtest.RunOvernightByWeekday(bsp, 100_000, costPct)
+		fmt.Printf("%-9s %10s %12s %6s\n", "день", "gross дох-ть", "net дох-ть", "дней")
+		for _, w := range wd {
+			fmt.Printf("%-9s %10.2f%% %12.2f%% %6d\n", w.Weekday, w.GrossPct, w.NetPct, w.NDays)
+		}
+		// Break-even по издержкам: net-доходность overnight при разной стоимости сделки.
+		fmt.Printf("%sOvernight: net-доходность при уровне издержек/сделка (весь период)%s\n", colorYellow, colorReset)
+		fmt.Printf("%-14s %10s %12s %12s\n", "cost/сделка", "net overnight", "net intraday", "best день net")
+		for _, c := range []float64{0.0, 0.0002, 0.00035, 0.0005, 0.00075, 0.001, 0.0015} {
+			r := backtest.RunOvernight(bsp, 100_000, c)
+			wds := backtest.RunOvernightByWeekday(bsp, 100_000, c)
+			bestWeek := -1e18 // лучший по net день недели (недельный оборот)
+			for _, w := range wds {
+				if w.NetPct > bestWeek {
+					bestWeek = w.NetPct
+				}
+			}
+			fmt.Printf("%-14s %+10.2f%% %12.2f%% %12.2f%%\n",
+				fmt.Sprintf("%.2f%%", c*100), r.OverNetPct, r.IntrNetPct, bestWeek)
 		}
 		return
 	}
@@ -1507,6 +1639,7 @@ func main() {
 		base.RangeGuard = *rangeGuard
 		base.RangeFactor = *rangeFactor
 		base.RangeMinScore = *rangeMinScore
+		base.LastEntryMinute = *lastEntryMinute
 		base.MaxVol = *maxVol
 		base.KnifePct = *knifePct
 		base.PeakPct = *peakPct
