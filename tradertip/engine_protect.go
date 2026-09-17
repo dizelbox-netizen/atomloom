@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"tradertip/internal/broker"
+	"tradertip/internal/risk"
 )
 
 // protectActive — включён ли механизм защитных продаж для этого движка: только при
@@ -54,6 +55,12 @@ type protectedPosition struct {
 // закрыты (страховка от висящей заявки по закрытой позиции).
 func (e *Engine) ensureProtects() {
 	if !e.protectActive() {
+		return
+	}
+	// Вне торговых часов брокер отклоняет заявки с ошибкой 30079 («инструмент
+	// недоступен для торгов»): не спамим — защита выставится на первом цикле
+	// после открытия рынка. Снятие «осиротевших» защит работает всегда.
+	if !risk.MarketOpen(time.Now()) {
 		return
 	}
 	e.mu.Lock()
@@ -168,6 +175,20 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 	target := e.protectTarget(avg)
 	if target <= 0 {
 		return
+	}
+	// Sanity: целевая цена защиты должна быть реалистичной относительно котировки.
+	// Битая средняя (fill price от брокера = 47 вместо 1039) давала target в разы
+	// ниже рынка; такая заявка либо мгновенно исполнилась бы по bid, либо была
+	// бы отклонена. Порог 0.5×..2× — внутридневная защита всегда близка к рынку.
+	e.mu.Lock()
+	quote := e.prevPrice[ticker]
+	e.mu.Unlock()
+	if quote > 0 && (target < quote*0.5 || target > quote*2.0) {
+		log.Printf("[engine] SANITY защита %s: цель %.4f нереалистична (котировка %.4f) — пересчёт от котировки", ticker, target, quote)
+		target = e.protectTarget(quote)
+		if target <= 0 {
+			return
+		}
 	}
 	e.mu.Lock()
 	var shares int

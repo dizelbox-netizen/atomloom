@@ -1121,14 +1121,18 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		a = e.livePriceLift(a)
 	}
 	// Для рынка без стакана и для учетного fallback рыночной live-заявки берем
-	// последнюю расчетную цену. Иначе запоздалый филл с Price=0 у брокера может
-	// быть потерян в леджере (applyFill игнорирует нулевую цену).
+	// последнюю расчетную цену ДЛЯ ЛЕДЖЕРА (оценка стоимости и комиссии).
+	// НО брокеру передаём исходную цену (0 = рыночная заявка): заполнение a.Price
+	// из prevPrice превращало рыночный стоп в лимитную заявку, которая на
+	// падающем рынке не исполнялась и «ползла» вниз (инцидент 17.09).
+	market := a.Price <= 0
+	// estPrice больше не нужен: a.Price заполняется prevPrice только для леджера
 	if a.Price <= 0 {
 		e.mu.Lock()
 		last := e.prevPrice[a.Ticker]
 		e.mu.Unlock()
 		if last > 0 {
-			a.Price = last
+			a.Price = last // цена для леджера и оценки комиссии; брокеру — 0
 		}
 	}
 	// Перед новым входом снимаем старую защитную продажу. Иначе заявка от
@@ -1175,10 +1179,17 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		FillPrice: fill, Commission: fung, Message: a.Reason}
 	var o *broker.Order
 	var err error
+	// Брокеру передаём исходную цену: 0 = рыночная заявка (ORDER_TYPE_MARKET).
+	// a.Price (заполненный из prevPrice) используется только для леджера и комиссии.
+	// Paper-брокер не поддерживает limit=0 — ему нужна положительная цена.
+	brPrice := a.Price
+	if market && e.br.Name() == "tinkoff" {
+		brPrice = 0
+	}
 	if a.IsBuy {
-		o, err = e.br.Buy(a.Ticker, a.Shares, a.Price)
+		o, err = e.br.Buy(a.Ticker, a.Shares, brPrice)
 	} else {
-		o, err = e.br.Sell(a.Ticker, a.Shares, a.Price)
+		o, err = e.br.Sell(a.Ticker, a.Shares, brPrice)
 	}
 	if err != nil {
 		errText := friendlyOrderErr(a.Ticker, err).Error()
