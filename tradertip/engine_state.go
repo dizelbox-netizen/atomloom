@@ -27,8 +27,8 @@ func (e *Engine) RestoreState() {
 			qty: j.Qty, opened: j.Opened, avg: j.Avg, entryTime: j.EntryTime,
 			realized: j.Realized, commission: j.Commission,
 			entryInd: j.EntryInd, entryVol: j.EntryVol,
-			entryRegime: j.EntryRegime, entryNews: j.EntryNews,
-			entryRvol: j.EntryRvol, entryDrop: j.EntryDrop,
+			entryRegime: j.EntryRegime,
+			entryRvol:   j.EntryRvol, entryDrop: j.EntryDrop,
 			entryTrendOK: j.EntryTrendOK, entryHTFOK: j.EntryHTFOK, entryHTFDown: j.EntryHTFDown,
 			entryStrats: j.EntryStrats, entryStrat: j.EntryStrat,
 		}
@@ -132,8 +132,8 @@ func (e *Engine) saveState() {
 			Qty: lp.qty, Opened: lp.opened, Avg: lp.avg, EntryTime: lp.entryTime,
 			Realized: lp.realized, Commission: lp.commission,
 			EntryInd: lp.entryInd, EntryVol: lp.entryVol,
-			EntryRegime: lp.entryRegime, EntryNews: lp.entryNews,
-			EntryRvol: lp.entryRvol, EntryDrop: lp.entryDrop,
+			EntryRegime: lp.entryRegime,
+			EntryRvol:   lp.entryRvol, EntryDrop: lp.entryDrop,
 			EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
 			EntryStrats: lp.entryStrats, EntryStrat: lp.entryStrat,
 		}

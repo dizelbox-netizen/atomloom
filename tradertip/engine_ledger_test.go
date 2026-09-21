@@ -280,7 +280,7 @@ func TestReconcileCreatesMissingLongPosition(t *testing.T) {
 
 // TestReconcileAdoptedPositionBackfillsEntryData проверяет, что позиция, принятая от
 // брокера через reconcile (без фиксации признаков входа), при закрытии ВСЁ РАВНО даёт
-// сделку с полным набором данных (regime/score/vol/ind/newsInd и фильтров), а не схлопывает
+// сделку с полным набором данных (regime/score/vol/ind и фильтров), а не схлопывает
 // JSON в минимальный формат: нейросеть и UI всегда получают полную карточку признаков.
 func TestReconcileAdoptedPositionBackfillsEntryData(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")

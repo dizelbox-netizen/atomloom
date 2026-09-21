@@ -44,8 +44,8 @@ func TestSaveEngineStateRoundTrip(t *testing.T) {
 		Ledger: map[string]ledgerPosJSON{
 			"SBER": {Qty: 10, Opened: 10, Avg: 100.5, Realized: 5.5, Commission: 0.75,
 				EntryInd: []float64{1, 2}, EntryVol: 0.03, EntryRegime: "тренд",
-				EntryNews: []float64{0.1, 0}, EntryStrats: []float64{0.4, -0.2},
-				EntryStrat: "пробой", EntryTime: time.Now()},
+				EntryStrats: []float64{0.4, -0.2},
+				EntryStrat:  "пробой", EntryTime: time.Now()},
 		},
 		Stops:      map[string]float64{"SBER": 99},
 		ShortStops: map[string]float64{},

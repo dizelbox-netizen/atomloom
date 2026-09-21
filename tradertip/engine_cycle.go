@@ -187,10 +187,9 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		}
 	}
 
-	// Самообучаемый анализатор и новостной фон: применяем их смещения к котировкам.
-	// Общие методы — те же для движка и web-дашборда (см. applyModelToQuotes/applyNewsToQuotes).
+	// Самообучаемый анализатор: применяем его смещения к котировкам.
+	// Общие методы — те же для движка и web-дашборда (см. applyModelToQuotes).
 	e.applyModelToQuotes(quotes, now)
-	e.applyNewsToQuotes(quotes)
 
 	// Эффективная конфигурация: runtime-переключатель шортов (e.short) перекрывает
 	// стартовый cfg.Short, чтобы тумблер в интерфейсе вступал в силу немедленно.
@@ -962,39 +961,6 @@ func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
 		} else if e.ShortEnabled() && b < -0.3 && q.Raw != strategy.Sell && q.Held == 0 {
 			debugf("[модель] %s: сильный негативный опыт → рекомендация шорта (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
 			q.Raw = strategy.Sell // сильный негативный опыт — рекомендация шорта
-		}
-	}
-}
-
-// applyNewsToQuotes применяет к котировкам смещение новостного фона (позитив → чуть
-// увереннее, сильный негатив придерживает покупку; сигналы в противоположные не
-// переворачиваются). Единая точка для движка и web-дашборда.
-func (e *Engine) applyNewsToQuotes(quotes []Quote) {
-	if e.news == nil || !e.news.Enabled() {
-		return
-	}
-	for i := range quotes {
-		q := &quotes[i]
-		if q.Error != "" || q.Price <= 0 {
-			continue
-		}
-		b := e.news.Bias(q.Ticker)
-		q.traceNews = b // для трассировки решения (см. traceDesc)
-		if b == 0 {
-			continue
-		}
-		q.Score += 0.15 * b
-		if q.Score > 1 {
-			q.Score = 1
-		} else if q.Score < -1 {
-			q.Score = -1
-		}
-		if debugEnabled && (b > 0.25 || b < -0.25) {
-			debugf("[новости] %s: смещение балла %+.2f (score → %.2f)", q.Ticker, b, q.Score)
-		}
-		if b < -0.45 && q.Raw == strategy.Buy {
-			debugf("[новости] %s: сильный негативный фон придерживает покупку (bias %+.2f)", q.Ticker, b)
-			q.Raw = strategy.Hold // сильный негативный новостной фон — придержать покупку
 		}
 	}
 }

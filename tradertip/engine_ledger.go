@@ -9,7 +9,6 @@ import (
 	"time"
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
-	"tradertip/internal/news"
 	"tradertip/internal/trades"
 )
 
@@ -27,7 +26,6 @@ type ledgerPos struct {
 	entryStrat  string    // имя сильнейшей сработавшей стратегии на входе (аналитика)
 	entryVol    float64
 	entryRegime string
-	entryNews   []float64 // новостной фон на входе (4 признака), для сети новостей
 	// Показатели-фильтры на момент входа — идут в сделку и самообучаемую модель
 	// (см. trades.Trade): RVOL, имнульс (нож) и трендовые фильтры.
 	entryRvol    float64
@@ -225,11 +223,6 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 		if e.model != nil {
 			e.model.Learn(*closed, e.modelFeatures(*closed))
 		}
-		if e.news != nil {
-			// Самообучение новостного анализатора: сеть учится, был ли исход сделки
-			// прибыльным при данном новостном фоне бумаги.
-			e.news.Learn(*closed, e.newsFeatures(*closed))
-		}
 		// Адаптивная обратная связь (рефлексия): учесть исход в серии убытков и
 		// статистике по тикеру, чтобы гасить серии потерь и блокировать убыточные бумаги.
 		if e.ad != nil {
@@ -259,7 +252,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 }
 
 // ledgerPos.setEntry фиксирует признаки рынка на момент открытия позиции — для
-// самообучаемой модели (индикаторы, волатильность, режим, новостной фон входа).
+// самообучаемой модели (индикаторы, волатильность, режим).
 
 func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float64, t time.Time) {
 	lp.entryTime = t
@@ -277,7 +270,6 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 	lp.entryStrat = strategy
 	lp.entryVol = e.prevVol[ticker]
 	lp.entryRegime = e.prevRegime[ticker]
-	lp.entryNews = e.newsEntryVec(ticker)
 	lp.entryRvol = e.prevRvol[ticker]
 	lp.entryDrop = e.prevDrop[ticker]
 	lp.entryTrendOK = e.prevTrendOK[ticker]
@@ -288,7 +280,7 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 
 // backfillEntry до-заполняет признаки входа, если позиция открыта БЕЗ их фиксации
 // (например, принята от брокера через reconcile, где setEntry не вызывается). Тогда
-// при закрытии сделка не потеряла бы regime/score/vol/ind/newsInd и показатели-фильтры,
+// при закрытии сделка не потеряла бы regime/score/vol/ind и показатели-фильтры,
 // и нейросеть/UI получили бы пустой набор. Подставляется последнее состояние цикла —
 // то же, что setEntry взял бы в момент открытия (сделка в этом случае всё равно закрытие
 // позиции, открытой вне этого процесса). Позиции, карточка которых зафиксирована
@@ -302,7 +294,6 @@ func (lp *ledgerPos) backfillEntry(e *Engine, ticker string) {
 	lp.entryInd = append([]float64(nil), e.prevInd[ticker]...)
 	lp.entryVol = e.prevVol[ticker]
 	lp.entryRegime = e.prevRegime[ticker]
-	lp.entryNews = e.newsEntryVec(ticker)
 	lp.entryRvol = e.prevRvol[ticker]
 	lp.entryDrop = e.prevDrop[ticker]
 	lp.entryTrendOK = e.prevTrendOK[ticker]
@@ -349,7 +340,6 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		Score:      meanOf(lp.entryInd), // композит = среднее индикаторов входа
 		Vol:        lp.entryVol,
 		Ind:        lp.entryInd,
-		NewsInd:    lp.entryNews,
 		EntryRvol:  lp.entryRvol, EntryDrop: lp.entryDrop,
 		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
 		EntryStrats: lp.entryStrats,
@@ -363,7 +353,7 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 
 func (lp *ledgerPos) resetPos() {
 	lp.qty, lp.opened, lp.avg, lp.realized, lp.commission, lp.entryTime = 0, 0, 0, 0, 0, time.Time{}
-	lp.entryInd, lp.entryVol, lp.entryRegime, lp.entryNews = nil, 0, "", nil
+	lp.entryInd, lp.entryVol, lp.entryRegime = nil, 0, ""
 	lp.entryStrats, lp.entryStrat = nil, ""
 	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
 	lp.entryCaptured = false
@@ -396,31 +386,6 @@ func meanOf(v []float64) float64 {
 		s += x
 	}
 	return s / float64(len(v))
-}
-
-// newsFeatures — признаковая карточка новостного фона сделки для самообучения сети
-// анализатора новостного фона. Для сделок, где фоновый вектор зафиксирован на ВХОДЕ
-// в позицию (NewsInd), используется именно он — момент рекомендации; для старых
-// сделок без фиксации — текущий фон бумаги.
-
-func (e *Engine) newsFeatures(tr trades.Trade) news.NewsFeatures {
-	if e.news == nil {
-		return news.NewsFeatures{}
-	}
-	if len(tr.NewsInd) == 4 {
-		return news.FeaturesFromInd(tr.NewsInd)
-	}
-	return e.news.Features(tr.Ticker)
-}
-
-// newsEntryVec — плоский вектор новостного фона (4 признака) на текущий момент, для
-// фиксации в открываемой позиции. nil, если анализатор новостей выключен.
-
-func (e *Engine) newsEntryVec(ticker string) []float64 {
-	if e.news == nil || !e.news.Enabled() {
-		return nil
-	}
-	return e.news.FeaturesInd(e.news.Features(ticker))
 }
 
 // regimeFor возвращает режим рынка тикера последнего цикла (без блокировок — вызов

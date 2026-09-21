@@ -92,27 +92,24 @@ func strongestOpposite(q *Quote, wantBuy bool) float64 {
 }
 
 // traceDesc строит расшифровку решения по этапам (для --debug): показывает цепочку
-// «индикаторы → нейросеть сделок → новостная сеть → адаптация → итог» и вклад каждого
-// этапа в итоговый балл/сигнал. Возвращает "" — если трассировка не заполнена
-// (например, при вызове decide() из тестов или бэктеста без Cycle).
+// «индикаторы → нейросеть сделок → адаптация → итог» и вклад каждого этапа в итоговый
+// балл/сигнал. Возвращает "" — если трассировка не заполнена (например, при вызове
+// decide() из тестов или бэктеста без Cycle).
 func (q Quote) traceDesc(final strategy.Signal) string {
 	if q.traceSignal == "" {
 		return ""
 	}
 	s0 := clampScore(q.traceScore)
 	s1 := clampScore(s0 + 0.2*q.traceModel)
-	s2 := clampScore(s1 + 0.15*q.traceNews)
 	blocked := "не блокирован"
 	if q.traceBlocked {
 		blocked = "тикер БЛОКИРОВАН (устойчиво убыточный)"
 	}
 	return fmt.Sprintf("этапы: 1)стратегии(сработала: %s): %s балл=%.3f → "+
 		"2)нейросеть сделок: bias=%+.3f (балл→%.3f) → "+
-		"3)новостная сеть: bias=%+.3f (балл→%.3f) → "+
-		"4)адаптация: %s → итог: %s балл=%.3f",
+		"3)адаптация: %s → итог: %s балл=%.3f",
 		orEmpty(q.Strategy, "нет"), signalLabel(q.traceSignal), s0,
 		q.traceModel, s1,
-		q.traceNews, s2,
 		blocked,
 		signalLabel(final), q.Score)
 }

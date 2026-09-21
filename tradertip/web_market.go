@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 	"tradertip/internal/strategy"
@@ -96,8 +97,13 @@ type prepResp struct {
 	ModelOn   bool               `json:"modelOn,omitempty"`   // включён ли анализатор сделок
 	ModelBias float64            `json:"modelBias,omitempty"` // смещение нейросети сделок по сетапу
 	ModelEdge float64            `json:"modelEdge,omitempty"` // «чистая» оценка сети сетапа [-1,1]
-	NewsOn    bool               `json:"newsOn,omitempty"`    // включён ли новостной фон
-	NewsBias  float64            `json:"newsBias,omitempty"`  // смещение новостной сети
+
+	// Применилась бы стратегия на самом деле (создалась бы заявка): EnterOK=true, если
+	// все гейты нового входа в decide()/Cycle пройдены; Gates — человекочитаемые причины,
+	// по которым вход заблокирован (пусто при EnterOK). Это и есть ответ на «почему при
+	// рекомендации «покупать» заявка не создаётся».
+	EnterOK bool     `json:"enterOk"`
+	Gates   []string `json:"gates,omitempty"`
 }
 
 // marketResp — сводка рынка: настроение (бычий/медвежий), волатильность,
@@ -182,22 +188,51 @@ func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {
 	return resp
 }
 
-// prepList строит «подготовку заявок» по каждой бумаге: действие и текущую стадию
-// (готова к исполнению либо причина ожидания/пропуска). now — текущий момент
-// (передаётся явно, чтобы тесты были детерминированы, а не зависели от времени суток).
+// prepList строит «подготовку заявок» по каждой бумаге: действие, текущую стадию
+// (готова к исполнению либо причина ожидания/пропуска) и — главное — прошла бы заявка
+// через ВСЕ гейты нового входа (см. prepEntryReason) или какая проверка её бы заблокировала.
+// now — текущий момент (передаётся явно, чтобы тесты были детерминированы, а не зависели
+// от времени суток).
 func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepResp {
-	halted, haltReason := false, ""
-	entryOK, entryWhy := true, ""
+	// Дедлайн новых входов (--last-entry) и рыночная широта (--breadth-min) считаются один
+	// раз за цикл — те же гейты, что в decide() (engine_decide.go).
+	allowEntries := true
+	var marketUp bool = true
 	if eng != nil {
-		st := eng.RiskState()
-		halted = st.Halted
-		haltReason = st.HaltReason
-		if iday := eng.Intraday(); iday != nil {
-			if ok, why := iday.EntryAllowed(now); !ok {
-				entryOK = false
-				entryWhy = why
+		cfg := eng.cfg
+		if cfg.LastEntryMinute > 0 {
+			msk := now.In(time.FixedZone("MSK", 3*60*60))
+			if msk.Hour()*60+msk.Minute() >= cfg.LastEntryMinute {
+				allowEntries = false
 			}
 		}
+		if cfg.BreadthMin > 0 {
+			var upCnt, totCnt int
+			for i := range quotes {
+				q := &quotes[i]
+				if len(q.Indicators) == 0 {
+					continue // нет данных по бумаге — не считаем в широту
+				}
+				totCnt++
+				if q.TrendOK && !q.TrendDown {
+					upCnt++
+				}
+			}
+			if totCnt > 0 {
+				marketUp = float64(upCnt)/float64(totCnt) >= cfg.BreadthMin
+			}
+		}
+	}
+
+	// Копия времени последних сделок — для торгового cooldown (--cooldown). Копируем одну
+	// карту на весь цикл, а не на каждую бумагу.
+	lastTrade := map[string]time.Time{}
+	if eng != nil {
+		eng.mu.Lock()
+		for k, v := range eng.lastTrade {
+			lastTrade[k] = v
+		}
+		eng.mu.Unlock()
 	}
 
 	out := make([]prepResp, 0, len(quotes))
@@ -208,13 +243,10 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit,
 			BuyBudget: q.BuyBudget, ShortBudget: q.ShortBudget, Reason: q.Reason,
 			StratsMap: q.StratsMap, Strategy: q.Strategy}
-		// Рекомендации нейросетей по текущему сетапу (заполнены в Cycle перед решительным
-		// вызовом decide): модель сделок и новостной фон, с флагом «включен ли блок».
+		// Рекомендация нейросети сделок по текущему сетапу (заполнены в Cycle перед
+		// решительным вызовом decide), с флагом «включен ли блок».
 		if eng != nil && eng.model != nil && eng.model.Enabled() {
 			p.ModelOn, p.ModelBias, p.ModelEdge = true, q.traceModel, q.traceEdge
-		}
-		if eng != nil && eng.news != nil && eng.news.Enabled() {
-			p.NewsOn, p.NewsBias = true, q.traceNews
 		}
 		if q.Error != "" || q.Price <= 0 {
 			p.Action, p.Stage = "—", "нет данных"
@@ -226,29 +258,30 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 			p.Action = "купить"
 			if q.Held > 0 {
 				p.Stage = "уже в портфеле"
-			} else if halted {
-				p.Stage = "пауза по риску: " + haltReason
-			} else if !entryOK {
-				p.Stage = "вход закрыт: " + entryWhy
-			} else if free <= 0 || q.BuyBudget <= 0 {
-				p.Stage = "нет свободного капитала"
 			} else {
-				p.Stage, p.Ready = "готова", true
+				// Новый длинный вход: показываем, какие гейты его пропускают или блокируют.
+				ok, gates := prepEntryReason(q, quotes, free, eng, now, marketUp, allowEntries, lastTrade)
+				p.EnterOK, p.Gates = ok, gates
+				if ok {
+					p.Stage, p.Ready = "готова", true
+				} else {
+					p.Stage = firstGate(gates)
+				}
 			}
 		case strategy.Sell:
 			p.Action = "продать"
 			if q.Held == 0 {
-				// Сигнал Sell без позиции — это шорт-кандидат, а не ошибка:
-				// он доступен только при включенной марже и при свободной марже.
-				if q.ShortBudget <= 0 {
-					p.Stage = "шорт недоступен"
-				} else {
+				// Сигнал Sell без позиции — это шорт-кандидат: шорт-гейты движка решают,
+				// открылась бы короткая позиция.
+				ok, gates := prepEntryReason(q, quotes, free, eng, now, marketUp, allowEntries, lastTrade)
+				p.EnterOK, p.Gates = ok, gates
+				if ok {
 					p.Stage, p.Ready = "готова", true
+				} else {
+					p.Stage = firstGate(gates)
 				}
-			} else if q.Held < 0 {
-				p.Stage = "уже короткая позиция"
 			} else {
-				p.Stage, p.Ready = "готова", true
+				p.Stage, p.Ready = "готова", true // выход по позиции — входа не гейтит
 			}
 		default:
 			p.Action, p.Stage = "держать", "наблюдение"
@@ -256,4 +289,198 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 		out = append(out, p)
 	}
 	return out
+}
+
+// firstGate возвращает первую причину блокировки входа (или «—», если причин нет).
+func firstGate(gates []string) string {
+	if len(gates) == 0 {
+		return "—"
+	}
+	return gates[0]
+}
+
+// prepEntryReason — «пройдёт ли эта бумага МИМО заявки»: зеркало гейтов НОВОГО входа из
+// decide() (engine_decide.go, buy/short-ветки) + ключевые гейты Cycle (engine_cycle.go). Это
+// НЕ дублирует торговую логику как исполнитель — только показывает в web-блоке, применилась
+// бы стратегия или какая проверка/ограничение её бы остановило. Возвращает ok = заявка
+// создалась бы, и человекочитаемые причины блокировки (пустые при ok).
+func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now time.Time, marketUp, allowEntries bool, lastTrade map[string]time.Time) (ok bool, reasons []string) {
+	if eng == nil {
+		// Движок автоторговли не создан (нет --trade): рекомендации считаются, а заявки
+		// не выставляются в принципе — это первая и частая причина «рекомендация есть, ордеров
+		// нет». Отмечаем её явно, а не показываем обманчивую «готова».
+		return false, []string{"движок автоторговли не запущен (нет --trade) — заявки не создаются"}
+	}
+	cfg := eng.cfg
+	if q.Error != "" || q.Price <= 0 {
+		return false, []string{"нет данных по бумаге"}
+	}
+
+	// Гейты Cycle, общие для любых новых входов.
+	if st := eng.RiskState(); st.Halted {
+		reasons = append(reasons, "пауза по риску: "+st.HaltReason)
+	}
+	if h, why := eng.ErrHalted(); h {
+		reasons = append(reasons, "пауза входов: "+why)
+	}
+	if iday := eng.Intraday(); iday != nil {
+		if o, w := iday.EntryAllowed(now); !o {
+			reasons = append(reasons, "вход закрыт: "+w)
+		}
+	}
+	if !allowEntries {
+		reasons = append(reasons, fmt.Sprintf("входы закрыты после %.2d:%.2d МСК (--last-entry)", cfg.LastEntryMinute/60, cfg.LastEntryMinute%60))
+	}
+	if lost, ago := eng.lostRecently(q.Ticker, now); lost {
+		reasons = append(reasons, fmt.Sprintf("недавний стоп-лосс (%v назад) — повторный вход запрещён на %v", ago.Round(time.Second), cfg.AfterLossCooldown))
+	}
+
+	// Дальше — только для кандидатов нового входа (покупка при нулевой позиции, шорт при
+	// сигнале продажи без позиции). Выходы/уже-позиции входа не проходят.
+	isBuy := q.Signal == strategy.Buy && q.Held == 0
+	isShort := q.Signal == strategy.Sell && q.Held == 0
+	if !isBuy && !isShort {
+		return len(reasons) == 0, reasons
+	}
+
+	if isBuy {
+		if q.Score <= 0 {
+			reasons = append(reasons, fmt.Sprintf("балл композита %.2f ≤ 0 — рекомендация без силы входа", q.Score))
+		}
+		if cfg.AvoidSideways && q.Regime == "боковик" {
+			reasons = append(reasons, "рынок в боковике — направленности нет (--avoid-sideways)")
+		}
+		if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore {
+			reasons = append(reasons, fmt.Sprintf("боковик: балл %.2f ниже повышенного порога %.2f (--range-min-score)", q.Score, cfg.RangeMinScore))
+		}
+		if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
+			reasons = append(reasons, fmt.Sprintf("боковик-тренд: трендовая стратегия «%s» во флэте", q.Strategy))
+		}
+		if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
+			reasons = append(reasons, fmt.Sprintf("балл %.2f < порога входа %.2f (--min-score)", q.Score, cfg.MinEntryScore))
+		}
+		if cfg.ContradictThr > 0 {
+			if opp := strongestOpposite(q, true); opp >= cfg.ContradictThr {
+				reasons = append(reasons, fmt.Sprintf("конфликт стратегий: противоположный сигнал |балл| %.2f ≥ %.2f (--conflict-thr)", opp, cfg.ContradictThr))
+			}
+		}
+		if cfg.BlockedTickers[q.Ticker] || (eng.ad != nil && eng.ad.blocked(q.Ticker)) {
+			reasons = append(reasons, "тикер заблокирован как устойчиво убыточный")
+		}
+		if cfg.TrendBars > 0 && !q.TrendOK {
+			reasons = append(reasons, fmt.Sprintf("цена ниже SMA(%d) — «падающий нож» (--trend-filter)", cfg.TrendBars))
+		}
+		if cfg.HTFBars > 0 && !q.HTFOK {
+			reasons = append(reasons, "старший таймфрейм не восходящий (--htf-filter)")
+		}
+		if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" {
+			reasons = append(reasons, "моментум-гейт: бычья структура не подтверждена")
+		}
+		if cfg.BreadthMin > 0 && !marketUp {
+			reasons = append(reasons, fmt.Sprintf("рыночная широта %.0f%% < %.0f%% — risk-off (--breadth-min)", marketBreadthUP(quotes), cfg.BreadthMin*100))
+		}
+		if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+			reasons = append(reasons, fmt.Sprintf("RVOL %.2f ниже порога %.2f (--rvol)", q.RVOL, cfg.RVOLMin))
+		}
+		if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct {
+			reasons = append(reasons, fmt.Sprintf("падающий нож: имнульс %.1f%% за 10 свечей (--knife-pct)", q.DropPct))
+		}
+		if cfg.PeakPct > 0 && q.DropPct >= cfg.PeakPct {
+			reasons = append(reasons, fmt.Sprintf("покупка вершины: имнульс +%.1f%% за 10 свечей (--peak-pct)", q.DropPct))
+		}
+		if cfg.MaxVol > 0 && q.Volatility > cfg.MaxVol*100 {
+			reasons = append(reasons, fmt.Sprintf("волатильность %.1f%% выше порога %.0f%% (--max-vol)", q.Volatility, cfg.MaxVol*100))
+		}
+	} else {
+		// Шорт: продажа без позиции при включённой марже.
+		if !cfg.Short {
+			reasons = append(reasons, "шорты выключены (нужен --short)")
+		}
+		if q.Score >= 0 {
+			reasons = append(reasons, fmt.Sprintf("балл %.2f ≥ 0 — нет довода для шорта (нужен отрицательный)", q.Score))
+		}
+		if q.ShortBudget <= 0 {
+			reasons = append(reasons, "шорт недоступен")
+		}
+		if cfg.AvoidSideways && q.Regime == "боковик" {
+			reasons = append(reasons, "рынок в боковике — направленности нет (--avoid-sideways)")
+		}
+		if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && -q.Score < cfg.RangeMinScore {
+			reasons = append(reasons, fmt.Sprintf("боковик: |балл| %.2f ниже повышенного порога %.2f", -q.Score, cfg.RangeMinScore))
+		}
+		if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
+			reasons = append(reasons, fmt.Sprintf("боковик-тренд: трендовая стратегия «%s» во флэте", q.Strategy))
+		}
+		if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore {
+			reasons = append(reasons, fmt.Sprintf("|балл| %.2f < порога входа %.2f (--min-score)", -q.Score, cfg.MinEntryScore))
+		}
+		if cfg.ContradictThr > 0 {
+			if opp := strongestOpposite(q, false); opp >= cfg.ContradictThr {
+				reasons = append(reasons, fmt.Sprintf("конфликт стратегий: противоположный сигнал |балл| %.2f ≥ %.2f (--conflict-thr)", opp, cfg.ContradictThr))
+			}
+		}
+		if cfg.BlockedTickers[q.Ticker] || (eng.ad != nil && eng.ad.blocked(q.Ticker)) {
+			reasons = append(reasons, "тикер заблокирован как устойчиво убыточный")
+		}
+		if cfg.TrendBars > 0 && !q.TrendDown {
+			reasons = append(reasons, fmt.Sprintf("тренд не нисходящий (цена выше SMA(%d)) — (--trend-filter)", cfg.TrendBars))
+		}
+		if cfg.HTFBars > 0 && !q.HTFDown {
+			reasons = append(reasons, "старший таймфрейм не нисходящий (--htf-filter)")
+		}
+		if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+			reasons = append(reasons, fmt.Sprintf("RVOL %.2f ниже порога %.2f (--rvol)", q.RVOL, cfg.RVOLMin))
+		}
+		if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct {
+			reasons = append(reasons, fmt.Sprintf("восходящий нож: имнульс +%.1f%% за 10 свечей (--knife-pct)", q.DropPct))
+		}
+		if cfg.MaxVol > 0 && q.Volatility > cfg.MaxVol*100 {
+			reasons = append(reasons, fmt.Sprintf("волатильность %.1f%% выше порога %.0f%% (--max-vol)", q.Volatility, cfg.MaxVol*100))
+		}
+	}
+
+	// Торговый cooldown (--cooldown): не ре-открывать бумагу чаще этого интервала.
+	if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
+		reasons = append(reasons, fmt.Sprintf("cooldown: с прошлой сделки прошло %v < %v (--cooldown)", now.Sub(lt).Round(time.Second), cfg.Cooldown))
+	}
+
+	// Капитал/размер: бюджета и кратности лоту должно хватить на хоть один лот.
+	lot := 1
+	if eng.br != nil {
+		if l := eng.br.Lot(q.Ticker); l > 0 {
+			lot = l
+		}
+	}
+	budget := free
+	if isBuy && q.BuyBudget > 0 && q.BuyBudget < budget {
+		budget = q.BuyBudget
+	} else if isShort && q.ShortBudget > 0 && q.ShortBudget < budget {
+		budget = q.ShortBudget
+	}
+	if budget <= 0 {
+		reasons = append(reasons, "нет свободного капитала")
+	} else if shares := int(budget/q.Price/float64(lot)) * lot; shares <= 0 {
+		reasons = append(reasons, fmt.Sprintf("бюджета %.0f ₽ меньше лота при цене %.2f — заявка не влезает", budget, q.Price))
+	}
+
+	return len(reasons) == 0, reasons
+}
+
+// marketBreadthUP — доля бумаг выше своего тренда (для подсказки в гейте «широта»).
+func marketBreadthUP(quotes []Quote) float64 {
+	var up, tot int
+	for i := range quotes {
+		q := &quotes[i]
+		if len(q.Indicators) == 0 {
+			continue
+		}
+		tot++
+		if q.TrendOK && !q.TrendDown {
+			up++
+		}
+	}
+	if tot == 0 {
+		return 0
+	}
+	return float64(up) / float64(tot) * 100
 }

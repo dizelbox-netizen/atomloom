@@ -69,7 +69,6 @@ type ledgerPosJSON struct {
 	EntryInd    []float64 `json:"entryInd,omitempty"`
 	EntryVol    float64   `json:"entryVol,omitempty"`
 	EntryRegime string    `json:"entryRegime,omitempty"`
-	EntryNews   []float64 `json:"entryNews,omitempty"`
 	// Показатели-фильтры на момент входа (см. trades.Trade) — переживают рестарт.
 	EntryRvol    float64 `json:"entryRvol,omitempty"`
 	EntryDrop    float64 `json:"entryDrop,omitempty"`

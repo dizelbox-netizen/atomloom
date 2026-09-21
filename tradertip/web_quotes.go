@@ -68,14 +68,12 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 
 	// Применяем смещения самообучаемой модели сделок и новостного фона к котировкам
 	// (те же методы, что движок зовёт в Cycle), чтобы карточки дашборда показывали
-	// реальную оценку «Нейросеть сделок / новостной фон», а не фиксированный +0.00.
+	// реальную оценку «Нейросеть сделок», а не фиксированный +0.00.
 	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	if d.eng != nil {
 		d.eng.applyModelToQuotes(quotes, time.Now())
-		d.eng.applyNewsToQuotes(quotes)
 	} else {
 		applyDashboardModelToQuotes(quotes, time.Now(), d.modelAnalyzer(), shortOn)
-		applyDashboardNewsToQuotes(quotes, d.newsAnalyzer())
 	}
 
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и

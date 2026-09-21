@@ -1,21 +1,19 @@
 // Режим аудита (--audit): прогоняет реальные данные за настраиваемый период через
-// все 4 блока программы по наиболее ликвидным бумагам, проверяет корректность
-// вычислений рекомендаций и самообучения нейросетей, формирует отчёт (markdown).
+// блоки программы по наиболее ликвидным бумагам, проверяет корректность вычислений
+// рекомендаций и самообучения нейросети сделок, формирует отчёт (markdown).
 //
 // Что делает:
 //  1. Скачивает свечи MOEX по встроенному списку бумаг за заданное число дней.
 //  2. Отбирает топ-N по обороту (volume×close) — проверка «реальности» данных.
 //  3. Блок 1 (рекомендации): считает композитный балл/сигнал и вектор индикаторов.
 //  4. Формирует историю закрытых сделок синтетическим прогоном правил движка.
-//  5. Блок 2 (модель сделок) и Блок 4 (новостная сеть) обучаются на этих сделках.
-//  6. Блок 3 (индексатор) — реальный сбор новостей из агрегаторов.
+//  5. Блок 2 (модель сделок) обучается на этих сделках.
 package main
 
 import (
 	"context"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -24,7 +22,6 @@ import (
 	"tradertip/internal/datacenter"
 	"tradertip/internal/model"
 	"tradertip/internal/moex"
-	"tradertip/internal/news"
 	"tradertip/internal/regime"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -69,7 +66,7 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	// 3. Блок 1 — рекомендации набора стратегий по каждой бумаге (OR).
 	quotes := make([]Quote, 0, len(auditStocks))
 	buy, sell, hold := 0, 0, 0
-	var nanCnt [4]int // сколько бумаг с некорректным (NaN/вне диапазона) значение
+	var nanCnt [2]int // сколько бумаг с некорректным (NaN/вне диапазона) значение
 	for _, as := range auditStocks {
 		q := baseQuote(set, as.s, as.candles, 0.002, 0.002, 0, 0, nil, 0, strategy.MTFCandles{})
 		if q.Error != "" {
@@ -106,14 +103,6 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	rep.AddLinef("Блок 2 (модель по истории сделок): обучена на %d сделках; проблем с Bias: %d.",
 		an.Info(nil).Trades, modelIssues)
 
-	// Блок 3 + 4 — индексатор и новостная сеть.
-	nan := buildNewsAnalyzer(auditStocks)
-	newsStats := auditNews(nan, allTrades)
-	rep.AddLinef("Блок 3 (индексатор): собрано новостей %d, источников %d.", newsStats.total, newsStats.sources)
-	newsBiases, newsIssues := auditNewsBias(nan, quotes, allTrades)
-	nanCnt[2] = newsIssues
-	rep.AddLinef("Блок 4 (новостная сеть): обучена на %d сделках; проблем с Bias: %d.", newsStats.trained, newsIssues)
-
 	// Агрегаты для анализа (используются и в сводке, и в отчёте).
 	rep.Buy, rep.Sell, rep.Hold = buy, sell, hold
 	rep.TradeCount = len(allTrades)
@@ -124,23 +113,16 @@ func runAudit(reportPath string, days, topN, interval int) int {
 			rep.ModelNeg++
 		}
 	}
-	for _, b := range newsBiases {
-		if b > 0 {
-			rep.NewsPos++
-		} else if b < 0 {
-			rep.NewsNeg++
-		}
-	}
 
 	// Сводная таблица по бумагам.
 	rep.TableHeader()
 	for i := range quotes {
 		q := &quotes[i]
-		rep.TableRow(q, modelBiases[q.Ticker], newsBiases[q.Ticker])
+		rep.TableRow(q, modelBiases[q.Ticker])
 	}
 
 	rep.AddSection("Итоги и замечания")
-	rep.AddLinef("Некорректных значений: блок1=%d, блок2=%d, блок3/4=%d.", nanCnt[0], nanCnt[1], nanCnt[2])
+	rep.AddLinef("Некорректных значений: блок1=%d, блок2=%d.", nanCnt[0], nanCnt[1])
 	rep.AddLinef("Время прогона: %s. Отчёт: %s.", time.Since(start).Round(time.Millisecond), reportPath)
 
 	rep.Print()
@@ -361,73 +343,6 @@ func biasModel(an *model.Analyzer, q Quote) (float64, bool) {
 	return b, true
 }
 
-// buildNewsAnalyzer собирает анализатор новостного фона (без хранилища/персистенции —
-// всё в памяти, чтобы аудит не трогал пользовательские newsdata/ и веса сети).
-func buildNewsAnalyzer(auditStocks []auditStock) *news.Analyzer {
-	listed := make([]news.ListedStock, 0, len(auditStocks))
-	for _, as := range auditStocks {
-		listed = append(listed, news.ListedStock{Ticker: as.s.Ticker, Name: as.s.Name, Sector: as.s.Sector})
-	}
-	cfg := news.DefaultConfig()
-	nan, err := news.NewAnalyzer(nil, news.NewMapper(listed), cfg, "")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "аудит: новостной анализатор: %v\n", err)
-		return nil
-	}
-	return nan
-}
-
-// auditNewsState — итоги блока 3 и 4.
-type auditNewsState struct {
-	total   int // собрано новостей
-	sources int // источников с новостями
-	trained int // обучающих сделок для сети
-}
-
-// auditNews запускает индексатор (реальный сбор) и самообучает новостную сеть на
-// синтетических сделках недели. Возвращает статистику блока 3 и 4.
-func auditNews(nan *news.Analyzer, all []trades.Trade) auditNewsState {
-	st := auditNewsState{}
-	if nan == nil {
-		return st
-	}
-	// Блок 3: индексатор — реальная выборка из агрегаторов (при доступности сети).
-	httpClient := &http.Client{Timeout: 15 * time.Second}
-	nan.Refresh(context.Background(), httpClient)
-	inf := nan.Info(all)
-	for _, s := range inf.Sources {
-		st.sources++
-		st.total += s.Count
-	}
-	// Блок 4: самообучение сети на сделках недели.
-	for _, t := range all {
-		// Фиксируем новостной фон на входные признаки (момент рекомендации).
-		f := nan.Features(t.Ticker)
-		t.NewsInd = nan.FeaturesInd(f)
-		nan.Learn(t, news.FeaturesFromInd(t.NewsInd))
-		st.trained++
-	}
-	return st
-}
-
-// auditNewsBias возвращает потикерные новостные смещения и число проблем (NaN/диапазон).
-func auditNewsBias(nan *news.Analyzer, quotes []Quote, all []trades.Trade) (map[string]float64, int) {
-	biases := make(map[string]float64, len(quotes))
-	if nan == nil {
-		return biases, 0
-	}
-	issues := 0
-	for _, q := range quotes {
-		b := nan.Bias(q.Ticker)
-		if math.IsNaN(b) || b < -1 || b > 1 {
-			issues++
-			b = 0
-		}
-		biases[q.Ticker] = b
-	}
-	return biases, issues
-}
-
 // ---------------- отчёт ----------------
 
 // auditReport накапливает строки отчёта и умеет печатать их и писать в файл.
@@ -441,8 +356,6 @@ type auditReport struct {
 	TradeCount      int
 	ModelPos        int // бумаг с положительным смещением модели
 	ModelNeg        int // бумаг с отрицательным смещением модели
-	NewsPos         int
-	NewsNeg         int
 
 	// Параметры прогона (для отчёта).
 	PeriodDays int
@@ -465,19 +378,19 @@ func (r *auditReport) AddSection(title string) {
 func (r *auditReport) TableHeader() {
 	r.AddSection(fmt.Sprintf("Сводная таблица по бумагам (топ-%d по обороту)", r.TopN))
 	r.table = append(r.table, []string{
-		"Тикер", "Название", "Цена", "Балл", "Сигнал", "Bias модель", "Bias новостей",
+		"Тикер", "Название", "Цена", "Балл", "Сигнал", "Bias модель",
 	})
-	r.lines = append(r.lines, "| Тикер | Название | Цена | Балл | Сигнал | Bias модель | Bias новостей |")
-	r.lines = append(r.lines, "|---|---|---|---|---|---|---|")
+	r.lines = append(r.lines, "| Тикер | Название | Цена | Балл | Сигнал | Bias модель |")
+	r.lines = append(r.lines, "|---|---|---|---|---|---|")
 }
 
-func (r *auditReport) TableRow(q *Quote, bm, bn float64) {
+func (r *auditReport) TableRow(q *Quote, bm float64) {
 	priceFormat := "%.2f"
 	if q.Price > 0 && q.Price < 1 {
 		priceFormat = "%.4f" // копеечные бумаги не должны отображаться как 0.00
 	}
-	r.lines = append(r.lines, fmt.Sprintf("| %s | %s | "+priceFormat+" | %+.2f | %s | %+.3f | %+.3f |",
-		q.Ticker, q.Name, q.Price, q.Score, q.Raw, bm, bn))
+	r.lines = append(r.lines, fmt.Sprintf("| %s | %s | "+priceFormat+" | %+.2f | %s | %+.3f |",
+		q.Ticker, q.Name, q.Price, q.Score, q.Raw, bm))
 }
 
 // Print выводит отчёт в stdout.
@@ -498,9 +411,8 @@ func (r *auditReport) Write(path string) {
 	sb.WriteString(fmt.Sprintf(
 		"# Аудит tradertip: реальные данные за %d дней по %d ликвидным акциям\n\n",
 		r.PeriodDays, r.TopN))
-	sb.WriteString("Прогон всех 4 блоков (рекомендации композита, модель сделок, индексатор " +
-		"новостей, новостная нейросеть) на реальных котировках MOEX, " +
-		"проверка корректности вычислений рекомендаций и самообучения обеих нейросетей.\n\n")
+	sb.WriteString("Прогон блоков (рекомендации композита, модель сделок) на реальных котировках " +
+		"MOEX, проверка корректности вычислений рекомендаций и самообучения нейросети сделок.\n\n")
 	sb.WriteString(r.methodology())
 	sb.WriteString("## Ход прогона\n\n")
 	for _, l := range r.lines {
@@ -520,11 +432,6 @@ func (r *auditReport) Write(path string) {
 		"- Блок 2 (модель сделок): обучающих сделок %d; смещение модели различает бумаги "+
 			"(положительных %d, отрицательных %d) — опыт по тикерам разделяется.\n",
 		r.TradeCount, r.ModelPos, r.ModelNeg))
-	sb.WriteString(fmt.Sprintf(
-		"- Блок 4 (новостная сеть): смещение почти единообразно (положительных %d, отрицательных %d): "+
-			"по большинству бумаг нет узко-тикерных новостей в период, сеть учит в основном общий "+
-			"(рыночный) фон. Ограничение новостного канала, не ошибка расчёта.\n",
-		r.NewsPos, r.NewsNeg))
 	sb.WriteString("\n## Найденные и исправленные в ходе аудита проблемы\n\n")
 	sb.WriteString(r.findings())
 	sb.WriteString("\n## Как повторить\n\n```bash\ngo run . --audit --audit-days ")
@@ -554,12 +461,8 @@ func (r *auditReport) methodology() string {
 - **Блок 2** — model.Analyzer: статистика по тикерам + нейросеть MLP. Признаки — вектор из 14
   значений индикаторов на **моменте входа** в позицию. Обучается на закрытых сделках
   (Learn/Rebuild), смещение Score += 0.2*Bias (в движке).
-- **Блок 3** — news.Analyzer: индексатор, собирает RSS-агрегаторы (РФ/СНГ/мир 80/10/10),
-  классифицирует по тикерам/отраслям, считает взвешенную тональность.
-- **Блок 4** — новостная нейросеть newsMLP (4→8→1): учится на исходе закрытых сделок,
-  смещение Score += 0.15*Bias. Признаки новостного фона фиксируются на **моменте входа**.
 - **Самообучение**: реальных бумажных сделок в программе может не быть, поэтому для проверки
-  обеих нейросетей история сделок формируется **синтетическим прогоном правил движка** по тем же
+  нейросети сделок история сделок формируется **синтетическим прогоном правил движка** по тем же
   реальным котировкам (вход при Score ≥ BuyThr, выход при продаже/горизонте). Индикаторы в
   симуляции считаются по ограниченному окну (simWindow), чтобы прогон полгода/100 бумаг не был
   квадратично дорогим.
@@ -572,19 +475,6 @@ func (r *auditReport) findings() string {
 	return `1. **NaN в композите ломал WEB (/api/quotes)** — при короткой истории часть индикаторов
    давала NaN, и json.Marshal отказывался сериализовать ответ. Исправлено: guard
    len < need() + санитайзер finite() (все компоненты в [-1,1]); добавлен регрессионный тест.
-2. **internal/news — панель Info занижала тональность**: усреднение шло на число статей,
-   а не на сумму весов региона и свежести (как fold/Bias). Исправлено — панель совпадает с
-   фактическим смещением.
-3. **internal/news — ложные срабатывания коротких корней**: «российский рынок» считался
-   позитивом из-за стема «+рос» (Россия ≠ рост). Исправлено — префиксный матч только для стемов
-   длиной не менее 4 символов (по рунам); добавлен тест.
-4. **internal/news — мёртвая запись лексикона «+дешевеет?»** содержала знак вопроса, никогда
-   не совпадавший ни с одним словом. Удалена.
-5. **internal/news — неограниченный рост дедупликации seen**: введён порог maxSeen с
-   пересборкой из текущего окна свежих новостей.
-6. **Новостная сеть обучалась на фоне «закрытия», а не «входа»** — признаки новостей на момент
-   входа фиксируются в сделке (Trade.NewsInd) и используются для Learn/Accuracy (по аналогии
-   с вектором индикаторов входа в модели сделок).
 
 Кроме того, добавлен сам **режим --audit** (audit.go), на котором и построен этот отчёт.
 

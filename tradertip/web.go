@@ -13,10 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"tradertip/internal/ai"
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
-	"tradertip/internal/news"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
 )
@@ -118,16 +116,12 @@ type dashboard struct {
 	pf         *Portfolio
 
 	// Брокер, журнал и движок автоторговли (nil, если автоторговля не включена).
-	br    broker.Broker
-	jn    *broker.Journal
-	eng   *Engine
-	tr    *trades.Store // хранилище сделок запущенного аккаунта для «Аналитики» (nil — недоступна)
-	allTr *trades.Store // хранилище сделок ВСЕХ аккаунтов для обучения модели (nil — fallback на tr)
-	// Анализатор новостного фона (nil — выключен); нужен и без --trade, поэтому
-	// хранится на дашборде напрямую.
-	newsAn  *news.Analyzer
+	br      broker.Broker
+	jn      *broker.Journal
+	eng     *Engine
+	tr      *trades.Store // хранилище сделок запущенного аккаунта для «Аналитики» (nil — недоступна)
+	allTr   *trades.Store // хранилище сделок ВСЕХ аккаунтов для обучения модели (nil — fallback на tr)
 	modelAn *model.Analyzer
-	aiSvc   *ai.Service
 
 	account string // идентификатор счёта --account, с которым работает программа
 
@@ -200,9 +194,6 @@ func (d *dashboard) SetSnapshotPath(path string) { d.snapPath = path }
 // SetModel подключает самообучаемый анализатор сделок напрямую. Это нужно и в
 // web-режиме без --trade: анализатор создается по --model, но движка в этом режиме нет.
 func (d *dashboard) SetModel(an *model.Analyzer) { d.modelAn = an }
-
-// SetAI подключает Торговый ИИ-Модуль к дашборду.
-func (d *dashboard) SetAI(svc *ai.Service) { d.aiSvc = svc }
 
 // SetHistoryClient подключает отдельный клиент для /api/history (не конкурирующий
 // за rate-limiter с циклом опроса). nil — история ходит через основной d.client.
@@ -333,9 +324,6 @@ func (d *dashboard) SetTradesStore(s *trades.Store) { d.tr = s }
 
 func (d *dashboard) SetAllTradesStore(s *trades.Store) { d.allTr = s }
 
-// SetNewsAnalyzer подключает анализатор новостного фона (для блока «Новостной фон»).
-func (d *dashboard) SetNewsAnalyzer(n *news.Analyzer) { d.newsAn = n }
-
 func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -369,10 +357,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/analytics", d.apiAnalyticsHandler)
 	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)
 	mux.HandleFunc("/api/model", d.apiModelHandler)
-	mux.HandleFunc("/api/ai", d.apiAIHandler)
-	mux.HandleFunc("/api/ai/train", d.apiAITrainHandler)
 	mux.HandleFunc("/api/model/learn", d.apiModelLearnHandler)
-	mux.HandleFunc("/api/news", d.apiNewsHandler)
 	mux.HandleFunc("/api/quotes", d.apiQuotesHandler)
 	mux.HandleFunc("/api/portfolio", d.apiPortfolioHandler)
 	mux.HandleFunc("/api/history", d.apiHistoryHandler)

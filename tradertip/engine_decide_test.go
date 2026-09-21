@@ -866,15 +866,15 @@ func TestDecideMaxVolDisabled(t *testing.T) {
 
 func TestQuoteTraceDesc(t *testing.T) {
 	// Детальный лог рекомендации показывает цепочку «индикаторы → нейросеть →
-	// новости → адаптация → итог» с вкладом каждого этапа.
+	// адаптация → итог» с вкладом каждого этапа.
 	q := Quote{
 		Ticker: "SBER", Price: 200, Score: 0.50, Raw: strategy.Buy, Signal: strategy.Buy,
-		traceSignal: strategy.Buy, traceScore: 0.50, traceModel: 0.10, traceNews: -0.05,
+		traceSignal: strategy.Buy, traceScore: 0.50, traceModel: 0.10,
 	}
 	s := q.traceDesc(strategy.Buy)
 	for _, want := range []string{
-		"1)стратегии", "2)нейросеть сделок", "3)новостная сеть",
-		"4)адаптация", "итог: ПОКУПАТЬ",
+		"1)стратегии", "2)нейросеть сделок",
+		"3)адаптация", "итог: ПОКУПАТЬ",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("traceDesc не содержит %q: %s", want, s)

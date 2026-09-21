@@ -11,7 +11,6 @@ import (
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
-	"tradertip/internal/news"
 	"tradertip/internal/risk"
 	"tradertip/internal/trades"
 )
@@ -394,7 +393,6 @@ type Engine struct {
 	allTrades     *trades.Store         // хранилище закрытых сделок ВСЕХ аккаунтов (для адаптивных рекомендаций по общей истории), nil → нет
 	adStoreLoaded bool                  // адаптивный контур загружен из хранилища сделок — не перезаписывать его persisted-состоянием при RestoreState
 	model         *model.Analyzer       // самообучаемый анализатор (nil → выключен)
-	news          *news.Analyzer        // анализатор новостного фона (nil → выключен)
 	ledger        map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
 	stops         map[string]float64    // тикер → текущий эффективный стоп (ратчет вверх)
 	shortStops    map[string]float64    // тикер → текущий эффективный стоп шорта (ратчет вниз)
@@ -543,12 +541,6 @@ func (e *Engine) SetDepositBase(d float64) { e.deposit = d }
 
 // Model возвращает самообучаемый анализатор (nil — выключен)
 func (e *Engine) Model() *model.Analyzer { return e.model }
-
-// SetNewsAnalyzer подключает анализатор новостного фона (nil — выключен)
-func (e *Engine) SetNewsAnalyzer(n *news.Analyzer) { e.news = n }
-
-// NewsAnalyzer возвращает анализатор новостного фона (nil — выключен)
-func (e *Engine) NewsAnalyzer() *news.Analyzer { return e.news }
 
 // ledgerPos — средневзвешенная позиция движка для расчёта реализованного P/L.
 

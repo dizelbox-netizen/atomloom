@@ -26,7 +26,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -35,7 +34,6 @@ import (
 	"sync"
 	"time"
 
-	"tradertip/internal/ai"
 	"tradertip/internal/backtest"
 	"tradertip/internal/broker"
 	"tradertip/internal/datacenter"
@@ -43,7 +41,6 @@ import (
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
 	"tradertip/internal/moex"
-	"tradertip/internal/news"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -58,7 +55,7 @@ const (
 )
 
 func main() {
-	interval := flag.Int("interval", 60, "интервал свечи в минутах (1-5-10 — внутридневной, 60 — часовой, 1440 — дневной). МОЕХ нативно отдаёт 1/10/60/1440; 5-мин и другие внутридневные агрегируются из 1-минутных")
+	interval := flag.Int("interval", 5, "интервал свечи в минутах (1-5-10 — внутридневной, 60 — часовой, 1440 — дневной). МОЕХ нативно отдаёт 1/10/60/1440; 5-мин и другие внутридневные агрегируются из 1-минутных")
 	refresh := flag.Int("refresh", 5, "период опроса в секундах (пересчёт рекомендаций)")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
 	backtestFlag := flag.Bool("backtest", false, "прогнать бэктест по загруженным свечам и показать метрики")
@@ -100,23 +97,9 @@ func main() {
 	advBlockWR := flag.Float64("adv-block-wr", 0.35, "блокировать тикер, если его Win Rate ниже этого значения (0 — выключено)")
 	advMinTrades := flag.Int("adv-min-trades", 10, "мин. число УБЫТОЧНЫХ закрытых сделок тикера, чтобы блокировать его как устойчиво убыточный (лимит считается по сливам, а не по общему числу сделок)")
 
-	// 🧠 Торговый ИИ-Модуль: реальные рыночные снимки, hindsight-разметка и обучение.
-	aiFlag := flag.Bool("ai", false, "включить Торговый ИИ-Модуль (сбор stockdata, post-market обучение, рекомендации)")
-	aiDataDir := flag.String("ai-data", "stockdata", "каталог ИИ-модуля: stockdata/ГГГГ/ММ/ДД/TICKER.json")
-	aiConfigPath := flag.String("ai-config", "", "конфиг ИИ-модуля (пусто → stockdata/ai.json)")
-	aiBackfillDays := flag.Int("ai-backfill", 0, "историческая загрузка N дней перед запуском/обучением (например 365)")
-	aiTrainOnly := flag.Bool("ai-train-only", false, "выполнить разметку/обучение и завершиться (для cron)")
-	aiBackfillPause := flag.Duration("ai-backfill-pause", 300*time.Millisecond, "пауза между бумагами при исторической загрузке")
-
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
 	modelFlag := flag.Bool("model", true, "включить самообучаемый анализатор истории сделок (нейросеть)")
-
-	// 📰 Анализатор новостного фона (РФ 80% / СНГ 10% / мир 10%).
-	newsFlag := flag.Bool("news", true, "включить анализатор новостного фона (смещение к рекомендациям)")
-	newsIndexFlag := flag.Bool("news-index", true, "включить индексатор новостей — сбор из агрегаторов (обычно одного запуска достаточно — в остальных укажите --news-index=false)")
-	newsdataDir := flag.String("newsdata", "newsdata", "каталог хранения новостей и весов сети (newsdata/ГГГГ/ММ/ДД.json)")
-	newsSources := flag.String("news-sources", "newsdata/sources.json", "файл конфигурации источников-агрегаторов")
 
 	// 🔒 Блок рисков.
 	riskPerTrade := flag.Float64("risk-per-trade", 0.008, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
@@ -148,9 +131,9 @@ func main() {
 	// RangeFactor раз и требуют балл не ниже RangeMinScore. По живым данным боковик убыточен.
 	rangeGuard := flag.Bool("range-guard", true, "в режиме «боковик» резать размер входа и требовать выше порог балла")
 	rangeFactor := flag.Float64("range-factor", 0.4, "множитель размера входа в режиме «боковик» (0.4 = 40 %); 0 — не входить вовсе")
-	rangeMinScore := flag.Float64("range-min-score", 0.65, "повышенный порог балла композита для входа в режиме «боковик» (0 — не повышать)")
+	rangeMinScore := flag.Float64("range-min-score", 0.50, "повышенный порог балла композита для входа в режиме «боковик» (0 — не повышать)")
 	sidewaysTrendVeto := flag.Bool("sideways-trend-veto", true, "в режиме «боковик» не открывать входы ТРЕНДОВЫХ стратегий (моментум/объёмы/фибоначчи/пробой-ретест/пивот/отскок-тренд): во флэте они дают ложные пробои; контртрендовые (отскок-уровень, ложный-пробой, канал, паттерны) остаются")
-	lastEntryMinute := flag.Int("last-entry", 930, "дедлайн НОВЫХ входов — минуты от 0:00 МСК (930 = 15:30); после него новые лонг/шорт не открываются, чтобы не уходить «жёстким резом» к закрытию; 0 — выключено")
+	lastEntryMinute := flag.Int("last-entry", 0, "дедлайн НОВЫХ входов — минуты от 0:00 МСК (930 = 15:30); после него новые лонг/шорт не открываются, чтобы не уходить «жёстким резом» к закрытию; 0 — выключено (по умолчанию правило отключено)")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
 	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
 	minPositionRub := flag.Float64("min-position-rub", 1000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
@@ -195,7 +178,7 @@ func main() {
 	oscVetoThr := flag.Float64("osc-veto-thr", 0.6, "порог силы защитного вето осциллятора (0..1): блок входа, если осциллятор отклонился против направления на |балл| >= порог")
 	// 🎯 Состав набора стратегий: по умолчанию включены все; --strategy — только
 	// перечисленные, --no-strategy — исключить (имена см. в логе на старте).
-	strategyInclude := flag.String("strategy", "композит,пробой-ретест,моментум", "включить ТОЛЬКО перечисленные стратегии набора (через запятую; имена: композит, пробой-ретест, отскок-уровень, ложный-пробой, канал, паттерны, объёмы, фибоначчи, пивот, отскок-тренд). По умолчанию только трендовые — контртрендовые (паттерны, канал, отскок-уровень, ложный-пробой, фибоначчи, пивот) отключены, потому что на падающем рынке они «ловят падающие ножи»")
+	strategyInclude := flag.String("strategy", "", "включить ТОЛЬКО перечисленные стратегии набора (через запятую; имена: композит, пробой-ретест, отскок-уровень, ложный-пробой, канал, паттерны, объёмы, фибоначчи, пивот, отскок-тренд). По умолчанию только трендовые — контртрендовые (паттерны, канал, отскок-уровень, ложный-пробой, фибоначчи, пивот) отключены, потому что на падающем рынке они «ловят падающие ножи»")
 	strategyExclude := flag.String("no-strategy", "", "исключить перечисленные стратегии из набора (через запятую)")
 	// 💰 Топ-N ротация, ребаланс и RVOL-подтверждение (Trade Ideas/Scanz/TrendSpider).
 	maxPositions := flag.Int("max-positions", 0, "лимит одновременных длинных позиций (топ-N по силе); 0 — без ограничения")
@@ -622,42 +605,6 @@ func main() {
 		}
 	}
 
-	// 📰 Анализатор новостного фона (фоновый процесс): собирает новости с агрегаторов
-	// РФ/СНГ/мир, сопоставляет с бумагами/отраслями/рынком и даёт смещение рекомендациям.
-	var nan *news.Analyzer
-	if *newsFlag {
-		newsStore, nerr := news.NewStore(*newsdataDir)
-		if nerr != nil {
-			fmt.Fprintln(os.Stderr, nerr)
-			os.Exit(1)
-		}
-		cfg, nerr := news.LoadConfig(*newsSources)
-		if nerr != nil {
-			fmt.Fprintln(os.Stderr, nerr)
-			os.Exit(1)
-		}
-		mapper := news.NewMapper(toListedStocks(stocks))
-		nan, nerr = news.NewAnalyzer(newsStore, mapper, cfg, filepath.Join(*newsdataDir, "net.json"))
-		if nerr != nil {
-			fmt.Fprintln(os.Stderr, nerr)
-			os.Exit(1)
-		}
-		rf, _ := news.RegionWeights(cfg)
-		fmt.Fprintf(os.Stderr, "Анализатор новостного фона включён (РФ %.0f%% / СНГ %.0f%% / мир %.0f%%).\n",
-			rf["ru"]*100, rf["cis"]*100, rf["world"]*100)
-		httpClient := &http.Client{Timeout: 15 * time.Second}
-		if *newsIndexFlag {
-			// Индексатор: качает новости из агрегаторов и пишет в newsdata/.
-			// Обычно достаточно одного такого запуска (одного инстанса).
-			fmt.Fprintf(os.Stderr, "Индексатор новостей включён: сбор новостей из агрегаторов.\n")
-			go newsLoop(ctx, nan, httpClient)
-		} else {
-			// Только анализ: периодически перечитываем newsdata/, собранное
-			// индексатором в другом запуске (без обращения к сети).
-			go newsReloadLoop(ctx, nan)
-		}
-	}
-
 	// 🔁 Контур адаптивной обратной связи (рефлексия): создаётся один раз и может
 	// подключаться и в дашборд-режиме, и в консольном автотрейдере.
 	var ad *adaptive
@@ -665,89 +612,6 @@ func main() {
 		ad = NewAdaptive(adaptiveConfig{Streak: *advStreak, Scale: *advScale, BlockWR: *advBlockWR, MinTrades: *advMinTrades})
 		if !ad.Enabled() {
 			ad = nil
-		}
-	}
-
-	// 🧠 Инициализация ИИ-модуля.
-	// По умолчанию конфиг ИИ хранится вместе с его данными: stockdata/ai.json.
-	if *aiConfigPath == "" {
-		*aiConfigPath = filepath.Join(*aiDataDir, "ai.json")
-	}
-	var aiSvc *ai.Service
-	if *aiFlag || *aiTrainOnly || *aiBackfillDays > 0 {
-		// ИИ-цикл не должен делить rate-limiter с основным дашбордом: иначе при
-		// большом списке бумаг он забирает все запросы и UI остаётся в «загрузке».
-		aiSource := src
-		if _, isMOEX := src.(*moex.Client); isMOEX {
-			aiSource = moex.NewResilient(20*time.Second,
-				datacenter.RetryOpts{Attempts: *retries, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second},
-				math.Max(1, *rps/4))
-		}
-		aiSvc, err = ai.NewService(*aiDataDir, *aiConfigPath, ai.Config{CandleInterval: *interval})
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		if len(aiSvc.Config().Tickers) == 0 {
-			tickers := make([]string, 0, len(stocks))
-			for _, x := range stocks {
-				tickers = append(tickers, x.Ticker)
-			}
-			svc := aiSvc
-			svc.SetTickers(tickers)
-		}
-		// «Торговый ИИ-Модуль» как 12-я strategy набора: его BUY/SELL (с уверенностью)
-		// участвуют в OR-агрегации рекомендации к покупке/продаже. Провайдер вешается на
-		// общий *strategy.Set (ind), чтобы сигнал был виден и движку, и дашборду.
-		ind.SetAIProvider(func(ticker string) strategy.Result {
-			rec := aiSvc.Recommend(ticker, time.Now())
-			if rec.ID == "" {
-				return strategy.Result{Name: "ai", Signal: strategy.Hold}
-			}
-			r := strategy.Result{
-				Name:   "ai",
-				Detail: fmt.Sprintf("ИИ-модуль %s (уверенность %.0f%%)", rec.Action, rec.Confidence*100),
-			}
-			switch rec.Action {
-			case "BUY":
-				r.Signal, r.Score, r.Fired = strategy.Buy, rec.Confidence, true
-			case "SELL":
-				r.Signal, r.Score, r.Fired = strategy.Sell, -rec.Confidence, true
-			}
-			return r
-		})
-		aiLoopStarted := false
-		if *aiBackfillDays > 0 {
-			// В интерактивных режимах backfill/обучение не блокирует запуск UI:
-			// дашборд начинает отвечать сразу, а ИИ работает в фоне.
-			if wantDash || *guiFlag || *tradeFlag {
-				go func() {
-					if err := aiBackfillAndTrain(ctx, aiSource, stocks, aiSvc, *aiBackfillDays, *interval, *spreadPct, *aiBackfillPause); err != nil {
-						log.Printf("[ai-backfill] завершено с ошибкой: %v", err)
-						return
-					}
-					runAILoop(ctx, aiSource, stocks, aiSvc, *interval, *refresh, *spreadPct)
-				}()
-				aiLoopStarted = true
-			} else if err := aiBackfillAndTrain(ctx, aiSource, stocks, aiSvc, *aiBackfillDays, *interval, *spreadPct, *aiBackfillPause); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-		} else if *aiTrainOnly {
-			if _, err := aiSvc.LabelAll(ctx); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			if _, err := aiSvc.Train(ctx); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			return
-		}
-		// ИИ-цикл запускаем только в интерактивных/торговых режимах. В бэктестах,
-		// walk-forward и sweep он создал бы лишний сетевой/файловый шум и исказил бы замеры.
-		if !aiLoopStarted && (*webFlag || *guiFlag || *tradeFlag) {
-			go runAILoop(ctx, aiSource, stocks, aiSvc, *interval, *refresh, *spreadPct)
 		}
 	}
 
@@ -837,15 +701,6 @@ func main() {
 	if *modelFlag && an != nil {
 		onFlags = append(onFlags, "самообучаемый анализатор сделок")
 	}
-	if aiSvc != nil {
-		onFlags = append(onFlags, "Торговый ИИ-Модуль")
-	}
-	if *newsFlag && nan != nil {
-		onFlags = append(onFlags, "анализатор новостного фона")
-	}
-	if *newsIndexFlag && nan != nil {
-		onFlags = append(onFlags, "индексатор новостей (сбор)")
-	}
 	if *sandbox && *brokerKind == "tinkoff" {
 		onFlags = append(onFlags, "песочница")
 	}
@@ -874,7 +729,6 @@ func main() {
 			eng.SetAllTradesStore(allTS)
 			eng.SetAdaptive(ad)
 			eng.SetModel(an)
-			eng.SetNewsAnalyzer(nan)
 			eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 			if pf != nil {
 				eng.SetDepositBase(pf.GetDeposit())
@@ -900,9 +754,7 @@ func main() {
 		d := newDashboard(stocks, src, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
-		d.SetNewsAnalyzer(nan)
 		d.SetModel(an)
-		d.SetAI(aiSvc)
 		// Отдельный источник для графика истории: для MOEX — свежий клиент, не делящий
 		// rate-limiter с циклом опроса (иначе /api/history «голодает»); для Т-Инвестиций —
 		// тот же брокерский источник.
@@ -936,7 +788,6 @@ func main() {
 		eng.SetAllTradesStore(allTS)
 		eng.SetAdaptive(ad)
 		eng.SetModel(an)
-		eng.SetNewsAnalyzer(nan)
 		eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 		if pf != nil {
 			eng.SetDepositBase(pf.GetDeposit())

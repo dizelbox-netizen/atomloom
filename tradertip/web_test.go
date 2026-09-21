@@ -126,23 +126,41 @@ func TestMarketSummaryJSON(t *testing.T) {
 }
 
 func TestPrepListReadyBuy(t *testing.T) {
-	q := mq("SBER", strategy.Buy, 0.8)
-	prep := prepList([]Quote{q}, 100_000, nil, time.Now())
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	q := mq("SBER", strategy.Buy, 0.8) // Score 0.8, BuyBudget 5000, лот 1 — все гейты проходимы
+	prep := prepList([]Quote{q}, 100_000, eng, time.Now())
 	if len(prep) != 1 {
 		t.Fatalf("ожидали одну строку подготовки, got %d", len(prep))
 	}
 	p := prep[0]
-	if p.Action != "купить" || !p.Ready || p.Stage != "готова" {
-		t.Fatalf("покупка с капиталом должна быть готова, got %+v", p)
+	if p.Action != "купить" || !p.Ready || p.Stage != "готова" || !p.EnterOK {
+		t.Fatalf("покупка с капиталом должна пройти гейты и быть готовa, got %+v", p)
+	}
+	if len(p.Gates) != 0 {
+		t.Fatalf("при прохождении гейтов причины блокировки должны быть пусты, got %v", p.Gates)
+	}
+}
+
+func TestPrepListReadyBuyNoEngine(t *testing.T) {
+	// Движок автоторговли не запущен (нет --trade): рекомендация есть, но заявка НЕ
+	// создастся — блок обязан это показать, а не обманчивую «готова».
+	q := mq("SBER", strategy.Buy, 0.8)
+	p := prepList([]Quote{q}, 100_000, nil, time.Now())[0]
+	if p.Ready || p.EnterOK {
+		t.Fatalf("без движка покупка не должна быть готовa, got %+v", p)
+	}
+	if len(p.Gates) == 0 {
+		t.Fatalf("без движка должна быть причина блокировки, got %+v", p)
 	}
 }
 
 func TestPrepListBuyNoCapital(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	q := mq("SBER", strategy.Buy, 0.8)
 	q.BuyBudget = 0
-	p := prepList([]Quote{q}, 0, nil, time.Now())[0]
-	if p.Ready || p.Stage != "нет свободного капитала" {
-		t.Fatalf("без капитала покупка не готова, got %+v", p)
+	p := prepList([]Quote{q}, 0, eng, time.Now())[0]
+	if p.Ready || p.EnterOK || p.Stage != "нет свободного капитала" {
+		t.Fatalf("без капитала покупка не готова и показывает причину, got %+v", p)
 	}
 }
 
@@ -161,9 +179,10 @@ func TestPrepListBuyHeldAndSell(t *testing.T) {
 }
 
 func TestPrepListShortNotAvailable(t *testing.T) {
+	eng := NewEngine(EngineConfig{Short: true}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	q := mq("LKOH", strategy.Sell, -0.5) // позиции нет, бюджета шорта нет
-	p := prepList([]Quote{q}, 100_000, nil, time.Now())[0]
-	if p.Ready || p.Stage != "шорт недоступен" {
+	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
+	if p.Ready || p.EnterOK || p.Stage != "шорт недоступен" {
 		t.Fatalf("шорт без бюджета не должен быть готов, got %+v", p)
 	}
 }
@@ -226,7 +245,6 @@ func TestPrepListModelAndStrats(t *testing.T) {
 	q.Strategy = "композит"
 	q.traceModel = 0.3
 	q.traceEdge = 0.4
-	q.traceNews = -0.1
 
 	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
 	// Стратегии переносятся «как есть».
@@ -236,10 +254,6 @@ func TestPrepListModelAndStrats(t *testing.T) {
 	// Модель включена → рекомендация по сетапу заполнена из trace-полей.
 	if !p.ModelOn || p.ModelBias != 0.3 || p.ModelEdge != 0.4 {
 		t.Fatalf("оценка модели не заполнена, got %+v", p)
-	}
-	// Новостной блок в этом движке не подключён → фон off, но след новостей не появляется.
-	if p.NewsOn {
-		t.Fatalf("новостной фон не должен быть включён, got %+v", p)
 	}
 }
 
@@ -464,18 +478,24 @@ func TestAPIQuotesRespondsImmediately(t *testing.T) {
 }
 
 func TestWebUICardNesting(t *testing.T) {
-	for _, c := range []struct{ from, to string }{
-		{`id="aiCard"`, `id="modelCard"`},
-		{`id="modelCard"`, `id="newsCard"`},
-	} {
-		a, b := strings.Index(indexHTML, c.from), strings.Index(indexHTML, c.to)
-		if a < 0 || b < 0 || b <= a {
-			t.Fatalf("не найдены карточки: %q %q", c.from, c.to)
+	// Удалённые модули (ИИ-модуль и новостной фон) не должны упоминаться в дашборде.
+	for _, gone := range []string{`id="aiCard"`, `id="newsCard"`, `/api/ai`, `/api/news`} {
+		if strings.Contains(indexHTML, gone) {
+			t.Fatalf("удалённый модуль всё ещё в дашборде: %q", gone)
 		}
-		segment := indexHTML[a:b]
-		if strings.Count(segment, "<div") != strings.Count(segment, "</div>") {
-			t.Fatalf("карточка %s вложена в %s: div не закрыт", c.to, c.from)
-		}
+	}
+	// Карточка модели существует и сбалансирована по <div>.
+	a := strings.Index(indexHTML, `<div class="card shadow-sm mb-4" id="modelCard"`)
+	if a < 0 {
+		t.Fatalf("карточка modelCard не найдена")
+	}
+	next := strings.Index(indexHTML[a:], `<!-- Всплывающий график`)
+	if next < 0 {
+		next = strings.Index(indexHTML[a:], `</main>`)
+	}
+	segment := indexHTML[a : a+next]
+	if strings.Count(segment, "<div") != strings.Count(segment, "</div>") {
+		t.Fatalf("карточка modelCard: div не закрыт")
 	}
 }
 
@@ -523,8 +543,6 @@ func TestDashboardHandlerRoutes(t *testing.T) {
 		{"/api/orders", "application/json", `"status"`},
 		{"/api/market", "application/json", `"prep"`},
 		{"/api/model", "application/json", `"enabled"`},
-		{"/api/news", "application/json", `"enabled"`},
-		{"/api/ai", "application/json", `"enabled"`},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest("GET", c.path, nil)

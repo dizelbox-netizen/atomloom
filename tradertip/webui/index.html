@@ -196,45 +196,6 @@
     </div>
   </div>
 
-  <!-- Торговый ИИ-Модуль -->
-<div class="card shadow-sm mb-4" id="aiCard" hidden>
-  <div class="card-header py-2 d-flex justify-content-between align-items-center">
-    <span class="fw-semibold"><i class="bi bi-robot me-1 text-secondary"></i>Торговый ИИ-Модуль</span>
-    <span class="text-secondary fw-normal small">снимки рынка → hindsight-разметка → BiLSTM → BUY/SELL/HOLD</span>
-  </div>
-  <div class="card-body py-3">
-    <div class="row g-3">
-      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Модуль</div><div class="mval" id="aiEnabled">выключен</div></div></div>
-      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Снимков</div><div class="mval" id="aiSnapshots">0</div></div></div>
-      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Размечено</div><div class="mval" id="aiLabeled">0</div></div></div>
-      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Win rate</div><div class="mval" id="aiWR">—</div></div></div>
-      <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Обратная связь</div><div class="mval" id="aiSamples">0</div></div></div>
-    </div>
-    <div class="d-flex align-items-center gap-3 mt-3">
-      <button id="aiTrainBtn" class="btn btn-dark btn-sm" disabled>Обучить сейчас</button>
-      <span class="small text-secondary" id="aiNote"></span>
-    </div>
-    <div class="col-12 mt-3">
-      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Обучение</div>
-      <div class="mt-1 small" id="aiMeta">—</div>
-    </div>
-  </div>
-  <h3 class="msub mb-0">История обучения (последние прогоны)</h3>
-  <div class="table-responsive">
-    <table class="table tt-table table-sm mb-0">
-      <thead><tr><th>Когда</th><th class="text-end">Эпоха</th><th class="text-end">Train acc</th><th class="text-end">Val acc</th><th class="text-end">Val loss</th><th class="text-end">F1 Buy</th><th class="text-end">F1 Sell</th><th class="text-end">F1 Hold</th><th class="text-end">Примеров</th><th class="text-end">Состав B/S/H</th></tr></thead>
-      <tbody id="aiHistRows"><tr><td colspan="10"><div class="ordempty">Истории ещё нет.</div></td></tr></tbody>
-    </table>
-  </div>
-  <h3 class="msub mb-0">Рекомендации ИИ-модуля</h3>
-  <div class="table-responsive" style="max-height:520px;overflow-y:auto">
-    <table class="table tt-table mb-0">
-      <thead><tr><th>Тикер</th><th>Действие</th><th class="text-end">Вероятность B/S/H</th><th class="text-end">Уверенность</th><th class="text-end">Цена</th><th class="text-end">Ожидание</th><th class="text-end">Реализ. P&amp;L</th><th>Окно</th></tr></thead>
-      <tbody id="aiRows"><tr><td colspan="8"><div class="ordempty">Загрузка…</div></td></tr></tbody>
-    </table>
-  </div>
-</div>
-
   <!-- Машинное обучение -->
   <div class="card shadow-sm mb-4" id="modelCard" hidden>
     <div class="card-header py-2 d-flex justify-content-between align-items-center">
@@ -264,36 +225,6 @@
       </table>
     </div>
     <div class="ordrecent" id="modelNote"></div>
-  </div>
-
-  <!-- Новостной фон -->
-  <div class="card shadow-sm mb-4" id="newsCard" hidden>
-    <div class="card-header py-2">
-      <span class="fw-semibold"><i class="bi bi-newspaper me-1 text-secondary"></i>Новостной фон</span>
-      <span class="text-secondary fw-normal small">новости РФ 80% · СНГ 10% · мир 10% · сопоставляются с бумагами, отраслями и рынком в реальном времени</span>
-    </div>
-    <div class="card-body py-3">
-      <div class="row g-3">
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Анализатор</div><div class="mval" id="nEnabled">выключен</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Проанализировано новостей</div><div class="mval" id="nArticles">0</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">За период</div><div class="mval" id="nPeriod">—</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Общее настроение рынка</div><div class="mval" id="nMarket">—</div></div></div>
-      </div>
-      <div class="small text-secondary mt-3" id="nNote"></div>
-    </div>
-    <h3 class="msub mb-0">Источники (сколько и какие агрегаторы проанализированы)</h3>
-    <div class="ordrecent" id="nSources"></div>
-    <h3 class="msub mb-0">Новостной фон по бумагам (негатив / позитив)</h3>
-    <div class="table-responsive">
-      <table class="table tt-table mb-0">
-        <thead><tr><th>Тикер</th><th>Отрасль</th><th class="text-end">Новостей</th><th class="text-end">Настроение</th><th>Эффект</th></tr></thead>
-        <tbody id="newsRows"><tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr></tbody>
-      </table>
-    </div>
-    <h3 class="msub mb-0">По отраслям</h3>
-    <div class="ordrecent" id="newsSectors"></div>
-    <h3 class="msub mb-0">Последние новости</h3>
-    <div class="ordrecent" id="newsList"></div>
   </div>
 
   <!-- Всплывающий график при наведении на плитку карты -->
@@ -672,7 +603,7 @@ async function loadData(){
     $("#dot").style.background="var(--bs-success)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders(); loadRisk(); loadAdaptive(); loadMarket(); loadModel(); loadNews(); loadAI();
+    loadBrokerStatus(); loadOrders(); loadRisk(); loadAdaptive(); loadMarket(); loadModel();
     renderNav();
   }catch(e){
     $("#dot").style.background="var(--bs-danger)";
@@ -791,6 +722,9 @@ async function loadMarket(){
       const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
       const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
                    : (p.action==="держать"?"":"wait");
+      // В подсказке к «Стадии» — и исходная причина, и все блокирующие гейты входа.
+      let ttp=(p.reason||"").replace(/"/g,"&quot;");
+      if(p.gates&&p.gates.length) ttp += (ttp?" · ":"")+p.gates.join(" · ").replace(/"/g,"&quot;");
       const tr=document.createElement("tr");
       tr.className="prep-row";
       tr.innerHTML =
@@ -801,7 +735,7 @@ async function loadMarket(){
         `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
         `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
         `<td class="text-end">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
-        `<td><span class="stage ${stCls}" title="${(p.reason||"").replace(/"/g,"&quot;")}">${p.stage||"—"}</span></td>`+
+        `<td><span class="stage ${stCls}" title="${ttp}">${p.stage||"—"}</span></td>`+
         `<td class="text-end"><i class="bi bi-chevron-up prep-toggle" data-t=""></i></td>`;
       tb.appendChild(tr);
       // Детали рассчётов по бумаге (стратегии + рекомендации нейросетей) — РАСКРЫТЫ
@@ -846,6 +780,18 @@ function prepDetail(p){
     h += '</div>';
   }
   if(p.strategy) h += `<div class="mt-1 small">сработала: <b>${esc(p.strategy)}</b></div>`;
+  // Гейты нового входа: создалась бы заявка или какая проверка/ограничение её бы
+  // заблокировала (ответ на «почему рекомендация покупать, а заявки нет»).
+  if(p.enterOk !== undefined){
+    if(p.enterOk){
+      h += `<div class="mt-2 small sent-pos"><i class="bi bi-check-circle me-1"></i><b class="fw-semibold">Готовa к заявке:</b> все проверки входа пройдены — при --trade --execute auto заявка была бы создана.</div>`;
+    } else {
+      const gates=p.gates||[];
+      h += `<div class="mt-2 small"><div class="fw-semibold sent-neg"><i class="bi bi-x-circle me-1"></i>Заявка НЕ создалась бы — блокирующие проверки (${gates.length}):</div><ul class="mb-0 ps-3" style="margin-top:2px">`;
+      for(const g of gates){ h += `<li class="sent-neg">${esc(g)}</li>`; }
+      h += `</ul></div>`;
+    }
+  }
   // нейросеть сделок: рекомендация по текущему набору стратегий.
   if(p.modelOn){
     const b=p.modelBias||0, e=p.modelEdge||0;
@@ -858,18 +804,6 @@ function prepDetail(p){
          `<b class="${bc}">${e>=0?"+":""}${e.toFixed(2)}</b> — <span class="${bc}">${bt}</span></div>`;
   } else {
     h += `<div class="mt-2 small text-secondary">Нейросеть сделок выключена (--model)</div>`;
-  }
-  // новостной фон: рекомендация с учётом новостей.
-  if(p.newsOn){
-    const n=p.newsBias||0;
-    const nt = n>0.2 ? "позитивный фон — поддерживает вход"
-            : n<-0.2 ? "негативный фон — против входа"
-            : "нейтральный фон";
-    const nc = n>0.2 ? "sent-pos" : n<-0.2 ? "sent-neg" : "sent-0";
-    h += `<div class="mt-1 small"><span class="fw-semibold">Новости:</span> `+
-         `<b class="${nc}">${n>=0?"+":""}${n.toFixed(2)}</b> — ${nt}</div>`;
-  } else {
-    h += `<div class="mt-1 small text-secondary">Новостной фон выключен (--news)</div>`;
   }
   return h;
 }
@@ -919,178 +853,6 @@ async function loadModel(){
     $("#mEV").textContent="—";
     $("#learnBtn").disabled=true;
     $("#modelNote").textContent="ошибка загрузки /api/model: "+e.message;
-  }
-}
-
-// Новостной фон: состояние анализатора, источники, новости по бумагам/отраслям/рынку.
-const sentCls = v => Math.abs(v)<=0.2 ? "sent-0" : (v>0 ? "sent-pos" : "sent-neg");
-const sentTxt = v => v>0.2 ? "позитив" : (v<-0.2 ? "негатив" : "нейтрально");
-async function loadAI(){
-  const card=$("#aiCard"); if(!card) return;
-  try{
-    const m=await api("/api/ai");
-    card.hidden=false;
-    const en=!!m.enabled;
-    $("#aiEnabled").textContent=en?"активен":"выключен (--ai)";
-    $("#aiEnabled").style.color=en?"var(--bs-success)":"var(--bs-secondary-color)";
-    $("#aiSnapshots").textContent=(m.snapshots||0).toLocaleString('ru-RU');
-    $("#aiLabeled").textContent=(m.labeled||0).toLocaleString('ru-RU');
-    const fb=m.feedback||{};
-    $("#aiWR").textContent=fb.win_rate!=null?(fb.win_rate*100).toFixed(1)+"%":"—";
-    $("#aiSamples").textContent=(fb.samples||0).toLocaleString('ru-RU');
-    const busy=!!m.training;
-    $("#aiTrainBtn").disabled=!en || busy;
-    $("#aiNote").textContent=!en ? "" :
-      busy ? "BiLSTM обучается в фоне…" :
-      (m.last_error ? "ошибка: "+m.last_error : "обучение после закрытия торгов, данные и исходы сигналов копятся автоматически");
-    // Блок «Обучение»: метаданные модели и состав обучающей выборки.
-    const cfgAi=m.config||{}, mt=m.last_train||{};
-    const meta=[];
-    if(m.trained_at) meta.push("Обучена: "+m.trained_at);
-    if(m.last_snapshot_at) meta.push("Последний снимок: "+m.last_snapshot_at);
-    meta.push("Признаков: "+((m.feature_names||[]).length));
-    meta.push("Сеть BiLSTM: hidden "+(cfgAi.hidden_size||"—")+", dense "+(cfgAi.dense_size||"—")+", lr "+(cfgAi.learning_rate||"—")+", эпох "+(cfgAi.epochs||"—"));
-    if(mt.samples){
-      meta.push("Примеров: "+mt.samples.toLocaleString('ru-RU')+" (train "+(mt.train_samples||0).toLocaleString('ru-RU')+", valid "+(mt.val_samples||0).toLocaleString('ru-RU')+")");
-      const cb=mt.class_buy||0, cs=mt.class_sell||0, ch=mt.class_hold||0, tot=Math.max(1,cb+cs+ch);
-      meta.push("Классы B/S/H: "+cb+"/"+cs+"/"+ch+" ("+(cb/tot*100).toFixed(1)+"%/"+(cs/tot*100).toFixed(1)+"%/"+(ch/tot*100).toFixed(1)+"%)");
-    }
-    $("#aiMeta").textContent = meta.length?meta.join(" · "):"Первый прогон обучения появится после накопления данных.";
-
-    // История обучения из training_log.csv (последние прогоны, свежие — вверху).
-    const hitr=$("#aiHistRows"); const hist=m.training_history||[];
-    hitr.innerHTML=hist.length?"":'<tr><td colspan="10"><div class="ordempty">Истории обучения ещё нет.</div></td></tr>';
-    const pq=v=>(v*100).toFixed(1)+"%";
-    for(const h of hist.slice(-10).reverse()){
-      const f=h.val_f1||[];
-      hitr.insertAdjacentHTML("beforeend",`<tr>
-        <td>${esc(fmtDT(h.finished_at))}</td>
-        <td class="text-end">${h.epoch}</td>
-        <td class="text-end">${h.train_accuracy!=null?pq(h.train_accuracy):"—"}</td>
-        <td class="text-end">${h.val_accuracy!=null?pq(h.val_accuracy):"—"}</td>
-        <td class="text-end">${h.val_loss!=null?h.val_loss.toFixed(3):"—"}</td>
-        <td class="text-end">${f[0]!=null?pq(f[0]):"—"}</td>
-        <td class="text-end">${f[1]!=null?pq(f[1]):"—"}</td>
-        <td class="text-end">${f[2]!=null?pq(f[2]):"—"}</td>
-        <td class="text-end">${h.samples}</td>
-        <td class="text-end">${(h.class_buy||0)}/${(h.class_sell||0)}/${(h.class_hold||0)}</td>
-      </tr>`);
-    }
-
-    const rows=$("#aiRows"), recs=m.recommendations||[];
-    rows.innerHTML="";
-    if(!recs.length){rows.innerHTML='<tr><td colspan="8"><div class="ordempty">Рекомендаций пока нет — включите --ai и дождитесь сбора свечей.</div></td></tr>';return;}
-    // Бэкенд отдаёт последнюю рекомендацию по каждой бумаге (весь список); показываем все.
-    for(const r of recs){
-      const cls=r.action==="BUY"?"buy":r.action==="SELL"?"sell":"hold";
-      const p=r.probabilities||[];
-      const pStr=p.length===3?"B "+(p[0]*100).toFixed(0)+"% · S "+(p[1]*100).toFixed(0)+"% · H "+(p[2]*100).toFixed(0)+"%":"—";
-      const rcnl=(r.evaluated&&r.realized_pnl!=null) ? '<span style="color:'+(r.realized_pnl>=0?'var(--bs-success)':'var(--bs-danger)')+'">'+((r.realized_pnl>=0?"+":"")+(r.realized_pnl*100).toFixed(2)+"%")+'</span>' : "—";
-      rows.insertAdjacentHTML("beforeend",`<tr>
-        <td><b>${esc(r.ticker)}</b></td>
-        <td><span class="badge ${cls}">${esc(r.action)}</span></td>
-        <td class="text-end small">${pStr}</td>
-        <td class="text-end">${((r.confidence||0)*100).toFixed(1)}%</td>
-        <td class="text-end">${r.signal_price?r.signal_price.toFixed(2):"—"}</td>
-        <td class="text-end">${r.expected_profit?((r.expected_profit>=0?"+":"")+(r.expected_profit*100).toFixed(2)+"%"):"—"}</td>
-        <td class="text-end">${rcnl}</td>
-        <td>${esc(fmtT(r.window_start))}–${esc(fmtT(r.window_end))}</td>
-      </tr>`);
-    }
-  }catch(e){
-    card.hidden=false;
-    $("#aiEnabled").textContent="недоступен";
-    $("#aiEnabled").style.color="var(--bs-danger)";
-    $("#aiSnapshots").textContent="—";
-    $("#aiLabeled").textContent="—";
-    $("#aiWR").textContent="—";
-    $("#aiSamples").textContent="—";
-    $("#aiTrainBtn").disabled=true;
-    $("#aiNote").textContent="ошибка загрузки /api/ai: "+e.message;
-    const rows=$("#aiRows");
-    if(rows) rows.innerHTML='<tr><td colspan="8"><div class="ordempty">Данные ИИ недоступны.</div></td></tr>';
-  }
-}
-
-$("#aiTrainBtn").addEventListener("click", async ()=>{
-  const btn=$("#aiTrainBtn"), note=$("#aiNote");
-  btn.disabled=true; note.textContent="обучаю…";
-  try{
-    await api("/api/ai/train",{method:"POST"});
-    note.textContent="обучение запущено в фоне…";
-  }catch(e){ note.textContent="ошибка обучения: "+e.message; btn.disabled=false; }
-  loadAI();
-});
-
-// Новостной фон: состояние анализатора, источники, новости по бумагам/отраслям/рынку.
-async function loadNews(){
-  const card=$("#newsCard"); if(!card) return;
-  try{
-    const m = await api("/api/news");
-    card.hidden=false;
-    const on = !!m.enabled;
-    $("#nEnabled").textContent = on ? "активен" : "выключен (--news)";
-    $("#nEnabled").style.color = on ? "var(--bs-success)" : "var(--bs-secondary-color)";
-    const info = m.info||{totalNews:0, market:{}, sources:[], byTicker:[], bySector:[], lastRun:""};
-    $("#nArticles").textContent = (info.totalNews||0).toLocaleString('ru-RU');
-    const per = info.periodFrom && info.periodTo ? info.periodFrom+" … "+info.periodTo : "—";
-    $("#nPeriod").textContent = per;
-    const mk = info.market||{sentiment:0, count:0};
-    $("#nMarket").textContent = (mk.count||0) ? sentTxt(mk.sentiment)+" · "+fmtMoney(mk.sentiment*100)+"%" : "нет данных";
-    $("#nMarket").className = "mval "+(mk.count?sentCls(mk.sentiment):"");
-    $("#nMarket").style.color = mk.count ? "" : "var(--bs-secondary-color)";
-    $("#nNote").textContent = on
-      ? "Фон обновляется каждые 5 минут из конфигурируемых RSS-агрегаторов (newsdata/sources.json). Точность — доля сделок, чей исход совпал со знаком новостного фона."
-      : "";
-
-    // источники
-    const srcs = info.sources||[];
-    const byR = {};
-    let perLine = "";
-    for(const s of srcs){
-      byR[s.region] = (byR[s.region]||0)+s.count;
-      const err = s.lastError ? ` <span class="sent-neg" title="${esc(s.lastError)}">• ошибка</span>` : "";
-      perLine += `<div class="ev"><b>${esc(s.name)}</b> (${s.region.toUpperCase()}) · новостей ${s.count}${err}</div>`;
-    }
-    $("#nSources").innerHTML = perLine ||
-      '<div class="ordrecent">Источники не загружаются — проверьте сеть и newsdata/sources.json</div>';
-
-    // по бумагам
-    const rows=$("#newsRows");
-    const recs=(m.recs||[]).slice().sort((a,b)=>Math.abs(b.sentiment)-Math.abs(a.sentiment));
-    rows.innerHTML="";
-    if(!recs.length){ rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Новостного фона по бумагам пока нет — накопите новости (запустите с --news).</div></td></tr>'; }
-    else for(const it of recs){
-      rows.insertAdjacentHTML("beforeend",
-        `<tr><td><b>${esc(it.ticker)}</b></td>`+
-        `<td>${esc(it.sector||"—")}</td>`+
-        `<td class="text-end">${it.count!=null?it.count:"—"}</td>`+
-        `<td class="text-end ${sentCls(it.sentiment)}">${fmtMoney(it.sentiment*100)}%</td>`+
-        `<td>${esc(it.effect||"")}</td></tr>`);
-    }
-
-    // по отраслям
-    const secs = (info.bySector||[]).slice().sort((a,b)=>b.count-a.count);
-    $("#newsSectors").innerHTML = secs.length ? secs.map(s=>
-      `<div class="ev">${esc(s.sector)} · новостей ${s.count} · <b class="${sentCls(s.sentiment)}">${sentTxt(s.sentiment)} (${fmtMoney(s.sentiment*100)}%)</b></div>`
-    ).join("") : '<div class="ordrecent">По отраслям пока нет данных</div>';
-
-    // лента последних новостей (самые новые — первыми)
-    const recent = (m.info&&m.info.recent)||[];
-    $("#newsList").innerHTML = recent.length ? recent.map(n=>
-      `<div class="ev"><span class="st ${sentCls(n.sentiment)}">${sentTxt(n.sentiment)}</span>`+
-      `<b>${esc(n.sourceName||n.source)}</b> · ${esc(n.title||"")}`+
-      (n.tickers&&n.tickers.length?` · <b>${esc(n.tickers.join(", "))}</b>`:"")+
-      `<span style="margin-left:auto">${n.published?new Date(n.published).toLocaleDateString("ru-RU"):""}</span></div>`
-    ).join("") : "";
-  }catch(e){
-    card.hidden=false;
-    $("#nEnabled").textContent="недоступен";
-    $("#nEnabled").style.color="var(--bs-danger)";
-    $("#nArticles").textContent="—";
-    $("#nPeriod").textContent="—";
-    $("#nMarket").textContent="—";
-    $("#nNote").textContent="ошибка загрузки /api/news: "+e.message;
   }
 }
 
@@ -1149,8 +911,6 @@ const NAV=[
   ["buySec","Покупка","bi-cart-plus"],
   ["portfolioSec","Портфель","bi-briefcase"],
   ["modelCard","Модель","bi-cpu"],
-  ["newsCard","Новостной фон","bi-newspaper"],
-  ["aiCard","Торговый ИИ","bi-robot"],
 ];
 function renderNav(){
   for(const id of ["sidebarNav","canvasNav"]){
