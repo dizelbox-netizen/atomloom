@@ -724,7 +724,10 @@ async function loadMarket(){
                    : (p.action==="держать"?"":"wait");
       // В подсказке к «Стадии» — и исходная причина, и все блокирующие гейты входа.
       let ttp=(p.reason||"").replace(/"/g,"&quot;");
-      if(p.gates&&p.gates.length) ttp += (ttp?" · ":"")+p.gates.join(" · ").replace(/"/g,"&quot;");
+      if(p.gates&&p.gates.length){
+        const glist=p.gates.map(g=>(g.name||"")+": "+(g.detail||"")).join(" · ").replace(/"/g,"&quot;");
+        ttp += (ttp?" · ":"")+glist;
+      }
       const tr=document.createElement("tr");
       tr.className="prep-row";
       tr.innerHTML =
@@ -762,49 +765,70 @@ document.addEventListener("click", function(ev){
   }
 });
 
-// prepDetail — содержимое разворачиваемой строки «подготовки заявок»: конкретные
-// значения всех рассчитанных стратегий + рекомендация нейросети сделок по текущему
-// сетапу + рекомендация нейросети с новостями.
+// prepDetail — содержимое разворачиваемой строки «подготовки заявок»: сила стратегий,
+// гейты входа (создалась бы заявка) и рекомендация нейросети сделок — компактными
+// таблицами, а не сплошным текстом.
 function prepDetail(p){
-  let h='';
   const strats = p.stratsMap||{};
   const names = Object.keys(strats);
+
+  let h = '<div class="prep-cols">';
+
+  // --- Левая колонка: сила стратегий ---
+  h += '<div><div class="prep-sec-title">Стратегии · сила</div>';
   if(names.length){
-    h += '<div class="strat-head">Стратегии (сила):</div><div class="strat-grid">';
+    h += '<table class="ptable"><thead><tr><th>Стратегия</th><th class="text-end">Сила</th></tr></thead><tbody>';
     for(const n of names){
       const v=strats[n];
-      const hl = p.strategy===n ? ' class="strat-winner"' : '';
+      const win = p.strategy===n;
       const cls = Math.abs(v)<=0.15 ? 'sent-0' : (v>0?'sent-pos':'sent-neg');
-      h += `<span${hl}><span class="${cls}">${esc(n)}</span> ${v>=0?"+":""}${v.toFixed(2)}</span>`;
+      h += `<tr class="${win?'win':''}"><td>${esc(n)}${win?' <span class="gbadge ok">сработала</span>':''}</td>`+
+           `<td class="text-end strat-num ${cls}">${v>=0?"+":""}${v.toFixed(2)}</td></tr>`;
     }
-    h += '</div>';
+    h += '</tbody></table>';
+    if(!p.strategy) h += '<div class="text-secondary" style="font-size:11px;margin-top:2px">ни одна стратегия не сработала</div>';
+  } else {
+    h += '<div class="text-secondary" style="font-size:12px">—</div>';
   }
-  if(p.strategy) h += `<div class="mt-1 small">сработала: <b>${esc(p.strategy)}</b></div>`;
-  // Гейты нового входа: создалась бы заявка или какая проверка/ограничение её бы
-  // заблокировала (ответ на «почему рекомендация покупать, а заявки нет»).
-  if(p.enterOk !== undefined){
-    if(p.enterOk){
-      h += `<div class="mt-2 small sent-pos"><i class="bi bi-check-circle me-1"></i><b class="fw-semibold">Готовa к заявке:</b> все проверки входа пройдены — при --trade --execute auto заявка была бы создана.</div>`;
-    } else {
-      const gates=p.gates||[];
-      h += `<div class="mt-2 small"><div class="fw-semibold sent-neg"><i class="bi bi-x-circle me-1"></i>Заявка НЕ создалась бы — блокирующие проверки (${gates.length}):</div><ul class="mb-0 ps-3" style="margin-top:2px">`;
-      for(const g of gates){ h += `<li class="sent-neg">${esc(g)}</li>`; }
-      h += `</ul></div>`;
+  h += '</div>';
+
+  // --- Правая колонка: проверки входа (гейты) ---
+  h += '<div><div class="prep-sec-title">Проверки входа · заявка</div>';
+  if(p.enterOk === undefined){
+    h += '<div class="text-secondary" style="font-size:12px">данные о проверках недоступны</div>';
+  } else if(p.enterOk){
+    h += '<table class="ptable"><tbody>'+
+         '<tr><td class="gbadge ok">✓</td>'+
+         `<td><span class="sent-pos">Все проверки пройдены</span><div class="text-secondary" style="font-size:11px">при --trade --execute auto заявка была бы создана</div></td></tr>`+
+         '</tbody></table>';
+  } else {
+    const gates=p.gates||[];
+    h += '<table class="ptable"><thead><tr><th>Проверка</th><th>Статус</th></tr></thead><tbody>';
+    for(const g of gates){
+      h += `<tr><td><span class="fw-semibold">${esc(g.name)}</span>`+
+           `<div class="text-secondary" style="font-size:11px">${esc(g.detail||"")}</div></td>`+
+           `<td class="text-end"><span class="gbadge no">не пройдено</span></td></tr>`;
     }
+    h += '</tbody></table>';
   }
-  // нейросеть сделок: рекомендация по текущему набору стратегий.
+
+  // --- рекомендация нейросети сделок (в той же правой колонке) ---
   if(p.modelOn){
     const b=p.modelBias||0, e=p.modelEdge||0;
-    const bt = e>0.2 ? "рекомендует вход (позитивный опыт такого сетапа)"
-            : e<-0.2 ? "придерживает вход (негативный опыт такого сетапа)"
-            : "нейтрально (опыта по такому сетапу недостаточно)";
-    const bc = e>0.2 ? "sent-pos" : e<-0.2 ? "sent-neg" : "sent-0";
-    h += `<div class="mt-2 small"><span class="fw-semibold">Нейросеть сделок:</span> `+
-         `смещение <b class="${bc}">${b>=0?"+":""}${b.toFixed(2)}</b> · оценка сетапа `+
-         `<b class="${bc}">${e>=0?"+":""}${e.toFixed(2)}</b> — <span class="${bc}">${bt}</span></div>`;
+    const gst = e>0.2 ? ["ok","рекомендует вход"]
+             : e<-0.2 ? ["no","придерживает вход"]
+             : ["warn","нейтрально"];
+    h += `<div class="prep-sec-title" style="margin-top:8px">Нейросеть сделок</div>`+
+         `<table class="ptable"><tbody><tr>`+
+         `<td>Смещение bias</td><td class="text-end strat-num ${e>0.2?'sent-pos':e<-0.2?'sent-neg':'sent-0'}">${b>=0?"+":""}${b.toFixed(2)}</td></tr>`+
+         `<tr><td>Оценка сетапа</td><td class="text-end strat-num ${e>0.2?'sent-pos':e<-0.2?'sent-neg':'sent-0'}">${e>=0?"+":""}${e.toFixed(2)} <span class="gbadge ${gst[0]}" style="margin-left:4px">${gst[1]}</span></td></tr>`+
+         `</tbody></table>`;
   } else {
-    h += `<div class="mt-2 small text-secondary">Нейросеть сделок выключена (--model)</div>`;
+    h += '<div class="prep-sec-title" style="margin-top:8px">Нейросеть сделок</div>'+
+         '<div class="text-secondary" style="font-size:12px">выключена (--model)</div>';
   }
+  h += '</div>';
+  h += '</div>';
   return h;
 }
 

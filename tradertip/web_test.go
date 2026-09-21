@@ -182,7 +182,7 @@ func TestPrepListShortNotAvailable(t *testing.T) {
 	eng := NewEngine(EngineConfig{Short: true}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	q := mq("LKOH", strategy.Sell, -0.5) // позиции нет, бюджета шорта нет
 	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
-	if p.Ready || p.EnterOK || p.Stage != "шорт недоступен" {
+	if p.Ready || p.EnterOK || !strings.HasPrefix(p.Stage, "шорт недоступен") {
 		t.Fatalf("шорт без бюджета не должен быть готов, got %+v", p)
 	}
 }
