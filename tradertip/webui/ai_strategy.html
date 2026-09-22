@@ -91,6 +91,7 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/ai_forecast.js?v=29"></script>
 <script>
 // Общий сайдбар: на этой странице нет якорей-разделов, поэтому убираем их из списка
 // (динамическая навигация #sidebarNav/#canvasNav), оставляя ссылки Аналитика/Документация/ИИ-модуль.
@@ -138,107 +139,8 @@ function recRow(r){
          `<td>${fmt3(r.probs&&r.probs.Buy)}</td><td>${fmt3(r.probs&&r.probs.Sell)}</td></tr>`;
 }
 
-// toMin — минуты с начала суток из времени бара/прогноза (ISO "…T10:53:00+03:00").
-function toMin(t){ const h=+(String(t).slice(11,13)), m=+(String(t).slice(14,16)); return (isNaN(h)?0:h)*60+(isNaN(m)?0:m); }
-// fmtHM — "HH:MM" из минут с начала суток (округляем до целой минуты: на оси
-// встречаются дробные позиции — 11:28.33…, знаковое время тоже до .0 не нужно).
-function fmtHM(min){ min=Math.round(min); let h=Math.floor(min/60), m=min%60; h=h%24; return String(h).padStart(2,"0")+":"+String(m).padStart(2,"0"); }
-
-// chartSVG — линия цены за торговый день на временнóй оси (10:00–18:50):
-// реальные бары — синяя линия, прогноз ИИ на оставшуюся часть сессии — жёлтая.
-// Хвост прогноза тянет график на ВЕСЬ день сразу, независимо от текущего времени.
-function chartSVG(bars, points, forecast, ticker, dayStr){
-  if(!bars || bars.length < 2) return `<div class="muted">Нет данных за этот день.</div>`;
-  const W=900, H=320;
-  const OPEN=10*60, CLOSE=24*60; // ось дня: от открытия 10:00 до 00:00 (полночь)
-  const clampMs=m=>Math.max(OPEN,Math.min(CLOSE,m));
-  const x=m=>40+(clampMs(m)-OPEN)/(CLOSE-OPEN)*(W-70);
-  let minC=bars[0].bar.Close, maxC=bars[0].bar.Close;
-  const grow=v=>{ minC=Math.min(minC,v); maxC=Math.max(maxC,v); };
-  bars.forEach(b=>grow(b.bar.Close));
-  (forecast||[]).forEach(f=>grow(f.price));
-  if(maxC-minC < 1e-9) maxC=minC+1;
-  const pad=(maxC-minC)*0.12; minC-=pad; maxC+=pad;
-  const y=v=>H-30-(v-minC)/(maxC-minC)*(H-60);
-
-  const real = bars.map(b=>({m:toMin(b.bar.Time), v:b.bar.Close}));
-  // Прогноз: жёлтая линия продолжается от последней реальной цены (без разрыва).
-  let fcPts = (forecast||[]).map(f=>({m:toMin(f.time), v:f.price}));
-  if(real.length && fcPts.length){
-    const lr = real[real.length-1];
-    if(fcPts[0].m !== lr.m) fcPts.unshift(lr);
-  }
-  const pts=(o)=>" "+o.map(p=>x(p.m).toFixed(1)+","+y(p.v).toFixed(1)).join(" ");
-
-  let s=`<svg viewBox="0 0 ${W} ${H}" style="background:#0e1116;border-radius:8px;max-width:100%;height:auto">`;
-  // Легенда и название сверху.
-  s+=`<text x="${W/2}" y="18" fill="#8b93a3" font-size="11" text-anchor="middle">${esc(ticker)} · ${dayStr} · `+
-     `<tspan fill="#4da3ff">реальная цена</tspan> → <tspan fill="#ffd54f">прогноз ИИ</tspan> · `+
-     `<tspan fill="#2ecc71">вход</tspan> → <tspan fill="#e74c3c">выход</tspan> · `+
-     `<tspan fill="#ff9800">продажа</tspan> (точки разметки)</text>`;
-  // Ось X — время по ВСЕЙ сессии 10:00–18:50 (график сразу за весь торговый день).
-  const xTicks=6;
-  for(let i=0;i<=xTicks;i++){
-    const m=OPEN+(CLOSE-OPEN)*i/xTicks, xv=x(m);
-    s+=`<line x1="${xv.toFixed(1)}" y1="${y(minC).toFixed(1)}" x2="${xv.toFixed(1)}" y2="${H-34}" stroke="#1c2026"/>`+
-       `<text x="${xv.toFixed(1)}" y="${H-20}" fill="#8b93a3" font-size="10" text-anchor="middle">${fmtHM(m)}</text>`;
-  }
-  const ticks=5;
-  for(let i=0;i<=ticks;i++){
-    const v=minC+(maxC-minC)*i/ticks, yv=y(v);
-    s+=`<line x1="40" y1="${yv.toFixed(1)}" x2="${W-30}" y2="${yv.toFixed(1)}" stroke="#23282f"/>`+
-       `<text x="36" y="${(yv+3).toFixed(1)}" fill="#8b93a3" font-size="10" text-anchor="end">${v.toFixed(0)}</text>`;
-  }
-  // Граница «сейчас — прогноз»: вертикальный пунктир на последнем реальном баре.
-  const lastM = real.length ? x(real[real.length-1].m) : null;
-  if(real.length && forecast && forecast.length){
-    s+=`<line x1="${lastM.toFixed(1)}" y1="${y(minC).toFixed(1)}" x2="${lastM.toFixed(1)}" y2="${H-34}" `+
-       `stroke="#555d6a" stroke-width="1" stroke-dasharray="3,3" opacity="0.8"/>`;
-  }
-  // Прогноз ИИ — жёлтая линия (рисуем поверх реальной, чтобы стык был поверх).
-  if(fcPts.length>=1){
-    s+=`<polyline points="${pts(fcPts)}" fill="none" stroke="#ffd54f" stroke-width="1.6" opacity="0.95"/>`;
-  }
-  // Реальная цена — синяя линия.
-  s+=`<polyline points="${pts(real)}" fill="none" stroke="#4da3ff" stroke-width="1.5"/>`;
-  (points||[]).forEach(p=>{
-    const pm=toMin(p.bar.Time), xp=x(pm);
-    if(p.Target===1){
-      // Вход (покупка в лоу свинга).
-      s+=`<circle cx="${xp.toFixed(1)}" cy="${y(p.bar.Close).toFixed(1)}" r="4" fill="#2ecc71"/>`+
-         `<text x="${(xp+5).toFixed(1)}" y="${(y(p.bar.Close)-5).toFixed(1)}" fill="#2ecc71" font-size="10">вход</text>`;
-      // Парная точка выхода (фиксация прибыли) — свинг-хай после покупки.
-      if(p.exit_time){
-        const ex=x(toMin(p.exit_time)), x1=ex, y1=y(p.exit_price);
-        if(ex>=xp){
-          const x0=xp, y0=y(p.bar.Close);
-          s+=`<line x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${y1.toFixed(1)}" stroke="#e74c3c" stroke-width="1.2" stroke-dasharray="4,3" opacity="0.8"/>`;
-          // Ромб-маркер выхода.
-          s+=`<path d="M ${x1.toFixed(1)} ${(y1-5).toFixed(1)} L ${(x1+5).toFixed(1)} ${y1.toFixed(1)} L ${x1.toFixed(1)} ${(y1+5).toFixed(1)} L ${(x1-5).toFixed(1)} ${y1.toFixed(1)} Z" fill="#e74c3c"/>`+
-             `<text x="${(x1+7).toFixed(1)}" y="${(y1+4).toFixed(1)}" fill="#e74c3c" font-size="10">выход</text>`;
-        }
-      }
-      // Дополнительные тейк-профиты: оранжевые квадратики на уровне цены свинг-хая.
-      (p.take_profits||[]).forEach(tp=>{
-        if(tp.time===p.exit_time) return;
-        const tx=x(toMin(tp.time)), ty=y(tp.price);
-        s+=`<rect x="${(tx-2).toFixed(1)}" y="${(ty-2).toFixed(1)}" width="4" height="4" fill="#ff9800" opacity="0.95" rx="0.5"/>`+
-           `<text x="${(tx+4).toFixed(1)}" y="${(ty+3).toFixed(1)}" fill="#c98a2d" font-size="9">${fmt2(tp.price)}</text>`;
-      });
-    } else if(p.Target===-1){
-      // Продажа/шорт.
-      s+=`<circle cx="${xp.toFixed(1)}" cy="${y(p.bar.Close).toFixed(1)}" r="4" fill="#ff9800"/>`+
-         `<text x="${(xp+5).toFixed(1)}" y="${(y(p.bar.Close)+12).toFixed(1)}" fill="#ff9800" font-size="10">продажа</text>`;
-    }
-  });
-  // Невидимые точки-цели на каждом реальном баре — наведение показывает цену и время.
-  bars.forEach((b,i)=>{
-    s+=`<circle class="ai-hover" data-i="${i}" cx="${x(toMin(b.bar.Time)).toFixed(1)}" cy="${y(b.bar.Close).toFixed(1)}" `+
-       `r="7" fill="transparent" style="pointer-events:all;cursor:crosshair"/>`;
-  });
-  s+=`</svg>`;
-  return s;
-}
+// График (chartSVG/toMin/fmtHM) — общий модуль assets/ai_forecast.js, подключён выше.
+// Рендер идентичен графику в блоке «Рынок · подготовка заявок» на главной странице.
 
 // bindChartHover — показывает цену и время при наведении на линию графика.
 function bindChartHover(){
@@ -357,6 +259,33 @@ async function autoRefresh(){
   }
 }
 
+// refreshChart — быстрый пересчёт ТОЛЬКО графика и точек выбранной акции каждые 5с
+// (не трогает состояние модели/рекомендации — их обновляет медленный autoRefresh).
+// Вынесен отдельно от load(), чтобы перерисовка графика не сбрасывала модель и
+// рекомендации и не моргала селектором акций.
+async function refreshChart(){
+  const ticker = $("#ticker").value, day = $("#day").value || today();
+  if(!ticker) return; // без выбранной акции графика нет — не пересчитываем
+  let d;
+  try { d = await api(`/api/ai-strategy?ticker=${encodeURIComponent(ticker)}&day=${encodeURIComponent(day)}`); }
+  catch(e){ return; }
+  if(!d.enabled) return;
+  // Обновляем только сводный ИИ-блок, линию цены/прогноз и таблицу точек входа/выхода.
+  chartBars = (d.bars||[]).map(b=>({t:b.bar.Time, c:b.bar.Close}));
+  $("#chartBox").innerHTML = renderAIConsensus(d.tickerAI, ticker)+
+    `<div id="aiWrap" style="position:relative">`+
+    chartSVG(d.bars, d.points, d.forecast, ticker, day)+
+    `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;`+
+    `border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div>`+
+    `</div>`;
+  if((d.points||[]).length){
+    $("#pointsBox").innerHTML = pointsTable(d.points);
+  } else if(d.bars && d.bars.length >= 2){
+    $("#pointsBox").innerHTML = `<div class="small text-secondary mt-2">Данные за день есть, но размеченных точек BUY/SELL нет (ни один бар не достиг критерия: целевое движение за горизонт без просадки). Показана линия цены.</div>`;
+  }
+}
+
+
 async function load(){
   const ticker = $("#ticker").value, day = $("#day").value || today();
   let d;
@@ -454,6 +383,9 @@ load();
 // Автообновление модели и рекомендаций каждые 30с (совпадает с дефолтным опросом
 // фонового цикла --ai-refresh). Не трогает выбранный график/дату.
 setInterval(autoRefresh, 30000);
+// Пересчёт графика выбранной акции каждые 5с (live-обновление линии цены и прогноза),
+// как и в блоке «Рынок · подготовка заявок» на главной странице.
+setInterval(refreshChart, 5000);
 </script>
 </body>
 </html>

@@ -31,6 +31,26 @@ type DataRecorder struct {
 	last    map[string]time.Time        // тикер → время последнего записанного бара (дедупликация)
 	pend    map[string][]BarRecord      // бары, не записанные на диск из-за сбоя (fallback в память)
 	running bool
+
+	// dayCache — TTL-кэш разобранных дней (одна запись, последний прочитанный день).
+	// Сырые данные дня бывают большими (десятки МБ 1-минутных баров), и их повторное
+	// чтение+парсинг на КАЖДЫЙ запрос дорого: пачка /api/ai-strategy/forecasts по 15
+	// тикерам перечитывало весь день 15 раз и блокировала отрисовку блока «Рынок».
+	// Кэшируем последний день на короткий срок; по истечении TTL перечитываем, чтобы
+	// видеть свежие бары дописываемой сессии.
+	dayCache dayCacheEntry
+}
+
+// dayCacheTTL — срок жизни кэша разобранного дня. Должен быть заметно больше времени
+// чтения+парсинга дня (иначе кэш не успевает «работать»), но достаточно коротким, чтобы
+// график видел новые дописываемые бары. 20с — разумный компромисс.
+const dayCacheTTL = 20 * time.Second
+
+// dayCacheEntry — одна запись кэша дня: ключ (путь дня) и разобранные бары.
+type dayCacheEntry struct {
+	day  string
+	at   time.Time
+	data []BarRecord
 }
 
 // NewDataRecorder создаёт рекордер. log — колбэк для строк лога (nil — без лога).
@@ -218,6 +238,12 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 		fmt.Sprintf("%04d", day.Year()),
 		fmt.Sprintf("%02d", int(day.Month())),
 		fmt.Sprintf("%02d", day.Day()))
+	// TTL-кэш: тот же день и срок не вышел → отдаём копию без повторного чтения диска.
+	// Копию, потому что вызывающие (DayBars через data[:0]) могут переиспользовать
+	// буфер возвращённого среза и порушить бы кэш.
+	if r.dayCache.day == dir && time.Since(r.dayCache.at) < dayCacheTTL {
+		return append([]BarRecord(nil), r.dayCache.data...), nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -262,6 +288,9 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 		}
 		return out[i].Bar.Time.Before(out[j].Bar.Time)
 	})
+	// Кладём копию в кэш, а вызывающему отдаём оригинал (он его может переиспользовать
+	// через [:0] — кэш от этого не пострадает).
+	r.dayCache = dayCacheEntry{day: dir, at: time.Now(), data: append([]BarRecord(nil), out...)}
 	return out, nil
 }
 

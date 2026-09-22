@@ -303,6 +303,7 @@
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
 <script src="/assets/candles.js?v=28"></script>
+<script src="/assets/ai_forecast.js?v=29"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -706,54 +707,104 @@ async function loadMarket(){
     for(const k in cols){ const v=regs[k]||0; if(v) dots+=`<i class="dot" style="background:${cols[k]}" title="${k}: ${v}"></i>`; }
     $("#moodDots").innerHTML = dots;
 
-    // подготовка заявок: динамическая сортировка — перспективные первыми
-    // (готовые покупки → готовые продажи → остальное, внутри — сила сигнала).
+    // подготовка заявок: алфавитный порядок тикеров (по требованию пользователя).
     const prep=(m.prep||[]).slice();
-    const promise=p=>{ let base=0;
-      if(p.action==="купить") base = p.ready ? 40 : 20;
-      else if(p.action==="продать") base = p.ready ? 35 : 15;
-      const strength = p.action==="продать" ? -(p.score||0) : (p.score||0);
-      return base + strength; };
-    prep.sort((a,b)=>promise(b)-promise(a));
+    prep.sort((a,b)=> (a.ticker||"").localeCompare(b.ticker||""));
 
     const tb=$("#prepBody"); if(!tb) return;
-    tb.innerHTML="";
-    for(const p of prep){
-      const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
-      const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
-                   : (p.action==="держать"?"":"wait");
-      // В подсказке к «Стадии» — и исходная причина, и все блокирующие гейты входа.
-      let ttp=(p.reason||"").replace(/"/g,"&quot;");
-      if(p.gates&&p.gates.length){
-        const glist=p.gates.map(g=>(g.name||"")+": "+(g.detail||"")).join(" · ").replace(/"/g,"&quot;");
-        ttp += (ttp?" · ":"")+glist;
-      }
-      const tr=document.createElement("tr");
-      tr.className="prep-row";
-      // Чип рекомендации ИИ-модуля рядом с сигналом набора (справочно, не управляет заявкой).
-      const aiCls = p.aiAction==="BUY"?"gain-ai":p.aiAction==="SELL"?"loss-ai":"hold-ai";
-      const aiChip = p.aiOn
-        ? `<span class="chip-ai ${aiCls}" title="Рекомендация ИИ-модуля (Блок 5) · уверенность ${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"} · модель ${p.aiTrained?"обучена":"сбор данных"}">ИИ&nbsp;${p.aiAction||"—"}</span>`
-        : "";
-      tr.innerHTML =
-        `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
-        `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span>${aiChip}</td>`+
-        `<td class="text-end">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
-        `<td>${p.regime||"—"}</td>`+
-        `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
-        `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
-        `<td class="text-end">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
-        `<td><span class="stage ${stCls}" title="${ttp}">${p.stage||"—"}</span></td>`+
-        `<td class="text-end"><i class="bi bi-chevron-up prep-toggle" data-t=""></i></td>`;
-      tb.appendChild(tr);
-      // Детали рассчётов по бумаге (стратегии + рекомендации нейросетей) — РАСКРЫТЫ
-      // по умолчанию, чтобы их было всегда видно; свернуть можно кликом по стрелке.
-      const dt=document.createElement("tr");
-      dt.className="prep-detail";
-      dt.innerHTML=`<td colspan="9"><div class="prep-detail-box">${prepDetail(p)}</div></td>`;
-      tb.appendChild(dt);
+    drawPrepRows(tb, prep);
+    // Прогнозы графика ИИ-модуля — один фоновый запрос. Обновляем графики НА МЕСТЕ
+    // (marketChart лишь меняет атрибуты путей в живом SVG): график не исчезает при
+    // перерисовке, а фикс. высота контейнера .market-chart удерживает размер строки —
+    // таблица с акциями не «прыгает». Обновление раз в ~5с вместе с рынком.
+    if(window.marketChart && prep.length){
+      (async ()=>{
+        let fcMap={}, fcDay="";
+        try{
+          const fr = await api("/api/ai-strategy/forecasts?tickers="+
+            encodeURIComponent(prep.map(p=>p.ticker).join(",")));
+          fcMap = (fr && fr.forecasts) ? fr.forecasts : {};
+          fcDay = (fr && fr.day) ? fr.day : "";
+        }catch(e){ return; /* ИИ-модуль выключен или недоступен — просто без графиков */ }
+        for(const p of prep){
+          const rc=mktCharts[p.ticker], f=fcMap[p.ticker];
+          if(rc && rc.chrt && f && f.bars && f.bars.length>=2){
+            window.marketChart(rc.chrt, p.ticker, fcDay||f.day||"", f.bars, f.indN, f.forecast, f.plan);
+          }
+        }
+      })();
     }
   }catch(e){ met.textContent="недоступно"; }
+}
+
+// --- Постоянные строки и контейнеры графиков блока «Рынок · подготовка заявок» ---
+// Ключевая идея: <tr> строки и контейнеры .market-chart создаются ОДИН раз на тикер и
+// живут, а при каждом обновлении (раз в ~5с) меняются только ячейки текста и атрибуты
+// путей SVG. Это устраняет «моргание»/исчезновение графиков и «прыжки» таблицы.
+const mktCharts={}; // ticker -> {tr, det, cols, chrt}
+
+// prepRowHTML — содержимое основной строки таблицы (без деталей/графика).
+function prepRowHTML(p){
+  const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
+  const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
+               : (p.action==="держать"?"":"wait");
+  // В подсказке к «Стадии» — и исходная причина, и все блокирующие гейты входа.
+  let ttp=(p.reason||"").replace(/"/g,"&quot;");
+  if(p.gates&&p.gates.length){
+    const glist=p.gates.map(g=>(g.name||"")+": "+(g.detail||"")).join(" · ").replace(/"/g,"&quot;");
+    ttp += (ttp?" · ":"")+glist;
+  }
+  const aiCls = p.aiAction==="BUY"?"gain-ai":p.aiAction==="SELL"?"loss-ai":"hold-ai";
+  const aiChip = p.aiOn
+    ? `<span class="chip-ai ${aiCls}" title="Рекомендация ИИ-модуля (Блок 5) · уверенность ${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"} · модель ${p.aiTrained?"обучена":"сбор данных"}">ИИ&nbsp;${p.aiAction||"—"}</span>`
+    : "";
+  return `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
+    `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span>${aiChip}</td>`+
+    `<td class="text-end">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
+    `<td>${p.regime||"—"}</td>`+
+    `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
+    `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
+    `<td class="text-end">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
+    `<td><span class="stage ${stCls}" title="${ttp}">${p.stage||"—"}</span></td>`+
+    `<td class="text-end"><i class="bi bi-chevron-up prep-toggle" data-t=""></i></td>`;
+}
+
+// drawPrepRows — создаёт/обновляет строки рынка «на месте»: <tr> деталей и контейнер
+// .market-chart постоянны, пересоздаём только текст основной строки и таблицы деталей.
+function drawPrepRows(tb, prep){
+  for(const p of prep){
+    let rc = mktCharts[p.ticker];
+    if(!rc){
+      rc = mktCharts[p.ticker] = {
+        tr: document.createElement("tr"), det: document.createElement("tr"),
+        cols: null, chrt: null,
+      };
+      rc.tr.className="prep-row";
+      rc.det.className="prep-detail";
+      // Детали: таблица «подготовки заявок» (.prep-cols-block — блочная, на всю ширину
+      // родителя), под ней — ПОСТОЯННЫЙ контейнер графика (.market-chart) с фикс.
+      // высотой (см. CSS) для стабильного размера.
+      rc.det.innerHTML=`<td colspan="9"><div class="prep-detail-box">`+
+        `<div class="prep-cols-block"></div>`+
+        `<div class="prep-sec-title" style="margin-top:12px">График · цена + индикаторы</div>`+
+        `<div class="market-chart"></div></div></td>`;
+      rc.cols = rc.det.querySelector(".prep-cols-block");
+      rc.chrt = rc.det.querySelector(".market-chart");
+      rc.chrt.innerHTML=`<div class="muted" style="padding:30px;text-align:center">график загружается…</div>`;
+      rc.tr.innerHTML = prepRowHTML(p);
+      tb.appendChild(rc.tr); tb.appendChild(rc.det);
+    } else {
+      // Обновляем текст ячеек основной строки и таблицы деталей; <tr> и SVG графика живы.
+      rc.tr.innerHTML = prepRowHTML(p);
+      rc.cols.innerHTML = prepDetailHTML(p);
+    }
+  }
+  // Удаляем строки тикеров, которых больше нет в рабочем списке.
+  for(const t in mktCharts){
+    if(!prep.some(p=>p.ticker===t)){
+      const rc=mktCharts[t]; rc.tr.remove(); rc.det.remove(); delete mktCharts[t];
+    }
+  }
 }
 
 // клик по стрелке в «подготовке заявок» — развернуть/свернуть детали стратегий и
@@ -770,84 +821,119 @@ document.addEventListener("click", function(ev){
   }
 });
 
-// prepDetail — содержимое разворачиваемой строки «подготовки заявок»: сила стратегий,
-// гейты входа (создалась бы заявка) и рекомендация нейросети сделок — компактными
-// таблицами, а не сплошным текстом.
-function prepDetail(p){
+// prepDetailHTML — содержимое разворачиваемой строки «подготовки заявок» (БЕЗ графика):
+// ТРАНСПОНИРОВАННАЯ ТАБЛИЦА (теги table/tr/td): разделы-столбцы (Стратегии·сила,
+// ИИ-модуль, ИИ-прогноз, Нейросеть сделок, Проверки входа·заявка), в каждом столбце
+// строки его параметров, выровненные по общему номеру строки. Обёртка — блочный
+// .prep-cols-block на всю ширину родителя (см. drawPrepRows). График цены+индикаторов
+// рисуется отдельно в ПОСТОЯННЫЙ контейнер .market-chart (см. window.marketChart),
+// чтобы при обновлении он не пересоздавался и не «мигал».
+function prepDetailHTML(p){
   const strats = p.stratsMap||{};
   const names = Object.keys(strats);
 
-  let h = '<div class="prep-cols">';
+  // строка внутри ячейки: метка слева, значение справа
+  const pair = (lbl, val, valCls) =>
+    `<div class="prow"><span class="p-lbl">${lbl}</span>`+
+    `<span class="p-val ${valCls||''}">${val}</span></div>`;
 
-  // --- Левая колонка: сила стратегий ---
-  h += '<div><div class="prep-sec-title">Стратегии · сила</div>';
+  // --- 1. Стратегии · сила (столбец) ---
+  let stratCol;
   if(names.length){
-    h += '<table class="ptable"><thead><tr><th>Стратегия</th><th class="text-end">Сила</th></tr></thead><tbody>';
-    for(const n of names){
+    stratCol = names.map(n=>{
       const v=strats[n];
       const win = p.strategy===n;
       const cls = Math.abs(v)<=0.15 ? 'sent-0' : (v>0?'sent-pos':'sent-neg');
-      h += `<tr class="${win?'win':''}"><td>${esc(n)}${win?' <span class="gbadge ok">сработала</span>':''}</td>`+
-           `<td class="text-end strat-num ${cls}">${v>=0?"+":""}${v.toFixed(2)}</td></tr>`;
-    }
-    h += '</tbody></table>';
-    if(!p.strategy) h += '<div class="text-secondary" style="font-size:11px;margin-top:2px">ни одна стратегия не сработала</div>';
+      return pair(esc(n)+(win?' <span class="gbadge ok">сработала</span>':''),
+        (v>=0?"+":"")+v.toFixed(2), 'strat-num '+cls);
+    });
   } else {
-    h += '<div class="text-secondary" style="font-size:12px">—</div>';
-  }
-  h += '</div>';
-
-  // --- Правая колонка: проверки входа (гейты) ---
-  h += '<div><div class="prep-sec-title">Проверки входа · заявка</div>';
-  if(p.enterOk === undefined){
-    h += '<div class="text-secondary" style="font-size:12px">данные о проверках недоступны</div>';
-  } else if(p.enterOk){
-    h += '<table class="ptable"><tbody>'+
-         '<tr><td class="gbadge ok">✓</td>'+
-         `<td><span class="sent-pos">Все проверки пройдены</span><div class="text-secondary" style="font-size:11px">при --trade --execute auto заявка была бы создана</div></td></tr>`+
-         '</tbody></table>';
-  } else {
-    const gates=p.gates||[];
-    h += '<table class="ptable"><thead><tr><th>Проверка</th><th>Статус</th></tr></thead><tbody>';
-    for(const g of gates){
-      h += `<tr><td><span class="fw-semibold">${esc(g.name)}</span>`+
-           `<div class="text-secondary" style="font-size:11px">${esc(g.detail||"")}</div></td>`+
-           `<td class="text-end"><span class="gbadge no">не пройдено</span></td></tr>`;
-    }
-    h += '</tbody></table>';
+    stratCol = ['<div class="text-secondary">—</div>'];
   }
 
-  // --- рекомендация нейросети сделок (в той же правой колонке) ---
+  // --- 2. ИИ-модуль (столбец) ---
+  let aiCol;
+  if(p.aiOn){
+    const acls = p.aiAction==="BUY"?"ok":p.aiAction==="SELL"?"no":"warn";
+    aiCol = [
+      pair('Рекомендация', `<span class="gbadge ${acls}">${esc(p.aiAction||"—")}</span>`),
+      pair('Уверенность', p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—",
+        'strat-num '+(acls==="warn"?"sent-0":"sent-pos")),
+      pair('Цена бара', p.aiPrice?fmtNum(p.aiPrice):"—"),
+      pair('Модель', p.aiTrained?"обучена":"сбор данных"),
+    ];
+  } else {
+    aiCol = ['<div class="text-secondary">выключен или нет данных</div>'];
+  }
+
+  // --- 3. ИИ-прогноз (столбец) ---
+  let progCol;
+  if(p.aiProgOn){
+    const gcls = p.aiProgAction==="BUY"?"ok":p.aiProgAction==="SELL"?"no":"warn";
+    // Кругосветка всегда прибыльна (ReturnPct ≥ порога), поэтому доходность всегда «+».
+    // Для шорта (SELL) «вход» — продажа по верху, «выход» — покупка ниже; подписи по реальной
+    // сделке, чтобы покупка всегда была дешевле продажи.
+    const inName  = p.aiProgAction==="BUY" ? "Покупка" : "Продажа";
+    const outName = p.aiProgAction==="BUY" ? "Продажа"  : "Покупка";
+    progCol = [
+      pair('Рекомендация', `<span class="gbadge ${gcls}">${esc(p.aiProgAction||"—")}</span>`),
+      pair('Ожидаемая доходность', p.aiProgReturnPct!=null?"+"+p.aiProgReturnPct.toFixed(2)+"%":"—",
+        'strat-num sent-pos'),
+      pair(inName+' → '+outName, (p.aiProgEntry||"—")+" → "+(p.aiProgExit||"—")),
+      pair('Точки', `<span class="muted" style="font-size:11px" title="${(p.aiProgReason||"").replace(/"/g,"&quot;")}">на графике прогноза</span>`),
+    ];
+  } else {
+    progCol = ['<div class="text-secondary">нет прибыльного сетапа на прогнозе остатка дня</div>'];
+  }
+
+  // --- 4. Нейросеть сделок (столбец) ---
+  let modelCol;
   if(p.modelOn){
     const b=p.modelBias||0, e=p.modelEdge||0;
-    const gst = e>0.2 ? ["ok","рекомендует вход"]
-             : e<-0.2 ? ["no","придерживает вход"]
-             : ["warn","нейтрально"];
-    h += `<div class="prep-sec-title" style="margin-top:8px">Нейросеть сделок</div>`+
-         `<table class="ptable"><tbody><tr>`+
-         `<td>Смещение bias</td><td class="text-end strat-num ${e>0.2?'sent-pos':e<-0.2?'sent-neg':'sent-0'}">${b>=0?"+":""}${b.toFixed(2)}</td></tr>`+
-         `<tr><td>Оценка сетапа</td><td class="text-end strat-num ${e>0.2?'sent-pos':e<-0.2?'sent-neg':'sent-0'}">${e>=0?"+":""}${e.toFixed(2)} <span class="gbadge ${gst[0]}" style="margin-left:4px">${gst[1]}</span></td></tr>`+
-         `</tbody></table>`;
+    const st = e>0.2?'sent-pos':e<-0.2?'sent-neg':'sent-0';
+    const gst = e>0.2 ? ["ok","рекомендует вход"] : e<-0.2 ? ["no","придерживает вход"] : ["warn","нейтрально"];
+    modelCol = [
+      pair('Смещение bias', (b>=0?"+":"")+b.toFixed(2), 'strat-num '+st),
+      pair('Оценка сетапа',
+        (e>=0?"+":"")+e.toFixed(2)+` <span class="gbadge ${gst[0]}" style="margin-left:4px">${gst[1]}</span>`,
+        'strat-num '+st),
+    ];
   } else {
-    h += '<div class="prep-sec-title" style="margin-top:8px">Нейросеть сделок</div>'+
-         '<div class="text-secondary" style="font-size:12px">выключена (--model)</div>';
+    modelCol = ['<div class="text-secondary">выключена (--model)</div>'];
   }
 
-  // --- рекомендация ИИ-модуля (справочный сигнал, считаемый независимым фоном) ---
-  h += '<div class="prep-sec-title" style="margin-top:8px">ИИ-модуль</div>';
-  if(p.aiOn){
-    const acls = p.aiAction==="BUY"?"buy":p.aiAction==="SELL"?"sell":"hold";
-    h += `<table class="ptable"><tbody>`+
-         `<tr><td>Рекомендация</td><td class="text-end"><span class="gbadge ${acls}">${p.aiAction||"—"}</span></td></tr>`+
-         `<tr><td>Уверенность</td><td class="text-end strat-num ${acls==="hold"?"sent-0":"sent-pos"}">${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"}</td></tr>`+
-         `<tr><td>Цена бара</td><td class="text-end">${p.aiPrice?fmtNum(p.aiPrice):"—"}</td></tr>`+
-         `<tr><td>Модель</td><td class="text-end">${p.aiTrained?"обучена":"сбор данных"}</td></tr>`+
-         `</tbody></table>`;
+  // --- 5. Проверки входа · заявка (столбец) ---
+  let gateCol;
+  if(p.enterOk === undefined){
+    gateCol = ['<div class="text-secondary">данные о проверках недоступны</div>'];
+  } else if(p.enterOk){
+    gateCol = ['<div><span class="gbadge ok">✓ пройдено</span>'+
+      `<span class="text-secondary" style="font-size:11px"> — при --trade --execute auto заявка была бы создана</span></div>`];
   } else {
-    h += '<div class="text-secondary" style="font-size:12px">выключен (флаг --ai-strategy) или нет данных по тикеру</div>';
+    const gates=p.gates||[];
+    if(!gates.length){
+      gateCol = ['<div><span class="gbadge no">не пройдено</span></div>'];
+    } else {
+      gateCol = gates.map(g=>pair(
+        `<span class="fw-semibold">${esc(g.name)}</span>`+
+        `<div class="text-secondary" style="font-size:11px">${esc(g.detail||"")}</div>`,
+        '<span class="gbadge no">не пройдено</span>'
+      ));
+    }
   }
-  h += '</div>';
-  h += '</div>';
+
+  // Общая высота = максимум по столбцам; короткие столбцы дополняются пустыми ячейками.
+  const maxLen = Math.max(stratCol.length, aiCol.length, progCol.length, modelCol.length, gateCol.length);
+  let h = '<table class="ptable prep-cols-t"><thead><tr>'+
+    '<th>Стратегии · сила</th><th>ИИ-модуль</th><th>ИИ-прогноз</th>'+
+    '<th>Нейросеть сделок</th><th>Проверки входа · заявка</th>'+
+    '</tr></thead><tbody>';
+  for(let r=0; r<maxLen; r++){
+    h += `<tr>`+
+      `<td>${stratCol[r]||''}</td><td>${aiCol[r]||''}</td><td>${progCol[r]||''}</td>`+
+      `<td>${modelCol[r]||''}</td><td>${gateCol[r]||''}</td></tr>`;
+  }
+  h += '</tbody></table>';
   return h;
 }
 

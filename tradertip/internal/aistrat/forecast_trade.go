@@ -1,0 +1,181 @@
+package aistrat
+
+import (
+	"fmt"
+	"time"
+)
+
+// forecast_trade.go — стратегия «ИИ-прогноз»: по предсказанной ИИ-сетью кривой остатка
+// торгового дня находим потенциальные внутридневные точки входа/выхода (покупка в дне
+// прогноза, продажа выше на той же кривой — прибыль в рамках текущей сессии) и сводим их
+// в рекомендацию BUY/SELL/HOLD. Используется одновременно как новая стратегия набора
+// (влияет на решение движка о рекомендации) и для отрисовки точек на графике прогноза
+// в блоке «ГРАФИК · ЦЕНА + ИНДИКАТОРЫ».
+
+// ForecastTradePoint — одна точка планируемой прогнозной сделки (для отрисовки и UI).
+type ForecastTradePoint struct {
+	Time   string  `json:"time"`   // RFC 3339 точки на прогнозной кривой
+	Price  float64 `json:"price"`  // прогнозная цена
+	Action string  `json:"action"` // направление сделки в этой точке: "BUY" | "SELL"
+	Kind   string  `json:"kind"`   // "entry" (вход) | "exit" (выход)
+}
+
+// ForecastTradePlan — план внутридневной сделки по прогнозной кривой ИИ-сети.
+type ForecastTradePlan struct {
+	Signal    string               `json:"signal"`           // BUY | SELL | HOLD
+	Score     float64              `json:"score"`            // сила в [-1,1] (для набора стратегий)
+	ReturnPct float64              `json:"returnPct"`        // ожидаемая доходность выбранного сетапа, %
+	Reason    string               `json:"reason,omitempty"` // человекочитаемое обоснование
+	Entry     ForecastTradePoint   `json:"entry,omitempty"`  // выбранная точка входа
+	Exit      ForecastTradePoint   `json:"exit,omitempty"`   // выбранная точка выхода
+	Points    []ForecastTradePoint `json:"points,omitempty"` // все прибыльные пары (до 5) для отрисовки
+}
+
+// minRoundTripPct — минимальная ожидаемая доходность кругосветки (вход→выход) по прогнозу,
+// ниже которой сетуп ИИ-прогноза не считаем прибыльным (доля цены, ~0.4%).
+const minRoundTripPct = 0.004
+
+// fpair — одна найденная прибыльная кругосветка на прогнозной кривой.
+type fpair struct {
+	ei, xi int     // индексы входа/выхода в массиве прогнозных точек
+	side   string  // "BUY" (вход в дне) | "SELL" (вход в верху)
+	ret    float64 // ожидаемая доходность (доля)
+}
+
+// ForecastTradePlan строит план внутридневных точек по прогнозной кривой остатка дня.
+// Возвращает план с Signal=HOLD, если прибыльного сетапа на прогнозе не найдено,
+// и nil, если прогноза нет или он слишком короток.
+func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTradePlan {
+	return forecastTradePlanFrom(s.Forecast(day, ticker))
+}
+
+// forecastTradePlanFrom — чистая логика поиска внутридневных точек по прогнозной кривой
+// (выделена из ForecastTradePlan для тестируемости без нейросети).
+func forecastTradePlanFrom(fc []ForecastPoint) *ForecastTradePlan {
+	if len(fc) < 4 {
+		return nil
+	}
+
+	type ft struct {
+		close float64
+		t     string
+	}
+	n := len(fc)
+	pts := make([]ft, n)
+	for i, f := range fc {
+		pts[i] = ft{close: f.Price, t: f.Time}
+	}
+	w := 2 // окно свинга: локальная точка = экстремум среди ±w соседей
+	isMin := func(i int) bool {
+		for k := 1; k <= w; k++ {
+			if i-k >= 0 && pts[i].close > pts[i-k].close {
+				return false
+			}
+			if i+k < n && pts[i].close > pts[i+k].close {
+				return false
+			}
+		}
+		return true
+	}
+	isMax := func(i int) bool {
+		for k := 1; k <= w; k++ {
+			if i-k >= 0 && pts[i].close < pts[i-k].close {
+				return false
+			}
+			if i+k < n && pts[i].close < pts[i+k].close {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Собираем все прибыльные кругосветки обоих направлений.
+	var pairs []fpair
+	collect := func(side string) {
+		for i := 1; i < n-1; i++ {
+			entry := (side == "BUY" && isMin(i)) || (side == "SELL" && isMax(i))
+			if !entry {
+				continue
+			}
+			best, br := -1, 0.0
+			for j := i + 1; j < n; j++ {
+				cond := (side == "BUY" && isMax(j)) || (side == "SELL" && isMin(j))
+				if !cond {
+					continue
+				}
+				var r float64
+				if side == "BUY" {
+					r = pts[j].close/pts[i].close - 1
+				} else {
+					r = pts[i].close/pts[j].close - 1
+				}
+				if r > br {
+					br, best = r, j
+				}
+			}
+			if best >= 0 && br >= minRoundTripPct {
+				pairs = append(pairs, fpair{ei: i, xi: best, side: side, ret: br})
+			}
+		}
+	}
+	collect("BUY")
+	collect("SELL")
+	if len(pairs) == 0 {
+		return &ForecastTradePlan{Signal: "HOLD", Score: 0}
+	}
+
+	// Лучший сетуп по доходности; при равенстве отдаём предпочтение BUY (не пере-шортить).
+	best := pairs[0]
+	for _, p := range pairs[1:] {
+		if p.ret > best.ret+1e-9 || (p.ret == best.ret && p.side == "BUY") {
+			best = p
+		}
+	}
+
+	retPct := best.ret * 100
+	score := best.ret / 0.012
+	if score > 0.9 {
+		score = 0.9
+	}
+	if score < 0.05 {
+		score = 0.05
+	}
+
+	// Точки: выбранный сетап плюс остальные прибыльные пары того же направления (до 5).
+	type fpt struct {
+		ei, xi int
+		ret    float64
+	}
+	var sameSide []fpt
+	for _, p := range pairs {
+		if p.side == best.side {
+			sameSide = append(sameSide, fpt{p.ei, p.xi, p.ret})
+		}
+	}
+	limit := len(sameSide)
+	if limit > 5 {
+		limit = 5
+	}
+	points := make([]ForecastTradePoint, 0, limit*2)
+	for k := 0; k < limit; k++ {
+		e, x := sameSide[k].ei, sameSide[k].xi
+		points = append(points,
+			ForecastTradePoint{Time: pts[e].t, Price: pts[e].close, Action: best.side, Kind: "entry"},
+			ForecastTradePoint{Time: pts[x].t, Price: pts[x].close, Action: best.side, Kind: "exit"},
+		)
+	}
+
+	entryT := pts[best.ei].t[11:16]
+	exitT := pts[best.xi].t[11:16]
+	reason := fmt.Sprintf("ИИ-прогноз: %s %.2f%% (%s → %s)", best.side, retPct, entryT, exitT)
+
+	return &ForecastTradePlan{
+		Signal:    best.side,
+		Score:     score,
+		ReturnPct: retPct,
+		Reason:    reason,
+		Entry:     ForecastTradePoint{Time: pts[best.ei].t, Price: pts[best.ei].close, Action: best.side, Kind: "entry"},
+		Exit:      ForecastTradePoint{Time: pts[best.xi].t, Price: pts[best.xi].close, Action: best.side, Kind: "exit"},
+		Points:    points,
+	}
+}

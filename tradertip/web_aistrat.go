@@ -287,6 +287,81 @@ func minI(a, b int) int {
 	return b
 }
 
+// aiLeanBar — компактный бар дня для графика рынка: время, цена закрытия и вектор
+// 14 индикаторов. СОЗНАТЕЛЬНО НЕ несёт тяжёлых полей полной записи BarRecord
+// (High/Low/Volume, ticker, выходы всех стратегий strats, повторяющийся indN):
+// иначе пачка прогнозов по 15 тикерам раздувалась до десятков МБ и блок «Рынок»
+// долго висел на «загрузка» — batch-запрос стоял на await ДО отрисовки строк.
+type aiLeanBar struct {
+	T   string    `json:"t"`   // время бара в RFC 3339 (JS toMin считывает HH:MM)
+	C   float64   `json:"c"`   // цена закрытия
+	Ind []float64 `json:"ind"` // 14 индикаторов, порядок см. internal/aistrat/indicators.go
+}
+
+// aiTickerForecast — бары + прогноз графика дня для одного тикера (для блока «Рынок»).
+// Bars — компактные aiLeanBar; имена индикаторов (IndN) отдаём ОДИН раз на тикер,
+// а не на каждом баре, чтобы не дублировать и не раздувать ответ. Plan — найденные
+// по прогнозной кривой точки входа/выхода (стратегия «ИИ-прогноз»).
+type aiTickerForecast struct {
+	Bars     []aiLeanBar                `json:"bars,omitempty"`     // реальные бары дня (синяя линия)
+	IndN     []string                   `json:"indN,omitempty"`     // имена 14 индикаторов (для сетки графиков)
+	Forecast []aistrat.ForecastPoint    `json:"forecast,omitempty"` // прогноз ИИ на остаток сессии (жёлтая линия)
+	Plan     *aistrat.ForecastTradePlan `json:"plan,omitempty"`     // точки входа/выхода «ИИ-прогноз»
+	Day      string                     `json:"day"`
+	Ticker   string                     `json:"ticker"`
+}
+
+// apiAIForecastsHandler — JSON прогнозов графика для ПАЧКИ тикеров за один запрос
+// (использует блок «Рынок · подготовка заявок», чтобы не слать N запросов каждые 5с):
+//
+//	?tickers=SBER,GAZP&day=YYYY-MM-DD → { enabled, day, forecasts:{<ticker>:{bars,indN,forecast}} }
+//
+// Точки BUY/SELL в пачке не отдаём (для рынка достаточно линии цены + прогноза —
+// разметка дня тяжелее и здесь не нужна). Бары ужимаем до aiLeanBar, чтобы пачка
+// оставалась лёгкой (см. aiLeanBar).
+func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
+	dayStr := r.URL.Query().Get("day")
+	if dayStr == "" {
+		dayStr = time.Now().Format("2006-01-02")
+	}
+	day, _ := time.Parse("2006-01-02", dayStr)
+	resp := struct {
+		Enabled   bool                        `json:"enabled"`
+		Day       string                      `json:"day"`
+		Forecasts map[string]aiTickerForecast `json:"forecasts"`
+	}{
+		Enabled:   d.ai != nil,
+		Day:       dayStr,
+		Forecasts: map[string]aiTickerForecast{},
+	}
+	if d.ai != nil {
+		for _, t := range strings.Split(r.URL.Query().Get("tickers"), ",") {
+			t = strings.TrimSpace(t)
+			if t == "" {
+				continue
+			}
+			f := aiTickerForecast{Day: dayStr, Ticker: t,
+				Forecast: d.ai.Forecast(day, t),
+				Plan:     d.ai.ForecastTradePlan(day, t),
+			}
+			for _, b := range d.ai.DayBars(day, t) {
+				if f.IndN == nil && len(b.IndN) > 0 {
+					f.IndN = b.IndN
+				}
+				f.Bars = append(f.Bars, aiLeanBar{
+					T:   b.Bar.Time.Format(time.RFC3339),
+					C:   b.Bar.Close,
+					Ind: b.Ind,
+				})
+			}
+			resp.Forecasts[t] = f
+		}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
 // aiStrategyRetrainHandler — POST /api/ai-strategy/retrain: принудительно размечает
 // все сырые данные в raw (включая ещё не размеченные) и переобучает модель по
 // рекомендованным точкам покупки/продажи. Кнопка на странице ИИ-модуля.

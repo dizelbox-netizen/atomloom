@@ -288,6 +288,20 @@ func (s *AIStrategy) Open() {
 	mp := s.modelPath()
 	if err := s.mdl.LoadModel(mp); err == nil && s.mdl.Trained() {
 		s.log("[aistrat] модель загружена из " + mp)
+		// Подтягиваем размеченный датасет с диска в память: страница/инфо должны
+		// показывать реальное число точек (а не 0 после рестарта), а первый EOD
+		// получает историю для дообучения. Скользящее окно — как при обучении.
+		if ds, derr := s.LoadDatasetFromDisk(time.Time{}); derr == nil && len(ds) > 0 {
+			latest := ds[0].Bar.Time
+			for _, lb := range ds {
+				if lb.Bar.Time.After(latest) {
+					latest = lb.Bar.Time
+				}
+			}
+			s.dataset = s.trimWindow(ds, latest)
+			s.eodRuns = 1 // модель несёт историю обучения с прошлых запусков
+			s.log(fmt.Sprintf("[aistrat] размеченный датасет подгружен с диска: точек=%d", len(s.dataset)))
+		}
 	} else {
 		// Сохранённой модели нет (первый запуск / ещё не было EOD или backfill):
 		// сразу обучаемся из размеченного датасета на диске и сохраняем модель.

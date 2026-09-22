@@ -381,6 +381,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
+	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)  // пачка прогнозов графика (блок рынка)
 	mux.HandleFunc("/api/ai-strategy/retrain", d.aiStrategyRetrainHandler) // POST: переразметить raw и переобучить
 	mux.HandleFunc("/api/short", d.apiShortHandler)
 	mux.HandleFunc("/api/stream", d.apiStreamHandler) // SSE: real-time торговля/рекомендации

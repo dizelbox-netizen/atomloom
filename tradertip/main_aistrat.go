@@ -10,6 +10,32 @@ import (
 	"tradertip/internal/strategy"
 )
 
+// aiProgSignal возвращает провайдера 13-й стратегии «ИИ-прогноз» для набора движка: по
+// тикеру отдаёт Result из aistrat.ForecastTradePlan (BUY/SELL по прибыльной кругосветке
+// на прогнозной кривой остатка дня), чтобы сигнал влиял на композитный балл и набор.
+// Без прибыльного сетапа на прогнозе — Hold без сигнала.
+func aiProgSignal(ai *aistrat.AIStrategy) func(string) strategy.Result {
+	return func(ticker string) strategy.Result {
+		plan := ai.ForecastTradePlan(time.Now(), ticker)
+		sig := strategy.Hold
+		score := 0.0
+		fired := false
+		var det string
+		if plan != nil {
+			switch plan.Signal {
+			case "BUY":
+				sig, score, fired = strategy.Buy, plan.Score, true
+			case "SELL":
+				sig, score, fired = strategy.Sell, -plan.Score, true
+			}
+			if fired {
+				det = plan.Reason
+			}
+		}
+		return strategy.Result{Name: strategy.AIProgName, Signal: sig, Score: score, Fired: fired, Detail: det}
+	}
+}
+
 // aiStrategySignal возвращает провайдера 12-й стратегии «ИИ-модуль» для набора движка:
 // по тикеру отдаёт Result рекомендации обученной ИИ-модели (BUY → +уверенность,
 // SELL → −уверенность), чтобы её сигнал влиял на композитный балл и строку [стратегии].

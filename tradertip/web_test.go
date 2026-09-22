@@ -478,8 +478,11 @@ func TestAPIQuotesRespondsImmediately(t *testing.T) {
 }
 
 func TestWebUICardNesting(t *testing.T) {
-	// Удалённые модули (ИИ-модуль и новостной фон) не должны упоминаться в дашборде.
-	for _, gone := range []string{`id="aiCard"`, `id="newsCard"`, `/api/ai`, `/api/news`} {
+	// Удалённые карточки модулей (ИИ-модуль `aiCard` и новостной фон) не должны
+	// присутствовать в дашборде. Сам ИИ-модуль на главной теперь легитимно присутствует
+	// в виде графиков прогноза блока «Рынок» через /api/ai-strategy/forecasts, поэтому
+	// общий префикс `/api/ai` уже не является признаком «удалённого» модуля.
+	for _, gone := range []string{`id="aiCard"`, `id="newsCard"`, `/api/news`} {
 		if strings.Contains(indexHTML, gone) {
 			t.Fatalf("удалённый модуль всё ещё в дашборде: %q", gone)
 		}

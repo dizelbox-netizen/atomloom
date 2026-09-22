@@ -150,9 +150,24 @@ html{scroll-behavior:smooth}
 .strat-grid{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px}
 .strat-winner{font-weight:700;text-decoration:underline;text-underline-offset:3px}
 
-/* Табличное представление деталей «подготовки заявок»: сила стратегий + проверки входа. */
-.prep-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:12px 20px;margin-top:4px}
-@media (max-width:900px){.prep-cols{grid-template-columns:1fr;gap:10px}}
+/* Табличное представление деталей «подготовки заявок»: ТРАНСПОНИРОВАННАЯ таблица, где
+   разделы — столбцы (Стратегии·сила | ИИ-модуль | ИИ-прогноз | Нейросеть сделок |
+   Проверки входа·заявка), строки каждого столбца выровнены по общему номеру.
+   Обёртка .prep-cols-block — блочная, на всю ширину родителя (в отличие от прежней
+   .prep-cols-сетки). График — отдельным блоком ниже в постоянном контейнере .market-chart. */
+.prep-cols-block{width:100%;margin-top:4px}
+/* Фиксированная раскладка: колонки равны и всегда умещаются в ширину родителя, длинный
+   текст переносится (overflow-wrap) — без горизонтальной прокрутки. */
+.prep-cols-t{width:100%;table-layout:fixed;border-collapse:collapse}
+.prep-cols-t thead th{font-size:11px;text-align:left;padding:3px 6px;overflow-wrap:anywhere;
+  border-bottom:1px solid var(--bs-border-color)}
+.prep-cols-t tbody td{vertical-align:top;padding:3px 6px;overflow-wrap:anywhere;
+  border-bottom:1px solid var(--bs-border-color)}
+.prep-cols-t tbody tr:last-child td{border-bottom:none}
+.prep-cols-t .prow{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.prep-cols-t .prow .p-lbl{color:var(--bs-secondary-color);font-weight:600;min-width:0}
+.prep-cols-t .prow .p-val{text-align:right;white-space:nowrap}
+.prep-cols-t td .gbadge,.prep-cols-t th .gbadge{white-space:nowrap}
 .prep-sec-title{font-size:11px;font-weight:800;color:var(--bs-secondary-color);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px;white-space:nowrap}
 .ptable{width:100%;border-collapse:collapse;font-size:12px}
 .ptable th{text-align:left;font-size:11px;color:var(--bs-secondary-color);font-weight:700;padding:2px 6px;border-bottom:1px solid var(--bs-border-color);white-space:nowrap}
@@ -207,3 +222,11 @@ html{scroll-behavior:smooth}
 .ldr i{width:15px;height:15px;border:2px solid var(--bs-border-color);border-top-color:#0d6efd;border-radius:50%;
   animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+/* Контейнер графика блока «Рынок · подготовка заявок». Фикс. соотношение сторон (900:560
+   совпадает с viewBox SVG): при перерисовке раз в ~5с высота строки НЕ меняется — таблица
+   с акциями не «прыгает». SVG обновляется на месте (только атрибуты путей), без пересоздания,
+   поэтому график не исчезает. aspect-ratio держит высоту пропорционально ширине ячейки. */
+.market-chart{width:100%;aspect-ratio:900/560;min-height:420px}
+.market-chart svg{display:block;width:100%;height:100%;border-radius:8px}
+.market-chart .muted{height:100%}

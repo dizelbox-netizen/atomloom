@@ -106,6 +106,15 @@ type prepResp struct {
 	AITrained    bool    `json:"aiTrained,omitempty"`    // модель уже обучена (или «сбор данных»)
 	AIPrice      float64 `json:"aiPrice,omitempty"`      // цена последнего бара в оценке модуля
 
+	// Стратегия «ИИ-прогноз» (13-я в наборе): точки входа/выхода по прогнозной кривой
+	// остатка дня (aistrat.ForecastTradePlan). Заполняется в apiMarketHandler из d.ai.
+	AIProgOn        bool    `json:"aiProgOn,omitempty"`        // есть прибыльный сетап на прогнозе
+	AIProgAction    string  `json:"aiProgAction,omitempty"`    // BUY / SELL / HOLD
+	AIProgReturnPct float64 `json:"aiProgReturnPct,omitempty"` // ожидаемая доходность сетапа, %
+	AIProgReason    string  `json:"aiProgReason,omitempty"`    // человекочитаемое обоснование
+	AIProgEntry     string  `json:"aiProgEntry,omitempty"`     // HH:MM точки входа
+	AIProgExit      string  `json:"aiProgExit,omitempty"`      // HH:MM точки выхода
+
 	// Применилась бы стратегия на самом деле (создалась бы заявка): EnterOK=true, если
 	// все гейты нового входа в decide()/Cycle пройдены; Gates — не пройденные проверки
 	// (пусто при EnterOK), каждая с коротким именем и пояснением. Это и есть ответ на
@@ -145,15 +154,26 @@ func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
 	// сигнал независимым фоном, поэтому подмешиваем его в prep по тикеру после сводки.
 	if d.ai != nil {
 		for i := range resp.Prep {
-			r := d.ai.RecommendationByTicker(resp.Prep[i].Ticker)
-			if r == nil {
-				continue
+			if r := d.ai.RecommendationByTicker(resp.Prep[i].Ticker); r != nil {
+				resp.Prep[i].AIOn = true
+				resp.Prep[i].AIAction = r.Action
+				resp.Prep[i].AIConfidence = r.Confidence
+				resp.Prep[i].AITrained = r.Trained
+				resp.Prep[i].AIPrice = r.Price
 			}
-			resp.Prep[i].AIOn = true
-			resp.Prep[i].AIAction = r.Action
-			resp.Prep[i].AIConfidence = r.Confidence
-			resp.Prep[i].AITrained = r.Trained
-			resp.Prep[i].AIPrice = r.Price
+			// Стратегия «ИИ-прогноз» по прогнозной кривой остатка дня.
+			if plan := d.ai.ForecastTradePlan(time.Now(), resp.Prep[i].Ticker); plan != nil {
+				resp.Prep[i].AIProgOn = plan.Signal != "HOLD"
+				resp.Prep[i].AIProgAction = plan.Signal
+				resp.Prep[i].AIProgReturnPct = plan.ReturnPct
+				resp.Prep[i].AIProgReason = plan.Reason
+				if len(plan.Entry.Time) > 16 {
+					resp.Prep[i].AIProgEntry = plan.Entry.Time[11:16]
+				}
+				if len(plan.Exit.Time) > 16 {
+					resp.Prep[i].AIProgExit = plan.Exit.Time[11:16]
+				}
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
