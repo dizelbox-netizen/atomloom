@@ -154,6 +154,46 @@ func TestTrailStopsAnchorsTakeProfitToEntry(t *testing.T) {
 	}
 }
 
+// TestTrailStopsAIDrivenTakeProfit — покупка по рекомендации ИИ получает цель
+// (тейк-профит) по правилам ИИ (уровень MinProfitPct), а не по общему 2×стоп.
+func TestTrailStopsAIDrivenTakeProfit(t *testing.T) {
+	avgp := map[string]float64{"SBER": 100}
+
+	// Trailing включён: ИИ-покупка → цель = уровень ИИ (110), а не 104 общий.
+	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.aiDriven["SBER"] = true
+	eng.aiTarget["SBER"] = 110
+	long := []Quote{{Ticker: "SBER", Price: 105, Volatility: 0}}
+	eng.trailStops(long, map[string]int{"SBER": 10}, avgp)
+	if long[0].TakeProfit != 110 {
+		t.Fatalf("тейк ИИ (trailing) = %.2f, ожидали 110 по уровню ИИ", long[0].TakeProfit)
+	}
+
+	// Trailing выключен: фиксированный стоп прежний (98), но цель — уровень ИИ.
+	eng2 := NewEngine(EngineConfig{Trailing: false, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.aiDriven["SBER"] = true
+	eng2.aiTarget["SBER"] = 110
+	long2 := []Quote{{Ticker: "SBER", Price: 105, Volatility: 0}}
+	eng2.trailStops(long2, map[string]int{"SBER": 10}, avgp)
+	if long2[0].TakeProfit != 110 {
+		t.Fatalf("тейк ИИ (фикс) = %.2f, ожидали 110 по уровню ИИ", long2[0].TakeProfit)
+	}
+	if long2[0].StopLoss != 98 {
+		t.Fatalf("стоп ИИ-покупки должен остаться прежним, got %.2f", long2[0].StopLoss)
+	}
+
+	// Обычная (не-ИИ) покупка: цель по общему правилу 104.
+	eng3 := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	long3 := []Quote{{Ticker: "SBER", Price: 105, Volatility: 0}}
+	eng3.trailStops(long3, map[string]int{"SBER": 10}, avgp)
+	if long3[0].TakeProfit != 104 {
+		t.Fatalf("тейк не-ИИ = %.2f, ожидали 104", long3[0].TakeProfit)
+	}
+}
+
 // TestLedgerPnl — при закрытии позиции по средневзвешенной цене движок формирует
 // сделку с корректным реализованным P/L и сохраняет её в хранилище.
 
@@ -187,7 +227,7 @@ func TestEODExitHardCut(t *testing.T) {
 	cfg := intraday.DefaultConfig()
 	cfg.HoldOvernight = []string{"SBER"}
 	s := intraday.New(cfg)
-	now := time.Date(2026, 9, 3, 18, 47, 0, 0, risk.MSK) // жёсткий рез (18:45+)
+	now := time.Date(2026, 9, 3, 22, 42, 0, 0, risk.MSK) // жёсткий рез (22:40+)
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetIntraday(s)
 	eng.mu.Lock()
@@ -211,10 +251,40 @@ func TestEODExitHardCut(t *testing.T) {
 	if last.Reason == "" {
 		t.Fatal("принудительному выходу нужна причина")
 	}
+	if !last.EODExit {
+		t.Fatal("жёсткий рез должен нести признак EODExit (обходить дедупликацию в Cycle)")
+	}
 }
 
 // TestEODProfitSweep — в зоне фиксации прибыли сметаются только прибыльные после
 // издержек позиции; убыточным (не перекрывшим спред/комиссии) даём шанс.
+
+func TestEODExitAfterClose(t *testing.T) {
+	cfg := intraday.DefaultConfig()
+	cfg.HoldOvernight = []string{"SBER"}
+	s := intraday.New(cfg)
+	now := time.Date(2026, 9, 3, 23, 0, 0, 0, risk.MSK) // рынок уже закрыт (после 22:45)
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetIntraday(s)
+	eng.mu.Lock()
+	eng.ledger["GAZP"] = &ledgerPos{qty: 5, avg: 100} // НЕ держим через ночь — должна продаться
+	eng.ledger["SBER"] = &ledgerPos{qty: 10, avg: 100}
+	eng.mu.Unlock()
+	pos := map[string]int{"GAZP": 5, "SBER": 10}
+	quotes := []Quote{{Ticker: "GAZP", Price: 101}, {Ticker: "SBER", Price: 101}}
+
+	out := eng.eodExit(now, pos, quotes, nil)
+	if len(out) != 1 {
+		t.Fatalf("после закрытия должна продаться только GAZP (SBER — HoldOvernight), got %d: %+v", len(out), out)
+	}
+	a := out[0]
+	if a.Ticker != "GAZP" || a.IsBuy || a.Price != 0 {
+		t.Fatalf("ожидал рыночную продажу GAZP, got %+v", a)
+	}
+	if !a.EODExit {
+		t.Fatal("продажа после закрытия должна нести EODExit (обходить дедупликацию и вставать рыночной)")
+	}
+}
 
 func TestEODProfitSweep(t *testing.T) {
 	s := intraday.New(intraday.DefaultConfig())

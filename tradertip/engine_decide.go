@@ -91,6 +91,26 @@ func strongestOpposite(q *Quote, wantBuy bool) float64 {
 	return best
 }
 
+// masterOpposing — сила сигнала самой стратегии-победителя (q.Strategy), если он
+// ПРОТИВОПОЛОЖЕН планируемому входу. strongestOpposite намеренно исключает q.Strategy,
+// но когда движок собирается открыть ЛОНГ, а «мастер» набора — уверенный SELL (напр.
+// ИИ-модуль −1.0), это «покупка против мастера» и должно быть вето, а не промах.
+// Для лонга (wantBuy=true) возвращает |балл|, если мастер медвежий; для шорта — балл,
+// если мастер бычий; иначе 0.
+func masterOpposing(q *Quote, wantBuy bool) float64 {
+	s, ok := q.StratsMap[q.Strategy]
+	if !ok {
+		return 0
+	}
+	if wantBuy && s < 0 {
+		return -s
+	}
+	if !wantBuy && s > 0 {
+		return s
+	}
+	return 0
+}
+
 // traceDesc строит расшифровку решения по этапам (для --debug): показывает цепочку
 // «индикаторы → нейросеть сделок → адаптация → итог» и вклад каждого этапа в итоговый
 // балл/сигнал. Возвращает "" — если трассировка не заполнена (например, при вызове
@@ -489,11 +509,16 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
 				continue
 			}
-			// «Конфликт-вето»: не входим, если хоть одна стратегия набора даёт противоположный
-			// сигнал заметной силы (композит может быть слабым усреднением конфликта — лонг с
-			// сильным медвежьим сигналом другой стратегии это «покупка падающего ножа»).
+			// «Конфликт-вето»: не входим, если хоть одна стратегия набора (ВКЛЮЧАЯ саму
+			// стратегию-победителя) даёт противоположный сигнал заметной силы. Композит может
+			// быть слабым усреднением конфликта, а «мастер» (напр. ИИ-модуль) — уверенным SELL
+			// при попытке открыть лонг: это «покупка падающего ножа» / «против мастера».
 			if cfg.ContradictThr > 0 {
-				if opp := strongestOpposite(q, true); opp >= cfg.ContradictThr {
+				opp := strongestOpposite(q, true)
+				if m := masterOpposing(q, true); m > opp {
+					opp = m
+				}
+				if opp >= cfg.ContradictThr {
 					debugf("[конфликт] лонг %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, cfg.ContradictThr)
 					continue
 				}
@@ -538,6 +563,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
 				continue
 			}
+			// «Разогретый нож»: не входим в лонг в разогретой волатильной бумаге с огромным
+			// относительным объёмом сразу после свежего имнульса вниз. Это «покупка вершины
+			// разгона»: пример ROSN 22.09 — RVOL 5.7, vol 17%, −1.1% до входа → затем ещё −1.7%.
+			// Ранний защитный гейт поверх общего «ножа»: заточен под высокий RVOL в режиме
+			// волатильности. Выключен при HotKnifeRvol ≤ 0.
+			if cfg.HotKnifeRvol > 0 && q.RVOL >= cfg.HotKnifeRvol &&
+				q.Regime == "волатильность" && q.Volatility >= cfg.HotKnifeVolPct &&
+				q.DropPct <= -cfg.HotKnifeDropPct {
+				debugf("[разогретый-нож] лонг %s отклонён: RVOL=%.1f vol=%.1f%% имнульс %.1f%% — покупка вершины разгона", q.Ticker, q.RVOL, q.Volatility, q.DropPct)
+				continue
+			}
 			// Страж «пика» (зеркало ножа): не входим в лонг на свежем резком РОСТЕ — не
 			// покупаем вершину разогретого имнульса (далее вероятен откат).
 			if cfg.PeakPct > 0 && q.DropPct >= cfg.PeakPct {
@@ -579,7 +615,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				quoteIdx: i, long: true, score: q.Score,
 				act: Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
 					Price: q.BuyLimit, Reason: "сигнал покупки",
-					Strategy: q.Strategy, Strats: q.Strats},
+					Strategy: q.Strategy, Strats: q.Strats, AIDriven: q.AIDriven, AITarget: q.AITarget},
 			})
 			continue
 		}
@@ -614,9 +650,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			// «Конфликт-вето» для шорта (зеркало лонга): не шортиро, если хоть одна
-			// стратегия набора даёт противоположный (бычий) сигнал заметной силы.
+			// стратегия набора (включая саму стратегию-победителя) даёт противоположный
+			// (бычий) сигнал заметной силы.
 			if cfg.ContradictThr > 0 {
-				if opp := strongestOpposite(q, false); opp >= cfg.ContradictThr {
+				opp := strongestOpposite(q, false)
+				if m := masterOpposing(q, false); m > opp {
+					opp = m
+				}
+				if opp >= cfg.ContradictThr {
 					debugf("[конфликт] шорт %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, cfg.ContradictThr)
 					continue
 				}
@@ -643,6 +684,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Страж шорта: не шортиро на резкий рост («восходящий нож»).
 			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct {
 				debugf("[фильтр-нож] шорт %s отклонён: имнульс %+.1f%% за 10 свечей — резкий рост", q.Ticker, q.DropPct)
+				continue
+			}
+			// «Разогретый нож» для шорта (зеркало): не шортиро в разогретой волатильной
+			// бумаге с огромным RVOL сразу после свежего РОСТА («покупка/продажа вершины
+			// разгона» наоборот). Выключен при HotKnifeRvol ≤ 0.
+			if cfg.HotKnifeRvol > 0 && q.RVOL >= cfg.HotKnifeRvol &&
+				q.Regime == "волатильность" && q.Volatility >= cfg.HotKnifeVolPct &&
+				q.DropPct >= cfg.HotKnifeDropPct {
+				debugf("[разогретый-нож] шорт %s отклонён: RVOL=%.1f vol=%.1f%% имнульс %+.1f%% — продажа вершины разгона", q.Ticker, q.RVOL, q.Volatility, q.DropPct)
 				continue
 			}
 			// Кап волатильности для шорта (зеркало лонга).

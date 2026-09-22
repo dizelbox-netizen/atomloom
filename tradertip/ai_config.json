@@ -1,0 +1,53 @@
+{
+  "timeframe": "5m",
+  "data_dir": "./ai_strategy_data",
+  "analysis_interval_min": 5,
+  "strategy_names": [
+    "композит",
+    "пробой-ретест",
+    "отскок-уровень",
+    "ложный-пробой",
+    "канал",
+    "паттерны",
+    "объёмы",
+    "фибоначчи",
+    "пивот",
+    "отскок-тренд",
+    "моментум"
+  ],
+  "labeling": {
+    "mode": "pivot",
+    "min_profit_pct": 0.5,
+    "max_drawdown_pct": 0.25,
+    "lookahead_bars": 12,
+    "lookback_bars": 60,
+    "pivot_window": 2
+  },
+  "model": {
+    "algorithm": "gbm",
+    "retrain_window_days": 30,
+    "val_days": 5,
+    "decision_threshold": 0.5,
+    "class_weights": "auto",
+    "trees": 250,
+    "depth": 4,
+    "learn_rate": 0.1,
+    "subsample": 0.9,
+    "forecast_retrain_days": 180
+  },
+  "storage": {
+    "format": "file",
+    "path": "./ai_strategy_data"
+  },
+  "shape": {
+    "days": 45,
+    "min_days": 5,
+    "week_min_days": 3,
+    "smooth": 3,
+    "momentum_strength": 0.3,
+    "ema_strength": 0.25,
+    "tail_df": 4,
+    "garch_lambda": 0.94,
+    "vol_scale": 1
+  }
+}

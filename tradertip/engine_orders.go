@@ -204,6 +204,24 @@ type detailedOrderBroker interface {
 	OrderState(orderID string) (*broker.OrderState, error)
 }
 
+// saneFillPrice защищает учёт P/L от битой цены исполнения. Для лимитной заявки
+// фактическая цена филла не может отклоняться от лимита в разы; реальный случай —
+// брокер вернул ExecutedOrderPrice в половину лимита (PHOR лимит 5043 → филл 2521.5),
+// и P/L ушёл в фантомный −50% при реально плоском ходе цены. Если цена филла вне
+// разумного коридора [0.5×, 2×] лимита — считаем её битой и берём лимитную цену
+// (при полном филле лимитки это точная цена исполнения). orderPrice ≤ 0 (рыночная
+// заявка без лимита) — защиту не применяем.
+func saneFillPrice(fill, orderPrice float64, ticker string) float64 {
+	if fill <= 0 || orderPrice <= 0 {
+		return fill
+	}
+	if fill*2 <= orderPrice || fill >= 2*orderPrice {
+		log.Printf("[engine] WARN битая цена филла %s: %.4f vs лимит %.4f — беру лимитную цену", ticker, fill, orderPrice)
+		return orderPrice
+	}
+	return fill
+}
+
 // refreshFinalFill догоняет исполнение, произошедшее непосредственно перед отменой
 // заявки. Без этого частичный филл терялся из леджера и обучающей истории, хотя
 // позиция у брокера уже изменилась.
@@ -242,6 +260,7 @@ func (e *Engine) refreshFinalFill(p *PendingOrder) {
 	if fillPrice <= 0 {
 		fillPrice = p.Price
 	}
+	fillPrice = saneFillPrice(fillPrice, p.Price, p.Ticker)
 	_, commission := e.cost.TotalCost(fillPrice, newly, p.IsBuy)
 	e.applyFill(p.Ticker, p.IsBuy, newly, fillPrice, commission,
 		p.Reason, p.Strategy, p.Strats, time.Now(), !p.Short)
@@ -326,6 +345,7 @@ func (e *Engine) refreshWorking(ctx context.Context) {
 			if fillPrice <= 0 {
 				fillPrice = p.Price
 			}
+			fillPrice = saneFillPrice(fillPrice, p.Price, p.Ticker)
 		}
 		// lastTrade нужен не только лонгам, но и шорт-входам: cooldown проверяется
 		// перед обоими направлениями. Покупка-покрытие тоже попадет сюда, но она

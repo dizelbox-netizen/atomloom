@@ -121,6 +121,23 @@ func (s *Session) ExitZone(now time.Time) bool {
 	return mins >= DefaultCloseMinutes-int(s.cfg.ExitBefore.Minutes())
 }
 
+// ExitOverdue — пора ли принудительно закрыть все внутридневные позиции, и уже
+// НЕЗАВИСИМО от того, открыт ли сейчас рынок. Возвращает true после старта жёсткого
+// реза (ExitBefore до закрытия) и в любой момент вне торговой сессии (после закрытия
+// или при ночном рестарте) — чтобы невыкупленные вовремя позиции были гарантированно
+// проданы, а не ушли через ночь. В отличие от ExitZone, не требует MarketOpen.
+func (s *Session) ExitOverdue(now time.Time) bool {
+	if s == nil || !s.cfg.Enabled {
+		return false
+	}
+	msk := now.In(risk.MSK)
+	mins := msk.Hour()*60 + msk.Minute()
+	if mins >= DefaultCloseMinutes-int(s.cfg.ExitBefore.Minutes()) {
+		return true
+	}
+	return !risk.MarketOpen(now)
+}
+
 // Summary — человекочитаемая строка режима для карточки «Риски».
 func (s *Session) Summary() string {
 	if s == nil || !s.cfg.Enabled {

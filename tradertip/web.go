@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"tradertip/internal/aistrat"
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
 	"tradertip/internal/strategy"
@@ -124,6 +125,10 @@ type dashboard struct {
 	modelAn *model.Analyzer
 
 	account string // идентификатор счёта --account, с которым работает программа
+
+	// ai — ИИ-модуль (Блоки 4/5): рекомендации и страница отчёта /ai-strategy
+	// (nil, если модуль выключен флагом --ai-strategy).
+	ai *aistrat.AIStrategy
 
 	refresh    time.Duration
 	interval   int
@@ -343,6 +348,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/", d.indexHandler)
 	mux.HandleFunc("/analytics", d.analyticsHandler)
 	mux.HandleFunc("/docs", d.docsHandler)
+	mux.HandleFunc("/ai-strategy", d.aiStrategyPageHandler)
 	// Статика: Bootstrap-ассеты и пользовательский CSS (отдаются с /assets/...).
 	sub, err := fs.Sub(assetsFS, "webui/assets")
 	if err == nil {
@@ -374,6 +380,8 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
+	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
+	mux.HandleFunc("/api/ai-strategy/retrain", d.aiStrategyRetrainHandler) // POST: переразметить raw и переобучить
 	mux.HandleFunc("/api/short", d.apiShortHandler)
 	mux.HandleFunc("/api/stream", d.apiStreamHandler) // SSE: real-time торговля/рекомендации
 	mux.HandleFunc("/metrics", d.metricsHandler)      // Prometheus: метрики сделок

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"tradertip/internal/aistrat"
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
@@ -94,6 +95,14 @@ type Action struct {
 	Protect  bool
 	Strategy string
 	Strats   []float64
+	// AIDriven — покупка сделана по BUY-рекомендации ИИ-модуля; AITarget — уровень
+	// тейк-профита ИИ (цена цели). Движок ставит такому лонгу цель по правилам ИИ.
+	AIDriven bool
+	AITarget float64
+	// EODExit — принудительный выход к закрытию дня (жёсткий рез): гарантированный
+	// рыночный выход, не подлежит дедупликации рабочей заявкой — надо выйти любой
+	// ценой (см. dedupeWorking/его обход в Cycle).
+	EODExit bool
 	// StopDist — дистанция стопа (доля цены), использованная при риск-сайзинге.
 	// Нужна, чтобы после live-лифтинга цены пересчитать и не превысить базовый
 	// риск на сделку.
@@ -255,7 +264,18 @@ type EngineConfig struct {
 	// сигнал, ПРОТИВОПОЛОЖНЫЙ рекомендуемому (для лонга — стратегии с score<0, для шорта —
 	// score>0) с |score| ≥ порога, новый вход не открываем. Лечит вход по «оспоренному»
 	// композиту (Buy 0.57 при медвежьем отскок-уровне −0.46 = слабый лонг). 0 — выключено.
+	// Учитывается и сама стратегия-победитель (q.Strategy): если мастер даёт сигнал
+	// ПРОТИВ входу (напр. лонг при уверенном SELL ИИ-модуля −1.0) — это тоже вето.
 	ContradictThr float64
+
+	// HotKnifeRvol — «разогретый нож» (лонг): минимальный относительный объём, при котором
+	// вступает защита от покупки вершины разгона в волатильной бумаге. 0 — выключено.
+	HotKnifeRvol float64
+	// HotKnifeDropPct — свежий имнульс вниз (% за ~10 свечей), дойдя до которого новый лонг
+	// в «разогретой» бумаге блокируется (вместе с HotKnifeRvol и режимом волатильности).
+	HotKnifeDropPct float64
+	// HotKnifeVolPct — минимальная волатильность (%), при которой вступает защита «разогретого ножа».
+	HotKnifeVolPct float64
 
 	// MomentumGate — «моментум-гейт»: стратегия «моментум» работает как префильтр НОВЫХ
 	// лонгов, а не просто как очередной источник OR-сигнала. Пока тренд не подтверждён
@@ -393,6 +413,7 @@ type Engine struct {
 	allTrades     *trades.Store         // хранилище закрытых сделок ВСЕХ аккаунтов (для адаптивных рекомендаций по общей истории), nil → нет
 	adStoreLoaded bool                  // адаптивный контур загружен из хранилища сделок — не перезаписывать его persisted-состоянием при RestoreState
 	model         *model.Analyzer       // самообучаемый анализатор (nil → выключен)
+	ai            *aistrat.AIStrategy   // ИИ-модуль (Блоки 4/5) — для отображения/логов рекомендаций (nil → выключен)
 	ledger        map[string]*ledgerPos // средневзвешенные позиции движка для расчёта P/L
 	stops         map[string]float64    // тикер → текущий эффективный стоп (ратчет вверх)
 	shortStops    map[string]float64    // тикер → текущий эффективный стоп шорта (ратчет вниз)
@@ -412,6 +433,13 @@ type Engine struct {
 	prevHTFDown map[string]bool    // тикер → старший ТФ нисходящий
 	prevPrice   map[string]float64 // тикер → последняя известная рыночная цена (fallback при оценке позиций)
 	deposit     float64            // базовый депозит для кривой equity
+
+	// Признак «покупка по рекомендации ИИ» и уровень тейк-профита ИИ на текущую жизнь
+	// лонга (in-memory, пер-тикер). Устанавливается при открытии лонга по BUY-рекомендации
+	// ИИ-модуля и сбрасывается при каждом новом открытии. trailStops ставит такому лонгу
+	// цель по правилам ИИ (MinProfitPct), а не по общему 2×стоп.
+	aiDriven map[string]bool
+	aiTarget map[string]float64
 
 	sigTr   *SignalTracker     // forward-метрики качества сигналов (nil → выключен)
 	scaled  map[string]bool    // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
@@ -442,6 +470,8 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		lastLoss:    map[string]time.Time{},
 		protectErr:  map[string]time.Time{},
 		ledger:      map[string]*ledgerPos{},
+		aiDriven:    map[string]bool{},
+		aiTarget:    map[string]float64{},
 		stops:       map[string]float64{},
 		shortStops:  map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
 		entryStops:  map[string]float64{},
@@ -535,6 +565,10 @@ func (e *Engine) SetStatePath(path string) { e.statePath = path }
 // cooldown и статистику адаптации. Вызывается до начала торговли.
 
 func (e *Engine) SetModel(m *model.Analyzer) { e.model = m }
+
+// SetAI подключает ИИ-модуль для отображения его рекомендаций в логах (--debug).
+// Модуль независим от движка и не управляет заявками; это справочный сигнал.
+func (e *Engine) SetAI(a *aistrat.AIStrategy) { e.ai = a }
 
 // SetDepositBase задаёт базовый депозит (для кривой equity на странице «Аналитика»)
 func (e *Engine) SetDepositBase(d float64) { e.deposit = d }

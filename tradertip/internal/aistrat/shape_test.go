@@ -1,0 +1,139 @@
+package aistrat
+
+import (
+	"math"
+	"math/rand"
+	"testing"
+	"time"
+)
+
+// Проверка shape-прогноза: если у акции в истории «типичный» день растёт утром и
+// падает после обеда, то прогноз обязан повторять этот рисунок (идти вниз во второй
+// половине), оставаться ограниченным и не вырождаться в прямую.
+func TestShapeForecastFollowsProfile(t *testing.T) {
+	step := 5
+	const n = 40 // 40 анализ-баров по 5 мин: 600..795, пик ~680, спад после
+	// Синтетическая история: 30 дней, каждый с ростом к середине и спадом после
+	// (типичный внутридневной рисунок «разгон → затухание»).
+	peak := 16 // бар пика (мин 680)
+	shape := make([]float64, n)
+	for j := 0; j < n; j++ {
+		switch {
+		case j <= peak:
+			shape[j] = 0.5 * float64(j) / float64(peak)
+		default:
+			shape[j] = 0.5 - 0.5*float64(j-peak)/float64(n-peak) // падение к концу дня
+		}
+	}
+	open := 100.0
+	days := make([]dayL, 0, 30)
+	rng := rand.New(rand.NewSource(11))
+	mkCloses := func(j int, noise float64) float64 { return open * (1 + 0.01*shape[j] + noise) }
+	for d := 0; d < 30; d++ {
+		closes := make([]float64, n)
+		mins := make([]int, n)
+		for j := 0; j < n; j++ {
+			closes[j] = mkCloses(j, 0.002*rng.NormFloat64())
+			mins[j] = 600 + j*step
+		}
+		wd := time.Weekday(int(time.Monday) + d%5) // только будни
+		days = append(days, dayL{date: time.Now(), dow: wd, closes: closes, mins: mins})
+	}
+	sp := buildShapeProfile("TEST", days, step, 3, 3)
+	if sp == nil || sp.nDays < 5 {
+		t.Fatalf("профиль не собрался (nDays=%d)", sp.nDays)
+	}
+
+	// «Сегодня» — тот же рисунок, но «сейчас» ПРАЗДНИК середины дня: реальные бары
+	// только до curIdx (мин 690, после пика — нисходящая ветка), дальше — прогноз.
+	curIdx := 18 // бар 18 = мин 690
+	todayCloses := make([]float64, curIdx+1)
+	todayMins := make([]int, curIdx+1)
+	for j := 0; j <= curIdx; j++ {
+		todayCloses[j] = mkCloses(j, 0)
+		todayMins[j] = 600 + j*step
+	}
+	s := &AIStrategy{cfg: Config{Shape: ShapeCfg{MomentumStrength: 0.3, EMAStrength: 0.25, TailDF: 4, GarchLambda: 0.94, VolScale: 1.0}}}
+	// сед стабилен — прогноз не «дрожит» между вызовами; горизонт 695..795 (спад профиля)
+	run := func() []fBar {
+		return s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step,
+			todayMins[curIdx]+step, 600+n*step, "TEST", nil)
+	}
+	a := run()
+	b := run()
+	if len(a) != len(b) {
+		t.Fatalf("недетерминированная длина: %d vs %d", len(a), len(b))
+	}
+	for i := range a {
+		if math.Abs(a[i].close-b[i].close) > 1e-9 {
+			t.Fatalf("прогноз «дрожит» между вызовами: %.6f vs %.6f", a[i].close, b[i].close)
+		}
+	}
+
+	if len(a) == 0 {
+		t.Fatal("пустой прогноз")
+	}
+	seed := todayCloses[len(todayCloses)-1]
+	last := a[len(a)-1].close
+	first := a[0].close
+	t.Logf("seed=%.2f  first=%.2f  last=%.2f  Δ=%.3f%%", seed, first, last, (last/seed-1)*100)
+	for _, p := range a {
+		if p.close <= 0 || p.close > seed*(1+0.2) {
+			t.Fatalf("нереалистичная цена: %.2f", p.close)
+		}
+	}
+	// Рисунок «спад после пика»: средняя точка дальше от начала должна быть ниже.
+	if last >= first {
+		t.Fatalf("прогноз не повторяет типичный спад дня: first=%.3f last=%.3f (ожидали last<first)", first, last)
+	}
+	if math.Abs(last-seed)/seed > 0.1 {
+		t.Fatalf("прогноз улетел: last=%.3f seed=%.3f", last, seed)
+	}
+}
+
+// Калиброванный внутридневной дрейф (walk-forward самообучение) должен НАКЛОНЯТЬ
+// основной shape-график, и в ту же сторону, что и predictPath: bias=прогноз−факт>0
+// (вечерний перекос, факт ниже прогноза) — линию ОПУСКАЕМ; bias<0 (утренний недокосяк,
+// факт выше прогноза) — ПОДНИМАЕМ (т.е. тянем к фактической тенденции дня, терм −Σbias).
+func TestShapeForecastAppliesCalibDrift(t *testing.T) {
+	step := 5
+	const n = 40 // баров с 10:00 (600): последний 795 → час 13
+	nb := 1440 / step
+	sp := &shapeProfile{ticker: "SBER", step: step, nb: nb, nDays: 10,
+		mean: make([]float64, nb), sigma: make([]float64, nb)} // плоский типичный день (0)
+	todayCloses := make([]float64, n)
+	todayMins := make([]int, n)
+	for j := 0; j < n; j++ {
+		todayCloses[j] = 100
+		todayMins[j] = 600 + j*step
+	}
+	s := &AIStrategy{cfg: Config{Shape: ShapeCfg{MomentumStrength: 0.3, EMAStrength: 0.25,
+		TailDF: 4, GarchLambda: 0.94, VolScale: 1.0, BiasStrength: 1.0}}}
+	startMin := todayMins[n-1] + step
+	endMin := 900 // до 15:00
+
+	base := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step, startMin, endMin, "SBER", nil)
+
+	// положительное смещение часа 13 (прогноз>факт, вечерний перекос) → линия ОПУСКАЕТСЯ
+	var up [24]float64
+	for h := 13; h < 24; h++ {
+		up[h] = 0.001
+	}
+	biasedUp := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step, startMin, endMin, "SBER", &up)
+	if len(base) != len(biasedUp) {
+		t.Fatal("длина с/без калибровки разошлась")
+	}
+	if drop := base[len(base)-1].close - biasedUp[len(biasedUp)-1].close; drop <= 0 {
+		t.Errorf("положительное смещение (перекос вверх) должно ОПУСТИТЬ линию к концу дня, drop=%.4f", drop)
+	}
+
+	// отрицательное смещение часа 13 (факт>прогноз) → линию ПОДНИМАЕТ
+	var dn [24]float64
+	for h := 13; h < 24; h++ {
+		dn[h] = -0.001
+	}
+	biasedDn := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step, startMin, endMin, "SBER", &dn)
+	if rise := biasedDn[len(biasedDn)-1].close - base[len(base)-1].close; rise <= 0 {
+		t.Errorf("отрицательное смещение (недокосяк) должно ПОДНЯТЬ линию к концу дня, rise=%.4f", rise)
+	}
+}

@@ -185,6 +185,20 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		if debugEnabled && len(q.StratsMap) > 0 {
 			debugf("[стратегии] %s: %s | сработала: %s | причина: %s", q.Ticker, stratsLine(q.StratsMap), q.Strategy, q.Reason)
 		}
+		// Справочный сигнал ИИ-модуля (Блоки 4/5): он работает независимым фоном и не
+		// управляет заявками, но его рекомендацию показываем в debug-логе рядом с
+		// композитным баллом, чтобы было видно расхождение «что говорит набор vs ИИ».
+		if debugEnabled && e.ai != nil {
+			if r := e.ai.RecommendationByTicker(q.Ticker); r != nil {
+				mx := "нет"
+				if r.Trained {
+					mx = "обучена"
+				}
+				debugf("[ИИ] %s: сигнал=%s увер=%.2f (b=%.2f/s=%.2f/h=%.2f) цена=%.2f цель=%.2f стоп=%.2f модель=%s",
+					q.Ticker, r.Action, r.Confidence, r.Probs.Buy, r.Probs.Sell, r.Probs.Hold,
+					r.Price, r.TargetPrice, r.StopLoss, mx)
+			}
+		}
 	}
 
 	// Самообучаемый анализатор: применяем его смещения к котировкам.
@@ -263,6 +277,19 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	e.mu.Unlock()
 	effCfg.ActiveLongOrders = activeLongs
 	effCfg.ActiveShortOrders = activeShorts
+	// Покупки по рекомендации ИИ: помечаем котировки, по которым ИИ-модуль (обученная
+	// модель) сейчас даёт BUY с уровнем цели, и запоминаем его тейк-профит. Движок
+	// ставит такому лонгу цель по правилам ИИ (см. trailStops), а не по общему 2×стоп.
+	if e.ai != nil {
+		for i := range quotes {
+			q := &quotes[i]
+			if r := e.ai.RecommendationByTicker(q.Ticker); r != nil && r.Trained &&
+				r.Action == "BUY" && r.TargetPrice > 0 {
+				q.AIDriven = true
+				q.AITarget = r.TargetPrice
+			}
+		}
+	}
 	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
 	e.mu.Lock()
 	e.scaled = scaled
@@ -273,7 +300,10 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	// прибыли сметаем рыночной ценой прибыльные позиции (убыточным даём шанс), а с
 	// наступлением жёсткого реза закрываем все удерживаемые позиции, кроме разрешённых
 	// держать через ночь и тех, что уже закрываются в этом цикле.
-	if e.iday != nil && e.iday.ProfitExitZone(now) {
+	// ExitOverdue дополнительно срабатывает и ВНЕ торговой сессии (после 22:45 либо
+	// при рестарте после закрытия): невыкупленные вовремя внутридневные позиции —
+	// гарантированно продаём, а не оставляем через ночь.
+	if e.iday != nil && (e.iday.ProfitExitZone(now) || e.iday.ExitOverdue(now)) {
 		acts = e.eodExit(now, pos, quotes, acts)
 	}
 
@@ -362,21 +392,38 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			lastEntryReserve = 0
 		}
 		debugf("решение по %s: %s %d шт по %.2f (%s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
+		// Открытие лонга по BUY-рекомендации ИИ: запоминаем источник и уровень тейка ИИ,
+		// чтобы trailStops ставил такому лонгу цель по правилам ИИ, а не по 2×стоп.
+		// Каждое новое открытие лонга перезаписывает признак (a.AIDriven=false сбросит
+		// устаревшее значение от прежней позиции того же тикера).
+		if a.IsBuy && isLongEntry {
+			e.mu.Lock()
+			e.aiDriven[a.Ticker] = a.AIDriven
+			e.aiTarget[a.Ticker] = a.AITarget
+			e.mu.Unlock()
+		}
 		if e.isManual() {
 			e.propose(*a) // ручной режим: выводим в список на подтверждение — без лимита
 		} else {
-			// Дедупликация: не создаём повторную заявку по той же бумаге/направлению,
-			// если уже есть «в работе». При более выгодной цене старую отменяем и
-			// создаём новую; для продажи также добираем недостающее до покрытия
-			// позиции количество.
-			skip, note := e.dedupeWorking(a, pos[a.Ticker])
-			if skip {
-				entryFree += lastEntryReserve
-				log.Printf("[engine] пропуск %s %s: %s", a.Ticker, arrow(a.IsBuy), note)
-				continue
-			}
-			if note != "" {
-				log.Printf("[engine] %s", note)
+			// Жёсткий рез к закрытию дня (EODExit) — гарантированный рыночный выход:
+			// дедупликацию не применяем. Рабочая лимитка по тикеру вполне могла НЕ
+			// исполниться (остаток = вся позиция), а дедупликация посчитала бы «заявка
+			// уже покрывает позицию» и проглотила бы рез — позиция ушла бы на ночь,
+			// а EOD-цикл после закрытия рынка уже не повторится. Поэтому отменяем
+			// конфликтующую заявку и ставим свежую рыночную продажу.
+			if !a.EODExit {
+				skip, note := e.dedupeWorking(a, pos[a.Ticker])
+				if skip {
+					entryFree += lastEntryReserve
+					log.Printf("[engine] пропуск %s %s: %s", a.Ticker, arrow(a.IsBuy), note)
+					continue
+				}
+				if note != "" {
+					log.Printf("[engine] %s", note)
+				}
+			} else if w := e.workingFor(a.Ticker, a.IsBuy); w != nil {
+				debugf("[engine] EOD-рез %s: отменяю неисполнившуюся рабочую заявку %q и выхожу рыночной", a.Ticker, w.Reason)
+				e.replaceOrder(w)
 			}
 			// Глобальный лимит частоты покупок в АВТОТОРГОВЛЕ: не более одной заявки
 			// на покупку в секунду. Ручные сделки (по кнопкам в веб-интерфейсе) лимит
@@ -503,6 +550,11 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 			cand := base * (1 - entryPct)
 			e.stops[q.Ticker] = cand
 			q.StopLoss = cand
+			// Покупка по рекомендации ИИ: цель (тейк-профит) ставим по правилам ИИ,
+			// а не по волатильности. Стоп оставляем прежним.
+			if held > 0 && e.aiDriven[q.Ticker] && e.aiTarget[q.Ticker] > 0 {
+				q.TakeProfit = roundPrice(e.aiTarget[q.Ticker])
+			}
 			continue
 		}
 		cand := q.Price * (1 - stopPct)
@@ -520,7 +572,13 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 			if takePct < 0.02 {
 				takePct = 0.02
 			}
-			q.TakeProfit = avg * (1 + takePct)
+			// Покупка по рекомендации ИИ: цель ставим по правилам ИИ (уровень
+			// MinProfitPct), а не по волатильности; стоп остаётся прежним.
+			if held > 0 && e.aiDriven[q.Ticker] && e.aiTarget[q.Ticker] > 0 {
+				q.TakeProfit = roundPrice(e.aiTarget[q.Ticker])
+			} else {
+				q.TakeProfit = avg * (1 + takePct)
+			}
 		}
 	}
 }
@@ -535,7 +593,11 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 	if e.iday == nil {
 		return acts
 	}
-	hard := e.iday.ExitZone(now)
+	// Жёсткий рез по ExitOverdue (а не ExitZone): закрываем ВСЕ внутридневные позиции
+	// не только пока рынок открыт в окне реза, но и после закрытия / после рестарта
+	// (ExitOverdue учитывает и MarketOpen). Иначе невыкупленные к 22:45 позиции при
+	// выходе из сессии или перезапуске остались бы через ночь.
+	hard := e.iday.ExitOverdue(now)
 	// Считаем не только факт «тикер уже закрывается», но и фактически
 	// запланированный объем. Частичный выход (например первый каскадный тейк)
 	// не должен отменять жесткий EOD-рез остатка, иначе позиция уйдет через ночь.
@@ -590,11 +652,11 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 				debugf("[интрадей] %s: жёсткий рез до закрытия дня — покрываю шорт %d шт", t, remaining)
 				// Шорт закрывается до конца дня без исключений: покрываем заёмные бумаги.
 				acts = append(acts, Action{Ticker: t, IsBuy: true, Cover: true, Short: qty < 0,
-					Shares: remaining, Price: 0, Reason: "выход до закрытия дня (жёсткий рез, шорт)"})
+					Shares: remaining, Price: 0, EODExit: true, Reason: "выход до закрытия дня (жёсткий рез, шорт)"})
 			} else {
 				debugf("[интрадей] %s: жёсткий рез до закрытия дня — продаю %d шт (позиция не для овернайта)", t, remaining)
 				acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: remaining,
-					Price: 0, Reason: "выход до закрытия дня (жёсткий рез)"})
+					Price: 0, EODExit: true, Reason: "выход до закрытия дня (жёсткий рез)"})
 			}
 			continue
 		}

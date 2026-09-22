@@ -46,8 +46,13 @@ type Quote struct {
 	TakeProfit float64 `json:"takeProfit"`
 	// ShortStop / ShortCover — стоп и цель для КОРОТКОЙ позиции (инвертированы
 	// относительно лонга): стоп при росте цены наверх, цель — при падении вниз.
-	ShortStop   float64 `json:"shortStop"`
-	ShortCover  float64 `json:"shortCover"`
+	ShortStop  float64 `json:"shortStop"`
+	ShortCover float64 `json:"shortCover"`
+	// AIDriven / AITarget — покупка по рекомендации ИИ-модуля и её уровень тейк-профита.
+	// Проставляются в Cycle из живой рекомендации ИИ, используются decide() для пометки
+	// входа и trailStops для переопределения цели. Не сериализуются в JSON карты.
+	AIDriven    bool    `json:"-"`
+	AITarget    float64 `json:"-"`
 	TrendDown   bool    `json:"-"`           // цена ниже долгой SMA: разрешён ли новый шорт
 	ShortBudget float64 `json:"shortBudget"` // рекомендуемая сумма для шорта (руб.)
 

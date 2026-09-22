@@ -1353,3 +1353,30 @@ func TestProtectRejectReusesErrorOrder(t *testing.T) {
 		t.Fatal("после успешной постановки защиты backoff должен сбрасываться")
 	}
 }
+
+// TestSaneFillPrice защищает учёт P/L от битой цены исполнения (половинной от лимита):
+// брокер вернул PHOR 5043 → 2521.5, уводя P/L в фантомные −50% при плоском ходе цены.
+func TestSaneFillPrice(t *testing.T) {
+	// Нормальные филлы не трогаем.
+	for _, c := range []struct{ fill, lim float64 }{
+		{5037.957, 5043}, // лёгкое проскальзывание
+		{5043, 5043},     // ровно по лимиту
+		{2521.0, 2521},   // котировочная цена сама по себе
+	} {
+		if got := saneFillPrice(c.fill, c.lim, "PHOR"); got != c.fill {
+			t.Errorf("saneFillPrice(%.4f, %.4f)=%.4f, ждём %.4f", c.fill, c.lim, got, c.fill)
+		}
+	}
+	// Битый филл (половина лимита) → берём лимитную цену.
+	if got := saneFillPrice(2521.5, 5043, "PHOR"); got != 5043 {
+		t.Errorf("билитый филл должен заменяться лимитом, got %.4f", got)
+	}
+	// Без лимита (рыночная заявка) — не трогаем.
+	if got := saneFillPrice(2521.5, 0, "PHOR"); got != 2521.5 {
+		t.Errorf("при отсутствии лимита защиту не применяем, got %.4f", got)
+	}
+	// Нулевой филл — не трогаем.
+	if got := saneFillPrice(0, 5043, "PHOR"); got != 0 {
+		t.Errorf("нулевой филл не трогаем, got %.4f", got)
+	}
+}

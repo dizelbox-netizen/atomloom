@@ -165,6 +165,12 @@ html{scroll-behavior:smooth}
 .gbadge.no{background:var(--bs-danger-bg-subtle);color:var(--bs-danger)}
 .gbadge.warn{background:#fff3cd;color:#664d03}
 
+/* Чип рекомендации ИИ-модуля в «подготовке заявок» (справочный сигнал, Блок 5). */
+.chip-ai{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;line-height:1.4;border:1px solid;vertical-align:middle}
+.chip-ai.gain-ai{background:rgba(13,148,136,.12);color:#14b8a6;border-color:rgba(20,184,166,.4)}
+.chip-ai.loss-ai{background:rgba(225,29,72,.12);color:#fb7185;border-color:rgba(251,113,133,.4)}
+.chip-ai.hold-ai{background:rgba(148,163,184,.12);color:#94a3b8;border-color:rgba(148,163,184,.35)}
+
 /* Бейджи сигналов (ПОКУПАТЬ/ПРОДАВАТЬ/ДЕРЖАТЬ) и статусов заявок. */
 .badge.buy{background:var(--bs-success);color:#fff}
 .badge.sell{background:var(--bs-danger);color:#fff}

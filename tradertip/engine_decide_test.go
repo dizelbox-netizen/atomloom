@@ -226,7 +226,79 @@ func TestDecideConflictVeto(t *testing.T) {
 		t.Fatalf("при ContradictThr=0 veto не применяется, получили %d", len(acts))
 	}
 }
-func TestDecideNoReBuyWhenHeld(t *testing.T) {
+func TestDecideConflictVetoMaster(t *testing.T) {
+	// САМА стратегия-победитель — уверенный SELL при попытке лонга: «покупка против
+	// мастера». Раньше strongestOpposite исключал q.Strategy, и такой вход проходил.
+	cvc := EngineConfig{MaxShare: 0.2, ContradictThr: 0.35}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.Strategy = "ИИ-модуль"
+	q.StratsMap = map[string]float64{"ИИ-модуль": -1.0, "канал": 0.4}
+	if acts := decide(cvc, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("лонг ПРОТИВ уверенного SELL мастера должен блокироваться, получили %+v", acts)
+	}
+	// Мастер бычий при лонге — не мешает.
+	ok := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	ok.Strategy = "ИИ-модуль"
+	ok.StratsMap = map[string]float64{"ИИ-модуль": 0.9, "канал": 0.4}
+	if acts := decide(cvc, []Quote{ok}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("бычий мастер не должен блокировать лонг, получили %d", len(acts))
+	}
+	// Зеркало для шорта: мастер-победитель — уверенный BUY при попытке шорта.
+	scfg := EngineConfig{MaxShare: 0.2, ContradictThr: 0.35, Short: true}
+	sq := mkQuote("GAZP", 200, 0, 0, strategy.Sell)
+	sq.Score = -0.5
+	sq.Strategy = "паттерны"
+	sq.StratsMap = map[string]float64{"паттерны": 0.9, "канал": -0.4}
+	if acts := decide(scfg, []Quote{sq}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("шорт ПРОТИВ убеждённого BUY мастера должен блокироваться, получили %+v", acts)
+	}
+}
+
+func TestDecideHotKnifeBlocksRagingLong(t *testing.T) {
+	// «Разогретый нож»: лонг в волатильной бумаге с огромным RVOL сразу после свежего
+	// падения (пример ROSN 22.09: RVOL 5.7, vol 17%, −1.1% → ещё −1.7%) — блокируем.
+	cfg := EngineConfig{MaxShare: 0.2, HotKnifeRvol: 3.0, HotKnifeDropPct: 1.0, HotKnifeVolPct: 10.0}
+	q := mkQuote("ROSN", 100, 0, 0, strategy.Buy)
+	q.RVOL = 5.7
+	q.Volatility = 17
+	q.Regime = "волатильность"
+	q.DropPct = -1.1
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("«разогретый нож» должен блокировать лонг, получили %+v", acts)
+	}
+	// RVOL ниже порога — защита не вступает, лонг разрешён.
+	calm := mkQuote("ROSN", 100, 0, 0, strategy.Buy)
+	calm.RVOL = 2.0
+	calm.Volatility = 17
+	calm.Regime = "волатильность"
+	calm.DropPct = -1.1
+	if acts := decide(cfg, []Quote{calm}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("без высокого RVOL защита не должна блокировать, получили %d", len(acts))
+	}
+	// HotKnifeRvol=0 — фильтр выключен.
+	off := EngineConfig{MaxShare: 0.2} // HotKnifeRvol=0
+	qq := mkQuote("ROSN", 100, 0, 0, strategy.Buy)
+	qq.RVOL = 5.7
+	qq.Volatility = 17
+	qq.Regime = "волатильность"
+	qq.DropPct = -1.1
+	if acts := decide(off, []Quote{qq}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при HotKnifeRvol=0 защита не применяется, получили %d", len(acts))
+	}
+	// Зеркало для шорта: не шортиро разогретый РОСТ.
+	scfg := EngineConfig{MaxShare: 0.2, HotKnifeRvol: 3.0, HotKnifeDropPct: 1.0, HotKnifeVolPct: 10.0, Short: true}
+	sq := mkQuote("GAZP", 200, 0, 0, strategy.Sell)
+	sq.Score = -0.5
+	sq.RVOL = 5.7
+	sq.Volatility = 17
+	sq.Regime = "волатильность"
+	sq.DropPct = 1.1 // свежий резкий РОСТ
+	if acts := decide(scfg, []Quote{sq}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("«разогретый нож» должен блокировать шорт, получили %+v", acts)
+	}
+}
+
+func TestNoReBuyWhenHeld(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
 	if acts := decide(cfg, quotes, map[string]int{"SBER": 5}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {

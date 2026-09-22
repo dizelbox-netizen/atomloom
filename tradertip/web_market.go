@@ -98,6 +98,14 @@ type prepResp struct {
 	ModelBias float64            `json:"modelBias,omitempty"` // смещение нейросети сделок по сетапу
 	ModelEdge float64            `json:"modelEdge,omitempty"` // «чистая» оценка сети сетапа [-1,1]
 
+	// Рекомендация ИИ-модуля (Блок 5): справочный сигнал, считаемый независимым фоном.
+	// Заполняется в apiMarketHandler из d.ai — не управляет заявками, только отображается.
+	AIOn         bool    `json:"aiOn,omitempty"`         // включён ли ИИ-модуль онлайн
+	AIAction     string  `json:"aiAction,omitempty"`     // BUY / SELL / HOLD
+	AIConfidence float64 `json:"aiConfidence,omitempty"` // уверенность модели в действии (0..1)
+	AITrained    bool    `json:"aiTrained,omitempty"`    // модель уже обучена (или «сбор данных»)
+	AIPrice      float64 `json:"aiPrice,omitempty"`      // цена последнего бара в оценке модуля
+
 	// Применилась бы стратегия на самом деле (создалась бы заявка): EnterOK=true, если
 	// все гейты нового входа в decide()/Cycle пройдены; Gates — не пройденные проверки
 	// (пусто при EnterOK), каждая с коротким именем и пояснением. Это и есть ответ на
@@ -132,8 +140,24 @@ func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
 	quotes := d.quotes
 	free := d.freeCapital
 	d.mu.RUnlock()
+	resp := marketSummary(quotes, free, d.eng)
+	// Справочная рекомендация ИИ-модуля в блоке «подготовка заявок»: модуль считает
+	// сигнал независимым фоном, поэтому подмешиваем его в prep по тикеру после сводки.
+	if d.ai != nil {
+		for i := range resp.Prep {
+			r := d.ai.RecommendationByTicker(resp.Prep[i].Ticker)
+			if r == nil {
+				continue
+			}
+			resp.Prep[i].AIOn = true
+			resp.Prep[i].AIAction = r.Action
+			resp.Prep[i].AIConfidence = r.Confidence
+			resp.Prep[i].AITrained = r.Trained
+			resp.Prep[i].AIPrice = r.Price
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(marketSummary(quotes, free, d.eng))
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {

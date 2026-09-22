@@ -48,24 +48,38 @@ type SetConfig struct {
 	// Composite — композитная стратегия (первая в наборе, источник 14 компонентов
 	// для модели). nil — создаётся NewComposite().
 	Composite *Composite
+	// AISignal — внешний провайдер сигнала ИИ-модуля по тикеру (12-я стратегия набора).
+	// Не влияет на свечные стратегии и набор aistrat; nil — набор из 11 свечных стратегий
+	// (ИИ-модуль отсутствует, его признак = 0).
+	AISignal func(ticker string) Result
 }
 
 // Set — набор стратегий в фиксированном порядке (первая — «композит»).
 type Set struct {
 	mu        sync.RWMutex // защита mutable-состояния «пробоя-ретеста» при web+trade
 	list      []NamedStrategy
-	enabled   map[string]bool // nil — все включены
-	composite *Composite      // ссылка на композит для Components/ComponentsMap
-	breakout  *breakout       // ссылка на «пробой-ретест» для выключения вне окна сессии (nil, если не включён)
+	enabled   map[string]bool            // nil — все включены
+	composite *Composite                 // ссылка на композит для Components/ComponentsMap
+	breakout  *breakout                  // ссылка на «пробой-ретест» для выключения вне окна сессии (nil, если не включён)
+	ai        func(ticker string) Result // 12-я стратегия «ИИ-модуль»: сигнал по тикеру из внешнего модуля (nil — нет)
 }
 
+// AIStrategyName — имя 12-й стратегии набора: ИИ-модуль (aistrat). В отличие от
+// остальных, она не оценивается по свечам: её результат подставляется по тикеру из
+// внешнего ИИ-модуля через Set.SetAISignal (см. EvaluateAllForTicker). Во внутреннем
+// наборе aistrat (без провайдера) её балл всегда 0, поэтому признаки модели aistrat
+// размерности не меняют.
+const AIStrategyName = "ИИ-модуль"
+
 // NStrategies — число стратегий набора (стабильный размер признакового вектора модели).
-const NStrategies = 11
+// 11 свечных стратегий + ИИ-модуль (12-я, подставляется по тикеру).
+const NStrategies = 12
 
 // defaultOrder — имена стратегий в порядке набора (стабильный порядок признаков модели).
 var defaultOrder = []string{
 	"композит", "пробой-ретест", "отскок-уровень", "ложный-пробой", "канал",
 	"паттерны", "объёмы", "фибоначчи", "пивот", "отскок-тренд", "моментум",
+	AIStrategyName,
 }
 
 // MTFCandles — мультитаймфреймовые данные для MTF-стратегий (например трёхшагового
@@ -96,7 +110,7 @@ func NewSet(cfg SetConfig) *Set {
 	// «Пробой-ретест» — указатель, чтобы движок мог включать/выключать его по окну
 	// торговой сессии (первые 30 минут после открытия).
 	bk := &breakout{Period: 20, RVOLThr: 1.15}
-	ret := &Set{enabled: cfg.Enabled, composite: comp}
+	ret := &Set{enabled: cfg.Enabled, composite: comp, ai: cfg.AISignal}
 	all := []NamedStrategy{
 		compositeNamed{comp},
 		bk,
@@ -185,20 +199,57 @@ func (s *Set) EvaluateMTFResult(work []Candle, bias MTFCandles) (Signal, float64
 	return sig, score, reason, rs
 }
 
-// EvaluateAllForTicker — как EvaluateAll. Оставлено ради совместимости вызовов
-// из анализа (значение тикера больше не используется: ИИ-модуль удалён).
-func (s *Set) EvaluateAllForTicker(cs []Candle, _ string) []Result {
-	return s.EvaluateAll(cs)
+// SetAISignal — поздняя привязка 12-й стратегии «ИИ-модуль» к набору (ИИ-модуль
+// создаётся после набора в main). Ниже callable — функция, возвращающая Result ИИ-модуля
+// по тикеру; nil или nil-функция отключает 12-ю стратегию (набор из 11 свечных).
+func (s *Set) SetAISignal(f func(ticker string) Result) {
+	s.mu.Lock()
+	s.ai = f
+	s.mu.Unlock()
 }
 
-// EvaluateMTFResultForTicker — MTF-аналог EvaluateMTFResult (тикер больше не используется).
-func (s *Set) EvaluateMTFResultForTicker(work []Candle, bias MTFCandles, _ string) (Signal, float64, string, []Result) {
-	return s.EvaluateMTFResult(work, bias)
+// aiResult возвращает результат 12-й стратегии «ИИ-модуль» по тикеру, либо (nil, false),
+// если провайдер не задан.
+func (s *Set) aiResult(ticker string) (Result, bool) {
+	s.mu.RLock()
+	f := s.ai
+	s.mu.RUnlock()
+	if f == nil {
+		return Result{}, false
+	}
+	return f(ticker), true
 }
 
-// EvaluateAllMTFForTicker — версия EvaluateAllMTF (тикер больше не используется).
-func (s *Set) EvaluateAllMTFForTicker(work []Candle, bias MTFCandles, _ string) []Result {
-	return s.EvaluateAllMTF(work, bias)
+// EvaluateAllForTicker — как EvaluateAll, плюс (если подключён ИИ-модуль) 12-я
+// стратегия «ИИ-модуль» по этому тикеру: её сигнал становится частью композита/балла
+// набора и строки [стратегии]. Используется анализом движка; набор aistrat (без
+// провайдера) остаётся из 11 свечных стратегий.
+func (s *Set) EvaluateAllForTicker(cs []Candle, ticker string) []Result {
+	rs := s.EvaluateAll(cs)
+	if r, ok := s.aiResult(ticker); ok {
+		rs = append(rs, r)
+	}
+	return rs
+}
+
+// EvaluateMTFResultForTicker — MTF-аналог EvaluateMTFResult с подключением ИИ-модуля
+// по тикеру (12-я стратегия набора).
+func (s *Set) EvaluateMTFResultForTicker(work []Candle, bias MTFCandles, ticker string) (Signal, float64, string, []Result) {
+	rs := s.EvaluateAllMTF(work, bias)
+	if r, ok := s.aiResult(ticker); ok {
+		rs = append(rs, r)
+	}
+	sig, score, reason := s.aggregate(rs)
+	return sig, score, reason, rs
+}
+
+// EvaluateAllMTFForTicker — версия EvaluateAllMTF с подключением ИИ-модуля по тикеру.
+func (s *Set) EvaluateAllMTFForTicker(work []Candle, bias MTFCandles, ticker string) []Result {
+	rs := s.EvaluateAllMTF(work, bias)
+	if r, ok := s.aiResult(ticker); ok {
+		rs = append(rs, r)
+	}
+	return rs
 }
 
 // ScoresFrom переводит готовые результаты стратегий в признаковый вектор силы в

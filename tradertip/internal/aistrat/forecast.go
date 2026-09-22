@@ -1,0 +1,225 @@
+package aistrat
+
+import (
+	"math"
+	"time"
+)
+
+// forecast.go — прогноз цены на оставшуюся часть торгового дня для страницы ИИ-модуля.
+// На странице график за сегодня: реальные бары дня рисуются синей линией, а поверх —
+// от последней реальной цены до 00:00 (полночи по МСК) жёлтой линией рисуется ПРОГНОЗ.
+// Если обучена отдельная нейросеть прогноза (см. forecast_net.go), линия строится
+// авторегрессионно: сеть предсказывает доходность следующего бара по окну последних
+// доходностей и времени суток — прогноз реалистичный, с моментумом и внутридневной
+// динамикой. Без сети — гладкая траектория к целевой цене последней рекомендации
+// (BUY → TargetPrice, SELL → StopLoss, иначе флэт). Так график с первой минуты
+// сессии закрывает ВЕСЬ торговый день целиком (до 00:00).
+
+const forecastRoundMult = 100 // округление прогнозной цены до 2 знаков
+
+// ForecastPoint — точка прогнозной линии цены.
+type ForecastPoint struct {
+	Time  string  `json:"time"`  // RFC 3339, момент прогнозного бара
+	Price float64 `json:"price"` // прогнозная цена закрытия бара
+}
+
+// SessionEnd — время конца торгового дня: 00:00 следующих суток (МСК, локаль day).
+// Прогноз и график на странице растягиваются до полночи.
+func SessionEnd(day time.Time) time.Time {
+	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location()).AddDate(0, 0, 1)
+}
+
+// Forecast строит прогноз цены тикера за оставшуюся часть торгового дня: от последнего
+// реального бара (DayBars) до 00:00, шаг = cfg.AnalysisIntervalMin. Последний прогнозный
+// бар — строго до полуночи (чтобы не было точки 00:00, которая на оси дня уходит в начало).
+func (s *AIStrategy) Forecast(day time.Time, ticker string) []ForecastPoint {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	bars := s.DayBars(day, ticker)
+	if len(bars) == 0 {
+		return nil
+	}
+	last := bars[0]
+	for _, b := range bars {
+		if b.Bar.Time.After(last.Bar.Time) {
+			last = b
+		}
+	}
+
+	stepMin := s.cfg.AnalysisIntervalMin
+	if stepMin < 1 {
+		stepMin = 1
+	}
+	end := SessionEnd(day)
+	endMin := 24 * 60
+
+	// Бары анализа (шаг stepMin) из сырых дня: закрытия и минута с начала суток.
+	closes, mins := analysisCloses(bars, stepMin)
+	if len(closes) == 0 {
+		return nil
+	}
+	lastMin := mins[len(mins)-1]
+	startMin := lastMin + stepMin
+	if startMin >= endMin {
+		return nil
+	}
+
+	// Самообученная калибровка смещения (walk-forward, forecast_calib.json): среднее
+	// систематическое смещение сети по (тикер, час). Применяется к обоим путям прогноза.
+	// Берём БЕЗ повторной блокировки (Forecast уже держит s.mu.RLock) — см. calibRead.
+	var hourBias *[24]float64
+	if c := s.calibRead(ticker); c != nil {
+		hourBias = c
+	}
+
+	// Предпочтительный путь — профиль «типичного» дня (shape prior): реалистичная
+	// линия с учётом прошлых дней/недель и общего вида поведения акции (см. shape.go).
+	// Если по тикеру мало истории для надёжного профиля — откат на нейросеть.
+	if sp := s.shape(ticker); sp != nil && sp.nDays >= s.cfg.Shape.MinDays {
+		pts := s.shapeForecast(sp, day, closes, mins, stepMin, startMin, endMin, ticker, hourBias)
+		out := make([]ForecastPoint, 0, len(pts))
+		for _, p := range pts {
+			t := time.Date(day.Year(), day.Month(), day.Day(), p.min/60, p.min%60, 0, 0, day.Location())
+			out = append(out, ForecastPoint{Time: t.Format(time.RFC3339), Price: p.close})
+		}
+		return out
+	}
+
+	// Предпочтительный путь — отдельная нейросеть прогноза графика (если обучена).
+	if s.fnet != nil {
+		vol := realizedVol(closes)
+		pts := s.fnet.predictPath(closes, mins, startMin, stepMin, endMin, vol, len(ticker), hourBias)
+		out := make([]ForecastPoint, 0, len(pts))
+		for _, p := range pts {
+			t := time.Date(day.Year(), day.Month(), day.Day(), p.min/60, p.min%60, 0, 0, day.Location())
+			out = append(out, ForecastPoint{Time: t.Format(time.RFC3339), Price: p.close})
+		}
+		return out
+	}
+
+	// Запасной путь — гладкий прогноз к целевой цене последней рекомендации.
+	anchor := last.Bar.Close
+	haveAnchor := false
+	if r, ok := s.recs[ticker]; ok {
+		if r.Action == "BUY" && r.TargetPrice > 0 {
+			anchor, haveAnchor = r.TargetPrice, true
+		} else if r.Action == "SELL" && r.StopLoss > 0 {
+			anchor, haveAnchor = r.StopLoss, true
+		}
+	}
+	stepScale := realizedStep(bars)
+	span := end.Sub(last.Bar.Time).Minutes()
+	var out []ForecastPoint
+	for _, m := range progressMins(lastMin, stepMin, endMin) {
+		timeMin := (m / stepMin) * stepMin // прячем дробность шага из плавности
+		_ = timeMin
+		cur := time.Date(day.Year(), day.Month(), day.Day(), m/60, m%60, 0, 0, day.Location())
+		progress := 1.0
+		if span > 0 {
+			progress = cur.Sub(last.Bar.Time).Minutes() / span
+			if progress > 1 {
+				progress = 1
+			}
+		}
+		e := progress * progress * (3 - 2*progress)
+		price := last.Bar.Close
+		if haveAnchor {
+			price = last.Bar.Close + (anchor-last.Bar.Close)*e
+		}
+		jitter := math.Sin(1e-6*float64(cur.UnixMilli())+float64(len(ticker))) * stepScale * (1 - e)
+		price = math.Max(0, price+jitter)
+		price = math.Round(price*forecastRoundMult) / forecastRoundMult
+		out = append(out, ForecastPoint{Time: cur.Format(time.RFC3339), Price: price})
+	}
+	return out
+}
+
+// analysisCloses агрегирует сырые бары (1м) до баров шага stepMin: закрытие — последнее
+// в бакете, минута — начало бакета. Возвращает закрытия и минуты анализа-баров.
+func analysisCloses(bars []BarRecord, stepMin int) ([]float64, []int) {
+	if stepMin < 1 {
+		stepMin = 1
+	}
+	// индексы последнего бара по бакету (детерминированно, по возрастанию времени)
+	type item struct {
+		close float64
+		min   int
+	}
+	byBucket := map[int]item{}
+	var order []int
+	for _, b := range bars {
+		t := b.Bar.Time
+		min := t.Hour()*60 + t.Minute()
+		bucket := (min / stepMin) * stepMin
+		if _, ok := byBucket[bucket]; !ok {
+			order = append(order, bucket)
+		}
+		byBucket[bucket] = item{close: b.Bar.Close, min: bucket}
+	}
+	sortInts(order)
+	closes := make([]float64, 0, len(order))
+	mins := make([]int, 0, len(order))
+	for _, bucket := range order {
+		it := byBucket[bucket]
+		if it.close > 0 {
+			closes = append(closes, it.close)
+			mins = append(mins, it.min)
+		}
+	}
+	return closes, mins
+}
+
+// sortInts — простейшая сортировка вставками (бакетов немного, она не критична).
+func sortInts(a []int) {
+	for i := 1; i < len(a); i++ {
+		for j := i; j > 0 && a[j] < a[j-1]; j-- {
+			a[j], a[j-1] = a[j-1], a[j]
+		}
+	}
+}
+
+// progressMins — минуты с начала суток от start до end (исключая end) с шагом step.
+func progressMins(start, step, end int) []int {
+	var out []int
+	for m := start + step; m < end; m += step {
+		out = append(out, m)
+	}
+	return out
+}
+
+// realizedVol — средняя абсолютная доходность соседних бар анализа (масштаб шума
+// при генерации прогноза сетью).
+func realizedVol(closes []float64) float64 {
+	if len(closes) < 2 {
+		return 0
+	}
+	sum, n := 0.0, 0
+	for i := 1; i < len(closes); i++ {
+		if closes[i-1] > 0 {
+			sum += math.Abs(closes[i]/closes[i-1] - 1)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
+// realizedStep — средний абсолютный шаг цены между соседними барами дня (масштаб
+// внутридневной волатильности в денежном виде для гладкого прогноза).
+func realizedStep(bars []BarRecord) float64 {
+	if len(bars) < 2 {
+		return 0
+	}
+	sum, n := 0.0, 0
+	for i := 1; i < len(bars); i++ {
+		sum += math.Abs(bars[i].Bar.Close - bars[i-1].Bar.Close)
+		n++
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}

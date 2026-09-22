@@ -304,24 +304,40 @@ type candlePage struct {
 	data    [][]any
 }
 
-// candlePage выполняет один запрос страницы свечей (до 500 шт).
+// candlePage выполняет один запрос страницы свечей (до 500 шт). Ретрай покрывает не
+// только HTTP-ошибку, но и сбой чтения/декодирования тела (оборванный поток даёт
+// «unexpected EOF») — иначе единичный сбой страницы убивал бы весь тикер. Ждёт слот
+// RPS в singleGet.
 func (c *Client) candlePage(ctx context.Context, ticker string, v url.Values) (candlePage, error) {
-	resp, err := c.get(ctx, "securities/"+ticker+"/candles.json", v)
-	if err != nil {
+	var page candlePage
+	do := func() error {
+		resp, err := c.singleGet(ctx, "securities/"+ticker+"/candles.json", v)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		var doc struct {
+			Candles struct {
+				Columns []string `json:"columns"`
+				Data    [][]any  `json:"data"`
+			} `json:"candles"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+			return fmt.Errorf("decode candles: %w", err)
+		}
+		page = candlePage{columns: doc.Candles.Columns, data: doc.Candles.Data}
+		return nil
+	}
+	if c.retry.Attempts > 1 {
+		if err := datacenter.Retry(ctx, c.retry, do); err != nil {
+			return candlePage{}, err
+		}
+		return page, nil
+	}
+	if err := do(); err != nil {
 		return candlePage{}, err
 	}
-	defer resp.Body.Close()
-
-	var doc struct {
-		Candles struct {
-			Columns []string `json:"columns"`
-			Data    [][]any  `json:"data"`
-		} `json:"candles"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
-		return candlePage{}, fmt.Errorf("decode candles: %w", err)
-	}
-	return candlePage{columns: doc.Candles.Columns, data: doc.Candles.Data}, nil
+	return page, nil
 }
 
 type colIdx struct{ open, close, high, low, volume, begin int }
@@ -355,11 +371,8 @@ func indexOf(cols []string, names ...string) colIdx {
 func (c *Client) get(ctx context.Context, path string, v url.Values) (*http.Response, error) {
 	var resp *http.Response
 	call := func() error {
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx); err != nil {
-				return err
-			}
-		}
+		// Ожидание RPS вынесено в singleGet — оно должно действовать и в цикле
+		// ретраев candlePage (там вызывается singleGet напрямую), чтобы не задваивать паузу.
 		r, err := c.singleGet(ctx, path, v)
 		if err != nil {
 			return err
@@ -379,8 +392,16 @@ func (c *Client) get(ctx context.Context, path string, v url.Values) (*http.Resp
 	return resp, nil
 }
 
-// singleGet выполняет один запрос и закрывает тело при не-200 ответе.
+// singleGet выполняет один запрос и закрывает тело при не-200 ответе. ЖДЁТ слот
+// RPS (лимитер) и просит сервер НЕ сжимать ответ gzip: Go прозрачно распаковывает
+// только когда сам запросил gzip, а на обрезанном/битом сжатом потоке декодирование
+// падает с «unexpected EOF» при том, что curl тот же запрос отдаёт валидно.
 func (c *Client) singleGet(ctx context.Context, path string, v url.Values) (*http.Response, error) {
+	if c.limiter != nil {
+		if err := c.limiter.Wait(ctx); err != nil {
+			return nil, err
+		}
+	}
 	u := issBoard + "/" + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -388,6 +409,7 @@ func (c *Client) singleGet(ctx context.Context, path string, v url.Values) (*htt
 	}
 	req.URL.RawQuery = v.Encode()
 	req.Header.Set("User-Agent", "tradertip/1.0")
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err

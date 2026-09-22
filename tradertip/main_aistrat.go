@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"tradertip/internal/aistrat"
+	"tradertip/internal/strategy"
+)
+
+// aiStrategySignal возвращает провайдера 12-й стратегии «ИИ-модуль» для набора движка:
+// по тикеру отдаёт Result рекомендации обученной ИИ-модели (BUY → +уверенность,
+// SELL → −уверенность), чтобы её сигнал влиял на композитный балл и строку [стратегии].
+// Пока модель не обучена (нет сделок/данных) — результат Hold без сигнала (не мешает).
+func aiStrategySignal(ai *aistrat.AIStrategy) func(string) strategy.Result {
+	return func(ticker string) strategy.Result {
+		r := ai.RecommendationByTicker(ticker)
+		sig := strategy.Hold
+		var score float64
+		fired := false
+		if r != nil && r.Trained {
+			switch r.Action {
+			case "BUY":
+				sig, score, fired = strategy.Buy, r.Confidence, true
+			case "SELL":
+				sig, score, fired = strategy.Sell, -r.Confidence, true
+			}
+			if fired {
+				return strategy.Result{Name: strategy.AIStrategyName, Signal: sig, Score: score, Fired: true,
+					Detail: fmt.Sprintf("ИИ-модуль: %s (увер. %.0f%%)", r.Action, r.Confidence*100)}
+			}
+		}
+		return strategy.Result{Name: strategy.AIStrategyName, Signal: sig, Score: score, Fired: fired}
+	}
+}
+
+// main_aistrat.go — интеграция ИИ-модуля (Блоки 4/5/6) в основной процесс.
+//
+// ИИ-стратегия живёт независимым фоновым циклом поверх общего источника свечей
+// (CandleSource), не вторгаясь во внутренности движка: движок торгует своим
+// композитом, а ИИ-модуль рядом собирает данные, предсказывает и учится.
+// Такая изоляция соответствует ТЗ (Блок 1 — автономный сбор данных) и не
+// рискует сломать существующий конвейер заявок.
+//
+// Цикл:
+//   - каждые refresh секунд — fetch свечей баров по каждому тикеру рабочего списка
+//     за окно (нужно ≥60 баров для индикаторов), отдать в ai.ProcessCandles:
+//     запись бара (Блок 1) + реально-временная рекомендация (Блок 5);
+//   - после закрытия вечерней сессии (23:10 МСК) — ai.CloseDay(сегодня):
+//     финализация записи, разметка дня (Блок 2), дообучение модели (Блок 3).
+
+// needAIAnalysisBars — сколько последних АНАЛИЗ-баров на тикер держим для
+// индикаторов/прогноза (индикаторам нужно ≥60; берём 90 с запасом).
+const needAIAnalysisBars = 90
+
+// runAI запускает фоновый цикл ИИ-модуля до отмены ctx.
+func runAI(ctx context.Context, src CandleSource, stocks []Stock, ai *aistrat.AIStrategy, interval int, refresh time.Duration) {
+	// Сбор идёт мельче (1м), но индикаторы/прогноз — на шаге ананаза cfg.AnalysisIntervalMin.
+	// Окно загрузки 1-м свечей должно покрыть ≥60 анализ-баров, но оставаться в рамках
+	// одного запроса MOEX (≤500 свечей): берём needAIAnalysisBars×анализ-шаг.
+	anMin := ai.Config().AnalysisIntervalMin
+	needBars := needAIAnalysisBars * anMin // 1-м свечей на тикер за опрос
+	if needBars > 490 {
+		needBars = 490
+	}
+	log.Printf("[ai-strategy] цикл: %d тикеров, сбор=%dм, анализ=%dм, окно=%d 1-м баров, интервал=%s",
+		len(stocks), interval, anMin, needBars, refresh)
+
+	var closedToday string // дата, за которую уже отработал CloseDay (формат YYYY-MM-DD)
+
+	tick := time.NewTicker(refresh)
+	defer tick.Stop()
+	for {
+		now := time.Now()
+		pollOnce(ctx, src, stocks, ai, interval, needBars, now)
+
+		// Закрытие дня после конца вечерней сессии (23:10 МСК): размечаем прошедший
+		// торговый день и дообучаем модель на скользящем окне.
+		day := now.Format("2006-01-02")
+		if (now.Hour() > 23 || (now.Hour() == 23 && now.Minute() >= 10)) && closedToday != day {
+			closedToday = day
+			go ai.CloseDay(now) // в фоне: разметка+обучение могут занять секунды
+		}
+
+		select {
+		case <-ctx.Done():
+			log.Printf("[ai-strategy] остановка цикла")
+			ai.CloseDay(now) // финализируем текущий день при выходе
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// pollOnce обновляет бары и рекомендации по всем тикерам за один проход.
+func pollOnce(ctx context.Context, src CandleSource, stocks []Stock, ai *aistrat.AIStrategy, interval, needBars int, now time.Time) {
+	// Окно: needBars последних 1-м свечей по тикеру + запас на хвост предыдущей
+	// сессии. Индикаторам (makeRecords/ComputeIndicators) нужно ≥60 анализ-баров,
+	// а это ~5 часов внутридневной истории: в начале-середине дня их в текущем окне
+	// нет, и таблица рекомендаций пустует («Фоновый цикл ещё не собрал данные»),
+	// хотя данные пишутся. Добавляем 24ч назад — хвост прошедшей сессии добирает
+	// анализ-бары уже с первой минуты торгов (MOEX сам пагинирует диапазоны >500 свечей).
+	from := now.Add(-time.Duration(needBars*interval+1440) * time.Minute)
+	for _, s := range stocks {
+		if ctx.Err() != nil {
+			return
+		}
+		mc, err := src.Candles(ctx, s.Ticker, interval, from, now)
+		if err != nil || len(mc) == 0 {
+			continue // пропускаем тикер при сбое источника — не валим весь цикл (Блок 6)
+		}
+		bars := make([]aistrat.Bar, 0, len(mc))
+		for _, c := range mc {
+			bars = append(bars, aistrat.Bar{
+				Time: c.Begin, Open: c.Open, High: c.High,
+				Low: c.Low, Close: c.Close, Volume: float64(c.Volume),
+			})
+		}
+		ai.ProcessCandles(s.Ticker, bars)
+	}
+}

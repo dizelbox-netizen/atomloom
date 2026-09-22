@@ -1,0 +1,305 @@
+package main
+
+import (
+	"embed"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"tradertip/internal/aistrat"
+)
+
+// web_aistrat.go — страница и API ИИ-модуля (Блоки 4/5/6).
+//
+// Страница /ai-strategy оформлена как полноценный шаблон webui/ai_strategy.html
+// (по образцу webui/analytics.html): общий сайдбар (шаблон sidebar.html),
+// dark-hero-шапка, тот же Bootstrap/custom.css. Данные — инлайн-SVG-график цены
+// за день с зелёными маркерами оптимальных точек входа и красными — выхода,
+// таблица рекомендаций и состояние модели — рендерит JS из /api/ai-strategy.
+//
+// API: /api/ai-strategy?ticker=X&day=YYYY-MM-DD → JSON.
+//
+//go:embed webui/ai_strategy.html
+var aiStrategyFS embed.FS
+
+// SetAI подключает ИИ-модуль к дашборду (nil — JS покажет «ИИ-модуль выключен»).
+func (d *dashboard) SetAI(ai *aistrat.AIStrategy) { d.ai = ai }
+
+// tradingStocks возвращает рабочий список акций, по которым идёт торговля
+// (тикер + имя). Используется страницей ИИ-модуля для выпадающего списка акций.
+func (d *dashboard) tradingStocks() []Stock {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make([]Stock, len(d.stocks))
+	copy(out, d.stocks)
+	return out
+}
+
+// aiStrategyPageHandler отдаёт встроенную страницу отчёта ИИ-модуля.
+func (d *dashboard) aiStrategyPageHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	b, err := aiStrategyFS.ReadFile("webui/ai_strategy.html")
+	if err != nil {
+		http.Error(w, "шаблон не найден", http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write([]byte(pageWithSidebar(string(b))))
+}
+
+// apiAIStrategyHandler — JSON-ответ для страницы: рекомендации + метрики + точки.
+func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
+	if d.ai == nil {
+		_, _ = w.Write([]byte(`{"enabled":false}`))
+		return
+	}
+	ticker := r.URL.Query().Get("ticker")
+	dayStr := r.URL.Query().Get("day")
+	if dayStr == "" {
+		dayStr = time.Now().Format("2006-01-02")
+	}
+	day, _ := time.Parse("2006-01-02", dayStr)
+	resp := struct {
+		Enabled         bool                     `json:"enabled"`
+		Info            aistrat.ModelInfo        `json:"info"`
+		Recommendations []aistrat.Recommendation `json:"recommendations"`
+		Stocks          []Stock                  `json:"stocks"`                   // весь рабочий список акций, по которым идёт торговля
+		AvailableDays   []string                 `json:"available_days,omitempty"` // даты с сырыми данными по выбранной акции
+		Bars            []aistrat.BarRecord      `json:"bars,omitempty"`           // все бары дня по тикеру (для линии цены)
+		Points          []aistrat.LabeledBar     `json:"points,omitempty"`         // размеченные BUY/SELL точки
+		Forecast        []aistrat.ForecastPoint  `json:"forecast,omitempty"`       // прогноз цены на оставшуюся часть сессии (жёлтая линия)
+		TickerAI        aiTickerConsensus        `json:"tickerAI,omitempty"`       // сводный ИИ по выбранной акции (все нейросети)
+		Day             string                   `json:"day"`
+		Ticker          string                   `json:"ticker"`
+	}{
+		Enabled:         true,
+		Info:            d.ai.Info(),
+		Recommendations: d.ai.Recommendations(),
+		Stocks:          d.tradingStocks(),
+		AvailableDays:   d.ai.AvailableDays(ticker),
+		Bars:            d.ai.DayBars(day, ticker),
+		Points:          d.ai.DayPoints(day, ticker),
+		Forecast:        d.ai.Forecast(day, ticker),
+		TickerAI:        d.aiTickerConsensus(day, ticker),
+		Day:             dayStr,
+		Ticker:          ticker,
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// aiTickerConsensus — сводный результат всех нейросетей по одному тикеру:
+// рекомендация ИИ-модуля (GBM), прогноз цены (forecast_net) и пер-тикерный сигнал
+// движкового MLP сделок (Bias/Edge/ModelFactor), плюс итоговый комбинированный вердикт.
+type aiTickerConsensus struct {
+	Ticker   string                  `json:"ticker"`
+	Model    *aistrat.Recommendation `json:"model,omitempty"` // aistrat GBM: BUY/SELL/HOLD + уверенность
+	Forecast aiForecastSummary       `json:"forecast"`        // головной итог forecast_net
+	Engine   aiEngineSignal          `json:"engine"`          // движковый MLP сделок
+	Verdict  aiVerdict               `json:"verdict"`         // комбинированный вердикт всех сетей
+}
+
+// aiForecastSummary — сжатая сводка прогноза цены на день по выбранной акции.
+type aiForecastSummary struct {
+	Current   float64 `json:"current"`    // последняя реальная цена
+	EndOfDay  float64 `json:"end_of_day"` // последняя прогнозная (≈ конец дня)
+	ChangePct float64 `json:"change_pct"` // ожидаемое изменение к концу дня, %
+	Direction string  `json:"direction"`  // "up"/"down"/"flat"
+	RangeLow  float64 `json:"range_low"`  // минимум прогноза
+	RangeHigh float64 `json:"range_high"` // максимум прогноза
+	Points    int     `json:"points"`     // число точек прогноза
+}
+
+// aiEngineSignal — пер-тикерный сигнал движковой нейросети сделок.
+type aiEngineSignal struct {
+	Enabled     bool    `json:"enabled"`      // движковая модель включена и есть опыт
+	Bias        float64 `json:"bias"`         // гибридное смещение рекомендации по тикеру [-1,1]
+	Edge        float64 `json:"edge"`         // «чистая» оценка сети именно этого сетапа [-1,1]
+	ModelFactor float64 `json:"model_factor"` // риск-ориентированный размер входа ~[0.25,1.5]
+}
+
+// aiVerdict — комбинированный вердикт всех нейросетей по выбранной акции.
+type aiVerdict struct {
+	Action   string  `json:"action"`   // BUY/SELL/HOLD по знаку суммы сигналов
+	Strength float64 `json:"strength"` // сила согласия сетей в [0,1]
+	Reason   string  `json:"reason"`   // человекочитаемое объяснение
+}
+
+// aiTickerConsensus собирает сводный результат всех нейросетей по одному тикеру
+// (эийи handler /api/ai-strategy?ticker=…). Движковый сигнал берём из последних
+// котировок дашборда (traceModel/traceEdge — уже посчитаны в refreshOnce), чтобы не
+// пересобирать признаки модели.
+func (d *dashboard) aiTickerConsensus(day time.Time, ticker string) aiTickerConsensus {
+	c := aiTickerConsensus{Ticker: ticker}
+	// 1) рекомендация ИИ-модуля (GBM).
+	if rec := d.ai.RecommendationByTicker(ticker); rec != nil {
+		r := *rec
+		c.Model = &r
+	}
+	// 2) прогноз цены: текущая реальная цена (последний бар дня) + прогноз к концу дня.
+	lastClose := 0.0
+	for _, b := range d.ai.DayBars(day, ticker) {
+		if b.Bar.Close > 0 {
+			lastClose = b.Bar.Close // бары идут по возрастанию времени — остаётся последний
+		}
+	}
+	fc := d.ai.Forecast(day, ticker)
+	c.Forecast.Points = len(fc)
+	if len(fc) > 0 {
+		lo, hi := fc[0].Price, fc[0].Price
+		for i := 1; i < len(fc); i++ {
+			if fc[i].Price < lo {
+				lo = fc[i].Price
+			}
+			if fc[i].Price > hi {
+				hi = fc[i].Price
+			}
+		}
+		c.Forecast.Current = lastClose
+		c.Forecast.EndOfDay = fc[len(fc)-1].Price
+		c.Forecast.RangeLow, c.Forecast.RangeHigh = lo, hi
+		if lastClose > 0 {
+			c.Forecast.ChangePct = (c.Forecast.EndOfDay/lastClose - 1) * 100
+		}
+		switch {
+		case c.Forecast.ChangePct > 0.15:
+			c.Forecast.Direction = "up"
+		case c.Forecast.ChangePct < -0.15:
+			c.Forecast.Direction = "down"
+		default:
+			c.Forecast.Direction = "flat"
+		}
+	}
+	// 3) движковая нейросеть сделок: сигнал из последней котировки дашборда.
+	if an := d.modelAnalyzer(); an != nil {
+		c.Engine.Enabled = an.Enabled()
+	}
+	for _, q := range d.quotes {
+		if q.Ticker != ticker {
+			continue
+		}
+		c.Engine.Bias = q.traceModel
+		c.Engine.Edge = q.traceEdge
+		c.Engine.ModelFactor = q.ModelFactor
+		if q.traceEdge != 0 || q.traceModel != 0 {
+			c.Engine.Enabled = true
+		}
+		break
+	}
+	// 4) итоговый вердикт: суммируем согласованные сигналы сетей.
+	c.Verdict = combineAIVerdict(c)
+	return c
+}
+
+// combineAIVerdict сводит сигналы всех нейросетей по акции в один вердикт.
+func combineAIVerdict(c aiTickerConsensus) aiVerdict {
+	var score float64
+	var reasons []string
+	var strength float64
+
+	// Вклад ИИ-модуля (GBM).
+	if c.Model != nil && c.Model.Trained {
+		switch c.Model.Action {
+		case "BUY":
+			score += c.Model.Confidence
+			reasons = append(reasons, "ИИ: покупка (увер. "+pct(c.Model.Confidence)+")")
+		case "SELL":
+			score -= c.Model.Confidence
+			reasons = append(reasons, "ИИ: продажа (увер. "+pct(c.Model.Confidence)+")")
+		default:
+			reasons = append(reasons, "ИИ: нейтрально")
+		}
+	}
+	// Вклад прогноза цены (forecast_net).
+	if c.Forecast.Points > 0 {
+		switch c.Forecast.Direction {
+		case "up":
+			score += 0.5
+			reasons = append(reasons, "прогноз: рост к "+fmt2(c.Forecast.EndOfDay))
+		case "down":
+			score -= 0.5
+			reasons = append(reasons, "прогноз: снижение к "+fmt2(c.Forecast.EndOfDay))
+		default:
+			reasons = append(reasons, "прогноз: флэт")
+		}
+	}
+	// Вклад движковой модели сделок (пер-тикерный Bias).
+	if c.Engine.Enabled {
+		if c.Engine.Bias > 0.15 {
+			score += c.Engine.Bias
+			reasons = append(reasons, "модель сделок: опытно +")
+		} else if c.Engine.Bias < -0.15 {
+			score += c.Engine.Bias
+			reasons = append(reasons, "модель сделок: опытно −")
+		}
+	}
+
+	act := "HOLD"
+	if score > 0.25 {
+		act = "BUY"
+	} else if score < -0.25 {
+		act = "SELL"
+	}
+	switch len(reasons) {
+	case 0:
+		reasons = append(reasons, "нет данных сетей")
+	case 1, 2:
+		// естественная запятая
+	default:
+		reasons[len(reasons)-1] = "и " + reasons[len(reasons)-1]
+	}
+	reason := strings.Join(reasons, ", ")
+	// Сила согласия: нормируем |score| по числу источников.
+	if score < 0 {
+		strength = clampF32(-score / float64(minI(len(reasons), 3)))
+	} else {
+		strength = clampF32(score / float64(minI(len(reasons), 3)))
+	}
+	if strength > 1 {
+		strength = 1
+	}
+	return aiVerdict{Action: act, Strength: strength, Reason: reason}
+}
+
+func pct(v float64) string { return fmt.Sprintf("%.0f%%", v*100) }
+func fmt2(v float64) string {
+	if v == 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+func clampF32(v float64) float64 {
+	if v > 1 {
+		return 1
+	}
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+func minI(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// aiStrategyRetrainHandler — POST /api/ai-strategy/retrain: принудительно размечает
+// все сырые данные в raw (включая ещё не размеченные) и переобучает модель по
+// рекомендованным точкам покупки/продажи. Кнопка на странице ИИ-модуля.
+func (d *dashboard) aiStrategyRetrainHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
+	if r.Method != http.MethodPost {
+		http.Error(w, "только POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if d.ai == nil {
+		_, _ = w.Write([]byte(`{"error":"ИИ-модуль выключен (запустите с --ai-strategy)"}`))
+		return
+	}
+	_ = json.NewEncoder(w).Encode(d.ai.LabelAllAndRetrain())
+}

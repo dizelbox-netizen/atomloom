@@ -730,9 +730,14 @@ async function loadMarket(){
       }
       const tr=document.createElement("tr");
       tr.className="prep-row";
+      // Чип рекомендации ИИ-модуля рядом с сигналом набора (справочно, не управляет заявкой).
+      const aiCls = p.aiAction==="BUY"?"gain-ai":p.aiAction==="SELL"?"loss-ai":"hold-ai";
+      const aiChip = p.aiOn
+        ? `<span class="chip-ai ${aiCls}" title="Рекомендация ИИ-модуля (Блок 5) · уверенность ${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"} · модель ${p.aiTrained?"обучена":"сбор данных"}">ИИ&nbsp;${p.aiAction||"—"}</span>`
+        : "";
       tr.innerHTML =
         `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
-        `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span></td>`+
+        `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span>${aiChip}</td>`+
         `<td class="text-end">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
         `<td>${p.regime||"—"}</td>`+
         `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
@@ -826,6 +831,20 @@ function prepDetail(p){
   } else {
     h += '<div class="prep-sec-title" style="margin-top:8px">Нейросеть сделок</div>'+
          '<div class="text-secondary" style="font-size:12px">выключена (--model)</div>';
+  }
+
+  // --- рекомендация ИИ-модуля (справочный сигнал, считаемый независимым фоном) ---
+  h += '<div class="prep-sec-title" style="margin-top:8px">ИИ-модуль</div>';
+  if(p.aiOn){
+    const acls = p.aiAction==="BUY"?"buy":p.aiAction==="SELL"?"sell":"hold";
+    h += `<table class="ptable"><tbody>`+
+         `<tr><td>Рекомендация</td><td class="text-end"><span class="gbadge ${acls}">${p.aiAction||"—"}</span></td></tr>`+
+         `<tr><td>Уверенность</td><td class="text-end strat-num ${acls==="hold"?"sent-0":"sent-pos"}">${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"}</td></tr>`+
+         `<tr><td>Цена бара</td><td class="text-end">${p.aiPrice?fmtNum(p.aiPrice):"—"}</td></tr>`+
+         `<tr><td>Модель</td><td class="text-end">${p.aiTrained?"обучена":"сбор данных"}</td></tr>`+
+         `</tbody></table>`;
+  } else {
+    h += '<div class="text-secondary" style="font-size:12px">выключен (флаг --ai-strategy) или нет данных по тикеру</div>';
   }
   h += '</div>';
   h += '</div>';

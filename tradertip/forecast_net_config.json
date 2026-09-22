@@ -1,0 +1,32 @@
+{
+  "_comment": "Гиперпараметры нейросети прогноза графика (forecast_net) и стохастического шума. Значения совпадают с константами в internal/aistrat/forecast_net.go (сейчас они авторитетны). Тюнинг: увеличьте fnetHidden/эпохи для большей ёмкости, снизьте fnetGarchLambda для более «рваной» волатильности, поднимите fnetTailDF ближе к 8 — более гладкие хвосты (меньше редких скачков).",
+  "window_k": 40,
+  "hidden": 64,
+  "sample_cap": 400000,
+  "epochs": 6,
+  "batch": 256,
+  "learn_rate": 0.01,
+  "huber_delta": 0.01,
+  "detrend_window": 12,
+  "mean_reversion": 0.03,
+  "max_log_return": 0.5,
+  "garch_lambda": 0.94,
+  "tail_df": 4.0,
+  "noise_scale": 0.6,
+  "noise_cap": 0.02,
+  "holdout_frac": 0.85,
+  "retrain_window_days_live": 180,
+  "_shape_prior": "Основной прогноз теперь строится профилем «типичного» дня акции (internal/aistrat/shape.go), а не дрейфом MLP. Параметры задаются в блоке model/shape конфига ИИ (или здесь для справки):",
+  "shape": {
+    "days": 45,
+    "min_days": 5,
+    "week_min_days": 3,
+    "smooth": 3,
+    "momentum_strength": 0.3,
+    "ema_strength": 0.25,
+    "tail_df": 4.0,
+    "garch_lambda": 0.94,
+    "vol_scale": 1.0,
+    "bias_strength": 1.0
+  }
+}

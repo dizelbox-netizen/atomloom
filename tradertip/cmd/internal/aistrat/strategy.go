@@ -1,0 +1,989 @@
+package aistrat
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tradertip/internal/strategy"
+)
+
+// AIStrategy — Блоки 4/5. Тонкая обёртка-стратегия, которую движок вызывает на каждый
+// бар. Связывает три блока в конвейер:
+//
+//	OnTick (движок)  →  запись в DataRecorder (Блок 1)
+//	                 →  BuildFeatures + TradingModel.Predict (Блок 3)
+//	                 →  реально-временная рекомендация (Блок 5)
+//	CloseDay (EOD)   →  DayAnalyzer размечает день (Блок 2)
+//	                 →  TradingModel.train() на скользящем окне + валидация
+//	                 →  SaveModel (персистентность Блок 3/6)
+//
+// Интеграционные точки существующей программы (Блок 6):
+//   - engine_cycle.go (Cycle): для каждой котировки собираем BarRecord и зовём
+//     aiStrategy.OnTick(ticker, candles, strats);
+//   - main.go: создаём AIStrategy из флага --ai-strategy и держим ссылку в движке;
+//   - web.go: регистрируем страницу /ai-strategy (графики точек входа/выхода).
+//
+// Потокобезопасность: OnTick может вызываться из цикла движка, а рекомендации читать
+// web-handler, поэтому всё состояние защищено mutex'ом.
+type AIStrategy struct {
+	cfg Config
+	rec *DataRecorder
+	anl *DayAnalyzer
+	mdl *TradingModel
+	log func(string)
+
+	mu sync.RWMutex
+	// последний бар на тикер (нужен как prev для признаков).
+	last map[string]*BarRecord
+	// реально-временные рекомендации (Блок 5), последнее предсказание на тикер.
+	recs map[string]Recommendation
+	// накопленный размеченный датасет за окно обучения (в памяти + на диске).
+	dataset []LabeledBar
+	// число прошедших EOD-обучений (для первого запуска "только сбор данных").
+	eodRuns int
+	running bool
+
+	stratSetVal *strategy.Set
+}
+
+// Recommendation — реально-временная рекомендация по тикеру (Блок 5).
+type Recommendation struct {
+	Ticker      string    `json:"ticker"`
+	Time        time.Time `json:"time"`   // время последнего бара
+	Action      string    `json:"action"` // BUY / SELL / HOLD
+	Confidence  float64   `json:"confidence"`
+	Price       float64   `json:"price"` // текущая (последняя) цена
+	TargetPrice float64   `json:"target_price"`
+	StopLoss    float64   `json:"stop_loss"`
+	Source      string    `json:"source"`  // "ai-strategy"
+	Trained     bool      `json:"trained"` // модель уже обучена (иначе режим «сбор данных»)
+	Probs       Prob      `json:"probs"`   // P(buy/sell/hold)
+}
+
+// NewAIStrategy создаёт ИИ-стратегию под конфигурацию.
+func NewAIStrategy(cfg Config, log func(string)) *AIStrategy {
+	if log == nil {
+		log = func(string) {}
+	}
+	s := &AIStrategy{
+		cfg:         cfg,
+		rec:         NewDataRecorder(cfg, log),
+		anl:         NewDayAnalyzer(cfg, nil, log),
+		mdl:         NewTradingModel(cfg.Model, FeatureDim(cfg)),
+		log:         log,
+		last:        map[string]*BarRecord{},
+		recs:        map[string]Recommendation{},
+		stratSetVal: strategy.NewSet(strategy.SetConfig{}),
+	}
+	s.mdl.SetStrategyNames(cfg.StrategyNames)
+	return s
+}
+
+// stratSet — набор стратегий системы для оценки силы сигнала на каждом баре.
+// Используется ИИ-модулем автономно (одинаково и для обучения, и для прогноза),
+// поэтому порядок признаков стратегий всегда синхронизирован с Names() набора.
+func (s *AIStrategy) stratSet() *strategy.Set { return s.stratSetVal }
+
+// ProcessCandles — точка интеграции Блоков 4/5: движок (или фоновый цикл main)
+// отдаёт окно свечей СБОРА по тикеру (обычно 1м). Модуль:
+//  1. пишет сырые бары сбора в DataRecorder (Блок 1, архив на тонком шаге);
+//  2. агрегирует их до cfg.AnalysisIntervalMin (напр. 5м) и считает на этом шаге
+//     14 индикаторов + выходы набора стратегий (анализ-бары);
+//  3. предсказывает действие моделью по последнему анализ-бару и обновляет
+//     реально-временную рекомендацию.
+//
+// То есть сбор идёт каждую минуту, а точки входа/разметка и признаки модели — на
+// 5-минутном шаге (горизонт разметки 12 баров = 1 час, как в исходной настройке).
+//
+// bars — свечи с полным OHLCV+Time (движок конвертирует из своего источника).
+func (s *AIStrategy) ProcessCandles(ticker string, bars []Bar) *Recommendation {
+	if len(bars) == 0 {
+		return nil
+	}
+	// 1) Архив сырых баров сбора на диск (как есть, 1м).
+	for _, r := range s.buildRecords(ticker, bars) {
+		s.rec.recordBar(r)
+	}
+	// 2)+3) Анализ на шаге cfg.AnalysisIntervalMin и прогноз по последнему бару.
+	recs := s.analyze(ticker, bars)
+	if len(recs) == 0 {
+		return nil
+	}
+	return s.recommendFrom(recs[len(recs)-1])
+}
+
+// resampleBarsToMin агрегирует бары сбора в бары анализа: группирует по целому
+// AnalysisIntervalMin (время юзаем как начало группы) и берёт Open первого бара,
+// максимум High, минимум Low, последние Close/Time, сумму Volume.
+func resampleBarsToMin(bars []Bar, min int) []Bar {
+	if min <= 1 {
+		return bars
+	}
+	step := time.Duration(min) * time.Minute
+	out := make([]Bar, 0, len(bars)/min+1)
+	var cur *Bar
+	var grp time.Time
+	for i := range bars {
+		b := bars[i]
+		g := b.Time.Truncate(step)
+		if cur == nil || !g.Equal(grp) {
+			if cur != nil {
+				out = append(out, *cur)
+			}
+			nb := b
+			nb.Volume = 0
+			cur = &nb
+			grp = g
+		}
+		if b.High > cur.High {
+			cur.High = b.High
+		}
+		if cur.Low == 0 || b.Low < cur.Low {
+			cur.Low = b.Low
+		}
+		cur.Close = b.Close
+		cur.Volume += b.Volume
+	}
+	if cur != nil {
+		out = append(out, *cur)
+	}
+	return out
+}
+
+// buildRecords строит BarRecord'ы по бару с шагом как в bars (без агрегации):
+// для каждого бара окна считает 14 индикаторов и выходы набора стратегий.
+// Используется для записи сырых баров сбора (архив).
+func (s *AIStrategy) buildRecords(ticker string, bars []Bar) []BarRecord {
+	if len(bars) == 0 {
+		return nil
+	}
+	return s.makeRecords(ticker, bars)
+}
+
+// analyze — главный шаг анализа: агрегирует сырые бары сбора (1м) до
+// cfg.AnalysisIntervalMin и строит анализ-бары (индикаторы + стратегии). Именно
+// на этих барах размечаются точки входа и считаются признаки модели.
+func (s *AIStrategy) analyze(ticker string, collection []Bar) []BarRecord {
+	if len(collection) == 0 {
+		return nil
+	}
+	abars := resampleBarsToMin(collection, s.cfg.AnalysisIntervalMin)
+	return s.makeRecords(ticker, abars)
+}
+
+// AnalyzeBars — публичный доступ к анализу (агрегация сбора → анализ-бары).
+func (s *AIStrategy) AnalyzeBars(ticker string, collection []Bar) []BarRecord {
+	return s.analyze(ticker, collection)
+}
+
+// makeRecords — общая начинка buildRecords/analyze: индикаторы + стратегии по каждому
+// бару окна (по скользящему окну warmup) → BarRecord. Синхронизирует порядок имён
+// стратегий модели с фактическим набором (защита от рассинхрона).
+func (s *AIStrategy) makeRecords(ticker string, bars []Bar) []BarRecord {
+	set := s.stratSet()
+	sc := make([]strategy.Candle, len(bars))
+	for i, b := range bars {
+		sc[i] = strategy.Candle{High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
+	}
+	s.mdl.SetStrategyNames(set.Names())
+	const warmup = 120
+	out := make([]BarRecord, 0, len(bars))
+	for i := range bars {
+		start := i + 1 - warmup
+		if start < 0 {
+			start = 0
+		}
+		win := sc[start : i+1]
+		ind := ComputeIndicators(win)
+		if ind == nil {
+			continue // в начале окна нет истории — бар пропускаем
+		}
+		res := set.EvaluateAll(win)
+		strats := make([]StrategyOut, 0, len(res))
+		for _, r := range res {
+			strats = append(strats, StrategyOut{Name: r.Name, Signal: string(r.Signal), Score: r.Score, Fired: r.Fired})
+		}
+		out = append(out, BarRecord{Ticker: ticker, Bar: bars[i], Ind: ind, IndN: indicatorOrder(), Strats: strats})
+	}
+	return out
+}
+
+// recommendFrom строит реально-временную рекомендацию по готовому анализ-бару
+// (Блок 5): признаки → прогноз модели → цены цель/стоп, сохраняет и возвращает.
+func (s *AIStrategy) recommendFrom(rec BarRecord) *Recommendation {
+	s.mu.Lock()
+	prev := s.last[rec.Ticker]
+	s.last[rec.Ticker] = &rec
+	x := BuildFeatures(s.cfg, rec, prev)
+	pred := s.mdl.Predict(x)
+	// Ориентиры цены целевой/стоп по правилам разметки (Блок 2).
+	target, stop := s.priceTargets(rec, pred.Action)
+	recM := Recommendation{
+		Ticker: rec.Ticker, Time: rec.Bar.Time, Action: pred.Action,
+		Confidence: pred.ActionProb, Price: rec.Bar.Close,
+		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
+		Trained: s.mdl.Trained(), Probs: pred.Probs,
+	}
+	s.recs[rec.Ticker] = recM
+	s.mu.Unlock()
+	return &recM
+}
+
+// FeatureDim — размерность вектора признаков (должна совпадать между обучением,
+// предсказанием и сохранённой моделью): 14 индикаторов + N стратегий + 6 OHLCV/
+// размах + 3 производных.
+func FeatureDim(cfg Config) int {
+	return indicatorCount() + len(cfg.StrategyNames) + 6 + 3
+}
+
+// Model возвращает внутреннюю модель (для UI и валидации).
+func (s *AIStrategy) Model() *TradingModel { return s.mdl }
+
+// SaveModel сохраняет текущую обученную модель в <models>/model.json. Вызывается
+// после обучающих процедур (TrainBackfillNet), чтобы бэкфилл реально персистил модель.
+func (s *AIStrategy) SaveModel() error {
+	return s.mdl.SaveModel(s.modelPath())
+}
+
+// Config возвращает конфигурацию модуля.
+func (s *AIStrategy) Config() Config { return s.cfg }
+
+// Trained сообщает, есть ли у модели веса (режим «только сбор данных» до первого EOD).
+func (s *AIStrategy) Trained() bool { return s.mdl.Trained() }
+
+// Open (on_market_open) — начало торгового дня: старт записи, сборка счётчиков.
+func (s *AIStrategy) Open() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return
+	}
+	if err := s.rec.startRecording(); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN старт записи: %v", err))
+	}
+	// Загружаем ранее сохранённую модель (если есть).
+	mp := s.modelPath()
+	if err := s.mdl.LoadModel(mp); err == nil && s.mdl.Trained() {
+		s.log("[aistrat] модель загружена из " + mp)
+	} else {
+		// Сохранённой модели нет (первый запуск / ещё не было EOD или backfill):
+		// сразу обучаемся из размеченного датасета на диске и сохраняем модель.
+		// Иначе каждый перезапуск начинал бы со «сбор данных», ждал первого
+		// закрытия дня и model.json так и не создавался до обучения.
+		if nTr, _, _ := s.RetrainFromDisk(time.Time{}); nTr > 0 {
+			s.log("[aistrat] модель обучена из размеченного датасета на диске и сохранена (cold start, train=" + strconv.Itoa(nTr) + ")")
+		} else {
+			s.log("[aistrat] нет сохранённой модели и нет размеченных данных — режим «сбор данных»")
+		}
+	}
+	s.running = true
+}
+
+// modelPath — путь к файлу сохранённой модели.
+func (s *AIStrategy) modelPath() string {
+	dir, err := s.cfg.Dir("models")
+	if err != nil {
+		return filepath.Join(s.cfg.BaseDir(), "model.json")
+	}
+	return filepath.Join(dir, "model.json")
+}
+
+// OnTick (on_bar) — движок сообщает новый закрытый бар по тикеру. Строим BarRecord
+// (OHLCV + 14 индикаторов + выходы стратегий), пишем его в рекордер и получаем
+// реально-временную рекомендацию. Возвращаемая рекомендация сохраняется и отдаётся в web.
+//
+// bar — полный OHLCV бара (время/цена открытия движок берёт из своей котировки);
+// candles — окно свечей тикера (для индикаторов, требует ≥60 баров);
+// strats — силы/сигналы набора стратегий на текущем баре.
+func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, strats []StrategyOut) *Recommendation {
+	ind := ComputeIndicators(candles)
+	if ind == nil {
+		return nil // недостаточно истории для индикаторов
+	}
+	rec := BarRecord{
+		Ticker: ticker,
+		Bar:    bar,
+		Ind:    ind,
+		IndN:   indicatorOrder(),
+		Strats: strats,
+	}
+
+	s.mu.Lock()
+	prev := s.last[ticker]
+	s.last[ticker] = &rec
+	x := BuildFeatures(s.cfg, rec, prev)
+	s.rec.recordBar(rec) // Блок 1 (неблокирующе — в память)
+	pred := s.mdl.Predict(x)
+	// Ориентиры цены целевой/стоп по правилам разметки (Блок 2).
+	target, stop := s.priceTargets(rec, pred.Action)
+	recM := Recommendation{
+		Ticker: ticker, Time: rec.Bar.Time, Action: pred.Action,
+		Confidence: pred.ActionProb, Price: rec.Bar.Close,
+		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
+		Trained: s.mdl.Trained(), Probs: pred.Probs,
+	}
+	s.recs[ticker] = recM
+	s.mu.Unlock()
+	return &recM
+}
+
+// priceTargets — ориентиры target/stop для рекомендации на основе правил разметки:
+// у покупки цель = рост на MinProfitPct, стоп = падение на MaxDrawdownPct (зеркально
+// для продажи). При HOLD возвращаются нули.
+func (s *AIStrategy) priceTargets(rec BarRecord, action string) (target, stop float64) {
+	if rec.Bar.Close <= 0 || action == "HOLD" {
+		return 0, 0
+	}
+	lb := s.cfg.Labeling
+	switch action {
+	case "BUY":
+		return rec.Bar.Close * (1 + lb.MinProfitPct/100),
+			rec.Bar.Close * (1 - lb.MaxDrawdownPct/100)
+	case "SELL":
+		return rec.Bar.Close * (1 - lb.MinProfitPct/100),
+			rec.Bar.Close * (1 + lb.MaxDrawdownPct/100)
+	}
+	return 0, 0
+}
+
+// Recommendations возвращает последние рекомендации по всем тикерам (копия для web).
+func (s *AIStrategy) Recommendations() []Recommendation {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Recommendation, 0, len(s.recs))
+	for _, r := range s.recs {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Ticker < out[j].Ticker })
+	return out
+}
+
+// RecommendationByTicker возвращает рекомендацию по тикеру (или nil).
+func (s *AIStrategy) RecommendationByTicker(ticker string) *Recommendation {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, ok := s.recs[ticker]
+	if !ok {
+		return nil
+	}
+	return &r
+}
+
+// CloseDay (on_market_close) — конец дня: финализация записи, пост-анализ и разметка
+// дня (Блок 2), дообучение модели на скользящем окне с валидацией (Блок 3),
+// сохранение модели и датасета (Блок 6).
+func (s *AIStrategy) CloseDay(day time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		return
+	}
+	s.rec.endRecording() // Блок 1: сброс буфера на диск
+
+	// Размечаем день по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным из сырых
+	// баров сбора (1м): точки входа ищем на 5-м шаге (горизонт 12 баров = 1 час).
+	labeled := s.labelDay(s.dayData(day))
+	s.dataset = append(s.dataset, labeled...)
+	s.dataset = s.trimWindow(s.dataset, day)
+	if err := s.anl.AppendToDataset(labeled); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN датасет: %v", err))
+	}
+
+	// Обучение: train (последние RetrainWindowDays) / val (последние ValDays).
+	s.eodRuns++
+	if s.eodRuns >= 1 && len(s.dataset) > 0 {
+		s.trainAndValidate(day)
+	}
+
+	s.running = false
+}
+
+// dayData — загружает сырые бары за день из рекордера (Блок 1 файлы).
+func (s *AIStrategy) dayData(day time.Time) []BarRecord {
+	d, err := s.rec.getDayData(day)
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN загрузка дня %s: %v", day.Format("2006-01-02"), err))
+		return nil
+	}
+	return d
+}
+
+// trimWindow оставляет в dataset только последние RetrainWindowDays торговых дней
+// (считаем по календарной дате бара).
+func (s *AIStrategy) trimWindow(ds []LabeledBar, today time.Time) []LabeledBar {
+	cutoff := today.AddDate(0, 0, -s.cfg.Model.RetrainWindowDays)
+	out := ds[:0]
+	for _, lb := range ds {
+		if lb.Bar.Time.After(cutoff) || lb.Bar.Time.Day() == today.Day() {
+			out = append(out, lb)
+		}
+	}
+	return out
+}
+
+// trainAndValidate — делит окно на train/val, дообучает модель и оценивает на val.
+func (s *AIStrategy) trainAndValidate(today time.Time) {
+	lb := s.cfg.Labeling
+	trainSet, valSet := s.splitVal(today)
+	_ = lb
+	nTr, nVal := len(trainSet), len(valSet)
+	if nTr == 0 {
+		return
+	}
+	if err := s.mdl.train(trainSet, true); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR обучение: %v", err))
+		return
+	}
+	if nVal > 0 {
+		res := s.mdl.Evaluate(valSet)
+		if res != nil && s.mdl.trained {
+			s.log(fmt.Sprintf(
+				"[aistrat] обучение дня: тренировочных=%d валидационных=%d | F1 buy=%.3f recall=%.3f | F1 sell=%.3f recall=%.3f",
+				nTr, nVal, res.F1Buy, res.RecallBuy, res.F1Sell, res.RecallSell))
+		}
+	} else {
+		s.log(fmt.Sprintf("[aistrat] обучение дня: тренировочных=%d (валидации нет пренебрежимо мало)", nTr))
+	}
+	// Сохраняем модель после каждого EOD.
+	if err := s.mdl.SaveModel(s.modelPath()); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
+	}
+}
+
+// splitVal делит датасет на train и val: валидация — последние ValDays торговых дней.
+func (s *AIStrategy) splitVal(today time.Time) (train, val []LabeledBar) {
+	cutoff := today.AddDate(0, 0, -s.cfg.Model.ValDays)
+	for _, lb := range s.dataset {
+		if lb.Bar.Time.After(cutoff) {
+			val = append(val, lb)
+		} else {
+			train = append(train, lb)
+		}
+	}
+	return
+}
+
+// DatasetSize — число размеченных точек в окне (для UI).
+func (s *AIStrategy) DatasetSize() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.dataset)
+}
+
+// EODRuns — число прошедших дневных обучений (для UI).
+func (s *AIStrategy) EODRuns() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.eodRuns
+}
+
+// ModelInfo — сводка о состоянии модели для страницы отчёта (Блок 6/UI).
+type ModelInfo struct {
+	Trained     bool        `json:"trained"`
+	Dataset     int         `json:"dataset_size"`
+	EODRuns     int         `json:"eod_runs"`
+	LastEval    *EvalResult `json:"last_eval,omitempty"`
+	DecisionThr float64     `json:"decision_threshold"`
+	Algorithm   string      `json:"algorithm"`
+}
+
+// Info собирает метаданные модели для UI (справедливо и без обучения).
+func (s *AIStrategy) Info() ModelInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return ModelInfo{
+		Trained:     s.mdl.Trained(),
+		Dataset:     len(s.dataset),
+		EODRuns:     s.eodRuns,
+		LastEval:    s.mdl.LastEval,
+		DecisionThr: s.cfg.Model.DecisionThreshold,
+		Algorithm:   s.cfg.Model.Algorithm,
+	}
+}
+
+// AvailableDays — даты (YYYY-MM-DD), по которым в raw есть данные по тикеру.
+// Страница ИИ-модуля использует их, чтобы подставить последнюю дату с отчётом.
+func (s *AIStrategy) AvailableDays(ticker string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.rec.availableDaysTicker(ticker)
+}
+
+// DayBars — ВСЕ сырые бары дня по тикеру (включая HOLD). Нужны странице отчёта,
+// чтобы нарисовать линию цены за день, даже когда за этот день нет ни одной
+// размеченной точки BUY/SELL (тогда DayPoints пуст, а данные в raw есть).
+func (s *AIStrategy) DayBars(day time.Time, ticker string) []BarRecord {
+	data, err := s.rec.getDayData(day)
+	if err != nil {
+		return nil
+	}
+	if ticker == "" {
+		return data
+	}
+	out := data[:0]
+	for _, b := range data {
+		if b.Ticker == ticker {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// labelDay размечает день по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным
+// агрегацией сырых баров сбора дня (1м). Именно здесь «точки входа определяются на
+// 5 минутах», хотя сбор идёт каждую минуту. Сырые бары группируются по тикеру,
+// каждый превращается в анализ-бары (нимже окно прогревов), затем DayAnalyzer
+// размечает BUY/SELL.
+func (s *AIStrategy) labelDay(dayBars []BarRecord) []LabeledBar {
+	byT := map[string][]Bar{}
+	var order []string
+	for _, r := range dayBars {
+		if _, ok := byT[r.Ticker]; !ok {
+			order = append(order, r.Ticker)
+		}
+		byT[r.Ticker] = append(byT[r.Ticker], r.Bar)
+	}
+	var out []LabeledBar
+	for _, t := range order {
+		recs := s.analyze(t, byT[t])
+		out = append(out, s.anl.LabelBars(recs)...)
+	}
+	return out
+}
+
+// DayPoints — размеченные точки (BUY/SELL) дня по тикеру для страницы отчёта/графика
+// (/ai-strategy). В отличие от обучающей разметки (labelDay — с прогревом индикаторов),
+// здесь размечается ВЕСЬ день на анализ-барах (5м) без требования индикаторного
+// прогрева: разметке нужен только OHLCV, поэтому маркеры входа/выхода видны и в
+// начале сессии (напр. покупка на утреннем минимуме 10:30).
+func (s *AIStrategy) DayPoints(day time.Time, ticker string) []LabeledBar {
+	data, err := s.rec.getDayData(day)
+	if err != nil {
+		return nil
+	}
+	labeled := s.labelAllDay(data)
+	if ticker == "" {
+		return labeled
+	}
+	out := labeled[:0]
+	for _, lb := range labeled {
+		if lb.Ticker == ticker {
+			out = append(out, lb)
+		}
+	}
+	return out
+}
+
+// labelAllDay размечает весь день на анализ-барах без индикаторного прогрева
+// (агрегация сбора до cfg.AnalysisIntervalMin + разметка BUY/SELL). Используется
+// для отображения точек на графике (/ai-strategy).
+func (s *AIStrategy) labelAllDay(dayBars []BarRecord) []LabeledBar {
+	byT := map[string][]Bar{}
+	var order []string
+	for _, r := range dayBars {
+		if _, ok := byT[r.Ticker]; !ok {
+			order = append(order, r.Ticker)
+		}
+		byT[r.Ticker] = append(byT[r.Ticker], r.Bar)
+	}
+	var out []LabeledBar
+	for _, t := range order {
+		abars := resampleBarsToMin(byT[t], s.cfg.AnalysisIntervalMin)
+		recs := make([]BarRecord, 0, len(abars))
+		for _, b := range abars {
+			recs = append(recs, BarRecord{Ticker: t, Bar: b})
+		}
+		labeled := s.anl.LabelBars(recs)
+		// Парные тейк-профиты у каждой покупки. Окно поиска выходов — ДО КОНЦА ДНЯ
+		// (а не LookaheadBars ≈ 1 часа): на графике «где можно было выгодно продать»
+		// нужны все последующие разворотные хаи дня, включая более поздние. Определение
+		// самой точки покупки (pivotLabel) это не меняет (свой горизонт 1 часа), обучение
+		// модели attachExits не использует вовсе — правка только визуализация/отчёт.
+		attachExits(recs, labeled, len(recs), s.cfg.Labeling.MinProfitPct)
+		out = append(out, labeled...)
+	}
+	return out
+}
+
+// attachExits — для каждой точки ПОКУПКИ находит выгодные свинг-хаи в пределах
+// следующего горизонта LookaheadBars recs (бары AnalysisIntervalMin) и:
+//   - в TakeProfits собирает КАЖДЫЙ локальный топ (разворотный хай) в окне, дающий
+//     прибыль ≥ minProfitPct от цены входа — это ВСЕ места, где можно было выгодно
+//     зафиксировать прибыль по открытому лонгу (не только глобальный пик);
+//   - наивысший свинг-хай окна ставит как точку выхода (ExitTime/ExitPrice).
+//
+// Это парная к входу метка фиксации прибыли по открытому лонгу (в отличие от
+// TargetSell, которая означает «цена упадёт — короткая позиция»).
+func attachExits(recs []BarRecord, labeled []LabeledBar, n int, minProfitPct float64) {
+	idx := map[time.Time]int{}
+	for i, r := range recs {
+		idx[r.Bar.Time] = i
+	}
+	last := len(recs)
+	for k := range labeled {
+		lb := &labeled[k]
+		if lb.Target != TargetBuy {
+			continue
+		}
+		i, ok := idx[lb.Bar.Time]
+		if !ok {
+			continue
+		}
+		limit := i + n
+		if limit > last {
+			limit = last
+		}
+		// Глобальный максимум High окна → точка выхода (ExitTime/ExitPrice).
+		hi, hiAt := lb.Bar.Close, lb.Bar.Time
+		for j := i + 1; j < limit; j++ {
+			if recs[j].Bar.High > hi {
+				hi = recs[j].Bar.High
+				hiAt = recs[j].Bar.Time
+			}
+		}
+		if hi > lb.Bar.Close {
+			lb.ExitPrice = hi
+			lb.ExitTime = hiAt
+		}
+		// Все локальные топы (свинг-хаи) окна с прибылью ≥ minProfitPct → TakeProfits.
+		thr := 0.0
+		if lb.Bar.Close > 0 {
+			thr = lb.Bar.Close * (1 + minProfitPct/100)
+		}
+		var tps []TakeProfit
+		for j := i + 1; j < limit; j++ {
+			if thr <= 0 || recs[j].Bar.High < thr {
+				continue
+			}
+			// Локальный топ: High не ниже обоих соседей (границы окна ослабляем).
+			prevOK := j-1 <= i || recs[j].Bar.High >= recs[j-1].Bar.High
+			nextOK := j+1 >= limit || recs[j].Bar.High >= recs[j+1].Bar.High
+			if prevOK && nextOK {
+				tps = append(tps, TakeProfit{Time: recs[j].Bar.Time, Price: recs[j].Bar.High})
+			}
+		}
+		if len(tps) > 0 {
+			lb.TakeProfits = tps
+		}
+	}
+}
+
+// ---- Загрузка накопленного датасета с диска (для холодного старта/переобучения) ----
+
+// BackfillTicker — Блоки 1/2 в офлайн-режиме: однократно наполняет модуль историей
+// по одному тикеру. candles — непрерывное окно свечей СБОРА (обычно 1м, несколько
+// недель → today, с запасом на прогрев индикаторов).
+//   - сырые бары сбора (как есть, 1м) пишутся в raw/<год>/<месяц>/<день>/<ticker>.txt;
+//   - агрегируются до cfg.AnalysisIntervalMin (5м) и на этих АНАЛИЗ-барах размечаются
+//     точки входа/выхода (по правилам DayAnalyzer), копятся в датасет и в
+//     labeled/<год>/<мес>/<день>/<ticker>.txt (подкаталогами, как у raw).
+//
+// Возвращает число размеченных точек.
+func (s *AIStrategy) BackfillTicker(ticker string, candles []Bar) int {
+	if len(candles) == 0 {
+		return 0
+	}
+	// Сырые бары сбора для записи на диск (архив, 1м) и анализ-бары (5м) для разметки.
+	collection := s.buildRecords(ticker, candles)
+	analysis := s.analyze(ticker, candles)
+
+	colByDay := map[string][]BarRecord{}
+	anByDay := map[string][]BarRecord{}
+	var dayKeys []string
+	for _, r := range collection {
+		key := r.Bar.Time.Format("2006-01-02")
+		if _, ok := colByDay[key]; !ok {
+			dayKeys = append(dayKeys, key)
+		}
+		colByDay[key] = append(colByDay[key], r)
+	}
+	for _, r := range analysis {
+		key := r.Bar.Time.Format("2006-01-02")
+		anByDay[key] = append(anByDay[key], r)
+	}
+
+	rawDir, _ := s.cfg.Dir("raw")
+	total := 0
+	for _, key := range dayKeys {
+		// Пишем сырой файл дня (backfill — первоисточник для этих дат) из баров сбора.
+		if rawDir != "" {
+			day, _ := time.Parse("2006-01-02", key)
+			path := filepath.Join(rawDir, day.Format("2006"), day.Format("01"), day.Format("02"), ticker+".txt")
+			_ = os.MkdirAll(filepath.Dir(path), 0o755)
+			var sb strings.Builder
+			for _, r := range colByDay[key] {
+				sb.WriteString(encodeLine(r))
+			}
+			_ = os.WriteFile(path, []byte(sb.String()), 0o644)
+		}
+		// Нерабочий/почти пустой день (меньше 5 баров сбора) — осмысленной разметки нет.
+		if len(colByDay[key]) < 5 {
+			continue
+		}
+		analysisDay := anByDay[key]
+		if len(analysisDay) < 2 {
+			continue // на шаге анализа ещё нет полноценных баров (самый хвост окна)
+		}
+		labeled := s.anl.LabelBars(analysisDay)
+		s.dataset = append(s.dataset, labeled...)
+		_ = s.anl.AppendToDataset(labeled)
+		total += len(labeled)
+	}
+	s.log(fmt.Sprintf("[aistrat] backfill %s: сбор-баров=%d разметка на шаге %dм: размечено=%d за %d дней",
+		ticker, len(candles), s.cfg.AnalysisIntervalMin, total, len(dayKeys)))
+	return total
+}
+
+// TrainBackfill — обучает модель на накопленном backfill-датасете (окно последних
+// RetrainWindowDays, валидация — последние ValDays), сохраняет модель и возвращает
+// размеры выборок и метрики валидации (Блок 3, офлайн).
+func (s *AIStrategy) TrainBackfill() (nTrain, nVal int, eval *EvalResult) {
+	if len(s.dataset) == 0 {
+		return 0, 0, nil
+	}
+	latest := s.dataset[0].Bar.Time
+	for _, lb := range s.dataset {
+		if lb.Bar.Time.After(latest) {
+			latest = lb.Bar.Time
+		}
+	}
+	s.dataset = s.trimWindow(s.dataset, latest)
+	train, val := s.splitVal(latest)
+	if len(train) == 0 {
+		return 0, len(val), nil
+	}
+	if err := s.mdl.train(train, true); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
+		return 0, 0, nil
+	}
+	if len(val) > 0 {
+		eval = s.mdl.Evaluate(val)
+	}
+	if err := s.mdl.SaveModel(s.modelPath()); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
+	}
+	s.log(fmt.Sprintf("[aistrat] backfill-обучение: train=%d val=%d", len(train), len(val)))
+	return len(train), len(val), eval
+}
+
+// TrainBackfillNet — то же, что TrainBackfill, но вдобавок возвращает ЧИСТУЮ
+// оценку прибыльности (NetEval) на валидационной выборке после вычета полной
+// издержки круглой сделки costPct (%). Используется свипом интервалов, чтобы
+// сравнить интервалы по нет-прибыльности, а не по gross-точности.
+func (s *AIStrategy) TrainBackfillNet(costPct float64) (nTrain, nVal int, eval *EvalResult, net *NetEval) {
+	if len(s.dataset) == 0 {
+		return 0, 0, nil, nil
+	}
+	latest := s.dataset[0].Bar.Time
+	for _, lb := range s.dataset {
+		if lb.Bar.Time.After(latest) {
+			latest = lb.Bar.Time
+		}
+	}
+	s.dataset = s.trimWindow(s.dataset, latest)
+	train, val := s.splitVal(latest)
+	if len(train) == 0 {
+		return 0, len(val), nil, nil
+	}
+	if err := s.mdl.train(train, true); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
+		return 0, 0, nil, nil
+	}
+	if len(val) > 0 {
+		eval = s.mdl.Evaluate(val)
+		net = s.mdl.EvaluateNet(val, costPct)
+	}
+	s.log(fmt.Sprintf("[aistrat] backfill-обучение: train=%d val=%d", len(train), len(val)))
+	return len(train), len(val), eval, net
+}
+
+// LabelAllAndRetrainResult — итог принудительной переразметки и переобучения (кнопка UI).
+type LabelAllAndRetrainResult struct {
+	Points int         `json:"points"` // всего размеченных точек
+	Days   int         `json:"days"`   // сколько дней из raw обработано
+	Train  int         `json:"train"`
+	Val    int         `json:"val"`
+	Eval   *EvalResult `json:"eval,omitempty"`
+	Net    *NetEval    `json:"net,omitempty"`
+	Error  string      `json:"error,omitempty"`
+}
+
+// LabelAllAndRetrain — принудительная ПОЛНАЯ переразметка всех сырых данных в raw
+// (включая те, что ещё не размечены) и переобучение модели по полученным точкам
+// покупки/продажи. Вызывается кнопкой на странице ИИ-модуля. Датасет пересобирается
+// с нуля без дубликатов: все дни из raw → анализ-бары (cfg.AnalysisIntervalMin) →
+// разметка BUY/SELL → labeled/ подкаталогами → обучение + нет-оценка.
+//
+// Потокобезопасность: держит s.mu, поэтому блокирует живой цикл на время операции
+// (это ручное действие по требованию; на типичном объёме — доли секунды).
+func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
+	res := LabelAllAndRetrainResult{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rawDir, err := s.cfg.Dir("raw")
+	if err != nil {
+		res.Error = "raw: " + err.Error()
+		s.log("[aistrat] ERROR переразметка: " + res.Error)
+		return res
+	}
+	// Собрать сырые бары по всем дням/тикерам из raw/<год>/<мес>/<день>/<ticker>.txt.
+	byDay := map[string][]BarRecord{}
+	var dayKeys []string
+	seeDay := func(day string) {
+		if _, ok := byDay[day]; !ok {
+			dayKeys = append(dayKeys, day)
+			byDay[day] = nil
+		}
+	}
+	_ = filepath.WalkDir(rawDir, func(p string, de fs.DirEntry, err error) error {
+		if err != nil || de.IsDir() || !strings.HasSuffix(de.Name(), ".txt") {
+			return nil
+		}
+		rel, rerr := filepath.Rel(rawDir, p)
+		if rerr != nil {
+			return nil
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		if len(parts) != 4 { // год/месяц/день/ticker.txt
+			return nil
+		}
+		day := parts[0] + "-" + parts[1] + "-" + parts[2]
+		seeDay(day)
+		ticker := strings.TrimSuffix(de.Name(), ".txt")
+		b, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return nil
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if rec, ok := decodeLine(ticker, line); ok {
+				byDay[day] = append(byDay[day], rec)
+			}
+		}
+		return nil
+	})
+	sort.Strings(dayKeys)
+	res.Days = len(dayKeys)
+
+	// Переразметка всех дней по анализ-барам → свежий датасет.
+	var labeled []LabeledBar
+	for _, day := range dayKeys {
+		labeled = append(labeled, s.labelDay(byDay[day])...)
+	}
+	res.Points = len(labeled)
+	if res.Points == 0 {
+		res.Error = "нет размеченных точек — нечего обучать"
+		s.log("[aistrat] WARN переразметка: пусто, " + res.Error)
+		return res
+	}
+	s.dataset = labeled
+	if err := s.anl.WriteAllToDataset(labeled); err != nil {
+		res.Error = "датасет: " + err.Error()
+		s.log("[aistrat] ERROR переразметка: " + res.Error)
+		return res
+	}
+	nTr, nVal, eval, net := s.TrainBackfillNet(0.3)
+	res.Train, res.Val, res.Eval, res.Net = nTr, nVal, eval, net
+	s.log(fmt.Sprintf("[aistrat] принудительная переразметка: точек=%d за %d дней, train=%d val=%d",
+		res.Points, res.Days, nTr, nVal))
+	return res
+}
+
+// RetrainFromDisk — переобучает модель из уже размеченного датасета на диске
+// (labeled/ подкаталогами), без запроса к бирже. cutBefore — нижняя граница даты
+// (нулевое время — все данные). Используется для ежедневного переобучения и
+// для повторных прогонов после изменения параметров модели/разметки.
+func (s *AIStrategy) RetrainFromDisk(cutBefore time.Time) (nTrain, nVal int, eval *EvalResult) {
+	ds, err := s.LoadDatasetFromDisk(cutBefore)
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR загрузка датасета: %v", err))
+		return 0, 0, nil
+	}
+	if len(ds) == 0 {
+		s.log("[aistrat] WARN датасет на диске пуст — нечего переобучать")
+		return 0, 0, nil
+	}
+	s.dataset = ds
+	return s.TrainBackfill()
+}
+
+// LoadDatasetFromDisk читает размеченный датасет из подкаталогов labeled/<год>/<мес>/<день>/
+// <ticker>.txt (как у raw) и возвращает размеченные бары не старше cutBefore. Тикер каждой
+// точки следует из имени файла. Также читает устаревший единый labeled/dataset.tsv для
+// обратной совместимости (тикер там пустой). Используется для переобучения модели без
+// живых EOD-циклов.
+func (s *AIStrategy) LoadDatasetFromDisk(cutBefore time.Time) ([]LabeledBar, error) {
+	dir, err := s.cfg.Dir("labeled")
+	if err != nil {
+		return nil, err
+	}
+	var out []LabeledBar
+	_ = filepath.WalkDir(dir, func(p string, de fs.DirEntry, err error) error {
+		if err != nil || de.IsDir() || !strings.HasSuffix(de.Name(), ".txt") {
+			return nil
+		}
+		ticker := strings.TrimSuffix(de.Name(), ".txt")
+		if b, rerr := os.ReadFile(p); rerr == nil {
+			out = append(out, s.decodeDatasetLines(ticker, string(b), cutBefore)...)
+		}
+		return nil
+	})
+	// Обратная совместимость: старый единый файл в корне labeled/ (тика без подкаталогов).
+	if b, lerr := os.ReadFile(filepath.Join(dir, "dataset.tsv")); lerr == nil {
+		out = append(out, s.decodeDatasetLines("", string(b), cutBefore)...)
+	}
+	return out, nil
+}
+
+// decodeDatasetLines разбирает TSV-содержимое файла размеченных точек (строки
+// <encodeLine бара> + TAB + target) в LabeledBar с заданным тикером, отбрасывая точки
+// раньше cutBefore (нулевое время — все данные).
+func (s *AIStrategy) decodeDatasetLines(ticker, data string, cutBefore time.Time) []LabeledBar {
+	var out []LabeledBar
+	// Защита от дубликатов на диске (файл дня мог задвоиться из-за повторной разметки
+	// одного дня): оставляем по одному бару на (тикер, время).
+	seen := map[string]bool{}
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimRight(line, "\n")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		// Последняя колонка — target; остальное — строка бара.
+		tab := strings.LastIndexByte(line, '\t')
+		if tab < 0 {
+			continue
+		}
+		rec, ok := decodeLine(ticker, line[:tab])
+		if !ok {
+			continue
+		}
+		key := ticker + "\x00" + rec.Bar.Time.Format(time.RFC3339Nano)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		trg := int(atof(line[tab+1:]))
+		if trg > 0 {
+			trg = TargetBuy
+		} else if trg < 0 {
+			trg = TargetSell
+		} else {
+			trg = TargetHold
+		}
+		if !cutBefore.IsZero() && rec.Bar.Time.Before(cutBefore) {
+			continue
+		}
+		out = append(out, LabeledBar{BarRecord: rec, Target: trg})
+	}
+	return out
+}

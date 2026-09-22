@@ -24,3 +24,6 @@ newsdata/
 /.gocache/
 /.claude/
 /stockdata/
+/ai_strategy_data/
+/ai_strategy_data/*
+
