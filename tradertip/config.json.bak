@@ -1,0 +1,17 @@
+[
+  {"ticker": "SBER",  "name": "Сбербанк",      "sector": "Финансы", "priority": true},
+  {"ticker": "GAZP",  "name": "Газпром",       "sector": "Нефть и газ", "priority": true},
+  {"ticker": "LKOH",  "name": "Лукойл",        "sector": "Нефть и газ", "priority": true},
+  {"ticker": "GMKN",  "name": "Норникель",     "sector": "Металлургия", "priority": true},
+  {"ticker": "ROSN",  "name": "Роснефть",      "sector": "Нефть и газ", "priority": true},
+  {"ticker": "NVTK",  "name": "Новатэк",       "sector": "Нефть и газ", "priority": true},
+  {"ticker": "TATN",  "name": "Татнефть",      "sector": "Нефть и газ", "priority": true},
+  {"ticker": "SNGS",  "name": "Сургутнефтегаз","sector": "Нефть и газ", "priority": true},
+  {"ticker": "CHMF",  "name": "Северсталь",    "sector": "Металлургия", "priority": true},
+  {"ticker": "PLZL",  "name": "Полюс",         "sector": "Золото", "priority": true},
+  {"ticker": "MTSS",  "name": "МТС",           "sector": "Телеком", "priority": true},
+  {"ticker": "MGNT",  "name": "Магнит",        "sector": "Ритейл", "priority": true},
+  {"ticker": "MOEX",  "name": "Мосбиржа",      "sector": "Биржа", "priority": true},
+  {"ticker": "IRAO",  "name": "Интер РАО",     "sector": "Электроэнергетика", "priority": true},
+  {"ticker": "PHOR",  "name": "ФосАгро",       "sector": "Химия", "priority": true}
+]
