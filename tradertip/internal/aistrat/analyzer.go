@@ -2,6 +2,7 @@ package aistrat
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -101,16 +102,273 @@ func (a *DayAnalyzer) LabelBars(data []BarRecord) []LabeledBar {
 	var out []LabeledBar
 	for _, t := range order {
 		bars := byTicker[t]
-		for i := range bars {
-			trg, gain := a.labelAt(bars, i, lb)
-			if trg == TargetHold {
-				continue // hold-бары пропускаем из обучающей выборки (борьба с дисбалансом
-				// отложена на уровень модели — здесь не раздуваем датасет нейтральными точками)
+		if lb.Mode != "pivot" {
+			// Прежний путь (режим "clean"): независимые точки без анализа пар.
+			for i := range bars {
+				trg, gain := a.labelAt(bars, i, lb)
+				if trg == TargetHold {
+					continue
+				}
+				if trg == TargetBuy && !knifeBuyOK(bars, i, a.cfg.Reversal) {
+					continue
+				}
+				out = append(out, LabeledBar{BarRecord: bars[i], Target: trg, GainPct: gain})
 			}
-			out = append(out, LabeledBar{BarRecord: bars[i], Target: trg, GainPct: gain})
+			continue
 		}
+		// Пары «покупка→продажа» (pivot): собираем кандидатов — покупки во впадинах,
+		// продажи в вершинах, — затем строим ОПТИМАЛЬНУЮ чередующуюся цепочку пар:
+		// BUY→SELL→BUY→SELL… начиная с BUY, следующая пара строго после предыдущей
+		// (время buy_i < sell_i < buy_{i+1}). Не больше MaxPointsPerDay пар — это и есть
+		// потолок «не более N каждого»: N покупок и N продаж.
+		buys, sells := a.pairCandidates(bars, lb)
+		out = append(out, optimalPairs(buys, sells, lb.MaxPointsPerDay, lb.MinPairProfitPct)...)
 	}
 	return out
+}
+
+// pairCandidates собирает кандидатов пары «купил→продал» за день (покупки и продажи в
+// хронологическом порядке):
+//   - BUY: бар — ЛОКАЛЬНАЯ ВПАДИНА (новый минимум за окно pivot_window баров в обе стороны)
+//     и впереди апсайд ≥ MinProfitPct (есть куда расти); на покупки действует правило
+//     трёх минимумов (падающий нож — только после MinMinima впадин, см. knifeBuyOK);
+//   - SELL: бар — ЛОКАЛЬНАЯ ВЕРШИНА (новый максимум за окно в обе стороны) — точка продажи/
+//     выхода из лонга. Будущего падения для кандидата НЕ требуем: выгодность пары (сколько
+//     заработали на разнице покупка-продажа) решает связка с покупкой в optimalPairs.
+func (a *DayAnalyzer) pairCandidates(bars []BarRecord, lb Labeling) (buys, sells []LabeledBar) {
+	w := lb.PivotWindow
+	if w <= 0 {
+		w = 2
+	}
+	lo := lb.LookaheadBars
+	if lo <= 0 {
+		lo = 12
+	}
+	n := len(bars)
+	for i := 0; i < n; i++ {
+		close := bars[i].Bar.Close
+		if close <= 0 {
+			continue
+		}
+		loI := i - w
+		if loI < 0 {
+			loI = 0
+		}
+		hiI := i + w
+		if hiI >= n {
+			hiI = n - 1
+		}
+		minLo, maxHi := bars[i].Bar.Low, bars[i].Bar.High
+		for j := loI; j <= hiI; j++ {
+			if bars[j].Bar.Low < minLo {
+				minLo = bars[j].Bar.Low
+			}
+			if bars[j].Bar.High > maxHi {
+				maxHi = bars[j].Bar.High
+			}
+		}
+		// Будущий максимум и минимум за горизонт (для апсайда покупки и отдачи продажи).
+		futMax, futMin := close, close
+		last := i + lo + 1
+		if last > n {
+			last = n
+		}
+		for j := i + 1; j < last; j++ {
+			if bars[j].Bar.High > futMax {
+				futMax = bars[j].Bar.High
+			}
+			if bars[j].Bar.Low < futMin {
+				futMin = bars[j].Bar.Low
+			}
+		}
+		isLow := bars[i].Bar.Low <= minLo+1e-9
+		isHigh := bars[i].Bar.High >= maxHi-1e-9
+		if isLow && futMax >= close*(1+lb.MinProfitPct/100) {
+			gain := (futMax/close - 1) * 100
+			if knifeBuyOK(bars, i, a.cfg.Reversal) {
+				buys = append(buys, LabeledBar{BarRecord: bars[i], Target: TargetBuy, GainPct: gain})
+			}
+		}
+		if isHigh {
+			// Отдача продажи (для отчёта) — потенциал снижения после вершины.
+			gain := 0.0
+			if futMin > 0 {
+				gain = (close/futMin - 1) * 100
+			}
+			sells = append(sells, LabeledBar{BarRecord: bars[i], Target: TargetSell, GainPct: gain})
+		}
+	}
+	return buys, sells
+}
+
+// optimalPairs — из кандидатов дня (buys/sells уже в хронологическом порядке) строит
+// оптимальную чередующуюся цепочку пар «купил→продал» (стратегия разметки):
+//
+//	BUY_1 → SELL_1 → BUY_2 → SELL_2 → … ,  t(BUY_i) < t(SELL_i) < t(BUY_{i+1})
+//
+// Цель — максимизировать суммарную ПРИБЫЛЬ Σ(HighПродажи - LowПокупки) по парам (вход
+// по лоу, выход по хаю — реально достижимый свинг), при потолке не больше maxPairs пар.
+// Пара допускается только если её прибыль ≥ minPairPct % от цены покупки — микро/шумовые
+// пары (которые даже до издержек не приносят прибыли) не размечаем. Такой выбор убирает
+// «несколько покупок подряд, потом продажа» и оставляет самые прибыльные строго
+// чередующиеся пары. Динамическое программирование по продажам (последней закрытой паре)
+// с восстановлением цепочки.
+func optimalPairs(buys, sells []LabeledBar, maxPairs int, minPairPct float64) []LabeledBar {
+	if len(buys) == 0 || len(sells) == 0 {
+		return nil
+	}
+	B, S := len(buys), len(sells)
+	if maxPairs <= 0 {
+		maxPairs = B
+		if S < maxPairs {
+			maxPairs = S
+		}
+	}
+	// pairProfit — прибыль пары «купил в Low бара покупки, продал в High бара продажи»
+	// и допуск по минимальному порогу. Порог в % от цены покупки.
+	pairProfit := func(b, s int) (bool, float64) {
+		bp := buys[b].Bar.Low
+		if bp <= 0 {
+			return false, 0
+		}
+		p := sells[s].Bar.High - bp
+		if minPairPct > 0 && p < bp*minPairPct/100 {
+			return false, 0
+		}
+		return true, p
+	}
+	neg := math.Inf(-1)
+	// dp[i][k] — макс. прибыль цепочки, чьё последнее событие — продажа i (k-я пара).
+	// prevBuy[i][k] — индекс покупки k-й пары, prevSell[i][k] — индекс продажи (k-1)-й пары.
+	dp := make([][]float64, S)
+	prevBuy := make([][]int, S)
+	prevSell := make([][]int, S)
+	for i := 0; i < S; i++ {
+		dp[i] = make([]float64, maxPairs+1)
+		prevBuy[i] = make([]int, maxPairs+1)
+		prevSell[i] = make([]int, maxPairs+1)
+		for k := 0; k <= maxPairs; k++ {
+			dp[i][k] = neg
+			prevBuy[i][k] = -1
+			prevSell[i][k] = -1
+		}
+	}
+	sellT := func(i int) time.Time { return sells[i].Bar.Time }
+	for i := 0; i < S; i++ {
+		// k=1: покупка до этой продажи, прибыль макс (High - Low) => самая дешёвая покупка
+		// с ценой не выше предела по базе (допускается пара через pairProfit).
+		bestP, bestB := neg, -1
+		for b := 0; b < B; b++ {
+			if !buys[b].Bar.Time.Before(sellT(i)) {
+				break // buys в хронологическом порядке
+			}
+			if ok, p := pairProfit(b, i); ok && p > bestP {
+				bestP, bestB = p, b
+			}
+		}
+		if bestB >= 0 {
+			dp[i][1] = bestP
+			prevBuy[i][1] = bestB
+		}
+		// k>1: предыдущая пара закрылась продажей j (j<i), покупка k-й пары — между ними.
+		for k := 2; k <= maxPairs; k++ {
+			bestP, bBuy, bSell := neg, -1, -1
+			for j := 0; j < i; j++ {
+				if dp[j][k-1] <= neg/2 {
+					continue
+				}
+				for b := 0; b < B; b++ {
+					if !buys[b].Bar.Time.After(sells[j].Bar.Time) {
+						continue
+					}
+					if !buys[b].Bar.Time.Before(sellT(i)) {
+						break
+					}
+					if ok, p := pairProfit(b, i); ok {
+						if tot := dp[j][k-1] + p; tot > bestP {
+							bestP, bBuy, bSell = tot, b, j
+						}
+					}
+				}
+			}
+			if bBuy >= 0 {
+				dp[i][k] = bestP
+				prevBuy[i][k] = bBuy
+				prevSell[i][k] = bSell
+			}
+		}
+	}
+	// Лучшая цепочка — макс dp[i][k] по всем продажам i и числу пар k.
+	bestI, bestK, best := -1, -1, neg
+	for i := 0; i < S; i++ {
+		for k := 1; k <= maxPairs; k++ {
+			if dp[i][k] > best {
+				best, bestI, bestK = dp[i][k], i, k
+			}
+		}
+	}
+	if bestI < 0 {
+		return nil
+	}
+	// Реконструкция цепочки с конца: идём по prevSell/prevBuy, пары копим в обратном порядке.
+	type pk struct{ b, s int }
+	var rev []pk
+	i, k := bestI, bestK
+	for {
+		rev = append(rev, pk{b: prevBuy[i][k], s: i})
+		if k == 1 {
+			break
+		}
+		i, k = prevSell[i][k], k-1
+	}
+	var out []LabeledBar
+	for p := len(rev) - 1; p >= 0; p-- {
+		out = append(out, buys[rev[p].b], sells[rev[p].s])
+	}
+	return out
+}
+
+// knifeBuyOK — правило «трёх минимумов» разметки ПОКУПОК (согласовано с реверс-фильтром
+// «ИИ-прогноз», ReversalCfg.MinMinima). Точка BUY на свежем минимуме бара i валидна, если:
+//   - за прошедший участок дня [0..i] цена заметно снизилась (decline ≥ DeclinePct) —
+//     иначе это обычный свинг-минимум без падающего ножа, и правило не применяем;
+//   - падающий нож успел сделать не меньше MinMinima нисходящих минимумов (descendingMinima);
+//   - дно «свежее»: в ближайшие LowWindowBars баров НЕ пробит новый (более низкий) минимум —
+//     иначе вход «поймал нож в полёте», до истинного дна.
+//
+// Разметка ex-post (весь день известен), поэтому опора на будущие бары здесь допустима:
+// мы ищем ОПТИМАЛЬНЫЕ точки входа, а не реально-временной сигнал.
+func knifeBuyOK(bars []BarRecord, i int, rev ReversalCfg) bool {
+	if !rev.Enabled || i <= 0 {
+		return true
+	}
+	// Падение по всему прошедшему участку дня: «нож» — когда цена заметно упала.
+	winLo, winHi := math.Inf(1), math.Inf(-1)
+	lows := make([]float64, 0, i+1)
+	for j := 0; j <= i; j++ {
+		l := bars[j].Bar.Low
+		if l < winLo {
+			winLo = l
+		}
+		if bars[j].Bar.High > winHi {
+			winHi = bars[j].Bar.High
+		}
+		lows = append(lows, l)
+	}
+	if !(winHi > winLo && winLo > 0) || (winHi-winLo)/winHi < rev.DeclinePct {
+		return true // ножа нет — обычный минимум, фильтровать нечего
+	}
+	if rev.MinMinima > 0 && descendingMinima(lows) < rev.MinMinima {
+		return false // не дождались MinMinima минимумов — это первое/второе падение
+	}
+	if rev.LowWindowBars > 0 {
+		for j := i + 1; j < len(bars) && j <= i+rev.LowWindowBars; j++ {
+			if bars[j].Bar.Low < winLo*(1-1e-6) {
+				return false // ниже будет ещё один минимум — дно не сформировано
+			}
+		}
+	}
+	return true
 }
 
 // labelAt — разметка одного бара в зависимости от режима cfg.Labeling.Mode:

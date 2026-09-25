@@ -24,6 +24,16 @@
   // (страница ИИ: b.bar.Time / b.bar.Close) и компактный aiLeanBar (блок рынка: b.t / b.c).
   function barTime(b) { return (b && (b.bar && b.bar.Time)) || (b && b.t); }
   function barClose(b) { return (b && b.bar && b.bar.Close != null) ? b.bar.Close : (b ? b.c : 0); }
+  // маркеры сделок приходят как unix-секунды; график дня в МСК (+03:00 фикс., как бары),
+  // поэтому переводим в минуты с начала суток МСК и форматируем HH:MM.
+  function unixToMskMin(t) { const d = new Date((t || 0) * 1000); const m = new Date(d.getTime() + 3 * 3600 * 1000); return m.getUTCHours() * 60 + m.getUTCMinutes(); }
+  function unixToMskStr(t, withDate) {
+    const d = new Date((t || 0) * 1000), m = new Date(d.getTime() + 3 * 3600 * 1000);
+    const p = n => String(n).padStart(2, '0');
+    let s = p(m.getUTCHours()) + ':' + p(m.getUTCMinutes());
+    if (withDate) s = m.getUTCFullYear() + '-' + p(m.getUTCMonth() + 1) + '-' + p(m.getUTCDate()) + ' ' + s;
+    return s;
+  }
 
   // chartSVG — линия цены за торговый день на временнóй оси (10:00–00:00):
   // реальные бары — синяя линия, прогноз ИИ на оставшуюся часть сессии — жёлтая.
@@ -81,6 +91,14 @@
     }
     // Реальная цена — синяя линия.
     s += `<polyline points="${pts(real)}" fill="none" stroke="#4da3ff" stroke-width="1.5"/>`;
+    // Горизонтальная линия уровня ТЕКУЩЕЙ цены (последний реальный бар) с подписью стоимости.
+    const curV = real.length ? real[real.length - 1].v : null;
+    if (curV != null) {
+      const yc = y(curV);
+      s += `<line x1="40" y1="${yc.toFixed(1)}" y2="${yc.toFixed(1)}" x2="${(W-30).toFixed(1)}" ` +
+         `stroke="#e91e63" stroke-width="1" stroke-dasharray="5,3" opacity="0.85"/>` +
+         `<text x="${(W-30).toFixed(1)}" y="${(yc-3).toFixed(1)}" fill="#e91e63" font-size="10" text-anchor="end">текущая ${fmt2(curV)} ₽</text>`;
+    }
     (points || []).forEach(p => {
       const pm = toMin(p.bar.Time), xp = x(pm);
       if (p.Target === 1) {
@@ -95,11 +113,16 @@
                `<text x="${(x1+7).toFixed(1)}" y="${(y1+4).toFixed(1)}" fill="#e74c3c" font-size="10">выход</text>`;
           }
         }
+        // «Несколько максимумов»: каждая выгодная точка фиксации прибыли по покупке
+        // (локальный свинг-хай) рисуется отдельной красной точкой «выхода» с временем и
+        // ценой — на графике видны ВСЕ максимумы дня, где можно было продать открытый
+        // лонг, а не единственный глобальный пик (напр. у SBER 2026-09-23 — выход 18:57/18:59).
         (p.take_profits || []).forEach(tp => {
           if (tp.time === p.exit_time) return;
           const tx = x(toMin(tp.time)), ty = y(tp.price);
-          s += `<rect x="${(tx-2).toFixed(1)}" y="${(ty-2).toFixed(1)}" width="4" height="4" fill="#ff9800" opacity="0.95" rx="0.5"/>` +
-             `<text x="${(tx+4).toFixed(1)}" y="${(ty+3).toFixed(1)}" fill="#c98a2d" font-size="9">${fmt2(tp.price)}</text>`;
+          if (!isFinite(tx) || !isFinite(ty)) return;
+          s += `<path d="M ${tx.toFixed(1)} ${(ty-4).toFixed(1)} L ${(tx+4).toFixed(1)} ${ty.toFixed(1)} L ${tx.toFixed(1)} ${(ty+4).toFixed(1)} L ${(tx-4).toFixed(1)} ${ty.toFixed(1)} Z" fill="#e74c3c" opacity="0.9"/>` +
+             `<text x="${(tx+5).toFixed(1)}" y="${(ty+3).toFixed(1)}" fill="#e74c3c" font-size="9">${fmtHM(toMin(tp.time))} · ${fmt2(tp.price)}</text>`;
         });
       } else if (p.Target === -1) {
         s += `<circle cx="${xp.toFixed(1)}" cy="${y(p.bar.Close).toFixed(1)}" r="4" fill="#ff9800"/>` +
@@ -172,7 +195,7 @@
   // График создаётся ОДИН раз на тикер; при обновлении меняются только атрибуты путей
   // живого SVG, поэтому при перерисовке график НЕ исчезает, а фикс. высота контейнера
   // (.market-chart, см. CSS) не даёт таблице «прыгать».
-  function marketChart(el, ticker, day, bars, indN, forecast, plan) {
+  function marketChart(el, ticker, day, bars, indN, forecast, plan, trades) {
     if (!el || !bars || bars.length < 2) return;
     const NS = 'http://www.w3.org/2000/svg';
     const OPEN = 10 * 60, CLOSE = 24 * 60, W = 900, TITLE = 20, PRICE_H = 300, OSC_H = 46, GAP = 14;
@@ -282,7 +305,17 @@
         mc.osc[name] = poly(pl(), '#7fbf7f', 1.1);
         svg.appendChild(mc.osc[name]);
       });
-      // Порядок наложения: прогноз поверх цены; индикаторы цены между ними.
+      // Горизонтальная линия уровня ТЕКУЩЕЙ цены (последний реальный бар) + подпись стоимости.
+      const pxLine = document.createElementNS(NS, 'line');
+      pxLine.setAttribute('x1', XMIN); pxLine.setAttribute('x2', W - 18);
+      pxLine.setAttribute('stroke', '#e91e63'); pxLine.setAttribute('stroke-width', '1');
+      pxLine.setAttribute('stroke-dasharray', '5,3'); pxLine.setAttribute('opacity', '0.85');
+      svg.appendChild(pxLine);
+      const pxLabel = text(W - 20, 0, '#e91e63', 10, 'end');
+      svg.appendChild(pxLabel);
+      mc.pxLine = pxLine; mc.pxLabel = pxLabel;
+      // Порядок наложения: линия текущей цены, затем прогноз поверх цены; индикаторы между ними.
+      svg.appendChild(mc.pxLine);
       svg.appendChild(mc.price);
       svg.appendChild(mc.sma);
       svg.appendChild(mc.ema);
@@ -316,6 +349,20 @@
       mc.hGrid[i].setAttribute('y1', yv); mc.hGrid[i].setAttribute('y2', yv);
       const L = mc.yLabel[i];
       L.setAttribute('y', yv + 3); L.textContent = fmtAxis(v);
+    }
+    // Линия текущей цены: горизонтальная на уровне последнего реального бара. Значение
+    // «текущая X ₽» выводится в ПРАВОМ ВЕРХНЕМ углу графика (а не у самого уровня цены),
+    // чтобы всегда читалось поверх другого контента.
+    const curV = ser.length ? ser[ser.length - 1][1] : null;
+    if (mc.pxLine && curV != null && isFinite(curV) && curV >= lo && curV <= hi) {
+      const yc = Y(curV);
+      mc.pxLine.setAttribute('y1', yc); mc.pxLine.setAttribute('y2', yc);
+      mc.pxLine.setAttribute('visibility', 'visible');
+      mc.pxLabel.setAttribute('y', mc.TITLE + 2);
+      mc.pxLabel.textContent = 'текущая ' + fmtAxis(curV) + ' ₽';
+    } else if (mc.pxLine) {
+      mc.pxLine.setAttribute('visibility', 'hidden');
+      mc.pxLabel.setAttribute('visibility', 'hidden');
     }
     // Осцилляторы: нормируем каждый ряд в своей панели.
     const hoverOsc = [];
@@ -370,6 +417,28 @@
         }
       });
     }
+    // Реальные сделки дня (покупка/продажа с ценой и временем): где движок ФАКТИЧЕСКИ
+    // вошёл и вышел по тикеру. В отличие от points плана «ИИ-прогноз» (прогнозные точки),
+    // это уже совершённые входы/выходы из хранилища закрытых сделок — их и рисуем, чтобы
+    // было видно реальное исполнение поверх графика подготовки заявок. Кольцо-ободок
+    // отличает покупку/продажу от одиночной точки плана.
+    const hoverTrades = [];
+    (trades || []).forEach(mk => {
+      const min = unixToMskMin(mk.t), px = X(min), py = Y(mk.price);
+      if (!isFinite(px) || !isFinite(py)) return;
+      const buy = mk.side === 'покупка', col = buy ? '#2ecc71' : '#e74c3c';
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', px); c.setAttribute('cy', py); c.setAttribute('r', '4.5');
+      c.setAttribute('fill', col); c.setAttribute('stroke', '#0e1116'); c.setAttribute('stroke-width', '1.5');
+      mc.markers.appendChild(c);
+      const lb = document.createElementNS(NS, 'text');
+      lb.setAttribute('x', px + 7); lb.setAttribute('y', py + (buy ? -6 : 14));
+      lb.setAttribute('fill', col); lb.setAttribute('font-size', 10);
+      lb.textContent = unixToMskStr(mk.t) + ' · ' + fmt2(mk.price) + ' ₽';
+      mc.markers.appendChild(lb);
+      hoverTrades.push({ x: px, y: py, t: unixToMskStr(mk.t, true) + ' ' + mk.side, v: mk.price, isTrade: true, side: mk.side });
+    });
+    mc.hoverTrades = hoverTrades;
     // Данные для ховера (координаты уже в viewBox-единицах, масштабируются браузером).
     mc.hoverPrice = ser.map(s => ({ x: s[0], y: Y(s[1]), t: s[2].slice(11, 16), v: s[1] }));
     mc.hoverFore = foreObj.map(o => ({ x: o.x, y: Y(o.v), t: o.t, v: o.v, isFore: true }));
@@ -388,12 +457,13 @@
       const d = Math.abs(o.x - p.x);
       if (d < bd) { bd = d; best = o; }
     });
-    if (p.y < mc.TITLE + mc.PRICE_H) { consider(mc.hoverPrice); consider(mc.hoverFore); }
+    if (p.y < mc.TITLE + mc.PRICE_H) { consider(mc.hoverPrice); consider(mc.hoverFore); consider(mc.hoverTrades); }
     else consider(mc.hoverOsc);
     if (!best) { mc.tip.style.display = 'none'; return; }
-    // Текст: время · значение (для прогноза — пометка).
+    // Текст: время · значение (для прогноза — пометка; для сделки — дата/время + сторона).
     let txt;
-    if (best.name) txt = best.t + ' · ' + best.name + ': ' + best.v.toFixed(2);
+    if (best.isTrade) txt = best.t + ' ₽';
+    else if (best.name) txt = best.t + ' · ' + best.name + ': ' + best.v.toFixed(2);
     else if (best.isFore) txt = best.t + ' · ' + best.v.toFixed(2) + ' ₽ (прогноз)';
     else txt = best.t + ' · ' + best.v.toFixed(2) + ' ₽';
     // Сначала показываем плашку, потом меряем её размер (при display:none ширина = 0).

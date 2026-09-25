@@ -99,7 +99,7 @@ func (m *TradingModel) Trained() bool { return m.trained }
 // (нормированные) + производные (возврат бара, размах, относительный объём).
 func BuildFeatures(cfg Config, rec BarRecord, prev *BarRecord) []float64 {
 	nStr := len(cfg.StrategyNames)
-	dim := indicatorCount() + nStr + 6 + 3
+	dim := indicatorCount() + nStr + 6 + 3 + 1
 	x := make([]float64, 0, dim)
 	x = append(x, rec.Ind...) // 14
 	// силы стратегий в порядке конфига
@@ -121,6 +121,10 @@ func BuildFeatures(cfg Config, rec BarRecord, prev *BarRecord) []float64 {
 	} else {
 		x = append(x, 0, 0, 0)
 	}
+	// Признак «падающего ножа»: число нисходящих минимумов в окне (KnifeLows). Позволяет
+	// GBM отличать вход «на первом падении» (нначение 1) от входа после трёх минимумов
+	// (3) — модель сама учится НЕ ловить первую впадину.
+	x = append(x, float64(rec.KnifeLows))
 	_ = dim
 	return x
 }

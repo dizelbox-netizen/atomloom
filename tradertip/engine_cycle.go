@@ -646,6 +646,19 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 		if qty == 0 || closingShares[t] >= absQty || e.iday.HoldOvernight(t) {
 			continue
 		}
+		// Диагностика рассогласования брокер/леджер: жёсткий рез идёт по брокерской стороне
+		// (pos), но если леджер движка считает позицию по этому тикеру противоположной или
+		// пустой — это признак «фантомной» позиции (напр. остаточный шорт SBER 24.09, который
+		// движок за день не открывал, но брокер считал открытым и пришлось закрывать на резе).
+		e.mu.Lock()
+		edQty := 0
+		if lp := e.ledger[t]; lp != nil {
+			edQty = lp.qty
+		}
+		e.mu.Unlock()
+		if (qty > 0 && edQty <= 0) || (qty < 0 && edQty >= 0) {
+			debugf("[интрадей] %s: брокерская позиция %d противоречит леджеру движка (%d) — жёсткий рез по стороне брокера (возможна фантомная/унаследованная позиция)", t, qty, edQty)
+		}
 		remaining := absQty - closingShares[t]
 		if hard {
 			if qty < 0 {

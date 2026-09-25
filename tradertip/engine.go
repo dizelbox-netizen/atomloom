@@ -268,6 +268,13 @@ type EngineConfig struct {
 	// ПРОТИВ входу (напр. лонг при уверенном SELL ИИ-модуля −1.0) — это тоже вето.
 	ContradictThr float64
 
+	// CompositeGate — «композит-гейт»: НЕ входить в лонг, если технический композит
+	// (стратегия «композит» в наборе, среднее 14 индикаторов) ≤ −порога, и НЕ входить
+	// в шорт, если он ≥ +порога — «вход против технического фона» по сильной, но
+	// нестабильной рекомендации ИИ-модуля (напр. MOEX 23.09: лонг по ИИ BUY 100%
+	// при композите −0.17 → убыток). 0 — выключено.
+	CompositeGate float64
+
 	// HotKnifeRvol — «разогретый нож» (лонг): минимальный относительный объём, при котором
 	// вступает защита от покупки вершины разгона в волатильной бумаге. 0 — выключено.
 	HotKnifeRvol float64
@@ -404,6 +411,12 @@ type Engine struct {
 	// забивается повторными ошибками, а новая защита штампуется поверх неснятой старой.
 	protectErr map[string]time.Time
 
+	// protectStreak/protectWarned — счётчик подряд отклонённых защитных/выходных ордеров
+	// по тикеру и флаг «уже предупредили» (см. protectExitWarnN, engine_protect.go):
+	// вовремя показать, что позиция не может закрыться (массовые отказы брокера).
+	protectStreak map[string]int
+	protectWarned map[string]bool
+
 	// ledgerSanitized — санитизация битой комиссии в reconcile уже выполнена (один раз
 	// после старта чистит перевёрнутые/ошибочные позиции с нереальным счётчиком комиссии).
 	ledgerSanitized bool
@@ -466,29 +479,31 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 	}
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual, short: cfg.Short,
 		rk: rk, cost: cost, regimeOn: regimeOn,
-		lastTrade:   map[string]time.Time{},
-		lastLoss:    map[string]time.Time{},
-		protectErr:  map[string]time.Time{},
-		ledger:      map[string]*ledgerPos{},
-		aiDriven:    map[string]bool{},
-		aiTarget:    map[string]float64{},
-		stops:       map[string]float64{},
-		shortStops:  map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
-		entryStops:  map[string]float64{},
-		prevRegime:  map[string]string{},
-		prevInd:     map[string][]float64{},
-		prevStrats:  map[string][]float64{},
-		prevStrat:   map[string]string{},
-		prevVol:     map[string]float64{},
-		prevScore:   map[string]float64{},
-		prevRvol:    map[string]float64{},
-		prevDrop:    map[string]float64{},
-		prevTrendOK: map[string]bool{},
-		prevHTFOK:   map[string]bool{},
-		prevHTFDown: map[string]bool{},
-		prevPrice:   map[string]float64{},
-		scaled:      map[string]bool{},
-		winPeak:     map[string]float64{},
+		lastTrade:     map[string]time.Time{},
+		lastLoss:      map[string]time.Time{},
+		protectErr:    map[string]time.Time{},
+		protectStreak: map[string]int{},
+		protectWarned: map[string]bool{},
+		ledger:        map[string]*ledgerPos{},
+		aiDriven:      map[string]bool{},
+		aiTarget:      map[string]float64{},
+		stops:         map[string]float64{},
+		shortStops:    map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
+		entryStops:    map[string]float64{},
+		prevRegime:    map[string]string{},
+		prevInd:       map[string][]float64{},
+		prevStrats:    map[string][]float64{},
+		prevStrat:     map[string]string{},
+		prevVol:       map[string]float64{},
+		prevScore:     map[string]float64{},
+		prevRvol:      map[string]float64{},
+		prevDrop:      map[string]float64{},
+		prevTrendOK:   map[string]bool{},
+		prevHTFOK:     map[string]bool{},
+		prevHTFDown:   map[string]bool{},
+		prevPrice:     map[string]float64{},
+		scaled:        map[string]bool{},
+		winPeak:       map[string]float64{},
 	}
 }
 

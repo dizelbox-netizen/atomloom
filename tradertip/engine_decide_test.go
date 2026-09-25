@@ -254,6 +254,49 @@ func TestDecideConflictVetoMaster(t *testing.T) {
 	}
 }
 
+func TestDecideCompositeGateBlocksContraTrend(t *testing.T) {
+	// «Композит-гейт»: лонг блокируется, если технический композит заметно медвежий
+	// (≤ −порога) — «покупка против технофона» по сильному, но нестабильному сигналу
+	// ИИ-модуля (напр. MOEX 23.09: лонг по ИИ BUY 100% при композите −0.17). При
+	// нейтральном композите или выключенном фильтре (CompositeGate=0) — проходит.
+	cfg := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15}
+
+	// Композит = −0.2 ≤ −0.15 → лонг отклонён.
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.StratsMap = map[string]float64{"композит": -0.2, "ИИ-модуль": 1.0}
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("лонг против медвежьего композита должен блокироваться, получили %+v", acts)
+	}
+	// Композит = −0.1 > −0.15 → лонг проходит.
+	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	q2.StratsMap = map[string]float64{"композит": -0.1, "ИИ-модуль": 1.0}
+	if acts := decide(cfg, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("лонг при нейтральном композите должен пройти, получили %d", len(acts))
+	}
+	// Фильтр выключен (CompositeGate=0) — лонг проходит при любом композите.
+	q3 := mkQuote("LKOH", 300, 0, 0, strategy.Buy)
+	q3.StratsMap = map[string]float64{"композит": -0.9, "ИИ-модуль": 1.0}
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q3}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при CompositeGate=0 фильтр не применяется, получили %d", len(acts))
+	}
+
+	// Зеркало для шорта: композит = +0.2 ≥ +0.15 → шорт отклонён.
+	scfg := EngineConfig{MaxShare: 0.2, Short: true, CompositeGate: 0.15}
+	sq := mkQuote("NVTK", 500, 0, 0, strategy.Sell)
+	sq.Score = -0.5
+	sq.StratsMap = map[string]float64{"композит": 0.2, "ИИ-модуль": -1.0}
+	if acts := decide(scfg, []Quote{sq}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("шорт против бычьего композита должен блокироваться, получили %+v", acts)
+	}
+	// Шорт при композите +0.1 < +0.15 — проходит.
+	sq2 := mkQuote("RTKM", 600, 0, 0, strategy.Sell)
+	sq2.Score = -0.5
+	sq2.StratsMap = map[string]float64{"композит": 0.1, "ИИ-модуль": -1.0}
+	if acts := decide(scfg, []Quote{sq2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("шорт при нейтральном композите должен пройти, получили %d", len(acts))
+	}
+}
+
 func TestDecideHotKnifeBlocksRagingLong(t *testing.T) {
 	// «Разогретый нож»: лонг в волатильной бумаге с огромным RVOL сразу после свежего
 	// падения (пример ROSN 22.09: RVOL 5.7, vol 17%, −1.1% → ещё −1.7%) — блокируем.
@@ -1083,5 +1126,61 @@ func TestDecideLastEntryDeadline(t *testing.T) {
 	late := time.Date(2026, 9, 15, 16, 0, 0, 0, msk)
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, late, nil, nil, 0, nil); len(acts) != 0 {
 		t.Fatalf("после дедлайна вход не должен быть, got %+v", acts)
+	}
+}
+
+// Реверс-вход «ИИ-прогноз» минует защитные «против-ножа» фильтры (композит-гейт,
+// тренд, нож, min-score, моментум-гейт), а обычный лонг при том же медвежьем фоне —
+// блокируется.
+func TestDecideReversalLongBypassesGuards(t *testing.T) {
+	mk := func(rev bool) Quote {
+		q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+		q.Score = 0.3 // слабее MinEntryScore 0.4 — обычный вход не прошёл бы
+		q.Indicators = make([]float64, 14)
+		q.StratsMap = map[string]float64{"композит": -0.5} // технокомпозит медвежий
+		q.TrendOK = false                                  // цена ниже SMA — «падающий нож»
+		q.DropPct = -0.08                                  // свежий имнульс вниз
+		q.MomUp = false
+		q.Strategy = "ИИ-прогноз"
+		if rev {
+			q.StratsMap[strategy.AIProgName] = 0.5 // реверс-фильтр даёт BUY
+		}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15, TrendBars: 100,
+		KnifePct: 0.05, MinEntryScore: 0.4, MomentumGate: true}
+	// Обычный лонг (реверса нет) — должен быть заблокирован всеми воротами.
+	if acts := decide(cfg, []Quote{mk(false)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("обычный лонг при медвежьем фоне должен быть заблокирован, получили %+v", acts)
+	}
+	// Реверс-вход «ИИ-прогноз» — проходит сквозь снятые фильтры.
+	if acts := decide(cfg, []Quote{mk(true)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("реверс-вход должен пройти сквозь снятые фильтры, получили %+v", acts)
+	}
+}
+
+// То же для шорта: реверс-шорт «ИИ-прогноз» минует ворота, обычный шорт — нет.
+func TestDecideReversalShortBypassesGuards(t *testing.T) {
+	mk := func(rev bool) Quote {
+		q := mkQuote("SBER", 100, 0, 0, strategy.Sell)
+		q.Score = -0.3
+		q.Indicators = make([]float64, 14)
+		q.StratsMap = map[string]float64{"композит": 0.5} // бычий технофон
+		q.TrendDown = false                               // тренд не нисходящий
+		q.TrendOK = true
+		q.DropPct = 0.08 // свежий резкий рост
+		q.Strategy = "ИИ-прогноз"
+		if rev {
+			q.StratsMap[strategy.AIProgName] = -0.5 // реверс-фильтр даёт SELL
+		}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15, TrendBars: 100,
+		KnifePct: 0.05, MinEntryScore: 0.4, Short: true}
+	if acts := decide(cfg, []Quote{mk(false)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("обычный шорт при бычьем фоне должен быть заблокирован, получили %+v", acts)
+	}
+	if acts := decide(cfg, []Quote{mk(true)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("реверс-шорт должен пройти сквозь снятые фильтры, получили %+v", acts)
 	}
 }

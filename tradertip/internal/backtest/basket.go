@@ -86,6 +86,7 @@ type BasketParams struct {
 	LossCooldown   int     // баров паузы после убыточного закрытия тикера; 0 — выкл
 	MinPositionRub float64 // минимальная стоимость позиции в рублях; 0 — выкл
 	ContradictThr  float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
+	CompositeGate  float64 // «композит-гейт»: блок лонга при композите ≤ −порога и шорта при ≥ +порога («вход против технофона»); 0 — выкл
 	MomentumGate   bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
 	BreadthMin     float64 // рыночная широта: доля бумаг корзины выше SMA(20); лонги только при широте ≥ порога (risk-off гасим входы); 0 — выкл
 	MaxPositions   int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
@@ -904,6 +905,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.MinScore > 0 && sc < p.MinScore {
 				continue
 			}
+			// «Композит-гейт» (как в live-движке): не входить в лонг против технофона,
+			// когда композит заметно медвежий (напр. лонг по сильному ИИ при sc = −0.17).
+			if p.CompositeGate > 0 && sc <= -p.CompositeGate {
+				continue
+			}
 			if conflicted(st, strategy.Buy) {
 				continue
 			}
@@ -1033,6 +1039,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			// Мин. балл композита для шорта (по модулю) — отсекаем слабые рекомендации.
 			if p.MinScore > 0 && sc > -p.MinScore {
+				continue
+			}
+			// «Композит-гейт» для шорта (зеркало): не шортиро против бычьего технофона.
+			if p.CompositeGate > 0 && sc >= p.CompositeGate {
 				continue
 			}
 			if conflicted(st, strategy.Sell) {

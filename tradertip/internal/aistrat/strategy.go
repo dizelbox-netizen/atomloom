@@ -199,6 +199,17 @@ func (s *AIStrategy) AnalyzeBars(ticker string, collection []Bar) []BarRecord {
 	return s.analyze(ticker, collection)
 }
 
+// windowKnifeLows — число нисходящих минимумов («падений» падающего ножа) в окне
+// свечей: признак модели (BarRecord.KnifeLows), чтобы GBM училась входить по «падающему
+// ножу» только после набора минимумов, а не на первом падении (см. descendingMinima).
+func windowKnifeLows(win []strategy.Candle) int {
+	lows := make([]float64, len(win))
+	for i, c := range win {
+		lows[i] = c.Low
+	}
+	return descendingMinima(lows)
+}
+
 // makeRecords — общая начинка buildRecords/analyze: индикаторы + стратегии по каждому
 // бару окна (по скользящему окну warmup) → BarRecord. Синхронизирует порядок имён
 // стратегий модели с фактическим набором (защита от рассинхрона).
@@ -226,7 +237,8 @@ func (s *AIStrategy) makeRecords(ticker string, bars []Bar) []BarRecord {
 		for _, r := range res {
 			strats = append(strats, StrategyOut{Name: r.Name, Signal: string(r.Signal), Score: r.Score, Fired: r.Fired})
 		}
-		out = append(out, BarRecord{Ticker: ticker, Bar: bars[i], Ind: ind, IndN: indicatorOrder(), Strats: strats})
+		out = append(out, BarRecord{Ticker: ticker, Bar: bars[i], Ind: ind, IndN: indicatorOrder(),
+			Strats: strats, KnifeLows: windowKnifeLows(win)})
 	}
 	return out
 }
@@ -254,9 +266,9 @@ func (s *AIStrategy) recommendFrom(rec BarRecord) *Recommendation {
 
 // FeatureDim — размерность вектора признаков (должна совпадать между обучением,
 // предсказанием и сохранённой моделью): 14 индикаторов + N стратегий + 6 OHLCV/
-// размах + 3 производных.
+// размах + 3 производных + 1 (KnifeLows — число минимумов «падающего ножа»).
 func FeatureDim(cfg Config) int {
-	return indicatorCount() + len(cfg.StrategyNames) + 6 + 3
+	return indicatorCount() + len(cfg.StrategyNames) + 6 + 3 + 1
 }
 
 // Model возвращает внутреннюю модель (для UI и валидации).
@@ -363,11 +375,12 @@ func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, s
 		return nil // недостаточно истории для индикаторов
 	}
 	rec := BarRecord{
-		Ticker: ticker,
-		Bar:    bar,
-		Ind:    ind,
-		IndN:   indicatorOrder(),
-		Strats: strats,
+		Ticker:    ticker,
+		Bar:       bar,
+		Ind:       ind,
+		IndN:      indicatorOrder(),
+		Strats:    strats,
+		KnifeLows: windowKnifeLows(candles),
 	}
 
 	s.mu.Lock()
@@ -726,12 +739,18 @@ func attachExits(recs []BarRecord, labeled []LabeledBar, n int, minProfitPct flo
 			lb.ExitPrice = hi
 			lb.ExitTime = hiAt
 		}
-		// Все локальные топы (свинг-хаи) окна с прибылью ≥ minProfitPct → TakeProfits.
+		// Локальные топы (свинг-хаи) окна с прибылью ≥ minProfitPct → TakeProfits, НО
+		// только нарастающие максимумы: очередная точка выхода должна быть строго ВЫШЕ
+		// предыдущей выбранной вершины. Иначе в список попадали «низшие максимумы» —
+		// выход ниже уже достигнутого пика дня с меньшей прибылью (напр. у SBER 2026-09-23:
+		// 19:30/20:57/21:49 ниже вершины ~18:57/22:30). Цель — максимальная прибыль на
+		// разнице покупка-продажа: фиксируем прибыль только при новых более высоких пиках.
 		thr := 0.0
 		if lb.Bar.Close > 0 {
 			thr = lb.Bar.Close * (1 + minProfitPct/100)
 		}
 		var tps []TakeProfit
+		bestExit := 0.0 // цена последней выбранной (высочайшей) точки выхода
 		for j := i + 1; j < limit; j++ {
 			if thr <= 0 || recs[j].Bar.High < thr {
 				continue
@@ -739,7 +758,8 @@ func attachExits(recs []BarRecord, labeled []LabeledBar, n int, minProfitPct flo
 			// Локальный топ: High не ниже обоих соседей (границы окна ослабляем).
 			prevOK := j-1 <= i || recs[j].Bar.High >= recs[j-1].Bar.High
 			nextOK := j+1 >= limit || recs[j].Bar.High >= recs[j+1].Bar.High
-			if prevOK && nextOK {
+			if prevOK && nextOK && recs[j].Bar.High > bestExit {
+				bestExit = recs[j].Bar.High
 				tps = append(tps, TakeProfit{Time: recs[j].Bar.Time, Price: recs[j].Bar.High})
 			}
 		}
@@ -896,7 +916,9 @@ type LabelAllAndRetrainResult struct {
 // разметка BUY/SELL → labeled/ подкаталогами → обучение + нет-оценка.
 //
 // Потокобезопасность: держит s.mu, поэтому блокирует живой цикл на время операции
-// (это ручное действие по требованию; на типичном объёме — доли секунды).
+// (это ручное действие по требованию). Память ограничена: raw читается и размечается
+// ПОСТОЯННО по одному дню (иначе весь raw, десятки ГБ, упал бы в память разом — OOM /
+// signal: killed); в памяти держится только окно обучения RetrainWindowDays.
 func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 	res := LabelAllAndRetrainResult{}
 	s.mu.Lock()
@@ -908,14 +930,31 @@ func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 		s.log("[aistrat] ERROR переразметка: " + res.Error)
 		return res
 	}
-	// Собрать сырые бары по всем дням/тикерам из raw/<год>/<мес>/<день>/<ticker>.txt.
-	byDay := map[string][]BarRecord{}
+	// Собрать только ПУТИ сырых файлов по дням (год/месяц/день/тикер.txt). Бары НЕ
+	// декодируем на этом шаге: иначе весь raw (десятки ГБ, ~38 тыс. файлов) попал бы в
+	// память разом и переразметка падала бы с OOM (signal: killed). Вместо этого каждый
+	// день читается, размечается и сразу освобождается ниже; в памяти держим лишь окно
+	// обучения cfg.Model.RetrainWindowDays для финального train().
+	//
+	// dayFiles — один календарный день: дата + пути его сырых файлов.
+	type dayFiles struct {
+		date  time.Time
+		files []string
+	}
+	byDay := map[string]*dayFiles{}
 	var dayKeys []string
-	seeDay := func(day string) {
-		if _, ok := byDay[day]; !ok {
-			dayKeys = append(dayKeys, day)
-			byDay[day] = nil
+	seeDay := func(day string) *dayFiles {
+		if df, ok := byDay[day]; ok {
+			return df
 		}
+		df := &dayFiles{}
+		byDay[day] = df
+		dayKeys = append(dayKeys, day)
+		var y, mo, d int
+		if _, e := fmt.Sscanf(day, "%d-%d-%d", &y, &mo, &d); e == nil {
+			df.date = time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
+		}
+		return df
 	}
 	_ = filepath.WalkDir(rawDir, func(p string, de fs.DirEntry, err error) error {
 		if err != nil || de.IsDir() || !strings.HasSuffix(de.Name(), ".txt") {
@@ -930,42 +969,92 @@ func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 			return nil
 		}
 		day := parts[0] + "-" + parts[1] + "-" + parts[2]
-		seeDay(day)
-		ticker := strings.TrimSuffix(de.Name(), ".txt")
-		b, rerr := os.ReadFile(p)
-		if rerr != nil {
-			return nil
-		}
-		for _, line := range strings.Split(string(b), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			if rec, ok := decodeLine(ticker, line); ok {
-				byDay[day] = append(byDay[day], rec)
-			}
-		}
+		df := seeDay(day)
+		df.files = append(df.files, p)
 		return nil
 	})
 	sort.Strings(dayKeys)
 	res.Days = len(dayKeys)
 
-	// Переразметка всех дней по анализ-барам → свежий датасет.
-	var labeled []LabeledBar
-	for _, day := range dayKeys {
-		labeled = append(labeled, s.labelDay(byDay[day])...)
+	// Наибольшая дата (дата последнего дня) — граница окна обучения.
+	latest := time.Time{}
+	for _, k := range dayKeys {
+		if d := byDay[k]; d.date.After(latest) {
+			latest = d.date
+		}
 	}
-	res.Points = len(labeled)
+	// Пересоздаём labeled/ с нуля (как WriteAllToDataset: чистая переразметка, без
+	// остатков от прошлых прогонов). Точки пишем на диск по дням по мере разметки.
+	labRoot, lerr := s.cfg.Dir("labeled")
+	if lerr != nil {
+		res.Error = "labeled: " + lerr.Error()
+		s.log("[aistrat] ERROR переразметка: " + res.Error)
+		return res
+	}
+	if rerr := os.RemoveAll(labRoot); rerr != nil {
+		res.Error = "labeled: " + rerr.Error()
+		s.log("[aistrat] ERROR переразметка: " + res.Error)
+		return res
+	}
+	if rerr := os.MkdirAll(labRoot, 0o755); rerr != nil {
+		res.Error = "labeled: " + rerr.Error()
+		s.log("[aistrat] ERROR переразметка: " + res.Error)
+		return res
+	}
+	// Память: держим только последние RetrainWindowDays календарных дней (как trimWindow
+	// в TrainBackfill). Более старые дни записаны в labeled/ на диск, но не в память.
+	win := s.cfg.Model.RetrainWindowDays
+	if win <= 0 {
+		win = 30
+	}
+	windowCut := latest.AddDate(0, 0, -win)
+	var trainSet []LabeledBar // окно обучения финального train()
+
+	for _, k := range dayKeys {
+		df := byDay[k]
+		// Читаем и декодируем бары ТОЛЬКО этого дня (память одного дня, потом освобождается).
+		var recs []BarRecord
+		for _, p := range df.files {
+			ticker := strings.TrimSuffix(filepath.Base(p), ".txt")
+			b, rerr := os.ReadFile(p)
+			if rerr != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				if rec, ok := decodeLine(ticker, line); ok {
+					recs = append(recs, rec)
+				}
+			}
+		}
+		if len(recs) == 0 {
+			continue
+		}
+		labeled := s.labelDay(recs)
+		res.Points += len(labeled)
+		if len(labeled) == 0 {
+			continue
+		}
+		if aerr := s.anl.AppendToDataset(labeled); aerr != nil {
+			res.Error = "датасет: " + aerr.Error()
+			s.log("[aistrat] ERROR переразметка: " + res.Error)
+			return res
+		}
+		// В память для тренировки попадают только дни обучающего окна.
+		if !df.date.Before(windowCut) {
+			trainSet = append(trainSet, labeled...)
+		}
+	}
+	// recs/labeled каждого дня выходят из области видимости — память дня освобождается.
 	if res.Points == 0 {
 		res.Error = "нет размеченных точек — нечего обучать"
 		s.log("[aistrat] WARN переразметка: пусто, " + res.Error)
 		return res
 	}
-	s.dataset = labeled
-	if err := s.anl.WriteAllToDataset(labeled); err != nil {
-		res.Error = "датасет: " + err.Error()
-		s.log("[aistrat] ERROR переразметка: " + res.Error)
-		return res
-	}
+	s.dataset = trainSet
 	nTr, nVal, eval, net := s.TrainBackfillNet(0.3)
 	res.Train, res.Val, res.Eval, res.Net = nTr, nVal, eval, net
 	s.log(fmt.Sprintf("[aistrat] принудительная переразметка: точек=%d за %d дней, train=%d val=%d",

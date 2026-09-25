@@ -59,6 +59,11 @@ func DefaultConfig() Config {
 			LookaheadBars:  12, // 12×5м = 1 час горизонта проверки
 			LookbackBars:   60,
 			PivotWindow:    2, // 2 бара: «свежий» минимум/максимум за это окно
+			// MaxPointsPerDay: не более 10 покупок и 10 продаж за день на тикер, самых прибыльных.
+			MaxPointsPerDay: 10,
+			// MinPairProfitPct: отсекаем пары «купил→продал» с прибылью ниже 0.5% (по экстремам
+			// Low/High) — они не приносят прибыли даже до издержек. Выше порога — размечаем.
+			MinPairProfitPct: 0.5,
 		},
 		Model: ModelCfg{
 			Algorithm:         "gbm", // чистый Go-градиентный бустинг (см. model.go): LightGBM потребовал бы cgo
@@ -94,19 +99,36 @@ func DefaultConfig() Config {
 			VolScale:         1.0,  // масштаб шума относительно реализованной волатильности дня
 			BiasStrength:     1.0,  // сила калиброванного внутридневного дрейфа из walk-forward самообучения
 		},
+		Reversal: ReversalCfg{
+			// Реверс-фильтр «ИИ-прогноз» (см. reversal.go): ловит внутридневные развороты
+			// тренда по реальным барам дня, дополняя (и при конфликте перекрывая) прогнозную
+			// кривую, которая экстраполирует сложившийся тренд и не видит точку разворота.
+			Enabled:       true,
+			LookbackBars:  18,    // окно поиска недавнего движения (18×5м ≈ 1.5 часа)
+			DeclinePct:    0.004, // мин. внутридневное падение/рост перед разворотом (0.4%)
+			BouncePct:     0.001, // мин. отскок от экстремума, чтобы считать разворот начатым (0.1%)
+			ChasePct:      0.012, // макс. отскок от экстремума — вход у дна, не гонка (1.2%)
+			LowWindowBars: 8,     // экстремум должен быть не старше N баров (≈40 мин на 5м)
+			MinReturnPct:  0.004, // мин. ожидаемая доходность сетапа к цели (0.4%)
+			StopBufferPct: 0.002, // запас стопа за экстремум (0.2%)
+			// Мин. число минимумов (падений) падающего ножа ПЕРЕД входом: НЕ покупаем на
+			// первом падении, а ждём три минимума (тройную впадину) — там разворот устоит.
+			MinMinima: 3,
+		},
 	}
 }
 
 // Config — конфигурация модуля (переносится в ai_strategy_data/config/config.json).
 type Config struct {
-	Timeframe           string     `json:"timeframe"`
-	DataDir             string     `json:"data_dir"`
-	AnalysisIntervalMin int        `json:"analysis_interval_min"` // бар анализа/разметки, мин (сбор идёт мельче: 1м)
-	StrategyNames       []string   `json:"strategy_names"`        // имена стратегий, чьи выходы собирать
-	Labeling            Labeling   `json:"labeling"`
-	Model               ModelCfg   `json:"model"`
-	Storage             StorageCfg `json:"storage"`
-	Shape               ShapeCfg   `json:"shape"`
+	Timeframe           string      `json:"timeframe"`
+	DataDir             string      `json:"data_dir"`
+	AnalysisIntervalMin int         `json:"analysis_interval_min"` // бар анализа/разметки, мин (сбор идёт мельче: 1м)
+	StrategyNames       []string    `json:"strategy_names"`        // имена стратегий, чьи выходы собирать
+	Labeling            Labeling    `json:"labeling"`
+	Model               ModelCfg    `json:"model"`
+	Storage             StorageCfg  `json:"storage"`
+	Shape               ShapeCfg    `json:"shape"`
+	Reversal            ReversalCfg `json:"reversal"` // реверс-фильтр внутридневных разворотов
 }
 
 // ShapeCfg — параметры профиля «типичного» внутридневного движения акции (shape prior).
@@ -127,6 +149,21 @@ type ShapeCfg struct {
 	BiasStrength float64 `json:"bias_strength"`
 }
 
+// ReversalCfg — параметры реверс-фильтра стратегии «ИИ-прогноз» (reversal.go):
+// live-детекция внутридневного разворота тренда по реальным барам дня, чтобы ловить
+// отскоки, которые прогнозная кривая (экстраполяция тренда) не видит.
+type ReversalCfg struct {
+	Enabled       bool    `json:"enabled"`         // вкл/выкл фильтр
+	LookbackBars  int     `json:"lookback_bars"`   // окно поиска недавнего движения (баров анализа)
+	DeclinePct    float64 `json:"decline_pct"`     // мин. внутридневное падение/рост перед разворотом (доля)
+	BouncePct     float64 `json:"bounce_pct"`      // мин. отскок от экстремума, разворот начался (доля)
+	ChasePct      float64 `json:"chase_pct"`       // макс. отскок от экстремума — вход у дна (доля)
+	LowWindowBars int     `json:"low_window_bars"` // экстремум не старше N баров (иначе повторное движение)
+	MinReturnPct  float64 `json:"min_return_pct"`  // мин. ожидаемая доходность сетапа к цели (доля)
+	StopBufferPct float64 `json:"stop_buffer_pct"` // запас стопа за экстремум (доля)
+	MinMinima     int     `json:"min_minima"`      // мин. число нисходящих минимумов (падений ножа) ПЕРЕД входом
+}
+
 // Labeling — параметры пост-анализа и разметки целевых точек (Блок 2).
 type Labeling struct {
 	Mode           string  `json:"mode"`             // "clean" — детектор чистого хода (как было), "pivot" — свинг-разметка лоу/хай (много покупок/продаж)
@@ -135,6 +172,15 @@ type Labeling struct {
 	LookaheadBars  int     `json:"lookahead_bars"`   // N баров вперёд (горизонт проверки)
 	LookbackBars   int     `json:"lookback_bars"`    // сколько истории нужно индикаторам
 	PivotWindow    int     `json:"pivot_window"`     // режим pivot: полуширина окна локального экстремума (в барах)
+	// MaxPointsPerDay — потолок размеченных точек ЗА ДЕНЬ на тикер: не более N покупок и
+	// N продаж, из всех кандидатов дня оставляем самые прибыльные (по GainPct). Нужно, чтобы
+	// датасет модели не раздувался лавиной однотипных точек и ИИ учился на ЛУЧШИХ входах/выходах.
+	MaxPointsPerDay int `json:"max_points_per_day"`
+	// MinPairProfitPct — мин. «чистая» прибыль ОДНОЙ пары «купил→продал» (%, от цены покупки),
+	// чтобы отсечь микро/шумовые пары, не дающие прибыли даже до издержек (напр. пара +0.6%
+	// у MTSS на почти плоском дне). Пары ниже порога в оптимальную цепочку НЕ попадают:
+	// размечаем только сделки, реально приносящие прибыль. 0 — порог выключен.
+	MinPairProfitPct float64 `json:"min_pair_profit_pct"`
 }
 
 // ModelCfg — параметры модели (Блок 3).

@@ -395,21 +395,11 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 			return nil, fmt.Errorf("tinkoff: заявка на %s %d × %s отклонена: %s", op, lots, ticker, pr.Message)
 		}
 		executedShares = int(pr.GetLotsExecuted()) * info.Lot
-		if p := pr.ExecutedOrderPrice; p != nil && executedShares > 0 {
-			// ExecutedOrderPrice — ОБЩАЯ стоимость исполненных лотов (в рублях),
-			// а не цена за единицу. Делим на число акций, чтобы получить пер-акцию:
-			// иначе леджер/аналитика получают номинал сделки как «цену» и P/L взлетает
-			// в qty× раз (пример: продажа 58000×0.478 ₽ давала exitPrice 27724 ₽).
-			priceFilled = moneyToFloat(p, "rub") / float64(executedShares)
-		} else if p != nil {
-			priceFilled = moneyToFloat(p, "rub")
-		}
-	}
-	// Для частичного филла InitialSecurityPrice — это лимитная цена, а не факт
-	// исполнения. Если ответ не содержит средней цены исполнения, оставляем 0:
-	// движок не запишет фантомный филл по невыгодной фиктивной цене.
-	if priceFilled == 0 {
-		priceFilled = fillPriceFromPostOrder(resp, executedShares)
+		// Цена исполнения за 1 акцию: предпочитаем per-unit InitialSecurityPrice —
+		// деление ExecutedOrderPrice на shares для заказа qty>1 даёт РОВНО долю лимита
+		// (PHOR 5043→2521.5, LKOH 23.09 5429→2715.75, оба qty=2) и фантомный −50% при
+		// плоском ходе цены (см. fillPriceFromPostOrderUnit).
+		priceFilled = fillPriceFromPostOrderUnit(pr, executedShares)
 	}
 	if priceFilled == 0 && limit > 0 && st == StatusWorking {
 		priceFilled = limit

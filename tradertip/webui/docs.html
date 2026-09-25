@@ -67,6 +67,7 @@
       </div>
       <div class="col-3 d-flex justify-content-end align-items-center gap-2">
         <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
         <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
       </div>
     </div>
@@ -592,7 +593,8 @@
             <li><b>Reconcile:</b> сверка средневзвешенных позиций движка с фактическими позициями брокера
               (брокер — источник истины; защита от дрейфа частичных исполнений).</li>
             <li><b>Работа с заявками:</b> <code>refreshWorking</code> — опрос статусов «в работе»; <code>expireWorking</code> —
-              снятие заявок старше <code>orderMaxAge=30мин</code> и принудительное снятие покупок после 18:30 МСК.</li>
+              принудительное снятие покупок после 18:30 МСК (заявки по возрасту НЕ снимаются —
+              лимитка держится, пока не дойдёт до цены).</li>
             <li><b>Капитал:</b> <code>holdings</code> (Σ qty·price), <code>reserved</code> (зарезервировано «в работе»),
               <code>spendable = free − reserved</code>.</li>
             <li><b>Риск:</b> <code>rk.Update(free+holdings, now)</code> (дневной circuit breaker) и <code>rk.CanEnter(now)</code>.</li>

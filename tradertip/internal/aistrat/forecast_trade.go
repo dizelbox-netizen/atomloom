@@ -45,8 +45,85 @@ type fpair struct {
 // ForecastTradePlan строит план внутридневных точек по прогнозной кривой остатка дня.
 // Возвращает план с Signal=HOLD, если прибыльного сетапа на прогнозе не найдено,
 // и nil, если прогноза нет или он слишком короток.
+//
+// Дополнительно применяется реверс-фильтр (ReversalPlan): прогнозная кривая
+// экстраполирует сложившийся тренд и не видит точку внутридневного разворота, поэтому
+// live-детекция отскока от свежего дна/пика (reversal.go) перекрывает прогноз при
+// конфликте направлений — так ловятся отскоки типа SBER 18:05→18:58.
 func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTradePlan {
-	return forecastTradePlanFrom(s.Forecast(day, ticker))
+	return mergePlans(forecastTradePlanFrom(s.Forecast(day, ticker)), s.ReversalPlan(day, ticker))
+}
+
+// ReversalPlan — live-разворотный сетуп по реальным барам текущего дня (см. reversal.go).
+// Возвращает план с Signal=BUY/SELL, если в «сейчас» детектирован внутридневный разворот
+// тренда с прибыльной целью, иначе nil (фильтр молчит, план кроет только прогнозная кривая).
+func (s *AIStrategy) ReversalPlan(day time.Time, ticker string) *ForecastTradePlan {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	bars := s.DayBars(day, ticker)
+	if len(bars) == 0 {
+		return nil
+	}
+	step := s.cfg.AnalysisIntervalMin
+	opens, closes, highs, lows := analysisOHLC(bars, step)
+	rev := DetectReversal(opens, closes, highs, lows, s.cfg.Reversal)
+	if rev == nil {
+		return nil
+	}
+	// Точки входа/выхода на оси дня: вход = сейчас, выход = прогнозная цель через
+	// горизонт разметки (lookahead_bars×step), как у обычного сетапа кривой.
+	last := bars[0]
+	for _, b := range bars {
+		if b.Bar.Time.After(last.Bar.Time) {
+			last = b
+		}
+	}
+	entryT := last.Bar.Time
+	exitT := entryT.Add(time.Duration(s.cfg.Labeling.LookaheadBars*step) * time.Minute)
+	if exitT.After(SessionEnd(day)) {
+		exitT = SessionEnd(day).Add(-time.Minute)
+	}
+	pEntry := ForecastTradePoint{Time: entryT.Format(time.RFC3339), Price: rev.Entry, Action: rev.Side, Kind: "entry"}
+	pExit := ForecastTradePoint{Time: exitT.Format(time.RFC3339), Price: rev.Target, Action: rev.Side, Kind: "exit"}
+	score := rev.ReturnPct / 100 / 0.012
+	if score > 0.9 {
+		score = 0.9
+	}
+	if score < 0.05 {
+		score = 0.05
+	}
+	return &ForecastTradePlan{
+		Signal:    rev.Side,
+		Score:     score,
+		ReturnPct: rev.ReturnPct,
+		Reason:    rev.Reason,
+		Entry:     pEntry,
+		Exit:      pExit,
+		Points:    []ForecastTradePoint{pEntry, pExit},
+	}
+}
+
+// mergePlans — выбор между прогнозной кривой и live-реверсом. В точке разворота
+// экстраполированная кривая чаще всего неверна, поэтому реверс перекрывает прогноз
+// при конфликте направлений или когда прогноз бездействует (HOLD); при совпадении
+// направлений берём сетап с большей ожидаемой доходностью.
+func mergePlans(forecast, rev *ForecastTradePlan) *ForecastTradePlan {
+	if rev == nil {
+		return forecast
+	}
+	if forecast == nil {
+		return rev
+	}
+	if forecast.Signal == "HOLD" || forecast.Signal == "" {
+		return rev
+	}
+	if forecast.Signal != rev.Signal {
+		return rev // live-импульс сильнее экстраполяции в точке разворота
+	}
+	if rev.ReturnPct > forecast.ReturnPct {
+		return rev
+	}
+	return forecast
 }
 
 // forecastTradePlanFrom — чистая логика поиска внутридневных точек по прогнозной кривой

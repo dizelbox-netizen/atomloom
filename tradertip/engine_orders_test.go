@@ -138,22 +138,23 @@ func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 func TestExpireWorking(t *testing.T) {
 	hb := &hungBroker{}
 	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	// Две «висящие» заявки: одна состарена > часа, вторая свежая.
+	// Две «висящие» заявки: одна «состарена» на 2 часа, вторая свежая.
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "старая"}, nil)
 	eng.mu.Lock()
 	eng.pending[0].Updated = time.Now().Add(-2 * time.Hour)
 	eng.mu.Unlock()
 	eng.place(context.Background(), Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "свежая"}, nil)
 
-	// Полдень МСК — до рубежа 18:30, снимается только застарелая заявка.
+	// Полдень МСК — до рубежа 18:30, возраст не снимает заявки: лимитка держится,
+	// пока не дойдёт до цены. Обе остаются в списке.
 	noon := time.Date(2025, 1, 1, 12, 0, 0, 0, mskZone)
 	eng.expireWorking(context.Background(), noon)
-	if hb.cancels != 1 {
-		t.Fatalf("ожидали 1 отмену застарелой заявки, получили %d", hb.cancels)
+	if hb.cancels != 0 {
+		t.Fatalf("до 18:30 отмен не ожидалось, получили %d", hb.cancels)
 	}
 	ords := eng.Orders()
-	if len(ords) != 1 || ords[0].Ticker != "GAZP" {
-		t.Fatalf("в списке должна остаться только свежая GAZP, получили: %+v", ords)
+	if len(ords) != 2 {
+		t.Fatalf("обе заявки должны остаться в списке, получили: %+v", ords)
 	}
 }
 
@@ -179,6 +180,35 @@ func TestExpireWorkingBuyCutoff(t *testing.T) {
 	ords := eng.Orders()
 	if len(ords) != 1 || ords[0].Ticker != "GAZP" || ords[0].IsBuy {
 		t.Fatalf("должна остаться только продажа GAZP, получили: %+v", ords)
+	}
+}
+
+// TestExpireWorkingShortOpenCutoff: после рубежа 18:30 МСК висит и «входная» продажа —
+// открытие шорта (p.Short==true, без покрывающего лонга). Как и покупка, она снимается
+// принудительно (иначе резервировала бы маржу и висла через ночь), а защитная продажа,
+// прикрывающая реальный лонг (p.Short==false), остаётся.
+
+func TestExpireWorkingShortOpenCutoff(t *testing.T) {
+	hb := &hungBroker{}
+	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil) // свежая покупка
+	shortOpen := &PendingOrder{ID: "s1", Ticker: "GAZP", IsBuy: false, Short: true, Shares: 5, Price: 200,
+		Status: statusWorking, OrderID: "g1", Updated: time.Now()} // открытие шорта, без лонга
+	protectSale := &PendingOrder{ID: "s2", Ticker: "LKOH", IsBuy: false, Shares: 4, Price: 700,
+		Status: statusWorking, OrderID: "l1", Updated: time.Now()} // защитная продажа лонга (Short==false)
+	eng.mu.Lock()
+	eng.pending = append(eng.pending, shortOpen, protectSale)
+	eng.mu.Unlock()
+
+	// 19:00 МСК — после рубежа 18:30: снимаются покупка и шорт-вход, защитный выход остаётся.
+	evening := time.Date(2025, 1, 1, 19, 0, 0, 0, mskZone)
+	eng.expireWorking(context.Background(), evening)
+	if hb.cancels != 2 {
+		t.Fatalf("ожидали 2 отмены (покупка + шорт-вход после 18:30), получили %d", hb.cancels)
+	}
+	ords := eng.Orders()
+	if len(ords) != 1 || ords[0].Ticker != "LKOH" || ords[0].IsBuy || ords[0].Short {
+		t.Fatalf("должна остаться только защитная продажа LKOH, получили: %+v", ords)
 	}
 }
 
@@ -1371,6 +1401,16 @@ func TestSaneFillPrice(t *testing.T) {
 	if got := saneFillPrice(2521.5, 5043, "PHOR"); got != 5043 {
 		t.Errorf("билитый филл должен заменяться лимитом, got %.4f", got)
 	}
+	// Филл ровно (или чуть выше) половины лимита — LKOH 23.09: лимит 5429.46 → филл
+	// 2715.75, где 2715.75·2=5431.5 > 5429.46. Со строгим сравнением эта цена
+	// ускользала от проверки (провал коридора), с запасом (eps 1.02) ловится.
+	if got := saneFillPrice(2715.75, 5429.46, "LKOH"); got != 5429.46 {
+		t.Errorf("филл почти-половины лимита должен заменяться лимитом, got %.4f", got)
+	}
+	// Филл чуть-чуть ниже половины — тоже ловится.
+	if got := saneFillPrice(2700, 5429.46, "LKOH"); got != 5429.46 {
+		t.Errorf("филл ниже половины лимита должен заменяться лимитом, got %.4f", got)
+	}
 	// Без лимита (рыночная заявка) — не трогаем.
 	if got := saneFillPrice(2521.5, 0, "PHOR"); got != 2521.5 {
 		t.Errorf("при отсутствии лимита защиту не применяем, got %.4f", got)
@@ -1378,5 +1418,39 @@ func TestSaneFillPrice(t *testing.T) {
 	// Нулевой филл — не трогаем.
 	if got := saneFillPrice(0, 5043, "PHOR"); got != 0 {
 		t.Errorf("нулевой филл не трогаем, got %.4f", got)
+	}
+}
+
+// halvedFillBroker — брокер, возвращающий филл по ПОЛОВИНЕ лимитной цены (типичный
+// сбой, когда ExecutedOrderPrice штампуется неверно): проверяем, что мгновенно
+// исполненная заявка в place() чинит такой филл лимитной ценой (а не тащит битый
+// филл в леджер/сделку — регрессия на логе «SANITY TATN 22.557 vs 631.60»).
+type halvedFillBroker struct{ fakeBroker }
+
+func (h *halvedFillBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
+	return &broker.Order{ID: "b-half", Ticker: t, IsBuy: true, Shares: s, Price: p * 0.5, Status: broker.StatusFilled}, nil
+}
+
+func (h *halvedFillBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
+	return &broker.Order{ID: "s-half", Ticker: t, Shares: s, Price: p * 0.5, Status: broker.StatusFilled}, nil
+}
+
+// TestPlaceSanitizesBadFillPrice — мгновенно исполненная лимитная покупка с битой
+// ценой филла (половина лимита) должна заноситься в леджер по ЛИМИТНОЙ цене, а не по
+// битому филлу. Как и в refreshFinalFill, saneFillPrice применяется и на размещении.
+func TestPlaceSanitizesBadFillPrice(t *testing.T) {
+	hb := &halvedFillBroker{}
+	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	limit := 100.0
+	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: limit, Reason: "сигнал покупки"}, nil)
+
+	eng.mu.Lock()
+	lp := eng.ledger["SBER"]
+	eng.mu.Unlock()
+	if lp == nil {
+		t.Fatal("после исполнения покупки в леджере должна быть позиция")
+	}
+	if math.Abs(lp.avg-limit) > 0.5 {
+		t.Fatalf("avg = %.2f, ожидали лимит %.2f (битый филл должен заменяться лимитной ценой)", lp.avg, limit)
 	}
 }

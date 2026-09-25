@@ -168,3 +168,43 @@ func TestFillPriceFromPostOrderDoesNotUseInitialPriceForNewOrder(t *testing.T) {
 		t.Fatalf("NEW-заявка не должна выдавать фиктивный филл, got %.2f", got)
 	}
 }
+
+// TestFillPriceFromPostOrderUnitPrefersPerUnit — корневой фикс half-fill: цена
+// исполнения за 1 акцию берётся из per-unit InitialSecurityPrice. Деление
+// ExecutedOrderPrice на shares для заказа qty>1 давало РОВНО долю лимита
+// (реальные аварии: PHOR 5043→2521.5, LKOH 23.09 5429→2715.75 — оба qty=2), уводя
+// P/L в фантомный минус при плоском ходе цены.
+func TestFillPriceFromPostOrderUnitPrefersPerUnit(t *testing.T) {
+	resp := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
+		ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL,
+		LotsExecuted:          1,
+		// ExecutedOrderPrice здесь «уже per-акцию» (признак битых ответов) — лимит 5429.
+		ExecutedOrderPrice:   &pb.MoneyValue{Currency: "rub", Units: 5429, Nano: 460000000},
+		InitialSecurityPrice: &pb.MoneyValue{Currency: "rub", Units: 5429, Nano: 460000000}, // лимит, per-акцию
+	}}
+	// executedShares = LotsExecuted(1) × lot — если лот 1 и заказ на 1 шт, деление
+	// не било бы; но эталонный случай: InitialSecurityPrice должен вернуться ПРЯМО,
+	// а не делиться на 2.
+	if got := fillPriceFromPostOrderUnit(resp.PostOrderResponse, 1); math.Abs(got-5429.46) > 1e-2 {
+		t.Fatalf("цена за 1 акцию = %.4f, ожидали 5429.46 (InitialSecurityPrice per-unit)", got)
+	}
+	// Ключевой случай: заказ qty=2 (executedShares=2). Со старым путём
+	// (ExecutedOrderPrice/shares) получили бы 5429.46/2≈2714.7 — фантом. Новый путь
+	// возвращает InitialSecurityPrice без деления.
+	if got := fillPriceFromPostOrderUnit(resp.PostOrderResponse, 2); math.Abs(got-5429.46) > 1e-2 {
+		t.Fatalf("цена за 1 акцию при qty=2 = %.4f, ожидали 5429.46 без деления", got)
+	}
+	// Нет исполнения → 0.
+	if got := fillPriceFromPostOrderUnit(resp.PostOrderResponse, 0); got != 0 {
+		t.Fatalf("нет исполнения → 0, got %.2f", got)
+	}
+	// Запасной путь: если InitialSecurityPrice отсутствует, ExecutedOrderPrice
+	// трактуется как общая стоимость и делится на shares.
+	resp2 := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
+		LotsExecuted:       1,
+		ExecutedOrderPrice: &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000}, // 120.50 всего
+	}}
+	if got := fillPriceFromPostOrderUnit(resp2.PostOrderResponse, 2); math.Abs(got-60.25) > 1e-6 {
+		t.Fatalf("запасной путь = %.4f, ожидали 60.25", got)
+	}
+}

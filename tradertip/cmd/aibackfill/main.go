@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -47,7 +48,9 @@ func main() {
 	list := flag.String("list", "", "тикеры через запятую (по умолчанию — из --config)")
 	rps := flag.Float64("rps", 4, "предел запросов/с к MOEX")
 	retrainOnly := flag.Bool("retrain-only", false, "не качать данные, а переобучить модель из уже размеченного labeled/<год>/<мес>/<день>/<ticker>.txt")
+	resume := flag.Bool("resume", false, "возобновляемое наполнение: НЕ стирать labeled/модель и пропускать тикеры, у которых сырые данные уже скачаны (продолжить прерванный прогон)")
 	forecastNet := flag.Bool("forecast-net", false, "обучить только отдельную нейросеть прогноза графика (forecast_net) из существующих raw и выйти (без сети/разметки)")
+	rawRetrain := flag.Int("raw-retrain", 0, "переобучить из имеющихся raw БЕЗ сети: переразметить дни за N календарных дней назад (заново считаются признаки, включая KnifeLows) и обучить модель; 0 — выключено. В отличие от --retrain-only (читает старый labeled без нового признака) пересчитывает признаки на сырых данных.")
 	forecastWSelf := flag.Bool("forecast-wself", false, "walk-forward САМООБУЧЕНИЕ нейросети прогноза графика: перебрать все дни raw за последние ~2 года по всем акциям в хронологическом порядке, для каждого дня построить прогноз текущей моделью, сравнить с реальным графиком (самоанализ) и периодически переобучать сеть (самообучение); сохраняет финальную модель + калибровку смещения и печатает отчёт об эволюции точности")
 	wselfDays := flag.Int("wself-days", 730, "--forecast-wself: сколько календарных дней истории покрыть (~2 года)")
 	wselfWarmup := flag.Int("wself-warmup", 120, "--forecast-wself: календарных дней с начала — стартовая модель")
@@ -138,6 +141,28 @@ func main() {
 		fmt.Printf("\nГотово (retrain-only): модель сохранена. Датасет на диске: %d строк.\n", ai.DatasetSize())
 		return
 	}
+	// Переобучение из СЫРЫХ данных (без сети): переразметка дней окна заново пересчитывает
+	// признаки, включая KnifeLows «трёх минимумов», и обучает модель. В отличие от
+	// --retrain-only, который читает старый labeled без нового признака, такой прогон
+	// «оживляет» признак на реальных барах и даёт модели возможность его выучить.
+	if *rawRetrain > 0 {
+		log.Printf("режим --raw-retrain: переразметка raw за %d календарных дней и переобучение (без сети)", *rawRetrain)
+		if *rawRetrain > aiCfg.Model.CatchUpWindowDays {
+			aiCfg.Model.CatchUpWindowDays = *rawRetrain
+		}
+		clearLabeledCoverage(aiCfg, *rawRetrain)
+		// startRecording выставляет каталог сырых данных рекордера (без него офлайн-
+		// чтение raw для переразметки пустое). getDayData теперь устойчив и сам, но
+		// это лишний предохранитель.
+		ai.Open()
+		rep := ai.CatchUpRetrain()
+		fmt.Println(rep.Summary())
+		if err := ai.SaveModel(); err != nil {
+			log.Printf("WARN сохранение модели: %v", err)
+		}
+		fmt.Printf("Готово (raw-retrain): модель сохранена. Датасет на диске: %d строк.\n", ai.DatasetSize())
+		return
+	}
 	// Свип по интервалам: сравниваем нет-прибыльность после издержек. Работаем во
 	// временном каталоге, чтобы НЕ трогать реальные raw/labeled/model.
 	if *sweepIntervals != "" {
@@ -145,12 +170,21 @@ func main() {
 		return
 	}
 
-	for _, sub := range []string{"labeled", "models"} {
-		if dir, derr := aiCfg.Dir(sub); derr == nil {
-			if sub == "labeled" {
-				_ = os.RemoveAll(dir) // датасет теперь подкаталогами — чистим весь каталог
-			} else {
-				_ = os.Remove(filepath.Join(dir, "model.json"))
+	// Возобновляемое наполнение (--resume): не стираем labeled/модель и пропускаем тикеры,
+	// чьи сырые данные уже скачаны — так прерванный прогон продолжается, а не перезапускается
+	// с нуля (112 тикеров × 2 года 1-мин — это многие часы и лимиты MOEX).
+	if *resume {
+		filtered := tickersMissingRaw(aiCfg, tickers)
+		log.Printf("resume: всего акций %d, докачать осталось %d", len(tickers), len(filtered))
+		tickers = filtered
+	} else {
+		for _, sub := range []string{"labeled", "models"} {
+			if dir, derr := aiCfg.Dir(sub); derr == nil {
+				if sub == "labeled" {
+					_ = os.RemoveAll(dir) // датасет теперь подкаталогами — чистим весь каталог
+				} else {
+					_ = os.Remove(filepath.Join(dir, "model.json"))
+				}
 			}
 		}
 	}
@@ -202,6 +236,60 @@ func backfillTickers(ai *aistrat.AIStrategy, tickers []string, interval int, fro
 		lg.Printf("Тикер %-5s свечей=%d размечено=%d", tk, len(mc), pts)
 	}
 	return total
+}
+
+// tickersMissingRaw возвращает только те тикеры, у которых сырые данные ещё не скачаны
+// за окно (нет файла raw/<год>/<мес>/<день>/<ticker>.txt за последние несколько дней).
+// Используется в режиме --resume, чтобы прерванный прогон не перекачивал уже готовые
+// тикеры заново.
+func tickersMissingRaw(cfg aistrat.Config, tickers []string) []string {
+	rawRoot, rerr := cfg.Dir("raw")
+	if rerr != nil {
+		return tickers
+	}
+	// Максимальная дата сырого файла по каждому тикеру.
+	maxBy := map[string]time.Time{}
+	_ = filepath.WalkDir(rawRoot, func(p string, de fs.DirEntry, err error) error {
+		if err != nil || de.IsDir() {
+			return nil
+		}
+		tk := strings.TrimSuffix(de.Name(), ".txt")
+		if tk == "" || tk == ".covered" {
+			return nil
+		}
+		rel, r2 := filepath.Rel(rawRoot, p)
+		if r2 != nil {
+			return nil
+		}
+		parts := strings.Split(rel, "/")
+		if len(parts) != 4 { // год/месяц/день/ticker.txt
+			return nil
+		}
+		var y, mo, d int
+		if _, e := fmt.Sscanf(parts[0], "%d", &y); e != nil {
+			return nil
+		}
+		if _, e := fmt.Sscanf(parts[1], "%d", &mo); e != nil {
+			return nil
+		}
+		if _, e := fmt.Sscanf(parts[2], "%d", &d); e != nil {
+			return nil
+		}
+		dt := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
+		if cur, ok := maxBy[tk]; !ok || dt.After(cur) {
+			maxBy[tk] = dt
+		}
+		return nil
+	})
+	// Считаем тикер скачанным, если его сырые данные доходят до недавнего торгового дня.
+	recent := time.Now().AddDate(0, 0, -4)
+	out := make([]string, 0, len(tickers))
+	for _, tk := range tickers {
+		if md, ok := maxBy[tk]; !ok || md.Before(recent) {
+			out = append(out, tk)
+		}
+	}
+	return out
 }
 
 // runSweep — свип по интервалам свечи: для каждого качает данные, заново собирает
@@ -271,4 +359,50 @@ func printEval(lg *log.Logger, eval *aistrat.EvalResult, net *aistrat.NetEval) {
 		lg.Printf("Нет-оценка после издержек: BUY  средн.=%+.3f%%/сигнал, хит=%d%% (N=%d) | SELL  средн.=%+.3f%%/сигнал, хит=%d%% (N=%d)",
 			net.BuyNetPct, int(net.BuyHitNet*100), net.BuyN, net.SellNetPct, int(net.SellHitNet*100), net.SellN)
 	}
+}
+
+// clearLabeledCoverage удаляет размеченные файлы (и маркеры .covered) дней окна
+// winDays из labeled/, чтобы CatchUpRetrain посчитал их «недоученными» и переразметил
+// заново из raw (пересчитав признаки, включая KnifeLows). Сырое (raw) не трогаем —
+// это источник истины, разметка из него выводится.
+func clearLabeledCoverage(cfg aistrat.Config, winDays int) {
+	labRoot, err := cfg.Dir("labeled")
+	if err != nil {
+		log.Printf("WARN каталога labeled нет: %v", err)
+		return
+	}
+	cut := time.Now().AddDate(0, 0, -winDays).Truncate(24 * time.Hour)
+	today := time.Now().Truncate(24 * time.Hour)
+	_ = filepath.WalkDir(labRoot, func(p string, de fs.DirEntry, err error) error {
+		if err != nil || !de.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(labRoot, p)
+		if rerr != nil {
+			return nil
+		}
+		parts := strings.Split(rel, "/")
+		if len(parts) != 3 { // только год/месяц/день
+			return nil
+		}
+		var y, mo, d int
+		if _, e := fmt.Sscanf(parts[0], "%d", &y); e != nil {
+			return nil
+		}
+		if _, e := fmt.Sscanf(parts[1], "%d", &mo); e != nil {
+			return nil
+		}
+		if _, e := fmt.Sscanf(parts[2], "%d", &d); e != nil {
+			return nil
+		}
+		date := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
+		if date.Before(cut) || date.After(today) {
+			return nil // вне окна — не трогаем
+		}
+		entries, _ := os.ReadDir(p)
+		for _, e := range entries {
+			_ = os.Remove(filepath.Join(p, e.Name()))
+		}
+		return nil
+	})
 }

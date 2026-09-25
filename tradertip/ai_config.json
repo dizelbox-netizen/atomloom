@@ -21,7 +21,9 @@
     "max_drawdown_pct": 0.25,
     "lookahead_bars": 12,
     "lookback_bars": 60,
-    "pivot_window": 2
+    "pivot_window": 2,
+    "max_points_per_day": 10,
+    "min_pair_profit_pct": 0.5
   },
   "model": {
     "algorithm": "gbm",
@@ -49,5 +51,16 @@
     "tail_df": 4,
     "garch_lambda": 0.94,
     "vol_scale": 1
+  },
+  "reversal": {
+    "enabled": true,
+    "lookback_bars": 18,
+    "decline_pct": 0.004,
+    "bounce_pct": 0.001,
+    "chase_pct": 0.012,
+    "low_window_bars": 8,
+    "min_return_pct": 0.004,
+    "stop_buffer_pct": 0.002,
+    "min_minima": 3
   }
 }

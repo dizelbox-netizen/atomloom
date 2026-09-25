@@ -190,6 +190,28 @@ func fillPriceFromOrderState(state *pb.OrderState, shares int) float64 {
 	return moneyToFloat(state.InitialSecurityPrice, "rub")
 }
 
+// fillPriceFromPostOrderUnit извлекает цену исполнения ОДНОЙ акции из ответа на
+// размещение заявки. Предпочитает InitialSecurityPrice — в пути чтения OrderState/
+// WorkingOrders он трактуется однозначно как ЦЕНА ЗА 1 АКЦИЮ (без деления; см.
+// fillPriceFromOrderState). Трактовать ExecutedOrderPrice делением на shares опасно:
+// в реальных ответах он бывает то ОБЩЕЙ стоимостью (делить верно), то уже ценой за
+// бумагу — для заказа qty>1 деление даёт РОВНО долю лимита (PHOR 5043→2521.5,
+// LKOH 23.09 5429→2715.75 — оба qty=2), уводя P/L в фантомный минус при плоском
+// ходе цены. Поэтому делим на shares только в запасном пути, когда per-unit
+// InitialSecurityPrice недоступен.
+func fillPriceFromPostOrderUnit(pr *pb.PostOrderResponse, executedShares int) float64 {
+	if pr == nil || executedShares <= 0 {
+		return 0
+	}
+	if p := moneyToFloat(pr.InitialSecurityPrice, "rub"); p > 0 {
+		return p
+	}
+	if p := moneyToFloat(pr.ExecutedOrderPrice, "rub"); p > 0 {
+		return p / float64(executedShares)
+	}
+	return 0
+}
+
 // fillPriceFromPostOrder извлекает цену исполнения одной бумаги из ответа на
 // размещение заявки. В отличие от OrderState, здесь возможен частичный филл,
 // поэтому нельзя использовать InitialSecurityPrice как факт исполнения.

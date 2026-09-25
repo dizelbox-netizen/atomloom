@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	"time"
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
@@ -62,7 +63,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 	// fill: иначе битый fill портит среднюю входа, защитные стопы, учёт P/L и
 	// самообучение модели. Порог 0.5×..2× — внутридневное исполнение всегда близко
 	// к текущей рыночной цене; отклонение в разы означает ошибку данных.
-	if ref := e.prevPrice[ticker]; ref > 0 && (price < ref*0.5 || price > ref*2.0) {
+	if ref := e.prevPrice[ticker]; ref > 0 && (price < ref*0.5*0.98 || price > ref*2.0*1.02) {
 		log.Printf("[engine] SANITY %s: цена исполнения %.6f нереалистична (котировка %.6f) — беру котировку", ticker, price, ref)
 		price = ref
 	}
@@ -324,13 +325,57 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 	if notional > 0 {
 		pnlPct = pnl / denominator * 100
 	}
+	// Финальная страховка (п.3) от фантомного P/L: внутридневная сделка ликвидной
+	// бумаги рабочего списка не может реализовать скачок |P/L| в десятки процентов за
+	// сессию. Такой |pnlPct| — признак битой цены филла, проскочившей мимо коридорных
+	// sanity-проверок (реальный случай: филл в ПОЛОВИНУ лимита — PHOR 5043→2521.5,
+	// LKOH 23.09 5429→2715.75). Не даём фантомному убытку уйти в историю сделок и
+	// обучить модель: возвращаем цену выхода к последней известной котировке и
+	// пересчитываем P/L. Порог 30% недостижим для ликвидных бумаг за один день, поэтому
+	// легитимные сделки не затрагиваются.
+	const pnlMaxAbsPct = 30.0
+	if math.Abs(pnlPct) > pnlMaxAbsPct {
+		if ref := e.prevPrice[ticker]; ref > 0 {
+			log.Printf("[engine] CRITICAL %s: реализован P/L %.1f%% — невозможен за день (выход %.4f vs котировка %.4f), возвращаю цену к котировке",
+				ticker, pnlPct, exitPrice, ref)
+			exitPrice = ref
+			pnl = (ref - lp.avg) * float64(lp.opened)
+			if isShort {
+				pnl = (lp.avg - ref) * float64(lp.opened)
+			}
+			pnl -= lp.commission
+			pnlPct = 0.0
+			if denominator > 0 {
+				pnlPct = pnl / denominator * 100
+			}
+		} else {
+			// Котировки нет — фантомную величину не скрываем, но и не даём ей учить
+			// модель: явно помечаем через Reason для разбора.
+			log.Printf("[engine] CRITICAL %s: реализован P/L %.1f%% — невозможен за день, котировки для коррекции нет", ticker, pnlPct)
+		}
+	}
+	// Реальное время входа: у позиции, принятой от брокера через reconcile (а не открытой
+	// движком), entryTime неизвестен (см. reconcile — мы не фабрикуем общий штамп). Чтобы
+	// запись сделки и признаки модели не уезжали в нулевую дату «0001-01-01» и не получали
+	// фиктивное «открытие разом», фолбэчимся на момент закрытия t (для внутридневной сделки
+	// день недели входа эквивалентен дню выхода).
+	entryT := lp.entryTime
+	if entryT.IsZero() {
+		// Позиция принята от брокера через reconcile — реальное время входа неизвестно.
+		// Раньше фолбэчились на момент закрытия t: в UI это выглядело «вход == выход,
+		// напр. 22:42», путая с открытием позиции под самый жёсткий рез (инцидент SBER
+		// 24.09). НЕ фабрикуем точный мгновенный штамп — ставим начало того же торгового
+		// дня (10:00 МСК): честно «открыта когда-то в этот день», день недели входа для
+		// самообучения модели сохраняется (тот же день).
+		entryT = time.Date(t.Year(), t.Month(), t.Day(), 10, 0, 0, 0, t.Location())
+	}
 	return &trades.Trade{
 		ID:         fmt.Sprintf("%s-%d", ticker, time.Now().UnixNano()),
 		Ticker:     ticker,
 		Qty:        lp.opened,
 		EntryPrice: lp.avg,
 		ExitPrice:  exitPrice,
-		EntryTime:  lp.entryTime.Format(time.RFC3339),
+		EntryTime:  entryT.Format(time.RFC3339),
 		ExitTime:   t.Format(time.RFC3339),
 		PnL:        pnl,
 		PnLPct:     pnlPct,
@@ -357,6 +402,29 @@ func (lp *ledgerPos) resetPos() {
 	lp.entryStrats, lp.entryStrat = nil, ""
 	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
 	lp.entryCaptured = false
+}
+
+// OpenPosition — открытая позиция движка с данными входа (для отрисовки на графике дня:
+// «покупка есть, а продажа ещё не совершена»).
+type OpenPosition struct {
+	Ticker    string
+	Qty       int // знак: >0 лонг, <0 шорт
+	AvgPrice  float64
+	EntryTime time.Time // нулевая — вход неизвестен (позиция принята от брокера)
+}
+
+// OpenPositions возвращает открытые позиции движка (из ledger) с ценой и временем входа.
+func (e *Engine) OpenPositions() []OpenPosition {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []OpenPosition
+	for ticker, lp := range e.ledger {
+		if lp == nil || lp.qty == 0 {
+			continue
+		}
+		out = append(out, OpenPosition{Ticker: ticker, Qty: lp.qty, AvgPrice: lp.avg, EntryTime: lp.entryTime})
+	}
+	return out
 }
 
 // modelFeatures — признаковая карточка сделки для самообучаемого анализатора.
@@ -421,13 +489,15 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			// Если знак позиции изменился, это разворот: старые realized/commission
 			// и признаки входа другой стороны не должны попасть в новую сделку.
 			if (lp.qty > 0 && p.Qty < 0) || (lp.qty < 0 && p.Qty > 0) {
-				lp.resetPos()
+				lp.resetPos() // resetPos обнуляет entryTime — реальное время входа новой ноги неизвестно
 				delete(e.stops, p.Ticker)
 				delete(e.shortStops, p.Ticker)
 				delete(e.entryStops, p.Ticker)
 				delete(e.scaled, p.Ticker)
 				delete(e.winPeak, p.Ticker)
-				lp.entryTime = time.Now()
+				// Намеренно НЕ ставим здесь time.Now(): это фабриковало бы общий «момент
+				// открытия» для развернувшихся позиций, сбивая отчёт и день недели входа
+				// модели. Пустой entryTime подхватит фолбэк в makeClosedTrade.
 			}
 			lp.qty = p.Qty
 			// opened — размер (положительный) позиции для записи сделки.
@@ -441,9 +511,12 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			if p.AvgPrice > 0 {
 				lp.avg = p.AvgPrice
 			}
-			if lp.entryTime.IsZero() {
-				lp.entryTime = time.Now()
-			}
+			// Внимание: НЕ подставляем entryTime=time.Now(), даже если он пуст. Позиция
+			// могла быть открыта давно (и перенесена от брокера / после рестарта), и
+			// штамп текущего reconcile для всех таких позиций давал бы ОДИНАКОВУЮ фиктивную
+			// «дату открытия», искажая отчёт и день входа в самообучение модели. Реальное
+			// время входа, если оно есть (открыто движком / восстановлено из состояния),
+			// сохраняется; при неизвестном — остаётся пустым и фолбэчится в makeClosedTrade.
 		}
 		if e.ledger[p.Ticker] == nil && p.Qty != 0 {
 			// Позиция могла появиться вручную/в другом клиенте или потеряться
@@ -454,7 +527,9 @@ func (e *Engine) reconcile(ps []broker.Position) {
 				opened = -opened
 			}
 			e.ledger[p.Ticker] = &ledgerPos{
-				qty: p.Qty, opened: opened, avg: p.AvgPrice, entryTime: time.Now(),
+				// entryTime осознанно пуст: реальное время входа внешней/восстановленной
+				// позиции неизвестно, не фабрикуем общий штамп reconcile (фолбэк — makeClosedTrade).
+				qty: p.Qty, opened: opened, avg: p.AvgPrice,
 			}
 		}
 	}

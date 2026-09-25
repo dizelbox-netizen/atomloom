@@ -525,3 +525,156 @@ func TestFillPriceSanity(t *testing.T) {
 		t.Fatalf("P/L = %.2f, ожидали 100", tr.PnL)
 	}
 }
+
+// TestReconcileDoesNotFabricateEntryTime проверяет, что позиция, принятая от брокера
+// через reconcile (реальное время входа неизвестно), НЕ получает фиктивное «время
+// открытия» равное моменту reconcile (регрессия на одинаковых датах открытия сделок
+// после рестарта). При закрытии сделка получает валидную дату входа-фолбэка (не 0001).
+func TestReconcileDoesNotFabricateEntryTime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+
+	// Позиция принята от брокера: признаков/времени входа у неё нет.
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}})
+	if !eng.ledger["SBER"].entryTime.IsZero() {
+		t.Fatalf("принятая через reconcile позиция не должна фабриковать время входа, got %v",
+			eng.ledger["SBER"].entryTime)
+	}
+
+	// Закрываем до reconcile (время закрытия) — сделка обязана получить валидную дату входа.
+	closeAt := time.Date(2026, 9, 22, 22, 26, 0, 0, time.UTC)
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, closeAt, false)
+
+	all, err := sts.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ожидали одну закрытую сделку, got %v (%v)", all, err)
+	}
+	entry, err := time.Parse(time.RFC3339, all[0].EntryTime)
+	if err != nil {
+		t.Fatalf("EntryTime %q не парсится: %v", all[0].EntryTime, err)
+	}
+	if entry.Year() < 2000 {
+		t.Fatalf("EntryTime = %v — нулевой год (фолбэк времени входа не сработал)", entry)
+	}
+	// Принятая позиция не знает точного времени входа — ставим НАЧАЛО того же торгового
+	// дня (10:00), а НЕ момент закрытия, чтобы в UI не читалось «открыл и сразу закрыл
+	// в 22:XX» (инцидент SBER 24.09).
+	want := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
+	if !entry.Equal(want) {
+		t.Fatalf("EntryTime = %v, ожидали начало того же дня %v", entry, want)
+	}
+}
+
+// TestPhantomPnlMagnitudeGuard — страховка (п.3): даже если битая цена филла
+// (ровно ПОЛОВИНА лимита/котировки) проскользнула мимо коридорных sanity-проверок
+// (корректный коридор [0.49×, 2.04×] такую цену пропускает), реализованный P/L
+// −50% — физически невозможная за день величина для ликвидной бумаги. Финальный
+// guard возвращает цену выхода к котировке и пересчитывает P/L к нулю, чтобы
+// фантом не ушёл в историю сделок и не обучил модель.
+func TestPhantomPnlMagnitudeGuard(t *testing.T) {
+	storeDir := filepath.Join(t.TempDir(), "data")
+	st, err := trades.NewStore(storeDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+	eng.prevPrice = map[string]float64{"SBER": 100}
+
+	// Вход по 100, выход по 50 — ровно в половину котировки. Коридорную sanity
+	// (50 в [49, 204]) проходит, но magnitude |P/L|=-50% ловит финальная страховка.
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, time.Now(), false)
+	eng.applyFill("SBER", false, 10, 50, 0, "выход", "", nil, time.Now(), false)
+
+	ti, err := st.All()
+	if err != nil {
+		t.Fatalf("All: %v", err)
+	}
+	if len(ti) != 1 {
+		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
+	}
+	tr := ti[0]
+	if math.Abs(tr.ExitPrice-100) > 0.01 {
+		t.Fatalf("ExitPrice = %.2f, ожидали 100 (цена возвращена к котировке)", tr.ExitPrice)
+	}
+	if math.Abs(tr.PnL) > 0.01 {
+		t.Fatalf("P/L = %.2f, ожидали ≈0 после коррекции фантомного −50%%", tr.PnL)
+	}
+	if math.Abs(tr.PnLPct) > 0.01 {
+		t.Fatalf("P/L%% = %.2f, ожидали ≈0 после коррекции", tr.PnLPct)
+	}
+}
+
+func TestOpenPositions(t *testing.T) {
+	st, err := trades.NewStore(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(st)
+
+	now := time.Now()
+
+	// Пусто — открытых позиций нет.
+	if got := eng.OpenPositions(); len(got) != 0 {
+		t.Fatalf("в начале открытых позиций быть не должно, got %d", len(got))
+	}
+
+	// Лонг SBER 10 @100 с известным временем входа.
+	eng.applyFill("SBER", true, 10, 100, 0, "вход", "", nil, now, false)
+	// Шорт GAZP −5 @200.
+	eng.applyFill("GAZP", false, 5, 200, 0, "вход", "", nil, now, false)
+
+	ops := eng.OpenPositions()
+	if len(ops) != 2 {
+		t.Fatalf("ожидали 2 открытые позиции, got %d: %+v", len(ops), ops)
+	}
+	byT := map[string]OpenPosition{}
+	for _, op := range ops {
+		byT[op.Ticker] = op
+	}
+	if s, ok := byT["SBER"]; !ok || s.Qty != 10 || s.AvgPrice != 100 || !s.EntryTime.Equal(now) {
+		t.Fatalf("позиция SBER неверна: %+v", byT["SBER"])
+	}
+	if g, ok := byT["GAZP"]; !ok || g.Qty != -5 || g.AvgPrice != 200 {
+		t.Fatalf("позиция GAZP (шорт) неверна: %+v", byT["GAZP"])
+	}
+
+	// Закрыли лонг полностью — из открытых он исчезает.
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, now, false)
+	ops = eng.OpenPositions()
+	if len(ops) != 1 || ops[0].Ticker != "GAZP" {
+		t.Fatalf("после закрытия SBER остался только GAZP, got %+v", ops)
+	}
+}
+
+// makeClosedTrade для позиции, принятой от брокера (entryTime пуст), ставит время входа
+// на НАЧАЛО того же торгового дня (10:00 МСК), а не на момент закрытия. Раньше фолбэк
+// делал «вход == выход» (напр. оба 22:42), что в UI выглядело как открытие позиции под
+// самый жёсткий рез (инцидент SBER 24.09).
+func TestClosedTradeUnknownEntryUsesDayStart(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	msk := time.FixedZone("MSK", 3*3600)
+	exitAt := time.Date(2026, 9, 24, 22, 42, 38, 0, msk)
+	lp := &ledgerPos{qty: 69, opened: 69, avg: 280.2, realized: -56.55, commission: 9.6}
+
+	tr := makeClosedTrade(eng, "SBER", lp, 279.61, true, "выход до закрытия дня (жёсткий рез, шорт)", exitAt, 5.0)
+	et, err := time.Parse(time.RFC3339, tr.EntryTime)
+	if err != nil {
+		t.Fatalf("не удалось прочитать EntryTime %q: %v", tr.EntryTime, err)
+	}
+	want := time.Date(2026, 9, 24, 10, 0, 0, 0, msk)
+	if !et.Equal(want) {
+		t.Fatalf("EntryTime = %v, ожидали начало дня %v (а не момент закрытия)", et, want)
+	}
+	if tr.ExitTime != exitAt.Format(time.RFC3339) {
+		t.Fatalf("ExitTime = %v, ожидали момент закрытия", tr.ExitTime)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"tradertip/internal/aistrat"
+	"tradertip/internal/risk"
 )
 
 // web_aistrat.go — страница и API ИИ-модуля (Блоки 4/5/6).
@@ -307,8 +308,11 @@ type aiTickerForecast struct {
 	IndN     []string                   `json:"indN,omitempty"`     // имена 14 индикаторов (для сетки графиков)
 	Forecast []aistrat.ForecastPoint    `json:"forecast,omitempty"` // прогноз ИИ на остаток сессии (жёлтая линия)
 	Plan     *aistrat.ForecastTradePlan `json:"plan,omitempty"`     // точки входа/выхода «ИИ-прогноз»
-	Day      string                     `json:"day"`
-	Ticker   string                     `json:"ticker"`
+	// Trades — фактически совершённые сегодня сделки по тикеру (покупка/продажа с ценой
+	// и временем), чтобы на графике подготовки заявок было видно, ГДЕ реально вошли/вышли.
+	Trades []histMarker `json:"trades,omitempty"` // реальные входы/выходы позиций
+	Day    string       `json:"day"`
+	Ticker string       `json:"ticker"`
 }
 
 // apiAIForecastsHandler — JSON прогнозов графика для ПАЧКИ тикеров за один запрос
@@ -345,6 +349,39 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 			f := aiTickerForecast{Day: dayStr, Ticker: t,
 				Forecast: d.ai.Forecast(day, t),
 				Plan:     d.ai.ForecastTradePlan(day, t),
+			}
+			// Фактические сделки за день выбранного графика (из движкового хранилища закрытых
+			// сделок — то, что real-время исполнилось по этому тикеру): вход/выход с ценой и
+			// временем. Рисуем их как «реальные» маркеры на графике подготовки заявок.
+			fromDay := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, risk.MSK)
+			toDay := fromDay.AddDate(0, 0, 1)
+			if d.tr != nil {
+				if tr, terr := d.tr.Range(fromDay, toDay); terr == nil {
+					f.Trades = histMarkersFor(tr, t, fromDay, toDay)
+				}
+			}
+			// Открытые позиции движка: даже если сделка ещё НЕ закрыта (покупка есть, а продажа
+			// не совершена), показываем вход на графике — основа открыта сегодня или позже
+			// (нулевое время входа — позиция принята от брокера, ставим в начало дня).
+			if d.eng != nil {
+				for _, op := range d.eng.OpenPositions() {
+					if op.Ticker != t {
+						continue
+					}
+					et := op.EntryTime
+					if et.IsZero() {
+						et = fromDay // вход неизвестен — показываем на старте дня
+					}
+					// Вход попадает в пределы выбранного дня.
+					if et.Before(fromDay) || !et.Before(toDay) {
+						continue
+					}
+					side := "покупка"
+					if op.Qty < 0 {
+						side = "продажа" // шорт — открыт продажей
+					}
+					f.Trades = append(f.Trades, histMarker{T: et.Unix(), Price: op.AvgPrice, Side: side})
+				}
 			}
 			for _, b := range d.ai.DayBars(day, t) {
 				if f.IndN == nil && len(b.IndN) > 0 {

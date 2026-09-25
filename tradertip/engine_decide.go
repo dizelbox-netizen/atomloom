@@ -20,6 +20,19 @@ type entryCandidate struct {
 	score    float64
 }
 
+// reversalLong / reversalShort — активен ли в этот бар реверс-фильтр стратегии
+// «ИИ-прогноз» (aistrat/reversal.go): он подаёт BUY (StratsMap > 0) или SELL (< 0).
+// Реверс-фильтр по построению — ОСОЗНАННЫЙ контртрендовый вход от свежего дна/пика
+// (падение/рост ≥ decline_pct, экстремум свежий и позади, отскок/откат в полосе,
+// цель — недавний экстремум). Поэтому для него часть защитных «против-ножа» фильтров
+// снимается (композит-гейт, трендовый фильтр, нож, min-score, конфликт-вето,
+// моментум-гейт, RVOL) — иначе они гасили бы ровно тот класс входов, для которого
+// фильтр построен (см. SBER 18:05 / MGNT 14:40 / LKOH 10:31). Жёсткими остаются:
+// боковик-запрет, дедлайн входа, HTF, широта рынка, страж пика, кап-волатильности,
+// адаптивная блокировка и лимиты капитала.
+func reversalLong(q *Quote) bool  { return q.StratsMap[strategy.AIProgName] > 0 }
+func reversalShort(q *Quote) bool { return q.StratsMap[strategy.AIProgName] < 0 }
+
 // signalLabel — человекочитаемая метка сигнала для лога рекомендации.
 func signalLabel(s strategy.Signal) string {
 	switch s {
@@ -107,6 +120,21 @@ func masterOpposing(q *Quote, wantBuy bool) float64 {
 	}
 	if !wantBuy && s > 0 {
 		return s
+	}
+	return 0
+}
+
+// compositeScore возвращает балл технического композита (стратегия «композит»
+// набора — среднее 14 индикаторов) либо 0, если недоступен. Композит — первая
+// стратегия набора (defaultOrder[0]), но его балл также есть в q.StratsMap.
+func compositeScore(q *Quote) float64 {
+	if q.StratsMap != nil {
+		if v, ok := q.StratsMap["композит"]; ok {
+			return v
+		}
+	}
+	if len(q.Strats) > 0 {
+		return q.Strats[0]
 	}
 	return 0
 }
@@ -503,9 +531,13 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[дедлайн] лонг %s отклонён: входы закрыты после %.2d:%.2d МСК", q.Ticker, cfg.LastEntryMinute/60, cfg.LastEntryMinute%60)
 				continue
 			}
+			// Реверс-фильтр «ИИ-прогноз»: для него снимаются защитные «против-ножа» фильтры
+			// ниже (композит-гейт, тренд, нож, min-score, конфликт, моментум, RVOL).
+			revL := reversalLong(q)
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
-			// отсекаем мелкие стопы — см. MinEntryScore).
-			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
+			// отсекаем мелкие стопы — см. MinEntryScore). Для реверса порог заменяет
+			// собственный MinReturnPct фильтра + стоп под экстремумом.
+			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore && !revL {
 				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
 				continue
 			}
@@ -513,7 +545,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// стратегию-победителя) даёт противоположный сигнал заметной силы. Композит может
 			// быть слабым усреднением конфликта, а «мастер» (напр. ИИ-модуль) — уверенным SELL
 			// при попытке открыть лонг: это «покупка падающего ножа» / «против мастера».
-			if cfg.ContradictThr > 0 {
+			if cfg.ContradictThr > 0 && !revL {
 				opp := strongestOpposite(q, true)
 				if m := masterOpposing(q, true); m > opp {
 					opp = m
@@ -528,9 +560,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[адаптация] вход %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
 				continue
 			}
+			// «Композит-гейт»: не входить в лонг против технического фона — когда базовые
+			// технические индикаторы заметно медвежьи, а вход предлагает сильная, но
+			// нестабильная рекомендация ИИ-модуля / иной мастер (напр. MOEX 23.09).
+			if cfg.CompositeGate > 0 && !revL {
+				if cs := compositeScore(q); cs <= -cfg.CompositeGate {
+					debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — покупка против технофона", q.Ticker, cs, cfg.CompositeGate)
+					continue
+				}
+			}
 			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
-			// (избегаем «падения ножей»), если он включён.
-			if cfg.TrendBars > 0 && !q.TrendOK {
+			// (избегаем «падения ножей»), если он включён. Реверс-вход — намеренный
+			// отскок от дна, для него фильтр снимается.
+			if cfg.TrendBars > 0 && !q.TrendOK && !revL {
 				debugf("[фильтр-тренд] вход %s отклонён: цена ниже SMA(%d) — «падающий нож»", q.Ticker, cfg.TrendBars)
 				continue
 			}
@@ -543,7 +585,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// самой «моментум», гасится, пока бычья структура моментума не подтверждена
 			// (q.MomUp: цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30)). Сама «моментум»
 			// по построению входит только в подтверждённый восходящий тренд.
-			if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" {
+			if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" && !revL {
 				debugf("[моментум-гейт] лонг %s отклонён: тренд не подтверждён моментумом (бычая структура отсутствует)", q.Ticker)
 				continue
 			}
@@ -554,12 +596,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
-			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+			// Для реверса объём не обязателен — ловим сам отскок от свежего дна.
+			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin && !revL {
 				debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
 				continue
 			}
-			// Страж «падающего ножа»: не входим в лонг на свежем резком падении.
-			if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct {
+			// Страж «падающего ножа»: не входим в лонг на свежем резком падении. Реверс
+			// — это именно покупка после падения (отскок от дна), для него страж снимается.
+			if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct && !revL {
 				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
 				continue
 			}
@@ -570,7 +614,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// волатильности. Выключен при HotKnifeRvol ≤ 0.
 			if cfg.HotKnifeRvol > 0 && q.RVOL >= cfg.HotKnifeRvol &&
 				q.Regime == "волатильность" && q.Volatility >= cfg.HotKnifeVolPct &&
-				q.DropPct <= -cfg.HotKnifeDropPct {
+				q.DropPct <= -cfg.HotKnifeDropPct && !revL {
 				debugf("[разогретый-нож] лонг %s отклонён: RVOL=%.1f vol=%.1f%% имнульс %.1f%% — покупка вершины разгона", q.Ticker, q.RVOL, q.Volatility, q.DropPct)
 				continue
 			}
@@ -644,15 +688,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[дедлайн] шорт %s отклонён: входы закрыты после %.2d:%.2d МСК", q.Ticker, cfg.LastEntryMinute/60, cfg.LastEntryMinute%60)
 				continue
 			}
+			// Реверс-фильтр «ИИ-прогноз» в продажу: для него снимаются защитные
+			// «против-ножа» фильтры ниже (композит-гейт, тренд, нож, min-score, конфликт, RVOL).
+			revS := reversalShort(q)
 			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.
-			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore {
+			// Для реверса порог заменяет собственный MinReturnPct фильтра + стоп над пиком.
+			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore && !revS {
 				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
 				continue
 			}
 			// «Конфликт-вето» для шорта (зеркало лонга): не шортиро, если хоть одна
 			// стратегия набора (включая саму стратегию-победителя) даёт противоположный
 			// (бычий) сигнал заметной силы.
-			if cfg.ContradictThr > 0 {
+			if cfg.ContradictThr > 0 && !revS {
 				opp := strongestOpposite(q, false)
 				if m := masterOpposing(q, false); m > opp {
 					opp = m
@@ -667,7 +715,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[адаптация] шорт %s отклонён: тикер заблокирован как устойчиво убыточный", q.Ticker)
 				continue
 			}
-			if cfg.TrendBars > 0 && !q.TrendDown {
+			// «Композит-гейт» для шорта (зеркало): не шортиро против технического фона,
+			// когда базовые технические индикаторы заметно бычьи.
+			if cfg.CompositeGate > 0 && !revS {
+				if cs := compositeScore(q); cs >= cfg.CompositeGate {
+					debugf("[композит-гейт] шорт %s отклонён: техкомпозит %+.2f ≥ +%.2f — шорт против технофона", q.Ticker, cs, cfg.CompositeGate)
+					continue
+				}
+			}
+			// Трендовый фильтр для шорта. Реверс-шорт — намеренный откат от пика,
+			// для него фильтр снимается.
+			if cfg.TrendBars > 0 && !q.TrendDown && !revS {
 				debugf("[фильтр-тренд] шорт %s отклонён: тренд не нисходящий (цена выше SMA(%d))", q.Ticker, cfg.TrendBars)
 				continue // шорт допустим только при нисходящем тренде
 			}
@@ -677,12 +735,13 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
-			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin && !revS {
 				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
 				continue
 			}
-			// Страж шорта: не шортиро на резкий рост («восходящий нож»).
-			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct {
+			// Страж шорта: не шортиро на резкий рост («восходящий нож»). Реверс-шорт —
+			// намеренный откат от пика, для него страж снимается.
+			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct && !revS {
 				debugf("[фильтр-нож] шорт %s отклонён: имнульс %+.1f%% за 10 свечей — резкий рост", q.Ticker, q.DropPct)
 				continue
 			}
@@ -691,7 +750,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// разгона» наоборот). Выключен при HotKnifeRvol ≤ 0.
 			if cfg.HotKnifeRvol > 0 && q.RVOL >= cfg.HotKnifeRvol &&
 				q.Regime == "волатильность" && q.Volatility >= cfg.HotKnifeVolPct &&
-				q.DropPct >= cfg.HotKnifeDropPct {
+				q.DropPct >= cfg.HotKnifeDropPct && !revS {
 				debugf("[разогретый-нож] шорт %s отклонён: RVOL=%.1f vol=%.1f%% имнульс %+.1f%% — продажа вершины разгона", q.Ticker, q.RVOL, q.Volatility, q.DropPct)
 				continue
 			}

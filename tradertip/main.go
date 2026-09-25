@@ -207,6 +207,12 @@ func main() {
 	// по «оспоренному» композиту слабый и часто убыточный. Порог — |score| противоположной
 	// стратегии; 0 — выключено.
 	conflictThr := flag.Float64("conflict-thr", 0.35, "конфликт-вето: если хоть одна стратегия набора (включая саму стратегию-победителя) даёт противоположный сигнал с |балл| ≥ порога — новый вход блокируется (слабый «оспоренный» композит, «покупка против мастера» — напр. лонг при уверенном SELL ИИ-модуля); 0 — выключено")
+	// «Композит-гейт»: не входить против технического фона. Лонг блокируется, если
+	// технический композит (среднее 14 индикаторов) ≤ −порога, шорт — если ≥ +порога.
+	// Защищает от входа по сильной, но нестабильной рекомендации ИИ-модуля, когда
+	// большинство технических индикаторов против (напр. MOEX 23.09: лонг по ИИ BUY 100%
+	// при композите −0.17 → убыток). 0 — выключено.
+	compositeGate := flag.Float64("composite-gate", 0.15, "композит-гейт: не входить в лонг при техническом композите ≤ −порога и в шорт при ≥ +порога (защита от «входа против технофона» по нестабильной рекомендации ИИ); 0 — выключено")
 	// «Разогретый нож»: не входить в разогретую волатильную бумагу с огромным RVOL сразу
 	// после свежего имнульса против входа (пример ROSN: RVOL 5.7, vol 17%, −1.1% до входа →
 	// затем ещё −1.7%). Гейт: RVOL ≥ hot-rvol + режим «волатильность» + vol ≥ hot-vol + имнульс.
@@ -557,6 +563,7 @@ func main() {
 		AfterLossCooldown:  *afterLossCooldown,
 		MinEntryScore:      *minScore,
 		ContradictThr:      *conflictThr,
+		CompositeGate:      *compositeGate,
 		HotKnifeRvol:       *hotRvol,
 		HotKnifeDropPct:    *hotDrop,
 		HotKnifeVolPct:     *hotVol,
@@ -1051,6 +1058,7 @@ func main() {
 			LossCooldown:    lossCooldownBars,
 			MinPositionRub:  *minPositionRub,
 			ContradictThr:   *conflictThr,
+			CompositeGate:   *compositeGate,
 			MomentumGate:    *momentumGate,
 			BreadthMin:      *breadthMin,
 		}
@@ -1563,6 +1571,7 @@ func main() {
 		base.PeakPct = *peakPct
 		base.MinPositionRub = *minPositionRub
 		base.ContradictThr = *conflictThr
+		base.CompositeGate = *compositeGate
 
 		// scfg — один оцениваемый конфиг: композит (кворум/вето) + настройки корзины.
 		type scfg struct {

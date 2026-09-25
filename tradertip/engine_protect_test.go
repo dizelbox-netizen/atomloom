@@ -118,3 +118,50 @@ func TestProtectActiveGatedByBroker(t *testing.T) {
 		t.Fatal("protectActive должен быть false при ProtectPct==0")
 	}
 }
+
+// setProtectErr накапливает серию отказов выставить защитный/выходной ордер и ОДИН раз
+// за эпизод помечает тикер как «предупреждён» (protectWarned), а clearProtectErr при
+// успешной постановке сбрасывает серию и флаг — чтобы при восстановлении можно было
+// предупредить снова.
+func TestProtectErrWarnThrottled(t *testing.T) {
+	e := mkProtectEngine()
+	for i := 0; i < protectExitWarnN-1; i++ {
+		e.setProtectErr("SBER")
+	}
+	e.mu.Lock()
+	streak := e.protectStreak["SBER"]
+	warned := e.protectWarned["SBER"]
+	e.mu.Unlock()
+	if streak != protectExitWarnN-1 {
+		t.Fatalf("до порога счётчик = %d, ожидали %d", streak, protectExitWarnN-1)
+	}
+	if warned {
+		t.Fatal("до достижения порога предупреждать не должны")
+	}
+	// Перешагиваем порог — тикер помечается предупреждённым.
+	e.setProtectErr("SBER")
+	e.mu.Lock()
+	warned = e.protectWarned["SBER"]
+	e.mu.Unlock()
+	if !warned {
+		t.Fatal("после перехода порога тикер должен быть помечен предупреждённым")
+	}
+	// Чтобы не спамить, повторные попытки не поднимают предупреждение повторно.
+	e.setProtectErr("SBER")
+	e.setProtectErr("SBER")
+	e.mu.Lock()
+	streak = e.protectStreak["SBER"]
+	e.mu.Unlock()
+	if streak != protectExitWarnN+2 {
+		t.Fatalf("счётчик = %d, ожидали %d (копится и после предупреждения)", streak, protectExitWarnN+2)
+	}
+	// Успешная постановка защиты сбрасывает серию и флаг предупреждения.
+	e.clearProtectErr("SBER")
+	e.mu.Lock()
+	_, hasStreak := e.protectStreak["SBER"]
+	_, hasWarned := e.protectWarned["SBER"]
+	e.mu.Unlock()
+	if hasStreak || hasWarned {
+		t.Fatal("clearProtectErr должен сбросить и счётчик, и флаг предупреждения")
+	}
+}

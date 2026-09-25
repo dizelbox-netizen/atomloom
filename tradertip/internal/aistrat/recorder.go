@@ -234,7 +234,16 @@ func (r *DataRecorder) dayPath(day time.Time, ticker string) string {
 func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	dir := filepath.Join(r.dir,
+	// Корень сырых данных: r.dir ставится в startRecording() (живой сессии), но для
+	// офлайн-чтения (переразметка raw, ей может не предшествовать Open) надёжно
+	// резолвим каталог из конфига (как availableDaysTicker).
+	root := r.dir
+	if root == "" {
+		if dir, derr := r.cfg.Dir("raw"); derr == nil {
+			root = dir
+		}
+	}
+	dir := filepath.Join(root,
 		fmt.Sprintf("%04d", day.Year()),
 		fmt.Sprintf("%02d", int(day.Month())),
 		fmt.Sprintf("%02d", day.Day()))
@@ -314,7 +323,9 @@ func encodeLine(rec BarRecord) string {
 		sb.WriteByte('|')
 		fmt.Fprintf(&sb, "%s:%s:%.4f:%t", s.Name, s.Signal, s.Score, s.Fired)
 	}
-	sb.WriteByte('\n')
+	// Признак «падающего ножа» (число нисходящих минимумов окна) — отдельная таб-колонка,
+	// чтобы переразметка/переобучение с диска сохраняли его (старые файлы без колонки → 0).
+	fmt.Fprintf(&sb, "\t%d\n", rec.KnifeLows)
 	return sb.String()
 }
 
@@ -353,6 +364,10 @@ func decodeLine(ticker, line string) (BarRecord, bool) {
 				Fired: sub[3] == "true",
 			})
 		}
+	}
+	// Колонка числа минимумов («падающего ножа»): старые файлы без неё → 0 (мягкая совместимость).
+	if len(parts) > 8 {
+		rec.KnifeLows = int(atof(parts[8]))
 	}
 	if rec.Bar.Close <= 0 || len(rec.Ind) == 0 {
 		return BarRecord{}, false

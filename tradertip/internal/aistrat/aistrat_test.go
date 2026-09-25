@@ -207,7 +207,7 @@ func TestEvaluateNet(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		rec := mkBar(base.Add(time.Duration(i)*5*time.Minute), 100)
 		rec.Ind = make([]float64, indicatorCount())
-		data = append(data, LabeledBar{BarRecord: rec, Target: TargetBuy, GainPct: 2.0})// второй экземпляр с правильными Ind — см. ниже пересборку
+		data = append(data, LabeledBar{BarRecord: rec, Target: TargetBuy, GainPct: 2.0}) // второй экземпляр с правильными Ind — см. ниже пересборку
 
 	}
 	// Выставляем индикаторы так, чтобы модель уверенно предсказывала BUY.
@@ -307,5 +307,33 @@ func TestModelTrainPredictSaveLoad(t *testing.T) {
 		if a.Action != b.Action || math.Abs(a.ActionProb-b.ActionProb) > 1e-9 {
 			t.Errorf("предсказание после round-trip изменилось: %+v vs %+v", a, b)
 		}
+	}
+}
+
+// TestKnifeLowsFeature — новый признак «падающего ножа»: BuildFeatures кладёт
+// record.KnifeLows ПОСЛЕДНИМ компонентом, а FeatureDim учитывает его (+1). Модель
+// учится отличать вход «на первом падении» (1) от входа после трёх минимумов (3).
+func TestKnifeLowsFeature(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.StrategyNames = []string{"композит"}
+	dim := FeatureDim(cfg)
+	indN := indicatorCount()
+	if dim != indN+len(cfg.StrategyNames)+6+3+1 {
+		t.Fatalf("FeatureDim = %d, не совпадает с составом признаков", dim)
+	}
+	base := time.Date(2026, 9, 24, 12, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
+	rec := mkBar(base, 100)
+	rec.KnifeLows = 3
+	x := BuildFeatures(cfg, rec, nil)
+	if len(x) != dim {
+		t.Fatalf("len(features) = %d, ожидали %d", len(x), dim)
+	}
+	if last := x[len(x)-1]; last != 3 {
+		t.Fatalf("последний признак (KnifeLows) = %v, ожидали 3", last)
+	}
+	// Ноль минимумов (флэт/начало) тоже корректно доезжает.
+	rec.KnifeLows = 0
+	if last := BuildFeatures(cfg, rec, nil)[len(x)-1]; last != 0 {
+		t.Fatalf("KnifeLows=0: последний признак = %v, ожидали 0", last)
 	}
 }
