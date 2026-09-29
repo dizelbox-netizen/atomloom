@@ -6,7 +6,7 @@
 <title>tradertip — карта рынка</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=28">
+<link rel="stylesheet" href="/assets/custom.css?v=29">
 </head>
 <body class="d-flex flex-column min-vh-100 bg-body-tertiary sidebar-on">
 
@@ -114,13 +114,20 @@
         <div class="d-flex gap-2 mt-1" id="moodDots"></div>
       </div>
     </div>
+    <!-- Рекомендации «слоя наблюдения»: движок ведёт их, но ЗАЯВКИ ЕЩЁ НЕ СОЗДАНЫ —
+         ждут подтверждения (N циклов подряд + минимальное время). Показываем плашками.
+         Скрыт по умолчанию (display:none), появляется, когда есть хоть одна. -->
+    <div id="obsBox" class="px-3 py-2 small obs-box" style="display:none">
+      <div class="strat-head"><i class="bi bi-eye me-1"></i>Слой исполнения · под наблюдением — заявки ещё не созданы</div>
+      <div id="obsBody" class="d-flex flex-wrap gap-2 mt-1"></div>
+    </div>
     <div class="table-responsive">
       <table class="table tt-table mb-0">
         <thead><tr>
           <th>Тикер</th><th>Сигнал</th><th class="text-end">Скор</th><th>Режим</th><th class="text-end">Волат</th>
           <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th><th class="text-end"><i class="bi bi-chevron-expand text-secondary" title="Стратегии и рекомендации нейросети"></i></th>
         </tr></thead>
-        <tbody id="prepBody"><tr><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
+        <tbody id="prepBody"><tr id="prepLoading"><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
       </table>
     </div>
   </div>
@@ -132,6 +139,15 @@
       <span class="text-secondary fw-normal small">Блок управления рисками: дневная просадка, лимит позиции, стопы</span>
     </div>
     <div id="riskBody" class="px-3 py-2 small ldr"><i></i>Загрузка рисков…</div>
+    <!-- Слой исполнения: параметры запуска (exec-confirm/exec-hold, режим, живые лимитки,
+         пауза после ошибок, шорты, гейты). Дубль консольного отчёта; заполняется из GET
+         /api/startup; скрыт, пока движок автоторговли выключен (нет счёта). -->
+    <div id="execLayerBox" class="border-top px-3 py-2 small" style="display:none">
+      <div class="text-secondary text-uppercase" style="font-size:.72rem;font-weight:600">
+        <i class="bi bi-sliders me-1"></i>Слой исполнения (execution layer)
+      </div>
+      <div id="execLayerChips" class="d-flex flex-wrap align-items-center gap-2 mt-1"></div>
+    </div>
   </div>
 
   <!-- Адаптивная обратная связь -->
@@ -278,7 +294,7 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=33"></script>
+<script src="/assets/ai_forecast.js?v=35"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -682,16 +698,46 @@ async function loadMarket(){
     for(const k in cols){ const v=regs[k]||0; if(v) dots+=`<i class="dot" style="background:${cols[k]}" title="${k}: ${v}"></i>`; }
     $("#moodDots").innerHTML = dots;
 
+    // «Слой исполнения · под наблюдением»: рекомендации, которые движок ведёт, но ещё НЕ
+    // исполнил (заявки не созданы) — ждут подтверждения (N циклов + время hold). Показываем
+    // плашками над таблицей; если под наблюдением никого — блок скрыт.
+    const obsBox=$("#obsBox"), obsBody=$("#obsBody");
+    if(obsBody){
+      const list=(m.observed||[]);
+      if(list.length){
+        obsBox.style.display="";
+        obsBody.innerHTML = list.map(o=>{
+          const kindCls = (o.kind==="enterLong"||o.kind==="exitShort") ? "obs-buy" : "obs-sell";
+          // Обратный отсчёт «до исполнения» — ЖИВОЙ, по абсолютной метке eta (убывает каждую
+          // секунду между 5-секундными опросами /api/market), чтобы плашка не выглядела
+          // «зависшей». Когда время вышло — обновляется текстом «исполняется…» и триггерит
+          // перечитывание состояния (чип исчезнет, появится заявка).
+          let left = ` · <span class="obs-left">время вышло — ждём циклов</span>`;
+          if(o.eta){
+            const ms = Date.parse(o.eta) - Date.now();
+            left = ` · <span class="obs-left">до исполнения <b class="obs-eta" data-eta="${o.eta}">${ms>0?fmtClock(ms):"исполняется…"}</b></span>`;
+          }
+          return `<span class="obs-chip ${kindCls}" title="вид: ${o.kindRu} · подтверждено циклов ${o.streak} из ${o.need} · минимальное наблюдение ${o.hold}">`+
+            `<b>${o.ticker}</b>${o.kindRu} · <span>${o.streak}/${o.need} циклов</span>${left}</span>`;
+        }).join("");
+      } else {
+        obsBox.style.display="none";
+        obsBody.innerHTML="";
+      }
+    }
+
     // подготовка заявок: алфавитный порядок тикеров (по требованию пользователя).
     const prep=(m.prep||[]).slice();
     prep.sort((a,b)=> (a.ticker||"").localeCompare(b.ticker||""));
 
     const tb=$("#prepBody"); if(!tb) return;
     drawPrepRows(tb, prep);
-    // Прогнозы графика ИИ-модуля — один фоновый запрос. Обновляем графики НА МЕСТЕ
-    // (marketChart лишь меняет атрибуты путей в живом SVG): график не исчезает при
-    // перерисовке, а фикс. высота контейнера .market-chart удерживает размер строки —
-    // таблица с акциями не «прыгает». Обновление раз в ~5с вместе с рынком.
+    // Прогнозы графика ИИ-модуля — один фоновый запрос. Графики НЕ рисуем здесь: строки
+    // деталей по умолчанию свёрнуты (см. drawPrepRows), а SVG рендерится лениво — только
+    // при разворачивании строки (обработчик .prep-toggle) или для уже раскрытых строк
+    // (обновление «на месте», marketChart лишь меняет атрибуты путей — без «мигания»).
+    // Так на странице изначально НЕТ ни одного нарисованного графика, пока пользователь
+    // не раскроет строку. Запрос идёт раз в ~5с вместе с рынком; результат кэшируется.
     if(window.marketChart && prep.length){
       (async ()=>{
         let fcMap={}, fcDay="";
@@ -702,10 +748,10 @@ async function loadMarket(){
           fcDay = (fr && fr.day) ? fr.day : "";
         }catch(e){ return; /* ИИ-модуль выключен или недоступен — просто без графиков */ }
         for(const p of prep){
-          const rc=mktCharts[p.ticker], f=fcMap[p.ticker];
-          if(rc && rc.chrt && f && f.bars && f.bars.length>=2){
-            window.marketChart(rc.chrt, p.ticker, fcDay||f.day||"", f.bars, f.indN, f.forecast, f.plan, f.trades);
-          }
+          const rc=mktCharts[p.ticker];
+          fcCache[p.ticker] = { day: fcDay||"", f: fcMap[p.ticker] };
+          // Раскрытые строки держим «живыми»: обновляем их график на месте каждые ~5с.
+          if(rc && rc.chrt && rc._open) renderMarketChart(rc, p.ticker);
         }
       })();
     }
@@ -716,10 +762,31 @@ async function loadMarket(){
 // Ключевая идея: <tr> строки и контейнеры .market-chart создаются ОДИН раз на тикер и
 // живут, а при каждом обновлении (раз в ~5с) меняются только ячейки текста и атрибуты
 // путей SVG. Это устраняет «моргание»/исчезновение графиков и «прыжки» таблицы.
-const mktCharts={}; // ticker -> {tr, det, cols, chrt}
+const mktCharts={}; // ticker -> {tr, det, cols, chrt, _open}
 
-// prepRowHTML — содержимое основной строки таблицы (без деталей/графика).
-function prepRowHTML(p){
+// fcCache — кэш прогнозов ИИ-модуля по тикеру {day, f}. Заполняется фоновым запросом в
+// loadMarket; из него рисует график renderMarketChart при разворачивании строки. Хранение
+// данных и рендер SVG разделены, чтобы графики НЕ строились до первого раскрытия строки.
+const fcCache={};
+
+// renderMarketChart — рисует/обновляет график тикера в постоянном контейнере .market-chart
+// из кэша прогнозов (fcCache). Если прогноз ещё не пришёл — оставляет заглушку «загружается».
+// Вызывается лениво (при раскрытии строки) и затем каждые ~5с для раскрытых строк.
+function renderMarketChart(rc, ticker){
+  if(!rc || !rc.chrt || !window.marketChart) return;
+  const c=fcCache[ticker];
+  if(!c || !c.f){ return; /* прогноз ещё не подгрузился — заглушка остаётся */ }
+  const f=c.f;
+  if(!f.bars || f.bars.length<2){
+    rc.chrt.innerHTML=`<div class="muted" style="padding:30px;text-align:center">Нет данных для графика.</div>`;
+    return;
+  }
+  window.marketChart(rc.chrt, ticker, c.day||f.day||"", f.bars, f.indN, f.forecast, f.plan, f.trades);
+}
+
+// prepRowHTML — содержимое основной строки таблицы (без деталей/графика). open — раскрыта ли
+// строка деталей: от этого зависит стрелка-шеврон (chevron-up при раскрытом / down при свёрнутом).
+function prepRowHTML(p, open){
   const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
   const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
                : (p.action==="держать"?"":"wait");
@@ -741,24 +808,32 @@ function prepRowHTML(p){
     `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
     `<td class="text-end">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
     `<td><span class="stage ${stCls}" title="${ttp}">${p.stage||"—"}</span></td>`+
-    `<td class="text-end"><i class="bi bi-chevron-up prep-toggle" data-t=""></i></td>`;
+    `<td class="text-end"><i class="bi bi-chevron-${open?"up":"down"} prep-toggle" data-t="${p.ticker}"></i></td>`;
 }
 
 // drawPrepRows — создаёт/обновляет строки рынка «на месте»: <tr> деталей и контейнер
 // .market-chart постоянны, пересоздаём только текст основной строки и таблицы деталей.
 function drawPrepRows(tb, prep){
+  // Статическая заглушка «Загрузка рынка…» (первый <tr> в HTML) не является строкой ни
+  // одного тикера и раньше навсегда оставалась ПЕРВОЙ строкой таблицы поверх реальных
+  // заявок (данные уже загружены, а «Загрузка рынка…» висит). Убираем её при первом же
+  // отрисовывании; реальные строки ниже не трогаем.
+  document.getElementById("prepLoading")?.remove();
   for(const p of prep){
     let rc = mktCharts[p.ticker];
     if(!rc){
       rc = mktCharts[p.ticker] = {
         tr: document.createElement("tr"), det: document.createElement("tr"),
-        cols: null, chrt: null,
+        cols: null, chrt: null, _open: false,
       };
       rc.tr.className="prep-row";
       rc.det.className="prep-detail";
       // Детали: таблица «подготовки заявок» (.prep-cols-block — блочная, на всю ширину
       // родителя), под ней — ПОСТОЯННЫЙ контейнер графика (.market-chart) с фикс.
-      // высотой (см. CSS) для стабильного размера.
+      // высотой (см. CSS) для стабильного размера. По умолчанию строка СВЁРНУТА
+      // (display:none), а график не рендерится — он появляется только при раскрытии
+      // строки (ленивый рендер через renderMarketChart). Так графики изначально скрыты.
+      rc.det.style.display="none";
       rc.det.innerHTML=`<td colspan="9"><div class="prep-detail-box">`+
         `<div class="prep-cols-block"></div>`+
         `<div class="prep-sec-title" style="margin-top:12px">График · цена + индикаторы</div>`+
@@ -766,11 +841,11 @@ function drawPrepRows(tb, prep){
       rc.cols = rc.det.querySelector(".prep-cols-block");
       rc.chrt = rc.det.querySelector(".market-chart");
       rc.chrt.innerHTML=`<div class="muted" style="padding:30px;text-align:center">график загружается…</div>`;
-      rc.tr.innerHTML = prepRowHTML(p);
+      rc.tr.innerHTML = prepRowHTML(p, false);
       tb.appendChild(rc.tr); tb.appendChild(rc.det);
     } else {
       // Обновляем текст ячеек основной строки и таблицы деталей; <tr> и SVG графика живы.
-      rc.tr.innerHTML = prepRowHTML(p);
+      rc.tr.innerHTML = prepRowHTML(p, rc._open);
       rc.cols.innerHTML = prepDetailHTML(p);
     }
   }
@@ -780,19 +855,37 @@ function drawPrepRows(tb, prep){
       const rc=mktCharts[t]; rc.tr.remove(); rc.det.remove(); delete mktCharts[t];
     }
   }
+  // Если по итогу в рабочем списке нет ни одной бумаги — показываем понятное
+  // уведомление (а не заводскую заглушку «Загрузка рынка…»).
+  if(tb.querySelectorAll("tr").length===0){
+    const tr=document.createElement("tr");
+    tr.innerHTML=`<td colspan="9"><div class="muted px-2 py-3 text-center">Нет бумаг в подготовке заявок (список пуст или рынок закрыт).</div></td>`;
+    tb.appendChild(tr);
+  }
 }
 
 // клик по стрелке в «подготовке заявок» — развернуть/свернуть детали стратегий и
 // рекомендаций нейросети (делегирование на document — экспонента одна, безопасно для
-// повторных перерисовок loadMarket).
+// повторных перерисовок loadMarket). При ПЕРВОМ разворачивании строки лениво рисуется
+// график (renderMarketChart) из кэша прогнозов — пока строка свёрнута, SVG не строится.
 document.addEventListener("click", function(ev){
   const t=ev.target.closest(".prep-toggle"); if(!t) return;
   const tr=t.closest("tr");
   const dt=tr.nextElementSibling;
   if(dt && dt.classList.contains("prep-detail")){
+    // Находим объект строки по её <tr> (данные тикера лежат в mktCharts).
+    let rc=null;
+    for(const k in mktCharts){ if(mktCharts[k].tr===tr){ rc=mktCharts[k]; break; } }
     const open = dt.style.display!=="none";
-    dt.style.display = open ? "none" : "";
-    t.className = "bi "+(open?"bi-chevron-down":"bi-chevron-up")+" prep-toggle";
+    if(open){
+      dt.style.display="none";
+      t.className="bi bi-chevron-down prep-toggle";
+      if(rc) rc._open=false;
+    } else {
+      dt.style.display="";
+      t.className="bi bi-chevron-up prep-toggle";
+      if(rc){ rc._open=true; renderMarketChart(rc, tr.querySelector("b")?.textContent || ""); }
+    }
   }
 });
 
@@ -1253,6 +1346,34 @@ $("#learnBtn").addEventListener("click", async ()=>{
 });
 
 window.addEventListener("resize", ()=>requestAnimationFrame(renderMap));
+
+/* ---------- Слой исполнения (в блоке «Риски») ---------- */
+// loadStartup — GET /api/startup: параметры слоя исполнения (exec-confirm/exec-hold),
+// режим, живые лимитки, пауза после ошибок, шорты и ключевые гейты. Цветные чипы — dup
+// консольного отчёта main.go; подраздел скрыт, пока движок автоторговли выключен.
+function loadStartup(){
+  return fetch("/api/startup").then(r=>r.json()).then(s=>{
+    const box=$("#execLayerBox");
+    if(!box) return;
+    if(!s.enabled){ box.style.display="none"; return; }
+    const chip=(label,onTxt,offTxt,on)=>`<span class="ss-chip ${on?"ss-on":"ss-off"}">${label}: ${on?onTxt:offTxt}</span>`;
+    const parts=[];
+    parts.push(s.execLayer
+      ? `<span class="ss-chip ss-on">exec-confirm ${s.execConfirm} · exec-hold ${s.execHold}</span>`
+      : `<span class="ss-chip ss-off">слой исполнения: выкл</span>`);
+    parts.push(`<span class="ss-chip ${s.execMode==="manual"?"ss-warn":"ss-on"}">режим: ${s.execMode}</span>`);
+    parts.push(chip("живые лимитки", "вкл", "выкл", s.livePrice));
+    parts.push(s.maxOrderErr>0
+      ? `<span class="ss-chip ss-on">пауза после ${s.maxOrderErr} ошибок · кулдаун ${s.orderErrCd}</span>`
+      : `<span class="ss-chip ss-off">пауза после ошибок: выкл</span>`);
+    parts.push(chip("шорты/маржа", "вкл", "выкл", s.short));
+    parts.push(`<span class="ss-chip ss-off">min-score ${s.minScore} · стоп-пол ${(s.minStopPct*100).toFixed(1)}%</span>`);
+    $("#execLayerChips").innerHTML = parts.join("");
+    box.style.display="block";
+  }).catch(()=>{ const b=$("#execLayerBox"); if(b) b.style.display="none"; });
+}
+
+loadStartup();
 loadData();
 setInterval(loadData, 5000);
 </script>

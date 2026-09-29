@@ -201,7 +201,8 @@ func TestEngineRestoreAdaptivePrefersTradeStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 9, 12, 12, 0, 0, 0, risk.MSK)
+	now := time.Now() // даты относительно реального времени, чтобы сделки попадали в
+	// 14-дневное окно loadRecent (фиксированная дата ломала тест по мере роста таймера)
 	for i := 0; i < 3; i++ {
 		tr := trades.Trade{
 			ID: fmt.Sprintf("GAZP-%d", i), Ticker: "GAZP", PnL: -10,

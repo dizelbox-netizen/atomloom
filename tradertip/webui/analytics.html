@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — Аналитика</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=28">
+<link rel="stylesheet" href="/assets/custom.css?v=29">
 </head>
 <body class="bg-body-tertiary sidebar-on">
 
@@ -16,19 +16,22 @@
 <header class="dark-hero border-bottom mb-3">
   <div class="container-xl py-3 lh-1">
     <div class="row flex-nowrap justify-content-between align-items-center gx-2">
-      <div class="col-9 pt-1 d-flex align-items-center gap-3">
+      <div class="col-auto pt-1 d-flex align-items-center gap-3">
         <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
                 data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
                 aria-controls="sidebarCanvas" aria-label="Разделы страницы">
           <span class="navbar-toggler-icon"></span>
         </button>
-        <a class="blog-header-logo link-light text-decoration-none" href="/">TraderTip</a>
+        <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
         <span class="small theme-muted text-nowrap d-none d-md-inline">Аналитика · <span id="sub">загрузка…</span></span>
       </div>
-      <div class="col-3 d-flex justify-content-end align-items-center gap-2">
+      <!-- Кнопки навигации в одну строку (как на /ai-forecast): правый блок nowrap,
+           левый — динамический, чтобы ссылки не «ехали» в несколько строк. -->
+      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
+        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
+        <a class="btn btn-light btn-sm fw-semibold" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
         <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
         <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
-        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
       </div>
     </div>
   </div>

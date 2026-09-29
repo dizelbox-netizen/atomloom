@@ -349,6 +349,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/analytics", d.analyticsHandler)
 	mux.HandleFunc("/docs", d.docsHandler)
 	mux.HandleFunc("/ai-strategy", d.aiStrategyPageHandler)
+	mux.HandleFunc("/ai-forecast", d.aiForecastPageHandler)
 	// Статика: Bootstrap-ассеты и пользовательский CSS (отдаются с /assets/...).
 	sub, err := fs.Sub(assetsFS, "webui/assets")
 	if err == nil {
@@ -380,9 +381,11 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
+	mux.HandleFunc("/api/startup", d.apiStartupHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
-	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)  // пачка прогнозов графика (блок рынка)
-	mux.HandleFunc("/api/ai-strategy/retrain", d.aiStrategyRetrainHandler) // POST: переразметить raw и переобучить
+	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)    // пачка прогнозов графика (блок рынка)
+	mux.HandleFunc("/api/ai-strategy/forecast-at", d.apiAIForecastAtHandler) // прогноз на точку времени at (ИИ-прогноз)
+	mux.HandleFunc("/api/ai-strategy/retrain", d.aiStrategyRetrainHandler)   // POST: переразметить raw и переобучить
 	mux.HandleFunc("/api/short", d.apiShortHandler)
 	mux.HandleFunc("/api/stream", d.apiStreamHandler) // SSE: real-time торговля/рекомендации
 	mux.HandleFunc("/metrics", d.metricsHandler)      // Prometheus: метрики сделок
@@ -417,4 +420,49 @@ func runWeb(ctx context.Context, d *dashboard) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// startupInfo — компактный срез параметров запуска, связанных со слоем исполнения
+// (execution layer) и ключевыми гейтами входа. Отдаётся фронтенду GET /api/startup
+// для цветной строки статуса в веб-интерфейсе (dup консольного отчёта из main.go).
+type startupInfo struct {
+	Enabled     bool    `json:"enabled"`     // движок автоторговли запущен (--trade); иначе строку скрыть
+	ExecLayer   bool    `json:"execLayer"`   // включён ли слой наблюдения (exec-confirm/hold > 0)
+	ExecConfirm int     `json:"execConfirm"` // сколько циклов подряд решение держится от decide()
+	ExecHold    string  `json:"execHold"`    // минимальное время наблюдения до исполнения
+	ExecMode    string  `json:"execMode"`    // auto / manual (текущий режим исполнения)
+	LivePrice   bool    `json:"livePrice"`   // дотаскивать лимитную цену до живой котировки
+	MaxOrderErr int     `json:"maxOrderErr"` // пауза новых входов после N ошибок размещения (0 — выкл)
+	OrderErrCd  string  `json:"orderErrCd"`  // кулдаун паузы входов после ошибок
+	Short       bool    `json:"short"`       // маржа/шорты разрешены
+	MinScore    float64 `json:"minScore"`    // минимальный балл входа (min-score)
+	MinStopPct  float64 `json:"minStopPct"`  // нижняя граница стопа (пол), доля цены
+}
+
+// apiStartupHandler — GET /api/startup: параметры слоя исполнения и ключевых гейтов.
+// Работает и без автоторговли (выключенный движок → пустой/выключенный статус).
+func (d *dashboard) apiStartupHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	info := startupInfo{}
+	if d.eng != nil {
+		cfg := d.eng.cfg
+		layer := cfg.ExecConfirm > 0 && cfg.ExecHold > 0
+		info = startupInfo{
+			Enabled:     true,
+			ExecLayer:   layer,
+			ExecConfirm: cfg.ExecConfirm,
+			ExecHold:    cfg.ExecHold.String(),
+			ExecMode:    "auto",
+			LivePrice:   cfg.LivePrice,
+			MaxOrderErr: cfg.MaxOrderErrors,
+			OrderErrCd:  cfg.OrderErrorCooldown.String(),
+			Short:       cfg.Short,
+			MinScore:    cfg.MinEntryScore,
+			MinStopPct:  cfg.MinStopPct,
+		}
+		if d.eng.isManual() {
+			info.ExecMode = "manual"
+		}
+	}
+	_ = json.NewEncoder(w).Encode(info)
 }

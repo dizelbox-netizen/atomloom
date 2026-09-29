@@ -17,6 +17,14 @@ import (
 
 const forecastRoundMult = 100 // округление прогнозной цены до 2 знаков
 
+// mskZone — фиксированный часовой пояс МСК (+03:00, без перехода на летнее время).
+// Все времена бара/прогноза пакет хранит и сериализует ПО МСК: свечи дня на диске
+// лежат вперемешку смещений ("…Z" и "…+03:00" — один и тот же момент), а внутридневные
+// «минуты сессии» (t.Hour()*60+…) и прогноз считаются именно по МСК. Нормализация
+// к mskZone (в decodeLine и загрузке дня) даёт каноническую запись "+03:00" и
+// согласует расчёт с отрисовкой (toMin приводит момент к МСК).
+var mskZone = time.FixedZone("MSK", 3*60*60)
+
 // ForecastPoint — точка прогнозной линии цены.
 type ForecastPoint struct {
 	Time  string  `json:"time"`  // RFC 3339, момент прогнозного бара
@@ -32,11 +40,44 @@ func SessionEnd(day time.Time) time.Time {
 // Forecast строит прогноз цены тикера за оставшуюся часть торгового дня: от последнего
 // реального бара (DayBars) до 00:00, шаг = cfg.AnalysisIntervalMin. Последний прогнозный
 // бар — строго до полуночи (чтобы не было точки 00:00, которая на оси дня уходит в начало).
+// Это синоним ForecastAt с нулевой точкой отсечки (прогноз по всем барам дня).
 func (s *AIStrategy) Forecast(day time.Time, ticker string) []ForecastPoint {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	return s.ForecastAt(day, ticker, time.Time{})
+}
 
-	bars := s.DayBars(day, ticker)
+// barsAtOrBefore — бары дня, наступившие не позже at (сохраняя порядок). Используется
+// для «прогноза на момент времени at» (страница ИИ-прогноз): точка времени отсекает
+// историю, чтобы прогноз строился только по известным к тому моменту барам и не «подглядывал»
+// в будущее. При at.IsZero() возвращает бары как есть.
+func barsAtOrBefore(bars []BarRecord, at time.Time) []BarRecord {
+	if at.IsZero() {
+		return bars
+	}
+	out := bars[:0]
+	for _, b := range bars {
+		if !b.Bar.Time.After(at) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// ForecastAt — прогноз цены тикера, построенный «на момент at» (точка времени, на которую
+// считается прогноз): используются только бары дня ≤ at, прогноз тянется от последнего
+// такого бара до 00:00. Нулевой at → прогноз по всем барам дня (= Forecast). Нужен странице
+// «ИИ-прогноз» для ползунка: переместили ползунок на T — пересчитали прогноз так, как если
+// бы «сейчас» наступила точка T (только вчерашние к тому моменту данные, без заглядывания
+// в будущую часть дня).
+func (s *AIStrategy) ForecastAt(day time.Time, ticker string, at time.Time) []ForecastPoint {
+	s.forecastMu.RLock()
+	defer s.forecastMu.RUnlock()
+
+	// Смещение дня приводим к МСК: time.Parse("2006-01-02") отдаёт UTC, и без этого
+	// time.Date(..., day.Location()) сериализовал бы прогнозные минуты дня (по МСК) как
+	// UTC — со сдвигом +3ч и «обёртыванием» хвоста за полночь в начало графика.
+	day = day.In(mskZone)
+
+	bars := barsAtOrBefore(s.DayBars(day, ticker), at.In(mskZone))
 	if len(bars) == 0 {
 		return nil
 	}

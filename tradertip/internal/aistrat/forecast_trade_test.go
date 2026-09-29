@@ -53,20 +53,50 @@ func TestForecastTradePlan_FindsBuyDip(t *testing.T) {
 	}
 }
 
-// Сетап SELL: пик раньше, дно позже (продажа на верху, выкуп в дне).
-func TestForecastTradePlan_FindsSellTop(t *testing.T) {
+// Чередующаяся цепочка пар: на волнистой кривой с несколькими минимумами/максимумами
+// план должен строить СТРОГО ПО ОЧЕРЕДИ BUY(минимум)→SELL(максимум)→BUY→SELL… по времени,
+// без «нескольких входов подряд» и с прибыльной продажей после каждой покупки.
+func TestForecastTradePlan_FindsAlternatingPairs(t *testing.T) {
 	base := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
+	// волнистая кривая: дно → пик → дно → пик → дно → пик (3 полные пары)
 	closes := [][2]float64{
-		{0, 100}, {5, 101}, {10, 101.5}, {15, 102}, {20, 101}, {25, 100},
-		{30, 99}, {35, 99.5}, {40, 100},
+		{0, 100}, {5, 98}, {10, 103}, {15, 102}, {20, 97}, {25, 104},
+		{30, 103}, {35, 96}, {40, 105}, {45, 100},
 	}
 	fc := mkFc(t, base, closes)
 	p := forecastTradePlanFrom(fc)
-	if p == nil || p.Signal != "SELL" {
-		t.Fatalf("ожидали SELL-сетап, got %+v", p)
+	if p == nil {
+		t.Fatal("план не найден для волнистой кривой")
 	}
-	if p.Entry.Price != 102 || p.Exit.Price != 99 {
-		t.Fatalf("точки неверны: entry=%.2f exit=%.2f", p.Entry.Price, p.Exit.Price)
+	if p.Signal != "BUY" {
+		t.Fatalf("цепочка всегда начинается с покупки, got %s", p.Signal)
+	}
+	if len(p.Points) < 4 {
+		t.Fatalf("ожидали ≥2 пар (≥4 точек), got %d", len(p.Points))
+	}
+	// Каждая пара: чётная точка — вход (покупка, зелёная) в минимуме, следующая — выход
+	// (продажа, красная) выше ценой; маркеры различаются по Kind при едином действии BUY.
+	for k := 0; k+1 < len(p.Points); k += 2 {
+		e, x := p.Points[k], p.Points[k+1]
+		if e.Action != "BUY" || e.Kind != "entry" {
+			t.Fatalf("точка %d: ожидали BUY-entry, got %s/%s", k, e.Action, e.Kind)
+		}
+		if x.Action != "BUY" || x.Kind != "exit" {
+			t.Fatalf("точка %d: ожидали BUY-exit, got %s/%s", k+1, x.Action, x.Kind)
+		}
+		if x.Price <= e.Price {
+			t.Fatalf("пара %d убыточна: покупка %.2f → продажа %.2f", k, e.Price, x.Price)
+		}
+	}
+	// Время строго возрастает (без перекрытий пар) и входы/выходы строго чередуются
+	// (после каждой покупки — продажа, и наоборот) — нет «нескольких входов подряд».
+	for k := 1; k < len(p.Points); k++ {
+		if p.Points[k-1].Kind == p.Points[k].Kind {
+			t.Fatalf("два %s подряд (@ %s)", p.Points[k].Kind, p.Points[k].Time)
+		}
+		if !(p.Points[k].Time > p.Points[k-1].Time) {
+			t.Fatalf("выход из хронологии: %s после %s", p.Points[k].Time, p.Points[k-1].Time)
+		}
 	}
 }
 
@@ -131,6 +161,65 @@ func TestForecastTradePlan_HoldsWhenNoEdge(t *testing.T) {
 	}
 	if len(p.Points) != 0 {
 		t.Fatalf("не должно быть точек при HOLD, got %d", len(p.Points))
+	}
+}
+
+// Точка покупки ставится в САМЫЙ РАННИЙ бар плоского дна: несколько баров подряд на одном
+// самом низком уровне 98 (минуты 25–45) — вход должен быть на минуте 25 (начало плато), а не
+// на последнем баре дна, при той же самой низкой цене 98.
+func TestForecastTradePlan_EarliestFlatBottom(t *testing.T) {
+	base := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
+	closes := [][2]float64{
+		{0, 100}, {5, 100}, {10, 100}, // высокое плато
+		{15, 99.5}, {20, 99}, {25, 98}, {30, 98}, {35, 98}, {40, 98.05}, {45, 98}, // плоское дно ~98
+		{50, 98.8}, {55, 99.6}, {60, 100.2}, {65, 100}, {70, 99.8}, // рост и пик
+	}
+	fc := mkFc(t, base, closes)
+	p := forecastTradePlanFrom(fc)
+	if p == nil || p.Signal != "BUY" {
+		t.Fatalf("ожидали BUY-план, got %+v", p)
+	}
+	entry, err := time.Parse(time.RFC3339, p.Entry.Time)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMin := int(entry.Sub(base).Minutes())
+	if gotMin != 25 {
+		t.Fatalf("entry.minute = %d, ожидали 25 (самый ранний бар плоского дна)", gotMin)
+	}
+	if p.Entry.Price != 98 {
+		t.Fatalf("entry.price = %.2f, ожидали 98 (уровень дна)", p.Entry.Price)
+	}
+	if p.Exit.Price != 100.2 {
+		t.Fatalf("exit.price = %.2f, ожидали 100.2", p.Exit.Price)
+	}
+}
+
+// Точка продажи ставится в САМЫЙ РАННИЙ бар плоской вершины: несколько баров на одном самом
+// высоком уровне 100.2 (минуты 25–45, последний из них — формальный максимум свинга) — выход
+// должен быть на минуте 25 (начало плато), а не на последнем баре пика, при той же цене 100.2.
+func TestForecastTradePlan_EarliestFlatTop(t *testing.T) {
+	base := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
+	closes := [][2]float64{
+		{0, 99.5}, {5, 98}, {10, 98}, {15, 98}, {20, 98.1}, // плоское дно 98
+		{25, 100.2}, {30, 100.2}, {35, 100.2}, {40, 100.15}, {45, 100.2}, // плоская вершина 100.2
+		{50, 99.5}, {55, 98.8}, // откат
+	}
+	fc := mkFc(t, base, closes)
+	p := forecastTradePlanFrom(fc)
+	if p == nil || p.Signal != "BUY" {
+		t.Fatalf("ожидали BUY-план, got %+v", p)
+	}
+	exit, err := time.Parse(time.RFC3339, p.Exit.Time)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMin := int(exit.Sub(base).Minutes())
+	if gotMin != 25 {
+		t.Fatalf("exit.minute = %d, ожидали 25 (самый ранний бар плоской вершины)", gotMin)
+	}
+	if p.Exit.Price != 100.2 {
+		t.Fatalf("exit.price = %.2f, ожидали 100.2 (уровень вершины)", p.Exit.Price)
 	}
 }
 

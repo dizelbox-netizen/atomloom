@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tradertip — ИИ-прогноз</title>
+<link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/custom.css?v=29">
+</head>
+<body class="bg-body-tertiary sidebar-on">
+
+<!-- Общий сайдбар приложения (единый блок шаблона, подставляется сервером). -->
+<!--SIDEBAR-->
+
+<!-- Шапка в стиле остальных страниц (dark-hero) -->
+<header class="dark-hero border-bottom mb-3">
+  <div class="container-xl py-3 lh-1">
+    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
+      <div class="col-auto pt-1 d-flex align-items-center gap-3">
+        <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
+                data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
+                aria-controls="sidebarCanvas" aria-label="Разделы страницы">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
+        <span class="small theme-muted text-nowrap d-none d-md-inline">ИИ-прогноз · <span id="sub">загрузка…</span></span>
+      </div>
+      <!-- 5 кнопок не помещаются в col-auto после кол-9 (остаток ~25%) и начинают «ехать» в 2–3
+           строки — поэтому левый блок делаем динамическим (col-auto), а навигацию держим
+           в одну строку (flex-nowrap). Запасная строка: на узких экранах есть offcanvas-меню. -->
+      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
+        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
+        <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
+        <a class="btn btn-light btn-sm fw-semibold" href="/ai-forecast"><i class="bi bi-activity me-1"></i>ИИ-прогноз</a>
+        <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="container-xl py-3">
+
+  <!-- Прогноз акции на точку времени -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-header bg-transparent fw-semibold">ИИ-прогноз акции</div>
+    <div class="card-body">
+      <div class="row g-3 align-items-end mb-3">
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="ticker">Акция</label>
+          <select class="form-select form-select-sm" id="ticker" style="width:auto"><option value="">— выберите —</option></select>
+        </div>
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="day">День</label>
+          <input class="form-control form-control-sm" type="date" id="day">
+        </div>
+        <div class="col-auto">
+          <button class="btn btn-dark btn-sm" id="apply">Показать</button>
+        </div>
+      </div>
+
+      <div id="chartBox" class="market-chart position-relative">
+        <div class="muted d-flex align-items-center justify-content-center">Выберите акцию и день, нажмите «Показать», чтобы увидеть график цены с прогнозом ИИ и точками покупки/продажи.</div>
+      </div>
+
+      <!-- Ползунок «на всю длину графика»: перемещение выбирает время дня, на которое
+           пересчитывается прогноз (как если бы «сейчас» была эта минута). -->
+      <div class="mt-3">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+          <label class="form-label small text-secondary mb-0" for="slider">Прогноз на точку времени (ползунок по всему графику):</label>
+          <span class="small theme-muted" id="atInfo">—</span>
+        </div>
+        <input type="range" class="form-range" id="slider" min="600" max="900" value="900" step="1" disabled>
+        <div class="d-flex justify-content-between small theme-muted">
+          <span>10:00</span>
+          <span class="fw-semibold text-light" id="atLabel">—</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/ai_forecast.js?v=35"></script>
+<script>
+// Общий сайдбар: якорей-разделов на странице нет — убираем блок, оставляя ссылки на разделы.
+document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
+const $ = s => document.querySelector(s);
+const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const today = () => new Date().toISOString().slice(0,10);
+
+function hm(min){ min = Math.round(min || 0); const h = Math.floor(min/60)%24, m = min%60;
+  return String(h).padStart(2,"0")+":"+String(m).padStart(2,"0"); }
+function minuteOf(s){ const m=(s||"").match(/^(\d{1,2}):(\d{2})$/); return m ? (+m[1])*60 + (+m[2]) : 0; }
+
+// fetchAt — прогноз «на точку времени t (HH:MM)»: бары ≤ t + прогноз от t до 00:00 + точки.
+async function fetchAt(t){
+  const tkr = $("#ticker").value, day = $("#day").value || today();
+  const q = new URLSearchParams({ticker: tkr, day: day});
+  if(t) q.set("t", t);
+  const res = await fetch("/api/ai-strategy/forecast-at?"+q.toString());
+  if(!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+// draw — рендер графика в стиле «Рынок · подготовка заявок» (цена + SMA/EMA + осцилляторы +
+// прогноз ИИ жёлтой линией + точки покупки/продажи плана «ИИ-прогноз»). marketChart создаёт
+// SVG один раз на тикер и при каждой перерисовке только обновляет пути — график не моргает.
+function draw(d){
+  const box = $("#chartBox");
+  if(!d || !d.bars || d.bars.length < 2){
+    box.innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">Нет данных за этот день (на точку ${esc(d&&d.at||"")}).</div>`;
+    return;
+  }
+  marketChart(box, $("#ticker").value, $("#day").value, d.bars, d.indN, d.forecast, d.plan, [], {osc:false});
+}
+
+let dayMaxMin = 10*60; // правая граница ползунка (последний реальный бар дня)
+let lastAvail = "";    // последняя доступная дата с данными (для авто-подстановки при пустом дне)
+
+// setupSlider — настраивает ползунок по последнему реальному бару дня (maxBar).
+// initVal — желаемая стартовая точка прогноза (необязательно): для завершённого прошлого
+// дня точка по умолчанию (конец сессии) даёт «пустой» прогноз, поэтому loadDay передаёт
+// открытие дня, чтобы жёлтая линия прогноза была сразу видна.
+function setupSlider(d, initVal){
+  const s = $("#slider");
+  const openMin = 10*60;
+  dayMaxMin = minuteOf(d.maxBar) || openMin;
+  s.min = openMin; s.max = dayMaxMin;
+  const v = initVal != null ? Math.min(Math.max(initVal, openMin), dayMaxMin) : dayMaxMin;
+  s.value = v; s.disabled = false;
+  const lbl = hm(v);
+  $("#atLabel").textContent = lbl;
+  $("#atInfo").textContent = "прогноз на " + lbl;
+}
+
+async function loadDay(){
+  const tkr = $("#ticker").value;
+  if(!tkr){
+    const s = $("#slider"); s.disabled = true;
+    $("#chartBox").innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">Выберите акцию и день, нажмите «Показать».</div>`;
+    return;
+  }
+  $("#chartBox").innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">загрузка…</div>`;
+  try{
+    let d = await fetchAt(""); // t пусто → прогноз по всему дню, at = последний бар
+    // Дата без данных (нет сырых баров): подставляем последнюю доступную с данными и перечитываем,
+    // чтобы выбор даты за прошлое без записи не оставлял пустой экран «Нет данных».
+    if((!d.bars || d.bars.length < 2) && lastAvail && $("#day").value !== lastAvail){
+      $("#day").value = lastAvail;
+      d = await fetchAt("");
+    }
+    // Завершённый прошлый день: at по умолчанию = последний бар (конец сессии) → прогноза
+    // почти нет (жёлтая линия не видима, кажется «график не грузится»). Ставим ползунок на
+    // открытие и строим прогноз на весь день, чтобы он отобразился сразу и был виден
+    // «прогноз ИИ vs перешедшая реальность». Для незавершённого дня (сегодня) этого не делаем.
+    let init = null;
+    if((!d.forecast || d.forecast.length < 3) && minuteOf(d.maxBar) >= 14*60){
+      d = await fetchAt("10:00");
+      init = 10*60;
+    }
+    draw(d);
+    setupSlider(d, init);
+  }catch(e){
+    $("#chartBox").innerHTML = `<div class="warn d-flex align-items-center justify-content-center h-100">Ошибка: ${esc(e)}</div>`;
+    $("#slider").disabled = true;
+  }
+}
+
+async function load(){
+  let d;
+  try{ d = await (await fetch("/api/ai-strategy")).json(); }
+  catch(e){ $("#sub").textContent = "ошибка загрузки"; return; }
+  if(!d.enabled){
+    $("#sub").textContent = "выключен";
+    $("#chartBox").innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">`+
+      `<span class="warn">ИИ-модуль выключен.</span> Запустите программу с флагом <code>--ai-strategy</code>.</div>`;
+    return;
+  }
+  $("#sub").textContent = d.info && d.info.trained ? "обучена" : "сбор данных";
+  const sel = $("#ticker");
+  if(!sel.dataset.filled && (d.stocks||[]).length){
+    sel.dataset.filled = "1";
+    (d.stocks||[]).forEach(s=>{
+      const o=document.createElement("option"); o.value=s.ticker; o.textContent=s.ticker+" — "+s.name; sel.appendChild(o);
+    });
+  }
+  // Если день без данных — проставляем последнюю доступную дату. Запоминаем её, чтобы
+  // на неё же автоматически перескакивать при выборе даты, по которой сырых данных нет.
+  if((d.available_days||[]).length){
+    lastAvail = d.available_days[d.available_days.length-1];
+    if(!$("#day").value) $("#day").value = lastAvail;
+  }
+}
+
+// Ползунок: перемещение выбирает время дня → пересчёт прогноза на эту точку.
+$("#slider").addEventListener("input", async ()=>{
+  const t = hm(+$("#slider").value);
+  $("#atLabel").textContent = t;
+  $("#atInfo").textContent = "прогноз на " + t;
+  try{ draw(await fetchAt(t)); }catch(e){ /* тихий пропуск перемещения */ }
+});
+
+$("#apply").addEventListener("click", loadDay);
+$("#ticker").addEventListener("change", loadDay);
+$("#day").addEventListener("change", loadDay);
+$("#day").value = today();
+load();
+</script>
+</body>
+</html>

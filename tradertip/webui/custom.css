@@ -143,6 +143,24 @@ html{scroll-behavior:smooth}
 .stage{font-weight:600}
 .stage.ready-buy{color:var(--bs-success)} .stage.ready-sell{color:var(--bs-danger)} .stage.wait{color:var(--bs-secondary-color)}
 
+/* Плашки «слоя исполнения · под наблюдением»: рекомендации, которые движок ведёт, но
+   заявки по ним ещё не созданы (ждут подтверждения N циклов + время hold). */
+.obs-box{border-bottom:1px solid var(--bs-border-color);background:rgba(255,255,255,.015)}
+.obs-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 10px;border-radius:999px;
+  font-size:12px;border:1px solid var(--bs-border-color);background:var(--bs-body-bg)}
+.obs-chip b{color:var(--bs-primary)}
+.obs-chip.obs-buy{border-color:rgba(46,204,113,.4)}
+.obs-chip.obs-sell{border-color:rgba(231,76,60,.4)}
+.obs-chip .obs-left{color:var(--bs-secondary-color)}
+
+/* Слой исполнения (подраздел блока «Риски»): чипы слоя исполнения и ключевых гейтов. */
+.ss-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 10px;border-radius:999px;
+  font-size:12px;border:1px solid var(--bs-border-color);background:var(--bs-body-bg);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.ss-chip.ss-on{border-color:rgba(46,204,113,.45);color:#7fe0a0}
+.ss-chip.ss-off{border-color:var(--bs-border-color);color:var(--bs-secondary-color)}
+.ss-chip.ss-warn{border-color:rgba(243,156,18,.5);color:#f6b93b}
+
 /* Разворачиваемые детали «подготовки заявок»: стратегии + рекомендации нейросетей. */
 .prep-toggle{cursor:pointer;color:var(--bs-secondary-color);font-size:13px}
 .prep-detail-box{padding:.35rem .6rem;background:var(--bs-body-bg);border-left:3px solid var(--bs-secondary-color);border-radius:0 .4rem .4rem 0}

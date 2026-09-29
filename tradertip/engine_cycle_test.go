@@ -635,3 +635,50 @@ func TestFixedStopsReanchorAfterAverageChange(t *testing.T) {
 		t.Fatalf("шорт-стоп после усреднения = %.2f, ожидали 91.8", got)
 	}
 }
+
+// TestTimeStopExit — time-stop закрывает рыночно только позиции, открытые дольше
+// cfg.TimeStop: просроченный лонг продаётся с EODExit, просроченный шорт покрывается
+// покупкой, а позиции в сроке удержания не трогаются.
+func TestTimeStopExit(t *testing.T) {
+	now := time.Now()
+	eng := NewEngine(EngineConfig{TimeStop: 2 * time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.ledger["GAZP"] = &ledgerPos{qty: 5, opened: 5, avg: 100, entryTime: now.Add(-3 * time.Hour)}    // просроченный лонг
+	eng.ledger["SBER"] = &ledgerPos{qty: 3, opened: 3, avg: 100, entryTime: now.Add(-30 * time.Minute)} // ещё в сроке
+	eng.ledger["LKOH"] = &ledgerPos{qty: -4, opened: 4, avg: 200, entryTime: now.Add(-5 * time.Hour)}   // просроченный шорт
+	eng.mu.Unlock()
+	pos := map[string]int{"GAZP": 5, "SBER": 3, "LKOH": -4}
+	out := eng.timeStopExit(now, pos, nil, nil)
+	byTicker := map[string]Action{}
+	for _, a := range out {
+		byTicker[a.Ticker] = a
+	}
+	g, ok := byTicker["GAZP"]
+	if !ok || g.IsBuy || g.Shares != 5 || !g.EODExit || g.Price != 0 {
+		t.Fatalf("просроченный лонг GAZP должен быть продан рыночно с EODExit, got %+v", g)
+	}
+	if _, ok := byTicker["SBER"]; ok {
+		t.Fatalf("непросроченный SBER не должен выходить, got %+v", byTicker["SBER"])
+	}
+	l, ok := byTicker["LKOH"]
+	if !ok || !l.IsBuy || !l.Cover || !l.Short || l.Shares != 4 {
+		t.Fatalf("просроченный шорт LKOH должен покрываться покупкой, got %+v", l)
+	}
+}
+
+// TestTimeStopExitGuards — time-stop безопасен на границах: выключенный (TimeStop=0)
+// ничего не делает; позиция с неизвестным временем входа не закрывается.
+func TestTimeStopExitGuards(t *testing.T) {
+	now := time.Now()
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if out := eng.timeStopExit(now, map[string]int{"A": 5}, nil, nil); len(out) != 0 {
+		t.Fatalf("при TimeStop=0 никаких действий не должно быть, got %+v", out)
+	}
+	eng2 := NewEngine(EngineConfig{TimeStop: time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.mu.Lock()
+	eng2.ledger["B"] = &ledgerPos{qty: 5, opened: 5, avg: 10} // entryTime не задан
+	eng2.mu.Unlock()
+	if out := eng2.timeStopExit(now, map[string]int{"B": 5}, nil, nil); len(out) != 0 {
+		t.Fatalf("позиция с неизвестным временем входа не должна закрываться, got %+v", out)
+	}
+}

@@ -324,3 +324,40 @@ func TestFinalizeShortUsesMarginNotLiability(t *testing.T) {
 		t.Fatalf("free capital = %.2f, want 99000 (1k занято маржей)", free)
 	}
 }
+
+// TestSessionVwap — сессионный VWAP (сумма типичной цены × объём / суммарный объём)
+// и отклонение последней цены от него. Проверяем численный расчёт, обработку нулевого
+// объёма и неизменность при отсутствии данных.
+func TestSessionVwap(t *testing.T) {
+	cs := []strategy.Candle{
+		{High: 100, Low: 96, Close: 98, Volume: 100},
+		{High: 101, Low: 97, Close: 99, Volume: 200},
+		{High: 103, Low: 99, Close: 102, Volume: 300},
+	}
+	// типичные: (100+96+98)/3=98; (101+97+99)/3=99; (103+99+102)/3=101.33̄
+	// VWAP = (98*100 + 99*200 + 101.33̄*300)/(100+200+300)
+	//      = (9800 + 19800 + 30400)/(600) = 60000/600 = 100
+	vw, pct := sessionVwap(cs, 102)
+	if vw < 99.9 || vw > 100.1 {
+		t.Fatalf("sessionVwap() = %.4f, ожидали ≈100", vw)
+	}
+	if pct < 1.9 || pct > 2.1 {
+		t.Fatalf("pct = %.2f, ожидали ≈2.0 (цена 102 vs VWAP 100)", pct)
+	}
+
+	// Нулевой объём во всех свечах — VWAP недоступен (0,0).
+	vw0, pct0 := sessionVwap([]strategy.Candle{{High: 1, Low: 1, Close: 1, Volume: 0}}, 1)
+	if vw0 != 0 || pct0 != 0 {
+		t.Fatalf("при нулевом объёме ожидали (0,0), получили (%v,%v)", vw0, pct0)
+	}
+
+	// Часть свечей с нулевым объёмом — они не портят расчёт (пропускаются).
+	cs2 := []strategy.Candle{
+		{High: 10, Low: 8, Close: 9, Volume: 0}, // пропускается
+		{High: 12, Low: 10, Close: 11, Volume: 10},
+	}
+	vw2, _ := sessionVwap(cs2, 11)
+	if vw2 < 10.9 || vw2 > 11.1 {
+		t.Fatalf("sessionVwap() c нулевым объёмом = %.4f, ожидали 11", vw2)
+	}
+}

@@ -518,7 +518,10 @@ func (a *DayAnalyzer) AppendToDataset(labeled []LabeledBar) error {
 				}
 				if tab := strings.LastIndexByte(line, '\t'); tab >= 0 {
 					if rec, ok := decodeLine(ticker, line[:tab]); ok {
-						st.seen[ticker+"\x00"+rec.Bar.Time.Format(time.RFC3339Nano)] = true
+						// Ключ — по моменту в UTC: бары файла после decodeLine теперь в МСК,
+						// а входящие — в любой локации; RFC3339-строка смещения различала бы
+						// один и тот же бар (см. getDayData) и повторно дублировала бы его.
+						st.seen[ticker+"\x00"+rec.Bar.Time.UTC().Format(time.RFC3339Nano)] = true
 					}
 				}
 			}
@@ -539,7 +542,7 @@ func (a *DayAnalyzer) AppendToDataset(labeled []LabeledBar) error {
 		if err != nil {
 			return err
 		}
-		key := lb.Ticker + "\x00" + lb.Bar.Time.Format(time.RFC3339Nano)
+		key := lb.Ticker + "\x00" + lb.Bar.Time.UTC().Format(time.RFC3339Nano)
 		if st.seen[key] {
 			continue // бар уже размечен в этом файле — не добавляем повторно
 		}

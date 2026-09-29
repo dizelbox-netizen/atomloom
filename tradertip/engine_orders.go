@@ -564,6 +564,36 @@ func (e *Engine) lostRecently(ticker string, now time.Time) (bool, time.Duration
 	return d < e.cfg.AfterLossCooldown, d
 }
 
+// aiSignal возвращает текущую серию одинаковых сигналов ИИ-модуля по тикеру (MinAIConfirm).
+func (e *Engine) aiSignal(ticker string) aiSignalStreak {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if st := e.aiStreak[ticker]; st != nil {
+		return *st
+	}
+	return aiSignalStreak{}
+}
+
+// lastLossPriceFor возвращает уровень входа позиции, закрытой в последний раз по тикеру
+// В УБЫТОК (0 — убытка/уровня нет). Используется для запрета повторного входа в «падающий
+// нож», пока цена не вернулась к этому уровню (LossRecoverPct).
+func (e *Engine) lastLossPriceFor(ticker string) float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastLossPrice[ticker]
+}
+
+// setLossRecoverRecord запоминает уровень входа позиции, закрытой по тикеру в убыток.
+func (e *Engine) setLossRecoverRecord(ticker string, entryPrice float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if entryPrice > 0 {
+		e.lastLossPrice[ticker] = entryPrice
+	} else {
+		delete(e.lastLossPrice, ticker)
+	}
+}
+
 // noteOrderError учитывает ещё одну ошибку размещения заявки брокером: при
 // превышении MaxOrderErrors приостанавливает НОВЫЕ входы (защита от «тихой»
 // автопоражения при сбое подключения/недоступности маржиналки).
@@ -1207,12 +1237,20 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		FillPrice: fill, Commission: fung, Message: a.Reason}
 	var o *broker.Order
 	var err error
-	// Брокеру передаём исходную цену: 0 = рыночная заявка (ORDER_TYPE_MARKET).
+	// Брокеру передаём исходную цену: 0 = настоящая рыночная заявка (ORDER_TYPE_MARKET).
 	// a.Price (заполненный из prevPrice) используется только для леджера и комиссии.
-	// Paper-брокер не поддерживает limit=0 — ему нужна положительная цена.
+	// Умеет принимать limit=0 как маркет только Т-Инвестиции (broker.MarketOrders);
+	// paper-брокеру нужна положительная цена — ему оставляем prevPrice-лимит. Раньше тут
+	// было e.br.Name()=="tinkoff", но Name() у Т-Инвестиций возвращает «tinkoff (песочница)»/
+	// «tinkoff (боевой)» — сравнение никогда не срабатывало, и «рыночная» продажа уходила
+	// лимиткой по запомненной цене и не исполнялась на падающем рынке.
 	brPrice := a.Price
-	if market && e.br.Name() == "tinkoff" {
-		brPrice = 0
+	if market {
+		if _, ok := e.br.(broker.MarketOrders); ok {
+			brPrice = 0
+		} else {
+			brPrice = a.Price // paper: ему нужна положительная лимитка
+		}
 	}
 	if a.IsBuy {
 		o, err = e.br.Buy(a.Ticker, a.Shares, brPrice)
@@ -1233,6 +1271,14 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 			// Backoff повторных попыток защитной продажи (см. ensureProtects/protectRetryWait):
 			// отклонённую заявку не перевыставляем каждый цикл.
 			e.setProtectErr(a.Ticker)
+			// 30034 на защитную ПРОДАЖУ — «бумаг нет на счёте» даже при числящейся позиции.
+			// Сверяемся с брокером: если движок держит длинную позицию, а брокер бумаг не
+			// имеет — это фантом, и эскалация до рыночной продажи бесполезна (TGKA/FLOT 28.09:
+			// 14 отказов, позиции не выходили часами). Флаг «фантом» блокирует новые входы,
+			// снимает активные защиты и прекращает долбёжку брокера.
+			if !a.IsBuy && errIsInsufficientFunds(err) {
+				e.reconcilePhantomForRejectedProtect(a.Ticker)
+			}
 		}
 		return err
 	}

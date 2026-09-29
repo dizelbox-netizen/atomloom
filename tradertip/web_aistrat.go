@@ -25,6 +25,9 @@ import (
 //go:embed webui/ai_strategy.html
 var aiStrategyFS embed.FS
 
+//go:embed webui/ai_forecast.html
+var aiForecastFS embed.FS
+
 // SetAI подключает ИИ-модуль к дашборду (nil — JS покажет «ИИ-модуль выключен»).
 func (d *dashboard) SetAI(ai *aistrat.AIStrategy) { d.ai = ai }
 
@@ -43,6 +46,19 @@ func (d *dashboard) aiStrategyPageHandler(w http.ResponseWriter, r *http.Request
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	b, err := aiStrategyFS.ReadFile("webui/ai_strategy.html")
+	if err != nil {
+		http.Error(w, "шаблон не найден", http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write([]byte(pageWithSidebar(string(b))))
+}
+
+// aiForecastPageHandler отдаёт страницу «ИИ-прогноз» (график прогноза акции на точку
+// времени + ползунок). Оформлена как ai_strategy.html: общий сайдбар, dark-hero-шапка.
+func (d *dashboard) aiForecastPageHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	b, err := aiForecastFS.ReadFile("webui/ai_forecast.html")
 	if err != nil {
 		http.Error(w, "шаблон не найден", http.StatusInternalServerError)
 		return
@@ -395,6 +411,102 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 			}
 			resp.Forecasts[t] = f
 		}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// parseHHMM — "HH:MM" → (часы, минуты). Используется страницей «ИИ-прогноз» для приёма
+// точки времени с ползунка.
+func parseHHMM(s string) (int, int, error) {
+	hh, mm := 0, 0
+	h, err := fmt.Sscanf(strings.TrimSpace(s), "%d:%d", &hh, &mm)
+	if err != nil || h != 2 {
+		return 0, 0, fmt.Errorf("неверный формат времени %q", s)
+	}
+	if hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return 0, 0, fmt.Errorf("время вне диапазона %q", s)
+	}
+	return hh, mm, nil
+}
+
+// aiForecastAtResp — ответ /api/ai-strategy/forecast-at: реальные бары ≤ at + прогноз от at
+// до 00:00 + план точек входа/выхода, пересчитанный «на момент at». At — строковая точка
+// времени (HH:MM МСК), на которую построен прогноз (нужна заголовку и ползунку страницы).
+type aiForecastAtResp struct {
+	aiTickerForecast
+	Enabled bool   `json:"enabled"`
+	At      string `json:"at"`     // HH:MM (МСК) точки прогноза
+	MaxBar  string `json:"maxBar"` // HH:MM последнего реального бара дня (для ползунка)
+}
+
+// apiAIForecastAtHandler — JSON для страницы «ИИ-прогноз» («график прогноза акции на точку
+// времени»). Один запрос закрывает и начальное состояние (t пусто → прогноз по всем барам
+// дня, at = последний реальный бар), и каждое перемещение ползунка.
+//
+//	/api/ai-strategy/forecast-at?ticker=SBER&day=YYYY-MM-DD[&t=HH:MM]
+//
+// t — точка времени МСК, «на которую» строится прогноз: используются только бары ≤ t,
+// прогноз и точки BUY/SELL считаются от t до 00:00 (без заглядывания в будущее дня).
+func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
+	dayStr := r.URL.Query().Get("day")
+	if dayStr == "" {
+		dayStr = time.Now().Format("2006-01-02")
+	}
+	day, _ := time.Parse("2006-01-02", dayStr)
+	ticker := r.URL.Query().Get("ticker")
+
+	resp := aiForecastAtResp{Enabled: d.ai != nil, At: "", MaxBar: ""}
+	resp.aiTickerForecast = aiTickerForecast{Day: dayStr, Ticker: ticker}
+	if d.ai == nil {
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	all := d.ai.DayBars(day, ticker)
+	if len(all) == 0 {
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+	// Последний реальный бар дня — правая граница ползунка и точка at по умолчанию.
+	maxBar := all[0].Bar.Time
+	for _, b := range all {
+		if b.Bar.Time.After(maxBar) {
+			maxBar = b.Bar.Time
+		}
+	}
+	resp.MaxBar = maxBar.Format("15:04")
+
+	// Точка at из параметра t, иначе — последний бар дня (прогноз «как сейчас»).
+	at := time.Time{}
+	if tStr := r.URL.Query().Get("t"); tStr != "" {
+		if hh, mm, err := parseHHMM(tStr); err == nil {
+			at = time.Date(day.Year(), day.Month(), day.Day(), hh, mm, 0, 0, risk.MSK)
+		}
+	}
+	if at.IsZero() {
+		at = maxBar
+	}
+	resp.At = at.In(risk.MSK).Format("15:04")
+
+	resp.Forecast = d.ai.ForecastAt(day, ticker, at)
+	resp.Plan = d.ai.ForecastTradePlanAt(day, ticker, at)
+
+	// Бары дня — ВСЕ (полный день), НЕ режем по at: реальная линия цены на странице рисуется
+	// «как состоявшийся» весь известный день и НЕ перестраивается при движении ползунка.
+	// at лишь указывает, от какой точки истории строить прогноз и точки BUY/SELL — реальный
+	// график остаётся полным (для завершённого прошлого дня — всё до конца сессии, для
+	// текущего — до последнего реального бара). Имена индикаторов — один раз на тикер.
+	for _, b := range all {
+		if resp.IndN == nil && len(b.IndN) > 0 {
+			resp.IndN = b.IndN
+		}
+		resp.Bars = append(resp.Bars, aiLeanBar{
+			T:   b.Bar.Time.Format(time.RFC3339),
+			C:   b.Bar.Close,
+			Ind: b.Ind,
+		})
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }

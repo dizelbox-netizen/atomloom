@@ -214,6 +214,11 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 		if closed.PnL < 0 {
 			e.mu.Lock()
 			e.lastLoss[closed.Ticker] = t
+			// Уровень входа убыточной позиции — для запрета повторного входа в «падающий нож»,
+			// пока цена не вернулась к этому уровню (LossRecoverPct).
+			if e.cfg.AfterLossCooldown > 0 && closed.EntryPrice > 0 {
+				e.lastLossPrice[closed.Ticker] = closed.EntryPrice
+			}
 			e.mu.Unlock()
 		}
 		if e.trades != nil {
@@ -369,6 +374,12 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		// самообучения модели сохраняется (тот же день).
 		entryT = time.Date(t.Year(), t.Month(), t.Day(), 10, 0, 0, 0, t.Location())
 	}
+	// R-multiple (Van Tharp): измеряем исход в единицах начального риска, а не в
+	// процентах. R (в рублях) = дистанция стопа входа (доля цены) × цена входа × объём.
+	// e.entryStops[ticker] хранит зафиксированную при открытии позиции дистанцию стопа
+	// (устанавливается в trailStops при появлении позиции и удаляется при закрытии).
+	// Если дистанции нет (позиция принята от брокера через reconcile) — R не определён.
+	rMult := rMultiple(pnl, e.entryStops[ticker], lp.avg, lp.opened)
 	return &trades.Trade{
 		ID:         fmt.Sprintf("%s-%d", ticker, time.Now().UnixNano()),
 		Ticker:     ticker,
@@ -380,6 +391,7 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		PnL:        pnl,
 		PnLPct:     pnlPct,
 		Commission: lp.commission,
+		RMultiple:  rMult,
 		Reason:     reason,
 		Regime:     lp.entryRegime,
 		Score:      meanOf(lp.entryInd), // композит = среднее индикаторов входа
@@ -392,6 +404,22 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		Win:         pnl >= 0,
 		IsShort:     isShort,
 	}
+}
+
+// rMultiple считает результат сделки в единицах начального риска R (Van Tharp):
+// RMultiple = pnl / (entryPct × entryPrice × qty), где entryPct — дистанция стопа
+// входа (доля цены), зафиксированная при открытии позиции. R=+1 — исход равен
+// ровно начальному риску (стоп), R=-0.5 — выиграно/потеряно вдвое меньше R.
+// Возвращает 0, если начальный риск не определён (нет цены/объёма/дистанции стопа).
+func rMultiple(pnl, entryPct, entryPrice float64, qty int) float64 {
+	if entryPct <= 0 || entryPrice <= 0 || qty <= 0 {
+		return 0
+	}
+	riskR := entryPct * entryPrice * float64(qty)
+	if riskR <= 0 {
+		return 0
+	}
+	return pnl / riskR
 }
 
 // ledgerPos.resetPos обнуляет состояние позиции после полного закрытия.

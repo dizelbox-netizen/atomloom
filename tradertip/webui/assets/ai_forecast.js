@@ -16,8 +16,11 @@
 (function (global) {
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
   function fmt2(n) { return (n == null || isNaN(n)) ? "—" : Number(n).toFixed(2); }
-  // toMin — минуты с начала суток из времени бара/прогноза (ISO "…T10:53:00+03:00").
-  function toMin(t) { const h = +String(t).slice(11, 13), m = +String(t).slice(14, 16); return (isNaN(h) ? 0 : h) * 60 + (isNaN(m) ? 0 : m); }
+  // toMin — минуты с начала суток по МСК из времени бара/прогноза. Вход может приходить в
+  // разных смещениях (UTC "…T04:01:00Z" и "…T07:01:00+03:00" — один и тот же момент; сырые
+  // бары дня смешивают оба). Парсим как дату и приводим к МСК (+03:00 фикс., как unixToMskMin),
+  // иначе один и тот же бар в двух смещениях попадает в разные точки по X и линия «двоится».
+  function toMin(t) { const d = new Date(t || ""); if (isNaN(d)) return 0; const ms = d.getTime() + 3 * 3600 * 1000; return (Math.floor(ms / 3600000) % 24) * 60 + (Math.floor(ms / 60000) % 60); }
   // fmtHM — "HH:MM" из минут с начала суток.
   function fmtHM(min) { min = Math.round(min); let h = Math.floor(min / 60), m = min % 60; h = h % 24; return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0"); }
   // barTime/barClose — время и цена закрытия бара в двух формах записи: полный BarRecord
@@ -195,11 +198,15 @@
   // График создаётся ОДИН раз на тикер; при обновлении меняются только атрибуты путей
   // живого SVG, поэтому при перерисовке график НЕ исчезает, а фикс. высота контейнера
   // (.market-chart, см. CSS) не даёт таблице «прыгать».
-  function marketChart(el, ticker, day, bars, indN, forecast, plan, trades) {
+  function marketChart(el, ticker, day, bars, indN, forecast, plan, trades, opts) {
     if (!el || !bars || bars.length < 2) return;
     const NS = 'http://www.w3.org/2000/svg';
     const OPEN = 10 * 60, CLOSE = 24 * 60, W = 900, TITLE = 20, PRICE_H = 300, OSC_H = 46, GAP = 14;
-    const OCS = ['RSI14', 'MACD-hist', 'Stoch14', 'MFI14'];
+    // opts.osc — показывать ли нижние панели осцилляторов (RSI/MACD/Stoch/MFI) в зелёном.
+    // На странице «ИИ-прогноз» передают {osc:false}, чтобы график был только цена + прогноз.
+    opts = opts || {};
+    const showOsc = opts.osc !== false;
+    const OCS = showOsc ? ['RSI14', 'MACD-hist', 'Stoch14', 'MFI14'] : [];
     const H = TITLE + PRICE_H + OCS.length * (OSC_H + GAP);
     const XMIN = 56, XW = W - 18 - XMIN; // область оси X 56..W-18 (слева — метки цены)
     const clamp = m => Math.max(OPEN, Math.min(CLOSE, m));
@@ -227,15 +234,25 @@
     const pts = arr => arr.map(p => p[0].toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ');
     // Прогноз: точки с временем (для ховера) и ценой.
     const foreObj = (forecast || []).map(f => ({ x: X(toMin(f.time)), v: f.price, t: (f.time || '').slice(11, 16) }));
+    // Соединяем прогноз с последним реальным баром, НЕ ПОЗЖЕ начала прогноза (а не обязательно
+    // с концом ряда). Это нужно странице «ИИ-прогноз», где реальная линия — весь известный
+    // день, а прогноз начинается в точке ползунка at (жёлтая линия выходит из at, а не из
+    // конца дня). Для обычного графика «остаток дня» начало прогноза ≈ последний бар — lr тот же.
     if (foreObj.length && ser.length) {
-      const lr = ser[ser.length - 1];
+      let lr = ser[0];
+      for (let i = 1; i < ser.length; i++) { if (ser[i][0] <= foreObj[0].x) lr = ser[i]; else break; }
       if (Math.abs(foreObj[0].x - lr[0]) > 0.5) foreObj.unshift({ x: lr[0], v: lr[1], t: lr[2].slice(11, 16) });
     }
     const yTop = TITLE + PRICE_H + GAP;
 
     // Создаём SVG один раз на (элемент,тикер); дальше — только обновление path-атрибутов.
+    // Если же кэшированный SVG был удалён из элемента (например loadDay чистит chartBox
+    // заглушкой «загрузка…» перед перерисовкой по другой ДАТЕ — при том же тикере), его
+    // нужно пересоздать: !el.contains(mc.svg) как раз ловит «осиротевший» SVG и заставляет
+    // график обновиться, а не рисовать в отсоединённый элемент (баг: смена даты — пустой
+    // график, смена акции — работает, т.к. тикер другой и SVG пересоздаётся).
     let mc = el._mc;
-    if (!mc || mc.ticker !== ticker) {
+    if (!mc || mc.ticker !== ticker || !el.contains(mc.svg)) {
       el.innerHTML = '';
       el.style.position = 'relative';
       const svg = document.createElementNS(NS, 'svg');
@@ -293,7 +310,7 @@
       dot.setAttribute('r', '3'); dot.setAttribute('fill', '#ffd54f'); dot.setAttribute('visibility', 'hidden');
       mc.dot = dot; svg.appendChild(dot);
       // Полосы осцилляторов: рамка + подпись имени + живая полилиния.
-      OCS.forEach((name, k) => {
+      if (showOsc) OCS.forEach((name, k) => {
         const y0 = yTop + k * (OSC_H + GAP);
         const rect = document.createElementNS(NS, 'rect');
         rect.setAttribute('x', XMIN); rect.setAttribute('y', y0); rect.setAttribute('width', XW); rect.setAttribute('height', OSC_H);
@@ -314,6 +331,19 @@
       const pxLabel = text(W - 20, 0, '#e91e63', 10, 'end');
       svg.appendChild(pxLabel);
       mc.pxLine = pxLine; mc.pxLabel = pxLabel;
+      // Вертикальная ПУНКТИРНАЯ линия начала прогноза — отмечает точку, ОТКУДА строится
+      // прогноз: границу реальных баров и жёлтой кривой (позиция ползунка at). Рисуется
+      // на всю высоту ценовой области; прячется, когда прогноза нет или он начинается с
+      // самого первого бара. К позиции остаётся подпись «прогноз от HH:MM».
+      const fsLine = document.createElementNS(NS, 'line');
+      fsLine.setAttribute('y1', TITLE + 4); fsLine.setAttribute('y2', TITLE + PRICE_H);
+      fsLine.setAttribute('stroke', '#4dd0e1'); fsLine.setAttribute('stroke-width', '1');
+      fsLine.setAttribute('stroke-dasharray', '5,4'); fsLine.setAttribute('opacity', '0.9');
+      fsLine.setAttribute('visibility', 'hidden');
+      mc.foreStart = fsLine;
+      const fsLabel = text(0, TITLE + 16, '#4dd0e1', 10, 'middle');
+      fsLabel.setAttribute('visibility', 'hidden');
+      mc.foreStartLabel = fsLabel;
       // Порядок наложения: линия текущей цены, затем прогноз поверх цены; индикаторы между ними.
       svg.appendChild(mc.pxLine);
       svg.appendChild(mc.price);
@@ -321,6 +351,9 @@
       svg.appendChild(mc.ema);
       svg.appendChild(mc.fore);
       svg.appendChild(mc.markers);
+      // Линия начала прогноза и её подпись — поверх содержимого, чтобы не перекрывались ценой.
+      svg.appendChild(mc.foreStart);
+      svg.appendChild(mc.foreStartLabel);
       // Тултип значения при наведении (отдельный от SVG div-плашка).
       const tip = document.createElement('div');
       tip.style.cssText = 'position:absolute;pointer-events:none;display:none;background:#11151b;' +
@@ -364,9 +397,24 @@
       mc.pxLine.setAttribute('visibility', 'hidden');
       mc.pxLabel.setAttribute('visibility', 'hidden');
     }
-    // Осцилляторы: нормируем каждый ряд в своей панели.
+    // Вертикальная линия начала прогноза: ставим по foreObj[0] — той же опорной точке, из
+    // которой выходит жёлтая кривая (переход реальные бары → прогноз). Без прогноза прячем.
+    if (mc.foreStart && foreObj.length) {
+      const fsx = foreObj[0].x;
+      mc.foreStart.setAttribute('x1', fsx); mc.foreStart.setAttribute('x2', fsx);
+      mc.foreStart.setAttribute('visibility', 'visible');
+      if (mc.foreStartLabel) {
+        mc.foreStartLabel.setAttribute('x', fsx);
+        mc.foreStartLabel.textContent = 'прогноз от ' + (foreObj[0].t || '');
+        mc.foreStartLabel.setAttribute('visibility', 'visible');
+      }
+    } else if (mc.foreStart) {
+      mc.foreStart.setAttribute('visibility', 'hidden');
+      if (mc.foreStartLabel) mc.foreStartLabel.setAttribute('visibility', 'hidden');
+    }
+    // Осцилляторы: нормируем каждый ряд в своей панели (панели отсутствуют, если showOsc=false).
     const hoverOsc = [];
-    OCS.forEach((name, k) => {
+    if (showOsc) OCS.forEach((name, k) => {
       const p = mc.osc[name], i = idx[name];
       const y0 = yTop + k * (OSC_H + GAP);
       let lo = Infinity, hi = -Infinity, arr = [];
@@ -382,6 +430,7 @@
       p.setAttribute('points', arr.map(pt => pt[0].toFixed(1) + ',' + YY(pt[1]).toFixed(1)).join(' '));
       arr.forEach(pt => hoverOsc.push({ x: pt[0], y: YY(pt[1]), t: pt[2].slice(11, 16), v: pt[1], name: name }));
     });
+    mc.hoverOsc = showOsc ? hoverOsc : [];
     // Точки стратегии «ИИ-прогноз» на прогнозной кривой остатка дня. Важно: метки
     // показываем по РЕАЛЬНОЙ СДЕЛКЕ, а не по леге позиции (вход/выход), чтобы зелёная
     // «покупка» ВСЕГДА была ниже красной «продажи»:
@@ -442,7 +491,6 @@
     // Данные для ховера (координаты уже в viewBox-единицах, масштабируются браузером).
     mc.hoverPrice = ser.map(s => ({ x: s[0], y: Y(s[1]), t: s[2].slice(11, 16), v: s[1] }));
     mc.hoverFore = foreObj.map(o => ({ x: o.x, y: Y(o.v), t: o.t, v: o.v, isFore: true }));
-    mc.hoverOsc = hoverOsc;
   }
 
   // onMarketMove — показ значения (время · цена, в т.ч. на прогнозе) при наведении на график.

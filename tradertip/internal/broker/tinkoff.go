@@ -186,6 +186,11 @@ func (t *Tinkoff) Name() string {
 // а не с песочницей. Используется при выборе источника данных по умолчанию.
 func (t *Tinkoff) Live() bool { return !t.sandbox }
 
+// MarketOrderSupported — Т-Инвестиции (песочница и бой) принимают цену 0 как рыночную
+// заявку (ORDER_TYPE_MARKET, см. trade(): limit<=0 → MARKET). Поэтому движок отправляет
+// настоящий рыночный выход ценой 0, а не лимиткой по запомненной цене.
+func (t *Tinkoff) MarketOrderSupported() bool { return true }
+
 // waitRateLimit сериализует рыночные запросы к API под контроль RPS
 // (token bucket). nil-лимитер — без ограничения.
 func (t *Tinkoff) waitRateLimit(ctx context.Context) error {

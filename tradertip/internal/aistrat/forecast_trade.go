@@ -2,6 +2,7 @@ package aistrat
 
 import (
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -20,6 +21,12 @@ type ForecastTradePoint struct {
 	Kind   string  `json:"kind"`   // "entry" (вход) | "exit" (выход)
 }
 
+// ft — точка прогнозной кривой для поиска свингов (цена закрытия + время).
+type ft struct {
+	close float64
+	t     string
+}
+
 // ForecastTradePlan — план внутридневной сделки по прогнозной кривой ИИ-сети.
 type ForecastTradePlan struct {
 	Signal    string               `json:"signal"`           // BUY | SELL | HOLD
@@ -35,11 +42,60 @@ type ForecastTradePlan struct {
 // ниже которой сетуп ИИ-прогноза не считаем прибыльным (доля цены, ~0.4%).
 const minRoundTripPct = 0.004
 
-// fpair — одна найденная прибыльная кругосветка на прогнозной кривой.
-type fpair struct {
-	ei, xi int     // индексы входа/выхода в массиве прогнозных точек
-	side   string  // "BUY" (вход в дне) | "SELL" (вход в верху)
-	ret    float64 // ожидаемая доходность (доля)
+// flatTol — толерантность «одинаковых по уровню» баров плоского дна/вершины (доля цены):
+// бары в пределах ±flatTol от уровня экстремума считаем одним уровнем. Нужна, чтобы точку
+// покупки ставить в САМЫЙ РАННИЙ бар плоского дна, а не в одиночный минимум: в плоской
+// впадине вход раньше по времени при той же (самой низкой) цене — больше прибыли, чем
+// маркер на последнем баре плато.
+const flatTol = 0.0008
+
+// flatBottom — плоский диапазон баров вокруг локального минимума i: сплошные бары, чьи
+// цены лежат в пределах ±flatTol от уровня дна (одинаково низкие). Возвращает индекс
+// САМОГО РАННЕГО бара диапазона (самую левую точку плато) и уровень дна (минимум закрытий
+// по диапазону). Точка покупки в самом раннем баре диапазона даёт ту же самую низкую цену,
+// но раньше, чем одиночный экстремум.
+func flatBottom(pts []ft, i int) (int, float64) {
+	lvl := pts[i].close
+	tol := math.Max(lvl*flatTol, 1e-9)
+	mn := lvl
+	lo, hi := i, i
+	for lo-1 >= 0 && math.Abs(pts[lo-1].close-lvl) <= tol {
+		lo--
+		if pts[lo].close < mn {
+			mn = pts[lo].close
+		}
+	}
+	for hi+1 < len(pts) && math.Abs(pts[hi+1].close-lvl) <= tol {
+		hi++
+		if pts[hi].close < mn {
+			mn = pts[hi].close
+		}
+	}
+	return lo, mn
+}
+
+// flatTop — зеркало flatBottom для локального максимума: плоский диапазон баров в пределах
+// ±flatTol от уровня вершины (одинаково высокие). Возвращает индекс САМОГО РАННЕГО бара
+// плато и уровень вершины (максимум закрытий по диапазону) — самая ранняя продажа по той же
+// самой высокой цене.
+func flatTop(pts []ft, i int) (int, float64) {
+	lvl := pts[i].close
+	tol := math.Max(lvl*flatTol, 1e-9)
+	mx := lvl
+	lo, hi := i, i
+	for lo-1 >= 0 && math.Abs(pts[lo-1].close-lvl) <= tol {
+		lo--
+		if pts[lo].close > mx {
+			mx = pts[lo].close
+		}
+	}
+	for hi+1 < len(pts) && math.Abs(pts[hi+1].close-lvl) <= tol {
+		hi++
+		if pts[hi].close > mx {
+			mx = pts[hi].close
+		}
+	}
+	return lo, mx
 }
 
 // ForecastTradePlan строит план внутридневных точек по прогнозной кривой остатка дня.
@@ -54,13 +110,39 @@ func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTr
 	return mergePlans(forecastTradePlanFrom(s.Forecast(day, ticker)), s.ReversalPlan(day, ticker))
 }
 
+// ForecastTradePlanAt — план внутридневных точек входа/выхода «на момент at»: строится по
+// прогнозной кривой ForecastAt (только бары ≤ at) и live-развороту ReversalPlanAt в точку at.
+// Нулевой at совпадает с ForecastTradePlan. Используется страницей «ИИ-прогноз» для ползунка —
+// при перемещении на время T пересчитываются потенциальные точки покупки/продажи так, как
+// их увидел бы алгоритм ровно в ту минуту.
+func (s *AIStrategy) ForecastTradePlanAt(day time.Time, ticker string, at time.Time) *ForecastTradePlan {
+	return mergePlans(forecastTradePlanFrom(s.ForecastAt(day, ticker, at)), s.ReversalPlanAt(day, ticker, at))
+}
+
 // ReversalPlan — live-разворотный сетуп по реальным барам текущего дня (см. reversal.go).
 // Возвращает план с Signal=BUY/SELL, если в «сейчас» детектирован внутридневный разворот
 // тренда с прибыльной целью, иначе nil (фильтр молчит, план кроет только прогнозная кривая).
+// Это синоним ReversalPlanAt с нулевой точкой отсечки (по всем барам дня).
 func (s *AIStrategy) ReversalPlan(day time.Time, ticker string) *ForecastTradePlan {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	bars := s.DayBars(day, ticker)
+	s.forecastMu.RLock()
+	defer s.forecastMu.RUnlock()
+	return s.reversalPlanLocked(s.DayBars(day, ticker), day, ticker)
+}
+
+// ReversalPlanAt — live-разворотный сетуп «на момент at» (cм. ReversalPlan): разворот
+// детектируется по барам дня ≤ at, т.е. по состоянию рынка ровно в точку at. Нужен странице
+// «ИИ-прогноз» вместе с ForecastAt для пересчёта прогноза по ползунку без «подглядывания»
+// в будущие бары дня.
+func (s *AIStrategy) ReversalPlanAt(day time.Time, ticker string, at time.Time) *ForecastTradePlan {
+	s.forecastMu.RLock()
+	defer s.forecastMu.RUnlock()
+	return s.reversalPlanLocked(barsAtOrBefore(s.DayBars(day, ticker), at.In(mskZone)), day, ticker)
+}
+
+// reversalPlanLocked — тело ReversalPlan/ReversalPlanAt на уже срезанных барах (RLock
+// сам-загда удерживается вызывающим).
+func (s *AIStrategy) reversalPlanLocked(bars []BarRecord, day time.Time, ticker string) *ForecastTradePlan {
+	day = day.In(mskZone)
 	if len(bars) == 0 {
 		return nil
 	}
@@ -126,17 +208,22 @@ func mergePlans(forecast, rev *ForecastTradePlan) *ForecastTradePlan {
 	return forecast
 }
 
-// forecastTradePlanFrom — чистая логика поиска внутридневных точек по прогнозной кривой
+// forecastTradePlanFrom — чистая логика поиска внутридневных пар по прогнозной кривой
 // (выделена из ForecastTradePlan для тестируемости без нейросети).
+//
+// Строит строго ЧЕРЕДУЮЩУЮСЯ непересекающуюся цепочку «покупка→продажа» по прогнозной
+// кривой через optimalPairs (та же разметка, что и в датасете):
+//
+//	BUY(минимум) → SELL(максимум) → BUY(минимум) → SELL(максимум) → …
+//
+// Вход — локальный МИНИМУМ цены, выход — последующий локальный МАКСИМУМ; пары идут строго
+// по времени без перекрытий, суммарная прибыль максимизируется. Так на графике нет
+// «нескольких точек входа подряд»: после каждой покупки идёт продажа, и наоборот.
 func forecastTradePlanFrom(fc []ForecastPoint) *ForecastTradePlan {
 	if len(fc) < 4 {
 		return nil
 	}
 
-	type ft struct {
-		close float64
-		t     string
-	}
 	n := len(fc)
 	pts := make([]ft, n)
 	for i, f := range fc {
@@ -166,93 +253,83 @@ func forecastTradePlanFrom(fc []ForecastPoint) *ForecastTradePlan {
 		return true
 	}
 
-	// Собираем все прибыльные кругосветки обоих направлений.
-	var pairs []fpair
-	collect := func(side string) {
-		for i := 1; i < n-1; i++ {
-			entry := (side == "BUY" && isMin(i)) || (side == "SELL" && isMax(i))
-			if !entry {
-				continue
+	// Кандидаты пар прямо на прогнозной кривой: вход — локальный минимум (минимальная
+	// цена свинга), выход — локальный максимум. Точку ставим в САМЫЙ РАННИЙ бар плоского
+	// диапазона «одинаковых по уровню» баров вокруг экстремума (±flatTol): в плоском дне
+	// покупка по той же самой низкой цене, но раньше по времени; в плоской вершине —
+	// самая ранняя продажа по той же самой высокой цене. Так маркеры не прыгают на
+	// последний бар плато и вход/выход ловит больший ход. optimalPairs сам отбирает
+	// чередующуюся цепочку с макс. суммарной прибылью и порогом minRoundTripPct на пару.
+	var buys, sells []LabeledBar
+	lastBuyStart, lastSellStart := -1, -1
+	for i := 0; i < n; i++ {
+		if isMin(i) {
+			k, lvl := flatBottom(pts, i)
+			if k == lastBuyStart {
+				continue // тот же плоский минимум — не плодим дубликаты
 			}
-			best, br := -1, 0.0
-			for j := i + 1; j < n; j++ {
-				cond := (side == "BUY" && isMax(j)) || (side == "SELL" && isMin(j))
-				if !cond {
-					continue
-				}
-				var r float64
-				if side == "BUY" {
-					r = pts[j].close/pts[i].close - 1
-				} else {
-					r = pts[i].close/pts[j].close - 1
-				}
-				if r > br {
-					br, best = r, j
-				}
+			lastBuyStart = k
+			t, _ := time.Parse(time.RFC3339, pts[k].t)
+			base := Bar{Time: t, Low: lvl, High: lvl, Close: lvl}
+			buys = append(buys, LabeledBar{BarRecord: BarRecord{Bar: base}})
+		}
+		if isMax(i) {
+			k, lvl := flatTop(pts, i)
+			if k == lastSellStart {
+				continue // тот же плоский максимум — не плодим дубликаты
 			}
-			if best >= 0 && br >= minRoundTripPct {
-				pairs = append(pairs, fpair{ei: i, xi: best, side: side, ret: br})
-			}
+			lastSellStart = k
+			t, _ := time.Parse(time.RFC3339, pts[k].t)
+			base := Bar{Time: t, Low: lvl, High: lvl, Close: lvl}
+			sells = append(sells, LabeledBar{BarRecord: BarRecord{Bar: base}})
 		}
 	}
-	collect("BUY")
-	collect("SELL")
-	if len(pairs) == 0 {
+	// Потолок пар на графике — 5 (вход+выход × 5 точек); минимальная прибыль пары — minRoundTripPct.
+	chain := optimalPairs(buys, sells, 5, minRoundTripPct*100)
+	if len(chain) == 0 {
 		return &ForecastTradePlan{Signal: "HOLD", Score: 0}
 	}
 
-	// Лучший сетуп по доходности; при равенстве отдаём предпочтение BUY (не пере-шортить).
-	best := pairs[0]
-	for _, p := range pairs[1:] {
-		if p.ret > best.ret+1e-9 || (p.ret == best.ret && p.side == "BUY") {
-			best = p
+	// Точки отрисовки: все с Action=BUY (направление длинной цепочки), а вход/выход различает
+	// Kind — «entry» (зелёная покупка в минимуме) / «exit» (красная продажа в максимуме).
+	// Рендер marketChart различает маркер именно по связке (action, kind): BUY&entry — покупка,
+	// BUY&exit — продажа; а для шорт-сетапов ReversalPlan Action=SELL и та же связка даёт
+	// покупку внизу/продажу вверху. Поэтому Action у всех точек плана держим однонаправленным.
+	points := make([]ForecastTradePoint, 0, len(chain))
+	totalRet := 0.0
+	for k, lb := range chain {
+		var kind string
+		price := lb.Bar.Low
+		if k%2 == 0 {
+			kind = "entry"
+		} else {
+			kind = "exit"
+			price = lb.Bar.High
+			totalRet += lb.Bar.High/chain[k-1].Bar.Low - 1
 		}
+		points = append(points, ForecastTradePoint{
+			Time: lb.Bar.Time.Format(time.RFC3339), Price: price, Action: "BUY", Kind: kind,
+		})
 	}
 
-	retPct := best.ret * 100
-	score := best.ret / 0.012
+	retPct := totalRet * 100
+	score := totalRet / 0.012
 	if score > 0.9 {
 		score = 0.9
 	}
 	if score < 0.05 {
 		score = 0.05
 	}
-
-	// Точки: выбранный сетап плюс остальные прибыльные пары того же направления (до 5).
-	type fpt struct {
-		ei, xi int
-		ret    float64
-	}
-	var sameSide []fpt
-	for _, p := range pairs {
-		if p.side == best.side {
-			sameSide = append(sameSide, fpt{p.ei, p.xi, p.ret})
-		}
-	}
-	limit := len(sameSide)
-	if limit > 5 {
-		limit = 5
-	}
-	points := make([]ForecastTradePoint, 0, limit*2)
-	for k := 0; k < limit; k++ {
-		e, x := sameSide[k].ei, sameSide[k].xi
-		points = append(points,
-			ForecastTradePoint{Time: pts[e].t, Price: pts[e].close, Action: best.side, Kind: "entry"},
-			ForecastTradePoint{Time: pts[x].t, Price: pts[x].close, Action: best.side, Kind: "exit"},
-		)
-	}
-
-	entryT := pts[best.ei].t[11:16]
-	exitT := pts[best.xi].t[11:16]
-	reason := fmt.Sprintf("ИИ-прогноз: %s %.2f%% (%s → %s)", best.side, retPct, entryT, exitT)
+	reason := fmt.Sprintf("ИИ-прогноз: %d пар покупка→продажа, суммарно ≈ %.2f%%",
+		len(points)/2, retPct)
 
 	return &ForecastTradePlan{
-		Signal:    best.side,
+		Signal:    "BUY", // цепочка всегда начинается с покупки в минимуме
 		Score:     score,
 		ReturnPct: retPct,
 		Reason:    reason,
-		Entry:     ForecastTradePoint{Time: pts[best.ei].t, Price: pts[best.ei].close, Action: best.side, Kind: "entry"},
-		Exit:      ForecastTradePoint{Time: pts[best.xi].t, Price: pts[best.xi].close, Action: best.side, Kind: "exit"},
+		Entry:     points[0],
+		Exit:      points[1],
 		Points:    points,
 	}
 }

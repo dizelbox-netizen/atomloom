@@ -53,6 +53,14 @@ type AIStrategy struct {
 	// и его подмена (refreshShapes) идут часто и не должны блокировать рекомендации.
 	shapesLock sync.RWMutex
 
+	// forecastMu — мьютекс ПРОГНОЗНОГО состояния (fnet + recs). Прогнозные чтения
+	// (ForecastAt/ReversalPlanAt/ForecastTradePlan* — страницы /ai-strategy и /ai-forecast)
+	// берут forecastMu.RLock(), НЕ s.mu: тяжёлое фоновое переобучение модели (TrainBackfill,
+	// стартовая сверка) долго держит s.mu.Lock, но прогнозное состояние не трогает — без этого
+	// страницы «ИИ-прогноз»/«ИИ-модуль» висели бы на «загрузка…» всё время обучения. Писатели
+	// fnet и recs берут forecastMu.Lock (коротко), соблюдая порядок s.mu → forecastMu.
+	forecastMu sync.RWMutex
+
 	mu sync.RWMutex
 	// последний бар на тикер (нужен как prev для признаков).
 	last map[string]*BarRecord
@@ -259,7 +267,11 @@ func (s *AIStrategy) recommendFrom(rec BarRecord) *Recommendation {
 		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
 		Trained: s.mdl.Trained(), Probs: pred.Probs,
 	}
+	// recs читаются прогнозом (ForecastAt — якорь гладкого прогноза) под forecastMu.RLock,
+	// поэтому запись держим под forecastMu.Lock (кратко, уже под s.mu).
+	s.forecastMu.Lock()
 	s.recs[rec.Ticker] = recM
+	s.forecastMu.Unlock()
 	s.mu.Unlock()
 	return &recM
 }
@@ -331,7 +343,9 @@ func (s *AIStrategy) Open() {
 	if s.fnet != nil && s.fnet.load(fp) == nil {
 		s.log("[aistrat] нейросеть прогноза загружена из " + fp)
 	} else {
+		s.forecastMu.Lock()
 		s.fnet = nil
+		s.forecastMu.Unlock()
 		s.log("[aistrat] нейросеть прогноза не обучена — прогноз дня гладкий (" + fp + ")")
 	}
 	// Калибровка смещения прогноза (walk-forward самообучение) — если есть, живой
@@ -397,7 +411,10 @@ func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, s
 		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
 		Trained: s.mdl.Trained(), Probs: pred.Probs,
 	}
+	// recs читаются прогнозом под forecastMu.RLock — запись под forecastMu.Lock (см. выше).
+	s.forecastMu.Lock()
 	s.recs[ticker] = recM
+	s.forecastMu.Unlock()
 	s.mu.Unlock()
 	return &recM
 }
@@ -607,20 +624,17 @@ func (s *AIStrategy) AvailableDays(ticker string) []string {
 // чтобы нарисовать линию цены за день, даже когда за этот день нет ни одной
 // размеченной точки BUY/SELL (тогда DayPoints пуст, а данные в raw есть).
 func (s *AIStrategy) DayBars(day time.Time, ticker string) []BarRecord {
+	if ticker != "" {
+		// Быстрый путь: читаем/разбираем только файл нужного тикера. getDayData ради
+		// одного тикера разбирает ВЕСЬ день (112 файлов, десятки МБ) — холодное чтение
+		// даты ~2 с «вешало» загрузку графика ИИ-прогноз. Здесь ReadFile одного файла.
+		return s.rec.getTickerDayData(day, ticker)
+	}
 	data, err := s.rec.getDayData(day)
 	if err != nil {
 		return nil
 	}
-	if ticker == "" {
-		return data
-	}
-	out := data[:0]
-	for _, b := range data {
-		if b.Ticker == ticker {
-			out = append(out, b)
-		}
-	}
-	return out
+	return data
 }
 
 // labelDay размечает день по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным

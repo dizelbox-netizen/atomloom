@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -52,6 +53,39 @@ func TestEnsureProtectsSkipsPartiallyFilledCover(t *testing.T) {
 	orders := e.Orders()
 	if len(orders) != 1 || orders[0].Status != statusPartial {
 		t.Fatalf("защита не должна дублироваться: %+v", orders)
+	}
+}
+
+// TestEnsureProtectsSkipsWhenExitSellWorking — по бумаге уже «висит» ОБЫЧНАЯ незаполненная
+// продажа (выход из позиции), а в леджере позиция ещё длинная. ensureProtects НЕ должен
+// выставлять поверх неё защиту: две продажи одной позиции резервируют одни и те же бумаги,
+// и брокер отклоняет вторую кодом 30034 (TRNFP и др. — куча заявок на продажу + отказы).
+func TestEnsureProtectsSkipsWhenExitSellWorking(t *testing.T) {
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015},
+		&broker.Tinkoff{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["TRNFP"] = &ledgerPos{qty: 100, avg: 100}
+	// Незаполненный обычный выход-продажа (не защита): позиция ещё длинная, продажа ждёт филла.
+	e.mu.Lock()
+	e.nextOrdID++
+	e.pending = append(e.pending, &PendingOrder{
+		ID: "exit1", Ticker: "TRNFP", IsBuy: false, Shares: 100, Price: 101, OrderID: "exit-oid",
+		Status: statusWorking, Updated: time.Now(),
+	})
+	e.mu.Unlock()
+
+	e.ensureProtects()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	protects := 0
+	for _, p := range e.pending {
+		if p.Protect && p.Ticker == "TRNFP" &&
+			(p.Status == statusWorking || p.Status == statusPartial) {
+			protects++
+		}
+	}
+	if protects != 0 {
+		t.Fatalf("защита продублирована поверх висящего выхода: %d защит(ы), ждали 0", protects)
 	}
 }
 
@@ -163,5 +197,201 @@ func TestProtectErrWarnThrottled(t *testing.T) {
 	e.mu.Unlock()
 	if hasStreak || hasWarned {
 		t.Fatal("clearProtectErr должен сбросить и счётчик, и флаг предупреждения")
+	}
+}
+
+// tinkoffFakeBroker — фейковый брокер, прикидывающийся Т-Инвестициями (поддерживает
+// рыночные заявки), чтобы рыночная цена 0 реально доходила до Sell (place отдаёт брокеру
+// brPrice=0 только брокеру с broker.MarketOrders), и запоминающий последнюю цену,
+// переданную в Sell.
+type tinkoffFakeBroker struct {
+	fakeBroker
+	lastSellPrice float64
+	sellCalls     int
+}
+
+func (t *tinkoffFakeBroker) Name() string { return "tinkoff (песочница)" }
+
+func (t *tinkoffFakeBroker) MarketOrderSupported() bool { return true }
+
+func (t *tinkoffFakeBroker) Sell(ticker string, shares int, price float64) (*broker.Order, error) {
+	t.sellCalls++
+	t.lastSellPrice = price
+	return t.fakeBroker.Sell(ticker, shares, price)
+}
+
+// TestProtectEscalatesToMarketSell — если лимитная защитная продажа отклоняется брокером
+// protectMarketFallbackN раз подряд (напр. песочница, код 30034 — «недостаточно средств»),
+// следующая попытка выставляется РЫНОЧНОЙ продажей (цена=0), чтобы прибыльная позиция не
+// «зависала» и не скатывалась в убыток (DATA 25.09: защитный тейк +1.8% отклонялся весь
+// день → −1.55%).
+func TestProtectEscalatesToMarketSell(t *testing.T) {
+	fb := &tinkoffFakeBroker{fakeBroker: fakeBroker{sellErr: errors.New("rpc error: 30034 недостаточно средств")}}
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["DATA"] = &ledgerPos{qty: 195, avg: 87.46}
+	e.prevPrice["DATA"] = 89.0
+	// Сессию фиксируем «открыта»: рыночная эскалация шлётся только в торговую сессию
+	// (иначе тест зависел бы от времени суток, когда запущен).
+	e.sessionOpen = func() bool { return true }
+
+	// Первые N отклонений — ЛИМИТНАЯ (цена > 0) защита: каждая неудача копит серию.
+	for i := 0; i < protectMarketFallbackN; i++ {
+		e.placeProtect("DATA", 87.46)
+		if fb.lastSellPrice <= 0 {
+			t.Fatalf("попытка %d: до порога защита должна быть лимитной (цена>0), got %.2f", i+1, fb.lastSellPrice)
+		}
+	}
+	if got := e.protectStreakCount("DATA"); got < protectMarketFallbackN {
+		t.Fatalf("серия отклонений = %d, ожидали ≥ %d", got, protectMarketFallbackN)
+	}
+
+	// Снимаем блокировку брокера — следующая попытка уходит в РЫНОК (цена=0).
+	fb.sellErr = nil
+	e.placeProtect("DATA", 87.46)
+	if fb.lastSellPrice != 0 {
+		t.Fatalf("после %d отклонений защита должна выставиться РЫНОЧНОЙ (цена=0), got %.2f", protectMarketFallbackN, fb.lastSellPrice)
+	}
+	// После успеха серия сбрасывается — следующая обычная попытка снова лимитная.
+	if got := e.protectStreakCount("DATA"); got != 0 {
+		t.Fatalf("после успешного размещения серия должна сброситься, got %d", got)
+	}
+}
+
+// TestPlaceProtectSkipsDuplicateWhenCovered — жёсткий анти-дубль: если по тикеру уже стоит
+// активная защитная лимитная продажа, покрывающая текущую позицию, — вторая не выставляется
+// ни при каких условиях. Иначе брокер отклоняет её как дубликат (30057), а зависшая защита
+// резервирует бумаги и все последующие продажи упираются в 30034 (FLOT/TGKA 28.09).
+func TestPlaceProtectSkipsDuplicateWhenCovered(t *testing.T) {
+	b := &fakeBroker{}
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, b,
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["SBER"] = &ledgerPos{qty: 100, avg: 100}
+	protectOrder(e, "SBER") // активная защита на 100 шт покрывает позицию целиком
+
+	before := b.sells
+	e.placeProtect("SBER", 100)
+	if b.sells != before {
+		t.Fatalf("защита продублировалась: sells=%d (было %d)", b.sells, before)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n := len(e.pending); n != 1 {
+		t.Fatalf("pending = %d, want 1 (защита не должна дублироваться)", n)
+	}
+}
+
+// TestPlaceProtectAllowsTopUp — анти-дубль не мешает ДОбить защиту, когда позиция выросла
+// сверх объёма уже стоящей защитной заявки (остаток лёгкой продажи покрывает не всё).
+func TestPlaceProtectAllowsTopUp(t *testing.T) {
+	b := &fakeBroker{}
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, b,
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["SBER"] = &ledgerPos{qty: 150, avg: 100}
+	p := protectOrder(e, "SBER") // активная защита только на 100 шт
+	e.mu.Lock()
+	p.Shares = 100
+	e.mu.Unlock()
+
+	before := b.sells
+	e.placeProtect("SBER", 100)
+	if b.sells == before {
+		t.Fatalf("защита на остаток (150>100) не должна пропускаться: sells=%d", b.sells)
+	}
+}
+
+// TestProtectEscalationSkipsWhenSessionClosed — рыночную эскалацию застрявшего выхода не
+// шлём вне торговой сессии (наблюдали в 20:57+ — бессмысленные 30034 на «рыночная продажа
+// после N отклонений» вплоть до 22:45). Сессия «закрыта» → эскалация не доходит до посылки.
+func TestProtectEscalationSkipsWhenSessionClosed(t *testing.T) {
+	fb := &tinkoffFakeBroker{fakeBroker: fakeBroker{sellErr: errors.New("rpc error: 30034 недостаточно средств")}}
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["DATA"] = &ledgerPos{qty: 195, avg: 87.46}
+	e.prevPrice["DATA"] = 89.0
+	e.sessionOpen = func() bool { return false } // торговая сессия закрыта
+
+	// Накопили порог эскалации на лимитных попытках (до цели они блокируются сессией нельзя —
+	// эскалация наступает только на market-ветке, а лимитные идут как обычно).
+	for i := 0; i < protectMarketFallbackN; i++ {
+		e.placeProtect("DATA", 87.46)
+	}
+	before := fb.sellCalls
+	// Серию набираем вручную, чтобы выйти на именно рыночную ветку.
+	e.mu.Lock()
+	e.protectStreak["DATA"] = protectMarketFallbackN + 1
+	e.mu.Unlock()
+
+	// Брокер свободен — без гейта сессии защита ушла бы в РЫНОК; с гейтом — не шлём вовсе.
+	fb.sellErr = nil
+	e.placeProtect("DATA", 87.46)
+	if fb.sellCalls != before {
+		t.Fatalf("эскалация отправлена вне сессии: sellCalls=%d (было %d), lastPrice=%.2f",
+			fb.sellCalls, before, fb.lastSellPrice)
+	}
+}
+
+// TestReconcilePhantomOnRejectedProtect — защитная ПРОДАЖА отклонена 30034, а брокер бумаг
+// не держит вовсе (движок числит позицию — «фантом»): тикер помечается, активные защиты
+// снимаются, счётчики эскалации сбрасываются. Дальше входы по тикеру блокируются, пока
+// расхождение не рассосётся.
+func TestReconcilePhantomOnRejectedProtect(t *testing.T) {
+	fb := &fakeBroker{positions: nil} // брокер не держит бумаги вообще
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["TGKA"] = &ledgerPos{qty: 1_000, avg: 0.1}
+	e.mu.Lock()
+	e.protectStreak["TGKA"] = 8
+	e.protectErr["TGKA"] = time.Now()
+	e.mu.Unlock()
+	protectOrder(e, "TGKA")
+
+	e.reconcilePhantomForRejectedProtect("TGKA")
+
+	if !e.phantomBlocked("TGKA") {
+		t.Fatal("TGKA должен быть помечен фантомом (брокер бумаг не держит)")
+	}
+	// Backoff (protectErr) сохраняем: фантом-флаг и так не даёт ставить защиту повторно,
+	// а счётчик защищает от повторных попыток в том же окне, если расхождение рассосётся.
+	if e.protectErrAt("TGKA").IsZero() {
+		t.Fatal("backoff защитной продажи должен сохраняться при фантоме")
+	}
+	e.mu.Lock()
+	dead := false
+	for _, p := range e.pending {
+		if p.Ticker == "TGKA" && p.Status == statusCanceled {
+			dead = true
+		}
+	}
+	e.mu.Unlock()
+	if !dead {
+		t.Fatal("активная защитная продажа по фантому должна быть снята")
+	}
+
+	// Расхождение рассосалось: леджер опустел → флаг снимается, входы разблокированы.
+	e.mu.Lock()
+	delete(e.ledger, "TGKA")
+	e.mu.Unlock()
+	e.reconcilePhantom("TGKA")
+	if e.phantomBlocked("TGKA") {
+		t.Fatal("флаг фантома должен сняться после исчезновения позиции")
+	}
+}
+
+// TestReconcilePhantomKeepsRealPosition — если брокер бумаги ДЕРЖИТ (helffffd>0), отклонение
+// 30034 — это не фантом (бумаги временно зарезервированы), и флаг не выставляется: остаётся
+// обычный backoff-цикл эскалации.
+func TestReconcilePhantomKeepsRealPosition(t *testing.T) {
+	fb := &fakeBroker{positions: []broker.Position{{Ticker: "SBER", Qty: 100, AvgPrice: 100}}}
+	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e.ledger["SBER"] = &ledgerPos{qty: 100, avg: 100}
+	e.mu.Lock()
+	e.protectStreak["SBER"] = 5
+	e.mu.Unlock()
+
+	e.reconcilePhantomForRejectedProtect("SBER")
+	if e.phantomBlocked("SBER") {
+		t.Fatal("брокер держит бумаги — это не фантом, флаг не должен выставиться")
 	}
 }

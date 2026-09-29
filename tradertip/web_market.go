@@ -142,6 +142,9 @@ type marketResp struct {
 	TopBuy    string         `json:"topBuy,omitempty"`
 	TopSell   string         `json:"topSell,omitempty"`
 	Prep      []prepResp     `json:"prep"`
+	// Observed — рекомендации «слоя наблюдения» (trade execution layer): движок ведёт их,
+	// но заявки ещё НЕ созданы — ждут подтверждения (--exec-confirm циклов + --exec-hold).
+	Observed []obsInfo `json:"observed,omitempty"`
 }
 
 func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +239,11 @@ func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {
 		}
 	}
 	resp.Prep = prepList(quotes, free, eng, time.Now())
+	// Рекомендации «слоя наблюдения»: заявки по ним ещё не созданы — движок ведёт их
+	// и исполнит после подтверждения. Показываем, чтобы было видно, что «в работе».
+	if eng != nil {
+		resp.Observed = eng.observedSnapshot(time.Now())
+	}
 	return resp
 }
 

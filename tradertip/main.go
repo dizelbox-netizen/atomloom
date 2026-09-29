@@ -48,12 +48,96 @@ import (
 )
 
 const (
-	// ANSI-цвета для сигналов.
-	colorGreen  = "\033[32m"
-	colorRed    = "\033[31m"
-	colorYellow = "\033[33m"
-	colorReset  = "\033[0m"
+	// ANSI-цвета для сигналов и цветной таблицы стартовой конфигурации.
+	colorGreen   = "\033[32m"
+	colorRed     = "\033[31m"
+	colorYellow  = "\033[33m"
+	colorBlue    = "\033[34m"
+	colorMagenta = "\033[35m"
+	colorCyan    = "\033[36m"
+	colorDim     = "\033[2m"
+	colorBold    = "\033[1m"
+	colorReset   = "\033[0m"
+
+	// Палитра в стиле Claude Code: приглушённая, для карточек стартовой конфигурации.
+	colorMuted  = "\033[90m" // тусклый серый текст (метки, пути)
+	colorText   = "\033[37m" // основной текст значений
+	colorAccent = "\033[36m" // акцент (заголовки секций)
+	colorGood   = "\033[32m" // включено/позитивно
+	colorWarn   = "\033[33m" // частично/предупреждение
+	colorBad    = "\033[31m" // критично
 )
+
+// cfgRow — строка цветной таблицы параметров запуска: метка, значение и ANSI-цвет значения
+// (пустой — обычный цвет). Метки не красятся — по ним идёт выравнивание колонки.
+type cfgRow struct {
+	label string
+	val   string
+	color string
+}
+
+// cfgBool — подпись значения-переключателя в стиле Claude Code: «вкл» зелёным, «выкл» серым.
+func cfgBool(on bool) string {
+	if on {
+		return colorGood + "вкл" + colorReset
+	}
+	return colorMuted + "выкл" + colorReset
+}
+
+// printCfg печатает одну карточку параметров в стиле Claude Code: открытая аккуратная
+// рамка `┌─ … │ … └─`, заголовок приглушённым акцентом, строки колонкой «метка → значение»
+// с выравниванием по самой длинной метке. Значения раскрашены приглушённо (зелёный —
+// включено, серый — выключено/пути, жёлтый — частично/предупреждение, обычный — числа).
+func printCfg(title string, rows []cfgRow) {
+	w := 0
+	for i := range rows {
+		if l := len(rows[i].label); l > w {
+			w = l
+		}
+	}
+	fmt.Printf("  %s┌%s %s%s%s\n", colorDim, colorReset, colorAccent, title, colorReset)
+	for i := range rows {
+		r := rows[i]
+		col := r.color
+		if col != "" && !strings.HasPrefix(col, "\033") {
+			col = clr(col) // семантическое имя ("good"/"muted"/…) → ANSI
+		}
+		if col == "" {
+			col = colorText
+		}
+		fmt.Printf("  %s│%s  %s%-*s%s  %s%s%s\n",
+			colorDim, colorReset,
+			colorBold, w, r.label, colorReset,
+			col, r.val, colorReset)
+	}
+	fmt.Printf("  %s└%s\n", colorDim, colorReset)
+}
+
+// onColor — приглушённая раскраска значения по условию: включено — зелёный, иначе серый.
+func onColor(on bool) string {
+	if on {
+		return colorGood
+	}
+	return colorMuted
+}
+
+// clr — сокращение для семантических имён цвета карточки конфигурации: "good"|"warn"|
+// "bad"|"muted"|"accent" → ANSI-код (иначе — обычный текст).
+func clr(name string) string {
+	switch name {
+	case "good":
+		return colorGood
+	case "warn":
+		return colorWarn
+	case "bad":
+		return colorBad
+	case "muted":
+		return colorMuted
+	case "accent":
+		return colorAccent
+	}
+	return ""
+}
 
 func main() {
 	interval := flag.Int("interval", 5, "интервал свечи в минутах (1-5-10 — внутридневной, 60 — часовой, 1440 — дневной). МОЕХ нативно отдаёт 1/10/60/1440; 5-мин и другие внутридневные агрегируются из 1-минутных")
@@ -81,7 +165,7 @@ func main() {
 	executeMode := flag.String("execute", "auto", "режим исполнения рекомендаций: auto (автоматически) | manual (вручную, с подтверждением)")
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
 	takeProfit := flag.Bool("takeprofit", true, "продавать также при достижении целевой цены")
-	maxShare := flag.Float64("max-share", 0.03, "максимальная доля свободного капитала на одну бумагу")
+	maxShare := flag.Float64("max-share", 0.02, "максимальная доля свободного капитала на одну бумагу")
 	shortFlag := flag.Bool("short", false, "разрешить маржинальную торговлю/шорты: открывать короткую позицию по сильной рекомендации продажи без бумаги (в т.ч. бэктест)")
 	livePriceFlag := flag.Bool("live-price", true, "при выставлении заявки дотаскивать лимитную цену до живой биржевой котировки (best ask/bid), если расчётная цена из свечей не пересекает спред; при недоступности L1 — расчётная цена")
 	maxOrderErrors := flag.Int("max-order-errors", 3, "после скольких подряд идущих ошибок размещения заявок брокером приостановить новые входы (0 — выключить)")
@@ -212,7 +296,23 @@ func main() {
 	// Защищает от входа по сильной, но нестабильной рекомендации ИИ-модуля, когда
 	// большинство технических индикаторов против (напр. MOEX 23.09: лонг по ИИ BUY 100%
 	// при композите −0.17 → убыток). 0 — выключено.
-	compositeGate := flag.Float64("composite-gate", 0.15, "композит-гейт: не входить в лонг при техническом композите ≤ −порога и в шорт при ≥ +порога (защита от «входа против технофона» по нестабильной рекомендации ИИ); 0 — выключено")
+	compositeGate := flag.Float64("composite-gate", 0.15, "композит-гейт: не входить в лонг при техническом композите ≤ −порога и в шорт при ≥ +порога (защита от «входа против технофона» по нестабильной рекомендации ИИ); 0 — выключено. Применяется и к реверс-входам (SBER 28.09: реверс-лонг по ИИ BUY 100% при композите −0.27…−0.41 → −1.1%)")
+	aiConfirm := flag.Int("ai-confirm", 2, "стабильность ИИ-модуля: сколько ЦИКЛОВ подряд ИИ-модуль должен держать один и тот же сигнал (BUY для лонга, SELL для шорта), чтобы движок открыл НОВЫЙ вход (защита от «мигающего» 100%BUY↔100%SELL — вход на нестабильном флипе, SBER 28.09); 0 — выключено")
+	// «Слой наблюдения» (trade execution layer): рекомендация не исполняется сразу, а
+	// берётся под наблюдение и исполняется после подтверждения — N циклов подряд И
+	// минимальное время удержания. Применяется к новым входам (лонг/шорт) и к сигнальным
+	// выходам (продажа лонга / покрытие шорта по сигналу). Защитные действия (стоп,
+	// тейк-профит, контроль прибыли, жёсткий рез к закрытию, time-stop, rebalance)
+	// исполняются всегда сразу — их не задерживаем.
+	execConfirm := flag.Int("exec-confirm", 3, "слой наблюдения: сколько ЦИКЛОВ ПОДРЯД рекомендация (новый лонг/шорт или сигнальный выход) должна приходить от движка, прежде чем будет исполнена; 0 — выключено. Слой активен только вместе с --exec-hold (оба должны быть > 0)")
+	// По умолчанию 2 МИНУТЫ, не 2 наносекунды: flag.Duration с целочисленным литералом `2`
+	// трактует его как наносекунды (time.Duration(2) = 2ns). 2ns делало «минимальное время
+	// наблюдения» тривиально выполненным сразу — слой гейтился лишь по exec-confirm.
+	execHold := flag.Duration("exec-hold", 2*time.Minute, "слой наблюдения: минимальное время, в течение которого рекомендация должна удерживаться под наблюдением, прежде чем будет исполнена (например 5m); 0 — выключено. Слой активен только вместе с --exec-confirm (оба должны быть > 0)")
+	lossRecoverPct := flag.Float64("loss-recover-pct", 0.0, "повторный вход в тикер после убыточного закрытия разрешён, только когда цена вернулась выше (для лонга) / ниже (для шорта) уровня прежнего убыточного входа на эту долю (0 — достаточно просто подняться выше уровня; работает при включённом --after-loss-cooldown; SBER 28.09 — повторный вход 273.08 при убыточном входе 276.01)")
+	rvolCompGate := flag.Bool("rvol-comp-gate", false, "«объёмный всплеск против слабого композита»: не входить в НОВий лонг, если RVOL ≥ --rvol-comp-rvol (по умолч. 3.0) при техническом композите ≤ --rvol-comp-comp (по умолч. 0) — не покупать объёмный разгон против нейтрально-медвежьего технофона (AFLT 28.09: RVOL 3.35 при композите −0.10 → откат −1.5%); для шорта зеркально; false — выключено (по умолчанию выкл, включать после OOS)")
+	rvolCompRvol := flag.Float64("rvol-comp-rvol", 3.0, "порог RVOL для гейта --rvol-comp-gate")
+	rvolCompComp := flag.Float64("rvol-comp-comp", 0.0, "порог композита для гейта --rvol-comp-gate")
 	// «Разогретый нож»: не входить в разогретую волатильную бумагу с огромным RVOL сразу
 	// после свежего имнульса против входа (пример ROSN: RVOL 5.7, vol 17%, −1.1% до входа →
 	// затем ещё −1.7%). Гейт: RVOL ≥ hot-rvol + режим «волатильность» + vol ≥ hot-vol + имнульс.
@@ -221,10 +321,14 @@ func main() {
 	hotVol := flag.Float64("hot-vol", 10.0, "«разогретый нож»: мин. волатильность в %, при которой действует защита от разогретого ножа")
 	momentumGate := flag.Bool("momentum-gate", false, "«моментум-гейт»: стратегия «моментум» как префильтр новых лонгов — лонги прочих стратегий открываются только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30)); входы самой «моментум» не ограничены (она по построению входит только в подтверждённый восходящий тренд); false — выключено (дефолт ослаблен — гейт выключен, не пережимать лонги)")
 	breadthMin := flag.Float64("breadth-min", 0.45, "рыночная широта как риск-он/риск-офф фильтр НОВЫХ лонгов: доля бумаг списка выше своего тренда (цена > SMA(20)); если доля ниже порога — большинство рынка падает, новые лонги гасятся; 0 — выключено (дефолт ослаблен до 0.45 — не переключать весь список в risk-off на ровном месте)")
+	vwapFilter := flag.Bool("vwap-filter", false, "VWAP-фильтр направления НОВЫХ входов: лонг только при цене не ниже сессионного VWAP (не покупать против слабости ниже средневзвешенной цены дня), шорт — только при цене не выше VWAP; false — выключено (по умолчанию выкл — анкер исполнения, включать после OOS-проверки)")
+	kellyCap := flag.Bool("kelly-cap", false, "«Kelly-кап» размера позиции: предел размера входа дробной долей (0.25×) оптимального риска Келли по фактическим R-мультиплям недавних сделок — уменьшает размер при слабом/отрицательном эдже, никогда не увеличивает; false — выключено (по умолчанию)")
+	timeStop := flag.Duration("time-stop", 0, "время удержания позиции, после которого она принудительно закрывается рыночной ценой (time-stop: срез «зависших» позиций без хода, не дожидаясь стопа); например 2h0m0s; 0 — выключено (по умолчанию — поведение не меняется)")
 
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
 	rps := flag.Float64("rps", 10, "максимум запросов в секунду к бирже")
+	aiRPS := flag.Float64("ai-rps", 8, "максимум запросов в секунду ИИ-модуля к бирже (свой rate-limiter, отдельный от цикла опроса дашборда)")
 
 	// 🔁 Блок бэктеста/валидации.
 	backtestBasketFlag := flag.Bool("backtest-basket", false, "корзинный бэктест по правилам реального движка (risk-размер, trailing, внутридневной выход, комиссии). Свечи: интервал --interval, глубина --history")
@@ -512,6 +616,20 @@ func main() {
 	}
 	fmt.Printf("Источник рыночных данных: %s\n", srcName)
 
+	// ИИ-модулю — СОБСТВЕННЫЙ источник свечей с отдельным rate-limiter, когда данные
+	// идут из MOEX. Иначе его фоновый цикл (последовательный опрос 112 тикеров каждые
+	// ~30 с) делит один общий лимитер с циклом опроса дашборда (параллельно 112×/5с) и
+	// движком — при насыщении запись баров и ИИ-графики отстают волнами и «замирают»
+	// (последний бар на графике застывал, хотя сборщик жив). Отдельный лимитер гарантирует
+	// ИИ-циклу свою квоту. Аналог уже сделанного отдельного клиента для графика истории
+	// (/api/history); для Т-Инвестиций — тот же брокерский источник, как и там.
+	aiSrc := src
+	if _, isMoex := src.(*moex.Client); isMoex {
+		aiSrc = moex.NewResilient(20*time.Second,
+			datacenter.RetryOpts{Attempts: *retries, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second},
+			*aiRPS)
+	}
+
 	// Один общий справочник лотов MOEX: нужен и бумажному портфелю, и бэктестам.
 	// Ошибка не останавливает программу, но делает предупреждение — дешевле, чем
 	// фрагментировать позиции по одной штуке там, где реальный лот 1000 шт.
@@ -561,14 +679,24 @@ func main() {
 		LastEntryMinute:    *lastEntryMinute,
 		MinPositionValue:   *minPositionRub,
 		AfterLossCooldown:  *afterLossCooldown,
+		LossRecoverPct:     *lossRecoverPct,
+		MinAIConfirm:       *aiConfirm,
+		ExecConfirm:        *execConfirm,
+		ExecHold:           *execHold,
 		MinEntryScore:      *minScore,
 		ContradictThr:      *conflictThr,
 		CompositeGate:      *compositeGate,
+		RvolCompGate:       *rvolCompGate,
+		RvolCompRvol:       *rvolCompRvol,
+		RvolCompComp:       *rvolCompComp,
 		HotKnifeRvol:       *hotRvol,
 		HotKnifeDropPct:    *hotDrop,
 		HotKnifeVolPct:     *hotVol,
 		MomentumGate:       *momentumGate,
 		BreadthMin:         *breadthMin,
+		VWAPFilter:         *vwapFilter,
+		KellyCap:           *kellyCap,
+		TimeStop:           *timeStop,
 		MaxPositions:       *maxPositions,
 		MaxShorts:          *maxShorts,
 		Rebalance:          *rebalance,
@@ -689,29 +817,66 @@ func main() {
 		intraDesc = strings.TrimPrefix(iday.Summary(), "внутридневной режим: ")
 	}
 
-	fmt.Println("───────────────────────────")
-	fmt.Printf("%s██ Стартовая конфигурация%s\n", colorYellow, colorReset)
-	fmt.Printf("Режим: %s\n", mode)
-	fmt.Printf("Индикатор: композит всех (14), равные веса | свеча: %d мин | история: %d дн | опрос: %d с\n",
-		*interval, *daysBack, *refresh)
-	fmt.Printf("Бумаг в списке: %d | конфиг: %s\n", len(stocks), *configPath)
-	fmt.Printf("Брокер: %s | исполнение: %s\n", brokerLine, execDesc)
-	fmt.Printf("Комиссия: %.3f%% | спред: %.3f%% | скольжение: %.3f%%\n",
-		*commissionPct*100, *spreadPct*100, *slippagePct*100)
-	fmt.Printf("Риски: риск/сделку %.1f%% | лимит позиции %.1f%% | лимит шорта %.1f%% | плечо шорта %.1fx | дневной стоп %.1f%% | доля на бумагу %.1f%%\n",
-		*riskPerTrade*100, *riskMaxPosShare*100, *riskMaxShortShare*100, *shortLeverage, *riskMaxDaily*100, *maxShare*100)
-	fmt.Printf("Стоп/тейк: %s | пауза между покупками: %v\n",
-		volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), *cooldown)
-	fmt.Printf("Внутридневной режим: %s\n", intraDesc)
+	printCfg("Основное", []cfgRow{
+		{"Режим", mode, "accent"},
+		{"Свеча / история / опрос", fmt.Sprintf("%d мин / %d дн / %d с", *interval, *daysBack, *refresh), ""},
+		{"Бумаг в списке", fmt.Sprintf("%d", len(stocks)), ""},
+		{"Конфиг-файл", *configPath, "muted"},
+		{"Брокер", brokerLine, ""},
+		{"Исполнение заявок", execDesc, onColor(execDesc == "автоматическое")},
+	})
+
+	printCfg("Издержки", []cfgRow{
+		{"Комиссия", fmt.Sprintf("%.3f%%", *commissionPct*100), ""},
+		{"Спред (половина)", fmt.Sprintf("%.3f%%", *spreadPct*100), ""},
+		{"Скольжение", fmt.Sprintf("%.3f%%", *slippagePct*100), ""},
+	})
+
+	printCfg("Риски", []cfgRow{
+		{"Риск на сделку", fmt.Sprintf("%.1f%% капитала", *riskPerTrade*100), ""},
+		{"Лимит позиции", fmt.Sprintf("%.1f%% депозита", *riskMaxPosShare*100), ""},
+		{"Лимит шорта", fmt.Sprintf("%.1f%% (плечо %.1fx)", *riskMaxShortShare*100, *shortLeverage), ""},
+		{"Дневной стоп", fmt.Sprintf("%.1f%% (блок входов)", *riskMaxDaily*100), ""},
+		{"Доля на бумагу", fmt.Sprintf("%.1f%%", *maxShare*100), ""},
+	})
+
+	printCfg("Выходы", []cfgRow{
+		{"Стоп / тейк", volStopDesc(*riskUseVolStop, *riskStopPct, *riskTakePct), ""},
+		{"Пауза между покупками", cooldown.String(), ""},
+		{"Внутридневной режим", intraDesc, onColor(iday != nil && *intradayFlag)},
+	})
+
+	// Слой наблюдения (trade execution layer): заявка не исполняется сразу, а берётся
+	// под наблюдение и исполняется после N циклов подтверждения и выдержки времени hold.
+	execLayer := "выключен (0/0)"
+	layerCol := colorMuted
+	switch {
+	case *execConfirm > 0 && *execHold > 0:
+		execLayer = fmt.Sprintf("включён — подтверждение %d циклов подряд + наблюдение ≥ %v (защитные стоп/тейк — сразу)", *execConfirm, *execHold)
+		layerCol = colorGood
+	case *execConfirm > 0 || *execHold > 0:
+		execLayer = "ЧАСТИЧНО — нужны ОБА: --exec-confirm и --exec-hold"
+		layerCol = colorWarn
+	}
+	printCfg("Слой исполнения (execution layer)", []cfgRow{
+		{"Подтверждение наблюдением", execLayer, layerCol},
+		{"Пауза входов при ошибках", fmt.Sprintf("после %d ошибок, восстановление через %v", *maxOrderErrors, *orderErrorCooldown), ""},
+		{"Живые лимитки при заявках", cfgBool(*livePriceFlag), ""},
+	})
+
 	if ad != nil {
-		fmt.Printf("Адаптивная обратная связь: серия убытков ≥%d → вход ×%.0f%% | блокировка тикеров WinRate<%d%% после %d убыточных сделок\n",
-			*advStreak, *advScale*100, int(*advBlockWR*100), *advMinTrades)
+		printCfg("Адаптивная обратная связь", []cfgRow{
+			{"Серия убытков", fmt.Sprintf("≥%d сделок → размер входа ×%.0f%%", *advStreak, *advScale*100), "warn"},
+			{"Блокировка тикеров", fmt.Sprintf("WinRate <%d%% после %d убыточных", int(*advBlockWR*100), *advMinTrades), "warn"},
+		})
 	}
 	if accountTS != nil {
-		fmt.Printf("Счёт: %s | сделки аккаунта: %s | модель (все счета): %s\n",
-			*account, accountTS.Dir(), filepath.Join(*dataDir, "model.json"))
-		fmt.Printf("Персистентность: снапшот дашборда %s | состояние движка %s | портфель %s | журнал %s | кэш FIGI %s\n",
-			snapPath, statePath, portfolioFile, journalFile, figiCacheFile)
+		printCfg("Счёт и данные", []cfgRow{
+			{"Счёт", *account, "muted"},
+			{"Сделки аккаунта", accountTS.Dir(), "muted"},
+			{"Модель (все счета)", filepath.Join(*dataDir, "model.json"), "muted"},
+			{"Портфель / журнал", portfolioFile + " / " + journalFile, ""},
+		})
 	}
 
 	var onFlags []string
@@ -740,9 +905,8 @@ func main() {
 		onFlags = append(onFlags, fmt.Sprintf("защитное вето осциллятора (%s, порог ≥%.0f%%)", *oscVeto, *oscVetoThr*100))
 	}
 	if len(onFlags) > 0 {
-		fmt.Printf("Включено: %s\n", strings.Join(onFlags, ", "))
+		printCfg("Включено дополнительно", []cfgRow{{"Опции", strings.Join(onFlags, ", "), "good"}})
 	}
-	fmt.Println("───────────────────────────")
 
 	// 🤖 ИИ-модуль (Блоки 4/5): создаём заранее (до веток дашборда и автотрейдера),
 	// чтобы подключить и к дашборду, и к движку (лого рекомендаций). Фоновый цикл
@@ -814,7 +978,7 @@ func main() {
 		// в конце дня) и передаём дашборду ссылку — страница /ai-strategy читает
 		// рекомендации/метрики модели, а блок «подготовка заявок» показывает сигнал ИИ.
 		if aiMod != nil {
-			go runAI(ctx, src, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
+			go runAI(ctx, aiSrc, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
 		}
 		d := newDashboard(stocks, src, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
 		d.SetTradesStore(accountTS)
@@ -872,7 +1036,7 @@ func main() {
 		}
 		if aiMod != nil {
 			eng.SetAI(aiMod) // рекомендации ИИ видны в debug-логе движка
-			go runAI(ctx, src, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
+			go runAI(ctx, aiSrc, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
 		}
 		runTrade(ctx, src, ind, stocks, eng,
 			time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
@@ -1059,8 +1223,12 @@ func main() {
 			MinPositionRub:  *minPositionRub,
 			ContradictThr:   *conflictThr,
 			CompositeGate:   *compositeGate,
+			RvolCompGate:    *rvolCompGate,
+			RvolCompRvol:    *rvolCompRvol,
+			RvolCompComp:    *rvolCompComp,
 			MomentumGate:    *momentumGate,
 			BreadthMin:      *breadthMin,
+			VWAPFilter:      *vwapFilter,
 		}
 	}
 
@@ -1572,6 +1740,9 @@ func main() {
 		base.MinPositionRub = *minPositionRub
 		base.ContradictThr = *conflictThr
 		base.CompositeGate = *compositeGate
+		base.RvolCompGate = *rvolCompGate
+		base.RvolCompRvol = *rvolCompRvol
+		base.RvolCompComp = *rvolCompComp
 
 		// scfg — один оцениваемый конфиг: композит (кворум/вето) + настройки корзины.
 		type scfg struct {

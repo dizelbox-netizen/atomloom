@@ -67,6 +67,13 @@ type Quote struct {
 	// >1 — повышенная активность/подтверждение пробоя (Scanz, TrendSpider).
 	RVOL float64 `json:"rvol,omitempty"`
 
+	// Vwap — сессионный VWAP (средневзвешенная по объёму типичная цена за рабочий ряд
+	// свечей): «якорь» институционального исполнения. Используется фильтром направления
+	// входа (EngineConfig.VWAPFilter) и как справка для UI. 0 — нет данных/объёма.
+	Vwap float64 `json:"vwap,omitempty"`
+	// VwapPct — отклонение текущей цены от VWAP, % (положительное — цена выше VWAP).
+	VwapPct float64 `json:"vwapPct,omitempty"`
+
 	// DropPct — краткосрочный имнульс цены: изменение за последние 10 свечей, %.
 	// Отрицательное — резкое падение («падающий нож»); используется фильтром KnifePct,
 	// чтобы не входить в свежий быстрый обвал. 0 — мало данных.
@@ -146,6 +153,10 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	}
 	last := prices[len(prices)-1]
 	q.Price = last
+	// Сессионный VWAP: сумма(типичная цена × объём) / суммарный объём за рабочий ряд.
+	// Классика внутридневного «якоря» исполнения (топ-500: №001, №355, №356, №385).
+	// Фильтр направления входа (VWAPFilter) и UI читают q.Vwap / q.VwapPct.
+	q.Vwap, q.VwapPct = sessionVwap(cs, last)
 	// Изменение цены за период: последняя свеча к первой в загруженном окне.
 	if len(prices) >= 2 && prices[0] > 0 {
 		q.ChgPct = (last/prices[0] - 1) * 100
@@ -407,6 +418,29 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 		freeCapital = 0
 	}
 	return allocateBuys(quotes, deposit, freeCapital, inverseVol, maxShare), freeCapital
+}
+
+// sessionVwap считает сессионный VWAP по рабочим свечам (сумма типичной цены,
+// взвешенной объёмом, делённая на суммарный объём) и отклонение последней цены
+// от него, %. Возвращает (0, 0), если данных или объёма нет.
+func sessionVwap(cs []strategy.Candle, last float64) (vwap, pct float64) {
+	var sumPV, sumV float64
+	for _, c := range cs {
+		if c.Volume <= 0 {
+			continue
+		}
+		typ := (c.High + c.Low + c.Close) / 3
+		sumPV += typ * c.Volume
+		sumV += c.Volume
+	}
+	if sumV <= 0 || last <= 0 {
+		return 0, 0
+	}
+	vwap = sumPV / sumV
+	if vwap > 0 {
+		pct = (last/vwap - 1) * 100
+	}
+	return
 }
 
 // clampM ограничивает v диапазоном [lo, hi].

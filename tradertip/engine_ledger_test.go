@@ -678,3 +678,32 @@ func TestClosedTradeUnknownEntryUsesDayStart(t *testing.T) {
 		t.Fatalf("ExitTime = %v, ожидали момент закрытия", tr.ExitTime)
 	}
 }
+
+// TestRMultiple — результат в единицах начального риска R (Van Tharp). Сделка на
+// стопе даёт R=+1 (убыток = начальному риску), победа в 3×R — R=+3, убыток в
+// половину риска — R=+0.5. Без дистанции стопа/цены/объёма — R не определён (0).
+func TestRMultiple(t *testing.T) {
+	// Сработал ровно на стопе: убыток = начальному риску → исход −1R.
+	// entryPct=0.02, цена 100, qty 10 → R = 0.02*100*10 = 20; pnl=-20 → −1.
+	if got := rMultiple(-20, 0.02, 100, 10); got != -1 {
+		t.Fatalf("rMultiple(стоп) = %.2f, ожидали -1", got)
+	}
+	// Победа в 3×R: pnl=+60 при том же риске 20 → R=+3.
+	if got := rMultiple(60, 0.02, 100, 10); got != 3 {
+		t.Fatalf("rMultiple(3R) = %.2f, ожидали 3", got)
+	}
+	// Убыток в половину R: pnl=-10 → R=−0.5.
+	if got := rMultiple(-10, 0.02, 100, 10); got != -0.5 {
+		t.Fatalf("rMultiple(0.5R) = %.2f, ожидали -0.5", got)
+	}
+	// Без дистанции стопа / цены / объёма — R не определён.
+	if got := rMultiple(-20, 0, 100, 10); got != 0 {
+		t.Fatalf("без стопа ожидали 0, получили %v", got)
+	}
+	if got := rMultiple(-20, 0.02, 0, 10); got != 0 {
+		t.Fatalf("без цены ожидали 0, получили %v", got)
+	}
+	if got := rMultiple(-20, 0.02, 100, 0); got != 0 {
+		t.Fatalf("без объёма ожидали 0, получили %v", got)
+	}
+}

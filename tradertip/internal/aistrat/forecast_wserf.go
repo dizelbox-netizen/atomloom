@@ -398,8 +398,10 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 	}
 
 	s.mu.Lock()
+	s.forecastMu.Lock()
 	s.fnet = finM
 	s.fCalib = store
+	s.forecastMu.Unlock()
 	s.mu.Unlock()
 	rep.CalibTicked = calibTicked
 	rep.SavedModel = s.forecastNetPath()
@@ -448,7 +450,10 @@ func (s *AIStrategy) loadCalib() error {
 	if err := json.Unmarshal(b, c); err != nil {
 		return err
 	}
+	// fCalib читается прогнозом (calibRead из ForecastAt) под forecastMu.RLock.
+	s.forecastMu.Lock()
 	s.fCalib = c
+	s.forecastMu.Unlock()
 	return nil
 }
 

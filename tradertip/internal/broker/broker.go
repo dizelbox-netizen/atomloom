@@ -127,6 +127,15 @@ type Broker interface {
 	Quote(ticker string) (Quote, error)
 }
 
+// MarketOrders — брокер, который принимает цену 0 как рыночную заявку
+// (ORDER_TYPE_MARKET). Т-Инвестиции (песочница и боевой контур) поддерживают это;
+// бумажный брокер — нет (ему нужна положительная лимитная цена). Движок проверяет этот
+// интерфейс, чтобы настоящий рыночный выход отправлять брокеру ценой 0, а НЕ лимиткой
+// по запомненной цене (иначе на падающем рынке «рыночная» продажа не исполнялась бы).
+type MarketOrders interface {
+	MarketOrderSupported() bool
+}
+
 // moneyToFloat переводит MoneyValue (units + nano) в float64 рублей.
 func moneyToFloat(m *pb.MoneyValue, currency string) float64 {
 	if m == nil || m.Currency != currency {

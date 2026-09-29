@@ -95,6 +95,10 @@ func (r *DataRecorder) recordBar(rec BarRecord) {
 		r.log(fmt.Sprintf("[aistrat] WARN пропуск бара %s: %v", rec.Ticker, err))
 		return
 	}
+	// Нормализуем к МСК (см. mskZone), чтобы файл дня писался канонически "+03:00", а не
+	// вперемешку смещений (иначе при смене источника/формата один момент накапливался бы
+	// на диске в двух записях — предпосылка дублей из-за разнобоя RFC3339-ключей).
+	rec.Bar.Time = rec.Bar.Time.In(mskZone)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running {
@@ -272,6 +276,10 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 		ticker := strings.TrimSuffix(e.Name(), ".txt")
 		// Защита от дубликатов на диске (например, файл дня раздулся из-за прежних
 		// перезаписей окна или перезапусков) — оставляем по одному бару на время.
+		// Важно: ключ — по МОМЕНТУ времени в UTC, а не по форматированной строке. Сырые
+		// бары дня смешивают смещения (один и тот же бар записан как "…T04:01Z" и
+		// "…T07:01+03:00"); time.Parse сохраняет смещение из строки, поэтому RFC3339-ключ
+		// различал бы один и тот же бар и не схлопывал дубли (линия на графике «двоилась»).
 		seen := map[string]bool{}
 		_ = seen
 		for _, line := range strings.Split(string(b), "\n") {
@@ -280,7 +288,7 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 			}
 			rec, ok := decodeLine(ticker, line)
 			if ok {
-				key := ticker + "\x00" + rec.Bar.Time.Format(time.RFC3339Nano)
+				key := ticker + "\x00" + rec.Bar.Time.UTC().Format(time.RFC3339Nano)
 				if seen[key] {
 					continue
 				}
@@ -301,6 +309,56 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 	// через [:0] — кэш от этого не пострадает).
 	r.dayCache = dayCacheEntry{day: dir, at: time.Now(), data: append([]BarRecord(nil), out...)}
 	return out, nil
+}
+
+// getTickerDayData — быстрый путь чтения бара дня по ОДНОМУ тикеру. В отличие от
+// getDayData (который разбирает ВСЕ файлы дня — 112 тикеров, десятки МБ 1-минутных баров,
+// и потому холодное чтение даты занимает ~2 с), читаем и разбираем только файл нужного
+// тикера: холодное чтение падает до ~20 мс. Используется DayBars для известного тикера
+// (страница ИИ-прогноз и блок «Рынок» ходят по одному тикеру). Дубликаты на диске
+// схлопываются по моменту времени, как в getDayData.
+func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	root := r.dir
+	if root == "" {
+		if dir, derr := r.cfg.Dir("raw"); derr == nil {
+			root = dir
+		}
+	}
+	if root == "" {
+		return nil
+	}
+	path := filepath.Join(root,
+		fmt.Sprintf("%04d", day.Year()),
+		fmt.Sprintf("%02d", int(day.Month())),
+		fmt.Sprintf("%02d", day.Day()),
+		ticker+".txt")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	// Дедупликация по моменту времени (как в getDayData): файлы дня могли раздуться
+	// из-за прежних перезаписей окна/перезапусков, оставляем по одному бару на время.
+	seen := map[string]bool{}
+	var out []BarRecord
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		rec, ok := decodeLine(ticker, line)
+		if !ok {
+			continue
+		}
+		key := ticker + "\x00" + rec.Bar.Time.UTC().Format(time.RFC3339Nano)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Bar.Time.Before(out[j].Bar.Time) })
+	return out
 }
 
 // ---- Сериализация строки бара (TSV) ----
@@ -341,7 +399,12 @@ func decodeLine(ticker, line string) (BarRecord, bool) {
 	}
 	var rec BarRecord
 	rec.Ticker = ticker
-	rec.Bar.Time = t
+	// Нормализуем время к МСК (см. mskZone): строки дня на диске смешивают смещения
+	// ("…Z" и "…+03:00" — один и тот же момент), а весь пакет считает «минуты сессии»
+	// и сериализует по МСК. Если этого не делать, t.Hour()*60+… давал бы временем UTC-
+	// бара UTC-час (сдвиг на 3ч), а из-за разнобоя смещений ломались расчёт прогноза
+	// и отрисовка графика (линия «двоилась»/«оборачивалась»).
+	rec.Bar.Time = t.In(mskZone)
 	rec.Bar.Open = atof(parts[1])
 	rec.Bar.High = atof(parts[2])
 	rec.Bar.Low = atof(parts[3])

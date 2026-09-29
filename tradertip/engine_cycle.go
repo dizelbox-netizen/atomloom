@@ -290,6 +290,36 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			}
 		}
 	}
+	// Стабилизация ИИ-модуля (--ai-confirm): считаем подряд идущие циклы с одинаковым
+	// направленным сигналом ИИ (BUY/SELL) по тикеру. Флип знака или выход в нейтраль
+	// сбрасывают серию. Серия обновляется по КАЖДОЙ котировке, чтобы «мигающий»
+	// 100%BUY↔100%SELL не открывал вход на единственном флипе (SBER 28.09).
+	if effCfg.MinAIConfirm > 0 {
+		e.mu.Lock()
+		for i := range quotes {
+			q := &quotes[i]
+			dir := 0
+			if s := q.StratsMap[strategy.AIStrategyName]; s > 0 {
+				dir = 1
+			} else if s < 0 {
+				dir = -1
+			}
+			st := e.aiStreak[q.Ticker]
+			if st == nil {
+				st = &aiSignalStreak{}
+				e.aiStreak[q.Ticker] = st
+			}
+			switch {
+			case dir == 0:
+				st.dir, st.n = 0, 0
+			case dir == st.dir:
+				st.n++
+			default:
+				st.dir, st.n = dir, 1
+			}
+		}
+		e.mu.Unlock()
+	}
 	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
 	e.mu.Lock()
 	e.scaled = scaled
@@ -306,6 +336,20 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	if e.iday != nil && (e.iday.ProfitExitZone(now) || e.iday.ExitOverdue(now)) {
 		acts = e.eodExit(now, pos, quotes, acts)
 	}
+
+	// Time-stop (топ-500: выход по времени удержания): позиция, открытая дольше
+	// cfg.TimeStop, принудительно закрывается рыночной ценой — независимо от сигнала
+	// и не дожидаясь стопа. Срезает «зависшие» позиции без хода, не выпуская из капитала.
+	// Включён только явным флагом --time-stop (по умолч. выключен — поведение не меняется).
+	if e.cfg.TimeStop > 0 {
+		acts = e.timeStopExit(now, pos, quotes, acts)
+	}
+
+	// «Слой наблюдения» (trade execution layer): дискреционные рекомендации (новые
+	// лонг/шорт, сигнальные выходы) не исполняем сразу, а берём под наблюдение и
+	// исполняем после подтверждения (N циклов подряд + минимальное время). Защитные
+	// действия (стоп/тейк/контроль прибыли/жёсткий рез) идут в обход — всегда мгновенно.
+	acts = e.applyExecObservation(now, pos, acts)
 
 	// Сначала исполняем выходы, затем приоритет «голубых фишек». Без этого
 	// приоритетная покупка могла обогнать неприоритетный стоп/тейк и временно
@@ -351,6 +395,18 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					continue
 				}
 			}
+			// Подтверждённый «фантом» — движок числит позицию по тикеру, а брокер бумаг не
+			// держит (см. reconcilePhantomForRejectedProtect): новые входы по такому тикеру
+			// не открываем, пока расхождение не рассосётся. Иначе входили бы в бумагу, из
+			// которой защитные продажи физически не выходят (30034) — TGKA/FLOT 28.09.
+			if e.phantomBlocked(a.Ticker) {
+				e.reconcilePhantom(a.Ticker)
+				if e.phantomBlocked(a.Ticker) {
+					log.Printf("[engine] пропуск %s %s: подтверждённое расхождение брокер/леджер (фантом) — входы по тикеру заблокированы до устранения",
+						a.Ticker, arrow(a.IsBuy))
+					continue
+				}
+			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
 			// вне зоны запрета перед закрытием.
 			if e.iday != nil {
@@ -365,6 +421,41 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				log.Printf("[engine] пропуск %s %s: недавний стоп-лосс (%v назад) — повторный вход запрещён на %v",
 					a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), e.cfg.AfterLossCooldown)
 				continue
+			}
+			// Цена не восстановилась после убыточного выхода (--loss-recover-pct): повторный
+			// вход в тикер разрешаем только когда цена вернулась выше (для лонга) / ниже
+			// (для шорта) уровня прежнего убыточного входа. Таймер-кулдаун мог уже истечь,
+			// но бумага так и не отскочила — это всё та же «ловля падающего ножа» (SBER 28.09:
+			// повторный вход 273.08 при прежнем убыточном входе 276.01, цена не вернулась).
+			if e.cfg.AfterLossCooldown > 0 && e.cfg.LossRecoverPct >= 0 {
+				if lv := e.lastLossPriceFor(a.Ticker); lv > 0 {
+					var ok bool
+					if a.Short {
+						ok = a.Price <= lv*(1+e.cfg.LossRecoverPct)
+					} else {
+						ok = a.Price > lv*(1+e.cfg.LossRecoverPct)
+					}
+					if !ok {
+						log.Printf("[engine] пропуск %s %s: цена %.2f не вернулась к уровню убыточного входа %.2f — повторная ловля ножа",
+							a.Ticker, arrow(a.IsBuy), a.Price, lv)
+						continue
+					}
+				}
+			}
+			// Стабильность ИИ-модуля (--ai-confirm): вход по ИИ-модулю допускаем только когда
+			// его направленный сигнал держится N циклов подряд. Одиночный «мигающий» BUY/SELL
+			// (100%BUY↔100%SELL за минуты, SBER 28.09) не ведём в позицию — ждём подтверждения.
+			if effCfg.MinAIConfirm > 0 && (a.AIDriven || a.Strategy == strategy.AIStrategyName) {
+				wantDir := 1
+				if a.Short {
+					wantDir = -1
+				}
+				st := e.aiSignal(a.Ticker)
+				if st.dir != wantDir || st.n < effCfg.MinAIConfirm {
+					log.Printf("[engine] пропуск %s %s: ИИ-сигнал нестабилен (серия %d из %d) — ждём подтверждения ИИ-модуля",
+						a.Ticker, arrow(a.IsBuy), st.n, effCfg.MinAIConfirm)
+					continue
+				}
 			}
 			if isLongEntry {
 				*a = applyRiskToBuy(e, *a, quotes, entryFree, entryDeposit)
@@ -695,6 +786,65 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 	return acts
 }
 
+// timeStopExit дополняет список действий принудительным выходом из позиций, открытых
+// дольше cfg.TimeStop (time-stop). Читает entryTime из леджера (момент открытия последней
+// ноги); позиции с неизвестным временем входа (например унаследованные на реконсиле) не
+// трогает. Выход — рыночный с EODExit-семантикой (гарантированно, с отменой конфликтующей
+// рабочей заявки) — по образцу жёсткого реза. По умолчанию cfg.TimeStop = 0 → ничего не делает.
+func (e *Engine) timeStopExit(now time.Time, pos map[string]int, quotes []Quote, acts []Action) []Action {
+	if e.cfg.TimeStop <= 0 {
+		return acts
+	}
+	// Тикеры, которые уже закрываются в этом цикле полностью, не дублируем (частичный
+	// каскадный тейк не отменяет time-stop остатка).
+	closingShares := map[string]int{}
+	for _, a := range acts {
+		qty := pos[a.Ticker]
+		if (qty > 0 && !a.IsBuy) || (qty < 0 && a.IsBuy) {
+			limit := qty
+			if limit < 0 {
+				limit = -limit
+			}
+			shares := a.Shares
+			if shares > limit {
+				shares = limit
+			}
+			if shares > 0 {
+				closingShares[a.Ticker] += shares
+			}
+		}
+	}
+	e.mu.Lock()
+	for t, lp := range e.ledger {
+		if lp == nil || lp.qty == 0 || lp.entryTime.IsZero() {
+			continue
+		}
+		absQty := lp.qty
+		if absQty < 0 {
+			absQty = -absQty
+		}
+		if closingShares[t] >= absQty {
+			continue
+		}
+		if !now.After(lp.entryTime.Add(e.cfg.TimeStop)) {
+			continue // ещё не вышел срок удержания
+		}
+		remaining := absQty - closingShares[t]
+		hold := now.Sub(lp.entryTime).Round(time.Minute)
+		if lp.qty < 0 {
+			debugf("[time-stop] %s: время удержания %v превышено — покрываю шорт %d шт", t, hold, remaining)
+			acts = append(acts, Action{Ticker: t, IsBuy: true, Cover: true, Short: true,
+				Shares: remaining, Price: 0, EODExit: true, Reason: "time-stop: превышено время удержания (шорт)"})
+		} else {
+			debugf("[time-stop] %s: время удержания %v превышено — закрываю лонг %d шт", t, hold, remaining)
+			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: remaining,
+				Price: 0, EODExit: true, Reason: "time-stop: превышено время удержания"})
+		}
+	}
+	e.mu.Unlock()
+	return acts
+}
+
 // isNewEntry отличает открытие новой позиции от защитного выхода/покрытия. Покупка
 // при короткой позиции — это покрытие шорта, а не новый лонг.
 func isNewEntry(a Action, held int) bool {
@@ -848,6 +998,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		if q.ModelFactor > 0 && q.ModelFactor != 1 {
 			shares = int(float64(shares) * q.ModelFactor)
 		}
+		// Kelly-кап (дробный Келли, топ-500 №406): предел размера по фактическому
+		// эджу недавних сделок — уменьшает при слабом эдже, никогда не увеличивает.
+		if kf := e.kellySizeFactor(); kf < 1 {
+			debugf("[kelly] %s: кап размера входа ×%.0f%% (эдж сделок)", a.Ticker, kf*100)
+			shares = int(float64(shares) * kf)
+		}
 		// Риск-парити должно работать в автоторговле так же, как в корзинном бэктесте.
 		if e.cfg.InverseVol {
 			shares = int(float64(shares) * inverseVolFactor(q.Volatility))
@@ -933,6 +1089,11 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 		}
 		if q.ModelFactor > 0 && q.ModelFactor != 1 {
 			shares = int(float64(shares) * q.ModelFactor)
+		}
+		// Kelly-кап для шорта (зеркало лонга): предел размера по эджу сделок.
+		if kf := e.kellySizeFactor(); kf < 1 {
+			debugf("[kelly] %s: кап размера шорта ×%.0f%% (эдж сделок)", a.Ticker, kf*100)
+			shares = int(float64(shares) * kf)
 		}
 		if e.cfg.InverseVol {
 			shares = int(float64(shares) * inverseVolFactor(q.Volatility))

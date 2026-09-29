@@ -27,11 +27,17 @@ import (
 // затишье, вечерний дрейф), а не бессмысленно «прыгает» вокруг последней цены.
 
 const (
-	shapeMaxLog    = 0.5 // защитный кламп лог-сдвига (как у fnetMaxLogRet)
-	shapeOUMu      = 0.1 // возврат шума к профилю (OU), чтобы дисперсия не раздувалась
-	shapeMomentumN = 5   // сколько последних анализ-баров формируют текущий моментум
-	shapeEmaFast   = 10  // быстрая EMA (сравнение с 30 — наклон/моментум)
-	shapeEmaSlow   = 30  // медленная EMA
+	shapeMaxLog = 0.5 // защитный кламп лог-сдвига (как у fnetMaxLogRet)
+	// shapeOUMu — скорость возврата шумового отклонения к ожидаемому профилю дня.
+	// Сам по себе dev — реалистичный «рельеф» (холмы/доли) вокруг профиля, но при малом
+	// возврате он «паркует» всю линию на смещённом уровне: установившаяся дисперсия ≈
+	// σ²/(µ(2−µ)) и при µ=0.1 отклонение уровня выходит ~2.3×шум («поведение коррелирует,
+	// а цена стоит не на том уровне»). µ=0.3 вдвое-втрое плотнее держит уровень у профиля,
+	// холмы же сохраняет — они от детерминированного пути + высокочастотной текстурой.
+	shapeOUMu      = 0.3
+	shapeMomentumN = 5  // сколько последних анализ-баров формируют текущий моментум
+	shapeEmaFast   = 10 // быстрая EMA (сравнение с 30 — наклон/моментум)
+	shapeEmaSlow   = 30 // медленная EMA
 )
 
 // shapeProfile — «типичный» рисунок дня тикера в лог-пространстве от открытия.
@@ -347,11 +353,14 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 		baseVol = 1e-5
 	}
 
-	rng := rand.New(rand.NewSource(shapeSeed(ticker, cur)))
+	// Дневной-константный OU-«рельеф» шума по абсолютным минутам (см. shapeOUDay): текстура
+	// прогноза (холмы/доли) НЕ зависит от точки старта cur. Раньше шум сеялся по (тикер, cur),
+	// поэтому малейший сдвиг ползунка «at» на один бар ПЕРЕТАСОВЫВАЛ все холмы — прогноз
+	// «резко менял структуру». Теперь у каждой минуты своё фиксированное отклонение внутри
+	// дня: при построении на разное время/отрезок дня линия меняется плавно (только уровень
+	// последней цены и короткий моментум), а рисунок дня стабилен.
+	devMap := shapeOUDay(sh, ticker, day, baseVol, stepMin, endMin)
 	remaining := float64(endMin - cur)
-	varT := baseVol * baseVol
-	dev := 0.0
-	lastShock := 0.0
 
 	out := make([]fBar, 0, (endMin-startMin+stepMin-1)/stepMin+1)
 	for t := startMin; t < endMin; t += stepMin {
@@ -389,13 +398,8 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 			biasDrift = -cum * sh.BiasStrength // −Σ bias: тянем к фактической тенденции дня
 		}
 
-		// GARCH-подобный кластер волатильности + толстые хвосты (Student-t)
-		varT = sh.GarchLambda*varT + (1-sh.GarchLambda)*lastShock*lastShock
-		shock := studentT(rng, sh.TailDF) * math.Sqrt(varT) * sh.VolScale
-		shock = clampF(shock, -0.02, 0.02)
-		dev = dev*(1-shapeOUMu) + shock // OU-отклонение от профиля (дисперсия ограничена)
-		dev = clampF(dev, -shapeMaxLog, shapeMaxLog)
-		lastShock = shock
+		// OT-отклонение минуты t — фиксированное для (тикер, дата), см. shapeOUDay.
+		dev := devMap[t]
 
 		path := relShape + mom + emaD + biasDrift + dev
 		path = clampF(path, -shapeMaxLog, shapeMaxLog)
@@ -406,6 +410,43 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 		out = append(out, fBar{min: t, close: math.Round(price*100) / 100})
 	}
 	return out
+}
+
+// shapeOUDay — дневной-константный OU-«рельеф» шума по абсолютным минутам сессии
+// (10:00..endMin). Шоки сеются по (тикер, дата) — НЕ по точке старта прогноза, поэтому
+// текстура (холмы/доли) одна и та же независимо от того, с какого момента строится
+// прогноз («at» на странице). Это устраняет «резкую смену структуры» при движении
+// ползунка: сдвиг точки построения меняет только уровень последней цены и короткий
+// моментум, а рисунок дня остаётся стабильным. OU с GARCH-кластерами и толстыми
+// хвостами (Student-t) накапливаем от открытия сессии, сохраняя реалистичную
+// волатильность и «эффект кластеризации» (резкие бары идут сериями).
+func shapeOUDay(sh ShapeCfg, ticker string, day time.Time, baseVol float64, stepMin, endMin int) []float64 {
+	openMin := 10 * 60 // сессия MOEX открывается в 10:00 МСК
+	start := openMin
+	if start%stepMin != 0 {
+		start = ((start / stepMin) + 1) * stepMin
+	}
+	// Сед зависит от (тикер, дата): в течение одного дня текстура одна и та же, между
+	// разными днями — новая, но тоже детерминированная реализация (номер дня от эпохи).
+	dayNum := int(day.Unix() / 86400)
+	rng := rand.New(rand.NewSource(shapeSeed(ticker, 0) ^ int64(dayNum)*2654435761))
+	dev := make([]float64, endMin)
+	varT := baseVol * baseVol
+	if varT <= 0 {
+		varT = 1e-5
+	}
+	lastShock := 0.0
+	acc := 0.0
+	for m := start; m < endMin; m += stepMin {
+		varT = sh.GarchLambda*varT + (1-sh.GarchLambda)*lastShock*lastShock
+		shock := studentT(rng, sh.TailDF) * math.Sqrt(varT) * sh.VolScale
+		shock = clampF(shock, -0.02, 0.02)
+		acc = acc*(1-shapeOUMu) + shock // OU-отклонение (стационарная дисперсия ограничена)
+		acc = clampF(acc, -shapeMaxLog, shapeMaxLog)
+		lastShock = shock
+		dev[m] = acc
+	}
+	return dev
 }
 
 // shapeEMATilt возвращает нормированный наклон EMA(быстрая)/EMA(медленная) последних

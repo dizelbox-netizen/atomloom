@@ -91,6 +91,56 @@ func TestShapeForecastFollowsProfile(t *testing.T) {
 	}
 }
 
+// TestShapeForecastStableAcrossStart — текстура прогноза (холмы/доли) НЕ должна зависеть
+// от точки старта построения (ползунок «at»): для плоского профиля и плоского «сегодня»
+// прогноз, начатый в 11:20 и в 12:20, обязан давать ОДИНАКОВЫЕ цены на общих будущих
+// минутах. Раньше шум сеялся по (тикер, позиция старта cur) — сдвиг точки на один бар
+// ПЕРЕТАСОВЫВАЛ все холмы и линия «резко меняла структуру». Теперь шум дневной-константен
+// (shapeOUDay) и не зависит от cur.
+func TestShapeForecastStableAcrossStart(t *testing.T) {
+	step := 5
+	nb := 1440 / step
+	sp := &shapeProfile{ticker: "SBER", step: step, nb: nb, nDays: 10,
+		mean: make([]float64, nb), sigma: make([]float64, nb)} // плоский «типичный» день (0)
+	// «Сегодня» — плоский день: moments=0, seed=100, realizedVol≈0 → остаётся только шумовая
+	// текстура (она и проверяется на стабильность); моментум/наклон EMA отсутствуют.
+	todayCloses := make([]float64, 60)
+	todayMins := make([]int, 60)
+	for j := 0; j < 60; j++ {
+		todayCloses[j] = 100
+		todayMins[j] = 600 + j*step // 10:00..14:55
+	}
+	s := &AIStrategy{cfg: Config{Shape: ShapeCfg{MomentumStrength: 0.3, EMAStrength: 0.25,
+		TailDF: 4, GarchLambda: 0.94, VolScale: 1.0, BiasStrength: 0}}}
+
+	startA := todayMins[16] + step // «сейчас» 11:20 (мин 680)
+	startB := todayMins[28] + step // «сейчас» 12:20 (мин 740), позже в тот же день
+	endMin := 1440
+	day := time.Now()
+	run := func(start int) map[int]float64 {
+		m := map[int]float64{}
+		for _, b := range s.shapeForecast(sp, day, todayCloses, todayMins, step, start, endMin, "SBER", nil) {
+			m[b.min] = b.close
+		}
+		return m
+	}
+	a := run(startA)
+	b := run(startB)
+	// Общий будущий интервал (мин ≥ 745): текстура обязана совпадать между двумя запусками.
+	n := 0
+	for min, pa := range a {
+		if pb, ok := b[min]; ok {
+			if math.Abs(pa-pb) > 1e-9 {
+				t.Fatalf("текстура прогноза зависит от точки старта: мин %d → %.6f vs %.6f", min, pa, pb)
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		t.Fatal("нет перекрывающихся будущих минут для сравнения")
+	}
+}
+
 // Калиброванный внутридневной дрейф (walk-forward самообучение) должен НАКЛОНЯТЬ
 // основной shape-график, и в ту же сторону, что и predictPath: bias=прогноз−факт>0
 // (вечерний перекос, факт ниже прогноза) — линию ОПУСКАЕМ; bias<0 (утренний недокосяк,

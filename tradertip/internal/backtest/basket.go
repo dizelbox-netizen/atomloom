@@ -87,8 +87,12 @@ type BasketParams struct {
 	MinPositionRub float64 // минимальная стоимость позиции в рублях; 0 — выкл
 	ContradictThr  float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
 	CompositeGate  float64 // «композит-гейт»: блок лонга при композите ≤ −порога и шорта при ≥ +порога («вход против технофона»); 0 — выкл
+	RvolCompGate   bool    // «объёмный всплеск против слабого композита»: блок лонга при RVOL ≥ RvolCompRvol и композите ≤ RvolCompComp (шорт зеркально)
+	RvolCompRvol   float64 // порог RVOL для RvolCompGate (0 — гейт не активен)
+	RvolCompComp   float64 // порог композита для RvolCompGate (лонг), зеркальный для шорта
 	MomentumGate   bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
 	BreadthMin     float64 // рыночная широта: доля бумаг корзины выше SMA(20); лонги только при широте ≥ порога (risk-off гасим входы); 0 — выкл
+	VWAPFilter     bool    // VWAP-фильтр направления (зеркало движка): лонг только при цене ≥ сессионного VWAP, шорт — при цене ≤ VWAP; 0 — выкл
 	MaxPositions   int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
 	MaxShorts      int     // лимит одновременных шортов; 0 — без ограничения
 	Rebalance      bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
@@ -910,6 +914,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.CompositeGate > 0 && sc <= -p.CompositeGate {
 				continue
 			}
+			// «Объёмный всплеск против слабого композита» (зеркало live-движка): не покупать
+			// объёмный разгон при НЕположительном композите (AFLT 28.09: RVOL 3.35, sc −0.10).
+			if p.RvolCompGate && p.RvolCompRvol > 0 && rvolOf(st) >= p.RvolCompRvol && sc <= p.RvolCompComp {
+				continue
+			}
 			if conflicted(st, strategy.Buy) {
 				continue
 			}
@@ -968,6 +977,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// (эквивалентно освобождению «моментума» в движке).
 			if p.MomentumGate && len(st.prices) >= 34 && !momUp(st.prices) {
 				continue
+			}
+			// VWAP-направление (анкер исполнения, зеркало движка): лонг только при цене
+			// НЕ ниже сессионного VWAP — не покупаем против слабости ниже средневзвешенной
+			// цены дня. Нет данных/объёма (Vwap==0) — фильтр не применяем.
+			if p.VWAPFilter {
+				if vw := vwapOf(st.candles); vw > 0 && b.p < vw {
+					continue
+				}
 			}
 			// Рыночная широта (risk-off): лонг только если достаточно много бумаг корзины
 			// выше своего тренда (SMA20). В массовом падении индивидуальный отскок — «нож».
@@ -1045,6 +1062,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.CompositeGate > 0 && sc >= p.CompositeGate {
 				continue
 			}
+			// «Объёмный всплеск против слабого композита» для шорта (зеркало).
+			if p.RvolCompGate && p.RvolCompRvol > 0 && rvolOf(st) >= p.RvolCompRvol && sc >= p.RvolCompComp {
+				continue
+			}
 			if conflicted(st, strategy.Sell) {
 				continue
 			}
@@ -1088,6 +1109,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// Трендовый фильтр шорта: открываем только при нисходящем тренде.
 			if p.TrendBars > 0 && len(st.prices) >= p.TrendBars {
 				if sma := strategy.SMA(st.prices, p.TrendBars); !math.IsNaN(sma) && b.p > sma {
+					continue
+				}
+			}
+			// VWAP-направление шорта (зеркало движка): короткая позиция — только при цене
+			// НЕ выше сессионного VWAP (не шортировать против силы выше VWAP).
+			if p.VWAPFilter {
+				if vw := vwapOf(st.candles); vw > 0 && b.p > vw {
 					continue
 				}
 			}
@@ -1232,6 +1260,24 @@ func momUp(p []float64) bool {
 		return true
 	}
 	return last > sma && sma > smaPrev && emaF[len(emaF)-1] > emaS[len(emaS)-1]
+}
+
+// vwapOf считает сессионный VWAP по накопленным свечам (сумма типичной цены,
+// взвешенной объёмом, делённая на суммарный объём) — зеркало sessionVwap движка.
+// Возвращает 0 при отсутствии данных или объёма.
+func vwapOf(cs []strategy.Candle) float64 {
+	var sumPV, sumV float64
+	for _, c := range cs {
+		if c.Volume <= 0 {
+			continue
+		}
+		sumPV += (c.High + c.Low + c.Close) / 3 * c.Volume
+		sumV += c.Volume
+	}
+	if sumV <= 0 {
+		return 0
+	}
+	return sumPV / sumV
 }
 
 // logRetsOf считает лог-доходности ряда (для годовой Sharpe).
