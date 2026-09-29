@@ -201,12 +201,17 @@
   function marketChart(el, ticker, day, bars, indN, forecast, plan, trades, opts) {
     if (!el || !bars || bars.length < 2) return;
     const NS = 'http://www.w3.org/2000/svg';
-    const OPEN = 10 * 60, CLOSE = 24 * 60, W = 900, TITLE = 20, PRICE_H = 300, OSC_H = 46, GAP = 14;
+    const OPEN = 10 * 60, CLOSE = 24 * 60, W = 900, TITLE = 20, OSC_H = 46, GAP = 14;
     // opts.osc — показывать ли нижние панели осцилляторов (RSI/MACD/Stoch/MFI) в зелёном.
     // На странице «ИИ-прогноз» передают {osc:false}, чтобы график был только цена + прогноз.
     opts = opts || {};
     const showOsc = opts.osc !== false;
     const OCS = showOsc ? ['RSI14', 'MACD-hist', 'Stoch14', 'MFI14'] : [];
+    // Высота ценовой области. С осцилляторами — 300 (4 панели ниже), без них — весь
+    // график отдаём цене/прогнозу: итоговая высота SVG (TITLE+PRICE_H=20+540=560) точно
+    // совпадает с aspect-ratio контейнера .market-chart (900/560) — график заполняет
+    // всю область на странице «ИИ-прогноз», а не оставляет пустоту внизу.
+    const PRICE_H = showOsc ? 300 : 540;
     const H = TITLE + PRICE_H + OCS.length * (OSC_H + GAP);
     const XMIN = 56, XW = W - 18 - XMIN; // область оси X 56..W-18 (слева — метки цены)
     const clamp = m => Math.max(OPEN, Math.min(CLOSE, m));

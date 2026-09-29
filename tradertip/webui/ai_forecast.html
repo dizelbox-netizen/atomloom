@@ -82,7 +82,7 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=35"></script>
+<script src="/assets/ai_forecast.js?v=36"></script>
 <script>
 // Общий сайдбар: якорей-разделов на странице нет — убираем блок, оставляя ссылки на разделы.
 document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
@@ -119,14 +119,16 @@ function draw(d){
 let dayMaxMin = 10*60; // правая граница ползунка (последний реальный бар дня)
 let lastAvail = "";    // последняя доступная дата с данными (для авто-подстановки при пустом дне)
 
-// setupSlider — настраивает ползунок по последнему реальному бару дня (maxBar).
+// setupSlider — настраивает ползунок. Левая граница — открытие торгов 10:00, ПРАВАЯ —
+// конец дня 00:00 (как ось графика и жёлтая линия прогноза): ползунок можно дотащить до
+// конца сессии, а не только до последнего реального бара.
 // initVal — желаемая стартовая точка прогноза (необязательно): для завершённого прошлого
 // дня точка по умолчанию (конец сессии) даёт «пустой» прогноз, поэтому loadDay передаёт
 // открытие дня, чтобы жёлтая линия прогноза была сразу видна.
 function setupSlider(d, initVal){
   const s = $("#slider");
-  const openMin = 10*60;
-  dayMaxMin = minuteOf(d.maxBar) || openMin;
+  const openMin = 10*60, endMin = 24*60; // 10:00 → 00:00
+  dayMaxMin = endMin;
   s.min = openMin; s.max = dayMaxMin;
   const v = initVal != null ? Math.min(Math.max(initVal, openMin), dayMaxMin) : dayMaxMin;
   s.value = v; s.disabled = false;
@@ -195,11 +197,25 @@ async function load(){
 }
 
 // Ползунок: перемещение выбирает время дня → пересчёт прогноза на эту точку.
-$("#slider").addEventListener("input", async ()=>{
+// Производительность: НЕ шлём запрос на каждое движение (могло подвисать на «долгом»
+// перетаскивании). Пускаем про-дебаунс ~200мс (только после паузы), кэшируем прогноз по
+// времени (возврат на уже «побыванную» минуту мгновенный) и игнорируем устаревшие ответы
+// (токен): если запрос A вернулся ПОСЛЕ B — A отбрасывается, график не «откатывается».
+let sliderToken = 0, sliderTimer = null;
+const sliderCache = {};
+function updateAt(t){
+  const my = ++sliderToken;
+  (sliderCache[t] || (sliderCache[t] = fetchAt(t))).then(d=>{
+    if(my !== sliderToken) return; // пришёл устаревший ответ более старой минуты — игнор
+    draw(d);
+  }).catch(e=>{ /* тихий пропуск движения */ });
+}
+$("#slider").addEventListener("input", ()=>{
   const t = hm(+$("#slider").value);
   $("#atLabel").textContent = t;
   $("#atInfo").textContent = "прогноз на " + t;
-  try{ draw(await fetchAt(t)); }catch(e){ /* тихий пропуск перемещения */ }
+  clearTimeout(sliderTimer);
+  sliderTimer = setTimeout(()=> updateAt(t), 200);
 });
 
 $("#apply").addEventListener("click", loadDay);

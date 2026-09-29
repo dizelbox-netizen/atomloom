@@ -294,7 +294,7 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=35"></script>
+<script src="/assets/ai_forecast.js?v=36"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -595,7 +595,6 @@ async function loadData(){
     $("#dot").style.background="var(--bs-success)";
     $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
     renderMap(); renderPositions(); fillBuyForm();
-    loadBrokerStatus(); loadOrders(); loadRisk(); loadAdaptive(); loadMarket(); loadModel();
     renderNav();
   }catch(e){
     $("#dot").style.background="var(--bs-danger)";
@@ -1376,6 +1375,53 @@ function loadStartup(){
 loadStartup();
 loadData();
 setInterval(loadData, 5000);
+
+// Независимое обновление блоков подготовка/заявки/риски/адаптив/модель/брокер КАЖДЫЕ 5
+// секунд. Раньше они вызывались внутри цепочки loadData: если один из ранних запросов
+// (/api/quotes, /api/portfolio) подвисал или цепочка сбоила, эти блоки «застывали» на
+// минуты (в т.ч. счётчик «до исполнения» в слое исполнения — данные не обновлялись).
+// Теперь каждый блок живёт на собственном guarded-интервале: не пересекается сам с собой
+// (busy-флаг), при сбое одного другие продолжают обновляться, и минимальный период
+// гарантирован ~5с.
+(function(){
+  var blocks = [loadBrokerStatus, loadOrders, loadRisk, loadAdaptive, loadMarket, loadModel];
+  blocks.forEach(function(fn){
+    var busy = false;
+    function tick(){
+      if(busy) return;               // предыдущий запрос ещё не завершился — пропускаем
+      busy = true;
+      Promise.resolve(fn()).catch(function(){ /* сбой одного блока не рушит остальные */ })
+        .finally(function(){ busy = false; });
+    }
+    setInterval(tick, 5000);
+    tick();
+  });
+})();
+
+/* ---------- Живые обратные отсчёты плашек слоя исполнения ---------- */
+// fmtClock — миллисекунды → «Xм Yс» / «Yс». Используется живым отсчётом «до исполнения»,
+// чтобы плашка слоя исполнения тикала каждую секунду, а не раз в 5с вместе с опросом.
+function fmtClock(ms){
+  ms = Math.max(0, Math.floor(ms/1000));
+  const m = Math.floor(ms/60), s = ms%60;
+  return m>0 ? `${m}м ${s}с` : `${s}с`;
+}
+// Единственный интервал на 1 сек: обновляет все .obs-eta (до исполнения). Когда время
+// вышло — ставит «исполняется…» и перечитывает /api/market (с троттлингом, чтобы не
+// долбить сервер каждую секунду), чип исчезнет, а заявка появится в блоке.
+if(!window._obsTickStarted){
+  window._obsTickStarted = true;
+  let lastRefresh = 0;
+  setInterval(()=>{
+    let need = false;
+    document.querySelectorAll(".obs-eta").forEach(b=>{
+      const ms = Date.parse(b.dataset.eta||"") - Date.now();
+      if(ms>0){ b.textContent = fmtClock(ms); }
+      else { b.textContent = "исполняется…"; need = true; }
+    });
+    if(need && Date.now() - lastRefresh > 2000){ lastRefresh = Date.now(); loadMarket(); }
+  }, 1000);
+}
 </script>
 </body>
 </html>
