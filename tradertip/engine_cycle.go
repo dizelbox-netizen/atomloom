@@ -956,8 +956,8 @@ func capEntryToRisk(e *Engine, a *Action, deposit float64) {
 	if a.Short {
 		limit = rc.MaxShortShare
 	}
-	// EngineConfig.MaxShare — пользовательский лимит на бумагу; он должен работать
-	// вместе с риск-движком, а не подменяться более мягким риск-лимитом.
+	// EngineConfig.MaxShare — пользовательский предельный размер ОДНОЙ заявки; он должен
+	// работать вместе с риск-движком, а не подменяться более мягким риск-лимитом.
 	if e.cfg.MaxShare > 0 && (limit <= 0 || e.cfg.MaxShare < limit) {
 		limit = e.cfg.MaxShare
 	}

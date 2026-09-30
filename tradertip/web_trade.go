@@ -38,8 +38,19 @@ func (d *dashboard) apiPostHandler(fn func(ctx context.Context, body []byte) err
 }
 
 func (d *dashboard) handleDeposit(ctx context.Context, body []byte) error {
-	_ = ctx
 	if d.liveBroker() {
+		// Боевая торговля или песочница Т-Инвестиций: баланс там живёт на счёте брокера,
+		// а не в локальном paper-портфеле. В песочнице пополняем виртуальный счёт через
+		// SandboxPayIn; в боевом контуре менять баланс нельзя — только брокер/переводы.
+		if tb, ok := d.br.(*broker.Tinkoff); ok {
+			var in struct {
+				Amount float64 `json:"amount"`
+			}
+			if err := json.Unmarshal(body, &in); err != nil {
+				return fmt.Errorf("неверный JSON: %w", err)
+			}
+			return tb.SandboxTopUp(ctx, in.Amount)
+		}
 		return fmt.Errorf("при реальной торговле баланс берётся из API счёта — менять его нельзя")
 	}
 	var in struct {

@@ -58,11 +58,19 @@
       <span class="text-nowrap">Зарезервировано <b class="ms-1 text-white" id="reserved">—</b></span>
       <span class="text-nowrap theme-muted" id="brokerRow" style="display:none"><span id="brokerText"></span></span>
       <span class="ms-auto py-1">
-        <span class="input-group input-group-sm" title="Сумма депозита — хранится локально">
+        <span id="paperDeposit" class="input-group input-group-sm" title="Сумма депозита — хранится локально">
           <span class="input-group-text">Депозит</span>
           <input id="deposit" class="form-control" type="number" min="0" step="1000" inputmode="numeric"
                  style="width:110px;font-variant-numeric:tabular-nums">
           <button id="saveDeposit" class="btn btn-outline-light" type="button">Сохранить</button>
+        </span>
+        <span id="sandboxDeposit" class="input-group input-group-sm" style="display:none"
+              title="Пополнение виртуального счёта песочницы Т-Инвестиций (SandboxPayIn)">
+          <span class="input-group-text">Пополнить</span>
+          <input id="depositAmount" class="form-control" type="number" min="1000" step="1000000"
+                 inputmode="numeric" value="2000000"
+                 style="width:130px;font-variant-numeric:tabular-nums">
+          <button id="topUpDeposit" class="btn btn-success" type="button">+ ₽</button>
         </span>
       </span>
     </div>
@@ -560,6 +568,12 @@ $("#saveDeposit").addEventListener("click", async ()=>{
   try{ await api("/api/deposit",{amount:parseFloat($("#deposit").value)}); loadData(); flash("Депозит сохранён"); }
   catch(e){ flash("Ошибка: "+e.message, true); }
 });
+$("#topUpDeposit").addEventListener("click", async ()=>{
+  const amt = parseFloat($("#depositAmount").value)||0;
+  if(amt < 1000){ flash("Введите сумму пополнения (мин. 1000 ₽)", true); return; }
+  try{ await api("/api/deposit",{amount:amt}); loadData(); flash("Пополнено на "+fmtMoney(amt)+" ₽"); }
+  catch(e){ flash("Ошибка: "+e.message, true); }
+});
 // flash — сообщение в индикатор обновления + всплывающий toast (Bootstrap).
 let flashTimer=null;
 function flash(msg,err){
@@ -592,11 +606,16 @@ async function loadData(){
       }
       signals[it.ticker]=it.signal; }
     $("#deposit").value = portfolio.deposit;
-    // Реальная торговля: баланс из API — депозит только для чтения, бумажные формы скрыты.
+    // Реальная торговля: баланс из API. В песочнице Т-Инвестиций счёт можно пополнять
+    // кнопкой «Пополнить» (SandboxPayIn), в боевом контуре менять баланс нельзя вовсе.
+    // Бумажный портфель — редактируемое поле «Депозит» + «Сохранить».
     const live = !!portfolio.live;
-    $("#deposit").readOnly = live;
-    $("#saveDeposit").disabled = live;
-    const buySec=$("#buySec"); if(buySec) buySec.style.display = live ? "none" : "";
+    const sandbox = !!portfolio.sandbox;
+    const paper = !live;
+    $("#paperDeposit").style.display = paper ? "" : "none";
+    $("#sandboxDeposit").style.display = sandbox ? "" : "none";
+    if(paper){ $("#deposit").readOnly=false; $("#saveDeposit").disabled=false; }
+    const buySec=$("#buySec"); if(buySec) buySec.style.display = paper ? "" : "none";
     $("#free").textContent = fmtMoney(portfolio.freeCapital)+" ₽";
     $("#reserved").textContent = portfolio.reserved? fmtMoney(portfolio.reserved)+" ₽" : "—";
     $("#dot").style.background="var(--bs-success)";
@@ -740,10 +759,12 @@ async function loadMarket(){
       if(list.length){
         bufBox.style.display="";
         bufBody.innerHTML = list.map(o=>{
-          const cls = (o.signal==="SELL") ? "obs-sell" : "obs-buy";
-          // Отложенные (ждут времени входа по прогнозу) подсвечиваем зелёным; заявки,
-          // уже находящиеся в наблюдении, идут в начале списка (сортирует бэкенд).
-          if(o.deferred) cls += " obs-deferred";
+          let cls = (o.signal==="SELL") ? "obs-sell" : "obs-buy";
+          // Буферные заявки ИИ-прогноза (вход/выход по времени прогноза): отложенные
+          // (ждут времени входа) подсвечиваем ЗЕЛЁНЫМ; уже перешедшие в наблюдение —
+          // ГОЛУБЫМ. Observing-заявки идут в начале списка (сортирует бэкенд).
+          if(o.observing) cls += " obs-observing";
+          else if(o.deferred) cls += " obs-deferred";
           const dir = (o.signal==="SELL") ? "продажа/шорт" : "покупка";
           const exit = o.exitTime?` · выход ${o.exitTime}`:"";
           return `<span class="obs-chip ${cls}" title="${o.status}">`+

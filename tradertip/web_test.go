@@ -170,12 +170,14 @@ func TestPrepListBuyNoCapital(t *testing.T) {
 
 func TestPrepListBuyHeldAndSell(t *testing.T) {
 	buy := mq("SBER", strategy.Buy, 0.8)
-	buy.Held = 10 // уже есть в портфеле — повторно не покупаем
+	buy.Held = 10 // уже есть в портфеле — теперь это ДОКУПКА (наращивание), идёт через гейты входа
 	sell := mq("GAZP", strategy.Sell, -0.6)
 	sell.Held = 3
 	prep := prepList([]Quote{buy, sell}, 100_000, nil, time.Now())
-	if prep[0].Stage != "уже в портфеле" {
-		t.Fatalf("покупка уже-в-портфеле не готовится, got %+v", prep[0])
+	// Докупка при холостом движке (nil) блокируется первым же гейтом «движок не запущен»,
+	// но стадия явно говорит «докупка», а не «уже в портфеле» — наращивание поддерживается.
+	if !strings.HasPrefix(prep[0].Stage, "докупка") {
+		t.Fatalf("докупка уже-в-портфеле должна показывать стадию докупки, got %+v", prep[0])
 	}
 	if prep[1].Action != "продать" || !prep[1].Ready || prep[1].Stage != "готова" {
 		t.Fatalf("продажа по позиции должна быть готова, got %+v", prep[1])

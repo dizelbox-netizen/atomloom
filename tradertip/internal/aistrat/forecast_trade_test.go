@@ -146,10 +146,12 @@ func TestForecastTradePlan_BuyAlwaysBelowSell(t *testing.T) {
 // без паники и без точек.
 func TestForecastTradePlan_HoldsWhenNoEdge(t *testing.T) {
 	base := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
-	// монотонный рост: локальный максимум всегда позже минимума, но разница < порога — HOLD
+	// монотонный рост: локальный максимум всегда позже минимума, но разница < порога — HOLD.
+	// Шаг 0.01 → общий ход +0.09%: заметно ниже сниженного порога minRoundTripPct (0.25%),
+	// поэтому сетап остаётся без прибыльной кругосветки.
 	closes := [][2]float64{}
 	for i := 0; i < 10; i++ {
-		closes = append(closes, [2]float64{float64(i * 5), 100 + float64(i)*0.03})
+		closes = append(closes, [2]float64{float64(i * 5), 100 + float64(i)*0.01})
 	}
 	fc := mkFc(t, base, closes)
 	p := forecastTradePlanFrom(fc)

@@ -153,6 +153,10 @@ html{scroll-behavior:smooth}
 .obs-chip.obs-sell{border-color:rgba(231,76,60,.4)}
 .obs-chip.obs-deferred{border-color:rgba(46,204,113,.55);background:rgba(46,204,113,.10);color:var(--bs-success)}
 .obs-chip.obs-deferred b{color:var(--bs-success)}
+/* Буферная заявка ИИ-прогноза, уже перешедшая в слой наблюдения (время входа наступило /
+   активен выход по прогнозу) — голубая подсветка, чтобы отличалась от зелёных отложенных. */
+.obs-chip.obs-observing{border-color:rgba(52,152,219,.55);background:rgba(52,152,219,.10);color:#3498db}
+.obs-chip.obs-observing b{color:#3498db}
 .obs-chip .obs-left{color:var(--bs-secondary-color)}
 
 /* Слой исполнения (подраздел блока «Риски»): чипы слоя исполнения и ключевых гейтов. */

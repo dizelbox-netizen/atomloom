@@ -186,6 +186,31 @@ func (t *Tinkoff) Name() string {
 // а не с песочницей. Используется при выборе источника данных по умолчанию.
 func (t *Tinkoff) Live() bool { return !t.sandbox }
 
+// SandboxTopUp пополняет виртуальный счёт ПЕСОЧНИЦЫ Т-Инвестиций (SandboxPayIn)
+// на rub рублей — «добавить деньги на тестовый аккаунт». В боевом контуре
+// недоступно: баланс там берётся из API счёта/переводов и меняется только брокером.
+func (t *Tinkoff) SandboxTopUp(ctx context.Context, rub float64) error {
+	if !t.sandbox {
+		return fmt.Errorf("пополнение доступно только для песочницы Т-Инвестиций, а не боевого счёта")
+	}
+	if rub <= 0 {
+		return fmt.Errorf("сумма пополнения должна быть положительной")
+	}
+	t.mu.RLock()
+	acc := t.accID
+	t.mu.RUnlock()
+	if acc == "" {
+		return fmt.Errorf("счёт песочницы не выбран")
+	}
+	// SandboxPayIn в текущей версии SDK не принимает context (используется глобальный таймаут).
+	_, err := t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
+		AccountId: acc,
+		Currency:  "RUB",
+		Unit:      int64(rub),
+	})
+	return err
+}
+
 // MarketOrderSupported — Т-Инвестиции (песочница и бой) принимают цену 0 как рыночную
 // заявку (ORDER_TYPE_MARKET, см. trade(): limit<=0 → MARKET). Поэтому движок отправляет
 // настоящий рыночный выход ценой 0, а не лимиткой по запомненной цене.

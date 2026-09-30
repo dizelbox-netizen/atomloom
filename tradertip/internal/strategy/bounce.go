@@ -34,30 +34,63 @@ func (s bounce) Evaluate(cs []Candle) Result {
 		atr = last.Close * 0.01
 	}
 	// Бычий отскок: цена подошла к поддержке (±зона) и развернулась вверх.
+	// «Разворот» подтверждается: разворотной свечой (молот/поглощение), классической
+	// перепроданностью RSI(14)<32, СИЛЬНОЙ перепроданностью короткого RSI(2)<15 (дно
+	// паники) или объёмным всплеском на отскоке (RVOL ≥1.2 — покупатели пришли).
+	// Объём и перепроданность дополнительно усиливают силу отскока (score).
 	if last.Low <= support+s.ATRMult*atr && last.Close > support {
-		ok := isBullReversal(cs) || rsiLow(cs, 14, 32)
+		bump := rvolLast(cs, 5) >= 1.2
+		panic := rsiLow(cs, 2, 15)
+		ok := isBullReversal(cs) || rsiLow(cs, 14, 32) || panic || bump
 		if ok {
 			// сила отскока — доля отскока относительно ATR от уровня.
 			score := clamp((last.Close-support)/(3*atr), 0, 1)
+			if bump {
+				score = clamp(score+0.15, 0, 1) // объём подтверждает отскок — сильнее
+			}
+			if panic {
+				score = clamp(score+0.1, 0, 1) // перепроданность после паники — сильнее
+			}
 			if score >= 0.3 {
 				r.Signal, r.Fired, r.Score = Buy, true, score
-				r.Detail = fmt.Sprintf("отскок от поддержки %.2f, закрытие %.2f (%.2f×ATR выше)", support, last.Close, (last.Close-support)/atr)
+				r.Detail = fmt.Sprintf("отскок от поддержки %.2f, закрытие %.2f (%.2f×ATR выше)%s",
+					support, last.Close, (last.Close-support)/atr, detailBoost(bump, panic))
 			}
 			return r
 		}
 	}
 	// Медвежий отскок: цена подошла к сопротивлению и развернулась вниз.
 	if last.High >= resist-s.ATRMult*atr && last.Close < resist {
-		ok := isBearReversal(cs) || rsiHigh(cs, 14, 68)
+		bump := rvolLast(cs, 5) >= 1.2
+		bubble := rsiHigh(cs, 2, 85)
+		ok := isBearReversal(cs) || rsiHigh(cs, 14, 68) || bubble || bump
 		if ok {
 			score := clamp((resist-last.Close)/(3*atr), 0, 1)
+			if bump {
+				score = clamp(score+0.15, 0, 1)
+			}
+			if bubble {
+				score = clamp(score+0.1, 0, 1)
+			}
 			if score >= 0.3 {
 				r.Signal, r.Fired, r.Score = Sell, true, -score
-				r.Detail = fmt.Sprintf("отскок от сопротивления %.2f, закрытие %.2f (%.2f×ATR ниже)", resist, last.Close, (resist-last.Close)/atr)
+				r.Detail = fmt.Sprintf("отскок от сопротивления %.2f, закрытие %.2f (%.2f×ATR ниже)%s", resist, last.Close, (resist-last.Close)/atr, detailBoost(bump, bubble))
 			}
 		}
 	}
 	return r
+}
+
+// detailBoost — суффикс детализации о подтверждениях отскока (объём/перепроданность).
+func detailBoost(bump, panic bool) string {
+	s := ""
+	if bump {
+		s += ", объём на отскоке"
+	}
+	if panic {
+		s += ", перепроданность"
+	}
+	return s
 }
 
 // rsiLow — RSI(period) ниже порога (перепроданность у поддержки).

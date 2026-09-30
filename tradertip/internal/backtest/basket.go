@@ -81,23 +81,24 @@ type BasketParams struct {
 	// Полоса выхода по разворотному сигналу, как в live-движке: разворот не режет
 	// позицию в шумовой зоне около входа. Убыток сверх EarlyExitLoss закрываем раньше
 	// полного стопа. 0 — соответствующий порог выключен.
-	MinExitProfit  float64
-	EarlyExitLoss  float64
-	LossCooldown   int     // баров паузы после убыточного закрытия тикера; 0 — выкл
-	MinPositionRub float64 // минимальная стоимость позиции в рублях; 0 — выкл
-	ContradictThr  float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
-	CompositeGate  float64 // «композит-гейт»: блок лонга при композите ≤ −порога и шорта при ≥ +порога («вход против технофона»); 0 — выкл
-	RvolCompGate   bool    // «объёмный всплеск против слабого композита»: блок лонга при RVOL ≥ RvolCompRvol и композите ≤ RvolCompComp (шорт зеркально)
-	RvolCompRvol   float64 // порог RVOL для RvolCompGate (0 — гейт не активен)
-	RvolCompComp   float64 // порог композита для RvolCompGate (лонг), зеркальный для шорта
-	MomentumGate   bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
-	BreadthMin     float64 // рыночная широта: доля бумаг корзины выше SMA(20); лонги только при широте ≥ порога (risk-off гасим входы); 0 — выкл
-	VWAPFilter     bool    // VWAP-фильтр направления (зеркало движка): лонг только при цене ≥ сессионного VWAP, шорт — при цене ≤ VWAP; 0 — выкл
-	MaxPositions   int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
-	MaxShorts      int     // лимит одновременных шортов; 0 — без ограничения
-	Rebalance      bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
-	TrimThresh     float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
-	InverseVol     bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
+	MinExitProfit   float64
+	EarlyExitLoss   float64
+	LossCooldown    int     // баров паузы после убыточного закрытия тикера; 0 — выкл
+	MinPositionRub  float64 // минимальная стоимость позиции в рублях; 0 — выкл
+	ContradictThr   float64 // конфликт-вето: блок входа при противоположном сработавшем сигнале набора
+	CompositeGate   float64 // «композит-гейт»: блок лонга при композите ≤ −порога и шорта при ≥ +порога («вход против технофона»); 0 — выкл
+	BounceRelaxGate float64 // условное смягчение композит-гейта для ОТСКОКОВ (зеркало движка): новый лонг по «отскок-уровень»/«ложный-пробой» при RVOL ≥ 1.2 и RSI(2) < 15 допускается при композите до −порога (вместо −CompositeGate); 0 — выкл. HTF-условие в корзине недоступно (нет дневного ТФ) — при HTFBars=0 в движке HTFOK=true, зеркало корректно
+	RvolCompGate    bool    // «объёмный всплеск против слабого композита»: блок лонга при RVOL ≥ RvolCompRvol и композите ≤ RvolCompComp (шорт зеркально)
+	RvolCompRvol    float64 // порог RVOL для RvolCompGate (0 — гейт не активен)
+	RvolCompComp    float64 // порог композита для RvolCompGate (лонг), зеркальный для шорта
+	MomentumGate    bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
+	BreadthMin      float64 // рыночная широта: доля бумаг корзины выше SMA(20); лонги только при широте ≥ порога (risk-off гасим входы); 0 — выкл
+	VWAPFilter      bool    // VWAP-фильтр направления (зеркало движка): лонг только при цене ≥ сессионного VWAP, шорт — при цене ≤ VWAP; 0 — выкл
+	MaxPositions    int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
+	MaxShorts       int     // лимит одновременных шортов; 0 — без ограничения
+	Rebalance       bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
+	TrimThresh      float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
+	InverseVol      bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
 }
 
 // maxBasketShare — верхний предел доли депозита на одну позицию (для ребаланс-тримма).
@@ -429,6 +430,47 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			return 0
 		}
 		return recent / earlier
+	}
+	// rsi2Of — сырой RSI(2) на последнем баре ряда цен (Wilder), NaN при недостатке
+	// данных. Глубокая перепроданность RSI(2) < 15 — «дно паники» — вместе с объёмом
+	// подтверждает отскок для смягчения композит-гейта (BounceRelaxGate).
+	rsi2Of := func(st *bpos) float64 {
+		n := len(st.prices)
+		if n < 3 {
+			return math.NaN()
+		}
+		arr := strategy.RSIArr(st.prices, 2)
+		return arr[n-1]
+	}
+	// evalSet — единая оценка набора: один проход сводит сигнал, балл и карту
+	// сработавших стратегий (fired) без двойного счёта, как в живом движке
+	// (baseQuote → set.EvaluateAllForTicker). Для не-набора — обычный Evaluate.
+	evalSet := func(ind interface{}, cs []strategy.Candle) (strategy.Signal, string, float64, map[string]bool) {
+		if set, ok := ind.(*strategy.Set); ok {
+			rs := set.EvaluateAll(cs)
+			sig, score, reason := set.AggregateFrom(rs)
+			return sig, reason, score, set.FiredMapFrom(rs)
+		}
+		sig, reason, score := strategy.Evaluate(ind, cs)
+		return sig, reason, score, nil
+	}
+	// bounceRelax — жёсткое подтверждение отскока для смягчения композит-гейта
+	// (зеркало движка bounceRelaxOK без HTF, недоступного в корзине): сработала
+	// отскоковая стратегия И объём RVOL ≥ 1.2 И дно паники RSI(2) < 15.
+	bounceRelax := func(fired map[string]bool, st *bpos) bool {
+		if p.BounceRelaxGate <= 0 || p.BounceRelaxGate <= p.CompositeGate {
+			return false
+		}
+		if fired != nil && !(fired["отскок-уровень"] || fired["ложный-пробой"]) {
+			return false
+		}
+		if rvolOf(st) < 1.2 {
+			return false
+		}
+		if r := rsi2Of(st); math.IsNaN(r) || r >= 15 {
+			return false
+		}
+		return true
 	}
 	// trimPos режет позицию до targetQty (по знаку направления) частичным закрытием
 	// избытка по худшей цене исполнения; реализованную прибыль/убыток не считаем
@@ -862,7 +904,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if setOf != nil {
 			setOf.SetBreakoutWindow(breakoutOpenWindow(b.t))
 		}
-		sig, _, sc := strategy.Evaluate(ind, st.candles)
+		sig, _, sc, fired := evalSet(ind, st.candles)
 		// Дневной circuit breaker, как в живом движке: при превышении дневного
 		// лимита просадки запрещаем только новые входы; стопы и выходы работают.
 		updateDayHalted()
@@ -911,7 +953,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			// «Композит-гейт» (как в live-движке): не входить в лонг против технофона,
 			// когда композит заметно медвежий (напр. лонг по сильному ИИ при sc = −0.17).
-			if p.CompositeGate > 0 && sc <= -p.CompositeGate {
+			// Подтверждённый отскок (BounceRelaxGate) смягчает гейт — зеркало движка.
+			gate := p.CompositeGate
+			if bounceRelax(fired, st) {
+				gate = p.BounceRelaxGate
+			}
+			if p.CompositeGate > 0 && sc <= -gate {
 				continue
 			}
 			// «Объёмный всплеск против слабого композита» (зеркало live-движка): не покупать

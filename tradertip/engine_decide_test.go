@@ -426,8 +426,15 @@ func TestDecideHotKnifeBlocksRagingLong(t *testing.T) {
 func TestNoReBuyWhenHeld(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2}
 	quotes := []Quote{mkQuote("SBER", 100, 0, 0, strategy.Buy)}
-	if acts := decide(cfg, quotes, map[string]int{"SBER": 5}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
-		t.Fatalf("при наличии позиции не покупаем повторно, получили %+v", acts)
+	// Позиция уже открыта (5 шт по 100 = 500 ₽). Новое поведение — ДОКУПКА: лимит на бумагу
+	// 20% от депозита (2000 ₽) минус вложенные 500 ₽ = 1500 ₽ → 15 шт (лот 1). Проверяем,
+	// что докупка формируется, а не игнорируется (как было раньше: «уже в портфеле»).
+	acts := decide(cfg, quotes, map[string]int{"SBER": 5}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) == 0 {
+		t.Fatal("докупка существующей позиции должна формироваться")
+	}
+	if !acts[0].IsBuy || acts[0].Shares <= 0 {
+		t.Fatalf("ожидали BUY-докупку бóльшего нуля, получили %+v", acts)
 	}
 }
 func TestDecideSellOnlyWhenHeld(t *testing.T) {
@@ -499,6 +506,27 @@ func TestDecideManageWinnersSellsOnPullback(t *testing.T) {
 	}
 	if len(wp) != 0 {
 		t.Fatalf("контроль должен сброситься после выхода, получили %v", wp)
+	}
+}
+
+// «Контроль прибыли» не должен продавать в УБЫТОК по откату от пика: если откат уже
+// свалил цену ниже средней входа (avgp) — это провал, а не завершение роста. Контроль
+// снимается без продажи, и позиция передаётся обычной механике (стоп/ранний выход/сигнал).
+// Лечит случай 30.09: SMLT — пик от входа всего +0.33% при допустимом откате 0.9%, из-за
+// чего трейлинг по пику закрывал позицию ниже цены покупки.
+func TestDecideManageWinnersDoesNotSellBelowEntryOnPullback(t *testing.T) {
+	cfg := EngineConfig{TakeProfit: true, ManageWinners: true, ManageWinPct: 0.02}
+	// Вход (avgp) 120, пик 130, цена откатилась до 118 — ниже и порога отката (130*0.98=127.4),
+	// и цены входа (120): по-старому контроль продал бы в убыток.
+	q := mkQuote("SBER", 118, 90, 999, strategy.Hold)
+	wp := map[string]float64{"SBER": 130}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 120}, nil, 0, wp)
+	if len(acts) != 0 {
+		t.Fatalf("при откате ниже входа контроль не должен продавать в убыток, получили %+v", acts)
+	}
+	if len(wp) != 0 {
+		t.Fatalf("контроль должен сняться (позиция передаётся стопу/сигналу), получили %v", wp)
 	}
 }
 func TestDecideManageWinnersDefaultTrailUsesVolatility(t *testing.T) {
@@ -938,22 +966,28 @@ func TestDecideHTFFilterBlocksEntry(t *testing.T) {
 func TestDecideMaxPositions(t *testing.T) {
 	a := mkQuote("A", 100, 0, 0, strategy.Buy)
 	b := mkQuote("B", 100, 0, 0, strategy.Buy)
-	pos := map[string]int{"A": 5} // уже одна длинная позиция
+	pos := map[string]int{"A": 5} // уже одна длинная позиция (A)
 
-	// Лимит 1: длинных уже 1 → покупку B не предлагаем, у A позиция (не входим повторно).
+	// Лимит 1: длинных уже 1 → новый вход B и ДОКУПКА A не предлагаются (слот единственен).
 	acts := decide(EngineConfig{MaxShare: 0.2, MaxPositions: 1}, []Quote{a, b}, pos, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
 	if len(acts) != 0 {
-		t.Fatalf("при достигнутом лимите длинных позиций нового входа быть не должно, got %+v", acts)
+		t.Fatalf("при достигнутом лимите длинных позиций входа/докупки быть не должно, got %+v", acts)
 	}
-	// Лимит 2: лимит не достигнут → предлагаем покупку B.
+	// Лимит 2: слоты свободны (1 занят) → и докупка A, и покупка B предлагаются.
 	acts = decide(EngineConfig{MaxShare: 0.2, MaxPositions: 2}, []Quote{a, b}, pos, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
-	if len(acts) != 1 || !acts[0].IsBuy || acts[0].Ticker != "B" {
-		t.Fatalf("ожидали покупку B при свободном лимите, got %+v", acts)
+	byT := map[string]bool{}
+	for _, x := range acts {
+		if x.IsBuy {
+			byT[x.Ticker] = true
+		}
 	}
-	// Лимит выключен (0) — покупку предлагаем как обычно.
+	if !byT["A"] || !byT["B"] {
+		t.Fatalf("при свободном лимите ожидали и докупку A, и покупку B, got %+v", acts)
+	}
+	// Лимит выключен (0) — докупку A и покупку B предлагаем (оба лонга).
 	acts = decide(EngineConfig{MaxShare: 0.2}, []Quote{a, b}, pos, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
-	if len(acts) != 1 {
-		t.Fatalf("при MaxPositions==0 лимит не действует, got %+v", acts)
+	if len(acts) != 2 {
+		t.Fatalf("при MaxPositions==0 лимит не действует — ждали докупку A и покупку B, got %+v", acts)
 	}
 }
 
@@ -1047,6 +1081,45 @@ func TestDecideRVOLConfirmsEntry(t *testing.T) {
 	q.RVOL = 0.1
 	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
 		t.Fatalf("при RVOLMin==0 подтверждение не требуется, got %+v", acts)
+	}
+}
+
+// TestDecideWeakEntryBlocksDryContra — комбинированный гейт «слабый объём И противный фон»
+// (WeakRvol/WeakComposite): не открываем НОВЫЙ лонг, когда ОДНОВРЕМЕННО нет ни подтверждения
+// объёмом (RVOL < порога), ни положительного техкомпозита (< порога). Такой вход — «сухой
+// сигнал против фона» (30.09: ALRS — RVOL 0.37 при композите −0.43, покупка по сильному ИИ
+// → убыток −1.77%). Наличие хотя бы одного признака (объём ИЛИ фон) — вход разрешён.
+func TestDecideWeakEntryBlocksDryContra(t *testing.T) {
+	cfg := EngineConfig{MaxShare: 0.2, WeakRvol: 1.0, WeakComposite: 0}
+
+	// Слабый объём И отрицательный композит → блок.
+	q := mkQuote("ALRS", 100, 0, 0, strategy.Buy)
+	q.RVOL = 0.37
+	q.StratsMap = map[string]float64{"композит": -0.43, "ИИ-модуль": 1.0}
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("сухой вход против фона должен блокироваться, got %+v", acts)
+	}
+	// Объём есть (RVOL 1.5 ≥ порог) при том же противном фоне — вход разрешён (не повод
+	// резать подтверждённый объёмом отскок).
+	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	q2.RVOL = 1.5
+	q2.StratsMap = map[string]float64{"композит": -0.43, "ИИ-модуль": 1.0}
+	if acts := decide(cfg, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("объёмный вход при противном фоне должен пройти, got %+v", acts)
+	}
+	// Фон нормальный (композит +0.2) при слабом объёме — вход разрешён.
+	q3 := mkQuote("LKOH", 300, 0, 0, strategy.Buy)
+	q3.RVOL = 0.37
+	q3.StratsMap = map[string]float64{"композит": 0.2, "ИИ-модуль": 1.0}
+	if acts := decide(cfg, []Quote{q3}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("слабый объём при нормальном фоне должен пройти, got %+v", acts)
+	}
+	// Гейт выключен (WeakRvol=0) — сухой вход против фона разрешён, как раньше.
+	q4 := mkQuote("SBER", 150, 0, 0, strategy.Buy)
+	q4.RVOL = 0.37
+	q4.StratsMap = map[string]float64{"композит": -0.43, "ИИ-модуль": 1.0}
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q4}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при WeakRvol==0 гейт не применяется, got %+v", acts)
 	}
 }
 
@@ -1191,6 +1264,75 @@ func TestConflictVetoIgnoresUnfiredScores(t *testing.T) {
 	fired := mk(map[string]bool{"композит": true, "отскок-уровень": true})
 	if acts := decide(EngineConfig{MaxShare: 0.2, ContradictThr: 0.35}, []Quote{fired}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
 		t.Fatalf("сработавшая противоположная стратегия должна блокировать вход: %+v", acts)
+	}
+}
+
+// TestDecideBounceRelaxCompositeGate — условное смягчение композит-гейта ДЛЯ ОТСКОКОВ
+// (EngineConfig.BounceRelaxGate, флаг --bounce-relax): НОВЫЙ лонг по «отскок-уровень»/
+// «ложный-пробой» при жёстком подтверждении отскока (RVOL ≥ 1.2 И RSI(2) < 15 И HTFOK)
+// допускается при техкомпозите до −BounceRelaxGate (вместо −CompositeGate). Без любого из
+// подтверждений, при неработавшей отскоковой стратегии или при слишком сильном медвежьем
+// фоне действует обычный (более строгий) гейт.
+func TestDecideBounceRelaxCompositeGate(t *testing.T) {
+	base := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	base.StratsMap = map[string]float64{"композит": -0.20, "отскок-уровень": 0.55}
+	base.StratsFired = map[string]bool{"композит": true, "отскок-уровень": true}
+	base.RVOL = 1.5 // объёмное подтверждение отскока
+	base.RSI2 = 10  // «дно паники» RSI(2) < 15
+	base.HTFOK = true
+
+	// Без смягчения композит −0.20 ≤ −0.15 → гейт блокирует.
+	cfg := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15}
+	if acts := decide(cfg, []Quote{base}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("обычный гейт 0.15 должен блокировать отскок при композите -0.20, получено %+v", acts)
+	}
+
+	// Со смягчением (до 0.30): подтверждённый отскок при −0.20 > −0.30 проходит.
+	cfgRelax := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15, BounceRelaxGate: 0.30}
+	if acts := decide(cfgRelax, []Quote{base}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("подтверждённый отскок при композите -0.20 должен проходить при смягчении гейта, получено %+v", acts)
+	}
+
+	// Каждое подтверждение по отдельности обязательно.
+	noVol := base
+	noVol.RVOL = 0.9
+	if acts := decide(cfgRelax, []Quote{noVol}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("без объёмного подтверждения (RVOL 0.9) смягчение не должно срабатывать: %+v", acts)
+	}
+	noPanic := base
+	noPanic.RSI2 = 40
+	if acts := decide(cfgRelax, []Quote{noPanic}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("без «дна паники» (RSI2 40) смягчение не должно срабатывать: %+v", acts)
+	}
+	noHTF := base
+	noHTF.HTFOK = false
+	if acts := decide(cfgRelax, []Quote{noHTF}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("при медвежьем старшем ТФ смягчение не должно срабатывать: %+v", acts)
+	}
+	notBounce := base
+	notBounce.StratsFired = map[string]bool{"композит": true}
+	if acts := decide(cfgRelax, []Quote{notBounce}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("смягчение допускает только отскоковые стратегии, получено %+v", acts)
+	}
+
+	// Слишком сильный медвежий технофон не спасает даже подтверждённый отскок.
+	dark := base
+	dark.StratsMap = map[string]float64{"композит": -0.40, "отскок-уровень": 0.55}
+	if acts := decide(cfgRelax, []Quote{dark}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("при композите -0.40 ≤ -0.30 гейт должен блокировать и подтверждённый отскок: %+v", acts)
+	}
+
+	// Fallsback: при nil StratsFired сработавшую отскоковую стратегию определяем по StratsMap.
+	fb := base
+	fb.StratsFired = nil
+	if acts := decide(cfgRelax, []Quote{fb}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("без StratsFired смягчение должно работать по StratsMap, получено %+v", acts)
+	}
+
+	// BounceRelaxGate ≤ CompositeGate — не смягчает (только ужесточал бы, что не логично).
+	same := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15, BounceRelaxGate: 0.10}
+	if acts := decide(same, []Quote{base}, map[string]int{}, 10_000, 10_000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("BounceRelaxGate ≤ CompositeGate не должен смягчать гейт: %+v", acts)
 	}
 }
 

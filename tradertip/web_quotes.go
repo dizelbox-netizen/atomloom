@@ -136,7 +136,8 @@ type portfolioResp struct {
 	FreeCapital float64    `json:"freeCapital"`
 	Reserved    float64    `json:"reserved,omitempty"` // зарезервировано заявками на покупку «в работе»
 	Positions   []Position `json:"positions"`
-	Live        bool       `json:"live,omitempty"` // данные реального счёта брокера
+	Live        bool       `json:"live,omitempty"`    // данные реального счёта брокера
+	Sandbox     bool       `json:"sandbox,omitempty"` // песочница Т-Инвестиций (баланс можно пополнять SandboxPayIn)
 	Name        string     `json:"name,omitempty"`
 }
 
@@ -217,6 +218,9 @@ func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) 
 	if d.liveBroker() {
 		resp.Live = true
 		resp.Name = d.br.Name()
+		if tb, ok := d.br.(*broker.Tinkoff); ok && !tb.Live() {
+			resp.Sandbox = true
+		}
 		deposit := 0.0
 		longCost := 0.0
 		shortNotional := 0.0

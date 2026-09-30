@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"time"
 	"tradertip/internal/strategy"
@@ -16,6 +17,7 @@ import (
 type entryCandidate struct {
 	quoteIdx int
 	long     bool
+	existing bool // докупка существующей позиции (held>0): не создаёт новую позицию в портфеле
 	act      Action
 	score    float64
 }
@@ -35,6 +37,40 @@ type entryCandidate struct {
 // блокировка и лимиты капитала.
 func reversalLong(q *Quote) bool  { return q.StratsMap[strategy.AIProgName] > 0 }
 func reversalShort(q *Quote) bool { return q.StratsMap[strategy.AIProgName] < 0 }
+
+// Пороги жёсткого подтверждения отскока для смягчения композит-гейта (BounceRelaxGate):
+// те же, что и в усиленных отскоковых стратегиях internal/strategy (bounce.go, falsebreak.go):
+// объёмный возврат rvolLast(5) ≥ 1.2 и «дно паники» RSI(2) < 15 + старший ТФ восходящий.
+const (
+	bounceRelaxRvol = 1.2
+	bounceRelaxRSI2 = 15.0
+)
+
+// bounceRelaxOK — «подтверждённый отскок»: сработала отскоковая стратегия
+// («отскок-уровень»/«ложный-пробой») И объём подтверждает возврат (RVOL ≥ 1.2) И глубоко
+// перепроданный короткий RSI(2) < 15 (дно паники) И старший ТФ не против (HTFOK).
+// Только при таком усиленном подтверждении разрешаем смягчить композит-гейт: это уже
+// не «ловля падающего ножа», а покупка разворота от дна с объёмом и без медвежьего MTF.
+// NaN RSI2 (нет данных) или BounceRelaxGate ≤ CompositeGate (не смягчает) — false.
+func bounceRelaxOK(q *Quote, cfg EngineConfig) bool {
+	if cfg.BounceRelaxGate <= 0 || cfg.BounceRelaxGate <= cfg.CompositeGate {
+		return false
+	}
+	if math.IsNaN(q.RSI2) || q.RSI2 >= bounceRelaxRSI2 {
+		return false // нет подтверждения «дна паники»
+	}
+	if q.RVOL < bounceRelaxRvol {
+		return false // нет объёмного подтверждения отскока
+	}
+	if !q.HTFOK {
+		return false // старший ТФ против — отскок не трогаем
+	}
+	// Сработала именно отскоковая стратегия (или она в числе поданных сигналов).
+	if fired := q.StratsFired; fired != nil {
+		return fired["отскок-уровень"] || fired["ложный-пробой"]
+	}
+	return q.StratsMap["отскок-уровень"] > 0 || q.StratsMap["ложный-пробой"] > 0
+}
 
 // signalLabel — человекочитаемая метка сигнала для лога рекомендации.
 func signalLabel(s strategy.Signal) string {
@@ -181,7 +217,7 @@ var trendingStrategies = map[string]bool{
 // decide превращает котировки, позиции и свободные средства в список действий.
 // free — средства, реально доступные для новых заявок (спендебл); deposit — полный
 // депозит (свободные + стоимость позиций + зарезервированные заявками), от которого
-// считаем долю капитала на одну бумагу (MaxShare).
+// считаем предельный размер одной заявки (MaxShare).
 func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit float64,
 	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
 	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64) []Action {
@@ -365,11 +401,22 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue // держим: рост продолжается или колебания в допустимых пределах
 			}
 			// Рост завершён: откат от пика превысил допустимые колебания — фиксируем прибыль.
-			peak := wp[q.Ticker]
-			delete(wp, q.Ticker) // контроль закончен — позиция закрывается
-			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
-				Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: рост завершён (откат от пика %.2f, колебания %.1f%%)", peak, trail*100)})
-			continue
+			// НО только пока мы всё ещё В ПРИБЫЛИ (цена выше средней входа). Если откат уже
+			// свалил цену НИЖЕ входа — это не «завершение роста», а провал: контроль снимаем
+			// и передаём позицию обычной механике (стоп/ранний выход/сигнал) — трейлинг по
+			// пику не должен закрывать позицию в убыток. Было: при малом подъёме над входом
+			// (пик < допустимый откат) продажа происходила ниже цены покупки (30.09: SMLT,
+			// пик +0.33% при откате 0.9% → контроль продал по 231.4 при входе 233.02).
+			if q.Price <= avgp[q.Ticker] {
+				delete(wp, q.Ticker) // контроль закончен — позиция далее по обычным правилам
+				// НЕ continue: ниже отработают стоп / ранний выход по сигналу / вечерний рез.
+			} else {
+				peak := wp[q.Ticker]
+				delete(wp, q.Ticker) // контроль закончен — позиция закрывается
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+					Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: рост завершён (откат от пика %.2f, колебания %.1f%%)", peak, trail*100)})
+				continue
+			}
 		}
 
 		// Тейк-профит (по желанию): каскадная фиксация — при первом тейке продаём
@@ -529,8 +576,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 		}
 
-		// Сигнал покупки — только по бумагам не в портфеле и с учётом cooldown.
-		if held == 0 && sig == strategy.Buy && q.Score > 0 {
+		// Сигнал покупки — новый лонг (held==0) или ДОКУПКА существующей позиции (held>0)
+		// с учётом cooldown. При held<0 (открыт шорт) докупать в лонг нельзя — это реверс,
+		// а не наращивание. Капитал на бумагу ограничен долей депозита ниже (см. бюджет).
+		if held >= 0 && sig == strategy.Buy && q.Score > 0 {
 			// Режим «боковик»: направленности нет, входы сливаются шумом и спредом —
 			// новые лонги не открываем. Защитные выходы и стопы не затрагиваются.
 			if cfg.AvoidSideways && q.Regime == "боковик" {
@@ -598,8 +647,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// композит-гейт действует и на него (только кусок rvol-композит ниже остаётся
 			// за weak-AI; сам сильный BUY ИИ по-прежнему учитывает широту/нож/конфликт).
 			if cfg.CompositeGate > 0 {
-				if cs := compositeScore(q); cs <= -cfg.CompositeGate {
-					debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — покупка против технофона (в т.ч. сильный BUY ИИ)", q.Ticker, cs, cfg.CompositeGate)
+				gate := cfg.CompositeGate
+				relax := bounceRelaxOK(q, cfg)
+				if relax {
+					gate = cfg.BounceRelaxGate // смягчили гейт для подтверждённого отскока
+				}
+				if cs := compositeScore(q); cs <= -gate {
+					if relax {
+						debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — даже подтверждённый отскок против уж очень сильного технофона", q.Ticker, cs, gate)
+					} else {
+						debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — покупка против технофона (в т.ч. сильный BUY ИИ)", q.Ticker, cs, gate)
+					}
 					continue
 				}
 			}
@@ -664,6 +722,16 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
 				continue
 			}
+			// Комбинированный гейт «слабый объём И противный технофон»: НЕ открываем новый лонг,
+			// когда ОДНОВРЕМЕННО нет подтверждения объёмом (RVOL < WeakRvol) и техкомпозит
+			// отрицательный (< WeakComposite). Такой вход — «сухой» сигнал против фона, часто
+			// по сильной единичной стратегии/ИИ (30.09: ALRS — RVOL 0.37 при композите −0.43,
+			// покупка по ИИ → убыток −1.77%). Отдельно RVOLMin (по объёму) или CompositeGate
+			// (по композиту) жёстче; здесь нужен именно класс «нет ни объёма, ни фона».
+			if cfg.WeakRvol > 0 && q.RVOL < cfg.WeakRvol && compositeScore(q) < cfg.WeakComposite {
+				debugf("[слабый-вход] лонг %s отклонён: RVOL=%.2f < %.2f при композите %+.2f — нет ни объёма, ни фона", q.Ticker, q.RVOL, cfg.WeakRvol, compositeScore(q))
+				continue
+			}
 			// Страж «падающего ножа»: не входим в лонг на свежем резком падении. Реверс
 			// — это именно покупка после падения (отскок от дна), для него страж снимается.
 			if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct && !revL {
@@ -707,11 +775,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
 				continue // ещё не прошёл интервал между покупками
 			}
-			// Лимит капитала на одну бумагу: доля от ВСЕГО депозита (свободные + позиции +
+			// Лимит размера ОДНОЙ ЗАЯВКИ (а не итоговой позиции по бумаге): каждая заявка —
+			// и новый вход, и докупка — берёт долю от ВСЕГО депозита (свободные + позиции +
 			// зарезервированные заявками), но не больше реально доступных свободных средств.
+			// Бывшее поведение «лимит на бумагу» (бюджет − стоимость позиции, чтобы итоговая
+			// доля по тикеру не превышала MaxShare) убрано: теперь позицию можно наращивать
+			// серией докупок, каждая из которых не больше MaxShare депозита.
 			budget := deposit * cfg.MaxShare
 			if budget <= 0 || free <= 0 {
-				debugf("[лимит] вход %s отклонён: свободный капитал = %.2f", q.Ticker, free)
+				debugf("[лимит] вход %s отклонён: свободный капитал = %.2f (позиция уже у лимита?)", q.Ticker, free)
 				continue
 			}
 			if budget > free {
@@ -727,7 +799,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				debugf("[рекомендация] %s (детально): %s", q.Ticker, td)
 			}
 			entryCands = append(entryCands, entryCandidate{
-				quoteIdx: i, long: true, score: q.Score,
+				quoteIdx: i, long: true, existing: held > 0, score: q.Score,
 				act: Action{Ticker: q.Ticker, IsBuy: true, Shares: shares,
 					Price: q.BuyLimit, Reason: "сигнал покупки",
 					Strategy: q.Strategy, Strats: q.Strats, AIDriven: q.AIDriven, AITarget: q.AITarget},
@@ -906,15 +978,28 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		longUsed, shortUsed := 0, 0
 		selected := make([]entryCandidate, 0, len(entryCands))
 		for _, cand := range entryCands {
-			if cand.long && cfg.MaxPositions > 0 && longCount+longUsed >= cfg.MaxPositions {
-				continue
+			// Докупка существующей позиции (cand.existing) не создаёт новую позицию в
+			// портфеле — она лишь наращивает уже занятый слот, поэтому не тратит
+			// `longUsed`. Но вход в целом блокируется, когда портфель длинных заполнен
+			// полностью (longCount уже достиг MaxPositions). Новые лонги/шорты
+			// подчиняются лимиту по числу новых позиций.
+			if cand.long && cfg.MaxPositions > 0 {
+				if cand.existing {
+					if longCount >= cfg.MaxPositions {
+						continue
+					}
+				} else if longCount+longUsed >= cfg.MaxPositions {
+					continue
+				}
 			}
 			if !cand.long && cfg.MaxShorts > 0 && shortCount+shortUsed >= cfg.MaxShorts {
 				continue
 			}
 			selected = append(selected, cand)
 			if cand.long {
-				longUsed++
+				if !cand.existing {
+					longUsed++
+				}
 			} else {
 				shortUsed++
 			}

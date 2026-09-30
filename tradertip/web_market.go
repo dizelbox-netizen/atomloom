@@ -325,7 +325,20 @@ func prepList(quotes []Quote, free float64, eng *Engine, now time.Time) []prepRe
 		case strategy.Buy:
 			p.Action = "купить"
 			if q.Held > 0 {
-				p.Stage = "уже в портфеле"
+				// Позиция по тикеру уже открыта — сигнал «купить» означает ДОКУПКУ
+				// (наращивание) в рамках лимита капитала на бумагу, а не игнор. Показываем
+				// те же гейты входа, что и для нового лонга, чтобы было видно, пройдёт ли
+				// докупка. Выход по уже открытой позиции обрабатывается отдельно.
+				ok, gates := prepEntryReason(q, quotes, free, eng, now, marketUp, allowEntries, lastTrade)
+				p.EnterOK, p.Gates = ok, gates
+				switch {
+				case ok:
+					p.Stage, p.Ready = "докупка готова", true
+				case len(gates) > 0:
+					p.Stage = "докупка: " + firstGate(gates)
+				default:
+					p.Stage = "докупка (позиция уже открыта)"
+				}
 			} else {
 				// Новый длинный вход: показываем, какие гейты его пропускают или блокируют.
 				ok, gates := prepEntryReason(q, quotes, free, eng, now, marketUp, allowEntries, lastTrade)
@@ -409,9 +422,11 @@ func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now ti
 		block("cooldown", fmt.Sprintf("с прошлой сделки прошло %v < %v (--cooldown)", now.Sub(lt).Round(time.Second), cfg.Cooldown))
 	}
 
-	// Дальше — только для кандидатов нового входа (покупка при нулевой позиции, шорт при
-	// сигнале продажи без позиции). Выходы/уже-позиции входа не проходят.
-	isBuy := q.Signal == strategy.Buy && q.Held == 0
+	// Дальше — только для кандидатов (нового) входа или ДОКУПКИ: покупка при нулевой
+	// позиции ИЛИ при уже открытом лонге (наращивание), шорт при сигнале продажи без
+	// позиции. Шорт через открытый лонг и прочие не-входы здесь не проходят — их входа
+	// нет, возвращаем только общие гейты.
+	isBuy := q.Signal == strategy.Buy && q.Held >= 0
 	isShort := q.Signal == strategy.Sell && q.Held == 0
 	if !isBuy && !isShort {
 		return len(gates) == 0, gates
