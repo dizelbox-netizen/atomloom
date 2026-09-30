@@ -32,6 +32,32 @@ import (
 //
 // Потокобезопасность: OnTick может вызываться из цикла движка, а рекомендации читать
 // web-handler, поэтому всё состояние защищено mutex'ом.
+
+// fcTTL — срок жизни кэшированного прогноза графика (см. AIStrategy.forecastCache).
+// Достаточно короткий, чтобы прогноз успевал за растущими в течение дня барами, но
+// заметно больше 5-секундного опроса дашборда — иначе расчёт для всех тикеров всё равно
+// дублировался бы каждый цикл и блок «Рынок» снова тонул.
+const fcTTL = 15 * time.Second
+
+// fcKey — ключ кэша прогноза: день, тикер и минута точки at (at.IsZero() → "0").
+type fcKey struct {
+	day    string
+	ticker string
+	at     string
+}
+
+// fcItem — запись кэша прогноза: момент расчёта и готовые точки.
+type fcItem struct {
+	at     time.Time
+	points []ForecastPoint
+}
+
+// planItem — запись кэша ГОТОВОГО плана «ИИ-прогноз»: момент расчёта и сам план.
+type planItem struct {
+	at   time.Time
+	plan *ForecastTradePlan
+}
+
 type AIStrategy struct {
 	cfg Config
 	rec *DataRecorder
@@ -60,6 +86,25 @@ type AIStrategy struct {
 	// страницы «ИИ-прогноз»/«ИИ-модуль» висели бы на «загрузка…» всё время обучения. Писатели
 	// fnet и recs берут forecastMu.Lock (коротко), соблюдая порядок s.mu → forecastMu.
 	forecastMu sync.RWMutex
+
+	// forecastCache — мемо-кэш ГОТОВЫХ прогнозов графика (см. ForecastAt). Прогноз дорогой
+	// (чтение raw-файла тикера + построение shape/нейросети), а между 5-секундными опросами
+	// дашборда почти не меняется. Без кэша /api/market и /api/ai-strategy/forecasts считали бы
+	// прогноз для КАЖДОГО тикера на каждый опрос — при 112 бумагах блок «Рынок» (и график под
+	// ним) тонул и не успевал загрузиться. Короткий TTL держит прогноз свежим (см. fcTTL).
+	forecastCacheMu sync.Mutex
+	forecastCache   map[fcKey]fcItem
+
+	// planCache — мемо-кэш ГОТОВОГО плана «ИИ-прогноз» (ForecastTradePlan: прогнозная кривая +
+	// live-реверс + выбор пар). Кривая кэшируется отдельно (forecastCache), но мердж/реверс/
+	// optimalPairs пересчитывались на каждый вызов — блок «Рынок» (/api/market) звал план для
+	// КАЖДОГО тикера на каждый 5-секундный опрос. Кэш плана (fcTTL) убирает этот расчёт.
+	planCacheMu sync.Mutex
+	planCache   map[fcKey]planItem
+	// planRefreshing/planRefreshMu — single-flight фонового освежения протухшего плана
+	// (stale-while-revalidate в ForecastTradePlan): по ключу пересчитывает одна горутина.
+	planRefreshMu  sync.Mutex
+	planRefreshing map[fcKey]bool
 
 	mu sync.RWMutex
 	// последний бар на тикер (нужен как prev для признаков).
@@ -95,16 +140,19 @@ func NewAIStrategy(cfg Config, log func(string)) *AIStrategy {
 		log = func(string) {}
 	}
 	s := &AIStrategy{
-		cfg:         cfg,
-		rec:         NewDataRecorder(cfg, log),
-		anl:         NewDayAnalyzer(cfg, nil, log),
-		mdl:         NewTradingModel(cfg.Model, FeatureDim(cfg)),
-		log:         log,
-		fnet:        newFnet(), // отдельная нейросеть прогноза графика (загрузится в Open)
-		last:        map[string]*BarRecord{},
-		recs:        map[string]Recommendation{},
-		shapes:      map[string]*shapeProfile{},
-		stratSetVal: strategy.NewSet(strategy.SetConfig{}),
+		cfg:            cfg,
+		rec:            NewDataRecorder(cfg, log),
+		anl:            NewDayAnalyzer(cfg, nil, log),
+		mdl:            NewTradingModel(cfg.Model, FeatureDim(cfg)),
+		log:            log,
+		fnet:           newFnet(), // отдельная нейросеть прогноза графика (загрузится в Open)
+		last:           map[string]*BarRecord{},
+		recs:           map[string]Recommendation{},
+		shapes:         map[string]*shapeProfile{},
+		forecastCache:  map[fcKey]fcItem{},
+		planCache:      map[fcKey]planItem{},
+		planRefreshing: map[fcKey]bool{},
+		stratSetVal:    strategy.NewSet(strategy.SetConfig{}),
 	}
 	s.mdl.SetStrategyNames(cfg.StrategyNames)
 	return s
@@ -114,6 +162,86 @@ func NewAIStrategy(cfg Config, log func(string)) *AIStrategy {
 // Используется ИИ-модулем автономно (одинаково и для обучения, и для прогноза),
 // поэтому порядок признаков стратегий всегда синхронизирован с Names() набора.
 func (s *AIStrategy) stratSet() *strategy.Set { return s.stratSetVal }
+
+// forecastCacheGet — прогноз из кэша, если он свежий (моложе fcTTL). Просроченная запись
+// удаляется. Отдельный forecastCacheMu, а не forecastMu: доступ к кэшу по короткому локеру
+// не должен сериализоваться с тяжёлым расчётом прогноза.
+func (s *AIStrategy) forecastCacheGet(key fcKey) ([]ForecastPoint, bool) {
+	s.forecastCacheMu.Lock()
+	defer s.forecastCacheMu.Unlock()
+	c, ok := s.forecastCache[key]
+	if !ok || time.Since(c.at) > fcTTL {
+		delete(s.forecastCache, key)
+		return nil, false
+	}
+	return c.points, true
+}
+
+// forecastCachePut — сохранить посчитанный прогноз. Кэш ограничиваем по размеру: при
+// переполнении чистим просроченные записи (ключи тикер×день×at не могут расти безгранично).
+func (s *AIStrategy) forecastCachePut(key fcKey, pts []ForecastPoint) {
+	s.forecastCacheMu.Lock()
+	defer s.forecastCacheMu.Unlock()
+	if len(s.forecastCache) > 512 {
+		for k, v := range s.forecastCache {
+			if time.Since(v.at) > fcTTL {
+				delete(s.forecastCache, k)
+			}
+		}
+	}
+	s.forecastCache[key] = fcItem{at: time.Now(), points: pts}
+}
+
+// planCacheGetTouched — готовый план «ИИ-прогноз» из кэша + флаг свежести. В отличие от
+// обычного TTL-кэша, ПРОСРОЧЕННЫЙ план НЕ удаляем, а возвращаем (stale): чтобы /api/market
+// мгновенно отдал прежний результат, а освежил его фоном (stale-while-revalidate). ok=false
+// значит «плана ещё нет» (рестарт/мало данных) — тогда считаем синхронно.
+func (s *AIStrategy) planCacheGetTouched(key fcKey) (plan *ForecastTradePlan, fresh bool, ok bool) {
+	s.planCacheMu.Lock()
+	defer s.planCacheMu.Unlock()
+	c, exists := s.planCache[key]
+	if !exists {
+		return nil, false, false
+	}
+	return c.plan, time.Since(c.at) <= fcTTL, true
+}
+
+// planRefreshMark — single-flight фонового освежения плана по ключу: true, если освежение
+// надо запустить (ещё не идёт). Иначе false — уже пересчитывается другой горутиной.
+func (s *AIStrategy) planRefreshMark(key fcKey) bool {
+	s.planRefreshMu.Lock()
+	defer s.planRefreshMu.Unlock()
+	if s.planRefreshing[key] {
+		return false
+	}
+	s.planRefreshing[key] = true
+	return true
+}
+
+// planRefreshDone — снять метку освежения ключа (по завершении фонового пересчёта).
+func (s *AIStrategy) planRefreshDone(key fcKey) {
+	s.planRefreshMu.Lock()
+	defer s.planRefreshMu.Unlock()
+	delete(s.planRefreshing, key)
+}
+
+// planCachePut — сохранить посчитанный план (только не-nil). При переполнении чистим
+// просроченные записи (тот же TTL, что у кривой прогноза — см. fcTTL).
+func (s *AIStrategy) planCachePut(key fcKey, plan *ForecastTradePlan) {
+	if plan == nil {
+		return
+	}
+	s.planCacheMu.Lock()
+	defer s.planCacheMu.Unlock()
+	if len(s.planCache) > 512 {
+		for k, v := range s.planCache {
+			if time.Since(v.at) > fcTTL {
+				delete(s.planCache, k)
+			}
+		}
+	}
+	s.planCache[key] = planItem{at: time.Now(), plan: plan}
+}
 
 // ProcessCandles — точка интеграции Блоков 4/5: движок (или фоновый цикл main)
 // отдаёт окно свечей СБОРА по тикеру (обычно 1м). Модуль:
@@ -354,8 +482,12 @@ func (s *AIStrategy) Open() {
 		s.log("[aistrat] калибровка смещения прогноза загружена из " + s.calibPath())
 	}
 	// Собираем профили «типичного» дня по накопленным raw (для реалистичного прогноза).
-	s.refreshShapes()
+	// Пересборка обходит окно raw (~45 дней по всем тикерам) и на старте могла бы блокировать
+	// запуск приложения на минуты — поэтому сначала помечаем модуль работающим и возвращаем
+	// управление, а профили достраиваем ФОНОВО. До их готовности shape()==nil и прогноз дня
+	// временно «гладкий» (без shape-приора) — это допустимо на первые секунды старта.
 	s.running = true
+	go s.refreshShapes()
 }
 
 // modelPath — путь к файлу сохранённой модели.

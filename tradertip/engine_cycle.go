@@ -16,6 +16,13 @@ import (
 	"tradertip/internal/strategy"
 )
 
+// maxSharesPerOrder — жёсткий потолок количества акций в ОДНОЙ заявке. Сверхдешёвая
+// бумага не должна уходить в позицию на МИЛЛИОНЫ штук: риск-размер по узкому стопу
+// (2%) просит абсурдные лоты (MRKZ 29.09 → 2 697 580 шт), что раздувает размер и забивает
+// капитал/отклонения «недостаточно средств». Кап штук оставляет объём позиции в разумных
+// пределах для такого рода эмитентов. 500 000 акций × любую адекватную цену — крупная позиция.
+const maxSharesPerOrder = 500_000
+
 // isExitAction определяет, закрывает ли заявку текущую позицию (продажа лонга или
 // выкуп шорта). Частичные выходы и ребаланс-триммы тоже считаются выходами.
 
@@ -283,10 +290,15 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	if e.ai != nil {
 		for i := range quotes {
 			q := &quotes[i]
-			if r := e.ai.RecommendationByTicker(q.Ticker); r != nil && r.Trained &&
-				r.Action == "BUY" && r.TargetPrice > 0 {
-				q.AIDriven = true
-				q.AITarget = r.TargetPrice
+			if r := e.ai.RecommendationByTicker(q.Ticker); r != nil {
+				// Сильный BUY ИИ-модуля (высокая уверенность): по выбору пользователя разрешает
+				// вход даже при негативном технофоне (см. composite-gate в decide) и не даёт
+				// негативному bias модели придержать покупку (см. applyModelToQuotes).
+				q.AIStrongBuy = r.Trained && r.Action == "BUY" && r.Confidence >= aiStrongBuyConf
+				if r.Trained && r.Action == "BUY" && r.TargetPrice > 0 {
+					q.AIDriven = true
+					q.AITarget = r.TargetPrice
+				}
 			}
 		}
 	}
@@ -345,6 +357,28 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		acts = e.timeStopExit(now, pos, quotes, acts)
 	}
 
+	// Буфер заявок ИИ-прогноза (см. engine_aibuf.go): отложенные вход/выход по РЕКОМЕНДОВАННОМУ
+	// ВРЕМЕНИ ПРОГНОЗА — цена не фиксируется. Пополняем буфер новыми рекомендациями (не чаще
+	// bufRefresh=15 мин по тикеру), обновляем позиции и добавляем сигнальные ВЫХОДЫ, чьё время
+	// выхода по прогнозу наступило. Вход предлагается через 13-ю стратегию набора (offerEntry
+	// в провайдере aiProg на этапе fetchAllQuotes) и потому идёт через ВСЕ обычные гейты входа;
+	// здесь, до «слоя наблюдения», добавляем лишь отложенные выходы — они тоже берутся под
+	// наблюдение (obsKind exitLong/exitShort) и исполняются по живой цене после подтверждения.
+	if e.forecastBuf != nil && e.ai != nil {
+		e.forecastBuf.setHeld(pos)
+		dn := now.In(risk.MSK)
+		day := time.Date(dn.Year(), dn.Month(), dn.Day(), 0, 0, 0, 0, risk.MSK)
+		for _, q := range quotes {
+			if q.Error != "" || q.Price <= 0 {
+				continue
+			}
+			e.forecastBuf.refresh(e.ai, q.Ticker, day, now)
+		}
+		if ex := e.forecastBuf.exitActions(now); len(ex) > 0 {
+			acts = append(acts, ex...)
+		}
+	}
+
 	// «Слой наблюдения» (trade execution layer): дискреционные рекомендации (новые
 	// лонг/шорт, сигнальные выходы) не исполняем сразу, а берём под наблюдение и
 	// исполняем после подтверждения (N циклов подряд + минимальное время). Защитные
@@ -394,6 +428,13 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					log.Printf("[engine] пропуск %s %s: пауза входов — %s", a.Ticker, arrow(a.IsBuy), why)
 					continue
 				}
+			}
+			// Кратковременный кулдаун после отказа «недостаточно средств/активов» (30034/30042):
+			// переоценённую из-за запаздывающего cash покупку не перевыставляем каждый цикл
+			// (иначе день превращается в спам отклонённых заявок — 29.09: 112/127 отказов).
+			if t, ok := e.entryDeniedUntil(a.Ticker); ok && now.Before(t) {
+				debugf("[engine] пропуск %s %s: недостаточно средств (кулдаун до %v)", a.Ticker, arrow(a.IsBuy), t.Round(time.Second))
+				continue
 			}
 			// Подтверждённый «фантом» — движок числит позицию по тикеру, а брокер бумаг не
 			// держит (см. reconcilePhantomForRejectedProtect): новые входы по такому тикеру
@@ -526,6 +567,9 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			}
 			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
 				if errIsInsufficientFunds(err) {
+					// Кратковременный кулдаун тикера: не перевыставлять эту же покупку в
+					// каждом следующем цикле (см. entryDeniedUntil/denyEntry).
+					e.denyEntry(a.Ticker)
 					// Достигнут потолок свободных средств: резерв отклонённой заявки НЕ
 					// возвращаем в entryFree и дальнейшие новые входы цикла отсекаем
 					// (entryCashReserve с free=0 вернёт 0). Иначе каждая следующая покупка
@@ -546,6 +590,9 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	// заявок на покупку (см. engine_protect.go).
 	e.ensureProtects()
 	e.saveState() // персистентность: состояние движка после цикла/обработки заявок
+	if e.forecastBuf != nil {
+		e.forecastBuf.save() // буферные заявки ИИ-прогноза переживают рестарт
+	}
 }
 
 // trailStops обновляет скользящий стоп-лосс по удерживаемым позициям: стоп берётся
@@ -563,10 +610,19 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 		}
 		held := pos[q.Ticker]
 		if held == 0 {
-			delete(e.stops, q.Ticker)
-			delete(e.shortStops, q.Ticker)
-			delete(e.entryStops, q.Ticker)
-			continue
+			// Транзиентный «0-счёт» брокера (краткий сбой чтения позиций) не должен затирать
+			// накопленный ратчет и скользящий уровень стопа: удаляем стоп ТОЛЬКО когда и леджер
+			// не считает позицию открытой. Иначе на пологом снижении стоп пересчитывался бы
+			// заново чуть ниже текущей цены и «догонял» падение, не фиксируя жёсткий уровень
+			// (инцидент SMLT 29.09: стоп 245.59 → 244.41 → … → 242 без срабатывания, убыток −3.7%).
+			if lp := e.ledger[q.Ticker]; lp != nil && lp.qty != 0 {
+				held = lp.qty // позиция по леджеру открыта — 0 брокера транзиторен, стоп сохраняем
+			} else {
+				delete(e.stops, q.Ticker)
+				delete(e.shortStops, q.Ticker)
+				delete(e.entryStops, q.Ticker)
+				continue
+			}
 		}
 		floor := e.cfg.MinStopPct
 		if floor <= 0 {
@@ -616,6 +672,15 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 			}
 			// Шорт: стоп при росте цены наверх, ратчет движется ВНИЗ за ценой падения.
 			cand := q.Price * (1 + stopPct)
+			// Зеркало лонга: жёсткая верхняя граница стопа шорта — от средней цены входа,
+			// чтобы затяжной рост не «утаскивал» стоп вверх бесконечно без фиксации.
+			if base := avgp[q.Ticker]; base > 0 {
+				if fp := base * (1 + entryPct); cand > fp {
+					cand = fp
+				}
+			} else if fp := q.Price * (1 + entryPct); cand > fp {
+				cand = fp
+			}
 			if prev, ok := e.shortStops[q.Ticker]; ok && prev < cand {
 				cand = prev
 			}
@@ -649,6 +714,17 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 			continue
 		}
 		cand := q.Price * (1 - stopPct)
+		// Жёсткая нижняя граница — от средней цены ВХОДА (а не от текущей цены): на пологом
+		// затяжном снижении стоп не должен «уезжать» вниз вместе с ценой, теряя зафиксированный
+		// уровень (SMLT 29.09: стоп «догонял» падение и не сработал, пока цена не ушла до −3.7%).
+		// Якорь к входу даёт гарантированный стоп entry×(1−entryPct) независимо от темпа снижения.
+		if base := avgp[q.Ticker]; base > 0 {
+			if fp := base * (1 - entryPct); cand < fp {
+				cand = fp
+			}
+		} else if fp := q.Price * (1 - entryPct); cand < fp {
+			cand = fp
+		}
 		// Ратчет: стоп не опускаем, даже если волатильность/цена снизились.
 		if prev, ok := e.stops[q.Ticker]; ok && prev > cand {
 			cand = prev
@@ -898,6 +974,10 @@ func capEntryToRisk(e *Engine, a *Action, deposit float64) {
 			a.Shares = maxShares
 		}
 	}
+	// Потолок штук на одну заявку (сверхдешёвые бумаги — см. maxSharesPerOrder).
+	if a.Shares > maxSharesPerOrder {
+		a.Shares = maxSharesPerOrder
+	}
 	lot := e.br.Lot(a.Ticker)
 	if lot < 1 {
 		lot = 1
@@ -1028,6 +1108,11 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 				shares = maxShares
 			}
 		}
+		// Сверхдешёвая бумага не должна уходить в позицию на миллионы штук (см. const
+		// maxSharesPerOrder): кап количества держит объём позиции в разумных пределах.
+		if shares > maxSharesPerOrder {
+			shares = maxSharesPerOrder
+		}
 		// Количество должно быть кратно лоту — иначе брокер отклонит заявку
 		// как «меньше одного лота». Округляем вниз после всех множителей.
 		if lot := e.br.Lot(a.Ticker); lot > 1 {
@@ -1152,6 +1237,21 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 // отвечает «стоит ли покупать сейчас по этому сетапу» — положительный опыт усиливает
 // до покупки, негативный придерживает/разворачивает в шорт. Дополнительно проставляет
 // ModelFactor (риск-ориентированный размер входа) и traceModel/traceEdge для UI.
+
+// modelBiasHoldThr — порог негативного bias модели (гибрид пер-тикерного опыта 70% +
+// нейросети 30%), ниже которого рекомендация покупки придерживается (Raw→Hold), а при
+// включённых шортах — разворачивается в шорт. Значение −0.5 (ранее −0.3): −0.48 (SBER
+// 29.09) — это исторически «пограничный» негатив, который не должен блокировать выгодный
+// вход, тогда как явно убыточные сетапы (−0.6…−0.8) по-прежнему придерживаются.
+const modelBiasHoldThr = -0.5
+
+// aiStrongBuyConf — уверенность ИИ-модуля, при которой рекомендация BUY считается
+// «сильной» и перебивает осторожные фильтры (негативный bias модели по тикеру и
+// композит-гейт), чтобы не упускать выгодные входы, которые история бумаги/технофон
+// придержали бы. По выбору пользователя; риск: пропустить шумный вход при разогретой
+// ИИ-рекомендации (SBER 28.09: реверс-лонг по ИИ BUY 100% при композите −0.27…−0.41).
+const aiStrongBuyConf = 0.9
+
 // ЕДИНАЯ точка вызова для движка (Cycle) и web-дашборда (refreshOnce): иначе в карточках
 // дашборда «Нейросеть сделок» всегда показывала бы +0.00 (признаки не считались).
 func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
@@ -1191,12 +1291,12 @@ func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
 		if b > 0.45 && q.Score > 0.2 && q.Raw != strategy.Sell {
 			debugf("[модель] %s: положительный опыт усиливает до ПОКУПКИ (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
 			q.Raw = strategy.Buy // модель усиливает рекомендацию до покупки
-		} else if b < -0.3 && q.Raw == strategy.Buy {
+		} else if b < modelBiasHoldThr && q.Raw == strategy.Buy && !e.aiStrongBuy(q.Ticker) {
 			debugf("[модель] %s: негативный опыт придерживает покупку (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
-			q.Raw = strategy.Hold // негативный опыт — придержать покупку
-		} else if e.ShortEnabled() && b < -0.3 && q.Raw != strategy.Sell && q.Held == 0 {
+			q.Raw = strategy.Hold // негативный опыт — придержать покупку (если нет сильного BUY ИИ)
+		} else if e.ShortEnabled() && b < modelBiasHoldThr && q.Raw != strategy.Sell && q.Held == 0 && !e.aiStrongBuy(q.Ticker) {
 			debugf("[модель] %s: сильный негативный опыт → рекомендация шорта (bias %+.2f, сетап %+.2f)", q.Ticker, b, edge)
-			q.Raw = strategy.Sell // сильный негативный опыт — рекомендация шорта
+			q.Raw = strategy.Sell // сильный негативный опыт — рекомендация шорта (кроме сильного BUY ИИ)
 		}
 	}
 }

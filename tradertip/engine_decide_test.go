@@ -297,6 +297,88 @@ func TestDecideCompositeGateBlocksContraTrend(t *testing.T) {
 	}
 }
 
+// TestDecideCompositeGateAppliesToStrongAIBuy — сильный BUY ИИ (AIStrongBuy) больше НЕ
+// обходит композит-гейт: вход против явно медвежьего технофона по «сильному ИИ»
+// систематически убыточен (SBER 28.09, SMLT 29.09 при композите −0.42 → −3.7% до реза).
+// Регрессия: раньше такой вход шёл в обход композита по «выбору пользователя».
+func TestDecideCompositeGateAppliesToStrongAIBuy(t *testing.T) {
+	cfg := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15}
+
+	// Сильный BUY ИИ при заметно медвежьем композите (−0.42 ≤ −0.15) → лонг отклонён.
+	q := mkQuote("SMLT", 250, 0, 0, strategy.Buy)
+	q.StratsMap = map[string]float64{"композит": -0.42, "ИИ-модуль": 1.0}
+	q.AIStrongBuy = true
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("сильный BUY ИИ против медвежьего композита должен блокироваться, получили %+v", acts)
+	}
+
+	// С неотрицательным композитом сильный BUY ИИ по-прежнему проходит.
+	q2 := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q2.StratsMap = map[string]float64{"композит": 0.1, "ИИ-модуль": 1.0}
+	q2.AIStrongBuy = true
+	if acts := decide(cfg, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("сильный BUY ИИ при нейтральном композите должен пройти, получили %d", len(acts))
+	}
+}
+
+// TestDecideAIMinGatewayFilters — усиленные фильтры входов ПО СТРАТЕГИИ «ИИ-модуль»
+// (AIMinComposite/AIMinRvol/AIMaxVol): слабый технофон + сильный ИИ систематически
+// убыточен (SMLT 30.09: ИИ BUY при техкомпозите +0.064, RVOL 0.39, волатильности ~23%
+// → полный стоп −1.93%). Фильтры действуют ТОЛЬКО на выходы по ИИ-модуль и не режут
+// прочие стратегии.
+func TestDecideAIMinGatewayFilters(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	// Вспомогательная проверка: лонг по ИИ-модуль, проходящий все остальные гейты.
+	okActs := func(ticker string, comp, rvol, vol float64) int {
+		q := mkQuote(ticker, 100, 0, 0, strategy.Buy)
+		q.StratsMap = map[string]float64{"композит": comp, ai: 1.0}
+		q.Strategy = ai // победитель набора — ИИ-модуль (в цикле выставляется analyze)
+		q.RVOL = rvol
+		q.Volatility = vol
+		acts := decide(EngineConfig{MaxShare: 0.2, AIMinComposite: 0.1, AIMinRvol: 1.2, AIMaxVol: 0.15},
+			[]Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+		return len(acts)
+	}
+	// Базовый ИИ-вход со «здоровым» фоном проходит.
+	if n := okActs("BASE", 0.2, 1.5, 10); n != 1 {
+		t.Fatalf("ИИ-вход с крепким фоном должен пройти, получили %d", n)
+	}
+	// Слабый техкомпозит (+0.05 < 0.1) — блок.
+	if n := okActs("SMLT", 0.05, 1.5, 10); n != 0 {
+		t.Fatalf("ИИ-вход при слабом техкомпозите должен блокироваться, получили %d", n)
+	}
+	// Сухой объём (RVOL 0.39 < 1.2) — блок.
+	if n := okActs("DRYV", 0.2, 0.39, 10); n != 0 {
+		t.Fatalf("ИИ-вход без подтверждения объёмом должен блокироваться, получили %d", n)
+	}
+	// Взвинченный тикер (волатильность 23% > 15%) — блок.
+	if n := okActs("VOLA", 0.2, 1.5, 23); n != 0 {
+		t.Fatalf("ИИ-вход во взвинченный тикер должен блокироваться, получили %d", n)
+	}
+
+	// Фильтры НЕ действуют на вход по другой стратегии: тот же «слабый» сетап, но
+	// победитель набора — не ИИ-модуль → проходит (проверка, что не режем чужие входы).
+	q := mkQuote("ABC", 100, 0, 0, strategy.Buy)
+	q.StratsMap = map[string]float64{"композит": 0.05, ai: 0.3, "канал": 0.9}
+	q.Strategy = "канал"
+	q.RVOL = 0.39
+	q.Volatility = 23
+	if acts := decide(EngineConfig{MaxShare: 0.2, AIMinComposite: 0.1, AIMinRvol: 1.2, AIMaxVol: 0.15},
+		[]Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("усиленные AI-фильтры не должны влиять на вход не-ИИ стратегии, получили %d", len(acts))
+	}
+
+	// Фильтры выключены (AIMin*=0) — слабый ИИ-вход проходит (поведение прежнее).
+	q0 := mkQuote("OFF0", 100, 0, 0, strategy.Buy)
+	q0.StratsMap = map[string]float64{"композит": 0.05, ai: 1.0}
+	q0.Strategy = ai
+	q0.RVOL = 0.1
+	q0.Volatility = 30
+	if acts := decide(EngineConfig{MaxShare: 0.2}, []Quote{q0}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при AIMin*=0 фильтры не применяются, получили %d", len(acts))
+	}
+}
+
 func TestDecideHotKnifeBlocksRagingLong(t *testing.T) {
 	// «Разогретый нож»: лонг в волатильной бумаге с огромным RVOL сразу после свежего
 	// падения (пример ROSN 22.09: RVOL 5.7, vol 17%, −1.1% → ещё −1.7%) — блокируем.
@@ -441,6 +523,58 @@ func TestDecideManageWinnersShort(t *testing.T) {
 	}
 	if len(wp) != 0 {
 		t.Fatalf("контроль шорта должен сброситься, получили %v", wp)
+	}
+}
+func TestDecideProfitLockActivatesAfterEveningHour(t *testing.T) {
+	// «Прибыль-фиксатор»: вечером (≥ ProfitLockAfterHour, МСК) прибыльная позиция,
+	// даже БЕЗ достигнутого тейк-профита, берётся на контроль по скользящему пику.
+	cfg := EngineConfig{TakeProfit: true, ManageWinners: true, ManageWinPct: 0.02,
+		ProfitLockAfterHour: 19}
+	// Тейк-профит котировки далеко (999) — обычный контроль не сработает; сработает
+	// только вечерний прибыль-фиксатор при цене 130 > среднего входа 120 → в прибыли.
+	q := mkQuote("SBER", 130, 90, 999, strategy.Hold)
+	wp := map[string]float64{}
+	now := time.Date(2026, 9, 29, 20, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, now, map[string]float64{"SBER": 120}, nil, 0, wp)
+	if len(acts) != 0 {
+		t.Fatalf("на активации контроля вечером не продаём, получили %+v", acts)
+	}
+	if wp["SBER"] != 130 {
+		t.Fatalf("ожидали пик 130 на вечернем контроле, получили %v", wp["SBER"])
+	}
+}
+func TestDecideProfitLockInactiveBeforeHour(t *testing.T) {
+	// Днём (раньше ProfitLockAfterHour) контроль не включается: пик не сеется.
+	cfg := EngineConfig{TakeProfit: true, ManageWinners: true, ManageWinPct: 0.02,
+		ProfitLockAfterHour: 19}
+	// Тейк далеко (999): даже прибыльная позиция не берётся на контроль до вечернего часа.
+	q := mkQuote("SBER", 130, 90, 999, strategy.Hold)
+	wp := map[string]float64{}
+	now := time.Date(2026, 9, 29, 14, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, now, map[string]float64{"SBER": 120}, nil, 0, wp)
+	if len(acts) != 0 {
+		t.Fatalf("днём не должно быть действий, получили %+v", acts)
+	}
+	if len(wp) != 0 {
+		t.Fatalf("до вечернего часа контроль не должен включаться, получили %v", wp)
+	}
+}
+func TestDecideProfitLockSellsOnEveningPullback(t *testing.T) {
+	// После вечернего включения контроля откат от пика фиксирует прибыль.
+	cfg := EngineConfig{TakeProfit: true, ManageWinners: true, ManageWinPct: 0.02,
+		ProfitLockAfterHour: 19}
+	q := mkQuote("SBER", 125, 90, 120, strategy.Hold) // откат 130→125 ниже 130*0.98=127.4
+	wp := map[string]float64{"SBER": 130}             // вечерний пик уже зафиксирован
+	now := time.Date(2026, 9, 29, 21, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, now, map[string]float64{"SBER": 120}, nil, 0, wp)
+	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 4 {
+		t.Fatalf("при вечернем откате должны продать 4 шт, получили %+v", acts)
+	}
+	if len(wp) != 0 {
+		t.Fatalf("контроль должен сброситься после вечернего выхода, получили %v", wp)
 	}
 }
 func TestDecideKnifeBlocksFallingLong(t *testing.T) {

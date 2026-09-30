@@ -533,6 +533,30 @@ const buyCutoffMinutes = 18*60 + 30
 
 const minBuyInterval = 0
 
+// entryDeniedCooldown — на сколько приостанавливаются НОВЫЕ входы по тикеру после
+// отклонения его заявки «недостаточно средств/активов» (30034/30042). Краткий кулдаун,
+// чтобы переоценённая из-за запаздывающего cash покупка не перевыставлялась каждый
+// 5-секундный цикл (29.09: 112/127 покупок отклонены песочницей весь день). За это
+// время средства могли освободиться от проданных позиций — тогда вход вернётся.
+const entryDeniedCooldown = time.Minute
+
+// entryDeniedUntil возвращает момент, до которого новые входы по тикеру заблокированы
+// из-за недавнего отказа «недостаточно средств/активов» (false — тикер не в кулдауне).
+func (e *Engine) entryDeniedUntil(ticker string) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.entryDenied[ticker]
+	return t, ok
+}
+
+// denyEntry блокирует новые входы по тикеру на entryDeniedCooldown после отказа
+// «недостаточно средств/активов». Защитные выходы и стопы не затрагиваются.
+func (e *Engine) denyEntry(ticker string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.entryDenied[ticker] = time.Now().Add(entryDeniedCooldown)
+}
+
 // buyAllowed резервирует «слот» на заявку на покупку по глобальному ограничению
 // «не более одной покупки за minBuyInterval». Возвращает true, если слот свободен
 // (и сразу резервирует его). При minBuyInterval == 0 лимит выключен — всегда true.
@@ -572,6 +596,19 @@ func (e *Engine) aiSignal(ticker string) aiSignalStreak {
 		return *st
 	}
 	return aiSignalStreak{}
+}
+
+// aiStrongBuy — уверенная рекомендация ИИ-модуля на покупку (обученная модель, ACTION BUY,
+// уверенность ≥ aiStrongBuyConf). Считается «сильным сигналом»: по выбору пользователя он
+// перебивает осторожные фильтры — негативный bias модели сделок по тикеру (engine_cycle.go
+// applyModelToQuotes) и композит-гейт (engine_decide.go) — чтобы не упускать выгодные входы,
+// которые история бумаги/медвежий технофон придержали бы.
+func (e *Engine) aiStrongBuy(ticker string) bool {
+	if e.ai == nil {
+		return false
+	}
+	r := e.ai.RecommendationByTicker(ticker)
+	return r != nil && r.Trained && r.Action == "BUY" && r.Confidence >= aiStrongBuyConf
 }
 
 // lastLossPriceFor возвращает уровень входа позиции, закрытой в последний раз по тикеру

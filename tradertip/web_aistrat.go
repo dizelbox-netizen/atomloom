@@ -304,6 +304,18 @@ func minI(a, b int) int {
 	return b
 }
 
+// chartCacheTTL — срок жизни кэша ГОТОВЫХ aiTickerForecast для блока «Рынок · подготовка
+// заявок» (см. dashboard.chartCache). Прогноз сам по себе кэшируется в aistrat (fcTTL), но
+// сбор БАРОВ дня (DayBars — чтение файла тикера + индикаторы), сделок и позиций делался на
+// каждый 5-секундный опрос для всех 112 бумаг без кэша. Короткий TTL убирает этот расход.
+const chartCacheTTL = 15 * time.Second
+
+// aiTickerCacheItem — запись кэша графика рынка: момент расчёта и готовый ответ по тикеру.
+type aiTickerCacheItem struct {
+	at time.Time
+	f  aiTickerForecast
+}
+
 // aiLeanBar — компактный бар дня для графика рынка: время, цена закрытия и вектор
 // 14 индикаторов. СОЗНАТЕЛЬНО НЕ несёт тяжёлых полей полной записи BarRecord
 // (High/Low/Volume, ticker, выходы всех стратегий strats, повторяющийся indN):
@@ -328,7 +340,11 @@ type aiTickerForecast struct {
 	// и временем), чтобы на графике подготовки заявок было видно, ГДЕ реально вошли/вышли.
 	Trades []histMarker `json:"trades,omitempty"` // реальные входы/выходы позиций
 	Day    string       `json:"day"`
-	Ticker string       `json:"ticker"`
+	// DayShown — реальная дата, по которой показаны данные, когда запрошенный день (обычно
+	// «сегодня») ещё не имеет собранных баров (сбор не начался / рынок закрыт). Тогда график
+	// отдаёт ближайший прошлый день, чтобы не выглядеть пустым; UI подписывает фактическую дату.
+	DayShown string `json:"dayShown,omitempty"`
+	Ticker   string `json:"ticker"`
 }
 
 // apiAIForecastsHandler — JSON прогнозов графика для ПАЧКИ тикеров за один запрос
@@ -362,57 +378,139 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 			if t == "" {
 				continue
 			}
-			f := aiTickerForecast{Day: dayStr, Ticker: t,
-				Forecast: d.ai.Forecast(day, t),
-				Plan:     d.ai.ForecastTradePlan(day, t),
-			}
-			// Фактические сделки за день выбранного графика (из движкового хранилища закрытых
-			// сделок — то, что real-время исполнилось по этому тикеру): вход/выход с ценой и
-			// временем. Рисуем их как «реальные» маркеры на графике подготовки заявок.
-			fromDay := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, risk.MSK)
-			toDay := fromDay.AddDate(0, 0, 1)
-			if d.tr != nil {
-				if tr, terr := d.tr.Range(fromDay, toDay); terr == nil {
-					f.Trades = histMarkersFor(tr, t, fromDay, toDay)
-				}
-			}
-			// Открытые позиции движка: даже если сделка ещё НЕ закрыта (покупка есть, а продажа
-			// не совершена), показываем вход на графике — основа открыта сегодня или позже
-			// (нулевое время входа — позиция принята от брокера, ставим в начало дня).
-			if d.eng != nil {
-				for _, op := range d.eng.OpenPositions() {
-					if op.Ticker != t {
-						continue
-					}
-					et := op.EntryTime
-					if et.IsZero() {
-						et = fromDay // вход неизвестен — показываем на старте дня
-					}
-					// Вход попадает в пределы выбранного дня.
-					if et.Before(fromDay) || !et.Before(toDay) {
-						continue
-					}
-					side := "покупка"
-					if op.Qty < 0 {
-						side = "продажа" // шорт — открыт продажей
-					}
-					f.Trades = append(f.Trades, histMarker{T: et.Unix(), Price: op.AvgPrice, Side: side})
-				}
-			}
-			for _, b := range d.ai.DayBars(day, t) {
-				if f.IndN == nil && len(b.IndN) > 0 {
-					f.IndN = b.IndN
-				}
-				f.Bars = append(f.Bars, aiLeanBar{
-					T:   b.Bar.Time.Format(time.RFC3339),
-					C:   b.Bar.Close,
-					Ind: b.Ind,
-				})
-			}
-			resp.Forecasts[t] = f
+			resp.Forecasts[t] = d.aiTickerForecastCached(day, t)
 		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// aiTickerForecastCached — готовый набор «бары + прогноз + план + сделки» по тикеру для блока
+// «Рынок · подготовка заявок», ПОЛНОСТЬЮ неблокирующий (stale-while-revalidate). Сбор бара
+// (DayBars — чтение файла дня + индикаторы), сделок и позиций относительно дорог и звался бы
+// по 5-секундному опросу для всех ~112 бумаг. Чтобы график РАЗ И НАВСЕГДА не «зависал» на
+// холодном расчёте всех тикеров в одном запросе, метод:
+//   - сразу отдаёт свежий кэш (chartCacheTTL) — либо устаревший, не пересчитывая синхронно;
+//   - на пустой/просроченный кэш НЕ блокирует запрос: возвращает пустой набор мгновенно и
+//     запускает ФОНОВЫЙ пересчёт (одна горутина на ключ, single-flight chartRefreshing).
+//
+// Так /api/ai-strategy/forecasts отвечает мгновенно всегда, а графики появляются через
+// 1–2 опроса после старта.
+func (d *dashboard) aiTickerForecastCached(day time.Time, t string) aiTickerForecast {
+	if d.chartCache == nil {
+		return d.aiTickerForecastCompute(day, t) // кэш не инициализирован (напр. тестовый дашборд)
+	}
+	key := day.Format("2006-01-02") + "|" + t
+	d.chartCacheMu.Lock()
+	c, ok := d.chartCache[key]
+	fresh := ok && time.Since(c.at) <= chartCacheTTL
+	needRefresh := !ok || !fresh
+	if needRefresh && d.chartRefreshing[key] {
+		needRefresh = false // уже пересчитывается фоновой горутиной
+	}
+	if needRefresh {
+		d.chartRefreshing[key] = true
+	}
+	d.chartCacheMu.Unlock()
+
+	if needRefresh {
+		day2, t2, k2 := day, t, key
+		go func() {
+			f := d.aiTickerForecastCompute(day2, t2)
+			d.chartCacheMu.Lock()
+			if len(d.chartCache) > 1024 {
+				for k, v := range d.chartCache {
+					if time.Since(v.at) > chartCacheTTL {
+						delete(d.chartCache, k)
+					}
+				}
+			}
+			d.chartCache[k2] = aiTickerCacheItem{at: time.Now(), f: f}
+			delete(d.chartRefreshing, k2)
+			d.chartCacheMu.Unlock()
+		}()
+	}
+	if ok {
+		return c.f // свежий либо устаревший — отдаём мгновенно, не блокируя
+	}
+	return aiTickerForecast{Day: day.Format("2006-01-02"), Ticker: t} // ещё нет данных — придёт фоново
+}
+
+// aiTickerForecastCompute — собственно расчёт набора «бары + прогноз + план + сделки» по тикеру
+// (без кэша); выделен из apiAIForecastsHandler, чтобы обернуть его коротким кэшем.
+func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerForecast {
+	dayStr := day.Format("2006-01-02")
+	// Нормализуем день к МСК: иначе DayBars/Forecast читают файл дня по UTC-полночи, а бары
+	// и сделки дня лежат по МСК (свд -> единый торговый день для графика).
+	day = day.In(time.FixedZone("MSK", 3*60*60))
+	f := aiTickerForecast{Day: dayStr, Ticker: t}
+
+	// Фолбэк даты: если за запрошенный «день» (обычно сегодня) баров по тикеру ещё нет —
+	// сбор не начался / рынок закрыт — берём ближайший ПРОШЛЫЙ день, у которого есть сырые
+	// бары, чтобы график блока рынка показывал данные, а не пустоту. Реальная дата отдаётся
+	// в DayShown, чтобы UI честно подписал: это не текущий день, а ближайший с данными.
+	bars := d.ai.DayBars(day, t)
+	dayShown := day
+	if len(bars) == 0 {
+		for d2 := day.AddDate(0, 0, -1); ; d2 = d2.AddDate(0, 0, -1) {
+			if rows := d.ai.DayBars(d2, t); len(rows) > 0 {
+				bars = rows
+				dayShown = d2
+				f.DayShown = d2.Format("2006-01-02")
+				break
+			}
+			if time.Since(d2) > 400*24*time.Hour {
+				break // глубже ~1.3 года не ищем — оставляем честный пустой график
+			}
+		}
+	}
+	day = dayShown
+
+	f.Forecast = d.ai.Forecast(day, t)
+	f.Plan = d.ai.ForecastTradePlan(day, t)
+	// Фактические сделки за день выбранного графика (из движкового хранилища закрытых
+	// сделок — то, что real-время исполнилось по этому тикеру): вход/выход с ценой и
+	// временем. Рисуем их как «реальные» маркеры на графике подготовки заявок.
+	fromDay := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, risk.MSK)
+	toDay := fromDay.AddDate(0, 0, 1)
+	if d.tr != nil {
+		if tr, terr := d.tr.Range(fromDay, toDay); terr == nil {
+			f.Trades = histMarkersFor(tr, t, fromDay, toDay)
+		}
+	}
+	// Открытые позиции движка: даже если сделка ещё НЕ закрыта (покупка есть, а продажа
+	// не совершена), показываем вход на графике — основа открыта сегодня или позже
+	// (нулевое время входа — позиция принята от брокера, ставим в начало дня).
+	if d.eng != nil {
+		for _, op := range d.eng.OpenPositions() {
+			if op.Ticker != t {
+				continue
+			}
+			et := op.EntryTime
+			if et.IsZero() {
+				et = fromDay // вход неизвестен — показываем на старте дня
+			}
+			// Вход попадает в пределы выбранного дня.
+			if et.Before(fromDay) || !et.Before(toDay) {
+				continue
+			}
+			side := "покупка"
+			if op.Qty < 0 {
+				side = "продажа" // шорт — открыт продажей
+			}
+			f.Trades = append(f.Trades, histMarker{T: et.Unix(), Price: op.AvgPrice, Side: side})
+		}
+	}
+	for _, b := range bars {
+		if f.IndN == nil && len(b.IndN) > 0 {
+			f.IndN = b.IndN
+		}
+		f.Bars = append(f.Bars, aiLeanBar{
+			T:   b.Bar.Time.Format(time.RFC3339),
+			C:   b.Bar.Close,
+			Ind: b.Ind,
+		})
+	}
+	return f
 }
 
 // parseHHMM — "HH:MM" → (часы, минуты). Используется страницей «ИИ-прогноз» для приёма

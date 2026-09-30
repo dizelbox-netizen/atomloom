@@ -107,7 +107,30 @@ func flatTop(pts []ft, i int) (int, float64) {
 // live-детекция отскока от свежего дна/пика (reversal.go) перекрывает прогноз при
 // конфликте направлений — так ловятся отскоки типа SBER 18:05→18:58.
 func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTradePlan {
-	return mergePlans(forecastTradePlanFrom(s.Forecast(day, ticker)), s.ReversalPlan(day, ticker))
+	day = day.In(mskZone)
+	key := fcKey{day: day.Format("2006-01-02"), ticker: ticker, at: "p"}
+	// Stale-while-revalidate (planCache, fcTTL): готовый план (кривая + live-реверс + выбор
+	// пар) кэшируем, а протухший НЕ пересчитываем синхронно — мгновенно отдаём прежний и
+	// освежаем фоном (по одной горутине на ключ). Иначе блок «Рынок» (/api/market) тонет в
+	// разовом пересчёте ВСЕХ 112 бумаг на каждое истечение TTL и не успевает загрузиться.
+	if p, fresh, ok := s.planCacheGetTouched(key); ok {
+		if !fresh && s.planRefreshMark(key) {
+			day2, t2, k2 := day, ticker, key
+			go func() {
+				defer s.planRefreshDone(k2)
+				np := mergePlans(forecastTradePlanFrom(s.Forecast(day2, t2)), s.ReversalPlan(day2, t2))
+				if np != nil {
+					s.planCachePut(k2, np)
+				}
+			}()
+		}
+		return p
+	}
+	// Плана ещё нет (первый опрос после старта / мало данных) — отдавать нечего, считаем
+	// синхронно. Дальше кэш держит его, и запросы перестают блокироваться.
+	p := mergePlans(forecastTradePlanFrom(s.Forecast(day, ticker)), s.ReversalPlan(day, ticker))
+	s.planCachePut(key, p)
+	return p
 }
 
 // ForecastTradePlanAt — план внутридневных точек входа/выхода «на момент at»: строится по
@@ -115,8 +138,66 @@ func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTr
 // Нулевой at совпадает с ForecastTradePlan. Используется страницей «ИИ-прогноз» для ползунка —
 // при перемещении на время T пересчитываются потенциальные точки покупки/продажи так, как
 // их увидел бы алгоритм ровно в ту минуту.
+//
+// Рекомендуемую пару выбираем БЛИЖАЙШЕЙ к at (selectPlanNear), а не первой парой цепочки дня:
+// иначе при перетаскивании ползунка точка покупки «прыгала» бы между парами всего дня и не
+// показывала полезный вход у выбранного времени.
 func (s *AIStrategy) ForecastTradePlanAt(day time.Time, ticker string, at time.Time) *ForecastTradePlan {
-	return mergePlans(forecastTradePlanFrom(s.ForecastAt(day, ticker, at)), s.ReversalPlanAt(day, ticker, at))
+	return selectPlanNear(mergePlans(forecastTradePlanFrom(s.ForecastAt(day, ticker, at)), s.ReversalPlanAt(day, ticker, at)), at)
+}
+
+// selectPlanNear — выбирает из плана пару (entry→exit), чей ВХОД ближайший к at и не раньше
+// at (т.е. «ближайшая точка покупки в будущем» — действуемая сейчас рекомендация). Раньше
+// план всегда показывал points[0] — первую пару глобально лучшей цепочки за день: при смене
+// at пере-ранжирование argmax «перескакивало» рекомендованный вход между парами всего дня и
+// не давало полезной точки у выбранного времени. Если ни одного входа в будущем нет — берём
+// последнюю (ближайшую) пару. Пары в плане идут строго как (entry,exit),(entry,exit),….
+func selectPlanNear(p *ForecastTradePlan, at time.Time) *ForecastTradePlan {
+	if p == nil || len(p.Points) < 2 || at.IsZero() {
+		return p
+	}
+	best := -1
+	bestFuture := -1
+	if !at.IsZero() {
+		bestFuture = -1
+	}
+	for k := 0; k+1 < len(p.Points); k += 2 {
+		e, err := time.Parse(time.RFC3339, p.Points[k].Time)
+		if err != nil {
+			continue
+		}
+		if best == -1 {
+			best = k // ближайшая к началу цепочки (запасной вариант — не будущий вход)
+		}
+		if !e.Before(at) {
+			bestFuture = k // первый вход в будущем (или ровно at)
+			break
+		}
+	}
+	if bestFuture != -1 {
+		best = bestFuture
+	}
+	if best < 0 {
+		return p
+	}
+	en, ex := p.Points[best], p.Points[best+1]
+	ret := (ex.Price/en.Price - 1) * 100
+	score := ret / 100 / 0.012
+	if score > 0.9 {
+		score = 0.9
+	}
+	if score < 0.05 {
+		score = 0.05
+	}
+	return &ForecastTradePlan{
+		Signal:    p.Signal,
+		Score:     score,
+		ReturnPct: ret,
+		Reason:    "ИИ-прогноз: вход " + en.Time[11:16] + " → выход " + ex.Time[11:16] + " (≈ " + fmt.Sprintf("%.2f%%", ret) + ")",
+		Entry:     en,
+		Exit:      ex,
+		Points:    []ForecastTradePoint{en, ex},
+	}
 }
 
 // ReversalPlan — live-разворотный сетуп по реальным барам текущего дня (см. reversal.go).

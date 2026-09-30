@@ -1,6 +1,7 @@
 package aistrat
 
 import (
+	"bufio"
 	"fmt"
 	"io/fs"
 	"os"
@@ -76,6 +77,20 @@ func (r *DataRecorder) startRecording() error {
 	dir, err := r.cfg.Dir("raw")
 	if err != nil {
 		return err
+	}
+	// Чтобы рестарты/повторные запуски в течение дня не дописывали УЖЕ сохранённые бары
+	// всего окна свечей заново (память-дедупликация r.last сбрасывается, файлы дня
+	// раздувались дублями ~10×), инициализируем r.last по последнему уже записанному бару
+	// сегодняшнего дня на каждый тикер. recordBar пропускает всё не новее этого времени.
+	if entries, derr := os.ReadDir(filepath.Join(dir, time.Now().In(mskZone).Format("2006/01/02"))); derr == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
+				continue
+			}
+			if t, ok := dayFileLastTime(filepath.Join(dir, time.Now().In(mskZone).Format("2006/01/02"), e.Name())); ok {
+				r.last[strings.TrimSuffix(e.Name(), ".txt")] = t
+			}
+		}
 	}
 	r.dir = dir
 	r.buf = map[string]*strings.Builder{}
@@ -359,6 +374,33 @@ func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecor
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Bar.Time.Before(out[j].Bar.Time) })
 	return out
+}
+
+// dayFileLastTime возвращает время последнего ба́ра в файле дня (нормализованное к МСК,
+// как barTimeKey), ok=false, если файла нет/пуст. Используется startRecording, чтобы
+// проставить r.last и не дописывать уже сохранённые бары после рестарта.
+func dayFileLastTime(path string) (time.Time, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer f.Close()
+	var last time.Time
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		ln := strings.TrimSpace(sc.Text())
+		if ln == "" {
+			continue
+		}
+		if t, ok := barTimeKey(ln); ok {
+			last = t
+		}
+	}
+	if last.IsZero() {
+		return time.Time{}, false
+	}
+	return last, true
 }
 
 // ---- Сериализация строки бара (TSV) ----

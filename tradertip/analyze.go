@@ -51,8 +51,13 @@ type Quote struct {
 	// AIDriven / AITarget — покупка по рекомендации ИИ-модуля и её уровень тейк-профита.
 	// Проставляются в Cycle из живой рекомендации ИИ, используются decide() для пометки
 	// входа и trailStops для переопределения цели. Не сериализуются в JSON карты.
-	AIDriven    bool    `json:"-"`
-	AITarget    float64 `json:"-"`
+	AIDriven bool    `json:"-"`
+	AITarget float64 `json:"-"`
+	// AIStrongBuy — сильная рекомендация ИИ-модуля на покупку (BUY с уверенностью
+	// ≥ aiStrongBuyConf). Проставляется в Cycle (e.aiStrongBuy) и читается decide(), где
+	// из-за отсутствия Engine не вызывается метод напрямую: по выбору пользователя такой
+	// сигнал перебивает композит-гейт (негативный технофон), чтобы брать выгодные входы.
+	AIStrongBuy bool    `json:"-"`
 	TrendDown   bool    `json:"-"`           // цена ниже долгой SMA: разрешён ли новый шорт
 	ShortBudget float64 `json:"shortBudget"` // рекомендуемая сумма для шорта (руб.)
 

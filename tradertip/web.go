@@ -130,6 +130,15 @@ type dashboard struct {
 	// (nil, если модуль выключен флагом --ai-strategy).
 	ai *aistrat.AIStrategy
 
+	// chartCacheMu / chartCache / chartRefreshing — кэш ГОТОВЫХ aiTickerForecast для блока
+	// «Рынок · подготовка заявок» (/api/ai-strategy/forecasts) со stale-while-revalidate:
+	// сбор баров дня (чтение файла + индикаторы), сделок и позиций дорог, а запрос идёт на
+	// каждый 5-секундный опрос для всех бумаг. Ключ "день|тикер", TTL chartCacheTTL;
+	// chartRefreshing — single-flight фонового освежения (одна горутина на ключ).
+	chartCacheMu    sync.Mutex
+	chartCache      map[string]aiTickerCacheItem
+	chartRefreshing map[string]bool
+
 	refresh    time.Duration
 	interval   int
 	history    int
@@ -161,26 +170,28 @@ type dashboard struct {
 func newDashboard(stocks []Stock, client CandleSource, ind interface{}, pf *Portfolio,
 	br broker.Broker, jn *broker.Journal, eng *Engine, account string, refreshSec, interval, history, trendBars, htfBars int, minStopPct float64, inverseVol, marketGate bool, buyBuf, sellBuf float64, addr string) *dashboard {
 	d := &dashboard{
-		stocks:     stocks,
-		client:     client,
-		ind:        ind,
-		pf:         pf,
-		br:         br,
-		jn:         jn,
-		eng:        eng,
-		account:    account,
-		refresh:    time.Duration(refreshSec) * time.Second,
-		interval:   interval,
-		history:    history,
-		trendBars:  trendBars,
-		htfBars:    htfBars,
-		minStopPct: minStopPct,
-		inverseVol: inverseVol,
-		marketGate: marketGate,
-		buyBuf:     buyBuf,
-		sellBuf:    sellBuf,
-		addr:       addr,
-		histCache:  make(map[string]histEntry),
+		stocks:          stocks,
+		client:          client,
+		ind:             ind,
+		pf:              pf,
+		br:              br,
+		jn:              jn,
+		eng:             eng,
+		account:         account,
+		refresh:         time.Duration(refreshSec) * time.Second,
+		interval:        interval,
+		history:         history,
+		trendBars:       trendBars,
+		htfBars:         htfBars,
+		minStopPct:      minStopPct,
+		inverseVol:      inverseVol,
+		marketGate:      marketGate,
+		buyBuf:          buyBuf,
+		sellBuf:         sellBuf,
+		addr:            addr,
+		histCache:       make(map[string]histEntry),
+		chartCache:      make(map[string]aiTickerCacheItem),
+		chartRefreshing: make(map[string]bool),
 	}
 	// Сразу отдаем пустые карточки по рабочему списку: /api/quotes не будет ждать
 	// первого цикла загрузки, а карта рынка покажет состояние “данные обновляются”.

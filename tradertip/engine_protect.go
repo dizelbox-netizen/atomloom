@@ -369,6 +369,12 @@ func (e *Engine) protectStreakCount(ticker string) int {
 	return e.protectStreak[ticker]
 }
 
+// protectStreakLocked — то же, что protectStreakCount, но БЕЗ повторной блокировки e.mu:
+// вызывается из-под уже удержанного e.mu (например makeClosedTrade в engine_ledger.go).
+func (e *Engine) protectStreakLocked(ticker string) int {
+	return e.protectStreak[ticker]
+}
+
 // brokerFundsDiag — диагностика фактического состояния счёта брокера на момент
 // застрявшего защитного выхода (пункт: сверять баланс через брокера, а не только модель).
 // Возвращает свободные рублёвые средства и признаваемую брокером позицию по тикеру, чтобы

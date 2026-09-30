@@ -69,6 +69,29 @@ func barsAtOrBefore(bars []BarRecord, at time.Time) []BarRecord {
 // бы «сейчас» наступила точка T (только вчерашние к тому моменту данные, без заглядывания
 // в будущую часть дня).
 func (s *AIStrategy) ForecastAt(day time.Time, ticker string, at time.Time) []ForecastPoint {
+	day = day.In(mskZone)
+
+	// Короткий кэш ГОТОВОГО прогноза: между 5-секундными опросами дашборда прогноз почти
+	// не меняется, и не надо пересчитывать его для каждого тикера из /api/market и
+	// /api/ai-strategy/forecasts — иначе блок «Рынок» (и график под ним) тонет в тяжёлом
+	// расчёте (чтение raw + shape/нейросеть) для всех бумаг и не успевает загрузиться.
+	atKey := "0"
+	if !at.IsZero() {
+		atKey = at.In(mskZone).Format("1504")
+	}
+	key := fcKey{day: day.Format("2006-01-02"), ticker: ticker, at: atKey}
+	if p, ok := s.forecastCacheGet(key); ok {
+		return p
+	}
+	pts := s.forecastAtCompute(day, ticker, at)
+	s.forecastCachePut(key, pts)
+	return pts
+}
+
+// forecastAtCompute — тяжёлый (не закешированный) расчёт прогноза «на момент at».
+// Отдельно от ForecastAt, чтобы кэширование готового результата не жонглировало локом
+// прогнозного состояния вокруг дорогого чтения raw + построения shape/нейросети.
+func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Time) []ForecastPoint {
 	s.forecastMu.RLock()
 	defer s.forecastMu.RUnlock()
 

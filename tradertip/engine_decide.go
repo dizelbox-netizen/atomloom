@@ -334,6 +334,18 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			continue
 		}
 
+		// «Прибыль-фиксатор к вечернему пику»: позиция ещё не на контроле (wp пуст), но
+		// сделка в прибыли и торговая сессия уже в финале (≥ ProfitLockAfterHour, МСК) —
+		// берём её на контроль по скользящему пику ДАЖЕ без достигнутого тейк-профита.
+		// Так вечерний откат от дневного максимума фиксируется, а не уходит к закрытию
+		// (29.09: NMTP +1.3%→−0.1%, SBERP/TATN/GCHE отдали 0.5–1.5% от пика). Выкл. при 0.
+		if wp[q.Ticker] <= 0 && cfg.ProfitLockAfterHour > 0 && avgp[q.Ticker] > 0 &&
+			q.Price > avgp[q.Ticker] {
+			mskLock := now.In(time.FixedZone("MSK", 3*60*60))
+			if 60*mskLock.Hour()+mskLock.Minute() >= cfg.ProfitLockAfterHour*60 {
+				wp[q.Ticker] = q.Price
+			}
+		}
 		// «Контроль прибыли» (управление победителем): позиция уже взята на контроль
 		// после тейка — ведём её по скользящему пику. Пока бумага растёт (или откат не
 		// превысил допустимые колебания) держим, даже если пришёл сигнал продажи — не
@@ -429,6 +441,16 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 					Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
 				continue
+			}
+			// «Прибыль-фиксатор к вечернему пику» для шорта (зеркало лонга): прибыльный
+			// шорт в финале сессии берётся на контроль по «дну» (минимуму) — отскок от
+			// вечернего минимума фиксируется, а не уходит к закрытию. Выкл. при 0.
+			if wp[q.Ticker] <= 0 && cfg.ProfitLockAfterHour > 0 && avgp[q.Ticker] > 0 &&
+				q.Price < avgp[q.Ticker] {
+				mskLock := now.In(time.FixedZone("MSK", 3*60*60))
+				if 60*mskLock.Hour()+mskLock.Minute() >= cfg.ProfitLockAfterHour*60 {
+					wp[q.Ticker] = q.Price
+				}
 			}
 			// «Контроль прибыли» шорта: позиция на контроле — ведём по минимуму («дну»).
 			// Пока падение продолжается (или отскок не превысил допустимые колебания)
@@ -565,13 +587,38 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// «Композит-гейт»: не входить в лонг против технического фона — когда базовые
 			// технические индикаторы заметно медвежьи, а вход предлагает сильная, но
-			// нестабильная рекомендация ИИ-модуля / иной мастер (напр. MOEX 23.09).
+			// нестабильная рекомендация ИИ-модуля / иной мастер (напр. MOEX 23.09, SMLT
+			// 29.09: сильный BUY ИИ при композите −0.42 → −3.7%, доведён до жёсткого реза).
 			// Применяется и к реверс-входам: разворотный лонг при заметно отрицательном
 			// технофоне — это «ловля падающего ножа», а не осознанный отскок от дна
 			// (SBER 28.09: реверс-лонг по ИИ BUY 100% при композите −0.27…−0.41 → −1.1%).
+			// Ранее сильная рекомендация ИИ-модуля (BUY, уверенность ≥ aiStrongBuyConf) обходила
+			// этот гейт «по выбору пользователя» — инциденты SBER/SMLT показали, что вход
+			// «сильного ИИ» против явно медвежьего технофона систематически убыточен; теперь
+			// композит-гейт действует и на него (только кусок rvol-композит ниже остаётся
+			// за weak-AI; сам сильный BUY ИИ по-прежнему учитывает широту/нож/конфликт).
 			if cfg.CompositeGate > 0 {
 				if cs := compositeScore(q); cs <= -cfg.CompositeGate {
-					debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — покупка против технофона", q.Ticker, cs, cfg.CompositeGate)
+					debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — покупка против технофона (в т.ч. сильный BUY ИИ)", q.Ticker, cs, cfg.CompositeGate)
+					continue
+				}
+			}
+			// Усиленные фильтры входов по стратегии «ИИ-модуль» (q.Strategy): «слабый
+			// технофон + сильный ИИ» систематически убыточен (SMLT 30.09: вход по ИИ BUY
+			// при техкомпозите +0.064, RVOL 0.39, волатильности ~23% → полный стоп −1.93%).
+			// В отличие от общих порогов ниже, эти действуют ТОЛЬКО на ИИ-входы и не режут
+			// остальные стратегии. 0 — на ИИ-вход действует только общий фильтр (или ничего).
+			if q.Strategy == strategy.AIStrategyName && !revL {
+				if cfg.AIMinComposite > 0 && compositeScore(q) < cfg.AIMinComposite {
+					debugf("[ai-min-композит] лонг %s отклонён: ИИ-вход при техкомпозите %+.3f < %.2f — слабый фон", q.Ticker, compositeScore(q), cfg.AIMinComposite)
+					continue
+				}
+				if cfg.AIMinRvol > 0 && q.RVOL < cfg.AIMinRvol {
+					debugf("[ai-min-rvol] лонг %s отклонён: ИИ-вход при RVOL=%.2f < %.2f — без подтверждения объёмом", q.Ticker, q.RVOL, cfg.AIMinRvol)
+					continue
+				}
+				if cfg.AIMaxVol > 0 && q.Volatility > cfg.AIMaxVol*100 {
+					debugf("[ai-max-vol] лонг %s отклонён: ИИ-вход при волатильности %.1f%% > %.0f%% — «взвинченный» тикер", q.Ticker, q.Volatility, cfg.AIMaxVol*100)
 					continue
 				}
 			}
@@ -744,6 +791,23 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.CompositeGate > 0 {
 				if cs := compositeScore(q); cs >= cfg.CompositeGate {
 					debugf("[композит-гейт] шорт %s отклонён: техкомпозит %+.2f ≥ +%.2f — шорт против технофона", q.Ticker, cs, cfg.CompositeGate)
+					continue
+				}
+			}
+			// Усиленные фильтры входов по стратегии «ИИ-модуль» для шорта (зеркало лонга):
+			// не шортировать по ИИ при нейтральном/бычьем фоне, на сухом объёме и в «взвинченных»
+			// тикерах. 0 — на ИИ-вход действует только общий фильтр (или ничего).
+			if q.Strategy == strategy.AIStrategyName && !revS {
+				if cfg.AIMinComposite > 0 && compositeScore(q) > -cfg.AIMinComposite {
+					debugf("[ai-min-композит] шорт %s отклонён: ИИ-вход при техкомпозите %+.3f (слабый фон для шорта)", q.Ticker, compositeScore(q))
+					continue
+				}
+				if cfg.AIMinRvol > 0 && q.RVOL < cfg.AIMinRvol {
+					debugf("[ai-min-rvol] шорт %s отклонён: ИИ-вход при RVOL=%.2f < %.2f — без подтверждения объёмом", q.Ticker, q.RVOL, cfg.AIMinRvol)
+					continue
+				}
+				if cfg.AIMaxVol > 0 && q.Volatility > cfg.AIMaxVol*100 {
+					debugf("[ai-max-vol] шорт %s отклонён: ИИ-вход при волатильности %.1f%% > %.0f%% — «взвинченный» тикер", q.Ticker, q.Volatility, cfg.AIMaxVol*100)
 					continue
 				}
 			}

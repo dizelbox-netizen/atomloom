@@ -235,3 +235,48 @@ func TestForecastTradePlan_NilForShortForecast(t *testing.T) {
 		t.Fatalf("пустой прогноз должен вернуть nil, got %+v", p)
 	}
 }
+
+// TestSelectPlanNear_ActionableEntryNearAt — рекомендуемая пара выбирается БЛИЖАЙШЕЙ к at
+// (вход не раньше at), а не первой парой цепочки дня: перетаскивание ползунка не «перескакивает»
+// точку покупки между парами всего дня, и у выбранного времени есть полезная рекомендация.
+func TestSelectPlanNear_ActionableEntryNearAt(t *testing.T) {
+	base := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
+	pt := func(min int, price float64) ForecastTradePoint {
+		return ForecastTradePoint{Time: base.Add(time.Duration(min) * time.Minute).Format(time.RFC3339), Price: price}
+	}
+	// Цепочка из двух пар: [10:00→11:00] и [13:00→14:00].
+	plan := &ForecastTradePlan{
+		Signal: "BUY",
+		Points: []ForecastTradePoint{
+			pt(0, 100), pt(60, 102), // пара 1: вход 10:00, выход 11:00
+			pt(180, 101), pt(240, 104), // пара 2: вход 13:00, выход 14:00
+		},
+	}
+	// at = 12:30 → первая пара уже позади, выбираем вход 13:00 (пара 2).
+	at := base.Add(150 * time.Minute)
+	out := selectPlanNear(plan, at)
+	if out == nil {
+		t.Fatal("не должно быть nil")
+	}
+	if out.Entry.Time != plan.Points[2].Time {
+		t.Fatalf("при at=12:30 должна выбираться пара 2 (вход 13:00), а не %s", out.Entry.Time)
+	}
+	// ROI по выбранной паре: 104/101-1 ≈ 2.97%.
+	if out.ReturnPct < 2 || out.ReturnPct > 4 {
+		t.Fatalf("ReturnPct пары 2 = %.2f, ожидали ≈2.97", out.ReturnPct)
+	}
+	if len(out.Points) != 2 {
+		t.Fatalf("после выбора пары должно остаться 2 точки, got %d", len(out.Points))
+	}
+
+	// at = 09:00 → первая будущая пара — пара 1 (вход 10:00).
+	out2 := selectPlanNear(plan, base.Add(-60*time.Minute))
+	if out2.Entry.Time != plan.Points[0].Time {
+		t.Fatalf("при at=09:00 должна выбираться пара 1 (вход 10:00), got %s", out2.Entry.Time)
+	}
+
+	// out = нулевой at (полный день) — план не пересобираем (обратная совместимость).
+	if out3 := selectPlanNear(plan, time.Time{}); out3 != plan {
+		t.Fatalf("нулевой at не должен менять план (вернуть тот же указатель)")
+	}
+}

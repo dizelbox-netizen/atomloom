@@ -151,6 +151,8 @@ html{scroll-behavior:smooth}
 .obs-chip b{color:var(--bs-primary)}
 .obs-chip.obs-buy{border-color:rgba(46,204,113,.4)}
 .obs-chip.obs-sell{border-color:rgba(231,76,60,.4)}
+.obs-chip.obs-deferred{border-color:rgba(46,204,113,.55);background:rgba(46,204,113,.10);color:var(--bs-success)}
+.obs-chip.obs-deferred b{color:var(--bs-success)}
 .obs-chip .obs-left{color:var(--bs-secondary-color)}
 
 /* Слой исполнения (подраздел блока «Риски»): чипы слоя исполнения и ключевых гейтов. */

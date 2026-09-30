@@ -145,6 +145,10 @@ type marketResp struct {
 	// Observed — рекомендации «слоя наблюдения» (trade execution layer): движок ведёт их,
 	// но заявки ещё НЕ созданы — ждут подтверждения (--exec-confirm циклов + --exec-hold).
 	Observed []obsInfo `json:"observed,omitempty"`
+	// AIProgBuffer — буферные заявки ИИ-прогноза (engine_aibuf.go): отложенные вход/выход
+	// по времени прогноза, которые «висят» до наступления времени. Цена не показывается —
+	// она не фиксируется, только время.
+	AIProgBuffer []aiBufInfo `json:"aiProgBuffer,omitempty"`
 }
 
 func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
@@ -243,6 +247,11 @@ func marketSummary(quotes []Quote, free float64, eng *Engine) marketResp {
 	// и исполнит после подтверждения. Показываем, чтобы было видно, что «в работе».
 	if eng != nil {
 		resp.Observed = eng.observedSnapshot(time.Now())
+		// Буферные заявки ИИ-прогноза: отложенные вход/выход по времени прогноза, которые
+		// «висят» до наступления времени. Показываем, чтобы было видно запланированное.
+		if eng.forecastBuf != nil {
+			resp.AIProgBuffer = eng.forecastBuf.snapshot(time.Now())
+		}
 	}
 	return resp
 }

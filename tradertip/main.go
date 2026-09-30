@@ -231,6 +231,8 @@ func main() {
 	aiRefresh := flag.Int("ai-refresh", 30, "период обновления ИИ-модуля, сек (для бар-интервала 1м ставьте ≤30, чтобы не пропускать закрытые бары)")
 	aiInterval := flag.Int("ai-interval", 1, "бар-интервал ИИ-модуля, мин (своя гранулярность сбора/разметки: 1 — сбор каждую минуту)")
 	noAICatchup := flag.Bool("no-ai-catchup", false, "отключить фоновую стартовую сверку недоученных дней и дообучение нейросетей (разметка+обучение на старте)")
+	retrainWindowDays := flag.Int("retrain-window-days", 0, "окно обучения модели сделок ИИ-модуля, календарных дней (дефолт конфига — 730, два года; увеличивает объём размеченных данных для обучения, но и расход памяти/времени дообучения); 0 — использовать значение из конфига")
+	forecastRetrainDays := flag.Int("forecast-retrain-days", 0, "окно (календарных дней) сырых данных для живого дообучения нейросети прогноза графика (дефолт конфига — 730, два года; шире охват режимов, но дольше фоновое переобучение после закрытия дня); 0 — использовать значение из конфига")
 
 	// ⏱ Блок внутридневной торговли (максимальный выход до закрытия дня).
 	// Включён по умолчанию — робот торгует в течение дня и к закрытию максимально
@@ -256,7 +258,8 @@ func main() {
 	scaleOut := flag.Bool("scale-out", true, "каскадный тейк-профит: при первом тейке фиксировать --scale-first позиции (выход частями), остаток ехать дальше по скользящему стопу/сигналу")
 	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
 	manageWinners := flag.Bool("manage-winners", true, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
-	manageWinPct := flag.Float64("manage-win-pct", 0.008, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
+	manageWinPct := flag.Float64("manage-win-pct", 0.009, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
+	profitLockAfter := flag.Int("profit-lock-after", 14, "прибыль-фиксатор к вечернему пику: час МСК, с которого прибыльная позиция (даже без достигнутого тейк-профита) берётся на контроль по скользящему пику, чтобы фиксировать вечерний откат от дневного максимума. 0 — выключено. Нужны --manage-winners и --takeprofit")
 	// 🛡 Защитная лимитная продажа после покупки (скачок в прибыль).
 	protectTake := flag.Bool("protect-take", true, "после успешной покупки сразу выставлять защитную ЛИМИТНУЮ продажу по цене входа + --protect-pct: при скачке цены бумага мгновенно уходит в прибыль. Заявка НЕ снимается движком по времени и отменяется только при выходе из позиции (например по стоп-лоссу). Работает на реальном счёте Т-Инвестиций (--broker tinkoff)")
 	protectPct := flag.Float64("protect-pct", 0.018, "надбавка к цене входа для защитной лимитной продажи после покупки (доля: 0.015 = +1.5%)")
@@ -298,6 +301,14 @@ func main() {
 	// при композите −0.17 → убыток). 0 — выключено.
 	compositeGate := flag.Float64("composite-gate", 0.15, "композит-гейт: не входить в лонг при техническом композите ≤ −порога и в шорт при ≥ +порога (защита от «входа против технофона» по нестабильной рекомендации ИИ); 0 — выключено. Применяется и к реверс-входам (SBER 28.09: реверс-лонг по ИИ BUY 100% при композите −0.27…−0.41 → −1.1%)")
 	aiConfirm := flag.Int("ai-confirm", 2, "стабильность ИИ-модуля: сколько ЦИКЛОВ подряд ИИ-модуль должен держать один и тот же сигнал (BUY для лонга, SELL для шорта), чтобы движок открыл НОВЫЙ вход (защита от «мигающего» 100%BUY↔100%SELL — вход на нестабильном флипе, SBER 28.09); 0 — выключено")
+	// Усиленные фильтры ТОЛЬКО для входов по стратегии «ИИ-модуль» (не трогают остальные
+	// стратегии). Лечат «слабый технофон + сильный ИИ» (SMLT 30.09: ИИ BUY при техкомпозите
+	// +0.064, RVOL 0.39, волатильности ~23% → полный стоп −1.93%): сильный ИИ-сигнал не должен
+	// вести в позицию при нейтральном/отрицательном фоне и без подтверждения объёмом.
+	// 0 — на вход по ИИ действует только общий фильтр соответствующего типа (или ничего).
+	aiMinComposite := flag.Float64("ai-min-composite", 0.1, "мин. техкомпозит для входа по стратегии «ИИ-модуль»: вход по ИИ не открывается, если техкомпозит (среднее 14 индикаторов) НИЖЕ порога (нейтральный/отрицательный фон — исторически убыточен: MOEX 23.09, SBER/SMLT 28–30.09); 0 — выключено")
+	aiMinRvol := flag.Float64("ai-min-rvol", 1.2, "мин. RVOL для входа по стратегии «ИИ-модуль»: вход по ИИ не открывается без подтверждения объёмом (q.RVOL < порога отсекает «сухие» входы, SMLT RVOL 0.39); 0 — выключено")
+	aiMaxVol := flag.Float64("ai-max-vol", 0.15, "кап волатильности для входа по стратегии «ИИ-модуль» (доля: 0.15=15%): не открывать вход по ИИ в «взвинченных» тикерах (защита от разрыва стопа, SMLT ~23%); 0 — выключено")
 	// «Слой наблюдения» (trade execution layer): рекомендация не исполняется сразу, а
 	// берётся под наблюдение и исполняется после подтверждения — N циклов подряд И
 	// минимальное время удержания. Применяется к новым входам (лонг/шорт) и к сигнальным
@@ -653,57 +664,61 @@ func main() {
 		MTFBreakout: *mtfBreakout,
 		Short:       *shortFlag,
 		// Плечо в EngineConfig оставлено для совместимости; источник истины — riskCfg.
-		Leverage:           riskCfg.ShortLeverage,
-		LivePrice:          *livePriceFlag,
-		MaxOrderErrors:     *maxOrderErrors,
-		OrderErrorCooldown: *orderErrorCooldown,
-		GuardExitProfit:    *guardExitProfit,
-		MinExitProfit:      *minExitProfit,
-		EarlyExitLoss:      *earlyExitLoss,
-		ScaleOut:           *scaleOut,
-		ScaleFirst:         *scaleFirst,
-		ManageWinners:      *manageWinners,
-		ManageWinPct:       *manageWinPct,
-		SignalTPPct:        *signalTP,
-		SignalSLPct:        *signalSL,
-		SignalHorizon:      *signalHorizon,
-		RVOLMin:            *rvol,
-		KnifePct:           *knifePct,
-		PeakPct:            *peakPct,
-		MaxVol:             *maxVol,
-		AvoidSideways:      *avoidSideways,
-		RangeGuard:         *rangeGuard,
-		RangeFactor:        *rangeFactor,
-		RangeMinScore:      *rangeMinScore,
-		SidewaysTrendVeto:  *sidewaysTrendVeto,
-		LastEntryMinute:    *lastEntryMinute,
-		MinPositionValue:   *minPositionRub,
-		AfterLossCooldown:  *afterLossCooldown,
-		LossRecoverPct:     *lossRecoverPct,
-		MinAIConfirm:       *aiConfirm,
-		ExecConfirm:        *execConfirm,
-		ExecHold:           *execHold,
-		MinEntryScore:      *minScore,
-		ContradictThr:      *conflictThr,
-		CompositeGate:      *compositeGate,
-		RvolCompGate:       *rvolCompGate,
-		RvolCompRvol:       *rvolCompRvol,
-		RvolCompComp:       *rvolCompComp,
-		HotKnifeRvol:       *hotRvol,
-		HotKnifeDropPct:    *hotDrop,
-		HotKnifeVolPct:     *hotVol,
-		MomentumGate:       *momentumGate,
-		BreadthMin:         *breadthMin,
-		VWAPFilter:         *vwapFilter,
-		KellyCap:           *kellyCap,
-		TimeStop:           *timeStop,
-		MaxPositions:       *maxPositions,
-		MaxShorts:          *maxShorts,
-		Rebalance:          *rebalance,
-		TrimThresh:         *trimThresh,
-		InverseVol:         *inverseVol,
-		ProtectTake:        *protectTake,
-		ProtectPct:         *protectPct,
+		Leverage:            riskCfg.ShortLeverage,
+		LivePrice:           *livePriceFlag,
+		MaxOrderErrors:      *maxOrderErrors,
+		OrderErrorCooldown:  *orderErrorCooldown,
+		GuardExitProfit:     *guardExitProfit,
+		MinExitProfit:       *minExitProfit,
+		EarlyExitLoss:       *earlyExitLoss,
+		ScaleOut:            *scaleOut,
+		ScaleFirst:          *scaleFirst,
+		ManageWinners:       *manageWinners,
+		ManageWinPct:        *manageWinPct,
+		ProfitLockAfterHour: *profitLockAfter,
+		SignalTPPct:         *signalTP,
+		SignalSLPct:         *signalSL,
+		SignalHorizon:       *signalHorizon,
+		RVOLMin:             *rvol,
+		KnifePct:            *knifePct,
+		PeakPct:             *peakPct,
+		MaxVol:              *maxVol,
+		AvoidSideways:       *avoidSideways,
+		RangeGuard:          *rangeGuard,
+		RangeFactor:         *rangeFactor,
+		RangeMinScore:       *rangeMinScore,
+		SidewaysTrendVeto:   *sidewaysTrendVeto,
+		LastEntryMinute:     *lastEntryMinute,
+		MinPositionValue:    *minPositionRub,
+		AfterLossCooldown:   *afterLossCooldown,
+		LossRecoverPct:      *lossRecoverPct,
+		MinAIConfirm:        *aiConfirm,
+		ExecConfirm:         *execConfirm,
+		ExecHold:            *execHold,
+		MinEntryScore:       *minScore,
+		ContradictThr:       *conflictThr,
+		CompositeGate:       *compositeGate,
+		AIMinComposite:      *aiMinComposite,
+		AIMinRvol:           *aiMinRvol,
+		AIMaxVol:            *aiMaxVol,
+		RvolCompGate:        *rvolCompGate,
+		RvolCompRvol:        *rvolCompRvol,
+		RvolCompComp:        *rvolCompComp,
+		HotKnifeRvol:        *hotRvol,
+		HotKnifeDropPct:     *hotDrop,
+		HotKnifeVolPct:      *hotVol,
+		MomentumGate:        *momentumGate,
+		BreadthMin:          *breadthMin,
+		VWAPFilter:          *vwapFilter,
+		KellyCap:            *kellyCap,
+		TimeStop:            *timeStop,
+		MaxPositions:        *maxPositions,
+		MaxShorts:           *maxShorts,
+		Rebalance:           *rebalance,
+		TrimThresh:          *trimThresh,
+		InverseVol:          *inverseVol,
+		ProtectTake:         *protectTake,
+		ProtectPct:          *protectPct,
 	}
 
 	// При запуске с брокером Т-Инвестиций (реальный токен) синхронизируем
@@ -730,6 +745,7 @@ func main() {
 	accountDir := sanitizeAccount(*account)
 	snapPath := filepath.Join(*dataDir, accountDir, "snapshot.json")
 	statePath := filepath.Join(*dataDir, accountDir, "engine_state.json")
+	bufPath := filepath.Join(*dataDir, accountDir, "aibuf.json") // буферные заявки ИИ-прогноза
 	if wantDash || *tradeFlag {
 		acct := sanitizeAccount(*account)
 		accountTS, err = trades.NewStore(filepath.Join(*dataDir, acct))
@@ -913,10 +929,22 @@ func main() {
 	// runAI запускаем внутри соответствующей ветки — только в живых режимах, чтобы
 	// не грузить MBAией бэктест/свип за ненадобностью.
 	var aiMod *aistrat.AIStrategy
+	// fbuf — буфер заявок ИИ-прогноза (engine_aibuf.go): отложенные вход/выход по времени
+	// прогноза. Создаём только в автоторговле, чтобы не менять поведение дашборда без движка.
+	var fbuf *forecastBuffer
 	if *aiStrategy && (wantDash || (*tradeFlag && br != nil)) {
 		aiCfg, aierr := aistrat.Load(*aiConfigPath)
 		if aierr != nil {
 			log.Printf("[ai-strategy] конфиг: %v", aierr)
+		}
+		// Окна обучения ИИ-модуля можно переопределить флагами, не правя JSON-конфиг
+		// (и наоборот — 0 оставляет значения из конфига; см. --retrain-window-days,
+		// --forecast-retrain-days).
+		if *retrainWindowDays > 0 {
+			aiCfg.Model.RetrainWindowDays = *retrainWindowDays
+		}
+		if *forecastRetrainDays > 0 {
+			aiCfg.Model.ForecastRetrainDays = *forecastRetrainDays
 		}
 		aiMod = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 		aiMod.Open()
@@ -935,7 +963,19 @@ func main() {
 		ind.SetAISignal(aiStrategySignal(aiMod))
 		// «ИИ-прогноз» — 13-я стратегия набора: точки входа/выхода по прогнозной кривой
 		// остатка дня (aistrat.ForecastTradePlan) влияют на решение о рекомендации.
-		ind.SetAIProgSignal(aiProgSignal(aiMod))
+		// Если включена автоторговля, провайдер консультирует буфер заявок ИИ-прогноза
+		// (engine_aibuf.go): отложенный вход по времени прогноза идёт через все гейты.
+		ind.SetAIProgSignal(aiProgSignal(aiMod, fbuf))
+		// В автоторговле создаём буфер заявок ИИ-прогноза и подключаем к движку: движок
+		// наполняет его новыми рекомендациями (не чаще 15 мин по тикеру), а провайдер
+		// 13-й стратегии предлагает вход, когда наступает время входа по прогнозу.
+		if *tradeFlag && br != nil {
+			fbuf = newForecastBuffer()
+			// Персистентность буфера: отложенные «вход/выход по времени прогноза»
+			// переживают рестарт (time-заявки и троттлинг пополнения).
+			fbuf.SetStatePath(bufPath)
+			fbuf.restore()
+		}
 	}
 
 	// Режим дашборда (web или графическая оболочка): список акций из конфига,
@@ -964,6 +1004,9 @@ func main() {
 			}
 			if aiMod != nil {
 				eng.SetAI(aiMod) // рекомендации ИИ видны в debug-логе движка
+			}
+			if fbuf != nil {
+				eng.SetForecastBuffer(fbuf) // буфер заявок ИИ-прогноза (отложенные вход/выход)
 			}
 			go runTrade(ctx, src, ind, stocks, eng,
 				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)

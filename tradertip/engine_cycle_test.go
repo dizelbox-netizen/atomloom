@@ -154,6 +154,53 @@ func TestTrailStopsAnchorsTakeProfitToEntry(t *testing.T) {
 	}
 }
 
+// TestTrailStopsTrailingFloorAnchorsToEntry — при trailing скользящий стоп не опускается
+// ниже средней цены входа × (1−MinStopPct): на пологом затяжном снижении цена может
+// сползать, но стоп держит зафиксированный уровень (регрессия на SMLT 29.09, где стоп
+// «догонял» падение и не срабатывал до убытка −3.7%).
+func TestTrailStopsTrailingFloorAnchorsToEntry(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	pos := map[string]int{"SMLT": 689}
+	avgp := map[string]float64{"SMLT": 100}
+	quotes := []Quote{{Ticker: "SMLT", Price: 100, Volatility: 0}}
+	eng.trailStops(quotes, pos, avgp)
+	// Первый стоп ~ цена×0.98 = 98 (используется и первая дистанция входа).
+	if got := eng.stops["SMLT"]; got != 98 {
+		t.Fatalf("первый стоп = %.2f, ожидали 98", got)
+	}
+	// Цена медленно падает: стоп ратчетится вверх, а якорь к входу держит ≥ avg×0.98 = 98.
+	for _, p := range []float64{99.5, 99, 98.5, 98, 97.5, 97} {
+		quotes[0].Price = p
+		eng.trailStops(quotes, pos, avgp)
+		if got := eng.stops["SMLT"]; got < 98 {
+			t.Fatalf("стоп %.2f опустился ниже якоря avg×0.98=98 при цене %.2f", got, p)
+		}
+	}
+}
+
+// TestTrailStopsKeepsRatchetOnTransientBrokerZero — транзиентный «0-счёт» брокера
+// (краткий сбой чтения позиций) не затирает накопленный ратчет стопа, пока леджер
+// держит позицию открытой (регрессия: раньше стоп сбрасывался и «догонял» падение).
+func TestTrailStopsKeepsRatchetOnTransientBrokerZero(t *testing.T) {
+	eng := NewEngine(EngineConfig{Trailing: true, MinStopPct: 0.02}, &fakeBroker{},
+		broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100}
+	avgp := map[string]float64{"SBER": 100}
+	q := []Quote{{Ticker: "SBER", Price: 105, Volatility: 0}}
+	// Позиция поднялась до 105 → стоп ратчетится вверх (~102.9).
+	eng.trailStops(q, map[string]int{"SBER": 10}, avgp)
+	if got := eng.stops["SBER"]; got < 101 {
+		t.Fatalf("после роста стоп должен подняться, got %.2f", got)
+	}
+	// Цена упала до 100, а брокер транзиентно вернул 0 — леджер держит позицию.
+	q[0].Price = 100
+	eng.trailStops(q, map[string]int{"SBER": 0}, avgp)
+	if got := eng.stops["SBER"]; got < 101 {
+		t.Fatalf("транзиентный 0 брокера не должен затирать ратчет, got %.2f", got)
+	}
+}
+
 // TestTrailStopsAIDrivenTakeProfit — покупка по рекомендации ИИ получает цель
 // (тейк-профит) по правилам ИИ (уровень MinProfitPct), а не по общему 2×стоп.
 func TestTrailStopsAIDrivenTakeProfit(t *testing.T) {
@@ -495,6 +542,55 @@ func TestCapEntryToRiskAfterLivePrice(t *testing.T) {
 	capEntryToRisk(eng2, &a2, 100_000)
 	if a2.Shares != 20 {
 		t.Fatalf("MaxShare=1%% должен ограничить 20 шт, got %d", a2.Shares)
+	}
+}
+
+// TestRiskSizingCapsSharesOnCheapTickers защищает от «миллионов штук» в одной заявке на
+// сверхдешёвую бумагу: сколько бы ни просил риск-размер по узкому стопу, количество не
+// превышает maxSharesPerOrder. Регрессия на инцидент 29.09 (MRKZ → 2 697 580 шт), из-за
+// которого заявки раздувались и забивали капитал/отклонения «недостаточно средств».
+func TestRiskSizingCapsSharesOnCheapTickers(t *testing.T) {
+	rk := risk.DefaultConfig()
+	rk.PerTradeRisk = 0.02 // слабый стоп → большой риск-размер
+	rk.MaxPosShare = 0.2   // общий потолок позиции большой — кап должен сработать первым
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), risk.New(rk), execution.CostModel{}, false)
+	// Сверхдешёвая бумага ~0.02 ₽ с тесным стопом 2%.
+	q := mkQuote("MRKZ", 0.02, 0.0196, 0.0204, strategy.Buy)
+	a := applyRiskToBuy(eng, Action{Ticker: "MRKZ", IsBuy: true, Price: 0.02},
+		[]Quote{q}, 1_000_000, 1_000_000)
+	if a.Shares > maxSharesPerOrder {
+		t.Fatalf("количество в заявке должно быть ≤ maxSharesPerOrder=%d, got %d", maxSharesPerOrder, a.Shares)
+	}
+	if a.Shares <= 0 {
+		t.Fatalf("кап не должен обнулять разумную позицию, got %d", a.Shares)
+	}
+
+	// Кап в capEntryToRisk работает и сам по себе (после live-лифтинга цены).
+	b := Action{Ticker: "MRKZ", IsBuy: true, Shares: 3_000_000, Price: 0.02}
+	capEntryToRisk(eng, &b, 1_000_000)
+	if b.Shares > maxSharesPerOrder {
+		t.Fatalf("capEntryToRisk: ожидали ≤ %d шт, got %d", maxSharesPerOrder, b.Shares)
+	}
+}
+
+// TestEntryDeniedCooldown — после отказа «недостаточно средств/активов» тикер временно
+// блокируется для НОВЫХ входов (denyEntry → entryDeniedUntil), другие тикеры не задеты.
+func TestEntryDeniedCooldown(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if _, ok := eng.entryDeniedUntil("SBER"); ok {
+		t.Fatal("изначально тикер не должен быть в кулдауне")
+	}
+	eng.denyEntry("SBER")
+	until, ok := eng.entryDeniedUntil("SBER")
+	if !ok {
+		t.Fatal("после denyEntry тикер должен быть в кулдауне")
+	}
+	if wait := time.Until(until); wait <= 0 || wait > entryDeniedCooldown+time.Second {
+		t.Fatalf("кулдаун должен быть ~%v, until=%v wait=%v", entryDeniedCooldown, until, wait)
+	}
+	// Другой тикер не затронут.
+	if _, ok := eng.entryDeniedUntil("GAZP"); ok {
+		t.Fatal("незаблокированный тикер не должен быть в кулдауне")
 	}
 }
 

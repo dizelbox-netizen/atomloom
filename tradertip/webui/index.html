@@ -121,6 +121,13 @@
       <div class="strat-head"><i class="bi bi-eye me-1"></i>Слой исполнения · под наблюдением — заявки ещё не созданы</div>
       <div id="obsBody" class="d-flex flex-wrap gap-2 mt-1"></div>
     </div>
+    <!-- Буферные заявки ИИ-прогноза: отложенные вход/выход по ВРЕМЕНИ прогноза (цена не
+         фиксируется). «Висят»; при наступлении времени входа уходят в гейты/наблюдение,
+         время выхода — в отложенную продажу. Значение цен нет — только время. -->
+    <div id="bufBox" class="px-3 py-2 small obs-box" style="display:none">
+      <div class="strat-head"><i class="bi bi-calendar-event me-1"></i>ИИ-прогноз · буферные заявки — вход/выход по времени прогноза</div>
+      <div id="bufBody" class="d-flex flex-wrap gap-2 mt-1"></div>
+    </div>
     <div class="table-responsive">
       <table class="table tt-table mb-0">
         <thead><tr>
@@ -725,6 +732,29 @@ async function loadMarket(){
       }
     }
 
+    // «ИИ-прогноз · буферные заявки»: отложенные вход/выход по ВРЕМЕНИ прогноза (цена не
+    // фиксируется). Показываем плашками над таблицей подготовки; если буфер пуст — блок скрыт.
+    const bufBox=$("#bufBox"), bufBody=$("#bufBody");
+    if(bufBody){
+      const list=(m.aiProgBuffer||[]);
+      if(list.length){
+        bufBox.style.display="";
+        bufBody.innerHTML = list.map(o=>{
+          const cls = (o.signal==="SELL") ? "obs-sell" : "obs-buy";
+          // Отложенные (ждут времени входа по прогнозу) подсвечиваем зелёным; заявки,
+          // уже находящиеся в наблюдении, идут в начале списка (сортирует бэкенд).
+          if(o.deferred) cls += " obs-deferred";
+          const dir = (o.signal==="SELL") ? "продажа/шорт" : "покупка";
+          const exit = o.exitTime?` · выход ${o.exitTime}`:"";
+          return `<span class="obs-chip ${cls}" title="${o.status}">`+
+            `<b>${o.ticker}</b>${dir} · вход ${o.entryTime||"—"}${exit} · <span>${o.status}</span></span>`;
+        }).join("");
+      } else {
+        bufBox.style.display="none";
+        bufBody.innerHTML="";
+      }
+    }
+
     // подготовка заявок: алфавитный порядок тикеров (по требованию пользователя).
     const prep=(m.prep||[]).slice();
     prep.sort((a,b)=> (a.ticker||"").localeCompare(b.ticker||""));
@@ -780,7 +810,12 @@ function renderMarketChart(rc, ticker){
     rc.chrt.innerHTML=`<div class="muted" style="padding:30px;text-align:center">Нет данных для графика.</div>`;
     return;
   }
-  window.marketChart(rc.chrt, ticker, c.day||f.day||"", f.bars, f.indN, f.forecast, f.plan, f.trades);
+  // Когда «сегодня» ещё не имеет собранных баров (сбор не начался / рынок закрыт), сервер
+  // отдаёт ближайший прошлый день с данными (f.dayShown) — подписываем фактическую дату,
+  // чтобы не спутать её с текущим днём.
+  let dayLabel = c.day || f.day || "";
+  if(f.dayShown && f.dayShown !== (f.day||"")) dayLabel = f.dayShown + " (нет данных за "+(f.day||"")+")";
+  window.marketChart(rc.chrt, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades);
 }
 
 // prepRowHTML — содержимое основной строки таблицы (без деталей/графика). open — раскрыта ли

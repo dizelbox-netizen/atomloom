@@ -14,8 +14,28 @@ import (
 // тикеру отдаёт Result из aistrat.ForecastTradePlan (BUY/SELL по прибыльной кругосветке
 // на прогнозной кривой остатка дня), чтобы сигнал влиял на композитный балл и набор.
 // Без прибыльного сетапа на прогнозе — Hold без сигнала.
-func aiProgSignal(ai *aistrat.AIStrategy) func(string) strategy.Result {
+//
+// Если подключён буфер заявок ИИ-прогноза (forecastBuffer, автоторговля): сначала
+// спрашиваем его — когда «время входа по прогнозу» наступило, предлагаем отложенную
+// заявку как 13-ю стратегию (дальше движок гонит её через ВСЕ обычные гейты входа).
+// Иначе берём обычный живой прогноз.
+func aiProgSignal(ai *aistrat.AIStrategy, buf *forecastBuffer) func(string) strategy.Result {
 	return func(ticker string) strategy.Result {
+		if buf != nil {
+			if sig, sc, det, ok := buf.offerEntry(ticker, time.Now()); ok {
+				s := strategy.Hold
+				score := 0.0
+				switch sig {
+				case "BUY":
+					s, score = strategy.Buy, sc
+				case "SELL":
+					s, score = strategy.Sell, -sc
+				}
+				if s != strategy.Hold {
+					return strategy.Result{Name: strategy.AIProgName, Signal: s, Score: score, Fired: true, Detail: det}
+				}
+			}
+		}
 		plan := ai.ForecastTradePlan(time.Now(), ticker)
 		sig := strategy.Hold
 		score := 0.0

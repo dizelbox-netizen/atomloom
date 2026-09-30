@@ -3,13 +3,17 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"tradertip/internal/aistrat"
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
@@ -660,5 +664,68 @@ func TestAPIRiskExposesShortLimit(t *testing.T) {
 	}
 	if got.MaxPosShare != 0.04 || got.MaxShortShare != 0.03 {
 		t.Fatalf("лимиты риска неверны: %+v", got)
+	}
+}
+
+// writeAIDay пишет сырой файл дня тикера (анализ-бары 5м) для фолбэк-теста графика блока рынка.
+func writeAIDay(t *testing.T, root string, date time.Time, ticker string, closes []float64) {
+	t.Helper()
+	dir := filepath.Join(root,
+		fmt.Sprintf("%d", date.Year()),
+		fmt.Sprintf("%02d", int(date.Month())),
+		fmt.Sprintf("%02d", date.Day()))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inds := strings.TrimSuffix(strings.Repeat("0,", 13), ",")
+	var sb strings.Builder
+	start := time.Date(date.Year(), date.Month(), date.Day(), 10, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
+	for i, c := range closes {
+		bt := start.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339)
+		fmt.Fprintf(&sb, "%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.0f\t%s\n", bt, c, c*1.01, c*0.99, c, float64(100), inds)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ticker+".txt"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAITickerForecastComputeFallsBackToLastDay(t *testing.T) {
+	// Когда «сегодня» ещё не имеет собранных баров (сбор не начался / рынок закрыт), график
+	// блока рынка должен откатиться на ближайший прошлый день с данными и пометить DayShown.
+	cfg := aistrat.DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	ai := aistrat.NewAIStrategy(cfg, func(string) {})
+	rawRoot, _ := cfg.Dir("raw")
+	now := time.Now()
+	for i := 6; i >= 1; i-- { // 6 прошедших дней с данными, сегодня — данные отсутствуют
+		day := now.AddDate(0, 0, -i)
+		closes := make([]float64, 60)
+		for j := range closes {
+			closes[j] = 100 + float64(i) + float64(j)*0.1
+		}
+		writeAIDay(t, rawRoot, day, "SBER", closes)
+	}
+
+	d := &dashboard{ai: ai}
+	f := d.aiTickerForecastCompute(now, "SBER")
+	if f.DayShown == "" {
+		t.Fatal("при отсутствии данных за сегодня ожидали фолбэк на прошлый день (DayShown)")
+	}
+	if len(f.Bars) == 0 {
+		t.Fatal("фолбэк должен дать бары из прошлого дня")
+	}
+	// Запрошенный день остаётся «сегодня» (для клиента), а DayShown — реальная дата данных.
+	if f.Day != now.Format("2006-01-02") {
+		t.Fatalf("Day должен быть запрошенным днём, получили %s", f.Day)
+	}
+
+	// Когда в запрошенный день данные ЕСТЬ — фолбэка нет (DayShown пуст), бары текущего дня.
+	writeAIDay(t, rawRoot, now, "SBER", []float64{200, 201, 202, 203, 204})
+	f2 := d.aiTickerForecastCompute(now, "SBER")
+	if f2.DayShown != "" {
+		t.Fatalf("при наличии данных в запрошенный день фолбэк не нужен, получили DayShown=%s", f2.DayShown)
+	}
+	if len(f2.Bars) != 5 {
+		t.Fatalf("ожидали 5 баров текущего дня, получили %d", len(f2.Bars))
 	}
 }

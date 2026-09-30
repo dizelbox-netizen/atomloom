@@ -326,6 +326,60 @@ func TestReconcileAdoptedPositionBackfillsEntryData(t *testing.T) {
 	}
 }
 
+// TestReconcileRecoversEntryTimeFromJournal проверяет, что принятая от брокера позиция
+// (entryTime пуст) восстанавливает реальное время входа из журнала покупок (lastTrade)
+// за тот же день. Регрессия на инцидент 29.09: после рестарта reconcile оставлял entryTime
+// пустым, и ВСЕ закрытые сделки получали фиктивное «открытие 10:00» (makeClosedTrade),
+// хотя реальные входы шли ~11:30 и 16:20.
+func TestReconcileRecoversEntryTimeFromJournal(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+
+	// Позиция открыта процессом сегодня в 11:22 и зафиксирована в журнале покупок.
+	now := time.Now()
+	entry := time.Date(now.Year(), now.Month(), now.Day(), 11, 22, 0, 0, time.Local)
+	eng.mu.Lock()
+	eng.lastTrade["SBER"] = entry
+	eng.mu.Unlock()
+
+	// Брокер сообщает ту же открытую лонг-позицию, но в леджере её нет — принята через
+	// reconcile. entryTime у неё пуст → должен восстановиться из lastTrade (тот же день).
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}})
+	eng.mu.Lock()
+	got := eng.ledger["SBER"].entryTime
+	eng.mu.Unlock()
+	if !got.Equal(entry) {
+		t.Fatalf("ожидали восстановленное время входа %v, got %v", entry, got)
+	}
+
+	// Позиция, открытая В ПРОШЛЫЙ день (лонг через ночь), из журнала вчерашнюю покупку
+	// в «сегодня» не тащит — entryTime остаётся пустым (фолбэк makeClosedTrade).
+	eng2 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.mu.Lock()
+	eng2.lastTrade["GAZP"] = time.Date(2026, 9, 28, 15, 0, 0, 0, time.Local)
+	eng2.mu.Unlock()
+	eng2.reconcile([]broker.Position{{Ticker: "GAZP", Qty: 5, AvgPrice: 200}})
+	eng2.mu.Lock()
+	got2 := eng2.ledger["GAZP"].entryTime
+	eng2.mu.Unlock()
+	if !got2.IsZero() {
+		t.Fatalf("вчерашняя покупка не должна восстанавливать время входа в сегодня, got %v", got2)
+	}
+
+	// Уже установленное временем движение не перезаписывается (позиция открыта движком).
+	eng3 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng3.mu.Lock()
+	eng3.ledger["LKOH"] = &ledgerPos{qty: 3, opened: 3, avg: 100, entryTime: time.Date(2026, 9, 29, 9, 5, 0, 0, time.Local)}
+	eng3.lastTrade["LKOH"] = time.Date(2026, 9, 29, 11, 0, 0, 0, time.Local)
+	eng3.mu.Unlock()
+	eng3.reconcile([]broker.Position{{Ticker: "LKOH", Qty: 3, AvgPrice: 100}})
+	eng3.mu.Lock()
+	got3 := eng3.ledger["LKOH"].entryTime
+	eng3.mu.Unlock()
+	if got3.Hour() != 9 || got3.Minute() != 5 {
+		t.Fatalf("существующее время входа не должно перезаписываться, got %v", got3)
+	}
+}
+
 // TestProtectSellDoesNotOpenShortOnClosedPosition проверяет, что висящая защитная
 // (или выходная) продажа, исполнившаяся уже после закрытия позиции, НЕ разворачивает
 // в шорт: случайный шорт открывает только явный вход с Short. Регрессия на NMTP-шорт

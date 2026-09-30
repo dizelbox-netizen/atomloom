@@ -99,13 +99,20 @@ type Stats struct {
 	mu     sync.RWMutex
 	global stat
 	byTick map[string]*stat
+	// globalClean/byTickClean — та же статистика, но БЕЗ сделок с искажённым ошибками
+	// брокера выходом (Trade.ExitDistorted). Bias рекомендаций опирается на «честный» опыт
+	// входа, а не на потери от того, что брокер не дал вовремя закрыть позицию (30034/30079).
+	// Полная статистика (global/byTick) остаётся для отображения и accuracy.
+	globalClean stat
+	byTickClean map[string]*stat
 }
 
 func NewStats() *Stats {
-	return &Stats{byTick: map[string]*stat{}}
+	return &Stats{byTick: map[string]*stat{}, byTickClean: map[string]*stat{}}
 }
 
-// Learn добавляет сделку в статистику.
+// Learn добавляет сделку в статистику (в обе ветки: полную и «чистую» — без искажённых
+// ошибками брокера выходов).
 func (st *Stats) Learn(t trades.Trade) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -116,6 +123,39 @@ func (st *Stats) Learn(t trades.Trade) {
 		st.byTick[t.Ticker] = s
 	}
 	s.add(t)
+	if !t.ExitDistorted {
+		st.globalClean.add(t)
+		sc := st.byTickClean[t.Ticker]
+		if sc == nil {
+			sc = &stat{}
+			st.byTickClean[t.Ticker] = sc
+		}
+		sc.add(t)
+	}
+}
+
+// CleanEV — «честный» EV по тикеру и в целом (в п.п.), без сделок с искажённым ошибками
+// брокера выходом. Используется Bias: качество ВХОДА не должно портить то, что брокер не
+// дал вовремя закрыть позицию.
+func (st *Stats) CleanEV(ticker string) (tickEV, globalEV float64) {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if sc := st.byTickClean[ticker]; sc != nil {
+		tickEV = sc.evPct()
+	}
+	globalEV = st.globalClean.evPct()
+	return
+}
+
+// CleanConfidence — уверенность оценки по «чистой» ветке статистики тикера (и в целом),
+// если чистой истории нет — 0 (такого опыта ещё не видели → смещение нейтрально).
+func (st *Stats) CleanConfidence(ticker string) float64 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	if sc := st.byTickClean[ticker]; sc != nil {
+		return sc.confidence()
+	}
+	return st.globalClean.confidence()
 }
 
 // EV — ожидаемая доходность (в п.п.) для тикера и в целом.
@@ -148,21 +188,18 @@ func (st *Stats) WinRate(ticker string) float64 {
 // Bias — историческое смещение рекомендации для тикера в [-1, 1]:
 // положительный EV → ⟳ рекомендации вверх, отрицательный → вниз, масштабируется
 // уверенностью (числом сделок).
+//
+// EV берём из «чистой» ветки статистики (без сделок с искажённым ошибками брокера
+// выходом): негативный опыт должен отражать реально убыточные входы, а не убытки от
+// того, что брокер не дал вовремя закрыть позицию (30034/30079). Иначе при застрявшем
+// выходе тикер «накапливал» бы ложное негативное смещение и блокировал выгодные входы.
 func (st *Stats) Bias(ticker string) float64 {
-	tickEV, globalEV := st.EV(ticker)
+	tickEV, globalEV := st.CleanEV(ticker)
 	ev := 0.7*tickEV + 0.3*globalEV
 	// EV в п.п.: насыщаем около ±2% (tanh), домножая на уверенность.
 	const scale = 0.02
 	b := math.Tanh(ev / scale)
-	st.mu.RLock()
-	conf := 0.0
-	if s := st.byTick[ticker]; s != nil {
-		conf = s.confidence()
-	} else {
-		conf = st.global.confidence()
-	}
-	st.mu.RUnlock()
-	return b * conf
+	return b * st.CleanConfidence(ticker)
 }
 
 // snapshot — копия статистики для обучения модели / сохранения.

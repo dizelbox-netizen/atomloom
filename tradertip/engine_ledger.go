@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"strings"
 	"time"
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
@@ -403,6 +404,13 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		Strategy:    lp.entryStrat,
 		Win:         pnl >= 0,
 		IsShort:     isShort,
+		// Выход искажён ошибками брокера, если по тикеру к моменту закрытия брокер уже
+		// отклонял защитные/выходные продажи (protectStreak>0 — backoff не сброшен после
+		// успеха) или выход шёл рыночной эскалацией после серии отказов. Такие исходы не
+		// отражают качество входа и не должны утяжелять «негативный опыт» по тикеру.
+		ExitDistorted: e.protectStreakLocked(ticker) > 0 ||
+			strings.Contains(reason, "застревание выхода") ||
+			strings.Contains(reason, "рыночная продажа после"),
 	}
 }
 
@@ -592,6 +600,38 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			}
 		}
 		e.ledgerSanitized = true
+	}
+	// Восстановление реального времени входа для принятых/переоткрытых позиций, чей
+	// entryTime пуст (см. выше). Берём время последней ПОКУПКИ по тикеру (lastTrade) из
+	// журнала движка: вход открыт этим процессом и зафиксирован в lastTrade, но по какой-то
+	// причине не попал в леджер (рестарт между заполнением и сохранением состояния). Иначе
+	// все такие сделки получали бы фиктивное «открытие 10:00» (makeClosedTrade) — артефакт,
+	// ломавший отчёт и аналитику (29.09: ВСЕ входы «в 10:00», хотя реально ~11:30 и 16:20).
+	now := time.Now()
+	for _, p := range ps {
+		reconcileEntryTimeLocked(e, p.Ticker, p.Qty, now)
+	}
+}
+
+// reconcileEntryTimeLocked до-заполняет реальное время входа позиции, принятой от
+// брокера через reconcile (entryTime пуст), временем последней покупки по тикеру
+// (lastTrade). Работает только для ЛОНГОВ (lastTrade хранит покупки) и только в
+// ТЕКУЩИЙ день: не фабрикуем время для давно открытых позиций из журнала прошлых дней.
+// Вызывается под e.mu (как reconcile), блокировок не берёт.
+func reconcileEntryTimeLocked(e *Engine, ticker string, qty int, now time.Time) {
+	if qty <= 0 {
+		return // for шортов время входа по журналу покупок не определить
+	}
+	lp := e.ledger[ticker]
+	if lp == nil || !lp.entryTime.IsZero() {
+		return
+	}
+	bt, ok := e.lastTrade[ticker]
+	if !ok || bt.IsZero() {
+		return
+	}
+	if bt.Year() == now.Year() && bt.YearDay() == now.YearDay() {
+		lp.entryTime = bt
 	}
 }
 
