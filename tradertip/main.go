@@ -269,6 +269,18 @@ func main() {
 	aiRefresh := flag.Int("ai-refresh", 30, "период обновления ИИ-модуля, сек (для бар-интервала 1м ставьте ≤30, чтобы не пропускать закрытые бары)")
 	aiInterval := flag.Int("ai-interval", 1, "бар-интервал ИИ-модуля, мин (своя гранулярность сбора/разметки: 1 — сбор каждую минуту)")
 	noAICatchup := flag.Bool("no-ai-catchup", false, "отключить фоновую стартовую сверку недоученных дней и дообучение нейросетей (разметка+обучение на старте)")
+	// ИИ2 — внешний python-ансамбль (trading_system/): питон обучается на тех же
+	// собранных данных (экспорт raw→M15 CSV) и пишет predictions.json, движок
+	// подставляет его как 14-ю/15-ю стратегии набора («ИИ2-модуль»/«ИИ2-прогноз»).
+	ai2Flag := flag.Bool("ai2", true, "включить ИИ2: экспорт CSV для python-ансамбля и стратегии «ИИ2-модуль»/«ИИ2-прогноз» из predictions.json (если файла нет — стратегии молчат)")
+	ai2Dir := flag.String("ai2-dir", "./ai_strategy_data/ai2", "каталог ИИ2: csv/ (экспорт для python) и predictions.json (прогнозы)")
+	ai2ExportDays := flag.Int("ai2-export-days", 400, "глубина экспорта CSV для ИИ2, календарных дней")
+	// Автозапуск питон-ансамбля ИИ2: Go сам гоняет trading_system/main.py фоном
+	// (см. main_ai2py.go), вручную запускать не нужно.
+	ai2Py := flag.Bool("ai2-py", true, "автозапуск python-ансамбля ИИ2 (trading_system/main.py) фоном: первый прогон после появления CSV от экспорта, далее каждые --ai2-py-period минут; false — запускать питон вручную (cd trading_system && ./run.sh)")
+	ai2PyPeriod := flag.Int("ai2-py-period", 60, "период повторных прогонов python-ансамбля ИИ2, мин (свежий predictions.json младше периода — прогон пропускается)")
+	ai2PyDir := flag.String("ai2-py-dir", "trading_system", "каталог python-ансамбля ИИ2 с main.py (venv создаётся автоматически при первом запуске)")
+	ai2PyArgs := flag.String("ai2-py-args", "", "доп. аргументы python-ансамбля ИИ2 (напр. \"--quick\" — быстрый прогон без walk-forward)")
 	retrainWindowDays := flag.Int("retrain-window-days", 0, "окно обучения модели сделок ИИ-модуля, календарных дней (дефолт конфига — 730, два года; увеличивает объём размеченных данных для обучения, но и расход памяти/времени дообучения); 0 — использовать значение из конфига")
 	forecastRetrainDays := flag.Int("forecast-retrain-days", 0, "окно (календарных дней) сырых данных для живого дообучения нейросети прогноза графика (дефолт конфига — 730, два года; шире охват режимов, но дольше фоновое переобучение после закрытия дня); 0 — использовать значение из конфига")
 
@@ -1010,6 +1022,7 @@ func main() {
 	// fbuf — буфер заявок ИИ-прогноза (engine_aibuf.go): отложенные вход/выход по времени
 	// прогноза. Создаём только в автоторговле, чтобы не менять поведение дашборда без движка.
 	var fbuf *forecastBuffer
+	var ai2Store *AI2
 	if *aiStrategy && (wantDash || (*tradeFlag && br != nil)) {
 		aiCfg, aierr := aistrat.Load(*aiConfigPath)
 		if aierr != nil {
@@ -1044,6 +1057,31 @@ func main() {
 		// Если включена автоторговля, провайдер консультирует буфер заявок ИИ-прогноза
 		// (engine_aibuf.go): отложенный вход по времени прогноза идёт через все гейты.
 		ind.SetAIProgSignal(aiProgSignal(aiMod, fbuf))
+		// ИИ2 (python-ансамбль trading_system/): 14-я стратегия «ИИ2-модуль» (направление
+		// мета-модели) и 15-я «ИИ2-прогноз» (ожидаемая доходность + путь прогноза для
+		// розовой линии на графиках). Прогнозы читаются из predictions.json; если файла
+		// нет или --ai2=false, стратегии молчат. Экспорт CSV запускается фоном.
+		if *ai2Flag {
+			ai2Store = NewAI2(filepath.Join(*ai2Dir, "predictions.json"))
+			ind.SetAI2Signal(ai2StrategySignal(ai2Store))
+			ind.SetAI2ProgSignal(ai2ProgSignal(ai2Store))
+			tickers := make([]string, 0, len(stocks))
+			for _, s := range stocks {
+				tickers = append(tickers, s.Ticker)
+			}
+			// Сырые бары лежат в <BaseDir>/raw/ГГГГ/ММ/ДД — передаём именно raw-каталог.
+			go runAI2Export(ctx, filepath.Join(aiCfg.BaseDir(), "raw"), *ai2Dir, *ai2ExportDays, tickers)
+			// Автозапуск питон-ансамбля: после экспорта CSV Go сам гоняет
+			// trading_system/main.py, который пишет predictions.json.
+			if *ai2Py {
+				go runAI2PythonLoop(ctx, *ai2PyDir, filepath.Join(*ai2Dir, "csv"),
+					filepath.Join(*ai2Dir, "predictions.json"),
+					time.Duration(*ai2PyPeriod)*time.Minute, *ai2PyArgs)
+			}
+			if _, err := os.Stat(ai2Store.path); err != nil {
+				log.Printf("[ai2] прогнозов пока нет (%s): питон-ансамбль запустится автоматически после первого экспорта CSV (стратегии «ИИ2-модуль»/«ИИ2-прогноз» появятся после первого прогноза)", ai2Store.path)
+			}
+		}
 		// В автоторговле создаём буфер заявок ИИ-прогноза и подключаем к движку: движок
 		// наполняет его новыми рекомендациями (не чаще 15 мин по тикеру), а провайдер
 		// 13-й стратегии предлагает вход, когда наступает время входа по прогнозу.
@@ -1102,6 +1140,9 @@ func main() {
 			go runAI(ctx, aiSrc, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
 		}
 		d := newDashboard(stocks, src, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
+		if ai2Store != nil {
+			d.SetAI2(ai2Store) // прогнозы ИИ2 — на графиках дашборда (розовая линия)
+		}
 		d.SetTradesStore(accountTS)
 		d.SetAllTradesStore(allTS)
 		d.SetModel(an)

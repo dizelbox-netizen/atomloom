@@ -48,11 +48,11 @@ func TestSetDefaults(t *testing.T) {
 	if names[0] != "композит" {
 		t.Fatalf("первая стратегия должна быть композит, got %s", names[0])
 	}
-	// Конкретных (свечных) стратегий — 11; ИИ-модуль и ИИ-прогноз — 12-я и 13-я,
-	// подставляются по тикеру при подключённых провайдерах и в Names() не входят
-	// (см. EvaluateAllForTicker).
-	if len(names) != len(defaultOrder)-2 {
-		t.Fatalf("ожидали %d свечных стратегий, got %d: %v", len(defaultOrder)-2, len(names), names)
+	// Конкретных (свечных) стратегий — 11; ИИ-модуль, ИИ-прогноз, ИИ2-модуль и
+	// ИИ2-прогноз — 12..15-я, подставляются по тикеру при подключённых провайдерах
+	// и в Names() не входят (см. EvaluateAllForTicker).
+	if len(names) != len(defaultOrder)-4 {
+		t.Fatalf("ожидали %d свечных стратегий, got %d: %v", len(defaultOrder)-4, len(names), names)
 	}
 	// Признаковый вектор набора — полной ширины NStrategies: 11 свечных + слои ИИ-стратегий.
 	cs := mkRange(60, 100, 0.5, 1e6)
@@ -96,25 +96,25 @@ func TestAIStrategyInSet(t *testing.T) {
 		return Result{Name: AIProgName, Signal: Buy, Score: 0.6, Fired: true, Detail: "ИИ-прогноз: вход по прогнозу"}
 	})
 	rs := s.EvaluateAllForTicker(cs, "SBER")
-	if len(rs) != 13 {
+	if len(rs) != 13 { // 11 свечных + ИИ-модуль + ИИ-прогноз (ИИ2-провайдеры не заданы)
 		t.Fatalf("с провайдерами ожидали 13 результатов, got %d", len(rs))
 	}
-	// 12-я (предпоследняя) — ИИ-модуль, 13-я (последняя) — ИИ-прогноз.
+	// 12-я и 13-я позиции результата (14-я/15-я ИИ2 без провайдеров не подставляются).
 	if ai := rs[len(rs)-2]; ai.Name != AIStrategyName || ai.Signal != Sell || ai.Score != -0.8 || !ai.Fired {
-		t.Fatalf("ИИ-модуль не подставлен 12-й: %+v", ai)
+		t.Fatalf("ИИ-модуль не подставлен 12-м: %+v", ai)
 	}
-	last := rs[len(rs)-1]
-	if last.Name != AIProgName || last.Signal != Buy || last.Score != 0.6 || !last.Fired {
-		t.Fatalf("ИИ-прогноз не подставлена 13-й: %+v", last)
+	prog := rs[len(rs)-1]
+	if prog.Name != AIProgName || prog.Signal != Buy || prog.Score != 0.6 || !prog.Fired {
+		t.Fatalf("ИИ-прогноз не подставлена 13-й: %+v", prog)
 	}
 	// Обе ИИ-стратегии попадают в карту силы и в признаковый вектор полной ширины.
 	if m := s.ScoreMapFrom(rs); m[AIStrategyName] != -0.8 || m[AIProgName] != 0.6 {
 		t.Fatalf("ИИ-стратегии нет в ScoreMap: %v", m)
 	}
 	vec := s.ScoresFrom(rs)
-	if len(vec) != NStrategies || vec[NStrategies-2] != -0.8 || vec[NStrategies-1] != 0.6 {
+	if len(vec) != NStrategies || vec[NStrategies-4] != -0.8 || vec[NStrategies-3] != 0.6 {
 		t.Fatalf("признаковый вектор ошибочен: len=%d ai=%v prog=%v",
-			len(vec), vec[NStrategies-2], vec[NStrategies-1])
+			len(vec), vec[NStrategies-4], vec[NStrategies-3])
 	}
 	// Агрегированный сигнал учитывает обе ИИ-стратегии (SELL −0.8 сильнее BUY +0.6).
 	sig, score, _ := s.AggregateFrom(rs)

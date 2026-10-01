@@ -500,6 +500,59 @@ filepath.Join(*dataDir, sanitizeAccount(*account))`); каталог созда�
   `engine_ledger_test.go`, `engine_orders_test.go`. Также `web_test.go`, `persist_test.go`,
   `portfolio_test.go`, `signals_test.go`, `stocks_test.go`.
 
+## ИИ2 — python-ансамбль прогноза (`trading_system/`, 01.10.2026)
+
+Внешняя ML-система на Python (по ТЗ Senior Quant): ансамбль **LightGBM + TCN + Attention**
+с **мета-моделью** (meta-labeling Лопеса де Прадо: предсказывает «сделка прибыльна?»),
+фильтрами (ADX/волатильность/объём/календарь/DD/лимит сделок), walk-forward валидацией
+с purge/embargo, бэктестом (комиссия 0.05%, проскальзывание 0.1%, стоп 2×ATR, тейк 3×ATR,
+вход по открытию следующего бара) и метриками (Sharpe/Sortino/MaxDD/hit rate/equity).
+
+- **Данные — те же, что у ИИ-модуля**: Go экспортирует сырые 1-минутные бары
+  `ai_strategy_data/raw/...` в **M15-CSV** (`ai_strategy_data/ai2/csv/<ТИКЕР>.csv`,
+  `runAI2Export`/`ai2ExportOnce`, фоново каждые 30 мин, флаги `--ai2` (по умолч. вкл),
+  `--ai2-dir`, `--ai2-export-days 400`).
+- **Прогнозы обратно**: `python trading_system/main.py --dir ../ai_strategy_data/ai2/csv`
+  пишет `ai_strategy_data/ai2/predictions.json` (direction/confidence/expected_return/
+  risk_score/position_size_hint/meta_pass/forecast[10 баров]/models; атомарная запись).
+  Go читает его лениво по mtime (`AI2`, main_ai2.go).
+- **Автозапуск питона из Go** (`main_ai2py.go`, флаги `--ai2-py` (по умолч. вкл),
+  `--ai2-py-period 60` мин, `--ai2-py-dir trading_system`, `--ai2-py-args`): при старте
+  основной программы фоновая горутина ждёт первые CSV от экспорта, находит/создаёт
+  `.venv` (зеркало run.sh: системный python 3.11+ → `python -m venv .venv` →
+  `pip install -r requirements.txt`, fallback — минимальный набор) и запускает
+  `main.py --dir <csv> --out <predictions.json>`; свежий predictions.json младше
+  периода — прогон пропускается (не греем CPU после рестарта). Вручную запускать
+  не нужно; `--ai2-py=false` возвращает ручной режим (`cd trading_system && ./run.sh`).
+- **Новые стратегии набора** (`internal/strategy/set.go`): 14-я **«ИИ2-модуль»**
+  (`AI2StrategyName` — направление мета-модели, score = confidence, только при meta_pass) и
+  15-я **«ИИ2-прогноз»** (`AI2ProgName` — score = expected_return/0.012, кламп ±0.9 —
+  зеркало нормировки ИИ-прогноза; провайдеры `ai2StrategySignal`/`ai2ProgSignal`).
+  nStrats 13 → 15, NIn модели движка 46 → 48 (model.json сбрасывается, переобучение авто).
+- **График**: путь `forecast[]` рисуется **розовой пунктирной линией** (`#ff5ec7`) на тех же
+  графиках, что жёлтый ИИ-прогноз: блок «Рынок» дашборда (marketChart, `forecast2` в opts),
+  страница /ai-forecast и /ai-strategy (chartSVG). API: `forecast2`/`ai2` в
+  `/api/ai-strategy*` — включая `/api/ai-strategy/forecast-at` (страница /ai-forecast):
+  точки отдаются только за день самого прогноза (на историческом дне им нечего делать —
+  вне оси времени; тест `TestAIForecastAtAI2`). Прогноз питона статичен (один прогон на
+  последний CSV-бар), поэтому на странице /ai-forecast розовый путь ПЕРЕРИСЫВАЕТСЯ с
+  ползунком через `opts.atMin`: показывается только «хвост» прогона после точки at
+  (прогноз «vs перешедшая реальность»), хвост кончился — линия прячется; розовая метка
+  «ИИ2 от HH:MM» показывает время последнего прогона. Блок «Рынок» главной рисует весь
+  путь без обрезки.
+- **Блок «Рынок · подготовка заявок»**: в столбцах разворачиваемой детали данные ИИ2
+  рядом с ИИ — под «ИИ-модуль» блок «ИИ2 · python-ансамбль» (направление/уверенность/
+  риск, «мета отсекла» при meta_pass=false), под «ИИ-прогноз» — «ИИ2-прогноз» (действие
+  по |ER| ≥ 0.25% при meta_pass, доходность %, горизонт в барах). Поля `ai2*` в
+  `prepResp`/`AI2Enabled` в marketResp заполняются в apiMarketHandler из d.ai2
+  (web_market.go); UI (webui/index.html, prepDetailHTML) показывает их только при
+  `ai2Enabled`. Тесты `TestAPIMarketAI2`/`TestAPIMarketAI2Disabled`.
+- **Fallback-и в питоне**: без lightgbm — sklearn HistGradientBoosting; без torch —
+  ансамбль = табличная модель; без matplotlib — метрики без графиков.
+- Тесты: `TestAI2Providers`, `TestAI2StaleFile`, `TestAI2ExportOnce`, `TestWriteAI2CSVFormat`,
+  `TestHasAI2CSV`, `TestBuildAI2PyArgs`, `TestParsePyVersion`.
+- Ограничение: бэктест питона без стакана; в корзинный бэктест Go ИИ2 не зеркалится.
+
 ## Точность ИИ-прогноза (shape-график)
 
 Основной график «ИИ-прогноз» строится shape-профилем (`internal/aistrat/shape.go`); его

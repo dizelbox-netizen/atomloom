@@ -319,7 +319,7 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=36"></script>
+<script src="/assets/ai_forecast.js?v=38"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -712,10 +712,14 @@ async function loadAdaptive(){
 }
 
 // рынок: сводка (настроение/волатильность, широта) + живая подготовка заявок.
+// ai2Enabled — включён ли python-ансамбль ИИ2 (флаг из /api/market): строки
+// «ИИ2-модуль»/«ИИ2-прогноз» в столбцах деталей показываются только при включённом ансамбле.
+let ai2Enabled=false;
 async function loadMarket(){
   const mood=$("#mood"), met=$("#moodMet"); if(!mood) return;
   try{
     const m = await api("/api/market");
+    ai2Enabled = !!m.ai2Enabled;
     const b = m.breadth||{buy:0,sell:0,hold:0,total:0};
     // настроение рынка
     const emoji = m.mood==="бычий"?"🐂":m.mood==="медвежий"?"🐻":"⚖";
@@ -846,7 +850,7 @@ function renderMarketChart(rc, ticker){
   // чтобы не спутать её с текущим днём.
   let dayLabel = c.day || f.day || "";
   if(f.dayShown && f.dayShown !== (f.day||"")) dayLabel = f.dayShown + " (нет данных за "+(f.day||"")+")";
-  window.marketChart(rc.chrt, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades);
+  window.marketChart(rc.chrt, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades, {forecast2: f.forecast2});
 }
 
 // prepRowHTML — содержимое основной строки таблицы (без деталей/графика). open — раскрыта ли
@@ -984,7 +988,7 @@ function prepDetailHTML(p){
     stratCol = ['<div class="text-secondary">—</div>'];
   }
 
-  // --- 2. ИИ-модуль (столбец) ---
+  // --- 2. ИИ-модуль (столбец) + ИИ2-модуль (python-ансамбль) ---
   let aiCol;
   if(p.aiOn){
     const acls = p.aiAction==="BUY"?"ok":p.aiAction==="SELL"?"no":"warn";
@@ -998,8 +1002,24 @@ function prepDetailHTML(p){
   } else {
     aiCol = ['<div class="text-secondary">выключен или нет данных</div>'];
   }
+  // ИИ2-модуль (python-ансамбль trading_system/) — в том же столбце, под ИИ-модулем:
+  // направление мета-модели из predictions.json (meta_pass — «мета отсекла», сигнал мёртв).
+  if(ai2Enabled){
+    if(p.ai2On){
+      const a2cls = p.ai2Action==="BUY"?"ok":p.ai2Action==="SELL"?"no":"warn";
+      aiCol.push('<div class="prep-sec-title" style="margin-top:8px">ИИ2 · python-ансамбль</div>');
+      aiCol.push(pair('Рекомендация',
+        `<span class="gbadge ${a2cls}">${esc(p.ai2Action||"—")}</span>`+
+        (p.ai2MetaPass?'':' <span class="text-secondary" style="font-size:11px">мета отсекла</span>')));
+      aiCol.push(pair('Уверенность', p.ai2Confidence!=null?p.ai2Confidence.toFixed(2):"—",
+        'strat-num '+(a2cls==="ok"?"sent-pos":a2cls==="no"?"sent-neg":"sent-0")));
+      aiCol.push(pair('Риск', p.ai2Risk!=null?p.ai2Risk.toFixed(2):"—"));
+    } else {
+      aiCol.push('<div class="text-secondary" style="margin-top:8px;font-size:11px">ИИ2 · нет прогноза по тикеру</div>');
+    }
+  }
 
-  // --- 3. ИИ-прогноз (столбец) ---
+  // --- 3. ИИ-прогноз (столбец) + ИИ2-прогноз (python-ансамбль) ---
   let progCol;
   if(p.aiProgOn){
     const gcls = p.aiProgAction==="BUY"?"ok":p.aiProgAction==="SELL"?"no":"warn";
@@ -1017,6 +1037,21 @@ function prepDetailHTML(p){
     ];
   } else {
     progCol = ['<div class="text-secondary">нет прибыльного сетапа на прогнозе остатка дня</div>'];
+  }
+  // ИИ2-прогноз (python-ансамбль) — в том же столбце, под ИИ-прогнозом: ожидаемая доходность
+  // за горизонт из predictions.json (горизонт — M15-бары вперёд, обычно 10 ≈ 2.5 ч).
+  if(ai2Enabled){
+    if(p.ai2On){
+      const g2cls = p.ai2ProgAction==="BUY"?"ok":p.ai2ProgAction==="SELL"?"no":"warn";
+      const er = (p.ai2ProgReturnPct==null)?0:p.ai2ProgReturnPct;
+      progCol.push('<div class="prep-sec-title" style="margin-top:8px">ИИ2-прогноз · python</div>');
+      progCol.push(pair('Рекомендация', `<span class="gbadge ${g2cls}">${esc(p.ai2ProgAction||"HOLD")}</span>`));
+      progCol.push(pair('Ожидаемая доходность', (er>=0?"+":"")+er.toFixed(2)+"%",
+        'strat-num '+(er>0?'sent-pos':er<0?'sent-neg':'sent-0')));
+      progCol.push(pair('Горизонт', p.ai2ProgHorizon? p.ai2ProgHorizon+" баров ≈ "+(p.ai2ProgHorizon*15/60).toFixed(1)+" ч" : "—"));
+    } else {
+      progCol.push('<div class="text-secondary" style="margin-top:8px;font-size:11px">ИИ2-прогноз · нет данных по тикеру</div>');
+    }
   }
 
   // --- 4. Нейросеть сделок (столбец) ---

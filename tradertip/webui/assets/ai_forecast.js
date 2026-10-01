@@ -40,8 +40,9 @@
 
   // chartSVG — линия цены за торговый день на временнóй оси (10:00–00:00):
   // реальные бары — синяя линия, прогноз ИИ на оставшуюся часть сессии — жёлтая.
-  function chartSVG(bars, points, forecast, ticker, dayStr) {
+  function chartSVG(bars, points, forecast, ticker, dayStr, forecast2) {
     if (!bars || bars.length < 2) return `<div class="muted">Нет данных за этот день.</div>`;
+    forecast2 = forecast2 || [];
     const W = 900, H = 320;
     const OPEN = 10 * 60, CLOSE = 24 * 60; // ось дня: от открытия 10:00 до 00:00 (полночь)
     const clampMs = m => Math.max(OPEN, Math.min(CLOSE, m));
@@ -50,6 +51,7 @@
     const grow = v => { minC = Math.min(minC, v); maxC = Math.max(maxC, v); };
     bars.forEach(b => grow(barClose(b)));
     (forecast || []).forEach(f => grow(f.price));
+    (forecast2 || []).forEach(f => grow(f.price));
     if (maxC - minC < 1e-9) maxC = minC + 1;
     const pad = (maxC - minC) * 0.12; minC -= pad; maxC += pad;
     const y = v => H - 30 - (v - minC) / (maxC - minC) * (H - 60);
@@ -61,6 +63,12 @@
       const lr = real[real.length - 1];
       if (fcPts[0].m !== lr.m) fcPts.unshift(lr);
     }
+    // Прогноз ИИ2: розовая пунктирная линия от последнего реального бара.
+    let fc2Pts = (forecast2 || []).map(f => ({ m: toMin(f.time), v: f.price }));
+    if (real.length && fc2Pts.length) {
+      const lr = real[real.length - 1];
+      if (fc2Pts[0].m !== lr.m) fc2Pts.unshift(lr);
+    }
     const pts = o => " " + o.map(p => x(p.m).toFixed(1) + "," + y(p.v).toFixed(1)).join(" ");
 
     let s = `<svg viewBox="0 0 ${W} ${H}" style="background:#0e1116;border-radius:8px;max-width:100%;height:auto">`;
@@ -68,7 +76,8 @@
     s += `<text x="${W/2}" y="18" fill="#8b93a3" font-size="11" text-anchor="middle">${esc(ticker)} · ${dayStr} · ` +
        `<tspan fill="#4da3ff">реальная цена</tspan> → <tspan fill="#ffd54f">прогноз ИИ</tspan> · ` +
        `<tspan fill="#2ecc71">вход</tspan> → <tspan fill="#e74c3c">выход</tspan> · ` +
-       `<tspan fill="#ff9800">продажа</tspan> (точки разметки)</text>`;
+       `<tspan fill="#ff9800">продажа</tspan> (точки разметки)` +
+       (fc2Pts.length ? ` · <tspan fill="#ff5ec7">прогноз ИИ2</tspan>` : ``) + `</text>`;
     // Ось X — время по ВСЕЙ сессии 10:00–00:00 (график сразу за весь торговый день).
     const xTicks = 6;
     for (let i = 0; i <= xTicks; i++) {
@@ -91,6 +100,10 @@
     // Прогноз ИИ — жёлтая линия (рисуем поверх реальной, чтобы стык был поверх).
     if (fcPts.length >= 1) {
       s += `<polyline points="${pts(fcPts)}" fill="none" stroke="#ffd54f" stroke-width="1.6" opacity="0.95"/>`;
+    }
+    // Прогноз ИИ2 (python-ансамбль) — розовая пунктирная линия поверх.
+    if (fc2Pts.length >= 1) {
+      s += `<polyline points="${pts(fc2Pts)}" fill="none" stroke="#ff5ec7" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.9"/>`;
     }
     // Реальная цена — синяя линия.
     s += `<polyline points="${pts(real)}" fill="none" stroke="#4da3ff" stroke-width="1.5"/>`;
@@ -206,6 +219,7 @@
     // На странице «ИИ-прогноз» передают {osc:false}, чтобы график был только цена + прогноз.
     opts = opts || {};
     const showOsc = opts.osc !== false;
+    const forecast2 = opts.forecast2 || []; // путь прогноза ИИ2 (python-ансамбль) — розовая линия
     const OCS = showOsc ? ['RSI14', 'MACD-hist', 'Stoch14', 'MFI14'] : [];
     // Высота ценовой области. С осцилляторами — 300 (4 панели ниже), без них — весь
     // график отдаём цене/прогнозу: итоговая высота SVG (TITLE+PRICE_H=20+540=560) точно
@@ -239,6 +253,22 @@
     const pts = arr => arr.map(p => p[0].toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ');
     // Прогноз: точки с временем (для ховера) и ценой.
     const foreObj = (forecast || []).map(f => ({ x: X(toMin(f.time)), v: f.price, t: (f.time || '').slice(11, 16) }));
+    // Прогноз ИИ2 (python-ансамбль): те же точки, розовая линия. opts.atMin (минуты суток
+    // МСК — точка ползунка страницы «ИИ-прогноз») заставляет путь ПЕРЕРИСОВЫВАТЬСЯ вместе
+    // с ползунком: показывается только «хвост» последнего прогона питона, лежащий ПОСЛЕ
+    // точки at (прогноз «vs перешедшая реальность»); когда хвост кончился — линия прячется.
+    // Без atMin (блок «Рынок» на главной) — весь путь, как раньше.
+    let fc2 = (forecast2 || []);
+    if (opts.atMin != null && fc2.length) {
+      fc2 = fc2.filter(f => toMin(f.time) > opts.atMin);
+    }
+    const fore2Obj = fc2.map(f => ({ x: X(toMin(f.time)), v: f.price }));
+    fc2.forEach(f => { if (isFinite(f.price)) { if (f.price < lo) lo = f.price; if (f.price > hi) hi = f.price; } });
+    if (fore2Obj.length && ser.length) {
+      let lr2 = ser[0];
+      for (let i = 1; i < ser.length; i++) { if (ser[i][0] <= fore2Obj[0].x) lr2 = ser[i]; else break; }
+      if (Math.abs(fore2Obj[0].x - lr2[0]) > 0.5) fore2Obj.unshift({ x: lr2[0], v: lr2[1] });
+    }
     // Соединяем прогноз с последним реальным баром, НЕ ПОЗЖЕ начала прогноза (а не обязательно
     // с концом ряда). Это нужно странице «ИИ-прогноз», где реальная линия — весь известный
     // день, а прогноз начинается в точке ползунка at (жёлтая линия выходит из at, а не из
@@ -277,6 +307,7 @@
              TITLE: TITLE, PRICE_H: PRICE_H, H: H, yTop: yTop,
              price: poly(pl(), '#4da3ff', 1.5), sma: poly(pl(), '#ff9800', 1.1),
              ema: poly(pl(), '#2ecc71', 1.1), fore: poly(pl(), '#ffd54f', 1.6),
+             fore2: (() => { const p = poly(pl(), '#ff5ec7', 1.5); p.setAttribute('stroke-dasharray', '5,4'); return p; })(),
              osc: {}, yLabel: [], hGrid: [], guide: null, dot: null, tip: null,
              markers: document.createElementNS(NS, 'g') };
       // Заголовок.
@@ -349,16 +380,31 @@
       const fsLabel = text(0, TITLE + 16, '#4dd0e1', 10, 'middle');
       fsLabel.setAttribute('visibility', 'hidden');
       mc.foreStartLabel = fsLabel;
+      // Розовая линия начала ИИ2-прогноза + подпись времени последнего прогона питона:
+      // делает наглядным, что розовый путь привязан к прогону, а не к ползунку.
+      const fs2Line = document.createElementNS(NS, 'line');
+      fs2Line.setAttribute('y1', TITLE + 4); fs2Line.setAttribute('y2', TITLE + PRICE_H);
+      fs2Line.setAttribute('stroke', '#ff5ec7'); fs2Line.setAttribute('stroke-width', '1');
+      fs2Line.setAttribute('stroke-dasharray', '2,3'); fs2Line.setAttribute('opacity', '0.7');
+      fs2Line.setAttribute('visibility', 'hidden');
+      mc.fore2Start = fs2Line;
+      const fs2Label = text(0, TITLE + 30, '#ff5ec7', 10, 'middle');
+      fs2Label.setAttribute('visibility', 'hidden');
+      mc.fore2StartLabel = fs2Label;
       // Порядок наложения: линия текущей цены, затем прогноз поверх цены; индикаторы между ними.
+      // fore2 (розовый ИИ2) добавляем ДО fore (жёлтый) — розовая линия под жёлтой.
       svg.appendChild(mc.pxLine);
       svg.appendChild(mc.price);
       svg.appendChild(mc.sma);
       svg.appendChild(mc.ema);
+      svg.appendChild(mc.fore2);
       svg.appendChild(mc.fore);
       svg.appendChild(mc.markers);
       // Линия начала прогноза и её подпись — поверх содержимого, чтобы не перекрывались ценой.
       svg.appendChild(mc.foreStart);
       svg.appendChild(mc.foreStartLabel);
+      svg.appendChild(mc.fore2Start);
+      svg.appendChild(mc.fore2StartLabel);
       // Тултип значения при наведении (отдельный от SVG div-плашка).
       const tip = document.createElement('div');
       tip.style.cssText = 'position:absolute;pointer-events:none;display:none;background:#11151b;' +
@@ -380,6 +426,8 @@
     mc.sma.setAttribute('points', sma.length ? pts(sma) : '');
     mc.ema.setAttribute('points', ema.length ? pts(ema) : '');
     mc.fore.setAttribute('points', foreObj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
+    mc.fore2.setAttribute('points', fore2Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
+    mc.fore2.setAttribute('visibility', fore2Obj.length ? 'visible' : 'hidden');
     // Лева метки цены + сетка по горизонтали.
     const fmtAxis = v => v >= 1000 ? v.toFixed(0) : v.toFixed(2);
     for (let i = 0; i <= 5; i++) {
@@ -416,6 +464,23 @@
     } else if (mc.foreStart) {
       mc.foreStart.setAttribute('visibility', 'hidden');
       if (mc.foreStartLabel) mc.foreStartLabel.setAttribute('visibility', 'hidden');
+    }
+    // Розовый маркер начала ИИ2-прогноза: время последнего прогона питона (первая точка
+    // пути, в МСК). Прячется вместе с линией (нет данных / хвост за точкой ползунка).
+    if (mc.fore2Start) {
+      if (fore2Obj.length && fc2.length) {
+        const fx2 = X(toMin(fc2[0].time));
+        mc.fore2Start.setAttribute('x1', fx2); mc.fore2Start.setAttribute('x2', fx2);
+        mc.fore2Start.setAttribute('visibility', 'visible');
+        if (mc.fore2StartLabel) {
+          mc.fore2StartLabel.setAttribute('x', Math.min(Math.max(fx2, XMIN + 34), W - 44));
+          mc.fore2StartLabel.textContent = 'ИИ2 от ' + fmtHM(toMin(fc2[0].time));
+          mc.fore2StartLabel.setAttribute('visibility', 'visible');
+        }
+      } else {
+        mc.fore2Start.setAttribute('visibility', 'hidden');
+        if (mc.fore2StartLabel) mc.fore2StartLabel.setAttribute('visibility', 'hidden');
+      }
     }
     // Осцилляторы: нормируем каждый ряд в своей панели (панели отсутствуют, если showOsc=false).
     const hoverOsc = [];

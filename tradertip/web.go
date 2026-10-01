@@ -165,6 +165,7 @@ type dashboard struct {
 	mtr *sessionMetrics
 
 	snapPath string // файл снапшота дашборда ("", если персистентность выключена)
+	ai2      *AI2   // прогнозы python-ансамбля ИИ2 (predictions.json), nil — выключен
 }
 
 func newDashboard(stocks []Stock, client CandleSource, ind interface{}, pf *Portfolio,
@@ -337,6 +338,10 @@ func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *dashboard) SetTradesStore(s *trades.Store) { d.tr = s }
+
+// SetAI2 подключает хранилище прогнозов python-ансамбля ИИ2 (nil — выключен):
+// розовая линия ИИ2-прогноз на графиках и данные стратегии «ИИ2-модуль».
+func (d *dashboard) SetAI2(a *AI2) { d.ai2 = a }
 
 func (d *dashboard) SetAllTradesStore(s *trades.Store) { d.allTr = s }
 

@@ -115,6 +115,18 @@ type prepResp struct {
 	AIProgEntry     string  `json:"aiProgEntry,omitempty"`     // HH:MM точки входа
 	AIProgExit      string  `json:"aiProgExit,omitempty"`      // HH:MM точки выхода
 
+	// Прогнозы python-ансамбля ИИ2 (predictions.json, main_ai2.go): «ИИ2-модуль» —
+	// направление мета-модели, «ИИ2-прогноз» — ожидаемая доходность за горизонт.
+	// Заполняется в apiMarketHandler из d.ai2 — справочно, заявки не создаёт.
+	AI2On            bool    `json:"ai2On"`                      // есть прогноз ИИ2 по тикеру
+	AI2Action        string  `json:"ai2Action,omitempty"`        // BUY / SELL / HOLD («ИИ2-модуль»)
+	AI2Confidence    float64 `json:"ai2Confidence,omitempty"`    // уверенность мета-модели (0..1)
+	AI2MetaPass      bool    `json:"ai2MetaPass"`                // мета-модель пропустила сигнал
+	AI2Risk          float64 `json:"ai2Risk,omitempty"`          // risk_score (0..1)
+	AI2ProgAction    string  `json:"ai2ProgAction,omitempty"`    // BUY / SELL / HOLD («ИИ2-прогноз»)
+	AI2ProgReturnPct float64 `json:"ai2ProgReturnPct,omitempty"` // ожидаемая доходность за горизонт, %
+	AI2ProgHorizon   int     `json:"ai2ProgHorizon,omitempty"`   // горизонт прогноза, баров M15
+
 	// Применилась бы стратегия на самом деле (создалась бы заявка): EnterOK=true, если
 	// все гейты нового входа в decide()/Cycle пройдены; Gates — не пройденные проверки
 	// (пусто при EnterOK), каждая с коротким именем и пояснением. Это и есть ответ на
@@ -149,6 +161,9 @@ type marketResp struct {
 	// по времени прогноза, которые «висят» до наступления времени. Цена не показывается —
 	// она не фиксируется, только время.
 	AIProgBuffer []aiBufInfo `json:"aiProgBuffer,omitempty"`
+	// AI2Enabled — включён ли python-ансамбль ИИ2 (predictions.json): UI показывает
+	// блоки «ИИ2-модуль»/«ИИ2-прогноз» в столбцах ИИ только при включённом ансамбле.
+	AI2Enabled bool `json:"ai2Enabled,omitempty"`
 }
 
 func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +172,38 @@ func (d *dashboard) apiMarketHandler(w http.ResponseWriter, r *http.Request) {
 	free := d.freeCapital
 	d.mu.RUnlock()
 	resp := marketSummary(quotes, free, d.eng)
+	// Прогнозы python-ансамбля ИИ2: «ИИ2-модуль» (направление мета-модели) и «ИИ2-прогноз»
+	// (ожидаемая доходность за горизонт) — справочно, как и ИИ-модуль выше. Логика срабатывания
+	// — зеркало провайдеров стратегий (main_ai2.go): meta_pass обязателен, порог |ER| ≥ 0.25%.
+	if d.ai2 != nil {
+		resp.AI2Enabled = true
+		for i := range resp.Prep {
+			rec := d.ai2.RecommendationByTicker(resp.Prep[i].Ticker)
+			if rec == nil {
+				continue
+			}
+			resp.Prep[i].AI2On = true
+			resp.Prep[i].AI2MetaPass = rec.MetaPass
+			resp.Prep[i].AI2Confidence = rec.Confidence
+			resp.Prep[i].AI2Risk = rec.RiskScore
+			switch {
+			case rec.MetaPass && rec.Direction > 0:
+				resp.Prep[i].AI2Action = "BUY"
+			case rec.MetaPass && rec.Direction < 0:
+				resp.Prep[i].AI2Action = "SELL"
+			default:
+				resp.Prep[i].AI2Action = "HOLD"
+			}
+			switch {
+			case rec.MetaPass && rec.ExpectedReturn >= 0.0025:
+				resp.Prep[i].AI2ProgAction = "BUY"
+			case rec.MetaPass && rec.ExpectedReturn <= -0.0025:
+				resp.Prep[i].AI2ProgAction = "SELL"
+			}
+			resp.Prep[i].AI2ProgReturnPct = rec.ExpectedReturn * 100
+			resp.Prep[i].AI2ProgHorizon = d.ai2.Horizon()
+		}
+	}
 	// Справочная рекомендация ИИ-модуля в блоке «подготовка заявок»: модуль считает
 	// сигнал независимым фоном, поэтому подмешиваем его в prep по тикеру после сводки.
 	if d.ai != nil {

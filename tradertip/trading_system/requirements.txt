@@ -1,0 +1,14 @@
+# ИИ2 — python-ансамбль прогноза акций (trading_system)
+# Ядро обязательно: pandas, numpy, scikit-learn.
+# Опциональные зависимости имеют fallback в коде:
+#   lightgbm недоступен → sklearn.ensemble.HistGradientBoostingRegressor
+#   torch недоступен   → нейросети (TCN/Attention) пропускаются, ансамбль = LGBM
+#   matplotlib недоступен → графики не пишутся (метрики печатаются в консоль)
+pandas>=2.0
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+lightgbm>=4.0
+torch>=2.1
+matplotlib>=3.7
+joblib>=1.3

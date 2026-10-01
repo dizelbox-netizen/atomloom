@@ -83,7 +83,7 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=36"></script>
+<script src="/assets/ai_forecast.js?v=38"></script>
 <script>
 // Общий сайдбар: якорей-разделов на странице нет — убираем блок, оставляя ссылки на разделы.
 document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
@@ -114,7 +114,10 @@ function draw(d){
     box.innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">Нет данных за этот день (на точку ${esc(d&&d.at||"")}).</div>`;
     return;
   }
-  marketChart(box, $("#ticker").value, $("#day").value, d.bars, d.indN, d.forecast, d.plan, [], {osc:false});
+  // atMin — точка ползунка (минуты суток МСК): розовый ИИ2-путь перерисовывается вместе
+  // с ползунком (показывается только «хвост» последнего прогона питона после точки at).
+  marketChart(box, $("#ticker").value, $("#day").value, d.bars, d.indN, d.forecast, d.plan, [],
+    {osc:false, forecast2: d.forecast2, atMin: d.at ? minuteOf(d.at) : null});
 }
 
 let dayMaxMin = 10*60; // правая граница ползунка (последний реальный бар дня)

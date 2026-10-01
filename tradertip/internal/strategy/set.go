@@ -63,6 +63,8 @@ type Set struct {
 	breakout  *breakout                  // ссылка на «пробой-ретест» для выключения вне окна сессии (nil, если не включён)
 	ai        func(ticker string) Result // 12-я стратегия «ИИ-модуль»: сигнал по тикеру из внешнего модуля (nil — нет)
 	aiProg    func(ticker string) Result // 13-я стратегия «ИИ-прогноз»: сигнал по тикеру из aistrat (nil — нет)
+	ai2       func(ticker string) Result // 14-я стратегия «ИИ2-модуль»: сигнал по тикеру из python-ансамбля (nil — нет)
+	ai2Prog   func(ticker string) Result // 15-я стратегия «ИИ2-прогноз»: балл ожидаемой доходности из python-ансамбля (nil — нет)
 }
 
 // AIStrategyName — имя 12-й стратегии набора: ИИ-модуль (aistrat). В отличие от
@@ -77,15 +79,26 @@ const AIStrategyName = "ИИ-модуль"
 // внешний провайдер через Set.SetAIProgSignal (aistrat.ForecastTradePlan).
 const AIProgName = "ИИ-прогноз"
 
+// AI2StrategyName — имя 14-й стратегии набора: «ИИ2-модуль» (python-ансамбль
+// LightGBM+TCN+Attention из trading_system). Не оценивается по свечам: направление
+// и уверенность мета-модели подставляются по тикеру из predictions.json через
+// Set.SetAI2Signal.
+const AI2StrategyName = "ИИ2-модуль"
+
+// AI2ProgName — имя 15-й стратегии набора: «ИИ2-прогноз» — нормированная ожидаемая
+// доходность гор.10 баров от python-ансамбля + путь прогноза для графика (розовый).
+const AI2ProgName = "ИИ2-прогноз"
+
 // NStrategies — число стратегий набора (стабильный размер признакового вектора модели).
-// 11 свечных стратегий + ИИ-модуль (12-я) + ИИ-прогноз (13-я), обе подставляются по тикеру.
-const NStrategies = 13
+// 11 свечных стратегий + ИИ-модуль (12-я) + ИИ-прогноз (13-я) + ИИ2-модуль (14-я) +
+// ИИ2-прогноз (15-я); последние четыре подставляются по тикеру.
+const NStrategies = 15
 
 // defaultOrder — имена стратегий в порядке набора (стабильный порядок признаков модели).
 var defaultOrder = []string{
 	"композит", "пробой-ретест", "отскок-уровень", "ложный-пробой", "канал",
 	"паттерны", "объёмы", "фибоначчи", "пивот", "отскок-тренд", "моментум",
-	AIStrategyName, AIProgName,
+	AIStrategyName, AIProgName, AI2StrategyName, AI2ProgName,
 }
 
 // MTFCandles — мультитаймфреймовые данные для MTF-стратегий (например трёхшагового
@@ -222,6 +235,22 @@ func (s *Set) SetAIProgSignal(f func(ticker string) Result) {
 	s.mu.Unlock()
 }
 
+// SetAI2Signal — поздняя привязка 14-й стратегии «ИИ2-модуль»: провайдер по тикеру
+// возвращает Result (направление/уверенность мета-модели python-ансамбля). nil отключает.
+func (s *Set) SetAI2Signal(f func(ticker string) Result) {
+	s.mu.Lock()
+	s.ai2 = f
+	s.mu.Unlock()
+}
+
+// SetAI2ProgSignal — поздняя привязка 15-й стратегии «ИИ2-прогноз»: провайдер по тикеру
+// возвращает Result (нормированная ожидаемая доходность). nil отключает стратегию.
+func (s *Set) SetAI2ProgSignal(f func(ticker string) Result) {
+	s.mu.Lock()
+	s.ai2Prog = f
+	s.mu.Unlock()
+}
+
 // aiResult возвращает результат 12-й стратегии «ИИ-модуль» по тикеру, либо (nil, false),
 // если провайдер не задан.
 func (s *Set) aiResult(ticker string) (Result, bool) {
@@ -246,6 +275,30 @@ func (s *Set) aiProgResult(ticker string) (Result, bool) {
 	return f(ticker), true
 }
 
+// ai2Result возвращает результат 14-й стратегии «ИИ2-модуль» по тикеру, либо
+// (Result{}, false), если провайдер не задан.
+func (s *Set) ai2Result(ticker string) (Result, bool) {
+	s.mu.RLock()
+	f := s.ai2
+	s.mu.RUnlock()
+	if f == nil {
+		return Result{}, false
+	}
+	return f(ticker), true
+}
+
+// ai2ProgResult возвращает результат 15-й стратегии «ИИ2-прогноз» по тикеру, либо
+// (Result{}, false), если провайдер не задан.
+func (s *Set) ai2ProgResult(ticker string) (Result, bool) {
+	s.mu.RLock()
+	f := s.ai2Prog
+	s.mu.RUnlock()
+	if f == nil {
+		return Result{}, false
+	}
+	return f(ticker), true
+}
+
 // EvaluateAllForTicker — как EvaluateAll, плюс (если подключён ИИ-модуль) 12-я
 // стратегия «ИИ-модуль» по этому тикеру: её сигнал становится частью композита/балла
 // набора и строки [стратегии]. Используется анализом движка; набор aistrat (без
@@ -256,6 +309,12 @@ func (s *Set) EvaluateAllForTicker(cs []Candle, ticker string) []Result {
 		rs = append(rs, r)
 	}
 	if r, ok := s.aiProgResult(ticker); ok {
+		rs = append(rs, r)
+	}
+	if r, ok := s.ai2Result(ticker); ok {
+		rs = append(rs, r)
+	}
+	if r, ok := s.ai2ProgResult(ticker); ok {
 		rs = append(rs, r)
 	}
 	return rs
@@ -271,6 +330,12 @@ func (s *Set) EvaluateMTFResultForTicker(work []Candle, bias MTFCandles, ticker 
 	if r, ok := s.aiProgResult(ticker); ok {
 		rs = append(rs, r)
 	}
+	if r, ok := s.ai2Result(ticker); ok {
+		rs = append(rs, r)
+	}
+	if r, ok := s.ai2ProgResult(ticker); ok {
+		rs = append(rs, r)
+	}
 	sig, score, reason := s.aggregate(rs)
 	return sig, score, reason, rs
 }
@@ -282,6 +347,12 @@ func (s *Set) EvaluateAllMTFForTicker(work []Candle, bias MTFCandles, ticker str
 		rs = append(rs, r)
 	}
 	if r, ok := s.aiProgResult(ticker); ok {
+		rs = append(rs, r)
+	}
+	if r, ok := s.ai2Result(ticker); ok {
+		rs = append(rs, r)
+	}
+	if r, ok := s.ai2ProgResult(ticker); ok {
 		rs = append(rs, r)
 	}
 	return rs

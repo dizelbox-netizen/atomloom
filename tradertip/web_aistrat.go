@@ -89,6 +89,8 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		Bars            []aistrat.BarRecord      `json:"bars,omitempty"`           // все бары дня по тикеру (для линии цены)
 		Points          []aistrat.LabeledBar     `json:"points,omitempty"`         // размеченные BUY/SELL точки
 		Forecast        []aistrat.ForecastPoint  `json:"forecast,omitempty"`       // прогноз цены на оставшуюся часть сессии (жёлтая линия)
+		Forecast2       []AI2Point               `json:"forecast2,omitempty"`      // прогноз ИИ2 (python-ансамбль, розовая линия)
+		AI2Rec          *AI2Rec                  `json:"ai2,omitempty"`            // направление/уверенность ИИ2
 		TickerAI        aiTickerConsensus        `json:"tickerAI,omitempty"`       // сводный ИИ по выбранной акции (все нейросети)
 		Day             string                   `json:"day"`
 		Ticker          string                   `json:"ticker"`
@@ -104,6 +106,14 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		TickerAI:        d.aiTickerConsensus(day, ticker),
 		Day:             dayStr,
 		Ticker:          ticker,
+	}
+	// Прогноз ИИ2: путь будущих цен из predictions.json + метаданные рекомендации.
+	if d.ai2 != nil {
+		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
+			r := *rec
+			resp.AI2Rec = &r
+			resp.Forecast2 = r.Forecast
+		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -336,6 +346,10 @@ type aiTickerForecast struct {
 	IndN     []string                   `json:"indN,omitempty"`     // имена 14 индикаторов (для сетки графиков)
 	Forecast []aistrat.ForecastPoint    `json:"forecast,omitempty"` // прогноз ИИ на остаток сессии (жёлтая линия)
 	Plan     *aistrat.ForecastTradePlan `json:"plan,omitempty"`     // точки входа/выхода «ИИ-прогноз»
+	// Forecast2 — путь прогноза python-ансамбля ИИ2 («ИИ2-прогноз») на гор. баров
+	// (розовая пунктирная линия на тех же графиках, что и жёлтый ИИ-прогноз).
+	Forecast2 []AI2Point `json:"forecast2,omitempty"`
+	AI2Rec    *AI2Rec    `json:"ai2,omitempty"` // направление/уверенность/ожид. доходность ИИ2
 	// Trades — фактически совершённые сегодня сделки по тикеру (покупка/продажа с ценой
 	// и временем), чтобы на графике подготовки заявок было видно, ГДЕ реально вошли/вышли.
 	Trades []histMarker `json:"trades,omitempty"` // реальные входы/выходы позиций
@@ -467,6 +481,17 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 
 	f.Forecast = d.ai.Forecast(day, t)
 	f.Plan = d.ai.ForecastTradePlan(day, t)
+	// Прогноз ИИ2 (python-ансамбль): путь будущих цен на гор. баров — рисуем розовым
+	// рядом с жёлтым ИИ-прогнозом; rec — направление/уверенность мета-модели.
+	if d.ai2 != nil {
+		if rec := d.ai2.RecommendationByTicker(t); rec != nil {
+			r := *rec
+			f.AI2Rec = &r
+			if len(r.Forecast) > 0 {
+				f.Forecast2 = r.Forecast
+			}
+		}
+	}
 	// Фактические сделки за день выбранного графика (из движкового хранилища закрытых
 	// сделок — то, что real-время исполнилось по этому тикеру): вход/выход с ценой и
 	// временем. Рисуем их как «реальные» маркеры на графике подготовки заявок.
@@ -590,6 +615,22 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 
 	resp.Forecast = d.ai.ForecastAt(day, ticker, at)
 	resp.Plan = d.ai.ForecastTradePlanAt(day, ticker, at)
+
+	// Прогноз ИИ2 (python-ансамбль): розовый путь на гор. M15-баров от последнего CSV-бара.
+	// Точки датированы днём самого прогноза, поэтому отдаём их только за ЗАПРОШЕННЫЙ день:
+	// страница /ai-forecast умеет показывать исторические дни, а рисовать сегодняшний
+	// прогноз ИИ2 на прошлом дне нечего — точки вне оси времени графика.
+	if d.ai2 != nil {
+		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
+			r := *rec
+			for _, p := range r.Forecast {
+				if p.Time.In(risk.MSK).Format("2006-01-02") == dayStr {
+					resp.Forecast2 = append(resp.Forecast2, p)
+					resp.AI2Rec = &r
+				}
+			}
+		}
+	}
 
 	// Бары дня — ВСЕ (полный день), НЕ режем по at: реальная линия цены на странице рисуется
 	// «как состоявшийся» весь известный день и НЕ перестраивается при движении ползунка.

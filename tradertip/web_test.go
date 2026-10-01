@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -729,5 +730,157 @@ func TestAITickerForecastComputeFallsBackToLastDay(t *testing.T) {
 	}
 	if len(f2.Bars) != 5 {
 		t.Fatalf("ожидали 5 баров текущего дня, получили %d", len(f2.Bars))
+	}
+}
+
+// TestAPIMarketAI2 — блок «подготовка заявок» несёт прогнозы python-ансамбля ИИ2:
+// «ИИ2-модуль» (направление мета-модели из predictions.json) и «ИИ2-прогноз»
+// (ожидаемая доходность за горизонт, срабатывает при meta_pass и |ER| ≥ 0.25%).
+func TestAPIMarketAI2(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "predictions.json")
+	now := time.Now().Truncate(time.Minute).Format(time.RFC3339)
+	raw := map[string]any{
+		"generated_at": now,
+		"timeframe":    "15min",
+		"horizon":      10,
+		"tickers": map[string]any{
+			// BUY мета-модели + прогнозный BUY (ER 0.6% ≥ 0.25%).
+			"SBER": map[string]any{"direction": 1, "confidence": 0.8, "expected_return": 0.006,
+				"risk_score": 0.3, "meta_pass": true},
+			// SELL, но мета отсекла — и модуль, и прогноз молчат (HOLD/нет действия).
+			"GAZP": map[string]any{"direction": -1, "confidence": 0.9, "expected_return": -0.005,
+				"meta_pass": false},
+			// meta_pass есть, но |ER| < порога — HOLD без прогнозного действия.
+			"LKOH": map[string]any{"direction": 0, "confidence": 0.5, "expected_return": 0.001,
+				"meta_pass": true},
+		},
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := &dashboard{quotes: []Quote{{Ticker: "SBER"}, {Ticker: "GAZP"}, {Ticker: "LKOH"}},
+		ai2: NewAI2(path)}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/market", nil)
+	d.apiMarketHandler(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		AI2Enabled bool       `json:"ai2Enabled"`
+		Prep       []prepResp `json:"prep"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.AI2Enabled || len(resp.Prep) != 3 {
+		t.Fatalf("ожидали ai2Enabled=true и 3 prep-строки, got %+v", resp)
+	}
+	by := map[string]prepResp{}
+	for _, p := range resp.Prep {
+		by[p.Ticker] = p
+	}
+	s := by["SBER"]
+	if !s.AI2On || s.AI2Action != "BUY" || !s.AI2MetaPass || s.AI2Confidence != 0.8 || s.AI2Risk != 0.3 {
+		t.Fatalf("SBER «ИИ2-модуль»: %+v", s)
+	}
+	if s.AI2ProgAction != "BUY" || s.AI2ProgReturnPct < 0.599 || s.AI2ProgReturnPct > 0.601 || s.AI2ProgHorizon != 10 {
+		t.Fatalf("SBER «ИИ2-прогноз»: %+v", s)
+	}
+	g := by["GAZP"]
+	if !g.AI2On || g.AI2Action != "HOLD" || g.AI2ProgAction != "" || g.AI2MetaPass {
+		t.Fatalf("GAZP: мета отсекла — HOLD без прогнозного действия: %+v", g)
+	}
+	l := by["LKOH"]
+	if l.AI2Action != "HOLD" || l.AI2ProgAction != "" || l.AI2ProgReturnPct != 0.1 {
+		t.Fatalf("LKOH: слабый ER — HOLD: %+v", l)
+	}
+}
+
+// TestAPIMarketAI2Disabled — без predictions.json/ансамбля блок ИИ2 молчит:
+// ai2Enabled=false, поля строк пусты (старое поведение не меняется).
+func TestAPIMarketAI2Disabled(t *testing.T) {
+	d := &dashboard{quotes: []Quote{{Ticker: "SBER"}}}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/market", nil)
+	d.apiMarketHandler(w, r)
+	var resp struct {
+		AI2Enabled bool       `json:"ai2Enabled"`
+		Prep       []prepResp `json:"prep"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.AI2Enabled {
+		t.Fatal("без ИИ2 флаг ai2Enabled должен быть false")
+	}
+	for _, p := range resp.Prep {
+		if p.AI2On || p.AI2Action != "" || p.AI2ProgAction != "" {
+			t.Fatalf("без ИИ2 поля ИИ2 должны быть пусты: %+v", p)
+		}
+	}
+}
+
+// TestAIForecastAtAI2 — страница /ai-forecast получает розовый путь ИИ2 из
+// /api/ai-strategy/forecast-at за ДЕНЬ ПРОГНОЗА; на исторический день точки не отдаются
+// (они вне оси времени графика того дня).
+func TestAIForecastAtAI2(t *testing.T) {
+	cfg := aistrat.DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	ai := aistrat.NewAIStrategy(cfg, func(string) {})
+	rawRoot, _ := cfg.Dir("raw")
+	now := time.Now().In(risk.MSK)
+	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104})
+
+	// predictions.json с прогнозными точками за сегодня (МСК).
+	dir := t.TempDir()
+	msk15 := func(i int) string { return now.Add(time.Duration(15*i) * time.Minute).Format(time.RFC3339) }
+	raw := map[string]any{
+		"generated_at": now.Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
+		"tickers": map[string]any{"SBER": map[string]any{
+			"direction": 1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true,
+			"forecast": []map[string]any{
+				{"time": msk15(1), "price": 105.0},
+				{"time": msk15(2), "price": 105.5},
+				{"time": msk15(3), "price": 106.0},
+			},
+		}},
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pj := filepath.Join(dir, "predictions.json")
+	if err := os.WriteFile(pj, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &dashboard{ai: ai, ai2: NewAI2(pj)}
+	call := func(day string) (n int) {
+		w := httptest.NewRecorder()
+		q := url.Values{"ticker": {"SBER"}, "day": {day}}
+		r := httptest.NewRequest(http.MethodGet, "/api/ai-strategy/forecast-at?"+q.Encode(), nil)
+		d.apiAIForecastAtHandler(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Forecast2 []AI2Point `json:"forecast2"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return len(resp.Forecast2)
+	}
+	if n := call(now.Format("2006-01-02")); n != 3 {
+		t.Fatalf("за день прогноза ожидали 3 точки ИИ2, получили %d", n)
+	}
+	if n := call(now.AddDate(0, 0, -1).Format("2006-01-02")); n != 0 {
+		t.Fatalf("на исторический день точки ИИ2 приходить не должны, получили %d", n)
 	}
 }
