@@ -61,7 +61,20 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 					htfCloses = mtfDailyCloses(daily)
 				}
 			}
-			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, d.minStopPct, strategy.MTFCandles{})
+			// Часовой ТФ (MTF-H1): настройка живёт в конфиге движка (eng может быть
+			// nil в тестах/вебе без автоторговли — тогда фильтр не активен).
+			var h1Closes []float64
+			if d.eng != nil && d.eng.cfg.H1Bars > 0 && d.interval < 60 {
+				if h1, herr := d.client.Candles(ctx, s.Ticker, 60,
+					time.Now().AddDate(0, 0, -30), time.Now()); herr == nil {
+					h1Closes = hourlyCloses(h1)
+				}
+			}
+			h1Bars := 0
+			if d.eng != nil {
+				h1Bars = d.eng.cfg.H1Bars
+			}
+			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, h1Bars, h1Closes, d.minStopPct, strategy.MTFCandles{})
 		}(i, s)
 	}
 	wg.Wait()

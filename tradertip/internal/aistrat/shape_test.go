@@ -39,7 +39,7 @@ func TestShapeForecastFollowsProfile(t *testing.T) {
 		wd := time.Weekday(int(time.Monday) + d%5) // только будни
 		days = append(days, dayL{date: time.Now(), dow: wd, closes: closes, mins: mins})
 	}
-	sp := buildShapeProfile("TEST", days, step, 3, 3)
+	sp := buildShapeProfile("TEST", days, step, 3, 3, 0, 0)
 	if sp == nil || sp.nDays < 5 {
 		t.Fatalf("профиль не собрался (nDays=%d)", sp.nDays)
 	}
@@ -88,6 +88,77 @@ func TestShapeForecastFollowsProfile(t *testing.T) {
 	}
 	if math.Abs(last-seed)/seed > 0.1 {
 		t.Fatalf("прогноз улетел: last=%.3f seed=%.3f", last, seed)
+	}
+}
+
+// TestShapeForecastRealisticDynamics — при ДЕФОЛТНОМ конфиге (амплитуда профиля по
+// walk-forward оптимуму, noise_scale 1.0) график прогноза обязан быть ЖИВОЙ линией с
+// реалистичным рельефом реальной волатильности дня, а не почти горизонтальной линией.
+// Регрессия на два вырождения: сплющивание амплитудой 0.02/шумом 0.3 (линия-флэт,
+// «типичный день» не виден) и полный шум/профиль без точности (уровень уплывает).
+func TestShapeForecastRealisticDynamics(t *testing.T) {
+	step := 5
+	const n = 40
+	peak := 16
+	shape := make([]float64, n)
+	for j := 0; j < n; j++ {
+		switch {
+		case j <= peak:
+			shape[j] = 0.5 * float64(j) / float64(peak)
+		default:
+			shape[j] = 0.5 - 0.5*float64(j-peak)/float64(n-peak)
+		}
+	}
+	open := 100.0
+	days := make([]dayL, 0, 30)
+	rng := rand.New(rand.NewSource(7))
+	mkCloses := func(j int, noise float64) float64 { return open * (1 + 0.01*shape[j] + noise) }
+	for d := 0; d < 30; d++ {
+		closes := make([]float64, n)
+		mins := make([]int, n)
+		for j := 0; j < n; j++ {
+			closes[j] = mkCloses(j, 0.002*rng.NormFloat64())
+			mins[j] = 600 + j*step
+		}
+		days = append(days, dayL{date: time.Now(), dow: time.Weekday(int(time.Monday) + d%5), closes: closes, mins: mins})
+	}
+	sp := buildShapeProfile("TEST", days, step, 3, 3, 0, 0)
+	curIdx := 18
+	todayCloses := make([]float64, curIdx+1)
+	todayMins := make([]int, curIdx+1)
+	for j := 0; j <= curIdx; j++ {
+		// «Сегодня» с реалистичным шумом (как живые бары): иначе реализованная
+		// волатильность дня ≈ 0 и OU-текстура вырождается в тестовых данных.
+		todayCloses[j] = mkCloses(j, 0.002*rng.NormFloat64())
+		todayMins[j] = 600 + j*step
+	}
+	s := &AIStrategy{cfg: DefaultConfig()}
+	fc := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step,
+		todayMins[curIdx]+step, 600+n*step, "TEST", nil)
+	if len(fc) == 0 {
+		t.Fatal("пустой прогноз")
+	}
+	seed := todayCloses[len(todayCloses)-1]
+	minP, maxP := math.Inf(1), math.Inf(-1)
+	for _, b := range fc {
+		if b.close < minP {
+			minP = b.close
+		}
+		if b.close > maxP {
+			maxP = b.close
+		}
+	}
+	t.Logf("seed=%.2f range %.2f..%.2f (размах %.2f%%)", seed, minP, maxP, (maxP/minP-1)*100)
+	// Линия живая: размах хода минимум ~0.15% цены (при сплющенной амплитуде 0.02
+	// И сжатом шуме 0.3 размах был бы ~0.01% и тест падал бы).
+	if maxP-minP < seed*0.0015 {
+		t.Fatalf("прогноз почти горизонтальный (размах %.4f при seed %.2f) — динамика дня потеряна", maxP-minP, seed)
+	}
+	// Уровень привязан к факту: не улетает за ±10% от текущей цены.
+	for _, b := range fc {
+		if b.close <= 0 || b.close > seed*(1+0.1) || b.close < seed*(1-0.1) {
+			t.Fatalf("нереалистичная цена: %.2f (seed %.2f)", b.close, seed)
+		}
 	}
 }
 
@@ -141,13 +212,13 @@ func TestShapeForecastStableAcrossStart(t *testing.T) {
 	}
 }
 
-// Калиброванный внутридневной дрейф (walk-forward самообучение) должен НАКЛОНЯТЬ
-// основной shape-график, и в ту же сторону, что и predictPath: bias=прогноз−факт>0
-// (вечерний перекос, факт ниже прогноза) — линию ОПУСКАЕМ; bias<0 (утренний недокосяк,
-// факт выше прогноза) — ПОДНИМАЕМ (т.е. тянем к фактической тенденции дня, терм −Σbias).
+// Калиброванное смещение по ГОРИЗОНТУ (walk-forward самообучение) должно НАКЛОНЯТЬ
+// основной shape-график к факту: calib=прогноз−факт>0 (прогноз систематически выше
+// факта на этом горизонте) — линию ОПУСКАЕМ; calib<0 (факт выше прогноза) — ПОДНИМАЕМ.
+// Индекс калибровки — часов вперёд от точки старта (t−cur)/60.
 func TestShapeForecastAppliesCalibDrift(t *testing.T) {
 	step := 5
-	const n = 40 // баров с 10:00 (600): последний 795 → час 13
+	const n = 40 // баров с 10:00 (600): последний 795 → старт 800, горизонт до 900
 	nb := 1440 / step
 	sp := &shapeProfile{ticker: "SBER", step: step, nb: nb, nDays: 10,
 		mean: make([]float64, nb), sigma: make([]float64, nb)} // плоский типичный день (0)
@@ -160,15 +231,13 @@ func TestShapeForecastAppliesCalibDrift(t *testing.T) {
 	s := &AIStrategy{cfg: Config{Shape: ShapeCfg{MomentumStrength: 0.3, EMAStrength: 0.25,
 		TailDF: 4, GarchLambda: 0.94, VolScale: 1.0, BiasStrength: 1.0}}}
 	startMin := todayMins[n-1] + step
-	endMin := 900 // до 15:00
+	endMin := 900 // до 15:00; максимум (900−795)/60 ≈ 1.75 ч вперёд
 
 	base := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step, startMin, endMin, "SBER", nil)
 
-	// положительное смещение часа 13 (прогноз>факт, вечерний перекос) → линия ОПУСКАЕТСЯ
+	// положительное смещение на горизонтах 0ч и 1ч (прогноз>факт) → линия ОПУСКАЕТСЯ
 	var up [24]float64
-	for h := 13; h < 24; h++ {
-		up[h] = 0.001
-	}
+	up[0], up[1] = 0.001, 0.001
 	biasedUp := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step, startMin, endMin, "SBER", &up)
 	if len(base) != len(biasedUp) {
 		t.Fatal("длина с/без калибровки разошлась")
@@ -177,11 +246,9 @@ func TestShapeForecastAppliesCalibDrift(t *testing.T) {
 		t.Errorf("положительное смещение (перекос вверх) должно ОПУСТИТЬ линию к концу дня, drop=%.4f", drop)
 	}
 
-	// отрицательное смещение часа 13 (факт>прогноз) → линию ПОДНИМАЕТ
+	// отрицательное смещение (факт>прогноз) → линию ПОДНИМАЕТ
 	var dn [24]float64
-	for h := 13; h < 24; h++ {
-		dn[h] = -0.001
-	}
+	dn[0], dn[1] = -0.001, -0.001
 	biasedDn := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step, startMin, endMin, "SBER", &dn)
 	if rise := biasedDn[len(biasedDn)-1].close - base[len(base)-1].close; rise <= 0 {
 		t.Errorf("отрицательное смещение (недокосяк) должно ПОДНЯТЬ линию к концу дня, rise=%.4f", rise)

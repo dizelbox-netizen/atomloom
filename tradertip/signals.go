@@ -38,6 +38,8 @@ type SignalRecord struct {
 	Settle   float64     `json:"settle,omitempty"`  // цена, по которой сигнал закрыт (хит/мисс/экспайр)
 	GainPct  float64     `json:"gainPct,omitempty"` // исход в % от входа
 	Best     float64     `json:"best,omitempty"`    // макс. благоприятное отклонение, % (для лонга)
+	Strat    string      `json:"strat,omitempty"`   // сильнейшая сработавшая стратегия на входе
+	Rev      bool        `json:"rev,omitempty"`     // вход через реверс «ИИ-прогноз» (forward-метрики реверсов)
 }
 
 // SignalTracker — потокобезопасный накопитель сигналов. Держит последние Max записей
@@ -105,13 +107,19 @@ func (t *SignalTracker) load() {
 // Open фиксирует новый сигнал-вход (открытие позиции). target/stop рассчитываются
 // от цены входа по TPPct/SLPct в направлении Dir.
 func (t *SignalTracker) Open(dir, ticker string, entry, score float64, now time.Time) {
+	t.OpenMeta(dir, ticker, entry, score, "", false, now)
+}
+
+// OpenMeta — расширенный Open: дополнительно фиксирует стратегию-победителя на
+// входе и признак реверс-входа «ИИ-прогноз» (для forward-метрик точности реверсов).
+func (t *SignalTracker) OpenMeta(dir, ticker string, entry, score float64, strat string, rev bool, now time.Time) {
 	if dir != "long" && dir != "short" {
 		return
 	}
 	if entry <= 0 {
 		return
 	}
-	rec := SignalRecord{Ticker: ticker, Dir: dir, OpenTime: now, Entry: entry, Score: score, State: SignalOpen}
+	rec := SignalRecord{Ticker: ticker, Dir: dir, OpenTime: now, Entry: entry, Score: score, Strat: strat, Rev: rev, State: SignalOpen}
 	if dir == "long" {
 		rec.Target = entry * (1 + t.TPPct)
 		rec.Stop = entry * (1 - t.SLPct)
@@ -197,6 +205,11 @@ type SignalsMetrics struct {
 	AvgGainPct float64 `json:"avgGainPct"` // средний выигрыш при успехе, %
 	AvgLossPct float64 `json:"avgLossPct"` // средний проигрыш при провале, % (отрицательный)
 	Open       int     `json:"open"`       // ещё не закрыто
+	RevTotal   int     `json:"revTotal"`   // реверс-входов «ИИ-прогноз» всего
+	RevSettled int     `json:"revSettled"` // реверсов закрыто (hit+miss)
+	RevHits    int     `json:"revHits"`    // реверсов с хитом
+	RevMisses  int     `json:"revMisses"`  // реверсов с провалом
+	RevHitRate float64 `json:"revHitRate"` // точность реверсов (доля хитов среди закрытых)
 }
 
 // Metrics возвращает сводную статистику качества сигналов.
@@ -217,6 +230,18 @@ func (t *SignalTracker) Metrics() SignalsMetrics {
 			m.Misses++
 			m.AvgLossPct += r.GainPct
 		}
+		if !r.Rev {
+			continue // общие метрики посчитаны; реверсы — ниже
+		}
+		m.RevTotal++
+		switch r.State {
+		case SignalHit:
+			m.RevSettled++
+			m.RevHits++
+		case SignalMiss:
+			m.RevSettled++
+			m.RevMisses++
+		}
 	}
 	if m.Hits > 0 {
 		m.AvgGainPct /= float64(m.Hits)
@@ -226,6 +251,9 @@ func (t *SignalTracker) Metrics() SignalsMetrics {
 	}
 	if m.Settled > 0 {
 		m.HitRate = float64(m.Hits) / float64(m.Settled)
+	}
+	if m.RevSettled > 0 {
+		m.RevHitRate = float64(m.RevHits) / float64(m.RevSettled)
 	}
 	return m
 }

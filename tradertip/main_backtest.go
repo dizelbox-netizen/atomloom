@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"tradertip/internal/backtest"
+	"tradertip/internal/console"
 )
 
 // Файл main_backtest.go — вспомогательные функции режима бэктеста: корзинный сбор
@@ -49,13 +51,20 @@ func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, int
 
 // printReport печатает метрики бэктест-отчёта (полный или OOS).
 func printReport(r backtest.Report) {
-	fmt.Printf("\n%sБэктест: %s%s\n", colorYellow, r.Label, colorReset)
-	fmt.Printf("Капитал: %.2f → %.2f (%+.2f%%)\n", 100_000.0, r.Capital, r.TotalRetPct)
-	fmt.Printf("Buy&Hold за период: %+.2f%%\n", r.BuyHoldPct)
-	fmt.Printf("Сделок: %d | выигрышных: %d (win rate %.1f%%) | profit factor %s\n",
-		r.Trades, r.Wins, r.WinRate, pfStr(r.ProfitFactor))
-	fmt.Printf("Макс. просадка: %.2f%% | Sharpe (год.): %.2f | Calmar: %.2f\n",
-		r.MaxDrawdown*100, r.Sharpe, r.Calmar)
+	retCol := colorMuted
+	if r.TotalRetPct > 0 {
+		retCol = colorGood
+	} else if r.TotalRetPct < 0 {
+		retCol = colorBad
+	}
+	console.Card(r.Label, []console.KVRow{
+		{Key: "капитал", Val: fmt.Sprintf("%.2f → %s (%s)", 100_000.0, console.Wh(fmt.Sprintf("%.2f", r.Capital)), console.NumPct(r.TotalRetPct/100, 2)), Color: retCol},
+		{Key: "Buy&Hold за период", Val: console.NumPct(r.BuyHoldPct/100, 2)},
+		{Key: "сделок", Val: fmt.Sprintf("%d | выигрышных: %s (win rate %.1f%%) | profit factor %s",
+			r.Trades, console.Wh(strconv.Itoa(r.Wins)), r.WinRate, pfStr(r.ProfitFactor))},
+		{Key: "риски", Val: fmt.Sprintf("просадка %.2f%% | Sharpe (год.): %.2f | Calmar: %.2f",
+			r.MaxDrawdown*100, r.Sharpe, r.Calmar)},
+	})
 }
 
 // volStopDesc описывает способ установки стоп/тейк для стартовой конфигурации.

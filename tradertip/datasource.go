@@ -25,13 +25,14 @@ type CandleSource interface {
 // resolveDataSource выбирает источник рыночных данных по режиму --data-source.
 //   - "moex" — публичный API MOEX ISS (по умолчанию без токена);
 //   - "tinkoff" — история свечей подключённого брокера Т-Инвестиций (нужен токен);
+//   - "raw" — локальное хранилище 1-минутных баров ИИ-модуля (офлайн-бэктесты);
 //   - "auto" (по умолчанию) — при подключённом брокере Т-Инвестиций (задан токен)
 //     берём Т-Инвестиции (свечи в реальном времени, и в песочнице тоже), иначе
 //     (бумажный портфель, без токена, бэктест) — бесплатный MOEX ISS.
 //
 // Возвращает выбранный источник и его человекочитаемое имя. При явном "tinkoff"
-// без подключённого брокера источник — nil (вызывающий код завершает запуск).
-func resolveDataSource(mode string, br broker.Broker, fallback *moex.Client) (CandleSource, string) {
+// без подключённого брокера источник — nil (вызывающий код завершит запуск).
+func resolveDataSource(mode string, br broker.Broker, fallback *moex.Client, rawDir string) (CandleSource, string) {
 	var tk *broker.Tinkoff
 	if b, ok := br.(*broker.Tinkoff); ok {
 		tk = b
@@ -44,6 +45,11 @@ func resolveDataSource(mode string, br broker.Broker, fallback *moex.Client) (Ca
 			return nil, "источник данных \"tinkoff\" требует --broker tinkoff и токен"
 		}
 		return tk, "Т-Инвестиции"
+	case "raw":
+		if rawDir == "" {
+			return nil, "источник данных \"raw\" требует каталог хранилища (--raw-dir)"
+		}
+		return &rawSource{root: rawDir}, "локальные бары ИИ-модуля (" + rawDir + ")"
 	default: // "auto" и всё неизвестное
 		// У Т-Инвестиций свечи идут в реальном времени (без 15-минутной задержки
 		// бесплатного MOEX ISS) и в песочнице тоже — реальные котировки настоящих бумаг.

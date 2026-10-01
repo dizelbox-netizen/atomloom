@@ -87,7 +87,7 @@ func TestQuoteRVOL(t *testing.T) {
 	for i := 10; i < 15; i++ {
 		cs[i].Volume = 200
 	}
-	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
+	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, nil, 0, strategy.MTFCandles{})
 	if q.RVOL < 1.9 || q.RVOL > 2.1 {
 		t.Fatalf("ожидали RVOL≈2 (объём последних 5 вдвое выше), got %.3f", q.RVOL)
 	}
@@ -103,7 +103,7 @@ func TestBaseQuoteDropPct(t *testing.T) {
 		down[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
 		down[i].Volume = 100
 	}
-	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
+	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, down, 0, 0, 0, 0, nil, 0, nil, 0, strategy.MTFCandles{})
 	if qd.DropPct >= 0 {
 		t.Fatalf("ожидали отрицательный имнульс на падающем ряде, got %.2f", qd.DropPct)
 	}
@@ -115,7 +115,7 @@ func TestBaseQuoteDropPct(t *testing.T) {
 		up[i].Begin = time.Now().Add(-time.Duration(15-i) * time.Hour)
 		up[i].Volume = 100
 	}
-	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
+	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, up, 0, 0, 0, 0, nil, 0, nil, 0, strategy.MTFCandles{})
 	if qu.DropPct <= 0 {
 		t.Fatalf("ожидали положительный имнульс на растущем ряде, got %.2f", qu.DropPct)
 	}
@@ -145,12 +145,12 @@ func TestTrendHTFFilterWindowOneDoesNotBlock(t *testing.T) {
 	}
 	// Окно 1 (вырожденное) — как у сломанного дефолта v18: фильтр должен быть выключен
 	// (вход разрешён), иначе при N=1 пропадали бы ВСЕ покупки/шорты.
-	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses, 0, strategy.MTFCandles{})
+	q1 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 1, 1, htfCloses, 0, nil, 0, strategy.MTFCandles{})
 	if !q1.TrendOK || !q1.HTFOK {
 		t.Fatalf("окно фильтра N=1 вырождено и должно быть выключено (вход разрешён), got TrendOK=%v HTFOK=%v", q1.TrendOK, q1.HTFOK)
 	}
 	// Нормальное окно 5: восходящий тренд — цена выше SMA(5), фильтр пропускает.
-	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses, 0, strategy.MTFCandles{})
+	q5 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 5, 5, htfCloses, 0, nil, 0, strategy.MTFCandles{})
 	if !q5.TrendOK || !q5.HTFOK {
 		t.Fatalf("при цене выше SMA(5) вход должен быть разрешён, got TrendOK=%v HTFOK=%v", q5.TrendOK, q5.HTFOK)
 	}
@@ -192,7 +192,7 @@ func TestBaseQuoteATRStopFloor(t *testing.T) {
 	// Спокойный ряд: разброс свечей мал, ATR≈rng ≈ 0.2 → 2·ATR/last ≈ 0.4%.
 	// С полом 4% стоп-дистанция должна быть НЕ ниже 4%.
 	cs := mk(100, 0.2)
-	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0.04, strategy.MTFCandles{})
+	q := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, nil, 0.04, strategy.MTFCandles{})
 	dist := (100 - q.StopLoss) / 100
 	if dist < 0.04-1e-6 {
 		t.Fatalf("стоп-дистанция ниже пола 4%%: got %.4f (StopLoss=%.2f)", dist, q.StopLoss)
@@ -204,7 +204,7 @@ func TestBaseQuoteATRStopFloor(t *testing.T) {
 	}
 
 	// Без пола (minStopPct=0) узкий стоп разрешён.
-	q0 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, strategy.MTFCandles{})
+	q0 := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, nil, 0, strategy.MTFCandles{})
 	dist0 := (100 - q0.StopLoss) / 100
 	if dist0 >= dist {
 		t.Fatalf("без пола стоп должен быть уже, чем с полом: dist0=%.4f dist=%.4f", dist0, dist)
@@ -231,7 +231,7 @@ func TestBaseQuoteChannelTakeProfit(t *testing.T) {
 	cs = append(cs, moex.Candle{High: 99.5, Low: 98.9, Close: 99.3, Volume: 1_000_000,
 		Begin: time.Date(2026, 1, 1, 10, 24, 0, 0, time.UTC)})
 	// Канал ~[99.0, 101.0]: 20 баров до последнего дают lo=99, hi=101.
-	q := baseQuote(set, Stock{Ticker: "X", Name: "X"}, cs, 0, 0, 0, 0, nil, 0.02, strategy.MTFCandles{})
+	q := baseQuote(set, Stock{Ticker: "X", Name: "X"}, cs, 0, 0, 0, 0, nil, 0, nil, 0.02, strategy.MTFCandles{})
 	if q.Raw != strategy.Buy || q.Strategy != "канал" {
 		t.Fatalf("ожидали покупку по «каналу», got Raw=%s Strategy=%q", q.Raw, q.Strategy)
 	}
@@ -294,7 +294,7 @@ func TestBaseQuoteShortChannelStopFloor(t *testing.T) {
 	cs = append(cs, moex.Candle{High: 101.1, Low: 100.5, Close: 100.7, Volume: 1_000_000,
 		Begin: time.Date(2026, 1, 1, 10, 24, 0, 0, time.UTC)})
 
-	q := baseQuote(set, Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0.02, strategy.MTFCandles{})
+	q := baseQuote(set, Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 0, nil, 0.02, strategy.MTFCandles{})
 	if q.Raw != strategy.Sell || q.Strategy != "канал" {
 		t.Fatalf("ожидали продажу по «каналу», got Raw=%s Strategy=%q", q.Raw, q.Strategy)
 	}
@@ -359,5 +359,49 @@ func TestSessionVwap(t *testing.T) {
 	vw2, _ := sessionVwap(cs2, 11)
 	if vw2 < 10.9 || vw2 > 11.1 {
 		t.Fatalf("sessionVwap() c нулевым объёмом = %.4f, ожидали 11", vw2)
+	}
+}
+
+// TestBaseQuoteH1Trend — «чёткий» часовой тренд (MTF-H1): цена относительно EMA(N)
+// И наклон EMA. Одного условия мало: на боковике цена пилит вокруг EMA, и фильтр
+// без наклона срабатывал бы на каждом колебании.
+func TestBaseQuoteH1Trend(t *testing.T) {
+	// Рабочий ряд: 50 плоских свечей (иначе baseQuote выходит раньше по «недостатку данных»).
+	cs := make([]moex.Candle, 50)
+	for i := range cs {
+		cs[i].Close, cs[i].High, cs[i].Low, cs[i].Volume = 100, 101, 99, 100
+		cs[i].Begin = time.Now().Add(-time.Duration(50-i) * time.Hour)
+	}
+	// Восходящий: цена растёт, EMA отстаёт снизу и растёт → «восходящий».
+	up := make([]float64, 250)
+	for i := range up {
+		up[i] = 100 + float64(i)*0.1
+	}
+	qu := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 200, up, 0, strategy.MTFCandles{})
+	if !qu.H1OK || qu.H1Down || qu.H1Trend != "восходящий" {
+		t.Fatalf("растущий часовой ряд должен давать H1OK, got %+v (trend=%q)", qu, qu.H1Trend)
+	}
+	// Нисходящий: цена падает, EMA выше цены и снижается — «нисходящий».
+	down := make([]float64, 250)
+	for i := range down {
+		down[i] = 130 - float64(i)*0.1
+	}
+	qd := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 200, down, 0, strategy.MTFCandles{})
+	if !qd.H1Down || qd.H1OK || qd.H1Trend != "нисходящий" {
+		t.Fatalf("падающий часовой ряд должен давать H1Down, got %+v (trend=%q)", qd, qd.H1Trend)
+	}
+	// Плоский ряд: цена на EMA, наклона нет — нейтрально (фильтр не активен).
+	flat := make([]float64, 250)
+	for i := range flat {
+		flat[i] = 100
+	}
+	qf := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 200, flat, 0, strategy.MTFCandles{})
+	if qf.H1OK || qf.H1Down || qf.H1Trend != "нейтральный" {
+		t.Fatalf("плоский ряд должен быть нейтральным, got %+v (trend=%q)", qf, qf.H1Trend)
+	}
+	// Недостаток данных — фильтр не активен (оба флага false).
+	qn := baseQuote(strategy.NewComposite(), Stock{Ticker: "X"}, cs, 0, 0, 0, 0, nil, 200, up[:50], 0, strategy.MTFCandles{})
+	if qn.H1OK || qn.H1Down {
+		t.Fatalf("при недостатке часовых данных фильтр должен быть неактивен, got %+v", qn)
 	}
 }

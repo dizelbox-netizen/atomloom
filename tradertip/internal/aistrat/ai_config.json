@@ -52,7 +52,19 @@
     "tail_df": 4,
     "garch_lambda": 0.94,
     "vol_scale": 1,
-    "bias_strength": 1
+    "bias_strength": 1,
+    "recency_halflife": 30,
+    "outlier_mult": 3.0,
+    "analog_k": 8,
+    "analog_weight": 0.6,
+    "shape_amplitude": 0.02,
+    "amp_by_h": [
+      0.02,
+      0.03,
+      0.02,
+      0.01
+    ],
+    "noise_scale": 0.3
   },
   "reversal": {
     "enabled": true,

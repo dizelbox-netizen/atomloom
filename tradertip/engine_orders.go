@@ -12,6 +12,12 @@ import (
 	"tradertip/internal/broker"
 )
 
+// staleSellGap — порог «зависшей» продажи для стоп-выходов: если рабочая заявка на
+// продажу ждёт цену более чем на эту долю ВЫШЕ текущего выхода (стоп/тейк/сигнал),
+// она не считается покрывающей позицию — снимается, и выставляется актуальный выход.
+// Умеренный порог (0.5%) не даёт перечеркивать заявки на каждом микродрейфе стопа.
+const staleSellGap = 0.005
+
 func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
 	w := e.workingFor(a.Ticker, a.IsBuy)
 	if w == nil {
@@ -72,6 +78,32 @@ func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
 		remaining = 0
 	}
 	if remaining >= held && !(held < 0 && a.Short) {
+		// СТОП-ВЫХОД против продажи выше рынка (AKRN 30.09): защитная заявка (+1.8%),
+		// потерявшая после рестарта признак Protect, числилась «обычной продажей»,
+		// «покрывала» позицию и глотала стоп-лосс/ранний выход весь день — сделка
+		// закрылась на гэпе открытия (−3% вместо расчётных −1…−2%). Продажа, ждущая
+		// цену заметно ВЫШЕ текущего выхода, стоп не защищает: снимаем её и пропускаем
+		// реальный выход (place() дополнительно ужмёт объём под фактическую позицию).
+		if a.Price > 0 && w.Price > a.Price*(1+staleSellGap) {
+			if err := e.replaceOrder(w); err != nil {
+				return true, fmt.Sprintf("продажа %s выше рынка (%.2f против выхода %.2f) — не удалось отменить: %v", a.Ticker, w.Price, a.Price, err)
+			}
+			// Заявка могла исполниться прямо перед отменой (refreshFinalFill уже
+			// обновил леджер) — выходим по фактическому остатку позиции.
+			actualHeld := held
+			e.mu.Lock()
+			if lp := e.ledger[a.Ticker]; lp != nil {
+				actualHeld = lp.qty
+			}
+			e.mu.Unlock()
+			if actualHeld <= 0 {
+				return true, fmt.Sprintf("продажа %s исполнилась при отмене — новая не нужна", a.Ticker)
+			}
+			if a.Shares > actualHeld {
+				a.Shares = actualHeld
+			}
+			return false, fmt.Sprintf("заменяем продажу %s: висящая заявка %.2f ждёт цену выше выхода %.2f — выходим по актуальной цене", a.Ticker, w.Price, a.Price)
+		}
 		return true, fmt.Sprintf("заявка на продажу %s уже покрывает позицию (остаток %d шт)", a.Ticker, remaining)
 	}
 	// Позиция не покрыта: либо заменяем продажей текущего объема по более выгодной

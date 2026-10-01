@@ -379,6 +379,212 @@ func TestDecideAIMinGatewayFilters(t *testing.T) {
 	}
 }
 
+// TestDecideAIEarlyEntry — «ранний вход перед ростом» (--ai-early-entry): сильный BUY
+// ИИ-модуля (AIStrongBuy — обученная модель, уверенность ≥0.9) проходит гейты
+// боковика и конфликт-вето, вход помечается Action.AIEarly (далее applyRiskToBuy
+// урезает размер). Без режима или без сильного ИИ-сигнала — прежнее поведение.
+// Сетап — реальный случай SBER 01.10 10:57: боковик, ИИ BUY 100% при 273.89 против
+// медвежьего паттерна −0.75; к 11:59 цена +1.1%, движок не вошёл.
+func TestDecideAIEarlyEntry(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	setup := func() Quote {
+		q := mkQuote("SBER", 273.89, 0, 0, strategy.Buy)
+		q.Regime = "боковик"
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		q.StratsMap = map[string]float64{ai: 1.0, "паттерны": -0.75, "композит": -0.04}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, AvoidSideways: true, ContradictThr: 0.35}
+
+	// Без режима раннего входа — блок (боковик-запрет, поведение прежнее).
+	if acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("без --ai-early-entry боковик должен блокировать вход, получили %+v", acts)
+	}
+	early := cfg
+	early.AIEarlyEntry = 0.5
+	// С режимом: боковик и конфликт пропущены, вход открывается с признаком AIEarly.
+	acts := decide(early, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].IsBuy || !acts[0].AIEarly {
+		t.Fatalf("ожидали ранний вход по ИИ (AIEarly=true), получили %+v", acts)
+	}
+	// Не-сильный ИИ-сигнал (уверенность <0.9) байпас не включает — блок остаётся.
+	weak := setup()
+	weak.AIStrongBuy = false
+	if acts := decide(early, []Quote{weak}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ранний вход без сильного ИИ-сигнала не должен открываться, получили %+v", acts)
+	}
+	// Победитель набора — не ИИ-модуль: байпас не применяется даже при сильном BUY ИИ.
+	other := setup()
+	other.Strategy = "канал"
+	other.StratsMap = map[string]float64{"канал": 0.9, ai: 1.0, "паттерны": -0.75}
+	if acts := decide(early, []Quote{other}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ранний вход применяется только к стратегии «ИИ-модуль», получили %+v", acts)
+	}
+}
+
+// TestDecideAIEarlyRevVeto — вето «не покупать против разворота ИИ-прогноза»
+// (--ai-early-rev-veto): когда shape-прогноз дня уже сигнализирует откат от пика
+// (ИИ-прогноз ≤ −порога), ранний вход по ИИ блокируется, хотя конфликт-вето он
+// обходит (ALRS 01.10: докупки 14:14/14:24 шли при реверсе −0.36 после пика 18.54).
+func TestDecideAIEarlyRevVeto(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	setup := func(rev float64) Quote {
+		q := mkQuote("ALRS", 18.42, 0, 0, strategy.Buy)
+		q.Regime = "боковик"
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		q.StratsMap = map[string]float64{ai: 1.0, strategy.AIProgName: rev, "композит": 0.1}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, AvoidSideways: true, AIEarlyEntry: 0.5, AIEarlyRevVeto: 0.35}
+
+	// Реверс ИИ-прогноза сильнее порога — ранний вход блокируется.
+	if acts := decide(cfg, []Quote{setup(-0.36)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ai-early при реверсе ИИ-прогноза −0.36 должен блокироваться, получили %+v", acts)
+	}
+	// Слабый реверс (−0.1) вето не поднимает — ранний вход проходит (признак AIEarly).
+	acts := decide(cfg, []Quote{setup(-0.1)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].IsBuy || !acts[0].AIEarly {
+		t.Fatalf("ai-early при слабом реверсе −0.1 должен пройти, получили %+v", acts)
+	}
+	// Вето выключено (0) — ранний вход проходит и при сильном реверсе.
+	off := cfg
+	off.AIEarlyRevVeto = 0
+	acts = decide(off, []Quote{setup(-0.36)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].AIEarly {
+		t.Fatalf("при AIEarlyRevVeto=0 вето не должно применяться, получили %+v", acts)
+	}
+}
+
+// TestDecideAIEarlyMinRvol — минимальный RVOL для раннего входа по ИИ
+// (--ai-early-min-rvol): ai-early снимает RVOLMin, но вход вовсе без объёма
+// (RVOL < AIEarlyMinRvol) блокируется (VSEH 01.10: докупка при RVOL 0.73 → −0.6%).
+func TestDecideAIEarlyMinRvol(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	setup := func(rvol float64) Quote {
+		q := mkQuote("VSEH", 70.85, 0, 0, strategy.Buy)
+		q.Regime = "боковик"
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		q.RVOL = rvol
+		// ИИ-прогноз нейтрален (0): иначе quote считается реверс-входом (revL),
+		// для которого RVOL-гейт снят целиком — проверяем именно ai-early путь.
+		q.StratsMap = map[string]float64{ai: 1.0, strategy.AIProgName: 0, "композит": 0.1}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, AvoidSideways: true, RVOLMin: 0.9, AIEarlyEntry: 0.5, AIEarlyMinRvol: 0.8}
+
+	// «Сухой» вход (RVOL 0.73 < 0.8) блокируется даже через ai-early.
+	if acts := decide(cfg, []Quote{setup(0.73)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ai-early при RVOL 0.73 < минимального 0.8 должен блокироваться, получили %+v", acts)
+	}
+	// RVOL 0.85 — выше минимума для ai-early, ниже общего 0.9: ранний вход проходит.
+	acts := decide(cfg, []Quote{setup(0.85)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].IsBuy || !acts[0].AIEarly {
+		t.Fatalf("ai-early при RVOL 0.85 должен пройти, получили %+v", acts)
+	}
+	// AIEarlyMinRvol=0 — прежнее поведение (полное снятие требования объёма).
+	off := cfg
+	off.AIEarlyMinRvol = 0
+	acts = decide(off, []Quote{setup(0.73)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].AIEarly {
+		t.Fatalf("при AIEarlyMinRvol=0 требование объёма снято полностью, получили %+v", acts)
+	}
+	// Обычный вход (не ai-early) при том же RVOL — блок общим гейтом 0.9.
+	plain := cfg
+	plain.AIEarlyEntry = 0
+	plainQ := setup(0.73)
+	plainQ.AIStrongBuy = false
+	plainQ.Regime = "тренд"
+	if acts := decide(plain, []Quote{plainQ}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("обычный вход при RVOL 0.73 < 0.9 должен блокироваться, получили %+v", acts)
+	}
+}
+
+// TestDecideAIEarlyNoAddOns — докупки через ai-early запрещены: байпас гейтов
+// действует только на НОВЫЙ вход (held == 0). В существующую позицию (VSEH 01.10:
+// докупка через ai-early в боковике при RVOL 0.73, срезанная ребалансом через
+// минуту) обычные гейты применяются — в боковике докупка блокируется.
+func TestDecideAIEarlyNoAddOns(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	setup := func() Quote {
+		q := mkQuote("VSEH", 70.85, 0, 0, strategy.Buy)
+		q.Regime = "боковик"
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		q.RVOL = 1.2 // объём есть — проверяем именно запрет докупок, не RVOL-гейт
+		q.StratsMap = map[string]float64{ai: 1.0, strategy.AIProgName: 0.9, "композит": 0.1}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, AvoidSideways: true, AIEarlyEntry: 0.5}
+
+	// Новый вход (held == 0) — ai-early байпасит боковик, вход открывается.
+	acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].AIEarly {
+		t.Fatalf("новый вход через ai-early должен открываться в боковике, получили %+v", acts)
+	}
+	// Докупка (held > 0) — байпас выключен: боковик-запрет режет её как обычный вход.
+	if acts := decide(cfg, []Quote{setup()}, map[string]int{"VSEH": 978}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("докупка через ai-early должна быть заблокирована гейтами (боковик), получили %+v", acts)
+	}
+}
+
+// TestDecideAIEarlyKeepsHardGates — жёсткие защиты НЕ снимаются ранним входом по ИИ:
+// композит-гейт (вход против явно медвежьего технофона — SBER/SMLT 28–30.09) и
+// страж «пика» (покупка вершины разогретого имнульса).
+func TestDecideAIEarlyKeepsHardGates(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	early := EngineConfig{MaxShare: 0.2, CompositeGate: 0.15, PeakPct: 0.12, AIEarlyEntry: 0.5}
+
+	// Медвежий техкомпозит −0.42 ≤ −0.15 → блок даже при сильном BUY ИИ.
+	q := mkQuote("SMLT", 250, 0, 0, strategy.Buy)
+	q.Strategy = ai
+	q.AIStrongBuy = true
+	q.StratsMap = map[string]float64{ai: 1.0, "композит": -0.42}
+	if acts := decide(early, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ранний вход не должен обходить композит-гейт, получили %+v", acts)
+	}
+	// Свежий имнульс +13% ≥ порога 12% → блок (покупка вершины).
+	q2 := mkQuote("SBER", 276.18, 0, 0, strategy.Buy)
+	q2.Strategy = ai
+	q2.AIStrongBuy = true
+	q2.DropPct = 0.13
+	if acts := decide(early, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ранний вход не должен обходить страж пика, получили %+v", acts)
+	}
+}
+
+// TestDecideAIEarlyEntryMorningGate — ранний вход по ИИ снимает ТОЛЬКО утренний гейт
+// (рост часто начинается до 11:00 — SBER 01.10 10:57), но не проверки качества бумаги
+// (копеечные бумаги остаются заблокированы), и не действует на обычные стратегии.
+func TestDecideAIEarlyEntryMorningGate(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	early := EngineConfig{MaxShare: 0.2, NoEntryFirstMin: 60, AIEarlyEntry: 0.5}
+	morning := time.Date(2026, 10, 1, 10, 57, 0, 0, mskZone)
+	aiQuote := func(price float64) Quote {
+		q := mkQuote("SBER", price, 0, 0, strategy.Buy)
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		return q
+	}
+	// Ранний вход по ИИ проходит утренний гейт в 10:57.
+	if acts := decide(early, []Quote{aiQuote(100)}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("ранний вход по ИИ должен проходить утренний гейт, получили %d", len(acts))
+	}
+	// Обычная (не ИИ) стратегия в то же время блокируется как раньше.
+	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
+	if acts := decide(early, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("утренний гейт должен блокировать обычный вход, получили %+v", acts)
+	}
+	// Копеечная бумага при раннем входе по-прежнему заблокирована (MinEntryPrice).
+	cheapCfg := early
+	cheapCfg.MinEntryPrice = 1.0
+	if acts := decide(cheapCfg, []Quote{aiQuote(0.5)}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ранний вход не должен обходить минимальную цену бумаги, получили %+v", acts)
+	}
+}
+
 func TestDecideHotKnifeBlocksRagingLong(t *testing.T) {
 	// «Разогретый нож»: лонг в волатильной бумаге с огромным RVOL сразу после свежего
 	// падения (пример ROSN 22.09: RVOL 5.7, vol 17%, −1.1% → ещё −1.7%) — блокируем.
@@ -1508,5 +1714,188 @@ func TestDecideRvolCompGate(t *testing.T) {
 	low.StratsMap = map[string]float64{"композит": -0.10, "объёмы": 1.0}
 	if acts := decide(on, []Quote{low}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
 		t.Fatalf("низкий RVOL при слабом композите не должен блокироваться, got %d", len(acts))
+	}
+}
+
+// TestDecideGateContextRecords — контекст защитных отклонений пишется в карту
+// gateCtx: стражи «пика»/«ножа» и прочие гейты увеличивают свои счётчики по тикеру.
+func TestDecideGateContextRecords(t *testing.T) {
+	cfg := EngineConfig{MaxShare: 0.2, PeakPct: 0.03}
+	now := time.Now()
+	ctx := map[string]*gateCounts{}
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.DropPct = 0.05 // резкий рост — [фильтр-пик] отклоняет
+	for i := 0; i < 3; i++ {
+		decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, ctx)
+	}
+	c := ctx["SBER"]
+	if c == nil || c.peak != 3 || c.last.IsZero() {
+		t.Fatalf("3 отклонения фильтра-пика должны записаться в контекст, получили %+v", c)
+	}
+	if _, hot := gateHot(ctx, "SBER", now, 3); !hot {
+		t.Fatal("3 отклонения подряд должны делать контекст «горячим» при пороге 3")
+	}
+}
+
+// TestDecideAIGateVeto — вето «горячего защитного контекста» (--ai-gate-veto):
+// вход по ИИ-модулю при ≥N защитных отклонений за окно игнорируется, даже если
+// сигнал сильный (IRKT 01.10: 3 цикла [фильтр-пик] подряд → вход → стоп −1.3%).
+func TestDecideAIGateVeto(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	setup := func() Quote {
+		q := mkQuote("IRKT", 20.02, 0, 0, strategy.Buy)
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		q.RVOL = 1.2
+		q.StratsMap = map[string]float64{ai: 1.0, "композит": 0.2}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, AIGateVeto: 3}
+	now := time.Now()
+
+	// Холодный контекст — ИИ-вход проходит.
+	acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, map[string]*gateCounts{})
+	if len(acts) != 1 || !acts[0].IsBuy {
+		t.Fatalf("при холодном контексте ИИ-вход должен пройти, получили %+v", acts)
+	}
+	// Горячий контекст (3 отклонения стены) — ИИ-вход блокируется.
+	hot := map[string]*gateCounts{"IRKT": {peak: 2, wall: 1, last: now}}
+	if acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, hot); len(acts) != 0 {
+		t.Fatalf("ИИ-вход при 3 отклонениях за окно должен блокироваться, получили %+v", acts)
+	}
+	// Ниже порога (2 отклонения) — проходит.
+	warm := map[string]*gateCounts{"IRKT": {peak: 2, last: now}}
+	if acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, warm); len(acts) != 1 {
+		t.Fatalf("ИИ-вход при 2 отклонениях (< порога 3) должен пройти, получили %+v", acts)
+	}
+	// Устаревший контекст (последнее отклонение за окном) — не вето.
+	old := map[string]*gateCounts{"IRKT": {peak: 5, last: now.Add(-2 * gateCtxWindow)}}
+	if acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, old); len(acts) != 1 {
+		t.Fatalf("устаревший контекст (за окном) не должен ветировать, получили %+v", acts)
+	}
+	// Вето выключено (0) — вход проходит даже при горячем контексте.
+	off := cfg
+	off.AIGateVeto = 0
+	if acts := decide(off, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, hot); len(acts) != 1 {
+		t.Fatalf("при AIGateVeto=0 вето не должно применяться, получили %+v", acts)
+	}
+}
+
+// TestDecideRevMinRvol — реверс-входы «ИИ-прогноз» больше не входят на «сухом дне»:
+// revL снимает общий RVOL-гейт, но при --rev-min-rvol вход требует RVOL ≥ порога
+// (IRKT 01.10: реверс-вход при RVOL 0.17 → стоп −1.3% за 11 минут).
+func TestDecideRevMinRvol(t *testing.T) {
+	setup := func(rvol float64) Quote {
+		q := mkQuote("IRKT", 100, 0, 0, strategy.Buy)
+		q.Regime = "тренд"
+		// Победитель — не ИИ-модуль (иначе это ai-early, другой путь), но
+		// «ИИ-прогноз» положителен → quote считается реверс-входом (revL).
+		q.Strategy = "отскок-уровень"
+		q.RVOL = rvol
+		q.StratsMap = map[string]float64{"отскок-уровень": 0.7, strategy.AIProgName: 0.9}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, RVOLMin: 0.9, RevMinRvol: 0.5}
+
+	// RVOL 0.3 < 0.5 — «сухое дно», реверс-вход блокируется даже с байпасом RVOL-гейта.
+	if acts := decide(cfg, []Quote{setup(0.3)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("реверс-вход при RVOL 0.3 < rev-min-rvol 0.5 должен блокироваться, получили %+v", acts)
+	}
+	// RVOL 0.7: общий RVOL-гейт (0.9) по-прежнему снят реверсом, а рев-минимум пройден.
+	acts := decide(cfg, []Quote{setup(0.7)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].IsBuy || !acts[0].Rev {
+		t.Fatalf("реверс-вход при RVOL 0.7 должен пройти с меткой Rev, получили %+v", acts)
+	}
+	// RevMinRvol=0 — прежнее поведение (реверс не ограничен по объёму).
+	off := cfg
+	off.RevMinRvol = 0
+	if acts := decide(off, []Quote{setup(0.3)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("при RevMinRvol=0 реверс-вход не ограничен по RVOL, получили %+v", acts)
+	}
+}
+
+// TestDecideH1Filter — часовой таймфрейм (MTF-H1): против «чёткого нисходящего»
+// часового тренда лонги не открываются (даже ai-early), шорты — против «восходящего».
+// Мягкий режим «подтверждение» пропускает вход с RVOL ≥ порога, но с пониженным
+// приоритетом в ротации.
+func TestDecideH1Filter(t *testing.T) {
+	setup := func() Quote {
+		q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+		q.Regime = "тренд"
+		q.Strategy = "отскок-уровень"
+		q.RVOL = 1.5
+		q.StratsMap = map[string]float64{"отскок-уровень": 0.7, strategy.AIProgName: 0}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, H1Bars: 200, H1ConfirmRvol: 1.2}
+
+	// Блок: H1 нисходящий — лонг отклоняется несмотря на объём.
+	bear := setup()
+	bear.H1Down = true
+	if acts := decide(cfg, []Quote{bear}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("лонг против нисходящего H1 должен блокироваться, получили %+v", acts)
+	}
+	// ai-early НЕ обходит h1-фильтр: «индикаторы кричат покупай» — и есть ловля ножа.
+	aiBear := bear
+	aiBear.Strategy = strategy.AIStrategyName
+	aiBear.AIStrongBuy = true
+	aiBear.StratsMap[strategy.AIStrategyName] = 1.0
+	aiCfg := cfg
+	aiCfg.AIEarlyEntry = 0.5
+	if acts := decide(aiCfg, []Quote{aiBear}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ai-early не должен обходить h1-фильтр, получили %+v", acts)
+	}
+
+	// Мягкий режим: без объёмного подтверждения — блок, с ним — пропуск.
+	soft := cfg
+	soft.H1Mode = "подтверждение"
+	bear.RVOL = 0.9
+	if acts := decide(soft, []Quote{bear}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("мягкий режим: RVOL 0.9 < 1.2 — вход против H1 должен блокироваться, получили %+v", acts)
+	}
+	bear.RVOL = 1.5
+	acts := decide(soft, []Quote{bear}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(acts) != 1 || !acts[0].IsBuy {
+		t.Fatalf("мягкий режим: вход с RVOL 1.5 должен пройти, получили %+v", acts)
+	}
+
+	// Пониженный приоритет: против-H1 кандидат (0.70) проигрывает по тренду (0.65)
+	// при лимите в одну новую позицию.
+	better := setup()
+	better.Ticker = "GAZP"
+	better.Score = 0.65
+	bear.Score = 0.70
+	bear.RVOL = 1.5
+	prioCfg := soft
+	prioCfg.MaxPositions = 1
+	sel := decide(prioCfg, []Quote{bear, better}, map[string]int{}, 100000, 100000, constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	if len(sel) < 1 || sel[0].Ticker != "GAZP" {
+		t.Fatalf("кандидат по тренду должен иметь приоритет над против-H1 (0.70−0.1=0.60 < 0.65), получили %+v", sel)
+	}
+
+	// Шорт: H1 восходящий — шорт блокируется (зеркало).
+	neutral := setup()
+	if acts := decide(cfg, []Quote{neutral}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) == 0 {
+		// санити: без H1-фильтров лонг проходит
+	}
+	shortQ := mkQuote("SBER", 100, 0, 0, strategy.Sell)
+	shortQ.Regime = "тренд"
+	shortQ.Score = -0.65
+	shortQ.Strategy = "ложный-пробой"
+	shortQ.RVOL = 1.5
+	shortQ.TrendDown = true
+	shortQ.HTFDown = true
+	shortQ.H1OK = true
+	shortQ.StratsMap = map[string]float64{"ложный-пробой": 0.7}
+	shortCfg := cfg
+	shortCfg.MaxShare = 0.2
+	shortCfg.Short = true
+	if acts := decide(shortCfg, []Quote{shortQ}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("шорт против восходящего H1 должен блокироваться, получили %+v", acts)
+	}
+	// Нейтральный H1 не мешает.
+	shortQ.H1OK = false
+	if acts := decide(shortCfg, []Quote{shortQ}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("шорт при нейтральном H1 должен пройти, получили %+v", acts)
 	}
 }

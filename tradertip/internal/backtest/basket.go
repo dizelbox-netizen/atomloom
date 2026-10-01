@@ -75,9 +75,20 @@ type BasketParams struct {
 	// LastEntryMinute — дедлайн новых входов (минуты от 0:00 МСК, 930 = 15:30); после него
 	// входы не открываются (живое правило --last-entry). 0 — выключено.
 	LastEntryMinute int
-	MaxVol          float64 // кап реализованной волатильности новых входов; 0 — выкл
-	KnifePct        float64 // запрет входа на свежем резком падении/росте
-	PeakPct         float64 // запрет лонга на свежем резком росте; 0 — выкл
+	// NoEntryFirstMin — утренний гейт (зеркало live --no-entry-first): не входить первые
+	// N минут основной сессии МСК (10:00+N) — входы на открытии систематически убыточны.
+	// 0 — выключено.
+	NoEntryFirstMin int
+	// MinEntryPrice — минимальная цена бумаги (₽) для НОВЫХ входов (зеркало --min-price):
+	// у копеечных акций спред/комиссия в процентах цены огромны. 0 — выключено.
+	MinEntryPrice float64
+	// PanicStopPct — «панический стоп» (зеркало live --panic-stop, доля цены): как только
+	// нереализованный убыток позиции превысил порог — немедленный выход по рынку, не
+	// дожидаясь широкого волатильного стопа. Кэпит хвосты убытков. 0 — выключено.
+	PanicStopPct float64
+	MaxVol       float64 // кап реализованной волатильности новых входов; 0 — выкл
+	KnifePct     float64 // запрет входа на свежем резком падении/росте
+	PeakPct      float64 // запрет лонга на свежем резком росте; 0 — выкл
 	// Полоса выхода по разворотному сигналу, как в live-движке: разворот не режет
 	// позицию в шумовой зоне около входа. Убыток сверх EarlyExitLoss закрываем раньше
 	// полного стопа. 0 — соответствующий порог выключен.
@@ -789,6 +800,21 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			updateDayHalted()
 			continue
 		}
+		// «Панический стоп» (зеркало live-движка): жёсткий кэп убытка — как только
+		// нереализованный убыток превысил PanicStopPct от средней входа, выходим по
+		// рынку немедленно, не дожидаясь широкого волатильного стопа.
+		if p.PanicStopPct > 0 && st.avg > 0 {
+			if st.qty > 0 && b.p <= st.avg*(1-p.PanicStopPct) {
+				closePos(st, sellFill(b.p), i)
+				updateDayHalted()
+				continue
+			}
+			if st.qty < 0 && b.p >= st.avg*(1+p.PanicStopPct) {
+				closePos(st, buyFill(b.p), i)
+				updateDayHalted()
+				continue
+			}
+		}
 		// Каскадный тейк и ведение победителя повторяют live-движок: первый тейк
 		// фиксирует часть, остаток ведется по пику (дну для шорта) до отката.
 		if p.TakeProfit && st.qty > 0 && st.take > 0 {
@@ -989,6 +1015,17 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					continue
 				}
 			}
+			// Утренний гейт (зеркало --no-entry-first): не входить в первые N минут сессии.
+			if p.NoEntryFirstMin > 0 {
+				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
+				if tt.Hour()*60+tt.Minute() < 600+p.NoEntryFirstMin {
+					continue
+				}
+			}
+			// Копеечные бумаги (зеркало --min-price): спред/комиссия съедают ход.
+			if p.MinEntryPrice > 0 && b.p < p.MinEntryPrice {
+				continue
+			}
 			// Кап волатильности для нового входа.
 			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {
 				continue
@@ -1134,6 +1171,17 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
 					continue
 				}
+			}
+			// Утренний гейт (зеркало --no-entry-first): не входить в первые N минут сессии.
+			if p.NoEntryFirstMin > 0 {
+				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
+				if tt.Hour()*60+tt.Minute() < 600+p.NoEntryFirstMin {
+					continue
+				}
+			}
+			// Копеечные бумаги (зеркало --min-price): спред/комиссия съедают ход.
+			if p.MinEntryPrice > 0 && b.p < p.MinEntryPrice {
+				continue
 			}
 			// Кап волатильности для нового шорта.
 			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {

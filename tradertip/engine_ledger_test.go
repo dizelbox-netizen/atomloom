@@ -351,8 +351,9 @@ func TestReconcileRecoversEntryTimeFromJournal(t *testing.T) {
 		t.Fatalf("ожидали восстановленное время входа %v, got %v", entry, got)
 	}
 
-	// Позиция, открытая В ПРОШЛЫЙ день (лонг через ночь), из журнала вчерашнюю покупку
-	// в «сегодня» не тащит — entryTime остаётся пустым (фолбэк makeClosedTrade).
+	// Позиция, открытая В ПРОШЛЫЙ день (лонг через ночь): lastTrade вчерашней давности
+	// сам по себе время входа не подставляет. Но если в ЖУРНАЛЕ есть исполненная
+	// покупка (реальный филл) — время входа восстанавливается из него (см. ниже).
 	eng2 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng2.mu.Lock()
 	eng2.lastTrade["GAZP"] = time.Date(2026, 9, 28, 15, 0, 0, 0, time.Local)
@@ -362,7 +363,7 @@ func TestReconcileRecoversEntryTimeFromJournal(t *testing.T) {
 	got2 := eng2.ledger["GAZP"].entryTime
 	eng2.mu.Unlock()
 	if !got2.IsZero() {
-		t.Fatalf("вчерашняя покупка не должна восстанавливать время входа в сегодня, got %v", got2)
+		t.Fatalf("lastTrade прошлых дней без журнала не должен фабриковать время входа, got %v", got2)
 	}
 
 	// Уже установленное временем движение не перезаписывается (позиция открыта движком).
@@ -580,6 +581,59 @@ func TestFillPriceSanity(t *testing.T) {
 	}
 }
 
+// TestReconcileRecoversEntryTimeFromJournalFills — время входа позиции, открытой в
+// ПРОШЛЫЙ день и принятой через reconcile после рестарта, восстанавливается из журнала
+// автоторговли (реальный момент филла), а не из фиктивного «10:00» фолбэка. Аналитика
+// показывает фактические даты/время покупки (AKRN 30.09: вход 11:14, после рестарта
+// 01.10 в отчёте был «вход 10:00» дня закрытия).
+func TestReconcileRecoversEntryTimeFromJournalFills(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+
+	yesterday := time.Now().AddDate(0, 0, -1)
+	// Исполненная покупка AKRN вчера в 11:14 (реальный филл из журнала)…
+	eng.jn.Add(broker.Entry{Time: yesterday, Ticker: "AKRN", IsBuy: true, Shares: 4,
+		Price: 17420, Status: statusFilled})
+	// …и чужие записи: покупка другого тикера и продажа — не должны мешать.
+	eng.jn.Add(broker.Entry{Time: yesterday.Add(time.Minute), Ticker: "GAZP", IsBuy: true,
+		Shares: 10, Price: 200, Status: statusFilled})
+	eng.jn.Add(broker.Entry{Time: yesterday.Add(2 * time.Minute), Ticker: "SBER", IsBuy: false,
+		Shares: 10, Price: 274, Status: statusFilled})
+
+	// Позиция AKRN принята от брокера (entryTime пуст) → восстанавливается из журнала.
+	eng.reconcile([]broker.Position{{Ticker: "AKRN", Qty: 4, AvgPrice: 17420}})
+	eng.mu.Lock()
+	got := eng.ledger["AKRN"].entryTime
+	eng.mu.Unlock()
+	if !got.Equal(yesterday) {
+		t.Fatalf("ожидали реальное время филла из журнала %v, got %v", yesterday, got)
+	}
+
+	// Покупка с ценой, не согласной со средней позиции (другая нога/усреднение за
+	// пределами допуска), временем входа не считается — остаётся честный фолбэк.
+	eng2 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.jn.Add(broker.Entry{Time: yesterday, Ticker: "SBER", IsBuy: true, Shares: 10,
+		Price: 250, Status: statusFilled})
+	eng2.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 274}})
+	eng2.mu.Lock()
+	got2 := eng2.ledger["SBER"].entryTime
+	eng2.mu.Unlock()
+	if !got2.IsZero() {
+		t.Fatalf("покупка с чужой ценой не должна подставлять время входа, got %v", got2)
+	}
+
+	// Незаполненная заявка («в работе») временем входа не считается.
+	eng3 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng3.jn.Add(broker.Entry{Time: yesterday, Ticker: "MOEX", IsBuy: true, Shares: 100,
+		Price: 210, Status: statusWorking})
+	eng3.reconcile([]broker.Position{{Ticker: "MOEX", Qty: 100, AvgPrice: 210}})
+	eng3.mu.Lock()
+	got3 := eng3.ledger["MOEX"].entryTime
+	eng3.mu.Unlock()
+	if !got3.IsZero() {
+		t.Fatalf("незаполненная покупка не должна подставлять время входа, got %v", got3)
+	}
+}
+
 // TestReconcileDoesNotFabricateEntryTime проверяет, что позиция, принятая от брокера
 // через reconcile (реальное время входа неизвестно), НЕ получает фиктивное «время
 // открытия» равное моменту reconcile (регрессия на одинаковых датах открытия сделок
@@ -759,5 +813,86 @@ func TestRMultiple(t *testing.T) {
 	}
 	if got := rMultiple(-20, 0.02, 100, 0); got != 0 {
 		t.Fatalf("без объёма ожидали 0, получили %v", got)
+	}
+}
+
+// TestEntryGateContextCaptured — контекст защитных отклонений на входе фиксируется
+// в позиции и уходит в сделку (признаки самообучаемой модели).
+func TestEntryGateContextCaptured(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	now := time.Now()
+	eng.gateCtx["IRKT"] = &gateCounts{peak: 3, knife: 1, wall: 2, last: now}
+	eng.applyFill("IRKT", true, 100, 20.0, 0, "вход", "", nil, now, true) // сам берёт e.mu
+	eng.mu.Lock()
+	lp := eng.ledger["IRKT"]
+	tr := makeClosedTrade(eng, "IRKT", lp, 20.1, false, "тест", now.Add(time.Minute), 1)
+	eng.mu.Unlock()
+	if lp.entryGatePeak != 3 || lp.entryGateKnife != 1 || lp.entryGateWall != 2 {
+		t.Fatalf("контекст должен фиксироваться на входе, получили peak=%d knife=%d wall=%d", lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall)
+	}
+	if tr.EntryGatePeak != 3 || tr.EntryGateKnife != 1 || tr.EntryGateWall != 2 {
+		t.Fatalf("контекст должен уходить в сделку, получили peak=%d knife=%d wall=%d", tr.EntryGatePeak, tr.EntryGateKnife, tr.EntryGateWall)
+	}
+}
+
+// TestSeedAIEntryStop — с --ai-entry-stop собственный стоп ИИ-модуля становится
+// первичным якорем трейлинга, если он не мельче min-stop-pct от входа (IRKT:
+// ИИ-стоп −0.25% при минимуме 1% должен игнорироваться).
+func TestSeedAIEntryStop(t *testing.T) {
+	eng := NewEngine(EngineConfig{AIEntryStop: true, MinStopPct: 0.01}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+
+	// Глубокий ИИ-стоп (−3% при минимуме 1%) — сеется как первичный якорь.
+	eng.mu.Lock()
+	eng.seedAIEntryStop(Action{Ticker: "SBER", IsBuy: true, AIDriven: true, Price: 100, AIStop: 97})
+	eng.mu.Unlock()
+	if v := eng.stops["SBER"]; v != 97 {
+		t.Fatalf("глубокий ИИ-стоп должен сеяться, got %v", v)
+	}
+
+	// Мелкий ИИ-стоп (−0.25%) — мельче min-stop-pct, не сеется.
+	eng.mu.Lock()
+	eng.seedAIEntryStop(Action{Ticker: "GAZP", IsBuy: true, AIDriven: true, Price: 100, AIStop: 99.75})
+	eng.mu.Unlock()
+	if v := eng.stops["GAZP"]; v != 0 {
+		t.Fatalf("ИИ-стоп мельче min-stop-pct не должен сеяться, got %v", v)
+	}
+
+	// Поверх живого стопа не пишем.
+	eng.mu.Lock()
+	eng.seedAIEntryStop(Action{Ticker: "SBER", IsBuy: true, AIDriven: true, Price: 100, AIStop: 98})
+	eng.mu.Unlock()
+	if v := eng.stops["SBER"]; v != 97 {
+		t.Fatalf("существующий стоп не должен перезаписываться, got %v", v)
+	}
+
+	// Флаг выключен — ничего не сеем.
+	eng2 := NewEngine(EngineConfig{AIEntryStop: false, MinStopPct: 0.01}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.mu.Lock()
+	eng2.seedAIEntryStop(Action{Ticker: "LKOH", IsBuy: true, AIDriven: true, Price: 100, AIStop: 97})
+	eng2.mu.Unlock()
+	if v := eng2.stops["LKOH"]; v != 0 {
+		t.Fatalf("без --ai-entry-stop стоп ИИ не сеется, got %v", v)
+	}
+}
+
+// TestReconcileEntryTimeTakesFirstJournalBuy — время входа принятой после рестарта
+// позиции восстанавливается по ПЕРВОЙ исполненной покупке (открытие), а не по
+// последней (докупке): VSEH 01.10 — вход 14:19 записывался как 14:29.
+func TestReconcileEntryTimeTakesFirstJournalBuy(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+
+	base := time.Now().Truncate(time.Minute)
+	open := base.Add(-time.Hour)         // 14:19 — открытие
+	addOn := base.Add(-50 * time.Minute) // 14:29 — докупка
+	eng.jn.Add(broker.Entry{Time: open, Ticker: "VSEH", IsBuy: true, Shares: 978, Price: 71.50, Status: statusFilled})
+	eng.jn.Add(broker.Entry{Time: addOn, Ticker: "VSEH", IsBuy: true, Shares: 1043, Price: 71.16, Status: statusFilled})
+
+	// Позиция принята от брокера после рестарта: средняя усредняет обе покупки.
+	eng.reconcile([]broker.Position{{Ticker: "VSEH", Qty: 2021, AvgPrice: 71.325}})
+	eng.mu.Lock()
+	got := eng.ledger["VSEH"].entryTime
+	eng.mu.Unlock()
+	if !got.Equal(open) {
+		t.Fatalf("время входа должно браться по ПЕРВОЙ покупке (%v), got %v", open, got)
 	}
 }

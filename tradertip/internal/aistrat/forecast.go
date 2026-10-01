@@ -15,8 +15,6 @@ import (
 // (BUY → TargetPrice, SELL → StopLoss, иначе флэт). Так график с первой минуты
 // сессии закрывает ВЕСЬ торговый день целиком (до 00:00).
 
-const forecastRoundMult = 100 // округление прогнозной цены до 2 знаков
-
 // mskZone — фиксированный часовой пояс МСК (+03:00, без перехода на летнее время).
 // Все времена бара/прогноза пакет хранит и сериализует ПО МСК: свечи дня на диске
 // лежат вперемешку смещений ("…Z" и "…+03:00" — один и тот же момент), а внутридневные
@@ -129,11 +127,14 @@ func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Tim
 		return nil
 	}
 
-	// Самообученная калибровка смещения (walk-forward, forecast_calib.json): среднее
-	// систематическое смещение сети по (тикер, час). Применяется к обоим путям прогноза.
+	// Самообученная калибровка смещения (walk-forward): среднее систематическое смещение
+	// по (тикер, час). Для SHAPE-пути предпочтительна СОБСТВЕННАЯ калибровка (shape_calib,
+	// из walk-forward оценки --shape-eval); если её нет — сетевая (forecast_calib).
 	// Берём БЕЗ повторной блокировки (Forecast уже держит s.mu.RLock) — см. calibRead.
 	var hourBias *[24]float64
-	if c := s.calibRead(ticker); c != nil {
+	if c := s.calibReadShape(ticker); c != nil {
+		hourBias = c
+	} else if c := s.calibRead(ticker); c != nil {
 		hourBias = c
 	}
 
@@ -193,7 +194,7 @@ func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Tim
 		}
 		jitter := math.Sin(1e-6*float64(cur.UnixMilli())+float64(len(ticker))) * stepScale * (1 - e)
 		price = math.Max(0, price+jitter)
-		price = math.Round(price*forecastRoundMult) / forecastRoundMult
+		price = roundSig(price)
 		out = append(out, ForecastPoint{Time: cur.Format(time.RFC3339), Price: price})
 	}
 	return out

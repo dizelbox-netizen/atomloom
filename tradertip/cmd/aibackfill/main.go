@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"tradertip/internal/aistrat"
+	"tradertip/internal/console"
 	"tradertip/internal/datacenter"
 	"tradertip/internal/moex"
 )
@@ -56,6 +57,9 @@ func main() {
 	wselfWarmup := flag.Int("wself-warmup", 120, "--forecast-wself: календарных дней с начала — стартовая модель")
 	wselfWindow := flag.Int("wself-window", 180, "--forecast-wself: скользящее окно (календарных дней) обучения при переобучении")
 	wselfBlock := flag.Int("wself-block", 14, "--forecast-wself: частота переобучения — каждые N календарных дней")
+	shapeEval := flag.Bool("shape-eval", false, "walk-forward ОЦЕНКА ТОЧНОСТИ shape-прогноза (основной график «ИИ-прогноз»): прогнать профиль «типичного дня» (плюс веса свежести, фильтр выбросов и аналоговые дни kNN) по истории raw as-of — без заглядывания в будущее, сравнить с фактом (RMSE против базы «флэт от цены», направление, терминальная цена) и сохранить СОБСТВЕННУЮ калибровку смещения shape_calib.json")
+	shapeEvalDays := flag.Int("shape-eval-days", 120, "--shape-eval: сколько календарных дней истории оценивать")
+	shapeEvalBlock := flag.Int("shape-eval-block", 14, "--shape-eval: размер блока накопления калибровки (календарных дней)")
 	costPct := flag.Float64("cost-pct", 0.3, "полная издержка круглой сделки в % от цены (2×спред/скольжение + 2×комиссия) — для нет-оценки")
 	sweepIntervals := flag.String("sweep-intervals", "", "свип по интервалам свечи через запятую (напр. 1,5,10,60): качает данные по каждому, обучает и печатает по нет-прибыльности после издержек; реальные raw/labeled НЕ трогает (работает во временном каталоге)")
 	flag.Parse()
@@ -99,10 +103,25 @@ func main() {
 		datacenter.RetryOpts{Attempts: 6, BaseDelay: 400 * time.Millisecond, MaxDelay: 3 * time.Second}, *rps)
 	ai := aistrat.NewAIStrategy(aiCfg, func(s string) { log.Print(s) })
 
+	// Walk-forward ОЦЕНКА ТОЧНОСТИ shape-прогноза: реплей истории as-of — прогноз остатка
+	// дня на каждые ~30 минут дня строится только по предыдущим дням, метрики точности
+	// против базы «флэт от цены» и калибровка смещения по (тикер, час) → shape_calib.json.
+	if *shapeEval {
+		console.Banner("tradertip — оценка точности ИИ-прогноза", "walk-forward по raw: реплей as-of, метрики против базы «флэт»")
+		log.Print("режим --shape-eval: walk-forward оценка точности shape-прогноза по raw")
+		rep, serr := ai.WalkForwardShape(filepath.Join(aiCfg.BaseDir(), "raw"), *shapeEvalDays, *shapeEvalBlock)
+		if serr != nil {
+			log.Fatalf("walk-forward оценка shape-прогноза: %v", serr)
+		}
+		fmt.Println(rep.Summary())
+		return
+	}
+
 	// Walk-forward САМООБУЧЕНИЕ нейросети прогноза графика: реплей всей истории raw в
 	// хронологическом порядке — прогноз каждого дня текущей моделью, сравнение с реальным
 	// графиком (самоанализ) и периодическое переобучение (самообучение). См. report.
 	if *forecastWSelf {
+		console.Banner("tradertip — самообучение нейросети прогноза", "walk-forward по raw: прогноз дня текущей моделью и сверка с фактом")
 		log.Print("режим --forecast-wself: walk-forward самообучение нейросети прогноза графика по raw")
 		rep, wferr := ai.WalkForwardForecast(filepath.Join(aiCfg.BaseDir(), "raw"),
 			*wselfDays, *wselfWarmup, *wselfWindow, *wselfBlock)
@@ -116,12 +135,13 @@ func main() {
 	// Отдельная нейросеть прогноза графика: читает накопленный raw и тренирует
 	// forecast_net.json — не трогает сети и размеченные данные.
 	if *forecastNet {
+		console.Banner("tradertip — обучение нейросети прогноза графика", "источник: накопленный raw → forecast_net.json")
 		log.Print("режим --forecast-net: обучаю нейросеть прогноза графика из raw")
 		n, ferr := ai.TrainForecastNet()
 		if ferr != nil {
 			log.Fatalf("нейросеть прогноза: %v", ferr)
 		}
-		fmt.Printf("\nГотово (forecast-net): обучено примеров=%d, модель сохранена — живой процесс подхватит при --ai-strategy.\n", n)
+		console.Status("ok", fmt.Sprintf("обучено примеров=%d, модель сохранена — живой процесс подхватит при --ai-strategy", n))
 		return
 	}
 
@@ -342,8 +362,9 @@ func runSweep(tickers []string, intervals string, costPct float64, daysBack int,
 			fmt.Sprintf("%dм", iv), pts, nTr, nVal, f1b, f1s, buy, sell)
 		_ = os.RemoveAll(dir)
 	}
-	fmt.Printf("\n=== Свип интервалов (после издержки %.2f%%/сделку) ===\n%s\n", costPct, buf.String())
-	fmt.Printf("NET>0 означает: сигналы в среднем перекрывают издержки. Выбирайте интервал с наибольшим устойчивым NET.\n")
+	console.Section(fmt.Sprintf("Свип интервалов · издержки %.2f%%/сделку", costPct))
+	fmt.Print(buf.String())
+	console.Hint("NET>0 — сигналы в среднем перекрывают издержки; выбирайте интервал с наибольшим устойчивым NET.")
 }
 
 // printEval печатает классификационную и нет-оценку в лог и консоль.

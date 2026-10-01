@@ -16,7 +16,7 @@
   "noise_cap": 0.02,
   "holdout_frac": 0.85,
   "retrain_window_days_live": 180,
-  "_shape_prior": "Основной прогноз теперь строится профилем «типичного» дня акции (internal/aistrat/shape.go), а не дрейфом MLP. Параметры задаются в блоке model/shape конфига ИИ (или здесь для справки):",
+  "_shape_prior": "Основной прогноз строится профилем «типичного» дня акции (internal/aistrat/shape.go), а не дрейфом MLP. Параметры задаются в блоке model/shape конфига ИИ (или здесь для справки). Точность профиля: recency_halflife (веса свежести), outlier_mult (фильтр гэповых дней), analog_k/analog_weight (условный kNN-профиль «аналоговых дней»); собственная калибровка смещения — shape_calib.json из --shape-eval:",
   "shape": {
     "days": 45,
     "min_days": 5,
@@ -27,6 +27,11 @@
     "tail_df": 4.0,
     "garch_lambda": 0.94,
     "vol_scale": 1.0,
-    "bias_strength": 1.0
+    "bias_strength": 1.0,
+    "recency_halflife": 30,
+    "outlier_mult": 3.0,
+    "analog_k": 8,
+    "analog_weight": 0.6,
+    "shape_amplitude": 0.1
   }
 }

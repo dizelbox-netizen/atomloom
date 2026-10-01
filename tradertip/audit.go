@@ -68,7 +68,7 @@ func runAudit(reportPath string, days, topN, interval int) int {
 	buy, sell, hold := 0, 0, 0
 	var nanCnt [2]int // сколько бумаг с некорректным (NaN/вне диапазона) значение
 	for _, as := range auditStocks {
-		q := baseQuote(set, as.s, as.candles, 0.002, 0.002, 0, 0, nil, 0, strategy.MTFCandles{})
+		q := baseQuote(set, as.s, as.candles, 0.002, 0.002, 0, 0, nil, 0, nil, 0, strategy.MTFCandles{})
 		if q.Error != "" {
 			continue
 		}

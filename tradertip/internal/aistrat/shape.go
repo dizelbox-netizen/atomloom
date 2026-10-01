@@ -17,11 +17,16 @@ import (
 // на скользящем шаге (см. hold-out: val MSE ≈ random-walk MSE), поэтому опираться на
 // её дрейф для реалистичного графика нельзя — линия вырождается в шум вокруг плоской
 // последней цены. Вместо этого строим СТАТИСТИЧЕСКИЙ ПРОФИЛЬ характерной траектории
-// тикера по его же истории за последние cfg.Shape.Days торговых дней (учёт прошлых
-// дней и недель, «общий вид поведения акции»), отдельно по дням недели.
+// тикера по его же истории за последние cfg.Shape.Days торговых дней, отдельно по
+// дням недели; профиль уточнён тремя механизмами точности:
+//   - веса свежести (RecencyHalflife): свежий режим рынка весит больше старого;
+//   - фильтр выбросных дней (OutlierMult): гэповые/отчётные дни не искажают среднее;
+//   - аналоговые дни (AnalogK): остаток дня берётся у k исторических дней с похожим
+//     недавним ходом (kNN), а не у среднего всех дней — прогноз наследует динамику
+//     «таких же» дней.
 //
-// Прогноз = остаток этого типичного пути от текущей точки + текущий моментум и наклон
-// EMA (живые показатели движения, см. EMA10/EMA30 по балам дня) + шум с толстыми
+// Прогноз = остаток этого пути от текущей точки (смесь профильного и аналогового) +
+// текущий моментум и наклон EMA + калиброванный walk-forward дрейф + шум с толстыми
 // хвостами и кластерами волатильности в масштабе реализованной волатильности бумаги.
 // График повторяет характерный для акции рисунок дня (утренний ход, обеденное
 // затишье, вечерний дрейф), а не бессмысленно «прыгает» вокруг последней цены.
@@ -41,18 +46,24 @@ const (
 )
 
 // shapeProfile — «типичный» рисунок дня тикера в лог-пространстве от открытия.
-// mean/sigma — по-бакетное среднее и разброс лог(цена/открытие) по истории; отдельно
+// mean/sigma — по-бакетное взвешенное среднее и разброс лог(цена/открытие) по истории
+// (свежие дни весят больше — RecencyHalflife, выбросные дни отфильтрованы); отдельно
 // по дням недели (wMean/wSigma), если дней конкретного дня недели достаточно.
+// days — дни окна (нужны аналоговому условному профилю, см. analogRemaining).
 type shapeProfile struct {
 	ticker string
 	step   int // минуты на бакет (cfg.AnalysisIntervalMin)
 	nb     int // число бакетов = 1440/step
 	nDays  int
+	days   []dayL
 	mean   []float64
 	sigma  []float64
 	dow    [7]bool // есть ли достаточный профиль конкретного дня недели
 	wMean  [7][]float64
 	wSigma [7][]float64
+	// anaPath — кэш лог-путей дней окна для аналогов (bucketLogPath дорог на каждой
+	// точке оценки/прогноза; профиль пересобирается раз в день — кэш живёт столько же).
+	anaPath map[*dayL][]float64
 }
 
 // dayL — один исторический день тикера (анализ-бары анализа-шага).
@@ -65,40 +76,47 @@ type dayL struct {
 
 // ---- накопление и финализация по-бакетных статистик ----
 
+// shapAcc — взвешенный накопитель по-бакетных статистик (sum/sumsq — взвешенные суммы,
+// w — сумма весов). Веса дают «свежести» (RecencyHalflife); remove — для скользящего
+// окна walk-forward оценки (день вышел из окна — статистика откатывается).
 type shapAcc struct {
-	sum, sumsq []float64
-	n          []int
+	sum, sumsq, w []float64
 }
 
 func newShapAcc(nb int) *shapAcc {
 	return &shapAcc{
 		sum:   make([]float64, nb),
 		sumsq: make([]float64, nb),
-		n:     make([]int, nb),
+		w:     make([]float64, nb),
 	}
 }
 
-func (a *shapAcc) add(idx int, l float64) {
+func (a *shapAcc) add(idx int, l, wt float64) {
 	if idx < 0 || idx >= len(a.sum) {
 		return
 	}
-	a.sum[idx] += l
-	a.sumsq[idx] += l * l
-	a.n[idx]++
+	a.sum[idx] += wt * l
+	a.sumsq[idx] += wt * l * l
+	a.w[idx] += wt
 }
 
-// finalize возвращает сглаженные mean/sigma с forward-fill по пустым бакетам
+// remove — зеркальный вычет (скользящее окно walk-forward: день покинул окно).
+func (a *shapAcc) remove(idx int, l, wt float64) {
+	a.add(idx, l, -wt)
+}
+
+// finalize возвращает сглаженные взвешенные mean/sigma с forward-fill по пустым бакетам
 // (до открытия рынка — ноль; после последнего бара — перенос последнего значения).
 func (a *shapAcc) finalize(smooth int) (mean, sigma []float64) {
-	nb := len(a.n)
+	nb := len(a.w)
 	mean = make([]float64, nb)
 	sigma = make([]float64, nb)
 	lastM, lastS := 0.0, 0.0
 	for i := 0; i < nb; i++ {
-		if a.n[i] > 0 {
-			m := a.sum[i] / float64(a.n[i])
+		if a.w[i] > 0 {
+			m := a.sum[i] / a.w[i]
 			s := 0.0
-			if v := a.sumsq[i]/float64(a.n[i]) - m*m; v > 0 {
+			if v := a.sumsq[i]/a.w[i] - m*m; v > 0 {
 				s = math.Sqrt(v)
 			}
 			mean[i], sigma[i], lastM, lastS = m, s, m, s
@@ -135,7 +153,12 @@ func (a *shapAcc) finalize(smooth int) (mean, sigma []float64) {
 
 // ---- сборка профиля из списка дней ----
 
-func buildShapeProfile(ticker string, days []dayL, step, smooth, weekMin int) *shapeProfile {
+// buildShapeProfile собирает профиль «типичного» дня из списка дней (должен быть
+// отсортирован по дате по возрастанию — свежесть считаем от конца). halflife — полураспад
+// веса дня (0 — все дни равны); outlierMult — порог выбросных дней по волатильности
+// (0 — без фильтра). Свежесть/робастность повышают точность профиля: режим рынка меняется,
+// а гэповые/отчётные дни перекашивали средний путь.
+func buildShapeProfile(ticker string, days []dayL, step, smooth, weekMin int, halflife, outlierMult float64) *shapeProfile {
 	if step < 1 {
 		step = 1
 	}
@@ -143,10 +166,11 @@ func buildShapeProfile(ticker string, days []dayL, step, smooth, weekMin int) *s
 		weekMin = 3
 	}
 	nb := 1440 / step
+	kept := filterOutlierDays(days, outlierMult)
 	all := newShapAcc(nb)
 	var week [7]*shapAcc
 	weekCount := [7]int{}
-	for _, d := range days {
+	for i, d := range kept {
 		if len(d.closes) < 2 {
 			continue
 		}
@@ -159,17 +183,18 @@ func buildShapeProfile(ticker string, days []dayL, step, smooth, weekMin int) *s
 			week[w] = newShapAcc(nb)
 		}
 		weekCount[w]++
-		for i, c := range d.closes {
+		wt := dayWeight(i, len(kept), halflife)
+		for j, c := range d.closes {
 			if c <= 0 {
 				continue
 			}
-			idx := d.mins[i] / step
+			idx := d.mins[j] / step
 			l := math.Log(c / open)
-			all.add(idx, l)
-			week[w].add(idx, l)
+			all.add(idx, l, wt)
+			week[w].add(idx, l, wt)
 		}
 	}
-	sp := &shapeProfile{ticker: ticker, step: step, nb: nb, nDays: len(days)}
+	sp := &shapeProfile{ticker: ticker, step: step, nb: nb, nDays: len(kept), days: kept}
 	sp.mean, sp.sigma = all.finalize(smooth)
 	for w := 0; w < 7; w++ {
 		if week[w] != nil && weekCount[w] >= weekMin {
@@ -178,6 +203,71 @@ func buildShapeProfile(ticker string, days []dayL, step, smooth, weekMin int) *s
 		}
 	}
 	return sp
+}
+
+// dayWeight — вес дня по «свежести»: экспоненциальное затухание с полураспадом halflife
+// торговых дней (последний день окна — вес 1). halflife<=0 — все дни равнозначны.
+func dayWeight(pos, n int, halflife float64) float64 {
+	if halflife <= 0 || n <= 1 {
+		return 1
+	}
+	age := float64(n - 1 - pos) // 0 у самого свежего дня
+	return math.Exp(-age * math.Ln2 / halflife)
+}
+
+// filterOutlierDays отбирает «нормальные» дни профиля: день с реализованной волатильностью
+// больше outlierMult×медианы окна (гэп, отчётный скачок, сбой записи) исключается целиком —
+// он не «типичный» и перекашивает взвешенное среднее. outlierMult<=0 или мало дней — без фильтра.
+func filterOutlierDays(days []dayL, outlierMult float64) []dayL {
+	if outlierMult <= 0 || len(days) < 8 {
+		return days
+	}
+	rvs := make([]float64, 0, len(days))
+	for _, d := range days {
+		rvs = append(rvs, dayLogVol(d))
+	}
+	med := medianF(rvs)
+	if med <= 0 {
+		return days
+	}
+	out := make([]dayL, 0, len(days))
+	for i, d := range days {
+		if rvs[i] <= outlierMult*med {
+			out = append(out, d)
+		}
+	}
+	if len(out) < 5 {
+		return days // фильтр слишком агрессивен — оставляем как есть
+	}
+	return out
+}
+
+// dayLogVol — реализованная волатильность дня: средняя |лог-доходность| соседних баров.
+func dayLogVol(d dayL) float64 {
+	if len(d.closes) < 2 {
+		return 0
+	}
+	sum, n := 0.0, 0
+	for i := 1; i < len(d.closes); i++ {
+		if d.closes[i-1] > 0 {
+			sum += math.Abs(math.Log(d.closes[i] / d.closes[i-1]))
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
+}
+
+// medianF — медиана (копия слайса, порядок не важен).
+func medianF(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	s := append([]float64(nil), v...)
+	sort.Float64s(s)
+	return s[len(s)/2]
 }
 
 // meanSigma выбирает массив профиля: по дню недели, если он достаточен, иначе общий.
@@ -295,7 +385,7 @@ func (s *AIStrategy) refreshShapes() {
 		if len(daysList) > days {
 			daysList = daysList[len(daysList)-days:]
 		}
-		s.shapes[ticker] = buildShapeProfile(ticker, daysList, step, smooth, weekMin)
+		s.shapes[ticker] = buildShapeProfile(ticker, daysList, step, smooth, weekMin, cfg.RecencyHalflife, cfg.OutlierMult)
 	}
 	nShapes := len(s.shapes)
 	s.shapesLock.Unlock()
@@ -317,8 +407,11 @@ func (s *AIStrategy) shape(ticker string) *shapeProfile {
 // ---- генерация прогноза по профилю ----
 
 // shapeForecast строит линию прогноза от последнего реального бара до endMin.
-// expected path = (μ(tid) − μ(сейчас)) — остаток типичного дня + моментум/EMA-дрейф,
-// вокруг — OU-шум с толстыми хвостами и кластерами волатильности.
+// expected path = остаток дня: смесь (1) безусловного профиля «типичного» дня
+// (μ(tid) − μ(сейчас)) и (2) условного аналогового пути — остатков дня у k исторических
+// дней, чьё недавнее движение похоже на сегодняшнее (kNN, см. analogRemaining) — плюс
+// текущий моментум и наклон EMA, вокруг — OU-шум с толстыми хвостами и кластерами
+// волатильности.
 func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses []float64, todayMins []int, stepMin, startMin, endMin int, ticker string, calib *[24]float64) []fBar {
 	if len(todayCloses) == 0 {
 		return nil
@@ -353,6 +446,14 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 		baseVol = 1e-5
 	}
 
+	// Аналоговый условный профиль (kNN): если истории достаточно, остаток дня берём у
+	// исторических дней с похожим недавним ходом — прогноз наследует динамику «таких же»
+	// дней, а не среднего по всем (см. analogRemaining).
+	var anRel []float64
+	if sh.AnalogK > 0 && len(sp.days) >= sh.AnalogK && len(sp.days) >= 6 {
+		anRel = analogRemaining(sp, sh, todayCloses, todayMins, cur, baseVol)
+	}
+
 	// Дневной-константный OU-«рельеф» шума по абсолютным минутам (см. shapeOUDay): текстура
 	// прогноза (холмы/доли) НЕ зависит от точки старта cur. Раньше шум сеялся по (тикер, cur),
 	// поэтому малейший сдвиг ползунка «at» на один бар ПЕРЕТАСОВЫВАЛ все холмы — прогноз
@@ -360,6 +461,12 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 	// дня: при построении на разное время/отрезок дня линия меняется плавно (только уровень
 	// последней цены и короткий моментум), а рисунок дня стабилен.
 	devMap := shapeOUDay(sh, ticker, day, baseVol, stepMin, endMin)
+	// Масштаб текстурного шума (NoiseScale): 0 в конфиге = прежнее поведение (полный шум),
+	// значения (0..1] сжимают OU-рельеф — уровни линии ближе к факту (см. shapeOUDay).
+	noiseScale := sh.NoiseScale
+	if noiseScale <= 0 || noiseScale > 1 {
+		noiseScale = 1
+	}
 	remaining := float64(endMin - cur)
 
 	out := make([]fBar, 0, (endMin-startMin+stepMin-1)/stepMin+1)
@@ -367,47 +474,236 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 		idx := t / sp.step
 		muT := sp.meanAt(mean, idx)
 		relShape := muT - muCur // остаток типичного пути от текущей точки
+		if anRel != nil {
+			// смесь аналогового и профильного остатков (в лог-пространстве от текущей точки)
+			relShape = sh.AnalogWeight*anRel[idx] + (1-sh.AnalogWeight)*relShape
+		}
 
 		decay := 1.0
 		if remaining > 0 {
 			decay = float64(endMin-t) / remaining
 		}
-		// текущие показатели движения: моментум и наклон EMA, затухающие к концу дня
-		mom := recent * sh.MomentumStrength * decay
-		emaD := emaTilt * sh.EMAStrength * decay
+		// ПРОДОЛЖЕНИЕ текущего хода НА ГЛУБИНУ прогноза: недавний средний ход за бар
+		// растягивается на глубину прогноза (aheadBars), а не ставится одноразовым
+		// сдвигом уровня. Раньше mom/emaD были сдвигом ~0.03% на ЛЮБОМ горизонте —
+		// тренд-продолжение было в десятки раз слабее возможного и на walk-forward
+		// метрики не влияло (dir ≈ 0.514 ≈ случай). Затухание decay к закрытию
+		// ограничивает экстраполяцию, MomentumStrength/EMAStrength — демпферы.
+		aheadBars := float64(t-cur) / float64(stepMin)
+		mom := recent * sh.MomentumStrength * decay * aheadBars
+		// Наклон EMA: зазор (fast−slow)/slow накоплен примерно за (slow−fast)/2 баров —
+		// переводим в оценку хода за бар делением на это число.
+		emaSlope := emaTilt / float64(shapeEmaSlow-shapeEmaFast) * 2
+		emaD := emaSlope * sh.EMAStrength * decay * aheadBars
 
-		// калиброванный внутридневной дрейф из walk-forward самообучения (см.
-		// forecast_wserf.go): накопленное систематическое смещение сети «прогноз vs факт»
-		// от текущего часа до t. Знак — как в predictPath (r0 -= calib[h]): bias>0 означает
-		// прогноз ВЫШЕ факта (вечерний перекос) → линию опускаем; bias<0 (утренний
-		// недокосяк, факт выше прогноза) → линию поднимаем. Так ОСНОВНОЙ shape-график
-		// учится на двухлетней реальности и становится точнее (%).
+		// Калиброванное смещение из walk-forward самообучения (--shape-eval): среднее
+		// систематическое отклонение «прогноз vs факт» ПО ГОРИЗОНТУ (часов вперёд от
+		// точки старта, shape_calib.json). err = log(прогноз/факт); err>0 — прогноз
+		// систематически выше факта на этом горизонте → линию опускаем (−calib).
+		// Применяется ПОЛНОЙ силой (не сжимается амплитудой пути) — это измеренная
+		// систематика; прежнее применение внутри амплитуды (×0.1) сводило её на нет.
+		// Прежнее разложение по абсолютным часам суток смешивало смещения разных
+		// горизонтов и на полной силе ухудшало точность — заменено на горизонт.
 		biasDrift := 0.0
 		if calib != nil && sh.BiasStrength != 0 {
-			cum := 0.0
-			hCur, hT := cur/60, t/60
-			if hT >= hCur {
-				for h := hCur; h < hT && h < 24; h++ {
-					cum += calib[h]
-				}
-			} else {
-				for h := hT; h < hCur && h < 24; h++ {
-					cum -= calib[h]
-				}
+			aheadH := (t - cur) / 60
+			if aheadH < 0 {
+				aheadH = 0
+			} else if aheadH > 23 {
+				aheadH = 23
 			}
-			biasDrift = -cum * sh.BiasStrength // −Σ bias: тянем к фактической тенденции дня
+			biasDrift = -calib[aheadH] * sh.BiasStrength
 		}
 
 		// OT-отклонение минуты t — фиксированное для (тикер, дата), см. shapeOUDay.
-		dev := devMap[t]
+		// Масштаб шума (NoiseScale): текстура не несёт информации о дне — на walk-forward
+		// она только увеличивает RMSE и «уводит» уровни линии от факта. Шум сжимается
+		// вместе с амплитудой пути (информативная часть и шум сжимаются согласованно).
+		dev := devMap[t] * noiseScale
 
-		path := relShape + mom + emaD + biasDrift + dev
+		// Амплитуда ожидаемого пути (Shape.Amplitude / AmpByH): walk-forward оценка
+		// точности (--shape-eval) показывает, что полный профильный ход менее точен,
+		// чем сжатый (свип 01.10: полный ход = skill −0.04…−0.07, оптимальное сжатие
+		// 0.1…0.2 = skill ≈ 0/чуть выше флэта). Амплитуда масштабирует ТОЛЬКО
+		// профильный остаток (relShape) — ожидание «типичного дня». Живые показатели
+		// СЕГОДНЯШНЕГО движения (моментум, наклон EMA) идут вне амплитуды: это данные
+		// текущего дня, их нечестно гасить профильным сжатием. По умолчанию обе силы
+		// нулевые (см. config.go): продолжение хода на 5м росс. рынке точности не даёт.
+		amp := ampFor(sh, t-cur)
+		path := amp*relShape + mom + emaD + biasDrift + dev
 		path = clampF(path, -shapeMaxLog, shapeMaxLog)
 		price := seed * math.Exp(path)
 		if price < 0 {
 			price = 0
 		}
-		out = append(out, fBar{min: t, close: math.Round(price*100) / 100})
+		out = append(out, fBar{min: t, close: roundSig(price)})
+	}
+	return out
+}
+
+// ampFor — амплитуда пути для горизонта aheadMin: по куска́м горизонта из AmpByH
+// ([≤60м, ≤120м, ≤240м, дальше]); пустые/нулевые куски — глобальная Amplitude
+// (0 в амплитуде = прежнее поведение, полная амплитуда).
+func ampFor(sh ShapeCfg, aheadMin int) float64 {
+	if len(sh.AmpByH) > 0 {
+		b := 3
+		switch {
+		case aheadMin <= 60:
+			b = 0
+		case aheadMin <= 120:
+			b = 1
+		case aheadMin <= 240:
+			b = 2
+		}
+		if a := sh.AmpByH[b]; a > 0 {
+			return a
+		}
+	}
+	amp := sh.Amplitude
+	if amp <= 0 {
+		amp = 1
+	}
+	return amp
+}
+
+// analogWindowBars — сколько последних баров «сегодня» участвуют в сравнении с утрами
+// истории (≈1 час на 5-м анализе): продолжение дня сильнее определяется недавним ходом,
+// чем всем путём с открытия.
+const analogWindowBars = 12
+
+// analogRemaining — условный (аналоговый) остаток дня по методу k ближайших соседей.
+// Сегодняшний недавний ход (последние analogWindowBars баров до cur, в лог-пространстве
+// относительно текущей точки) сравнивается с тем же окном каждого исторического дня
+// профиля; у k самых похожих (и не выбросных по расстоянию) дней берётся их остаток дня
+// от той же точки времени. Возвращается массив длиной nb: ожидаемый лог-сдвиг цены от
+// текущего уровня в каждом бакете (analogRemaining[idx]==0 в точке старта). nil — аналоги
+// неприменимы (мало истории/нет достаточно похожих дней) — вызывающий остаётся на
+// безусловном профиле.
+func analogRemaining(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) []float64 {
+	curIdx := cur / sp.step
+	// сегодняшний лог-путь по бакетам (log(close/open), forward-fill по пропускам)
+	todayPath := bucketLogPath(sp, todayCloses, todayMins)
+	anchor := curIdx
+	if anchor >= sp.nb {
+		anchor = sp.nb - 1
+	}
+	nb := sp.nb
+	// порог расстояния: 3×волатильности дня (масштаб случайного расхождения) с полом;
+	// дальше — день не «похож», усреднять его хвост вредно.
+	maxDist := 3 * baseVol
+	if maxDist < 0.004 {
+		maxDist = 0.004
+	}
+	type cand struct {
+		rel  []float64 // остаток дня кандидата от его якоря (по бакетам)
+		dist float64
+	}
+	cands := make([]cand, 0, len(sp.days))
+	for i := range sp.days {
+		d := &sp.days[i]
+		if len(d.closes) < 3 {
+			continue
+		}
+		cp, ok := sp.anaPath[d]
+		if !ok {
+			cp = bucketLogPath(sp, d.closes, d.mins)
+			if sp.anaPath == nil {
+				sp.anaPath = map[*dayL][]float64{}
+			}
+			sp.anaPath[d] = cp
+		}
+		// якорь кандидата — последний бакет с реальным баром ≤ anchor (день мог тормознуть)
+		cAnchor := -1
+		for i := 0; i < len(d.mins); i++ {
+			if b := d.mins[i] / sp.step; b <= anchor {
+				cAnchor = b
+			}
+		}
+		if cAnchor < 0 || anchor-cAnchor > analogWindowBars {
+			continue // день не дошёл до этой точки (остановка/нет торгов) или сильно отстаёт
+		}
+		// расстояние: RMS разницы относительных ходов окна (трансляционно инвариантно —
+		// сравнивается ФОРМА недавнего движения, а не уровень цены)
+		var sq float64
+		cN := 0
+		for j := 0; j < analogWindowBars; j++ {
+			b := anchor - j
+			cb := cAnchor - j
+			if b < 0 || cb < 0 {
+				break
+			}
+			diff := (todayPath[b] - todayPath[anchor]) - (cp[cb] - cp[cAnchor])
+			sq += diff * diff
+			cN++
+		}
+		if cN < analogWindowBars/2 {
+			continue // слишком мало совпадающих баров (день с пропусками)
+		}
+		dist := math.Sqrt(sq / float64(cN))
+		if dist > maxDist {
+			continue
+		}
+		// остаток дня кандидата: от его якоря вперёд по бакетам
+		rel := make([]float64, nb)
+		for i := cAnchor; i < nb; i++ {
+			rel[i] = cp[i] - cp[cAnchor]
+		}
+		cands = append(cands, cand{rel: rel, dist: dist})
+	}
+	if len(cands) < 2 {
+		return nil
+	}
+	// k ближайших (k ≤ AnalogK, но не больше найденного)
+	sort.Slice(cands, func(a, b int) bool { return cands[a].dist < cands[b].dist })
+	k := sh.AnalogK
+	if k > len(cands) {
+		k = len(cands)
+	}
+	out := make([]float64, nb)
+	wSum := 0.0
+	for i := 0; i < k; i++ {
+		// вес сходства: ближе — весомее (0.004 ≈ характерный масштаб хода бара)
+		wt := 1 / (1 + cands[i].dist/0.004)
+		wSum += wt
+		for idx := 0; idx < nb; idx++ {
+			out[idx] += wt * cands[i].rel[idx]
+		}
+	}
+	if wSum <= 0 {
+		return nil
+	}
+	for idx := 0; idx < nb; idx++ {
+		out[idx] /= wSum
+	}
+	return out
+}
+
+// bucketLogPath — лог-путь дня по бакетам анализа (log(close/open)) с forward-fill:
+// пропущенные бакеты (нет сделок, остановка) наследуют последний известный уровень.
+func bucketLogPath(sp *shapeProfile, closes []float64, mins []int) []float64 {
+	nb := sp.nb
+	out := make([]float64, nb)
+	if len(closes) == 0 || len(closes) != len(mins) {
+		return out
+	}
+	open := closes[0]
+	if open <= 0 {
+		return out
+	}
+	prev := 0.0
+	for i, c := range closes {
+		if c <= 0 {
+			continue
+		}
+		b := mins[i] / sp.step
+		if b < 0 || b >= nb {
+			continue
+		}
+		out[b] = math.Log(c / open)
+		for j := b - 1; j >= 0 && out[j] == 0 && prev != 0; j-- {
+			out[j] = prev
+		}
+		prev = out[b]
 	}
 	return out
 }
@@ -475,6 +771,17 @@ func shapeEMATilt(closes []float64) float64 {
 		return 0
 	}
 	return clampF((fast-slow)/slow, -0.02, 0.02)
+}
+
+// roundSig — округление цены до 5 значащих цифр. Для акций дороже 10₽ это те же два
+// знака после запятой, а для дешёвых бумаг (FIXR ~0.4₽, NKHP ~0.5₽) округление до
+// копейки создавало бы искусственные скачки прогноза до ±1.3% — чистая ошибка квантования.
+func roundSig(p float64) float64 {
+	if p <= 0 {
+		return 0
+	}
+	m := math.Pow(10, math.Floor(math.Log10(p))-4)
+	return math.Round(p/m) * m
 }
 
 // shapeSeed — детерминированный сед шума для (тикер, минута) — прогноз стабилен

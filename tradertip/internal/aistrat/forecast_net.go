@@ -300,7 +300,7 @@ func (m *fnet) predictPath(seedCloses []float64, seedMin []int, startMin, stepMi
 		if price < 0 {
 			price = 0
 		}
-		out = append(out, fBar{min: t, close: math.Round(price*100) / 100})
+		out = append(out, fBar{min: t, close: roundSig(price)})
 		closes = append(closes, price)
 		mins = append(mins, t)
 		t += stepMin
@@ -347,11 +347,10 @@ func (m *fnet) save(path string) error {
 // Возвращает число обучающих примеров. Запускается из aibackfill (или вручную).
 // TrainForecastNet обучает нейросеть прогноза графика по ВСЕЙ накопленной истории raw
 // (файлы <год>/<месяц>/<день>/<ticker>.txt) и сохраняет модель в forecast_net.json.
-// Используется из aibackfill (--forecast-net) или вручную. Сам берёт блокировку на
-// время обхода/обучения, чтобы не конфликтовать с чтениями прогноза.
+// Используется из aibackfill (--forecast-net) или вручную. Блокировку s.mu на время
+// обучения НЕ берёт (чтение cfg безопасно: данные raw неизменны) — подмену модели
+// короткой блокировкой делает buildForecastNet; вызов под s.mu дал бы дедлок.
 func (s *AIStrategy) TrainForecastNet() (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	return s.buildForecastNet(filepath.Join(s.cfg.BaseDir(), "raw"), time.Time{})
 }
 

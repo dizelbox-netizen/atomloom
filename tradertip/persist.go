@@ -63,7 +63,10 @@ type ledgerPosJSON struct {
 	Opened    int       `json:"opened"`
 	Avg       float64   `json:"avg"`
 	EntryTime time.Time `json:"entryTime,omitempty"`
-	Realized  float64   `json:"realized"`
+	// Время последней догруппы: time-stop отсчитывает срок от неё (переживает рестарт;
+	// в старых файлах отсутствует — нулевое, значит действует entryTime).
+	LastAdd  time.Time `json:"lastAdd,omitempty"`
+	Realized float64   `json:"realized"`
 	// Комиссии уже понесенных филлов обязательны для корректного P/L после рестарта.
 	Commission  float64   `json:"commission,omitempty"`
 	EntryInd    []float64 `json:"entryInd,omitempty"`
@@ -75,6 +78,10 @@ type ledgerPosJSON struct {
 	EntryTrendOK bool    `json:"entryTrendOK,omitempty"`
 	EntryHTFOK   bool    `json:"entryHTFOK,omitempty"`
 	EntryHTFDown bool    `json:"entryHTFDown,omitempty"`
+	// Контекст защитных отклонений на входе (признаки модели; переживают рестарт).
+	EntryGatePeak  int `json:"entryGatePeak,omitempty"`
+	EntryGateKnife int `json:"entryGateKnife,omitempty"`
+	EntryGateWall  int `json:"entryGateWall,omitempty"`
 	// Сработавшая стратегия и вектор сил нужны модели после позднего закрытия.
 	EntryStrats []float64 `json:"entryStrats,omitempty"`
 	EntryStrat  string    `json:"entryStrat,omitempty"`
@@ -96,6 +103,30 @@ type tickerStatJSON struct {
 	Pnl  float64 `json:"pnl"`
 }
 
+// pendingOrderJSON — сериализуемая копия рабочей заявки движка (PendingOrder).
+// Поля Strategy/Strats у PendingOrder имеют json:"-" (исключены из веб-API), здесь
+// они нужны: заявка, исполнившаяся после рестарта, должна сохранить в записи сделки
+// сработавшую стратегию — это признак модели.
+type pendingOrderJSON struct {
+	ID       string    `json:"id"`
+	Created  time.Time `json:"created"`
+	Ticker   string    `json:"ticker"`
+	IsBuy    bool      `json:"isBuy"`
+	Short    bool      `json:"short,omitempty"`
+	Cover    bool      `json:"cover,omitempty"`
+	Shares   int       `json:"shares"`
+	Price    float64   `json:"price"`
+	Reason   string    `json:"reason,omitempty"`
+	Filled   int       `json:"filled,omitempty"`
+	Status   string    `json:"status"`
+	Protect  bool      `json:"protect,omitempty"`
+	Updated  time.Time `json:"updated,omitempty"`
+	OrderID  string    `json:"orderId,omitempty"`
+	ErrMsg   string    `json:"errMsg,omitempty"`
+	Strategy string    `json:"strategy,omitempty"`
+	Strats   []float64 `json:"strats,omitempty"`
+}
+
 // engineStateJSON — внутреннее состояние движка для восстановления после рестарта:
 // открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка и
 // контроля прибыли, cooldown по тикерам и статистика адаптации.
@@ -110,6 +141,12 @@ type engineStateJSON struct {
 	LastTrade  map[string]time.Time     `json:"lastTrade,omitempty"`
 	LastLoss   map[string]time.Time     `json:"lastLoss,omitempty"`
 	Adaptive   *adaptiveStateJSON       `json:"adaptive,omitempty"`
+	// Рабочие заявки («в работе»/«частично исполнена») переживают рестарт вместе
+	// с признаком Protect: иначе защитная продажа после рестарта подбиралась
+	// синхронизацией с брокера как ОБЫЧНАЯ продажа, числилась «покрывающей
+	// позицию» и глотала реальные выходы (AKRN 30.09: стоп-лосс блокировался
+	// весь день → сделка закрылась на гэпе открытия с −3% вместо −1…−2%).
+	Pending []pendingOrderJSON `json:"pending,omitempty"`
 	// Дневное состояние рискового движка переживает рестарт: иначе просадка до
 	// рестарта «забывалась», и робот мог продолжить входы в тот же день.
 	RiskState *risk.State `json:"riskState,omitempty"`

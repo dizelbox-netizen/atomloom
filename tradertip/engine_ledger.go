@@ -11,6 +11,7 @@ import (
 	"time"
 	"tradertip/internal/broker"
 	"tradertip/internal/model"
+	"tradertip/internal/risk"
 	"tradertip/internal/trades"
 )
 
@@ -19,8 +20,9 @@ type ledgerPos struct {
 	opened     int // сколько штук куплено за время жизни позиции (для размера сделки)
 	avg        float64
 	entryTime  time.Time
-	realized   float64 // накопленный реализованный P/L открытой позиции (без комиссий)
-	commission float64 // накопленные комиссии всех филлов позиции
+	lastAdd    time.Time // время последней догруппы (наращивания позиции): от него идёт time-stop
+	realized   float64   // накопленный реализованный P/L открытой позиции (без комиссий)
+	commission float64   // накопленные комиссии всех филлов позиции
 	// Индикаторы на момент открытия позиции — заносятся в сделку при закрытии, чтобы
 	// модель видела те же признаки, что при формировании рекомендации.
 	entryInd    []float64 // значения всех 14 индикаторов-компонентов на входе
@@ -35,6 +37,10 @@ type ledgerPos struct {
 	entryTrendOK bool
 	entryHTFOK   bool
 	entryHTFDown bool
+	// Контекст защитных отклонений прямо перед входом (gateCounts, окно 10 мин):
+	// сколько циклов гейты блокировали вход — модель учится, при каком «горячем»
+	// контексте сетап был убыточным (IRKT 01.10: 3 отклонения пика перед входом).
+	entryGatePeak, entryGateKnife, entryGateWall int
 	// entryCaptured — карточка входа зафиксирована через setEntry (покупка/продажа
 	// прошла applyFill). Позиции, принятые от брокера через reconcile, setEntry не
 	// проходят, и при закрытии поля до-заполняются последним состоянием цикла.
@@ -126,6 +132,9 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			lp.qty = newQty
 			lp.opened += shares
 			lp.commission += commission
+			// Догруппа обновляет время старта time-stop (позиция должна прожить свой
+			// срок от последнего усреднения, а не умереть через минуты после него).
+			lp.lastAdd = t
 		}
 	} else {
 		// Продажа.
@@ -140,6 +149,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				e.jn.Add(broker.Entry{Ticker: ticker, IsBuy: false, Shares: shares,
 					Price: price, Status: statusCanceled, Message: reason + " — без позиции, шорт не открыт"})
 			} else {
+				wasShort := lp.qty < 0     // наращивание существующего шорта (не разворот лонга)
 				openedShort := lp.qty == 0 // из отсутствия позиции — это новый шорт-вход
 				// Продажа при отсутствии/шорте = ОТКРЫТИЕ или НАРАЩИВАНИЕ шорта.
 				// Если была длинная позиция, а продали сверх — остаток становится шортом.
@@ -153,6 +163,10 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 					lp.avg = (lp.avg*float64(cur) + price*float64(shares)) / float64(-newQ)
 				}
 				lp.qty = newQ
+				if wasShort {
+					// Догруппа шорта обновляет старт time-stop (симметрично лонгу).
+					lp.lastAdd = t
+				}
 				lp.opened += shares
 				lp.commission += commission
 				// Открыли шорт после полного/частичного разворота: старая стоп-дистанция
@@ -210,6 +224,20 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 	e.mu.Unlock()
 
 	if closed != nil {
+		// Дневная статистика для сайдбара консоли (TUI): реализованный P/L и счётчик
+		// сделок за торговый день (МСК), сброс на смене даты.
+		e.setConsoleStats(func(s *ConStats) {
+			day := t.In(risk.MSK).Format("2006-01-02")
+			if s.Day != day {
+				s.Day = day
+				s.DayPnL, s.DayTrades, s.DayWins = 0, 0, 0
+			}
+			s.DayPnL += closed.PnL
+			s.DayTrades++
+			if closed.PnL >= 0 {
+				s.DayWins++
+			}
+		})
 		// Запоминаем время убыточного закрытия (обычно стоп-лосс): повторный вход в
 		// этот тикер блокируется на AfterLossCooldown (защита от «покупки ножа»).
 		if closed.PnL < 0 {
@@ -282,6 +310,10 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 	lp.entryTrendOK = e.prevTrendOK[ticker]
 	lp.entryHTFOK = e.prevHTFOK[ticker]
 	lp.entryHTFDown = e.prevHTFDown[ticker]
+	// Контекст защитных отклонений на момент входа (снимок счётчиков окна).
+	if gc := e.gateCtx[ticker]; gc != nil {
+		lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall = gc.peak, gc.knife, gc.wall
+	}
 	lp.entryCaptured = true
 }
 
@@ -400,6 +432,7 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		Ind:        lp.entryInd,
 		EntryRvol:  lp.entryRvol, EntryDrop: lp.entryDrop,
 		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
+		EntryGatePeak: lp.entryGatePeak, EntryGateKnife: lp.entryGateKnife, EntryGateWall: lp.entryGateWall,
 		EntryStrats: lp.entryStrats,
 		Strategy:    lp.entryStrat,
 		Win:         pnl >= 0,
@@ -433,10 +466,11 @@ func rMultiple(pnl, entryPct, entryPrice float64, qty int) float64 {
 // ledgerPos.resetPos обнуляет состояние позиции после полного закрытия.
 
 func (lp *ledgerPos) resetPos() {
-	lp.qty, lp.opened, lp.avg, lp.realized, lp.commission, lp.entryTime = 0, 0, 0, 0, 0, time.Time{}
+	lp.qty, lp.opened, lp.avg, lp.realized, lp.commission, lp.entryTime, lp.lastAdd = 0, 0, 0, 0, 0, time.Time{}, time.Time{}
 	lp.entryInd, lp.entryVol, lp.entryRegime = nil, 0, ""
 	lp.entryStrats, lp.entryStrat = nil, ""
 	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
+	lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall = 0, 0, 0
 	lp.entryCaptured = false
 }
 
@@ -472,6 +506,7 @@ func (e *Engine) modelFeatures(tr trades.Trade) model.Features {
 	f := model.Features{Ticker: tr.Ticker, Regime: tr.Regime, Ind: tr.Ind, Vol: tr.Vol, IsShort: tr.IsShort,
 		Rvol: tr.EntryRvol, DropPct: tr.EntryDrop,
 		TrendOK: tr.EntryTrendOK, HTFOK: tr.EntryHTFOK, HTFDown: tr.EntryHTFDown,
+		GatePeak: float64(tr.EntryGatePeak), GateKnife: float64(tr.EntryGateKnife), GateWall: float64(tr.EntryGateWall),
 		Strats: tr.EntryStrats}
 	if entry, err := time.Parse(time.RFC3339, tr.EntryTime); err == nil {
 		f.Weekday = entry.Weekday()
@@ -602,11 +637,14 @@ func (e *Engine) reconcile(ps []broker.Position) {
 		e.ledgerSanitized = true
 	}
 	// Восстановление реального времени входа для принятых/переоткрытых позиций, чей
-	// entryTime пуст (см. выше). Берём время последней ПОКУПКИ по тикеру (lastTrade) из
-	// журнала движка: вход открыт этим процессом и зафиксирован в lastTrade, но по какой-то
-	// причине не попал в леджер (рестарт между заполнением и сохранением состояния). Иначе
-	// все такие сделки получали бы фиктивное «открытие 10:00» (makeClosedTrade) — артефакт,
-	// ломавший отчёт и аналитику (29.09: ВСЕ входы «в 10:00», хотя реально ~11:30 и 16:20).
+	// entryTime пуст (см. выше). Два источника РЕАЛЬНЫХ штампов (не фабрикация):
+	// 1) lastTrade — вход открыт этим процессом в ТЕКУЩИЙ день (быстрый путь);
+	// 2) журнал автоторговли (Journal) — исполненная покупка тикера, время из записи
+	//    о реальном филле, в том числе ПРОШЛЫХ дней (позиция пережила рестарт: AKRN
+	//    30.09 вход 11:14 → после рестарта 01.10 время входа терялось, и аналитика
+	//    показывала фиктивное «10:00» фолбэка makeClosedTrade).
+	// Иначе все такие сделки получали бы фиктивное «открытие 10:00» (makeClosedTrade) —
+	// артефакт, ломавший отчёт и аналитику (29.09: ВСЕ входы «в 10:00», хотя реально ~11:30 и 16:20).
 	now := time.Now()
 	for _, p := range ps {
 		reconcileEntryTimeLocked(e, p.Ticker, p.Qty, now)
@@ -614,24 +652,45 @@ func (e *Engine) reconcile(ps []broker.Position) {
 }
 
 // reconcileEntryTimeLocked до-заполняет реальное время входа позиции, принятой от
-// брокера через reconcile (entryTime пуст), временем последней покупки по тикеру
-// (lastTrade). Работает только для ЛОНГОВ (lastTrade хранит покупки) и только в
-// ТЕКУЩИЙ день: не фабрикуем время для давно открытых позиций из журнала прошлых дней.
+// брокера через reconcile (entryTime пуст). Работает только для ЛОНГОВ. Источники:
+// lastTrade (покупка текущего дня из состояния движка) и журнал автоторговли —
+// последняя исполненная покупка тикера (в т.ч. прошлых дней). Время из журнала —
+// фактический момент филла, не фабрикация; для позиций, открытых вручную в другом
+// клиенте (журнала нет), время остаётся пустым и честно фолбэчится в makeClosedTrade.
 // Вызывается под e.mu (как reconcile), блокировок не берёт.
 func reconcileEntryTimeLocked(e *Engine, ticker string, qty int, now time.Time) {
 	if qty <= 0 {
-		return // for шортов время входа по журналу покупок не определить
+		return // для шортов время входа по журналу покупок не определить
 	}
 	lp := e.ledger[ticker]
 	if lp == nil || !lp.entryTime.IsZero() {
 		return
 	}
-	bt, ok := e.lastTrade[ticker]
-	if !ok || bt.IsZero() {
+	// Быстрый путь: покупка текущего дня (lastTrade восстанавливается из состояния).
+	if bt, ok := e.lastTrade[ticker]; ok && !bt.IsZero() &&
+		bt.Year() == now.Year() && bt.YearDay() == now.YearDay() {
+		lp.entryTime = bt
 		return
 	}
-	if bt.Year() == now.Year() && bt.YearDay() == now.YearDay() {
-		lp.entryTime = bt
+	// Журнал автоторговли: ПЕРВАЯ исполненная покупка тикера, укладывающаяся в среднюю
+	// позиции (раньше брали ПОСЛЕДНЮЮ — время входа показывало докупку, VSEH 01.10:
+	// вход 14:19 записывался как 14:29). Средняя позиции усредняет доборы, поэтому
+	// цена филла сверяется с avg с широким допуском — покупка от другой ноги (цена
+	// в разы отличается) временем входа не считается.
+	if e.jn == nil {
+		return
+	}
+	entries := e.jn.Snapshot()
+	for i := 0; i < len(entries); i++ {
+		en := entries[i]
+		if en.Time.IsZero() || !en.IsBuy || en.Ticker != ticker || en.Status != statusFilled {
+			continue
+		}
+		if lp.avg > 0 && en.Price > 0 && math.Abs(en.Price-lp.avg)/lp.avg > 0.05 {
+			continue // покупка не от текущей позиции (усреднение/другая нога)
+		}
+		lp.entryTime = en.Time
+		return
 	}
 }
 

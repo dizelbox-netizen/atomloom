@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/risk"
 	"tradertip/internal/trades"
@@ -169,6 +170,60 @@ func TestEngineRestoreStateIntegration(t *testing.T) {
 	e2.mu.Unlock()
 }
 
+// TestEngineRestoreStateKeepsProtectPending — рабочие заявки переживают рестарт вместе
+// с признаком Protect (AKRN 30.09: после рестарта защитная продажа была подобрана
+// синхронизацией как ОБЫЧНАЯ, «покрывала» позицию и глотала стоп-лосс весь день —
+// сделка закрылась на гэпе открытия с −3% вместо расчётных −1…−2%).
+func TestEngineRestoreStateKeepsProtectPending(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine_state.json")
+
+	e := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
+	e.SetStatePath(path)
+	e.mu.Lock()
+	e.ledger["AKRN"] = &ledgerPos{qty: 4, opened: 4, avg: 17420}
+	e.pending = append(e.pending, &PendingOrder{
+		ID: "p1", Created: time.Now(), Ticker: "AKRN", IsBuy: false,
+		Shares: 4, Price: 17733.56, Reason: "защитный тейк-профит +1.8% (скачок в прибыль)",
+		Status: statusWorking, Protect: true, OrderID: "bx-839", Updated: time.Now(),
+		Strategy: "моментум", Strats: []float64{0.1, -1},
+	})
+	// Исполненные/отменённые заявки — история: восстановлению не подлежат.
+	e.pending = append(e.pending, &PendingOrder{
+		ID: "p2", Created: time.Now(), Ticker: "TATN", IsBuy: false,
+		Shares: 7, Price: 633, Reason: "тейк", Status: statusFilled,
+		OrderID: "bx-777", Updated: time.Now(),
+	})
+	e.mu.Unlock()
+	e.saveState()
+
+	e2 := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
+	e2.SetStatePath(path)
+	e2.RestoreState()
+	e2.mu.Lock()
+	defer e2.mu.Unlock()
+	var found *PendingOrder
+	for _, p := range e2.pending {
+		if p.OrderID == "bx-839" {
+			found = p
+		}
+		if p.OrderID == "bx-777" {
+			t.Fatalf("исполненная заявка не должна восстанавливаться: %+v", p)
+		}
+	}
+	if found == nil {
+		t.Fatal("рабочая заявка не восстановлена после рестарта")
+	}
+	if !found.Protect {
+		t.Fatal("признак Protect должен пережить рестарт — иначе защита глотает стоп-выходы")
+	}
+	if found.Ticker != "AKRN" || found.Shares != 4 || found.Price != 17733.56 || found.Status != statusWorking {
+		t.Fatalf("неверная восстановленная заявка: %+v", found)
+	}
+	if found.Strategy != "моментум" {
+		t.Fatalf("стратегия заявки должна пережить рестарт (признак модели), got %q", found.Strategy)
+	}
+}
+
 func TestEngineRestoreAdaptive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine_state.json")
 
@@ -268,5 +323,47 @@ func TestEngineRestoreDropsScaledForClosedPosition(t *testing.T) {
 	e2.RestoreState()
 	if e2.scaled["SBER"] {
 		t.Fatal("scaled-флаг закрытой позиции не должен восстанавливаться")
+	}
+}
+
+// TestRestoreKeepsLongLedgerPosition — лонги тоже восстанавливаются из state
+// (раньше при загруженном адаптивном контуре они пропускались): признаки входа
+// (стратегия/время/индикаторы) переживают рестарт, иначе backfillEntry при
+// закрытии подменял их признаками момента закрытия (VSEH 01.10: вход от
+// «ИИ-модуля» записался как «моментум», время входа — докупка).
+func TestRestoreKeepsLongLedgerPosition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine_state.json")
+	entryAt := time.Date(2026, 10, 1, 14, 19, 47, 0, time.Local)
+	st := engineStateJSON{
+		Ledger: map[string]ledgerPosJSON{
+			"VSEH": {Qty: 2021, Opened: 2021, Avg: 71.3, EntryStrat: "ИИ-модуль",
+				EntryStrats: []float64{0.9}, EntryTime: entryAt, EntryVol: 0.03},
+		},
+		Stops:      map[string]float64{},
+		ShortStops: map[string]float64{},
+	}
+	if err := SaveEngineState(path, st); err != nil {
+		t.Fatalf("SaveEngineState: %v", err)
+	}
+
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetStatePath(path)
+	eng.SetAdaptive(nil) // без адаптивного контура
+	// Эмулируем «контур уже загружен из хранилища сделок» — прежний код в этом
+	// случае отбрасывал лонг-позицию целиком.
+	eng.mu.Lock()
+	eng.adStoreLoaded = true
+	eng.mu.Unlock()
+
+	eng.RestoreState()
+	eng.mu.Lock()
+	lp := eng.ledger["VSEH"]
+	eng.mu.Unlock()
+	if lp == nil || lp.qty != 2021 {
+		t.Fatalf("лонг-позиция должна восстанавливаться из state, got %+v", lp)
+	}
+	if lp.entryStrat != "ИИ-модуль" || !lp.entryTime.Equal(entryAt) || len(lp.entryStrats) != 1 {
+		t.Fatalf("признаки входа потерялись при рестарте: strat=%q time=%v strats=%v",
+			lp.entryStrat, lp.entryTime, lp.entryStrats)
 	}
 }

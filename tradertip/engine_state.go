@@ -1,9 +1,11 @@
 package main
 
 // Файл engine_state.go — персистентность состояния движка: сохранение и
-// восстановление открытых позиций, стопов и «контроля прибыли» между запусками.
+// восстановление открытых позиций, стопов, рабочих заявок (включая защитные)
+// и «контроля прибыли» между запусками.
 
 import (
+	"fmt"
 	"log"
 	"time"
 )
@@ -25,20 +27,25 @@ func (e *Engine) RestoreState() {
 	for t, j := range st.Ledger {
 		lp := &ledgerPos{
 			qty: j.Qty, opened: j.Opened, avg: j.Avg, entryTime: j.EntryTime,
+			lastAdd:  j.LastAdd,
 			realized: j.Realized, commission: j.Commission,
 			entryInd: j.EntryInd, entryVol: j.EntryVol,
 			entryRegime: j.EntryRegime,
 			entryRvol:   j.EntryRvol, entryDrop: j.EntryDrop,
 			entryTrendOK: j.EntryTrendOK, entryHTFOK: j.EntryHTFOK, entryHTFDown: j.EntryHTFDown,
+			entryGatePeak: j.EntryGatePeak, entryGateKnife: j.EntryGateKnife, entryGateWall: j.EntryGateWall,
 			entryStrats: j.EntryStrats, entryStrat: j.EntryStrat,
 		}
+		// Позиция восстанавливается из состояния ВСЕГДА (и лонг, и шорт): в state лежат
+		// признаки входа (entryCaptured-эквивалент: entryInd/entryStrats/entryTime/…),
+		// потеря которых заставляла backfillEntry при закрытии подменять их признаками
+		// МОМЕНТА ЗАКРЫТИЯ (VSEH 01.10: вход 14:19 от «ИИ-модуля» записался как
+		// «моментум» последнего цикла, время входа — докупка 14:29). Расхождение
+		// qty/avg с брокером всё равно выравнивает reconcile сразу после рестарта.
 		// После рестарта короткая позиция может существовать у брокера, но trades.Store
 		// содержит только закрытые сделки. В этом случае общий адаптивный контур не
 		// может восстановить текущую серию; сохраненное per-account состояние —
 		// единственный источник, поэтому разрешаем его восстановление для шортов.
-		if e.adStoreLoaded && lp.qty >= 0 {
-			continue
-		}
 		// Скользящие стопы восстанавливаем только по тикерам с открытой позицией,
 		// чтобы не «оживлять» стопы закрытых позиций.
 		if lp.qty != 0 {
@@ -96,7 +103,36 @@ func (e *Engine) RestoreState() {
 	if e.ad != nil && st.Adaptive != nil && !e.adStoreLoaded {
 		e.ad.restore(*st.Adaptive)
 	}
-	debugf("[персистентность] состояние движка восстановлено: позиций %d, стопов %d, защищено от потери после рестарта", len(st.Ledger), len(st.Stops))
+	// Рабочие заявки восстанавливаем как есть (с признаком Protect): syncOrders
+	// подбирает с брокера только заявки, которых нет в pending по биржевому ID,
+	// поэтому восстановленные записи не задвоятся. Эвристика опознания защиты по
+	// цене в syncOrders остаётся запасным путём для заявок, не попавших в снапшот.
+	restored := 0
+	for _, j := range st.Pending {
+		if j.OrderID == "" {
+			continue // заявка не дошла до биржи — восстановить её не из чего
+		}
+		dup := false
+		for _, p := range e.pending {
+			if p.OrderID == j.OrderID {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		e.nextOrdID++
+		e.pending = append(e.pending, &PendingOrder{
+			ID: fmt.Sprintf("ord%d", e.nextOrdID), Created: j.Created,
+			Ticker: j.Ticker, IsBuy: j.IsBuy, Short: j.Short, Cover: j.Cover,
+			Shares: j.Shares, Price: j.Price, Reason: j.Reason, Filled: j.Filled,
+			Status: j.Status, Protect: j.Protect, Updated: j.Updated,
+			OrderID: j.OrderID, ErrMsg: j.ErrMsg, Strategy: j.Strategy, Strats: j.Strats,
+		})
+		restored++
+	}
+	debugf("[персистентность] состояние движка восстановлено: позиций %d, стопов %d, заявок %d — защищено от потери после рестарта", len(st.Ledger), len(st.Stops), restored)
 }
 
 // saveState сохраняет текущее внутреннее состояние движка на диск (no-op, если
@@ -130,13 +166,30 @@ func (e *Engine) saveState() {
 	for t, lp := range e.ledger {
 		st.Ledger[t] = ledgerPosJSON{
 			Qty: lp.qty, Opened: lp.opened, Avg: lp.avg, EntryTime: lp.entryTime,
+			LastAdd:  lp.lastAdd,
 			Realized: lp.realized, Commission: lp.commission,
 			EntryInd: lp.entryInd, EntryVol: lp.entryVol,
 			EntryRegime: lp.entryRegime,
 			EntryRvol:   lp.entryRvol, EntryDrop: lp.entryDrop,
 			EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
+			EntryGatePeak: lp.entryGatePeak, EntryGateKnife: lp.entryGateKnife, EntryGateWall: lp.entryGateWall,
 			EntryStrats: lp.entryStrats, EntryStrat: lp.entryStrat,
 		}
+	}
+	// Рабочие заявки («в работе»/«частично исполнена») сохраняем вместе с признаком
+	// Protect/Short/Cover и стратегией: после рестарта движок сразу знает, что заявка
+	// защитная, и не путает её с обычным выходом (иначе — см. engineStateJSON.Pending).
+	for _, p := range e.pending {
+		if p.Status != statusWorking && p.Status != statusPartial {
+			continue // исполненные/отменённые/ошибки — история, её не восстанавливаем
+		}
+		st.Pending = append(st.Pending, pendingOrderJSON{
+			ID: p.ID, Created: p.Created, Ticker: p.Ticker, IsBuy: p.IsBuy,
+			Short: p.Short, Cover: p.Cover, Shares: p.Shares, Price: p.Price,
+			Reason: p.Reason, Filled: p.Filled, Status: p.Status, Protect: p.Protect,
+			Updated: p.Updated, OrderID: p.OrderID, ErrMsg: p.ErrMsg,
+			Strategy: p.Strategy, Strats: p.Strats,
+		})
 	}
 	if rs := e.rk.State(); !rs.Day.IsZero() {
 		st.RiskState = &rs

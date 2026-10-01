@@ -59,6 +59,17 @@ func TestApplyRiskToBuySizesPosition(t *testing.T) {
 	if act.Shares != 250 {
 		t.Fatalf("блок рисков должен задать размер 250 шт, got %d", act.Shares)
 	}
+	// Ранний вход по ИИ (AIEarly): размер урезается в AIEarlyEntry раз (0.5 → 125 шт).
+	engEarly := NewEngine(EngineConfig{AIEarlyEntry: 0.5}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
+	early := applyRiskToBuy(engEarly, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x", AIEarly: true}, []Quote{q}, 100_000, 500_000)
+	if early.Shares != 125 {
+		t.Fatalf("ранний вход по ИИ должен урезать размер вдвое (125 шт), got %d", early.Shares)
+	}
+	// Обычный вход (AIEarly=false) размер не меняет.
+	plain := applyRiskToBuy(engEarly, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
+	if plain.Shares != 250 {
+		t.Fatalf("обычный вход не должен урезаться (250 шт), got %d", plain.Shares)
+	}
 }
 
 // Минимальный размер позиции: заявку, чья стоимость ниже MinPositionValue, не открываем
@@ -759,6 +770,69 @@ func TestTimeStopExit(t *testing.T) {
 	l, ok := byTicker["LKOH"]
 	if !ok || !l.IsBuy || !l.Cover || !l.Short || l.Shares != 4 {
 		t.Fatalf("просроченный шорт LKOH должен покрываться покупкой, got %+v", l)
+	}
+}
+
+// TestTimeStopExitPrioritizesTrailing — «доведение важнее time-stop»: позиция под
+// контролем прибыли (winPeak>0) или в прибыли после издержек time-stop'ом не режется
+// (ALRS 01.10: контроль по пику держал ход в плато, time-stop на 3-м часу срезал
+// позицию в −0.23%); позиция в минусе без контроля закрывается как раньше.
+func TestTimeStopExitPrioritizesControl(t *testing.T) {
+	now := time.Now()
+	eng := NewEngine(EngineConfig{TimeStop: 2 * time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.mu.Lock()
+	eng.ledger["GAZP"] = &ledgerPos{qty: 5, opened: 5, avg: 100, entryTime: now.Add(-3 * time.Hour)} // просрочен, под контролем
+	eng.winPeak["GAZP"] = 101.5
+	eng.ledger["SBER"] = &ledgerPos{qty: 4, opened: 4, avg: 100, entryTime: now.Add(-3 * time.Hour)}  // просрочен, в прибыли
+	eng.ledger["LKOH"] = &ledgerPos{qty: -3, opened: 3, avg: 200, entryTime: now.Add(-4 * time.Hour)} // просроченный шорт в прибыли
+	eng.ledger["MGNT"] = &ledgerPos{qty: 2, opened: 2, avg: 100, entryTime: now.Add(-3 * time.Hour)}  // просрочен в минусе — режется
+	eng.mu.Unlock()
+	pos := map[string]int{"GAZP": 5, "SBER": 4, "LKOH": -3, "MGNT": 2}
+	quotes := []Quote{{Ticker: "GAZP", Price: 100.2}, {Ticker: "SBER", Price: 101}, {Ticker: "LKOH", Price: 198}, {Ticker: "MGNT", Price: 99}}
+	out := eng.timeStopExit(now, pos, quotes, nil)
+	byTicker := map[string]Action{}
+	for _, a := range out {
+		byTicker[a.Ticker] = a
+	}
+	if a, ok := byTicker["GAZP"]; ok {
+		t.Fatalf("позиция под контролем прибыли не должна резаться time-stop'ом, got %+v", a)
+	}
+	if a, ok := byTicker["SBER"]; ok {
+		t.Fatalf("прибыльная позиция после издержек не должна резаться time-stop'ом, got %+v", a)
+	}
+	if a, ok := byTicker["LKOH"]; ok {
+		t.Fatalf("прибыльный шорт не должен покрываться time-stop'ом, got %+v", a)
+	}
+	a, ok := byTicker["MGNT"]
+	if !ok || a.IsBuy || a.Shares != 2 || !a.EODExit {
+		t.Fatalf("просроченная позиция в минусе без контроля должна резаться time-stop'ом, got %+v", a)
+	}
+}
+
+// TestTimeStopHoldFromLastAdd — срок time-stop отсчитывается от ПОСЛЕДНЕЙ ДОГРУППЫ:
+// вход 3 часа назад + догруппа 10 минут назад — позиция не режется (ALRS 01.10:
+// докупки 14:14/14:24 наследовали вход 11:26 и попали под time-stop 14:26).
+// Для лонга и шорта симметрично.
+func TestTimeStopHoldFromLastAdd(t *testing.T) {
+	now := time.Now()
+	eng := NewEngine(EngineConfig{TimeStop: 2 * time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	// Лонг: вход 3ч назад (срок вышел), догруппа 10м назад — срок пошёл заново.
+	eng.applyFill("GAZP", true, 5, 100, 0, "вход", "", nil, now.Add(-3*time.Hour), true)
+	eng.applyFill("GAZP", true, 3, 100, 0, "докупка", "", nil, now.Add(-10*time.Minute), true)
+	// Шорт: открытие 3ч назад, догруппа 10м назад.
+	eng.applyFill("SBER", false, 4, 200, 0, "шорт", "", nil, now.Add(-3*time.Hour), true)
+	eng.applyFill("SBER", false, 2, 200, 0, "докупка шорта", "", nil, now.Add(-10*time.Minute), true)
+	quotes := []Quote{{Ticker: "GAZP", Price: 99}, {Ticker: "SBER", Price: 201}} // в минусе — «доведение» не спасает, только lastAdd
+	out := eng.timeStopExit(now, map[string]int{"GAZP": 8, "SBER": -6}, quotes, nil)
+	if len(out) != 0 {
+		t.Fatalf("докупка должна начинать срок time-stop заново (лонг и шорт), получили %+v", out)
+	}
+	// Без догруппы просроченный лонг режется как раньше.
+	eng2 := NewEngine(EngineConfig{TimeStop: 2 * time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.applyFill("MGNT", true, 5, 100, 0, "вход", "", nil, now.Add(-3*time.Hour), true)
+	out = eng2.timeStopExit(now, map[string]int{"MGNT": 5}, []Quote{{Ticker: "MGNT", Price: 99}}, nil)
+	if len(out) != 1 || out[0].IsBuy {
+		t.Fatalf("позиция без догрупп должна резаться по сроку, получили %+v", out)
 	}
 }
 

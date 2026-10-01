@@ -240,19 +240,20 @@ func TestTrainOnMagnitude(t *testing.T) {
 // TestVecFilterFeatures — показатели-фильтры входа раскладываются по правильным индексам
 // входного вектора с корректным масштабированием (RVOL/нож в диапазон, булевы → 0/1).
 func TestVecFilterFeatures(t *testing.T) {
-	if NIn != 31+nStrats {
-		t.Fatalf("после добавления стратегий ожидали NIn=%d, got %d", 31+nStrats, NIn)
+	if NIn != 31+nStrats+3 { // +3 — контекст защитных отклонений (пик/нож/прочие)
+		t.Fatalf("после добавления стратегий ожидали NIn=%d, got %d", 34+nStrats, NIn)
 	}
 	if idxHTFDown != nInd+16 {
 		t.Fatalf("неверная раскладка индексов: nInd=%d idxHTFDown=%d (ожидали %d)", nInd, idxHTFDown, nInd+16)
 	}
-	if idxHTFDown != NIn-1-nStrats {
-		t.Fatalf("idxHTFDown должен предшествовать блоку стратегий: NIn=%d idxHTFDown=%d nStrats=%d (ожидали %d)", NIn, idxHTFDown, nStrats, NIn-1-nStrats)
+	if idxGatePeak != idxHTFDown+1 || idxGateWall != idxHTFDown+3 || idxStrats != idxGateWall+1 {
+		t.Fatalf("блок контекста должен стоять между фильтрами и стратегиями: idxGatePeak=%d idxGateWall=%d idxStrats=%d", idxGatePeak, idxGateWall, idxStrats)
 	}
 	a, _ := NewAnalyzer("")
 	x := a.vec(Features{
 		Ind: indVector(0), Rvol: 3, DropPct: -20,
 		TrendOK: true, HTFOK: true, HTFDown: false,
+		GatePeak: 3, GateKnife: 1, GateWall: 5,
 	})
 	if x[idxRvol] < 0.99 || x[idxRvol] > 1.01 {
 		t.Fatalf("Rvol=3 должен масштабироваться к ~1, got %.3f", x[idxRvol])
@@ -262,6 +263,10 @@ func TestVecFilterFeatures(t *testing.T) {
 	}
 	if x[idxTrendOK] != 1 || x[idxHTFOK] != 1 || x[idxHTFDown] != 0 {
 		t.Fatalf("булевы признаки должны давать 0/1: %v %v %v", x[idxTrendOK], x[idxHTFOK], x[idxHTFDown])
+	}
+	// Контекст отклонений: 3/5 → 0.6, 1/5 → 0.2, 5/5 → 1 (насыщение на 5).
+	if x[idxGatePeak] < 0.59 || x[idxGatePeak] > 0.61 || x[idxGateKnife] < 0.19 || x[idxGateKnife] > 0.21 || x[idxGateWall] < 0.99 {
+		t.Fatalf("контекст гейтов должен масштабироваться /5: %v %v %v", x[idxGatePeak], x[idxGateKnife], x[idxGateWall])
 	}
 }
 

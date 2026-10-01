@@ -54,6 +54,13 @@ type Features struct {
 	TrendOK bool    // тренд-фильтр разрешал новый лонг
 	HTFOK   bool    // старший ТФ восходящий (разрешал лонг)
 	HTFDown bool    // старший ТФ нисходящий (разрешал шорт)
+	// Контекст защитных отклонений перед входом (gateCounts, окно 10 минут):
+	// «горячий» контекст = слабый сетап — сеть учится не верить ИИ-сигналу на
+	// тикерах, которые гейты только что блокировали (IRKT 01.10: 3 отклонения
+	// фильтра-пика подряд → вход → полный стоп за 11 минут).
+	GatePeak  float64 // отклонения стража «пика»
+	GateKnife float64 // отклонения стражей «ножа»
+	GateWall  float64 // прочие защитные (боковик/широта/композит/RVOL/…)
 	// Strats — сила каждой стратегии набора (порядок strategy.defaultOrder), ≈[-1,1].
 	// Сеть учится, какие стратегии предсказывают прибыльный/убыточный исход сделки.
 	Strats []float64
@@ -109,9 +116,13 @@ const (
 	idxTrendOK = nInd + 14 // x[28] — тренд-фильтр разрешал лонг
 	idxHTFOK   = nInd + 15 // x[29] — старший ТФ восходящий
 	idxHTFDown = nInd + 16 // x[30] — старший ТФ нисходящий
+	// Контекст защитных отклонений перед входом (счётчики окна 10 минут).
+	idxGatePeak  = nInd + 17 // x[31] — контекст: страж «пика»
+	idxGateKnife = nInd + 18 // x[32] — контекст: стражи «ножа»
+	idxGateWall  = nInd + 19 // x[33] — контекст: прочие защиты
 	// Сила каждой стратегии набора (11 свечных + ИИ-модуль + ИИ-прогноз)
-	idxStrats = idxHTFDown + 1 // x[31..42+1] — сила стратегий (strategy.NStrategies)
-	nStrats   = 13             // сколько стратегий в наборе (см. strategy.NStrategies)
+	idxStrats = idxGateWall + 1 // сила стратегий (strategy.NStrategies)
+	nStrats   = 13              // сколько стратегий в наборе (см. strategy.NStrategies)
 )
 
 // vec строит признаковый вектор из карточки (для MLP). Статистика читается через
@@ -152,6 +163,10 @@ func (a *Analyzer) vec(f Features) [NIn]float64 {
 	x[idxTrendOK] = b2f(f.TrendOK)
 	x[idxHTFOK] = b2f(f.HTFOK)
 	x[idxHTFDown] = b2f(f.HTFDown)
+	// Контекст защитных отклонений перед входом: счётчик окна → 0..1 (насыщение 5).
+	x[idxGatePeak] = clamp(f.GatePeak/5, 0, 1)
+	x[idxGateKnife] = clamp(f.GateKnife/5, 0, 1)
+	x[idxGateWall] = clamp(f.GateWall/5, 0, 1)
 	// Сила стратегий набора (порядок strategy.defaultOrder).
 	for i := 0; i < nStrats && i < len(f.Strats); i++ {
 		x[idxStrats+i] = clamp(f.Strats[i], -1, 1)
@@ -269,6 +284,7 @@ func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort,
 				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
 				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown,
+				GatePeak: float64(t.EntryGatePeak), GateKnife: float64(t.EntryGateKnife), GateWall: float64(t.EntryGateWall),
 				Strats: t.EntryStrats}
 			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
 				f.Weekday = entry.Weekday()
@@ -410,6 +426,10 @@ func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
 	x[idxTrendOK] = b2f(f.TrendOK)
 	x[idxHTFOK] = b2f(f.HTFOK)
 	x[idxHTFDown] = b2f(f.HTFDown)
+	// Контекст защитных отклонений: счётчик окна → 0..1 (насыщение на 5).
+	x[idxGatePeak] = clamp(f.GatePeak/5, 0, 1)
+	x[idxGateKnife] = clamp(f.GateKnife/5, 0, 1)
+	x[idxGateWall] = clamp(f.GateWall/5, 0, 1)
 	for i := 0; i < nStrats && i < len(f.Strats); i++ {
 		x[idxStrats+i] = clamp(f.Strats[i], -1, 1)
 	}

@@ -105,3 +105,50 @@ func TestSignalTrackerRestoresHistory(t *testing.T) {
 		t.Fatalf("история сигналов не восстановлена: %+v", m)
 	}
 }
+
+// TestSignalTrackerRevMetrics — реверс-входы «ИИ-прогноз» считаются отдельно:
+// общий HitRate не смешивается с точностью реверсов, а Strat сохраняет
+// стратегию-победителя на входе (IRKT 01.10: реверс дал стоп −1.3% за 11 минут —
+// нужна честная статистика таких входов).
+func TestSignalTrackerRevMetrics(t *testing.T) {
+	tr := NewSignalTracker("")
+	tr.TPPct = 0.02
+	tr.SLPct = 0.02
+	now := time.Now()
+
+	// Обычный вход (не реверс) → хит.
+	tr.OpenMeta("long", "SBER", 100, 0.5, "моментум", false, now)
+	// Реверс-вход → мисс (как IRKT 01.10).
+	tr.OpenMeta("long", "IRKT", 100, 0.7, "ИИ-модуль", true, now)
+	// Реверс-вход → хит.
+	tr.OpenMeta("long", "VSEH", 100, 0.4, "отскок-уровень", true, now)
+
+	prices := map[string]float64{"SBER": 102.0, "IRKT": 98.0, "VSEH": 102.0}
+	tr.Refresh(prices, now.Add(time.Hour))
+
+	m := tr.Metrics()
+	if m.Total != 3 || m.Settled != 3 || m.Hits != 2 || m.Misses != 1 {
+		t.Fatalf("общие метрики неверны: %+v", m)
+	}
+	if m.RevTotal != 2 || m.RevSettled != 2 || m.RevHits != 1 || m.RevMisses != 1 {
+		t.Fatalf("метрики реверсов неверны: %+v", m)
+	}
+	if m.RevHitRate != 0.5 {
+		t.Fatalf("ожидали точность реверсов 0.5, получили %v", m.RevHitRate)
+	}
+	// Strat фиксируется в записи (через Peek — копию последних записей).
+	recs := tr.Peek(3)
+	if len(recs) != 3 {
+		t.Fatalf("ожидали 3 записи, получили %d", len(recs))
+	}
+	byTicker := map[string]SignalRecord{}
+	for _, r := range recs {
+		byTicker[r.Ticker] = r
+	}
+	if r := byTicker["IRKT"]; !r.Rev || r.Strat != "ИИ-модуль" {
+		t.Fatalf("реверс-метка/стратегия IRKT потерялись: %+v", r)
+	}
+	if r := byTicker["SBER"]; r.Rev {
+		t.Fatalf("обычный вход не должен помечаться реверсом: %+v", r)
+	}
+}

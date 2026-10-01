@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — ИИ-модуль</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="/assets/custom.css?v=29">
 </head>
 <body class="bg-body-tertiary sidebar-on">
@@ -31,6 +32,7 @@
         <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
         <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
         <a class="btn btn-light btn-sm fw-semibold" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-forecast"><i class="bi bi-activity me-1"></i>ИИ-прогноз</a>
         <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
       </div>
     </div>
@@ -97,7 +99,7 @@
 <script src="/assets/ai_forecast.js?v=36"></script>
 <script>
 // Общий сайдбар: на этой странице нет якорей-разделов, поэтому убираем их из списка
-// (динамическая навигация #sidebarNav/#canvasNav), оставляя ссылки Аналитика/Документация/ИИ-модуль.
+// (динамическая навигация #sidebarNav/#canvasNav), оставляя ссылки Аналитика/ИИ-модуль/ИИ-прогноз/Документация.
 document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));

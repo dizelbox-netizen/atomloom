@@ -48,7 +48,7 @@ func TestResolveDataSource(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			src, _ := resolveDataSource(c.mode, c.br, fallback)
+			src, _ := resolveDataSource(c.mode, c.br, fallback, "")
 			if c.nilSrc {
 				if src != nil {
 					t.Fatalf("ожидали nil источник, получили %T", src)

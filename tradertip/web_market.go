@@ -433,13 +433,17 @@ func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now ti
 	}
 
 	if isBuy {
+		// Зеркало «раннего входа по ИИ» (decide, AIEarlyEntry): какие гейты снимаются
+		// сильным BUY ИИ-модуля (уверенность ≥0.9), чтобы таблица не обещала блокировку,
+		// которую движок на самом деле пропустит.
+		aiEarly := cfg.AIEarlyEntry > 0 && q.Strategy == strategy.AIStrategyName && q.AIStrongBuy
 		if q.Score <= 0 {
 			block("сила сигнала", fmt.Sprintf("балл композита %.2f ≤ 0 — рекомендация без силы входа", q.Score))
 		}
-		if cfg.AvoidSideways && q.Regime == "боковик" {
+		if cfg.AvoidSideways && q.Regime == "боковик" && !aiEarly {
 			block("боковик", "рынок в боковике — направленности нет (--avoid-sideways)")
 		}
-		if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore {
+		if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore && !aiEarly {
 			block("боковик", fmt.Sprintf("балл %.2f ниже повышенного порога %.2f (--range-min-score)", q.Score, cfg.RangeMinScore))
 		}
 		if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
@@ -448,7 +452,7 @@ func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now ti
 		if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore {
 			block("min-score", fmt.Sprintf("балл %.2f < порога входа %.2f (--min-score)", q.Score, cfg.MinEntryScore))
 		}
-		if cfg.ContradictThr > 0 {
+		if cfg.ContradictThr > 0 && !aiEarly {
 			if opp := strongestOpposite(q, true); opp >= cfg.ContradictThr {
 				block("конфликт", fmt.Sprintf("стратегии набора дают противоположный сигнал |балл| %.2f ≥ %.2f (--conflict-thr)", opp, cfg.ContradictThr))
 			}
@@ -456,19 +460,19 @@ func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now ti
 		if cfg.BlockedTickers[q.Ticker] || (eng.ad != nil && eng.ad.blocked(q.Ticker)) {
 			block("блокировка тикера", "тикер заблокирован как устойчиво убыточный")
 		}
-		if cfg.TrendBars > 0 && !q.TrendOK {
+		if cfg.TrendBars > 0 && !q.TrendOK && !aiEarly {
 			block("тренд-фильтр", fmt.Sprintf("цена ниже SMA(%d) — «падающий нож» (--trend-filter)", cfg.TrendBars))
 		}
-		if cfg.HTFBars > 0 && !q.HTFOK {
+		if cfg.HTFBars > 0 && !q.HTFOK && !aiEarly {
 			block("HTF", "старший таймфрейм не восходящий (--htf-filter)")
 		}
-		if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" {
+		if cfg.MomentumGate && !q.MomUp && q.Strategy != "моментум" && !aiEarly {
 			block("моментум-гейт", "бычья структура не подтверждена")
 		}
 		if cfg.BreadthMin > 0 && !marketUp {
 			block("широта", fmt.Sprintf("рыночная широта %.0f%% < %.0f%% — risk-off (--breadth-min)", marketBreadthUP(quotes), cfg.BreadthMin*100))
 		}
-		if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin {
+		if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin && !aiEarly {
 			block("RVOL", fmt.Sprintf("RVOL %.2f ниже порога %.2f (--rvol)", q.RVOL, cfg.RVOLMin))
 		}
 		if cfg.KnifePct > 0 && q.DropPct <= -cfg.KnifePct {

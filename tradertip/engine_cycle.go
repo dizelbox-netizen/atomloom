@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 	"tradertip/internal/model"
@@ -46,10 +47,67 @@ func sortActionsForExecution(acts []Action, pos map[string]int) {
 	})
 }
 
+// quoteJumpAdaptCycles — сколько ЦИКЛОВ ПОДРЯД котировка должна оставаться «фантомной»,
+// чтобы движок принял новый уровень цены (сплит/легитимный гэп): иначе защита заперла бы
+// торговлю тикером навсегда после односторонней коррекции данных. При интервале ~60с
+// 3 цикла ≈ 3 минуты задержки на принятие легитимного нового уровня.
+const quoteJumpAdaptCycles = 3
+
+// sanityQuotes — гард «фантомных» котировок (EngineConfig.QuoteJumpPct): цена, отличающаяся
+// от последней валидной больше порога, считается битой (glitch источника/смешение
+// пре- и пост-сплит цен в данных). Инциденты сентября 2026: KMAZ выход 0.10₽ при входе
+// 53.5₽ (−99.8% = −27.8k₽), PHOR и LKOH −49% (−10.3k₽) — фантомные убытки из-за плохих
+// котировок. Поведение для битой котировки: Price подменяется последней валидной
+// (решения и исполнения идут по валидной цене), SanityBad=true — decide() не откроет
+// новых входов. Если бита длится quoteJumpAdaptCycles циклов подряд — новый уровень
+// ПРИНИМАЕТСЯ (иначе сплит запер бы тикер навсегда).
+func (e *Engine) sanityQuotes(quotes []Quote) {
+	if e.cfg.QuoteJumpPct <= 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := range quotes {
+		q := &quotes[i]
+		if q.Price <= 0 {
+			continue
+		}
+		prev := e.prevPrice[q.Ticker]
+		if prev <= 0 {
+			continue // первой валидной цены ещё нет — запоминаем как есть
+		}
+		jump := q.Price/prev - 1
+		if jump < 0 {
+			jump = -jump
+		}
+		if jump <= e.cfg.QuoteJumpPct {
+			e.sanityFails[q.Ticker] = 0 // цена вернулась в норму
+			continue
+		}
+		e.sanityFails[q.Ticker]++
+		n := e.sanityFails[q.Ticker]
+		if n > quoteJumpAdaptCycles {
+			// Устойчивый новый уровень: принимаем (сплит/реальный гэп), снимаем бэд-марку.
+			log.Printf("[quote-гард] %s: %.2f₽ стабильно отличается от %.2f₽ %d циклов — принимаю новый уровень (сплит/гэп)",
+				q.Ticker, q.Price, prev, n-1)
+			delete(e.sanityFails, q.Ticker)
+			continue
+		}
+		log.Printf("[engine] %s: фантомная котировка %.2f₽ (последняя валидная %.2f₽, гэп %.0f%%) — цикл решаю по последней валидной цене, входы заблокированы",
+			q.Ticker, q.Price, prev, jump*100)
+		q.Price = prev // решения и исполнения — по последней валидной цене
+		q.SanityBad = true
+	}
+}
+
 func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
-	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440)
+	cycleStart := time.Now() // для длительности цикла в сайдбаре TUI
+	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440)
+	// Гард фантомных котировок ДО использования цен: битая свеча источника (глюк/сплит)
+	// не должна ни исполняться, ни двигать стопы/оценку позиций.
+	e.sanityQuotes(quotes)
 	// Сначала обновляем статусы и применяем новые филлы, затем читаем позиции.
 	// Иначе reconcile уже подтянул филл из брокера, а refreshWorking применил его
 	// к леджеру второй раз.
@@ -93,8 +151,8 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		e.prevTrendOK[q.Ticker] = q.TrendOK
 		e.prevHTFOK[q.Ticker] = q.HTFOK
 		e.prevHTFDown[q.Ticker] = q.HTFDown
-		if q.Price > 0 {
-			e.prevPrice[q.Ticker] = q.Price // последняя известная рыночная цена
+		if q.Price > 0 && !q.SanityBad {
+			e.prevPrice[q.Ticker] = q.Price // последняя известная ВАЛИДНАЯ цена (фантомные не запоминаем)
 		}
 	}
 	e.mu.Unlock()
@@ -332,7 +390,14 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		}
 		e.mu.Unlock()
 	}
-	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk)
+	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk, e.gateCtx)
+	// Ребаланс-гистерезис: не подрезаем позицию, которую САМИ только что наращивали
+	// (VSEH 01.10: докупка 1043 шт, через 40 секунд собственный ребаланс срезал
+	// 455 — чистый churn на издержках; сетапу нужна пауза, чтобы проявиться).
+	// Защитные выходы/стопы не трогаются — фильтр только «ребаланс»-действий.
+	if e.cfg.RebalanceQuiet > 0 {
+		acts = e.filterFreshRebalance(acts, now)
+	}
 	e.mu.Lock()
 	e.scaled = scaled
 	e.winPeak = winPk
@@ -448,6 +513,16 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					continue
 				}
 			}
+			// Дневной лимит НОВЫХ входов (--max-entries-day): сентябрь 2026 — 46 сделок
+			// в день при PF 0.31; комиссии 20k₽/мес съедали 12% от оборота. Лимит режет
+			// «шумовые» входы и издержки. Защитные выходы/стопы не трогаются. 0 — выкл.
+			if e.entryQuotaExhausted(now) {
+				if !marketClosed {
+					log.Printf("[engine] пропуск %s %s: дневной лимит новых входов исчерпан (%d/%d)",
+						a.Ticker, arrow(a.IsBuy), e.entryCount, e.cfg.MaxEntriesDay)
+				}
+				continue
+			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
 			// вне зоны запрета перед закрытием.
 			if e.iday != nil {
@@ -532,6 +607,16 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			e.mu.Lock()
 			e.aiDriven[a.Ticker] = a.AIDriven
 			e.aiTarget[a.Ticker] = a.AITarget
+			e.seedAIEntryStop(*a) // под e.mu: пишет в e.stops
+			e.mu.Unlock()
+		}
+		// Метка реверс-входа для forward-метрик сигналов (и лонг, и шорт): applyFill
+		// (recordEntrySignal) читает её под тем же мьютексом. Пишем ТОЛЬКО на новых
+		// входах — защитные выходы метку не сбрасывают (иначе заявка входа, зависшая
+		// до следующего цикла, потеряла бы признак реверса).
+		if isLongEntry {
+			e.mu.Lock()
+			e.prevRev[a.Ticker] = a.Rev
 			e.mu.Unlock()
 		}
 		if e.isManual() {
@@ -582,6 +667,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				}
 				entryFree += lastEntryReserve
 				log.Printf("[engine] %v", err)
+			} else if isLongEntry && e.cfg.MaxEntriesDay > 0 {
+				// Заявка нового входа успешно размещена — учитываем в дневном лимите.
+				e.mu.Lock()
+				e.entryCount++
+				e.mu.Unlock()
 			}
 		}
 	}
@@ -593,12 +683,108 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	if e.forecastBuf != nil {
 		e.forecastBuf.save() // буферные заявки ИИ-прогноза переживают рестарт
 	}
+	// Снимок для консольного сайдбара (OpenCode-TUI): капитал, позиции с живыми ценами,
+	// широта рынка, состояние gardов. Читается рендером TUI из другой горутины.
+	e.mu.Lock()
+	var conPosTotal float64
+	for t, lp := range e.ledger {
+		if px := priceBy[t]; px > 0 && lp.qty != 0 {
+			conPosTotal += px * float64(lp.qty)
+		}
+	}
+	errStreak := e.errStreak
+	phantoms := len(e.phantom)
+	sanity := len(e.sanityFails)
+	entriesToday := e.entryCount
+	e.mu.Unlock()
+	con := ConStats{At: now, Free: free, Total: conPosTotal + free, CycleDur: time.Since(cycleStart),
+		LastCycle: time.Now(), Entries: entriesToday, MaxEnries: e.cfg.MaxEntriesDay,
+		ErrStreak: errStreak, Phantoms: phantoms, SanityBlocks: sanity}
+	e.mu.Lock()
+	for t, lp := range e.ledger {
+		if lp.qty == 0 {
+			continue
+		}
+		con.PosTick = append(con.PosTick, t)
+		con.PosQty = append(con.PosQty, lp.qty)
+		con.PosAvg = append(con.PosAvg, lp.avg)
+		con.PosPx = append(con.PosPx, priceBy[t])
+	}
+	e.mu.Unlock()
+	// Широта рынка: доля бумаг рабочего списка выше своего тренда (TrendOK из baseQuote).
+	tok, tval := 0, 0
+	for i := range quotes {
+		if quotes[i].Price > 0 {
+			tval++
+			if quotes[i].TrendOK {
+				tok++
+			}
+		}
+	}
+	if tval > 0 {
+		con.TrendShare = float64(tok) / float64(tval)
+	}
+	e.setConsoleStats(func(s *ConStats) {
+		day := now.In(risk.MSK).Format("2006-01-02")
+		if s.Day != day {
+			s.Day = day
+			s.DayPnL, s.DayTrades, s.DayWins = 0, 0, 0
+		}
+		s.At = con.At
+		s.Free = con.Free
+		s.Total = con.Total
+		s.PosTick = con.PosTick
+		s.PosQty = con.PosQty
+		s.PosAvg = con.PosAvg
+		s.PosPx = con.PosPx
+		s.Entries = con.Entries
+		s.MaxEnries = con.MaxEnries
+		s.ErrStreak = con.ErrStreak
+		s.SanityBlocks = con.SanityBlocks
+		s.Phantoms = con.Phantoms
+		s.CycleDur = con.CycleDur
+		s.LastCycle = con.LastCycle
+		s.TrendShare = con.TrendShare
+	})
+}
+
+// entryQuotaExhausted — исчерпан ли дневной лимит НОВЫХ входов (--max-entries-day).
+// Счётчик (успешно размещённые заявки входа, engine_cycle.go::place) ведётся на
+// торговый день по МСК и сбрасывается на смене даты; выключен при MaxEntriesDay=0.
+func (e *Engine) entryQuotaExhausted(now time.Time) bool {
+	if e.cfg.MaxEntriesDay <= 0 {
+		return false
+	}
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	if dn != e.entryCountDay {
+		e.entryCountDay = dn
+		e.entryCount = 0
+	}
+	return e.entryCount >= e.cfg.MaxEntriesDay
 }
 
 // trailStops обновляет скользящий стоп-лосс по удерживаемым позициям: стоп берётся
 // из текущей волатильности (не теснее MinStopPct) и никогда не опускается ниже
 // прежнего значения — движется только вверх за ценой. Так прибыль «защёлкивается»,
 // а ложные стопы на малой 1-минутной волатильности отсекаются нижней границей.
+
+// seedAIEntryStop сеет собственный стоп ИИ-модуля как первичный якорь трейлинга
+// для ИИ-входа (--ai-entry-stop). Гейт глубины: стоп обязан быть НЕ мельче
+// min-stop-pct от входа — более мелкий ИИ-стоп (IRKT 01.10: −0.25% при минимуме
+// 1%) игнорируется, чтобы не выбивать позицию микрошагом цены. Поверх живого
+// стопа не пишем. Вызывается из Cycle под e.mu.
+func (e *Engine) seedAIEntryStop(a Action) {
+	if !e.cfg.AIEntryStop || !a.AIDriven || a.AIStop <= 0 || a.AIStop >= a.Price {
+		return
+	}
+	if e.stops[a.Ticker] != 0 {
+		return
+	}
+	if minPct := e.cfg.MinStopPct; minPct > 0 && a.AIStop > a.Price*(1-minPct) {
+		return
+	}
+	e.stops[a.Ticker] = a.AIStop
+}
 
 func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]float64) {
 	e.mu.Lock()
@@ -862,6 +1048,38 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 	return acts
 }
 
+// filterFreshRebalance откладывает ребаланс тикеров, в которые был недавний вход
+// (lastAdd/entryTime в пределах cfg.RebalanceQuiet): позиция только что выросла —
+// даем сетапу отработать. Возвращает отфильтрованный список действий.
+func (e *Engine) filterFreshRebalance(acts []Action, now time.Time) []Action {
+	if len(acts) == 0 {
+		return acts
+	}
+	out := acts[:0]
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range acts {
+		if !strings.Contains(a.Reason, "ребаланс") {
+			out = append(out, a)
+			continue
+		}
+		lp := e.ledger[a.Ticker]
+		start := time.Time{}
+		if lp != nil {
+			start = lp.entryTime
+			if lp.lastAdd.After(start) {
+				start = lp.lastAdd
+			}
+		}
+		if !start.IsZero() && now.Sub(start) < e.cfg.RebalanceQuiet {
+			debugf("[ребаланс] %s: позиция наращена %v назад — подрезка отложена (тишина %v)", a.Ticker, now.Sub(start).Round(time.Second), e.cfg.RebalanceQuiet)
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // timeStopExit дополняет список действий принудительным выходом из позиций, открытых
 // дольше cfg.TimeStop (time-stop). Читает entryTime из леджера (момент открытия последней
 // ноги); позиции с неизвестным временем входа (например унаследованные на реконсиле) не
@@ -902,11 +1120,51 @@ func (e *Engine) timeStopExit(now time.Time, pos map[string]int, quotes []Quote,
 		if closingShares[t] >= absQty {
 			continue
 		}
-		if !now.After(lp.entryTime.Add(e.cfg.TimeStop)) {
+		// Срок удержания считается от ПОСЛЕДНЕЙ ДОГРУППЫ (усреднения позиции): докупка
+		// начинает свой срок заново и не умирает через минуты после исполнения
+		// (ALRS 01.10: докупки 14:14/14:24 унаследовали вход 11:26 и были срезаны
+		// time-stop'ом в 14:26). Аналитике входа остаётся lp.entryTime.
+		holdStart := lp.entryTime
+		if lp.lastAdd.After(holdStart) {
+			holdStart = lp.lastAdd
+		}
+		if !now.After(holdStart.Add(e.cfg.TimeStop)) {
 			continue // ещё не вышел срок удержания
 		}
+		// «Доведение важнее time-stop»: time-stop — срез позиций БЕЗ хода, он не
+		// должен перебивать контроль прибыли и срезать ход в худшей точке плато
+		// (ALRS 01.10: контроль по пику держал позицию с откатом в пределах
+		// колебаний, time-stop на 3-м часу закрыл её в −0.23%, включая докупки,
+		// унаследовавшие время входа). Пропускаем позиции: (а) под контролем
+		// прибыли (winPeak>0 — трейлинг сам продаст при откате от пика), (б)
+		// прибыльных после издержек (их к закрытию заберёт фиксация прибыли).
+		// Позиция в минусе без контроля режется как раньше.
+		if wp, ok := e.winPeak[t]; ok && wp > 0 {
+			if debugEnabled {
+				debugf("[time-stop] %s: срок удержания %v превышен, но позиция под контролем прибыли (пик %.2f) — time-stop пропущен", t, now.Sub(holdStart).Round(time.Minute), wp)
+			}
+			continue
+		}
+		price, avg := 0.0, lp.avg
+		for _, q := range quotes {
+			if q.Ticker == t && q.Price > 0 {
+				price = q.Price
+				break
+			}
+		}
+		hurdle := 1 + 2*(e.cost.CommissionPct+e.cost.SpreadPct+e.cost.SlippagePct)
+		if hurdle < 1.001 {
+			hurdle = 1.001
+		}
+		if price > 0 && avg > 0 &&
+			((lp.qty > 0 && price > avg*hurdle) || (lp.qty < 0 && price < avg/hurdle)) {
+			if debugEnabled {
+				debugf("[time-stop] %s: срок удержания %v превышен, но позиция в прибыли после издержек — time-stop пропущен", t, now.Sub(holdStart).Round(time.Minute))
+			}
+			continue
+		}
 		remaining := absQty - closingShares[t]
-		hold := now.Sub(lp.entryTime).Round(time.Minute)
+		hold := now.Sub(holdStart).Round(time.Minute)
 		if lp.qty < 0 {
 			debugf("[time-stop] %s: время удержания %v превышено — покрываю шорт %d шт", t, hold, remaining)
 			acts = append(acts, Action{Ticker: t, IsBuy: true, Cover: true, Short: true,
@@ -925,6 +1183,16 @@ func (e *Engine) timeStopExit(now time.Time, pos map[string]int, quotes []Quote,
 // при короткой позиции — это покрытие шорта, а не новый лонг.
 func isNewEntry(a Action, held int) bool {
 	return (a.IsBuy && !a.Short && held == 0) || (a.Short && !a.IsBuy && held == 0)
+}
+
+// heldShares — текущее количество бумаг тикера по леджеру (0 — позиции нет).
+func (e *Engine) heldShares(ticker string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if lp := e.ledger[ticker]; lp != nil {
+		return lp.qty
+	}
+	return 0
 }
 
 // inverseVolFactor — множитель риск-парити из Composer: низковолатильным бумагам
@@ -970,7 +1238,18 @@ func capEntryToRisk(e *Engine, a *Action, deposit float64) {
 		}
 	}
 	if limit > 0 {
-		if maxShares := int(deposit * limit / a.Price); a.Shares > maxShares {
+		maxVal := deposit * limit
+		// Лимит доли — на ИТОГОВУЮ позицию, а не на одну заявку: докупка сверх уже
+		// открытой позиции не должна выводить её за лимит (VSEH 01.10: вход №1 2.4% +
+		// докупка, откалиброванная на полный лимит, = 7.7% → на следующем цикле
+		// собственный же ребаланс срезал избыток — пинг-понг «купил→продал»).
+		if held := e.heldShares(a.Ticker); held > 0 && a.IsBuy && !a.Short {
+			maxVal -= float64(held) * a.Price
+		}
+		if maxVal < 0 {
+			maxVal = 0
+		}
+		if maxShares := int(maxVal / a.Price); a.Shares > maxShares {
 			a.Shares = maxShares
 		}
 	}
@@ -1064,6 +1343,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 			} else if e.cfg.RangeFactor < 1 {
 				shares = int(float64(shares) * e.cfg.RangeFactor)
 			}
+		}
+		// Ранний вход по сильному сигналу ИИ-модуля (Action.AIEarly): вход разрешён
+		// гейтами на уверенности ИИ до подтверждения трендом/объёмом — платим за это
+		// урезанным размером (см. EngineConfig.AIEarlyEntry; SBER 01.10 10:57).
+		if a.AIEarly && e.cfg.AIEarlyEntry > 0 && e.cfg.AIEarlyEntry < 1 {
+			shares = int(float64(shares) * e.cfg.AIEarlyEntry)
 		}
 		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
 		if e.ad != nil {
@@ -1273,6 +1558,10 @@ func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
 			// Фильтры входа — те же, что фиксируются в сделке при открытии позиции.
 			Rvol: q.RVOL, DropPct: q.DropPct,
 			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
+			// Контекст защитных отклонений — тот же, что фиксируется в сделке.
+			GatePeak:  gateCtxFloat(e.gateCtx, q.Ticker, "peak"),
+			GateKnife: gateCtxFloat(e.gateCtx, q.Ticker, "knife"),
+			GateWall:  gateCtxFloat(e.gateCtx, q.Ticker, "wall"),
 			// Сила каждой стратегии — сеть учится, какие стратегии прибыльны.
 			Strats: q.Strats,
 		}
@@ -1342,10 +1631,12 @@ func historyFrom(now time.Time, interval, daysBack int) time.Time {
 
 // fetchAllQuotes параллельно грузит свечи по всем бумагам и считает Quote для каждой.
 // useMTF — дополнительно догружать три таймфрейма (дневной/15м/5м) для трёхшагового
-// «пробоя-ретеста» (breakout.EvaluateMTF); в этом случае дневную выборку берём из
+// «пробой-ретеста» (breakout.EvaluateMTF); в этом случае дневную выборку берём из
 // MTF-пути, чтобы не качать 1440 дважды при активном старшем ТФ.
+// h1Bars > 0 — дополнительно догружать ЧАСОВЫЕ свечи (MTF-H1, фильтр «чёткого»
+// тренда по EMA на часовом ТФ): 30 календарных дней ≈ 300 часовых баров.
 func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars int, minStopPct float64, useMTF bool) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := historyFrom(time.Now(), interval, daysBack)
@@ -1381,7 +1672,20 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 				return
 			}
 			var htfCloses []float64
+			var h1Closes []float64
 			var mtf strategy.MTFCandles
+			if h1Bars > 0 {
+				// Часовой ТФ: при рабочем интервале 60м свечи уже часовые — не качаем
+				// повторно; иначе догружаем 60м за ~30 дней (EMA(200) + запас на наклон).
+				switch {
+				case interval == 60:
+					h1Closes = hourlyCloses(candles)
+				case interval < 60:
+					if h1, herr := src.Candles(ctx, s.Ticker, 60, time.Now().AddDate(0, 0, -30), time.Now()); herr == nil {
+						h1Closes = hourlyCloses(h1)
+					}
+				}
+			}
 			if needDaily {
 				if daily, derr := src.Candles(ctx, s.Ticker, 1440, dFrom, time.Now()); derr == nil {
 					if useHTF {
@@ -1400,7 +1704,7 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 					mtf.M5 = toStrategyCandles(m5)
 				}
 			}
-			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, minStopPct, mtf)
+			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, h1Bars, h1Closes, minStopPct, mtf)
 		}(i, s)
 	}
 	wg.Wait()
@@ -1444,6 +1748,18 @@ func breakoutWindow(now time.Time) bool {
 
 // mtfDailyCloses возвращает закрытия дневных свечей — для старшего ТФ-фильтра,
 // когда дневная выборка уже загружена.
+// hourlyCloses — закрытия часовых свечей для MTF-H1 (EMA/наклон). Текущий
+// незавершённый часовой бар включаем: перекос репейнта в пределах часа несравним
+// с дневным (там бар «зреет» весь день), а прочие внутридневные данные (M5/M15)
+// обрабатываются так же.
+func hourlyCloses(h1 []moex.Candle) []float64 {
+	out := make([]float64, 0, len(h1))
+	for _, c := range h1 {
+		out = append(out, c.Close)
+	}
+	return out
+}
+
 func mtfDailyCloses(daily []moex.Candle) []float64 {
 	return mtfDailyClosesAt(daily, time.Now())
 }
@@ -1476,7 +1792,13 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 			return
 		default:
 		}
+		// Спиннер в стиле OpenAI (Codex CLI): на время цикла движка рисуем `⠙ Анализ
+		// рынка…`, по завершении — dim-итог «готово за N с». Лог-строки цикла не
+		// ломают анимацию: oaiWriter стирает спиннер перед каждой строкой лога.
+		started := time.Now()
+		sp := oaiStartSpinner("анализ рынка")
 		e.Cycle(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+		sp.Stop(fmt.Sprintf("● анализ рынка — готово за %.1fs", time.Since(started).Seconds()))
 		select {
 		case <-ctx.Done():
 			log.Printf("[engine] остановка")

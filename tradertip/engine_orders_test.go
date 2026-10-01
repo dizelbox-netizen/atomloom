@@ -477,6 +477,61 @@ func TestDedupeSellSkipsIfReplacementFilled(t *testing.T) {
 	}
 }
 
+// TestDedupeSellReplacesStaleHighSell — стоп-выход не должен глотаться висящей
+// продажей, ждущей цену заметно выше рынка (AKRN 30.09: защитная заявка +1.8%,
+// потерявшая после рестарта признак Protect, «покрывала» позицию и блокировала
+// стоп-лосс весь день → закрытие на гэпе открытия с −3% вместо −1…−2%).
+// Такая заявка снимается, и выход исполняется по актуальной цене; продажа в пределах
+// порога (микродрейф стопа) продолжает считаться покрывающей — без отмен-чирканья.
+func TestDedupeSellReplacesStaleHighSell(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.applyFill("AKRN", true, 4, 17420, 0, "вход", "", nil, time.Now(), false)
+	addWorking(eng, "p1", "AKRN", false, 4, 17733.56)                    // висящая продажа +1.8%
+	act := Action{Ticker: "AKRN", IsBuy: false, Shares: 4, Price: 17110} // стоп −1.8%
+	skip, note := eng.dedupeWorking(&act, 4)
+	if skip {
+		t.Fatalf("стоп-выход не должен глотаться продажей выше рынка, note=%q", note)
+	}
+	if fb.cancels != 1 {
+		t.Fatalf("висящая заявка выше рынка должна быть отменена, cancels=%d", fb.cancels)
+	}
+	if act.Shares != 4 {
+		t.Fatalf("объём выхода не должен меняться при полной позиции, got %d", act.Shares)
+	}
+	// Порог: продажа чуть выше выхода считается покрывающей — без отмен.
+	fb2 := &fakeBroker{}
+	eng2 := NewEngine(EngineConfig{}, fb2, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.applyFill("AKRN", true, 4, 17420, 0, "вход", "", nil, time.Now(), false)
+	addWorking(eng2, "p2", "AKRN", false, 4, 17120) // +0.06% выше выхода — в пределах порога
+	act2 := Action{Ticker: "AKRN", IsBuy: false, Shares: 4, Price: 17110}
+	if skip, _ := eng2.dedupeWorking(&act2, 4); !skip {
+		t.Fatal("продажа в пределах порога считается покрывающей — замены не нужно")
+	}
+	if fb2.cancels != 0 {
+		t.Fatalf("в пределах порога отмен быть не должно, cancels=%d", fb2.cancels)
+	}
+	// Если старая заявка исполнилась прямо перед отменой — новая продажа не нужна.
+	br := &filledOnCancelBroker{}
+	eng3 := NewEngine(EngineConfig{}, br, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng3.applyFill("AKRN", true, 4, 17420, 0, "вход", "", nil, time.Now(), false)
+	addWorking(eng3, "p3", "AKRN", false, 4, 17733.56)
+	eng3.mu.Lock()
+	for _, p := range eng3.pending {
+		if p.ID == "p3" {
+			p.OrderID = "bx-p1"
+		}
+	}
+	eng3.mu.Unlock()
+	act3 := Action{Ticker: "AKRN", IsBuy: false, Shares: 4, Price: 17110}
+	if skip, note := eng3.dedupeWorking(&act3, 4); !skip {
+		t.Fatalf("если позиция закрылась при отмене — новая продажа не нужна, note=%q", note)
+	}
+	if br.sells != 0 {
+		t.Fatalf("новая продажа не должна уходить брокеру, sells=%d", br.sells)
+	}
+}
+
 // TestDedupeBuyPartialReplaceUsesRemaining проверяет, что замена частично
 // исполненной покупки уменьшает новый объем на уже исполненную часть.
 func TestDedupeBuyPartialReplaceUsesRemaining(t *testing.T) {

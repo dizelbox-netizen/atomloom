@@ -49,6 +49,13 @@ type Trade struct {
 	EntryTrendOK bool    `json:"entryTrendOK,omitempty"` // тренд-фильтр разрешал новый лонг
 	EntryHTFOK   bool    `json:"entryHTFOK,omitempty"`   // старший ТФ восходящий (разрешал лонг)
 	EntryHTFDown bool    `json:"entryHTFDown,omitempty"` // старший ТФ нисходящий (разрешал шорт)
+	// Контекст защитных отклонений перед входом (gateCounts, окно 10 минут): сколько
+	// циклов каждый класс гейтов блокировал вход по тикеру прямо перед рекомендацией.
+	// Идут в самообучаемую модель — она учится, что «горячий» контекст = слабый сетап
+	// (IRKT 01.10: 3 отклонения фильтра-пика подряд → вход → стоп −1.3% за 11 минут).
+	EntryGatePeak  int `json:"entryGatePeak,omitempty"`  // страж «пика» (покупка вершины)
+	EntryGateKnife int `json:"entryGateKnife,omitempty"` // стражи «ножа» (падение/разогрев)
+	EntryGateWall  int `json:"entryGateWall,omitempty"`  // прочие защиты (боковик/широта/композит/RVOL/…)
 	// EntryStrats — сила каждой стратегии набора на момент ВХОДА (вход модели),
 	// порядок strategy.defaultOrder. EntryStrategy — имя сильнейшей сработавшей
 	// стратегии на входе (для аналитики по стратегиям).

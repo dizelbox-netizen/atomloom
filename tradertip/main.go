@@ -24,12 +24,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,7 @@ import (
 	"tradertip/internal/aistrat"
 	"tradertip/internal/backtest"
 	"tradertip/internal/broker"
+	"tradertip/internal/console"
 	"tradertip/internal/datacenter"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
@@ -48,24 +51,25 @@ import (
 )
 
 const (
-	// ANSI-цвета для сигналов и цветной таблицы стартовой конфигурации.
-	colorGreen   = "\033[32m"
-	colorRed     = "\033[31m"
-	colorYellow  = "\033[33m"
-	colorBlue    = "\033[34m"
-	colorMagenta = "\033[35m"
-	colorCyan    = "\033[36m"
-	colorDim     = "\033[2m"
-	colorBold    = "\033[1m"
-	colorReset   = "\033[0m"
+	// ANSI-цвета для сигналов и стартовой конфигурации — единая палитра OpenCode
+	// из пакета internal/console (256 цветов: приглушённые серые + бронзовый акцент).
+	colorGreen   = console.Green
+	colorRed     = console.Red
+	colorYellow  = console.Yellow
+	colorBlue    = "\033[38;5;110m"
+	colorMagenta = "\033[38;5;176m"
+	colorCyan    = console.Cyan
+	colorDim     = console.Faint
+	colorBold    = console.Bold
+	colorReset   = console.Reset
 
-	// Палитра в стиле Claude Code: приглушённая, для карточек стартовой конфигурации.
-	colorMuted  = "\033[90m" // тусклый серый текст (метки, пути)
-	colorText   = "\033[37m" // основной текст значений
-	colorAccent = "\033[36m" // акцент (заголовки секций)
-	colorGood   = "\033[32m" // включено/позитивно
-	colorWarn   = "\033[33m" // частично/предупреждение
-	colorBad    = "\033[31m" // критично
+	// Семантические (карточки стартовой конфигурации, метки, статусы).
+	colorMuted  = console.Muted  // тусклый серый текст (метки, пути)
+	colorText   = console.Text   // основной текст значений
+	colorAccent = console.Accent // акцент (заголовки секций, бренд-бар)
+	colorGood   = console.Green  // включено/позитивно
+	colorWarn   = console.Yellow // частично/предупреждение
+	colorBad    = console.Red    // критично
 )
 
 // cfgRow — строка цветной таблицы параметров запуска: метка, значение и ANSI-цвет значения
@@ -89,28 +93,16 @@ func cfgBool(on bool) string {
 // с выравниванием по самой длинной метке. Значения раскрашены приглушённо (зелёный —
 // включено, серый — выключено/пути, жёлтый — частично/предупреждение, обычный — числа).
 func printCfg(title string, rows []cfgRow) {
-	w := 0
-	for i := range rows {
-		if l := len(rows[i].label); l > w {
-			w = l
-		}
-	}
-	fmt.Printf("  %s┌%s %s%s%s\n", colorDim, colorReset, colorAccent, title, colorReset)
+	kvs := make([]console.KVRow, 0, len(rows))
 	for i := range rows {
 		r := rows[i]
 		col := r.color
 		if col != "" && !strings.HasPrefix(col, "\033") {
 			col = clr(col) // семантическое имя ("good"/"muted"/…) → ANSI
 		}
-		if col == "" {
-			col = colorText
-		}
-		fmt.Printf("  %s│%s  %s%-*s%s  %s%s%s\n",
-			colorDim, colorReset,
-			colorBold, w, r.label, colorReset,
-			col, r.val, colorReset)
+		kvs = append(kvs, console.KVRow{Key: r.label, Val: r.val, Color: col})
 	}
-	fmt.Printf("  %s└%s\n", colorDim, colorReset)
+	console.Card(title, kvs)
 }
 
 // onColor — приглушённая раскраска значения по условию: включено — зелёный, иначе серый.
@@ -123,6 +115,39 @@ func onColor(on bool) string {
 
 // clr — сокращение для семантических имён цвета карточки конфигурации: "good"|"warn"|
 // "bad"|"muted"|"accent" → ANSI-код (иначе — обычный текст).
+// pctColor — цвет числового процента по знаку (значение уже в процентах).
+func pctColor(v float64) string {
+	switch {
+	case v > 0:
+		return console.Green
+	case v < 0:
+		return console.Red
+	}
+	return colorMuted
+}
+
+// warnIfPos — цвет значения, где любое положительное — плохо (проценты слива).
+func warnIfPos(v float64) string {
+	if v > 50 {
+		return console.Red
+	}
+	if v > 0 {
+		return console.Yellow
+	}
+	return console.Green
+}
+
+// posNegColor — цвет доли «X из Y» (доля положительных окон).
+func posNegColor(x, y float64) string {
+	if y > 0 && x/y >= 0.75 {
+		return console.Green
+	}
+	if y > 0 && x/y >= 0.5 {
+		return console.Yellow
+	}
+	return console.Red
+}
+
 func clr(name string) string {
 	switch name {
 	case "good":
@@ -153,7 +178,8 @@ func main() {
 	portfolioPath := flag.String("portfolio", "", "путь к файлу локального хранилища портфеля и депозита (пусто → data/<аккаунт>/portfolio.json)")
 
 	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
-	dataSource := flag.String("data-source", "auto", "источник рыночных данных (свечи для индикаторов): moex | tinkoff | auto (по умолч. auto: Т-Инвестиции на реальном счёте, иначе MOEX)")
+	dataSource := flag.String("data-source", "auto", "источник рыночных данных (свечи для индикаторов): moex | tinkoff | raw | auto (по умолч. auto: Т-Инвестиции на реальном счёте, иначе MOEX; raw — локальные бары ИИ-модуля из --raw-dir, офлайн-бэктесты)")
+	rawDir := flag.String("raw-dir", "ai_strategy_data/raw", "каталог локального хранилища 1-минутных баров ИИ-модуля для --data-source raw")
 	token := flag.String("token", "", "API-токен Т-Инвестиций (приоритет над файлом)")
 	tokenFile := flag.String("token-file", "token", "путь к локальному файлу с API-токеном Т-Инвестиций")
 	account := flag.String("account", "", "идентификатор счёта Т-Инвестиций (пусто → авто-выбор/новый в песочнице)")
@@ -217,8 +243,20 @@ func main() {
 	rangeGuard := flag.Bool("range-guard", true, "в режиме «боковик» резать размер входа и требовать выше порог балла")
 	rangeFactor := flag.Float64("range-factor", 0.4, "множитель размера входа в режиме «боковик» (0.4 = 40 %); 0 — не входить вовсе")
 	rangeMinScore := flag.Float64("range-min-score", 0.50, "повышенный порог балла композита для входа в режиме «боковик» (0 — не повышать)")
+	aiEarlyEntry := flag.Float64("ai-early-entry", 0.5, "ранний вход «перед ростом» по сильному сигналу ИИ-модуля — доля размера (0.5 = 50 %; 0 — выключено): когда победитель набора — «ИИ-модуль» с BUY уверенности ≥0.9, вход проходит гейты боковика (--avoid-sideways/--range-guard), конфликт-вето (--conflict-thr), тренд/HTF-фильтры, моментум-гейт, RVOL/«слабый вход» и утренний гейт — рост часто начинается до подтверждения трендом/объёмом (SBER 01.10: ИИ BUY 100% в 10:57 при 273.89 в боковике → +1.1% к 11:59, движок не вошёл). Только НОВЫЕ входы: докупки в позицию не байпасят гейты (усреднение по ai-early запрещено — VSEH 01.10). Жёсткие защиты остаются (композит-гейт, нож/пик, кап-vol, широта, копеечные/фантомные котировки, дедлайн, cooldown, вето реверса ИИ-прогноза --ai-early-rev-veto, минимальный объём --ai-early-min-rvol); шорты не затрагиваются. Продажа «после роста» — обычные цели/тейки движка")
+	aiEarlyMinRvol := flag.Float64("ai-early-min-rvol", 0.8, "минимальный RVOL для раннего входа по ИИ (0.8; 0 — полное снятие требования объёма): ai-early снимает RVOLMin, но вход вовсе без объёма в затухающий ход — сигнал слабости (VSEH 01.10: докупка при RVOL 0.73 → −0.6% за 5 минут, стоп −0.98%)")
+	revMinRvol := flag.Float64("rev-min-rvol", 0.5, "минимальный RVOL для реверс-входов «ИИ-прогноз» (0.5; 0 — без ограничения): реверс-фильтр снимает RVOL-гейт целиком, но «сухое дно» при падающем ходе — не отскок, а перекат ножа (IRKT 01.10: реверс-вход при RVOL 0.17 → стоп −1.3% за 11 минут)")
+	aiEntryStop := flag.Bool("ai-entry-stop", false, "ставить ИИ-входам первичный стоп-якорь от собственного стопа ИИ-модуля (--ai-entry-stop): стоп ИИ применяется, только если он не мельче min-stop-pct от входа — более мелкий ИИ-стоп (IRKT: −0.25%) игнорируется, чтобы не выбивать позицию микрошагом")
+	aiGateVeto := flag.Int("ai-gate-veto", 3, "вето «горячего защитного контекста» для входов по ИИ-модулю: если прямо перед сигналом защитные гейты отклоняли вход ≥ N раз за окно 10 минут (фильтр-пик, нож, «сухой» вход, боковик, широта и др.) — сетап слабый, ИИ-сигнал игнорируется (IRKT 01.10: 3 цикла [фильтр-пик] подряд перед покупкой → стоп −1.3% за 11 минут). Контекст также пишется в признаки сделки (entryGate*) и учитывается моделью; 0 — выключено")
+	aiEarlyRevVeto := flag.Float64("ai-early-rev-veto", 0.35, "вето раннего входа по ИИ против разворота shape-прогноза (0.35; 0 — выкл): ai-early обходит конфликт-вето, но если стратегия «ИИ-прогноз» уже сигнализирует ПРОТИВ направления с силой ≥ порога (откат от внутридневного пика после роста), ранний вход блокируется — не покупаем против прогноза разворота собственной нейросети (ALRS 01.10: докупки 14:14/14:24 шли при реверсе −0.36 после пика 18.54 и были срезаны time-stop'ом 10 минут спустя)")
 	sidewaysTrendVeto := flag.Bool("sideways-trend-veto", true, "в режиме «боковик» не открывать входы ТРЕНДОВЫХ стратегий (моментум/объёмы/фибоначчи/пробой-ретест/пивот/отскок-тренд): во флэте они дают ложные пробои; контртрендовые (отскок-уровень, ложный-пробой, канал, паттерны) остаются")
 	lastEntryMinute := flag.Int("last-entry", 1080, "дедлайн НОВЫХ входов — минуты от 0:00 МСК (930 = 15:30); после него новые лонг/шорт не открываются, чтобы не уходить «жёстким резом» к закрытию (по умолчанию 1080 = 18:00 МСК — вечерние входы систематически убыточны; 0 — выключено)")
+	noEntryFirst := flag.Int("no-entry-first", 60, "утренний гейт: НЕ открывать новые входы первые N минут основной сессии (10:00 МСК + N) — входы на открытии систематически убыточны (сентябрь 2026: 10:00–10:30 = −47k₽ на 197 сделках, win 36%); выходы/стопы не затрагиваются; 0 — выключено")
+	minPrice := flag.Float64("min-price", 1.0, "минимальная цена бумаги (₽) для НОВЫХ входов: у копеечных акций спред и комиссия в процентах цены огромны, а котировки чаще искажаются (сентябрь 2026: бумаги <2.5₽ дали −34k₽ на 130 сделках); 0 — выключено")
+	panicStop := flag.Float64("panic-stop", 0.02, "«панический стоп» — жёсткий кэп убытка позиции, доля цены (0.02 = 2%): при превышении немедленный РЫНОЧНЫЙ выход, не дожидаясь широкого волатильного стопа/гэпа (сентябрь 2026: 39 сделок глубже −2% = −47k₽); 0 — выключено")
+	quoteJump := flag.Float64("quote-jump", 0.30, "гард «фантомных» котировок — доля (0.30 = 30%): цена, отличающаяся от последней валидной сильнее порога, считается битой (глюк источника/сплит) — входы блокируются, решения по последней валидной цене; после 3 циклов подряд новый уровень принимается; 0 — выключено")
+	tuiFlag := flag.Bool("tui", true, "полноэкранная консоль в стиле OpenCode для автоторговли: лог-панель + правый сайдбар (счёт, позиции с P/L, итоги дня, риски, кривая капитала); вне терминала не включается; --tui=false — обычный лог")
+	maxEntriesDay := flag.Int("max-entries-day", 0, "дневной лимит НОВЫХ входов (лонг+шорт): сентябрь 2026 — 46 сделок/день при PF 0.31; лимит режет шумовые входы и комиссии; счётчик — успешно размещённые заявки входа, сброс на смене дня; 0 — выключено")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
 	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
 	minPositionRub := flag.Float64("min-position-rub", 1000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
@@ -247,6 +285,9 @@ func main() {
 	trendFilter := flag.Int("trend-filter", 20, "трендовый фильтр новых входов: >0 — лонг только при цене выше SMA(N), шорт — только при цене ниже; 0 — выключено")
 	// ⏫ Старший таймфрейм (MTF, TrendSpider): подтверждение входа трендом дневного SMA.
 	htfFilter := flag.Int("htf-filter", 0, "старший таймфрейм (MTF): >0 — новые лонги только при восходящем дневном тренде SMA(N), шорты — при нисходящем; 0 — выключено")
+	h1Filter := flag.Int("h1-filter", 0, "часовой таймфрейм (MTF-H1): >0 — «чёткий» тренд по EMA(N) на часовых закрытиях (положение цены + наклон EMA); против «чёткого нисходящего» H1 новые лонги не открываются, против «восходящего» — шорты, даже если минутные индикаторы кричат «покупай» (в т.ч. ai-early и реверсы «ИИ-прогноз» — это и есть ловля ножа); 0 — выключено")
+	h1Mode := flag.String("h1-mode", "блок", "реакция h1-фильтра на вход против «чёткого» часового тренда: «блок» — отклонить; «подтверждение» — пропустить только при объёмном подтверждении (RVOL ≥ --h1-confirm-rvol) с пониженным приоритетом в ротации (штраф −0.1)")
+	h1ConfirmRvol := flag.Float64("h1-confirm-rvol", 1.2, "минимальный RVOL для входа против часового тренда в мягком режиме --h1-mode=подтверждение")
 	// 🪜 Трёхшаговый «пробой и ретест» по трём таймфреймам (дневной → 15м → 5м): стратегия
 	// «пробой-ретест» отрабатывает по дневному диапазону (вчерашние High/Low), закрытию
 	// 15-м за границей и ретесту уровня 5-м с разворотной свечой (молот/звезда/поглощение).
@@ -259,7 +300,7 @@ func main() {
 	scaleFirst := flag.Float64("scale-first", 0.5, "доля позиции на первую фиксацию каскадного тейка (0..1)")
 	manageWinners := flag.Bool("manage-winners", true, "контроль прибыли: при достижении тейк-профита не продавать сразу, а вести позицию по скользящему пику, пока бумага растёт; фиксировать прибыль, когда рост завершится (откат от пика на --manage-win-pct). Вместе с --takeprofit")
 	manageWinPct := flag.Float64("manage-win-pct", 0.009, "допустимый откат от пика при контроле прибыли, доля цены (0 — 2×волатильности)")
-	profitLockAfter := flag.Int("profit-lock-after", 12, "прибыль-фиксатор к вечернему пику: час МСК, с которого прибыльная позиция (даже без достигнутого тейк-профита) берётся на контроль по скользящему пику, чтобы фиксировать вечерний откат от дневного максимума. 0 — выключено. Нужны --manage-winners и --takeprofit")
+	profitLockAfter := flag.Int("profit-lock-after", 10, "прибыль-фиксатор: час МСК, с которого прибыльная позиция (даже без достигнутого тейк-профита) берётся на контроль по скользящему пику, пока растёт; продаст при откате от пика сверх допустимых колебаний. По умолчанию 10 — с открытия торгов (ALRS 01.10: пик +0.5% в 11:44 не дотянул до тейка 18.55 и растаял; с фиксатором с 10:00 позиция была бы под контролем с первого плюса). 0 — выключено. Нужны --manage-winners и --takeprofit")
 	// 🛡 Защитная лимитная продажа после покупки (скачок в прибыль).
 	protectTake := flag.Bool("protect-take", true, "после успешной покупки сразу выставлять защитную ЛИМИТНУЮ продажу по цене входа + --protect-pct: при скачке цены бумага мгновенно уходит в прибыль. Заявка НЕ снимается движком по времени и отменяется только при выходе из позиции (например по стоп-лоссу). Работает на реальном счёте Т-Инвестиций (--broker tinkoff)")
 	protectPct := flag.Float64("protect-pct", 0.018, "надбавка к цене входа для защитной лимитной продажи после покупки (доля: 0.015 = +1.5%)")
@@ -337,8 +378,9 @@ func main() {
 	breadthMin := flag.Float64("breadth-min", 0.45, "рыночная широта как риск-он/риск-офф фильтр НОВЫХ лонгов: доля бумаг списка выше своего тренда (цена > SMA(20)); если доля ниже порога — большинство рынка падает, новые лонги гасятся; 0 — выключено (дефолт ослаблен до 0.45 — не переключать весь список в risk-off на ровном месте)")
 	vwapFilter := flag.Bool("vwap-filter", false, "VWAP-фильтр направления НОВЫХ входов: лонг только при цене не ниже сессионного VWAP (не покупать против слабости ниже средневзвешенной цены дня), шорт — только при цене не выше VWAP; false — выключено (по умолчанию выкл — анкер исполнения, включать после OOS-проверки)")
 	kellyCap := flag.Bool("kelly-cap", false, "«Kelly-кап» размера позиции: предел размера входа дробной долей (0.25×) оптимального риска Келли по фактическим R-мультиплям недавних сделок — уменьшает размер при слабом/отрицательном эдже, никогда не увеличивает; false — выключено (по умолчанию)")
-	timeStop := flag.Duration("time-stop", 3*time.Hour, "время удержания позиции, после которого она принудительно закрывается рыночной ценой (time-stop: срез «зависших» позиций без хода, не дожидаясь стопа); например 2h0m0s; 0 — выключено (по умолчанию — поведение не меняется)")
+	timeStop := flag.Duration("time-stop", 3*time.Hour, "время удержания позиции, после которого она принудительно закрывается рыночной ценой (time-stop: срез «зависших» позиций без хода, не дожидаясь стопа); например 2h0m0s; 0 — выключено. НЕ режет позиции под контролем прибыли (winPeak) и в прибыли после издержек — доведение по пику приоритетнее (ALRS 01.10: контроль держал ход в плато, time-stop срезал в −0.23%)")
 
+	rebalanceQuiet := flag.Duration("rebalance-quiet", 15*time.Minute, "«тишина» ребаланса после входа: тикер, в который был вход в пределах этого интервала, не подрезается ребалансом — вход, выведший позицию за долю, не срезается тут же самим движком (VSEH 01.10: докупка → срез через 40 с); 0 — выключено")
 	// 📡 Блок данных/исполнения.
 	retries := flag.Int("retries", 3, "число попыток запроса к API")
 	rps := flag.Float64("rps", 10, "максимум запросов в секунду к бирже")
@@ -375,6 +417,11 @@ func main() {
 	auditTopN := flag.Int("audit-top", 100, "сколько наиболее ликвидных бумаг участвует в аудите")
 	auditInterval := flag.Int("audit-interval", 5, "интервал свечи в минутах для аудита (60 — часовые, 1440 — дневные)")
 	flag.Parse()
+
+	// Консоль в стиле OpenAI (Codex CLI) с первого же лога: dim-время HH:MM:SS и
+	// совместимость со спиннером (console_openai.go). До InitDebugLog — тот маршрутит
+	// вывод через oai-обёртку и в файл debug.log.
+	oaiInitConsole()
 
 	// Быстрая валидация экономически значимых флагов. Отрицательные комиссии или
 	// лимиты могут превратить бэктест в фантастику, а риск — в неуправляемый.
@@ -519,9 +566,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("%sОнлайн-советник tradertip%s\n", colorYellow, colorReset)
-	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | стратегий: %d (%s) | опрос каждые %d с\n\n",
-		len(stocks), *interval, len(ind.Names()), strings.Join(ind.Names(), ", "), *refresh)
+	// Стартовый вывод в стиле OpenAI (Codex CLI): бренд-бар `▌` + dim-строка параметров.
+	oaiBanner("tradertip — онлайн-советник",
+		fmt.Sprintf("бумаг в списке: %d | интервал свечи: %d мин | стратегий: %d | опрос каждые %d с",
+			len(stocks), *interval, len(ind.Names()), *refresh))
+	console.Hint("стратегии: %s\n", strings.Join(ind.Names(), ", "))
 
 	var br broker.Broker
 	var jn *broker.Journal
@@ -623,12 +672,12 @@ func main() {
 
 	// Источник рыночных данных (свечи для индикаторов и дашборда): MOEX ISS по
 	// умолчанию; при реальной торговле по токену (--data-source auto) — Т-Инвестиции.
-	src, srcName := resolveDataSource(*dataSource, br, client)
+	src, srcName := resolveDataSource(*dataSource, br, client, *rawDir)
 	if src == nil {
 		fmt.Fprintln(os.Stderr, srcName)
 		os.Exit(2)
 	}
-	fmt.Printf("Источник рыночных данных: %s\n", srcName)
+	console.Status("info", "Источник рыночных данных: "+srcName)
 
 	// ИИ-модулю — СОБСТВЕННЫЙ источник свечей с отдельным rate-limiter, когда данные
 	// идут из MOEX. Иначе его фоновый цикл (последовательный опрос 112 тикеров каждые
@@ -649,23 +698,34 @@ func main() {
 	// фрагментировать позиции по одной штуке там, где реальный лот 1000 шт.
 	lotSizes, lotErr := client.LotSizes(ctx)
 	if lotErr != nil {
-		fmt.Fprintf(os.Stderr, "предупреждение: не получены лоты MOEX (%v) — paper/бэктест могут быть неточными\n", lotErr)
+		console.Status("warn", fmt.Sprintf("не получены лоты MOEX (%v) — paper/бэктест могут быть неточными", lotErr))
+		// Офлайн (--data-source raw) справочник берём из кэша FIGI аккаунта:
+		// там уже лежат лоты 110+ бумаг, собранные живым брокером.
+		if *dataSource == "raw" {
+			lotSizes = loadLotsFromFigiCache(figiCacheFile)
+			if len(lotSizes) > 0 {
+				fmt.Fprintf(os.Stderr, "лоты из кэша FIGI (%s): %d бумаг\n", figiCacheFile, len(lotSizes))
+			}
+		}
 	}
 	if pb, ok := br.(*paperBroker); ok {
 		pb.SetLots(lotSizes)
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit:  *takeProfit,
-		Cooldown:    *cooldown,
-		MaxShare:    *maxShare,
-		Trailing:    *trailFlag,
-		MinStopPct:  *minStopPct,
-		Manual:      *executeMode != "auto",
-		TrendBars:   *trendFilter,
-		HTFBars:     *htfFilter,
-		MTFBreakout: *mtfBreakout,
-		Short:       *shortFlag,
+		TakeProfit:    *takeProfit,
+		Cooldown:      *cooldown,
+		MaxShare:      *maxShare,
+		Trailing:      *trailFlag,
+		MinStopPct:    *minStopPct,
+		Manual:        *executeMode != "auto",
+		TrendBars:     *trendFilter,
+		HTFBars:       *htfFilter,
+		H1Bars:        *h1Filter,
+		H1Mode:        *h1Mode,
+		H1ConfirmRvol: *h1ConfirmRvol,
+		MTFBreakout:   *mtfBreakout,
+		Short:         *shortFlag,
 		// Плечо в EngineConfig оставлено для совместимости; источник истины — riskCfg.
 		Leverage:            riskCfg.ShortLeverage,
 		LivePrice:           *livePriceFlag,
@@ -694,6 +754,11 @@ func main() {
 		RangeMinScore:       *rangeMinScore,
 		SidewaysTrendVeto:   *sidewaysTrendVeto,
 		LastEntryMinute:     *lastEntryMinute,
+		NoEntryFirstMin:     *noEntryFirst,
+		MinEntryPrice:       *minPrice,
+		PanicStopPct:        *panicStop,
+		QuoteJumpPct:        *quoteJump,
+		MaxEntriesDay:       *maxEntriesDay,
 		MinPositionValue:    *minPositionRub,
 		AfterLossCooldown:   *afterLossCooldown,
 		LossRecoverPct:      *lossRecoverPct,
@@ -705,6 +770,12 @@ func main() {
 		CompositeGate:       *compositeGate,
 		BounceRelaxGate:     *bounceRelax,
 		AIMinComposite:      *aiMinComposite,
+		AIEarlyEntry:        *aiEarlyEntry,
+		AIEarlyRevVeto:      *aiEarlyRevVeto,
+		AIEarlyMinRvol:      *aiEarlyMinRvol,
+		RevMinRvol:          *revMinRvol,
+		AIEntryStop:         *aiEntryStop,
+		AIGateVeto:          *aiGateVeto,
 		AIMinRvol:           *aiMinRvol,
 		AIMaxVol:            *aiMaxVol,
 		RvolCompGate:        *rvolCompGate,
@@ -718,6 +789,7 @@ func main() {
 		VWAPFilter:          *vwapFilter,
 		KellyCap:            *kellyCap,
 		TimeStop:            *timeStop,
+		RebalanceQuiet:      *rebalanceQuiet,
 		MaxPositions:        *maxPositions,
 		MaxShorts:           *maxShorts,
 		Rebalance:           *rebalance,
@@ -775,7 +847,7 @@ func main() {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			fmt.Fprintf(os.Stderr, "Самообучаемый анализатор включён (нейросеть + статистика).\n")
+			console.Status("ok", "Самообучаемый анализатор включён (нейросеть + статистика).")
 			// Фоновая дообучение модели на данных ВСЕХ аккаунтов.
 			go learnLoop(ctx, allTS, an)
 		}
@@ -1087,6 +1159,39 @@ func main() {
 			eng.SetAI(aiMod) // рекомендации ИИ видны в debug-логе движка
 			go runAI(ctx, aiSrc, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
 		}
+		// Полноэкранная консоль в стиле OpenCode (--tui, console_tui.go): сайдбар
+		// получает снимок состояния движка; при выходе экран восстанавливается.
+		// debug.log (если включён) продолжает получать все строки через зеркальный писатель.
+		var mirror io.Writer
+		if debugLog != nil {
+			mirror = debugLog
+		}
+		if *tuiFlag {
+			if t := tuiStart(func() tuiInfo {
+				cs := eng.ConsoleSnapshot()
+				info := tuiInfo{
+					Mode: mode, Broker: brokerLine, Account: *account,
+					Free: cs.Free, Total: cs.Total,
+					Invested: cs.Total - cs.Free,
+					DayPnL:   cs.DayPnL, DayTrades: cs.DayTrades, DayWins: cs.DayWins,
+					Entries: cs.Entries, MaxEnries: cs.MaxEnries,
+					ErrStreak: cs.ErrStreak, Phantoms: cs.Phantoms,
+					SanityBlocks: cs.SanityBlocks,
+					CycleDur:     cs.CycleDur, LastCycle: cs.LastCycle,
+					TrendShare: cs.TrendShare,
+					Refresh:    time.Duration(*refresh) * time.Second,
+				}
+				for i := range cs.PosTick {
+					info.Positions = append(info.Positions, ConPos{
+						Ticker: cs.PosTick[i], Qty: cs.PosQty[i],
+						Avg: cs.PosAvg[i], Price: cs.PosPx[i],
+					})
+				}
+				return info
+			}, mirror); t != nil {
+				defer t.Stop()
+			}
+		}
 		runTrade(ctx, src, ind, stocks, eng,
 			time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
 		return
@@ -1141,10 +1246,10 @@ func main() {
 		var retSum float64
 		for _, o := range outs {
 			if o.res == nil || o.candles == 0 {
-				fmt.Printf("\n%s── %s (%s): %s%s\n", colorYellow, o.ticker, o.name, o.label, colorReset)
+				console.Status("warn", fmt.Sprintf("%s (%s): %s — данные не получены", o.ticker, o.name, o.label))
 				continue
 			}
-			fmt.Printf("\n%s═══════ %s (%s) ═══════%s\n", colorYellow, o.ticker, o.name, colorReset)
+			fmt.Printf("\n  %s%s · %s%s\n", console.Bold, o.ticker, o.name, console.Reset)
 			printReport(o.res.Full)
 			if o.res.OOS.Trades > 0 {
 				printReport(o.res.OOS)
@@ -1170,22 +1275,26 @@ func main() {
 					prof++
 				}
 			}
-			fmt.Printf("\n%s─── Сводка по рынку (%d бумаг) ───%s\n", colorYellow, done, colorReset)
-			fmt.Printf("Средняя доходность стратегии: %+.2f%% | медиана: %+.2f%%\n", avg, med)
-			fmt.Printf("Прибыльных стратегий: %d из %d (%.0f%%)\n", prof, done, float64(prof)/float64(done)*100)
-			fmt.Printf("Суммарно сделок: %d\n", totalTrades)
+			console.Section(fmt.Sprintf("Сводка по рынку · %d бумаг", done))
+			console.Card("итог стратегии", []console.KVRow{
+				{Key: "средняя доходность", Val: console.NumPct(avg/100, 2)},
+				{Key: "медиана", Val: console.NumPct(med/100, 2)},
+				{Key: "прибыльных стратегий", Val: fmt.Sprintf("%d из %d (%.0f%%)", prof, done, float64(prof)/float64(done)*100), Color: posNegColor(float64(prof), float64(done))},
+				{Key: "суммарно сделок", Val: strconv.Itoa(totalTrades)},
+			})
 		} else {
 			fmt.Println("\nБэктест: данные не получены ни по одной бумаге.")
 		}
 
 		if *btMC > 0 && len(allTrades) > 0 {
 			mc := backtest.MonteCarlo(allTrades, 100_000.0, *btMC, 0.3, 42)
-			fmt.Printf("\n%sMonte Carlo (%d симуляций по %d сделкам всего списка, bootstrap)%s\n",
-				colorYellow, mc.Runs, len(allTrades), colorReset)
-			fmt.Printf("Слив депозита (финал <= 30%% старта): %.2f%%\n", mc.RuinPct)
-			fmt.Printf("Макс. просадка: 5-й перцентиль %.2f%% | 95-й перцентиль (худший случай) %.2f%%\n",
-				mc.MCDD5*100, mc.MCDD95*100)
-			fmt.Printf("Медианная итоговая доходность: %+.2f%%\n", mc.MedRet)
+			console.Section(fmt.Sprintf("Monte Carlo · %d симуляций по %d сделкам (bootstrap)", mc.Runs, len(allTrades)))
+			console.Card("риски распределения", []console.KVRow{
+				{Key: "слив депозита (финал ≤ 30% старта)", Val: fmt.Sprintf("%.2f%%", mc.RuinPct), Color: warnIfPos(mc.RuinPct)},
+				{Key: "макс. просадка 5-й перцентиль", Val: fmt.Sprintf("%.2f%%", mc.MCDD5*100)},
+				{Key: "95-й перцентиль (худший случай)", Val: fmt.Sprintf("%.2f%%", mc.MCDD95*100)},
+				{Key: "медианная доходность", Val: console.NumPct(mc.MedRet/100, 2)},
+			})
 		} else if *btMC > 0 {
 			fmt.Println("\nMonte Carlo пропущен: нет закрытых сделок.")
 		}
@@ -1263,6 +1372,9 @@ func main() {
 			RangeFactor:     *rangeFactor,
 			RangeMinScore:   *rangeMinScore,
 			LastEntryMinute: *lastEntryMinute,
+			NoEntryFirstMin: *noEntryFirst,
+			MinEntryPrice:   *minPrice,
+			PanicStopPct:    *panicStop,
 			MaxVol:          *maxVol,
 			KnifePct:        *knifePct,
 			PeakPct:         *peakPct,
@@ -1300,8 +1412,8 @@ func main() {
 			return
 		}
 
-		fmt.Printf("%s──⏭─ Rolling walk-forward (%d бумаг, интервал %d мин, %d дней, %d окон, train %.0f%%)%s\n",
-			colorYellow, len(all), *interval, *daysBack, len(folds), *wfTrain*100, colorReset)
+		console.Section(fmt.Sprintf("Rolling walk-forward · %d бумаг · интервал %d мин · %d дней · %d окон · train %.0f%%",
+			len(all), *interval, *daysBack, len(folds), *wfTrain*100))
 		base := basketBase()
 		var reports []backtest.Report
 		compound := 1.0
@@ -1309,9 +1421,9 @@ func main() {
 		positive := 0
 		for _, fold := range folds {
 			res := backtest.RunBasket(ind, fold.Stocks, base)
-			fmt.Printf("\n%s%s%s\n", colorYellow, fold.Name, colorReset)
+			fmt.Printf("\n  %s\n", console.Ac(console.Bold+fold.Name))
 			printReport(res.Full)
-			fmt.Printf("Шагов: %d | сделок: %d\n", res.Dates, len(res.Trades))
+			console.Hint("шагов: %d | сделок: %d", res.Dates, len(res.Trades))
 			reports = append(reports, res.Full)
 			compound *= 1 + res.Full.TotalRetPct/100
 			if res.Full.TotalRetPct > 0 {
@@ -1332,18 +1444,20 @@ func main() {
 			totalTrades += r.Trades
 		}
 		avg /= float64(len(reports))
-		fmt.Printf("\n%s─── Итог walk-forward ───%s\n", colorYellow, colorReset)
-		fmt.Printf("Положительных окон: %d из %d | среднее окно: %+.2f%% | худшее: %+.2f%% | компаунд-оценка: %+.2f%% | сделок: %d\n",
-			positive, len(reports), avg, worst, (compound-1)*100, totalTrades)
+		console.Section("Итог walk-forward")
+		console.Card("сводка окон", []console.KVRow{
+			{Key: "положительных окон", Val: fmt.Sprintf("%d из %d", positive, len(reports)), Color: posNegColor(float64(positive), float64(len(reports)))},
+			{Key: "среднее окно", Val: console.NumPct(avg/100, 2)},
+			{Key: "худшее окно", Val: console.NumPct(worst/100, 2)},
+			{Key: "компаунд-оценка", Val: console.NumPct((compound-1)/100, 2)},
+			{Key: "сделок", Val: strconv.Itoa(totalTrades)},
+		})
 		if totalTrades == 0 {
-			fmt.Printf("%s⚠️ ВЕРДИКТ: walk-forward не дал сделок — валидация недостаточна, автотрейдер включать нельзя.%s\n",
-				colorRed, colorReset)
+			console.Verdict("err", "ВЕРДИКТ: walk-forward не дал сделок — валидация недостаточна, автотрейдер включать нельзя.")
 		} else if worst <= 0 {
-			fmt.Printf("%s⚠️ ВЕРДИКТ: есть отрицательное walk-forward окно (%.2f%%). Автотрейдер включать нельзя.%s\n",
-				colorRed, worst, colorReset)
+			console.Verdict("err", fmt.Sprintf("ВЕРДИКТ: есть отрицательное walk-forward окно (%.2f%%). Автотрейдер включать нельзя.", worst))
 		} else {
-			fmt.Printf("%s✅ ВЕРДИКТ: все walk-forward окна положительные (худшее %.2f%%). Повторите на свежих данных и других наборах.%s\n",
-				colorGreen, worst, colorReset)
+			console.Verdict("ok", fmt.Sprintf("ВЕРДИКТ: все walk-forward окна положительные (худшее %.2f%%). Повторите на свежих данных и других наборах.", worst))
 		}
 		return
 	}
@@ -1354,15 +1468,15 @@ func main() {
 	// и длинной торговли).
 	if *backtestBasketFlag {
 		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
-		fmt.Printf("%s──▣─ Корзинный бэктест по правилам движка (%d бумаг, интервал %d мин, %d дней)%s\n",
-			colorYellow, len(bsp), *interval, *daysBack, colorReset)
+		console.Section(fmt.Sprintf("Корзинный бэктест по правилам движка · %d бумаг · интервал %d мин · %d дней",
+			len(bsp), *interval, *daysBack))
 		res := backtest.RunBasket(ind, bsp, basketBase())
 		printReport(res.Full)
-		fmt.Printf("Просимуллировано шагов: %d | сделок: %d\n", res.Dates, len(res.Trades))
+		console.Hint("просимуллировано шагов: %d | сделок: %d", res.Dates, len(res.Trades))
 		if len(res.Trades) > 0 && *btMC > 0 {
 			mc := backtest.MonteCarlo(res.Trades, 100_000.0, *btMC, 0.3, 42)
-			fmt.Printf("Monte Carlo (%d): слив депозита %.2f%% | медианная доходность %+.2f%% | просадка 5–95: %.0f%%..%.0f%%\n",
-				mc.Runs, mc.RuinPct, mc.MedRet, mc.MCDD5*100, mc.MCDD95*100)
+			console.Status("info", fmt.Sprintf("Monte Carlo (%d): слив депозита %.2f%% | медианная доходность %s | просадка 5–95: %.0f%%..%.0f%%",
+				mc.Runs, mc.RuinPct, console.NumPct(mc.MedRet/100, 2), mc.MCDD5*100, mc.MCDD95*100))
 		}
 		return
 	}
@@ -1372,8 +1486,8 @@ func main() {
 	// проверки, даёт ли cross-sectional momentum устойчивый перевес.
 	if *csBacktestFlag {
 		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
-		fmt.Printf("%s──▣─ Кросс-секционный long-short (%d бумаг, интервал %d мин, %d дней)%s\n",
-			colorYellow, len(bsp), *interval, *daysBack, colorReset)
+		console.Section(fmt.Sprintf("Кросс-секционный long-short · %d бумаг · интервал %d мин · %d дней",
+			len(bsp), *interval, *daysBack))
 		mkCS := func(lb, reb, top, bot int, lw, sw float64) backtest.CSCfg {
 			return backtest.CSCfg{
 				Lookback: lb, Rebalance: reb, TopK: top, BottomK: bot,
@@ -1393,14 +1507,21 @@ func main() {
 					csRow{fmt.Sprintf("лонг-шорт LB=%d R=%d", lb, *csRebalance), mkCS(lb, *csRebalance, 3, 3, 0.5, 0.5)},
 				)
 			}
-			fmt.Printf("%s──▣─ Сетка кросс-секционного long-short (%d бумаг, интервал %d мин) — // B&H за период — //%s\n",
-				colorYellow, len(bsp), *interval, colorReset)
-			fmt.Printf("%-28s %10s %8s %8s %10s %9s\n", "конфиг", "капитал", "дох-ть", "B&H", "просадка", "Sharp")
+			console.Section(fmt.Sprintf("Сетка кросс-секционного long-short · %d бумаг · интервал %d мин · справа B&H за период", len(bsp), *interval))
+			tbl := make([][]console.Cell, 0, len(rows))
 			for _, r := range rows {
 				rep := backtest.RunCrossSectional(bsp, r.cfg).Full
-				fmt.Printf("%-28s %10.0f %8.2f%% %8.2f%% %9.2f%% %9.2f\n",
-					r.label, rep.Capital, rep.TotalRetPct, rep.BuyHoldPct, rep.MaxDrawdown*100, rep.Sharpe)
+				tbl = append(tbl, []console.Cell{
+					console.Str(r.label),
+					console.Str(fmt.Sprintf("%.0f", rep.Capital)),
+					{S: fmt.Sprintf("%+.2f%%", rep.TotalRetPct), C: pctColor(rep.TotalRetPct)},
+					{S: fmt.Sprintf("%+.2f%%", rep.BuyHoldPct), C: pctColor(rep.BuyHoldPct)},
+					{S: fmt.Sprintf("%.2f%%", rep.MaxDrawdown*100), C: pctColor(-rep.MaxDrawdown * 100)},
+					console.Str(fmt.Sprintf("%.2f", rep.Sharpe)),
+				})
 			}
+			console.Table([]string{"КОНФИГ", "КАПИТАЛ", "ДОХ-ТЬ", "B&H", "ПРОСАДКА", "SHARPE"},
+				[]bool{false, true, true, true, true, true}, tbl)
 			return
 		}
 		if *csOOS {
@@ -1415,17 +1536,21 @@ func main() {
 					oosRow{fmt.Sprintf("лонг-шорт LB=%d", lb), mkCS(lb, *csRebalance, 3, 3, 0.5, 0.5)},
 				)
 			}
-			fmt.Printf("%s──▣─ OOS-раскол кросс-секции (%d бумаг) — ранняя(0-50%%) vs поздняя(50-100%%) половины%s\n",
-				colorYellow, len(bsp), colorReset)
-			fmt.Printf("%-26s %12s %12s\n", "конфиг", "ранняя дох-ть", "поздняя дох-ть")
+			console.Section(fmt.Sprintf("OOS-раскол кросс-секции · %d бумаг · ранняя (0–50%%) vs поздняя (50–100%%) половины", len(bsp)))
+			tbl := make([][]console.Cell, 0, len(oRows))
 			for _, r := range oRows {
 				early := backtest.CrossOnRange(bsp, r.cfg, 0, 0.5).Full
 				late := backtest.CrossOnRange(bsp, r.cfg, 0.5, 1.0).Full
-				fmt.Printf("%-26s %10.2f%% %12.2f%%  // %-19s: +%.2f%%/B&H %.2f%% | мин+%.2f%%/B&H %.2f%%\n",
-					r.label, early.TotalRetPct, late.TotalRetPct, r.label,
-					early.TotalRetPct-early.BuyHoldPct, early.BuyHoldPct,
-					late.TotalRetPct-late.BuyHoldPct, late.BuyHoldPct)
+				tbl = append(tbl, []console.Cell{
+					console.Str(r.label),
+					{S: fmt.Sprintf("%+.2f%%", early.TotalRetPct), C: pctColor(early.TotalRetPct)},
+					{S: fmt.Sprintf("%+.2f%%", late.TotalRetPct), C: pctColor(late.TotalRetPct)},
+					{S: fmt.Sprintf("%+.2f%%", early.TotalRetPct-early.BuyHoldPct), C: pctColor(early.TotalRetPct - early.BuyHoldPct)},
+					{S: fmt.Sprintf("%+.2f%%", late.TotalRetPct-late.BuyHoldPct), C: pctColor(late.TotalRetPct - late.BuyHoldPct)},
+				})
 			}
+			console.Table([]string{"КОНФИГ", "РАННЯЯ", "ПОЗДНЯЯ", "ALPHA (РАННЯЯ)", "ALPHA (ПОЗДНЯЯ)"},
+				[]bool{false, true, true, true, true}, tbl)
 			return
 		}
 		res := backtest.RunCrossSectional(bsp, mkCS(*csLookback, *csRebalance, *csTopK, *csBottomK, 0.5, 0.5))
@@ -1445,8 +1570,8 @@ func main() {
 				label, r.OverRetPct, r.OverNetPct, r.OverSharpe, r.OverDD*100, r.IntrRetPct, r.IntrNetPct,
 				r.FullRetPct, r.NDays, r.OverWinRate)
 		}
-		fmt.Printf("%s──▣─ Overnight vs Intraday (%d бумаг, интервал %d мин, издержки/сделку %.3f%%)%s\n",
-			colorYellow, len(bsp), *interval, costPct*100, colorReset)
+		console.Section(fmt.Sprintf("Overnight vs Intraday · %d бумаг · интервал %d мин · издержки/сделку %.3f%%",
+			len(bsp), *interval, costPct*100))
 		priner("весь период", backtest.RunOvernight(bsp, 100_000, costPct))
 		early := backtest.RunOvernight(backtest.RangeSlice(bsp, 0, 0.5), 100_000, costPct)
 		late := backtest.RunOvernight(backtest.RangeSlice(bsp, 0.5, 1.0), 100_000, costPct)
@@ -1695,31 +1820,40 @@ func main() {
 			avg /= float64(len(runs))
 			avgCalmar /= float64(len(runs))
 
-			fmt.Printf("\n%s═══════ ROLLING WALK-FORWARD ПОДБОР (%d бумаг, интервал %d мин, %d дней, %d окон)═══════%s\n",
-				colorYellow, len(all), *interval, *daysBack, len(runs), colorReset)
-			fmt.Printf("Конфиг последнего train-фолда (для текущего рынка): %s\n", cfgLabel(recommended))
-			fmt.Printf("Кворум: --agree-min %d --agree-thr %.2f --veto %s\n",
-				recommended.comp.MinAgree, recommended.comp.AgreeThr, recommended.comp.Veto)
-			fmt.Printf("Фильтры: | --trend-filter %d | --min-stop-pct %.4f | --rvol %g | --inverse-vol %v | --max-positions %d | --rebalance %v --trim-thresh %.1f\n",
-				recommended.bp.TrendBars, recommended.bp.MinStopPct, recommended.bp.RVOLMin,
-				recommended.bp.InverseVol, recommended.bp.MaxPositions, recommended.bp.Rebalance, recommended.bp.TrimThresh)
-			fmt.Printf("\n%s── OOS-окна (каждое со своим train-подбором) ───%s\n", colorYellow, colorReset)
+			console.Section(fmt.Sprintf("Rolling walk-forward подбор · %d бумаг · интервал %d мин · %d дней · %d окон",
+				len(all), *interval, *daysBack, len(runs)))
+			console.Card("конфиг последнего train-фолда (для текущего рынка)", []console.KVRow{
+				{Key: "конфиг", Val: console.Wh(cfgLabel(recommended))},
+				{Key: "кворум", Val: fmt.Sprintf("--agree-min %d --agree-thr %.2f --veto %s",
+					recommended.comp.MinAgree, recommended.comp.AgreeThr, recommended.comp.Veto)},
+				{Key: "фильтры", Val: fmt.Sprintf("--trend-filter %d | --min-stop-pct %.4f | --rvol %g | --inverse-vol %v | --max-positions %d | --rebalance %v --trim-thresh %.1f",
+					recommended.bp.TrendBars, recommended.bp.MinStopPct, recommended.bp.RVOLMin,
+					recommended.bp.InverseVol, recommended.bp.MaxPositions, recommended.bp.Rebalance, recommended.bp.TrimThresh)},
+			})
+			console.Hint("OOS-окна (каждое со своим train-подбором):")
+			tbl := make([][]console.Cell, 0, len(runs))
 			for _, run := range runs {
-				fmt.Printf("  %-24s | train Calmar %6s | OOS доход %+.2f%% | Шарп %.3f | просадка %.2f%% | сделок %d | Calmar %s | %s\n",
-					run.fold.Name, calmarStr(run.train.Calmar), run.oos.TotalRetPct, run.oos.Sharpe,
-					run.oos.MaxDrawdown*100, run.oos.Trades, calmarStr(run.oos.Calmar), cfgLabel(run.cfg))
+				tbl = append(tbl, []console.Cell{
+					console.Str(run.fold.Name),
+					console.Str(calmarStr(run.train.Calmar)),
+					{S: fmt.Sprintf("%+.2f%%", run.oos.TotalRetPct), C: pctColor(run.oos.TotalRetPct)},
+					console.Str(fmt.Sprintf("%.3f", run.oos.Sharpe)),
+					{S: fmt.Sprintf("%.2f%%", run.oos.MaxDrawdown*100), C: pctColor(-run.oos.MaxDrawdown * 100)},
+					console.Str(fmt.Sprintf("%d", run.oos.Trades)),
+					console.Str(calmarStr(run.oos.Calmar)),
+					{S: cfgLabel(run.cfg), C: console.Muted},
+				})
 			}
+			console.Table([]string{"ОКНО", "TRAIN CALMAR", "OOS ДОХОД", "ШАРП", "ПРОСАДКА", "СДЕЛОК", "CALMAR", "КОНФИГ"},
+				[]bool{false, true, true, true, true, true, true, false}, tbl)
 			fmt.Printf("  %-24s: доход %+.2f%% (худшее) | среднее %+.2f%% | худший Calmar %s | сделок %d\n",
 				"итог", worst, avg, calmarStr(worstCalmar), totalTrades)
 			if totalTrades == 0 {
-				fmt.Printf("%s⚠️ ВЕРДИКТ: walk-forward OOS не дал сделок — валидация недостаточна, автотрейдер включать нельзя.%s\n",
-					colorRed, colorReset)
+				console.Verdict("err", "ВЕРДИКТ: walk-forward OOS не дал сделок — валидация недостаточна, автотрейдер включать нельзя.")
 			} else if worst <= 0 {
-				fmt.Printf("%s⚠️ ВЕРДИКТ: есть отрицательное walk-forward OOS (%.2f%%). Автотрейдер включать нельзя.%s\n",
-					colorRed, worst, colorReset)
+				console.Verdict("err", fmt.Sprintf("ВЕРДИКТ: есть отрицательное walk-forward OOS (%.2f%%). Автотрейдер включать нельзя.", worst))
 			} else {
-				fmt.Printf("%s✅ ВЕРДИКТ: все walk-forward OOS положительные (худшее %.2f%%). Повторите на свежих данных и других наборах.%s\n",
-					colorGreen, worst, colorReset)
+				console.Verdict("ok", fmt.Sprintf("ВЕРДИКТ: все walk-forward OOS положительные (худшее %.2f%%). Повторите на свежих данных и других наборах.", worst))
 			}
 			return
 		}
@@ -2061,41 +2195,54 @@ func main() {
 		bestOOS := evalOOS(bestCfg)
 		trainReport := backtest.RunBasket(makeBasketInd(bestCfg.comp), trainB, cappedParams(bestCfg)).Full
 
-		fmt.Printf("\n%s═══════ РОБАСТНЫЙ НАБОР ПАРАМЕТРОВ (%d бумаг, интервал %d мин, %d дней)═══════%s\n",
-			colorYellow, len(bsp), *interval, *daysBack, colorReset)
-		fmt.Printf("Метрика отбора: train Calmar. OOS-окна используются только для финальной проверки.\n")
-		fmt.Printf("Конфиг: %s\n", label(bestCfg))
-		fmt.Printf("Кворум: --agree-min %d --agree-thr %.2f --veto %s\n", bestCfg.comp.MinAgree, bestCfg.comp.AgreeThr, bestCfg.comp.Veto)
-		fmt.Printf("Фильтры: | --trend-filter %d | --min-stop-pct %.4f | --rvol %g | --inverse-vol %v | --max-positions %d | --rebalance %v --trim-thresh %.1f\n",
-			bestCfg.bp.TrendBars, bestCfg.bp.MinStopPct, bestCfg.bp.RVOLMin,
-			bestCfg.bp.InverseVol, bestCfg.bp.MaxPositions, bestCfg.bp.Rebalance, bestCfg.bp.TrimThresh)
-		fmt.Printf("Риски: | --risk-per-trade %.4f | --risk-max-pos-share %.4f | --risk-max-daily-loss %.4f\n",
-			bestCfg.bp.Risk.PerTradeRisk, bestCfg.bp.Risk.MaxPosShare, bestCfg.bp.Risk.MaxDailyLoss)
+		console.Section(fmt.Sprintf("Робастный набор параметров · %d бумаг · интервал %d мин · %d дней",
+			len(bsp), *interval, *daysBack))
+		console.Card("конфиг (метрика отбора: train Calmar; OOS-окна — только финальная проверка)", []console.KVRow{
+			{Key: "конфиг", Val: console.Wh(label(bestCfg))},
+			{Key: "кворум", Val: fmt.Sprintf("--agree-min %d --agree-thr %.2f --veto %s",
+				bestCfg.comp.MinAgree, bestCfg.comp.AgreeThr, bestCfg.comp.Veto)},
+			{Key: "фильтры", Val: fmt.Sprintf("--trend-filter %d | --min-stop-pct %.4f | --rvol %g | --inverse-vol %v | --max-positions %d | --rebalance %v --trim-thresh %.1f",
+				bestCfg.bp.TrendBars, bestCfg.bp.MinStopPct, bestCfg.bp.RVOLMin,
+				bestCfg.bp.InverseVol, bestCfg.bp.MaxPositions, bestCfg.bp.Rebalance, bestCfg.bp.TrimThresh)},
+			{Key: "риски", Val: fmt.Sprintf("--risk-per-trade %.4f | --risk-max-pos-share %.4f | --risk-max-daily-loss %.4f",
+				bestCfg.bp.Risk.PerTradeRisk, bestCfg.bp.Risk.MaxPosShare, bestCfg.bp.Risk.MaxDailyLoss)},
+		})
 
 		// Итог: train — результат отбора, OOS — честная проверка.
-		fmt.Printf("\n%s── Метрики окон (OOS не использовались в подборе)%s\n", colorYellow, colorReset)
-		rr := trainReport
-		fmt.Printf("  %-26s: доход %+.2f%% | Шарп %.3f | просадка %.2f%% | сделок %d | Calmar %s\n",
-			"train (подбор)", rr.TotalRetPct, rr.Sharpe, rr.MaxDrawdown*100, rr.Trades, calmarStr(rr.Calmar))
+		console.Section("Метрики окон (OOS не использовались в подборе)")
+		mrow := func(name string, rr backtest.Report) []console.Cell {
+			return []console.Cell{
+				console.Str(name),
+				{S: fmt.Sprintf("%+.2f%%", rr.TotalRetPct), C: pctColor(rr.TotalRetPct)},
+				console.Str(fmt.Sprintf("%.3f", rr.Sharpe)),
+				{S: fmt.Sprintf("%.2f%%", rr.MaxDrawdown*100), C: pctColor(-rr.MaxDrawdown * 100)},
+				console.Str(fmt.Sprintf("%d", rr.Trades)),
+				console.Str(calmarStr(rr.Calmar)),
+			}
+		}
+		rows := [][]console.Cell{mrow("train (подбор)", trainReport)}
 		oosNames := []string{"OOS-1 (среднее окно)", "OOS-2 (последнее окно)"}
 		for i, name := range oosNames {
-			rr = bestOOS.reps[i]
-			fmt.Printf("  %-26s: доход %+.2f%% | Шарп %.3f | просадка %.2f%% | сделок %d | Calmar %s\n",
-				name, rr.TotalRetPct, rr.Sharpe, rr.MaxDrawdown*100, rr.Trades, calmarStr(rr.Calmar))
+			rows = append(rows, mrow(name, bestOOS.reps[i]))
 		}
-		fmt.Printf("  %-26s: доход %+.2f%% (худшее OOS) | среднее OOS %+.2f%% | сделок OOS %d\n",
-			"итог", bestOOS.worst, bestOOS.avg, bestOOS.trades)
+		rows = append(rows, []console.Cell{
+			console.Str("итог"),
+			{S: fmt.Sprintf("%+.2f%%", bestOOS.worst), C: pctColor(bestOOS.worst)},
+			console.Str("-"),
+			console.Str("-"),
+			console.Str(fmt.Sprintf("%d", bestOOS.trades)),
+			{S: fmt.Sprintf("среднее OOS %+.2f%%", bestOOS.avg), C: console.Muted},
+		})
+		console.Table([]string{"ОКНО", "ДОХОД", "ШАРП", "ПРОСАДКА", "СДЕЛОК", "CALMAR"},
+			[]bool{false, true, true, true, true, true}, rows)
 
 		// Явный вердикт: отрицательный OOS — это не «настройка», а причина не торговать.
 		if bestOOS.trades == 0 {
-			fmt.Printf("%s⚠️ ВЕРДИКТ: OOS-окна не дали сделок — валидация недостаточна, включать автоторговлю нельзя.%s\n",
-				colorRed, colorReset)
+			console.Verdict("err", "ВЕРДИКТ: OOS-окна не дали сделок — валидация недостаточна, включать автоторговлю нельзя.")
 		} else if bestOOS.worst <= 0 {
-			fmt.Printf("%s⚠️ ВЕРДИКТ: худшее OOS-окно отрицательное (%.2f%%). Включать автоторговлю нельзя: сначала нужен устойчивый профит на новых данных.%s\n",
-				colorRed, bestOOS.worst, colorReset)
+			console.Verdict("err", fmt.Sprintf("ВЕРДИКТ: худшее OOS-окно отрицательное (%.2f%%). Включать автоторговлю нельзя: сначала нужен устойчивый профит на новых данных.", bestOOS.worst))
 		} else {
-			fmt.Printf("%s✅ ВЕРДИКТ: худшее OOS-окно положительное (%.2f%%). Перед боем повторите на свежих данных и других наборах.%s\n",
-				colorGreen, bestOOS.worst, colorReset)
+			console.Verdict("ok", fmt.Sprintf("ВЕРДИКТ: худшее OOS-окно положительное (%.2f%%). Перед боем повторите на свежих данных и других наборах.", bestOOS.worst))
 		}
 		return
 	}

@@ -41,16 +41,29 @@
     "format": "file",
     "path": "./ai_strategy_data"
   },
-  "shape": {
+    "shape": {
     "days": 45,
     "min_days": 5,
     "week_min_days": 3,
     "smooth": 3,
-    "momentum_strength": 0.3,
-    "ema_strength": 0.25,
+    "momentum_strength": 0.0,
+    "ema_strength": 0.0,
     "tail_df": 4,
     "garch_lambda": 0.94,
-    "vol_scale": 1
+    "vol_scale": 1,
+    "bias_strength": 1.0,
+    "recency_halflife": 60,
+    "outlier_mult": 3.0,
+    "analog_k": 30,
+    "analog_weight": 0.9,
+    "shape_amplitude": 0.17,
+    "amp_by_h": [
+      0.17,
+      0.17,
+      0.17,
+      0.17
+    ],
+    "noise_scale": 1.0
   },
   "reversal": {
     "enabled": true,

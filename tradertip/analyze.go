@@ -60,7 +60,12 @@ type Quote struct {
 	// ≥ aiStrongBuyConf). Проставляется в Cycle (e.aiStrongBuy) и читается decide(), где
 	// из-за отсутствия Engine не вызывается метод напрямую: по выбору пользователя такой
 	// сигнал перебивает композит-гейт (негативный технофон), чтобы брать выгодные входы.
-	AIStrongBuy bool    `json:"-"`
+	AIStrongBuy bool `json:"-"`
+	// SanityBad — котировка «фантомная» (гэп больше QuoteJumpPct от последней валидной
+	// цены: glitch источника/сплит). Price подменён последней валидной ценой, новые
+	// входы по тикеру блокируются до адаптации (см. sanityQuotes). Не сериализуется.
+	SanityBad bool `json:"-"`
+
 	TrendDown   bool    `json:"-"`           // цена ниже долгой SMA: разрешён ли новый шорт
 	ShortBudget float64 `json:"shortBudget"` // рекомендуемая сумма для шорта (руб.)
 
@@ -135,6 +140,16 @@ type Quote struct {
 	HTFScore float64 `json:"htfScore,omitempty"` // отклонение дневного закрытия от SMA, %
 	HTFTrend string  `json:"htfTrend,omitempty"` // восходящий | нисходящий | нет (для UI)
 
+	// Часовой таймфрейм (MTF-H1): тот же принцип, но часовые закрытия против
+	// EMA(h1Bars) с наклоном. H1Down — «чёткий нисходящий» часовой тренд (цена ниже
+	// EMA И EMA клонится вниз): против него новые лонги не открываем, даже если
+	// минутные индикаторы кричат «покупай». H1OK — «чёткий восходящий» (зеркально
+	// для шортов). Нейтральный/недостаток данных — фильтр не активен.
+	H1OK    bool    `json:"-"`
+	H1Down  bool    `json:"-"`
+	H1Score float64 `json:"h1Score,omitempty"` // отклонение цены от EMA часового ТФ, %
+	H1Trend string  `json:"h1Trend,omitempty"` // восходящий | нисходящий | нейтральный (для UI)
+
 	// Трассировка решения для подробного debug-лога рекомендации (--debug): вклад
 	// каждого этапа цепочки «индикаторы → нейросеть сделок → адаптация» в итоговое
 	// решение. Заполняются в Cycle перед решительным вызовом decide() и не влияют
@@ -152,9 +167,11 @@ type Quote struct {
 // trendBars > 0 — включает трендовый фильтр новых входов: q.TrendOK = цена выше SMA(trendBars).
 // htfBars > 0 — включает старший таймфрейм (MTF): направление по дневным закрытиям htfCloses.
 // Дневные свечи строим по закрытиям (SMA), т.к. moex.Candles не отдаёт High/Low.
+// h1Bars > 0 — часовой ТФ (MTF-H1): «чёткий» тренд по EMA(h1Bars) на часовых закрытиях
+// h1Closes (положение цены относительно EMA + наклон EMA).
 // mtf — мультитаймфреймовые данные для MTF-стратегий (трёхшаговый «пробой-ретест»): при
 // наличии Daily/M15/M5 сигнал набора считается через EvaluateMTFResult, иначе — как раньше.
-func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, minStopPct float64, mtf strategy.MTFCandles) Quote {
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, h1Bars int, h1Closes []float64, minStopPct float64, mtf strategy.MTFCandles) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Priority: s.Priority}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -356,6 +373,30 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 				q.HTFTrend = "нисходящий"
 			default:
 				q.HTFTrend = "нейтральный"
+			}
+		}
+	}
+	// Часовой таймфрейм (MTF-H1): «чёткий» тренд по EMA(h1Bars) с наклоном. Одного
+	// положения цены мало — на боковике цена пилит вокруг EMA; требуем совпадения
+	// положения И наклона (EMA 5 баров назад против текущей), иначе фильтр активен
+	// лишь на выраженном тренде. Недостаток данных/выключенный фильтр — оба флага
+	// false (гейт не активен).
+	if h1Bars > 1 && len(h1Closes) >= h1Bars {
+		if emaArr := strategy.EMA(h1Closes, h1Bars); len(emaArr) > 0 && !math.IsNaN(emaArr[len(emaArr)-1]) && emaArr[len(emaArr)-1] > 0 {
+			lastH := h1Closes[len(h1Closes)-1]
+			ema := emaArr[len(emaArr)-1]
+			q.H1Score = (lastH/ema - 1) * 100
+			slopeDown := len(emaArr) >= 6 && emaArr[len(emaArr)-6] > ema
+			slopeUp := len(emaArr) >= 6 && emaArr[len(emaArr)-6] < ema
+			switch {
+			case lastH < ema && slopeDown:
+				q.H1Down = true
+				q.H1Trend = "нисходящий"
+			case lastH > ema && slopeUp:
+				q.H1OK = true
+				q.H1Trend = "восходящий"
+			default:
+				q.H1Trend = "нейтральный"
 			}
 		}
 	}
