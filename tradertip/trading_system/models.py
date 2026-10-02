@@ -221,6 +221,17 @@ if TORCH_OK:
 
         def fit(self, X_train, y_train, X_val=None, y_val=None) -> None:
             seq = int(self.p["seq_len"])
+            # Входная размерность сети всегда из фактических данных: жёсткий
+            # input_dim в конфиге расходился с числом признаков после расширения
+            # фичей → RuntimeError Conv1d «expected 20 channels, got 41» и падение
+            # прогноза тикера целиком (LightGBM при этом учился нормально).
+            n_in = int(X_train.shape[1])
+            if n_in != int(self.p["input_dim"]):
+                logger.info("%s: input_dim %d → %d (по факту признаков)",
+                            self.name, self.p["input_dim"], n_in)
+                self.p["input_dim"] = n_in
+                self.net = self.rebuild(self.p)
+                self.best_state = None
             x_tr = torch.tensor(self.make_windows(X_train, seq), dtype=torch.float32)
             y_tr = torch.tensor(y_train[seq - 1:], dtype=torch.float32)
             x_va = y_va = None
@@ -324,3 +335,125 @@ def build_models(cfg) -> list[BaseModel]:
     else:
         logger.warning("torch недоступен — ансамбль только из табличной модели")
     return models
+
+
+class PathQuantiles:
+    """Многогоризонтный путь прогноза с конусом неопределённости.
+
+    Прежний «путь прогноза» был линейной интерполяцией ОДНОГО числа
+    (expected_return на горизонт 10 баров) с текстурным шумом — розовая линия
+    не несла информации о ходе дня. Теперь по каждому горизонту (M15-баров
+    от последнего бара: {2,6,12,24,36} — 30м, 1.5ч, 3ч, 6ч, 9ч) обучается
+    СВОЯ медианная модель (objective=quantile, alpha=0.5) будущей доходности:
+    путь строится из реальных предсказаний по горизонтам, а медиана горизонта
+    сигнала дополнительно входит в мета-ансамбль подмоделью «path_q»
+    (другой лосс — добавляет разнообразие ансамблю).
+
+    Конус 10/90% — квантили OOS-остатков модели на валидационном хвосте
+    (честная ширина полосы): три отдельных квантильных модели на короткой
+    истории тикера (1-5k строк) давали шумные полосы и 3× время обучения.
+    """
+
+    def __init__(self, horizons, params: Optional[dict] = None) -> None:
+        self.horizons = tuple(sorted(set(int(h) for h in horizons)))
+        self.p = dict(params or {})
+        self.models: dict[int, Any] = {}
+        self.band: dict[int, tuple] = {}
+
+    def _make(self):
+        n = int(self.p.get("n_estimators", 120))
+        lr = float(self.p.get("learning_rate", 0.06))
+        leaves = int(self.p.get("num_leaves", 15))
+        if LGBM_OK:
+            return lgb.LGBMRegressor(objective="quantile", alpha=0.5, n_estimators=n,
+                                     learning_rate=lr, num_leaves=leaves,
+                                     min_child_samples=20, verbosity=-1)
+        return HistGradientBoostingRegressor(loss="quantile", quantile=0.5, max_iter=n,
+                                             learning_rate=lr, max_leaf_nodes=leaves,
+                                             min_samples_leaf=20, early_stopping=False,
+                                             random_state=42)
+
+    @staticmethod
+    def horizon_returns(closes: np.ndarray, h: int) -> np.ndarray:
+        """Доходность через h баров вперёд от каждого бара (NaN у хвоста)."""
+        y = np.full(len(closes), np.nan)
+        if 0 < h < len(closes):
+            y[:-h] = closes[h:] / closes[:-h] - 1.0
+        return y
+
+    def fit(self, X: np.ndarray, closes: np.ndarray, cut: int) -> None:
+        """Обучение медианы по горизонтам на train-части [:cut]. Строки с
+        недостижимым будущим (NaN-цель) исключаются; при длинной истории —
+        прореживание до max_rows."""
+        max_rows = int(self.p.get("max_rows", 8000))
+        for h in self.horizons:
+            y = self.horizon_returns(closes, h)
+            idx = np.arange(min(cut, max(0, len(y) - h)))
+            if len(idx) == 0:
+                logger.warning("путь: горизонт %d — нет валидных строк, пропущен", h)
+                continue
+            if len(idx) > max_rows:
+                idx = idx[:: int(np.ceil(len(idx) / max_rows))]
+            m = self._make()
+            m.fit(X[idx], y[idx])
+            self.models[h] = m
+
+    def calibrate_bands(self, X: np.ndarray, closes: np.ndarray, cut: int) -> None:
+        """Ширина конуса по квантилям OOS-остатков на хвосте [cut:] — честная
+        полоса 10/90%. Если хвост короткий (<50 строк) — остатки train-хвоста
+        (последние 30% train; занижение ширины лучше её отсутствия)."""
+        n = len(closes)
+        for h in self.horizons:
+            if h not in self.models:
+                continue
+            y = self.horizon_returns(closes, h)
+            idx = np.arange(cut, max(cut, n - h))
+            if len(idx) < 50:
+                t0 = int(cut * 0.7)
+                idx = np.arange(t0, max(t0, min(cut, n - h)))
+            if len(idx) < 10:
+                continue
+            err = y[idx] - self.models[h].predict(X[idx])
+            err = err[np.isfinite(err)]
+            if len(err) < 10:
+                continue
+            self.band[h] = (float(np.quantile(err, 0.10)), float(np.quantile(err, 0.90)))
+
+    def validate(self, X: np.ndarray, closes: np.ndarray, cut: int) -> dict:
+        """OOS-метки медианы по горизонтам на хвосте [cut:] — честная оценка
+        пути: dir — доля верных знаков, skill = 1 − RMSE модели / RMSE флэт-базы
+        (прогноз константой 0 = «цена не изменится»)."""
+        out = {}
+        n = len(closes)
+        for h in self.horizons:
+            if h not in self.models:
+                continue
+            y = self.horizon_returns(closes, h)
+            idx = np.arange(cut, max(cut, n - h))
+            if len(idx) < 30:
+                continue
+            pred = self.models[h].predict(X[idx])
+            act = y[idx]
+            rmse_m = float(np.sqrt(np.mean((pred - act) ** 2)))
+            rmse_flat = float(np.sqrt(np.mean(act ** 2))) or 1e-12
+            out[h] = {"n": int(len(idx)),
+                      "dir": float(np.mean(np.sign(pred) == np.sign(act))),
+                      "skill": 1.0 - rmse_m / rmse_flat}
+        return out
+
+    def predict_median(self, X: np.ndarray, h: int) -> Optional[np.ndarray]:
+        """Прогноз медианной модели горизонта h (для мета-ансамбля)."""
+        m = self.models.get(h)
+        return None if m is None else m.predict(X)
+
+    def predict_last_nodes(self, x_last: np.ndarray) -> dict:
+        """Узлы пути на последнем баре: {горизонт: (lo, med, hi)} — медиана
+        плюс/минус квантили OOS-остатков (конус неопределённости)."""
+        out = {}
+        for h in self.horizons:
+            if h not in self.models:
+                continue
+            med = float(self.models[h].predict(x_last)[0])
+            e10, e90 = self.band.get(h, (med * 0.5, med * 1.5))
+            out[h] = (med + min(e10, 0.0), med, med + max(e90, 0.0))
+        return out

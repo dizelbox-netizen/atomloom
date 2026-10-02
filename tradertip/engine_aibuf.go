@@ -214,12 +214,26 @@ func (b *forecastBuffer) offerEntry(ticker string, now time.Time) (sig string, s
 func (b *forecastBuffer) refresh(ai *aistrat.AIStrategy, ticker string, day, now time.Time) {
 	b.mu.Lock()
 	throttled := !b.lastFeed[ticker].IsZero() && now.Sub(b.lastFeed[ticker]) < bufRefresh
+	if !throttled {
+		b.lastFeed[ticker] = now // занимаем слот сразу: расчёт идёт асинхронно
+	}
 	b.mu.Unlock()
 	if throttled {
 		return // троттлинг: новые рекомендации — не чаще 15 минут по тикеру
 	}
-	plan := ai.ForecastTradePlanAt(day, ticker, now)
-	b.feedPlan(ticker, plan, now)
+	// Расчёт плана — ВНЕ цикла движка: ForecastTradePlanAt читает и разбирает сырые бары
+	// под замком рекордера, и на раздутых файлах дня занимал минуты, ставя Cycle в очередь
+	// за сотней горутин (стеки-цикла-20261001). Буфер совещательный: план подтянется
+	// асинхронно, к следующему циклу; панека/зависание расчёта не трогают торговлю.
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[aibuf] паника расчёта прогноза %s: %v", ticker, r)
+			}
+		}()
+		plan := ai.ForecastTradePlanAt(day, ticker, now)
+		b.feedPlan(ticker, plan, now)
+	}()
 }
 
 // feedPlan — чистая логика добавления рекомендации «ИИ-прогноз» в буфер (выделена для

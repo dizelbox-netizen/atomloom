@@ -51,7 +51,7 @@
     const grow = v => { minC = Math.min(minC, v); maxC = Math.max(maxC, v); };
     bars.forEach(b => grow(barClose(b)));
     (forecast || []).forEach(f => grow(f.price));
-    (forecast2 || []).forEach(f => grow(f.price));
+    (forecast2 || []).forEach(f => { grow(f.price); if (isFinite(f.lo)) grow(f.lo); if (isFinite(f.hi)) grow(f.hi); });
     if (maxC - minC < 1e-9) maxC = minC + 1;
     const pad = (maxC - minC) * 0.12; minC -= pad; maxC += pad;
     const y = v => H - 30 - (v - minC) / (maxC - minC) * (H - 60);
@@ -63,11 +63,17 @@
       const lr = real[real.length - 1];
       if (fcPts[0].m !== lr.m) fcPts.unshift(lr);
     }
-    // Прогноз ИИ2: розовая пунктирная линия от последнего реального бара.
+    // Прогноз ИИ2: розовая пунктирная линия от последнего реального бара + конус
+    // неопределённости (lo/hi — квантили 10/90%).
+    const fc2Lo = (forecast2 || []).filter(f => isFinite(f.lo)).map(f => ({ m: toMin(f.time), v: f.lo }));
+    const fc2Hi = (forecast2 || []).filter(f => isFinite(f.hi)).map(f => ({ m: toMin(f.time), v: f.hi }));
     let fc2Pts = (forecast2 || []).map(f => ({ m: toMin(f.time), v: f.price }));
     if (real.length && fc2Pts.length) {
       const lr = real[real.length - 1];
-      if (fc2Pts[0].m !== lr.m) fc2Pts.unshift(lr);
+      if (fc2Pts[0].m !== lr.m) {
+        fc2Pts.unshift(lr);
+        if (fc2Lo.length) { fc2Lo.unshift(lr); fc2Hi.unshift(lr); }
+      }
     }
     const pts = o => " " + o.map(p => x(p.m).toFixed(1) + "," + y(p.v).toFixed(1)).join(" ");
 
@@ -101,7 +107,10 @@
     if (fcPts.length >= 1) {
       s += `<polyline points="${pts(fcPts)}" fill="none" stroke="#ffd54f" stroke-width="1.6" opacity="0.95"/>`;
     }
-    // Прогноз ИИ2 (python-ансамбль) — розовая пунктирная линия поверх.
+    // Прогноз ИИ2 (python-ансамбль) — конус неопределённости и розовая линия поверх.
+    if (fc2Lo.length > 1 && fc2Lo.length === fc2Hi.length) {
+      s += `<polygon fill="#ff5ec7" fill-opacity="0.09" stroke="none" points="${pts(fc2Hi)} ${pts(fc2Lo.slice().reverse())}"/>`;
+    }
     if (fc2Pts.length >= 1) {
       s += `<polyline points="${pts(fc2Pts)}" fill="none" stroke="#ff5ec7" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.9"/>`;
     }
@@ -253,22 +262,57 @@
     const pts = arr => arr.map(p => p[0].toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ');
     // Прогноз: точки с временем (для ховера) и ценой.
     const foreObj = (forecast || []).map(f => ({ x: X(toMin(f.time)), v: f.price, t: (f.time || '').slice(11, 16) }));
-    // Прогноз ИИ2 (python-ансамбль): те же точки, розовая линия. opts.atMin (минуты суток
-    // МСК — точка ползунка страницы «ИИ-прогноз») заставляет путь ПЕРЕРИСОВЫВАТЬСЯ вместе
-    // с ползунком: показывается только «хвост» последнего прогона питона, лежащий ПОСЛЕ
-    // точки at (прогноз «vs перешедшая реальность»); когда хвост кончился — линия прячется.
-    // Без atMin (блок «Рынок» на главной) — весь путь, как раньше.
-    let fc2 = (forecast2 || []);
-    if (opts.atMin != null && fc2.length) {
-      fc2 = fc2.filter(f => toMin(f.time) > opts.atMin);
+    // Прогноз ИИ2 (python-ансамбль): те же точки, розовая линия. Прогон питона ОДИН на
+    // последний CSV-бар, поэтому на странице «ИИ-прогноз» (opts.atMin — точка ползунка,
+    // минуты МСК) путь ПЕРЕРИСОВЫВАЕТСЯ вместе с ползунком: относительная форма прогона
+    // (прогнозные доходности от старта пути) переносится на точку at и склеивается с
+    // реальной ценой последнего бара ≤ at — как у жёлтой линии. Без atMin (блок «Рынок»
+    // на главной) — путь как есть, со стыком к последнему бару.
+    const fc2 = (forecast2 || []);
+    const fore2Obj = [], fore2Lo = [], fore2Hi = [];
+    let fc2StartMin = 0;
+    // Конус неопределённости ИИ2 (lo/hi — квантили 10/90% в точках пути):
+    // реплеится вместе с розовой линией тем же переносом относительной формы.
+    if (fc2.length && opts.atMin != null) {
+      // Реплей формы: якорь — последний реальный бар ≤ at.
+      let anchor = null;
+      for (let i = 0; i < ser.length; i++) { if (ser[i][0] <= X(opts.atMin) + 0.5) anchor = ser[i]; else break; }
+      if (anchor && fc2[0].price > 0) {
+        fc2StartMin = opts.atMin;
+        const dt0 = toMin(fc2[0].time);
+        for (const f of fc2) {
+          const m2 = opts.atMin + (toMin(f.time) - dt0);
+          if (m2 > CLOSE) break; // за пределами торгового дня не рисуем
+          fore2Obj.push({ x: X(m2), v: anchor[1] * (f.price / fc2[0].price) });
+          if (isFinite(f.lo) && isFinite(f.hi)) {
+            fore2Lo.push({ x: X(m2), v: anchor[1] * (f.lo / fc2[0].price) });
+            fore2Hi.push({ x: X(m2), v: anchor[1] * (f.hi / fc2[0].price) });
+          }
+        }
+        if (fore2Obj.length) fore2Obj.unshift({ x: X(opts.atMin), v: anchor[1] });
+        if (fore2Lo.length) { fore2Lo.unshift({ x: X(opts.atMin), v: anchor[1] }); fore2Hi.unshift({ x: X(opts.atMin), v: anchor[1] }); }
+      }
+    } else if (fc2.length) {
+      fc2StartMin = toMin(fc2[0].time);
+      for (const f of fc2) {
+        fore2Obj.push({ x: X(toMin(f.time)), v: f.price });
+        if (isFinite(f.lo) && isFinite(f.hi)) {
+          fore2Lo.push({ x: X(toMin(f.time)), v: f.lo });
+          fore2Hi.push({ x: X(toMin(f.time)), v: f.hi });
+        }
+      }
+      if (fore2Obj.length && ser.length) {
+        let lr2 = ser[0];
+        for (let i = 1; i < ser.length; i++) { if (ser[i][0] <= fore2Obj[0].x) lr2 = ser[i]; else break; }
+        if (Math.abs(fore2Obj[0].x - lr2[0]) > 0.5) {
+          fore2Obj.unshift({ x: lr2[0], v: lr2[1] });
+          if (fore2Lo.length) { fore2Lo.unshift({ x: lr2[0], v: lr2[1] }); fore2Hi.unshift({ x: lr2[0], v: lr2[1] }); }
+        }
+      }
     }
-    const fore2Obj = fc2.map(f => ({ x: X(toMin(f.time)), v: f.price }));
-    fc2.forEach(f => { if (isFinite(f.price)) { if (f.price < lo) lo = f.price; if (f.price > hi) hi = f.price; } });
-    if (fore2Obj.length && ser.length) {
-      let lr2 = ser[0];
-      for (let i = 1; i < ser.length; i++) { if (ser[i][0] <= fore2Obj[0].x) lr2 = ser[i]; else break; }
-      if (Math.abs(fore2Obj[0].x - lr2[0]) > 0.5) fore2Obj.unshift({ x: lr2[0], v: lr2[1] });
-    }
+    fore2Obj.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
+    fore2Lo.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
+    fore2Hi.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
     // Соединяем прогноз с последним реальным баром, НЕ ПОЗЖЕ начала прогноза (а не обязательно
     // с концом ряда). Это нужно странице «ИИ-прогноз», где реальная линия — весь известный
     // день, а прогноз начинается в точке ползунка at (жёлтая линия выходит из at, а не из
@@ -308,6 +352,7 @@
              price: poly(pl(), '#4da3ff', 1.5), sma: poly(pl(), '#ff9800', 1.1),
              ema: poly(pl(), '#2ecc71', 1.1), fore: poly(pl(), '#ffd54f', 1.6),
              fore2: (() => { const p = poly(pl(), '#ff5ec7', 1.5); p.setAttribute('stroke-dasharray', '5,4'); return p; })(),
+             fore2Band: (() => { const p = document.createElementNS(NS, 'polygon'); p.setAttribute('fill', '#ff5ec7'); p.setAttribute('fill-opacity', '0.09'); p.setAttribute('stroke', 'none'); return p; })(),
              osc: {}, yLabel: [], hGrid: [], guide: null, dot: null, tip: null,
              markers: document.createElementNS(NS, 'g') };
       // Заголовок.
@@ -392,11 +437,13 @@
       fs2Label.setAttribute('visibility', 'hidden');
       mc.fore2StartLabel = fs2Label;
       // Порядок наложения: линия текущей цены, затем прогноз поверх цены; индикаторы между ними.
-      // fore2 (розовый ИИ2) добавляем ДО fore (жёлтый) — розовая линия под жёлтой.
+      // fore2 (розовый ИИ2) добавляем ДО fore (жёлтый) — розовая линия под жёлтой;
+      // конус неопределённости — под розовой линией.
       svg.appendChild(mc.pxLine);
       svg.appendChild(mc.price);
       svg.appendChild(mc.sma);
       svg.appendChild(mc.ema);
+      svg.appendChild(mc.fore2Band);
       svg.appendChild(mc.fore2);
       svg.appendChild(mc.fore);
       svg.appendChild(mc.markers);
@@ -428,6 +475,16 @@
     mc.fore.setAttribute('points', foreObj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
     mc.fore2.setAttribute('points', fore2Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
     mc.fore2.setAttribute('visibility', fore2Obj.length ? 'visible' : 'hidden');
+    // Конус неопределённости: полигон между верхней (прямой ход) и нижней
+    // (обратный порядок) границами. Прячется, если конуса нет (старый прогноз).
+    if (mc.fore2Band) {
+      const bp = fore2Lo.length > 1
+        ? fore2Hi.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') + ' ' +
+          fore2Lo.slice().reverse().map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ')
+        : '';
+      mc.fore2Band.setAttribute('points', bp);
+      mc.fore2Band.setAttribute('visibility', bp ? 'visible' : 'hidden');
+    }
     // Лева метки цены + сетка по горизонтали.
     const fmtAxis = v => v >= 1000 ? v.toFixed(0) : v.toFixed(2);
     for (let i = 0; i <= 5; i++) {
@@ -465,16 +522,16 @@
       mc.foreStart.setAttribute('visibility', 'hidden');
       if (mc.foreStartLabel) mc.foreStartLabel.setAttribute('visibility', 'hidden');
     }
-    // Розовый маркер начала ИИ2-прогноза: время последнего прогона питона (первая точка
-    // пути, в МСК). Прячется вместе с линией (нет данных / хвост за точкой ползунка).
+    // Розовый маркер начала ИИ2-прогноза: точка привязки пути (ползунок at на странице
+    // «ИИ-прогноз», старт прогона на главной). Прячется вместе с линией.
     if (mc.fore2Start) {
       if (fore2Obj.length && fc2.length) {
-        const fx2 = X(toMin(fc2[0].time));
+        const fx2 = X(fc2StartMin);
         mc.fore2Start.setAttribute('x1', fx2); mc.fore2Start.setAttribute('x2', fx2);
         mc.fore2Start.setAttribute('visibility', 'visible');
         if (mc.fore2StartLabel) {
           mc.fore2StartLabel.setAttribute('x', Math.min(Math.max(fx2, XMIN + 34), W - 44));
-          mc.fore2StartLabel.textContent = 'ИИ2 от ' + fmtHM(toMin(fc2[0].time));
+          mc.fore2StartLabel.textContent = 'ИИ2 от ' + fmtHM(fc2StartMin);
           mc.fore2StartLabel.setAttribute('visibility', 'visible');
         }
       } else {

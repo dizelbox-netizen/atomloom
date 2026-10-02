@@ -82,6 +82,13 @@ type BasketParams struct {
 	// MinEntryPrice — минимальная цена бумаги (₽) для НОВЫХ входов (зеркало --min-price):
 	// у копеечных акций спред/комиссия в процентах цены огромны. 0 — выключено.
 	MinEntryPrice float64
+	// MinTurnover — пол абсолютной ликвидности ленты (зеркало --min-turnover): медианный
+	// оборот бара ₽/мин ниже порога — вход запрещён. RVOL относителен: «+22×» от базы
+	// 1-10 акций — фантом объёма на пустой ленте (NKNC 02.10). 0 — выключено.
+	MinTurnover float64
+	// MaxOrderShare — кап доли дневного оборота бумаги, которую может занять ордер
+	// (зеркало live --max-order-share): ордер крупнее доли двигает цену сам. 0 — выкл.
+	MaxOrderShare float64
 	// PanicStopPct — «панический стоп» (зеркало live --panic-stop, доля цены): как только
 	// нереализованный убыток позиции превысил порог — немедленный выход по рынку, не
 	// дожидаясь широкого волатильного стопа. Кэпит хвосты убытков. 0 — выключено.
@@ -127,6 +134,10 @@ type bpos struct {
 	prices   []float64         // накопленный ряд цен закрытия (для волатильности)
 	candles  []strategy.Candle // накопленные свечи для свечной стратегии
 	last     float64           // последняя известная цена
+	dayTurn  float64           // оборот сегодня, ₽ (для капа доли ордера)
+	stepMins float64           // длительность бара, мин (по фактическому шагу)
+	lastT    time.Time         // время предыдущего бара (для шага)
+	lastDay  time.Time         // календарный день предыдущего бара (сброс dayTurn)
 	qty      int
 	avg      float64
 	stop     float64 // текущий (возможно скользящий) стоп
@@ -748,6 +759,20 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			dayHalted = false
 			curDay = day
 		}
+		// Оборот дня и шаг бара (поля ликвидности, зеркало q.TurnoverPM/q.DayTurnover):
+		// смена календарного дня этой бумаги обнуляет счётчик оборота; шаг —
+		// минимальный положительный интервал между барами (гэпы сессии не портят).
+		if bday := b.t.Truncate(24 * time.Hour); !bday.Equal(st.lastDay) {
+			st.dayTurn = 0
+			st.lastDay = bday
+		}
+		st.dayTurn += b.p * b.volume
+		if !st.lastT.IsZero() {
+			if m := b.t.Sub(st.lastT).Minutes(); m > 0 && (st.stepMins == 0 || m < st.stepMins) {
+				st.stepMins = m
+			}
+		}
+		st.lastT = b.t
 
 		st.prices = append(st.prices, b.p)
 		st.candles = append(st.candles, strategy.Candle{High: b.high, Low: b.low, Close: b.p, Volume: b.volume})
@@ -833,6 +858,16 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 						trail = 0.005
 					}
 				}
+				// Зеркало capTrailByProfit движка: не отдавать назад больше половины
+				// пика над входом (но не меньше 0.2% — анти-churn на микропиках),
+				// иначе мелкие пики не фиксируются никогда (SVCB 01.10).
+				if st.avg > 0 {
+					if gain := st.winPeak/st.avg - 1; gain > 0 {
+						if cap := gain / 2; cap > 0.002 && cap < trail {
+							trail = cap
+						}
+					}
+				}
 				if b.p < st.winPeak*(1-trail) {
 					closePos(st, sellFill(b.p), i)
 					updateDayHalted()
@@ -884,6 +919,15 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					trail = 2 * strategy.RecentVol(st.prices)
 					if trail < 0.005 {
 						trail = 0.005
+					}
+				}
+				// Зеркало движка для шорта: отскок от дна не съедает больше половины
+				// накопленного плюса (но не меньше 0.2% — анти-churn на микропиках).
+				if st.avg > 0 {
+					if gain := 1 - st.winPeak/st.avg; gain > 0 {
+						if cap := gain / 2; cap > 0.002 && cap < trail {
+							trail = cap
+						}
 					}
 				}
 				if b.p > st.winPeak*(1+trail) {
@@ -1026,6 +1070,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.MinEntryPrice > 0 && b.p < p.MinEntryPrice {
 				continue
 			}
+			// Пол оборота ленты (зеркало --min-turnover): RVOL относителен, «+22×»
+			// от базы 1-10 акций — фантом объёма на пустой ленте (NKNC 02.10).
+			if p.MinTurnover > 0 && st.stepMins > 0 {
+				if pm := medianTurnoverPm(st.candles, st.stepMins); pm < p.MinTurnover {
+					continue
+				}
+			}
 			// Кап волатильности для нового входа.
 			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {
 				continue
@@ -1116,6 +1167,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if shares <= 0 {
 				continue
 			}
+			// Кап доли дневного оборота (зеркало live --max-order-share, NKNC 02.10):
+			// ордер крупнее доли дневного оборота двигает цену сам — вход отменяем.
+			if p.MaxOrderShare > 0 && st.dayTurn > 0 && float64(shares)*b.p > p.MaxOrderShare*st.dayTurn {
+				continue
+			}
 			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
 				continue
 			}
@@ -1182,6 +1238,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// Копеечные бумаги (зеркало --min-price): спред/комиссия съедают ход.
 			if p.MinEntryPrice > 0 && b.p < p.MinEntryPrice {
 				continue
+			}
+			// Пол оборота ленты для шорта (зеркало --min-turnover).
+			if p.MinTurnover > 0 && st.stepMins > 0 {
+				if pm := medianTurnoverPm(st.candles, st.stepMins); pm < p.MinTurnover {
+					continue
+				}
 			}
 			// Кап волатильности для нового шорта.
 			if p.MaxVol > 0 && strategy.RecentVol(st.prices) > p.MaxVol {
@@ -1259,6 +1321,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
+				continue
+			}
+			// Кап доли дневного оборота для шорта (зеркало лонга, NKNC 02.10).
+			if p.MaxOrderShare > 0 && st.dayTurn > 0 && float64(shares)*b.p > p.MaxOrderShare*st.dayTurn {
 				continue
 			}
 			pending = append(pending, pendingEntry{
@@ -1373,6 +1439,31 @@ func vwapOf(cs []strategy.Candle) float64 {
 		return 0
 	}
 	return sumPV / sumV
+}
+
+// medianTurnoverPm — медианный оборот бара в деньгах за минуту (₽/мин) по
+// последним 12 свечам (зеркало analyze.liquidityMetrics): абсолютная метрика
+// ликвидности ленты для пол-гейта MinTurnover.
+func medianTurnoverPm(cs []strategy.Candle, stepMins float64) float64 {
+	if stepMins <= 0 || len(cs) == 0 {
+		return 0
+	}
+	lo := len(cs) - 12
+	if lo < 0 {
+		lo = 0
+	}
+	turns := make([]float64, 0, len(cs)-lo)
+	for _, c := range cs[lo:] {
+		turns = append(turns, c.Close*c.Volume/stepMins)
+	}
+	sort.Float64s(turns)
+	if len(turns) == 0 {
+		return 0
+	}
+	if len(turns)%2 == 1 {
+		return turns[len(turns)/2]
+	}
+	return (turns[len(turns)/2-1] + turns[len(turns)/2]) / 2
 }
 
 // logRetsOf считает лог-доходности ряда (для годовой Sharpe).

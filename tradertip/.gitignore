@@ -27,3 +27,5 @@ newsdata/
 /ai_strategy_data/
 /ai_strategy_data/*
 
+/trading_system/.venv/
+/trading_system/models/

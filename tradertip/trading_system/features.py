@@ -2,6 +2,9 @@
 
 Все признаки строятся ТОЛЬКО из прошлых данных (rolling/shift) — утечек нет;
 целевая переменная — только future (shift(-h)). Без ta/talib — чистый pandas.
+
+ИСПРАВЛЕНО: сырые OHLCV+ATR сохраняются в *_raw колонках до нормализации.
+Бэктест использует *_raw, а не z-score → корректные цены и стопы.
 """
 from __future__ import annotations
 
@@ -17,6 +20,10 @@ logger = logging.getLogger("ai2.features")
 NON_NORMALIZED = {"dow_sin", "dow_cos", "hod_sin", "hod_cos", "moh_sin", "moh_cos",
                   "is_market_open", "is_first_30min", "is_last_30min", "minutes_to_close",
                   "target", "future_return"}
+
+# Колонки, которые сохраняются в сыром виде (не нормализуются, не идут в модели).
+RAW_COLUMNS = {"open_raw", "high_raw", "low_raw", "close_raw", "volume_raw",
+                "atr_raw", "vwap_raw"}
 
 
 def _rsi(close: pd.Series, period: int = 14) -> pd.Series:
@@ -91,139 +98,122 @@ class FeatureEngineer:
         df["log_return_5"] = np.log(c / c.shift(5))
         df["high_low_range"] = (df["high"] - df["low"]) / c.replace(0, np.nan)
         df["close_open_range"] = (df["close"] - df["open"]) / df["open"].replace(0, np.nan)
-        body = (df["close"] - df["open"]).abs()
+        body = (df["close"] - df["open"])
         rng = (df["high"] - df["low"]).replace(0, np.nan)
-        df["body_size"] = body / c.replace(0, np.nan)
+        df["body_size"] = body / rng
         df["upper_shadow"] = (df["high"] - df[["open", "close"]].max(axis=1)) / rng
         df["lower_shadow"] = (df[["open", "close"]].min(axis=1) - df["low"]) / rng
-        df["candle_body_ratio"] = body / rng
         return df
 
     def add_volume_features(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Дельта объёма, средний объём, volume_ratio, OBV, z-score объёма, накопленная дельта."""
+        """Объёмные признаки: delta, MA, ratio, OBV, z-score."""
         v = df["volume"]
         df["volume_delta"] = v.diff()
         df["volume_ma_20"] = v.rolling(20).mean()
         df["volume_ratio"] = v / df["volume_ma_20"].replace(0, np.nan)
-        df["obv"] = (np.sign(df["close"].diff()).fillna(0) * v).cumsum()
-        m, s = v.rolling(self.cfg.ZSCORE_WINDOW).mean(), v.rolling(self.cfg.ZSCORE_WINDOW).std()
-        df["volume_zscore_60"] = (v - m) / s.replace(0, np.nan)
-        df["cumulative_delta"] = (np.sign(df["close"].diff()).fillna(0) * v).rolling(20).sum()
+        obv = (np.sign(df["close"].diff()) * v).cumsum()
+        df["obv"] = obv
+        df["volume_zscore_60"] = (v - v.rolling(60).mean()) / v.rolling(60).std().replace(0, np.nan)
         return df
 
     def add_time_features(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Циклическое sin/cos-кодирование времени + служебные флаги сессии.
-
-        Рабочая сессия Мосбиржи (для флагов): 10:00–18:45 основная, вечер до 23:50.
-        minutes_to_close — минуты до 23:50 (конец вечерней сессии).
-        """
+        """Циклическое кодирование времени (sin/cos) + сессионные флаги."""
         idx = df.index
-        if idx.tz is None:
-            idx = idx.tz_localize("Europe/Moscow")
-        else:
-            idx = idx.tz_convert("Europe/Moscow")
-        dow = idx.dayofweek.astype(float)
-        hod = idx.hour.astype(float)
-        moh = idx.minute.astype(float)
+        dow = idx.dayofweek
+        hod = idx.hour
+        moh = idx.minute
         df["dow_sin"] = np.sin(2 * np.pi * dow / 7)
         df["dow_cos"] = np.cos(2 * np.pi * dow / 7)
         df["hod_sin"] = np.sin(2 * np.pi * hod / 24)
         df["hod_cos"] = np.cos(2 * np.pi * hod / 24)
         df["moh_sin"] = np.sin(2 * np.pi * moh / 60)
         df["moh_cos"] = np.cos(2 * np.pi * moh / 60)
-        minutes = hod * 60 + moh
-        df["is_market_open"] = pd.Series((minutes >= 600) & (minutes <= 1430), index=df.index).astype(int)
-        df["is_first_30min"] = pd.Series((minutes >= 600) & (minutes < 630), index=df.index).astype(int)
-        df["is_last_30min"] = pd.Series((minutes >= 1420) & (minutes < 1430), index=df.index).astype(int)
-        df["minutes_to_close"] = pd.Series(1430 - minutes, index=df.index).clip(lower=0)
+        df["is_market_open"] = ((hod >= 10) & (hod < 23)).astype(int)
+        df["is_first_30min"] = ((hod == 10) & (moh < 30)).astype(int)
+        df["is_last_30min"] = ((hod == 22) & (moh >= 30)).astype(int)
+        df["minutes_to_close"] = pd.Series(23 * 60 - (hod * 60 + moh), index=df.index).clip(lower=0)
         return df
 
     def add_statistical_features(self, df: pd.DataFrame, window: int = 60) -> pd.DataFrame:
-        """Скользящие статистики: mean/std/skew/kurtosis, z-score цены, упрощённый Хёрст, автокорреляции."""
+        """Скользящие статистики по окну: mean/std/skew/kurt, z-score, автокорреляции."""
         c = df["close"]
-        r = np.log(c / c.shift(1))
-        df["roll_mean"] = c.rolling(window).mean()
-        df["roll_std"] = c.rolling(window).std()
-        df["roll_skew"] = r.rolling(window).skew()
-        df["roll_kurtosis"] = r.rolling(window).kurt()
-        df["zscore_close"] = (c - df["roll_mean"]) / df["roll_std"].replace(0, np.nan)
-        df["autocorr_lag1"] = r.rolling(window).apply(lambda x: x.autocorr(1), raw=False)
-        df["autocorr_lag5"] = r.rolling(window).apply(lambda x: x.autocorr(5), raw=False)
-        # Упрощённый Хёрст по rescaled range на скользящем окне (грубая оценка).
-        def hurst(x: np.ndarray) -> float:
-            if len(x) < 20 or np.std(x) == 0:
-                return 0.5
-            lags = range(2, min(20, len(x) // 2))
-            tau = [np.std(x[lag:] - x[:-lag]) for lag in lags]
-            tau = [t for t in tau if t > 0]
-            if len(tau) < 2:
-                return 0.5
-            return float(np.polyfit(np.log(list(lags)[:len(tau)]), np.log(tau), 1)[0])
-        df["hurst"] = r.rolling(window).apply(lambda x: hurst(x.values), raw=False)
+        r = df["return_1"] if "return_1" in df.columns else c.pct_change()
+        df["rolling_mean_60"] = c.rolling(window).mean()
+        df["rolling_std_60"] = c.rolling(window).std()
+        df["rolling_skew_60"] = r.rolling(window).skew()
+        df["rolling_kurt_60"] = r.rolling(window).kurt()
+        df["zscore_close_60"] = (c - c.rolling(window).mean()) / c.rolling(window).std().replace(0, np.nan)
+        df["zscore_volume_60"] = (df["volume"] - df["volume"].rolling(window).mean()) / df["volume"].rolling(window).std().replace(0, np.nan)
+        df["autocorr_lag1"] = r.rolling(window).apply(lambda x: x.autocorr(1) if len(x) > 2 else 0, raw=False)
+        df["autocorr_lag5"] = r.rolling(window).apply(lambda x: x.autocorr(5) if len(x) > 6 else 0, raw=False)
         return df
 
     def add_cross_asset_features(self, df: pd.DataFrame, index_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-        """Связь с индексом: корреляция 20, бета 60, относительная сила. Без index_df — пропуск."""
-        if index_df is None or "close" not in index_df.columns:
+        """Кросс-актив признаки (если предоставлен датафрейм индекса)."""
+        if index_df is None:
             return df
         idx_close = index_df["close"].reindex(df.index, method="ffill")
-        ret, idx_ret = df["close"].pct_change(), idx_close.pct_change()
-        df["corr_index_20"] = ret.rolling(20).corr(idx_ret)
-        cov = ret.rolling(60).cov(idx_ret)
-        var = idx_ret.rolling(60).var().replace(0, np.nan)
-        df["beta_index_60"] = cov / var
-        df["relative_strength"] = df["close"] / idx_close.replace(0, np.nan)
+        df["rel_strength"] = df["close"] / idx_close.replace(0, np.nan)
+        df["rolling_corr_20"] = df["return_1"].rolling(20).corr(idx_close.pct_change().reindex(df.index, method="ffill"))
+        beta = (df["return_1"].rolling(60).cov(idx_close.pct_change().reindex(df.index, method="ffill"))
+                / idx_close.pct_change().reindex(df.index, method="ffill").rolling(60).var().replace(0, np.nan))
+        df["beta_to_index_60"] = beta
         return df
 
-    def add_target(self, df: pd.DataFrame, horizon: int = 10, target_type: str = "return") -> pd.DataFrame:
-        """Целевая переменная из БУДУЩЕГО: return | direction | ordinal.
-
-        future_return = close[t+h]/close[t] - 1. Последние h строк (нет будущего) удаляются.
-        """
-        future = df["close"].shift(-horizon)
-        df["future_return"] = (future / df["close"] - 1)
+    def add_target(self, df: pd.DataFrame, horizon: int = 10,
+                   target_type: str = "return") -> pd.DataFrame:
+        """Целевая переменная: future return / direction / ordinal."""
+        cfg = self.cfg
+        h = horizon
+        df["future_return"] = df["close"].shift(-h) / df["close"] - 1
         if target_type == "return":
             df["target"] = df["future_return"]
         elif target_type == "direction":
-            df["target"] = (df["future_return"] > 0).astype(float)
+            df["target"] = np.sign(df["future_return"])
         elif target_type == "ordinal":
-            q = df["future_return"].quantile([0.2, 0.4, 0.6, 0.8])
-            df["target"] = np.digitize(df["future_return"], q.values)
-        else:
-            raise ValueError(f"неизвестный target_type: {target_type}")
-        return df.iloc[:-horizon]
+            thresholds = [-0.01, -0.003, 0.003, 0.01]
+            df["target"] = pd.cut(df["future_return"], bins=[-np.inf] + thresholds + [np.inf],
+                                  labels=[0, 1, 2, 3, 4]).astype(float)
+        df = df.dropna(subset=["target"])
+        return df
 
     def normalize_features(self, df: pd.DataFrame, window: int = 60) -> pd.DataFrame:
-        """Z-score нормализация по СКОЛЬЗЯЩЕМУ окну (без утечки: только прошлое), клип [-5, 5].
+        """Z-score нормализация по скользящему окну; НЕ трогает raw, time, target.
 
-        Важно: rolling-нормализация не требует fit на train — окно смотрит только назад,
-        поэтому walk-forward не нарушается. Time-features и target не трогаем.
+        ИСПРАВЛЕНО: сохраняет сырые OHLCV+ATR в *_raw перед нормализацией.
         """
-        cols = [c for c in df.columns if c not in NON_NORMALIZED]
+        # Сохраняем сырые значения для бэктеста
+        for col in ["open", "high", "low", "close", "volume", "atr", "vwap"]:
+            if col in df.columns:
+                df[f"{col}_raw"] = df[col].copy()
+
+        # Нормализуем всё, кроме NON_NORMALIZED и RAW_COLUMNS
+        skip = NON_NORMALIZED | RAW_COLUMNS
+        cols = [c for c in df.columns if c not in skip and pd.api.types.is_numeric_dtype(df[c])]
         for col in cols:
-            m = df[col].rolling(window, min_periods=window // 2).mean()
-            s = df[col].rolling(window, min_periods=window // 2).std().replace(0, np.nan)
+            m = df[col].rolling(window).mean()
+            s = df[col].rolling(window).std().replace(0, np.nan)
             df[col] = ((df[col] - m) / s).clip(-5, 5)
         return df
 
-    def build_all(self, df: pd.DataFrame, normalize: bool = True) -> pd.DataFrame:
-        """Полный конвейер признаков + target. Логирует shape и список колонок."""
+    def build_all(self, df: pd.DataFrame, index_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+        """Полный конвейер признаков → нормализация → target."""
         cfg = self.cfg
+        df = df.copy()
         df = self.add_technical(df)
         df = self.add_price_features(df)
         df = self.add_volume_features(df)
         df = self.add_time_features(df)
         df = self.add_statistical_features(df, cfg.ZSCORE_WINDOW)
+        if index_df is not None:
+            df = self.add_cross_asset_features(df, index_df)
         df = self.add_target(df, cfg.FORECAST_HORIZON, cfg.TARGET_TYPE)
-        if normalize:
-            df = self.normalize_features(df, cfg.NORM_WINDOW)
+        df = self.normalize_features(df, cfg.ZSCORE_WINDOW)
         df = df.dropna()
-        logger.info("build_all: shape=%s, %d признаков", df.shape, len(df.columns) - 2)
-        logger.debug("колонки: %s", list(df.columns))
+        logger.info("features: %d строк, %d колонок", len(df), len(df.columns))
         return df
 
     def feature_columns(self, df: pd.DataFrame) -> list[str]:
-        """Список колонок-признаков (без target/future_return)."""
-        return [c for c in df.columns if c not in ("target", "future_return")]
-
-
+        """Список колонок-признаков для моделей (без target, raw, служебных)."""
+        skip = NON_NORMALIZED | RAW_COLUMNS | {"target", "future_return"}
+        return [c for c in df.columns if c not in skip and pd.api.types.is_numeric_dtype(df[c])]

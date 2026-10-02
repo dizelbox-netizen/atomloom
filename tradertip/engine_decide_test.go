@@ -735,6 +735,123 @@ func TestDecideManageWinnersDoesNotSellBelowEntryOnPullback(t *testing.T) {
 		t.Fatalf("контроль должен сняться (позиция передаётся стопу/сигналу), получили %v", wp)
 	}
 }
+
+// Реверс-байпас «против-ножа» гейтов НЕ действует на входы по «ИИ-модулю»:
+// у ИИ-входов собственные усиленные фильтры (ai-min-composite/ai-min-rvol) и
+// собственный ранний режим (ai-early с полом RVOL). Раньше revL включал ЛЮБОЙ
+// положительный балл «ИИ-прогноза» (прогноз видит рост — обычное состояние) и
+// снимал гейты у ИИ-входов: MDMG 02.10 — вход «ИИ-модуля» BUY 100% при композите
+// −0.09 и RVOL 0.72 прошёл мимо ai-min-composite и ai-early-min-rvol 0.8.
+func TestDecideReversalBypassSkipsAIStrategy(t *testing.T) {
+	mk := func(winner string, strong bool) Quote {
+		q := mkQuote("MDMG", 100, 0, 0, strategy.Buy)
+		q.Score = 0.6
+		q.Indicators = make([]float64, 14)
+		q.StratsMap = map[string]float64{
+			"композит":              -0.09, // слабо-медвежий фон
+			strategy.AIStrategyName: 1.0,   // ИИ-модуль BUY (сила = уверенность)
+			strategy.AIProgName:     0.29,  // прогноз видит рост — раньше включал реверс-байпас
+		}
+		q.AIStrongBuy = strong
+		q.RVOL = 0.72 // «сухой» вход: ниже RVOLMin 0.9 и ai-early-min-rvol 0.8
+		q.Strategy = strategy.AIStrategyName
+		if !strong {
+			q.Strategy = winner
+		}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, RVOLMin: 0.9, RevMinRvol: 0.5,
+		AIMinComposite: 0.1, AIEarlyEntry: 0.5, AIEarlyMinRvol: 0.8, MinEntryScore: 0.5,
+		CompositeGate: 0.15}
+	// ИИ-вход без сильного BUY (не ai-early): ai-min-composite −0.09 < 0.1 блокирует —
+	// revL-байпас больше не снимает ИИ-фильтры.
+	if acts := decide(cfg, []Quote{mk(strategy.AIStrategyName, false)}, map[string]int{}, 10000, 10000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ИИ-вход при композите −0.09 и RVOL 0.72 должен блокироваться (реверс-байпас не для ИИ-модуля), получили %+v", acts)
+	}
+	// Точный кейс MDMG: ai-early (сильный BUY 100%) при RVOL 0.72 < ai-early-min-rvol 0.8 —
+	// «сухой» ранний вход блокируется полом объёма независимо от revL.
+	if acts := decide(cfg, []Quote{mk(strategy.AIStrategyName, true)}, map[string]int{}, 10000, 10000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ai-early при RVOL 0.72 < 0.8 должен блокироваться полом объёма, получили %+v", acts)
+	}
+	// Реверс-вход по «ИИ-прогноз» — байпас работает: RVOL-гейт снят реверсом,
+	// рев-минимум 0.72 ≥ 0.5 пройден.
+	q := mk(strategy.AIProgName, false)
+	q.Strategy = strategy.AIProgName
+	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("реверс-вход по «ИИ-прогноз» должен пройти, получили %+v", acts)
+	}
+}
+
+// Динамический допуск контроля прибыли: не отдавать назад больше ПОЛОВИНЫ пика над
+// входом. Раньше пик меньше manage-win-pct не фиксировался никогда: триггер отката
+// (пик×(1−допуск)) всегда лежал ниже входа, контроль снимался без продажи, и позиция
+// доезжала до реза в ноль (SVCB 01.10: пик +0.42%, откат −0.74% < допуска 0.8%).
+func TestDecideManageWinnersCapsTrailByProfit(t *testing.T) {
+	cfg := EngineConfig{TakeProfit: true, ManageWinners: true, ManageWinPct: 0.008}
+	// Пик 100.4 (+0.4% над входом 100) → допуск 0.2% → порог 100.4*0.998=100.199.
+	// Цена 100.1 ниже порога и выше входа → фиксируем +0.1% (по-старому держали бы:
+	// порог 0.8% = 99.597 не пробит).
+	q := mkQuote("SBER", 100.1, 90, 120, strategy.Hold)
+	wp := map[string]float64{"SBER": 100.4}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp)
+	if len(acts) != 1 || acts[0].IsBuy {
+		t.Fatalf("половина пика +0.4%% должна фиксироваться при откате к 100.1, получили %+v", acts)
+	}
+	if len(wp) != 0 {
+		t.Fatalf("контроль должен сброситься после выхода, получили %v", wp)
+	}
+
+	// Микропик +0.3%: половина (0.15%) ниже анти-churn пола 0.2% — допуск не режем,
+	// колебание в пределах 0.8% держим (защита от однотикового churn).
+	q2 := mkQuote("SBER", 100.05, 90, 120, strategy.Hold)
+	wp2 := map[string]float64{"SBER": 100.3}
+	acts2 := decide(cfg, []Quote{q2}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp2)
+	if len(acts2) != 0 || wp2["SBER"] != 100.3 {
+		t.Fatalf("микропик +0.3%% держим как прежде, получили %+v, пик %v", acts2, wp2["SBER"])
+	}
+
+	// Крупный пик +2%: половина (1%) больше manage-win-pct — поведение прежнее.
+	q3 := mkQuote("SBER", 101.5, 90, 120, strategy.Hold)
+	wp3 := map[string]float64{"SBER": 102}
+	acts3 := decide(cfg, []Quote{q3}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp3)
+	if len(acts3) != 0 {
+		t.Fatalf("крупный пик — прежний допуск 0.8%%: держим, получили %+v", acts3)
+	}
+}
+
+// Зеркало для шорта: отскок от дна не должен съедать больше половины накопленной
+// прибыли — мелкое «дно» фиксируется раньше, крупное — как прежде.
+func TestDecideManageWinnersShortCapsTrailByProfit(t *testing.T) {
+	cfg := EngineConfig{Short: true, TakeProfit: true, ManageWinners: true, ManageWinPct: 0.008}
+	// Дно 99.6 (−0.4% под входом 100) → допуск 0.2% → порог 99.6*1.002=99.799.
+	// Цена 99.9 выше порога (но ниже входа — шорт в плюсе) → покрываем.
+	q := mkQuote("SBER", 99.9, 90, 120, strategy.Buy)
+	wp := map[string]float64{"SBER": 99.6}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp)
+	if len(acts) != 1 || !acts[0].IsBuy || acts[0].Shares != 4 {
+		t.Fatalf("половина плюса шорта −0.4%% должна фиксироваться при отскоке к 99.9, получили %+v", acts)
+	}
+	if len(wp) != 0 {
+		t.Fatalf("контроль шорта должен сброситься, получили %v", wp)
+	}
+
+	// Крупное дно −2%: половина (1%) больше manage-win-pct — поведение прежнее.
+	q2 := mkQuote("SBER", 98.5, 90, 120, strategy.Buy)
+	wp2 := map[string]float64{"SBER": 98}
+	acts2 := decide(cfg, []Quote{q2}, map[string]int{"SBER": -4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp2)
+	if len(acts2) != 0 {
+		t.Fatalf("крупный плюс шорта — прежний допуск: держим, получили %+v", acts2)
+	}
+}
+
 func TestDecideManageWinnersDefaultTrailUsesVolatility(t *testing.T) {
 	cfg := EngineConfig{TakeProfit: true, ManageWinners: true} // ManageWinPct=0 → 2×волатильности
 	q := mkQuote("SBER", 97, 90, 90, strategy.Hold)
@@ -1897,5 +2014,77 @@ func TestDecideH1Filter(t *testing.T) {
 	shortQ.H1OK = false
 	if acts := decide(shortCfg, []Quote{shortQ}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
 		t.Fatalf("шорт при нейтральном H1 должен пройти, получили %+v", acts)
+	}
+}
+
+// Реверс-байпас «против-ножа» гейтов действует только для входов ПО «ИИ-прогнозу».
+// Раньше revL включал ЛЮБОЙ положительный балл «ИИ-прогноза» (прогноз видит рост —
+// обычное состояние), и байпас снимал защитные гейты у входов чужих стратегий:
+// MDMG 02.10 — вход «ИИ-модуля» BUY 100% при композите −0.09, RVOL 0.72, боковике
+// и утреннем часе (revL +0.29 снял ai-min-composite/ai-min-rvol и RVOL-гейт).
+func TestDecideReversalBypassOnlyForAIProgWinner(t *testing.T) {
+	mk := func(winner string) Quote {
+		q := mkQuote("MDMG", 100, 0, 0, strategy.Buy)
+		q.Score = 0.6
+		q.Indicators = make([]float64, 14)
+		q.StratsMap = map[string]float64{
+			"композит":              -0.09, // слабо-медвежий фон
+			strategy.AIStrategyName: 1.0,   // ИИ-модуль BUY 100%
+			strategy.AIProgName:     0.29,  // прогноз видит рост — раньше включал реверс-байпас
+		}
+		q.RVOL = 0.72 // «сухой» вход: ниже RVOLMin 0.9 и ai-min-rvol 1.2
+		q.Strategy = winner
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, RVOLMin: 0.9, RevMinRvol: 0.5,
+		AIMinComposite: 0.1, MinEntryScore: 0.5, CompositeGate: 0.15}
+	// Победитель «ИИ-модуль»: реверс-байпас НЕ действует — ИИ-вход при слабом фоне
+	// и без объёма блокируется.
+	if acts := decide(cfg, []Quote{mk(strategy.AIStrategyName)}, map[string]int{}, 10000, 10000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 0 {
+		t.Fatalf("ИИ-вход при композите −0.09 и RVOL 0.72 должен блокироваться (реверс-байпас не для чужих стратегий), получили %+v", acts)
+	}
+	// Победитель «ИИ-прогноз» — сам реверс-вход: гейты сняты, рев-мин-RVOL 0.72 ≥ 0.5 пройден.
+	if acts := decide(cfg, []Quote{mk(strategy.AIProgName)}, map[string]int{}, 10000, 10000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil); len(acts) != 1 {
+		t.Fatalf("реверс-вход по «ИИ-прогноз» должен пройти, получили %+v", acts)
+	}
+}
+
+// TestDecideMinTurnover — пол абсолютной ликвидности ленты (NKNC 02.10): фантомный
+// RVOL «+22×» от базы 1-10 акций не должен вести к входу — медианный оборот ₽/мин
+// ниже --min-turnover блокирует новые лонг/шорт; гейт безусловный (реверсы/ai-early
+// не байпасят — это вопрос исполнения, не фона). 0 — гейт выключен.
+func TestDecideMinTurnover(t *testing.T) {
+	mk := func(pm float64) Quote {
+		q := mkQuote("NKNC", 45.0, 0, 0, strategy.Buy)
+		q.Score = 0.6
+		q.RVOL = 22.4     // «всплеск» от нулевой базы
+		q.TurnoverPM = pm // медианный оборот ₽/мин
+		return q
+	}
+	decideFn := func(cfg EngineConfig, q Quote) []Action {
+		return decide(cfg, []Quote{q}, map[string]int{}, 100_000, 100_000,
+			constLot(""), nil, time.Now(), nil, nil, 0, nil)
+	}
+	cfg := EngineConfig{MaxShare: 0.2, MinTurnover: 20000}
+	// Мёртвая лента 30 ₽/мин (NKNC 02.10) — вход блокируется, несмотря на RVOL 22×.
+	if acts := decideFn(cfg, mk(30)); len(acts) != 0 {
+		t.Fatalf("вход при обороте 30 ₽/мин (< порога 20000) должен блокироваться, получили %+v", acts)
+	}
+	// Ликвидная бумага 300k ₽/мин — вход проходит.
+	if acts := decideFn(cfg, mk(300_000)); len(acts) == 0 {
+		t.Fatalf("вход при обороте 300k ₽/мин (≥ порога) не должен блокироваться")
+	}
+	// Гейт выключен — вход проходит как раньше.
+	if acts := decideFn(EngineConfig{MaxShare: 0.2}, mk(30)); len(acts) == 0 {
+		t.Fatalf("--min-turnover=0 выключен — вход не должен блокироваться")
+	}
+	// Реверс-вход (revL) тоже не байпасит пол оборота: вопрос исполнения.
+	qRev := mk(30)
+	qRev.Score = -0.6
+	qRev.StratsMap = map[string]float64{strategy.AIProgName: -0.5}
+	if acts := decideFn(cfg, qRev); len(acts) != 0 {
+		t.Fatalf("реверс-вход на пустой ленте должен блокироваться полом оборота, получили %+v", acts)
 	}
 }

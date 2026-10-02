@@ -26,14 +26,19 @@ type AI2Rec struct {
 	PositionSizeHint float64            `json:"position_size_hint"` // 0..1 подсказка размера
 	SignalAgreement  bool               `json:"signal_agreement"`   // подмодели согласны
 	MetaPass         bool               `json:"meta_pass"`          // мета-модель пропустила сигнал (threshold)
+	PathUncertainty  float64            `json:"path_uncertainty"`   // ширина конуса 10-90% на гор.сигнала, доля
 	Forecast         []AI2Point         `json:"forecast,omitempty"` // путь прогноза (гор. баров) — розовая линия
 	Models           map[string]float64 `json:"models,omitempty"`   // прогнозы подмоделей
 }
 
-// AI2Point — точка прогнозного пути ИИ2-прогноз (для графика).
+// AI2Point — точка прогнозного пути ИИ2-прогноз (для графика). Lo/Hi — конус
+// неопределённости (квантили 10/90% будущей доходности) — рисуется полосой
+// вокруг розовой линии; 0 — старый прогноз без конуса.
 type AI2Point struct {
 	Time  time.Time `json:"time"`
 	Price float64   `json:"price"`
+	Lo    float64   `json:"lo,omitempty"`
+	Hi    float64   `json:"hi,omitempty"`
 }
 
 // ai2File — корень данных ИИ2 (predictions.json и csv/).
@@ -46,15 +51,25 @@ type ai2File struct {
 
 // AI2 — потокобезопасное хранилище прогнозов ИИ2 с ленивой перезагрузкой по mtime.
 type AI2 struct {
-	mu    sync.Mutex
-	path  string
-	mtime time.Time
-	data  *ai2File
-	fails int
+	mu          sync.Mutex
+	path        string
+	maxUnc      float64 // гейт входов по ширине конуса (0 — выкл)
+	mtime       time.Time
+	loggedMtime time.Time // mtime, о котором уже писали в лог — иначе спам на каждый вызов load()
+	data        *ai2File
+	fails       int
 }
 
 // NewAI2 создаёт хранилище прогнозов ИИ2 (path — файл predictions.json).
-func NewAI2(path string) *AI2 { return &AI2{path: path} }
+// maxUnc — порог ширины конуса неопределённости (path_uncertainty, доля
+// цены): прогнозы с более широким конусом не ведут к входам ИИ2-стратегий
+// (0 — гейт выключен).
+func NewAI2(path string, maxUnc float64) *AI2 { return &AI2{path: path, maxUnc: maxUnc} }
+
+// uncertain — конус шире порога (модель «не видит» ход; гейт входов).
+func (a *AI2) uncertain(r *AI2Rec) bool {
+	return a.maxUnc > 0 && r != nil && r.PathUncertainty > a.maxUnc
+}
 
 // load перечитывает predictions.json, если файл обновился. Ошибки не фатальны:
 // питон может писать файл в момент чтения или ещё не создать его.
@@ -79,6 +94,13 @@ func (a *AI2) load() *ai2File {
 		// Возможно, файл в момент записи частично не дописан — не портим старые данные.
 		a.fails++
 		log.Printf("[ai2] predictions.json не читается: %v", err)
+		return a.data
+	}
+	if len(f.Tickers) == 0 {
+		// Файл без тикеров (мусор вроде «{}» от прерванного/неудавшегося прогона) — прежние
+		// прогнозы НЕ затираем: лучше немного устаревшие данные, чем молчащие стратегии.
+		a.fails++
+		log.Printf("[ai2] predictions.json без тикеров — игнорирую, держу прежние прогнозы")
 		return a.data
 	}
 	a.data, a.mtime, a.fails = &f, st.ModTime(), 0
@@ -128,6 +150,10 @@ func ai2StrategySignal(ai2 *AI2) func(string) strategy.Result {
 		if r == nil || !r.MetaPass || r.Direction == 0 || r.Confidence <= 0 {
 			return strategy.Result{Name: strategy.AI2StrategyName, Detail: "ИИ2-модуль: нет сигнала"}
 		}
+		if ai2.uncertain(r) {
+			return strategy.Result{Name: strategy.AI2StrategyName,
+				Detail: fmt.Sprintf("ИИ2-модуль: конус %.1f%% шире порога — входы гейтятся", r.PathUncertainty*100)}
+		}
 		sig := strategy.Hold
 		det := "нет сигнала"
 		switch {
@@ -153,6 +179,10 @@ func ai2ProgSignal(ai2 *AI2) func(string) strategy.Result {
 		r := ai2.RecommendationByTicker(ticker)
 		if r == nil {
 			return strategy.Result{Name: strategy.AI2ProgName, Detail: "ИИ2-прогноз: нет данных"}
+		}
+		if ai2.uncertain(r) {
+			return strategy.Result{Name: strategy.AI2ProgName,
+				Detail: fmt.Sprintf("ИИ2-прогноз: конус %.1f%% шире порога — сигнал гейтится", r.PathUncertainty*100)}
 		}
 		score := r.ExpectedReturn / 0.012
 		if score > 0.9 {

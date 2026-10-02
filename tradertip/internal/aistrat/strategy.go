@@ -624,16 +624,24 @@ func (s *AIStrategy) CloseDay(day time.Time) {
 	}
 
 	// Обучение модели рекомендаций: train (последние RetrainWindowDays) /
-	// val (последние ValDays). Идёт под s.mu — задача mdl синхронизирована с
-	// recommendFrom (та тоже читает mdl под s.mu).
+	// val (последние ValDays). Раньше шло ПОД s.mu — fitBoost на окне ~100k
+	// размеченных баров крутит CPU минуты, и всё это время блокировались
+	// recommendFrom (Lock) и RecommendationByTicker (RLock) — вплоть до зависания
+	// торгового цикла и срабатывания watchdog'а (инцидент 01.10: процесс убивался
+	// вотчдогом на ночном переобучении — стеки-цикла-20261001-234619). Поэтому
+	// под s.mu делаем только снапшот датасета, обучаем КОПИЮ модели вне
+	// блокировки и подменяем s.mdl под замком (читатели видят старую или новую
+	// модель, никогда не полуобученную).
 	s.eodRuns++
 	doTrain := s.eodRuns >= 1 && len(s.dataset) > 0
-	if doTrain {
-		s.trainAndValidate(day)
-	}
-
+	snapshot := make([]LabeledBar, len(s.dataset))
+	copy(snapshot, s.dataset)
 	s.running = false
 	s.mu.Unlock()
+
+	if doTrain {
+		s.trainAndValidate(day, snapshot)
+	}
 
 	// ДООБУЧЕНИЕ НЕЙРОСЕТИ ПРОГНОЗА ГРАФИКА (forecast_net) — ПОСЛЕ снятия s.mu:
 	// buildForecastNet/RetrainForecastLive сами берут s.mu для подмены s.fnet, поэтому
@@ -675,21 +683,31 @@ func (s *AIStrategy) trimWindow(ds []LabeledBar, today time.Time) []LabeledBar {
 }
 
 // trainAndValidate — делит окно на train/val, дообучает модель и оценивает на val.
-func (s *AIStrategy) trainAndValidate(today time.Time) {
+// Вызывается ВНЕ s.mu (см. CloseDay): обучается КОПИЯ модели, затем подменяется
+// под замком. ds — снапшот датасета на момент старта обучения.
+func (s *AIStrategy) trainAndValidate(today time.Time, ds []LabeledBar) {
 	lb := s.cfg.Labeling
-	trainSet, valSet := s.splitVal(today)
+	trainSet, valSet := s.splitVal(ds, today)
 	_ = lb
 	nTr, nVal := len(trainSet), len(valSet)
 	if nTr == 0 {
 		return
 	}
-	if err := s.mdl.train(trainSet, true); err != nil {
+	// Новая модель, чтобы не крутить fitBoost под s.mu: порядок стратегий берём
+	// у текущей модели (SetStrategyNames синхронизирует его в makeRecords).
+	s.mu.RLock()
+	names := append([]string(nil), s.mdl.names...)
+	s.mu.RUnlock()
+	newMdl := NewTradingModel(s.cfg.Model, FeatureDim(s.cfg))
+	newMdl.SetStrategyNames(names)
+	if err := newMdl.train(trainSet, true); err != nil {
 		s.log(fmt.Sprintf("[aistrat] ERROR обучение: %v", err))
 		return
 	}
+	var res *EvalResult
 	if nVal > 0 {
-		res := s.mdl.Evaluate(valSet)
-		if res != nil && s.mdl.trained {
+		res = newMdl.Evaluate(valSet)
+		if res != nil && newMdl.trained {
 			s.log(fmt.Sprintf(
 				"[aistrat] обучение дня: тренировочных=%d валидационных=%d | F1 buy=%.3f recall=%.3f | F1 sell=%.3f recall=%.3f",
 				nTr, nVal, res.F1Buy, res.RecallBuy, res.F1Sell, res.RecallSell))
@@ -697,16 +715,20 @@ func (s *AIStrategy) trainAndValidate(today time.Time) {
 	} else {
 		s.log(fmt.Sprintf("[aistrat] обучение дня: тренировочных=%d (валидации нет пренебрежимо мало)", nTr))
 	}
+	// Подменяем модель под блокировкой — читатели (Predict) увидят новую целиком.
+	s.mu.Lock()
+	s.mdl = newMdl
+	s.mu.Unlock()
 	// Сохраняем модель после каждого EOD.
-	if err := s.mdl.SaveModel(s.modelPath()); err != nil {
+	if err := newMdl.SaveModel(s.modelPath()); err != nil {
 		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
 	}
 }
 
 // splitVal делит датасет на train и val: валидация — последние ValDays торговых дней.
-func (s *AIStrategy) splitVal(today time.Time) (train, val []LabeledBar) {
+func (s *AIStrategy) splitVal(ds []LabeledBar, today time.Time) (train, val []LabeledBar) {
 	cutoff := today.AddDate(0, 0, -s.cfg.Model.ValDays)
-	for _, lb := range s.dataset {
+	for _, lb := range ds {
 		if lb.Bar.Time.After(cutoff) {
 			val = append(val, lb)
 		} else {
@@ -1005,7 +1027,7 @@ func (s *AIStrategy) TrainBackfill() (nTrain, nVal int, eval *EvalResult) {
 		}
 	}
 	s.dataset = s.trimWindow(s.dataset, latest)
-	train, val := s.splitVal(latest)
+	train, val := s.splitVal(s.dataset, latest)
 	if len(train) == 0 {
 		return 0, len(val), nil
 	}
@@ -1038,7 +1060,7 @@ func (s *AIStrategy) TrainBackfillNet(costPct float64) (nTrain, nVal int, eval *
 		}
 	}
 	s.dataset = s.trimWindow(s.dataset, latest)
-	train, val := s.splitVal(latest)
+	train, val := s.splitVal(s.dataset, latest)
 	if len(train) == 0 {
 		return 0, len(val), nil, nil
 	}

@@ -337,3 +337,36 @@ func TestKnifeLowsFeature(t *testing.T) {
 		t.Fatalf("KnifeLows=0: последний признак = %v, ожидали 0", last)
 	}
 }
+
+// Обучение дня подменяет модель ЦЕЛИКОМ вне блокировки s.mu: читатели (Predict под
+// RLock) не должны видеть полуобученную модель, а s.mu не должен держаться минуты
+// fitBoost — иначе торговый цикл зависает и watchdog убивает процесс (инцидент 01.10:
+// ночной CloseDay держал s.mu минутами — стеки-цикла-20261001-234619).
+func TestTrainAndValidateSwapsModelOffLock(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	s := NewAIStrategy(cfg, nil)
+	oldMdl := s.mdl
+
+	// Синтетический датасет за день СТАРШЕ окна валидации: всё уйдёт в train.
+	base := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	var ds []LabeledBar
+	for i := 0; i < 40; i++ {
+		rec := mkBar(base.Add(time.Duration(i)*5*time.Minute), 100)
+		rec.Ind = make([]float64, indicatorCount())
+		rec.Ind[0] = 15
+		ds = append(ds, LabeledBar{BarRecord: rec, Target: TargetBuy, GainPct: 2.0})
+	}
+	today := base.AddDate(0, 0, cfg.Model.ValDays+1)
+	s.trainAndValidate(today, ds)
+
+	if !s.mdl.Trained() {
+		t.Fatal("после обучения дня модель должна быть обучена")
+	}
+	if s.mdl == oldMdl {
+		t.Fatal("модель должна быть ПОДМЕНЕНА новой, а не переобучена на месте")
+	}
+	if len(s.mdl.names) != len(cfg.StrategyNames) {
+		t.Fatalf("порядок стратегий должен сохраниться: %v", s.mdl.names)
+	}
+}

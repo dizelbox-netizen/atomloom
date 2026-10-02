@@ -333,14 +333,19 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 // (страница ИИ-прогноз и блок «Рынок» ходят по одному тикеру). Дубликаты на диске
 // схлопываются по моменту времени, как в getDayData.
 func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecord {
+	// Под мьютексом только снапшот корня raw: чтение файла и разбор строк — ВНЕ блокировки.
+	// Файл append-only (пишет recordBar), параллельное чтение безопасно: частично дописанная
+	// строка просто не распарсится. Раньше разбор раздутого файла дня (до 8+ МБ) шёл ПОД
+	// r.mu — один такой разбор ставил в очередь ~150 горутин (прогноз-буфер движка, страницы
+	// ИИ, recordBar) и вешал торговый цикл дольше порога watchdog'а (стеки-цикла-20261001).
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	root := r.dir
 	if root == "" {
 		if dir, derr := r.cfg.Dir("raw"); derr == nil {
 			root = dir
 		}
 	}
+	r.mu.Unlock()
 	if root == "" {
 		return nil
 	}

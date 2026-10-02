@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +25,13 @@ import (
 // капитал/отклонения «недостаточно средств». Кап штук оставляет объём позиции в разумных
 // пределах для такого рода эмитентов. 500 000 акций × любую адекватную цену — крупная позиция.
 const maxSharesPerOrder = 500_000
+
+// maxCycleStuck — предельная длительность ОДНОГО цикла движка. Цикл дольше — он ЗАВИС
+// (обычно на сетевом вызове брокера/источника без дедлайна, Tinkoff gRPC): тогда стопы,
+// тейки и жёсткий EOD-рез перестают выполняться, а позиции остаются без защиты. Watchdog
+// (runTrade) пишет стеки всех горутин в файл и завершает процесс — перезапуск восстанавливает
+// состояние (RestoreState) и продолжает торговлю; молчащий вечный цикл хуже честного рестарта.
+const maxCycleStuck = 5 * time.Minute
 
 // isExitAction определяет, закрывает ли заявку текущую позицию (продажа лонга или
 // выкуп шорта). Частичные выходы и ребаланс-триммы тоже считаются выходами.
@@ -679,6 +688,8 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	// снимаем по закрытым. Выполняется в конце каждого цикла — сразу после исполнения
 	// заявок на покупку (см. engine_protect.go).
 	e.ensureProtects()
+	// Подчищаем конечные заявки старше часа: блок «Заявки» не тонет в отменах/ошибках.
+	e.pruneOrders(now)
 	e.saveState() // персистентность: состояние движка после цикла/обработки заявок
 	if e.forecastBuf != nil {
 		e.forecastBuf.save() // буферные заявки ИИ-прогноза переживают рестарт
@@ -954,6 +965,12 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 	// Считаем не только факт «тикер уже закрывается», но и фактически
 	// запланированный объем. Частичный выход (например первый каскадный тейк)
 	// не должен отменять жесткий EOD-рез остатка, иначе позиция уйдет через ночь.
+	// Закрывающим считаем только НАДЁЖНОЕ действие: дедупликация (dedupeWorking)
+	// глотает выход, если по тикеру уже висит рабочая продажа, «покрывающая» всю
+	// позицию и не стале-выше рынка. Раньше рез доверял стоп-лоссу из acts, который
+	// потом проглатывался висящей лимиткой выше рынка (LENT 01.10: стоп-выход каждый
+	// цикл съедала защитная заявка +1.8% без признака Protect, а жёсткий рез считал
+	// позицию уже закрывающейся — позиция ушла в ночь с −3.7%).
 	closingShares := map[string]int{}
 	for _, a := range acts {
 		qty := pos[a.Ticker]
@@ -966,7 +983,7 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, quotes []Quote, acts
 			if shares > limit {
 				shares = limit
 			}
-			if shares > 0 {
+			if shares > 0 && !e.closingSwallowedByWorking(a, limit) {
 				closingShares[a.Ticker] += shares
 			}
 		}
@@ -1403,6 +1420,15 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		if lot := e.br.Lot(a.Ticker); lot > 1 {
 			shares = (shares / lot) * lot
 		}
+		// Кап доли дневного оборота (NKNC 02.10): ордер, крупнее доли дневного
+		// оборота бумаги, сам становится рынком — после входа цену диктует наш
+		// выход. Такой вход не урезаем, а ОТМЕНЯЕМ: хвост размера — микрочасти,
+		// дробящие портфель (см. MinPositionValue ниже).
+		if e.cfg.MaxOrderShare > 0 && q.DayTurnover > 0 &&
+			float64(shares)*entryPrice > e.cfg.MaxOrderShare*q.DayTurnover {
+			debugf("[ликвидность] вход %s отменён: ордер %.0f ₽ > %.0f%% дневного оборота %.0f ₽ — наш размер двигал бы цену", a.Ticker, float64(shares)*entryPrice, e.cfg.MaxOrderShare*100, q.DayTurnover)
+			shares = 0
+		}
 		a.Shares = shares
 		a.Price = entryPrice
 		// Минимальный размер позиции: заявку, чья стоимость съедается спредом и
@@ -1490,6 +1516,12 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 		// Шорт тоже обязан быть кратен лоту после всех множителей размера.
 		if lot := e.br.Lot(a.Ticker); lot > 1 {
 			shares = (shares / lot) * lot
+		}
+		// Кап доли дневного оборота для шорта (зеркало лонга, NKNC 02.10).
+		if e.cfg.MaxOrderShare > 0 && q.DayTurnover > 0 &&
+			float64(shares)*entryPrice > e.cfg.MaxOrderShare*q.DayTurnover {
+			debugf("[ликвидность] шорт %s отменён: ордер %.0f ₽ > %.0f%% дневного оборота %.0f ₽ — наш размер двигал бы цену", a.Ticker, float64(shares)*entryPrice, e.cfg.MaxOrderShare*100, q.DayTurnover)
+			shares = 0
 		}
 		a.Shares = shares
 		a.Price = entryPrice
@@ -1797,7 +1829,38 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 		// ломают анимацию: oaiWriter стирает спиннер перед каждой строкой лога.
 		started := time.Now()
 		sp := oaiStartSpinner("анализ рынка")
-		e.Cycle(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+		// Цикл — в отдельной горутине: watchdog ниже не даст зависшему Cycle (сетевой
+		// вызов без дедлайна) остановить торговлю навсегда. Паника в цикле тоже не
+		// проскакивает мимо лога: дамп стеков + завершение (рестарт = чистое состояние).
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() {
+				if r := recover(); r != nil {
+					buf := make([]byte, 1<<20)
+					n := runtime.Stack(buf, true)
+					dump := fmt.Sprintf("стеки-цикла-%s.txt", time.Now().Format("20060102-150405"))
+					_ = os.WriteFile(dump, buf[:n], 0o644)
+					log.Printf("[engine] ПАНИКА в цикле: %v — стеки горутин: %s, процесс завершается", r, dump)
+					sp.Stop("● анализ рынка — ПАНИКА цикла, процесс завершается")
+					os.Exit(1)
+				}
+			}()
+			e.Cycle(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+		}()
+		select {
+		case <-done:
+		case <-time.After(maxCycleStuck):
+			buf := make([]byte, 4<<20)
+			n := runtime.Stack(buf, true)
+			dump := fmt.Sprintf("стеки-цикла-%s.txt", time.Now().Format("20060102-150405"))
+			_ = os.WriteFile(dump, buf[:n], 0o644)
+			log.Printf("[engine] КРИТИЧЕСКАЯ ОШИБКА: цикл не завершился за %v (старт %s) — зависший вызов. "+
+				"Стеки всех горутин: %s. Завершаю процесс: перезапуск восстановит состояние и продолжит торговлю.",
+				maxCycleStuck, started.Format("15:04:05"), dump)
+			sp.Stop("● анализ рынка — ЦИКЛ ЗАВИС, процесс завершается")
+			os.Exit(1)
+		}
 		sp.Stop(fmt.Sprintf("● анализ рынка — готово за %.1fs", time.Since(started).Seconds()))
 		select {
 		case <-ctx.Done():

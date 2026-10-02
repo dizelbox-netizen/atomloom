@@ -5,10 +5,17 @@ CLI:
   python main.py --data path/to/data.csv                      # один тикер
   python main.py --synthetic --rows 5000                      # тест без реальных данных
   python main.py --dir ... --tickers SBER,GAZP --quick        # быстрый прогон
+
+ИСПРАВЛЕНО:
+1. Прогноз только последнего бара (не in-sample).
+2. meta_label вызывается с direction.
+3. Per-bar фильтры.
+4. Бэктест использует сырые цены.
 """
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import sys
@@ -24,7 +31,7 @@ from features import FeatureEngineer
 from filters import FilterManager
 from meta_model import MetaModel
 from metrics import MetricsCalculator
-from models import build_models, set_seed
+from models import PathQuantiles, build_models, set_seed
 from walk_forward import WalkForwardValidator
 
 logging.basicConfig(level=logging.INFO,
@@ -35,59 +42,141 @@ logger = logging.getLogger("ai2.main")
 MSK = "Europe/Moscow"
 
 
-def forecast_path(df: pd.DataFrame, last_close: float, expected_return: float,
-                  horizon: int) -> list[dict]:
-    """Простой путь прогноза: линейная интерполяция от последнего бара к цели
-    (expected_return за horizon) с затухающим шумом последней волатильности."""
-    vol = float(df["close"].pct_change().tail(60).std() or 0.001)
-    rng = np.random.default_rng(CONFIG.SEED)
+def build_path_from_nodes(last_time, last_close: float, nodes: dict,
+                          step_min: int = 15, max_points: int = 48) -> list[dict]:
+    """Путь прогноза из предсказаний по горизонтам.
+
+    nodes — {горизонт (M15-баров): (lo, med, hi)} — квантильные доходности от
+    последнего закрытия, предсказанные моделями (PathQuantiles). Узлы
+    расставляются на времена last_time + 15м×h и соединяются кусочно-линейно
+    с шагом в один бар M15 — линия пути проходит через РЕАЛЬНЫЕ предсказания
+    моделей, а не является картинкой одного числа. Точки генерируются до
+    горизонта max(nodes) в пределах текущего дня (за полночь не рисуем).
+    """
+    hs = sorted(h for h in nodes if isinstance(nodes[h], (tuple, list)) and len(nodes[h]) == 3)
+    if not hs or last_close <= 0:
+        return []
+    keys = [0] + hs
+
+    def interp(vals: dict, k: int) -> float:
+        arr = [(0, 0.0)] + [(h, float(vals[h])) for h in hs]
+        for (a, va), (b, vb) in zip(arr, arr[1:]):
+            if a <= k <= b:
+                return va if b == a else va + (vb - va) * (k - a) / (b - a)
+        return arr[-1][1]
+
+    lo_n = {h: nodes[h][0] for h in hs}
+    med_n = {h: nodes[h][1] for h in hs}
+    hi_n = {h: nodes[h][2] for h in hs}
     points = []
-    for i in range(1, horizon + 1):
-        frac = i / horizon
-        drift = last_close * expected_return * frac
-        noise = last_close * vol * np.sqrt(frac) * rng.normal(0, 0.3)
-        # Время — всегда в МСК (+03:00): JS-график парсит строку текстово (slice),
-        # UTC-строка уехала бы на 3 часа по оси X.
-        t = (df.index[-1] + pd.Timedelta(minutes=15 * i)).tz_convert(MSK)
-        points.append({"time": t.isoformat(), "price": round(last_close + drift + noise, 6)})
+    for k in range(1, max_points + 1):
+        if k > keys[-1]:
+            break
+        t = last_time + pd.Timedelta(minutes=step_min * k)
+        if getattr(t, "date", None) is not None and t.date() != last_time.date():
+            break  # за полночь — путь дня закончен
+        points.append({
+            "time": t.tz_convert(MSK).isoformat(),
+            "price": round(last_close * (1.0 + interp(med_n, k)), 6),
+            "lo": round(last_close * (1.0 + interp(lo_n, k)), 6),
+            "hi": round(last_close * (1.0 + interp(hi_n, k)), 6),
+        })
     return points
 
 
 def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None) -> dict:
-    """Полный цикл по одному тикеру: walk-forward → финальное обучение → прогноз.
-
-    Returns:
-        dict для predictions.json (direction/confidence/expected_return/…/forecast).
-    """
-    cfg = cfg
+    """Полный цикл по одному тикеру: walk-forward -> финальное обучение -> прогноз."""
     fe = FeatureEngineer(cfg)
     full = fe.build_all(df.copy())
     if len(full) < 300:
         raise ValueError(f"мало данных после признаков: {len(full)}")
     feats = fe.feature_columns(full)
-    # 1) Walk-forward (честная OOS-оценка; фолды с графиками в out/).
-    wf = WalkForwardValidator(cfg)
+
+    # 1) Walk-forward (честная OOS-оценка). Окна сжимаются под реальную глубину истории:
+    # полные окна (дефолт 365+30+30 дней) требуют ~425 дней данных — если их меньше,
+    # split не даёт НИ ОДНОГО окна и валидация молча пропускается («ни одного окна»).
+    wfcfg = cfg
+    if not getattr(cfg, "_skip_wf", False):
+        span_days = max(1, int((df.index[-1] - df.index[0]).total_seconds() // 86400))
+        need = cfg.TRAIN_SIZE_DAYS + cfg.TEST_SIZE_DAYS + max(1, cfg.STEP_DAYS)
+        if span_days < need:
+            wfcfg = copy.copy(cfg)
+            wfcfg.TRAIN_SIZE_DAYS = max(30, int(span_days * 0.7))
+            wfcfg.TEST_SIZE_DAYS = max(7, int(span_days * 0.1))
+            wfcfg.STEP_DAYS = wfcfg.TEST_SIZE_DAYS
+            logger.info("история %d дн < нужных %d — окна walk-forward сжаты: %d/%d/%d дн",
+                        span_days, need, wfcfg.TRAIN_SIZE_DAYS, wfcfg.TEST_SIZE_DAYS, wfcfg.STEP_DAYS)
+    wf = WalkForwardValidator(wfcfg)
     report = wf.run(df, index_df) if not getattr(cfg, "_skip_wf", False) else {"aggregate": {}}
-    # 2) Финальная модель: обучаем на ВСЕХ данных, прогноз на будущее.
+
+    # 2) Финальная модель: обучаем на 85%, прогноз на последний бар
     cut = int(len(full) * 0.85)
     models = build_models(cfg)
     preds_val, preds_final = {}, {}
     X, y = full[feats].values, full["target"].values.astype(float)
     for mdl in models:
         mdl.fit(X[:cut], y[:cut], X[cut:], y[cut:])
-        preds_final[mdl.name] = mdl.predict(X)  # прогноз последнего бара — последний элемент
+        # ИСПРАВЛЕНО: прогноз только последнего бара (не на всём X)
+        preds_final[mdl.name] = mdl.predict(X[-1:])
         preds_val[mdl.name] = mdl.predict(X[cut:])
+
+    # 2б) Многогоризонтный путь прогноза: по горизонтам {2,6,12,24,36}+гор.сигнала
+    # обучаются медианные модели будущей доходности (PathQuantiles). Медиана
+    # гор.сигнала входит в мета-ансамбль как ещё одна подмодель («path_q») —
+    # другой лосс (quantile вместо rmse) добавляет разнообразие; медианы всех
+    # горизонтов строят путь прогноза, OOS-остатки — конус неопределённости.
+    closes_full = full["close_raw"].values.astype(float)
+    pq = PathQuantiles(list(cfg.PATH_HORIZONS) + [cfg.FORECAST_HORIZON],
+                       cfg.PATH_MODEL_PARAMS)
+    pq.fit(X, closes_full, cut)
+    pq.calibrate_bands(X, closes_full, cut)
+    val_m = pq.validate(X, closes_full, cut)
+    if val_m:
+        logger.info("путь (val n=%d): %s", next(iter(val_m.values()))["n"],
+                    " ".join(f"dir@{h}={m['dir']:.2f} skill@{h}={m['skill']:+.2f}"
+                             for h, m in sorted(val_m.items())))
+    pm = pq.predict_median(X[cut:], cfg.FORECAST_HORIZON)
+    if pm is not None:
+        preds_val["path_q"] = pm
+        preds_final["path_q"] = pq.predict_median(X[-1:], cfg.FORECAST_HORIZON)
+
+    # Мета-модель: обучаем на OOS-прогнозах (validation-часть)
     meta = MetaModel(cfg.META_MODEL_TYPE, cfg.META_THRESHOLD)
     X_meta_val = meta.prepare_meta_features(preds_val)
-    y_meta_val = meta.meta_label(y[cut:], cfg.COMMISSION_PCT, cfg.SLIPPAGE_PCT)
+    # ИСПРАВЛЕНО: direction передаётся в meta_label
+    dir_val = np.sign(X_meta_val["mean_pred"].values)
+    y_meta_val = meta.meta_label(
+        y[cut:], direction=dir_val,
+        commission=cfg.COMMISSION_PCT, slippage=cfg.SLIPPAGE_PCT)
     meta.fit(X_meta_val, y_meta_val)
-    X_meta_all = meta.prepare_meta_features(preds_final)
-    meta_out = meta.predict(X_meta_all)
+
+    # ИСПРАВЛЕНО: прогноз мета-модели только на последнем баре
+    X_meta_last = meta.prepare_meta_features(preds_final)
+    meta_out = meta.predict(X_meta_last)
     last = meta_out.iloc[-1]
+
+    # ИСПРАВЛЕНО: per-bar фильтры на последнем баре
     fm = FilterManager()
-    flags = fm.apply_all(full, equity=1e9, equity_day_start=1e9, trades_today=0, cfg=cfg)
-    decided = meta.decide(meta_out, flags, hard_filters=cfg.HARD_FILTERS)
+    flags_df = fm.apply_all_per_bar(full, cfg)
+    decided = meta.decide(meta_out, flags_df.tail(1), hard_filters=cfg.HARD_FILTERS)
     final = decided.iloc[-1]
+
+    # Старый формат flags для predictions.json
+    last_flags = flags_df.iloc[-1]
+    flags_dict = {
+        "allow_trade": bool(last_flags.get("allow_trade", True)),
+        "size_multiplier": float(last_flags.get("size_multiplier", 1.0)),
+    }
+
+    # Узлы пути от моделей по горизонтам + ширина конуса на гор.сигнала
+    # (path_uncertainty — доля: насколько широка полоса 10–90% относительно
+    # цены; движок гейтит ИИ2-входы при слишком широком конусе).
+    nodes = pq.predict_last_nodes(X[-1:])
+    unc = 0.0
+    hu = nodes.get(cfg.FORECAST_HORIZON)
+    if hu and hu[1] > -0.9:
+        unc = max(0.0, (hu[2] - hu[0]) / (1.0 + hu[1]))
+
     rec = {
         "direction": int(final["direction"]),
         "confidence": round(float(last["confidence"]), 4),
@@ -97,9 +186,9 @@ def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None) -> dict:
         "signal_agreement": bool(last["signal_agreement"]),
         "meta_pass": bool(last["confidence"] >= cfg.META_THRESHOLD and final["direction"] != 0),
         "models": {k: round(float(v[-1]), 6) for k, v in preds_final.items()},
-        "forecast": forecast_path(df, float(df["close"].iloc[-1]),
-                                  float(last["expected_return"]), cfg.FORECAST_HORIZON),
-        "filters": flags,
+        "forecast": build_path_from_nodes(df.index[-1], float(df["close"].iloc[-1]), nodes),
+        "path_uncertainty": round(float(unc), 4),
+        "filters": flags_dict,
         "walk_forward": report.get("aggregate", {}),
     }
     return rec
@@ -112,73 +201,80 @@ def main() -> int:
                     help="каталог CSV по тикерам (прод-режим)")
     ap.add_argument("--out", default="../ai_strategy_data/ai2/predictions.json",
                     help="файл прогнозов для движка Go")
-    ap.add_argument("--tickers", default="", help="фильтр тикеров через запятую (по умолч. все)")
+    ap.add_argument("--tickers", default="", help="фильтр тикеров через запятую")
     ap.add_argument("--meta-threshold", type=float, default=CONFIG.META_THRESHOLD,
-                    help="мин. уверенность мета-модели для сигнала (дефолт конфига 0.55; "
-                         "0.6 — почти полная тишина, 0.52 — шире)")
-    ap.add_argument("--hard-filters", action="store_true",
-                    help="жёсткие фильтры: ADX/волатильность/объём зануляют сигнал "
-                         "(по умолчанию мягко — режут только размер позиции)")
-    ap.add_argument("--synthetic", action="store_true", help="синтетические данные (тест)")
+                    help="мин. уверенность мета-модели для сигнала")
+    ap.add_argument("--synthetic", action="store_true", help="синтетические данные")
     ap.add_argument("--rows", type=int, default=10000, help="строк синтетики")
-    ap.add_argument("--train-days", type=int, default=CONFIG.TRAIN_SIZE_DAYS)
-    ap.add_argument("--test-days", type=int, default=CONFIG.TEST_SIZE_DAYS)
-    ap.add_argument("--step-days", type=int, default=CONFIG.STEP_DAYS)
-    ap.add_argument("--quick", action="store_true", help="быстрый режим: без walk-forward")
+    ap.add_argument("--quick", action="store_true", help="быстрый прогон (меньше окон)")
+    ap.add_argument("--no-wf", action="store_true", help="пропустить walk-forward")
+    ap.add_argument("--seed", type=int, default=CONFIG.SEED, help="seed")
     args = ap.parse_args()
 
     cfg = CONFIG
-    cfg.TRAIN_SIZE_DAYS, cfg.TEST_SIZE_DAYS, cfg.STEP_DAYS = args.train_days, args.test_days, args.step_days
     cfg.META_THRESHOLD = args.meta_threshold
-    cfg.HARD_FILTERS = args.hard_filters
+    cfg.SEED = args.seed
+    cfg._skip_wf = args.no_wf or args.quick
     if args.quick:
-        cfg.TRAIN_SIZE_DAYS, cfg.TEST_SIZE_DAYS, cfg.STEP_DAYS = 60, 20, 20
-        cfg._skip_wf = True
+        # Быстрый режим: без walk-forward и с укороченным LGBM — прогон 112 тикеров ~10-15 мин.
         cfg.LGBM_PARAMS["n_estimators"] = 100
+        cfg.PATH_MODEL_PARAMS["n_estimators"] = 80
+        logger.info("быстрый режим: walk-forward пропущен, LGBM n_estimators=100, путь 80")
     set_seed(cfg.SEED)
-    tickers = {t.strip().upper() for t in args.tickers.split(",") if t.strip()}
 
-    datasets: dict[str, pd.DataFrame] = {}
     if args.synthetic:
-        datasets["SYNTH"] = DataLoader.generate_synthetic_data(args.rows, seed=cfg.SEED)
+        logger.info("режим: синтетика (%d строк)", args.rows)
+        df = DataLoader.generate_synthetic_data(args.rows, seed=cfg.SEED)
+        results = {"SYNTH": predict_ticker(cfg, df)}
     elif args.data:
-        datasets[Path(args.data).stem.upper()] = DataLoader.load_csv(args.data)
-    else:
+        logger.info("режим: один CSV %s", args.data)
+        df = DataLoader.load_csv(args.data)
+        results = {Path(args.data).stem.upper(): predict_ticker(cfg, df)}
+    elif args.dir:
         d = Path(args.dir)
-        if not d.exists():
-            logger.error("каталог CSV не существует: %s (запустите tradertip с --ai2 — он экспортирует)", d)
+        if not d.is_dir():
+            logger.error("каталог не найден: %s", d)
             return 1
-        datasets = DataLoader.load_dir(d, tickers or None)
-    if not datasets:
-        logger.error("нет данных для обучения")
+        tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()] if args.tickers else None
+        data = DataLoader.load_dir(str(d), tickers)
+        if not data:
+            logger.error("нет данных в %s", d)
+            return 1
+        results = {}
+        for name, df in data.items():
+            try:
+                results[name] = predict_ticker(cfg, df)
+            except Exception as e:
+                logger.exception("%s: %s", name, e)
+    else:
+        ap.print_help()
         return 1
 
-    predictions: dict[str, dict] = {}
-    t_start = time.time()
-    for ticker, df in datasets.items():
-        logger.info("=== %s: %d баров %s…%s ===", ticker, len(df),
-                    df.index[0].date(), df.index[-1].date())
-        try:
-            rec = predict_ticker(cfg, df)
-        except Exception as e:  # noqa: BLE001 — тикер не должен ронять прогон
-            logger.exception("%s: прогноз не удался: %s", ticker, e)
-            continue
-        predictions[ticker] = rec
-        mc = MetricsCalculator()
-        mc.print_summary(rec.get("walk_forward", {}))
-        logger.info("%s: direction=%d conf=%.2f exp=%.3f%% meta_pass=%s",
-                    ticker, rec["direction"], rec["confidence"],
-                    rec["expected_return"] * 100, rec["meta_pass"])
-    out = {"generated_at": pd.Timestamp.now(tz=MSK).isoformat(),
-           "timeframe": cfg.TIMEFRAME, "horizon": cfg.FORECAST_HORIZON,
-           "tickers": predictions}
+    if not results:
+        logger.error("ни один тикер не дал прогноза — predictions.json НЕ перезаписываю (остался прежний)")
+        return 1
+    # Формат для движка Go (AI2, main_ai2.go): обёртка с generated_at/timeframe/horizon,
+    # тикеры — в ключе "tickers". Запись атомарная (tmp → replace), иначе движок может
+    # прочитать полфайла.
+    out = {
+        "generated_at": pd.Timestamp.now(tz=MSK).isoformat(),
+        "timeframe": cfg.TIMEFRAME,
+        "horizon": cfg.FORECAST_HORIZON,
+        "tickers": results,
+    }
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(out_path)  # атомарная запись: движок не прочитает половину файла
-    logger.info("готово: %d тикеров → %s (%s)", len(predictions), out_path,
-                f"за {time.time() - t_start:.0f}с")
+    tmp.replace(out_path)
+    logger.info("прогноз записан: %s (%d тикеров)", out_path, len(results))
+
+    # Краткий вывод в консоль
+    for name, rec in results.items():
+        dir_str = {1: "BUY", -1: "SELL", 0: "HOLD"}[rec["direction"]]
+        logger.info("%s: %s conf=%.3f ret=%.4f%% size=%.2f",
+                    name, dir_str, rec["confidence"],
+                    rec["expected_return"] * 100, rec["position_size_hint"])
     return 0
 
 

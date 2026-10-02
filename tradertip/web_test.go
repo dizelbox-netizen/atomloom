@@ -764,7 +764,7 @@ func TestAPIMarketAI2(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &dashboard{quotes: []Quote{{Ticker: "SBER"}, {Ticker: "GAZP"}, {Ticker: "LKOH"}},
-		ai2: NewAI2(path)}
+		ai2: NewAI2(path, 0)}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/market", nil)
 	d.apiMarketHandler(w, r)
@@ -836,6 +836,8 @@ func TestAIForecastAtAI2(t *testing.T) {
 	rawRoot, _ := cfg.Dir("raw")
 	now := time.Now().In(risk.MSK)
 	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104})
+	// Бары за вчера: исторический день должен пройти до блока ИИ2 (реплей на ползунке).
+	writeAIDay(t, rawRoot, now.AddDate(0, 0, -1), "SBER", []float64{98, 99, 100, 101, 102})
 
 	// predictions.json с прогнозными точками за сегодня (МСК).
 	dir := t.TempDir()
@@ -860,7 +862,7 @@ func TestAIForecastAtAI2(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	d := &dashboard{ai: ai, ai2: NewAI2(pj)}
+	d := &dashboard{ai: ai, ai2: NewAI2(pj, 0)}
 	call := func(day string) (n int) {
 		w := httptest.NewRecorder()
 		q := url.Values{"ticker": {"SBER"}, "day": {day}}
@@ -880,7 +882,10 @@ func TestAIForecastAtAI2(t *testing.T) {
 	if n := call(now.Format("2006-01-02")); n != 3 {
 		t.Fatalf("за день прогноза ожидали 3 точки ИИ2, получили %d", n)
 	}
-	if n := call(now.AddDate(0, 0, -1).Format("2006-01-02")); n != 0 {
-		t.Fatalf("на исторический день точки ИИ2 приходить не должны, получили %d", n)
+	// Точки ИИ2 отдаются и на исторический день: страница перерисовывает путь
+	// относительно точки ползунка (реплей формы прогона), без точек розовая
+	// линия на прошлых днях не рисовалась вовсе.
+	if n := call(now.AddDate(0, 0, -1).Format("2006-01-02")); n != 3 {
+		t.Fatalf("на исторический день ожидали те же 3 точки ИИ2 (реплей на ползунке), получили %d", n)
 	}
 }

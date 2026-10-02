@@ -84,7 +84,17 @@ func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
 		// закрылась на гэпе открытия (−3% вместо расчётных −1…−2%). Продажа, ждущая
 		// цену заметно ВЫШЕ текущего выхода, стоп не защищает: снимаем её и пропускаем
 		// реальный выход (place() дополнительно ужмёт объём под фактическую позицию).
-		if a.Price > 0 && w.Price > a.Price*(1+staleSellGap) {
+		// РЫНОЧНЫЕ выходы (стоп-лосс/паника/EOD-рез — Price 0) сравниваем с последней
+		// валидной ценой бумаги: прежнее условие a.Price > 0 пропускало проверку, и
+		// рыночные стопы глотались висящей лимиткой весь день (LENT 01.10: заявка
+		// +1.8% без признака Protect заблокировала стоп при −3.7%).
+		exitRef := a.Price
+		if exitRef <= 0 {
+			e.mu.Lock()
+			exitRef = e.prevPrice[a.Ticker]
+			e.mu.Unlock()
+		}
+		if exitRef > 0 && w.Price > exitRef*(1+staleSellGap) {
 			if err := e.replaceOrder(w); err != nil {
 				return true, fmt.Sprintf("продажа %s выше рынка (%.2f против выхода %.2f) — не удалось отменить: %v", a.Ticker, w.Price, a.Price, err)
 			}
@@ -145,6 +155,46 @@ func (e *Engine) dedupeWorking(a *Action, held int) (skip bool, note string) {
 	}
 	a.Shares = rem // оставляем старую, продаём только недостающее
 	return false, fmt.Sprintf("заявка на продажу %s не покрывает позицию — добираем %d шт", a.Ticker, rem)
+}
+
+// closingSwallowedByWorking — проглотит ли дедупликация (dedupeWorking) закрывающее
+// действие из-за уже висящей рабочей заявки. Зеркало логики дедупликации для eodExit:
+// жёсткий рез не должен считать «позиция уже закрывается в этом цикле» действие,
+// которое на деле будет пропущено. Надёжны (false): выход без рабочей заявки, выход
+// при непокрытой позиции (дедупликация добирает остаток), EOD-действия (идут в обход),
+// и покупки-покрытия шорта — лимитная покупка не выше рынка исполняется сразу.
+// Ненадёжна (true) продажа поверх рабочей продажи, покрывающей всю позицию и ждущей
+// цену в пределах staleSellGap от выхода (для рыночных выходов — от последней валидной
+// цены): такая лимитка исполнится, только если цена придёт к ней, — на падающем рынке
+// позиция оставалась бы незакрытой (LENT 01.10).
+func (e *Engine) closingSwallowedByWorking(a Action, held int) bool {
+	if a.EODExit {
+		return false // EOD-рез идёт в обход дедупликации — всегда надёжен
+	}
+	w := e.workingFor(a.Ticker, a.IsBuy)
+	if w == nil {
+		return false
+	}
+	remaining := w.Shares - w.Filled
+	if remaining < 0 {
+		remaining = 0
+	}
+	if remaining < held {
+		return false // позиция не покрыта — дедупликация добирает остаток, выход уйдёт
+	}
+	if a.IsBuy {
+		return false // рабочая покупка-покрытие не выше рынка — исполнится сама
+	}
+	ref := a.Price
+	if ref <= 0 {
+		e.mu.Lock()
+		ref = e.prevPrice[a.Ticker]
+		e.mu.Unlock()
+	}
+	if ref <= 0 {
+		return true // цену выхода не знаем — считаем действие ненадёжным
+	}
+	return w.Price <= ref*(1+staleSellGap)
 }
 
 // workingFor возвращает первую «в работе»/«частично исполнена» заявку по тикеру
@@ -219,7 +269,6 @@ func betterSell(newPrice, oldPrice float64) bool {
 
 // Orders возвращает копию всех отслеживаемых заявок текущей сессии (предложенные,
 // в работе, исполненные, отменённые), новые — последними.
-
 func (e *Engine) Orders() []*PendingOrder {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -229,6 +278,33 @@ func (e *Engine) Orders() []*PendingOrder {
 		out = append(out, &cp)
 	}
 	return out
+}
+
+// pruneOrdersTTL — сколько держать в списке движка заявку в КОНЕЧНОМ статусе
+// (исполнена/отменена/ошибка): 15 минут после изменения статуса. Исполненные и так
+// скрываются из блока «Заявки» через минуту, а отменённые/ошибочные копились
+// в списке весь день (до рестарта).
+const pruneOrdersTTL = 15 * time.Minute
+
+// pruneOrders удаляет из списка движка заявки, НЕ находящиеся в работе (конечные
+// статусы: исполнена/отменена/ошибка), которым больше 15 минут — блок «Заявки и
+// автоторговля» не тонет в отменах и ошибках. История не теряется: журнал
+// journal.json и лента событий хранят всё без фильтра. Рабочие («в работе»/
+// «частично исполнена») и предложенные вручную заявки не трогаются — предложенная
+// ждёт решения пользователя, снимать её молча нельзя.
+func (e *Engine) pruneOrders(now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cutoff := now.Add(-pruneOrdersTTL)
+	kept := e.pending[:0]
+	for _, p := range e.pending {
+		if p.Status != statusProposed && p.Status != statusWorking && p.Status != statusPartial &&
+			p.Updated.Before(cutoff) {
+			continue // конечный статус старше часа — удаляем из списка
+		}
+		kept = append(kept, p)
+	}
+	e.pending = kept
 }
 
 // detailedOrderBroker умеет отдавать не только статус, но и исполненный объем заявки.

@@ -306,6 +306,22 @@ var trendingStrategies = map[string]bool{
 	"моментум":      true,
 }
 
+// capTrailByProfit — динамический допуск контроля прибыли: отдавать назад не больше
+// ПОЛОВИНЫ накопленной от пика прибыли (доля), но не меньше 0.2% — защита от
+// однотикового churn на микропиках. Раньше при пике меньше manage-win-pct над входом
+// триггер отката всегда лежал ниже средней входа, и контроль не мог зафиксировать
+// плюс ни при каком откате (SVCB 01.10: пик +0.42%, откат −0.74% < допуска 0.8% —
+// позиция держалась до жёсткого реза в ноль). Пик +0.42% → допуск 0.21% → продажа
+// на ~+0.2% вместо перекладывания в ноль.
+func capTrailByProfit(trail, gain float64) float64 {
+	if gain > 0 {
+		if cap := gain / 2; cap > 0.002 && cap < trail {
+			return cap
+		}
+	}
+	return trail
+}
+
 // decide превращает котировки, позиции и свободные средства в список действий.
 // free — средства, реально доступные для новых заявок (спендебл); deposit — полный
 // депозит (свободные + стоимость позиций + зарезервированные заявками), от которого
@@ -514,6 +530,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					trail = 0.005
 				}
 			}
+			// Не отдавать назад больше половины пика над входом (см. capTrailByProfit):
+			// мелкие пики (+0.3…0.8%) иначе не фиксируются никогда.
+			if base := avgp[q.Ticker]; base > 0 {
+				trail = capTrailByProfit(trail, wp[q.Ticker]/base-1)
+			}
 			if q.Price >= wp[q.Ticker]*(1-trail) {
 				continue // держим: рост продолжается или колебания в допустимых пределах
 			}
@@ -638,6 +659,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					if trail < 0.005 {
 						trail = 0.005
 					}
+				}
+				// Зеркало лонга: отскок от дна не должен съедать больше половины
+				// накопленной прибыли шорта (см. capTrailByProfit).
+				if base := avgp[q.Ticker]; base > 0 {
+					trail = capTrailByProfit(trail, 1-wp[q.Ticker]/base)
 				}
 				if q.Price <= wp[q.Ticker]*(1+trail) {
 					continue // держим: падение или отскок в допустимых пределах
@@ -796,7 +822,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Реверс-фильтр «ИИ-прогноз»: для него снимаются защитные «против-ножа» фильтры
 			// ниже (композит-гейт, тренд, нож, min-score, конфликт, моментум, RVOL).
-			revL := reversalLong(q)
+			// Байпас НЕ действует на входы по «ИИ-модулю»: у ИИ-входов собственные усиленные
+			// фильтры (ai-min-composite/ai-min-rvol, line ниже) и собственный ранний режим
+			// (ai-early с полом RVOL) — реверс-метка от shape-прогноза не должна их
+			// перепрыгивать. Раньше revL включал ЛЮБОЙ положительный балл «ИИ-прогноза»
+			// (прогноз видит рост — обычное состояние) и снимал гейты у ИИ-входов (MDMG
+			// 02.10: ai-early при RVOL 0.72 прошёл мимо ai-early-min-rvol 0.8, ai-min-
+			// composite −0.09 < 0.1 — revL +0.29 снял RVOL-блок и ai-min-фильтры).
+			revL := reversalLong(q) && q.Strategy != strategy.AIStrategyName
 			// Вход против «чёткого нисходящего» часового ТФ в мягком режиме h1-фильтра
 			// (пропущен с объёмным подтверждением): пониженный приоритет в ротации.
 			h1Soft := false
@@ -893,6 +926,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				compositeScore(q) <= cfg.RvolCompComp && !revL {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[rvol-композит] лонг %s отклонён: объёмный всплеск RVOL=%.1f при композите %+.2f — покупка разгона против технофона", q.Ticker, q.RVOL, compositeScore(q))
+				continue
+			}
+			// Пол абсолютной ликвидности ленты (NKNC 02.10): RVOL — ОТНОСИТЕЛЬНАЯ
+			// метрика, «+22×» от базы 1-10 акций на пустой ленте — фантом, а не
+			// объёмный сигнал («объёмы» BUY 1.0 при 72 акциях за полдня при норме
+			// 163 тыс.). В бумагу с медианным оборотом ниже порога не входим вовсе:
+			// движение там диктует спред, наш ордер двигает цену. Гейт безусловный —
+			// реверсы/ai-early не байпасят (это вопрос ИСПОЛНЕНИЯ, не фона).
+			if cfg.MinTurnover > 0 && q.TurnoverPM < cfg.MinTurnover {
+				rec(q.Ticker, "wall") // контекст: wall
+				debugf("[обороты] лонг %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, cfg.MinTurnover, q.RVOL)
 				continue
 			}
 			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
@@ -1100,7 +1144,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Реверс-фильтр «ИИ-прогноз» в продажу: для него снимаются защитные
 			// «против-ножа» фильтры ниже (композит-гейт, тренд, нож, min-score, конфликт, RVOL).
-			revS := reversalShort(q)
+			// Зеркало лонга: байпас не действует на «ИИ-модуль» (см. коммент выше).
+			revS := reversalShort(q) && q.Strategy != strategy.AIStrategyName
 			// Вход против «чёткого восходящего» часового ТФ в мягком режиме h1-фильтра:
 			// пониженный приоритет в ротации (зеркало лонга).
 			h1SoftShort := false
@@ -1165,6 +1210,13 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				compositeScore(q) >= cfg.RvolCompComp && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[rvol-композит] шорт %s отклонён: объёмный всплеск RVOL=%.1f при композите %+.2f — шорт разгона против технофона", q.Ticker, q.RVOL, compositeScore(q))
+				continue
+			}
+			// Пол абсолютной ликвидности ленты для шорта (зеркало лонга, NKNC 02.10):
+			// фантомный RVOL от нулевой базы и ордер, двигающий цену, — тот же риск.
+			if cfg.MinTurnover > 0 && q.TurnoverPM < cfg.MinTurnover {
+				rec(q.Ticker, "wall") // контекст: wall
+				debugf("[обороты] шорт %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, cfg.MinTurnover, q.RVOL)
 				continue
 			}
 			// Трендовый фильтр для шорта. Реверс-шорт — намеренный откат от пика,

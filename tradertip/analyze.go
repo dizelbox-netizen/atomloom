@@ -2,6 +2,8 @@ package main
 
 import (
 	"math"
+	"sort"
+	"time"
 
 	"tradertip/internal/moex"
 	"tradertip/internal/regime"
@@ -79,6 +81,18 @@ type Quote struct {
 	// RVOL — относительный объём: сумма объёма последних k свечей к предыдущим k.
 	// >1 — повышенная активность/подтверждение пробоя (Scanz, TrendSpider).
 	RVOL float64 `json:"rvol,omitempty"`
+
+	// TurnoverPM — абсолютная ликвидность ленты: медианный оборот бара в деньгах
+	// за минуту (₽/мин) по последним 12 свечам рабочего ТФ. RVOL — ОТНОСИТЕЛЬНАЯ
+	// метрика и на пустой ленте даёт фантомы: «+22×» от базы 1-10 акций (NKNC
+	// 02.10: 72 акции за полдня при норме 163 тыс.) — не объёмный сигнал, а
+	// признак отсутствия рынка. Гейт MinTurnover отсекает такие входы вовсе.
+	TurnoverPM float64 `json:"turnoverPm,omitempty"`
+	// DayTurnover — оборот СЕГОДНЯ по загруженным свечам, ₽. Кап MaxOrderShare
+	// не даёт нашему ордеру стать крупнее доли дневного оборота бумаги
+	// (NKNC 02.10: ордер 73 тыс. ₽ = 22× дневного оборота на момент входа —
+	// цену после входа диктовал наш же выход).
+	DayTurnover float64 `json:"dayTurnover,omitempty"`
 
 	// RSI2 — сырое значение RSI(2) на текущем баре. В отличие от композит-компонента
 	// «RSI2» (положителен только при цене НАД EMA(200), т.е. не фиксирует дно паники),
@@ -322,6 +336,10 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 			q.RVOL = recent / earlier
 		}
 	}
+	// Ликвидность в деньгах: медианный оборот ₽/мин последних 12 баров + оборот
+	// сегодня. RVOL относителен и на пустой ленте даёт фантомы «+22×» — гейты
+	// входа (MinTurnover/MaxOrderShare) читают абсолютные метрики.
+	q.TurnoverPM, q.DayTurnover = liquidityMetrics(candles)
 	// Краткосрочный имнульс за последние 10 свечей — для стража «падающего ножа»:
 	// не входить в лонг на свежем резком падении, в шорт — на резком росте.
 	const knifeLookback = 10
@@ -487,6 +505,49 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 // sessionVwap считает сессионный VWAP по рабочим свечам (сумма типичной цены,
 // взвешенной объёмом, делённая на суммарный объём) и отклонение последней цены
 // от него, %. Возвращает (0, 0), если данных или объёма нет.
+// liquidityMetrics — оборот в деньгах по свечному ряду: (1) медианный оборот
+// бара за минуту (₽/мин) по последним 12 барам — абсолютная метрика ликвидности
+// (RVOL относителен и на пустой ленте даёт фантомы «+22×» от базы 1-10 акций);
+// (2) суммарный оборот последнего календарного дня ряда, ₽. Длительность бара —
+// минимальный положительный шаг Begin (гэпы сессии/неликвида больше шага и
+// не искажают нормировку на минуту).
+func liquidityMetrics(candles []moex.Candle) (pm, day float64) {
+	n := len(candles)
+	if n == 0 {
+		return 0, 0
+	}
+	step := time.Duration(0)
+	for i := 1; i < n; i++ {
+		if d := candles[i].Begin.Sub(candles[i-1].Begin); d > 0 && (step == 0 || d < step) {
+			step = d
+		}
+	}
+	if step <= 0 {
+		step = time.Minute
+	}
+	turns := make([]float64, 0, 12)
+	for i := n - 12; i < n; i++ {
+		if i < 0 {
+			continue
+		}
+		turns = append(turns, candles[i].Close*float64(candles[i].Volume)/step.Minutes())
+	}
+	sort.Float64s(turns)
+	if len(turns) > 0 {
+		pm = turns[len(turns)/2]
+		if len(turns)%2 == 0 {
+			pm = (turns[len(turns)/2-1] + turns[len(turns)/2]) / 2
+		}
+	}
+	last := candles[n-1].Begin.Truncate(24 * time.Hour)
+	for _, c := range candles {
+		if c.Begin.Truncate(24*time.Hour).Equal(last) && c.Begin.Hour() >= 6 { // пре-маркет и сессия
+			day += c.Close * float64(c.Volume)
+		}
+	}
+	return pm, day
+}
+
 func sessionVwap(cs []strategy.Candle, last float64) (vwap, pct float64) {
 	var sumPV, sumV float64
 	for _, c := range cs {

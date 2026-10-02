@@ -688,6 +688,67 @@ func TestEODExitCoversRemainderAfterPartialScaleOut(t *testing.T) {
 	}
 }
 
+// TestEODExitIgnoresSwallowedStop — жёсткий рез не считает «уже закрывающимся»
+// действие, которое дедупликация проглотит (LENT 01.10: стоп-лосс из acts каждый
+// цикл съедала рабочая продажа, «покрывающая» позицию, — рез не выставлялся и
+// позиция ушла в ночь с −3.7%).
+func TestEODExitIgnoresSwallowedStop(t *testing.T) {
+	now := time.Date(2026, 9, 12, 22, 41, 0, 0, risk.MSK) // жёсткий рез
+	pos := map[string]int{"LENT": 40}
+	// Стоп-лосс — рыночный выход; против лимитки В ПРЕДЕЛАХ порога он проглотится
+	// дедупликацией, а сама лимитка исполнится, только если цена придёт к ней, —
+	// поэтому рез обязан закрыть позицию сам.
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng.SetIntraday(intraday.New(intraday.DefaultConfig()))
+	eng.mu.Lock()
+	eng.ledger["LENT"] = &ledgerPos{qty: 40, avg: 1839}
+	eng.prevPrice["LENT"] = 1770
+	eng.mu.Unlock()
+	addWorking(eng, "p1", "LENT", false, 40, 1775)
+	acts := []Action{{Ticker: "LENT", IsBuy: false, Shares: 40, Price: 0, Reason: "стоп-лосс"}}
+	out := eng.eodExit(now, pos, []Quote{{Ticker: "LENT", Price: 1770}}, acts)
+	var eod *Action
+	for i := range out {
+		if out[i].EODExit {
+			eod = &out[i]
+		}
+	}
+	if eod == nil || eod.Shares != 40 {
+		t.Fatalf("рез должен продать LENT 40 шт рыночной (стоп проглотится), got %+v", out)
+	}
+
+	// Стале-лимитка выше рынка — стоп-выход сам снимет её и исполнится: рез не дублируется.
+	eng2 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng2.SetIntraday(intraday.New(intraday.DefaultConfig()))
+	eng2.mu.Lock()
+	eng2.prevPrice["LENT"] = 1770
+	eng2.mu.Unlock()
+	addWorking(eng2, "p2", "LENT", false, 40, 1873)
+	if out := eng2.eodExit(now, pos, nil, acts); hasEODAction(out) {
+		t.Fatalf("стале-выход надёжен — рез не дублируется, got %+v", out)
+	}
+
+	// Без рабочей заявки стоп-лосс тоже надёжен.
+	eng3 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
+		nil, execution.CostModel{}, false)
+	eng3.SetIntraday(intraday.New(intraday.DefaultConfig()))
+	if out := eng3.eodExit(now, pos, nil, acts); hasEODAction(out) {
+		t.Fatalf("без рабочей заявки рез не дублируется, got %+v", out)
+	}
+}
+
+// hasEODAction — есть ли в списке действие жёсткого реза (EODExit).
+func hasEODAction(acts []Action) bool {
+	for _, a := range acts {
+		if a.EODExit {
+			return true
+		}
+	}
+	return false
+}
+
 // TestTrailStopsDirectionChangeRebuildsStop проверяет, что при развороте позиции
 // старый stop-уровень не переносится на противоположную сторону: лонг получает
 // свой стоп снизу, а не старый short-stop сверху.
@@ -850,5 +911,32 @@ func TestTimeStopExitGuards(t *testing.T) {
 	eng2.mu.Unlock()
 	if out := eng2.timeStopExit(now, map[string]int{"B": 5}, nil, nil); len(out) != 0 {
 		t.Fatalf("позиция с неизвестным временем входа не должна закрываться, got %+v", out)
+	}
+}
+
+// TestApplyRiskOrderShareCap — кап доли дневного оборота (NKNC 02.10): ордер,
+// крупнее --max-order-share от дневного оборота бумаги, отменяется — на пустой
+// ленте цену после входа диктовал бы наш собственный выход. Выключенный кап
+// (0) размер не трогает.
+func TestApplyRiskOrderShareCap(t *testing.T) {
+	rk := risk.New(risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.05, UseVolStop: true, StopPct: 0.05, TakePct: 0.15, MaxDailyLoss: 0.03})
+	// 250 шт × 99.5 ₽ ≈ 24.9k ₽ ордера.
+	mkEng := func(share float64) *Engine {
+		return NewEngine(EngineConfig{MaxOrderShare: share}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
+	}
+	// Оборот дня 200k ₽ — ордер 12.4% > 10% → вход отменён.
+	q := Quote{Ticker: "SBER", Price: 100, StopLoss: 95, BuyLimit: 99.5, DayTurnover: 200_000}
+	if act := applyRiskToBuy(mkEng(0.10), Action{Ticker: "SBER", IsBuy: true, Shares: 999, Reason: "x"}, []Quote{q}, 100_000, 500_000); act.Shares != 0 {
+		t.Fatalf("ордер 24.9k ₽ > 10%% дневного оборота 200k ₽ должен отменяться, got %+v", act)
+	}
+	// Оборот дня 1M ₽ — ордер 25% от 10%-капа... 24.9k < 100k — проходит.
+	qBig := q
+	qBig.DayTurnover = 1_000_000
+	if act := applyRiskToBuy(mkEng(0.10), Action{Ticker: "SBER", IsBuy: true, Shares: 999, Reason: "x"}, []Quote{qBig}, 100_000, 500_000); act.Shares == 0 {
+		t.Fatalf("ордер 24.9k ₽ ≤ 10%% оборота 1M ₽ не должен отменяться")
+	}
+	// Кап выключен (0) — вход проходит даже при пустой ленте.
+	if act := applyRiskToBuy(mkEng(0), Action{Ticker: "SBER", IsBuy: true, Shares: 999, Reason: "x"}, []Quote{q}, 100_000, 500_000); act.Shares != 250 {
+		t.Fatalf("кап выключен (--max-order-share=0) — размер должен остаться 250, got %+v", act)
 	}
 }

@@ -532,6 +532,55 @@ func TestDedupeSellReplacesStaleHighSell(t *testing.T) {
 	}
 }
 
+// TestDedupeMarketStopReplacesStaleHighSell — рыночный стоп-выход (Price 0) не должен
+// глотаться висящей продажей выше рынка (LENT 01.10: защитная заявка +1.8%, потерявшая
+// после рестарта признак Protect, каждый цикл съедала стоп-лосс при −3.7%: проверка
+// стале-правила требовала a.Price > 0 и пропускалась для рыночных выходов).
+// Рыночный выход сравнивается с последней валидной ценой бумаги; при неизвестной цене
+// сохраняется прежнее поведение (продажа считается покрывающей).
+func TestDedupeMarketStopReplacesStaleHighSell(t *testing.T) {
+	fb := &fakeBroker{}
+	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.applyFill("LENT", true, 40, 1839, 0, "вход", "", nil, time.Now(), false)
+	addWorking(eng, "p1", "LENT", false, 40, 1873) // висящая защита +1.8% выше рынка
+	eng.mu.Lock()
+	eng.prevPrice["LENT"] = 1770
+	eng.mu.Unlock()
+
+	// Рыночный стоп-выход против лимитки на 5.8% выше рынка — лимитку снимаем, выходим.
+	act := Action{Ticker: "LENT", IsBuy: false, Shares: 40, Price: 0}
+	if skip, note := eng.dedupeWorking(&act, 40); skip {
+		t.Fatalf("рыночный стоп не должен глотаться лимиткой выше рынка, note=%q", note)
+	}
+	if fb.cancels != 1 {
+		t.Fatalf("висящая заявка выше рынка должна быть отменена, cancels=%d", fb.cancels)
+	}
+
+	// Лимитка в пределах порога (0.3% над последней ценой) продолжает покрывать позицию.
+	fb2 := &fakeBroker{}
+	eng2 := NewEngine(EngineConfig{}, fb2, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.applyFill("LENT", true, 40, 1839, 0, "вход", "", nil, time.Now(), false)
+	addWorking(eng2, "p2", "LENT", false, 40, 1775)
+	eng2.mu.Lock()
+	eng2.prevPrice["LENT"] = 1770
+	eng2.mu.Unlock()
+	if skip, _ := eng2.dedupeWorking(&Action{Ticker: "LENT", IsBuy: false, Shares: 40}, 40); !skip {
+		t.Fatal("лимитка в пределах порога считается покрывающей — замены не нужно")
+	}
+	if fb2.cancels != 0 {
+		t.Fatalf("в пределах порога отмен быть не должно, cancels=%d", fb2.cancels)
+	}
+
+	// Без известной цены рынка проверять нечего — прежнее поведение (покрывает).
+	fb3 := &fakeBroker{}
+	eng3 := NewEngine(EngineConfig{}, fb3, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng3.applyFill("LENT", true, 40, 1839, 0, "вход", "", nil, time.Now(), false)
+	addWorking(eng3, "p3", "LENT", false, 40, 1873)
+	if skip, _ := eng3.dedupeWorking(&Action{Ticker: "LENT", IsBuy: false, Shares: 40}, 40); !skip {
+		t.Fatal("без последней валидной цены рыночный выход глотается — прежнее поведение")
+	}
+}
+
 // TestDedupeBuyPartialReplaceUsesRemaining проверяет, что замена частично
 // исполненной покупки уменьшает новый объем на уже исполненную часть.
 func TestDedupeBuyPartialReplaceUsesRemaining(t *testing.T) {
@@ -1507,5 +1556,47 @@ func TestPlaceSanitizesBadFillPrice(t *testing.T) {
 	}
 	if math.Abs(lp.avg-limit) > 0.5 {
 		t.Fatalf("avg = %.2f, ожидали лимит %.2f (битый филл должен заменяться лимитной ценой)", lp.avg, limit)
+	}
+}
+
+// PruneOrders удаляет из списка движка конечные заявки (исполнена/отменена/ошибка)
+// старше 15 минут — блок «Заявки» не должен тонуть в отменах/ошибках.
+// Рабочие и предложенные вручную заявки любого возраста не трогаются.
+func TestPruneOrdersDropsStaleTerminal(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	now := time.Now()
+	mk := func(id, status string, updated time.Time) *PendingOrder {
+		return &PendingOrder{ID: id, Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100,
+			Status: status, Created: updated, Updated: updated}
+	}
+	eng.mu.Lock()
+	eng.pending = []*PendingOrder{
+		mk("old-filled", statusFilled, now.Add(-2*time.Hour)),
+		mk("old-canceled", statusCanceled, now.Add(-90*time.Minute)),
+		mk("mid-error", statusError, now.Add(-20*time.Minute)),
+		mk("recent-canceled", statusCanceled, now.Add(-10*time.Minute)),
+		mk("old-working", statusWorking, now.Add(-3*time.Hour)),
+		mk("old-partial", statusPartial, now.Add(-3*time.Hour)),
+		mk("old-proposed", statusProposed, now.Add(-3*time.Hour)),
+	}
+	eng.mu.Unlock()
+
+	eng.pruneOrders(now)
+
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	got := map[string]bool{}
+	for _, p := range eng.pending {
+		got[p.ID] = true
+	}
+	for _, gone := range []string{"old-filled", "old-canceled", "mid-error"} {
+		if got[gone] {
+			t.Fatalf("конечная заявка %s старше 15 минут должна быть удалена", gone)
+		}
+	}
+	for _, keep := range []string{"recent-canceled", "old-working", "old-partial", "old-proposed"} {
+		if !got[keep] {
+			t.Fatalf("заявка %s должна остаться в списке", keep)
+		}
 	}
 }

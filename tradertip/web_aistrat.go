@@ -617,18 +617,17 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	resp.Plan = d.ai.ForecastTradePlanAt(day, ticker, at)
 
 	// Прогноз ИИ2 (python-ансамбль): розовый путь на гор. M15-баров от последнего CSV-бара.
-	// Точки датированы днём самого прогноза, поэтому отдаём их только за ЗАПРОШЕННЫЙ день:
-	// страница /ai-forecast умеет показывать исторические дни, а рисовать сегодняшний
-	// прогноз ИИ2 на прошлом дне нечего — точки вне оси времени графика.
+	// Прогон питона ОДИН на последний CSV-бар, точки датированы днём прогона. Отдаём их на
+	// ЛЮБОЙ запрошенный день: страница /ai-forecast перерисовывает путь ОТНОСИТЕЛЬНО точки
+	// ползунка at (opts.atMin в ai_forecast.js — форма прогона переносится на якорь и
+	// склеивается с реальной ценой), поэтому на прошлых днях точкам есть что значить.
+	// Раньше фильтр «день точки == день запроса» оставлял исторические дни без розовой
+	// линии вовсе — реплей на ползунке был невозможен.
 	if d.ai2 != nil {
 		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
 			r := *rec
-			for _, p := range r.Forecast {
-				if p.Time.In(risk.MSK).Format("2006-01-02") == dayStr {
-					resp.Forecast2 = append(resp.Forecast2, p)
-					resp.AI2Rec = &r
-				}
-			}
+			resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
+			resp.AI2Rec = &r
 		}
 	}
 

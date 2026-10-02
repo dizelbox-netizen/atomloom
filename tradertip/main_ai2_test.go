@@ -43,7 +43,7 @@ func TestAI2Providers(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ai2 := NewAI2(path)
+	ai2 := NewAI2(path, 0)
 
 	mod := ai2StrategySignal(ai2)
 	r := mod("SBER")
@@ -75,12 +75,59 @@ func TestAI2Providers(t *testing.T) {
 	}
 }
 
-// TestAI2StaleFile — битый/отсутствующий predictions.json не роняет провайдеров
+// TestAI2UncertaintyGate — широкий конус неопределённости (path_uncertainty
+// выше --ai2-max-unc) гейтит входы обеих ИИ2-стратегий: модель «не видит» ход,
+// и сигнал не должен вести в позицию.
+func TestAI2UncertaintyGate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "predictions.json")
+	now := time.Now().Truncate(time.Minute).Format(time.RFC3339)
+	raw := map[string]any{
+		"generated_at": now, "timeframe": "15min", "horizon": 10,
+		"tickers": map[string]any{
+			"SBER": map[string]any{
+				"direction": 1, "confidence": 0.9, "expected_return": 0.005,
+				"meta_pass": true, "path_uncertainty": 0.15,
+				"forecast": []map[string]any{{"time": now, "price": 275.5, "lo": 250, "hi": 300}},
+			},
+			"GAZP": map[string]any{
+				"direction": 1, "confidence": 0.9, "expected_return": 0.005,
+				"meta_pass": true, "path_uncertainty": 0.03,
+			},
+		},
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ai2 := NewAI2(path, 0.10)
+	if r := ai2StrategySignal(ai2)("SBER"); r.Fired {
+		t.Fatalf("ИИ2-модуль: конус 15%% > 10%% должен гейтить вход: %+v", r)
+	}
+	if r := ai2ProgSignal(ai2)("SBER"); r.Fired {
+		t.Fatalf("ИИ2-прогноз: конус 15%% > 10%% должен гейтить сигнал: %+v", r)
+	}
+	if r := ai2StrategySignal(ai2)("GAZP"); !r.Fired || r.Signal != strategy.Buy {
+		t.Fatalf("ИИ2-модуль: узкий конус 3%% не должен мешать входу: %+v", r)
+	}
+	if r := ai2ProgSignal(ai2)("GAZP"); !r.Fired {
+		t.Fatalf("ИИ2-прогноз: узкий конус не должен мешать сигналу: %+v", r)
+	}
+	// maxUnc=0 — гейт выключен, широкий конус не мешает.
+	if r := ai2StrategySignal(NewAI2(path, 0))("SBER"); !r.Fired {
+		t.Fatalf("ИИ2-модуль: гейт выключен (--ai2-max-unc=0) — вход должен пройти: %+v", r)
+	}
+}
+
+// TestAI2StaleFile — битый/пустой predictions.json не роняет провайдеров
 // и не затирает предыдущие хорошие данные.
 func TestAI2StaleFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "predictions.json")
-	ai2 := NewAI2(path)
+	ai2 := NewAI2(path, 0)
 	if r := ai2.RecommendationByTicker("SBER"); r != nil {
 		t.Fatal("без файла прогнозов быть не должно")
 	}
@@ -90,6 +137,30 @@ func TestAI2StaleFile(t *testing.T) {
 	}
 	if r := ai2.RecommendationByTicker("SBER"); r != nil {
 		t.Fatal("битый файл не должен давать прогнозов")
+	}
+	// Хороший файл — прогнозы появляются.
+	good := map[string]any{
+		"generated_at": time.Now().Truncate(time.Minute).Format(time.RFC3339),
+		"timeframe":    "15min", "horizon": 10,
+		"tickers": map[string]any{"SBER": map[string]any{
+			"direction": 1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true}},
+	}
+	b, err := json.Marshal(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := ai2.RecommendationByTicker("SBER"); r == nil || !r.MetaPass {
+		t.Fatalf("хороший файл должен дать прогноз SBER, got %+v", r)
+	}
+	// Пустой «{}» (мусор прерванного прогона) — прежние прогнозы НЕ затираются.
+	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := ai2.RecommendationByTicker("SBER"); r == nil || !r.MetaPass {
+		t.Fatalf("пустой predictions.json не должен затирать прежние прогнозы, got %+v", r)
 	}
 }
 
