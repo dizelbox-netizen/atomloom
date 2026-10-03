@@ -1244,6 +1244,8 @@ func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 // (labeled/ подкаталогами), без запроса к бирже. cutBefore — нижняя граница даты
 // (нулевое время — все данные). Используется для ежедневного переобучения и
 // для повторных прогонов после изменения параметров модели/разметки.
+// ВНИМАНИЕ: обучение идёт ПОД s.mu — вызывать только вне живого цикла (CLI/прогревы);
+// для фоновых путей рядом с торговлей есть RetrainFromDiskOffLock.
 func (s *AIStrategy) RetrainFromDisk(cutBefore time.Time) (nTrain, nVal int, eval *EvalResult) {
 	ds, err := s.LoadDatasetFromDisk(cutBefore)
 	if err != nil {
@@ -1256,6 +1258,58 @@ func (s *AIStrategy) RetrainFromDisk(cutBefore time.Time) (nTrain, nVal int, eva
 	}
 	s.dataset = ds
 	return s.TrainBackfill()
+}
+
+// RetrainFromDiskOffLock — то же, что RetrainFromDisk, но обучение выполняет ВНЕ s.mu:
+// читает датасет с диска, обучает КОПИЮ модели и подменяет s.mdl/s.dataset под замком
+// (как trainAndValidate в CloseDay). Обязателен для фоновых путей рядом с живой
+// торговлей: fitBoost на полном датасете (сотни тысяч точек) занимает минуты —
+// под s.mu он блокировал RecommendationByTicker/recommendFrom и вешал торговый
+// цикл до срабатывания watchdog'а (02.10.2026 00:06, стартовая сверка CatchUpRetrain).
+func (s *AIStrategy) RetrainFromDiskOffLock(cutBefore time.Time) (nTrain, nVal int, eval *EvalResult) {
+	ds, err := s.LoadDatasetFromDisk(cutBefore)
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR загрузка датасета: %v", err))
+		return 0, 0, nil
+	}
+	if len(ds) == 0 {
+		s.log("[aistrat] WARN датасет на диске пуст — нечего переобучать")
+		return 0, 0, nil
+	}
+	latest := ds[0].Bar.Time
+	for _, lb := range ds {
+		if lb.Bar.Time.After(latest) {
+			latest = lb.Bar.Time
+		}
+	}
+	ds = s.trimWindow(ds, latest)
+	train, val := s.splitVal(ds, latest)
+	if len(train) == 0 {
+		return 0, len(val), nil
+	}
+	// Порядок стратегий — у текущей модели (синхронизируется в makeRecords, как в trainAndValidate).
+	s.mu.RLock()
+	names := append([]string(nil), s.mdl.names...)
+	s.mu.RUnlock()
+	newMdl := NewTradingModel(s.cfg.Model, FeatureDim(s.cfg))
+	newMdl.SetStrategyNames(names)
+	if err := newMdl.train(train, true); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
+		return 0, 0, nil
+	}
+	if len(val) > 0 {
+		eval = newMdl.Evaluate(val)
+	}
+	// Подмена модели и датасета под блокировкой — читатели увидят их атомарно.
+	s.mu.Lock()
+	s.mdl = newMdl
+	s.dataset = ds
+	s.mu.Unlock()
+	if err := newMdl.SaveModel(s.modelPath()); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
+	}
+	s.log(fmt.Sprintf("[aistrat] backfill-обучение (вне блокировки): train=%d val=%d", len(train), len(val)))
+	return len(train), len(val), eval
 }
 
 // LoadDatasetFromDisk читает размеченный датасет из подкаталогов labeled/<год>/<мес>/<день>/

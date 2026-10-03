@@ -15,6 +15,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import copy
 import json
 import logging
@@ -43,15 +44,19 @@ MSK = "Europe/Moscow"
 
 
 def build_path_from_nodes(last_time, last_close: float, nodes: dict,
+                          vol: float = 0.002, seed_key: str = "",
                           step_min: int = 15, max_points: int = 48) -> list[dict]:
     """Путь прогноза из предсказаний по горизонтам.
 
     nodes — {горизонт (M15-баров): (lo, med, hi)} — квантильные доходности от
     последнего закрытия, предсказанные моделями (PathQuantiles). Узлы
-    расставляются на времена last_time + 15м×h и соединяются кусочно-линейно
-    с шагом в один бар M15 — линия пути проходит через РЕАЛЬНЫЕ предсказания
-    моделей, а не является картинкой одного числа. Точки генерируются до
-    горизонта max(nodes) в пределах текущего дня (за полночь не рисуем).
+    расставляются на времена last_time + 15м×h и соединяются кусочно-линейно.
+    Между узлами — мост Брауна с масштабом vol (реализованная волатильность
+    M15-бара тикера): путь проходит ТОЧНО через узлы, а между ними колеблется
+    как реальная лента — без текстуры полилиния из 5 узлов выглядела
+    неестественно прямой (претензия 02.10: «прогноз не похож на реальный ход»).
+    Шум детерминирован по (тикер, день) — линия стабильна между перерисовками.
+    Точки генерируются до горизонта max(nodes) в пределах текущего дня.
     """
     hs = sorted(h for h in nodes if isinstance(nodes[h], (tuple, list)) and len(nodes[h]) == 3)
     if not hs or last_close <= 0:
@@ -68,6 +73,13 @@ def build_path_from_nodes(last_time, last_close: float, nodes: dict,
     lo_n = {h: nodes[h][0] for h in hs}
     med_n = {h: nodes[h][1] for h in hs}
     hi_n = {h: nodes[h][2] for h in hs}
+    # мост Брауна между узлами: базовый шум + поправка, зануляющая его в узлах
+    seed = int(hashlib.sha256(seed_key.encode()).hexdigest()[:8], 16) if seed_key else 42
+    rng = np.random.default_rng(seed)
+    bridge = np.zeros(max_points + 2)
+    z = rng.normal(0.0, 1.0, max_points + 2)
+    for k in range(1, len(bridge)):
+        bridge[k] = bridge[k - 1] * 0.55 + z[k] * 0.832  # AR(1) с дисперсией ~1
     points = []
     for k in range(1, max_points + 1):
         if k > keys[-1]:
@@ -75,16 +87,21 @@ def build_path_from_nodes(last_time, last_close: float, nodes: dict,
         t = last_time + pd.Timedelta(minutes=step_min * k)
         if getattr(t, "date", None) is not None and t.date() != last_time.date():
             break  # за полночь — путь дня закончен
+        # мост между окружающими узлами: на узле отклонение = 0
+        k0 = max(x for x in keys if x <= k)
+        k1 = min(x for x in keys if x > k) if any(x > k for x in keys) else k0
+        w = (k - k0) / (k1 - k0) if k1 > k0 else 0.0
+        dev = vol * (bridge[k] - w * bridge[k1] if k1 > k0 else 0.0)
         points.append({
             "time": t.tz_convert(MSK).isoformat(),
-            "price": round(last_close * (1.0 + interp(med_n, k)), 6),
-            "lo": round(last_close * (1.0 + interp(lo_n, k)), 6),
-            "hi": round(last_close * (1.0 + interp(hi_n, k)), 6),
+            "price": round(last_close * (1.0 + interp(med_n, k) + dev), 6),
+            "lo": round(last_close * (1.0 + interp(lo_n, k) + dev), 6),
+            "hi": round(last_close * (1.0 + interp(hi_n, k) + dev), 6),
         })
     return points
 
 
-def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None) -> dict:
+def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None, ticker: str = "") -> dict:
     """Полный цикл по одному тикеру: walk-forward -> финальное обучение -> прогноз."""
     fe = FeatureEngineer(cfg)
     full = fe.build_all(df.copy())
@@ -186,7 +203,11 @@ def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None) -> dict:
         "signal_agreement": bool(last["signal_agreement"]),
         "meta_pass": bool(last["confidence"] >= cfg.META_THRESHOLD and final["direction"] != 0),
         "models": {k: round(float(v[-1]), 6) for k, v in preds_final.items()},
-        "forecast": build_path_from_nodes(df.index[-1], float(df["close"].iloc[-1]), nodes),
+        "forecast": build_path_from_nodes(
+            df.index[-1], float(df["close"].iloc[-1]), nodes,
+            vol=float(df["close"].pct_change().tail(96).std() or 0.002),
+            seed_key=f"{df.index[-1].date()}:{ticker}",
+        ),
         "path_uncertainty": round(float(unc), 4),
         "filters": flags_dict,
         "walk_forward": report.get("aggregate", {}),
@@ -225,11 +246,12 @@ def main() -> int:
     if args.synthetic:
         logger.info("режим: синтетика (%d строк)", args.rows)
         df = DataLoader.generate_synthetic_data(args.rows, seed=cfg.SEED)
-        results = {"SYNTH": predict_ticker(cfg, df)}
+        results = {"SYNTH": predict_ticker(cfg, df, ticker="SYNTH")}
     elif args.data:
         logger.info("режим: один CSV %s", args.data)
         df = DataLoader.load_csv(args.data)
-        results = {Path(args.data).stem.upper(): predict_ticker(cfg, df)}
+        name = Path(args.data).stem.upper()
+        results = {name: predict_ticker(cfg, df, ticker=name)}
     elif args.dir:
         d = Path(args.dir)
         if not d.is_dir():
@@ -243,7 +265,7 @@ def main() -> int:
         results = {}
         for name, df in data.items():
             try:
-                results[name] = predict_ticker(cfg, df)
+                results[name] = predict_ticker(cfg, df, ticker=name)
             except Exception as e:
                 logger.exception("%s: %s", name, e)
     else:

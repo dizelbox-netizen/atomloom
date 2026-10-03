@@ -311,7 +311,11 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 	lp.entryHTFOK = e.prevHTFOK[ticker]
 	lp.entryHTFDown = e.prevHTFDown[ticker]
 	// Контекст защитных отклонений на момент входа (снимок счётчиков окна).
-	if gc := e.gateCtx[ticker]; gc != nil {
+	// Окно проверяется так же, как в вето gateHot: протухшие счётчики (последнее
+	// отклонение старше окна) пишутся нулями — иначе сделка выглядела бы
+	// «горячей» задним числом (SIBN 02.10: entryGatePeak=3 при холодном
+	// контексте), и модель училась на ложном признаке.
+	if gc := e.gateCtx[ticker]; gc != nil && !gc.last.IsZero() && t.Sub(gc.last) <= e.gateWindow() {
 		lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall = gc.peak, gc.knife, gc.wall
 	}
 	lp.entryCaptured = true

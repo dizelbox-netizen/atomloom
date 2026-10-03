@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // TestHasAI2CSV — ожидание первого экспорта: CSV в каталоге есть/нет.
@@ -59,4 +62,66 @@ func TestParsePyVersion(t *testing.T) {
 	if _, _, ok := parsePyVersion("3"); ok {
 		t.Fatal("версия без minor не должна разбираться")
 	}
+}
+
+// TestAI2RunLock — файл-замок прогона питона (py-run.lock): живой владелец
+// блокирует второй прогон, мёртвый (жёстко убитый) — перехватывается, после
+// Release замок снова свободен. Так прогон питона переживает рестарт движка
+// (питон не привязан к его контексту), а новый движок не плодит дубли.
+func TestAI2RunLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "py-run.lock")
+	// Живой владелец (наш PID) — захват и отказ в повторном.
+	if pid, ok := ai2TryRunLock(path); !ok || pid != os.Getpid() {
+		t.Fatalf("свободный замок должен захватываться нашим PID, got %d %v", pid, ok)
+	}
+	if _, ok := ai2TryRunLock(path); ok {
+		t.Fatal("повторный захват живого замка должен отказывать")
+	}
+	// Чужой живой PID в замке — тоже отказ.
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().Format(time.RFC3339))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ai2TryRunLock(path); ok {
+		t.Fatal("чужой живой замок должен отказывать")
+	}
+	// Мёртвый PID — перехват: запускаем и дожидаемся процесс, его PID мёртв.
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Skipf("не удалось запустить тестовый процесс: %v", err)
+	}
+	dead := cmd.Process.Pid
+	if ai2ProcessAlive(dead) {
+		t.Skip("PID переработан системой — проверка живости ненадёжна в этом окружении")
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", dead, time.Now().Format(time.RFC3339))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pid, ok := ai2TryRunLock(path); !ok {
+		t.Fatalf("замок мёртвого PID %d должен перехватываться (got pid=%d ok=%v)", dead, pid, ok)
+	}
+	// Освобождение: файл удалён, замок снова свободен.
+	ai2ReleaseRunLock(path)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("после Release файла замка быть не должно")
+	}
+	if _, ok := ai2TryRunLock(path); !ok {
+		t.Fatal("после Release замок должен захватываться")
+	}
+	// Зависший замок (старше ai2RunLockStale) — перехват даже с живым PID.
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().Add(-4*time.Hour).Format(time.RFC3339))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ai2TryRunLock(path); !ok {
+		t.Fatal("замок старше ai2RunLockStale должен перехватываться")
+	}
+	ai2ReleaseRunLock(path)
+	// Битое содержимое без времени — парсится с нулевым временем; живой PID свежего
+	// битого замка всё равно блокирует (сталк-защита от двойного прогона).
+	if err := os.WriteFile(path, []byte("9999999999"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if pid, at := parseAI2RunLock([]byte("9999999999")); pid == 0 || !at.IsZero() {
+		t.Fatalf("битый замок: ожидали PID без времени, got %d %v", pid, at)
+	}
+	ai2ReleaseRunLock(path)
 }

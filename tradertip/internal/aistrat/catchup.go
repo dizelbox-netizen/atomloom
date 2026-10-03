@@ -134,10 +134,12 @@ func markDayCovered(labRoot string, date time.Time) {
 }
 
 // CatchUpRetrain — фоновое «догоняющее» размечание и переобучение нейросетей на старте.
-// Вызывается в горутине после Open(). Не блокирует живую торговлю: фазу изменения общего
-// датасета/модели держит под s.mu; дообучение forecast_net и пересборку профилей делает
-// ПОСЛЕ снятия блокировки (buildForecastNet/RetrainForecastLive сами берут s.mu для подмены,
-// а refreshShapes — отдельный shapesLock).
+// Вызывается в горутине после Open(). Не блокирует живую торговлю: под s.mu только
+// разметка недоученных дней (мутация датасета); переобучение модели — ВНЕ замка
+// (RetrainFromDiskOffLock: fitBoost на полном датасете занимает минуты и под s.mu
+// вешал рекомендации → watchdog убивал цикл, 02.10.2026 00:06); дообучение forecast_net
+// и пересборку профилей делает ПОСЛЕ снятия блокировки (buildForecastNet/RetrainForecastLive
+// сами берут s.mu для подмены, а refreshShapes — отдельный shapesLock).
 func (s *AIStrategy) CatchUpRetrain() *CatchUpReport {
 	rep := &CatchUpReport{}
 	days := s.unlearnedRawDays()
@@ -175,10 +177,15 @@ func (s *AIStrategy) CatchUpRetrain() *CatchUpReport {
 		// Маркер «обработан» ставим всегда (даже без точек), чтобы не повторять каждый старт.
 		markDayCovered(labRoot, day)
 	}
+	s.mu.Unlock()
 
-	// Фаза 2: переобучаем модель рекомендаций по всему размеченному датасету (+ сохраняем).
+	// Фаза 2: переобучаем модель рекомендаций по всему размеченному датасету — ВНЕ s.mu
+	// (как trainAndValidate в CloseDay): обучается копия модели, s.mdl подменяется под
+	// замком. Раньше обучение шло под замком и на большом датасете блокировало
+	// RecommendationByTicker/recommendFrom на минуты — торговый цикл зависал, watchdog
+	// завершал процесс (02.10.2026 00:06, стеки-цикла-20261003-000610.txt).
 	if rep.Labeled > 0 {
-		if nTr, nVal, eval := s.RetrainFromDisk(time.Time{}); nTr+nVal > 0 {
+		if nTr, nVal, eval := s.RetrainFromDiskOffLock(time.Time{}); nTr+nVal > 0 {
 			rep.ModelTrained = true
 			if eval != nil {
 				s.log(fmt.Sprintf("[aistrat] сверка: переобучение train=%d val=%d | F1 buy=%.3f sell=%.3f",
@@ -190,7 +197,6 @@ func (s *AIStrategy) CatchUpRetrain() *CatchUpReport {
 			s.log("[aistrat] сверка: датасет после разметки пуст — модель не переобучалась")
 		}
 	}
-	s.mu.Unlock()
 
 	// Фаза 3: дообучение нейросети прогноза графика + пересборка профилей (ВНЕ s.mu).
 	if rep.Labeled > 0 {

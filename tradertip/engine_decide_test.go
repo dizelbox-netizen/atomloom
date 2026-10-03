@@ -1849,7 +1849,7 @@ func TestDecideGateContextRecords(t *testing.T) {
 	if c == nil || c.peak != 3 || c.last.IsZero() {
 		t.Fatalf("3 отклонения фильтра-пика должны записаться в контекст, получили %+v", c)
 	}
-	if _, hot := gateHot(ctx, "SBER", now, 3); !hot {
+	if _, hot := gateHot(ctx, "SBER", now, 3, gateCtxWindow); !hot {
 		t.Fatal("3 отклонения подряд должны делать контекст «горячим» при пороге 3")
 	}
 }
@@ -1895,6 +1895,41 @@ func TestDecideAIGateVeto(t *testing.T) {
 	off.AIGateVeto = 0
 	if acts := decide(off, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, hot); len(acts) != 1 {
 		t.Fatalf("при AIGateVeto=0 вето не должно применяться, получили %+v", acts)
+	}
+}
+
+// TestDecideAIGateVetoWindow — настраиваемое окно контекста (--ai-gate-veto-window):
+// отклонение «пика» 12-минутной давности при дефолтном окне 10м считается протухшим
+// (вход проходит), а при окне 15м — горячим (вход по ИИ блокируется). Регрессия на
+// SIBN 02.10: затухший импульс обостыл за окном, ИИ-вход против композита −0.215 прошёл.
+func TestDecideAIGateVetoWindow(t *testing.T) {
+	const ai = strategy.AIStrategyName
+	setup := func() Quote {
+		q := mkQuote("SIBN", 562.45, 0, 0, strategy.Buy)
+		q.Strategy = ai
+		q.AIStrongBuy = true
+		q.RVOL = 1.2
+		q.StratsMap = map[string]float64{ai: 1.0, "композит": 0.2}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, AIGateVeto: 3}
+	now := time.Now()
+	// Последнее отклонение «пика» было 12 минут назад — вне дефолтного окна 10м.
+	cooling := map[string]*gateCounts{"SIBN": {peak: 3, last: now.Add(-12 * time.Minute)}}
+
+	if acts := decide(cfg, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, cooling); len(acts) != 1 {
+		t.Fatalf("при дефолтном окне 10м протухший контекст не должен ветировать, получили %+v", acts)
+	}
+	// Окно 15 минут — те же 12 минут уже «горячие»: ИИ-вход блокируется.
+	wide := cfg
+	wide.GateVetoWindow = 15 * time.Minute
+	if acts := decide(wide, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, cooling); len(acts) != 0 {
+		t.Fatalf("при окне 15м контекст 12-минутной давности должен ветировать, получили %+v", acts)
+	}
+	// Но и у широкого окна есть предел: отклонение 20-минутной давности — протухло.
+	old := map[string]*gateCounts{"SIBN": {peak: 3, last: now.Add(-20 * time.Minute)}}
+	if acts := decide(wide, []Quote{setup()}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, old); len(acts) != 1 {
+		t.Fatalf("даже окно 15м не должно ветировать отклонение 20-минутной давности, получили %+v", acts)
 	}
 }
 
@@ -2086,5 +2121,75 @@ func TestDecideMinTurnover(t *testing.T) {
 	qRev.StratsMap = map[string]float64{strategy.AIProgName: -0.5}
 	if acts := decideFn(cfg, qRev); len(acts) != 0 {
 		t.Fatalf("реверс-вход на пустой ленте должен блокироваться полом оборота, получили %+v", acts)
+	}
+}
+
+// TestDecideGrindExit — «медленное сползание» в контроле прибыли: второй признак
+// завершения роста наряду с откатом от вершины. Позиция под доведением ещё в
+// прибыли, откат от пика в пределах допуска, но цена УСТОЙЧИВО падает
+// ≥ --grind-pct за --grind-mins минут — фиксируем остаток. Шорт — зеркально
+// (устойчивый медленный рост). 0 — выключено.
+func TestDecideGrindExit(t *testing.T) {
+	cfg := EngineConfig{TakeProfit: true, ManageWinners: true, ManageWinPct: 0.008,
+		GrindPct: 0.003, GrindMins: 30}
+	// Пик далеко (+2%), откат к 101.9 в пределах допуска 0.8% — прежде держали бы.
+	// Но за 30 минут цена упала 100.8 → 101.0 (−0.5% ≥ 0.3%) — медленное сползание:
+	// фиксируем остаток, не дожидаясь съедания навара.
+	q := mkQuote("SBER", 101.0, 90, 120, strategy.Hold)
+	q.GrindDrop = -0.005
+	wp := map[string]float64{"SBER": 102.0}
+	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp)
+	if len(acts) != 1 || acts[0].IsBuy {
+		t.Fatalf("медленное сползание −0.5%%/30м должно фиксировать остаток, получили %+v", acts)
+	}
+	if len(wp) != 0 {
+		t.Fatalf("контроль должен сброситься после выхода по сползанию, получили %v", wp)
+	}
+	// Сползание есть, но слабее порога (−0.1% < 0.3%): откат от пика (102→101.2,
+	// 0.78%) в пределах допуска 0.8% — держим как прежде.
+	q2 := mkQuote("SBER", 101.2, 90, 120, strategy.Hold)
+	q2.GrindDrop = -0.001
+	wp2 := map[string]float64{"SBER": 102.0}
+	acts2 := decide(cfg, []Quote{q2}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp2)
+	if len(acts2) != 0 || wp2["SBER"] != 102 {
+		t.Fatalf("сползание слабее порога должно держаться, получили %+v, пик %v", acts2, wp2)
+	}
+	// Позиция уже НЕ в прибыли (цена ниже входа) — сползание не триггер: контроль
+	// передаётся обычной механике (стоп/тайм-стоп), не продавая в убыток от пика.
+	q3 := mkQuote("SBER", 99.9, 90, 120, strategy.Hold)
+	q3.GrindDrop = -0.005
+	wp3 := map[string]float64{"SBER": 102}
+	acts3 := decide(cfg, []Quote{q3}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp3)
+	if len(acts3) != 0 || wp3["SBER"] != 0 {
+		t.Fatalf("сползание ниже входа не должно продавать от пика (обычная механика), получили %+v пик %v", acts3, wp3)
+	}
+	// Выключено (GrindPct=0): сползание −0.5%/30м есть, но откат от пика в допуске —
+	// держим как прежде (триггер выключен).
+	cfgOff := cfg
+	cfgOff.GrindPct = 0
+	q4 := mkQuote("SBER", 101.2, 90, 120, strategy.Hold)
+	q4.GrindDrop = -0.005
+	wp4 := map[string]float64{"SBER": 102.0}
+	acts4 := decide(cfgOff, []Quote{q4}, map[string]int{"SBER": 4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wp4)
+	if len(acts4) != 0 {
+		t.Fatalf("--grind-pct=0 выключен — держим как прежде, получили %+v", acts4)
+	}
+
+	// ШОРТ-зеркало: под контролем (дно 98), в прибыли, но цена медленно растёт
+	// +0.5% за период — покрываем остаток.
+	cfgS := cfg
+	cfgS.Short = true
+	qs := mkSellQuote("SBER", 98.5)
+	qs.Signal = strategy.Hold
+	qs.GrindDrop = 0.005
+	wps := map[string]float64{"SBER": 98.0}
+	actsS := decide(cfgS, []Quote{qs}, map[string]int{"SBER": -4}, 10000, 10000,
+		constLot(""), nil, time.Now(), map[string]float64{"SBER": 100}, nil, 0, wps)
+	if len(actsS) != 1 || !actsS[0].IsBuy || !actsS[0].Cover {
+		t.Fatalf("медленный рост против шорта должен покрывать остаток, получили %+v", actsS)
 	}
 }

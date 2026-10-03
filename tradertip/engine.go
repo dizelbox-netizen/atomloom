@@ -340,12 +340,21 @@ type EngineConfig struct {
 	AIEntryStop bool
 
 	// AIGateVeto — вето «горячего защитного контекста» для входов по ИИ-модулю:
-	// перед сигналом защитные гейты отклоняли вход ≥ N раз за окно 10 минут
-	// (пик/нож/сухой вход/боковик/широта) — сетап слабый, ИИ-сигнал игнорируется
-	// (IRKT 01.10: 3 цикла [фильтр-пик] подряд перед покупкой → стоп −1.3% за
-	// 11 минут). 0 — выключено. Контекст также пишется в признаки сделки
-	// (EntryGate*) и учитывается самообучаемой моделью.
+	// перед сигналом защитные гейты отклоняли вход ≥ N раз за окно
+	// GateVetoWindow (пик/нож/сухой вход/боковик/широта) — сетап слабый,
+	// ИИ-сигнал игнорируется (IRKT 01.10: 3 цикла [фильтр-пик] подряд перед
+	// покупкой → стоп −1.3% за 11 минут). 0 — выключено. Контекст также пишется
+	// в признаки сделки (EntryGate*) и учитывается самообучаемой моделью.
 	AIGateVeto int
+
+	// GateVetoWindow — окно «горячего» контекста защитных отклонений
+	// (--ai-gate-veto-window, дефолт 10 минут). Отклонение гейта старше окна
+	// считается протухшим: вето его не учитывает, а в снимок сделки
+	// (EntryGate*) пишутся нули. Окно 10м пропускало входы после ЗАТУХШЕГО
+	// импульса (SIBN 02.10: 3 отклонения «пика» обостыли к 17:04 — импульс
+	// выдохся, контекст «холодный», вход по ИИ BUY 100% против композита
+	// −0.215 → жёсткий рез −211₽).
+	GateVetoWindow time.Duration
 
 	// AvoidSideways — не открывать НОВЫЕ лонг/шорт в режиме рынка «боковик» (q.Regime),
 	// где направленности нет и входы сливаются шумом/спредом. Выходы и защитные стопы
@@ -401,6 +410,15 @@ type EngineConfig struct {
 	// цену после входа диктует наш собственный выход (NKNC 02.10: ордер 73 тыс. ₽
 	// при обороте 3 тыс. ₽ к моменту входа). 0 — выключено.
 	MaxOrderShare float64
+
+	// GrindPct/GrindMins — «медленное сползание» в контроле прибыли (доведении):
+	// второй признак завершения хода наряду с откатом от вершины. Позиция под
+	// контролем (winPeak), ещё в прибыли, но цена УСТОЙЧИВО сползает: падение
+	// ≥ GrindPct за последние GrindMins минут — фиксируем остаток, не дожидаясь,
+	// пока мелкими шажками съест весь навар (откат от пика при этом может быть
+	// в пределах допуска). 0 — выключено.
+	GrindPct  float64
+	GrindMins int
 
 	// PanicStopPct — «панический стоп» (жёсткий кэп убытка, доля цены): как только
 	// нереализованный убыток позиции превышает порог — НЕМЕДЛЕННАЯ рыночная продажа,
@@ -688,6 +706,10 @@ type Engine struct {
 	adStoreLoaded bool                // адаптивный контур загружен из хранилища сделок — не перезаписывать его persisted-состоянием при RestoreState
 	model         *model.Analyzer     // самообучаемый анализатор (nil → выключен)
 	ai            *aistrat.AIStrategy // ИИ-модуль (Блоки 4/5) — для отображения/логов рекомендаций (nil → выключен)
+	// ai2Store — хранилище прогнозов python-ансамбля ИИ2: источник ИИ2-планов для
+	// буфера заявок (refreshAI2). См. SetAI2Store.
+	ai2Store *AI2
+
 	// forecastBuf — «буфер заявок ИИ-прогноза»: отложенные вход/выход по времени прогноза
 	// (см. engine_aibuf.go). nil → буфер выключен (нет автоторговли/ИИ).
 	forecastBuf *forecastBuffer
@@ -750,10 +772,12 @@ type Engine struct {
 }
 
 // gateCtxFloat — счётчик контекста защитных отклонений тикера как признак модели
-// (kind: "peak"|"knife"|"wall"; 0 — отклонений в окне не было).
-func gateCtxFloat(ctx map[string]*gateCounts, ticker, kind string) float64 {
+// (kind: "peak"|"knife"|"wall"). Отклонения старше окна win считаются протухшими
+// и дают 0 — снимок совпадает с тем, что видит вето gateHot (раньше писались
+// устаревшие счётчики, и модель училась на «ложно-горячем» контексте).
+func gateCtxFloat(ctx map[string]*gateCounts, ticker, kind string, now time.Time, win time.Duration) float64 {
 	c := ctx[ticker]
-	if c == nil {
+	if c == nil || c.last.IsZero() || now.Sub(c.last) > win {
 		return 0
 	}
 	switch kind {
@@ -764,6 +788,15 @@ func gateCtxFloat(ctx map[string]*gateCounts, ticker, kind string) float64 {
 	default:
 		return float64(c.wall)
 	}
+}
+
+// gateWindow — окно «горячего» контекста защитных отклонений
+// (EngineConfig.GateVetoWindow; 0 — дефолт gateCtxWindow).
+func (e *Engine) gateWindow() time.Duration {
+	if e.cfg.GateVetoWindow > 0 {
+		return e.cfg.GateVetoWindow
+	}
+	return gateCtxWindow
 }
 
 // NewEngine создаёт движок. Стартовый режим исполнения берётся из cfg.Manual.
@@ -900,6 +933,10 @@ func (e *Engine) SetAI(a *aistrat.AIStrategy) { e.ai = a }
 
 // SetForecastBuffer подключает буфер заявок ИИ-прогноза (см. engine_aibuf.go). nil — выключен.
 func (e *Engine) SetForecastBuffer(b *forecastBuffer) { e.forecastBuf = b }
+
+// SetAI2Store подключает хранилище прогнозов python-ансамбля ИИ2 — источник второго
+// типа буферных заявок (свинг-план по розовому пути, refreshAI2). nil — выключено.
+func (e *Engine) SetAI2Store(a *AI2) { e.ai2Store = a }
 
 // SetDepositBase задаёт базовый депозит (для кривой equity на странице «Аналитика»)
 func (e *Engine) SetDepositBase(d float64) { e.deposit = d }

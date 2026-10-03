@@ -319,7 +319,7 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=39"></script>
+<script src="/assets/ai_forecast.js?v=40"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -780,9 +780,10 @@ async function loadMarket(){
           if(o.observing) cls += " obs-observing";
           else if(o.deferred) cls += " obs-deferred";
           const dir = (o.signal==="SELL") ? "продажа/шорт" : "покупка";
+          const src = o.source==="ai2" ? " · ИИ2" : "";
           const exit = o.exitTime?` · выход ${o.exitTime}`:"";
           return `<span class="obs-chip ${cls}" title="${o.status}">`+
-            `<b>${o.ticker}</b>${dir} · вход ${o.entryTime||"—"}${exit} · <span>${o.status}</span></span>`;
+            `<b>${o.ticker}</b>${dir} · вход ${o.entryTime||"—"}${exit}${src} · <span>${o.status}</span></span>`;
         }).join("");
       } else {
         bufBox.style.display="none";

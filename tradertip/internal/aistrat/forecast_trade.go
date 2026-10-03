@@ -3,6 +3,7 @@ package aistrat
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,10 @@ type ForecastTradePoint struct {
 	Price  float64 `json:"price"`  // прогнозная цена
 	Action string  `json:"action"` // направление сделки в этой точке: "BUY" | "SELL"
 	Kind   string  `json:"kind"`   // "entry" (вход) | "exit" (выход)
+	// Source — источник плана: "" — жёлтая нейросеть «ИИ-прогноз», "ai2" —
+	// python-ансамбль ИИ2 (розовый путь). Для отрисовки маркеров (у ИИ2 — розовый
+	// ободок) и различения источников в буфере заявок.
+	Source string `json:"source,omitempty"`
 }
 
 // ft — точка прогнозной кривой для поиска свингов (цена закрытия + время).
@@ -304,6 +309,35 @@ func mergePlans(forecast, rev *ForecastTradePlan) *ForecastTradePlan {
 // Вход — локальный МИНИМУМ цены, выход — последующий локальный МАКСИМУМ; пары идут строго
 // по времени без перекрытий, суммарная прибыль максимизируется. Так на графике нет
 // «нескольких точек входа подряд»: после каждой покупки идёт продажа, и наоборот.
+// ForecastTradePlanFromAI2 — план свинг-цепочки по кривой прогноза ИИ2 (python-ансамбль,
+// розовый путь). Планировщик тот же, что у жёлтой «ИИ-прогноз» (forecastTradePlanFrom):
+// вход в локальном минимуме, выход в максимуме, чередующаяся цепочка, порог
+// minRoundTripPct на пару. Точки помечаются source="ai2" (отрисовка/буфер), Reason —
+// префикс «ИИ2:». nil/HOLD — прибыльного сетапа на пути нет.
+func ForecastTradePlanFromAI2(fc []ForecastPoint) *ForecastTradePlan {
+	p := forecastTradePlanFrom(fc)
+	if p == nil {
+		return nil
+	}
+	if p.Signal == "HOLD" || p.Signal == "" {
+		return p
+	}
+	for i := range p.Points {
+		p.Points[i].Source = "ai2"
+	}
+	p.Entry.Source = "ai2"
+	p.Exit.Source = "ai2"
+	if p.Reason != "" {
+		p.Reason = strings.Replace(p.Reason, "ИИ-прогноз:", "ИИ2-прогноз:", 1)
+		if !strings.HasPrefix(p.Reason, "ИИ2") {
+			p.Reason = "ИИ2: " + p.Reason
+		}
+	} else {
+		p.Reason = "ИИ2: свинг-план по пути python-ансамбля"
+	}
+	return p
+}
+
 func forecastTradePlanFrom(fc []ForecastPoint) *ForecastTradePlan {
 	if len(fc) < 4 {
 		return nil

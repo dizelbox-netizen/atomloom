@@ -1,6 +1,7 @@
 package aistrat
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -280,5 +281,37 @@ func TestSelectPlanNear_ActionableEntryNearAt(t *testing.T) {
 	// out = нулевой at (полный день) — план не пересобираем (обратная совместимость).
 	if out3 := selectPlanNear(plan, time.Time{}); out3 != plan {
 		t.Fatalf("нулевой at не должен менять план (вернуть тот же указатель)")
+	}
+}
+
+// TestForecastTradePlanFromAI2 — свинг-планировщик по пути ИИ2 (python-ансамбль):
+// тот же поиск пар, что у жёлтой «ИИ-прогноз», но точки помечены source="ai2"
+// (отрисовка розовым ободком и различение источников в буфере заявок).
+func TestForecastTradePlanFromAI2(t *testing.T) {
+	base := time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC)
+	closes := [][2]float64{
+		{0, 100}, {5, 100}, {10, 100}, {15, 99}, {20, 99.2}, {25, 99.6},
+		{30, 100}, {35, 100.5}, {40, 101}, {45, 100.7}, {50, 100.4},
+	}
+	fc := mkFc(t, base, closes)
+	p := ForecastTradePlanFromAI2(fc)
+	if p == nil || p.Signal != "BUY" {
+		t.Fatalf("ожидали BUY-план по пути ИИ2, got %+v", p)
+	}
+	if p.Entry.Source != "ai2" || p.Exit.Source != "ai2" {
+		t.Fatalf("точки entry/exit должны быть помечены source=ai2, got %q/%q", p.Entry.Source, p.Exit.Source)
+	}
+	for _, pt := range p.Points {
+		if pt.Source != "ai2" {
+			t.Fatalf("все точки плана ИИ2 должны иметь source=ai2, got %+v", pt)
+		}
+	}
+	if !strings.HasPrefix(p.Reason, "ИИ2") {
+		t.Fatalf("reason должен начинаться с «ИИ2», got %q", p.Reason)
+	}
+	// Плоская кривая — сетапа нет.
+	flat := mkFc(t, base, [][2]float64{{0, 100}, {5, 100}, {10, 100}, {15, 100}, {20, 100}})
+	if pf := ForecastTradePlanFromAI2(flat); pf == nil || pf.Signal != "HOLD" {
+		t.Fatalf("на плоской кривой ожидали HOLD, got %+v", pf)
 	}
 }

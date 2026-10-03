@@ -113,6 +113,13 @@ type Quote struct {
 	// чтобы не входить в свежий быстрый обвал. 0 — мало данных.
 	DropPct float64 `json:"dropPct,omitempty"`
 
+	// GrindDrop — «медленное сползание»: изменение цены за последние GrindMins
+	// минут (см. EngineConfig.GrindMins), доля. Второй признак завершения хода в
+	// контроле прибыли: не только откат от ВЕРШИны, но и устойчивое сползание
+	// мелкими шажками, не пробивающее допуск от пика. Заполняется в Cycle
+	// (grindDropOf). 0 — мало данных / параметр выключен.
+	GrindDrop float64 `json:"grindDrop,omitempty"`
+
 	// Indicators — значения всех 14 индикаторов-компонентов композита на текущем
 	// баре (порядок см. strategy.compositeNames). Фиксируются при входе в сделку
 	// и служат признаками для самообучаемой модели.
@@ -505,6 +512,28 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 // sessionVwap считает сессионный VWAP по рабочим свечам (сумма типичной цены,
 // взвешенной объёмом, делённая на суммарный объём) и отклонение последней цены
 // от него, %. Возвращает (0, 0), если данных или объёма нет.
+// grindDropOf — изменение цены за последние mins минут по свечному ряду
+// (базой — закрытие первого бара внутри окна). Недостаток данных — 0.
+func grindDropOf(candles []moex.Candle, mins int) float64 {
+	if mins <= 0 || len(candles) < 2 {
+		return 0
+	}
+	end := candles[len(candles)-1].Begin
+	cut := end.Add(-time.Duration(mins) * time.Minute)
+	base := 0.0
+	for _, c := range candles {
+		if !c.Begin.Before(cut) && c.Close > 0 {
+			base = c.Close
+			break
+		}
+	}
+	last := candles[len(candles)-1].Close
+	if base <= 0 || last <= 0 {
+		return 0
+	}
+	return last/base - 1
+}
+
 // liquidityMetrics — оборот в деньгах по свечному ряду: (1) медианный оборот
 // бара за минуту (₽/мин) по последним 12 барам — абсолютная метрика ликвидности
 // (RVOL относителен и на пустой ленте даёт фантомы «+22×» от базы 1-10 акций);

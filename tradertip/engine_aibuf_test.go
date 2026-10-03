@@ -90,11 +90,11 @@ func TestForecastBuffer_ExitActionsByForecastTime(t *testing.T) {
 	b := newForecastBuffer()
 	b.feedPlan("SBER", fcPlan("BUY", 0.8, 865, 900), atMin(12, 0))
 	b.setHeld(map[string]int{"SBER": 1})
-	if ex := b.exitActions(atMin(14, 0)); len(ex) != 0 {
+	if ex := b.exitActions(atMin(14, 0), nil, nil); len(ex) != 0 {
 		t.Fatalf("до времени выхода выходов нет, got %d", len(ex))
 	}
 	// В 15:00 — продажа лонга по времени прогноза (без фиксации цены → прайс 0, живая цена).
-	ex := b.exitActions(atMin(15, 0))
+	ex := b.exitActions(atMin(15, 0), nil, nil)
 	if len(ex) != 1 {
 		t.Fatalf("ожидали 1 выход, got %d", len(ex))
 	}
@@ -108,7 +108,7 @@ func TestForecastBuffer_ExitActionsByForecastTime(t *testing.T) {
 
 	// Позиции нет — выход не создаётся.
 	b.setHeld(map[string]int{"SBER": 0})
-	if ex := b.exitActions(atMin(15, 0)); len(ex) != 0 {
+	if ex := b.exitActions(atMin(15, 0), nil, nil); len(ex) != 0 {
 		t.Fatalf("при отсутствии позиции выхода нет, got %d", len(ex))
 	}
 
@@ -116,7 +116,7 @@ func TestForecastBuffer_ExitActionsByForecastTime(t *testing.T) {
 	bs := newForecastBuffer()
 	bs.feedPlan("GAZP", fcPlan("SELL", 0.7, 865, 900), atMin(12, 0))
 	bs.setHeld(map[string]int{"GAZP": -5})
-	exs := bs.exitActions(atMin(15, 0))
+	exs := bs.exitActions(atMin(15, 0), nil, nil)
 	if len(exs) != 1 || !exs[0].IsBuy || !exs[0].Short || exs[0].Shares != 5 {
 		t.Fatalf("ожидали покрытие шорта 5 шт, got %+v", exs)
 	}
@@ -211,7 +211,7 @@ func TestForecastBuffer_PersistAcrossRestart(t *testing.T) {
 	// GAZP — цепочка на шорт (SELL): выход по прогнозу в 15:50; после него при открытой
 	// позиции даёт покрытие шорта.
 	b2.setHeld(map[string]int{"GAZP": -10})
-	ex := b2.exitActions(atMin(16, 0))
+	ex := b2.exitActions(atMin(16, 0), nil, nil)
 	found := false
 	for _, a := range ex {
 		if a.Ticker == "GAZP" && a.IsBuy && a.Short {
@@ -311,5 +311,130 @@ func TestForecastBuffer_FeedPlanNilDoesNotErase(t *testing.T) {
 	b.feedPlan("SBER", &aistrat.ForecastTradePlan{Signal: "HOLD"}, atMin(13, 5))
 	if _, ok := b.tasks["SBER"]; ok {
 		t.Fatal("при явном HOLD задачи быть не должно")
+	}
+}
+
+// TestForecastBuffer_ExitSkipsLoss — выход по расписанию прогноза — рекомендация, а не
+// призыв к действию: из позиции в УБЫТКЕ по прогнозному времени не выходим (02.10:
+// LSNG/VKCO, буферные выходы 17:05/17:10 зафиксировали по −0.3% в плоском дне). Убыток
+// ведёт обычная механика (стоп/жёсткий рез). Задача не снимается: при возврате цены выше
+// средней входа выход исполняется — в прибыль. Шорт — зеркально.
+func TestForecastBuffer_ExitSkipsLoss(t *testing.T) {
+	b := newForecastBuffer()
+	b.feedPlan("SBER", fcPlan("BUY", 0.8, 865, 900), atMin(12, 0))
+	b.setHeld(map[string]int{"SBER": 10})
+	prices := map[string]float64{"SBER": 99.5}
+	avgs := map[string]float64{"SBER": 100.0}
+	if ex := b.exitActions(atMin(15, 0), prices, avgs); len(ex) != 0 {
+		t.Fatalf("в убытке (99.5 < 100) выход по расписанию не должен продаваться, got %+v", ex)
+	}
+	// Цена вернулась выше средней входа — выход исполняется (в прибыль).
+	prices["SBER"] = 100.2
+	ex := b.exitActions(atMin(15, 0), prices, avgs)
+	if len(ex) != 1 || ex[0].IsBuy || ex[0].Shares != 10 {
+		t.Fatalf("в прибыли (100.2 ≥ 100) выход должен исполниться, got %+v", ex)
+	}
+	// Нет цены/средней (карта пустая) — прежнее поведение: выход по времени.
+	if ex := b.exitActions(atMin(15, 0), nil, nil); len(ex) != 1 {
+		t.Fatalf("без цен/средних — прежнее поведение, got %d", len(ex))
+	}
+
+	// Шорт в убытке (цена выше средней входа) — по расписанию не покрываем.
+	bs := newForecastBuffer()
+	bs.feedPlan("GAZP", fcPlan("SELL", 0.7, 865, 900), atMin(12, 0))
+	bs.setHeld(map[string]int{"GAZP": -5})
+	ps := map[string]float64{"GAZP": 101.0}
+	as := map[string]float64{"GAZP": 100.0}
+	if exs := bs.exitActions(atMin(15, 0), ps, as); len(exs) != 0 {
+		t.Fatalf("шорт в убытке (101 > 100) не должен покрываться по расписанию, got %+v", exs)
+	}
+	// Шорт в прибыли (цена ниже входа) — покрывается.
+	ps["GAZP"] = 99.0
+	if exs := bs.exitActions(atMin(15, 0), ps, as); len(exs) != 1 || !exs[0].IsBuy || !exs[0].Short {
+		t.Fatalf("шорт в прибыли должен покрываться, got %+v", exs)
+	}
+}
+
+// TestForecastBuffer_SourcePriority — буферные заявки двух источников («ai» — жёлтая
+// «ИИ-прогноз», «ai2» — python-ансамбль): заявка на тикер одна; свой источник обновляет
+// свою задачу безусловно, чужой вытесняет только более сильным сетапом (score);
+// HOLD/просрочка снимает заявку только СВОЕГО источника.
+func TestForecastBuffer_SourcePriority(t *testing.T) {
+	b := newForecastBuffer()
+	ai := fcPlan("BUY", 0.5, 12*60+0, 15*60)   // жёлтая: вход 12:00, score 0.5
+	ai2 := fcPlan("BUY", 0.9, 12*60+30, 16*60) // ИИ2: вход 12:30, score 0.9
+	now := atMin(10, 0)
+
+	b.feedPlan("SBER", ai, now)
+	b.feedPlanSrc("SBER", ai2, now, "ai2")
+	if task := b.tasks["SBER"]; task == nil || task.Source != "ai2" {
+		t.Fatalf("ИИ2 с более сильным сетапом должен вытеснить жёлтый, got %+v", task)
+	}
+
+	// Слабый жёлтый план не вытесняет сильный ИИ2.
+	b.feedPlan("SBER", fcPlan("BUY", 0.4, 13*60, 17*60), now)
+	if task := b.tasks["SBER"]; task == nil || task.Source != "ai2" {
+		t.Fatalf("слабый жёлтый план должен проиграть ИИ2, got %+v", task)
+	}
+	// Сильный жёлтый вытесняет ИИ2.
+	b.feedPlan("SBER", fcPlan("BUY", 0.95, 13*60, 17*60), now)
+	if task := b.tasks["SBER"]; task == nil || task.Source != "ai" {
+		t.Fatalf("сильный жёлтый план должен вытеснить ИИ2, got %+v", task)
+	}
+
+	// HOLD жёлтой НЕ стирает заявку ИИ2.
+	b2 := newForecastBuffer()
+	b2.feedPlanSrc("GAZP", fcPlan("BUY", 0.8, 12*60, 15*60), now, "ai2")
+	b2.feedPlan("GAZP", &aistrat.ForecastTradePlan{Signal: "HOLD"}, now)
+	if task := b2.tasks["GAZP"]; task == nil || task.Source != "ai2" {
+		t.Fatalf("HOLD жёлтой не должен снимать заявку ИИ2, got %+v", task)
+	}
+	// HOLD ИИ2 снимает её собственную.
+	b2.feedPlanSrc("GAZP", &aistrat.ForecastTradePlan{Signal: "HOLD"}, now, "ai2")
+	if task := b2.tasks["GAZP"]; task != nil {
+		t.Fatalf("HOLD своего источника должен снять заявку, got %+v", task)
+	}
+}
+
+// TestForecastBuffer_RefreshAI2BuildsPlan — refreshAI2 строит буферную заявку из пути
+// ИИ2: путь реплеится на живую цену (форма относительная), по нему ищется свинг-цепочка;
+// задача помечается source="ai2". Прогон с чужого дня (не реплеится) задачи не создаёт.
+func TestForecastBuffer_RefreshAI2BuildsPlan(t *testing.T) {
+	b := newForecastBuffer()
+	// Путь ИИ2 от 10:00 с dips/пиками: 100 → дно 99 → пик 101.
+	now := atMin(10, 5)
+	fc := []AI2Point{}
+	for i, p := range []float64{100, 100, 99, 99.3, 100.2, 100.8, 101, 100.6} {
+		fc = append(fc, AI2Point{Time: atMin(10, 0).Add(time.Duration(i*15) * time.Minute), Price: p})
+	}
+	a := &AI2{path: "", data: &ai2File{Tickers: map[string]AI2Rec{"SBER": {Forecast: fc}}}}
+	b.refreshAI2(a, "SBER", 100, now)
+	tk := b.tasks["SBER"]
+	if tk == nil || tk.Source != "ai2" {
+		t.Fatalf("ожидали буферную заявку ИИ2, got %+v", tk)
+	}
+	if tk.Signal != "BUY" {
+		t.Fatalf("ожидали BUY из свинг-плана пути, got %s", tk.Signal)
+	}
+	// Время входа — в будущем (реплей сдвинул путь на живое время).
+	if !tk.EntryAt.After(now) {
+		t.Fatalf("время входа должно быть в будущем после реплея, got %v", tk.EntryAt)
+	}
+}
+
+// TestForecastBuffer_PersistSource — источник заявки переживает рестарт (save/restore).
+func TestForecastBuffer_PersistSource(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/buf.json"
+	b := newForecastBuffer()
+	b.SetStatePath(path)
+	b.feedPlanSrc("SBER", fcPlan("BUY", 0.8, 12*60, 15*60), atMin(10, 0), "ai2")
+	b.save()
+
+	b2 := newForecastBuffer()
+	b2.SetStatePath(path)
+	b2.restore()
+	if task := b2.tasks["SBER"]; task == nil || task.Source != "ai2" {
+		t.Fatalf("после рестарта источник должен сохраниться ai2, got %+v", task)
 	}
 }

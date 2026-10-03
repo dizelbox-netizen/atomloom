@@ -8,10 +8,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 // shape.go — профиль «типичного» внутридневного движения акции (shape prior).
+//
+// ОСНОВНОЙ прогноз жёлтой линии «ИИ-прогноз» (с 02.10.2026) — многогоризонтный путь
+// ПО ВЕКТОРУ ПРИЗНАКОВ (pathvec.go, подход питоновского ансамбля ИИ2): вектор состояния
+// → ridge-медианы по горизонтам → путь через узлы + мост Брауна + честный конус.
+// Этот файл хранит профиль и служит ФОЛБЭКОМ, когда истории для вектора мало.
 //
 // Одношаговая нейросеть прогноза (forecast_net) почти не имеет edge над random walk
 // на скользящем шаге (см. hold-out: val MSE ≈ random-walk MSE), поэтому опираться на
@@ -63,7 +69,18 @@ type shapeProfile struct {
 	wSigma [7][]float64
 	// anaPath — кэш лог-путей дней окна для аналогов (bucketLogPath дорог на каждой
 	// точке оценки/прогноза; профиль пересобирается раз в день — кэш живёт столько же).
+	// cacheMu защищает ленивые кэши: прогнозы разных горутин (fetch/web) держат
+	// forecastMu на ЧТЕНИЕ — одновременная запись в map без мьютекса = гонка.
+	cacheMu sync.Mutex
 	anaPath map[*dayL][]float64
+	// anaFeat — кэш матриц векторов состояния по дням (см. featVecAt/dayFeatVecs):
+	// anaFeat[d][b] — вектор состояния дня d в бакете b (nil до прогрева признаков).
+	anaFeat map[*dayL][][]float64
+	// pv — многогоризонтная модель пути ПО ВЕКТОРУ ПРИЗНАКОВ (pathvec.go, подход
+	// ИИ2): узлы прогноза хода дня из ridge-медиан по горизонтам. Заполняется при
+	// построении профиля (refreshShapes / walk-forward оценка) если Shape.PathEnabled;
+	// nil — фолбэк на профильный/аналоговый путь.
+	pv *pathModel
 }
 
 // dayL — один исторический день тикера (анализ-бары анализа-шага).
@@ -380,16 +397,26 @@ func (s *AIStrategy) refreshShapes() {
 
 	s.shapesLock.Lock()
 	s.shapes = map[string]*shapeProfile{}
+	nPath := 0
 	for ticker, daysList := range byTicker {
 		sort.SliceStable(daysList, func(a, b int) bool { return daysList[a].date.Before(daysList[b].date) })
 		if len(daysList) > days {
 			daysList = daysList[len(daysList)-days:]
 		}
-		s.shapes[ticker] = buildShapeProfile(ticker, daysList, step, smooth, weekMin, cfg.RecencyHalflife, cfg.OutlierMult)
+		sp := buildShapeProfile(ticker, daysList, step, smooth, weekMin, cfg.RecencyHalflife, cfg.OutlierMult)
+		// Многогоризонтная модель пути по вектору признаков (подход ИИ2) — основной
+		// построитель жёлтого прогноза; недообучилась — фолбэк на профиль/аналоги.
+		if cfg.PathEnabled {
+			if pv := trainPathModel(sp, cfg); pv != nil {
+				sp.pv = pv
+				nPath++
+			}
+		}
+		s.shapes[ticker] = sp
 	}
 	nShapes := len(s.shapes)
 	s.shapesLock.Unlock()
-	s.log(fmt.Sprintf("[aistrat] профили «типичного» дня пересобраны: тикеров=%d", nShapes))
+	s.log(fmt.Sprintf("[aistrat] профили «типичного» дня пересобраны: тикеров=%d, путь по вектору признаков: %d", nShapes, nPath))
 }
 
 func sameDay(a, b time.Time) bool {
@@ -407,14 +434,26 @@ func (s *AIStrategy) shape(ticker string) *shapeProfile {
 // ---- генерация прогноза по профилю ----
 
 // shapeForecast строит линию прогноза от последнего реального бара до endMin.
-// expected path = остаток дня: смесь (1) безусловного профиля «типичного» дня
-// (μ(tid) − μ(сейчас)) и (2) условного аналогового пути — остатков дня у k исторических
-// дней, чьё недавнее движение похоже на сегодняшнее (kNN, см. analogRemaining) — плюс
-// текущий моментум и наклон EMA, вокруг — OU-шум с толстыми хвостами и кластерами
-// волатильности.
+// ОСНОВНОЙ путь (Shape.PathEnabled, подход питоновских нейросетей ИИ2 — pathvec.go):
+// в текущей точке собирается вектор признаков состояния, по каждому горизонту
+// {6,12,24,48,96} бакетов модель даёт медианную будущую лог-доходность (узлы),
+// путь — кусочно-линейная кривая через узлы + мост Брауна (текстура, нулевая в
+// узлах) + калиброванный дрейф; конус lo/hi — квантили OOS-остатков моделей.
+// Модель недообучилась (мало истории) — прежний путь: смесь (1) безусловного
+// профиля «типичного» дня (μ(tid) − μ(сейчас)) и (2) условного аналогового пути —
+// остатков дня у k исторических дней, чьё недавнее движение похоже на сегодняшнее
+// (kNN, см. analogRemaining) — плюс текущий моментум и наклон EMA, вокруг — OU-шум
+// с толстыми хвостами и кластерами волатильности.
 func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses []float64, todayMins []int, stepMin, startMin, endMin int, ticker string, calib *[24]float64) []fBar {
 	if len(todayCloses) == 0 {
 		return nil
+	}
+	// Многогоризонтный путь по вектору признаков (pathvec.go) — отражает прогноз хода
+	// конкретного дня, а не средний рисунок истории; недоступен — фолбэк ниже.
+	if s.cfg.Shape.PathEnabled {
+		if pts := s.pathVecForecast(sp, day, todayCloses, todayMins, stepMin, startMin, endMin, ticker, calib); len(pts) > 0 {
+			return pts
+		}
 	}
 	cur := todayMins[len(todayMins)-1]
 	seed := todayCloses[len(todayCloses)-1]
@@ -448,10 +487,18 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 
 	// Аналоговый условный профиль (kNN): если истории достаточно, остаток дня берём у
 	// исторических дней с похожим недавним ходом — прогноз наследует динамику «таких же»
-	// дней, а не среднего по всем (см. analogRemaining).
-	var anRel []float64
+	// дней, а не среднего по всем. Режим агрегации (AnalogMode): "median" — медиана
+	// распределения аналогов (робастна к выбросным дням; дефолт) + квантильный конус
+	// 10/90% (честный разброс исходов «похожих дней» для полосы вокруг прогноза),
+	// "mean" — прежнее взвешенное среднее без конуса.
+	var anRel, anLo, anHi []float64
 	if sh.AnalogK > 0 && len(sp.days) >= sh.AnalogK && len(sp.days) >= 6 {
-		anRel = analogRemaining(sp, sh, todayCloses, todayMins, cur, baseVol)
+		switch strings.ToLower(strings.TrimSpace(sh.AnalogMode)) {
+		case "mean":
+			anRel = analogRemaining(sp, sh, todayCloses, todayMins, cur, baseVol)
+		default:
+			anRel, anLo, anHi = analogMedianBand(sp, sh, todayCloses, todayMins, cur, baseVol)
+		}
 	}
 
 	// Дневной-константный OU-«рельеф» шума по абсолютным минутам (см. shapeOUDay): текстура
@@ -504,16 +551,7 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 		// систематика; прежнее применение внутри амплитуды (×0.1) сводило её на нет.
 		// Прежнее разложение по абсолютным часам суток смешивало смещения разных
 		// горизонтов и на полной силе ухудшало точность — заменено на горизонт.
-		biasDrift := 0.0
-		if calib != nil && sh.BiasStrength != 0 {
-			aheadH := (t - cur) / 60
-			if aheadH < 0 {
-				aheadH = 0
-			} else if aheadH > 23 {
-				aheadH = 23
-			}
-			biasDrift = -calib[aheadH] * sh.BiasStrength
-		}
+		biasDrift := biasDriftAt(calib, sh, cur, t)
 
 		// OT-отклонение минуты t — фиксированное для (тикер, дата), см. shapeOUDay.
 		// Масштаб шума (NoiseScale): текстура не несёт информации о дне — на walk-forward
@@ -536,7 +574,20 @@ func (s *AIStrategy) shapeForecast(sp *shapeProfile, day time.Time, todayCloses 
 		if price < 0 {
 			price = 0
 		}
-		out = append(out, fBar{min: t, close: roundSig(price)})
+		fb := fBar{min: t, close: roundSig(price)}
+		// Конус аналогов (лог-доходности от якоря) + тот же калиброванный дрейф
+		// уровня: полоса показывает ЧЕСТНЫЙ разброс исходов «похожих дней», а не
+		// точечную уверенность. Текстурный шум в конус не входит (он не информация).
+		if anLo != nil && anHi != nil {
+			loP := clampF(anLo[idx]+biasDrift, -shapeMaxLog, shapeMaxLog)
+			hiP := clampF(anHi[idx]+biasDrift, -shapeMaxLog, shapeMaxLog)
+			fb.lo = roundSig(seed * math.Exp(loP))
+			fb.hi = roundSig(seed * math.Exp(hiP))
+			if fb.lo > fb.hi {
+				fb.lo, fb.hi = fb.hi, fb.lo
+			}
+		}
+		out = append(out, fb)
 	}
 	return out
 }
@@ -571,15 +622,364 @@ func ampFor(sh ShapeCfg, aheadMin int) float64 {
 // чем всем путём с открытия.
 const analogWindowBars = 12
 
-// analogRemaining — условный (аналоговый) остаток дня по методу k ближайших соседей.
-// Сегодняшний недавний ход (последние analogWindowBars баров до cur, в лог-пространстве
-// относительно текущей точки) сравнивается с тем же окном каждого исторического дня
-// профиля; у k самых похожих (и не выбросных по расстоянию) дней берётся их остаток дня
-// от той же точки времени. Возвращается массив длиной nb: ожидаемый лог-сдвиг цены от
-// текущего уровня в каждом бакете (analogRemaining[idx]==0 в точке старта). nil — аналоги
-// неприменимы (мало истории/нет достаточно похожих дней) — вызывающий остаётся на
-// безусловном профиле.
-func analogRemaining(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) []float64 {
+// analogRemaining/analogMedianBand — условный (аналоговый) остаток дня по методу
+// k ближайших соседей. Сегодняшний недавний ход (последние analogWindowBars баров
+// до cur, в лог-пространстве относительно текущей точки) сравнивается с тем же окном
+// каждого исторического дня профиля; у k самых похожих (и не выбросных по расстоянию)
+// дней берётся их остаток дня от той же точки времени. Возвращается массив длиной nb:
+// ожидаемый лог-сдвиг цены от текущего уровня в каждом бакете (==0 в точке старта).
+// nil — аналоги неприменимы (мало истории/нет достаточно похожих дней) — вызывающий
+// остаётся на безусловном профиле.
+// analogCand — кандидат «похожего дня»: остаток дня от его якоря (по бакетам,
+// лог-доходности) и расстояние до сегодняшнего утра.
+type analogCand struct {
+	rel  []float64
+	dist float64
+	vol  float64 // реализованная воля дня-кандидата (для нормализации к сегодняшней)
+}
+
+// ---- kNN по вектору состояния (подход питоновских ансамблей: признаки → прогноз) ----
+
+const (
+	// stateWarmup — прогрев признаков: бакеты раньше него вектора не строим
+	// (EMA32/RSI14/воля 32 баров ещё не устоялись).
+	stateWarmup = 32
+	// stateTimeAdj — окно времени исторического состояния относительно текущего бакета:
+	// состояние 12:00 и 13:30 — разные фазы дня (разный остаток дня и режим).
+	stateTimeAdj = 24
+	// stateMinFwd — минимальный остаток дня у кандидата (короче — нечего усреднять).
+	stateMinFwd = 4
+	// statePathWin — окно «формы недавнего хода» (баков), добавляемое к вектору:
+	// та же трансляционно-инвариантная метрика, что у старого сбора аналогов.
+	statePathWin = 12
+)
+
+// featWeights — веса компонент вектора при расстоянии (L2). Возвраты/наклоны/RSI —
+// основные; режим воли — 0.7 (важен, но не должен доминировать); положение в дне —
+// 0.6; время — 0.5 (мягкое притяжение к той же фазе дня).
+var featWeights = []float64{
+	1, 1, 1, 1, 1, // возвраты r1,r2,r4,r8,r16 (в единицах воли)
+	0.7, 0.7, // log(vol8), log(vol8/vol32)
+	1, 1, 1, // наклон EMA8, наклон EMA32, спред EMA8-EMA32 (в единицах воли)
+	1, // RSI14 (масштаб [-1,1])
+	0.6,
+	0.5, // время дня (b/nb)
+}
+
+// featVecAt — вектор признаков состояния из лог-пути дня lp в бакете b.
+// Компоненты (13): возвраты на горизонтах {1,2,4,8,16} баров в единицах воли 8,
+// log-воля 8, log-отношение воль 8/32, наклоны EMA8/EMA32 и их спред в единицах
+// воли, RSI14 (масштаб [-1,1]), положение в дневном диапазоне [0..1], время b/nb.
+// До прогрева (b < stateWarmup) — nil.
+func featVecAt(lp []float64, b, nb int) []float64 {
+	if b < stateWarmup || b >= nb {
+		return nil
+	}
+	// однобарные диффы и воля
+	diffs := make([]float64, 0, 32)
+	vol8 := 0.0
+	{
+		var s8, q8 float64
+		n8 := 0
+		for k := b - 7; k <= b; k++ {
+			d := lp[k] - lp[k-1]
+			diffs = append(diffs, d)
+			s8 += d
+			q8 += d * d
+			n8++
+		}
+		if n8 > 1 {
+			v8 := q8/float64(n8) - (s8/float64(n8))*(s8/float64(n8))
+			if v8 > 0 {
+				vol8 = math.Sqrt(v8)
+			}
+		}
+	}
+	if vol8 < 1e-6 {
+		vol8 = 1e-6
+	}
+	vol32 := 0.0
+	{
+		var s, q float64
+		n := 0
+		for k := b - 31; k <= b; k++ {
+			d := lp[k] - lp[k-1]
+			s += d
+			q += d * d
+			n++
+		}
+		if n > 1 {
+			v := q/float64(n) - (s/float64(n))*(s/float64(n))
+			if v > 0 {
+				vol32 = math.Sqrt(v)
+			}
+		}
+	}
+	if vol32 < 1e-6 {
+		vol32 = 1e-6
+	}
+	// возвраты на горизонтах (z по воле 8)
+	rh := func(h int) float64 {
+		if b-h < 0 {
+			return 0
+		}
+		return (lp[b] - lp[b-h]) / vol8
+	}
+	// EMA по лог-пути (считаем до b — вызовется в цикле по всем бакетам дня, стоимость O(nb))
+	ema := func(span int) float64 {
+		a := 2 / float64(span+1)
+		e := lp[0]
+		for k := 1; k <= b; k++ {
+			e = a*lp[k] + (1-a)*e
+		}
+		return e
+	}
+	ema8b, ema32b := ema(8), ema(32)
+	ema8p := func() float64 { // ema8 на b-4 (для наклона)
+		a := 2 / float64(9)
+		e := lp[0]
+		for k := 1; k <= b-4; k++ {
+			e = a*lp[k] + (1-a)*e
+		}
+		return e
+	}()
+	ema32p := func() float64 {
+		a := 2 / float64(33)
+		e := lp[0]
+		for k := 1; k <= b-8; k++ {
+			e = a*lp[k] + (1-a)*e
+		}
+		return e
+	}()
+	// RSI14 по диффам (усреднениеgain/loss, масштаб [-1,1])
+	rsi := 0.0
+	{
+		var g, l float64
+		n := 0
+		for k := b - 13; k <= b; k++ {
+			if k < 1 {
+				continue
+			}
+			d := lp[k] - lp[k-1]
+			if d > 0 {
+				g += d
+			} else {
+				l -= d
+			}
+			n++
+		}
+		if n > 0 && g+l > 0 {
+			rsi = (g - l) / (g + l)
+		}
+	}
+	// дневной диапазон на текущий момент
+	hi, lo := lp[b], lp[b]
+	for k := 0; k <= b; k++ {
+		if lp[k] > hi {
+			hi = lp[k]
+		}
+		if lp[k] < lo {
+			lo = lp[k]
+		}
+	}
+	pos := 0.5
+	if hi > lo {
+		pos = (lp[b] - lo) / (hi - lo)
+	}
+	return []float64{
+		rh(1), rh(2), rh(4), rh(8), rh(16),
+		math.Log(vol8), math.Log(vol8 / vol32),
+		(ema8b - ema8p) / vol8, (ema32b - ema32p) / vol8, (ema8b - ema32b) / vol8,
+		rsi, pos, float64(b) / float64(nb),
+	}
+}
+
+// dayFeatVecs — ленивая матрица векторов состояния дня (по всем бакетам; nil — нет
+// вектора). Кэш под cacheMu: прогнозы идут параллельно на чтении forecastMu.
+func (sp *shapeProfile) dayFeatVecs(d *dayL) [][]float64 {
+	sp.cacheMu.Lock()
+	defer sp.cacheMu.Unlock()
+	if sp.anaFeat == nil {
+		sp.anaFeat = map[*dayL][][]float64{}
+	}
+	if m, ok := sp.anaFeat[d]; ok {
+		return m
+	}
+	// dayLogPath берёт тот же мьютекс (не реентерабельный) — считаем путь инлайн.
+	if lp, ok := sp.anaPath[d]; ok {
+		m := make([][]float64, sp.nb)
+		for b := stateWarmup; b < sp.nb; b++ {
+			m[b] = featVecAt(lp, b, sp.nb)
+		}
+		sp.anaFeat[d] = m
+		return m
+	}
+	lp := bucketLogPath(sp, d.closes, d.mins)
+	if sp.anaPath == nil {
+		sp.anaPath = map[*dayL][]float64{}
+	}
+	sp.anaPath[d] = lp
+	m := make([][]float64, sp.nb)
+	for b := stateWarmup; b < sp.nb; b++ {
+		m[b] = featVecAt(lp, b, sp.nb)
+	}
+	sp.anaFeat[d] = m
+	return m
+}
+
+// dayLogPath — ленивый кэш лог-пути дня (аналогичен anaPath, под тем же мьютексом).
+func (sp *shapeProfile) dayLogPath(d *dayL) []float64 {
+	sp.cacheMu.Lock()
+	defer sp.cacheMu.Unlock()
+	if sp.anaPath == nil {
+		sp.anaPath = map[*dayL][]float64{}
+	}
+	if lp, ok := sp.anaPath[d]; ok {
+		return lp
+	}
+	lp := bucketLogPath(sp, d.closes, d.mins)
+	sp.anaPath[d] = lp
+	return lp
+}
+
+// analogStateCollect — сбор кандидатов kNN по ВЕКТОРУ СОСТОЯНИЯ (подход питоновских
+// ансамблей: признаки → прогноз). У сегодняшнего состояния (последний анализ-бар)
+// собирается вектор признаков; ищутся k ближайших состояний ИСТОРИИ (все дни окна ×
+// бакеты в окне ±stateTimeAdj, с достаточным прогревом и остатком дня); расстояние —
+// взвешенное L2 векторов + шейп недавнего окна хода (z по воле дня). У найденных
+// состояний берётся их остаток дня (лог-доходности от якоря) — та же структура
+// analogCand, что у старого сбора, поэтому агрегаторы (медиана+конус/среднее)
+// работают без изменений. nil — кандидатов меньше двух.
+func analogStateCollect(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) []analogCand {
+	if len(todayCloses) < stateWarmup+2 {
+		return nil
+	}
+	todayPath := bucketLogPath(sp, todayCloses, todayMins)
+	anchor := cur / sp.step
+	if anchor >= sp.nb {
+		anchor = sp.nb - 1
+	}
+	tv := featVecAt(todayPath, anchor, sp.nb)
+	if tv == nil {
+		return nil
+	}
+	loB := anchor - stateTimeAdj
+	if loB < stateWarmup {
+		loB = stateWarmup
+	}
+	hiB := anchor + stateTimeAdj
+	if hiB > sp.nb-stateMinFwd {
+		hiB = sp.nb - stateMinFwd
+	}
+	if hiB < loB {
+		return nil
+	}
+	// масштаб шейп-члена: z по воле дня (с полом), как maxDist старого сбора
+	zvol := baseVol
+	if zvol < 0.001 {
+		zvol = 0.001
+	}
+	pathWin := func(path []float64, cb int) float64 {
+		var sq float64
+		n := 0
+		for j := 0; j < statePathWin; j++ {
+			b := anchor - j
+			cb2 := cb - j
+			if b < 0 || cb2 < 0 {
+				break
+			}
+			diff := (todayPath[b] - todayPath[anchor]) - (path[cb2] - path[cb])
+			sq += diff * diff
+			n++
+		}
+		if n == 0 {
+			return 0
+		}
+		return math.Sqrt(sq/float64(n)) / zvol
+	}
+	cands := make([]analogCand, 0, 256)
+	for i := range sp.days {
+		d := &sp.days[i]
+		if len(d.closes) < stateWarmup/2 {
+			continue
+		}
+		path := sp.dayLogPath(d)
+		feats := sp.dayFeatVecs(d)
+		dVol := realizedVol(d.closes) // воля дня-кандидата — одна на все его якоря cb
+		for cb := loB; cb <= hiB; cb++ {
+			hv := feats[cb]
+			if hv == nil {
+				continue
+			}
+			dist := 0.0
+			for k := range tv {
+				x := (tv[k] - hv[k]) * featWeights[k]
+				dist += x * x
+			}
+			dist = math.Sqrt(dist) + pathWin(path, cb)
+			rel := make([]float64, sp.nb)
+			for i2 := cb; i2 < sp.nb; i2++ {
+				rel[i2] = path[i2] - path[cb]
+			}
+			cands = append(cands, analogCand{rel: rel, dist: dist, vol: dVol})
+		}
+	}
+	if len(cands) < 2 {
+		return nil
+	}
+	sort.Slice(cands, func(a, b int) bool { return cands[a].dist < cands[b].dist })
+	if sh.AnalogK < len(cands) {
+		cands = cands[:sh.AnalogK]
+	}
+	return cands
+}
+
+// analogCandsOf — выбор сборщика кандидатов: AnalogState — новый kNN по вектору
+// состояния (признаки → прогноз, как у питоновских ансамблей), иначе прежний сбор
+// по форме утреннего окна. Новый сбор молчит (мало истории/вектора) — откат на старый.
+// После сбора — вол-нормализация (AnalogVolNorm): кандидаты отобраны по ФОРМЕ хода, но их
+// остатки несут волю СВОЕГО дня: у спокойного сегодняшнего дня аналог «шумного» дня даёт
+// вдвое завышенные пики/низы прогноза (жалоба «не реальные диапазоны»). Остаток пути
+// кандидата масштабируется к сегодняшней реализованной воле (baseVol/candVol, кламп
+// [0.5..2] — от вырожденных воль); медленное PathSwing дальше калибрует остаточную
+// разницу размахов уже в единицах сегодняшнего режима.
+func analogCandsOf(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) []analogCand {
+	var cands []analogCand
+	if sh.AnalogState {
+		if c := analogStateCollect(sp, sh, todayCloses, todayMins, cur, baseVol); c != nil {
+			cands = c
+		}
+	}
+	if cands == nil {
+		cands = analogCollect(sp, sh, todayCloses, todayMins, cur, baseVol)
+	}
+	if sh.AnalogVolNorm && baseVol > 1e-5 {
+		for i := range cands {
+			cv := cands[i].vol
+			if cv < 1e-5 {
+				cv = 1e-5
+			}
+			k := baseVol / cv
+			if k < 0.5 {
+				k = 0.5
+			} else if k > 2 {
+				k = 2
+			}
+			if k == 1 {
+				continue
+			}
+			for j := range cands[i].rel {
+				cands[i].rel[j] *= k
+			}
+		}
+	}
+	return cands
+}
+
+// analogCollect — сбор кандидатов kNN «похожих дней»: дни с похожим недавним ходом
+// (RMS разницы относительных путей окна, трансляционно инвариантно), отсортированные
+// по расстоянию. Общая для агрегаторов analogRemaining/analogMedianBand.
+func analogCollect(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) []analogCand {
 	curIdx := cur / sp.step
 	// сегодняшний лог-путь по бакетам (log(close/open), forward-fill по пропускам)
 	todayPath := bucketLogPath(sp, todayCloses, todayMins)
@@ -594,11 +994,7 @@ func analogRemaining(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, today
 	if maxDist < 0.004 {
 		maxDist = 0.004
 	}
-	type cand struct {
-		rel  []float64 // остаток дня кандидата от его якоря (по бакетам)
-		dist float64
-	}
-	cands := make([]cand, 0, len(sp.days))
+	cands := make([]analogCand, 0, len(sp.days))
 	for i := range sp.days {
 		d := &sp.days[i]
 		if len(d.closes) < 3 {
@@ -648,25 +1044,35 @@ func analogRemaining(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, today
 		for i := cAnchor; i < nb; i++ {
 			rel[i] = cp[i] - cp[cAnchor]
 		}
-		cands = append(cands, cand{rel: rel, dist: dist})
+		cands = append(cands, analogCand{rel: rel, dist: dist, vol: realizedVol(d.closes)})
 	}
 	if len(cands) < 2 {
 		return nil
 	}
 	// k ближайших (k ≤ AnalogK, но не больше найденного)
 	sort.Slice(cands, func(a, b int) bool { return cands[a].dist < cands[b].dist })
-	k := sh.AnalogK
-	if k > len(cands) {
-		k = len(cands)
+	if sh.AnalogK < len(cands) {
+		cands = cands[:sh.AnalogK]
 	}
+	return cands
+}
+
+// analogRemaining — взвешенное СРЕДНЕЕ остатков аналоговых дней (режим analog_mode
+// "mean", прежнее поведение): ближе — весомее (вес 1/(1+dist/0.004)).
+func analogRemaining(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) []float64 {
+	cands := analogCandsOf(sp, sh, todayCloses, todayMins, cur, baseVol)
+	if len(cands) < 2 {
+		return nil
+	}
+	nb := sp.nb
 	out := make([]float64, nb)
 	wSum := 0.0
-	for i := 0; i < k; i++ {
+	for _, c := range cands {
 		// вес сходства: ближе — весомее (0.004 ≈ характерный масштаб хода бара)
-		wt := 1 / (1 + cands[i].dist/0.004)
+		wt := 1 / (1 + c.dist/0.004)
 		wSum += wt
 		for idx := 0; idx < nb; idx++ {
-			out[idx] += wt * cands[i].rel[idx]
+			out[idx] += wt * c.rel[idx]
 		}
 	}
 	if wSum <= 0 {
@@ -676,6 +1082,85 @@ func analogRemaining(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, today
 		out[idx] /= wSum
 	}
 	return out
+}
+
+// analogMedianBand — агрегация аналогов через МЕДИАНУ распределения «похожих дней»
+// (режим analog_mode "median", новый дефолт): медиана робастна к выбросным дням,
+// которые у среднего тянут линию фантомно. Попутно возвращает квантильный конус
+// 15/85% распределения аналогов по каждому бакету — ЧЕСТНЫЙ разброс исходов
+// «похожих дней» (для полосы вокруг прогноза вместо текстурного OU-шума).
+// Возвращает (медиана, lo, hi); nil — аналоги неприменимы.
+func analogMedianBand(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, todayMins []int, cur int, baseVol float64) ([]float64, []float64, []float64) {
+	cands := analogCandsOf(sp, sh, todayCloses, todayMins, cur, baseVol)
+	if len(cands) < 2 {
+		return nil, nil, nil
+	}
+	return analogAggregate(cands, sp.nb)
+}
+
+// analogAggregate — медиана + квантильный конус 10/90% распределения кандидатов
+// по каждому бакету (общая для профильного пути и пути по вектору признаков).
+func analogAggregate(cands []analogCand, nb int) ([]float64, []float64, []float64) {
+	if len(cands) < 2 {
+		return nil, nil, nil
+	}
+	col := make([]float64, len(cands))
+	med := make([]float64, nb)
+	lo := make([]float64, nb)
+	hi := make([]float64, nb)
+	for idx := 0; idx < nb; idx++ {
+		for ci := range cands {
+			col[ci] = cands[ci].rel[idx]
+		}
+		sort.Float64s(col)
+		med[idx] = medianF(col)
+		lo[idx] = quantileF(col, 0.10)
+		hi[idx] = quantileF(col, 0.90)
+	}
+	return med, lo, hi
+}
+
+// analogSwing — типичный размах хода «похожего дня»: МЕДИАНА размахов (max−min)
+// остатков отдельных аналогов на отрезке от якоря до конца дня. Медиана путей
+// (analogAggregate) сжимает ход — усреднение гасит индивидуальные размахи; размах
+// же РЕАЛЬНОГО дня соответствует размаху одного случайного дня из распределения.
+// Используется калибровкой размаха пути по вектору (PathSwing, pathvec.go).
+func analogSwing(cands []analogCand, fromB, nb int) float64 {
+	if len(cands) == 0 {
+		return 0
+	}
+	spans := make([]float64, 0, len(cands))
+	for _, c := range cands {
+		mx, mn := c.rel[fromB], c.rel[fromB]
+		for idx := fromB; idx < nb; idx++ {
+			if c.rel[idx] > mx {
+				mx = c.rel[idx]
+			}
+			if c.rel[idx] < mn {
+				mn = c.rel[idx]
+			}
+		}
+		spans = append(spans, mx-mn)
+	}
+	return medianF(spans)
+}
+
+// quantileF — эмпирический квантиль q∈[0,1] отсортированного массива (линейная интерполяция).
+func quantileF(sorted []float64, q float64) float64 {
+	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
+	if n == 1 {
+		return sorted[0]
+	}
+	pos := q * float64(n-1)
+	i := int(pos)
+	if i >= n-1 {
+		return sorted[n-1]
+	}
+	frac := pos - float64(i)
+	return sorted[i]*(1-frac) + sorted[i+1]*frac
 }
 
 // bucketLogPath — лог-путь дня по бакетам анализа (log(close/open)) с forward-fill:

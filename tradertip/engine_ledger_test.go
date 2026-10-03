@@ -835,6 +835,38 @@ func TestEntryGateContextCaptured(t *testing.T) {
 	}
 }
 
+// TestEntryGateContextStaleZeroed — снимок контекста в сделку уважает окно
+// (--ai-gate-veto-window): отклонения старше окна пишутся НУЛЯМИ, как их видит
+// вето gateHot. Раньше setEntry снимал счётчики без проверки свежести, и сделка
+// выглядела «горячей» задним числом (SIBN 02.10: entryGatePeak=3 при холодном
+// контексте), а модель училась на ложном признаке.
+func TestEntryGateContextStaleZeroed(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	now := time.Now()
+	// Контекст 12-минутной давности — за пределами дефолтного окна 10 минут.
+	eng.gateCtx["SIBN"] = &gateCounts{peak: 3, knife: 1, wall: 2, last: now.Add(-12 * time.Minute)}
+
+	eng.applyFill("SIBN", true, 100, 562.45, 0, "вход", "", nil, now, true)
+	eng.mu.Lock()
+	lp := eng.ledger["SIBN"]
+	eng.mu.Unlock()
+	if lp.entryGatePeak != 0 || lp.entryGateKnife != 0 || lp.entryGateWall != 0 {
+		t.Fatalf("протухший контекст должен писаться нулями, получили peak=%d knife=%d wall=%d",
+			lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall)
+	}
+
+	// Расширенное окно 15 минут — те же 12 минут уже свежие, счётчики фиксируются.
+	eng2 := NewEngine(EngineConfig{GateVetoWindow: 15 * time.Minute}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng2.gateCtx["SIBN"] = &gateCounts{peak: 3, last: now.Add(-12 * time.Minute)}
+	eng2.applyFill("SIBN", true, 100, 562.45, 0, "вход", "", nil, now, true)
+	eng2.mu.Lock()
+	lp2 := eng2.ledger["SIBN"]
+	eng2.mu.Unlock()
+	if lp2.entryGatePeak != 3 {
+		t.Fatalf("при окне 15м контекст 12-минутной давности должен фиксироваться, получили peak=%d", lp2.entryGatePeak)
+	}
+}
+
 // TestSeedAIEntryStop — с --ai-entry-stop собственный стоп ИИ-модуля становится
 // первичным якорем трейлинга, если он не мельче min-stop-pct от входа (IRKT:
 // ИИ-стоп −0.25% при минимуме 1% должен игнорироваться).

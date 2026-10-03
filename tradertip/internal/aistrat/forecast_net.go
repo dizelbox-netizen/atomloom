@@ -482,6 +482,8 @@ func (m *fnet) load(path string) error {
 type fBar struct {
 	min   int
 	close float64
+	lo    float64 // квантильный конус аналогов (0 — полосы нет)
+	hi    float64
 }
 
 // fSampleIdx — указатель на обучающий пример: серия + позиция.

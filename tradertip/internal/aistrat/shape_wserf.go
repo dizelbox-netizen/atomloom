@@ -56,6 +56,9 @@ type ShapeWalkReport struct {
 	DirAcc           float64 `json:"dir_acc"` // точность направления остатка дня (случай 0.5)
 	TermBiasPct      float64 `json:"term_bias_pct"`
 	TermRmsePct      float64 `json:"term_rmse_pct"`
+	// BandCov — доля сравнённых точек, где факт внутри конуса аналогов [lo,hi] (10/90%)
+	// (полоса 15/85% «похожих дней» должна покрывать ~70% факта, если честна).
+	BandCov float64 `json:"band_cov"`
 	// OptAmp/SkillOpt — оптимальная амплитуда пути по всему OOS и skill при ней:
 	// рекомендация для Shape.Amplitude (сколько профильного хода реально работает).
 	OptAmp      float64   `json:"opt_amp"`
@@ -77,6 +80,7 @@ type SwBlock struct {
 	DirAcc      float64 `json:"dir_acc"`
 	TermBiasPct float64 `json:"term_bias_pct"`
 	TermRmsePct float64 `json:"term_rmse_pct"`
+	BandCov     float64 `json:"band_cov"`
 	// OptAmp/SkillOpt — оптимальная амплитуда пути блока (см. ampOpt) и skill при ней:
 	// рекомендация для Shape.Amplitude и «потолок» точности сжатия пути.
 	OptAmp   float64 `json:"opt_amp"`
@@ -105,6 +109,7 @@ type swAcc struct {
 	days            int
 	forecasts       int
 	points          int
+	bandN, bandCov  float64 // покрытие конусом: факт внутри [lo,hi] / точек с конусом
 	hAmp            [swAmpBuckets]swH
 	calSum          map[string]*[24]float64
 	calCnt          map[string]*[24]int
@@ -118,6 +123,14 @@ const (
 	swAmpB2      = 120
 	swAmpB3      = 240
 )
+
+// bandCov — доля покрытия конуса (факт внутри [lo,hi]) по накопленным точкам.
+func bandCov(acc *swAcc) float64 {
+	if acc.bandN <= 0 {
+		return 0
+	}
+	return acc.bandCov / acc.bandN
+}
 
 // swAmpBucket — индекс куска горизонта для минуты «вперёд».
 func swAmpBucket(ahead int) int {
@@ -317,6 +330,7 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 	}
 
 	var totErrSq, totBaseSq, totTerm, totTermSq, totDir float64
+	var totBandN, totBandCov float64
 	var totH [swAmpBuckets]swH
 	var totForecasts, totPoints int
 
@@ -357,9 +371,12 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 				OptAmp:      rescaleAmp(optAmp),
 				SkillOpt:    skillOpt,
 				AmpByH:      bAmps,
+				BandCov:     bandCov(acc),
 			})
 			totErrSq += acc.errSq
 			totBaseSq += acc.baseSq
+			totBandN += acc.bandN
+			totBandCov += acc.bandCov
 			totTerm += acc.termSum
 			totTermSq += acc.termSq
 			totDir += acc.dirOK
@@ -414,6 +431,11 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 			if sp == nil || sp.nDays < s.cfg.Shape.MinDays {
 				continue
 			}
+			// Многогоризонтная модель пути по вектору признаков (pathvec.go) обучается
+			// на том же окне СТРОГО ДО дня оценки — as-of без утечки, зеркало refreshShapes.
+			if s.cfg.Shape.PathEnabled {
+				sp.pv = trainPathModel(sp, s.cfg.Shape)
+			}
 			// оценка строго БЕЗ шума (evalS — копия конфига с VolScale=0):
 			// измеряется точность ожидаемого пути
 			evalS.shapeEvalDay(sp, ticker, ds[i], calibFor(ticker), acc)
@@ -435,6 +457,9 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 		rep.TermBiasPct = totTerm / float64(totForecasts) * 100
 		rep.TermRmsePct = math.Sqrt(totTermSq/float64(totForecasts)) * 100
 		rep.DirAcc = totDir / float64(totForecasts)
+	}
+	if totBandN > 0 {
+		rep.BandCov = totBandCov / totBandN
 	}
 	rep.OptAmp, rep.SkillOpt = ampOptOf(totH[:])
 	rep.OptAmp = rescaleAmp(rep.OptAmp)
@@ -562,6 +587,13 @@ func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib
 			base := math.Log(seed / actPrice[b])
 			acc.errSq += err * err
 			acc.baseSq += base * base
+			// покрытие конусом аналогов: факт внутри [lo,hi]?
+			if p.lo > 0 && p.hi > p.lo {
+				acc.bandN++
+				if actPrice[b] >= p.lo && actPrice[b] <= p.hi {
+					acc.bandCov++
+				}
+			}
 			pl := math.Log(p.close / seed) // лог-путь прогноза от текущей цены
 			hb := &acc.hAmp[swAmpBucket(p.min-m)]
 			hb.p2 += pl * pl
@@ -820,6 +852,9 @@ func (r *ShapeWalkReport) Summary() string {
 		r.TotalRmsePct, r.TotalBaseRmsePct, colSkill(r.Skill)))
 	sb.WriteString(fmt.Sprintf("    направление остатка дня=%s (случай 0.50) | терминальная цена: смещение=%+.3f%% RMSE=%.3f%%\n",
 		colDir(r.DirAcc), r.TermBiasPct, r.TermRmsePct))
+	if r.BandCov > 0 {
+		sb.WriteString(fmt.Sprintf("    покрытие конусом аналогов 10/90%%=%.1f%% (честной полосой считается 70%%)\n", r.BandCov*100))
+	}
 	sb.WriteString(fmt.Sprintf("    оптимальная амплитуда пути=%.2f → skill=%s (рекомендация для shape_amplitude)\n",
 		r.OptAmp, colSkill(r.SkillOpt)))
 	if len(r.AmpByH) > 0 {

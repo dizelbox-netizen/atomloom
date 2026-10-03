@@ -370,3 +370,61 @@ func TestTrainAndValidateSwapsModelOffLock(t *testing.T) {
 		t.Fatalf("порядок стратегий должен сохраниться: %v", s.mdl.names)
 	}
 }
+
+// TestRetrainFromDiskOffLockSwapsModel — стартовая сверка (CatchUpRetrain) обучает модель
+// ВНЕ s.mu: fitBoost на полном датасете занимает минуты, и под замком он блокировал
+// RecommendationByTicker/recommendFrom — торговый цикл зависал, watchdog убивал процесс
+// (02.10.2026 00:06, стеки-цикла-20261003-000610.txt). Проверяем: модель подменяется
+// КОПИЕЙ, датасет обновляется, оценка валидации возвращается.
+func TestRetrainFromDiskOffLockSwapsModel(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	s := NewAIStrategy(cfg, nil)
+	oldMdl := s.mdl
+
+	// Размеченный датасет на диске: train-день (старше окна валидации) + val-день.
+	base := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	var lines []string
+	for i := 0; i < 40; i++ {
+		rec := mkBar(base.Add(time.Duration(i)*5*time.Minute), 100)
+		rec.Ticker = "GAZP"
+		rec.Ind = make([]float64, indicatorCount())
+		rec.Ind[0] = 15
+		lines = append(lines, encodeLine(rec)+"\t1")
+	}
+	valDay := base.AddDate(0, 0, cfg.Model.ValDays+1)
+	for i := 0; i < 8; i++ {
+		rec := mkBar(valDay.Add(time.Duration(i)*5*time.Minute), 100)
+		rec.Ticker = "GAZP"
+		rec.Ind = make([]float64, indicatorCount())
+		rec.Ind[0] = -15
+		lines = append(lines, encodeLine(rec)+"\t-1")
+	}
+	labDir := filepath.Join(cfg.Storage.Path, "labeled")
+	if err := os.MkdirAll(labDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(labDir, "dataset.tsv"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	nTr, nVal, eval := s.RetrainFromDiskOffLock(time.Time{})
+	if nTr == 0 || nVal == 0 {
+		t.Fatalf("обучение должно состояться: train=%d val=%d", nTr, nVal)
+	}
+	if eval == nil {
+		t.Fatal("оценка валидации должна вернуться")
+	}
+	if s.mdl == oldMdl {
+		t.Fatal("модель должна быть ПОДМЕНЕНА копией, а не переобучена на месте")
+	}
+	if !s.mdl.Trained() {
+		t.Fatal("подменённая модель должна быть обучена")
+	}
+	s.mu.RLock()
+	n := len(s.dataset)
+	s.mu.RUnlock()
+	if n == 0 {
+		t.Fatal("датасет должен быть обновлён из размеченного")
+	}
+}

@@ -12,6 +12,32 @@ import (
 	"tradertip/internal/risk"
 )
 
+// ai2PlanFrom — свинг-план по пути ИИ2 (точки с source="ai2"): те же маркеры вход/выход,
+// что у жёлтой «ИИ-прогноз», но построенные по розовому пути python-ансамбля.
+func ai2PlanFrom(fc []AI2Point) *aistrat.ForecastTradePlan {
+	if len(fc) < 4 {
+		return nil
+	}
+	pts := make([]aistrat.ForecastPoint, len(fc))
+	for i, p := range fc {
+		pts[i] = aistrat.ForecastPoint{Time: p.Time.Format(time.RFC3339), Price: p.Price}
+	}
+	return aistrat.ForecastTradePlanFromAI2(pts)
+}
+
+// concatPlanPoints — для ОТРИСОВКИ: добавляет точки плана ИИ2 к точкам жёлтого плана
+// (в отличие от mergePlans выборки «один из», маркеры обоих источников видны вместе).
+func concatPlanPoints(base, extra *aistrat.ForecastTradePlan) *aistrat.ForecastTradePlan {
+	if extra == nil || extra.Signal == "HOLD" || extra.Signal == "" || len(extra.Points) == 0 {
+		return base
+	}
+	if base == nil || base.Signal == "HOLD" || base.Signal == "" {
+		return extra
+	}
+	base.Points = append(base.Points, extra.Points...)
+	return base
+}
+
 // web_aistrat.go — страница и API ИИ-модуля (Блоки 4/5/6).
 //
 // Страница /ai-strategy оформлена как полноценный шаблон webui/ai_strategy.html
@@ -108,11 +134,19 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		Ticker:          ticker,
 	}
 	// Прогноз ИИ2: путь будущих цен из predictions.json + метаданные рекомендации.
+	// Якорь прогона статичен и к середине дня отстаёт от рынка — реплеим форму пути
+	// на последний реальный бар запрошенного дня (чужой день — как есть, для реплея
+	// формы на странице /ai-forecast).
 	if d.ai2 != nil {
 		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
 			r := *rec
 			resp.AI2Rec = &r
-			resp.Forecast2 = r.Forecast
+			if bars := resp.Bars; len(bars) > 0 {
+				last := bars[len(bars)-1]
+				resp.Forecast2 = rebaseAI2Forecast(r.Forecast, last.Bar.Close, last.Bar.Time)
+			} else {
+				resp.Forecast2 = r.Forecast
+			}
 		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
@@ -483,12 +517,21 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 	f.Plan = d.ai.ForecastTradePlan(day, t)
 	// Прогноз ИИ2 (python-ансамбль): путь будущих цен на гор. баров — рисуем розовым
 	// рядом с жёлтым ИИ-прогнозом; rec — направление/уверенность мета-модели.
+	// Прогон питона статичен (якорь — последний CSV-бар на момент прогона, к середине
+	// дня отстаёт на часы) — реплеим форму пути на последний реальный бар дня.
 	if d.ai2 != nil {
 		if rec := d.ai2.RecommendationByTicker(t); rec != nil {
 			r := *rec
 			f.AI2Rec = &r
 			if len(r.Forecast) > 0 {
-				f.Forecast2 = r.Forecast
+				if n := len(bars); n > 0 {
+					f.Forecast2 = rebaseAI2Forecast(r.Forecast, bars[n-1].Bar.Close, bars[n-1].Bar.Time)
+				} else {
+					f.Forecast2 = r.Forecast
+				}
+				// Точки входа/выхода ИИ2: свинг-цепочка по реплеенному пути — маркеры
+				// совпадают с розовой линией на графике (раньше ИИ2 давал только линию).
+				f.Plan = concatPlanPoints(f.Plan, ai2PlanFrom(f.Forecast2))
 			}
 		}
 	}
@@ -617,17 +660,33 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	resp.Plan = d.ai.ForecastTradePlanAt(day, ticker, at)
 
 	// Прогноз ИИ2 (python-ансамбль): розовый путь на гор. M15-баров от последнего CSV-бара.
-	// Прогон питона ОДИН на последний CSV-бар, точки датированы днём прогона. Отдаём их на
-	// ЛЮБОЙ запрошенный день: страница /ai-forecast перерисовывает путь ОТНОСИТЕЛЬНО точки
-	// ползунка at (opts.atMin в ai_forecast.js — форма прогона переносится на якорь и
-	// склеивается с реальной ценой), поэтому на прошлых днях точкам есть что значить.
-	// Раньше фильтр «день точки == день запроса» оставлял исторические дни без розовой
-	// линии вовсе — реплей на ползунке был невозможен.
+	// Прогон питона ОДИН на последний CSV-бар, точки датированы днём прогона. На странице
+	// /ai-forecast путь РЕПЛЕИТСЯ на точку ползунка at СЕРВЕРОМ (pageAI2Replay): форма
+	// прогона переносится на якорь «последний реальный бар ≤ at» и РАСТЯГИВАЕТСЯ на весь
+	// остаток дня — иначе путь фиксированной длины (~8 ч) обрывался задолго до 00:00 и
+	// розовая линия не покрывала график («не строится за весь промежуток»). Линия и точки
+	// плана строятся из ОДНОГО реплеенного пути — маркеры всегда лежат на линии.
 	if d.ai2 != nil {
 		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
 			r := *rec
-			resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
 			resp.AI2Rec = &r
+			anchorPrice := 0.0
+			for i := range all {
+				if all[i].Bar.Time.After(at) {
+					break
+				}
+				anchorPrice = all[i].Bar.Close
+			}
+			if anchorPrice > 0 {
+				if fc2at := pageAI2Replay(r.Forecast, anchorPrice, at); len(fc2at) >= 4 {
+					resp.Forecast2 = fc2at
+					resp.Plan = concatPlanPoints(resp.Plan, ai2PlanFrom(fc2at))
+				} else {
+					resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
+				}
+			} else {
+				resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
+			}
 		}
 	}
 

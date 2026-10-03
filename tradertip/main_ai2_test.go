@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"tradertip/internal/moex"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -219,5 +221,124 @@ func TestWriteAI2CSVFormat(t *testing.T) {
 	}
 	if !strings.Contains(s, "2026-10-01T10:15:00+03:00,100.000000,101.000000,99.000000,100.500000,1234") {
 		t.Fatalf("строка бара не совпала: %q", s)
+	}
+}
+
+// TestAI2ForecastRebase — якорь прогона ИИ2 статичен (последний CSV-бар на момент
+// прогона; полный цикл ~час, к середине дня отстаёт на часы — 02.10: якорь 10:15 при
+// текущих 13:30). Путь — ОТНОСИТЕЛЬНАЯ форма (доходности от якоря): реплей на последний
+// реальный бар переносит уровень на текущую ленту, сохраняя форму; конус масштабируется
+// тем же множителем; прогон с чужого дня не реплеится.
+func TestAI2ForecastRebase(t *testing.T) {
+	base := time.Date(2026, 10, 2, 10, 15, 0, 0, risk.MSK)
+	fc := []AI2Point{
+		{Time: base, Price: 275.0, Lo: 270.0, Hi: 280.0},
+		{Time: base.Add(30 * time.Minute), Price: 277.5, Lo: 271.0, Hi: 284.0}, // +0.91%
+		{Time: base.Add(2 * time.Hour), Price: 281.5, Lo: 272.0, Hi: 291.0},    // +2.36%
+	}
+	// Реплей на бар 13:30 (цена 300): форма сохраняется, уровень переносится.
+	anchorT := base.Add(3*time.Hour + 15*time.Minute)
+	out := rebaseAI2Forecast(fc, 300.0, anchorT)
+	if len(out) != len(fc) {
+		t.Fatalf("реплей должен сохранить число точек, got %d", len(out))
+	}
+	if !out[0].Time.Equal(anchorT) || math.Abs(out[0].Price-300.0) > 1e-9 {
+		t.Fatalf("первая точка должна лечь на якорь (13:30, 300.0), got %v %.3f", out[0].Time, out[0].Price)
+	}
+	want := 300.0 * 277.5 / 275.0
+	if math.Abs(out[1].Price-want) > 1e-9 || out[1].Time.Sub(base.Add(3*time.Hour+45*time.Minute)) > time.Second {
+		t.Fatalf("форма пути должна сохраниться (цена %.3f, время +30м), got %.3f %v", want, out[1].Price, out[1].Time)
+	}
+	if math.Abs(out[1].Hi-300.0*284.0/275.0) > 1e-9 || math.Abs(out[1].Lo-300.0*271.0/275.0) > 1e-9 {
+		t.Fatalf("конус lo/hi должен масштабироваться тем же множителем, got %v..%v", out[1].Lo, out[1].Hi)
+	}
+	// Прогон с чужого дня (вчера) — не реплеится, возвращается как есть.
+	out2 := rebaseAI2Forecast(fc, 300.0, base.AddDate(0, 0, -1))
+	if len(out2) != len(fc) || !out2[0].Time.Equal(base) || out2[0].Price != 275.0 {
+		t.Fatalf("чужой день не должен реплеиться, got %+v", out2[0])
+	}
+	// Дегенерат: нет цены якоря / нет конуса в исходнике — путь как есть / без lo-hi.
+	if got := rebaseAI2Forecast(fc, 0, anchorT); len(got) != len(fc) || got[0].Price != 275.0 {
+		t.Fatalf("без цены якоря путь не должен меняться, got %+v", got[0])
+	}
+	noCone := []AI2Point{{Time: base, Price: 275}}
+	got := rebaseAI2Forecast(noCone, 300.0, anchorT)
+	if got[0].Lo != 0 || got[0].Hi != 0 {
+		t.Fatalf("без конуса в исходнике lo/hi должны остаться нулями, got %+v", got[0])
+	}
+}
+
+// TestAI2ForecastRebaseDayClip — реплей якоря не должен переезжать за полночь:
+// сдвинутые на вечерние часы точки пути выбрасываются (иначе график рисует
+// розовую линию «до 23:55 и обратно в утро» — x() клампит к OPEN, ALRS 02.10).
+func TestAI2ForecastRebaseDayClip(t *testing.T) {
+	base := time.Date(2026, 10, 2, 10, 15, 0, 0, risk.MSK)
+	fc := make([]AI2Point, 0, 40)
+	for i := 0; i < 40; i++ { // 10 часов вперёд — хвост уходит за полночь
+		fc = append(fc, AI2Point{Time: base.Add(time.Duration(i) * 15 * time.Minute), Price: 100 + float64(i)})
+	}
+	anchorT := time.Date(2026, 10, 2, 20, 0, 0, 0, risk.MSK)
+	out := rebaseAI2Forecast(fc, 100.0, anchorT)
+	if len(out) == 0 {
+		t.Fatal("реплей не должен быть пустым")
+	}
+	for _, p := range out {
+		if !p.Time.Before(anchorT.Truncate(24 * time.Hour).Add(24 * time.Hour)) {
+			t.Fatalf("точка %v за полночь дня графика — обрезка не сработала", p.Time)
+		}
+	}
+	if !out[0].Time.Equal(anchorT) {
+		t.Fatalf("первая точка должна лечь на якорь 20:00, got %v", out[0].Time)
+	}
+}
+
+// TestAI2PageReplaySpansDay — реплей пути ИИ2 для страницы /ai-forecast растягивает
+// прогон фиксированной длины на весь остаток дня: розовая линия покрывает [at → 00:00],
+// а не обрывается задолго до конца графика (жалоба «график не строится за весь
+// промежуток времени»). Форма (относительные доходности) сохраняется; прогон,
+// пересекающий полночь, честно разворачивается за неё и растягивается целиком.
+func TestAI2PageReplaySpansDay(t *testing.T) {
+	day := time.Date(2026, 10, 2, 0, 0, 0, 0, risk.MSK)
+	// Прогон в 19:15 с путём за полночь (последняя точка 02:45 следующего дня).
+	t0 := day.Add(19*time.Hour + 15*time.Minute)
+	fc := []AI2Point{
+		{Time: t0, Price: 100.0, Lo: 99.0, Hi: 101.0},
+		{Time: t0.Add(2 * time.Hour), Price: 102.0, Lo: 100.0, Hi: 104.0},
+		{Time: t0.Add(7*time.Hour + 30*time.Minute), Price: 98.0, Lo: 96.0, Hi: 100.0}, // 02:45
+	}
+	at := day.Add(10 * time.Hour) // ползунок 10:00 → остаток дня 14 часов
+	out := pageAI2Replay(fc, 200.0, at)
+	if len(out) != len(fc) {
+		t.Fatalf("реплей должен сохранить число точек, got %d", len(out))
+	}
+	if !out[0].Time.Equal(at) || math.Abs(out[0].Price-200.0) > 1e-9 {
+		t.Fatalf("первая точка должна лечь на якорь (10:00, 200.0), got %v %.2f", out[0].Time, out[0].Price)
+	}
+	dayEnd := day.Add(24 * time.Hour)
+	if out[len(out)-1].Time.Before(dayEnd.Add(-time.Minute)) || out[len(out)-1].Time.After(dayEnd) {
+		t.Fatalf("последняя точка должна дотягивать до конца дня (~00:00), got %v", out[len(out)-1].Time)
+	}
+	// Форма сохранена: вторая точка на том же относительном пути (+2/100 → ×1.02).
+	want := 200.0 * 102.0 / 100.0
+	if math.Abs(out[1].Price-want) > 1e-9 {
+		t.Fatalf("относительная форма должна сохраниться: ждали %.2f, got %.2f", want, out[1].Price)
+	}
+	for i := 1; i < len(out); i++ {
+		if out[i].Time.Before(out[i-1].Time) {
+			t.Fatalf("время пути должно быть монотонным: %v после %v", out[i].Time, out[i-1].Time)
+		}
+	}
+	// Остаток дня МЕНЬШЕ пути (ползунок 23:00) — путь без растяжения (k=1), обрезка по полночи на клиенте.
+	at2 := day.Add(23 * time.Hour)
+	out2 := pageAI2Replay(fc, 200.0, at2)
+	if !out2[0].Time.Equal(at2) || !out2[1].Time.Equal(at2.Add(2*time.Hour)) {
+		t.Fatalf("при коротком остатке дня путь не должен растягиваться: %v", out2[1].Time)
+	}
+	// Дегенерат: нет цены якоря / одна точка — nil.
+	if got := pageAI2Replay(fc, 0, at); got != nil {
+		t.Fatalf("без цены якоря реплей не строится, got %+v", got)
+	}
+	if got := pageAI2Replay(fc[:1], 200.0, at); got != nil {
+		t.Fatalf("из одной точки путь не строится, got %+v", got)
 	}
 }

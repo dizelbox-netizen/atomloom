@@ -889,3 +889,57 @@ func TestAIForecastAtAI2(t *testing.T) {
 		t.Fatalf("на исторический день ожидали те же 3 точки ИИ2 (реплей на ползунке), получили %d", n)
 	}
 }
+
+// TestAI2ForecastRebaseCompute — реплей якоря ИИ2 в живом пути блока «Рынок»:
+// aiTickerForecastCompute должен отдать forecast2, ПРИКЛЕЕННУЮ к последнему
+// реальному бару дня (якорь прогона 10:15 при барах до вечера — «прогноз в прошлом»).
+func TestAI2ForecastRebaseCompute(t *testing.T) {
+	cfg := aistrat.DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	ai := aistrat.NewAIStrategy(cfg, func(string) {})
+	rawRoot, _ := cfg.Dir("raw")
+	now := time.Now().In(risk.MSK)
+	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104, 105, 106})
+
+	dir := t.TempDir()
+	// Прогон питона с якорем УТРОМ (последний CSV-бар на момент запуска прогона).
+	anchor := time.Date(now.Year(), now.Month(), now.Day(), 10, 15, 0, 0, risk.MSK)
+	raw := map[string]any{
+		"generated_at": anchor.Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
+		"tickers": map[string]any{"SBER": map[string]any{
+			"direction": 1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true,
+			"forecast": []map[string]any{
+				{"time": anchor.Format(time.RFC3339), "price": 104.0, "lo": 102.0, "hi": 106.0},
+				{"time": anchor.Add(15 * time.Minute).Format(time.RFC3339), "price": 104.4, "lo": 102.2, "hi": 106.6},
+				{"time": anchor.Add(30 * time.Minute).Format(time.RFC3339), "price": 104.8, "lo": 102.4, "hi": 107.2},
+			},
+		}},
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pj := filepath.Join(dir, "predictions.json")
+	if err := os.WriteFile(pj, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := &dashboard{ai: ai, ai2: NewAI2(pj, 0)}
+	f := d.aiTickerForecastCompute(now, "SBER")
+	if len(f.Forecast2) != 3 {
+		t.Fatalf("ожидали 3 точки ИИ2, получили %d", len(f.Forecast2))
+	}
+	bars := ai.DayBars(now, "SBER")
+	if len(bars) == 0 {
+		t.Fatal("нет баров дня для реплея")
+	}
+	last := bars[len(bars)-1]
+	if !f.Forecast2[0].Time.Equal(last.Bar.Time) || math.Abs(f.Forecast2[0].Price-last.Bar.Close) > 1e-9 {
+		t.Fatalf("первая точка forecast2 должна лечь на последний бар (%v %.2f), got %v %.3f",
+			last.Bar.Time, last.Bar.Close, f.Forecast2[0].Time, f.Forecast2[0].Price)
+	}
+	// Форма сохранена: вторая точка = якорь × (104.4/104.0).
+	want := last.Bar.Close * 104.4 / 104.0
+	if math.Abs(f.Forecast2[1].Price-want) > 1e-9 {
+		t.Fatalf("форма пути должна сохраниться (%.4f), got %.4f", want, f.Forecast2[1].Price)
+	}
+}

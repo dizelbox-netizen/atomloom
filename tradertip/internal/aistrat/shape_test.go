@@ -254,3 +254,168 @@ func TestShapeForecastAppliesCalibDrift(t *testing.T) {
 		t.Errorf("отрицательное смещение (недокосяк) должно ПОДНЯТЬ линию к концу дня, rise=%.4f", rise)
 	}
 }
+
+// TestFeatVecAt — вектор состояния: до прогрева nil; после — 13 компонент, z-нормализован
+// (сильный ход → большой |r|), RSI в [-1,1], время растёт с бакетом.
+func TestFeatVecAt(t *testing.T) {
+	nb := 288
+	lp := make([]float64, nb)
+	for i := 1; i < nb; i++ {
+		lp[i] = lp[i-1] + 0.0002*float64(i%7-3)
+	}
+	if v := featVecAt(lp, 10, nb); v != nil {
+		t.Fatalf("до прогрева вектора быть не должно, got %v", v)
+	}
+	v := featVecAt(lp, 100, nb)
+	if len(v) != 13 {
+		t.Fatalf("ожидали 13 признаков, got %d", len(v))
+	}
+	if v[10] < -1 || v[10] > 1 {
+		t.Fatalf("RSI вне [-1,1]: %v", v[10])
+	}
+	if math.Abs(v[12]-float64(100)/float64(nb)) > 1e-9 {
+		t.Fatalf("время дня неверно: %v", v[12])
+	}
+	// сильный тренд → |r16| больше, чем на ровном пути
+	lp2 := make([]float64, nb)
+	for i := 1; i < nb; i++ {
+		lp2[i] = lp2[i-1] + 0.003
+	}
+	v2 := featVecAt(lp2, 100, nb)
+	if math.Abs(v2[4]) <= math.Abs(v[4]) {
+		t.Fatalf("на тренде |r16| должен быть больше: %v vs %v", math.Abs(v2[4]), math.Abs(v[4]))
+	}
+}
+
+// TestAnalogStateCollect — kNN по состояниям: находит кандидатов на синтетической
+// истории (дни-копии с разным шумом), кандидаты имеют валидный остаток дня и отсортированы
+// по расстоянию; уважает AnalogK.
+func TestAnalogStateCollect(t *testing.T) {
+	step := 5
+	nb := 1440 / step
+	days := make([]dayL, 0, 10)
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, mskZone)
+	for d := 0; d < 10; d++ {
+		closes := make([]float64, nb)
+		mins := make([]int, nb)
+		p := 100.0
+		for b := 0; b < nb; b++ {
+			mins[b] = b * step
+			p *= 1 + 0.0002*math.Sin(float64(b)/7) // волнистый путь
+			closes[b] = p
+		}
+		days = append(days, dayL{date: base.AddDate(0, 0, d), dow: base.AddDate(0, 0, d).Weekday(), closes: closes, mins: mins})
+	}
+	sp := buildShapeProfile("TEST", days, step, 1, 3, 0, 0)
+	sh := ShapeCfg{AnalogK: 5, AnalogState: true}
+	todayC := days[9].closes
+	todayM := days[9].mins
+	cur := 14 * 60 // 14:00
+	cands := analogStateCollect(sp, sh, todayC, todayM, cur, 0.002)
+	if len(cands) < 2 {
+		t.Fatalf("ожидались кандидаты (история почти идентична), got %d", len(cands))
+	}
+	if len(cands) > sh.AnalogK {
+		t.Fatalf("kNN должен уважать AnalogK, got %d", len(cands))
+	}
+	for i := 1; i < len(cands); i++ {
+		if cands[i].dist < cands[i-1].dist {
+			t.Fatal("кандидаты должны быть отсортированы по расстоянию")
+		}
+	}
+	// остаток дня кандидата: в точке якоря 0, дальше — конечные значения
+	c := cands[0]
+	if c.rel[cur/step] != 0 {
+		t.Fatalf("остаток дня в якоре должен быть 0, got %v", c.rel[cur/step])
+	}
+}
+
+// TestAnalogCandsOf — диспетчер: AnalogState=false → старый сбор (форма окна);
+// true + нет истории для вектора → откат на старый сбор.
+func TestAnalogCandsOf(t *testing.T) {
+	step := 5
+	nb := 1440 / step
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, mskZone)
+	mkDay := func(d int, drift float64) dayL {
+		closes := make([]float64, nb)
+		mins := make([]int, nb)
+		p := 100.0
+		for b := 0; b < nb; b++ {
+			mins[b] = b * step
+			p *= 1 + drift + 0.0001*math.Sin(float64(b)/5)
+			closes[b] = p
+		}
+		return dayL{date: base.AddDate(0, 0, d), dow: base.AddDate(0, 0, d).Weekday(), closes: closes, mins: mins}
+	}
+	days := []dayL{mkDay(0, 0.0001), mkDay(1, 0.0001), mkDay(2, 0.0001), mkDay(3, 0.0001), mkDay(4, 0.0001), mkDay(5, -0.0002)}
+	sp := buildShapeProfile("TEST", days, step, 1, 3, 0, 0)
+	today := days[5]
+	cur := 15 * 60
+
+	old := analogCandsOf(sp, ShapeCfg{AnalogK: 4, AnalogState: false}, today.closes, today.mins, cur, 0.002)
+	if len(old) < 2 {
+		t.Fatalf("старый сбор должен найти аналоги, got %d", len(old))
+	}
+	newC := analogCandsOf(sp, ShapeCfg{AnalogK: 4, AnalogState: true}, today.closes, today.mins, cur, 0.002)
+	if len(newC) < 2 {
+		t.Fatalf("новый сбор должен найти состояния-аналоги, got %d", len(newC))
+	}
+}
+
+// TestAnalogVolNorm — вол-нормализация аналогов (AnalogVolNorm): день-кандидат с волей
+// ВДВОЕ выше сегодняшней вносит остаток пути с завышенным размахом — при нормализации его
+// относительный ход сжимается к сегодняшней воле, и размах агрегата уменьшается. Без
+// флага — прежнее поведение (масштаб кандидата не трогается). Пики/низы прогноза должны
+// соответствовать ТЕКУЩЕМУ режиму бумаги (жалоба на нереалистичные диапазоны).
+func TestAnalogVolNorm(t *testing.T) {
+	step := 5
+	nb := 1440 / step
+	base := time.Date(2026, 9, 1, 0, 0, 0, 0, mskZone)
+	// Спокойный «сегодняшний» день (воля 0.0002/бар) и шумные дни-кандидаты (0.0008/бар),
+	// форма хода одинаковая — различие только в масштабе воли.
+	mkDay := func(d int, vol float64) dayL {
+		closes := make([]float64, nb)
+		mins := make([]int, nb)
+		p := 100.0
+		for b := 0; b < nb; b++ {
+			mins[b] = b * step
+			p *= 1 + vol*math.Sin(float64(b)/7)
+			closes[b] = p
+		}
+		return dayL{date: base.AddDate(0, 0, d), dow: base.AddDate(0, 0, d).Weekday(), closes: closes, mins: mins}
+	}
+	today := mkDay(9, 0.0002)
+	days := []dayL{mkDay(0, 0.0008), mkDay(1, 0.0008), mkDay(2, 0.0008), mkDay(3, 0.0008), mkDay(4, 0.0008), today}
+	sp := buildShapeProfile("TEST", days, step, 1, 3, 0, 0)
+	cur := 14 * 60
+	cfg := ShapeCfg{AnalogK: 5, AnalogState: true}
+
+	off := analogCandsOf(sp, cfg, today.closes, today.mins, cur, 0.0002)
+	norm := analogCandsOf(sp, func() ShapeCfg { c := cfg; c.AnalogVolNorm = true; return c }(), today.closes, today.mins, cur, 0.0002)
+	if len(off) < 2 || len(norm) != len(off) {
+		t.Fatalf("ожидались кандидаты в обоих режимах: off=%d norm=%d", len(off), len(norm))
+	}
+	// Размах (max−min) хвоста кандидатов: с нормализацией заметно меньше (кламп k≤0.5,
+	// у кандидатов воля 4× сегодняшней → k=0.5 → размах ~вдвое меньше).
+	swing := func(c []analogCand) float64 {
+		hi, lo := 0.0, 0.0
+		for _, cc := range c {
+			for _, v := range cc.rel {
+				if v > hi {
+					hi = v
+				}
+				if v < lo {
+					lo = v
+				}
+			}
+		}
+		return hi - lo
+	}
+	sOff, sNorm := swing(off), swing(norm)
+	if sNorm >= sOff {
+		t.Fatalf("вол-нормализация должна сжимать размах шумных аналогов: %.5f → %.5f", sOff, sNorm)
+	}
+	if sNorm < sOff*0.3 || sNorm > sOff*0.7 {
+		t.Fatalf("ожидали сжатие ~0.5× (кламп k), got %.5f → %.5f", sOff, sNorm)
+	}
+}

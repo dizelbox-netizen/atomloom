@@ -376,6 +376,19 @@ func (d *dashboard) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write([]byte(customCSS))
 	})
+	// Собственный JS приложения отдаётся без кэширования: браузер иначе держит старую
+	// копию (embed.FS не даёт Last-Modified для 304), и правки графика не доходят до
+	// пользователя без ручного ?v=-бампа во всех шаблонах (розовая линия /ai-forecast).
+	mux.HandleFunc("/assets/ai_forecast.js", func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		b, err := assetsFS.ReadFile("webui/assets/ai_forecast.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	})
 	mux.HandleFunc("/api/stocks", d.apiStocksHandler)
 	mux.HandleFunc("/api/analytics", d.apiAnalyticsHandler)
 	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)

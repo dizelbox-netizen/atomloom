@@ -27,6 +27,10 @@ var mskZone = time.FixedZone("MSK", 3*60*60)
 type ForecastPoint struct {
 	Time  string  `json:"time"`  // RFC 3339, момент прогнозного бара
 	Price float64 `json:"price"` // прогнозная цена закрытия бара
+	// Lo/Hi — квантильный конус распределения «похожих дней» (15/85%): честный
+	// разброс исходов вокруг центральной линии. 0 — конуса нет (старые данные).
+	Lo float64 `json:"lo,omitempty"`
+	Hi float64 `json:"hi,omitempty"`
 }
 
 // SessionEnd — время конца торгового дня: 00:00 следующих суток (МСК, локаль day).
@@ -146,7 +150,7 @@ func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Tim
 		out := make([]ForecastPoint, 0, len(pts))
 		for _, p := range pts {
 			t := time.Date(day.Year(), day.Month(), day.Day(), p.min/60, p.min%60, 0, 0, day.Location())
-			out = append(out, ForecastPoint{Time: t.Format(time.RFC3339), Price: p.close})
+			out = append(out, ForecastPoint{Time: t.Format(time.RFC3339), Price: p.close, Lo: p.lo, Hi: p.hi})
 		}
 		return out
 	}

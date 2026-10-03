@@ -40,6 +40,11 @@ type BasketParams struct {
 	TakeProfit    bool
 	ManageWinners bool
 	ManageWinPct  float64 // откат от пика/дна; 0 → 2× волатильности
+	// GrindPct/GrindMins — «медленное сползание» в контроле прибыли (зеркало
+	// движка --grind-pct/--grind-mins): падение ≥ GrindPct за GrindMins минут
+	// под контролем прибыли фиксирует остаток, даже если откат от пика в допуске.
+	GrindPct      float64
+	GrindMins     int
 	ScaleOut      bool
 	ScaleFirst    float64
 	Intraday      bool     // внутридневной выход к закрытию дня
@@ -131,6 +136,7 @@ type BasketResult struct {
 
 // bpos — состояние одной бумаги внутри корзинной симуляции.
 type bpos struct {
+	ticker   string            // тикер (для атрибуции сделок в отчёте)
 	prices   []float64         // накопленный ряд цен закрытия (для волатильности)
 	candles  []strategy.Candle // накопленные свечи для свечной стратегии
 	last     float64           // последняя известная цена
@@ -361,7 +367,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		trades = append(trades, Trade{
 			EntryTime: st.lastBuy, ExitTime: barIdx, ReturnPct: ret, Short: isShort,
-			Margin: fullMargin,
+			Ticker: st.ticker, Margin: fullMargin,
 		})
 		if realized < 0 {
 			st.lastLoss = barIdx
@@ -745,7 +751,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		st := stOf[b.k]
 		if st == nil {
-			st = &bpos{lastBuy: -1, lastLoss: -1}
+			st = &bpos{lastBuy: -1, lastLoss: -1, ticker: b.k}
 			stOf[b.k] = st
 		}
 		day := dayOf(b.t)
@@ -851,6 +857,18 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				if b.p > st.winPeak {
 					st.winPeak = b.p
 				}
+				// «Медленное сползание» (зеркало движка): падение ≥ GrindPct за период
+				// при ещё прибыльной позиции — фиксируем остаток.
+				if p.GrindPct > 0 && p.GrindMins > 0 && st.stepMins > 0 {
+					k := int(math.Ceil(float64(p.GrindMins) / st.stepMins))
+					if k >= 1 && len(st.prices) > k && st.prices[len(st.prices)-1-k] > 0 && b.p > st.avg {
+						if d := b.p/st.prices[len(st.prices)-1-k] - 1; d <= -p.GrindPct {
+							closePos(st, sellFill(b.p), i)
+							updateDayHalted()
+							continue
+						}
+					}
+				}
 				trail := p.ManageWinPct
 				if trail <= 0 {
 					trail = 2 * strategy.RecentVol(st.prices)
@@ -913,6 +931,17 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.ManageWinners && st.winPeak > 0 {
 				if b.p < st.winPeak {
 					st.winPeak = b.p
+				}
+				// Зеркало лонга: устойчивый медленный рост против шорта за период.
+				if p.GrindPct > 0 && p.GrindMins > 0 && st.stepMins > 0 {
+					k := int(math.Ceil(float64(p.GrindMins) / st.stepMins))
+					if k >= 1 && len(st.prices) > k && st.prices[len(st.prices)-1-k] > 0 && b.p < st.avg {
+						if d := b.p/st.prices[len(st.prices)-1-k] - 1; d >= p.GrindPct {
+							closePos(st, buyFill(b.p), i)
+							updateDayHalted()
+							continue
+						}
+					}
 				}
 				trail := p.ManageWinPct
 				if trail <= 0 {

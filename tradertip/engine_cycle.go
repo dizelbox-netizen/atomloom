@@ -113,7 +113,7 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	cycleStart := time.Now() // для длительности цикла в сайдбаре TUI
-	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440)
+	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440, e.cfg.GrindMins)
 	// Гард фантомных котировок ДО использования цен: битая свеча источника (глюк/сплит)
 	// не должна ни исполняться, ни двигать стопы/оценку позиций.
 	e.sanityQuotes(quotes)
@@ -442,14 +442,26 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		e.forecastBuf.setHeld(pos)
 		dn := now.In(risk.MSK)
 		day := time.Date(dn.Year(), dn.Month(), dn.Day(), 0, 0, 0, 0, risk.MSK)
+		prices := make(map[string]float64, len(quotes))
 		for _, q := range quotes {
 			if q.Error != "" || q.Price <= 0 {
 				continue
 			}
+			prices[q.Ticker] = q.Price
 			e.forecastBuf.refresh(e.ai, q.Ticker, day, now)
 		}
-		if ex := e.forecastBuf.exitActions(now); len(ex) > 0 {
+		if ex := e.forecastBuf.exitActions(now, prices, avgp); len(ex) > 0 {
 			acts = append(acts, ex...)
+		}
+		// Планы ИИ2 (python-ансамбль): путь реплеится на живую цену, по нему ищется
+		// свинг-цепочка — второй источник буферных заявок (не чаще bufRefresh/тикер).
+		if e.ai2Store != nil {
+			for _, q := range quotes {
+				if q.Error != "" || q.Price <= 0 {
+					continue
+				}
+				e.forecastBuf.refreshAI2(e.ai2Store, q.Ticker, q.Price, now)
+			}
 		}
 	}
 
@@ -1590,10 +1602,11 @@ func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
 			// Фильтры входа — те же, что фиксируются в сделке при открытии позиции.
 			Rvol: q.RVOL, DropPct: q.DropPct,
 			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
-			// Контекст защитных отклонений — тот же, что фиксируется в сделке.
-			GatePeak:  gateCtxFloat(e.gateCtx, q.Ticker, "peak"),
-			GateKnife: gateCtxFloat(e.gateCtx, q.Ticker, "knife"),
-			GateWall:  gateCtxFloat(e.gateCtx, q.Ticker, "wall"),
+			// Контекст защитных отклонений — тот же, что фиксируется в сделке
+			// (с проверкой окна: протухшие счётчики дают 0, как в вето gateHot).
+			GatePeak:  gateCtxFloat(e.gateCtx, q.Ticker, "peak", now, e.gateWindow()),
+			GateKnife: gateCtxFloat(e.gateCtx, q.Ticker, "knife", now, e.gateWindow()),
+			GateWall:  gateCtxFloat(e.gateCtx, q.Ticker, "wall", now, e.gateWindow()),
 			// Сила каждой стратегии — сеть учится, какие стратегии прибыльны.
 			Strats: q.Strats,
 		}
@@ -1668,7 +1681,7 @@ func historyFrom(now time.Time, interval, daysBack int) time.Time {
 // h1Bars > 0 — дополнительно догружать ЧАСОВЫЕ свечи (MTF-H1, фильтр «чёткого»
 // тренда по EMA на часовом ТФ): 30 календарных дней ≈ 300 часовых баров.
 func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool, grindMins int) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := historyFrom(time.Now(), interval, daysBack)
@@ -1737,6 +1750,9 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 				}
 			}
 			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, h1Bars, h1Closes, minStopPct, mtf)
+			// «Медленное сползание» за GrindMins минут — второй признак завершения хода
+			// в контроле прибыли (см. EngineConfig.GrindPct/GrindMins).
+			quotes[i].GrindDrop = grindDropOf(candles, grindMins)
 		}(i, s)
 	}
 	wg.Wait()

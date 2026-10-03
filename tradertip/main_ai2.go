@@ -71,6 +71,88 @@ func (a *AI2) uncertain(r *AI2Rec) bool {
 	return a.maxUnc > 0 && r != nil && r.PathUncertainty > a.maxUnc
 }
 
+// rebaseAI2Forecast — реплей ОТНОСИТЕЛЬНОЙ формы прогноза ИИ2 на актуальный бар.
+// Прогон питона статичен: якорь пути — последний CSV-бар на момент запуска прогона,
+// а полный цикл по 112 тикерам занимает около часа, к середине дня якорь отстаёт
+// от рынка на часы (02.10: якорь 10:15 при текущих 13:30 — «прогноз в прошлом»).
+// Путь же несёт смысл как форма — доходности от якоря, поэтому переносим её на
+// последний реальный бар: price_i = anchor×(p_i/p_0), времена сдвигаются на ту же
+// разницу, конус (lo/hi) масштабируется тем же множителем. Прогон с чужого дня не
+// реплеится — форма чужого дня к текущей ленте не привязана.
+func rebaseAI2Forecast(fc []AI2Point, anchorPrice float64, anchorTime time.Time) []AI2Point {
+	if len(fc) == 0 || anchorPrice <= 0 || fc[0].Price <= 0 {
+		return fc
+	}
+	// Сравнение ДНЕЙ — только через .Equal(): время из JSON несёт анонимную зону
+	// «+03:00», бар дня — FixedZone("MSK") — при одном мгновении `!=` даёт false
+	// (разные указатели зон), из-за чего реплей молча пропускался.
+	if !anchorTime.Truncate(24 * time.Hour).Equal(fc[0].Time.Truncate(24 * time.Hour)) {
+		return fc
+	}
+	shift := anchorTime.Sub(fc[0].Time)
+	dayEnd := anchorTime.Truncate(24 * time.Hour).Add(24 * time.Hour) // полночь дня графика
+	out := make([]AI2Point, 0, len(fc))
+	for _, p := range fc {
+		t := p.Time.Add(shift)
+		if !t.Before(dayEnd) {
+			// Точка переехала за полночь: график рисует день 10:00-24:00 по минутам
+			// суток — такая точка «заворачивается» в начало графика (ALRS 02.10:
+			// розовая линия до 23:55 и обратно). Обрезаем путь по полночь.
+			break
+		}
+		q := AI2Point{
+			Time:  t,
+			Price: anchorPrice * p.Price / fc[0].Price,
+		}
+		if fc[0].Lo > 0 && fc[0].Hi > 0 {
+			q.Lo = anchorPrice * p.Lo / fc[0].Price
+			q.Hi = anchorPrice * p.Hi / fc[0].Price
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
+// pageAI2Replay — реплей пути ИИ2 для СТРАНИЦЫ /ai-forecast: относительная форма прогона
+// (доходности точек от старта пути) переносится на якорь anchorPrice/at БЕЗ привязки к дню
+// прогона (страница строит «прогноз на точку» для любого дня), и путь равномерно
+// РАСТЯГИВАЕТСЯ на весь остаток дня [at → 00:00], когда он короче остатка: прогон питона
+// фиксированной длины (~8 ч), без растяжения розовая линия обрывалась задолго до конца
+// графика. Время swing-точек растягивается вместе с линией — план BUY/SELL строится из
+// того же реплеенного пути (ai2PlanFrom), маркеры всегда лежат на линии. Если остаток дня
+// короче пути — путь рисуется как есть и обрезается по полночи (сжатие исказило бы
+// свинг-структуру сильнее, чем польза от «до края»). В отличие от rebaseAI2Forecast
+// (живой буфер заявок, часовая точность) здесь время — декорация анализа, а не расписание
+// сделок. Клиентский реплей ползунка (ai_forecast.js) уже отреплеенного пути идемпотентен:
+// сдвиг от первой точки = 0, форма не меняется.
+func pageAI2Replay(fc []AI2Point, anchorPrice float64, at time.Time) []AI2Point {
+	if len(fc) < 2 || anchorPrice <= 0 || fc[0].Price <= 0 {
+		return nil
+	}
+	dayEnd := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, at.Location()).AddDate(0, 0, 1)
+	t0 := fc[0].Time
+	span := fc[len(fc)-1].Time.Sub(t0)
+	want := dayEnd.Sub(at)
+	k := 1.0
+	if span > 0 && want > span {
+		k = float64(want) / float64(span)
+	}
+	out := make([]AI2Point, 0, len(fc))
+	for _, p := range fc {
+		off := time.Duration(float64(p.Time.Sub(t0)) * k)
+		q := AI2Point{
+			Time:  at.Add(off),
+			Price: anchorPrice * p.Price / fc[0].Price,
+		}
+		if fc[0].Lo > 0 && fc[0].Hi > 0 {
+			q.Lo = anchorPrice * p.Lo / fc[0].Price
+			q.Hi = anchorPrice * p.Hi / fc[0].Price
+		}
+		out = append(out, q)
+	}
+	return out
+}
+
 // load перечитывает predictions.json, если файл обновился. Ошибки не фатальны:
 // питон может писать файл в момент чтения или ещё не создать его.
 func (a *AI2) load() *ai2File {

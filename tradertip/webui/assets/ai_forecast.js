@@ -51,7 +51,9 @@
     const grow = v => { minC = Math.min(minC, v); maxC = Math.max(maxC, v); };
     bars.forEach(b => grow(barClose(b)));
     (forecast || []).forEach(f => grow(f.price));
-    (forecast2 || []).forEach(f => { grow(f.price); if (isFinite(f.lo)) grow(f.lo); if (isFinite(f.hi)) grow(f.hi); });
+    // Конус (lo/hi) в шкалу НЕ входит: бывает шире хода в разы — шкала стянулась
+    // бы в горизонтальную полосу. Полоса рисуется с обрезкой по краям шкалы.
+    (forecast2 || []).forEach(f => grow(f.price));
     if (maxC - minC < 1e-9) maxC = minC + 1;
     const pad = (maxC - minC) * 0.12; minC -= pad; maxC += pad;
     const y = v => H - 30 - (v - minC) / (maxC - minC) * (H - 60);
@@ -59,15 +61,25 @@
     const real = bars.map(b => ({ m: toMin(barTime(b)), v: barClose(b) }));
     // Прогноз: жёлтая линия продолжается от последней реальной цены (без разрыва).
     let fcPts = (forecast || []).map(f => ({ m: toMin(f.time), v: f.price }));
+    const fcLo = (forecast || []).filter(f => isFinite(f.lo) && isFinite(f.hi)).map(f => ({ m: toMin(f.time), v: f.lo }));
+    const fcHi = (forecast || []).filter(f => isFinite(f.lo) && isFinite(f.hi)).map(f => ({ m: toMin(f.time), v: f.hi }));
     if (real.length && fcPts.length) {
       const lr = real[real.length - 1];
-      if (fcPts[0].m !== lr.m) fcPts.unshift(lr);
+      if (fcPts[0].m !== lr.m) {
+        fcPts.unshift(lr);
+        if (fcLo.length) { fcLo.unshift(lr); fcHi.unshift(lr); }
+      }
     }
     // Прогноз ИИ2: розовая пунктирная линия от последнего реального бара + конус
-    // неопределённости (lo/hi — квантили 10/90%).
-    const fc2Lo = (forecast2 || []).filter(f => isFinite(f.lo)).map(f => ({ m: toMin(f.time), v: f.lo }));
-    const fc2Hi = (forecast2 || []).filter(f => isFinite(f.hi)).map(f => ({ m: toMin(f.time), v: f.hi }));
-    let fc2Pts = (forecast2 || []).map(f => ({ m: toMin(f.time), v: f.price }));
+    // неопределённости (lo/hi — квантили 10/90%). Точки ЧУЖОГО дня (за полночь —
+    // реплей мог сдвинуть хвост) выбрасываем: x() клампит их к OPEN и линия
+    // «заворачивала» в начало графика (ALRS 02.10).
+    const fc2raw = (forecast2 || []);
+    const fc2day = fc2raw.length ? (fc2raw[0].time || '').slice(0, 10) : '';
+    const inDay = f => (f.time || '').slice(0, 10) === fc2day && toMin(f.time) <= CLOSE;
+    const fc2Lo = fc2raw.filter(f => isFinite(f.lo) && isFinite(f.hi) && inDay(f)).map(f => ({ m: toMin(f.time), v: f.lo }));
+    const fc2Hi = fc2raw.filter(f => isFinite(f.hi) && isFinite(f.lo) && inDay(f)).map(f => ({ m: toMin(f.time), v: f.hi }));
+    let fc2Pts = fc2raw.filter(inDay).map(f => ({ m: toMin(f.time), v: f.price }));
     if (real.length && fc2Pts.length) {
       const lr = real[real.length - 1];
       if (fc2Pts[0].m !== lr.m) {
@@ -103,13 +115,19 @@
       s += `<line x1="${lastM.toFixed(1)}" y1="${y(minC).toFixed(1)}" x2="${lastM.toFixed(1)}" y2="${H-34}" ` +
          `stroke="#555d6a" stroke-width="1" stroke-dasharray="3,3" opacity="0.8"/>`;
     }
-    // Прогноз ИИ — жёлтая линия (рисуем поверх реальной, чтобы стык был поверх).
+    // Прогноз ИИ — конус аналогов (обрезан по шкале) и жёлтая линия (поверх реальной).
+    if (fcLo.length > 1 && fcLo.length === fcHi.length) {
+      const clY = v => Math.max(minC, Math.min(maxC, v));
+      s += `<polygon fill="#ffd54f" fill-opacity="0.07" stroke="none" points="${pts(fcHi.map(p => ({ m: p.m, v: clY(p.v) })))} ${pts(fcLo.slice().reverse().map(p => ({ m: p.m, v: clY(p.v) })))}"/>`;
+    }
     if (fcPts.length >= 1) {
       s += `<polyline points="${pts(fcPts)}" fill="none" stroke="#ffd54f" stroke-width="1.6" opacity="0.95"/>`;
     }
-    // Прогноз ИИ2 (python-ансамбль) — конус неопределённости и розовая линия поверх.
+    // Прогноз ИИ2 (python-ансамбль) — конус (обрезан по шкале) и розовая линия поверх.
     if (fc2Lo.length > 1 && fc2Lo.length === fc2Hi.length) {
-      s += `<polygon fill="#ff5ec7" fill-opacity="0.09" stroke="none" points="${pts(fc2Hi)} ${pts(fc2Lo.slice().reverse())}"/>`;
+      const cl = v => Math.max(minC, Math.min(maxC, v));
+      const band = pts(fc2Hi.map(p => ({ m: p.m, v: cl(p.v) }))) + " " + pts(fc2Lo.slice().reverse().map(p => ({ m: p.m, v: cl(p.v) })));
+      s += `<polygon fill="#ff5ec7" fill-opacity="0.09" stroke="none" points="${band}"/>`;
     }
     if (fc2Pts.length >= 1) {
       s += `<polyline points="${pts(fc2Pts)}" fill="none" stroke="#ff5ec7" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.9"/>`;
@@ -260,8 +278,11 @@
     const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
     const Y = v => TITLE + 4 + (PRICE_H - 8) * (1 - (v - lo) / (hi - lo));
     const pts = arr => arr.map(p => p[0].toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ');
-    // Прогноз: точки с временем (для ховера) и ценой.
+    // Прогноз: точки с временем (для ховера) и ценой (+ конус аналогов lo/hi —
+    // честный разброс «похожих дней»; в шкалу НЕ входит, рисуется с обрезкой).
     const foreObj = (forecast || []).map(f => ({ x: X(toMin(f.time)), v: f.price, t: (f.time || '').slice(11, 16) }));
+    const foreLo = (forecast || []).filter(f => isFinite(f.lo) && isFinite(f.hi)).map(f => ({ x: X(toMin(f.time)), v: f.lo }));
+    const foreHi = (forecast || []).filter(f => isFinite(f.lo) && isFinite(f.hi)).map(f => ({ x: X(toMin(f.time)), v: f.hi }));
     // Прогноз ИИ2 (python-ансамбль): те же точки, розовая линия. Прогон питона ОДИН на
     // последний CSV-бар, поэтому на странице «ИИ-прогноз» (opts.atMin — точка ползунка,
     // минуты МСК) путь ПЕРЕРИСОВЫВАЕТСЯ вместе с ползунком: относительная форма прогона
@@ -279,9 +300,20 @@
       for (let i = 0; i < ser.length; i++) { if (ser[i][0] <= X(opts.atMin) + 0.5) anchor = ser[i]; else break; }
       if (anchor && fc2[0].price > 0) {
         fc2StartMin = opts.atMin;
-        const dt0 = toMin(fc2[0].time);
+        // Сдвиг точек прогона — по ПОЛНЫМ временным меткам (Date.parse), а не по
+        // toMin(): прогон ИИ2 пересекает полночь (точки 19:15 → 02:45 следующего
+        // дня), и toMin() заворачивает их в утро — сдвиг становился отрицательным,
+        // хвост розовой линии уезжал влево через весь график (или, после обрезки
+        // по завороту, терялся: план BUY/SELL от сервера, где арифметика по
+        // настоящему времени, рисовал точки до 19:45, а линия обрывалась в 16:30).
+        // Дата-разница честно продолжает путь за полночь: точка «00:00 след. дня»
+        // = +285 минут от старта прогона. За краем дня (m2 > 24:00) — не рисуем,
+        // как и серверный rebaseAI2Forecast.
+        const t0 = Date.parse(fc2[0].time);
         for (const f of fc2) {
-          const m2 = opts.atMin + (toMin(f.time) - dt0);
+          const off = (Date.parse(f.time) - t0) / 60000; // минуты от старта прогона
+          if (!isFinite(off)) continue;
+          const m2 = opts.atMin + off;
           if (m2 > CLOSE) break; // за пределами торгового дня не рисуем
           fore2Obj.push({ x: X(m2), v: anchor[1] * (f.price / fc2[0].price) });
           if (isFinite(f.lo) && isFinite(f.hi)) {
@@ -294,11 +326,15 @@
       }
     } else if (fc2.length) {
       fc2StartMin = toMin(fc2[0].time);
+      let prevM2 = -1;
       for (const f of fc2) {
-        fore2Obj.push({ x: X(toMin(f.time)), v: f.price });
+        const m2 = toMin(f.time);
+        if (m2 > CLOSE || (prevM2 >= 0 && m2 < prevM2)) break; // за полночь — день кончился (заворот в утро)
+        prevM2 = m2;
+        fore2Obj.push({ x: X(m2), v: f.price });
         if (isFinite(f.lo) && isFinite(f.hi)) {
-          fore2Lo.push({ x: X(toMin(f.time)), v: f.lo });
-          fore2Hi.push({ x: X(toMin(f.time)), v: f.hi });
+          fore2Lo.push({ x: X(m2), v: f.lo });
+          fore2Hi.push({ x: X(m2), v: f.hi });
         }
       }
       if (fore2Obj.length && ser.length) {
@@ -311,8 +347,9 @@
       }
     }
     fore2Obj.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
-    fore2Lo.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
-    fore2Hi.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
+    // Конус неопределённости (fore2Lo/Hi) в шкалу цены НЕ входит: конус бывает
+    // шире дневного хода в разы — иначе шкала растягивается до «горизонтальной
+    // полосы» (02.10). Полоса рисуется с обрезкой по краям шкалы (clamp ниже).
     // Соединяем прогноз с последним реальным баром, НЕ ПОЗЖЕ начала прогноза (а не обязательно
     // с концом ряда). Это нужно странице «ИИ-прогноз», где реальная линия — весь известный
     // день, а прогноз начинается в точке ползунка at (жёлтая линия выходит из at, а не из
@@ -320,8 +357,21 @@
     if (foreObj.length && ser.length) {
       let lr = ser[0];
       for (let i = 1; i < ser.length; i++) { if (ser[i][0] <= foreObj[0].x) lr = ser[i]; else break; }
-      if (Math.abs(foreObj[0].x - lr[0]) > 0.5) foreObj.unshift({ x: lr[0], v: lr[1], t: lr[2].slice(11, 16) });
+      if (Math.abs(foreObj[0].x - lr[0]) > 0.5) {
+        foreObj.unshift({ x: lr[0], v: lr[1], t: lr[2].slice(11, 16) });
+        if (foreLo.length) { foreLo.unshift({ x: lr[0], v: lr[1] }); foreHi.unshift({ x: lr[0], v: lr[1] }); }
+      }
     }
+    // Жёлтый прогноз и точки плана (BUY/SELL) — содержимое ценовой области: ВХОДЯТ в
+    // шкалу цены (как на странице ИИ-стратегий). Иначе при прогнозе, выходящем за
+    // дневной ход, линия и маркеры покупки/продажи (они стоят на экстремумах прогнозной
+    // кривой) рисуются ВНЕ ценовой области — в заголовке/зоне осцилляторов/за краем —
+    // и выглядят «рандомными». Конусы (lo/hi) по-прежнему в шкалу не входят: шире хода
+    // в разы, рисуются с обрезкой по краям шкалы.
+    foreObj.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
+    ((plan && plan.points) || []).forEach(pt => {
+      if (isFinite(pt.price)) { if (pt.price < lo) lo = pt.price; if (pt.price > hi) hi = pt.price; }
+    });
     const yTop = TITLE + PRICE_H + GAP;
 
     // Создаём SVG один раз на (элемент,тикер); дальше — только обновление path-атрибутов.
@@ -351,6 +401,7 @@
              TITLE: TITLE, PRICE_H: PRICE_H, H: H, yTop: yTop,
              price: poly(pl(), '#4da3ff', 1.5), sma: poly(pl(), '#ff9800', 1.1),
              ema: poly(pl(), '#2ecc71', 1.1), fore: poly(pl(), '#ffd54f', 1.6),
+             foreBand: (() => { const p = document.createElementNS(NS, 'polygon'); p.setAttribute('fill', '#ffd54f'); p.setAttribute('fill-opacity', '0.07'); p.setAttribute('stroke', 'none'); return p; })(),
              fore2: (() => { const p = poly(pl(), '#ff5ec7', 1.5); p.setAttribute('stroke-dasharray', '5,4'); return p; })(),
              fore2Band: (() => { const p = document.createElementNS(NS, 'polygon'); p.setAttribute('fill', '#ff5ec7'); p.setAttribute('fill-opacity', '0.09'); p.setAttribute('stroke', 'none'); return p; })(),
              osc: {}, yLabel: [], hGrid: [], guide: null, dot: null, tip: null,
@@ -443,6 +494,7 @@
       svg.appendChild(mc.price);
       svg.appendChild(mc.sma);
       svg.appendChild(mc.ema);
+      svg.appendChild(mc.foreBand);
       svg.appendChild(mc.fore2Band);
       svg.appendChild(mc.fore2);
       svg.appendChild(mc.fore);
@@ -473,14 +525,27 @@
     mc.sma.setAttribute('points', sma.length ? pts(sma) : '');
     mc.ema.setAttribute('points', ema.length ? pts(ema) : '');
     mc.fore.setAttribute('points', foreObj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
+    // Конус жёлтого ИИ-прогноза: полигон между hi и lo, ОБРЕЗАННЫЙ по шкале цены
+    // (конус в шкалу не входит — иначе растягивает ось в горизонтальную полосу).
+    if (mc.foreBand) {
+      const clF = v => Math.max(lo, Math.min(hi, v));
+      const bpF = foreLo.length > 1
+        ? foreHi.map(o => o.x.toFixed(1) + ',' + Y(clF(o.v)).toFixed(1)).join(' ') + ' ' +
+          foreLo.slice().reverse().map(o => o.x.toFixed(1) + ',' + Y(clF(o.v)).toFixed(1)).join(' ')
+        : '';
+      mc.foreBand.setAttribute('points', bpF);
+      mc.foreBand.setAttribute('visibility', bpF ? 'visible' : 'hidden');
+    }
     mc.fore2.setAttribute('points', fore2Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
     mc.fore2.setAttribute('visibility', fore2Obj.length ? 'visible' : 'hidden');
     // Конус неопределённости: полигон между верхней (прямой ход) и нижней
-    // (обратный порядок) границами. Прячется, если конуса нет (старый прогноз).
+    // (обратный порядок) границами, ОБРЕЗАННЫЙ по шкале цены (конус вне шкалы
+    // не растягивает её — рисуем до края). Прячется, если конуса нет (старый прогноз).
     if (mc.fore2Band) {
+      const cl = v => Math.max(lo, Math.min(hi, v));
       const bp = fore2Lo.length > 1
-        ? fore2Hi.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') + ' ' +
-          fore2Lo.slice().reverse().map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ')
+        ? fore2Hi.map(o => o.x.toFixed(1) + ',' + Y(cl(o.v)).toFixed(1)).join(' ') + ' ' +
+          fore2Lo.slice().reverse().map(o => o.x.toFixed(1) + ',' + Y(cl(o.v)).toFixed(1)).join(' ')
         : '';
       mc.fore2Band.setAttribute('points', bp);
       mc.fore2Band.setAttribute('visibility', bp ? 'visible' : 'hidden');
@@ -572,23 +637,31 @@
         if (!isFinite(px) || !isFinite(py)) return;
         const isBuy = (pt.action === 'BUY' && pt.kind === 'entry') ||
                       (pt.action === 'SELL' && pt.kind === 'exit');
+        // source="ai2" — маркер построен по розовому пути ИИ2 (python-ансамбль):
+        // цвет заливки прежний (зелёный/красный — направление), но добавляем РОЗОВЫЙ
+        // ободок и пометку «ИИ2», чтобы источник точки был виден на графике.
+        const isAI2 = pt.source === 'ai2';
         if (isBuy) {
           const c = document.createElementNS(NS, 'circle');
           c.setAttribute('cx', px); c.setAttribute('cy', py); c.setAttribute('r', '4'); c.setAttribute('fill', '#2ecc71');
+          if (isAI2) { c.setAttribute('stroke', '#ff5ec7'); c.setAttribute('stroke-width', '2'); }
           mc.markers.appendChild(c);
           const lb = document.createElementNS(NS, 'text');
           lb.setAttribute('x', px + 5); lb.setAttribute('y', py - 5);
-          lb.setAttribute('fill', '#2ecc71'); lb.setAttribute('font-size', 10); lb.textContent = 'покупка';
+          lb.setAttribute('fill', '#2ecc71'); lb.setAttribute('font-size', 10);
+          lb.textContent = isAI2 ? 'ИИ2 покупка' : 'покупка';
           mc.markers.appendChild(lb);
         } else {
           const d = document.createElementNS(NS, 'path');
           d.setAttribute('d', 'M ' + px + ' ' + (py - 5) + ' L ' + (px + 5) + ' ' + py +
             ' L ' + px + ' ' + (py + 5) + ' L ' + (px - 5) + ' ' + py + ' Z');
           d.setAttribute('fill', '#e74c3c');
+          if (isAI2) { d.setAttribute('stroke', '#ff5ec7'); d.setAttribute('stroke-width', '1.5'); }
           mc.markers.appendChild(d);
           const lb = document.createElementNS(NS, 'text');
           lb.setAttribute('x', px + 7); lb.setAttribute('y', py + 4);
-          lb.setAttribute('fill', '#e74c3c'); lb.setAttribute('font-size', 10); lb.textContent = 'продажа';
+          lb.setAttribute('fill', '#e74c3c'); lb.setAttribute('font-size', 10);
+          lb.textContent = isAI2 ? 'ИИ2 продажа' : 'продажа';
           mc.markers.appendChild(lb);
         }
       });

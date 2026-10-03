@@ -11,8 +11,9 @@ import (
 	"tradertip/internal/strategy"
 )
 
-// gateCtxWindow — окно контекста защитных отклонений (gateCounts): плотность
-// отклонений за последние 10 минут характеризует «горячесть» сетапа.
+// gateCtxWindow — окно контекста защитных отклонений (gateCounts) ПО УМОЛЧАНИЮ:
+// плотность отклонений за последние 10 минут характеризует «горячесть» сетапа.
+// Переопределяется флагом --ai-gate-veto-window (EngineConfig.GateVetoWindow).
 const gateCtxWindow = 10 * time.Minute
 
 // gateCounts — счётчики защитных отклонений входов по тикеру за окно: контекст
@@ -26,7 +27,8 @@ type gateCounts struct {
 }
 
 // gateRec — отметить отклонение гейта kind ("peak"|"knife"|wall) по тикеру.
-func gateRec(ctx map[string]*gateCounts, ticker, kind string, now time.Time) {
+// win — окно контекста: предыдущее отклонение старше окна делает счётчики протухшими.
+func gateRec(ctx map[string]*gateCounts, ticker, kind string, now time.Time, win time.Duration) {
 	if ctx == nil || ticker == "" {
 		return
 	}
@@ -36,7 +38,7 @@ func gateRec(ctx map[string]*gateCounts, ticker, kind string, now time.Time) {
 		ctx[ticker] = c
 	}
 	// Скользящее окно: предыдущее отклонение устарело — счётчики начинаем заново.
-	if !c.last.IsZero() && now.Sub(c.last) > gateCtxWindow {
+	if !c.last.IsZero() && now.Sub(c.last) > win {
 		*c = gateCounts{}
 	}
 	switch kind {
@@ -50,13 +52,13 @@ func gateRec(ctx map[string]*gateCounts, ticker, kind string, now time.Time) {
 	c.last = now
 }
 
-// gateHot — контекст «горячий»: суммарно ≥ min отклонений в окне. Возвращает сумму.
-func gateHot(ctx map[string]*gateCounts, ticker string, now time.Time, min int) (int, bool) {
+// gateHot — контекст «горячий»: суммарно ≥ min отклонений в окне win. Возвращает сумму.
+func gateHot(ctx map[string]*gateCounts, ticker string, now time.Time, min int, win time.Duration) (int, bool) {
 	if ctx == nil || min <= 0 || ticker == "" {
 		return 0, false
 	}
 	c := ctx[ticker]
-	if c == nil || c.last.IsZero() || now.Sub(c.last) > gateCtxWindow {
+	if c == nil || c.last.IsZero() || now.Sub(c.last) > win {
 		return 0, false
 	}
 	n := c.peak + c.knife + c.wall
@@ -339,7 +341,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	if len(gateCtx) > 0 {
 		gctx = gateCtx[0]
 	}
-	rec := func(ticker, kind string) { gateRec(gctx, ticker, kind, now) }
+	// Окно контекста защитных отклонений (--ai-gate-veto-window; 0/не задано — дефолт 10м).
+	vetoWin := cfg.GateVetoWindow
+	if vetoWin <= 0 {
+		vetoWin = gateCtxWindow
+	}
+	rec := func(ticker, kind string) { gateRec(gctx, ticker, kind, now, vetoWin) }
 
 	var acts []Action
 	var entryCands []entryCandidate
@@ -523,6 +530,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if q.Price > wp[q.Ticker] {
 				wp[q.Ticker] = q.Price // рост продолжается — поднимаем пик
 			}
+			// «Медленное сползание» (--grind-pct/--grind-mins): ВТОРОЙ признак
+			// завершения роста наряду с откатом от вершины. Позиция капает минус
+			// мелкими шажками за период — допуск от пика при этом может быть не
+			// пробит (пик далеко/большой), а навар систематически съедается.
+			// Пока позиция в прибыли — фиксируем остаток.
+			if cfg.GrindPct > 0 && cfg.GrindMins > 0 && q.GrindDrop <= -cfg.GrindPct &&
+				avgp[q.Ticker] > 0 && q.Price > avgp[q.Ticker] {
+				peak := wp[q.Ticker]
+				delete(wp, q.Ticker) // контроль закончен — позиция закрывается
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+					Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: медленное падение %.2f%% за %d мин — фиксируем остаток (пик %.2f)", -q.GrindDrop*100, cfg.GrindMins, peak)})
+				continue
+			}
 			trail := cfg.ManageWinPct
 			if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
 				trail = 2 * (q.Volatility / 100)
@@ -653,6 +673,16 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				if q.Price < wp[q.Ticker] {
 					wp[q.Ticker] = q.Price // падение продолжается — опускаем «дно»
 				}
+				// Зеркало лонга: устойчивый МЕДЛЕННЫЙ рост против шорта за период —
+				// покрываем остаток, не дожидаясь пробоя допуска от дна.
+				if cfg.GrindPct > 0 && cfg.GrindMins > 0 && q.GrindDrop >= cfg.GrindPct &&
+					avgp[q.Ticker] > 0 && q.Price < avgp[q.Ticker] {
+					trough := wp[q.Ticker]
+					delete(wp, q.Ticker)
+					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
+						Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: медленный рост %.2f%% за %d мин — фиксируем остаток (дно %.2f)", q.GrindDrop*100, cfg.GrindMins, trough)})
+					continue
+				}
 				trail := cfg.ManageWinPct
 				if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
 					trail = 2 * (q.Volatility / 100)
@@ -746,8 +776,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// (IRKT 01.10: 3 цикла [фильтр-пик] подряд перед покупкой → стоп −1.3%
 			// за 11 минут; VSEH 01.10: 5 отклонений «широта/боковик» перед ai-early).
 			if q.Strategy == strategy.AIStrategyName && cfg.AIGateVeto > 0 {
-				if n, hot := gateHot(gctx, q.Ticker, now, cfg.AIGateVeto); hot {
-					debugf("[ai-гейт] вход %s отклонён: защитный контекст горячий (%d отклонений за %v) — сигнал ИИ-модуля игнорируется", q.Ticker, n, gateCtxWindow)
+				if n, hot := gateHot(gctx, q.Ticker, now, cfg.AIGateVeto, vetoWin); hot {
+					debugf("[ai-гейт] вход %s отклонён: защитный контекст горячий (%d отклонений за %v) — сигнал ИИ-модуля игнорируется", q.Ticker, n, vetoWin)
 					continue
 				}
 			}

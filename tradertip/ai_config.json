@@ -41,7 +41,7 @@
     "format": "file",
     "path": "./ai_strategy_data"
   },
-    "shape": {
+  "shape": {
     "days": 45,
     "min_days": 5,
     "week_min_days": 3,
@@ -56,14 +56,16 @@
     "outlier_mult": 3.0,
     "analog_k": 30,
     "analog_weight": 0.9,
-    "shape_amplitude": 0.17,
+    "shape_amplitude": 0.6,
     "amp_by_h": [
-      0.17,
-      0.17,
-      0.17,
-      0.17
+      0.6,
+      0.6,
+      0.6,
+      0.6
     ],
-    "noise_scale": 1.0
+    "noise_scale": 0.35,
+    "analog_vol_norm": true,
+    "analog_mode": "median"
   },
   "reversal": {
     "enabled": true,
