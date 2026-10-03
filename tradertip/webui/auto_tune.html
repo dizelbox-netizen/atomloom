@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tradertip — Автонастройка</title>
+<link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
+<link rel="stylesheet" href="/assets/custom.css?v=40">
+</head>
+<body class="bg-body-tertiary sidebar-on">
+
+<!-- Общий сайдбар приложения (единый блок шаблона, подставляется сервером). -->
+<!--SIDEBAR-->
+
+<header class="dark-hero border-bottom mb-3">
+  <div class="container-xl py-3 lh-1">
+    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
+      <div class="col-auto pt-1 d-flex align-items-center gap-3">
+        <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
+                data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
+                aria-controls="sidebarCanvas" aria-label="Разделы страницы">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
+        <span class="small theme-muted text-nowrap d-none d-md-inline">Автонастройка · <span id="modeBadge">загрузка…</span></span>
+      </div>
+      <!-- Панель ссылок на соседние разделы (тот же набор, что на других страницах;
+           текущая страница подсвечена btn-light). -->
+      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
+        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
+        <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-forecast"><i class="bi bi-activity me-1"></i>ИИ-прогноз</a>
+        <a class="btn btn-light btn-sm fw-semibold" href="/auto-tune"><i class="bi bi-sliders2 me-1"></i>Автонастройка</a>
+        <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="container-xl pb-5">
+<script>document.querySelectorAll(".sidebar-sections").forEach(function (el) { el.remove(); });</script>
+
+  <!-- ═══ Статус контура ═══ -->
+  <div class="row g-3 mb-1" id="sec-status">
+    <div class="col-12 d-flex justify-content-between align-items-center">
+      <h1 class="h4 mb-0"><i class="bi bi-sliders2 me-2"></i>Автонастройка порогов входа</h1>
+      <button class="btn btn-sm btn-outline-secondary" id="btnRefresh" title="Обновить состояние">
+        <i class="bi bi-arrow-repeat"></i> Обновить
+      </button>
+    </div>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-12 col-xl-4">
+      <div class="card h-100" id="cardMode">
+        <div class="card-header"><i class="bi bi-toggles me-1"></i>Режим контура</div>
+        <div class="card-body">
+          <div class="d-flex gap-2 mb-2" role="group" aria-label="Режим">
+            <button class="btn btn-sm btn-mode" data-mode="off">off</button>
+            <button class="btn btn-sm btn-mode" data-mode="observe">observe</button>
+            <button class="btn btn-sm btn-mode" data-mode="apply">apply</button>
+          </div>
+          <div class="small theme-muted" id="modeNote">—</div>
+          <div class="small mt-2">Версия профиля: <span id="profileVersion" class="fw-semibold">—</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-xl-4">
+      <div class="card h-100" id="cardSustain">
+        <div class="card-header"><i class="bi bi-heart-pulse me-1"></i>Самоокупаемость (20 торг. дней)</div>
+        <div class="card-body">
+          <div id="sustainLine" class="fw-semibold mb-1">—</div>
+          <div class="small" id="sustainMetrics">—</div>
+          <div class="small theme-muted mt-1" id="sustainReason"></div>
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-xl-4">
+      <div class="card h-100" id="cardCanary">
+        <div class="card-header"><i class="bi bi-binoculars me-1"></i>Канарейка (shadow, 5 дней)</div>
+        <div class="card-body">
+          <div id="canaryLine" class="fw-semibold mb-1">—</div>
+          <div class="small theme-muted" id="canaryNote">Кандидат контура 2 на проверке; применение — только если лучше живого профиля.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Инструменты ═══ -->
+  <div class="card mb-4" id="sec-tools">
+    <div class="card-header"><i class="bi bi-tools me-1"></i>Инструменты (аналоги консольных флагов)</div>
+    <div class="card-body">
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-sm btn-outline-primary" id="btnEnrich" title="Восстановить контекст старых сделок по raw-барам (--tune-enrich)">
+          <i class="bi bi-database-add"></i> Обогатить историю
+        </button>
+        <button class="btn btn-sm btn-outline-primary" id="btnReport" title="Атрибуция сделок: диагнозы и известные эффекты (--tune-report)">
+          <i class="bi bi-clipboard-data"></i> Атрибуция
+        </button>
+        <button class="btn btn-sm btn-outline-primary" id="btnReplay" title="Реплей адаптера день-за-днём + walk-forward (--tune-replay)">
+          <i class="bi bi-arrow-counterclockwise"></i> Реплей адаптера
+        </button>
+        <button class="btn btn-sm btn-outline-primary" id="btnNight" title="Координатный спуск + walk-forward-гейт; кандидат — на канарейку (--tune-night)">
+          <i class="bi bi-moon-stars"></i> Подобрать сейчас
+        </button>
+        <button class="btn btn-sm btn-outline-primary" id="btnMeta" title="Еженедельная сводка метанаблюдателя (--tune-meta)">
+          <i class="bi bi-eye"></i> Сводка недели
+        </button>
+        <button class="btn btn-sm btn-outline-danger" id="btnRollback" title="Откатить последний применённый пакет корректировок">
+          <i class="bi bi-arrow-undo"></i> Откатить пакет
+        </button>
+      </div>
+      <div class="small theme-muted mt-2">Инструменты выполняются синхронно (секунды). «Обогатить историю» нужно запустить один раз перед остальными; источники: enriched-архив сделок и raw-бары.</div>
+      <pre id="toolOutput" class="border rounded p-2 mt-3 mb-0 small" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--bs-body-bg);display:none"></pre>
+    </div>
+  </div>
+
+  <!-- ═══ Таблица политик ═══ -->
+  <div class="card mb-4" id="sec-policy">
+    <div class="card-header"><i class="bi bi-table me-1"></i>Активные политики (глобальная линия + ячейки/оси; серое — дефолт, жёлтое — ужесточение системой)</div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="small theme-muted">
+            <tr><th>Ключ</th><th>Уровень</th><th>min-score +</th><th>rvol +</th><th>обороты ×</th><th>Запрет</th><th>N</th><th>Win</th><th>P/L, ₽</th><th>Изменено</th></tr>
+          </thead>
+          <tbody id="policyBody"><tr><td colspan="10" class="text-center theme-muted py-3">загрузка…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Журнал ═══ -->
+  <div class="card mb-4" id="sec-journal">
+    <div class="card-header"><i class="bi bi-journal-text me-1"></i>Журнал изменений <span class="small theme-muted">(data/tune/param_journal.jsonl, последние 50)</span></div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="small theme-muted">
+            <tr><th>Время</th><th>Статус</th><th>Параметр</th><th>Ячейка</th><th>Старое → новое</th><th>Причина</th></tr>
+          </thead>
+          <tbody id="journalBody"><tr><td colspan="6" class="text-center theme-muted py-3">загрузка…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/auto_tune.js?v=1"></script>
+</body>
+</html>

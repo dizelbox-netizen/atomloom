@@ -48,6 +48,8 @@ import (
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
+	"tradertip/internal/tune"
+	"tradertip/internal/tunehist"
 )
 
 const (
@@ -162,6 +164,85 @@ func clr(name string) string {
 		return colorAccent
 	}
 	return ""
+}
+
+// tuneNightLoop — фоновый контур 2 (этап 5): ночью по МСК, не чаще раза в
+// сутки, гоняет координатный спуск по свежим сделкам и предлагает прошедшего
+// walk-forward гейт кандидата на shadow-канарейку. Никогда не блокирует
+// торговый цикл: собственная горутина, тяжёлая часть — чтение enriched-архива
+// и фильтрация сделок (доли секунды).
+func tuneNightLoop(ctx context.Context, dataDir string, tp *tune.LiveProvider, bases tune.Bases) {
+	const nightFrom, nightTo = 0, 5 // окно ночи МСК [00:00..05:00)
+	var lastRun time.Time
+	metaNights := 0
+	tk := time.NewTicker(30 * time.Minute)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+		}
+		if tp.Mode() != tune.ModeApply {
+			continue // режим off/observe — ночной подбор не запускается
+		}
+		msk := time.Now().In(risk.MSK)
+		if msk.Hour() < nightFrom || msk.Hour() >= nightTo {
+			continue
+		}
+		if !lastRun.IsZero() && time.Since(lastRun) < 20*time.Hour {
+			continue
+		}
+		lastRun = time.Now()
+		all, err := tune.LoadEnriched(dataDir)
+		if err != nil {
+			// Архива может не быть (движок только после --tune-enrich) — не ошибка цикла.
+			log.Printf("[tune-night] enriched-архив недоступен (%v) — ночь пропущена", err)
+			continue
+		}
+		// Экономика адаптера (4.2) и decay/kill-switch (4.4) — каждую ночь.
+		econ := tp.CheckEconomics(all, time.Now())
+		for i, w := range econ.Windows {
+			log.Printf("[tune-night] экономика окно %d (%s…%s): вклад %+.0f₽, блокировано %d (из них прибыльных %d)",
+				i+1, w.From, w.To, w.Contribution, w.BlockedN, w.BlockedWinners)
+		}
+		if econ.Action == "rolled-back" {
+			log.Printf("[tune-night] ЭКОНОМИКА: вклад корректировок < 0 два окна подряд — последний пакет откатен")
+		}
+		if msg := tp.CheckDecay(time.Now()); msg != "" {
+			log.Printf("[tune-night] %s — требуется внимание пользователя", msg)
+		}
+		// Оффлайн-ожидание PF для следующей сверки decay: метрики дефолтного профиля
+		// на свежих данных (реплей нулевых порогов по архиву).
+		baseCand := tune.NightSweepIdentity(all, bases)
+		if baseCand.Cand.N > 0 {
+			tp.SetExpectation(baseCand.Cand.PF)
+		}
+		// Ежедневный отчёт самоокупаемости (4.5).
+		log.Print(tp.DailyReport(time.Now()))
+		// Метанаблюдатель (этап 7): раз в 7 ночных прогонов — еженедельная сводка.
+		metaNights++
+		if metaNights >= 7 {
+			metaNights = 0
+			rep := tune.MetaObserve(all, bases, tp.SnapshotTable(), filepath.Join(dataDir, "tune", "param_journal.jsonl"), time.Now())
+			var mb strings.Builder
+			tune.PrintMeta(rep, &mb)
+			for _, line := range strings.Split(strings.TrimRight(mb.String(), "\n"), "\n") {
+				log.Printf("[meta] %s", line)
+			}
+		}
+
+		cand := tune.NightSweep(all, bases, tune.DefaultSweepGrid, 3)
+		if !cand.WFOk {
+			log.Printf("[tune-night] кандидат отклонён walk-forward: %s", cand.String(bases))
+			continue
+		}
+		if err := tp.ProposeCandidate(cand, time.Now()); err != nil {
+			log.Printf("[tune-night] кандидат не предложен: %v", err)
+			continue
+		}
+		log.Printf("[tune-night] кандидат на канарейке (%d торг. дней): %s", tune.ShadowDays, cand.String(bases))
+	}
 }
 
 func main() {
@@ -430,6 +511,12 @@ func main() {
 
 	// 🔍 Аудит: прогон всех 4 блоков на реальных данных по встроенному списку.
 	auditFlag := flag.Bool("audit", false, "аудит: прогнать реальные данные за период по встроенному списку акций через все 4 блока, проверить корректность и сформировать отчёт")
+	tuneEnrich := flag.Bool("tune-enrich", false, "обогащение истории сделок снимками контекста (система самонастройки, этап 1): для сделок без живого снимка восстановить ликвидность ленты и рыночную широту по 1-минутным raw-барам; результат — обогащённый архив data/<аккаунт>/tune/enriched/ГГГГ/ММ/ДД.json (исходные файлы сделок не изменяются); сделки без raw-данных помечаются «без контекста» и исключаются из обучения")
+	autoTune := flag.String("auto-tune", "apply", "контур самонастройки порогов входа (система самонастройки, этап 4): off — выключено (дефолт); observe — диагностика: бандит копирует статистику ячеек контекста и ПРЕДЛАГАЕТ изменения в param_journal.jsonl, пороги не трогает; apply — живая корректировка порогов (min-score/rvol/обороты/запрет ячейки) по бандит-правилам: один шаг за раз, окно наблюдения 72ч и ≥5 сделок ячейки, ослабление по TTL 21 день. Замороженные риск-параметры (max-daily-loss, max-pos-share, panic-stop, плечо) не подстраиваются никогда; флаги запуска остаются жёстким дефолтом — конфиг может только ужесточать активную копию")
+	tuneMeta := flag.Bool("tune-meta", false, "еженедельная сводка метанаблюдателя (система самонастройки, этап 7): ячейки контекста, улучшившиеся/ухудшевшиеся неделя-к-неделе (винрейт/P·L), список изменений параметров за неделю с причинами и откатами (из param_journal.jsonl), вклад корректировок против дефолтных флагов и вердикт «окупились ли изменения»")
+	tuneNight := flag.Bool("tune-night", false, "ночной автоподбор контура 2 (система самонастройки, этап 5): координатный спуск по глобальным порогам (min-score/rvol/обороты) на свежих сделках, метрика Calmar после издержек, walk-forward гейт (худшее OOS-окно отрицательное → конфиг не применяется), дифф кандидата против текущего профиля с ожидаемым эффектом. В живом движке (--auto-tune=apply) та же проверка запускается фоновой горутиной в ночном окне МСК, прошедший гейт кандидат едет на 5-дневную shadow-канарейку")
+	tuneReplay := flag.Bool("tune-replay", false, "оффлайн-реплей адаптера самонастройки (система самонастройки, этап 3): прокручивает историю сделок по дням, адаптер каждый день видит только ранее закрытые сделки и фильтрует входы дня; метрики против замороженного дефолта (net P/L, PF, max DD, Sharpe, число сделок) + walk-forward по 4 фолдам; вердикт «применим/остаётся в наблюдении»; заодно пишет начальную таблицу data/tune/tune-config.json (статус bootstrap-proposed, движку не применяется)")
+	tuneReport := flag.Bool("tune-report", false, "отчёт атрибуции сделок (система самонастройки, этап 2): каждая закрытая сделка разбирается по снимку контекста входа (час МСК, режим, ликвидность, волатильность, широта, гейты) и получает диагноз одной из категорий: «вход слишком рано», «вход слишком поздно», «вход не нужен был вообще», «типер-специфика», «смена режима рынка»; плюс проверка известных эффектов (вечерние входы, копеечные бумаги, утро). Ничего не корректирует; перед отчётом обновляет обогащённый архив (как --tune-enrich)")
 	auditReport := flag.String("audit-report", "AUDIT.md", "путь к файлу отчёта аудита (markdown)")
 	auditDays := flag.Int("audit-days", 180, "глубина аудита в днях (по умолчанию 180 — полгода)")
 	auditTopN := flag.Int("audit-top", 100, "сколько наиболее ликвидных бумаг участвует в аудите")
@@ -494,6 +581,130 @@ func main() {
 	// так как сам скачивает данные, синтезирует сделки и обучает обе нейросети.
 	if *auditFlag {
 		os.Exit(runAudit(*auditReport, *auditDays, *auditTopN, *auditInterval))
+	}
+
+	// Обогащение истории сделок снимками контекста (система самонастройки, этап 1):
+	// автономный режим без брокера — читает data/<аккаунт>/ГГГГ/ММ/ДД.json,
+	// восстанавливает контекст старых сделок по 1-минутным raw-барам и пишет
+	// обогащённый архив в data/<аккаунт>/tune/enriched/… (исходники не меняются).
+	if *tuneEnrich {
+		rawRoot := "ai_strategy_data/raw"
+		st, err := tunehist.Enrich(*dataDir, rawRoot, log.Printf)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tune-enrich: %v\n", err)
+			os.Exit(1)
+		}
+		log.Printf("[tune-enrich] файлов %d, сделок %d: со снимком %d, восстановлено %d, без контекста %d (архив: %s/tune/enriched)",
+			st.Files, st.Trades, st.Snapshotted, st.Restored, st.NoContext, *dataDir)
+		return
+	}
+
+	// Отчёт атрибуции сделок (система самонастройки, этап 2): разбирает каждую
+	// закрытую сделку по снимку контекста входа, ставит диагноз одной из категорий
+	// («рано»/«поздно»/«не нужен»/«типер»/«смена режима») и проверяет воспроизведение
+	// известных эффектов. Ничего не корректирует — только группирует и печатает.
+	if *tuneReport {
+		rawRoot := "ai_strategy_data/raw"
+		if st, err := tunehist.Enrich(*dataDir, rawRoot, log.Printf); err != nil {
+			fmt.Fprintf(os.Stderr, "tune-report: обогащение не удалось: %v\n", err)
+			os.Exit(1)
+		} else {
+			log.Printf("[tune-report] обогащение: файлов %d, сделок %d, восстановлено %d, без контекста %d",
+				st.Files, st.Trades, st.Restored, st.NoContext)
+		}
+		all, err := tune.LoadEnriched(*dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tune-report: %v\n", err)
+			os.Exit(1)
+		}
+		tune.Report(all, os.Stdout)
+		return
+	}
+
+	// Оффлайн-реплей адаптера (система самонастройки, этап 3): прокручивает
+	// историю по дням, в каждый день адаптер видит только сделки, закрытые ранее,
+	// строит таблицы политик и фильтрует входы дня. Сравнение с замороженным
+	// прогоном дефолтов (net P/L, PF, DD, Sharpe, число сделок) + walk-forward
+	// по фолдам. Вердикт: адаптер включается в бой только если на реплее его
+	// корректировки улучшали результат; иначе остаётся в наблюдении.
+	if *tuneReplay {
+		all, err := tune.LoadEnriched(*dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tune-replay: %v\n", err)
+			os.Exit(1)
+		}
+		res := tune.Replay(all, 4, tune.DefaultBootstrap)
+		tune.PrintReplay(res, os.Stdout)
+		// Артефакт bootstrap: стартовая таблица по ВСЕЙ истории (предложение,
+		// движку не применяется — включение таблиц решает этап 4 с его окнами
+		// наблюдения и самоокупаемостью).
+		tablePath := filepath.Join(*dataDir, "tune", "tune-config.json")
+		tbl := tune.BuildTable(all, tune.DefaultBootstrap)
+		if err := tbl.SaveJSON(tablePath); err != nil {
+			log.Printf("[tune-replay] таблица не сохранена: %v", err)
+		} else {
+			log.Printf("[tune-replay] начальная таблица: %s (%d ячеек, %d осей, статус %s)", tablePath, len(tbl.Cells), len(tbl.Axes), tbl.Status)
+		}
+		return
+	}
+
+	// Валидация режима самонастройки (этап 4): off | observe | apply.
+	if *autoTune != tune.ModeOff && *autoTune != tune.ModeObserve && *autoTune != tune.ModeApply {
+		fmt.Fprintf(os.Stderr, "недопустимый --auto-tune %q: доступно off|observe|apply\n", *autoTune)
+		os.Exit(2)
+	}
+
+	// Ночной автоподбор контура 2 (система самонастройки, этап 5) — ручной запуск:
+	// координатный спуск по глобальным порогам на свежих сделках, walk-forward гейт,
+	// дифф кандидата против текущего профиля. Фоновый запуск делает та же функция
+	// из живого движка (--auto-tune=apply, ночное окно МСК).
+	if *tuneNight {
+		if st, err := tunehist.Enrich(*dataDir, "ai_strategy_data/raw", log.Printf); err != nil {
+			fmt.Fprintf(os.Stderr, "tune-night: обогащение не удалось: %v\n", err)
+			os.Exit(1)
+		} else {
+			log.Printf("[tune-night] обогащение: файлов %d, сделок %d, восстановлено %d", st.Files, st.Trades, st.Restored)
+		}
+		all, err := tune.LoadEnriched(*dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tune-night: %v\n", err)
+			os.Exit(1)
+		}
+		bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
+		cand := tune.NightSweep(all, bases, tune.DefaultSweepGrid, 3)
+		fmt.Printf("═══ НОЧНОЙ АВТОПОДБОР (контур 2) ═══\nсделок %d, окон walk-forward %d\n", len(all), len(cand.Folds))
+		for i, f := range cand.Folds {
+			fmt.Printf("  OOS-окно %d %s…%s: base P/L %+.0f₽ PF %.2f | кандидат P/L %+.0f₽ PF %.2f | Δ %+.0f₽\n",
+				i+1, f.TestFrom, f.TestTo, f.Base.PnL, f.Base.PF, f.Adapt.PnL, f.Adapt.PF, f.Adapt.PnL-f.Base.PnL)
+		}
+		fmt.Printf("Кандидат: %s\n", cand.String(bases))
+		if cand.WFOk {
+			fmt.Println("ВЕРДИКТ: walk-forward пройден — кандидат может ехать на канарейку (перезапуск движка с --auto-tune=apply, кандидат будет предложен ночью автоматически; или взять профиль вручную из этого диффа)")
+		} else {
+			fmt.Println("ВЕРДИКТ: конфиг НЕ применяется — худшее OOS-окно отрицательное (программное условие раздела 2 ТЗ)")
+		}
+		return
+	}
+
+	// Еженедельная сводка метанаблюдателя (система самонастройки, этап 7):
+	// какие ячейки контекста улучшились/ухудшились неделя-к-неделе, какие
+	// параметры система меняла (из param_journal.jsonl) и окупились ли
+	// изменения (вклад корректировок против дефолтов). Бесстатен: источники —
+	// enriched-архив и журнал.
+	if *tuneMeta {
+		all, err := tune.LoadEnriched(*dataDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "tune-meta: %v\n", err)
+			os.Exit(1)
+		}
+		bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
+		tbl, _ := tune.LoadTable(filepath.Join(*dataDir, "tune", "tune-live.json"))
+		if tbl == nil {
+			tbl = &tune.LiveTable{Cells: map[string]*tune.CellState{}, Axes: map[string]*tune.CellState{}}
+		}
+		rep := tune.MetaObserve(all, bases, tbl, filepath.Join(*dataDir, "tune", "param_journal.jsonl"), time.Now())
+		tune.PrintMeta(rep, os.Stdout)
+		return
 	}
 
 	// Защита от случайного боевого контура: --live без явного подтверждения запрещён.
@@ -1117,6 +1328,21 @@ func main() {
 			eng.SetAdaptive(ad)
 			eng.SetModel(an)
 			eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
+			// Провайдер самонастройки создаётся ВСЕГДА (и в off — инертен):
+			// страница /auto-tune дашборда им управляет без рестарта, режим
+			// переключается на горячую (SetMode), статистика копится с нуля.
+			if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
+				log.Printf("[auto-tune] провайдер не создан: %v — пороги движка остаются флаговыми", terr)
+			} else {
+				bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
+				tp.SetBases(bases)
+				eng.SetParamProvider(tp)
+				defer tp.Close()
+				go tuneNightLoop(ctx, *dataDir, tp, bases)
+				if *autoTune != tune.ModeOff {
+					log.Printf("[auto-tune] контур самонастройки в режиме %s (таблица data/tune/tune-live.json, журнал data/tune/param_journal.jsonl; управление — /auto-tune)", *autoTune)
+				}
+			}
 			if pf != nil {
 				eng.SetDepositBase(pf.GetDeposit())
 			}
@@ -1178,6 +1404,24 @@ func main() {
 		if eng != nil {
 			eng.SetOnClosed(d.publishTrade)
 		}
+		// Страница /auto-tune: управление контуром самонастройки из интерфейса.
+		// Провайдер берётся из движка (--trade); без движка создаётся отдельный
+		// экземпляр над тем же tune-live.json — страница остаётся полностью
+		// рабочей (офлайн-инструменты + горячее переключение режима для
+		// следующего запуска движка).
+		if eng != nil && eng.tuneP != nil {
+			if tp, ok := eng.tuneP.(*tune.LiveProvider); ok {
+				d.SetTune(tp, *dataDir, tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover})
+			}
+		} else {
+			if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
+				log.Printf("[auto-tune] провайдер дашборда не создан: %v", terr)
+			} else {
+				tp.SetBases(tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover})
+				d.SetTune(tp, *dataDir, tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover})
+				defer tp.Close()
+			}
+		}
 		// Персистентность дашборда: восстанавливаем снапшот (котировки/баллы/индикаторы)
 		// из прошлого запуска, чтобы карта была заполнена сразу, до первого цикла.
 		d.SetSnapshotPath(snapPath)
@@ -1199,6 +1443,19 @@ func main() {
 		eng.SetAdaptive(ad)
 		eng.SetModel(an)
 		eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
+		// Провайдер самонастройки создаётся ВСЕГДА (см. комментарий в web-ветке).
+		if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
+			log.Printf("[auto-tune] провайдер не создан: %v — пороги движка остаются флаговыми", terr)
+		} else {
+			bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
+			tp.SetBases(bases)
+			eng.SetParamProvider(tp)
+			defer tp.Close()
+			go tuneNightLoop(ctx, *dataDir, tp, bases)
+			if *autoTune != tune.ModeOff {
+				log.Printf("[auto-tune] контур самонастройки в режиме %s (таблица data/tune/tune-live.json, журнал data/tune/param_journal.jsonl; управление — /auto-tune)", *autoTune)
+			}
+		}
 		if pf != nil {
 			eng.SetDepositBase(pf.GetDeposit())
 		}

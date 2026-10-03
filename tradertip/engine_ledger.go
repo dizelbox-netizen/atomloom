@@ -13,6 +13,7 @@ import (
 	"tradertip/internal/model"
 	"tradertip/internal/risk"
 	"tradertip/internal/trades"
+	"tradertip/internal/tune"
 )
 
 type ledgerPos struct {
@@ -41,6 +42,13 @@ type ledgerPos struct {
 	// сколько циклов гейты блокировали вход — модель учится, при каком «горячем»
 	// контексте сетап был убыточным (IRKT 01.10: 3 отклонения пика перед входом).
 	entryGatePeak, entryGateKnife, entryGateWall int
+	// Контекст рынка на момент входа (атрибуция, этап самонастройки): ликвидность
+	// ленты ₽/мин и рыночная широта [0..1]. entryBreadthOK отличает «широты не было»
+	// (0 бумаг с данными) от честной широты 0.
+	entryTurnover  float64
+	entryBreadth   float64
+	entryBreadthOK bool
+	entryTuneVer   string // версия активного профиля самонастройки НА МОМЕНТ ВХОДА
 	// entryCaptured — карточка входа зафиксирована через setEntry (покупка/продажа
 	// прошла applyFill). Позиции, принятые от брокера через reconcile, setEntry не
 	// проходят, и при закрытии поля до-заполняются последним состоянием цикла.
@@ -255,6 +263,30 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				log.Printf("[engine] сохранение сделки %s: %v", closed.Ticker, err)
 			}
 		}
+		// Самоокупаемость (этап 6): каждая закрытая сделка идёт в роллинг-метрики
+		// (окно 20 торговых дней: P/L, PF, Sharpe, DD, R) — при потере
+		// самоокупаемости контур сам спускается в observe и откатывает пакет.
+		if e.tuneP != nil {
+			e.tuneP.Report(t, closed.PnL, closed.RMultiple)
+		}
+		// Контур самонастройки (этап 4): исход сделки учитывается бандитом ячеек
+		// контекста (--auto-tune observe|apply). Только сделки с ЖИВЫМ снимком
+		// контекста входа (setEntry): восстановленные постфактум (raw-replay) и
+		// принятые от брокера ("") в обучение не идут — не выдумывать данные.
+		if e.tuneP != nil && closed.ContextSource == "snapshot" {
+			if et, perr := time.Parse(time.RFC3339, closed.EntryTime); perr == nil {
+				ctx := tune.EntryCtx{
+					Hour:     et.In(risk.MSK).Hour(),
+					Regime:   closed.Regime,
+					Turnover: closed.EntryTurnover,
+					Vol:      closed.Vol,
+					Score:    closed.Score,
+					RVOL:     closed.EntryRvol,
+				}
+				out := tune.Outcome{TradeID: closed.ID, PnL: closed.PnL, Win: closed.Win}
+				e.tuneP.Observe(ctx, out, t)
+			}
+		}
 		if e.model != nil {
 			e.model.Learn(*closed, e.modelFeatures(*closed))
 		}
@@ -315,8 +347,21 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 	// отклонение старше окна) пишутся нулями — иначе сделка выглядела бы
 	// «горячей» задним числом (SIBN 02.10: entryGatePeak=3 при холодном
 	// контексте), и модель училась на ложном признаке.
+	e.gateMu.RLock()
 	if gc := e.gateCtx[ticker]; gc != nil && !gc.last.IsZero() && t.Sub(gc.last) <= e.gateWindow() {
 		lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall = gc.peak, gc.knife, gc.wall
+	}
+	e.gateMu.RUnlock()
+	// Контекст рынка на входе: ликвидность ленты тикера и широта рынка последнего
+	// цикла (снимок для атрибуции сделок, этап самонастройки).
+	lp.entryTurnover = e.prevTurnover[ticker]
+	if e.prevBreadthOK {
+		lp.entryBreadth, lp.entryBreadthOK = e.prevBreadth, true
+	}
+	// Версия профиля самонастройки на момент входа (ретроспектива: «сделка была
+	// на старых параметрах, они уже исправлены»); observe-режим помечает "observe".
+	if e.tuneP != nil {
+		lp.entryTuneVer = e.tuneP.Version()
 	}
 	lp.entryCaptured = true
 }
@@ -438,9 +483,19 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
 		EntryGatePeak: lp.entryGatePeak, EntryGateKnife: lp.entryGateKnife, EntryGateWall: lp.entryGateWall,
 		EntryStrats: lp.entryStrats,
-		Strategy:    lp.entryStrat,
-		Win:         pnl >= 0,
-		IsShort:     isShort,
+		// Контекст рынка на входе (атрибуция). Источник — честный: "snapshot" только
+		// для позиций, открытых движком (карточка зафиксирована setEntry в момент
+		// входа). Позициям от брокера (reconcile) turnover/breadth НЕ до-заполняются
+		// последним состоянием цикла — это состояние закрытия, а не входа; такие
+		// сделки остаются без контекста (ContextSource "") и в обучение самонастройки
+		// не идут (ограничение «не выдумывать данные»).
+		EntryTurnover:  lp.entryTurnover,
+		EntryBreadth:   lp.entryBreadth,
+		ContextSource:  snapshotSource(lp.entryCaptured),
+		ProfileVersion: lp.entryTuneVer,
+		Strategy:       lp.entryStrat,
+		Win:            pnl >= 0,
+		IsShort:        isShort,
 		// Выход искажён ошибками брокера, если по тикеру к моменту закрытия брокер уже
 		// отклонял защитные/выходные продажи (protectStreak>0 — backoff не сброшен после
 		// успеха) или выход шёл рыночной эскалацией после серии отказов. Такие исходы не
@@ -449,6 +504,16 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 			strings.Contains(reason, "застревание выхода") ||
 			strings.Contains(reason, "рыночная продажа после"),
 	}
+}
+
+// snapshotSource — происхождение снимка контекста сделки: карточка зафиксирована
+// setEntry в момент входа → "snapshot"; иначе пусто (без контекста).
+
+func snapshotSource(captured bool) string {
+	if captured {
+		return "snapshot"
+	}
+	return ""
 }
 
 // rMultiple считает результат сделки в единицах начального риска R (Van Tharp):
@@ -475,6 +540,8 @@ func (lp *ledgerPos) resetPos() {
 	lp.entryStrats, lp.entryStrat = nil, ""
 	lp.entryRvol, lp.entryDrop, lp.entryTrendOK, lp.entryHTFOK, lp.entryHTFDown = 0, 0, false, false, false
 	lp.entryGatePeak, lp.entryGateKnife, lp.entryGateWall = 0, 0, 0
+	lp.entryTurnover, lp.entryBreadth, lp.entryBreadthOK = 0, 0, false
+	lp.entryTuneVer = ""
 	lp.entryCaptured = false
 }
 

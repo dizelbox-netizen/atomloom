@@ -18,6 +18,7 @@ import (
 	"tradertip/internal/model"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
+	"tradertip/internal/tune"
 )
 
 // historyRanges — набор горизонтов для всплывающего графика и рекомендации
@@ -129,6 +130,14 @@ type dashboard struct {
 	// ai — ИИ-модуль (Блоки 4/5): рекомендации и страница отчёта /ai-strategy
 	// (nil, если модуль выключен флагом --ai-strategy).
 	ai *aistrat.AIStrategy
+
+	// tune — провайдер контура самонастройки (страница /auto-tune; nil —
+	// страница работает в офлайн-режиме над файлами данных). tuneDataDir —
+	// корень data/ (enriched-архив, tune-live.json, журнал); tuneBases —
+	// флаговые дефолты движка (база офлайн-инструментов).
+	tune        *tune.LiveProvider
+	tuneDataDir string
+	tuneBases   tune.Bases
 
 	// chartCacheMu / chartCache / chartRefreshing — кэш ГОТОВЫХ aiTickerForecast для блока
 	// «Рынок · подготовка заявок» (/api/ai-strategy/forecasts) со stale-while-revalidate:
@@ -366,6 +375,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/docs", d.docsHandler)
 	mux.HandleFunc("/ai-strategy", d.aiStrategyPageHandler)
 	mux.HandleFunc("/ai-forecast", d.aiForecastPageHandler)
+	mux.HandleFunc("/auto-tune", d.autoTunePageHandler)
 	// Статика: Bootstrap-ассеты и пользовательский CSS (отдаются с /assets/...).
 	sub, err := fs.Sub(assetsFS, "webui/assets")
 	if err == nil {
@@ -383,6 +393,17 @@ func (d *dashboard) handler() http.Handler {
 		noStore(w)
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		b, err := assetsFS.ReadFile("webui/assets/ai_forecast.js")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(b)
+	})
+	// JS страницы /auto-tune — тоже без кэша (правки должны доходить без ?v=-бампов).
+	mux.HandleFunc("/assets/auto_tune.js", func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		b, err := assetsFS.ReadFile("webui/assets/auto_tune.js")
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -410,6 +431,16 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
 	mux.HandleFunc("/api/orders/clear", d.apiOrderClearHandler)
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
+	// Контур самонастройки (страница /auto-tune).
+	mux.HandleFunc("/api/tune/state", d.apiTuneStateHandler)
+	mux.HandleFunc("/api/tune/mode", d.apiTuneModeHandler)
+	mux.HandleFunc("/api/tune/rollback", d.apiTuneRollbackHandler)
+	mux.HandleFunc("/api/tune/enrich", d.apiTuneEnrichHandler)
+	mux.HandleFunc("/api/tune/report", d.apiTuneReportHandler)
+	mux.HandleFunc("/api/tune/replay", d.apiTuneReplayHandler)
+	mux.HandleFunc("/api/tune/night", d.apiTuneNightHandler)
+	mux.HandleFunc("/api/tune/meta", d.apiTuneMetaHandler)
+	mux.HandleFunc("/api/tune/journal", d.apiTuneJournalHandler)
 	mux.HandleFunc("/api/startup", d.apiStartupHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
 	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)    // пачка прогнозов графика (блок рынка)

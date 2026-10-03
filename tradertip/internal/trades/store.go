@@ -56,6 +56,21 @@ type Trade struct {
 	EntryGatePeak  int `json:"entryGatePeak,omitempty"`  // страж «пика» (покупка вершины)
 	EntryGateKnife int `json:"entryGateKnife,omitempty"` // стражи «ножа» (падение/разогрев)
 	EntryGateWall  int `json:"entryGateWall,omitempty"`  // прочие защиты (боковик/широта/композит/RVOL/…)
+	// Контекст рынка на момент ВХОДА для атрибуции сделок (система самонастройки,
+	// этап 1): ликвидность ленты и рыночная широта. Ноль = признак не зафиксирован
+	// (старые сделки или вход без данных) — интерпретируется вместе с ContextSource.
+	EntryTurnover float64 `json:"entryTurnover,omitempty"` // медианный оборот ленты тикера, ₽/мин (q.TurnoverPM)
+	EntryBreadth  float64 `json:"entryBreadth,omitempty"`  // рыночная широта [0..1]: доля бумаг списка выше своего тренда
+	// ContextSource — происхождение снимка контекста: "snapshot" — зафиксирован
+	// движком в момент входа (setEntry); "raw-replay" — восстановлен постфактум
+	// по 1-минутным raw-барам (tunehist.Enrich); пусто — снимка нет, сделка
+	// исключается из обучения самонастройки (ограничение «не выдумывать данные»).
+	ContextSource string `json:"contextSource,omitempty"`
+	// ProfileVersion — версия активного профиля параметров на момент входа
+	// (контур самонастройки, этапы 4+; до их включения пусто). Поле резервируется,
+	// чтобы ретроспектива сделок сразу несла привязку к версии профиля: «сделка
+	// была на старых параметрах, они уже исправлены».
+	ProfileVersion string `json:"profileVersion,omitempty"`
 	// EntryStrats — сила каждой стратегии набора на момент ВХОДА (вход модели),
 	// порядок strategy.defaultOrder. EntryStrategy — имя сильнейшей сработавшей
 	// стратегии на входе (для аналитики по стратегиям).

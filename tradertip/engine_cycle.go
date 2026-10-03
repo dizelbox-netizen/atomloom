@@ -148,6 +148,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	// Запоминаем признаки рынка по бумагам последнего цикла — для сделок, открытых
 	// в этом цикле (индикаторы на момент входа идут в запись сделки для самообучения).
 	e.mu.Lock()
+	// Широта рынка последнего цикла — снимок контекста сделки (атрибуция): та же
+	// метрика, что в risk-офф фильтре широты (decide: доля бумаг с индикаторами
+	// выше своего тренда), но считается КАЖДЫЙ цикл независимо от включённости
+	// фильтра — иначе в сделках был бы контекст только при cfg.BreadthMin > 0.
+	var brUp, brTot int
 	for _, q := range quotes {
 		e.prevRegime[q.Ticker] = q.Regime
 		e.prevInd[q.Ticker] = append([]float64(nil), q.Indicators...)
@@ -160,9 +165,20 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		e.prevTrendOK[q.Ticker] = q.TrendOK
 		e.prevHTFOK[q.Ticker] = q.HTFOK
 		e.prevHTFDown[q.Ticker] = q.HTFDown
+		e.prevTurnover[q.Ticker] = q.TurnoverPM
+		if len(q.Indicators) > 0 {
+			brTot++
+			if q.TrendOK && !q.TrendDown {
+				brUp++
+			}
+		}
 		if q.Price > 0 && !q.SanityBad {
 			e.prevPrice[q.Ticker] = q.Price // последняя известная ВАЛИДНАЯ цена (фантомные не запоминаем)
 		}
+	}
+	if brTot > 0 {
+		e.prevBreadth = float64(brUp) / float64(brTot)
+		e.prevBreadthOK = true
 	}
 	e.mu.Unlock()
 
@@ -399,7 +415,12 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		}
 		e.mu.Unlock()
 	}
-	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk, e.gateCtx)
+	// gateMu: decide() пишет в карту контекста защитных отклонений (gateRec),
+	// а web-дашборд читает её снимок (applyModelToQuotes → snapshotGateCtx).
+	// Держим замок на весь decide — запись в карту атомарна относительно снимка.
+	e.gateMu.Lock()
+	acts := decide(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk, e.gateCtx, e.tuneP)
+	e.gateMu.Unlock()
 	// Ребаланс-гистерезис: не подрезаем позицию, которую САМИ только что наращивали
 	// (VSEH 01.10: докупка 1043 шт, через 40 секунд собственный ребаланс срезал
 	// 455 — чистый churn на издержках; сетапу нужна пауза, чтобы проявиться).
@@ -1587,6 +1608,9 @@ func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
 	if e.model == nil || !e.model.Enabled() {
 		return
 	}
+	// Снимок контекста защитных отклонений: карту пишет торговый цикл (decide),
+	// читать её напрямую из этой горутины нельзя (fatal concurrent map read/write).
+	gateSnap := e.snapshotGateCtx()
 	for i := range quotes {
 		q := &quotes[i]
 		if q.Error != "" || q.Price <= 0 {
@@ -1604,9 +1628,9 @@ func (e *Engine) applyModelToQuotes(quotes []Quote, now time.Time) {
 			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
 			// Контекст защитных отклонений — тот же, что фиксируется в сделке
 			// (с проверкой окна: протухшие счётчики дают 0, как в вето gateHot).
-			GatePeak:  gateCtxFloat(e.gateCtx, q.Ticker, "peak", now, e.gateWindow()),
-			GateKnife: gateCtxFloat(e.gateCtx, q.Ticker, "knife", now, e.gateWindow()),
-			GateWall:  gateCtxFloat(e.gateCtx, q.Ticker, "wall", now, e.gateWindow()),
+			GatePeak:  gateCtxFloat(gateSnap, q.Ticker, "peak", now, e.gateWindow()),
+			GateKnife: gateCtxFloat(gateSnap, q.Ticker, "knife", now, e.gateWindow()),
+			GateWall:  gateCtxFloat(gateSnap, q.Ticker, "wall", now, e.gateWindow()),
 			// Сила каждой стратегии — сеть учится, какие стратегии прибыльны.
 			Strats: q.Strats,
 		}

@@ -14,6 +14,7 @@ import (
 	"tradertip/internal/model"
 	"tradertip/internal/risk"
 	"tradertip/internal/trades"
+	"tradertip/internal/tune"
 )
 
 // debugEnabled — выводить подробный отладочный лог (флаг --debug): попытки создания
@@ -731,6 +732,13 @@ type Engine struct {
 	prevHTFOK   map[string]bool    // тикер → старший ТФ восходящий
 	prevHTFDown map[string]bool    // тикер → старший ТФ нисходящий
 	prevPrice   map[string]float64 // тикер → последняя известная рыночная цена (fallback при оценке позиций)
+	// Контекст рынка для снимка сделки (атрибуция, этап самонастройки): широта рынка
+	// — та же метрика, что в risk-офф фильтре широты (доля бумаг с данными выше своего
+	// тренда), но считается КАЖДЫЙ цикл независимо от включённости фильтра; и медианный
+	// оборот ленты тикера ₽/мин (q.TurnoverPM). Фиксируются в сделке при открытии.
+	prevBreadth   float64            // широта рынка последнего цикла [0..1]
+	prevBreadthOK bool               // широта посчитана (в цикле были бумаги с индикаторами)
+	prevTurnover  map[string]float64 // тикер → медианный оборот ленты ₽/мин последнего цикла
 	// sanityFails — тикер → сколько ЦИКЛОВ ПОДРЯД котировка признана «фантомной»
 	// (гэп больше QuoteJumpPct от последней валидной цены). После QuoteJumpAdaptCycles
 	// циклов новый уровень принимается (сплит/реальный гэп) — см. sanityQuotes.
@@ -755,9 +763,11 @@ type Engine struct {
 	aiStop   map[string]float64 // тикер → собственный стоп ИИ-модуля на входе (для --ai-entry-stop)
 	prevRev  map[string]bool    // тикер → вход последнего цикла был через реверс «ИИ-прогноз» (метки сигналов)
 
-	sigTr   *SignalTracker         // forward-метрики качества сигналов (nil → выключен)
-	scaled  map[string]bool        // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
-	winPeak map[string]float64     // тикер → пик цены после взятия «на контроль» (>0 = позиция ведётся)
+	sigTr   *SignalTracker     // forward-метрики качества сигналов (nil → выключен)
+	tuneP   tune.ParamProvider // провайдер обучаемых порогов (контур самонастройки; nil → off)
+	scaled  map[string]bool    // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
+	winPeak map[string]float64 // тикер → пик цены после взятия «на контроль» (>0 = позиция ведётся)
+	gateMu  sync.RWMutex
 	gateCtx map[string]*gateCounts // тикер → контекст защитных отклонений входов (окно 10 мин)
 
 	ad       *adaptive          // адаптивная обратная связь (рефлексия), nil → выключена
@@ -769,6 +779,22 @@ type Engine struct {
 	sessionOpen func() bool
 
 	statePath string // файл персистентности состояния движка ("", если выключено)
+}
+
+// snapshotGateCtx — копия карты контекста защитных отклонений для ЧТЕНИЯ из
+// другой горутины: торговой цикл пишет в карту (decide → gateRec), а web-дашборд
+// применяет модель к котировкам (applyModelToQuotes → gateCtxFloat). Без копии —
+// фатальный concurrent map read and map write (было 03.10.2026, AFLT/FLOT).
+// Счётчики копируются по значению — снапшот консистентен на момент снимка.
+func (e *Engine) snapshotGateCtx() map[string]*gateCounts {
+	e.gateMu.RLock()
+	defer e.gateMu.RUnlock()
+	out := make(map[string]*gateCounts, len(e.gateCtx))
+	for k, v := range e.gateCtx {
+		cp := *v
+		out[k] = &cp
+	}
+	return out
 }
 
 // gateCtxFloat — счётчик контекста защитных отклонений тикера как признак модели
@@ -844,6 +870,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		prevHTFOK:     map[string]bool{},
 		prevHTFDown:   map[string]bool{},
 		prevPrice:     map[string]float64{},
+		prevTurnover:  map[string]float64{},
 		sanityFails:   map[string]int{},
 		scaled:        map[string]bool{},
 		winPeak:       map[string]float64{},
@@ -854,6 +881,12 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 
 // SetSignalTracker подключает накопитель forward-метрик сигналов (nil — выключен)
 // и переносит в него параметры точности/горизонта из конфигурации движка
+// SetParamProvider подключает провайдер обучаемых порогов (контур самонастройки,
+// этап 4: --auto-tune observe|apply). nil — отключён (--auto-tune=off).
+func (e *Engine) SetParamProvider(p tune.ParamProvider) {
+	e.tuneP = p
+}
+
 func (e *Engine) SetSignalTracker(t *SignalTracker) {
 	e.sigTr = t
 	if t == nil {

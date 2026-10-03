@@ -928,3 +928,77 @@ func TestReconcileEntryTimeTakesFirstJournalBuy(t *testing.T) {
 		t.Fatalf("время входа должно браться по ПЕРВОЙ покупке (%v), got %v", open, got)
 	}
 }
+
+// TestEntryMarketContextSnapshot — снимок контекста рынка на входе (атрибуция,
+// этап самонастройки): оборот ленты и широта рынка фиксируются в сделке из
+// состояния цикла НА МОМЕНТ ОТКРЫТИЯ, а не закрытия; источник снимка — "snapshot".
+
+func TestEntryMarketContextSnapshot(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+
+	// Цикл покупки: широта 62% (посчитана), оборот SBER 350k ₽/мин.
+	eng.mu.Lock()
+	eng.prevBreadth, eng.prevBreadthOK = 0.62, true
+	eng.prevTurnover["SBER"] = 350000
+	eng.mu.Unlock()
+	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now(), false)
+
+	// К закрытию рынок изменился — в сделке должен остаться входной контекст.
+	eng.mu.Lock()
+	eng.prevBreadth, eng.prevBreadthOK = 0.1, true
+	eng.prevTurnover["SBER"] = 1000
+	eng.mu.Unlock()
+	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", "", nil, time.Now(), false)
+
+	all, err := sts.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ожидали одну сделку, got %v (%v)", all, err)
+	}
+	tr := all[0]
+	if tr.EntryTurnover != 350000 {
+		t.Fatalf("EntryTurnover = %v, ожидали 350000 (снимок ВХОДА)", tr.EntryTurnover)
+	}
+	if tr.EntryBreadth != 0.62 {
+		t.Fatalf("EntryBreadth = %v, ожидали 0.62 (снимок ВХОДА)", tr.EntryBreadth)
+	}
+	if tr.ContextSource != "snapshot" {
+		t.Fatalf("ContextSource = %q, ожидали \"snapshot\"", tr.ContextSource)
+	}
+}
+
+// TestReconcileTradeHasNoContext — позиция, принятая от брокера (setEntry не
+// вызывался), НЕ получает оборот/широту последнего цикла: это состояние
+// ЗАКРЫТИЯ, а не входа — такие сделки честно остаются без контекста
+// (ContextSource "") и в обучение самонастройки не идут.
+
+func TestReconcileTradeHasNoContext(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	sts, err := trades.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetTrades(sts)
+	eng.mu.Lock()
+	eng.prevBreadth, eng.prevBreadthOK = 0.9, true
+	eng.prevTurnover["SBER"] = 500000
+	eng.mu.Unlock()
+
+	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}})
+	eng.applyFill("SBER", false, 10, 110, 0, "выход", "", nil, time.Now(), false)
+	all, err := sts.All()
+	if err != nil || len(all) != 1 {
+		t.Fatalf("ожидали одну сделку, got %v (%v)", all, err)
+	}
+	tr := all[0]
+	if tr.ContextSource != "" || tr.EntryTurnover != 0 || tr.EntryBreadth != 0 {
+		t.Fatalf("принятая позиция не должна иметь контекста входа: source=%q turn=%v br=%v",
+			tr.ContextSource, tr.EntryTurnover, tr.EntryBreadth)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 	"tradertip/internal/strategy"
+	"tradertip/internal/tune"
 )
 
 // gateCtxWindow — окно контекста защитных отклонений (gateCounts) ПО УМОЛЧАНИЮ:
@@ -331,16 +332,35 @@ func capTrailByProfit(trail, gain float64) float64 {
 func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit float64,
 	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
 	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64,
-	gateCtx ...map[string]*gateCounts) []Action {
+	gateCtx map[string]*gateCounts, tuneP ...tune.ParamProvider) []Action {
+	// tuneP — провайдер обучаемых порогов (контур самонастройки, этап 4;
+	// nil при --auto-tune=off). tuneAdj возвращает активные пороги ячейки
+	// контекста входа (час МСК|режим|ликв|волат): базовые флаги + добавки
+	// бандита, и флаг запрета входа в ячейке. Замкнуто локально — decide не
+	// знает про Engine.
+	var tp tune.ParamProvider
+	if len(tuneP) > 0 {
+		tp = tuneP[0]
+	}
+	tuneAdj := func(q *Quote) (minScore, rvolMin, turnMin float64, forbidden bool) {
+		minScore, rvolMin, turnMin = cfg.MinEntryScore, cfg.RVOLMin, cfg.MinTurnover
+		if tp == nil {
+			return minScore, rvolMin, turnMin, false
+		}
+		th := tp.Active(tune.EntryCtx{
+			Hour:     now.In(time.FixedZone("MSK", 3*60*60)).Hour(),
+			Regime:   q.Regime,
+			Turnover: q.TurnoverPM,
+			Vol:      q.Volatility,
+		})
+		return cfg.MinEntryScore + th.MinScoreAdd, cfg.RVOLMin + th.RVOLAdd, cfg.MinTurnover * th.TurnMult, th.Forbidden
+	}
 
 	// Контекст защитных отклонений (необязательный, см. gateCounts): движок передаёт
 	// свою карту — отклонения гейтов копятся в decide() и (а) ветируют входы по
 	// ИИ-модулю при «горячем» контексте, (б) фиксируются в признаки входа сделки
 	// для самообучения модели. В тестах не передаётся — вето/запись неактивны.
-	var gctx map[string]*gateCounts
-	if len(gateCtx) > 0 {
-		gctx = gateCtx[0]
-	}
+	gctx := gateCtx
 	// Окно контекста защитных отклонений (--ai-gate-veto-window; 0/не задано — дефолт 10м).
 	vetoWin := cfg.GateVetoWindow
 	if vetoWin <= 0 {
@@ -863,12 +883,21 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Вход против «чёткого нисходящего» часового ТФ в мягком режиме h1-фильтра
 			// (пропущен с объёмным подтверждением): пониженный приоритет в ротации.
 			h1Soft := false
+			// Контур самонастройки (этап 4): активные пороги обучаемых параметров
+			// для ячейки контекста входа (час|режим|ликв|волат) + запрет ячейки.
+			// --auto-tune=off → провайдер nil, значения равны флаговым дефолтам.
+			adjScore, adjRvol, adjTurn, cellForb := tuneAdj(q)
+			if cellForb {
+				rec(q.Ticker, "wall") // контекст: wall
+				debugf("[auto-tune] лонг %s отклонён: ячейка контекста запрещена самонастройкой (час %02d МСК, режим %s)", q.Ticker, now.In(time.FixedZone("MSK", 3*60*60)).Hour(), q.Regime)
+				continue
+			}
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore). Для реверса порог заменяет
 			// собственный MinReturnPct фильтра + стоп под экстремумом.
-			if cfg.MinEntryScore > 0 && q.Score < cfg.MinEntryScore && !revL {
+			if cfg.MinEntryScore > 0 && q.Score < adjScore && !revL {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
+				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, adjScore)
 				continue
 			}
 			// «Конфликт-вето»: не входим, если хоть одна стратегия набора (ВКЛЮЧАЯ саму
@@ -964,9 +993,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// 163 тыс.). В бумагу с медианным оборотом ниже порога не входим вовсе:
 			// движение там диктует спред, наш ордер двигает цену. Гейт безусловный —
 			// реверсы/ai-early не байпасят (это вопрос ИСПОЛНЕНИЯ, не фона).
-			if cfg.MinTurnover > 0 && q.TurnoverPM < cfg.MinTurnover {
+			if cfg.MinTurnover > 0 && q.TurnoverPM < adjTurn {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[обороты] лонг %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, cfg.MinTurnover, q.RVOL)
+				debugf("[обороты] лонг %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, adjTurn, q.RVOL)
 				continue
 			}
 			// Трендовый фильтр новых входов: не покупаем, пока цена ниже долгой SMA
@@ -1029,14 +1058,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// следом за ростом), но НЕ «сухой» вход вовсе: ниже AIEarlyMinRvol ранний
 			// вход не открывается — вход без объёма в затухающий ход — сигнал слабости
 			// (VSEH 01.10: докупка через ai-early при RVOL 0.73 → через 5 минут −0.6%).
-			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin && !revL {
+			if cfg.RVOLMin > 0 && q.RVOL < adjRvol && !revL {
 				if aiEarly && cfg.AIEarlyMinRvol > 0 && q.RVOL < cfg.AIEarlyMinRvol {
 					debugf("[ai-early] лонг %s отклонён: RVOL=%.2f ниже минимального %.2f для раннего входа — нет объёма", q.Ticker, q.RVOL, cfg.AIEarlyMinRvol)
 					continue
 				}
 				if !aiEarly {
 					rec(q.Ticker, "wall") // контекст: wall
-					debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
+					debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, adjRvol)
 					continue
 				}
 			}
@@ -1179,11 +1208,18 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Вход против «чёткого восходящего» часового ТФ в мягком режиме h1-фильтра:
 			// пониженный приоритет в ротации (зеркало лонга).
 			h1SoftShort := false
+			// Контур самонастройки для шорта (зеркало лонга, этап 4).
+			adjScoreS, adjRvolS, adjTurnS, cellForbS := tuneAdj(q)
+			if cellForbS {
+				rec(q.Ticker, "wall") // контекст: wall
+				debugf("[auto-tune] шорт %s отклонён: ячейка контекста запрещена самонастройкой (час %02d МСК, режим %s)", q.Ticker, now.In(time.FixedZone("MSK", 3*60*60)).Hour(), q.Regime)
+				continue
+			}
 			// Порог силы сигнала для шорта: балл отрицательный — сила = |Score|.
 			// Для реверса порог заменяет собственный MinReturnPct фильтра + стоп над пиком.
-			if cfg.MinEntryScore > 0 && -q.Score < cfg.MinEntryScore && !revS {
+			if cfg.MinEntryScore > 0 && -q.Score < adjScoreS && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, cfg.MinEntryScore)
+				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, adjScoreS)
 				continue
 			}
 			// «Конфликт-вето» для шорта (зеркало лонга): не шортиро, если хоть одна
@@ -1244,9 +1280,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Пол абсолютной ликвидности ленты для шорта (зеркало лонга, NKNC 02.10):
 			// фантомный RVOL от нулевой базы и ордер, двигающий цену, — тот же риск.
-			if cfg.MinTurnover > 0 && q.TurnoverPM < cfg.MinTurnover {
+			if cfg.MinTurnover > 0 && q.TurnoverPM < adjTurnS {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[обороты] шорт %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, cfg.MinTurnover, q.RVOL)
+				debugf("[обороты] шорт %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, adjTurnS, q.RVOL)
 				continue
 			}
 			// Трендовый фильтр для шорта. Реверс-шорт — намеренный откат от пика,
@@ -1281,9 +1317,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				}
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
-			if cfg.RVOLMin > 0 && q.RVOL < cfg.RVOLMin && !revS {
+			if cfg.RVOLMin > 0 && q.RVOL < adjRvolS && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, cfg.RVOLMin)
+				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, adjRvolS)
 				continue
 			}
 			// Реверс-шорт (откат от пика) без объёма — «пик без покупателя»: отскока

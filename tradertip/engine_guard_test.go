@@ -24,7 +24,7 @@ func TestPanicStopLong(t *testing.T) {
 	// вход по 100, стоп далеко (90 = −10%), цена упала до 97.5 (−2.5%)
 	q := mkQuote("SBER", 97.5, 90, 0, strategy.Hold)
 	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""),
-		nil, mskTime(14, 0), map[string]float64{"SBER": 100}, nil, 0, nil)
+		nil, mskTime(14, 0), map[string]float64{"SBER": 100}, nil, 0, nil, nil, nil)
 	if len(acts) != 1 || acts[0].IsBuy || acts[0].Shares != 10 {
 		t.Fatalf("панический стоп должен продать всю позицию, получили %+v", acts)
 	}
@@ -38,7 +38,7 @@ func TestPanicStopShort(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, PanicStopPct: 0.02}
 	q := mkSellQuote("SBER", 102.5) // вход шорта по 100, цена 102.5 (+2.5%)
 	acts := decide(cfg, []Quote{q}, map[string]int{"SBER": -5}, 10000, 10000, constLot(""),
-		nil, mskTime(14, 0), map[string]float64{"SBER": 100}, nil, 0, nil)
+		nil, mskTime(14, 0), map[string]float64{"SBER": 100}, nil, 0, nil, nil, nil)
 	if len(acts) != 1 || !acts[0].IsBuy || !acts[0].Cover || acts[0].Shares != 5 {
 		t.Fatalf("панический стоп шорта должен выкупить позицию, получили %+v", acts)
 	}
@@ -52,7 +52,7 @@ func TestPanicStopNotTriggeredWithinBand(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, PanicStopPct: 0.02}
 	q := mkQuote("SBER", 99, 90, 0, strategy.Hold) // −1% — внутри полосы
 	if acts := decide(cfg, []Quote{q}, map[string]int{"SBER": 10}, 10000, 10000, constLot(""),
-		nil, mskTime(14, 0), map[string]float64{"SBER": 100}, nil, 0, nil); len(acts) != 0 {
+		nil, mskTime(14, 0), map[string]float64{"SBER": 100}, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("убыток в пределах полосы не должен триггерить панический стоп, получили %+v", acts)
 	}
 }
@@ -64,17 +64,17 @@ func TestMorningGateBlocksEntries(t *testing.T) {
 	buy := mkQuote("SBER", 100, 95, 110, strategy.Buy)
 
 	if acts := decide(cfg, []Quote{buy}, map[string]int{}, 10000, 10000, constLot(""),
-		nil, mskTime(10, 15), nil, nil, 0, nil); len(acts) != 0 {
+		nil, mskTime(10, 15), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("вход в 10:15 должен быть заблокирован утренним гейтом, получили %+v", acts)
 	}
 	if acts := decide(cfg, []Quote{buy}, map[string]int{}, 10000, 10000, constLot(""),
-		nil, mskTime(11, 5), nil, nil, 0, nil); len(acts) != 1 || !acts[0].IsBuy {
+		nil, mskTime(11, 5), nil, nil, 0, nil, nil, nil); len(acts) != 1 || !acts[0].IsBuy {
 		t.Fatalf("вход в 11:05 должен пройти, получили %+v", acts)
 	}
 	// шорт тоже гейтится
 	sell := mkSellQuote("SBER", 100)
 	if acts := decide(cfg, []Quote{sell}, map[string]int{}, 10000, 10000, constLot(""),
-		nil, mskTime(10, 15), nil, nil, 0, nil); len(acts) != 0 {
+		nil, mskTime(10, 15), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("шорт в 10:15 должен быть заблокирован утренним гейтом, получили %+v", acts)
 	}
 }
@@ -84,12 +84,12 @@ func TestMinEntryPriceBlocksPennyEntries(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, MinEntryPrice: 1.0}
 	penny := mkQuote("TGKA", 0.005, 0.0045, 0.006, strategy.Buy)
 	if acts := decide(cfg, []Quote{penny}, map[string]int{}, 10000, 10000, constLot(""),
-		nil, mskTime(14, 0), nil, nil, 0, nil); len(acts) != 0 {
+		nil, mskTime(14, 0), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("вход в копеечную бумагу должен быть заблокирован, получили %+v", acts)
 	}
 	normal := mkQuote("SBER", 100, 95, 110, strategy.Buy)
 	if acts := decide(cfg, []Quote{normal}, map[string]int{}, 10000, 10000, constLot(""),
-		nil, mskTime(14, 0), nil, nil, 0, nil); len(acts) != 1 {
+		nil, mskTime(14, 0), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
 		t.Fatalf("вход в обычную бумагу должен пройти, получили %+v", acts)
 	}
 }
@@ -100,7 +100,7 @@ func TestSanityBadBlocksEntries(t *testing.T) {
 	buy := mkQuote("KMAZ", 0.1, 0.05, 0.12, strategy.Buy)
 	buy.SanityBad = true
 	if acts := decide(cfg, []Quote{buy}, map[string]int{}, 10000, 10000, constLot(""),
-		nil, mskTime(14, 0), nil, nil, 0, nil); len(acts) != 0 {
+		nil, mskTime(14, 0), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("вход по фантомной котировке должен быть заблокирован, получили %+v", acts)
 	}
 }
