@@ -59,6 +59,13 @@ func TestDegradationFlipsToObserveAndRollsBack(t *testing.T) {
 	if p.tbl.Version <= before || len(p.tbl.Versions) <= snapN {
 		t.Fatal("изменение не зафиксировано в цепочке версий")
 	}
+	// С усиленным темпом бандита (окно 12ч, N≥10) за один день успевают
+	// ужесточиться НЕСКОЛЬКО состояний иерархии — фиксируем ступень часовой оси
+	// непосредственно перед деградацией: откат обязан вернуть ровно её.
+	stepsHour13 := 0
+	if st := p.tbl.Axes["час 13"]; st != nil {
+		stepsHour13 = st.MinScoreSteps
+	}
 
 	// Фаза 2: искусственная деградация — 20 убыточных торговых дней.
 	for d := 0; d < 20; d++ {
@@ -75,9 +82,10 @@ func TestDegradationFlipsToObserveAndRollsBack(t *testing.T) {
 	if p.mode != ModeObserve {
 		t.Fatalf("режим провайдера должен спуститься в observe, got %q", p.mode)
 	}
-	// Профиль откачен к состоянию до пакета: ступень ячейки снята.
-	if p.tbl.Axes["час 13"] != nil && p.tbl.Axes["час 13"].MinScoreSteps != 0 {
-		t.Fatalf("последний пакет должен быть откачен, got %+v", p.tbl.Axes["час 13"])
+	// Профиль откачен к состоянию до ПОСЛЕДНЕГО пакета: ступень часовой оси —
+	// какой была перед фазой деградации (фаза 2 бандит не трогает: Report ≠ Observe).
+	if got := p.tbl.Axes["час 13"]; got != nil && got.MinScoreSteps != stepsHour13 {
+		t.Fatalf("последний пакет должен быть откачен: ступень час 13 = %d, до деградации была %d", got.MinScoreSteps, stepsHour13)
 	}
 	// Алерт в журнале.
 	p.Close()
@@ -272,5 +280,72 @@ func TestLedgerPersistsAcrossRestarts(t *testing.T) {
 	}
 	if f := loadLedger(filepath.Join(dir, "tune", "trade_ledger.json")); len(f) != 11 {
 		t.Fatalf("файл не дописан: %d записей", len(f))
+	}
+}
+
+// TestSustainableNoLossWindow — окно БЕЗ убыточных сделок (PF формально 0,
+// делить не на что) — окупается, а не «деградация» (05.10.2026: окно из одних
+// побед P/L +852₽ опускало систему в observe и откатывало пакет).
+func TestSustainableNoLossWindow(t *testing.T) {
+	m := metricsFromPnL([]float64{100, 200, 552})
+	if !sustainableNow(m) {
+		t.Fatalf("окно без убыточных сделок должно считаться окупающимся: %+v", m)
+	}
+	// Обычное прибыльное окно с убытками — окупается (PF > 1).
+	if m := metricsFromPnL([]float64{300, -100, 300, -100, 300}); !sustainableNow(m) {
+		t.Fatalf("PF > 1 должен быть устойчивым: %+v", m)
+	}
+	// Убыточное окно — не окупается.
+	if sustainableNow(metricsFromPnL([]float64{100, -150, -60})) {
+		t.Fatal("P/L < 0 — не окупается")
+	}
+}
+
+// TestSetModeApplyClearsStaleDegrade — ручное включение apply из интерфейса
+// снимает застарелую деградацию: оператор принял решение, а окно самоокупаемости
+// само переоткроется на следующих сделках.
+func TestSetModeApplyClearsStaleDegrade(t *testing.T) {
+	p := sustainProvider(t)
+	p.tbl.Sustain = &SustainState{Degraded: true, Status: ModeObserve,
+		CooldownUntil: time.Now().AddDate(0, 0, 5).Format(time.RFC3339),
+		Reason:        "роллинг: порог не достигнут"}
+	p.mode = ModeObserve
+	if err := p.SetMode(ModeApply); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if p.tbl.Sustain.Degraded || p.tbl.Sustain.CooldownUntil != "" {
+		t.Fatalf("ручной apply должен снять деградацию и кулдаун: %+v", p.tbl.Sustain)
+	}
+	if p.mode != ModeApply || p.tbl.Sustain.Status != ModeApply {
+		t.Fatalf("режим должен быть apply: mode=%q status=%q", p.mode, p.tbl.Sustain.Status)
+	}
+}
+
+// TestStartupHealsStaleDegrade — на старте apply застоявшаяся деградация
+// снимается сама, если текущее роллинг-окно окупается.
+func TestStartupHealsStaleDegrade(t *testing.T) {
+	dir := t.TempDir()
+	// Готовим таблицу с деградацией и зелёной кривой сделок на диске.
+	p, err := NewLiveProvider(dir, ModeApply, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.tbl.Sustain = &SustainState{Degraded: true, Status: ModeObserve,
+		CooldownUntil: time.Now().AddDate(0, 0, 5).Format(time.RFC3339)}
+	p.ledger = []tradeRec{{day: base.Format("2006-01-02"), pnl: 852}}
+	p.saveLocked()
+	p.saveLedgerLocked()
+	p.Close()
+
+	p2, err := NewLiveProvider(dir, ModeApply, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	if p2.tbl.Sustain == nil || p2.tbl.Sustain.Degraded {
+		t.Fatalf("старт должен снять деградацию при зелёном окне: %+v", p2.tbl.Sustain)
+	}
+	if p2.mode != ModeApply {
+		t.Fatalf("режим должен остаться apply, got %q", p2.mode)
 	}
 }

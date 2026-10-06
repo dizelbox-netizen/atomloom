@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
+	"tradertip/internal/replay"
 	"tradertip/internal/risk"
 	"tradertip/internal/trades"
 	"tradertip/internal/tune"
@@ -30,6 +32,11 @@ var (
 	debugLog   *os.File
 )
 
+// debugLogMaxBytes — порог ротации файла отладочного лога: при превышении файл
+// переименовывается в debug.log.1 (прошлый .1 затирается). Раньше лог рос без
+// ограничений (наблюдались файлы по 45 МБ и больше).
+const debugLogMaxBytes = 64 << 20 // 64 МБ
+
 // InitDebugLog открывает (дописывает) файл отладочного лога и перенаправляет на него
 // вывод пакета log так, что каждая строка (не только [debug], но и [engine]/[web]/…)
 // дублируется: и в консоль, и в файл. path == "" — оставляет вывод только в консоли.
@@ -43,6 +50,11 @@ func InitDebugLog(path string) {
 	}
 	if path == "" {
 		return
+	}
+	// Ротация: разросшийся лог прошлого запуска переезжает в .1 (старый .1 удаляется).
+	if st, err := os.Stat(path); err == nil && st.Size() > debugLogMaxBytes {
+		_ = os.Remove(path + ".1")
+		_ = os.Rename(path, path+".1")
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -114,6 +126,19 @@ type Action struct {
 	// размер заявки урезается в AIEarlyEntry раз (applyRiskToBuy). Выставляется только
 	// на новых лонгах по стратегии «ИИ-модуль»; защитные выходы не затрагивает.
 	AIEarly bool
+	// Contrarian — «противофоновый» вход по ИИ (06.10.2026, OZON 10:25): вход
+	// разрешён ЧЕРЕЗ композит-гейт/конфликт/консенсус/weak/RVOL на уверенности
+	// ИИ (≥0.9) или сигнале ИИ-прогноза, с урезанным размером
+	// (×EngineConfig.AIEarlyRelaxSize) и не более одного на тикер в день.
+	// Жёсткие стражи (нож/пик/вола/широта/обороты/копеечные/время/лимиты) не смягчаются.
+	Contrarian bool
+	// Trial — ПРОБНЫЙ вход при блокировке тикера адаптацией (05.10.2026, ALRS):
+	// сильный сетап (балл ≥ EngineConfig.AdvTrialScore) допускается урезанным
+	// размером (×EngineConfig.AdvTrialSize), чтобы контур адаптации получил
+	// доказательства и по сильным сигналам, а не молчал днями (ALRS 05.10:
+	// блокировка при n=7 сливов резала и setups score 0.9+). Сделка учитывается
+	// адаптацией как обычная (обоими исходами); в логе и снимке помечается.
+	Trial bool
 	// EODExit — принудительный выход к закрытию дня (жёсткий рез): гарантированный
 	// рыночный выход, не подлежит дедупликации рабочей заявкой — надо выйти любой
 	// ценой (см. dedupeWorking/его обход в Cycle).
@@ -297,6 +322,16 @@ type EngineConfig struct {
 	AIMinRvol      float64
 	AIMaxVol       float64
 
+	// Пробный вход при блокировке адаптацией (05.10.2026, ALRS): сильный сетап
+	// (Score ≥ AdvTrialScore) допускается размером ×AdvTrialSize; 0 — блокировать
+	// всегда (прежнее поведение). Сделка учитывается адаптацией как обычная.
+	AdvTrialScore float64
+	AdvTrialSize  float64
+
+	// NoteReject — колбэк журнала отклонений входов (причины гейтов для UI,
+	// /api/adaptive); nil — не вести. Ставится циклом из движка.
+	NoteReject func(ticker, dir, reason string)
+
 	// AIEarlyEntry — «ранний вход перед ростом» по сильному сигналу ИИ-модуля
 	// (доля размера: 0.5 = 50 %; 0 — выключено). Когда победитель набора — «ИИ-модуль»
 	// с сильной рекомендацией BUY (q.AIStrongBuy: обученная модель, уверенность ≥
@@ -327,6 +362,24 @@ type EngineConfig struct {
 	// объёма RVOLMin, но вход вовсе без объёма в затухающий ход — сигнал слабости
 	// (VSEH 01.10: докупка при RVOL 0.73 → −0.6% за 5 минут).
 	AIEarlyMinRvol float64
+
+	// AIEarlyConflictHard/N — «явный консенсус против» (05.10.2026, GAZP): ai-early
+	// байпасит конфликт-вето, но если ≥ N противоположных стратегий дают балл
+	// ≥ порога — ранний вход блокируется. 0 — выключено.
+	AIEarlyConflictHard float64
+	AIEarlyConflictN    int
+	// AIEarlyRelaxSize — «противофоновые» входы по ИИ (06.10.2026, OZON 10:25):
+	// вход через композит-гейт/конфликт/консенсус/weak/RVOL разрешён на сильном
+	// сигнале ИИ (≥0.9) или «ИИ-прогноз»/«ИИ2», размер ×флага (0.5 = половина
+	// риска), не более одного на тикер в день; жёсткие стражи остаются.
+	// 0 — выкл (прежнее поведение: все блоки на месте).
+	// ExitSignalStrong — ранний выход по сильному единичному сигналу ПРОТИВ позиции
+	// (06.10.2026, SMLT 11:30–11:35: канал −1.00 на пике 233 при прибыли +1.65% —
+	// агрегат был Buy, и позицию дотащили до 11:56 со сползанием). Не ждём агрегата:
+	// одна стратегия с |баллом| ≥ порога при прибыли ≥ ExitSignalProfit — закрываем.
+	ExitSignalStrong float64
+	ExitSignalProfit float64 // минимальная нереализованная прибыль для такого выхода
+	AIEarlyRelaxSize float64
 
 	// RevMinRvol — минимальный RVOL для РЕВЕРС-входов «ИИ-прогноз» (по умолч. 0.5;
 	// 0 — без ограничения): реверс-фильтр снимает RVOL-гейт целиком, но «сухое»
@@ -427,6 +480,17 @@ type EngineConfig struct {
 	// стопа (сентябрь 2026: 39 сделок глубже −2% = −47k₽, ранние выходы до −3.2%,
 	// стопы до −4.6% — гэпы между циклами и широкие волатильные стопы). 0 — выключено.
 	PanicStopPct float64
+
+	// StopVetoComp / StopVetoDepth — «совет при стопе»: РАЗОВАЯ отсрочка защитного
+	// стопа, когда композит СИЛЬНО бычий (Score ≥ StopVetoComp; для шорта зеркально
+	// Score ≤ −порога), а выход за стопом ещё мелкий — не глубже StopVetoDepth
+	// ширины стопа от средней цены. Смысл: врезка в стоп на шуме при уверенно
+	// бычьем фоне (например, отскок с дна) — но ровно один раз на позицию
+	// (ратчет в gateCounts.stopVeto): следующий триггер исполняется безусловно.
+	// Жёсткие защиты не откладываются: панический стоп, EOD-рез и повторный
+	// триггер работают как раньше. 0 — выключено (стоп мгновенный, как всегда).
+	StopVetoComp  float64
+	StopVetoDepth float64
 
 	// QuoteJumpPct — гард «фантомных» котировок (доля): если цена цитирования отличается
 	// от последней принятой больше чем на порог, котировка на этот цикл считается битой
@@ -664,12 +728,14 @@ type Engine struct {
 	pending   []*PendingOrder // предложенные/обработанные заявки текущей сессии
 	nextOrdID int
 	// Защита от «тихой» автопоражения: счётчик подряд идущих ошибок размещения
-	// заявок брокером. При превышении MaxOrderErrors новые входы паузируются
-	// (самовосстанавливается после успешной заявки либо через OrderErrorCooldown).
-	errStreak     int
-	errHalted     bool
-	errHaltReason string
-	errHaltAt     time.Time // момент включения паузы — для автовосстановления по времени
+	// заявок брокером — ОТДЕЛЬНО ПО ТИКЕРУ (сбой одной бумаги, например отклонение
+	// лота, не паузит входы по остальным). При превышении MaxOrderErrors новые
+	// входы по ЭТОЙ бумаге паузируются (самовосстанавливается после успешной
+	// заявки по ней же либо через OrderErrorCooldown).
+	errStreakBy     map[string]int
+	errHaltedBy     map[string]bool
+	errHaltReasonBy map[string]string
+	errHaltAtBy     map[string]time.Time // момент включения паузы — для автовосстановления по времени
 	// Backoff защитных продаж: момент последней ОШИБОЧНОЙ попытки выставить защиту
 	// по тикеру. После отклонения (напр. 30034 — недостаточно средств/бумаг) не долбим
 	// брокера каждый цикл: повторяем не чаще protectRetryWait, иначе блок «Заявки»
@@ -697,6 +763,11 @@ type Engine struct {
 	// песочницей весь день). Защитные выходы/стопы кулдаун не трогает.
 	entryDenied map[string]time.Time
 
+	// lotWarnAt — тикер → момент последнего напоминания о «непродаваемом» хвосте
+	// позиции (выход количеством меньше лота, см. exitBelowLot в engine_cycle.go):
+	// заявку не создаём, но раз в lotWarnCooldown напоминаем закрыть хвост вручную.
+	lotWarnAt map[string]time.Time
+
 	// ledgerSanitized — санитизация битой комиссии в reconcile уже выполнена (один раз
 	// после старта чистит перевёрнутые/ошибочные позиции с нереальным счётчиком комиссии).
 	ledgerSanitized bool
@@ -707,6 +778,12 @@ type Engine struct {
 	adStoreLoaded bool                // адаптивный контур загружен из хранилища сделок — не перезаписывать его persisted-состоянием при RestoreState
 	model         *model.Analyzer     // самообучаемый анализатор (nil → выключен)
 	ai            *aistrat.AIStrategy // ИИ-модуль (Блоки 4/5) — для отображения/логов рекомендаций (nil → выключен)
+
+	// Кольцо последних отклонений входов (причины гейтов для UI, 05.10.2026):
+	// заполняется колбэком NoteReject из decide, читается /api/adaptive.
+	rejMu      sync.Mutex
+	rejections []RejLog
+
 	// ai2Store — хранилище прогнозов python-ансамбля ИИ2: источник ИИ2-планов для
 	// буфера заявок (refreshAI2). См. SetAI2Store.
 	ai2Store *AI2
@@ -747,6 +824,9 @@ type Engine struct {
 	// (MaxEntriesDay): день (МСК) → счётчик, сброс на смене даты.
 	entryCount    int
 	entryCountDay string
+	// contrarianDay — дата последнего противофонового входа по тикеру
+	// (лимит: не более одного в день на тикер, риск-контроль).
+	contrarianDay map[string]string
 	deposit       float64 // базовый депозит для кривой equity
 
 	// conMu/con — снимок для консольного сайдбара (OpenCode-TUI, console_tui.go):
@@ -769,6 +849,7 @@ type Engine struct {
 	winPeak map[string]float64 // тикер → пик цены после взятия «на контроль» (>0 = позиция ведётся)
 	gateMu  sync.RWMutex
 	gateCtx map[string]*gateCounts // тикер → контекст защитных отклонений входов (окно 10 мин)
+	stream  *replay.Writer         // запись «потока решений» (nil — выключено)
 
 	ad       *adaptive          // адаптивная обратная связь (рефлексия), nil → выключена
 	onClosed func(trades.Trade) // колбэк при закрытии сделки (SSE/метрики), nil → нет
@@ -779,6 +860,10 @@ type Engine struct {
 	sessionOpen func() bool
 
 	statePath string // файл персистентности состояния движка ("", если выключено)
+	// stateCache — сериализованные байты последней записи состояния: SaveEngineStateIfChanged
+	// сравнивает с ними и пропускает запись, если состояние не изменилось (цикл зовёт
+	// сохранение каждые --refresh секунд, а меняется состояние редко).
+	stateCache []byte
 }
 
 // snapshotGateCtx — копия карты контекста защитных отклонений для ЧТЕНИЯ из
@@ -840,42 +925,47 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 	}
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual, short: cfg.Short,
 		rk: rk, cost: cost, regimeOn: regimeOn,
-		lastTrade:     map[string]time.Time{},
-		lastLoss:      map[string]time.Time{},
-		lastLossPrice: map[string]float64{},
-		aiStreak:      map[string]*aiSignalStreak{},
-		obs:           map[string]*obsCandidate{},
-		protectErr:    map[string]time.Time{},
-		protectStreak: map[string]int{},
-		protectWarned: map[string]bool{},
-		phantom:       map[string]bool{},
-		entryDenied:   map[string]time.Time{},
-		ledger:        map[string]*ledgerPos{},
-		aiDriven:      map[string]bool{},
-		aiTarget:      map[string]float64{},
-		aiStop:        map[string]float64{},
-		prevRev:       map[string]bool{},
-		stops:         map[string]float64{},
-		shortStops:    map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
-		entryStops:    map[string]float64{},
-		prevRegime:    map[string]string{},
-		prevInd:       map[string][]float64{},
-		prevStrats:    map[string][]float64{},
-		prevStrat:     map[string]string{},
-		prevVol:       map[string]float64{},
-		prevScore:     map[string]float64{},
-		prevRvol:      map[string]float64{},
-		prevDrop:      map[string]float64{},
-		prevTrendOK:   map[string]bool{},
-		prevHTFOK:     map[string]bool{},
-		prevHTFDown:   map[string]bool{},
-		prevPrice:     map[string]float64{},
-		prevTurnover:  map[string]float64{},
-		sanityFails:   map[string]int{},
-		scaled:        map[string]bool{},
-		winPeak:       map[string]float64{},
-		gateCtx:       map[string]*gateCounts{},
-		sessionOpen:   func() bool { return risk.MarketOpen(time.Now()) },
+		lastTrade:       map[string]time.Time{},
+		lastLoss:        map[string]time.Time{},
+		lastLossPrice:   map[string]float64{},
+		aiStreak:        map[string]*aiSignalStreak{},
+		errStreakBy:     map[string]int{},
+		errHaltedBy:     map[string]bool{},
+		errHaltReasonBy: map[string]string{},
+		errHaltAtBy:     map[string]time.Time{},
+		obs:             map[string]*obsCandidate{},
+		protectErr:      map[string]time.Time{},
+		protectStreak:   map[string]int{},
+		protectWarned:   map[string]bool{},
+		phantom:         map[string]bool{},
+		entryDenied:     map[string]time.Time{},
+		lotWarnAt:       map[string]time.Time{},
+		ledger:          map[string]*ledgerPos{},
+		aiDriven:        map[string]bool{},
+		aiTarget:        map[string]float64{},
+		aiStop:          map[string]float64{},
+		prevRev:         map[string]bool{},
+		stops:           map[string]float64{},
+		shortStops:      map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
+		entryStops:      map[string]float64{},
+		prevRegime:      map[string]string{},
+		prevInd:         map[string][]float64{},
+		prevStrats:      map[string][]float64{},
+		prevStrat:       map[string]string{},
+		prevVol:         map[string]float64{},
+		prevScore:       map[string]float64{},
+		prevRvol:        map[string]float64{},
+		prevDrop:        map[string]float64{},
+		prevTrendOK:     map[string]bool{},
+		prevHTFOK:       map[string]bool{},
+		prevHTFDown:     map[string]bool{},
+		prevPrice:       map[string]float64{},
+		prevTurnover:    map[string]float64{},
+		sanityFails:     map[string]int{},
+		scaled:          map[string]bool{},
+		winPeak:         map[string]float64{},
+		gateCtx:         map[string]*gateCounts{},
+		sessionOpen:     func() bool { return risk.MarketOpen(time.Now()) },
 	}
 }
 
@@ -1043,4 +1133,58 @@ func (e *Engine) setConsoleStats(f func(*ConStats)) {
 	e.conMu.Lock()
 	defer e.conMu.Unlock()
 	f(&e.con)
+}
+
+// RejLog — запись кольца отклонений входов (причины гейтов для UI).
+type RejLog struct {
+	At     time.Time `json:"at"`
+	Ticker string    `json:"ticker"`
+	Dir    string    `json:"dir"`
+	Reason string    `json:"reason"`
+}
+
+// noteReject — точка записи отклонений (ставится в EngineConfig.NoteReject циклом).
+// Кольцо ограничено (последние 50) — UI показывает свежие причины, диск не растёт.
+func (e *Engine) noteReject(ticker, dir, reason string) {
+	if e == nil {
+		return
+	}
+	e.rejMu.Lock()
+	e.rejections = append(e.rejections, RejLog{At: time.Now(), Ticker: ticker, Dir: dir, Reason: reason})
+	if len(e.rejections) > 50 {
+		e.rejections = e.rejections[len(e.rejections)-50:]
+	}
+	e.rejMu.Unlock()
+}
+
+// Rejections — копия кольца отклонений (свежие сверху).
+func (e *Engine) Rejections() []RejLog {
+	if e == nil {
+		return nil
+	}
+	e.rejMu.Lock()
+	defer e.rejMu.Unlock()
+	out := make([]RejLog, len(e.rejections))
+	copy(out, e.rejections)
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+// UnblockTicker — ручная разблокировка тикера адаптацией (кнопка UI): статистика
+// тикера сбрасывается, блокировка пересоберётся на свежих доказательствах.
+// Возвращает человекочитаемый итог; состояние сохраняется на диск сразу.
+func (e *Engine) UnblockTicker(ticker string) (string, error) {
+	if e == nil || e.ad == nil {
+		return "", fmt.Errorf("адаптивный контур не включён (--adaptive)")
+	}
+	if !e.ad.unblock(ticker) {
+		return "", fmt.Errorf("тикер %s не найден в статистике адаптации", ticker)
+	}
+	e.saveState() // персистентность адаптации (engine_state.go)
+
+	msg := fmt.Sprintf("Тикер %s разблокирован: статистика адаптации сброшена, блокировка пересоберётся на свежих сделках", ticker)
+	log.Printf("[адаптация] %s (ручная разблокировка из UI)", msg)
+	return msg, nil
 }

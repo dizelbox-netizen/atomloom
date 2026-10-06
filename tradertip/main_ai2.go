@@ -307,7 +307,7 @@ func runAI2Export(ctx context.Context, rawDir, ai2Dir string, days int, tickers 
 		if n > 0 {
 			log.Printf("[ai2] экспорт CSV: %d тикеров → %s", n, csvDir)
 		} else {
-			log.Printf("[ai2] экспорт CSV: 0 тикеров (нет сырых баров в %s) — CSV не обновлялся", rawDir)
+			log.Printf("[ai2] экспорт CSV: 0 тикеров (нет новых данных в %s) — CSV не обновлялся", rawDir)
 		}
 	}
 	exportOnce()

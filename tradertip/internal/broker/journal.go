@@ -27,18 +27,29 @@ type Entry struct {
 
 // Journal — потокобезопасный журнал сделок. Хранит последние Max записей
 // в памяти и, если задан файл, дописывает каждую запись строкой JSON.
+// Файл — append-only JSONL; когда он разрастается сверх journalCompactBytes,
+// переписывается до последних Max записей (раньше файл рос неограниченно:
+// наблюдались десятки МБ, а загрузка после рестарта читала их целиком).
 type Journal struct {
 	mu    sync.Mutex
 	file  string
 	items []Entry
 	Max   int
+	size  int64 // текущий размер файла на диске (для решения о компакции)
 }
+
+// journalCompactBytes — порог размера файла журнала, при превышении которого файл
+// переписывается до последних Max записей.
+const journalCompactBytes = 4 << 20 // 4 МБ
 
 // NewJournal создаёт журнал. file может быть пустым (только в памяти).
 func NewJournal(file string) *Journal {
 	j := &Journal{file: file, Max: 500}
 	if file != "" {
 		if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			if st, serr := f.Stat(); serr == nil {
+				j.size = st.Size()
+			}
 			_ = f.Close()
 		}
 		j.load()
@@ -88,11 +99,37 @@ func (j *Journal) Add(e Entry) {
 	}
 	if j.file != "" {
 		if line, err := json.Marshal(e); err == nil {
+			line = append(line, '\n')
 			if f, err := os.OpenFile(j.file, os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-				_, _ = f.Write(append(line, '\n'))
+				_, _ = f.Write(line)
 				_ = f.Close()
+				j.size += int64(len(line))
 			}
 		}
+		if j.size > journalCompactBytes {
+			j.compactLocked()
+		}
+	}
+}
+
+// compactLocked переписывает файл журнала до последних Max записей (атомарно:
+// временный файл + rename). Вызывается под j.mu при превышении порога размера —
+// иначе журнал рос без ограничений и читался после рестарта целиком.
+func (j *Journal) compactLocked() {
+	var b strings.Builder
+	for _, e := range j.items {
+		if line, err := json.Marshal(e); err == nil {
+			b.Write(line)
+			b.WriteByte('\n')
+		}
+	}
+	data := []byte(b.String())
+	tmp := j.file + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return // не смогли — файл остаётся как есть, попробуем в следующий раз
+	}
+	if err := os.Rename(tmp, j.file); err == nil {
+		j.size = int64(len(data))
 	}
 }
 

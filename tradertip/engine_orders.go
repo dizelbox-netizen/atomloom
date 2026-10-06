@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sort"
 	"time"
 	"tradertip/internal/broker"
 )
@@ -683,9 +684,15 @@ func (e *Engine) buyAllowed() bool {
 // меньше AfterLossCooldown назад: новые входы в эту бумагу временно запрещены.
 // Возвращает прошедшее с момента убытка время. ПослеLossCooldown==0 — false.
 func (e *Engine) lostRecently(ticker string, now time.Time) (bool, time.Duration) {
+	return e.lostRecentlyFor(ticker, now, e.cfg.AfterLossCooldown)
+}
+
+// lostRecentlyFor — lostRecently с перекрытым порогом самонастройки (cooldown
+// ячейки контекста тикера). Флаговый порог 0 — выключено независимо от добавки.
+func (e *Engine) lostRecentlyFor(ticker string, now time.Time, cooldown time.Duration) (bool, time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.cfg.AfterLossCooldown <= 0 {
+	if cooldown <= 0 {
 		return false, 0
 	}
 	lt, ok := e.lastLoss[ticker]
@@ -693,7 +700,7 @@ func (e *Engine) lostRecently(ticker string, now time.Time) (bool, time.Duration
 		return false, 0
 	}
 	d := now.Sub(lt)
-	return d < e.cfg.AfterLossCooldown, d
+	return d < cooldown, d
 }
 
 // aiSignal возвращает текущую серию одинаковых сигналов ИИ-модуля по тикеру (MinAIConfirm).
@@ -739,9 +746,11 @@ func (e *Engine) setLossRecoverRecord(ticker string, entryPrice float64) {
 	}
 }
 
-// noteOrderError учитывает ещё одну ошибку размещения заявки брокером: при
-// превышении MaxOrderErrors приостанавливает НОВЫЕ входы (защита от «тихой»
-// автопоражения при сбое подключения/недоступности маржиналки).
+// noteOrderError учитывает ещё одну ошибку размещения заявки брокером ПО ТИКЕРУ:
+// при превышении MaxOrderErrors приостанавливает НОВЫЕ входы по ЭТОЙ бумаге
+// (защита от «тихой» автопоражения при сбое подключения/недоступности маржиналки).
+// Счёт у каждой бумаги свой: сбой одной (например, отклонение «меньше одного лота»)
+// не влияет на входы по остальным бумагам.
 
 func (e *Engine) noteOrderError(a Action) {
 	limit := e.cfg.MaxOrderErrors
@@ -750,48 +759,76 @@ func (e *Engine) noteOrderError(a Action) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.errStreak++
-	if e.errStreak >= limit {
-		e.errHalted = true
-		e.errHaltAt = time.Now()
-		e.errHaltReason = fmt.Sprintf("N ошибок заявок подряд (%d ≥ %d) — пауза новых входов", e.errStreak, limit)
-		log.Printf("[engine] ВНИМАНИЕ: %s", e.errHaltReason)
+	if e.errStreakBy == nil { // движок собран без NewEngine (тесты) — карты не инициализированы
+		e.errStreakBy = map[string]int{}
+		e.errHaltedBy = map[string]bool{}
+		e.errHaltReasonBy = map[string]string{}
+		e.errHaltAtBy = map[string]time.Time{}
+	}
+	e.errStreakBy[a.Ticker]++
+	if e.errStreakBy[a.Ticker] == limit {
+		// Логируем и ставим паузу один раз — на переходе через порог (иначе
+		// каждый повторный отказ долбил бы лог одной и той же строкой).
+		e.errHaltedBy[a.Ticker] = true
+		e.errHaltAtBy[a.Ticker] = time.Now()
+		e.errHaltReasonBy[a.Ticker] = fmt.Sprintf("%d ошибок заявок подряд (≥ %d) — пауза новых входов по бумаге", limit, limit)
+		log.Printf("[engine] ВНИМАНИЕ: %s: %s", a.Ticker, e.errHaltReasonBy[a.Ticker])
 	}
 }
 
-// clearOrderErrors сбрасывает счётчик ошибок и снимает паузу входов после
-// успешного размещения заявки (самовосстановление при восстановлении связи).
+// clearOrderErrors сбрасывает счётчик ошибок и снимает паузу входов ПО ТИКЕРУ
+// после успешного размещения заявки по нему (самовосстановление при
+// восстановлении связи).
 
-func (e *Engine) clearOrderErrors() {
+func (e *Engine) clearOrderErrors(ticker string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.errStreak = 0
-	e.errHalted = false
-	e.errHaltReason = ""
-	e.errHaltAt = time.Time{}
+	delete(e.errStreakBy, ticker)
+	delete(e.errHaltedBy, ticker)
+	delete(e.errHaltReasonBy, ticker)
+	delete(e.errHaltAtBy, ticker)
 }
 
-// ErrHalted возвращает состояние паузы входов из-за ошибок заявок (для UI/рисков).
-// Пауза «липкая»: как только она включена, новые входы блокируются, и пока они
-// заблокированы, успешного размещения заявки (которое сняло бы паузу) не происходит.
-// Поэтому при заданном OrderErrorCooldown пауза снимается сама через это время
-// (сброс счётчика), чтобы дать движку новую попытку входа. Если ошибки продолжаются —
-// счётчик снова доберёт до предела и пауза включится вновь.
+// ErrHalted возвращает состояние паузы входов из-за ошибок заявок по тикеру
+// (для UI/рисков). Пауза «липкая»: как только она включена, новые входы по бумаге
+// блокируются, и пока они заблокированы, успешного размещения заявки по ней
+// (которое сняло бы паузу) не происходит. Поэтому при заданном
+// OrderErrorCooldown пауза снимается сама через это время (сброс счётчика),
+// чтобы дать движку новую попытку входа. Если ошибки продолжаются — счётчик
+// снова доберёт до предела и пауза включится вновь.
 
-func (e *Engine) ErrHalted() (bool, string) {
+func (e *Engine) ErrHalted(ticker string) (bool, string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	cd := e.cfg.OrderErrorCooldown
-	if e.errHalted && cd > 0 && !e.errHaltAt.IsZero() && time.Since(e.errHaltAt) >= cd {
-		// Кулдаун истёк — пробуем входить снова: сбрасываем паузу и счётчик.
-		e.errStreak = 0
-		e.errHalted = false
-		e.errHaltReason = ""
-		e.errHaltAt = time.Time{}
-		log.Printf("[engine] пауза входов снята автоматически по истечении %v — пробуем новые входы", cd)
-		return false, ""
+	if e.errHaltedBy[ticker] && cd > 0 {
+		if at := e.errHaltAtBy[ticker]; !at.IsZero() && time.Since(at) >= cd {
+			// Кулдаун истёк — пробуем входить снова: сбрасываем паузу и счётчик.
+			delete(e.errStreakBy, ticker)
+			delete(e.errHaltedBy, ticker)
+			delete(e.errHaltReasonBy, ticker)
+			delete(e.errHaltAtBy, ticker)
+			log.Printf("[engine] пауза входов по %s снята автоматически по истечении %v — пробуем новые входы", ticker, cd)
+			return false, ""
+		}
 	}
-	return e.errHalted, e.errHaltReason
+	return e.errHaltedBy[ticker], e.errHaltReasonBy[ticker]
+}
+
+// ErrHaltedTickers — список бумаг, у которых сейчас пауза новых входов из-за
+// ошибок заявок (для карточки «Риски»): ошибки одной бумаги не паузят остальные,
+// поэтому сводка стала перечнем тикеров, а не одним глобальным флагом.
+func (e *Engine) ErrHaltedTickers() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []string
+	for t, h := range e.errHaltedBy {
+		if h {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // propose добавляет заявку в список «предложенных» (вручную на подтверждение).
@@ -925,7 +962,7 @@ func (e *Engine) validateConfirmed(a Action, held int) (Action, error) {
 			return a, fmt.Errorf("вход запрещен риск-блоком: %s", r.Reason)
 		}
 		if e.cfg.MaxOrderErrors > 0 {
-			if halted, why := e.ErrHalted(); halted {
+			if halted, why := e.ErrHalted(a.Ticker); halted {
 				return a, fmt.Errorf("вход запрещен: %s", why)
 			}
 		}
@@ -1247,7 +1284,7 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 			return fmt.Errorf("вход запрещен риск-блоком: %s", r.Reason)
 		}
 		if e.cfg.MaxOrderErrors > 0 {
-			if halted, why := e.ErrHalted(); halted {
+			if halted, why := e.ErrHalted(ticker); halted {
 				return fmt.Errorf("вход запрещен: %s", why)
 			}
 		}
@@ -1427,8 +1464,9 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		}
 		return err
 	}
-	// Успешное размещение — сбрасываем счётчик подряд идущих ошибок (восстановление).
-	e.clearOrderErrors()
+	// Успешное размещение — сбрасываем счётчик подряд идущих ошибок ПО ЭТОЙ бумаге
+	// (восстановление); чужие тикеры свою серию ошибок сохраняют.
+	e.clearOrderErrors(a.Ticker)
 	if a.Protect {
 		e.clearProtectErr(a.Ticker)
 	}

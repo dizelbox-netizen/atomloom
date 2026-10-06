@@ -77,6 +77,9 @@ type forecastBuffer struct {
 	// после рестарта первый же цикл обновит ИИ2-заявку.
 	lastFeed2 map[string]time.Time
 	path      string // файл персистентности буфера ("", если выключено)
+	// writeCache — байты последней записи состояния (пропуск записи без изменений:
+	// save зовётся каждый цикл движка, а буфер меняется редко).
+	writeCache []byte
 }
 
 func newForecastBuffer() *forecastBuffer {
@@ -115,36 +118,42 @@ func (b *forecastBuffer) SetStatePath(path string) {
 }
 
 // save пишет текущие задачи и троттлинг на диск (no-op без пути). Вызывается движком
-// в конце каждого цикла вместе с сохранением состояния движка.
+// в конце каждого цикла вместе с сохранением состояния движка. Запись только при
+// изменении содержимого (writeCache) — в спокойные часы буфер идентичен прошлому.
 func (b *forecastBuffer) save() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.path == "" {
 		return
 	}
-	st := forecastBufferJSON{
-		SavedAt:  time.Now(),
-		Tasks:    make(map[string]aiBufTaskP, len(b.tasks)),
-		LastFeed: make(map[string]time.Time, len(b.lastFeed)),
-	}
-	for k, v := range b.lastFeed {
-		st.LastFeed[k] = v
-	}
-	for t, task := range b.tasks {
-		src := task.Source
-		if src == "" {
-			src = "ai"
+	build := func(stamp bool) interface{} {
+		st := forecastBufferJSON{
+			Tasks:    make(map[string]aiBufTaskP, len(b.tasks)),
+			LastFeed: make(map[string]time.Time, len(b.lastFeed)),
 		}
-		st.Tasks[t] = aiBufTaskP{
-			Ticker: task.Ticker, Signal: task.Signal, Score: task.Score,
-			EntryAt: task.EntryAt, ExitAt: task.ExitAt,
-			Created: task.Created, Reason: task.Reason, Source: src,
+		if stamp {
+			st.SavedAt = time.Now()
 		}
+		for k, v := range b.lastFeed {
+			st.LastFeed[k] = v
+		}
+		for t, task := range b.tasks {
+			src := task.Source
+			if src == "" {
+				src = "ai"
+			}
+			st.Tasks[t] = aiBufTaskP{
+				Ticker: task.Ticker, Signal: task.Signal, Score: task.Score,
+				EntryAt: task.EntryAt, ExitAt: task.ExitAt,
+				Created: task.Created, Reason: task.Reason, Source: src,
+			}
+		}
+		return st
 	}
-	if err := writeJSONAtomic(b.path, st); err != nil {
+	if _, err := writeJSONIfChanged(b.path, build, &b.writeCache); err != nil {
 		log.Printf("[aibuf] сохранение буфера: %v", err)
-	} else if len(st.Tasks) > 0 {
-		debugf("[aibuf] буфер сохранён (%d задач), переживёт рестарт", len(st.Tasks))
+	} else if len(b.tasks) > 0 && debugEnabled {
+		debugf("[aibuf] буфер сохранён (%d задач), переживёт рестарт", len(b.tasks))
 	}
 }
 

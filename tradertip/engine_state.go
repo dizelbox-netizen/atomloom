@@ -198,7 +198,7 @@ func (e *Engine) saveState() {
 		a := e.ad.stateJSON()
 		st.Adaptive = &a
 	}
-	if err := SaveEngineState(e.statePath, st); err != nil {
+	if err := SaveEngineStateIfChanged(e.statePath, st, &e.stateCache); err != nil {
 		log.Printf("[engine] сохранение состояния: %v", err)
 	} else if debugEnabled && len(e.ledger) > 0 {
 		debugf("[персистентность] состояние движка сохранено (%d позиций), переживёт рестарт", len(e.ledger))

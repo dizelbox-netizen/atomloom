@@ -32,6 +32,8 @@ import (
 	"strconv"
 	"time"
 
+	"context"
+	"strings"
 	"tradertip/internal/trades"
 	"tradertip/internal/tune"
 	"tradertip/internal/tunehist"
@@ -84,6 +86,7 @@ type tuneStateResp struct {
 	Candidate *tune.ShadowState   `json:"candidate,omitempty"`
 	Journal   []tune.JournalEntry `json:"journal"`
 	Enriched  *tuneEnrichedInfo   `json:"enriched,omitempty"`
+	Sim       *simHistory         `json:"sim,omitempty"` // сводка годового прогона (--tune-sim-days)
 }
 
 type tuneStateRow struct {
@@ -116,7 +119,26 @@ func (d *dashboard) apiTuneStateHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	resp.Journal = d.tuneJournal(50)
 	resp.Enriched = d.tuneEnrichedInfo()
+	resp.Sim = loadSimHistory(d.tuneDataDir)
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// loadSimHistory — сводка годового прогона симулятора (data/tune/sim-history.json,
+// пишет --tune-sim-days). Файл маленький (~10 КБ), читается на каждый запрос state;
+// отсутствует — карточка «По истории (симуляция)» просто не показывается.
+func loadSimHistory(dataDir string) *simHistory {
+	if dataDir == "" {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(dataDir, "tune", "sim-history.json"))
+	if err != nil {
+		return nil
+	}
+	var h simHistory
+	if json.Unmarshal(b, &h) != nil {
+		return nil
+	}
+	return &h
 }
 
 func rowsOf(m map[string]*tune.CellState) []tuneStateRow {
@@ -339,7 +361,7 @@ func (d *dashboard) apiTuneNightHandler(w http.ResponseWriter, r *http.Request) 
 			return buf.String(), nil
 		}
 		proposed = true
-		fmt.Fprintf(&buf, "Кандидат поставлен на 5-дневную shadow-канарейку (статус — в карточке «Канарейка»). Применение — только если будет лучше живого профиля.\n")
+		fmt.Fprintf(&buf, "Кандидат поставлен на %d-дневную shadow-канарейку (статус — в карточке «Канарейка»). Применение — только если будет лучше живого профиля.\n", tune.ShadowDays)
 		return buf.String(), nil
 	})
 	_ = proposed // статус канарейки страница видит через state
@@ -365,4 +387,242 @@ func (d *dashboard) apiTuneJournalHandler(w http.ResponseWriter, r *http.Request
 		limit = v
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"journal": d.tuneJournal(limit)})
+}
+
+// ── Фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go) ──
+
+// apiTuneGridStartHandler — POST /api/tune/grid {"days":30,"top":20,"workers":6}:
+// запуск фонового перебора комбинаций параметров на raw-данных live-торгов
+// с реплеем нейросети, портфель симуляции 10 000 000 ₽.
+func (d *dashboard) apiTuneGridStartHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Days    int    `json:"days"`
+		Top     int    `json:"top"`
+		Workers int    `json:"workers"`
+		Mode    string `json:"mode"` // "fast" (ядро 864) | "full" (ядро 62 208)
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := d.startGrid(body.Days, body.Top, body.Workers, body.Mode == "full"); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// apiTuneGridStateHandler — GET /api/tune/grid/state: прогресс (всего/готово/ETA),
+// фаза, лучший результат и топ комбинаций; после рестарта — последний отчёт с диска.
+func (d *dashboard) apiTuneGridStateHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	st := d.gridJobP().snapshot()
+	if st.Best == nil && !st.Running {
+		if last := loadGridLiveReport(d.tuneDataDir); last != nil {
+			last.Running = false
+			st = *last
+		}
+	}
+	_ = json.NewEncoder(w).Encode(st)
+}
+
+// apiTuneGridCancelHandler — POST /api/tune/grid/cancel: отмена фонового перебора.
+func (d *dashboard) apiTuneGridCancelHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !d.gridJobP().cancelGrid() {
+		http.Error(w, "активного перебора нет", http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// apiTuneGridApplyHandler — POST /api/tune/grid/apply: «Закрепить как
+// автонастроенную» — база провайдера + пер-тикерные/пер-ячеечные пороги.
+func (d *dashboard) apiTuneGridApplyHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	msg, err := d.applyGrid()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "text": msg})
+}
+
+// ─── Слоёный оптимизатор (06.10.2026) ────────────────────────────────────────
+
+// apiTuneOptStartHandler — POST /api/tune/opt {"days":60,"top":12}: запуск
+// слоёного оптимизатора (диагностика → слои TPE/ГА → walk-forward → профили).
+func (d *dashboard) apiTuneOptStartHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Days int `json:"days"`
+		Top  int `json:"top"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if body.Top <= 0 {
+		body.Top = 12
+	}
+	// Режим legacy из конфига → прежний картезианский грид (обратная совместимость).
+	if loadOptCfg().Mode == "legacy" {
+		if err := d.startGrid(body.Days, body.Top, 0, false); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "mode": "legacy"})
+		return
+	}
+	if err := d.startOpt(body.Days, body.Top); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// apiTuneOptStateHandler — GET /api/tune/opt/state: прогресс, слои, вердикт;
+// после рестарта — последний отчёт с диска.
+func (d *dashboard) apiTuneOptStateHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	st := d.optJobP().snapshot()
+	if st.Best == nil && !st.Running && st.Phase == "" {
+		if last := optLoadReport(); last != nil {
+			st = *last
+		}
+	}
+	_ = json.NewEncoder(w).Encode(st)
+}
+
+// apiTuneOptCancelHandler — POST /api/tune/opt/cancel: отмена оптимизатора.
+func (d *dashboard) apiTuneOptCancelHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !d.optJobP().cancelOpt() {
+		http.Error(w, "активного запуска нет", http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// apiTuneOptCfgHandler — GET/POST /api/tune/opt/cfg: конфиг optimizer.json
+// (частичный POST поверх дефолтов; сохраняется на диск).
+func (d *dashboard) apiTuneOptCfgHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method == http.MethodPost {
+		var raw map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			http.Error(w, "битый JSON: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		cfg := loadOptCfg()
+		if b, err := json.Marshal(raw); err == nil {
+			_ = json.Unmarshal(b, &cfg)
+		}
+		saveOptCfg(cfg)
+	}
+	_ = json.NewEncoder(w).Encode(loadOptCfg())
+}
+
+// startOpt — старт фонового слоёного оптимизатора.
+func (d *dashboard) startOpt(days, top int) error {
+	j := d.optJobP()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.st.Running {
+		return fmt.Errorf("оптимизатор уже запущен")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j.cancel = cancel
+	j.st = optState{Running: true, Phase: "загрузка данных", Days: days}
+	j.mu.Unlock()
+	go j.run(ctx, d, days, top)
+	return nil
+}
+
+// applyOpt — «Закрепить» слоёного оптимизатора: база провайдера (min-score/rvol
+// НЕ слабее флагов) + рекомендации флагов. Пер-тикерные пороги профилей —
+// текстом (ячейки применяются гридом «Подобрать сейчас»).
+func (d *dashboard) applyOpt() (string, error) {
+	st := d.optJobP().snapshot()
+	if st.Best == nil {
+		if last := optLoadReport(); last != nil {
+			st = *last
+		}
+	}
+	if st.Best == nil {
+		return "", fmt.Errorf("нет отчёта оптимизатора — запустите подбор")
+	}
+	if !st.Best.Valid {
+		return "", fmt.Errorf("конфигурация невалидна: %s", st.Best.Reason)
+	}
+	if d.tune == nil {
+		return "", fmt.Errorf("провайдер самонастройки не подключён (запустите движок)")
+	}
+	best := *st.Best
+	var applied []string
+	newBases := d.tuneBases
+	if best.Cfg.MinScore > newBases.MinScore+1e-9 {
+		newBases.MinScore = best.Cfg.MinScore
+		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", newBases.MinScore, best.Cfg.MinScore))
+	}
+	if best.Cfg.RVOLMin > newBases.RVOLMin+1e-9 {
+		newBases.RVOLMin = best.Cfg.RVOLMin
+		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", newBases.RVOLMin, best.Cfg.RVOLMin))
+	}
+	if len(applied) > 0 {
+		d.tune.SetBases(newBases)
+	}
+	// Пер-тикерные пороги min-score профилей (ТЗ пп.5-6): ось «тикер X» контура 1.
+	profRules := optProfileRules(st.Profiles, d.tuneBases.MinScore)
+	cellApplied := 0
+	if len(profRules) > 0 {
+		cellApplied = d.tune.ApplyGridCells(profRules, d.tuneBases, time.Now())
+	}
+	recs := gridFlagRecommendations(best.Cfg)
+	msg := "Закреплено: " + strings.Join(applied, "; ")
+	if len(applied) == 0 {
+		msg = "Параметры оптимизатора не слабее текущих — база не менялась"
+	}
+	if cellApplied > 0 {
+		msg += fmt.Sprintf("; пер-тикерных порогов профилей: %d", cellApplied)
+	}
+	if len(recs) > 0 {
+		msg += ". Рекомендации к флагам запуска: " + strings.Join(recs, "; ")
+	}
+	log.Printf("[tune-opt] применение: %s", msg)
+	return msg, nil
+}
+
+// apiTuneOptApplyHandler — POST /api/tune/opt/apply.
+func (d *dashboard) apiTuneOptApplyHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	msg, err := d.applyOpt()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "text": msg})
 }

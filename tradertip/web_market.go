@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 	"tradertip/internal/strategy"
 )
@@ -14,8 +15,8 @@ import (
 type riskResp struct {
 	Halted        bool    `json:"halted"` // робот остановлен до конца дня
 	Reason        string  `json:"reason,omitempty"`
-	ErrHalted     bool    `json:"errHalted"`           // пауза новых входов из-за ошибок заявок
-	ErrReason     string  `json:"errReason,omitempty"` // причина паузы входов по ошибкам
+	ErrHalted     bool    `json:"errHalted"`           // есть бумаги с паузой входов из-за ошибок заявок
+	ErrReason     string  `json:"errReason,omitempty"` // перечень бумаг на паузе
 	DayPnL        float64 `json:"dayPnl"`              // дневная просадка/прибыль, доля
 	MaxDailyLoss  float64 `json:"maxDailyLoss"`
 	MaxPosShare   float64 `json:"maxPosShare"`
@@ -37,12 +38,18 @@ func (d *dashboard) apiRiskHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	st := d.eng.RiskState()
 	cfg := d.eng.RiskConfig()
-	eh, eReason := d.eng.ErrHalted()
+	// Пауза входов из-за ошибок заявок — по-тикетерная: сводка перечисляет бумаги
+	// на паузе (ошибка одной бумаги остальные не трогает).
+	ht := d.eng.ErrHaltedTickers()
+	errReason := ""
+	if len(ht) > 0 {
+		errReason = fmt.Sprintf("пауза новых входов по бумагам (%d): %s", len(ht), strings.Join(ht, ", "))
+	}
 	resp := riskResp{
 		Halted:        st.Halted,
 		Reason:        st.HaltReason,
-		ErrHalted:     eh,
-		ErrReason:     eReason,
+		ErrHalted:     len(ht) > 0,
+		ErrReason:     errReason,
 		DayPnL:        st.DayPnL,
 		MaxDailyLoss:  cfg.MaxDailyLoss,
 		MaxPosShare:   cfg.MaxPosShare,
@@ -451,8 +458,8 @@ func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now ti
 	if st := eng.RiskState(); st.Halted {
 		block("риск-стоп", "пауза по риску: "+st.HaltReason)
 	}
-	if h, why := eng.ErrHalted(); h {
-		block("ошибки заявок", "пауза входов: "+why)
+	if h, why := eng.ErrHalted(q.Ticker); h {
+		block("ошибки заявок", "пауза входов по бумаге: "+why)
 	}
 	if iday := eng.Intraday(); iday != nil {
 		if o, w := iday.EntryAllowed(now); !o {

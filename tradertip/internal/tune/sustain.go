@@ -36,12 +36,15 @@ import (
 )
 
 // Пороги самоокупаемости (раздел 4 ТЗ; константы пакета — единая точка правды).
+// 05.10.2026 (решение пользователя): контур агрессивнее — кулдаун после
+// деградации 5 → 1 торговый день, окно экономики 10 → 5 дней; роллинг-окно
+// 20 дней не тронуто (вердикт «окупается» на коротком окне шумит слишком сильно).
 const (
 	RollingWindow   = 20   // торговых дней в роллинг-окне
 	PFFloor         = 1.0  // rolling PF ниже — не окупается
 	SharpeFloor     = -1.0 // rolling дневной Sharpe ниже — не окупается
-	CooldownDays    = 5    // торговых дней наблюдения после деградации
-	EconomicsWindow = 10   // торговых дней в окне экономики адаптера
+	CooldownDays    = 1    // торговых дней наблюдения после деградации
+	EconomicsWindow = 5    // торговых дней в окне экономики адаптера
 	DecayFactor     = 0.5  // живой PF < 0.5 × ожидаемого — расхождение
 	DecayChecks     = 2    // сколько еженедельных сверок подряд → kill-switch
 )
@@ -171,8 +174,14 @@ func (p *LiveProvider) rollingMetrics() (Metrics, float64) {
 }
 
 // sustainableNow — порог самоокупаемости (4.1): PF ≥ 1, P/L ≥ 0, Sharpe ≥ флоора.
+// PF == 0 — это окно БЕЗ убыточных сделок (делить не на что): лучший исход,
+// а не провал. Раньше такое окно (одни победы, PF 0.00 < 1) опускало систему
+// в observe и откатывало пакет (05.10.2026: P/L +852₽, 0 убытков → «деградация»).
 func sustainableNow(m Metrics) bool {
-	return m.PnL >= 0 && m.PF >= PFFloor && m.Sharpe >= SharpeFloor
+	if m.PnL < 0 || m.Sharpe < SharpeFloor {
+		return false
+	}
+	return m.PF >= PFFloor || m.PF == 0
 }
 
 // checkSustainability — контроллер 4.1/4.4: деградация → observe + откат
@@ -533,8 +542,12 @@ func (p *LiveProvider) DailyReport(nowT time.Time) string {
 	if m.N > 0 {
 		winPct = 100 * float64(m.Wins) / float64(m.N)
 	}
-	fmt.Fprintf(&b, "[self-sustain] %s | режим %s | роллинг %d дн.: сделок %d, P/L %+.0f₽, PF %.2f, win %.0f%%, Sharpe %.2f, DD %.0f₽, Rср %+.2f%s",
-		state, status, RollingWindow, m.N, m.PnL, m.PF, winPct, m.Sharpe, m.MaxDD, avgR, contrib)
+	pf := fmt.Sprintf("%.2f", m.PF)
+	if m.PnL > 0 && m.PF == 0 {
+		pf = "∞" // убыточных сделок в окне нет — делить не на что
+	}
+	fmt.Fprintf(&b, "[self-sustain] %s | режим %s | роллинг %d дн.: сделок %d, P/L %+.0f₽, PF %s, win %.0f%%, Sharpe %.2f, DD %.0f₽, Rср %+.2f%s",
+		state, status, RollingWindow, m.N, m.PnL, pf, winPct, m.Sharpe, m.MaxDD, avgR, contrib)
 	if st != nil && st.Reason != "" {
 		fmt.Fprintf(&b, " | %s", st.Reason)
 	}

@@ -25,6 +25,10 @@ type BasketStock struct {
 	Lot        int
 	Candles    []moex.Candle
 	WarmupBars int // баров прогрева в начале среза без новых входов; 0 — выкл
+	// AI — сигнал нейросети (ИИ-модуль) на каждом баре, выравнен по Candles
+	// (реплей обученной в реальном времени модели, internal/aistrat.ReplayDaySignals).
+	// >0 — сила лонга, <0 — сила шорта, 0 — нет сигнала. nil — нейросеть не участвует.
+	AI []float64
 }
 
 // BasketParams — параметры корзинного прогона (зеркало настроек движка).
@@ -34,6 +38,17 @@ type BasketParams struct {
 	Risk       risk.Config         // риск-размер позиции (PerTradeRisk, MaxPosShare, MaxShortShare)
 	Trailing   bool                // скользящий стоп вверх за ценой
 	MinStopPct float64             // нижняя граница стопа (против ложных стопов)
+	// ATR-нормализация выходов (06.10.2026, ТЗ «optimizer layered» п.2): стоп =
+	// ATRStopK·ATR(14), цель = ATRTakeK·ATR(14), трейлинг = ATRTrailK·ATR(14);
+	// 0 — прежнее поведение (стоп 2×ATR/2×волы, цель 2× стопа, трейл 2× волы).
+	// Пол MinStopPct сохраняется во всех случаях.
+	ATRStopK  float64
+	ATRTakeK  float64
+	ATRTrailK float64
+	// Гейт режима рынка по бенчмарку (ТЗ п.6): 0 — выкл; 1 — лонги только при
+	// восходящем тренде индекса корзины; 2 — лонги запрещены во флэте/волатильном
+	// (только выраженный тренд). Индекс = среднее (цена/SMA20) по бумагам корзины.
+	MarketRegimeGate int
 	// Управление прибылью — зеркало live-движка: каскадный тейк и ведение
 	// победителя по пику/дну. Если ManageWinners выключен, первый тейк при
 	// ScaleOut фиксирует часть, а без ScaleOut закрывается вся позиция.
@@ -98,9 +113,16 @@ type BasketParams struct {
 	// нереализованный убыток позиции превысил порог — немедленный выход по рынку, не
 	// дожидаясь широкого волатильного стопа. Кэпит хвосты убытков. 0 — выключено.
 	PanicStopPct float64
-	MaxVol       float64 // кап реализованной волатильности новых входов; 0 — выкл
-	KnifePct     float64 // запрет входа на свежем резком падении/росте
-	PeakPct      float64 // запрет лонга на свежем резком росте; 0 — выкл
+	// StopVetoComp / StopVetoDepth — «совет при стопе» (зеркало live
+	// --stop-veto-comp): разовая отсрочка стопа при сильно бычьем композите
+	// (Score ≥ порога; шорт — зеркально) и мелком выходе за стоп
+	// (≤ StopVetoDepth ширины стопа от средней). Один раз на позицию,
+	// следующий триггер безусловно. Панический стоп не откладывается. 0 — выкл.
+	StopVetoComp  float64
+	StopVetoDepth float64
+	MaxVol        float64 // кап реализованной волатильности новых входов; 0 — выкл
+	KnifePct      float64 // запрет входа на свежем резком падении/росте
+	PeakPct       float64 // запрет лонга на свежем резком росте; 0 — выкл
 	// Полоса выхода по разворотному сигналу, как в live-движке: разворот не режет
 	// позицию в шумовой зоне около входа. Убыток сверх EarlyExitLoss закрываем раньше
 	// полного стопа. 0 — соответствующий порог выключен.
@@ -117,15 +139,144 @@ type BasketParams struct {
 	MomentumGate    bool    // «моментум-гейт»: лонги только при бычьей структуре моментума (цена > SMA(30), SMA(30) растёт, EMA(10) > EMA(30))
 	BreadthMin      float64 // рыночная широта: доля бумаг корзины выше SMA(20); лонги только при широте ≥ порога (risk-off гасим входы); 0 — выкл
 	VWAPFilter      bool    // VWAP-фильтр направления (зеркало движка): лонг только при цене ≥ сессионного VWAP, шорт — при цене ≤ VWAP; 0 — выкл
-	MaxPositions    int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
-	MaxShorts       int     // лимит одновременных шортов; 0 — без ограничения
-	Rebalance       bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
-	TrimThresh      float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
-	InverseVol      bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
+	// Signals — предвычисленные сигналы набора (PrecomputeSignals, кэш грида):
+	// если заданы, RunBasket НЕ пересчитывает стратегии (главный расход CPU),
+	// а читает готовые сигналы по индексу бара. nil — обычная оценка.
+	Signals *SignalCache
+	// EvalWindow — ограничение окна оценки стратегий/индикаторов (последние N баров).
+	// Стратегиям набора достаточно ~120-200 баров истории; без ограничения оценка
+	// идёт по ВСЕЙ накопленной истории каждого бара (O(n²) на прогон) — грид из
+	// сотен комбинаций становится неосуществим. 0 — без ограничения (прежнее
+	// поведение CLI-прогонов). Сигналы при N ≥ 400 практически идентичны.
+	EvalWindow int
+	// Внутридневной режим (зеркало live-настроек intraday; 0 — дефолт):
+	// минуты до закрытия сессии для отсечки входов / фиксации прибыли / жёсткого выхода.
+	IntradayEntryCutoffMin int
+	IntradayProfitExitMin  int
+	IntradayExitMin        int
+	// Адаптивная обратная связь (зеркало live-блока адаптации, 05.10.2026):
+	// AdvStreak/AdvScale — анти-мартингейл (после N убытков подряд размер ×Scale);
+	// AdvBlockWR/AdvMinTrades — блокировка устойчиво убыточного тикера (по его
+	// симулированным сделкам); AdvTrialScore/AdvTrialSize — пробный вход сильным
+	// сетапом при блокировке. 0/1 — выключено (как в live по умолчанию... streak 2).
+	AdvStreak     int
+	AdvScale      float64
+	AdvBlockWR    float64
+	AdvMinTrades  int
+	AdvTrialScore float64
+	AdvTrialSize  float64
+	// Нейросеть (ИИ-модуль) в симуляции (зеркало live-фильтров ИИ-входов):
+	// AIScoreMin — мин. уверенность модели для входа по её сигналу (0 — ИИ не торгует,
+	// только технабор); AIMinComp — техкомпозит входа ИИ должен быть ≥ порога;
+	// AIMinRvol — RVOL входа ИИ ≥ порога. Работают только для ИИ-кандидатов.
+	AIScoreMin float64
+	AIMinComp  float64
+	AIMinRvol  float64
+	// Зеркало ai-early (05.10.2026): сильный сигнал модели (≥ 0.9) байпасит
+	// конфликт-вето и общий RVOL, но требует AIMinRvolEarly и не проходит при
+	// «явном консенсусе против» (≥ AIHardConflictN противоположных сработавших
+	// стратегий с |баллом| ≥ 0.5; 0 — выключено).
+	AIMinRvolEarly  float64
+	AIHardConflictN int
+	// ExitSignalStrong — ранний выход по сильному единичному сигналу против позиции
+	// (зеркало live --exit-signal-strong): сработавшая стратегия с баллом ≤ −порога
+	// (лонг) при прибыли ≥ MinExitProfit закрывает позицию до агрегата/сползания.
+	// 0 — выкл.
+	ExitSignalStrong float64
+	// ExitSignalProfit — минимальная нереализованная прибыль для такого выхода
+	// (зеркало live --exit-signal-profit); 0 — брать MinExitProfit.
+	ExitSignalProfit float64
+	// AIEarlyRelaxSize — противофоновые входы по ИИ (06.10.2026, OZON 10:25):
+	// 0 — выкл; >0 — сильный сигнал ИИ проходит сквозь композит-гейт/конфликт/
+	// консенсус/weak/RVOL с размером ×флага, один на тикер в день.
+	AIEarlyRelaxSize float64
+	MaxPositions     int     // лимит одновременных длинных позиций (топ-N); 0 — без ограничения
+	MaxShorts        int     // лимит одновременных шортов; 0 — без ограничения
+	Rebalance        bool    // ребаланс-тримм перевесов к целевому весу (частичный выход)
+	TrimThresh       float64 // множитель целевого веса позиции, после которого триммим (по умолч. 1.5)
+	InverseVol       bool    // риск-парити: размер позиции обратно пропорционален волатильности (Composer)
 }
 
 // maxBasketShare — верхний предел доли депозита на одну позицию (для ребаланс-тримма).
 const maxBasketShare = 0.05
+
+// CachedBar — предвычисленный сигнал набора стратегий на одном баре тикера.
+// Кэш грида самонастройки: сигналы набора НЕ зависят от перебираемых порогов,
+// поэтому оцениваются ОДИН раз (PrecomputeSignals), а каждая комбинация гоняет
+// только механику исполнения по готовым сигналам — ускорение на порядки
+// (иначе 15 стратегий × вся история пересчитывались в каждой комбинации заново).
+type CachedBar struct {
+	Sig         uint8   // агрегат: 0 hold, 1 buy, 2 sell
+	Score       float32 // агрегатный балл
+	MinOppSell  float32 // мин. балл СРАБОТАВШИХ продаж (конфликт-вето лонга: ≤ −порога блокирует)
+	MaxOppBuy   float32 // макс. балл сработавших покупок (конфликт-вето шорта: ≥ +порога блокирует)
+	NStrongSell uint8   // сработавших продаж с баллом ≤ −0.5 («явный консенсус против»)
+	NStrongBuy  uint8   // сработавших покупок с баллом ≥ +0.5
+	Bounce      bool    // сработали «отскок-уровень»/«ложный-пробой» (смягчение композит-гейта)
+}
+
+// SignalCache — сигналы всех бумаг, выровнены по их Candles (индекс бара = индекс свечи).
+type SignalCache struct {
+	ByTk map[string][]CachedBar
+}
+
+// PrecomputeSignals — прогон набора по всем барам всех бумаг ОДИН раз.
+// Точная копия того, что RunBasket делает в evalSet для набора (включая окно
+// EvalWindow и включение стратегии «пробой-ретест» только в первые 30 минут
+// сессии). Для не-набора возвращает nil (RunBasket оценит сам).
+func PrecomputeSignals(ind interface{}, stocks []BasketStock, p BasketParams) *SignalCache {
+	set, ok := ind.(*strategy.Set)
+	if !ok {
+		return nil
+	}
+	cache := &SignalCache{ByTk: map[string][]CachedBar{}}
+	for _, s := range stocks {
+		arr := make([]CachedBar, len(s.Candles))
+		all := make([]strategy.Candle, len(s.Candles))
+		for i, c := range s.Candles {
+			all[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
+		}
+		for i := range s.Candles {
+			win := all[:i+1]
+			if p.EvalWindow > 0 && len(win) > p.EvalWindow {
+				win = win[len(win)-p.EvalWindow:]
+			}
+			set.SetBreakoutWindow(breakoutOpenWindow(s.Candles[i].Begin))
+			rs := set.EvaluateAll(win)
+			sig, score, _ := set.AggregateFrom(rs)
+			cb := CachedBar{Score: float32(score)}
+			switch sig {
+			case strategy.Buy:
+				cb.Sig = 1
+			case strategy.Sell:
+				cb.Sig = 2
+			}
+			for _, r := range rs {
+				if !r.Fired {
+					continue
+				}
+				if r.Signal == strategy.Sell && r.Score < float64(cb.MinOppSell) {
+					cb.MinOppSell = float32(r.Score)
+				}
+				if r.Signal == strategy.Buy && r.Score > float64(cb.MaxOppBuy) {
+					cb.MaxOppBuy = float32(r.Score)
+				}
+				if r.Signal == strategy.Sell && r.Score <= -0.5 {
+					cb.NStrongSell++
+				}
+				if r.Signal == strategy.Buy && r.Score >= 0.5 {
+					cb.NStrongBuy++
+				}
+				if r.Name == "отскок-уровень" || r.Name == "ложный-пробой" {
+					cb.Bounce = true
+				}
+			}
+			arr[i] = cb
+		}
+		cache.ByTk[s.Ticker] = arr
+	}
+	return cache
+}
 
 // BasketResult — итог корзинного прогона.
 type BasketResult struct {
@@ -136,25 +287,43 @@ type BasketResult struct {
 
 // bpos — состояние одной бумаги внутри корзинной симуляции.
 type bpos struct {
-	ticker   string            // тикер (для атрибуции сделок в отчёте)
-	prices   []float64         // накопленный ряд цен закрытия (для волатильности)
-	candles  []strategy.Candle // накопленные свечи для свечной стратегии
-	last     float64           // последняя известная цена
-	dayTurn  float64           // оборот сегодня, ₽ (для капа доли ордера)
-	stepMins float64           // длительность бара, мин (по фактическому шагу)
-	lastT    time.Time         // время предыдущего бара (для шага)
-	lastDay  time.Time         // календарный день предыдущего бара (сброс dayTurn)
-	qty      int
-	avg      float64
-	stop     float64 // текущий (возможно скользящий) стоп
-	take     float64 // целевая цена (для шорта — цена покрытия)
-	scaled   bool    // уже выполнен первый каскадный тейк
-	winPeak  float64 // пик лонга/дно шорта при управлении прибылью
-	opened   int     // полный размер позиции при входе (для корректного ReturnPct)
-	realized float64 // накопленный P/L частичных выходов
-	comm     float64 // комиссии по частичным выходам (для аналитики)
-	lastBuy  int     // индекс шага последней покупки (для cooldown), -1 = нет
-	lastLoss int     // индекс шага последнего убыточного закрытия (для after-loss cooldown), -1 = нет
+	ticker     string            // тикер (для атрибуции сделок в отчёте)
+	prices     []float64         // накопленный ряд цен закрытия (для волатильности)
+	candles    []strategy.Candle // накопленные свечи для свечной стратегии
+	last       float64           // последняя известная цена
+	dayTurn    float64           // оборот сегодня, ₽ (для капа доли ордера)
+	stepMins   float64           // длительность бара, мин (по фактическому шагу)
+	lastT      time.Time         // время предыдущего бара (для шага)
+	lastDay    time.Time         // календарный день предыдущего бара (сброс dayTurn)
+	qty        int
+	avg        float64
+	stop       float64 // текущий (возможно скользящий) стоп
+	take       float64 // целевая цена (для шорта — цена покрытия)
+	scaled     bool    // уже выполнен первый каскадный тейк
+	winPeak    float64 // пик лонга/дно шорта при управлении прибылью
+	opened     int     // полный размер позиции при входе (для корректного ReturnPct)
+	realized   float64 // накопленный P/L частичных выходов
+	comm       float64 // комиссии по частичным выходам (для аналитики)
+	lastBuy    int     // индекс шага последней покупки (для cooldown), -1 = нет
+	lastLoss   int     // индекс шага последнего убыточного закрытия (для after-loss cooldown), -1 = нет
+	stopVeto   bool    // «совет при стопе» уже использован (ратчет: один раз на позицию)
+	entryScore float64 // балл входа (для пер-ячеечного контрфакта грида самонастройки)
+	entryAI    bool    // вход по сигналу нейросети (ИИ-модуль)
+	// Статистика закрытых сделок тикера — зеркало блока адаптации live-движка:
+	// блокировка устойчиво убыточной бумаги по её симулированным сделкам.
+	nTr    int     // закрытых сделок
+	winsTr int     // прибыльных
+	pnlAll float64 // суммарный реализованный P/L
+}
+
+// regimeTail — regime.Detect по последним ~400 барам (Detect строит реализованную
+// волу по всей истории — O(n·win) и сортировку перцентилей; на каждом баре грида
+// это давало миллиарды операций. 400 баров достаточно для SMA10/30 и вол-окна 20).
+func regimeTail(prices []float64) regime.Result {
+	if len(prices) > 400 {
+		prices = prices[len(prices)-400:]
+	}
+	return regime.Detect(prices)
 }
 
 // RunBasket прогоняет стратегию ind по «корзине» stocks и возвращает метрики,
@@ -167,6 +336,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	hold := map[string]bool{}
 	for _, h := range p.HoldOvernight {
 		hold[h] = true
+	}
+	aiByTk := map[string][]float64{}
+	for _, st := range stocks {
+		if len(st.AI) > 0 {
+			aiByTk[st.Ticker] = st.AI
+		}
 	}
 	if p.MinStopPct <= 0 {
 		p.MinStopPct = 0.008
@@ -221,6 +396,53 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	stOf := map[string]*bpos{}
 	lotOf := map[string]int{}
 	warmOf := map[string]int{}
+	contrarianDay := map[string]string{} // дата последнего противофонового входа по тикеру
+	// Гейт режима рынка по бенчмарку (ТЗ п.6): индекс корзины = среднее
+	// (цена/SMA20) по всем бумагам на каждый штамп времени; режим — regime.Detect
+	// по хвосту индекса. up=1 / flat=2 / down=3 (направление — знак TrendSlope).
+	mktRegime := map[int64]uint8{}
+	if p.MarketRegimeGate > 0 {
+		sum, cnt := map[int64]float64{}, map[int64]int{}
+		for _, s := range stocks {
+			pr := make([]float64, len(s.Candles))
+			for i, c := range s.Candles {
+				pr[i] = c.Close
+			}
+			for i, c := range s.Candles {
+				if i < 19 || c.Close <= 0 {
+					continue
+				}
+				if m := strategy.SMA(pr[:i+1], 20); m > 0 {
+					sum[c.Begin.Unix()] += c.Close / m
+					cnt[c.Begin.Unix()]++
+				}
+			}
+		}
+		keys := make([]int64, 0, len(sum))
+		for k := range sum {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+		idx := make([]float64, 0, len(keys))
+		for _, k := range keys {
+			idx = append(idx, sum[k]/float64(cnt[k]))
+		}
+		for i, k := range keys {
+			lo := i - 399
+			if lo < 0 {
+				lo = 0
+			}
+			rg := regime.Detect(idx[lo : i+1])
+			switch {
+			case rg.Mode == regime.Trend && rg.TrendSlope > 0:
+				mktRegime[k] = 1
+			case rg.Mode == regime.Trend && rg.TrendSlope < 0:
+				mktRegime[k] = 3
+			default:
+				mktRegime[k] = 2
+			}
+		}
+	}
 	// Запоминаем последний бар каждого тикера в каждом дне. Во внутридневном режиме
 	// на этом баре новые входы не открываем: его закрытие в бэктесте известно после
 	// конца окна для исполнения, а live-сигнал на таком баре не успевает пройти EOD.
@@ -245,7 +467,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	idayCfg := intraday.DefaultConfig()
 	idayCfg.Enabled = p.Intraday
 	idayCfg.HoldOvernight = p.HoldOvernight
+	// Внутридневные пороги перебираются гридом (0 — дефолт).
+	if p.IntradayEntryCutoffMin > 0 {
+		idayCfg.EntryCutoff = time.Duration(p.IntradayEntryCutoffMin) * time.Minute
+	}
+	if p.IntradayProfitExitMin > 0 {
+		idayCfg.ProfitExitBefore = time.Duration(p.IntradayProfitExitMin) * time.Minute
+	}
+	if p.IntradayExitMin > 0 {
+		idayCfg.ExitBefore = time.Duration(p.IntradayExitMin) * time.Minute
+	}
 	iday := intraday.New(idayCfg)
+	// Счётчик серии убытков подряд (анти-мартингейл адаптации).
+	lossStreak := 0
 	cash := p.Initial
 	var trades []Trade
 	profit, loss := 0.0, 0.0
@@ -263,6 +497,17 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if p.ContradictThr <= 0 || setOf == nil {
 			return false
 		}
+		// Кэш грида: крайние баллы сработавших противоположных стратегий уже
+		// посчитаны (MinOppSell/MaxOppBuy) — без повторного EvaluateAll.
+		if p.Signals != nil {
+			if arr, ok := p.Signals.ByTk[st.ticker]; ok && len(st.candles) > 0 && len(st.candles) <= len(arr) {
+				cb := arr[len(st.candles)-1]
+				if sig == strategy.Buy {
+					return float64(cb.MinOppSell) <= -p.ContradictThr
+				}
+				return float64(cb.MaxOppBuy) >= p.ContradictThr
+			}
+		}
 		for _, r := range setOf.EvaluateAll(st.candles) {
 			if !r.Fired {
 				continue
@@ -277,21 +522,33 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		return false
 	}
 
-	// stopDistOf — расстояние стопа от цены (2× волатильности, но не теснее пола).
+	// stopDistOf — расстояние трейлинг-стопа от цены: ATRTrailK·ATR(14) при
+	// включённой ATR-нормализации, иначе 2× волатильности; пол MinStopPct.
 	stopDistOf := func(st *bpos) float64 {
-		d := 2 * strategy.RecentVol(st.prices)
+		d := 0.0
+		if p.ATRTrailK > 0 {
+			if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
+				d = p.ATRTrailK * atr / st.last
+			}
+		}
+		if d <= 0 {
+			d = 2 * strategy.RecentVol(st.prices)
+		}
 		if d < p.MinStopPct {
 			d = p.MinStopPct
 		}
 		return d
 	}
-	// entryStopDistOf — как live baseQuote: первоначальный стоп от ATR(14),
-	// с fallback на 2×RecentVol при короткой истории. Скользящий стоп в live
-	// обновляется от реализованной волатильности, поэтому оставляем отдельный путь.
+	// entryStopDistOf — как live baseQuote: первоначальный стоп от ATR(14)
+	// с множителем ATRStopK (0 — прежние 2), с fallback на 2×RecentVol.
 	entryStopDistOf := func(st *bpos) float64 {
 		d := 0.0
+		k := p.ATRStopK
+		if k <= 0 {
+			k = 2
+		}
 		if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
-			d = 2 * atr / st.last
+			d = k * atr / st.last
 		}
 		if d <= 0 {
 			d = 2 * strategy.RecentVol(st.prices)
@@ -368,6 +625,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		trades = append(trades, Trade{
 			EntryTime: st.lastBuy, ExitTime: barIdx, ReturnPct: ret, Short: isShort,
 			Ticker: st.ticker, Margin: fullMargin,
+			Score: st.entryScore, AIStrat: st.entryAI,
 		})
 		if realized < 0 {
 			st.lastLoss = barIdx
@@ -470,10 +728,56 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		arr := strategy.RSIArr(st.prices, 2)
 		return arr[n-1]
 	}
+	// aiOf — сила сигнала нейросети (ИИ-модуль) на текущем баре бумаги: массив AI
+	// выравнен по Candles, а st.candles растёт бар-в-бар с той же серией. -1 — данных нет.
+	aiOf := func(st *bpos) float64 {
+		if len(st.candles) == 0 {
+			return -1
+		}
+		idx := len(st.candles) - 1
+		bs, ok := aiByTk[st.ticker]
+		if !ok || idx < 0 || idx >= len(bs) {
+			return -1
+		}
+		return bs[idx]
+	}
+	// cachedBar — предвычисленный сигнал на текущем баре (кэш грида).
+	cachedBar := func(st *bpos) (CachedBar, bool) {
+		if p.Signals == nil || len(st.candles) == 0 {
+			return CachedBar{}, false
+		}
+		if arr, ok := p.Signals.ByTk[st.ticker]; ok && len(st.candles) <= len(arr) {
+			return arr[len(st.candles)-1], true
+		}
+		return CachedBar{}, false
+	}
 	// evalSet — единая оценка набора: один проход сводит сигнал, балл и карту
 	// сработавших стратегий (fired) без двойного счёта, как в живом движке
 	// (baseQuote → set.EvaluateAllForTicker). Для не-набора — обычный Evaluate.
-	evalSet := func(ind interface{}, cs []strategy.Candle) (strategy.Signal, string, float64, map[string]bool) {
+	// Окно оценки ограничено EvalWindow последними барами (0 — вся история).
+	// Кэш грида (p.Signals): сигналы читаются готовыми — главный расход CPU
+	// (пересчёт 15 стратегий на каждом баре в каждой комбинации) устранён.
+	evalSet := func(st *bpos) (strategy.Signal, string, float64, map[string]bool) {
+		cs := st.candles
+		if p.Signals != nil {
+			// Кэш грида: сигналы выровнены по барам бумаги — текущий индекс равен
+			// длине накопленных свечей минус один (попадание на КАЖДОМ баре).
+			if arr, ok := p.Signals.ByTk[st.ticker]; ok && len(cs) > 0 && len(cs) <= len(arr) {
+				cb := arr[len(cs)-1]
+				var sig strategy.Signal
+				switch cb.Sig {
+				case 1:
+					sig = strategy.Buy
+				case 2:
+					sig = strategy.Sell
+				}
+				fired := map[string]bool{"отскок-уровень": cb.Bounce, "ложный-пробой": cb.Bounce}
+				return sig, "", float64(cb.Score), fired
+			}
+		}
+		if p.EvalWindow > 0 && len(cs) > p.EvalWindow {
+			cs = cs[len(cs)-p.EvalWindow:]
+		}
 		if set, ok := ind.(*strategy.Set); ok {
 			rs := set.EvaluateAll(cs)
 			sig, score, reason := set.AggregateFrom(rs)
@@ -598,6 +902,25 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 	}
 
+	// adaptiveBlocked — зеркало live-блокировки адаптацией: тикер с достаточным
+	// числом сливов, отрицательным P/L и WR ниже порога не торгуется; сильный сетап
+	// (|балл| ≥ AdvTrialScore) допускается ПРОБНЫМ входом урезанного размера.
+	adaptiveBlocked := func(st *bpos, score float64) (blocked, trial bool) {
+		if p.AdvBlockWR <= 0 {
+			return false, false
+		}
+		losses := st.nTr - st.winsTr
+		if losses < p.AdvMinTrades || st.pnlAll >= 0 || st.nTr == 0 {
+			return false, false
+		}
+		if float64(st.winsTr)/float64(st.nTr) >= p.AdvBlockWR {
+			return false, false
+		}
+		if p.AdvTrialScore > 0 && math.Abs(score) >= p.AdvTrialScore {
+			return false, true
+		}
+		return true, false
+	}
 	// pendingEntry — кандидат на вход в текущем баре. Он создаётся только после всех
 	// фильтров и расчёта размера, но исполняется после топ-N отбора. Это устраняет
 	// зависимость от алфавитного порядка бумаг.
@@ -607,8 +930,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		shares   int
 		fill     float64
 		stopDist float64
+		atrFrac  float64 // ATR(14)/цена на баре сигнала (для ATRTakeK)
 		score    float64
 		barIdx   int
+		aiScore  float64 // сила сигнала нейросети на входе (0 — технический вход)
+		trial    bool    // пробный вход при блокировке адаптацией (размер урезан)
+	}
+	// takeDistOf — расстояние цели от цены входа: ATRTakeK·ATR(14) при включённой
+	// ATR-нормализации, иначе 2× стопа (соглашение «цель/стоп ≥ 2:1»).
+	takeDistOf := func(cand pendingEntry) float64 {
+		if p.ATRTakeK > 0 && cand.atrFrac > 0 {
+			return p.ATRTakeK * cand.atrFrac
+		}
+		return 2 * cand.stopDist
 	}
 	pending := make([]pendingEntry, 0, 8)
 	// executeEntries отбирает кандидатов по силе сигнала и исполняет их. Топ-N
@@ -679,8 +1013,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				st.qty, st.avg, st.lastBuy = -cand.shares, cand.fill, cand.barIdx
 				st.opened, st.realized, st.comm = cand.shares, 0, entryComm
 				st.stop = cand.fill * (1 + cand.stopDist)
-				st.take = cand.fill * (1 - 2*cand.stopDist)
+				st.take = cand.fill * (1 - takeDistOf(cand))
 				st.scaled, st.winPeak = false, 0
+				st.entryScore, st.entryAI = cand.score, cand.aiScore != 0
 				shortUsed++
 				continue
 			}
@@ -718,8 +1053,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			st.qty, st.avg, st.lastBuy = cand.shares, cand.fill, cand.barIdx
 			st.opened, st.realized, st.comm = cand.shares, 0, cand.fill*float64(cand.shares)*p.Cost.CommissionPct
 			st.stop = cand.fill * (1 - cand.stopDist)
-			st.take = cand.fill * (1 + 2*cand.stopDist)
+			st.take = cand.fill * (1 + takeDistOf(cand))
 			st.scaled, st.winPeak = false, 0
+			st.entryScore, st.entryAI = cand.score, cand.aiScore != 0
 			longUsed++
 		}
 	}
@@ -821,12 +1157,28 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			trail(st, b.p)
 		}
 		// Стоп-лосс: для лонга при пробитии вниз, для шорта (инвертирован) при росте.
+		// «Совет при стопе» (зеркало live --stop-veto-comp): разовая отсрочка при
+		// сильно бычьем (для шорта — медвежьем) композите и мелком выходе за стоп.
 		if st.qty > 0 && st.stop > 0 && b.p <= st.stop {
+			if p.StopVetoComp > 0 && !st.stopVeto && st.avg > st.stop {
+				if _, _, sc, _ := evalSet(st); sc >= p.StopVetoComp &&
+					st.stop-b.p <= p.StopVetoDepth*(st.avg-st.stop) {
+					st.stopVeto = true
+					continue
+				}
+			}
 			closePos(st, sellFill(b.p), i)
 			updateDayHalted()
 			continue
 		}
 		if st.qty < 0 && st.stop > 0 && b.p >= st.stop {
+			if p.StopVetoComp > 0 && !st.stopVeto && st.avg < st.stop && st.avg > 0 {
+				if _, _, sc, _ := evalSet(st); sc <= -p.StopVetoComp &&
+					b.p-st.stop <= p.StopVetoDepth*(st.stop-st.avg) {
+					st.stopVeto = true
+					continue
+				}
+			}
 			closePos(st, buyFill(b.p), i)
 			updateDayHalted()
 			continue
@@ -1003,10 +1355,25 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if setOf != nil {
 			setOf.SetBreakoutWindow(breakoutOpenWindow(b.t))
 		}
-		sig, _, sc, fired := evalSet(ind, st.candles)
+		sig, _, sc, fired := evalSet(st)
 		// Дневной circuit breaker, как в живом движке: при превышении дневного
 		// лимита просадки запрещаем только новые входы; стопы и выходы работают.
 		updateDayHalted()
+		// Ранний выход по сильному единичному сигналу против позиции (зеркало
+		// live --exit-signal-strong): MinOppSell кэша = мин. балл СРАБОТАВШИХ продаж.
+		if st.qty > 0 && p.ExitSignalStrong > 0 && st.avg > 0 {
+			thr := p.ExitSignalProfit
+			if thr == 0 {
+				thr = p.MinExitProfit
+			}
+			if cb, ok := cachedBar(st); ok && float64(cb.MinOppSell) <= -p.ExitSignalStrong {
+				if ret := b.p/st.avg - 1; ret >= thr {
+					closePos(st, sellFill(b.p), i)
+					updateDayHalted()
+					continue
+				}
+			}
+		}
 		if st.qty > 0 && sig == strategy.Sell {
 			if st.avg > 0 && b.p > 0 {
 				ret := b.p/st.avg - 1
@@ -1033,7 +1400,26 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			continue
 		}
 	entries:
-		if st.qty == 0 && sig == strategy.Buy && sc > 0 {
+		// Сигнал нейросети (ИИ-модуль): реплей обученной в реальном времени модели.
+		// ИИ-кандидат добавляется к техническому (набор может молчать, а модель видеть
+		// ход — как в live, где «ИИ-модуль» — полноправный член набора).
+		aiSig := aiOf(st)
+		aiLong := p.AIScoreMin > 0 && aiSig >= p.AIScoreMin
+		aiShort := p.AIScoreMin > 0 && p.Short && aiSig <= -p.AIScoreMin
+		if st.qty == 0 && ((sig == strategy.Buy && sc > 0) || aiLong) {
+			// Балл входа: для ИИ-кандидата — уверенность модели (она сильнее или набор молчит).
+			es := sc
+			aiDriven := false
+			aiEarly := false // ранний вход: сильный сигнал модели (≥ 0.9) байпасит часть гейтов
+			trial := false   // пробный вход при блокировке адаптацией
+			// Противофоновый вход (06.10.2026, OZON 10:25): сильный сигнал ИИ проходит
+			// сквозь гейты фона с урезанным размером (×AIEarlyRelaxSize), 1/день на тикер.
+			contrarianOK := p.AIEarlyRelaxSize > 0 && aiLong && aiSig >= 0.9
+			contrarian := false
+			if aiLong && (sig != strategy.Buy || aiSig > sc) {
+				es, aiDriven = aiSig, true
+				aiEarly = aiSig >= 0.9
+			}
 			if dayHalted {
 				continue
 			}
@@ -1046,9 +1432,34 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if w := warmOf[b.k]; w > 0 && len(st.prices) < w {
 				continue
 			}
-			// Мин. балл композита для входа (как MinEntryScore движка): отсекаем слабые.
-			if p.MinScore > 0 && sc < p.MinScore {
+			// Мин. балл входа (как MinEntryScore движка): отсекаем слабые. Для
+			// ИИ-кандидата сравнивается уверенность модели.
+			if p.MinScore > 0 && es < p.MinScore {
 				continue
+			}
+			// ИИ-фильтры входа (зеркало live --ai-min-composite/--ai-min-rvol): сигнал
+			// нейросети не ведёт в позицию против нейтрального/медвежьего технофона
+			// и без подтверждения объёма. Для ai-early — собственный минимум
+			// AIMinRvolEarly (общий RVOLMin байпасится).
+			if aiDriven {
+				if p.AIMinComp > 0 && sc < p.AIMinComp {
+					continue
+				}
+				if aiEarly {
+					if p.AIMinRvolEarly > 0 && rvolOf(st) < p.AIMinRvolEarly {
+						if contrarianOK {
+							contrarian = true
+						} else {
+							continue
+						}
+					}
+				} else if p.AIMinRvol > 0 && rvolOf(st) < p.AIMinRvol {
+					if contrarianOK {
+						contrarian = true
+					} else {
+						continue
+					}
+				}
 			}
 			// «Композит-гейт» (как в live-движке): не входить в лонг против технофона,
 			// когда композит заметно медвежий (напр. лонг по сильному ИИ при sc = −0.17).
@@ -1058,20 +1469,40 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				gate = p.BounceRelaxGate
 			}
 			if p.CompositeGate > 0 && sc <= -gate {
-				continue
+				if contrarianOK {
+					contrarian = true // противофоновый: платим размером
+				} else {
+					continue
+				}
 			}
 			// «Объёмный всплеск против слабого композита» (зеркало live-движка): не покупать
 			// объёмный разгон при НЕположительном композите (AFLT 28.09: RVOL 3.35, sc −0.10).
 			if p.RvolCompGate && p.RvolCompRvol > 0 && rvolOf(st) >= p.RvolCompRvol && sc <= p.RvolCompComp {
 				continue
 			}
-			if conflicted(st, strategy.Buy) {
-				continue
+			// Конфликт-вето: ai-early (сильный ИИ ≥ 0.9) байпасит, КРОМЕ «явного
+			// консенсуса против» (зеркало live --ai-early-conflict-hard, GAZP 06.10:
+			// ≥ N противоположных стратегий с |баллом| ≥ 0.5 → блок и для раннего).
+			cb, cbHas := cachedBar(st)
+			if aiEarly {
+				if p.AIHardConflictN > 0 && cbHas && int(cb.NStrongSell) >= p.AIHardConflictN {
+					if contrarianOK {
+						contrarian = true
+					} else {
+						continue
+					}
+				}
+			} else if conflicted(st, strategy.Buy) {
+				if contrarianOK {
+					contrarian = true
+				} else {
+					continue
+				}
 			}
 			// Режим «боковик»: как в движке — либо запрет, либо повышенный порог
 			// и сокращение размера (см. RangeFactor ниже).
 			if len(st.prices) >= 30 {
-				if rg := regime.Detect(st.prices); rg.Mode == regime.Range {
+				if rg := regimeTail(st.prices); rg.Mode == regime.Range {
 					if p.AvoidSideways {
 						continue
 					}
@@ -1155,20 +1586,44 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.BreadthMin > 0 && !breadthOK(stOf, p.BreadthMin) {
 				continue
 			}
+			// Гейт режима рынка по бенчмарку (ТЗ п.6): режим 1 — только тренд вверх;
+			// режим 2 — любой выраженный тренд (флэт/волатильность запрещают).
+			if p.MarketRegimeGate > 0 {
+				if m, ok := mktRegime[b.t.Unix()]; ok {
+					if p.MarketRegimeGate == 1 && m != 1 || p.MarketRegimeGate == 2 && m != 1 && m != 3 {
+						continue
+					}
+				}
+			}
 			// RVOL-подтверждение (Scanz/TrendSpider): вход только при повышенном объёме.
-			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
+			// ai-early его байпасит (свой минимум выше в ИИ-фильтрах); противофоновый — платит размером.
+			if p.RVOLMin > 0 && !aiEarly && rvolOf(st) < p.RVOLMin {
+				if contrarianOK {
+					contrarian = true
+				} else {
+					continue
+				}
+			}
+			// Блокировка адаптацией (зеркало live): пробный вход — сильным сетапом.
+			if bl, tr := adaptiveBlocked(st, es); bl {
 				continue
+			} else {
+				trial = tr
 			}
 			if cash <= 0 {
 				continue
 			}
 			stopDist := entryStopDistOf(st)
+			atrFrac := 0.0
+			if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
+				atrFrac = atr / st.last
+			}
 			riskShares, _ := rk.PositionSize(b.p, stopDist, cash, equityTotal())
 			shares := riskShares
 			// Режим рынка режет размер в «волатильном» состоянии — как в движке
 			// (engine.go: SizeFactor). Повтор памятки: до округления до лота.
 			if p.Regime && len(st.prices) >= 30 {
-				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
+				if rg := regimeTail(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
 				}
 			}
@@ -1204,13 +1659,39 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
 				continue
 			}
+			// Адаптация: серия убытков мельчит вход, пробный вход — урезанный размер.
+			if p.AdvStreak > 0 && lossStreak >= p.AdvStreak && p.AdvScale > 0 && p.AdvScale < 1 {
+				shares = int(float64(shares) * p.AdvScale)
+			}
+			if trial && p.AdvTrialSize > 0 && p.AdvTrialSize < 1 {
+				shares = int(float64(shares) * p.AdvTrialSize)
+			}
+			// Противофоновый вход: платим размером (×AIEarlyRelaxSize), лимит 1/день на тикер.
+			if contrarian {
+				dayKey := b.t.Format("2006-01-02")
+				if contrarianDay[b.k] == dayKey {
+					continue
+				}
+				if p.AIEarlyRelaxSize > 0 && p.AIEarlyRelaxSize < 1 {
+					shares = int(float64(shares) * p.AIEarlyRelaxSize)
+				}
+				contrarianDay[b.k] = dayKey
+			}
 			pending = append(pending, pendingEntry{
 				ticker: b.k, shares: shares, fill: buyFill(b.p),
-				stopDist: stopDist, score: sc, barIdx: i,
+				stopDist: stopDist, atrFrac: atrFrac, score: es, barIdx: i,
+				aiScore: map[bool]float64{true: aiSig, false: 0}[aiDriven],
+				trial:   trial,
 			})
 		}
 		// Открытие шорта: сильная рекомендация продажи (Score<0) без позиции.
-		if st.qty == 0 && sig == strategy.Sell && sc < 0 && p.Short {
+		if st.qty == 0 && ((sig == strategy.Sell && sc < 0) || aiShort) && p.Short {
+			es := sc
+			aiDriven := false
+			trial := false // пробный вход при блокировке адаптацией (зеркало лонга)
+			if aiShort && (sig != strategy.Sell || aiSig < sc) {
+				es, aiDriven = aiSig, true // уверенность модели, отрицательная (шорт)
+			}
 			if dayHalted {
 				continue
 			}
@@ -1223,9 +1704,18 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if w := warmOf[b.k]; w > 0 && len(st.prices) < w {
 				continue
 			}
-			// Мин. балл композита для шорта (по модулю) — отсекаем слабые рекомендации.
-			if p.MinScore > 0 && sc > -p.MinScore {
+			// Мин. балл входа для шорта (по модулю) — отсекаем слабые рекомендации.
+			if p.MinScore > 0 && es > -p.MinScore {
 				continue
+			}
+			// ИИ-фильтры шорта (зеркало лонга).
+			if aiDriven {
+				if p.AIMinComp > 0 && sc > -p.AIMinComp {
+					continue
+				}
+				if p.AIMinRvol > 0 && rvolOf(st) < p.AIMinRvol {
+					continue
+				}
 			}
 			// «Композит-гейт» для шорта (зеркало): не шортиро против бычьего технофона.
 			if p.CompositeGate > 0 && sc >= p.CompositeGate {
@@ -1240,7 +1730,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			// Режим «боковик» для шорта.
 			if len(st.prices) >= 30 {
-				if rg := regime.Detect(st.prices); rg.Mode == regime.Range {
+				if rg := regimeTail(st.prices); rg.Mode == regime.Range {
 					if p.AvoidSideways {
 						continue
 					}
@@ -1309,20 +1799,30 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.RVOLMin > 0 && rvolOf(st) < p.RVOLMin {
 				continue
 			}
+			// Блокировка адаптацией (зеркало live): пробный вход — сильным сетапом.
+			if bl, tr := adaptiveBlocked(st, es); bl {
+				continue
+			} else {
+				trial = tr
+			}
 			if cash <= 0 {
 				continue
 			}
 			stopDist := entryStopDistOf(st)
+			atrFrac := 0.0
+			if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
+				atrFrac = atr / st.last
+			}
 			riskShares, _ := rk.ShortSize(b.p, stopDist, cash, equityTotal())
 			shares := riskShares
 			if p.Regime && len(st.prices) >= 30 {
-				if rg := regime.Detect(st.prices); rg.SizeFactor > 0 {
+				if rg := regimeTail(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
 				}
 			}
 			// Мягкий боковик-фильтр шорта.
 			if p.RangeGuard && p.RangeFactor >= 0 && p.RangeFactor < 1 && len(st.prices) >= 30 {
-				if rg := regime.Detect(st.prices); rg.Mode == regime.Range {
+				if rg := regimeTail(st.prices); rg.Mode == regime.Range {
 					shares = int(float64(shares) * p.RangeFactor)
 				}
 			}
@@ -1356,9 +1856,17 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.MaxOrderShare > 0 && st.dayTurn > 0 && float64(shares)*b.p > p.MaxOrderShare*st.dayTurn {
 				continue
 			}
+			if p.AdvStreak > 0 && lossStreak >= p.AdvStreak && p.AdvScale > 0 && p.AdvScale < 1 {
+				shares = int(float64(shares) * p.AdvScale)
+			}
+			if trial && p.AdvTrialSize > 0 && p.AdvTrialSize < 1 {
+				shares = int(float64(shares) * p.AdvTrialSize)
+			}
 			pending = append(pending, pendingEntry{
 				ticker: b.k, isShort: true, shares: shares, fill: sellFill(b.p),
-				stopDist: stopDist, score: sc, barIdx: i,
+				stopDist: stopDist, atrFrac: atrFrac, score: es, barIdx: i,
+				aiScore: map[bool]float64{true: aiSig, false: 0}[aiDriven],
+				trial:   trial,
 			})
 		}
 	}

@@ -117,8 +117,9 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	d.publishQuotes() // real-time: обновление котировок/рекомендаций подписчикам
 	if d.snapPath != "" {
 		// Персистентность: промежуточные значения (цены, баллы, индикаторы, стоп/тейк,
-		// режим) сохраняются после каждого цикла, чтобы переживали рестарт.
-		if err := SaveSnapshot(d.snapPath, quotes, freeCapital); err != nil {
+		// режим) сохраняются после каждого цикла, чтобы переживали рестарт. Запись —
+		// только при изменении содержимого (в затишье снапшот идентичен прошлому).
+		if err := SaveSnapshotIfChanged(d.snapPath, quotes, freeCapital, &d.snapCache); err != nil {
 			log.Printf("[web] сохранение снапшота: %v", err)
 		}
 	}

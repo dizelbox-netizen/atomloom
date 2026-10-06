@@ -74,6 +74,11 @@
           <div id="sustainLine" class="fw-semibold mb-1">—</div>
           <div class="small" id="sustainMetrics">—</div>
           <div class="small theme-muted mt-1" id="sustainReason"></div>
+          <hr class="my-2">
+          <div class="small">
+            <span class="theme-muted">По истории (симуляция, не влияет на автооткат):</span>
+            <div id="simLine" class="theme-muted" style="display:none">—</div>
+          </div>
         </div>
       </div>
     </div>
@@ -102,8 +107,11 @@
         <button class="btn btn-sm btn-outline-primary" id="btnReplay" title="Реплей адаптера день-за-днём + walk-forward (--tune-replay)">
           <i class="bi bi-arrow-counterclockwise"></i> Реплей адаптера
         </button>
-        <button class="btn btn-sm btn-outline-primary" id="btnNight" title="Координатный спуск + walk-forward-гейт; кандидат — на канарейку (--tune-night)">
-          <i class="bi bi-moon-stars"></i> Подобрать сейчас
+        <button class="btn btn-sm btn-primary" id="btnNight" title="Фоновая эмуляция торговли на live-данных с перебором всех комбинаций параметров (шаг 0.1 → уточнение 0.01) и реплеем нейросети">
+          <i class="bi bi-play-circle"></i> Подобрать сейчас
+        </button>
+        <button class="btn btn-sm btn-outline-primary" id="btnNightSweep" title="Координатный спуск по свежим сделкам + walk-forward-гейт; кандидат — на канарейку (--tune-night)">
+          <i class="bi bi-moon-stars"></i> Ночной подбор (канарейка)
         </button>
         <button class="btn btn-sm btn-outline-primary" id="btnMeta" title="Еженедельная сводка метанаблюдателя (--tune-meta)">
           <i class="bi bi-eye"></i> Сводка недели
@@ -112,8 +120,139 @@
           <i class="bi bi-arrow-undo"></i> Откатить пакет
         </button>
       </div>
-      <div class="small theme-muted mt-2">Инструменты выполняются синхронно (секунды). «Обогатить историю» нужно запустить один раз перед остальными; источники: enriched-архив сделок и raw-бары.</div>
+      <div class="small theme-muted mt-2">«Подобрать сейчас» — фоновый перебор (минуты-часы, прогресс ниже). Остальные инструменты выполняются синхронно (секунды). «Обогатить историю» нужно запустить один раз перед остальными; источники: enriched-архив сделок и raw-бары.</div>
       <pre id="toolOutput" class="border rounded p-2 mt-3 mb-0 small" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--bs-body-bg);display:none"></pre>
+    </div>
+  </div>
+
+  <!-- ═══ Грид-перебор параметров (эмуляция на live-данных) ═══ -->
+  <div class="card mb-4" id="sec-grid">
+    <div class="card-header"><i class="bi bi-diagram-3 me-1"></i>Грид-перебор параметров — эмуляция торговли на накопленных live-данных
+      <span class="small theme-muted fw-normal ms-2">портфель 10 000 000 ₽ · реплей нейросети «ИИ-модуль» · числовые шаг 0.1 → уточнение 0.01 (±0.05) · флаги true/false · ядро картезиански, остальные оси — координатными раундами вокруг лучшей</span>
+    </div>
+    <div class="card-body">
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+        <label class="small">Дней истории: <input id="gridDays" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="30" min="5" max="365"></label>
+        <label class="small">Топ бумаг: <input id="gridTop" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="20" min="5" max="112"></label>
+        <label class="small">Потоков: <input id="gridWorkers" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="0" min="0" max="8" title="0 — автоматически (2; при живой торговле кап 4 — защита watchdog торгового цикла)"></label>
+        <label class="small">Полнота: <select id="gridMode" class="form-select form-select-sm d-inline-block" style="width:auto" title="Быстрый: ядро 5 осей картезиански (864) + координатные раунды по остальным 42 осям ≈ 1250 прогонов. Полный: ядро 10 осей картезиански (62 208) + координатные раунды. Полная решётка всех 47 осей ≈ 10^11 — неосуществима, каждая ось покрывается целиком против лучшей.">
+          <option value="fast">быстрый (~1 250)</option>
+          <option value="full">полный (~62 500)</option>
+        </select></label>
+        <button class="btn btn-sm btn-success" id="btnGridStart"><i class="bi bi-play-fill"></i> Запустить перебор</button>
+        <button class="btn btn-sm btn-outline-danger" id="btnGridCancel" style="display:none"><i class="bi bi-x-circle"></i> Отменить</button>
+        <button class="btn btn-sm btn-warning" id="btnGridApply" style="display:none" title="Лучшие параметры становятся базой самонастройки + пер-тикерные/пер-ячеечные пороги min-score">
+          <i class="bi bi-pin-angle"></i> Закрепить как автонастроенную
+        </button>
+        <span class="small theme-muted" id="gridAI"></span>
+      </div>
+      <div id="gridProgressWrap" style="display:none">
+        <div class="d-flex justify-content-between small mb-1">
+          <span id="gridPhase">—</span>
+          <span id="gridEta" class="theme-muted">—</span>
+        </div>
+        <div class="progress mb-1" style="height:14px">
+          <div id="gridBar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width:0%"></div>
+        </div>
+        <div class="small theme-muted mb-3" id="gridCounts">—</div>
+      </div>
+      <div id="gridResult" style="display:none">
+        <h3 class="msub">Лучший результат</h3>
+        <div class="row g-2 mb-3" id="gridBestCards"></div>
+        <div class="small theme-muted mb-2" id="gridBestCfg"></div>
+        <h3 class="msub">Кривая прибыли по дням (лучший прогон, NET, ₽)</h3>
+        <div id="gridChart" class="mb-3"></div>
+        <div class="d-flex gap-2 mb-3">
+          <button class="btn btn-sm btn-warning" id="btnGridApply2" style="display:none"><i class="bi bi-pin-angle"></i> Закрепить как автонастроенную</button>
+          <span class="small theme-muted" id="gridApplyNote"></span>
+        </div>
+        <h3 class="msub">Топ комбинаций</h3>
+        <div class="table-responsive mb-3">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted">
+              <tr><th>#</th><th>min-score</th><th>rvol</th><th>композит-гейт</th><th>контр. прибыли</th><th>каскад. тейк</th><th class="text-end">Сделок</th><th class="text-end">P/L, ₽</th><th class="text-end">PF</th><th class="text-end">Win</th><th class="text-end">DD, ₽</th><th class="text-end">test P/L, ₽</th><th class="text-end">ИИ-сделок</th></tr>
+            </thead>
+            <tbody id="gridCombos"><tr><td colspan="13" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
+          </table>
+        </div>
+        <h3 class="msub">«Умная» настройка: пороги балла входа по тикеру × часу × режиму рынка</h3>
+        <div class="small theme-muted mb-2">Подбор контрфактом по сделкам лучшего прогона; применяются только пороги, ужесточающие флаговый дефолт (оси «тикер …» и «NNч режим» таблицы политик).</div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted">
+              <tr><th>Тикер · час · режим</th><th class="text-end">Сделок</th><th class="text-end">P/L, ₽</th><th class="text-end">Порог |балла|</th><th class="text-end">Останется</th><th class="text-end">P/L остатка, ₽</th><th>Применить</th></tr>
+            </thead>
+            <tbody id="gridCells"><tr><td colspan="7" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ═══ Слоёный оптимизатор (layered, 06.10.2026) ═══ -->
+  <div class="card mb-4" id="sec-opt">
+    <div class="card-header"><i class="bi bi-layers me-1"></i>Слоёный оптимизатор — слои: входные фильтры → выходы → риск → адаптация
+      <span class="small theme-muted fw-normal ms-2">TPE-суррогат / генетика · фитнес = expectancy·√n − штраф просадки · валид: ≥ N_MIN сделок, DD ≤ DD_MAX, дневной лимит · walk-forward · профили акций · дедупликация</span>
+    </div>
+    <div class="card-body">
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+        <label class="small">Дней истории: <input id="optDays" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="60" min="20" max="365"></label>
+        <label class="small">Топ бумаг: <input id="optTop" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="12" min="5" max="112"></label>
+        <button class="btn btn-sm btn-warning" id="btnOptStart"><i class="bi bi-play-fill"></i> Оптимизировать</button>
+        <button class="btn btn-sm btn-outline-secondary" id="btnOptCancel" style="display:none"><i class="bi bi-x-lg"></i> Отменить</button>
+        <span class="small theme-muted" id="optAI"></span>
+      </div>
+      <div id="optProgressWrap" style="display:none">
+        <div class="d-flex justify-content-between small mb-1">
+          <span id="optPhase">—</span>
+          <span id="optEta" class="theme-muted">—</span>
+        </div>
+        <div class="progress mb-1" style="height:14px">
+          <div id="optBar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width:0%"></div>
+        </div>
+        <div class="small theme-muted mb-3" id="optCounts">—</div>
+      </div>
+      <div id="optResult" style="display:none">
+        <div id="optVerdict" class="alert alert-warning py-2 small"></div>
+        <h3 class="msub">Лучший валидный прогон</h3>
+        <div class="row g-2 mb-3" id="optBestCards"></div>
+        <div class="small theme-muted mb-2 font-monospace" id="optBestCfg"></div>
+        <div class="d-flex gap-2 mb-3">
+          <button class="btn btn-sm btn-warning" id="btnOptApply" style="display:none"><i class="bi bi-pin-angle"></i> Закрепить как автонастроенную</button>
+          <span class="small theme-muted" id="optApplyNote"></span>
+        </div>
+        <h3 class="msub">Walk-forward фолды</h3>
+        <div class="table-responsive mb-3">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted"><tr><th>#</th><th>Окно оптимизации</th><th>Валидационное окно</th></tr></thead>
+            <tbody id="optFolds"><tr><td colspan="3" class="text-center theme-muted py-2">нет данных</td></tr></tbody>
+          </table>
+        </div>
+        <h3 class="msub">Слои (лог прогонов)</h3>
+        <div class="table-responsive mb-3">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted"><tr><th>Слой</th><th>Набор осей</th><th class="text-end">Прогонов</th><th>Лучшая конфигурация</th><th>Итог / остановка</th></tr></thead>
+            <tbody id="optLayers"><tr><td colspan="5" class="text-center theme-muted py-2">нет данных</td></tr></tbody>
+          </table>
+        </div>
+        <h3 class="msub">Профили «акция × период»</h3>
+        <div class="table-responsive mb-3">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted"><tr><th>Профиль</th><th>Тикеры</th><th>Пороги входа</th></tr></thead>
+            <tbody id="optProfiles"><tr><td colspan="3" class="text-center theme-muted py-2">нет данных</td></tr></tbody>
+          </table>
+        </div>
+        <h3 class="msub">Топ валидных прогонов (сортировка по фитнесу)</h3>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted">
+              <tr><th>#</th><th>Конфигурация</th><th class="text-end">Фитнес</th><th class="text-end">Expectancy, ₽</th><th class="text-end">t-стат</th><th class="text-end">Сделок</th><th class="text-end">test сделок</th><th class="text-end">P/L, ₽</th><th class="text-end">PF</th><th class="text-end">DD</th><th>Переобучено</th><th>Невалидность</th></tr>
+            </thead>
+            <tbody id="optTop"><tr><td colspan="11" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -124,9 +263,9 @@
       <div class="table-responsive">
         <table class="table table-sm table-hover align-middle mb-0">
           <thead class="small theme-muted">
-            <tr><th>Ключ</th><th>Уровень</th><th>min-score +</th><th>rvol +</th><th>обороты ×</th><th>Запрет</th><th>N</th><th>Win</th><th>P/L, ₽</th><th>Изменено</th></tr>
+            <tr><th>Ключ</th><th>Уровень</th><th>min-score +</th><th>rvol +</th><th>обороты ×</th><th>Гейты (--tune-gates)</th><th>Запрет</th><th>N</th><th>Win</th><th>P/L, ₽</th><th>Изменено</th></tr>
           </thead>
-          <tbody id="policyBody"><tr><td colspan="10" class="text-center theme-muted py-3">загрузка…</td></tr></tbody>
+          <tbody id="policyBody"><tr><td colspan="11" class="text-center theme-muted py-3">загрузка…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -150,6 +289,6 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/auto_tune.js?v=1"></script>
+<script src="/assets/auto_tune.js?v=8"></script>
 </body>
 </html>

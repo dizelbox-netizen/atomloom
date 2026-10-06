@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"log"
+	"path/filepath"
 	"time"
 	"tradertip/internal/model"
+	"tradertip/internal/replay"
 	"tradertip/internal/trades"
 )
 
@@ -35,6 +37,37 @@ func learnLoop(ctx context.Context, ts *trades.Store, an *model.Analyzer) {
 				continue
 			}
 			an.Rebuild(all)
+		}
+	}
+}
+
+// archiveLoop — почасовое версионирование изменяемых артефактов в
+// data/archive/<имя>/: веса модели сделок, прогноз ИИ2, профиль самонастройки и
+// состояние движка. Копия создаётся только при изменении содержимого (по хешу).
+// Назначение — «что знала система в момент X» остаётся восстановимым для реплея.
+func archiveLoop(ctx context.Context, dataDir, accountPath string) {
+	targets := []struct {
+		src, kind string
+	}{
+		{filepath.Join(accountPath, "model.json"), "model"},
+		{filepath.Join("ai_strategy_data", "ai2", "predictions.json"), "ai2"},
+		{filepath.Join(dataDir, "tune", "tune-live.json"), "tune"},
+		{filepath.Join(accountPath, "engine_state.json"), "state"},
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	archive := func() {
+		for _, t := range targets {
+			_, _ = replay.ArchiveCopy(t.src, filepath.Join(dataDir, "archive", t.kind))
+		}
+	}
+	archive()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			archive()
 		}
 	}
 }

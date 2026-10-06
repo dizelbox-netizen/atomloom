@@ -428,3 +428,77 @@ func TestRetrainFromDiskOffLockSwapsModel(t *testing.T) {
 		t.Fatal("датасет должен быть обновлён из размеченного")
 	}
 }
+
+// TestGetTickerDayDataIncrementalCache — кэш getTickerDayData: повторные вызовы не
+// перечитывают файл, приписанные бары подхватываются дочитыванием хвоста, частичная
+// (недописанная) строка ждёт завершения, а возвращаемая копия независима от кэша.
+func TestGetTickerDayDataIncrementalCache(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	r := NewDataRecorder(cfg, nil)
+	if err := r.startRecording(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	base := time.Date(2026, 9, 21, 7, 0, 0, 0, time.UTC) // 10:00 МСК
+	for i := 0; i < 2; i++ {
+		r.recordBar(mkBar(base.Add(time.Duration(i)*time.Minute), 100+float64(i)))
+	}
+	day := time.Date(2026, 9, 21, 0, 0, 0, 0, mskZone)
+	got := r.getTickerDayData(day, "SBER")
+	if len(got) != 2 {
+		t.Fatalf("холодное чтение: %d баров, ожидал 2", len(got))
+	}
+	// Повторное чтение — из кэша: тот же результат.
+	if got := r.getTickerDayData(day, "SBER"); len(got) != 2 || got[1].Bar.Close != 101 {
+		t.Fatalf("кэш: %d баров, close=%v", len(got), got[1].Bar.Close)
+	}
+	// Дописался новый бар → дочитывание хвоста подхватывает его без полного перечитывания.
+	r.recordBar(mkBar(base.Add(2*time.Minute), 102))
+	got = r.getTickerDayData(day, "SBER")
+	if len(got) != 3 || got[2].Bar.Close != 102 {
+		t.Fatalf("после дописи: %d баров, close=%v (ожидал 3/102)", len(got), got[2].Bar.Close)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Bar.Time.Before(got[i-1].Bar.Time) {
+			t.Fatalf("ряд не отсортирован на %d", i)
+		}
+	}
+	// Вызывающие могут переиспользовать буфер среза (bars[:0]) — кэш не должен испортиться.
+	for i := range got {
+		got[i].Bar.Close = -1
+	}
+	if again := r.getTickerDayData(day, "SBER"); again[0].Bar.Close != 100 {
+		t.Fatalf("кэш испорчен мутацией копии: close=%v", again[0].Bar.Close)
+	}
+	// Недописанная строка (torn write) не ломает чтение и не порождает фантомный бар:
+	// строка без '\n' игнорируется, а после её завершения бар появляется ровно один раз.
+	path := r.dayPath(base, "SBER")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(encodeLine(mkBar(base.Add(3*time.Minute), 103))[:40]); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if got := r.getTickerDayData(day, "SBER"); len(got) != 3 {
+		t.Fatalf("после недописанной строки: %d баров (ожидал 3 — строка ещё не полная)", len(got))
+	}
+	// Завершаем строку: хвост «обрывок+\n+бар» — фантомной строки быть не должно.
+	f, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n" + encodeLine(mkBar(base.Add(3*time.Minute), 103))); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if got := r.getTickerDayData(day, "SBER"); len(got) != 4 || got[3].Bar.Close != 103 {
+		t.Fatalf("после завершения строки: %d баров, close=%v (ожидал 4/103)", len(got), got[3].Bar.Close)
+	}
+	// Чужой тикер не наследует кэш SBER.
+	if got := r.getTickerDayData(day, "GAZP"); len(got) != 0 {
+		t.Fatalf("чужой тикер: %d баров, ожидал 0", len(got))
+	}
+	r.endRecording()
+}

@@ -128,13 +128,16 @@ func TestBanditBoundsAndForbidden(t *testing.T) {
 	if th.MinScoreAdd != MaxMinScoreAdd || th.RVOLAdd != MaxRVOLAdd || th.TurnMult != MaxTurnMult {
 		t.Fatalf("к моменту запрета все пороги должны быть на максимуме, got %+v", th)
 	}
-	// Дно лестницы: дальнейшие плохие сделки не ломают границ.
-	n := p.tbl.Version
+	// Дно лестницы: дальнейшие плохие сделки не ломают границ — ЭТОТ контекст
+	// остаётся на дне (запрет + максимум порогов). Версия профиля при этом может
+	// расти: на усиленном темпе продолжают учиться другие состояния иерархии
+	// (ликвидность/волатильность), делящие те же сделки, — их лестницы не на дне.
 	for i := 0; i < MinTradesObs; i++ {
 		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(time.Duration(step+10)*73*time.Hour))
 	}
-	if p.tbl.Version != n {
-		t.Fatal("на дне лестницы изменений быть не должно")
+	if th := p.Active(ctx); !th.Forbidden || th.MinScoreAdd != MaxMinScoreAdd ||
+		th.RVOLAdd != MaxRVOLAdd || th.TurnMult != MaxTurnMult {
+		t.Fatalf("на дне лестницы Active должен остаться на максимуме, got %+v", th)
 	}
 }
 
@@ -282,5 +285,117 @@ func TestSeedFromBootstrap(t *testing.T) {
 	ctx := EntryCtx{Hour: 10, Regime: "боковик", Turnover: 500000, Vol: 1.0}
 	if !p.Active(ctx).Forbidden {
 		t.Fatal("засеянный запрет должен блокировать вход")
+	}
+}
+
+// TestGateLadderTightenRelax — расширенная лестница гейтов: базовая тройка идёт
+// первой, затем ступени гейтов (--tune-gates), запрет ячейки — последним;
+// ослабление — в обратном порядке, добавки копятся в Thresholds ячейки.
+func TestGateLadderTightenRelax(t *testing.T) {
+	dir := t.TempDir()
+	p, err := NewLiveProvider(dir, ModeApply, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetGateLadder([]string{"composite-gate", "conflict", "entries-day"})
+	st := &CellState{}
+	// Базовая тройка: 6 (min-score) + 5 (rvol) + 4 (обороты: 1.5→2.25→3.375→4.0) = 15.
+	for i := 0; i < 15; i++ {
+		if _, _, _, ok := p.tighten(st); !ok {
+			t.Fatalf("базовая лестница кончилась раньше на шаге %d", i)
+		}
+	}
+	if st.MinScoreSteps != 6 || st.RVOLSteps != 5 || st.TurnSteps != 4 {
+		t.Fatalf("базовая тройка не исчерпана: %+v", st)
+	}
+	// Три ступени гейтов: composite-gate +0.05, conflict +0.05 (порог вниз), entries-day −5.
+	for i := 0; i < 3; i++ {
+		if _, _, _, ok := p.tighten(st); !ok {
+			t.Fatalf("гейт-ступень %d не применилась", i)
+		}
+	}
+	if st.ExtraSteps != 3 || st.Gates.CompositeGateSub != 0.05 || st.Gates.ConflictSub != 0.05 || st.Gates.EntriesDaySub != 5 {
+		t.Fatalf("добавки гейтов неверны: %+v", st.Gates)
+	}
+	// Дальше — запрет ячейки (дно лестницы).
+	if param, _, _, ok := p.tighten(st); !ok || param != "запрет входа" {
+		t.Fatalf("после гейтов должен идти запрет ячейки, got %q ok=%v", param, ok)
+	}
+	// Ослабление в обратном порядке: запрет → entries-day → conflict → composite-gate → база.
+	for i := 0; i < 4; i++ {
+		if _, _, _, ok := p.relax(st); !ok {
+			t.Fatalf("ослабление шага %d не сработало", i)
+		}
+	}
+	if st.ExtraSteps != 0 || st.Gates.CompositeGateSub != 0 || st.Gates.ConflictSub != 0 || st.Gates.EntriesDaySub != 0 {
+		t.Fatalf("ослабление не вернуло нули: %+v", st.Gates)
+	}
+	if st.Forbidden {
+		t.Fatal("запрет должен сняться первым")
+	}
+}
+
+// TestGateLadderActiveThresholds — активные пороги ячейки несут накопленные
+// добавки гейтов (Active суммирует глобальную линию и первую ячейку иерархии).
+func TestGateLadderActiveThresholds(t *testing.T) {
+	dir := t.TempDir()
+	p, err := NewLiveProvider(dir, ModeApply, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetGateLadder([]string{"composite-gate", "breadth"})
+	st := &CellState{ExtraSteps: 2}
+	st.Gates.CompositeGateSub = 0.05
+	st.Gates.BreadthAdd = 0.05
+	cell := Cell{Hour: 10, Regime: "боковик", Liquidity: LiquidityCluster(100000), Vol: VolCluster(1)}
+	key := cell.String()
+	p.tbl.Cells[key] = st
+	th := p.Active(EntryCtx{Hour: 10, Regime: "боковик", Turnover: 100000, Vol: 1})
+	if th.CompositeGateSub != 0.05 || th.BreadthAdd != 0.05 {
+		t.Fatalf("Active не отдал добавки гейтов: %+v", th)
+	}
+	if describeGates(&th) == "" {
+		t.Fatal("describeGates должен описывать активные добавки")
+	}
+}
+
+// TestProviderApplyGridCells — применение правил грида: оси «тикер X» и «NNч режим»
+// получают ступени min-score только как ужесточение; повторное применение идемпотентно.
+func TestProviderApplyGridCells(t *testing.T) {
+	dir := t.TempDir()
+	p, err := NewLiveProvider(dir, ModeApply, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	base := Bases{MinScore: 0.65}
+	rules := []GridCellRule{
+		{Key: "SBER 12ч боковик", Ticker: "SBER", Hour: 12, Regime: "боковик", BestTh: 0.95, KeptN: 4},
+		{Key: "ALRS 12ч тренд", Ticker: "ALRS", Hour: 12, Regime: "тренд", BestTh: 0.9, KeptN: 3},
+		{Key: "GAZP 15ч тренд", Ticker: "GAZP", Hour: 15, Regime: "тренд", BestTh: 0.6, KeptN: 5}, // слабее базы — не применяется
+	}
+	n := p.ApplyGridCells(rules, base, time.Now())
+	if n == 0 {
+		t.Fatal("правила должны примениться")
+	}
+	tbl := p.SnapshotTable()
+	if st := tbl.Axes["тикер SBER"]; st == nil || st.MinScoreSteps == 0 {
+		t.Fatalf("ось тикера не записана: %+v", tbl.Axes)
+	}
+	// ALRS 0.9 при базе 0.65 → ceil((0.9-0.65)/0.05)=5 ступеней... среднее тикера:
+	// по одному правилу на тикер → SBER ceil((0.95-0.65)/0.05)=6 (кап 6).
+	if st := tbl.Axes["тикер SBER"]; st.MinScoreSteps != 6 {
+		t.Fatalf("SBER: ступени %d, ожидалось 6", st.MinScoreSteps)
+	}
+	// Повтор — без изменений.
+	if n2 := p.ApplyGridCells(rules, base, time.Now()); n2 != 0 {
+		t.Fatalf("повторное применение должно быть идемпотентным, изменилось %d", n2)
+	}
+	// Активные пороги тикера SBER несут добавку +0.30.
+	th := p.Active(EntryCtx{Hour: 12, Regime: "боковик", Ticker: "SBER", Turnover: 1e6, Vol: 1})
+	if th.MinScoreAdd < 0.29 {
+		t.Fatalf("Active должен нести добавку тикера, получили %+.2f", th.MinScoreAdd)
 	}
 }

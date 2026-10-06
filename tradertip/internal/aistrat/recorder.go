@@ -1,12 +1,13 @@
 package aistrat
 
 import (
-	"bufio"
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,11 @@ type DataRecorder struct {
 	// Кэшируем последний день на короткий срок; по истечении TTL перечитываем, чтобы
 	// видеть свежие бары дописываемой сессии.
 	dayCache dayCacheEntry
+
+	// tkDayCache — инкрементальный кэш дневных файлов ПО ТИКЕРУ (быстрый путь
+	// getTickerDayData). Поля и вся механика — в daycache.go.
+	tkDayCacheMu sync.Mutex
+	tkDayCache   map[string]*tkDayCacheEntry
 }
 
 // dayCacheTTL — срок жизни кэша разобранного дня. Должен быть заметно больше времени
@@ -61,9 +67,10 @@ func NewDataRecorder(cfg Config, log func(string)) *DataRecorder {
 	}
 	return &DataRecorder{
 		cfg: cfg, log: log,
-		buf:  map[string]*strings.Builder{},
-		last: map[string]time.Time{},
-		pend: map[string][]BarRecord{},
+		buf:        map[string]*strings.Builder{},
+		last:       map[string]time.Time{},
+		pend:       map[string][]BarRecord{},
+		tkDayCache: map[string]*tkDayCacheEntry{},
 	}
 }
 
@@ -326,86 +333,53 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 	return out, nil
 }
 
-// getTickerDayData — быстрый путь чтения бара дня по ОДНОМУ тикеру. В отличие от
-// getDayData (который разбирает ВСЕ файлы дня — 112 тикеров, десятки МБ 1-минутных баров,
-// и потому холодное чтение даты занимает ~2 с), читаем и разбираем только файл нужного
-// тикера: холодное чтение падает до ~20 мс. Используется DayBars для известного тикера
-// (страница ИИ-прогноз и блок «Рынок» ходят по одному тикеру). Дубликаты на диске
-// схлопываются по моменту времени, как в getDayData.
-func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecord {
-	// Под мьютексом только снапшот корня raw: чтение файла и разбор строк — ВНЕ блокировки.
-	// Файл append-only (пишет recordBar), параллельное чтение безопасно: частично дописанная
-	// строка просто не распарсится. Раньше разбор раздутого файла дня (до 8+ МБ) шёл ПОД
-	// r.mu — один такой разбор ставил в очередь ~150 горутин (прогноз-буфер движка, страницы
-	// ИИ, recordBar) и вешал торговый цикл дольше порога watchdog'а (стеки-цикла-20261001).
-	r.mu.Lock()
-	root := r.dir
-	if root == "" {
-		if dir, derr := r.cfg.Dir("raw"); derr == nil {
-			root = dir
-		}
-	}
-	r.mu.Unlock()
-	if root == "" {
-		return nil
-	}
-	path := filepath.Join(root,
-		fmt.Sprintf("%04d", day.Year()),
-		fmt.Sprintf("%02d", int(day.Month())),
-		fmt.Sprintf("%02d", day.Day()),
-		ticker+".txt")
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	// Дедупликация по моменту времени (как в getDayData): файлы дня могли раздуться
-	// из-за прежних перезаписей окна/перезапусков, оставляем по одному бару на время.
-	seen := map[string]bool{}
-	var out []BarRecord
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		rec, ok := decodeLine(ticker, line)
-		if !ok {
-			continue
-		}
-		key := ticker + "\x00" + rec.Bar.Time.UTC().Format(time.RFC3339Nano)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, rec)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Bar.Time.Before(out[j].Bar.Time) })
-	return out
-}
+// dayFileLastTimeTail — сколько байт с конца файла читаем в поисках последней полной
+// строки (строка бара ~800 байт: 64 КБ — с многократным запасом).
+const dayFileLastTimeTail = 64 * 1024
 
 // dayFileLastTime возвращает время последнего ба́ра в файле дня (нормализованное к МСК,
 // как barTimeKey), ok=false, если файла нет/пуст. Используется startRecording, чтобы
 // проставить r.last и не дописывать уже сохранённые бары после рестарта.
+// Читаем только ХВОСТ файла: файл append-only, последний бар — последняя полная строка
+// (раньше сканировали файл целиком: на старте это 112 файлов × до 8 МБ — сотни МБ чтений).
 func dayFileLastTime(path string) (time.Time, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return time.Time{}, false
 	}
 	defer f.Close()
-	var last time.Time
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		ln := strings.TrimSpace(sc.Text())
-		if ln == "" {
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return time.Time{}, false
+	}
+	off := int64(0)
+	if st.Size() > dayFileLastTimeTail {
+		off = st.Size() - dayFileLastTimeTail
+	}
+	buf := make([]byte, st.Size()-off)
+	if _, err := f.ReadAt(buf, off); err != nil {
+		return time.Time{}, false
+	}
+	// Последняя ПОЛНАЯ строка (по завершающему '\n'); недописанный хвост игнорируем.
+	data := buf
+	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
+		data = data[:i+1]
+	}
+	for i := len(data) - 1; i >= 0; i-- {
+		if data[i] != '\n' {
+			continue
+		}
+		ln := strings.TrimSuffix(string(data[i+1:]), "\n")
+		data = data[:i]
+		if strings.TrimSpace(ln) == "" {
 			continue
 		}
 		if t, ok := barTimeKey(ln); ok {
-			last = t
+			return t, true
 		}
 	}
-	if last.IsZero() {
-		return time.Time{}, false
-	}
-	return last, true
+	// Хвост 64 КБ не содержал полной строки (короткий/битый файл) — не нашли.
+	return time.Time{}, false
 }
 
 // ---- Сериализация строки бара (TSV) ----
@@ -434,8 +408,22 @@ func encodeLine(rec BarRecord) string {
 	return sb.String()
 }
 
-// decodeLine разбирает TSV-строку в BarRecord.
+// decodeLine разбирает TSV-строку в BarRecord (полная форма — со стратегиями).
 func decodeLine(ticker, line string) (BarRecord, bool) {
+	return decodeLineCore(ticker, line, true)
+}
+
+// decodeLineSlim — быстрый вариант БЕЗ разбора колонки стратегий (rec.Strats == nil):
+// чтение баров дня (getTickerDayData/DayBars) нужно прогнозу/реверсу/графику только
+// ради OHLCV+индикаторов, а колонка стратегий — самая объёмная часть строки (~половина
+// байт): её разбор даёт основную долю CPU и памяти разбора. Обучение модели стратегии
+// не из DayBars, а из labeled/датасета — урезание безопасно.
+func decodeLineSlim(ticker, line string) (BarRecord, bool) {
+	return decodeLineCore(ticker, line, false)
+}
+
+// decodeLineCore — общий разбор TSV-строки (withStrats — разбирать колонку стратегий).
+func decodeLineCore(ticker, line string, withStrats bool) (BarRecord, bool) {
 	parts := strings.Split(line, "\t")
 	if len(parts) < 7 {
 		return BarRecord{}, false
@@ -459,7 +447,7 @@ func decodeLine(ticker, line string) (BarRecord, bool) {
 	rec.Bar.Volume = atof(parts[5])
 	rec.Ind = parseNumbers(parts[6])
 	rec.IndN = indicatorOrder()
-	if len(parts) > 7 {
+	if withStrats && len(parts) > 7 {
 		for _, seg := range strings.Split(parts[7], "|") {
 			seg = strings.TrimSpace(seg)
 			if seg == "" {
@@ -486,8 +474,15 @@ func decodeLine(ticker, line string) (BarRecord, bool) {
 }
 
 func atof(s string) float64 {
-	var v float64
-	fmt.Sscanf(strings.TrimSpace(s), "%g", &v)
+	// strconv.ParseFloat вместо fmt.Sscanf: разбор строки числа на 1-2 порядка быстрее,
+	// а decodeLine/atof вызывается на каждую колонку каждой строки raw-файла (прогнозный
+	// контур разбирает файлы дня десятки раз в минуту по 112 бумагам). Семантика прежняя:
+	// неразбираемое/пустое — 0 без ошибки.
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(s, 64)
 	return v
 }
 

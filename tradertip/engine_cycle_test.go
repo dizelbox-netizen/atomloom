@@ -940,3 +940,48 @@ func TestApplyRiskOrderShareCap(t *testing.T) {
 		t.Fatalf("кап выключен (--max-order-share=0) — размер должен остаться 250, got %+v", act)
 	}
 }
+
+// TestExitBelowLot — выход количеством меньше одного лота не создаёт заявку:
+// брокер отклонил бы её («меньше одного лота»), а каждая попытка накручивала
+// счётчик ошибок заявок и включала паузу новых входов (FESH 05.10.2026: хвост
+// 9 шт при лоте 10 — 40 отказов стоп-лосса подряд после частичного филла).
+// Обычные выходы (≥ лота), входы и бумажный лот 1 ведут себя как раньше.
+func TestExitBelowLot(t *testing.T) {
+	eng := NewEngine(EngineConfig{}, &lotBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+
+	// Хвост лонга 9 шт при лоте 10: стоп-лосс пропускается.
+	if !eng.exitBelowLot(Action{Ticker: "FESH", IsBuy: false, Shares: 9, Reason: "стоп-лосс"}, 9) {
+		t.Fatal("продажа хвоста 9 шт при лоте 10 должна пропускаться")
+	}
+	// Обычный выход ≥ лота — не трогаем.
+	if eng.exitBelowLot(Action{Ticker: "FESH", IsBuy: false, Shares: 10}, 10) {
+		t.Fatal("продажа целого лота не должна пропускаться")
+	}
+	// Хвост шорта 9 шт: покрытие тоже пропускается.
+	if !eng.exitBelowLot(Action{Ticker: "FESH", IsBuy: true, Cover: true, Shares: 9}, -9) {
+		t.Fatal("покрытие хвоста шорта 9 шт при лоте 10 должно пропускаться")
+	}
+	// Вход (held == 0) не трогается — размер входа кратен лоту в applyRiskToBuy.
+	if eng.exitBelowLot(Action{Ticker: "FESH", IsBuy: true, Shares: 9}, 0) {
+		t.Fatal("новый вход не относится к guard'у выхода «меньше лота»")
+	}
+	// Лот 1 (paper/большинство бумаг) — guard молчит.
+	plain := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if plain.exitBelowLot(Action{Ticker: "SBER", IsBuy: false, Shares: 1}, 1) {
+		t.Fatal("при лоте 1 пропускать нечего")
+	}
+
+	// Повторные попытки не спамят: второе напоминание отложено до lotWarnCooldown.
+	eng.mu.Lock()
+	stamp, warned := eng.lotWarnAt["FESH"]
+	eng.mu.Unlock()
+	if !warned || stamp.IsZero() {
+		t.Fatal("после первого пропуска должно остаться время последнего напоминания")
+	}
+	eng.mu.Lock()
+	eng.lotWarnAt["FESH"] = time.Now().Add(-2 * lotWarnCooldown) // напоминание остыло
+	eng.mu.Unlock()
+	if !eng.exitBelowLot(Action{Ticker: "FESH", IsBuy: false, Shares: 9}, 9) {
+		t.Fatal("хвост не исчез — выход по-прежнему должен пропускаться")
+	}
+}

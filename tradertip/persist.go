@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -27,14 +28,50 @@ type dashboardSnapshot struct {
 
 // SaveSnapshot атомарно пишет снапшот дашборда. При path == "" — no-op.
 func SaveSnapshot(path string, quotes []Quote, free float64) error {
+	return SaveSnapshotIfChanged(path, quotes, free, nil)
+}
+
+// SaveSnapshotIfChanged — то же, но запись выполняется ТОЛЬКО если содержимое
+// снапшота изменилось с прошлой записи (last — кэш последних байт вызывающего; nil —
+// писать всегда). Цикл пересчёта зовёт сохранение каждые --refresh секунд, а снапшот
+// меняется только с ценами/индикаторами: ночью и в затишье это убирает десятки тысяч
+// лишних записей в сутки. Штамп времени ставится в момент РЕАЛЬНОЙ записи (stamp-колбэк).
+func SaveSnapshotIfChanged(path string, quotes []Quote, free float64, last *[]byte) error {
 	if path == "" {
 		return nil
 	}
-	return writeJSONAtomic(path, dashboardSnapshot{
-		SavedAt:     time.Now(),
-		FreeCapital: free,
-		Quotes:      quotes,
-	})
+	build := func(stamp bool) interface{} {
+		s := dashboardSnapshot{FreeCapital: free, Quotes: quotes}
+		if stamp {
+			s.SavedAt = time.Now()
+		}
+		return s
+	}
+	_, err := writeJSONIfChanged(path, build, last)
+	return err
+}
+
+// SaveEngineState атомарно пишет состояние движка. При path == "" — no-op.
+func SaveEngineState(path string, s engineStateJSON) error {
+	return SaveEngineStateIfChanged(path, s, nil)
+}
+
+// SaveEngineStateIfChanged — запись только при изменении состояния (см.
+// SaveSnapshotIfChanged): состояние движка меняется редко (заявки/позиции/стопы),
+// а saveState зовётся каждый цикл. Штамп времени ставится в момент реальной записи.
+func SaveEngineStateIfChanged(path string, s engineStateJSON, last *[]byte) error {
+	if path == "" {
+		return nil
+	}
+	build := func(stamp bool) interface{} {
+		st := s
+		if stamp {
+			st.SavedAt = time.Now()
+		}
+		return st
+	}
+	_, err := writeJSONIfChanged(path, build, last)
+	return err
 }
 
 // LoadSnapshot читает ранее сохранённый снапшот дашборда. Отсутствие файла не
@@ -152,14 +189,8 @@ type engineStateJSON struct {
 	RiskState *risk.State `json:"riskState,omitempty"`
 }
 
-// SaveEngineState атомарно пишет состояние движка. При path == "" — no-op.
-func SaveEngineState(path string, s engineStateJSON) error {
-	if path == "" {
-		return nil
-	}
-	s.SavedAt = time.Now()
-	return writeJSONAtomic(path, s)
-}
+// SaveEngineState атомарно пишет состояние движка (см. SaveEngineStateIfChanged).
+// При path == "" — no-op.
 
 // LoadEngineState читает ранее сохранённое состояние движка. Отсутствие файла не
 // считается ошибкой (возвращает nil, nil).
@@ -182,13 +213,55 @@ func LoadEngineState(path string) (*engineStateJSON, error) {
 }
 
 // writeJSONAtomic пишет JSON-значение атомарно (временный файл + rename), создавая
-// каталог при необходимости.
+// каталог при необходимости. Формат с отступами — для файлов, пишущихся редко
+// (портфель, дневные сделки, отчёты): их удобно править глазами.
 func writeJSONAtomic(path string, v interface{}) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// writeJSONIfChanged — атомарная запись КОМПАКТНОГО JSON только при изменении
+// содержимого относительно прошлой записи (*last). Компактный формат — для горячих
+// файлов (пишутся каждый цикл): ~2× меньше байт и заметно дешевле MarshalIndent.
+// build(stamp) собирает payload; сравнение идёт по сборке со stamp=false (все штампы
+// времени нулевые, иначе байты всегда разные), запись — со stamp=true. Возвращает
+// changed (false — содержимое не изменилось, запись не выполнялась).
+func writeJSONIfChanged(path string, build func(stamp bool) interface{}, last *[]byte) (bool, error) {
+	data, err := json.Marshal(build(false))
+	if err != nil {
+		return false, err
+	}
+	if last != nil && *last != nil && bytes.Equal(*last, data) {
+		return false, nil
+	}
+	out, err := json.Marshal(build(true))
+	if err != nil {
+		return false, err
+	}
+	if err := writeJSONBytes(path, out); err != nil {
+		return false, err
+	}
+	if last != nil {
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		*last = cp
+	}
+	return true, nil
+}
+
+// writeJSONBytes — атомарная запись готовых байтов (временный файл + rename).
+func writeJSONBytes(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"

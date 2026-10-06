@@ -844,21 +844,25 @@ func TestErrStreakHaltsAfterMaxAndResets(t *testing.T) {
 	if err := eng.place(context.Background(), act, nil); err == nil {
 		t.Fatal("первая заявка должна упасть")
 	}
-	if h, _ := eng.ErrHalted(); h {
+	if h, _ := eng.ErrHalted("SBER"); h {
 		t.Fatalf("одна ошибка не должна паузить входы")
 	}
 	if err := eng.place(context.Background(), act, nil); err == nil {
 		t.Fatal("вторая заявка должна упасть")
 	}
-	if h, why := eng.ErrHalted(); !h {
+	if h, why := eng.ErrHalted("SBER"); !h {
 		t.Fatalf("после %d ошибок входы должны паузироваться (why=%q)", 2, why)
+	}
+	// Изоляция: ошибки по SBER не паузят входы по другим бумагам.
+	if h, _ := eng.ErrHalted("LKOH"); h {
+		t.Fatal("ошибки по SBER не должны паузить входы по LKOH")
 	}
 	// Успешная заявка (снимаем buyErr) → сброс, пауза снята.
 	fb.buyErr = nil
 	if err := eng.place(context.Background(), act, nil); err != nil {
 		t.Fatalf("успешная заявка не должна упасть: %v", err)
 	}
-	if h, _ := eng.ErrHalted(); h {
+	if h, _ := eng.ErrHalted("SBER"); h {
 		t.Fatal("успешная заявка должна снять паузу входов")
 	}
 }
@@ -1085,7 +1089,7 @@ func TestErrStreakDisabledWhenZero(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		_ = eng.place(context.Background(), act, nil)
 	}
-	if h, _ := eng.ErrHalted(); h {
+	if h, _ := eng.ErrHalted("SBER"); h {
 		t.Fatal("при MaxOrderErrors=0 ошибки не должны паузить входы")
 	}
 }

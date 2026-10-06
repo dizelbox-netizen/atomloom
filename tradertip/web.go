@@ -137,6 +137,9 @@ type dashboard struct {
 	// флаговые дефолты движка (база офлайн-инструментов).
 	tune        *tune.LiveProvider
 	tuneDataDir string
+	optMu       sync.Mutex
+	optJob      *optJob
+	grid        *gridJob // фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go)
 	tuneBases   tune.Bases
 
 	// chartCacheMu / chartCache / chartRefreshing — кэш ГОТОВЫХ aiTickerForecast для блока
@@ -174,7 +177,10 @@ type dashboard struct {
 	mtr *sessionMetrics
 
 	snapPath string // файл снапшота дашборда ("", если персистентность выключена)
-	ai2      *AI2   // прогнозы python-ансамбля ИИ2 (predictions.json), nil — выключен
+	// snapCache — сериализованные байты последней записанной записи снапшота:
+	// SaveSnapshotIfChanged сравнивает с ними и пропускает запись без изменений.
+	snapCache []byte
+	ai2       *AI2 // прогнозы python-ансамбля ИИ2 (predictions.json), nil — выключен
 }
 
 func newDashboard(stocks []Stock, client CandleSource, ind interface{}, pf *Portfolio,
@@ -425,6 +431,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
 	mux.HandleFunc("/api/risk", d.apiRiskHandler)
 	mux.HandleFunc("/api/adaptive", d.apiAdaptiveHandler)
+	mux.HandleFunc("/api/adaptive/unblock", d.apiAdaptiveUnblockHandler)
 	mux.HandleFunc("/api/market", d.apiMarketHandler)
 	mux.HandleFunc("/api/orders", d.apiOrdersHandler)
 	mux.HandleFunc("/api/orders/confirm", d.apiOrderConfirmHandler)
@@ -441,6 +448,17 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/tune/night", d.apiTuneNightHandler)
 	mux.HandleFunc("/api/tune/meta", d.apiTuneMetaHandler)
 	mux.HandleFunc("/api/tune/journal", d.apiTuneJournalHandler)
+	// Фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go).
+	mux.HandleFunc("/api/tune/grid", d.apiTuneGridStartHandler)
+	mux.HandleFunc("/api/tune/grid/state", d.apiTuneGridStateHandler)
+	mux.HandleFunc("/api/tune/grid/cancel", d.apiTuneGridCancelHandler)
+	mux.HandleFunc("/api/tune/grid/apply", d.apiTuneGridApplyHandler)
+	// Слоёный оптимизатор (06.10.2026): слои TPE/ГА + walk-forward + профили.
+	mux.HandleFunc("/api/tune/opt", d.apiTuneOptStartHandler)
+	mux.HandleFunc("/api/tune/opt/state", d.apiTuneOptStateHandler)
+	mux.HandleFunc("/api/tune/opt/cancel", d.apiTuneOptCancelHandler)
+	mux.HandleFunc("/api/tune/opt/cfg", d.apiTuneOptCfgHandler)
+	mux.HandleFunc("/api/tune/opt/apply", d.apiTuneOptApplyHandler)
 	mux.HandleFunc("/api/startup", d.apiStartupHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
 	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)    // пачка прогнозов графика (блок рынка)

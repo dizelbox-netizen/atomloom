@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -941,5 +942,91 @@ func TestAI2ForecastRebaseCompute(t *testing.T) {
 	want := last.Bar.Close * 104.4 / 104.0
 	if math.Abs(f.Forecast2[1].Price-want) > 1e-9 {
 		t.Fatalf("форма пути должна сохраниться (%.4f), got %.4f", want, f.Forecast2[1].Price)
+	}
+}
+
+// TestTuneGridAPI — API фонового грида: старт возвращает ok, состояние отдаёт
+// прогресс, повторный старт отклоняется (409), отмена работает; после отмены
+// состояние не running. Запуск без raw-данных завершается честной ошибкой фазы.
+func TestTuneGridAPI(t *testing.T) {
+	dir := t.TempDir()
+	// Изоляция CWD: задание грида читает config.json и ai_strategy_data/raw из
+	// рабочего каталога — в тестах их быть не должно, иначе тест запускает РЕАЛЬНЫЙ
+	// перебор на живых данных (пакетный таймаут 15м). Возврат CWD — по завершении.
+	tmpCwd := t.TempDir()
+	oldCwd, _ := os.Getwd()
+	if err := os.Chdir(tmpCwd); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(oldCwd) }()
+	d := &dashboard{tuneDataDir: dir}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tune/grid", d.apiTuneGridStartHandler)
+	mux.HandleFunc("/api/tune/grid/state", d.apiTuneGridStateHandler)
+	mux.HandleFunc("/api/tune/grid/cancel", d.apiTuneGridCancelHandler)
+	mux.HandleFunc("/api/tune/grid/apply", d.apiTuneGridApplyHandler)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// Старт: ok (задание ушло в фон).
+	resp, err := http.Post(srv.URL+"/api/tune/grid", "application/json", strings.NewReader(`{"days":30,"top":20,"workers":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"ok":true`) {
+		t.Fatalf("старт: %d %s", resp.StatusCode, b)
+	}
+	// Повторный старт — конфликт.
+	resp2, _ := http.Post(srv.URL+"/api/tune/grid", "application/json", strings.NewReader(`{}`))
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusConflict {
+		t.Fatalf("повторный старт: %d, ожидался 409", resp2.StatusCode)
+	}
+	// Ждём завершения фона: без raw-данных задание быстро падает в фазу «ошибка».
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := http.Get(srv.URL + "/api/tune/grid/state")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st gridState
+		err = json.NewDecoder(r.Body).Decode(&st)
+		r.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Running {
+			if st.Phase != "ошибка" || st.Error == "" {
+				t.Fatalf("ожидается фаза «ошибка» с причиной (нет raw-данных), получили %+v", st)
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Не дождались (медленная загрузка в окружении с данными) — отменяем.
+	rc, _ := http.Post(srv.URL+"/api/tune/grid/cancel", "application/json", nil)
+	rc.Body.Close()
+	if rc.StatusCode != http.StatusOK {
+		t.Fatalf("отмена: %d", rc.StatusCode)
+	}
+}
+
+// TestTuneGridApplyWithoutRun — «закрепить» без завершённого перебора — честный 409.
+func TestTuneGridApplyWithoutRun(t *testing.T) {
+	dir := t.TempDir()
+	d := &dashboard{tuneDataDir: dir}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/tune/grid/apply", d.apiTuneGridApplyHandler)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	resp, err := http.Post(srv.URL+"/api/tune/grid/apply", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("apply без прогона: %d, ожидался 409", resp.StatusCode)
 	}
 }

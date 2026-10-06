@@ -87,7 +87,10 @@ func TestAutoTuneModeSwitchAndRollback(t *testing.T) {
 	}
 	bench := tune.EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
 	ctx := tune.EntryCtx{Hour: 13, Regime: "боковик", Turnover: 25000, Vol: 0.8}
-	for i := 0; i < 20; i++ {
+	// Ровно MinCellN убыточных сделок одним штампом времени: ужесточение получает
+	// ТОЛЬКО точная ячейка (на усиленном темпе следующие сделки ушли бы по
+	// иерархии в оси, а тест проверяет откат одного пакета).
+	for i := 0; i < tune.MinCellN; i++ {
 		tp.Observe(bench, tune.Outcome{TradeID: "g", PnL: 100, Win: true}, time.Now())
 		tp.Observe(ctx, tune.Outcome{TradeID: "b", PnL: -100, Win: false}, time.Now())
 	}
@@ -221,5 +224,38 @@ func TestAutoTuneOfflineTools(t *testing.T) {
 		if j.Text == "" {
 			t.Fatalf("%s вернул пустой текст", ep)
 		}
+	}
+}
+
+// TestAutoTuneSimCard — сводка годового прогона (sim-history.json) попадает в
+// /api/tune/state и показывается на странице как «По истории (симуляция)».
+func TestAutoTuneSimCard(t *testing.T) {
+	dataDir := t.TempDir()
+	tuneDir := filepath.Join(dataDir, "tune")
+	if err := os.MkdirAll(tuneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := `{"builtAt":"2026-10-03T12:00:00Z","from":"2025-10-06","to":"2026-09-30","days":240,
+		"trades":5200,"pnl":-142000,"pf":0.91,"win":41.2,"maxDD":96000,
+		"windowsN":221,"okPct":38,"median":-640,"worstPnl":-31200,"worstPF":0.31}`
+	if err := os.WriteFile(filepath.Join(tuneDir, "sim-history.json"), []byte(sum), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := loadSimHistory(dataDir)
+	if h == nil || h.Trades != 5200 || h.WindowsN != 221 {
+		t.Fatalf("сводка не прочитана: %+v", h)
+	}
+
+	rr := httptest.NewRecorder()
+	d := newDashboard(nil, nil, nil, nil, nil, nil, nil, "test", 5, 60, 30, 20, 5, 0.01, false, true, 0, 0, "127.0.0.1:0")
+	d.SetTune(nil, dataDir, tune.Bases{})
+	req := httptest.NewRequest("GET", "/api/tune/state", nil)
+	d.apiTuneStateHandler(rr, req)
+	var resp tuneStateResp
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Sim == nil || resp.Sim.Trades != 5200 || resp.Sim.OkPct != 38 {
+		t.Fatalf("sim в state: %+v", resp.Sim)
 	}
 }

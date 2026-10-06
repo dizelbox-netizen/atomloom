@@ -184,8 +184,15 @@
     <h3 class="msub mb-0">Статистика по тикерам (убыточные/заблокированные сверху)</h3>
     <div class="table-responsive">
       <table class="table tt-table mb-0">
-        <thead><tr><th>Тикер</th><th>Статус</th><th class="text-end">Сделок</th><th class="text-end">Win rate</th><th class="text-end">P/L, ₽</th></tr></thead>
-        <tbody id="adaptRows"><tr><td colspan="5"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+        <thead><tr><th>Тикер</th><th>Статус</th><th class="text-end">Сделок</th><th class="text-end">Win rate</th><th class="text-end">P/L, ₽</th><th>Причина блокировки</th><th></th></tr></thead>
+        <tbody id="adaptRows"><tr><td colspan="7"><div class="ordempty">Загрузка…</div></td></tr></tbody>
+      </table>
+    </div>
+    <h3 class="msub mb-0 mt-3">Последние отклонения входов (причины гейтов)</h3>
+    <div class="table-responsive">
+      <table class="table tt-table mb-0">
+        <thead><tr><th style="width:150px">Время</th><th style="width:90px">Тикер</th><th style="width:70px">Напр.</th><th>Причина</th></tr></thead>
+        <tbody id="adaptRejects"><tr><td colspan="4"><div class="ordempty">Пока нет отклонённых входов</div></td></tr></tbody>
       </table>
     </div>
   </div>
@@ -689,14 +696,43 @@ async function loadAdaptive(){
                 : it.winRate>=0.5 ? '<span class="badge buy">прибыльная</span>'
                 : '<span class="badge hold">убыточная</span>';
       const pnlCls = it.pnl>=0 ? "text-success" : "text-danger";
+      const unblock = it.blocked ? `<button class="btn btn-sm btn-outline-warning py-0 px-2" data-unblock="${it.ticker}" title="Сбросить статистику адаптации по тикеру — блокировка пересоберётся на свежих сделках">Разблокировать</button>` : '';
       const tr=document.createElement("tr");
       tr.innerHTML =
         `<td><b>${it.ticker}</b></td>`+
         `<td>${bl}</td>`+
         `<td class="text-end">${it.n}</td>`+
         `<td class="text-end">${(it.winRate*100).toFixed(0)}%</td>`+
-        `<td class="text-end ${pnlCls}">${it.pnl>=0?"+":""}${fmtMoney(it.pnl)} ₽</td>`;
+        `<td class="text-end ${pnlCls}">${it.pnl>=0?"+":""}${fmtMoney(it.pnl)} ₽</td>`+
+        `<td class="small theme-muted">${it.reason ? esc(it.reason) : "—"}</td>`+
+        `<td>${unblock}</td>`;
       rows.appendChild(tr);
+    }
+    // Ручная разблокировка тикера (05.10.2026, ALRS)
+    rows.querySelectorAll("[data-unblock]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const tk = btn.getAttribute("data-unblock");
+        if(!confirm(`Разблокировать ${tk}?\n\nСтатистика адаптации по тикеру сбросится: блокировка снимется сейчас и пересоберётся заново, если слив продолжится.`)) return;
+        try{
+          const r = await api("/api/adaptive/unblock", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ticker:tk})});
+          if(r.text) flash(r.text);
+          loadAdaptive();
+        }catch(e){ flash("Не разблокировано: "+e.message, true); }
+      });
+    });
+    // Последние отклонения входов (причины гейтов)
+    const rj=$("#adaptRejects");
+    if(rj){
+      const list=a.rejects||[];
+      if(!list.length){
+        rj.innerHTML='<tr><td colspan="4"><div class="ordempty">Пока нет отклонённых входов</div></td></tr>';
+      } else {
+        rj.innerHTML=list.slice(0,12).map(x=>{
+          const t=(x.at||"").replace("T"," ").slice(11,19);
+          const cls=x.dir==="шорт"?"sell":"buy";
+          return `<tr><td class="small theme-muted">${t}</td><td><b>${esc(x.ticker)}</b></td><td><span class="badge ${cls}">${esc(x.dir)}</span></td><td class="small">${esc(x.reason)}</td></tr>`;
+        }).join("");
+      }
     }
   }catch(e){ el.style.display="none"; }
 }

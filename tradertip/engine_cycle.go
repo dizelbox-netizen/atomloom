@@ -17,6 +17,7 @@ import (
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
+	"tradertip/internal/tune"
 )
 
 // maxSharesPerOrder — жёсткий потолок количества акций в ОДНОЙ заявке. Сверхдешёвая
@@ -341,6 +342,8 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		}
 	}
 	effCfg.BlockedTickers = blocked
+	// Журнал отклонений входов (причины гейтов для UI, /api/adaptive).
+	effCfg.NoteReject = e.noteReject
 	// Активные unfilled заявки занимают слоты топ-N так же, как позиции. Иначе
 	// несколько лимитных заявок в работе могли обойти MaxPositions/MaxShorts.
 	e.mu.Lock()
@@ -433,6 +436,12 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	e.winPeak = winPk
 	e.mu.Unlock()
 
+	// Поток решений: снимок котировок/состояния/действий — сырьё для
+	// детерминистического реплея и перебора конфигураций на истории.
+	if e.stream != nil {
+		e.recordCycle(quotes, acts, pos, spendable, total, hurdle, avgp, winPk, scaled, lastTrade, now)
+	}
+
 	// Внутридневной режим «максимального выхода до закрытия дня»: в зоне фиксации
 	// прибыли сметаем рыночной ценой прибыльные позиции (убыточным даём шанс), а с
 	// наступлением жёсткого реза закрываем все удерживаемые позиции, кроме разрешённых
@@ -506,6 +515,14 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	entryFree := spendable
 	entryDeposit := free + holdings
 	lastEntryReserve := 0.0
+	// Котировки цикла по тикеру: перекрытия самонастройки (дневной лимит входов,
+	// cooldown после убытка, ai-confirm) считаются по контексту тикера действия.
+	qByT := make(map[string]*Quote, len(quotes))
+	for i := range quotes {
+		if q := &quotes[i]; q.Error == "" && q.Price > 0 {
+			qByT[q.Ticker] = q
+		}
+	}
 
 	// Новым входом считаем только открытие лонга при нулевой позиции или открытие
 	// шорта. Покупка при held<0 — это покрытие шорта, а не новый лонг: раньше такой
@@ -514,6 +531,15 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	for i := range acts {
 		a := &acts[i]
 		isLongEntry := isNewEntry(*a, pos[a.Ticker])
+		// Выход количеством меньше одного лота исполнить нельзя: брокер отклонит
+		// заявку («меньше одного лота»), а каждая попытка накручивала счётчик
+		// ошибок заявок и включала паузу новых входов (FESH 05.10.2026: хвост
+		// 9 шт при лоте 10 — 40 отказов стоп-лосса подряд после частичного филла).
+		// Такой хвост не продаём вовсе: один раз в час подсказываем закрыть его
+		// вручную; после докупки целого лота выход снова станет исполнимым.
+		if !isLongEntry && e.exitBelowLot(*a, pos[a.Ticker]) {
+			continue
+		}
 		if isLongEntry {
 			// Блок рисков: не открываем новые позиции, если робот остановлен,
 			// рынок закрыт или сегодня «чёрная» дата. Защитные продажи, стопы и
@@ -528,10 +554,12 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				continue
 			}
 			// Пауза входов из-за подряд идущих ошибок размещения заявок брокером
-			// («Max not hedged»): новые входы не предлагаются, пока связь/брокер не
-			// восстановится (успешная заявка снимает паузу). Защитные выходы не трогаем.
+			// («Max not hedged») — ПО ТИКЕРУ: ошибки одной бумаги не паузят входы
+			// по остальным. Новые входы по проблемной бумаге не предлагаются, пока
+			// её заявки не начнут проходить (успешная заявка снимает паузу).
+			// Защитные выходы не трогаем.
 			if e.cfg.MaxOrderErrors > 0 {
-				if halted, why := e.ErrHalted(); halted {
+				if halted, why := e.ErrHalted(a.Ticker); halted {
 					log.Printf("[engine] пропуск %s %s: пауза входов — %s", a.Ticker, arrow(a.IsBuy), why)
 					continue
 				}
@@ -558,12 +586,34 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			// Дневной лимит НОВЫХ входов (--max-entries-day): сентябрь 2026 — 46 сделок
 			// в день при PF 0.31; комиссии 20k₽/мес съедали 12% от оборота. Лимит режет
 			// «шумовые» входы и издержки. Защитные выходы/стопы не трогаются. 0 — выкл.
-			if e.entryQuotaExhausted(now) {
+			// Самонастройка может ужесточить лимит по ячейке контекста тикера действия.
+			entryLimit := e.cfg.MaxEntriesDay
+			if entryLimit > 0 {
+				if th := e.tuneThresholds(qByT[a.Ticker], now); th.EntriesDaySub > 0 {
+					entryLimit -= th.EntriesDaySub
+					if entryLimit < 1 {
+						entryLimit = 1
+					}
+				}
+			}
+			if e.entryQuotaExhaustedLimit(now, entryLimit) {
 				if !marketClosed {
 					log.Printf("[engine] пропуск %s %s: дневной лимит новых входов исчерпан (%d/%d)",
-						a.Ticker, arrow(a.IsBuy), e.entryCount, e.cfg.MaxEntriesDay)
+						a.Ticker, arrow(a.IsBuy), e.entryCount, entryLimit)
 				}
 				continue
+			}
+			// Противофоновые входы: не более одного на тикер в день (риск-контроль).
+			if a.Contrarian {
+				tk := a.Ticker
+				day := now.In(risk.MSK).Format("2006-01-02")
+				if e.contrarianDay == nil {
+					e.contrarianDay = map[string]string{}
+				}
+				if e.contrarianDay[tk] == day {
+					log.Printf("[engine] пропуск %s: противофоновый вход уже был сегодня (лимит 1/день на тикер)", tk)
+					continue
+				}
 			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
 			// вне зоны запрета перед закрытием.
@@ -575,9 +625,16 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			}
 			// Пауза после недавнего убыточного закрытия (стоп-лосс): не входим повторно
 			// в только что «слитую» бумагу (защита от «покупки падающего ножа»).
-			if lost, ago := e.lostRecently(a.Ticker, now); lost {
+			// Самонастройка может удлинить паузу множителем ячейки контекста.
+			cooldown := e.cfg.AfterLossCooldown
+			if cooldown > 0 {
+				if th := e.tuneThresholds(qByT[a.Ticker], now); th.CooldownMult > 1.001 {
+					cooldown = time.Duration(float64(cooldown) * th.CooldownMult)
+				}
+			}
+			if lost, ago := e.lostRecentlyFor(a.Ticker, now, cooldown); lost {
 				log.Printf("[engine] пропуск %s %s: недавний стоп-лосс (%v назад) — повторный вход запрещён на %v",
-					a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), e.cfg.AfterLossCooldown)
+					a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), cooldown)
 				continue
 			}
 			// Цена не восстановилась после убыточного выхода (--loss-recover-pct): повторный
@@ -603,15 +660,20 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			// Стабильность ИИ-модуля (--ai-confirm): вход по ИИ-модулю допускаем только когда
 			// его направленный сигнал держится N циклов подряд. Одиночный «мигающий» BUY/SELL
 			// (100%BUY↔100%SELL за минуты, SBER 28.09) не ведём в позицию — ждём подтверждения.
+			// Самонастройка может удлинить требуемую серию (AIConfirmAdd ячейки).
 			if effCfg.MinAIConfirm > 0 && (a.AIDriven || a.Strategy == strategy.AIStrategyName) {
+				confirmN := effCfg.MinAIConfirm
+				if th := e.tuneThresholds(qByT[a.Ticker], now); th.AIConfirmAdd > 0 {
+					confirmN += th.AIConfirmAdd
+				}
 				wantDir := 1
 				if a.Short {
 					wantDir = -1
 				}
 				st := e.aiSignal(a.Ticker)
-				if st.dir != wantDir || st.n < effCfg.MinAIConfirm {
+				if st.dir != wantDir || st.n < confirmN {
 					log.Printf("[engine] пропуск %s %s: ИИ-сигнал нестабилен (серия %d из %d) — ждём подтверждения ИИ-модуля",
-						a.Ticker, arrow(a.IsBuy), st.n, effCfg.MinAIConfirm)
+						a.Ticker, arrow(a.IsBuy), st.n, confirmN)
 					continue
 				}
 			}
@@ -713,6 +775,14 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				// Заявка нового входа успешно размещена — учитываем в дневном лимите.
 				e.mu.Lock()
 				e.entryCount++
+				if a.Contrarian {
+					if e.contrarianDay == nil {
+						e.contrarianDay = map[string]string{}
+					}
+					e.contrarianDay[a.Ticker] = now.In(risk.MSK).Format("2006-01-02")
+					log.Printf("[engine] ПРОТИВОФОНОВЫЙ вход %s: сильный сигнал ИИ против техфона, размер урезан ×%.0f%%",
+						a.Ticker, e.cfg.AIEarlyRelaxSize*100)
+				}
 				e.mu.Unlock()
 			}
 		}
@@ -736,7 +806,13 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			conPosTotal += px * float64(lp.qty)
 		}
 	}
-	errStreak := e.errStreak
+	// errStreak — САМАЯ ДЛИННАЯ серия ошибок заявок среди бумаг (для TUI).
+	errStreak := 0
+	for _, s := range e.errStreakBy {
+		if s > errStreak {
+			errStreak = s
+		}
+	}
 	phantoms := len(e.phantom)
 	sanity := len(e.sanityFails)
 	entriesToday := e.entryCount
@@ -796,15 +872,39 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 // Счётчик (успешно размещённые заявки входа, engine_cycle.go::place) ведётся на
 // торговый день по МСК и сбрасывается на смене даты; выключен при MaxEntriesDay=0.
 func (e *Engine) entryQuotaExhausted(now time.Time) bool {
+	return e.entryQuotaExhaustedLimit(now, e.cfg.MaxEntriesDay)
+}
+
+// entryQuotaExhaustedLimit — то же с перекрытым лимитом самонастройки
+// (EntriesDaySub ячейки контекста тикера действия; лимит клампится к ≥1).
+func (e *Engine) entryQuotaExhaustedLimit(now time.Time, limit int) bool {
 	if e.cfg.MaxEntriesDay <= 0 {
 		return false
+	}
+	if limit < 1 {
+		limit = 1
 	}
 	dn := now.In(risk.MSK).Format("2006-01-02")
 	if dn != e.entryCountDay {
 		e.entryCountDay = dn
 		e.entryCount = 0
 	}
-	return e.entryCount >= e.cfg.MaxEntriesDay
+	return e.entryCount >= limit
+}
+
+// tuneThresholds — активные добавки самонастройки по контексту тикера
+// (час МСК|режим|ликв|волат); nil-провайдер/котировка — нулевые добавки.
+func (e *Engine) tuneThresholds(q *Quote, now time.Time) tune.Thresholds {
+	if e.tuneP == nil || q == nil {
+		return tune.Thresholds{}
+	}
+	return e.tuneP.Active(tune.EntryCtx{
+		Hour:     now.In(risk.MSK).Hour(),
+		Regime:   q.Regime,
+		Turnover: q.TurnoverPM,
+		Vol:      q.Volatility,
+		Ticker:   q.Ticker,
+	})
 }
 
 // trailStops обновляет скользящий стоп-лосс по удерживаемым позициям: стоп берётся
@@ -1235,6 +1335,45 @@ func isNewEntry(a Action, held int) bool {
 	return (a.IsBuy && !a.Short && held == 0) || (a.Short && !a.IsBuy && held == 0)
 }
 
+// lotWarnCooldown — как часто напоминаем о непродаваемом хвосте позиции
+// (меньше лота). Повторные напоминания — на случай, если хвост дожил до
+// следующего часа/дня, но не спамим в каждый цикл (их было бы ~сотня в день).
+const lotWarnCooldown = time.Hour
+
+// exitBelowLot — выход (продажа лонга / покрытие шорта) количеством меньше одного
+// лота: брокер такую заявку отклонит («меньше одного лота»), и каждая попытка
+// накручивала счётчик ошибок заявок с паузой новых входов по бумаге (FESH
+// 05.10.2026: хвост 9 шт при лоте 10 — 40 отказов стоп-лосса подряд; хвост остался
+// от частичного филла). Заявку не создаём вовсе — продать меньше лота через биржу
+// нельзя; напоминание о ручном закрытии хвоста — не чаще раза в lotWarnCooldown.
+// Возвращает true, если выход надо пропустить.
+func (e *Engine) exitBelowLot(a Action, held int) bool {
+	if a.Shares <= 0 {
+		return false
+	}
+	// Выход — продажа при длинной позиции либо покрытие при короткой. Новые входы
+	// уже кратны лоту (applyRiskToBuy/applyRiskToShort), их не трогаем.
+	isExit := (!a.IsBuy && !a.Short && held > 0) || (a.IsBuy && a.Cover && held < 0)
+	if !isExit {
+		return false
+	}
+	lot := e.br.Lot(a.Ticker)
+	if lot <= 1 || a.Shares >= lot {
+		return false
+	}
+	e.mu.Lock()
+	if e.lotWarnAt == nil { // движок собран без NewEngine (тесты)
+		e.lotWarnAt = map[string]time.Time{}
+	}
+	prev := e.lotWarnAt[a.Ticker]
+	e.lotWarnAt[a.Ticker] = time.Now()
+	e.mu.Unlock()
+	if prev.IsZero() || time.Since(prev) >= lotWarnCooldown {
+		log.Printf("[engine] выход %s %d шт меньше одного лота (%d шт) невозможен — хвост позиции (обычно от частичного филла) закройте вручную либо докупите целый лот, тогда выход снова заработает", a.Ticker, a.Shares, lot)
+	}
+	return true
+}
+
 // heldShares — текущее количество бумаг тикера по леджеру (0 — позиции нет).
 func (e *Engine) heldShares(ticker string) int {
 	e.mu.Lock()
@@ -1394,11 +1533,24 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 				shares = int(float64(shares) * e.cfg.RangeFactor)
 			}
 		}
+		// ПРОБНЫЙ вход при блокировке адаптацией (Action.Trial, 05.10.2026, ALRS):
+		// сильный сетап допускается урезанным размером (см. EngineConfig.AdvTrialScore/
+		// AdvTrialSize) — контур адаптации получает доказательства и по сильным сигналам.
+		if a.Trial && e.cfg.AdvTrialSize > 0 && e.cfg.AdvTrialSize < 1 {
+			debugf("[адаптация] %s: пробный вход — размер ×%.0f%%", a.Ticker, e.cfg.AdvTrialSize*100)
+			shares = int(float64(shares) * e.cfg.AdvTrialSize)
+		}
 		// Ранний вход по сильному сигналу ИИ-модуля (Action.AIEarly): вход разрешён
 		// гейтами на уверенности ИИ до подтверждения трендом/объёмом — платим за это
 		// урезанным размером (см. EngineConfig.AIEarlyEntry; SBER 01.10 10:57).
 		if a.AIEarly && e.cfg.AIEarlyEntry > 0 && e.cfg.AIEarlyEntry < 1 {
 			shares = int(float64(shares) * e.cfg.AIEarlyEntry)
+		}
+		// Противофоновый вход (Action.Contrarian, 06.10.2026, OZON 10:25): проход
+		// сквозь гейты фона на сильном сигнале ИИ платится урезанным размером
+		// (×AIEarlyRelaxSize). Для ai-early множитель уже применён — не дублируем.
+		if a.Contrarian && !a.AIEarly && e.cfg.AIEarlyRelaxSize > 0 && e.cfg.AIEarlyRelaxSize < 1 {
+			shares = int(float64(shares) * e.cfg.AIEarlyRelaxSize)
 		}
 		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
 		if e.ad != nil {
@@ -1508,6 +1660,11 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 			} else if e.cfg.RangeFactor < 1 {
 				shares = int(float64(shares) * e.cfg.RangeFactor)
 			}
+		}
+		// ПРОБНЫЙ шорт при блокировке адаптацией (зеркало лонга, 05.10.2026).
+		if a.Trial && e.cfg.AdvTrialSize > 0 && e.cfg.AdvTrialSize < 1 {
+			debugf("[адаптация] %s: пробный шорт — размер ×%.0f%%", a.Ticker, e.cfg.AdvTrialSize*100)
+			shares = int(float64(shares) * e.cfg.AdvTrialSize)
 		}
 		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
 		if e.ad != nil {

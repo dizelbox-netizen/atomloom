@@ -44,6 +44,8 @@ type SignalRecord struct {
 
 // SignalTracker — потокобезопасный накопитель сигналов. Держит последние Max записей
 // в памяти и, если задан файл, дописывает каждую строкой JSON (как broker.Journal).
+// Файл — журнал версий; когда он разрастается сверх signalCompactBytes, переписывается
+// до последних версий текущих записей (раньше рос неограниченно).
 type SignalTracker struct {
 	mu      sync.Mutex
 	file    string
@@ -52,13 +54,23 @@ type SignalTracker struct {
 	TPPct   float64 // целевая прибыль хита, доля цены (Tickeron: +2%)
 	SLPct   float64 // запас стопа-мисса, доля цены
 	Horizon time.Duration
+
+	fileMu sync.Mutex // сериализация записи файла + счётчика размера (порядок: fileMu → mu)
+	size   int64      // текущий размер файла на диске (для решения о компакции)
 }
+
+// signalCompactBytes — порог размера файла сигналов, при превышении которого файл
+// переписывается до последних версий записей.
+const signalCompactBytes = 4 << 20 // 4 МБ
 
 // NewSignalTracker создаёт накопитель. file может быть пустым (только в памяти).
 func NewSignalTracker(file string) *SignalTracker {
 	t := &SignalTracker{file: file, Max: 1000, TPPct: 0.02, SLPct: 0.02, Horizon: 6 * time.Hour}
 	if file != "" {
 		if f, err := os.OpenFile(file, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			if st, serr := f.Stat(); serr == nil {
+				t.size = st.Size()
+			}
 			_ = f.Close()
 		}
 		t.load()
@@ -295,15 +307,50 @@ func (t *SignalTracker) upsertInMemory(r SignalRecord) {
 	t.items = append(t.items, r)
 }
 
-// persist дописывает запись строкой JSON в файл (если задан). Вызывается без t.mu.
+// persist дописывает запись строкой JSON в файл (если задан); при превышении
+// порога размера файл переписывается до последних версий записей. Файловые
+// операции сериализуются fileMu (порядок блокировок fileMu → mu един везде).
 func (t *SignalTracker) persist(r SignalRecord) {
 	if t.file == "" {
 		return
 	}
+	t.fileMu.Lock()
+	defer t.fileMu.Unlock()
 	if line, err := json.Marshal(r); err == nil {
+		line = append(line, '\n')
 		if f, err := os.OpenFile(t.file, os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			_, _ = f.Write(append(line, '\n'))
+			_, _ = f.Write(line)
 			_ = f.Close()
+			t.size += int64(len(line))
 		}
+	}
+	if t.size > signalCompactBytes {
+		t.compactFileLocked()
+	}
+}
+
+// compactFileLocked переписывает файл сигналов до последних версий текущих записей
+// (атомарно: tmp + rename). Метрики считают по окну Max — урезание файла до них
+// семантику не меняет, а бесконечный рост и чтение всей истории на старте убирает.
+// Вызывается под fileMu; снимок items берётся под mu.
+func (t *SignalTracker) compactFileLocked() {
+	t.mu.Lock()
+	items := make([]SignalRecord, len(t.items))
+	copy(items, t.items)
+	t.mu.Unlock()
+	var b strings.Builder
+	for _, it := range items {
+		if line, err := json.Marshal(it); err == nil {
+			b.Write(line)
+			b.WriteByte('\n')
+		}
+	}
+	data := []byte(b.String())
+	tmp := t.file + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, t.file); err == nil {
+		t.size = int64(len(data))
 	}
 }

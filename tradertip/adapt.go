@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -195,6 +196,50 @@ func (a *adaptive) blocked(ticker string) bool {
 	return wr < a.cfg.BlockWR
 }
 
+// unblock — ручная разблокировка тикера (кнопка в UI): статистика сделок тикера
+// сбрасывается, чтобы блокировка пересобралась заново на свежих доказательствах.
+// Возвращает true, если статистика была. Решение пользователя (05.10.2026, ALRS:
+// адаптация заблокировала бумагу, а следующая сильная рекомендация оказалась бы
+// прибыльной — жёсткий бан без возможности сброса режет профиль).
+func (a *adaptive) unblock(ticker string) bool {
+	if a == nil || ticker == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st, ok := a.tickers[ticker]
+	if !ok {
+		return false
+	}
+	wasBlocked := a.cfg.BlockWR > 0 && st.losses() >= a.cfg.MinTrades && st.pnl < 0 &&
+		float64(st.wins)/float64(st.n) < a.cfg.BlockWR
+	delete(a.tickers, ticker)
+	return wasBlocked || ok
+}
+
+// blockReason — человекочитаемая причина блокировки тикера (для UI):
+// сколько сливов накоплено, против каких порогов и какой P/L.
+func (a *adaptive) blockReason(ticker string) string {
+	if a == nil || a.cfg.BlockWR <= 0 {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := a.tickers[ticker]
+	if st == nil {
+		return ""
+	}
+	wr := 0.0
+	if st.n > 0 {
+		wr = float64(st.wins) / float64(st.n)
+	}
+	if st.losses() < a.cfg.MinTrades || st.pnl >= 0 || wr >= a.cfg.BlockWR {
+		return ""
+	}
+	return fmt.Sprintf("сливов %d ≥ %d, WR %.0f%% < %.0f%%, P/L %+.0f₽ — заблокирован как устойчиво убыточный",
+		st.losses(), a.cfg.MinTrades, wr*100, a.cfg.BlockWR*100, st.pnl)
+}
+
 // Status — снимок состояния контура для UI/SSE/Prometheus.
 type adaptiveStatus struct {
 	Enabled       bool     `json:"enabled"`
@@ -239,6 +284,7 @@ type adaptiveTickerStat struct {
 	WinRate float64 `json:"winRate"`
 	Pnl     float64 `json:"pnl"` // суммарный реализованный P/L по тикеру, ₽
 	Blocked bool    `json:"blocked"`
+	Reason  string  `json:"reason,omitempty"` // причина блокировки (для UI, 05.10.2026)
 }
 
 // tickerTable — детальная статистика по каждому тикеру для UI/SSE, отсортированная
@@ -256,7 +302,12 @@ func (a *adaptive) tickerTable() []adaptiveTickerStat {
 			wr = float64(st.wins) / float64(st.n)
 		}
 		bl := a.cfg.BlockWR > 0 && st.losses() >= a.cfg.MinTrades && st.pnl < 0 && wr < a.cfg.BlockWR
-		out = append(out, adaptiveTickerStat{Ticker: t, N: st.n, Wins: st.wins, WinRate: wr, Pnl: st.pnl, Blocked: bl})
+		var reason string
+		if bl {
+			reason = fmt.Sprintf("сливов %d ≥ %d, WR %.0f%% < %.0f%%, P/L %+.0f₽",
+				st.losses(), a.cfg.MinTrades, wr*100, a.cfg.BlockWR*100, st.pnl)
+		}
+		out = append(out, adaptiveTickerStat{Ticker: t, N: st.n, Wins: st.wins, WinRate: wr, Pnl: st.pnl, Blocked: bl, Reason: reason})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Blocked != out[j].Blocked {

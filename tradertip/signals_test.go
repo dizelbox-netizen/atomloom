@@ -152,3 +152,23 @@ func TestSignalTrackerRevMetrics(t *testing.T) {
 		t.Fatalf("обычный вход не должен помечаться реверсом: %+v", r)
 	}
 }
+
+// TestSignalFileCompactsWhenHuge — файл сигналов не растёт бесконечно: при превышении
+// порога переписывается до последних версий записей, метрики не теряются.
+func TestSignalFileCompactsWhenHuge(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "signals.json")
+	tr := NewSignalTracker(file)
+	now := time.Now()
+	for i := 0; i < 400; i++ {
+		tr.OpenMeta("long", "SBER", 100, 0.5, "моментум", false, now.Add(time.Duration(i)*time.Minute))
+	}
+	tr.fileMu.Lock()
+	size := tr.size
+	tr.fileMu.Unlock()
+	if size > signalCompactBytes*2 {
+		t.Fatalf("файл сигналов не был ужат: %d байт", size)
+	}
+	if m := tr.Metrics(); m.Total != 400 {
+		t.Fatalf("метрики потеряли сигналы: total=%d", m.Total)
+	}
+}

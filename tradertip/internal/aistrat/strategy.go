@@ -340,6 +340,21 @@ func (s *AIStrategy) AnalyzeBars(ticker string, collection []Bar) []BarRecord {
 	return s.analyze(ticker, collection)
 }
 
+// analyzeIsolated — анализ на СОБСТВЕННОМ экземпляре набора стратегий: реплей
+// грида («Подобрать сейчас») не должен трогать общий s.stratSetVal (живой движок
+// гоняет по нему рекомендации concurrently — иначе гонка данных и искажение
+// live-рекомендаций; найдено разбором зависания цикла 05.10.2026).
+// SetStrategyNames не вызывается: набор строится с теми же именами, что и у
+// живого, порядок признаков модели не меняется.
+func (s *AIStrategy) analyzeIsolated(ticker string, collection []Bar) []BarRecord {
+	if len(collection) == 0 {
+		return nil
+	}
+	set := strategy.NewSet(strategy.SetConfig{}) // тот же состав/порядок, что и stratSetVal
+	abars := resampleBarsToMin(collection, s.cfg.AnalysisIntervalMin)
+	return s.makeRecordsWith(ticker, abars, set)
+}
+
 // windowKnifeLows — число нисходящих минимумов («падений» падающего ножа) в окне
 // свечей: признак модели (BarRecord.KnifeLows), чтобы GBM училась входить по «падающему
 // ножу» только после набора минимумов, а не на первом падении (см. descendingMinima).
@@ -355,7 +370,12 @@ func windowKnifeLows(win []strategy.Candle) int {
 // бару окна (по скользящему окну warmup) → BarRecord. Синхронизирует порядок имён
 // стратегий модели с фактическим набором (защита от рассинхрона).
 func (s *AIStrategy) makeRecords(ticker string, bars []Bar) []BarRecord {
-	set := s.stratSet()
+	return s.makeRecordsWith(ticker, bars, s.stratSet())
+}
+
+// makeRecordsWith — makeRecords с явным набором (реплей грида передаёт
+// изолированный экземпляр).
+func (s *AIStrategy) makeRecordsWith(ticker string, bars []Bar, set *strategy.Set) []BarRecord {
 	sc := make([]strategy.Candle, len(bars))
 	for i, b := range bars {
 		sc[i] = strategy.Candle{High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}

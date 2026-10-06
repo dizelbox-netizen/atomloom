@@ -57,3 +57,30 @@ func TestJournalRestoresHistory(t *testing.T) {
 		t.Fatalf("ожидали 2 JSON-lines, got %d", lines)
 	}
 }
+
+// TestJournalCompactsWhenHuge — файл журнала не растёт бесконечно: при превышении
+// порога он переписывается до последних Max записей, история в памяти сохраняется.
+func TestJournalCompactsWhenHuge(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "journal.json")
+	j := NewJournal(file)
+	for i := 0; i < 600; i++ {
+		j.Add(Entry{Ticker: "SBER", IsBuy: true, Shares: i, Price: 100,
+			Message: "наполнитель для объёма — ------------------------------------", Time: time.Now()})
+	}
+	st, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > journalCompactBytes*2 {
+		t.Fatalf("журнал не был ужат: %d байт", st.Size())
+	}
+	snap := j.Snapshot()
+	if len(snap) != j.Max {
+		t.Fatalf("в памяти ожидалось %d записей, got %d", j.Max, len(snap))
+	}
+	// После компакции файл содержит последние Max записей и читается заново.
+	j2 := NewJournal(file)
+	if got := len(j2.Snapshot()); got != j.Max {
+		t.Fatalf("после компакции восстановлено %d записей, ожидалось %d", got, j.Max)
+	}
+}

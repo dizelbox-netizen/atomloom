@@ -205,25 +205,29 @@ func TestDebugfWritesToFile(t *testing.T) {
 func TestOrderErrorHaltAutoRecovers(t *testing.T) {
 	// "Липкая" пауза из-за ошибок заявок не должна висеть до конца запуска:
 	// при заданном OrderErrorCooldown она снимается сама, давая движку новую попытку.
+	// Счёт ошибок ПО ТИКЕРУ: серия одной бумаги не паузит входы по остальным.
 	e := &Engine{cfg: EngineConfig{MaxOrderErrors: 2, OrderErrorCooldown: 5 * time.Minute}}
 
-	// Две подряд ошибки → пауза включена.
+	// Две подряд ошибки по A → пауза по A; у B своей серии нет.
 	e.noteOrderError(Action{Ticker: "A"})
-	e.noteOrderError(Action{Ticker: "B"})
-	if halted, _ := e.ErrHalted(); !halted {
-		t.Fatalf("после 2 ошибок пауза входов должна быть включена")
+	e.noteOrderError(Action{Ticker: "A"})
+	if halted, _ := e.ErrHalted("A"); !halted {
+		t.Fatalf("после 2 ошибок пауза входов по A должна быть включена")
+	}
+	if halted, _ := e.ErrHalted("B"); halted {
+		t.Fatalf("ошибки по A не должны паузить входы по B")
 	}
 
 	// Истёк кулдаун — пауза снимается автоматически, счётчик сбрасывается.
 	e.mu.Lock()
-	e.errHaltAt = time.Now().Add(-10 * time.Minute) // кулдаун (5м) давно прошёл
+	e.errHaltAtBy["A"] = time.Now().Add(-10 * time.Minute) // кулдаун (5м) давно прошёл
 	e.mu.Unlock()
-	if halted, why := e.ErrHalted(); halted {
+	if halted, why := e.ErrHalted("A"); halted {
 		t.Fatalf("по истечении кулдауна пауза должна сняться, осталось: %s", why)
 	}
 	e.mu.Lock()
-	streak := e.errStreak
-	halted := e.errHalted
+	streak := e.errStreakBy["A"]
+	halted := e.errHaltedBy["A"]
 	e.mu.Unlock()
 	if streak != 0 || halted {
 		t.Fatalf("после автовосстановления счётчик должен сброситься (streak=%d halted=%v)", streak, halted)
@@ -232,7 +236,7 @@ func TestOrderErrorHaltAutoRecovers(t *testing.T) {
 	// При cooldown == 0 автовосстановления нет: пауза держится.
 	e2 := &Engine{cfg: EngineConfig{MaxOrderErrors: 1, OrderErrorCooldown: 0}}
 	e2.noteOrderError(Action{Ticker: "A"})
-	if halted, _ := e2.ErrHalted(); !halted {
+	if halted, _ := e2.ErrHalted("A"); !halted {
 		t.Fatalf("при OrderErrorCooldown=0 пауза должна держаться")
 	}
 }

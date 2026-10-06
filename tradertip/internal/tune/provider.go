@@ -7,12 +7,12 @@
 // risk-max-pos-share, panic-stop и пр. в лестницу не входят).
 //
 // Правила обучения ячейки (бандит-подход, раздел 2 ТЗ):
-//   - N < 20 сделок — ячейка не трогается;
+//   - N < 10 сделок — ячейка не трогается;
 //   - винрейт ячейки хуже бенчмарка ПО ВЕРХНЕМУ доверительному интервалу
 //     (Уилсон, 95%) глобального винрейта → ужесточение НА ОДИН шаг;
 //   - за раз меняется один параметр; между изменениями — окно наблюдения
-//     (72 часа И ≥5 сделок ячейки), чтобы атрибуция понимала, что помогло;
-//   - «время жизни»: 21 день без нового ужесточения → ослабление на один шаг
+//     (12 часов И ≥2 сделок ячейки), чтобы атрибуция понимала, что помогло;
+//   - «время жизни»: 7 дней без нового ужесточения → ослабление на один шаг
 //     (нестационарность рынка).
 //
 // Лестница ужесточения (по одному рангу за раз): добавка к min-score → добавка
@@ -47,12 +47,15 @@ import (
 )
 
 // Параметры бандита (разделы 2 и 5 ТЗ: границы диапазонов, один шаг, окно
-// наблюдения, время жизни).
+// наблюдения, время жизни). Интенсивность (05.10.2026, решение пользователя):
+// короче окно наблюдения и TTL, меньше порог N — контур реагирует на смену
+// режима рынка за часы, а не за недели; цена — больше шума в атрибуции,
+// его гасят walk-forward-гейт и канарейка контура 2.
 const (
-	MinCellN       = 20             // мин. сделок ячейки, чтобы её трогать
-	ObsWindow      = 72 * time.Hour // окно наблюдения между изменениями
-	MinTradesObs   = 5              // мин. сделок ячейки с последнего изменения
-	RelaxAfterDays = 21             // «время жизни»: дней без ужесточения → ослабление
+	MinCellN       = 10             // мин. сделок ячейки, чтобы её трогать
+	ObsWindow      = 12 * time.Hour // окно наблюдения между изменениями
+	MinTradesObs   = 2              // мин. сделок ячейки с последнего изменения
+	RelaxAfterDays = 7              // «время жизни»: дней без ужесточения → ослабление
 	StepMinScore   = 0.05           // шаг порога композита (макс 0.30 = 6 ступеней)
 	MaxMinScoreAdd = 0.30
 	StepRVOL       = 0.10 // шаг порога RVOL (макс 0.50 = 5 ступеней)
@@ -79,15 +82,39 @@ type EntryCtx struct {
 	Vol      float64 // волатильность, %
 	Score    float64 // композит на входе
 	RVOL     float64 // RVOL на входе
+	Ticker   string  // тикер (ось «тикер X» — правила грида самонастройки; "" — не указан)
 }
 
 // Thresholds — активные значения обучаемых порогов для контекста (добавки к
-// флаговым дефолтам; TurnMult — множитель порога оборота).
+// флаговым дефолтам; TurnMult — множитель порога оборота). Расширение 05.10.2026:
+// добавки гейтов входа (расширенная лестница, см. gates.go) — применяются движком
+// к соответствующим флагам только если флаг ВКЛЮЧЁН (0 — параметр вне тюнинга).
 type Thresholds struct {
 	MinScoreAdd float64
 	RVOLAdd     float64
 	TurnMult    float64 // 0 → трактуется как 1.0 (без изменения)
 	Forbidden   bool    // вход в контексте запрещён
+
+	// Гейты входа (расширенная лестница; отрицательные добавки — ужесточение
+	// порогов-«потолков»: конфликт-вето, кап-вол, пик, нож, ai-max-vol).
+	CompositeGateSub float64 // ужесточение = меньше порога гейта
+	ConflictSub      float64
+	BreadthAdd       float64
+	MaxVolSub        float64
+	PeakSub          float64
+	KnifeSub         float64
+	MinPriceMult     float64 // ≥1
+	NoEntryAdd       int     // минуты
+	EntriesDaySub    int
+	CooldownMult     float64 // ≥1
+	WeakRvolAdd      float64
+	WeakCompAdd      float64
+	AIMinCompAdd     float64
+	AIMinRvolAdd     float64
+	AIMaxVolSub      float64
+	AIConfirmAdd     int
+	AIGateVetoSub    int
+	StopVetoAdd      float64
 }
 
 // Outcome — исход закрытой сделки.
@@ -115,6 +142,11 @@ type CellState struct {
 	RVOLSteps     int  `json:"rvolSteps"`     // ступени: ×StepRVOL, макс 5
 	TurnSteps     int  `json:"turnSteps"`     // ступени: ×StepTurnMult, макс 3
 	Forbidden     bool `json:"forbidden,omitempty"`
+	// ExtraSteps/Gates — расширенная лестница гейтов (05.10.2026, gates.go):
+	// сколько ступеней пройдено и накопленные добавки. Персистентны вместе
+	// с ячейкой; старые файлы без полей читаются как «лестница не тронута».
+	ExtraSteps int        `json:"extraSteps,omitempty"`
+	Gates      Thresholds `json:"gates,omitempty"`
 
 	N            int      `json:"n"`
 	Wins         int      `json:"wins"`
@@ -129,7 +161,7 @@ type CellState struct {
 
 // tightened — есть ли активное ужесточение.
 func (s *CellState) tightened() bool {
-	return s != nil && (s.Forbidden || s.MinScoreSteps > 0 || s.RVOLSteps > 0 || s.TurnSteps > 0)
+	return s != nil && (s.Forbidden || s.MinScoreSteps > 0 || s.RVOLSteps > 0 || s.TurnSteps > 0 || s.ExtraSteps > 0)
 }
 
 // LiveTable — состояние бандита (JSON-артефакт data/tune/tune-live.json).
@@ -139,6 +171,10 @@ type LiveTable struct {
 	Mode    string                `json:"mode"`
 	Cells   map[string]*CellState `json:"cells"` // полные ячейки (ключ Cell.String())
 	Axes    map[string]*CellState `json:"axes"`  // оси: "час 10", "режим боковик", "ликв …", "волат …"
+	// GateLadder — включённые ступени расширенной лестницы гейтов (05.10.2026,
+	// --tune-gates; пусто — только базовая тройка). Персистентно: состав лестницы
+	// переживает рестарт и журнал.
+	GateLadder []string `json:"gateLadder,omitempty"`
 	// Versions — цепочка версий профилей для отката (4.4); Sustain — состояние
 	// самоокупаемости (4.1), переживает рестарт.
 	Versions []ProfileSnapshot `json:"versions,omitempty"`
@@ -271,6 +307,20 @@ type LiveProvider struct {
 	stop                chan struct{}
 	wg                  sync.WaitGroup
 	closeOnce           sync.Once
+	// gateLadder — активная расширенная лестница гейтов (gates.go): собирается
+	// из tbl.GateLadder (--tune-gates) при создании и SetGateLadder.
+	gateLadder []GateRung
+}
+
+// SetGateLadder — включить ступени расширенной лестницы гейтов (имена GateRungNames,
+// --tune-gates). Пустой список — прежнее поведение (только базовая тройка + запрет).
+// Состав персистентен (LiveTable.GateLadder) и переживает рестарт.
+func (p *LiveProvider) SetGateLadder(names []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tbl.GateLadder = append([]string(nil), names...)
+	p.gateLadder = buildGateLadder(names)
+	p.dirty = true
 }
 
 // SetBases — сообщить провайдеру флаговые дефолты движка (нужны фильтру
@@ -309,11 +359,33 @@ func NewLiveProvider(dataDir, mode string, seedBootstrap bool) (*LiveProvider, e
 	}
 	tbl.Mode = mode
 	p.tbl = tbl
+	// Расширенная лестница гейтов: состав из сохранённого состояния (--tune-gates).
+	p.gateLadder = buildGateLadder(tbl.GateLadder)
 	// Роллинг-кривая самоокупаемости восстанавливается с диска: окно 20 торговых
 	// дней не должно обнуляться при каждом рестарте движка.
 	p.ledger = loadLedger(p.ledgerPath)
+	// Авто-исцеление застоявшейся деградации: профиль в apply, а флаг деградации
+	// висит с прошлого запуска (05.10.2026 — ложная «деградация» окна без
+	// убытков, PF 0.00). Если текущее окно окупается — снимаем флаг сразу, не
+	// заставляя оператора ждать кулдауна или щёлкать режим в интерфейсе.
+	if p.mode == ModeApply && tbl.Sustain != nil && tbl.Sustain.Degraded {
+		if m, _ := p.rollingMetrics(); sustainableNow(m) {
+			tbl.Sustain.Degraded = false
+			tbl.Sustain.Sustainable = true
+			tbl.Sustain.Status = ModeApply
+			tbl.Sustain.CooldownUntil = ""
+			tbl.Sustain.Reason = "застарелая деградация снята на старте: текущее окно самоокупаемости зелёное"
+			p.dirty = true
+		}
+	}
 	if seedBootstrap {
-		if n := p.seedFromBootstrap(filepath.Join(dataDir, "tune", "tune-config.json")); n > 0 {
+		// Предпочитаем bootstrap по ГОДУ симуляции (--tune-sim-days 365), если он
+		// построен: статистика ячеек на году надёжнее, чем на месяце живой истории.
+		bootPath := filepath.Join(dataDir, "tune", "tune-config-sim.json")
+		if _, err := os.Stat(bootPath); err != nil {
+			bootPath = filepath.Join(dataDir, "tune", "tune-config.json")
+		}
+		if n := p.seedFromBootstrap(bootPath); n > 0 {
 			p.dirty = true
 		}
 	}
@@ -473,13 +545,23 @@ func (p *LiveProvider) seedFromBootstrap(path string) int {
 // ctxKeys — ключи иерархии контекста (тот же порядок, что в bootstrap policyFor).
 func ctxKeys(c EntryCtx) []string {
 	cell := Cell{Hour: c.Hour, Regime: c.Regime, Liquidity: LiquidityCluster(c.Turnover), Vol: VolCluster(c.Vol)}
-	return []string{
+	keys := []string{
 		cell.String(),
-		fmt.Sprintf("час %02d", c.Hour),
-		"ликв " + cell.Liquidity,
-		"режим " + orNone(c.Regime),
-		"волат " + cell.Vol,
 	}
+	// Ось тикера (правила грида самонастройки «Подобрать сейчас»): для каждой акции
+	// свой порог балла входа. Пустой тикер — ось отсутствует (старые вызовы).
+	if c.Ticker != "" {
+		keys = append(keys, "тикер "+c.Ticker)
+	}
+	keys = append(keys,
+		fmt.Sprintf("час %02d", c.Hour),
+		// Ось «час+режим» (грид самонастройки): сочетание времени суток и режима рынка.
+		fmt.Sprintf("%02dч %s", c.Hour, orNone(c.Regime)),
+		"ликв "+cell.Liquidity,
+		"режим "+orNone(c.Regime),
+		"волат "+cell.Vol,
+	)
+	return keys
 }
 
 // Active возвращает активные пороги для контекста: глобальная базовая линия
@@ -520,12 +602,45 @@ func (p *LiveProvider) activeLocked(c EntryCtx) Thresholds {
 			th.TurnMult = round2(th.TurnMult * m)
 		}
 		th.Forbidden = th.Forbidden || st.Forbidden
+		// Расширенная лестница: накопленные добавки гейтов ячейки/оси суммируются
+		// с глобальной линией (та несёт только базовую тройку).
+		th.addGateThresholds(&st.Gates)
 		break // первое специфичное правило — дальше иерархия не смотрится
 	}
 	if th.TurnMult < 1 {
 		th.TurnMult = 1
 	}
 	return th
+}
+
+// addGateThresholds — суммирование добавок гейтов (глобальная линия + ячейка).
+func (th *Thresholds) addGateThresholds(g *Thresholds) {
+	th.CompositeGateSub = round2(th.CompositeGateSub + g.CompositeGateSub)
+	th.ConflictSub = round2(th.ConflictSub + g.ConflictSub)
+	th.BreadthAdd = round2(th.BreadthAdd + g.BreadthAdd)
+	th.MaxVolSub = round2(th.MaxVolSub + g.MaxVolSub)
+	th.PeakSub = round2(th.PeakSub + g.PeakSub)
+	th.KnifeSub = round2(th.KnifeSub + g.KnifeSub)
+	th.MinPriceMult *= or1(g.MinPriceMult)
+	th.NoEntryAdd += g.NoEntryAdd
+	th.EntriesDaySub += g.EntriesDaySub
+	th.CooldownMult *= or1(g.CooldownMult)
+	th.WeakRvolAdd = round2(th.WeakRvolAdd + g.WeakRvolAdd)
+	th.WeakCompAdd = round2(th.WeakCompAdd + g.WeakCompAdd)
+	th.AIMinCompAdd = round2(th.AIMinCompAdd + g.AIMinCompAdd)
+	th.AIMinRvolAdd = round2(th.AIMinRvolAdd + g.AIMinRvolAdd)
+	th.AIMaxVolSub = round2(th.AIMaxVolSub + g.AIMaxVolSub)
+	th.AIConfirmAdd += g.AIConfirmAdd
+	th.AIGateVetoSub += g.AIGateVetoSub
+	th.StopVetoAdd = round2(th.StopVetoAdd + g.StopVetoAdd)
+}
+
+// or1 — множитель, пустое значение трактуется как 1 (без изменения).
+func or1(x float64) float64 {
+	if x <= 0 {
+		return 1
+	}
+	return x
 }
 
 // round2 — округление добавок до 0.01 (устраняет накопление погрешности float
@@ -732,7 +847,7 @@ func (p *LiveProvider) maybeAct(st *CellState, key string, nowT time.Time) bool 
 			// Снапшот ДО мутации: в цепочку версий уходит состояние, к которому
 			// возможен откат (иначе откат вернул бы уже изменённый профиль).
 			p.snapshotLocked(fmt.Sprintf("перед ужесточением [%s]", key))
-			if param, old, newv, ok := tighten(st); ok {
+			if param, old, newv, ok := p.tighten(st); ok {
 				p.record(st, key, param, old, newv, reason, nowT, true)
 				return true
 			}
@@ -740,7 +855,7 @@ func (p *LiveProvider) maybeAct(st *CellState, key string, nowT time.Time) bool 
 		}
 		// observe: пороги не трогаем — считаем, что было бы, на КОПИИ состояния.
 		snap := *st
-		if param, old, newv, ok := tighten(&snap); ok {
+		if param, old, newv, ok := p.tighten(&snap); ok {
 			p.propose(st, key, param, old, newv, reason, nowT)
 		}
 		return false
@@ -752,22 +867,23 @@ func (p *LiveProvider) maybeAct(st *CellState, key string, nowT time.Time) bool 
 		reasonRelax := fmt.Sprintf("TTL %d дн. без ужесточения (N=%d WR=%.0f%%) — ослабление", RelaxAfterDays, st.N, 100*float64(st.Wins)/float64(st.N))
 		if p.mode == ModeApply {
 			p.snapshotLocked(fmt.Sprintf("перед ослаблением [%s]", key))
-			if param, old, newv, ok := relax(st); ok {
+			if param, old, newv, ok := p.relax(st); ok {
 				p.record(st, key, param, old, newv, reasonRelax, nowT, false)
 				return true
 			}
 			return false
 		}
 		snap := *st
-		if param, old, newv, ok := relax(&snap); ok {
+		if param, old, newv, ok := p.relax(&snap); ok {
 			p.propose(st, key, param, old, newv, reasonRelax, nowT)
 		}
 	}
 	return false
 }
 
-// tighten — один ранг вверх по лестнице (первый не на максимуме).
-func tighten(st *CellState) (param string, old, newv float64, ok bool) {
+// tighten — один ранг вверх по лестнице (первый не на максимуме). Порядок:
+// базовая тройка порогов → расширенные ступени гейтов (--tune-gates) → запрет ячейки.
+func (p *LiveProvider) tighten(st *CellState) (param string, old, newv float64, ok bool) {
 	switch {
 	case round2(float64(st.MinScoreSteps)*StepMinScore) < MaxMinScoreAdd:
 		old = round2(float64(st.MinScoreSteps) * StepMinScore)
@@ -783,6 +899,8 @@ func tighten(st *CellState) (param string, old, newv float64, ok bool) {
 		old := turnMult(st.TurnSteps)
 		st.TurnSteps++
 		return "turnover-mult", old, turnMult(st.TurnSteps), true
+	case len(p.gateLadder) > 0 && !gatesMaxed(p.gateLadder, st):
+		return tightenGates(p.gateLadder, st)
 	case !st.Forbidden:
 		st.Forbidden = true
 		return "запрет входа", 0, 1, true
@@ -792,11 +910,13 @@ func tighten(st *CellState) (param string, old, newv float64, ok bool) {
 }
 
 // relax — один ранг вниз (обратный порядок).
-func relax(st *CellState) (param string, old, newv float64, ok bool) {
+func (p *LiveProvider) relax(st *CellState) (param string, old, newv float64, ok bool) {
 	switch {
 	case st.Forbidden:
 		st.Forbidden = false
 		return "запрет входа", 1, 0, true
+	case len(p.gateLadder) > 0 && st.ExtraSteps > 0:
+		return relaxGates(p.gateLadder, st)
 	case st.TurnSteps > 0:
 		old := turnMult(st.TurnSteps)
 		st.TurnSteps--
@@ -846,7 +966,11 @@ func (p *LiveProvider) propose(st *CellState, key, param string, old, newv float
 
 // SetMode — горячее переключение режима (off|observe|apply) из интерфейса
 // без рестарта: в журнал пишется запись с источником "ui". Переключение в apply
-// активирует корректировки немедленно (Active читает состояние под мьютексом).
+// активирует корректировки немедленно (Active читает состояние под мьютексом)
+// и снимает застарелую деградацию самоокупаемости: ручное включение apply —
+// осознанное решение оператора, а окно самоокупаемости само докажет обратное
+// при следующей сделке (05.10.2026: после фикса «PF 0.00 у окна без убытков»
+// профиль зависал в observe до конца кулдауна, хотя метрики были зелёные).
 func (p *LiveProvider) SetMode(mode string) error {
 	switch mode {
 	case ModeOff, ModeObserve, ModeApply:
@@ -861,6 +985,13 @@ func (p *LiveProvider) SetMode(mode string) error {
 	old := p.mode
 	p.mode = mode
 	p.tbl.Mode = mode
+	if mode == ModeApply && p.tbl.Sustain != nil && p.tbl.Sustain.Degraded {
+		p.tbl.Sustain.Degraded = false
+		p.tbl.Sustain.Sustainable = true
+		p.tbl.Sustain.Status = ModeApply
+		p.tbl.Sustain.CooldownUntil = ""
+		p.tbl.Sustain.Reason = "деградация снята ручным включением apply из интерфейса — окно самоокупаемости переоткрывается"
+	}
 	p.dirty = true
 	p.jrnl.log(JournalEntry{Ts: now(), Param: "режим самонастройки", Cell: "глобально",
 		Reason: fmt.Sprintf("переключение %s → %s из интерфейса (dashboard /auto-tune)", old, mode),

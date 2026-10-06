@@ -10,6 +10,7 @@ import (
 	"time"
 	"tradertip/internal/backtest"
 	"tradertip/internal/console"
+	"tradertip/internal/moex"
 )
 
 // Файл main_backtest.go — вспомогательные функции режима бэктеста: корзинный сбор
@@ -68,6 +69,30 @@ func printReport(r backtest.Report) {
 }
 
 // volStopDesc описывает способ установки стоп/тейк для стартовой конфигурации.
+// localDailyFromRaw — дневные свечи из локальных raw-баров: агрегирует
+// 5-минутные бары симулятора (simDayCandles) в дневные закрытия. Fallback
+// режима --pairs, когда MOEX недоступен. Свеча получает время последнего бара дня.
+func localDailyFromRaw(ticker string, days int) []moex.Candle {
+	m5 := simDayCandles(ticker, days)
+	var out []moex.Candle
+	var curDay string
+	var last moex.Candle
+	for _, c := range m5 {
+		d := c.Begin.Format("2006-01-02")
+		if d != curDay {
+			if curDay != "" {
+				out = append(out, last)
+			}
+			curDay = d
+		}
+		last = c
+	}
+	if curDay != "" {
+		out = append(out, last)
+	}
+	return out
+}
+
 func volStopDesc(useVol bool, stopPct, takePct float64) string {
 	if useVol {
 		return "из волатильности (2×/3×)"
