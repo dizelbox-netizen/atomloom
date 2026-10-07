@@ -170,9 +170,9 @@ func entrySessionBlocked(cfg EngineConfig, q *Quote, now time.Time) (bool, strin
 }
 
 // morningEntryBlocked — утренний гейт НОВЫХ входов (NoEntryFirstMin): не входить первые
-// N минут сессии (10:00 МСК+N) — входы на открытии систематически убыточны. Вынесен
-// отдельно, чтобы «ранний вход по ИИ» (AIEarlyEntry) мог снять ТОЛЬКО временнýю часть
-// гейта, сохранив проверки качества бумаги (копеечные/фантомные) в entrySessionBlocked.
+// N минут сессии (10:00 МСК+N) — входы на открытии систематически убыточны. Гейт
+// безусловный с 07.10.2026: ai-early и прочие байпасы «мягких» гейтов фона его не
+// обходят (RAGR 07.10 10:03:20, ИИ BUY 1.0 при RVOL 0.66 → −192 ₽ в первые минуты).
 func morningEntryBlocked(cfg EngineConfig, now time.Time) (bool, string) {
 	if cfg.NoEntryFirstMin > 0 {
 		msk := now.In(time.FixedZone("MSK", 3*60*60))
@@ -918,10 +918,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// «Ранний вход» по сильному сигналу ИИ-модуля (AIEarlyEntry): победитель набора
 			// — «ИИ-модуль» с обученной моделью и BUY уверенности ≥0.9 (q.AIStrongBuy).
 			// Снимает гейты «нет подтверждённого направления» (боковик, конфликт, тренд/HTF,
-			// моментум, RVOL/слабый вход, утренний гейт) — рост часто начинается до их
-			// подтверждения (SBER 01.10: ИИ BUY 100% в 10:57 в боковике → +1.1% к 11:59).
-			// Плата — урезанный размер (Action.AIEarly → applyRiskToBuy). Жёсткие защиты
-			// (композит-гейт, нож/пик, кап-vol, широта, сессия-качество, cooldown) остаются.
+			// моментум, RVOL/слабый вход) — рост часто начинается до их подтверждения
+			// (SBER 01.10: ИИ BUY 100% в 10:57 в боковике → +1.1% к 11:59). Плата —
+			// урезанный размер (Action.AIEarly → applyRiskToBuy). Утренний гейт
+			// ai-early НЕ обходит с 07.10.2026 (первые N минут не входит ничто);
+			// жёсткие защиты (композит-гейт, нож/пик, кап-vol, широта, сессия-качество,
+			// cooldown) остаются.
 			aiEarly := cfg.AIEarlyEntry > 0 && q.Strategy == strategy.AIStrategyName && q.AIStrongBuy
 			trial := false // пробный вход при блокировке адаптацией (см. BlockedTickers ниже)
 			// «Противофоновый» вход по ИИ (06.10.2026, OZON 10:25: ИИ BUY 1.0 при
@@ -1028,8 +1030,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Сессионный гейт входов: утренние минуты, копеечные бумаги, фантомные котировки.
 			// Реверс-входы тоже гейтятся (утро — самый убыточный час сентября 2026).
-			// Ранний вход по ИИ снимает ТОЛЬКО утренние минуты (рост часто начинается
-			// до 11:00 — SBER 01.10 10:57), качество бумаги проверяется как обычно.
+			// Ранний вход по ИИ утренний гейт ТОЖЕ соблюдает (07.10.2026, решение
+			// пользователя: RAGR 10:03:20 — ai-early «сухим» контрагентом в первые
+			// минуты, −192 ₽; сентябрь: 10:00–10:30 = −47k₽ win 36%): до 10:00+N
+			// не входит ничто; после окна ai-early работает как раньше. Качество
+			// бумаги (копеечные/фантомные) проверяется как обычно.
 			{
 				sessCfg := cfg
 				if tu.th.NoEntryAdd > 0 && sessCfg.NoEntryFirstMin > 0 {
@@ -1037,9 +1042,6 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				}
 				if tu.th.MinPriceMult > 1.001 && sessCfg.MinEntryPrice > 0 {
 					sessCfg.MinEntryPrice *= tu.th.MinPriceMult // ужесточение мин-цены
-				}
-				if aiEarly {
-					sessCfg.NoEntryFirstMin = 0
 				}
 				if blocked, why := entrySessionBlocked(sessCfg, q, now); blocked {
 					debugf("[гейт] лонг %s отклонён: %s", q.Ticker, why)

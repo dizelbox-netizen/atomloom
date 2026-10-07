@@ -73,7 +73,10 @@ func optLoadData(ctx context.Context, d *dashboard, days, top int, ai *aistrat.A
 			}
 			vol := 0.0
 			for _, c := range candles {
-				vol += float64(c.Volume)
+				// Оборот в РУБЛЯХ (не число акций): иначе в топ по «объёму»
+				// попадают копеечные бумаги с ценой 0.004–0.05 ₽ (TGKA/FEES) —
+				// документированный класс убытков (спред/комиссия съедают ход).
+				vol += float64(c.Volume) * c.Close
 			}
 			mu.Lock()
 			uni = append(uni, optLoaded{ticker: tk, lot: lots[tk], candles: candles, minutes: minutes, volume: vol})

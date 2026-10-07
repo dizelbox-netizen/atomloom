@@ -20,6 +20,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"tradertip/internal/backtest"
 )
 
 // ─── Конфиг (data/tune/optimizer.json) ───────────────────────────────────────
@@ -47,6 +49,7 @@ type optCfg struct {
 	PlateauPct  float64 `json:"plateau_pct"`   // плато: фитнес ≥ N% от максимума
 	Stratify    bool    `json:"stratify"`      // профили «акция × период» (обороты+ATR%)
 	MinTestFrac float64 `json:"min_test_frac"` // доля фолдов с положительным test P/L (0.6)
+	WFMinTrades int     `json:"wf_min_trades"` // мин. сделок на окно WF для валидного вердикта (фаза 2, дефолт 5)
 	// Диапазоны ATR-осей (ТЗ п.2: «диапазоны вынести в конфиг»); пусто — дефолт осей.
 	ATRStopKs  []float64 `json:"atr_stop_ks"`
 	ATRTakeKs  []float64 `json:"atr_take_ks"`
@@ -61,7 +64,7 @@ func defaultOptCfg() optCfg {
 		PopSize: 30, Elitism: 5, Generations: 40,
 		SeedRandom: 24, SeedTop: 8, ChunkSize: 6, TopK: 10,
 		Finalize: "vote", SensPct: 20, PlateauPct: 95,
-		Stratify: true, MinTestFrac: 0.6,
+		Stratify: true, MinTestFrac: 0.6, WFMinTrades: 5,
 	}
 }
 
@@ -508,23 +511,31 @@ func optRegistrySeen() map[string]bool {
 // ─── Состояние и задание ─────────────────────────────────────────────────────
 
 type optRes struct {
-	Cfg     gridCombo `json:"cfg"`
-	Desc    string    `json:"desc"`
-	Fitness float64   `json:"fitness"`
-	Valid   bool      `json:"valid"`
-	Reason  string    `json:"reason,omitempty"`
-	Expect  float64   `json:"expect"`
-	TStat   float64   `json:"tStat"`
-	DD      float64   `json:"dd"`
-	N       int       `json:"n"`
-	NTest   int       `json:"nTest"`
-	PF      float64   `json:"pf"`
-	WinPct  float64   `json:"winPct"`
-	PnL     float64   `json:"pnl"`
-	TestPnL float64   `json:"testPnl"`
-	FoldsOK int       `json:"foldsOk,omitempty"`
-	Stable  bool      `json:"stable,omitempty"`
-	Sens    []string  `json:"sens,omitempty"` // переобученные оси (сдвиг ±1 шаг роняет фитнес)
+	Cfg         gridCombo `json:"cfg"`
+	Desc        string    `json:"desc"`
+	Fitness     float64   `json:"fitness"`
+	Valid       bool      `json:"valid"`
+	Reason      string    `json:"reason,omitempty"`
+	Expect      float64   `json:"expect"`
+	GrossExpect float64   `json:"grossExpect,omitempty"` // брутто-эдж на сделку (цель, фаза 2)
+	NetExpect   float64   `json:"netExpect,omitempty"`   // нетто (финальная проверка)
+	TStat       float64   `json:"tStat"`
+	DD          float64   `json:"dd"`
+	N           int       `json:"n"`
+	NTest       int       `json:"nTest"`
+	PF          float64   `json:"pf"`
+	WinPct      float64   `json:"winPct"`
+	PnL         float64   `json:"pnl"`
+	TestPnL     float64   `json:"testPnl"`
+	FoldsOK     int       `json:"foldsOk,omitempty"`
+	Stable      bool      `json:"stable,omitempty"`
+	// WFInsufficient/WFNote — walk-forward: на каком-то окне сделок меньше
+	// минимума → «недостаточно данных», а не «пройдено» (фаза 2).
+	WFInsufficient bool     `json:"wfInsufficient,omitempty"`
+	WFFoldN        []int    `json:"wfFoldN,omitempty"`
+	WFNote         string   `json:"wfNote,omitempty"`
+	NoSignal       bool     `json:"noSignal,omitempty"` // брутто-эдж неотличим от нуля
+	Sens           []string `json:"sens,omitempty"`     // переобученные оси (сдвиг ±1 шаг роняет фитнес)
 }
 
 type optLayerLog struct {
@@ -565,6 +576,12 @@ type optState struct {
 	BuiltAt   string        `json:"builtAt,omitempty"`
 	Runs      int           `json:"runs"`
 	Skipped   int           `json:"skipped"` // дедуплицировано
+	// Mining — шаг 0 (07.10.2026): майнинг прибыльных ячеек контекста на
+	// кандидатах фолда 0. Глобальный оптимум при крае ≈ 0 вырождается в
+	// «минимум сделок»; прибыль, если есть, живёт в ячейках (бумага × час ×
+	// диапазоны фильтров). Отчёт показывается в UI и используется вердиктом.
+	Mining     *backtest.MiningReport `json:"mining,omitempty"`
+	MiningText string                 `json:"miningText,omitempty"`
 }
 
 type optJob struct {

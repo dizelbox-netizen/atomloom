@@ -160,3 +160,29 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(data) + "\n"
 }
+
+// TestEvidenceStatusInMeta — фаза 5: метанаблюдатель показывает статус каждого
+// правила с точки зрения моратория (принято на ≥50 / до-мораторий / нет данных).
+func TestEvidenceStatusInMeta(t *testing.T) {
+	if n := extractEvidenceN("N=23 WR=40% UCB=0.30 < бенчмарк 55%"); n != 23 {
+		t.Fatalf("extractEvidenceN = %d, хочу 23", n)
+	}
+	if n := extractEvidenceN("правило bootstrap (N=120, WR=51%)"); n != 120 {
+		t.Fatalf("extractEvidenceN = %d, хочу 120", n)
+	}
+	if n := extractEvidenceN("правило без выборки"); n != 0 {
+		t.Fatalf("extractEvidenceN = %d, хочу 0", n)
+	}
+	var b strings.Builder
+	PrintMeta(&MetaReport{Changes: []JournalEntry{
+		{Ts: "2026-10-05T10:00:00Z", Status: "applied", Param: "мин-оценка", Cell: "час 13", Version: 3, Reason: "N=30 WR=40% UCB=0.29 < бенчмарк 52%"},
+		{Ts: "2026-10-05T10:10:00Z", Status: "applied", Param: "мин-оценка", Cell: "час 16", Version: 4, Reason: "N=80 WR=41% UCB=0.30 < бенчмарк 52%"},
+	}}, &b)
+	out := b.String()
+	if !strings.Contains(out, "мораторий фазы 5") || !strings.Contains(out, "до-мораторий (N=30 < 50)") {
+		t.Fatalf("статус до-моратория не показан:\n%s", out)
+	}
+	if !strings.Contains(out, "принято (агрегат)") || !strings.Contains(out, "N=80") {
+		t.Fatalf("принятое правило не показано:\n%s", out)
+	}
+}

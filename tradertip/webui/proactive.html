@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tradertip — Проактивная торговля</title>
+<link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
+<link rel="stylesheet" href="/assets/custom.css?v=40">
+</head>
+<body class="bg-body-tertiary sidebar-on">
+
+<!-- Общий сайдбар приложения (единый блок шаблона, подставляется сервером). -->
+<!--SIDEBAR-->
+
+<header class="dark-hero border-bottom mb-3">
+  <div class="container-xl py-3 lh-1">
+    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
+      <div class="col-auto pt-1 d-flex align-items-center gap-3">
+        <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
+                data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
+                aria-controls="sidebarCanvas" aria-label="Разделы страницы">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
+        <span class="small theme-muted text-nowrap d-none d-md-inline">Проактивная торговля · <span id="hdrStatus">загрузка…</span></span>
+      </div>
+      <!-- Панель ссылок на соседние разделы (тот же набор, что на других страницах;
+           текущая страница подсвечена btn-light). -->
+      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
+        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
+        <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
+        <a class="btn btn-outline-light btn-sm" href="/ai-forecast"><i class="bi bi-activity me-1"></i>ИИ-прогноз</a>
+        <a class="btn btn-outline-light btn-sm" href="/auto-tune"><i class="bi bi-sliders2 me-1"></i>Автонастройка</a>
+        <a class="btn btn-light btn-sm fw-semibold" href="/proactive"><i class="bi bi-signpost-2 me-1"></i>Проактивная</a>
+        <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="container-xl pb-5">
+<script>document.querySelectorAll(".sidebar-sections").forEach(function (el) { el.remove(); });</script>
+
+  <div class="row g-3 mb-1">
+    <div class="col-12 d-flex justify-content-between align-items-center">
+      <h1 class="h4 mb-0"><i class="bi bi-signpost-2 me-2"></i>Проактивная торговля</h1>
+      <button class="btn btn-sm btn-outline-secondary" id="btnRefresh" title="Обновить состояние">
+        <i class="bi bi-arrow-repeat"></i> Обновить
+      </button>
+    </div>
+  </div>
+
+  <!-- ═══ Статус / вердикт / суть контура ═══ -->
+  <div class="row g-3 mb-4">
+    <div class="col-12 col-xl-4">
+      <div class="card h-100" id="cardLive">
+        <div class="card-header"><i class="bi bi-toggles me-1"></i>Статус в живой торговле</div>
+        <div class="card-body">
+          <div class="mb-2"><span class="badge text-bg-danger" id="liveBadge">—</span></div>
+          <div class="small" id="liveNote">—</div>
+          <hr class="my-2">
+          <div class="small theme-muted">
+            Архитектурное ограничение (B0): контур не генерирует сделок — сигнал на вход даёт
+            только стратегия; контур может запретить вход, подстроить размер и вести позицию
+            по плану выхода ветки.
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-xl-4">
+      <div class="card h-100" id="cardVerdict">
+        <div class="card-header"><i class="bi bi-clipboard-check me-1"></i>Вердикт последнего A/B-замера</div>
+        <div class="card-body">
+          <div id="verdictBody" class="small">—</div>
+          <div class="small theme-muted mt-2" id="verdictMeta"></div>
+        </div>
+      </div>
+    </div>
+    <div class="col-12 col-xl-4">
+      <div class="card h-100" id="cardAbout">
+        <div class="card-header"><i class="bi bi-diagram-3 me-1"></i>Что делает контур</div>
+        <div class="card-body small">
+          <ul class="mb-0 ps-3">
+            <li><b>B1 — план сессии:</b> уровни из предыдущего дня (High/Low/VWAP, кластеры объёма),
+                режим «обычный/суженный» после убыточного дня, запрещённые окна входов.</li>
+            <li><b>B2 — ветки уровней:</b> пробойные (урезанный размер), разворотные «откат к уровню»
+                (полный размер) и обязательная ветка «ничего не делать»; план выхода ветки
+                (стоп/тейк/трейл ×ATR) прописывается ДО входа.</li>
+            <li><b>Мягкий режим:</b> сигнал вне веток не отклоняется, а торгуется урезанным
+                размером ×0.75; жёсткими остаются только окна и бюджет дня.</li>
+            <li><b>B5 — Монте-Карло при входе:</b> оценка P(стоп раньше тейка) bootstrap-ом
+                приращений (вклад ≈ ноль — выключено).</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ A/B-окна ═══ -->
+  <div class="card mb-4" id="sec-ab">
+    <div class="card-header"><i class="bi bi-node-plus me-1"></i>A/B-бэктест (walk-forward окна) — <span class="theme-muted">A: без контура, B: с контуром; контрфактика — виртуальный исход отклонённых кандидатов</span></div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="small theme-muted">
+            <tr>
+              <th>Окно</th>
+              <th class="text-end">A: сделок</th>
+              <th class="text-end">A: P/L, ₽</th>
+              <th class="text-end">A: ожид., ₽/сд</th>
+              <th class="text-end">A: PF</th>
+              <th class="text-end">B: сделок</th>
+              <th class="text-end">B: P/L, ₽</th>
+              <th class="text-end">B: ожид., ₽/сд</th>
+              <th class="text-end">B: PF</th>
+              <th class="text-end">Δ ожидания</th>
+              <th class="text-end">Отклонено</th>
+              <th class="text-end">Контрфактика, ₽/сд</th>
+            </tr>
+          </thead>
+          <tbody id="abBody"><tr><td colspan="12" class="text-center theme-muted py-3">загрузка…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Конфигурация ═══ -->
+  <div class="card mb-4" id="sec-cfg">
+    <div class="card-header"><i class="bi bi-sliders me-1"></i>Конфигурация контура
+      <span class="small theme-muted fw-normal ms-2" id="cfgSource"></span></div>
+    <div class="card-body">
+      <div class="row g-3">
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="small fw-semibold mb-1">Ветки и уровни</div>
+          <table class="table table-sm mb-0 small"><tbody id="cfgBranch"></tbody></table>
+        </div>
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="small fw-semibold mb-1">Мягкий режим и подтверждение ИИ</div>
+          <table class="table table-sm mb-0 small"><tbody id="cfgSoft"></tbody></table>
+        </div>
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="small fw-semibold mb-1">План выхода ветки (×ATR(14) 5-м)</div>
+          <table class="table table-sm mb-0 small"><tbody id="cfgExit"></tbody></table>
+        </div>
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="small fw-semibold mb-1">Риск-бюджет дня</div>
+          <table class="table table-sm mb-0 small"><tbody id="cfgRisk"></tbody></table>
+        </div>
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="small fw-semibold mb-1">Монте-Карло при входе (B5)</div>
+          <table class="table table-sm mb-0 small"><tbody id="cfgMC"></tbody></table>
+        </div>
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="small fw-semibold mb-1">Запрещённые окна входов</div>
+          <div id="cfgForbidden" class="d-flex flex-column gap-1 small"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Реестр веток ═══ -->
+  <div class="card mb-4" id="sec-reg">
+    <div class="card-header"><i class="bi bi-journal-text me-1"></i>Реестр веток
+      <span class="small theme-muted fw-normal ms-2">(data/proactive/branches.jsonl — сделки, проведённые через ветки контура)</span></div>
+    <div class="card-body">
+      <div class="small mb-2" id="regTotals">—</div>
+      <div class="table-responsive mb-3">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="small theme-muted">
+            <tr><th>Тикер</th><th>Ветка</th><th class="text-end">Сделок</th><th class="text-end">P/L, ₽</th><th>Посл. сделка</th></tr>
+          </thead>
+          <tbody id="regBody"><tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr></tbody>
+        </table>
+      </div>
+      <div class="small fw-semibold mb-1">Последние события</div>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead class="small theme-muted">
+            <tr><th>Дата</th><th>Тикер</th><th>Ветка</th><th>Тип</th><th>Направление</th><th class="text-end">P/L, ₽</th></tr>
+          </thead>
+          <tbody id="regRecentBody"><tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</main>
+
+<script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script>
+"use strict";
+const $id = (i) => document.getElementById(i);
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g,
+    (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+}
+function num(v, d = 0) {
+  if (v == null || isNaN(v)) return "—";
+  return Number(v).toLocaleString("ru-RU", {minimumFractionDigits: d, maximumFractionDigits: d});
+}
+function money(v, d = 0) {
+  if (v == null || isNaN(v)) return "—";
+  const s = Number(v).toLocaleString("ru-RU", {minimumFractionDigits: d, maximumFractionDigits: d});
+  return (v > 0 ? "+" : "") + s;
+}
+function pnlCls(v) { return v > 0 ? "text-success" : (v < 0 ? "text-danger" : ""); }
+function pnl(v, d = 0) { return `<span class="${pnlCls(v)}">${money(v, d)}</span>`; }
+
+const KINDS = {
+  "breakoutHigh": "пробой вчерашнего максимума",
+  "breakoutLow": "пробой вчерашнего минимума",
+  "pullbackLevel": "откат к уровню",
+  "vwapBounce": "отскок от VWAP",
+  "none": "ничего не делать"
+};
+function kindName(k) { return KINDS[k] || k || "—"; }
+function dirName(d) { return d > 0 ? "лонг" : (d < 0 ? "шорт" : "—"); }
+
+// минуты от 10:00 МСК → HH:MM
+function mmToHHMM(m) {
+  const t = 600 + m;
+  return String(Math.floor(t / 60)).padStart(2, "0") + ":" + String(t % 60).padStart(2, "0");
+}
+
+function cfgRow(k, v, cls) {
+  return `<tr><td class="theme-muted">${esc(k)}</td><td class="${cls || ""} text-end">${esc(v)}</td></tr>`;
+}
+
+function renderState(st) {
+  // ── Статус в live ──
+  const live = st.live || {};
+  $id("liveBadge").textContent = live.connected ? "ВКЛЮЧЁН" : "ВЫКЛЮЧЕН";
+  $id("liveBadge").className = live.connected ? "badge text-bg-success" : "badge text-bg-danger";
+  $id("liveNote").textContent = live.note || "—";
+  $id("hdrStatus").textContent = live.connected ? "включён" : "выключен (live)";
+
+  // ── Вердикт A/B ──
+  const vb = $id("verdictBody"), vm = $id("verdictMeta");
+  if (!st.ab) {
+    vb.innerHTML = '<span class="theme-muted">A/B-прогонов не было. Запуск в консоли: ' +
+      '<code>go run . --proactive-ab=30 --proactive-ab-top=15</code> — отчёт появится здесь.</span>';
+    vm.textContent = "";
+  } else {
+    const v = st.ab.verdict || {};
+    let gate = `<div class="mb-1">Гейт шага 4: B лучше A на <b>${v.better ?? 0}/${v.windows ?? 0}</b> окнах — ` +
+      `<span class="badge ${v.gatePassed ? "text-bg-success" : "text-bg-danger"}">${v.gatePassed ? "ПРОЙДЕН" : "НЕ ПРОЙДЕН"}</span></div>`;
+    let c = "";
+    if (v.rejWorse != null) {
+      c += `<div class="mb-1">Часть C, жёсткий режим — отклонённые хуже разрешённых: ` +
+        `<b>${v.rejWorse ? "да" : "нет"}</b> (окон с отклонёнными: ${v.rejWindows})</div>`;
+    }
+    if (v.discChecked > 0) {
+      c += `<div class="mb-1">Часть C, мягкий режим — урезанные хуже полноразмерных: ` +
+        `<b>${v.discOk ? "да" : "нет"}</b> (окон с выборкой: ${v.discChecked})</div>`;
+    } else if (v.softMode || v.noFull) {
+      c += '<div class="mb-1 theme-muted">Часть C, мягкий режим: полноразмерных входов нет — контур работает троттлингом, дискриминация размера не доказана</div>';
+    }
+    const verdict = v.gatePassed
+      ? '<div class="text-success">ПРОДОЛЖАЕМ по «Порядку работы» — следующий шаг: B5 и его вклад в A/B.</div>'
+      : '<div class="text-danger">СТОП по ТЗ (шаг 4): B не лучше A хотя бы на 2 окнах — B3–B5 не писать.</div>';
+    vb.innerHTML = gate + c + verdict;
+    vm.textContent = "Отчёт от " + (st.ab.builtAt || "—") + " · конфиг A/B: " + (st.ab.cfg && st.ab.cfg.soft_mode !== undefined ? (st.ab.cfg.soft_mode ? "мягкий режим" : "жёсткий режим") : "—");
+  }
+
+  // ── Окна A/B ──
+  const ab = $id("abBody");
+  if (!st.ab || !st.ab.windows || !st.ab.windows.length) {
+    ab.innerHTML = '<tr><td colspan="12" class="text-center theme-muted py-3">нет данных A/B</td></tr>';
+  } else {
+    let rows = "", tA = {n: 0, pl: 0, e: 0}, tB = {n: 0, pl: 0, e: 0};
+    st.ab.windows.forEach((w, i) => {
+      tA.n += w.A.Trades; tA.pl += w.A.PnL; tA.e += w.A.Expect;
+      tB.n += w.B.Trades; tB.pl += w.B.PnL; tB.e += w.B.Expect;
+      const d = w.B.Expect - w.A.Expect;
+      rows += `<tr>
+        <td class="text-nowrap">${i + 1}: ${esc(w.Start)} … ${esc(w.End)}</td>
+        <td class="text-end">${num(w.A.Trades)}</td>
+        <td class="text-end">${pnl(w.A.PnL)}</td>
+        <td class="text-end">${pnl(w.A.Expect)}</td>
+        <td class="text-end">${num(w.A.PF, 2)}</td>
+        <td class="text-end">${num(w.B.Trades)}</td>
+        <td class="text-end">${pnl(w.B.PnL)}</td>
+        <td class="text-end">${pnl(w.B.Expect)}</td>
+        <td class="text-end">${num(w.B.PF, 2)}</td>
+        <td class="text-end fw-semibold">${pnl(d)}</td>
+        <td class="text-end">${num(w.B.Rejected)}</td>
+        <td class="text-end">${pnl(w.B.RejExpect)}</td>
+      </tr>`;
+    });
+    rows += `<tr class="table-secondary fw-semibold">
+      <td>Итого</td>
+      <td class="text-end">${num(tA.n)}</td><td class="text-end">${pnl(tA.pl)}</td><td class="text-end">${pnl(tA.e)}</td><td></td>
+      <td class="text-end">${num(tB.n)}</td><td class="text-end">${pnl(tB.pl)}</td><td class="text-end">${pnl(tB.e)}</td><td></td>
+      <td class="text-end">${pnl(tB.e - tA.e)}</td><td colspan="2"></td>
+    </tr>`;
+    ab.innerHTML = rows;
+  }
+
+  // ── Конфигурация ──
+  const c = st.cfg || {};
+  $id("cfgSource").textContent = st.cfgFile
+    ? "(data/tune/proactive.json поверх встроенных дефолтов)"
+    : "(встроенные дефолты — файла data/tune/proactive.json нет)";
+  $id("cfgBranch").innerHTML =
+    cfgRow("Кап веток на бумагу", num(c.branch_cap, 0)) +
+    cfgRow("Удержание пробоя", num(c.hold_bars, 0) + " бар(5м)") +
+    cfgRow("Объём бара пробоя", "×" + num(c.vol_mult, 1) + " медианы") +
+    cfgRow("Дистанция входа от уровня", "≤ " + num(c.max_dist_atr, 1) + " ATR") +
+    cfgRow("Окно отката к уровню", num(c.pull_look_bars, 0) + " бар(5м)") +
+    cfgRow("Мин. ход отката", num(c.pull_min_atr, 1) + " ATR") +
+    cfgRow("Кластеры объёма: бинов", num(c.node_bins, 0)) +
+    cfgRow("Кластеры объёма: порог", "×" + num(c.node_mult, 1)) +
+    cfgRow("Деактивация спящей ветки", num(c.branch_idle_sessions, 0) + " сессий");
+  $id("cfgSoft").innerHTML =
+    cfgRow("Мягкий режим", c.soft_mode ? "вкл" : "выкл") +
+    cfgRow("Размер вне веток", "×" + num(c.soft_size_mul, 2)) +
+    cfgRow("Размер пробоя", "×" + num(c.breakout_size_mul, 2)) +
+    cfgRow("ИИ против: порог", num(c.ai_confirm, 2)) +
+    cfgRow("ИИ против: размер", "×" + num(c.ai_against_mul, 2));
+  $id("cfgExit").innerHTML =
+    cfgRow("Стоп", "×" + num(c.stop_atr, 1) + " ATR") +
+    cfgRow("Тейк", "×" + num(c.take_atr, 1) + " ATR") +
+    cfgRow("Трейл", "×" + num(c.trail_atr, 1) + " ATR") +
+    cfgRow("Безубыток после пути", num((c.break_even_frac || 0) * 100, 0) + "%") +
+    cfgRow("Флет-выход", num(c.flat_mins, 0) + " мин") +
+    cfgRow("Всплеск объёма против", "×" + num(c.vol_spike_mult, 1));
+  $id("cfgRisk").innerHTML =
+    cfgRow("Максимум сделок в день", num(c.max_trades_per_day, 0)) +
+    cfgRow("Сужение после убыточного дня", "P/L ≤ −" + num((c.narrow_loss_pct || 0) * 100, 1) + "%") +
+    cfgRow("Размер в суженном режиме", "×" + num(c.narrow_size_mul, 2)) +
+    cfgRow("Топ бумаг в суженном режиме", num(c.narrow_top_n, 0));
+  $id("cfgMC").innerHTML =
+    cfgRow("Траекторий (0 — выкл)", num(c.mc_sim, 0)) +
+    cfgRow("Порог P(стоп)", num(c.mc_max_pstop, 2)) +
+    cfgRow("Масштаб размера по P", c.mc_scale ? "вкл" : "выкл");
+  $id("cfgForbidden").innerHTML = (c.forbidden && c.forbidden.length ? c.forbidden : [])
+    .map((w) => `<div><span class="badge text-bg-secondary me-1">${mmToHHMM(w.From)}–${mmToHHMM(w.To)}</span>${esc(w.Reason || "")}</div>`)
+    .join("") || '<span class="theme-muted">нет</span>';
+
+  // ── Реестр веток ──
+  const reg = st.registry;
+  if (!reg) {
+    $id("regTotals").innerHTML = '<span class="theme-muted">Реестра нет: контур ещё не проводил сделок через ветки (A/B-прогоны пишут в изолированный реестр, не в production).</span>';
+    $id("regBody").innerHTML = '<tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr>';
+    $id("regRecentBody").innerHTML = '<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+  } else {
+    $id("regTotals").innerHTML = `Записей: <b>${num(reg.lines)}</b> · сделок через ветки: <b>${num(reg.trades)}</b> · суммарный P/L: <b>${pnl(reg.pnl)}</b>`;
+    $id("regBody").innerHTML = (reg.branches || []).map((b) => `<tr>
+      <td class="fw-semibold">${esc(b.ticker)}</td>
+      <td>${esc(kindName(b.kind))}</td>
+      <td class="text-end">${num(b.trades)}</td>
+      <td class="text-end">${pnl(b.pnl)}</td>
+      <td class="theme-muted">${esc(b.lastDate || "—")}</td>
+    </tr>`).join("") || '<tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr>';
+    $id("regRecentBody").innerHTML = (reg.recent || []).map((e) => `<tr>
+      <td class="theme-muted">${esc(e.date)}</td>
+      <td class="fw-semibold">${esc(e.ticker)}</td>
+      <td class="small theme-muted">${esc(e.branch || "—")}</td>
+      <td>${esc(kindName(e.kind))}</td>
+      <td>${esc(dirName(e.dir))}</td>
+      <td class="text-end">${pnl(e.pnl)}</td>
+    </tr>`).join("") || '<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/proactive/state", {cache: "no-store"});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    renderState(await r.json());
+  } catch (e) {
+    $id("hdrStatus").textContent = "ошибка: " + e.message;
+  }
+}
+
+$id("btnRefresh").addEventListener("click", refresh);
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

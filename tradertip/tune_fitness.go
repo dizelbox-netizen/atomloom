@@ -23,6 +23,13 @@ type FitCfg struct {
 	LambdaRefExpect float64 `json:"lambda_ref_expect"` // ₽/сделку для калибровки Lambda
 	ExpectR         bool    `json:"expect_r"`          // false — expectancy в ₽/сделку, true — в долях риска
 	RiskFrac        float64 `json:"risk_frac"`         // риск на сделку (для R-метрики), доля портфеля
+	// Фаза 2 (07.10.2026): цель оптимизации — БРУТТО-эдж на сделку (до издержек),
+	// частота — отдельный бюджет, NET — только финальная проверка. При
+	// отрицательном эдже NET-цель вырождается: оптимизатор монотонно ужесточает
+	// до нуля сделок («лучший конфиг — 0 сделок»).
+	CostRoundTripPct float64 `json:"cost_round_trip_pct"` // круг издержек, % номинала позиции (брутто = нетто + это)
+	MinFreqWindow    int     `json:"min_freq_window"`     // мин. сделок на окно оценки (частота)
+	NoSignalT        float64 `json:"no_signal_t"`         // |t| брутто-эджа ниже порога → «нет сигнала»
 }
 
 // defaultFitCfg — значения по умолчанию согласно ТЗ (opt 30 д / N_MIN 50 /
@@ -31,7 +38,8 @@ func defaultFitCfg() FitCfg {
 	// Дневной лимит 3% = верх оси «дневной лимит убытка» эмуляции (жёстче —
 	// все прогоны отбраковываются: эмуляция сама режет день на 1–3%).
 	return FitCfg{NMin: 50, NMinTest: 15, DDMax: 0.05, DDSoft: 0.03,
-		DailyLossMax: 0.03, Lambda: 0, LambdaRefExpect: 1000, ExpectR: false, RiskFrac: 0.01}
+		DailyLossMax: 0.03, Lambda: 0, LambdaRefExpect: 1000, ExpectR: false, RiskFrac: 0.01,
+		CostRoundTripPct: 0.3, MinFreqWindow: 5, NoSignalT: 1.0}
 }
 
 // FitInvalid — фитнес невалидного прогона: хуже любого валидного, в топ не попадает.
@@ -39,15 +47,36 @@ const FitInvalid = -1e18
 
 // FitOut — результат оценки прогона.
 type FitOut struct {
-	Valid      bool    `json:"valid"`
-	Reason     string  `json:"reason,omitempty"` // почему невалиден (для отчёта «НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ»)
-	Fitness    float64 `json:"fitness"`
-	Expect     float64 `json:"expect"` // средний P/L на сделку (₽ или R)
-	TStat      float64 `json:"t_stat"` // mean/std·√n — значимость ожидания
-	DD         float64 `json:"dd"`     // макс. просадка, доля портфеля
-	N, NTest   int     // сделок всего / в тестовом окне
-	MaxDayLoss float64 // худший день, доля портфеля
-	PF, WinPct float64
+	Valid       bool    `json:"valid"`
+	Reason      string  `json:"reason,omitempty"` // почему невалиден (для отчёта «НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ»)
+	Fitness     float64 `json:"fitness"`
+	Expect      float64 `json:"expect"`       // средний нетто P/L на сделку (₽ или R)
+	GrossExpect float64 `json:"gross_expect"` // брутто-эдж на сделку (цель оптимизации, фаза 2)
+	NetExpect   float64 `json:"net_expect"`   // нетто-ожидание (финальная проверка)
+	TStat       float64 `json:"t_stat"`       // mean/std·√n — значимость ожидания
+	DD          float64 `json:"dd"`           // макс. просадка, доля портфеля
+	N, NTest    int     // сделок всего / в тестовом окне
+	MaxDayLoss  float64 // худший день, доля портфеля
+	PF, WinPct  float64
+	NoSignal    bool `json:"no_signal,omitempty"` // брутто-эдж статистически неотличим от нуля
+}
+
+// EdgeVerdict — честный вердикт по прогону (фаза 2): NET — финальная проверка,
+// а не цель. Убыточные данные должны быть названы убыточными, а не «лучшим
+// из худших».
+func EdgeVerdict(out FitOut) string {
+	switch {
+	case !out.Valid:
+		return "невалидно: " + out.Reason
+	case out.NetExpect > 0 && !out.NoSignal:
+		return "живой (нетто-эдж положителен и значим)"
+	case out.NetExpect > 0:
+		return "нет сигнала (нетто > 0, но брутто-эдж неотличим от нуля)"
+	case out.GrossExpect > 0:
+		return "ДАННЫЕ УБЫТОЧНЫ: брутто-эдж есть, но его съедают издержки — подбирать пороги бессмысленно"
+	default:
+		return "ДАННЫЕ УБЫТОЧНЫ: брутто-эдж сигнала отрицателен — ни один порог не сделает его прибыльным"
+	}
 }
 
 // lambdaOf — калибровка штрафа: при DD = DD_SOFT·1.5 штраф должен быть
@@ -86,28 +115,49 @@ func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.
 	if n < cfg.NMin {
 		out.Reason = fmt.Sprintf("сделок %d < N_MIN %d", n, cfg.NMin)
 	}
+	if cfg.MinFreqWindow > 0 && n < cfg.MinFreqWindow {
+		out.Reason = fmt.Sprintf("частота ниже бюджета: %d сделок на окно < %d", n, cfg.MinFreqWindow)
+	}
 	pnls := make([]float64, 0, n)
+	gross := make([]float64, 0, n)
 	sum := 0.0
+	grossSum := 0.0
 	for _, t := range res.Trades {
 		pnl := t.ReturnPct * t.Margin / 100
 		sum += pnl
 		pnls = append(pnls, pnl)
+		// Брутто = нетто + издержки круга (CostRoundTripPct % номинала позиции).
+		g := pnl
+		if cfg.CostRoundTripPct > 0 {
+			g += t.Margin * cfg.CostRoundTripPct / 100
+		}
+		grossSum += g
+		gross = append(gross, g)
 	}
 	out.Expect = sum / float64(n)
+	out.NetExpect = out.Expect
+	out.GrossExpect = grossSum / float64(n)
 	if cfg.ExpectR {
 		risk := cfg.RiskFrac * initial
 		if risk > 0 {
 			out.Expect /= risk
+			out.NetExpect = out.Expect
 		}
 	}
-	// t-статистика ожидания.
+	// t-статистика ожидания — по БРУТТО-значениям (цель оптимизации; фаза 2):
+	// значимость ищем у эджа до издержек, NET — финальная проверка.
 	var s2 float64
-	for _, p := range pnls {
-		d := p - sum/float64(n)
+	for _, g := range gross {
+		d := g - out.GrossExpect
 		s2 += d * d
 	}
 	if n > 1 && s2 > 0 {
-		out.TStat = out.Expect / math.Sqrt(s2/float64(n-1)) * math.Sqrt(float64(n))
+		out.TStat = out.GrossExpect / math.Sqrt(s2/float64(n-1)) * math.Sqrt(float64(n))
+	}
+	// «Нет сигнала»: брутто-эдж статистически неотличим от нуля (фаза 2) —
+	// такая ячейка/конфигурация помечается честно, без надежды на лучшее.
+	if cfg.NoSignalT > 0 && n >= cfg.MinFreqWindow && math.Abs(out.TStat) < cfg.NoSignalT {
+		out.NoSignal = true
 	}
 	// Тестовое окно + дневной лимит убытка.
 	if dayOf != nil {
@@ -147,7 +197,9 @@ func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.
 	if excess > 0 {
 		penalty = lambda * excess * initial
 	}
-	out.Fitness = out.Expect*math.Sqrt(float64(n)) - penalty
+	// Фитнес — на БРУТТО-эдже (фаза 2): частота (√n) остаётся бюджетом в той же
+	// формуле, издержки в цель не входят — их проверка отдельным нетто-вердиктом.
+	out.Fitness = out.GrossExpect*math.Sqrt(float64(n)) - penalty
 	return out
 }
 

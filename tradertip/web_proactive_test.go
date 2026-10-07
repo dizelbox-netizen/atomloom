@@ -1,0 +1,209 @@
+package main
+
+// Тесты страницы «Проактивная торговля» (/proactive) и её API: состояние контура
+// (выключен в live), конфиг (дефолты/файл переопределений), A/B-отчёт с
+// пересчитанным вердиктом (зеркало verdictAB) и сводка реестра веток.
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"tradertip/internal/proactive"
+)
+
+// TestProactivePageRenders — GET /proactive: 200, сайдбар подставлен, раздел есть.
+func TestProactivePageRenders(t *testing.T) {
+	d := &dashboard{}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/proactive", nil)
+	d.proactivePageHandler(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /proactive: статус %d", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "Проактивная торговля") {
+		t.Fatal("на странице нет заголовка раздела")
+	}
+	if strings.Contains(body, "<!--SIDEBAR-->") {
+		t.Fatal("маркер сайдбара не подставлен")
+	}
+	if !strings.Contains(body, `href="/proactive"`) {
+		t.Fatal("в навигации страницы нет ссылки на сам раздел")
+	}
+}
+
+// TestAPIProactiveStateEmpty — без файлов данных: контур выключен, конфиг — дефолты,
+// A/B-отчёта и реестра нет (карточки честно сообщают об этом).
+func TestAPIProactiveStateEmpty(t *testing.T) {
+	d := &dashboard{tuneDataDir: t.TempDir()}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/proactive/state", nil)
+	d.apiProactiveStateHandler(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("статус %d: %s", w.Code, w.Body.String())
+	}
+	var resp proactiveStateResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Live.Connected {
+		t.Fatal("контур не подключён к движку — connected должно быть false")
+	}
+	if resp.Live.Note == "" {
+		t.Fatal("пусто объяснение состояния контура")
+	}
+	if resp.CfgFile {
+		t.Fatal("файла proactive.json нет — cfgFile должно быть false")
+	}
+	if resp.Cfg.BranchCap != proactive.DefaultCfg().BranchCap {
+		t.Fatalf("конфиг не дефолтный: branch_cap %d", resp.Cfg.BranchCap)
+	}
+	if resp.AB != nil || resp.Registry != nil {
+		t.Fatal("без файлов данных AB/Registry должны быть nil")
+	}
+}
+
+// TestAPIProactiveStateFull — с A/B-отчётом и реестром веток на диске: вердикт
+// пересчитывается из окон, реестр агрегируется по веткам.
+func TestAPIProactiveStateFull(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "tune"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "proactive"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep := proactiveABReport{Windows: []abWin{
+		{Start: "2026-09-20", End: "2026-10-07",
+			A: abRun{Trades: 100, PnL: -1000, Expect: -10, PF: 0.5},
+			B: abRun{Trades: 90, PnL: -810, Expect: -9, PF: 0.6,
+				Rejected: 50, RejPL: -600, RejExpect: -12, FullN: 5, FullPL: 100, SoftN: 85, SoftPL: -1000}},
+		{Start: "2026-09-15", End: "2026-10-02",
+			A: abRun{Trades: 100, PnL: -2000, Expect: -20, PF: 0.4},
+			B: abRun{Trades: 90, PnL: -900, Expect: -10, PF: 0.5,
+				Rejected: 60, RejPL: -1200, RejExpect: -20, FullN: 5, FullPL: 100, SoftN: 85, SoftPL: -1000}},
+		{Start: "2026-09-08", End: "2026-09-27",
+			A: abRun{Trades: 100, PnL: -3000, Expect: -30, PF: 0.3},
+			B: abRun{Trades: 90, PnL: -900, Expect: -10, PF: 0.6,
+				Rejected: 70, RejPL: -2100, RejExpect: -30, FullN: 5, FullPL: 100, SoftN: 85, SoftPL: -1000}},
+	}, Cfg: proactive.DefaultCfg()}
+	b, _ := json.Marshal(rep)
+	if err := os.WriteFile(filepath.Join(dir, "tune", "proactive-ab.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg := strings.Join([]string{
+		`{"date":"2026-09-21","ticker":"VTBR","branch":"VTBR|vwapBounce","kind":"vwapBounce","dir":1,"pnl":-1749.3}`,
+		`{"date":"2026-09-24","ticker":"VTBR","branch":"VTBR|vwapBounce","kind":"vwapBounce","dir":1,"pnl":250.5}`,
+		`{"date":"2026-09-29","ticker":"T","branch":"T|breakoutHigh","kind":"breakoutHigh","dir":1,"pnl":-1934.3}`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "proactive", "branches.jsonl"), []byte(reg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &dashboard{tuneDataDir: dir}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/proactive/state", nil)
+	d.apiProactiveStateHandler(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("статус %d: %s", w.Code, w.Body.String())
+	}
+	var resp proactiveStateResp
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.AB == nil || len(resp.AB.Windows) != 3 {
+		t.Fatalf("AB-отчёт не прочитан: %+v", resp.AB)
+	}
+	v := resp.AB.Verdict
+	if v.Windows != 3 || v.Better != 3 || !v.GatePassed {
+		t.Fatalf("вердикт неверен: %+v", v)
+	}
+	// Контрфактика отклонённых хуже одобренных (−12/−20/−30 против −9/−10/−10)
+	// — «отклонённые хуже разрешённых» = да (жёсткий режим поддержан данными).
+	if v.RejWindows != 3 || v.RejWorse == nil || !*v.RejWorse {
+		t.Fatalf("часть C (жёсткий режим) неверна: %+v", v)
+	}
+	// Мягкий режим дефолтного конфига: FullN/SoftN = 5/85 ≥ 5 — дискриминация
+	// проверяется; полноразмерные (+100/5=+20) лучше урезанных (−1000/85) → ок.
+	if v.DiscChecked != 3 || v.DiscOK == nil || !*v.DiscOK || v.NoFull {
+		t.Fatalf("дискриминация размера неверна: %+v", v)
+	}
+	if resp.Registry == nil || resp.Registry.Lines != 3 || resp.Registry.Trades != 3 {
+		t.Fatalf("реестр не прочитан: %+v", resp.Registry)
+	}
+	if len(resp.Registry.Branches) != 2 {
+		t.Fatalf("агрегация по веткам неверна: %+v", resp.Registry.Branches)
+	}
+	// P/L агрегата ветки: −1749.3 + 250.5 = −1498.8.
+	found := false
+	for _, br := range resp.Registry.Branches {
+		if br.Ticker == "VTBR" && br.Kind == "vwapBounce" {
+			found = true
+			if br.Trades != 2 || (br.PnL > -1498.8 || br.PnL > -1498.79) {
+				t.Fatalf("агрегат VTBR|vwapBounce неверен: %+v", br)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ветка VTBR|vwapBounce не найдена в агрегате")
+	}
+	// Последние события — новые сверху.
+	if resp.Registry.Recent[0].Ticker != "T" {
+		t.Fatalf("порядок последних событий неверен: %+v", resp.Registry.Recent)
+	}
+}
+
+// TestProactiveVerdictGateFails — гейт шага 4 не пройден, если B лучше A
+// меньше чем на 2 окнах; контрфактика отклонённых лучше одобренных — отказ.
+func TestProactiveVerdictGateFails(t *testing.T) {
+	rows := []abWin{
+		{A: abRun{Expect: -10}, B: abRun{Expect: -5, Rejected: 10, RejPL: 100, RejExpect: 10}},
+		{A: abRun{Expect: -10}, B: abRun{Expect: -20}},
+	}
+	v := proactiveVerdictOf(rows, false)
+	if v.Better != 1 || v.GatePassed {
+		t.Fatalf("гейт должен быть НЕ пройден: %+v", v)
+	}
+	if v.RejWindows != 1 || v.RejWorse == nil || *v.RejWorse {
+		t.Fatalf("жёсткий режим: отклонённые лучше разрешённых — rejWorse должно быть false: %+v", v)
+	}
+	if v.SoftMode || v.NoFull {
+		t.Fatalf("мягкий режим не включён — NoFull не должно выставляться: %+v", v)
+	}
+	// Мягкий режим без полноразмерных входов: NoFull.
+	v2 := proactiveVerdictOf([]abWin{{A: abRun{Expect: -1}, B: abRun{Expect: -2, FullN: 0, SoftN: 9}}}, true)
+	if !v2.NoFull || v2.DiscChecked != 0 || v2.DiscOK != nil {
+		t.Fatalf("мягкий режим без полноразмерных входов: %+v", v2)
+	}
+}
+
+// TestProactiveCfgForPageOverride — файл-переопределение накладывается на
+// дефолты; битый JSON откатывается к дефолтам.
+func TestProactiveCfgForPage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "tune"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "tune", "proactive.json")
+	if err := os.WriteFile(path, []byte(`{"branch_cap":9,"registry_path":"x"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := proactiveCfgForPage(dir)
+	if !ok || cfg.BranchCap != 9 || cfg.RegistryPath != "x" {
+		t.Fatalf("переопределение не применено: ok=%v cfg=%+v", ok, cfg)
+	}
+	// Некорректный файл — дефолты.
+	if err := os.WriteFile(path, []byte("{oops"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, ok2 := proactiveCfgForPage(dir)
+	if ok2 || cfg2.BranchCap != proactive.DefaultCfg().BranchCap {
+		t.Fatalf("битый файл должен давать дефолты: ok=%v cfg=%+v", ok2, cfg2)
+	}
+}

@@ -210,6 +210,9 @@
       <input id="buyPrice" class="form-control form-control-sm" type="number" min="0" step="any"
              style="width:130px" title="Цена за акцию">
       <button id="doBuy" class="btn btn-success btn-sm" type="button">Купить</button>
+      <span id="buyLiveHint" class="text-secondary small" hidden>
+        <i class="bi bi-exclamation-triangle me-1"></i>живой счёт: заявка уйдёт в Т-Инвестиции
+      </span>
     </div>
   </div>
 
@@ -622,7 +625,8 @@ async function loadData(){
     $("#paperDeposit").style.display = paper ? "" : "none";
     $("#sandboxDeposit").style.display = sandbox ? "" : "none";
     if(paper){ $("#deposit").readOnly=false; $("#saveDeposit").disabled=false; }
-    const buySec=$("#buySec"); if(buySec) buySec.style.display = paper ? "" : "none";
+    const buySec=$("#buySec"); if(buySec) buySec.style.display = ""; // форма «Покупка» видна всегда: рекомендованная цена лимитной заявки подставляется автоматически (setBuyPrice по q.buyLimit) и в живом режиме тоже
+    const buyLiveHint=$("#buyLiveHint"); if(buyLiveHint) buyLiveHint.hidden = !live;
     $("#free").textContent = fmtMoney(portfolio.freeCapital)+" ₽";
     $("#reserved").textContent = portfolio.reserved? fmtMoney(portfolio.reserved)+" ₽" : "—";
     $("#dot").style.background="var(--bs-success)";
@@ -714,7 +718,7 @@ async function loadAdaptive(){
         const tk = btn.getAttribute("data-unblock");
         if(!confirm(`Разблокировать ${tk}?\n\nСтатистика адаптации по тикеру сбросится: блокировка снимется сейчас и пересоберётся заново, если слив продолжится.`)) return;
         try{
-          const r = await api("/api/adaptive/unblock", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ticker:tk})});
+          const r = await api("/api/adaptive/unblock", {ticker:tk});
           if(r.text) flash(r.text);
           loadAdaptive();
         }catch(e){ flash("Не разблокировано: "+e.message, true); }

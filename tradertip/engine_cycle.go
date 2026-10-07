@@ -1533,6 +1533,15 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 				shares = int(float64(shares) * e.cfg.RangeFactor)
 			}
 		}
+		// Фаза 4 (07.10.2026): «смена режима» бумаги — крупнейшая статья убытков
+		// атрибуции (240 сделок, −111k ₽). Вместо порогов входа — режимозависимый
+		// размер: режим изменился с прошлого известного → размер ×RegimeSizeScale.
+		if e.cfg.RegimeSizeScale > 0 && e.cfg.RegimeSizeScale < 1 {
+			if prev := e.prevRegime[q.Ticker]; prev != "" && prev != q.Regime {
+				debugf("[режим-размер] %s: смена режима «%s» → «%s» — размер входа ×%.0f%%", q.Ticker, prev, q.Regime, e.cfg.RegimeSizeScale*100)
+				shares = int(float64(shares) * e.cfg.RegimeSizeScale)
+			}
+		}
 		// ПРОБНЫЙ вход при блокировке адаптацией (Action.Trial, 05.10.2026, ALRS):
 		// сильный сетап допускается урезанным размером (см. EngineConfig.AdvTrialScore/
 		// AdvTrialSize) — контур адаптации получает доказательства и по сильным сигналам.

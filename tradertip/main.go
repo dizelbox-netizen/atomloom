@@ -571,6 +571,16 @@ func main() {
 	tuneDiag := flag.Int("tune-diag", 0, "диагностический прогон автонастройки (шаг 1 переработки, 06.10.2026): «только сигналы, без сделок» — распределения значений фильтров на кандидатах входа за N торговых дней, уровни порогов квантилями (10/30/50/70/90%), сырое ожидание сигналов. Отчёт печатается и сохраняется в data/tune/diag-report.json; программа после отчёта завершается")
 	tuneDiagTop := flag.Int("tune-diag-top", 12, "сколько самых ликвидных бумаг взять в диагностику (--tune-diag)")
 	tuneDiagHorizon := flag.Int("tune-diag-horizon", 30, "горизонт сырого ожидания сигнала в 5-мин барах для --tune-diag (30 = 2.5 часа)")
+	tuneMine := flag.Int("tune-mine", 0, "майнинг прибыльных ячеек контекста (07.10.2026): перебор ячеек «тикер × час × RVOL × воля × обороты × широта × VWAP × нож/пик» (1D+2D) на всех кандидатах входа за N торговых дней с сырым форвардом NET издержек; устойчивость — ожидание нужного знака в ≥2 из 3 walk-forward окон и |t|≥1. Отчёт печатается и сохраняется в data/tune/mining-report.json (кнопка «Майнинг ячеек» на /auto-tune — то же самое); программа после отчёта завершается")
+	tuneMineTop := flag.Int("tune-mine-top", 12, "сколько самых ликвидных бумаг взять в майнинг (--tune-mine)")
+	tuneMineHorizon := flag.Int("tune-mine-horizon", 30, "горизонт форварда в 5-мин барах для --tune-mine")
+	regimeSizeScale := flag.Float64("regime-size-scale", 0, "режимозависимый размер позиции в «смене режима» (фаза 4 переработки, 07.10.2026): режим бумаги изменился с прошлого известного → размер входа ×масштаб (например 0.5 = 50%); крупнейшая статья убытков атрибуции — «смена режима» (240 сделок, −111k₽). 0 — выкл")
+	regimeAB := flag.Int("regime-ab", 0, "A/B-реплей режимозависимого размера позиции (фаза 4): одна корзина на одних данных дважды — без масштаба и с --regime-size-scale; N — глубина истории в торговых днях")
+	edgeReport := flag.Int("edge-report", 0, "диагностика эджа сигнального слоя (фаза 1 переработки, 07.10.2026): все точки срабатывания стратегий на истории raw за N торговых дней (пороги входа НЕ применяются) + закрытые сделки аккаунта «как торговались»; форварды 1ч/6ч/EOD, expectancy брутто, t-статистика, доля положительных, разбивки тикер/час/ячейка, издержки агрессивного и пассивного входа. Артефакты: EDGE.md (корень) + data/edge/edge-report.json; после отчёта программа завершается")
+	edgeTop := flag.Int("edge-report-top", 20, "сколько самых ликвидных бумаг (по обороту ₽) взять в edge-отчёт")
+	edgeTF := flag.Int("edge-tf", 5, "таймфрейм edge-отчёта в минутах: 5 (базовый), 60 или 1440 (фаза 3 — гипотеза «на старшем ТФ эдж есть»)")
+	proactiveAB := flag.Int("proactive-ab", 0, "A/B-бэктест проактивного контура (ТЗ Часть B, шаг 4): прогон A без контура против B с контуром (план сессии B1 + ветки уровней B2 на статических правилах) по walk-forward окнам 20+7 со сдвигом; вердикт по ТЗ Часть C: B лучше A по ожиданию минимум на 2 окнах и контрфактика отклонённых хуже одобренных, иначе СТОП. N — глубина истории в торговых днях; отчёт в data/tune/proactive-ab.json")
+	proactiveABTop := flag.Int("proactive-ab-top", 15, "сколько самых ликвидных бумаг взять в A/B (--proactive-ab)")
 	tuneNight := flag.Bool("tune-night", false, "ночной автоподбор контура 2 (система самонастройки, этап 5): координатный спуск по глобальным порогам (min-score/rvol/обороты) на свежих сделках, метрика Calmar после издержек, walk-forward гейт (худшее OOS-окно отрицательное → конфиг не применяется), дифф кандидата против текущего профиля с ожидаемым эффектом. В живом движке (--auto-tune=apply) та же проверка запускается фоновой горутиной в ночном окне МСК, прошедший гейт кандидат едет на однодневную shadow-канарейку")
 	tuneSimDays := flag.Int("tune-sim-days", 0, "годовой прогон симулятора для системы самонастройки: корзинный бэктест по правилам движка на локальных 1-минутных raw-барах за N календарных дней (365 = последний год, warmup +40 дней); каждая симулированная сделка несёт контекст входа (час/режим/ликвидность/вола, ContextSource=sim); артефакты: data/tune/sim-history/trades/ГГГГ-ММ.json (вход бандита), data/tune/sim-history.json (карточка «По истории» на /auto-tune), data/tune/tune-config-sim.json (bootstrap-таблица по году — провайдер предпочитает её tune-config.json). Время: год ≈ 2–3 ч, 2 недели ≈ 5 мин. Симуляция НЕ попадает в живое окно самоокупаемости — тот вердикт доказывается только реальной торговлей")
 	tuneReplay := flag.Bool("tune-replay", false, "оффлайн-реплей адаптера самонастройки (система самонастройки, этап 3): прокручивает историю сделок по дням, адаптер каждый день видит только ранее закрытые сделки и фильтрует входы дня; метрики против замороженного дефолта (net P/L, PF, max DD, Sharpe, число сделок) + walk-forward по 4 фолдам; вердикт «применим/остаётся в наблюдении»; заодно пишет начальную таблицу data/tune/tune-config.json (статус bootstrap-proposed, движку не применяется)")
@@ -580,6 +590,7 @@ func main() {
 	auditTopN := flag.Int("audit-top", 100, "сколько наиболее ликвидных бумаг участвует в аудите")
 	auditInterval := flag.Int("audit-interval", 5, "интервал свечи в минутах для аудита (60 — часовые, 1440 — дневные)")
 	flag.Parse()
+	regimeSizeScaleGlobal = *regimeSizeScale // зеркало флага в корзинную эмуляцию (фаза 4)
 
 	// Слоёный оптимизатор: полный цикл и выход (шаги 3-4 переработки, 06.10.2026).
 	if *tuneOpt > 0 {
@@ -610,6 +621,51 @@ func main() {
 			}
 		}
 		runTuneDiagCLI(*tuneDiag, *tuneDiagTop, *tuneDiagHorizon, aiDiag)
+		return
+	}
+
+	// Майнинг прибыльных ячеек контекста: отчёт и выход (07.10.2026).
+	if *tuneMine > 0 {
+		var aiMine *aistrat.AIStrategy
+		if *aiStrategy {
+			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+				aiMine = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
+				if err := aiMine.LoadModelOnly(); err != nil {
+					log.Printf("[tune-mine] модель нейросети не загружена (%v) — майнинг по технабору", err)
+					aiMine = nil
+				}
+			}
+		}
+		runTuneMineCLI(*tuneMine, *tuneMineTop, *tuneMineHorizon, aiMine)
+		return
+	}
+
+	// A/B режимозависимого размера в «смене режима» (фаза 4, 07.10.2026).
+	if *regimeAB > 0 {
+		regimeSizeScaleGlobal = *regimeSizeScale
+		runRegimeABCLI(*regimeAB, 15, *regimeSizeScale)
+		return
+	}
+
+	// Диагностика эджа сигнального слоя: отчёт и выход (фаза 1, 07.10.2026).
+	if *edgeReport > 0 {
+		runEdgeReportCLI(*edgeReport, *edgeTop, *edgeTF)
+		return
+	}
+
+	// A/B проактивного контура: отчёт и выход (шаг 4, 06.10.2026).
+	if *proactiveAB > 0 {
+		var aiAB *aistrat.AIStrategy
+		if *aiStrategy {
+			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+				aiAB = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
+				if err := aiAB.LoadModelOnly(); err != nil {
+					log.Printf("[proactive-ab] модель нейросети не загружена (%v) — A/B по технабору", err)
+					aiAB = nil
+				}
+			}
+		}
+		runProactiveABCLI(*proactiveAB, *proactiveABTop, aiAB)
 		return
 	}
 
@@ -1122,6 +1178,7 @@ func main() {
 		BounceRelaxGate:     *bounceRelax,
 		AIMinComposite:      *aiMinComposite,
 		AIEarlyEntry:        *aiEarlyEntry,
+		RegimeSizeScale:     *regimeSizeScale,
 		AIEarlyRevVeto:      *aiEarlyRevVeto,
 		AIEarlyMinRvol:      *aiEarlyMinRvol,
 		AIEarlyConflictHard: *aiEarlyConflictHard,

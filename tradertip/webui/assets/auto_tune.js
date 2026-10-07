@@ -184,9 +184,85 @@
       });
   }
 
+  // confirmBtn — подтверждение опасного действия БЕЗ window.confirm: браузер
+  // после «запретить этой странице дополнительные диалоги» возвращает false из
+  // confirm() молча, и кнопки (Закрепить/Запустить/Отменить) перестают работать.
+  // Первое нажатие ставит кнопку в режим «Подтвердить?», второе (в течение 5 с) —
+  // выполняет. Подписка — ровно одна на кнопку (метка confirmBound): вызов
+  // confirmBtn внутри внешнего addEventListener плодил по слушателю на каждый
+  // клик, первый клик «пропадал» (слушатель, добавленный во время обработки
+  // события, этим событием не вызывается), и фаза армирования съезжала.
+  function confirmBtn(btn, fn) {
+    if (!btn) return;
+    if (btn.dataset.confirmBound) return; // повторная подписка на ту же кнопку запрещена
+    btn.dataset.confirmBound = '1';
+    btn.addEventListener('click', function (ev) {
+      if (ev.__confirmHandled) return; // защита от повторных подписок
+      if (btn.dataset.armed) {
+        ev.__confirmHandled = true;
+        btn.dataset.armed = '';
+        btn.textContent = btn.dataset.label || btn.textContent;
+        fn();
+        return;
+      }
+      ev.__confirmHandled = true;
+      btn.dataset.armed = '1';
+      btn.dataset.label = btn.textContent;
+      btn.textContent = 'Подтвердить?';
+      setTimeout(function () {
+        if (btn.dataset.armed) {
+          btn.dataset.armed = '';
+          btn.textContent = btn.dataset.label;
+        }
+      }, 5000);
+    });
+  }
+  // applyBtnFlash — итог операции прямо на кнопке: баннер вверху страницы и
+  // мелкая подпись легко пропускаются, взгляд остаётся на кнопке. На 4 с
+  // кнопка показывает итог, затем возвращает исходную подпись. Случай «база
+  // не менялась» (лучший конфиг не сильнее текущей) — отдельная подпись:
+  // это штатный итог, а не сбой.
+  function applyBtnFlash(btn, ok, msg) {
+    if (!btn) return;
+    var label = btn.dataset.label || btn.textContent;
+    var txt;
+    if (!ok) {
+      txt = '✗ ' + String(msg || 'ошибка').slice(0, 60);
+    } else if (msg && msg.indexOf('не менялась') >= 0) {
+      txt = '✓ Без изменений (не сильнее базы)';
+    } else {
+      txt = '✓ ' + label;
+    }
+    btn.textContent = txt;
+    btn.disabled = true;
+    setTimeout(function () {
+      btn.textContent = label;
+      btn.disabled = false;
+    }, 4000);
+  }
+  // showNote — вывод результата/ошибки прямо на страницу (alert тоже глушится).
+  // Всё важное дублируется в баннер #tuneFlash и прокручивается к нему:
+  // маленькие подписи в заголовках карточек легко пропустить.
+  function showNote(id, text, isErr) {
+    var el = $(id);
+    if (el) {
+      el.textContent = text;
+      el.style.color = isErr ? 'var(--bs-danger)' : '';
+      if (el.id === 'toolOutput') el.style.display = 'block';
+    }
+    var flash = $('#tuneFlash');
+    if (flash) {
+      flash.textContent = text;
+      flash.className = 'alert py-2 small mb-3 ' + (isErr ? 'alert-danger' : 'alert-success');
+      flash.style.display = 'block';
+      try { flash.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+    }
+  }
+
   // ── Кнопки-инструменты ──
   function runTool(url, confirmText, done) {
-    if (confirmText && !window.confirm(confirmText)) return;
+    // confirmText больше не требует window.confirm: подтверждение делаем
+    // армированием кнопки в confirmBtn (см. выше) на месте вызова.
     var out = $('toolOutput');
     out.style.display = 'block';
     out.textContent = 'выполняется…';
@@ -205,12 +281,6 @@
   }
 
   function switchMode(mode) {
-    var warns = {
-      apply: 'Переключить контур в режим APPLY?\n\nБандит начнёт менять пороги входа в бою (по одному шагу с окном наблюдения), ночной автоподбор включится. Риск-параметры не трогаются; при потере самоокупаемости система вернётся в observe сама.',
-      observe: 'Переключить контур в режим OBSERVE?\n\nСтатистика и предложения продолжат копиться, пороги трогаться не будут.',
-      off: 'Переключить контур в режим OFF?\n\nКонтур полностью замрёт (статистика сделок продолжит копиться для страницы).'
-    };
-    if (!window.confirm(warns[mode] || ('Переключить в ' + mode + '?'))) return;
     fetch('/api/tune/mode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -219,13 +289,29 @@
       if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
       return r.json();
     }).then(function () { loadState(); })
-      .catch(function (err) { window.alert('Не удалось переключить режим: ' + err.message); });
+      .catch(function (err) { showNote('#toolOutput', 'Не удалось переключить режим: ' + err.message, true); });
   }
 
   function init() {
     $('btnRefresh').addEventListener('click', loadState);
+    // Копирование строки флагов для применения конфигурации перебора рестартом.
+    var copyBtn = $('btnCopyFlags');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', function () {
+        var flags = copyBtn.dataset.flags || '';
+        if (!flags) return;
+        var done = function () { applyBtnFlash(copyBtn, true, ''); showNote('#tuneFlash', 'Флаги скопированы: добавьте их к своему запуску и перезапустите программу'); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(flags).then(done).catch(function () { window.prompt('Скопируйте флаги:', flags); });
+        } else {
+          window.prompt('Скопируйте флаги:', flags);
+        }
+      });
+    }
+    // confirmBtn регистрируется ОДИН раз на кнопку, без внешнего addEventListener:
+    // обёртка добавляла по слушателю на каждый клик, первый клик «пропадал».
     document.querySelectorAll('.btn-mode').forEach(function (b) {
-      b.addEventListener('click', function () { switchMode(b.dataset.mode); });
+      confirmBtn(b, function () { switchMode(b.dataset.mode); });
     });
     $('btnEnrich').addEventListener('click', function () {
       runTool('/api/tune/enrich', null);
@@ -236,20 +322,48 @@
     $('btnReplay').addEventListener('click', function () {
       runTool('/api/tune/replay', null);
     });
-    // «Подобрать сейчас» — фоновый грид-перебор параметров (эмуляция на live-данных).
-    $('btnNight').addEventListener('click', function () {
-      if (!confirm('Запустить перебор комбинаций параметров?\n\nФоновая эмуляция торговли на raw-данных live-торгов (портфель 10 000 000 ₽) с реплеем нейросети. Числовые параметры — шаг 0.1 с уточнением 0.01 вокруг лучшей, флаги — true/false. Может идти часы — прогресс виден ниже, есть отмена.'))
-        return;
-      startGrid();
+    // «Майнинг ячеек» — фоновый поиск прибыльных ячеек контекста (шаг 0 оптимизатора).
+    // Прогресс опрашивается как у грида, результат — текст отчёта в toolOutput.
+    confirmBtn($('btnMine'), function () {
+      var out = $('toolOutput');
+      out.style.display = 'block';
+      out.textContent = 'майнинг запускается… (минуты: загрузка raw + сбор кандидатов + перебор ячеек)';
+      fetch('/api/tune/mine', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ days: 30, top: 12, horizon: 30 })
+      }).then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t); });
+        var polls = 0;
+        var timer = setInterval(function () {
+          fetch('/api/tune/mine/state', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (st) {
+            if (st.text) {
+              out.textContent = st.text + (st.builtAt ? '\n\n(отчёт от ' + st.builtAt + ')' : '');
+            } else if (st.error) {
+              out.textContent = 'Ошибка майнинга: ' + st.error;
+            } else {
+              out.textContent = 'фаза: ' + (st.phase || '—') + (st.note ? ' — ' + st.note : '') + '…';
+            }
+            if (!st.running) {
+              clearInterval(timer);
+            }
+          }).catch(function () {});
+        }, 3000);
+      }).catch(function (err) {
+        out.textContent = 'Ошибка: ' + err.message;
+      });
     });
-    $('btnNightSweep').addEventListener('click', function () {
-      runTool('/api/tune/night', 'Запустить ночной автоподбор (канарейка)?\n\nКандидат после walk-forward-гейта будет поставлен на канарейку (применится только если окажется лучше живого профиля).');
+    // «Подобрать сейчас» — фоновый грид-перебор параметров (эмуляция на live-данных).
+    // Регистрация confirmBtn — одна (ниже, у карточки грида), без внешнего
+    // addEventListener: двойная регистрация ломала метку кнопки и фазу армирования.
+    confirmBtn($('btnNightSweep'), function () {
+      runTool('/api/tune/night', null);
     });
     $('btnMeta').addEventListener('click', function () {
       runTool('/api/tune/meta', null);
     });
-    $('btnRollback').addEventListener('click', function () {
-      runTool('/api/tune/rollback', 'Откатить последний применённый пакет корректировок?\n\nПрофиль вернётся к состоянию до последнего изменения (запись появится в журнале).');
+    confirmBtn($('btnRollback'), function () {
+      runTool('/api/tune/rollback', null);
     });
     // ── Грид-перебор «Подобрать сейчас» ──
     var gridTimer = null;
@@ -317,9 +431,24 @@
       $('gridProgressWrap').style.display = st.phase && st.phase !== 'готово' ? '' : 'none';
       $('btnGridCancel').style.display = running ? '' : 'none';
       $('btnGridStart').disabled = running;
-      var showApply = (!running && st.best) ? '' : 'none';
+      // «Закреплять нечего» (лучший конфиг не сильнее базы, применимых ячеек нет):
+      // кнопки скрыты, причина — рядом; вместо закрепления — готовая строка
+      // флагов запуска с копированием (путь применения ослабляющей конфигурации).
+      // После закрепления (appliedFor — маркер этого отчёта) кнопки тоже скрыты:
+      // повторное закрепление бессмысленно и дублировало бы журнал ячеек.
+      var canApply = !!st.best && !st.applyBlocked && !st.appliedFor;
+      var showApply = (!running && canApply) ? '' : 'none';
       var ap1 = $('btnGridApply'); if (ap1) ap1.style.display = showApply;
       var ap2 = $('btnGridApply2'); if (ap2) ap2.style.display = showApply;
+      var cf = $('btnCopyFlags');
+      if (cf) {
+        cf.style.display = (!running && st.best && st.applyBlocked && st.applyFlags) ? '' : 'none';
+        if (st.applyFlags) cf.dataset.flags = st.applyFlags;
+      }
+      if (st.best && !running && st.applyBlocked) {
+        var tn = $('gridApplyNoteTop');
+        if (tn) { tn.textContent = st.applyBlocked; tn.style.color = 'var(--bs-danger)'; }
+      }
       if (st.phase && st.phase !== 'готово') {
         $('gridPhase').textContent = 'Фаза: ' + st.phase + (st.error ? ' — ' + st.error : '');
         $('gridBar').style.width = (st.pct || 0) + '%';
@@ -358,6 +487,24 @@
         ' · композит-гейт ' + fmtNum(b.cfg.compGate, 2) + ' · контроль прибыли ' + (b.cfg.manageWinners ? 'вкл' : 'выкл') +
         ' · каскадный тейк ' + (b.cfg.scaleOut ? 'вкл' : 'выкл') +
         ' · период ' + (st.builtAt || '').slice(0, 16).replace('T', ' ');
+      // Статус закрепления — постоянный, чтобы «применена или нет» было видно
+      // без нажатий: закреплена / не закреплена с причиной.
+      var stEl = $('gridApplyStatus');
+      if (stEl) {
+        if (st.appliedFor) {
+          stEl.textContent = 'Статус: ЗАКРЕПЛЕНА (' + st.appliedFor + ') — конфигурация применена как база самонастройки';
+          stEl.style.color = 'var(--bs-success)';
+          stEl.style.display = '';
+        } else if (st.applyBlocked) {
+          stEl.textContent = 'Статус: НЕ закреплена — ' + st.applyBlocked;
+          stEl.style.color = 'var(--bs-danger)';
+          stEl.style.display = '';
+        } else {
+          stEl.textContent = 'Статус: не закреплена — можно закрепить кнопкой «Закрепить как автонастроенную»';
+          stEl.style.color = '';
+          stEl.style.display = '';
+        }
+      }
       $('gridChart').innerHTML = dailyChart(b.dailyDays, b.dailyPnl);
       var rows = (st.combos || []).map(function (c, i) { return comboRow(i, c); }).join('');
       $('gridCombos').innerHTML = rows || '<tr><td colspan="13" class="text-center theme-muted py-3">нет данных</td></tr>';
@@ -384,29 +531,100 @@
         })
         .catch(function () {});
     }
-    $('btnGridStart').addEventListener('click', function () {
-      var full = $('gridMode') && $('gridMode').value === 'full';
-      var msg = full
-        ? 'Запустить ПОЛНЫЙ перебор?\n\nЯдро 10 осей картезиански: 62 208 комбинаций + координатные раунды и уточнение ≈ 62 500 прогонов. Ориентир: 1,5–3 часа (с кэшем сигналов). Портфель симуляции 10 000 000 ₽, реплей нейросети. Прогресс и ETA — в карточке, есть отмена.'
-        : 'Запустить перебор?\n\nБыстрый режим: ядро 5 осей (864 комбинации) + координатные раунды по остальным 42 осям ≈ 1 250 прогонов, единицы минут. Портфель 10 000 000 ₽, реплей нейросети.';
-      if (!confirm(msg))
-        return;
-      startGrid();
-    });
-    $('btnGridCancel').addEventListener('click', function () {
-      if (!confirm('Отменить идущий перебор?')) return;
+    confirmBtn($('btnGridStart'), function () { startGrid(); });
+    confirmBtn($('btnNight'), function () { startGrid(); }); // дубль-кнопка «Подобрать сейчас» (инструменты)
+    confirmBtn($('btnGridCancel'), function () {
       postJSON('/api/tune/grid/cancel').then(pollGrid).catch(function () {});
     });
-    var applyGrid = function () {
-      if (!confirm('Закрепить лучшие параметры как автонастроенные?\n\nБаза min-score/rvol обновится (только ужесточение против флагов), пер-тикерные пороги запишутся в таблицу политик; каждая корректировка — в журнале.'))
-        return;
+    var applyGrid = function (btn) {
       postJSON('/api/tune/grid/apply').then(function (r) {
-        $('gridApplyNote').textContent = (r && r.text) || 'Закреплено';
+        var msg = (r && r.text) || 'Закреплено';
+        showNote('#gridApplyNote', msg);
+        showNote('#gridApplyNoteTop', msg);
+        showNote('#tuneFlash', msg);
+        applyBtnFlash(btn, true, msg);
         loadState();
-      }).catch(function (e) { alert('Не закреплено: ' + e.message); });
+      }).catch(function (e) {
+        var m = 'Не закреплено: ' + (e.message || 'ошибка');
+        showNote('#gridApplyNote', m, true);
+        showNote('#gridApplyNoteTop', m, true);
+        showNote('#tuneFlash', m, true);
+        applyBtnFlash(btn, false, e.message || 'ошибка');
+      });
     };
-    $('btnGridApply').addEventListener('click', applyGrid);
-    $('btnGridApply2').addEventListener('click', applyGrid);
+    confirmBtn($('btnGridApply'), function () { applyGrid($('btnGridApply')); });
+    confirmBtn($('btnGridApply2'), function () { applyGrid($('btnGridApply2')); });
+
+    // ── Проверка текущей применённой конфигурации (эмуляция) ──
+    var checkTimer = null;
+    function pollCheck() {
+      fetch('/api/tune/check/state', { cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (st) {
+          renderCheck(st);
+          if (st.running && !checkTimer) checkTimer = setInterval(pollCheck, 2000);
+          if (!st.running && checkTimer) { clearInterval(checkTimer); checkTimer = null; }
+        })
+        .catch(function () {});
+    }
+    function renderCheck(st) {
+      var running = !!st.running;
+      $('btnCheckCancel').style.display = running ? '' : 'none';
+      $('btnCheckStart').disabled = running;
+      $('checkProgressWrap').style.display = running ? '' : 'none';
+      $('checkPhase').textContent = st.phase ? (st.phase + (st.phaseNote ? ' — ' + st.phaseNote : '')) : '—';
+      var rep = st.report;
+      if (!rep) { $('checkResult').style.display = 'none'; return; }
+      $('checkResult').style.display = '';
+      var cards = [
+        ['P/L (NET)', fmtRub(rep.pnl) + ' ₽', rep.pnl >= 0 ? 'text-success' : 'text-danger'],
+        ['Profit factor', fmtNum(rep.pf, 2), ''],
+        ['Сделок', String(rep.trades || 0), ''],
+        ['Win rate', fmtNum(rep.winPct || 0, 1) + '%', ''],
+        ['Ожидание', fmtRub(rep.expect || 0) + ' ₽/сд', (rep.expect || 0) >= 0 ? 'text-success' : 'text-danger'],
+        ['Просадка', fmtRub(-(rep.maxDD || 0)) + ' ₽', ''],
+        ['Buy&Hold', fmtNum(rep.buyHold || 0, 1) + '%', '']
+      ];
+      $('checkCards').innerHTML = cards.map(function (c) {
+        return '<div class="col-6 col-md-2"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">' + c[0] + '</div><div class="mval" style="color:' + (c[2] || 'inherit') + '">' + c[1] + '</div></div></div>';
+      }).join('');
+      $('checkCfg').textContent = 'Конфигурация: ' + (rep.cfgDesc || '') + ' · отчёт от ' + (rep.builtAt || '');
+      // Сравнение с лучшим отчётом грида — сразу видно, где текущая конфигурация.
+      var cmp = $('checkCompare');
+      if (rep.gridBest && rep.gridBest.cfg) {
+        var dPnl = (rep.pnl || 0) - (rep.gridBest.pnl || 0);
+        cmp.innerHTML = 'Лучший отчёт грида: <b>' + fmtRub(rep.gridBest.pnl || 0) + '</b> (' + (rep.gridBest.n || 0) + ' сделок, min-score ' +
+          fmtNum(rep.gridBest.cfg.minScore, 2) + '/rvol ' + fmtNum(rep.gridBest.cfg.rvolMin, 2) + ') — текущая конфигурация ' +
+          (dPnl >= 0 ? 'лучше на ' : 'хуже на ') + '<span class="' + (dPnl >= 0 ? 'text-success' : 'text-danger') + '">' + fmtRub(Math.abs(dPnl)) + '</span>';
+        cmp.style.display = '';
+      } else {
+        cmp.style.display = 'none';
+      }
+      $('checkChart').innerHTML = dailyChart(rep.dailyDays, rep.dailyPnl || []);
+      var wn = $('checkWarn');
+      if (rep.warn && rep.warn.length) {
+        wn.textContent = 'Примечания: ' + rep.warn.join('; ') + (rep.aiEnabled ? '' : ' · нейросеть не загружена — эмуляция по технабору');
+        wn.style.display = '';
+      } else if (!rep.aiEnabled) {
+        wn.textContent = 'Нейросеть не загружена — эмуляция по технабору';
+        wn.style.display = '';
+      } else {
+        wn.style.display = 'none';
+      }
+    }
+    confirmBtn($('btnCheckStart'), function () {
+      postJSON('/api/tune/check', { days: parseInt($('checkDays').value, 10) || 30, top: parseInt($('checkTop').value, 10) || 20 })
+        .then(function () { if (!checkTimer) checkTimer = setInterval(pollCheck, 2000); pollCheck(); })
+        .catch(function (e) {
+          var m = 'Не запущено: ' + (e.message || 'ошибка');
+          showNote('#checkPhase', m, true);
+          showNote('#tuneFlash', m, true);
+        });
+    });
+    confirmBtn($('btnCheckCancel'), function () {
+      postJSON('/api/tune/check/cancel').then(pollCheck).catch(function () {});
+    });
+    pollCheck(); // последний отчёт (если был)
 
     // ── Слоёный оптимизатор (06.10.2026) ──
     var optTimer = null;
@@ -420,6 +638,7 @@
         '<div class="small theme-muted">' + label + '</div>' +
         '<div class="h5 mb-0 ' + (cls || '') + '">' + val + '</div></div></div></div>';
     }
+    var optLastError = '';
     function renderOpt(st) {
       var running = !!st.running;
       $('btnOptCancel').style.display = running ? '' : 'none';
@@ -427,6 +646,19 @@
       $('optProgressWrap').style.display = (running || st.phase) && st.phase && st.phase !== 'готово' && st.phase !== 'ошибка' ? '' : 'none';
       $('optPhase').textContent = st.phase || '—';
       if (st.phaseNote) $('optPhase').textContent += ' — ' + st.phaseNote;
+      // Ошибка запуска — на карточке и в баннере (раньше текст ошибки не
+      // рендерился вообще: пользователь видел только «Фаза: ошибка»).
+      if (st.error) {
+        $('optPhase').textContent = 'Ошибка: ' + st.error;
+        $('optPhase').style.color = 'var(--bs-danger)';
+        if (optLastError !== st.error) {
+          optLastError = st.error;
+          showNote('#optApplyNote', st.error, true);
+          showNote('#tuneFlash', 'Оптимизатор: ' + st.error, true);
+        }
+      } else {
+        $('optPhase').style.color = '';
+      }
       $('optEta').textContent = st.etaSec > 0 ? 'ETA ' + fmtEta(st.etaSec) : '';
       $('optBar').style.width = (st.pct || 0) + '%';
       $('optCounts').textContent = st.total ? ('наборов ' + st.done + '/' + st.total + ' · прогонов ' + (st.runs || 0) + (st.skipped ? ' (дублей пропущено ' + st.skipped + ')' : '')) : '—';
@@ -464,7 +696,7 @@
         return '<tr><td>' + esc(p.name) + '</td><td class="small">' + esc((p.tickers || []).join(', ')) + '</td><td class="small font-monospace">' + th + '</td></tr>';
       }).join('') : '<tr><td colspan="3" class="text-center theme-muted py-2">нет данных</td></tr>';
       var top = st.top || [];
-      $('optTop').innerHTML = top.length ? top.map(function (r, i) {
+      $('optTopTable').innerHTML = top.length ? top.map(function (r, i) {
         var fitCls = r.valid ? '' : 'text-danger';
         return '<tr><td>' + (i + 1) + '</td>' +
           '<td class="font-monospace small" style="max-width:460px;white-space:normal">' + esc(r.desc || '') + '</td>' +
@@ -480,24 +712,27 @@
           '<td class="small text-danger">' + esc(r.reason || '') + '</td></tr>';
       }).join('') : '<tr><td colspan="12" class="text-center theme-muted py-3">нет данных</td></tr>';
     }
-    $('btnOptStart').addEventListener('click', function () {
-      if (!confirm('Запустить слоёный оптимизатор?\n\nДиагностика сигналов → слои (входы → выходы → риск → адаптация, TPE/ГА) → walk-forward топ-K → профили акций. Прогон валиден только при ≥ N_MIN сделках, DD ≤ 5% и дневном лимите. Прогресс, ETA и отмена — в карточке.'))
-        return;
+    confirmBtn($('btnOptStart'), function () {
       postJSON('/api/tune/opt', { days: parseInt($('optDays').value, 10) || 60, top: parseInt($('optTop').value, 10) || 12 })
         .then(function () { if (!optTimer) optTimer = setInterval(pollOpt, 2000); pollOpt(); })
-        .catch(function (e) { alert('Не запущено: ' + e.message); });
+        .catch(function (e) { showNote('#optApplyNote', 'Не запущено: ' + (e.message || 'ошибка'), true); });
     });
-    $('btnOptCancel').addEventListener('click', function () {
-      if (!confirm('Отменить идущий оптимизатор?')) return;
+    confirmBtn($('btnOptCancel'), function () {
       postJSON('/api/tune/opt/cancel').then(pollOpt).catch(function () {});
     });
-    $('btnOptApply').addEventListener('click', function () {
-      if (!confirm('Закрепить конфигурацию оптимизатора как автонастроенную?\n\nБаза min-score/rvol — только ужесточение против флагов; остальное — рекомендациями к флагам запуска.'))
-        return;
+    confirmBtn($('btnOptApply'), function () {
       postJSON('/api/tune/opt/apply').then(function (r) {
-        $('optApplyNote').textContent = (r && r.text) || 'Закреплено';
+        var msg = (r && r.text) || 'Закреплено';
+        showNote('#optApplyNote', msg);
+        showNote('#tuneFlash', msg);
+        applyBtnFlash($('btnOptApply'), true, msg);
         loadState();
-      }).catch(function (e) { alert('Не закреплено: ' + e.message); });
+      }).catch(function (e) {
+        var m = 'Не закреплено: ' + (e.message || 'ошибка');
+        showNote('#optApplyNote', m, true);
+        showNote('#tuneFlash', m, true);
+        applyBtnFlash($('btnOptApply'), false, e.message || 'ошибка');
+      });
     });
     pollOpt(); // последний отчёт (если был)
     pollGrid(); // последний отчёт (если был)

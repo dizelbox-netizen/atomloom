@@ -89,7 +89,11 @@ func TestAutoTuneModeSwitchAndRollback(t *testing.T) {
 	ctx := tune.EntryCtx{Hour: 13, Regime: "боковик", Turnover: 25000, Vol: 0.8}
 	// Ровно MinCellN убыточных сделок одним штампом времени: ужесточение получает
 	// ТОЛЬКО точная ячейка (на усиленном темпе следующие сделки ушли бы по
-	// иерархии в оси, а тест проверяет откат одного пакета).
+	// иерархии в оси, а тест проверяет откат одного пакета). Мораторий фазы 5
+	// временно снижен: тест проверяет механику отката, не порог доказательств.
+	oldEvidence := tune.EvidenceMinTrades
+	tune.EvidenceMinTrades = tune.MinCellN
+	t.Cleanup(func() { tune.EvidenceMinTrades = oldEvidence })
 	for i := 0; i < tune.MinCellN; i++ {
 		tp.Observe(bench, tune.Outcome{TradeID: "g", PnL: 100, Win: true}, time.Now())
 		tp.Observe(ctx, tune.Outcome{TradeID: "b", PnL: -100, Win: false}, time.Now())
@@ -257,5 +261,21 @@ func TestAutoTuneSimCard(t *testing.T) {
 	}
 	if resp.Sim == nil || resp.Sim.Trades != 5200 || resp.Sim.OkPct != 38 {
 		t.Fatalf("sim в state: %+v", resp.Sim)
+	}
+}
+
+// TestGridFlagArgs — строка флагов для применения ослабляющей конфигурации:
+// база (min-score/rvol) относительно текущих флагов + отличия остальных осей.
+func TestGridFlagArgs(t *testing.T) {
+	c := gridBaseCombo()
+	c.MinScore, c.RVOLMin, c.CompGate, c.TrendBars, c.Trailing = 0.5, 0.5, 0, 60, false
+	args := gridFlagArgs(c, tune.Bases{MinScore: 0.65, RVOLMin: 0.7, MinTurnover: 20000})
+	for _, want := range []string{"--min-score=0.50", "--rvol=0.50", "--composite-gate=0.00", "--trend-filter=60", "--trailing=false"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("нет %s в %q", want, args)
+		}
+	}
+	if strings.Contains(args, "--takeprofit") || strings.Contains(args, "--momentum-gate") {
+		t.Fatalf("лишние флаги для неизменившихся осей: %q", args)
 	}
 }

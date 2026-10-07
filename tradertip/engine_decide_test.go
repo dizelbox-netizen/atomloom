@@ -555,32 +555,41 @@ func TestDecideAIEarlyKeepsHardGates(t *testing.T) {
 	}
 }
 
-// TestDecideAIEarlyEntryMorningGate — ранний вход по ИИ снимает ТОЛЬКО утренний гейт
-// (рост часто начинается до 11:00 — SBER 01.10 10:57), но не проверки качества бумаги
-// (копеечные бумаги остаются заблокированы), и не действует на обычные стратегии.
+// TestDecideAIEarlyEntryMorningGate — ранний вход по ИИ собирает обычные мягкие гейты,
+// но УТРЕННИЙ ГЕЙТ не обходит (07.10.2026, RAGR 10:03:20 — ai-early «сухим» контрагентом
+// в первые минуты, −192 ₽): до 10:00+N не входит ничто, после окна ai-early работает,
+// проверки качества бумаги (копеечные бумаги) остаются заблокированы, на обычные
+// стратегии гейт действует как раньше.
 func TestDecideAIEarlyEntryMorningGate(t *testing.T) {
 	const ai = strategy.AIStrategyName
 	early := EngineConfig{MaxShare: 0.2, NoEntryFirstMin: 60, AIEarlyEntry: 0.5}
 	morning := time.Date(2026, 10, 1, 10, 57, 0, 0, mskZone)
+	after := time.Date(2026, 10, 1, 11, 5, 0, 0, mskZone)
 	aiQuote := func(price float64) Quote {
 		q := mkQuote("SBER", price, 0, 0, strategy.Buy)
 		q.Strategy = ai
 		q.AIStrongBuy = true
 		return q
 	}
-	// Ранний вход по ИИ проходит утренний гейт в 10:57.
-	if acts := decide(early, []Quote{aiQuote(100)}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil, nil, nil); len(acts) != 1 {
-		t.Fatalf("ранний вход по ИИ должен проходить утренний гейт, получили %d", len(acts))
+	// Утренний гейт блокирует И ai-early (решение 07.10.2026: RAGR 10:03:20, −192 ₽).
+	if acts := decide(early, []Quote{aiQuote(100)}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("утренний гейт должен блокировать и ранний вход по ИИ, получили %d", len(acts))
+	}
+	// После окна ai-early работает (SBER 01.10 10:57 при гейте 5 минут — вне окна).
+	short := early
+	short.NoEntryFirstMin = 5
+	if acts := decide(short, []Quote{aiQuote(100)}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil, nil, nil); len(acts) != 1 || !acts[0].AIEarly {
+		t.Fatalf("после утреннего окна ранний вход по ИИ должен работать, получили %+v", acts)
 	}
 	// Обычная (не ИИ) стратегия в то же время блокируется как раньше.
 	q2 := mkQuote("GAZP", 200, 0, 0, strategy.Buy)
-	if acts := decide(early, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+	if acts := decide(short, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Date(2026, 10, 1, 10, 2, 0, 0, mskZone), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("утренний гейт должен блокировать обычный вход, получили %+v", acts)
 	}
 	// Копеечная бумага при раннем входе по-прежнему заблокирована (MinEntryPrice).
 	cheapCfg := early
 	cheapCfg.MinEntryPrice = 1.0
-	if acts := decide(cheapCfg, []Quote{aiQuote(0.5)}, map[string]int{}, 10000, 10000, constLot(""), nil, morning, nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+	if acts := decide(cheapCfg, []Quote{aiQuote(0.5)}, map[string]int{}, 10000, 10000, constLot(""), nil, after, nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("ранний вход не должен обходить минимальную цену бумаги, получили %+v", acts)
 	}
 }

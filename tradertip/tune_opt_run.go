@@ -61,9 +61,36 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	}
 	g.mu.Unlock()
 
-	folds := wfWindows(dayList, cfg.OptDays, cfg.ValDays, cfg.ShiftDays, cfg.Folds)
+	// Гибкие окна walk-forward: если торговых дней меньше, чем opt+val из
+	// конфига, окна СЖИМАЮТСЯ под реальную глубину истории (2/3 — оптимизация,
+	// остаток минус запас — валидация; пол opt 10 / val 4), а не роняют запуск.
+	// Честный отказ — только когда не влезает даже минимум.
+	optD, valD, shiftD := cfg.OptDays, cfg.ValDays, cfg.ShiftDays
+	if len(dayList) < optD+valD {
+		if len(dayList) < 14 {
+			g.fail(fmt.Sprintf("данных мало даже для сжатых окон: торговых дней %d, минимум для walk-forward — 14 (opt 10 + val 4); конфиг требует opt_days %d + val_days %d — соберите больше истории raw",
+				len(dayList), cfg.OptDays, cfg.ValDays))
+			return
+		}
+		optD = len(dayList) * 2 / 3
+		valD = len(dayList) - optD - 1
+		if optD < 10 {
+			optD = 10
+		}
+		if valD < 4 {
+			valD = 4
+		}
+		if shiftD > valD {
+			shiftD = valD
+		}
+		g.mu.Lock()
+		g.st.Warn = append(g.st.Warn, fmt.Sprintf("окна walk-forward сжаты под данные: opt %d + val %d (торговых дней %d; в конфиге opt_days %d + val_days %d)",
+			optD, valD, len(dayList), cfg.OptDays, cfg.ValDays))
+		g.mu.Unlock()
+	}
+	folds := wfWindows(dayList, optD, valD, shiftD, cfg.Folds)
 	if len(folds) == 0 {
-		g.fail("данных недостаточно даже для одного фолда (нужно opt+val торговых дней)")
+		g.fail(fmt.Sprintf("данных недостаточно даже для одного фолда: торговых дней %d, требуется opt %d + val %d", len(dayList), optD, valD))
 		return
 	}
 	g.mu.Lock()
@@ -95,6 +122,24 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 		g.fail("НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ: ни один порог не оставляет ≥ N_MIN сигналов")
 		return
 	}
+
+	// Майнинг прибыльных ячеек (шаг 0, 07.10.2026): глобальный оптимум при
+	// крае ≈ 0 вырождается в «минимум сделок»; прибыль, если есть, живёт в
+	// ячейках контекста (бумага × час × диапазоны фильтров). Ищем их на
+	// кандидатах фолда 0 с walk-forward-устойчивостью — отчёт идёт в UI и
+	// вердикт, правила выразимы в live (оси тикер/час контура 1, запрет ячейки).
+	g.setPhase("майнинг ячеек контекста", "кандидаты фолда 0")
+	optBase := gridParamsOf(gridBaseCombo())
+	_, minePts := backtest.DiagnoseFull(sigInd, fold0, optBase, 30)
+	costPct := 2 * (optBase.Cost.CommissionPct + optBase.Cost.SpreadPct + optBase.Cost.SlippagePct) * 100
+	mine := backtest.MineCells(minePts, cfg.Fit.NMin/3, 1.0, costPct)
+	mineText := miningTextReport(mine, ai != nil)
+	g.mu.Lock()
+	g.st.Mining, g.st.MiningText = mine, mineText
+	g.mu.Unlock()
+	log.Printf("[opt] майнинг: ячеек %d, прибыльных %d, убыточных %d, ансамбль %d канд. (%.0f%%) ожидание %+.3f%% против %+.3f%%",
+		len(mine.Cells), len(mine.Positive), len(mine.Negative), mine.Ensemble.AllowedN,
+		mine.Ensemble.Coverage*100, mine.Ensemble.AllowedExpect, mine.RawExpect)
 	g.setPhase("кэш сигналов", "")
 
 	// Ключ дедупликации: уже прогоны конфигурации не гоняем повторно.
@@ -335,13 +380,40 @@ layers:
 	finalRes.Desc = describeCfg(final)
 	finalRes.Sens = dedupStr(sensByCombo[optComboKey(finalRes.Cfg)])
 	st.Best = &finalRes
+	// Фаза 2 (07.10.2026): цель — брутто-эдж, NET — финальная проверка.
+	// Убыточные данные называются убыточными, а не «лучшим валидным».
+	edgeV := EdgeVerdict(FitOut{Valid: true, NetExpect: bestRes.NetExpect, GrossExpect: bestRes.GrossExpect, NoSignal: bestRes.NoSignal})
+	verdict := ""
 	if len(stable) > 0 {
-		st.Verdict = fmt.Sprintf("ЛУЧШИЙ ВАЛИДНЫЙ (устойчивый в %d/%d фолдах): фитнес %.0f, expectancy %.0f ₽/сделку, t=%.2f, сделок %d, DD %.1f%%; финал: %s",
-			stable[0].FoldsOK, len(folds)-1, bestRes.Fitness, bestRes.Expect, bestRes.TStat, bestRes.N, bestRes.DD*100, finalNote)
+		verdict = fmt.Sprintf("ЛУЧШИЙ ВАЛИДНЫЙ (устойчивый в %d/%d фолдах): брутто-эдж %+.0f ₽/сделку, нетто %+.0f ₽/сделку, t=%.2f, сделок %d, DD %.1f%% — %s; финал: %s",
+			stable[0].FoldsOK, len(folds)-1, bestRes.GrossExpect, bestRes.NetExpect, bestRes.TStat, bestRes.N, bestRes.DD*100, edgeV, finalNote)
 	} else {
-		st.Verdict = fmt.Sprintf("ЛУЧШИЙ ВАЛИДНЫЙ: фитнес %.0f, expectancy %.0f ₽/сделку, t=%.2f, сделок %d; walk-forward НЕ подтверждён — только наблюдение; финал: %s",
-			bestRes.Fitness, bestRes.Expect, bestRes.TStat, bestRes.N, finalNote)
+		insuff := 0
+		for _, cand := range tested {
+			if cand.WFInsufficient {
+				insuff++
+			}
+		}
+		wfNote := "walk-forward НЕ подтверждён — только наблюдение"
+		if insuff > 0 {
+			wfNote = fmt.Sprintf("walk-forward: недостаточно данных (у %d/%d кандидатов на окне меньше %d сделок)", insuff, len(tested), cfg.WFMinTrades)
+		}
+		verdict = fmt.Sprintf("ЛУЧШИЙ ВАЛИДНЫЙ: брутто-эдж %+.0f ₽/сделку, нетто %+.0f ₽/сделку, t=%.2f, сделок %d; %s — %s; финал: %s",
+			bestRes.GrossExpect, bestRes.NetExpect, bestRes.TStat, bestRes.N, wfNote, edgeV, finalNote)
 	}
+	// Майнинг-приписка к вердикту: если глобальная конфигурация убыточна, а
+	// ячейки прибыльные есть — пользователю видно, ГДЕ живёт край.
+	if g.st.Mining != nil {
+		m := g.st.Mining
+		switch {
+		case len(m.Positive) > 0:
+			verdict += fmt.Sprintf("; майнинг: устойчиво прибыльных ячеек %d (ансамбль %+.2f%% против %+.2f%% у всех, покрытие %.0f%%) — правила в карточке «Майнинг ячеек»",
+				len(m.Positive), m.Ensemble.AllowedExpect, m.RawExpect, m.Ensemble.Coverage*100)
+		default:
+			verdict += "; майнинг: прибыльных ячеек не найдено — на этой истории край не в порогах входа (глобальный сигнал ≈ 0), убыточность — свойство данных, а не перебора"
+		}
+	}
+	st.Verdict = verdict
 	st.Top = topN(valids, 20)
 	for i := range st.Top {
 		st.Top[i].Sens = dedupStr(sensByCombo[optComboKey(st.Top[i].Cfg)])
@@ -413,6 +485,10 @@ func runTuneOptCLI(days, top int, ai *aistrat.AIStrategy) {
 				fmt.Printf("    %s = %.3g\n", k, v)
 			}
 		}
+	}
+	if st.MiningText != "" {
+		fmt.Println("── Майнинг ячеек (шаг 0) ──")
+		fmt.Println(st.MiningText)
 	}
 	if st.Skipped > 0 {
 		fmt.Printf("дедупликация: пропущено повторов %d\n", st.Skipped)

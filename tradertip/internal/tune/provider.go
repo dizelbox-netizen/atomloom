@@ -62,7 +62,17 @@ const (
 	MaxRVOLAdd     = 0.50
 	StepTurnMult   = 1.5 // множитель порога оборота ячейки (кап ×4.0)
 	MaxTurnMult    = 4.0
-	z95            = 1.96 // квантиль 95% для интервала Уилсона
+)
+
+// EvidenceMinTrades — мораторий фазы 5 (07.10.2026): новое правило входа
+// принимается только на ≥ этого числа сделок walk-forward с агрегатной
+// t-оценкой (не единичный инцидент). До минимума — «недостаточно данных».
+// Переменная (дефолт 50): тесты механики лестницы временно снижают порог,
+// production-инвариант — дефолт (тест TestEvidenceMoratorium фиксирует).
+var EvidenceMinTrades = 50
+
+const (
+	z95 = 1.96 // квантиль 95% для интервала Уилсона
 )
 
 // Режимы --auto-tune.
@@ -122,6 +132,22 @@ type Outcome struct {
 	TradeID string
 	PnL     float64
 	Win     bool
+	// Notional — номинал позиции на входе (цена × объём): из него считается
+	// БРУТТО-исход сделки (нетто + издержки круга, фаза 2 «диагностика эджа»).
+	// 0 — номинал не передан, брутто-оценка недоступна (нет сигнала по нетто).
+	Notional float64
+}
+
+// GrossCostPct — круг издержек, % номинала (зеркало FitCfg.CostRoundTripPct
+// оптимизатора; одинаковая модель execution.Default).
+const GrossCostPct = 0.3
+
+// grossOf — брутто-исход сделки: нетто + круг издержек от номинала.
+func (o Outcome) grossOf() float64 {
+	if o.Notional > 0 {
+		return o.PnL + o.Notional*GrossCostPct/100
+	}
+	return o.PnL
 }
 
 // ParamProvider — интерфейс чтения «текущего значения обучаемого параметра»
@@ -148,15 +174,40 @@ type CellState struct {
 	ExtraSteps int        `json:"extraSteps,omitempty"`
 	Gates      Thresholds `json:"gates,omitempty"`
 
-	N            int      `json:"n"`
-	Wins         int      `json:"wins"`
-	PnL          float64  `json:"pnl"`
+	N    int     `json:"n"`
+	Wins int     `json:"wins"`
+	PnL  float64 `json:"pnl"`
+	// GrossSum/GrossSq — накопители БРУТТО-исходов для t-оценки «нет сигнала»
+	// (фаза 2): брутто-эдж ячейки, статистически неотличимый от нуля, честно
+	// помечается NoSignal, а не держится в ротации «надеждой на лучшее».
+	GrossSum     float64  `json:"grossSum,omitempty"`
+	GrossSq      float64  `json:"grossSq,omitempty"`
+	NoSignal     bool     `json:"noSignal,omitempty"`
 	SinceChange  int      `json:"sinceChange,omitempty"`  // сделок с последнего изменения
 	RecentLosses []string `json:"recentLosses,omitempty"` // сделки-доказательства (до 3)
 
 	LastChange   string `json:"lastChange,omitempty"`   // последнее изменение (любое)
 	LastTighten  string `json:"lastTighten,omitempty"`  // последнее УЖЕСТОЧЕНИЕ (для TTL)
 	LastProposed string `json:"lastProposed,omitempty"` // анти-спам предложений в observe
+}
+
+// MinSignalN — минимум наблюдений для t-оценки «нет сигнала» (фаза 2):
+// ниже — выборка мала, метка не ставится («недостаточно данных»).
+const MinSignalN = 10
+
+// cellNoSignal — брутто-эдж ячейки статистически неотличим от нуля?
+// Простая t-оценка: t = mean/σ·√n; |t| < 1 при n ≥ MinSignalN → сигнала нет.
+func CellNoSignal(n int, grossSum, grossSq float64) bool {
+	if n < MinSignalN {
+		return false // мало данных — не «нет сигнала», а «недостаточно данных»
+	}
+	mean := grossSum / float64(n)
+	variance := (grossSq - grossSum*grossSum/float64(n)) / float64(n-1)
+	if variance <= 0 {
+		return mean == 0
+	}
+	t := mean / math.Sqrt(variance/float64(n))
+	return math.Abs(t) < 1.0
 }
 
 // tightened — есть ли активное ужесточение.
@@ -307,6 +358,15 @@ type LiveProvider struct {
 	stop                chan struct{}
 	wg                  sync.WaitGroup
 	closeOnce           sync.Once
+	// Закреплённая гридом база (tune/tune-bases.json): переживает рестарт,
+	// пока флаговые дефолты (--min-score/--rvol/--min-turnover) не изменились —
+	// смена флагов оператором осознанно сбрасывает закрепление (инвариант
+	// «провайдер только ужесточает» сохраняется относительно новых флагов).
+	basesPath   string
+	flagBases   Bases // последняя флаговая база, переданная SetBases
+	savedPinned Bases // закреплённая база из файла
+	savedFlags  Bases // флаги, поверх которых она закреплена
+	hasSavedPin bool
 	// gateLadder — активная расширенная лестница гейтов (gates.go): собирается
 	// из tbl.GateLadder (--tune-gates) при создании и SetGateLadder.
 	gateLadder []GateRung
@@ -327,8 +387,80 @@ func (p *LiveProvider) SetGateLadder(names []string) {
 // кандидата контура 2 и маппингу в ступени при применении).
 func (p *LiveProvider) SetBases(b Bases) {
 	p.mu.Lock()
+	// Восстановление закрепления: если флаговые дефолты не изменились с
+	// прошлого запуска — база остаётся закреплённой (max по полям); если
+	// изменились — оператор осознанно сдвинул базу, закрепление сбрасывается.
+	p.flagBases = b
+	if p.hasSavedPin && basesEqual(p.savedFlags, b) {
+		b = maxBases(b, p.savedPinned)
+	} else if p.hasSavedPin {
+		p.hasSavedPin = false
+		_ = os.Remove(p.basesPath)
+	}
 	p.bases = b
 	p.mu.Unlock()
+}
+
+// PinBases — закрепление базы офлайн-инструментом (грид «Закрепить»):
+// только ужесточение относительно текущей базы, закрепление persists
+// в tune/tune-bases.json и переживает рестарт (пока флаги не изменились).
+func (p *LiveProvider) PinBases(b Bases) {
+	p.mu.Lock()
+	flagBases := p.flagBases
+	if basesEqual(flagBases, Bases{}) {
+		flagBases = b // провайдер без движка: фиксируем базу как флаговую
+	}
+	p.bases = maxBases(p.bases, b)
+	p.flagBases = flagBases
+	_ = saveBasesPin(p.basesPath, basesPin{Pinned: p.bases, Flags: flagBases})
+	p.hasSavedPin, p.savedPinned, p.savedFlags = true, p.bases, flagBases
+	p.mu.Unlock()
+}
+
+// basesPin — файл закреплённой базы: закреплённые пороги + флаговые дефолты,
+// поверх которых они закреплены (для распознавания смены флагов рестартом).
+type basesPin struct {
+	Pinned Bases `json:"pinned"`
+	Flags  Bases `json:"flags"`
+}
+
+func loadBasesPin(path string) (pin basesPin, ok bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return basesPin{}, false
+	}
+	if err := json.Unmarshal(b, &pin); err != nil {
+		return basesPin{}, false
+	}
+	return pin, pin.Pinned.MinScore > 0 || pin.Pinned.RVOLMin > 0
+}
+
+func saveBasesPin(path string, pin basesPin) error {
+	b, err := json.Marshal(pin)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
+}
+
+func basesEqual(a, b Bases) bool {
+	const eps = 1e-9
+	return math.Abs(a.MinScore-b.MinScore) < eps && math.Abs(a.RVOLMin-b.RVOLMin) < eps && math.Abs(a.MinTurnover-b.MinTurnover) < eps
+}
+
+// maxBases — поразмерный максимум (закрепление может только ужесточать).
+func maxBases(a, b Bases) Bases {
+	out := a
+	if b.MinScore > out.MinScore {
+		out.MinScore = b.MinScore
+	}
+	if b.RVOLMin > out.RVOLMin {
+		out.RVOLMin = b.RVOLMin
+	}
+	if b.MinTurnover > out.MinTurnover {
+		out.MinTurnover = b.MinTurnover
+	}
+	return out
 }
 
 // NewLiveProvider открывает (или создаёт) состояние бандита: таблица
@@ -348,6 +480,7 @@ func NewLiveProvider(dataDir, mode string, seedBootstrap bool) (*LiveProvider, e
 		mode:       mode,
 		tblPath:    filepath.Join(dataDir, "tune", "tune-live.json"),
 		ledgerPath: filepath.Join(dataDir, "tune", "trade_ledger.json"),
+		basesPath:  filepath.Join(dataDir, "tune", "tune-bases.json"),
 		stop:       make(chan struct{}),
 	}
 	tbl, err := loadLiveTable(p.tblPath)
@@ -364,6 +497,12 @@ func NewLiveProvider(dataDir, mode string, seedBootstrap bool) (*LiveProvider, e
 	// Роллинг-кривая самоокупаемости восстанавливается с диска: окно 20 торговых
 	// дней не должно обнуляться при каждом рестарте движка.
 	p.ledger = loadLedger(p.ledgerPath)
+	// Закреплённая гридом база восстанавливается с диска; применяется только
+	// если флаги запуска не изменились (сверка — в SetBases, который движок
+	// и дашборд вызывают со своими флагами сразу после создания провайдера).
+	if pin, ok := loadBasesPin(p.basesPath); ok {
+		p.savedPinned, p.savedFlags, p.hasSavedPin = pin.Pinned, pin.Flags, true
+	}
 	// Авто-исцеление застоявшейся деградации: профиль в apply, а флаг деградации
 	// висит с прошлого запуска (05.10.2026 — ложная «деградация» окна без
 	// убытков, PF 0.00). Если текущее окно окупается — снимаем флаг сразу, не
@@ -681,7 +820,11 @@ func (p *LiveProvider) Observe(c EntryCtx, o Outcome, nowT time.Time) {
 		}
 		st.N++
 		st.PnL += o.PnL
+		g := o.grossOf()
+		st.GrossSum += g
+		st.GrossSq += g * g
 		st.SinceChange++
+		st.NoSignal = CellNoSignal(st.N, st.GrossSum, st.GrossSq)
 		if o.Win {
 			st.Wins++
 		} else {
@@ -828,6 +971,18 @@ func (p *LiveProvider) maybeAct(st *CellState, key string, nowT time.Time) bool 
 		return false // off — выключено: ни изменений, ни предложений (только статистика)
 	}
 	if st.N < MinCellN {
+		return false
+	}
+	// Мораторий (фаза 5, 07.10.2026): новое правило входа принимается только на
+	// ≥ EvidenceMinTrades сделках и агрегатной статистике (t-оценка брутто-исходов),
+	// а не на единичном инциденте. Сделок меньше минимума — правило НЕ принимается
+	// и помечается «недостаточно данных» в журнале.
+	if st.N < EvidenceMinTrades {
+		if p.mode == ModeApply && st.LastChange == "" {
+			p.record(st, key, "мораторий", 0, 0,
+				fmt.Sprintf("недостаточно данных: N=%d < %d — правило не принимается (фаза 5: агрегат, не инцидент)", st.N, EvidenceMinTrades),
+				nowT, false)
+		}
 		return false
 	}
 	lastChange := parseOr(st.LastChange, time.Time{})

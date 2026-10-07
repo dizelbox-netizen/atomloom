@@ -459,6 +459,14 @@ type gridState struct {
 	Combos    []gridComboRes `json:"combos,omitempty"` // топ-20 (для отчёта)
 	Cells     []gridCell     `json:"cells,omitempty"`
 	BuiltAt   string         `json:"builtAt,omitempty"`
+	// ApplyBlocked — непусто, когда закреплять нечего (лучший конфиг не сильнее
+	// базы и применимых ячеек нет): кнопка «Закрепить» скрывается с причиной.
+	ApplyBlocked string `json:"applyBlocked,omitempty"`
+	// ApplyFlags — готовая строка флагов запуска для применения этой
+	// конфигурации через рестарт (путь для ослабляющих конфигураций).
+	ApplyFlags string `json:"applyFlags,omitempty"`
+	// AppliedFor — время закрепления, если ЭТОТ отчёт (по BuiltAt) уже закреплён.
+	AppliedFor string `json:"appliedFor,omitempty"`
 }
 
 // gridJob — фоновое задание грида (одно на дашборд).
@@ -726,7 +734,7 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 			}
 			vol := 0.0
 			for _, c := range candles {
-				vol += float64(c.Volume)
+				vol += float64(c.Volume) * c.Close // оборот в ₽ (не акции) — против копеечных бумаг в топе
 			}
 			uniMu.Lock()
 			uni = append(uni, loaded{tk, lots[tk], candles, minutes, vol})
@@ -1417,6 +1425,37 @@ func loadGridLiveReport(dataDir string) *gridState {
 		AIEnabled: rep.AIEnabled, Best: rep.Best, Combos: rep.Combos, Cells: rep.Cells}
 }
 
+// gridAppliedInfo — маркер «этот отчёт уже закреплён»: переживает рестарт
+// (данные грида перечитываются с диска), чтобы статус в UI был постоянным.
+type gridAppliedInfo struct {
+	BuiltAt string `json:"builtAt"`
+	At      string `json:"at"`
+}
+
+func gridAppliedPath(dataDir string) string {
+	return filepath.Join(dataDir, "tune", "grid-applied.json")
+}
+
+func saveGridAppliedInfo(dataDir, builtAt, at string) {
+	if dataDir == "" || builtAt == "" {
+		return
+	}
+	os.MkdirAll(filepath.Join(dataDir, "tune"), 0o755)
+	b, _ := json.Marshal(gridAppliedInfo{BuiltAt: builtAt, At: at})
+	tmp := gridAppliedPath(dataDir) + ".tmp"
+	if os.WriteFile(tmp, b, 0o644) == nil {
+		_ = os.Rename(tmp, gridAppliedPath(dataDir))
+	}
+}
+
+func loadGridAppliedInfo(dataDir string) gridAppliedInfo {
+	var out gridAppliedInfo
+	if b, err := os.ReadFile(gridAppliedPath(dataDir)); err == nil {
+		_ = json.Unmarshal(b, &out)
+	}
+	return out
+}
+
 // applyGrid — «закрепить как автонастроенную»: лучшие параметры становятся базой
 // живого провайдера самонастройки (SetBases), осмысленные пер-ячеечные пороги
 // min-score записываются в tune-live.json (оси «тикер …» и ячейки контекста),
@@ -1426,6 +1465,15 @@ func loadGridLiveReport(dataDir string) *gridState {
 func (d *dashboard) applyGrid() (string, error) {
 	g := d.gridJobP()
 	st := g.snapshot()
+	// После рестарта задание в памяти пусто, а отчёт на диске есть (его и
+	// показывает UI): закрепляем по нему, иначе кнопка «Закрепить» всегда
+	// падала с «нет завершённого перебора» при видимом отчёте.
+	if st.Best == nil && !st.Running {
+		if last := loadGridLiveReport(d.tuneDataDir); last != nil {
+			last.Running = false
+			st = *last
+		}
+	}
 	if st.Best == nil {
 		return "", fmt.Errorf("нет завершённого перебора — сначала запустите «Подобрать сейчас»")
 	}
@@ -1434,19 +1482,23 @@ func (d *dashboard) applyGrid() (string, error) {
 	}
 	best := st.Best
 	var applied []string
-	// База: min-score и rvol применяются только НЕ слабее флаговых дефолтов.
-	bases := d.tuneBases
+	// База: min-score и rvol применяются только НЕ слабее флаговых дефолтов
+	// (сравнение с фактической базой провайдера: она может быть выше флаговой
+	// из-за предыдущего закрепления).
+	bases := d.providerBases()
 	newBases := bases
-	if best.Cfg.MinScore > bases.MinScore+1e-9 {
-		newBases.MinScore = best.Cfg.MinScore
-		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", bases.MinScore, best.Cfg.MinScore))
+	if v := best.Cfg.MinScore; v > bases.MinScore+1e-9 {
+		newBases.MinScore = v
+		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", bases.MinScore, v))
 	}
-	if best.Cfg.RVOLMin > bases.RVOLMin+1e-9 {
-		newBases.RVOLMin = best.Cfg.RVOLMin
-		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", bases.RVOLMin, best.Cfg.RVOLMin))
+	if v := best.Cfg.RVOLMin; v > bases.RVOLMin+1e-9 {
+		newBases.RVOLMin = v
+		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", bases.RVOLMin, v))
 	}
 	if len(applied) > 0 {
-		d.tune.SetBases(newBases)
+		// PinBases (а не SetBases): закрепление persists в tune-bases.json
+		// и переживает рестарт, пока флаги запуска не изменились.
+		d.tune.PinBases(newBases)
 	}
 	// Пер-ячеечные пороги (тикер × час × режим): оси «тикер X» и «NNч режим».
 	var rules []tune.GridCellRule
@@ -1461,12 +1513,23 @@ func (d *dashboard) applyGrid() (string, error) {
 	if len(rules) > 0 {
 		cellApplied = d.tune.ApplyGridCells(rules, d.tuneBases, time.Now())
 	}
+	// База дашборда синхронизируется с применённой: следующий опрос состояния
+	// не должен снова предлагать тот же конфиг как «более сильный». Маркер
+	// «этот отчёт закреплён» — для постоянного статуса в UI. Оба пишутся ТОЛЬКО
+	// при фактическом применении (база сдвинута или ячейки закреплены): no-op
+	// из-за инварианта «только ужесточение» не должен помечать отчёт
+	// как закреплённый.
+	if len(applied) > 0 || cellApplied > 0 {
+		d.tuneBases = newBases
+		saveGridAppliedInfo(d.tuneDataDir, st.BuiltAt, time.Now().Format("02.01 15:04"))
+	}
 	// Рекомендации по остальным осям: лучшие значения против живых дефолтов флагов
 	// (меняются рестартом — инвариант «провайдер только ужесточает»).
 	recs := gridFlagRecommendations(best.Cfg)
 	msg := "Закреплено: " + strings.Join(applied, "; ")
 	if len(applied) == 0 {
-		msg = "Параметры грида не слабее текущих — база не менялась"
+		msg = fmt.Sprintf("База не менялась: лучшая конфигурация перебора (min-score %.2f, rvol %.2f) не сильнее текущей базы (%.2f/%.2f) — закрепляется только ужесточение",
+			best.Cfg.MinScore, best.Cfg.RVOLMin, bases.MinScore, bases.RVOLMin)
 	}
 	if cellApplied > 0 {
 		msg += fmt.Sprintf("; пер-ячеечных порогов min-score: %d", cellApplied)
@@ -1476,6 +1539,81 @@ func (d *dashboard) applyGrid() (string, error) {
 	}
 	log.Printf("[tune-grid] применение: %s", msg)
 	return msg, nil
+}
+
+// gridFlagArgs — готовая строка флагов запуска для применения конфигурации c:
+// зеркало gridFlagRecommendations в машиночитаемом виде (--флаг=значение),
+// включая min-score/rvol/мин-обороты относительно ТЕКУЩЕЙ базы. Нужна, когда
+// конфигурация ОСЛАБЛЯЕТ базу и закрепление провайдером невозможно (инвариант
+// «только ужесточение»): путь применения — флаги запуска + рестарт.
+func gridFlagArgs(c gridCombo, bases tune.Bases) string {
+	var out []string
+	addF := func(flag string, a, b float64, fmtv func(float64) string) {
+		if math.Abs(a-b) > 1e-9 {
+			out = append(out, fmt.Sprintf("--%s=%s", flag, fmtv(b)))
+		}
+	}
+	addB := func(flag string, a, b bool) {
+		if a != b {
+			out = append(out, fmt.Sprintf("--%s=%t", flag, b))
+		}
+	}
+	addI := func(flag string, a, b int) {
+		if a != b {
+			out = append(out, fmt.Sprintf("--%s=%d", flag, b))
+		}
+	}
+	f2 := func(v float64) string { return fmt.Sprintf("%.2f", v) }
+	f3 := func(v float64) string { return fmt.Sprintf("%.3f", v) }
+	// Базовая тройка — относительно ТЕКУЩИХ флагов запуска (баз провайдера).
+	addF("min-score", bases.MinScore, c.MinScore, f2)
+	addF("rvol", bases.RVOLMin, c.RVOLMin, f2)
+	addF("min-turnover", bases.MinTurnover, c.MinTurnover, func(v float64) string { return fmt.Sprintf("%.0f", v) })
+	base := gridBaseCombo()
+	addF("composite-gate", base.CompGate, c.CompGate, f2)
+	addI("trend-filter", base.TrendBars, c.TrendBars)
+	addF("breadth-min", base.BreadthMin, c.BreadthMin, f2)
+	addF("max-vol", base.MaxVol, c.MaxVol, f2)
+	addF("peak-pct", base.PeakPct, c.PeakPct, f2)
+	addF("knife-pct", base.KnifePct, c.KnifePct, f2)
+	addF("conflict-thr", base.ContradictThr, c.ContradictThr, f2)
+	addI("no-entry-first", base.NoEntryFirstMin, c.NoEntryFirstMin)
+	addI("last-entry", base.LastEntryMinute, c.LastEntryMinute)
+	addF("min-price", base.MinEntryPrice, c.MinEntryPrice, f2)
+	addB("momentum-gate", base.MomentumGate, c.MomentumGate)
+	addB("vwap-filter", base.VWAPFilter, c.VWAPFilter)
+	addB("rvol-comp-gate", base.RvolCompGate, c.RvolCompGate)
+	addB("takeprofit", base.TakeProfit, c.TakeProfit)
+	addB("trailing", base.Trailing, c.Trailing)
+	addF("min-stop-pct", base.MinStopPct, c.MinStopPct, f3)
+	addB("manage-winners", base.ManageWinners, c.ManageWinners)
+	addF("manage-win-pct", base.ManageWinPct, c.ManageWinPct, f3)
+	addB("scale-out", base.ScaleOut, c.ScaleOut)
+	addF("scale-first", base.ScaleFirst, c.ScaleFirst, f2)
+	addF("grind-pct", base.GrindPct, c.GrindPct, f3)
+	addI("grind-mins", base.GrindMins, c.GrindMins)
+	addF("min-exit-profit", base.MinExitProfit, c.MinExitProfit, f3)
+	addF("early-exit-loss", base.EarlyExitLoss, c.EarlyExitLoss, f3)
+	addI("after-loss-cooldown", base.LossCooldown*5, c.LossCooldown*5)
+	addF("stop-veto-comp", base.StopVetoComp, c.StopVetoComp, f2)
+	addI("max-positions", base.MaxPositions, c.MaxPositions)
+	addB("rebalance", base.Rebalance, c.Rebalance)
+	addF("risk-per-trade", base.PerTradeRisk, c.PerTradeRisk, f3)
+	addF("risk-max-daily-loss", base.MaxDailyLoss, c.MaxDailyLoss, f3)
+	addF("risk-max-pos-share", base.MaxPosShare, c.MaxPosShare, f2)
+	addF("panic-stop", base.PanicStopPct, c.PanicStopPct, f3)
+	addB("use-vol-stop", base.UseVolStop, c.UseVolStop)
+	addI("adv-streak", base.AdvStreak, c.AdvStreak)
+	addF("adv-scale", base.AdvScale, c.AdvScale, f2)
+	addF("adv-block-wr", base.AdvBlockWR, c.AdvBlockWR, f2)
+	addI("adv-min-trades", base.AdvMinTrades, c.AdvMinTrades)
+	addF("adv-trial-score", base.AdvTrialScore, c.AdvTrialScore, f2)
+	addF("adv-trial-size", base.AdvTrialSize, c.AdvTrialSize, f2)
+	addB("intraday", base.Intraday, c.Intraday)
+	addF("ai-min-rvol", base.AIMinRvol, c.AIMinRvol, f2)
+	addF("ai-early-relax-gate", base.AIEarlyRelaxSize, c.AIEarlyRelaxSize, f2)
+	addF("ai-early-min-rvol", base.AIMinRvolEarly, c.AIMinRvolEarly, f2)
+	return strings.Join(out, " ")
 }
 
 // gridFlagRecommendations — отличия лучшей комбинации от живых дефолтов флагов

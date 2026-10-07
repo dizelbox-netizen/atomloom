@@ -27,6 +27,8 @@ import (
 	"sort"
 	"time"
 
+	"strconv"
+	"strings"
 	"tradertip/internal/trades"
 )
 
@@ -290,5 +292,46 @@ func PrintMeta(rep *MetaReport, w io.Writer) {
 		fmt.Fprintf(w, "  окно %d (%s…%s): вклад %+.0f₽, блокировано %d сделок (прибыльных %d)\n",
 			i+1, win.From, win.To, win.Contribution, win.BlockedN, win.BlockedWinners)
 	}
+	// Мораторий фазы 5 (07.10.2026): статус каждого правила — сколько сделок
+	// доказательств на момент принятия; до EvidenceMinTrades — «до-мораторий»
+	// (кандидат на ревизию по фазе-1 данным).
+	fmt.Fprintln(w, "\n── Статус правил (мораторий фазы 5: правило принимается при N ≥ 50) ──")
+	if len(rep.Changes) == 0 {
+		fmt.Fprintln(w, "  изменений за неделю нет")
+	}
+	for _, ch := range rep.Changes {
+		n := extractEvidenceN(ch.Reason)
+		status := "принято (агрегат)"
+		switch {
+		case n > 0 && n < EvidenceMinTrades:
+			status = fmt.Sprintf("до-мораторий (N=%d < %d) — кандидат на ревизию по фазе-1 данным", n, EvidenceMinTrades)
+		case n == 0:
+			status = "нет данных о выборке — кандидат на ревизию"
+		}
+		fmt.Fprintf(w, "  %s [%s] %s %s: доказательств N=%d — %s\n",
+			ch.Ts[:10], ch.Status, ch.Param, ch.Cell, n, status)
+	}
 	fmt.Fprintf(w, "\nВЕРДИКТ: %s\n", rep.Verdict)
+}
+
+// extractEvidenceN — число сделок-доказательств из reason-строки журнала
+// («N=23 WR=40% …» → 23).
+func extractEvidenceN(reason string) int {
+	idx := strings.Index(reason, "N=")
+	if idx < 0 {
+		return 0
+	}
+	rest := reason[idx+2:]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(rest[:end])
+	if err != nil {
+		return 0
+	}
+	return n
 }

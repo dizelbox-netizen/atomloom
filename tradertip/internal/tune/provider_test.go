@@ -45,7 +45,17 @@ func TestWilsonUCB(t *testing.T) {
 // TestBanditTightenLadder — ужесточение по одному рангу: min-score → rvol →
 // обороты → запрет; границы не превышаются; окно наблюдения блокирует ускорение.
 
+// lowEvidence — временно снизить мораторий фазы 5 для проверки механики
+// лестницы (production-инвариант дефолта 50 фиксирует TestEvidenceMoratorium).
+func lowEvidence(t *testing.T, n int) {
+	t.Helper()
+	old := EvidenceMinTrades
+	EvidenceMinTrades = n
+	t.Cleanup(func() { EvidenceMinTrades = old })
+}
+
 func TestBanditTightenLadder(t *testing.T) {
+	lowEvidence(t, MinCellN)
 	p := newTestProvider(t, ModeApply)
 	// Контекст варьируется по ликв/воле/режиму: точная ячейка не набирает N=20
 	// (иначе ранг уйдёт ей, а не часовой оси), час 13 — постоянен.
@@ -97,6 +107,7 @@ func TestBanditTightenLadder(t *testing.T) {
 // последний ранг; запрещённая ячейка блокирует вход в Active.
 
 func TestBanditBoundsAndForbidden(t *testing.T) {
+	lowEvidence(t, MinCellN)
 	p := newTestProvider(t, ModeApply)
 	ctx := EntryCtx{Hour: 13, Regime: "волатильность", Turnover: 25000, Vol: 0.9}
 	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
@@ -144,6 +155,7 @@ func TestBanditBoundsAndForbidden(t *testing.T) {
 // TestBanditTTLRelax — 21 день без нового ужесточения → ослабление на один ранг.
 
 func TestBanditTTLRelax(t *testing.T) {
+	lowEvidence(t, MinCellN)
 	p := newTestProvider(t, ModeApply)
 	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
 	for i := 0; i < 20; i++ {
@@ -184,6 +196,7 @@ func TestBanditTTLRelax(t *testing.T) {
 // ступени не меняются, Active возвращает нули, в журнале status "proposed".
 
 func TestObserveModeProposesOnly(t *testing.T) {
+	lowEvidence(t, MinCellN)
 	p := newTestProvider(t, ModeObserve)
 	ctx := EntryCtx{Hour: 10, Regime: "боковик", Turnover: 20000, Vol: 0.8}
 	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
@@ -397,5 +410,40 @@ func TestProviderApplyGridCells(t *testing.T) {
 	th := p.Active(EntryCtx{Hour: 12, Regime: "боковик", Ticker: "SBER", Turnover: 1e6, Vol: 1})
 	if th.MinScoreAdd < 0.29 {
 		t.Fatalf("Active должен нести добавку тикера, получили %+.2f", th.MinScoreAdd)
+	}
+}
+
+// TestEvidenceMoratorium — production-инвариант фазы 5: правило НЕ принимается
+// на выборке меньше 50 сделок (дефолт), в журнале — «недостаточно данных».
+func TestEvidenceMoratorium(t *testing.T) {
+	if EvidenceMinTrades != 50 {
+		t.Fatalf("дефолт моратория должен быть 50, got %d", EvidenceMinTrades)
+	}
+	p := newTestProvider(t, ModeApply)
+	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 20000, Vol: 0.8}
+	// Бенчмарк-группа (половина в плюс), чтобы UCB убыточной ячейки был ниже.
+	for i := 0; i < 30; i++ {
+		p.Observe(EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
+	}
+	// 30 убыточных сделок — раньше порога сработало бы ужесточение, теперь нет.
+	for i := 0; i < 30; i++ {
+		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base)
+	}
+	if st := p.tbl.Cells["час 13|боковик|ликв 2|вол 2"]; st != nil && st.MinScoreSteps != 0 {
+		t.Fatalf("мораторий нарушен: правило принято на %d сделках: %+v", st.N, st)
+	}
+	for _, k := range []string{"час 13"} {
+		if st := p.tbl.Axes[k]; st != nil && st.MinScoreSteps != 0 {
+			t.Fatalf("мораторий нарушен (ось %s): правило принято на <50 сделках: %+v", k, st)
+		}
+	}
+	// На ≥50 сделках с устойчиво плохим исходом правило принимается.
+	for i := 0; i < 25; i++ {
+		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base)
+	}
+	before := p.tbl.Version
+	p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(13*time.Hour))
+	if p.tbl.Version <= before {
+		t.Fatal("на ≥50 сделках мораторий не должен блокировать обоснованное ужесточение")
 	}
 }

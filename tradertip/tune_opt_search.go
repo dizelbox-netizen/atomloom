@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"math"
 	"math/rand"
@@ -54,7 +55,8 @@ func fitToOptRes(r *backtest.BasketResult, initial float64, dayOf func(backtest.
 	f := fitnessOf(r, initial, dayOf, testCutDay, cfg)
 	out := optRes{Fitness: f.Fitness, Valid: f.Valid, Reason: f.Reason,
 		Expect: f.Expect, TStat: f.TStat, DD: f.DD, N: f.N, NTest: f.NTest,
-		PF: f.PF, WinPct: f.WinPct}
+		PF: f.PF, WinPct: f.WinPct,
+		GrossExpect: f.GrossExpect, NetExpect: f.NetExpect, NoSignal: f.NoSignal}
 	for _, tr := range r.Trades {
 		pnl := tr.ReturnPct * tr.Margin / 100
 		out.PnL += pnl
@@ -264,9 +266,11 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 // суммарно. Возвращает (устойчивые, проверенные), обе — по убыванию суммы.
 func optWalkForward(cfg optCfg, bsp []backtest.BasketStock, folds []wfFold, cands []optRes, sigInd *strategy.Set) (stable, tested []optRes) {
 	type acc struct {
-		res   optRes
-		pos   int
-		total int
+		res    optRes
+		pos    int
+		total  int
+		foldN  []int // сделок на окно (фаза 2: минимум для валидного вердикта)
+		shortN bool  // хоть на одном окне сделок < WFMinTrades
 	}
 	accs := make([]*acc, len(cands))
 	for i := range cands {
@@ -288,6 +292,7 @@ func optWalkForward(cfg optCfg, bsp []backtest.BasketStock, folds []wfFold, cand
 			ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 			r := backtest.RunBasket(ind, slice, p)
 			testPnL := 0.0
+			foldTrades := 0
 			for _, tr := range r.Trades {
 				day := "9999-12-31"
 				if ts, ok := dayTimes[tr.Ticker]; ok && tr.EntryTime >= 0 && tr.EntryTime < len(ts) {
@@ -295,9 +300,14 @@ func optWalkForward(cfg optCfg, bsp []backtest.BasketStock, folds []wfFold, cand
 				}
 				if day >= folds[k].ValStart {
 					testPnL += tr.ReturnPct * tr.Margin / 100
+					foldTrades++
 				}
 			}
 			a.total++
+			a.foldN = append(a.foldN, foldTrades)
+			if cfg.WFMinTrades > 0 && foldTrades < cfg.WFMinTrades {
+				a.shortN = true // «недостаточно данных», а не «пройдено»
+			}
 			if testPnL > 0 {
 				a.pos++
 			}
@@ -306,10 +316,17 @@ func optWalkForward(cfg optCfg, bsp []backtest.BasketStock, folds []wfFold, cand
 	}
 	for _, a := range accs {
 		a.res.FoldsOK = a.pos
+		a.res.WFFoldN = a.foldN
+		a.res.WFInsufficient = a.shortN
 		tested = append(tested, a.res)
 		need := int(math.Ceil(cfg.MinTestFrac * float64(a.total)))
-		if a.total > 0 && a.pos >= need && a.res.TestPnL > 0 {
+		// Фаза 2: стабильность засчитывается только при достаточной частоте
+		// на КАЖДОМ окне; иначе честный статус «недостаточно данных».
+		if a.total > 0 && a.pos >= need && a.res.TestPnL > 0 && !a.shortN {
 			stable = append(stable, a.res)
+		} else if a.shortN {
+			a.res.WFNote = fmt.Sprintf("недостаточно данных: на окне walk-forward меньше %d сделок", cfg.WFMinTrades)
+			tested[len(tested)-1] = a.res
 		}
 	}
 	sort.SliceStable(stable, func(i, j int) bool { return stable[i].TestPnL > stable[j].TestPnL })

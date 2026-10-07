@@ -108,7 +108,7 @@ func runTuneGrid(dataRoot string, days int) error {
 		}
 		vol := 0.0
 		for _, c := range candles {
-			vol += float64(c.Volume)
+			vol += float64(c.Volume) * c.Close // оборот в ₽ (не акции) — против копеечных бумаг в топе
 		}
 		lot := lots[s.Ticker]
 		if lot <= 0 {

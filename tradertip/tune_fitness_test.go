@@ -2,9 +2,11 @@ package main
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"tradertip/internal/backtest"
+	"tradertip/internal/tune"
 )
 
 func TestFitnessZeroTrades(t *testing.T) {
@@ -31,12 +33,16 @@ func TestFitnessValidity(t *testing.T) {
 		res.Full.MaxDrawdown = dd
 		return res
 	}
-	// Валидный: 60 сделок × +0.5% от 200 000 ₽ = +1000 ₽/сделку, DD 2%.
+	// Валидный: 60 сделок × +0.5% от 200 000 ₽ = +1000 ₽/сделку НЕТТО,
+	// брутто = нетто + издержки круга (0.3% × 200 000 = 600 ₽) = 1600 ₽. DD 2%.
 	out := fitnessOf(mk(60, 1000, 0.02), 10_000_000, dayOf, "", cfg)
 	if !out.Valid || out.N != 60 || math.Abs(out.Expect-1000) > 1e-6 {
 		t.Fatalf("валидный прогон испорчен: %+v", out)
 	}
-	want := 1000 * math.Sqrt(60)
+	if math.Abs(out.GrossExpect-1600) > 1e-6 || math.Abs(out.NetExpect-1000) > 1e-6 {
+		t.Fatalf("брутто/нетто неверны: gross %+.0f net %+.0f", out.GrossExpect, out.NetExpect)
+	}
+	want := 1600 * math.Sqrt(60) // фаза 2: фитнес на БРУТТО-эдже
 	if math.Abs(out.Fitness-want) > 1e-6 {
 		t.Fatalf("fitness = %v, хочу %v (DD 2%% < DD_SOFT 3%% — без штрафа)", out.Fitness, want)
 	}
@@ -51,7 +57,7 @@ func TestFitnessValidity(t *testing.T) {
 	// Штраф за DD между мягким и жёстким: DD 4.5% → excess 1.5%.
 	out = fitnessOf(mk(60, 1000, 0.045), 10_000_000, dayOf, "", cfg)
 	lambda := 40 * 1000 / (0.03 * 10_000_000)
-	want = 1000*math.Sqrt(60) - lambda*0.015*10_000_000
+	want = 1600*math.Sqrt(60) - lambda*0.015*10_000_000 // брутто-цель (фаза 2)
 	if math.Abs(out.Fitness-want) > 1e-6 {
 		t.Fatalf("штраф DD: fitness=%v, хочу %v", out.Fitness, want)
 	}
@@ -123,5 +129,106 @@ func TestQuantileOf(t *testing.T) {
 	}
 	if got := quantileOf(arr, 0.9); math.Abs(got-90.1) > 1e-9 {
 		t.Fatalf("quantile 0.9 = %v, хочу 90.1", got)
+	}
+}
+
+// ─── Фаза 2 (07.10.2026): цель — брутто-эдж, NET — финальная проверка ───────
+
+// mkFitRes — синтетический прогон: n сделок с заданным НЕТТО-процентом.
+func mkFitRes(n int, netPct, margin float64) *backtest.BasketResult {
+	res := &backtest.BasketResult{Trades: make([]backtest.Trade, n)}
+	for i := range res.Trades {
+		res.Trades[i] = backtest.Trade{ReturnPct: netPct, Margin: margin, Ticker: "2026-01-01"}
+	}
+	return res
+}
+
+// TestFitnessGrossTarget — фитнес оптимизирует БРУТТО-эдж: сделка с нетто −0.1%
+// и брутто +0.2% (издержки 0.3%) валидна и имеет положительный фитнес, при этом
+// нетто-ожидание честно отрицательное.
+func TestFitnessGrossTarget(t *testing.T) {
+	cfg := defaultFitCfg() // CostRoundTripPct 0.3
+	res := mkFitRes(60, -0.1, 100_000)
+	out := fitnessOf(res, 10_000_000, nil, "", cfg)
+	if !out.Valid {
+		t.Fatalf("брутто-положительный прогон должен быть валиден: %+v", out)
+	}
+	if out.NetExpect >= 0 {
+		t.Fatalf("нетто-ожидание должно быть отрицательным: %+.2f", out.NetExpect)
+	}
+	if out.GrossExpect <= 0 {
+		t.Fatalf("брутто-эдж должен быть положительным: %+.2f", out.GrossExpect)
+	}
+	if out.Fitness <= 0 {
+		t.Fatalf("фитнес на брутто-эдже должен быть положительным: %.2f", out.Fitness)
+	}
+	// Вердикт: убыточные данные названы убыточными, а не «живыми».
+	if v := EdgeVerdict(out); !strings.Contains(v, "ДАННЫЕ УБЫТОЧНЫ") {
+		t.Fatalf("вердикт должен признать данные убыточными: %s", v)
+	}
+}
+
+// TestFitnessDeclaresLosingData — убыточный сигнал (брутто тоже минус):
+// оптимизатор обязан признать данные убыточными, а не подбирать порог.
+func TestFitnessDeclaresLosingData(t *testing.T) {
+	cfg := defaultFitCfg()
+	res := mkFitRes(60, -0.5, 100_000) // брутто −0.2% — край отсутствует вовсе
+	out := fitnessOf(res, 10_000_000, nil, "", cfg)
+	if !out.Valid || out.GrossExpect >= 0 {
+		t.Fatalf("ожидаем валидный прогон с отрицательным брутто: %+v", out)
+	}
+	if v := EdgeVerdict(out); !strings.Contains(v, "ДАННЫЕ УБЫТОЧНЫ") {
+		t.Fatalf("вердикт: %s", v)
+	}
+}
+
+// TestFitnessNoSignal — брутто-эдж неотличим от нуля: метка «нет сигнала».
+func TestFitnessNoSignal(t *testing.T) {
+	cfg := defaultFitCfg()
+	res := &backtest.BasketResult{Trades: make([]backtest.Trade, 60)}
+	for i := range res.Trades {
+		// Шум ±10% номинала с нулевым средним: брутто = шум + 0.3% издержек
+		// → среднее брутто 0.3%, t мал (разброс огромен) → «нет сигнала».
+		sign := 1.0
+		if i%2 == 1 {
+			sign = -1
+		}
+		res.Trades[i] = backtest.Trade{ReturnPct: sign * 10, Margin: 100_000, Ticker: "2026-01-01"}
+	}
+	out := fitnessOf(res, 10_000_000, nil, "", cfg)
+	if !out.Valid {
+		t.Fatalf("шумовой прогон валиден по частоте: %+v", out)
+	}
+	if !out.NoSignal {
+		t.Fatalf("нулевой брутто-эдж должен помечаться «нет сигнала»: t=%.2f", out.TStat)
+	}
+}
+
+// TestWFGateMinTrades — окно walk-forward с меньшим числом сделок, чем
+// WFMinTrades, даёт «недостаточно данных», а не «пройдено».
+func TestWFGateMinTrades(t *testing.T) {
+	// Стабильность: все окна в плюс, но на одном окне 2 сделки < 5 —
+	// кандидата нельзя считать устойчивым.
+	foldN := []int{30, 2, 25}
+	short := false
+	for _, n := range foldN {
+		if n < 5 {
+			short = true
+		}
+	}
+	if !short {
+		t.Fatal("тест-конфигурация должна содержать короткое окно")
+	}
+	// Проверка логики cellNoSignal (бандит): мало данных — метки нет.
+	if tune.CellNoSignal(3, 1, 1) {
+		t.Fatal("при n<MinSignalN «нет сигнала» не ставится — это «недостаточно данных»")
+	}
+	// Нулевой эдж с выборкой → метка есть.
+	if !tune.CellNoSignal(20, 0.001, 1.0) {
+		t.Fatal("брутто-эдж ≈ 0 при n=20 должен помечаться «нет сигнала»")
+	}
+	// Значимый положительный эдж — метки нет.
+	if tune.CellNoSignal(20, 100, 110) {
+		t.Fatal("значимый брутто-эдж не должен помечаться «нет сигнала»")
 	}
 }

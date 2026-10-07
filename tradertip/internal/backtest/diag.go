@@ -22,6 +22,7 @@ import (
 type DiagPoint struct {
 	Ticker string
 	Day    string
+	Min    int     // минуты суток МСК (0 = 00:00) — для майнинга ячеек «час дня»
 	Score  float64 // композит набора (min-score)
 	AI     float64 // сигнал нейросети (-1 — нет модели)
 	RVOL   float64
@@ -88,6 +89,14 @@ type DiagReport struct {
 // (используются AIScoreMin, Cost, EvalWindow, Signals); horizonBars —
 // горизонт сырого результата в барах.
 func Diagnose(ind interface{}, stocks []BasketStock, p BasketParams, horizonBars int) *DiagReport {
+	rep, _ := DiagnoseFull(ind, stocks, p, horizonBars)
+	return rep
+}
+
+// DiagnoseFull — то же, что Diagnose, но возвращает и сырые точки кандидатов
+// (для майнинга ячеек, mining.go). rep.Points НЕ сериализуется в отчёт —
+// используется только вызывающим кодом.
+func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizonBars int) (*DiagReport, []DiagPoint) {
 	if horizonBars <= 0 {
 		horizonBars = 30 // 2.5 часа на 5-минутках
 	}
@@ -96,12 +105,14 @@ func Diagnose(ind interface{}, stocks []BasketStock, p BasketParams, horizonBars
 	rep := &DiagReport{HorizonBars: horizonBars, CostPct: cost * 100, NMin: 50}
 	if cache == nil {
 		rep.Warn = append(rep.Warn, "набор стратегий не распознан — диагностика требует *strategy.Set")
-		return rep
+		return rep, nil
 	}
 	tickers := make([]string, 0, len(stocks))
 	for _, s := range stocks {
 		tickers = append(tickers, s.Ticker)
 	}
+	rep.Tickers = len(tickers)
+	mskZone := time.FixedZone("MSK", 3*60*60)
 	rep.Tickers = len(tickers)
 	// Рыночная широта: доля бумаг выше SMA(20) на каждом штампе времени.
 	brdSum := map[int64]int{}
@@ -176,6 +187,8 @@ func Diagnose(ind interface{}, stocks []BasketStock, p BasketParams, horizonBars
 				Vol:    strategy.RecentVol(pr[:i+1]),
 				Brdth:  -1,
 			}
+			lt := s.Candles[i].Begin.In(mskZone)
+			pt.Min = lt.Hour()*60 + lt.Minute()
 			if k, ok := brdCnt[s.Candles[i].Begin.Unix()]; ok && k > 0 {
 				pt.Brdth = float64(brdSum[s.Candles[i].Begin.Unix()]) / float64(k)
 			}
@@ -206,7 +219,7 @@ func Diagnose(ind interface{}, stocks []BasketStock, p BasketParams, horizonBars
 	rep.Signals = len(pts)
 	if len(pts) == 0 {
 		rep.Warn = append(rep.Warn, "кандидатов входа нет вообще — проверьте набор стратегий/данные")
-		return rep
+		return rep, pts
 	}
 	sort.Slice(pts, func(i, j int) bool { return pts[i].Day < pts[j].Day })
 	if len(pts) > 0 {
@@ -347,7 +360,7 @@ func Diagnose(ind interface{}, stocks []BasketStock, p BasketParams, horizonBars
 	if rep.Days > 0 && rep.Days < 15 {
 		rep.Warn = append(rep.Warn, fmt.Sprintf("торговых дней %d < 15 — выборка нерепрезентативна", rep.Days))
 	}
-	return rep
+	return rep, pts
 }
 
 // filterVal — значение конкретного фильтра у точки (для подсчёта уровней).

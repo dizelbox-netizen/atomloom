@@ -27,6 +27,7 @@ func sustainProvider(t *testing.T) *LiveProvider {
 // применённый пакет корректировок и пишет алерт в журнал.
 
 func TestDegradationFlipsToObserveAndRollsBack(t *testing.T) {
+	lowEvidence(t, MinCellN)
 	p := sustainProvider(t)
 	day := base
 	rec := func(pnl float64) {

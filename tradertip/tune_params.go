@@ -6,6 +6,7 @@ import (
 	"tradertip/internal/risk"
 )
 
+var regimeSizeScaleGlobal float64 // --regime-size-scale: зеркало в корзину (фаза 4)
 // gridParamsOf — база параметров корзины из комбинации грида: все перебираемые
 // оси + фиксированные риск-инварианты ТЗ + портфель 10М. Единая точка для
 // картезианского грида и слоёного оптимизатора (синхронизировать оси с gridCombo).
@@ -24,7 +25,7 @@ func gridParamsOf(c gridCombo) backtest.BasketParams {
 		Short: false, Rebalance: c.Rebalance, TrimThresh: 1.5,
 		LastEntryMinute: c.LastEntryMinute, NoEntryFirstMin: c.NoEntryFirstMin,
 		MinEntryPrice: c.MinEntryPrice, MinTurnover: c.MinTurnover, MaxOrderShare: 0.10,
-		PanicStopPct: c.PanicStopPct, MaxVol: c.MaxVol,
+		PanicStopPct: c.PanicStopPct, MaxVol: c.MaxVol, RegimeSizeScale: regimeSizeScaleGlobal,
 		StopVetoComp: c.StopVetoComp, StopVetoDepth: 0.3,
 		KnifePct: c.KnifePct, PeakPct: c.PeakPct, MinExitProfit: c.MinExitProfit, EarlyExitLoss: c.EarlyExitLoss,
 		LossCooldown: c.LossCooldown, MinPositionRub: 1000,

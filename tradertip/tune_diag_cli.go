@@ -56,7 +56,7 @@ func runTuneDiagCLI(days, top, horizon int, ai *aistrat.AIStrategy) *backtest.Di
 		}
 		vol := 0.0
 		for _, c := range candles {
-			vol += float64(c.Volume)
+			vol += float64(c.Volume) * c.Close // оборот в ₽ (не акции) — против копеечных бумаг в топе
 		}
 		uni = append(uni, loaded{s.Ticker, lots[s.Ticker], candles, minutes, vol})
 	}

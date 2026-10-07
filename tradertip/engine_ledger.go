@@ -283,7 +283,8 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 					Score:    closed.Score,
 					RVOL:     closed.EntryRvol,
 				}
-				out := tune.Outcome{TradeID: closed.ID, PnL: closed.PnL, Win: closed.Win}
+				out := tune.Outcome{TradeID: closed.ID, PnL: closed.PnL, Win: closed.Win,
+					Notional: closed.EntryPrice * float64(closed.Qty)}
 				e.tuneP.Observe(ctx, out, t)
 			}
 		}

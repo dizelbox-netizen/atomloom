@@ -139,7 +139,9 @@ type dashboard struct {
 	tuneDataDir string
 	optMu       sync.Mutex
 	optJob      *optJob
-	grid        *gridJob // фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go)
+	grid        *gridJob     // фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go)
+	check       *checkCfgJob // фоновая проверка текущей конфигурации (tune_checkcfg.go)
+	mine        *mineJob     // фоновый майнинг прибыльных ячеек (tune_mine.go)
 	tuneBases   tune.Bases
 
 	// chartCacheMu / chartCache / chartRefreshing — кэш ГОТОВЫХ aiTickerForecast для блока
@@ -382,6 +384,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/ai-strategy", d.aiStrategyPageHandler)
 	mux.HandleFunc("/ai-forecast", d.aiForecastPageHandler)
 	mux.HandleFunc("/auto-tune", d.autoTunePageHandler)
+	mux.HandleFunc("/proactive", d.proactivePageHandler)
 	// Статика: Bootstrap-ассеты и пользовательский CSS (отдаются с /assets/...).
 	sub, err := fs.Sub(assetsFS, "webui/assets")
 	if err == nil {
@@ -459,6 +462,17 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/tune/opt/cancel", d.apiTuneOptCancelHandler)
 	mux.HandleFunc("/api/tune/opt/cfg", d.apiTuneOptCfgHandler)
 	mux.HandleFunc("/api/tune/opt/apply", d.apiTuneOptApplyHandler)
+	// Проверка текущей применённой конфигурации на эмуляции (tune_checkcfg.go).
+	mux.HandleFunc("/api/tune/check", d.apiTuneCheckStartHandler)
+	mux.HandleFunc("/api/tune/check/state", d.apiTuneCheckStateHandler)
+	mux.HandleFunc("/api/tune/check/cancel", d.apiTuneCheckCancelHandler)
+	// Майнинг прибыльных ячеек контекста (tune_mine.go).
+	mux.HandleFunc("/api/tune/mine", d.apiTuneMineStartHandler)
+	mux.HandleFunc("/api/tune/mine/state", d.apiTuneMineStateHandler)
+	mux.HandleFunc("/api/tune/mine/cancel", d.apiTuneMineCancelHandler)
+	// Проактивный контур (страница /proactive): состояние модуля, конфиг,
+	// последний A/B-отчёт с вердиктом и реестр веток.
+	mux.HandleFunc("/api/proactive/state", d.apiProactiveStateHandler)
 	mux.HandleFunc("/api/startup", d.apiStartupHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
 	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)    // пачка прогнозов графика (блок рынка)

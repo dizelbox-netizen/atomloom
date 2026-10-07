@@ -42,6 +42,10 @@
 <main class="container-xl pb-5">
 <script>document.querySelectorAll(".sidebar-sections").forEach(function (el) { el.remove(); });</script>
 
+  <!-- Баннер результата/ошибки (confirm/alert браузер может глушить —
+       весь важный фидбек должен быть виден на странице). -->
+  <div class="alert alert-success py-2 small mb-3" id="tuneFlash" style="display:none"></div>
+
   <!-- ═══ Статус контура ═══ -->
   <div class="row g-3 mb-1" id="sec-status">
     <div class="col-12 d-flex justify-content-between align-items-center">
@@ -116,6 +120,9 @@
         <button class="btn btn-sm btn-outline-primary" id="btnMeta" title="Еженедельная сводка метанаблюдателя (--tune-meta)">
           <i class="bi bi-eye"></i> Сводка недели
         </button>
+        <button class="btn btn-sm btn-primary" id="btnMine" title="Майнинг прибыльных ячеек: перебор ячеек контекста (тикер × час × RVOL × воля × обороты × широта × VWAP × нож/пик) на всех кандидатах входа с walk-forward-устойчивостью — ищет край, который глобальная конфигурация найти не может">
+          <i class="bi bi-gem"></i> Майнинг ячеек
+        </button>
         <button class="btn btn-sm btn-outline-danger" id="btnRollback" title="Откатить последний применённый пакет корректировок">
           <i class="bi bi-arrow-undo"></i> Откатить пакет
         </button>
@@ -144,6 +151,10 @@
         <button class="btn btn-sm btn-warning" id="btnGridApply" style="display:none" title="Лучшие параметры становятся базой самонастройки + пер-тикерные/пер-ячеечные пороги min-score">
           <i class="bi bi-pin-angle"></i> Закрепить как автонастроенную
         </button>
+        <span class="small theme-muted" id="gridApplyNoteTop"></span>
+        <button class="btn btn-sm btn-outline-secondary" id="btnCopyFlags" style="display:none" title="Скопировать строку флагов запуска для применения конфигурации перебора (добавьте их к своему запуску и перезапустите программу)">
+          <i class="bi bi-clipboard"></i> Скопировать флаги конфигурации
+        </button>
         <span class="small theme-muted" id="gridAI"></span>
       </div>
       <div id="gridProgressWrap" style="display:none">
@@ -160,6 +171,7 @@
         <h3 class="msub">Лучший результат</h3>
         <div class="row g-2 mb-3" id="gridBestCards"></div>
         <div class="small theme-muted mb-2" id="gridBestCfg"></div>
+        <div class="small mb-2" id="gridApplyStatus" style="display:none"></div>
         <h3 class="msub">Кривая прибыли по дням (лучший прогон, NET, ₽)</h3>
         <div id="gridChart" class="mb-3"></div>
         <div class="d-flex gap-2 mb-3">
@@ -189,6 +201,34 @@
     </div>
   </div>
 
+  <!-- ═══ Проверка текущей применённой конфигурации (эмуляция) ═══ -->
+  <div class="card mb-4" id="sec-check">
+    <div class="card-header"><i class="bi bi-clipboard-check me-1"></i>Проверка текущей конфигурации — эмуляция торговли на накопленных live-данных
+      <span class="small theme-muted fw-normal ms-2">прогоняет ТЕКУЩУЮ применённую конфигурацию (флаги запуска + закреплённая база самонастройки + глобальная линия контура) без перебора; отчёт в стиле «Аналитики»</span>
+    </div>
+    <div class="card-body">
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+        <label class="small">Дней истории: <input id="checkDays" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="30" min="5" max="365"></label>
+        <label class="small">Топ бумаг: <input id="checkTop" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="20" min="5" max="112"></label>
+        <button class="btn btn-sm btn-primary" id="btnCheckStart"><i class="bi bi-play-fill"></i> Проверить конфигурацию</button>
+        <button class="btn btn-sm btn-outline-danger" id="btnCheckCancel" style="display:none"><i class="bi bi-x-circle"></i> Отменить</button>
+        <span class="small theme-muted" id="checkPhase">—</span>
+      </div>
+      <div id="checkProgressWrap" style="display:none">
+        <div class="progress mb-1" style="height:14px">
+          <div id="checkBar" class="progress-bar progress-bar-striped progress-bar-animated" role="progressbar" style="width:0%"></div>
+        </div>
+      </div>
+      <div id="checkResult" style="display:none">
+        <div class="row g-2 mb-2" id="checkCards"></div>
+        <div class="small theme-muted mb-2" id="checkCfg"></div>
+        <div class="small mb-2" id="checkCompare"></div>
+        <h3 class="msub">Кривая прибыли по дням (текущая конфигурация, NET, ₽)</h3>
+        <div id="checkChart" class="mb-2"></div>
+        <div class="small theme-muted" id="checkWarn"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- ═══ Слоёный оптимизатор (layered, 06.10.2026) ═══ -->
   <div class="card mb-4" id="sec-opt">
@@ -249,7 +289,7 @@
             <thead class="small theme-muted">
               <tr><th>#</th><th>Конфигурация</th><th class="text-end">Фитнес</th><th class="text-end">Expectancy, ₽</th><th class="text-end">t-стат</th><th class="text-end">Сделок</th><th class="text-end">test сделок</th><th class="text-end">P/L, ₽</th><th class="text-end">PF</th><th class="text-end">DD</th><th>Переобучено</th><th>Невалидность</th></tr>
             </thead>
-            <tbody id="optTop"><tr><td colspan="11" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
+            <tbody id="optTopTable"><tr><td colspan="11" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -289,6 +329,6 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/auto_tune.js?v=8"></script>
+<script src="/assets/auto_tune.js?v=20"></script>
 </body>
 </html>

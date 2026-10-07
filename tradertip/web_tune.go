@@ -52,6 +52,17 @@ func (d *dashboard) SetTune(tp *tune.LiveProvider, dataDir string, bases tune.Ba
 	d.tuneBases = bases
 }
 
+// providerBases — фактическая база провайдера (флаги + закреплённое гридом
+// ужесточение, переживаемое рестарт); d.tuneBases — только флаговые дефолты.
+func (d *dashboard) providerBases() tune.Bases {
+	if d.tune != nil {
+		if b := d.tune.Bases(); b.MinScore > 0 || b.RVOLMin > 0 {
+			return b
+		}
+	}
+	return d.tuneBases
+}
+
 // tuneProviderOrLoad — провайдер страницы: живой из движка, иначе таблица с
 // диска (для показа режима/политик без возможности горячего переключения).
 func (d *dashboard) tuneProviderOrLoad() *tune.LiveTable {
@@ -426,6 +437,29 @@ func (d *dashboard) apiTuneGridStateHandler(w http.ResponseWriter, r *http.Reque
 			st = *last
 		}
 	}
+	// «Закреплять нечего»: лучший конфиг не сильнее базы и применимых ячеек нет
+	// (инвариант «провайдер только ужесточает») — кнопка «Закрепить» скрывается
+	// с объяснением, а не отвечает no-op по нажатию. Уже закреплённый отчёт
+	// показывается статусом «закреплена», а не блокировкой.
+	if st.Best != nil && !st.Running {
+		if app := loadGridAppliedInfo(d.tuneDataDir); app.BuiltAt != "" && app.BuiltAt == st.BuiltAt {
+			st.AppliedFor = app.At
+		} else {
+			bases := d.providerBases()
+			stronger := st.Best.Cfg.MinScore > bases.MinScore+1e-9 || st.Best.Cfg.RVOLMin > bases.RVOLMin+1e-9
+			cells := 0
+			for _, c := range st.Cells {
+				if c.Apply {
+					cells++
+				}
+			}
+			if !stronger && cells == 0 {
+				st.ApplyBlocked = fmt.Sprintf("Закреплять нечего: лучшая конфигурация (min-score %.2f, rvol %.2f) не сильнее текущей базы (%.2f/%.2f), применимых ячеек нет — провайдер самонастройки только ужесточает. Применить её можно флагами запуска (рестарт)",
+					st.Best.Cfg.MinScore, st.Best.Cfg.RVOLMin, bases.MinScore, bases.RVOLMin)
+				st.ApplyFlags = gridFlagArgs(st.Best.Cfg, d.tuneBases)
+			}
+		}
+	}
 	_ = json.NewEncoder(w).Encode(st)
 }
 
@@ -546,14 +580,14 @@ func (d *dashboard) apiTuneOptCfgHandler(w http.ResponseWriter, r *http.Request)
 func (d *dashboard) startOpt(days, top int) error {
 	j := d.optJobP()
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	if j.st.Running {
+		j.mu.Unlock()
 		return fmt.Errorf("оптимизатор уже запущен")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel = cancel
 	j.st = optState{Running: true, Phase: "загрузка данных", Days: days}
-	j.mu.Unlock()
+	j.mu.Unlock() // без defer: двойной Unlock ронял процесс (fatal: unlock of unlocked mutex)
 	go j.run(ctx, d, days, top)
 	return nil
 }
@@ -579,17 +613,19 @@ func (d *dashboard) applyOpt() (string, error) {
 	}
 	best := *st.Best
 	var applied []string
-	newBases := d.tuneBases
-	if best.Cfg.MinScore > newBases.MinScore+1e-9 {
-		newBases.MinScore = best.Cfg.MinScore
-		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", newBases.MinScore, best.Cfg.MinScore))
+	newBases := d.providerBases()
+	if v := best.Cfg.MinScore; v > newBases.MinScore+1e-9 {
+		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", newBases.MinScore, v))
+		newBases.MinScore = v
 	}
-	if best.Cfg.RVOLMin > newBases.RVOLMin+1e-9 {
-		newBases.RVOLMin = best.Cfg.RVOLMin
-		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", newBases.RVOLMin, best.Cfg.RVOLMin))
+	if v := best.Cfg.RVOLMin; v > newBases.RVOLMin+1e-9 {
+		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", newBases.RVOLMin, v))
+		newBases.RVOLMin = v
 	}
 	if len(applied) > 0 {
-		d.tune.SetBases(newBases)
+		// PinBases (а не SetBases): закрепление persists в tune-bases.json
+		// и переживает рестарт, пока флаги запуска не изменились.
+		d.tune.PinBases(newBases)
 	}
 	// Пер-тикерные пороги min-score профилей (ТЗ пп.5-6): ось «тикер X» контура 1.
 	profRules := optProfileRules(st.Profiles, d.tuneBases.MinScore)
@@ -600,7 +636,8 @@ func (d *dashboard) applyOpt() (string, error) {
 	recs := gridFlagRecommendations(best.Cfg)
 	msg := "Закреплено: " + strings.Join(applied, "; ")
 	if len(applied) == 0 {
-		msg = "Параметры оптимизатора не слабее текущих — база не менялась"
+		msg = fmt.Sprintf("База не менялась: лучший конфиг оптимизатора (min-score %.2f, rvol %.2f) не сильнее текущей базы (%.2f/%.2f) — закрепляется только ужесточение",
+			best.Cfg.MinScore, best.Cfg.RVOLMin, d.tuneBases.MinScore, d.tuneBases.RVOLMin)
 	}
 	if cellApplied > 0 {
 		msg += fmt.Sprintf("; пер-тикерных порогов профилей: %d", cellApplied)
@@ -625,4 +662,66 @@ func (d *dashboard) apiTuneOptApplyHandler(w http.ResponseWriter, r *http.Reques
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "text": msg})
+}
+
+// ─── Проверка текущей конфигурации (tune_checkcfg.go) ───────────────────────
+
+// apiTuneCheckStartHandler — POST /api/tune/check {"days":30,"top":20}:
+// прогон ТЕКУЩЕЙ применённой конфигурации (флаги + самонастройка) на эмуляции.
+func (d *dashboard) apiTuneCheckStartHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Days int `json:"days"`
+		Top  int `json:"top"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if body.Days <= 0 {
+		body.Days = 30
+	}
+	if body.Top <= 0 {
+		body.Top = 20
+	}
+	if err := d.startCheck(body.Days, body.Top); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// apiTuneCheckStateHandler — GET /api/tune/check/state: прогресс и последний
+// отчёт (после рестарта отчёт читается с диска).
+func (d *dashboard) apiTuneCheckStateHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	st := d.checkJobP().snapshot()
+	if st.Report == nil && !st.Running && st.Phase == "" {
+		if last := loadCheckCfgReport(d.tuneDataDir); last != nil {
+			st.Report = last
+		}
+	}
+	_ = json.NewEncoder(w).Encode(st)
+}
+
+// apiTuneCheckCancelHandler — POST /api/tune/check/cancel.
+func (d *dashboard) apiTuneCheckCancelHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	j := d.checkJobP()
+	j.mu.Lock()
+	cancel := j.cancel
+	running := j.st.Running
+	j.mu.Unlock()
+	if !running || cancel == nil {
+		http.Error(w, "активной проверки нет", http.StatusConflict)
+		return
+	}
+	cancel()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"ok":true}`))
 }

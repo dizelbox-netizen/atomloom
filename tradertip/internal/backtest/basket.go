@@ -7,6 +7,7 @@
 package backtest
 
 import (
+	"hash/fnv"
 	"math"
 	"sort"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
+	"tradertip/internal/proactive"
 	"tradertip/internal/regime"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
@@ -45,6 +47,9 @@ type BasketParams struct {
 	ATRStopK  float64
 	ATRTakeK  float64
 	ATRTrailK float64
+	// Проактивный контур (ТЗ Часть B, шаг 4): план сессии + ветки уровней на
+	// статических правилах. nil/выключен — прежнее поведение (прогон A в A/B).
+	Proactive *proactive.Cfg
 	// Гейт режима рынка по бенчмарку (ТЗ п.6): 0 — выкл; 1 — лонги только при
 	// восходящем тренде индекса корзины; 2 — лонги запрещены во флэте/волатильном
 	// (только выраженный тренд). Индекс = среднее (цена/SMA20) по бумагам корзины.
@@ -120,9 +125,13 @@ type BasketParams struct {
 	// следующий триггер безусловно. Панический стоп не откладывается. 0 — выкл.
 	StopVetoComp  float64
 	StopVetoDepth float64
-	MaxVol        float64 // кап реализованной волатильности новых входов; 0 — выкл
-	KnifePct      float64 // запрет входа на свежем резком падении/росте
-	PeakPct       float64 // запрет лонга на свежем резком росте; 0 — выкл
+	// RegimeSizeScale — режимозависимый размер в «смене режима» (фаза 4):
+	// режим бумаги на баре входа отличается от режима 30 баров назад → размер
+	// ×масштаб (0 — выкл; крупнейшая статья убытков атрибуции — «смена режима»).
+	RegimeSizeScale float64
+	MaxVol          float64 // кап реализованной волатильности новых входов; 0 — выкл
+	KnifePct        float64 // запрет входа на свежем резком падении/росте
+	PeakPct         float64 // запрет лонга на свежем резком росте; 0 — выкл
 	// Полоса выхода по разворотному сигналу, как в live-движке: разворот не режет
 	// позицию в шумовой зоне около входа. Убыток сверх EarlyExitLoss закрываем раньше
 	// полного стопа. 0 — соответствующий порог выключен.
@@ -283,7 +292,12 @@ type BasketResult struct {
 	Full   Report
 	Trades []Trade
 	Dates  int // сколько шагов/дней просимуллировано
+	// Proactive — статистика проактивного контура (nil — контур не работал).
+	Proactive *proactive.Stats
 }
+
+// debugBasketPlans — отладочный хук: карты планов (тикер|дата → режим) после прогона.
+var debugBasketPlans func(map[string]string)
 
 // bpos — состояние одной бумаги внутри корзинной симуляции.
 type bpos struct {
@@ -309,6 +323,15 @@ type bpos struct {
 	stopVeto   bool    // «совет при стопе» уже использован (ратчет: один раз на позицию)
 	entryScore float64 // балл входа (для пер-ячеечного контрфакта грида самонастройки)
 	entryAI    bool    // вход по сигналу нейросети (ИИ-модуль)
+	// Ветка проактивного контура (ТЗ B2): позиция, открытая через ветку,
+	// управляется её ExitPlan (стоп/тейк из ветки + флет-выход/всплеск объёма).
+	branchID   string
+	branch     *proactive.Branch
+	planMul    float64 // итоговый множитель размера контура на входе (1 — полный)
+	brPeak     float64 // пик цены с входа (для трейла ветки)
+	brAtrFrac  float64 // ATR/цена на входе (для расстояний ветки)
+	brEntryBar int     // индекс бара входа (для флет-выхода)
+	brLong     bool
 	// Статистика закрытых сделок тикера — зеркало блока адаптации live-движка:
 	// блокировка устойчиво убыточной бумаги по её симулированным сделкам.
 	nTr    int     // закрытых сделок
@@ -478,6 +501,41 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		idayCfg.ExitBefore = time.Duration(p.IntradayExitMin) * time.Minute
 	}
 	iday := intraday.New(idayCfg)
+
+	// Проактивный контур (ТЗ Часть B, шаг 4): дневной контролёр, планы сессий
+	// по предыдущему дню, ветки уровней. filter_by_plan вызывается на каждом
+	// кандидате входа; открытая через ветку позиция управляется ExitPlan.
+	var pl *proactive.Controller
+	dayAggs := map[string]map[string]proactive.DayAgg{}
+	mcOn := false
+	if p.Proactive != nil && p.Proactive.Enabled {
+		pl = proactive.New(*p.Proactive)
+		mcOn = p.Proactive.MCSim > 0
+		for _, s := range stocks {
+			dayAggs[s.Ticker] = proactive.DayAggs(s.Candles)
+		}
+		pl.SetBudget(p.Risk.MaxDailyLoss, p.Initial)
+		_ = pl.LoadRegistry()
+		// Приоритеты бумаг (B1): суммарный оборот × стабильность по всем дням.
+		prio := map[string]float64{}
+		for _, s := range stocks {
+			pv := 0.0
+			for _, agg := range dayAggs[s.Ticker] {
+				pv += proactive.PriorityOf(agg, agg.VWAP*agg.MedianVol*78)
+			}
+			prio[s.Ticker] = pv
+		}
+		pl.SetPriorities(prio)
+	}
+	// Контрфактический трекинг отклонённых кандидатов (ТЗ Часть C): виртуальная
+	// сделка по стандартному выходу стратегии до естественного выхода.
+	type vpos struct {
+		entry float64
+		long  bool
+		stop  float64
+		take  float64
+	}
+	vmap := map[string]*vpos{}
 	// Счётчик серии убытков подряд (анти-мартингейл адаптации).
 	lossStreak := 0
 	cash := p.Initial
@@ -488,6 +546,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	peak, maxDD := p.Initial, 0.0
 	curDay := ""
 	dayStartEquity := p.Initial
+	lastDayStart := 0.0
 	dayHalted := false
 
 	setOf, _ := ind.(*strategy.Set)
@@ -558,9 +617,90 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		return d
 	}
+	// mcGate — B5 Монте-Карло при входе (после filter_by_plan, до исполнения):
+	// bootstrap приращений бумаги → P(стоп сработает раньше тейка). P выше
+	// MCMaxPStop — кандидат отклоняется (ветка не торгуется), иначе размер
+	// ×(1−P)/0.5 с полом 0.5 (MCScale). Seed фиксирован по (тикер, бар) —
+	// один и тот же кандидат даёт одну и ту же оценку (воспроизводимость A/B).
+	mcGate := func(st *bpos, br *proactive.Branch, atrFrac, stopDist float64, long bool, barIdx int) (bool, float64) {
+		cfg := *p.Proactive
+		if cfg.MCSim <= 0 {
+			return false, 1
+		}
+		takeDist := 0.0
+		if br != nil && atrFrac > 0 {
+			takeDist = br.Exit.TakeATR * atrFrac
+		} else if p.ATRTakeK > 0 && atrFrac > 0 {
+			takeDist = p.ATRTakeK * atrFrac
+		} else {
+			takeDist = 2 * stopDist
+		}
+		prices := st.prices
+		if len(prices) > 500 {
+			prices = prices[len(prices)-500:]
+		}
+		incr := make([]float64, 0, len(prices))
+		for i := 1; i < len(prices); i++ {
+			if prices[i-1] > 0 {
+				incr = append(incr, prices[i]/prices[i-1])
+			}
+		}
+		h := fnv.New32a()
+		h.Write([]byte(st.ticker))
+		seed := uint64(h.Sum32())<<32 | uint64(barIdx)
+		res := proactive.RunMC(incr, cfg.MCSim, 78, stopDist, takeDist, long, seed)
+		if pl != nil {
+			pl.NoteMC(res.PStop, res.PStop > cfg.MCMaxPStop)
+		}
+		if res.PStop > cfg.MCMaxPStop {
+			return true, res.PStop
+		}
+		if !cfg.MCScale {
+			return false, 1
+		}
+		scale := (1 - res.PStop) / 0.5
+		if scale > 1 {
+			scale = 1
+		}
+		if scale < 0.5 {
+			scale = 0.5
+		}
+		return false, scale
+	}
 	// trail — скользящий стоп: для лонга движется только вверх за ценой, для шорта —
-	// вниз (стоп шорта при росте цены).
+	// вниз (стоп шорта при росте цены). Позиция, открытая через ветку контура,
+	// трейлится по плану ветки (TrailATR×ATR входа + безубыток после доли пути к тейку).
 	trail := func(st *bpos, price float64) {
+		if st.branchID != "" && pl != nil && st.branch != nil {
+			cfg := *p.Proactive
+			brA := st.brAtrFrac
+			if st.qty > 0 {
+				if price > st.brPeak {
+					st.brPeak = price
+				}
+				if c := st.brPeak * (1 - cfg.TrailATR*brA); c > st.stop {
+					st.stop = c
+				}
+				if cfg.BreakEvenFrac > 0 && price/st.avg-1 >= cfg.BreakEvenFrac*cfg.TakeATR*brA {
+					if be := st.avg * (1 + p.MinStopPct); be > st.stop {
+						st.stop = be
+					}
+				}
+			} else if st.qty < 0 {
+				if st.brPeak == 0 || price < st.brPeak {
+					st.brPeak = price
+				}
+				if c := st.brPeak * (1 + cfg.TrailATR*brA); st.stop == 0 || c < st.stop {
+					st.stop = c
+				}
+				if cfg.BreakEvenFrac > 0 && st.avg/price-1 >= cfg.BreakEvenFrac*cfg.TakeATR*brA {
+					if be := st.avg * (1 - p.MinStopPct); st.stop == 0 || be < st.stop {
+						st.stop = be
+					}
+				}
+			}
+			return
+		}
 		if c := price * (1 - stopDistOf(st)); st.qty > 0 && c > st.stop {
 			st.stop = c
 		} else if st.qty < 0 {
@@ -630,6 +770,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if realized < 0 {
 			st.lastLoss = barIdx
 		}
+		// Проактивный контур: учёт закрытия (дневной P/L, статистика ветки и
+		// класса размера, персистентный реестр веток) и сброс привязки к ветке.
+		if pl != nil {
+			pl.OnClose(st.ticker, st.lastDay.Format("2006-01-02"), realized, st.branch, st.planMul)
+		}
+		st.branchID, st.branch, st.planMul = "", nil, 1
 		st.qty, st.avg, st.stop, st.take, st.scaled, st.winPeak = 0, 0, 0, 0, false, 0
 		st.opened, st.realized, st.comm = 0, 0, 0
 	}
@@ -933,12 +1079,18 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		atrFrac  float64 // ATR(14)/цена на баре сигнала (для ATRTakeK)
 		score    float64
 		barIdx   int
-		aiScore  float64 // сила сигнала нейросети на входе (0 — технический вход)
-		trial    bool    // пробный вход при блокировке адаптацией (размер урезан)
+		aiScore  float64           // сила сигнала нейросети на входе (0 — технический вход)
+		trial    bool              // пробный вход при блокировке адаптацией (размер урезан)
+		branch   *proactive.Branch // ветка контура, разрешившая вход (nil — нет)
+		planMul  float64           // итоговый множитель размера контура (1 — полный)
 	}
 	// takeDistOf — расстояние цели от цены входа: ATRTakeK·ATR(14) при включённой
 	// ATR-нормализации, иначе 2× стопа (соглашение «цель/стоп ≥ 2:1»).
 	takeDistOf := func(cand pendingEntry) float64 {
+		// Ветка контура: тейк по её плану выхода (TakeATR×ATR входа).
+		if cand.branch != nil && cand.atrFrac > 0 {
+			return cand.branch.Exit.TakeATR * cand.atrFrac
+		}
 		if p.ATRTakeK > 0 && cand.atrFrac > 0 {
 			return p.ATRTakeK * cand.atrFrac
 		}
@@ -1016,6 +1168,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				st.take = cand.fill * (1 - takeDistOf(cand))
 				st.scaled, st.winPeak = false, 0
 				st.entryScore, st.entryAI = cand.score, cand.aiScore != 0
+				st.planMul = cand.planMul
+				if pl != nil {
+					pl.OnEntry(cand.ticker, cand.branch)
+				}
+				if cand.branch != nil {
+					st.branchID, st.branch = cand.branch.ID, cand.branch
+					st.brPeak, st.brAtrFrac, st.brEntryBar, st.brLong = cand.fill, cand.atrFrac, cand.barIdx, false
+				}
 				shortUsed++
 				continue
 			}
@@ -1056,6 +1216,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			st.take = cand.fill * (1 + takeDistOf(cand))
 			st.scaled, st.winPeak = false, 0
 			st.entryScore, st.entryAI = cand.score, cand.aiScore != 0
+			st.planMul = cand.planMul
+			if pl != nil {
+				pl.OnEntry(cand.ticker, cand.branch)
+			}
+			if cand.branch != nil {
+				st.branchID, st.branch = cand.branch.ID, cand.branch
+				st.brPeak, st.brAtrFrac, st.brEntryBar, st.brLong = cand.fill, cand.atrFrac, cand.barIdx, true
+			}
 			longUsed++
 		}
 	}
@@ -1099,7 +1267,46 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			dayStartEquity = equityTotal()
 			eqSeries = append(eqSeries, dayStartEquity)
 			dayHalted = false
+			// Стык дня для контура: вчерашний P/L портфеля → фактор суженного режима.
+			if pl != nil {
+				if lastDayStart > 0 {
+					pl.RollDay(dayStartEquity - lastDayStart)
+				}
+				pl.SetBudget(p.Risk.MaxDailyLoss, dayStartEquity)
+			}
+			lastDayStart = dayStartEquity
 			curDay = day
+		}
+		// Проактивный контур: скармливаем бар (при смене дня строится план сессии
+		// из агрегатов предыдущего дня) и ведём контрфактический трекинг
+		// отклонённых кандидатов до естественного выхода.
+		if pl != nil {
+			pl.Feed(b.k, day, b.t, b.p, b.volume, dayAggs[b.k])
+			if vp := vmap[b.k]; vp != nil {
+				stopHit := (vp.long && b.low <= vp.stop) || (!vp.long && b.high >= vp.stop)
+				takeHit := (vp.long && b.high >= vp.take) || (!vp.long && b.low <= vp.take)
+				if stopHit || takeHit || lastBarOfTickerDay[b.k+"|"+day] == b.t {
+					px := b.p
+					if stopHit {
+						px = vp.stop
+					} else if takeHit {
+						px = vp.take
+					}
+					ret := px/vp.entry - 1
+					if !vp.long {
+						ret = -ret
+					}
+					// Контрфактика в рублях: позиция того же риска, что и реальные
+					// входы (PerTradeRisk от капитала, приведённая через стоп).
+					stopFrac := math.Abs(vp.stop-vp.entry) / vp.entry
+					rub := 0.0
+					if stopFrac > 0 {
+						rub = ret * (p.Risk.PerTradeRisk * equityTotal() / stopFrac)
+					}
+					pl.SetRejectPL(b.k, rub)
+					delete(vmap, b.k)
+				}
+			}
 		}
 		// Оборот дня и шаг бара (поля ликвидности, зеркало q.TurnoverPM/q.DayTurnover):
 		// смена календарного дня этой бумаги обнуляет счётчик оборота; шаг —
@@ -1359,6 +1566,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		// Дневной circuit breaker, как в живом движке: при превышении дневного
 		// лимита просадки запрещаем только новые входы; стопы и выходы работают.
 		updateDayHalted()
+		// Правила веток выхода (ТЗ B2): флет-выход («время без прогресса») и
+		// всплеск объёма против позиции — для позиций, открытых через ветку.
+		if st.branchID != "" && pl != nil && st.branch != nil {
+			if ok, _ := pl.ExitCheck(st.branch, b.p, st.avg, st.qty > 0, i-st.brEntryBar, int(st.stepMins), b.volume); ok {
+				if st.qty > 0 {
+					closePos(st, sellFill(b.p), i)
+				} else {
+					closePos(st, buyFill(b.p), i)
+				}
+				updateDayHalted()
+				continue
+			}
+		}
 		// Ранний выход по сильному единичному сигналу против позиции (зеркало
 		// live --exit-signal-strong): MinOppSell кэша = мин. балл СРАБОТАВШИХ продаж.
 		if st.qty > 0 && p.ExitSignalStrong > 0 && st.avg > 0 {
@@ -1436,6 +1656,23 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// ИИ-кандидата сравнивается уверенность модели.
 			if p.MinScore > 0 && es < p.MinScore {
 				continue
+			}
+			// filter_by_plan (ТЗ B0/B4): стратегия сгенерировала сигнал, контур
+			// разрешает/запрещает. Отклонённый кандидат уходит в контрфактический
+			// трекинг (виртуальная сделка по стандартному выходу).
+			var planBranch *proactive.Branch
+			planMul := 1.0
+			if pl != nil {
+				ok, reason, br, mul := pl.Filter(b.k, day, b.t, b.p, 1, aiSig)
+				if !ok {
+					if vmap[b.k] == nil {
+						sd := entryStopDistOf(st)
+						vmap[b.k] = &vpos{entry: buyFill(b.p), long: true, stop: buyFill(b.p) * (1 - sd), take: buyFill(b.p) * (1 + 2*sd)}
+						_ = reason
+					}
+					continue
+				}
+				planBranch, planMul = br, mul
 			}
 			// ИИ-фильтры входа (зеркало live --ai-min-composite/--ai-min-rvol): сигнал
 			// нейросети не ведёт в позицию против нейтрального/медвежьего технофона
@@ -1618,6 +1855,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
 				atrFrac = atr / st.last
 			}
+			// Ветка контура: стоп по её плану выхода (StopATR×ATR входа).
+			if planBranch != nil && atrFrac > 0 {
+				if sd := planBranch.Exit.StopATR * atrFrac; sd > p.MinStopPct {
+					stopDist = sd
+				}
+			}
 			riskShares, _ := rk.PositionSize(b.p, stopDist, cash, equityTotal())
 			shares := riskShares
 			// Режим рынка режет размер в «волатильном» состоянии — как в движке
@@ -1625,6 +1868,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.Regime && len(st.prices) >= 30 {
 				if rg := regimeTail(st.prices); rg.SizeFactor > 0 {
 					shares = int(float64(shares) * rg.SizeFactor)
+				}
+			}
+			// Фаза 4: «смена режима» — режим бумаги теперь ≠ режим 30 баров назад →
+			// размер ×RegimeSizeScale (минимальный размер вместо порогов входа).
+			if p.RegimeSizeScale > 0 && p.RegimeSizeScale < 1 && len(st.prices) >= 60 {
+				if regimeTail(st.prices).Mode != regimeTail(st.prices[:len(st.prices)-30]).Mode {
+					shares = int(float64(shares) * p.RegimeSizeScale)
 				}
 			}
 			// Инверсия по волатильности (Composer): размер обратно пропорционален
@@ -1666,6 +1916,23 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if trial && p.AdvTrialSize > 0 && p.AdvTrialSize < 1 {
 				shares = int(float64(shares) * p.AdvTrialSize)
 			}
+			// Суженный режим дня (B1): урезанный размер по плану сессии.
+			if planMul != 1 && planMul > 0 && planMul < 1 {
+				shares = int(float64(shares) * planMul)
+			}
+			// B5 Монте-Карло при входе: P(стоп раньше тейка) по bootstrap;
+			// высокий P — кандидат не торгуется (контрфактика ведётся), иначе
+			// риск-ориентированный размер.
+			if mcOn {
+				if rej, scale := mcGate(st, planBranch, atrFrac, stopDist, true, i); rej {
+					if vmap[b.k] == nil {
+						vmap[b.k] = &vpos{entry: buyFill(b.p), long: true, stop: buyFill(b.p) * (1 - stopDist), take: buyFill(b.p) * (1 + 2*stopDist)}
+					}
+					continue
+				} else if scale > 0 && scale < 1 {
+					shares = int(float64(shares) * scale)
+				}
+			}
 			// Противофоновый вход: платим размером (×AIEarlyRelaxSize), лимит 1/день на тикер.
 			if contrarian {
 				dayKey := b.t.Format("2006-01-02")
@@ -1681,7 +1948,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				ticker: b.k, shares: shares, fill: buyFill(b.p),
 				stopDist: stopDist, atrFrac: atrFrac, score: es, barIdx: i,
 				aiScore: map[bool]float64{true: aiSig, false: 0}[aiDriven],
-				trial:   trial,
+				trial:   trial, branch: planBranch, planMul: planMul,
 			})
 		}
 		// Открытие шорта: сильная рекомендация продажи (Score<0) без позиции.
@@ -1707,6 +1974,21 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// Мин. балл входа для шорта (по модулю) — отсекаем слабые рекомендации.
 			if p.MinScore > 0 && es > -p.MinScore {
 				continue
+			}
+			// filter_by_plan для шорта (ТЗ B0/B4): ветка breakoutLow уровня prevLow.
+			var planBranch *proactive.Branch
+			planMul := 1.0
+			if pl != nil {
+				ok, reason, br, mul := pl.Filter(b.k, day, b.t, b.p, -1, aiSig)
+				if !ok {
+					if vmap[b.k] == nil {
+						sd := entryStopDistOf(st)
+						vmap[b.k] = &vpos{entry: sellFill(b.p), long: false, stop: sellFill(b.p) * (1 + sd), take: sellFill(b.p) * (1 - 2*sd)}
+						_ = reason
+					}
+					continue
+				}
+				planBranch, planMul = br, mul
 			}
 			// ИИ-фильтры шорта (зеркало лонга).
 			if aiDriven {
@@ -1813,6 +2095,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if atr := strategy.ATR(st.candles, 14); !math.IsNaN(atr) && st.last > 0 {
 				atrFrac = atr / st.last
 			}
+			// Ветка контура: стоп по её плану выхода (StopATR×ATR входа).
+			if planBranch != nil && atrFrac > 0 {
+				if sd := planBranch.Exit.StopATR * atrFrac; sd > p.MinStopPct {
+					stopDist = sd
+				}
+			}
 			riskShares, _ := rk.ShortSize(b.p, stopDist, cash, equityTotal())
 			shares := riskShares
 			if p.Regime && len(st.prices) >= 30 {
@@ -1824,6 +2112,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if p.RangeGuard && p.RangeFactor >= 0 && p.RangeFactor < 1 && len(st.prices) >= 30 {
 				if rg := regimeTail(st.prices); rg.Mode == regime.Range {
 					shares = int(float64(shares) * p.RangeFactor)
+				}
+			}
+			// Фаза 4 (шорт): «смена режима» — зеркало лонга.
+			if p.RegimeSizeScale > 0 && p.RegimeSizeScale < 1 && len(st.prices) >= 60 {
+				if regimeTail(st.prices).Mode != regimeTail(st.prices[:len(st.prices)-30]).Mode {
+					shares = int(float64(shares) * p.RegimeSizeScale)
 				}
 			}
 			// Инверсия по волатильности (Composer) для шортов — зеркально.
@@ -1862,11 +2156,26 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if trial && p.AdvTrialSize > 0 && p.AdvTrialSize < 1 {
 				shares = int(float64(shares) * p.AdvTrialSize)
 			}
+			// Суженный режим дня (B1): урезанный размер по плану сессии.
+			if planMul != 1 && planMul > 0 && planMul < 1 {
+				shares = int(float64(shares) * planMul)
+			}
+			// B5 Монте-Карло при входе (зеркало лонга).
+			if mcOn {
+				if rej, scale := mcGate(st, planBranch, atrFrac, stopDist, false, i); rej {
+					if vmap[b.k] == nil {
+						vmap[b.k] = &vpos{entry: sellFill(b.p), long: false, stop: sellFill(b.p) * (1 + stopDist), take: sellFill(b.p) * (1 - 2*stopDist)}
+					}
+					continue
+				} else if scale > 0 && scale < 1 {
+					shares = int(float64(shares) * scale)
+				}
+			}
 			pending = append(pending, pendingEntry{
 				ticker: b.k, isShort: true, shares: shares, fill: sellFill(b.p),
 				stopDist: stopDist, atrFrac: atrFrac, score: es, barIdx: i,
 				aiScore: map[bool]float64{true: aiSig, false: 0}[aiDriven],
-				trial:   trial,
+				trial:   trial, branch: planBranch, planMul: planMul,
 			})
 		}
 	}
@@ -1911,7 +2220,15 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	// числу баров всех бумаг — иначе многобумажный корзинный прогон раздувает «годы»
 	// и Calmar схлопывается в ноль.
 	rep.Calmar = calmar(p.Initial, eq, len(eqSeries)-1, maxDD)
-	return &BasketResult{Full: rep, Trades: trades, Dates: len(bars)}
+	res := &BasketResult{Full: rep, Trades: trades, Dates: len(bars)}
+	if pl != nil {
+		st := pl.Stats()
+		res.Proactive = &st
+	}
+	if debugBasketPlans != nil {
+		debugBasketPlans(pl.DebugPlans())
+	}
+	return res
 }
 
 // shortLeverageOf возвращает эффективное плечо шорта (0 или отрицательное = 1).
