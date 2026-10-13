@@ -26,8 +26,9 @@ func SMA(prices []float64, window int) float64 {
 	return sum / float64(window)
 }
 
-// RSI возвращает индекс относительной силы (Wilder, период period) по последним изменениям.
-// Диапазон 0..100. Если данных недостаточно — NaN.
+// RSI возвращает индекс относительной силы ПРОСТОЙ (не Wilder, период period) по последним
+// изменениям: средние приращений за один период, без рекурсивного сглаживания. Диапазон
+// 0..100. Если данных недостаточно — NaN. Для ряда со сглаживанием Уайлдера — RSIArr().
 func RSI(prices []float64, period int) float64 {
 	if len(prices) < period+1 || period <= 0 {
 		return math.NaN()
@@ -128,8 +129,10 @@ func TrueRange(c []Candle, idx int) float64 {
 	return m
 }
 
-// ATR возвращает средний истинный диапазон (Wilder, период period) для новых
-// данных: скользящее среднее TrueRange за последние period баров.
+// ATR возвращает средний истинный диапазон (период period) для новых данных:
+// ПРОСТАЯ средняя TrueRange за последние period баров (не сглаживание Уайлдера —
+// см. замер отклонения TestATRVsWilder, до 100% на реальных данных; формула пакета
+// задокументирована здесь, оставлена намеренно — менять только с бэктест-обоснованием).
 func ATR(c []Candle, period int) float64 {
 	n := len(c)
 	if n < period+1 || period <= 0 {
@@ -198,6 +201,11 @@ func rsiFrom(gain, loss float64) float64 {
 	return 100 - 100/(1+gain/loss)
 }
 
+// stochFlatRel — относительный допуск, ниже которого окно RSI в StochRSI считается
+// «плоским» (вырожденный %K → нейтральные 50). Должен быть много выше шума округления
+// RSI (~1e-12) и много ниже любого осмысленного диапазона RSI.
+const stochFlatRel = 1e-9
+
 // StochRSIValue возвращает значения стохастика RSI (%K и его EMA %D) для последнего
 // бара. StochRSI = (RSI - min(RSI, период k)) / (max - min) за окно k, где RSI —
 // обычный 14-периодный RSI. Возвращает %K и %D (сигнальную линию), либо NaN при
@@ -221,11 +229,18 @@ func StochRSIValue(c []Candle, k int) (kVal, dVal float64) {
 		}
 	}
 	cur := rsiSeries[n-1]
-	if hi == lo {
-		return 50, 50 // плоский RSI — нейтрально
+	// (Почти) плоский RSI — вырожденный %K: по конвенции нейтральные 50. Плоскость
+	// определяется ПО ОТНОСИТЕЛЬНОМУ допуску, а не точным hi == lo: рядом с плоским
+	// окном порядок арифметики RSI на пару ulp меняет исход точного сравнения, и %K
+	// непредсказуемо прыгает в экстремум 0/100 вместо нейтрального 50.
+	if hi-lo <= stochFlatRel*math.Max(1, math.Abs(hi)) {
+		kVal = 50
+	} else {
+		kVal = (cur - lo) / (hi - lo) * 100.0
 	}
-	kVal = (cur - lo) / (hi - lo) * 100.0
-	// %D — простое среднее %K за последние 3 бара (классика).
+	// %D — простое среднее %K за последние 3 бара (классика). Плоское окно
+	// (whi == wlo) участвует как нейтральные 50 — консистентно с %K. Раньше такие
+	// бары ПРОПУСКАЛИСЬ, и %D портился в трендах, где RSI «прижимается» к краю.
 	dSum := 0.0
 	cnt := 0
 	for i := n - 3; i < n; i++ {
@@ -247,10 +262,12 @@ func StochRSIValue(c []Candle, k int) (kVal, dVal float64) {
 				whi = v
 			}
 		}
-		if whi > wlo {
+		if whi-wlo > stochFlatRel*math.Max(1, math.Abs(whi)) {
 			dSum += (rsiSeries[i] - wlo) / (whi - wlo) * 100.0
-			cnt++
+		} else {
+			dSum += 50
 		}
+		cnt++
 	}
 	if cnt == 0 {
 		return kVal, math.NaN()

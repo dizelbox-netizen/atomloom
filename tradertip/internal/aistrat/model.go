@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,7 @@ import (
 // Модель прогнозирует вероятности трёх классов (buy/sell/hold):
 //   - два бинарных бустера: P(buy) и P(sell);
 //   - hold = 1 − P(buy) − P(sell) (нормируем);
-//   - решение по порогу DecisionThreshold (по умолчанию 0.65).
+//   - решение по порогу DecisionThreshold (по умолчанию 0.5, см. config.go).
 //
 // Борьба с дисбалансом (класс hold превалирует): undersampling hold-точек на входе
 // + авто-взвешивание классов в целевой функции (class_weights="auto").
@@ -35,8 +36,14 @@ type TradingModel struct {
 	sellBase  float64   // базовый перехват logit(mean) бустера SELL
 	cfg       ModelCfg
 	nFeatures int
-	names     []string // порядок стратегий (для согласованного порядка признаков)
-	trained   bool
+	// names — порядок стратегий для согласованного порядка признаков. Записывается из
+	// live-потока (makeRecordsWith → SetStrategyNames) и читается обучающими путями,
+	// идущими ВНЕ s.mu (trainAndValidate/Evaluate), поэтому защищён своим мьютексом
+	// (иначе формальная data race; значение детерминировано, но гоночный доступ —
+	// UB для slice header).
+	namesMu sync.RWMutex
+	names   []string
+	trained bool
 
 	// Храним последнюю оценку качества для UI.
 	LastEval *EvalResult
@@ -44,7 +51,18 @@ type TradingModel struct {
 
 // SetStrategyNames фиксирует порядок стратегий для построения признаков. Должен
 // вызываться до обучения (один и тот же порядок — и в обучении, и в прогнозе).
-func (m *TradingModel) SetStrategyNames(names []string) { m.names = names }
+func (m *TradingModel) SetStrategyNames(names []string) {
+	m.namesMu.Lock()
+	m.names = append([]string(nil), names...)
+	m.namesMu.Unlock()
+}
+
+// strategyNames — копия порядка стратегий под блокировкой.
+func (m *TradingModel) strategyNames() []string {
+	m.namesMu.RLock()
+	defer m.namesMu.RUnlock()
+	return append([]string(nil), m.names...)
+}
 
 // Prob — вероятности трёх классов.
 type Prob struct {
@@ -125,6 +143,22 @@ func BuildFeatures(cfg Config, rec BarRecord, prev *BarRecord) []float64 {
 	// GBM отличать вход «на первом падении» (нначение 1) от входа после трёх минимумов
 	// (3) — модель сама учится НЕ ловить первую впадину.
 	x = append(x, float64(rec.KnifeLows))
+	// Признаки «где сейчас цена» относительно недавнего минимума/максимума окна
+	// (см. MinGateCfg): положение в диапазоне [0..1], удаление от минимума/максимума
+	// в % и возраст минимума в барах. Модель учится рекомендовать покупку ТОЛЬКО у
+	// минимума (и продажу только у максимума) — CHMF 12.10.2026: вход 12:26 вдали от
+	// минимума 11:56 был ошибкой разметки/прогноза, которую признаки делают видимой.
+	x = append(x, rec.RangePos, rec.MinDistPct, rec.MaxDistPct, float64(rec.BarsFromMin))
+	// «Вектор развития» — много-масштабный контекст момента: возвраты на горизонтах
+	// {1,2,6,12,24,48} анализ-баров (5м/10м/30м/1ч/2ч/4ч — «ситуация 5-10-60-240 минут
+	// назад») и междневной контекст (гэп, ход от закрытий предыдущей сессии и 5 сессий
+	// назад — «день/неделю назад», положение в диапазоне сессии). Сентинел −1 старых
+	// строк («нет данных») деревья изолируют; переразметка из raw восстанавливает
+	// значения (makeRecordsWith пересчитывает признаки из OHLCV много-сессионного ряда).
+	for _, v := range rec.CtxRets {
+		x = append(x, v)
+	}
+	x = append(x, rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay)
 	_ = dim
 	return x
 }
@@ -443,15 +477,41 @@ func (m *TradingModel) subsample() float64 {
 }
 
 // samplesFor строит бинарные обучающие выборки для buy и sell с авто-весами классов.
+// forEachWithPrev — единый проход по размеченным барам в порядке (тикер, время) с
+// prev = ПРЕДЫДУЩИЙ РАЗМЕЧЕННЫЙ бар того же тикера (nil для первого). Это ОДНА семантика
+// prev для train (samplesFor), val (Evaluate/EvaluateNet) — валидационные метрики
+// считаются по тем же производным признакам, что и обучение (раньше Evaluate/EvaluateNet
+// передавали nil, и F1/precision/recall считались по ОБНУЛЁННЫМ производным, которых
+// модель в живом режиме никогда не увидела бы).
+//
+// Ограничение (зафиксировано, кандидат на решение): в live (OnTick/ProcessCandles) prev —
+// это ПЛОТНЫЙ соседний анализ-бар (кадры подряд), а в датасете хранятся только РАЗМЕЧЕННЫЕ
+// бары (разреженные, H1–H6 между ними). Производные признаки от разреженного prev имеют
+// другой масштаб, чем от плотного. Полное выравнивание потребовало бы хранения в датасете
+// плотного ряда бара — изменение формата и переобучение (не делаем без бэктест-обоснования).
+func forEachWithPrev(data []LabeledBar, fn func(lb *LabeledBar, prev *BarRecord)) {
+	if len(data) == 0 {
+		return
+	}
+	sorted := make([]LabeledBar, len(data))
+	copy(sorted, data)
+	sort.SliceStable(sorted, func(a, b int) bool {
+		if sorted[a].Ticker != sorted[b].Ticker {
+			return sorted[a].Ticker < sorted[b].Ticker
+		}
+		return sorted[a].Bar.Time.Before(sorted[b].Bar.Time)
+	})
+	prevBy := map[string]*BarRecord{}
+	for i := range sorted {
+		fn(&sorted[i], prevBy[sorted[i].Ticker])
+		br := sorted[i].BarRecord
+		prevBy[sorted[i].Ticker] = &br
+	}
+}
+
 func (m *TradingModel) samplesFor(data []LabeledBar) (buy, sell []sample) {
 	var buyPos, buyNeg, sellPos, sellNeg int
-	hist := make([]map[string]int, 0) // (не используется, но для ясности шага)
-	_ = hist
-	// Первый проход: подсчёт для весов.
-	for _, lb := range data {
-		_ = lb
-	}
-	// Считаем классы из target напрямую.
+	// Первый проход: подсчёт весов классов из target.
 	for _, lb := range data {
 		switch lb.Target {
 		case TargetBuy:
@@ -469,21 +529,10 @@ func (m *TradingModel) samplesFor(data []LabeledBar) (buy, sell []sample) {
 	wBuyNeg := weightFor(buyNeg, len(data))
 	wSellPos := weightFor(sellPos, len(data))
 	wSellNeg := weightFor(sellNeg, len(data))
-	// Признак «предыдущий бар» должен совпадать с живым прогнозом (OnTick использует
-	// предыдущий бар тикера), поэтому упорядочиваем размеченные бары по (тикер, время)
-	// и передаём предыдущий бар тикера как prev, а не пустой nil.
-	sorted := make([]LabeledBar, len(data))
-	copy(sorted, data)
-	sort.SliceStable(sorted, func(a, b int) bool {
-		if sorted[a].Ticker != sorted[b].Ticker {
-			return sorted[a].Ticker < sorted[b].Ticker
-		}
-		return sorted[a].Bar.Time.Before(sorted[b].Bar.Time)
-	})
-	prevBy := map[string]*BarRecord{}
-	for i := range sorted {
-		lb := &sorted[i]
-		x := BuildFeatures(Config{StrategyNames: m.names}, lb.BarRecord, prevBy[lb.Ticker])
+	// Признак «предыдущий бар» — та же семантика, что у валидации (forEachWithPrev);
+	// в live-prev это соседний бар, см. комментарий к forEachWithPrev про ограничение.
+	forEachWithPrev(data, func(lb *LabeledBar, prev *BarRecord) {
+		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
 		if m.nFeatures > 0 && len(x) > m.nFeatures {
 			x = x[:m.nFeatures]
 		}
@@ -497,9 +546,7 @@ func (m *TradingModel) samplesFor(data []LabeledBar) (buy, sell []sample) {
 			isSell = 1
 		}
 		sell = append(sell, sample{x: x, y: isSell, w: pickW(isSell, wSellPos, wSellNeg)})
-		br := lb.BarRecord
-		prevBy[lb.Ticker] = &br
-	}
+	})
 	return buy, sell
 }
 
@@ -554,10 +601,10 @@ func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
 	_ = m
 	// Заполняем матрицу ошибок.
 	var tpB, fpB, fnB, tpS, fpS, fnS int
-	// Храним истинные и прогнозные классы для матрицы.
-	// Прогнозные классы получаем через Predict.
-	for _, lb := range val {
-		x := BuildFeatures(Config{StrategyNames: m.names}, lb.BarRecord, nil)
+	// Прогнозные классы получаем через Predict; prev — как при обучении (forEachWithPrev),
+	// чтобы производные признаки валидации совпадали с тренировочными (а не обнулялись).
+	forEachWithPrev(val, func(lb *LabeledBar, prev *BarRecord) {
+		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
 		p := m.Predict(x)
 		pred := classOfAction(p.Action)
 		truth := lb.Target // 1/-1/0
@@ -592,7 +639,7 @@ func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
 		if pred != 1 && truth == TargetSell {
 			fnS++
 		}
-	}
+	})
 	res.PrecisionBuy = precRec(tpB, fpB)
 	res.RecallBuy = precRec(tpB, fnB)
 	res.F1Buy = f1(res.PrecisionBuy, res.RecallBuy)
@@ -613,8 +660,10 @@ func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
 func (m *TradingModel) EvaluateNet(val []LabeledBar, costPct float64) *NetEval {
 	ne := &NetEval{}
 	var bSum, sSum float64
-	for _, lb := range val {
-		x := BuildFeatures(Config{StrategyNames: m.names}, lb.BarRecord, nil)
+	// prev — как при обучении (forEachWithPrev), а не nil: иначе производные признаки
+	// net-метрики не соответствуют ни train, ни live.
+	forEachWithPrev(val, func(lb *LabeledBar, prev *BarRecord) {
+		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
 		p := m.Predict(x)
 		switch p.Action {
 		case "BUY":
@@ -638,7 +687,7 @@ func (m *TradingModel) EvaluateNet(val []LabeledBar, costPct float64) *NetEval {
 			}
 			sSum += net
 		}
-	}
+	})
 	if ne.BuyN > 0 {
 		ne.BuyNetPct = bSum / float64(ne.BuyN)
 		ne.BuyHitNet = ne.BuyHitNet / float64(ne.BuyN)

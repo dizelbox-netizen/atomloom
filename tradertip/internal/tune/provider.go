@@ -56,12 +56,21 @@ const (
 	ObsWindow      = 12 * time.Hour // окно наблюдения между изменениями
 	MinTradesObs   = 2              // мин. сделок ячейки с последнего изменения
 	RelaxAfterDays = 7              // «время жизни»: дней без ужесточения → ослабление
-	StepMinScore   = 0.05           // шаг порога композита (макс 0.30 = 6 ступеней)
-	MaxMinScoreAdd = 0.30
-	StepRVOL       = 0.10 // шаг порога RVOL (макс 0.50 = 5 ступеней)
-	MaxRVOLAdd     = 0.50
-	StepTurnMult   = 1.5 // множитель порога оборота ячейки (кап ×4.0)
-	MaxTurnMult    = 4.0
+	// RelaxForbiddenAfterDays — «время жизни» ПОЛНОГО запрета ячейки (1 день):
+	// запрет — дно лестницы, недельный TTL держал ячейку закрытой после одной
+	// плохой серии, тогда как на следующий день в тех же ячейках шел рынок
+	// (13.10.2026: ячейка «час 11, волатильность» была запрещена после стопов
+	// 12.10 — и в ней же прошла пачка лучших сделок следующего дня; CHMF
+	// заблокирован трижды, затем +3%). Ежедневная переоценка: запрет снимается,
+	// оставшиеся ступени гейтов продолжают урезать размер/частоту входов, и
+	// бандит заново поднимает запрет по свежим доказательствам.
+	RelaxForbiddenAfterDays = 1
+	StepMinScore            = 0.05 // шаг порога композита (макс 0.30 = 6 ступеней)
+	MaxMinScoreAdd          = 0.30
+	StepRVOL                = 0.10 // шаг порога RVOL (макс 0.50 = 5 ступеней)
+	MaxRVOLAdd              = 0.50
+	StepTurnMult            = 1.5 // множитель порога оборота ячейки (кап ×4.0)
+	MaxTurnMult             = 4.0
 )
 
 // EvidenceMinTrades — мораторий фазы 5 (07.10.2026): новое правило входа
@@ -1016,10 +1025,15 @@ func (p *LiveProvider) maybeAct(st *CellState, key string, nowT time.Time) bool 
 		return false
 	}
 	// Ослабление по «времени жизни»: долго без нового ужесточения — рынок
-	// сместился, отпускаем один ранг.
+	// сместился, отпускаем один ранг. Полный запрет ячейки живёт КОРОЧЕ
+	// (RelaxForbiddenAfterDays): переоценивается ежедневно, а не раз в неделю.
 	lastTighten := parseOr(st.LastTighten, time.Time{})
-	if st.tightened() && !lastTighten.IsZero() && nowT.Sub(lastTighten) > RelaxAfterDays*24*time.Hour {
-		reasonRelax := fmt.Sprintf("TTL %d дн. без ужесточения (N=%d WR=%.0f%%) — ослабление", RelaxAfterDays, st.N, 100*float64(st.Wins)/float64(st.N))
+	ttlDays := RelaxAfterDays
+	if st.Forbidden {
+		ttlDays = RelaxForbiddenAfterDays
+	}
+	if st.tightened() && !lastTighten.IsZero() && nowT.Sub(lastTighten) > time.Duration(ttlDays)*24*time.Hour {
+		reasonRelax := fmt.Sprintf("TTL %d дн. без ужесточения (N=%d WR=%.0f%%) — ослабление", ttlDays, st.N, 100*float64(st.Wins)/float64(st.N))
 		if p.mode == ModeApply {
 			p.snapshotLocked(fmt.Sprintf("перед ослаблением [%s]", key))
 			if param, old, newv, ok := p.relax(st); ok {

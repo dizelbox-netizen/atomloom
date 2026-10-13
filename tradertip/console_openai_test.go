@@ -9,6 +9,34 @@ import (
 	"testing"
 )
 
+// oaiWriter должен возвращать len(p) (контракт io.Writer), даже когда раскраска
+// (TTY) добавляет в вывод ANSI-коды и out длиннее p. Иначе io.MultiWriter с
+// oaiConsole и файлом debug.log считает n != len(p) за ErrShortWrite и НЕ
+// дописывает строку в debug.log — файл остаётся пустым на TTY (баг 09.10.2026).
+func TestOAIWriterReturnsLenPWithColor(t *testing.T) {
+	const msg = "[engine] тест\n"
+	var buf bytes.Buffer
+	w := &oaiWriter{next: &buf}
+	n, err := w.write([]byte(msg), true) // TTY-режим: раскраска включена
+	if err != nil {
+		t.Fatalf("запись: %v", err)
+	}
+	if n != len(msg) {
+		t.Fatalf("ожидали n == len(p) (%d), получили %d (причина ErrShortWrite в MultiWriter)", len(msg), n)
+	}
+	if len(buf.String()) <= len(msg) {
+		t.Fatalf("ожидали раскраску (вывод длиннее входа), получили %q", buf.String())
+	}
+
+	// Без цвета (пайп/redirect) — тот же контракт.
+	var buf2 bytes.Buffer
+	w2 := &oaiWriter{next: &buf2}
+	n2, err := w2.write([]byte(msg), false)
+	if err != nil || n2 != len(msg) {
+		t.Fatalf("без цвета: err=%v n=%d, ожидали len(p)=%d", err, n2, len(msg))
+	}
+}
+
 // console_openai_test.go — тесты oai-консоли в стиле OpenAI: dim-время в строках
 // лога, стирание активного спиннера перед строкой лога и безопасность спиннера
 // вне TTY (no-op, без паники и гонок).

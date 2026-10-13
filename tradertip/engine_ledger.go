@@ -112,6 +112,8 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.entryStops, ticker)
 				delete(e.scaled, ticker)  // старый шорт закрыт — каскадный тейк начинается заново
 				delete(e.winPeak, ticker) // и контроль прибыли не наследуется лонгом
+				delete(e.protectScaled, ticker)
+				delete(e.reentry, ticker) // разворот в лонг — прежняя метка не действует
 				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 				lp.avg, lp.qty, lp.opened = price, remain, remain
 				lp.commission = entryCommission
@@ -124,17 +126,20 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.entryStops, ticker)
 				delete(e.scaled, ticker)  // позиция закрыта — каскадный тейк начинается заново
 				delete(e.winPeak, ticker) // и контроль прибыли сбрасывается
+				delete(e.protectScaled, ticker)
 			default:
 				lp.qty = newQ // частичное покрытие: средняя открытия шорта не меняется
 			}
 		case lp.qty == 0:
 			// Открываем длинную позицию: фиксируем индикаторы входа для самообучаемой модели.
+			delete(e.reentry, ticker) // метка повторного входа исполнена — сбрасываем
 			lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 			lp.avg, lp.qty, lp.opened = price, shares, shares
 			lp.commission += commission
 			e.recordEntrySignal("long", ticker, price, t)
 		default:
 			// Усреднение длинной позиции вверх.
+			delete(e.reentry, ticker) // докупка исполнена — метка повторного входа погашена
 			newQty := lp.qty + shares
 			lp.avg = (lp.avg*float64(lp.qty) + price*float64(shares)) / float64(newQty)
 			lp.qty = newQty
@@ -226,6 +231,11 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.entryStops, ticker)
 				delete(e.scaled, ticker)
 				delete(e.winPeak, ticker)
+				delete(e.protectScaled, ticker) // scale-out защиты — для новой жизни позиции
+				// Прибыльный выход (контроль прибыли/тейк) — точка повторного входа:
+				// если цена вернётся выше, повторный вход не блокируется «боковиком»
+				// и кулдауном тикера (UWGN 13.10: grind-выход в ноль, затем +3.6%).
+				e.markReentry(ticker, price, t, reason, closed.PnL)
 			}
 		}
 	}
@@ -456,6 +466,16 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		// дня (10:00 МСК): честно «открыта когда-то в этот день», день недели входа для
 		// самообучения модели сохраняется (тот же день).
 		entryT = time.Date(t.Year(), t.Month(), t.Day(), 10, 0, 0, 0, t.Location())
+		// Инвариант «вход не позже выхода»: позиция могла быть открыта в ПРЕДЫДУЩЕЙ
+		// сессии (перенос через вечерний рез/выходные), и утренний фолбэк 10:00 того же
+		// дня ложился ПОСЛЕ закрытия (AVAN 12.10: выход 09:53, вход «10:00» — запись
+		// сделки с выходом раньше входа ломает аналитику удержания). Честный минимум —
+		// вечерняя сессия предыдущего дня (19:00 МСК): «открыта когда-то до этого»,
+		// но заведомо не позже выхода.
+		if entryT.After(t) {
+			prev := t.AddDate(0, 0, -1)
+			entryT = time.Date(prev.Year(), prev.Month(), prev.Day(), 19, 0, 0, 0, prev.Location())
+		}
 	}
 	// R-multiple (Van Tharp): измеряем исход в единицах начального риска, а не в
 	// процентах. R (в рублях) = дистанция стопа входа (доля цены) × цена входа × объём.
@@ -683,6 +703,7 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			delete(e.ledger, ticker)
 			delete(e.scaled, ticker)
 			delete(e.winPeak, ticker)
+			delete(e.protectScaled, ticker)
 		}
 	}
 	// Санитизация битой комиссии. reconcile выравнивает qty/avg по брокеру, но

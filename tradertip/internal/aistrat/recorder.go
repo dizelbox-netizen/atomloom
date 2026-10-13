@@ -46,6 +46,12 @@ type DataRecorder struct {
 	// getTickerDayData). Поля и вся механика — в daycache.go.
 	tkDayCacheMu sync.Mutex
 	tkDayCache   map[string]*tkDayCacheEntry
+
+	// sessAnchorMu/sessAnchors — кэш сессионных якорей (закрытий предыдущих сессий)
+	// для признаков «день/неделю назад» (sessionAnchors): закрытие сессии не меняется,
+	// поэтому на (тикер, день) достаточно одного tail-чтения за всё время процесса.
+	sessAnchorMu sync.Mutex
+	sessAnchors  map[string][2]float64
 }
 
 // dayCacheTTL — срок жизни кэша разобранного дня. Должен быть заметно больше времени
@@ -67,10 +73,11 @@ func NewDataRecorder(cfg Config, log func(string)) *DataRecorder {
 	}
 	return &DataRecorder{
 		cfg: cfg, log: log,
-		buf:        map[string]*strings.Builder{},
-		last:       map[string]time.Time{},
-		pend:       map[string][]BarRecord{},
-		tkDayCache: map[string]*tkDayCacheEntry{},
+		buf:         map[string]*strings.Builder{},
+		last:        map[string]time.Time{},
+		pend:        map[string][]BarRecord{},
+		tkDayCache:  map[string]*tkDayCacheEntry{},
+		sessAnchors: map[string][2]float64{},
 	}
 }
 
@@ -89,19 +96,23 @@ func (r *DataRecorder) startRecording() error {
 	// всего окна свечей заново (память-дедупликация r.last сбрасывается, файлы дня
 	// раздувались дублями ~10×), инициализируем r.last по последнему уже записанному бару
 	// сегодняшнего дня на каждый тикер. recordBar пропускает всё не новее этого времени.
+	// ВАЖНО: сид собирается в ОТДЕЛЬНУЮ карту и присваивается в r.last только после
+	// чтения — раньше строка обнуления r.last стояла ПОСЛЕ чтения и стирала сид, и каждый
+	// рестарт в течение дня дописывал всё окно свечей заново (см. raw_compact про ~10×).
+	last := map[string]time.Time{}
 	if entries, derr := os.ReadDir(filepath.Join(dir, time.Now().In(mskZone).Format("2006/01/02"))); derr == nil {
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
 				continue
 			}
 			if t, ok := dayFileLastTime(filepath.Join(dir, time.Now().In(mskZone).Format("2006/01/02"), e.Name())); ok {
-				r.last[strings.TrimSuffix(e.Name(), ".txt")] = t
+				last[strings.TrimSuffix(e.Name(), ".txt")] = t
 			}
 		}
 	}
 	r.dir = dir
 	r.buf = map[string]*strings.Builder{}
-	r.last = map[string]time.Time{}
+	r.last = last
 	r.pend = map[string][]BarRecord{}
 	r.running = true
 	r.log(fmt.Sprintf("[aistrat] запись данных на день началась (dir=%s)", r.dir))
@@ -160,16 +171,25 @@ func (r *DataRecorder) endRecording() {
 		return
 	}
 	// Дописываем отложенные бары (не удалось записать в реальном времени).
+	// Путь файла — по времени САМОГО бара (как в recordBar), а не по текущему моменту:
+	// при пересечении полуночи/длительном сбое бар не должен уехать в файл соседнего дня.
 	for t, recs := range r.pend {
-		path := r.dayPath(time.Now(), t)
-		var sb strings.Builder
+		byDay := map[string]*strings.Builder{}
 		for _, rc := range recs {
-			sb.WriteString(encodeLine(rc))
+			p := r.dayPath(rc.Bar.Time, t)
+			b, ok := byDay[p]
+			if !ok {
+				b = &strings.Builder{}
+				byDay[p] = b
+			}
+			b.WriteString(encodeLine(rc))
 		}
-		if err := r.appendLine(path, sb.String()); err != nil {
-			r.log(fmt.Sprintf("[aistrat] ERROR финальная запись %s (%d баров): %v", t, len(recs), err))
-		} else {
-			r.log(fmt.Sprintf("[aistrat] записаны отложенные бары %s (%d)", t, len(recs)))
+		for p, sb := range byDay {
+			if err := r.appendLine(p, sb.String()); err != nil {
+				r.log(fmt.Sprintf("[aistrat] ERROR финальная запись %s (%d баров): %v", t, len(recs), err))
+			} else {
+				r.log(fmt.Sprintf("[aistrat] записаны отложенные бары %s (%d)", t, len(recs)))
+			}
 		}
 	}
 	// Счётчики дня по буферу.
@@ -382,6 +402,96 @@ func dayFileLastTime(path string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// dayFileLastClose возвращает close последней полной строки файла дня (ok=false, если
+// файла нет/пуст/бит). Читает только хвост (64 КБ) — закрывающий бар append-only файла.
+func dayFileLastClose(path string) (float64, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return 0, false
+	}
+	off := int64(0)
+	if st.Size() > dayFileLastTimeTail {
+		off = st.Size() - dayFileLastTimeTail
+	}
+	buf := make([]byte, st.Size()-off)
+	if _, err := f.ReadAt(buf, off); err != nil {
+		return 0, false
+	}
+	data := buf
+	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
+		data = data[:i]
+	} else {
+		return 0, false // нет завершённой строки
+	}
+	ln := ""
+	if j := bytes.LastIndexByte(data, '\n'); j >= 0 {
+		ln = string(data[j+1:])
+	} else {
+		ln = string(data)
+	}
+	ln = strings.TrimSpace(ln)
+	if ln == "" {
+		return 0, false
+	}
+	parts := strings.Split(ln, "\t")
+	if len(parts) < 5 {
+		return 0, false
+	}
+	c := atof(parts[4])
+	if c <= 0 {
+		return 0, false
+	}
+	return c, true
+}
+
+// sessAnchorScanBack — сколько календарных дней назад максимально ищем 5-ю сессию
+// (праздники/выходные: 5 торговых сессий могут занять до ~10 календарных дней).
+const sessAnchorScanBack = 20
+
+// sessionAnchors — сессионные якоря признаков «день/неделю назад»: prevClose —
+// закрытие последней сессии ПЕРЕД day, weekClose — закрытие 5-й сессии назад
+// (торговых, по наличию сырого файла). Закрытие сессии не меняется — результат
+// кэшируется по (тикер, день) на всё время процесса. Нет архива — нули.
+func (r *DataRecorder) sessionAnchors(ticker string, day time.Time) (prevClose, weekClose float64) {
+	day = day.In(mskZone)
+	key := ticker + "|" + day.Format("2006-01-02")
+	r.sessAnchorMu.Lock()
+	if a, ok := r.sessAnchors[key]; ok {
+		r.sessAnchorMu.Unlock()
+		return a[0], a[1]
+	}
+	r.sessAnchorMu.Unlock()
+
+	var found []float64 // закрытия предыдущих торговых сессий, по убыванию свежести
+	for i := 1; i <= sessAnchorScanBack && len(found) < 5; i++ {
+		d := day.In(mskZone).AddDate(0, 0, -i)
+		// Путь строится от корня хранилища (cfg.BaseDir()/raw), а не от r.dir: якоря
+		// нужны и ДО startRecording (стартовая сверка/переобучение из архива).
+		p := filepath.Join(r.cfg.BaseDir(), "raw", d.Format("2006"), d.Format("01"), d.Format("02"), ticker+".txt")
+		if c, ok := dayFileLastClose(p); ok {
+			found = append(found, c)
+		}
+	}
+	if len(found) > 0 {
+		prevClose = found[0]
+	}
+	if len(found) >= 5 {
+		weekClose = found[4]
+	}
+	r.sessAnchorMu.Lock()
+	if len(r.sessAnchors) > 8192 {
+		r.sessAnchors = map[string][2]float64{}
+	}
+	r.sessAnchors[key] = [2]float64{prevClose, weekClose}
+	r.sessAnchorMu.Unlock()
+	return prevClose, weekClose
+}
+
 // ---- Сериализация строки бара (TSV) ----
 
 // encodeLine собирает TSV-строку бара: time|o|h|l|c|v|ind0,..,ind13|strat:огнеспinейр.
@@ -404,7 +514,17 @@ func encodeLine(rec BarRecord) string {
 	}
 	// Признак «падающего ножа» (число нисходящих минимумов окна) — отдельная таб-колонка,
 	// чтобы переразметка/переобучение с диска сохраняли его (старые файлы без колонки → 0).
-	fmt.Fprintf(&sb, "\t%d\n", rec.KnifeLows)
+	fmt.Fprintf(&sb, "\t%d", rec.KnifeLows)
+	// Признаки «где сейчас цена» относительно экстремума окна — те же четыре колонки
+	// признаков (RangePos/MinDistPct/MaxDistPct/BarsFromMin), что подаёт модель: старые
+	// файлы без колонок декодируются в −1 («нет данных», гейт и деревья молчат).
+	fmt.Fprintf(&sb, "\t%.4f\t%.4f\t%.4f\t%d", rec.RangePos, rec.MinDistPct, rec.MaxDistPct, rec.BarsFromMin)
+	// «Вектор развития» (много-горизонтные возвраты + междневной контекст) — ещё 10
+	// колонок (6×CtxRets, GapPct, RetDayPct, RetWeekPct, PosDay): переобучение/разметка
+	// с диска сохраняют контекст, старые файлы без колонок декодируются в −1.
+	fmt.Fprintf(&sb, "\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\n",
+		rec.CtxRets[0], rec.CtxRets[1], rec.CtxRets[2], rec.CtxRets[3], rec.CtxRets[4], rec.CtxRets[5],
+		rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay)
 	return sb.String()
 }
 
@@ -466,6 +586,35 @@ func decodeLineCore(ticker, line string, withStrats bool) (BarRecord, bool) {
 	// Колонка числа минимумов («падающего ножа»): старые файлы без неё → 0 (мягкая совместимость).
 	if len(parts) > 8 {
 		rec.KnifeLows = int(atof(parts[8]))
+	}
+	// Колонки «где сейчас цена» (RangePos/MinDistPct/MaxDistPct/BarsFromMin): старые
+	// файлы без них → −1 («нет данных» — гейт минимума и деревья их не путают с «цена
+	// у дна», которое честное 0).
+	if len(parts) > 11 {
+		rec.RangePos = atof(parts[9])
+		rec.MinDistPct = atof(parts[10])
+		rec.MaxDistPct = atof(parts[11])
+		if len(parts) > 12 {
+			rec.BarsFromMin = int(atof(parts[12]))
+		}
+	} else {
+		rec.RangePos, rec.MinDistPct, rec.MaxDistPct = -1, -1, -1
+	}
+	// Колонки «вектор развития» (6×CtxRets + GapPct/RetDayPct/RetWeekPct/PosDay):
+	// старые файлы без них → −1 («нет данных», деревья изолируют ветку неизвестности).
+	if len(parts) > 22 {
+		for i := 0; i < 6; i++ {
+			rec.CtxRets[i] = atof(parts[13+i])
+		}
+		rec.GapPct = atof(parts[19])
+		rec.RetDayPct = atof(parts[20])
+		rec.RetWeekPct = atof(parts[21])
+		rec.PosDay = atof(parts[22])
+	} else {
+		for i := range rec.CtxRets {
+			rec.CtxRets[i] = -1
+		}
+		rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay = -1, -1, -1, -1
 	}
 	if rec.Bar.Close <= 0 || len(rec.Ind) == 0 {
 		return BarRecord{}, false

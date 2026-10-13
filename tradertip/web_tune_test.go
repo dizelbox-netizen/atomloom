@@ -58,6 +58,14 @@ func TestAutoTunePageAndState(t *testing.T) {
 		}
 	}
 
+	// Табличная переработка (13.10.2026): инструменты — таблица со статус-ячейками,
+	// грид/чек — таблицы параметров «найдено vs применено».
+	for _, want := range []string{"toolStEnrich", "toolStMine", "toolStRollback", "gridBestParams", "checkParams", "gridApplyStatus"} {
+		if !strings.Contains(body.String(), want) {
+			t.Fatalf("на странице нет %q", want)
+		}
+	}
+
 	resp2, err := http.Get(srv.URL + "/api/tune/state")
 	if err != nil {
 		t.Fatal(err)
@@ -277,5 +285,28 @@ func TestGridFlagArgs(t *testing.T) {
 	}
 	if strings.Contains(args, "--takeprofit") || strings.Contains(args, "--momentum-gate") {
 		t.Fatalf("лишние флаги для неизменившихся осей: %q", args)
+	}
+}
+
+// TestAutoTuneJSReadsLowercaseAPI — ассет auto_tune.js читает поля ответов
+// /api/tune/state и /api/tune/journal в том регистре, в котором их отдаёт
+// сервер (tuneStateRow/JournalEntry — lowercase-теги). Раньше JS читал
+// PascalCase (r.Key/e.Ts/p.N) — блоки «Активные политики» и «Журнал
+// изменений» рендерились пустыми, хотя данные приходили.
+func TestAutoTuneJSReadsLowercaseAPI(t *testing.T) {
+	body, err := assetsFS.ReadFile("webui/assets/auto_tune.js")
+	if err != nil {
+		t.Fatalf("ассет auto_tune.js: %v", err)
+	}
+	js := string(body)
+	for _, want := range []string{"r.key, r.policy", "p.minScoreSteps", "p.forbidden", "p.lastChange", "e.ts", "e.status", "e.cell"} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("в auto_tune.js нет чтения поля %q — блоки политик/журнала будут пустыми", want)
+		}
+	}
+	for _, stale := range []string{"r.Key", "r.Policy", "e.Ts", "e.Status", "e.Param", "e.Cell"} {
+		if strings.Contains(js, stale) {
+			t.Fatalf("в auto_tune.js осталось чтение несуществующего поля %q (API отдаёт lowercase)", stale)
+		}
 	}
 }

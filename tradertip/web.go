@@ -450,6 +450,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/tune/replay", d.apiTuneReplayHandler)
 	mux.HandleFunc("/api/tune/night", d.apiTuneNightHandler)
 	mux.HandleFunc("/api/tune/meta", d.apiTuneMetaHandler)
+	mux.HandleFunc("/api/tune/branchmine", d.apiTuneBranchMineHandler)
 	mux.HandleFunc("/api/tune/journal", d.apiTuneJournalHandler)
 	// Фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go).
 	mux.HandleFunc("/api/tune/grid", d.apiTuneGridStartHandler)

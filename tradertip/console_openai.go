@@ -58,6 +58,12 @@ type oaiWriter struct {
 }
 
 func (w *oaiWriter) Write(p []byte) (int, error) {
+	return w.write(p, console.Colors())
+}
+
+// write — тело Write с явным признаком раскраски (для тестов: TTY-режим, в котором
+// ANSI-коды меняют длину выводимых байт, воспроизводится явно).
+func (w *oaiWriter) write(p []byte, color bool) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	oaiMu.Lock()
@@ -71,10 +77,19 @@ func (w *oaiWriter) Write(p []byte) (int, error) {
 	// Семантическая раскраска тела строки (как в TUI) — только на TTY; в пайп/
 	// файл идёт плоский текст, машинно-читаемый.
 	out := string(p)
-	if console.Colors() {
+	if color {
 		out = oaiColorize(out)
 	}
-	return w.next.Write([]byte(out))
+	if n, err := w.next.Write([]byte(out)); err != nil {
+		return 0, err
+	} else if n != len(out) {
+		return 0, io.ErrShortWrite
+	}
+	// Контракт io.Writer: возвращаем число ПРИНЯТЫХ байт из p (весь p принят), а не
+	// размер записанного out — тот содержит ANSI-коды раскраски и отличен от len(p).
+	// Иначе io.MultiWriter(oaiConsole, файл debug.log) на TTY получал n != len(p),
+	// считал ErrShortWrite и НЕ дописывал строку в debug.log (файл оставался пустым).
+	return len(p), nil
 }
 
 // oaiColorize раскрашивает каждую непустую строку блока семантически.

@@ -62,7 +62,7 @@ func TestPathModelLearnsIntradayReversal(t *testing.T) {
 	}
 	todayPath := bucketLogPath(sp, todayCloses, todayMins)
 	anchor := todayMins[curIdx] / step
-	tv := pathFeatVec(todayPath, anchor, sp.nb, step)
+	tv := pathFeatVec(todayPath, anchor, sp.nb, step, todayCtxFeat(sp, todayCloses))
 	if tv == nil {
 		t.Fatal("вектор признаков текущей точки не собрался")
 	}

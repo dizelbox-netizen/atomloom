@@ -224,6 +224,10 @@ func (e *Engine) activeProtect(ticker string) *PendingOrder {
 }
 
 // placeProtect выставляет защитную лимитную продажу позиции по цене входа + ProtectPct.
+// При ProtectScale<1 (scale-out, --protect-scale) защита закрывает только долю позиции
+// (округлённую к лоту, минимум один лот) — остаток «едет» по обычной механике движка
+// (трейлинг-стоп, контроль прибыли, вечерняя фиксация): сильный ход после первого тейка
+// продолжается (AFLT/NLMK/MAGN 13.10: после тейка +1.8% цена дала ещё +1.9…+0.3%).
 // Используется прямой вызов place (не propose): это защитный выход и ставка не ждёт
 // ручного подтверждения даже в ручном режиме входов.
 func (e *Engine) placeProtect(ticker string, avg float64) {
@@ -236,20 +240,42 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 	if target <= 0 {
 		return
 	}
+	scaleOut := e.cfg.ProtectScale > 0 && e.cfg.ProtectScale < 1
 	e.mu.Lock()
 	var shares int
 	if lp := e.ledger[ticker]; lp != nil && lp.qty > 0 {
 		shares = lp.qty
 	}
+	// Scale-out: вторую защиту для этой жизни позиции НЕ ставим — остаток позиции
+	// уже ведёт обычная механика (повторная защита «докупила» бы остаток в тейк,
+	// что возвращает прежнее поведение целиком).
+	if scaleOut && e.protectScaled[ticker] {
+		e.mu.Unlock()
+		return
+	}
 	e.mu.Unlock()
 	if shares <= 0 {
 		return
 	}
-	if lot := e.br.Lot(ticker); lot > 1 {
+	lot := e.br.Lot(ticker)
+	if lot > 1 {
 		shares = (shares / lot) * lot
 	}
 	if shares <= 0 {
 		return
+	}
+	if scaleOut {
+		want := int(float64(shares)*e.cfg.ProtectScale/float64(lot)) * lot
+		if want >= shares {
+			want = shares // доля ≥ позиции — закрываем всё
+		}
+		if want < lot {
+			want = lot // меньше лота защита бессмысленна — берём один лот
+		}
+		if want > shares {
+			want = shares
+		}
+		shares = want
 	}
 	// Жёсткий анти-дубль: если по тикеру уже стоит АКТИВНАЯ защитная лимитная продажа на
 	// объём, покрывающий текущую позицию, — вторую НЕ выставляем ни при каких условиях.
@@ -313,6 +339,14 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 	e.mu.Unlock()
 	if err := e.place(context.Background(), a, ref); err != nil {
 		log.Printf("[engine] защитная продажа %s: %v", ticker, err)
+		return
+	}
+	// Scale-out: после успешной постановки частичной защиты остаток позиции
+	// остаётся на обычной механике — вторую защиту не ставим (до закрытия позиции).
+	if scaleOut {
+		e.mu.Lock()
+		e.protectScaled[ticker] = true
+		e.mu.Unlock()
 	}
 }
 

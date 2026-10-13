@@ -467,6 +467,9 @@ type gridState struct {
 	ApplyFlags string `json:"applyFlags,omitempty"`
 	// AppliedFor — время закрепления, если ЭТОТ отчёт (по BuiltAt) уже закреплён.
 	AppliedFor string `json:"appliedFor,omitempty"`
+	// Base — текущая применённая база (флаги + самонастройка) для таблицы
+	// «Параметр | найдено | сейчас» — чем найденная комбинация отличается.
+	Base *gridCombo `json:"base,omitempty"`
 }
 
 // gridJob — фоновое задание грида (одно на дашборд).

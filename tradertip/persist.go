@@ -174,10 +174,13 @@ type engineStateJSON struct {
 	ShortStops map[string]float64       `json:"shortStops,omitempty"`
 	EntryStops map[string]float64       `json:"entryStops,omitempty"`
 	Scaled     []string                 `json:"scaled,omitempty"`
-	WinPeak    map[string]float64       `json:"winPeak,omitempty"`
-	LastTrade  map[string]time.Time     `json:"lastTrade,omitempty"`
-	LastLoss   map[string]time.Time     `json:"lastLoss,omitempty"`
-	Adaptive   *adaptiveStateJSON       `json:"adaptive,omitempty"`
+	// ProtectScaled — scale-out защиты поставлен (ProtectScale<1), остаток позиции
+	// ведёт обычная механика. Переживает рестарт, как Scaled.
+	ProtectScaled []string             `json:"protectScaled,omitempty"`
+	WinPeak       map[string]float64   `json:"winPeak,omitempty"`
+	LastTrade     map[string]time.Time `json:"lastTrade,omitempty"`
+	LastLoss      map[string]time.Time `json:"lastLoss,omitempty"`
+	Adaptive      *adaptiveStateJSON   `json:"adaptive,omitempty"`
 	// Рабочие заявки («в работе»/«частично исполнена») переживают рестарт вместе
 	// с признаком Protect: иначе защитная продажа после рестарта подбиралась
 	// синхронизацией с брокера как ОБЫЧНАЯ продажа, числилась «покрывающей

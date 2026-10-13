@@ -39,10 +39,12 @@
   }
 
   // chartSVG — линия цены за торговый день на временнóй оси (10:00–00:00):
-  // реальные бары — синяя линия, прогноз ИИ на оставшуюся часть сессии — жёлтая.
-  function chartSVG(bars, points, forecast, ticker, dayStr, forecast2) {
+  // реальные бары — синяя линия, прогноз ИИ на оставшуюся часть сессии — жёлтая,
+  // прогноз ИИ2 — розовая пунктирная, консенсус «ИИ+ИИ2» — циановая сплошная.
+  function chartSVG(bars, points, forecast, ticker, dayStr, forecast2, forecast3, divergence) {
     if (!bars || bars.length < 2) return `<div class="muted">Нет данных за этот день.</div>`;
     forecast2 = forecast2 || [];
+    forecast3 = forecast3 || [];
     const W = 900, H = 320;
     const OPEN = 10 * 60, CLOSE = 24 * 60; // ось дня: от открытия 10:00 до 00:00 (полночь)
     const clampMs = m => Math.max(OPEN, Math.min(CLOSE, m));
@@ -54,6 +56,9 @@
     // Конус (lo/hi) в шкалу НЕ входит: бывает шире хода в разы — шкала стянулась
     // бы в горизонтальную полосу. Полоса рисуется с обрезкой по краям шкалы.
     (forecast2 || []).forEach(f => grow(f.price));
+    // Консенсус — выпуклая комбинация двух линий, в их шкалу попадает сам; grow на
+    // случай крайних весов/интерполяции не мешает.
+    (forecast3 || []).forEach(f => grow(f.price));
     if (maxC - minC < 1e-9) maxC = minC + 1;
     const pad = (maxC - minC) * 0.12; minC -= pad; maxC += pad;
     const y = v => H - 30 - (v - minC) / (maxC - minC) * (H - 60);
@@ -87,6 +92,17 @@
         if (fc2Lo.length) { fc2Lo.unshift(lr); fc2Hi.unshift(lr); }
       }
     }
+    // Консенсус «ИИ + ИИ2»: циановая сплошная линия от последнего реального бара.
+    // Точки чужого дня (за полночь) выбрасываем — как у розовой линии.
+    const fc3raw = (forecast3 || []);
+    const fc3day = fc3raw.length ? (fc3raw[0].time || '').slice(0, 10) : '';
+    const fc3Pts = fc3raw
+      .filter(f => (f.time || '').slice(0, 10) === fc3day && toMin(f.time) <= CLOSE)
+      .map(f => ({ m: toMin(f.time), v: f.price }));
+    if (real.length && fc3Pts.length) {
+      const lr = real[real.length - 1];
+      if (fc3Pts[0].m !== lr.m) fc3Pts.unshift(lr);
+    }
     const pts = o => " " + o.map(p => x(p.m).toFixed(1) + "," + y(p.v).toFixed(1)).join(" ");
 
     let s = `<svg viewBox="0 0 ${W} ${H}" style="background:#0e1116;border-radius:8px;max-width:100%;height:auto">`;
@@ -95,7 +111,8 @@
        `<tspan fill="#4da3ff">реальная цена</tspan> → <tspan fill="#ffd54f">прогноз ИИ</tspan> · ` +
        `<tspan fill="#2ecc71">вход</tspan> → <tspan fill="#e74c3c">выход</tspan> · ` +
        `<tspan fill="#ff9800">продажа</tspan> (точки разметки)` +
-       (fc2Pts.length ? ` · <tspan fill="#ff5ec7">прогноз ИИ2</tspan>` : ``) + `</text>`;
+       (fc2Pts.length ? ` · <tspan fill="#ff5ec7">прогноз ИИ2</tspan>` : ``) +
+       (fc3Pts.length ? ` · <tspan fill="#4dd0e1">консенсус</tspan>` + (divergence ? ` (расх. ${Number(divergence).toFixed(2)}%)` : ``) : ``) + `</text>`;
     // Ось X — время по ВСЕЙ сессии 10:00–00:00 (график сразу за весь торговый день).
     const xTicks = 6;
     for (let i = 0; i <= xTicks; i++) {
@@ -131,6 +148,11 @@
     }
     if (fc2Pts.length >= 1) {
       s += `<polyline points="${pts(fc2Pts)}" fill="none" stroke="#ff5ec7" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.9"/>`;
+    }
+    // Консенсус «ИИ + ИИ2» — циановая сплошная линия (агрегат двух прогнозов; рисуем
+    // под жёлтой и розовой, чтобы исходные линии оставались читаемыми).
+    if (fc3Pts.length >= 1) {
+      s += `<polyline points="${pts(fc3Pts)}" fill="none" stroke="#4dd0e1" stroke-width="1.8" opacity="0.85"/>`;
     }
     // Реальная цена — синяя линия.
     s += `<polyline points="${pts(real)}" fill="none" stroke="#4da3ff" stroke-width="1.5"/>`;
@@ -247,6 +269,7 @@
     opts = opts || {};
     const showOsc = opts.osc !== false;
     const forecast2 = opts.forecast2 || []; // путь прогноза ИИ2 (python-ансамбль) — розовая линия
+    const forecast3 = opts.forecast3 || []; // консенсус «ИИ + ИИ2» — циановая линия
     const OCS = showOsc ? ['RSI14', 'MACD-hist', 'Stoch14', 'MFI14'] : [];
     // Высота ценовой области. С осцилляторами — 300 (4 панели ниже), без них — весь
     // график отдаём цене/прогнозу: итоговая высота SVG (TITLE+PRICE_H=20+540=560) точно
@@ -347,6 +370,40 @@
       }
     }
     fore2Obj.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
+    // Консенсус «ИИ + ИИ2» (циановая линия): сервер отдаёт его уже привязанным к тому
+    // же якорю, что и розовый путь (на странице — точке at; на главной — последнему
+    // бару), поэтому реплей идентичен реплею fc2: форма от первой точки переносится на
+    // якорь (сдвиг нулевой — идемпотентно). Вне перекрытия двух моделей консенсуса нет.
+    const fc3 = (forecast3 || []);
+    const fore3Obj = [];
+    if (fc3.length && opts.atMin != null) {
+      let anchor3 = null;
+      for (let i = 0; i < ser.length; i++) { if (ser[i][0] <= X(opts.atMin) + 0.5) anchor3 = ser[i]; else break; }
+      if (anchor3 && fc3[0].price > 0) {
+        const t0 = Date.parse(fc3[0].time);
+        for (const f of fc3) {
+          const off = (Date.parse(f.time) - t0) / 60000;
+          if (!isFinite(off)) continue;
+          const m3 = opts.atMin + off;
+          if (m3 > CLOSE) break;
+          fore3Obj.push({ x: X(m3), v: anchor3[1] * (f.price / fc3[0].price) });
+        }
+        if (fore3Obj.length) fore3Obj.unshift({ x: X(opts.atMin), v: anchor3[1] });
+      }
+    } else if (fc3.length) {
+      let prevM3 = -1;
+      for (const f of fc3) {
+        const m3 = toMin(f.time);
+        if (m3 > CLOSE || (prevM3 >= 0 && m3 < prevM3)) break;
+        prevM3 = m3;
+        fore3Obj.push({ x: X(m3), v: f.price });
+      }
+      if (fore3Obj.length && ser.length) {
+        let lr3 = ser[0];
+        for (let i = 1; i < ser.length; i++) { if (ser[i][0] <= fore3Obj[0].x) lr3 = ser[i]; else break; }
+        if (Math.abs(fore3Obj[0].x - lr3[0]) > 0.5) fore3Obj.unshift({ x: lr3[0], v: lr3[1] });
+      }
+    }
     // Конус неопределённости (fore2Lo/Hi) в шкалу цены НЕ входит: конус бывает
     // шире дневного хода в разы — иначе шкала растягивается до «горизонтальной
     // полосы» (02.10). Полоса рисуется с обрезкой по краям шкалы (clamp ниже).
@@ -374,14 +431,17 @@
     });
     const yTop = TITLE + PRICE_H + GAP;
 
-    // Создаём SVG один раз на (элемент,тикер); дальше — только обновление path-атрибутов.
-    // Если же кэшированный SVG был удалён из элемента (например loadDay чистит chartBox
-    // заглушкой «загрузка…» перед перерисовкой по другой ДАТЕ — при том же тикере), его
-    // нужно пересоздать: !el.contains(mc.svg) как раз ловит «осиротевший» SVG и заставляет
-    // график обновиться, а не рисовать в отсоединённый элемент (баг: смена даты — пустой
-    // график, смена акции — работает, т.к. тикер другой и SVG пересоздаётся).
+    // Создаём SVG один раз на (элемент,тикер,дата); дальше — только обновление
+    // path-атрибутов. Критерий пересоздания — смена ТИКЕРА или ДАТЫ (mc.day !== day)
+    // либо осиротевший SVG (!el.contains). Смена даты обязана перерисовать график
+    // целиком: заголовок с днём пишется только при создании SVG, а пути — при каждом
+    // вызове, поэтому после наступления нового дня без пересоздания заголовок (и старые
+    // маркеры/конусы) оставались бы за прошлую дату — «график за вчера, хотя день уже
+    // новый» (блок «Рынок · подготовка заявок»). dayLabel меняется ровно тогда, когда
+    // сервер начал отдавать бары нового дня (фолбэк DayShown снимается), — пересоздание
+    // срабатывает один раз на смену дня, без «моргания» внутри дня.
     let mc = el._mc;
-    if (!mc || mc.ticker !== ticker || !el.contains(mc.svg)) {
+    if (!mc || mc.day !== day || mc.ticker !== ticker || !el.contains(mc.svg)) {
       el.innerHTML = '';
       el.style.position = 'relative';
       const svg = document.createElementNS(NS, 'svg');
@@ -397,13 +457,14 @@
         if (cls) t.setAttribute('class', cls);
         return t;
       };
-      mc = { ticker: ticker, svg: svg, W: W, XMIN: XMIN, XW: XW, OPEN: OPEN, CLOSE: CLOSE,
+      mc = { ticker: ticker, day: day, svg: svg, W: W, XMIN: XMIN, XW: XW, OPEN: OPEN, CLOSE: CLOSE,
              TITLE: TITLE, PRICE_H: PRICE_H, H: H, yTop: yTop,
              price: poly(pl(), '#4da3ff', 1.5), sma: poly(pl(), '#ff9800', 1.1),
              ema: poly(pl(), '#2ecc71', 1.1), fore: poly(pl(), '#ffd54f', 1.6),
              foreBand: (() => { const p = document.createElementNS(NS, 'polygon'); p.setAttribute('fill', '#ffd54f'); p.setAttribute('fill-opacity', '0.07'); p.setAttribute('stroke', 'none'); return p; })(),
              fore2: (() => { const p = poly(pl(), '#ff5ec7', 1.5); p.setAttribute('stroke-dasharray', '5,4'); return p; })(),
              fore2Band: (() => { const p = document.createElementNS(NS, 'polygon'); p.setAttribute('fill', '#ff5ec7'); p.setAttribute('fill-opacity', '0.09'); p.setAttribute('stroke', 'none'); return p; })(),
+             fore3: poly(pl(), '#4dd0e1', 1.8),
              osc: {}, yLabel: [], hGrid: [], guide: null, dot: null, tip: null,
              markers: document.createElementNS(NS, 'g') };
       // Заголовок.
@@ -495,6 +556,7 @@
       svg.appendChild(mc.sma);
       svg.appendChild(mc.ema);
       svg.appendChild(mc.foreBand);
+      svg.appendChild(mc.fore3); // консенсус — под розовой и жёлтой линиями
       svg.appendChild(mc.fore2Band);
       svg.appendChild(mc.fore2);
       svg.appendChild(mc.fore);
@@ -538,6 +600,11 @@
     }
     mc.fore2.setAttribute('points', fore2Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
     mc.fore2.setAttribute('visibility', fore2Obj.length ? 'visible' : 'hidden');
+    // Консенсус «ИИ + ИИ2» — циановая линия (атрибуты обновляются на месте, как у прочих).
+    if (mc.fore3) {
+      mc.fore3.setAttribute('points', fore3Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
+      mc.fore3.setAttribute('visibility', fore3Obj.length ? 'visible' : 'hidden');
+    }
     // Конус неопределённости: полигон между верхней (прямой ход) и нижней
     // (обратный порядок) границами, ОБРЕЗАННЫЙ по шкале цены (конус вне шкалы
     // не растягивает её — рисуем до края). Прячется, если конуса нет (старый прогноз).

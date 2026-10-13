@@ -34,6 +34,8 @@ import (
 
 	"context"
 	"strings"
+	"tradertip/internal/aistrat"
+	"tradertip/internal/proactive"
 	"tradertip/internal/trades"
 	"tradertip/internal/tune"
 	"tradertip/internal/tunehist"
@@ -389,6 +391,41 @@ func (d *dashboard) apiTuneMetaHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// apiTuneBranchMineHandler — POST /api/tune/branchmine: майнинг правил ведения
+// позиции по ветвям (ведение по ветвям, 13.10.2026). Синхронный инструмент:
+// минутки уже на диске, секунды. Отчёт — в data/tune/branch-manage.json
+// (страница /proactive читает его при запросе) и в toolOutput.
+func (d *dashboard) apiTuneBranchMineHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	all, err := tune.LoadEnriched(d.tuneDataDir)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("ведение по ветвям: %v (сначала «Обогатить историю»)", err), http.StatusConflict)
+		return
+	}
+	tickers := make([]string, 0, 32)
+	seen := map[string]bool{}
+	for _, t := range all {
+		if !seen[t.Ticker] {
+			seen[t.Ticker] = true
+			tickers = append(tickers, t.Ticker)
+		}
+	}
+	sort.Strings(tickers)
+	bars := map[string][]aistrat.Bar{}
+	for _, tk := range tickers {
+		bars[tk] = parseRawMinutes(tk, 32)
+	}
+	rep, text := proactive.MineBranches(30, all, bars)
+	if err := saveBranchManage(d.tuneDataDir, rep); err != nil {
+		log.Printf("[branch-mine] отчёт не сохранён: %v", err)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]string{"text": text})
+}
+
 // apiTuneJournalHandler — GET /api/tune/journal?limit=N: записи журнала.
 func (d *dashboard) apiTuneJournalHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
@@ -435,6 +472,14 @@ func (d *dashboard) apiTuneGridStateHandler(w http.ResponseWriter, r *http.Reque
 		if last := loadGridLiveReport(d.tuneDataDir); last != nil {
 			last.Running = false
 			st = *last
+		}
+	}
+	// Текущая база (флаги + закреплённая база самонастройки + глобальная линия
+	// контура) — для таблицы «Параметр | найдено | сейчас» на странице: видно,
+	// чем найденная комбинация отличается от применённой, без второй прогона.
+	if st.Best != nil {
+		if base, _ := d.currentTuneCombo(); base.MinScore > 0 {
+			st.Base = &base
 		}
 	}
 	// «Закреплять нечего»: лучший конфиг не сильнее базы и применимых ячеек нет

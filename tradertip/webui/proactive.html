@@ -160,6 +160,35 @@
     </div>
   </div>
 
+  <!-- ═══ Ведение по ветвям: майнинг правил ═══ -->
+  <div class="card mb-4" id="sec-branch">
+    <div class="card-header"><i class="bi bi-diagram-3 me-1"></i>Ведение по ветвям — майнинг правил
+      <span class="small theme-muted fw-normal ms-2">(не предсказываем ветку — измеряем из истории, в каких состояниях позиции выход был бы лучше держания; запустить: /auto-tune → «Ведение по ветвям» или CLI --branch-mine=30)</span></div>
+    <div class="card-body">
+      <div class="small mb-2" id="branchMeta">—</div>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-2">
+          <thead class="small theme-muted">
+            <tr><th style="min-width:220px">Правило</th><th>Суть</th><th class="text-end">N</th><th class="text-end">Разница</th><th style="min-width:210px">Walk-forward</th><th>Вердикт</th></tr>
+          </thead>
+          <tbody id="branchBody"><tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr></tbody>
+        </table>
+      </div>
+      <details>
+        <summary class="small theme-muted">Состояния позиции (полная таблица: P/L × откат от пика × время × всплеск)</summary>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm align-middle mb-0">
+            <thead class="small theme-muted">
+              <tr><th>Состояние позиции</th><th class="text-end">N</th><th class="text-end">Средняя разница</th><th class="text-end">Медиана</th><th class="text-end">Выход лучше, %</th></tr>
+            </thead>
+            <tbody id="branchBuckets"><tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr></tbody>
+          </table>
+        </div>
+      </details>
+      <div class="small theme-muted mt-2" id="branchNote"></div>
+    </div>
+  </div>
+
   <!-- ═══ Реестр веток ═══ -->
   <div class="card mb-4" id="sec-reg">
     <div class="card-header"><i class="bi bi-journal-text me-1"></i>Реестр веток
@@ -366,11 +395,50 @@ function renderState(st) {
   }
 }
 
+// ── Ведение по ветвям: майнинг правил ──
+function renderBranch(st) {
+  const br = st.branch;
+  if (!br) {
+    $id("branchMeta").innerHTML = '<span class="theme-muted">Майнинг ещё не запускался. Запустите на /auto-tune («Ведение по ветвям») или CLI: <code>--branch-mine=30</code>.</span>';
+    return;
+  }
+  $id("branchMeta").innerHTML = `Отчёт от <b>${esc(br.builtAt)}</b> · сделок с минутками: <b>${num(br.trades)}</b>` +
+    (br.skipped ? ` · пропущено без данных: ${num(br.skipped)}` : "") +
+    ` · точек решения: <b>${num(br.points || 0)}</b> · глубина ${num(br.days)} дн.`;
+  $id("branchBody").innerHTML = (br.rules || []).map((r) => {
+    const winOk = (r.windows || []).filter((w) => w.ok).length;
+    const wins = (r.windows || []).map((w) =>
+      `<span class="${w.ok ? "text-success" : "text-danger"}" title="N=${w.n}">${w.label} ${w.avgDiff >= 0 ? "+" : ""}${w.avgDiff.toFixed(2)}%</span>`).join(" · ");
+    const diffCls = r.kind === "exit" ? (r.avgDiff < 0 ? "text-success" : "text-danger") : (r.avgDiff > 0 ? "text-success" : "text-danger");
+    const verdict = (r.verdict || "").indexOf("подтверждено") === 0
+      ? `<span class="badge text-bg-success">${esc(r.verdict)}</span>`
+      : `<span class="theme-muted">${esc(r.verdict)}</span>`;
+    return `<tr>
+      <td class="fw-semibold small">${esc(r.name)}<div class="small theme-muted fw-normal">${r.kind === "exit" ? "правило выхода" : "правило держания"}</div></td>
+      <td class="small">${esc(r.desc)}</td>
+      <td class="text-end">${num(r.n)}</td>
+      <td class="text-end fw-semibold ${diffCls}">${r.avgDiff >= 0 ? "+" : ""}${r.avgDiff.toFixed(2)}%</td>
+      <td class="small">${winOk}/3 окон<br><span class="theme-muted">${wins}</span></td>
+      <td class="small">${verdict}</td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+  $id("branchBuckets").innerHTML = (br.buckets || []).map((b) => `<tr>
+    <td class="small">${esc(b.key)}</td>
+    <td class="text-end">${num(b.n)}</td>
+    <td class="text-end ${b.avgDiff < 0 ? "text-success" : "text-danger"}">${b.avgDiff >= 0 ? "+" : ""}${b.avgDiff.toFixed(2)}%</td>
+    <td class="text-end">${b.median >= 0 ? "+" : ""}${b.median.toFixed(2)}%</td>
+    <td class="text-end">${num(b.n ? Math.round(100 * b.wins / b.n) : 0)}%</td>
+  </tr>`).join("") || '<tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr>';
+  $id("branchNote").innerHTML = (br.note || []).map((n) => `<div>${esc(n)}</div>`).join("");
+}
+
 async function refresh() {
   try {
     const r = await fetch("/api/proactive/state", {cache: "no-store"});
     if (!r.ok) throw new Error("HTTP " + r.status);
-    renderState(await r.json());
+    const st = await r.json();
+    renderState(st);
+    renderBranch(st);
   } catch (e) {
     $id("hdrStatus").textContent = "ошибка: " + e.message;
   }

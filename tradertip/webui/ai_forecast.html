@@ -116,10 +116,11 @@ function draw(d){
     box.innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">Нет данных за этот день (на точку ${esc(d&&d.at||"")}).</div>`;
     return;
   }
-  // atMin — точка ползунка (минуты суток МСК): розовый ИИ2-путь перерисовывается вместе
-  // с ползунком (показывается только «хвост» последнего прогона питона после точки at).
+  // atMin — точка ползунка (минуты суток МСК): розовый ИИ2-путь и циановый консенсус
+  // перерисовываются вместе с ползунком (сервер отдаёт их уже привязанными к at —
+  // клиентский реплей формы идемпотентен).
   marketChart(box, $("#ticker").value, $("#day").value, d.bars, d.indN, d.forecast, d.plan, [],
-    {osc:false, forecast2: d.forecast2, atMin: d.at ? minuteOf(d.at) : null});
+    {osc:false, forecast2: d.forecast2, forecast3: d.forecast3, atMin: d.at ? minuteOf(d.at) : null});
 }
 
 let dayMaxMin = 10*60; // правая граница ползунка (последний реальный бар дня)

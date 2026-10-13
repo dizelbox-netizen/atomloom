@@ -137,6 +137,9 @@ type Recommendation struct {
 	Source      string    `json:"source"`  // "ai-strategy"
 	Trained     bool      `json:"trained"` // модель уже обучена (иначе режим «сбор данных»)
 	Probs       Prob      `json:"probs"`   // P(buy/sell/hold)
+	// VetoReason — причина гашения рекомендации гейтом «покупка только у минимума»
+	// (applyMinGate); пусто — рекомендация прошла без вето.
+	VetoReason string `json:"veto_reason,omitempty"`
 }
 
 // NewAIStrategy создаёт ИИ-стратегию под конфигурацию.
@@ -366,6 +369,112 @@ func windowKnifeLows(win []strategy.Candle) int {
 	return descendingMinima(lows)
 }
 
+// ctxRetHorizons — горизонты «вектора развития» в барах анализа (5м): 5м, 10м, 30м,
+// 1ч, 2ч, 4ч назад от текущего бара. Индексы CtxRets (12.10.2026 — признаки много-
+// масштабного контекста: ситуация не только «в моменте», но и минут/часы назад).
+var ctxRetHorizons = [6]int{1, 2, 6, 12, 24, 48}
+
+// dayKeyOf — календарный день бара (МСК) одним числом ГГГГММДД.
+func dayKeyOf(t time.Time) int {
+	t = t.In(mskZone)
+	return t.Year()*10000 + int(t.Month())*100 + t.Day()
+}
+
+// ctxState — состояние сессии при построении «вектора развития» по ряду баров
+// (ctxFillBar): календарный день (МСК), открытие/экстремумы сессии на текущий
+// момент и сессионные якоря (закрытия предыдущих сессий из сырого архива).
+type ctxState struct {
+	dayKey               int
+	open, lo, hi         float64
+	prevClose, weekClose float64
+}
+
+// ctxFillBar — «вектор развития» бара i ряда series (по возрастанию времени,
+// много-сессионного): возвраты на горизонтах ctxRetHorizons (каузально — только
+// предыдущие бары ряда, включая предыдущие сессии), гэп открытия сессии к закрытию
+// предыдущей (GapPct), ходы от закрытия предыдущей сессии («день назад», RetDayPct)
+// и 5-й сессии назад («неделю назад», RetWeekPct) и положение закрытия в диапазоне
+// текущей сессии (PosDay). st — состояние ряда (пустое перед первым баром).
+func (s *AIStrategy) ctxFillBar(ticker string, st *ctxState, series []Bar, i int) (rets [6]float64, gap, retDay, retWeek, posDay float64) {
+	posDay = 0.5
+	bar := series[i]
+	c := bar.Close
+	if c <= 0 {
+		return
+	}
+	dk := dayKeyOf(bar.Time)
+	if dk != st.dayKey {
+		st.dayKey = dk
+		st.open, st.lo, st.hi = bar.Open, bar.Low, bar.High
+		st.prevClose, st.weekClose = s.rec.sessionAnchors(ticker, bar.Time)
+	} else {
+		if bar.Low > 0 && (st.lo == 0 || bar.Low < st.lo) {
+			st.lo = bar.Low
+		}
+		if bar.High > st.hi {
+			st.hi = bar.High
+		}
+	}
+	for k, h := range ctxRetHorizons {
+		if j := i - h; j >= 0 && series[j].Close > 0 {
+			rets[k] = (c/series[j].Close - 1) * 100
+		}
+	}
+	if st.prevClose > 0 {
+		if st.open > 0 {
+			gap = (st.open/st.prevClose - 1) * 100
+		}
+		retDay = (c/st.prevClose - 1) * 100
+	}
+	if st.weekClose > 0 {
+		retWeek = (c/st.weekClose - 1) * 100
+	}
+	if st.lo > 0 && st.hi > st.lo {
+		posDay = (c - st.lo) / (st.hi - st.lo)
+	}
+	return
+}
+
+// windowRangePos — «где сейчас цена» относительно недавнего экстремума (признаки
+// MinGate и основа гейта «покупка только у минимума»): по последним n барам окна
+// возвращает положение закрытия последнего бара в диапазоне [minLow..maxHigh]
+// (0 = на минимуме окна, 1 = на максимуме, при вырожденном диапазоне 0.5),
+// удаление закрытия от минимума окна в % и от максимума окна в %, а также сколько
+// баров назад был минимум (0 — минимум на последнем баре окна).
+func windowRangePos(win []strategy.Candle, n int) (pos, minDistPct, maxDistPct float64, barsFromMin int) {
+	pos, barsFromMin = 0.5, 0
+	if n <= 0 {
+		n = 12
+	}
+	if len(win) == 0 {
+		return
+	}
+	if len(win) > n {
+		win = win[len(win)-n:]
+	}
+	lo, hi := win[0].Low, win[0].High
+	loAt := 0
+	for i, c := range win {
+		if c.Low < lo {
+			lo, loAt = c.Low, i
+		}
+		if c.High > hi {
+			hi = c.High
+		}
+	}
+	close := win[len(win)-1].Close
+	if close <= 0 || lo <= 0 || hi <= 0 {
+		return 0.5, 0, 0, 0
+	}
+	if hi > lo {
+		pos = (close - lo) / (hi - lo)
+	}
+	minDistPct = (close/lo - 1) * 100
+	maxDistPct = (hi/close - 1) * 100
+	barsFromMin = len(win) - 1 - loAt
+	return
+}
+
 // makeRecords — общая начинка buildRecords/analyze: индикаторы + стратегии по каждому
 // бару окна (по скользящему окну warmup) → BarRecord. Синхронизирует порядок имён
 // стратегий модели с фактическим набором (защита от рассинхрона).
@@ -383,6 +492,7 @@ func (s *AIStrategy) makeRecordsWith(ticker string, bars []Bar, set *strategy.Se
 	s.mdl.SetStrategyNames(set.Names())
 	const warmup = 120
 	out := make([]BarRecord, 0, len(bars))
+	var st ctxState // состояние сессии для «вектора развития» (много-сессионный ряд)
 	for i := range bars {
 		start := i + 1 - warmup
 		if start < 0 {
@@ -398,10 +508,62 @@ func (s *AIStrategy) makeRecordsWith(ticker string, bars []Bar, set *strategy.Se
 		for _, r := range res {
 			strats = append(strats, StrategyOut{Name: r.Name, Signal: string(r.Signal), Score: r.Score, Fired: r.Fired})
 		}
-		out = append(out, BarRecord{Ticker: ticker, Bar: bars[i], Ind: ind, IndN: indicatorOrder(),
-			Strats: strats, KnifeLows: windowKnifeLows(win)})
+		rp, md, xd, bm := windowRangePos(win, s.cfg.MinGate.WindowBars)
+		rec := BarRecord{Ticker: ticker, Bar: bars[i], Ind: ind, IndN: indicatorOrder(),
+			Strats: strats, KnifeLows: windowKnifeLows(win),
+			RangePos: rp, MinDistPct: md, MaxDistPct: xd, BarsFromMin: bm}
+		// «Вектор развития»: много-горизонтные возвраты и междневной контекст сессии
+		// (каузально по ходу ряда — в т.ч. через границу дня, если ряд много-сессионный).
+		rec.CtxRets, rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay = s.ctxFillBar(ticker, &st, bars, i)
+		out = append(out, rec)
 	}
 	return out
+}
+
+// minGateBlocks — чистое правило гейта «покупка только у минимума» для одного бара:
+// BUY блокируется, если закрытие УШЛО от минимума окна (MinDistPct) дальше допуска
+// maxAboveMinPct% — «цена на пике от предыдущего минимума» — ИЛИ закрылось в верхней
+// части диапазона окна (RangePos > maxRangePos). Отсутствие данных (0 — начало окна,
+// −1 — старые строки датасета без колонок) гейт пропускает: нет данных — нет вето.
+func minGateBlocks(rec BarRecord, maxAboveMinPct, maxRangePos float64) bool {
+	if maxAboveMinPct > 0 && rec.MinDistPct > maxAboveMinPct {
+		return true
+	}
+	if maxRangePos > 0 && maxRangePos < 1 && rec.RangePos > maxRangePos {
+		return true
+	}
+	return false
+}
+
+// applyMinGate — гейт «покупка только у минимума» (и зеркально «продажа только у
+// максимума») на выходе модели: рекомендация гасится в HOLD, если цена не у
+// экстремума окна. Так live-рекомендация совпадает с разметкой (BUY ставится только
+// в локальных минимумах — pairCandidates/pivotLabel): обученная модель может ошибочно
+// дать BUY вдали от дна (CHMF 12.10.2026: BUY в 12:26 при минимуме 11:56 — покупка
+// вершины отскока +0.3% вместо входа в минимум), и гейт такие входы не пропускает.
+// Второе возвращаемое — причина вето для UI (пусто — рекомендация не гасилась).
+func (s *AIStrategy) applyMinGate(rec BarRecord, pred Prediction) (Prediction, string) {
+	g := s.cfg.MinGate
+	if !g.Enabled || pred.Action == "HOLD" {
+		return pred, ""
+	}
+	hold := func(why string) (Prediction, string) {
+		pred.Action = "HOLD"
+		pred.ActionProb = pred.Probs.Hold
+		return pred, why
+	}
+	switch pred.Action {
+	case "BUY":
+		if minGateBlocks(rec, g.MaxAboveMinPct, g.MaxRangePos) {
+			return hold(fmt.Sprintf("мин-гейт: цена вдали от минимума окна (откл. %.2f%%, пол. %.2f)", rec.MinDistPct, rec.RangePos))
+		}
+	case "SELL":
+		if g.SellMirror && (g.MaxAboveMinPct > 0 && rec.MaxDistPct > g.MaxAboveMinPct ||
+			g.MaxRangePos > 0 && g.MaxRangePos < 1 && rec.RangePos < 1-g.MaxRangePos) {
+			return hold(fmt.Sprintf("мин-гейт: цена вдали от максимума окна (до верш. %.2f%%, пол. %.2f)", rec.MaxDistPct, rec.RangePos))
+		}
+	}
+	return pred, ""
 }
 
 // recommendFrom строит реально-временную рекомендацию по готовому анализ-бару
@@ -411,14 +573,14 @@ func (s *AIStrategy) recommendFrom(rec BarRecord) *Recommendation {
 	prev := s.last[rec.Ticker]
 	s.last[rec.Ticker] = &rec
 	x := BuildFeatures(s.cfg, rec, prev)
-	pred := s.mdl.Predict(x)
+	pred, veto := s.applyMinGate(rec, s.mdl.Predict(x))
 	// Ориентиры цены целевой/стоп по правилам разметки (Блок 2).
 	target, stop := s.priceTargets(rec, pred.Action)
 	recM := Recommendation{
 		Ticker: rec.Ticker, Time: rec.Bar.Time, Action: pred.Action,
 		Confidence: pred.ActionProb, Price: rec.Bar.Close,
 		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
-		Trained: s.mdl.Trained(), Probs: pred.Probs,
+		Trained: s.mdl.Trained(), Probs: pred.Probs, VetoReason: veto,
 	}
 	// recs читаются прогнозом (ForecastAt — якорь гладкого прогноза) под forecastMu.RLock,
 	// поэтому запись держим под forecastMu.Lock (кратко, уже под s.mu).
@@ -431,9 +593,11 @@ func (s *AIStrategy) recommendFrom(rec BarRecord) *Recommendation {
 
 // FeatureDim — размерность вектора признаков (должна совпадать между обучением,
 // предсказанием и сохранённой моделью): 14 индикаторов + N стратегий + 6 OHLCV/
-// размах + 3 производных + 1 (KnifeLows — число минимумов «падающего ножа»).
+// размах + 3 производных + 1 (KnifeLows) + 4 (RangePos/MinDistPct/MaxDistPct/
+// BarsFromMin — «где сейчас цена») + 10 («вектор развития»: 6 возвратов на горизонтах
+// 5м..4ч + гэп + ход от «день назад» + ход от «неделю назад» + положение в сессии).
 func FeatureDim(cfg Config) int {
-	return indicatorCount() + len(cfg.StrategyNames) + 6 + 3 + 1
+	return indicatorCount() + len(cfg.StrategyNames) + 6 + 3 + 1 + 4 + 10
 }
 
 // Model возвращает внутреннюю модель (для UI и валидации).
@@ -550,6 +714,7 @@ func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, s
 	if ind == nil {
 		return nil // недостаточно истории для индикаторов
 	}
+	rp, md, xd, bm := windowRangePos(candles, s.cfg.MinGate.WindowBars)
 	rec := BarRecord{
 		Ticker:    ticker,
 		Bar:       bar,
@@ -557,6 +722,17 @@ func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, s
 		IndN:      indicatorOrder(),
 		Strats:    strats,
 		KnifeLows: windowKnifeLows(candles),
+		RangePos:  rp, MinDistPct: md, MaxDistPct: xd, BarsFromMin: bm,
+	}
+	// «Вектор развития» — много-горизонтные возвраты по окну свечей. Междневные якоря
+	// (GapPct/RetDayPct/RetWeekPct) в этом legacy-пути не считаются (свечи набора без
+	// времени) — сентинел −1 «нет данных»; живой путь рекомендаций — ProcessCandles →
+	// makeRecordsWith, где контекст считается полностью по много-сессионному ряду.
+	rec.GapPct, rec.RetDayPct, rec.RetWeekPct = -1, -1, -1
+	for k, h := range ctxRetHorizons {
+		if j := len(candles) - 1 - h; j >= 0 && candles[j].Close > 0 && bar.Close > 0 {
+			rec.CtxRets[k] = (bar.Close/candles[j].Close - 1) * 100
+		}
 	}
 
 	s.mu.Lock()
@@ -564,14 +740,14 @@ func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, s
 	s.last[ticker] = &rec
 	x := BuildFeatures(s.cfg, rec, prev)
 	s.rec.recordBar(rec) // Блок 1 (неблокирующе — в память)
-	pred := s.mdl.Predict(x)
+	pred, veto := s.applyMinGate(rec, s.mdl.Predict(x))
 	// Ориентиры цены целевой/стоп по правилам разметки (Блок 2).
 	target, stop := s.priceTargets(rec, pred.Action)
 	recM := Recommendation{
 		Ticker: ticker, Time: rec.Bar.Time, Action: pred.Action,
 		Confidence: pred.ActionProb, Price: rec.Bar.Close,
 		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
-		Trained: s.mdl.Trained(), Probs: pred.Probs,
+		Trained: s.mdl.Trained(), Probs: pred.Probs, VetoReason: veto,
 	}
 	// recs читаются прогнозом под forecastMu.RLock — запись под forecastMu.Lock (см. выше).
 	s.forecastMu.Lock()
@@ -635,8 +811,9 @@ func (s *AIStrategy) CloseDay(day time.Time) {
 	s.rec.endRecording() // Блок 1: сброс буфера на диск
 
 	// Размечаем день по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным из сырых
-	// баров сбора (1м): точки входа ищем на 5-м шаге (горизонт 12 баров = 1 час).
-	labeled := s.labelDay(s.dayData(day))
+	// баров сбора (1м): точки входа ищем на 5-м шаге (горизонт 12 баров = 1 час),
+	// признаки — по много-сессионному ряду (прогрев предыдущими сессиями).
+	labeled := s.labelDay(day, s.dayData(day))
 	s.dataset = append(s.dataset, labeled...)
 	s.dataset = s.trimWindow(s.dataset, day)
 	if err := s.anl.AppendToDataset(labeled); err != nil {
@@ -690,12 +867,16 @@ func (s *AIStrategy) dayData(day time.Time) []BarRecord {
 }
 
 // trimWindow оставляет в dataset только последние RetrainWindowDays торговых дней
-// (считаем по календарной дате бара).
+// (считаем по календарной дате бара). Раньше здесь стояло второе условие
+// `lb.Bar.Time.Day() == today.Day()` (равенство ЧИСЛА месяца) — оно удерживало бары
+// ЛЮБОГО месяца с тем же числом, что у сегодня (напр. все «8-е» числа всех месяцев),
+// навсегда втаскивая старые бары сверх окна в обучение и раздувая датасет. Сегодняшний
+// день и так новее cutoff — дополнительное условие не нужно.
 func (s *AIStrategy) trimWindow(ds []LabeledBar, today time.Time) []LabeledBar {
 	cutoff := today.AddDate(0, 0, -s.cfg.Model.RetrainWindowDays)
 	out := ds[:0]
 	for _, lb := range ds {
-		if lb.Bar.Time.After(cutoff) || lb.Bar.Time.Day() == today.Day() {
+		if lb.Bar.Time.After(cutoff) {
 			out = append(out, lb)
 		}
 	}
@@ -821,12 +1002,38 @@ func (s *AIStrategy) DayBars(day time.Time, ticker string) []BarRecord {
 	return data
 }
 
-// labelDay размечает день по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным
-// агрегацией сырых баров сбора дня (1м). Именно здесь «точки входа определяются на
-// 5 минутах», хотя сбор идёт каждую минуту. Сырые бары группируются по тикеру,
-// каждый превращается в анализ-бары (нимже окно прогревов), затем DayAnalyzer
-// размечает BUY/SELL.
-func (s *AIStrategy) labelDay(dayBars []BarRecord) []LabeledBar {
+// labelCtxSessions — сколько предыдущих торговых сессий сырья подмешивать перед
+// днём разметки: прогрев индикаторов и «вектора развития» через границу дня —
+// возвраты на 2ч/4ч (24/48 анализ-баров) у утренних баров берутся из предыдущей
+// сессии, как в live-рекомендации (окно сбора покрывает прошлый день).
+const labelCtxSessions = 2
+
+// ctxSessionsRaw — бары сбора предыдущих торговых сессий тикера из сырого архива
+// (для прогрева признаков при разметке дня; праздники/выходные пропускаются).
+func (s *AIStrategy) ctxSessionsRaw(ticker string, day time.Time) []Bar {
+	var out []Bar
+	found := 0
+	for i := 1; i <= 14 && found < labelCtxSessions; i++ {
+		bars := s.rec.getTickerDayData(day.AddDate(0, 0, -i), ticker)
+		if len(bars) == 0 {
+			continue
+		}
+		found++
+		for _, r := range bars {
+			out = append(out, r.Bar)
+		}
+	}
+	return out
+}
+
+// labelDay размечает день day по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным
+// агрегацией сырых баров сбора (1м) С КОНТЕКСТОМ предыдущих сессий (labelCtxSessions):
+// индикаторы, стратегии и «вектор развития» (возвраты 2ч/4ч, ход от закрытия
+// предыдущей сессии) у утренних баров дня считаются по междневному ряду — так же,
+// как в live-рекомендации. Размечаются ТОЛЬКО бары самого дня (контекстные сессии —
+// только прогрев: они размечены в свои дни, повторная разметка задваивала датасет).
+func (s *AIStrategy) labelDay(day time.Time, dayBars []BarRecord) []LabeledBar {
+	dayKey := dayKeyOf(day)
 	byT := map[string][]Bar{}
 	var order []string
 	for _, r := range dayBars {
@@ -837,8 +1044,16 @@ func (s *AIStrategy) labelDay(dayBars []BarRecord) []LabeledBar {
 	}
 	var out []LabeledBar
 	for _, t := range order {
-		recs := s.analyze(t, byT[t])
-		out = append(out, s.anl.LabelBars(recs)...)
+		// Контекстные сессии (прогрев) + день разметки — единый ряд для анализа.
+		merged := append(s.ctxSessionsRaw(t, day), byT[t]...)
+		recs := s.analyze(t, merged)
+		dayRecs := make([]BarRecord, 0, len(recs))
+		for _, r := range recs {
+			if dayKeyOf(r.Bar.Time) == dayKey {
+				dayRecs = append(dayRecs, r)
+			}
+		}
+		out = append(out, s.anl.LabelBars(dayRecs)...)
 	}
 	return out
 }
@@ -978,6 +1193,65 @@ func attachExits(recs []BarRecord, labeled []LabeledBar, n int, minProfitPct flo
 //     labeled/<год>/<мес>/<день>/<ticker>.txt (подкаталогами, как у raw).
 //
 // Возвращает число размеченных точек.
+// WriteRawBackfill — запись 1-м баров сбора в raw-архив (индикаторы + выходы
+// стратегий), БЕЗ разметки и датасета: чистое накопление сырья для ИИ-модула и
+// ИИ-прогноза (decodeLine/getDayData смогут переобучиться и прогнать forecast по
+// этим файлам). Это ровно первая половина BackfillTicker.
+//
+// skipThroughDay (YYYY-MM-DD, "" — пропускать нечего) — дни не строго ПOСЛЕ этой
+// даты не перезаписываются, КРОМЕ самого свежего дня ряда: при докачке горячий
+// хвост уже записан с полной предысторией окна, а у первого бара холодного ряда
+// окна индикаторов нет — пересчёт испортил бы архив. Самый свежий день перезаписы-
+// вается всегда (это либо закрытый день докачки, либо сегодняшний — его бары
+// обновляются свежими данными MOEX).
+func (s *AIStrategy) WriteRawBackfill(ticker string, candles []Bar, skipThroughDay string) int {
+	if len(candles) == 0 {
+		return 0
+	}
+	collection := s.buildRecords(ticker, candles)
+	rawDir, _ := s.cfg.Dir("raw")
+	if rawDir == "" {
+		return 0
+	}
+	byDay := map[string][]BarRecord{}
+	var dayKeys []string
+	for _, r := range collection {
+		key := r.Bar.Time.Format("2006-01-02")
+		if _, ok := byDay[key]; !ok {
+			dayKeys = append(dayKeys, key)
+		}
+		byDay[key] = append(byDay[key], r)
+	}
+	lastKey := dayKeys[0]
+	for _, k := range dayKeys[1:] {
+		if k > lastKey {
+			lastKey = k
+		}
+	}
+	total := 0
+	for _, key := range dayKeys {
+		if key == lastKey {
+			// самый свежий день всегда пишем (см. выше)
+		} else if skipThroughDay != "" && key <= skipThroughDay {
+			continue
+		}
+		day, _ := time.Parse("2006-01-02", key)
+		path := filepath.Join(rawDir, day.Format("2006"), day.Format("01"), day.Format("02"), ticker+".txt")
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		var sb strings.Builder
+		for _, r := range byDay[key] {
+			sb.WriteString(encodeLine(r))
+		}
+		if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+			s.log(fmt.Sprintf("[aistrat] write raw %s %s: %v", ticker, key, err))
+			continue
+		}
+		total += len(byDay[key])
+	}
+	s.log(fmt.Sprintf("[aistrat] write raw %s: баров=%d, дней=%d (skip <= %s)", ticker, total, len(dayKeys), skipThroughDay))
+	return total
+}
+
 func (s *AIStrategy) BackfillTicker(ticker string, candles []Bar) int {
 	if len(candles) == 0 {
 		return 0
@@ -1113,14 +1387,15 @@ type LabelAllAndRetrainResult struct {
 // с нуля без дубликатов: все дни из raw → анализ-бары (cfg.AnalysisIntervalMin) →
 // разметка BUY/SELL → labeled/ подкаталогами → обучение + нет-оценка.
 //
-// Потокобезопасность: держит s.mu, поэтому блокирует живой цикл на время операции
-// (это ручное действие по требованию). Память ограничена: raw читается и размечается
+// Потокобезопасность: НЕ держит s.mu на время операции — разметка и обучение идут
+// ВНЕ блокировки (на копии модели), живой цикл не останавливается. s.mdl/s.dataset
+// подменяются коротким Lock (как RetrainFromDiskOffLock). До этого полная переразметка
+// (десятки ГБ, 10 лет поминутки) держала s.mu десятки минут и вешала торговый цикл
+// до срабатывания watchdog'а (11.10.2026). Память ограничена: raw читается и размечается
 // ПОСТОЯННО по одному дню (иначе весь raw, десятки ГБ, упал бы в память разом — OOM /
 // signal: killed); в памяти держится только окно обучения RetrainWindowDays.
 func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 	res := LabelAllAndRetrainResult{}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	rawDir, err := s.cfg.Dir("raw")
 	if err != nil {
@@ -1231,7 +1506,7 @@ func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 		if len(recs) == 0 {
 			continue
 		}
-		labeled := s.labelDay(recs)
+		labeled := s.labelDay(df.date, recs)
 		res.Points += len(labeled)
 		if len(labeled) == 0 {
 			continue
@@ -1252,11 +1527,37 @@ func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 		s.log("[aistrat] WARN переразметка: пусто, " + res.Error)
 		return res
 	}
-	s.dataset = trainSet
-	nTr, nVal, eval, net := s.TrainBackfillNet(0.3)
-	res.Train, res.Val, res.Eval, res.Net = nTr, nVal, eval, net
+	// Обучающее окно (как TrainBackfill): обрезаем trainSet до RetrainWindowDays и
+	// делим train/val (latest — уже вычисленная максимальная дата последнего дня raw).
+	// Разметка и обучение идут БЕЗ s.mu; модель — локальная копия.
+	ds := s.trimWindow(trainSet, latest)
+	train, val := s.splitVal(ds, latest)
+	if len(train) > 0 {
+		// Имена стратегий текущей модели (краткий RLock — порядок match-н набору,
+		// как в RetrainFromDiskOffLock).
+		s.mu.RLock()
+		names := append([]string(nil), s.mdl.names...)
+		s.mu.RUnlock()
+		newMdl := NewTradingModel(s.cfg.Model, FeatureDim(s.cfg))
+		newMdl.SetStrategyNames(names)
+		if err := newMdl.train(train, true); err != nil {
+			s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
+			res.Error = "обучение: " + err.Error()
+			return res
+		}
+		if len(val) > 0 {
+			res.Eval = newMdl.Evaluate(val)
+			res.Net = newMdl.EvaluateNet(val, 0.3)
+		}
+		// Подмена модели и датасета под блокировкой — читатели увидят их атомарно.
+		s.mu.Lock()
+		s.mdl = newMdl
+		s.dataset = ds
+		s.mu.Unlock()
+	}
+	res.Train, res.Val = len(train), len(val)
 	s.log(fmt.Sprintf("[aistrat] принудительная переразметка: точек=%d за %d дней, train=%d val=%d",
-		res.Points, res.Days, nTr, nVal))
+		res.Points, res.Days, res.Train, res.Val))
 	return res
 }
 

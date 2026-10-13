@@ -115,6 +115,9 @@ type proactiveStateResp struct {
 	CfgFile  bool               `json:"cfgFile"` // есть переопределения в proactive.json
 	AB       *proactiveABReport `json:"ab,omitempty"`
 	Registry *proactiveRegistry `json:"registry,omitempty"`
+	// Branch — отчёт майнинга правил ведения позиции по ветвям
+	// (data/tune/branch-manage.json; nil — майнинг ещё не запускался).
+	Branch *proactive.BranchMinReport `json:"branch,omitempty"`
 }
 
 // apiProactiveStateHandler — GET /api/proactive/state.
@@ -125,15 +128,17 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 	resp.Live = proactiveLiveState{
 		Connected: false,
 		Note: "Контур выключен в live: движок не вызывает proactive.Controller.Filter " +
-			"(интеграции в decide()/Cycle нет — вердикт замера 06.10.2026 «СТОП»: " +
-			"преимущество A/B — редукция риска, а не отбор). Включение — только после " +
-			"появления селективного правила с преимуществом на 2+ walk-forward окнах " +
-			"(и потребует интеграции Controller в движок).",
+			"(интеграции в decide()/Cycle нет). Вердикт последнего A/B-замера (см. ниже): " +
+			"гейт формально пройден, но преимущество — редукция риска (троттлинг), а не отбор: " +
+			"контрфактика отклонённых лучше разрешённых, полноразмерных входов нет. Включение — " +
+			"только после появления селективного правила с преимуществом на 2+ walk-forward " +
+			"окнах (и потребует интеграции Controller в движок).",
 	}
 	dir := d.proactiveDataDirOr()
 	resp.Cfg, resp.CfgFile = proactiveCfgForPage(dir)
 	resp.AB = loadProactiveABReport(dir)
 	resp.Registry = loadProactiveRegistry(filepath.Join(dir, "proactive", "branches.jsonl"))
+	resp.Branch = loadBranchManage(dir)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 

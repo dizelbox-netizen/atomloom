@@ -103,23 +103,28 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 	ticker := r.URL.Query().Get("ticker")
 	dayStr := r.URL.Query().Get("day")
 	if dayStr == "" {
-		dayStr = time.Now().Format("2006-01-02")
+		// «Сегодня» — по ТОРГОВОМУ МСК-дню, а не по локальной таймзоне процесса: график
+		// нового дня перерисовывается сразу после МСК-полуночи, а не ждёт смены локальной
+		// даты (иначе блок «Рынок · подготовка заявок» сутки показывает вчерашний день).
+		dayStr = time.Now().In(risk.MSK).Format("2006-01-02")
 	}
 	day, _ := time.Parse("2006-01-02", dayStr)
 	resp := struct {
-		Enabled         bool                     `json:"enabled"`
-		Info            aistrat.ModelInfo        `json:"info"`
-		Recommendations []aistrat.Recommendation `json:"recommendations"`
-		Stocks          []Stock                  `json:"stocks"`                   // весь рабочий список акций, по которым идёт торговля
-		AvailableDays   []string                 `json:"available_days,omitempty"` // даты с сырыми данными по выбранной акции
-		Bars            []aistrat.BarRecord      `json:"bars,omitempty"`           // все бары дня по тикеру (для линии цены)
-		Points          []aistrat.LabeledBar     `json:"points,omitempty"`         // размеченные BUY/SELL точки
-		Forecast        []aistrat.ForecastPoint  `json:"forecast,omitempty"`       // прогноз цены на оставшуюся часть сессии (жёлтая линия)
-		Forecast2       []AI2Point               `json:"forecast2,omitempty"`      // прогноз ИИ2 (python-ансамбль, розовая линия)
-		AI2Rec          *AI2Rec                  `json:"ai2,omitempty"`            // направление/уверенность ИИ2
-		TickerAI        aiTickerConsensus        `json:"tickerAI,omitempty"`       // сводный ИИ по выбранной акции (все нейросети)
-		Day             string                   `json:"day"`
-		Ticker          string                   `json:"ticker"`
+		Enabled            bool                     `json:"enabled"`
+		Info               aistrat.ModelInfo        `json:"info"`
+		Recommendations    []aistrat.Recommendation `json:"recommendations"`
+		Stocks             []Stock                  `json:"stocks"`                       // весь рабочий список акций, по которым идёт торговля
+		AvailableDays      []string                 `json:"available_days,omitempty"`     // даты с сырыми данными по выбранной акции
+		Bars               []aistrat.BarRecord      `json:"bars,omitempty"`               // все бары дня по тикеру (для линии цены)
+		Points             []aistrat.LabeledBar     `json:"points,omitempty"`             // размеченные BUY/SELL точки
+		Forecast           []aistrat.ForecastPoint  `json:"forecast,omitempty"`           // прогноз цены на оставшуюся часть сессии (жёлтая линия)
+		Forecast2          []AI2Point               `json:"forecast2,omitempty"`          // прогноз ИИ2 (python-ансамбль, розовая линия)
+		Forecast3          []AI2Point               `json:"forecast3,omitempty"`          // консенсус «ИИ + ИИ2» (циановая линия)
+		ForecastDivergence float64                  `json:"forecastDivergence,omitempty"` // среднее расхождение моделей, п.п.
+		AI2Rec             *AI2Rec                  `json:"ai2,omitempty"`                // направление/уверенность ИИ2
+		TickerAI           aiTickerConsensus        `json:"tickerAI,omitempty"`           // сводный ИИ по выбранной акции (все нейросети)
+		Day                string                   `json:"day"`
+		Ticker             string                   `json:"ticker"`
 	}{
 		Enabled:         true,
 		Info:            d.ai.Info(),
@@ -146,6 +151,11 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 				resp.Forecast2 = rebaseAI2Forecast(r.Forecast, last.Bar.Close, last.Bar.Time)
 			} else {
 				resp.Forecast2 = r.Forecast
+			}
+			// Консенсусная линия «ИИ + ИИ2» (третья, циановая) + метрика расхождения.
+			if c := forecastConsensus(resp.Forecast, resp.Forecast2); c != nil {
+				resp.Forecast3 = c.Points
+				resp.ForecastDivergence = c.DivergencePct
 			}
 		}
 	}
@@ -383,7 +393,13 @@ type aiTickerForecast struct {
 	// Forecast2 — путь прогноза python-ансамбля ИИ2 («ИИ2-прогноз») на гор. баров
 	// (розовая пунктирная линия на тех же графиках, что и жёлтый ИИ-прогноз).
 	Forecast2 []AI2Point `json:"forecast2,omitempty"`
-	AI2Rec    *AI2Rec    `json:"ai2,omitempty"` // направление/уверенность/ожид. доходность ИИ2
+	// Forecast3 — консенсусная линия «ИИ + ИИ2» (web_forecast_consensus.go): агрегат
+	// двух прогнозов в относительных доходностях с обратно-дисперсионными весами по
+	// ширине конусов (циановая линия на графиках). ForecastDivergence — среднее
+	// расхождение моделей в п.п. доходности (большое = верить нельзя ни той, ни другой).
+	Forecast3          []AI2Point `json:"forecast3,omitempty"`
+	ForecastDivergence float64    `json:"forecastDivergence,omitempty"`
+	AI2Rec             *AI2Rec    `json:"ai2,omitempty"` // направление/уверенность/ожид. доходность ИИ2
 	// Trades — фактически совершённые сегодня сделки по тикеру (покупка/продажа с ценой
 	// и временем), чтобы на графике подготовки заявок было видно, ГДЕ реально вошли/вышли.
 	Trades []histMarker `json:"trades,omitempty"` // реальные входы/выходы позиций
@@ -408,7 +424,10 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 	noStore(w)
 	dayStr := r.URL.Query().Get("day")
 	if dayStr == "" {
-		dayStr = time.Now().Format("2006-01-02")
+		// «Сегодня» — по ТОРГОВОМУ МСК-дню, а не по локальной таймзоне процесса: график
+		// нового дня перерисовывается сразу после МСК-полуночи, а не ждёт смены локальной
+		// даты (иначе блок «Рынок · подготовка заявок» сутки показывает вчерашний день).
+		dayStr = time.Now().In(risk.MSK).Format("2006-01-02")
 	}
 	day, _ := time.Parse("2006-01-02", dayStr)
 	resp := struct {
@@ -535,6 +554,11 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 			}
 		}
 	}
+	// Консенсусная линия «ИИ + ИИ2» (третья, циановая): агрегат там, где обе линии есть.
+	if c := forecastConsensus(f.Forecast, f.Forecast2); c != nil {
+		f.Forecast3 = c.Points
+		f.ForecastDivergence = c.DivergencePct
+	}
 	// Фактические сделки за день выбранного графика (из движкового хранилища закрытых
 	// сделок — то, что real-время исполнилось по этому тикеру): вход/выход с ценой и
 	// временем. Рисуем их как «реальные» маркеры на графике подготовки заявок.
@@ -618,7 +642,10 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	noStore(w)
 	dayStr := r.URL.Query().Get("day")
 	if dayStr == "" {
-		dayStr = time.Now().Format("2006-01-02")
+		// «Сегодня» — по ТОРГОВОМУ МСК-дню, а не по локальной таймзоне процесса: график
+		// нового дня перерисовывается сразу после МСК-полуночи, а не ждёт смены локальной
+		// даты (иначе блок «Рынок · подготовка заявок» сутки показывает вчерашний день).
+		dayStr = time.Now().In(risk.MSK).Format("2006-01-02")
 	}
 	day, _ := time.Parse("2006-01-02", dayStr)
 	ticker := r.URL.Query().Get("ticker")
@@ -686,6 +713,12 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 				}
 			} else {
 				resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
+			}
+			// Консенсус «ИИ + ИИ2» на точке at (третья, циановая линия страницы) —
+			// из реплеенного на at розового пути и жёлтого прогноза на тот же at.
+			if c := forecastConsensus(resp.Forecast, resp.Forecast2); c != nil {
+				resp.Forecast3 = c.Points
+				resp.ForecastDivergence = c.DivergencePct
 			}
 		}
 	}

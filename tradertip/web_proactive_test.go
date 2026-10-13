@@ -5,6 +5,7 @@ package main
 // пересчитанным вердиктом (зеркало verdictAB) и сводка реестра веток.
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -205,5 +206,72 @@ func TestProactiveCfgForPage(t *testing.T) {
 	cfg2, ok2 := proactiveCfgForPage(dir)
 	if ok2 || cfg2.BranchCap != proactive.DefaultCfg().BranchCap {
 		t.Fatalf("битый файл должен давать дефолты: ok=%v cfg=%+v", ok2, cfg2)
+	}
+}
+
+// TestProactiveBranchMineFlow — майнинг правил ведения через веб: POST
+// /api/tune/branchmine пишет отчёт, GET /api/proactive/state отдаёт блок
+// branch, страница содержит разметку блока.
+func TestProactiveBranchMineFlow(t *testing.T) {
+	d, _ := tuneTestDashboard(t)
+	srv := httptest.NewServer(d.handler())
+	defer srv.Close()
+
+	// Минимальный обогащённый архив (одна сделка без минуток — все пропущены).
+	enr := filepath.Join(d.tuneDataDir, "tune", "enriched", "test")
+	if err := os.MkdirAll(enr, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	day := `[{"id":"t1","ticker":"TEST","qty":1,"entryPrice":100,"exitPrice":100.5,"entryTime":"2026-10-13T10:00:00+03:00","exitTime":"2026-10-13T10:10:00+03:00"}]`
+	if err := os.WriteFile(filepath.Join(enr, "2026-10-13.json"), []byte(day), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Post(srv.URL+"/api/tune/branchmine", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("ответ не JSON: %v", err)
+	}
+	if !strings.Contains(out.Text, "Ведение по ветвям") {
+		t.Fatalf("в тексте нет заголовка отчёта: %q", out.Text[:min(120, len(out.Text))])
+	}
+	if _, err := os.Stat(filepath.Join(d.tuneDataDir, "tune", "branch-manage.json")); err != nil {
+		t.Fatalf("отчёт не сохранён: %v", err)
+	}
+
+	resp2, err := http.Get(srv.URL + "/api/proactive/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var st struct {
+		Branch *proactive.BranchMinReport `json:"branch"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Branch == nil {
+		t.Fatal("в состоянии /api/proactive/state нет блока branch")
+	}
+
+	resp3, err := http.Get(srv.URL + "/proactive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp3.Body.Close()
+	body := new(bytes.Buffer)
+	if _, err := body.ReadFrom(resp3.Body); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sec-branch", "branchBody", "branchBuckets"} {
+		if !strings.Contains(body.String(), want) {
+			t.Fatalf("на странице нет %q", want)
+		}
 	}
 }

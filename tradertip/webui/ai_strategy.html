@@ -281,7 +281,7 @@ async function refreshChart(){
   chartBars = (d.bars||[]).map(b=>({t:b.bar.Time, c:b.bar.Close}));
   $("#chartBox").innerHTML = renderAIConsensus(d.tickerAI, ticker)+
     `<div id="aiWrap" style="position:relative">`+
-    chartSVG(d.bars, d.points, d.forecast, ticker, day, d.forecast2)+
+    chartSVG(d.bars, d.points, d.forecast, ticker, day, d.forecast2, d.forecast3, d.forecastDivergence)+
     `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;`+
     `border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div>`+
     `</div>`;
@@ -328,7 +328,7 @@ async function load(){
   chartBars = (d.bars||[]).map(b=>({t:b.bar.Time, c:b.bar.Close}));
   $("#chartBox").innerHTML = renderAIConsensus(d.tickerAI, ticker)+
     `<div id="aiWrap" style="position:relative">`+
-    chartSVG(d.bars, d.points, d.forecast, ticker||d.ticker, day, d.forecast2)+
+    chartSVG(d.bars, d.points, d.forecast, ticker||d.ticker, day, d.forecast2, d.forecast3, d.forecastDivergence)+
     `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;`+
     `border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div>`+
     `</div>`;

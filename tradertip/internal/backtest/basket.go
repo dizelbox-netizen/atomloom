@@ -40,6 +40,19 @@ type BasketParams struct {
 	Risk       risk.Config         // риск-размер позиции (PerTradeRisk, MaxPosShare, MaxShortShare)
 	Trailing   bool                // скользящий стоп вверх за ценой
 	MinStopPct float64             // нижняя граница стопа (против ложных стопов)
+	// MaxHoldBars — горизонт удержания позиции в БАРАХ (фаза 8.4, свинг 1440):
+	// позиция, дожившая до него без стопа/цели, закрывается по закрытию бара.
+	// 0 — прежнее поведение (без горизонт-выхода). На дневном ТФ 1 бар = 1 торговый
+	// день, поэтому в свинг-профиле 20 — «до 20 торговых дней» из ТЗ.
+	MaxHoldBars int
+	// IntraBarStopTake — внутрибаровая семантика стоп/цели (фаза 8.4, РЕФЕРЕНСНЫЙ
+	// режим свинг-профиля 1440м): зеркало симулятора 8.3 — срабатывание по КАСАНИЮ
+	// OHLC (лонг: low ≤ стоп / high ≥ цель; шорт зеркально), исполнение по цене
+	// уровня, при гэпе мимо — по цене открытия бара, стоп приоритетнее цели в
+	// одном баре. false — прежнее поведение корзины (проверка по ЗАКРЫТИЮ бара).
+	// Ветки manage-winners/scale-out/трейлинг в этом режиме не участвуют
+	// (свинг-профиль их отключает) — он покрывает фиксированные стоп+цель 8.3.
+	IntraBarStopTake bool
 	// ATR-нормализация выходов (06.10.2026, ТЗ «optimizer layered» п.2): стоп =
 	// ATRStopK·ATR(14), цель = ATRTakeK·ATR(14), трейлинг = ATRTrailK·ATR(14);
 	// 0 — прежнее поведение (стоп 2×ATR/2×волы, цель 2× стопа, трейл 2× волы).
@@ -301,25 +314,30 @@ var debugBasketPlans func(map[string]string)
 
 // bpos — состояние одной бумаги внутри корзинной симуляции.
 type bpos struct {
-	ticker     string            // тикер (для атрибуции сделок в отчёте)
-	prices     []float64         // накопленный ряд цен закрытия (для волатильности)
-	candles    []strategy.Candle // накопленные свечи для свечной стратегии
-	last       float64           // последняя известная цена
-	dayTurn    float64           // оборот сегодня, ₽ (для капа доли ордера)
-	stepMins   float64           // длительность бара, мин (по фактическому шагу)
-	lastT      time.Time         // время предыдущего бара (для шага)
-	lastDay    time.Time         // календарный день предыдущего бара (сброс dayTurn)
-	qty        int
-	avg        float64
-	stop       float64 // текущий (возможно скользящий) стоп
-	take       float64 // целевая цена (для шорта — цена покрытия)
-	scaled     bool    // уже выполнен первый каскадный тейк
-	winPeak    float64 // пик лонга/дно шорта при управлении прибылью
-	opened     int     // полный размер позиции при входе (для корректного ReturnPct)
-	realized   float64 // накопленный P/L частичных выходов
-	comm       float64 // комиссии по частичным выходам (для аналитики)
-	lastBuy    int     // индекс шага последней покупки (для cooldown), -1 = нет
-	lastLoss   int     // индекс шага последнего убыточного закрытия (для after-loss cooldown), -1 = нет
+	ticker   string            // тикер (для атрибуции сделок в отчёте)
+	prices   []float64         // накопленный ряд цен закрытия (для волатильности)
+	candles  []strategy.Candle // накопленные свечи для свечной стратегии
+	last     float64           // последняя известная цена
+	dayTurn  float64           // оборот сегодня, ₽ (для капа доли ордера)
+	stepMins float64           // длительность бара, мин (по фактическому шагу)
+	lastT    time.Time         // время предыдущего бара (для шага)
+	lastDay  time.Time         // календарный день предыдущего бара (сброс dayTurn)
+	qty      int
+	avg      float64
+	stop     float64 // текущий (возможно скользящий) стоп
+	take     float64 // целевая цена (для шорта — цена покрытия)
+	scaled   bool    // уже выполнен первый каскадный тейк
+	winPeak  float64 // пик лонга/дно шорта при управлении прибылью
+	opened   int     // полный размер позиции при входе (для корректного ReturnPct)
+	realized float64 // накопленный P/L частичных выходов
+	comm     float64 // комиссии по частичным выходам (для аналитики)
+	lastBuy  int     // индекс шага последней покупки (для cooldown), -1 = нет
+	lastLoss int     // индекс шага последнего убыточного закрытия (для after-loss cooldown), -1 = нет
+	openBar  int     // глобальный индекс бара входа (для атрибуции), -1 = нет
+	openT    int     // ПЕР-ТИКЕРНЫЙ счётчик баров на входе (len(st.candles)),
+	// для MaxHoldBars-горизонта фазы 8.4: глобальный индекс рядов всех бумаг
+	// в одном дне даёт 20 тикеров, и «20 баров» были бы ОДНИМ календарным днём.
+	// Здесь 20 пер-тикерных баров = 20 торговых дней тикера. 0 = позиции нет.
 	stopVeto   bool    // «совет при стопе» уже использован (ратчет: один раз на позицию)
 	entryScore float64 // балл входа (для пер-ячеечного контрфакта грида самонастройки)
 	entryAI    bool    // вход по сигналу нейросети (ИИ-модуль)
@@ -393,6 +411,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		t      time.Time
 		k      string
 		p      float64 // цена закрытия
+		open   float64 // цена открытия (для внутрибаровых стоп/цели фазы 8.4)
 		high   float64
 		low    float64
 		volume float64
@@ -400,7 +419,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	var bars []bar
 	for _, s := range stocks {
 		for _, c := range s.Candles {
-			bars = append(bars, bar{c.Begin, s.Ticker, c.Close, c.High, c.Low, float64(c.Volume)})
+			bars = append(bars, bar{c.Begin, s.Ticker, c.Close, c.Open, c.High, c.Low, float64(c.Volume)})
 		}
 	}
 	if len(bars) == 0 {
@@ -1163,6 +1182,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				// в реализованном P/L она уже учтена при закрытии.
 				cash -= margin + entryComm
 				st.qty, st.avg, st.lastBuy = -cand.shares, cand.fill, cand.barIdx
+				st.openBar = cand.barIdx
+				st.openT = len(st.candles)
 				st.opened, st.realized, st.comm = cand.shares, 0, entryComm
 				st.stop = cand.fill * (1 + cand.stopDist)
 				st.take = cand.fill * (1 - takeDistOf(cand))
@@ -1211,6 +1232,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			cash -= cand.fill * float64(cand.shares) * (1 + p.Cost.CommissionPct)
 			st.qty, st.avg, st.lastBuy = cand.shares, cand.fill, cand.barIdx
+			st.openBar = cand.barIdx
+			st.openT = len(st.candles)
 			st.opened, st.realized, st.comm = cand.shares, 0, cand.fill*float64(cand.shares)*p.Cost.CommissionPct
 			st.stop = cand.fill * (1 - cand.stopDist)
 			st.take = cand.fill * (1 + takeDistOf(cand))
@@ -1255,7 +1278,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		st := stOf[b.k]
 		if st == nil {
-			st = &bpos{lastBuy: -1, lastLoss: -1, ticker: b.k}
+			st = &bpos{lastBuy: -1, lastLoss: -1, openBar: -1, ticker: b.k}
 			stOf[b.k] = st
 		}
 		day := dayOf(b.t)
@@ -1362,6 +1385,53 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		if p.Trailing && st.qty != 0 {
 			trail(st, b.p)
+		}
+		// Внутрибаровая семантика стоп/цели (фаза 8.4, свинг-референс): зеркало
+		// simulateExitAt 8.3 — касание уровня исполняется по цене уровня (лонг:
+		// low ≤ стоп → по стопу, если открытие не ниже; high ≥ цель → по цели,
+		// если открытие не выше — гэп исполняется по open), стоп раньше цели
+		// в одном баре (худший исход). Прежнее (close-основанное) поведение
+		// корзины остаётся при выключенном флаге.
+		if p.IntraBarStopTake && st.qty != 0 && st.stop > 0 {
+			if st.qty > 0 {
+				if b.low <= st.stop {
+					px := b.open
+					if px > st.stop {
+						px = st.stop
+					}
+					closePos(st, sellFill(px), i)
+					updateDayHalted()
+					continue
+				}
+				if st.take > 0 && b.high >= st.take {
+					px := b.open
+					if px < st.take {
+						px = st.take
+					}
+					closePos(st, sellFill(px), i)
+					updateDayHalted()
+					continue
+				}
+			} else {
+				if b.high >= st.stop {
+					px := b.open
+					if px < st.stop {
+						px = st.stop
+					}
+					closePos(st, buyFill(px), i)
+					updateDayHalted()
+					continue
+				}
+				if st.take > 0 && b.low <= st.take {
+					px := b.open
+					if px > st.take {
+						px = st.take
+					}
+					closePos(st, buyFill(px), i)
+					updateDayHalted()
+					continue
+				}
+			}
 		}
 		// Стоп-лосс: для лонга при пробитии вниз, для шорта (инвертирован) при росте.
 		// «Совет при стопе» (зеркало live --stop-veto-comp): разовая отсрочка при
@@ -1556,6 +1626,23 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 		}
+		// Горизонт удержания (фаза 8.4, свинг 1440): позиция, дожившая до
+		// MaxHoldBars ПЕР-ТИКЕРНЫХ баров без стопа/цели, закрывается по закрытию
+		// последнего бара — зеркало 8.3 «удержание до 20 торговых дней» (на 1440
+		// 1 бар = 1 торговый день тикера; ГЛОБАЛЬНЫЙ индекс рядов НЕ годится: 20
+		// глобальных баров = один календарный день на 20 бумагах). Стоит ПОСЛЕ
+		// стопа и тейка: на финальном баре приоритет у худшего исхода, как в
+		// SimulateExit («касание и стопа, и цели в одном баре → стоп»), а тейк
+		// успевает сработать по своей цене раньше, чем закрытие по горизонту.
+		if p.MaxHoldBars > 0 && st.qty != 0 && st.openT > 0 && len(st.candles)-st.openT >= p.MaxHoldBars {
+			if st.qty > 0 {
+				closePos(st, sellFill(b.p), i)
+			} else {
+				closePos(st, buyFill(b.p), i)
+			}
+			updateDayHalted()
+			continue
+		}
 		// Пробой-ретест в движке включен только в первые 30 минут сессии. Без
 		// этого фильтра корзинный бэктест превращал одноразовую стратегию
 		// открытия в постоянные сигналы и завышал частоту сделок.
@@ -1749,15 +1836,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				}
 			}
 			// Дедлайн новых входов (как --last-entry): после него не входим, чтобы
-			// не закрываться принудительно к закрытию дня («жёсткий рез»).
-			if p.LastEntryMinute > 0 {
+			// не закрываться принудительно к закрытию дня («жёсткий рез»). На ДНЕВНОМ
+			// ТФ (фаза 8.4, свинг 1440) бар начинается в 00:00 МСК — внутридневные
+			// временные гейты тут бессмысленны и заблокировали бы ВСЕ входы; они
+			// применяются только к внутридневным шагам (stepMins < 1440).
+			if p.LastEntryMinute > 0 && st.stepMins < 1440 {
 				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
 				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
 					continue
 				}
 			}
 			// Утренний гейт (зеркало --no-entry-first): не входить в первые N минут сессии.
-			if p.NoEntryFirstMin > 0 {
+			// На дневном ТФ не применяется (тот же бар покрывает всю сессию; см. выше).
+			if p.NoEntryFirstMin > 0 && st.stepMins < 1440 {
 				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
 				if tt.Hour()*60+tt.Minute() < 600+p.NoEntryFirstMin {
 					continue
@@ -2022,15 +2113,19 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				}
 			}
 			// Дедлайн новых входов (как --last-entry): после него не входим, чтобы
-			// не закрываться принудительно к закрытию дня («жёсткий рез»).
-			if p.LastEntryMinute > 0 {
+			// не закрываться принудительно к закрытию дня («жёсткий рез»). На ДНЕВНОМ
+			// ТФ (фаза 8.4, свинг 1440) бар начинается в 00:00 МСК — внутридневные
+			// временные гейты тут бессмысленны и заблокировали бы ВСЕ входы; они
+			// применяются только к внутридневным шагам (stepMins < 1440).
+			if p.LastEntryMinute > 0 && st.stepMins < 1440 {
 				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
 				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
 					continue
 				}
 			}
 			// Утренний гейт (зеркало --no-entry-first): не входить в первые N минут сессии.
-			if p.NoEntryFirstMin > 0 {
+			// На дневном ТФ не применяется (тот же бар покрывает всю сессию; см. выше).
+			if p.NoEntryFirstMin > 0 && st.stepMins < 1440 {
 				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
 				if tt.Hour()*60+tt.Minute() < 600+p.NoEntryFirstMin {
 					continue

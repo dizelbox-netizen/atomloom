@@ -51,8 +51,10 @@ const (
 	// sqrt(1−0.55²)≈0.832 (стационарная дисперсия ≈ 1, как у моста в build_path_from_nodes).
 	pathBridgeAR    = 0.55
 	pathBridgeInnov = 0.832
-	// pathNFeat — длина вектора признаков: featVecAt (13) + sin/cos времени суток.
-	pathNFeat = 15
+	// pathNFeat — длина вектора признаков: featVecAt (13) + междневной контекст
+	// crossDayCtx (5: гэп/ход вчера/позиция вчера/недельный дрейф/режим воли —
+	// «ситуация день и неделю назад») + sin/cos времени суток.
+	pathNFeat = 20
 )
 
 // pathNode — узел пути: бакет и минута дня, предсказанная лог-доходность от якоря
@@ -76,11 +78,12 @@ type pathModel struct {
 }
 
 // pathFeatVec — вектор признаков для модели пути: featVecAt (возвраты/воля/EMA/RSI/
-// положение в дне/время) + циклическое время суток (sin/cos от минуты дня). Линейной
-// модели нужны именно sin/cos: границы сессии (10:00/18:50) — резкие смены режима,
-// которые монотонный признак b/nb передаёт плохо. До прогрева (b < stateWarmup) — nil.
-func pathFeatVec(lp []float64, b, nb, step int) []float64 {
-	fv := featVecAt(lp, b, nb)
+// положение в дне/время) + междневной контекст ctx (crossDayCtx — «день/неделю
+// назад») + циклическое время суток (sin/cos от минуты дня). Линейной модели нужны
+// именно sin/cos: границы сессии (10:00/18:50) — резкие смены режима, которые
+// монотонный признак b/nb передаёт плохо. До прогрева (b < stateWarmup) — nil.
+func pathFeatVec(lp []float64, b, nb, step int, ctx []float64) []float64 {
+	fv := featVecCtx(lp, b, nb, ctx)
 	if fv == nil {
 		return nil
 	}
@@ -393,7 +396,7 @@ func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayClose
 	if anchor >= sp.nb {
 		anchor = sp.nb - 1
 	}
-	tv := pathFeatVec(todayPath, anchor, sp.nb, sp.step)
+	tv := pathFeatVec(todayPath, anchor, sp.nb, sp.step, todayCtxFeat(sp, todayCloses))
 	if tv == nil {
 		return nil
 	}

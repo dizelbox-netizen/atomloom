@@ -1395,6 +1395,62 @@ func TestDecideRebalanceShortUsesMargin(t *testing.T) {
 	}
 }
 
+// TestDecideRebalanceDoesNotDelayStop — ребаланс-трим не должен откладывать защитный
+// стоп/панический стоп в том же цикле (Фаза 3 аудита): раньше тикер, пробивший стоп,
+// помечался rebalanced и его рыночный стоп замещался лимитным тримом избытка.
+// Позиция A: 1000 шт по 100 ₽ = 100 000 ₽, free 100 000 → dep 200 000; цел. вес
+// 0.2×1.5 = 30% → 60 000 ₽ — перевес в 40 000 ₽, но цена 100 ≤ стоп 110 → стоп
+// (рыночная продажа ВСЕГО), а не трим 400 шт лимиткой.
+func TestDecideRebalanceDoesNotDelayStop(t *testing.T) {
+	// (а) Стоп лонга превосходит трим.
+	q := mkQuote("A", 100, 110, 0, strategy.Hold) // цена ≤ стоп 110
+	acts := decide(EngineConfig{MaxShare: 0.2, Rebalance: true, TrimThresh: 1.5},
+		[]Quote{q}, map[string]int{"A": 1000}, 100_000, 100_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil)
+	if len(acts) != 1 {
+		t.Fatalf("стоп-лонг при перевесе: ожидали ОДНО действие (рыночный стоп), got %+v", acts)
+	}
+	if a := acts[0]; a.IsBuy || a.Shares != 1000 || a.Price != 0 || !strings.Contains(a.Reason, "стоп-лосс") {
+		t.Fatalf("ожидали рыночный стоп всей позиции, got %+v", a)
+	}
+	// (б) Панический стоп лонга превосходит трим (avgp выше на 50%).
+	q2 := mkQuote("A", 100, 90, 0, strategy.Hold) // обычный стоп не пробит
+	avgp := map[string]float64{"A": 150}
+	acts = decide(EngineConfig{MaxShare: 0.2, Rebalance: true, TrimThresh: 1.5, PanicStopPct: 0.02},
+		[]Quote{q2}, map[string]int{"A": 1000}, 100_000, 100_000,
+		constLot(""), nil, time.Now(), avgp, nil, 0, nil, nil, nil)
+	if len(acts) != 1 {
+		t.Fatalf("паника при перевесе: ожидали ОДНО действие, got %+v", acts)
+	}
+	if a := acts[0]; !a.IsBuy && (a.Shares != 1000 || a.Price != 0 || !strings.Contains(a.Reason, "панический")) {
+		t.Fatalf("ожидали рыночный панический стоп, got %+v", a)
+	}
+	// (в) Без пробития стопа — обычный трим работает (контроль, не задет).
+	q3 := mkQuote("A", 100, 10, 0, strategy.Hold)
+	acts = decide(EngineConfig{MaxShare: 0.2, Rebalance: true, TrimThresh: 1.5},
+		[]Quote{q3}, map[string]int{"A": 1000}, 100_000, 100_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil)
+	if len(acts) != 1 || acts[0].IsBuy || acts[0].Price <= 0 || acts[0].Shares >= 1000 {
+		t.Fatalf("без пробития стопа ожидали лимитный трим части позиции, got %+v", acts)
+	}
+}
+
+// TestDecideRebalanceDoesNotDelayShortStop — зеркало для шорта: ребаланс-покрытие
+// избытка не должно откладывать стоп шорта (ShortStop пробит вверх).
+func TestDecideRebalanceDoesNotDelayShortStop(t *testing.T) {
+	q := mkQuote("A", 100, 0, 0, strategy.Hold)
+	q.ShortStop = 90 // цена 100 ≥ стоп шорта 90 — пробит
+	acts := decide(EngineConfig{MaxShare: 0.2, Rebalance: true, TrimThresh: 1.5, Leverage: 2},
+		[]Quote{q}, map[string]int{"A": -1000}, 100_000, 100_000,
+		constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil)
+	if len(acts) != 1 {
+		t.Fatalf("стоп-шорт при перевесе: ожидали ОДНО действие, got %+v", acts)
+	}
+	if a := acts[0]; !a.IsBuy || !a.Cover || a.Shares != 1000 || a.Price != 0 || !strings.Contains(a.Reason, "шорта") {
+		t.Fatalf("ожидали рыночный стоп шорта всей позиции, got %+v", a)
+	}
+}
+
 // RVOL-подтверждение (Scanz/TrendSpider): вход только при относительном объёме >= порога.
 
 func TestDecideRVOLConfirmsEntry(t *testing.T) {

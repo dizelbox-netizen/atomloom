@@ -51,7 +51,9 @@ func (s *AIStrategy) ReplayBars(ticker string, bars []Bar) []DaySignal {
 	for i := range recs {
 		rec := &recs[i]
 		x := BuildFeatures(cfg, *rec, prev)
-		pred := mdl.Predict(x)
+		// Гейт «покупка только у минимума» — как в live (recommendFrom/OnTick):
+		// симуляция грида должна видеть ТУ ЖЕ рекомендацию, что и живой движок.
+		pred, _ := s.applyMinGate(*rec, mdl.Predict(x))
 		sig := DaySignal{Prob: pred.ActionProb, T: rec.Bar.Time}
 		if t := rec.Bar.Time.In(loc); !t.IsZero() {
 			sig.Min = t.Hour()*60 + t.Minute()

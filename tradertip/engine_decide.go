@@ -28,6 +28,29 @@ type gateCounts struct {
 	stopVeto          bool // «совет при стопе» уже использован для этой позиции (ратчет)
 }
 
+// stopHitForRebalance — пробил ли тикер защитный стоп/панический стоп в ТОМ ЖЕ цикле
+// (лонг или шорт). Такая позиция приоритетнее ребаланс-трима: ребаланс продаёт избыток
+// лимиткой, но НЕ должен откладывать рыночный защитный выход — иначе стоп замещается
+// лимитным тримом и убыток не кэпится (см. вызов в блоке ребаланса). Условия — зеркало
+// блоков стоп/паника основного цикла decide (D:595, D:619, D:774, D:794).
+func stopHitForRebalance(cfg EngineConfig, q *Quote, held int, avgp map[string]float64) bool {
+	switch {
+	case held > 0:
+		if q.StopLoss > 0 && q.Price <= q.StopLoss {
+			return true
+		}
+		return cfg.PanicStopPct > 0 && avgp[q.Ticker] > 0 &&
+			q.Price <= avgp[q.Ticker]*(1-cfg.PanicStopPct)
+	case held < 0:
+		if q.ShortStop > 0 && q.Price >= q.ShortStop {
+			return true
+		}
+		return cfg.PanicStopPct > 0 && avgp[q.Ticker] > 0 &&
+			q.Price >= avgp[q.Ticker]*(1+cfg.PanicStopPct)
+	}
+	return false
+}
+
 // stopAdvisory — «совет при стопе» для лонга: можно ли РАЗОВО отсрочить
 // защитный стоп. Все условия обязательны: флаг включён (StopVetoComp > 0);
 // ратчет ещё не использован (gc == nil || !gc.stopVeto); композит сильно бычий
@@ -401,6 +424,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
 	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64,
 	gateCtx map[string]*gateCounts, tuneP ...tune.ParamProvider) []Action {
+	// costPct — полные издержки круглой сделки (комиссия+спред+слиппедж ×2):
+	// hurdle = 1 + costPct (считается в Cycle от модели издержек). Используется
+	// «фиксацией остатка» (контроль прибыли/сползание): прибыль мельче издержек —
+	// это убыток, фиксировать её нельзя (WUSH 13.10: «+0.03%» продано по 36.79 при
+	// средней 36.82 → −134₽ + комиссии).
+	costPct := hurdle - 1
+	if costPct < 0 || costPct > 0.05 {
+		costPct = 0.003 // разумный дефолт, если hurdle не передан/аномален
+	}
 	// tuneP — провайдер обучаемых порогов (контур самонастройки, этап 4;
 	// nil при --auto-tune=off). tuneAdj возвращает активные пороги ячейки
 	// контекста входа (час МСК|режим|ликв|волат): базовые флаги + добавки
@@ -542,6 +574,13 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if h == 0 || q.Price <= 0 || q.Error != "" {
 				continue
 			}
+			// Защитный стоп/панический стоп в этом же цикле приоритетнее трима
+			// (см. stopHitForRebalance): не помечаем тикер rebalanced, стоп
+			// обработает основной цикл ниже.
+			if stopHitForRebalance(cfg, q, h, avgp) {
+				debugf("[ребаланс] %s: стоп/паника активнее трима — уступаем защитному выходу", q.Ticker)
+				continue
+			}
 			absH := h
 			if absH < 0 {
 				absH = -absH
@@ -649,14 +688,23 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// завершения роста наряду с откатом от вершины. Позиция капает минус
 			// мелкими шажками за период — допуск от пика при этом может быть не
 			// пробит (пик далеко/большой), а навар систематически съедается.
-			// Пока позиция в прибыли — фиксируем остаток.
-			if cfg.GrindPct > 0 && cfg.GrindMins > 0 && q.GrindDrop <= -cfg.GrindPct &&
-				avgp[q.Ticker] > 0 && q.Price > avgp[q.Ticker] {
-				peak := wp[q.Ticker]
-				delete(wp, q.Ticker) // контроль закончен — позиция закрывается
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
-					Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: медленное падение %.2f%% за %d мин — фиксируем остаток (пик %.2f)", -q.GrindDrop*100, cfg.GrindMins, peak)})
-				continue
+			// Пока позиция в прибыли — фиксируем остаток. Два ограничения против
+			// churn'а «купил и тут же вырезал»: (1) позиция младше окна GrindMins —
+			// триггер молчит, окно измеряет падение ДО покупки (WUSH/BANEP 12–13.10:
+			// вход после 30-минутного снижения → «фиксация остатка» через минуту);
+			// (2) прибыль после издержек — фиксация «остатка» мельче круговой
+			// комиссии/спреда/слиппеджа — это убыток, а не фиксация.
+			grindAgeOK := q.PosSince.IsZero() || now.Sub(q.PosSince) >= time.Duration(cfg.GrindMins)*time.Minute
+			if cfg.GrindPct > 0 && cfg.GrindMins > 0 && q.GrindDrop <= -cfg.GrindPct && avgp[q.Ticker] > 0 {
+				if !grindAgeOK {
+					debugf("[grind] лонг %s: сползание %.2f%% игнорировано — позиция младше окна %d мин (падение могло начаться до входа)", q.Ticker, -q.GrindDrop*100, cfg.GrindMins)
+				} else if q.Price > avgp[q.Ticker]*(1+costPct) {
+					peak := wp[q.Ticker]
+					delete(wp, q.Ticker) // контроль закончен — позиция закрывается
+					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+						Price: q.SellLimit, Reason: fmt.Sprintf("контроль прибыли: медленное падение %.2f%% за %d мин — фиксируем остаток (пик %.2f)", -q.GrindDrop*100, cfg.GrindMins, peak)})
+					continue
+				}
 			}
 			trail := cfg.ManageWinPct
 			if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
@@ -816,14 +864,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					wp[q.Ticker] = q.Price // падение продолжается — опускаем «дно»
 				}
 				// Зеркало лонга: устойчивый МЕДЛЕННЫЙ рост против шорта за период —
-				// покрываем остаток, не дожидаясь пробоя допуска от дна.
-				if cfg.GrindPct > 0 && cfg.GrindMins > 0 && q.GrindDrop >= cfg.GrindPct &&
-					avgp[q.Ticker] > 0 && q.Price < avgp[q.Ticker] {
-					trough := wp[q.Ticker]
-					delete(wp, q.Ticker)
-					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
-						Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: медленный рост %.2f%% за %d мин — фиксируем остаток (дно %.2f)", q.GrindDrop*100, cfg.GrindMins, trough)})
-					continue
+				// покрываем остаток, не дожидаясь пробоя допуска от дна. Те же два
+				// ограничения, что у лонга: возраст позиции и прибыль после издержек.
+				grindAgeOKS := q.PosSince.IsZero() || now.Sub(q.PosSince) >= time.Duration(cfg.GrindMins)*time.Minute
+				if cfg.GrindPct > 0 && cfg.GrindMins > 0 && q.GrindDrop >= cfg.GrindPct && avgp[q.Ticker] > 0 {
+					if !grindAgeOKS {
+						debugf("[grind] шорт %s: рост %.2f%% игнорирован — позиция младше окна %d мин (рост мог начаться до входа)", q.Ticker, q.GrindDrop*100, cfg.GrindMins)
+					} else if q.Price < avgp[q.Ticker]*(1-costPct) {
+						trough := wp[q.Ticker]
+						delete(wp, q.Ticker)
+						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
+							Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: медленный рост %.2f%% за %d мин — фиксируем остаток (дно %.2f)", q.GrindDrop*100, cfg.GrindMins, trough)})
+						continue
+					}
 				}
 				trail := cfg.ManageWinPct
 				if trail <= 0 { // допустимые колебания по умолчанию = 2×волатильности
@@ -933,7 +986,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// в день (лимит через lastTrade/cooldown движка не нужен: счётчик
 			// contrarianToday в Engine.cycle). Жёсткие стражи остаются.
 			contrarian := false // вход прошёл сквозь гейты фона на сильном сигнале ИИ
+			// Минимальный фон для противофонового входа (--contrarian-min-comp):
+			// байпас гейтов фона разрешён, только когда техкомпозит не ниже порога.
+			// Статистика 190 «сухих» (RVOL<1) ИИ-входов до 13.10.2026: композит < 0 —
+			// win 26–33%, P/L −32.9k₽; композит ≥ 0.15 — win 71%, +9.6k₽. Сильный ИИ
+			// против ЯВНО медвежьего технофона — не вход, а убыток с урезанным размером
+			// (12.10.2026: SMLT/BANEP/CHMF ×50% → все стопы). 0 — прежнее поведение.
 			contrarianOK := cfg.AIEarlyRelaxSize > 0 &&
+				(cfg.ContrarianMinComp <= 0 || compositeScore(q) >= cfg.ContrarianMinComp) &&
 				((q.Strategy == strategy.AIStrategyName && q.AIStrongBuy) ||
 					q.Strategy == strategy.AIProgName ||
 					q.Strategy == strategy.AI2ProgName ||
@@ -996,10 +1056,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Режим «боковик»: направленности нет, входы сливаются шумом и спредом —
 			// новые лонги не открываем. Защитные выходы и стопы не затрагиваются.
-			// Исключение — ранний вход по ИИ: входим с урезанным размером.
+			// Исключение — ранний вход по ИИ: входим с урезанным размером. Ещё одно —
+			// повторный вход после прибыльного выхода, когда цена вернулась выше цены
+			// выхода (q.ReentryAbove): выход был преждевременным, ход продолжился
+			// (UWGN 13.10: grind-выход в ноль при пике +0.86%, затем +3.6% к вечеру).
 			if cfg.AvoidSideways && q.Regime == "боковик" {
 				if aiEarly {
 					debugf("[ai-early] лонг %s: боковик пропущен — сильный BUY ИИ-модуля, размер ×%.0f%%", q.Ticker, cfg.AIEarlyEntry*100)
+				} else if q.ReentryAbove > 0 && q.Price >= q.ReentryAbove {
+					debugf("[re-entry] лонг %s: боковик пропущен — цена %.2f вернулась выше прибыльного выхода %.2f", q.Ticker, q.Price, q.ReentryAbove)
 				} else {
 					rec(q.Ticker, "wall") // контекст: wall
 					debugf("[режим] вход %s отклонён: рынок в боковике — направленности нет", q.Ticker)
@@ -1009,7 +1074,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Мягкий режим-фильтр «боковика»: если входы в боковике разрешены, требуем
 			// повышенный балл (по живым данным в боковике входы убыточны).
 			// Для раннего входа по ИИ порог не повышаем — снимаем вместе с боковик-запретом.
-			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore && !aiEarly {
+			// Re-entry выше цены прибыльного выхода тоже снимает (см. AvoidSideways выше).
+			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore && !aiEarly &&
+				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				continue
@@ -1370,8 +1437,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
-				debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
-				continue // ещё не прошёл интервал между покупками
+				// Re-entry: цена вернулась выше цены сегодняшнего прибыльного выхода —
+				// кулдаун между покупками по тикеру обходится (выход был ранним).
+				if q.ReentryAbove > 0 && q.Price >= q.ReentryAbove {
+					debugf("[re-entry] вход %s: cooldown %v обходится — цена %.2f вернулась выше прибыльного выхода %.2f", q.Ticker, cfg.Cooldown, q.Price, q.ReentryAbove)
+				} else {
+					debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
+					continue // ещё не прошёл интервал между покупками
+				}
 			}
 			// Лимит размера ОДНОЙ ЗАЯВКИ (а не итоговой позиции по бумаге): каждая заявка —
 			// и новый вход, и докупка — берёт долю от ВСЕГО депозита (свободные + позиции +

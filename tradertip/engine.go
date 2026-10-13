@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,6 +59,10 @@ func InitDebugLog(path string) {
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
+		// Ошибку печатаем и напрямую в stderr: на этом этапе вывод лог-пакета ещё
+		// переключается, и строка через log.Printf могла теряться в TUI. Для проверки
+		// «должен ли быть debug.log» достаточно заглянуть в stderr.
+		fmt.Fprintf(os.Stderr, "debug: не удалось открыть файл лога %s: %v\n", path, err)
 		log.Printf("debug: не удалось открыть файл лога %s: %v", path, err)
 		return
 	}
@@ -66,6 +71,10 @@ func InitDebugLog(path string) {
 	// Консоль — через oai-обёртку (стиль OpenAI: dim-время + совместимость со
 	// спиннером, console_openai.go); в файл — с полным штампом даты (stampWriter).
 	log.SetOutput(io.MultiWriter(oaiConsole, &stampWriter{next: f}))
+	// Маркер сразу в файл: подтверждает, что файл открыт и приём лога настроен.
+	// Если файл окажется пустым без этой строки — значит InitDebugLog не вызван
+	// (--debug не передан или запуск не дошёл до инициализации аккаунта).
+	fmt.Fprintf(f, "%s debug-лог включён: %s\n", time.Now().Format("2006/01/02 15:04:05"), path)
 }
 
 // CloseDebugLog закрывает файл отладочного лога и возвращает вывод только в консоль.
@@ -644,6 +653,36 @@ type EngineConfig struct {
 	// ProtectPct — надбавка к цене входа для защитной лимитной продажи (доля: 0.015 = +1.5%).
 	// 0 — выключено (даже при ProtectTake).
 	ProtectPct float64
+	// ProtectScale — доля позиции, которую закрывает защитный тейк (scale-out:
+	// 0.5 = половина); остаток «едет» по обычной механике движка — трейлинг-стоп,
+	// контроль прибыли (winPeak), вечерняя фиксация. Активируется, когда сильный
+	// ход продолжается после первого тейка (AFLT/NLMK/MAGN 13.10: после защитного
+	// тейка +1.8% цена дала ещё +1.9…+0.3%). 0 или ≥1 — закрывать ВСЮ позицию
+	// (прежнее поведение).
+	ProtectScale float64
+
+	// ContrarianMinComp — минимальный техкомпозит для «противофоновых» входов по ИИ
+	// (байпасы композит-гейта/конфликта/weak/RVOL с урезанным размером, 06.10.2026).
+	// Статистика сделок с ИИ-входами при RVOL<1 (190 сделок, до 13.10.2026): сухие
+	// входы при композите < 0 — win 26–33% и P/L −32.9k₽; при композите ≥ 0.15 —
+	// win 71% и +9.6k₽. Байпас разрешён только при фоне не ниже порога
+	// (12.10.2026: SMLT/BANEP/CHMF — противофоновые ×50% → все стопы, −2.2k₽).
+	// 0 — прежнее поведение (байпас без порога по фону).
+	ContrarianMinComp float64
+
+	// TakeAnchor — якорь целевой цены к СРЕДНЕЙ ВХОДА в режиме без трейлинга
+	// (Trailing=false). По умолчанию в non-trailing ветке TakeProfit берётся из baseQuote
+	// от ТЕКУЩЕЙ цены (плавает за ценой и на многодневной позиции не срабатывает);
+	// TakeAnchor=false — прежнее поведение, TakeAnchor=true — фикс. цель
+	// avg×(1+2×entryPct) от входа (свинг-профиль фазы 8.4: стоп/цель фикс. от входа).
+	TakeAnchor bool
+	// DayCloseEntry — «решать только по закрытым дневным барам» (свинг-профиль фазы 8.4,
+	// интервал 1440): последняя ФОРМИРУЮЩАЯСЯ дневная свеча (Begin = текущие сутки МСК,
+	// закрывается вечерней сессией ~18:45–23:50) исключается из расчёта индикаторов,
+	// сигнала и живой цены — сигнал считается только по вчерашнему закрытому бару, вход
+	// исполняется на следующей сессии. Это устраняет lookahead «вход по закрытию дневного
+	// бара» в живом цикле; на внутридневных интервалах не влияет. false — прежнее поведение.
+	DayCloseEntry bool
 }
 
 // PendingOrder — заявка, предложенная движком (в ручном режиме — на
@@ -832,6 +871,14 @@ type Engine struct {
 	contrarianDay map[string]string
 	deposit       float64 // базовый депозит для кривой equity
 
+	// protectScaled — тикер → защитный scale-out уже поставлен для этой жизни позиции
+	// (ProtectScale<1): остаток позиции ведёт обычная механика, вторую защиту не ставим.
+	protectScaled map[string]bool
+	// reentry — тикер → метка прибыльного выхода (цена + время) для повторного входа:
+	// если цена вернулась выше цены выхода, повторный вход не блокируется режимом
+	// «боковик» и cooldown-кулдауном тикера в течение того же торгового дня МСК.
+	reentry map[string]reentryMark
+
 	// conMu/con — снимок для консольного сайдбара (OpenCode-TUI, console_tui.go):
 	// заполняется в конце каждого Cycle, читается рендером TUI из другой горутины.
 	conMu sync.Mutex
@@ -967,9 +1014,47 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		sanityFails:     map[string]int{},
 		scaled:          map[string]bool{},
 		winPeak:         map[string]float64{},
+		protectScaled:   map[string]bool{},
+		reentry:         map[string]reentryMark{},
 		gateCtx:         map[string]*gateCounts{},
 		sessionOpen:     func() bool { return risk.MarketOpen(time.Now()) },
 	}
+}
+
+// reentryMark — метка прибыльного выхода для повторного входа (см. Engine.reentry).
+type reentryMark struct {
+	price float64   // цена исполненного прибыльного выхода
+	at    time.Time // момент выхода (для валидности — тот же торговый день МСК)
+}
+
+// markReentry фиксирует прибыльный выход из позиции (контроль прибыли/тейк/защитный
+// тейк) как точку повторного входа: если в тот же торговый день цена вернётся выше
+// цены выхода, повторный вход не будет заблокирован режимом «боковик» и
+// cooldown-кулдауном тикера. Убыточные/стоп-выходы метку НЕ ставят — их задача
+// обратная (куплдауны AfterLossCooldown/LossRecoverPct защищают от «ножа»).
+func (e *Engine) markReentry(ticker string, exitPrice float64, t time.Time, reason string, pnl float64) {
+	if pnl < 0 || exitPrice <= 0 {
+		return
+	}
+	if !strings.Contains(reason, "контроль прибыли") && !strings.Contains(reason, "тейк-профит") {
+		return
+	}
+	e.reentry[ticker] = reentryMark{price: exitPrice, at: t}
+}
+
+// reentryActive — действующая ли метка повторного входа: та же дата МСК и цена
+// вернулась не ниже цены прибыльного выхода.
+func (e *Engine) reentryActive(ticker string, price float64, now time.Time) bool {
+	e.mu.Lock()
+	m, ok := e.reentry[ticker]
+	e.mu.Unlock()
+	if !ok || m.price <= 0 || price <= 0 {
+		return false
+	}
+	if m.at.In(risk.MSK).Format("2006-01-02") != now.In(risk.MSK).Format("2006-01-02") {
+		return false // метка вчерашнего дня не действует
+	}
+	return price >= m.price
 }
 
 // SetSignalTracker подключает накопитель forward-метрик сигналов (nil — выключен)

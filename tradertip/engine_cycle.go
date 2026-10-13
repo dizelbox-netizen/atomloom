@@ -114,7 +114,7 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	cycleStart := time.Now() // для длительности цикла в сайдбаре TUI
-	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440, e.cfg.GrindMins)
+	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440, e.cfg.GrindMins, e.cfg.DayCloseEntry)
 	// Гард фантомных котировок ДО использования цен: битая свеча источника (глюк/сплит)
 	// не должна ни исполняться, ни двигать стопы/оценку позиций.
 	e.sanityQuotes(quotes)
@@ -260,7 +260,44 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	for k, v := range e.lastTrade {
 		lastTrade[k] = v
 	}
+	// Возраст позиций и метки повторного входа — для гейтов decide():
+	// PosSince — возраст позиции (молчание grind-триггера для свежей позиции),
+	// ReentryAbove — цена прибыльного выхода сегодня, выше которой повторный вход
+	// разрешён несмотря на «боковик»/cooldown.
+	posSince := make(map[string]time.Time, len(e.ledger))
+	for t, lp := range e.ledger {
+		if lp == nil || lp.qty <= 0 {
+			continue
+		}
+		if !lp.lastAdd.IsZero() {
+			posSince[t] = lp.lastAdd
+		} else if !lp.entryTime.IsZero() {
+			posSince[t] = lp.entryTime
+		}
+	}
 	e.mu.Unlock()
+
+	// Разметка котировок повторным входом и возрастом позиции (под mu не нужна:
+	// reentryActive/posSince — снимки, котировки локальны для цикла).
+	for i := range quotes {
+		q := &quotes[i]
+		if q.PosSince.IsZero() {
+			if s, ok := posSince[q.Ticker]; ok {
+				q.PosSince = s
+			}
+		}
+		if q.ReentryAbove == 0 && e.reentryActive(q.Ticker, q.Price, now) {
+			e.mu.Lock()
+			m := e.reentry[q.Ticker]
+			ll, has := e.lastLoss[q.Ticker]
+			e.mu.Unlock()
+			// Метка действительна только пока она НОВЕЕ последнего убыточного
+			// закрытия тикера (иначе прибыльный выход давно перекрыт свежим стопом).
+			if !has || m.at.After(ll) {
+				q.ReentryAbove = m.price
+			}
+		}
+	}
 
 	// Трассировка решения для подробного debug-лога рекомендации: фиксируем «чистый»
 	// сигнал и балл индикаторов (до смещений моделью и новостями), чтобы в логе
@@ -633,9 +670,26 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				}
 			}
 			if lost, ago := e.lostRecentlyFor(a.Ticker, now, cooldown); lost {
-				log.Printf("[engine] пропуск %s %s: недавний стоп-лосс (%v назад) — повторный вход запрещён на %v",
-					a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), cooldown)
-				continue
+				// Re-entry: свежий прибыльный выход новее убыточного, цена вернулась
+				// выше цены выхода — ход продолжился, кулдаун после убытка не мешает
+				// повторному входу (метки прибыльных выходов младше стопа не байпасят).
+				if a.IsBuy && !a.Short && e.reentryActive(a.Ticker, a.Price, now) {
+					e.mu.Lock()
+					m := e.reentry[a.Ticker]
+					ll, has := e.lastLoss[a.Ticker]
+					e.mu.Unlock()
+					if !has || m.at.After(ll) {
+						log.Printf("[engine] [re-entry] %s: цена %.2f вернулась выше прибыльного выхода %.2f — кулдаун после убытка обходится", a.Ticker, a.Price, m.price)
+					} else {
+						log.Printf("[engine] пропуск %s %s: недавний стоп-лосс (%v назад) — повторный вход запрещён на %v",
+							a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), cooldown)
+						continue
+					}
+				} else {
+					log.Printf("[engine] пропуск %s %s: недавний стоп-лосс (%v назад) — повторный вход запрещён на %v",
+						a.Ticker, arrow(a.IsBuy), ago.Round(time.Second), cooldown)
+					continue
+				}
 			}
 			// Цена не восстановилась после убыточного выхода (--loss-recover-pct): повторный
 			// вход в тикер разрешаем только когда цена вернулась выше (для лонга) / ниже
@@ -1040,6 +1094,14 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 			// а не по волатильности. Стоп оставляем прежним.
 			if held > 0 && e.aiDriven[q.Ticker] && e.aiTarget[q.Ticker] > 0 {
 				q.TakeProfit = roundPrice(e.aiTarget[q.Ticker])
+			} else if e.cfg.TakeAnchor {
+				// Свинг-профиль (фаза 8.4): фиксированная цель ОТ СРЕДНЕЙ ВХОДА, как стоп.
+				// Иначе в non-trailing ветке TakeProfit остаётся из baseQuote от ТЕКУЩЕЙ
+				// цены (плавает и на многодневной удержании не срабатывает — «всегда выше
+				// рынка»). takePct = 2× ширины стопа (цель 2R при R = стоп).
+				if avg := avgp[q.Ticker]; avg > 0 {
+					q.TakeProfit = avg * (1 + 2*entryPct)
+				}
 			}
 			continue
 		}
@@ -1871,7 +1933,7 @@ func historyFrom(now time.Time, interval, daysBack int) time.Time {
 // h1Bars > 0 — дополнительно догружать ЧАСОВЫЕ свечи (MTF-H1, фильтр «чёткого»
 // тренда по EMA на часовом ТФ): 30 календарных дней ≈ 300 часовых баров.
 func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool, grindMins int) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool, grindMins int, dayCloseEntry bool) []Quote {
 
 	quotes := make([]Quote, len(stocks))
 	from := historyFrom(time.Now(), interval, daysBack)
@@ -1905,6 +1967,15 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 			if err != nil {
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Priority: s.Priority, Error: err.Error()}
 				return
+			}
+			// Каузальность дневного решения (свинг-профиль фазы 8.4): на интервале 1440
+			// при --day-close-entry оставляем ТОЛЬКО закрытые дневные бары. Формирующаяся
+			// сегодняшняя свеча (Begin = текущие сутки МСК, финализируется вечерней
+			// сессией ~18:45–23:50) исключается из индикаторов, сигнала и живой цены —
+			// сигнал считается по вчерашнему закрытию, вход исполняется на следующей сессии
+			// (тот же бар, по которому входила симуляция 8.3). Внутридневных ТФ не касается.
+			if dayCloseEntry && interval == 1440 {
+				candles = closedDayCandles(candles)
 			}
 			var htfCloses []float64
 			var h1Closes []float64
@@ -1947,6 +2018,24 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 	}
 	wg.Wait()
 	return quotes
+}
+
+// closedDayCandles оставляет в дневной выборке ТОЛЬКО завершённые торговые дни:
+// бар, чья метка Begin приходится на текущие сутки МСК, считается формирующимся
+// (финализируется только вечерней сессией ~18:45–23:50) и отбрасывается. Нужен для
+// каузального «входа по закрытию дневного бара» на интервале 1440 (--day-close-entry,
+// свинг-профиль фазы 8.4): сигнал строится по вчерашнему закрытому бару.
+func closedDayCandles(cs []moex.Candle) []moex.Candle {
+	msk := time.FixedZone("MSK", 3*60*60)
+	now := time.Now().In(msk)
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, msk)
+	out := make([]moex.Candle, 0, len(cs))
+	for _, c := range cs {
+		if c.Begin.In(msk).Before(todayStart) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // completedDaily отбрасывает текущий незавершённый дневной бар (сегодня), оставляя

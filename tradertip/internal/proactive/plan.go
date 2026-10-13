@@ -1,6 +1,7 @@
 package proactive
 
 import (
+	"fmt"
 	"math"
 	"sort"
 
@@ -160,7 +161,10 @@ func BuildDay(cfg Cfg, ticker, date string, prev DayAgg, rank int, prevDayPnL, e
 			return
 		}
 		pl.Branches = append(pl.Branches, &Branch{
-			ID: ticker + "|" + kind + "|" + lv.Kind, Ticker: ticker, Kind: kind, Dir: dir,
+			// ID с ценой уровня: две node-ветки (узел ниже VWAP — лонг, узел выше —
+			// шорт) с прежним форматом ticker|kind|lv.Kind получали ОДИН ID
+			// (lv.Kind обоих — "node"), и реестр веток смешивал их срабатывания.
+			ID: fmt.Sprintf("%s|%s|%s|%g", ticker, kind, lv.Kind, lv.Price), Ticker: ticker, Kind: kind, Dir: dir,
 			Level: lv, SizeMul: sizeMul,
 			Exit: ExitPlan{
 				StopATR: cfg.StopATR, TakeATR: cfg.TakeATR, TrailATR: cfg.TrailATR,

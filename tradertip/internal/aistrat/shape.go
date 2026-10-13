@@ -89,6 +89,12 @@ type dayL struct {
 	dow    time.Weekday
 	closes []float64
 	mins   []int
+	// ctx — междневной контекст дня («сессия назад / неделя назад», см.
+	// crossDayCtx): гэп открытия к вчерашнему закрытию, ход вчера, позиция
+	// вчерашнего закрытия, недельный дрейф, режим воли — 5 компонент. Считается
+	// при сборке профиля по соседям дня в окне и входит в вектор состояния
+	// (featVecCtx) — модель пути и kNN-аналоги видят не только «в моменте».
+	ctx []float64
 }
 
 // ---- накопление и финализация по-бакетных статистик ----
@@ -219,7 +225,85 @@ func buildShapeProfile(ticker string, days []dayL, step, smooth, weekMin int, ha
 			sp.dow[w] = true
 		}
 	}
+	// Междневной контекст каждого дня («сессия/неделя назад») — по соседям дня в окне.
+	for i := range sp.days {
+		sp.days[i].ctx = dayCtxFeat(sp.days, i)
+	}
 	return sp
+}
+
+// dayCtxFeat — междневной контекст дня idx (см. crossDayCtx): окно истории — дни
+// ДО idx (по возрастанию даты). Недостаточно истории — нейтральные нули.
+func dayCtxFeat(days []dayL, idx int) []float64 {
+	if idx <= 0 || idx >= len(days) || len(days[idx].closes) == 0 || days[idx].closes[0] <= 0 {
+		return crossDayCtx(0, nil)
+	}
+	return crossDayCtx(days[idx].closes[0], days[:idx])
+}
+
+// todayCtxFeat — междневной контекст ТЕКУЩЕГО дня (вектор состояния live-прогноза):
+// история — окно профиля sp.days (текущий день в него не входит), открытие сегодня —
+// первый анализ-бар todayCloses.
+func todayCtxFeat(sp *shapeProfile, todayCloses []float64) []float64 {
+	if sp == nil || len(todayCloses) == 0 || todayCloses[0] <= 0 {
+		return crossDayCtx(0, nil)
+	}
+	return crossDayCtx(todayCloses[0], sp.days)
+}
+
+// crossDayCtx — 5 компонент междневного контекста дня по ИСТОРИИ предыдущих сессий
+// hist (по возрастанию даты, последняя = вчера) и открытию текущего дня openC
+// (≤0 — гэп не определён → 0): 0) гэп открытия к вчерашнему закрытию, 1) ход вчера
+// (close/open), 2) положение вчерашнего закрытия в её диапазоне [0..1], 3) недельный
+// дрейф открытия к закрытию 5 сессий назад, 4) режим воли (вчера против среднего
+// 5 сессий) — компоненты 0/1/3 в единицах дневной воли вчера, кламп ±5 против сбоев.
+func crossDayCtx(openC float64, hist []dayL) []float64 {
+	z := []float64{0, 0, 0.5, 0, 0}
+	n := len(hist)
+	if n == 0 {
+		return z
+	}
+	p := &hist[n-1]
+	if len(p.closes) < 3 || p.closes[0] <= 0 {
+		return z
+	}
+	volY := realizedVol(p.closes)
+	if volY < 1e-4 {
+		volY = 1e-4
+	}
+	po, pc := p.closes[0], p.closes[len(p.closes)-1]
+	hi, lo := math.Log(pc/po), math.Log(pc/po)
+	for _, c := range p.closes {
+		if c <= 0 {
+			continue
+		}
+		if l := math.Log(c / po); l > hi {
+			hi = l
+		} else if l < lo {
+			lo = l
+		}
+	}
+	if openC > 0 && pc > 0 {
+		z[0] = clampF(math.Log(openC/pc)/volY, -5, 5)
+	}
+	z[1] = clampF(math.Log(pc/po)/volY, -5, 5)
+	if hi > lo {
+		z[2] = (math.Log(pc/po) - lo) / (hi - lo)
+	}
+	if n >= 5 {
+		wk := &hist[n-5]
+		if len(wk.closes) > 0 && wk.closes[len(wk.closes)-1] > 0 && openC > 0 {
+			z[3] = clampF(math.Log(openC/wk.closes[len(wk.closes)-1])/(volY*math.Sqrt(5)), -5, 5)
+		}
+		var vsum float64
+		for _, d := range hist[n-5:] {
+			vsum += realizedVol(d.closes)
+		}
+		if vm := vsum / 5; vm > 1e-4 {
+			z[4] = clampF(math.Log(volY/vm), -3, 3)
+		}
+	}
+	return z
 }
 
 // dayWeight — вес дня по «свежести»: экспоненциальное затухание с полураспадом halflife
@@ -656,7 +740,8 @@ const (
 
 // featWeights — веса компонент вектора при расстоянии (L2). Возвраты/наклоны/RSI —
 // основные; режим воли — 0.7 (важен, но не должен доминировать); положение в дне —
-// 0.6; время — 0.5 (мягкое притяжение к той же фазе дня).
+// 0.6; время — 0.5 (мягкое притяжение к той же фазе дня); междневной контекст —
+// 0.6-0.8 (день/неделя назад кондятся состояние, но не должны вытеснять внутридневную форму).
 var featWeights = []float64{
 	1, 1, 1, 1, 1, // возвраты r1,r2,r4,r8,r16 (в единицах воли)
 	0.7, 0.7, // log(vol8), log(vol8/vol32)
@@ -664,6 +749,8 @@ var featWeights = []float64{
 	1, // RSI14 (масштаб [-1,1])
 	0.6,
 	0.5, // время дня (b/nb)
+	// междневной контекст (гэп, ход вчера, позиция вчера, недельный дрейф, режим воли):
+	0.8, 0.8, 0.6, 0.8, 0.7,
 }
 
 // featVecAt — вектор признаков состояния из лог-пути дня lp в бакете b.
@@ -794,6 +881,20 @@ func featVecAt(lp []float64, b, nb int) []float64 {
 	}
 }
 
+// featVecCtx — featVecAt + междневной контекст дня (crossDayCtx, 5 компонент:
+// гэп/ход вчера/позиция вчера/недельный дрейф/режим воли). Пустой/битый ctx —
+// нейтральные нули, чтобы длины всех векторов совпадали (kNN-дистанция).
+func featVecCtx(lp []float64, b, nb int, ctx []float64) []float64 {
+	fv := featVecAt(lp, b, nb)
+	if fv == nil {
+		return nil
+	}
+	if len(ctx) != 5 {
+		ctx = []float64{0, 0, 0.5, 0, 0}
+	}
+	return append(fv, ctx...)
+}
+
 // dayFeatVecs — ленивая матрица векторов состояния дня (по всем бакетам; nil — нет
 // вектора). Кэш под cacheMu: прогнозы идут параллельно на чтении forecastMu.
 func (sp *shapeProfile) dayFeatVecs(d *dayL) [][]float64 {
@@ -809,7 +910,7 @@ func (sp *shapeProfile) dayFeatVecs(d *dayL) [][]float64 {
 	if lp, ok := sp.anaPath[d]; ok {
 		m := make([][]float64, sp.nb)
 		for b := stateWarmup; b < sp.nb; b++ {
-			m[b] = featVecAt(lp, b, sp.nb)
+			m[b] = featVecCtx(lp, b, sp.nb, d.ctx)
 		}
 		sp.anaFeat[d] = m
 		return m
@@ -821,7 +922,7 @@ func (sp *shapeProfile) dayFeatVecs(d *dayL) [][]float64 {
 	sp.anaPath[d] = lp
 	m := make([][]float64, sp.nb)
 	for b := stateWarmup; b < sp.nb; b++ {
-		m[b] = featVecAt(lp, b, sp.nb)
+		m[b] = featVecCtx(lp, b, sp.nb, d.ctx)
 	}
 	sp.anaFeat[d] = m
 	return m
@@ -859,7 +960,10 @@ func analogStateCollect(sp *shapeProfile, sh ShapeCfg, todayCloses []float64, to
 	if anchor >= sp.nb {
 		anchor = sp.nb - 1
 	}
-	tv := featVecAt(todayPath, anchor, sp.nb)
+	// Вектор «сегодня» — с тем же междневным контекстом, что у дней истории
+	// (dayFeatVecs): гэп/ход вчера/позиция вчера/недельный дрейф/режим воли по
+	// окну профиля, открытие сегодня — первый анализ-бар.
+	tv := featVecCtx(todayPath, anchor, sp.nb, todayCtxFeat(sp, todayCloses))
 	if tv == nil {
 		return nil
 	}

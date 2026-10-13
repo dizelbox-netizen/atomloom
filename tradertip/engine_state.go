@@ -77,6 +77,13 @@ func (e *Engine) RestoreState() {
 			e.winPeak[t] = v
 		}
 	}
+	// Scale-out защиты: восстанавливаем только для позиций с открытой позицией.
+	e.protectScaled = map[string]bool{}
+	for _, t := range st.ProtectScaled {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
+			e.protectScaled[t] = true
+		}
+	}
 	e.entryStops = map[string]float64{}
 	for t, v := range st.EntryStops {
 		if lp := e.ledger[t]; lp != nil && lp.qty != 0 && v > 0 {
@@ -156,6 +163,10 @@ func (e *Engine) saveState() {
 	}
 	for t := range e.scaled {
 		st.Scaled = append(st.Scaled, t)
+	}
+	st.ProtectScaled = make([]string, 0, len(e.protectScaled))
+	for t := range e.protectScaled {
+		st.ProtectScaled = append(st.ProtectScaled, t)
 	}
 	for t, tm := range e.lastTrade {
 		st.LastTrade[t] = tm

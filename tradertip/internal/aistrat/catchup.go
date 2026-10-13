@@ -164,7 +164,7 @@ func (s *AIStrategy) CatchUpRetrain() *CatchUpReport {
 			s.log(fmt.Sprintf("[aistrat] WARN сверка дня %s: %v", day.Format("2006-01-02"), err))
 			continue
 		}
-		labeled := s.labelDay(data)
+		labeled := s.labelDay(day, data)
 		if n := len(labeled); n > 0 {
 			rep.Labeled += n
 			if aerr := s.anl.AppendToDataset(labeled); aerr != nil {

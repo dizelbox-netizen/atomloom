@@ -881,7 +881,7 @@ function renderMarketChart(rc, ticker){
   // чтобы не спутать её с текущим днём.
   let dayLabel = c.day || f.day || "";
   if(f.dayShown && f.dayShown !== (f.day||"")) dayLabel = f.dayShown + " (нет данных за "+(f.day||"")+")";
-  window.marketChart(rc.chrt, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades, {forecast2: f.forecast2});
+  window.marketChart(rc.chrt, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades, {forecast2: f.forecast2, forecast3: f.forecast3});
 }
 
 // prepRowHTML — содержимое основной строки таблицы (без деталей/графика). open — раскрыта ли

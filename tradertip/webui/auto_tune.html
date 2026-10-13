@@ -101,34 +101,83 @@
   <div class="card mb-4" id="sec-tools">
     <div class="card-header"><i class="bi bi-tools me-1"></i>Инструменты (аналоги консольных флагов)</div>
     <div class="card-body">
-      <div class="d-flex flex-wrap gap-2">
-        <button class="btn btn-sm btn-outline-primary" id="btnEnrich" title="Восстановить контекст старых сделок по raw-барам (--tune-enrich)">
-          <i class="bi bi-database-add"></i> Обогатить историю
-        </button>
-        <button class="btn btn-sm btn-outline-primary" id="btnReport" title="Атрибуция сделок: диагнозы и известные эффекты (--tune-report)">
-          <i class="bi bi-clipboard-data"></i> Атрибуция
-        </button>
-        <button class="btn btn-sm btn-outline-primary" id="btnReplay" title="Реплей адаптера день-за-днём + walk-forward (--tune-replay)">
-          <i class="bi bi-arrow-counterclockwise"></i> Реплей адаптера
-        </button>
-        <button class="btn btn-sm btn-primary" id="btnNight" title="Фоновая эмуляция торговли на live-данных с перебором всех комбинаций параметров (шаг 0.1 → уточнение 0.01) и реплеем нейросети">
-          <i class="bi bi-play-circle"></i> Подобрать сейчас
-        </button>
-        <button class="btn btn-sm btn-outline-primary" id="btnNightSweep" title="Координатный спуск по свежим сделкам + walk-forward-гейт; кандидат — на канарейку (--tune-night)">
-          <i class="bi bi-moon-stars"></i> Ночной подбор (канарейка)
-        </button>
-        <button class="btn btn-sm btn-outline-primary" id="btnMeta" title="Еженедельная сводка метанаблюдателя (--tune-meta)">
-          <i class="bi bi-eye"></i> Сводка недели
-        </button>
-        <button class="btn btn-sm btn-primary" id="btnMine" title="Майнинг прибыльных ячеек: перебор ячеек контекста (тикер × час × RVOL × воля × обороты × широта × VWAP × нож/пик) на всех кандидатах входа с walk-forward-устойчивостью — ищет край, который глобальная конфигурация найти не может">
-          <i class="bi bi-gem"></i> Майнинг ячеек
-        </button>
-        <button class="btn btn-sm btn-outline-danger" id="btnRollback" title="Откатить последний применённый пакет корректировок">
-          <i class="bi bi-arrow-undo"></i> Откатить пакет
-        </button>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-2">
+          <thead class="small theme-muted">
+            <tr><th style="min-width:170px">Инструмент</th><th>Что делает</th><th style="min-width:90px">Запуск</th><th style="min-width:250px">Статус / последний результат</th><th class="text-end">Действие</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="fw-bold">Обогатить историю</td>
+              <td class="small">Восстановить контекст старых сделок (обороты ₽/мин, широта SMA20) по минутным барам — сырьё для атрибуции, майнинга и реплеев. Достаточно одного запуска после наполнения новыми днями</td>
+              <td class="small">синхронный</td>
+              <td class="small" id="toolStEnrich">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnEnrich"><i class="bi bi-database-add"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Атрибуция</td>
+              <td class="small">Диагноз каждой сделки: «ранний выход / поздний / не нужен / смена режима / типер» + известные эффекты — показывает, где именно теряются деньги</td>
+              <td class="small">синхронный</td>
+              <td class="small" id="toolStReport">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnReport"><i class="bi bi-clipboard-data"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Реплей адаптера</td>
+              <td class="small">Прогон самонастройки день-за-днём без подглядывания + walk-forward — проверка, что контур улучшает, а не портит</td>
+              <td class="small">синхронный</td>
+              <td class="small" id="toolStReplay">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnReplay"><i class="bi bi-arrow-counterclockwise"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Майнинг ячеек</td>
+              <td class="small">Поиск прибыльных ячеек контекста (тикер × час × RVOL × воля × обороты × VWAP × нож/пик) на всех кандидатах входа, NET издержек, устойчивость — walk-forward</td>
+              <td class="small">фоновый</td>
+              <td class="small" id="toolStMine">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnMine"><i class="bi bi-gem"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Подобрать сейчас</td>
+              <td class="small">То же, что «Грид-перебор» ниже: перебор всех комбинаций параметров на live-данных с реплеем нейросети</td>
+              <td class="small">фоновый</td>
+              <td class="small" id="toolStGrid">см. блок «Грид-перебор» ниже</td>
+              <td class="text-end"><button class="btn btn-sm btn-primary" id="btnNight"><i class="bi bi-play-circle"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Ночной подбор</td>
+              <td class="small">Координатный спуск по свежим сделкам + walk-forward-гейт; прошедший гейт кандидат едет на однодневную канарейку, затем применяется</td>
+              <td class="small">синхронный</td>
+              <td class="small" id="toolStNight">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnNightSweep"><i class="bi bi-moon-stars"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Сводка недели</td>
+              <td class="small">Метанаблюдатель: ячейки неделя-к-неделе, изменения параметров, окупаемость контура</td>
+              <td class="small">синхронный</td>
+              <td class="small" id="toolStMeta">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnMeta"><i class="bi bi-eye"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Ведение по ветвям</td>
+              <td class="small">Майнинг правил ведения позиции: по закрытым сделкам и минуткам измеряет, в каких состояниях позиции выход был бы лучше держания; правила с walk-forward-гейтом — кандидаты в движок. Результат на /proactive</td>
+              <td class="small">синхронный</td>
+              <td class="small" id="toolStBranch">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-primary" id="btnBranch"><i class="bi bi-diagram-3"></i> Запустить</button></td>
+            </tr>
+            <tr>
+              <td class="fw-bold">Откатить пакет</td>
+              <td class="small">Возврат таблицы политик к последнему снапшоту (страховка после чистки/закрепления/ужесточений)</td>
+              <td class="small">мгновенный</td>
+              <td class="small" id="toolStRollback">—</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-danger" id="btnRollback"><i class="bi bi-arrow-undo"></i> Откатить</button></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <div class="small theme-muted mt-2">«Подобрать сейчас» — фоновый перебор (минуты-часы, прогресс ниже). Остальные инструменты выполняются синхронно (секунды). «Обогатить историю» нужно запустить один раз перед остальными; источники: enriched-архив сделок и raw-бары.</div>
-      <pre id="toolOutput" class="border rounded p-2 mt-3 mb-0 small" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--bs-body-bg);display:none"></pre>
+      <div id="tuneFlash" class="alert py-2 small mb-3" style="display:none"></div>
+      <details class="mt-1">
+        <summary class="small theme-muted">Подробный текстовый вывод последнего инструмента</summary>
+        <pre id="toolOutput" class="border rounded p-2 mt-2 mb-0 small" style="max-height:420px;overflow:auto;white-space:pre-wrap;background:var(--bs-body-bg);display:none"></pre>
+      </details>
     </div>
   </div>
 
@@ -168,10 +217,18 @@
         <div class="small theme-muted mb-3" id="gridCounts">—</div>
       </div>
       <div id="gridResult" style="display:none">
-        <h3 class="msub">Лучший результат</h3>
+        <h3 class="msub">Найденная комбинация</h3>
+        <div class="alert py-2 small mb-2" id="gridApplyStatus" style="display:none"></div>
         <div class="row g-2 mb-3" id="gridBestCards"></div>
-        <div class="small theme-muted mb-2" id="gridBestCfg"></div>
-        <div class="small mb-2" id="gridApplyStatus" style="display:none"></div>
+        <div class="table-responsive mb-1">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted">
+              <tr><th>Параметр</th><th class="text-end">Найдено</th><th class="text-end">Сейчас применено</th><th class="text-end">Разница</th></tr>
+            </thead>
+            <tbody id="gridBestParams"><tr><td colspan="4" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
+          </table>
+        </div>
+        <div class="small theme-muted mb-3" id="gridBestCfg"></div>
         <h3 class="msub">Кривая прибыли по дням (лучший прогон, NET, ₽)</h3>
         <div id="gridChart" class="mb-3"></div>
         <div class="d-flex gap-2 mb-3">
@@ -221,7 +278,15 @@
       </div>
       <div id="checkResult" style="display:none">
         <div class="row g-2 mb-2" id="checkCards"></div>
-        <div class="small theme-muted mb-2" id="checkCfg"></div>
+        <h3 class="msub">Текущая конфигурация по параметрам</h3>
+        <div class="table-responsive mb-1">
+          <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="small theme-muted">
+              <tr><th>Параметр</th><th class="text-end">Сейчас применено</th><th class="text-end">Лучший грид</th><th class="text-end">Совпадение</th></tr>
+            </thead>
+            <tbody id="checkParams"><tr><td colspan="4" class="text-center theme-muted py-3">нет данных</td></tr></tbody>
+          </table>
+        </div>
         <div class="small mb-2" id="checkCompare"></div>
         <h3 class="msub">Кривая прибыли по дням (текущая конфигурация, NET, ₽)</h3>
         <div id="checkChart" class="mb-2"></div>
@@ -329,6 +394,6 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/auto_tune.js?v=20"></script>
+<script src="/assets/auto_tune.js?v=23"></script>
 </body>
 </html>

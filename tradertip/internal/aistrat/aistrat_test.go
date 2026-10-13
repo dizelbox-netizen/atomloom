@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"tradertip/internal/strategy"
 )
 
 // mkBar строит сырой бар с заданной ценой закрытия.
@@ -110,6 +112,82 @@ func TestRecorderWritesToDisk(t *testing.T) {
 		t.Errorf("getDayData: получил %d баров, ожидал 3 (дедупликация чтения)", len(got))
 	}
 	r.endRecording()
+}
+
+// TestRecorderRestartSeedFromDisk — рестарт рекордера в течение торгового дня НЕ должен
+// дописывать уже сохранённые бары окна заново: startRecording проставляет r.last по
+// последнему бару файла дня (сид с диска), и recordBar отбрасывает всё не новее него.
+// Раньше сид стирался строкой обнуления r.last, и каждый рестарт раздувал файлы дня
+// дублями ~10× (см. raw_compact). Использован РЕАЛЬНЫЙ сегодняшний день МСК, чтобы
+// путь дня в папке raw совпал с тем, что ищет startRecording.
+func TestRecorderRestartSeedFromDisk(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	now := time.Now().In(mskZone)
+	base := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, mskZone) // 10:00 МСК сегодня
+
+	// Первый «день»: записали три бара.
+	r1 := NewDataRecorder(cfg, nil)
+	if err := r1.startRecording(); err != nil {
+		t.Fatalf("первый start: %v", err)
+	}
+	r1.recordBar(mkBar(base, 100))
+	r1.recordBar(mkBar(base.Add(5*time.Minute), 101))
+	r1.recordBar(mkBar(base.Add(10*time.Minute), 102))
+	r1.endRecording()
+
+	// «Рестарт» в течение того же дня: новое окно свечей приходит заново (как в live-цикле).
+	r2 := NewDataRecorder(cfg, nil)
+	if err := r2.startRecording(); err != nil {
+		t.Fatalf("второй start: %v", err)
+	}
+	r2.recordBar(mkBar(base, 100))
+	r2.recordBar(mkBar(base.Add(5*time.Minute), 101))
+	r2.recordBar(mkBar(base.Add(10*time.Minute), 102))
+	r2.recordBar(mkBar(base.Add(15*time.Minute), 103)) // единственный реально новый бар
+	r2.endRecording()
+
+	path := r2.dayPath(base, "SBER")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("файл дня не найден: %v", err)
+	}
+	lines := strings.Count(strings.TrimSpace(string(b)), "\n") + 1
+	if lines != 4 {
+		t.Errorf("на диске %d строк, ожидали 4 (3 исходных + 1 новый; повтор окна после рестарта должен отбрасываться сидом)\n%s",
+			lines, string(b))
+	}
+	// Чтение дня возвращает те же 4 уникальных бара.
+	if got, _ := r2.getDayData(time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, mskZone)); len(got) != 4 {
+		t.Errorf("getDayData: %d баров, ожидали 4", len(got))
+	}
+}
+
+// TestTrimWindowByCalendarDate — trimWindow режет окно по КАЛЕНДАРНОЙ дате, а не по
+// числу месяца: старый бар с тем же «числом», что у сегодня (напр. «8-е» числа прошлых
+// месяцев при today=8 октября), не должен удерживаться сверх окна.
+func TestTrimWindowByCalendarDate(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Model.RetrainWindowDays = 30
+	s := &AIStrategy{cfg: cfg}
+	today := time.Date(2026, 10, 8, 0, 0, 0, 0, mskZone) // cutoff = 2026-09-08
+	mk := func(tt time.Time) LabeledBar {
+		return LabeledBar{BarRecord: mkBar(tt, 100), Target: TargetBuy}
+	}
+	ds := []LabeledBar{
+		mk(time.Date(2026, 8, 8, 10, 0, 0, 0, mskZone)),  // «8 число» прошлого месяца — ВНЕ окна
+		mk(time.Date(2026, 9, 10, 10, 0, 0, 0, mskZone)), // внутри окна
+		mk(time.Date(2026, 10, 8, 10, 0, 0, 0, mskZone)), // сегодня — внутри
+	}
+	got := s.trimWindow(ds, today)
+	if len(got) != 2 {
+		t.Fatalf("после trimWindow %d баров, ожидали 2 (старый «8-е число» должен выпасть)", len(got))
+	}
+	for _, lb := range got {
+		if lb.Bar.Time.YearDay() == time.Date(2026, 8, 8, 0, 0, 0, 0, mskZone).YearDay() {
+			t.Fatalf("старый бар 08-08 удержан сверх окна: %v", lb.Bar.Time)
+		}
+	}
 }
 
 func TestAppendToDatasetIdempotent(t *testing.T) {
@@ -310,15 +388,16 @@ func TestModelTrainPredictSaveLoad(t *testing.T) {
 	}
 }
 
-// TestKnifeLowsFeature — новый признак «падающего ножа»: BuildFeatures кладёт
-// record.KnifeLows ПОСЛЕДНИМ компонентом, а FeatureDim учитывает его (+1). Модель
-// учится отличать вход «на первом падении» (1) от входа после трёх минимумов (3).
+// TestKnifeLowsFeature — признак «падающего ножа»: BuildFeatures кладёт
+// record.KnifeLows перед блоками «где сейчас цена» (4) и «вектор развития» (10),
+// а FeatureDim учитывает всё (+1+4+10). Модель учится отличать вход «на первом
+// падении» (1) от входа после трёх минимумов (3).
 func TestKnifeLowsFeature(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.StrategyNames = []string{"композит"}
 	dim := FeatureDim(cfg)
 	indN := indicatorCount()
-	if dim != indN+len(cfg.StrategyNames)+6+3+1 {
+	if dim != indN+len(cfg.StrategyNames)+6+3+1+4+10 {
 		t.Fatalf("FeatureDim = %d, не совпадает с составом признаков", dim)
 	}
 	base := time.Date(2026, 9, 24, 12, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
@@ -328,13 +407,137 @@ func TestKnifeLowsFeature(t *testing.T) {
 	if len(x) != dim {
 		t.Fatalf("len(features) = %d, ожидали %d", len(x), dim)
 	}
-	if last := x[len(x)-1]; last != 3 {
-		t.Fatalf("последний признак (KnifeLows) = %v, ожидали 3", last)
+	if v := x[len(x)-15]; v != 3 {
+		t.Fatalf("признак (KnifeLows) = %v, ожидали 3", v)
 	}
 	// Ноль минимумов (флэт/начало) тоже корректно доезжает.
 	rec.KnifeLows = 0
-	if last := BuildFeatures(cfg, rec, nil)[len(x)-1]; last != 0 {
-		t.Fatalf("KnifeLows=0: последний признак = %v, ожидали 0", last)
+	if v := BuildFeatures(cfg, rec, nil)[len(x)-15]; v != 0 {
+		t.Fatalf("KnifeLows=0: признак = %v, ожидали 0", v)
+	}
+	// Блок «где сейчас цена» (4) и «вектор развития» (10) — хвост вектора.
+	rec.RangePos, rec.MinDistPct, rec.MaxDistPct, rec.BarsFromMin = 0.25, 0.4, 1.2, 3
+	rec.CtxRets = [6]float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6}
+	rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay = 0.5, 1.1, 2.2, 0.7
+	y := BuildFeatures(cfg, rec, nil)
+	tail := y[len(y)-14:]
+	if tail[0] != 0.25 || tail[1] != 0.4 || tail[2] != 1.2 || tail[3] != 3 {
+		t.Fatalf("признаки положения цены разошлись: %v", tail[:4])
+	}
+	for i := 0; i < 6; i++ {
+		if math.Abs(tail[4+i]-(0.1+0.1*float64(i))) > 1e-9 {
+			t.Fatalf("CtxRets[%d] разошёлся: %v", i, tail[4+i])
+		}
+	}
+	if tail[10] != 0.5 || tail[11] != 1.1 || tail[12] != 2.2 || math.Abs(tail[13]-0.7) > 1e-9 {
+		t.Fatalf("междневной контекст разошёлся: %v", tail[10:])
+	}
+}
+
+// TestWindowRangePos — математика признаков «где сейчас цена»: у дна окна RangePos=0
+// и MinDistPct≈0, у вершины RangePos=1 и MaxDistPct≈0; BarsFromMin считает бары до
+// минимума; вырожденный диапазон (флэт) — нейтральная середина.
+func TestWindowRangePos(t *testing.T) {
+	mk := func(low, high, close float64) strategy.Candle {
+		return strategy.Candle{High: high, Low: low, Close: close}
+	}
+	// Окно из трёх баров: минимум на первом, максимум на втором, закрытие на третьем.
+	win := []strategy.Candle{mk(100, 101, 100.5), mk(101.5, 103, 102), mk(102, 102.5, 102.5)}
+	pos, mn, mx, from := windowRangePos(win, 12)
+	if math.Abs(pos-(102.5-100)/(103-100)) > 1e-9 {
+		t.Fatalf("RangePos = %v, ожидали %v", pos, (102.5-100)/3)
+	}
+	if math.Abs(mn-(102.5/100-1)*100) > 1e-9 {
+		t.Fatalf("MinDistPct = %v", mn)
+	}
+	if math.Abs(mx-(103/102.5-1)*100) > 1e-9 {
+		t.Fatalf("MaxDistPct = %v", mx)
+	}
+	if from != 2 {
+		t.Fatalf("BarsFromMin = %d, ожидали 2", from)
+	}
+	// Окно длиннее лимита: учитываются только последние n баров.
+	long := []strategy.Candle{mk(50, 51, 50.5)}
+	long = append(long, win...)
+	pos2, _, _, _ := windowRangePos(long, 3)
+	if math.Abs(pos2-pos) > 1e-9 {
+		t.Fatalf("окно не обрезалось до n: RangePos=%v (ожидали %v)", pos2, pos)
+	}
+	// Флэт (hi==lo): нейтральная середина, нулевые дистанции; минимум — на 1 бар назад.
+	flat := []strategy.Candle{mk(100, 100, 100), mk(100, 100, 100)}
+	p3, mn3, mx3, f3 := windowRangePos(flat, 12)
+	if p3 != 0.5 || mn3 != 0 || mx3 != 0 || f3 != 1 {
+		t.Fatalf("флэт: pos=%v min=%v max=%v bars=%d", p3, mn3, mx3, f3)
+	}
+}
+
+// TestMinGateVetoesBounceBuy — гейт «покупка только у минимума»: модель дала BUY,
+// но цена ушла от минимума окна дальше допуска (кейс CHMF 12.10.2026: вход 12:26
+// при минимуме 11:56) — рекомендация гасится в HOLD; у самого минимума BUY проходит;
+// зеркально для SELL у максимума (при SellMirror) и без зеркала.
+func TestMinGateVetoesBounceBuy(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.MinGate = MinGateCfg{Enabled: true, WindowBars: 12, MaxAboveMinPct: 0.3, MaxRangePos: 0.5, SellMirror: true}
+	s := NewAIStrategy(cfg, nil)
+	base := time.Date(2026, 10, 12, 12, 25, 0, 0, time.FixedZone("MSK", 3*60*60))
+	mkRec := func(rangePos, minDist, maxDist float64, barsFromMin int) BarRecord {
+		rec := mkBar(base, 691.4)
+		rec.RangePos, rec.MinDistPct, rec.MaxDistPct, rec.BarsFromMin = rangePos, minDist, maxDist, barsFromMin
+		return rec
+	}
+	buy := Prediction{Action: "BUY", ActionProb: 0.9, Probs: Prob{Buy: 0.9, Hold: 0.1}}
+	// CHMF 12:26: закрытие +0.32% от минимума окна, верхняя половина диапазона — вето.
+	if got, why := s.applyMinGate(mkRec(0.61, 0.32, 0.2, 30), buy); got.Action != "HOLD" || why == "" {
+		t.Fatalf("BUY вдали от минимума не погашен: %+v (причина %q)", got, why)
+	}
+	// У минимума (11:56): +0.03% от дна, нижняя половина диапазона — BUY проходит.
+	if got, _ := s.applyMinGate(mkRec(0.1, 0.03, 1.5, 0), buy); got.Action != "BUY" {
+		t.Fatalf("BUY у минимума погашен ошибочно: %+v", got)
+	}
+	// Расстояние в допуске, но верхняя половина диапазона — вето по RangePos.
+	if got, _ := s.applyMinGate(mkRec(0.8, 0.1, 0.4, 1), buy); got.Action != "HOLD" {
+		t.Fatalf("BUY в верхней половине диапазона не погашен: %+v", got)
+	}
+	// Данные отсутствуют (старая строка датасета) — гейт молчит.
+	if got, _ := s.applyMinGate(mkRec(-1, -1, -1, 0), buy); got.Action != "BUY" {
+		t.Fatalf("BUY без данных положения погашен ошибочно: %+v", got)
+	}
+	// Зеркало SELL: у вершины проходит, вдали от вершины гасится.
+	sell := Prediction{Action: "SELL", ActionProb: 0.9, Probs: Prob{Sell: 0.9, Hold: 0.1}}
+	if got, _ := s.applyMinGate(mkRec(0.9, 1.5, 0.03, 0), sell); got.Action != "SELL" {
+		t.Fatalf("SELL у максимума погашен ошибочно: %+v", got)
+	}
+	if got, _ := s.applyMinGate(mkRec(0.2, 0.2, 0.5, 1), sell); got.Action != "HOLD" {
+		t.Fatalf("SELL вдали от максимума не погашен: %+v", got)
+	}
+	// Зеркало выключено — SELL не гасится.
+	cfg.MinGate.SellMirror = false
+	s2 := NewAIStrategy(cfg, nil)
+	if got, _ := s2.applyMinGate(mkRec(0.2, 0.2, 0.5, 1), sell); got.Action != "SELL" {
+		t.Fatalf("SELL без зеркала не должен гаситься: %+v", got)
+	}
+}
+
+// TestEncodeDecodeRangeColumns — новые колонки «где сейчас цена» переживают round-trip,
+// а старые строки (без колонок) декодируются в сентинел −1.
+func TestEncodeDecodeRangeColumns(t *testing.T) {
+	rec := mkBar(time.Date(2026, 10, 12, 12, 25, 0, 0, time.UTC), 691.4)
+	rec.RangePos, rec.MinDistPct, rec.MaxDistPct, rec.BarsFromMin = 0.61, 0.32, 0.2, 30
+	dec, ok := decodeLine("SBER", encodeLine(rec))
+	if !ok {
+		t.Fatal("не удалось декодировать новую строку")
+	}
+	if dec.RangePos != 0.61 || dec.MinDistPct != 0.32 || dec.MaxDistPct != 0.2 || dec.BarsFromMin != 30 {
+		t.Fatalf("признаки положения разошлись: %+v", dec)
+	}
+	// Старый формат: 9 колонок (без RangePos/Min/Max/Bars) → сентинел −1.
+	old := "2026-09-21T10:05:00Z\t250.5\t252\t249\t250.5\t1000\t1,2,3,4,5,6,7,8,9,10,11,12,13,14\t"
+	dec2, ok := decodeLine("SBER", old+"\t0")
+	if !ok {
+		t.Fatal("не удалось декодировать старую строку")
+	}
+	if dec2.RangePos != -1 || dec2.MinDistPct != -1 || dec2.MaxDistPct != -1 || dec2.BarsFromMin != 0 {
+		t.Fatalf("старая строка должна давать сентинел −1: %+v", dec2)
 	}
 }
 

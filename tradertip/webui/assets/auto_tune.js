@@ -94,6 +94,12 @@
       $('canaryNote').textContent = 'Кандидат появляется после «Подобрать сейчас» или ночного автоподбора (режим apply).';
     }
 
+    // Статусы таблицы «Инструменты»: свежесть обогащения, версия таблицы политик.
+    var enr = st.enriched;
+    var eSt = $('toolStEnrich');
+    if (eSt) eSt.textContent = (enr && enr.files) ? ('архив: ' + enr.files + ' дн., ' + enr.trades + ' сделок') : 'не запускалось';
+    var rb = $('toolStRollback');
+    if (rb) rb.textContent = 'текущая версия таблицы политик: v' + st.version + ', режим ' + (st.mode || '—');
     renderPolicies(st);
     loadJournal();
   }
@@ -127,21 +133,21 @@
   }
 
   function policyRow(key, p, level) {
-    var tight = (p && (p.Forbidden || p.MinScoreSteps > 0 || p.RVOLSteps > 0 || p.TurnSteps > 0 || p.ExtraSteps > 0));
+    var tight = (p && (p.forbidden || p.minScoreSteps > 0 || p.rvolSteps > 0 || p.turnSteps > 0 || p.extraSteps > 0));
     var cls = tight ? 'table-warning' : '';
-    var changed = p && p.LastChange ? p.LastChange.slice(0, 16).replace('T', ' ') : '—';
-    var win = p && p.N ? Math.round(100 * (p.Wins || 0) / p.N) + '%' : '—';
+    var changed = p && p.lastChange ? p.lastChange.slice(0, 16).replace('T', ' ') : '—';
+    var win = p && p.n ? Math.round(100 * (p.wins || 0) / p.n) + '%' : '—';
     var gates = gateDesc(p && p.Gates);
     return '<tr class="' + cls + '">' +
       '<td class="font-monospace small">' + esc(key) + '</td>' +
       '<td class="small">' + level + '</td>' +
-      '<td>' + (p.MinScoreSteps ? '+' + fmtNum(p.MinScoreSteps * 0.05) : '<span class="theme-muted">0</span>') + '</td>' +
-      '<td>' + (p.RVOLSteps ? '+' + fmtNum(p.RVOLSteps * 0.1) : '<span class="theme-muted">0</span>') + '</td>' +
-      '<td>' + (p.TurnSteps ? '×' + fmtNum(Math.pow(1.5, p.TurnSteps)) : '<span class="theme-muted">×1</span>') + '</td>' +
+      '<td>' + (p.minScoreSteps ? '+' + fmtNum(p.minScoreSteps * 0.05) : '<span class="theme-muted">0</span>') + '</td>' +
+      '<td>' + (p.rvolSteps ? '+' + fmtNum(p.rvolSteps * 0.1) : '<span class="theme-muted">0</span>') + '</td>' +
+      '<td>' + (p.turnSteps ? '×' + fmtNum(Math.pow(1.5, p.turnSteps)) : '<span class="theme-muted">×1</span>') + '</td>' +
       '<td class="small">' + (gates ? esc(gates) : '<span class="theme-muted">—</span>') + '</td>' +
-      '<td>' + (p.Forbidden ? '<span class="badge text-bg-danger">запрет</span>' : '<span class="theme-muted">—</span>') + '</td>' +
-      '<td>' + (p.N || '—') + '</td><td>' + win + '</td>' +
-      '<td>' + (p.N ? fmtRub(p.PnL) : '—') + '</td>' +
+      '<td>' + (p.forbidden ? '<span class="badge text-bg-danger">запрет</span>' : '<span class="theme-muted">—</span>') + '</td>' +
+      '<td>' + (p.n || '—') + '</td><td>' + win + '</td>' +
+      '<td>' + (p.n ? fmtRub(p.pnl) : '—') + '</td>' +
       '<td class="small theme-muted">' + changed + '</td></tr>';
   }
 
@@ -149,8 +155,8 @@
     var body = $('policyBody');
     var rows = [];
     if (st.global) rows.push(policyRow('глобально (контур 2)', st.global, 'глобальная линия'));
-    (st.cells || []).forEach(function (r) { rows.push(policyRow(r.Key, r.Policy, 'ячейка')); });
-    (st.axes || []).forEach(function (r) { rows.push(policyRow(r.Key, r.Policy, 'ось')); });
+    (st.cells || []).forEach(function (r) { rows.push(policyRow(r.key, r.policy, 'ячейка')); });
+    (st.axes || []).forEach(function (r) { rows.push(policyRow(r.key, r.policy, 'ось')); });
     if (!rows.length) {
       body.innerHTML = '<tr><td colspan="10" class="text-center theme-muted py-3">политик нет — движок работает на флаговых дефолтах</td></tr>';
       return;
@@ -170,16 +176,16 @@
           return;
         }
         body.innerHTML = list.map(function (e) {
-          var badge = e.Status === 'applied' ? 'text-bg-success' :
-            (e.Status === 'proposed' ? 'text-bg-secondary' :
-              (e.Status === 'rolled-back' ? 'text-bg-danger' : 'text-bg-info'));
-          var oldNew = (e.Old || e.New) ? (fmtNum(e.Old) + ' → ' + fmtNum(e.New)) : '—';
-          return '<tr><td class="small">' + esc((e.Ts || '').slice(0, 19).replace('T', ' ')) + '</td>' +
-            '<td><span class="badge ' + badge + '">' + esc(e.Status || '') + '</span></td>' +
-            '<td class="small">' + esc(e.Param || '') + '</td>' +
-            '<td class="font-monospace small">' + esc(e.Cell || '') + '</td>' +
+          var badge = e.status === 'applied' ? 'text-bg-success' :
+            (e.status === 'proposed' ? 'text-bg-secondary' :
+              (e.status === 'rolled-back' ? 'text-bg-danger' : 'text-bg-info'));
+          var oldNew = (e.old || e.new) ? (fmtNum(e.old) + ' → ' + fmtNum(e.new)) : '—';
+          return '<tr><td class="small">' + esc((e.ts || '').slice(0, 19).replace('T', ' ')) + '</td>' +
+            '<td><span class="badge ' + badge + '">' + esc(e.status || '') + '</span></td>' +
+            '<td class="small">' + esc(e.param || '') + '</td>' +
+            '<td class="font-monospace small">' + esc(e.cell || '') + '</td>' +
             '<td class="small">' + oldNew + '</td>' +
-            '<td class="small text-wrap" style="max-width:420px">' + esc(e.Reason || '') + '</td></tr>';
+            '<td class="small text-wrap" style="max-width:420px">' + esc(e.reason || '') + '</td></tr>';
         }).join('');
       });
   }
@@ -248,7 +254,11 @@
     if (el) {
       el.textContent = text;
       el.style.color = isErr ? 'var(--bs-danger)' : '';
-      if (el.id === 'toolOutput') el.style.display = 'block';
+      if (el.id === 'toolOutput') {
+        el.style.display = 'block';
+        var det = el.closest('details');
+        if (det) det.open = true;
+      }
     }
     var flash = $('#tuneFlash');
     if (flash) {
@@ -260,23 +270,41 @@
   }
 
   // ── Кнопки-инструменты ──
-  function runTool(url, confirmText, done) {
-    // confirmText больше не требует window.confirm: подтверждение делаем
-    // армированием кнопки в confirmBtn (см. выше) на месте вызова.
+  // setToolStatus — статус в таблице «Инструменты» (колонка «Статус»).
+  function setToolStatus(id, text, cls) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'small ' + (cls || '');
+  }
+  function toolTime(d) {
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  // runTool(url, statusId, done) — POST + вывод отчёта в свёрнутый блок под
+  // таблицей; statusId — ячейка «Статус / последний результат» в таблице.
+  function runTool(url, statusId, done) {
     var out = $('toolOutput');
-    out.style.display = 'block';
-    out.textContent = 'выполняется…';
+    if (out) {
+      var det = out.closest('details');
+      if (det) det.open = true;
+      out.style.display = 'block';
+      out.textContent = 'выполняется…';
+    }
+    var started = new Date();
+    if (statusId) setToolStatus(statusId, 'выполняется…', 'text-warning');
     fetch(url, { method: 'POST' })
       .then(function (r) {
         return r.json().catch(function () { return r.text().then(function (t) { throw new Error(t); }); });
       })
       .then(function (j) {
-        out.textContent = (j && j.text) ? j.text : JSON.stringify(j, null, 2);
+        if (out) out.textContent = (j && j.text) ? j.text : JSON.stringify(j, null, 2);
+        if (statusId) setToolStatus(statusId, toolTime(started) + ' — готово (подробности в выводе ниже)', 'text-success');
         if (done) done(j);
         loadState();
       })
       .catch(function (err) {
-        out.textContent = 'Ошибка: ' + err.message;
+        if (out) out.textContent = 'Ошибка: ' + err.message;
+        if (statusId) setToolStatus(statusId, toolTime(started) + ' — ошибка: ' + err.message, 'text-danger');
       });
   }
 
@@ -314,13 +342,13 @@
       confirmBtn(b, function () { switchMode(b.dataset.mode); });
     });
     $('btnEnrich').addEventListener('click', function () {
-      runTool('/api/tune/enrich', null);
+      runTool('/api/tune/enrich', 'toolStEnrich');
     });
     $('btnReport').addEventListener('click', function () {
-      runTool('/api/tune/report', null);
+      runTool('/api/tune/report', 'toolStReport');
     });
     $('btnReplay').addEventListener('click', function () {
-      runTool('/api/tune/replay', null);
+      runTool('/api/tune/replay', 'toolStReplay');
     });
     // «Майнинг ячеек» — фоновый поиск прибыльных ячеек контекста (шаг 0 оптимизатора).
     // Прогресс опрашивается как у грида, результат — текст отчёта в toolOutput.
@@ -328,6 +356,7 @@
       var out = $('toolOutput');
       out.style.display = 'block';
       out.textContent = 'майнинг запускается… (минуты: загрузка raw + сбор кандидатов + перебор ячеек)';
+      setToolStatus('toolStMine', 'запускается…', 'text-warning');
       fetch('/api/tune/mine', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -339,10 +368,14 @@
           fetch('/api/tune/mine/state', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (st) {
             if (st.text) {
               out.textContent = st.text + (st.builtAt ? '\n\n(отчёт от ' + st.builtAt + ')' : '');
+              setToolStatus('toolStMine', toolTime(new Date()) + ' — готово (отчёт в выводе ниже)', 'text-success');
             } else if (st.error) {
               out.textContent = 'Ошибка майнинга: ' + st.error;
+              setToolStatus('toolStMine', toolTime(new Date()) + ' — ошибка: ' + st.error, 'text-danger');
             } else {
-              out.textContent = 'фаза: ' + (st.phase || '—') + (st.note ? ' — ' + st.note : '') + '…';
+              var ph = 'фаза: ' + (st.phase || '—') + (st.note ? ' — ' + st.note : '');
+              out.textContent = ph + '…';
+              setToolStatus('toolStMine', ph, 'text-warning');
             }
             if (!st.running) {
               clearInterval(timer);
@@ -351,19 +384,23 @@
         }, 3000);
       }).catch(function (err) {
         out.textContent = 'Ошибка: ' + err.message;
+        setToolStatus('toolStMine', toolTime(new Date()) + ' — ошибка: ' + err.message, 'text-danger');
       });
     });
     // «Подобрать сейчас» — фоновый грид-перебор параметров (эмуляция на live-данных).
     // Регистрация confirmBtn — одна (ниже, у карточки грида), без внешнего
     // addEventListener: двойная регистрация ломала метку кнопки и фазу армирования.
     confirmBtn($('btnNightSweep'), function () {
-      runTool('/api/tune/night', null);
+      runTool('/api/tune/night', 'toolStNight');
     });
     $('btnMeta').addEventListener('click', function () {
-      runTool('/api/tune/meta', null);
+      runTool('/api/tune/meta', 'toolStMeta');
+    });
+    $('btnBranch').addEventListener('click', function () {
+      runTool('/api/tune/branchmine', 'toolStBranch');
     });
     confirmBtn($('btnRollback'), function () {
-      runTool('/api/tune/rollback', null);
+      runTool('/api/tune/rollback', 'toolStRollback');
     });
     // ── Грид-перебор «Подобрать сейчас» ──
     var gridTimer = null;
@@ -385,6 +422,93 @@
       postJSON('/api/tune/grid', body)
         .then(function () { pollGrid(); })
         .catch(function (e) { alert('Не запущено: ' + e.message); });
+    }
+    // ── Таблицы конфигурации: «найдено vs применено» ──
+    // CFG_PARAMS — человекочитаемые параметры комбинации (gridCombo); fmt —
+    // число знаков | 'bool' | 'pct' | 'hhmm' | 'min5' (бары 5м → минуты).
+    var CFG_PARAMS = [
+      ['Мин. балл входа (min-score)', 'minScore', 2],
+      ['Мин. RVOL', 'rvolMin', 2],
+      ['Композит-гейт', 'compGate', 2],
+      ['Тренд SMA', 'trendBars', 0],
+      ['Рыночная широта (min)', 'breadthMin', 2],
+      ['Кап волатильности', 'maxVol', 2],
+      ['Страж пика', 'peakPct', 2],
+      ['Страж ножа', 'knifePct', 2],
+      ['Конфликт-вето', 'contradictThr', 2],
+      ['Обороты ленты, ₽/мин', 'minTurnover', 0],
+      ['Утренний гейт, мин', 'noEntryFirstMin', 0],
+      ['Дедлайн входов', 'lastEntryMinute', 'hhmm'],
+      ['Мин. цена бумаги, ₽', 'minEntryPrice', 2],
+      ['Моментум-гейт', 'momentumGate', 'bool'],
+      ['VWAP-фильтр', 'vwapFilter', 'bool'],
+      ['RVOL-композит-гейт', 'rvolCompGate', 'bool'],
+      ['Тейк-профит', 'takeProfit', 'bool'],
+      ['Трейлинг-стоп', 'trailing', 'bool'],
+      ['Мин. стоп', 'minStopPct', 'pct'],
+      ['Контроль прибыли', 'manageWinners', 'bool'],
+      ['Допуск контроля прибыли', 'manageWinPct', 'pct'],
+      ['Каскадный тейк', 'scaleOut', 'bool'],
+      ['Первый тейк', 'scaleFirst', 'pct'],
+      ['Сползание (grind)', 'grindPct', 'pct'],
+      ['Окно сползания, мин', 'grindMins', 0],
+      ['Мин. прибыль выхода', 'minExitProfit', 'pct'],
+      ['Ранний убыток выхода', 'earlyExitLoss', 'pct'],
+      ['Кулдаун после убытка, мин', 'lossCooldown', 'min5'],
+      ['Стоп-вето (совет при стопе)', 'stopVetoComp', 2],
+      ['Макс. позиций', 'maxPositions', 0],
+      ['Ребаланс', 'rebalance', 'bool'],
+      ['Риск на сделку', 'perTradeRisk', 'pct'],
+      ['Дневной лимит убытка', 'maxDailyLoss', 'pct'],
+      ['Кап позиции', 'maxPosShare', 'pct'],
+      ['Панический стоп', 'panicStopPct', 'pct'],
+      ['Вол-стоп', 'useVolStop', 'bool'],
+      ['Серия убытков (адаптация)', 'advStreak', 0],
+      ['Масштаб входа (адаптация)', 'advScale', 2],
+      ['Блокировка по WR (адаптация)', 'advBlockWR', 2],
+      ['Пробный вход, балл', 'advTrialScore', 2],
+      ['ИИ: мин. RVOL', 'aiMinRvol', 2],
+      ['ИИ-early: мин. RVOL', 'aiMinRvolEarly', 2],
+      ['Стоп ×ATR', 'atrStopK', 2],
+      ['Тейк ×ATR', 'atrTakeK', 2],
+      ['Трейл ×ATR', 'atrTrailK', 2],
+      ['Гейт режима рынка', 'marketRegimeGate', 0],
+      ['Противофоновые входы (размер)', 'aiEarlyRelaxSize', 2],
+      ['Выход по сильному сигналу', 'exitSignalStrong', 2],
+      ['Внутридневка', 'intraday', 'bool']
+    ];
+    function fmtCfgVal(fmt, v) {
+      if (v === undefined || v === null) return '—';
+      if (fmt === 'bool') return v ? 'вкл' : 'выкл';
+      if (fmt === 'pct') return fmtNum(v * 100, 2) + '%';
+      if (fmt === 'hhmm') { var h = Math.floor(v / 60), m = v % 60; return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m; }
+      if (fmt === 'min5') return v ? (v * 5) + ' мин' : '—';
+      return fmtNum(v, fmt);
+    }
+    // diffCount — число различающихся параметров двух конфигураций (для
+    // статуса «отличается в N параметрах»).
+    function diffCount(a, b) {
+      if (!a || !b) return 0;
+      var n = 0;
+      CFG_PARAMS.forEach(function (p) {
+        var va = a[p[1]], vb = b[p[1]];
+        if (va !== vb && !(typeof va === 'number' && typeof vb === 'number' && Math.abs(va - vb) < 1e-9)) n++;
+      });
+      return n;
+    }
+    // cfgParamRows — строки сравнения двух конфигураций; различия — жёлтая
+    // строка и бейдж «≠», совпадения — серое «=».
+    function cfgParamRows(a, b) {
+      return CFG_PARAMS.map(function (p) {
+        var va = a ? a[p[1]] : undefined, vb = b ? b[p[1]] : undefined;
+        var diff = (a && b) && (va !== vb) &&
+          !(typeof va === 'number' && typeof vb === 'number' && Math.abs(va - vb) < 1e-9);
+        return '<tr' + (diff ? ' class="table-warning"' : '') + '>' +
+          '<td class="small">' + esc(p[0]) + '</td>' +
+          '<td class="text-end font-monospace small">' + esc(fmtCfgVal(p[2], va)) + '</td>' +
+          '<td class="text-end font-monospace small">' + esc(vb !== undefined ? fmtCfgVal(p[2], vb) : '—') + '</td>' +
+          '<td class="text-end">' + (diff ? '<span class="badge text-bg-warning">≠</span>' : '<span class="theme-muted small">=</span>') + '</td></tr>';
+      }).join('');
     }
     function fmtEta(sec) {
       if (!sec || sec <= 0) return '—';
@@ -483,27 +607,30 @@
       $('gridBestCards').innerHTML = cards.map(function (c) {
         return '<div class="col-6 col-md-2"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">' + c[0] + '</div><div class="mval" style="color:' + (c[2] || 'inherit') + '">' + c[1] + '</div></div></div>';
       }).join('');
-      $('gridBestCfg').textContent = 'Конфигурация: min-score ' + fmtNum(b.cfg.minScore, 2) + ' · rvol ' + fmtNum(b.cfg.rvolMin, 2) +
-        ' · композит-гейт ' + fmtNum(b.cfg.compGate, 2) + ' · контроль прибыли ' + (b.cfg.manageWinners ? 'вкл' : 'выкл') +
-        ' · каскадный тейк ' + (b.cfg.scaleOut ? 'вкл' : 'выкл') +
-        ' · период ' + (st.builtAt || '').slice(0, 16).replace('T', ' ');
-      // Статус закрепления — постоянный, чтобы «применена или нет» было видно
-      // без нажатий: закреплена / не закреплена с причиной.
+      // Таблица «Параметр | найдено | сейчас применено» — конкретика найденной
+      // комбинации и её отличие от работающей конфигурации.
+      $('gridBestParams').innerHTML = cfgParamRows(b.cfg, st.base) || '<tr><td colspan="4" class="text-center theme-muted py-3">нет данных</td></tr>';
+      $('gridBestCfg').textContent = 'Период подбора: ' + (st.builtAt || '').slice(0, 16).replace('T', ' ') +
+        (st.base ? ' · от текущей отличается ' + diffCount(b.cfg, st.base) + ' параметр(ов)' : '');
+      // Статус закрепления — постоянный бейдж: «применена или нет» видно без нажатий.
       var stEl = $('gridApplyStatus');
       if (stEl) {
+        var vn = diffCount(b.cfg, st.base);
         if (st.appliedFor) {
-          stEl.textContent = 'Статус: ЗАКРЕПЛЕНА (' + st.appliedFor + ') — конфигурация применена как база самонастройки';
-          stEl.style.color = 'var(--bs-success)';
-          stEl.style.display = '';
+          stEl.className = 'alert alert-success py-2 small mb-2';
+          stEl.innerHTML = '<span class="badge text-bg-success me-1">ПРИМЕНЕНА</span>' +
+            'Найденная прибыльная комбинация закреплена ' + esc(st.appliedFor) + ' как база самонастройки и торгуется сейчас' +
+            (vn ? ' · от флагов запуска отличается в ' + vn + ' параметр(ах)' : '');
         } else if (st.applyBlocked) {
-          stEl.textContent = 'Статус: НЕ закреплена — ' + st.applyBlocked;
-          stEl.style.color = 'var(--bs-danger)';
-          stEl.style.display = '';
+          stEl.className = 'alert alert-danger py-2 small mb-2';
+          stEl.innerHTML = '<span class="badge text-bg-danger me-1">НЕ ПРИМЕНЕНА</span>' + esc(st.applyBlocked);
         } else {
-          stEl.textContent = 'Статус: не закреплена — можно закрепить кнопкой «Закрепить как автонастроенную»';
-          stEl.style.color = '';
-          stEl.style.display = '';
+          stEl.className = 'alert alert-warning py-2 small mb-2';
+          stEl.innerHTML = '<span class="badge text-bg-warning me-1">НЕ ПРИМЕНЕНА</span>' +
+            'Прибыльная комбинация найдена, но не применена — закрепить можно кнопкой «Закрепить как автонастроенную»' +
+            (vn ? ' · от текущей отличается в ' + vn + ' параметр(ах) (см. таблицу)' : '');
         }
+        stEl.style.display = '';
       }
       $('gridChart').innerHTML = dailyChart(b.dailyDays, b.dailyPnl);
       var rows = (st.combos || []).map(function (c, i) { return comboRow(i, c); }).join('');
@@ -588,13 +715,14 @@
       $('checkCards').innerHTML = cards.map(function (c) {
         return '<div class="col-6 col-md-2"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">' + c[0] + '</div><div class="mval" style="color:' + (c[2] || 'inherit') + '">' + c[1] + '</div></div></div>';
       }).join('');
-      $('checkCfg').textContent = 'Конфигурация: ' + (rep.cfgDesc || '') + ' · отчёт от ' + (rep.builtAt || '');
+      // Таблица «Параметр | сейчас применено | лучший грид» — конкретика
+      // текущей конфигурации по каждому параметру.
+      $('checkParams').innerHTML = cfgParamRows(rep.cfg, rep.gridBest ? rep.gridBest.cfg : null) || '<tr><td colspan="4" class="text-center theme-muted py-3">нет данных</td></tr>';
       // Сравнение с лучшим отчётом грида — сразу видно, где текущая конфигурация.
       var cmp = $('checkCompare');
       if (rep.gridBest && rep.gridBest.cfg) {
         var dPnl = (rep.pnl || 0) - (rep.gridBest.pnl || 0);
-        cmp.innerHTML = 'Лучший отчёт грида: <b>' + fmtRub(rep.gridBest.pnl || 0) + '</b> (' + (rep.gridBest.n || 0) + ' сделок, min-score ' +
-          fmtNum(rep.gridBest.cfg.minScore, 2) + '/rvol ' + fmtNum(rep.gridBest.cfg.rvolMin, 2) + ') — текущая конфигурация ' +
+        cmp.innerHTML = 'Отчёт от ' + esc((rep.builtAt || '').slice(0, 16).replace('T', ' ')) + ' · Лучший отчёт грида: <b>' + fmtRub(rep.gridBest.pnl || 0) + '</b> (' + (rep.gridBest.n || 0) + ' сделок) — текущая конфигурация ' +
           (dPnl >= 0 ? 'лучше на ' : 'хуже на ') + '<span class="' + (dPnl >= 0 ? 'text-success' : 'text-danger') + '">' + fmtRub(Math.abs(dPnl)) + '</span>';
         cmp.style.display = '';
       } else {
