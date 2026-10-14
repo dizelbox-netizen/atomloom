@@ -1299,12 +1299,11 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 	}
 	err := e.place(ctx, a, nil) // ref=nil → создаётся новая отслеживаемая заявка
 	if err == nil {
-		// Не ждем следующий цикл: после ручной покупки сразу ставим/чистим защиту.
-		e.ensureProtects()
 		// Владение и атрибуция заявок ИИ-агента (см. engine_agent.go): вход агента
-		// помечает позицию owner=agent (движок её больше не закрывает), полный
-		// выход агента снимает метку; на входе штампуется стратегия «ИИ-агент»,
-		// чтобы закрытая сделка осталась с атрибуцией источника.
+		// помечает позицию owner=agent ДО ensureProtects, иначе первая же защита
+		// движка уйдёт на агентскую позицию (наблюдение 14.10: защитная продажа
+		// 80 шт ASTR выставлена движком в цикле покупки агента). ensureProtects
+		// сам берёт мьютекс, поэтому метку ставим до него отдельным замком.
 		if isAgentReason(reason) {
 			e.mu.Lock()
 			heldNow := 0
@@ -1323,6 +1322,8 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 			}
 			e.mu.Unlock()
 		}
+		// Не ждем следующий цикл: после ручной покупки сразу ставим/чистим защиту.
+		e.ensureProtects()
 	}
 	return err
 }
