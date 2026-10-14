@@ -35,6 +35,8 @@ type ledgerPos struct {
 	// (см. trades.Trade): RVOL, имнульс (нож) и трендовые фильтры.
 	entryRvol    float64
 	entryDrop    float64
+	entryVwap    float64 // сессионный VWAP на входе (проактивный модуль, этап 0)
+	entryVwapPct float64 // отклонение цены входа от VWAP, %
 	entryTrendOK bool
 	entryHTFOK   bool
 	entryHTFDown bool
@@ -42,6 +44,12 @@ type ledgerPos struct {
 	// сколько циклов гейты блокировали вход — модель учится, при каком «горячем»
 	// контексте сетап был убыточным (IRKT 01.10: 3 отклонения пика перед входом).
 	entryGatePeak, entryGateKnife, entryGateWall int
+	// Ветка проактивного контура «план сессии», через которую открыта позиция
+	// (ID ветки плана дня), и множитель размера контура на входе: по ветке
+	// применяются exit-правила (флет-выход, всплеск объёма против позиции);
+	// множитель — в статистику Full/Soft и телеметрию закрытий.
+	proactBranch string
+	proactMul    float64
 	// Контекст рынка на момент входа (атрибуция, этап самонастройки): ликвидность
 	// ленты ₽/мин и рыночная широта [0..1]. entryBreadthOK отличает «широты не было»
 	// (0 бумаг с данными) от честной широты 0.
@@ -87,6 +95,9 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 		lp = &ledgerPos{}
 		e.ledger[ticker] = lp
 	}
+	// Снапшот ветки проактивного контура ДО возможного resetPos: закрытие
+	// позиции отчитывается в контролёр (реестр веток) по ветке, которой открыта.
+	prevBranch, prevMul := lp.proactBranch, lp.proactMul
 	var closed *trades.Trade
 	if isBuy {
 		switch {
@@ -113,6 +124,9 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.scaled, ticker)  // старый шорт закрыт — каскадный тейк начинается заново
 				delete(e.winPeak, ticker) // и контроль прибыли не наследуется лонгом
 				delete(e.protectScaled, ticker)
+				e.proactScaledDrop(ticker)
+				e.s2PeakDrop(ticker)
+				e.proactBranchDrop(ticker, lp)
 				delete(e.reentry, ticker) // разворот в лонг — прежняя метка не действует
 				lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 				lp.avg, lp.qty, lp.opened = price, remain, remain
@@ -127,6 +141,9 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.scaled, ticker)  // позиция закрыта — каскадный тейк начинается заново
 				delete(e.winPeak, ticker) // и контроль прибыли сбрасывается
 				delete(e.protectScaled, ticker)
+				e.proactScaledDrop(ticker)
+				e.s2PeakDrop(ticker)
+				e.proactBranchDrop(ticker, lp)
 			default:
 				lp.qty = newQ // частичное покрытие: средняя открытия шорта не меняется
 			}
@@ -137,6 +154,8 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			lp.avg, lp.qty, lp.opened = price, shares, shares
 			lp.commission += commission
 			e.recordEntrySignal("long", ticker, price, t)
+			// Ветка проактивного контура от заявки входа (см. proactBranchPending).
+			e.proactStampPending(ticker, lp)
 		default:
 			// Усреднение длинной позиции вверх.
 			delete(e.reentry, ticker) // докупка исполнена — метка повторного входа погашена
@@ -231,7 +250,10 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				delete(e.entryStops, ticker)
 				delete(e.scaled, ticker)
 				delete(e.winPeak, ticker)
-				delete(e.protectScaled, ticker) // scale-out защиты — для новой жизни позиции
+				delete(e.protectScaled, ticker)
+				e.proactScaledDrop(ticker)
+				e.s2PeakDrop(ticker) // scale-out защиты — для новой жизни позиции
+				e.proactBranchDrop(ticker, lp)
 				// Прибыльный выход (контроль прибыли/тейк) — точка повторного входа:
 				// если цена вернётся выше, повторный вход не блокируется «боковиком»
 				// и кулдауном тикера (UWGN 13.10: grind-выход в ноль, затем +3.6%).
@@ -256,6 +278,25 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				s.DayWins++
 			}
 		})
+		// Проактивный контур «план сессии» (живая интеграция 14.10.2026): результат
+		// закрытия — в дневной риск-бюджет контролёра (все сделки) и в статистику/
+		// реестр ветки (позиции, открытые через ветку плана, mul ≥ 0).
+		if pl := e.cfg.Proactive; pl != nil {
+			pl.AddDayPnL(closed.PnL)
+			e.mu.Lock()
+			day := t.In(risk.MSK).Format("2006-01-02")
+			if e.proactDay != day {
+				e.proactDay, e.proactDayPnL = day, 0
+			}
+			e.proactDayPnL += closed.PnL
+			e.mu.Unlock()
+			if prevMul > 0 {
+				// Мягкий вход (ветки нет) — только статистика Full/Soft; веточный —
+				// ещё и строка реестра (OnClose пишет в branches.jsonl сам).
+				pl.OnClose(closed.Ticker, t.In(risk.MSK).Format("2006-01-02"), closed.PnL,
+					pl.BranchByID(closed.Ticker, prevBranch), prevMul)
+			}
+		}
 		// Запоминаем время убыточного закрытия (обычно стоп-лосс): повторный вход в
 		// этот тикер блокируется на AfterLossCooldown (защита от «покупки ножа»).
 		if closed.PnL < 0 {
@@ -350,6 +391,11 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 	lp.entryRegime = e.prevRegime[ticker]
 	lp.entryRvol = e.prevRvol[ticker]
 	lp.entryDrop = e.prevDrop[ticker]
+	lp.entryVwap = e.prevVwap[ticker]
+	lp.entryVwap = e.prevVwap[ticker]
+	if e.prevPrice[ticker] > 0 && lp.entryVwap > 0 {
+		lp.entryVwapPct = (e.prevPrice[ticker]/lp.entryVwap - 1) * 100
+	}
 	lp.entryTrendOK = e.prevTrendOK[ticker]
 	lp.entryHTFOK = e.prevHTFOK[ticker]
 	lp.entryHTFDown = e.prevHTFDown[ticker]
@@ -395,6 +441,11 @@ func (lp *ledgerPos) backfillEntry(e *Engine, ticker string) {
 	lp.entryRegime = e.prevRegime[ticker]
 	lp.entryRvol = e.prevRvol[ticker]
 	lp.entryDrop = e.prevDrop[ticker]
+	lp.entryVwap = e.prevVwap[ticker]
+	lp.entryVwap = e.prevVwap[ticker]
+	if e.prevPrice[ticker] > 0 && lp.entryVwap > 0 {
+		lp.entryVwapPct = (e.prevPrice[ticker]/lp.entryVwap - 1) * 100
+	}
 	lp.entryTrendOK = e.prevTrendOK[ticker]
 	lp.entryHTFOK = e.prevHTFOK[ticker]
 	lp.entryHTFDown = e.prevHTFDown[ticker]
@@ -501,6 +552,7 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		Vol:        lp.entryVol,
 		Ind:        lp.entryInd,
 		EntryRvol:  lp.entryRvol, EntryDrop: lp.entryDrop,
+		EntryVwap: lp.entryVwap, EntryVwapPct: lp.entryVwapPct,
 		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
 		EntryGatePeak: lp.entryGatePeak, EntryGateKnife: lp.entryGateKnife, EntryGateWall: lp.entryGateWall,
 		EntryStrats: lp.entryStrats,
@@ -704,6 +756,8 @@ func (e *Engine) reconcile(ps []broker.Position) {
 			delete(e.scaled, ticker)
 			delete(e.winPeak, ticker)
 			delete(e.protectScaled, ticker)
+			e.proactScaledDrop(ticker)
+			e.s2PeakDrop(ticker)
 		}
 	}
 	// Санитизация битой комиссии. reconcile выравнивает qty/avg по брокеру, но

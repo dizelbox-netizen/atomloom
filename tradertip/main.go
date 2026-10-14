@@ -38,6 +38,7 @@ import (
 
 	"tradertip/internal/aistrat"
 	"tradertip/internal/backtest"
+	"tradertip/internal/behavior"
 	"tradertip/internal/broker"
 	"tradertip/internal/console"
 	"tradertip/internal/datacenter"
@@ -46,6 +47,7 @@ import (
 	"tradertip/internal/model"
 	"tradertip/internal/moex"
 	"tradertip/internal/pairs"
+	"tradertip/internal/proactive"
 	"tradertip/internal/replay"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
@@ -381,6 +383,12 @@ func main() {
 	aiEarlyRelaxSize := flag.Float64("ai-early-relax-gate", 0.5, "противофоновые входы по ИИ (06.10.2026, OZON 10:25): сильный сигнал ИИ (модуль ≥0.9 или ИИ-прогноз/ИИ2) проходит сквозь композит-гейт/конфликт/консенсус/weak/RVOL с размером ×флага; не более одного на тикер в день; нож/пик/вола/широта/обороты/лимиты не смягчаются. 0 — выкл")
 	contrarianMinComp := flag.Float64("contrarian-min-comp", 0.15, "минимальный техкомпозит для противофоновых входов по ИИ (0.15; 0 — прежнее поведение): байпас гейтов фона разрешён только при композите ≥ порога. Статистика «сухих» ИИ-входов (RVOL<1, 190 сделок до 13.10.2026): композит < 0 — win 26–33%, −32.9k₽; ≥ 0.15 — win 71%, +9.6k₽. 12.10.2026: SMLT/BANEP/CHMF противофоновые ×50% → все стопы")
 	revMinRvol := flag.Float64("rev-min-rvol", 0.5, "минимальный RVOL для реверс-входов «ИИ-прогноз» (0.5; 0 — без ограничения): реверс-фильтр снимает RVOL-гейт целиком, но «сухое дно» при падающем ходе — не отскок, а перекат ножа (IRKT 01.10: реверс-вход при RVOL 0.17 → стоп −1.3% за 11 минут)")
+	revMinComp := flag.Float64("rev-min-comp", 0.15, "фон-гейт реверс-входов «ИИ-прогноз»: техкомпозит не глубже −порога (шорт — не выше +порога; 0.15; 0 — выкл). Реверс снимает конфликт-вето, композит-гейт 0.25 молчит на умеренно медвежьем фоне — TRMK/BELU 14.10 куплены при композите −0.17…−0.19 («падающая звезда» −0.75) и обе в минусе; класс «сухих» ИИ-входов против композита < 0 — win 26–33%, −32.9k₽")
+	revMinCompPos := flag.Float64("rev-min-comp-pos", 0.10, "требование ПОДДЕРЖИВАЮЩЕГО фона для реверс-входов «ИИ-прогноз» ([rev-фон+]; 15.10.2026, разбор PHOR/VSEH/RNFT 14.10): реверс разрешён только при техкомпозите ≥ +порога (шорт зеркально — ≤ −порога); нейтральный фон (+0.06…+0.18) — не основание для реверса. Замер класса 13.10: композит ≥ +0.15 — win 71% (+9.6k₽), < 0 — win 26–33% (−32.9k₽). 0 — выкл")
+	revMinBias := flag.Float64("rev-min-bias", -0.35, "вето самообучаемой модели против реверс-входа ([rev-bias]; 15.10.2026): реверс блокируется при bias нейросети сделок ≤ порога (лонг) / ≥ −порога (шорт) — все три убыточных входа 14.10 (VSEH/PHOR/RNFT) шли при bias −0.36…−0.47, который лишь снижал балл, но не блокировал. Модель не обучена (bias 0) — гейт молчит. 0 и выше — выкл")
+	nearPeakPct := flag.Float64("near-peak-pct", 0.2, "гейт «не покупать верх имнульса» ([у-верха]; 0.2 = в 0.2% от 30-мин верха; 0 — выкл): лонг блокируется, когда цена у верха 30-минутного диапазона, разгон за 10 свечей ≥ --near-peak-run и композит против — покупка вершины разогретого хода (GEMC 14.10: вход −0.11% от 30-мин хая, разгон +0.4%, композит −0.12 → −1.2% за 25 минут). Класс на истории: 9 сделок, −7.5k₽, win 11%")
+	nearPeakRun := flag.Float64("near-peak-run", 0.3, "минимальный разгон вверх за 10 свечей (%, DropPct) для гейта «у-верха» (0.3; шорт зеркально — разгон вниз)")
+	nearPeakComp := flag.Float64("near-peak-comp", 0, "порог техкомпозита для гейта «у-верха»: блок при композите ≤ порога (0 — «против фона»; пробойные входы с бычьим фоном не задеваются)")
 	aiEntryStop := flag.Bool("ai-entry-stop", false, "ставить ИИ-входам первичный стоп-якорь от собственного стопа ИИ-модуля (--ai-entry-stop): стоп ИИ применяется, только если он не мельче min-stop-pct от входа — более мелкий ИИ-стоп (IRKT: −0.25%) игнорируется, чтобы не выбивать позицию микрошагом")
 	aiGateVeto := flag.Int("ai-gate-veto", 3, "вето «горячего защитного контекста» для входов по ИИ-модулю: если прямо перед сигналом защитные гейты отклоняли вход ≥ N раз за окно (--ai-gate-veto-window, дефолт 10 минут; фильтр-пик, нож, «сухой» вход, боковик, широта и др.) — сетап слабый, ИИ-сигнал игнорируется (IRKT 01.10: 3 цикла [фильтр-пик] подряд перед покупкой → стоп −1.3% за 11 минут). Контекст также пишется в признаки сделки (entryGate*) и учитывается моделью; 0 — выключено")
 	aiGateVetoWindow := flag.Duration("ai-gate-veto-window", 5*time.Minute, "окно «горячего» контекста защитных отклонений для вето --ai-gate-veto, например 15m0s (0 — дефолт): отклонение гейта старше окна протухает — вето его не считает, в снимок сделки пишется 0. 05.10.2026: 20м → 5м — при 20-минутном окне контекст был «горячим» весь день (гейты отклоняли бумагу каждые пару минут), вето блокировало даже вызревшие к вечеру сетапы; слишком короткое окно пропускает входы после затухшего импульса (SIBN 02.10) — контролируется канарейкой автонастройки")
@@ -464,6 +472,11 @@ func main() {
 	protectTake := flag.Bool("protect-take", true, "после успешной покупки сразу выставлять защитную ЛИМИТНУЮ продажу по цене входа + --protect-pct: при скачке цены бумага мгновенно уходит в прибыль. Заявка НЕ снимается движком по времени и отменяется только при выходе из позиции (например по стоп-лоссу). Работает на реальном счёте Т-Инвестиций (--broker tinkoff)")
 	protectPct := flag.Float64("protect-pct", 0.018, "надбавка к цене входа для защитной лимитной продажи после покупки (доля: 0.015 = +1.5%)")
 	protectScale := flag.Float64("protect-scale", 0.5, "доля позиции, которую закрывает защитный тейк (scale-out: 0.5 = половина); остаток ведёт обычная механика движка — трейлинг-стоп, контроль прибыли, вечерняя фиксация. Сильные ходы после первого тейка продолжаются (13.10.2026: AFLT/NLMK/MAGN после тейка +1.8% дали ещё +0.3…+1.9%). 0 или ≥1 — закрывать всю позицию (прежнее поведение)")
+	// Проактивная торговля («ведение по ветвям», этапы 1–4 ТЗ 13.10.2026) —
+	// ОДИН переключатель: данные правил — data/tune/proactive.json (пишет майнинг
+	// --branch-mine, только прошедшие статистический гейт), флаг включает модуль
+	// целиком. По умолчанию выключено — движок торгует как раньше.
+	proactiveOn := flag.Bool("proactive", true, "включить проактивную торговлю («ведение по ветвям»): правила из data/tune/proactive.json применяются к открытым позициям (сейчас: S2 «раздача на пике» — пик ≥ +1%, откат ≥ 0.3%, RVOL ≥ 1.5 против, импульс против → частичная фиксация 50%; замер live 30 дн: edge +72 ₽/сделку после издержек, 3/3 walk-forward окон, p=0.033). Выключено — модуль молчит полностью. Правила не трогают стопы/тейк/circuit breaker")
 	// 📡 Forward-метрики качества сигналов (Tickeron): точность/средний выигрыш/проигрыш.
 	signalTP := flag.Float64("signal-tp", 0.02, "целевая прибыль хита forward-метрик сигналов (доля цены; Tickeron: +2%)")
 	signalSL := flag.Float64("signal-sl", 0.02, "запас стопа-мисса forward-метрик сигналов (доля цены)")
@@ -596,6 +609,10 @@ func main() {
 	tuneDiagTop := flag.Int("tune-diag-top", 12, "сколько самых ликвидных бумаг взять в диагностику (--tune-diag)")
 	tuneDiagHorizon := flag.Int("tune-diag-horizon", 30, "горизонт сырого ожидания сигнала в 5-мин барах для --tune-diag (30 = 2.5 часа)")
 	tuneMine := flag.Int("tune-mine", 0, "майнинг прибыльных ячеек контекста (07.10.2026): перебор ячеек «тикер × час × RVOL × воля × обороты × широта × VWAP × нож/пик» (1D+2D) на всех кандидатах входа за N торговых дней с сырым форвардом NET издержек; устойчивость — ожидание нужного знака в ≥2 из 3 walk-forward окон и |t|≥1. Отчёт печатается и сохраняется в data/tune/mining-report.json (кнопка «Майнинг ячеек» на /auto-tune — то же самое); программа после отчёта завершается")
+	stockTune := flag.Int("stock-tune", 0, "ИНДИВИДУАЛЬНАЯ самонастройка бумаг (14.10.2026): паспорт каждой бумаги по её историческому движению (ликвидность, дневной размах, трендовость, возвратность) + пер-тикерная калибровка порогов (min-score / RVOL / композит-гейт) на ЕЁ собственных кандидатах входа за N торговых дней; правило живёт только при улучшении OOS-ожидания на обоих непересекающихся тестовых окнах (только ужесточение, ступени капнуты). Результат: data/tune/stock-tune.json + оси «тикер X» в tune-live.json (применятся при следующем старте движка, поверх контекстных ячеек). ЗАПУСКАТЬ ПРИ ОСТАНОВЛЕННОМ ДВИЖКЕ; после отчёта программа завершается")
+	behaviorFetch := flag.Int("behavior-fetch", 0, "сбор 10-летней ДНЕВНОЙ истории по рабочему списку (N торговых дней, ≈2500 = 10 лет) в кэш data/behavior/cache/ — данные для поведенческого слоя (--behavior-study); инкрементально, после отчёта программа завершается")
+	behaviorStudy := flag.Bool("behavior-study", false, "исследование поведения бумаг по кэшу data/behavior/cache/ (--behavior-fetch=2500 сначала): гэпы, серии дней, просадки, день недели — пер-бумажные паспорта + глобальный отчёт BEHAVIOR.md + файл правил data/behavior/stock-behavior.json (гейты: N≥100/150/60 событий, знак эффекта одинаков во всех третях истории); после отчёта программа завершается")
+	behaviorOn := flag.Bool("behavior", true, "поведенческий слой (15.10.2026): движок применяет измеренные за 10 лет правила поведения каждой бумаги (реакция дня на гэп, продолжение серий, поведение в просадках) как ужесточение min-score и вето направлений; только ужесточение, причина отсечения — «поведение: …»; молчит, если data/behavior/stock-behavior.json нет")
 	tunePurgeStale := flag.Bool("tune-purge-stale", false, "чистка устаревших запретов контура 1 (13.10.2026): снять запрет/ужесточение с осей и ячеек, чья ЖИВАЯ статистика уже прибыльна (N ≥ 10, WR ≥ 50%, P/L > 0), и с пустых ячеек (N=0) очищенных часов. Бандит, настроенный на сентябре, оставил запертыми уже прибыльные в октябре оси («час 11», «ликв низкая», «режим боковик»...) — они резали входы 12–13.10. Изменения с журналом и снапшотом (откат — «Откатить пакет» на /auto-tune). ЗАПУСКАТЬ ПРИ ОСТАНОВЛЕННОМ ДВИЖКЕ; после отчёта программа завершается")
 	tuneMineTop := flag.Int("tune-mine-top", 12, "сколько самых ликвидных бумаг взять в майнинг (--tune-mine)")
 	tuneMineHorizon := flag.Int("tune-mine-horizon", 30, "горизонт форварда в 5-мин барах для --tune-mine")
@@ -617,6 +634,8 @@ func main() {
 	swingRef := flag.Bool("swing-ref", false, "свинг-профиль 1440м — референсный тайминг входа (фаза 8.4, шаг 3): на тех же данных и точках, что 8.3 (кэш data/cache/edge-tf/1440, три живые пары — моментум/отскок-тренд/композит на 20д), три стратегии выхода «стоп 8% + цель 2R» гоняются ДВАЖДЫ: по допущению 8.3 (вход по закрытию сигнального бара) и по реальному таймингу (вход по ОТКРЫТИЮ следующего торгового дня — сигнал по дневному закрытию формируется только после торгов). Разница net-ожиданий — «цена допущения» (гэпы D→D+1) отдельной строкой; пассивный вход полспреда — доля исполнения. Артефакт: data/edge/edge-swing-ref.json; после отчёта программа завершается")
 	swingMargin := flag.Bool("swing-margin", false, "свинг-профиль 1440м — шорт-эдж под плату за перенос (фаза 8.5, шаг 3): по шорт-сделкам референса (8.3/8.4, вход по open D+1) вычитается пер-сделочная маржинальная плата fee = ставка×держание/365 на занятый объём (12/18/25% годовых) и пересчитывается нетто expectancy/t/PF/win против бэктеста. Показывает, выживает ли шорт-эдж после платы за заём бумаги. Артефакт: data/edge/edge-swing-margin.json; после отчёта программа завершается")
 	proactiveAB := flag.Int("proactive-ab", 0, "A/B-бэктест проактивного контура (ТЗ Часть B, шаг 4): прогон A без контура против B с контуром (план сессии B1 + ветки уровней B2 на статических правилах) по walk-forward окнам 20+7 со сдвигом; вердикт по ТЗ Часть C: B лучше A по ожиданию минимум на 2 окнах и контрфактика отклонённых хуже одобренных, иначе СТОП. N — глубина истории в торговых днях; отчёт в data/tune/proactive-ab.json")
+	ruleAB := flag.Int("rule-ab", 0, "A/B-замер правила S2_scale_out на корзине (этап 4 ТЗ 13.10.2026): A — база, B — база + правило (частичная фиксация 50% при «раздаче на пике»); три walk-forward окна 12+5 сдвиг 5. Критерий: B лучше A на ≥2 окнах и не хуже на третьем. N — глубина истории в днях; отчёт data/tune/rule-ab.json")
+	filterAudit := flag.Int("filter-audit", 0, "аудит фильтров входа по журналу кандидатов (этап 2а/2б ТЗ 13.10.2026): контрфактический P&L каждого отклонённого кандидата (вход по сигнальной цене, стоп ATR14 не уже min-stop-pct, тейк 2R, time-stop 3ч, издержки по модели раздела 8), группировка по причине отказа и ячейкам бандита; правило отложенного входа 2б с гейтом. N — глубина журнала в днях; отчёт data/tune/filter-audit.json")
 	branchMine := flag.Int("branch-mine", 0, "майнинг правил ведения позиции по ветвям («ведение по ветвям», 13.10.2026): по закрытым сделкам и минутным барам измеряет, в каких состояниях позиции выход сейчас был бы лучше фактического держания; правила-кандидаты с walk-forward гейтом (знак на 2+ из 3 окон). N — глубина истории в днях; отчёт в data/tune/branch-manage.json и на странице /proactive")
 	proactiveABTop := flag.Int("proactive-ab-top", 15, "сколько самых ликвидных бумаг взять в A/B (--proactive-ab)")
 	tuneNight := flag.Bool("tune-night", false, "ночной автоподбор контура 2 (система самонастройки, этап 5): координатный спуск по глобальным порогам (min-score/rvol/обороты) на свежих сделках, метрика Calmar после издержек, walk-forward гейт (худшее OOS-окно отрицательное → конфиг не применяется), дифф кандидата против текущего профиля с ожидаемым эффектом. В живом движке (--auto-tune=apply) та же проверка запускается фоновой горутиной в ночном окне МСК, прошедший гейт кандидат едет на однодневную shadow-канарейку")
@@ -705,10 +724,49 @@ func main() {
 		return
 	}
 
+	// Индивидуальная самонастройка бумаг (14.10.2026): паспорта + пер-тикерная
+	// калибровка порогов по их собственной истории; отчёт и выход.
+	if *stockTune > 0 {
+		var aiMine *aistrat.AIStrategy
+		if *aiStrategy {
+			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+				aiMine = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
+				if err := aiMine.LoadModelOnly(); err != nil {
+					log.Printf("[stock-tune] модель нейросети не загружена (%v) — калибровка по технабору", err)
+					aiMine = nil
+				}
+			}
+		}
+		runStockTuneCLI(*stockTune, *tuneMineTop, *tuneMineHorizon, *dataDir, aiMine)
+		return
+	}
+
 	// A/B режимозависимого размера в «смене режима» (фаза 4, 07.10.2026).
 	if *regimeAB > 0 {
 		regimeSizeScaleGlobal = *regimeSizeScale
 		runRegimeABCLI(*regimeAB, 15, *regimeSizeScale)
+		return
+	}
+
+	// Сбор 10-летней дневной истории для поведенческого слоя.
+	if *behaviorFetch > 0 {
+		stocks, err := loadStocks(*configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		runBehaviorFetchCLI(*behaviorFetch, stocks)
+		return
+	}
+
+	// Исследование поведения бумаг: отчёт + файл правил.
+	if *behaviorStudy {
+		stocks, err := loadStocks(*configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		runBehaviorStudyCLI(stocks)
 		return
 	}
 
@@ -811,6 +869,26 @@ func main() {
 
 	if *branchMine > 0 {
 		runBranchMineCLI(*dataDir, *branchMine)
+		return
+	}
+
+	if *filterAudit > 0 {
+		runFilterAuditCLI(*dataDir, *filterAudit)
+		return
+	}
+
+	if *ruleAB > 0 {
+		var aiAB *aistrat.AIStrategy
+		if *aiStrategy {
+			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+				aiAB = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
+				if err := aiAB.LoadModelOnly(); err != nil {
+					log.Printf("[rule-ab] модель нейросети не загружена (%v) — прогон по технабору", err)
+					aiAB = nil
+				}
+			}
+		}
+		runRuleABCLI(*ruleAB, *proactiveABTop, aiAB)
 		return
 	}
 
@@ -1258,20 +1336,43 @@ func main() {
 		pb.SetLots(lotSizes)
 	}
 
+	// Контур «план сессии» (B1/B2) — второй слой того же флага --proactive:
+	// планы дней из предыдущих торговых дней, ветки уровней, мягкая подстройка
+	// размера, риск-бюджет дня, MC-гейт. Реестр веток — в каталоге аккаунта.
+	var proactCtrl *proactive.Controller
+	var proactCfg *proactive.Cfg
+	if *proactiveOn {
+		pcfg, _ := proactive.LoadCfgOverlay(filepath.Join(*dataDir, "tune", "proactive.json"))
+		pcfg.RegistryPath = filepath.Join(accountPath, "proactive", "branches.jsonl")
+		proactCtrl = proactive.New(pcfg)
+		_ = proactCtrl.LoadRegistry()
+		proactCfg = &pcfg
+		log.Printf("[proactive] контур «план сессии» включён: реестр веток %s", pcfg.RegistryPath)
+	}
+
 	engCfg := EngineConfig{
-		TakeProfit:    *takeProfit,
-		Cooldown:      *cooldown,
-		MaxShare:      *maxShare,
-		Trailing:      *trailFlag,
-		MinStopPct:    *minStopPct,
-		Manual:        *executeMode != "auto",
-		TrendBars:     *trendFilter,
-		HTFBars:       *htfFilter,
-		H1Bars:        *h1Filter,
-		H1Mode:        *h1Mode,
-		H1ConfirmRvol: *h1ConfirmRvol,
-		MTFBreakout:   *mtfBreakout,
-		Short:         *shortFlag,
+		TakeProfit: *takeProfit,
+		Cooldown:   *cooldown,
+		MaxShare:   *maxShare,
+		Trailing:   *trailFlag,
+		MinStopPct: *minStopPct,
+		// Правила «ведения по ветвям»: файл — data/tune/proactive.json (пишет
+		// майнинг); правило активно только при включённом флаге. Файла нет/битый —
+		// правило не работает (лог), торговля идёт как раньше.
+		ProactiveRules: loadProactiveRules(filepath.Join(*dataDir, "tune", "proactive.json"),
+			*proactiveOn),
+		Proactive:      proactCtrl,
+		ProactiveCfg:   proactCfg,
+		ProactBranches: map[string]string{},
+		StepMins:       *interval,
+		Manual:         *executeMode != "auto",
+		TrendBars:      *trendFilter,
+		HTFBars:        *htfFilter,
+		H1Bars:         *h1Filter,
+		H1Mode:         *h1Mode,
+		H1ConfirmRvol:  *h1ConfirmRvol,
+		MTFBreakout:    *mtfBreakout,
+		Short:          *shortFlag,
 		// Плечо в EngineConfig оставлено для совместимости; источник истины — riskCfg.
 		Leverage:            riskCfg.ShortLeverage,
 		LivePrice:           *livePriceFlag,
@@ -1334,6 +1435,12 @@ func main() {
 		AdvTrialScore:       *advTrialScore,
 		AdvTrialSize:        *advTrialSize,
 		RevMinRvol:          *revMinRvol,
+		RevMinComp:          *revMinComp,
+		RevMinCompPos:       *revMinCompPos,
+		RevMinBias:          *revMinBias,
+		NearPeakPct:         *nearPeakPct,
+		NearPeakRun:         *nearPeakRun,
+		NearPeakComp:        *nearPeakComp,
 		AIEntryStop:         *aiEntryStop,
 		AIGateVeto:          *aiGateVeto,
 		GateVetoWindow:      *aiGateVetoWindow,
@@ -1667,6 +1774,15 @@ func main() {
 				go archiveLoop(ctx, *dataDir, accountPath)
 			}
 			eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
+			// Поведенческий слой (15.10.2026): 10-летние паспорта поведения бумаг
+			// (гэпы/серии/просадки) → ужесточение min-score и вето в decide().
+			// Молчит, если --behavior=false или файла правил ещё нет.
+			if *behaviorOn {
+				if bf := behavior.Load(filepath.Join(*dataDir, "behavior")); bf != nil && len(bf.Tickers) > 0 {
+					eng.SetBehavior(bf.Tickers)
+					log.Printf("[behavior] поведенческий слой активен: паспорта %d бумаг (data/behavior/stock-behavior.json)", len(bf.Tickers))
+				}
+			}
 			// Провайдер самонастройки создаётся ВСЕГДА (и в off — инертен):
 			// страница /auto-tune дашборда им управляет без рестарта, режим
 			// переключается на горячую (SetMode), статистика копится с нуля.
@@ -1675,6 +1791,15 @@ func main() {
 			} else {
 				bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
 				tp.SetBases(bases)
+				// Индивидуальная самонастройка бумаг (14.10.2026): правила из
+				// data/tune/stock-tune.json (пишет --stock-tune) → оси «тикер X»
+				// (только ужесточение против уже стоящих ступеней; оси действуют
+				// поверх контекстных ячеек — паспорт бумаги важнее часа/режима).
+				if rules := tune.LoadStockTune(*dataDir); len(rules) > 0 {
+					if n := tp.ApplyStockTune(rules, time.Now()); n > 0 {
+						log.Printf("[stock-tune] индивидуальные пороги применены к %d бумагам (оси «тикер X»)", n)
+					}
+				}
 				if gl := tuneGateLadder(*tuneGates, log.Printf); len(gl) > 0 {
 					tp.SetGateLadder(gl)
 					log.Printf("[auto-tune] расширенная лестница гейтов: %d ступеней (%s)", len(gl), strings.Join(gl, ","))

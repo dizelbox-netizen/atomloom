@@ -81,6 +81,19 @@ type Quote struct {
 	// RVOL — относительный объём: сумма объёма последних k свечей к предыдущим k.
 	// >1 — повышенная активность/подтверждение пробоя (Scanz, TrendSpider).
 	RVOL float64 `json:"rvol,omitempty"`
+	// BarVolume — объём последнего бара рабочего ТФ (шт). Не рисуется в UI;
+	// используется exit-правилом проактивного контура «всплеск объёма против
+	// позиции» (сравнение с медианным объёмом бара предыдущего дня).
+	BarVolume float64 `json:"-"`
+	// HighPeak — максимум close за последние 30 минут (внутридневной ТФ; на
+	// часовом/дневном — 0, гейт молчит). Гейт «не покупать верх имнульса»:
+	// цена в ≤ NearPeakPct от HighPeak при разгоне вверх и композите против —
+	// покупка вершины разогретого хода (GEMC 14.10: вход −0.11% от 30-мин хая
+	// после разгона +0.4% при композите −0.12 → −1.2% за 25 минут).
+	HighPeak float64 `json:"-"`
+	// LowPeak — минимум close за последние 30 минут (зеркало HighPeak для
+	// гейта «не шортить дно имнульса»).
+	LowPeak float64 `json:"-"`
 
 	// TurnoverPM — абсолютная ликвидность ленты: медианный оборот бара в деньгах
 	// за минуту (₽/мин) по последним 12 свечам рабочего ТФ. RVOL — ОТНОСИТЕЛЬНАЯ
@@ -221,6 +234,30 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	}
 	last := prices[len(prices)-1]
 	q.Price = last
+	// BarVolume — объём последнего бара ТФ (для exit-правил проактивного контура:
+	// всплеск объёма против позиции — ExitCheck, зеркало корзинного бэктеста).
+	q.BarVolume = float64(candles[len(candles)-1].Volume)
+	// HighPeak/LowPeak — максимум/минимум close за последние 30 минут: окно
+	// отсчитывается по времени баров, поэтому корректно на любом внутридневном
+	// ТФ. На ТФ ≥ 60м (часовик/день) гейты «у пика/у дна» молчат — 0.
+	if lb := candles[len(candles)-1].Begin; !lb.IsZero() {
+		if spacing := medianBarSpacing(candles); spacing > 0 && spacing < 60*time.Minute {
+			lim := lb.Add(-30 * time.Minute)
+			hp, lpk := 0.0, 0.0
+			for _, c := range candles {
+				if c.Begin.Before(lim) {
+					continue
+				}
+				if c.Close > hp {
+					hp = c.Close
+				}
+				if lpk == 0 || c.Close < lpk {
+					lpk = c.Close
+				}
+			}
+			q.HighPeak, q.LowPeak = hp, lpk
+		}
+	}
 	// Сырой RSI(2) на последней свече (Wilder): 0 при недостатке данных. Используется
 	// условным смягчением композит-гейта (BounceRelaxGate) — «дно паники» RSI2<15.
 	if len(prices) >= rsi2Min {
@@ -527,6 +564,27 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 // sessionVwap считает сессионный VWAP по рабочим свечам (сумма типичной цены,
 // взвешенной объёмом, делённая на суммарный объём) и отклонение последней цены
 // от него, %. Возвращает (0, 0), если данных или объёма нет.
+// medianBarSpacing — медианный шаг баров рабочего ТФ (0 — меньше трёх баров).
+// Гейты с временным окном (HighPeak: 30 минут) используют шаг, чтобы отсечь
+// часовик/дневку, где окно внутридневного масштаба теряет смысл.
+func medianBarSpacing(candles []moex.Candle) time.Duration {
+	if len(candles) < 3 {
+		return 0
+	}
+	gaps := make([]time.Duration, 0, len(candles)-1)
+	for i := 1; i < len(candles); i++ {
+		d := candles[i].Begin.Sub(candles[i-1].Begin)
+		if d > 0 {
+			gaps = append(gaps, d)
+		}
+	}
+	if len(gaps) == 0 {
+		return 0
+	}
+	sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
+	return gaps[len(gaps)/2]
+}
+
 // grindDropOf — изменение цены за последние mins минут по свечному ряду
 // (базой — закрытие первого бара внутри окна). Недостаток данных — 0.
 func grindDropOf(candles []moex.Candle, mins int) float64 {

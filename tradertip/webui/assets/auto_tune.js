@@ -101,6 +101,7 @@
     var rb = $('toolStRollback');
     if (rb) rb.textContent = 'текущая версия таблицы политик: v' + st.version + ', режим ' + (st.mode || '—');
     renderPolicies(st);
+    renderStockTune(st);
     loadJournal();
   }
 
@@ -162,6 +163,28 @@
       return;
     }
     body.innerHTML = rows.join('');
+  }
+
+  // ── Индивидуальная настройка бумаг (stock-tune) ──
+  function renderStockTune(st) {
+    var body = $('stockTuneBody');
+    if (!body) return;
+    var list = st.stockTune || [];
+    if (!list.length) {
+      body.innerHTML = '<tr><td colspan="7" class="text-center theme-muted py-3">индивидуальных правил нет — все бумаги торгуются на общих порогах (пересчёт: <code>--stock-tune=30</code>)</td></tr>';
+      return;
+    }
+    body.innerHTML = list.map(function (r) {
+      var ms = r.minScoreSteps ? '+' + (r.minScoreSteps * 0.05).toFixed(2) : '—';
+      var rv = r.rvolSteps ? '+' + (r.rvolSteps * 0.10).toFixed(2) : '—';
+      var cg = r.compGateSteps ? '−' + (r.compGateSteps * 0.05).toFixed(2) : '—';
+      var oos = (r.baseExp >= 0 ? '+' : '') + r.baseExp.toFixed(2) + '% → ' +
+        (r.tunedExp >= 0 ? '+' : '') + r.tunedExp.toFixed(2) + '%';
+      return '<tr><td><b>' + esc(r.ticker) + '</b></td><td>' + esc(r.character || '—') + '</td>' +
+        '<td>' + ms + '</td><td>' + rv + '</td><td>' + cg + '</td>' +
+        '<td class="' + (r.tunedExp > r.baseExp ? 'text-success' : '') + '">' + oos + '</td>' +
+        '<td>' + (r.testN || '—') + '</td></tr>';
+    }).join('');
   }
 
   // ── Журнал ──

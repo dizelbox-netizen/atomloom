@@ -61,7 +61,10 @@ func proactiveCfgForAB() proactive.Cfg {
 }
 
 // runProactiveABCLI — прогон A/B по walk-forward окнам и вердикт по ТЗ Часть C.
-func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
+// abLoadStocks — универсум A/B-прогонов: тикеры config.json, агрегация raw
+// минуток в 5-м бары, отбор по обороту ₽,.lot из figi_cache; опционально
+// предрасчёт ИИ-сигналов по минуткам.
+func abLoadStocks(days, top int, ai *aistrat.AIStrategy) []backtest.BasketStock {
 	cb, _ := os.ReadFile("config.json")
 	var stocks []struct {
 		Ticker string `json:"ticker"`
@@ -83,7 +86,6 @@ func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
 		ticker  string
 		lot     int
 		candles []moex.Candle
-		ai      []float64
 		volume  float64
 	}
 	var uni []loaded
@@ -99,7 +101,7 @@ func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
 		for _, c := range candles {
 			vol += float64(c.Volume) * c.Close
 		}
-		uni = append(uni, loaded{s.Ticker, lots[s.Ticker], candles, nil, vol})
+		uni = append(uni, loaded{s.Ticker, lots[s.Ticker], candles, vol})
 	}
 	if len(uni) == 0 {
 		log.Fatalf("[proactive-ab] нет данных raw за %d дней", days)
@@ -116,6 +118,11 @@ func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
 		}
 		bsp = append(bsp, st)
 	}
+	return bsp
+}
+
+func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
+	bsp := abLoadStocks(days, top, ai)
 	// Окна: 12+5 со сдвигом 5 — минимум 3 РАЗНЫХ окна на доступной истории
 	// (критерий шага 4: преимущество минимум на 2 окнах).
 	dayList, _ := optTimeline(bsp)

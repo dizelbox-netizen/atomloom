@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"tradertip/internal/aistrat"
+	"tradertip/internal/behavior"
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
+	"tradertip/internal/proactive"
 	"tradertip/internal/replay"
 	"tradertip/internal/risk"
 	"tradertip/internal/trades"
@@ -156,13 +158,58 @@ type Action struct {
 	// Нужна, чтобы после live-лифтинга цены пересчитать и не превысить базовый
 	// риск на сделку.
 	StopDist float64
+	// ProactMul — итоговый множитель размера от проактивного контура «план
+	// сессии» (мягкий режим/ветка/суженный день/MC-масштаб): 0 — контур не
+	// участвовал (множитель 1). Применяется в applyRiskToBuy/applyRiskToShort.
+	ProactMul float64
+	// ProactBranch — ID ветки плана, разрешившей вход (пусто — вход вне веток,
+	// мягкий режим). Пишется в леджер позиции: exit-правила ветки (флет-выход,
+	// всплеск объёма против) применяются по нему (BranchByID).
+	ProactBranch string
 }
 
 // EngineConfig — настройки принятия решений (без состояния)
 type EngineConfig struct {
-	TakeProfit bool          // продавать также при достижении TakeProfit
-	Cooldown   time.Duration // не пере-открывать покупку по бумаге чаще этого интервала
-	MaxShare   float64       // предельная доля капитала на одну заявку (вход/докупку)
+	// ProactiveRules — правила «ведения по ветвям» (internal/proactive, этап 3 ТЗ
+	// 13.10.2026); nil — модуль выключен (дефолт). Включение — один флаг --proactive:
+	// активен весь набор правил из data/tune/proactive.json.
+	ProactiveRules *proactive.Rules
+	// Behavior — поведенческий слой по 10-летним дневным данным
+	// (internal/behavior, 15.10.2026): тикер → измеренный паспорт поведения
+	// (реакция на гэп, серии дней, просадки). decide() применяет Prior как
+	// ужесточение min-score и вето направлений («поведение: …»). nil — слой
+	// выключен (дефолт, включается --behavior; молчит без файла правил).
+	Behavior map[string]*behavior.StockBehavior
+	// Proactive — живой контролёр проактивного контура «план сессии» (B1/B2,
+	// internal/proactive, интеграция 14.10.2026): filter_by_plan на каждом
+	// кандидате входа, мягкая подстройка размера, риск-бюджет дня, MC-гейт.
+	// nil — контур выключен (дефолт; включается тем же флагом --proactive).
+	Proactive *proactive.Controller
+	// ProactiveCfg — конфиг контура (для MC-гейта в Cycle: MCSim/MCMaxPStop/
+	// MCScale). nil — MC выключен.
+	ProactiveCfg *proactive.Cfg
+	// ProactBranches — тикер → ID ветки плана, через которую открыта позиция
+	// (карта общая с движком, как ProactiveScaled; переживает рестарт через
+	// engine_state.json). По нему decide() применяет exit-правила ветки.
+	ProactBranches map[string]string
+	// StepMins — шаг баров рабочего ТФ в минутах (для exit-правил ветки:
+	// barsHeld из возраста позиции). 0 → 5.
+	StepMins int
+	// ProactiveScaled — тикер → частичный выход по правилу уже поставлен для этой
+	// жизни позиции (одноразовость); карта общая с движком (мутируется в decide),
+	// переживает рестарт через engine_state.json. nil в тестах — правило молчит.
+	ProactiveScaled map[string]bool
+	// ProactivePeak — пик цены с момента входа для S2 (общая карта с движком,
+	// мутируется в decide; лонг — максимум, шорт — минимум; сброс на закрытии
+	// и новой жизни позиции). nil — правило не работает.
+	ProactivePeak map[string]float64
+	// BehaviorPriors — runtime-поле: активные поведенческие priors дня
+	// (заполняет Cycle из Engine.behPriors, engine_behavior.go; в конфиге
+	// пользователем не задаётся; nil — слой молчит).
+	BehaviorPriors map[string]behavior.Prior
+	TakeProfit     bool          // продавать также при достижении TakeProfit
+	Cooldown       time.Duration // не пере-открывать покупку по бумаге чаще этого интервала
+	MaxShare       float64       // предельная доля капитала на одну заявку (вход/докупку)
 	// Trailing — скользящий стоп-лосс: стоп движется только вверх за ценой, чтобы
 	// прибыльные позиции «защёлкивали» прибыль и не скатывались в минус.
 	Trailing bool
@@ -398,6 +445,41 @@ type EngineConfig struct {
 	// дно/пик при падающем/растущем ходе — не отскок, а перекат ножа (IRKT 01.10:
 	// реверс-вход при RVOL 0.17 → стоп −1.3% за 11 минут).
 	RevMinRvol float64
+
+	// RevMinComp — фон-гейт РЕВЕРС-входов: техкомпозит не глубже −порога для лонга
+	// (шорт зеркально — не выше +порога; по умолч. 0.15; 0 — выкл). Реверс снимает
+	// конфликт-вето и снижает RVOL-гейт, а композит-гейт (0.25) молчит на
+	// «умеренно медвежьем» фоне — TRMK/BELU 14.10 куплены по «ИИ-прогнозу» при
+	// композите −0.17…−0.19 и «падающей звезде» −0.75, обе в минусе. Класс «сухих»
+	// ИИ-входов против композита < 0 — win 26–33%, −32.9k₽ (190 сделок): глубже
+	// порога реверс — «ловля ножа», а не отскок от дна. Отсечения пишутся в журнал
+	// кандидатов с причиной «rev-фон» — контрфактика аудитора фильтров решает,
+	// оставлять ли порог.
+	RevMinComp float64
+	// RevMinCompPos — требование ПОДДЕРЖИВАЮЩЕГО фона для реверс-входов
+	// ([rev-фон+], 15.10.2026, разбор PHOR/VSEH/RNFT 14.10): реверс «ИИ-прогноз»
+	// разрешён только при техкомпозите ≥ +порога (нейтральный фон — не основание
+	// для реверса; замер 13.10: композит ≥ +0.15 — win 71%, < 0 — win 26–33%).
+	// 0 — выкл (реверс при любом композите выше [rev-фон]).
+	RevMinCompPos float64
+	// RevMinBias — вето самообучаемой модели против реверса ([rev-bias], 15.10.2026):
+	// все три убыточных входа 14.10 шли при bias нейросети −0.36…−0.47, который лишь
+	// снижал балл, но не блокировал. Реверс блокируется при bias ≤ порога (лонг) /
+	// ≥ −порога (шорт). Активен только при отрицательном пороге; дефолт −0.35;
+	// модель не обучена (bias 0) — гейт молчит. 0 и выше — выкл.
+	RevMinBias float64
+
+	// Гейт «не покупать верх имнульса» ([у-верха], 14.10.2026, GEMC): лонг
+	// блокируется, когда ОДНОВРЕМЕННО цена в ≤ NearPeakPct от максимума close
+	// последних 30 минут (HighPeak), разгон вверх за 10 свечей ≥ NearPeakRun
+	// (Quote.DropPct) и техкомпозит ≤ NearPeakComp — покупка вершины разогретого
+	// хода против технического фона. Класс на истории: 9 сделок, −7.5k₽, win 11%
+	// (GEMC/AKRN/WUSH/MTSS/KZOS/KMAZ/HEAD/ROSN; LKOH единственный плюс).
+	// Шорт зеркально (у нижней границы + разгон вниз + композит ≥ −порога).
+	// Пробойные стратегии с бычьим фоном не задеваются. NearPeakPct ≤ 0 — выкл.
+	NearPeakPct  float64
+	NearPeakRun  float64
+	NearPeakComp float64
 
 	// AIEntryStop — использовать собственный стоп ИИ-модуля как первичный якорь
 	// трейлинг-стопа для ИИ-входов (по умолч. false). ИИ-стоп применяется, только
@@ -847,6 +929,7 @@ type Engine struct {
 	// позиции и идут в самообучаемую модель (см. trades.Trade).
 	prevRvol    map[string]float64 // тикер → относительный объём (RVOL)
 	prevDrop    map[string]float64 // тикер → имнульс цены за 10 свечей (нож), %
+	prevVwap    map[string]float64 // тикер → сессионный VWAP последнего цикла (признак входа сделки, проактивный модуль этап 0)
 	prevTrendOK map[string]bool    // тикер → тренд-фильтр разрешал новый лонг
 	prevHTFOK   map[string]bool    // тикер → старший ТФ восходящий
 	prevHTFDown map[string]bool    // тикер → старший ТФ нисходящий
@@ -871,9 +954,35 @@ type Engine struct {
 	contrarianDay map[string]string
 	deposit       float64 // базовый депозит для кривой equity
 
+	// proactScaled — тикер → частичный выход по проактивному правилу (S2_scale_out)
+	// уже поставлен для этой жизни позиции (этап 3 ТЗ); переживает рестарт.
+	proactScaled   map[string]bool
+	proactiveRules *proactive.Rules
+	// Контур «план сессии» (живая интеграция 14.10.2026): proactFed — тикер →
+	// время последнего СКОРМЛЕННОГО контролёру бара (дедупликация Feed при
+	// циклах чаще бара ТФ; после рестарта хвост дня скармливается заново);
+	// proactDay — торговый день последнего RollDay; proactDayPnL — реализованный
+	// P/L текущего дня (в RollDay уходит как результат вчерашнего дня);
+	// proactBranchPending/proactMulPending — ветка и множитель размещённой
+	// заявки входа, ожидающей исполнения (пришиваются к леджеру на филле).
+	proactFed           map[string]time.Time
+	proactDay           string
+	proactDayPnL        float64
+	proactBranchPending map[string]string
+	proactMulPending    map[string]float64
+	// s2Peak — пик цены С МОМЕНТА ВХОДА для правила S2 (лонг — максимум,
+	// шорт — минимум). Семантика майнера/корзины (bpos.s2Peak): НЕ winPeak
+	// (он заполняется только под контролем прибыли) — иначе live-правило
+	// срабатывало бы позже замеренного.
+	s2Peak map[string]float64
 	// protectScaled — тикер → защитный scale-out уже поставлен для этой жизни позиции
 	// (ProtectScale<1): остаток позиции ведёт обычная механика, вторую защиту не ставим.
 	protectScaled map[string]bool
+	// Поведенческий слой: behDay — торговый день последнего пересчёта prior'ов;
+	// behPriors — тикер → активный prior дня (гэп/серия/просадка против 10-летнего
+	// паспорта; engine_behavior.go). Пересчитывается в Cycle раз в день.
+	behDay    string
+	behPriors map[string]behavior.Prior
 	// reentry — тикер → метка прибыльного выхода (цена + время) для повторного входа:
 	// если цена вернулась выше цены выхода, повторный вход не блокируется режимом
 	// «боковик» и cooldown-кулдауном тикера в течение того же торгового дня МСК.
@@ -1006,6 +1115,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		prevScore:       map[string]float64{},
 		prevRvol:        map[string]float64{},
 		prevDrop:        map[string]float64{},
+		prevVwap:        map[string]float64{},
 		prevTrendOK:     map[string]bool{},
 		prevHTFOK:       map[string]bool{},
 		prevHTFDown:     map[string]bool{},
@@ -1015,6 +1125,9 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		scaled:          map[string]bool{},
 		winPeak:         map[string]float64{},
 		protectScaled:   map[string]bool{},
+		proactScaled:    map[string]bool{},
+		s2Peak:          map[string]float64{},
+		behPriors:       map[string]behavior.Prior{},
 		reentry:         map[string]reentryMark{},
 		gateCtx:         map[string]*gateCounts{},
 		sessionOpen:     func() bool { return risk.MarketOpen(time.Now()) },
@@ -1130,7 +1243,60 @@ func (e *Engine) SetOnClosed(fn func(trades.Trade)) { e.onClosed = fn }
 
 // SetStatePath включает персистентность состояния движка: состояние сохраняется
 // в конец каждого цикла и восстанавливается при RestoreState. Пустой путь — выключено
-func (e *Engine) SetStatePath(path string) { e.statePath = path }
+// SetProactiveRules — правила «ведения по ветвям» (nil — модуль выключен).
+func (e *Engine) SetProactiveRules(r *proactive.Rules) { e.proactiveRules = r }
+
+// proactScaledDrop — снять одноразовую отметку проактивного частичного выхода
+// (nil-безопасно: карта может не создаваться в тестах).
+func (e *Engine) proactScaledDrop(ticker string) {
+	if e.proactScaled != nil {
+		delete(e.proactScaled, ticker)
+	}
+}
+
+// s2PeakDrop — сбросить пик S2 (новая жизнь позиции).
+func (e *Engine) s2PeakDrop(ticker string) {
+	if e.s2Peak != nil {
+		delete(e.s2Peak, ticker)
+	}
+}
+
+// proactBranchDrop — закрытие позиции: снять ветку контура (карта для exit-
+// правил decide, pending заявки входа и поля леджера) — единый путь, как у
+// protectScaled/proactScaled.
+func (e *Engine) proactBranchDrop(ticker string, lp *ledgerPos) {
+	if e.cfg.ProactBranches != nil {
+		delete(e.cfg.ProactBranches, ticker)
+	}
+	delete(e.proactBranchPending, ticker)
+	delete(e.proactMulPending, ticker)
+	lp.proactBranch, lp.proactMul = "", 0
+}
+
+// proactStampPending — пришить ветку/множитель контура (от успешно размещённой
+// заявки входа) к открывшейся позиции. Докупки признак не перезаписывают.
+func (e *Engine) proactStampPending(ticker string, lp *ledgerPos) {
+	if id, ok := e.proactBranchPending[ticker]; ok && lp.proactBranch == "" {
+		lp.proactBranch = id
+		lp.proactMul = e.proactMulPending[ticker]
+		if id != "" && e.cfg.ProactBranches != nil {
+			e.cfg.ProactBranches[ticker] = id
+		}
+		delete(e.proactBranchPending, ticker)
+		delete(e.proactMulPending, ticker)
+	}
+}
+
+func (e *Engine) SetStatePath(path string) {
+	e.statePath = path
+	// Журнал отклонённых кандидатов (этап 0 проактивного модуля) живёт рядом
+	// с состоянием движка: data/<аккаунт>/candidates/. Пустой statePath —
+	// офлайн-запуск/тесты, журнал не пишется.
+	if path != "" {
+		setCandJournalPath(path)
+		setProactJournalPath(path)
+	}
+}
 
 // RestoreState восстанавливает сохранённое при прошлом запуске состояние движка:
 // открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка,
@@ -1148,6 +1314,10 @@ func (e *Engine) SetForecastBuffer(b *forecastBuffer) { e.forecastBuf = b }
 // SetAI2Store подключает хранилище прогнозов python-ансамбля ИИ2 — источник второго
 // типа буферных заявок (свинг-план по розовому пути, refreshAI2). nil — выключено.
 func (e *Engine) SetAI2Store(a *AI2) { e.ai2Store = a }
+
+// SetBehavior подключает поведенческий слой (тикет → паспорт поведения из
+// data/behavior/stock-behavior.json; nil/пусто — слой молчит).
+func (e *Engine) SetBehavior(m map[string]*behavior.StockBehavior) { e.cfg.Behavior = m }
 
 // SetDepositBase задаёт базовый депозит (для кривой equity на странице «Аналитика»)
 func (e *Engine) SetDepositBase(d float64) { e.deposit = d }

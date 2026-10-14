@@ -100,6 +100,9 @@ type tuneStateResp struct {
 	Journal   []tune.JournalEntry `json:"journal"`
 	Enriched  *tuneEnrichedInfo   `json:"enriched,omitempty"`
 	Sim       *simHistory         `json:"sim,omitempty"` // сводка годового прогона (--tune-sim-days)
+	// StockTune — индивидуальные правила бумаг (data/tune/stock-tune.json,
+	// пишет --stock-tune; применяются к осям «тикер X» при старте движка).
+	StockTune []tune.StockRule `json:"stockTune,omitempty"`
 }
 
 type tuneStateRow struct {
@@ -133,6 +136,7 @@ func (d *dashboard) apiTuneStateHandler(w http.ResponseWriter, r *http.Request) 
 	resp.Journal = d.tuneJournal(50)
 	resp.Enriched = d.tuneEnrichedInfo()
 	resp.Sim = loadSimHistory(d.tuneDataDir)
+	resp.StockTune = tune.LoadStockTune(d.tuneDataDir)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -421,6 +425,9 @@ func (d *dashboard) apiTuneBranchMineHandler(w http.ResponseWriter, r *http.Requ
 	rep, text := proactive.MineBranches(30, all, bars)
 	if err := saveBranchManage(d.tuneDataDir, rep); err != nil {
 		log.Printf("[branch-mine] отчёт не сохранён: %v", err)
+	}
+	if err := proactive.SaveRulesDraft(d.tuneDataDir, rep); err != nil {
+		log.Printf("[branch-mine] черновик правил не сохранён: %v", err)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]string{"text": text})

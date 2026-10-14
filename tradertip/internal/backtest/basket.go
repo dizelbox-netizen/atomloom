@@ -200,6 +200,10 @@ type BasketParams struct {
 	// стратегий с |баллом| ≥ 0.5; 0 — выключено).
 	AIMinRvolEarly  float64
 	AIHardConflictN int
+	// S2ScalePct — проактивное правило S2 «раздача на пике» (этап 3 ТЗ 13.10.2026,
+	// зеркало live-правила): пик ≥ +1%, откат от пика ≥ 0.3%, RVOL ≥ 1.5 против
+	// позиции, импульс 10 баров против → частичная фиксация доли. 0 — выкл (дефолт).
+	S2ScalePct float64
 	// ExitSignalStrong — ранний выход по сильному единичному сигналу против позиции
 	// (зеркало live --exit-signal-strong): сработавшая стратегия с баллом ≤ −порога
 	// (лонг) при прибыли ≥ MinExitProfit закрывает позицию до агрегата/сползания.
@@ -327,6 +331,8 @@ type bpos struct {
 	stop     float64 // текущий (возможно скользящий) стоп
 	take     float64 // целевая цена (для шорта — цена покрытия)
 	scaled   bool    // уже выполнен первый каскадный тейк
+	s2Scaled bool    // проактивное правило S2 уже сработало для этой жизни позиции
+	s2Peak   float64 // пик цены с момента входа для правила S2 (лонг — максимум, шорт — минимум)
 	winPeak  float64 // пик лонга/дно шорта при управлении прибылью
 	opened   int     // полный размер позиции при входе (для корректного ReturnPct)
 	realized float64 // накопленный P/L частичных выходов
@@ -795,7 +801,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			pl.OnClose(st.ticker, st.lastDay.Format("2006-01-02"), realized, st.branch, st.planMul)
 		}
 		st.branchID, st.branch, st.planMul = "", nil, 1
-		st.qty, st.avg, st.stop, st.take, st.scaled, st.winPeak = 0, 0, 0, 0, false, 0
+		st.qty, st.avg, st.stop, st.take, st.scaled, st.winPeak, st.s2Scaled, st.s2Peak = 0, 0, 0, 0, false, 0, false, 0
 		st.opened, st.realized, st.comm = 0, 0, 0
 	}
 	// equityTotal — свободный капитал + стоимость открытых позиций (для шорта —
@@ -1187,7 +1193,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				st.opened, st.realized, st.comm = cand.shares, 0, entryComm
 				st.stop = cand.fill * (1 + cand.stopDist)
 				st.take = cand.fill * (1 - takeDistOf(cand))
-				st.scaled, st.winPeak = false, 0
+				st.scaled, st.winPeak, st.s2Scaled, st.s2Peak = false, 0, false, 0
 				st.entryScore, st.entryAI = cand.score, cand.aiScore != 0
 				st.planMul = cand.planMul
 				if pl != nil {
@@ -1349,6 +1355,14 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		st.prices = append(st.prices, b.p)
 		st.candles = append(st.candles, strategy.Candle{High: b.high, Low: b.low, Close: b.p, Volume: b.volume})
 		st.last = b.p
+		// Пик цены для правила S2 (этап 3 ТЗ): лонг — максимум close с входа,
+		// шорт — минимум (у шорта «пик прибыли» = дно цены).
+		if st.qty > 0 && (st.s2Peak == 0 || b.p > st.s2Peak) {
+			st.s2Peak = b.p
+		}
+		if st.qty < 0 && (st.s2Peak == 0 || b.p < st.s2Peak) {
+			st.s2Peak = b.p
+		}
 		// Просадку отслеживаем на КАЖДОМ баре, а не только на границах дней — иначе
 		// внутридневные пики/впадины капитала мимо (max drawdown занижается).
 		if e := equityTotal(); e > peak {
@@ -1668,6 +1682,29 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		// Ранний выход по сильному единичному сигналу против позиции (зеркало
 		// live --exit-signal-strong): MinOppSell кэша = мин. балл СРАБОТАВШИХ продаж.
+		// Проактивное правило S2_scale_out (этап 3 ТЗ): раздача на пике.
+		if st.qty > 0 && p.S2ScalePct > 0 && st.s2Peak > 0 && st.avg > 0 && !st.s2Scaled {
+			peakFrac := st.s2Peak/st.avg - 1
+			drawdown := (st.s2Peak - b.p) / st.s2Peak
+			drop10 := 0.0
+			if n := len(st.prices); n > 10 {
+				drop10 = (b.p - st.prices[len(st.prices)-10]) / st.prices[len(st.prices)-10]
+			}
+			if peakFrac >= 0.01 && drawdown >= 0.003 && rvolOf(st) >= 1.5 && drop10 < 0 {
+				l := lotOf[st.ticker]
+				if l < 1 {
+					l = 1
+				}
+				sh := int(float64(st.qty) * p.S2ScalePct)
+				sh -= sh % l
+				if sh > 0 && sh < st.qty {
+					st.s2Scaled = true
+					trimPos(st, float64(st.qty-sh), sellFill(b.p), i)
+					updateDayHalted()
+					continue
+				}
+			}
+		}
 		if st.qty > 0 && p.ExitSignalStrong > 0 && st.avg > 0 {
 			thr := p.ExitSignalProfit
 			if thr == 0 {

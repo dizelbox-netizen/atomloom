@@ -4,26 +4,26 @@ package main
 // текущее состояние проактивного контура (план сессии B1 + ветки уровней B2 +
 // мягкий режим + B5 Монте-Карло, internal/proactive) без заглядывания в консоль.
 //
-// Контур в live СОЗНАТЕЛЬНО выключен: движок не вызывает proactive.Controller.Filter —
-// интеграции в decide()/Cycle нет. Вердикт A/B-замера (06.10.2026) — «СТОП по
-// существу»: гейт шага 4 пройден формально, но преимущество контура — редукция
-// риска (троттлинг дневным лимитом сделок), а не отбор: контрфактика отклонённых
-// кандидатов в среднем НЕ хуже одобренных. Страница честно показывает это
-// состояние и всё накопленное по модулю:
+// ЖИВАЯ ИНТЕГРАЦИЯ (14.10.2026): контролёр подключён к движку тем же флагом
+// --proactive, что и правила «ведения по ветвям» — filter_by_plan на каждом
+// кандидате входа в decide(), мягкая подстройка размера, риск-бюджет дня,
+// MC-гейт, exit-правила веток (флет-выход, всплеск объёма против позиции),
+// реестр веток аккаунта. Страница показывает статус (вкл/выкл) и live-счётчики.
+// Дисциплина та же: по A/B-замеру контур — редукция риска, а не отбор
+// (контрфактика отклонённых в среднем НЕ хуже одобренных), поэтому дефолт —
+// выкл; решение о работе контура — за флагом и paper-фазой. Страница честно
+// показывает это состояние и всё накопленное по модулю:
 //   - конфигурация контура (data/tune/proactive.json поверх встроенных дефолтов);
 //   - последний A/B-отчёт (data/tune/proactive-ab.json): walk-forward окна,
 //     метрики A (без контура) против B (с контуром), контрфактика отклонённых,
 //     вердикт (гейт шага 4 + часть C), пересчитанный из окон отчёта;
 //   - персистентный реестр веток (data/proactive/branches.jsonl): сделки по
-//     веткам с P/L — единственные живые данные, которые пишет контур.
-//
-// Включение контура в live — только после появления селективного правила с
-// преимуществом, подтверждённым на 2+ walk-forward окнах (ТЗ Часть C), и
-// потребует интеграции Controller в движок.
+//     веткам с P/L.
 
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,8 +53,14 @@ func (d *dashboard) proactiveDataDirOr() string {
 
 // proactiveLiveState — состояние контура в живой торговле.
 type proactiveLiveState struct {
-	Connected bool   `json:"connected"` // Controller подключён к движку (сейчас всегда false)
-	Note      string `json:"note"`      // объяснение состояния и условия включения
+	Connected bool   `json:"connected"` // Controller подключён к движку (флаг --proactive)
+	Note      string `json:"note"`      // объяснение состояния
+	// Live-счётчики контролёра с момента старта движка (Connected=true).
+	Approved int            `json:"approved,omitempty"`
+	Soft     int            `json:"soft,omitempty"` // из них — вне веток (мягкий режим)
+	Rejected int            `json:"rejected,omitempty"`
+	Reasons  map[string]int `json:"reasons,omitempty"`
+	MCRun    int            `json:"mcRun,omitempty"`
 }
 
 // proactiveVerdict — вердикт последнего A/B (зеркало verdictAB из
@@ -125,17 +131,39 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 	noStore(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	resp := proactiveStateResp{}
-	resp.Live = proactiveLiveState{
-		Connected: false,
-		Note: "Контур выключен в live: движок не вызывает proactive.Controller.Filter " +
-			"(интеграции в decide()/Cycle нет). Вердикт последнего A/B-замера (см. ниже): " +
-			"гейт формально пройден, но преимущество — редукция риска (троттлинг), а не отбор: " +
-			"контрфактика отклонённых лучше разрешённых, полноразмерных входов нет. Включение — " +
-			"только после появления селективного правила с преимуществом на 2+ walk-forward " +
-			"окнах (и потребует интеграции Controller в движок).",
-	}
 	dir := d.proactiveDataDirOr()
 	resp.Cfg, resp.CfgFile = proactiveCfgForPage(dir)
+	switch {
+	case d.eng != nil && d.eng.cfg.Proactive != nil:
+		st := d.eng.cfg.Proactive.Stats()
+		resp.Live = proactiveLiveState{
+			Connected: true,
+			Approved:  st.Approved,
+			Soft:      st.ApprovedSoft,
+			Rejected:  st.Rejected,
+			Reasons:   st.Reasons,
+			MCRun:     st.MCRun,
+			Note: "Контур «план сессии» ВКЛЮЧЕН (флаг --proactive): filter_by_plan на каждом " +
+				fmt.Sprintf("кандидате входа, мягкая подстройка размера (вне веток ×%.2f), ", resp.Cfg.SoftSizeMul) +
+				"риск-бюджет дня, exit-правила веток (флет-выход, всплеск объёма против позиции), " +
+				"MC-гейт. Счётчики — с момента старта движка; история срабатываний — реестр веток.",
+		}
+	case d.eng != nil:
+		resp.Live = proactiveLiveState{
+			Connected: false,
+			Note: "Движок работает БЕЗ проактивного контура (флаг --proactive выключен): " +
+				"контролёр «план сессии» и правила ведения позиции (S2) молчат. Правило " +
+				"S2_scale_out интегрировано в движок (частичная фиксация при «раздаче на пике», " +
+				"edge +72 ₽/сделку, 3/3 walk-forward окон) и ждёт paper-фазы. Контур плана дня " +
+				"по A/B-замеру — редукция риска, а не отбор; включать или нет — решает флаг --proactive.",
+		}
+	default:
+		resp.Live = proactiveLiveState{
+			Connected: false,
+			Note: "Движок не запущен (--trade без активного цикла); конфигурация контура — ниже. " +
+				"Включение контура и правил — один флаг --proactive при старте движка.",
+		}
+	}
 	resp.AB = loadProactiveABReport(dir)
 	resp.Registry = loadProactiveRegistry(filepath.Join(dir, "proactive", "branches.jsonl"))
 	resp.Branch = loadBranchManage(dir)
@@ -146,28 +174,7 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 // поверх которых применяются только ключи, реально присутствующие в
 // data/tune/proactive.json (частичный файл не затирает дефолты нулями).
 func proactiveCfgForPage(dataDir string) (proactive.Cfg, bool) {
-	cfg := proactive.DefaultCfg()
-	b, err := os.ReadFile(filepath.Join(dataDir, "tune", "proactive.json"))
-	if err != nil {
-		return cfg, false
-	}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(b, &raw) != nil || len(raw) == 0 {
-		return cfg, false
-	}
-	merged := cfg
-	if mb, err := json.Marshal(cfg); err == nil {
-		mm := map[string]json.RawMessage{}
-		if json.Unmarshal(mb, &mm) == nil {
-			for k, v := range raw {
-				mm[k] = v
-			}
-			if nb, err := json.Marshal(mm); err == nil {
-				_ = json.Unmarshal(nb, &merged)
-			}
-		}
-	}
-	return merged, true
+	return proactive.LoadCfgOverlay(filepath.Join(dataDir, "tune", "proactive.json"))
 }
 
 // loadProactiveABReport — последний A/B-отчёт с диска (nil — прогонов не было).

@@ -376,6 +376,22 @@
     </div>
   </div>
 
+  <!-- ═══ Индивидуальная настройка бумаг ═══ -->
+  <div class="card mb-4" id="sec-stocktune">
+    <div class="card-header"><i class="bi bi-person-badge me-1"></i>Индивидуальная настройка бумаг
+      <span class="small theme-muted">(паспорт движения + пер-тикерные пороги; data/tune/stock-tune.json, пересчёт — <code>--stock-tune=30</code>)</span></div>
+    <div class="card-body p-0">
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+          <thead class="small theme-muted">
+            <tr><th>Тикер</th><th>Характер</th><th>min-score</th><th>RVOL</th><th>Композит-гейт</th><th>OOS (база → с правилом)</th><th>Тест n</th></tr>
+          </thead>
+          <tbody id="stockTuneBody"><tr><td colspan="7" class="text-center theme-muted py-3">файла stock-tune.json нет — пересчитайте: <code>go run . --stock-tune=30 --tune-mine-top=20</code></td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <!-- ═══ Журнал ═══ -->
   <div class="card mb-4" id="sec-journal">
     <div class="card-header"><i class="bi bi-journal-text me-1"></i>Журнал изменений <span class="small theme-muted">(data/tune/param_journal.jsonl, последние 50)</span></div>
@@ -394,6 +410,6 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/auto_tune.js?v=23"></script>
+<script src="/assets/auto_tune.js?v=24"></script>
 </body>
 </html>

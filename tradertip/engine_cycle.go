@@ -114,7 +114,7 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	cycleStart := time.Now() // для длительности цикла в сайдбаре TUI
-	quotes := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440, e.cfg.GrindMins, e.cfg.DayCloseEntry)
+	quotes, candlesBy := fetchAllQuotes(ctx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf, e.cfg.TrendBars, e.cfg.HTFBars, e.cfg.H1Bars, e.cfg.MinStopPct, e.cfg.MTFBreakout && interval < 1440, e.cfg.GrindMins, e.cfg.DayCloseEntry)
 	// Гард фантомных котировок ДО использования цен: битая свеча источника (глюк/сплит)
 	// не должна ни исполняться, ни двигать стопы/оценку позиций.
 	e.sanityQuotes(quotes)
@@ -133,6 +133,22 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		log.Printf("[engine] остаток: %v", err)
 		return
 	}
+	// Проактивный контур «план сессии» (живая интеграция): скормить завершённые
+	// бары, при смене дня — RollDay с результатом вчерашнего дня, обновить
+	// приоритеты бумаг и риск-бюджет дня (до decide() — фильтр видит свежие планы).
+	posValue := 0.0
+	for _, p := range posList {
+		for _, q := range quotes {
+			if q.Ticker == p.Ticker && q.Price > 0 {
+				posValue += float64(p.Qty) * q.Price
+				break
+			}
+		}
+	}
+	e.proactiveCycle(quotes, candlesBy, interval, free+posValue, time.Now())
+	// Поведенческий слой: раз в торговый день пересчитать priors из дневного
+	// контекста (гэп/серия/просадка) против 10-летних паспортов бумаг.
+	e.behaviorUpdate(candlesBy, time.Now())
 	pos := make(map[string]int, len(posList))
 	priceBy := make(map[string]float64, len(quotes))
 	for _, p := range posList {
@@ -163,6 +179,7 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		e.prevScore[q.Ticker] = q.Score
 		e.prevRvol[q.Ticker] = q.RVOL
 		e.prevDrop[q.Ticker] = q.DropPct
+		e.prevVwap[q.Ticker] = q.Vwap
 		e.prevTrendOK[q.Ticker] = q.TrendOK
 		e.prevHTFOK[q.Ticker] = q.HTFOK
 		e.prevHTFDown[q.Ticker] = q.HTFDown
@@ -336,6 +353,12 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	// Эффективная конфигурация: runtime-переключатель шортов (e.short) перекрывает
 	// стартовый cfg.Short, чтобы тумблер в интерфейсе вступал в силу немедленно.
 	effCfg := e.cfg
+	// Правила «ведения по ветвям» и карта одноразовых частичных выходов: карта
+	// передаётся по ссылке — отметки в decide() сразу видны движку (этап 3 ТЗ).
+	effCfg.ProactiveRules = e.proactiveRules
+	effCfg.ProactiveScaled = e.proactScaled
+	effCfg.ProactivePeak = e.s2Peak
+	effCfg.BehaviorPriors = e.behPriors
 	effCfg.Short = e.ShortEnabled()
 	// Средняя цена входа по позициям — для защиты выхода по разворотному сигналу
 	// только в прибыли (StockHero). Источник истины — брокерские позиции.
@@ -731,6 +754,27 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					continue
 				}
 			}
+			// Монте-Карло при входе (B5, живая интеграция — зеркало корзины):
+			// P(стоп раньше тейка) выше порога — заявка не ставится; иначе масштаб
+			// размера. MCSim=0 (дефолт) — гейт молчит. После Filter, до исполнения.
+			if e.cfg.Proactive != nil && a.ProactMul > 0 && e.cfg.ProactiveCfg != nil && e.cfg.ProactiveCfg.MCSim > 0 {
+				br := e.cfg.Proactive.BranchByID(a.Ticker, a.ProactBranch)
+				stopDist := a.StopDist
+				if stopDist <= 0 && e.cfg.MinStopPct > 0 {
+					stopDist = e.cfg.MinStopPct
+				}
+				rej, sc, pStop := proactiveMC(e.cfg.ProactiveCfg, candlesBy[a.Ticker], a.Price, br, stopDist, isLongEntry,
+					uint64(now.UnixNano())^uint64(len(a.Ticker))<<32)
+				e.cfg.Proactive.NoteMC(pStop, rej)
+				if rej {
+					log.Printf("[план-дня] %s: MC-гейт отклонил вход (P(стоп)=%.2f > %.2f)", a.Ticker, sc, e.cfg.ProactiveCfg.MCMaxPStop)
+					continue
+				}
+				if sc < 1 {
+					debugf("[план-дня] %s: MC-масштаб размера ×%.0f%% (P(стоп)=%.2f)", a.Ticker, sc*100, sc)
+					a.ProactMul *= sc
+				}
+			}
 			if isLongEntry {
 				*a = applyRiskToBuy(e, *a, quotes, entryFree, entryDeposit)
 			} else {
@@ -838,6 +882,28 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 						a.Ticker, e.cfg.AIEarlyRelaxSize*100)
 				}
 				e.mu.Unlock()
+			}
+			// Проактивный контур «план сессии»: учёт разрешённого входа (бюджет дня,
+			// статистика ветки) + ветка/множитель ждут исполнения (пришиваются к
+			// леджеру на первом филле — proactStampPending).
+			if e.cfg.Proactive != nil && a.ProactMul > 0 {
+				e.cfg.Proactive.OnEntry(a.Ticker, e.cfg.Proactive.BranchByID(a.Ticker, a.ProactBranch))
+				e.mu.Lock()
+				if e.proactBranchPending == nil {
+					e.proactBranchPending = map[string]string{}
+					e.proactMulPending = map[string]float64{}
+				}
+				e.proactBranchPending[a.Ticker] = a.ProactBranch
+				e.proactMulPending[a.Ticker] = a.ProactMul
+				if a.ProactBranch != "" && e.cfg.ProactBranches != nil {
+					e.cfg.ProactBranches[a.Ticker] = a.ProactBranch
+				}
+				e.mu.Unlock()
+				if a.ProactBranch != "" {
+					log.Printf("[план-дня] вход %s через ветку %s (множитель размера ×%.0f%%)", a.Ticker, a.ProactBranch, a.ProactMul*100)
+				} else {
+					log.Printf("[план-дня] вход %s вне веток плана — мягкий режим, множитель ×%.0f%%", a.Ticker, a.ProactMul*100)
+				}
 			}
 		}
 	}
@@ -1623,6 +1689,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		if a.Contrarian && !a.AIEarly && e.cfg.AIEarlyRelaxSize > 0 && e.cfg.AIEarlyRelaxSize < 1 {
 			shares = int(float64(shares) * e.cfg.AIEarlyRelaxSize)
 		}
+		// Проактивный контур «план сессии» (живая интеграция 14.10.2026): итоговый
+		// множитель контура (ветка/мягкий режим/суженный день/MC-масштаб) платится
+		// размером; >1 контур не выставляет никогда (только урезание).
+		if a.ProactMul > 0 && a.ProactMul < 1 {
+			shares = int(float64(shares) * a.ProactMul)
+		}
 		// Адаптивная обратная связь: после серии убытков входим мельче (анти-мартингейл).
 		if e.ad != nil {
 			if sc := e.ad.scale(); sc < 1 {
@@ -1743,6 +1815,10 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 				debugf("[адаптация] %s: серия убытков активна — размер входа ×%.0f%%", a.Ticker, sc*100)
 				shares = int(float64(shares) * sc)
 			}
+		}
+		// Проактивный контур «план сессии» (зеркало лонга): множитель контура.
+		if a.ProactMul > 0 && a.ProactMul < 1 {
+			shares = int(float64(shares) * a.ProactMul)
 		}
 		if q.ModelFactor > 0 && q.ModelFactor != 1 {
 			shares = int(float64(shares) * q.ModelFactor)
@@ -1933,9 +2009,11 @@ func historyFrom(now time.Time, interval, daysBack int) time.Time {
 // h1Bars > 0 — дополнительно догружать ЧАСОВЫЕ свечи (MTF-H1, фильтр «чёткого»
 // тренда по EMA на часовом ТФ): 30 календарных дней ≈ 300 часовых баров.
 func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
-	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool, grindMins int, dayCloseEntry bool) []Quote {
+	stocks []Stock, interval, daysBack int, buyBuf, sellBuf float64, trendBars, htfBars, h1Bars int, minStopPct float64, useMTF bool, grindMins int, dayCloseEntry bool) ([]Quote, map[string][]moex.Candle) {
 
 	quotes := make([]Quote, len(stocks))
+	candlesBy := map[string][]moex.Candle{}
+	var cbMu sync.Mutex // защита записи из параллельных горутин (см. инцидент 15.10)
 	from := historyFrom(time.Now(), interval, daysBack)
 	// «Пробой-ретест» работает только по закрытию вчерашнего дня и нужен лишь в первые
 	// 30 минут торговой сессии: вне окна выключаем стратегию и не качаем лишние ТФ.
@@ -1968,6 +2046,12 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Priority: s.Priority, Error: err.Error()}
 				return
 			}
+			// candlesBy заполняется из 112 параллельных горутин — запись только
+			// под мьютексом (иначе fatal error: concurrent map writes, инцидент
+			// старта 15.10). Чтение в Cycle — после wg.Wait(), безопасно.
+			cbMu.Lock()
+			candlesBy[s.Ticker] = candles
+			cbMu.Unlock()
 			// Каузальность дневного решения (свинг-профиль фазы 8.4): на интервале 1440
 			// при --day-close-entry оставляем ТОЛЬКО закрытые дневные бары. Формирующаяся
 			// сегодняшняя свеча (Begin = текущие сутки МСК, финализируется вечерней
@@ -2017,7 +2101,7 @@ func fetchAllQuotes(ctx context.Context, src CandleSource, ind interface{},
 		}(i, s)
 	}
 	wg.Wait()
-	return quotes
+	return quotes, candlesBy
 }
 
 // closedDayCandles оставляет в дневной выборке ТОЛЬКО завершённые торговые дни:

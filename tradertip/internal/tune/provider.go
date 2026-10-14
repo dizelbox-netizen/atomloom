@@ -731,7 +731,27 @@ func (p *LiveProvider) activeLocked(c EntryCtx) Thresholds {
 		th.TurnMult = turnMult(g.TurnSteps)
 		th.Forbidden = g.Forbidden
 	}
+	// Ось «тикер X» — ИНДИВИДУАЛЬНАЯ настройка бумаги (stock-tune 14.10.2026,
+	// «автонастройка должна быть индивидуальной для каждой акции»): паспорт
+	// бумаги — свойство тикера, а не ячейки контекста, поэтому применяется
+	// ВСЕГДА, аддитивно к контекстным правилам (клампы ниже не дают абсурда).
+	if c.Ticker != "" {
+		if st := p.tbl.Axes["тикер "+c.Ticker]; st != nil && st.tightened() {
+			th.MinScoreAdd = round2(th.MinScoreAdd + float64(st.MinScoreSteps)*StepMinScore)
+			th.RVOLAdd = round2(th.RVOLAdd + float64(st.RVOLSteps)*StepRVOL)
+			if m := turnMult(st.TurnSteps); m > 1 {
+				if th.TurnMult < 1 {
+					th.TurnMult = 1
+				}
+				th.TurnMult = round2(th.TurnMult * m)
+			}
+			th.addGateThresholds(&st.Gates)
+		}
+	}
 	for i, key := range ctxKeys(c) {
+		if strings.HasPrefix(key, "тикер ") {
+			continue // ось тикера применена выше (индивидуальная настройка бумаги)
+		}
 		var st *CellState
 		if i == 0 {
 			st = p.tbl.Cells[key]
@@ -754,6 +774,14 @@ func (p *LiveProvider) activeLocked(c EntryCtx) Thresholds {
 		// с глобальной линией (та несёт только базовую тройку).
 		th.addGateThresholds(&st.Gates)
 		break // первое специфичное правило — дальше иерархия не смотрится
+	}
+	// Клампы от абсурда: аддитивность (глобальная линия + ячейка + индивидуальная
+	// ось тикера) не должна выйти за капы ступеней.
+	if th.MinScoreAdd > MaxMinScoreAdd {
+		th.MinScoreAdd = MaxMinScoreAdd
+	}
+	if th.RVOLAdd > MaxRVOLAdd {
+		th.RVOLAdd = MaxRVOLAdd
 	}
 	if th.TurnMult < 1 {
 		th.TurnMult = 1

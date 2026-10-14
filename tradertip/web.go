@@ -142,6 +142,7 @@ type dashboard struct {
 	grid        *gridJob     // фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go)
 	check       *checkCfgJob // фоновая проверка текущей конфигурации (tune_checkcfg.go)
 	mine        *mineJob     // фоновый майнинг прибыльных ячеек (tune_mine.go)
+	behJob      *behaviorJob // фоновое исследование поведения бумаг (behavior_web.go)
 	tuneBases   tune.Bases
 
 	// chartCacheMu / chartCache / chartRefreshing — кэш ГОТОВЫХ aiTickerForecast для блока
@@ -474,6 +475,11 @@ func (d *dashboard) handler() http.Handler {
 	// Проактивный контур (страница /proactive): состояние модуля, конфиг,
 	// последний A/B-отчёт с вердиктом и реестр веток.
 	mux.HandleFunc("/api/proactive/state", d.apiProactiveStateHandler)
+	// Поведенческий слой (страница /proactive, блок «Поведение бумаг»):
+	// запуск/отмена/состояние фонового исследования 10-летнего поведения.
+	mux.HandleFunc("/api/behavior/study", d.apiBehaviorStartHandler)
+	mux.HandleFunc("/api/behavior/cancel", d.apiBehaviorCancelHandler)
+	mux.HandleFunc("/api/behavior/state", d.apiBehaviorStateHandler)
 	mux.HandleFunc("/api/startup", d.apiStartupHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
 	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)    // пачка прогнозов графика (блок рынка)

@@ -30,6 +30,13 @@ type FitCfg struct {
 	CostRoundTripPct float64 `json:"cost_round_trip_pct"` // круг издержек, % номинала позиции (брутто = нетто + это)
 	MinFreqWindow    int     `json:"min_freq_window"`     // мин. сделок на окно оценки (частота)
 	NoSignalT        float64 `json:"no_signal_t"`         // |t| брутто-эджа ниже порога → «нет сигнала»
+	// PFGate — минимальный profit factor валидной конфигурации (15.10.2026,
+	// «максимизировать прибыль»): раньше фитнес отбирал «наименее убыточные»
+	// конфигурации (оптимум при крае ≈ 0 вырождался в минимум сделок) — теперь
+	// конфиг с PF ниже порога невалидна, и оптимизатор либо находит прибыльную,
+	// либо честно отвечает «НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ». PF == 0 при отсутствии
+	// убыточных сделок — лучший исход, гейтом не режется. 0 — выкл.
+	PFGate float64 `json:"pf_gate"`
 }
 
 // defaultFitCfg — значения по умолчанию согласно ТЗ (opt 30 д / N_MIN 50 /
@@ -39,7 +46,7 @@ func defaultFitCfg() FitCfg {
 	// все прогоны отбраковываются: эмуляция сама режет день на 1–3%).
 	return FitCfg{NMin: 50, NMinTest: 15, DDMax: 0.05, DDSoft: 0.03,
 		DailyLossMax: 0.03, Lambda: 0, LambdaRefExpect: 1000, ExpectR: false, RiskFrac: 0.01,
-		CostRoundTripPct: 0.3, MinFreqWindow: 5, NoSignalT: 1.0}
+		CostRoundTripPct: 0.3, MinFreqWindow: 5, NoSignalT: 1.0, PFGate: 1.0}
 }
 
 // FitInvalid — фитнес невалидного прогона: хуже любого валидного, в топ не попадает.
@@ -186,6 +193,12 @@ func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.
 	}
 	if out.DD > cfg.DDMax {
 		out.Reason = fmt.Sprintf("просадка %.1f%% > DD_MAX %.1f%%", out.DD*100, cfg.DDMax*100)
+	}
+	// PF-гейт прибыльности (15.10.2026): конфигурация с PF ниже порога невалидна —
+	// «наименее убыточный» конфиг больше не выдаётся за оптимум. PF == 0 без
+	// убыточных сделок (все в плюс) — лучший исход, не режется.
+	if cfg.PFGate > 0 && out.PF < cfg.PFGate && !(out.PF == 0 && sum > 0) {
+		out.Reason = fmt.Sprintf("PF %.2f < порога прибыльности %.2f", out.PF, cfg.PFGate)
 	}
 	if out.Reason != "" {
 		return out

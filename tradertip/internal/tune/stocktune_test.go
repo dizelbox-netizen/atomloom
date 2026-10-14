@@ -1,0 +1,164 @@
+package tune
+
+// Тесты индивидуальной самонастройки бумаг (14.10.2026): паспорт движения
+// (классификация характеров), пер-тикерная калибровка с walk-forward гейтом,
+// запись осей «тикер X» (только ужесточение) и аддитивное применение в Active.
+
+import (
+	"testing"
+	"time"
+
+	"tradertip/internal/moex"
+)
+
+// syntheticBars — 5-м свечи: восходящий тренд (трендовость высокая) или пила
+// (чередование ходов), с указанной дневной размашистостью.
+func syntheticBars(trend bool, days int) []moex.Candle {
+	var cs []moex.Candle
+	t0 := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	p := 100.0
+	for d := 0; d < days; d++ {
+		day := t0.AddDate(0, 0, d)
+		// 78 баров 5м ≈ торговый день.
+		for i := 0; i < 78; i++ {
+			step := 0.05
+			if !trend {
+				// пила: каждый час ход разворачивается.
+				if (i/6)%2 == 1 {
+					step = -0.05
+				}
+			} else {
+				step *= 1 // устойчивый ход вверх
+			}
+			p += step
+			cs = append(cs, moex.Candle{
+				Begin: day.Add(time.Duration(i*5) * time.Minute),
+				Open:  p - step, High: p + 0.02, Low: p - 0.06, Close: p, Volume: 1000,
+			})
+		}
+	}
+	return cs
+}
+
+// TestStockProfileCharacter — паспорт различает трендовую бумагу и пилу.
+func TestStockProfileCharacter(t *testing.T) {
+	tr := ProfileOf("TREND", syntheticBars(true, 20))
+	if tr.Trendiness < 0.56 || tr.Character() != "трендовая" {
+		t.Fatalf("трендовая синтетика: trendiness=%.2f, характер %q", tr.Trendiness, tr.Character())
+	}
+	chop := ProfileOf("SAW", syntheticBars(false, 20))
+	if ch := chop.Character(); ch != "пила" && ch != "средняя" {
+		t.Fatalf("пила: revert=%.2f, характер %q", chop.RevertPct, ch)
+	}
+	if chop.RevertPct <= tr.RevertPct {
+		t.Fatalf("у пилы возвратность должна быть выше, чем у тренда: %.2f vs %.2f", chop.RevertPct, tr.RevertPct)
+	}
+}
+
+// stockPoints — кандидаты: у «плохой» бумаги профит только у сильных сигналов
+// (score 0.95, запас от плавающей точки), слабые (0.62) — систематический минус.
+func stockPoints(day string, n int, strongOnly bool) []StockPoint {
+	pts := make([]StockPoint, 0, n)
+	for i := 0; i < n; i++ {
+		score := 0.62
+		if i%2 == 1 {
+			score = 0.95
+		}
+		fwd := -0.30
+		if strongOnly && score >= 0.90 {
+			fwd = 0.50
+		}
+		pts = append(pts, StockPoint{Day: day, Score: score, RVOL: 1.5, Fwd: fwd})
+	}
+	return pts
+}
+
+// TestMineStockRulesFindsWeakSignals — бумага, где слабые сигналы сливают,
+// получает индивидуальные ступени min-score; бумага без структуры — не получает.
+func TestMineStockRules(t *testing.T) {
+	points := map[string][]StockPoint{}
+	// 20 дней: train 14, test 6 (два окна по 3 дня).
+	for d := 1; d <= 20; d++ {
+		day := time.Date(2026, 9, d, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+		points["BAD"] = append(points["BAD"], stockPoints(day, 30, true)...)
+		points["FLAT"] = append(points["FLAT"], stockPoints(day, 30, false)...)
+	}
+	rules := MineStockRules(points, 0.60, 0.9, 0.25, 30)
+	var bad *StockRule
+	for i := range rules {
+		if rules[i].Ticker == "BAD" {
+			bad = &rules[i]
+		}
+	}
+	if bad == nil {
+		t.Fatal("бумага BAD должна получить индивидуальные ступени min-score")
+	}
+	if bad.MinScoreSteps == 0 || bad.TunedExp <= bad.BaseExp {
+		t.Fatalf("ступени/OOS некорректны: %+v", bad)
+	}
+	for _, r := range rules {
+		if r.Ticker == "FLAT" {
+			t.Fatalf("FLAT без градиента по силе не должен получать правила: %+v", r)
+		}
+	}
+	// Клампы: ступени не выходят за капы.
+	if bad.MinScoreSteps > StockMaxMinScoreSteps || bad.RVOLSteps > StockMaxRVOLSteps || bad.CompGateSteps > StockMaxCompGateSteps {
+		t.Fatalf("ступени вне капов: %+v", bad)
+	}
+}
+
+// TestApplyStockTuneOnlyTightens — ось тикера не ослабляет уже стоящие ступени
+// грида/бандита, клампится и видна в Active() аддитивно к ячейкам контекста.
+func TestApplyStockTuneOnlyTightens(t *testing.T) {
+	p := newTestProvider(t, ModeApply)
+	// Существующая ось тикера (от грида): min-score +2 ступени.
+	p.tbl.Axes["тикер SBER"] = &CellState{MinScoreSteps: 2}
+	rules := []StockRule{{Ticker: "SBER", Character: "пила", MinScoreSteps: 4, RVOLSteps: 3, CompGateSteps: 2, TestN: 100, BaseExp: -0.2, TunedExp: 0.1}}
+	if n := p.ApplyStockTune(rules, time.Now()); n != 1 {
+		t.Fatalf("правило должно примениться, applied=%d", n)
+	}
+	st := p.tbl.Axes["тикер SBER"]
+	if st.MinScoreSteps != 4 || st.RVOLSteps != 3 || st.Gates.CompositeGateSub < 0.1 {
+		t.Fatalf("ось тикера не обновлена: %+v", st)
+	}
+	// Слабое правило не ослабляет существующую ось.
+	p.ApplyStockTune([]StockRule{{Ticker: "SBER", MinScoreSteps: 1, RVOLSteps: 1}}, time.Now())
+	if p.tbl.Axes["тикер SBER"].MinScoreSteps != 4 {
+		t.Fatalf("ослабление запрещено: %+v", p.tbl.Axes["тикер SBER"])
+	}
+	// Active: индивидуальная ось аддитивна к ячейке контекста.
+	p.tbl.Axes["час 10"] = &CellState{MinScoreSteps: 1}
+	th := p.Active(EntryCtx{Hour: 10, Regime: "боковик", Turnover: 500000, Vol: 1.0, Ticker: "SBER"})
+	want := float64(4+1) * StepMinScore
+	if th.MinScoreAdd != want {
+		t.Fatalf("индивидуальная ось должна складываться с ячейкой: got %.2f want %.2f", th.MinScoreAdd, want)
+	}
+	if th.RVOLAdd != 3*StepRVOL {
+		t.Fatalf("rvol-ступень тикера не дошла: %.2f", th.RVOLAdd)
+	}
+	if th.CompositeGateSub < 0.1 {
+		t.Fatalf("композит-гейт тикера не дошёл: %.2f", th.CompositeGateSub)
+	}
+	// Клампы аддитивности.
+	p.tbl.Axes["час 10"].MinScoreSteps = 6
+	th = p.Active(EntryCtx{Hour: 10, Ticker: "SBER"})
+	if th.MinScoreAdd > MaxMinScoreAdd+1e-9 {
+		t.Fatalf("кламп MaxMinScoreAdd нарушен: %.2f", th.MinScoreAdd)
+	}
+}
+
+// TestSaveLoadStockTune — roundtrip файла правил.
+func TestSaveLoadStockTune(t *testing.T) {
+	dir := t.TempDir()
+	rules := []StockRule{{Ticker: "GEMC", Character: "пила", MinScoreSteps: 3, CompGateSteps: 2, TestN: 80}}
+	if err := SaveStockTune(dir, rules); err != nil {
+		t.Fatal(err)
+	}
+	got := LoadStockTune(dir)
+	if len(got) != 1 || got[0].Ticker != "GEMC" || got[0].CompGateSteps != 2 {
+		t.Fatalf("roundtrip не удался: %+v", got)
+	}
+	if LoadStockTune(t.TempDir()) != nil {
+		t.Fatal("без файла — nil")
+	}
+}

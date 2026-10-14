@@ -35,6 +35,7 @@ func (e *Engine) RestoreState() {
 			entryTrendOK: j.EntryTrendOK, entryHTFOK: j.EntryHTFOK, entryHTFDown: j.EntryHTFDown,
 			entryGatePeak: j.EntryGatePeak, entryGateKnife: j.EntryGateKnife, entryGateWall: j.EntryGateWall,
 			entryStrats: j.EntryStrats, entryStrat: j.EntryStrat,
+			proactBranch: j.ProactBranch, proactMul: j.ProactMul,
 		}
 		// Позиция восстанавливается из состояния ВСЕГДА (и лонг, и шорт): в state лежат
 		// признаки входа (entryCaptured-эквивалент: entryInd/entryStrats/entryTime/…),
@@ -82,6 +83,32 @@ func (e *Engine) RestoreState() {
 	for _, t := range st.ProtectScaled {
 		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
 			e.protectScaled[t] = true
+		}
+	}
+	// Частичные выходы по проактивному правилу S2 (этап 3 ТЗ) — аналогично.
+	e.proactScaled = map[string]bool{}
+	for _, t := range st.ProactScaled {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
+			e.proactScaled[t] = true
+		}
+	}
+	// Пик S2 (с момента входа) — только для живых позиций.
+	e.s2Peak = map[string]float64{}
+	for t, v := range st.ProactPeak {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 && v > 0 {
+			e.s2Peak[t] = v
+		}
+	}
+	// Ветки проактивного контура (живая интеграция): exit-правила позиции
+	// применяются и после рестарта — только для живых позиций.
+	if e.cfg.ProactBranches == nil {
+		e.cfg.ProactBranches = map[string]string{}
+	}
+	for t, id := range st.ProactBranches {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 && id != "" {
+			e.cfg.ProactBranches[t] = id
+			// pending из state не восстанавливаем: заявка входа уже исполнилась.
+			lp.proactBranch = id
 		}
 	}
 	e.entryStops = map[string]float64{}
@@ -161,6 +188,15 @@ func (e *Engine) saveState() {
 		LastTrade:  make(map[string]time.Time, len(e.lastTrade)),
 		LastLoss:   make(map[string]time.Time, len(e.lastLoss)),
 	}
+	// Ветки проактивного контура: только позиции с открытой позицией.
+	if len(e.cfg.ProactBranches) > 0 {
+		st.ProactBranches = map[string]string{}
+		for t, id := range e.cfg.ProactBranches {
+			if lp := e.ledger[t]; lp != nil && lp.qty != 0 && id != "" {
+				st.ProactBranches[t] = id
+			}
+		}
+	}
 	for t := range e.scaled {
 		st.Scaled = append(st.Scaled, t)
 	}
@@ -168,6 +204,14 @@ func (e *Engine) saveState() {
 	for t := range e.protectScaled {
 		st.ProtectScaled = append(st.ProtectScaled, t)
 	}
+	// Проактивные частичные выходы (этап 3 ТЗ): только для живых позиций.
+	st.ProactScaled = make([]string, 0, len(e.proactScaled))
+	for t := range e.proactScaled {
+		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
+			st.ProactScaled = append(st.ProactScaled, t)
+		}
+	}
+	st.ProactPeak = copyFMap(e.s2Peak)
 	for t, tm := range e.lastTrade {
 		st.LastTrade[t] = tm
 	}
@@ -185,6 +229,7 @@ func (e *Engine) saveState() {
 			EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
 			EntryGatePeak: lp.entryGatePeak, EntryGateKnife: lp.entryGateKnife, EntryGateWall: lp.entryGateWall,
 			EntryStrats: lp.entryStrats, EntryStrat: lp.entryStrat,
+			ProactBranch: lp.proactBranch, ProactMul: lp.proactMul,
 		}
 	}
 	// Рабочие заявки («в работе»/«частично исполнена») сохраняем вместе с признаком

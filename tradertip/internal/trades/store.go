@@ -44,6 +44,8 @@ type Trade struct {
 	// которые отсеивают рекомендации (RVOL-подтверждение, страж «падающего ножа», трендовый
 	// и старший-таймфрейм фильтры). Фиксируются при открытии и идут в самообучаемую модель,
 	// чтобы она училась корреляции фильтров с прибыльностью сделки.
+	EntryVwap    float64 `json:"entryVwap,omitempty"`    // сессионный VWAP на входе (проактивный модуль, этап 0)
+	EntryVwapPct float64 `json:"entryVwapPct,omitempty"` // отклонение цены входа от VWAP, %
 	EntryRvol    float64 `json:"entryRvol,omitempty"`    // относительный объём (RVOL) на входе
 	EntryDrop    float64 `json:"entryDrop,omitempty"`    // имнульс цены за 10 свечей (нож), %
 	EntryTrendOK bool    `json:"entryTrendOK,omitempty"` // тренд-фильтр разрешал новый лонг

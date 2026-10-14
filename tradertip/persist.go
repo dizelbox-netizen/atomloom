@@ -122,6 +122,11 @@ type ledgerPosJSON struct {
 	// Сработавшая стратегия и вектор сил нужны модели после позднего закрытия.
 	EntryStrats []float64 `json:"entryStrats,omitempty"`
 	EntryStrat  string    `json:"entryStrat,omitempty"`
+	// Ветка проактивного контура «план сессии», через которую открыта позиция,
+	// и множитель размера контура (живая интеграция 14.10.2026): exit-правила
+	// ветки применяются и после рестарта.
+	ProactBranch string  `json:"proactBranch,omitempty"`
+	ProactMul    float64 `json:"proactMul,omitempty"`
 }
 
 // adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.
@@ -176,11 +181,19 @@ type engineStateJSON struct {
 	Scaled     []string                 `json:"scaled,omitempty"`
 	// ProtectScaled — scale-out защиты поставлен (ProtectScale<1), остаток позиции
 	// ведёт обычная механика. Переживает рестарт, как Scaled.
-	ProtectScaled []string             `json:"protectScaled,omitempty"`
-	WinPeak       map[string]float64   `json:"winPeak,omitempty"`
-	LastTrade     map[string]time.Time `json:"lastTrade,omitempty"`
-	LastLoss      map[string]time.Time `json:"lastLoss,omitempty"`
-	Adaptive      *adaptiveStateJSON   `json:"adaptive,omitempty"`
+	ProtectScaled []string `json:"protectScaled,omitempty"`
+	// ProactScaled — частичный выход по проактивному правилу S2 поставлен
+	// (этап 3 ТЗ 13.10.2026); снимается при закрытии позиции.
+	ProactScaled []string `json:"proactScaled,omitempty"`
+	// ProactPeak — пик цены с момента входа для правила S2 (лонг max/шорт min).
+	ProactPeak map[string]float64 `json:"proactPeak,omitempty"`
+	// ProactBranches — тикер → ID ветки плана, через которую открыта позиция
+	// (живая интеграция контура «план сессии»): exit-правила ветки переживают рестарт.
+	ProactBranches map[string]string    `json:"proactBranches,omitempty"`
+	WinPeak        map[string]float64   `json:"winPeak,omitempty"`
+	LastTrade      map[string]time.Time `json:"lastTrade,omitempty"`
+	LastLoss       map[string]time.Time `json:"lastLoss,omitempty"`
+	Adaptive       *adaptiveStateJSON   `json:"adaptive,omitempty"`
 	// Рабочие заявки («в работе»/«частично исполнена») переживают рестарт вместе
 	// с признаком Protect: иначе защитная продажа после рестарта подбиралась
 	// синхронизацией с брокера как ОБЫЧНАЯ продажа, числилась «покрывающей

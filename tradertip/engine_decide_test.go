@@ -2031,6 +2031,107 @@ func TestDecideRevMinRvol(t *testing.T) {
 	}
 }
 
+// TestDecideRevMinComp — фон-гейт реверс-входов: «ИИ-прогноз» покупает при
+// медвежьем технофоне глубже −порога (TRMK/BELU 14.10: композит −0.17…−0.19,
+// «падающая звезда» −0.75 — конфликт-вето снято реверсом, композит-гейт 0.25
+// молчал) — гейт блокирует; на умеренном фоне и при выключенном пороге — вход.
+func TestDecideRevMinComp(t *testing.T) {
+	setup := func(comp float64) Quote {
+		q := mkQuote("TRMK", 65, 0, 0, strategy.Buy)
+		q.Regime = "волатильность"
+		// Победитель — не ИИ-модуль, «ИИ-прогноз» положителен → реверс-вход (revL):
+		// конфликт-вето и RVOL-гейт сняты, композит-гейт 0.25 не задет.
+		q.Strategy = "отскок-уровень"
+		q.RVOL = 1.3
+		q.StratsMap = map[string]float64{"отскок-уровень": 0.7, "композит": comp, strategy.AIProgName: 0.9, "паттерны": -0.75}
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, RVOLMin: 0.9, RevMinComp: 0.15}
+
+	// Композит −0.17 (TRMK 14.10) глубже −0.15 — реверс против медвежьего фона заблокирован.
+	if acts := decide(cfg, []Quote{setup(-0.17)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("реверс-вход при композите −0.17 < −0.15 должен блокироваться, получили %+v", acts)
+	}
+	// Композит −0.10 (умеренный фон) — порог пройден, вход с меткой Rev.
+	acts := decide(cfg, []Quote{setup(-0.10)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil)
+	if len(acts) != 1 || !acts[0].IsBuy || !acts[0].Rev {
+		t.Fatalf("реверс-вход при композите −0.10 должен пройти с меткой Rev, получили %+v", acts)
+	}
+	// RevMinComp=0 — прежнее поведение (гейт снят, TRMK-сетап проходит).
+	off := cfg
+	off.RevMinComp = 0
+	if acts := decide(off, []Quote{setup(-0.17)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
+		t.Fatalf("при RevMinComp=0 гейт снят и вход должен пройти, получили %+v", acts)
+	}
+	// Зеркало шорта: реверс-шорт при бычьем композите +0.20 > +0.15 блокируется.
+	short := mkSellQuote("TRMK", 65)
+	short.Regime = "волатильность"
+	short.Strategy = "отскок-тренд"
+	short.RVOL = 1.3
+	short.StratsMap = map[string]float64{"отскок-тренд": -0.7, "композит": 0.20, strategy.AIProgName: -0.9, "паттерны": 0.75}
+	if acts := decide(cfg, []Quote{short}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("реверс-шорт при композите +0.20 > +0.15 должен блокироваться, получили %+v", acts)
+	}
+}
+
+// TestDecideRevMinCompPosBias — [rev-фон+] и [rev-bias] (15.10.2026, разбор
+// PHOR/VSEH/RNFT 14.10): реверс «ИИ-прогноз» требует ПОДДЕРЖИВАЮЩЕГО фона
+// (композит ≥ +порога, не просто «не медвежий») и не идёт против bias нейросети.
+func TestDecideRevMinCompPosBias(t *testing.T) {
+	setup := func(comp, bias float64) Quote {
+		q := mkQuote("VSEH", 83, 0, 0, strategy.Buy)
+		q.Regime = "боковик"
+		q.Strategy = "отскок-уровень"
+		q.RVOL = 1.3
+		q.StratsMap = map[string]float64{"отскок-уровень": 0.7, "композит": comp, strategy.AIProgName: 0.9}
+		q.traceModel = bias
+		return q
+	}
+	cfg := EngineConfig{MaxShare: 0.2, RVOLMin: 0.9, RevMinComp: 0.15, RevMinCompPos: 0.10, RevMinBias: -0.35}
+
+	// VSEH 14.10: композит +0.06 (нейтральный) при bias −0.38 — оба гейта режут;
+	// первым срабатывает [rev-фон+] (композит < +0.10).
+	if acts := decide(cfg, []Quote{setup(0.06, -0.38)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("реверс при нейтральном композите +0.06 < +0.10 должен блокироваться [rev-фон+], получили %+v", acts)
+	}
+	// RNFT 14.10: композит +0.18 проходит [rev-фон+], но bias −0.43 ≤ −0.35 — [rev-bias] режет.
+	if acts := decide(cfg, []Quote{setup(0.18, -0.43)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("реверс при bias −0.43 ≤ −0.35 должен блокироваться [rev-bias], получили %+v", acts)
+	}
+	// Поддерживающий фон + положительный bias — вход проходит с меткой Rev.
+	acts := decide(cfg, []Quote{setup(0.25, 0.1)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil)
+	if len(acts) != 1 || !acts[0].Rev {
+		t.Fatalf("реверс при композите +0.25 и bias +0.1 должен пройти, получили %+v", acts)
+	}
+	// Модель не обучена (bias 0) — [rev-bias] молчит, работает только фон.
+	if acts := decide(cfg, []Quote{setup(0.25, 0)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
+		t.Fatalf("bias 0 (модель не обучена) не должен блокировать, получили %+v", acts)
+	}
+	// Оба гейта выключены порогами — прежнее поведение (нейтральный реверс проходит).
+	off := cfg
+	off.RevMinCompPos, off.RevMinBias = 0, 0
+	if acts := decide(off, []Quote{setup(0.06, -0.43)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
+		t.Fatalf("при выключенных гейтах нейтральный реверс должен проходить, получили %+v", acts)
+	}
+	// Зеркало шорта: реверс-шорт при бычьем композите +0.20 > +0.10 — блок [rev-фон+];
+	// при bias +0.40 ≥ +0.35 — блок [rev-bias].
+	mkShort := func(comp, bias float64) Quote {
+		q := mkSellQuote("TRMK", 91)
+		q.Regime = "боковик"
+		q.Strategy = "отскок-тренд"
+		q.RVOL = 1.3
+		q.StratsMap = map[string]float64{"отскок-тренд": -0.7, "композит": comp, strategy.AIProgName: -0.9}
+		q.traceModel = bias
+		return q
+	}
+	if acts := decide(cfg, []Quote{mkShort(0.20, 0.1)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("реверс-шорт при бычьем фоне +0.20 должен блокироваться, получили %+v", acts)
+	}
+	if acts := decide(cfg, []Quote{mkShort(-0.20, 0.40)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
+		t.Fatalf("реверс-шорт при bias +0.40 должен блокироваться [rev-bias], получили %+v", acts)
+	}
+}
+
 // TestDecideH1Filter — часовой таймфрейм (MTF-H1): против «чёткого нисходящего»
 // часового тренда лонги не открываются (даже ai-early), шорты — против «восходящего».
 // Мягкий режим «подтверждение» пропускает вход с RVOL ≥ порога, но с пониженным
