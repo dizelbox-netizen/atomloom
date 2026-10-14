@@ -151,6 +151,7 @@ type StockRule struct {
 	MinScoreSteps int     `json:"minScoreSteps"` // ×0.05
 	RVOLSteps     int     `json:"rvolSteps"`     // ×0.10
 	CompGateSteps int     `json:"compGateSteps"` // ×0.05 (ужесточение порога)
+	Forbid        bool    `json:"forbid,omitempty"` // запрет бумаги целиком (ось «тикер X»; 15.10.2026)
 	TrainN        int     `json:"trainN"`
 	TestN         int     `json:"testN"`
 	BaseExp       float64 `json:"baseExp"`  // % на кандидата (тест-окна), база
@@ -258,7 +259,22 @@ func MineStockRules(points map[string][]StockPoint, baseScore, baseRvol, baseGat
 			}
 		}
 		if best.rule.MinScoreSteps+best.rule.RVOLSteps+best.rule.CompGateSteps == 0 {
-			continue // ужесточение не улучшило train — бумага остаётся на базе
+			// Ужесточение не улучшило train — бумага остаётся на базе. НОВОЕ
+			// (15.10.2026, «максимизировать прибыль»): если при этом её кандидаты
+			// УБЫТОЧНЫ на ОБОИХ тестовых окнах (стабильно, не шум) — правило
+			// ЗАПРЕТА бумаги: для такой бумаги не существует порога входа с
+			// положительным ожиданием, лучший способ не терять — не торговать.
+			// Гейты: кандидатов в каждом окне ≥ minTestN/2 и ожидание < 0 на обоих.
+			base1, base2 := meanFwd(w1), meanFwd(w2)
+			n1, n2 := len(w1), len(w2)
+			if base1 < 0 && base2 < 0 && n1 >= minTestN/2 && n2 >= minTestN/2 {
+				out = append(out, StockRule{
+					Ticker: tk, Forbid: true, BuiltAt: now,
+					TestN: n1 + n2,
+					BaseExp: round2((base1*float64(n1) + base2*float64(n2)) / float64(n1+n2)),
+				})
+			}
+			continue
 		}
 		// Проверка на двух тестовых окнах: настроенное лучше базы на обоих.
 		base1, tun1 := meanFwd(w1), meanFwd(filterPass(w1, baseScore, baseRvol, baseGate, best.rule))
@@ -356,21 +372,26 @@ func (p *LiveProvider) ApplyStockTune(rules []StockRule, nowT time.Time) int {
 			st = &CellState{}
 		}
 		changed := ""
-		if r.MinScoreSteps > st.MinScoreSteps {
+		// Запрет бумаги (Forbid, 15.10.2026): только ВКЛЮЧЕНИЕ запрета, снятие —
+		// не здесь (пересчёт --stock-tune при улучшении перепишет файл, а ось
+		// снимается purge-механизмом контура 1).
+		if r.Forbid && !st.Forbidden {
+			st.Forbidden = true
+			changed = "ЗАПРЕТ входов (стабильно отрицательное ожидание кандидатов)"
+		}
+		if !r.Forbid {
 			if old := st.MinScoreSteps; r.MinScoreSteps > old {
 				st.MinScoreSteps = r.MinScoreSteps
 				changed += fmt.Sprintf("min-score %+.2f", float64(r.MinScoreSteps)*StepMinScore)
 			}
-		}
-		if r.RVOLSteps > st.RVOLSteps {
-			if old := st.RVOLSteps; r.RVOLSteps > old {
+			if r.RVOLSteps > st.RVOLSteps {
 				st.RVOLSteps = r.RVOLSteps
 				changed += fmt.Sprintf("rvol %+.2f", float64(r.RVOLSteps)*StepRVOL)
 			}
-		}
-		if cs := float64(r.CompGateSteps) * StepMinScore; cs > st.Gates.CompositeGateSub+1e-9 {
-			st.Gates.CompositeGateSub = cs
-			changed += fmt.Sprintf("композит-гейт −%.2f", cs)
+			if cs := float64(r.CompGateSteps) * StepMinScore; cs > st.Gates.CompositeGateSub+1e-9 {
+				st.Gates.CompositeGateSub = cs
+				changed += fmt.Sprintf("композит-гейт −%.2f", cs)
+			}
 		}
 		if changed == "" {
 			continue

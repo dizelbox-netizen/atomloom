@@ -850,6 +850,13 @@ type Engine struct {
 	obsMu     sync.RWMutex
 	lastBuyAt time.Time       // момент последней заявки на покупку (глобальный лимит 1/с)
 	pending   []*PendingOrder // предложенные/обработанные заявки текущей сессии
+	// agentOwned — признак владельца позиции: тикер → true, если позиция открыта
+	// ИИ-агентом через API (reason «ИИ-агент…»). Движок такие позиции НЕ закрывает
+	// и не ведёт (см. engine_agent.go / filterAgentOwned) — торгует сам агент.
+	agentOwned map[string]bool
+	// agentProtects — защитные ордера, порученные агентом для своих позиций
+	// (тикер → стоп/тейк): движок исполняет их как поручения агента.
+	agentProtects map[string]agentProtect
 	nextOrdID int
 	// Защита от «тихой» автопоражения: счётчик подряд идущих ошибок размещения
 	// заявок брокером — ОТДЕЛЬНО ПО ТИКЕРУ (сбой одной бумаги, например отклонение
@@ -1091,6 +1098,8 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		errStreakBy:     map[string]int{},
 		errHaltedBy:     map[string]bool{},
 		errHaltReasonBy: map[string]string{},
+		agentOwned:      map[string]bool{},
+		agentProtects:   map[string]agentProtect{},
 		errHaltAtBy:     map[string]time.Time{},
 		obs:             map[string]*obsCandidate{},
 		protectErr:      map[string]time.Time{},

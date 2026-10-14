@@ -1301,6 +1301,28 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 	if err == nil {
 		// Не ждем следующий цикл: после ручной покупки сразу ставим/чистим защиту.
 		e.ensureProtects()
+		// Владение и атрибуция заявок ИИ-агента (см. engine_agent.go): вход агента
+		// помечает позицию owner=agent (движок её больше не закрывает), полный
+		// выход агента снимает метку; на входе штампуется стратегия «ИИ-агент»,
+		// чтобы закрытая сделка осталась с атрибуцией источника.
+		if isAgentReason(reason) {
+			e.mu.Lock()
+			heldNow := 0
+			if lp := e.ledger[ticker]; lp != nil {
+				heldNow = lp.qty
+			}
+			if manualEntry(a, heldNow) || manualShort(a, heldNow) {
+				e.agentOwned[ticker] = true
+				e.prevStrat[ticker] = "ИИ-агент"
+				e.prevStrats[ticker] = []float64{}
+				if lp := e.ledger[ticker]; lp != nil {
+					lp.entryStrat = "ИИ-агент"
+				}
+			} else if heldNow == 0 {
+				delete(e.agentOwned, ticker)
+			}
+			e.mu.Unlock()
+		}
 	}
 	return err
 }

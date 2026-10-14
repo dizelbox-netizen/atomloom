@@ -98,12 +98,55 @@ func TestMineStockRules(t *testing.T) {
 	}
 	for _, r := range rules {
 		if r.Ticker == "FLAT" {
-			t.Fatalf("FLAT без градиента по силе не должен получать правила: %+v", r)
+			// FLAT без градиента по силе не получает порогов, но как СТАБИЛЬНО
+			// убыточная (все кандидаты в минус на обоих окнах) — получает ЗАПРЕТ
+			// (15.10.2026): не торговать бумагу без положительного ожидания.
+			if !r.Forbid {
+				t.Fatalf("FLAT должен получить запрет (стабильный лузер): %+v", r)
+			}
+			if r.MinScoreSteps+r.RVOLSteps+r.CompGateSteps != 0 {
+				t.Fatalf("FLAT не должен получать порогов: %+v", r)
+			}
 		}
 	}
 	// Клампы: ступени не выходят за капы.
 	if bad.MinScoreSteps > StockMaxMinScoreSteps || bad.RVOLSteps > StockMaxRVOLSteps || bad.CompGateSteps > StockMaxCompGateSteps {
 		t.Fatalf("ступени вне капов: %+v", bad)
+	}
+}
+
+// TestMineStockRulesForbid — бумага без градиента силы, но со СТАБИЛЬНО
+// отрицательным ожиданием на обоих тестовых окнах, получает ЗАПРЕТ; ось
+// тикера запрещается, Active отдаёт Forbidden (входы блокируются движком).
+func TestMineStockRulesForbid(t *testing.T) {
+	points := map[string][]StockPoint{}
+	for d := 1; d <= 20; d++ {
+		day := time.Date(2026, 9, d, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+		points["LOSS"] = append(points["LOSS"], stockPoints(day, 30, false)...)
+	}
+	rules := MineStockRules(points, 0.60, 0.9, 0.25, 30)
+	var fb *StockRule
+	for i := range rules {
+		if rules[i].Ticker == "LOSS" && rules[i].Forbid {
+			fb = &rules[i]
+		}
+	}
+	if fb == nil {
+		t.Fatalf("стабильно убыточная бумага должна получить запрет: %+v", rules)
+	}
+	if fb.BaseExp >= 0 {
+		t.Fatalf("ожидание запрета должно быть отрицательным: %+v", fb)
+	}
+	// Прикладной уровень: ось тикера запрещена, Active отдаёт Forbidden.
+	p := newTestProvider(t, ModeApply)
+	if n := p.ApplyStockTune([]StockRule{{Ticker: "LOSS", Forbid: true}}, time.Now()); n != 1 {
+		t.Fatalf("запрет должен примениться, applied=%d", n)
+	}
+	if th := p.Active(EntryCtx{Hour: 10, Ticker: "LOSS"}); !th.Forbidden {
+		t.Fatal("ось тикера с запретом должна отдавать Forbidden в Active")
+	}
+	if th := p.Active(EntryCtx{Hour: 10, Ticker: "OK"}); th.Forbidden {
+		t.Fatal("запрет не должен распространяться на другие бумаги")
 	}
 }
 

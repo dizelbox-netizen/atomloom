@@ -746,6 +746,11 @@ func (p *LiveProvider) activeLocked(c EntryCtx) Thresholds {
 				th.TurnMult = round2(th.TurnMult * m)
 			}
 			th.addGateThresholds(&st.Gates)
+			// Запрет бумаги (stock-tune 15.10.2026): ось тикера с Forbidden
+			// запрещает входы по этой бумаге целиком (tu.forbidden в decide).
+			if st.Forbidden {
+				th.Forbidden = true
+			}
 		}
 	}
 	for i, key := range ctxKeys(c) {
@@ -1271,4 +1276,25 @@ func WilsonUCB(wins, n int) float64 {
 	center := p + z*z/(2*nn)
 	rad := z * math.Sqrt(p*(1-p)/nn+z*z/(4*nn*nn))
 	return (center + rad) / den
+}
+
+// BlockedAxes — тикер → причина запрета входов: оси «тикер X» с Forbidden
+// (самонастройка/поведение). Для API ИИ-агента: агент не торгует запрещённое.
+func (p *LiveProvider) BlockedAxes() map[string]string {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := map[string]string{}
+	for key, st := range p.tbl.Axes {
+		if st == nil || !st.Forbidden {
+			continue
+		}
+		// Ключ оси «тикер X» — выбираем имя тикера после маркера.
+		if i := strings.Index(key, "тикер "); i >= 0 {
+			out[strings.TrimSpace(key[i+len("тикер "):])] = "запрет самонастройки: " + key
+		}
+	}
+	return out
 }

@@ -874,6 +874,75 @@ go run . --walk-forward                 # скользящая проверка 
         </div></div>
       </section>
 
+
+      <!-- ============ ГЛАВА 13. API ИИ-АГЕНТА ============ -->
+      <section class="sec" id="agent-api">
+        <div class="card shadow-sm mb-4"><div class="card-body p-4 p-md-5">
+          <div class="section-sub mb-1">Глава 13</div>
+          <h2 class="section-title mb-3">API ИИ-агента (автономная торговля)</h2>
+          <p class="text-muted mb-3">Слой методов для внешнего ИИ-агента (LLM): агент читает рынок, формирует
+          собственные критерии и размещает заявки. Базовый префикс — <code>/api/agent/</code>. Самодокументация в рантайме:
+          <code>GET /api/agent/doc</code>. Каждая заявка агента несёт атрибуцию <b>«ИИ-агент: &lt;reason&gt;</b>»
+          в журнале и в закрытой сделке (поле «Стратегия» = «ИИ-агент») — атрибуцию обойти нельзя.</p>
+          <div class="alert alert-warning py-2 small"><b>Признак владельца.</b> Позиции, открытые агентом, получают
+          <code>owner=agent</code>: торговый движок их <b>не закрывает и не ведёт</b> (ни стопы/тейки стратегий, ни трейлинг,
+          ни time-stop, ни вечерний рез) — управляет сам агент, включая поручаемые движку защитные уровни
+          (<code>POST /api/agent/protect</code> — исполняются как поручения агента). Позиции движка имеют
+          <code>owner=engine</code> и ведутся им как раньше.</div>
+
+          <h3 class="fw-bold mb-2">Цикл работы агента</h3>
+          <ol class="small text-muted">
+            <li><code>GET /api/agent/state</code> — торговля/шорты/рынок/риски/свободные средства;</li>
+            <li><code>GET /api/agent/market</code> — сводка рынка (breadth, средний RVOL);</li>
+            <li><code>GET /api/agent/universe</code> — скрининг всех 112 бумаг (из памяти, мгновенно);</li>
+            <li><code>GET /api/agent/stock?ticker=X</code> — глубокая карточка бумаги;</li>
+            <li><code>GET /api/agent/candles?ticker=X&amp;tf=5|60|1440&amp;limit=N</code> — бары для самостоятельного мульти-оконного TA;</li>
+            <li><code>POST /api/agent/precheck</code> — что скажут гейты/лимиты (без заявки);</li>
+            <li><code>POST /api/agent/order</code> — исполнить решение;</li>
+            <li><code>POST /api/agent/protect</code> — стоп/тейк на свою позицию;</li>
+            <li><code>GET /api/agent/positions · /orders · /my-stats · /history</code> — мониторинг и обучение на своих результатах.</li>
+          </ol>
+
+          <h3 class="fw-bold mb-2 mt-4">Справочник методов</h3>
+          <div class="table-responsive"><table class="table tt-table mb-3">
+            <thead><tr><th>Метод</th><th>Вход</th><th>Выход</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /universe</code></td><td>—</td><td><code>{time, count, universe[]}</code>: ticker, name, price, score, signal, strategy, strats{}, rvol, volatility, regime, turnover, trendOK, htfOK, position, avgPrice, unrealPnL, buyLimit/sellLimit/stopLoss/takeProfit, <b>tradeBlocked+blockWhy</b> (запрет самонастройки/поведения)</td></tr>
+              <tr><td><code>GET /market</code></td><td>—</td><td><code>{total, buy, sell, hold, breadth, avgRvol, marketOpen}</code> — риск-он/риск-офф картинка рынка</td></tr>
+              <tr><td><code>GET /stock?ticker=SBER</code></td><td><code>?ticker=</code></td><td>полный <code>quote</code> (все индикаторы, силы стратегий, VWAP, поведение позиции) + <code>behavior</code> (паспорт 10 лет: характер, моментум, гэпы, серии, просадки) + <code>trades[]</code> (закрытые сделки бумаги)</td></tr>
+              <tr><td><code>GET /candles?ticker=X&amp;tf=5|60|1440&amp;limit=200</code></td><td>tf ∈ {5,60,1440}, limit ≤ 1000</td><td><code>{tf, count, candles[]: {t,o,h,l,c,v}}</code> — мульти-оконный анализ (5м/1ч/1д)</td></tr>
+              <tr><td><code>GET /positions</code></td><td>—</td><td><code>positions[]</code>: ticker, qty, avgPrice, price, unrealPnL, <b>owner (engine|agent)</b>, entryTime, strategy, held; <code>orders[]</code> — рабочие заявки</td></tr>
+              <tr><td><code>GET /orders</code></td><td>—</td><td><code>orders[]</code>: ticker, isBuy, qty, price, status, reason, created</td></tr>
+              <tr><td><code>GET /history?ticker=X&amp;limit=50</code></td><td>limit ≤ 500</td><td>закрытые сделки (свежие первыми): P/L, стратегия, причина выхода</td></tr>
+              <tr><td><code>GET /my-stats</code></td><td>—</td><td>статистика ТОЛЬКО сделок «ИИ-агент»: total, wins, winrate, pnl, avgPnl, profitFactor — обучение на своих результатах</td></tr>
+              <tr><td><code>GET /state</code></td><td>—</td><td><code>{trading, shorts, marketOpen, leverage, risks{maxSharePct, maxPositions, maxShorts, minStopPct, minPrice, minTurnover, timeStop}, free}</code></td></tr>
+              <tr><td><code>GET /doc</code></td><td>—</td><td>этот справочник в JSON (машинно-читаемая самодокументация)</td></tr>
+              <tr><td><code>POST /precheck</code></td><td><code>{ticker, side, qty?|budget?}</code> — qty можно не давать: из budget ₽ считается шт с учётом лота и баланса</td><td><code>{ok, suggestedQty, price, reasons[]}</code> — причины отказа гейтов/лимитов БЕЗ размещения заявки</td></tr>
+              <tr><td><code>POST /order</code></td><td><code>{ticker, side: buy|sell|short, qty?, price?, reason}</code> — <b>reason обязателен</b>; sell без qty = вся позиция; price без = по рынку; short — только при включённых шортах</td><td><code>{ok, ticker, side, qty, price, source: "ИИ-агент", reason}</code>; ошибки 409 с человеческой причиной (запрет бумаги, нет позиции, риск-блок)</td></tr>
+              <tr><td><code>POST /protect</code></td><td><code>{ticker, stop?, take?}</code> — цены стопа/тейка; 0 = снять уровень</td><td><code>{ok, ticker, stop, take}</code>; только для позиций <code>owner=agent</code> (иначе 409)</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 class="fw-bold mb-2">Примеры</h3>
+          <pre class="bg-dark text-light p-3 rounded small mb-2"># скрининг: топ по силе сигнала
+curl -s localhost:8080/api/agent/universe | jq '[.universe[] | select(.tradeBlocked != true)] | sort_by(-.score) | .[0:5]'
+# решение + предпроверка + заявка с обоснованием
+curl -s localhost:8080/api/agent/stock?ticker=OZON | jq '.quote.stratsMap, .behavior.character'
+curl -s -X POST localhost:8080/api/agent/precheck -d '{"ticker":"OZON","side":"buy","budget":50000}'
+curl -s -X POST localhost:8080/api/agent/order -d '{"ticker":"OZON","side":"buy","qty":5,"price":3200,"reason":"пробой уровня, RVOL 1.8"}'
+# защита позиции агента (движок не ведёт её сам)
+curl -s -X POST localhost:8080/api/agent/protect -d '{"ticker":"OZON","stop":3150,"take":3350}'</pre>
+
+          <h3 class="fw-bold mb-2">Ограждения</h3>
+          <ul class="small text-muted mb-0">
+            <li>агент торгует только при <code>--trade</code> (иначе 409);</li>
+            <li>бумаги с <code>tradeBlocked</code> (запрет самонастройки/поведенческого слоя) не торгуются;</li>
+            <li>рисковые лимиты движка применяются полностью: макс-доля, дневной стоп, cooldown, частота покупок, фантом-гейты;</li>
+            <li>позиции агента переживают рестарт движка только в памяти сессии — при рестарте пометка owner сбрасывается (позиция возвращается под ведение движка).</li>
+          </ul>
+        </div></div>
+      </section>
+
       <!-- ============ ГЛАВА 12. ПРИЛОЖЕНИЯ ============ -->
       <section class="sec" id="appendix">
         <div class="card shadow-sm mb-4"><div class="card-body p-4 p-md-5">

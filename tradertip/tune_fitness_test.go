@@ -54,6 +54,24 @@ func TestFitnessValidity(t *testing.T) {
 	if out := fitnessOf(mk(60, 1000, 0.06), 10_000_000, dayOf, "", cfg); out.Valid {
 		t.Fatalf("DD 6%% > DD_MAX 5%% не должно быть валидным: %+v", out)
 	}
+	// PF-гейт (15.10.2026): прогон с отрицательным суммарным NET — невалиден
+	// при включённом пороге, даже при малой просадке и достаточном числе сделок.
+	mkLoser := func(n int, ret float64) *backtest.BasketResult {
+		res := &backtest.BasketResult{Trades: make([]backtest.Trade, n)}
+		for i := range res.Trades {
+			res.Trades[i] = backtest.Trade{ReturnPct: ret, Margin: 200_000, Ticker: "2026-01-05"}
+		}
+		return res
+	}
+	gate := cfg
+	gate.PFGate = 1.0
+	if out := fitnessOf(mkLoser(60, -0.2), 10_000_000, dayOf, "", gate); out.Valid {
+		t.Fatalf("NET P/L ≤ 0 при PFGate=1 не должен быть валидным: %+v", out)
+	}
+	// Выключенный гейт (PFGate=0, дефолт) — прежнее поведение.
+	if out := fitnessOf(mkLoser(60, -0.2), 10_000_000, dayOf, "", cfg); !out.Valid {
+		t.Fatalf("PFGate=0 — гейт снят, прогон валиден по остальным критериям: %+v", out)
+	}
 	// Штраф за DD между мягким и жёстким: DD 4.5% → excess 1.5%.
 	out = fitnessOf(mk(60, 1000, 0.045), 10_000_000, dayOf, "", cfg)
 	lambda := 40 * 1000 / (0.03 * 10_000_000)

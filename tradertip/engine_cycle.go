@@ -852,6 +852,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				log.Printf("[engine] пропуск покупки %s: задержка между заявками ещё не истекла (%v)", a.Ticker, minBuyInterval)
 				continue
 			}
+			// Позиции ИИ-агента движок не закрывает и не ведёт (filterAgentOwned
+			// подавляет закрытия/входы на чужих тикерах) — управляет сам агент.
+			if !e.filterAgentOwned(*a) {
+				continue
+			}
 			if err := e.place(ctx, *a, nil); err != nil { // создаём заявку на счёте через API
 				if errIsInsufficientFunds(err) {
 					// Кратковременный кулдаун тикера: не перевыставлять эту же покупку в
@@ -911,6 +916,9 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	// снимаем по закрытым. Выполняется в конце каждого цикла — сразу после исполнения
 	// заявок на покупку (см. engine_protect.go).
 	e.ensureProtects()
+	// Защитные уровни, порученные ИИ-агентом для своих позиций (поручение агента,
+	// не движковая стратегия — позиции агента движок иначе не ведёт).
+	e.CheckAgentProtects(now)
 	// Подчищаем конечные заявки старше часа: блок «Заявки» не тонет в отменах/ошибках.
 	e.pruneOrders(now)
 	e.saveState() // персистентность: состояние движка после цикла/обработки заявок
