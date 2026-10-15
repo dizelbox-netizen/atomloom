@@ -15,14 +15,17 @@ BUDGET = 35000.0        # ₽ на позицию (~0.24% капитала)
 MAX_POS = 2             # одновременные позиции агента
 MAX_ENTRIES = 5         # лимит входов за день
 COOLDOWN_MIN = 60       # пауза после убытка по тикеру
-BREADTH_MIN = 0.35      # риск-офф порог
-RISKOFF_COMP = 0.15     # в риск-офф нужен композит выше
+BREADTH_MIN = 0.35      # риск-офф порог: НИЖЕ — новых входов НЕТ (разбор 15.10:
+                        #  лонги в медвежьем дне умирают сползанием: CNRU/SNGSP)
+RISKOFF_COMP = 0.25     # (устарел, оставлен для совместимости)
 STOP_PCT = 0.008        # стоп −0.8%
 TAKE_PCT = 0.017        # тейк +1.7% (R:R ≈ 2:1)
 BE_PCT = 0.010          # перенос стопа в безубыток от +1%
 TS_MIN = 180            # time-stop агента, минут
-EOD_HOUR = 18           # час вечернего реза
-EOD_MIN = 30
+EOD_HOUR = 18           # час вечернего реза (до закрытия осн. сессии 18:50)
+EOD_MIN = 25
+NO_ENTRY_HOUR = 18      # НОВЫЕ входы после 18:00 запрещены (разбор 15.10: SMLT
+NO_ENTRY_MIN = 0        #  куплен 19:45 и зарезан 19:46 — чистый churn)
 
 def log(msg):
     line = f"{time.strftime('%H:%M:%S')} {msg}"
@@ -38,6 +41,11 @@ def api(path, body=None):
             headers={"Content-Type": "application/json"} if body else {})
         with urllib.request.urlopen(req, timeout=8) as r:
             return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try: body = e.read().decode()[:120]
+        except Exception: body = ""
+        log(f"ОШИБКА API {path}: HTTP {e.code} {body}")
+        return None
     except Exception as e:
         log(f"ОШИБКА API {path}: {e}")
         return None
@@ -145,11 +153,39 @@ def main():
         now = time.time()
         cd = {t: v for t, v in st.get("cooldown", {}).items() if now - v < COOLDOWN_MIN * 60}
         st["cooldown"] = cd; save_state(st)
-        if len(pos) < MAX_POS and st["entries"].get(day_key(), 0) < MAX_ENTRIES:
-            for x, comp in cands[:3]:
-                if x["ticker"] in held or x["ticker"] in cd: continue
-                enter(x, comp, breadth, st)
-                break
+        lt = time.localtime()
+        no_entry_window = (lt.tm_hour > NO_ENTRY_HOUR) or (lt.tm_hour == NO_ENTRY_HOUR and lt.tm_min >= NO_ENTRY_MIN)
+        if breadth is not None and breadth < BREADTH_MIN and not no_entry_window:
+            if not st.get("riskoff_logged"):
+                log(f"РИСК-ОФФ: breadth {breadth:.2f} < {BREADTH_MIN} — новые входы закрыты до улучшения фона")
+                st["riskoff_logged"] = True; save_state(st)
+        elif no_entry_window:
+            if not st.get("noentry_logged"):
+                log("НОВЫЕ ВХОДЫ ЗАКРЫТЫ до 10:00 (после 18:00 только ведение позиций)")
+                st["noentry_logged"] = True; save_state(st)
+        # дневной стоп: реализованный P/L агента за сегодня ≤ −1500₽ → не торгуем до завтра
+        day_pnl = 0.0
+        try:
+            h = api("/api/agent/history?limit=50") or {}
+            for t in h.get("trades", []):
+                if (t.get("strategy") == "ИИ-агент" and (t.get("exitTime") or "")[:10] == day_key()):
+                    day_pnl += t.get("pnl", 0)
+        except Exception:
+            pass
+        if day_pnl <= -1500:
+            if not st.get("dailystop_logged"):
+                log(f"ДНЕВНОЙ СТОП: реализовано {day_pnl:+.0f}₽ — новые входы закрыты до завтра (позиции ведутся)")
+                st["dailystop_logged"] = True; save_state(st)
+        elif breadth is not None:
+            if st.get("riskoff_logged") and breadth >= BREADTH_MIN:
+                st["riskoff_logged"] = False; save_state(st)
+            if st.get("noentry_logged") and not no_entry_window:
+                st["noentry_logged"] = False; save_state(st)
+            if len(pos) < MAX_POS and st["entries"].get(day_key(), 0) < MAX_ENTRIES:
+                for x, comp in cands[:3]:
+                    if x["ticker"] in held or x["ticker"] in cd: continue
+                    enter(x, comp, breadth, st)
+                    break
         time.sleep(30)
 
 if __name__ == "__main__":
