@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"sort"
 	"time"
 )
 
@@ -90,6 +91,15 @@ func (e *Engine) RestoreState() {
 	for _, t := range st.ProactScaled {
 		if lp := e.ledger[t]; lp != nil && lp.qty != 0 {
 			e.proactScaled[t] = true
+		}
+	}
+	// Владелец позиции (ИИ-агент) переживает рестарт: без этого агентские позиции
+	// после рестарта числились «engine», и движок начинал вести их сам — снимал
+	// агентские тейки («замена защитной продажи» 22.10) и вешал свои защиты.
+	e.agentOwned = map[string]bool{}
+	for _, t := range st.AgentOwned {
+		if t != "" {
+			e.agentOwned[t] = true
 		}
 	}
 	// Пик S2 (с момента входа) — только для живых позиций.
@@ -212,6 +222,15 @@ func (e *Engine) saveState() {
 		}
 	}
 	st.ProactPeak = copyFMap(e.s2Peak)
+	// Владелец позиции (ИИ-агент) переживает рестарт: без этого агентские
+	// позиции после рестарта числились «engine», и движок снимал их защиты.
+	st.AgentOwned = make([]string, 0, len(e.agentOwned))
+	for t, on := range e.agentOwned {
+		if on {
+			st.AgentOwned = append(st.AgentOwned, t)
+		}
+	}
+	sort.Strings(st.AgentOwned)
 	for t, tm := range e.lastTrade {
 		st.LastTrade[t] = tm
 	}

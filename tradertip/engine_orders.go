@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 	"tradertip/internal/broker"
+	"tradertip/internal/risk"
 )
 
 // staleSellGap — порог «зависшей» продажи для стоп-выходов: если рабочая заявка на
@@ -778,7 +779,7 @@ func (e *Engine) noteOrderError(a Action) {
 
 // clearOrderErrors сбрасывает счётчик ошибок и снимает паузу входов ПО ТИКЕРУ
 // после успешного размещения заявки по нему (самовосстановление при
-// восстановлении связи).
+// восстановлении связи); сбрасывает и стоп повторов выходов (ExitRejectHalt).
 
 func (e *Engine) clearOrderErrors(ticker string) {
 	e.mu.Lock()
@@ -787,6 +788,11 @@ func (e *Engine) clearOrderErrors(ticker string) {
 	delete(e.errHaltedBy, ticker)
 	delete(e.errHaltReasonBy, ticker)
 	delete(e.errHaltAtBy, ticker)
+	// Успешная заявка размораживает тикер и от выхода (kill-switch снят).
+	delete(e.exitRejectStreakBy, ticker)
+	delete(e.exitHaltedBy, ticker)
+	delete(e.exitHaltReasonBy, ticker)
+	delete(e.exitHaltDayBy, ticker)
 }
 
 // ErrHalted возвращает состояние паузы входов из-за ошибок заявок по тикеру
@@ -829,6 +835,68 @@ func (e *Engine) ErrHaltedTickers() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// exitByLedger — закрывает ли заявка текущую позицию по леджеру движка
+// (логика isExitAction, но количество — из леджера: в place() нет pos-карты).
+// По таким заявкам действует kill-switch (ExitRejectHalt).
+func (e *Engine) exitByLedger(a Action) bool {
+	e.mu.Lock()
+	held := 0
+	if lp := e.ledger[a.Ticker]; lp != nil {
+		held = lp.qty
+	}
+	e.mu.Unlock()
+	return isExit(a, held)
+}
+
+// noteExitReject — отказ брокера по заявке ВЫХОДА: только отказы с кодом брокера
+// (parseTinkoffCode) накручивают счётчик; сетевые сбои/троттлинг не замораживают.
+// На пороге ExitRejectHalt подряд идущих отказов тикер «замораживается»: повторы
+// выхода не выставляются до конца дня (CRITICAL — нужна ручная сверка).
+func (e *Engine) noteExitReject(a Action, err error) {
+	limit := e.cfg.ExitRejectHalt
+	if limit <= 0 {
+		return
+	}
+	if _, ok := parseTinkoffCode(err.Error()); !ok {
+		return // без кода брокера (сеть/троттлинг) — не замораживать
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.exitRejectStreakBy == nil { // движок собран без NewEngine (тесты)
+		e.exitRejectStreakBy = map[string]int{}
+		e.exitHaltedBy = map[string]bool{}
+		e.exitHaltReasonBy = map[string]string{}
+		e.exitHaltDayBy = map[string]string{}
+	}
+	e.exitRejectStreakBy[a.Ticker]++
+	if e.exitRejectStreakBy[a.Ticker] == limit {
+		e.exitHaltedBy[a.Ticker] = true
+		e.exitHaltDayBy[a.Ticker] = time.Now().In(risk.MSK).Format("2006-01-02")
+		e.exitHaltReasonBy[a.Ticker] = fmt.Sprintf("%d отказов брокером заявок на выход подряд (≥ %d) — повторы остановлены до конца дня", limit, limit)
+		log.Printf("[engine] CRITICAL %s: %s — позиция заморожена, выход не повторяется до конца дня (нужна ручная сверка брокер/леджер)", a.Ticker, e.exitHaltReasonBy[a.Ticker])
+	}
+}
+
+// ExitHalted — действует ли kill-switch повторов ВЫХОДА по тикеру (для гейта
+// place() и циклов решений). На смене дня (МСК) стоп снимается автоматически:
+// новый день — новая попытка выхода.
+func (e *Engine) ExitHalted(ticker string) (bool, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.exitHaltedBy[ticker] {
+		return false, ""
+	}
+	if day := e.exitHaltDayBy[ticker]; day != "" && day != time.Now().In(risk.MSK).Format("2006-01-02") {
+		delete(e.exitRejectStreakBy, ticker)
+		delete(e.exitHaltedBy, ticker)
+		delete(e.exitHaltReasonBy, ticker)
+		delete(e.exitHaltDayBy, ticker)
+		log.Printf("[engine] %s: стоп повторов выхода снят на смене дня — выход снова пробуем", ticker)
+		return false, ""
+	}
+	return true, e.exitHaltReasonBy[ticker]
 }
 
 // propose добавляет заявку в список «предложенных» (вручную на подтверждение).
@@ -1392,6 +1460,16 @@ func (e *Engine) livePriceLift(a Action) Action {
 // фиксируется со статусом ошибки).
 
 func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
+	// Kill-switch выходов (ExitRejectHalt, аудит 22.10.2026): если повторы выхода
+	// по тикеру остановлены (например, 30079 «Инструмент недоступен для торгов»),
+	// не перевыставляем одну и ту же отклонённую заявку каждый цикл (AVAN: шторм
+	// 3171 заявок) — позиция «заморожена» до конца дня, расхождение устраняется
+	// ручной сверкой брокер/леджер.
+	if e.exitByLedger(a) {
+		if halted, why := e.ExitHalted(a.Ticker); halted {
+			return fmt.Errorf("%s: повторы выхода остановлены (%s)", a.Ticker, why)
+		}
+	}
 	// Защитная продажа «лежит» в стакане ВЫШЕ рынка — её цену НЕ тянем к живой котировке
 	// (иначе она опустилась бы до best bid и тут же исполнилась). Обычные заявки — лифтим.
 	if !a.Protect {
@@ -1486,6 +1564,11 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		// Сбой защитной продажи не считается ошибкой входа и не паузит новые покупки.
 		if !a.Protect {
 			e.noteOrderError(a)
+			// Отказ брокера по заявке ВЫХОДА (стоп/тейк/жёсткий рез/EOD) идёт в
+			// стоп повторов выхода (ExitRejectHalt); входы паузит MaxOrderErrors.
+			if e.exitByLedger(a) {
+				e.noteExitReject(a, err)
+			}
 		} else {
 			// Backoff повторных попыток защитной продажи (см. ensureProtects/protectRetryWait):
 			// отклонённую заявку не перевыставляем каждый цикл.

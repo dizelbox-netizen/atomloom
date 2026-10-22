@@ -36,9 +36,13 @@ const maxCycleStuck = 5 * time.Minute
 
 // isExitAction определяет, закрывает ли заявку текущую позицию (продажа лонга или
 // выкуп шорта). Частичные выходы и ребаланс-триммы тоже считаются выходами.
-
 func isExitAction(a Action, pos map[string]int) bool {
-	held := pos[a.Ticker]
+	return isExit(a, pos[a.Ticker])
+}
+
+// isExit — то же, но количество позиции передаётся напрямую (для вызовов без
+// pos-карты, например из place() через Engine.exitByLedger).
+func isExit(a Action, held int) bool {
 	return (held > 0 && !a.IsBuy && a.Shares <= held) ||
 		(held < 0 && a.IsBuy && a.Shares <= -held)
 }
@@ -600,6 +604,15 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 		if !isLongEntry && e.exitBelowLot(*a, pos[a.Ticker]) {
 			continue
 		}
+		// Kill-switch выходов (ExitRejectHalt, аудит 22.10.2026): при стопе повторов
+		// не перевыставляем одну и ту же отклонённую заявку каждый цикл (AVAN:
+		// шторм 3171 заявок с кодом 30079). CRITICAL-лог сделан при включении стопа.
+		if !isLongEntry && isExitAction(*a, pos) {
+			if halted, _ := e.ExitHalted(a.Ticker); halted {
+				debugf("[engine] пропуск %s %s: повторы выхода остановлены (kill-switch, до конца дня)", a.Ticker, arrow(a.IsBuy))
+				continue
+			}
+		}
 		if isLongEntry {
 			// Блок рисков: не открываем новые позиции, если робот остановлен,
 			// рынок закрыт или сегодня «чёрная» дата. Защитные продажи, стопы и
@@ -660,6 +673,16 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				if !marketClosed {
 					log.Printf("[engine] пропуск %s %s: дневной лимит новых входов исчерпан (%d/%d)",
 						a.Ticker, arrow(a.IsBuy), e.entryCount, entryLimit)
+				}
+				continue
+			}
+			// Дневной circuit breaker по убыточным выходам (--max-daily-losers,
+			// кейс 28.09: ~50 входов в падающее дно, −75k ₽ за день): при пороге
+			// убыточных закрытий новых входов до конца дня нет. 0 — выключено.
+			if e.dayLosersExceeded(now) {
+				if !marketClosed {
+					log.Printf("[engine] пропуск %s %s: дневной circuit breaker по убыточным выходам (%d) — новые входы до конца дня",
+						a.Ticker, arrow(a.IsBuy), e.cfg.MaxDailyLosers)
 				}
 				continue
 			}
@@ -1028,6 +1051,23 @@ func (e *Engine) entryQuotaExhaustedLimit(now time.Time, limit int) bool {
 		e.entryCount = 0
 	}
 	return e.entryCount >= limit
+}
+
+// dayLosersExceeded — сработал ли дневной circuit breaker (MaxDailyLosers):
+// число закрытых убыточных сделок текущего дня (МСК) достигло порога.
+// 0 — выключено. Сброс на смене даты — зеркально entryQuotaExhaustedLimit.
+func (e *Engine) dayLosersExceeded(now time.Time) bool {
+	if e.cfg.MaxDailyLosers <= 0 {
+		return false
+	}
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.dayLosersDay != dn {
+		e.dayLosersDay = dn
+		e.dayLosers = 0
+	}
+	return e.dayLosers >= e.cfg.MaxDailyLosers
 }
 
 // pilotQuotaExhausted — дневной лимит пилот-тренд входов ([пилот-тренд];

@@ -187,6 +187,12 @@ type engineStateJSON struct {
 	ProactScaled []string `json:"proactScaled,omitempty"`
 	// ProactPeak — пик цены с момента входа для правила S2 (лонг max/шорт min).
 	ProactPeak map[string]float64 `json:"proactPeak,omitempty"`
+	// AgentOwned — тикеры, позиции по которым открыл ИИ-агент через /api/agent/*.
+	// ВЛАДЕЛЕЦ обязан переживать рестарт: карта была только в памяти, после
+	// рестарта движка агентские позиции становились «engine» — движок начинал
+	// вести их сам и снимать агентские защиты («замена защитной продажи»
+	// 22.10: тейк MTLR отменён без замены, позиция осталась без защиты).
+	AgentOwned []string `json:"agentOwned,omitempty"`
 	// ProactBranches — тикер → ID ветки плана, через которую открыта позиция
 	// (живая интеграция контура «план сессии»): exit-правила ветки переживают рестарт.
 	ProactBranches map[string]string    `json:"proactBranches,omitempty"`

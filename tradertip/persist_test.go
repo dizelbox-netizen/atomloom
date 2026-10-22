@@ -367,3 +367,34 @@ func TestRestoreKeepsLongLedgerPosition(t *testing.T) {
 			lp.entryStrat, lp.entryTime, lp.entryStrats)
 	}
 }
+
+// TestRestoreAgentOwnedPersists — владелец позиции (ИИ-агент) переживает рестарт:
+// карта e.agentOwned была только в памяти, после рестарта агентские позиции
+// числились «engine», движок начинал вести их сам и снимал агентские защиты
+// (22.10.2026: тейк MTLR отменён «замена защитной продажи» без замены).
+func TestRestoreAgentOwnedPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "engine_state.json")
+	st := engineStateJSON{
+		Ledger: map[string]ledgerPosJSON{
+			"MTLR": {Qty: 810, Opened: 810, Avg: 43.18},
+		},
+		Stops:      map[string]float64{},
+		ShortStops: map[string]float64{},
+		AgentOwned: []string{"MTLR"},
+	}
+	if err := SaveEngineState(path, st); err != nil {
+		t.Fatalf("SaveEngineState: %v", err)
+	}
+
+	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng.SetStatePath(path)
+	eng.SetAdaptive(nil)
+	eng.RestoreState()
+
+	eng.mu.Lock()
+	owned := eng.agentOwned["MTLR"]
+	eng.mu.Unlock()
+	if !owned {
+		t.Fatal("MTLR должен остаться агентским после рестарта (owner=agent)")
+	}
+}

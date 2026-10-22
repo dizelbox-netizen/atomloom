@@ -267,6 +267,16 @@ type EngineConfig struct {
 	// исчезли (успешная заявка по-прежнему снимает паузу сразу). 0 — без автовозобновления
 	// (пауза держится до первой успешной заявки).
 	OrderErrorCooldown time.Duration
+	// ExitRejectHalt — kill-switch ВЫХОДОВ (аудит 22.10.2026, AVAN: шторм 3171 заявок
+	// с кодом 30079 «Инструмент недоступен для торгов» с 05 по 11.10 — жёсткий рез
+	// повторял одну и ту же отклонённую продажу каждый цикл). После ExitRejectHalt
+	// подряд идущих ОТКЛОНЕНИЙ БРОКЕРОМ заявок на выход (стоп/тейк/жёсткий рез/EOD)
+	// по тикеру повторы выхода по нему не выставляются до конца дня: позиция
+	// «заморожена» — движок не долбит брокера, расхождение устраняется
+	// фантом-контроллёром и ручной сверкой. Входы по той же бумаге параллельно
+	// паузит MaxOrderErrors. Считаются только отказы с кодом брокера (сетевые
+	// сбои не замораживают). 0 — выключено.
+	ExitRejectHalt int
 
 	// GuardExitProfit (из StockHero «Minimum Profit for Indicator Trigger»): выходить
 	// по разворотному сигналу (Sell для лонга / Buy для шорта) только если сделка уже
@@ -605,6 +615,12 @@ type EngineConfig struct {
 	// входы и издержки. Счётчик — только УСПЕШНО размещённые заявки входа, сброс —
 	// в начале торгового дня (МСК). Защитные выходы/стопы не трогаются. 0 — выключено.
 	MaxEntriesDay int
+	// MaxDailyLosers — дневной circuit breaker по убыточным выходам (аудит
+	// 22.10.2026, кейс 28.09: ~50 входов в падающее дно за день, −75k ₽). Когда
+	// число закрытых УБЫТОЧНЫХ сделок за день (МСК) достигает порога — новые входы
+	// останавливаются до конца дня: день уже «доказал», что эдж сегодня
+	// нулевой/отрицательный. Выходы/стопы/жёсткий рез не трогаются. 0 — выключено.
+	MaxDailyLosers int
 
 	// MinPositionValue — минимальная стоимость позиции (₽) для НОВЫХ входов. Если после
 	// расчёта размера стоимость заявки ниже порога (её съедают спред/комиссия), вход
@@ -888,6 +904,15 @@ type Engine struct {
 	// брокера каждый цикл: повторяем не чаще protectRetryWait, иначе блок «Заявки»
 	// забивается повторными ошибками, а новая защита штампуется поверх неснятой старой.
 	protectErr map[string]time.Time
+	// Kill-switch выходов (ExitRejectHalt): exitRejectStreakBy — тикер → число
+	// подряд идущих ОТКЛОНЕНИЙ БРОКЕРОМ заявок на выход; exitHaltedBy — тикер →
+	// стоп повторов выхода до конца дня (позиция «заморожена»); exitHaltReasonBy —
+	// причина для лога/карточки; exitHaltDayBy — день (МСК) включения стопа,
+	// на смене даты стоп снимается автоматически.
+	exitRejectStreakBy map[string]int
+	exitHaltedBy       map[string]bool
+	exitHaltReasonBy   map[string]string
+	exitHaltDayBy      map[string]string
 
 	// protectStreak/protectWarned — счётчик подряд отклонённых защитных/выходных ордеров
 	// по тикеру и флаг «уже предупредили» (см. protectExitWarnN, engine_protect.go):
@@ -972,6 +997,10 @@ type Engine struct {
 	// (MaxEntriesDay): день (МСК) → счётчик, сброс на смене даты.
 	entryCount    int
 	entryCountDay string
+	// dayLosers/dayLosersDay — дневной circuit breaker (MaxDailyLosers): число
+	// закрытых убыточных сделок текущего дня (МСК), сброс на смене даты.
+	dayLosers    int
+	dayLosersDay string
 	// pilotCount/pilotCountDay — дневной счётчик пилот-тренд входов ([пилот-тренд];
 	// 22.10.2026): лимит TrendPilotMaxDay, сутки по МСК (зеркально entryCount).
 	pilotCount    int
@@ -1111,55 +1140,59 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 	}
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual, short: cfg.Short,
 		rk: rk, cost: cost, regimeOn: regimeOn,
-		lastTrade:       map[string]time.Time{},
-		lastLoss:        map[string]time.Time{},
-		lastLossPrice:   map[string]float64{},
-		aiStreak:        map[string]*aiSignalStreak{},
-		errStreakBy:     map[string]int{},
-		errHaltedBy:     map[string]bool{},
-		errHaltReasonBy: map[string]string{},
-		agentOwned:      map[string]bool{},
-		agentProtects:   map[string]agentProtect{},
-		errHaltAtBy:     map[string]time.Time{},
-		obs:             map[string]*obsCandidate{},
-		protectErr:      map[string]time.Time{},
-		protectStreak:   map[string]int{},
-		protectWarned:   map[string]bool{},
-		phantom:         map[string]bool{},
-		entryDenied:     map[string]time.Time{},
-		lotWarnAt:       map[string]time.Time{},
-		ledger:          map[string]*ledgerPos{},
-		aiDriven:        map[string]bool{},
-		aiTarget:        map[string]float64{},
-		aiStop:          map[string]float64{},
-		prevRev:         map[string]bool{},
-		stops:           map[string]float64{},
-		shortStops:      map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
-		entryStops:      map[string]float64{},
-		prevRegime:      map[string]string{},
-		prevInd:         map[string][]float64{},
-		prevStrats:      map[string][]float64{},
-		prevStrat:       map[string]string{},
-		prevVol:         map[string]float64{},
-		prevScore:       map[string]float64{},
-		prevRvol:        map[string]float64{},
-		prevDrop:        map[string]float64{},
-		prevVwap:        map[string]float64{},
-		prevTrendOK:     map[string]bool{},
-		prevHTFOK:       map[string]bool{},
-		prevHTFDown:     map[string]bool{},
-		prevPrice:       map[string]float64{},
-		prevTurnover:    map[string]float64{},
-		sanityFails:     map[string]int{},
-		scaled:          map[string]bool{},
-		winPeak:         map[string]float64{},
-		protectScaled:   map[string]bool{},
-		proactScaled:    map[string]bool{},
-		s2Peak:          map[string]float64{},
-		behPriors:       map[string]behavior.Prior{},
-		reentry:         map[string]reentryMark{},
-		gateCtx:         map[string]*gateCounts{},
-		sessionOpen:     func() bool { return risk.MarketOpen(time.Now()) },
+		lastTrade:          map[string]time.Time{},
+		lastLoss:           map[string]time.Time{},
+		lastLossPrice:      map[string]float64{},
+		aiStreak:           map[string]*aiSignalStreak{},
+		errStreakBy:        map[string]int{},
+		errHaltedBy:        map[string]bool{},
+		errHaltReasonBy:    map[string]string{},
+		agentOwned:         map[string]bool{},
+		agentProtects:      map[string]agentProtect{},
+		errHaltAtBy:        map[string]time.Time{},
+		exitRejectStreakBy: map[string]int{},
+		exitHaltedBy:       map[string]bool{},
+		exitHaltReasonBy:   map[string]string{},
+		exitHaltDayBy:      map[string]string{},
+		obs:                map[string]*obsCandidate{},
+		protectErr:         map[string]time.Time{},
+		protectStreak:      map[string]int{},
+		protectWarned:      map[string]bool{},
+		phantom:            map[string]bool{},
+		entryDenied:        map[string]time.Time{},
+		lotWarnAt:          map[string]time.Time{},
+		ledger:             map[string]*ledgerPos{},
+		aiDriven:           map[string]bool{},
+		aiTarget:           map[string]float64{},
+		aiStop:             map[string]float64{},
+		prevRev:            map[string]bool{},
+		stops:              map[string]float64{},
+		shortStops:         map[string]float64{}, // тикер → текущий эффективный стоп шорта (ратчет вниз)
+		entryStops:         map[string]float64{},
+		prevRegime:         map[string]string{},
+		prevInd:            map[string][]float64{},
+		prevStrats:         map[string][]float64{},
+		prevStrat:          map[string]string{},
+		prevVol:            map[string]float64{},
+		prevScore:          map[string]float64{},
+		prevRvol:           map[string]float64{},
+		prevDrop:           map[string]float64{},
+		prevVwap:           map[string]float64{},
+		prevTrendOK:        map[string]bool{},
+		prevHTFOK:          map[string]bool{},
+		prevHTFDown:        map[string]bool{},
+		prevPrice:          map[string]float64{},
+		prevTurnover:       map[string]float64{},
+		sanityFails:        map[string]int{},
+		scaled:             map[string]bool{},
+		winPeak:            map[string]float64{},
+		protectScaled:      map[string]bool{},
+		proactScaled:       map[string]bool{},
+		s2Peak:             map[string]float64{},
+		behPriors:          map[string]behavior.Prior{},
+		reentry:            map[string]reentryMark{},
+		gateCtx:            map[string]*gateCounts{},
+		sessionOpen:        func() bool { return risk.MarketOpen(time.Now()) },
 	}
 }
 

@@ -409,6 +409,8 @@ func main() {
 	quoteJump := flag.Float64("quote-jump", 0.30, "гард «фантомных» котировок — доля (0.30 = 30%): цена, отличающаяся от последней валидной сильнее порога, считается битой (глюк источника/сплит) — входы блокируются, решения по последней валидной цене; после 3 циклов подряд новый уровень принимается; 0 — выключено")
 	tuiFlag := flag.Bool("tui", true, "полноэкранная консоль в стиле OpenCode для автоторговли: лог-панель + правый сайдбар (счёт, позиции с P/L, итоги дня, риски, кривая капитала); вне терминала не включается; --tui=false — обычный лог")
 	maxEntriesDay := flag.Int("max-entries-day", 50, "дневной лимит НОВЫХ входов (лонг+шорт): сентябрь 2026 — 46 сделок/день при PF 0.31; лимит режет шумовые входы и комиссии; счётчик — успешно размещённые заявки входа, сброс на смене дня; 0 — выключено")
+	maxDailyLosers := flag.Int("max-daily-losers", 8, "дневной circuit breaker по убыточным выходам: при N закрытых убыточных сделках за день (МСК) новые входы останавливаются до конца дня (аудит, кейс 28.09: ~50 входов в падающее дно, −75k ₽); защитные выходы/стопы не трогаются; 0 — выключено")
+	exitRejectHalt := flag.Int("exit-reject-halt", 3, "kill-switch выходов: после N подряд отклонений брокером заявок на выход по тикеру (напр. 30079 «инструмент недоступен для торгов») повторы выхода останавливаются до конца дня, позиция «заморожена» (аудит, AVAN: шторм 3171 заявок 05–11.10); 0 — выключено")
 	// 💤 Минимальный размер позиции: заявки, чья стоимость съедается спредом/комиссией,
 	// не открываются вовсе (защита от фрагментации портфеля на «мелочь»).
 	minPositionRub := flag.Float64("min-position-rub", 1000, "минимальная стоимость позиции (₽) для новых входов; меньше — вход пропускается (0 — выключено)")
@@ -1382,6 +1384,7 @@ func main() {
 		LivePrice:           *livePriceFlag,
 		MaxOrderErrors:      *maxOrderErrors,
 		OrderErrorCooldown:  *orderErrorCooldown,
+		ExitRejectHalt:      *exitRejectHalt,
 		GuardExitProfit:     *guardExitProfit,
 		MinExitProfit:       *minExitProfit,
 		EarlyExitLoss:       *earlyExitLoss,
@@ -1416,6 +1419,7 @@ func main() {
 		StopVetoDepth:       *stopVetoDepth,
 		QuoteJumpPct:        *quoteJump,
 		MaxEntriesDay:       *maxEntriesDay,
+		MaxDailyLosers:      *maxDailyLosers,
 		MinPositionValue:    *minPositionRub,
 		AfterLossCooldown:   *afterLossCooldown,
 		LossRecoverPct:      *lossRecoverPct,

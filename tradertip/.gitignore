@@ -30,3 +30,7 @@ newsdata/
 /trading_system/.venv/
 /trading_system/models/
 /candidates/
+
+# Python-мусор и дампы диагностики циклов
+__pycache__/
+стеки-цикла-*.txt

@@ -121,7 +121,12 @@ func TestForecastConsensusJSON(t *testing.T) {
 	cfg.Storage.Path = t.TempDir()
 	ai := aistrat.NewAIStrategy(cfg, func(string) {})
 	rawRoot, _ := cfg.Dir("raw")
-	now := time.Now().In(risk.MSK)
+	// Фиксированный момент ВНУТРИ сессии (МСК), как у соседних тестов: реплей формы
+	// ИИ2 (rebaseAI2Forecast) требует совпадения дня якоря и дня прогноза, а проверка
+	// дня идёт через Truncate(24h) — т.е. по абсолютному UTC-дню. На wall clock тест
+	// был нестабилен ночью (00:00–02:59 МСК = предшествующий UTC-день): реплей не
+	// применялся, консенсусная линия не собиралась — «0 точек».
+	now := time.Date(2026, 10, 12, 15, 0, 0, 0, risk.MSK)
 	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104})
 	dir := t.TempDir()
 	msk15 := func(i int) string { return now.Add(time.Duration(15*i) * time.Minute).Format(time.RFC3339) }

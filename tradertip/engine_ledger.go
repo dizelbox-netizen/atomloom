@@ -307,6 +307,20 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			if e.cfg.AfterLossCooldown > 0 && closed.EntryPrice > 0 {
 				e.lastLossPrice[closed.Ticker] = closed.EntryPrice
 			}
+			// Дневной circuit breaker (MaxDailyLosers, кейс 28.09: −75k ₽ за день
+			// на ~50 входах в падающее дно): при пороге убыточных закрытий новые
+			// входы останавливаются до конца дня. CRITICAL — при достижении порога.
+			if e.cfg.MaxDailyLosers > 0 {
+				day := t.In(risk.MSK).Format("2006-01-02")
+				if e.dayLosersDay != day {
+					e.dayLosersDay = day
+					e.dayLosers = 0
+				}
+				e.dayLosers++
+				if e.dayLosers == e.cfg.MaxDailyLosers {
+					log.Printf("[engine] CRITICAL circuit breaker: %d убыточных выходов за день (порог %d) — новые входы остановлены до конца дня", e.dayLosers, e.cfg.MaxDailyLosers)
+				}
+			}
 			e.mu.Unlock()
 		}
 		if e.trades != nil {
