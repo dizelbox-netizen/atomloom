@@ -674,6 +674,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					log.Printf("[engine] пропуск %s: противофоновый вход уже был сегодня (лимит 1/день на тикер)", tk)
 					continue
 				}
+			} // Пилот-тренд: не более TrendPilotMaxDay урезанных входов в день
+			// ([пилот-тренд]; решение владельца 22.10.2026).
+			if a.TrendPilot && e.pilotQuotaExhausted(now) {
+				log.Printf("[engine] пропуск %s: дневной лимит пилот-тренд входов исчерпан (%d)", a.Ticker, e.cfg.TrendPilotMaxDay)
+				continue
 			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
 			// вне зоны запрета перед закрытием.
@@ -886,6 +891,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					log.Printf("[engine] ПРОТИВОФОНОВЫЙ вход %s: сильный сигнал ИИ против техфона, размер урезан ×%.0f%%",
 						a.Ticker, e.cfg.AIEarlyRelaxSize*100)
 				}
+				if a.TrendPilot {
+					e.pilotCount++
+					log.Printf("[engine] ПИЛОТ-ТРЕНД вход %s: режим «тренд» при слабом фоне, размер ×%.0f%% (%d/%d за день)",
+						a.Ticker, e.cfg.TrendPilotSize*100, e.pilotCount, e.cfg.TrendPilotMaxDay)
+				}
 				e.mu.Unlock()
 			}
 			// Проактивный контур «план сессии»: учёт разрешённого входа (бюджет дня,
@@ -1018,6 +1028,18 @@ func (e *Engine) entryQuotaExhaustedLimit(now time.Time, limit int) bool {
 		e.entryCount = 0
 	}
 	return e.entryCount >= limit
+}
+
+// pilotQuotaExhausted — дневной лимит пилот-тренд входов ([пилот-тренд];
+// 22.10.2026): не более cfg.TrendPilotMaxDay за сутки по МСК (зеркально
+// entryQuotaExhaustedLimit; лимит ≤0 — без ограничения).
+func (e *Engine) pilotQuotaExhausted(now time.Time) bool {
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	if dn != e.pilotCountDay {
+		e.pilotCountDay = dn
+		e.pilotCount = 0
+	}
+	return e.cfg.TrendPilotMaxDay > 0 && e.pilotCount >= e.cfg.TrendPilotMaxDay
 }
 
 // tuneThresholds — активные добавки самонастройки по контексту тикера
@@ -1696,6 +1718,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		// (×AIEarlyRelaxSize). Для ai-early множитель уже применён — не дублируем.
 		if a.Contrarian && !a.AIEarly && e.cfg.AIEarlyRelaxSize > 0 && e.cfg.AIEarlyRelaxSize < 1 {
 			shares = int(float64(shares) * e.cfg.AIEarlyRelaxSize)
+		}
+		// Пилот-тренд ([пилот-тренд]; 22.10.2026): вход в тренде со слабым фоном
+		// платит урезанным размером (×TrendPilotSize).
+		if a.TrendPilot && e.cfg.TrendPilotSize > 0 && e.cfg.TrendPilotSize < 1 {
+			debugf("[пилот-тренд] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.TrendPilotSize*100)
+			shares = int(float64(shares) * e.cfg.TrendPilotSize)
 		}
 		// Проактивный контур «план сессии» (живая интеграция 14.10.2026): итоговый
 		// множитель контура (ветка/мягкий режим/суженный день/MC-масштаб) платится

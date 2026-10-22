@@ -5,18 +5,29 @@
 # вечерний рез 18:30). Журнал решений — data/agent-daemon.log.
 # Дисциплина (TOP-500 + правила системы): композит-гейт, ликвидность,
 # RVOL, тренд/HTF, без усреднений, cooldown после убытка, лимит сделок дня.
-import json, time, os, urllib.request
+import json, time, os, sys, urllib.request
 
 BASE = "http://127.0.0.1:8080"
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent-daemon.log")
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent-daemon-state.json")
+LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent-daemon.lock")
 
 BUDGET = 35000.0        # ₽ на позицию (~0.24% капитала)
 MAX_POS = 2             # одновременные позиции агента
 MAX_ENTRIES = 5         # лимит входов за день
-COOLDOWN_MIN = 60       # пауза после убытка по тикеру
+COOLDOWN_MIN = 60       # пауза после убытка (мин): per-ticker И ГЛОБАЛЬНАЯ
+                        # (разбор 21.10: cooldown никогда не ставился — словарь
+                        # cd только чистился; POSI стоп 12:17 → PHOR вошёл
+                        # 12:17:40, AKRN 12:40 — 3 стопа за час)
+MIN_COMP = 0.30         # минимальный композит входа вне риск-оффа (разбор
+                        # 21.10: все 5 входов с комп 0.17–0.46 убыточны;
+                        # RAGR 0.17 — вход по одному ИИ-score без подтверждения
+                        # стратегий; LSRG +693 20.10 при 0.31 — порог сохраняет)
 BREADTH_MIN = 0.35      # риск-офф порог: НИЖЕ — новых входов НЕТ (разбор 15.10:
                         #  лонги в медвежьем дне умирают сползанием: CNRU/SNGSP)
+RISKOFF_UNBLOCK = 0.45  # возврат входов после риск-оффа только с 0.45 (гистерезис;
+                        # разбор 20.10: breadth флаттерит 0.35↔0.51 — без гистерезиса
+                        # вход разрешается каждый второй цикл на самой границе)
 RISKOFF_COMP = 0.25     # (устарел, оставлен для совместимости)
 STOP_PCT = 0.008        # стоп −0.8%
 TAKE_PCT = 0.017        # тейк +1.7% (R:R ≈ 2:1)
@@ -26,6 +37,29 @@ EOD_HOUR = 18           # час вечернего реза (до закрыт�
 EOD_MIN = 25
 NO_ENTRY_HOUR = 18      # НОВЫЕ входы после 18:00 запрещены (разбор 15.10: SMLT
 NO_ENTRY_MIN = 0        #  куплен 19:45 и зарезан 19:46 — чистый churn)
+
+def acquire_lock():
+    """Замок одного экземпляра (зеркало py-run.lock ИИ2): PID + время. Второй
+    демон на том же счёте двоит заявки (инцидент 16.10.2026 VSEH/GAZP: два
+    экземпляра продали 434 шт шесть раз и вошли в GAZP дважды). Замок с мёртвым
+    PID или старше 3 ч перехватывается."""
+    now = time.time()
+    try:
+        txt = open(LOCK).read()
+        pid_s, _, ts_s = txt.partition("|")
+        pid = int(pid_s.strip() or 0); ts = float(ts_s.strip() or 0)
+        alive = pid > 0
+        if alive:
+            try: os.kill(pid, 0)
+            except OSError: alive = False
+        if alive and now - ts < 3 * 3600:
+            print(f"демон-агент уже запущен (PID {pid}) — выхожу", flush=True)
+            sys.exit(0)
+    except (ValueError, OSError):
+        pass
+    with open(LOCK, "w") as f:
+        f.write(f"{os.getpid()}|{now}")
+
 
 def log(msg):
     line = f"{time.strftime('%H:%M:%S')} {msg}"
@@ -80,7 +114,7 @@ def screen():
         comp = sm.get("композит", 0)
         if (x.get("score", 0) >= 0.75 and x.get("rvol", 0) >= 1.3
                 and x.get("turnover", 0) >= 50000 and x.get("trendOK") and x.get("htfOK")
-                and comp >= (RISKOFF_COMP if breadth < BREADTH_MIN else 0.10)):
+                and comp >= (max(RISKOFF_COMP, MIN_COMP) if breadth < BREADTH_MIN else MIN_COMP)):
             cands.append((x, comp))
     cands.sort(key=lambda t: -t[0].get("score", 0))
     return breadth, cands
@@ -129,12 +163,16 @@ def manage(pos, st):
         log(f"TIME-STOP {tk} ({mins} мин, {pnl_pct*100:+.2f}%) — выход")
         return
     if pnl_pct * 100 >= BE_PCT * 100:  # перенос стопа в безубыток
-        be = round(avg * 1.002, 2)
+        # RU-комментарий: безубыток блокирует +0.6%, а не +0.2% (разбор октября:
+        # средний плюс +131₽ против среднего минуса −510₽ — стоп на avg*1.002
+        # срезал позиции, выросшие на +1%, почти в ноль при первом откате).
+        be = round(avg * 1.006, 2)
         api("/api/agent/protect", {"ticker": tk, "stop": be, "take": round(avg * (1 + TAKE_PCT), 2)})
         log(f"БЕЗУБЫТОК {tk}: стоп → {be} (P/L {pnl_pct*100:+.2f}%)")
 
 def main():
-    log("=== демон-агент запущен (цикл 30 с) ===")
+    acquire_lock()
+    log("=== демон-агент запущен (цикл 30 с, сборка 21.10: глобальный cooldown после убытка, мин. композит 0.30) ===")
     st = load_state()
     if st.get("day") != day_key():
         st = {"day": day_key(), "entries": {day_key(): 0}, "cooldown": {}}
@@ -144,6 +182,9 @@ def main():
         if st.get("day") != day_key():
             st = {"day": day_key(), "entries": {day_key(): 0}, "cooldown": {}}
         pos = agent_positions()
+        # RU-комментарий: риск-офф с гистерезисом — блокируем ниже 0.35,
+        # снимаем только с 0.45 (st["riskoff_logged"] = "в риск-оффе").
+        in_riskoff = bool(st.get("riskoff_logged"))
         for p in pos: manage(p, st)
         pos = agent_positions()  # после резов
         breadth, cands = screen()
@@ -165,6 +206,7 @@ def main():
                 st["noentry_logged"] = True; save_state(st)
         # дневной стоп: реализованный P/L агента за сегодня ≤ −1500₽ → не торгуем до завтра
         day_pnl = 0.0
+        h = None  # RU-комментарий: если API упал ниже, h должен существовать (иначе NameError убивает цикл)
         try:
             h = api("/api/agent/history?limit=50") or {}
             for t in h.get("trades", []):
@@ -172,18 +214,40 @@ def main():
                     day_pnl += t.get("pnl", 0)
         except Exception:
             pass
+        # ГЛОБАЛЬНЫЙ cooldown после убытка (разбор 21.10): реализованный P/L
+        # дня просел → только что закрылся стоп/минус — пауза ВСЕМ входам на
+        # COOLDOWN_MIN, не только пострадавшему тикеру. Раньше cd только
+        # чистился и НИКОГДА не наполнялся: POSI стоп 12:17 → PHOR 12:17:40.
+        prev_pnl = st.get("day_pnl", day_pnl)
+        if day_pnl < prev_pnl - 1.0:  # новый реализованный минус (порог — погрешность копеек)
+            cd["*"] = now
+            for t in (h or {}).get("trades", []):
+                if (t.get("strategy") == "ИИ-агент" and (t.get("exitTime") or "")[:10] == day_key()
+                        and t.get("pnl", 0) < 0):
+                    cd[t.get("ticker")] = now
+            log(f"COOLDOWN: реализован убыток ({day_pnl:+.0f}₽) — пауза входам {COOLDOWN_MIN} мин")
+            st["cooldown"] = cd; save_state(st)
+        st["day_pnl"] = day_pnl; save_state(st)
         if day_pnl <= -1500:
             if not st.get("dailystop_logged"):
                 log(f"ДНЕВНОЙ СТОП: реализовано {day_pnl:+.0f}₽ — новые входы закрыты до завтра (позиции ведутся)")
                 st["dailystop_logged"] = True; save_state(st)
         elif breadth is not None:
-            if st.get("riskoff_logged") and breadth >= BREADTH_MIN:
+            if st.get("riskoff_logged") and breadth >= RISKOFF_UNBLOCK:
                 st["riskoff_logged"] = False; save_state(st)
             if st.get("noentry_logged") and not no_entry_window:
                 st["noentry_logged"] = False; save_state(st)
-            if len(pos) < MAX_POS and st["entries"].get(day_key(), 0) < MAX_ENTRIES:
+            # БЛОКИРУЮЩИЕ проверки (инцидент 16.10.2026: no_entry_window
+            # только логировался, и демон покупал после 18:00 — SMLT 19:45
+            # зарезан 19:46, SIBN/BANEP/GAZP/VSEH/MGNT до 21:00 — чистый churn;
+            # инцидент 20.10.2026: risk-off тоже только логировался — DOMRF
+            # куплен при breadth 0.21 < 0.35 в медвежьем дне).
+            riskoff = (breadth is not None and breadth < BREADTH_MIN) or \
+                      (in_riskoff and breadth is not None and breadth < RISKOFF_UNBLOCK)
+            if (not no_entry_window and not riskoff and len(pos) < MAX_POS
+                    and st["entries"].get(day_key(), 0) < MAX_ENTRIES):
                 for x, comp in cands[:3]:
-                    if x["ticker"] in held or x["ticker"] in cd: continue
+                    if x["ticker"] in held or x["ticker"] in cd or "*" in cd: continue
                     enter(x, comp, breadth, st)
                     break
         time.sleep(30)

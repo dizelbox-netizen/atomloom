@@ -918,7 +918,7 @@ go run . --walk-forward                 # скользящая проверка 
               <tr><td><code>GET /state</code></td><td>—</td><td><code>{trading, shorts, marketOpen, leverage, risks{maxSharePct, maxPositions, maxShorts, minStopPct, minPrice, minTurnover, timeStop}, free}</code></td></tr>
               <tr><td><code>GET /doc</code></td><td>—</td><td>этот справочник в JSON (машинно-читаемая самодокументация)</td></tr>
               <tr><td><code>POST /precheck</code></td><td><code>{ticker, side, qty?|budget?}</code> — qty можно не давать: из budget ₽ считается шт с учётом лота и баланса</td><td><code>{ok, suggestedQty, price, reasons[]}</code> — причины отказа гейтов/лимитов БЕЗ размещения заявки</td></tr>
-              <tr><td><code>POST /order</code></td><td><code>{ticker, side: buy|sell|short, qty?, price?, reason}</code> — <b>reason обязателен</b>; sell без qty = вся позиция; price без = по рынку; short — только при включённых шортах</td><td><code>{ok, ticker, side, qty, price, source: "ИИ-агент", reason}</code>; ошибки 409 с человеческой причиной (запрет бумаги, нет позиции, риск-блок)</td></tr>
+              <tr><td><code>POST /order</code></td><td><code>{ticker, side: buy|sell|short, qty?, price?, reason}</code> — <b>reason обязателен</b>; sell без qty = вся СВОЯ позиция (owner=agent); price без = по рынку; short — только при включённых шортах</td><td><code>{ok, ticker, side, qty, price, source: "ИИ-агент", reason}</code>; ошибки 409 с человеческой причиной (запрет бумаги, нет позиции, риск-блок, продажа движковой позиции, активная заявка того же направления)</td></tr>
               <tr><td><code>POST /protect</code></td><td><code>{ticker, stop?, take?}</code> — цены стопа/тейка; 0 = снять уровень</td><td><code>{ok, ticker, stop, take}</code>; только для позиций <code>owner=agent</code> (иначе 409)</td></tr>
             </tbody>
           </table></div>
@@ -937,6 +937,8 @@ curl -s -X POST localhost:8080/api/agent/protect -d '{"ticker":"OZON","stop":315
           <ul class="small text-muted mb-0">
             <li>агент торгует только при <code>--trade</code> (иначе 409);</li>
             <li>бумаги с <code>tradeBlocked</code> (запрет самонастройки/поведенческого слоя) не торгуются;</li>
+            <li><b>агент не продаёт позиции движка</b> (owner=engine): продажа такой позиции отклоняется — её ведёт движок (стопы/тейки/вечерний рез), продажа агентом путала атрибуцию и учёт P/L (инцидент 16.10.2026 VSEH);</li>
+            <li><b>идемпотентность заявок</b>: пока по бумаге активна заявка того же направления (в работе/частично исполнена), новая не ставится — дождитесь исхода или отмените (повторное размещение после ошибки RPC исполняется вторично и уводит позицию в маржинальный шорт, 16.10.2026 VSEH/GAZP);</li>
             <li>рисковые лимиты движка применяются полностью: макс-доля, дневной стоп, cooldown, частота покупок, фантом-гейты;</li>
             <li>позиции агента переживают рестарт движка только в памяти сессии — при рестарте пометка owner сбрасывается (позиция возвращается под ведение движка).</li>
           </ul>

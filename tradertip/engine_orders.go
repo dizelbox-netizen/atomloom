@@ -1268,6 +1268,20 @@ func (e *Engine) ManualOrder(ctx context.Context, isBuy bool, ticker string, qty
 	if lp := e.ledger[ticker]; lp != nil {
 		held = lp.qty
 	}
+	// Дубль-гейт ручных/агентских заявок (инцидент 16.10.2026 VSEH): пока по
+	// бумаге «в работе»/«частично исполнена» заявка того же направления (включая
+	// защитные продажи), новую не ставим — повторное размещение при ошибке
+	// предыдущего RPC исполняется у брокера вторично и уводит позицию в шорт/
+	// переворот (две продажи 434 шт исполнились при позиции 434 → маржинальный
+	// шорт −2170, покрытый с убытком и комиссиями; GAZP: входы 320+1280 шт).
+	for _, p := range e.pending {
+		if p != nil && p.Ticker == ticker && p.IsBuy == isBuy &&
+			(p.Status == statusWorking || p.Status == statusPartial) {
+			e.mu.Unlock()
+			return fmt.Errorf("%s: уже есть активная заявка (%s %d шт, %s) — дождитесь её исхода или отмените",
+				ticker, arrow(isBuy), p.Shares, p.Status)
+		}
+	}
 	e.mu.Unlock()
 	if manualShort(a, held) {
 		a.Short = true

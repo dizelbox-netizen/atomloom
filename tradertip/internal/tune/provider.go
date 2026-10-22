@@ -198,6 +198,14 @@ type CellState struct {
 	LastChange   string `json:"lastChange,omitempty"`   // последнее изменение (любое)
 	LastTighten  string `json:"lastTighten,omitempty"`  // последнее УЖЕСТОЧЕНИЕ (для TTL)
 	LastProposed string `json:"lastProposed,omitempty"` // анти-спам предложений в observe
+
+	// StockSrc — ось «тикер X» создана/ведётся слоем stock-tune (19.10.2026):
+	// при пересчёте такие оси ЗАМЕНЯЮТСЯ новым правилом целиком (включая
+	// снятие запрета, потерявшего OOS-оправдание), а оси чужого происхождения
+	// (грид/бандит) по-прежнему только ужесточаются. Старые файлы без поля
+	// читаются как «ось чужая» — голые запреты без ступеней при этом всё
+	// равно снимаются как наследие старого stock-tune (см. ApplyStockTune).
+	StockSrc bool `json:"stockSrc,omitempty"`
 }
 
 // MinSignalN — минимум наблюдений для t-оценки «нет сигнала» (фаза 2):
@@ -367,6 +375,7 @@ type LiveProvider struct {
 	stop                chan struct{}
 	wg                  sync.WaitGroup
 	closeOnce           sync.Once
+	lastTTLSweep        time.Time // последняя проверка истёкших TTL запретов (ttl_sweep.go)
 	// Закреплённая гридом база (tune/tune-bases.json): переживает рестарт,
 	// пока флаговые дефолты (--min-score/--rvol/--min-turnover) не изменились —
 	// смена флагов оператором осознанно сбрасывает закрепление (инвариант
@@ -566,10 +575,18 @@ func (p *LiveProvider) flusher() {
 		case <-p.stop:
 			return
 		case <-tk.C:
+			nowT := time.Now()
 			p.mu.Lock()
 			if p.dirty {
 				p.dirty = false
 				p.saveLocked()
+			}
+			// Переоценка запретов по TTL — без привязки к сделкам: запрещённая
+			// ячейка сделок не порождает, maybeAct её никогда не увидит
+			// («запрет-вампир», разбор 19.10.2026).
+			if nowT.Sub(p.lastTTLSweep) >= ttlSweepInterval {
+				p.lastTTLSweep = nowT
+				p.relaxExpiredForbidden(nowT)
 			}
 			p.mu.Unlock()
 		}

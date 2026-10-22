@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"tradertip/internal/moex"
@@ -148,9 +149,9 @@ func (p StockProfile) Character() string {
 type StockRule struct {
 	Ticker        string  `json:"ticker"`
 	Character     string  `json:"character"`
-	MinScoreSteps int     `json:"minScoreSteps"` // ×0.05
-	RVOLSteps     int     `json:"rvolSteps"`     // ×0.10
-	CompGateSteps int     `json:"compGateSteps"` // ×0.05 (ужесточение порога)
+	MinScoreSteps int     `json:"minScoreSteps"`    // ×0.05
+	RVOLSteps     int     `json:"rvolSteps"`        // ×0.10
+	CompGateSteps int     `json:"compGateSteps"`    // ×0.05 (ужесточение порога)
 	Forbid        bool    `json:"forbid,omitempty"` // запрет бумаги целиком (ось «тикер X»; 15.10.2026)
 	TrainN        int     `json:"trainN"`
 	TestN         int     `json:"testN"`
@@ -270,7 +271,7 @@ func MineStockRules(points map[string][]StockPoint, baseScore, baseRvol, baseGat
 			if base1 < 0 && base2 < 0 && n1 >= minTestN/2 && n2 >= minTestN/2 {
 				out = append(out, StockRule{
 					Ticker: tk, Forbid: true, BuiltAt: now,
-					TestN: n1 + n2,
+					TestN:   n1 + n2,
 					BaseExp: round2((base1*float64(n1) + base2*float64(n2)) / float64(n1+n2)),
 				})
 			}
@@ -359,46 +360,96 @@ func LoadStockTune(dataDir string) []StockRule {
 }
 
 // ApplyStockTune — записывает индивидуальные правила в оси «тикер X» живой
-// таблицы (только УЖЕСТОЧЕНИЕ против уже стоящих ступеней — оси грида и
-// бандита не ослабляются). Возвращает число изменённых осей.
+// таблицы. Семантика ЗАМЕНЫ (19.10.2026, ежедневное перестроение): ось,
+// созданная самим stock-tune (метка StockSrc), заменяется новым правилом
+// ЦЕЛИКОМ — включая снятие запрета, который свежий майнинг больше не
+// оправдывает. Без этого запрет-«вампир» жил бы вечно: у запрещённой бумаги
+// нет сделок, живой статистики для purge контура 1 не появляется никогда.
+// Оси чужого происхождения (грид/бандит, без метки) по-прежнему только
+// ужесточаются; голый запрет без ступеней и живой статистики считается
+// наследием старого stock-tune и снимается вместе с набором правил.
+// Возвращает число изменённых осей.
 func (p *LiveProvider) ApplyStockTune(rules []StockRule, nowT time.Time) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	ts := nowT.Format(time.RFC3339)
 	applied := 0
+	managed := map[string]bool{}
 	for _, r := range rules {
-		key := "тикер " + r.Ticker
-		st := p.tbl.Axes[key]
-		if st == nil {
-			st = &CellState{}
-		}
-		changed := ""
-		// Запрет бумаги (Forbid, 15.10.2026): только ВКЛЮЧЕНИЕ запрета, снятие —
-		// не здесь (пересчёт --stock-tune при улучшении перепишет файл, а ось
-		// снимается purge-механизмом контура 1).
-		if r.Forbid && !st.Forbidden {
-			st.Forbidden = true
-			changed = "ЗАПРЕТ входов (стабильно отрицательное ожидание кандидатов)"
-		}
-		if !r.Forbid {
-			if old := st.MinScoreSteps; r.MinScoreSteps > old {
-				st.MinScoreSteps = r.MinScoreSteps
-				changed += fmt.Sprintf("min-score %+.2f", float64(r.MinScoreSteps)*StepMinScore)
-			}
-			if r.RVOLSteps > st.RVOLSteps {
-				st.RVOLSteps = r.RVOLSteps
-				changed += fmt.Sprintf("rvol %+.2f", float64(r.RVOLSteps)*StepRVOL)
-			}
-			if cs := float64(r.CompGateSteps) * StepMinScore; cs > st.Gates.CompositeGateSub+1e-9 {
-				st.Gates.CompositeGateSub = cs
-				changed += fmt.Sprintf("композит-гейт −%.2f", cs)
-			}
-		}
-		if changed == "" {
+		managed[r.Ticker] = true
+	}
+	// Проход 1 — снятие осей, которых в новом наборе правил больше нет.
+	for key, st := range p.tbl.Axes {
+		if !strings.HasPrefix(key, "тикер ") {
 			continue
 		}
-		st.LastChange = nowT.Format(time.RFC3339)
-		p.tbl.Axes[key] = st
-		p.jrnl.log(JournalEntry{Ts: nowT.Format(time.RFC3339), Param: "индивидуальная настройка бумаги",
+		if managed[strings.TrimPrefix(key, "тикер ")] {
+			continue
+		}
+		if !st.StockSrc && !bareForbidAxis(st) {
+			continue // чужая ось с содержимым (грид/бандит) — не трогаем
+		}
+		delete(p.tbl.Axes, key)
+		p.tbl.Version++
+		p.tbl.Updated = ts
+		p.jrnl.log(JournalEntry{Ts: ts, Param: "индивидуальная настройка бумаги",
+			Old: 1, New: 0, Cell: key,
+			Reason: "правило снято: пересчёт stock-tune больше не требует ужесточения/запрета (OOS-оправдание отсутствует)",
+			Source: "stock-tune", Status: "applied"})
+		applied++
+	}
+	// Проход 2 — применение новых правил.
+	for _, r := range rules {
+		key := "тикер " + r.Ticker
+		next := &CellState{
+			MinScoreSteps: r.MinScoreSteps,
+			RVOLSteps:     r.RVOLSteps,
+			Forbidden:     r.Forbid,
+			StockSrc:      true,
+		}
+		next.Gates.CompositeGateSub = float64(r.CompGateSteps) * StepMinScore
+		st := p.tbl.Axes[key]
+		if st != nil && !st.StockSrc {
+			// Чужая ось (грид/бандит): только ужесточение против стоящих ступеней.
+			changed := ""
+			if r.Forbid && !st.Forbidden {
+				st.Forbidden = true
+				changed = "ЗАПРЕТ входов (стабильно отрицательное ожидание кандидатов)"
+			}
+			if !r.Forbid {
+				if r.MinScoreSteps > st.MinScoreSteps {
+					st.MinScoreSteps = r.MinScoreSteps
+					changed += fmt.Sprintf("min-score %+.2f", float64(r.MinScoreSteps)*StepMinScore)
+				}
+				if r.RVOLSteps > st.RVOLSteps {
+					st.RVOLSteps = r.RVOLSteps
+					changed += fmt.Sprintf("rvol %+.2f", float64(r.RVOLSteps)*StepRVOL)
+				}
+				if cs := float64(r.CompGateSteps) * StepMinScore; cs > st.Gates.CompositeGateSub+1e-9 {
+					st.Gates.CompositeGateSub = cs
+					changed += fmt.Sprintf("композит-гейт −%.2f", cs)
+				}
+			}
+			if changed == "" {
+				continue
+			}
+			st.LastChange = ts
+			p.tbl.Axes[key] = st
+			p.jrnl.log(JournalEntry{Ts: ts, Param: "индивидуальная настройка бумаги",
+				New: 1, Cell: key,
+				Reason: fmt.Sprintf("паспорт: %s (OOS %+.2f%% → %+.2f%%, тест n=%d): %s", r.Character, r.BaseExp, r.TunedExp, r.TestN, changed),
+				Source: "stock-tune", Status: "applied"})
+			applied++
+			continue
+		}
+		// Своя ось (метка StockSrc) или отсутствует — полная замена состояния.
+		if st != nil && st.sameStockTighten(next) {
+			continue // правило не изменилось — журнал и версию не трогаем
+		}
+		changed := stockTuneChangeDesc(st, next)
+		next.LastChange = ts
+		p.tbl.Axes[key] = next
+		p.jrnl.log(JournalEntry{Ts: ts, Param: "индивидуальная настройка бумаги",
 			New: 1, Cell: key,
 			Reason: fmt.Sprintf("паспорт: %s (OOS %+.2f%% → %+.2f%%, тест n=%d): %s", r.Character, r.BaseExp, r.TunedExp, r.TestN, changed),
 			Source: "stock-tune", Status: "applied"})
@@ -409,6 +460,61 @@ func (p *LiveProvider) ApplyStockTune(rules []StockRule, nowT time.Time) int {
 		p.saveLocked()
 	}
 	return applied
+}
+
+// sameStockTighten — ужесточение/запрет правила не изменилось (замена
+// идемпотентна: ночные пересчёты не должны спамить журнал одинаковым).
+func (s *CellState) sameStockTighten(o *CellState) bool {
+	if s == nil || o == nil {
+		return s == o
+	}
+	return s.Forbidden == o.Forbidden && s.MinScoreSteps == o.MinScoreSteps &&
+		s.RVOLSteps == o.RVOLSteps && s.Gates.CompositeGateSub == o.Gates.CompositeGateSub
+}
+
+// bareForbidAxis — чужая ось, являющаяся ГОЛЫМ запретом: без ступеней,
+// без добавок лестницы и без живой статистики. Такой профиль оставляет
+// только старый stock-tune (грид пишет ступени, бандит — статистику),
+// поэтому при пересчёте она снимается как протухшая.
+func bareForbidAxis(st *CellState) bool {
+	if st == nil || !st.Forbidden || st.N != 0 {
+		return false
+	}
+	if st.MinScoreSteps != 0 || st.RVOLSteps != 0 || st.TurnSteps != 0 || st.ExtraSteps != 0 {
+		return false
+	}
+	return st.Gates == Thresholds{}
+}
+
+// stockTuneChangeDesc — человеческое описание замены правила (для журнала).
+func stockTuneChangeDesc(old, next *CellState) string {
+	if old == nil {
+		if next.Forbidden {
+			return "ЗАПРЕТ входов (стабильно отрицательное ожидание кандидатов)"
+		}
+		return fmt.Sprintf("новое правило: min-score %+.2f, rvol %+.2f, композит-гейт −%.2f",
+			float64(next.MinScoreSteps)*StepMinScore, float64(next.RVOLSteps)*StepRVOL, next.Gates.CompositeGateSub)
+	}
+	var parts []string
+	if old.Forbidden && !next.Forbidden {
+		parts = append(parts, "запрет СНЯТ (свежий OOS не подтверждает)")
+	}
+	if old.MinScoreSteps != next.MinScoreSteps {
+		parts = append(parts, fmt.Sprintf("min-score %+.2f", float64(next.MinScoreSteps)*StepMinScore))
+	}
+	if old.RVOLSteps != next.RVOLSteps {
+		parts = append(parts, fmt.Sprintf("rvol %+.2f", float64(next.RVOLSteps)*StepRVOL))
+	}
+	if old.Gates.CompositeGateSub != next.Gates.CompositeGateSub {
+		parts = append(parts, fmt.Sprintf("композит-гейт −%.2f", next.Gates.CompositeGateSub))
+	}
+	if !old.Forbidden && next.Forbidden {
+		parts = append(parts, "ЗАПРЕТ входов (стабильно отрицательное ожидание кандидатов)")
+	}
+	if len(parts) == 0 {
+		return "замена правила"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // ─── вспомогательные ─────────────────────────────────────────────────────────

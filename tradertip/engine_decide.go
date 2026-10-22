@@ -118,6 +118,14 @@ func gateRec(ctx map[string]*gateCounts, ticker, kind string, now time.Time, win
 	if !c.last.IsZero() && now.Sub(c.last) > win {
 		*c = gateCounts{}
 	}
+	// Кап (T020, 20.10): счётчик не растёт бесконечно — иначе гейт питает сам
+	// себя (3 отклонения утром → блок ИИ-сигналов до вечера). После капа окно
+	// просто «переваривается» временем (сброс по win в gateHot).
+	const gateHotCap = 12
+	if c.peak+c.knife+c.wall >= gateHotCap {
+		c.last = now
+		return
+	}
 	switch kind {
 	case "peak":
 		c.peak++
@@ -1114,7 +1122,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// консенсус, weak, RVOL) с урезанным размером — не более одного на тикер
 			// в день (лимит через lastTrade/cooldown движка не нужен: счётчик
 			// contrarianToday в Engine.cycle). Жёсткие стражи остаются.
-			contrarian := false // вход прошёл сквозь гейты фона на сильном сигнале ИИ
+			contrarian := false  // вход прошёл сквозь гейты фона на сильном сигнале ИИ
+			pilotBypass := false // пилот-тренд: байпас порога фона активирован
 			// Минимальный фон для противофонового входа (--contrarian-min-comp):
 			// байпас гейтов фона разрешён, только когда техкомпозит не ниже порога.
 			// Статистика 190 «сухих» (RVOL<1) ИИ-входов до 13.10.2026: композит < 0 —
@@ -1131,6 +1140,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					// сильный технаборный сигнал против уверенного SELL ИИ-модуля
 					// (SVCB: BUY 1.0 при ИИ −1.0 → конфликт-вето; дальше +3.5%).
 					q.StratsMap[strategy.AIStrategyName] <= -0.9)
+			// Пилот-тренд ([пилот-тренд]; решение владельца 22.10.2026): режим
+			// «тренд» давал 0.3% кандидатов 19–22.10, и ВСЕ они резались порогами
+			// фона (min-score/ai-min-композит). Для них байпасим только эти два
+			// порога — вход урезанным размером (Action.TrendPilot → ×TrendPilotSize),
+			// дневной лимит TrendPilotMaxDay в Cycle. Жёсткие стражи (композит-гейт
+			// противофон, конфликт-hard, нож/пик, поведение, сессия, дедлайн,
+			// план-дня, stop-veto) не смягчаются.
+			pilotTrend := cfg.TrendPilotSize > 0 && q.Regime == "тренд"
 			// Вето «горячего защитного контекста» для входов по ИИ-модулю: если прямо
 			// перед сигналом защитные гейты отклоняли вход ≥ --ai-gate-veto раз за окно
 			// (пик/нож/сухой вход/боковик/широта), сетап слабый — ИИ-сигналу не верим
@@ -1198,7 +1215,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				} else if q.ReentryAbove > 0 && q.Price >= q.ReentryAbove {
 					debugf("[re-entry] лонг %s: боковик пропущен — цена %.2f вернулась выше прибыльного выхода %.2f", q.Ticker, q.Price, q.ReentryAbove)
 				} else {
-					rec(q.Ticker, "wall") // контекст: wall
+					// Без rec("wall") (T020, 20.10): макро-режим — не показатель
+					// качества сетапа; во флэте он отклонял сотни сигналов подряд
+					// и накачивал «горячий контекст», который затем вето-запретом
+					// гасил САМИ ai-early входы (20.10: ~3 700 отклонений
+					// «защитный контекст горячий» поверх 20k боковика).
 					debugf("[режим] вход %s отклонён: рынок в боковике — направленности нет", q.Ticker)
 					candJournalWrite(q, "long", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
@@ -1210,7 +1231,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Re-entry выше цены прибыльного выхода тоже снимает (см. AvoidSideways выше).
 			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore && !aiEarly &&
 				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) {
-				rec(q.Ticker, "wall") // контекст: wall
+				// Без rec("wall") — макро-режим не питает «горячий контекст» (T020).
 				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				candJournalWrite(q, "long", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
@@ -1219,7 +1240,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// оставляя контртрендовые (отскок-уровень, ложный-пробой, канал, паттерны),
 			// которые живут диапазоном и дают прибыль (15.09: канал +188 ₽, паттерны win 3/8).
 			if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
-				rec(q.Ticker, "wall") // контекст: wall
+				// Без rec("wall") — макро-режим не питает «горячий контекст» (T020).
 				debugf("[боковик-тренд] лонг %s отклонён: трендовая стратегия «%s» во флэте", q.Ticker, q.Strategy)
 				candJournalWrite(q, "long", "боковик-тренд", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
@@ -1278,20 +1299,35 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Контур самонастройки (этап 4): активные пороги обучаемых параметров
 			// для ячейки контекста входа (час|режим|ликв|волат) + запрет ячейки
 			// (tu вычислен в начале ветки лонга вместе с ai-gate-veto).
-			if tu.forbidden {
-				rec(q.Ticker, "wall") // контекст: wall
+			if tu.forbidden && !aiEarly {
+				// Без rec("wall"): статический запрет ячейки — не сигнал о качестве
+				// сетапа (сигнал был бы отклонён при любом состоянии рынка), а кормить
+				// им «горячий контекст» — самоусиление: запрет порождает отклонения,
+				// отклонения держат контекст горячим, ai-гейт вето режет ПОВЕРХ запрета
+				// (19.10.2026: 874 отклонения по SBER, из них ~260 от самого запрета).
 				debugf("[auto-tune] лонг %s отклонён: ячейка контекста запрещена самонастройкой (час %02d МСК, режим %s)", q.Ticker, now.In(time.FixedZone("MSK", 3*60*60)).Hour(), q.Regime)
 				candJournalWrite(q, "long", "auto-tune", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
+			}
+			if tu.forbidden && aiEarly {
+				// T020 (20.10): сильный сигнал ИИ (AIStrongBuy) проходит сквозь
+				// запрещённую ячейку ПИЛОТНЫМ размером (×AIEarlyEntry) — ячейка
+				// получает свежую статистику, движок не простаивает весь день.
+				debugf("[ai-early] лонг %s: запрещённая ячейка пропущена — пилотный вход ×%.0f%%", q.Ticker, cfg.AIEarlyEntry*100)
 			}
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore). Для реверса порог заменяет
 			// собственный MinReturnPct фильтра + стоп под экстремумом.
 			if cfg.MinEntryScore > 0 && q.Score < tu.minScore && !revL {
-				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, tu.minScore)
-				candJournalWrite(q, "long", "min-score", now) // журнал кандидатов (этап 0 проактивного модуля)
-				continue
+				if pilotTrend {
+					pilotBypass = true
+					debugf("[пилот-тренд] лонг %s: порог min-score %.2f пропущен (score=%.2f) — вход урезанным размером ×%.0f%%", q.Ticker, tu.minScore, q.Score, cfg.TrendPilotSize*100)
+				} else {
+					rec(q.Ticker, "wall") // контекст: wall
+					debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, tu.minScore)
+					candJournalWrite(q, "long", "min-score", now) // журнал кандидатов (этап 0 проактивного модуля)
+					continue
+				}
 			}
 			// Проактивный контур «план сессии» (B0/B4, живая интеграция 14.10.2026):
 			// стратегия сгенерировала сигнал — контур проверяет план дня (уровни
@@ -1411,6 +1447,12 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if q.Strategy == strategy.AIStrategyName && !revL && !aiEarly {
 				if contrarianOK {
 					contrarian = true // противофоновый: ИИ-фильтры фона платятся размером
+				} else if pilotTrend {
+					// Пилот-тренд: слабый фон допустим урезанным размером; RVOL- и
+					// вола-стражи ИИ-входа НЕ байпасятся («сухой»/«взвинченный» вход
+					// и в тренде — не вход).
+					pilotBypass = true
+					debugf("[пилот-тренд] лонг %s: порог ai-min-композит %.2f пропущен (фон %+.3f) — вход урезанным размером ×%.0f%%", q.Ticker, cfg.AIMinComposite+tu.th.AIMinCompAdd, compositeScore(q), cfg.TrendPilotSize*100)
 				} else {
 					aiComp := cfg.AIMinComposite + tu.th.AIMinCompAdd
 					aiRvol := cfg.AIMinRvol + tu.th.AIMinRvolAdd
@@ -1720,7 +1762,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					Strategy: q.Strategy, Strats: q.Strats, AIDriven: q.AIDriven, AITarget: q.AITarget,
 					AIStop: q.StopLoss, Rev: revL,
 					AIEarly: aiEarly, Trial: trial, Contrarian: contrarian,
-					ProactMul: proactMul, ProactBranch: proactBranch},
+					TrendPilot: pilotBypass,
+					ProactMul:  proactMul, ProactBranch: proactBranch},
 			})
 			continue
 		}
@@ -1733,21 +1776,22 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			trial := false // пробный вход при блокировке адаптацией (зеркало лонга)
 			// Режим «боковик»: направленности нет — новые шорты не открываем.
 			if cfg.AvoidSideways && q.Regime == "боковик" {
-				rec(q.Ticker, "wall") // контекст: wall
+				// Без rec("wall") — зеркало лонга: макро-режим не питает
+				// «горячий контекст» (T020).
 				debugf("[режим] шорт %s отклонён: рынок в боковике — направленности нет", q.Ticker)
 				candJournalWrite(q, "short", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
 			// Мягкий режим-фильтр «боковика» для шорта: повышенный порог балла (по модулю).
 			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && -q.Score < cfg.RangeMinScore {
-				rec(q.Ticker, "wall") // контекст: wall
+				// Без rec("wall") — зеркало лонга (T020).
 				debugf("[режим] шорт %s отклонён: боковик — score=%.2f слабее повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				candJournalWrite(q, "short", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
 			// В боковике трендовые стратегии (шорт по нисходящему пробою) дают ложные сигналы.
 			if cfg.SidewaysTrendVeto && q.Regime == "боковик" && trendingStrategies[q.Strategy] {
-				rec(q.Ticker, "wall") // контекст: wall
+				// Без rec("wall") — зеркало лонга (T020).
 				debugf("[боковик-тренд] шорт %s отклонён: трендовая стратегия «%s» во флэте", q.Ticker, q.Strategy)
 				candJournalWrite(q, "short", "боковик-тренд", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
@@ -1773,7 +1817,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Контур самонастройки для шорта (зеркало лонга, этап 4).
 			tu := tuneAdj(q)
 			if tu.forbidden {
-				rec(q.Ticker, "wall") // контекст: wall
+				// Без rec("wall") — зеркало лонга: запрет не питает «горячий контекст».
 				debugf("[auto-tune] шорт %s отклонён: ячейка контекста запрещена самонастройкой (час %02d МСК, режим %s)", q.Ticker, now.In(time.FixedZone("MSK", 3*60*60)).Hour(), q.Regime)
 				candJournalWrite(q, "short", "auto-tune", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue

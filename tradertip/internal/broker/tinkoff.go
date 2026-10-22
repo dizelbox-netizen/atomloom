@@ -85,6 +85,13 @@ func NewTinkoff(ctx context.Context, cfg TinkoffConfig) (*Tinkoff, error) {
 		EndPoint:  cfg.Endpoint,
 		AppName:   "tradertip",
 		AccountId: cfg.AccountID,
+		// DisableResourceExhaustedRetry — быстрый отказ на троттлинге API. Штатный
+		// ретрай SDK по Resource Exhausted ждёт retryInfo сервера (60 с и более) до
+		// MaxRetries раз при lifetime-контексте без дедлайна: на давке API вызовы
+		// копились горутинами (инцидент 16.10.2026: 1210 шт) и watchdog убивал
+		// процесс за зависший цикл. Ошибку троттлинга возвращает движку — тот
+		// повторит запрос в следующем цикле (собственный RPS-лимитер — первая линия).
+		DisableResourceExhaustedRetry: true,
 	}, sdkLogger{})
 	if err != nil {
 		return nil, fmt.Errorf("tinkoff: подключение: %w", err)
@@ -146,15 +153,17 @@ func NewTinkoff(ctx context.Context, cfg TinkoffConfig) (*Tinkoff, error) {
 				t.accID = accs[0].ID
 			}
 			if t.accID == "" {
-				resp, err := t.sandboxSvc.OpenSandboxAccount()
+				resp, err := sdkCall("открытие счёта песочницы", t.sandboxSvc.OpenSandboxAccount)
 				if err != nil {
 					return nil, fmt.Errorf("tinkoff: открытие счёта песочницы: %w", err)
 				}
 				t.accID = resp.AccountId
-				if _, err := t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
-					AccountId: t.accID,
-					Currency:  "RUB",
-					Unit:      sandboxPayInRub,
+				if _, err := sdkCall("пополнение песочницы", func() (*investgo.SandboxPayInResponse, error) {
+					return t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
+						AccountId: t.accID,
+						Currency:  "RUB",
+						Unit:      sandboxPayInRub,
+					})
 				}); err != nil {
 					log.Printf("[tinkoff] пополнение песочницы: %v", err)
 				}
@@ -203,10 +212,12 @@ func (t *Tinkoff) SandboxTopUp(ctx context.Context, rub float64) error {
 		return fmt.Errorf("счёт песочницы не выбран")
 	}
 	// SandboxPayIn в текущей версии SDK не принимает context (используется глобальный таймаут).
-	_, err := t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
-		AccountId: acc,
-		Currency:  "RUB",
-		Unit:      int64(rub),
+	_, err := sdkCall("пополнение песочницы", func() (*investgo.SandboxPayInResponse, error) {
+		return t.sandboxSvc.SandboxPayIn(&investgo.SandboxPayInRequest{
+			AccountId: acc,
+			Currency:  "RUB",
+			Unit:      int64(rub),
+		})
 	})
 	return err
 }
@@ -229,9 +240,11 @@ func (t *Tinkoff) accounts() ([]Account, error) {
 	var resp *investgo.GetAccountsResponse
 	var err error
 	if t.sandbox {
-		resp, err = t.sandboxSvc.GetSandboxAccounts()
+		resp, err = sdkCall("список счетов песочницы", t.sandboxSvc.GetSandboxAccounts)
 	} else {
-		resp, err = t.client.NewUsersServiceClient().GetAccounts(nil)
+		resp, err = sdkCall("список счетов", func() (*investgo.GetAccountsResponse, error) {
+			return t.client.NewUsersServiceClient().GetAccounts(nil)
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -252,7 +265,9 @@ func (t *Tinkoff) resolveFigi(ctx context.Context, r Ref) (figiInfo, error) {
 	if err := t.waitRateLimit(ctx); err != nil {
 		return figiInfo{}, err
 	}
-	resp, err := t.instruments.ShareByTicker(r.Tinkoff, "TQBR")
+	resp, err := sdkCall("справочник "+r.Tinkoff, func() (*investgo.ShareResponse, error) {
+		return t.instruments.ShareByTicker(r.Tinkoff, "TQBR")
+	})
 	if err != nil {
 		return figiInfo{}, err
 	}
@@ -318,9 +333,13 @@ func (t *Tinkoff) Balance() (float64, error) {
 
 func (t *Tinkoff) portfolio() (*investgo.PortfolioResponse, error) {
 	if t.sandbox {
-		return t.sandboxSvc.GetSandboxPortfolio(t.accID, pb.PortfolioRequest_RUB)
+		return sdkCall("портфель песочницы", func() (*investgo.PortfolioResponse, error) {
+			return t.sandboxSvc.GetSandboxPortfolio(t.accID, pb.PortfolioRequest_RUB)
+		})
 	}
-	return t.operations.GetPortfolio(t.accID, pb.PortfolioRequest_RUB)
+	return sdkCall("портфель", func() (*investgo.PortfolioResponse, error) {
+		return t.operations.GetPortfolio(t.accID, pb.PortfolioRequest_RUB)
+	})
 }
 
 // Lot возвращает размер лота бумаги (0, если FIGI не определён).
@@ -343,7 +362,9 @@ func (t *Tinkoff) Quote(ticker string) (Quote, error) {
 	if err := t.waitRateLimit(context.Background()); err != nil {
 		return Quote{}, ErrNoLiveQuote
 	}
-	ob, err := t.marketData.GetOrderBook(info.Figi, 1)
+	ob, err := sdkCall("стакан "+ticker, func() (*investgo.GetOrderBookResponse, error) {
+		return t.marketData.GetOrderBook(info.Figi, 1)
+	})
 	if err != nil {
 		return Quote{}, ErrNoLiveQuote
 	}
@@ -403,9 +424,13 @@ func (t *Tinkoff) trade(ticker string, shares int, limit float64, isBuy bool) (*
 	}
 	var resp *investgo.PostOrderResponse
 	if t.sandbox {
-		resp, err = t.sandboxSvc.PostSandboxOrder(req)
+		resp, err = sdkCall("заявка "+ticker, func() (*investgo.PostOrderResponse, error) {
+			return t.sandboxSvc.PostSandboxOrder(req)
+		})
 	} else {
-		resp, err = t.orders.PostOrder(req)
+		resp, err = sdkCall("заявка "+ticker, func() (*investgo.PostOrderResponse, error) {
+			return t.orders.PostOrder(req)
+		})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("tinkoff: %s %d × %s: %w", op, lots, ticker, err)
@@ -472,9 +497,13 @@ func orderStatus(es pb.OrderExecutionReportStatus) string {
 // заявки песочницы видны только sandbox-методом, а боевые — обычным orders.
 func (t *Tinkoff) getOrderStateResponse(orderID string) (*investgo.GetOrderStateResponse, error) {
 	if t.sandbox {
-		return t.sandboxSvc.GetSandboxOrderState(t.accID, orderID)
+		return sdkCall("статус заявки "+orderID, func() (*investgo.GetOrderStateResponse, error) {
+			return t.sandboxSvc.GetSandboxOrderState(t.accID, orderID)
+		})
 	}
-	return t.orders.GetOrderState(t.accID, orderID, pb.PriceType_PRICE_TYPE_CURRENCY, nil)
+	return sdkCall("статус заявки "+orderID, func() (*investgo.GetOrderStateResponse, error) {
+		return t.orders.GetOrderState(t.accID, orderID, pb.PriceType_PRICE_TYPE_CURRENCY, nil)
+	})
 }
 
 // OrderStatus — актуальный статус ранее выставленной заявки по её биржевому id.
@@ -524,9 +553,13 @@ func (t *Tinkoff) WorkingOrders() ([]Order, error) {
 	var resp *investgo.GetOrdersResponse
 	var err error
 	if t.sandbox {
-		resp, err = t.sandboxSvc.GetSandboxOrders(t.accID)
+		resp, err = sdkCall("активные заявки", func() (*investgo.GetOrdersResponse, error) {
+			return t.sandboxSvc.GetSandboxOrders(t.accID)
+		})
 	} else {
-		resp, err = t.orders.GetOrders(t.accID, nil)
+		resp, err = sdkCall("активные заявки", func() (*investgo.GetOrdersResponse, error) {
+			return t.orders.GetOrders(t.accID, nil)
+		})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("tinkoff: список активных заявок: %w", err)
@@ -575,13 +608,17 @@ func (t *Tinkoff) WorkingOrders() ([]Order, error) {
 // что в OrderStatus). Для песочницы — свой вызов API.
 func (t *Tinkoff) CancelOrder(orderID string) error {
 	if t.sandbox {
-		_, err := t.sandboxSvc.CancelSandboxOrder(t.accID, orderID)
+		_, err := sdkCall("отмена заявки "+orderID, func() (*investgo.CancelOrderResponse, error) {
+			return t.sandboxSvc.CancelSandboxOrder(t.accID, orderID)
+		})
 		if err != nil {
 			return fmt.Errorf("tinkoff: отмена заявки %s: %w", orderID, err)
 		}
 		return nil
 	}
-	_, err := t.orders.CancelOrder(t.accID, orderID, nil)
+	_, err := sdkCall("отмена заявки "+orderID, func() (*investgo.CancelOrderResponse, error) {
+		return t.orders.CancelOrder(t.accID, orderID, nil)
+	})
 	if err != nil {
 		return fmt.Errorf("tinkoff: отмена заявки %s: %w", orderID, err)
 	}

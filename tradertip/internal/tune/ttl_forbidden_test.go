@@ -95,3 +95,58 @@ func TestPurgeStaleSkipsFreshTighten(t *testing.T) {
 		t.Fatal("устаревшее ужесточение должно быть снято")
 	}
 }
+
+// TestTTLSweepRelaxesExpiredForbidden — фоновый sweep снимает запрет, чей TTL
+// истёк, БЕЗ привязки к сделкам (19.10.2026: запрещённая ячейка «час 10 ×
+// волатильность» резала входы SBER целый день, потому что ослабление по TTL
+// жило в maybeAct — на сделках запрещённой ячейки, которых нет). Свежий запрет,
+// запрет без даты (bootstrap) не трогаются.
+func TestTTLSweepRelaxesExpiredForbidden(t *testing.T) {
+	p := newTestProvider(t, ModeApply)
+	stale := &CellState{Forbidden: true, N: 50, Wins: 40,
+		LastTighten: time.Now().Add(-48 * time.Hour).Format(time.RFC3339)}
+	fresh := &CellState{Forbidden: true, N: 50, Wins: 5,
+		LastTighten: time.Now().Add(-2 * time.Hour).Format(time.RFC3339)}
+	noDate := &CellState{Forbidden: true, N: 50, Wins: 5}
+	p.tbl.Cells["10ч|волатильность|высокая >1M|средняя 1-3%"] = stale
+	p.tbl.Axes["час 10"] = fresh
+	p.tbl.Axes["режим волатильность"] = noDate
+
+	p.relaxExpiredForbidden(time.Now())
+
+	if p.tbl.Cells["10ч|волатильность|высокая >1M|средняя 1-3%"].Forbidden {
+		t.Fatal("запрет с истёкшим TTL должен сниматься без сделки («запрет-вампир»)")
+	}
+	if !p.tbl.Axes["час 10"].Forbidden {
+		t.Fatal("свежий запрет (< TTL) должен остаться")
+	}
+	if !p.tbl.Axes["режим волатильность"].Forbidden {
+		t.Fatal("запрет без даты (унаследованный) снимает только ручная чистка PurgeStale")
+	}
+	// Статистика сохранена, снапшот для отката сделан.
+	st := p.tbl.Cells["10ч|волатильность|высокая >1M|средняя 1-3%"]
+	if st.N != 50 || st.Wins != 40 {
+		t.Fatal("живая статистика ячейки должна сохраниться")
+	}
+	if len(p.tbl.Versions) == 0 {
+		t.Fatal("снапшот для отката должен быть создан перед первой мутацией")
+	}
+}
+
+// TestTTLSweepObserveOnlyProposes — в observe sweep запрет НЕ снимает,
+// а только предлагает в журнал (контракт observe: пороги не трогаются).
+func TestTTLSweepObserveOnlyProposes(t *testing.T) {
+	p := newTestProvider(t, ModeObserve)
+	p.tbl.Cells["10ч|волатильность|высокая >1M|средняя 1-3%"] = &CellState{
+		Forbidden: true, N: 50, Wins: 5,
+		LastTighten: time.Now().Add(-48 * time.Hour).Format(time.RFC3339)}
+
+	p.relaxExpiredForbidden(time.Now())
+
+	if !p.tbl.Cells["10ч|волатильность|высокая >1M|средняя 1-3%"].Forbidden {
+		t.Fatal("в observe запрет сниматься не должен — только предложение")
+	}
+	if p.tbl.Cells["10ч|волатильность|высокая >1M|средняя 1-3%"].LastProposed == "" {
+		t.Fatal("в observe должен остаться след предложения (LastProposed)")
+	}
+}

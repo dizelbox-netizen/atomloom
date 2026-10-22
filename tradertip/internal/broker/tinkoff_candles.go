@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/russianinvestments/invest-api-go-sdk/investgo"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
 
 	"tradertip/internal/moex"
@@ -39,8 +40,13 @@ func (t *Tinkoff) Candles(ctx context.Context, ticker string, intervalMinutes in
 		if err := t.waitRateLimit(ctx); err != nil {
 			return nil, err
 		}
-		resp, err := t.marketData.GetCandles(info.Figi, interval, winFrom, till,
-			pb.GetCandlesRequest_CANDLE_SOURCE_UNSPECIFIED, int32(max))
+		// Жёсткий дедлайн окна: SDK не даёт per-call context (контекст клиента
+		// lifetime), на троттлинге/сетевом зависании вызов висел бесконечно и
+		// вгонял цикл в watchdog-убийство (инцидент 16.10.2026 18:19).
+		resp, err := sdkCall("свечи "+ticker, func() (*investgo.GetCandlesResponse, error) {
+			return t.marketData.GetCandles(info.Figi, interval, winFrom, till,
+				pb.GetCandlesRequest_CANDLE_SOURCE_UNSPECIFIED, int32(max))
+		})
 		if err != nil {
 			return nil, fmt.Errorf("tinkoff candles %s: %w", ticker, err)
 		}

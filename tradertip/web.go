@@ -154,6 +154,14 @@ type dashboard struct {
 	chartCache      map[string]aiTickerCacheItem
 	chartRefreshing map[string]bool
 
+	// agentOrdMu / agentOrdRecent — дедупликация агентских ордеров через
+	// /api/agent/order: тот же тикер+сторона в окне 120 с отклоняется как
+	// дубль (инцидент 19.10.2026 dup-probe: 5 входов исполнены дважды,
+	// −3314 ₽). Движковая dedupeWorking ловит только заявки «в работе» —
+	// мгновенно исполненный дубль ей не виден.
+	agentOrdMu     sync.Mutex
+	agentOrdRecent map[string]time.Time
+
 	refresh    time.Duration
 	interval   int
 	history    int
