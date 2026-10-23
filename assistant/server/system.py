@@ -1,0 +1,172 @@
+"""Системный API: оркестратор, кэш, плагины, источники, бэкапы, аудит."""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+
+from server import (audit, backup, cache, config, orchestrator, plugins, resources,
+                    scoring, sources, store)
+
+router = APIRouter(prefix="/api", tags=["system"])
+
+
+@router.get("/system/status")
+async def system_status() -> dict:
+    from server import learning
+    from server import queue_service
+    return {
+        "orchestrator": orchestrator.status(len(queue_service.open_tasks())),
+        "cache": cache.stats(),
+        "learning": learning.stats(),
+        "resources": resources.active(),
+        "backups": backup.list_backups()[:10],
+        "audit": audit.rows(20),
+    }
+
+
+@router.get("/orchestrator/status")
+async def orchestrator_status() -> dict:
+    from server import queue_service
+    return orchestrator.status(len(queue_service.open_tasks()))
+
+
+@router.post("/orchestrator/autoscale")
+async def run_autoscale() -> dict:
+    return orchestrator.autoscale_tick()
+
+
+@router.get("/plugins")
+async def get_plugins() -> dict:
+    return {"plugins": plugins.list_plugins()}
+
+
+@router.get("/plugins/{name}")
+async def get_plugin(name: str) -> dict:
+    data = plugins.read_plugin(name)
+    if not data:
+        raise HTTPException(404, "plugin not found")
+    return data
+
+
+@router.post("/plugins")
+async def create_plugin(payload: dict) -> dict:
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    try:
+        return plugins.create_plugin(name, payload)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/plugins/{name}")
+async def remove_plugin(name: str) -> dict:
+    if not plugins.delete_plugin(name):
+        raise HTTPException(404, "plugin not found")
+    return {"ok": True}
+
+
+@router.get("/sources")
+async def discover_sources() -> dict:
+    return sources.discover()
+
+
+@router.get("/cache/stats")
+async def cache_stats() -> dict:
+    return cache.stats()
+
+
+@router.post("/cache/clear")
+async def cache_clear() -> dict:
+    return {"removed": cache.clear()}
+
+
+@router.get("/backups")
+async def list_backups() -> list[dict]:
+    return backup.list_backups()
+
+
+@router.post("/backups")
+async def create_backup(payload: dict | None = None) -> dict:
+    label = "manual"
+    if payload and str(payload.get("label") or "").strip():
+        label = "".join(c for c in str(payload["label"]) if c.isalnum())[:30] or "manual"
+    try:
+        return backup.create_backup(label)
+    except OSError as e:
+        raise HTTPException(500, str(e))
+
+
+@router.post("/backups/restore")
+async def restore_backup(payload: dict) -> dict:
+    name = str(payload.get("file") or "").strip()
+    try:
+        return backup.restore(name, confirm=bool(payload.get("confirm")))
+    except (ValueError, FileNotFoundError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/audit")
+async def audit_rows(limit: int = 200) -> list[dict]:
+    return audit.rows(limit=max(1, min(limit, 1000)))
+
+
+@router.post("/locks/{name}/acquire")
+async def acquire_lock(name: str, payload: dict) -> dict:
+    owner = str(payload.get("owner") or "").strip()
+    if not owner:
+        raise HTTPException(400, "owner required")
+    try:
+        return resources.acquire(name, owner,
+                                 ttl_s=int(payload.get("ttl_s") or 600))
+    except FileExistsError as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/locks/{name}/heartbeat")
+async def heartbeat_lock(name: str, payload: dict) -> dict:
+    try:
+        return resources.heartbeat(name, str(payload.get("owner") or ""),
+                                   ttl_s=int(payload.get("ttl_s") or 600))
+    except (FileNotFoundError, PermissionError) as e:
+        raise HTTPException(409, str(e))
+
+
+@router.post("/locks/{name}/release")
+async def release_lock(name: str, payload: dict) -> dict:
+    return {"ok": resources.release(name, str(payload.get("owner") or ""))}
+
+
+@router.get("/locks")
+async def active_locks() -> dict:
+    return resources.active()
+
+
+@router.post("/tasks/{task_id}/feedback")
+async def task_feedback(task_id: str, payload: dict) -> dict:
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    try:
+        score = float(payload.get("score"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "score must be number")
+    if not -1.0 <= score <= 1.0:
+        raise HTTPException(400, "score must be between -1 and 1")
+    fields = {
+        "feedback_score": score,
+        "feedback_comment": str(payload.get("comment") or "")[:1000],
+        "feedback_actor": str(payload.get("actor") or "owner"),
+    }
+    updated = store.update_task(task_id, **fields)
+    if updated.get("skill") and score:
+        try:
+            from server import store as st
+            st.append_experience(updated["skill"], task_id,
+                                 f"обратная связь владельца: {score:+.1f}; "
+                                 + fields["feedback_comment"])
+        except (KeyError, OSError, ValueError):
+            pass
+    audit.record("task.feedback", actor=fields["feedback_actor"], resource=task_id,
+                 result=str(score), comment=fields["feedback_comment"][:200])
+    prio, reason = scoring.compute_score(updated)
+    return {**updated, "priority": prio, "score_reason": reason}

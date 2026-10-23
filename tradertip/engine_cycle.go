@@ -702,6 +702,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 			if a.TrendPilot && e.pilotQuotaExhausted(now) {
 				log.Printf("[engine] пропуск %s: дневной лимит пилот-тренд входов исчерпан (%d)", a.Ticker, e.cfg.TrendPilotMaxDay)
 				continue
+			} // Пилот-боковик: не более SidePilotMaxDay урезанных mean-reversion входов в день
+			// ([пилот-боковик]; 23.10.2026).
+			if a.SidePilot && e.sidePilotQuotaExhausted(now) {
+				log.Printf("[engine] пропуск %s: дневной лимит пилот-боковик входов исчерпан (%d)", a.Ticker, e.cfg.SidePilotMaxDay)
+				continue
 			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
 			// вне зоны запрета перед закрытием.
@@ -919,6 +924,11 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					log.Printf("[engine] ПИЛОТ-ТРЕНД вход %s: режим «тренд» при слабом фоне, размер ×%.0f%% (%d/%d за день)",
 						a.Ticker, e.cfg.TrendPilotSize*100, e.pilotCount, e.cfg.TrendPilotMaxDay)
 				}
+				if a.SidePilot {
+					e.sidePilotCount++
+					log.Printf("[engine] ПИЛОТ-БОКОВИК вход %s: mean-reversion в боковике, размер ×%.0f%% (%d/%d за день)",
+						a.Ticker, e.cfg.SidePilotSize*100, e.sidePilotCount, e.cfg.SidePilotMaxDay)
+				}
 				e.mu.Unlock()
 			}
 			// Проактивный контур «план сессии»: учёт разрешённого входа (бюджет дня,
@@ -1080,6 +1090,18 @@ func (e *Engine) pilotQuotaExhausted(now time.Time) bool {
 		e.pilotCount = 0
 	}
 	return e.cfg.TrendPilotMaxDay > 0 && e.pilotCount >= e.cfg.TrendPilotMaxDay
+}
+
+// sidePilotQuotaExhausted — дневной лимит пилот-боковик входов ([пилот-боковик];
+// 23.10.2026): не более cfg.SidePilotMaxDay за сутки по МСК (зеркально
+// pilotQuotaExhausted; лимит ≤0 — без ограничения).
+func (e *Engine) sidePilotQuotaExhausted(now time.Time) bool {
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	if dn != e.sidePilotCountDay {
+		e.sidePilotCountDay = dn
+		e.sidePilotCount = 0
+	}
+	return e.cfg.SidePilotMaxDay > 0 && e.sidePilotCount >= e.cfg.SidePilotMaxDay
 }
 
 // tuneThresholds — активные добавки самонастройки по контексту тикера
@@ -1764,6 +1786,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		if a.TrendPilot && e.cfg.TrendPilotSize > 0 && e.cfg.TrendPilotSize < 1 {
 			debugf("[пилот-тренд] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.TrendPilotSize*100)
 			shares = int(float64(shares) * e.cfg.TrendPilotSize)
+		}
+		// Пилот-боковик ([пилот-боковик]; 23.10.2026): mean-reversion вход в
+		// боковике/волатильности платит урезанным размером (×SidePilotSize).
+		if a.SidePilot && e.cfg.SidePilotSize > 0 && e.cfg.SidePilotSize < 1 {
+			debugf("[пилот-боковик] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.SidePilotSize*100)
+			shares = int(float64(shares) * e.cfg.SidePilotSize)
 		}
 		// Проактивный контур «план сессии» (живая интеграция 14.10.2026): итоговый
 		// множитель контура (ветка/мягкий режим/суженный день/MC-масштаб) платится

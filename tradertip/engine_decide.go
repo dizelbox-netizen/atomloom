@@ -109,6 +109,16 @@ func gateRec(ctx map[string]*gateCounts, ticker, kind string, now time.Time, win
 	if ctx == nil || ticker == "" {
 		return
 	}
+	// T212, 23.10.2026: wall-гейты больше не питают «горячий контекст». Это
+	// самоусиливающийся фильтр: отклонение фона (RVOL/композит/конфликт/…) в
+	// неудачный режим повторяется каждый цикл, накачивает счётчик до капа и
+	// вето-запретом гасит даже сильные сигналы (23.10: ~23k отклонений
+	// «защитный контекст горячий» — при 0 сделок за день). Контекст считают
+	// только жёсткие структурные стражи peak/knife (IRKT-кейс 01.10). Тот же
+	// принцип, что 19.10 (T020) для макро-режима.
+	if kind == "wall" {
+		return
+	}
 	c := ctx[ticker]
 	if c == nil {
 		c = &gateCounts{}
@@ -1148,6 +1158,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// противофон, конфликт-hard, нож/пик, поведение, сессия, дедлайн,
 			// план-дня, stop-veto) не смягчаются.
 			pilotTrend := cfg.TrendPilotSize > 0 && q.Regime == "тренд"
+			// Пилот-боковик ([пилот-боковик]; 23.10.2026): в боковые дни (23.10:
+			// 52k отклонений «боковик», 0 сделок) счёт всегда 0/0 и статистика для
+			// самообучения не копится. Контртрендовым стратегиям разрешаем
+			// mean-reversion вход урезанным размером и дневным лимитом (Cycle).
+			// Трендовые стратегии в боковике по-прежнему гасит SidewaysTrendVeto;
+			// нож/пик/вола/широта/сессия/дедлайн/план-дня не смягчаются.
+			pilotSide := cfg.SidePilotSize > 0 &&
+				(q.Regime == "боковик" || q.Regime == "волатильность") &&
+				!trendingStrategies[q.Strategy]
 			// Вето «горячего защитного контекста» для входов по ИИ-модулю: если прямо
 			// перед сигналом защитные гейты отклоняли вход ≥ --ai-gate-veto раз за окно
 			// (пик/нож/сухой вход/боковик/широта), сетап слабый — ИИ-сигналу не верим
@@ -1214,6 +1233,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					debugf("[ai-early] лонг %s: боковик пропущен — сильный BUY ИИ-модуля, размер ×%.0f%%", q.Ticker, cfg.AIEarlyEntry*100)
 				} else if q.ReentryAbove > 0 && q.Price >= q.ReentryAbove {
 					debugf("[re-entry] лонг %s: боковик пропущен — цена %.2f вернулась выше прибыльного выхода %.2f", q.Ticker, q.Price, q.ReentryAbove)
+				} else if pilotSide {
+					// [пилот-боковик]: контртрендовый mean-reversion — вход платит
+					// размером (×SidePilotSize) и дневным лимитом (Cycle). Без
+					// rec("wall") — макро-режим не питает «горячий контекст» (T020).
+					debugf("[пилот-боковик] лонг %s: боковик пропущен — контртрендовая «%s», размер ×%.0f%%", q.Ticker, q.Strategy, cfg.SidePilotSize*100)
 				} else {
 					// Без rec("wall") (T020, 20.10): макро-режим — не показатель
 					// качества сетапа; во флэте он отклонял сотни сигналов подряд
@@ -1230,7 +1254,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Для раннего входа по ИИ порог не повышаем — снимаем вместе с боковик-запретом.
 			// Re-entry выше цены прибыльного выхода тоже снимает (см. AvoidSideways выше).
 			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore && !aiEarly &&
-				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) {
+				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) && !pilotSide {
 				// Без rec("wall") — макро-режим не питает «горячий контекст» (T020).
 				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				candJournalWrite(q, "long", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
@@ -1763,6 +1787,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					AIStop: q.StopLoss, Rev: revL,
 					AIEarly: aiEarly, Trial: trial, Contrarian: contrarian,
 					TrendPilot: pilotBypass,
+					SidePilot:  pilotSide,
 					ProactMul:  proactMul, ProactBranch: proactBranch},
 			})
 			continue

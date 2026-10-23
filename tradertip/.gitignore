@@ -34,3 +34,4 @@ newsdata/
 # Python-мусор и дампы диагностики циклов
 __pycache__/
 стеки-цикла-*.txt
+/plan.json

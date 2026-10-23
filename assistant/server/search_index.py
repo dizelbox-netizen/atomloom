@@ -1,0 +1,166 @@
+"""SQLite/WAL-индекс поверх markdown-хранилища задач.
+
+Markdown остаётся источником правды. Индекс ускоряет поиск/фильтрацию и
+обновляется на create/update. Битый/отсутствующий индекс не ломает очередь:
+при старте он пересобирается из state/tasks.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+from server import config
+
+DB = config.META / "tasks.index.db"
+_LOCK = threading.RLock()
+
+
+def _connect() -> sqlite3.Connection:
+    config.META.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB, timeout=10)
+    conn.execute("pragma journal_mode=wal")
+    conn.execute("pragma synchronous=normal")
+    return conn
+
+
+@contextmanager
+def _db():
+    """Connection context, реально закрывающий соединение (sqlite3 context — только транзакция)."""
+    conn = _connect()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _ensure(conn: sqlite3.Connection) -> None:
+    conn.executescript("""
+    create table if not exists tasks (
+      id text primary key,
+      status text not null,
+      kind text not null,
+      text text not null,
+      tags text not null,
+      created text not null,
+      updated text not null,
+      priority real not null,
+      history text not null
+    );
+    create index if not exists idx_tasks_status_updated
+      on tasks(status, updated desc);
+    create index if not exists idx_tasks_created
+      on tasks(created desc);
+    create virtual table if not exists tasks_fts using fts5(
+      id unindexed, text, tags, tokenize='unicode61'
+    );
+    """)
+
+
+def _row(t: dict) -> tuple:
+    return (
+        str(t.get("id") or ""), str(t.get("status") or "open"),
+        str(t.get("kind") or "normal"), str(t.get("text") or ""),
+        json.dumps(t.get("tags") or [], ensure_ascii=False),
+        str(t.get("created") or ""), str(t.get("updated") or ""),
+        float(t.get("priority") or 0.0),
+        json.dumps(t.get("history") or [], ensure_ascii=False),
+    )
+
+
+def upsert_task(task: dict) -> None:
+    if not task or not task.get("id"):
+        return
+    with _LOCK, _db() as conn:
+        _ensure(conn)
+        row = _row(task)
+        conn.execute(
+            "insert into tasks(id,status,kind,text,tags,created,updated,priority,history) "
+            "values(?,?,?,?,?,?,?,?,?) on conflict(id) do update set "
+            "status=excluded.status, kind=excluded.kind, text=excluded.text, "
+            "tags=excluded.tags, created=excluded.created, updated=excluded.updated, "
+            "priority=excluded.priority, history=excluded.history", row)
+        conn.execute("delete from tasks_fts where id=?", (row[0],))
+        conn.execute("insert into tasks_fts(id,text,tags) values(?,?,?)",
+                     (row[0], row[3], row[4]))
+
+
+def remove_task(task_id: str) -> None:
+    with _LOCK, _db() as conn:
+        _ensure(conn)
+        conn.execute("delete from tasks where id=?", (task_id,))
+        conn.execute("delete from tasks_fts where id=?", (task_id,))
+
+
+def rebuild() -> int:
+    from server import store
+    tasks = store.list_tasks()
+    # дедуп по id: файл задачи может существовать в двух местах (дубль при
+    # ручном копировании); без дедупа executemany ниже падает UNIQUE
+    # constraint и валит ВЕСЬ старт сервера (инцидент 23.10, T197).
+    # Оставляем запись с самым свежим updated.
+    dedup: dict[str, dict] = {}
+    for t in tasks:
+        tid = str(t.get("id") or "")
+        if not tid:
+            continue
+        prev = dedup.get(tid)
+        if prev is None or str(t.get("updated") or "") > str(prev.get("updated") or ""):
+            dedup[tid] = t
+    tasks = list(dedup.values())
+    with _LOCK, _db() as conn:
+        _ensure(conn)
+        conn.execute("delete from tasks")
+        conn.execute("delete from tasks_fts")
+        conn.executemany(
+            "insert into tasks(id,status,kind,text,tags,created,updated,priority,history) "
+            "values(?,?,?,?,?,?,?,?,?)", [_row(t) for t in tasks])
+        conn.executemany("insert into tasks_fts(id,text,tags) values(?,?,?)",
+                         [(t.get("id"), t.get("text") or "",
+                           json.dumps(t.get("tags") or [], ensure_ascii=False))
+                          for t in tasks])
+    return len(tasks)
+
+
+def search(query: str, *, status: str | None = None, limit: int = 50) -> list[dict]:
+    """FTS-поиск; при пустом/некорректном запросе возвращает свежие задачи."""
+    with _LOCK, _db() as conn:
+        _ensure(conn)
+        query = (query or "").strip()
+        if not query:
+            sql = "select id from tasks where ? is null or status=? order by updated desc limit ?"
+            rows = conn.execute(sql, (status, status or "", limit)).fetchall()
+        else:
+            # quoted FTS phrase avoids syntax errors from user punctuation
+            phrase = '"' + query.replace('"', '""') + '"'
+            sql = "select id from tasks_fts where tasks_fts match ? limit ?"
+            rows = conn.execute(sql, (phrase, limit)).fetchall()
+            if not rows:
+                return []
+        ids = [r[0] for r in rows]
+    from server import store, scoring
+    out = []
+    for tid in ids:
+        t = store.read_task(tid)
+        if not t:
+            continue
+        if status and t.get("status") != status:
+            continue
+        prio, reason = scoring.compute_score(t)
+        out.append({**t, "priority": prio, "score_reason": reason})
+    return out
+
+
+def stats() -> dict:
+    try:
+        with _LOCK, _db() as conn:
+            _ensure(conn)
+            total = conn.execute("select count(*) from tasks").fetchone()[0]
+            by_status = dict(conn.execute(
+                "select status, count(*) from tasks group by status").fetchall())
+        return {"db": str(DB), "tasks": total, "by_status": by_status}
+    except Exception as e:
+        return {"db": str(DB), "error": str(e)}

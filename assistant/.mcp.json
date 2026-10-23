@@ -1,0 +1,277 @@
+{
+  "mcpServers": {
+    "memory": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory"
+      ],
+      "env": {
+        "MEMORY_FILE_PATH": "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp-memory.json"
+      }
+    },
+    "fetch": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-fetch"
+      ]
+    },
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant"
+      ]
+    },
+    "sequential-thinking": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sequential-thinking"
+      ]
+    },
+    "time": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-time"
+      ]
+    },
+    "context7": {
+      "url": "https://mcp.context7.com/mcp"
+    },
+    "git": {
+      "command": "uvx",
+      "args": [
+        "mcp-server-git",
+        "--repository",
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft"
+      ]
+    },
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@latest"
+      ]
+    },
+    "alerts": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/alerts/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "chatzone": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/chatzone/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "codegraph": {
+      "type": "stdio",
+      "command": "codegraph",
+      "args": [
+        "serve",
+        "--mcp"
+      ],
+      "env": {
+        "CODEGRAPH_TELEMETRY": "0",
+        "DO_NOT_TRACK": "1"
+      }
+    },
+    "confluence": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/confluence/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "gitlab": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/gitlab/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "itc": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/itc/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "itm": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/itm/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "jira": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/jira/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "jit": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/jit/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "logging": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/logging/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "maint": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/maint/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "memory-ump": {
+      "type": "http",
+      "url": "http://127.0.0.1:8790/mcp"
+    },
+    "metrics-registry": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/metrics-registry/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "monitoring": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/monitoring/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "overload": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/overload/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "ozi": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/ozi/mcp"
+    },
+    "profiling": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/profiling/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "proto-registry": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/proto-registry/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "rating": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/rating/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "republic": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/republic/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "stability": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/stability/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "texter": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/texter/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "tracing": {
+      "type": "http",
+      "url": "https://mcp-gateway.t.o3.ru/tracing/mcp",
+      "oauth": {
+        "clientId": "k8s.mcp-gateway",
+        "callbackPort": 10230
+      }
+    },
+    "desktop-commander": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@wonderwhy-er/desktop-commander@latest"
+      ]
+    },
+    "everything": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-everything"
+      ]
+    },
+    "markitdown": {
+      "command": "/Users/edudorov/.local/bin/uvx",
+      "args": [
+        "markitdown-mcp"
+      ]
+    },
+    "pandoc": {
+      "command": "/Users/edudorov/.local/bin/uvx",
+      "args": [
+        "mcp-pandoc"
+      ]
+    },
+    "image-tools": {
+      "command": "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/.venv/bin/python",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/image_tools.py"
+      ]
+    },
+    "gui-control": {
+      "command": "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/.venv/bin/python",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/gui_control.py"
+      ]
+    }
+  }
+}

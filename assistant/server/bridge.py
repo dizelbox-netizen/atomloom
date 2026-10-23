@@ -1,0 +1,266 @@
+"""Хаб инструментов: REST `/api/bridge/*` для агентов (localhost-only).
+
+Эндпоинты — «руки» агента по сети: exec (shell с реальной сетью, вне
+песочницы), fetch (HTTP-прокси), llm (прокси к моделям). tools — Task 3.
+Безопасность: только 127.0.0.1 (host сервера); все вызовы с timeout;
+тело ответов/вывод НЕ логируются автоматически (только то, что агент
+залогировал через инструмент log).
+"""
+from __future__ import annotations
+
+import subprocess
+import pathlib
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from server import cache, config, llm, mcp, security
+
+router = APIRouter(prefix="/api/bridge", tags=["bridge"])
+
+
+class ExecReq(BaseModel):
+    cmd: str
+    cwd: str | None = None
+    timeout_s: int = Field(default=60, ge=1, le=600)
+
+
+class FetchReq(BaseModel):
+    method: str = "GET"
+    url: str
+    headers: dict[str, str] = {}
+    body: str | None = None
+    timeout_s: int = Field(default=20, ge=1, le=120)
+    use_cache: bool = True
+    cache_ttl_s: int | None = Field(default=None, ge=1, le=86400)
+
+
+class LLMReq(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    system: str | None = None
+    messages: list[dict] = []
+    tools: list[dict] | None = None
+    temperature: float | None = None
+
+
+class TTSReq(BaseModel):
+    text: str
+    voice: str | None = Field(default="Milena", max_length=64)
+    rate: int | None = Field(default=155, ge=80, le=300)
+
+
+class MCPReq(BaseModel):
+    server: str
+    tool: str
+    arguments: dict = {}
+    timeout_s: int = Field(default=60, ge=1, le=120)
+
+
+def _run_exec(req: ExecReq) -> dict:
+    if not config.BRIDGE_EXEC_ENABLED:
+        return {"ok": False, "error": "exec disabled", "exit_code": -1,
+                "stdout": "", "stderr": "", "timed_out": False}
+    limit = config.BRIDGE_EXEC_MAX_BYTES
+    allowed, reason = security.is_command_allowed(req.cmd)
+    if not allowed:
+        security.audit("exec", ok=False, error=reason)
+        return {"ok": False, "error": reason, "exit_code": -1,
+                "stdout": "", "stderr": reason, "timed_out": False}
+    security.audit("exec", ok=True)
+    try:
+        proc = subprocess.run(
+            req.cmd, shell=True, cwd=req.cwd or str(config.ROOT),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=min(req.timeout_s, config.BRIDGE_EXEC_MAX_TIMEOUT_S))
+    except subprocess.TimeoutExpired:
+        return {"exit_code": -1, "stdout": "", "stderr": "timeout",
+                "timed_out": True}
+    out, err = proc.stdout or "", proc.stderr or ""
+    out_tr = len(out) > limit
+    err_tr = len(err) > limit
+    return {"exit_code": proc.returncode,
+            "stdout": out[:limit] if out_tr else out,
+            "stderr": err[:limit] if err_tr else err,
+            "timed_out": False}
+
+
+def _run_fetch(req: FetchReq) -> dict:
+    scheme = (urlsplit(req.url).scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return {"ok": False, "error": "unsupported_scheme",
+                "message": "только http/https"}
+    cache_key = None
+    if req.use_cache and req.method.upper() == "GET":
+        cache_key = cache.key("http", req.url, req.headers, req.timeout_s)
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
+    try:
+        security.assert_fetch_allowed(req.url)
+        r = httpx.request(
+            req.method.upper(), req.url, headers=req.headers or None,
+            content=req.body, timeout=req.timeout_s,
+            follow_redirects=True)
+    except httpx.TimeoutException:
+        return {"ok": False, "error": "timeout"}
+    except httpx.HTTPError as e:
+        return {"ok": False, "error": "http_error",
+                "message": str(e)[:300]}
+    body = r.text
+    truncated = len(body) > config.BRIDGE_FETCH_MAX_BYTES
+    if truncated:
+        body = body[:config.BRIDGE_FETCH_MAX_BYTES]
+    result = {"ok": True, "status_code": r.status_code, "body": body,
+              "truncated": truncated,
+              "content_type": r.headers.get("content-type", "")}
+    if cache_key is not None and 200 <= r.status_code < 300:
+        cache.set_value(cache_key, result, req.cache_ttl_s)
+    return result
+
+
+def _run_llm_proxy(req: LLMReq) -> dict:
+    model = req.model or config.LLM_EXEC_MODEL
+    resp = llm.chat(model, req.messages or [], provider=req.provider,
+                    system=req.system, tools=req.tools,
+                    temperature=req.temperature)
+    return {"text": resp.text,
+            "calls": [{"name": c.name, "arguments": c.arguments}
+                      for c in resp.calls]}
+
+
+@router.post("/exec")
+def bridge_exec(req: ExecReq, request: Request) -> dict:
+    security.require_bridge_access(request, "exec")
+    res = _run_exec(req)
+    if res.get("error") == "exec disabled":
+        raise HTTPException(403, "exec disabled")
+    return res
+
+
+@router.post("/fetch")
+def bridge_fetch(req: FetchReq, request: Request) -> dict:
+    security.require_bridge_access(request, "fetch")
+    return _run_fetch(req)
+
+
+class DBReq(BaseModel):
+    conn: str = Field(default="default", max_length=512)
+    sql: str = Field(min_length=1, max_length=100_000)
+    params: list | None = None
+    write: bool = False
+    timeout_s: int = Field(default=30, ge=1, le=120)
+    max_rows: int = Field(default=1000, ge=1, le=100_000)
+
+
+@router.post("/db")
+def bridge_db(req: DBReq, request: Request) -> dict:
+    """SQL к PostgreSQL: по умолчанию read-only, один оператор, с таймаутом
+    и лимитом строк (см. server/pgdb.py — подключения в ASSISTANT_DB_<ИМЯ>)."""
+    security.require_bridge_access(request, "db")
+    from server import pgdb
+    try:
+        return pgdb.run_query(conn=req.conn, sql=req.sql, params=req.params,
+                              write=req.write, timeout_s=req.timeout_s,
+                              max_rows=req.max_rows)
+    except pgdb.DBError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/db/connections")
+def bridge_db_connections(request: Request) -> dict:
+    """Настроенные подключения (псевдонимы, БЕЗ паролей)."""
+    security.require_bridge_access(request, "db")
+    from server import pgdb
+    return {"connections": pgdb.connections()}
+
+
+@router.post("/llm")
+def bridge_llm(req: LLMReq, request: Request) -> dict:
+    security.require_bridge_access(request, "llm")
+    return _run_llm_proxy(req)
+
+
+@router.get("/tools")
+def bridge_tools(request: Request) -> dict:
+    security.require_bridge_access(request, "tools")
+    from server.tools import registry
+    return {"tools": registry.list_tools()}
+
+
+@router.get("/audit")
+def bridge_audit(request: Request, limit: int = 200) -> dict:
+    security.require_bridge_access(request, "audit")
+    return {"rows": security.audit_rows(limit=max(1, min(limit, 1000)))}
+
+
+# --- MCP-мост: MCP-инструменты ozon для агентов без своего MCP ------------
+
+@router.get("/mcp/servers")
+def bridge_mcp_servers(request: Request) -> dict:
+    security.require_bridge_access(request, "mcp.servers")
+    if not config.BRIDGE_MCP_ENABLED:
+        raise HTTPException(403, "mcp bridge disabled")
+    try:
+        servers = mcp.load_servers()
+    except mcp.MCPError as e:
+        raise HTTPException(500, str(e))
+    return {"configured": bool(config.MCP_CONFIG),
+            "config_path": str(config.MCP_CONFIG) if config.MCP_CONFIG else None,
+            "disabled": sorted(config.MCP_DISABLED),
+            "servers": {name: {"transport": cfg["transport"]}
+                        for name, cfg in servers.items()}}
+
+
+@router.get("/mcp/tools")
+def bridge_mcp_tools(server: str, timeout_s: int = 30, *, request: Request) -> dict:
+    security.require_bridge_access(request, "mcp.tools")
+    if not config.BRIDGE_MCP_ENABLED:
+        raise HTTPException(403, "mcp bridge disabled")
+    try:
+        return {"server": server,
+                "tools": mcp.list_tools(server, timeout_s=min(timeout_s, 120))}
+    except mcp.MCPError as e:
+        raise HTTPException(502, str(e))
+
+
+@router.post("/mcp")
+def bridge_mcp_call(req: MCPReq, request: Request) -> dict:
+    security.require_bridge_access(request, "mcp")
+    if not config.BRIDGE_MCP_ENABLED:
+        raise HTTPException(403, "mcp bridge disabled")
+    try:
+        return mcp.call(req.server, req.tool, req.arguments, req.timeout_s)
+    except mcp.MCPError as e:
+        raise HTTPException(502, str(e))
+
+
+def _spawn_say(text: str, voice: str, rate: int) -> int:
+    """Запускает озвучку текста голосом macOS в фоне.
+
+    Пишется временный файл в state/runtime; `say` читает его через динамик
+    машины владельца. Процесс отсоединён (start_new_session) — эндпоинт
+    отвечает сразу, не дожидаясь конца озвучки (длинные тексты не упираются
+    в таймаут).
+    """
+    fname = f"tts-{uuid4().hex[:8]}.txt"
+    path = pathlib.Path(config.RUNTIME) / fname
+    path.write_text(text, encoding="utf-8")
+    proc = subprocess.Popen(
+        ["say", "-v", voice, "-r", str(rate), "-f", str(path)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    return proc.pid
+
+
+@router.post("/tts")
+def bridge_tts(req: TTSReq, request: Request) -> dict:
+    security.require_bridge_access(request, "tts")
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(400, "text required")
+    pid = _spawn_say(text, req.voice or "Milena", req.rate or 155)
+    return {"ok": True, "pid": pid}

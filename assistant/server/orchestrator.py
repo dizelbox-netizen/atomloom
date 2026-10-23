@@ -1,0 +1,237 @@
+"""Оркестратор мультиагентной очереди.
+
+Слой не заменяет существующие агенты и аренды. Он добавляет:
+- динамический выбор задачи для конкретного агента (приоритет + прогноз);
+- статус загрузки агентов;
+- автоматический запуск дополнительных worker-слотов при наплыве задач.
+
+Слоты обозначаются `opencode#1`, `claude#2`; базовый слот сохраняет старое имя
+`opencode` / `claude`, поэтому текущие циклы и задачи остаются совместимыми.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from server import config, leases, scoring, store
+
+_LOCK = threading.RLock()
+_AGENT_CAPS = {
+    "opencode": {"bash", "web", "files"},
+    "claude": {"bash", "web", "files", "mcp"},
+    "codex": {"bash", "web", "files"},
+}
+
+
+def base_agent(agent: str) -> str:
+    name = str(agent or "").strip().lower()
+    return name.split("#", 1)[0] if "#" in name else name
+
+
+def slot_of(agent: str) -> int:
+    name = str(agent or "").strip().lower()
+    if "#" not in name:
+        return 0
+    try:
+        return max(0, int(name.split("#", 1)[1]))
+    except ValueError:
+        return 0
+
+
+def agent_id(base: str, slot: int) -> str:
+    return base if slot == 0 else f"{base}#{slot}"
+
+
+def caps_for(agent: str) -> set[str]:
+    base = base_agent(agent)
+    if base in _AGENT_CAPS:
+        return set(_AGENT_CAPS[base])
+    return set()
+
+
+def known_agents() -> list[str]:
+    return [a for a in config.AGENT_LOOP_AGENTS if a in _AGENT_CAPS]
+
+
+def _loop_prefix(agent: str) -> str:
+    slot = slot_of(agent)
+    return agent if slot == 0 else f"{base_agent(agent)}#{slot}"
+
+
+def _pid_is_loop_process(pid: int) -> bool:
+    """Точно ли pid — процесс headless-цикла (agent-loop.sh), а не чужой
+    процесс, переиспользовавший освободившийся номер из протухшего
+    pid-файла: os.kill(pid,0) по чужому живому процессу врал бы «жив» —
+    мёртвый слот навсегда оставался бы «alive» и не перезапускался
+    («агенты перестают решать новые задачи»)."""
+    try:
+        out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=5)
+    except Exception:
+        return False  # ps недоступен — консервативно «не наш»
+    return "agent-loop.sh" in out.stdout
+
+
+def slot_alive(agent: str) -> bool:
+    prefix = _loop_prefix(agent)
+    for rel in (f"agent-loop-{prefix}.lock/pid", f"agent-loop-{prefix}.pid"):
+        p: Path = config.RUNTIME / rel
+        try:
+            pid = int(p.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if not _pid_is_loop_process(pid):
+            continue  # чужим/переиспользованным pid не доверяем
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            continue
+    try:
+        hb = config.RUNTIME / f"agent-loop-{prefix}.heartbeat"
+        return time.time() - hb.stat().st_mtime < 180
+    except OSError:
+        return False
+
+
+def active_by_base() -> dict[str, int]:
+    out = {a: 0 for a in known_agents()}
+    for owner in leases.active().values():
+        base = base_agent(str(owner.get("agent") or ""))
+        if base in out:
+            out[base] += 1
+    return out
+
+
+def alive_slots() -> dict[str, list[int]]:
+    out = {a: [] for a in known_agents()}
+    for a in known_agents():
+        if slot_alive(a):
+            out[a].append(0)
+        for slot in range(1, config.AGENT_MAX_REPLICAS):
+            aid = agent_id(a, slot)
+            if slot_alive(aid):
+                out[a].append(slot)
+    return out
+
+
+def rank_task(task: dict, agent: str, caps: set[str]) -> float:
+    """Контекстно-важностный скор: базовый приоритет + прогноз успеха.
+
+    Прогноз приходит из онлайн-модели learning.py. Задачи с большим числом
+    брошенных попыток получают штраф, но не исключаются до dead-letter.
+    """
+    from server import learning
+    base = scoring.compute_score(task)[0]
+    success = learning.predict_success(task, agent)
+    attempts = int(task.get("attempts") or 0)
+    tags = {str(t).lower() for t in (task.get("tags") or [])}
+    skill_bonus = 0.12 if task.get("skill") else 0.0
+    feedback = float(task.get("feedback_score") or 0.0)
+    return base + 0.55 * success + skill_bonus + feedback * 0.1 - attempts * 0.05 \
+        + (0.05 if "urgent" in tags else 0.0)
+
+
+def select_task(tasks: list[dict], agent: str, caps: set[str]) -> dict | None:
+    if not config.ORCHESTRATOR_ENABLED:
+        return tasks[0] if tasks else None
+    candidates = [t for t in tasks if leases.eligible(t, agent, caps)]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda t: rank_task(t, agent, caps))
+
+
+def desired_replicas(open_count: int, active: int) -> int:
+    """Сколько слотов нужно базовому агенту: 1 + дополнительный при наплыве."""
+    threshold = max(1, config.AGENT_SCALE_UP_QUEUE)
+    extra = 0
+    if open_count >= threshold:
+        extra = min(config.AGENT_MAX_REPLICAS - 1,
+                    (open_count - threshold) // max(1, threshold) + 1)
+    return min(config.AGENT_MAX_REPLICAS, max(1, active, 1 + extra))
+
+
+def status(open_tasks_count: int | None = None) -> dict:
+    if open_tasks_count is None:
+        from server import queue_service
+        open_tasks_count = len(queue_service.open_tasks())
+    agents: dict[str, dict] = {}
+    active = active_by_base()
+    alive = alive_slots()
+    for a in known_agents():
+        desired = desired_replicas(open_tasks_count, active[a]) \
+            if config.AGENT_AUTOSCALE_ENABLED else 1
+        agents[a] = {
+            "active": active[a],
+            "alive_slots": alive[a],
+            "desired_slots": list(range(desired)),
+            "caps": sorted(caps_for(a)),
+            "load": active[a] / max(1, desired),
+        }
+    return {
+        "enabled": bool(config.ORCHESTRATOR_ENABLED),
+        "autoscale": bool(config.AGENT_AUTOSCALE_ENABLED),
+        "open_tasks": open_tasks_count,
+        "agents": agents,
+    }
+
+
+def _start_slot(base: str, slot: int, script: Path) -> bool:
+    if base_agent(base) not in known_agents() or not shutil.which(_agent_cli(base)):
+        return False
+    aid = agent_id(base, slot)
+    if slot_alive(aid):
+        return True
+    env = os.environ.copy()
+    env["ASSISTANT_AGENT_SLOT"] = str(slot)
+    subprocess.Popen(
+        ["bash", str(script), base, "run"], env=env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, cwd=str(config.ROOT))
+    store.append_log("agent-loop", f"▶ оркестратор: запущен слот {aid}")
+    return True
+
+
+def _agent_cli(base: str) -> str:
+    return {"opencode": "opencode", "claude": "claude", "codex": "codex"}.get(base, base)
+
+
+def autoscale_tick() -> dict:
+    """Запускает недостающие слоты; масштабирование выключается env-ом."""
+    result: dict[str, Any] = {"started": []}
+    if not (config.ORCHESTRATOR_ENABLED and config.AGENT_AUTOSCALE_ENABLED):
+        return result
+    script = config.ROOT / "scripts" / "agent-loop.sh"
+    if not script.exists() or config.is_sandboxed():
+        return result
+    st = status()
+    with _LOCK:
+        for base, info in st["agents"].items():
+            target_slots = set(info["desired_slots"])
+            current = set(info["alive_slots"])
+            for slot in sorted(target_slots - current):
+                if _start_slot(base, slot, script):
+                    result["started"].append(agent_id(base, slot))
+    return result
+
+
+def record_result(agent: str, task: dict, status: str) -> None:
+    """Обновляет статистику оркестратора в JSONL (для дашборда и обучения)."""
+    path = config.META / "orchestrator-events.jsonl"
+    row = {
+        "at": store.now_iso(), "agent": str(agent), "task_id": task.get("id"),
+        "skill": task.get("skill"), "tags": task.get("tags") or [],
+        "status": status,
+    }
+    try:
+        config.META.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
