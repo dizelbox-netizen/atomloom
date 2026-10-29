@@ -148,7 +148,10 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 			resp.AI2Rec = &r
 			if bars := resp.Bars; len(bars) > 0 {
 				last := bars[len(bars)-1]
-				resp.Forecast2 = rebaseAI2Forecast(r.Forecast, last.Bar.Close, last.Bar.Time)
+				// График: свежий прогон — точный реплей, чужой день — перенос формы
+				// на последний бар (ai2ChartForecast), иначе при застарелом прогоне
+				// питона розовая линия и консенсус пропадают (уточнение 28.10).
+				resp.Forecast2 = ai2ChartForecast(r.Forecast, last.Bar.Close, last.Bar.Time)
 			} else {
 				resp.Forecast2 = r.Forecast
 			}
@@ -544,7 +547,11 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 			f.AI2Rec = &r
 			if len(r.Forecast) > 0 {
 				if n := len(bars); n > 0 {
-					f.Forecast2 = rebaseAI2Forecast(r.Forecast, bars[n-1].Bar.Close, bars[n-1].Bar.Time)
+					// График блока «Рынок»: свежий прогон — точный реплей, чужой день —
+					// перенос формы на последний бар (ai2ChartForecast), иначе при
+					// застарелом прогоне питона розовая линия и консенсус пропадают
+					// (уточнение 28.10).
+					f.Forecast2 = ai2ChartForecast(r.Forecast, bars[n-1].Bar.Close, bars[n-1].Bar.Time)
 				} else {
 					f.Forecast2 = r.Forecast
 				}

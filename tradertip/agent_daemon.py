@@ -12,6 +12,18 @@ LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent-da
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent-daemon-state.json")
 LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "agent-daemon.lock")
 
+# ⛔ KILL-SWITCH (поручение владельца 20–27.10.2026, повторное): торговать должен
+# ТОЛЬКО торговый движок tradertip. Демон-агент не стартует, пока существует
+# файл-замок: даже если plist вернут в LaunchAgents, демон выйдет сразу и не
+# сделает ни одной сделки. Разблокировать может ТОЛЬКО владелец:
+#   rm /Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/tradertip/data/AGENT-DISABLED.lock
+_KILL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "AGENT-DISABLED.lock")
+if os.path.exists(_KILL):
+    print(f"=== демон-агент ЗАБЛОКИРОВАН: торговля агентом запрещена владельцем "
+          f"(торгует только движок tradertip). Замок: {_KILL} — снять может только владелец: rm {_KILL} ===",
+          flush=True)
+    sys.exit(0)
+
 BUDGET = 35000.0        # ₽ на позицию (~0.24% капитала)
 MAX_POS = 2             # одновременные позиции агента
 MAX_ENTRIES = 5         # лимит входов за день

@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from server import config, store
+from server.procs import pid_alive as _pid_alive
 
 
 class LeaseHeld(Exception):
@@ -53,24 +54,6 @@ def _dir(task_id: str) -> Path:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        try:
-            subprocess.run(["kill", "-0", str(pid)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=2, check=True)
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-            return False
 
 
 def _read_owner(task_id: str) -> dict | None:
@@ -164,7 +147,13 @@ def claim(task_id: str, agent: str, *, lease_s: int | None = None,
         now = _now()
         owner = {
             "agent": agent,
-            "pid": int(pid) if pid else os.getpid(),
+            # pid только если его ПЕРЕДАЛ агент (файловый fallback пишет свой).
+            # Сервер свой pid подставлять НЕЛЬЗЯ (было os.getpid()): рестарт
+            # сервера делал все такие аренды «протухшими» (мёртвый pid) — sweep
+            # возвращал задачи в очередь под живыми агентами (инцидент 25.10,
+            # T233: рестарт снёс аренду opencode прямо во время решения).
+            # pid=0 → stale() пропускает pid-проверку, живость решает lease_until.
+            "pid": int(pid) if pid else 0,
             "host": _local_host(),
             "started": store.fmt_dt(now),
             "lease_until": store.fmt_dt(now + timedelta(seconds=ttl)),

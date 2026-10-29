@@ -95,18 +95,32 @@ func (r *DataRecorder) startRecording() error {
 	// Чтобы рестарты/повторные запуски в течение дня не дописывали УЖЕ сохранённые бары
 	// всего окна свечей заново (память-дедупликация r.last сбрасывается, файлы дня
 	// раздувались дублями ~10×), инициализируем r.last по последнему уже записанному бару
-	// сегодняшнего дня на каждый тикер. recordBar пропускает всё не новее этого времени.
+	// на каждый тикер. recordBar пропускает всё не новее этого времени.
 	// ВАЖНО: сид собирается в ОТДЕЛЬНУЮ карту и присваивается в r.last только после
 	// чтения — раньше строка обнуления r.last стояла ПОСЛЕ чтения и стирала сид, и каждый
 	// рестарт в течение дня дописывал всё окно свечей заново (см. raw_compact про ~10×).
+	// Сид берём по последним ТРЁМ дням (максимум по тикеру): скользящее окно цикла сбора
+	// достигает ~31.5 ч (needBars×интервал + сутки хвоста предыдущей сессии), поэтому при
+	// переоткрытии записи на НОВЫЙ день (ReopenDay после CloseDay, долгоживущий процесс)
+	// сегодняшний каталог raw ещё пуст — без хвоста предыдущих дней всё окно вчерашней
+	// сессии задублилось бы в вчерашних файлах (см. TestRecorderReopenNewDaySeedFromPrevDay).
 	last := map[string]time.Time{}
-	if entries, derr := os.ReadDir(filepath.Join(dir, time.Now().In(mskZone).Format("2006/01/02"))); derr == nil {
+	nowDay := time.Now().In(mskZone)
+	for back := 0; back < 3; back++ {
+		dayDir := filepath.Join(dir, nowDay.AddDate(0, 0, -back).Format("2006/01/02"))
+		entries, derr := os.ReadDir(dayDir)
+		if derr != nil {
+			continue // дня ещё нет (сегодня) / не существует (прошлые) — не ошибка
+		}
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
 				continue
 			}
-			if t, ok := dayFileLastTime(filepath.Join(dir, time.Now().In(mskZone).Format("2006/01/02"), e.Name())); ok {
-				last[strings.TrimSuffix(e.Name(), ".txt")] = t
+			if t, ok := dayFileLastTime(filepath.Join(dayDir, e.Name())); ok {
+				ticker := strings.TrimSuffix(e.Name(), ".txt")
+				if prev, seen := last[ticker]; !seen || t.After(prev) {
+					last[ticker] = t
+				}
 			}
 		}
 	}

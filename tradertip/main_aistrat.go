@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"tradertip/internal/aistrat"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -115,11 +116,24 @@ func runAI(ctx context.Context, src CandleSource, stocks []Stock, ai *aistrat.AI
 		len(stocks), interval, anMin, needBars, refresh)
 
 	var closedToday string // дата, за которую уже отработал CloseDay (формат YYYY-MM-DD)
+	var recDay string      // МСК-день, на который открыта запись ИИ-модуля
 
 	tick := time.NewTicker(refresh)
 	defer tick.Stop()
 	for {
 		now := time.Now()
+
+		// Переоткрытие дня в долгоживущем процессе: CloseDay (после 23:10 МСК) гасит
+		// запись сырых баров, а Open() вызывается только при старте — на следующий день
+		// сбор данных не возобновлялся, и график «Рынок · подготовка заявок» показывал
+		// вчерашний день (DayBars за сегодня пуст). Смена МСК-даты (файлы дня живут по
+		// МСК) — сигнал переоткрыть запись; ReopenDay сам выйдет, если день ещё открыт.
+		// В выходные запись просто не получит баров и безвредна.
+		if mskDay := now.In(risk.MSK).Format("2006-01-02"); mskDay != recDay {
+			recDay = mskDay
+			ai.ReopenDay()
+		}
+
 		pollOnce(ctx, src, stocks, ai, interval, needBars, now)
 
 		// Закрытие дня после конца вечерней сессии (23:10 МСК): размечаем прошедший

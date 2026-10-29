@@ -71,6 +71,16 @@ const (
 	MaxRVOLAdd              = 0.50
 	StepTurnMult            = 1.5 // множитель порога оборота ячейки (кап ×4.0)
 	MaxTurnMult             = 4.0
+
+	// «Жёсткие» ступени порогов ПЕРЕД полным запретом (T285, 27.10.2026, разбор
+	// дня 27.10 — 2392 отклонения auto-tune при живом рейлли): запрет ячейки —
+	// крайняя мера, а не «даеш бан рынка». Лестница ужесточения после исчерпания
+	// мягкого капа проходит ещё +2 ступени min-score и +1 ступень RVOL
+	// («ужесточение порогов вместо полного бана»), и только потом запрещает
+	// ячейку. Ослабление (relax) зеркально снимает жёсткие ступени сразу после
+	// снятия запрета.
+	HardMinScoreAdd = MaxMinScoreAdd + 2*StepMinScore // 0.40
+	HardRVOLAdd     = MaxRVOLAdd + StepRVOL           // 0.60
 )
 
 // EvidenceMinTrades — мораторий фазы 5 (07.10.2026): новое правило входа
@@ -252,6 +262,9 @@ type LiveTable struct {
 	Global *CellState `json:"global,omitempty"`
 	// Candidate — кандидат в shadow-канарейке (контур 2); nil — нет кандидата.
 	Candidate *ShadowState `json:"candidate,omitempty"`
+	// Relax — контур ослабления простоя (IdleRelax, 24.10.2026, relax.go);
+	// nil/отсутствие ключа — старый файл, контур неактивен.
+	Relax *RelaxState `json:"relax,omitempty"`
 }
 
 // ProfileSnapshot — снимок профиля в цепочке версий (для отката).
@@ -798,16 +811,20 @@ func (p *LiveProvider) activeLocked(c EntryCtx) Thresholds {
 		break // первое специфичное правило — дальше иерархия не смотрится
 	}
 	// Клампы от абсурда: аддитивность (глобальная линия + ячейка + индивидуальная
-	// ось тикера) не должна выйти за капы ступеней.
-	if th.MinScoreAdd > MaxMinScoreAdd {
-		th.MinScoreAdd = MaxMinScoreAdd
+	// ось тикера) не должна выйти за капы ступеней (T285, 27.10.2026: кап —
+	// «жёсткий» максимум, лестница ужесточения доходит до него перед запретом).
+	if th.MinScoreAdd > HardMinScoreAdd {
+		th.MinScoreAdd = HardMinScoreAdd
 	}
-	if th.RVOLAdd > MaxRVOLAdd {
-		th.RVOLAdd = MaxRVOLAdd
+	if th.RVOLAdd > HardRVOLAdd {
+		th.RVOLAdd = HardRVOLAdd
 	}
 	if th.TurnMult < 1 {
 		th.TurnMult = 1
 	}
+	// Ослабление простоя (IdleRelax) применяется ПОСЛЕДНИМ: вычитается из
+	// накопленных ужесточений, но не уводит пороги ниже жёстких полов.
+	p.applyRelaxLocked(&th)
 	return th
 }
 
@@ -900,6 +917,11 @@ func (p *LiveProvider) Observe(c EntryCtx, o Outcome, nowT time.Time) {
 		if p.maybeAct(st, keys[i], nowT) {
 			break
 		}
+	}
+	// Анти-качели контура ослабления: исход сделки при активном ослаблении
+	// ведёт серию убытков (3 подряд → откат всех шагов + cooldown).
+	if p.tbl.Relax != nil && len(p.tbl.Relax.Steps) > 0 {
+		p.relaxFeedbackLocked(o.Win, nowT)
 	}
 	p.shadowStep(c, o, nowT)
 }
@@ -1120,6 +1142,18 @@ func (p *LiveProvider) tighten(st *CellState) (param string, old, newv float64, 
 		return "turnover-mult", old, turnMult(st.TurnSteps), true
 	case len(p.gateLadder) > 0 && !gatesMaxed(p.gateLadder, st):
 		return tightenGates(p.gateLadder, st)
+	// «Жёсткие» ступени порогов (T285, 27.10.2026) — перед полным запретом:
+	// ужесточаем пороги дальше мягкого капа, полный бан — только после них.
+	case round2(float64(st.MinScoreSteps)*StepMinScore) < HardMinScoreAdd:
+		old = round2(float64(st.MinScoreSteps) * StepMinScore)
+		st.MinScoreSteps++
+		newv = round2(float64(st.MinScoreSteps) * StepMinScore)
+		return "min-score-add (жёсткая)", old, newv, true
+	case round2(float64(st.RVOLSteps)*StepRVOL) < HardRVOLAdd:
+		old = round2(float64(st.RVOLSteps) * StepRVOL)
+		st.RVOLSteps++
+		newv = round2(float64(st.RVOLSteps) * StepRVOL)
+		return "rvol-add (жёсткая)", old, newv, true
 	case !st.Forbidden:
 		st.Forbidden = true
 		return "запрет входа", 0, 1, true
@@ -1134,6 +1168,18 @@ func (p *LiveProvider) relax(st *CellState) (param string, old, newv float64, ok
 	case st.Forbidden:
 		st.Forbidden = false
 		return "запрет входа", 1, 0, true
+	// Зеркало «жёстких» ступеней (T285, 27.10.2026): после снятия запрета
+	// unwind идёт с жёстких ступеней (обратный порядок лестницы tighten).
+	case round2(float64(st.RVOLSteps)*StepRVOL) > MaxRVOLAdd+1e-9:
+		old := round2(float64(st.RVOLSteps) * StepRVOL)
+		st.RVOLSteps--
+		newv := round2(float64(st.RVOLSteps) * StepRVOL)
+		return "rvol-add (жёсткая)", old, newv, true
+	case round2(float64(st.MinScoreSteps)*StepMinScore) > MaxMinScoreAdd+1e-9:
+		old := round2(float64(st.MinScoreSteps) * StepMinScore)
+		st.MinScoreSteps--
+		newv := round2(float64(st.MinScoreSteps) * StepMinScore)
+		return "min-score-add (жёсткая)", old, newv, true
 	case len(p.gateLadder) > 0 && st.ExtraSteps > 0:
 		return relaxGates(p.gateLadder, st)
 	case st.TurnSteps > 0:

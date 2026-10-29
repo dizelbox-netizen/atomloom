@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"tradertip/internal/aistrat"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
@@ -340,5 +341,83 @@ func TestAI2PageReplaySpansDay(t *testing.T) {
 	}
 	if got := pageAI2Replay(fc[:1], 200.0, at); got != nil {
 		t.Fatalf("из одной точки путь не строится, got %+v", got)
+	}
+}
+
+// TestAI2ChartForecastStaleRun — ai2ChartForecast (графики страницы ИИ и блока
+// «Рынок»): свежий прогон реплеится штатно, а прогон ЧУЖОГО дня (28.10: питон
+// якорился на вчерашний CSV-бар — CSV-фид стоял из-за простоя raw-записи) больше
+// НЕ пропускается молча: форма переносится на последний реальный бар, розовая
+// линия ложится на текущий день, и консенсус «ИИ + ИИ2» (forecast3) перестаёт
+// молча исчезать с графиков. Буфер заявок по-прежнему берёт rebaseAI2Forecast.
+func TestAI2ChartForecastStaleRun(t *testing.T) {
+	// Прогон питона: якорь вчера 23:15, путь 15×15м пересекает полночь.
+	runStart := time.Date(2026, 10, 27, 23, 15, 0, 0, risk.MSK)
+	fc := make([]AI2Point, 0, 15)
+	for i := 0; i < 15; i++ {
+		fc = append(fc, AI2Point{
+			Time:  runStart.Add(time.Duration(15*i) * time.Minute),
+			Price: 100 + float64(i),
+		})
+	}
+	// Последний реальный бар дня графика — сегодня 14:13, цена 300.
+	at := time.Date(2026, 10, 28, 14, 13, 0, 0, risk.MSK)
+	out := ai2ChartForecast(fc, 300.0, at)
+	if len(out) == 0 {
+		t.Fatal("чужой день должен реплеиться на график, а не пропускаться")
+	}
+	if !out[0].Time.Equal(at) || math.Abs(out[0].Price-300.0) > 1e-9 {
+		t.Fatalf("первая точка должна лечь на якорь (14:13, 300.0), got %v %.2f", out[0].Time, out[0].Price)
+	}
+	dayEnd := at.Truncate(24 * time.Hour).Add(24 * time.Hour)
+	for i, p := range out {
+		if p.Time.Before(at) || p.Time.After(dayEnd) {
+			t.Fatalf("точка %d (%v) вне дня графика — реплей чужого дня не сработал", i, p.Time)
+		}
+	}
+	// Свежий прогон того же дня — точный реплей (как rebaseAI2Forecast): первая
+	// точка на якоре, времена сдвинуты без растяжения.
+	sameDay := make([]AI2Point, 0, 4)
+	for i := 0; i < 4; i++ {
+		sameDay = append(sameDay, AI2Point{
+			Time:  at.Add(time.Duration(15*i)*time.Minute).AddDate(0, 0, -1), // вчера, но сдвиг даст тот же день
+			Price: 100 + float64(i),
+		})
+	}
+	// Небольшой офсет: якорь 14:13, путь от 14:13 вчера — чужой день; для ветки
+	// «тот же день» строим прогон от 13:43 (за полчаса до якоря).
+	sameDay = sameDay[:0]
+	for i := 0; i < 4; i++ {
+		sameDay = append(sameDay, AI2Point{
+			Time:  at.Add(-30*time.Minute + time.Duration(15*i)*time.Minute),
+			Price: 100 + float64(i),
+		})
+	}
+	out2 := ai2ChartForecast(sameDay, 300.0, at)
+	if !out2[0].Time.Equal(at) || math.Abs(out2[0].Price-300.0) > 1e-9 {
+		t.Fatalf("свежий прогон должен реплеиться на якорь, got %v %.2f", out2[0].Time, out2[0].Price)
+	}
+	want := 300.0 * 101.0 / 100.0
+	if math.Abs(out2[1].Price-want) > 1e-9 {
+		t.Fatalf("форма свежего прогона должна сохраниться: ждали %.2f, got %.2f", want, out2[1].Price)
+	}
+	// Дегенераты: пустой путь и нулевая цена якоря — путь как есть.
+	if got := ai2ChartForecast(nil, 300.0, at); got != nil {
+		t.Fatalf("пустой путь не должен меняться, got %+v", got)
+	}
+	if got := ai2ChartForecast(fc, 0, at); len(got) != len(fc) || got[0].Price != 100 {
+		t.Fatalf("без цены якоря путь не должен меняться, got %+v", got[0])
+	}
+	// Консенсус «ИИ + ИИ2» по реплеенному чужому дню собирается: жёлтая линия
+	// от якоря до конца дня перекрывается с розовой (после реплея) полностью.
+	yellow := make([]aistrat.ForecastPoint, 0, 4)
+	for i := 0; i < 4; i++ {
+		yellow = append(yellow, aistrat.ForecastPoint{
+			Time:  at.Add(time.Duration(15*(i+1)) * time.Minute).Format(time.RFC3339),
+			Price: 300 + float64(i),
+		})
+	}
+	if c := forecastConsensus(yellow, out); c == nil || len(c.Points) == 0 {
+		t.Fatalf("консенсус после реплея чужого дня должен собраться: %+v", c)
 	}
 }

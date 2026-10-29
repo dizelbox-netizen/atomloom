@@ -153,6 +153,28 @@ func pageAI2Replay(fc []AI2Point, anchorPrice float64, at time.Time) []AI2Point 
 	return out
 }
 
+// ai2ChartForecast — путь ИИ2 для ОТРИСОВКИ на графиках (страница ИИ и блок «Рынок»),
+// не для буфера заявок. Свежий прогон (тот же день, что якорный бар) реплеится
+// штатно через rebaseAI2Forecast (точные сдвинутые времена). Прогон ЧУЖОГО дня
+// (стагнация CSV-фида питона, напр. 28.10: рекордер стоял до рестарта и прогоны
+// якорились на вчера 23:15) прежний rebase пропускал — розовая линия оставалась
+// в вчерашних метках, её на графике почти не было, а консенсус «ИИ + ИИ2»
+// (forecast3) молча становился пустым: перекрытия с жёлтой линией не было вовсе.
+// Для графика время — декорация (как на /ai-forecast), поэтому чужой день
+// переносится pageAI2Replay на последний реальный бар: форма прогона ложится на
+// остаток текущего дня, розовая линия и консенсус видны до свежего прогона.
+// Буфер заявок (engine_aibuf.go) по-прежнему использует rebaseAI2Forecast
+// напрямую — путь чужого дня в живые заявки не попадает.
+func ai2ChartForecast(fc []AI2Point, anchorPrice float64, anchorTime time.Time) []AI2Point {
+	if len(fc) == 0 || anchorPrice <= 0 {
+		return fc
+	}
+	if anchorTime.Truncate(24 * time.Hour).Equal(fc[0].Time.Truncate(24 * time.Hour)) {
+		return rebaseAI2Forecast(fc, anchorPrice, anchorTime)
+	}
+	return pageAI2Replay(fc, anchorPrice, anchorTime)
+}
+
 // load перечитывает predictions.json, если файл обновился. Ошибки не фатальны:
 // питон может писать файл в момент чтения или ещё не создать его.
 func (a *AI2) load() *ai2File {

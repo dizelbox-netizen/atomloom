@@ -121,7 +121,7 @@ function ImgCarousel({ imgs, full }: { imgs: { alt: string; url: string }[]; ful
 
 /** Карусель превью для группы подряд идущих картинок (T004): высота превью
  *  28vh, лента листается стрелками, клик — полноэкранный лайтбокс. */
-function ImageCarousel({ imgs, full }: { imgs: React.ReactElement[]; full: string }): JSX.Element {
+function ImageCarousel({ imgs }: { imgs: React.ReactElement[]; full?: string }): JSX.Element {
   const ref = React.useRef<HTMLDivElement>(null);
   const scroll = (dir: number) => () => {
     const el = ref.current;
@@ -149,11 +149,11 @@ function ImageCarousel({ imgs, full }: { imgs: React.ReactElement[]; full: strin
 
 /** Подряд идущие <img> в узлах inline() сворачиваются в карусель (≥2 шт.) —
  *  лента с крупными фото (28vh) и горизонтальным скроллом. */
-function groupImages(nodes: React.ReactNode[], full: string): React.ReactNode[] {
+function groupImages(nodes: React.ReactNode[]): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   let run: React.ReactElement[] = [];
   const flush = () => {
-    if (run.length >= 2) out.push(<ImageCarousel key={`car${out.length}`} imgs={run} full={full} />);
+    if (run.length >= 2) out.push(<ImageCarousel key={`car${out.length}`} imgs={run} />);
     else out.push(...run);
     run = [];
   };
@@ -504,7 +504,7 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
     }
     pushText(escapeInline(part));
   }
-  return groupImages(nodes, full);
+  return groupImages(nodes);
 }
 
 function inlineToText(s: string): string {
@@ -544,12 +544,7 @@ const CALLOUT_OPEN_RE = /^:::\s*([a-zA-Z-]+)\s*$/;
 function splitBlocks(src: string): Block[] {
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
-  let i = 0;
-  const flush = (b: Block) => {
-    if (b.text !== undefined) blocks.push(b);
-    else if (b.items?.length) blocks.push(b);
-    else if (b.rows?.length && b.head) blocks.push(b);
-  };
+  let i: number;
   let para: string[] = [];
   let ul: string[] | null = null;
   let ol: string[] | null = null;

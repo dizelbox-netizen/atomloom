@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time as _time
 import uuid
@@ -63,11 +64,20 @@ def _record_success(provider: str, model: str) -> None:
         _CB_STATE.pop(_key(provider, model), None)
 
 
-def _record_failure(provider: str, model: str) -> None:
+_AUTH_ERROR_RE = re.compile(r"HTTP (401|403)\b|not logged in|unauthorized|"
+                            r"token has expired|invalid api key|bad key", re.I)
+
+
+def _record_failure(provider: str, model: str, error: str = "") -> None:
     with _CB_LOCK:
         item = _CB_STATE.setdefault(_key(provider, model), {"failures": 0, "until": 0.0})
         item["failures"] = int(item.get("failures") or 0) + 1
-        if item["failures"] >= _CB_FAILURES:
+        # 401/403/протухший токен — провайдер недоступен ЦЕЛИКОМ: второй
+        # звонок в него в том же цикле fallback бессмыслен, открываем сразу
+        if _AUTH_ERROR_RE.search(error):
+            item["failures"] = max(item["failures"], _CB_FAILURES)
+            item["until"] = _time.time() + _CB_COOLDOWN_S
+        elif item["failures"] >= _CB_FAILURES:
             item["until"] = _time.time() + _CB_COOLDOWN_S
 
 
@@ -95,7 +105,15 @@ def llm_metrics(limit: int = 100) -> dict:
     rows: list[dict] = []
     if _metrics_path().exists():
         try:
-            for line in _metrics_path().read_text(encoding="utf-8").splitlines()[-limit:]:
+            # читаем только хвост файла (metrics.jsonl растёт бесконечно;
+            # целое чтение на каждый /api/health — лишний IO, фикс 23.10)
+            with _metrics_path().open("rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                window = min(size, 512 * 1024)
+                f.seek(size - window)
+                tail = f.read().decode("utf-8", errors="replace").splitlines()
+            for line in tail[-limit:]:
                 try:
                     rows.append(json.loads(line))
                 except json.JSONDecodeError:
@@ -175,7 +193,7 @@ def chat(model: str, messages: list[dict], *,
                 usage=resp.usage)
         return resp
     except Exception as e:
-        _record_failure(provider, model_key)
+        _record_failure(provider, model_key, error=str(e))
         _metric(provider, model_key, ok=False,
                 duration_ms=int((_time.monotonic() - started) * 1000), error=str(e))
         raise
@@ -285,7 +303,8 @@ def _openai_style(base_url: str, api_key: str | None, model: str,
     if temperature is not None:
         payload["temperature"] = temperature
     data = _http_json("POST", base_url.rstrip("/") + "/chat/completions",
-                      headers=headers, json_body=payload, timeout=120,
+                      headers=headers, json_body=payload,
+                      timeout=config.LLM_HTTP_TIMEOUT_S,
                       verify=True if verify is None else verify)
     msg = ((data.get("choices") or [{}])[0].get("message") or {})
     resp = LLMResponse(text=msg.get("content") or "", usage=data.get("usage"))
@@ -331,7 +350,8 @@ def _anthropic(model: str, messages: list[dict], *, system=None, tools=None,
     if temperature is not None:
         payload["temperature"] = temperature
     data = _http_json("POST", config.LLM_ANTHROPIC_BASE_URL.rstrip("/") + "/messages",
-                      headers=headers, json_body=payload, timeout=120)
+                      headers=headers, json_body=payload,
+                      timeout=config.LLM_HTTP_TIMEOUT_S)
     resp = LLMResponse(usage=data.get("usage"))
     for block in data.get("content") or []:
         if block.get("type") == "text":

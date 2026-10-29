@@ -47,7 +47,7 @@ export default function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-4xl max-h-[90vh] overflow-auto rounded-2xl bg-surface border border-edge shadow-2xl">
+      <div className="modal-root w-full max-w-4xl max-h-[90vh] overflow-auto overflow-x-hidden rounded-2xl bg-surface border border-edge shadow-2xl">
         <div className="sticky top-0 bg-surface/95 backdrop-blur border-b border-edge p-4 flex items-center justify-between">
           <h2 className="text-lg font-semibold">🩺 Диагностика</h2>
           <button onClick={onClose} className="px-3 py-1 rounded-lg bg-panel-2 border border-edge text-sm hover:bg-panel-2/80">

@@ -313,6 +313,38 @@ func (c *Controller) SetRejectPL(ticker string, pl float64) {
 	}
 }
 
+// ResistAbove — ближайший уровень сопротивления ВЫШЕ цены из плана сессии
+// (вчерашний хай prevHigh, узлы объёма, prevVWAP; T320, 29.10.2026: гейт
+// «дистанция до сопротивления» обходных входов). 0 — плана нет («вне плана»)
+// или уровней выше цены нет (цена уже выше всех уровней — сопротивления нет).
+func (c *Controller) ResistAbove(ticker string, price float64) float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pl := c.plans[ticker]
+	if pl == nil || pl.Mode == "вне плана" {
+		return 0
+	}
+	best := 0.0
+	for _, lv := range pl.Levels {
+		if lv.Price > price && (best == 0 || lv.Price < best) {
+			best = lv.Price
+		}
+	}
+	return best
+}
+
+// PlanATR — ATR предыдущего дня из плана сессии (для гейта «дистанция до
+// сопротивления» в ATR, T320). 0 — плана нет или ATR не посчитан.
+func (c *Controller) PlanATR(ticker string) float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pl := c.plans[ticker]
+	if pl == nil || pl.Mode == "вне плана" {
+		return 0
+	}
+	return pl.DayAgg.ATR
+}
+
 // OnEntry — учёт разрешённого входа (бюджет дня, статистика ветки).
 func (c *Controller) OnEntry(ticker string, br *Branch) {
 	c.mu.Lock()

@@ -110,7 +110,9 @@ def _mcp_view() -> dict:
 
 def _notify_view() -> dict:
     """Каналы уведомлений/управления (T040): секреты не отдаём, только has_*."""
-    n = read_settings().get("notify") or {}
+    data = read_settings()
+    n = data.get("notify") or {}
+    em_cfg = data.get("email") or {}
     tg = n.get("telegram") or {}
     em = n.get("email") or {}
     return {
@@ -131,6 +133,8 @@ def _notify_view() -> dict:
             "has_smtp_pass": bool(em.get("smtp_pass")),
             "allow_from": em.get("allow_from") or "",
             "poll_s": em.get("poll_s") or 120,
+            "task_result_recipients": em_cfg.get("task_result_recipients") or em.get("task_result_recipients") or "",
+            "recipients": em_cfg.get("recipients") or em.get("recipients") or "",
         },
     }
 
@@ -281,6 +285,7 @@ async def set_notify(payload: dict) -> dict:
     Секреты пишутся только если переданы непустыми; пустая строка очищает."""
     data = read_settings()
     n = data.setdefault("notify", {})
+    em_cfg = data.setdefault("email", {})
     if "telegram" in payload:
         tg = n.setdefault("telegram", {})
         t = payload["telegram"] or {}
@@ -301,13 +306,24 @@ async def set_notify(payload: dict) -> dict:
             if k in e:
                 em[k] = bool(e[k])
         for k in ("imap_host", "imap_port", "imap_user", "smtp_host", "smtp_port",
-                  "smtp_user", "allow_from", "to", "poll_s"):
+                  "smtp_user", "allow_from", "to", "poll_s",
+                  "task_result_recipients", "result_recipients", "recipients"):
             if k in e:
-                v = str(e[k] or "").strip()
-                if v:
-                    em[k] = v
+                v = str(e[k] or "")
+                # для адресов/списков не тримим жестко — позволяем пробелы как разделители
+                if k in ("task_result_recipients", "result_recipients", "recipients", "to"):
+                    if v.strip():
+                        em[k] = v.strip()
+                        em_cfg[k] = v.strip()
+                    else:
+                        em.pop(k, None)
+                        em_cfg.pop(k, None)
                 else:
-                    em.pop(k, None)
+                    v2 = v.strip()
+                    if v2:
+                        em[k] = v2
+                    else:
+                        em.pop(k, None)
         for k in ("imap_pass", "smtp_pass"):
             if k in e:
                 v = str(e[k] or "").strip()
@@ -333,7 +349,12 @@ async def test_notify(payload: dict) -> dict:
             return {"ok": True}
         if channel == "email":
             if not notify._em_cfg():
-                raise ValueError("email не настроен (нужны imap_*/smtp_*)")
+                # подсказка вместо криптичной ошибки (T002 24.10): старая форма
+                # не нужна — ящик заводится кнопкой «добавить» в разделе «Email»
+                raise ValueError(
+                    "email не настроен — добавьте ящик в разделе «Email» этой же "
+                    "страницы (кнопка «добавить», пароль приложения); тест "
+                    "старой формы тут не нужен")
             await notify.email_send("Ассистент: тест уведомлений", text)
             return {"ok": True}
         raise HTTPException(400, "channel: telegram|email")

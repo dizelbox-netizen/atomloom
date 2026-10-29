@@ -42,9 +42,42 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
   exit 0
 fi
 
+# --- окно дежурства ---------------------------------------------------------
+# Владелец 25.10: дежурство работает только в РЕАЛЬНОМ окне дежурства —
+# state/skills/дежурство-oms-duty/duty-schedule.json (start = дата запуска,
+# duration_min = длительность). Вне окна вотч НЕ читает чатзон: ни sync, ни
+# prepare, ни уведомления/переоткрытие задачи. Пустой/кривой конфиг = дежурства нет.
+duty_active() {
+  local CFG="$SKILL/duty-schedule.json"
+  [ -f "$CFG" ] || return 1
+  node - "$CFG" <<'EOF'
+const fs = require('fs');
+try {
+  const c = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+  if (!c.start) process.exit(1);
+  const from = new Date(c.start).getTime();
+  const to = from + (Number(c.duration_min) || 600) * 60000;
+  const now = Date.now();
+  process.exit(!Number.isNaN(from) && now >= from && now < to ? 0 : 1);
+} catch { process.exit(1); }
+EOF
+}
+
 # --- один проход -----------------------------------------------------------
 tick() {
+  # Окно дежурства: вне окна — ничего не делаем. Лог только на переходе
+  # (иначе при интервале 30 с лог растёт на сотни строк в день).
   mkdir -p /tmp/claude
+  local WSTATE=/tmp/claude/duty-watch-window.state
+  if duty_active; then
+    [ "$(cat "$WSTATE" 2>/dev/null || echo off)" = "off" ] && log "окно дежурства ОТКРЫТО — слежу за чатзоном"
+    echo on > "$WSTATE"
+  else
+    [ "$(cat "$WSTATE" 2>/dev/null || echo on)" = "on" ] && log "вне окна дежурства (duty-schedule.json start=null) — чатзон НЕ читаю"
+    echo off > "$WSTATE"
+    return 0
+  fi
+
   # 1) sync: свежие треды → threads.json (ошибки токена — просто лог)
   if ! node "$SKILL/scripts/duty.mjs" sync >> "$LOG" 2>&1; then
     log "tick: sync завершился ошибкой (возможно, протух токен chatzone — нужен reauth.mjs)"

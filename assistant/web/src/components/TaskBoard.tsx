@@ -38,11 +38,11 @@ export default function TaskBoard({
   const markViewed = (t: Task) =>
     setViewed((v) => ({ ...v, [t.id]: viewKey(t) }));
   const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
-  /** «Актуальное» окно: задачи не старше одних суток. Архив не актуален. */
+  /** «Актуальное» окно: обновлено не старше одних суток. Архив не актуален. */
   const FRESH_MS = 24 * 60 * 60 * 1000;
   const isFresh = (t: Task) => {
     if (t.status === "archived") return false;
-    const ts = t.created ? Date.parse(t.created) : NaN;
+    const ts = Date.parse(t.updated || t.created || "");
     return Number.isFinite(ts) && Date.now() - ts <= FRESH_MS;
   };
   const visibleAll = useMemo(() => {

@@ -163,6 +163,55 @@ func TestRecorderRestartSeedFromDisk(t *testing.T) {
 	}
 }
 
+// TestRecorderReopenNewDaySeedFromPrevDay — переоткрытие записи на НОВЫЙ день в
+// долгоживущем процессе (ReopenDay после CloseDay в 23:10): сегодняшний каталог raw ещё
+// ПУСТ, а скользящее окно цикла сбора содержит хвост ВЧЕРАШНЕЙ сессии (~31.5 ч).
+// Сид r.last должен собираться не только с сегодняшних файлов (их нет), но и с
+// предыдущих дней — иначе хвост вчерашней сессии задублился бы в вчерашних файлах.
+func TestRecorderReopenNewDaySeedFromPrevDay(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	now := time.Now().In(mskZone)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, mskZone)
+	yesterday := today.AddDate(0, 0, -1)
+
+	r := NewDataRecorder(cfg, nil)
+	if err := r.startRecording(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	// Вчерашняя сессия: три бара, запись закрывается (как CloseDay после 23:10).
+	r.recordBar(mkBar(yesterday, 100))
+	r.recordBar(mkBar(yesterday.Add(5*time.Minute), 101))
+	r.recordBar(mkBar(yesterday.Add(10*time.Minute), 102))
+	r.endRecording()
+
+	// Переоткрытие на новый день (после полуночи): окно цикла приходит ЦЕЛИКОМ —
+	// повтор вчерашней сессии + один реально новый бар сегодняшнего дня.
+	if err := r.startRecording(); err != nil {
+		t.Fatalf("переоткрытие: %v", err)
+	}
+	r.recordBar(mkBar(yesterday, 100))
+	r.recordBar(mkBar(yesterday.Add(5*time.Minute), 101))
+	r.recordBar(mkBar(yesterday.Add(10*time.Minute), 102))
+	r.recordBar(mkBar(today, 200)) // первый бар нового дня
+	r.endRecording()
+
+	for _, tc := range []struct {
+		day  time.Time
+		want int
+	}{{yesterday, 3}, {today, 1}} {
+		b, err := os.ReadFile(r.dayPath(tc.day, "SBER"))
+		if err != nil {
+			t.Fatalf("файл дня %s не найден: %v", tc.day.Format("2006-01-02"), err)
+		}
+		lines := strings.Count(strings.TrimSpace(string(b)), "\n") + 1
+		if lines != tc.want {
+			t.Errorf("день %s: %d строк, ожидалось %d (хвост вчерашней сессии не должен дублироваться при переоткрытии дня)\n%s",
+				tc.day.Format("2006-01-02"), lines, tc.want, string(b))
+		}
+	}
+}
+
 // TestTrimWindowByCalendarDate — trimWindow режет окно по КАЛЕНДАРНОЙ дате, а не по
 // числу месяца: старый бар с тем же «числом», что у сегодня (напр. «8-е» числа прошлых
 // месяцев при today=8 октября), не должен удерживаться сверх окна.

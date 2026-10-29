@@ -229,3 +229,25 @@ def test_queue_sweep_ignores_fresh_ghost(prep):
     touched = queue_service.sweep()
     assert t["id"] not in touched
     assert store.read_task(t["id"])["status"] == "in_progress"
+
+
+def test_agent_fail_cooldown_skips_recently_failed(prep, monkeypatch):
+    """Анти-дребезг: агент, вернувший задачу open, не получает её снова
+    AGENT_FAIL_COOLDOWN_S секунд — задачу возьмёт другой агент (T004)."""
+    from server import queue_service
+    
+    t = store.create_task(text="задача с cooldown")
+    leases.claim(t["id"], "opencode")
+    queue_service.append_history(t["id"], from_status="open",
+                                 to_status="in_progress", actor="opencode",
+                                 reason="claim")
+    # release open фиксирует неудачу (как роут /release)
+    fails = dict(store.read_task(t["id"]).get("agent_fail_at") or {})
+    fails["opencode"] = store.now_iso()
+    store.update_task(t["id"], status="open", released_open_at=store.now_iso(),
+                      agent_fail_at=fails)
+    leases.release(t["id"], "opencode")
+    # opencode задачу больше не отдают, claude — берёт
+    assert queue_service.next_for("opencode", {"bash", "web"}) is None
+    got = queue_service.next_for("claude", {"bash", "web"})
+    assert got and got["id"] == t["id"]

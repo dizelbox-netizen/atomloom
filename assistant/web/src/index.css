@@ -88,3 +88,49 @@ body {
 @keyframes mic-dot-blink {
   to { visibility: hidden; }
 }
+
+/* T237 24.10: поля в модальных окнах не должны выезжать за пределы окна
+   (длинные значения/тексты растягивали окна — появился горизонтальный скролл) */
+textarea,
+input,
+select {
+  min-width: 0;
+  max-width: 100%;
+}
+textarea {
+  overflow-x: hidden;
+  white-space: pre-wrap;
+}
+
+/* T237 ( Safari): жёсткая гарантия, что внутри всплывающих окон ничего
+   не выезжает — таблицы фиксированной раскладки, любые длинные слова
+   переносятся, поля не шире контейнера */
+.modal-root {
+  overflow-x: clip;
+}
+.modal-root input,
+.modal-root textarea,
+.modal-root select {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+.modal-root table {
+  table-layout: fixed;
+  width: 100%;
+}
+.modal-root td,
+.modal-root th,
+.modal-root pre,
+.modal-root code,
+.modal-root p,
+.modal-root span,
+.modal-root div {
+  overflow-wrap: anywhere;
+}
+
+/* T239: корень причины — grid/flex-элементы с min-width:auto не сжимаются,
+   их min-content (длинная строка опыта) растягивал модалку. Запретить всем
+   элементам внутри окна иметь минимальную ширину: */
+.modal-root * {
+  min-width: 0 !important;
+}

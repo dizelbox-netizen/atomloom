@@ -34,11 +34,14 @@ export const listTasks = (params?: { status?: string; tag?: string; q?: string }
 };
 
 export const getTask = (id: string) => api<Task>(`/api/tasks/${id}`);
+export const getTaskLog = (id: string) =>
+  api<{ id: string; log: string }>(`/api/tasks/${id}/log`);
 
 export const createTask = (payload: {
   text: string;
   attachments?: string[];
   source?: string;
+  email_result?: boolean;
   schedule?: string;
   interval_s?: number;
   kind?: string;
@@ -76,6 +79,8 @@ export type SkillDoc = {
   until?: string;
   /** интервал обновления фонового процесса (минут) */
   update_interval_min?: number;
+  /** после done экземпляра результат уходит письмом (T237) */
+  email_result?: boolean;
   created?: string;
   importance?: string;
   priority?: number;
@@ -343,6 +348,8 @@ export type NotifySettings = {
     imap_host: string; imap_port: string; imap_user: string; has_pass: boolean;
     smtp_host: string; smtp_port: string; smtp_user: string; has_smtp_pass: boolean;
     allow_from: string; poll_s: number | string;
+    task_result_recipients?: string;
+    recipients?: string;
   };
 };
 
@@ -426,4 +433,61 @@ export const bridgeExec = (cmd: string, timeout_s = 120) =>
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ cmd, timeout_s }),
+  });
+
+// --- Email-аккаунты (T226, server/email.py, /api/email) ---
+export interface EmailAccount {
+  id: string;
+  label: string;
+  provider: "mailru" | "gmail" | "custom";
+  login: string;
+  imap_host: string;
+  imap_port: number;
+  smtp_host: string;
+  smtp_port: number;
+  collect: boolean;
+  send: boolean;
+}
+export interface EmailMsg {
+  uid: string;
+  from_name: string;
+  from_addr: string;
+  subject: string;
+  date: string;
+  seen: boolean;
+}
+export const getEmailAccounts = () =>
+  api<{ accounts: EmailAccount[] }>("/api/email/accounts");
+export const addEmailAccount = (p: {
+  label: string; provider: string; login: string; password: string;
+  imap_host?: string; imap_port?: number; smtp_host?: string; smtp_port?: number;
+  collect?: boolean; send?: boolean;
+}) =>
+  api<{ ok: boolean; account: EmailAccount }>("/api/email/accounts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(p),
+  });
+export const patchEmailAccount = (id: string, p: Record<string, unknown>) =>
+  api<{ ok: boolean; account: EmailAccount }>(`/api/email/accounts/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(p),
+  });
+export const deleteEmailAccount = (id: string) =>
+  api<{ ok: boolean }>(`/api/email/accounts/${id}`, { method: "DELETE" });
+export const checkEmailAccount = (id: string) =>
+  api<{ ok: boolean; imap: boolean; smtp: boolean; errors: string[] }>(
+    `/api/email/accounts/${id}/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+export const fetchEmailMessages = (id: string, limit = 10) =>
+  api<{ messages: EmailMsg[] }>(`/api/email/accounts/${id}/messages?limit=${limit}`);
+export const sendEmail = (id: string, p: { to: string; subject: string; body: string }) =>
+  api<{ ok: boolean; to: string }>(`/api/email/accounts/${id}/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(p),
   });

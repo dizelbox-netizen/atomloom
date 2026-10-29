@@ -63,6 +63,21 @@ func (e *Engine) proactiveCycle(quotes []Quote, candlesBy map[string][]moex.Cand
 		equity = e.deposit
 	}
 	pl.SetBudget(lossFrac, equity)
+	// Агрегаты предыдущих торговых дней (поручение 26.10.2026 — устранение
+	// «бумага вне плана дня» на всех не-пилотных входах): строятся из УЖЕ
+	// загруженной истории 5-м баров (candlesBy содержит ≥2 календарных дней —
+	// historyFrom даёт запас на выходные) один раз в день; без них контролёр
+	// фиксирует план «вне плана» и режет все не-пилотные входы (Feed получал
+	// aggs=nil, инцидент 26.10: 19 047 отказов за сессию).
+	if e.proactAggsDay != day {
+		aggs := make(map[string]map[string]proactive.DayAgg, len(quotes))
+		for _, q := range quotes {
+			if cs := candlesBy[q.Ticker]; len(cs) > 0 {
+				aggs[q.Ticker] = proactive.DayAggs(cs)
+			}
+		}
+		e.proactAggs, e.proactAggsDay = aggs, day
+	}
 	// Кормим ЗАВЕРШЁННЫЕ бары (Begin + шаг ≤ now); дедупликация по времени бара —
 	// циклы идут чаще бара ТФ. После рестарта хвост дня докармливается заново.
 	stepD := time.Duration(step) * time.Minute
@@ -78,7 +93,7 @@ func (e *Engine) proactiveCycle(quotes []Quote, candlesBy map[string][]moex.Cand
 			if fed, ok := e.proactFed[q.Ticker]; ok && !c.Begin.After(fed) {
 				continue
 			}
-			pl.Feed(q.Ticker, day, c.Begin.Add(stepD), c.Close, float64(c.Volume), nil)
+			pl.Feed(q.Ticker, day, c.Begin.Add(stepD), c.Close, float64(c.Volume), e.proactAggs[q.Ticker])
 			e.proactFed[q.Ticker] = c.Begin
 		}
 	}

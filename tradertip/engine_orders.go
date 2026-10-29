@@ -1597,13 +1597,6 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		ent.OrderID = o.ID
 		st = mapStatus(o.Status)
 	}
-	// Вход (покупка или открытие шорта), который сразу исполнился, запоминается
-	// для cooldown между сделками.
-	if st == statusFilled && (a.IsBuy || a.Short) {
-		e.mu.Lock()
-		e.lastTrade[a.Ticker] = time.Now()
-		e.mu.Unlock()
-	}
 	// Фактическое исполнение — обновляем средневзвешенную позицию для расчёта P/L.
 	// При закрытии позиции здесь формируется сделка и пишется в хранилище.
 	filledShares := 0
@@ -1617,6 +1610,15 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		}
 	}
 	if filledShares > 0 {
+		// Филл при размещении (24.10.2026, PHOR): если объём исполнен ПОЛНОСТЬЮ уже
+		// в ответе брокера (рыночные заявки в песочнице возвращают Working с полным
+		// FilledShares), статус для pending и журнала должен быть «исполнена», а не
+		// сырой статус брокера. Иначе запись журнала навсегда остаётся «в работе»
+		// (PHOR 22.10 15:25: fillPrice и комиссия записаны, статус не обновлён) —
+		// FIFO-отчёты, фильтрующие по «исполнена», занижают результат дня.
+		if filledShares >= a.Shares {
+			st = statusFilled
+		}
 		fillPrice := o.Price
 		if fillPrice <= 0 {
 			fillPrice = a.Price
@@ -1644,6 +1646,15 @@ func (e *Engine) place(ctx context.Context, a Action, ref *PendingOrder) error {
 		}
 	} else {
 		e.record(a, ref, st, brokerID, "")
+	}
+	// Вход (покупка или открытие шорта), который сразу исполнился, запоминается
+	// для cooldown между сделками. Проверка ПОСЛЕ коррекции статуса филлом:
+	// рыночная заявка с полным FilledShares и сырым статусом Working — это
+	// исполненный вход, cooldown должен сработать немедленно.
+	if st == statusFilled && (a.IsBuy || a.Short) {
+		e.mu.Lock()
+		e.lastTrade[a.Ticker] = time.Now()
+		e.mu.Unlock()
 	}
 	log.Printf("[engine] %s %s %d шт → %s (заявка %s)", arrow(a.IsBuy), a.Ticker, a.Shares, st, brokerID)
 	ent.Status = st

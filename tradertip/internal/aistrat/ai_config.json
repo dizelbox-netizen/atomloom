@@ -36,7 +36,8 @@
     "subsample": 0.9,
     "forecast_retrain_days": 180,
     "catch_up_on_start": true,
-    "catch_up_window_days": 90
+    "catch_up_window_days": 90,
+    "decision_margin": 0.1
   },
   "storage": {
     "format": "file",

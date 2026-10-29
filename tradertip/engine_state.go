@@ -7,8 +7,11 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	"sort"
 	"time"
+
+	"tradertip/internal/broker"
 )
 
 func (e *Engine) RestoreState() {
@@ -22,6 +25,27 @@ func (e *Engine) RestoreState() {
 	}
 	if st == nil {
 		return
+	}
+	// Автосверка ledger с журналом сделок (24.10.2026, фантом FESH): позиция,
+	// за которой в журнале стоит ПОЛНАЯ исполненная продажа ПОЗЖЕ последней
+	// исполненной покупки от этой позиции (или покупки от неё нет вовсе при
+	// расходящейся средней), закрыта — запись ledger это фантом. Раньше фантом
+	// жил в engine_state.json неделями: движок считал, что держит FESH 9 шт
+	// (проданы 21.10 22:02), с трейлинг-стопом 72.04 — риск двойного учёта
+	// после рестарта. Брокерский reconcile всё равно выравнивает факты, но
+	// баннер и чистая запись — честнее. Проверяем до восстановления карт
+	// (стопы/пики восстанавливаются только при lp.qty != 0 и уберутся сами).
+	if e.jn != nil {
+		phantoms := phantomLedgerTickers(st, e.jn.Snapshot())
+		for _, tk := range phantoms {
+			log.Printf("[engine] автосверка: фантомная позиция %s снята — в журнале исполненная продажа закрывает её, а покупки от этой позиции нет (рассинхрон state/журнал)", tk)
+			delete(st.Ledger, tk)
+			delete(st.Stops, tk)
+			delete(st.ShortStops, tk)
+			delete(st.EntryStops, tk)
+			delete(st.WinPeak, tk)
+			delete(st.ProactPeak, tk)
+		}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -288,6 +312,70 @@ func copyFMap(m map[string]float64) map[string]float64 {
 		out[k] = v
 	}
 	return out
+}
+
+// phantomLedgerTickers — тикеры из state-леджера, закрытые по журналу: ЛОНГ,
+// за которым в журнале стоит исполненная продажа объёмом ≥ позиции ПОЗЖЕ
+// последней исполненной покупки (либо покупок от этой позиции нет вовсе —
+// средняя расходится со всеми покупками журнала). Журнал — источник фактов
+// об исполнении: полная продажа после покупки закрывает позицию, и оставшаяся
+// в engine_state.json запись — фантом (кейс FESH 9 шт @ 58.77 при проданных
+// 21.10 9 шт; средняя 58.77 не совпадает ни с одной журнальной покупкой).
+// Шорты не проверяем: для них закрывающая покупка неотличима от докупки лонга
+// по журналу, а шорт-позиции рестартуют редко и выравниваются reconcile.
+func phantomLedgerTickers(st *engineStateJSON, entries []broker.Entry) []string {
+	var out []string
+	for tk, lp := range st.Ledger {
+		if lp.Qty <= 0 {
+			continue // только лонги; шорты — на совести брокерского reconcile
+		}
+		var lastBuy, lastSell broker.Entry
+		for _, en := range entries {
+			if en.Ticker != tk || en.Status != statusFilled {
+				continue
+			}
+			if en.IsBuy {
+				// Покупка «от этой позиции»: цена совпадает со средней в допуске
+				// (зеркало допуска reconcileEntryTimeLocked). Копеечные ошибки
+				// округления гасим порогом 5%.
+				if lp.Avg > 0 && en.Price > 0 && math.Abs(en.Price-lp.Avg)/lp.Avg > 0.05 {
+					continue
+				}
+				if lastBuy.Time.Before(en.Time) {
+					lastBuy = en
+				}
+			} else if en.Shares >= lp.Qty && lastSell.Time.Before(en.Time) {
+				lastSell = en
+			}
+		}
+		if lastSell.Time.IsZero() {
+			continue
+		}
+		if lastBuy.Time.IsZero() || lastSell.Time.After(lastBuy.Time) {
+			out = append(out, tk)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// busyTrading — есть ли у движка «живая» работа: открытая позиция или
+// заявка в работе. Используется ночным пропуском холостых циклов (runTrade):
+// без позиций и заявок при закрытой бирже полный Cycle бессмысленен.
+func (e *Engine) busyTrading() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, lp := range e.ledger {
+		if lp != nil && lp.qty != 0 {
+			return true
+		}
+	}
+	for _, p := range e.pending {
+		if p != nil && (p.Status == statusWorking || p.Status == statusPartial) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetModel подключает самообучаемый анализатор (nil — выключен).

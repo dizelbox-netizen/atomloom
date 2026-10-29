@@ -8,7 +8,7 @@ export function capFirst(s: string): string {
 /** «ключ: значение» в начале фразы (для итогов агентов); время вида «13:02»
  *  ключом не считается. */
 function asKeyed(s: string): RegExpMatchArray | null {
-  const m = s.match(/^([A-Za-zА-ЯЁа-я0-9 _\/.-]{1,40}):\s*(.+)$/);
+  const m = s.match(/^([A-Za-zА-ЯЁа-я0-9 _/.-]{1,40}):\s*(.+)$/);
   if (!m) return null;
   if (/[0-9]$/.test(m[1]) && /^[0-9]/.test(m[2])) return null; // «Уточнение 13:02»
   return m;
@@ -166,7 +166,7 @@ export function mskWallKey(hms: string): number {
 /** Грубое разбиение на фразы: конец предложения, «;» и «·»-перечисления. */
 function flatSplit(s: string): string[] {
   return s
-    .split(/(?<=[.!?…])\s+(?=[«"(\[]?[А-ЯЁA-Z0-9•·*→])/)
+    .split(/(?<=[.!?…])\s+(?=[«"([]?[А-ЯЁA-Z0-9•·*→])/)
     .flatMap((p) => p.split(/\s+[·•‣]\s+|\s*;\s+/))
     .map((p) => p.trim())
     .filter((p) => p.length > 0);

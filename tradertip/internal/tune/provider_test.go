@@ -128,27 +128,28 @@ func TestBanditBoundsAndForbidden(t *testing.T) {
 		if st.Forbidden {
 			break
 		}
-		if step > 20 {
-			t.Fatalf("лестница не дошла до запрета за 20 шагов: %+v", st)
+		if step > 30 {
+			t.Fatalf("лестница не дошла до запрета за 30 шагов: %+v", st)
 		}
 	}
 	th := p.Active(ctx)
 	if !th.Forbidden {
 		t.Fatal("запрещённая ячейка должна блокировать вход")
 	}
-	if th.MinScoreAdd != MaxMinScoreAdd || th.RVOLAdd != MaxRVOLAdd || th.TurnMult != MaxTurnMult {
-		t.Fatalf("к моменту запрета все пороги должны быть на максимуме, got %+v", th)
+	if th.MinScoreAdd != HardMinScoreAdd || th.RVOLAdd != HardRVOLAdd || th.TurnMult != MaxTurnMult {
+		t.Fatalf("к моменту запрета все пороги должны быть на «жёстком» максимуме, got %+v", th)
 	}
 	// Дно лестницы: дальнейшие плохие сделки не ломают границ — ЭТОТ контекст
-	// остаётся на дне (запрет + максимум порогов). Версия профиля при этом может
-	// расти: на усиленном темпе продолжают учиться другие состояния иерархии
-	// (ликвидность/волатильность), делящие те же сделки, — их лестницы не на дне.
+	// остаётся на дне (запрет + жёсткий максимум порогов). Версия профиля при
+	// этом может расти: на усиленном темпе продолжают учиться другие состояния
+	// иерархии (ликвидность/волатильность), делящие те же сделки, — их лестницы
+	// не на дне.
 	for i := 0; i < MinTradesObs; i++ {
 		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(time.Duration(step+10)*73*time.Hour))
 	}
-	if th := p.Active(ctx); !th.Forbidden || th.MinScoreAdd != MaxMinScoreAdd ||
-		th.RVOLAdd != MaxRVOLAdd || th.TurnMult != MaxTurnMult {
-		t.Fatalf("на дне лестницы Active должен остаться на максимуме, got %+v", th)
+	if th := p.Active(ctx); !th.Forbidden || th.MinScoreAdd != HardMinScoreAdd ||
+		th.RVOLAdd != HardRVOLAdd || th.TurnMult != MaxTurnMult {
+		t.Fatalf("на дне лестницы Active должен остаться на жёстком максимуме, got %+v", th)
 	}
 }
 
@@ -331,21 +332,49 @@ func TestGateLadderTightenRelax(t *testing.T) {
 	if st.ExtraSteps != 3 || st.Gates.CompositeGateSub != 0.05 || st.Gates.ConflictSub != 0.05 || st.Gates.EntriesDaySub != 5 {
 		t.Fatalf("добавки гейтов неверны: %+v", st.Gates)
 	}
-	// Дальше — запрет ячейки (дно лестницы).
-	if param, _, _, ok := p.tighten(st); !ok || param != "запрет входа" {
-		t.Fatalf("после гейтов должен идти запрет ячейки, got %q ok=%v", param, ok)
+	// Дальше — «жёсткие» ступени порогов (T285, 27.10.2026): +2 min-score и
+	// +1 rvol сверх мягкого капа, и только потом запрет ячейки (дно лестницы).
+	if param, _, _, ok := p.tighten(st); !ok || param != "min-score-add (жёсткая)" {
+		t.Fatalf("после гейтов должна идти жёсткая ступень min-score, got %q ok=%v", param, ok)
 	}
-	// Ослабление в обратном порядке: запрет → entries-day → conflict → composite-gate → база.
-	for i := 0; i < 4; i++ {
+	if param, _, _, ok := p.tighten(st); !ok || param != "min-score-add (жёсткая)" {
+		t.Fatalf("вторая жёсткая ступень min-score не применилась, got %q ok=%v", param, ok)
+	}
+	if st.MinScoreSteps != 8 {
+		t.Fatalf("жёсткий мин-скор должен быть 8 ступеней (0.40), got %d", st.MinScoreSteps)
+	}
+	if param, _, _, ok := p.tighten(st); !ok || param != "rvol-add (жёсткая)" {
+		t.Fatalf("после жёсткого min-score должна идти жёсткая ступень rvol, got %q ok=%v", param, ok)
+	}
+	if st.RVOLSteps != 6 {
+		t.Fatalf("жёсткий rvol должен быть 6 ступеней (0.60), got %d", st.RVOLSteps)
+	}
+	if param, _, _, ok := p.tighten(st); !ok || param != "запрет входа" {
+		t.Fatalf("после жёстких ступеней должен идти запрет ячейки, got %q ok=%v", param, ok)
+	}
+	// Ослабление в обратном порядке: запрет → жёсткий rvol → жёсткий min-score
+	// (×2) → entries-day → conflict → composite-gate.
+	if _, _, _, ok := p.relax(st); !ok {
+		t.Fatal("снятие запрета не сработало")
+	}
+	if st.Forbidden {
+		t.Fatal("запрет должен сняться первым")
+	}
+	for i := 0; i < 3; i++ {
 		if _, _, _, ok := p.relax(st); !ok {
-			t.Fatalf("ослабление шага %d не сработало", i)
+			t.Fatalf("ослабление жёсткой ступени %d не сработало", i)
+		}
+	}
+	if st.MinScoreSteps != 6 || st.RVOLSteps != 5 {
+		t.Fatalf("жёсткие ступени не разматываются: %+v", st)
+	}
+	for i := 0; i < 3; i++ {
+		if _, _, _, ok := p.relax(st); !ok {
+			t.Fatalf("ослабление гейта %d не сработало", i)
 		}
 	}
 	if st.ExtraSteps != 0 || st.Gates.CompositeGateSub != 0 || st.Gates.ConflictSub != 0 || st.Gates.EntriesDaySub != 0 {
 		t.Fatalf("ослабление не вернуло нули: %+v", st.Gates)
-	}
-	if st.Forbidden {
-		t.Fatal("запрет должен сняться первым")
 	}
 }
 

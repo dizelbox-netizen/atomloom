@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getTask, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, togglePlan, uploadFiles } from "../api";
+import { getTask, getTaskLog, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, togglePlan, uploadFiles } from "../api";
 import type { PlanItem, Task, WsEvent } from "../types";
 import { STATUS_LABEL } from "../types";
 import Markdown, { InlineLog } from "./Markdown";
@@ -218,8 +218,27 @@ export default function TaskDetailPanel({
     setTask(null);
     setLog([]);
     getTask(taskId).then(applyTask).catch(() => {});
-    const ws = new WebSocket(`ws://${location.host}/ws/tasks`);
-    ws.onmessage = (ev) => {
+    // история шагов задачи грузится отдельным запросом: карточка задачи больше
+    // не содержит лог (read_task не читает логи — см. фикс 23.10)
+    getTaskLog(taskId)
+      .then(({ log }) => {
+        if (closed) return;
+        const text = (log ?? "").trim();
+        if (!text || logRef.current.length > 0) return; // живые шаги уже пришли
+        const list = text.split("\n").map((l) => ({ t: "", ms: 0, line: l }));
+        logRef.current = list;
+        setLog(list);
+      })
+      .catch(() => {});
+    // баг T228 24.10: открытая задача «не обновляется как будто старая».
+    // Причины: 1) WS умирал (рестарт сервера/сон ноутбука) и не
+    // переподключался — панель молчала до переключения задач; 2) не было
+    // страховочного опроса. Теперь: авто-реконнект с бэкоффом + перечитывание
+    // задачи при обрыве + мягкий опрос раз в 10 с.
+    let ws: WebSocket | null = null;
+    let retry = 0;
+    let reconnectTimer: number | undefined;
+    const onMsg = (ev: MessageEvent) => {
       if (closed) return;
       const e = JSON.parse(ev.data) as WsEvent;
       if (e.type === "agent:step" && e.task_id === taskId) {
@@ -238,9 +257,33 @@ export default function TaskDetailPanel({
         else getTask(taskId).then(applyTask).catch(() => {});
       }
     };
+    const connect = () => {
+      if (closed) return;
+      try {
+        ws = new WebSocket(`ws://${location.host}/ws/tasks`);
+        ws.onmessage = onMsg;
+        ws.onclose = () => {
+          if (closed) return;
+          retry += 1;
+          // при обрыве сразу перечитываем — могли пропустить события
+          getTask(taskId).then(applyTask).catch(() => {});
+          reconnectTimer = window.setTimeout(connect, Math.min(15000, 1000 * retry));
+        };
+      } catch {
+        reconnectTimer = window.setTimeout(connect, 3000);
+      }
+    };
+    connect();
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        getTask(taskId).then(applyTask).catch(() => {});
+      }
+    }, 10000);
     return () => {
       closed = true;
-      ws.close();
+      window.clearTimeout(reconnectTimer);
+      window.clearInterval(pollTimer);
+      ws?.close();
     };
   }, [taskId, applyTask]);
 

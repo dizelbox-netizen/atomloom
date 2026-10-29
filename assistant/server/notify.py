@@ -60,8 +60,45 @@ def _tg_cfg() -> dict:
 
 def _em_cfg() -> dict:
     c = _cfg().get("email") or {}
-    return c if (c.get("enabled") and c.get("imap_host") and c.get("smtp_host")
-                 and c.get("imap_user") and c.get("smtp_user")) else {}
+    # Автовывод хостов из домена логина (T002 24.10: владелец заполнил юзера и
+    # пароль, но оставил hosts пустыми — не обязываем его знать imap.gmail.com)
+    login = (c.get("imap_user") or "").strip().lower()
+    dom = login.split("@")[-1] if "@" in login else ""
+    if not c.get("imap_host"):
+        if dom == "gmail.com" or dom == "googlemail.com":
+            c["imap_host"], c["smtp_host"] = "imap.gmail.com", "smtp.gmail.com"
+        elif dom in ("mail.ru", "inbox.ru", "bk.ru", "list.ru", "internet.ru"):
+            c["imap_host"], c["smtp_host"] = "imap.mail.ru", "smtp.mail.ru"
+        elif dom in ("yandex.ru", "ya.ru"):
+            c["imap_host"], c["smtp_host"] = "imap.yandex.ru", "smtp.yandex.ru"
+    if not c.get("smtp_user") and c.get("imap_user"):
+        c["smtp_user"] = c["imap_user"]
+    if c.get("enabled") and c.get("imap_host") and c.get("smtp_host") \
+            and c.get("imap_user") and c.get("smtp_user"):
+        return c
+    # Фолбэк (T002 24.10): старая форма Notify может быть пустой, а аккаунт
+    # заведён в новом разделе «Email» (email_accounts) — используем первый
+    # аккаунт с правом отправки, чтобы «тест» и email_send работали без
+    # дублирования настроек в двух местах.
+    try:
+        from server.email import _accounts
+        for a in _accounts():
+            if a.get("send") and a.get("imap_host") and a.get("smtp_host"):
+                return {
+                    "enabled": True,
+                    "imap_host": a["imap_host"], "imap_port": a.get("imap_port") or 993,
+                    "imap_user": a.get("login") or "", "imap_pass": a.get("password") or "",
+                    "smtp_host": a["smtp_host"], "smtp_port": a.get("smtp_port") or 465,
+                    "smtp_user": a.get("login") or "", "smtp_pass": a.get("password") or "",
+                    "from_addr": a.get("login") or "",
+                    "allow_from": c.get("allow_from") or "",
+                    "poll_s": c.get("poll_s") or 60,
+                    "recipients": c.get("recipients")
+                                  or c.get("task_result_recipients") or "",
+                }
+    except Exception:
+        pass
+    return {}
 
 
 # --- исходящие: telegram ------------------------------------------------------
@@ -88,13 +125,46 @@ async def tg_send(text: str) -> None:
 
 # --- исходящие: email ---------------------------------------------------------
 
+# Подпись автоматических писем (T243: владелец не должен гадать, «фейк» ли это).
+_EMAIL_FOOTER = """
+
+--
+Письмо отправлено автоматически личным ассистентом (этот ящик). Ответ на него
+с номером задачи в теме станет уточнением к задаче."""
+
+
+def _strip_html(text: str) -> str:
+    """Снять HTML-разметку уведомлений для текстового канала (<b>x</b> → x)."""
+    import re as _re
+    return _re.sub(r"</?[a-zA-Z][^>]*>", "", text or "")
+
+
 def _em_send_sync(c: dict, subject: str, body: str) -> None:
-    msg = MIMEText(body, "plain", "utf-8")
+    # T243 24.10: «фейковые письма». Две причины:
+    #   (1) в plain-text письме уходил HTML-код уведомлений (<b>…</b>) —
+    #       владелец видел сырую разметку и принимал письма за подделку;
+    #   (2) письмо без явной подписи источника не отличимо от спама с чужого
+    #       адреса. Фикс: теги снимаем, добавляем подпись-подписанта.
+    body = _strip_html(body)
+    msg = MIMEText(body + (_EMAIL_FOOTER if not body.endswith(_EMAIL_FOOTER.strip()) else ""),
+                   "plain", "utf-8")
     msg["Subject"] = subject
     msg["From"] = c.get("smtp_user") or c.get("from") or ""
-    msg["To"] = c.get("to") or c.get("from") or c.get("smtp_user")
+    msg["X-Assistant-Sent"] = "task-result"
+    # тест/уведомления уходят владельцу: получатели из настроек («Куда слать
+    # результат задачи»), а не себе обратно (баг 24.10: тест приходил на ящик
+    # ассистента, владелец его не видел)
+    msg["To"] = (c.get("to") or c.get("recipients")
+                 or c.get("task_result_recipients")
+                 or c.get("from") or c.get("smtp_user") or "")
     port = int(c.get("smtp_port") or 587)
-    with smtplib.SMTP(c["smtp_host"], port, timeout=20) as s:
+    # 465 — implicit TLS (SMTP_SSL); обычный SMTP на 465 падает с
+    # «Connection unexpectedly closed» (баг 24.10: письмо-результат не уходило)
+    if port == 465:
+        s = smtplib.SMTP_SSL(c["smtp_host"], port, timeout=20)
+    else:
+        s = smtplib.SMTP(c["smtp_host"], port, timeout=20)
+    with s:
         if port != 465:
             s.starttls()
         if c.get("smtp_pass"):
@@ -112,8 +182,8 @@ async def email_send(subject: str, body: str) -> None:
         log.warning("email send failed: %s", e)
 
 
-async def notify_all(text: str) -> None:
-    await asyncio.gather(tg_send(text), email_send("Ассистент", text))
+async def notify_all(text: str, subject: str = "Ассистент") -> None:
+    await asyncio.gather(tg_send(text), email_send(subject, text))
 
 
 # --- события задач ------------------------------------------------------------
@@ -131,15 +201,34 @@ def on_task_event(ev: dict) -> None:
         task = ev.get("task") or {}
         if task.get("source") in ("telegram", "email"):
             return  # петля: не уведомляем о задачах, созданных самими каналами
-        text = f"🆕 Задача <b>{_esc(tid)}</b> · {_esc((task.get('body') or '')[:180])}"
+        # T243 24.10: «фейковые письма» с пустым ID («Задача <b></b>») и пустым
+        # телом — события, в которых карточка ещё не дочитана (планировщик:
+        # read_task между create и flush) или id потерян. Пустое уведомление
+        # бессмысленно и пугает владельца — молча пропускаем.
+        if not tid:
+            return
+        body_txt = task.get("body") or task.get("text") or ""
+        if not body_txt.strip():
+            return
+        text = f"🆕 Задача <b>{_esc(tid)}</b> · {_esc((body_txt)[:180])}"
         loop.create_task(_safe(notify_all(text)))
     elif kind == "task:status":
         st = str(ev.get("status") or "")
-        if st in ("done", "blocked"):
+        if st == "done":
             res = _esc(str(ev.get("result") or "")[:400])
-            icon = "✅" if st == "done" else "⛔"
-            text = f"{icon} <b>{_esc(tid)}</b> → {st}\n{_esc(res)}"
+            text = f"✅ <b>{_esc(tid)}</b> — задача решена\n{_esc(res)}"
             loop.create_task(_safe_send(text))
+        elif st == "blocked":
+            # T234 24.10: заблокированная задача = нужно участие владельца —
+            # письмо с явной темой, иначе он не узнаёт, что задача ждёт его
+            res = _esc(str(ev.get("result") or "")[:400])
+            body = (f"⛔ Задача <b>{_esc(tid)}</b> заблокирована и ждёт вашего "
+                    f"комментария.\n\nПричина:\n{res}\n\n"
+                    f"Открыть задачу: панель «Чат задач» в веб-интерфейсе "
+                    f"ассистента (задача {_esc(tid)}) — ответьте в чате задачи "
+                    f"или пришлите письмо с её номером в теме.")
+            loop.create_task(_safe(
+                notify_all(body, subject=f"Ассистент ждёт вас: {tid} заблокирована")))
 
 
 async def _safe(coro) -> None:
@@ -179,8 +268,10 @@ async def handle_command(text: str, agent: str) -> str:
         return HELP
     m = re.match(r"^/(\w+)(?:\s+(.*))?$", raw, re.S)
     cmd, arg = (m.group(1).lower(), (m.group(2) or "").strip()) if m else ("", raw)
-    # «T0043: текст» / «T0043 текст» — уточнение к задаче
-    m2 = re.match(r"^([A-Za-z]?\d{4}-\d{1,2}-\w+|T[\w-]+)\s*[:\-–]\s*(.+)$", raw, re.S)
+    # «T0043: текст» / «2026-10-23-T001: текст» — уточнение к задаче.
+    # \S+ вместо \w+: иначе «2026-10-23-T001» рубился до «2026-10-23»
+    # (уточнение уходило несуществующей задаче, баг 23.10)
+    m2 = re.match(r"^([A-Za-z]?\d{4}-\d{1,2}-\S+|T[\w-]+)\s*[:\-–]\s*(.+)$", raw, re.S)
     if not cmd and m2:
         cmd, arg = "note", f"{m2.group(1)} {m2.group(2)}"
 
@@ -346,7 +437,8 @@ def _em_poll_once(c: dict) -> None:
             pass
 
 
-_seen_mail: set[str] = set()
+# _seen_mail объявлен в шапке модуля (строка 42); второй дубль ниже
+# затирал дедуп-множество при каждом импорте-реимпорте — удалён 23.10
 _LOOP: asyncio.AbstractEventLoop | None = None
 
 
@@ -373,7 +465,10 @@ def start() -> list[asyncio.Task]:
     включение/выключение каналов в «Подключениях» работает без рестарта."""
     if not _tasks:
         _tasks["tg"] = asyncio.create_task(_tg_poll())
-        _tasks["em"] = asyncio.create_task(_email_poll())
+        # письма по email-каналу больше не команды, а задачи (T002 24.10):
+        # ящик обрабатывает поллер задач в server/email.py (start_poller),
+        # здесь остаётся только Telegram
+        pass
     return _tasks
 
 

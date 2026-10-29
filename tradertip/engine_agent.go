@@ -19,9 +19,9 @@ import (
 	"context"
 	"log"
 
-	"tradertip/internal/tune"
 	"strings"
 	"time"
+	"tradertip/internal/tune"
 )
 
 // agentReasonPrefix — метка источника заявки ИИ-агента.
@@ -222,9 +222,9 @@ func (e *Engine) SetAgentProtect(ticker string, stop, take float64) {
 func (e *Engine) CheckAgentProtects(now time.Time) {
 	e.mu.Lock()
 	jobs := make([]struct {
-		tk          string
-		stop, take  float64
-		qty         int
+		tk         string
+		stop, take float64
+		qty        int
 	}, 0, len(e.agentProtects))
 	for tk, p := range e.agentProtects {
 		lp := e.ledger[tk]

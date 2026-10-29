@@ -296,3 +296,30 @@ def test_archive_open_task_restores_open(tmp_path, monkeypatch):
     store.update_task(t["id"], status="archived")
     store.update_task(t["id"], status="open")
     assert store.read_task(t["id"])["status"] == "open"
+
+
+def test_atomic_write_leaves_no_tmp_and_keeps_content(tmp_path, monkeypatch):
+    """Атомарная запись: tmp-файл заменяет целевой через os.replace —
+    после записи не остаётся .tmp, а содержимое целостное (фикс 23.10)."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="атомарность записи")
+    p = store._task_path(t["id"])
+    assert p.exists() and not list(p.parent.glob("*.tmp"))
+    store.update_task(t["id"], status="done", result="готово")
+    meta, _ = store._parse_frontmatter(p.read_text(encoding="utf-8"))
+    assert meta["status"] == "done" and meta["result"] == "готово"
+    assert not list(p.parent.glob("*.tmp"))
+
+
+def test_create_task_refuses_overwrite_existing_id(tmp_path, monkeypatch):
+    """Коллизия id не перезаписывает существующую задачу: create_task падает
+    с FileExistsError, прежняя задача цела. (T004 24.10: счётчик уходит от
+    коллизий сканом максимума, поэтому коллизию имитируем напрямую.)"""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="первая задача")
+    import pytest
+    # имитируем сбой генерации id: он вернул уже занятый id
+    monkeypatch.setattr(store, "next_task_id", lambda: t["id"])
+    with pytest.raises(FileExistsError):
+        store.create_task(text="задача с коллизией id")
+    assert store.read_task(t["id"])["body"] == "первая задача"

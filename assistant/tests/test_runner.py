@@ -43,7 +43,7 @@ def test_runner_finish_done(tmp_path, monkeypatch):
     assert r["ok"] is True and r["status"] == "done"
     t = store.read_task(tid)
     assert t["status"] == "done" and t["result"] == "сделано"
-    assert "шаг 1" in (t.get("log") or "")
+    assert "шаг 1" in store.read_log(tid)
 
 
 def test_runner_step_limit_blocks(tmp_path, monkeypatch):
@@ -105,7 +105,7 @@ def test_runner_uses_assigned_executor(tmp_path, monkeypatch):
                       max_steps=2).run()
     assert r["ok"] is False  # лимит шагов — не важно
     assert seen["provider"] == "omniroute" and seen["model"] == "auto"
-    assert "omniroute/auto" in (store.read_task(tid).get("log") or "")
+    assert "omniroute/auto" in store.read_log(tid)
 
 
 def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
@@ -127,7 +127,7 @@ def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
     r = runner.Runner(tid, max_steps=2).run()
     assert r["ok"] is False  # лимит шагов — проверяем только выбор модели
     assert seen["provider"] == "omniroute" and seen["model"] == "auto"
-    assert "omniroute/auto" in (store.read_task(tid).get("log") or "")
+    assert "omniroute/auto" in store.read_log(tid)
 
 
 def test_start_uses_executor_from_start(tmp_path, monkeypatch):

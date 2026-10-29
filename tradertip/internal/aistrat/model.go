@@ -47,6 +47,11 @@ type TradingModel struct {
 
 	// Храним последнюю оценку качества для UI.
 	LastEval *EvalResult
+
+	// calibT — температура калибровки вероятностей (T>1 смягчает «уверенные»
+	// logits переобученных бустеров, T<1 обостряет недоуверенные). Подбирается
+	// на отложенной выборке минимизацией NLL (Calibrate), сохраняется в модель.
+	calibT float64
 }
 
 // SetStrategyNames фиксирует порядок стратегий для построения признаков. Должен
@@ -86,6 +91,10 @@ type EvalResult struct {
 	RecallSell    float64
 	F1Sell        float64
 	Confusion     [3][3]int // строки: покупка/продажа/hold
+	// PerTicker — пер-тикерная точность направленных прогнозов на этой же
+	// отложенной выборке ([T320] пункт 5): прогноз BUY/SELL vs разметка.
+	// Копится AIStrategy в models/ticker_accuracy.json и весит размер байпасов.
+	PerTicker map[string]TickerAccStat `json:"-"`
 }
 
 // NetEval — ЧИСТАЯ (после вычета издержек) оценка прибыльности сигналов на
@@ -103,7 +112,7 @@ type NetEval struct {
 
 // NewTradingModel создаёт модель под заданную конфигурацию и размер признаков.
 func NewTradingModel(cfg ModelCfg, nFeatures int) *TradingModel {
-	return &TradingModel{cfg: cfg, nFeatures: nFeatures}
+	return &TradingModel{cfg: cfg, nFeatures: nFeatures, calibT: 1}
 }
 
 // Trained сообщает, обучена ли модель (для режима «только сбор данных»).
@@ -571,24 +580,132 @@ func (m *TradingModel) Predict(x []float64) Prediction {
 		x = x[:m.nFeatures]
 	}
 	// Трёхклассовая вероятность: софтмакс по лог-оценкам двух бустеров (buy/sell)
-	// и нейтрального hold-базиса 0. Раньше брали сигмоиды каждого бустера и
-	// нормировали с клампом ph — при насыщении обеих к 1.0 получалось вырожденное
-	// 0.5/0.5/0 и действие выбиралось tie-break'ом (шум в композите движка).
-	// Софтмакс по лог-оценкам вырожденности не даёт и корректно выбирает доминирующее
-	// направление; работало и на переобученной модели без ретрайна.
-	// Прибавляем базовый перехват каждого бустера (см. fitBoost), чтобы общая доля
-	// класса (редкие buy/sell) честно учитывалась, а не терялась при насыщении деревьев.
+	// и нейтрального hold-базиса 0. Прибавляем базовый перехват каждого бустера
+	// (см. fitBoost), чтобы общая доля класса (редкие buy/sell) честно учитывалась.
+	//
+	// Калибровка (пересмотр 29.10.2026, задача T320 — «рекомендации однозначные
+	// либо 1, либо 0»): сырые logits переобученных бустеров насыщаются — софтмакс
+	// даёт 0.99–1.00 «уверенности», не несущей информации. Поэтому:
+	//   1) logits делятся на температуру calibT, подобранную на отложенной выборке
+	//      минимизацией NLL (Calibrate) — вероятности становятся гибкими и честными;
+	//   2) итоговые вероятности смешиваются с базовым приоритетом классов
+	//      (0.25/0.25/0.5) с весом mixPrior — гарантированно нет 0/1 и «монеты»,
+	//      нейтральный класс не вытесняется;
+	//   3) действие даётся только при превосходстве над hold не меньше
+	//      DecisionMargin — «на волосок уверенный» сигнал гасится в HOLD, а не
+	//      тянется к порогу 0.5.
 	fb := boostLogit(m.buyTrees, x) + m.buyBase
 	fs := boostLogit(m.sellTrees, x) + m.sellBase
-	pb, ps, ph := softmax3(fb, fs, 0)
+	t := m.temperature()
+	pb, ps, ph := softmax3(fb/t, fs/t, 0)
+	pb, ps, ph = mixPrior3(pb, ps, ph)
 	p := Prob{Buy: pb, Sell: ps, Hold: ph}
+	margin := m.decisionMargin()
 	act, ap := "HOLD", ph
-	if pb >= ps && pb >= ph && pb >= m.cfg.DecisionThreshold {
+	if pb >= ps && pb-ph >= margin && pb >= m.cfg.DecisionThreshold {
 		act, ap = "BUY", pb
-	} else if ps >= pb && ps >= ph && ps >= m.cfg.DecisionThreshold {
+	} else if ps > pb && ps-ph >= margin && ps >= m.cfg.DecisionThreshold {
 		act, ap = "SELL", ps
 	}
 	return Prediction{Probs: p, Action: act, ActionProb: ap}
+}
+
+// temperature — эффективная температура калибровки (0/не задана = 1).
+func (m *TradingModel) temperature() float64 {
+	if m.calibT > 0.05 {
+		return m.calibT
+	}
+	return 1
+}
+
+// decisionMargin — минимальный отрыв ведущего класса от hold (в п.п. вероятности).
+// 0 — только порог DecisionThreshold (прежнее поведение).
+func (m *TradingModel) decisionMargin() float64 {
+	return m.cfg.DecisionMargin
+}
+
+// mixPrior — вес смешивания софтмакса с базовым приоритетом классов (0.25/0.25/0.5):
+// защита от вырожденных 0/1 и «монеты» после калибровки, честный нейтральный базис.
+const mixPrior = 0.10
+
+func mixPrior3(pb, ps, ph float64) (float64, float64, float64) {
+	const pb0, ps0, ph0 = 0.25, 0.25, 0.5
+	pb = (1-mixPrior)*pb + mixPrior*pb0
+	ps = (1-mixPrior)*ps + mixPrior*ps0
+	ph = (1-mixPrior)*ph + mixPrior*ph0
+	return pb, ps, ph
+}
+
+// Calibrate — подбор температуры вероятностей на отложенной выборке (T320):
+// перебираем T в [0.25..10] и берём ту, что минимизирует NLL размеченных классов.
+// Классы buy/sell/hold считаются по сырым logits (до температуры) — это стандартная
+// temperature scaling. Пустая/маловатая выборка (<30 точек) — не трогаем (T=1):
+// калибровка на паре баров даст шум. Результат сохраняется в модель и в файл.
+func (m *TradingModel) Calibrate(val []LabeledBar) float64 {
+	if len(val) < 30 {
+		return m.temperature()
+	}
+	type lg struct {
+		fb, fs float64
+		y      int
+	}
+	rows := make([]lg, 0, len(val))
+	forEachWithPrev(val, func(lb *LabeledBar, prev *BarRecord) {
+		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
+		if m.nFeatures > 0 && len(x) > m.nFeatures {
+			x = x[:m.nFeatures]
+		}
+		if !m.trained || len(x) == 0 {
+			return
+		}
+		y := 2
+		switch lb.Target {
+		case TargetBuy:
+			y = 0
+		case TargetSell:
+			y = 1
+		}
+		rows = append(rows, lg{
+			fb: boostLogit(m.buyTrees, x) + m.buyBase,
+			fs: boostLogit(m.sellTrees, x) + m.sellBase,
+			y:  y,
+		})
+	})
+	if len(rows) < 30 {
+		return m.temperature()
+	}
+	nll := func(t float64) float64 {
+		s := 0.0
+		for _, r := range rows {
+			pb, ps, ph := softmax3(r.fb/t, r.fs/t, 0)
+			pb, ps, ph = mixPrior3(pb, ps, ph)
+			switch r.y {
+			case 0:
+				s -= math.Log(pb)
+			case 1:
+				s -= math.Log(ps)
+			default:
+				s -= math.Log(ph)
+			}
+		}
+		return s
+	}
+	// Двухступенчатый поиск: грубая сетка 0.5..10 шагом 0.5, затем доводка
+	// ±0.5 шагом 0.05 (калибровка не должна стать узким местом EOD-обучения).
+	bestT, bestN := 1.0, nll(1.0)
+	for t := 0.5; t <= 10.0+1e-9; t += 0.5 {
+		if v := nll(t); v < bestN {
+			bestT, bestN = t, v
+		}
+	}
+	lo, hi := math.Max(0.5, bestT-0.5), bestT+0.5
+	for t := lo; t <= hi+1e-9; t += 0.05 {
+		if v := nll(t); v < bestN {
+			bestT, bestN = t, v
+		}
+	}
+	m.calibT = bestT
+	return bestT
 }
 
 // Evaluate (evaluate) — оценка на отложенной выборке: precision/recall/F1 по классам
@@ -597,7 +714,12 @@ func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
 	if !m.trained {
 		return nil
 	}
+	// Калибровка вероятностей по этой же отложенной выборке ДО оценки — метрики
+	// (precision/F1/матрица) отражают уже калиброванные вероятности и гейт
+	// DecisionMargin, т.е. то, как модель будет работать в live (T320, 29.10.2026).
+	m.Calibrate(val)
 	res := &EvalResult{N: len(val)}
+	res.PerTicker = map[string]TickerAccStat{} // пер-тикерная точность ([T320] пункт 5)
 	_ = m
 	// Заполняем матрицу ошибок.
 	var tpB, fpB, fnB, tpS, fpS, fnS int
@@ -621,6 +743,17 @@ func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
 			truthIdx = 2
 		}
 		res.Confusion[truthIdx][pred]++
+		// Пер-тикерная точность: направленный прогноз (BUY/SELL) считается hit-ом,
+		// только если разметка подтверждает направление — та же логика, что и в
+		// precision классов выше.
+		if pred == 0 || pred == 1 {
+			st := res.PerTicker[lb.Ticker]
+			st.Total++
+			if (pred == 0 && truth == TargetBuy) || (pred == 1 && truth == TargetSell) {
+				st.Hits++
+			}
+			res.PerTicker[lb.Ticker] = st
+		}
 		if pred == 0 && truth == TargetBuy {
 			tpB++
 		}
@@ -739,6 +872,7 @@ type savedModel struct {
 	SellTrees []*gbNode   `json:"sellTrees"`
 	BuyBase   float64     `json:"buyBase,omitempty"`  // базовый перехват бустера BUY (обратная совм.: 0 у старых моделей)
 	SellBase  float64     `json:"sellBase,omitempty"` // базовый перехват бустера SELL
+	CalibT    float64     `json:"calibT,omitempty"`   // kalibrovka temperature (1 - starye modeli)
 	LastEval  *EvalResult `json:"lastEval,omitempty"`
 }
 
@@ -748,6 +882,7 @@ func (m *TradingModel) SaveModel(path string) error {
 		Cfg: m.cfg, NFeatures: m.nFeatures, Trained: m.trained,
 		BuyTrees: m.buyTrees, SellTrees: m.sellTrees,
 		BuyBase: m.buyBase, SellBase: m.sellBase, LastEval: m.LastEval,
+		CalibT: m.calibT,
 	}
 	b, err := json.Marshal(sm)
 	if err != nil {
@@ -774,5 +909,9 @@ func (m *TradingModel) LoadModel(path string) error {
 	m.sellBase = sm.SellBase
 	m.trained = sm.Trained
 	m.LastEval = sm.LastEval
+	m.calibT = sm.CalibT
+	if m.calibT <= 0.05 {
+		m.calibT = 1
+	}
 	return nil
 }

@@ -101,6 +101,12 @@ def _run_fetch(req: FetchReq) -> dict:
             return {**cached, "cached": True}
     try:
         security.assert_fetch_allowed(req.url)
+    except ValueError as e:
+        # блок private/metadata-адресов — штатный отказ безопасности, а не
+        # сбой: раньше уходил наверх как 500 с трейсбеком (25.10, 3× в log)
+        return {"ok": False, "error": "blocked_by_security",
+                "message": str(e)[:200]}
+    try:
         r = httpx.request(
             req.method.upper(), req.url, headers=req.headers or None,
             content=req.body, timeout=req.timeout_s,

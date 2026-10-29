@@ -103,6 +103,9 @@ type tuneStateResp struct {
 	// StockTune — индивидуальные правила бумаг (data/tune/stock-tune.json,
 	// пишет --stock-tune; применяются к осям «тикер X» при старте движка).
 	StockTune []tune.StockRule `json:"stockTune,omitempty"`
+	// Relax — контур ослабления простоя (IdleRelax, tune/relax.go): nil —
+	// контур не активировался (нет ни одного дневного агрегата).
+	Relax *tune.RelaxState `json:"relax,omitempty"`
 }
 
 type tuneStateRow struct {
@@ -128,6 +131,7 @@ func (d *dashboard) apiTuneStateHandler(w http.ResponseWriter, r *http.Request) 
 	resp.Cells = rowsOf(tbl.Cells)
 	resp.Axes = rowsOf(tbl.Axes)
 	resp.Candidate = tbl.Candidate
+	resp.Relax = tbl.Relax
 	if d.tune != nil {
 		resp.Rolling, resp.AvgR = d.tune.Rolling()
 	} else {

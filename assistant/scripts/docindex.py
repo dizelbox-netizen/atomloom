@@ -42,12 +42,18 @@ def strip_html(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _clean(s: str) -> str:
+    # Safari/JS может вернуть «сиротские» суррогаты эмодзи — убираем
+    return s.encode("utf-8", "ignore").decode("utf-8")
+
+
 def upsert(con: sqlite3.Connection, p: dict) -> None:
     con.execute("DELETE FROM pages WHERE page_id = ?", (str(p["id"]),))
     con.execute("INSERT INTO pages(title, text, space, url, page_id, updated) "
                 "VALUES (?,?,?,?,?,?)",
-                (p.get("title", ""), p.get("text", ""), p.get("space", ""),
-                 p.get("url", ""), str(p["id"]), p.get("updated", "")))
+                (_clean(p.get("title", "")), _clean(p.get("text", "")),
+                 _clean(p.get("space", "")), _clean(p.get("url", "")),
+                 str(p["id"]), _clean(p.get("updated", ""))))
 
 
 def cmd_add_file(path: str) -> None:
@@ -69,15 +75,19 @@ def cmd_add_file(path: str) -> None:
 
 def cmd_search(query: str, limit: int = 5) -> None:
     con = connect()
-    q = " ".join(re.findall(r"[\wа-яё]+", query.lower(), re.I))
-    if not q:
+    toks = [t for t in re.findall(r"[\wа-яё]+", query.lower(), re.I)
+            if len(t) >= 3]
+    if not toks:
         print("пустой запрос")
         return
+    # русский без стемминга: префиксные формы (весовые → весов*)
+    toks = [t[:6] + "*" if len(t) > 6 else t for t in toks]
+    q = " OR ".join(toks)
     try:
         rows = con.execute(
             "SELECT title, snippet(pages, 1, '»', '«', '…', 24), space, url, "
             "bm25(pages) FROM pages WHERE pages MATCH ? ORDER BY bm25(pages) "
-            "LIMIT ?", (q, (limit,))).fetchall()
+            "LIMIT ?", (q, limit)).fetchall()
     except sqlite3.OperationalError as e:
         print(f"ошибка запроса: {e}")
         return

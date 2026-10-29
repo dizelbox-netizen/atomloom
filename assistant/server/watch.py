@@ -139,7 +139,10 @@ def tick(emit, state: dict) -> None:
         emit({"type": "task:deleted", "task_id": tid})
     state["tasks"] = snap
 
-    # логи: стримим только неисполняемые сейчас задачи (исполняемые шлют сами)
+    # логи: стримим только неисполняемые сейчас задачи (исполняемые шлют сами).
+    # Горячий путь (лог без нового вывода) — один stat на файл: раньше здесь
+    # на КАЖДЫЙ .log делались read_task (парс md) + agent_running каждые 0.4 с
+    # (50 полных чтений задач в секунду при 20 логах, фикс 23.10).
     if config.RUNTIME.exists():
         for p in sorted(config.RUNTIME.glob("*.log")):
             tid = p.stem
@@ -147,7 +150,13 @@ def tick(emit, state: dict) -> None:
                 size = p.stat().st_size
             except OSError:
                 continue
-            if store.read_task(tid) is None:
+            off = state["logs"].get(tid, 0)
+            if size < off:
+                off = 0  # файл пересоздан — читаем заново
+            off_new, lines = log_delta(p, off)
+            if off_new == off and not lines:
+                continue  # нет нового вывода — дальше не тратимся
+            if tid not in state["tasks"]:
                 # служебные логи (server.log) — без файла задачи, не стримим
                 state["logs"].pop(tid, None)
                 continue
@@ -155,12 +164,7 @@ def tick(emit, state: dict) -> None:
                 # движок сам шлёт шаги; просто не отстаём от файла
                 state["logs"].pop(tid, None)
                 continue
-            off = state["logs"].get(tid, 0)
-            if size < off:
-                off = 0  # файл пересоздан — читаем заново
-            off_new, lines = log_delta(p, off)
-            if off_new != off or lines:
-                state["logs"][tid] = off_new
+            state["logs"][tid] = off_new
             for line in lines:
                 emit({"type": "agent:step", "task_id": tid, "line": line})
 

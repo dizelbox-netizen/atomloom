@@ -8,11 +8,17 @@ ROOT = Path(__file__).resolve().parent.parent  # assistant/
 
 def _load_dotenv() -> None:
     """Читает `.env` в корне проекта в os.environ, НЕ перезаписывая уже
-    заданные переменные. Секреты остаются в памяти процесса."""
+    заданные переменные. Секреты остаются в памяти процесса.
+    Недоступный .env (песочница агента даёт EPERM на stat/read) не валит
+    импорт модуля — иначе в песочнице падают даже тесты (см. conftest.py)."""
     env_path = ROOT / ".env"
-    if not env_path.exists():
+    try:
+        if not env_path.exists():
+            return
+        raw = env_path.read_text(encoding="utf-8")
+    except OSError:
         return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
+    for line in raw.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -64,8 +70,14 @@ AGENT_LOOP_SUPERVISE_S = int(os.environ.get("ASSISTANT_AGENT_LOOP_SUPERVISE_S", 
 # Какие headless-циклы держит живым супервизор (через запятую). opencode —
 # базовый исполнитель очереди; claude обязателен для задач с runner: claude —
 # без него такие задачи навсегда «открыты, но никто их не берёт».
+# Циклы поддерживаются для claude/codex/opencode (все три учтены); задача
+# берётся ТОЛЬКО если агент фактически работоспособен — это проверяет
+# probe-пинг в agent-loop.sh (25.10, владелец: «задачи должны обрабатываться
+# только фактически запущенными ИИ-агентами», у opencode исчерпывалась
+# бесплатная квота и прогоны зависали с задачей). Количество живых агентов —
+# любое, в т.ч. ноль; CLI не установлен → цикл просто не стартует.
 AGENT_LOOP_AGENTS = [a.strip() for a in os.environ.get(
-    "ASSISTANT_AGENT_LOOP_AGENTS", "opencode,claude").split(",") if a.strip()]
+    "ASSISTANT_AGENT_LOOP_AGENTS", "opencode,claude,codex").split(",") if a.strip()]
 
 # --- Мультиагентный оркестратор ------------------------------------------
 # Динамическое распределение: очередь выбирает не «первую попавшуюся» задачу,
@@ -92,6 +104,8 @@ LLM_ADVISER_PROVIDER = os.environ.get("LLM_ADVISER_PROVIDER", "ollama")
 LLM_ADVISER_MODEL = os.environ.get("LLM_ADVISER_MODEL", "qwen2.5:7b")
 LLM_MAX_STEPS = int(os.environ.get("LLM_MAX_STEPS", "20"))
 LLM_TIMEOUT_S = int(os.environ.get("LLM_TIMEOUT_S", "600"))
+# HTTP-таймаут запроса к провайдеру (раньше 120 c был захардкожен в llm.py)
+LLM_HTTP_TIMEOUT_S = int(os.environ.get("LLM_HTTP_TIMEOUT_S", "120"))
 LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.2"))
 LLM_TEMPERATURE_ADVISER = float(os.environ.get("LLM_TEMPERATURE_ADVISER", "0.5"))
 
@@ -184,7 +198,9 @@ RUNNER_MAX_CONCURRENT = int(os.environ.get("RUNNER_MAX_CONCURRENT", "4"))
 
 # --- Мультиагентность: аренды и роутинг задач -----------------------------
 # TTL аренды задачи (сек): столько агент владеет задачей без heartbeat.
-LEASE_TTL_S = int(os.environ.get("ASSISTANT_LEASE_TTL_S", "600"))
+# 1800 вместо 600: медиана решения 13.6 мин при TTL 600 с давала 132
+# lease-expiry за неделю 16-23.10 (sweep возвращал живые задачи в очередь).
+LEASE_TTL_S = int(os.environ.get("ASSISTANT_LEASE_TTL_S", "1800"))
 # Окно «работа идёт»: если живой лог задачи обновлялся свежее этого порога,
 # протухший heartbeat НЕ возвращает задачу в очередь — аренда продлевается
 # (поручение владельца 23.10: активная задача блокируется от других процессов)
@@ -196,6 +212,13 @@ LEASE_SWEEP_S = int(os.environ.get("ASSISTANT_LEASE_SWEEP_S", "30"))
 LEASE_MAX_ATTEMPTS = int(os.environ.get("ASSISTANT_LEASE_MAX_ATTEMPTS", "5"))
 LEASE_BACKOFF_BASE_S = int(os.environ.get("ASSISTANT_LEASE_BACKOFF_BASE_S", "30"))
 LEASE_BACKOFF_MAX_S = int(os.environ.get("ASSISTANT_LEASE_BACKOFF_MAX_S", "3600"))
+# Анти-дребезг: после неудачи агента (release со status=open) задача недоступна
+# ЭТОМУ агенту N секунд — берут другие агенты или истекает пауза (T004 21.10:
+# 3 агента по кругу сдавались на одной задаче — 9 попыток за 47 минут).
+# 24.10: 300 c оказался слишком долог — открытая задача 5 минут невидима для
+# next («Очередь пуста - это не правда», инцидент 23.10 T221/T223); 60 c
+# достаточно, чтобы разорвать мгновенный цикл перехвата тем же агентом.
+AGENT_FAIL_COOLDOWN_S = int(os.environ.get("ASSISTANT_AGENT_FAIL_COOLDOWN_S", "60"))
 
 # --- Кэш, обучение, бэкапы ------------------------------------------------
 CACHE_DB = STATE / "meta" / "cache.db"

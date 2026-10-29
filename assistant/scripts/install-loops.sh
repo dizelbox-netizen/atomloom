@@ -21,11 +21,18 @@ if [ -f "$srv_src" ]; then
   echo "✔ сервер: launchd загружен ($srv_dst)"
 fi
 
-for agent in opencode claude; do
+# Универсальный список агентов (25.10, владелец: claude/codex/opencode —
+# любой набор; задачи берут только фактически работоспособные — probe-пинг
+# в agent-loop.sh). Отсутствующий plist — пропускаем с предупреждением,
+# а не падаем: агент без plist просто не держится launchd.
+for agent in opencode claude codex; do
   plist="assistant.agent-loop.${agent}.plist"
   src="$(pwd)/${plist}"
   dst="${LAUNCH_DIR}/${plist}"
-  [ -f "$src" ] || { echo "✖ нет $src"; exit 1; }
+  if [ ! -f "$src" ]; then
+    echo "⚠ нет $src — цикл $agent не устанавливается (это ок, если агент не используется)"
+    continue
+  fi
   mkdir -p "$LAUNCH_DIR"
   cp -f "$src" "$dst"
   launchctl unload "$dst" 2>/dev/null || true

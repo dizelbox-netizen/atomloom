@@ -36,6 +36,42 @@ type candJournalT struct {
 
 var candJournal = &candJournalT{seen: map[string]time.Time{}}
 
+// tuneRejCounter — дневной (МСК) счётчик ПОРОГОВЫХ отклонений входа — гейтов,
+// которые контур ослабления простоя умеет смягчать (IdleRelax, tune/relax.go,
+// 24.10.2026). Пакетный, как candJournal (decide — пакетная функция без
+// доступа к Engine); инкремент в candJournalWrite ДО троттлинга — счёт точный,
+// каждый цикл каждый отказ. Читается движком в tuneIdleObserve (engine_cycle.go).
+var tuneRejCounter struct {
+	mu    sync.Mutex
+	day   string
+	count int
+}
+
+// tuneRejTags — теги причин, считающиеся «пороговыми»: гейты, которые контур
+// ослабления простоя умеет смягчать (min-score, RVOL, ai-min-*, композит-гейт,
+// слабый вход) + «auto-tune» (запрет ячейки/оси самонастройкой, T285 27.10.2026).
+// Запрет ячейки — тоже порог (лестница ужесточения provider.go кончается
+// запретом, а ослабление простоя обязано видеть, что день был ПОЛНОСТЬЮ
+// забанен: без «auto-tune» счётчик за день 27.10 показал «0 отклонений» при
+// 2392 запретах — контур простоя решил, что рынок пуст, и ослаблять нечего).
+// Структурные (нож/пик/вола/дедлайн/…) контур не трогает — их отклонения в
+// триггере не участвуют.
+func tuneRejTag(tag string) bool {
+	switch tag {
+	case "min-score", "RVOL", "rvol-композит", "композит-гейт",
+		"ai-min-композит", "ai-min-rvol", "слабый-вход", "auto-tune":
+		return true
+	}
+	return false
+}
+
+// tuneRejSnapshot — (день, счёт) пороговых отклонений текущего дня.
+func tuneRejSnapshot() (string, int) {
+	tuneRejCounter.mu.Lock()
+	defer tuneRejCounter.mu.Unlock()
+	return tuneRejCounter.day, tuneRejCounter.count
+}
+
 // setCandJournalPath — включить журнал: каталог data/<аккаунт>/candidates.
 // Вызывается из SetStatePath движка (путь состояния знает аккаунт).
 func setCandJournalPath(statePath string) {
@@ -54,6 +90,18 @@ type candRecord = proactive.Candidate
 
 // candJournalWrite — записать отклонённого кандидата (вызывается из decide()).
 func candJournalWrite(q *Quote, dirn, tag string, now time.Time) {
+	// Счётчик пороговых отклонений (IdleRelax) — до всяких ранних выходов:
+	// инкремент точный (троттлинг журнала его не режет).
+	if tuneRejTag(tag) {
+		d := now.In(time.FixedZone("MSK", 3*60*60)).Format("2006-01-02")
+		tuneRejCounter.mu.Lock()
+		if d != tuneRejCounter.day {
+			tuneRejCounter.day = d
+			tuneRejCounter.count = 0
+		}
+		tuneRejCounter.count++
+		tuneRejCounter.mu.Unlock()
+	}
 	candJournal.mu.Lock()
 	defer candJournal.mu.Unlock()
 	if candJournal.dir == "" || q == nil {

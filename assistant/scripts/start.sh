@@ -64,6 +64,15 @@ rm -f "$PROBE" 2>/dev/null || true
 export ASSISTANT_EXECUTOR="${ASSISTANT_EXECUTOR:-engine}"
 export ASSISTANT_AUTOPILOT_POLL_S="${ASSISTANT_AUTOPILOT_POLL_S:-5}"
 
+# CLI-агенты из nvm (codex и др.) не видны супервизору, если сервер стартует
+# вне интерактивного шелла (launchd/nohup): PATH без ~/.nvm/.../bin →
+# shutil.which("codex") = None → цикл codex не спавнится (25.10). Добавляем
+# все установленные версии nvm в PATH.
+for _nvmbin in "$HOME"/.nvm/versions/node/*/bin; do
+  [ -d "$_nvmbin" ] && PATH="$_nvmbin:$PATH"
+done
+export PATH
+
 PY=.venv/bin/uvicorn
 [ -x "$PY" ] || PY="uv run uvicorn"
 # Хост: по умолчанию все интерфейсы (мобильная версия в локальной сети, T038);
@@ -72,6 +81,9 @@ PY=.venv/bin/uvicorn
 ASSISTANT_HOST="${ASSISTANT_HOST:-0.0.0.0}"
 # Токен моста для не-loopback клиентов: стабильный, генерируется один раз,
 # живёт в state/bridge-token (QR мобильной версии передаёт его ?bt=...).
+# (set -u: явный дефолт — иначе скрипт падает, если токен не в окружении,
+# например при автостарте после ребута, баг 24.10)
+ASSISTANT_BRIDGE_TOKEN="${ASSISTANT_BRIDGE_TOKEN:-}"
 if [ -z "$ASSISTANT_BRIDGE_TOKEN" ]; then
   TOKEN_FILE="state/bridge-token"
   if [ -s "$TOKEN_FILE" ]; then

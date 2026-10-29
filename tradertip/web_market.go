@@ -491,6 +491,17 @@ func prepEntryReason(q *Quote, quotes []Quote, free float64, eng *Engine, now ti
 		// сильным BUY ИИ-модуля (уверенность ≥0.9), чтобы таблица не обещала блокировку,
 		// которую движок на самом деле пропустит.
 		aiEarly := cfg.AIEarlyEntry > 0 && q.Strategy == strategy.AIStrategyName && q.AIStrongBuy
+		// Зеркало гейта пер-тикерной точности ИИ ([T320] пункт 5): таблица гейтов
+		// не должна обещать ai-early проход, который движок отсечёт по истории.
+		if cfg.AIEarlyMinAcc > 0 && aiEarly && q.AIAcc > 0 {
+			minN := cfg.AIAccMinSamples
+			if minN <= 0 {
+				minN = 10
+			}
+			if q.AIAccN >= minN && q.AIAcc < cfg.AIEarlyMinAcc {
+				block("ai-точность", fmt.Sprintf("историческая точность ИИ по тикеру %.0f%% (%d прогнозов) < порога %.0f%% — байпас запрещён", q.AIAcc*100, q.AIAccN, cfg.AIEarlyMinAcc*100))
+			}
+		}
 		if q.Score <= 0 {
 			block("сила сигнала", fmt.Sprintf("балл композита %.2f ≤ 0 — рекомендация без силы входа", q.Score))
 		}

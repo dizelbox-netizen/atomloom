@@ -41,7 +41,7 @@ export default function KnowledgeWindow({ onClose }: { onClose: () => void }) {
       onClick={onClose}
     >
       <div
-        className="pointer-events-auto relative w-full max-w-3xl rounded-xl border border-edge bg-panel p-4 shadow-xl max-h-[90vh] flex flex-col min-h-0"
+        className="modal-root pointer-events-auto relative w-full max-w-3xl rounded-xl border border-edge bg-panel p-4 shadow-xl max-h-[90vh] flex flex-col min-h-0 overflow-x-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 shrink-0">
@@ -83,7 +83,7 @@ export default function KnowledgeWindow({ onClose }: { onClose: () => void }) {
               </div>
             )}
           </div>
-          <div className="rounded-lg border border-edge bg-surface p-3 text-xs whitespace-pre-wrap overflow-auto min-h-0">
+          <div className="rounded-lg border border-edge bg-surface p-3 text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-auto min-h-0">
             {sel ? sel.body || "«нет содержимого»" : "Выберите файл слева"}
           </div>
         </div>

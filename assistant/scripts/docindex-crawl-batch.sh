@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
-# docindex-crawl-batch.sh <out.jsonl> <cql> [max_pages]
-# Краулер документации Confluence через SSO-сессию Safari (REST API).
-# Батчи по 50 страниц: CQL-поиск + body.view, текст вычищается в JS.
-# Запускать ВНЕ песочницы (osascript): POST /api/bridge/exec.
+# docindex-crawl-batch.sh <cql> [max_pages] [text_len]
+# Краулер Confluence через SSO-сессию Safari (REST API, same-origin fetch).
+# stdout: JSONL страниц. Запускать ВНЕ песочницы: POST /api/bridge/exec.
 set -uo pipefail
-OUT="${1:?usage: docindex-crawl-batch.sh <out.jsonl> <cql> [max_pages]}"
-CQL="${2:?need cql}"
-MAX="${3:-50}"
-BASE="https://confluence.o3.ru"
+CQL="${1:?usage: docindex-crawl-batch.sh <cql> [max_pages] [text_len]}"
+MAX="${2:-50}"
+TLEN="${3:-6000}"
 
-osascript - "$CQL" "$MAX" "$BASE" <<'AS' 2>&1
+osascript - "$CQL" "$MAX" "$TLEN" <<'AS' 2>&1
 on run argv
   set cql to item 1 of argv
   set maxP to (item 2 of argv) as integer
-  set baseUrl to item 3 of argv
+  set tLen to (item 3 of argv) as integer
   tell application "Safari"
     if (count of windows) = 0 then make new document with properties {URL:"about:blank"}
     tell front window
-      set myTab to make new tab with properties {URL:baseUrl}
+      set myTab to make new tab with properties {URL:"https://confluence.o3.ru"}
       set current tab to myTab
     end tell
     repeat 20 times
@@ -29,46 +27,46 @@ on run argv
     do JavaScript "
       window.__pages = [];
       window.__done = false;
+      window.__err = '';
       (async function(){
-        var enc = encodeURIComponent('" & cql & "');
-        for (var start = 0; start < " & maxP & "; start += 50) {
-          var u = baseUrl + '/rest/api/content/search?cql=' + enc +
-                  '&limit=50&start=' + start +
-                  '&expand=body.view,version,space';
+        for (var start = 0; start < " & (maxP as string) & "; start += 50) {
           try {
+            var u = 'https://confluence.o3.ru/rest/api/content/search?cql=' + encodeURIComponent('" & cql & "') + '&limit=50&start=' + start + '&expand=body.view,version,space';
             var r = await fetch(u, {credentials:'include'});
-            if (!r.ok) break;
+            if (!r.ok) { window.__err = 'HTTP ' + r.status; break; }
             var j = await r.json();
             var rs = j.results || [];
             for (var i = 0; i < rs.length; i++) {
               var p = rs[i];
-              var txt = (p.body && p.body.view && p.body.view.value) || '';
               var d = document.createElement('div');
-              d.innerHTML = txt;
-              txt = (d.textContent || '').replace(/\\s+/g, ' ').trim();
-              window.__pages.push({
-                id: p.id,
-                space: (p.space && p.space.key) || '',
-                title: p.title || '',
-                url: baseUrl + '/pages/viewpage.action?pageId=' + p.id,
-                updated: (p.version && p.version.when) || '',
-                text: txt.substring(0, 12000)
-              });
+              d.innerHTML = (p.body && p.body.view && p.body.view.value) || '';
+              window.__pages.push({id: p.id, space: (p.space && p.space.key) || '', title: p.title, url: 'https://confluence.o3.ru/pages/viewpage.action?pageId=' + p.id, updated: (p.version && p.version.when) || '', text: (d.textContent||'').replace(/\\s+/g,' ').trim().substring(0," & (tLen as string) & ")});
             }
             if (rs.length < 50) break;
-          } catch (e) { break; }
+          } catch(e) { window.__err = String(e); break; }
         }
         window.__done = true;
       })();
     " in myTab
-    repeat 60 times
+    repeat 90 times
       delay 2
       set dn to do JavaScript "String(window.__done)" in myTab
       if dn is "true" then exit repeat
     end repeat
-    set out to do JavaScript "JSON.stringify(window.__pages)" in myTab
+    set total to (do JavaScript "String(window.__pages.length)" in myTab) as integer
+    set err to do JavaScript "String(window.__err)" in myTab
+    set acc to ""
+    set i to 0
+    repeat while i < total
+      set j2 to i + 2
+      if j2 > total - 1 then set j2 to total - 1
+      set acc to acc & (do JavaScript "window.__pages.slice(" & i & "," & (j2 + 1) & ").map(function(p){return JSON.stringify(p)}).join('\\n')" in myTab) & "
+"
+      set i to j2 + 1
+    end repeat
     do JavaScript "window.close()" in myTab
-    return out
+    return "N=" & total & " ERR=" & err & "
+" & acc
   end tell
 end run
 AS

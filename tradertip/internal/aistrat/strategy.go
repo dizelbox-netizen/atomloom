@@ -116,6 +116,10 @@ type AIStrategy struct {
 	last map[string]*BarRecord
 	// реально-временные рекомендации (Блок 5), последнее предсказание на тикер.
 	recs map[string]Recommendation
+	// accStore — пер-тикерная историческая точность ИИ-модуля ([T320] пункт 5):
+	// копится на валидации после каждого обучения, весит гейт/размер байпасов
+	// «сильный сигнал ИИ» в движке. Персистентна: models/ticker_accuracy.json.
+	accStore *TickerAccuracyStore
 	// накопленный размеченный датасет за окно обучения (в памяти + на диске).
 	dataset []LabeledBar
 	// число прошедших EOD-обучений (для первого запуска "только сбор данных").
@@ -163,6 +167,13 @@ func NewAIStrategy(cfg Config, log func(string)) *AIStrategy {
 		stratSetVal:    strategy.NewSet(strategy.SetConfig{}),
 	}
 	s.mdl.SetStrategyNames(cfg.StrategyNames)
+	// Пер-тикерная точность ([T320] пункт 5): грузим накопленную статистику сразу —
+	// движок использует её для гейта/размера байпасов с первого цикла, не дожидаясь
+	// первого EOD-обучения в этом запуске.
+	s.accStore = NewTickerAccuracyStore(s.tickerAccPath())
+	if err := s.accStore.Load(); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN загрузка пер-тикерной точности: %v", err))
+	}
 	return s
 }
 
@@ -693,6 +704,42 @@ func (s *AIStrategy) modelPath() string {
 	return filepath.Join(dir, "model.json")
 }
 
+// tickerAccPath — путь к файлу пер-тикерной точности ([T320] пункт 5).
+func (s *AIStrategy) tickerAccPath() string {
+	dir, err := s.cfg.Dir("models")
+	if err != nil {
+		return filepath.Join(s.cfg.BaseDir(), "ticker_accuracy.json")
+	}
+	return filepath.Join(dir, "ticker_accuracy.json")
+}
+
+// ApplyTickerAccuracy вливает пер-тикерную точность очередного обучения в
+// накопленную статистику (с затуханием старой) и сохраняет на диск. Вызывается
+// после каждого Evaluate на отложенной выборке (EOD, backfill, переобучение).
+func (s *AIStrategy) ApplyTickerAccuracy(res *EvalResult) {
+	if s.accStore == nil || res == nil || len(res.PerTicker) == 0 {
+		return
+	}
+	// Затухание 0.7: три последних обучения дают ~97% веса — модель меняется,
+	// точность «прошлогодней модели» по тикеру уже не её точность.
+	s.accStore.Merge(res.PerTicker, 0.7)
+	if err := s.accStore.Save(); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN сохранение пер-тикерной точности: %v", err))
+	}
+	if worst, best := s.accStore.Summary(3); len(worst) > 0 {
+		s.log(fmt.Sprintf("[aistrat] точность ИИ по тикерам (вал.): худшие %v | лучшие %v", worst, best))
+	}
+}
+
+// TickerAccuracy — историческая точность ИИ-модуля по тикеру (0..1) и объём
+// выборки; ok=false — данных ещё нет (движок считает тикер нейтральным).
+func (s *AIStrategy) TickerAccuracy(ticker string) (acc float64, n int, ok bool) {
+	if s.accStore == nil {
+		return 0, 0, false
+	}
+	return s.accStore.Get(ticker)
+}
+
 // forecastNetPath — путь к файлу сохранённой нейросети прогноза графика.
 func (s *AIStrategy) forecastNetPath() string {
 	dir, err := s.cfg.Dir("models")
@@ -856,6 +903,26 @@ func (s *AIStrategy) CloseDay(day time.Time) {
 	s.refreshShapes()
 }
 
+// ReopenDay (reopen_day) — переоткрытие записи нового торгового дня в ДОЛГОЖИВУЩЕМ
+// процессе. CloseDay (после 23:10 МСК) останавливает рекордер, а Open() зовётся только
+// при старте процесса — после первой же полуночи сбор сырых баров навсегда гас, и
+// DayBars за «сегодня» пуст: график блока «Рынок · подготовка заявок» по фолбэку
+// (DayShown) показывал вчерашний день, пока движок не перезапустят. Метод лёгкий:
+// только рестарт записи и флаг running — модель/датасет/прогнозная сеть уже в памяти,
+// перезагружать их (в отличие от Open) не нужно.
+func (s *AIStrategy) ReopenDay() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running {
+		return // день ещё не закрывался — запись уже идёт
+	}
+	if err := s.rec.startRecording(); err != nil {
+		s.log(fmt.Sprintf("[aistrat] WARN переоткрытие записи нового дня: %v", err))
+	}
+	s.running = true
+	s.log("[aistrat] новый торговый день: запись сырых баров переоткрыта")
+}
+
 // dayData — загружает сырые бары за день из рекордера (Блок 1 файлы).
 func (s *AIStrategy) dayData(day time.Time) []BarRecord {
 	d, err := s.rec.getDayData(day)
@@ -910,8 +977,11 @@ func (s *AIStrategy) trainAndValidate(today time.Time, ds []LabeledBar) {
 		res = newMdl.Evaluate(valSet)
 		if res != nil && newMdl.trained {
 			s.log(fmt.Sprintf(
-				"[aistrat] обучение дня: тренировочных=%d валидационных=%d | F1 buy=%.3f recall=%.3f | F1 sell=%.3f recall=%.3f",
-				nTr, nVal, res.F1Buy, res.RecallBuy, res.F1Sell, res.RecallSell))
+				"[aistrat] обучение дня: тренировочных=%d валидационных=%d | F1 buy=%.3f recall=%.3f | F1 sell=%.3f recall=%.3f | калибровка T=%.2f",
+				nTr, nVal, res.F1Buy, res.RecallBuy, res.F1Sell, res.RecallSell, newMdl.temperature()))
+			// Пер-тикерная точность ([T320] пункт 5): вливаем свежую валидацию
+			// в накопленную статистику — ею движок весит байпасы сильного ИИ.
+			s.ApplyTickerAccuracy(res)
 		}
 	} else {
 		s.log(fmt.Sprintf("[aistrat] обучение дня: тренировочных=%d (валидации нет пренебрежимо мало)", nTr))
@@ -1331,6 +1401,7 @@ func (s *AIStrategy) TrainBackfill() (nTrain, nVal int, eval *EvalResult) {
 	}
 	if len(val) > 0 {
 		eval = s.mdl.Evaluate(val)
+		s.ApplyTickerAccuracy(eval) // пер-тикерная точность ([T320] пункт 5)
 	}
 	if err := s.mdl.SaveModel(s.modelPath()); err != nil {
 		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
@@ -1365,6 +1436,7 @@ func (s *AIStrategy) TrainBackfillNet(costPct float64) (nTrain, nVal int, eval *
 	if len(val) > 0 {
 		eval = s.mdl.Evaluate(val)
 		net = s.mdl.EvaluateNet(val, costPct)
+		s.ApplyTickerAccuracy(eval) // пер-тикерная точность ([T320] пункт 5)
 	}
 	s.log(fmt.Sprintf("[aistrat] backfill-обучение: train=%d val=%d", len(train), len(val)))
 	return len(train), len(val), eval, net
@@ -1548,6 +1620,7 @@ func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
 		if len(val) > 0 {
 			res.Eval = newMdl.Evaluate(val)
 			res.Net = newMdl.EvaluateNet(val, 0.3)
+			s.ApplyTickerAccuracy(res.Eval) // пер-тикерная точность ([T320] пункт 5)
 		}
 		// Подмена модели и датасета под блокировкой — читатели увидят их атомарно.
 		s.mu.Lock()
@@ -1620,6 +1693,7 @@ func (s *AIStrategy) RetrainFromDiskOffLock(cutBefore time.Time) (nTrain, nVal i
 	}
 	if len(val) > 0 {
 		eval = newMdl.Evaluate(val)
+		s.ApplyTickerAccuracy(eval) // пер-тикерная точность ([T320] пункт 5)
 	}
 	// Подмена модели и датасета под блокировкой — читатели увидят их атомарно.
 	s.mu.Lock()

@@ -7,31 +7,11 @@ import time
 from pathlib import Path
 
 from server import config, context, leases, store
+from server.procs import pid_alive as _pid_alive
 
 
 def _lock_path(task_id: str) -> Path:
     return config.RUNTIME / f"{task_id}.lock"
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # os.kill(pid,0) к СВОЕМУ процессу не даёт PermissionError; если он
-        # возник (например, песочница режет сигналы), проверить живучесть
-        # прямым запуском kill -0 — иначе lock с мёртвым pid навсегда даёт 409
-        try:
-            subprocess.run(["kill", "-0", str(pid)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=2, check=True)
-            return True
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-            return False
-    return True
 
 
 def agent_running(task_id: str) -> bool:

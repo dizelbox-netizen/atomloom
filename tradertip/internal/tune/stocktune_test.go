@@ -183,10 +183,11 @@ func TestApplyStockTuneOnlyTightens(t *testing.T) {
 		t.Fatalf("композит-гейт тикера не дошёл: %.2f", th.CompositeGateSub)
 	}
 	// Клампы аддитивности.
-	p.tbl.Axes["час 10"].MinScoreSteps = 6
+	// Клампы аддитивности (кап — «жёсткий» максимум, T285 27.10.2026).
+	p.tbl.Axes["час 10"].MinScoreSteps = 8
 	th = p.Active(EntryCtx{Hour: 10, Ticker: "SBER"})
-	if th.MinScoreAdd > MaxMinScoreAdd+1e-9 {
-		t.Fatalf("кламп MaxMinScoreAdd нарушен: %.2f", th.MinScoreAdd)
+	if th.MinScoreAdd > HardMinScoreAdd+1e-9 {
+		t.Fatalf("кламп HardMinScoreAdd нарушен: %.2f", th.MinScoreAdd)
 	}
 }
 

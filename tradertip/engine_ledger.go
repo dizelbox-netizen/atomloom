@@ -433,6 +433,13 @@ func (lp *ledgerPos) setEntry(e *Engine, ticker, strategy string, strats []float
 	// на старых параметрах, они уже исправлены»); observe-режим помечает "observe".
 	if e.tuneP != nil {
 		lp.entryTuneVer = e.tuneP.Version()
+		// Метка активного ослабления простоя (IdleRelax): сделка снята на
+		// ослабленных порогах — атрибуция без выкапывания param_journal.
+		if rl, ok := e.tuneP.(interface{ RelaxCount() int }); ok {
+			if n := rl.RelaxCount(); n > 0 {
+				lp.entryTuneVer += fmt.Sprintf("+осл%d", n)
+			}
+		}
 	}
 	lp.entryCaptured = true
 }

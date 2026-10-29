@@ -14,8 +14,17 @@ from server import config
 from server.store import _parse_frontmatter, _task_path
 
 
+def _rel_to_root(p: Path) -> str:
+    """Путь относительно корня ассистента; вне корня (тестовые tmp_path,
+    monkeypatch-корни знаний) — абсолютный путь без исключения."""
+    try:
+        return str(p.relative_to(config.ROOT))
+    except ValueError:
+        return str(p)
+
+
 def _task_rel_path(task_id: str) -> str:
-    return str(_task_path(task_id).relative_to(config.ROOT))
+    return _rel_to_root(_task_path(task_id))
 
 
 def _task_docs() -> list[dict]:
@@ -79,7 +88,7 @@ def _docs() -> list[dict]:
                 title = str(meta.get("title") or p.stem)
             out.append({
                 "kind": kind,
-                "path": str(p.relative_to(config.ROOT)),
+                "path": _rel_to_root(p),
                 "title": title,
                 "body": body,
             })

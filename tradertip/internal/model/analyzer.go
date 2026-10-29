@@ -195,7 +195,10 @@ func (a *Analyzer) Bias(f Features) float64 {
 	}
 	a.mu.RUnlock()
 	// stats фиксируем под блокировкой Analyzer: Rebuild может подменить указатель.
-	statBias := stats.Bias(f.Ticker)
+	// RegimeBias (24.10.2026) — затухающий по времени опыт (полураспад ~4 торговых
+	// дня) с раздельным учётом по режиму рынка: убытки боковика не тащатся в
+	// трендовый день, свежие сделки весят больше недельных.
+	statBias := stats.RegimeBias(f.Ticker, f.Regime, time.Now())
 	// статистика — «быстрый» сигнал, сеть — «медленный»; в сумме не выходим за ±1.
 	return 0.7*statBias + 0.3*netBias
 }

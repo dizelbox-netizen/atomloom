@@ -3,6 +3,7 @@ package model
 import (
 	"math"
 	"sync"
+	"time"
 
 	"tradertip/internal/trades"
 )
@@ -94,11 +95,33 @@ func (s *stat) confidence() float64 {
 	return float64(s.N) / (float64(s.N) + K)
 }
 
+// maxStatTrades — сколько последних сделок храним для затухающего опыта
+// (экспоненциального взвешивания по времени и разбивки по режиму рынка).
+// Кап ограничивает память и стоимость Bias: 4000 сделок ≈ месяцы intraday-торговли.
+const maxStatTrades = 4000
+
+// expHalfLifeDays — полураспад веса сделки (календарных дней): сделка недельной
+// давности весит вдвое меньше вчерашней (6 дней ≈ 4 торговых дня). Решение по
+// разбору 23.10.2026: «негативный опыт придерживает покупку» с bias −0.5…−0.77
+// копился БЕЗ затухания — усреднённый за недели убыток душил сетапы задолго после
+// того, как рынок менял характер; у старых сделок должен падать вес.
+const expHalfLifeDays = 6.0
+
+// regimeMinN — минимальный «эффективный» объём опыта по режиму рынка, при котором
+// режимная ветка bias используется вместо общей по тикеру. Режимный опыт точнее
+// (убытки боковика не тащатся в трендовый день), но редкий режим тикера не должен
+// обнулять полезный общий опыт.
+const regimeMinWeight = 5.0
+
 // Stats — лёгкая обучаемая статистика по тикерам и в целом.
 type Stats struct {
 	mu     sync.RWMutex
 	global stat
 	byTick map[string]*stat
+	// trades — последние сделки (для RegimeBias): затухающий по времени опыт
+	// нельзя считать из агрегатов, нужна дата каждой сделки. Наполняется
+	// Learn'ом (Rebuild тоже проходит через Learn).
+	trades []trades.Trade
 	// globalClean/byTickClean — та же статистика, но БЕЗ сделок с искажённым ошибками
 	// брокера выходом (Trade.ExitDistorted). Bias рекомендаций опирается на «честный» опыт
 	// входа, а не на потери от того, что брокер не дал вовремя закрыть позицию (30034/30079).
@@ -132,6 +155,91 @@ func (st *Stats) Learn(t trades.Trade) {
 		}
 		sc.add(t)
 	}
+	// Список сделок для затухающего опыта (RegimeBias): только последние maxStatTrades.
+	st.trades = append(st.trades, t)
+	if len(st.trades) > maxStatTrades {
+		st.trades = st.trades[len(st.trades)-maxStatTrades:]
+	}
+}
+
+// decayedEV — затухающий по времени EV (п.п.) по списку сделок: каждая сделка
+// весит 0.5^(возраст/полураспад), EV = взвешенное среднее PnLPct. Возвращает
+// (EV, эффективный объём Σвесов) — объём нужен для уверенности оценки.
+// Искажённые ошибками брокера выходы исключаются — как в «чистой» ветке.
+func decayedEV(list []trades.Trade, now time.Time) (ev, weight float64) {
+	var wsum, wpct float64
+	for _, t := range list {
+		if t.ExitDistorted {
+			continue
+		}
+		te, err := time.Parse(time.RFC3339, t.ExitTime)
+		if err != nil {
+			te, err = time.Parse(time.RFC3339, t.EntryTime)
+			if err != nil {
+				continue // нет даты — сделка не участвует в затухании
+			}
+		}
+		age := now.Sub(te).Hours() / 24
+		if age < 0 {
+			age = 0
+		}
+		w := math.Exp2(-age / expHalfLifeDays)
+		wsum += w
+		wpct += w * t.PnLPct
+	}
+	if wsum <= 0 {
+		return 0, 0
+	}
+	return wpct / wsum, wsum
+}
+
+// regimeBiasOf — затухающее смещение [−1,1] по списку сделок (та же нормировка,
+// что в Bias: tanh(EV/2%)·уверенность). Уверенность — от эффективного объёма.
+func regimeBiasOf(list []trades.Trade, now time.Time) float64 {
+	ev, w := decayedEV(list, now)
+	if w <= 0 {
+		return 0
+	}
+	const scale = 0.02
+	conf := w / (w + 10) // та же калибровка уверенности, что у stat.confidence()
+	return math.Tanh(ev/scale) * conf
+}
+
+// RegimeBias — смещение рекомендации для тикера с учётом (1) затухания по времени
+// и (2) раздельного опыта по режиму рынка (решение по разбору 23.10.2026):
+// убытки боковика больше не тащатся в трендовый день и наоборот. Опыт берётся
+// «чистый» (без искажённых выходов) и затухающий; режимная ветка используется
+// только при достаточном эффективном объёме, иначе — общий опыт тикера.
+// Смешивание: 70% тикер + 30% глобальный рынок того же режима.
+func (st *Stats) RegimeBias(ticker, regime string, now time.Time) float64 {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	// Готовим выборки одним проходом: тикер (весь/режим) и глобальный (режим).
+	var tickAll, tickReg, globReg []trades.Trade
+	for _, t := range st.trades {
+		if t.Ticker == ticker {
+			tickAll = append(tickAll, t)
+			if regime == "" || t.Regime == regime {
+				tickReg = append(tickReg, t)
+			}
+		}
+		if regime != "" && t.Regime == regime {
+			globReg = append(globReg, t)
+		}
+	}
+	// Режимная ветка тикера — только при достаточном затухающем объёме; иначе
+	// общий опыт тикера (редкий режим не должен терять полезную историю).
+	_, tickRegW := decayedEV(tickReg, now)
+	src := tickAll
+	if tickRegW >= regimeMinWeight {
+		src = tickReg
+	}
+	tick := regimeBiasOf(src, now)
+	var glob float64
+	if len(globReg) > 0 {
+		glob = regimeBiasOf(globReg, now)
+	}
+	return 0.7*tick + 0.3*glob
 }
 
 // CleanEV — «честный» EV по тикеру и в целом (в п.п.), без сделок с искажённым ошибками

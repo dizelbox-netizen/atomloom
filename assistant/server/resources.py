@@ -18,7 +18,10 @@ _LOCK = threading.RLock()
 
 
 def _safe(name: str) -> str:
-    return re.sub(r"[^\w.-]+", "-", name.strip().lower())[:80]
+    out = re.sub(r"[^\w.-]+", "-", name.strip().lower())[:80]
+    # точки → дефис: имя каталога без каверзных ".." (транверсала здесь и так
+    # нет — слэши уже заменены — но имена вида ".." никому не нужны)
+    return re.sub(r"\.{2,}", "-", out).strip(".-") or "res"
 
 
 def _dir(name: str) -> Path:

@@ -37,22 +37,29 @@ def _autosolve(task_id: str, script_path: Path) -> None:
         except IndexError:
             cwd = "."
         # start_new_session + killpg: на таймауте убиваем ВСЁ дерево процессов.
-        # Раньше subprocess.run(timeout=300) убивал только bash, а потомки
-        # (скрейперы) держали пайпы stdout/stderr — communicate() висел вечно,
-        # задача оставалась in_progress с assignee=fastpath (рассинхрон 23.10:
-        # «агент ведёт работу, хотя все задачи решены»).
+        # subprocess.run не отдаёт pid потомка, а TimeoutExpired.args[1] — это
+        # ТАЙМАУТ, а не pid: прежний os.killpg(os.getpgid(e.args[1])) брал
+        # pgid случайного процесса (или ProcessLookupError) — скрейперы
+        # навыков переживали таймаут и крутились сиротами часами
+        # (27.10, T264: осиротевший обход Авито жил 05:28→09:17, ~4 ч).
+        # Держим Popen явно: при start_new_session pgid == pid лидера.
+        p = subprocess.Popen(["bash", str(script_path)], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, cwd=cwd,
+                             start_new_session=True)
         try:
-            r = subprocess.run(["bash", str(script_path)], capture_output=True,
-                               text=True, timeout=300, cwd=cwd,
-                               start_new_session=True)
-            out = (r.stdout or "").strip()
-        except subprocess.TimeoutExpired as e:
+            out, err = p.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
             # добиваем всю группу (внуков, переживших kill bash)
             try:
-                os.killpg(os.getpgid(e.args[1] if len(e.args) > 1 else 0), 9)
+                os.killpg(p.pid, 9)
             except (OSError, ValueError):
                 pass
-            out = ""
+            try:
+                out, err = p.communicate(timeout=10)
+            except (OSError, ValueError):
+                out, err = "", ""
+        r = None
+        out = (out or "").strip()
         # Критерий успеха — непустой stdout с вердиктом; rc игнорируем: скрипты
         # навыков идут с pipefail, и косметический rc=2 сопровождает годной вывод.
         if not out:

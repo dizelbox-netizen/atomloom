@@ -76,12 +76,15 @@ func DefaultConfig() Config {
 			ValDays:           5,
 			DecisionThreshold: 0.5, // порог решения: при безусловном 0.65 сигмоида почти никогда
 			// не превышает его и модель молчала (валидация precision=0). 0.5 — более сбалансированно
-			// для справочных сигналов: BUY, если P(buy)≥0.5 и ≥P(sell).
-			ClassWeights: "auto",
-			Trees:        250,
-			Depth:        4,
-			LearnRate:    0.1,
-			Subsample:    0.9,
+			// для справочных сигналов: BUY, если P(buy)≥0.5, ≥P(sell) и отрыв от hold ≥ margin.
+			// DecisionMargin — отрыв от hold (0.10): слабые сигналы «чуть увереннее hold»
+			// гасятся в HOLD, вместо бинарных BUY/SELL «либо 1, либо 0» (T320, 29.10.2026).
+			DecisionMargin: 0.10,
+			ClassWeights:   "auto",
+			Trees:          250,
+			Depth:          4,
+			LearnRate:      0.1,
+			Subsample:      0.9,
 			// Живое дообучение нейросети прогноза графика по последним ДВУМ ГОДАМ (730 дней)
 			// сырых данных: шире охват режимов/сезонов → стабильнее прогноз кривой. Цена — более
 			// долгое фоновое переобучение после закрытия дня (а при старте — фоновый catchup).
@@ -351,11 +354,16 @@ type ModelCfg struct {
 	RetrainWindowDays int     `json:"retrain_window_days"`
 	ValDays           int     `json:"val_days"`
 	DecisionThreshold float64 `json:"decision_threshold"`
-	ClassWeights      string  `json:"class_weights"`
-	Trees             int     `json:"trees"`
-	Depth             int     `json:"depth"`
-	LearnRate         float64 `json:"learn_rate"`
-	Subsample         float64 `json:"subsample"`
+	// DecisionMargin — минимальный отрыв вероятности ведущего класса от hold (п.п.,
+	// например 0.10 = +10 п.п. против HOLD). Пересмотр 29.10.2026 (T320): сигнал
+	// «увереннее hold лишь на волосок» гасится в HOLD, а не проходит по порогу 0.5 —
+	// уменьшает бинарные BUY/SELL на слабых сетапах. 0 — гейт выключен.
+	DecisionMargin float64 `json:"decision_margin"`
+	ClassWeights   string  `json:"class_weights"`
+	Trees          int     `json:"trees"`
+	Depth          int     `json:"depth"`
+	LearnRate      float64 `json:"learn_rate"`
+	Subsample      float64 `json:"subsample"`
 	// ForecastRetrainDays — окно (календарных дней) сырых данных, по которым живой
 	// процесс переобучает нейросеть прогноза графика (forecast_net) после каждого
 	// закрытия дня. ≤0 — вся накопленная история.

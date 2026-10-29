@@ -78,3 +78,74 @@ func TestPilotQuotaExhausted(t *testing.T) {
 		t.Fatal("TrendPilotMaxDay=0 — лимита нет")
 	}
 }
+
+// TestDecideTrendPilotCascade — каскад размеров пилот-тренда (24.10.2026): балл
+// решает размер. score ∈ [softFloor, minScore) → обычный пилот ×TrendPilotSize;
+// score ∈ [nanoFloor, softFloor) → нано-пилот ×TrendPilotNanoSize; score <
+// nanoFloor — шум, не входит. Нано-выкл (0) — прежнее поведение для всего
+// диапазона ниже порога.
+func TestDecideTrendPilotCascade(t *testing.T) {
+	t.Parallel()
+	cfg := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.80,
+		TrendPilotSize: 0.25, TrendPilotMaxDay: 2,
+		TrendPilotNanoSize: 0.10, TrendPilotSoftFloor: 0.60, TrendPilotNanoFloor: 0.40}
+	mk := func(ticker string, score float64) Quote {
+		q := mkQuote(ticker, 100, 0, 0, strategy.Buy)
+		q.Score = score
+		q.Regime = "тренд"
+		return q
+	}
+	dec := func(q Quote) []Action {
+		return decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil)
+	}
+
+	// «Серая зона» (0.60–0.79): обычный пилот.
+	acts := dec(mk("SBER", 0.70))
+	if len(acts) != 1 || !acts[0].TrendPilot || acts[0].TrendPilotNano {
+		t.Fatalf("score 0.70 ожидается обычным пилотом, получили %+v", acts)
+	}
+	// Нано-зона (0.40–0.59): микро-пилот.
+	acts = dec(mk("GAZP", 0.50))
+	if len(acts) != 1 || acts[0].TrendPilot || !acts[0].TrendPilotNano {
+		t.Fatalf("score 0.50 ожидается нано-пилотом, получили %+v", acts)
+	}
+	// Ниже нано-порога: шум, вход отклонён.
+	if acts := dec(mk("LKOH", 0.30)); len(acts) != 0 {
+		t.Fatalf("score 0.30 < nano-floor — вход не должен проходить, получили %+v", acts)
+	}
+	// Каскад выключен (NanoSize=0): вся зона ниже порога — обычный пилот.
+	offCfg := cfg
+	offCfg.TrendPilotNanoSize = 0
+	if acts := decide(offCfg, []Quote{mk("VTBR", 0.50)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 || !acts[0].TrendPilot || acts[0].TrendPilotNano {
+		t.Fatalf("без каскада score 0.50 ожидается обычным пилотом, получили %+v", acts)
+	}
+	// NanoFloor=0 — нано покрывает весь диапазон ниже soft-floor.
+	allNano := cfg
+	allNano.TrendPilotNanoFloor = 0
+	if acts := decide(allNano, []Quote{mk("ROSN", 0.20)}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 || !acts[0].TrendPilotNano {
+		t.Fatalf("nano-floor 0: score 0.20 ожидается нано-пилотом, получили %+v", acts)
+	}
+}
+
+// TestProactStructuralRejection — разбор причин отказов контура «план сессии»:
+// окна/лимиты/бюджет — структурные (пилот тоже подчиняется), план-левел — нет.
+func TestProactStructuralRejection(t *testing.T) {
+	t.Parallel()
+	for _, why := range []string{
+		"окно запрещено: предзакрытие",
+		"лимит сделок дня",
+		"бюджет дня исчерпан",
+	} {
+		if !proactStructuralRejection(why) {
+			t.Fatalf("«%s» — структурный отказ, пилот обязан подчиняться", why)
+		}
+	}
+	for _, why := range []string{
+		"бумага вне плана дня",
+		"ветка: ничего не делать (сигнал вне уровней плана)",
+	} {
+		if proactStructuralRejection(why) {
+			t.Fatalf("«%s» — план-левел отказ, пилот проходит мимо с урезанным размером", why)
+		}
+	}
+}

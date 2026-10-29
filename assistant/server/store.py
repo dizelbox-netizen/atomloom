@@ -1,6 +1,7 @@
 import ast
 import hashlib
 import json
+import os
 import re
 import shutil
 import threading
@@ -16,6 +17,17 @@ from server.schedule import cron_expr_valid, next_run, parse_schedule
 # (например, claim и уточнение по одной задаче) теряли бы поля друг друга —
 # каждый пишет файл ЦЕЛИКОМ, последний побеждает.
 _WRITE_LOCK = threading.RLock()
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Запись состояния без риска усечённого файла: сначала tmp-файл в том же
+    каталоге, затем атомарный os.replace. Краш посреди записи не оставляет
+    обрывок на месте живого файла (образец — settings.write_settings)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def now_iso() -> str:
@@ -38,18 +50,34 @@ def _today_str() -> str:
 
 
 def next_task_id() -> str:
+    """Сквозная нумерация (T004 24.10): номер задачи больше не сбрасывается на
+    новый день. Формат id сохраняем «ГГГГ-ММ-ДД-T<n>» (на нём держатся пути
+    файлов и группировка в UI), но <n> — глобальный и продолжается с
+    максимального существующего T<n> по всем задачам: даже при потере/порче
+    счётчика (task_counter.json) с начала не начинаем."""
     config.META.mkdir(parents=True, exist_ok=True)
     cpath = config.META / "task_counter.json"
     day = _today_str()
     try:
         data = json.loads(cpath.read_text())
     except (OSError, json.JSONDecodeError):
-        data = {"date": day, "count": 0}
-    if data.get("date") != day:
-        data = {"date": day, "count": 0}
-    data["count"] += 1
-    cpath.write_text(json.dumps(data, ensure_ascii=False))
-    return f"{day}-T{data['count']:03d}"
+        data = {}
+    count = int(data.get("count") or 0)
+    if config.TASKS.exists():
+        import re
+        mx = 0
+        for p in config.TASKS.rglob("*.md"):
+            m = re.search(r"T(\d+)\.md$", p.name)
+            if m:
+                n = int(m.group(1))
+                if n > mx:
+                    mx = n
+        if mx > count:
+            count = mx
+    count += 1
+    atomic_write_text(cpath, json.dumps(
+        {"day": day, "count": count}, ensure_ascii=False))
+    return f"{day}-T{count:03d}"
 
 
 # --- Дедупликация -------------------------------------------------------
@@ -82,7 +110,7 @@ def _record_dupe(text: str, attachments: list[str] | None, task_id: str) -> None
         except (json.JSONDecodeError, OSError):
             data = {}
     data[content_hash(text, attachments)] = task_id
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    atomic_write_text(p, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 # --- Frontmatter -----------------------------------------------------------
@@ -239,6 +267,12 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
             return existing
     duplicates = attachments or []
     task_id = next_task_id()
+    # защита от перезаписи (T004 24.10): next_task_id обычно уходит от коллизий
+    # сканом максимума, но битый rglob/ручная правка счётчика — не повод молча
+    # затирать существующую задачу
+    if _task_path(task_id).exists():
+        raise FileExistsError(
+            f"задача {task_id} уже существует — счётчик id не трогаем")
     _task_path(task_id).parent.mkdir(parents=True, exist_ok=True)
     created = now_iso()
     meta = {
@@ -318,7 +352,12 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
     if attachments:
         body += "\n## Вложения\n" + "\n".join(f"- {a}" for a in attachments) + "\n"
     body += "\n## Журнал\n\n"
-    _task_path(task_id).write_text(_dump_frontmatter(meta) + "\n" + body, encoding="utf-8")
+    tp = _task_path(task_id)
+    # Защита от коллизии id: битый/сброшенный счётчик (task_counter.json)
+    # не должен молча перезаписать существующую задачу.
+    if tp.exists():
+        raise FileExistsError(f"задача {task_id} уже существует — счётчик id разошёлся")
+    atomic_write_text(tp, _dump_frontmatter(meta) + "\n" + body)
     _record_dupe(text, duplicates, task_id)
     result = read_task(task_id)
     _index_upsert(result)
@@ -346,6 +385,19 @@ def delete_task(task_id: str) -> dict:
     return {"id": task_id, "deleted": True}
 
 
+def find_task_by_short_id(short_id: str) -> str | None:
+    """«T230» → полный id «2026-10-24-T230» (письма с коротким номером в теме)."""
+    m = re.fullmatch(r"T(\d{1,4})", short_id or "", re.IGNORECASE)
+    if not m:
+        return None
+    want = int(m.group(1))
+    for p in TASKS.rglob("*.md"):
+        mm = re.search(r"T(\d+)\.md$", p.name)
+        if mm and int(mm.group(1)) == want:
+            return p.stem
+    return None
+
+
 def read_task(task_id: str) -> dict | None:
     p = _task_path(task_id)
     if not p.exists():
@@ -361,7 +413,6 @@ def read_task(task_id: str) -> dict | None:
     # задача без статуса — активная (по поручению владельца 22.10)
     if not meta.get("status"):
         meta["status"] = "open"
-    meta["log"] = read_log(task_id)
     return meta
 
 
@@ -371,12 +422,27 @@ def list_tasks(status: str | None = None, tag: str | None = None,
         return []
     result = []
     for p in sorted(config.TASKS.rglob("*.md")):
-        meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+        try:
+            meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+        except (FileNotFoundError, PermissionError, IsADirectoryError):
+            # файл удалён/недоступен между rglob и чтением (гонка архивации
+            # или чистки): 25.10 — FileNotFoundError T093.md ронял list_tasks
+            # целиком (next/health/UI). Тихо пропускаем пропавший файл.
+            continue
         text = _user_text(body)
         meta["body"] = text
         meta["text"] = text
         meta["notes"] = _parse_notes(body)
         meta["plan"] = _parse_plan(body)
+        # T300: файл задачи без frontmatter (затёрт журнальной строкой либо
+        # осиротевший плоский дубликат старой раскладки) не должен попадать
+        # в список безличной записью без id/tags — такая запись роняла фильтр
+        # «Ждёт решения» в UI. Канонический путь файла — каталог даты (T046):
+        # плоский дубликат без id пропускаем, на каноническом пути id = имя файла.
+        if not meta.get("id"):
+            if _task_path(p.stem) != p:
+                continue
+            meta["id"] = p.stem
         # задача без статуса — активная (по поручению владельца 22.10): она
         # обязана либо решаться, либо ждать деятельности, «вне статусов» не бывает
         if not meta.get("status"):
@@ -424,7 +490,7 @@ def update_task(task_id: str, **fields) -> dict:
             else:
                 meta[key] = value
         meta["updated"] = now_iso()
-        p.write_text(_dump_frontmatter(meta) + "\n" + body, encoding="utf-8")
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
         result = read_task(task_id)
         _index_upsert(result)
         return result
@@ -589,7 +655,7 @@ def append_note(task_id: str, text: str,
         else:
             body = body.rstrip() + section
         meta["updated"] = now_iso()
-        p.write_text(_dump_frontmatter(meta) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
         return read_task(task_id)
 
 
@@ -616,7 +682,7 @@ def delete_note(task_id: str, index: int) -> dict:
         else:
             body = body.rstrip() + section
         meta["updated"] = now_iso()
-        p.write_text(_dump_frontmatter(meta) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
     return read_task(task_id)
 
 
@@ -736,7 +802,7 @@ def set_plan(task_id: str, items: list) -> dict:
             section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(norm) + "\n"
         body = _insert_plan_section(body, section)
         meta["updated"] = now_iso()
-        p.write_text(_dump_frontmatter(meta) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
     return read_task(task_id)
 
 
@@ -764,7 +830,7 @@ def toggle_plan(task_id: str, path: list[int], done: bool) -> dict:
         section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(tree) + "\n"
         body = _insert_plan_section(body, section)
         meta["updated"] = now_iso()
-        p.write_text(_dump_frontmatter(meta) + "\n" + body.rstrip() + "\n", encoding="utf-8")
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
     return read_task(task_id)
 
 
@@ -797,8 +863,8 @@ def _version_skill(skill_p: Path) -> None:
     versions = skill_p.parent / "versions"
     versions.mkdir(parents=True, exist_ok=True)
     stamp = now_iso().replace(":", "").replace("-", "")
-    (versions / f"{stamp}-skill.md").write_text(
-        skill_p.read_text(encoding="utf-8"), encoding="utf-8")
+    atomic_write_text(versions / f"{stamp}-skill.md",
+                      skill_p.read_text(encoding="utf-8"))
 
 
 def ensure_skill(name: str, *, context: str | None = None) -> dict:
@@ -827,18 +893,18 @@ def ensure_skill(name: str, *, context: str | None = None) -> dict:
         }
         body = f"## Что нужно сделать\n\n{ctx}\n"
         body += "\n## Шаги-подсказки\n\n(заполняются из опыта)\n"
-        skill_p.write_text(_dump_frontmatter(meta) + "\n" + body, encoding="utf-8")
+        atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
     if not exp_p.exists():
         d.mkdir(parents=True, exist_ok=True)
-        exp_p.write_text("# Опыт решения типизированной задачи\n\n", encoding="utf-8")
+        atomic_write_text(exp_p, "# Опыт решения типизированной задачи\n\n")
     if not scripts_d.exists():
         d.mkdir(parents=True, exist_ok=True)
         scripts_d.mkdir(exist_ok=True)
-        (scripts_d / "README.md").write_text(
+        atomic_write_text(scripts_d / "README.md",
             "# Скрипты и алгоритмы навыка\n\n"
             "Сюда ИИ-агент складывает готовые скрипты, описания, алгоритмы\n"
-            "и накопленные значения, накопленные при решении задач этого навыка.\n",
-            encoding="utf-8")
+            "и накопленные значения, накопленные при решении задач этого навыка.\n")
+    _invalidate_due_skills_cache()
     return read_skill(slug)
 
 
@@ -898,6 +964,10 @@ def run_skill(name: str) -> dict | None:
     )
     # привязываем экземпляр к навыку — для накопления опыта в release и UI
     t = update_task(t["id"], skill=slug)
+    # галочка «результат на e-mail» из шаблона (T237 24.10): после done
+    # экземпляра результат уходит письмом получателям из настроек
+    if meta.get("email_result"):
+        t = update_task(t["id"], email_result=True)
     append_experience(slug, t["id"], "запуск экземпляра задачи")
     runs_p = d / "runs.jsonl"
     row = {"at": now_iso(), "task_id": t["id"], "trigger": "manual-or-schedule"}
@@ -976,7 +1046,8 @@ def update_skill(name: str, *, title: str | None = None,
                  needs: str | list[str] | None = None,
                  duration_min: int | str | None = None,
                  until: str | None = None,
-                 update_interval_min: int | str | None = None) -> dict | None:
+                 update_interval_min: int | str | None = None,
+                 email_result: bool | None = None) -> dict | None:
     """Редактирует шаблон навыка (skill.md, T030): тело задачи и настройки
     запуска (enabled/run_mode/schedule_text/…). Настройки хранятся во
     frontmatter skill.md и применяются при каждом создании экземпляра.
@@ -1045,6 +1116,13 @@ def update_skill(name: str, *, title: str | None = None,
                 meta["update_interval_min"] = ui
             else:
                 meta.pop("update_interval_min", None)
+        if email_result is not None:
+            # T237 24.10: галочка «результат на e-mail» — экземпляр наследует её,
+            # после done письма-результат уходят получателям из настроек
+            if email_result:
+                meta["email_result"] = True
+            else:
+                meta.pop("email_result", None)
         if until is not None:
             u = str(until).strip()
             if not u:
@@ -1087,7 +1165,8 @@ def update_skill(name: str, *, title: str | None = None,
         else:
             meta.pop("schedule", None)
             meta.pop("schedule_next", None)
-        skill_p.write_text(_dump_frontmatter(meta) + "\n" + body, encoding="utf-8")
+        atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
+    _invalidate_due_skills_cache()
     return read_skill(slug)
 
 
@@ -1122,8 +1201,7 @@ def rename_skill(name: str, new_name: str) -> dict | None:
             meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
             meta["name"] = slug_new
             meta["title"] = slug_new.replace("-", " ").strip().title()
-            skill_p.write_text(_dump_frontmatter(meta) + "\n" + body,
-                               encoding="utf-8")
+            atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
         # перепривязка экземпляров: поле skill + каталог/«Навык:» в тексте
         for p in sorted(config.TASKS.rglob("*.md")):
             try:
@@ -1142,8 +1220,7 @@ def rename_skill(name: str, new_name: str) -> dict | None:
                 changed = True
             if changed:
                 meta["updated"] = now_iso()
-                p.write_text(_dump_frontmatter(meta) + "\n" + body,
-                             encoding="utf-8")
+                atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
                 _index_upsert(read_task(p.stem))
     return read_skill(slug_new)
 
@@ -1210,6 +1287,7 @@ def read_skill(name: str) -> dict | None:
         "duration_min": meta.get("duration_min"),
         "until": meta.get("until"),
         "update_interval_min": meta.get("update_interval_min"),
+        "email_result": bool(meta.get("email_result")),
         "created": meta.get("created"),
         "importance": meta.get("importance"),
         "priority": meta.get("priority"),
@@ -1236,11 +1314,27 @@ def list_skills() -> list[dict]:
     return out
 
 
+_DUE_SKILLS_CACHE: dict = {"at": 0.0, "items": []}
+_DUE_SKILLS_TTL_S = 30.0
+
+
+def _invalidate_due_skills_cache() -> None:
+    _DUE_SKILLS_CACHE["at"] = 0.0
+    _DUE_SKILLS_CACHE["items"] = []
+
+
 def due_skills(now: datetime | None = None) -> list[dict]:
     """Шаблоны навыков (skill.md), у которых наступило время запуска.
 
-    run_mode=schedule, enabled, schedule_next во frontmatter skill.md."""
+    run_mode=schedule, enabled, schedule_next во frontmatter skill.md.
+    Кэш 30 с: планировщик тикает каждые 15 с, а полный разбор всех skill.md
+    + experience.md на каждый тик — лишний IO (фикс 23.10). Инвалидация —
+    по TTL; точность ±30 с для расписаний навыков несущественна."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    import time as _time
+    ts = _time.monotonic()
+    if ts - _DUE_SKILLS_CACHE["at"] < _DUE_SKILLS_TTL_S:
+        return list(_DUE_SKILLS_CACHE["items"])
     out: list[dict] = []
     for s in list_skills():
         if s.get("enabled") is False:
@@ -1264,6 +1358,8 @@ def due_skills(now: datetime | None = None) -> list[dict]:
                 out.append(s)
         except (ValueError, TypeError):
             continue
+    _DUE_SKILLS_CACHE["at"] = ts
+    _DUE_SKILLS_CACHE["items"] = list(out)
     return out
 
 
@@ -1283,7 +1379,8 @@ def bump_skill_schedule(name: str, after: datetime) -> str | None:
         p = _skill_dir(name) / "skill.md"
         meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
         meta["schedule_next"] = fmt_dt(nxt)
-        p.write_text(_dump_frontmatter(meta) + "\n" + body, encoding="utf-8")
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
+    _invalidate_due_skills_cache()
     return fmt_dt(nxt)
 
 
@@ -1296,11 +1393,18 @@ def append_log(task_id: str, line: str) -> None:
         f.write(line.rstrip("\n") + "\n")
 
 
-def read_log(task_id: str) -> str:
+def read_log(task_id: str, tail: int | None = None) -> str:
+    """Лог задачи; tail=N — только последние N строк (для тяжёлых хвостов).
+    Полный лог в карточку задачи НЕ включается с 23.10 (read_task больше не
+    читает лог — list_tasks(N) не делает N чтений логов)."""
     p = config.RUNTIME / f"{task_id}.log"
     if not p.exists():
         return ""
-    return p.read_text(encoding="utf-8").rstrip("\n")
+    if tail is None:
+        return p.read_text(encoding="utf-8").rstrip("\n")
+    with p.open("r", encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+    return "".join(lines[-max(1, tail):]).rstrip("\n")
 
 
 def merge_log(task_id: str) -> None:
@@ -1317,7 +1421,7 @@ def merge_log(task_id: str) -> None:
                 text += "\n" + content + "\n"
             else:
                 text += journal_marker + content + "\n"
-            tpath.write_text(text, encoding="utf-8")
+            atomic_write_text(tpath, text)
         p.unlink(missing_ok=True)
 
 
@@ -1410,5 +1514,5 @@ def harvest_state() -> dict:
 
 def set_harvest_state(data: dict) -> None:
     config.META.mkdir(parents=True, exist_ok=True)
-    (config.META / "harvest-state.json").write_text(
-        json.dumps(data, ensure_ascii=False, indent=2))
+    atomic_write_text(config.META / "harvest-state.json",
+                      json.dumps(data, ensure_ascii=False, indent=2))

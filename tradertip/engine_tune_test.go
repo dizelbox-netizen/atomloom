@@ -500,3 +500,39 @@ func TestDecideContrarianMaster(t *testing.T) {
 		t.Fatalf("без флага вход против мастера должен блокироваться: %+v", acts)
 	}
 }
+
+// TestDecideCellPilotSidewaysProbe — пилотная проба запрещённой ячейки
+// ([квота ячеек]; расширение T285, 27.10.2026) работает и в «боковике»:
+// кандидат с CellPilotQuota > 0 проходит запрет пилотной пробой (Action.CellPilot),
+// остальные гейты (min-score) сохраняются; CellPilotQuota = 0 — прежний полный бан.
+func TestDecideCellPilotSidewaysProbe(t *testing.T) {
+	lot := func(string) int { return 10 }
+	fp := &fakeTuneProvider{th: tune.Thresholds{Forbidden: true}, version: "t1"}
+
+	// Кандидат в «боковике» (не pilotTrend!) с хорошим баллом.
+	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	q.Score = 0.9
+	q.Regime = "боковик"
+
+	// Проба выключена (0) — полный запрет, как раньше.
+	cfgOff := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.6}
+	if acts := decide(cfgOff, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil, nil, fp); len(acts) != 0 {
+		t.Fatalf("CellPilotQuota=0: запрещённая ячейка должна блокировать вход в боковике, получили %+v", acts)
+	}
+	// Проба включена — вход проходит как CellPilot.
+	cfgOn := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.6, CellPilotQuota: 3, TrendPilotSize: 0.25}
+	acts := decide(cfgOn, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil, nil, fp)
+	if len(acts) != 1 {
+		t.Fatalf("CellPilotQuota>0: проба должна пройти запрещённую ячейку, получили %+v", acts)
+	}
+	if !acts[0].CellPilot {
+		t.Fatalf("действие должно быть помечено CellPilot: %+v", acts[0])
+	}
+	// Слабый балл проба не спасает: min-score гейт с порогом ячейки работает.
+	qw := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	qw.Score = 0.2
+	qw.Regime = "боковик"
+	if acts := decide(cfgOn, []Quote{qw}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil, nil, fp); len(acts) != 0 {
+		t.Fatalf("проба не должна обходить min-score, получили %+v", acts)
+	}
+}

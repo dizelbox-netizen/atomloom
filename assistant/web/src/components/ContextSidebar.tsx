@@ -1,27 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import {
   getContext,
   getHealth,
-  getSkill,
-  listSkills,
-  patchSkill,
   readContext,
-  renameSkill,
   runHarvest,
-  runSkill,
   searchContext,
-  stopTask,
 } from "../api";
-import type { Health, SkillDoc } from "../api";
+import type { Health } from "../api";
 import type { ContextDoc, Task } from "../types";
-import { fmtMskDate } from "../utils";
 import Markdown from "./Markdown";
-
-/** Дата и время с точностью до секунды (МСК): «17.10.2026 12:34:56». */
-function fmtDT(d: Date): string {
-  return fmtMskDate(d);
-}
 
 /** Сколько времени прошло («12 с назад»). */
 function relAge(from: Date, to: Date): string {
@@ -83,22 +70,8 @@ export default function ContextSidebar({
     }
   }, [collapsed]);
   const [context, setContext] = useState<ContextDoc[]>([]);
-  const [skills, setSkills] = useState<SkillDoc[]>([]);
-  const [openSkill, setOpenSkill] = useState<SkillDoc | null>(null);
-  // Форма шаблона навыка (T030): тело задачи + настройки запуска
-  // (включаемость, режим, расписание). Хранится в skill.md навыка.
-  const [skillForm, setSkillForm] = useState<{
-    name: string;
-    text: string;
-    enabled: boolean;
-    run_mode: "manual" | "schedule";
-    schedule_text: string;
-    duration_min: string;
-    until: string;
-    update_interval_min: string;
-  } | null>(null);
-  const [savingSkill, setSavingSkill] = useState(false);
-  const [skillMsg, setSkillMsg] = useState<string | null>(null);
+  // Блок «Типизированные (навыки)» перенесён в отдельное окно SkillsPanel
+  // (кнопка «🧩 Навыки» внизу слева, как «Знания»/«Диагностика»/«Подключения»).
   const [open, setOpen] = useState<ContextDoc | null>(null);
   const [content, setContent] = useState("");
   const [harvesting, setHarvesting] = useState(false);
@@ -135,12 +108,6 @@ export default function ContextSidebar({
           setLastUpdate(new Date());
         })
         .catch(() => {});
-      // типизированные задачи (навыки) — отдельной группой в левой панели
-      listSkills()
-        .then((s) => {
-          if (!closed) setSkills(s);
-        })
-        .catch(() => {});
     };
     refresh();    const ws = new WebSocket(`ws://${location.host}/ws/tasks`);
     ws.onopen = () => setWsAlive(true);
@@ -154,9 +121,6 @@ export default function ContextSidebar({
         refresh();
       } else if (e.type === "context:changed" || e.type === "knowledge:changed") {
         // watcher заметил правку state/context|knowledge — обновляем мгновенно
-        refresh();
-      } else if (e.type === "skill:updated") {
-        // навык создан/изменён (композер или PATCH) — сразу обновляем список
         refresh();
       }
     };
@@ -189,15 +153,6 @@ export default function ContextSidebar({
     };
   }, []);
 
-  useEffect(() => {
-    if (!openSkill) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenSkill(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openSkill]);
-
   const agentAlive = Boolean(health?.agent_alive);
   const workInProgress = health?.in_progress ?? 0;
   // Цвет точки «данные/обновление» — по СВЕЖЕСТИ данных, а не по WebSocket
@@ -215,95 +170,10 @@ export default function ContextSidebar({
       .catch(() => setContent(""));
   };
 
-  const openSkillDoc = (name: string) => {
-    getSkill(name)
-      .then((s) => {
-        setOpenSkill(s);
-        // параметры шаблона (T030) — из skill.md, а не из задачи
-        setSkillForm({
-          name: s.name,
-          text: s.text || "",
-          enabled: s.enabled !== false,
-          run_mode: s.run_mode === "schedule" ? "schedule" : "manual",
-          schedule_text: s.schedule_text || "",
-          duration_min: s.duration_min ? String(s.duration_min) : "",
-          until: (s.until || "").slice(0, 16),
-          update_interval_min: s.update_interval_min
-            ? String(s.update_interval_min)
-            : "",
-        });
-      })
-      .catch(() => {
-        setOpenSkill(null);
-        setSkillForm(null);
-      });
-    setSkillMsg(null);
-  };
-
-  const saveSkill = async (name: string) => {
-    const f = skillForm;
-    if (!f) return;
-    setSavingSkill(true);
-    setSkillMsg(null);
-    try {
-      // переименование (T043): изменено имя — сначала переносим навык целиком
-      let cur = openSkill;
-      const newName = (f.name || "").trim();
-      const renamed = Boolean(newName && newName !== name && cur);
-      if (renamed) cur = await renameSkill(cur!.name, newName);
-      // правка шаблона — уже по актуальному имени
-      const sk = await patchSkill((cur ?? openSkill)!.name, {
-        text: f.text,
-        enabled: f.enabled,
-        run_mode: f.run_mode,
-        schedule_text: f.run_mode === "schedule" ? f.schedule_text.trim() : "",
-        duration_min: f.duration_min ? Number(f.duration_min) : 0,
-        until: f.until || "",
-        update_interval_min:
-          f.run_mode === "schedule" && f.update_interval_min
-            ? Number(f.update_interval_min)
-            : 0,
-      });
-      setOpenSkill(sk);
-      setSkillForm({
-        name: sk.name,
-        text: sk.text || "",
-        enabled: sk.enabled !== false,
-        run_mode: sk.run_mode === "schedule" ? "schedule" : "manual",
-        schedule_text: sk.schedule_text || "",
-        duration_min: sk.duration_min ? String(sk.duration_min) : "",
-        until: (sk.until || "").slice(0, 16),
-        update_interval_min: sk.update_interval_min
-          ? String(sk.update_interval_min)
-          : "",
-      });
-      setSkillMsg(renamed ? "✓ Сохранено (навык переименован)" : "✓ Сохранено");
-      // по уточнению владельца (T050): сохранение закрывает окно редактирования
-      setOpenSkill(null);
-      setSkillForm(null);
-    } catch (e) {
-      setSkillMsg("✖ Не удалось сохранить: " + String((e as Error)?.message || e));
-    } finally {
-      setSavingSkill(false);
-    }
-  };
-
-  const launchSkill = async (name: string) => {
-    setSkillMsg(null);
-    try {
-      await runSkill(name);
-      setSkillMsg("✓ Экземпляр задачи создан");
-    } catch (e) {
-      setSkillMsg("✖ " + String((e as Error)?.message || e));
-    }
-  };
-
   const openCount = tasks.filter(
     (t) => t.status === "open" || t.status === "in_progress",
   ).length;
 
-  // Активные навыки показываем, архивный список скрыт по просьбе владельца (T048).
-  const activeSkills = skills.filter((s) => s.enabled !== false);
   const runSearch = async (q: string) => {
     setQuery(q);
     if (!q.trim()) {
@@ -650,375 +520,6 @@ export default function ContextSidebar({
           </div>
         )}
       </section>
-
-      <section>
-        <h2 className="text-xs uppercase tracking-wider text-muted mb-2">
-          Типизированные (навыки)
-        </h2>
-        <div className="space-y-1">
-          {activeSkills.map((s) => (
-            <button
-              key={s.name}
-              onClick={() => openSkillDoc(s.name)}
-              className={`w-full text-left px-2.5 py-2 rounded-lg border text-sm transition-colors ${
-                openSkill?.name === s.name
-                  ? "border-accent bg-panel-2"
-                  : "border-edge bg-surface/50 hover:border-accent-2/40"
-              }`}
-            >
-              <div className="truncate">
-                🧩 {s.name}
-                <span className="text-xs text-muted ml-1">
-                  · {s.runs} прогон{s.runs === 1 ? "" : "ов"}
-                </span>
-              </div>
-              {s.last && (
-                <div className="text-xs text-muted line-clamp-1">
-                  последний: {s.last}
-                </div>
-              )}
-            </button>
-          ))}
-          {activeSkills.length === 0 && (
-            <div className="text-xs text-muted px-2">
-              Нет типизированных задач — создайте через «🧩 Навык»
-            </div>
-          )}
-        </div>
-        {openSkill && (
-          <div className="mt-2 rounded-lg border border-edge bg-surface p-2 text-xs whitespace-pre-wrap max-h-56 overflow-auto">
-            <div className="text-muted mb-1">Контекст «как и что работать»:</div>
-            {openSkill.skill}
-            <div className="text-muted mt-2 mb-1">Накопленный опыт:</div>
-            {openSkill.experience || "пока нет записей"}
-          </div>
-        )}
-      </section>
-      {openSkill &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="pointer-events-auto fixed inset-0 z-[9999] flex items-start justify-center bg-black/50 p-4 sm:p-6"
-            onClick={() => setOpenSkill(null)}
-          >
-          <div
-            className="pointer-events-auto relative w-full max-w-3xl rounded-xl border border-edge bg-panel p-4 shadow-xl max-h-[90vh] overflow-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-semibold">
-                  🧩 {openSkill.name}
-                </h3>
-                <div className="text-xs text-muted">
-                  {openSkill.runs} прогон{openSkill.runs === 1 ? "" : "ов"}
-                </div>
-              </div>
-              <button
-                onClick={() => setOpenSkill(null)}
-                className="px-2 py-0.5 rounded-md border border-edge text-xs text-muted hover:text-text hover:border-accent-2/40"
-                title="Закрыть"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="mt-3 grid gap-3">
-              <div className="rounded-lg border border-edge bg-surface p-3 text-xs whitespace-pre-wrap max-h-56 overflow-auto">
-                <div className="text-muted mb-1">Контекст «как и что работать»:</div>
-                {openSkill.skill}
-                <div className="text-muted mt-2 mb-1">Накопленный опыт:</div>
-                {openSkill.experience || "пока нет записей"}
-              </div>
-
-              {skillForm ? (
-                <div className="rounded-lg border border-edge bg-panel-2 p-3 text-xs space-y-2">
-                  <div className="text-muted">Шаблон задачи</div>
-                  <label className="block">
-                    <span className="text-muted">
-                      Название навыка (смена имени перенесёт каталог и перепривяжет задачи)
-                    </span>
-                    <input
-                      type="text"
-                      spellCheck={false}
-                      style={{ caretColor: "var(--color-text)" }}
-                      value={skillForm.name}
-                      onChange={(e) =>
-                        setSkillForm({ ...skillForm, name: e.target.value })
-                      }
-                      placeholder="например «контроль очереди» — пробелы станут дефисами"
-                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text outline-none focus:border-accent"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-muted">Что нужно сделать</span>
-                    <textarea
-                      rows={8}
-                      autoFocus
-                      spellCheck={false}
-                      style={{ caretColor: "var(--color-text)" }}
-                      value={skillForm.text}
-                      onChange={(e) =>
-                        setSkillForm({ ...skillForm, text: e.target.value })
-                      }
-                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text outline-none focus:border-accent"
-                    />
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={skillForm.enabled}
-                      onChange={(e) =>
-                        setSkillForm({
-                          ...skillForm,
-                          enabled: e.target.checked,
-                        })
-                      }
-                    />
-                    Включён (планирование/запуск разрешены)
-                  </label>
-                  <label className="block">
-                    <span className="text-muted">Режим запуска</span>
-                    <select
-                      value={skillForm.run_mode}
-                      onChange={(e) =>
-                        setSkillForm({
-                          ...skillForm,
-                          run_mode: e.target.value as "manual" | "schedule",
-                        })
-                      }
-                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
-                    >
-                      <option value="manual">Вручную</option>
-                      <option value="schedule">По расписанию</option>
-                    </select>
-                  </label>
-                  {skillForm.run_mode === "schedule" && (
-                    <label className="block">
-                      <span className="text-muted">
-                        Расписание (свободно: «каждый день в 10:00» или cron)
-                      </span>
-                      <input
-                        type="text"
-                        value={skillForm.schedule_text}
-                        onChange={(e) =>
-                          setSkillForm({
-                            ...skillForm,
-                            schedule_text: e.target.value,
-                          })
-                        }
-                        placeholder="каждый день в 10:00"
-                        className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
-                      />
-                    </label>
-                  )}
-                  {skillForm.run_mode === "schedule" && (
-                    <label className="block">
-                      <span className="text-muted">
-                        Интервал обновления, мин (фоновый процесс без cron)
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        value={skillForm.update_interval_min}
-                        onChange={(e) =>
-                          setSkillForm({
-                            ...skillForm,
-                            update_interval_min: e.target.value,
-                          })
-                        }
-                        placeholder="например 30"
-                        className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
-                      />
-                    </label>
-                  )}
-                  <label className="block">
-                    <span className="text-muted">
-                      Сколько должен выполняться, мин (0 — бессрочно)
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={skillForm.duration_min}
-                      onChange={(e) =>
-                        setSkillForm({
-                          ...skillForm,
-                          duration_min: e.target.value,
-                        })
-                      }
-                      placeholder="например 1440 (сутки)"
-                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="text-muted">
-                      Работать до (ГГГГ-ММ-ДД ЧЧ:ММ, пусто — бессрочно)
-                    </span>
-                    <input
-                      type="text"
-                      value={skillForm.until}
-                      onChange={(e) =>
-                        setSkillForm({ ...skillForm, until: e.target.value })
-                      }
-                      placeholder="2026-10-25 12:00"
-                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
-                    />
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => saveSkill(openSkill.name)}
-                      disabled={savingSkill}
-                      className="px-2.5 py-1 rounded-md bg-accent text-white text-xs font-medium hover:bg-accent-2 disabled:opacity-40"
-                    >
-                      {savingSkill ? "…" : "Сохранить"}
-                    </button>
-                    <button
-                      onClick={() => launchSkill(openSkill.name)}
-                      disabled={savingSkill || openSkill.enabled === false}
-                      className="px-2.5 py-1 rounded-md border border-edge text-xs font-medium hover:border-accent-2/40 hover:text-text disabled:opacity-40"
-                      title="Создать экземпляр задачи из шаблона и решать в текущих процессах"
-                    >
-                      ▶ Запустить
-                    </button>
-                    {skillMsg && <span className="text-muted">{skillMsg}</span>}
-                    <button
-                      onClick={async () => {
-                        setSavingSkill(true);
-                        try {
-                          const sk = await patchSkill(openSkill.name, {
-                            enabled: openSkill.enabled === false,
-                          });
-                          setOpenSkill(sk);
-                          setSkillForm((f) =>
-                            f ? { ...f, enabled: sk.enabled !== false } : f,
-                          );
-                          setSkillMsg(
-                            sk.enabled === false ? "✓ В архиве" : "✓ Активен",
-                          );
-                        } catch (e) {
-                          setSkillMsg(
-                            "✖ " + String((e as Error)?.message || e),
-                          );
-                        } finally {
-                          setSavingSkill(false);
-                        }
-                      }}
-                      disabled={savingSkill}
-                      className="ml-auto px-2.5 py-1 rounded-md border border-edge text-muted text-xs font-medium hover:border-accent-2/40 hover:text-text disabled:opacity-40"
-                      title={
-                        openSkill.enabled === false
-                          ? "Вернуть навык из архива"
-                          : "Перенести навык в архив"
-                      }
-                    >
-                      {openSkill.enabled === false
-                        ? "↩ Из архива"
-                        : "🗄 В архив"}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="text-xs text-muted rounded-lg border border-edge bg-panel-2 p-2.5">
-                  Не удалось загрузить шаблон навыка.
-                </div>
-              )}
-
-              {/* Экземпляры навыка (T043): запущенные можно остановить здесь же */}
-              {(() => {
-                const inst = tasks
-                  .filter((t) => t.skill === openSkill.name)
-                  .sort(
-                    (a, b) =>
-                      (b.status === "in_progress" ? 1 : 0) -
-                        (a.status === "in_progress" ? 1 : 0) ||
-                      (b.created || "").localeCompare(a.created || ""),
-                  );
-                if (!inst.length) return null;
-                const running = inst.filter(
-                  (t) => t.status === "in_progress",
-                );
-                return (
-                  <div className="rounded-lg border border-edge bg-panel-2 p-3 text-xs space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-muted">
-                      <span>Задачи по навыку: {inst.length}</span>
-                      <button
-                        onClick={async () => {
-                          setSkillMsg(null);
-                          try {
-                            await Promise.all(
-                              running.map((t) => stopTask(t.id)),
-                            );
-                            setSkillMsg(
-                              "✓ Остановлено: " +
-                                running.map((t) => t.id).join(", "),
-                            );
-                          } catch (e) {
-                            setSkillMsg(
-                              "✖ " + String((e as Error)?.message || e),
-                            );
-                          }
-                        }}
-                        disabled={!running.length}
-                        className="text-accent hover:underline disabled:opacity-40"
-                        title="Остановить все запущенные экземпляры навыка"
-                      >
-                        {running.length
-                          ? `⏹ остановить все (${running.length})`
-                          : "запущенных нет"}
-                      </button>
-                    </div>
-                    {inst.slice(0, 8).map((t) => (
-                      <div key={t.id} className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="flex-1 truncate"
-                          title={t.id + "\n" + (t.text || "")}
-                        >
-                          {t.text?.split("\n")[0] || t.id}
-                        </span>
-                        <span className="text-muted shrink-0">
-                          {t.status === "in_progress"
-                            ? "⏳"
-                            : t.status === "open"
-                              ? "○"
-                              : t.status === "done"
-                                ? "✓"
-                                : "▫"}
-                        </span>
-                        {t.status === "in_progress" && (
-                          <button
-                            onClick={async () => {
-                              setSkillMsg(null);
-                              try {
-                                await stopTask(t.id);
-                                setSkillMsg("✓ Остановлена: " + t.id);
-                              } catch (e) {
-                                setSkillMsg(
-                                  "✖ " + String((e as Error)?.message || e),
-                                );
-                              }
-                            }}
-                            className="shrink-0 px-2 py-0.5 rounded border border-edge text-muted hover:text-text hover:border-bad/50"
-                            title="Остановить задачу"
-                          >
-                            ⏹
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                    {inst.length > 8 && (
-                      <div className="text-muted">
-                        … и ещё {inst.length - 8} экземпляр(ов)
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-          </div>
-        </div>,
-          document.body,
-        )}
       </div>
     </aside>
   );

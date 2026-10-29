@@ -23,6 +23,13 @@ function prioClass(p: number): string {
   return "bg-edge/60 text-muted border-edge";
 }
 
+/** Короткий номер задачи вида «T224» из id «2026-10-23-T224» (решение
+ *  владельца T224: в карточке вместо веса приоритета — номер задачи). */
+export function shortTaskNo(id: string): string {
+  const m = /T(\d+)$/.exec(id);
+  return m ? `T${m[1]}` : id;
+}
+
 /** Явный лимит описания задачи в карточке: не более 200 символов (решение
  *  владельца — панель задач не должна растягиваться из-за длинного текста). */
 const TEXT_LIMIT = 200;
@@ -48,6 +55,7 @@ export default function TaskCard({
 }) {
   const sc = statusColor[task.status] ?? statusColor.open;
   const children = task.children ?? [];
+  const tags = task.tags ?? [];
   const notesCount = (task.notes ?? []).length;
   const attCount = (task.attachments ?? []).length;
   const subTotal = children.length;
@@ -172,9 +180,9 @@ export default function TaskCard({
         )}
 
         {/* Теги */}
-        {task.tags.length > 0 && (
+        {tags.length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-1">
-            {task.tags.map((tg) => (
+            {tags.map((tg) => (
               <span key={tg} className="px-1.5 py-0.5 rounded bg-edge text-[11px] text-muted">
                 #{tg}
               </span>
@@ -182,7 +190,7 @@ export default function TaskCard({
           </div>
         )}
 
-        {/* Нижняя строка: дата слева, вес (приоритет) справа — прижата к низу
+        {/* Нижняя строка: дата слева, номер задачи (T…, T224) справа — прижата к низу
             карточки (mt-auto), чтобы выравнивать по колонке сетки; статус —
             всегда в шапке сверху. Имя агента здесь НЕ повторяется */}
         <div className="mt-auto pt-1.5 border-t border-edge/60 flex items-center justify-between text-[11px] text-muted">
@@ -191,9 +199,9 @@ export default function TaskCard({
           </span>
           <span
             className={`shrink-0 px-1.5 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${prioClass(task.priority)}`}
-            title={`Вес (приоритет) задачи: ${task.priority.toFixed(2)}`}
+            title={`Задача ${task.id} · вес (приоритет): ${task.priority.toFixed(2)}`}
           >
-            вес {task.priority.toFixed(2)}
+            {shortTaskNo(task.id)}
           </span>
         </div>
       </div>

@@ -34,6 +34,10 @@ const maxSharesPerOrder = 500_000
 // состояние (RestoreState) и продолжает торговлю; молчащий вечный цикл хуже честного рестарта.
 const maxCycleStuck = 5 * time.Minute
 
+// nightStateSaveCycles — раз в сколько ночных пропусков сохранять состояние
+// движка (персистентность без холостых полных циклов оценки).
+const nightStateSaveCycles = 10
+
 // isExitAction определяет, закрывает ли заявку текущую позицию (продажа лонга или
 // выкуп шорта). Частичные выходы и ребаланс-триммы тоже считаются выходами.
 func isExitAction(a Action, pos map[string]int) bool {
@@ -450,6 +454,13 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					q.AITarget = r.TargetPrice
 				}
 			}
+			// Пер-тикерная историческая точность ИИ ([T320] пункт 5): штампуется в
+			// котировку для decide() (гейт AIEarlyMinAcc) и applyRiskToBuy (вес
+			// размера байпаса) — Engine в decide() недоступен, как и для AIStrongBuy.
+			if acc, n, ok := e.ai.TickerAccuracy(q.Ticker); ok {
+				q.AIAcc = acc
+				q.AIAccN = n
+			}
 		}
 	}
 	// Стабилизация ИИ-модуля (--ai-confirm): считаем подряд идущие циклы с одинаковым
@@ -697,15 +708,30 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					log.Printf("[engine] пропуск %s: противофоновый вход уже был сегодня (лимит 1/день на тикер)", tk)
 					continue
 				}
-			} // Пилот-тренд: не более TrendPilotMaxDay урезанных входов в день
-			// ([пилот-тренд]; решение владельца 22.10.2026).
-			if a.TrendPilot && e.pilotQuotaExhausted(now) {
+			} // Квота ячеек ([квота ячеек]; 27.10.2026): не более CellPilotQuota
+			// пилотных проб запрещённых ячеек самонастройки в день.
+			if a.CellPilot && e.cellPilotQuotaExhausted(now) {
+				log.Printf("[engine] пропуск %s: дневная квота пилотных проб запрещённых ячеек исчерпана (%d)", a.Ticker, e.cfg.CellPilotQuota)
+				continue
+			} // Пилот-тренд (включая нано-каскад): не более TrendPilotMaxDay урезанных
+			// входов в день ([пилот-тренд]; решение владельца 22.10.2026; каскад 24.10).
+			if (a.TrendPilot || a.TrendPilotNano) && e.pilotQuotaExhausted(now) {
 				log.Printf("[engine] пропуск %s: дневной лимит пилот-тренд входов исчерпан (%d)", a.Ticker, e.cfg.TrendPilotMaxDay)
 				continue
 			} // Пилот-боковик: не более SidePilotMaxDay урезанных mean-reversion входов в день
 			// ([пилот-боковик]; 23.10.2026).
 			if a.SidePilot && e.sidePilotQuotaExhausted(now) {
 				log.Printf("[engine] пропуск %s: дневной лимит пилот-боковик входов исчерпан (%d)", a.Ticker, e.cfg.SidePilotMaxDay)
+				continue
+			} // ИИ-конфирм: не более AIPilotConfirmMaxDay урезанных входов в день
+			// ([ИИ-конфирм]; 27.10.2026).
+			if a.AIConfirm && e.aiConfirmQuotaExhausted(now) {
+				log.Printf("[engine] пропуск %s: дневной лимит ИИ-конфирм входов исчерпан (%d)", a.Ticker, e.cfg.AIPilotConfirmMaxDay)
+				continue
+			} // Шорт-пилот: не более ShortPilotMaxDay урезанных шортов в день
+			// ([шорт-пилот]; 27.10.2026).
+			if a.ShortPilot && e.shortPilotQuotaExhausted(now) {
+				log.Printf("[engine] пропуск %s: дневной лимит шорт-пилот входов исчерпан (%d)", a.Ticker, e.cfg.ShortPilotMaxDay)
 				continue
 			}
 			// Внутридневной режим: новые входы разрешены только в торговые часы и
@@ -907,10 +933,16 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 				}
 				entryFree += lastEntryReserve
 				log.Printf("[engine] %v", err)
-			} else if isLongEntry && e.cfg.MaxEntriesDay > 0 {
-				// Заявка нового входа успешно размещена — учитываем в дневном лимите.
+			} else if isLongEntry {
+				// Заявка нового входа успешно размещена. tuneIdleEntry — счётчик
+				// входов дня для контура ослабления простоя (IdleRelax): безусловно,
+				// иначе при MaxEntriesDay=0 контур считал бы день «простойным».
+				// entryCount — только при включённом дневном лимите.
 				e.mu.Lock()
-				e.entryCount++
+				e.tuneIdleEntry++
+				if e.cfg.MaxEntriesDay > 0 {
+					e.entryCount++
+				}
 				if a.Contrarian {
 					if e.contrarianDay == nil {
 						e.contrarianDay = map[string]string{}
@@ -919,15 +951,36 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 					log.Printf("[engine] ПРОТИВОФОНОВЫЙ вход %s: сильный сигнал ИИ против техфона, размер урезан ×%.0f%%",
 						a.Ticker, e.cfg.AIEarlyRelaxSize*100)
 				}
-				if a.TrendPilot {
+				if a.TrendPilot || a.TrendPilotNano {
 					e.pilotCount++
-					log.Printf("[engine] ПИЛОТ-ТРЕНД вход %s: режим «тренд» при слабом фоне, размер ×%.0f%% (%d/%d за день)",
-						a.Ticker, e.cfg.TrendPilotSize*100, e.pilotCount, e.cfg.TrendPilotMaxDay)
+					size := e.cfg.TrendPilotSize
+					label := "ПИЛОТ-ТРЕНД"
+					if a.TrendPilotNano {
+						size = e.cfg.TrendPilotNanoSize
+						label = "ПИЛОТ-ТРЕНД (нано)"
+					}
+					log.Printf("[engine] %s вход %s: режим «тренд» при слабом фоне, размер ×%.0f%% (%d/%d за день)",
+						label, a.Ticker, size*100, e.pilotCount, e.cfg.TrendPilotMaxDay)
+				}
+				if a.CellPilot {
+					e.cellPilotCount++
+					log.Printf("[engine] КВОТА-ЯЧЕЕК вход %s: пилотная проба запрещённой ячейки, размер ×%.0f%% (%d/%d за день)",
+						a.Ticker, e.cfg.TrendPilotSize*100, e.cellPilotCount, e.cfg.CellPilotQuota)
 				}
 				if a.SidePilot {
 					e.sidePilotCount++
 					log.Printf("[engine] ПИЛОТ-БОКОВИК вход %s: mean-reversion в боковике, размер ×%.0f%% (%d/%d за день)",
 						a.Ticker, e.cfg.SidePilotSize*100, e.sidePilotCount, e.cfg.SidePilotMaxDay)
+				}
+				if a.AIConfirm {
+					e.aiConfirmCount++
+					log.Printf("[engine] ИИ-КОНФИРМ вход %s: двойное подтверждение ИИ в боковике/запрёте ячейки, размер ×%.0f%% (%d/%d за день)",
+						a.Ticker, e.cfg.AIPilotConfirmSize*100, e.aiConfirmCount, e.cfg.AIPilotConfirmMaxDay)
+				}
+				if a.ShortPilot {
+					e.shortPilotCount++
+					log.Printf("[engine] ШОРТ-ПИЛОТ вход %s: сильный SELL ИИ, размер ×%.0f%% (%d/%d за день)",
+						a.Ticker, e.cfg.ShortPilotSize*100, e.shortPilotCount, e.cfg.ShortPilotMaxDay)
 				}
 				e.mu.Unlock()
 			}
@@ -964,7 +1017,8 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	e.CheckAgentProtects(now)
 	// Подчищаем конечные заявки старше часа: блок «Заявки» не тонет в отменах/ошибках.
 	e.pruneOrders(now)
-	e.saveState() // персистентность: состояние движка после цикла/обработки заявок
+	e.tuneIdleObserve(now) // агрегат завершённого дня → контур ослабления простоя
+	e.saveState()          // персистентность: состояние движка после цикла/обработки заявок
 	if e.forecastBuf != nil {
 		e.forecastBuf.save() // буферные заявки ИИ-прогноза переживают рестарт
 	}
@@ -1039,6 +1093,40 @@ func (e *Engine) Cycle(ctx context.Context, src CandleSource, ind interface{},
 	})
 }
 
+// tuneIdleObserve — кормит контур ослабления простоя (IdleRelax, tune/relax.go)
+// итогами ЗАВЕРШЁННОГО торгового дня: успешные новые входы (tuneIdleEntry) и
+// пороговые отклонения из журнала кандидатов (tuneRejCounter). Вызывается раз
+// в цикл; агрегат завершённого дня отдаётся провайдеру один раз — на первом
+// цикле после смены МСК-дня (ночью циклы пропускуются — агрегат уйдёт утром
+// с открытием сессии, ObserveIdle дедуплицирует по дню сам).
+func (e *Engine) tuneIdleObserve(now time.Time) {
+	if e.tuneP == nil {
+		return
+	}
+	lp, ok := e.tuneP.(*tune.LiveProvider)
+	if !ok {
+		return // сторонний провайдер (тесты) — контур простоя не трогаем
+	}
+	d := now.In(risk.MSK).Format("2006-01-02")
+	if d == e.tuneIdleDay {
+		return // день ещё идёт
+	}
+	if e.tuneIdleDay != "" {
+		// Отдаём агрегат ЗАВЕРШЁННОГО дня. Отклонения берём из пакетного
+		// счётчика, только если он ещё держит тот же день (новый decide мог
+		// уже сбросить его на сегодняшний день — тогда считаем 0).
+		day, rej := tuneRejSnapshot()
+		if day != e.tuneIdleDay {
+			rej = 0
+		}
+		if note := lp.ObserveIdle(now, e.tuneIdleEntry, rej); note != "" {
+			log.Printf("[auto-tune] простой: %s", note)
+		}
+	}
+	e.tuneIdleDay = d
+	e.tuneIdleEntry = 0
+}
+
 // entryQuotaExhausted — исчерпан ли дневной лимит НОВЫХ входов (--max-entries-day).
 // Счётчик (успешно размещённые заявки входа, engine_cycle.go::place) ведётся на
 // торговый день по МСК и сбрасывается на смене даты; выключен при MaxEntriesDay=0.
@@ -1102,6 +1190,41 @@ func (e *Engine) sidePilotQuotaExhausted(now time.Time) bool {
 		e.sidePilotCount = 0
 	}
 	return e.cfg.SidePilotMaxDay > 0 && e.sidePilotCount >= e.cfg.SidePilotMaxDay
+}
+
+// cellPilotQuotaExhausted — дневная квота пилотных проб запрещённых ячеек
+// самонастройки ([квота ячеек]; 27.10.2026): не более cfg.CellPilotQuota за
+// сутки по МСК (зеркально pilotQuotaExhausted; лимит ≤0 — без ограничения).
+func (e *Engine) cellPilotQuotaExhausted(now time.Time) bool {
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	if dn != e.cellPilotCountDay {
+		e.cellPilotCountDay = dn
+		e.cellPilotCount = 0
+	}
+	return e.cfg.CellPilotQuota > 0 && e.cellPilotCount >= e.cfg.CellPilotQuota
+}
+
+// aiConfirmQuotaExhausted — дневной лимит ИИ-конфирм входов ([ИИ-конфирм];
+// 27.10.2026): не более cfg.AIPilotConfirmMaxDay за сутки по МСК
+// (зеркально пилот-боковику).
+func (e *Engine) aiConfirmQuotaExhausted(now time.Time) bool {
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	if dn != e.aiConfirmCountDay {
+		e.aiConfirmCountDay = dn
+		e.aiConfirmCount = 0
+	}
+	return e.cfg.AIPilotConfirmMaxDay > 0 && e.aiConfirmCount >= e.cfg.AIPilotConfirmMaxDay
+}
+
+// shortPilotQuotaExhausted — дневной лимит шорт-пилот входов ([шорт-пилот];
+// 27.10.2026): не более cfg.ShortPilotMaxDay за сутки по МСК.
+func (e *Engine) shortPilotQuotaExhausted(now time.Time) bool {
+	dn := now.In(risk.MSK).Format("2006-01-02")
+	if dn != e.shortPilotCountDay {
+		e.shortPilotCountDay = dn
+		e.shortPilotCount = 0
+	}
+	return e.cfg.ShortPilotMaxDay > 0 && e.shortPilotCount >= e.cfg.ShortPilotMaxDay
 }
 
 // tuneThresholds — активные добавки самонастройки по контексту тикера
@@ -1718,6 +1841,22 @@ func entryCashReserve(e *Engine, a *Action, free float64) float64 {
 	return perShare * float64(a.Shares)
 }
 
+// aiAccSizeFactor — множитель размера байпасного входа по исторической точности
+// ИИ-модуля по тикеру ([T320] пункт 5): размер ∝ точности. Пол 0.5: точность
+// ниже монетки уже отсечена гейтом AIEarlyMinAcc, сюда доходит только ≥0.5.
+// Нет данных (acc ≤ 0) — без веса (нейтрально).
+func aiAccSizeFactor(acc float64) float64 {
+	switch {
+	case acc <= 0:
+		return 1
+	case acc < 0.5:
+		return 0.5
+	case acc > 1:
+		return 1
+	}
+	return acc
+}
+
 // applyRiskToBuy пересчитывает размер покупки по рисковому движку (риск на сделку
 // + лимит суммы сделки — не более MaxPosShare от общего депозита) и применяет
 // множитель режима рынка (в волатильность — меньше). deposit = свободные + позиции.
@@ -1775,6 +1914,25 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 		if a.AIEarly && e.cfg.AIEarlyEntry > 0 && e.cfg.AIEarlyEntry < 1 {
 			shares = int(float64(shares) * e.cfg.AIEarlyEntry)
 		}
+		// Пер-тикерная точность ИИ ([T320] пункт 5, уточнение «Сделать»): размер
+		// байпасного входа (ai-early / ИИ-конфирм) пропорционален исторической
+		// точности ИИ по тикеру — модель с точностью 60% по бумаге торгует байпас
+		// ×60% размера, с 90% — почти полным. Тикеры без достаточной выборки не
+		// штрафуются (гейт AIEarlyMinAcc отсекает доказанно плохие до размера).
+		if (a.AIEarly || a.AIConfirm) && e.ai != nil {
+			if acc, n, ok := e.ai.TickerAccuracy(a.Ticker); ok {
+				minN := e.cfg.AIAccMinSamples
+				if minN <= 0 {
+					minN = 10
+				}
+				if n >= minN {
+					if f := aiAccSizeFactor(acc); f < 0.999 {
+						debugf("[ai-точность] %s: размер байпасного входа ×%.0f%% (точность ИИ по тикеру %.0f%%, %d прогнозов)", a.Ticker, f*100, acc*100, n)
+						shares = int(float64(shares) * f)
+					}
+				}
+			}
+		}
 		// Противофоновый вход (Action.Contrarian, 06.10.2026, OZON 10:25): проход
 		// сквозь гейты фона на сильном сигнале ИИ платится урезанным размером
 		// (×AIEarlyRelaxSize). Для ai-early множитель уже применён — не дублируем.
@@ -1782,8 +1940,12 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 			shares = int(float64(shares) * e.cfg.AIEarlyRelaxSize)
 		}
 		// Пилот-тренд ([пилот-тренд]; 22.10.2026): вход в тренде со слабым фоном
-		// платит урезанным размером (×TrendPilotSize).
-		if a.TrendPilot && e.cfg.TrendPilotSize > 0 && e.cfg.TrendPilotSize < 1 {
+		// платит урезанным размером (×TrendPilotSize). Нано-каскад (24.10.2026):
+		// совсем слабый балл платит ещё меньшим (×TrendPilotNanoSize).
+		if a.TrendPilotNano && e.cfg.TrendPilotNanoSize > 0 && e.cfg.TrendPilotNanoSize < 1 {
+			debugf("[пилот-тренд] %s: нано-каскад — размер входа ×%.0f%%", a.Ticker, e.cfg.TrendPilotNanoSize*100)
+			shares = int(float64(shares) * e.cfg.TrendPilotNanoSize)
+		} else if a.TrendPilot && e.cfg.TrendPilotSize > 0 && e.cfg.TrendPilotSize < 1 {
 			debugf("[пилот-тренд] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.TrendPilotSize*100)
 			shares = int(float64(shares) * e.cfg.TrendPilotSize)
 		}
@@ -1793,7 +1955,22 @@ func applyRiskToBuy(e *Engine, a Action, quotes []Quote, free, deposit float64) 
 			debugf("[пилот-боковик] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.SidePilotSize*100)
 			shares = int(float64(shares) * e.cfg.SidePilotSize)
 		}
-		// Проактивный контур «план сессии» (живая интеграция 14.10.2026): итоговый
+		// ИИ-конфирм ([ИИ-конфирм]; 27.10.2026): двойное подтверждение ИИ в
+		// боковике/запрещённой ячейке платит урезанным размером
+		// (×AIPilotConfirmSize).
+		if a.AIConfirm && e.cfg.AIPilotConfirmSize > 0 && e.cfg.AIPilotConfirmSize < 1 {
+			debugf("[ИИ-конфирм] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.AIPilotConfirmSize*100)
+			shares = int(float64(shares) * e.cfg.AIPilotConfirmSize)
+		}
+		// Квота ячеек ([квота ячеек]; 27.10.2026, расширение T285): пилотная проба
+		// запрещённой ячейки, не идущая другим пилотом (пилот-тренд уже заплатил
+		// ×TrendPilotSize), платит тем же размером — иначе проба в «боковике»
+		// (главный запрещённый режим дня 27.10) входила бы полным размером.
+		if a.CellPilot && !a.TrendPilot && !a.SidePilot && !a.AIConfirm &&
+			e.cfg.TrendPilotSize > 0 && e.cfg.TrendPilotSize < 1 {
+			debugf("[квота-ячеек] %s: размер пробы запрещённой ячейки ×%.0f%%", a.Ticker, e.cfg.TrendPilotSize*100)
+			shares = int(float64(shares) * e.cfg.TrendPilotSize)
+		}
 		// множитель контура (ветка/мягкий режим/суженный день/MC-масштаб) платится
 		// размером; >1 контур не выставляет никогда (только урезание).
 		if a.ProactMul > 0 && a.ProactMul < 1 {
@@ -1934,6 +2111,13 @@ func applyRiskToShort(e *Engine, a Action, quotes []Quote, free, deposit float64
 		}
 		if e.cfg.InverseVol {
 			shares = int(float64(shares) * inverseVolFactor(q.Volatility))
+		}
+		// Шорт-пилот ([шорт-пилот]; 27.10.2026): сильный SELL ИИ, прошедший
+		// боковик/запрет ячейки/конфликт, платит урезанным размером
+		// (×ShortPilotSize).
+		if a.ShortPilot && e.cfg.ShortPilotSize > 0 && e.cfg.ShortPilotSize < 1 {
+			debugf("[шорт-пилот] %s: размер входа ×%.0f%%", a.Ticker, e.cfg.ShortPilotSize*100)
+			shares = int(float64(shares) * e.cfg.ShortPilotSize)
 		}
 		// Усиление моделью тоже не должно обходить лимит номинала шорта.
 		entryPrice := q.SellLimit
@@ -2300,6 +2484,8 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 	refresh time.Duration, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	log.Printf("[engine] автоторговля запущена: брокер %s, цикл %v", e.br.Name(), refresh)
+	nightSkipLogged := false
+	nightCycles := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -2307,6 +2493,31 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 			return
 		default:
 		}
+		// Ночной пропуск холостых циклов (24.10.2026, разбор «регресса»: 320 МБ
+		// лога в сутки, треть из них — ночная оценка 112 бумаг по стоящим
+		// котировкам). Биржа закрыта (пн–пт 10:00–22:45 МСК) и торговать нечего
+		// (нет позиций и рабочих заявок) — полный Cycle бессмысленен: котировки
+		// стоят, входы/выходы невозможны. Сохраняем состояние раз в несколько
+		// пропусков и спим как обычно; при появлении позиции/заявки цикл
+		// возобновляется немедленно.
+		if !risk.MarketOpen(time.Now()) && !e.busyTrading() {
+			nightCycles++
+			if nightCycles%nightStateSaveCycles == 0 {
+				e.saveState() // персистентность состояния (останов/сбои не теряют день)
+			}
+			if !nightSkipLogged {
+				log.Printf("[engine] биржа закрыта и позиций нет — полные циклы оценки приостановлены (автовозобновление в 10:00 МСК или при появлении позиции/заявки)")
+				nightSkipLogged = true
+			}
+			select {
+			case <-ctx.Done():
+				log.Printf("[engine] остановка")
+				return
+			case <-time.After(refresh):
+			}
+			continue
+		}
+		nightSkipLogged = false
 		// Спиннер в стиле OpenAI (Codex CLI): на время цикла движка рисуем `⠙ Анализ
 		// рынка…`, по завершении — dim-итог «готово за N с». Лог-строки цикла не
 		// ломают анимацию: oaiWriter стирает спиннер перед каждой строкой лога.

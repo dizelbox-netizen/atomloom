@@ -3,7 +3,9 @@ import { getTask, listTasks } from "../api";
 import type { Task, WsEvent } from "../types";
 import { byNewest } from "../taskSort";
 
-function upsert(list: Task[], next: Task): Task[] {
+// upsert экспортирован для тестов (vitest, 23.10): merge-логика live-списка —
+// самое хрупкое место UI (защита от устаревших событий, без пересортировки)
+export function upsert(list: Task[], next: Task): Task[] {
   // защита от устаревших событий: не откатываем более свежее состояние
   // (иначе статус в списке может «откатиться» из-за позднего WS-события)
   const cur = list.find((t) => t.id === next.id);
@@ -29,9 +31,12 @@ export function useLiveTasks(): Task[] {
   useEffect(() => {
     let closed = false;
     let attempts = 0;
+    // Битые записи сервера (файл задачи без frontmatter — нет id/tags) не
+    // должны попадать в UI: одна такая карточка роняла весь борд (T300).
+    const sanitize = (list: Task[]): Task[] => list.filter((t) => t && t.id);
     listTasks()
       .then((t) => {
-        if (!closed) setTasks(t.sort(byNewest));
+        if (!closed) setTasks(sanitize(t).sort(byNewest));
       })
       .catch(console.error);
 
@@ -72,15 +77,16 @@ export function useLiveTasks(): Task[] {
         .then((srv) => {
           if (closed) return;
           setTasks((prev) => {
+            const list = sanitize(srv);
             // сохраняем позиции текущего списка, обновляя поля на месте —
             // иначе периодическая сверка тоже «двигает» карточки и ломает клик
-            const byId = new Map(srv.map((s) => [s.id, s]));
+            const byId = new Map(list.map((s) => [s.id, s]));
             const out = prev.map((p) => {
               const s = byId.get(p.id);
               return s && (s.updated ?? "") > (p.updated ?? "") ? s : p;
             });
             const have = new Set(out.map((t) => t.id));
-            for (const s of srv) {
+            for (const s of list) {
               if (!have.has(s.id)) {
                 out.push(s);
                 have.add(s.id);

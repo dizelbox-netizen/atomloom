@@ -68,6 +68,8 @@ export default function Composer({
   const [error, setError] = useState<string | null>(null);
   const [noteOk, setNoteOk] = useState<string | null>(null);
   const [sentOk, setSentOk] = useState<string | null>(null);
+  // T227: галочка «отправить результат на e-mail» (по умолчанию выключена)
+  const [emailResult, setEmailResult] = useState(false);
   // Типизированная задача (навык) v2 (T015): отдельная группа с контекстом и
   // опытом; включаемость (enabled) и тип запуска — вручную или по расписанию
   // (свободный формат, валидирует ИИ-агент) с опциональной длительностью.
@@ -82,6 +84,13 @@ export default function Composer({
   const [skillIntervalMin, setSkillIntervalMin] = useState("");
   // момент последнего ввода (клавиатура или распознанная речь) — для авто-отправки
   const [lastFeedAt, setLastFeedAt] = useState(() => Date.now());
+  // T282: авто-отправка голосового текста после паузы — можно выключить;
+  // состояние переживает перезагрузку страницы
+  const [autoSend, setAutoSend] = useState(
+    () => localStorage.getItem("assistant-voice-autosend") !== "0",
+  );
+  // сколько секунд осталось до авто-отправки (для показа рядом с волной)
+  const [autoIn, setAutoIn] = useState<number | null>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -90,7 +99,21 @@ export default function Composer({
     setText((prev) => (prev ? prev + " " + t : t));
     setLastFeedAt(Date.now());
   };
-  const { listening, toggle, stop } = useSpeech(onSpeak);
+  const { listening, toggle, stop } = useSpeech(onSpeak, () => {
+    // T282: любое распознанное звучание (даже недоговорённое) — это активность:
+    // раньше учитывались только «финалы», и пауза между ними срывала диктовку
+    setLastFeedAt(Date.now());
+  });
+  const AUTOSEND_MS = 30_000; // пауза после последнего слова до авто-отправки
+
+  /** Включение записи (T282, фикс №2): обязаны сбросить таймер авто-отправки.
+   *  Раньше lastFeedAt оставался от прошлого ввода — если в поле уже был текст
+   *  и с него прошло >30 с, авто-отправка срабатывала в первую же секунду
+   *  записи: «я только начал говорить, а текст уже уехал». */
+  const toggleMic = () => {
+    if (!listening) setLastFeedAt(Date.now());
+    toggle();
+  };
 
   const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setText(e.target.value);
@@ -188,6 +211,7 @@ export default function Composer({
         text: text.trim(),
         attachments: rels,
         source: "web",
+        email_result: emailResult || undefined,
       });
       if (task.duplicate_of) {
         setError(`Это уже есть в задаче ${task.duplicate_of} — не дублирую.`);
@@ -228,21 +252,31 @@ export default function Composer({
     else void submit(false);
   };
 
-  // голос: 15 с без новых слов — текст отправляется автоматически
-  // (для решённой/заблокированной задачи — с возобновлением)
+  // голос: 30 с без активности (реальный звук с микрофона или результаты
+  // распознавателя — что раньше) — текст отправляется автоматически, если
+  // авто-отправка включена (T282: активность теперь и по Web Audio, поэтому
+  // рваная выдача Chrome больше не выглядит как тишина)
   useEffect(() => {
-    if (!listening) return;
+    if (!listening) {
+      setAutoIn(null);
+      return;
+    }
     const resumeMode = Boolean(isComment && canResume);
     const t = window.setInterval(() => {
-      if (Date.now() - lastFeedAt >= 15_000) {
-        if (text.trim() || files.length) {
-          stop(); // выключаем запись — текст уже набран
-          void submit(resumeMode);
-        }
+      const left = AUTOSEND_MS - (Date.now() - lastFeedAt);
+      const has = Boolean(text.trim() || files.length);
+      if (!autoSend) {
+        setAutoIn(null);
+        return;
+      }
+      setAutoIn(has ? Math.max(0, Math.ceil(left / 1000)) : null);
+      if (left <= 0 && has) {
+        stop(); // выключаем запись — текст уже набран
+        void submit(resumeMode);
       }
     }, 1_000);
     return () => window.clearInterval(t);
-  }, [listening, lastFeedAt, text.trim(), files.length, isComment, canResume]);
+  }, [listening, lastFeedAt, text.trim(), files.length, isComment, canResume, autoSend]);
 
   return (
     <div
@@ -267,6 +301,43 @@ export default function Composer({
               {" "}— «Отправить и возобновить» вернёт её в работу.
             </span>
           )}
+        </div>
+      )}
+
+      {/* T282: живой статус диктовки — понятно, что запись идёт и когда
+          (и почему) текст уедет сам; переключатель авто-отправки рядом */}
+      {listening && (
+        <div className="mb-2 flex items-center gap-2 flex-wrap text-[11px] text-muted">
+          <span className="text-bad font-medium">🎤 идёт запись</span>
+          {autoSend ? (
+            autoIn !== null && (text.trim() || files.length) ? (
+              <span>
+                · авто-отправка через{" "}
+                <span className="text-accent-2 font-semibold">{autoIn} с</span>
+              </span>
+            ) : (
+              <span>
+                · авто-отправка через {AUTOSEND_MS / 1000} с тишины
+              </span>
+            )
+          ) : (
+            <span>· авто-отправка выключена — отправляйте сами</span>
+          )}
+          <button
+            type="button"
+            className="underline hover:text-text"
+            onClick={() => {
+              const next = !autoSend;
+              setAutoSend(next);
+              localStorage.setItem(
+                "assistant-voice-autosend",
+                next ? "1" : "0",
+              );
+              setLastFeedAt(Date.now());
+            }}
+          >
+            {autoSend ? "выключить" : "включить"}
+          </button>
         </div>
       )}
 
@@ -304,6 +375,14 @@ export default function Composer({
           >
             🧩 Навык
           </ModeChip>
+          <label
+            className={`flex items-center gap-1 text-xs cursor-pointer ${emailResult ? "text-accent-2" : "text-muted"}`}
+            title="После завершения задачи отправить полный результат (со всеми файлами) письмом на аккаунты с галочкой «отправлять»"
+          >
+            <input type="checkbox" checked={emailResult}
+                   onChange={(e) => setEmailResult(e.target.checked)} />
+            ✉ результат на e-mail
+          </label>
           {skillMode && (
             <>
               <label className="flex items-center gap-1 text-xs text-muted">
@@ -428,10 +507,10 @@ export default function Composer({
             )}
             <button
               type="button"
-              onClick={toggle}
+              onClick={toggleMic}
               title={
                 listening
-                  ? "Остановить запись (авточерез 30 с тишины)"
+                  ? "Остановить запись (авто-отправка после 30 с тишины, если включена)"
                   : "Голосовой ввод (Chrome)"
               }
               className={`relative shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${

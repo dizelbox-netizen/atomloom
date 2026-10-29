@@ -329,13 +329,17 @@ func TestAuditOutcomeLabelReference(t *testing.T) {
 
 // TestAuditBiasComposite — Bias() собирается как 0.7·статистика + 0.3·сеть, где сеть
 // входит только после minNetTrades, а NetEdge — «чистая» ветка (out−0.5)·2.
+// Статистическая ветка — RegimeBias (24.10.2026): затухающий по времени опыт с
+// раздельным учётом по режиму рынка; сделкам ставим свежие даты (age ≈ 0), чтобы
+// затухание не меняло вес (проверка сборки, не полураспада — он в TestRegimeBiasDecay).
 func TestAuditBiasComposite(t *testing.T) {
 	a, _ := NewAnalyzer("")
 	n := minNetTrades
+	fresh := time.Now().UTC().Format(time.RFC3339)
 	tradesList := make([]trades.Trade, 0, n)
 	for i := 0; i < n; i++ {
 		tradesList = append(tradesList, trades.Trade{Ticker: "REF", Win: true, PnL: 1000, PnLPct: 5,
-			EntryTime: "2026-09-01T10:00:00+03:00", Regime: "тренд"})
+			EntryTime: fresh, ExitTime: fresh, Regime: "тренд"})
 	}
 	a.Rebuild(tradesList)
 	f := Features{Ticker: "REF", Regime: "тренд", Weekday: time.Wednesday,
@@ -346,8 +350,10 @@ func TestAuditBiasComposite(t *testing.T) {
 	if got := a.NetEdge(f); math.Abs(got-wantNet) > 1e-12 {
 		t.Fatalf("NetEdge=%v, ожидали (out−0.5)·2=%v", got, wantNet)
 	}
-	wantStat := 0.7*stat.Bias("REF") + 0.3*wantNet
-	if got := a.Bias(f); math.Abs(got-wantStat) > 1e-12 {
+	wantStat := 0.7*stat.RegimeBias("REF", "тренд", time.Now()) + 0.3*wantNet
+	// Допуск 1e-9: RegimeBias внутри Bias берёт своё time.Now() — микросекундный
+	// сдвиг возраста слегка меняет вес затухания (полураспад 6 дней ≈ 2e-9/с).
+	if got := a.Bias(f); math.Abs(got-wantStat) > 1e-9 {
 		t.Fatalf("Bias=%v, ожидали 0.7·stat+0.3·net=%v", got, wantStat)
 	}
 }

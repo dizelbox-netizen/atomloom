@@ -20,9 +20,25 @@ else
   AGENT_ID="$AGENT"
 fi
 BASE="http://127.0.0.1:8700"
-POLL_S="${AGENT_LOOP_POLL_S:-60}"          # пауза, когда задач нет
-MAX_TASK_MIN="${AGENT_LOOP_MAX_MIN:-240}"  # таймаут одной задачи, минут (240: долгие
-                                           # «контрольные» задачи укладываются; 45 резало их)
+# Опрос очереди каждые 8 с (25.10, владелец: «запускаю задачу и ожидаю
+# выполнения буквально за секунды» — прежние 60 с давали задержку взятия
+# до минуты). Локальный HTTP — цена опроса незначительна.
+POLL_S="${AGENT_LOOP_POLL_S:-8}"           # пауза, когда задач нет
+MAX_TASK_MIN="${AGENT_LOOP_MAX_MIN:-60}"   # таймаут одной задачи, минут (было
+                                           # 240: зависший прогон держал задачу
+                                           # до 4 ч, инцидент 25.10; 60 мин
+                                           # хватает с запасом, зависания
+                                           # ловит и no-progress ниже)
+# TTL аренды при heartbeat: медиана решения 13.6 мин при TTL 600 с давала
+# 132 lease-expiry за неделю (sweep возвращал живые задачи в очередь, второй
+# агент брал ту же задачу — дубль работы). 1800 с + heartbeat покрывают хвост.
+LEASE_S="${AGENT_LOOP_LEASE_S:-1800}"
+# Нет записей в логе задачи N минут → агент завис (CLI молчит): прерываем
+# и возвращаем задачу в очередь. Раньше зависшая задача держала аренду
+# до MAX_TASK_MIN, недоступная другим агентам. 30 → 12 мин: зависание на
+# шлюзе моделей выглядит как 0% CPU и тишина в логе (инцидент 25.10, T248 —
+# владелец замечал «не решается» раньше, чем watchdog).
+NO_PROGRESS_MIN="${AGENT_LOOP_NO_PROGRESS_MIN:-12}"
 LOG="state/runtime/agent-loop-${AGENT_ID}.log"
 PIDFILE="state/runtime/agent-loop-${AGENT_ID}.pid"
 
@@ -38,15 +54,84 @@ else
 fi
 
 case "$AGENT" in
-  opencode) CAPS="bash,web,files"; CLI=(opencode run) ;;
-  codex)    CAPS="bash,web,files"; CLI=(codex exec) ;;
-  claude)   CAPS="bash,web,files,mcp"; CLI=(claude -p "${LIGHT_FLAGS[@]+"${LIGHT_FLAGS[@]}"}") ;;
+  # --auto: авто-апрув permission-запросов в headless (39 потерянных прогонов
+  # за неделю 16-23.10: неспрошенное «user rejected permission» роняло задачу;
+  # явные deny из конфигов всё равно соблюдаются)
+  # opencode через обёртку o3 (25.10): голый opencode выбирает модель мимо
+  # шлюза (build · big-pickle) и зависает; o3-обёртка даёт шлюз o3
+  # (AgentLLM-big) — проверено. Абсолютный путь: launchd PATH не содержит o3.
+  opencode) CAPS="bash,web,files"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent opencode run --auto) ;;
+  # codex через обёртку o3 (25.10): голый codex идёт напрямую в api.openai.com
+  # и ловит 403 «Country not supported» из этого региона; o3-обёртка направляет
+  # его через шлюз o3 (config в ~/.o3-cli/o3_plugin_agent/codex) — проверено,
+  # отвечает. Абсолютный путь: launchd PATH не содержит ~/.o3-cli/bin.
+  codex)    CAPS="bash,web,files"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent codex exec) ;;
+  # claude тоже через o3-обёртку (25.10, вечер): голый `claude -p` в headless
+  # берёт модель claude-agentllm-default[1m], шлюз её не распознаёт →
+  # «Request timed out» → rc=1 → задача по кругу десятки раз за день.
+  # `o3 agent claude` даёт рабочую модель (проверено: пинг отвечает).
+  claude)   CAPS="bash,web,files,mcp"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent claude -p "${LIGHT_FLAGS[@]+"${LIGHT_FLAGS[@]}"}") ;;
   *)        CAPS="${AGENT_LOOP_CAPS:-bash,web,files}"; CLI=() ;;
 esac
 
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" >> "$LOG"; }
 
+# Аутентификация headless claude через шлюз o3 (T232 24.10): интерактивные
+# сессии получают ANTHROPIC_BASE_URL/O3_CLI_AUTH_TOKEN от o3-плагина, а
+# launchd-цикл — нет, поэтому claude -p падал «Not logged in». Владелец
+# ОДИН раз создаёт state/runtime/claude-agent.env (строки VAR=value; chmod 600;
+# в git не попадает — state вне репо-трекинга) — цикл подхватывает его здесь.
+# Файл агентами не создаётся (секрет), только владельцем.
+CLAUDE_ENV_FILE="state/runtime/claude-agent.env"
+if [ -f "$CLAUDE_ENV_FILE" ]; then
+  . "$CLAUDE_ENV_FILE"
+fi
+
+# Убийство дерева процессов: CLI-агент плодит subprocess'ы; kill одного pid
+# осиротевших детей оставлял их писать в лог и самовольно делать release
+# задачи, которую цикл уже вернул в очередь (гонки release/heartbeat).
+kill_tree() {
+  local pid="$1" child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_tree "$child"
+  done
+  kill "$pid" 2>/dev/null || true
+}
+
+# Алерт владельцу через сервер (telegram/email, если каналы настроены):
+# auth-надзор (поручение по итогам недели 16-23.10 — 180 тихих «Not logged in»).
+ALERT_SENT_KEY="state/runtime/agent-alert-${AGENT_ID}.last"
+notify_owner() {
+  local text="$1" now last
+  now="$(date +%s)"
+  last="$(cat "$ALERT_SENT_KEY" 2>/dev/null || echo 0)"
+  # не чаще раза в 30 минут: один сбой — один алерт, а не спам на каждый тик
+  [ $(( now - last )) -lt 1800 ] && return 0
+  echo "$now" > "$ALERT_SENT_KEY" 2>/dev/null || true
+  curl -sf -m 5 -X POST "$BASE/api/notify" -H 'Content-Type: application/json' \
+    -d "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$text")" \
+    >/dev/null 2>&1 || true
+}
+
 # --- режимы stop / once / start -------------------------------------------
+
+# Единственность: живой владелец лока/pid-файла не блокирует запуск навсегда.
+# Новый экземпляр вежливо убивает свой СТАРЫЙ экземпляр (TERM -> KILL) и берёт
+# лок себе. Без этого launchd/supervisor не мог перезапустить цикл, пока
+# старый орфан жив (инцидент 28.10: 5 пар орфан-циклов с 25–27.10).
+kill_old_owner() {
+  local pid="$1" i
+  [ -n "$pid" ] || return 0
+  ps -p "$pid" -o command= 2>/dev/null | grep -q "scripts/agent-loop\.sh" || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    ps -p "$pid" >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+  if ps -p "$pid" >/dev/null 2>&1; then
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+}
 
 if [ "$MODE" = "stop" ]; then
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
@@ -61,17 +146,13 @@ if [ "$MODE" = "stop" ]; then
 fi
 
 if [ "$MODE" = "start" ]; then
-  # жив не только pid-файл, но и эксклюзивный лок: launchd/супервизор не
-  # должны спавнить дубли, когда pid-файл устарел, а цикл держит лок
+  # жив не только pid-файл, но и эксклюзивный лок: старый живой экземпляр
+  # убирается (TERM -> KILL), новый стартует; дубли больше не накапливаются
+  OLD_PID="$(cat "$PIDFILE" 2>/dev/null || true)"
   LOCK_CHECK_PID="$(cat "state/runtime/agent-loop-${AGENT_ID}.lock/pid" 2>/dev/null || true)"
-  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-    echo "цикл $AGENT уже запущен (pid $(cat "$PIDFILE"), лог $LOG)"
-    exit 0
-  elif [ -n "$LOCK_CHECK_PID" ] && { kill -0 "$LOCK_CHECK_PID" 2>/dev/null || \
-       ps -p "$LOCK_CHECK_PID" >/dev/null 2>&1; }; then
-    echo "цикл $AGENT уже запущен (лок у pid $LOCK_CHECK_PID, лог $LOG)"
-    exit 0
-  fi
+  kill_old_owner "$OLD_PID"
+  kill_old_owner "$LOCK_CHECK_PID"
+  rm -f "$PIDFILE"
   nohup bash "$0" "$AGENT" run >> "$LOG" 2>&1 &
   echo $! > "$PIDFILE"
   echo "цикл $AGENT запущен (pid $(cat "$PIDFILE"), лог $LOG, пауза ${POLL_S}s)"
@@ -93,19 +174,21 @@ acquire_lock() {
     return 0
   fi
   OLD="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
-  # Жив ли владелец лока: kill -0 может ложно падать с EPERM из песочницы
-  # (чужие pid вне sandbox недоступны) — тогда лок ОШИБОЧНО считался
-  # протухшим и воровался у живого цикла: два главных цикла с одним
-  # agent= опрашивали очередь и дрались за аренды («агенты перестают
-  # решать задачи»). Поэтому вторая проверка — ps (работает и из sandbox).
-  if [ -n "$OLD" ] && { kill -0 "$OLD" 2>/dev/null || \
-       ps -p "$OLD" -o args= 2>/dev/null | grep -q "agent-loop\.sh"; }; then
-    return 1  # живой владелец — единственный экземпляр уже работает
+  # Живой владелец лока — свой СТАРЫЙ экземпляр: вежливо завершаем его и
+  # берём лок (см. kill_old_owner выше). Проверка через ps, потому что
+  # kill -0 из песочницы может ложно падать с EPERM.
+  if [ -n "$OLD" ] && ps -p "$OLD" -o command= 2>/dev/null | grep -q "agent-loop\.sh"; then
+    kill_old_owner "$OLD"
   fi
-  rm -rf "$LOCKDIR"                    # протухший лок — сносим и берём
-  mkdir "$LOCKDIR" 2>/dev/null || return 1
-  echo $$ > "$LOCKDIR/pid"
-  echo "$AGENT" > "$LOCKDIR/agent"
+  rm -rf "$LOCKDIR"                    # протухший/освобождённый лок — сносим
+  # гонка захватов (инцидент 25.10: два экземпляра одновременно сочли лок
+  # протухшим; проигравший падал на записи в чужой каталог): mkdir атомарен,
+  # поэтому достаточно повторной попытки — у победителя она провалится
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    return 1
+  fi
+  echo $$ > "$LOCKDIR/pid" 2>/dev/null || { rm -rf "$LOCKDIR"; return 1; }
+  echo "$AGENT" > "$LOCKDIR/agent" 2>/dev/null || true
   return 0
 }
 if ! acquire_lock; then
@@ -113,9 +196,10 @@ if ! acquire_lock; then
   log "⏸ уже работает единственный экземпляр цикла (pid $OWNER) — выхожу"
   exit 0
 fi
-HB_PID=""
+HB_PID=""; HB2_PID=""
 cleanup() {
   [ -n "$HB_PID" ] && { kill "$HB_PID" 2>/dev/null; wait "$HB_PID" 2>/dev/null; }
+  [ -n "$HB2_PID" ] && { kill "$HB2_PID" 2>/dev/null; wait "$HB2_PID" 2>/dev/null; }
   # лок сносим ТОЛЬКО если он всё ещё наш: при перехвате лока чужой экземпляр
   # уже владеет каталогом — rm -rf удалил бы его лок и породил бы третий цикл
   if [ "$(cat "$LOCKDIR/pid" 2>/dev/null || true)" = "$$" ]; then
@@ -148,6 +232,10 @@ HB_PID=$!
 # цикл НЕ берёт задачи (pre-claim guard ниже): иначе headless-claude без
 # /login хватал бы задачу, падал «Not logged in» и жег attempts до блокировки.
 AUTHFILE="state/runtime/agent-loop-${AGENT_ID}.auth-until"
+# окна функциональной проверки (см. блок agent_ok ниже): PROBE_FILE — «агент
+# недоступен до TS», PROBE_OK_FILE — «агент проверен и работает до TS»
+PROBE_FILE="state/runtime/agent-loop-${AGENT_ID}.probe-until"
+PROBE_OK_FILE="state/runtime/agent-loop-${AGENT_ID}.ok-until"
 
 # CLI-агент должен существовать: иначе цикл будет захватывать задачи и
 # бросать их, накручивая attempts до блокировки. AGENT_CMD (свой агент)
@@ -175,14 +263,70 @@ if ! { mkdir -p "$PROBE_DIR" 2>/dev/null && ( : > "$PROBE_DIR/.rw-probe-$$" ) 2>
 fi
 rm -f "$PROBE_DIR/.rw-probe-$$" 2>/dev/null || true
 
-# jitter: случайная пауза 0-10 c, чтобы несколько агентов не дрались за очередь
-sleep $((RANDOM % 11))
+# jitter: случайная пауза 0-2 c, чтобы несколько агентов не дрались за очередь
+sleep $((RANDOM % 3))
+
+# --- функциональная проверка агента (поручение владельца 25.10: «задачи
+# должны обрабатываться только фактически запущенными ИИ-агентами») --------
+# CLI может быть установлен, но НЕРАБОТОСПОСОБЕН: у opencode исчерпана
+# бесплатная квота модели («Free usage limit reached») — прогон молча висит,
+# держит задачу и аренду, watchdog срабатывает лишь через 30 минут, и так по
+# кругу. Универсальный механизм: дешёвый пинг агента сразу ПОСЛЕ claim'а
+# (claim + мгновенный release open — attempts не растёт: released_open_at);
+# провал → окно бэкоффа (PROBE_UNTIL), задачи не берутся до перепроверки.
+# Пингуются все три агента (opencode/codex/claude — все через o3-обёртку;
+# 25.10 выяснено, что claude без обёртки молча зависает — см. case ниже).
+# macOS без coreutils timeout — свой watchdog через kill_tree.
+run_with_timeout() {
+  local secs="$1"; shift
+  "$@" >/dev/null 2>&1 &
+  local p=$! waited=0
+  while kill -0 "$p" 2>/dev/null; do
+    sleep 2; waited=$(( waited + 2 ))
+    if [ "$waited" -ge "$secs" ]; then kill_tree "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124; fi
+  done
+  wait "$p"
+}
+agent_ok() {
+  # кэш успеха: недавний удачный пинг — не пингуем снова (экономия запросов)
+  local OK_UNTIL
+  OK_UNTIL="$(awk '{print $1}' "$PROBE_OK_FILE" 2>/dev/null || echo 0)"
+  [ "$(date +%s)" -lt "${OK_UNTIL:-0}" ] && return 0
+  case "$AGENT" in
+    # 150 с: o3-обёртка отвечает за ~60–90 с, 90 с было впритык
+    opencode) run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent opencode run --auto 'Ответь ровно одним словом: пинг' </dev/null ;;
+    # 150 с: o3-обёртка с шлюзом отвечает за 60–100 с, 90 с было впритык
+    codex)    run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent codex exec 'Ответь ровно одним словом: пинг' </dev/null ;;
+    # 25.10: и claude пингуем — день голый `claude -p` молча висел по 15 мин
+    # (модель default не распознавалась шлюзом, rc=1, задача по кругу).
+    claude)   run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent claude -p 'Ответь ровно одним словом: пинг' </dev/null ;;
+    *)        return 0 ;;
+  esac
+}
+# pre-claim guard проверяется ВНУТРИ рабочего цикла (см. while ниже): раньше
+# блок стоял до `while true` — `continue` вне цикла падал с ошибкой bash
+# («continue: only meaningful in a for/while loop»), окно бэкоффа не ждалось.
 
 while true; do
   # стоп-кран владельца: файл есть — цикл не работает вовсе
   if [ -f state/runtime/agent-loop.suppress ]; then
     log "⏸ стоп-кран (agent-loop.suppress) — цикл остановлен"
     rm -f "$PIDFILE"; exit 0
+  fi
+
+  # pre-claim guard: окно «агент недоступен» ещё живо → задачи не берём
+  if [ -f "$PROBE_FILE" ]; then
+    PROBE_UNTIL="$(awk '{print $1}' "$PROBE_FILE" 2>/dev/null || echo 0)"
+    if [ "$(date +%s)" -lt "${PROBE_UNTIL:-0}" ]; then
+      # лог раз в 5 мин на одно окно, а не на каждый 8-секундный тик
+      if [ "${PROBE_LOGGED_UNTIL:-0}" != "$PROBE_UNTIL" ]; then
+        log "✖ ${AGENT} недоступен (probe до $(date -u -r "$PROBE_UNTIL" +%H:%M:%S 2>/dev/null || echo '?')) — задачи не беру"
+        PROBE_LOGGED_UNTIL="$PROBE_UNTIL"
+      fi
+      [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
+      sleep "$POLL_S"; continue
+    fi
+    rm -f "$PROBE_FILE"   # окно истекло — перепроверим при следующем claim'е
   fi
 
   # ВЛАДЕНИЕ ЛОКОМ: если лок перехвачен (старый экземпляр ошибочно сочли
@@ -243,34 +387,78 @@ while true; do
   else
     FAILED_ID=""; FAILED_UNTIL=0; EXCLUDE_PARAM=""
   fi
-  RESP="$(curl -sf -m 10 -G "$BASE/api/tasks/next" \
+  # LONG-POLL peek (реальное время, 25.10): запрос держится до 50 с и отвечает
+  # СРАЗУ при появлении задачи. Задача при этом НЕ захватывается — сначала
+  # проверяем, что агент работоспособен, и только потом делаем claim. Так
+  # неработоспособный агент вообще не касается задачи (никаких «взял → вернул»,
+  # attempts не сгорают), а рабочий получает её за долю секунды.
+  RESP="$(curl -sf -m 60 -G "$BASE/api/tasks/next" \
     --data-urlencode "agent=${AGENT_ID}" \
     --data-urlencode "caps=${CAPS}" \
+    --data-urlencode "peek=1" \
+    --data-urlencode "wait_s=50" \
     ${EXCLUDE_PARAM:+--data-urlencode "exclude=${FAILED_ID}"} 2>/dev/null || true)"
   TASK_ID="$(printf '%s' "$RESP" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("id",""))
 except Exception: print("")' 2>/dev/null || true)"
 
   if [ -z "$TASK_ID" ]; then
-    log "… открытых задач нет — пауза ${POLL_S}s"
+    # 404 после long-poll = задач нет (или сервер недоступен) — короткая пауза
     [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
-    sleep "$POLL_S"; continue
+    sleep 2; continue
+  fi
+
+  # ФУНКЦИОНАЛЬНАЯ ПРОВЕРКА ДО claim'а: задачу ещё никто не держит, поэтому
+  # неработоспособный агент (квота/сеть/авторизация провайдера) просто не
+  # претендует на неё — её мгновенно получает работающий агент.
+  if ! agent_ok >/dev/null 2>&1; then
+    log "✖ ${AGENT} неработоспособен (probe-пинг не прошёл) — задачу не беру, жду перепроверки"
+    PBACKOFF="${AGENT_LOOP_PROBE_BACKOFF_S:-600}"
+    echo $(( $(date +%s) + PBACKOFF )) > "$PROBE_FILE" 2>/dev/null || true
+    notify_owner "⛔ Цикл ${AGENT_ID}: агент неработоспособен (probe-пинг не ответил за 90 с — проверь квоту/авторизацию CLI). Задачи не берутся ${PBACKOFF}s, затем цикл перепроверит сам."
+    [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
+    sleep 10
+    continue
+  fi
+  echo $(( $(date +%s) + 600 )) > "$PROBE_OK_FILE" 2>/dev/null || true
+
+  # claim конкретной задачи (атомарный; могла быть забрана другим агентом
+  # между peek и claim — тогда просто продолжаем, потеря нулевая)
+  CLAIM="$(curl -sf -m 10 -X POST "$BASE/api/tasks/$TASK_ID/claim" \
+    -H 'Content-Type: application/json' \
+    -d "{\"agent\":\"${AGENT_ID}\",\"lease_s\":${LEASE_S},\"pid\":$$}" 2>/dev/null || true)"
+  if [ -z "$CLAIM" ]; then
+    log "⏭ $TASK_ID уже забрал другой агент — продолжаю"
+    [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
+    # Без паузы здесь цикл молотил claim-409 ~7 раз/с пока другой агент
+    # решал задачу (28.10, T294: 11 339 холостых claim + peek за 27 мин).
+    sleep 5
+    continue
   fi
   log "⚡ взял задачу $TASK_ID"
 
   # companion-heartbeat: продлевает аренду, пока агент решает (фоном).
   # Умирает вместе с циклом (kill -0 $PARENT), иначе осиротевший бийт
   # вечно продлевал бы аренду брошенной задачи и блокировал бы sweep.
+  # ОДИН сетевой сбой больше не убивает бийт (инцидент недели 16-23.10:
+  # `|| break` гасил heartbeat от одиночного таймаута/5xx → lease истекал →
+  # второй агент брал ту же задачу → двойное решение). Терпим 5 подряд.
   (
+    fails=0
     while :; do
       sleep 60
       kill -0 "$$" 2>/dev/null || break
-      curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/heartbeat" \
+      if curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/heartbeat" \
         -H 'Content-Type: application/json' \
-      -d "{\"agent\":\"${AGENT_ID}\",\"lease_s\":${LEASE_S:-600}}" >/dev/null 2>&1 || break
+        -d "{\"agent\":\"${AGENT_ID}\",\"lease_s\":${LEASE_S}}" >/dev/null 2>&1; then
+        fails=0
+      else
+        fails=$(( fails + 1 ))
+        [ "$fails" -ge 5 ] && break
+      fi
     done
   ) &
-  HB_PID=$!
+  HB2_PID=$!
 
 # промпт решателю + запуск CLI (функция — используется и при первичном
 # запуске, и при перезапуске после нового уточнения владельца, баг T030).
@@ -318,6 +506,13 @@ ${PROMPT}"
   "${CMD[@]}" >> "$LOG" 2>&1 &
   AG_PID=$!
   TASK_STARTED_EPOCH="$(date +%s)"
+  # базовая длина лога задачи на момент старта прогона: прогресс агента =
+  # его СОБСТВЕННЫЕ записи после этой отметки (watchdog ниже). Считывать
+  # просто mtime нельзя: сервер сам пишет в этот же лог служебные строки
+  # (claim/lease/уточнения — «▶», «⏱», «⏳»…) и обновляет mtime, отчего
+  # зависший агент выглядел живым 30+ минут (инцидент 25.10, T233: opencode
+  # с исчерпанной квотой молча висел, watchdog не срабатывал).
+  TASK_LOG_POS0="$(wc -c < "state/runtime/${TASK_ID}.log" 2>/dev/null || echo 0)"
   DEADLINE=$(( TASK_STARTED_EPOCH + MAX_TASK_MIN * 60 ))
   NOTES0="$(notes_count)"
 }
@@ -326,8 +521,12 @@ ${PROMPT}"
 # во время решения = владелец добавил доработку (баг T030: раньше уточнения
 # к решаемой задаче игнорировались — агент получал промпт один раз при
 # claim). Агент свои записи пишет в «## Журнал», владелец — в «## Уточнения».
+# Сообщения самого агента (отчёт в чат задачи, правило T020) помечены сервером
+# «[агент]» и в счёт НЕ идут: раньше собственный отчёт агента считался новым
+# уточнением владельца — цикл перезапускал решателя до 5 раз, файл задачи
+# раздувался копиями отчёта (инцидент 25.10, T233: 112 КБ → Request timed out).
 notes_count() {
-  awk '/^## Уточнения/{f=1;next} /^## /{f=0} f && /^- /{c++} END{print c+0}' \
+  awk '/^## Уточнения/{f=1;next} /^## /{f=0} f && /^- /{c++; if ($0 ~ /: \[агент\]/) a++} END{print c-a+0}' \
     "state/tasks/${TASK_ID}.md" 2>/dev/null || echo 0
 }
 
@@ -354,7 +553,7 @@ except Exception: print("")' 2>/dev/null || true)"
       if [ "$ST2" = "in_progress" ] && [ "$N2" -ge "$N" ]; then
         RESTARTS=$(( RESTARTS + 1 ))
         log "🔔 уточнение владельца (${NOTES0:-0} → $N) на $TASK_ID — перезапускаю агента с полным списком уточнений (restart $RESTARTS/5)"
-        kill "$AG_PID" 2>/dev/null || true
+        kill_tree "$AG_PID"
         wait "$AG_PID" 2>/dev/null || true
         spawn_agent "ВНИМАНИЕ: задача перезапущена по новому уточнению владельца. Прочитай файл задачи state/tasks/${TASK_ID}.md целиком - в секции Уточнения накоплен весь список доработок и замечаний. Выполни всё, что ещё не сделано; уже сделанные шаги из Журнала не повторяй."
         continue
@@ -362,9 +561,23 @@ except Exception: print("")' 2>/dev/null || true)"
     fi
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       log "⏱ таймаут ${MAX_TASK_MIN}мин на $TASK_ID — прерываю агента"
-      kill "$AG_PID" 2>/dev/null || true
+      kill_tree "$AG_PID"
       RC=124
       break
+    fi
+    # no-progress-детект: через NO_PROGRESS_MIN минут от старта прогона в логе
+    # задачи не появилось НИ ОДНОЙ собственной строки агента (служебные строки
+    # сервера не в счёт — см. TASK_LOG_POS0) — агент завис, прерываем.
+    TASK_LOG="state/runtime/${TASK_ID}.log"
+    if [ -f "$TASK_LOG" ] && [ $(( $(date +%s) - TASK_STARTED_EPOCH )) -ge $(( NO_PROGRESS_MIN * 60 )) ]; then
+      AGENT_LINES="$(tail -c "+$(( TASK_LOG_POS0 + 1 ))" "$TASK_LOG" 2>/dev/null | \
+        grep -cvE '^(▶|✔|⏱|⏳|✉|🔔|⚠|🔒)' || true)"
+      if [ "${AGENT_LINES:-0}" -eq 0 ]; then
+        log "⏱ нет прогресса агента в логе $NO_PROGRESS_MIN мин на $TASK_ID — прерываю зависшего агента"
+        kill_tree "$AG_PID"
+        RC=124
+        break
+      fi
     fi
     sleep 5
   done
@@ -373,8 +586,8 @@ except Exception: print("")' 2>/dev/null || true)"
   else
     wait "$AG_PID" 2>/dev/null || true
   fi
-  kill "$HB_PID" 2>/dev/null || true
-  wait "$HB_PID" 2>/dev/null || true
+  kill "$HB2_PID" 2>/dev/null || true
+  wait "$HB2_PID" 2>/dev/null || true
 
   FAIL_BACKOFF_S="${AGENT_LOOP_FAIL_BACKOFF_S:-300}"
   if [ "$RC" = "124" ]; then
@@ -422,6 +635,7 @@ except Exception: print("")' 2>/dev/null || true)"
     AUTH_BACKOFF_S=$(( AUTH_BACKOFF_S * (AUTH_N + 1) )); [ "$AUTH_BACKOFF_S" -gt 86400 ] && AUTH_BACKOFF_S=86400
     echo $(( $(date +%s) + AUTH_BACKOFF_S )) $((AUTH_N + 1)) > "$AUTHFILE"
     log "✖ агент ${AGENT} не авторизован — окно ${AUTH_BACKOFF_S}s (маркер $AUTHFILE). Владелец: запусти ${AGENT} в терминале и выполни /login"
+    notify_owner "🚫 Цикл ${AGENT_ID} не авторизован (${AUTH_BACKOFF_S}s пауза), задачи не берутся. Владелец: запусти ${AGENT} в терминале и выполни /login"
     [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
     sleep 30
   else

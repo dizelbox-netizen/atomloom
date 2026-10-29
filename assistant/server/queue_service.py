@@ -12,7 +12,10 @@ from server import audit, config, leases, orchestrator, plan, store
 
 
 def open_tasks() -> list[dict]:
-    return [t for t in store.list_tasks(status="open") if not plan.is_parent(t["id"])]
+    # is_parent — по уже распарсенной карточке: раньше на каждую открытую
+    # задачу файл перечитывался заново (двойной скан на каждый тик health/
+    # автопилота; фикс 23.10)
+    return [t for t in store.list_tasks(status="open") if not plan.is_parent(t)]
 
 
 def _ready(t: dict, now: datetime | None = None) -> bool:
@@ -28,7 +31,10 @@ def _ready(t: dict, now: datetime | None = None) -> bool:
 
 def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
     skip = exclude or set()
-    return [t for t in open_tasks() if t["id"] not in skip and _ready(t)]
+    # t.get("id"): битая/недописанная карточка задачи без id (гонка создания или
+    # частичная запись) роняла next/health целиком с KeyError: 'id' (24.10, 2× в
+    # server.log) — вместо «у всех пропала очередь» тихо пропускаем такой файл.
+    return [t for t in open_tasks() if t.get("id") and t["id"] not in skip and _ready(t)]
 
 
 def _history_entry(task_id: str, from_status: str | None, to_status: str,
@@ -52,16 +58,44 @@ def append_history(task_id: str, *, from_status: str | None, to_status: str,
     return store.update_task(task_id, history=hist[-100:])
 
 
+def _agent_failed_recently(t: dict, agent: str) -> bool:
+    """Персональный cooldown агента на задачу после его же неудачи (release
+    со status=open): не даём циклам дербанить задачу по кругу — пусть берут
+    другие агенты или истечёт пауза AGENT_FAIL_COOLDOWN_S."""
+    raw = (t.get("agent_fail_at") or {}).get(agent) \
+        if isinstance(t.get("agent_fail_at"), dict) else None
+    if not raw:
+        return False
+    try:
+        dt = store.parse_dt(raw)
+    except (ValueError, TypeError):
+        return False
+    cooldown = int(getattr(config, "AGENT_FAIL_COOLDOWN_S", 300))
+    return (datetime.now(timezone.utc) - dt).total_seconds() < cooldown
+
+
 def next_for(agent: str, caps: set[str], *, lease_s: int | None = None,
-             exclude: set[str] | None = None) -> dict | None:
+             exclude: set[str] | None = None, pid: int | None = None,
+             peek: bool = False) -> dict | None:
     skip = exclude or set()
-    ready = ready_tasks(exclude=skip)
+    ready = [t for t in ready_tasks(exclude=skip)
+             if not _agent_failed_recently(t, agent)]
     task = orchestrator.select_task(ready, agent, caps)
     if task is None:
         return None
+    # peek: показать задачу без захвата (сухой next). Нужен циклам агентов:
+    # сначала смотрим, ЕСТЬ ли работа, потом проверяем работоспособность
+    # агента (probe) и только затем захватываем аренду — неработоспособный
+    # агент больше не держит задачу 90 секунд и не дёргает «взял/вернул»
+    # (25.10, владелец: «алгоритм взятия задач полностью переделать»).
+    if peek:
+        return read_card(task["id"])
     for t in [task]:
         try:
-            lease = leases.claim(t["id"], agent, lease_s=lease_s)
+            # pid агента (не сервера!): иначе stale-детект аренды видит
+            # живой uvicorn вместо умершего цикла и задача висит весь TTL
+            # (инцидент 24.10, T221 залипла на 30 мин после падения headless)
+            lease = leases.claim(t["id"], agent, lease_s=lease_s, pid=pid)
         except (leases.LeaseHeld, leases.TooManyAttempts):
             continue
         from_status = t.get("status")
@@ -123,9 +157,18 @@ def sweep() -> list[str]:
         if not tid or leases._dir(tid).exists():
             continue
         # грейс 120 c: lease_until пишется без микросекунд, сразу после claim
-        # «свежая» аренда формально уже «в прошлом» — не трогаем
-        if store.parse_dt(str(t.get("lease_until") or "")) >= \
-                datetime.now(timezone.utc) - timedelta(seconds=120):
+        # «свежая» аренда формально уже «в прошлом» — не трогаем.
+        # parse_dt("") бросает ValueError: задача in_progress с пустым
+        # lease_until (сбой fastpath/частичный claim) роняла ВЕСЬ тик sweep'а
+        # исключением — призрачные аренды никогда не чистились, задача висела
+        # в очереди часами (27.10, T264 простояла 05:05→09:37). Битый/пустой
+        # штамп считаем просроченным: чистим, а не умираем.
+        try:
+            lease_expired = store.parse_dt(str(t.get("lease_until") or "")) < \
+                datetime.now(timezone.utc) - timedelta(seconds=120)
+        except (ValueError, TypeError):
+            lease_expired = True
+        if not lease_expired:
             continue
         store.update_task(tid, status="open", assignee="", lease_until="")
         store.update_task(tid, released_open_at=store.now_iso(), next_claim_after=None)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeExec } from "../api";
 import Markdown from "./Markdown";
 
@@ -58,7 +58,6 @@ function czToMarkdown(text: string): string {
     .replace(/<(https?:\/\/[^>]+)>/g, "[$1]($1)");
 }
 
-const STATUS_ORDER: Record<string, number> = { active: 0, waiting_owner: 1, answered: 2, sent: 3, resolved: 4 };
 
 /** Визуальный язык карточек задач: chip + dot + акцентная полоса слева. */
 const STATUS_STYLE: Record<
@@ -78,7 +77,7 @@ const STATUS_STYLE: Record<
     strip: "from-sky-400/80 to-sky-500/30",
   },
   waiting_owner: {
-    label: "⏳ ждёт владельца",
+    label: "⏳ черновик готов",
     chip: "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30",
     dot: "bg-indigo-400 animate-pulse",
     strip: "from-indigo-400/80 to-indigo-500/30",
@@ -110,10 +109,15 @@ const FALLBACK_STYLE = {
   strip: "from-slate-500/60 to-slate-500/20",
 };
 
+// Уточнение владельца 26.10 08:33: в «Активных» — ВСЕ треды, где требуется
+// ответ дежурного (в т.ч. с подготовленным черновиком — legacy waiting_owner
+// и preparing). Из активных тред убирает только нажатие «Решено».
+const REPLY_NEEDED = (t: DutyThread) =>
+  ["active", "preparing", "waiting_owner"].includes(t.status);
+
 const FILTERS: { key: string; label: string; match: (t: DutyThread) => boolean }[] = [
   { key: "all", label: "Все", match: () => true },
-  { key: "active", label: "🔴 Активные", match: (t) => t.status === "active" },
-  { key: "waiting_owner", label: "⏳ Ждут владельца", match: (t) => t.status === "waiting_owner" },
+  { key: "active", label: "🔴 Активные", match: REPLY_NEEDED },
   { key: "sent", label: "📤 Отправлено", match: (t) => t.status === "sent" },
   { key: "resolved", label: "✅ Решённые", match: (t) => t.status === "resolved" },
 ];
@@ -175,20 +179,53 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
   // сразу в лицо, «Все» и прочее — по клику.
   const [filter, setFilter] = useState<string>("active");
 
-  const reload = useCallback(async () => {
-    setError("");
+  const reload = useCallback(async (silent = false) => {
+    if (!silent) setError("");
     try {
       const res = await bridgeExec(`cat '${REG}'`, 30);
       if (res.exit_code !== 0) throw new Error(res.stderr || res.error || "cat: ошибка");
       const parsed = JSON.parse(res.stdout || "{}");
       setReg({ updated_at: parsed.updated_at ?? null, threads: parsed.threads || [] });
     } catch (e) {
-      setError(`Не удалось прочитать реестр: ${String((e as Error).message || e)}`);
+      if (!silent)
+        setError(`Не удалось прочитать реестр: ${String((e as Error).message || e)}`);
     }
   }, []);
 
   useEffect(() => {
     reload();
+  }, [reload]);
+
+  // Живое обновление реестра (баг 29.10: при работе навыка «дежурство OMS»
+  // открытая задача показывала устаревший реестр до перезагрузки страницы).
+  // 1) агент репаблишит заметку-реестр (registry_tag) → у заметки новый json →
+  //    берём встроенный снимок сразу и тихо перечитываем threads.json. Без
+  //    этого смонтированный экземпляр молчал: когда заметка-реестр остаётся
+  //    последней в «Уточнениях», её индекс (и key в ленте чата) не меняется —
+  //    компонент НЕ перемонтируется, а useState не следует за props.
+  // 2) threads.json меняется и БЕЗ репаблиша заметки (sync/черновики/статусы
+  //    от агента) → мягкий опрос раз в 20 с, пока вкладка видима, плюс
+  //    перечитывание при возврате на вкладку; фоновые сбои ошибку не показывают.
+  const jsonRef = useRef(json);
+  useEffect(() => {
+    if (jsonRef.current === json) return;
+    jsonRef.current = json;
+    setReg(fallback);
+    void reload(true);
+  }, [json, fallback, reload]);
+
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (document.visibilityState !== "hidden") void reload(true);
+    }, 20000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") void reload(true);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [reload]);
 
   const run = useCallback(
@@ -313,8 +350,14 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
   );
 
   const counts = useMemo(() => {
-    const c: Record<string, number> = { active: 0, sent: 0, answered: 0, resolved: 0 };
-    for (const t of threads) c[t.status] = (c[t.status] || 0) + 1;
+    // Активные = требуется ответ дежурного, до отправки или «Решено»
+    // (уточнение владельца 26.10 08:33). Отправленные = sent/answered.
+    const c: Record<string, number> = { active: 0, sent: 0, resolved: 0 };
+    for (const t of threads) {
+      if (REPLY_NEEDED(t)) c.active += 1;
+      else if (t.status === "resolved") c.resolved += 1;
+      else c.sent += 1;
+    }
     return c;
   }, [threads]);
 
@@ -332,7 +375,7 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
         </span>
         <span className="text-[11px] text-muted">
           обновлён {fmt(reg.updated_at)} · активных <b className="text-rose-300">{counts.active}</b> ·
-          ждут {counts.answered} · отправлено {counts.sent} · решено {counts.resolved}
+          отправлено {counts.sent} · решено {counts.resolved}
         </span>
         <button
           onClick={sync}

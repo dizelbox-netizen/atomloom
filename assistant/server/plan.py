@@ -100,7 +100,11 @@ def maybe_decompose_task(task: dict) -> list[str] | None:
 
 
 def is_parent(task_id: str) -> bool:
-    """Задача-родитель (у неё есть подзадачи): сама на исполнение не берётся."""
+    """Задача-родитель (у неё есть подзадачи): сама на исполнение не берётся.
+    Перегрузка: принимает id ИЛИ уже прочитанную карточку (dict) — в горячем
+    пути очереди карточка уже распарсена, повторное чтение файла лишнее."""
+    if isinstance(task_id, dict):
+        return bool(task_id.get("children"))
     t = store.read_task(task_id) or {}
     return bool(t.get("children"))
 

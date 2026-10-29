@@ -6,6 +6,7 @@ import TaskDetailPanel from "./components/TaskDetailPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import DiagnosticsPanel from "./components/DiagnosticsPanel";
 import KnowledgeWindow from "./components/KnowledgeWindow";
+import SkillsPanel from "./components/SkillsPanel";
 import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import PhotoLightbox from "./components/Lightbox";
 import { useLiveTasks } from "./hooks/useLiveTasks";
@@ -35,6 +36,9 @@ export default function App() {
   // Окно «Знания обо мне» открывается отдельной кнопкой (T036), как
   // «Подключения»/«Диагностика» — блок из сайдбара убран.
   const [showKnowledge, setShowKnowledge] = useState(false);
+  // Окно «Типизированные задачи (навыки)» — отдельная вложенная страница,
+  // по аналогии с «Знания»/«Диагностика»/«Подключения».
+  const [showSkills, setShowSkills] = useState(false);
   useTaskNotifications(tasks);
 
   // --- колонка «список задач»: ширина и свёрнутость (запоминаются, T036) ---
@@ -117,11 +121,18 @@ export default function App() {
           >
             🧠 Знания
           </button>
+          <button
+            onClick={() => setShowSkills(true)}
+            className="fixed bottom-[120px] left-3 z-40 px-3 py-1.5 rounded-lg bg-panel-2/70 border border-edge text-sm hover:bg-panel-2"
+          >
+            🧩 Навыки
+          </button>
         </>
       )}
       {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
       {showDiagnostics && <DiagnosticsPanel onClose={() => setShowDiagnostics(false)} />}
       {showKnowledge && <KnowledgeWindow onClose={() => setShowKnowledge(false)} />}
+      {showSkills && <SkillsPanel onClose={() => setShowSkills(false)} tasks={tasks} />}
       {/* Открытая задача занимает основную (правую) зону >60% экрана;
           без выделенной задачи центральный список расширяется во всю ширину.
           Колонка «список задач» ресайзится границей (перетаскивание) и
