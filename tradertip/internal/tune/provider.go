@@ -754,6 +754,15 @@ func (p *LiveProvider) Active(c EntryCtx) Thresholds {
 // activeLocked — тело Active под уже взятым мьютексом (для внутренних
 // вызовов из функций, которые держат блокировку сами).
 func (p *LiveProvider) activeLocked(c EntryCtx) Thresholds {
+	// off — выключено полностью: провайдер инертен и для ЖИВЫХ порогов, а не
+	// только для новых изменений (maybeAct). Иначе сохранённые запреты/ужесточения
+	// из прошлых прогонов apply продолжали бы резать входы даже при --auto-tune=off
+	// (свинг-профиль 29.10.2026: off задан, но «ячейка контекста запрещена
+	// самонастройкой» всё равно блокировала все входы). Дашборд при этом по-прежнему
+	// показывает таблицу через SnapshotTable — отображение не затрагивается.
+	if p.mode == ModeOff {
+		return Thresholds{}
+	}
 	th := Thresholds{}
 	if g := p.tbl.Global; g != nil && g.tightened() {
 		th.MinScoreAdd = round2(float64(g.MinScoreSteps) * StepMinScore)

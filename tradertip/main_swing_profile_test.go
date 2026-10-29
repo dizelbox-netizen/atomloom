@@ -128,6 +128,28 @@ func TestSwingProfileSpec(t *testing.T) {
 			t.Fatalf("профиль swing: флаг --%s обязан быть выключен (штатно внутридневной/входной гейт), got %q", k, v)
 		}
 	}
+	// Гейты и механизмы, которых НЕТ в корзинном бэктесте 8.3/8.4 (живые-only
+	// слои на минутных котировках), на дневном ТФ обязаны быть выключены в
+	// свинг-профиле: иначе live-свинг отклоняет каждый вход, а бэктест о них не
+	// знает — live и бэктест расходятся. Сюда входят контур самонастройки
+	// auto-tune (ячейки «час МСК»/«обороты ₽/мин» и ужесточение min-score/пика),
+	// «покупка вершины» по 30-мин верху, пилоты слабых сигналов, квота пилотных
+	// проб запрещённых ячеек и breadth-ослабление композит-гейта. Дневные гейты,
+	// которые ЕСТЬ в бэктесте (min-turnover/rvol/knife/peak/regime/боковик), не
+	// трогаются — они калиброваны на дневных барах и дают эдж PF 1.33.
+	for _, k := range []string{
+		"auto-tune", "weak-rvol", "hot-rvol",
+		"near-peak-pct", "near-peak-run",
+		"composite-gate-breadth", "composite-breadth-min",
+		"trend-pilot-size", "trend-pilot-nano-floor", "trend-pilot-soft-floor",
+		"side-pilot-size", "cell-pilot-quota", "ai-pilot-confirm-size", "short-pilot-size",
+	} {
+		if v, ok := spec.Flags[k]; !ok {
+			t.Fatalf("профиль swing: флаг --%s обязан быть явно выключен (live-only гейт без аналога в бэктесте), но отсутствует", k)
+		} else if v != "false" && v != "0" && v != "off" {
+			t.Fatalf("профиль swing: флаг --%s обязан быть выключен (live-only гейт без аналога в бэктесте), got %q", k, v)
+		}
+	}
 	if len(spec.Flags) < 40 {
 		t.Fatalf("профиль должен нести полный свинг-набор флагов, got %d", len(spec.Flags))
 	}

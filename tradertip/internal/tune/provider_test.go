@@ -228,6 +228,28 @@ func TestObserveModeProposesOnly(t *testing.T) {
 	}
 }
 
+// TestOffModeIgnoresPersistedTightening — «off» выключает и ЖИВЫЕ пороги, а не
+// только новые изменения (maybeAct): сохранённые запреты/ужесточения из прошлого
+// apply-прогона не должны резать входы после переключения в off. Регрессия
+// свинг-профиля 29.10.2026: --auto-tune=off задан, но «ячейка контекста
+// запрещена самонастройкой» всё равно блокировала все входы.
+func TestOffModeIgnoresPersistedTightening(t *testing.T) {
+	p := newTestProvider(t, ModeApply)
+	p.mu.Lock()
+	p.tbl.Global = &CellState{Forbidden: true, MinScoreSteps: 2, RVOLSteps: 1}
+	p.mu.Unlock()
+	ctx := EntryCtx{Hour: 10, Regime: "тренд", Turnover: 500000, Vol: 1.0}
+	if th := p.Active(ctx); !th.Forbidden || th.MinScoreAdd == 0 {
+		t.Fatalf("в apply сохранённый запрет/ужесточение должны действовать, got %+v", th)
+	}
+	if err := p.SetMode(ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	if th := p.Active(ctx); th.Forbidden || th.MinScoreAdd != 0 || th.RVOLAdd != 0 || th.TurnMult != 0 {
+		t.Fatalf("в off запрет/пороги не должны действовать, got %+v", th)
+	}
+}
+
 // TestJournalAndPersistence — apply пишет applied-записи и таблица
 // восстанавливается после перезапуска (ступени сохраняются).
 
