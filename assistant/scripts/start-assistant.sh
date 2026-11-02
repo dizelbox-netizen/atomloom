@@ -24,7 +24,6 @@ for i in $(seq 1 16); do
   if alive; then
     PID="$(cat state/runtime/server.pid 2>/dev/null || echo '?')"
     echo "ассистент запущен: $BASE (pid $PID)."
-    echo "Шлюз: $(curl -sf -m 2 -o /dev/null http://127.0.0.1:20128/v1/models && echo 'OmniRoute жив' || echo 'OmniRoute не отвечает')"
     exit 0
   fi
   sleep 0.5
@@ -32,5 +31,5 @@ done
 
 echo "✖ Сервис не поднялся за 8 c — вероятно, запуск из песочницы (нет сети/доступа к \$HOME)."
 echo "Выполните вручную в поле ввода:  ! bash scripts/fix-net.sh"
-echo "(перезапустит сервер и шлюз вне песочницы; см. agent/start.md)"
+echo "(перезапустит сервер вне песочницы; см. agent/start.md)"
 exit 1

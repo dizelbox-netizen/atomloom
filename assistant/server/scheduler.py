@@ -11,11 +11,19 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from server import store
+from server import leases, queue_service, store
 from server.schedule import next_run
+
+# Порог суточности навыка (сек): период расписания, с которого новый
+# плановый экземпляр считает прошлые экземпляры устаревшими. Суточные
+# навыки (анализ-ассистента, путь-к-миллиарду, дачи) — да; частые
+# (контроль-очереди каждые 5 мин, дежурства) — нет: там долгий in_progress
+# легален, погашать его каждым запуском нельзя.
+SUPERSEDE_MIN_PERIOD_S = 20 * 3600
+_TICK_LOCK = threading.Lock()
 
 
 def _autosolve(task_id: str, script_path: Path) -> None:
@@ -27,9 +35,19 @@ def _autosolve(task_id: str, script_path: Path) -> None:
     stdout — заметкой в чат задачи и в result, статус done. Не удался —
     задача возвращается в очередь (open), решат агенты как обычно."""
     try:
-        store.update_task(task_id, status="in_progress", assignee="fastpath")
+        task = store.read_task(task_id) or {}
+        try:
+            lease = leases.claim(task_id, "fastpath", pid=os.getpid())
+        except (leases.LeaseHeld, leases.TooManyAttempts):
+            store.append_log(task_id, "fastpath: задачу уже взял другой исполнитель")
+            return
+        queue_service.append_history(
+            task_id, from_status=task.get("status"), to_status="in_progress",
+            actor="fastpath", reason="claim deterministic skill script")
+        store.append_log(task_id, f"▶ Задачу взял fastpath (lease до {lease.get('lease_until')})")
         out = ""
-        r = None
+        err = ""
+        timed_out = False
         try:
             # cwd = корень assistant/ (state/skills/<навык>/scripts/x.sh → parents[4]);
             # сами скрипты навыков дополнительно делают cd "$(dirname $0)/../../.."
@@ -49,6 +67,7 @@ def _autosolve(task_id: str, script_path: Path) -> None:
         try:
             out, err = p.communicate(timeout=300)
         except subprocess.TimeoutExpired:
+            timed_out = True
             # добиваем всю группу (внуков, переживших kill bash)
             try:
                 os.killpg(p.pid, 9)
@@ -58,23 +77,29 @@ def _autosolve(task_id: str, script_path: Path) -> None:
                 out, err = p.communicate(timeout=10)
             except (OSError, ValueError):
                 out, err = "", ""
-        r = None
         out = (out or "").strip()
-        # Критерий успеха — непустой stdout с вердиктом; rc игнорируем: скрипты
-        # навыков идут с pipefail, и косметический rc=2 сопровождает годной вывод.
-        if not out:
-            store.append_log(task_id,
-                             f"fastpath: скрипт не дал вывода (rc={getattr(r, 'returncode', '?')}, "
-                             f"stderr={(r.stderr or '')[-200:] if r else ''}) — возвращаю в очередь")
-            store.update_task(task_id, status="open", assignee="")
+        exit_code = p.poll()
+        if timed_out or exit_code != 0 or not out:
+            reason = ("таймаут 300 с" if timed_out else
+                      f"код завершения {exit_code}" if exit_code != 0 else
+                      "пустой stdout")
+            detail = f"fastpath: {reason}; stderr={(err or '')[-300:]}"
+            store.append_log(task_id, detail + " — возвращаю в очередь")
+            queue_service.finish_fastpath(
+                task_id, status="open", result=detail[:2000])
             return
         store.append_note(task_id, out)
-        store.update_task(task_id, status="done", result=out[:500])
+        if not queue_service.finish_fastpath(task_id, status="done", result=out):
+            store.append_log(task_id,
+                             "fastpath: lease потерян до завершения; итог не применён")
+            return
         store.append_log(task_id, f"⚡ быстрое решение скриптом ({script_path.name}): {out[:120]}")
     except Exception as e:  # BaseException-уровень: задача НЕ должна застревать in_progress
         try:
-            store.append_log(task_id, f"autosolve: ошибка {e} — возвращаю в очередь")
-            store.update_task(task_id, status="open", assignee="")
+            detail = f"autosolve: ошибка {e}"
+            store.append_log(task_id, detail + " — возвращаю в очередь")
+            queue_service.finish_fastpath(
+                task_id, status="open", result=detail[:2000])
         except Exception:
             pass
 
@@ -90,6 +115,70 @@ def _maybe_autosolve(inst: dict | None, skill_name: str) -> None:
     if script:
         threading.Thread(target=_autosolve, args=(inst["id"], script),
                          daemon=True).start()
+
+
+# 30.10-01.11: T338 (анализ за 30.10) и T340 (навигатор за 31.10) висели
+# in_progress 30+ часов — их сутки давно закончились, а планировщик уже
+# породил следующий экземпляр (T342/T345): два агента параллельно делали
+# одну работу, оба слота claude заняты одним навыком. Поэтому новый плановый
+# запуск суточного навыка закрывает незакрытые прошлые экземпляры (dropped +
+# заметка в чат). Экземпляры моложе 3/4 периода (в т.ч. ручные запуски) не
+# трогаем; навыки с периодом < SUPERSEDE_MIN_PERIOD_S не затрагиваются вовсе.
+def _supersede_stale(skill: str, new_id: str, now: datetime) -> list[str]:
+    sk = store.read_skill(skill)
+    spec = ""
+    if sk:
+        spec = str(sk.get("schedule") or "")
+    if not spec:
+        return []
+    try:
+        nxt = next_run(spec, now)
+        period_s = (next_run(spec, nxt) - nxt).total_seconds()
+    except ValueError:
+        return []
+    if period_s < SUPERSEDE_MIN_PERIOD_S:
+        return []
+    horizon = now - timedelta(seconds=period_s * 0.75)
+    out: list[str] = []
+    for t in store.list_tasks():
+        tid = str(t.get("id") or "")
+        if not tid or tid == new_id or t.get("skill") != skill:
+            continue
+        prev_status = str(t.get("status") or "")
+        if prev_status not in ("open", "in_progress"):
+            continue
+        try:
+            if store.parse_dt(str(t.get("created") or "")) > horizon:
+                continue
+        except (ValueError, TypeError):
+            continue
+        try:
+            owner = leases.info(tid)
+            agent = ""
+            if owner:
+                # Не снимать живую аренду: исполнитель мог продолжать работу,
+                # даже если задача превысила расчётный срок. В таком случае
+                # новый запуск обработает обычная concurrency/misfire-политика.
+                if not owner.get("stale"):
+                    continue
+                agent = str(owner.get("agent") or "")
+            if agent:
+                leases.release(tid, agent)
+            store.update_task(tid, status="dropped",
+                              result="заменён плановым экземпляром " + new_id)
+            store.append_note(tid, "[агент] Экземпляр закрыт планировщиком: "
+                                   "его сутки истекли, создан новый плановый "
+                                   "экземпляр " + new_id + " этого навыка.")
+            store.append_log(tid, "заменён плановым экземпляром " + new_id)
+            from server import queue_service
+            queue_service.append_history(tid, from_status=prev_status,
+                                         to_status="dropped",
+                                         actor="scheduler",
+                                         reason="устарел: новый плановый экземпляр")
+        except (KeyError, OSError, ValueError):
+            continue
+        out.append(tid)
+    return out
 
 
 def due_scheduled(now: datetime | None = None) -> list[dict]:
@@ -116,24 +205,53 @@ def due_scheduled(now: datetime | None = None) -> list[dict]:
 def tick(now: datetime | None = None) -> list[str]:
     """Один проход планировщика: породить экземпляры созревших шаблонов.
 
-    Возвращает id/имена созданных шаблонов (задачи + навыки)."""
+    Возвращает id/имена обработанных шаблонов (задачи + навыки).
+
+    Внутрипроцессный lock и ключ occurrence делают повторный тик после сбоя
+    безопасным: уже созданный экземпляр будет найден, а расписание продвинется.
+    """
+    with _TICK_LOCK:
+        return _tick_locked(now)
+
+
+def _tick_locked(now: datetime | None = None) -> list[str]:
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     created: list[str] = []
 
     # Навыки-шаблоны (T030): skill.md c run_mode=schedule — каждый созревший
     # запуск порождает новую задачу-экземпляр, schedule_next двигается вперёд.
     for s in store.due_skills(now):
+        occurrence = str(s.get("schedule_next") or "")
+        parent = f"skill:{s['name']}"
+        inst = store.find_scheduled_occurrence(parent, occurrence) if occurrence else None
+        occurrence_existed = inst is not None
+        superseded: list[str] = []
+        if inst is None:
+            try:
+                superseded = _supersede_stale(s["name"], "", now)
+            except Exception:
+                pass
         try:
-            inst = store.run_skill(s["name"])
+            if inst is None:
+                inst = store.run_skill(s["name"], schedule_occurrence=occurrence,
+                                       trigger="schedule")
         except (ValueError, OSError):
+            # Invalid scheduled inputs are not task outcomes; do not pollute
+            # the learned skill experience with scheduler errors.
+            store.bump_skill_schedule(s["name"], now)
+            continue
+        store.bump_skill_schedule(s["name"], now)
+        created.append(s["name"])
+        created.extend(superseded)
+        if not inst:
             continue
         if inst:
-            store.bump_skill_schedule(s["name"], now)
-            created.append(s["name"])
-            _maybe_autosolve(inst, s["name"])
+            if not occurrence_existed:
+                _maybe_autosolve(inst, s["name"])
 
     for t in due_scheduled(now):
         spec = str(t["schedule"])
+        occurrence = str(t.get("schedule_next") or "")
         try:
             nxt = next_run(spec, now)
         except ValueError:
@@ -144,7 +262,9 @@ def tick(now: datetime | None = None) -> list[str]:
             if t.get("kind") == "skill":
                 # навык-шаблон (T030): экземпляр создаётся из skill.md —
                 # настройки (текст/runner/needs/importance) берём оттуда
-                inst2 = store.run_skill(t.get("skill") or t["id"])
+                inst2 = store.run_skill(t.get("skill") or t["id"],
+                                        schedule_occurrence=occurrence,
+                                        trigger="schedule")
                 if inst2:
                     _maybe_autosolve(inst2, t.get("skill") or t["id"])
             else:
@@ -155,7 +275,10 @@ def tick(now: datetime | None = None) -> list[str]:
                     importance=t.get("importance", "normal"),
                     tags=(t.get("tags") or None),
                     context_links=(t.get("context_links") or None),
+                    needs=t.get("needs"),
+                    runner=t.get("runner"),
                     schedule_parent=t["id"],
+                    schedule_occurrence=occurrence,
                     allow_duplicate=True,
                 )
         except ValueError:

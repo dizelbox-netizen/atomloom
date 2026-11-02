@@ -50,6 +50,12 @@ func (e *Engine) RestoreState() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for t, j := range st.Ledger {
+		// Атрибуция входов восстанавливается вместе с позицией: подстрока
+		// «Купили: …» в портфеле должна жить и после рестарта (30.10.2026).
+		var buyers []entryStamp
+		for _, b := range j.Buyers {
+			buyers = append(buyers, entryStamp{who: b.Who, strat: b.Strat, qty: b.Qty, at: b.At})
+		}
 		lp := &ledgerPos{
 			qty: j.Qty, opened: j.Opened, avg: j.Avg, entryTime: j.EntryTime,
 			lastAdd:  j.LastAdd,
@@ -61,6 +67,7 @@ func (e *Engine) RestoreState() {
 			entryGatePeak: j.EntryGatePeak, entryGateKnife: j.EntryGateKnife, entryGateWall: j.EntryGateWall,
 			entryStrats: j.EntryStrats, entryStrat: j.EntryStrat,
 			proactBranch: j.ProactBranch, proactMul: j.ProactMul,
+			buyers: buyers,
 		}
 		// Позиция восстанавливается из состояния ВСЕГДА (и лонг, и шорт): в state лежат
 		// признаки входа (entryCaptured-эквивалент: entryInd/entryStrats/entryTime/…),
@@ -262,7 +269,7 @@ func (e *Engine) saveState() {
 		st.LastLoss[t] = tm
 	}
 	for t, lp := range e.ledger {
-		st.Ledger[t] = ledgerPosJSON{
+		row := ledgerPosJSON{
 			Qty: lp.qty, Opened: lp.opened, Avg: lp.avg, EntryTime: lp.entryTime,
 			LastAdd:  lp.lastAdd,
 			Realized: lp.realized, Commission: lp.commission,
@@ -274,6 +281,16 @@ func (e *Engine) saveState() {
 			EntryStrats: lp.entryStrats, EntryStrat: lp.entryStrat,
 			ProactBranch: lp.proactBranch, ProactMul: lp.proactMul,
 		}
+		// Атрибуция входов переживает рестарт: без этого после перезапуска
+		// портфель показывал строки позиций без «Купили: …» (бага 30.10.2026).
+		if len(lp.buyers) > 0 {
+			buyers := make([]entryStampJSON, 0, len(lp.buyers))
+			for _, b := range lp.buyers {
+				buyers = append(buyers, entryStampJSON{Who: b.who, Strat: b.strat, Qty: b.qty, At: b.at})
+			}
+			row.Buyers = buyers
+		}
+		st.Ledger[t] = row
 	}
 	// Рабочие заявки («в работе»/«частично исполнена») сохраняем вместе с признаком
 	// Protect/Short/Cover и стратегией: после рестарта движок сразу знает, что заявка

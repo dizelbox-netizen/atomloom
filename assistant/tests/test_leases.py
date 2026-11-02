@@ -31,6 +31,13 @@ def test_claim_is_atomic_and_marks_task(prep):
         leases.claim(t["id"], "claude")
 
 
+def test_claim_rejects_in_progress_task_without_lease(prep):
+    t = _task()
+    store.update_task(t["id"], status="in_progress", assignee="old-agent")
+    with pytest.raises(leases.LeaseHeld, match="in_progress без lease"):
+        leases.claim(t["id"], "codex")
+
+
 def test_heartbeat_extends_and_guards_owner(prep):
     t = _task()
     leases.claim(t["id"], "opencode", lease_s=1)

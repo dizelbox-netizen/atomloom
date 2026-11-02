@@ -61,6 +61,38 @@ type ledgerPos struct {
 	// прошла applyFill). Позиции, принятые от брокера через reconcile, setEntry не
 	// проходят, и при закрытии поля до-заполняются последним состоянием цикла.
 	entryCaptured bool
+	// Атрибуция входов для UI портфеля: кто и по какой стратегии наращивал позицию.
+	// Несколько входов (движок/агент/владелец, разные стратегии) — несколько записей;
+	// сбрасывается при полном закрытии позиции (resetPos).
+	buyers []entryStamp
+}
+
+// entryStamp — один вход-наращивание позиции: источник и стратегия.
+type entryStamp struct {
+	who   string // ИИ-агент | владелец | движок
+	strat string // имя стратегии входа (пусто — не определялась: агент, ручной вход)
+	qty   int
+	at    time.Time
+}
+
+// entryOwner — источник заявки по её reason: агент, владелец или торговый движок.
+func entryOwner(reason string) string {
+	switch {
+	case isAgentReason(reason):
+		return "ИИ-агент"
+	case strings.Contains(reason, "ручн"):
+		return "владелец"
+	default:
+		return "движок"
+	}
+}
+
+// stampBuyer фиксирует вход-наращивание позиции (кто, стратегия, объём, время).
+func (lp *ledgerPos) stampBuyer(who, strat string, qty int, t time.Time) {
+	if qty <= 0 {
+		return
+	}
+	lp.buyers = append(lp.buyers, entryStamp{who: who, strat: strat, qty: qty, at: t})
 }
 
 // applyFill обновляет средневзвешенную позицию при фактическом исполнении заявки
@@ -132,6 +164,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 				lp.avg, lp.qty, lp.opened = price, remain, remain
 				lp.commission = entryCommission
 				e.recordEntrySignal("long", ticker, price, t)
+				lp.stampBuyer(entryOwner(reason), entryStrategy, remain, t)
 			case newQ == 0:
 				closed = makeClosedTrade(e, ticker, lp, price, true, reason, t, e.ShortLeverageLocked())
 				lp.resetPos()
@@ -154,6 +187,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			lp.avg, lp.qty, lp.opened = price, shares, shares
 			lp.commission += commission
 			e.recordEntrySignal("long", ticker, price, t)
+			lp.stampBuyer(entryOwner(reason), entryStrategy, shares, t)
 			// Ветка проактивного контура от заявки входа (см. proactBranchPending).
 			e.proactStampPending(ticker, lp)
 		default:
@@ -167,6 +201,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 			// Догруппа обновляет время старта time-stop (позиция должна прожить свой
 			// срок от последнего усреднения, а не умереть через минуты после него).
 			lp.lastAdd = t
+			lp.stampBuyer(entryOwner(reason), entryStrategy, shares, t)
 		}
 	} else {
 		// Продажа.
@@ -207,6 +242,9 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 					delete(e.stops, ticker)
 					delete(e.entryStops, ticker)
 				}
+				if openedShort || wasShort {
+					lp.stampBuyer(entryOwner(reason), entryStrategy, shares, t)
+				}
 				if openedShort {
 					e.recordEntrySignal("short", ticker, price, t)
 				}
@@ -239,6 +277,7 @@ func (e *Engine) applyFill(ticker string, isBuy bool, shares int, price, commiss
 					lp.qty, lp.opened, lp.avg, lp.commission = -remain, remain, price, shortComm
 					lp.setEntry(e, ticker, entryStrategy, entryStrats, t)
 					e.recordEntrySignal("short", ticker, price, t)
+					lp.stampBuyer(entryOwner(reason), entryStrategy, remain, t)
 				} else {
 					lp.resetPos()
 					if remain > 0 {
@@ -637,6 +676,59 @@ func (lp *ledgerPos) resetPos() {
 	lp.entryTurnover, lp.entryBreadth, lp.entryBreadthOK = 0, 0, false
 	lp.entryTuneVer = ""
 	lp.entryCaptured = false
+	lp.buyers = nil
+}
+
+// EntryBuyer — атрибуция входа в позицию для UI портфеля: кто и по какой стратегии.
+type EntryBuyer struct {
+	Who   string `json:"who"`             // ИИ-агент | владелец | движок
+	Strat string `json:"strat,omitempty"` // имя стратегии входа (пусто — агент/ручной вход)
+	Qty   int    `json:"qty,omitempty"`   // суммарный объём входов этого источника
+	At    string `json:"at,omitempty"`    // RFC3339, время последнего входа
+}
+
+// EntryBuyersAll — снимок атрибуции входов по всем открытым позициям (для /api/portfolio).
+// Повторные входы одного источника сливаются: объём суммируется, время — последнее.
+// Порядок — хронологический (по первому входу источника).
+func (e *Engine) EntryBuyersAll() map[string][]EntryBuyer {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string][]EntryBuyer, len(e.ledger))
+	for t, lp := range e.ledger {
+		if lp == nil || len(lp.buyers) == 0 {
+			continue
+		}
+		type key struct{ who, strat string }
+		var order []key
+		merged := map[key]*entryStamp{}
+		for i := range lp.buyers {
+			b := lp.buyers[i]
+			k := key{b.who, b.strat}
+			if m, ok := merged[k]; ok {
+				m.qty += b.qty
+				if b.at.After(m.at) {
+					m.at = b.at
+				}
+				continue
+			}
+			cp := b
+			merged[k] = &cp
+			order = append(order, k)
+		}
+		list := make([]EntryBuyer, 0, len(order))
+		for _, k := range order {
+			m := merged[k]
+			eb := EntryBuyer{Who: m.who, Strat: m.strat, Qty: m.qty}
+			if !m.at.IsZero() {
+				eb.At = m.at.Format(time.RFC3339)
+			}
+			list = append(list, eb)
+		}
+		if len(list) > 0 {
+			out[t] = list
+		}
+	}
+	return out
 }
 
 // OpenPosition — открытая позиция движка с данными входа (для отрисовки на графике дня:

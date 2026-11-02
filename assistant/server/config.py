@@ -98,9 +98,15 @@ STATE_DIRS = [STATE, TASKS, INBOX, KNOWLEDGE, CONTEXT, META, RUNTIME, LEASES, SK
 
 # --- Автономный движок и хаб инструментов (v2) ---------------------------
 # Исполнитель и советник — разные модели/провайдеры.
+_REMOVED_LLM_PROVIDERS = {"yandex", "yandexgpt", "pollinations", "omniroute"}
+
 LLM_EXEC_PROVIDER = os.environ.get("LLM_EXEC_PROVIDER", "anthropic")
+if LLM_EXEC_PROVIDER.strip().lower() in _REMOVED_LLM_PROVIDERS:
+    LLM_EXEC_PROVIDER = "anthropic"
 LLM_EXEC_MODEL = os.environ.get("LLM_EXEC_MODEL", "claude-sonnet-5-5")
 LLM_ADVISER_PROVIDER = os.environ.get("LLM_ADVISER_PROVIDER", "ollama")
+if LLM_ADVISER_PROVIDER.strip().lower() in _REMOVED_LLM_PROVIDERS:
+    LLM_ADVISER_PROVIDER = "ollama"
 LLM_ADVISER_MODEL = os.environ.get("LLM_ADVISER_MODEL", "qwen2.5:7b")
 LLM_MAX_STEPS = int(os.environ.get("LLM_MAX_STEPS", "20"))
 LLM_TIMEOUT_S = int(os.environ.get("LLM_TIMEOUT_S", "600"))
@@ -118,45 +124,9 @@ LLM_OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL",
                                      "https://api.openai.com/v1")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL",
                                  "http://127.0.0.1:11434/v1")
-# GigaChat: OpenAI-совместимый endpoint. Два способа аутентификации:
-#  1) готовый access_token в YANDEX_API_KEY (живёт ~30 мин);
-#  2) YANDEX_CLIENT_ID + YANDEX_CLIENT_SECRET — авто-токен по OAuth на запрос
-#     (см. gigachat_access_token в llm.py).
-YANDEX_BASE_URL = os.environ.get("YANDEX_BASE_URL",
-                                 "https://gigachat.devices.sberbank.ru/api/v1")
-YANDEX_API_KEY = os.environ.get("YANDEX_API_KEY", "")
-YANDEX_CLIENT_ID = os.environ.get("YANDEX_CLIENT_ID", "")
-YANDEX_CLIENT_SECRET = os.environ.get("YANDEX_CLIENT_SECRET", "")
-YANDEX_OAUTH_URL = os.environ.get(
-    "YANDEX_OAUTH_URL", "https://ngw.devices.sberbank.ru:9443/api/v2/oauth")
-YANDEX_OAUTH_SCOPE = os.environ.get("YANDEX_OAUTH_SCOPE", "GIGACHAT_API_PERS")
-# У GigaChat собственный самоподписанный CA (CERTIFICATE_VERIFY_FAILED на общих
-# корнях) — проверку SSL для yandex-провайдера отключаем по умолчанию.
-# YANDEX_SSL_VERIFY=1 — включить (если CA добавлен в системные доверенные).
-YANDEX_SSL_VERIFY = os.environ.get("YANDEX_SSL_VERIFY", "0").strip().lower() \
-    in ("1", "true", "yes", "on")
-
-# --- Настоящий YandexGPT (отдельное подключение, OpenAI-совместимый /v1) ——
-# Отдельно от «yandex» (который занят GigaChat): провайдер «yandexgpt» с
-# API-ключом Яндекса (Yandex Cloud / Yandex AI Studio, Api-Key AQVN…).
-# Модель можно адресовать строкой (например "yandexgpt/latest") или полным
-# URI gpt://<folder_id>/<model>, если folder_id задан.
-YANDEXGPT_BASE_URL = os.environ.get("YANDEXGPT_BASE_URL",
-                                    "https://llm.api.cloud.yandex.net/v1")
-YANDEXGPT_API_KEY = os.environ.get("YANDEXGPT_API_KEY", "")
-YANDEXGPT_MODEL = os.environ.get("YANDEXGPT_MODEL", "yandexgpt/latest")
-# id каталога Яндекса (для gpt://<folder>/<model>) — опционален.
-YANDEXGPT_FOLDER_ID = os.environ.get("YANDEXGPT_FOLDER_ID", "")
-
-# --- Прямые подключения бесплатных LLM (отдельные провайдеры, без OmniRoute) ---
-# Каждый — своя карточка на странице «Подключения»: свой base_url/ключ/модель.
-# pollinations — работает БЕЗ ключа (anonymous tier: 1 ответ/30 c на IP,
-# tool-calls подтверждены). groq/cerebras/gemini/openrouter — OpenAI-совместимые
-# free-tier'ы: карточка и ротация готовы, нужен API-ключ владельца в «Подключения».
-LLM_POLLINATIONS_BASE_URL = os.environ.get(
-    "POLLINATIONS_BASE_URL", "https://text.pollinations.ai/openai")
-LLM_POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "")
-LLM_POLLINATIONS_MODEL = os.environ.get("POLLINATIONS_MODEL", "openai-fast")
+# --- Прямые подключения LLM (отдельные провайдеры) ---
+# groq/cerebras/gemini/openrouter — OpenAI-совместимые; ключи задаются в
+# панели «Подключения» или окружении.
 
 LLM_GROQ_BASE_URL = os.environ.get("GROQ_BASE_URL",
                                    "https://api.groq.com/openai/v1")
@@ -189,7 +159,7 @@ BRIDGE_API_TOKEN = os.environ.get("ASSISTANT_BRIDGE_TOKEN", "")
 BRIDGE_FETCH_ALLOW_PRIVATE = os.environ.get("BRIDGE_FETCH_ALLOW_PRIVATE", "0") \
     .strip().lower() in ("1", "true", "yes", "on")
 BRIDGE_FETCH_DNS_PRIVATE_CHECK = os.environ.get(
-    "BRIDGE_FETCH_DNS_PRIVATE_CHECK", "0").strip().lower() in (
+    "BRIDGE_FETCH_DNS_PRIVATE_CHECK", "1").strip().lower() in (
     "1", "true", "yes", "on")
 
 # Максимум одновременно работающих задач движка (early-exit через активный реестр).
@@ -264,7 +234,9 @@ def llm_roles(role: str) -> list[dict]:
 def set_llm_roles(role: str, roles: list[dict]) -> None:
     norm = [{"provider": str(r.get("provider") or "").strip(),
              "model": str(r.get("model") or "").strip()}
-            for r in roles if (r.get("provider") or "").strip()]
+            for r in roles if (r.get("provider") or "").strip()
+            and str(r.get("provider") or "").strip().lower()
+            not in _REMOVED_LLM_PROVIDERS]
     _ROLE_PROVIDERS[role] = norm
     _ROLE_SET[role] = True
     _role_idx[role] = 0
@@ -288,12 +260,6 @@ def next_llm_role(role: str, avoid: str | None = None) -> dict:
 
 _settings_env = os.environ.get("ASSISTANT_SETTINGS")
 SETTINGS_JSON = Path(_settings_env) if _settings_env else STATE / "settings.json"
-
-# OmniRoute — локальный self-hosted LLM-шлюз (openai-совместимый /v1)
-LLM_OMNIROUTE_BASE_URL = os.environ.get("LLM_OMNIROUTE_BASE_URL",
-                                        "http://127.0.0.1:20128/v1")
-LLM_OMNIROUTE_API_KEY = os.environ.get("LLM_OMNIROUTE_API_KEY", "")
-LLM_OMNIROUTE_MODEL = os.environ.get("LLM_OMNIROUTE_MODEL", "auto")
 
 # Мост exec можно выключить целиком (страница «Подключения»)
 BRIDGE_EXEC_ENABLED = os.environ.get("BRIDGE_EXEC_ENABLED", "1").strip().lower() \
@@ -358,20 +324,9 @@ def is_sandboxed() -> bool:
 def llm_attr(provider: str, field: str) -> str:
     """Имя атрибута конфига для поля LLM-провайдера.
 
-    Большинство провайдеров лежат в `LLM_<PROV>_<FIELD>`, а yandex (GigaChat) —
-    легаси-имена без префикса (YANDEX_API_KEY и т.п.), их и читает llm.py.
-    Одна точка правды: и запись (apply_settings), и чтение (settings/llm)
-    идут через этот хелпер, чтобы панель сохраняла ТУДА, куда смотрят запросы.
+    Значения хранятся в `LLM_<PROV>_<FIELD>`. Одна точка правды для записи
+    (apply_settings) и чтения (settings/llm).
     """
-    if provider == "yandex":
-        return {"base_url": "YANDEX_BASE_URL", "api_key": "YANDEX_API_KEY",
-                "client_id": "YANDEX_CLIENT_ID",
-                "client_secret": "YANDEX_CLIENT_SECRET",
-                "model": "YANDEX_MODEL"}[field]
-    if provider == "yandexgpt":
-        # отдельное подключение настоящего Яндекса — свои префиксные имена
-        # (YANDEXGPT_*), не путать с GigaChat.
-        return "YANDEXGPT_" + field.upper()
     return f"LLM_{provider.upper()}_{field.upper()}"
 
 
@@ -380,16 +335,13 @@ def apply_settings(data: dict) -> None:
     .env) и каждой записью настроек; секреты остаются в памяти процесса."""
     llm_cfg = data.get("llm") or {}
     for prov, cfg in llm_cfg.items():
+        if str(prov).strip().lower() in _REMOVED_LLM_PROVIDERS:
+            continue
         mod = sys.modules[__name__]
         if cfg.get("base_url"):
             setattr(mod, llm_attr(prov, "base_url"), cfg["base_url"])
         if "api_key" in cfg:
             setattr(mod, llm_attr(prov, "api_key"), cfg["api_key"] or "")
-        if "client_id" in cfg:
-            setattr(mod, llm_attr(prov, "client_id"), cfg["client_id"] or "")
-        if "client_secret" in cfg:
-            setattr(mod, llm_attr(prov, "client_secret"),
-                    cfg["client_secret"] or "")
         if cfg.get("model"):
             setattr(mod, llm_attr(prov, "model"), cfg["model"])
     for role in ("exec", "adviser"):
@@ -401,6 +353,9 @@ def apply_settings(data: dict) -> None:
         if "providers" in rc:
             set_llm_roles(role, rc["providers"] or [])
         elif rc.get("provider"):
+            if str(rc["provider"]).strip().lower() in _REMOVED_LLM_PROVIDERS:
+                set_llm_roles(role, [])
+                continue
             set_llm_roles(role, [{"provider": rc["provider"],
                                   "model": rc.get("model", "")}])
             setattr(sys.modules[__name__], f"LLM_{role.upper()}_PROVIDER",

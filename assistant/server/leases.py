@@ -118,6 +118,29 @@ def claim(task_id: str, agent: str, *, lease_s: int | None = None,
             raise LeaseHeld(
                 f"{task_id} уже {task.get('status')} — захват закрыт; "
                 f"вернуть в работу можно уточнением с resume=true")
+        if task.get("status") == "in_progress" and not _dir(task_id).exists():
+            # Не перехватываем задачу в коротком промежутке между снятием
+            # старой lease и записью terminal/open-статуса. Осиротевшую задачу
+            # без каталога вернёт в open queue_service.sweep().
+            raise LeaseHeld(
+                f"{task_id} уже in_progress без lease — дождитесь queue sweep")
+        skill = str(task.get("skill") or "")
+        if skill:
+            skill_meta = store.read_skill(skill) or {}
+            try:
+                max_concurrent = max(1, int(skill_meta.get("max_concurrent") or 1))
+            except (TypeError, ValueError):
+                max_concurrent = 1
+            active = sum(
+                1 for item in store.list_tasks()
+                if item.get("skill") == skill
+                and item.get("status") == "in_progress"
+                and item.get("id") != task_id
+            )
+            if active >= max_concurrent:
+                raise LeaseHeld(
+                    f"навык {skill} достиг лимита параллельных запусков "
+                    f"({active}/{max_concurrent})")
         if int(task.get("attempts") or 0) >= config.LEASE_MAX_ATTEMPTS:
             # краш-цикл: задача брошена MAX раз — честно блокируем, чтобы не
             # висела открытой, которую никто не может взять
@@ -183,9 +206,14 @@ def claim(task_id: str, agent: str, *, lease_s: int | None = None,
         return dict(owner, task_id=task_id)
 
 
-def heartbeat(task_id: str, agent: str, *, lease_s: int | None = None) -> dict:
+def heartbeat(task_id: str, agent: str, *, lease_s: int | None = None,
+              pid: int | None = None) -> dict:
     """Продлевает аренду. Если аренды нет — считает, что агент её потерял
-    (sweep вернул задачу в очередь): требует повторного claim."""
+    (sweep вернул задачу в очередь): требует повторного claim.
+    pid: если передан живой pid (решатель пережил смерть цикла-спавнера —
+    29.10, T326: зомби-цикл спавнил headless-агента и умер, свип считал
+    живую работу stale по мёртвому pid и отдавал задачу другим) —
+    обновляем владельца, иначе осиротевшая аренда роняет решение."""
     with _LOCK:
         owner = _read_owner(task_id)
         if not _dir(task_id).exists() or not owner:
@@ -195,6 +223,12 @@ def heartbeat(task_id: str, agent: str, *, lease_s: int | None = None) -> dict:
         ttl = _ttl(lease_s)
         now = _now()
         owner["lease_until"] = store.fmt_dt(now + timedelta(seconds=ttl))
+        try:
+            new_pid = int(pid) if pid else 0
+        except (ValueError, TypeError):
+            new_pid = 0
+        if new_pid > 0 and new_pid != int(owner.get("pid") or 0):
+            owner["pid"] = new_pid  # живой pid решателя важнее исторического
         _write_owner(task_id, owner)
         store.update_task(task_id, lease_until=owner["lease_until"])
         return dict(owner, task_id=task_id)
@@ -323,6 +357,10 @@ def eligible(task: dict, agent: str, caps) -> bool:
     """
     runner = str(task.get("runner") or "").strip().lower()
     slot_base = base_agent(agent)
+    if slot_base == "engine" and runner in {"any", "*"}:
+        # В UI «Любой» означает любого локального агента из списка Claude,
+        # Codex и OpenCode; встроенный движок отдельным выбором не является.
+        return False
     if runner and runner not in ("any", "*", agent, slot_base):
         return False
     need = _needs_tokens(task.get("needs"))

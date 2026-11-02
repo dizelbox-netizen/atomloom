@@ -12,6 +12,11 @@ const statusColor: Record<string, { chip: string; dot: string; strip: string }> 
   scheduled: { chip: "bg-violet-500/15 text-violet-300", dot: "bg-violet-400", strip: "from-violet-400/80 to-violet-500/40" },
   archived: { chip: "bg-zinc-500/15 text-zinc-400", dot: "bg-zinc-500", strip: "from-zinc-500/60 to-zinc-600/30" },
 };
+const runnerLabel: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+};
 
 function fmtShort(iso?: string): string {
   return fmtMskShort(iso);
@@ -117,6 +122,11 @@ export default function TaskCard({
           {task.executor?.provider && (
             <span className="text-[11px] text-muted" title="Исполнитель (подзадача)">
               🤖 {task.executor.provider}/{task.executor.model}
+            </span>
+          )}
+          {task.runner && task.runner !== "any" && task.status !== "in_progress" && (
+            <span className="text-[11px] text-accent-2" title="Разрешённый исполнитель очереди">
+              только {runnerLabel[task.runner] ?? task.runner}
             </span>
           )}
           {task.dead_lettered && (

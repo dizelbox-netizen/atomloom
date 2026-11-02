@@ -29,12 +29,44 @@ def _ready(t: dict, now: datetime | None = None) -> bool:
         return True
 
 
+def _lease_live_held(task_id: str) -> bool:
+    """Расинхрон «файл open + живая аренда»: задача отдаётся next/peek, но
+    claim на ней даёт LeaseHeld — цикл агента, увидев задачу, молотит
+    health→next→claim без пауз (28.10 T294: 11 339 холостых 409/ч;
+    29.10 T314: 14 574 за два окна). Такие задачи из очереди не выдаём:
+    пусть аренду снимет sweep/release, тогда статус и аренда снова синхронны.
+    """
+    try:
+        return not leases.stale(task_id) and leases.info(task_id) is not None
+    except Exception:
+        return False
+
+
 def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
     skip = exclude or set()
+    tasks = store.list_tasks()
+    active_by_skill: dict[str, int] = {}
+    for task in tasks:
+        skill = str(task.get("skill") or "")
+        if skill and task.get("status") == "in_progress":
+            active_by_skill[skill] = active_by_skill.get(skill, 0) + 1
+    limits: dict[str, int] = {}
+    for skill in active_by_skill:
+        try:
+            meta = store.read_skill(skill) or {}
+            limits[skill] = max(1, int(meta.get("max_concurrent") or 1))
+        except (OSError, TypeError, ValueError):
+            limits[skill] = 1
     # t.get("id"): битая/недописанная карточка задачи без id (гонка создания или
     # частичная запись) роняла next/health целиком с KeyError: 'id' (24.10, 2× в
     # server.log) — вместо «у всех пропала очередь» тихо пропускаем такой файл.
-    return [t for t in open_tasks() if t.get("id") and t["id"] not in skip and _ready(t)]
+    return [t for t in tasks
+            if t.get("status") == "open" and not plan.is_parent(t)
+            if t.get("id") and t["id"] not in skip and _ready(t)
+            and (not t.get("skill") or
+                 active_by_skill.get(str(t["skill"]), 0) <
+                 limits.get(str(t["skill"]), 1))
+            and not _lease_live_held(t["id"])]
 
 
 def _history_entry(task_id: str, from_status: str | None, to_status: str,
@@ -56,6 +88,47 @@ def append_history(task_id: str, *, from_status: str | None, to_status: str,
     hist = list(t.get("history") or [])
     hist.append(_history_entry(task_id, from_status, to_status, actor, reason))
     return store.update_task(task_id, history=hist[-100:])
+
+
+def finish_fastpath(task_id: str, *, status: str, result: str) -> bool:
+    """Finish the deterministic skill runner through the normal lease lifecycle.
+
+    The caller must have claimed the task as ``fastpath``. Releasing the lease
+    while the task is still in_progress prevents another worker from claiming
+    it between lease removal and the final status write.
+    """
+    if status not in ("open", "done", "blocked"):
+        raise ValueError("status: open|done|blocked")
+    old = store.read_task(task_id)
+    if not old or old.get("status") != "in_progress" or old.get("assignee") != "fastpath":
+        return False
+    if not leases.release(task_id, "fastpath"):
+        return False
+    fields = {"status": status, "result": (result or "")[:2000],
+              "assignee": "", "lease_until": ""}
+    if status == "open":
+        fails = dict(old.get("agent_fail_at") or {})
+        fails["fastpath"] = store.now_iso()
+        fields["agent_fail_at"] = fails
+        fields["released_open_at"] = store.now_iso()
+        fields["next_claim_after"] = None
+    task = store.update_task(task_id, **fields)
+    append_history(task_id, from_status="in_progress", to_status=status,
+                   actor="fastpath", reason=result[:200] or "skill script")
+    store.append_log(task_id, f"✔ fastpath завершил: {status}"
+                              + (f" — {result[:200]}" if result else ""))
+    audit.record("task.release", actor="fastpath", resource=task_id,
+                 result=status, reason=(result or "")[:200])
+    if status == "done":
+        if task.get("skill") and result:
+            try:
+                store.append_experience(task["skill"], task_id, result)
+            except (KeyError, OSError, ValueError):
+                pass
+        from server import learning
+        learning.record_outcome(task, "fastpath", "done")
+        orchestrator.record_result("fastpath", task, "done")
+    return True
 
 
 def _agent_failed_recently(t: dict, agent: str) -> bool:
@@ -145,8 +218,6 @@ def sweep() -> list[str]:
         if t.get("status") == "open":
             mark_backoff(tid, str(t.get("assignee") or "unknown"))
         if t.get("status") == "blocked":
-            from server import learning
-            learning.record_outcome(t, str(t.get("assignee") or "unknown"), "blocked")
             orchestrator.record_result(str(t.get("assignee") or "unknown"), t, "blocked")
     # Призрачные аренды (T044 от 18.10, зависла >2 суток): задача в
     # in_progress с истёкшим lease_until, но каталог аренды уже исчез —

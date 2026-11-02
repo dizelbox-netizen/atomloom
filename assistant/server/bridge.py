@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import subprocess
 import pathlib
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -70,10 +70,17 @@ def _run_exec(req: ExecReq) -> dict:
         security.audit("exec", ok=False, error=reason)
         return {"ok": False, "error": reason, "exit_code": -1,
                 "stdout": "", "stderr": reason, "timed_out": False}
+    cwd = pathlib.Path(req.cwd or str(config.ROOT)).resolve()
+    allowed_root = pathlib.Path(config.ROOT).resolve().parent
+    if cwd != allowed_root and allowed_root not in cwd.parents:
+        reason = "cwd must be inside the workspace root"
+        security.audit("exec", ok=False, error=reason)
+        return {"ok": False, "error": reason, "exit_code": -1,
+                "stdout": "", "stderr": reason, "timed_out": False}
     security.audit("exec", ok=True)
     try:
         proc = subprocess.run(
-            req.cmd, shell=True, cwd=req.cwd or str(config.ROOT),
+            req.cmd, shell=True, cwd=str(cwd),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=min(req.timeout_s, config.BRIDGE_EXEC_MAX_TIMEOUT_S))
     except subprocess.TimeoutExpired:
@@ -93,6 +100,11 @@ def _run_fetch(req: FetchReq) -> dict:
     if scheme not in ("http", "https"):
         return {"ok": False, "error": "unsupported_scheme",
                 "message": "только http/https"}
+    try:
+        security.assert_fetch_allowed(req.url)
+    except ValueError as e:
+        return {"ok": False, "error": "blocked_by_security",
+                "message": str(e)[:200]}
     cache_key = None
     if req.use_cache and req.method.upper() == "GET":
         cache_key = cache.key("http", req.url, req.headers, req.timeout_s)
@@ -100,19 +112,51 @@ def _run_fetch(req: FetchReq) -> dict:
         if cached is not None:
             return {**cached, "cached": True}
     try:
-        security.assert_fetch_allowed(req.url)
-    except ValueError as e:
-        # блок private/metadata-адресов — штатный отказ безопасности, а не
-        # сбой: раньше уходил наверх как 500 с трейсбеком (25.10, 3× в log)
-        return {"ok": False, "error": "blocked_by_security",
-                "message": str(e)[:200]}
-    try:
-        r = httpx.request(
-            req.method.upper(), req.url, headers=req.headers or None,
-            content=req.body, timeout=req.timeout_s,
-            follow_redirects=True)
+        method = req.method.upper()
+        url = req.url
+        headers = dict(req.headers or {})
+        body = req.body
+        r = None
+        seen = {url}
+        for hop in range(6):
+            # Validate every destination immediately before connecting. Do not
+            # let the HTTP client follow redirects without reapplying SSRF rules.
+            security.assert_fetch_allowed(url)
+            r = httpx.request(method, url, headers=headers or None,
+                              content=body, timeout=req.timeout_s,
+                              follow_redirects=False)
+            if r.status_code not in (301, 302, 303, 307, 308):
+                break
+            location = r.headers.get("location")
+            if not location:
+                break
+            if hop == 5:
+                return {"ok": False, "error": "too_many_redirects"}
+            target = urljoin(url, location)
+            security.assert_fetch_allowed(target)
+            if target in seen:
+                return {"ok": False, "error": "redirect_loop"}
+            seen.add(target)
+            old_parts, new_parts = urlsplit(url), urlsplit(target)
+            old_origin = (old_parts.scheme, old_parts.hostname, old_parts.port)
+            new_origin = (new_parts.scheme, new_parts.hostname, new_parts.port)
+            if old_origin != new_origin:
+                headers = {k: v for k, v in headers.items()
+                           if k.lower() not in ("authorization", "cookie", "proxy-authorization")}
+            if r.status_code == 303 or (
+                    r.status_code in (301, 302) and method not in ("GET", "HEAD")):
+                method, body = "GET", None
+            url = target
+        else:
+            return {"ok": False, "error": "too_many_redirects"}
+        if r is None:
+            return {"ok": False, "error": "http_error",
+                    "message": "request was not sent"}
     except httpx.TimeoutException:
         return {"ok": False, "error": "timeout"}
+    except ValueError as e:
+        return {"ok": False, "error": "blocked_by_security",
+                "message": str(e)[:200]}
     except httpx.HTTPError as e:
         return {"ok": False, "error": "http_error",
                 "message": str(e)[:300]}
@@ -187,7 +231,14 @@ def bridge_db_connections(request: Request) -> dict:
 @router.post("/llm")
 def bridge_llm(req: LLMReq, request: Request) -> dict:
     security.require_bridge_access(request, "llm")
-    return _run_llm_proxy(req)
+    try:
+        return _run_llm_proxy(req)
+    except ValueError as e:
+        # 401/503/timeout провайдера — нормальная деградация, а не краш:
+        # раньше прилетало необработанным исключением и пачками сыпало
+        # «Exception in ASGI» с полным трейсбеком в server.log
+        # (29.10: 77 ошибок внешних LLM API за день).
+        raise HTTPException(502, str(e)[:300])
 
 
 @router.get("/tools")

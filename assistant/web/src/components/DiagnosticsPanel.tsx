@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getHealth, getLlmMetrics, getSystemStatus, type Health, type LlmMetrics, type SystemStatus } from "../api";
+import { getHealth, getLlmMetrics, getSystemStatus, setAgentEnabled, type Health, type LlmMetrics, type SystemStatus } from "../api";
 
 type LoopStatus = {
   ok?: boolean;
@@ -8,7 +8,7 @@ type LoopStatus = {
   error?: string;
 };
 
-function fmtSec(v?: number): string {
+function fmtSec(v?: number | null): string {
   if (v == null) return "—";
   if (v < 60) return `${Math.round(v)} c`;
   if (v < 3600) return `${Math.round(v / 60)} мин`;
@@ -45,6 +45,18 @@ export default function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
 
   const loops = (health?.loops ?? {}) as Record<string, LoopStatus>;
 
+  // Вкл/выкл агента (T365): выключенный не берёт новые задачи; после клика
+  // перечитываем статус, чтобы кнопка отразила новое состояние
+  const toggleAgent = async (agent: string, enabled: boolean) => {
+    try {
+      await setAgentEnabled(agent, enabled);
+      setSystem(await getSystemStatus());
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div className="modal-root w-full max-w-4xl max-h-[90vh] overflow-auto overflow-x-hidden rounded-2xl bg-surface border border-edge shadow-2xl">
@@ -76,6 +88,26 @@ export default function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
             ))}
           </section>
 
+          <section className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {[
+              ["Старейшая открытая", health?.queue_metrics?.oldest_open
+                ? `${fmtSec(health.queue_metrics.oldest_open.age_s)} · ${health.queue_metrics.oldest_open.id}`
+                : "—"],
+              ["Старейшая в работе", health?.queue_metrics?.oldest_in_progress
+                ? `${fmtSec(health.queue_metrics.oldest_in_progress.age_s)} · ${health.queue_metrics.oldest_in_progress.id}`
+                : "—"],
+              ["Среднее до claim", fmtSec(health?.queue_metrics?.avg_claim_latency_s)],
+              ["Последний итог", health?.queue_metrics?.last_terminal
+                ? `${health.queue_metrics.last_terminal.status} · ${health.queue_metrics.last_terminal.id}`
+                : "—"],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-xl border border-edge bg-panel-2/50 p-3 min-w-0">
+                <div className="text-xs text-muted">{label}</div>
+                <div className="text-sm font-medium truncate" title={value}>{value}</div>
+              </div>
+            ))}
+          </section>
+
           <section className="rounded-xl border border-edge bg-panel-2/30 p-3">
             <h3 className="text-sm font-semibold mb-2">Оркестратор</h3>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
@@ -98,11 +130,23 @@ export default function DiagnosticsPanel({ onClose }: { onClose: () => void }) {
             </div>
             <div className="space-y-2">
               {Object.entries(system?.orchestrator.agents ?? {}).map(([agent, info]) => (
-                <div key={agent} className="rounded-lg bg-surface/70 border border-edge p-2">
+                <div key={agent} className={`rounded-lg bg-surface/70 border border-edge p-2 ${info.enabled === false ? "opacity-70" : ""}`}>
                   <div className="flex items-center justify-between text-sm">
                     <span className="font-mono">{agent}</span>
-                    <span className="text-muted">активно {info.active} / слотов {info.alive_slots.length}/{info.desired_slots.length}</span>
+                    <span className="flex items-center gap-2">
+                      <span className="text-muted">активно {info.active} / слотов {info.alive_slots.length}/{info.desired_slots.length}</span>
+                      <button
+                        onClick={() => toggleAgent(agent, info.enabled === false)}
+                        title={info.enabled !== false ? "выключить: агент не будет брать новые задачи" : "включить агента"}
+                        className="px-2 py-0.5 rounded-md bg-panel-2 border border-edge text-xs hover:bg-panel-2/80"
+                      >
+                        {info.enabled !== false ? "⏸ выкл" : "▶ вкл"}
+                      </button>
+                    </span>
                   </div>
+                  {info.enabled === false && (
+                    <div className="mt-1 text-[11px] text-amber-300/90">выключен — новые задачи не берёт (текущая дорешается)</div>
+                  )}
                   <div className="mt-1 h-1.5 rounded-full bg-panel overflow-hidden">
                     <div className="h-full bg-accent" style={{ width: `${Math.min(100, info.load * 100)}%` }} />
                   </div>

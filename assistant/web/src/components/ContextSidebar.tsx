@@ -8,7 +8,12 @@ import {
 } from "../api";
 import type { Health } from "../api";
 import type { ContextDoc, Task } from "../types";
+import { parseTs } from "../utils";
 import Markdown from "./Markdown";
+
+/** Метки времени с сервера — наивный UTC: парсим только через parseTs,
+ *  иначе Date.parse примет строку за локальную зону браузера и на МСК
+ *  сдвинет момент на −3 ч (бага T347: «решается 3 ч» вместо минуты). */
 
 /** Сколько времени прошло («12 с назад»). */
 function relAge(from: Date, to: Date): string {
@@ -24,6 +29,51 @@ function fmtAgoSec(s: number): string {
   if (s < 60) return "только что";
   if (s < 3600) return `${Math.floor(s / 60)} мин назад`;
   return `${Math.floor(s / 3600)} ч назад`;
+}
+
+const AGENT_LABELS: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+};
+
+function fmtClaimDate(raw?: string): string {
+  const date = parseTs(raw);
+  if (!date) return "время не указано";
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+function fmtElapsed(raw: string | undefined, now: Date): string {
+  const start = parseTs(raw)?.getTime() ?? Number.NaN;
+  if (!Number.isFinite(start)) return "длительность неизвестна";
+  const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - start) / 1_000));
+  if (elapsedSeconds < 60) return "меньше минуты";
+  const totalMinutes = Math.floor(elapsedSeconds / 60);
+  const days = Math.floor(totalMinutes / 1_440);
+  const hours = Math.floor((totalMinutes % 1_440) / 60);
+  const minutes = totalMinutes % 60;
+  if (days) return `${days} д ${hours} ч`;
+  if (hours) return `${hours} ч ${minutes} мин`;
+  return `${minutes} мин`;
+}
+
+function taskPreview(task?: Task): string {
+  const firstLine = (task?.text ?? "").split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && !/^#{1,6}\s/.test(line));
+  const preview = cleanMd(firstLine ?? "");
+  return preview.length > 105 ? `${preview.slice(0, 102).trimEnd()}…` : preview;
+}
+
+function shortTaskId(id: string): string {
+  return /T\d+$/.exec(id)?.[0] ?? id;
 }
 
 /** Убрать из сниппета хвосты markdown-разметки («##», «**», «- [ ]»), чтобы
@@ -244,7 +294,7 @@ export default function ContextSidebar({
       {/* T030: штамп сборки — если здесь не последняя дата, Safari держит
           старый бандл: нужно Cmd+Shift+R. */}
       <div className="text-[10px] text-muted text-right -mt-3 mb-1 select-none">
-        сборка 20.10 · 23:50
+        сборка 01.11 · 17:14
       </div>
       {/* Состояния поиска (T048): раньше при отсутствии совпадений ничего не
           показывалось («ничего не происходит») — теперь видно «ищем…»,
@@ -449,18 +499,19 @@ export default function ContextSidebar({
               : "ИИ-агент не на связи"}
           </span>
         </div>
-        <div className="text-muted">
-          движок решений:{" "}
-          {health?.engine_ready
-            ? `${health.exec_roles} исполнителя`
-            : "выключен — всё решает ИИ-агент"}
-          {" · "}открыто: <span className="text-accent-2 font-semibold">
-            {health?.open_tasks ?? openCount}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+          <span>
+            движок решений: {health?.engine_ready
+              ? <span className="font-semibold text-text">{health.exec_roles} исполнителя</span>
+              : <span className="text-warn">выключен</span>}
           </span>
-          {" · "}в работе: <span className="font-semibold">{workInProgress}</span>
+          <span>открыто: <span className="text-accent-2 font-semibold">
+            {health?.open_tasks ?? openCount}
+          </span></span>
+          <span>в работе: <span className="font-semibold text-text">{workInProgress}</span></span>
           {health && health.agent_last_seen != null && (
-            <span className="text-muted/80">
-              {" · "}агент: {fmtAgoSec(health.agent_last_seen)}
+            <span className="text-muted/80" title="Когда агент последний раз отправлял heartbeat">
+              heartbeat {fmtAgoSec(health.agent_last_seen)}
             </span>
           )}
         </div>
@@ -469,19 +520,70 @@ export default function ContextSidebar({
             ⚠ есть открытые задачи, но никто их сейчас не берёт
           </div>
         )}
-        {/* Кто именно решает задачи прямо сейчас (живые аренды из health) */}
+        <div className="pt-1">
+          <div className="mb-1 text-[10px] uppercase tracking-wide text-muted/80">
+            Запущенные агенты · занято задач
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {health ? ["claude", "codex", "opencode"].map((name) => {
+              const info = health?.orchestrator?.agents?.[name];
+              const count = info?.alive_slots?.length ?? 0;
+              const active = info?.active ?? 0;
+              return (
+                <span
+                  key={name}
+                  className="inline-flex items-center gap-1 rounded-md border border-edge bg-panel px-2 py-1 text-[11px]"
+                  title={`${AGENT_LABELS[name]}: запущено ${count}, решает задач ${active}`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${count ? "bg-emerald-400" : "bg-muted/50"}`} />
+                  <span className={count ? "text-text" : "text-muted"}>{AGENT_LABELS[name]}</span>
+                  <span className="font-semibold tabular-nums">×{count}</span>
+                  <span className="text-muted">· {active} занято</span>
+                </span>
+              );
+            }) : <span className="text-[11px] text-muted">Статус циклов недоступен</span>}
+          </div>
+        </div>
+
+        {/* Активные аренды: агент, задача, время claim и длительность. */}
         {(() => {
           const leases = Object.entries(health?.leases ?? {}).filter(
             ([, l]) => l.agent && !l.stale,
           );
-          if (!leases.length) return null;
           return (
-            <div
-              className="text-amber-200"
-              title="Задачи в работе прямо сейчас: агент — задача"
-            >
-              ⚡ решают сейчас:{" "}
-              {leases.map(([tid, l]) => `${l.agent} → ${tid}`).join(", ")}
+            <div className="pt-1">
+              <div className="mb-1 text-[10px] uppercase tracking-wide text-muted/80">
+                Сейчас в работе · {leases.length}
+              </div>
+              {leases.length ? (
+                <div className="space-y-1.5">
+                  {leases.map(([tid, lease]) => {
+                    const task = tasks.find((item) => item.id === tid);
+                    const summary = taskPreview(task);
+                    const label = AGENT_LABELS[lease.agent ?? ""] ?? lease.agent;
+                    return (
+                      <div key={tid} className="rounded-md border border-amber-400/20 bg-amber-400/5 px-2 py-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            className="min-w-0 text-left text-amber-200 hover:text-amber-100"
+                            onClick={() => onOpenTask(tid)}
+                            title={`${tid} · открыть задачу`}
+                          >
+                            <span className="font-semibold">{label}</span>
+                            <span className="text-muted"> · {shortTaskId(tid)}</span>
+                            {summary && <span className="mt-0.5 block truncate text-text/90">{summary}</span>}
+                          </button>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-muted">
+                          взял {fmtClaimDate(lease.started)} · решается {fmtElapsed(lease.started, now)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-[11px] text-muted">Пока никто не взял задачу.</div>
+              )}
             </div>
           );
         })()}

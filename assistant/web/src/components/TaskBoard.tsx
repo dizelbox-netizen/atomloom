@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Task } from "../types";
+import { parseTs } from "../utils";
 import FilterBar, { type Filter } from "./FilterBar";
 import TaskCard from "./TaskCard";
 
@@ -42,7 +43,9 @@ export default function TaskBoard({
   const FRESH_MS = 24 * 60 * 60 * 1000;
   const isFresh = (t: Task) => {
     if (t.status === "archived") return false;
-    const ts = Date.parse(t.updated || t.created || "");
+    // T347: метки сервера — наивный UTC; голый Date.parse принял бы их за
+    // локальную зону и на МСК «старил» задачи на 3 ч.
+    const ts = parseTs(t.updated || t.created || "")?.getTime() ?? Number.NaN;
     return Number.isFinite(ts) && Date.now() - ts <= FRESH_MS;
   };
   const visibleAll = useMemo(() => {

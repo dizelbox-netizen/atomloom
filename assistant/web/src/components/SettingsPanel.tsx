@@ -315,10 +315,8 @@ function MobileQr() {
 }
 
 const PROVIDER_LABEL: Record<string, string> = {
-  omniroute: "OmniRoute (локальный шлюз)",
   openai: "OpenAI",
   anthropic: "Anthropic",
-  yandex: "GigaChat (Яндекс)",
   ollama: "Ollama (локальная)",
 };
 
@@ -326,8 +324,6 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<Settings | null>(null);
   const [error, setError] = useState("");
   const [keys, setKeys] = useState<Record<string, string>>({});
-  const [clientId, setClientId] = useState<Record<string, string>>({});
-  const [clientSecret, setClientSecret] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<Record<string, string>>({});
   // Множественный выбор ролей: roleSel[role] — выбранные провайдеры,
   // roleModel[role][provider] — модель каждого выбранного исполнителя.
@@ -363,11 +359,6 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
     const payload: Record<string, unknown> = { provider, ...extra };
     const key = (keys[provider] ?? "").trim();
     if (key) payload.api_key = key;
-    // GigaChat OAuth: пустой ввод = «не менять» (очистка — правкой settings.json)
-    const cid = (clientId[provider] ?? "").trim();
-    const csec = (clientSecret[provider] ?? "").trim();
-    if (cid) payload.client_id = cid;
-    if (csec) payload.client_secret = csec;
     saveLlm(payload as Parameters<typeof saveLlm>[0])
       .then((upd) => {
         setS(upd);
@@ -595,40 +586,6 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                     }}
                   />
                 </div>
-                {name === "yandex" && (
-                  <>
-                    <div className="grid grid-cols-2 gap-2 text-sm">
-                      <input
-                        type="text"
-                        placeholder="Client ID (OAuth)"
-                        className="w-full min-w-0"
-                        value={clientId[name] ?? ""}
-                        onChange={(e) => setClientId((c) => ({ ...c, [name]: e.target.value }))}
-                      />
-                      <input
-                        type="password"
-                        placeholder="Client Secret (OAuth)"
-                        className="w-full min-w-0"
-                        value={clientSecret[name] ?? ""}
-                        onChange={(e) => setClientSecret((c) => ({ ...c, [name]: e.target.value }))}
-                      />
-                    </div>
-                    <button
-                      onClick={() => save(name)}
-                      className="px-2.5 py-1 rounded-lg bg-panel-2 border border-edge text-xs hover:bg-panel"
-                    >
-                      Сохранить креды
-                    </button>
-                    <div className="text-xs text-muted">
-                      {p.has_client_id && p.has_client_secret
-                        ? "OAuth: заданы — токен GigaChat добывается автоматически"
-                        : "OAuth: не заданы — используется access_token из поля «API ключ»"}
-                      {p.has_client_id !== p.has_client_secret
-                        ? " (задан только один из пары!)"
-                        : ""}
-                    </div>
-                  </>
-                )}
                 {status[name] && (
                   <div className="text-xs text-accent-2">{status[name]}</div>
                 )}
@@ -836,15 +793,6 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
 
         <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
           <h3 className="text-sm font-medium text-muted">Внешние интеграции</h3>
-          <div className="flex items-center gap-2 text-sm">
-            <span className={"h-2 w-2 rounded-full " + (s.omniroute.alive ? "bg-emerald-400" : "bg-rose-400")} />
-            OmniRoute: {s.omniroute.alive ? "жив — http://127.0.0.1:20128" : "недоступен"}
-            {s.omniroute.alive && (
-              <a href="http://127.0.0.1:20128" target="_blank" rel="noreferrer" className="text-accent-2 hover:underline">
-                открыть дашборд
-              </a>
-            )}
-          </div>
           <div className="flex flex-wrap gap-1">
             {s.integrations.map((i) => (
               <span key={i.name} className="px-2 py-0.5 rounded-md bg-panel-2 border border-edge text-xs">

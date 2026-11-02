@@ -74,6 +74,8 @@ def create_subtasks(parent: dict, parts: list[str]) -> list[str]:
             importance=parent.get("importance") or "normal",
             tags=list(parent.get("tags") or []) + ["subtask"],
             priority=float(parent.get("priority") or 0.0),
+            needs=parent.get("needs"),
+            runner=parent.get("runner"),
             allow_duplicate=True,
         )
         store.update_task(t["id"], parent=parent.get("id") or "",

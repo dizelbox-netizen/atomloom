@@ -1,7 +1,9 @@
 import asyncio
 import mimetypes
 import os
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import time
@@ -12,7 +14,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from server import (agent, audit, backup, bridge, cache, config, context as context_search, leases,
+from server import (agent, agents, audit, backup, bridge, cache, config, context as context_search, leases,
                     email as email_mod, llm, notify, orchestrator, observability, plan,
                     queue_service, resources, runner, scheduler, scoring, search_index,
                     settings, store, system, learning, watch, security as security_mod)
@@ -103,6 +105,13 @@ async def _launch_subtasks(child_ids: list[str]) -> None:
     for cid in child_ids:
         if runner.active_count() >= config.RUNNER_MAX_CONCURRENT:
             break
+        child = store.read_task(cid) or {}
+        if str(child.get("runner") or "").strip().lower() in {
+            "any", "claude", "codex", "opencode",
+        }:
+            # Явный выбор из UI предназначен локальным агентам. Дети остаются
+            # открытыми и попадут в их очередь вместо встроенного движка.
+            continue
 
         def on_line(line: str, _cid=cid) -> None:
             _post_event(loop, {"type": "agent:step", "task_id": _cid, "line": line})
@@ -156,7 +165,10 @@ async def _maybe_take_next_open_task() -> None:
     for t in store.list_tasks(status="in_progress"):
         if agent.agent_running(t["id"]):
             return  # агент занят текущей задачей
-    tasks = _open_tasks_excluding_parents()
+    tasks = [t for t in _open_tasks_excluding_parents()
+             if str(t.get("runner") or "").strip().lower() not in {
+                 "any", "claude", "codex", "opencode",
+             }]
     if not tasks:
         return
     _event_loop().create_task(_run_task(tasks[0]["id"]))
@@ -198,11 +210,59 @@ async def _autopilot_loop() -> None:
         await asyncio.sleep(config.AUTOPILOT_POLL_S)
 
 
+_ORPHAN_HB_RE = re.compile(r"while true.*?/api/tasks/([\w-]+)/heartbeat")
+_orphan_hb_tick = 0
+
+
+def _reap_orphan_heartbeats() -> list[int]:
+    """Гасит осиротевшие БЕСКОНЕЧНЫЕ heartbeat-циклы агентов — `bash -c
+    'while true; do sleep 60; curl …/tasks/<id>/heartbeat; done' &`:
+    агент запустил такой цикл для продления аренды и забыл убить перед
+    release — цикл живёт днями и молотит 409 по решённой задаче (T307:
+    утечка с 28.10, 972×409 за один 30.10; T336: 155×). Убиваем ТОЛЬКО
+    процессы, чья задача сейчас БЕЗ аренды (их удары всё равно 409);
+    продлеватели живых аренд и компаньонов agent-loop.sh не трогаем
+    (их cmdline не содержит 'while true')."""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,command="],
+                             capture_output=True, text=True, timeout=10)
+    except Exception:
+        return []
+    killed: list[int] = []
+    for line in out.stdout.splitlines():
+        m = _ORPHAN_HB_RE.search(line)
+        if not m:
+            continue
+        tid = m.group(1)
+        if leases.info(tid):
+            continue  # аренда жива — это легальный продлеватель
+        pid_s = line.strip().split(None, 1)[0]
+        try:
+            pid = int(pid_s)
+        except ValueError:
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed.append(pid)
+            store.append_log("agent-loop",
+                             f"🧹 sweep: погашен осиротевший heartbeat-цикл "
+                             f"pid={pid} (задача {tid} без аренды)")
+        except OSError:
+            pass
+    return killed
+
+
 async def _lease_sweep_loop() -> None:
     """Sweep аренд: агенты, умершие без release, возвращают задачи в очередь."""
     while True:
         try:
             touched = await asyncio.to_thread(queue_service.sweep)
+            # раз в ~5 тиков sweep (легко, но не на каждый тик): чистка
+            # осиротевших while-true heartbeat-циклов агентов
+            global _orphan_hb_tick
+            _orphan_hb_tick += 1
+            if _orphan_hb_tick % 5 == 0:
+                await asyncio.to_thread(_reap_orphan_heartbeats)
             await asyncio.to_thread(resources.sweep)
             loop = _event_loop()
             for tid in touched:
@@ -236,6 +296,8 @@ async def _agent_loop_supervisor() -> None:
             suppressed = (config.RUNTIME / "agent-loop.suppress").exists()
             if not suppressed and script.exists() and not config.is_sandboxed():
                 for agent_name in config.AGENT_LOOP_AGENTS:
+                    if not agents.is_enabled(agent_name):
+                        continue  # агент выключен владельцем (T365) — цикл не поднимаем
                     alive = _loop_alive(agent_name, supervise_s)
                     if alive:
                         continue
@@ -592,11 +654,8 @@ def health():
     exec_roles = config.llm_roles("exec")
     # счётчики статусов — из SQLite-индекса (group by), а НЕ два полных скана
     # каталога задач (health поллит каждый агент каждые ~60 с; фикс 23.10)
-    by_status: dict = {}
-    try:
-        by_status = search_index.stats().get("by_status") or {}
-    except Exception:
-        by_status = {}
+    index_stats = search_index.stats()
+    by_status: dict = index_stats.get("by_status") or {}
     if not by_status:
         by_status = {}
         for t in store.list_tasks():
@@ -638,11 +697,18 @@ def health():
         "agent_last_seen": hb,
         "loop_alive": loop_hb is not None and loop_hb < 3 * max(30, config.AGENT_LOOP_SUPERVISE_S),
         "loop_last_seen": loop_hb,
-        "leases": {tid: {"agent": l.get("agent"), "lease_until": l.get("lease_until"),
+        "leases": {tid: {"agent": l.get("agent"), "started": l.get("started"),
+                         "lease_until": l.get("lease_until"),
                          "stale": l.get("stale")}
                    for tid, l in active_leases.items()},
         "loops": loops,
-        "search_index": search_index.stats(),
+        "search_index": index_stats,
+        "queue_metrics": {
+            "oldest_open": index_stats.get("oldest_open"),
+            "oldest_in_progress": index_stats.get("oldest_in_progress"),
+            "avg_claim_latency_s": index_stats.get("avg_claim_latency_s"),
+            "last_terminal": index_stats.get("last_terminal"),
+        },
         "llm_metrics": llm.llm_metrics(limit=20),
         "orchestrator": orchestrator.status(open_count),
         "cache": cache.stats(),
@@ -733,6 +799,10 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
     agent = (agent or "").strip()
     if not agent:
         raise HTTPException(400, "agent required")
+    if not agents.is_enabled(agent):
+        raise HTTPException(403, f"агент «{agent}» выключен владельцем — "
+                                 "задачи не берёт (включить: POST /api/agents/"
+                                 f"{agents._norm(agent)}/enabled)")
     caps_set = _caps(caps)
     skip = {s.strip() for s in (exclude or "").split(",") if s.strip()}
     task = await asyncio.to_thread(
@@ -788,6 +858,10 @@ async def claim_task(task_id: str, payload: dict):
     agent_name = str(payload.get("agent") or "").strip()
     if not agent_name:
         raise HTTPException(400, "agent required")
+    if not agents.is_enabled(agent_name):
+        raise HTTPException(403, f"агент «{agent_name}» выключен владельцем — "
+                                 "задачи не берёт (включить: POST /api/agents/"
+                                 f"{agents._norm(agent_name)}/enabled)")
     try:
         lease = await asyncio.to_thread(
             leases.claim, task_id, agent_name,
@@ -821,7 +895,8 @@ async def heartbeat_task(task_id: str, payload: dict):
         raise HTTPException(404, "task not found")
     try:
         lease = await asyncio.to_thread(leases.heartbeat, task_id, agent_name,
-                                        lease_s=payload.get("lease_s"))
+                                        lease_s=payload.get("lease_s"),
+                                        pid=payload.get("pid"))
     except leases.LeaseHeld as e:
         # зомби-companion: сессия, решавшая задачу, умерла/отпустила её, а её
         # фоновый heartbeat-цикл жив и стучится каждые ~60 с (27.10, T256:
@@ -857,6 +932,9 @@ async def release_task(task_id: str, payload: dict):
     status = payload.get("status")
     if status not in (None, "open", "done", "blocked", "dropped"):
         raise HTTPException(400, "status: open|done|blocked|dropped")
+    outcome = str(payload.get("outcome") or "").strip().lower()
+    if outcome not in ("", "success", "failure", "neutral"):
+        raise HTTPException(400, "outcome: success|failure|neutral")
     try:
         released = await asyncio.to_thread(leases.release, task_id, agent_name)
     except KeyError:
@@ -903,7 +981,12 @@ async def release_task(task_id: str, payload: dict):
             except (KeyError, OSError, ValueError):
                 pass
         if status in ("done", "blocked", "dropped"):
-            await asyncio.to_thread(learning.record_outcome, t, agent_name, status)
+            learn_status = ("done" if outcome == "success" or
+                            (not outcome and status == "done") else
+                            "failed" if outcome == "failure" else None)
+            if learn_status:
+                await asyncio.to_thread(learning.record_outcome, t, agent_name,
+                                        learn_status)
             orchestrator.record_result(agent_name, t, status)
         audit.record("task.release", actor=agent_name, resource=task_id,
                      result=status, reason=result[:200])
@@ -920,6 +1003,15 @@ async def release_task(task_id: str, payload: dict):
         if status in ("done", "blocked", "dropped"):
             import threading
             threading.Thread(target=_cleanup_browser_tabs, daemon=True).start()
+        # Уточнение владельца 30.10 (T331): промежуточные шаги/мысли нужны
+        # в чате только на время решения. После завершения (done/dropped)
+        # лог уходит в архив и «## Журнал», живой лог удаляется, открытые
+        # панели очищают блок «Чат исполнения» по WS-событию. При blocked
+        # лог остаётся — владельцу нужен контекст, чтобы разблокировать.
+        if status in ("done", "dropped"):
+            await asyncio.to_thread(store.archive_log, task_id)
+            _post_event(_event_loop(),
+                        {"type": "agent:steps-clear", "task_id": task_id})
     else:
         store.append_log(task_id, f"⏏ Агент «{agent_name}» отпустил задачу "
                                   f"(статус {t.get('status')})")
@@ -1038,7 +1130,9 @@ def create_skill(payload: dict):
         "title", "enabled", "run_mode", "schedule_text",
         "importance", "priority", "tags", "context_links",
         "runner", "needs",
-        "duration_min", "until", "update_interval_min") if payload.get(k) is not None}
+        "duration_min", "until", "update_interval_min", "inputs",
+        "success_criteria", "max_concurrent", "misfire_policy")
+        if payload.get(k) is not None}
     if fields:
         try:
             sk = store.update_skill(sk["name"], **fields)
@@ -1057,7 +1151,8 @@ def patch_skill(name: str, payload: dict):
     allowed = {"title", "text", "enabled", "run_mode", "schedule_text",
                "importance", "priority", "tags", "context_links",
                "runner", "needs", "email_result",
-               "duration_min", "until", "update_interval_min"}
+               "duration_min", "until", "update_interval_min", "inputs",
+               "success_criteria", "max_concurrent", "misfire_policy"}
     fields = {k: v for k, v in payload.items() if k in allowed}
     if not fields:
         raise HTTPException(400, "нет допустимых полей")
@@ -1072,15 +1167,29 @@ def patch_skill(name: str, payload: dict):
     return sk
 
 
+@app.post("/api/skills/{name}/preview")
+def preview_skill(name: str, payload: dict | None = None):
+    try:
+        preview = store.preview_skill(name, (payload or {}).get("inputs"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not preview:
+        raise HTTPException(404, "skill not found")
+    return preview
+
+
 @app.post("/api/skills/{name}/run")
-def run_skill(name: str):
+def run_skill(name: str, payload: dict | None = None):
     """Запустить навык вручную: создать экземпляр задачи из шаблона (T030)."""
     sk = store.read_skill(name)
     if not sk:
         raise HTTPException(404, "skill not found")
     if sk.get("enabled") is False:
         raise HTTPException(400, "навык выключен")
-    t = store.run_skill(name)
+    try:
+        t = store.run_skill(name, inputs=(payload or {}).get("inputs"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     if not t:
         raise HTTPException(400, "не удалось создать задачу из шаблона")
     prio, reason = scoring.compute_score(t)
@@ -1173,6 +1282,20 @@ async def run_task(task_id: str):
     if plan.is_parent(task_id):
         raise HTTPException(409, "задача разбита на подзадачи — собирается "
                                  "автоматически; решаются подзадачи")
+    selected_runner = str(task.get("runner") or "").strip().lower()
+    if selected_runner in {"any", "claude", "codex", "opencode"}:
+        if task.get("status") == "in_progress":
+            raise HTTPException(409, "задача уже решается")
+        # Назначение из списка относится к локальным агентам очереди. Не
+        # передаём такую задачу встроенному движку/headless Claude: иначе
+        # кнопка «Решать» могла обойти выбранного исполнителя.
+        store.append_log(task_id, f"▶ Задача передана очереди локальных агентов "
+                                  f"(допуск: {selected_runner})")
+        loop = _event_loop()
+        _post_event(loop, {"type": "task:status", "task_id": task_id,
+                           "status": task.get("status", "open")})
+        return {"ok": True, "task_id": task_id, "executor": "agents",
+                "runner": selected_runner}
     if config.EXECUTOR in ("engine", "autopilot"):
         if not config.llm_roles("exec"):
             # исполнители движка не выбраны — «Решать» передаёт задачу ИИ-агенту

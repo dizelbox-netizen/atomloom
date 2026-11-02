@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeExec } from "../api";
+import { parseTs } from "../utils";
 import Markdown from "./Markdown";
 
 /**
@@ -124,8 +125,10 @@ const FILTERS: { key: string; label: string; match: (t: DutyThread) => boolean }
 
 function fmt(iso?: string | null): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+  // T347: серверное время — наивный UTC, парсим через parseTs (не new Date,
+  // который примет строку за локальную зону и на МСК сдвинет на −3 ч).
+  const d = parseTs(iso);
+  if (!d) return String(iso);
   return d.toLocaleString("ru-RU", {
     timeZone: "Europe/Moscow",
     day: "2-digit",

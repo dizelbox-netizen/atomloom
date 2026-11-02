@@ -44,21 +44,21 @@ def test_load_dotenv_does_not_override_existing_env(monkeypatch, tmp_path):
 def test_apply_settings_overrides_config(monkeypatch):
     from server import config as cfg
     old = {k: getattr(cfg, k) for k in (
-        "LLM_OMNIROUTE_BASE_URL", "LLM_OMNIROUTE_API_KEY", "LLM_EXEC_PROVIDER",
+        "LLM_GROQ_BASE_URL", "LLM_GROQ_API_KEY", "LLM_EXEC_PROVIDER",
         "LLM_EXEC_MODEL", "LLM_ADVISER_MODEL", "BRIDGE_EXEC_ENABLED",
         "BRIDGE_EXEC_MAX_TIMEOUT_S", "BRIDGE_EXEC_MAX_BYTES")}
     try:
         cfg.apply_settings({
-            "llm": {"omniroute": {"base_url": "http://x/v1", "api_key": "k1",
-                                  "model": "auto"}},
-            "roles": {"exec": {"provider": "omniroute", "model": "auto"},
+            "llm": {"groq": {"base_url": "http://x/v1", "api_key": "k1",
+                             "model": "m1"}},
+            "roles": {"exec": {"provider": "groq", "model": "m1"},
                       "adviser": {"provider": "ollama", "model": "q3"}},
             "exec": {"enabled": False, "max_timeout_s": 30, "max_bytes": 123},
         })
-        assert cfg.LLM_OMNIROUTE_BASE_URL == "http://x/v1"
-        assert cfg.LLM_OMNIROUTE_API_KEY == "k1"
-        assert cfg.LLM_EXEC_PROVIDER == "omniroute"
-        assert cfg.LLM_EXEC_MODEL == "auto"
+        assert cfg.LLM_GROQ_BASE_URL == "http://x/v1"
+        assert cfg.LLM_GROQ_API_KEY == "k1"
+        assert cfg.LLM_EXEC_PROVIDER == "groq"
+        assert cfg.LLM_EXEC_MODEL == "m1"
         assert cfg.LLM_ADVISER_MODEL == "q3"
         assert cfg.BRIDGE_EXEC_ENABLED is False
         assert cfg.BRIDGE_EXEC_MAX_TIMEOUT_S == 30
@@ -91,10 +91,10 @@ def test_llm_roles_returns_configured_list(monkeypatch):
     monkeypatch.setattr(config, "_ROLE_SET", {"exec": True, "adviser": False})
     monkeypatch.setattr(config, "_ROLE_PROVIDERS", {
         "exec": [{"provider": "anthropic", "model": "m1"},
-                 {"provider": "omniroute", "model": "auto"}],
+                 {"provider": "groq", "model": "m2"}],
         "adviser": []})
     roles = config.llm_roles("exec")
-    assert roles[1] == {"provider": "omniroute", "model": "auto"}
+    assert roles[1] == {"provider": "groq", "model": "m2"}
     assert len(roles) == 2
     # глобальные конфиги не «утекают» в список — список — источник правды
     assert config.llm_roles("adviser")  # fallback на одиночную роль советника
@@ -146,11 +146,11 @@ def test_apply_settings_roles_providers_list(monkeypatch):
         cfg.apply_settings({
             "roles": {"exec": {"providers": [
                 {"provider": "anthropic", "model": "m1"},
-                {"provider": "omniroute", "model": "auto"}]},
+                {"provider": "groq", "model": "m2"}]},
                 "adviser": {"provider": "ollama", "model": "q3"}},
         })
         assert len(cfg.llm_roles("exec")) == 2
-        assert cfg.llm_roles("exec")[1]["provider"] == "omniroute"
+        assert cfg.llm_roles("exec")[1]["provider"] == "groq"
         # одиночная роль советника по-прежнему работает
         assert cfg.llm_roles("adviser") == [{"provider": "ollama", "model": "q3"}]
     finally:

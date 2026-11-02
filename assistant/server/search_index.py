@@ -161,6 +161,72 @@ def stats() -> dict:
             total = conn.execute("select count(*) from tasks").fetchone()[0]
             by_status = dict(conn.execute(
                 "select status, count(*) from tasks group by status").fetchall())
-        return {"db": str(DB), "tasks": total, "by_status": by_status}
+            oldest_open = conn.execute(
+                "select id,created from tasks where status='open' "
+                "order by created asc limit 1").fetchone()
+            oldest_running = conn.execute(
+                "select id,created from tasks where status='in_progress' "
+                "order by created asc limit 1").fetchone()
+            recent = conn.execute(
+                "select id,status,created,updated,history from tasks "
+                "order by updated desc limit 200").fetchall()
+        from server import store
+        now = store.parse_dt(store.now_iso())
+
+        def age(row):
+            if not row:
+                return None
+            try:
+                return max(0.0, (now - store.parse_dt(row[1])).total_seconds())
+            except (TypeError, ValueError):
+                return None
+
+        claim_latencies = []
+        terminal_candidates = []
+        for task_id, status, created, updated, raw_history in recent:
+            try:
+                history = json.loads(raw_history or "[]")
+            except (TypeError, json.JSONDecodeError):
+                history = []
+            for entry in history:
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("to") != "in_progress" or entry.get("reason") == "lease expired":
+                    continue
+                try:
+                    claim_latencies.append(max(0.0, (
+                        store.parse_dt(entry["at"]) - store.parse_dt(created)
+                    ).total_seconds()))
+                except (KeyError, TypeError, ValueError):
+                    pass
+                break
+            if status in ("done", "blocked", "dropped"):
+                terminal_at = updated
+                for entry in reversed(history):
+                    if isinstance(entry, dict) and entry.get("to") == status:
+                        terminal_at = entry.get("at") or updated
+                        break
+                try:
+                    terminal_candidates.append((store.parse_dt(terminal_at), {
+                        "id": task_id, "status": status, "at": terminal_at,
+                    }))
+                except (TypeError, ValueError):
+                    pass
+        last_terminal = (max(terminal_candidates, key=lambda item: item[0])[1]
+                         if terminal_candidates else None)
+        return {
+            "db": str(DB), "tasks": total, "by_status": by_status,
+            "oldest_open": ({"id": oldest_open[0], "age_s": age(oldest_open)}
+                            if oldest_open else None),
+            "oldest_in_progress": (
+                {"id": oldest_running[0], "age_s": age(oldest_running)}
+                if oldest_running else None),
+            "avg_claim_latency_s": (
+                round(sum(claim_latencies) / len(claim_latencies), 1)
+                if claim_latencies else None),
+            "claim_samples": len(claim_latencies),
+            "sampled_tasks": len(recent),
+            "last_terminal": last_terminal,
+        }
     except Exception as e:
         return {"db": str(DB), "error": str(e)}

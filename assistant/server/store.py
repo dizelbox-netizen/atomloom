@@ -232,6 +232,8 @@ def create_task(*, text: str, attachments: list[str] | None = None,
                 run_mode: str | None = None,
                 schedule_text: str | None = None,
                 duration_min: int | None = None,
+                schedule_occurrence: str | None = None,
+                skill_inputs: dict | None = None,
                 allow_duplicate: bool = False) -> dict:
     text = (text or "").strip()
     if not text:
@@ -250,6 +252,8 @@ def create_task(*, text: str, attachments: list[str] | None = None,
                                    enabled=enabled, run_mode=run_mode,
                                    schedule_text=schedule_text,
                                    duration_min=duration_min,
+                                   schedule_occurrence=schedule_occurrence,
+                                   skill_inputs=skill_inputs,
                                    allow_duplicate=allow_duplicate)
 
 
@@ -257,7 +261,13 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
                         context_links, priority, schedule, interval_s,
                         schedule_parent, needs, runner, kind, skill,
                         enabled, run_mode, schedule_text, duration_min,
+                        schedule_occurrence, skill_inputs,
                         allow_duplicate) -> dict:
+    if schedule_parent and schedule_occurrence:
+        for existing in list_tasks():
+            if (existing.get("schedule_parent") == schedule_parent
+                    and existing.get("schedule_occurrence") == schedule_occurrence):
+                return existing
     if not allow_duplicate:
         duplicates = attachments or []
         dup = find_duplicate(text, duplicates)
@@ -340,6 +350,10 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
                     raise ValueError(f"невалидное расписание навыка: {e}")
     if schedule_parent:
         meta["schedule_parent"] = schedule_parent
+    if schedule_occurrence:
+        meta["schedule_occurrence"] = str(schedule_occurrence)
+    if skill_inputs:
+        meta["skill_inputs"] = skill_inputs
     elif interval_s:
         meta["interval_s"] = int(interval_s)
     # Роутинг исполнителя: `needs` — требования к возможностям агента (напр.
@@ -889,6 +903,10 @@ def ensure_skill(name: str, *, context: str | None = None) -> dict:
             "title": title,
             "enabled": True,
             "run_mode": "manual",
+            "inputs": [],
+            "success_criteria": [],
+            "max_concurrent": 1,
+            "misfire_policy": "skip",
             "created": now_iso(),
         }
         body = f"## Что нужно сделать\n\n{ctx}\n"
@@ -922,7 +940,87 @@ def append_experience(skill: str, task_id: str, text: str) -> dict | None:
     return read_skill(skill)
 
 
-def run_skill(name: str) -> dict | None:
+def _skill_input_definitions(definitions) -> dict[str, dict]:
+    definitions = definitions or []
+    if not isinstance(definitions, list) or len(definitions) > 20:
+        raise ValueError("skill inputs must be a list of at most 20 fields")
+    by_name: dict[str, dict] = {}
+    for item in definitions:
+        if not isinstance(item, dict):
+            raise ValueError("each skill input must be an object")
+        field_name = str(item.get("name") or "").strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", field_name):
+            raise ValueError(f"invalid skill input name: {field_name!r}")
+        if field_name in by_name:
+            raise ValueError(f"duplicate skill input: {field_name}")
+        field_type = str(item.get("type") or "string")
+        if field_type not in ("string", "number", "integer", "boolean"):
+            raise ValueError(f"unsupported input type for {field_name}")
+        by_name[field_name] = {**item, "name": field_name, "type": field_type}
+    return by_name
+
+
+def _validated_skill_inputs(meta: dict, supplied: dict | None) -> dict:
+    if supplied is None:
+        supplied = {}
+    if not isinstance(supplied, dict):
+        raise ValueError("inputs must be an object")
+    by_name = _skill_input_definitions(meta.get("inputs"))
+    unknown = set(supplied) - set(by_name)
+    if unknown:
+        raise ValueError("unknown skill input(s): " + ", ".join(sorted(unknown)))
+    values: dict = {}
+    for field_name, definition in by_name.items():
+        value = supplied.get(field_name, definition.get("default"))
+        if value is None:
+            if definition.get("required"):
+                raise ValueError(f"missing required skill input: {field_name}")
+            continue
+        field_type = definition["type"]
+        valid = (
+            isinstance(value, str) if field_type == "string" else
+            isinstance(value, bool) if field_type == "boolean" else
+            isinstance(value, int) and not isinstance(value, bool) if field_type == "integer" else
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+        )
+        if not valid:
+            raise ValueError(f"skill input {field_name} must be {field_type}")
+        if isinstance(value, str) and len(value) > 4000:
+            raise ValueError(f"skill input {field_name} exceeds 4000 characters")
+        values[field_name] = value
+    return values
+
+
+def find_scheduled_occurrence(parent: str, occurrence: str) -> dict | None:
+    return next((t for t in list_tasks()
+                 if t.get("schedule_parent") == parent
+                 and t.get("schedule_occurrence") == occurrence), None)
+
+
+def preview_skill(name: str, inputs: dict | None = None) -> dict | None:
+    if not re.fullmatch(r"[a-zа-яё0-9-]+", str(name).strip()):
+        return None
+    slug = _safe_slug(name)
+    skill_p = _skill_dir(slug) / "skill.md"
+    if not skill_p.exists():
+        return None
+    meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+    values = _validated_skill_inputs(meta, inputs)
+    text = _skill_task_text(body)
+    if values:
+        text += "\n\n## Параметры запуска\n\n```json\n" + \
+            json.dumps(values, ensure_ascii=False, indent=2) + "\n```"
+    criteria = meta.get("success_criteria") or []
+    if criteria:
+        text += "\n\n## Критерии готовности\n\n" + "\n".join(
+            f"- {item}" for item in criteria)
+    return {"name": slug, "text": text, "inputs": values,
+            "success_criteria": criteria}
+
+
+def run_skill(name: str, *, inputs: dict | None = None,
+              schedule_occurrence: str | None = None,
+              trigger: str = "manual") -> dict | None:
     """Создаёт экземпляр задачи из шаблона навыка (T030).
 
     Шаблон хранит текст задачи, расписание (schedule_text) и параметры в
@@ -938,10 +1036,27 @@ def run_skill(name: str) -> dict | None:
     skill_p = d / "skill.md"
     if not skill_p.exists():
         return None
-    meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
-    text = _skill_task_text(body)
+    meta, _ = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+    schedule_parent = f"skill:{slug}" if schedule_occurrence else None
+    if schedule_parent and schedule_occurrence:
+        existing = find_scheduled_occurrence(schedule_parent, schedule_occurrence)
+        if existing:
+            return existing
+    prepared = preview_skill(slug, inputs)
+    if not prepared:
+        return None
+    text = prepared["text"]
     if not text:
         return None
+    max_concurrent = max(1, int(meta.get("max_concurrent") or 1))
+    outstanding = [t for t in list_tasks()
+                   if t.get("skill") == slug
+                   and t.get("status") in ("open", "in_progress")]
+    if len(outstanding) >= max_concurrent:
+        if trigger == "schedule" and meta.get("misfire_policy", "skip") == "skip":
+            return None
+        if trigger == "manual":
+            raise ValueError(f"skill already has {len(outstanding)} active task(s)")
     # Текст экземпляра: шаблон + ссылка на рабочий каталог навыка, где лежат
     # скрипты/опыт/накопленные значения — агент читает их перед решением.
     run_text = f"{text}\n\nНавык: {slug} (каталог state/skills/{slug}/ — " \
@@ -960,6 +1075,9 @@ def run_skill(name: str) -> dict | None:
         needs=needs,
         runner=runner,
         kind="normal",
+        schedule_parent=schedule_parent,
+        schedule_occurrence=schedule_occurrence,
+        skill_inputs=prepared["inputs"] or None,
         allow_duplicate=True,
     )
     # привязываем экземпляр к навыку — для накопления опыта в release и UI
@@ -970,7 +1088,8 @@ def run_skill(name: str) -> dict | None:
         t = update_task(t["id"], email_result=True)
     append_experience(slug, t["id"], "запуск экземпляра задачи")
     runs_p = d / "runs.jsonl"
-    row = {"at": now_iso(), "task_id": t["id"], "trigger": "manual-or-schedule"}
+    row = {"at": now_iso(), "task_id": t["id"], "trigger": trigger,
+           "schedule_occurrence": schedule_occurrence}
     try:
         with runs_p.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -1047,7 +1166,11 @@ def update_skill(name: str, *, title: str | None = None,
                  duration_min: int | str | None = None,
                  until: str | None = None,
                  update_interval_min: int | str | None = None,
-                 email_result: bool | None = None) -> dict | None:
+                 email_result: bool | None = None,
+                 inputs: list[dict] | None = None,
+                 success_criteria: list[str] | None = None,
+                 max_concurrent: int | str | None = None,
+                 misfire_policy: str | None = None) -> dict | None:
     """Редактирует шаблон навыка (skill.md, T030): тело задачи и настройки
     запуска (enabled/run_mode/schedule_text/…). Настройки хранятся во
     frontmatter skill.md и применяются при каждом создании экземпляра.
@@ -1101,9 +1224,19 @@ def update_skill(name: str, *, title: str | None = None,
         if context_links is not None:
             meta["context_links"] = list(context_links)
         if runner is not None:
-            meta["runner"] = str(runner).strip().lower()
+            # T352: исполнитель шаблона навыка (пусто/any — любой агент);
+            # наследуется каждым экземпляром задачи при запуске
+            r = str(runner).strip().lower()
+            if r and r != "any":
+                meta["runner"] = r
+            else:
+                meta.pop("runner", None)
         if needs is not None:
-            meta["needs"] = needs
+            needs = needs if isinstance(needs, list) else str(needs).strip()
+            if isinstance(needs, list) and needs or isinstance(needs, str) and needs:
+                meta["needs"] = needs
+            else:
+                meta.pop("needs", None)
         if duration_min is not None:
             dm = _as_int_or_0(duration_min, "duration_min")
             if dm > 0:
@@ -1123,6 +1256,38 @@ def update_skill(name: str, *, title: str | None = None,
                 meta["email_result"] = True
             else:
                 meta.pop("email_result", None)
+        if inputs is not None:
+            _skill_input_definitions(inputs)
+            meta["inputs"] = inputs
+        if success_criteria is not None:
+            if not isinstance(success_criteria, list) or len(success_criteria) > 20:
+                raise ValueError("success_criteria must be a list of at most 20 items")
+            criteria = [str(item).strip() for item in success_criteria]
+            if any(not item or len(item) > 500 for item in criteria):
+                raise ValueError("each success criterion must contain 1..500 characters")
+            meta["success_criteria"] = criteria
+        if max_concurrent is not None:
+            try:
+                limit = int(max_concurrent)
+            except (TypeError, ValueError) as e:
+                raise ValueError("max_concurrent must be an integer from 1 to 20") from e
+            if not 1 <= limit <= 20:
+                raise ValueError("max_concurrent must be an integer from 1 to 20")
+            meta["max_concurrent"] = limit
+        if misfire_policy is not None:
+            if misfire_policy not in ("skip", "queue"):
+                raise ValueError("misfire_policy: skip|queue")
+            meta["misfire_policy"] = misfire_policy
+        if meta.get("run_mode") == "schedule":
+            required_without_default = [
+                field["name"] for field in
+                _skill_input_definitions(meta.get("inputs")).values()
+                if field.get("required") and "default" not in field
+            ]
+            if required_without_default:
+                raise ValueError(
+                    "scheduled skills need defaults for required inputs: "
+                    + ", ".join(required_without_default))
         if until is not None:
             u = str(until).strip()
             if not u:
@@ -1295,6 +1460,10 @@ def read_skill(name: str) -> dict | None:
         "context_links": meta.get("context_links") or [],
         "runner": meta.get("runner"),
         "needs": meta.get("needs"),
+        "inputs": meta.get("inputs") or [],
+        "success_criteria": meta.get("success_criteria") or [],
+        "max_concurrent": int(meta.get("max_concurrent") or 1),
+        "misfire_policy": meta.get("misfire_policy") or "skip",
     }
 
 
@@ -1423,6 +1592,25 @@ def merge_log(task_id: str) -> None:
                 text += journal_marker + content + "\n"
             atomic_write_text(tpath, text)
         p.unlink(missing_ok=True)
+
+
+def archive_log(task_id: str) -> None:
+    """Завершение прогона: сырой лог шагов уходит в архив
+    (state/runtime/archive/<id>.log) и «## Журнал» задачи, живой лог
+    удаляется. Промежуточные ходы рассуждений нужны в чате задачи только
+    на время решения — после публикации готового ответа чат очищается
+    (уточнение владельца 30.10, T331)."""
+    p = config.RUNTIME / f"{task_id}.log"
+    if not p.exists():
+        return
+    content = p.read_text(encoding="utf-8").rstrip("\n")
+    if content:
+        arch = config.RUNTIME / "archive"
+        arch.mkdir(parents=True, exist_ok=True)
+        with (arch / f"{task_id}.log").open("a", encoding="utf-8") as f:
+            ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            f.write(f"\n===== прогон {ts} =====\n{content}\n")
+    merge_log(task_id)  # дописывает в «## Журнал» и удаляет живой лог
 
 
 # --- Вложения --------------------------------------------------------------

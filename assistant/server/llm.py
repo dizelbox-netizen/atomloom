@@ -1,4 +1,4 @@
-"""Провайдеры LLM (Anthropic, OpenAI-совместимые, Ollama, Yandex GigaChat).
+"""Провайдеры LLM (Anthropic, OpenAI-совместимые и Ollama).
 
 Единый интерфейс chat(); конкретные провайдеры регистрируются в PROVIDERS.
 Секреты берутся из config (env/.env), в лог/UI не попадают.
@@ -6,7 +6,6 @@ HTTP-вызовы всегда с timeout (правило o3).
 """
 from __future__ import annotations
 
-import base64
 import json
 import re
 import threading
@@ -277,24 +276,13 @@ def anthropic_messages(messages: list[dict]) -> list[dict]:
 
 def _openai_style(base_url: str, api_key: str | None, model: str,
                   messages: list[dict], *, system=None, tools=None,
-                  temperature=None, verify: bool | None = None,
-                  native_functions: bool = False,
-                  auth_scheme: str = "Bearer",
-                  headers_extra: dict | None = None) -> LLMResponse:
+                  temperature=None) -> LLMResponse:
     headers = {"Content-Type": "application/json"}
     if api_key:
-        headers["Authorization"] = f"{auth_scheme} {api_key}"
-    if headers_extra:
-        headers.update(headers_extra)
+        headers["Authorization"] = f"Bearer {api_key}"
     msgs = ([{"role": "system", "content": system}] + messages) if system else messages
     payload: dict = {"model": model, "messages": msgs}
-    if tools and native_functions:
-        # нативный формат GigaChat: functions вместо OpenAI-tools (иначе
-        # провайдер молча игнорирует инструменты и отвечает текстом)
-        payload["functions"] = [
-            {"name": t["name"], "description": t["description"],
-             "parameters": t["parameters"]} for t in tools]
-    elif tools:
+    if tools:
         payload["tools"] = [
             {"type": "function",
              "function": {"name": t["name"], "description": t["description"],
@@ -304,8 +292,7 @@ def _openai_style(base_url: str, api_key: str | None, model: str,
         payload["temperature"] = temperature
     data = _http_json("POST", base_url.rstrip("/") + "/chat/completions",
                       headers=headers, json_body=payload,
-                      timeout=config.LLM_HTTP_TIMEOUT_S,
-                      verify=True if verify is None else verify)
+                      timeout=config.LLM_HTTP_TIMEOUT_S)
     msg = ((data.get("choices") or [{}])[0].get("message") or {})
     resp = LLMResponse(text=msg.get("content") or "", usage=data.get("usage"))
     for tc in msg.get("tool_calls") or []:
@@ -313,7 +300,7 @@ def _openai_style(base_url: str, api_key: str | None, model: str,
         resp.calls.append(ToolCall(fn.get("name", ""),
                                    _json_args(fn.get("arguments")),
                                    id=tc.get("id") or ""))
-    # legacy-формат (GigaChat и др.): один function_call вместо tool_calls
+    # Некоторые OpenAI-совместимые API возвращают один function_call.
     fc = msg.get("function_call")
     if isinstance(fc, dict) and fc.get("name"):
         resp.calls.append(ToolCall(fc["name"], _json_args(fc.get("arguments")),
@@ -379,26 +366,7 @@ def _ollama(model: str, messages: list[dict], *, system=None, tools=None,
                          system=system, tools=tools, temperature=temperature)
 
 
-@register_provider("omniroute")
-def _omniroute(model: str, messages: list[dict], *, system=None, tools=None,
-               temperature=None) -> LLMResponse:
-    # локальный шлюз: ключ эндпоинта опционален (модель auto сама роутит)
-    return _openai_style(config.LLM_OMNIROUTE_BASE_URL,
-                         config.LLM_OMNIROUTE_API_KEY or None,
-                         model, messages, system=system, tools=tools,
-                         temperature=temperature)
-
-# --- Прямые бесплатные подключения (без шлюза OmniRoute) -------------------
-# Все OpenAI-совместимые; pollinations — keyless anonymous tier (tools ✓),
-# остальные ждут API-ключ владельца на странице «Подключения».
-
-@register_provider("pollinations")
-def _pollinations(model: str, messages: list[dict], *, system=None, tools=None,
-                  temperature=None) -> LLMResponse:
-    return _openai_style(config.LLM_POLLINATIONS_BASE_URL,
-                         config.LLM_POLLINATIONS_API_KEY or None,
-                         model, messages, system=system, tools=tools,
-                         temperature=temperature)
+# --- Прямые подключения ------------------------------------------------------
 
 @register_provider("groq")
 def _groq(model: str, messages: list[dict], *, system=None, tools=None,
@@ -431,94 +399,3 @@ def _openrouter(model: str, messages: list[dict], *, system=None, tools=None,
                          config.LLM_OPENROUTER_API_KEY or None,
                          model, messages, system=system, tools=tools,
                          temperature=temperature)
-
-
-# --- GigaChat: авто-токен по OAuth client_credentials ----------------------
-# access_token живёт ~30 мин; при заданных client_id/client_secret добываем его
-# на каждый запрос (с кешем до истечения минус запас). Cекреты в памяти.
-
-_gigachat_token_cache: dict = {"token": None, "expires_at": 0.0}
-_GIGACHAT_TTL_SLACK = 60  # защитный запас: не использовать токен, до которого < 60 c
-
-
-def _gigachat_auth_header() -> str:
-    creds = f"{config.YANDEX_CLIENT_ID}:{config.YANDEX_CLIENT_SECRET}"
-    return "Basic " + base64.b64encode(creds.encode("utf-8")).decode("ascii")
-
-
-def gigachat_access_token(force: bool = False) -> str:
-    """Свежий access_token GigaChat (OAuth client_credentials, GIGACHAT_API_PERS).
-
-    Кеширует токен до expires_at - запас; force — добыть заново. Ошибка ->
-    ValueError без утечки client_secret.
-    """
-    cached = _gigachat_token_cache["token"]
-    expires = _gigachat_token_cache["expires_at"]
-    if not force and cached and expires > _time.time() + _GIGACHAT_TTL_SLACK:
-        return cached
-    r = httpx.request(
-        "POST", config.YANDEX_OAUTH_URL,
-        headers={
-            "Authorization": _gigachat_auth_header(),
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-            # Сбер ждёт канонический UUID (со дефисами); hex без дефисов -> 400
-            "RqUID": str(uuid.uuid4()),
-        },
-        data=f"grant_type=client_credentials&scope={config.YANDEX_OAUTH_SCOPE}",
-        timeout=30,
-        verify=config.YANDEX_SSL_VERIFY,
-    )
-    try:
-        data = r.json()
-    except Exception:
-        data = {}
-    if r.status_code >= 400 or not data.get("access_token"):
-        msg = data.get("error_description") or data.get("error") or r.text[:300]
-        raise ValueError(f"OAuth GigaChat: HTTP {r.status_code}: {msg}")
-    token = data["access_token"]
-    # expires_at у Сбера — UNIX-секунды; expires_in — секунды жизни токена
-    ttl = float(data.get("expires_at") or data.get("expires_in") or 0)
-    expires = ttl if ttl > 1e9 else ttl + _time.time()
-    _gigachat_token_cache.update(token=token, expires_at=expires)
-    return token
-
-
-@register_provider("yandex")
-def _yandex(model: str, messages: list[dict], *, system=None, tools=None,
-            temperature=None) -> LLMResponse:
-    if config.YANDEX_CLIENT_ID and config.YANDEX_CLIENT_SECRET:
-        api_key = gigachat_access_token()
-    else:
-        api_key = config.YANDEX_API_KEY
-    # GigaChat умеет функции в нативном формате (functions -> function_call);
-    # OpenAI-совместимый tools он молча игнорирует. Если конкретная модель
-    # функций не умеет — вызов упадёт с ошибкой API, движок возьмёт следующего
-    # исполнителя из списка ролей.
-    return _openai_style(config.YANDEX_BASE_URL, api_key, model,
-                         messages, system=system, tools=tools or None,
-                         temperature=temperature,
-                         verify=config.YANDEX_SSL_VERIFY,
-                         native_functions=True)
-
-
-@register_provider("yandexgpt")
-def _yandexgpt(model: str, messages: list[dict], *, system=None, tools=None,
-               temperature=None) -> LLMResponse:
-    """Настоящий YandexGPT (отдельное подключение, OpenAI-совместимый /v1).
-
-    Адресация модели: простая строка (yandexgpt/latest, yandexgpt-5-pro…) или
-    полный URI gpt://<folder_id>/<model> (x-folder-id подставляется отдельно,
-    если задан YANDEXGPT_FOLDER_ID). Ключ — Api-Key AQVN…, берётся из настроек
-    провайдера yandexgpt (llm.yandexgpt.api_key).
-    """
-    api_key = config.YANDEXGPT_API_KEY
-    base_url = config.YANDEXGPT_BASE_URL
-    model_uri = model or config.YANDEXGPT_MODEL
-    folder = config.YANDEXGPT_FOLDER_ID
-    # x-folder-id подставляется, если задан; в URI-форме gpt://<folder>/…
-    # folder может читаться и из самой модели.
-    return _openai_style(base_url, api_key, model_uri,
-                         messages, system=system, tools=tools or None,
-                         temperature=temperature, auth_scheme="Api-Key",
-                         headers_extra=({"x-folder-id": folder} if folder else None))

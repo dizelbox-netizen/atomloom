@@ -9,7 +9,8 @@ def _prep(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
     monkeypatch.setattr(config, "META", tmp_path / "meta")
     monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
-    for d in (config.TASKS, config.META, config.RUNTIME):
+    monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
+    for d in (config.TASKS, config.META, config.RUNTIME, config.LEASES):
         d.mkdir(parents=True)
     t = store.create_task(text="напиши отчёт")
     return t["id"]
@@ -157,6 +158,8 @@ def test_task_prompt_embeds_arbitrary_text(tmp_path, monkeypatch):
     p = agent.task_prompt(task_id)
     assert isinstance(p, str) and "напиши отчёт" in p
     assert "due:2026-10-20" in p
+    assert "Не меняй вручную status, assignee или lease" in p
+    assert "обнови в его frontmatter поля status" not in p
 
 
 def test_stop_returns_false_when_idle(tmp_path, monkeypatch):

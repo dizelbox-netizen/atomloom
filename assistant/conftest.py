@@ -7,6 +7,6 @@ tests/ — пакет, поэтому pytest сканирует и корень 
 """
 collect_ignore = [".env.example", ".env"]
 collect_ignore_glob = [
-    ".omniroute", ".venv", ".idea", ".claude", ".git",
+    ".venv", ".idea", ".claude", ".git",
     "state", "web", "docs", "node_modules",
 ]

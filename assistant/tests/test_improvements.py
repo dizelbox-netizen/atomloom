@@ -28,6 +28,21 @@ def test_security_blocks_private_literal_and_dangerous_cmd():
     assert security.is_command_allowed("sudo rm -rf /")[0] is False
 
 
+def test_security_rejects_mixed_public_private_dns(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(config, "BRIDGE_FETCH_DNS_PRIVATE_CHECK", True)
+    monkeypatch.setattr(
+        security.socket, "getaddrinfo",
+        lambda *_a, **_kw: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+        ],
+    )
+    with pytest.raises(ValueError, match="non-public"):
+        security.assert_fetch_allowed("https://mixed.example/path")
+
+
 def test_bridge_token_requires_header(client, monkeypatch):
     """Токен моста: неверный — 401 даже локально; верный — ок; пустой без
     токена локально допустим (десктопный UI без ?bt=). Не-loopback без
@@ -85,6 +100,32 @@ def test_sqlite_index(tmp_path, monkeypatch):
     t = store.create_task(text="уникальный SQL индекс", tags=["db"])
     found = search_index.search("SQL индекс")
     assert any(x["id"] == t["id"] for x in found)
+
+
+def test_queue_metrics_use_lifecycle_timestamps(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    for d in (config.TASKS, config.META, config.RUNTIME):
+        d.mkdir()
+    search_index.DB = config.META / "tasks.index.db"
+    task = store.create_task(text="метрика цикла")
+    queue_service.append_history(task["id"], from_status="open",
+                                 to_status="in_progress", actor="codex",
+                                 reason="claim")
+    queue_service.append_history(task["id"], from_status="in_progress",
+                                 to_status="done", actor="codex",
+                                 reason="finish")
+    store.update_task(task["id"], status="done", history=[
+        *store.read_task(task["id"])["history"], "legacy malformed entry",
+    ])
+
+    stats = search_index.stats()
+    assert stats["claim_samples"] == 1
+    assert stats["sampled_tasks"] == 1
+    assert stats["avg_claim_latency_s"] is not None
+    assert stats["last_terminal"]["id"] == task["id"]
+    assert stats["last_terminal"]["status"] == "done"
 
 
 def test_local_context_search(tmp_path, monkeypatch):
@@ -147,3 +188,29 @@ def test_api_diagnostics_routes(client):
     assert r.status_code == 200 and isinstance(r.json(), list)
     r = client.get("/api/context/search", params={"q": "нет такой"})
     assert r.status_code == 200 and isinstance(r.json(), list)
+
+
+def test_skill_input_api_preview_and_run(client):
+    store.ensure_skill("api-summary", context="Подготовить сводку")
+    patched = client.patch("/api/skills/api-summary", json={
+        "inputs": [{"name": "date", "type": "string", "required": True}],
+        "success_criteria": ["Указать период"],
+    })
+    assert patched.status_code == 200
+
+    preview = client.post("/api/skills/api-summary/preview", json={
+        "inputs": {"date": "2026-11-01"},
+    })
+    assert preview.status_code == 200
+    assert "2026-11-01" in preview.json()["text"]
+    assert "Указать период" in preview.json()["text"]
+    assert client.post("/api/skills/api-summary/preview", json={
+        "inputs": {"unknown": "value"},
+    }).status_code == 400
+
+    run = client.post("/api/skills/api-summary/run", json={
+        "inputs": {"date": "2026-11-01"},
+    })
+    assert run.status_code == 200
+    assert run.json()["skill_inputs"] == {"date": "2026-11-01"}
+    assert run.json()["status"] == "open"

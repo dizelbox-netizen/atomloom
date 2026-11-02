@@ -153,6 +153,9 @@ type portfolioResp struct {
 	Live        bool       `json:"live,omitempty"`    // данные реального счёта брокера
 	Sandbox     bool       `json:"sandbox,omitempty"` // песочница Т-Инвестиций (баланс можно пополнять SandboxPayIn)
 	Name        string     `json:"name,omitempty"`
+	// Buyers — атрибуция входов по тикерам: кто и по какой стратегии купил
+	// (несколько входов — несколько записей). Источник — леджер движка.
+	Buyers map[string][]EntryBuyer `json:"buyers,omitempty"`
 }
 
 func (d *dashboard) liveBroker() bool {
@@ -228,6 +231,13 @@ func (d *dashboard) positionMarketValue(ps []broker.Position) float64 {
 func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	resp := portfolioResp{}
+	// Атрибуция входов (кто и по какой стратегии купил) — из леджера движка,
+	// один снапшот на оба пути ответа (live и бумажный портфель).
+	var buyers map[string][]EntryBuyer
+	if d.eng != nil {
+		buyers = d.eng.EntryBuyersAll()
+	}
+	resp.Buyers = buyers
 	// Реальная торговля: баланс и позиции берём из API брокерского счёта.
 	if d.liveBroker() {
 		resp.Live = true

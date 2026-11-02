@@ -6,11 +6,23 @@ Runner берёт открытую задачу, гоняет модель до 
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 
 from server import config, leases, llm, store
 from server.tools import registry
+
+
+def _one_line(text: str, limit: int = 300) -> str:
+    """Многострочный текст модели/аргументы инструмента → одна короткая строка
+    для живого чата задачи («мысли» агента). Без переносов чат не разваливается,
+    длинные аргументы (файлы, SQL) обрезаются — полный текст остаётся в истории
+    сообщений LLM, в чат идёт только суть."""
+    one = " ".join(str(text).split())
+    if len(one) > limit:
+        one = one[: limit - 1].rstrip() + "…"
+    return one
 
 
 class _Stopped(Exception):
@@ -119,6 +131,10 @@ class Runner:
                 # результаты инструментов — отдельными tool-сообщениями; провайдеры
                 # (anthropic/openai) конвертируют канон в свой формат (llm.py)
                 messages.append(llm.assistant_message(resp.text, resp.calls))
+                # «мысли» модели — в живой чат задачи (поручение T331): владелец
+                # видит ход рассуждений в реальном времени, а не только итог.
+                if resp.text and resp.text.strip():
+                    self._log(f"💭 {_one_line(resp.text)}")
                 if not resp.calls:
                     # модель «подумала» текстом — требуем инструмент
                     messages.append({
@@ -129,6 +145,13 @@ class Runner:
                 for call in resp.calls:
                     if self.stop_event.is_set():
                         raise _Stopped()
+                    # вызов инструмента — тоже событие чата: видно, ЧТО агент
+                    # делает прямо сейчас (файл/сеть/SQL/…)
+                    try:
+                        brief = json.dumps(call.arguments, ensure_ascii=False)
+                    except Exception:
+                        brief = str(call.arguments)
+                    self._log(f"🔧 {call.name}: {_one_line(brief, 200)}")
                     res = registry.dispatch(call.name, call.arguments, ctx={
                         "task_id": self.task_id, "on_line": self.on_line})
                     if call.name == "finish" and res.get("ok"):

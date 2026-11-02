@@ -127,6 +127,17 @@ type ledgerPosJSON struct {
 	// ветки применяются и после рестарта.
 	ProactBranch string  `json:"proactBranch,omitempty"`
 	ProactMul    float64 `json:"proactMul,omitempty"`
+	// Атрибуция входов (кто и по какой стратегии наращивал позицию): после рестарта
+	// портфель продолжает показывать «Купили: …» (30.10.2026).
+	Buyers []entryStampJSON `json:"buyers,omitempty"`
+}
+
+// entryStampJSON — сериализуемая копия атрибуции входа (engine_ledger.entryStamp).
+type entryStampJSON struct {
+	Who   string    `json:"who"`             // ИИ-агент | владелец | движок
+	Strat string    `json:"strat,omitempty"` // имя стратегии входа (пусто — агент/ручной вход)
+	Qty   int       `json:"qty"`
+	At    time.Time `json:"at"`
 }
 
 // adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.

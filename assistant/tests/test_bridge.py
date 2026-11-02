@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server import config, llm, main
-from server.bridge import FetchReq, LLMReq, _run_exec, _run_fetch
+from server.bridge import ExecReq, FetchReq, LLMReq, _run_exec, _run_fetch
 
 
 @pytest.fixture()
@@ -34,6 +34,12 @@ def test_bridge_exec_timeout(client):
     assert r.json()["timed_out"] is True
 
 
+def test_bridge_exec_rejects_cwd_outside_workspace(tmp_path):
+    result = _run_exec(ExecReq(cmd="pwd", cwd=str(tmp_path)))
+    assert result["ok"] is False
+    assert result["error"] == "cwd must be inside the workspace root"
+
+
 def test_bridge_fetch_rejects_non_http(client):
     r = client.post("/api/bridge/fetch", json={"url": "file:///etc/passwd"})
     assert r.status_code == 200 and r.json()["ok"] is False
@@ -55,6 +61,8 @@ class _FakeResp:
 def test_bridge_fetch_mock(monkeypatch):
     calls = {}
 
+    monkeypatch.setattr("server.bridge.security.assert_fetch_allowed", lambda _url: None)
+
     def fake_request(method, url, **kw):
         calls.update(method=method, url=url, timeout=kw.get("timeout"))
         return _FakeResp(200, "тело ответа", "text/plain")
@@ -64,6 +72,27 @@ def test_bridge_fetch_mock(monkeypatch):
     assert res["ok"] is True and res["status_code"] == 200
     assert res["body"] == "тело ответа"
     assert calls["method"] == "GET" and calls["timeout"] == 10
+
+
+def test_bridge_fetch_revalidates_redirect_target(monkeypatch):
+    calls = []
+    monkeypatch.setattr("server.bridge.security.assert_fetch_allowed",
+                        lambda url: (_ for _ in ()).throw(ValueError("private"))
+                        if "127.0.0.1" in url else None)
+
+    class RedirectResp:
+        status_code = 302
+        headers = {"location": "http://127.0.0.1/admin"}
+        text = ""
+
+    def fake_request(method, url, **kw):
+        calls.append((method, url, kw.get("follow_redirects")))
+        return RedirectResp()
+
+    monkeypatch.setattr("server.bridge.httpx.request", fake_request)
+    res = _run_fetch(FetchReq(url="https://example.com/start"))
+    assert res["ok"] is False and res["error"] == "blocked_by_security"
+    assert len(calls) == 1 and calls[0][2] is False
 
 
 def test_bridge_llm_proxy(monkeypatch):

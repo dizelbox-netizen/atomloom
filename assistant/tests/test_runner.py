@@ -101,11 +101,11 @@ def test_runner_uses_assigned_executor(tmp_path, monkeypatch):
         return llm.LLMResponse(text="думаю…")
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    r = runner.Runner(tid, executor={"provider": "omniroute", "model": "auto"},
+    r = runner.Runner(tid, executor={"provider": "openai", "model": "auto"},
                       max_steps=2).run()
     assert r["ok"] is False  # лимит шагов — не важно
-    assert seen["provider"] == "omniroute" and seen["model"] == "auto"
-    assert "omniroute/auto" in store.read_log(tid)
+    assert seen["provider"] == "openai" and seen["model"] == "auto"
+    assert "openai/auto" in store.read_log(tid)
 
 
 def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
@@ -113,7 +113,7 @@ def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
     списка exec (страница «Подключения»), а не env-дефолт anthropic —
     иначе автономный движок падает на провайдере без ключа."""
     tid = _prep(tmp_path, monkeypatch)
-    config.set_llm_roles("exec", [{"provider": "omniroute", "model": "auto"},
+    config.set_llm_roles("exec", [{"provider": "openai", "model": "auto"},
                                   {"provider": "ollama", "model": "q7"}])
     seen = {}
 
@@ -126,8 +126,8 @@ def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.llm, "chat", chat)
     r = runner.Runner(tid, max_steps=2).run()
     assert r["ok"] is False  # лимит шагов — проверяем только выбор модели
-    assert seen["provider"] == "omniroute" and seen["model"] == "auto"
-    assert "omniroute/auto" in store.read_log(tid)
+    assert seen["provider"] == "openai" and seen["model"] == "auto"
+    assert "openai/auto" in store.read_log(tid)
 
 
 def test_start_uses_executor_from_start(tmp_path, monkeypatch):

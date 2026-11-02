@@ -3,7 +3,7 @@
 
 Провайдер выбирается первыми живым из:
   1. $SCREENAGENT_VLM_URL (OpenAI-совместимый /v1/chat/completions, напр.
-     OmniRoute :20128 или ollama :11434/v1) + $SCREENAGENT_VLM_MODEL
+     ollama :11434/v1) + $SCREENAGENT_VLM_MODEL
   2. мост ассистента /api/bridge/llm (провайдер $SCREENAGENT_VLM_PROVIDER)
 
 Кадр передаётся base64-JPEG. Вопрос — текстом. Ответ — текстом.

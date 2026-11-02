@@ -3,6 +3,7 @@ import { getTask, getTaskLog, inboxUrl, patchTask, runTask, sendTaskFeedback, st
 import type { PlanItem, Task, WsEvent } from "../types";
 import { STATUS_LABEL } from "../types";
 import Markdown, { InlineLog } from "./Markdown";
+import TaskResultSpeech from "./TaskResultSpeech";
 import { capFirst, fmtMskHM, fmtMskHMS, fmtMskShort, nowMskHMS, parseTs, prettyResult } from "../utils";
 
 /** План задачи (вложенный чек-лист): агент составляет его сразу после взятия
@@ -53,10 +54,13 @@ function PlanRow({ taskId, item, path, onToggle }: {
 }
 
 /** Цвет шага агента: ✔ — выполненный пункт (зелёная галочка), ▶ — текущее
- *  действие, ⏱/✖/⚠ — ожидание/ошибка/предупреждение. Так в теле задачи сразу
- *  видно, что уже готово, а что происходит сейчас. */
+ *  действие, 💭 — «мысль» агента (стрим его рассуждений, приглушённый курсив),
+ *  🔧 — вызов инструмента, ⏱/✖/⚠ — ожидание/ошибка/предупреждение. Так в теле
+ *  задачи сразу видно, что уже готово, а что происходит сейчас. */
 function stepClass(line: string): string {
   if (line.startsWith("✔")) return "text-ok";
+  if (line.startsWith("💭")) return "text-muted italic";
+  if (line.startsWith("🔧")) return "text-accent-2/90";
   if (line.startsWith("▶") || line.startsWith("→")) return "text-accent-2";
   if (line.startsWith("⏱") || line.startsWith("✖") || line.startsWith("⚠")) return "text-bad";
   return "text-text";
@@ -128,11 +132,26 @@ export default function TaskDetailPanel({
   const [descExpanded, setDescExpanded] = useState(false);
   useEffect(() => setDescExpanded(false), [taskId]);
   const attachRef = useRef<HTMLInputElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
   const outerRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<LogLine[]>([]);
+  // «Прилипание» к низу панели: TRUE, пока читатель у низа (в т.ч. сразу
+  // после открытия — следует по умолчанию), FALSE — отмотал вверх
+  // перечитывать. Обновляется ТОЛЬКО событием onScroll, поэтому отражает
+  // позицию читателя ДО роста контента, а не после (бага T354: прежняя
+  // проверка дистанции в эффекте мерила уже выросший контент — любой шаг
+  // выше 80px срывал прилипание навсегда, а открытая сверху панель не
+  // следовала за стримом вовсе).
+  const pinnedRef = useRef(true);
   // последняя применённая версия задачи (для защиты от устаревших WS-событий)
   const taskRef = useRef<Task | null>(null);
+
+  /** Читатель прокрутил панель — запоминаем, у низа ли он. Вызывается и на
+   *  программном скролле (после него дистанция ~0 → снова «прилип»). */
+  const onOuterScroll = useCallback(() => {
+    const el = outerRef.current;
+    if (!el) return;
+    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
 
   const applyTask = useCallback((t: Task) => {
     // как в списке задач (useLiveTasks.upsert): позднее старое WS-событие не
@@ -211,10 +230,14 @@ export default function TaskDetailPanel({
 
   useEffect(() => {
     let closed = false;
+    // Каждая выбранная задача открывается сверху, не наследуя позицию
+    // прокрутки предыдущей задачи.
+    if (outerRef.current) outerRef.current.scrollTop = 0;
     // при смене задачи сбрасываем состояние панели: иначе старая задача
     // висит, пока (и если) грузится новая — и guard ниже мог её оставить
     taskRef.current = null;
     logRef.current = [];
+    pinnedRef.current = true; // новая задача: следуем за живым стримом
     setTask(null);
     setLog([]);
     getTask(taskId).then(applyTask).catch(() => {});
@@ -247,6 +270,12 @@ export default function TaskDetailPanel({
         const list = [...logRef.current, { t: nowTime(), ms: Date.now(), line: e.line }].slice(-1000);
         logRef.current = list;
         setLog(list);
+      } else if (e.type === "agent:steps-clear" && e.task_id === taskId) {
+        // Уточнение владельца 30.10 (T331): после публикации готового ответа
+        // промежуточные шаги/мысли удаляются из чата — сервер архивирует
+        // лог и шлёт это событие. Уточнения и заметки остаются.
+        logRef.current = [];
+        setLog([]);
       } else if (e.type === "task:updated" && e.task.id === taskId) {
         applyTask(e.task);
       } else if (
@@ -287,23 +316,22 @@ export default function TaskDetailPanel({
     };
   }, [taskId, applyTask]);
 
-  useEffect(() => {
-    // лог агента: плавно подтягиваем к свежей строке (вниз блока «Ход выполнения»)
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [log]);
-
-  // авто-скролл вниз: новая информация о задаче (от агента — итог/статус,
-  // от пользователя — новое уточнение) появляется внизу и подтягивается.
-  // requestAnimationFrame — прокручиваем уже ПОСЛЕ отрисовки новых блоков,
-  // иначе scrollHeight ещё не содержит только что добавленное уточнение.
+  /** Липкая автопрокрутка живого стрима (уточнение владельца 01.11, T354):
+   *  пока задача решается и ход выполнения приходит в реальном времени
+   *  (WS agent:step — строки с ms), панель следует за новыми строками вниз.
+   *  «Прилипание» решает onOuterScroll (позиция читателя ДО роста контента):
+   *  отмотал вверх перечитывать — не дёргаем (исходная бага T354), вернулся
+   *  к низу — снова следует. Дистанцию здесь НЕ пересчитываем: в момент
+   *  эффекта новая строка уже отрендерена, и высокий шаг (>80px) занижал бы
+   *  «у низа» — прежняя версия из-за этого отваливалась на первом же
+   *  длинном шаге. Историческая загрузка лога/заметок/итога (строки без
+   *  ms) по-прежнему не скроллит. */
   useEffect(() => {
     const el = outerRef.current;
-    if (!el) return;
-    const id = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, [taskId, task?.result, (task?.notes ?? []).length, log.length]);
+    const last = log[log.length - 1];
+    if (!el || !last || !last.ms) return; // следим только за живым стримом
+    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+  }, [log]);
 
   /** Чат исполнения: уточнения пользователя и шаги агента вперемешку,
    *  отсортированные в ОДНОЙ временной шкале (абсолютный epoch-ms ключ):
@@ -443,6 +471,13 @@ export default function TaskDetailPanel({
     }
     return timelineOut;
   }, [task, log]);
+
+  const executionSpeechText = useMemo(
+    () => timeline
+      .map((event) => `${event.kind === "step" ? "Ход выполнения" : "Уточнение владельца"}. ${event.text}`)
+      .join("\n"),
+    [timeline],
+  );
 
   if (!task) {
     return <aside className="p-4 text-muted text-sm">Загрузка…</aside>;
@@ -663,6 +698,41 @@ export default function TaskDetailPanel({
           </div>
         </div>
 
+        {task.status === "in_progress" && (
+          <div className="mt-2 text-[11px] text-muted">
+            Ход работы можно слушать в чате исполнения ниже — у каждого блока своя кнопка озвучивания.
+          </div>
+        )}
+
+        {task.kind !== "skill" && <div className="mt-1 flex items-center gap-2 text-[11px] text-muted">
+          <label className="flex items-center gap-1.5">
+            <span>Кто может взять:</span>
+            <select
+              value={(["any", "claude", "codex", "opencode"].includes(task.runner ?? "")
+                ? task.runner
+                : "any")}
+              disabled={task.status === "in_progress"}
+              onChange={async (e) => {
+                try {
+                  const updated = await patchTask(task.id, { runner: e.target.value });
+                  applyTask(updated);
+                } catch (error) {
+                  console.error("runner update failed", error);
+                }
+              }}
+              className="px-2 py-1 rounded-md bg-panel-2 border border-edge text-xs text-text outline-none focus:border-accent disabled:opacity-50"
+              title={task.status === "in_progress"
+                ? "Назначение нельзя менять, пока задача решается"
+                : "Кто может взять задачу из очереди"}
+            >
+              <option value="any">Любой</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="opencode">OpenCode</option>
+            </select>
+          </label>
+        </div>}
+
         {/* Детали статуса — одной тонкой строкой под кнопками: кто решает,
             до какого времени аренда, кто исполнитель (T016). */}
         {(task.status === "in_progress" && task.assignee) ||
@@ -688,7 +758,11 @@ export default function TaskDetailPanel({
         ) : null}
       </div>
 
-      <div ref={outerRef} className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
+      <div
+        ref={outerRef}
+        onScroll={onOuterScroll}
+        className="flex-1 min-h-0 overflow-auto p-4 space-y-4"
+      >
         {/* Подзадачи */}
         {children.length > 0 && (
           <div className="rounded-lg border border-edge bg-panel-2 p-3">
@@ -881,9 +955,14 @@ export default function TaskDetailPanel({
             <div className="text-xs text-muted">
               💬 Чат исполнения (уточнения + шаги агента)
             </div>
-            <span className="text-[11px] text-muted">
-              событий: {timeline.length}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-muted">
+                событий: {timeline.length}
+              </span>
+              {executionSpeechText && (
+                <TaskResultSpeech text={executionSpeechText} label="Прослушать ход" />
+              )}
+            </div>
           </div>
           {/* Единый скролл: без внутреннего max-h/overflow — прокручивается
               весь блок панели задачи целиком (шапка остаётся неподвижной). */}
@@ -904,11 +983,16 @@ export default function TaskDetailPanel({
                   </span>
                 </div>
               ) : (
-                <div key={e.key} className="flex justify-end pl-10 min-w-0">
-                  <div className="max-w-[92%] min-w-0 overflow-hidden rounded-xl rounded-br-sm bg-accent/15 border border-accent/30 px-3 py-1.5">
-                    <div className="text-[10px] text-muted/70 mb-0.5 text-right tabular-nums">
+                <div key={e.key} className="flex flex-col items-end gap-0.5 pl-10 min-w-0">
+                  {/* Унифицированное размещение (T348): кнопка озвучивания у каждого
+                      блока чата — справа вверху, рядом с временем. */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-muted/70 tabular-nums select-none">
                       {e.ts || "…"}
-                    </div>
+                    </span>
+                    <TaskResultSpeech text={e.text} label="Прослушать блок" compact />
+                  </div>
+                  <div className="max-w-[92%] min-w-0 overflow-hidden rounded-xl rounded-br-sm bg-accent/15 border border-accent/30 px-3 py-1.5">
                     <div className="text-text leading-snug break-words whitespace-pre-wrap">
                       {e.text.includes("\n") ? (
                         <Markdown text={e.text} />
@@ -925,18 +1009,28 @@ export default function TaskDetailPanel({
                 Задача создана — ход решения появится здесь.
               </div>
             )}
-            <div ref={bottomRef} />
+            {/* Живой индикатор: задача решается — видно, что агент «в процессе»,
+                даже если он ещё не написал ни одной строки (T331). */}
+            {task.status === "in_progress" && (
+              <div className="flex items-center gap-1.5 text-[11px] text-muted/80 italic">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                агент работает — мысли и шаги появляются здесь в реальном времени
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Итог — показываем ПОСЛЕ завершения задачи (done/blocked/dropped),
-            во время решения блок скрыт (просьба владельца). Если задача
-            выполнялась этапами (подзадачи) — результаты показываются по
-            каждому этапу структурированно, затем сводный итог. */}
+        {/* Итог показываем после завершения; озвучивание — по блокам чата
+            и кнопкой у каждого этапа ниже. */}
         {isFinished &&
           (task.result || children.length > 0) && (
             <div className="rounded-lg border border-accent/40 bg-accent/5 p-3">
-              <div className="text-xs text-muted mb-2">📌 Итог / результат</div>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="text-xs text-muted">📌 Итог / результат</div>
+                {task.result && (
+                  <TaskResultSpeech text={prettyResult(task.result)} label="Прослушать итог" compact />
+                )}
+              </div>
               {children.length > 0 && (
                 <div className="space-y-2 mb-3">
                   <div className="text-[11px] text-muted">
@@ -948,12 +1042,17 @@ export default function TaskDetailPanel({
                       key={c.id}
                       className="rounded-lg bg-panel-2 border border-edge p-2"
                     >
-                      <div className="text-[11px] text-muted mb-1">
-                        {c.id} · {STATUS_LABEL[c.status]} ·{" "}
-                        {c.executor?.provider || "исполнитель"}/
-                        {c.executor?.model || "—"}
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="text-[11px] text-muted min-w-0 truncate">
+                          {c.id} · {STATUS_LABEL[c.status]} ·{" "}
+                          {c.executor?.provider || "исполнитель"}/
+                          {c.executor?.model || "—"}
+                        </div>
+                        {c.result && (
+                          <TaskResultSpeech text={prettyResult(c.result)} label="Прослушать этап" compact />
+                        )}
                       </div>
-                      <div className="text-sm text-text">
+                      <div className="min-w-0 flex-1 text-sm text-text">
                         {c.result ? (
                           <Markdown text={prettyResult(c.result)} />
                         ) : (

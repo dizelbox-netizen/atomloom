@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import os
 
-import httpx
 from fastapi import APIRouter, HTTPException
 
 from server import config, llm, mcp
@@ -16,8 +15,10 @@ from server.tools import registry
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
-PROVIDERS = ("omniroute", "openai", "anthropic", "yandex", "ollama", "yandexgpt",
-             "pollinations", "groq", "cerebras", "gemini", "openrouter")
+PROVIDERS = ("openai", "anthropic", "ollama", "groq",
+             "cerebras", "gemini", "openrouter")
+REMOVED_PROVIDERS = frozenset({"yandex", "yandexgpt", "pollinations",
+                               "omniroute"})
 ROLES = ("exec", "adviser")
 INTEGRATIONS = ["chatzone", "jira/jit", "itm", "gitlab", "confluence",
                 "itc", "monitoring", "texter", "alerts", "overload"]
@@ -28,12 +29,47 @@ def read_settings() -> dict:
     if not p.exists():
         return {}
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError, ValueError):
         return {}
+    if _remove_retired_providers(data):
+        write_settings(data)
+    return data
+
+
+def _remove_retired_providers(data: dict) -> bool:
+    """Удаляет настройки отключённых провайдеров и их ссылки в ролях."""
+    changed = False
+    llm_cfg = data.get("llm")
+    if isinstance(llm_cfg, dict):
+        for provider in list(llm_cfg):
+            if str(provider).strip().lower() in REMOVED_PROVIDERS:
+                llm_cfg.pop(provider)
+                changed = True
+
+    roles = data.get("roles")
+    if isinstance(roles, dict):
+        for role_cfg in roles.values():
+            if not isinstance(role_cfg, dict):
+                continue
+            providers = role_cfg.get("providers")
+            if isinstance(providers, list):
+                kept = [item for item in providers
+                        if str((item or {}).get("provider") or "").strip().lower()
+                        not in REMOVED_PROVIDERS]
+                if len(kept) != len(providers):
+                    role_cfg["providers"] = kept
+                    changed = True
+            if str(role_cfg.get("provider") or "").strip().lower() in REMOVED_PROVIDERS:
+                role_cfg.pop("provider", None)
+                role_cfg.pop("model", None)
+                role_cfg.setdefault("providers", [])
+                changed = True
+    return changed
 
 
 def write_settings(data: dict) -> None:
+    _remove_retired_providers(data)
     p = config.SETTINGS_JSON
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
@@ -50,29 +86,11 @@ def _provider_view() -> dict:
     for prov in PROVIDERS:
         out[prov] = {
             "has_key": bool(getattr(config, config.llm_attr(prov, "api_key"), "")),
-            # GigaChat: OAuth-креды видны только как наличие (секреты не отдаём)
-            "has_client_id": bool(
-                getattr(config, config.llm_attr(prov, "client_id"), "")),
-            "has_client_secret": bool(
-                getattr(config, config.llm_attr(prov, "client_secret"), "")),
             "base_url": getattr(config, config.llm_attr(prov, "base_url"), "")
             or "",
             "model": getattr(config, config.llm_attr(prov, "model"), "") or "",
         }
     return out
-
-
-def _omniroute_alive() -> bool:
-    try:
-        # шлюз локальный (127.0.0.1) — не ходить через http_proxy/HTTPS_PROXY,
-        # иначе с заданным прокси проверка падает с OSError даже при живом шлюзе.
-        # «Жив» = получен любой HTTP-ответ: локальный шлюз может требовать
-        # API-ключ (401) — это ещё не значит, что он недоступен.
-        r = httpx.get(config.LLM_OMNIROUTE_BASE_URL.rstrip("/") + "/models",
-                      timeout=3, trust_env=False)
-        return r.status_code < 500
-    except Exception:
-        return False
 
 
 def _role_view(role: str) -> dict:
@@ -140,10 +158,6 @@ def _notify_view() -> dict:
 
 
 def _settings_view() -> dict:
-    try:
-        alive = _omniroute_alive()
-    except Exception:
-        alive = False  # сбой проверки не должен ронять /api/settings
     return {
         "providers": _provider_view(),
         "roles": {"exec": _role_view("exec"), "adviser": _role_view("adviser")},
@@ -158,7 +172,6 @@ def _settings_view() -> dict:
             "fetch_private_allowed": bool(config.BRIDGE_FETCH_ALLOW_PRIVATE),
         },
         "llm_metrics": llm.llm_metrics(limit=20),
-        "omniroute": {"alive": alive},
         "mcp": _mcp_view(),
         "notify": _notify_view(),
         "integrations": [{"name": n, "status": "plugin"} for n in INTEGRATIONS],
@@ -191,14 +204,6 @@ async def set_llm(payload: dict) -> dict:
             llm_cfg["model"] = v
         else:
             llm_cfg.pop("model", None)
-    # GigaChat OAuth-креды: пустое значение очищает (переход обратно на api_key)
-    for field_name in ("client_id", "client_secret"):
-        if field_name in payload:
-            v = str(payload[field_name] or "").strip()
-            if v:
-                llm_cfg[field_name] = v
-            else:
-                llm_cfg.pop(field_name, None)
     write_settings(data)
     return _settings_view()
 

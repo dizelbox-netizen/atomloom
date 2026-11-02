@@ -771,7 +771,7 @@ def test_run_engine_hands_queue_task_to_local_agents(client, monkeypatch):
     monkeypatch.setattr(config, "EXECUTOR", "engine")
     monkeypatch.setattr(config, "_ROLE_SET", {"exec": True, "adviser": True})
     monkeypatch.setattr(config, "_ROLE_PROVIDERS",
-                        {"exec": [{"provider": "yandex", "model": "GigaChat-2-Pro"}],
+                        {"exec": [{"provider": "anthropic", "model": "claude-sonnet"}],
                          "adviser": []})
 
     def must_not_start(task_id_, **kw):
@@ -928,6 +928,41 @@ def test_release_open_returns_to_queue(client):
     # снова можно взять
     r2 = client.get("/api/tasks/next", params={"agent": "codex", "caps": "bash"})
     assert r2.status_code == 200 and r2.json()["id"] == tid
+
+
+def test_release_done_clears_intermediate_log(client):
+    """Уточнение владельца 30.10 (T331): после release done промежуточные
+    шаги/мысли исчезают из чата (живой лог пуст), но сохраняются в архиве
+    state/runtime/archive/<id>.log и «## Журнале» задачи."""
+    tid = client.post("/api/tasks", json={"text": "шаги в чате"}).json()["id"]
+    client.post(f"/api/tasks/{tid}/claim", json={"agent": "opencode"})
+    store.append_log(tid, "💭 промежуточная мысль")
+    store.append_log(tid, "🔧 bash: ls")
+    r = client.post(f"/api/tasks/{tid}/release",
+                    json={"agent": "opencode", "status": "done",
+                          "result": "готово"})
+    assert r.status_code == 200
+    # живой лог пуст — из чата шаги исчезли
+    assert client.get(f"/api/tasks/{tid}/log").json()["log"] == ""
+    # сырое содержимое — в архиве
+    arch = config.RUNTIME / "archive" / f"{tid}.log"
+    assert arch.exists() and "💭 промежуточная мысль" in arch.read_text()
+    # и в «## Журнале» файла задачи
+    tf = store._task_path(tid).read_text()
+    assert "## Журнал" in tf and "💭 промежуточная мысль" in tf
+
+
+def test_release_blocked_keeps_log(client):
+    """Blocked — задача не завершена: шаги остаются (контекст для владельца)."""
+    tid = client.post("/api/tasks", json={"text": "затык"}).json()["id"]
+    client.post(f"/api/tasks/{tid}/claim", json={"agent": "opencode"})
+    store.append_log(tid, "💭 контекст для владельца")
+    r = client.post(f"/api/tasks/{tid}/release",
+                    json={"agent": "opencode", "status": "blocked",
+                          "result": "нужен доступ"})
+    assert r.status_code == 200
+    assert "💭 контекст для владельца" in \
+        client.get(f"/api/tasks/{tid}/log").json()["log"]
 
 
 def test_heartbeat_unknown_task_404(client):

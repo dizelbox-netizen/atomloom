@@ -254,3 +254,7 @@ html{scroll-behavior:smooth}
 .market-chart{width:100%;aspect-ratio:900/560;min-height:420px}
 .market-chart svg{display:block;width:100%;height:100%;border-radius:8px}
 .market-chart .muted{height:100%}
+
+/* Строка атрибуции в портфеле («Купили: …» мелким текстом под строкой позиции). */
+.tt-table tbody tr.pos-buyers td{padding:.1rem .75rem .45rem;font-size:.72rem;color:var(--bs-secondary-color);border-top:0}
+.tt-table tbody tr.pos-buyers:hover{background-color:transparent}

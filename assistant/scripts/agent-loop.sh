@@ -65,12 +65,15 @@ case "$AGENT" in
   # и ловит 403 «Country not supported» из этого региона; o3-обёртка направляет
   # его через шлюз o3 (config в ~/.o3-cli/o3_plugin_agent/codex) — проверено,
   # отвечает. Абсолютный путь: launchd PATH не содержит ~/.o3-cli/bin.
-  codex)    CAPS="bash,web,files"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent codex exec) ;;
+  # --json (T331): JSONL-события (reasoning/команды) → живой чат задачи.
+  codex)    CAPS="bash,web,files"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent codex exec --json) ;;
   # claude тоже через o3-обёртку (25.10, вечер): голый `claude -p` в headless
   # берёт модель claude-agentllm-default[1m], шлюз её не распознаёт →
   # «Request timed out» → rc=1 → задача по кругу десятки раз за день.
   # `o3 agent claude` даёт рабочую модель (проверено: пинг отвечает).
-  claude)   CAPS="bash,web,files,mcp"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent claude -p "${LIGHT_FLAGS[@]+"${LIGHT_FLAGS[@]}"}") ;;
+  # --output-format stream-json --verbose (T331): мысли/инструменты claude
+  # стримятся JSONL-событиями → живой чат задачи (проверено пробой 30.10).
+  claude)   CAPS="bash,web,files,mcp"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent claude -p "${LIGHT_FLAGS[@]+"${LIGHT_FLAGS[@]}"}" --output-format stream-json --verbose) ;;
   *)        CAPS="${AGENT_LOOP_CAPS:-bash,web,files}"; CLI=() ;;
 esac
 
@@ -236,6 +239,8 @@ AUTHFILE="state/runtime/agent-loop-${AGENT_ID}.auth-until"
 # недоступен до TS», PROBE_OK_FILE — «агент проверен и работает до TS»
 PROBE_FILE="state/runtime/agent-loop-${AGENT_ID}.probe-until"
 PROBE_OK_FILE="state/runtime/agent-loop-${AGENT_ID}.ok-until"
+# вывод последнего probe (разбор причины сбоя / даты сброса квоты)
+PROBE_OUTFILE="state/runtime/agent-loop-${AGENT_ID}.probe-out.txt"
 
 # CLI-агент должен существовать: иначе цикл будет захватывать задачи и
 # бросать их, накручивая attempts до блокировки. AGENT_CMD (свой агент)
@@ -279,7 +284,8 @@ sleep $((RANDOM % 3))
 # macOS без coreutils timeout — свой watchdog через kill_tree.
 run_with_timeout() {
   local secs="$1"; shift
-  "$@" >/dev/null 2>&1 &
+  # вывод probe — в файл (не /dev/null): по нему ловим дату сброса квоты
+  ("$@") >"${PROBE_OUTFILE:-/dev/null}" 2>&1 &
   local p=$! waited=0
   while kill -0 "$p" 2>/dev/null; do
     sleep 2; waited=$(( waited + 2 ))
@@ -292,6 +298,7 @@ agent_ok() {
   local OK_UNTIL
   OK_UNTIL="$(awk '{print $1}' "$PROBE_OK_FILE" 2>/dev/null || echo 0)"
   [ "$(date +%s)" -lt "${OK_UNTIL:-0}" ] && return 0
+  : >"${PROBE_OUTFILE}" 2>/dev/null || true
   case "$AGENT" in
     # 150 с: o3-обёртка отвечает за ~60–90 с, 90 с было впритык
     opencode) run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent opencode run --auto 'Ответь ровно одним словом: пинг' </dev/null ;;
@@ -302,6 +309,11 @@ agent_ok() {
     claude)   run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent claude -p 'Ответь ровно одним словом: пинг' </dev/null ;;
     *)        return 0 ;;
   esac
+  local PROBE_RC=$?
+  # дата сброса квоты из вывода CLI (try again at Nov 29th, 2026 3:07 PM):
+  # держим в переменной для окна бэкоффа 6 ч в основном цикле
+  QUOTA_HINT="$(grep -o 'try again at [A-Za-z0-9, :]*' "${PROBE_OUTFILE}" 2>/dev/null | head -1 | sed 's/^try again at //' | tr -d . || true)"
+  return $PROBE_RC
 }
 # pre-claim guard проверяется ВНУТРИ рабочего цикла (см. while ниже): раньше
 # блок стоял до `while true` — `continue` вне цикла падал с ошибкой bash
@@ -312,6 +324,30 @@ while true; do
   if [ -f state/runtime/agent-loop.suppress ]; then
     log "⏸ стоп-кран (agent-loop.suppress) — цикл остановлен"
     rm -f "$PIDFILE"; exit 0
+  fi
+
+  # ВКЛ/ВЫКЛ агента владельцем (T365): state/meta/agents.json читают и сервер
+  # (API/супервизор/autoscale), и этот цикл — так выключение работает СРАЗУ,
+  # даже пока сервер работает на старом коде без новых эндпоинтов. Файл на
+  # каждый тик не перечитываем дорогими средствами — python3 с json достаточно
+  # (локальный, ~10 мс). Выключенный агент не берёт НОВЫЕ задачи; начатая
+  # задача дорешывается (проверка стоит до peek/claim). Цикл не завершается,
+  # а «дремлет»: heartbeat живёт, супервизор не спавнит дубли, при включении
+  # агент подхватывает очередь за один тик.
+  if ! python3 -c 'import json,sys
+try:
+    sys.exit(0 if json.load(open("state/meta/agents.json")).get(sys.argv[1], True) else 1)
+except Exception:
+    sys.exit(0)' "$AGENT" 2>/dev/null; then
+    if [ "${DISABLED_LOGGED:-0}" != "1" ]; then
+      log "⏸ агент ${AGENT} выключен владельцем (state/meta/agents.json) — новые задачи не беру"
+      DISABLED_LOGGED=1
+    fi
+    [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
+    sleep "$POLL_S"; continue
+  elif [ "${DISABLED_LOGGED:-0}" = "1" ]; then
+    log "▶ агент ${AGENT} снова включён — продолжаю разбор очереди"
+    DISABLED_LOGGED=0
   fi
 
   # pre-claim guard: окно «агент недоступен» ещё живо → задачи не берём
@@ -412,10 +448,18 @@ except Exception: print("")' 2>/dev/null || true)"
   # неработоспособный агент (квота/сеть/авторизация провайдера) просто не
   # претендует на неё — её мгновенно получает работающий агент.
   if ! agent_ok >/dev/null 2>&1; then
-    log "✖ ${AGENT} неработоспособен (probe-пинг не прошёл) — задачу не беру, жду перепроверки"
-    PBACKOFF="${AGENT_LOOP_PROBE_BACKOFF_S:-600}"
+    # исчерпана квота CLI (CLI сам называет дату сброса) — probe каждые
+    # 10 мин на месяц вперёд бессмысленен: окно 6 ч, в алерте дата сброса
+    if [ -n "${QUOTA_HINT:-}" ]; then
+      PBACKOFF=21600
+      log "✖ ${AGENT}: исчерпана квота CLI (сброс: ${QUOTA_HINT}) — probe раз в 6 ч"
+      notify_owner "⛔ Цикл ${AGENT_ID}: у агента исчерпана квота CLI, сброс ${QUOTA_HINT}. Перепроверка раз в 6 ч. Задачи с runner=${AGENT} стоят — жди квоту или переназначь их."
+    else
+      PBACKOFF=${AGENT_LOOP_PROBE_BACKOFF_S:-600}
+      log "✖ ${AGENT} неработоспособен (probe-пинг не прошёл) — задачу не беру, жду перепроверки"
+      notify_owner "⛔ Цикл ${AGENT_ID}: агент неработоспособен (probe-пинг не ответил за 90 с — проверь квоту/авторизацию CLI). Задачи не берутся ${PBACKOFF}s, затем цикл перепроверит сам."
+    fi
     echo $(( $(date +%s) + PBACKOFF )) > "$PROBE_FILE" 2>/dev/null || true
-    notify_owner "⛔ Цикл ${AGENT_ID}: агент неработоспособен (probe-пинг не ответил за 90 с — проверь квоту/авторизацию CLI). Задачи не берутся ${PBACKOFF}s, затем цикл перепроверит сам."
     [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
     sleep 10
     continue
@@ -460,6 +504,120 @@ except Exception: print("")' 2>/dev/null || true)"
   ) &
   HB2_PID=$!
 
+# Поток «мыслей» агента в чат задачи (T331, поручение владельца: «в чате задачи
+# в реальном времени отображались все мысли ИИ-агентов, сам процесс хода
+# решения»). Читает сырой stdout headless-CLI и:
+#   1) дописывает ОЧИЩЕННЫЕ строки в state/runtime/<id>.log — их watcher
+#      сервера стримит в чат задачи (WS agent:step) в реальном времени;
+#   2) сырой вывод пробрасывает на свой stdout (в $LOG цикла — как раньше).
+# Чистка: ANSI/OSC-коды, \r, пустые и декоративные строки, повторы подряд
+# (спиннеры), диагностический шум обёрток; строки длиннее 400 символов
+# обрезаются (в чат — суть, полные данные остаются в $LOG и в истории CLI).
+# Поток ограничен 3000 строками за прогон — защита от аномального флуда.
+# Отключается: AGENT_LOOP_THOUGHTS=0.
+TASK_STREAM_PY='
+import json, re, sys
+task_log = sys.argv[1]
+ansi = re.compile(
+    r"\x1b\[[0-9;?]*[A-Za-z]"          # CSI (цвета, курсор)
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC (заголовок окна и пр.)
+    r"|\x1b[P^_][\s\S]*?\x1b\\"        # DCS/PM/APC
+    r"|\x1b[=>]|\r")
+noise = re.compile(
+    r"^\[claude-code:"                 # диагностика обёртки
+    r"|^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✶✳✽*✢✽]"
+    r"|Esc to interrupt|tokens? ·|accepting edits")
+deco = " ──═▬▸·•|/\\-_+=~^»«"
+skip_banner = ("Политика ACL исключений", "Читаем проверки безопасности")
+
+def one_line(text, limit=300):
+    s = " ".join(str(text or "").split())
+    return s[: limit - 1].rstrip() + "…" if len(s) > limit else s
+
+def short_args(args, limit=200):
+    try:
+        raw = json.dumps(args, ensure_ascii=False)
+    except Exception:
+        raw = str(args)
+    return one_line(raw, limit)
+
+def cli_json_events(raw_line):
+    """claude --output-format stream-json / codex exec --json: JSONL-события
+    превращаем в человекочитаемые строки чата (💭 мысль, 🔧 инструмент).
+    Возврат: список строк (пустой → строка не событие, обрабатываем как текст)."""
+    line = raw_line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        ev = json.loads(line)
+    except Exception:
+        return None
+    if not isinstance(ev, dict):
+        return None
+    t = ev.get("type", "")
+    item = ev.get("item") or {}
+    it = item.get("type", "")
+    out = []
+    if t == "assistant":  # claude: мысль + вызовы инструментов
+        for b in (ev.get("message") or {}).get("content") or []:
+            bt = b.get("type")
+            if bt == "text" and (b.get("text") or "").strip():
+                out.append("💭 " + one_line(b["text"]))
+            elif bt == "tool_use":
+                name = b.get("name") or "?"
+                out.append("🔧 " + name + ": " + short_args(b.get("input")))
+    elif it == "reasoning" and (item.get("text") or "").strip():  # codex: размышление
+        out.append("💭 " + one_line(item["text"]))
+    elif it == "agent_message" and (item.get("text") or "").strip():
+        out.append("💭 " + one_line(item["text"]))
+    elif it == "command_execution":  # codex: команда в консоли
+        out.append("🔧 bash: " + one_line(item.get("command"), 200))
+    elif it in ("mcp_tool_call", "tool_call", "tool_use"):
+        tname = item.get("tool") or item.get("name") or "?"
+        targs = item.get("arguments") or item.get("input")
+        out.append("🔧 " + tname + ": " + short_args(tname if targs is None else targs))
+    elif it == "error":  # codex: ошибка элемента (настройки и пр.)
+        out.append("⚠ " + one_line(item.get("message"), 200))
+    elif t == "turn.failed":
+        err = ev.get("error") or {}
+        out.append("⚠ шаг провален: " + one_line(err.get("message"), 200))
+    return out  # прочие типы (system/result/thread/turn) — не для чата
+
+try:
+    out = open(task_log, "a", encoding="utf-8", errors="replace")
+except OSError:
+    out = None
+LIMIT, MAX_LINES = 400, 3000
+n, prev = 0, None
+for raw in sys.stdin:
+    if out is None:
+        break
+    sys.stdout.write(raw)          # сырой поток — в лог цикла, как раньше
+    sys.stdout.flush()
+    events = cli_json_events(raw)
+    if events is None:             # обычный текст (opencode, баннеры, вывод CLI)
+        line = ansi.sub("", raw).strip()
+        if not line or not line.strip(deco):
+            continue
+        if line == prev:
+            continue               # спиннер: одинаковые строки подряд
+        prev = line
+        if any(s in line for s in skip_banner) or noise.search(line):
+            continue
+        events = [line[:LIMIT - 1] + "…" if len(line) > LIMIT else line]
+    for ev in events:
+        out.write(ev + "\n")
+        out.flush()
+        n += 1
+    if n >= MAX_LINES:
+        out.write("… (живой поток мыслей агента ограничен, полный вывод — в логе цикла)\n")
+        break
+'
+
+stream_to_task_log() {
+  python3 -c "$TASK_STREAM_PY" "$1"
+}
+
 # промпт решателю + запуск CLI (функция — используется и при первичном
 # запуске, и при перезапуске после нового уточнения владельца, баг T030).
 # $1 — необязательный префикс (например, «задача перезапущена из-за уточнения»).
@@ -503,7 +661,14 @@ ${PROMPT}"
   else
     log "✖ не задана команда агента (AGENT_CMD) — выхожу"; rm -f "$PIDFILE"; exit 1
   fi
-  "${CMD[@]}" >> "$LOG" 2>&1 &
+  if [ "${AGENT_LOOP_THOUGHTS:-1}" = "1" ]; then
+    # живой поток stdout CLI → чат задачи (см. stream_to_task_log выше):
+    # очищенные строки в state/runtime/<id>.log, сырой вывод — в $LOG.
+    # $! остаётся pid'ом CLI — kill_tree/wait/watchdog работают как раньше.
+    "${CMD[@]}" > >(stream_to_task_log "state/runtime/${TASK_ID}.log" >> "$LOG") 2>&1 &
+  else
+    "${CMD[@]}" >> "$LOG" 2>&1 &
+  fi
   AG_PID=$!
   TASK_STARTED_EPOCH="$(date +%s)"
   # базовая длина лога задачи на момент старта прогона: прогресс агента =

@@ -1,10 +1,13 @@
 """Системный API: оркестратор, кэш, плагины, источники, бэкапы, аудит."""
 from __future__ import annotations
 
+import shutil
+import subprocess
+
 from fastapi import APIRouter, HTTPException
 
-from server import (audit, backup, cache, config, orchestrator, plugins, resources,
-                    scoring, sources, store)
+from server import (agents, audit, backup, cache, config, orchestrator, plugins,
+                    resources, scoring, sources, store)
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -32,6 +35,45 @@ async def orchestrator_status() -> dict:
 @router.post("/orchestrator/autoscale")
 async def run_autoscale() -> dict:
     return orchestrator.autoscale_tick()
+
+
+@router.get("/agents")
+async def list_agents() -> dict:
+    """ИИ-агенты очереди с флагами вкл/выкл и живостью слотов (T365)."""
+    from server import queue_service
+    return orchestrator.status(len(queue_service.open_tasks()))
+
+
+@router.post("/agents/{name}/enabled")
+async def set_agent_enabled(name: str, payload: dict) -> dict:
+    """Включить/выключить ИИ-агента очереди (T365), payload: {enabled: bool}.
+
+    Выключенный агент не берёт НОВЫЕ задачи: next/claim отвечают 403,
+    супервизор и autoscale не поднимают его циклы, а живой цикл
+    agent-loop.sh сам читает state/meta/agents.json и прекращает взятие.
+    Текущая задача (если агент решает её прямо сейчас) дорешается.
+    """
+    enabled = bool(payload.get("enabled"))
+    try:
+        flags = agents.set_enabled(name, enabled)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store.append_log("agent-loop",
+                     ("⏸" if not enabled else "▶") +
+                     f" агент «{name}» {'выключен' if not enabled else 'включён'}"
+                     " владельцем (T365)")
+    # при включении не ждём супервизора (до 60 с) — поднимаем базовый цикл сразу
+    started = False
+    if enabled and not config.is_sandboxed():
+        script = config.ROOT / "scripts" / "agent-loop.sh"
+        if (script.exists() and shutil.which(orchestrator._agent_cli(name))
+                and not orchestrator.slot_alive(name)):
+            subprocess.Popen(["bash", str(script), name, "run"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, cwd=str(config.ROOT))
+            started = True
+    return {"ok": True, "agent": name, "enabled": enabled,
+            "flags": flags, "loop_started": started}
 
 
 @router.get("/plugins")

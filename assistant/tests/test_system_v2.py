@@ -47,6 +47,8 @@ def test_learning_updates_and_predicts(tmp_path, monkeypatch):
     t2 = {"id": "t2", "text": "сложная миграция", "importance": "high",
           "tags": ["deploy"], "attempts": 5}
     learning.record_outcome(t2, "opencode", "blocked")
+    assert learning.stats()["events"] == 1  # блокировка — нейтральный исход
+    learning.record_outcome(t2, "opencode", "failed")
     stats = learning.stats()
     assert stats["events"] == 2
     assert 0.0 <= learning.predict_success(t, "opencode") <= 1.0

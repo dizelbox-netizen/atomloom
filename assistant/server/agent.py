@@ -57,9 +57,9 @@ def task_prompt(task_id: str) -> str:
         "\n\n# Указания для этого запуска\n"
         "1. Каждый значимый шаг дописывай в файл лога: " + log_rel +
         " командой Bash: printf '%s\\n' '<шаг>' >> '" + log_rel + "'\n"
-        "2. Файл задачи: state/tasks/" + task_id + ".md. При завершении обнови в "
-        "его frontmatter поля status (done|blocked) и result (краткий вывод); "
-        "допиши итог в секцию «Журнал».\n"
+        "2. Не меняй вручную status, assignee или lease в файле задачи. "
+        "Сервер зафиксирует итог и историю после завершения процесса; в конце "
+        "верни краткий результат владельцу.\n"
         "3. Не выходи за пределы папки assistant/ и не пиши в чужие файлы.\n"
     )
 
@@ -207,7 +207,7 @@ def run_agent(task_id: str, *, on_line=None, timeout: int | None = None,
             reader_thread.join(timeout=2)
         lines = _drain(log_path, on_line, state)
         if exit_code == 0:
-            store.merge_log(task_id)
+            store.archive_log(task_id)  # архив + «Журнал» + очистка чата (T331)
             store.update_task(task_id, status="done", result=(out or "").strip()[-2000:])
             return {"ok": True, "status": "done", "task_id": task_id,
                     "result": (out or "")[:2000], "lines": lines}

@@ -1,7 +1,7 @@
 """Простая онлайн-модель успешности решения задач.
 
 Это не внешний ML-сервис, а детерминированный логистический классификатор
- SGD. Он учится на завершённых задачах (done=1, blocked=0) и используется
+ SGD. Он учится на размеченных исходах (done=1, failed=0) и используется
  оркестратором для приоритезации и маршрутизации. Никаких секретов не хранит.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ from server import config, store
 _LOCK = threading.RLock()
 _LR = 0.08
 _L2 = 0.0001
+_MODEL_VERSION = 2
 
 
 def _weights_path() -> Path:
@@ -27,15 +28,21 @@ def _load() -> dict:
     p = _weights_path()
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-        return {"weights": data.get("weights") or {}, "events": int(data.get("events") or 0)}
+        if int(data.get("version") or 1) != _MODEL_VERSION:
+            # Previous versions treated blocked/dropped tasks as model failures.
+            # Their weights cannot be safely reused under the corrected labels.
+            return {"version": _MODEL_VERSION, "weights": {}, "events": 0}
+        return {"version": _MODEL_VERSION, "weights": data.get("weights") or {},
+                "events": int(data.get("events") or 0)}
     except (OSError, json.JSONDecodeError, TypeError):
-        return {"weights": {}, "events": 0}
+        return {"version": _MODEL_VERSION, "weights": {}, "events": 0}
 
 
 def _save(data: dict) -> None:
     p = _weights_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
+    data["version"] = _MODEL_VERSION
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(p)
 
@@ -79,8 +86,12 @@ def predict_success(task: dict, agent: str | None = None) -> float:
 
 
 def record_outcome(task: dict, agent: str, status: str) -> dict:
-    """Обновляет модель: done — успешный класс, blocked/dropped — неуспех."""
-    if status not in ("done", "blocked", "dropped"):
+    """Обновляет модель по явному исходу: done=успех, failed=неуспех.
+
+    blocked/dropped нейтральны: они часто означают отсутствие доступа,
+    ожидание владельца или отмену, а не качество исполнителя.
+    """
+    if status not in ("done", "failed"):
         return _load()
     y = 1.0 if status == "done" else 0.0
     feats = features(task, agent)
@@ -116,4 +127,4 @@ def stats() -> dict:
 
 def reset() -> None:
     with _LOCK:
-        _save({"weights": {}, "events": 0})
+        _save({"version": _MODEL_VERSION, "weights": {}, "events": 0})

@@ -48,23 +48,6 @@ def test_anthropic_history_alternates_roles_and_ties_tool_results():
                                   "tool_use_id": "cu1", "content": "ok"}]
 
 
-def test_omniroute_provider_registered_and_used(monkeypatch):
-    import httpx
-
-    def fake_request(method, url, *, headers=None, json=None, timeout=None,
-                     verify=True):
-        assert "/chat/completions" in url
-        req = httpx.Request(method, url)
-        return httpx.Response(200, json={
-            "choices": [{"message": {"content": "привет", "tool_calls": []}}]},
-            request=req)
-
-    monkeypatch.setattr(llm.httpx, "request", fake_request)
-    assert "omniroute" in llm.PROVIDERS
-    r = llm.chat("auto", [{"role": "user", "content": "hi"}], provider="omniroute")
-    assert r.text == "привет"
-
-
 def test_openai_style_maps_http_error_to_value_error(monkeypatch):
     import httpx
 

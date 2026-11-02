@@ -1,4 +1,5 @@
 export type TaskStatus = "open" | "in_progress" | "blocked" | "done" | "dropped" | "scheduled" | "archived";
+export type TaskRunner = "any" | "claude" | "codex" | "opencode";
 
 export interface Task {
   id: string;
@@ -28,6 +29,8 @@ export interface Task {
   executor?: { provider: string; model: string };
   /** Агент, взявший задачу в работу (lease): opencode/claude/codex/engine. */
   assignee?: string;
+  /** Кто может взять задачу из очереди; отсутствие значения означает любого. */
+  runner?: string;
   /** До какого времени действует аренда агента (ISO), продлевается heartbeat. */
   lease_until?: string;
   /** Уточнения пользователя (комментарии к задаче). */
@@ -94,6 +97,7 @@ export interface ContextDoc {
 export type WsEvent =
   | { type: "hello" }
   | { type: "agent:step"; task_id: string; line: string }
+  | { type: "agent:steps-clear"; task_id: string }
   | { type: "agent:done"; task_id: string; ok: boolean; status?: string; error?: string; task?: Task }
   | { type: "task:created"; task: Task }
   | { type: "task:updated"; task: Task }

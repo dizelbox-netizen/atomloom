@@ -1,4 +1,11 @@
-import type { ContextDoc, KnowledgeDoc, PlanItem, RoleProvider, Task } from "./types";
+import type {
+  ContextDoc,
+  KnowledgeDoc,
+  PlanItem,
+  RoleProvider,
+  Task,
+  TaskRunner,
+} from "./types";
 
 // Мобильная версия (T038): QR передаёт токен моста в ?bt=... — сохраняем и
 // дальше ходим на /api/bridge/* с заголовком x-assistant-token.
@@ -50,6 +57,7 @@ export const createTask = (payload: {
   run_mode?: string;
   schedule_text?: string;
   duration_min?: number;
+  runner?: TaskRunner;
 }) =>
   api<Task>("/api/tasks", {
     method: "POST",
@@ -87,6 +95,10 @@ export type SkillDoc = {
   tags?: string[];
   runner?: string;
   needs?: string | string[];
+  inputs?: { name: string; type?: "string" | "number" | "integer" | "boolean"; required?: boolean; default?: unknown; description?: string }[];
+  success_criteria?: string[];
+  max_concurrent?: number;
+  misfire_policy?: "skip" | "queue";
 };
 
 export const listSkills = () => api<SkillDoc[]>("/api/skills");
@@ -115,8 +127,21 @@ export const patchSkill = (name: string, patch: Record<string, unknown>) =>
     body: JSON.stringify(patch),
   });
 
-export const runSkill = (name: string) =>
-  api<Task>(`/api/skills/${encodeURIComponent(name)}/run`, { method: "POST" });
+export const previewSkill = (name: string, inputs: Record<string, unknown> = {}) =>
+  api<{ name: string; text: string; inputs: Record<string, unknown>; success_criteria: string[] }>(
+    `/api/skills/${encodeURIComponent(name)}/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inputs }),
+    },
+  );
+
+export const runSkill = (name: string, inputs: Record<string, unknown> = {}) =>
+  api<Task>(`/api/skills/${encodeURIComponent(name)}/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ inputs }),
+  });
 
 /** Переименовать навык (T043): переносит каталог и перепривязывает задачи. */
 export const renameSkill = (name: string, newName: string) =>
@@ -226,13 +251,25 @@ export type Health = {
   /** ИИ-агент на связи (heartbeat < 5 мин) */
   agent_alive: boolean;
   agent_last_seen: number | null;
-  /** Живые аренды: task_id -> кто и до какого времени решает. */
+  /** Живые аренды: task_id -> агент, время claim и срок аренды. */
   leases?: Record<
     string,
-    { agent?: string; lease_until?: string; stale?: boolean }
+    { agent?: string; started?: string; lease_until?: string; stale?: boolean }
   >;
   loops?: Record<string, Record<string, unknown>>;
+  orchestrator?: {
+    enabled: boolean;
+    autoscale: boolean;
+    open_tasks: number;
+    agents: Record<string, OrchestratorAgent>;
+  };
   search_index?: { tasks?: number; error?: string };
+  queue_metrics?: {
+    oldest_open?: { id: string; age_s?: number | null } | null;
+    oldest_in_progress?: { id: string; age_s?: number | null } | null;
+    avg_claim_latency_s?: number | null;
+    last_terminal?: { id: string; status: string; at: string } | null;
+  };
   llm_metrics?: LlmMetrics;
 };
 
@@ -247,6 +284,8 @@ export type LlmMetrics = {
 export const getLlmMetrics = () => api<LlmMetrics>("/api/llm/metrics");
 
 export type OrchestratorAgent = {
+  /** Вкл/выкл агента владельцем (T365): выключенный не берёт новые задачи */
+  enabled?: boolean;
   active: number;
   alive_slots: number[];
   desired_slots: number[];
@@ -270,6 +309,14 @@ export type SystemStatus = {
 
 export const getSystemStatus = () => api<SystemStatus>("/api/system/status");
 
+/** Включить/выключить ИИ-агента очереди (T365): выключенный не берёт новые задачи */
+export const setAgentEnabled = (name: string, enabled: boolean) =>
+  api<Record<string, unknown>>(`/api/agents/${name}/enabled`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+
 export const sendTaskFeedback = (
   id: string,
   score: number,
@@ -286,9 +333,6 @@ export const sendTaskFeedback = (
 
 export type ProviderSettings = {
   has_key: boolean;
-  /** GigaChat: клиентские OAuth-креды заданы (сами значения не отдаются) */
-  has_client_id: boolean;
-  has_client_secret: boolean;
   base_url: string;
   model: string;
 };
@@ -298,8 +342,6 @@ export type LlmSavePayload = {
   api_key?: string;
   base_url?: string;
   model?: string;
-  client_id?: string;
-  client_secret?: string;
 };
 
 export type RoleView = {
@@ -333,7 +375,6 @@ export type Settings = {
   };
   exec: { enabled: boolean; max_timeout_s: number; max_bytes: number };
   bridge_tools: string[];
-  omniroute: { alive: boolean };
   integrations: { name: string; status: string }[];
   /** MCP-серверы с галочками вкл/выкл; отсутствует до рестарта (новый бэкенд) */
   mcp?: McpSettings;
@@ -425,6 +466,7 @@ export type BridgeExecResult = {
   stderr?: string;
   ok?: boolean;
   error?: string;
+  timed_out?: boolean;
 };
 
 /** Выполнить shell-команду через /api/bridge/exec (cwd — корень assistant). */
@@ -491,3 +533,59 @@ export const sendEmail = (id: string, p: { to: string; subject: string; body: st
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(p),
   });
+
+// --- Озвучивание результатов (T348): живой нейроголос edge-tts ---------
+// Синтез идёт на машине сервера: bridge exec собирает текст из hex и
+// запускает edge-tts, mp3 кладётся в state/inbox и проигрывывается
+// браузером как обычный <audio> — пауза и стоп работают нативно.
+
+const TTS_TEXT_LIMIT = 15000;
+
+/** Текст в hex: сервер собирает его обратно через xxd -r -p. */
+function textToHex(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+/** Синтез речи нейроголосом: возвращает имя mp3 в state/inbox. */
+export const synthesizeSpeech = async (text: string, voice: string): Promise<string> => {
+  const safeVoice = /^[A-Za-z0-9-]+$/.test(voice) ? voice : "ru-RU-DmitryNeural";
+  const clipped = text.length > TTS_TEXT_LIMIT ? text.slice(0, TTS_TEXT_LIMIT) : text;
+  const bytes = new TextEncoder().encode(clipped);
+  let hash = 5381;
+  for (let i = 0; i < bytes.length; i += 1) {
+    hash = ((hash * 33) ^ bytes[i]) >>> 0;
+  }
+  const id = safeVoice + "-" + hash.toString(16) + "-" + bytes.length.toString(16);
+  const file = "tts-" + id + ".mp3";
+  const reqFile = "state/runtime/tts-req-" + id + ".txt";
+  const cmd = [
+    "printf %s " + textToHex(clipped) + " | xxd -r -p > " + reqFile,
+    "state/runtime/tts-venv/bin/edge-tts --voice " + safeVoice + " --file " + reqFile
+      + " --write-media state/inbox/" + file,
+    "rm -f " + reqFile,
+  ].join(" && ");
+  // edge-tts периодически отвечает NoAudioReceived (троттлинг Microsoft) —
+  // без повтора каждая такая фраза сбрасывала озвучку на роботизированный
+  // запасной голос браузера. Пробуем ещё дважды с паузой.
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1500 + attempt * 1000));
+    }
+    const result = await api<BridgeExecResult>("/api/bridge/exec", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd, timeout_s: 240 }),
+    });
+    if (result.exit_code === 0 && !result.timed_out) return file;
+    lastError = new Error(
+      (result.stderr || result.stdout || "edge-tts failed").slice(0, 200),
+    );
+  }
+  throw lastError ?? new Error("edge-tts failed");
+};

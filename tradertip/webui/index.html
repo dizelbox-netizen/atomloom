@@ -530,8 +530,33 @@ function renderPositions(){
       `<td class="text-end"><button class="btn btn-danger btn-sm qsell" data-ticker="${p.ticker}" data-qty="${p.qty}"
           title="Снять текущие заявки по ${p.ticker} и продать по лучшей цене (мгновенный выход)">Продать быстро</button></td>`;
     tb.appendChild(tr);
+    // Кто и по какой стратегии купил (маленьким текстом под строкой); несколько входов — несколько источников.
+    const buyers=(portfolio.buyers||{})[p.ticker];
+    if(buyers && buyers.length){
+      const parts=buyers.map(b=>{
+        let s=`<b>${esc(b.who)}</b>`;
+        if(b.strat) s+=` · ${esc(b.strat)}`;
+        if(b.qty) s+=` (${b.qty} шт)`;
+        const t=fmtWhen(b.at);
+        if(t) s+=` <span class="text-secondary">${t}</span>`;
+        return s;
+      });
+      const sub=document.createElement("tr");
+      sub.className="pos-buyers";
+      sub.innerHTML=`<td colspan="9"><i class="bi bi-person-check me-1"></i>Купили: ${parts.join("; ")}</td>`;
+      tb.appendChild(sub);
+    }
   }
   $("#invested").textContent = invested? fmtMoney(invested)+" ₽" : "—";
+}
+
+// fmtWhen — «ДД.ММ ЧЧ:ММ» из RFC3339 (время входа в позицию).
+function fmtWhen(iso){
+  if(!iso) return "";
+  const d=new Date(iso);
+  if(isNaN(d)) return "";
+  const p=n=>String(n).padStart(2,"0");
+  return `${p(d.getDate())}.${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /* ---------- формы ---------- */

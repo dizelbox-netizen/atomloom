@@ -105,49 +105,52 @@ def audit_rows(limit: int = 200) -> list[dict]:
         return []
 
 
-def _ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
-        pass
+def _resolved_ips(host: str) -> set[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve every address. A hostname with one public and one private
+    answer is private for policy purposes; checking only the first answer lets
+    DNS answer ordering hide a private destination."""
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
-        if not infos:
-            return None
-        return ipaddress.ip_address(infos[0][4][0])
-    except (socket.gaierror, OSError, ValueError):
-        return None
+        return {ipaddress.ip_address(info[4][0]) for info in infos}
+    except (socket.gaierror, OSError, ValueError) as e:
+        raise ValueError("hostname could not be resolved safely") from e
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return ip.is_global and not (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+        or ip.is_multicast or ip.is_unspecified)
 
 
 def assert_fetch_allowed(url: str) -> None:
-    """Блокирует metadata/private-адреса, если приватная сеть не разрешена."""
-    if getattr(config, "BRIDGE_FETCH_ALLOW_PRIVATE", False):
-        return
+    """Reject local or non-public destinations before every HTTP request."""
     u = urlsplit(url)
     if u.scheme not in ("http", "https"):
         raise ValueError("only http/https is allowed")
     host = (u.hostname or "").lower()
     if not host:
         raise ValueError("URL has no host")
+    if u.username is not None or u.password is not None:
+        raise ValueError("URL credentials are not allowed")
+    try:
+        _ = u.port
+    except ValueError as e:
+        raise ValueError("invalid URL port") from e
     if host == "metadata.google.internal" or host.endswith(".internal"):
         raise ValueError("internal metadata host is blocked")
+    if getattr(config, "BRIDGE_FETCH_ALLOW_PRIVATE", False):
+        return
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
-    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local
-                           or ip.is_reserved or ip.is_multicast
-                           or ip.is_unspecified):
-            raise ValueError("private network access is blocked")
-    if ip is None:
-        if not getattr(config, "BRIDGE_FETCH_DNS_PRIVATE_CHECK", False):
+    addresses = {ip} if ip is not None else None
+    if addresses is None:
+        if not getattr(config, "BRIDGE_FETCH_DNS_PRIVATE_CHECK", True):
             return
-        ip = _ip(host)
-        if ip is None:
-            return
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved \
-                or ip.is_multicast or ip.is_unspecified:
-            raise ValueError("private network access is blocked")
+        addresses = _resolved_ips(host)
+    if not addresses or any(not _is_public_ip(address) for address in addresses):
+        raise ValueError("private or non-public network access is blocked")
 
 
 def safe_request(method: str, url: str, **kwargs) -> httpx.Response:

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { addNote, createSkill, createTask, runTask, uploadFiles } from "../api";
-import type { TaskStatus } from "../types";
+import type { TaskRunner, TaskStatus } from "../types";
 import { useSpeech } from "../hooks/useSpeech";
 
 function ModeChip({
@@ -74,6 +74,7 @@ export default function Composer({
   // опытом; включаемость (enabled) и тип запуска — вручную или по расписанию
   // (свободный формат, валидирует ИИ-агент) с опциональной длительностью.
   const [skillMode, setSkillMode] = useState(false);
+  const [taskRunner, setTaskRunner] = useState<TaskRunner>("any");
   const [skillName, setSkillName] = useState("");
   const [skillEnabled, setSkillEnabled] = useState(true);
   const [runMode, setRunMode] = useState<"manual" | "schedule">("manual");
@@ -181,6 +182,7 @@ export default function Composer({
         const sk = await createSkill({
           name: skillName.trim() || undefined,
           text: text.trim(),
+          runner: taskRunner,
           enabled: skillEnabled,
           run_mode: runMode,
           schedule_text:
@@ -195,6 +197,7 @@ export default function Composer({
         setText("");
         setFiles([]);
         setSkillMode(false);
+        setTaskRunner("any");
         setSkillName("");
         setRunMode("manual");
         setSkillEnabled(true);
@@ -212,6 +215,7 @@ export default function Composer({
         attachments: rels,
         source: "web",
         email_result: emailResult || undefined,
+        runner: taskRunner,
       });
       if (task.duplicate_of) {
         setError(`Это уже есть в задаче ${task.duplicate_of} — не дублирую.`);
@@ -229,6 +233,7 @@ export default function Composer({
       setText("");
       setFiles([]);
       setSkillMode(false);
+      setTaskRunner("any");
       setSkillName("");
       setRunMode("manual");
       setSkillEnabled(true);
@@ -375,6 +380,20 @@ export default function Composer({
           >
             🧩 Навык
           </ModeChip>
+          <label className="flex items-center gap-1.5 text-xs text-muted">
+            <span>Кто может взять:</span>
+            <select
+              value={taskRunner}
+              onChange={(e) => setTaskRunner(e.target.value as TaskRunner)}
+              className="px-2 py-1 rounded-md bg-panel-2 border border-edge text-xs text-text outline-none focus:border-accent"
+              title="Ограничить, какие агенты могут взять задачу из очереди"
+            >
+              <option value="any">Любой</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="opencode">OpenCode</option>
+            </select>
+          </label>
           <label
             className={`flex items-center gap-1 text-xs cursor-pointer ${emailResult ? "text-accent-2" : "text-muted"}`}
             title="После завершения задачи отправить полный результат (со всеми файлами) письмом на аккаунты с галочкой «отправлять»"

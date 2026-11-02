@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from server import config, leases, scoring, store
+from server import agents, config, leases, scoring, store
 
 _LOCK = threading.RLock()
 _AGENT_CAPS = {
@@ -161,30 +161,37 @@ def status(open_tasks_count: int | None = None) -> dict:
     if open_tasks_count is None:
         from server import queue_service
         open_tasks_count = len(queue_service.open_tasks())
-    agents: dict[str, dict] = {}
+    rows: dict[str, dict] = {}
     active = active_by_base()
     alive = alive_slots()
     for a in known_agents():
+        enabled = agents.is_enabled(a)
         desired = desired_replicas(open_tasks_count, active[a]) \
             if config.AGENT_AUTOSCALE_ENABLED else 1
-        agents[a] = {
+        # выключенный владельцем агент не масштабируется и не поднимается
+        # супервизором/autoscale (T365); живой цикл сам прекращает брать задачи
+        desired = desired if enabled else 0
+        rows[a] = {
+            "enabled": enabled,
             "active": active[a],
             "alive_slots": alive[a],
             "desired_slots": list(range(desired)),
             "caps": sorted(caps_for(a)),
-            "load": active[a] / max(1, desired),
+            "load": active[a] / max(1, desired) if enabled else 0.0,
         }
     return {
         "enabled": bool(config.ORCHESTRATOR_ENABLED),
         "autoscale": bool(config.AGENT_AUTOSCALE_ENABLED),
         "open_tasks": open_tasks_count,
-        "agents": agents,
+        "agents": rows,
     }
 
 
 def _start_slot(base: str, slot: int, script: Path) -> bool:
     if base_agent(base) not in known_agents() or not shutil.which(_agent_cli(base)):
         return False
+    if not agents.is_enabled(base):
+        return False  # агент выключен владельцем (T365)
     aid = agent_id(base, slot)
     if slot_alive(aid):
         return True

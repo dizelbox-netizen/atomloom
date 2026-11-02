@@ -4,9 +4,6 @@ import os
 import subprocess
 import time
 
-os.environ.setdefault("SCREENAGENT_VLM_PROVIDER", "yandex")
-os.environ.setdefault("SCREENAGENT_TEXT_MODEL", "GigaChat-2-Pro")
-
 import axtree
 import agent
 import sg

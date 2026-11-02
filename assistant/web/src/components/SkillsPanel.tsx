@@ -4,6 +4,7 @@ import {
   getSkill,
   listSkills,
   patchSkill,
+  previewSkill,
   renameSkill,
   runSkill,
   stopTask,
@@ -36,9 +37,20 @@ export default function SkillsPanel({
     until: string;
     update_interval_min: string;
     email_result: boolean;
+    runner: string;
+    inputs_json: string;
+    success_criteria_text: string;
+    max_concurrent: string;
+    misfire_policy: "skip" | "queue";
   } | null>(null);
   const [savingSkill, setSavingSkill] = useState(false);
   const [skillMsg, setSkillMsg] = useState<string | null>(null);
+  const [runInputs, setRunInputs] = useState("{}");
+  const [previewText, setPreviewText] = useState("");
+  // архив выключенных навыков: из активного списка скрыт (T048), но виден
+  // отдельной свёрнутой секцией — иначе навык с enabled=false «пропадал»
+  // и его нельзя было найти и вернуть (вопрос владельца 01.11, T355)
+  const [showArchive, setShowArchive] = useState(false);
 
   useEffect(() => {
     let closed = false;
@@ -84,7 +96,16 @@ export default function SkillsPanel({
             ? String(s.update_interval_min)
             : "",
           email_result: s.email_result === true,
+          runner: ["claude", "codex", "opencode"].includes(s.runner || "")
+            ? (s.runner as string)
+            : "any",
+          inputs_json: JSON.stringify(s.inputs || [], null, 2),
+          success_criteria_text: (s.success_criteria || []).join("\n"),
+          max_concurrent: String(s.max_concurrent || 1),
+          misfire_policy: s.misfire_policy === "queue" ? "queue" : "skip",
         });
+        setRunInputs("{}");
+        setPreviewText("");
       })
       .catch(() => {
         setSel(null);
@@ -117,6 +138,16 @@ export default function SkillsPanel({
             ? Number(f.update_interval_min)
             : 0,
         email_result: f.email_result,
+        // кто может выполнять навык (T352): любой | claude | codex | opencode;
+        // наследуется каждым экземпляром задачи при запуске
+        runner: f.runner === "any" ? "" : f.runner,
+        inputs: JSON.parse(f.inputs_json || "[]"),
+        success_criteria: f.success_criteria_text
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean),
+        max_concurrent: Number(f.max_concurrent || 1),
+        misfire_policy: f.misfire_policy,
       });
       setSel(sk);
       setSkillForm({
@@ -131,6 +162,13 @@ export default function SkillsPanel({
           ? String(sk.update_interval_min)
           : "",
         email_result: sk.email_result === true,
+        runner: ["claude", "codex", "opencode"].includes(sk.runner || "")
+          ? (sk.runner as string)
+          : "any",
+        inputs_json: JSON.stringify(sk.inputs || [], null, 2),
+        success_criteria_text: (sk.success_criteria || []).join("\n"),
+        max_concurrent: String(sk.max_concurrent || 1),
+        misfire_policy: sk.misfire_policy === "queue" ? "queue" : "skip",
       });
       setSkillMsg(renamed ? "✓ Сохранено (навык переименован)" : "✓ Сохранено");
       // обновляем список слева (имя/архив могли измениться)
@@ -147,15 +185,45 @@ export default function SkillsPanel({
   const launchSkill = async (name: string) => {
     setSkillMsg(null);
     try {
-      await runSkill(name);
+      await runSkill(name, JSON.parse(runInputs || "{}"));
       setSkillMsg("✓ Экземпляр задачи создан");
     } catch (e) {
       setSkillMsg("✖ " + String((e as Error)?.message || e));
     }
   };
 
+  const previewLaunch = async (name: string) => {
+    setSkillMsg(null);
+    try {
+      const result = await previewSkill(name, JSON.parse(runInputs || "{}"));
+      setPreviewText(result.text);
+    } catch (e) {
+      setPreviewText("");
+      setSkillMsg("✖ " + String((e as Error)?.message || e));
+    }
+  };
+
   // Активные навыки показываем, архивный список скрыт по просьбе владельца (T048).
+  // Выключенные (enabled=false) навыки НЕ удаляются: каталог
+  // state/skills/<имя>/ остаётся на месте, навык просто уходит в архив.
   const activeSkills = skills.filter((s) => s.enabled !== false);
+  const archivedSkills = skills.filter((s) => s.enabled === false);
+
+  // вернуть навык из архива (enabled=true) прямо из списка, без карточки
+  const restoreSkill = async (name: string) => {
+    setSavingSkill(true);
+    setSkillMsg(null);
+    try {
+      await patchSkill(name, { enabled: true });
+      const ls = await listSkills();
+      setSkills(ls);
+      setSkillMsg("✓ Восстановлен из архива: " + name);
+    } catch (e) {
+      setSkillMsg("✖ " + String((e as Error)?.message || e));
+    } finally {
+      setSavingSkill(false);
+    }
+  };
 
   return createPortal(
     <div
@@ -174,8 +242,8 @@ export default function SkillsPanel({
               🧩 Типизированные задачи (навыки)
             </h3>
             <div className="text-xs text-muted">
-              {activeSkills.length} активн. · шаблон задачи + настройки запуска +
-              накопленный опыт
+              {activeSkills.length} активн. · {archivedSkills.length} в архиве ·
+              шаблон задачи + настройки запуска + накопленный опыт
             </div>
           </div>
           <button
@@ -211,11 +279,52 @@ export default function SkillsPanel({
                     последний: {s.last}
                   </span>
                 )}
+                {s.runner && s.runner !== "any" && (
+                  <span className="text-xs text-accent-2 block">
+                    только {s.runner}
+                  </span>
+                )}
               </button>
             ))}
             {activeSkills.length === 0 && (
               <div className="text-xs text-muted px-2">
                 Нет типизированных задач — создайте через «🧩 Навык»
+              </div>
+            )}
+
+            {/* Архив (T355): выключенные навыки не удаляются — видны здесь */}
+            {archivedSkills.length > 0 && (
+              <div className="pt-2">
+                <button
+                  onClick={() => setShowArchive((v) => !v)}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg border border-edge text-xs text-muted hover:text-text hover:border-accent-2/40"
+                  title="Выключенные навыки (enabled=false): не удалены, просто скрыты из активного списка"
+                >
+                  {showArchive ? "▾" : "▸"} 🗄 Архив · {archivedSkills.length}
+                </button>
+                {showArchive &&
+                  archivedSkills.map((s) => (
+                    <div
+                      key={s.name}
+                      className="mt-1 flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-edge bg-surface/30"
+                    >
+                      <button
+                        onClick={() => openSkillDoc(s.name)}
+                        className="flex-1 min-w-0 text-left text-xs text-muted hover:text-text truncate"
+                        title="Открыть карточку архивного навыка"
+                      >
+                        🗄 {s.name}
+                      </button>
+                      <button
+                        onClick={() => restoreSkill(s.name)}
+                        disabled={savingSkill}
+                        className="shrink-0 px-1.5 py-0.5 rounded-md border border-edge text-xs text-muted hover:border-accent-2/40 hover:text-text disabled:opacity-40"
+                        title="Вернуть навык в активные (enabled=true)"
+                      >
+                        ↩
+                      </button>
+                    </div>
+                  ))}
               </div>
             )}
           </div>
@@ -274,6 +383,31 @@ export default function SkillsPanel({
                       className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text outline-none focus:border-accent"
                     />
                   </label>
+                  <label className="block">
+                    <span className="text-muted">Схема входных параметров (JSON)</span>
+                    <textarea
+                      rows={5}
+                      spellCheck={false}
+                      value={skillForm.inputs_json}
+                      onChange={(e) =>
+                        setSkillForm({ ...skillForm, inputs_json: e.target.value })
+                      }
+                      placeholder={'[{"name":"date","type":"string","required":true}]'}
+                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 font-mono text-text"
+                    />
+                    <span className="text-muted">Типы: string, number, integer, boolean.</span>
+                  </label>
+                  <label className="block">
+                    <span className="text-muted">Критерии готовности (по одному на строку)</span>
+                    <textarea
+                      rows={3}
+                      value={skillForm.success_criteria_text}
+                      onChange={(e) =>
+                        setSkillForm({ ...skillForm, success_criteria_text: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
+                    />
+                  </label>
                   <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
@@ -299,6 +433,22 @@ export default function SkillsPanel({
                       }
                     />
                     Результат на e-mail (после выполнения задачи письмом)
+                  </label>
+                  <label className="block">
+                    <span className="text-muted">Кто может выполнять</span>
+                    <select
+                      value={skillForm.runner}
+                      onChange={(e) =>
+                        setSkillForm({ ...skillForm, runner: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text outline-none focus:border-accent"
+                      title="Исполнитель, который может брать экземпляры навыка из очереди; наследуется каждым запуском"
+                    >
+                      <option value="any">Любой агент</option>
+                      <option value="claude">Claude</option>
+                      <option value="codex">Codex</option>
+                      <option value="opencode">OpenCode</option>
+                    </select>
                   </label>
                   <label className="block">
                     <span className="text-muted">Режим запуска</span>
@@ -335,6 +485,34 @@ export default function SkillsPanel({
                       />
                     </label>
                   )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="text-muted">Максимум параллельных запусков</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={skillForm.max_concurrent}
+                        onChange={(e) =>
+                          setSkillForm({ ...skillForm, max_concurrent: e.target.value })
+                        }
+                        className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-muted">Пропущенный запуск</span>
+                      <select
+                        value={skillForm.misfire_policy}
+                        onChange={(e) =>
+                          setSkillForm({ ...skillForm, misfire_policy: e.target.value as "skip" | "queue" })
+                        }
+                        className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
+                      >
+                        <option value="skip">Пропустить при занятом слоте</option>
+                        <option value="queue">Добавить в очередь</option>
+                      </select>
+                    </label>
+                  </div>
                   {skillForm.run_mode === "schedule" && (
                     <label className="block">
                       <span className="text-muted">
@@ -387,6 +565,22 @@ export default function SkillsPanel({
                       className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 text-text"
                     />
                   </label>
+                  <label className="block">
+                    <span className="text-muted">Параметры текущего запуска (JSON)</span>
+                    <textarea
+                      rows={3}
+                      spellCheck={false}
+                      value={runInputs}
+                      onChange={(e) => setRunInputs(e.target.value)}
+                      placeholder="{}"
+                      className="mt-1 w-full rounded-md border border-edge bg-panel px-2 py-1 font-mono text-text"
+                    />
+                  </label>
+                  {previewText && (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-edge bg-panel p-2 text-xs">
+                      {previewText}
+                    </pre>
+                  )}
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => saveSkill(sel.name)}
@@ -394,6 +588,13 @@ export default function SkillsPanel({
                       className="px-2.5 py-1 rounded-md bg-accent text-white text-xs font-medium hover:bg-accent-2 disabled:opacity-40"
                     >
                       {savingSkill ? "…" : "Сохранить"}
+                    </button>
+                    <button
+                      onClick={() => previewLaunch(sel.name)}
+                      disabled={savingSkill || sel.enabled === false}
+                      className="px-2.5 py-1 rounded-md border border-edge text-xs font-medium hover:border-accent-2/40 hover:text-text disabled:opacity-40"
+                    >
+                      Предпросмотр
                     </button>
                     <button
                       onClick={() => launchSkill(sel.name)}
