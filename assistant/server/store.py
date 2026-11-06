@@ -630,8 +630,13 @@ def _parse_notes(body: str) -> list[str]:
         return []
     _, rest = body.split(NOTES_MARKER, 1)
     out: list[str] = []
+    # Служебные строки прогона (архивный лог: 🔧 шаг, 💭 мысль, 📚 recall,
+    # ▶/✔/⏱/✖ статусы) не могут быть уточнением или его продолжением —
+    # раньше строка без маркера приклеивалась к последнему уточнению, и весь
+    # трейс становился частью результата в чате (T488).
+    trace_prefixes = ("🔧", "💭", "📚", "✔ ", "▶ ", "⏱ ", "✖ ")
     for raw in rest.splitlines():
-        if raw.startswith("## "):
+        if raw.startswith("## ") or (raw and raw.startswith(trace_prefixes)):
             break
         if raw.startswith("- "):
             out.append(raw[2:].strip())
@@ -756,9 +761,14 @@ def _parse_plan(body: str) -> list[dict]:
       - [x] выполненный пункт
       - [ ] вложенный пункт (отступ 2 пробела на каждый уровень)
     Возвращает список узлов {text, done, children: [...]}."""
-    if PLAN_MARKER not in body:
+    # Маркер ищем ТОЛЬКО в начале строки (^## План$): inline-упоминание
+    # «## План - [x]…» внутри описания задачи (T481/T489) затеняло настоящую
+    # секцию — split по первому вхождению схлопывал план в один пункт.
+    # _strip_plan якорит \n## План\n — разбор и вырезка должны совпадать.
+    m = re.search(r"^## План\s*$", body, flags=re.M)
+    if not m:
         return []
-    _, rest = body.split(PLAN_MARKER, 1)
+    rest = body[m.end():]
     entries: list[tuple[int, str, bool]] = []
     for raw in rest.splitlines():
         if raw.startswith("## "):
@@ -2173,11 +2183,19 @@ def merge_log(task_id: str) -> None:
         if content:
             tpath = _task_path(task_id)
             text = tpath.read_text(encoding="utf-8")
-            journal_marker = "\n## Журнал\n\n"
+            journal_marker = "\n## Журнал\n"
+            # T488: лог вставляется ВНУТРЬ секции «## Журнал» (в её конец,
+            # перед следующей секцией), а не слепо в конец файла. Раньше
+            # append-в-конец приклеивал весь трейс прогона (🔧/💭/📚/▶) к
+            # секции «## Уточнения», если та шла последней, — и трейс
+            # становился частью уточнения-результата в чате задачи.
             if journal_marker in text:
-                text += "\n" + content + "\n"
+                start = text.index(journal_marker) + len(journal_marker)
+                nxt = re.search(r"\n## ", text[start:])
+                end = start + (nxt.start() if nxt else len(text[start:]))
+                text = text[:end] + "\n" + content + "\n" + text[end:]
             else:
-                text += journal_marker + content + "\n"
+                text += journal_marker + "\n" + content + "\n"
             atomic_write_text(tpath, text)
         p.unlink(missing_ok=True)
 

@@ -21,6 +21,26 @@ def _prep(tmp_path, monkeypatch):
     return main
 
 
+def test_parse_plan_ignores_inline_marker_in_description(tmp_path, monkeypatch):
+    """T489: inline-«## План - [x]…» внутри описания задачи (одной строкой,
+    как пишет владелец с веба) не должен затенять настоящую секцию плана —
+    маркер распознаётся только в начале строки."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(allow_duplicate=True, text=(
+        "Составить таблицу. ## План - [x] пункт из описания - [x] ещё пункт"))
+    store.set_plan(t["id"], [
+        {"text": "этап 1", "done": True},
+        {"text": "этап 2"},
+    ])
+    p = store.read_task(t["id"])
+    plan_items = p.get("plan") or []
+    texts = [n["text"] for n in plan_items]
+    # план не схлопнулся в один пункт и не вобрал текст описания
+    assert "Этап 1" in texts and "Этап 2" in texts
+    assert len(texts) == 3  # этап 1, этап 2 + блок проверки
+    assert not any("пункт из описания" in x for x in texts)
+
+
 def test_set_and_parse_plan_roundtrip(tmp_path, monkeypatch):
     main = _prep(tmp_path, monkeypatch)
     with TestClient(main.app) as c:

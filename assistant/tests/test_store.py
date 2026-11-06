@@ -76,6 +76,40 @@ def test_update_task_and_merge_log(tmp_path, monkeypatch):
     assert "шаг 1" in merged
 
 
+def test_merge_log_stays_inside_journal_section(tmp_path, monkeypatch):
+    """T488: архивный лог дописывается в секцию «## Журнал», а не в конец
+    файла — иначе при «Уточнения» последней секцией трейс приклеивался к
+    уточнению-результату и показывался в чате как часть заметки агента."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="задача")
+    store.append_note(t["id"], "уточнение владельца")
+    store.append_log(t["id"], "🔧 Bash: curl -s http://127.0.0.1:8700/api/health")
+    store.merge_log(t["id"])
+    raw = store._task_path(t["id"]).read_text(encoding="utf-8")
+    # лог — внутри секции «## Журнал»; трейс не прирос к уточнению
+    assert raw.index("🔧 Bash:") > raw.index("## Журнал")
+    notes = store._parse_notes(raw)
+    assert len(notes) == 1 and "🔧" not in notes[0]
+
+
+def test_parse_notes_stops_on_trace_tail(tmp_path, monkeypatch):
+    """T488: служебные строки прогона в хвосте файла не станут продолжением
+    уточнения (защита от уже склеенных старых файлов)."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="задача")
+    store.append_note(t["id"], "отчёт агента: всё готово")
+    p = store._task_path(t["id"])
+    raw = p.read_text(encoding="utf-8")
+    # симулируем старую багу merge_log: трейс приклеен в конец файла
+    raw += "\n▶ Задачу взял агент «claude»\n📚 Авто-recall знаний: х\n🔧 Bash: curl -s http://x\n💭 думаю\n"
+    p.write_text(raw, encoding="utf-8")
+    meta, body = store._parse_frontmatter(raw)
+    notes = store._parse_notes(body)
+    assert len(notes) == 1
+    assert "🔧" not in notes[0] and "▶" not in notes[0]
+    assert "отчёт агента: всё готово" in notes[0]
+
+
 def test_create_task_blank_text(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
     with pytest.raises(ValueError):

@@ -164,6 +164,13 @@ def aggregate(parent_id: str) -> bool:
     all_done = all(st == "done" for _, st, _ in cards)
     store.update_task(parent_id, status="done" if all_done else "blocked",
                       result=result)
+    # Итоговый ответ обязан быть виден в чате основной задачи (T489): свод
+    # только в result родителя владелец в чате не видит. Публикуем как
+    # заметку агента — она не возобновляет задачу и не считается уточнением.
+    try:
+        store.append_note(parent_id, "[агент] " + result)
+    except Exception:
+        pass
     return True
 
 

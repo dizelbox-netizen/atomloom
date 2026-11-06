@@ -120,14 +120,6 @@ def begin_parallelize(task_id: str) -> None:
                               "составляю флоу этапов…")
 
 
-def _fallback_parallel(task: dict) -> list[str] | None:
-    """Без LLM: текстовое разбиение на параллельные части."""
-    parts = plan.decompose_text(task.get("text") or "")
-    if len(parts) < 2:
-        return None
-    return plan.create_subtasks(task, parts)
-
-
 # --- Фолбэк без LLM: разбиение по явному перечислению (уточнение T479) -------
 # Кейс T480: советник не настроен, текст — один абзац с перечислением
 # «в городах: Москва, Киров, Адлер» — decompose_text (режет по абзацам) такое
@@ -284,18 +276,16 @@ def parallelize_task(task_id: str) -> dict:
                                  % (len(ids), n_par))
             except (KeyError, ValueError):
                 ids = []
-    if not defn:
-        # фолбэк 2: разбиение по абзацам (план не строится — части без deps)
-        ids = _fallback_parallel(task) or []
-        source = "paragraph"
     if not ids:
-        # распараллелить не удалось — возвращаем в очередь одиночкой
+        # распараллелить не удалось — возвращаем в очередь одиночкой.
+        # Фолбэк «резать текст по абзацам» убран (T496): на большом вставленном
+        # документе он создавал подзадачи-куски без смысла («фейковые задачи»).
+        # Без советника параллелим только по явному перечислению/списку выше.
         store.update_task(task_id, status="open", assignee="")
         store.append_log(task_id,
                          "⚠ Распараллеливание не удалось: советник не "
                          "доступен, в тексте нет явного перечисления/"
-                         "списка и текст слишком короткий для разбивки "
-                         "по абзацам — задача остаётся одиночной")
+                         "списка — задача остаётся одиночной")
         return {"ok": False, "reason": "no_llm_and_no_split"}
     if source == "llm":
         store.append_log(task_id, "🧩 Флоу создан: %d этапов (%s)"

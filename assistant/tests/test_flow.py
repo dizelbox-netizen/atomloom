@@ -128,7 +128,10 @@ def test_parallelize_creates_stages_and_plan(_prep, monkeypatch):
     assert out["stages"][2] not in open_ids  # ждёт первых двух
 
 
-def test_parallelize_fallback_without_llm(_prep, monkeypatch):
+def test_parallelize_no_paragraph_split_without_llm(_prep, monkeypatch):
+    # T496: фолбэк «резать по абзацам» убран — большой вставленный документ
+    # без советника и без явного перечисления НЕ нарезается на фейковые
+    # подзадачи, а честно возвращается в очередь одиночкой.
     def boom(model, messages, **kw):
         raise ValueError("нет LLM")
     monkeypatch.setattr(flow.llm, "chat_with_fallback", boom)
@@ -136,13 +139,10 @@ def test_parallelize_fallback_without_llm(_prep, monkeypatch):
     t = store.create_task(text=text, allow_duplicate=True)
     flow.begin_parallelize(t["id"])
     out = flow.parallelize_task(t["id"])
-    assert out["ok"] is True
+    assert out["ok"] is False
     parent = store.read_task(t["id"])
-    assert len(parent["children"]) >= 2
-    # фолбэк-этапы параллельны (без stage_deps)
-    for cid in parent["children"]:
-        c = store.read_task(cid)
-        assert c.get("parent") == t["id"]
+    assert not parent.get("children")
+    assert parent["status"] == "open" and not parent["assignee"]
 
 
 def test_parallelize_no_split_returns_task_to_queue(_prep, monkeypatch):

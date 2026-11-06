@@ -128,6 +128,22 @@ def test_aggregate_collects_when_all_done(_prep):
     assert "### Часть 2" in p["result"] and "р2" in p["result"]
 
 
+def test_aggregate_publishes_result_to_parent_chat(_prep):
+    """T489: итоговый ответ по задаче должен быть В ЧАТЕ основной задачи,
+    а не только в поле result — владелец читает чат."""
+    parent = store.create_task(text="большой запрос", allow_duplicate=True)
+    c1 = _child(_prep, parent, "часть 1", result="р1", part_index=1)
+    c2 = _child(_prep, parent, "часть 2", result="р2", part_index=2)
+    store.update_task(parent["id"], children=[c1, c2])
+    assert plan.aggregate(parent["id"]) is True
+    p = store.read_task(parent["id"])
+    notes = p.get("notes") or []
+    assert notes, "в чате родителя нет итогового ответа"
+    assert "р1" in notes[-1] and "р2" in notes[-1]
+    # заметка агента не возобновляет задачу
+    assert p["status"] == "done"
+
+
 def test_aggregate_waits_for_unfinished(_prep):
     parent = store.create_task(text="большой запрос", allow_duplicate=True)
     c1 = _child(_prep, parent, "часть 1", part_index=1)
