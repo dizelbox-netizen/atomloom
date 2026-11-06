@@ -7,9 +7,23 @@ import SettingsPanel from "./components/SettingsPanel";
 import DiagnosticsPanel from "./components/DiagnosticsPanel";
 import KnowledgeWindow from "./components/KnowledgeWindow";
 import SkillsPanel from "./components/SkillsPanel";
+import SearchPage from "./components/SearchPage";
+import DocsPage from "./components/DocsPage";
 import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import PhotoLightbox from "./components/Lightbox";
 import { useLiveTasks } from "./hooks/useLiveTasks";
+
+/** Разделы, открываемые ПОЛНЫМИ СТРАНИЦАМИ (T407v4, уточнение владельца
+ *  16:38: «настройки — не всплывающее окно, а полностью страница на всю
+ *  площадь браузера», «поиск — как в Google»). Раньше это были модальные
+ *  окна-оверлеи поверх списка задач. */
+export type PageId =
+  | "settings"
+  | "diagnostics"
+  | "knowledge"
+  | "skills"
+  | "search"
+  | "docs";
 
 /** Ключи localStorage для ширины/свёрнутости колонки «список задач» (T036). */
 const BOARD_W_KEY = "assistant.boardWidth";
@@ -31,15 +45,63 @@ function loadBoardWidth(): number {
 export default function App() {
   const tasks = useLiveTasks();
   const [selected, setSelected] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
-  const [showDiagnostics, setShowDiagnostics] = useState(false);
-  // Окно «Знания обо мне» открывается отдельной кнопкой (T036), как
-  // «Подключения»/«Диагностика» — блок из сайдбара убран.
-  const [showKnowledge, setShowKnowledge] = useState(false);
-  // Окно «Типизированные задачи (навыки)» — отдельная вложенная страница,
-  // по аналогии с «Знания»/«Диагностика»/«Подключения».
-  const [showSkills, setShowSkills] = useState(false);
+  // Активная страница-раздел (null = обычный вид: список задач + чат задачи)
+  const [page, setPage] = useState<PageId | null>(null);
+  // Начальный запрос страницы поиска (?q=; сам поиск открывается пунктом меню)
+  const [searchSeed, setSearchSeed] = useState("");
   useTaskNotifications(tasks);
+
+  const closePage = useCallback(() => setPage(null), []);
+  // Хит-задача на странице поиска: открыть задачу, страницу закрыть
+  const openTaskFromSearch = useCallback((id: string) => {
+    setSelected(id);
+    setPage(null);
+  }, []);
+
+  // Глубокие ссылки (T407): ?page=… и старый ?window=… открывают раздел
+  // сразу после загрузки; ?q=<запрос> — страницу поиска с префильтром.
+  useEffect(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const w = sp.get("page") ?? sp.get("window");
+    if (
+      w === "settings" ||
+      w === "diagnostics" ||
+      w === "knowledge" ||
+      w === "skills" ||
+      w === "search" ||
+      w === "docs"
+    ) {
+      setPage(w);
+    }
+    const q = sp.get("q");
+    if (q) {
+      setSearchSeed(q);
+      setPage("search");
+    }
+  }, []);
+
+  // Cmd/Ctrl+K — открыть поиск (keyboard-first, T407 §18)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchSeed("");
+        setPage("search");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ?task=<id> открывает задачу, как только она подгружена
+  const [pendingTask] = useState(
+    () => new URLSearchParams(window.location.search).get("task"),
+  );
+  useEffect(() => {
+    if (pendingTask && tasks.some((t) => t.id === pendingTask)) {
+      setSelected(pendingTask);
+    }
+  }, [pendingTask, tasks]);
 
   // --- колонка «список задач»: ширина и свёрнутость (запоминаются, T036) ---
   const [boardW, setBoardW] = useState(loadBoardWidth);
@@ -83,68 +145,41 @@ export default function App() {
   // при постановке новой задачи она автоматически открывается как выбранная
   const onCreated = useCallback((id: string) => setSelected(id), []);
 
-  // Свёрнут ли левый сайдбар контекста (состояние хранит ContextSidebar).
-  // Когда свёрнут — скрываем кнопки «Подключения/Диагностика» (уточнение T033),
-  // чтобы они не торчали поверх узкой полоски. Реагируем на localStorage
-  // небольшим опросом — изменение происходит в том же табе (а не storage-событием).
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    () => localStorage.getItem("assistant.sidebarCollapsed") === "1",
-  );
-  useEffect(() => {
-    const t = window.setInterval(() => {
-      setSidebarCollapsed(
-        localStorage.getItem("assistant.sidebarCollapsed") === "1",
-      );
-    }, 500);
-    return () => window.clearInterval(t);
-  }, []);
   return (
     <>
       <PhotoLightbox />
-      {!sidebarCollapsed && (
-        <>
-          <button
-            onClick={() => setShowSettings(true)}
-            className="fixed bottom-3 left-3 z-40 px-3 py-1.5 rounded-lg bg-panel-2/70 border border-edge text-sm hover:bg-panel-2"
-          >
-            ⚙ Подключения
-          </button>
-          <button
-            onClick={() => setShowDiagnostics(true)}
-            className="fixed bottom-12 left-3 z-40 px-3 py-1.5 rounded-lg bg-panel-2/70 border border-edge text-sm hover:bg-panel-2"
-          >
-            🩺 Диагностика
-          </button>
-          <button
-            onClick={() => setShowKnowledge(true)}
-            className="fixed bottom-[84px] left-3 z-40 px-3 py-1.5 rounded-lg bg-panel-2/70 border border-edge text-sm hover:bg-panel-2"
-          >
-            🧠 Знания
-          </button>
-          <button
-            onClick={() => setShowSkills(true)}
-            className="fixed bottom-[120px] left-3 z-40 px-3 py-1.5 rounded-lg bg-panel-2/70 border border-edge text-sm hover:bg-panel-2"
-          >
-            🧩 Навыки
-          </button>
-        </>
-      )}
-      {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
-      {showDiagnostics && <DiagnosticsPanel onClose={() => setShowDiagnostics(false)} />}
-      {showKnowledge && <KnowledgeWindow onClose={() => setShowKnowledge(false)} />}
-      {showSkills && <SkillsPanel onClose={() => setShowSkills(false)} tasks={tasks} />}
-      {/* Открытая задача занимает основную (правую) зону >60% экрана;
-          без выделенной задачи центральный список расширяется во всю ширину.
-          Колонка «список задач» ресайзится границей (перетаскивание) и
-          сворачивается в узкую полоску — ширина/состояние запоминаются (T036). */}
+
       <div className="h-screen flex items-stretch overflow-hidden">
         {/* Мобильная версия (T038 + T030): сайдбар с поиском виден и на телефоне —
             по умолчанию свёрнут в полоску 44px (это состояние уже умеет
             ContextSidebar), разворачивается для поиска по задачам. Ресайз-граница
             по-прежнему только на широких экранах. */}
         <div className="flex items-stretch">
-          <ContextSidebar tasks={tasks} onOpenTask={setSelected} />
+          <ContextSidebar
+            tasks={tasks}
+            onOpenTask={setSelected}
+            onOpenWindow={(w) => setPage(w)}
+          />
         </div>
+        {page ? (
+          /* Страница-раздел занимает ВСЁ поле справа от сайдбара (T407v4):
+             настройки/скилы/знания/диагностика/поиск — не попапы, а страницы */
+          <main className="min-w-0 flex-1 overflow-hidden">
+            {page === "settings" && <SettingsPanel onClose={closePage} />}
+            {page === "diagnostics" && <DiagnosticsPanel onClose={closePage} />}
+            {page === "knowledge" && <KnowledgeWindow onClose={closePage} />}
+            {page === "skills" && <SkillsPanel onClose={closePage} tasks={tasks} />}
+            {page === "docs" && <DocsPage onClose={closePage} />}
+            {page === "search" && (
+              <SearchPage
+                seed={searchSeed}
+                onOpenTask={openTaskFromSearch}
+                onClose={closePage}
+              />
+            )}
+          </main>
+        ) : (
+          <>
         <div
           className={
             "flex flex-col overflow-hidden " +
@@ -157,7 +192,6 @@ export default function App() {
         </div>
         {selected && (
           <>
-            {/* Перетаскиваемая граница между списком задач и чатом задачи */}
             <div
               role="separator"
               aria-orientation="vertical"
@@ -169,9 +203,7 @@ export default function App() {
               onPointerUp={onDividerUp}
               onPointerCancel={onDividerUp}
             >
-              {/* видимая линия границы */}
               <div className="absolute inset-y-0 left-1/2 -translate-x-1/2 w-px bg-edge transition-colors group-hover:bg-accent/60" />
-              {/* узелок-кнопка: «« свернуть список / «» развернуть */}
               <button
                 onClick={() => setBoardCollapsed((c) => !c)}
                 title={boardCollapsed ? "Развернуть список задач" : "Свернуть список задач в узкую полоску"}
@@ -181,8 +213,6 @@ export default function App() {
                 {boardCollapsed ? "»" : "«"}
               </button>
             </div>
-            {/* Правая зона: блок решения задачи + текстовый блок ПОД ним —
-               ввод идёт как уточнение/комментарий к текущей задаче. */}
             <div className="flex flex-col overflow-hidden min-w-0 flex-1">
               <TaskDetailPanel
                 taskId={selected}
@@ -196,6 +226,8 @@ export default function App() {
                 taskStatus={tasks.find((t) => t.id === selected)?.status}
               />
             </div>
+          </>
+        )}
           </>
         )}
       </div>

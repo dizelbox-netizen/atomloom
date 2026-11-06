@@ -134,8 +134,17 @@ def rank_task(task: dict, agent: str, caps: set[str]) -> float:
     tags = {str(t).lower() for t in (task.get("tags") or [])}
     skill_bonus = 0.12 if task.get("skill") else 0.0
     feedback = float(task.get("feedback_score") or 0.0)
+    # Фаза 4 (T384): профиль роли — бонус агенту из preferred_agents.
+    # Не привязываем жёстко (runner не переписываем), но совместимый
+    # предпочтительный агент получает приоритет при равном скоринге.
+    profile_bonus = 0.0
+    prof_name = str(task.get("profile") or "").strip()
+    if prof_name:
+        from server import profiles as _profiles
+        if base_agent(agent) in _profiles.preferred(prof_name):
+            profile_bonus = 0.3
     return base + 0.55 * success + skill_bonus + feedback * 0.1 - attempts * 0.05 \
-        + (0.05 if "urgent" in tags else 0.0)
+        + (0.05 if "urgent" in tags else 0.0) + profile_bonus
 
 
 def select_task(tasks: list[dict], agent: str, caps: set[str]) -> dict | None:
@@ -202,6 +211,11 @@ def _start_slot(base: str, slot: int, script: Path) -> bool:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True, cwd=str(config.ROOT))
     store.append_log("agent-loop", f"▶ оркестратор: запущен слот {aid}")
+    try:
+        (config.RUNTIME / f"agent-loop-{aid}.script-inode").write_text(
+            str(script.stat().st_ino))
+    except OSError:
+        pass
     return True
 
 
@@ -242,3 +256,49 @@ def record_result(agent: str, task: dict, status: str) -> None:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:
         pass
+
+
+def ensure_runner_capacity(task: dict) -> dict:
+    """Немедленный запуск исполнителя под задачу (кнопка «Решить», T453):
+    не ждём ближайшего тика супервизора/autoscale.
+
+    Ищем включённого агента, подходящего задаче по runner/needs. Если у него
+    есть свободный живой цикл (активных аренд меньше живых слотов) — ничего
+    не запускаем: long-poll очереди подхватит задачу сам за долю секунды.
+    Если свободного слота нет (все заняты или цикл мёртв), а лимит реплик
+    не исчерпан — поднимаем следующий слот немедленно.
+    Возвращает dict(started=[agent_id], skipped=причина_пропуска).
+    """
+    result: dict[str, Any] = dict(started=[], skipped="")
+    script = config.ROOT / "scripts" / "agent-loop.sh"
+    if not script.exists() or config.is_sandboxed():
+        result["skipped"] = "sandbox или нет scripts/agent-loop.sh"
+        return result
+    active = active_by_base()
+    alive = alive_slots()
+    for base in known_agents():
+        if not agents.is_enabled(base):
+            continue
+        caps = caps_for(base)
+        fits = any(leases.eligible(task, agent_id(base, s), caps)
+                   for s in range(config.AGENT_MAX_REPLICAS))
+        if not fits:
+            continue
+        slots = alive.get(base, [])
+        if active.get(base, 0) < len(slots):
+            # есть свободный живой цикл — задачу подхватит его long-poll
+            result["skipped"] = base + ": есть свободный живой цикл"
+            return result
+        if len(slots) >= config.AGENT_MAX_REPLICAS:
+            result["skipped"] = (base + ": все " + str(len(slots))
+                                 + " слот(а) заняты, лимит реплик")
+            continue
+        free = next(s for s in range(config.AGENT_MAX_REPLICAS)
+                    if s not in slots)
+        if _start_slot(base, free, script):
+            result["started"].append(agent_id(base, free))
+            return result
+        result["skipped"] = base + ": не удалось запустить слот"
+    if not result["started"] and not result["skipped"]:
+        result["skipped"] = "нет включённых агентов, подходящих задаче"
+    return result

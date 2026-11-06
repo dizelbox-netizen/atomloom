@@ -44,11 +44,29 @@ def create_backup(label: str = "manual") -> dict:
         stamp = store.now_iso().replace(":", "").replace("-", "")
         name = f"assistant-state-{stamp}-{label}.tar.gz"
         path = root / name
+        # Guard пустых бэкапов (T451/T436): процесс, стартовавший не из ROOT
+        # (рестарт-шторм, cwd=web/), не видит папок состояния и пишет пустой
+        # 61-байтовый tar.gz. Лучше упасть сразу с ясной причиной.
+        if not any(f.exists() for f in _include()):
+            raise RuntimeError(
+                "backup: ни одной папки состояния не существует, ROOT=%s — "                "вероятен неверный cwd запуска; бэкап не создан" % config.ROOT)
+        # Arcname относительно родителя STATE: в проде STATE.parent == ROOT
+        # (state/tasks…), при изолированном state/ вне ROOT раньше падало
+        # ValueError: relative_to(ROOT) несуществующ (E2E-набор, T455).
+        archive_root = config.STATE.parent
         with tarfile.open(path, "w:gz", compresslevel=6) as tar:
+            # errorlevel=0: файл, исчезнувший посреди архивации (ротация логов,
+            # правка задач), даёт предупреждение, а не сносит весь бэкап
+            # (гонка тиков 04.11 21:42 — FileNotFoundError на полпути).
+            tar.errorlevel = 0
             for folder in _include():
                 if not folder.exists():
                     continue
-                tar.add(folder, arcname=folder.relative_to(config.ROOT))
+                try:
+                    arcname = folder.relative_to(archive_root)
+                except ValueError:
+                    arcname = folder.relative_to(config.ROOT)
+                tar.add(folder, arcname=arcname)
         for p in (path, root):
             try:
                 os.chmod(p, 0o700 if p.is_dir() else 0o600)
@@ -81,15 +99,16 @@ def restore(name: str, *, confirm: bool = False) -> dict:
     if not p.is_file():
         raise FileNotFoundError(safe)
     safety = create_backup("before-restore")
+    extract_root = config.STATE.parent
     with _LOCK, tarfile.open(p, "r:gz") as tar:
         for member in tar.getmembers():
             # защита от path traversal
-            dest = (config.ROOT / member.name).resolve()
-            if config.ROOT not in dest.parents and dest != config.ROOT:
+            dest = (extract_root / member.name).resolve()
+            if extract_root not in dest.parents and dest != extract_root:
                 continue
             if not any(str(dest).startswith(str(folder)) for folder in _include()):
                 continue
-            tar.extract(member, path=config.ROOT)
+            tar.extract(member, path=extract_root)
     audit.record("backup.restore", actor="owner", resource=safe,
                  result="restored", safety_backup=safety["file"])
     return {"restored": safe, "safety_backup": safety["file"]}

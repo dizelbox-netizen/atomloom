@@ -25,6 +25,49 @@ def _one_line(text: str, limit: int = 300) -> str:
     return one
 
 
+# Ключевые поля инструментов: главное — в заголовок шага, остальное — шум
+# (T423: сырой JSON «🔧 Bash: {"command": ...}» в чате нечитаем).
+_MAIN_KEYS = ("command", "file_path", "notebook_path", "url", "sql",
+              "query", "pattern", "text", "prompt", "path", "conn")
+_HINT_KEYS = ("description", "summary")
+
+
+def _tool_brief(name: str, args, limit: int = 200) -> str:
+    """Человекочитаемая строка вызова инструмента: ключевое поле (команда/
+    файл/URL) вместо сырого JSON, description — подсказкой в скобках."""
+    if not isinstance(args, dict):
+        return _one_line(json.dumps(args, ensure_ascii=False)
+                         if args is not None else name, limit)
+    name = name.replace("mcp__", "").replace("__", ".")
+    parts = []
+    for key in _MAIN_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+            break
+        if isinstance(val, list) and val:
+            parts.append(" ".join(map(str, val)))
+            break
+    hint = ""
+    for key in _HINT_KEYS:
+        hval = args.get(key)
+        if isinstance(hval, str) and hval.strip():
+            hint = hval.strip()
+            break
+    if not parts:
+        # у MCP-моста аргументы вложены: server/tool/arguments
+        inner = args.get("arguments")
+        if isinstance(args.get("server"), str) and isinstance(inner, dict):
+            return _tool_brief(name + "." + (args.get("tool") or "?"),
+                               inner, limit)
+        parts = [_one_line(str(k), 20) + "=" + _one_line(str(v), 60)
+                 for k, v in list(args.items())[:3]]
+    brief = " ".join(parts) if parts else "?"
+    if hint and hint != brief:
+        brief = brief + "  (" + hint + ")"
+    return _one_line(brief, limit)
+
+
 class _Stopped(Exception):
     pass
 
@@ -147,11 +190,8 @@ class Runner:
                         raise _Stopped()
                     # вызов инструмента — тоже событие чата: видно, ЧТО агент
                     # делает прямо сейчас (файл/сеть/SQL/…)
-                    try:
-                        brief = json.dumps(call.arguments, ensure_ascii=False)
-                    except Exception:
-                        brief = str(call.arguments)
-                    self._log(f"🔧 {call.name}: {_one_line(brief, 200)}")
+                    self._log(f"🔧 {call.name}: "
+                              f"{_tool_brief(call.name, call.arguments)}")
                     res = registry.dispatch(call.name, call.arguments, ctx={
                         "task_id": self.task_id, "on_line": self.on_line})
                     if call.name == "finish" and res.get("ok"):

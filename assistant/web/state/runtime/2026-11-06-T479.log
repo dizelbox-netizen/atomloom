@@ -1,0 +1,1 @@
+T479: фронт готов (Composer галка ⚡ распараллелить, api.ts parallelize, runTask-guard), tsc чисто, 128 фронт-тестов ок. test_flow.py: 12 passed. Ждёт полный pytest.

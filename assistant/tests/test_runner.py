@@ -1,10 +1,10 @@
 import threading
 import time
 
-from server import config, llm, runner, store
+from server import config, leases, llm, runner, store
 
 
-def _prep(tmp_path, monkeypatch):
+def _prep(tmp_path, monkeypatch, claim=True):
     monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
     monkeypatch.setattr(config, "META", tmp_path / "meta")
     monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
@@ -12,6 +12,12 @@ def _prep(tmp_path, monkeypatch):
     for d in (config.TASKS, config.META, config.RUNTIME, config.LEASES):
         d.mkdir(parents=True)
     t = store.create_task(text="реши тест")
+    # в проде Runner запускается через runner.start(), который захватывает
+    # аренду ДО запуска потока; тесты вызывают run() напрямую — повторяем
+    # продовый порядок, иначе первый heartbeat честно решит, что задачу
+    # у движка отняли (lease_lost)
+    if claim:
+        leases.claim(t["id"], "engine")
     return t["id"]
 
 
@@ -131,7 +137,7 @@ def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
 
 
 def test_start_uses_executor_from_start(tmp_path, monkeypatch):
-    tid = _prep(tmp_path, monkeypatch)
+    tid = _prep(tmp_path, monkeypatch, claim=False)
     seen = {}
 
     def chat(model, messages, *, provider=None, system=None, tools=None,
@@ -220,7 +226,7 @@ def test_runner_respects_timeout_s(tmp_path, monkeypatch):
 
 
 def test_start_stop_activity_registry(tmp_path, monkeypatch):
-    tid = _prep(tmp_path, monkeypatch)
+    tid = _prep(tmp_path, monkeypatch, claim=False)
     monkeypatch.setattr(config, "LLM_EXEC_PROVIDER", "fake")
     monkeypatch.setattr(config, "LLM_EXEC_MODEL", "m1")
 
@@ -244,3 +250,35 @@ def test_start_stop_activity_registry(tmp_path, monkeypatch):
     blocker.set()  # отпустить цикл
     time.sleep(0.2)
     assert runner.active(tid) is False
+
+
+def test_tool_brief_humanizes_common_tools():
+    # T423: в живом чате вызов инструмента — ключевое поле (команда/файл/URL)
+    # + description-подсказка, а не сырой JSON аргументов
+    assert runner._tool_brief(
+        "Bash",
+        dict(command="rmdir state/runtime/service.lock",
+             description="Освободить service.lock"),
+    ) == "rmdir state/runtime/service.lock (Освободить service.lock)"
+    assert runner._tool_brief(
+        "Edit", dict(file_path="/a/b/c.tsx", old_string="x", new_string="y"),
+    ) == "/a/b/c.tsx"
+
+
+def test_tool_brief_mcp_names_and_nested_arguments():
+    # mcp__server__tool → server.tool; аргументы MCP-моста вложены в arguments
+    assert runner._tool_brief(
+        "mcp__playwright__browser_navigate",
+        dict(url="http://127.0.0.1:8700"),
+    ) == "http://127.0.0.1:8700"
+    assert runner._tool_brief(
+        "bridge",
+        dict(server="playwright", tool="browser_navigate",
+             arguments=dict(url="http://127.0.0.1:8700")),
+    ) == "http://127.0.0.1:8700"
+
+
+def test_tool_brief_fallbacks():
+    # без ключевых полей — первые пары ключ=значение; не-словарь — one_line
+    assert runner._tool_brief("Weird", dict(foo="bar", baz=1)) == "foo=bar baz=1"
+    assert runner._tool_brief("NoArgs", None) == "NoArgs"

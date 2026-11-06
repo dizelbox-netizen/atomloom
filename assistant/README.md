@@ -136,6 +136,27 @@ npm run build --prefix web
 ./scripts/check.sh      # pytest + сборка фронта + ruff/mypy, если установлены
 ```
 
+### E2E-набор «от а до я» (T455)
+
+Функциональный прогон всего ассистента на живом коде — запускать после
+крупных переработок:
+
+```bash
+bash scripts/e2e.sh        # всё: python E2E + vitest + прод-сборка фронта
+bash scripts/e2e.sh --api  # только python E2E
+bash scripts/e2e.sh --web  # только vitest + сборка
+```
+
+Python-часть (`tests/test_e2e_functional.py`, 16 сценариев) поднимает
+**реальный uvicorn-подпроцесс** на свободном порту с **изолированным
+state/** (переменная `ASSISTANT_STATE_DIR` в `server/config.py`) и
+заглушкой OpenAI-совместимого LLM. Проверяются физически, через настоящий
+HTTP/WebSocket: жизненный цикл задачи (create → plan → claim → heartbeat →
+note → toggle → release), очередь и приоритеты, протухание аренды и sweep,
+движок (decompose → подзадачи решаются заглушкой → агрегация родителя),
+навыки (debounce/force/experience), планировщик, знания, вкл/выкл агентов,
+настройки, bridge (exec/fetch/db/tools), upload, бэкап, события WebSocket.
+
 ## Диагностика и observability
 
 - Кнопка **🩺 Диагностика** показывает счётчики очереди, статус фоновых циклов,

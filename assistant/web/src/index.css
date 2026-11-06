@@ -1,18 +1,82 @@
 @import "tailwindcss";
 
+/* ============================================================
+   ДИЗАЙН-ТОКЕНЫ (единый источник визуальной системы)
+   ------------------------------------------------------------
+   Тёмная тема — базовая (оптимизирована под многочасовую
+   работу); светлая — равнозначная, а не инверсия: свои мягкие
+   поверхности и затемнённые акценты (контраст WCAG AA).
+   Tailwind v4 компилирует утилиты в var(--color-*), поэтому
+   переопределение переменных в html.light перекрашивает весь
+   интерфейс без правки компонентов.
+   ============================================================ */
 @theme {
+  /* --- поверхности --- */
   --color-surface: #0f1115;
   --color-panel: #161a21;
   --color-panel-2: #1d232c;
   --color-edge: #2a3240;
+  /* --- текст --- */
   --color-text: #e7ebf0;
   --color-muted: #9aa5b1;
+  /* --- акценты и статусы --- */
   --color-accent: #4f8cff;
   --color-accent-2: #7aa8ff;
   --color-ok: #37c06d;
   --color-warn: #e0a83c;
   --color-bad: #ef6363;
+  /* --- типографика --- */
   --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* --- радиусы (согласованная шкала) --- */
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.75rem;
+  /* --- тени/elevation --- */
+  --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.28), 0 2px 8px rgb(0 0 0 / 0.18);
+  --shadow-pop: 0 8px 30px rgb(0 0 0 / 0.35);
+}
+
+/* --- Светлая тема: мягкие поверхности, достаточно тёмный текст,
+   акценты затемнены до контраста ≥ 4.5:1 на светлом фоне. --- */
+html.light {
+  color-scheme: light;
+  /* поверхности */
+  --color-surface: #f4f6f9;
+  --color-panel: #ffffff;
+  --color-panel-2: #eceff4;
+  --color-edge: #d7dde6;
+  /* текст */
+  --color-text: #1c2430;
+  --color-muted: #5c6777;
+  /* акценты */
+  --color-accent: #2e6ee0;
+  --color-accent-2: #1f56c4;
+  --color-ok: #16854a;
+  --color-warn: #a06a10;
+  --color-bad: #d43f3f;
+  /* Пастельные «ночные» оттенки статусов (text-*-300 и т.п.) на белом
+     не читаются — в светлой теме глобально затемняем светлые ступени
+     палитры; тёмные ступени (400/500) оставляем как есть. */
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+  --color-violet-300: #6d28d9;
+  --color-violet-400: #7c3aed;
+  --color-indigo-300: #4338ca;
+  --color-indigo-400: #4f46e5;
+  --color-fuchsia-300: #a21caf;
+  --color-teal-300: #0f766e;
+  --color-slate-400: #475569;
+  --color-zinc-400: #52525b;
+  --shadow-raise: 0 1px 2px rgb(15 23 42 / 0.08), 0 2px 8px rgb(15 23 42 / 0.06);
+  --shadow-pop: 0 8px 30px rgb(15 23 42 / 0.16);
 }
 
 html.dark {
@@ -29,16 +93,6 @@ body {
 
 * {
   box-sizing: border-box;
-}
-
-/* Тонкие скроллбары */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--color-edge);
-  border-radius: 4px;
 }
 
 /* --- Голосовой ввод: волны + запись (как в ChatGPT) --- */
@@ -102,6 +156,60 @@ textarea {
   white-space: pre-wrap;
 }
 
+/* T407 (уточнение владельца): двойная рамка у полей ввода. Текстовые поля
+   матчат :focus-visible даже при клике мышью, глобальный outline ложился
+   ПОВЕРХ рамки поля/обёртки — получалась двойная рамка. Фокус показываем
+   только рамкой самого поля (у безрамочных — рамкой обёртки focus-within). */
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: none;
+}
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: var(--color-accent);
+}
+
+/* T407: базовый вид полей ввода в токенах темы. Компоненты, задающие свои
+   bg/border утилитами, перекрывают этот слой — сырые поля (Настройки и др.)
+   больше не выглядят системными белыми прямоугольниками в тёмной теме. */
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]):not([type=file]),
+textarea,
+select {
+  background: var(--color-panel-2);
+  border: 1px solid var(--color-edge);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  padding: 0.375rem 0.625rem;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--color-muted);
+}
+
+/* T407 (уточнение владельца 17:08): композер — внешняя подсветка (обёртка
+   focus-within:border-accent) работает, внутренняя (рамка самого поля) — нет.
+   Базовые правила выше лежат вне @layer и перебивают утилиты border-0/p-0
+   у textarea композера — поле получало собственную рамку и акцент при фокусе.
+   Здесь гасим её точечно, только внутри композера (создание задачи и уточнения). */
+.composer-field textarea {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+.composer-field textarea:focus,
+.composer-field textarea:focus-visible {
+  border-color: transparent;
+  outline: none;
+}
+select {
+  color-scheme: dark;
+}
+html.light select {
+  color-scheme: light;
+}
+
 /* T237 ( Safari): жёсткая гарантия, что внутри всплывающих окон ничего
    не выезжает — таблицы фиксированной раскладки, любые длинные слова
    переносятся, поля не шире контейнера */
@@ -133,4 +241,62 @@ textarea {
    элементам внутри окна иметь минимальную ширину: */
 .modal-root * {
   min-width: 0 !important;
+}
+
+/* ============================================================
+   ДОСТУПНОСТЬ, ФОКУС, ДВИЖЕНИЕ
+   ============================================================ */
+
+/* Видимый фокус с клавиатуры (WCAG 2.2): кольцо на любой
+   интерактивной области, мышинный клик кольца не рисует. */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Выделение текста в цветах темы */
+::selection {
+  background: color-mix(in oklab, var(--color-accent) 35%, transparent);
+}
+
+/* Светлая тема: скроллбары из edge-цвета темы (thumb берётся из
+   var(--color-edge) ниже — сама полоса уже универсальна) */
+
+/* Уважение к reduced-motion: гасим декоративные анимации,
+   функциональные переходы ускоряем до мгновенных. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Плавные интерактивные переходы по умолчанию для кнопок/ссылок
+   (быстро и предсказуемо, без блокировки работы). */
+button, a, [role="button"], input, select, textarea {
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+}
+
+/* Заголовки/числа — балансировка кириллицы и латиницы */
+h1, h2, h3, h4 {
+  text-wrap: balance;
+}
+
+/* Тонкие скроллбары: цвет — edge текущей темы */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-edge);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
 }

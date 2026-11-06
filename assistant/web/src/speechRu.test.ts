@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { normalizeRussianSpeech, numberToWords } from "./speechRu";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { loadStressDictionary, normalizeRussianSpeech, numberToWords, stressDictionarySize } from "./speechRu";
 
 const S = "\u0301"; // комбинируемый знак ударения
 
@@ -93,18 +93,18 @@ describe("normalizeRussianSpeech — ё, ударения, символы (T348)
   });
 
   it("ударения — только по флагу stress (для нейроголоса)", () => {
-    expect(normalizeRussianSpeech("задача создана", {})).toBe("задача создана");
-    expect(normalizeRussianSpeech("задача создана", { stress: true }))
-      .toBe(`задача создана${S}`);
-    expect(normalizeRussianSpeech("панель обновлена", { stress: true }))
-      .toBe(`панель обно${S}влена`);
+    expect(normalizeRussianSpeech("задача занята", {})).toBe("задача занята");
+    expect(normalizeRussianSpeech("задача занята", { stress: true }))
+      .toBe(`задача занята${S}`);
+    expect(normalizeRussianSpeech("панель изменена", { stress: true }))
+      .toBe(`панель изменена${S}`);
     expect(normalizeRussianSpeech("схема унифицирована", { stress: true }))
       .toBe(`схема унифици${S}рована`);
   });
 
   it("регистр первой буквы сохраняется", () => {
-    expect(normalizeRussianSpeech("Создана задача", { stress: true }))
-      .toBe(`Создана${S} задача`);
+    expect(normalizeRussianSpeech("Занята задача", { stress: true }))
+      .toBe(`Занята${S} задача`);
   });
 
   it("символы читаются словами, эмодзи убираются", () => {
@@ -124,5 +124,92 @@ describe("normalizeRussianSpeech — приоритет скоростей (T348
   it("«5 КБ/с» — скорость, а не «5 килобайт / с»", () => {
     expect(normalizeRussianSpeech("скорость 5 КБ/с"))
       .toBe("скорость пять килобайт в секунду");
+  });
+});
+
+describe("словарь ударений из Зализняка (T478)", () => {
+  beforeAll(async () => {
+    // Мини-словарь в формате ассета: ударная гласная в верхнем регистре
+    vi.stubGlobal("fetch", async () => new Response("инфраструктУра\nпрослУшана\nзакАзчик\nдиагнОстика\nсозданА\nзавершенА\nкаталОг\nобновленА\nзагруженА\nзАчем\nчтО\nнА\n", { status: 200 }));
+    await loadStressDictionary();
+  });
+  beforeEach(() => vi.unstubAllGlobals());
+
+  it("словарь загружен", () => {
+    expect(stressDictionarySize()).toBeGreaterThanOrEqual(12);
+  });
+
+  it("ставит ударение по словарю на слова вне ручных правил", () => {
+    expect(normalizeRussianSpeech("инфраструктура готова", { stress: true }))
+      .toBe(`инфраструкту${S}ра готова`);
+    expect(normalizeRussianSpeech("заказчик уведомлён", { stress: true }))
+      .toBe(`зака${S}зчик уведомлён`);
+    expect(normalizeRussianSpeech("диагностика завершена", { stress: true }))
+      .toBe(`диагно${S}стика завершена${S}`);
+  });
+
+  it("слова с ё не трогает — ё всегда ударна", () => {
+    expect(normalizeRussianSpeech("жёлтый каталог", { stress: true }))
+      .toBe(`жёлтый катало${S}г`);
+  });
+
+  it("слова вне словаря остаются без метки (угадывает edge-tts)", () => {
+    expect(normalizeRussianSpeech("деплой прошёл", { stress: true }))
+      .toBe("деплой прошёл");
+  });
+
+  // T478 v2: конфликтные ручные правила удалены — слово берётся из словаря
+  it("конфликтные краткие формы берёт из словаря (обновлена, загружена)", () => {
+    expect(normalizeRussianSpeech("данные обновлена", { stress: true }))
+      .toBe(`данные обновлена${S}`);
+    expect(normalizeRussianSpeech("выгрузка загружена", { stress: true }))
+      .toBe(`выгрузка загружена${S}`);
+  });
+
+  // T478 v2: служебные односложные слова не метятся — просодия фразы
+  it("не ставит ударение на односложные служебные слова", () => {
+    expect(normalizeRussianSpeech("что на складе", { stress: true }))
+      .toBe("что на складе");
+  });
+
+  // T478 v2: многосложное слово из словаря метится, даже если оно частое
+  it("многосложные служебные слова метит по словарю", () => {
+    expect(normalizeRussianSpeech("зачем этот шаг", { stress: true }))
+      .toBe(`за${S}чем этот шаг`);
+  });
+
+  // T478 v2: аббревиатуры из заглавных не метятся
+  it("аббревиатуры из заглавных не метит", () => {
+    expect(normalizeRussianSpeech("ИНФРАСТРУКТУРА готова", { stress: true }))
+      .toBe("ИНФРАСТРУКТУРА готова");
+  });
+
+  // T478 v4: метки, пришедшие прямо в тексте отчёта, приводятся к словарю
+  it("переставляет неверную метку в размеченном слове по словарю", () => {
+    expect(normalizeRussianSpeech("правильно о" + S + "бновлена", { stress: true }))
+      .toBe(`правильно обновлена${S}`);
+    expect(normalizeRussianSpeech("файл загру" + S + "жена", { stress: true }))
+      .toBe(`файл загружена${S}`);
+  });
+
+  it("не удваивает метку после последней гласной («обновлена́»)", () => {
+    const out = normalizeRussianSpeech("обновлена" + S, { stress: true });
+    expect(out).toBe(`обновлена${S}`);
+    expect([...out].filter((c) => c === S).length).toBe(1);
+  });
+
+  it("схлопывает сдвоенные метки («обновлена́́»)", () => {
+    expect(normalizeRussianSpeech("обновлена" + S + S, { stress: true }))
+      .toBe(`обновлена${S}`);
+  });
+
+  it("снимает авторские метки с односложных слов («на́», «что́»)", () => {
+    expect(normalizeRussianSpeech("на" + S + " флоу, что" + S + " делать", { stress: true }))
+      .toBe("на флоу, что делать");
+  });
+
+  it("ручные правила не удваивают метку («занята́» из текста)", () => {
+    expect(normalizeRussianSpeech("линия занята" + S, { stress: true }))
+      .toBe(`линия занята${S}`);
   });
 });

@@ -1,8 +1,11 @@
 import type {
+  AgentProfile,
   ContextDoc,
   KnowledgeDoc,
   PlanItem,
+  QualityOverview,
   RoleProvider,
+  StageInfo,
   Task,
   TaskRunner,
 } from "./types";
@@ -16,6 +19,17 @@ try {
   /* без localStorage (приватный режим) — просто без токена */
 }
 
+// ETag-кэш GET-запросов (T442): сервер ставит ETag по updated и отвечает
+// 304 без тела, если данные не менялись — периодические опросы (список раз
+// в 20 с, открытая задача раз в 10 с) перестают качать и парсить мегабайты.
+// Вместе с ETag храним и распарсенное тело: при 304 возвращаем его, а не
+// null. Раньше null означал «оставь прежние данные», но при ПЕРВОМ открытии
+// задачи прежних данных у панели нет (mount делает setTask(null)) — панель
+// навсегда оставалась на «Загрузка…», пока владелец не перезагружал страницу
+// (баг 06.11, T467).
+const etagCache = new Map<string, { etag: string; data: unknown }>();
+const ETAG_CACHE_MAX = 300;
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (path.startsWith("/api/bridge/")) {
     const bt = localStorage.getItem("assistant.bridgeToken");
@@ -26,9 +40,31 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
       };
     }
   }
-  const res = await fetch(path, init);
+  const isGet = !init?.method || init.method === "GET";
+  const headers: Record<string, string> = { ...((init?.headers as Record<string, string>) || {}) };
+  const cached = isGet ? etagCache.get(path) : undefined;
+  if (cached) headers["If-None-Match"] = cached.etag;
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 304) {
+    // данные не изменились — отдаём закэшированное тело, а не null:
+    // вызывающий может не иметь прежних данных (первое открытие задачи
+    // в этой вкладке, T467)
+    return (cached?.data ?? null) as T;
+  }
   if (!res.ok) throw new Error((await res.text()) || res.statusText);
-  return res.json() as Promise<T>;
+  if (!isGet) return res.json() as Promise<T>;
+  const etag = res.headers.get("ETag");
+  if (!etag) return res.json() as Promise<T>;
+  const data = await res.json();
+  if (etagCache.has(path)) etagCache.delete(path);
+  etagCache.set(path, { etag, data });
+  // LRU: при переполнении вытесняем самые старые записи
+  while (etagCache.size > ETAG_CACHE_MAX) {
+    const oldest = etagCache.keys().next().value;
+    if (oldest === undefined) break;
+    etagCache.delete(oldest);
+  }
+  return data as T;
 }
 
 export const listTasks = (params?: { status?: string; tag?: string; q?: string }) => {
@@ -36,11 +72,14 @@ export const listTasks = (params?: { status?: string; tag?: string; q?: string }
   if (params?.status) qs.set("status", params.status);
   if (params?.tag) qs.set("tag", params.tag);
   if (params?.q) qs.set("q", params.q);
-  const s = qs.toString();
-  return api<Task[]>("/api/tasks" + (s ? `?${s}` : ""));
+  // brief=1: лёгкие карточки без notes/history (T442) — список 24.5 МБ -> ~1 МБ
+  qs.set("brief", "1");
+  return api<Task[]>("/api/tasks?" + qs.toString());
 };
 
-export const getTask = (id: string) => api<Task>(`/api/tasks/${id}`);
+/** Карточка задачи целиком; null почти не встречается (только если 304
+ * пришёл без кэша — например, после сброса кэша при тестах). */
+export const getTask = (id: string) => api<Task | null>(`/api/tasks/${id}`);
 export const getTaskLog = (id: string) =>
   api<{ id: string; log: string }>(`/api/tasks/${id}/log`);
 
@@ -49,6 +88,8 @@ export const createTask = (payload: {
   attachments?: string[];
   source?: string;
   email_result?: boolean;
+  /** T479: промт анализируется, составляется план -> флоу этапов -> задачи */
+  parallelize?: boolean;
   schedule?: string;
   interval_s?: number;
   kind?: string;
@@ -65,7 +106,7 @@ export const createTask = (payload: {
     body: JSON.stringify(payload),
   });
 
-// --- Типизированные задачи (навыки): сводки и накопление опыта ---
+// --- Типизированные задачи (скилы): сводки и накопление опыта ---
 
 export type SkillDoc = {
   name: string;
@@ -81,9 +122,9 @@ export type SkillDoc = {
   enabled?: boolean;
   run_mode?: "manual" | "schedule";
   schedule_text?: string;
-  /** сколько должен выполняться навык (минут от создания) */
+  /** сколько должен выполняться скил (минут от создания) */
   duration_min?: number;
-  /** «до скольки времени» — дата/время окончания работы навыка */
+  /** «до скольки времени» — дата/время окончания работы скила */
   until?: string;
   /** интервал обновления фонового процесса (минут) */
   update_interval_min?: number;
@@ -99,6 +140,29 @@ export type SkillDoc = {
   success_criteria?: string[];
   max_concurrent?: number;
   misfire_policy?: "skip" | "queue";
+  /** опубликованная (неизменяемая) версия шаблона; экземпляры её фиксируют */
+  published_version?: number | null;
+  /** всего снапшотов в versions/ */
+  version_count?: number;
+  /** §7: статус жизненного цикла скила */
+  lifecycle?: "draft" | "published" | "deprecated" | "archived";
+  /** настройки скила (T438): булевы флаги из frontmatter skill.md */
+  settings?: Record<string, boolean>;
+};
+
+/** Пакет скила (§7): все файлы каталога + sha256 для проверки при импорте. */
+export type SkillPack = {
+  format: "assistant-skill-pack";
+  version: number;
+  manifest: {
+    name: string;
+    title?: string;
+    published_version?: number | null;
+    lifecycle?: string;
+    exported_at?: string;
+  };
+  files: Record<string, string>;
+  sha256: Record<string, string>;
 };
 
 export const listSkills = () => api<SkillDoc[]>("/api/skills");
@@ -143,13 +207,139 @@ export const runSkill = (name: string, inputs: Record<string, unknown> = {}) =>
     body: JSON.stringify({ inputs }),
   });
 
-/** Переименовать навык (T043): переносит каталог и перепривязывает задачи. */
+/** Переименовать скил (T043): переносит каталог и перепривязывает задачи. */
+export const publishSkill = (name: string, comment = "") =>
+  api<SkillDoc>(`/api/skills/${encodeURIComponent(name)}/publish`, {
+    method: "POST",
+    body: JSON.stringify({ comment }),
+  });
+
+export const rollbackSkill = (name: string, v: number) =>
+  api<SkillDoc>(`/api/skills/${encodeURIComponent(name)}/rollback`, {
+    method: "POST",
+    body: JSON.stringify({ v }),
+  });
+
+export const listSkillVersions = (name: string) =>
+  api<{ versions: { v: number; ts?: string; comment?: string }[] }>(
+    `/api/skills/${encodeURIComponent(name)}/versions`,
+  );
+
+/** Клонировать скил (§23.1/§32): копия шаблона, опыта, скриптов и
+ * workflow; версии и история запусков у клона свои (v1 — снапшот клона). */
+/** Экспорт скила (§7): пакет с sha256-проверкой. */
+export const exportSkill = (name: string) =>
+  api<SkillPack>(`/api/skills/${encodeURIComponent(name)}/export`);
+
+/** Импорт скила (§7): существующий перезаписывается только с replace. */
+export const importSkill = (pack: SkillPack, replace = false) =>
+  api<SkillDoc>("/api/skills/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pack, replace }),
+});
+
+export const cloneSkill = (name: string, newName: string) =>
+  api<SkillDoc>(`/api/skills/${encodeURIComponent(name)}/clone`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: newName }),
+  });
+
+/** Метрики скила (Фаза 9): агрегация запусков по версиям шаблона. */
+export type SkillMetrics = {
+  skill: string;
+  runs: number;
+  done_rate: number;
+  versions: {
+    version: string;
+    runs: number;
+    done: number;
+    blocked: number;
+    done_rate: number;
+    avg_duration_s: number | null;
+    avg_feedback: number | null;
+  }[];
+  recent: {
+    task_id: string;
+    version: string;
+    status?: string;
+    duration_s: number | null;
+    at?: string;
+    feedback: number | null;
+  }[];
+};
+export const getSkillMetrics = (name: string) =>
+  api<SkillMetrics>(`/api/skills/${encodeURIComponent(name)}/metrics`);
+
+/** Self-Improvement (§36, T384): предложения улучшений скила — создаются
+ * анализом фактов запусков, применяются только по решению владельца. */
+export type SkillImprovement = {
+  id: string;
+  skill: string;
+  at: string;
+  task_id?: string;
+  kind: string;
+  severity: string;
+  title: string;
+  facts: string[];
+  change?: Record<string, unknown> | null;
+  occurrences?: number;
+  status: "proposed" | "accepted" | "rejected";
+  decided_by?: string;
+  decided_at?: string;
+  comment?: string;
+  applied?: Record<string, unknown>;
+};
+export const listSkillImprovements = (name: string) =>
+  api<{ skill: string; enabled: boolean; proposals: SkillImprovement[] }>(
+    `/api/skills/${encodeURIComponent(name)}/improvements`,
+  );
+export const analyzeSkillImprovements = (name: string) =>
+  api<{ new: number; proposals: SkillImprovement[] }>(
+    `/api/skills/${encodeURIComponent(name)}/improvements/analyze`,
+    { method: "POST" },
+  );
+export const decideSkillImprovement = (
+  name: string,
+  id: string,
+  decision: "accept" | "reject",
+  comment = "",
+  runEvalsg = false,
+) =>
+  api<{ ok: boolean; id: string; status: string; applied: Record<string, unknown> }>(
+    `/api/skills/${encodeURIComponent(name)}/improvements/${encodeURIComponent(id)}/decision`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, comment, run_evals: runEvalsg }),
+    },
+  );
+
 export const renameSkill = (name: string, newName: string) =>
   api<SkillDoc>(`/api/skills/${encodeURIComponent(name)}/rename`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: newName }),
   });
+
+/** S8.3: создать черновик скила из задачи (шаблон предзаполняется). */
+export const taskToSkill = (id: string) =>
+  api<{ skill: SkillDoc; existed: boolean }>(`/api/tasks/${id}/to-skill`, { method: "POST" });
+
+/** S8.2: AI-черновик скила по описанию (не сохраняется — подтверждает владелец). */
+export const aiDraftSkill = (prompt: string) =>
+  api<{ name: string; title?: string; text: string; inputs?: unknown[]; success_criteria?: string[]; runner?: string; raw?: string }>(
+    "/api/skills/ai-draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt }),
+    });
+
+/** S26.3: предложение разбиения сложной задачи на этапы (советник). */
+export type StageSuggestion = { name: string; text: string; deps?: string[] };
+export const suggestStages = (id: string) =>
+  api<{ summary: string; stages: StageSuggestion[] }>(`/api/tasks/${id}/suggest-stages`, { method: "POST" });
 
 export const patchTask = (id: string, patch: Record<string, unknown>) =>
   api<Task>(`/api/tasks/${id}`, {
@@ -241,10 +431,19 @@ export const runHarvest = () => api<{ ok: boolean }>("/api/harvest", { method: "
 export type Health = {
   ok: boolean;
   executor: string;
+  /** Рестарт-детектор (T427/P0-2): свежий mtime server/*.py vs старт процесса */
+  code?: {
+    newest_mtime?: string | null;
+    newest_file?: string;
+    proc_started?: string;
+    restart_needed?: boolean;
+  };
   autopilot_s: number;
   exec_roles: number;
   /** Есть ли настроенные решающие LLM (встроенный движок реально сможет) */
   engine_ready: boolean;
+  /** Настроен ли советник (LLM-роль adviser) — AI-кнопки скрыты, пока нет */
+  adviser_ready?: boolean;
   running: number;
   in_progress: number;
   open_tasks: number;
@@ -282,6 +481,22 @@ export type LlmMetrics = {
 };
 
 export const getLlmMetrics = () => api<LlmMetrics>("/api/llm/metrics");
+
+/** Дашборд качества очереди (T427/P4-17) */
+export type QualityDashboard = {
+  window_days: number;
+  done: number;
+  reopened: number;
+  reopen_rate: number;
+  blocked: number;
+  blocked_share: number;
+  median_solve_s: number | null;
+  solved_measured: number;
+  trend: { day: string; done: number }[];
+};
+
+export const getQualityDashboard = (windowDays = 14) =>
+  api<QualityDashboard>(`/api/quality/dashboard?window_days=${windowDays}`);
 
 export type OrchestratorAgent = {
   /** Вкл/выкл агента владельцем (T365): выключенный не берёт новые задачи */
@@ -380,6 +595,15 @@ export type Settings = {
   mcp?: McpSettings;
   /** Каналы уведомлений и управления (T040); отсутствует до рестарта бэкенда */
   notify?: NotifySettings;
+  /** Голосовые уведомления о ручных действиях (T415); отсутствует до рестарта */
+  voice?: VoiceSettings;
+};
+
+export type VoiceSettings = {
+  enabled: boolean;
+  /** Имя системного голоса macOS (say -v), по умолчанию Светлана */
+  name: string;
+  rate: number;
 };
 
 export type NotifySettings = {
@@ -395,6 +619,14 @@ export type NotifySettings = {
 };
 
 export const getSettings = () => api<Settings>("/api/settings");
+
+/** Голосовые уведомления (T415): {enabled?, name?, rate?}. */
+export const setVoice = (payload: { enabled?: boolean; name?: string; rate?: number }) =>
+  api<Settings>("/api/settings/voice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 
 export const saveLlm = (payload: LlmSavePayload) =>
   api<Settings>("/api/settings/llm", {
@@ -470,6 +702,22 @@ export type BridgeExecResult = {
 };
 
 /** Выполнить shell-команду через /api/bridge/exec (cwd — корень assistant). */
+/** LLM-помощник в конструкторе workflow (T415): черновик графа по текстовому
+ *  описанию процесса. Использует роль "exec" на сервере. */
+export const bridgeLlm = (opts: {
+  system?: string;
+  messages: { role: string; content: string }[];
+  temperature?: number;
+}) =>
+  api<{ text: string; calls?: { name: string; arguments: string }[] }>(
+    "/api/bridge/llm",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
+    },
+  );
+
 export const bridgeExec = (cmd: string, timeout_s = 120) =>
   api<BridgeExecResult>("/api/bridge/exec", {
     method: "POST",
@@ -568,19 +816,27 @@ export const synthesizeSpeech = async (text: string, voice: string): Promise<str
     "state/runtime/tts-venv/bin/edge-tts --voice " + safeVoice + " --file " + reqFile
       + " --write-media state/inbox/" + file,
     "rm -f " + reqFile,
+    // T478 v3: edge-tts при NoAudioReceived успевает создать ПУСТОЙ mp3 и
+    // упасть; гарантируем непустой файл — иначе браузер получил бы битый
+    // фрагмент (молчаливый пропуск в плеере).
+    "test -s state/inbox/" + file,
   ].join(" && ");
   // edge-tts периодически отвечает NoAudioReceived (троттлинг Microsoft) —
   // без повтора каждая такая фраза сбрасывала озвучку на роботизированный
-  // запасной голос браузера. Пробуем ещё дважды с паузой.
+  // запасной голос браузера. Пробуем ещё трижды с короткой паузой.
   let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     if (attempt > 0) {
       await new Promise((resolve) => setTimeout(resolve, 1500 + attempt * 1000));
     }
     const result = await api<BridgeExecResult>("/api/bridge/exec", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cmd, timeout_s: 240 }),
+      // T478: edge-tts при сетевом ступоре висит молча - 240 с на попытку
+      // означали до ~12 минут тишины в озвучке. 20 с хватает короткой фразе
+      // с запасом (живые провалы NoAudioReceived приходят за 1-2 с),
+      // зависший синтез обрывается и идёт следующая попытка.
+      body: JSON.stringify({ cmd, timeout_s: 20 }),
     });
     if (result.exit_code === 0 && !result.timed_out) return file;
     lastError = new Error(
@@ -588,4 +844,191 @@ export const synthesizeSpeech = async (text: string, voice: string): Promise<str
     );
   }
   throw lastError ?? new Error("edge-tts failed");
+};
+
+// --- Workflow / этапы / качество / профили / знания (Фазы 2-6, T384) ---
+
+/** Обзор графа этапов родителя (DAG-монитор в UI). */
+export const listStages = (id: string) =>
+  api<{ task_id: string; stages: StageInfo[]; paused?: boolean }>(`/api/tasks/${id}/stages`);
+
+/** Пауза/возобновление многоагентного процесса (§25): на паузе этапы не выдаются. */
+export const pauseWorkflow = (id: string, paused: boolean) =>
+  api<{ task_id: string; paused: boolean }>(`/api/tasks/${id}/workflow/pause`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paused }),
+  });
+
+/** Отмена многоагентного процесса (§25): незавершённые этапы -> dropped. */
+export const cancelWorkflow = (id: string) =>
+  api<{ ok: boolean }>(`/api/tasks/${id}/workflow/cancel`, { method: "POST" });
+
+/** Решение владельца по approval-этапу: approve | reject. */
+export const decideStage = (id: string, stage: string, decision: "approve" | "reject", comment = "") =>
+  api<Task>(`/api/tasks/${id}/stages/${encodeURIComponent(stage)}/decision`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, comment }),
+  });
+
+/** Сводка проверок качества задачи/этапа. */
+export const getQuality = (id: string) =>
+  api<QualityOverview>(`/api/tasks/${id}/quality`);
+
+/** Добавить проверку качества: {type: script|human|agent, title, script?, max_rework?}. */
+export const addQualityCheck = (id: string, payload: Record<string, unknown>) =>
+  api<{ checks: unknown[] }>(`/api/tasks/${id}/quality`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+/** Записать результат проверки (human/agent; script исполняет сервер). */
+export const setQualityResult = (
+  id: string,
+  checkId: string,
+  payload: { status: string; result?: string; evidence?: { kind: string; ref: string }[] },
+) =>
+  api<Task>(`/api/tasks/${id}/quality/${encodeURIComponent(checkId)}/result`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+/** workflow.json скила; 404 → null (скил без workflow). */
+export const getSkillWorkflow = async (name: string) => {
+  try {
+    return await api<{ workflow: Record<string, unknown>; errors: string[] }>(
+      `/api/skills/${encodeURIComponent(name)}/workflow`);
+  } catch {
+    return null; // 404 — workflow не задан, запускается одиночной задачей
+  }
+};
+
+/** Сохранить workflow.json скила (сервер валидирует; 400 при ошибках). */
+export const saveSkillWorkflow = (name: string, workflow: Record<string, unknown>) =>
+  api<{ ok: boolean; removed?: boolean; workflow: Record<string, unknown> }>(
+    `/api/skills/${encodeURIComponent(name)}/workflow`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow }),
+    });
+
+export type AgentProfilesView = {
+  profiles: Record<string, AgentProfile>;
+  known_caps: string[];
+  adapters: string[];
+};
+
+export const listAgentProfiles = () =>
+  api<AgentProfilesView>("/api/agent-profiles");
+
+export const saveAgentProfile = (name: string, profile: AgentProfile) =>
+  api<{ ok: boolean; name: string; profile: AgentProfile }>(
+    `/api/agent-profiles/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    });
+
+/** Удалить оверрайд: профиль возвращается к встроенному дефолту. */
+export const resetAgentProfile = (name: string) =>
+  api<{ ok: boolean }>(`/api/agent-profiles/${encodeURIComponent(name)}`, {
+    method: "DELETE",
+  });
+
+/** Живой статус агентов (§23.2 вкладка «Агенты» карточки скила). */
+export type OrchestratorAgentsView = {
+  enabled?: boolean;
+  agents: Record<
+    string,
+    { enabled?: boolean; caps?: string[]; active?: number; load?: number }
+  >;
+};
+export const getOrchestratorAgents = () =>
+  api<OrchestratorAgentsView>("/api/agents");
+
+/** Инструменты автономного движка (§23.2 вкладка «Инструменты»). */
+export type BridgeTool = {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+  required?: string[];
+};
+export const listBridgeTools = () =>
+  api<{ tools: BridgeTool[] }>("/api/bridge/tools");
+
+/** Честные возможности адаптеров-исполнителей (Harness Gateway). */
+export type HarnessAdapter = {
+  name: string;
+  role?: string;
+  supports?: Record<string, boolean>;
+  [key: string]: unknown;
+};
+export const listHarness = () =>
+  api<{ adapters: HarnessAdapter[] }>("/api/harness");
+
+export type KnowledgeEntry = {
+  id: string;
+  scope: string;
+  kind: string;
+  status: string;
+  title?: string;
+  body?: string;
+  service?: string;
+  code_ref?: string;
+  revisit_if?: string;
+  decided_by?: string;
+  confidence?: string;
+  updated?: string;
+  version?: number;
+  legacy?: boolean;
+  [key: string]: unknown;
+};
+
+export type KnowledgeEntriesView = {
+  entries: KnowledgeEntry[];
+  scopes: string[];
+  kinds: string[];
+  statuses: string[];
+  enabled: boolean;
+};
+
+export const listKnowledgeEntries = (f: { scope?: string; kind?: string; status?: string; service?: string; legacy?: boolean } = {}) => {
+  const qs = new URLSearchParams();
+  if (f.scope) qs.set("scope", f.scope);
+  if (f.kind) qs.set("kind", f.kind);
+  if (f.status) qs.set("status", f.status);
+  if (f.service) qs.set("service", f.service);
+  if (f.legacy === false) qs.set("legacy", "0");
+  const s = qs.toString();
+  return api<KnowledgeEntriesView>("/api/knowledge/entries" + (s ? `?${s}` : ""));
+};
+
+export const createKnowledgeEntry = (payload: Record<string, unknown>) =>
+  api<{ ok: boolean; entry: KnowledgeEntry }>("/api/knowledge/entries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+/** Решение владельца по записи: validate|reject|supersede|stale|archive. */
+export const decideKnowledgeEntry = (kid: string, decision: string, comment = "") =>
+  api<{ ok: boolean; entry: KnowledgeEntry }>(
+    `/api/knowledge/entries/item/decision?kid=${encodeURIComponent(kid)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, comment }),
+    });
+
+/** Память отклонённых рекомендаций (гибридный поиск). */
+export const searchRejectedKnowledge = (f: { service?: string; code_ref?: string; q?: string } = {}) => {
+  const qs = new URLSearchParams();
+  if (f.service) qs.set("service", f.service);
+  if (f.code_ref) qs.set("code_ref", f.code_ref);
+  if (f.q) qs.set("q", f.q);
+  const s = qs.toString();
+  return api<{ entries: KnowledgeEntry[] }>(
+    "/api/knowledge/entries/rejected" + (s ? `?${s}` : ""));
 };

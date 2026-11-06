@@ -11,14 +11,31 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# --- 1/2 остановить старые процессы на нашем порту --------------------------
+# --- 1/2 остановить старый сервер --------------------------------------------
+# ВАЖНО: uvicorn при SIGTERM закрывает порт сразу, но умирает ещё 30+ с
+# (graceful shutdown ждёт фоновые задачи). Если ждать только освобождения
+# порта, start.sh увидит живой pidfile и выйдет с «сервис уже запущен» —
+# рестарт «срабатывал» лишь с 5-6-й попытки (бага 04.11). Поэтому: убиваем и
+# по pidfile, и по порту, ждём СМЕРТИ процесса до 10 с, потом SIGKILL.
 echo "== останавливаю процессы :8700 =="
-for sig in "" "-9"; do
-  pids="$(lsof -nP -ti tcp:8700 2>/dev/null || true)"
-  [ -n "$pids" ] && kill $sig $pids 2>/dev/null || true
-  [ -z "$pids" ] && break
+PIDFILE="$ROOT/state/runtime/server.pid"
+P=""
+[ -f "$PIDFILE" ] && P="$(cat "$PIDFILE" 2>/dev/null)"
+[ -n "$P" ] && kill "$P" 2>/dev/null || true
+pids="$(lsof -nP -ti tcp:8700 2>/dev/null || true)"
+[ -n "$pids" ] && kill $pids 2>/dev/null || true
+for _ in $(seq 1 10); do
+  port="$(lsof -nP -ti tcp:8700 2>/dev/null || true)"
+  if { [ -z "$P" ] || ! kill -0 "$P" 2>/dev/null; } && [ -z "$port" ]; then
+    break
+  fi
   sleep 1
 done
+# не умер за 10 с (graceful shutdown завис на фоновых задачах) — добиваем
+port="$(lsof -nP -ti tcp:8700 2>/dev/null || true)"
+{ [ -n "$P" ] && kill -0 "$P" 2>/dev/null; } && kill -9 "$P" 2>/dev/null || true
+[ -n "$port" ] && kill -9 $port 2>/dev/null || true
+rm -f "$PIDFILE"
 
 # --- 2/2 старт сервера -------------------------------------------------------
 echo "== стартую сервер ассистента =="

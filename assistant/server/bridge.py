@@ -8,8 +8,11 @@
 """
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import pathlib
+import threading
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
@@ -20,6 +23,12 @@ from pydantic import BaseModel, Field
 from server import cache, config, llm, mcp, security
 
 router = APIRouter(prefix="/api/bridge", tags=["bridge"])
+
+# Параллельные exec'и ограничены: каждый занимает нить threadpool (их ~40 на
+# весь сервер), массовый свип иначе блокирует все sync-ручки вплоть до UI.
+# Слот берём БЕЗ ожидания: ожидающий запрос держит нить threadpool, и при
+# шторме запросов они съедают весь пул — отказ должен быть мгновенным.
+_EXEC_SLOTS = threading.BoundedSemaphore(6)
 
 
 class ExecReq(BaseModel):
@@ -78,21 +87,48 @@ def _run_exec(req: ExecReq) -> dict:
         return {"ok": False, "error": reason, "exit_code": -1,
                 "stdout": "", "stderr": reason, "timed_out": False}
     security.audit("exec", ok=True)
+    if not _EXEC_SLOTS.acquire(blocking=False):
+        return {"ok": False, "error": "exec busy", "exit_code": -1,
+                "stdout": "", "stderr": "too many concurrent exec",
+                "timed_out": False}
     try:
-        proc = subprocess.run(
-            req.cmd, shell=True, cwd=str(cwd),
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=min(req.timeout_s, config.BRIDGE_EXEC_MAX_TIMEOUT_S))
-    except subprocess.TimeoutExpired:
-        return {"exit_code": -1, "stdout": "", "stderr": "timeout",
+        out, err, rc, timed_out = _run_subprocess(
+            req.cmd, cwd, min(req.timeout_s, config.BRIDGE_EXEC_MAX_TIMEOUT_S))
+    finally:
+        _EXEC_SLOTS.release()
+    if timed_out:
+        return {"exit_code": -1, "stdout": out, "stderr": err or "timeout",
                 "timed_out": True}
-    out, err = proc.stdout or "", proc.stderr or ""
     out_tr = len(out) > limit
     err_tr = len(err) > limit
-    return {"exit_code": proc.returncode,
+    return {"exit_code": rc,
             "stdout": out[:limit] if out_tr else out,
             "stderr": err[:limit] if err_tr else err,
             "timed_out": False}
+
+
+def _run_subprocess(cmd: str, cwd: pathlib.Path, timeout_s: int) -> tuple[str, str, int, bool]:
+    """shell-команда в отдельной группе процессов.
+
+    start_new_session + killpg нужны, чтобы по таймауту гибли и внуки
+    (потомки shell): иначе они держат концы пайпов — communicate виснет
+    навечно, утекают нить threadpool и файловые дескрипторы (EMFILE).
+    """
+    proc = subprocess.Popen(
+        cmd, shell=True, cwd=str(cwd),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+        return out or "", err or "", proc.returncode, False
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        out, err = proc.communicate()
+        return out or "", err or "", -1, True
 
 
 def _run_fetch(req: FetchReq) -> dict:

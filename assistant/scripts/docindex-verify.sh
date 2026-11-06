@@ -38,7 +38,29 @@ CHUNKS=$(( (LINES + CHUNK - 1) / CHUNK ))
 for ((c=0; c<CHUNKS; c++)); do
   sed -n "$((c*CHUNK+1)),$(( (c+1)*CHUNK ))p" "$DX/_verify-spaces.txt" | cut -f1 > "$DX/_verify-chunk.txt"
   RES=$(osascript - "$DX" <<'AS' 2>&1
+property agentWinRef : missing value
+
 on run argv
+  try
+    set __res to my runInner(argv)
+  on error e number n
+    my closeAgentWin()
+    error e number n
+  end try
+  my closeAgentWin()
+  return __res
+end run
+
+on closeAgentWin()
+  try
+    if agentWinRef is not missing value then
+      tell application "Safari" to close agentWinRef
+      set agentWinRef to missing value
+    end if
+  end try
+end closeAgentWin
+
+on runInner(argv)
   set dx to item 1 of argv
   set ks to paragraphs of (do shell script "cat " & quoted form of (dx & "/_verify-chunk.txt"))
   set qarr to my qjoin(ks)
@@ -59,10 +81,18 @@ on run argv
         end repeat
       end repeat
     end try
-    if (count of windows) = 0 then make new document
-    tell front window
-      set myTab to make new tab with properties {URL:"https://confluence.o3.ru/?__docindex=VERIFY"}
-    end tell
+    -- T445: своё окно агента (не front window владельца), миниатюризировано;
+    -- window id в журнал — серверная уборка (safari-agent-windows-cleanup.sh) при крэше.
+    set agentDoc to make new document
+    delay 0.5
+    set winId to id of (first window whose its document is agentDoc)
+    set agentWin to window id winId
+    set agentWinRef to agentWin -- T445: для обёртки closeAgentWin
+    set myTab to make new tab at end of tabs of agentWin with properties {URL:"https://confluence.o3.ru/?__docindex=VERIFY"}
+    try
+      set miniaturized of agentWin to true
+    end try
+    do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
     set ok to false
     repeat 45 times
       delay 1

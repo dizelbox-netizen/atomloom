@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import Page from "./ui/Page";
 import {
   getSettings, saveExec, saveLlm, saveMcp, saveNotify, saveRoles, testNotify, testLlm,
   addEmailAccount, checkEmailAccount, deleteEmailAccount, fetchEmailMessages,
@@ -514,20 +515,26 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
 
   if (!s) {
     return (
-      <div className="modal-root fixed inset-0 z-50 bg-black/60 backdrop-blur-sm overflow-auto overflow-x-hidden">
-        <div className="max-w-3xl mx-auto my-8 p-6">{error || "Загрузка…"}</div>
-      </div>
+      <Page
+        icon="🔌"
+        title="Подключения"
+        subtitle="Модели, роли движка, MCP-мост и внешние интеграции"
+        onClose={onClose}
+      >
+        <div className="p-6 text-sm text-muted">{error || "Загрузка…"}</div>
+      </Page>
     );
   }
 
   return (
-    <div className="modal-root fixed inset-0 z-50 bg-black/60 backdrop-blur-sm overflow-auto overflow-x-hidden">
-      <div className="max-w-3xl mx-auto my-8 bg-surface rounded-2xl border border-edge p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xl font-semibold">Подключения</h2>
-          <button onClick={onClose} className="text-muted hover:text-text">✕ Закрыть</button>
-        </div>
-
+    <Page
+      icon="🔌"
+      title="Подключения"
+      subtitle="Модели, роли движка, MCP-мост и внешние интеграции"
+      onClose={onClose}
+      bodyClass="flex-1 min-h-0 overflow-y-auto"
+    >
+      <div className="p-6 space-y-6">
         <section className="space-y-3">
           <h3 className="text-sm font-medium text-muted">LLM-провайдеры</h3>
           {Object.keys(s.providers).map((name) => {
@@ -807,6 +814,6 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
 
         {error && <div className="text-xs text-bad">✖ {error}</div>}
       </div>
-    </div>
+    </Page>
   );
 }

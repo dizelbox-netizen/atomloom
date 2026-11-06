@@ -8,14 +8,17 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from server import audit, config, leases, orchestrator, plan, store
+from server import audit, config, leases, orchestrator, plan, store, workflow
 
 
 def open_tasks() -> list[dict]:
     # is_parent — по уже распарсенной карточке: раньше на каждую открытую
     # задачу файл перечитывался заново (двойной скан на каждый тик health/
     # автопилота; фикс 23.10)
-    return [t for t in store.list_tasks(status="open") if not plan.is_parent(t)]
+    # Фаза 2 (T384): этапы workflow с невыполненными зависимостями
+    # (stage_deps) очереди не выдаются — эквивалент BLOCKED.
+    return [t for t in store.list_tasks(status="open") if not plan.is_parent(t)
+            and workflow.is_runnable(t)]
 
 
 def _ready(t: dict, now: datetime | None = None) -> bool:
@@ -66,7 +69,8 @@ def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
             and (not t.get("skill") or
                  active_by_skill.get(str(t["skill"]), 0) <
                  limits.get(str(t["skill"]), 1))
-            and not _lease_live_held(t["id"])]
+            and not _lease_live_held(t["id"])
+            and workflow.is_runnable(t)]
 
 
 def _history_entry(task_id: str, from_status: str | None, to_status: str,

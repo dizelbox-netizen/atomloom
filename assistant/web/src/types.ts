@@ -25,6 +25,14 @@ export interface Task {
   /** Планировщик подзадач: родитель и подзадачи (разбиение большой задачи). */
   parent?: string;
   children?: string[];
+  /** Этап workflow (Фаза 2): имя в графе родителя + зависимости. */
+  stage_name?: string;
+  stage_deps?: string[];
+  stage_join?: string;
+  /** Фаза 3 (T384): тип узла workflow (agent по умолчанию). */
+  stage_type?: "agent" | "tool" | "approval" | "gate";
+  stage_skipped?: boolean;
+  approval_required?: boolean;
   /** Назначенный исполнитель для подзадачи ({provider, model}). */
   executor?: { provider: string; model: string };
   /** Агент, взявший задачу в работу (lease): opencode/claude/codex/engine. */
@@ -37,27 +45,33 @@ export interface Task {
   notes?: string[];
   /** План выполнения (агент составляет после взятия задачи; чекбоксы в UI). */
   plan?: PlanItem[];
-  /** Тип задачи: обычная ("normal") или типизированная как навык ("skill"). */
+  /** Тип задачи: обычная ("normal") или типизированная как скил ("skill"). */
   kind?: string;
-  /** Имя навыка для типизированной задачи (state/skills/<slug>/). */
+  /** Имя скила для типизированной задачи (state/skills/<slug>/). */
   skill?: string;
-  /** Навык v2 (T015): включён ли (планирование/запуск разрешены). */
+  /** Скил v2 (T015): включён ли (планирование/запуск разрешены). */
   enabled?: boolean;
-  /** Тип запуска навыка: manual | schedule (свободное расписание). */
+  /** Тип запуска скила: manual | schedule (свободное расписание). */
   run_mode?: string;
-  /** Расписание навыка в свободной форме (валидирует ИИ-агент). */
+  /** Расписание скила в свободной форме (валидирует ИИ-агент). */
   schedule_text?: string;
-  /** Необязательная длительность активности навыка, минуты. */
+  /** Необязательная длительность активности скила, минуты. */
   duration_min?: number;
   /** История жизненного цикла: claim/release/sweep/возврат в очередь. */
   history?: TaskHistoryEntry[];
   /** Exponential backoff после потери аренды. */
   next_claim_after?: string;
+  agent_fail_at?: Record<string, string> | null;
   /** Задача перепробовала максимум запусков и снята с автоповтора. */
   dead_lettered?: boolean;
   feedback_score?: number;
   feedback_comment?: string;
   feedback_actor?: string;
+  /** Лёгкая карточка (T442): список/WS несут хвост заметок + счётчик вместо
+   *  полных notes/history — иначе список из 360 задач весил 24 МБ. */
+  brief?: boolean;
+  notes_tail?: string[];
+  notes_count?: number;
 }
 
 export interface TaskHistoryEntry {
@@ -75,6 +89,104 @@ export interface PlanItem {
   children?: PlanItem[];
 }
 
+/** Этап графа workflow (Фаза 7, T384): обзор /api/tasks/{id}/stages. */
+export interface StageInfo {
+  id: string;
+  name: string;
+  status: TaskStatus;
+  deps: string[];
+  join?: string;
+  ready: boolean;
+  type?: "agent" | "tool" | "gate" | "approval";
+  /** «Кто может взять» (T487): runner этапа — назначенный исполнитель. */
+  runner?: string | null;
+  skipped?: boolean;
+  approval_required?: boolean;
+  result?: string;
+  /** Прогресс retry-цикла (Фаза 12): сделано попыток сверх первой / предел. */
+  retry_count?: number;
+  max_retries?: number | null;
+}
+
+/** Проверка качества этапа (Фаза 6): элемент quality[]. */
+export interface QualityCheck {
+  id: string;
+  type: "script" | "human" | "agent";
+  title?: string;
+  script?: string;
+  status: "pending" | "passed" | "failed" | "needs_rework" | "blocked" | "inconclusive";
+  result?: string;
+  evidence?: { kind: string; ref: string }[];
+  by?: string;
+  checked_at?: string;
+  error?: string;
+}
+
+/** Проверка качества в узле workflow.json (§24, T384, редактор WorkflowEditor). */
+export interface WorkflowQualitySpec {
+  type: "script" | "human" | "agent";
+  title?: string;
+  script?: string;
+}
+
+/** Условный переход (run_if) узла workflow.json: безопасный предикат без eval. */
+export interface WorkflowRunIf {
+  op: "succeeded" | "failed" | "result_contains";
+  stage: string;
+  value?: string;
+}
+
+/** Узел workflow.json скила: этап многоагентного графа (§24, T384). */
+export interface WorkflowNode {
+  name: string;
+  type?: "agent" | "tool" | "gate" | "approval";
+  text?: string;
+  deps?: string[];
+  join?: "all" | "any";
+  script?: string;
+  profile?: string;
+  runner?: string;
+  title?: string;
+  timeout_s?: number;
+  max_rework?: number;
+  max_retries?: number;
+  run_if?: WorkflowRunIf;
+  /** Возврат на доработку (T415): этапы, которые этот узел переоткрывает. */
+  rework?: string[];
+  /** Условие возврата — предикат над собственным завершением узла. */
+  rework_if?: { op: "failed" | "succeeded" | "result_contains"; value?: string };
+  quality?: WorkflowQualitySpec[];
+  [key: string]: unknown;
+}
+
+/** workflow.json скила: декларативный граф этапов. */
+export interface WorkflowDef {
+  nodes: WorkflowNode[];
+  [key: string]: unknown;
+}
+
+/** Сводка качества /api/tasks/{id}/quality. */
+export interface QualityOverview {
+  task_id: string;
+  checks: QualityCheck[];
+  rework_count: number;
+  max_rework: number;
+  all_passed: boolean;
+  blocking: string[];
+}
+
+/** Профиль агента (Фаза 4): роль исполнителя с caps/предпочтениями. */
+export interface AgentProfile {
+  title?: string;
+  description?: string;
+  caps?: string[];
+  preferred_agents?: string[];
+  tools?: string[];
+  prompt_hints?: string;
+  safety?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface RoleProvider {
   provider: string;
   model: string;
@@ -89,6 +201,8 @@ export interface KnowledgeDoc {
 
 export interface ContextDoc {
   file: string;
+  /** Человекочитаемый заголовок (автодайджест T416 отдаёт «Обзор активности»). */
+  title?: string;
   source?: string;
   date?: string;
   body: string;

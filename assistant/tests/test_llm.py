@@ -18,6 +18,20 @@ def test_chat_unknown_provider():
         llm.chat("m", [], provider="no_such_provider")
 
 
+def test_chat_disabled_provider_rejected(monkeypatch):
+    """T452: отключённый в настройках провайдер не вызывается ни по одному
+    пути (роли, /api/bridge/llm, /llm/test) — все идут через llm.chat()."""
+    @llm.register_provider("fake_disabled")
+    def fake_disabled(model, messages, *, system=None, tools=None,
+                      temperature=None):
+        return llm.LLMResponse(text="не должен вызываться")
+
+    monkeypatch.setattr(llm.config, "LLM_DISABLED", {"fake_disabled"})
+    with pytest.raises(ValueError, match="отключён"):
+        llm.chat("m", [{"role": "user", "content": "hi"}],
+                 provider="fake_disabled")
+
+
 def test_tool_schema_normalizes():
     s = llm.tool_schema("bash", "выполнить команду",
                         {"cmd": {"type": "string"}}, ["cmd"])
@@ -58,6 +72,9 @@ def test_openai_style_maps_http_error_to_value_error(monkeypatch):
                               request=req)
 
     monkeypatch.setattr(llm.httpx, "request", fake_request)
+    # T452: llm.chat теперь уважает llm.disabled — тест проверяет маппинг
+    # HTTP-ошибок, а не настройки, поэтому отключения сбрасываем
+    monkeypatch.setattr(llm.config, "LLM_DISABLED", set())
     try:
         llm.chat("m1", [{"role": "user", "content": "hi"}], provider="ollama")
         assert False, "ожидался ValueError для HTTP 401"

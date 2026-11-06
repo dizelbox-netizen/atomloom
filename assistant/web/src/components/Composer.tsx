@@ -50,6 +50,25 @@ function MicIcon({ className }: { className?: string }) {
   );
 }
 
+function PlusIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      {/* плюс — как кнопка прикрепления в ChatGPT (вместо скрепки) */}
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </svg>
+  );
+}
+
 export default function Composer({
   onCreated,
   taskId,
@@ -70,7 +89,9 @@ export default function Composer({
   const [sentOk, setSentOk] = useState<string | null>(null);
   // T227: галочка «отправить результат на e-mail» (по умолчанию выключена)
   const [emailResult, setEmailResult] = useState(false);
-  // Типизированная задача (навык) v2 (T015): отдельная группа с контекстом и
+  // T479: «Распараллелить» — советник разбивает задачу на этапы-флоу
+  const [parallelize, setParallelize] = useState(false);
+  // Типизированная задача (скил) v2 (T015): отдельная группа с контекстом и
   // опытом; включаемость (enabled) и тип запуска — вручную или по расписанию
   // (свободный формат, валидирует ИИ-агент) с опциональной длительностью.
   const [skillMode, setSkillMode] = useState(false);
@@ -160,24 +181,35 @@ export default function Composer({
       if (isComment) {
         // поле ввода под блоком решения — уточнение по текущей задаче
         const rels = files.length ? await uploadFiles(files) : [];
-        const updated = await addNote(taskId!, text.trim(), resume, rels);
-        setText("");
-        setFiles([]);
-        // баг 23.10: сообщение «стиралось, но не появлялось» — панель чата
-        // ждала WS-события task:status и перечитывала задачу с задержкой.
-        // Сигнализируем панели напрямую: она сразу перечитает задачу и
-        // покажет заметку мгновенно (WS остаётся фолбэком).
-        window.dispatchEvent(new CustomEvent("task:note-sent", { detail: { id: taskId } }));
-        setNoteOk(
-          resume && updated.status === "open"
-            ? "✓ Уточнение добавлено — задача снова в работе."
-            : "✓ Уточнение добавлено к задаче."
-        );
+        const noteText = text.trim();
+        // Оптимистичное уточнение (T442, третий раунд): сообщение появляется
+        // в чате мгновенно («отправляется…»), сервер подтверждает фоном —
+        // при лагах UI владелец не ждёт ответа POST, чтобы увидеть текст.
+        // При ошибке task:note-optimistic-failed убирает его из чата.
+        window.dispatchEvent(new CustomEvent("task:note-optimistic", { detail: { id: taskId, text: noteText } }));
+        try {
+          const updated = await addNote(taskId!, noteText, resume, rels);
+          setText("");
+          setFiles([]);
+          // баг 23.10: сообщение «стиралось, но не появлялось» — панель чата
+          // ждала WS-события task:status и перечитывала задачу с задержкой.
+          // Сигнализируем панели напрямую: она сразу перечитает задачу и
+          // покажет заметку мгновенно (WS остаётся фолбэком).
+          window.dispatchEvent(new CustomEvent("task:note-sent", { detail: { id: taskId } }));
+          setNoteOk(
+            resume && updated.status === "open"
+              ? "✓ Уточнение добавлено — задача снова в работе."
+              : "✓ Уточнение добавлено к задаче."
+          );
+        } catch (noteErr) {
+          window.dispatchEvent(new CustomEvent("task:note-optimistic-failed", { detail: { id: taskId, text: noteText } }));
+          throw noteErr;
+        }
         return;
       }
       const rels = files.length ? await uploadFiles(files) : [];
       if (skillMode) {
-        // Навык v3 (T030): создаём ШАБЛОН (skill.md), не задачу. Задачи
+        // Скил v3 (T030): создаём ШАБЛОН (skill.md), не задачу. Задачи
         // порождаются при запусках: вручную (▶ Запустить) или по расписанию.
         const sk = await createSkill({
           name: skillName.trim() || undefined,
@@ -206,7 +238,7 @@ export default function Composer({
         setSkillUntil("");
         setSkillIntervalMin("");
         setSentOk(
-          `✓ Навык-шаблон «${sk.name}» создан — редактируйте и запускайте в панели слева.`
+          `✓ Скил-шаблон «${sk.name}» создан — редактируйте и запускайте в панели слева.`
         );
         return;
       }
@@ -215,6 +247,7 @@ export default function Composer({
         attachments: rels,
         source: "web",
         email_result: emailResult || undefined,
+        parallelize: parallelize || undefined,
         runner: taskRunner,
       });
       if (task.duplicate_of) {
@@ -225,6 +258,8 @@ export default function Composer({
         onCreated?.(task.id);
         if (task.status === "scheduled") {
           setError(`Расписание создано: запуск планировщиком по расписанию.`);
+        } else if (parallelize) {
+          // T479: сервер сам планирует флоу этапов — родителя в очередь не отдаём
         } else if (task.status !== "done" && !(task.children || []).length) {
           // большие задачи сервер уже разбил на подзадачи и запустил их
           await runTask(task.id);
@@ -241,6 +276,7 @@ export default function Composer({
       setSkillDurationMin("");
       setSkillUntil("");
       setSkillIntervalMin("");
+      setParallelize(false);
       setSentOk("✓ Задача поставлена — открыта справа в списке.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Ошибка при создании");
@@ -357,7 +393,7 @@ export default function Composer({
                 key={i}
                 className="px-2 py-1 rounded-md bg-panel-2 border border-edge text-xs"
               >
-                📎 {f.name}{" "}
+                📄 {f.name}{" "}
                 <span className="text-muted">({(f.size / 1024).toFixed(0)} КБ)</span>
                 <button
                   className="ml-2 text-bad"
@@ -376,9 +412,9 @@ export default function Composer({
           <ModeChip
             active={skillMode}
             onClick={() => setSkillMode((v) => !v)}
-            title="Типизированная задача: навык с контекстом и накоплением опыта"
+            title="Типизированная задача: скил с контекстом и накоплением опыта"
           >
-            🧩 Навык
+            🧩 Скил
           </ModeChip>
           <label className="flex items-center gap-1.5 text-xs text-muted">
             <span>Кто может взять:</span>
@@ -401,6 +437,14 @@ export default function Composer({
             <input type="checkbox" checked={emailResult}
                    onChange={(e) => setEmailResult(e.target.checked)} />
             ✉ результат на e-mail
+          </label>
+          <label
+            className={`flex items-center gap-1 text-xs cursor-pointer ${parallelize ? "text-accent-2" : "text-muted"}`}
+            title="Советник проанализирует промт, составит план и создаст флоу этапов: независимые пойдут параллельно, зависящие — последовательно"
+          >
+            <input type="checkbox" checked={parallelize}
+                   onChange={(e) => setParallelize(e.target.checked)} />
+            ⚡ распараллелить
           </label>
           {skillMode && (
             <>
@@ -449,21 +493,21 @@ export default function Composer({
                 value={skillDurationMin}
                 onChange={(e) => setSkillDurationMin(e.target.value)}
                 placeholder="длится, мин (0 — ∞)"
-                title="Сколько должен выполняться навык в минутах от создания (0 — бессрочно)"
+                title="Сколько должен выполняться скил в минутах от создания (0 — бессрочно)"
                 className="px-2 py-1 rounded-md bg-panel-2 border border-edge text-xs outline-none focus:border-accent w-36"
               />
               <input
                 value={skillUntil}
                 onChange={(e) => setSkillUntil(e.target.value)}
                 placeholder="до ГГГГ-ММ-ДД ЧЧ:ММ"
-                title="«До скольки времени»: дата/время окончания работы навыка (пусто — бессрочно)"
+                title="«До скольки времени»: дата/время окончания работы скила (пусто — бессрочно)"
                 className="px-2 py-1 rounded-md bg-panel-2 border border-edge text-xs outline-none focus:border-accent w-48"
               />
               <input
                 value={skillName}
                 onChange={(e) => setSkillName(e.target.value)}
-                placeholder='имя навыка, напр. "oms-duty" (пусто — из текста)'
-                title="Имя навыка: группы типизированных задач с общим опытом"
+                placeholder='имя скила, напр. "oms-duty" (пусто — из текста)'
+                title="Имя скила: группы типизированных задач с общим опытом"
                 className="px-2 py-1 rounded-md bg-panel-2 border border-edge text-xs outline-none focus:border-accent w-52"
               />
             </>
@@ -486,11 +530,14 @@ export default function Composer({
           type="button"
           onClick={() => fileRef.current?.click()}
           title="Прикрепить файлы"
-          className="shrink-0 h-[52px] px-2.5 rounded-xl bg-panel-2 border border-edge text-lg hover:bg-accent/10 hover:text-accent-2"
+          className="shrink-0 h-11 w-11 rounded-xl bg-panel-2 border border-edge flex items-center justify-center hover:bg-accent/10 hover:text-accent-2"
         >
-          📎
+          <PlusIcon className="w-5 h-5" />
         </button>
-        <div className="flex-1 flex items-start gap-2 rounded-xl bg-surface border border-edge focus-within:border-accent px-3 py-2">
+        {/* T426 (уточнение владельца): поле, кнопка «+» и «Отправить» — одной
+          высоты 44px. py-1 (4+4) + кнопка микрофона h-9 (36px) = ровно 44;
+          min-h задаёт только пол, а старый py-2.5 делал поле 56px. */}
+      <div className="composer-field min-h-[44px] flex-1 flex items-center gap-2 rounded-xl border border-edge bg-panel-2/60 px-3.5 py-1 shadow-raise transition-colors focus-within:border-accent">
           <textarea
             ref={taRef}
             value={text}
@@ -512,7 +559,7 @@ export default function Composer({
                   : "Комментарий или уточнение по этой задаче…"
                 : "О чём напомнить или что решить?"
             }
-            className="flex-1 bg-transparent resize-none outline-none text-[15px] leading-snug placeholder:text-muted text-left align-top"
+            className="flex-1 resize-none border-0 bg-transparent p-0 outline-none text-[15px] leading-snug placeholder:text-muted text-left align-top"
           />
           <div className="shrink-0 flex items-center gap-2">
             {listening && (
@@ -548,7 +595,7 @@ export default function Composer({
             type="submit"
             disabled={busy || !text.trim()}
             title="Отправить уточнение к задаче"
-            className="shrink-0 h-[52px] px-3.5 rounded-xl text-sm font-medium bg-accent
+            className="shrink-0 h-11 px-3.5 rounded-xl text-sm font-medium bg-accent
               text-white hover:bg-accent-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {busy ? "…" : "Отправить"}
@@ -557,7 +604,7 @@ export default function Composer({
           <button
             type="submit"
             disabled={busy || (!text.trim() && files.length === 0)}
-            className="shrink-0 px-4 h-[52px] rounded-xl bg-accent text-white font-medium hover:bg-accent-2 disabled:opacity-40 disabled:cursor-not-allowed"
+            className="shrink-0 h-11 px-4 rounded-xl bg-accent text-white font-medium hover:bg-accent-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {busy ? "…" : "Отправить"}
           </button>
@@ -569,7 +616,7 @@ export default function Composer({
       {error && <div className="mt-2 text-sm text-warn">{error}</div>}
       {!isComment && (
         <div className="mt-1.5 text-xs text-muted">
-          Можно 🎤 голосом, 📎 файлами (pdf, xlsx, картинки…) и 🧩 навыком
+          Можно 🎤 голосом, 📄 файлами (pdf, xlsx, картинки…) и 🧩 скилом
           (вручную или по расписанию)
         </div>
       )}

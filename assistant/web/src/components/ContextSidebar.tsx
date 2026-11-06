@@ -1,15 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  getContext,
-  getHealth,
-  readContext,
-  runHarvest,
-  searchContext,
-} from "../api";
+import { useEffect, useState, type ReactNode } from "react";
+import { getContext, getHealth, readContext, runHarvest } from "../api";
 import type { Health } from "../api";
 import type { ContextDoc, Task } from "../types";
 import { parseTs } from "../utils";
-import Markdown from "./Markdown";
+import { useTheme, type ThemeMode } from "../hooks/useTheme";
+
+// T030: штамп сборки (диагностика устаревшего бандла Safari) — только в консоли.
+console.info("ассистент: сборка 04.11");
 
 /** Метки времени с сервера — наивный UTC: парсим только через parseTs,
  *  иначе Date.parse примет строку за локальную зону браузера и на МСК
@@ -76,9 +73,9 @@ function shortTaskId(id: string): string {
   return /T\d+$/.exec(id)?.[0] ?? id;
 }
 
-/** Убрать из сниппета хвосты markdown-разметки («##», «**», «- [ ]»), чтобы
+/** Экспортируется для страницы поиска (T407v4). Убрать из сниппета хвосты markdown-разметки («##», «**», «- [ ]»), чтобы
  *  строка-превью поиска читалась как текст, а не как исходник. */
-function cleanMd(s: string): string {
+export function cleanMd(s: string): string {
   return s
     .replace(/^#{1,6}\s*/gm, "")
     .replace(/^>\s?/gm, "")
@@ -91,14 +88,90 @@ function cleanMd(s: string): string {
     .trim();
 }
 
+/** Пункты навигации по служебным окнам (T407): раньше это были плавающие
+ *  кнопки fixed-оверлеями внизу слева; теперь — регулярный блок навигации
+ *  в сайдбаре (и иконки в свёрнутом рейле). Поиск (T417) — тоже пункт меню
+ *  вместо прежнего отдельного блока «Поиск по ассистенту…». */
+export const WINDOW_NAV: Array<{
+  id: "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search";
+  icon: string;
+  label: string;
+}> = [
+  { id: "search", icon: "🔎", label: "Поиск" },
+  { id: "knowledge", icon: "🧠", label: "Знания" },
+  { id: "skills", icon: "🧩", label: "Скилы" },
+  { id: "settings", icon: "⚙", label: "Подключения" },
+  { id: "diagnostics", icon: "🩺", label: "Диагностика" },
+  { id: "docs", icon: "📖", label: "Документация" },
+];
+
+/** Группы результатов поиска в порядке показа (переделка T407): сначала то,
+ *  что чаще всего ищет владелец. */
+export const SEARCH_GROUPS: [string, string][] = [
+  ["task", "Задачи"],
+  ["skill", "Скилы"],
+  ["knowledge", "Знания"],
+  ["context", "Контекст"],
+  ["inbox", "Файлы"],
+];
+
+function _escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Подсветка совпавших токенов в заголовке/сниппете: <mark> вокруг слова —
+ *  глаз сразу видит, ПОЧЕМУ этот хит найден (раньше сплошной серый текст). */
+export function hl(text: string, matched: string[]): ReactNode {
+  const toks = (matched || []).filter((t) => t.length >= 3);
+  if (!toks.length || !text) return text;
+  let re: RegExp;
+  try {
+    re = new RegExp("(" + toks.map(_escapeRe).join("|") + ")", "gi");
+  } catch {
+    return text;
+  }
+  const parts = text.split(re);
+  const lower = new Set(toks.map((t) => t.toLowerCase()));
+  return parts.map((p, i) =>
+    lower.has(p.toLowerCase()) ? (
+      <mark
+        key={i}
+        className="bg-accent/25 text-text rounded-sm px-0.5"
+      >
+        {p}
+      </mark>
+    ) : (
+      p
+    ),
+  );
+}
+
+const THEME_LABEL: Record<ThemeMode, string> = {
+  dark: "Тёмная тема",
+  light: "Светлая тема",
+  system: "Системная тема",
+};
+const THEME_ICON: Record<ThemeMode, string> = { dark: "🌙", light: "☀️", system: "🖥" };
+const THEME_NEXT: Record<ThemeMode, string> = {
+  dark: "включить светлую",
+  light: "включить системную",
+  system: "включить тёмную",
+};
+
 export default function ContextSidebar({
   tasks,
   onOpenTask,
+  onOpenWindow,
 }: {
   tasks: Task[];
   /** T030: хит поиска-задача открывает просмотр задачи (панель деталей). */
   onOpenTask: (id: string) => void;
+  /** T407: открыть служебное окно (Подключения/Диагностика/Знания/Скилы). */
+  onOpenWindow: (
+    w: "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search",
+  ) => void;
 }) {
+  const { mode: themeMode, setMode: setThemeMode } = useTheme();
   // Сворачивание сайдбара (T033): узкая полоска 44px вместо панели.
   // Состояние запоминается в localStorage — переживает перезагрузку.
   const [collapsed, setCollapsed] = useState(() => {
@@ -120,8 +193,8 @@ export default function ContextSidebar({
     }
   }, [collapsed]);
   const [context, setContext] = useState<ContextDoc[]>([]);
-  // Блок «Типизированные (навыки)» перенесён в отдельное окно SkillsPanel
-  // (кнопка «🧩 Навыки» внизу слева, как «Знания»/«Диагностика»/«Подключения»).
+  // Блок «Типизированные (скилы)» перенесён в отдельное окно SkillsPanel
+  // (кнопка «🧩 Скилы» внизу слева, как «Знания»/«Диагностика»/«Подключения»).
   const [open, setOpen] = useState<ContextDoc | null>(null);
   const [content, setContent] = useState("");
   const [harvesting, setHarvesting] = useState(false);
@@ -129,19 +202,6 @@ export default function ContextSidebar({
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [wsAlive, setWsAlive] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<Awaited<ReturnType<typeof searchContext>>>([]);
-  const [searchBusy, setSearchBusy] = useState(false);
-  // Safari/IME: true, пока идёт композиция ввода (см. onCompositionStart обработчик)
-  const composingRef = useRef(false);
-  // Просмотр содержимого найденного результата (T048): поиск находил файлы,
-  // но посмотреть их было негде — по клику на хит открываем preview.
-  const [preview, setPreview] = useState<{
-    title: string;
-    kind: string;
-    path: string;
-    content: string;
-  } | null>(null);
   // тикает каждую секунду — «возраст» данных виден в реальном времени
   const [now, setNow] = useState(() => new Date());
   // «Знания обо мне» (T036) убраны из сайдбара и вынесены в отдельное окно —
@@ -224,23 +284,6 @@ export default function ContextSidebar({
     (t) => t.status === "open" || t.status === "in_progress",
   ).length;
 
-  const runSearch = async (q: string) => {
-    setQuery(q);
-    if (!q.trim()) {
-      setHits([]);
-      setSearchBusy(false);
-      return;
-    }
-    setSearchBusy(true);
-    try {
-      setHits(await searchContext(q));
-    } catch {
-      setHits([]);
-    } finally {
-      setSearchBusy(false);
-    }
-  };
-
   return (
     <aside
       className={
@@ -248,189 +291,38 @@ export default function ContextSidebar({
         (collapsed ? "w-11 p-2" : "w-72 p-4")
       }
     >
-      {/* Кнопка сворачивания/разворота — всегда видна (T033: сайдбар должен
-          скрываться; фиксированная ширина не даёт ему съедать пол-экрана) */}
-      <div className={"flex shrink-0 " + (collapsed ? "justify-center" : "justify-end")}>
-        <button
-          onClick={() => setCollapsed((c) => !c)}
-          title={collapsed ? "Развернуть панель контекста" : "Свернуть панель контекста"}
-          className="px-1.5 py-0.5 rounded-md border border-edge text-muted hover:text-text hover:border-accent-2/40 text-xs"
-        >
-          {collapsed ? "»" : "«"}
-        </button>
-      </div>
-      <div className={collapsed ? "hidden" : "space-y-4 overflow-auto min-h-0"}>
-      <div className="relative">
-      <input
-        value={query}
-        name="context_search"
-        onChange={(e) => {
-          // Safari + кириллический IME: ввод идёт через composition, а не посимвольно.
-          // Не запускаем поиск и не трогаем value посреди композиции — иначе
-          // управляемый input сбрасывает часть набранного текста (T048).
-          if (composingRef.current) return;
-          runSearch(e.target.value);
-        }}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={(e) => {
-          composingRef.current = false;
-          runSearch((e.target as HTMLInputElement).value);
-        }}
-        placeholder="Поиск по задачам, результатам, контексту и знаниям"
-        className="w-full rounded-lg border border-edge bg-surface px-2.5 py-1.5 pr-8 text-sm"
-        aria-label="Поиск по задачам, результатам, контексту и знаниям"
-      />
-      {query && (
-        <button
-          onClick={() => { setQuery(""); setHits([]); }}
-          title="Очистить поиск"
-          aria-label="Очистить поиск"
-          className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full border border-edge text-muted hover:text-text hover:border-accent-2/60 flex items-center justify-center text-[10px] leading-none bg-surface"
-        >✕</button>
-      )}
-      </div>
-      {/* T030: штамп сборки — если здесь не последняя дата, Safari держит
-          старый бандл: нужно Cmd+Shift+R. */}
-      <div className="text-[10px] text-muted text-right -mt-3 mb-1 select-none">
-        сборка 01.11 · 17:14
-      </div>
-      {/* Состояния поиска (T048): раньше при отсутствии совпадений ничего не
-          показывалось («ничего не происходит») — теперь видно «ищем…»,
-          «нужно 2+ символа» и «ничего не нашлось». */}
-      {searchBusy && (
-        <div className="text-xs text-muted">⏳ ищем по контексту и знаниям…</div>
-      )}
-      {!searchBusy &&
-        query.trim().length > 0 &&
-        query.trim().length < 2 && (
-          <div className="text-xs text-muted">— нужно не меньше 2 символов —</div>
-        )}
-      {!searchBusy &&
-        query.trim().length >= 2 &&
-        hits.length === 0 && (
-          <div className="text-xs text-muted rounded-lg border border-edge bg-panel-2/50 p-2">
-            — ничего не нашлось в контексте, знаниях, инбоксе и навыках —
-          </div>
-        )}
-      {hits.length > 0 && (
-        <section>
-          <h2 className="text-xs uppercase tracking-wider text-muted mb-2">
-            Релевантный контекст
-          </h2>
-          <div className="space-y-1">
-            {hits.map((hit) => (
+      {/* В свёрнутом рейле навигация остаётся доступной иконками (T407) */}
+      {collapsed && (
+        <div className="flex flex-1 flex-col items-center gap-1.5 pt-1">
+            {WINDOW_NAV.map((item) => (
               <button
-                key={hit.path}
-                onClick={() => {
-                  // T030: хит-задача — открываем просмотр задачи, а не файл
-                  if (hit.kind === "task" && hit.task_id) {
-                    onOpenTask(hit.task_id);
-                    return;
-                  }
-                  setPreview({
-                    title: hit.title,
-                    kind: hit.kind,
-                    path: hit.path,
-                    content: "⏳ читаю…",
-                  });
-                  readContext(hit.path)
-                    .then((r) =>
-                      setPreview((pv) =>
-                        pv && pv.path === hit.path
-                          ? { ...pv, content: r.content || "«нет содержимого»" }
-                          : pv,
-                      ),
-                    )
-                    .catch(() =>
-                      setPreview((pv) =>
-                        pv && pv.path === hit.path
-                          ? { ...pv, content: hit.snippet || "не удалось прочитать" }
-                          : pv,
-                      ),
-                    );
-                }}
-                title={
-                  hit.kind === "task"
-                    ? "Клик — открыть просмотр задачи"
-                    : "Клик — открыть содержимое"
-                }
-                className={`block w-full text-left rounded-lg border p-2 transition-colors ${
-                  hit.kind === "task"
-                    ? "border-sky-400/30 bg-sky-500/10 hover:border-sky-400/60"
-                    : preview?.path === hit.path
-                      ? "border-accent bg-panel-2"
-                      : "border-edge bg-surface/50 hover:border-accent-2/40"
-                }`}
+                key={item.id}
+                onClick={() => onOpenWindow(item.id)}
+                title={item.label}
+                aria-label={item.label}
+                className="w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
               >
-                <div className="text-sm truncate">
-                  {hit.kind === "task"
-                    ? "📋"
-                    : hit.kind === "knowledge"
-                      ? "🧠"
-                      : hit.kind === "skill"
-                        ? "🧩"
-                        : "📄"}{" "}
-                  {hit.title}
-                </div>
-                {/* Жёсткая высота сниппета: даже если line-clamp не сработает
-                    (Safari), длинные URL/строки не разъедут карточки — обрезка
-                    по max-h + перенос слов. */}
-                {/* T030: сниппет — жёсткий 2-строчный кламп инлайн-стилями
-                    (webkit-префиксы работают в Safari всегда, не зависят от
-                    сгенерированных классов), нулевые внутренние отступы. */}
-                <div
-                  className="text-xs text-muted overflow-hidden break-words"
-                  style={{
-                    display: "-webkit-box",
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: "vertical",
-                    maxHeight: "2.7em",
-                    lineHeight: "1.35",
-                    padding: 0,
-                    margin: 0,
-                    textAlign: "left",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  {cleanMd(hit.snippet) || hit.title}
-                </div>
+                {item.icon}
               </button>
             ))}
-          </div>
-          <div className="text-[11px] text-muted mt-1">
-            📋 клик по задаче — открыть её просмотр; остальные — содержимое файла
-          </div>
-        </section>
-      )}
-      {preview && (
-        <section className="rounded-lg border border-edge bg-panel-2/60 p-2 text-xs">
-          <div className="flex items-center justify-between gap-2 text-muted mb-1">
-            <span className="truncate">
-              {preview.kind === "knowledge"
-                ? "🧠"
-                : preview.kind === "skill"
-                  ? "🧩"
-                  : "📄"}{" "}
-              {preview.title}
-              <span className="text-[10px] ml-1 opacity-70">{preview.path}</span>
-            </span>
             <button
-              onClick={() => setPreview(null)}
-              title="Закрыть предпросмотр"
-              className="shrink-0 text-muted hover:text-text"
+              onClick={() =>
+                setThemeMode(
+                  themeMode === "dark" ? "light" : themeMode === "light" ? "system" : "dark",
+                )
+              }
+              title={`Тема: ${THEME_LABEL[themeMode]} (${THEME_NEXT[themeMode]})`}
+              aria-label={`Переключить тему (сейчас: ${THEME_LABEL[themeMode]})`}
+              className="w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
             >
-              ✕
+              {THEME_ICON[themeMode]}
             </button>
-          </div>
-          {/* Превью T048: контент рендерим настоящим Markdown, а не сырым
-              исходником — «##», «**», «- [ ]» больше не видны как кракозябры. */}
-          <div className="max-h-96 overflow-auto rounded-md border border-edge/70 bg-surface/60 p-2 text-[13px] text-text">
-            <Markdown text={preview.content} />
-          </div>
-        </section>
+        </div>
       )}
+      <div className={collapsed ? "hidden" : "space-y-4 overflow-y-auto overflow-x-hidden min-h-0 flex-1"}>
+      {/* T030: штамп сборки перенесён из UI в console.info (уточнение владельца
+          04.11: строка «сборка …» на экране лишняя) — если в консоли не последняя
+          дата, Safari держит старый бандл: нужно Cmd+Shift+R. */}
       <div className="flex items-start justify-between gap-2">
         <h1 className="text-lg font-semibold">Личный ассистент</h1>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -500,11 +392,6 @@ export default function ContextSidebar({
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-          <span>
-            движок решений: {health?.engine_ready
-              ? <span className="font-semibold text-text">{health.exec_roles} исполнителя</span>
-              : <span className="text-warn">выключен</span>}
-          </span>
           <span>открыто: <span className="text-accent-2 font-semibold">
             {health?.open_tasks ?? openCount}
           </span></span>
@@ -574,7 +461,7 @@ export default function ContextSidebar({
                             {summary && <span className="mt-0.5 block truncate text-text/90">{summary}</span>}
                           </button>
                         </div>
-                        <div className="mt-0.5 text-[10px] text-muted">
+                        <div className="mt-0.5 text-[10px] text-muted min-w-0 truncate">
                           взял {fmtClaimDate(lease.started)} · решается {fmtElapsed(lease.started, now)}
                         </div>
                       </div>
@@ -588,6 +475,49 @@ export default function ContextSidebar({
           );
         })()}
       </div>
+
+      {/* Навигация по служебным окнам + переключатель темы (T407) */}
+      <section>
+        <h2 className="text-xs uppercase tracking-wider text-muted mb-2">
+          Разделы
+        </h2>
+        <nav className="grid grid-cols-2 gap-1.5" aria-label="Разделы ассистента">
+          {WINDOW_NAV.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => onOpenWindow(item.id)}
+              title={item.label}
+              className="flex min-w-0 items-center gap-2 px-2.5 py-2 rounded-lg border border-edge bg-surface/50 text-sm text-text hover:border-accent-2/40 hover:bg-panel-2 transition-colors"
+            >
+              <span aria-hidden="true" className="shrink-0">{item.icon}</span>
+              <span className="truncate">{item.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div
+          role="group"
+          aria-label="Тема интерфейса"
+          className="mt-1.5 grid w-full grid-cols-3 overflow-hidden rounded-lg border border-edge bg-surface/50"
+        >
+          {(["dark", "light", "system"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => setThemeMode(m)}
+              aria-pressed={themeMode === m}
+              title={`Тема: ${THEME_LABEL[m]}`}
+              className={
+                "flex h-9 min-w-0 items-center justify-center gap-1 px-1 text-xs transition-colors " +
+                (themeMode === m
+                  ? "bg-panel-2 font-medium text-text"
+                  : "text-muted hover:text-text")
+              }
+            >
+              <span aria-hidden="true">{THEME_ICON[m]}</span>
+              <span className="truncate">{THEME_LABEL[m].replace(" тема", "")}</span>
+            </button>
+          ))}
+        </div>
+      </section>
 
       <section>
         <h2 className="text-xs uppercase tracking-wider text-muted mb-2">
@@ -605,14 +535,15 @@ export default function ContextSidebar({
               }`}
             >
               <div className="truncate">
-                {c.file.replace(/\.md$/, "").replace(/-/g, " ")}
+                {c.title ?? c.file.replace(/\.md$/, "").replace(/-/g, " ")}
               </div>
               <div className="text-xs text-muted line-clamp-2">{c.body}</div>
             </button>
           ))}
           {context.length === 0 && (
             <div className="text-xs text-muted px-2">
-              Пока пусто — дайджесты появятся после сбора (⟳ вверху)
+              Дайджестов от harvest ещё нет. Запустите сбор кнопкой ⟳ вверху —
+              а обзор текущей работы ассистента виден в блоке статуса выше.
             </div>
           )}
         </div>
@@ -622,6 +553,18 @@ export default function ContextSidebar({
           </div>
         )}
       </section>
+      </div>
+      {/* Кнопка сворачивания/разворота — в самом низу панели (уточнение
+          владельца, T417; была в шапке — T033) */}
+      <div className={"flex shrink-0 pt-2 " + (collapsed ? "justify-center" : "justify-end")}>
+        <button
+          onClick={() => setCollapsed((c) => !c)}
+          title={collapsed ? "Развернуть панель контекста" : "Свернуть панель контекста"}
+          aria-label={collapsed ? "Развернуть панель контекста" : "Свернуть панель контекста"}
+          className="px-1.5 py-0.5 rounded-md border border-edge text-muted hover:text-text hover:border-accent-2/40 text-xs"
+        >
+          {collapsed ? "»" : "«"}
+        </button>
       </div>
     </aside>
   );

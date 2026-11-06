@@ -1,0 +1,4 @@
+T2026-11-03-T384: Фаза 7 (UI) выполнена: StagesPanel (DAG-монитор + карточка качества + approval-действия) в TaskDetailPanel; редактор workflow.json в SkillsPanel; редактор профилей + harness в DiagnosticsPanel; окно знаний — вкладка «Записи» (scope/kind/status, решения, память отклонённых). tsc 0, vitest 56/56, build ok (под service.lock).
+T2026-11-03-T384: Фаза 10b/10c готовы — concurrency 6/6, knowledge 4/4, security 6/6, e2e 8/8. Полный pytest 396 passed / 9 предсуществующих failed (test_runner, не тронут). tsc 0, vitest 56/56.
+T2026-11-03-T384: Фаза 12a готова — retry-прогресс этапов: workflow.overview отдаёт retry_count/max_retries, StagesPanel показывает бейдж ↻N/M в DAG-узле (+2 vitest). Регресс: tsc 0, vitest 69/69, pytest 405/0, build ok под service.lock. Серверная правка (workflow.py) активируется рестартом.
+T384: WorkflowEditor редизайн готов (tsc 0, vitest 11/11); начинаю SkillsPanel

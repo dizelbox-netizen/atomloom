@@ -119,3 +119,19 @@ def test_retired_provider_omniroute_purged(client, tmp_path):
 def test_unknown_provider_400(client):
     r = client.post("/api/settings/llm", json={"provider": "nope"})
     assert r.status_code == 400
+
+
+def test_voice_settings_roundtrip(client):
+    """Голосовые уведомления (T415): дефолт Светлана, правка, границы rate."""
+    r = client.get("/api/settings")
+    assert r.status_code == 200
+    v = r.json()["voice"]
+    assert v["enabled"] is True and v["name"] == "Светлана"
+    # пустое имя -> откат к дефолту; rate зажимается в 80..400
+    r = client.post("/api/settings/voice",
+                    json={"name": "", "rate": 9999, "enabled": False})
+    v = r.json()["voice"]
+    assert v == {"enabled": False, "name": "Светлана", "rate": 400}
+    r = client.post("/api/settings/voice",
+                    json={"enabled": True, "name": "Юрий", "rate": 150})
+    assert r.json()["voice"] == {"enabled": True, "name": "Юрий", "rate": 150}

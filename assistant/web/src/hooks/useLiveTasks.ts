@@ -24,7 +24,9 @@ export function useLiveTasks(): Task[] {
 
   const refreshTask = useCallback((id: string) => {
     getTask(id)
-      .then((t) => setTasks((prev) => upsert(prev, t)))
+      .then((t) => {
+        if (t) setTasks((prev) => upsert(prev, t));
+      })
       .catch(() => {});
   }, []);
 
@@ -36,7 +38,8 @@ export function useLiveTasks(): Task[] {
     const sanitize = (list: Task[]): Task[] => list.filter((t) => t && t.id);
     listTasks()
       .then((t) => {
-        if (!closed) setTasks(sanitize(t).sort(byNewest));
+        if (closed || !t) return;
+        setTasks(sanitize(t).sort(byNewest));
       })
       .catch(console.error);
 
@@ -75,7 +78,7 @@ export function useLiveTasks(): Task[] {
     const heal = () => {
       listTasks()
         .then((srv) => {
-          if (closed) return;
+          if (closed || !srv) return;
           setTasks((prev) => {
             const list = sanitize(srv);
             // сохраняем позиции текущего списка, обновляя поля на месте —

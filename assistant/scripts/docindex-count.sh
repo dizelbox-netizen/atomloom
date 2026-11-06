@@ -17,15 +17,45 @@ print(json.dumps([s['key'] for s in d['spaces']], ensure_ascii=False))
 
 run_chunk() {  # $1 = JSON-массив ключей
 osascript - "$1" <<'AS' 2>&1
+property agentWinRef : missing value
+
 on run argv
+  try
+    set __res to my runInner(argv)
+  on error e number n
+    my closeAgentWin()
+    error e number n
+  end try
+  my closeAgentWin()
+  return __res
+end run
+
+on closeAgentWin()
+  try
+    if agentWinRef is not missing value then
+      tell application "Safari" to close agentWinRef
+      set agentWinRef to missing value
+    end if
+  end try
+end closeAgentWin
+
+on runInner(argv)
   set keysJS to item 1 of argv
   tell application "Safari"
     set myTab to my findTab()
     if myTab is missing value then
-      if (count of windows) = 0 then make new document
-      tell front window
-        set myTab to make new tab with properties {URL:"https://confluence.o3.ru/?__docindex=1"}
-      end tell
+      -- T445: своё окно агента (не front window владельца), миниатюризировано;
+      -- window id в журнал — серверная уборка (safari-agent-windows-cleanup.sh) при крэше.
+      set agentDoc to make new document
+      delay 0.5
+      set winId to id of (first window whose its document is agentDoc)
+      set agentWin to window id winId
+      set agentWinRef to agentWin -- T445: для обёртки closeAgentWin
+      set myTab to make new tab at end of tabs of agentWin with properties {URL:"https://confluence.o3.ru/?__docindex=1"}
+      try
+        set miniaturized of agentWin to true
+      end try
+      do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
       repeat 30 times
         delay 1
         try

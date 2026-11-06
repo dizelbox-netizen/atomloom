@@ -51,9 +51,9 @@ export default function TaskBoard({
   const visibleAll = useMemo(() => {
     if (filter === "all") return tasks;
     if (filter === "fresh") return tasks.filter(isFresh);
-    // архивированные навыки во вкладке «Навыки» не показываем (T028):
-    // вернуть их можно в боковой панели «Типизированные (навыки)» → «↩ Из архива»
-    // (T030: экземпляры навыков — kind=normal с полем skill; legacy — kind=skill)
+    // архивированные скилы во вкладке «Скилы» не показываем (T028):
+    // вернуть их можно в боковой панели «Типизированные (скилы)» → «↩ Из архива»
+    // (T030: экземпляры скилов — kind=normal с полем skill; legacy — kind=skill)
     if (filter === "skills")
       return tasks.filter(
         (t) => (t.kind === "skill" || Boolean(t.skill)) && t.status !== "archived",
@@ -88,20 +88,11 @@ export default function TaskBoard({
     (t) => t.status === "open" || t.status === "in_progress",
   ).length;
 
-  /** Навыки в архиве — во вкладке «Навыки» скрыты; подсказываем, где они. */
+  /** Скилы в архиве — во вкладке «Скилы» скрыты; подсказываем, где они. */
   const archivedSkills = tasks.filter(
     (t) => (t.kind === "skill" || Boolean(t.skill)) && t.status === "archived",
   ).length;
 
-  /** Кто прямо сейчас решает задачи: agent -> сколько задач у него в работе. */
-  const workingBy = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const t of tasks) {
-      if (t.status === "in_progress" && t.assignee)
-        m.set(t.assignee, (m.get(t.assignee) ?? 0) + 1);
-    }
-    return [...m.entries()].sort((a, b) => b[1] - a[1]);
-  }, [tasks]);
 
   return (
     <div className="p-4 overflow-auto flex-1">
@@ -120,18 +111,8 @@ export default function TaskBoard({
             )}
           </h2>
           <div className="text-xs text-muted">
-            {tasks.length} всего · {openCount} в работе ·{" "}
+            {openCount} в работе ·{" "}
             <span className="text-fuchsia-300/80">{(counts.fresh ?? 0)} актуальных</span>
-            {workingBy.length > 0 && (
-              <span
-                className="ml-2 inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-200 border border-amber-400/30 font-medium"
-                title="Задачи, которые агенты решают прямо сейчас"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-                сейчас решают:{" "}
-                {workingBy.map(([agent, n]) => `${agent} (${n})`).join(", ")}
-              </span>
-            )}
           </div>
         </div>
         <FilterBar value={filter} onChange={setFilter} counts={counts} />
@@ -156,16 +137,39 @@ export default function TaskBoard({
           />
         ))}
         {visible.length === 0 && (
-          <div className="text-muted text-sm py-10 text-center col-span-full">
-            {filter === "fresh"
-              ? "Актуальных (не старше суток) задач нет"
-              : filter === "unread"
-                ? "Новых готовых задач нет — все завершённые задачи просмотрены."
-                : filter === "skills"
-                  ? archivedSkills > 0
-                    ? `Активных навыков нет — ${archivedSkills} в архиве (боковая панель → «↩ Из архива»)`
-                    : "Задач-навыков нет — шаблоны навыков видны слева («Типизированные»), запустите их там (▶) или создайте через «🧩 Навык»"
-                  : "Задач нет — напишите или надиктуйте новую"}
+          <div className="col-span-full flex flex-col items-center justify-center gap-2 py-12 text-center">
+            <div
+              className="w-12 h-12 rounded-xl border border-edge bg-panel-2/60 flex items-center justify-center text-2xl select-none"
+              aria-hidden="true"
+            >
+              {filter === "fresh"
+                ? "🌤"
+                : filter === "unread"
+                  ? "✨"
+                  : filter === "skills"
+                    ? "🧩"
+                    : "🗒"}
+            </div>
+            <div className="text-sm font-medium text-text">
+              {filter === "fresh"
+                ? "Актуальных задач нет"
+                : filter === "unread"
+                  ? "Все готовые задачи просмотрены"
+                  : filter === "skills"
+                    ? "Активных скилов нет"
+                    : "Задач пока нет"}
+            </div>
+            <div className="text-xs text-muted max-w-md">
+              {filter === "fresh"
+                ? "Не старше суток ничего не обновлялось — посмотрите «Все» или другой фильтр."
+                : filter === "unread"
+                  ? "Новых готовых результатов нет — отметка «не просмотрено» снимается открытием задачи."
+                  : filter === "skills"
+                    ? archivedSkills > 0
+                      ? `${archivedSkills} скилов в архиве — вернуть можно в боковой панели «Скилы» → «↩ Из архива».`
+                      : "Шаблоны скилов видны в разделе «Скилы» (сайдбар слева) — запустите оттуда (▶)."
+                    : "Напишите новую задачу в поле внизу экрана или надиктуйте её микрофоном."}
+            </div>
           </div>
         )}
       </div>

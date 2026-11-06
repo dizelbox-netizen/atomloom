@@ -68,7 +68,11 @@ def test_bridge_fetch_mock(monkeypatch):
         return _FakeResp(200, "тело ответа", "text/plain")
 
     monkeypatch.setattr("server.bridge.httpx.request", fake_request)
-    res = _run_fetch(FetchReq(url="https://example.com/x", timeout_s=10))
+    # use_cache=False: иначе первый прогон кэширует мок-ответ в
+    # персистентный cache.db, а следующий возвращает кэш-хит мимо
+    # fake_request (флаки полного прогона 04.11)
+    res = _run_fetch(FetchReq(url="https://example.com/x", timeout_s=10,
+                              use_cache=False))
     assert res["ok"] is True and res["status_code"] == 200
     assert res["body"] == "тело ответа"
     assert calls["method"] == "GET" and calls["timeout"] == 10

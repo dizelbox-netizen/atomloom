@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 from server import config
@@ -52,6 +53,7 @@ def _task_docs() -> list[dict]:
             "task_id": str(t.get("id") or ""),
             "title": f"{t.get('id')} · {title}",
             "body": "\n".join(parts),
+            "updated": _parse_updated(t.get("updated") or t.get("created")),
         })
     return out
 
@@ -86,11 +88,16 @@ def _docs() -> list[dict]:
                     title = f"{skill} · {p.stem}"
             else:
                 title = str(meta.get("title") or p.stem)
+            try:
+                mtime = p.stat().st_mtime
+            except OSError:
+                mtime = None
             out.append({
                 "kind": kind,
                 "path": _rel_to_root(p),
                 "title": title,
                 "body": body,
+                "updated": datetime.fromtimestamp(mtime, tz=timezone.utc) if mtime else None,
             })
     return out
 
@@ -123,6 +130,21 @@ def _clean_md(s: str) -> str:
 
 def _tokens(text: str) -> list[str]:
     return [t.lower() for t in re.findall(r"[\wа-яё]{2,}", text or "", flags=re.I)]
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_updated(v) -> datetime | None:
+    """ISO-строка/модель store → datetime (UTC, naive трактуем как UTC)."""
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
 
 
 def _snippet(body: str, query_tokens: list[str], limit: int = 420) -> str:
@@ -160,22 +182,55 @@ def search(query: str, *, limit: int = 8,
             if tok in q_set:
                 df[tok] = df.get(tok, 0) + 1
     scored: list[tuple[float, dict, list[str]]] = []
+    now = _now_utc()
     for doc, toks in zip(docs, doc_tokens):
         # Т209: задача не подсказывается сама к себе как «релевантный контекст»
         if exclude_task_id and doc.get("task_id") == exclude_task_id:
             continue
         title_tokens = set(_tokens(doc["title"]))
-        matches = q_set & set(toks)
-        if not matches:
+        tok_set = set(toks)
+        matches = q_set & tok_set
+        # Префиксное сопоставление (уточнение владельца 04.11 «поиск отстой»):
+        # «редиз» должно находить «редизайн». Недостающие токены запроса
+        # сопоставляем по началу слова (от 3 символов) в половину веса —
+        # иначе опечатки/усечения давали «ничего не найдено».
+        prefix_hits: set[str] = set()
+        if len(q_set) > len(matches):
+            for qt in q_set - matches:
+                if len(qt) >= 3:
+                    for dt in tok_set:
+                        if dt.startswith(qt):
+                            prefix_hits.add(qt)
+                            break
+        if not matches and not prefix_hits:
             continue
-        idf = sum(math.log(1 + n_docs / (1 + df.get(tok, 0)))
-                  for tok in matches) / len(matches)
-        coverage = len(matches) / len(q_set)
+        # idf по точным совпадениям; префиксные — половинный вклад в покрытие
+        idf = (sum(math.log(1 + n_docs / (1 + df.get(tok, 0)))
+                   for tok in matches) / len(matches)) if matches else 0.0
+        coverage = (len(matches) + 0.5 * len(prefix_hits)) / len(q_set)
         title_bonus = 0.25 if q_set & title_tokens else 0.0
         kind_bonus = {"task": 0.10, "knowledge": 0.08, "skill": 0.05,
                       "context": 0.02, "inbox": 0.0}.get(doc["kind"], 0.0)
-        score = 0.55 * coverage + 0.28 * idf + title_bonus + kind_bonus
-        scored.append((score, doc, sorted(matches)))
+        # Свежесть: свежие задачи/файлы чуть выше (до +0.15, затухает за месяц)
+        recency = 0.0
+        upd = doc.get("updated")
+        if upd:
+            try:
+                age_d = (now - upd).total_seconds() / 86400
+                if age_d >= 0:
+                    recency = 0.15 * max(0.0, 1.0 - age_d / 30.0)
+            except Exception:
+                pass
+        score = 0.55 * coverage + 0.28 * idf + title_bonus + kind_bonus + recency
+        # Сниппет — по реальным токенам документа (префиксный токен запроса
+        # не встречается в тексте буквально: «редиз» ≠ «редизайн»)
+        doc_side = set(matches)
+        for qt in prefix_hits:
+            for dt in tok_set:
+                if dt.startswith(qt):
+                    doc_side.add(dt)
+                    break
+        scored.append((score, doc, sorted(doc_side)))
     scored.sort(key=lambda x: x[0], reverse=True)
     out = []
     for score, doc, matched in scored[:max(1, limit)]:

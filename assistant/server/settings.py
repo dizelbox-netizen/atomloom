@@ -46,6 +46,13 @@ def _remove_retired_providers(data: dict) -> bool:
             if str(provider).strip().lower() in REMOVED_PROVIDERS:
                 llm_cfg.pop(provider)
                 changed = True
+        dis = llm_cfg.get("disabled")
+        if isinstance(dis, list):
+            kept = [x for x in dis
+                    if str(x).strip().lower() not in REMOVED_PROVIDERS]
+            if kept != dis:
+                llm_cfg["disabled"] = kept
+                changed = True
 
     roles = data.get("roles")
     if isinstance(roles, dict):
@@ -157,6 +164,22 @@ def _notify_view() -> dict:
     }
 
 
+def _voice_view() -> dict:
+    """Голосовые уведомления о ручных действиях (T415): settings -> voice.
+    Голос по умолчанию — Светлана (выбор владельца), say -v <name>."""
+    data = read_settings()
+    v = data.get("voice") or {}
+    try:
+        rate = int(v.get("rate") or 200)
+    except (TypeError, ValueError):
+        rate = 200
+    return {
+        "enabled": bool(v.get("enabled", True)),
+        "name": str(v.get("name") or "Светлана"),
+        "rate": rate,
+    }
+
+
 def _settings_view() -> dict:
     return {
         "providers": _provider_view(),
@@ -166,6 +189,7 @@ def _settings_view() -> dict:
             "max_timeout_s": config.BRIDGE_EXEC_MAX_TIMEOUT_S,
             "max_bytes": config.BRIDGE_EXEC_MAX_BYTES,
         },
+        "llm": {"disabled": sorted(getattr(config, "LLM_DISABLED", set()))},
         "bridge_tools": [t["name"] for t in registry.list_tools()],
         "security": {
             "bridge_token_required": bool(config.BRIDGE_API_TOKEN),
@@ -174,6 +198,7 @@ def _settings_view() -> dict:
         "llm_metrics": llm.llm_metrics(limit=20),
         "mcp": _mcp_view(),
         "notify": _notify_view(),
+        "voice": _voice_view(),
         "integrations": [{"name": n, "status": "plugin"} for n in INTEGRATIONS],
     }
 
@@ -204,6 +229,27 @@ async def set_llm(payload: dict) -> dict:
             llm_cfg["model"] = v
         else:
             llm_cfg.pop("model", None)
+    write_settings(data)
+    return _settings_view()
+
+
+@router.post("/llm/disabled")
+async def set_llm_disabled(payload: dict) -> dict:
+    """Глобальный вкл/выкл провайдера (T452): {provider, disabled: bool}.
+    Отключённый провайдер отклоняется в llm.chat() на ЛЮБОМ пути — роли,
+    /api/bridge/llm, /llm/test — и не будит локальные сервисы (ollama)."""
+    prov = str(payload.get("provider") or "").strip().lower()
+    if prov not in PROVIDERS:
+        raise HTTPException(400, f"неизвестный провайдер: {prov!r}")
+    disabled = bool(payload.get("disabled"))
+    data = read_settings()
+    llm_cfg = data.setdefault("llm", {})
+    lst = [str(x).strip().lower() for x in llm_cfg.get("disabled") or []]
+    if disabled and prov not in lst:
+        lst.append(prov)
+    if not disabled and prov in lst:
+        lst.remove(prov)
+    llm_cfg["disabled"] = lst
     write_settings(data)
     return _settings_view()
 
@@ -279,6 +325,26 @@ async def set_mcp(payload: dict) -> dict:
             disabled.add(name)
     data = read_settings()
     data.setdefault("mcp", {})["disabled"] = sorted(disabled & known)
+    write_settings(data)
+    return _settings_view()
+
+
+@router.post("/voice")
+async def set_voice(payload: dict) -> dict:
+    """Голосовые уведомления (T415, уточнение 20:22): {enabled?, name?,
+    rate?}. name — имя системного голоса macOS (say -v), по умолчанию
+    Светлана; rate — темп 80..400 слов/мин."""
+    data = read_settings()
+    v = data.setdefault("voice", {})
+    if "enabled" in payload:
+        v["enabled"] = bool(payload["enabled"])
+    if "name" in payload:
+        v["name"] = str(payload["name"] or "").strip() or "Светлана"
+    if "rate" in payload:
+        try:
+            v["rate"] = max(80, min(400, int(payload["rate"])))
+        except (TypeError, ValueError):
+            pass
     write_settings(data)
     return _settings_view()
 

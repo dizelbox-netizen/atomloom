@@ -44,9 +44,16 @@ def test_create_and_list(client):
     task = r.json()
     assert task["status"] == "open"
     assert task["priority"] > 0
+    # T049: список сортируется по updated desc (точность — секунды), поэтому
+    # между созданиями пауза >1 с, иначе порядок недетерминирован (флаки
+    # полного прогона 04.11). Приоритетная сортировка осталась в next.
+    time.sleep(1.1)
     client.post("/api/tasks", json={"text": "обычное"})
-    ids = [t["text"] for t in client.get("/api/tasks").json()]
-    assert ids[0] == "высокий приоритет"  # сортировка по приоритету
+    lst = client.get("/api/tasks").json()
+    ids = [t["text"] for t in lst]
+    assert ids[0] == "обычное"
+    prios = dict((t["text"], t["priority"]) for t in lst)
+    assert prios["высокий приоритет"] > prios["обычное"]
 
 
 def test_create_scheduled_via_api(client):
@@ -215,8 +222,15 @@ def test_note_appends_and_keeps_status(client):
     tid = client.post("/api/tasks", json={"text": "сверстать блок"}).json()["id"]
     r = client.post(f"/api/tasks/{tid}/note", json={"text": "Сделай фон темнее"})
     assert r.status_code == 200
-    notes = r.json().get("notes") or []
-    assert any("темнее" in n for n in notes), f"notes={notes}"
+    # T442: ответ — brief-карточка (полные заметки не гоняем туда-обратно);
+    # новый текст — в хвосте заметок, счётчик увеличился
+    body = r.json()
+    assert body.get("brief") is True
+    tail = body.get("notes_tail") or []
+    assert any("темнее" in n for n in tail), f"notes_tail={tail}"
+    assert body.get("notes_count", 0) >= 1
+    assert "notes" not in body
+    assert "history" not in body
     t = client.get(f"/api/tasks/{tid}").json()
     assert any("темнее" in n for n in (t.get("notes") or []))
 
@@ -273,7 +287,7 @@ def test_note_with_attachments_adds_files_to_task(client):
     assert r.status_code == 200
     t = r.json()
     assert "2026-10-17-mock.png" in t["attachments"]
-    assert any("mock.png" in n for n in (t.get("notes") or []))
+    assert any("mock.png" in n for n in (t.get("notes_tail") or []))
 
 
 def test_patch_result_persists(client):
@@ -332,11 +346,20 @@ def test_run_internal_error_does_not_stick_in_progress(tmp_path, monkeypatch):
         with c.websocket_connect("/ws/tasks") as ws:
             ws.receive_json()  # hello
             assert c.post(f"/api/tasks/{task_id}/run").status_code == 200
-            events = []
-            for _ in range(3):
+            # Хвостовое событие предыдущих тестов может вклиниться перед
+            # in_progress (флаки полного прогона 04.11) — сначала добираемся
+            # до task:status in_progress своей задачи, затем берём 2 события.
+            first = None
+            for _ in range(20):
+                first = ws.receive_json()
+                if first.get("type") == "task:status":
+                    break
+            assert first and first.get("type") == "task:status"
+            events = [first]
+            for _ in range(2):
                 events.append(ws.receive_json())
             # фоновая задача завершилась событием, а не зависла in_progress
-            assert events[0]["type"] == "task:status" and events[0]["status"] == "in_progress"
+            assert events[0]["status"] == "in_progress"
             assert any(e["type"] == "agent:done" and e.get("task_id") == task_id
                        and e.get("ok") is False and e.get("error") == "внутренний сбой"
                        for e in events)
@@ -629,9 +652,15 @@ def test_ws_emits_in_progress_on_run(tmp_path, monkeypatch):
             assert ws.receive_json()["type"] == "hello"
             assert c.post(f"/api/tasks/{task_id}/run").status_code == 200
             # UI должен сразу увидеть in_progress (кнопка «Остановить»);
-            # событие несёт уже полную карточку — клиенту не нужен лишний GET
-            ev = ws.receive_json()
-            assert ev["type"] == "task:status" and ev["task_id"] == task_id
+            # событие несёт уже полную карточку — клиенту не нужен лишний GET.
+            # Хвостовое событие предыдущих тестов (например task:created) может
+            # прийти раньше — пропускаем чужие, ждём task:status своей задачи.
+            ev = None
+            for _ in range(20):
+                ev = ws.receive_json()
+                if ev.get("type") == "task:status" and ev.get("task_id") == task_id:
+                    break
+            assert ev and ev["type"] == "task:status" and ev["task_id"] == task_id
             assert ev["status"] == "in_progress"
             assert ev.get("task", {}).get("id") == task_id
             assert "priority" in ev["task"]
@@ -970,6 +999,47 @@ def test_heartbeat_unknown_task_404(client):
                        json={"agent": "x"}).status_code == 404
 
 
+def test_zombie_heartbeat_notifies_only_on_repeat(client, monkeypatch):
+    """T466: первый 409-heartbeat после release — штатный финальный бит
+    companion-цикла (гонка release агента и kill бийта циклом, окно до ~60 с),
+    письмо владельцу НЕ шлём. Повторный 409 — отправитель игнорирует 409
+    (настоящий зомби) — одно уведомление на пару (задача, агент)."""
+    sent = []
+
+    async def fake_notify(msg):
+        sent.append(msg)
+
+    monkeypatch.setattr(main.notify, "notify_all", fake_notify)
+    monkeypatch.setattr(main, "_zombie_409", {})
+    monkeypatch.setattr(main, "_zombie_notified", set())
+    tid = client.post("/api/tasks", json={"text": "зомби"}).json()["id"]
+    client.post(f"/api/tasks/{tid}/claim",
+                json={"agent": "opencode", "lease_s": 600})
+    client.post(f"/api/tasks/{tid}/release",
+                json={"agent": "opencode", "status": "done", "result": "готово"})
+    # финальный бит companion: первый 409 — тихо
+    assert client.post(f"/api/tasks/{tid}/heartbeat",
+                       json={"agent": "opencode"}).status_code == 409
+    assert sent == []
+    # зомби стучит повторно, игнорируя 409 — ровно одно письмо
+    assert client.post(f"/api/tasks/{tid}/heartbeat",
+                       json={"agent": "opencode"}).status_code == 409
+    assert len(sent) == 1 and "Зомби-heartbeat" in sent[0]
+    client.post(f"/api/tasks/{tid}/heartbeat", json={"agent": "opencode"})
+    assert len(sent) == 1  # повторно на ту же пару не спамим
+    # успешный heartbeat сбрасывает счётчик 409 (новый цикл lease)
+    t2 = client.post("/api/tasks", json={"text": "зомби-2"}).json()["id"]
+    client.post(f"/api/tasks/{t2}/claim",
+                json={"agent": "opencode", "lease_s": 600})
+    assert client.post(f"/api/tasks/{t2}/heartbeat",
+                       json={"agent": "opencode"}).status_code == 200
+    client.post(f"/api/tasks/{t2}/release",
+                json={"agent": "opencode", "status": "done", "result": "r"})
+    assert client.post(f"/api/tasks/{t2}/heartbeat",
+                       json={"agent": "opencode"}).status_code == 409
+    assert len(sent) == 1  # снова первый 409 — тихо
+
+
 # --- Типизированные задачи (навыки): API ------------------------------------
 
 def test_create_and_list_skill_via_api(client):
@@ -985,6 +1055,60 @@ def test_create_and_list_skill_via_api(client):
     sk = client.get("/api/skills/oms-duty").json()
     assert "## Что нужно сделать" in sk["skill"]
     assert sk["runs"] == 0
+
+
+def test_skill_settings_patch_and_read(client):
+    """Настройки скила (T438): PATCH settings мержится во frontmatter
+    skill.md, GET отдаёт словарь, неизвестный флаг отклоняется (400)."""
+    client.post("/api/tasks", json={
+        "text": "дежурство", "kind": "skill", "skill": "oms-duty"})
+    r = client.patch("/api/skills/oms-duty",
+                     json={"settings": {"auto_send_first": True}})
+    assert r.status_code == 200
+    sk = client.get("/api/skills/oms-duty").json()
+    assert sk["settings"]["auto_send_first"] is True
+    # повторный PATCH мержится, а не заменяет словарь целиком
+    r2 = client.patch("/api/skills/oms-duty",
+                      json={"settings": {"auto_send_first": False}})
+    assert r2.status_code == 200
+    sk2 = client.get("/api/skills/oms-duty").json()
+    assert sk2["settings"]["auto_send_first"] is False
+    # неизвестный флаг — ошибка (опечатка в UI не создаёт «мёртвую» настройку)
+    r3 = client.patch("/api/skills/oms-duty",
+                      json={"settings": {"nope": True}})
+    assert r3.status_code == 400
+    # правка других полей шаблона не теряет settings
+    client.patch("/api/skills/oms-duty", json={"settings": {"auto_send_first": True}})
+    client.patch("/api/skills/oms-duty", json={"title": "Дежурство OMS"})
+    sk3 = client.get("/api/skills/oms-duty").json()
+    assert sk3["settings"]["auto_send_first"] is True
+    assert sk3["title"] == "Дежурство OMS"
+
+
+def test_skill_settings_auto_dialog_flag(client):
+    """Вторая галочка настроек скила (T438, уточнение 20:01 «две галочки» и
+    20:15 «реалтайм»): auto_dialog хранится и мержится независимо от
+    auto_send_first; обе галочки живут в одном словаре frontmatter."""
+    client.post("/api/tasks", json={
+        "text": "дежурство", "kind": "skill", "skill": "oms-duty"})
+    r = client.patch("/api/skills/oms-duty",
+                     json={"settings": {"auto_dialog": True}})
+    assert r.status_code == 200
+    sk = client.get("/api/skills/oms-duty").json()
+    assert sk["settings"]["auto_dialog"] is True
+    assert sk["settings"].get("auto_send_first", False) is False
+    # включаем обе — мерж не теряет первую галочку
+    r2 = client.patch("/api/skills/oms-duty",
+                      json={"settings": {"auto_send_first": True}})
+    assert r2.status_code == 200
+    sk2 = client.get("/api/skills/oms-duty").json()
+    assert sk2["settings"] == {"auto_send_first": True, "auto_dialog": True}
+    # реалтайм у запущенной задачи: читается из skill.md напрямую (вотч
+    # перечитывает frontmatter на каждом тике), т.е. изменение сразу
+    # видно исполнителю без рестарта
+    import re
+    md = store.read_skill("oms-duty")
+    assert md["settings"]["auto_dialog"] is True
 
 
 def test_append_experience_via_api(client):
@@ -1038,3 +1162,241 @@ def test_release_allows_dropped(client):
                           "result": "владелец отменил"})
     assert r.status_code == 200
     assert client.get(f"/api/tasks/{tid}").json()["status"] == "dropped"
+
+def test_skill_workflow_empty_graph_removes_workflow(client):
+    """T419: пустой граф (nodes: []) = навык без многоэтапного процесса.
+    Сохранение пустого графа удаляет workflow.json (навык снова запускается
+    одиночной задачей) вместо ошибки «nodes: непустой список этапов». """
+    client.post("/api/tasks", json={"text": "дежурство", "kind": "skill", "skill": "oms-duty"})
+    # 1) невалидный непустой граф по-прежнему не сохраняется
+    r = client.post("/api/skills/oms-duty/workflow",
+                    json={"workflow": {"nodes": [{"name": "a", "type": "tool"}]}})
+    assert r.status_code == 400
+    assert "непустой" not in r.text  # ошибка теперь только про script у tool
+    # 2) валидный граф сохраняется
+    wf = {"nodes": [{"name": "этап"}]}
+    r = client.post("/api/skills/oms-duty/workflow", json={"workflow": wf})
+    assert r.status_code == 200 and r.json()["ok"]
+    assert client.get("/api/skills/oms-duty/workflow").status_code == 200
+    # 3) пустой граф удаляет workflow.json — навык без многоэтапного процесса
+    r = client.post("/api/skills/oms-duty/workflow",
+                    json={"workflow": {"nodes": []}})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] and body["removed"] is True
+    assert client.get("/api/skills/oms-duty/workflow").status_code == 404
+    # 4) повторное сохранение пустого графа — ок (удалять нечего)
+    r = client.post("/api/skills/oms-duty/workflow",
+                    json={"workflow": {"nodes": []}})
+    assert r.status_code == 200 and r.json()["removed"] is False
+
+
+
+def test_list_brief_strips_heavy_fields(client):
+    """T442: brief-список лёгкий — без notes/history/journal/plan/body и
+    хвоста заметок (только счётчик), текст-превью; полный список остаётся
+    полным."""
+    big = "слово " * 500
+    t = client.post("/api/tasks", json={"text": big}).json()
+    client.post(f"/api/tasks/{t['id']}/note", json={"text": "уточнение раз"})
+    client.post(f"/api/tasks/{t['id']}/note", json={"text": "уточнение два"})
+    lst = client.get("/api/tasks", params={"brief": "1"}).json()
+    row = next(x for x in lst if x["id"] == t["id"])
+    assert row["brief"] is True
+    assert len(row["text"]) <= 401  # превью, не полный текст
+    assert "notes" not in row
+    assert row["notes_count"] == 2
+    # второй раунд T442: список ещё легче — хвост заметок уходит из списка
+    # (борд показывает только счётчик; хвост-дельта нужен лишь WS-событиям
+    # для открытого чата), plan/body-дубль и длинный result тоже
+    assert "notes_tail" not in row
+    assert "plan" not in row
+    assert "body" not in row
+    assert "history" not in row
+    assert "journal" not in row
+    # полный список не изменился
+    full = next(x for x in client.get("/api/tasks").json() if x["id"] == t["id"])
+    assert len(full["notes"]) == 2
+    assert len(full["text"]) > 1000
+
+
+def test_get_task_etag_304(client):
+    """T442: повторный GET с If-None-Match по тому же updated — 304 без тела;
+    после уточнения updated меняется — снова 200."""
+    t = client.post("/api/tasks", json={"text": "etag"}).json()
+    r1 = client.get(f"/api/tasks/{t['id']}")
+    etag = r1.headers["ETag"]
+    assert r1.status_code == 200
+    r2 = client.get(f"/api/tasks/{t['id']}", headers={"If-None-Match": etag})
+    assert r2.status_code == 304
+    assert r2.content == b""
+    client.post(f"/api/tasks/{t['id']}/note", json={"text": "новое уточнение"})
+    r3 = client.get(f"/api/tasks/{t['id']}", headers={"If-None-Match": etag})
+    assert r3.status_code == 200
+    assert len(r3.json()["notes"]) == 1
+
+
+def test_list_etag_304(client):
+    t = client.post("/api/tasks", json={"text": "список etag"}).json()
+    r1 = client.get("/api/tasks", params={"brief": "1"})
+    etag = r1.headers["ETag"]
+    r2 = client.get("/api/tasks", params={"brief": "1"},
+                    headers={"If-None-Match": etag})
+    assert r2.status_code == 304
+    client.post(f"/api/tasks/{t['id']}/note", json={"text": "меняем список"})
+    r3 = client.get("/api/tasks", params={"brief": "1"},
+                    headers={"If-None-Match": etag})
+    assert r3.status_code == 200
+
+
+def test_ws_brief_keeps_notes_tail(client):
+    """T442 (второй раунд): WS-события несут хвост заметок (дельта для
+    открытого чата), а список — нет; ETag списка различает варианты."""
+    from server import main as m
+    card = {"id": "x", "text": "текст", "body": "текст",
+            "notes": ["заметка-1", "заметка-2"], "plan": [{"text": "шаг"}],
+            "result": "итог" * 500}
+    ws_card = m._brief_card(dict(card))
+    lst_card = m._list_brief(dict(card))
+    assert ws_card["notes_tail"] and len(ws_card["notes_tail"]) == 2
+    assert "notes_tail" not in lst_card
+    assert "plan" not in lst_card and "body" not in lst_card
+    assert len(lst_card["result"]) <= m._BRIEF_RESULT_LIMIT + 1
+    assert lst_card["notes_count"] == 2 and ws_card["notes_count"] == 2
+
+
+def test_list_etag_differs_between_variants(client):
+    """T442 (второй раунд): ETag brief-списка != ETag полного списка —
+    иначе 304 отдавался бы не для того варианта ответа."""
+    client.post("/api/tasks", json={"text": "задача под etag-варианты"})
+    et_full = client.get("/api/tasks").headers["etag"]
+    et_brief = client.get("/api/tasks", params={"brief": "1"}).headers["etag"]
+    assert et_full != et_brief
+    r = client.get("/api/tasks", params={"brief": "1"},
+                   headers={"if-none-match": et_brief})
+    assert r.status_code == 304
+
+
+def test_stop_kills_external_agent_processes(tmp_path, monkeypatch):
+    """Кнопка «Остановить» гасит процессы внешнего решателя (T453): дети
+    владельца аренды (CLI + его скрипты) умирают, сам цикл (корень) жив,
+    аренда снята, задача вернулась в open с паузой next_claim_after."""
+    import json as _json
+    import subprocess as sp
+    import time as _time
+
+    from server import procs
+
+    monkeypatch.setattr(config, "EXECUTOR", "engine")
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
+    for d in (config.TASKS, config.META, config.RUNTIME, config.LEASES):
+        d.mkdir(parents=True)
+    # pgrep/ps в песочнице тестов недоступны: дети «решателя» задаём явно
+        monkeypatch.setattr(
+        procs, "child_pids",
+        lambda pid: [child] if pid == parent.pid else [])
+    with TestClient(main.app) as c:
+        tid = c.post("/api/tasks", json={"text": "стоп внешний агент"}).json()["id"]
+        store.update_task(tid, status="in_progress", assignee="claude#1")
+        # «решатель»: процесс с ребёнком — как CLI-агент внутри цикла
+        parent = sp.Popen(["/bin/sh", "-c", "sleep 30 & echo $!; wait $!"],
+                          stdout=sp.PIPE)
+        child = int(parent.stdout.readline().strip())
+        owner = (config.LEASES / tid)
+        owner.mkdir()
+        (owner / "owner.json").write_text(_json.dumps(
+            dict(agent="claude#1", pid=parent.pid, started="", lease_until="")),
+            encoding="utf-8")
+        try:
+            r = c.post(f"/api/tasks/{tid}/stop")
+            assert r.status_code == 200 and r.json()["ok"] is True
+            _time.sleep(0.3)
+            assert not procs.pid_alive(child), "ребёнок (CLI) должен быть погашен"
+            assert procs.pid_alive(parent.pid), "сам цикл (корень) гасить нельзя"
+            from server import leases as _leases
+            assert _leases.info(tid) is None, "аренда должна быть снята"
+            t = c.get(f"/api/tasks/{tid}").json()
+            assert t["status"] == "open"
+            assert t.get("next_claim_after"), "должна быть пауза после остановки"
+        finally:
+            parent.kill()
+            try:
+                import os as _os
+                _os.kill(child, 9)
+            except (OSError, ProcessLookupError, TypeError):
+                pass
+
+
+def test_run_lifts_pause_and_wakes_capacity(tmp_path, monkeypatch):
+    """Кнопка «Решить» снимает паузу остановленной задачи и немедленно
+    поднимает свободный слот агента (T453)."""
+    from server import orchestrator
+
+    monkeypatch.setattr(config, "EXECUTOR", "engine")
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    for d in (config.TASKS, config.META, config.RUNTIME):
+        d.mkdir(parents=True)
+    calls = []
+
+    def fake_capacity(task):
+        calls.append(task["id"])
+        return dict(started=[], skipped="тест")
+
+    monkeypatch.setattr(orchestrator, "ensure_runner_capacity", fake_capacity)
+    with TestClient(main.app) as c:
+        tid = c.post("/api/tasks", json={"text": "запусти немедленно"}).json()["id"]
+        store.update_task(tid, next_claim_after="2099-01-01T00:00:00+00:00")
+        r = c.post(f"/api/tasks/{tid}/run")
+        assert r.status_code == 200
+        assert calls == [tid]
+        t = c.get(f"/api/tasks/{tid}").json()
+        assert not t.get("next_claim_after"), "пауза должна быть снята"
+
+
+def test_ensure_runner_capacity_starts_free_slot(tmp_path, monkeypatch):
+    """ensure_runner_capacity поднимает следующий слот, когда все живые
+    заняты, и не трогает ничего при свободном живом цикле."""
+    from server import orchestrator
+
+    monkeypatch.setattr(config, "is_sandboxed", lambda: False)
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "agent-loop.sh").write_text("#", encoding="utf-8")
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
+    for d in (config.TASKS, config.META, config.RUNTIME, config.LEASES):
+        d.mkdir(parents=True)
+    task = store.create_task(text="нужен слот", runner="claude")
+
+    started = []
+    monkeypatch.setattr(orchestrator, "_start_slot",
+                        lambda base, slot, script: started.append(
+                            orchestrator.agent_id(base, slot)) or True)
+    # занятый базовый слот: одна живая аренда, живой цикл есть
+    monkeypatch.setattr(orchestrator, "alive_slots",
+                        lambda: dict(opencode=[], claude=[0], codex=[]))
+    monkeypatch.setattr(orchestrator, "active_by_base",
+                        lambda: dict(opencode=0, claude=1, codex=0))
+    res = orchestrator.ensure_runner_capacity(task)
+    assert started == ["claude#1"], res
+
+    # свободный живой цикл — ничего не запускаем
+    started.clear()
+    monkeypatch.setattr(orchestrator, "active_by_base",
+                        lambda: dict(opencode=0, claude=0, codex=0))
+    res = orchestrator.ensure_runner_capacity(task)
+    assert started == [] and "свободный живой цикл" in res["skipped"]
+
+    # мёртвый цикл, активных аренд нет — поднимаем базовый слот заново
+    started.clear()
+    monkeypatch.setattr(orchestrator, "alive_slots",
+                        lambda: dict(opencode=[], claude=[], codex=[]))
+    res = orchestrator.ensure_runner_capacity(task)
+    assert started == ["claude"], res

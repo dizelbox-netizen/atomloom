@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Task } from "../types";
 import { STATUS_LABEL } from "../types";
 import { capFirst, fmtMskShort } from "../utils";
@@ -43,7 +44,9 @@ function clip(text: string): string {
   return t.length > TEXT_LIMIT ? t.slice(0, TEXT_LIMIT).trimEnd() + "…" : t;
 }
 
-export default function TaskCard({
+// memo (T442, второй раунд): WS-событие создаёт новый массив tasks — без
+// memo перерисовывались все ~100 видимых карточек на каждый шаг агента
+function TaskCardBase({
   task,
   selected,
   subsDone,
@@ -61,7 +64,9 @@ export default function TaskCard({
   const sc = statusColor[task.status] ?? statusColor.open;
   const children = task.children ?? [];
   const tags = task.tags ?? [];
-  const notesCount = (task.notes ?? []).length;
+  // Лёгкая карточка (T442): счётчик заметок приходит полем, полный notes —
+  // только в GET /api/tasks/{id} (детальная панель).
+  const notesCount = task.notes_count ?? (task.notes ?? []).length;
   const attCount = (task.attachments ?? []).length;
   const subTotal = children.length;
   const subDone = Math.min(subsDone ?? 0, subTotal);
@@ -114,9 +119,9 @@ export default function TaskCard({
           {(task.kind === "skill" || Boolean(task.skill)) && (
             <span
               className="text-[11px] text-teal-300"
-              title="Типизированная задача (навык) — см. Skills"
+              title="Типизированная задача (скил) — см. Skills"
             >
-              🧩 {task.skill || "навык"}
+              🧩 {task.skill || "скил"}
             </span>
           )}
           {task.executor?.provider && (
@@ -218,3 +223,5 @@ export default function TaskCard({
     </button>
   );
 }
+
+export default memo(TaskCardBase);

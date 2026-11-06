@@ -14,7 +14,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from server import leases, queue_service, store
+from server import leases, observability, queue_service, store
 from server.schedule import next_run
 
 # Порог суточности навыка (сек): период расписания, с которого новый
@@ -268,7 +268,7 @@ def _tick_locked(now: datetime | None = None) -> list[str]:
                 if inst2:
                     _maybe_autosolve(inst2, t.get("skill") or t["id"])
             else:
-                store.create_task(
+                inst3 = store.create_task(
                     text=(t.get("text") or t.get("body") or "").strip() or "Повторяющаяся задача",
                     attachments=(t.get("attachments") or None),
                     source="schedule",
@@ -281,8 +281,40 @@ def _tick_locked(now: datetime | None = None) -> list[str]:
                     schedule_occurrence=occurrence,
                     allow_duplicate=True,
                 )
+                # Просроченные напоминания (T427/P0-6, случай T269): если
+                # запуск созрел давно, экземпляр уходит с пометкой
+                # «ПРОСРОЧЕНО» — владелец видит, что напоминание опоздало,
+                # а не молча сработало вовремя.
+                try:
+                    lateness_s = (now - store.parse_dt(occurrence or "")).total_seconds() \
+                        if occurrence else 0.0
+                except (ValueError, TypeError):
+                    lateness_s = 0.0
+                if inst3 and lateness_s > 1800:
+                    late = store.fmt_dt(store.parse_dt(occurrence))
+                    store.append_note(
+                        inst3["id"],
+                        "⏰ НАПОМИНАНИЕ ПРОСРОЧЕНО: должно было сработать "
+                        + late + ", сработало " + store.fmt_dt(now)
+                        + " (опоздание ~" + str(int(lateness_s // 60)) + " мин)")
         except ValueError:
             continue
         store.update_task(t["id"], schedule_next=store.fmt_dt(nxt))
+        # Разовое напоминание (T427/P0-6, случай T269: шаблон «сегодня 30.10»
+        # перескочил на 2027 год и висел в scheduled): после срабатывания
+        # шаблон уходит в архив — cron-рекуррентность для разовых напоминаний
+        # не имеет смысла.
+        if t.get("kind") != "skill":
+            body = str(t.get("text") or "").lower()
+            tags = " ".join(str(x) for x in (t.get("tags") or [])).lower()
+            if "разовое" in body or "разовое" in tags:
+                store.update_task(t["id"], status="archived",
+                                  result="разовое напоминание сработало — шаблон в архив")
         created.append(t["id"])
+    # Фаза 3 (T384): обслуживание workflow-этапов (tool/gate/approval/run_if)
+    try:
+        from server import workflow
+        workflow.maintenance_tick()
+    except Exception:
+        observability.record_fail("workflow", "сбой тика workflow-этапов")
     return created

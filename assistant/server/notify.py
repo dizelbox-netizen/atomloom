@@ -476,3 +476,55 @@ def stop() -> None:
     for t in _tasks.values():
         t.cancel()
     _tasks.clear()
+
+
+# --- голосовые уведомления о ручных действиях (T415, уточнение 20:22) --------
+
+_voice_last: dict = {}
+_VOICE_DEDUP_S = 60  # не чаще раза в минуту на задачу
+
+
+def _voice_cfg() -> dict:
+    """Голос уведомлений: settings.json -> voice (enabled, name, rate).
+    По умолчанию включено, голос Светлана (выбор владельца)."""
+    try:
+        data = settings_mod.read_settings()
+    except Exception:
+        data = dict()
+    v = data.get("voice") or dict()
+    try:
+        rate = int(v.get("rate") or 200)
+    except (TypeError, ValueError):
+        rate = 200
+    return dict(enabled=bool(v.get("enabled", True)),
+                name=str(v.get("name") or "Светлана"), rate=rate)
+
+
+def speak_owner_action(task_id: str) -> bool:
+    """Голосом: «Требуется ручное действие по задаче T номер».
+
+    Вызывается, когда задача требует владельца: approval-этап workflow
+    перешёл в ожидание, сработал предел доработок, агент вернул задачу
+    как blocked. Озвучка через say (динамик машины владельца) — фоном,
+    как мост /api/bridge/tts. Дедуп: одна озвучка на задачу в 60 с."""
+    import re
+    import time
+    cfg = _voice_cfg()
+    if not cfg.get("enabled"):
+        return False
+    now = time.time()
+    if now - _voice_last.get(task_id, 0.0) < _VOICE_DEDUP_S:
+        return False
+    _voice_last[task_id] = now
+    m = re.search(r"T(\d+)$", str(task_id))
+    spoken = ("Т " + m.group(1)) if m else str(task_id)
+    text = "Требуется ручное действие по задаче " + spoken
+    try:
+        from server import bridge
+        bridge._spawn_say(text, cfg.get("name") or "Светлана",
+                          int(cfg.get("rate") or 200))
+        log.info("voice notify: %s", task_id)
+        return True
+    except Exception as e:  # say недоступен — не роняем вызывающий поток
+        log.warning("voice notify failed: %s", e)
+        return False

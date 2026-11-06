@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Оперативный вотч дежурства OMS: каждые DUTY_WATCH_S секунд (30–60) проверяет
-# чатзон на новые треды (@oms_duty / личка) и на новые сообщения в активных.
+# Оперативный вотч дежурства OMS.
+#
+# Уточнение владельца 05.11 23:15 T438 («задержка ~3 мин — надо раз в 100
+# быстрее»): тик 2 с, light sync — ОДИН вызов list_threads (~0.5-0.7 с,
+# см. duty.mjs), полный поиск упоминаний (search_posts, rate limit) — раз в
+# DUTY_FULL_EVERY тиков. WebSocket-подписка невозможна: анти-бот chatzone
+# отклоняет не-браузерные WS-клиенты (проверено 05.11: curl 307 __rr=1,
+# node handshake error 106 мс).
 #
 # При появлении НОВОГО активного треда:
-#   1. duty.mjs prepare <id> — ИИ готовит черновик ответа (тред → waiting_owner);
-#   2. короткое уведомление заметкой в чат активного экземпляра навыка
-#      «дежурство-oms-duty» (задача ищется через /api/tasks).
+#   1. duty.mjs prepare <id> — research собирает факты из админок В ТРЕД
+#      (черновик НЕ пишется: уточнение владельца 05.11 22:51 T438 «зачем
+#      тебе какая-то LLM, надо все решать силами запущенных ИИ-агентов»);
+#   2. задача экземпляра навыка поднимается в очередь — черновик готовит
+#      запущенный ИИ-агент и сам автоотправляет по настройкам скила.
 #
 # Требует доступ к Keychain → запускать ВНЕ песочницы (launchd/нохуп от
 # владельца или мост /api/bridge/exec). Идемпотентен: лок по pid-файлу.
@@ -17,7 +25,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BASE="http://127.0.0.1:8700"
-INTERVAL="${DUTY_WATCH_S:-30}"
+# Тик 2 с (уточнение владельца 05.11 23:15 T438 «задержка ~3 мин — надо раз
+# в 100 быстрее»): light sync — 1 вызов list_threads (~0.5-0.7 с), нагрузка
+# ~30% цикла; обнаружение нового сообщения ~2-4 с.
+INTERVAL="${DUTY_WATCH_S:-2}"
 SKILL="state/skills/дежурство-oms-duty"
 LOG="state/runtime/duty-watch.log"
 PIDFILE="state/runtime/duty-watch.pid"
@@ -75,16 +86,28 @@ tick() {
   else
     [ "$(cat "$WSTATE" 2>/dev/null || echo on)" = "on" ] && log "вне окна дежурства (duty-schedule.json start=null) — чатзон НЕ читаю"
     echo off > "$WSTATE"
+    notify_window_expired
     return 0
   fi
 
-  # 1) sync: свежие треды → threads.json (ошибки токена — просто лог)
-  if ! node "$SKILL/scripts/duty.mjs" sync >> "$LOG" 2>&1; then
+  # 1) sync: свежие треды → threads.json (ошибки токена — просто лог).
+  #    Лёгкий sync КАЖДЫЙ тик (известные треды + личка, 1 вызов
+  #    list_threads — новые сообщения видны за 2-4 с), полный поиск новых
+  #    упоминаний (search_posts, ловит rate limit 429) — раз в
+  #    DUTY_FULL_EVERY тиков, по умолчанию 30 (те же ~60 с: при тике 2 с
+  #    прежние 5 тиков означали бы поиск каждые 10 с — в 4 раза чаще и
+  #    упор в 429; уточнение владельца 05.11 T438 «отвечать быстрее
+  #    человека», затем «раз в 100 быстрее»).
+  tick_n=$(( $(cat /tmp/claude/duty-watch-tick.count 2>/dev/null || echo 0) + 1 ))
+  echo "$tick_n" > /tmp/claude/duty-watch-tick.count
+  sync_mode=""
+  [ $(( tick_n % ${DUTY_FULL_EVERY:-30} )) -ne 1 ] && sync_mode="light"
+  if ! node "$SKILL/scripts/duty.mjs" sync $sync_mode >> "$LOG" 2>&1; then
     log "tick: sync завершился ошибкой (возможно, протух токен chatzone — нужен reauth.mjs)"
     return 0
   fi
 
-  # 2) треды для LLM-фолбэка: запрошенные владельцем (preparing) и активные,
+  # 2) треды для prepare: запрошенные владельцем (preparing) и активные,
   #    где ждут ответа (needs_reply), БЕЗ черновика. Все нерешённые теперь
   #    «active» (answered упразднён), поэтому без needs_reply черновики
   #    генерировались бы по каждому треду, где последнее слово за нами.
@@ -92,15 +115,36 @@ tick() {
 const fs = require('fs');
 const skill = process.argv[2];
 const reg = JSON.parse(fs.readFileSync(`${skill}/threads.json`, 'utf8'));
-const active = reg.threads.filter((t) => (t.status === 'preparing' || (t.status === 'active' && t.needs_reply !== false)) && !t.draft);
+// настройка auto_dialog — из frontmatter skill.md (читается КАЖДЫЙ тик:
+// галочку можно переключить в UI у запущенного скила без рестарта, T438)
+let settings = {};
+try {
+  const line = fs.readFileSync(`${skill}/skill.md`, 'utf8').split('\n')
+    .find((l) => l.startsWith('settings: '));
+  if (line) settings = JSON.parse(line.slice('settings: '.length));
+} catch {}
+// авто-диалог: черновик готовится заново и по тредам, где он уже был,
+// если после подготовки появилось новое сообщение (last_at > drafted_at)
+const dialog = settings.auto_dialog === true;
+// prepare теперь НЕ пишет черновик (его готовит агент): тред ставится в
+// очередь только пока факты не собраны или устарели (last_at новее facts_at) —
+// иначе research гонялся бы админками каждый тик (уточнение владельца 05.11
+// 22:15 T438 «скрипты не выполняют лишнюю работу впустую»).
+const active = reg.threads.filter((t) =>
+  (t.status === 'preparing' || (t.status === 'active' && t.needs_reply !== false)) &&
+  ((!t.draft && (!t.facts_at || String(t.last_at || '') > String(t.facts_at || ''))) ||
+    (dialog && t.needs_reply !== false && t.draft &&
+      String(t.last_at || '') > String(t.drafted_at || '') &&
+      String(t.last_at || '') > String(t.facts_at || ''))));
 if (active.length) fs.writeFileSync('/tmp/claude/duty-watch-active.txt', active.map((t) => t.id).join('\n') + '\n');
 else if (fs.existsSync('/tmp/claude/duty-watch-active.txt')) fs.unlinkSync('/tmp/claude/duty-watch-active.txt');
 for (const t of active) console.log(`prepare-queue ${t.id} ${t.status} ${t.title.slice(0, 50)}`);
 EOF
 
-  # 3) prepare по одному (черновик ИИ) + уведомление в чат экземпляра навыка.
-  #    Неудачные prepare — с бэкоффом 10 мин (файл /tmp/claude/duty-watch-prepare-fail.json):
-  #    иначе падающий LLM долбится каждые 30 с (жжёт вызовы провайдера).
+  # 3) prepare по одному (research фактов + тред → preparing + задача в
+  #    очередь) + уведомление в чат экземпляра навыка. Неудачные prepare —
+  #    с бэкоффом 2 мин (файл /tmp/claude/duty-watch-prepare-fail.json):
+  #    иначе падающий research (протух токен Safari) долбится каждый тик.
   if [ -f /tmp/claude/duty-watch-active.txt ]; then
     # «|| [ -n "$id" ]» — последняя строка БЕЗ \n тоже читается (иначе терялся
     # последний id: join('\n') не ставит перевод в конце; баг: тред часами
@@ -111,11 +155,18 @@ EOF
 const fs = require('fs');
 const id = process.argv[2];
 const F = '/tmp/claude/duty-watch-prepare-fail.json';
+const P = '/tmp/claude/duty-watch-prepared.json';
 let m = {}; try { m = JSON.parse(fs.readFileSync(F, 'utf8')); } catch {}
+let p = {}; try { p = JSON.parse(fs.readFileSync(P, 'utf8')); } catch {}
 const now = Date.now();
-for (const k of Object.keys(m)) if (now - m[k] > 10 * 60_000) delete m[k];
-if (m[id]) { console.log('skip'); process.exit(9); }
+for (const k of Object.keys(m)) if (now - m[k] > 2 * 60_000) delete m[k];
+for (const k of Object.keys(p)) if (now - p[k] > 10 * 60_000) delete p[k];
+// подготовлен 10 минут назад и раньше — ждём агента, не долбим research
+// (инцидент 05.11: тред без draft гонял prepare→research каждый тик —
+// фабрика окон Safari, 100+ окон)
+if (m[id] || p[id]) { console.log('skip'); process.exit(9); }
 fs.writeFileSync(F, JSON.stringify(m));
+fs.writeFileSync(P, JSON.stringify(p));
 EOF
       then :; else continue; fi
       log "prepare: $id"
@@ -124,12 +175,16 @@ EOF
 const fs = require('fs');
 const id = process.argv[2];
 const F = '/tmp/claude/duty-watch-prepare-fail.json';
+const P = '/tmp/claude/duty-watch-prepared.json';
 let m = {}; try { m = JSON.parse(fs.readFileSync(F, 'utf8')); } catch {}
+let p = {}; try { p = JSON.parse(fs.readFileSync(P, 'utf8')); } catch {}
 delete m[id];
+p[id] = Date.now(); // успех — пауза 10 мин до следующей подготовки
 fs.writeFileSync(F, JSON.stringify(m));
+fs.writeFileSync(P, JSON.stringify(p));
 EOF
       else
-        log "prepare: $id не удался (бэкофф 10 мин)"
+        log "prepare: $id не удался (бэкофф 2 мин)"
         node - "$id" <<'EOF' 2>/dev/null || true
 const fs = require('fs');
 const id = process.argv[2];
@@ -143,8 +198,39 @@ EOF
     rm -f /tmp/claude/duty-watch-active.txt
   fi
   notify_attention
+  janitor_safari
   learn_periodic
   learn_full_periodic
+}
+
+# Джанитор Safari (инцидент 06.11 T438 «снова куча окон»): safari-fetch2.sh
+# закрывает своё окно через trap, но kill -9 (таймаут моста) trap обходит —
+# окно агента остаётся висеть. fetch2 помнит id своего окна в WIDFILE:
+# если лока нет (fetch2 не активен), а окно из WIDFILE живо — оно утекло,
+# вотч его закрывает. Окна владельца (id не из WIDFILE) не трогаем.
+# Плюс fetch2 при следующем запуске сам переиспользует это окно.
+janitor_safari() {
+  [ -d /tmp/duty-agent-safari.lock ] && return 0
+  # слой 1: окно без вкладок — мусор агента (у владельца таких не бывает);
+  # ghost после 404-страницы AppleScript-ом не закрывается, но повторные
+  # попытки каждые тики обычно добивают
+  osascript <<'AS' >/dev/null 2>&1 || true
+tell application "Safari"
+repeat with i from (count of windows) to 1 by -1
+try
+if (count of tabs of window i) = 0 then close window i
+end try
+end repeat
+end tell
+AS
+  # слой 2: окно из WIDFILE (fetch2 не активен, а его окно живо = утечка)
+  local f=/tmp/duty-agent-safari-wid.txt
+  [ -f "$f" ] || return 0
+  local w; w=$(cat "$f" 2>/dev/null)
+  [ -n "$w" ] || { rm -f "$f"; return 0; }
+  osascript -e "tell application \"Safari\" to if exists window id $w then close window id $w" >/dev/null 2>&1 || true
+  rm -f "$f"
+  log "janitor: закрыто утёкшее окно агента (window id $w)"
 }
 
 # Накопление базы знаний (поручение владельца 22.10 «накопился опыт»):
@@ -202,6 +288,71 @@ learn_full_periodic() {
   ) &
 }
 
+# Автоотправку (auto_send_first/auto_dialog) выполняет сам ИИ-агент после
+# подготовки черновика (duty.mjs send) — уточнение владельца 05.11 22:51 T438:
+# все решения — только силами запущенных ИИ-агентов, LLM-звено и автоотправка
+# вотча удалены (были функцией auto_send_maybe).
+
+# Уведомление при ИСТЕЧЕНИИ окна дежурства (T438, уточнение владельца 23:49
+# «Снова не подхватились новые сообщения»): раньше вотч на переходе в
+# «вне окна» просто замолкал, и владелец узнавал о пропуске только по
+# потерянным сообщениям. Теперь публикуем заметку в чат экземпляра навыка.
+# Дедуп по КОНЦУ окна (end): пока окно не сдвинуто — одно уведомление;
+# новое продление с новым истечением — новое уведомление. Ошибка сети —
+# повтор на следующем тике (стейт пишем только после успешного поста).
+notify_window_expired() {
+  node - <<'WEOF' >> "$LOG" 2>&1 || true
+const http = require('http');
+const fs = require('fs');
+const SKILL = 'state/skills/дежурство-oms-duty';
+const STATE = '/tmp/claude/duty-watch-window-notified.json';
+function get(path) {
+  return new Promise((res, rej) => {
+    http.get(`http://127.0.0.1:8700${path}`, (r) => {
+      let b = '';
+      r.on('data', (c) => (b += c));
+      r.on('end', () => { try { res(JSON.parse(b)); } catch (e) { rej(e); } });
+    }).on('error', rej);
+  });
+}
+function post(path, body) {
+  return new Promise((res, rej) => {
+    const data = JSON.stringify(body);
+    const r = http.request(`http://127.0.0.1:8700${path}`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } },
+      (resp) => { let b = ''; resp.on('data', (c) => (b += c)); resp.on('end', () => res(b)); });
+    r.on('error', rej);
+    r.end(data);
+  });
+}
+(async () => {
+  const c = JSON.parse(fs.readFileSync(`${SKILL}/duty-schedule.json`, 'utf8'));
+  if (!c.start) return; // окно не задано = дежурства нет, уведомлять не о чем
+  const endMs = new Date(c.start).getTime() + (Number(c.duration_min) || 600) * 60000;
+  if (Number.isNaN(endMs)) return;
+  const end = new Date(endMs).toISOString();
+  let st = {}; try { st = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch {}
+  if (st.end === end) return; // уже уведомили об этом истечении
+  const list = await get('/api/tasks?brief=1');
+  const tasks = Array.isArray(list) ? list : (list.tasks || list.items || []);
+  const mine = tasks.filter((t) => t.skill === 'дежурство-oms-duty'
+    && ['open', 'in_progress'].includes(t.status));
+  let tid = mine.length ? mine[0].id : null;
+  if (!tid) {
+    const all = tasks.filter((t) => t.skill === 'дежурство-oms-duty' && t.status !== 'dropped');
+    const last = all.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))[0];
+    if (!last) return;
+    tid = last.id;
+  }
+  const endMsk = new Date(endMs).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' });
+  const text = `## ⏰ Окно дежурства истекло (${endMsk} МСК)\n\nВотч переведён в режим «вне окна дежурства» и **перестал читать чатзон** — новые упоминания и сообщения тредов больше не подхватываются (инцидент T438 23:49: владелец узнал о пропуске по пропавшим сообщениям).\n\nЧтобы продолжить слежение, продли окно: скажи «продли дежурство на N часов» или поправь \`duty-schedule.json\` (start/duration_min).`;
+  await post(`/api/tasks/${tid}/note`, { text, resume: true });
+  fs.writeFileSync(STATE, JSON.stringify({ end }));
+  console.log(`notify-window: уведомление об истечении окна опубликовано в чат ${tid} (end=${end})`);
+})().catch((e) => console.log('notify-window: ' + e.message));
+WEOF
+}
+
 # Уведомление владельца: заметка в чат последнего экземпляра навыка
 # «дежурство-oms-duty» (open/in_progress). Дедуп по id:last_at в стейт-файле —
 # уведомляем один раз на новое сообщение, не спамим каждые 45 с.
@@ -209,8 +360,6 @@ notify_attention() {
   node - <<'EOF' >> "$LOG" 2>&1 || true
 const http = require('http');
 const fs = require('fs');
-const STATE = '/tmp/claude/duty-watch-notified.json';
-const loadState = () => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return {}; } };
 function get(path) {
   return new Promise((res, rej) => {
     http.get(`http://127.0.0.1:8700${path}`, (r) => {
@@ -232,12 +381,51 @@ function post(path, body) {
 }
 (async () => {
   const reg = JSON.parse(fs.readFileSync('state/skills/дежурство-oms-duty/threads.json', 'utf8'));
-  const fresh = reg.threads.filter((t) => t.status === 'active' || t.status === 'waiting_owner' || t.status === 'preparing');
-  const state = loadState();
-  const changed = fresh.filter((t) => state[t.id] !== t.last_at);
+  const isBotLast = (t) => String(t.last_is_bot).toLowerCase() === 'true';
+  const isOurLast = (t) => {
+    const ms = t.messages || [];
+    return /🤖 Ответ подготовлен ИИ-ассистентом/.test((ms[ms.length - 1] || {}).text || '');
+  };
+  // уточнение владельца — только по ЧЕЛОВЕЧЕСКОЙ активности: авто-пост бота
+  // (alerts_agent и т.п.) не будит задачу (инцидент 05.11 T438); и НАШИ посты
+  // (полные ответы уходят от аккаунта владельца и двигают
+  // last_at) тоже не будят — иначе каждое наше сообщение даёт ложное
+  // «требует внимания» и бесконечно переоткрывает задачу
+  const fresh = reg.threads.filter((t) => !isBotLast(t) && !isOurLast(t)
+    && (t.status === 'active' || t.status === 'waiting_owner' || t.status === 'preparing'));
+  // Watermark «что уже уведомлено» — в реестре (t.notified_at), а не в /tmp:
+  // рестарт вотчера больше не теряет память и не переуведомляет об
+  // обработанных обновлениях (инцидент 05.11 T438, поручение владельца:
+  // «реагировать только на обновления после старта скила»). Тред без
+  // notified_at (новый для вотча) уведомляем только если последнее сообщение
+  // НОВЕЕ старта самого свежего экземпляра навыка.
+  const tasksAll = await get('/api/tasks?brief=1');
+  const tasks0 = Array.isArray(tasksAll) ? tasksAll : (tasksAll.tasks || tasksAll.items || []);
+  const insts = tasks0.filter((t) => t.skill === 'дежурство-oms-duty' && t.status !== 'dropped')
+    .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
+  const instanceStart = insts[0] ? String(insts[0].created || '') : null;
+  const changed = fresh.filter((t) => {
+    if (t.notified_at) return String(t.last_at) > String(t.notified_at);
+    return instanceStart ? String(t.last_at) > instanceStart : false;
+  });
   if (!changed.length) return;
-  const list = await get('/api/tasks');
-  const tasks = Array.isArray(list) ? list : (list.tasks || list.items || []);
+  // Компактное событие прогона (уточнение владельца 05.11 23:26 T438 «ответить
+  // на целевой вопрос максимально быстро»): агент начинает прогон с этого
+  // маленького файла, а не с чтения многотомного журнала задачи.
+  try {
+    fs.writeFileSync('state/runtime/duty-events-latest.json', JSON.stringify({
+      updated: new Date().toISOString(),
+      changed: changed.map((t) => ({
+        id: t.id, title: t.title, link: t.link, author: t.author,
+        status: t.status, last_at: t.last_at, needs_reply: t.needs_reply,
+        draft_len: (t.draft || '').length,
+        last_messages: (t.messages || []).slice(-5).map((m) => ({
+          author: m.author, at: m.at, text: String(m.text || '').slice(0, 500),
+        })),
+      })),
+    }, null, 1));
+  } catch (e) { console.log('events: ' + e.message); }
+  const tasks = tasks0;   // уже получены выше (brief: 0.5 МБ вместо 23.5 МБ, T442)
   const mine = tasks.filter((t) => t.skill === 'дежурство-oms-duty'
     && ['open', 'in_progress'].includes(t.status));
   let tid = mine.length ? mine[0].id : null;
@@ -270,14 +458,17 @@ function post(path, body) {
   try {
     registry = execSync('node state/skills/дежурство-oms-duty/scripts/duty.mjs report', { encoding: 'utf8', timeout: 60000 });
   } catch (e) { console.log('report: ' + e.message); }
-  const text = `## 🔔 Дежурство OMS — требует внимания\n\n${rows.join('\n')}\n\n---\n\n${registry}`;
+  const text = `## 🔔 Дежурство OMS — требует внимания\n\n🆕 изменения только в ${changed.length} тред(ах) ниже — работай ТОЛЬКО по ним (правило точечной работы): остальные активные треды реестра без изменений не пересчитывай, страницы и черновики не трогай.\n\n${rows.join('\n')}\n\n---\n\n${registry}`;
   // registry_tag: заметка-реестр ЗАМЕНЯЕТ прежнюю, а не дублируется (владелец 22.10);
   // resume: задача навыка, если была done/blocked, переоткрывается этой же заметкой
   await post(`/api/tasks/${tid}/note`, { text, registry_tag: 'oms-duty-registry', resume: true });
   // помечаем «уведомлено» только после успешной публикации — иначе
-  // потерянное уведомление не повторится никогда
-  for (const t of changed) state[t.id] = t.last_at;
-  fs.writeFileSync(STATE, JSON.stringify(state));
+  // потерянное уведомление не повторится никогда. Watermark пишется в
+  // сам реестр (duty.mjs notified) — переживёт рестарт вотчера.
+  try {
+    execSync(`node state/skills/дежурство-oms-duty/scripts/duty.mjs notified ${changed.map((t) => t.id).join(' ')}`,
+      { encoding: 'utf8', timeout: 30000 });
+  } catch (e) { console.log('notified: ' + e.message); }
   console.log(`notify: уведомление опубликовано в чат ${tid} (${changed.length} тредов)`);
 })().catch((e) => console.log('notify: ' + e.message));
 EOF

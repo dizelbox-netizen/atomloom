@@ -30,7 +30,12 @@ def _load_dotenv() -> None:
 
 _load_dotenv()
 
-STATE = ROOT / "state"
+# Корень состояния: ASSISTANT_STATE_DIR позволяет поднять изолированный
+# инстанс (E2E-тесты, эксперименты) без конфликта с рабочим state/.
+# Все пути ниже вычисляются от STATE, поэтому переменная действует на весь
+# каталог (задачи, аренды, skills, knowledge, settings.json, кэши).
+_state_dir = os.environ.get("ASSISTANT_STATE_DIR", "")
+STATE = Path(_state_dir) if _state_dir else ROOT / "state"
 TASKS = STATE / "tasks"
 INBOX = STATE / "inbox"
 KNOWLEDGE = STATE / "knowledge"
@@ -90,10 +95,41 @@ AGENT_SCALE_DOWN_IDLE_S = int(os.environ.get("ASSISTANT_AGENT_SCALE_DOWN_IDLE_S"
 AGENT_AUTOSCALE_ENABLED = os.environ.get("ASSISTANT_AGENT_AUTOSCALE", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
 
+# --- Workflow Engine (Фаза 3, T384) --------------------------------------
+# Многоагентные workflow (workflow.json в навыке: этапы с типами
+# agent/tool/approval/gate, deps, run_if). Выключен -> навык запускается
+# как одиночная задача (текущее поведение).
+WORKFLOW_ENABLED = os.environ.get("ASSISTANT_WORKFLOW_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
 # Опциональный MCP-конфиг для headless-запусков агента (изоляция профиля).
 # Если не задан — headless наследует глобальный конфиг пользователя.
 _AGENT_MCP = os.environ.get("ASSISTANT_MCP_CONFIG")
 AGENT_MCP_CONFIG: Path | None = Path(_AGENT_MCP) if _AGENT_MCP else None
+KNOWLEDGE_ENGINE_ENABLED = os.environ.get("ASSISTANT_KNOWLEDGE_ENABLED", "1") \
+    != "0"
+
+# --- Quality Engine (Фаза 6, T384) ----------------------------------------
+# Проверки качества этапов (quality[]: script/human/agent, статусы
+# passed|failed|needs_rework|blocked|inconclusive, evidence, rework-циклы
+# с пределом max_rework). Выключен -> проверки не добавляются и автоматика
+# не запускается, чтение работает.
+QUALITY_ENABLED = os.environ.get("ASSISTANT_QUALITY_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
+# --- Evaluation & Improvement (Фаза 9, T384) ------------------------------
+# Метрики навыков (runs.jsonl + задачи) и эталонный набор (evals.jsonl).
+# Выключен -> запуск эталонов даёт 403, метрики (чтение) работают.
+EVALS_ENABLED = os.environ.get("ASSISTANT_EVALS_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
+# --- Self-Improvement Engine (§36, T384, проход 15) ------------------------
+# Управляемое улучшение навыков: анализ фактов запусков -> предложения
+# улучшений (improvements.jsonl), применение — только по решению владельца.
+# Выключен -> анализ/решения дают 403, чтение предложений работает.
+IMPROVE_ENABLED = os.environ.get("ASSISTANT_IMPROVE_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
 STATE_DIRS = [STATE, TASKS, INBOX, KNOWLEDGE, CONTEXT, META, RUNTIME, LEASES, SKILLS, AGENT_DIR]
 
 # --- Автономный движок и хаб инструментов (v2) ---------------------------
@@ -124,6 +160,10 @@ LLM_OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL",
                                      "https://api.openai.com/v1")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL",
                                  "http://127.0.0.1:11434/v1")
+# Глобально отключённые провайдеры (T452): settings.json llm.disabled.
+# Проверяется в llm.chat() — закрывает и прямые вызовы через /api/bridge/llm,
+# которые раньше обходили настройки ролей и будили локальную ollama.
+LLM_DISABLED: set[str] = set()
 # --- Прямые подключения LLM (отдельные провайдеры) ---
 # groq/cerebras/gemini/openrouter — OpenAI-совместимые; ключи задаются в
 # панели «Подключения» или окружении.
@@ -269,6 +309,10 @@ BRIDGE_EXEC_ENABLED = os.environ.get("BRIDGE_EXEC_ENABLED", "1").strip().lower()
 BRIDGE_MCP_ENABLED = os.environ.get("BRIDGE_MCP_ENABLED", "1").strip().lower() \
     in ("1", "true", "yes", "on")
 BRIDGE_MCP_TIMEOUT_S = int(os.environ.get("BRIDGE_MCP_TIMEOUT_S", "60"))
+# Таймаут handshake (initialize) stdio-MCP: npx-серверы при холодном старте
+# (ре-резолюция @latest в registry) живут до ~70 с — 15 с по умолчанию давали
+# гарантированный 502 (T451, 490x502 за 05.11).
+BRIDGE_MCP_INIT_TIMEOUT_S = int(os.environ.get("BRIDGE_MCP_INIT_TIMEOUT_S", "90"))
 # Конфиг MCP-серверов (формат claude: {"mcpServers": {name: {command, args, env}}}
 # или {name: {url, headers}}). Порядок: ASSISTANT_MCP_CONFIG -> assistant/.mcp.json
 # -> <репозиторий>/.mcp.json. Не найден — мост отвечает "mcp not configured".
@@ -334,7 +378,13 @@ def apply_settings(data: dict) -> None:
     """Накладывает state/settings.json на конфиг. Вызывается при старте (после
     .env) и каждой записью настроек; секреты остаются в памяти процесса."""
     llm_cfg = data.get("llm") or {}
+    disabled = llm_cfg.get("disabled")
+    setattr(sys.modules[__name__], "LLM_DISABLED",
+            {str(x).strip().lower() for x in disabled}
+            if isinstance(disabled, list) else set())
     for prov, cfg in llm_cfg.items():
+        if prov == "disabled":
+            continue
         if str(prov).strip().lower() in _REMOVED_LLM_PROVIDERS:
             continue
         mod = sys.modules[__name__]

@@ -10,6 +10,14 @@ OFFS="$DIR/state/knowledge/docindex/_ingest2-offsets.json"
 [ -f "$OFFS" ] || echo '{}' > "$OFFS"
 
 while true; do
+  # T442: быстрый выход — full2-корпуса не менялись, python не нужен.
+  CUR=$(stat -f "%z" "$DIR"/state/knowledge/docindex/full2-w*.jsonl 2>/dev/null | tr '\n' ' ')
+  PREV=$(cat "$DIR/state/knowledge/docindex/_ingest2-sizes.txt" 2>/dev/null || echo x)
+  if [ -n "$CUR" ] && [ "$CUR" = "$PREV" ]; then
+    sleep "$INT"
+    continue
+  fi
+  [ -n "$CUR" ] && printf '%s' "$CUR" > "$DIR/state/knowledge/docindex/_ingest2-sizes.txt"
   python3 - "$DIR" "$OFFS" <<'PY'
 import json, sys, glob, os
 base, offsp = sys.argv[1], sys.argv[2]

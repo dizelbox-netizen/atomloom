@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { inboxUrl, synthesizeSpeech } from "../api";
-import { normalizeRussianSpeech } from "../speechRu";
+import { loadStressDictionary, normalizeRussianSpeech } from "../speechRu";
 
 type SpeechState = "idle" | "preparing" | "speaking" | "paused" | "error" | "unsupported";
 
@@ -20,6 +20,9 @@ const NEURAL_VOICES = [
 
 const VOICE_STORAGE_KEY = "assistant.taskSpeech.neuralVoice";
 const DEFAULT_VOICE = VOICE_ID_DM;
+
+/** Убирает знаки ударения (U+0301): браузерный запасной голос читает их буквально. */
+const stripStress = (text: string): string => text.replace(/\u0301/g, "");
 
 // Потоковое озвучивание (T348): текст делится на фразы, синтез идёт на лету —
 // воспроизведение стартует с первого готового фрагмента, следующие готовятся
@@ -131,7 +134,9 @@ function voiceScore(
     - (/robot|compact|basic/i.test(name) ? 30 : 0);
 }
 
-/** Кнопки озвучивания итогов, этапов и ленты исполнения задачи. */
+/** Кнопки озвучивания итогов, этапов и ленты исполнения задачи.
+ *  Рядом с «прослушать» — кнопка «копировать»: кладёт в буфер исходный
+ *  markdown-текст блока, при вставке форматирование сохраняется (T472). */
 export default function TaskResultSpeech({
   text,
   label = "Прослушать",
@@ -145,11 +150,17 @@ export default function TaskResultSpeech({
   const [state, setState] = useState<SpeechState>("idle");
   const [voice, setVoice] = useState<string>(DEFAULT_VOICE);
   const [note, setNote] = useState("");
+  const [copied, setCopied] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const chunksRef = useRef<string[]>([]);
   const nextChunkRef = useRef(0);
   const streamTokenRef = useRef(0);
+  // Защита от «клина» браузерного синтеза (T478): keepalive-таймер и
+  // watchdog старта utterance — Chrome после cancel() может молча не начать
+  // говорить, и без них состояние навсегда остаётся «speaking» без звука.
+  const keepaliveRef = useRef<number | null>(null);
+  const utterWatchRef = useRef<number | null>(null);
 
   useEffect(() => {
     try {
@@ -158,6 +169,12 @@ export default function TaskResultSpeech({
     } catch {
       /* без localStorage (приватный режим) — голос по умолчанию */
     }
+  }, []);
+
+  // Словарь ударений (T478): подгружается один раз на страницу, пока не готов —
+  // работают только ручные правила. Живёт в памяти модуля, повторные маунты бесплатны.
+  useEffect(() => {
+    void loadStressDictionary();
   }, []);
 
   const stopAll = useCallback(() => {
@@ -181,6 +198,14 @@ export default function TaskResultSpeech({
       utterance.onend = null;
       utterance.onerror = null;
       utteranceRef.current = null;
+    }
+    if (keepaliveRef.current !== null) {
+      clearInterval(keepaliveRef.current);
+      keepaliveRef.current = null;
+    }
+    if (utterWatchRef.current !== null) {
+      clearTimeout(utterWatchRef.current);
+      utterWatchRef.current = null;
     }
     chunksRef.current = [];
     nextChunkRef.current = 0;
@@ -206,7 +231,13 @@ export default function TaskResultSpeech({
       (item) => /^ru(?:[-_]|$)/i.test(item.lang),
     );
     if (ruVoice) utterance.voice = ruVoice;
-    utterance.onstart = () => setState("speaking");
+    utterance.onstart = () => {
+      if (utterWatchRef.current !== null) {
+        clearTimeout(utterWatchRef.current);
+        utterWatchRef.current = null;
+      }
+      setState("speaking");
+    };
     utterance.onend = speakNext;
     utterance.onerror = () => {
       utteranceRef.current = null;
@@ -214,6 +245,39 @@ export default function TaskResultSpeech({
     };
     utteranceRef.current = utterance;
     synthesis.speak(utterance);
+    // Chrome-грабля: после cancel() синтез клинится и speak молча не
+    // стартует (T478: «второй клик — ничего не происходит»). Watchdog:
+    // не начали говорить за 4 с и движок пуст — один ретрай (cancel +
+    // повторный speak той же фразы), и лишь после повторного провала —
+    // честная ошибка вместо вечного «speaking» без звука.
+    let utterRetried = false;
+    const armUtterWatch = () => {
+      if (utterWatchRef.current !== null) clearTimeout(utterWatchRef.current);
+      utterWatchRef.current = window.setTimeout(() => {
+        utterWatchRef.current = null;
+        if (utteranceRef.current !== utterance || synthesis.speaking || synthesis.pending) return;
+        if (!utterRetried) {
+          utterRetried = true;
+          synthesis.cancel();
+          synthesis.speak(utterance);
+          armUtterWatch();
+          return;
+        }
+        utteranceRef.current = null;
+        synthesis.cancel();
+        setState("error");
+      }, 4000);
+    };
+    armUtterWatch();
+    // Ещё одна грабля Chrome: длинная речь сама встаёт на паузу —
+    // периодический resume() держит поток живым до конца озвучки.
+    if (keepaliveRef.current !== null) clearInterval(keepaliveRef.current);
+    keepaliveRef.current = window.setInterval(() => {
+      if (synthesis.speaking) {
+        synthesis.pause();
+        synthesis.resume();
+      }
+    }, 10000);
   }, []);
 
   const startBrowser = useCallback((speechText: string) => {
@@ -231,7 +295,7 @@ export default function TaskResultSpeech({
   // Поток: фразы синтезируются на машине ассистента по одной, звучит первый
   // готовый фрагмент, следующий подготавливается в фоне — прослушивание
   // начинается сразу, не дожидаясь озвучки всего текста (T348).
-  const runStream = useCallback(async (speechText: string, fallbackText: string, selectedVoice: string, token: number) => {
+  const runStream = useCallback(async (speechText: string, selectedVoice: string, token: number) => {
     const chunks = speechChunks(speechText, STREAM_CHUNK_MAX);
     const inflight = new Map<number, Promise<string>>();
     const ensure = (i: number): Promise<string> => {
@@ -249,34 +313,82 @@ export default function TaskResultSpeech({
       if (i + 1 < chunks.length) void ensure(i + 1).catch(() => {});
       let file: string;
       try {
-        file = await current;
+        // T478: серверный таймаут 20 с + клиентский потолок 45 с —
+        // зависший синтез не может замолчить озвучку дольше минуты.
+        file = await Promise.race([
+          current,
+          new Promise<never>((_, reject) =>
+            window.setTimeout(() => reject(new Error("tts timeout")), 45000),
+          ),
+        ]);
       } catch {
         if (token !== streamTokenRef.current) return;
-        // Нейроголос недоступен (сеть или синтезатор) — не молчим:
-        // читаем тем, что есть, браузерным голосом (без знаков ударения).
-        setNote("Живой голос недоступен — читаю голосом браузера");
-        startBrowser(fallbackText);
+        // Нейроголос недоступен (сеть, синтезатор или ступор) — не молчим
+        // и не начинаем текст заново: дочитываем ТОЛЬКО остаток голосом
+        // браузера (без знаков ударения — браузер читает мету буквально).
+        setNote("Живой голос недоступен — дочитываю голосом браузера");
+        startBrowser(stripStress(chunks.slice(i).join(" ")));
         return;
       }
       if (token !== streamTokenRef.current) return;
       setState("speaking");
       setNote("");
-      await new Promise<void>((resolve) => {
+      // T478 v3: у фрагмента два разных исхода. «Прозвучал» (onended,
+      // либо ошибка ПОСЛЕ старта, либо пропавший onended — watchdog конца)
+      // — идём к следующему. «Не прозвучал» (битый/пустой mp3, отказ play(),
+      // нет старта за 10 с) — остаток текста дочитывает браузерный голос:
+      // тихий пропуск ломал озвучку целиком без единой ошибки в UI.
+      const played = await new Promise<boolean>((resolve) => {
         const audio = new Audio(inboxUrl(file));
         if (currentAudio) currentAudio.pause();
         currentAudio = audio;
         audioRef.current = audio;
-        const done = () => {
+        let finished = false;
+        let started = false;
+        let startWatch = 0;
+        let endWatch = 0;
+        const cleanup = () => {
+          clearTimeout(startWatch);
+          clearTimeout(endWatch);
           audio.onended = null;
           audio.onerror = null;
+          audio.onplaying = null;
+        };
+        const finish = (ok: boolean) => {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          audio.pause();
           if (currentAudio === audio) currentAudio = null;
           if (audioRef.current === audio) audioRef.current = null;
-          resolve();
+          resolve(ok);
         };
-        audio.onended = done;
-        audio.onerror = done;
-        audio.play().catch(done);
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(started);
+        audio.onplaying = () => {
+          started = true;
+          clearTimeout(startWatch);
+          // Watchdog КОНЦА фрагмента: пропавший onended (зависший элемент
+          // воспроизведения) больше не останавливает поток навсегда.
+          // Граница — по длительности файла; без метаданных — 60 с, потолок 120 с.
+          clearTimeout(endWatch);
+          const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+          const limit = dur > 0 ? dur * 1500 + 5000 : 60000;
+          endWatch = window.setTimeout(() => finish(true), Math.min(120000, limit));
+        };
+        // T478: фрагмент не начал звучать за 10 с (битый файл, ступор
+        // браузера) — это провал нейроголоса, а не «конец фрагмента».
+        startWatch = window.setTimeout(() => {
+          if (!started) finish(false);
+        }, 10000);
+        audio.play().catch(() => finish(false));
       });
+      if (token !== streamTokenRef.current) return;
+      if (!played) {
+        setNote("Живой голос недоступен — дочитываю голосом браузера");
+        startBrowser(stripStress(chunks.slice(i).join(" ")));
+        return;
+      }
     }
     if (token !== streamTokenRef.current) return;
     setState("idle");
@@ -299,12 +411,10 @@ export default function TaskResultSpeech({
       return;
     }
     stopAll();
-    // Текст для запасного браузерного голоса — без знаков ударения
-    const fallbackText = normalizeRussianSpeech(cleaned);
     const token = streamTokenRef.current;
     setState("preparing");
     setNote("Озвучиваю на лету нейроголосом…");
-    await runStream(speechText, fallbackText, selectedVoice, token);
+    await runStream(speechText, selectedVoice, token);
   }, [compact, runStream, startBrowser, stopAll, text, voice]);
 
   const pauseOrResume = useCallback(() => {
@@ -334,6 +444,16 @@ export default function TaskResultSpeech({
     setNote("");
   }, [stopAll]);
 
+  // Копирование блока (T472): в буфер уходит исходный markdown-текст —
+  // при вставке в чат/документ сохраняются заголовки, таблицы и списки.
+  const copyText = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    } catch { /* буфер может быть недоступен — не мешаем */ }
+  }, [text]);
+
   const busy = state === "preparing" || state === "speaking" || state === "paused";
   const voiceTitle = voice === VOICE_ID_BROWSER
     ? "Синтез браузера (Милена): без сети, но механический"
@@ -348,6 +468,15 @@ export default function TaskResultSpeech({
     : "px-2 py-1 rounded-md bg-panel-2 border border-edge text-[11px] text-muted hover:text-text";
   return (
     <div className="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        onClick={copyText}
+        className={controlClass}
+        aria-label="Копировать"
+        title={copied ? "Скопировано" : "Скопировать блок с форматированием (markdown)" }
+      >
+        {copied ? "✓" : "⧉" }
+      </button>
       {!compact && (
       <select
         value={voice}
@@ -373,9 +502,21 @@ export default function TaskResultSpeech({
       </select>
       )}
       {state === "preparing" ? (
-        <span className="text-[10px] text-muted animate-pulse" role="status" title={note || "Готовлю аудио…"}>
-          ⏳{compact ? "" : ` ${note || "Готовлю аудио…"}`}
-        </span>
+        <>
+          <span className="text-[10px] text-muted animate-pulse" role="status" title={note || "Готовлю аудио…"}>
+            ⏳{compact ? "" : ` ${note || "Готовлю аудио…"}`}
+          </span>
+          {/* T478: подготовка тоже останавливаема — зависший синтез можно
+              снять кнопкой и нажать «прослушать» заново. */}
+          <button
+            type="button"
+            onClick={stop}
+            className={controlClass}
+            aria-label="Остановить озвучивание"
+          >
+            {compact ? "■" : "■ Стоп"}
+          </button>
+        </>
       ) : state === "speaking" || state === "paused" ? (
         <>
           <button

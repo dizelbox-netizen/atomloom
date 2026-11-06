@@ -1,4 +1,5 @@
 import subprocess
+import time
 
 import pytest
 
@@ -90,11 +91,55 @@ def test_sweep_blocks_after_too_many_attempts(prep, monkeypatch):
     assert store.read_task(t["id"])["status"] == "blocked"
 
 
-def test_sweep_detects_dead_pid(prep):
+def test_dead_pid_with_live_lease_keeps_task(prep):
+    """Ghost-lease (T407/T408, 04.11): sweep НЕ сносит аренду по мёртвому pid,
+    пока lease_until жив — pid мог принадлежать короткоживущему процессу-
+    помощнику (file-fallback, одноразовый скрипт), а живой агент молчит в
+    логе дольше окна активности (фоновые прогоны тестов). Задачу снимает
+    только истёкший lease_until."""
     t = _task()
     proc = subprocess.Popen(["true"])
     proc.wait()  # pid уже мёртв
     leases.claim(t["id"], "opencode", lease_s=600, pid=proc.pid)
+    assert leases.stale(t["id"]) is False
+    touched = leases.sweep()
+    assert t["id"] not in touched
+    assert leases.info(t["id"]) is not None
+    assert store.read_task(t["id"])["status"] == "in_progress"
+    # lease_until истёк, лог молчит -> sweep снимает задачу
+    owner = leases._read_owner(t["id"])
+    owner["lease_until"] = "2000-01-01T00:00:00"
+    leases._write_owner(t["id"], owner)
+    assert leases.stale(t["id"]) is True
+    touched = leases.sweep()
+    assert t["id"] in touched
+    assert store.read_task(t["id"])["status"] == "open"
+
+
+def test_dead_pid_with_live_log_keeps_lease(prep, monkeypatch):
+    """Ghost-lease (T407/T408, 04.11): file-fallback записал owner.json с pid
+    короткоживущего процесса-помощника; живой агент продолжает решать и пишет
+    свежий runtime-лог. sweep НЕ должен сносить такую аренду, пока lease_until
+    не истёк, а при истечении срока — продлить её по живому логу."""
+    t = _task()
+    proc = subprocess.Popen(["true"])
+    proc.wait()  # pid уже мёртв
+    leases.claim(t["id"], "opencode", lease_s=600, pid=proc.pid)
+    # живой агент пишет в runtime-лог прямо сейчас
+    log = config.RUNTIME / f"{t['id']}.log"
+    log.write_text("работа идёт", encoding="utf-8")
+    assert leases.stale(t["id"]) is False
+    touched = leases.sweep()
+    assert t["id"] not in touched
+    assert leases.info(t["id"]) is not None
+    assert store.read_task(t["id"])["status"] == "in_progress"
+    # лог замолчал дольше окна активности + lease_until истёк -> sweep снимает
+    owner = leases._read_owner(t["id"])
+    owner["lease_until"] = "2000-01-01T00:00:00"
+    leases._write_owner(t["id"], owner)
+    import os
+    old = time.time() - (config.LEASE_ACTIVITY_S + 10)
+    os.utime(log, (old, old))
     assert leases.stale(t["id"]) is True
     touched = leases.sweep()
     assert t["id"] in touched

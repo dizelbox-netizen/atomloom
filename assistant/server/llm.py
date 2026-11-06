@@ -177,6 +177,8 @@ def chat(model: str, messages: list[dict], *,
          tools: list[dict] | None = None,
          temperature: float | None = None) -> LLMResponse:
     provider = provider or config.LLM_EXEC_PROVIDER
+    if provider.strip().lower() in getattr(config, "LLM_DISABLED", set()):
+        raise ValueError(f"провайдер отключён в настройках: {provider}")
     fn = PROVIDERS.get(provider)
     if fn is None:
         raise ValueError(f"unknown provider: {provider!r}")
@@ -220,7 +222,15 @@ def _http_json(method: str, url: str, *, headers: dict, json_body: dict,
     except Exception:
         data = {}
     if r.status_code >= 400:
-        msg = (data.get("error") or {}).get("message") or r.text[:500]
+        # тело ошибки может быть словарём, списком или строкой (gemini/openrouter
+        # отвечают массивом при бане/лимите) — падать AttributeError нельзя
+        err = data.get("error") if isinstance(data, dict) else data
+        if isinstance(err, dict):
+            msg = err.get("message") or r.text[:500]
+        elif err:
+            msg = str(err)[:500]
+        else:
+            msg = r.text[:500]
         raise ValueError(f"HTTP {r.status_code} от {url}: {msg}")
     return data if isinstance(data, dict) else {}
 

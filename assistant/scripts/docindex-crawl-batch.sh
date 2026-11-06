@@ -8,16 +8,45 @@ MAX="${2:-50}"
 TLEN="${3:-6000}"
 
 osascript - "$CQL" "$MAX" "$TLEN" <<'AS' 2>&1
+property agentWinRef : missing value
+
 on run argv
+  try
+    set __res to my runInner(argv)
+  on error e number n
+    my closeAgentWin()
+    error e number n
+  end try
+  my closeAgentWin()
+  return __res
+end run
+
+on closeAgentWin()
+  try
+    if agentWinRef is not missing value then
+      tell application "Safari" to close agentWinRef
+      set agentWinRef to missing value
+    end if
+  end try
+end closeAgentWin
+
+on runInner(argv)
   set cql to item 1 of argv
   set maxP to (item 2 of argv) as integer
   set tLen to (item 3 of argv) as integer
   tell application "Safari"
-    if (count of windows) = 0 then make new document with properties {URL:"about:blank"}
-    tell front window
-      set myTab to make new tab with properties {URL:"https://confluence.o3.ru"}
-      set current tab to myTab
-    end tell
+    -- T445: своё окно агента (не front window владельца), миниатюризировано;
+    -- window id в журнал — серверная уборка (safari-agent-windows-cleanup.sh) при крэше.
+    set agentDoc to make new document
+    delay 0.5
+    set winId to id of (first window whose its document is agentDoc)
+    set agentWin to window id winId
+    set agentWinRef to agentWin -- T445: для обёртки closeAgentWin
+    set myTab to make new tab at end of tabs of agentWin with properties {URL:"https://confluence.o3.ru"}
+    try
+      set miniaturized of agentWin to true
+    end try
+    do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
     repeat 20 times
       delay 1
       set ls to do JavaScript "String(document.readyState)" in myTab
@@ -64,7 +93,12 @@ on run argv
 "
       set i to j2 + 1
     end repeat
-    do JavaScript "window.close()" in myTab
+    -- T445 (уточнение 2): закрываем ОКНО агента целиком (JS window.close()
+    -- закрывает только вкладку — окно-пустышка favorites:// оставалось висеть
+    -- миниатюризированным, владелец видел его часами).
+    try
+      close agentWin
+    end try
     return "N=" & total & " ERR=" & err & "
 " & acc
   end tell

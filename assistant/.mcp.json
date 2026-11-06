@@ -4,6 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
+        "--prefer-offline",
         "@modelcontextprotocol/server-memory"
       ],
       "env": {
@@ -20,6 +21,7 @@
       "command": "npx",
       "args": [
         "-y",
+        "--prefer-offline",
         "@modelcontextprotocol/server-filesystem",
         "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant"
       ]
@@ -28,6 +30,7 @@
       "command": "npx",
       "args": [
         "-y",
+        "--prefer-offline",
         "@modelcontextprotocol/server-sequential-thinking"
       ]
     },
@@ -52,25 +55,24 @@
       "command": "npx",
       "args": [
         "-y",
+        "--prefer-offline",
         "@playwright/mcp@latest",
         "--headless"
       ]
     },
     "alerts": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/alerts/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "alerts"
+      ]
     },
     "chatzone": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/chatzone/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "chatzone"
+      ]
     },
     "codegraph": {
       "type": "stdio",
@@ -85,161 +87,147 @@
       }
     },
     "confluence": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/confluence/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "confluence"
+      ]
     },
     "gitlab": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/gitlab/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "gitlab"
+      ]
     },
     "itc": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/itc/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "itc"
+      ]
     },
     "itm": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/itm/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "itm"
+      ]
     },
     "jira": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/jira/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "jira"
+      ]
     },
     "jit": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/jit/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "jit"
+      ]
     },
     "logging": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/logging/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "logging"
+      ]
     },
     "maint": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/maint/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "maint"
+      ]
     },
     "memory-ump": {
       "type": "http",
       "url": "http://127.0.0.1:8790/mcp"
     },
     "metrics-registry": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/metrics-registry/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "metrics-registry"
+      ]
     },
     "monitoring": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/monitoring/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "monitoring"
+      ]
     },
     "overload": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/overload/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "overload"
+      ]
     },
     "ozi": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/ozi/mcp"
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "ozi"
+      ]
     },
     "profiling": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/profiling/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "profiling"
+      ]
     },
     "proto-registry": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/proto-registry/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "proto-registry"
+      ]
     },
     "rating": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/rating/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "rating"
+      ]
     },
     "republic": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/republic/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "republic"
+      ]
     },
     "stability": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/stability/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "stability"
+      ]
     },
     "texter": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/texter/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "texter"
+      ]
     },
     "tracing": {
-      "type": "http",
-      "url": "https://mcp-gateway.t.o3.ru/tracing/mcp",
-      "oauth": {
-        "clientId": "k8s.mcp-gateway",
-        "callbackPort": 10230
-      }
+      "command": "python3",
+      "args": [
+        "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/mcp/o3-mcp-proxy.py",
+        "tracing"
+      ]
     },
     "desktop-commander": {
       "command": "npx",
       "args": [
         "-y",
+        "--prefer-offline",
         "@wonderwhy-er/desktop-commander@latest"
       ]
     },
@@ -247,6 +235,7 @@
       "command": "npx",
       "args": [
         "-y",
+        "--prefer-offline",
         "@modelcontextprotocol/server-everything"
       ]
     },

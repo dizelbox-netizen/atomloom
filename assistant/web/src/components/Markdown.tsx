@@ -8,7 +8,7 @@
  * Безопасен: строится через React-элементы; единственное исключение —
  * SVG из mermaid (securityLevel=strict, встроенная санитизация DOMPurify).
  */
-import React from "react";
+import React, { memo } from "react";
 import { openLightbox } from "./Lightbox";
 import ThreadRegistry from "./ThreadRegistry";
 import "katex/dist/katex.min.css";
@@ -432,6 +432,18 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
       const raw = refs.get(part);
       if (raw) {
         const [label, url] = raw.split("\u0000");
+        if (url.startsWith("#") && url.length > 1) {
+          // внутренняя якорная ссылка (оглавление документации, T415):
+          // без target=_blank, с плавной прокруткой к заголовку
+          nodes.push(
+            <a key={keyBase + "a" + k++} href={url}
+               onClick={(e) => scrollToAnchor(e, url)} className="text-accent-2 underline
+               decoration-accent/40 hover:text-accent-2">
+              {label}
+            </a>,
+          );
+          continue;
+        }
         nodes.push(
           <a key={`${keyBase}a${k++}`} href={hrefSafe(url)} target="_blank"
              rel="noopener noreferrer" className="text-accent-2 underline
@@ -533,6 +545,36 @@ const CALLOUTS: Record<string, { icon: string; cls: string }> = {
   warn: { icon: "⚠️", cls: "border-warn/50 bg-panel-2/60 text-text" },
   danger: { icon: "⛔", cls: "border-bad/50 bg-panel-2/60 text-text" },
 };
+
+/** Slug заголовка для якорей (GitHub-подобный, T415): нижний регистр,
+ *  без форматирования/пунктуации, каждый пробел → дефис (без схлопывания:
+ *  «4. Workflow — процессы» → «4-workflow--процессы»). Кириллица — буквы
+ *  (\p{L}/\p{N}), поэтому «## 1. Задачи» → «1-задачи». */
+export function slugify(text: string): string {
+  return (text ?? "")
+    .toLowerCase()
+    .replace(/[`*_[]~()]/g, "")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/ /g, "-");
+}
+
+/** Уникальный id заголовка: повторяющиеся слаги получают суффикс -1, -2… */
+function anchorId(text: string, used: Map<string, number>): string {
+  const base = slugify(text) || "section";
+  const n = used.get(base) ?? 0;
+  used.set(base, n + 1);
+  return n ? base + "-" + n : base;
+}
+
+/** Плавная прокрутка к якорю внутри страницы (оглавление документации).
+ *  decodeURIComponent — слаг с кириллицей в href процент-кодируется. */
+export function scrollToAnchor(e: React.MouseEvent, url: string): void {
+  e.preventDefault();
+  const id = decodeURIComponent(url.replace(/^#/, ""));
+  const el = document.getElementById(id);
+  if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
 const BLOCK_RE = /^(#{1,3})\s+(.*)$/;
 const UL_RE = /^\s*[-*•]\s+(.*)$/;
@@ -651,6 +693,12 @@ function splitBlocks(src: string): Block[] {
       para = []; ul = null; ol = null; chk = null; quote = [];
       continue;
     }
+    // закрытие callout-блока одиночным ":::" (T415): раньше не матчило
+    // CALLOUT_OPEN_RE и глоталось в тело callout вместе с остатком документа
+    if (callout !== null && /^:::\s*$/.test(line)) {
+      endPar();
+      continue;
+    }
     // callout-блок: :::warn … ::: — цветная панель с иконкой
     const co = line.match(CALLOUT_OPEN_RE);
     if (co) {
@@ -735,21 +783,24 @@ function splitBlocks(src: string): Block[] {
   return blocks;
 }
 
-/** Полный рендер markdown-строки. */
-export default function Markdown({ text }: { text?: string }): JSX.Element {
+/** Полный рендер markdown-строки. Обёрнут в memo (T442): чат задачи
+ *  перерисовывается на каждом шаге агента — уже отрендеренные отчёты
+ *  (десятки КБ маркдауна) не должны парситься заново. */
+function MarkdownImpl({ text }: { text?: string }): JSX.Element {
   const full = text ?? "";
   const blocks = splitBlocks(full);
+  const usedIds = new Map<string, number>();
   return (
     <div className="space-y-2 text-[14px] leading-relaxed text-text">
       {blocks.map((b, i) => {
         const key = `b${i}`;
         switch (b.kind) {
           case "h1":
-            return <h1 key={key} className="text-xl font-semibold pt-1">{inline(b.text || "", "", full)}</h1>;
+            return <h1 key={key} id={anchorId(b.text || "", usedIds)} className="text-xl font-semibold pt-1">{inline(b.text || "", "", full)}</h1>;
           case "h2":
-            return <h2 key={key} className="text-lg font-semibold pt-1">{inline(b.text || "", "", full)}</h2>;
+            return <h2 key={key} id={anchorId(b.text || "", usedIds)} className="text-lg font-semibold pt-1">{inline(b.text || "", "", full)}</h2>;
           case "h3":
-            return <h3 key={key} className="text-base font-semibold">{inline(b.text || "", "", full)}</h3>;
+            return <h3 key={key} id={anchorId(b.text || "", usedIds)} className="text-base font-semibold">{inline(b.text || "", "", full)}</h3>;
           case "p": {
             const para = b.text || "";
             const imgs = collectParaImages(para);
@@ -891,6 +942,8 @@ export default function Markdown({ text }: { text?: string }): JSX.Element {
 }
 
 /** Инлайн-рендер строки (для лога: ссылки/код подсвечиваются, markdown теги нет). */
-export function InlineLog({ text }: { text: string }): JSX.Element {
+export const InlineLog = memo(function InlineLog({ text }: { text: string }): JSX.Element {
   return <span>{inline(text, "lg")}</span>;
-}
+});
+
+export default memo(MarkdownImpl);

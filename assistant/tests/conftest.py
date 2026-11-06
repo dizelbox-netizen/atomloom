@@ -17,4 +17,18 @@ def _reset_role_state(monkeypatch, tmp_path):
     # индекс рабочего state/ и пересекающиеся task id.
     monkeypatch.setattr(search_index, "DB", tmp_path / "tasks.index.db")
     llm.reset_circuit_breakers()
+    # Аренды — та же история, что и индекс: тестовые задачи получают id вида
+    # <день>-T001…, совпадающий с живыми задачами рабочего state/leases/, и
+    # next/claim видели «чужую» живую аренду → ready=[] и флаки-падения
+    # (тесты test_queue_history_and_backoff, test_agents — 04.11, T408).
+    monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
+    # Тесты настроек (POST /api/settings/exec) переключают BRIDGE_EXEC_ENABLED
+    # в_process через apply_settings — без восстановления следующие файлы
+    # (test_bridge) видят «exec disabled» (403) — найдено 05.11, T452.
+    orig_exec = (config.BRIDGE_EXEC_ENABLED,
+                 config.BRIDGE_EXEC_MAX_TIMEOUT_S, config.BRIDGE_EXEC_MAX_BYTES)
+    orig_llm_disabled = set(config.LLM_DISABLED)
     yield
+    (config.BRIDGE_EXEC_ENABLED,
+     config.BRIDGE_EXEC_MAX_TIMEOUT_S, config.BRIDGE_EXEC_MAX_BYTES) = orig_exec
+    config.LLM_DISABLED = orig_llm_disabled

@@ -6,10 +6,24 @@ PIDFILE=state/runtime/server.pid
 LOGFILE=state/runtime/server.log
 SVCLOCK=state/runtime/service.lock
 
-# уже запущен — ничего не делаем (идемпотентно)
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-  echo "сервис уже запущен (pid $(cat "$PIDFILE")): http://127.0.0.1:8700"
-  exit 0
+# уже запущен — ничего не делаем (идемпотентно). Живой pid при нерабочем
+# health — это умирающий graceful shutdown или зависший экземпляр: ждём до
+# 15 с исхода (health поднялся → «уже запущен»; pid умер → стартуем).
+# (бага 04.11: старый сервер умирал 30+ с, и все рестарты в этом окне
+# выходили с «уже запущен», не стартовав ничего — рестарт «с 5-6-го раза»)
+if [ -f "$PIDFILE" ] && P="$(cat "$PIDFILE" 2>/dev/null)" && [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then
+  for _ in $(seq 1 15); do
+    if curl -sf -m 2 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
+      echo "сервис уже запущен (pid $P): http://127.0.0.1:8700"
+      exit 0
+    fi
+    kill -0 "$P" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$P" 2>/dev/null && ! curl -sf -m 2 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
+    echo "pid $P жив, но health не отвечает 15 с — считаю зависшим, перезапускаю"
+    kill -9 "$P" 2>/dev/null || true
+  fi
 fi
 # порт может держать процесс без pidfile (перезапуск чужим агентом) — тогда
 # новый экземпляр не сможет привязаться: считаем сервис запущенным

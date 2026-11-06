@@ -14,7 +14,9 @@ STALL_MIN="${STALL_MIN:-240}"
 
 say() { echo "$(date -u +%FT%TZ) $*" >> "$WLOG"; }
 
-corpus_lines() { wc -l "$DOC"/full-w*.jsonl "$DOC"/full2-w*.jsonl 2>/dev/null | tail -1 | awk '{print $1}'; }
+# T442: размер корпусов вместо wc -l — раньше каждые 3 минуты целиком
+# читалось ~62 МБ jsonl ради счётчика строк; stat читает только inode.
+corpus_size() { stat -f "%z" "$DOC"/full-w*.jsonl "$DOC"/full2-w*.jsonl 2>/dev/null | awk '{s+=$1} END {print s+0}'; }
 
 last_change="$DOC/_watchdog.lastchange"
 last_count="$DOC/_watchdog.lastcount"
@@ -23,7 +25,7 @@ prev_count="$(cat "$last_count" 2>/dev/null || echo 0)"
 cur_count="$prev_count"
 [ -f "$last_change" ] || date +%s > "$last_change"
 
-say "watchdog запущен (корпус: $(corpus_lines) строк)"
+say "watchdog запущен (корпус: $(corpus_size) байт)"
 
 while true; do
   sleep 180
@@ -36,7 +38,7 @@ while true; do
   fi
 
   # 2) прогресс корпуса
-  cur_count="$(corpus_lines)"
+  cur_count="$(corpus_size)"
   if [ "$cur_count" != "$prev_count" ]; then
     date +%s > "$last_change"
     prev_count="$cur_count"
@@ -56,6 +58,11 @@ while true; do
   now=$(date +%s)
   if [ $(( now - last_note )) -ge 1800 ]; then
     last_note=$now
+    # T442: корпус не менялся с прошлого отчёта — python-замеры не нужны
+    if [ "$cur_count" = "$(cat "$DOC/_watchdog.lastcount" 2>/dev/null)" ]; then
+      say "прогресс: без изменений (корпус=$cur_count байт)"
+      continue
+    fi
     IDX=$(python3 "$DIR/scripts/docindex.py" stats 2>/dev/null | head -1 | grep -o '[0-9]\+' | head -1)
     DONE=$(python3 - <<PY
 import json, glob
@@ -71,6 +78,6 @@ PY
     # автоотчёты больше не публикуются в чат задачи (T221, 26.10): автоотчёты
     # воспринимались как «задача не решена» и переоткрывали её; прогресс
     # остаётся в _watchdog.log и автоинкременте индекса.
-    say "прогресс: индекс=${IDX:-?} закрыто=${DONE:-?}/539 корпус=$cur_count"
+    say "прогресс: индекс=${IDX:-?} закрыто=${DONE:-?}/539 корпус=$cur_count байт"
   fi
 done

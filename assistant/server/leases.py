@@ -2,10 +2,12 @@
 
 Задача берётся атомарно: захват = создание каталога state/leases/<task_id>
 (mkdir — атомарен на POSIX), внутри owner.json с владельцем и сроком.
-Пока владелец жив и продлевает аренду (heartbeat), другие агенты задачу не
-возьмут; протухшая аренда (lease_until в прошлом или мёртвый pid) снимается
-sweep'ом — задача возвращается в open, чтобы её взял кто-то другой. Так
-падение агента не подвешивает задачу навсегда.
+Пока владелец продлевает аренду (heartbeat), другие агенты задачу не
+возьмут; протухшая аренда (lease_until в прошлом) снимается sweep'ом —
+задача возвращается в open, чтобы её взял кто-то другой. Так падение
+агента не подвешивает задачу навсегда (инцидент 04.11, T407/T408: sweep
+не сносит аренду по мёртвому pid, пока lease_until жив — pid может
+принадлежать короткоживущему процессу-помощнику при живом агенте).
 
 Роутинг возможностей: поле задачи `runner` (claude|opencode|codex|engine|any)
 назначает исполнителя, поле `needs` (строка/список токенов, напр. "mcp")
@@ -23,7 +25,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from server import config, store
-from server.procs import pid_alive as _pid_alive
 
 
 class LeaseHeld(Exception):
@@ -74,7 +75,9 @@ def _ttl(lease_s: int | None) -> int:
 
 
 def stale(task_id: str) -> bool:
-    """Аренда протухла: истёк lease_until ИЛИ владелец записал мёртвый pid."""
+    """Аренда протухла: истёк lease_until. Владелец без живого pid обязан
+    продлевать heartbeat — тогда аренда живёт; иначе sweep снимет её не
+    позднее lease_until."""
     d = _dir(task_id)
     if not d.exists():
         return False
@@ -87,11 +90,17 @@ def stale(task_id: str) -> bool:
             return True
     except (ValueError, TypeError):
         return True
-    pid = int(owner.get("pid") or 0)
-    host = str(owner.get("host") or "")
-    # pid проверяем только для локальных владельцев: чужой хост не проверить
-    if pid and (not host or host == _local_host()) and not _pid_alive(pid):
-        return True
+    # Мёртвый pid в owner.json НЕ делает аренду протухшей, пока lease_until
+    # жив (инцидент 04.11, T407/T408): pid мог принадлежать короткоживущему
+    # процессу-помощнику (file-fallback, одноразовый скрипт), а живой агент
+    # продолжает решать и может молчать в логе дольше окна активности
+    # (фоновые прогоны тестов, долгие LLM-вызовы). Раньше sweep сносил такой
+    # каталог по мёртвому pid — задача «испаряется» у работающего агента.
+    # Контракт аренды — lease_until: владелец без heartbeat освободит задачу
+    # не позднее его истечения; при истечении sweep ещё раз проверит живой
+    # лог (_recent_activity в sweep()) и продлит аренду работающему агенту.
+    # pid=0 (file-fallback) — явная пометка «живость определяет lease_until»,
+    # pid-проверка для него и раньше никогда не выполнялась.
     return False
 
 

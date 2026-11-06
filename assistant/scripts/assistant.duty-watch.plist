@@ -11,7 +11,7 @@
   <key>WorkingDirectory</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>DUTY_WATCH_S</key><string>30</string>
+    <key>DUTY_WATCH_S</key><string>2</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
   <key>RunAtLoad</key><true/>

@@ -128,7 +128,7 @@ def _session(cfg: dict, err_buf: list):
                      daemon=True).start()
     _rpc(proc, 1, "initialize",
          {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-          "clientInfo": _CLIENT_INFO}, 15, out_q)
+          "clientInfo": _CLIENT_INFO}, config.BRIDGE_MCP_INIT_TIMEOUT_S, out_q)
     try:
         proc.stdin.write(json.dumps(
             {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")

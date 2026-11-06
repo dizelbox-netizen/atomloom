@@ -4,7 +4,7 @@ import { parseTs } from "../utils";
 import Markdown from "./Markdown";
 
 /**
- * Реестр тредов дежурства OMS (навык «дежурство-oms-duty»).
+ * Реестр тредов дежурства OMS (скил «дежурство-oms-duty»).
  *
  * Рендерится вместо ```threads-блока в чате задачи. Каждый тред показан как
  * ПОДЗАДАЧА (в том же визуальном языке, что и карточки задач): статусная полоса
@@ -113,6 +113,10 @@ const FALLBACK_STYLE = {
 // Уточнение владельца 26.10 08:33: в «Активных» — ВСЕ треды, где требуется
 // ответ дежурного (в т.ч. с подготовленным черновиком — legacy waiting_owner
 // и preparing). Из активных тред убирает только нажатие «Решено».
+/* Границы автовысоты textarea формы ответа (px): ниже — поля не сжимаем,
+   выше — включается прокрутка (поручение владельца 05.11 T438). */
+const TA_MIN_H = 96;
+const TA_MAX_H = 420;
 const REPLY_NEEDED = (t: DutyThread) =>
   ["active", "preparing", "waiting_owner"].includes(t.status);
 
@@ -199,7 +203,7 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
     reload();
   }, [reload]);
 
-  // Живое обновление реестра (баг 29.10: при работе навыка «дежурство OMS»
+  // Живое обновление реестра (баг 29.10: при работе скила «дежурство OMS»
   // открытая задача показывала устаревший реестр до перезагрузки страницы).
   // 1) агент репаблишит заметку-реестр (registry_tag) → у заметки новый json →
   //    берём встроенный снимок сразу и тихо перечитываем threads.json. Без
@@ -260,7 +264,7 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
   const sync = () => run("Синхронизация", `node '${SCRIPT}' sync`);
 
   // Запрос ответа ИИ-агентом (замечание владельца 21.10 17:18): тред → preparing,
-  // экземпляр навыка → в очередь (open) — агент подхватывает задачу и ищет
+  // экземпляр скила → в очередь (open) — агент подхватывает задачу и ищет
   // решения по всем запрошенным тредам. Модели движка из UI не вызываются:
   // UI только ставит флаг и опрашивает реестр до появления черновика.
   const [preparing, setPreparing] = useState("");
@@ -307,7 +311,7 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
     setNotice("");
     setError("");
     // Любая попытка ответить — запрос решения ИИ-агентом по треду (замечание
-    // владельца 21.10 18:34): тред → preparing, экземпляр навыка → в очередь.
+    // владельца 21.10 18:34): тред → preparing, экземпляр скила → в очередь.
     // Существующий черновик не стирается — агент обновит его по итогам поиска.
     if (t.status !== "resolved" && t.status !== "preparing" && !preparing) {
       void prepare(t);
@@ -320,10 +324,13 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
       setError("Пустой ответ — отправлять нечего.");
       return;
     }
-    const ok = await run(
-      "Отправка",
-      `printf '%s' '${b64(body)}' | base64 -D | node '${SCRIPT}' send '${t.id}'`,
-    );
+    // Сначала фиксируем черновик в реестре (замечание владельца 05.11 T438:
+    // при неудачной отправке черновик треда @antilchenko потерялся) — даже
+    // если отправка упадёт (сеть/шлюз), текст останется в карточке треда.
+    const piped = `printf '%s' '${b64(body)}' | base64 -D | node '${SCRIPT}'`;
+    const saved = await run("Черновик", `${piped} draft '${t.id}'`);
+    if (!saved) return false;
+    const ok = await run("Отправка", `${piped} send '${t.id}'`);
     if (ok) setOpenId("");
     return ok;
   };
@@ -434,6 +441,8 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
           const msgs = t.messages || [];
           const lastOther = [...msgs].reverse().find((m) => m.author !== "@edudorov") || msgs[msgs.length - 1];
           const isOpen = openId === t.id;
+          // Действующий текст формы: редактируемый (если открыта) или черновик
+          const effective = openId === t.id ? text : (t.draft || "");
           return (
             // Подзадача-карточка: слева акцентная полоса статуса, как у задач.
             <div
@@ -588,6 +597,20 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
                   {t.sent_at && <span className="text-[11px] text-muted">отправлено {fmt(t.sent_at)}</span>}
                 </div>
 
+                {/* Постоянное превью готового ответа (уточнение владельца 05.11 T438:
+                    «пропала возможность смотреть превью») — сворачиваемый блок с
+                    markdown-рендером черновика прямо в карточке, без открытия формы. */}
+                {Boolean(t.draft) && !isOpen && (
+                  <details className="mt-2 rounded-md border border-edge/60 bg-surface/60 px-2 py-1">
+                    <summary className="text-[11px] text-muted cursor-pointer select-none">
+                      👁 Превью ответа — как увидит тред
+                    </summary>
+                    <div className="mt-1 text-[13px] [&_p]:my-1 [&_pre]:my-1.5 [&_ul]:my-1 [&_h1]:text-[15px] [&_h2]:text-[14px] [&_h3]:text-[13px]">
+                      <Markdown text={czToMarkdown(t.draft || "")} />
+                    </div>
+                  </details>
+                )}
+
                 {/* Форма ответа: видимая всегда, когда есть подготовленный ответ
                     (замечание владельца: не скрываемый блок), и по кнопке «Ответить» */}
                 {(isOpen || Boolean(t.draft)) && (
@@ -599,18 +622,29 @@ export default function ThreadRegistry({ json }: { json?: string }): JSX.Element
                       )}
                     </div>
                     <textarea
-                      value={openId === t.id ? text : (t.draft || "")}
+                      value={effective}
                       onChange={(e) => { if (openId !== t.id) { setOpenId(t.id); setText(e.target.value); } else { setText(e.target.value); } }}
-                      rows={Math.min(16, Math.max(5, text.split("\n").length + 1))}
+                      /* Автовысота (поручение владельца 05.11 T438): растёт под текст
+                         до потолка, уменьшается при коротком тексте. Inline ref
+                         пересчитывается на каждом рендере (в т.ч. при вводе и
+                         переключении тредов). */
+                      ref={(el) => {
+                        if (!el) return;
+                        el.style.height = "auto";
+                        el.style.height = Math.min(TA_MAX_H, Math.max(TA_MIN_H, el.scrollHeight)) + "px";
+                      }}
                       placeholder="Текст ответа в тред (markdown). Проверьте и нажмите «Отправить в тред»."
+                      style={{ maxHeight: TA_MAX_H }}
                       className="w-full rounded-md border border-edge bg-surface px-2 py-1.5
-                        text-[13px] text-text outline-none focus:border-accent/50 resize-y"
+                        text-[13px] text-text outline-none focus:border-accent/50 resize-y overflow-y-auto"
                     />
-                    {text.trim() && (
+                    {/* Превью по ДЕЙСТВУЮЩЕМУ тексту формы (уточнение владельца
+                        05.11 T438: черновик без правки тоже должен иметь предпросмотр) */}
+                    {effective.trim() && (
                       <details className="rounded-md border border-edge/60 bg-surface/60 px-2 py-1">
                         <summary className="text-[11px] text-muted cursor-pointer select-none">Предпросмотр</summary>
                         <div className="mt-1">
-                          <Markdown text={text} />
+                          <Markdown text={czToMarkdown(effective)} />
                         </div>
                       </details>
                     )}

@@ -67,9 +67,11 @@ describe("synthesizeSpeech — синтез на сервере (T348)", () => {
     expect(body.cmd).toContain("edge-tts --voice ru-RU-DmitryNeural");
     expect(body.cmd).toContain("d09fd180d0b8d0b2d0b5d182");
     expect(body.cmd).toContain("--write-media state/inbox/" + file);
+    // T478 v3: непустой mp3 гарантируется (0-байтовый файл = провал попытки)
+    expect(body.cmd).toContain("test -s state/inbox/" + file);
   });
 
-  it("падение edge-tts после трёх попыток — исключение с stderr", async () => {
+  it("падение edge-tts после четырёх попыток — исключение с stderr", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async () => {
       calls += 1;
@@ -81,10 +83,10 @@ describe("synthesizeSpeech — синтез на сервере (T348)", () => {
     vi.useFakeTimers();
     const promise = synthesizeSpeech("тест", "ru-RU-SvetlanaNeural");
     const assertion = expect(promise).rejects.toThrow("NoAudioReceived");
-    await vi.advanceTimersByTimeAsync(7000);
+    await vi.advanceTimersByTimeAsync(13000);
     await assertion;
     vi.useRealTimers();
-    expect(calls).toBe(3);
+    expect(calls).toBe(4);
   });
 
   it("фланговый NoAudioReceived — до трёх попыток, вторая успешна", async () => {
@@ -118,6 +120,23 @@ describe("TaskResultSpeech — compact-режим для блоков чата (
     const { container } = render(<TaskResultSpeech text="текст блока" label="Прослушать блок" compact />);
     expect(screen.getByRole("button", { name: "Прослушать блок" })).toBeTruthy();
     expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("кнопка копировать кладёт исходный markdown в буфер (T472)", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const md = "## Итог\n\n| Метрика | Значение |\n|---|---|\n| Задач | 5 |";
+    render(<TaskResultSpeech text={md} label="Прослушать блок" compact />);
+    const btn = screen.getByRole("button", { name: "Копировать" });
+    await act(async () => {
+      btn.click();
+    });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(md));
+    // после копирования — подтверждение, потом значок возвращается
+    expect(screen.getByRole("button", { name: "Копировать" }).textContent).toContain("✓");
   });
 
   it("полный режим: селектор голоса присутствует", () => {
@@ -213,5 +232,98 @@ describe(STREAM_TEST_TITLE, () => {
     // в синтез уходят развёрнутые единицы и «или» вместо слэша
     expect(bodies[0]).toContain(hex("примерно одну-две секунды"));
     expect(bodies[0]).toContain(hex("Пауза или стоп работают"));
+  });
+
+  // T478 v3: сломанный фрагмент (ошибка до старта звучания) — не тихий
+  // пропуск, а переход на браузерный голос для остатка текста.
+  it("сломанный фрагмент без старта — остаток дочитывает браузерный голос", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(STREAM_G_FETCH, vi.fn(async (_path: unknown, init?: RequestInit) => {
+      if (init && init.body) bodies.push(String(init.body));
+      return new Response(JSON.stringify(STREAM_OK), { status: 200 });
+    }));
+    const speak = vi.fn();
+    vi.stubGlobal("speechSynthesis", {
+      speak,
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      speaking: false,
+      pending: false,
+      getVoices: () => [],
+    });
+    vi.stubGlobal("SpeechSynthesisUtterance", class {
+      text: string;
+      lang = "";
+      rate = 1;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) { this.text = t; }
+    });
+    class BrokenAudio {
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      duration = Number.NaN;
+      constructor(public src: string) {}
+      play = async () => { this.onerror?.(); };
+      pause = () => {};
+      removeAttribute = () => {};
+    }
+    vi.stubGlobal(STREAM_G_AUDIO, BrokenAudio);
+
+    const long = STREAM_SENT.repeat(40);
+    render(<TaskResultSpeech text={long} label={STREAM_LABEL} />);
+    await act(async () => {
+      screen.getByRole(STREAM_ROLE_BUTTON, STREAM_NAME_OPT).click();
+    });
+    await waitFor(() => expect(speak).toHaveBeenCalled());
+    // Браузерный голос дочитывает С ПЕРВОГО (сломанного) фрагмента
+    const spoken = speak.mock.calls[0][0].text as string;
+    expect(spoken.length).toBeGreaterThan(0);
+  });
+
+  // T478 v3: зависшее воспроизведение (onplaying был, onended не пришёл)
+  // не может остановить поток навсегда — watchdog конца двигает поток дальше.
+  it("фрагмент без onended пропускается watchdog-ом конца, поток идёт дальше", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(STREAM_G_FETCH, vi.fn(async (_path: unknown, init?: RequestInit) => {
+      if (init && init.body) bodies.push(String(init.body));
+      return new Response(JSON.stringify(STREAM_OK), { status: 200 });
+    }));
+    class StickyAudio {
+      static instances: StickyAudio[] = [];
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      duration = Number.NaN;
+      constructor(public src: string) {
+        StickyAudio.instances.push(this);
+      }
+      play = async () => {
+        queueMicrotask(() => this.onplaying?.());
+      };
+      pause = () => {};
+      removeAttribute = () => {};
+    }
+    vi.stubGlobal(STREAM_G_AUDIO, StickyAudio);
+
+    const long = "Предложение потока для проверки зависания. ".repeat(30);
+    render(<TaskResultSpeech text={long} label={STREAM_LABEL} />);
+    vi.useFakeTimers();
+    await act(async () => {
+      screen.getByRole(STREAM_ROLE_BUTTON, STREAM_NAME_OPT).click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(StickyAudio.instances.length).toBe(1);
+    // 60 с (нет метаданных длительности) + запас
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(62000);
+    });
+    expect(StickyAudio.instances.length).toBeGreaterThanOrEqual(2);
+    vi.useRealTimers();
   });
 });

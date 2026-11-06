@@ -20,6 +20,8 @@ fi
 
 while true; do
   # воркеры
+  BT="$DIR/state/knowledge/docindex/_supervisor-restarts"
+  mkdir -p "$BT"
   for w in $(seq 1 "$N"); do
     if ! pgrep -f "docindex-crawl-full.sh $w $N" >/dev/null 2>&1; then
       # завершён ли весь обход (все пространства в чекпойнте воркера)?
@@ -30,15 +32,27 @@ try:
 except Exception:
     progress = {}
 w = int(sys.argv[2]); total = int(sys.argv[3]); base = sys.argv[4]
-d = json.load(open(base + '/state/knowledge/doc-spaces-top500.json'))
-left = sum(1 for i, s in enumerate(d['spaces']) if i % total == w - 1 and s['key'] not in progress)
+# T442: считаем РОВНО как воркер (docindex-crawl-full.sh): та же база
+# пространств (SPACES_FILE) и то же распределение crc32(key) % total.
+# Прежний расчёт (top500 + i % total) расходился с воркером и давал
+# фантомные 68/73 — supervisor перезапускал мёртвый цикл каждые 60 c
+# (22962 перезапуска с 23.10, каждый — 2 bash + 2 python3 впустую).
+import os as _os, zlib as _zlib
+sf = _os.environ.get('SPACES_FILE', 'state/knowledge/doc-spaces-full.json')
+d = json.load(open(_os.path.join(base, sf)))
+left = sum(1 for s in d['spaces'] if _zlib.crc32(s['key'].encode()) % total == w - 1 and s['key'] not in progress)
 print(left)
 PY
 )
       if [ "$LEFT" = "0" ]; then
         say "worker $w: всё пройдено"
+      elif [ -f "$BT/$w" ] && [ $(( $(date +%s) - $(cat "$BT/$w" 2>/dev/null || echo 0) )) -lt ${WORKER_BACKOFF_S:-600} ]; then
+        # T442: воркер перезапускался недавно и снова умер — бэкофф,
+        # чтобы падающий воркер не перезапускался каждые 60 c
+        say "worker $w не жив (осталось $LEFT) — бэкофф ${WORKER_BACKOFF_S:-600} c"
       else
         say "worker $w не жив (осталось $LEFT) — перезапуск"
+        date +%s > "$BT/$w"
         nohup bash "$DIR/scripts/docindex-crawl-full.sh" "$w" "$N" \
           >/dev/null 2>>"$DIR/state/knowledge/docindex/_full-run-w$w.err" &
       fi

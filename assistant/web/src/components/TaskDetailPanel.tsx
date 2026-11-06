@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getTask, getTaskLog, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, togglePlan, uploadFiles } from "../api";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getHealth, getTask, getTaskLog, inboxUrl, patchTask, runTask, sendTaskFeedback, setPlan, stopTask, suggestStages, taskToSkill, togglePlan, uploadFiles } from "../api";
+import type { StageSuggestion } from "../api";
 import type { PlanItem, Task, WsEvent } from "../types";
 import { STATUS_LABEL } from "../types";
 import Markdown, { InlineLog } from "./Markdown";
+import StagesPanel from "./StagesPanel";
 import TaskResultSpeech from "./TaskResultSpeech";
 import { capFirst, fmtMskHM, fmtMskHMS, fmtMskShort, nowMskHMS, parseTs, prettyResult } from "../utils";
 
@@ -66,6 +68,111 @@ function stepClass(line: string): string {
   return "text-text";
 }
 
+/** Ключевые поля инструментов, чьё значение — суть вызова (T423): в строке
+ *  шага показываем его вместо сырого JSON аргументов. */
+const TOOL_MAIN_KEYS = [
+  "command", "file_path", "notebook_path", "url", "sql", "query",
+  "pattern", "text", "prompt", "path", "conn",
+];
+
+/** Чип шага-вызова инструмента (🔧 …): компактная строка «🔧 имя · суть»
+ *  вместо сырого JSON (T423: «🔧 Bash: <JSON команды>» в чате нечитаем).
+ *  description — приглушённой подсказкой; если аргументы распознаны как
+ *  JSON, клик раскрывает полный вызов в блоке под строкой. Не-JSON хвост
+ *  (старые строки, усечённый JSON) показывается как есть, моноширинно. */
+const ToolStep = memo(function ToolStep({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const m = /^🔧\s*([^:\n]+):\s*([\s\S]*)$/.exec(text);
+  if (!m) return <InlineLog text={text} />;
+  const tool = m[1].trim();
+  const raw = m[2].trim();
+  let args: Record<string, unknown> | null = null;
+  if (raw.charCodeAt(0) === 123) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        args = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // усечённый/нестрогий JSON — показываем как плоский текст
+    }
+  }
+  // Усечённый JSON (строка обрезана лимитом лога) достраиваем и парсим:
+  // владелец видит «"command": "curl -s …» — шелуха ключа не нужна (T423).
+  if (!args && raw.charCodeAt(0) === 123) {
+    const trimmed = raw.replace(/…\s*$/, "");
+    for (const suffix of ['"}', '"}}', '"}]}', '"},"}']) {
+      try {
+        const p: unknown = JSON.parse(trimmed + suffix);
+        if (p && typeof p === "object" && !Array.isArray(p)) {
+          args = p as Record<string, unknown>;
+          break;
+        }
+      } catch {
+        // пробуем следующую достройку
+      }
+    }
+  }
+  let main = raw.length > 200 ? raw.slice(0, 199) + "…" : raw;
+  if (!args) {
+    // Сырой/нестрогий JSON: показываем только значение ключевого поля,
+    // без префикса «"command": "» (уточнение владельца 04.11)
+    const mm = new RegExp(
+      '"(' + TOOL_MAIN_KEYS.join("|") + ')"\\s*:\\s*"([\\s\\S]*)$',
+    ).exec(raw);
+    if (mm) {
+      main = mm[2]
+        .replace(/\\n/g, "\n").replace(/\\t/g, "\t")
+        .replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+  }
+  let hint = "";
+  if (args) {
+    main = "?";
+    for (const key of TOOL_MAIN_KEYS) {
+      const val = args[key];
+      if (typeof val === "string" && val.trim()) {
+        main = val.trim();
+        break;
+      }
+      if (Array.isArray(val) && val.length) {
+        main = val.map(String).join(" ");
+        break;
+      }
+    }
+    for (const key of ["description", "summary"]) {
+      const val = args[key];
+      if (typeof val === "string" && val.trim() && val.trim() !== main) {
+        hint = val.trim();
+        break;
+      }
+    }
+  }
+  return (
+    <span className="inline-flex flex-col min-w-0">
+      <span
+        className={args ? "min-w-0 cursor-pointer" : "min-w-0"}
+        onClick={args ? () => setOpen((v) => !v) : undefined}
+        title={args ? "Полный вызов инструмента — раскрыть/свернуть" : undefined}
+      >
+        <span aria-hidden>🔧</span>
+        <span className="font-medium text-accent-2">{tool}</span>
+        {args ? <span className="text-muted/60 select-none"> · </span> : ": "}
+        <code className="font-mono text-[12px] text-text/90 break-all">{main}</code>
+        {args && (
+          <span className="text-muted/50 select-none"> {open ? "▲" : "▼"}</span>
+        )}
+        {hint && <span className="text-muted italic"> — {hint}</span>}
+      </span>
+      {open && args && (
+        <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-panel border border-edge p-2 text-[11px] leading-snug font-mono whitespace-pre-wrap break-words">
+          {JSON.stringify(args, null, 2)}
+        </pre>
+      )}
+    </span>
+  );
+});
+
 /** Строка лога: t — время для показа (МСК «HH:MM:SS», пусто если неизвестно),
  *  ms — абсолютный epoch-ms момента строки (0 для исторических строк без
  *  времени). ms нужен для сортировки в единой шкале с уточнениями. */
@@ -77,11 +184,6 @@ interface LogLine {
 
 function nowTime(): string {
   return nowMskHMS();
-}
-
-/** HH:MM из ISO-времени (аренда) в московском часовом поясе. */
-function fmtHM(iso: string): string {
-  return fmtMskHM(iso);
 }
 
 /** Machine ISO («2026-10-17T18:02:04») внутри текста → человекочитаемое
@@ -127,6 +229,11 @@ export default function TaskDetailPanel({
   const [runningAll, setRunningAll] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [feedbackSending, setFeedbackSending] = useState(false);
+  // Действия кнопок статуса (решать/остановить/архив): busy + видимая ошибка.
+  // (бага 04.11: run/stop уходили fire-and-forget — при молчащем WS клик
+  // «проглатывался», состояние на экране не менялось и выглядело как баг)
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
   // описание задачи в шапке свёрнуто до 200 символов (раскрытие по кнопке);
   // при переключении задачи — снова свёрнуто
   const [descExpanded, setDescExpanded] = useState(false);
@@ -142,8 +249,30 @@ export default function TaskDetailPanel({
   // выше 80px срывал прилипание навсегда, а открытая сверху панель не
   // следовала за стримом вовсе).
   const pinnedRef = useRef(true);
+  // T442: шаги агента (WS agent:step) могут приходить пачкой — при пробуждении
+  // вкладки браузер доставляет накопленные сообщения разом, при активном
+  // стриме — каждые 1-2 с. Каждый setLog = пересчёт timeline (сотни событий)
+  // и ререндер чата: сотня шагов залпом давала серию тяжёлых рендеров и
+  // «подвисание» открытой решаемой задачи. Буферизуем шаги и льём в состояние
+  // раз в кадр (rAF) — максимум один ререндер на кадр независимо от пачки.
+  const stepBufRef = useRef<LogLine[]>([]);
+  const stepFlushRef = useRef<number | null>(null);
   // последняя применённая версия задачи (для защиты от устаревших WS-событий)
   const taskRef = useRef<Task | null>(null);
+  // счётчик реальных изменений задачи: StagesPanel перечитывает этапы по нему
+  // (бага 04.11: approval решён движком, а панель показывала устаревшее
+  // «ждёт подтверждения» — этапы грузились только при монтировании)
+  const [stagesTick, setStagesTick] = useState(0);
+  // S26.3: предложение советника по разбиению на этапы (применяет владелец)
+  const [stageSuggest, setStageSuggest] = useState<StageSuggestion[] | null>(null);
+  const [suggestBusy, setSuggestBusy] = useState(false);
+  // Советник настроен? — пока нет, AI-кнопку не показываем вовсе (раньше она
+  // падала 502 «нет доступных LLM ... None» — нерабочих кнопок быть не должно)
+  const [adviserReady, setAdviserReady] = useState(false);
+  useEffect(() => {
+    getHealth().then((h) => setAdviserReady(!!h.adviser_ready))
+      .catch(() => setAdviserReady(false));
+  }, []);
 
   /** Читатель прокрутил панель — запоминаем, у низа ли он. Вызывается и на
    *  программном скролле (после него дистанция ~0 → снова «прилип»). */
@@ -153,7 +282,10 @@ export default function TaskDetailPanel({
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   }, []);
 
-  const applyTask = useCallback((t: Task) => {
+  const applyTask = useCallback((incoming: Task | null) => {
+    // null = 304 (ETag, T442): данных нет — оставляем как есть.
+    if (!incoming) return;
+    let t = incoming;
     // как в списке задач (useLiveTasks.upsert): позднее старое WS-событие не
     // откатывает более свежее состояние — иначе панель может показывать
     // «решается», пока список уже давно показывает «решено» (разные WS-каналы).
@@ -163,8 +295,33 @@ export default function TaskDetailPanel({
     // показывать старую (баг 18:40 «другая не открывается»).
     const cur = taskRef.current;
     if (cur && cur.id === t.id && (cur.updated ?? "") > (t.updated ?? "")) return;
+    // Лёгкая карточка из WS (T442): сервер шлёт только хвост заметок
+    // (+notes_count) — мержим его с уже загруженными, иначе открытый чат
+    // терял бы историю уточнений при каждом событии.
+    if (t.brief && cur && cur.id === t.id) {
+      const prev = cur.notes ?? [];
+      const tail = t.notes_tail ?? [];
+      if (tail.length) {
+        const have = new Set(prev);
+        t = { ...t, notes: [...prev, ...tail.filter((n) => !have.has(n))] };
+      } else if ((t.notes_count ?? 0) >= prev.length) {
+        t = { ...t, notes: prev };
+      }
+    }
+    const changed = !cur || cur.id !== t.id || (cur.updated ?? "") !== (t.updated ?? "");
     taskRef.current = t;
     setTask(t);
+    // сервер подтвердил часть оптимистичных уточнений (их текст уже в notes)
+    const notesLow = (t.notes ?? []).map((n) => n.toLowerCase().replace(/\s+/g, " "));
+    if (notesLow.length) {
+      setPendingNotes((prev) =>
+        prev.filter((p) => {
+          const pn = p.text.toLowerCase().replace(/\s+/g, " ");
+          return !notesLow.some((n) => n.includes(pn));
+        }),
+      );
+    }
+    if (changed) setStagesTick((n) => n + 1);
     const existing = (t.log ?? "").trim();
     if (existing) {
       // историческая часть лога — без известного времени, показываем «…»
@@ -176,6 +333,36 @@ export default function TaskDetailPanel({
     }
   }, []);
 
+  // Оптимистичные уточнения (T442, третий раунд): тексты, отправленные
+  // Composer-ом, но ещё не подтверждённые сервером. Видны в чате сразу
+  // с пометкой «отправляется…»; серверное подтверждение (applyTask принёс
+  // карточку с этим текстом в notes) убирает пометку-дубль.
+  const [pendingNotes, setPendingNotes] = useState<{ key: string; text: string }[]>([]);
+
+  useEffect(() => {
+    const onOptimistic = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: string; text?: string }>).detail;
+      const dtext = d?.text;
+      if (!d || d.id !== taskId || !dtext) return;
+      setPendingNotes((prev) =>
+        prev.some((p) => p.text === dtext)
+          ? prev
+          : [...prev, { key: `p${Date.now()}-${prev.length}`, text: dtext }],
+      );
+    };
+    const onFailed = (e: Event) => {
+      const d = (e as CustomEvent<{ id?: string; text?: string }>).detail;
+      if (!d || d.id !== taskId) return;
+      setPendingNotes((prev) => prev.filter((p) => p.text !== d.text));
+    };
+    window.addEventListener("task:note-optimistic", onOptimistic);
+    window.addEventListener("task:note-optimistic-failed", onFailed);
+    return () => {
+      window.removeEventListener("task:note-optimistic", onOptimistic);
+      window.removeEventListener("task:note-optimistic-failed", onFailed);
+    };
+  }, [taskId]);
+
   /** Переключить чекбокс пункта плана (и владельцем в UI). */
   const togglePlanItem = useCallback(async (path: number[]) => {
     if (!task) return;
@@ -183,7 +370,7 @@ export default function TaskDetailPanel({
       const updated = await togglePlan(task.id, path);
       applyTask(updated);
     } catch (e) {
-      console.error("plan toggle failed", e);
+      setActionMsg("✖ Пункт плана не отмечен: " + String((e as Error)?.message || e).slice(0, 160));
     }
   }, [task, applyTask]);
 
@@ -197,7 +384,7 @@ export default function TaskDetailPanel({
       const updated = await patchTask(task.id, { attachments: merged });
       applyTask(updated);
     } catch (e) {
-      console.error("attach failed", e);
+      setActionMsg("✖ Файл не приложен: " + String((e as Error)?.message || e).slice(0, 160));
     } finally {
       setAttaching(false);
     }
@@ -210,10 +397,41 @@ export default function TaskDetailPanel({
       const updated = await sendTaskFeedback(task.id, score, "", "owner");
       applyTask(updated);
     } catch (e) {
-      console.error("feedback failed", e);
+      setActionMsg("✖ Оценка не записана: " + String((e as Error)?.message || e).slice(0, 160));
     } finally {
       setFeedbackSending(false);
     }
+  };
+
+  /** Обёртка действий над задачей: busy + перечитывание задачи после успеха
+   *  (WS остаётся быстрым каналом, перечитывание — гарантией, что панель
+   *  обновится даже при притихшем WS) + ошибка видна рядом с кнопками. */
+  const runAction = async (name: string, fn: () => Promise<unknown>) => {
+    if (actionBusy) return;
+    setActionBusy(name);
+    setActionMsg(null);
+    try {
+      await fn();
+      getTask(taskId).then(applyTask).catch(() => {});
+    } catch (e) {
+      setActionMsg("✖ " + String((e as Error)?.message || e).slice(0, 160));
+    } finally {
+      setActionBusy(null);
+    }
+  };
+  const doRun = () => {
+    if (task) runAction("run", () => runTask(task.id));
+  };
+  const doStop = () => {
+    if (task) runAction("stop", () => stopTask(task.id));
+  };
+  const doArchive = () => {
+    if (task)
+      runAction("archive", () =>
+        patchTask(task.id, {
+          status: task.status === "archived" ? "open" : "archived",
+        }),
+      );
   };
 
   // баг 23.10: заметка владельца появлялась в чате с запозданием (ждали
@@ -236,10 +454,16 @@ export default function TaskDetailPanel({
     // при смене задачи сбрасываем состояние панели: иначе старая задача
     // висит, пока (и если) грузится новая — и guard ниже мог её оставить
     taskRef.current = null;
+    stepBufRef.current = [];
+    if (stepFlushRef.current != null) {
+      window.cancelAnimationFrame(stepFlushRef.current);
+      stepFlushRef.current = null;
+    }
     logRef.current = [];
     pinnedRef.current = true; // новая задача: следуем за живым стримом
     setTask(null);
     setLog([]);
+    setPendingNotes([]);
     getTask(taskId).then(applyTask).catch(() => {});
     // история шагов задачи грузится отдельным запросом: карточка задачи больше
     // не содержит лог (read_task не читает логи — см. фикс 23.10)
@@ -265,15 +489,26 @@ export default function TaskDetailPanel({
       if (closed) return;
       const e = JSON.parse(ev.data) as WsEvent;
       if (e.type === "agent:step" && e.task_id === taskId) {
-        const prev = logRef.current[logRef.current.length - 1];
+        const buf = stepBufRef.current;
+        const prev = buf.length ? buf[buf.length - 1] : logRef.current[logRef.current.length - 1];
         if (prev && prev.line === e.line) return; // дедуп повторных записей
-        const list = [...logRef.current, { t: nowTime(), ms: Date.now(), line: e.line }].slice(-1000);
-        logRef.current = list;
-        setLog(list);
+        buf.push({ t: nowTime(), ms: Date.now(), line: e.line });
+        if (stepFlushRef.current == null) {
+          stepFlushRef.current = window.requestAnimationFrame(() => {
+            stepFlushRef.current = null;
+            const pending = stepBufRef.current;
+            if (!pending.length) return;
+            stepBufRef.current = [];
+            const list = [...logRef.current, ...pending].slice(-1000);
+            logRef.current = list;
+            setLog(list);
+          });
+        }
       } else if (e.type === "agent:steps-clear" && e.task_id === taskId) {
         // Уточнение владельца 30.10 (T331): после публикации готового ответа
         // промежуточные шаги/мысли удаляются из чата — сервер архивирует
         // лог и шлёт это событие. Уточнения и заметки остаются.
+        stepBufRef.current = [];
         logRef.current = [];
         setLog([]);
       } else if (e.type === "task:updated" && e.task.id === taskId) {
@@ -312,6 +547,11 @@ export default function TaskDetailPanel({
       closed = true;
       window.clearTimeout(reconnectTimer);
       window.clearInterval(pollTimer);
+      if (stepFlushRef.current != null) {
+        window.cancelAnimationFrame(stepFlushRef.current);
+        stepFlushRef.current = null;
+        stepBufRef.current = [];
+      }
       ws?.close();
     };
   }, [taskId, applyTask]);
@@ -357,6 +597,8 @@ export default function TaskDetailPanel({
       order: number;
       kind: "note" | "step";
       text: string;
+      /** оптимистичное уточнение: ещё не подтверждено сервером (T442) */
+      pending?: boolean;
     };
     // Шумные строки лога, которые не показываем в чате: эхо «Возобновлено
     // пользователем…» и «Уточнение N: …» — сами уточнения уже отображены
@@ -469,8 +711,23 @@ export default function TaskDetailPanel({
     } else {
       timelineOut = [...untimed, ...base];
     }
+    // оптимистичные уточнения — всегда в конце ленты (самые свежие)
+    if (pendingNotes.length) {
+      timelineOut = [
+        ...timelineOut,
+        ...pendingNotes.map((p, i) => ({
+          key: p.key,
+          ts: "",
+          sort: Date.now() + i,
+          order: notes.length + i,
+          kind: "note" as const,
+          text: p.text,
+          pending: true,
+        })),
+      ];
+    }
     return timelineOut;
-  }, [task, log]);
+  }, [task, log, pendingNotes]);
 
   const executionSpeechText = useMemo(
     () => timeline
@@ -478,6 +735,14 @@ export default function TaskDetailPanel({
       .join("\n"),
     [timeline],
   );
+
+  // Окно чата (T442): длинная переписка (сотни событий, отчёты по 50-100 КБ
+  // маркдауном) рендерилась вся сразу — открытие задачи подвисало на секунды.
+  // Показываем последние CHAT_WINDOW событий; ранние — по кнопке «показать ещё».
+  const [chatLimit, setChatLimit] = useState(120);
+  useEffect(() => setChatLimit(120), [taskId]);
+  const timelineHidden = Math.max(0, timeline.length - chatLimit);
+  const timelineShown = timelineHidden > 0 ? timeline.slice(timelineHidden) : timeline;
 
   if (!task) {
     return <aside className="p-4 text-muted text-sm">Загрузка…</aside>;
@@ -491,9 +756,6 @@ export default function TaskDetailPanel({
   const children: Task[] = (task.children ?? [])
     .map((id) => tasks.find((t) => t.id === id))
     .filter((t): t is Task => Boolean(t));
-  const parent: Task | undefined = task.parent
-    ? tasks.find((t) => t.id === task.parent)
-    : undefined;
   const isParent = (task.children ?? []).length > 0;
   /** Задача завершена (решена/заблокирована/отложена) — тогда показываем итог. */
   const isFinished =
@@ -542,6 +804,16 @@ export default function TaskDetailPanel({
           : isParent
             ? `Собирается из подзадач: ${doneChildren}/${children.length} готово`
             : "В очереди — ждёт решения";
+
+  /** Фаза 2: deps этапа выполнены (все/any по join) — по карточкам детей. */
+  const stageReady = (c: Task): boolean => {
+    const deps = c.stage_deps ?? [];
+    if (!deps.length) return true;
+    const byName = new Map<string, Task>();
+    for (const ch of children) if (ch.stage_name) byName.set(ch.stage_name, ch);
+    const ok = deps.map((d) => byName.get(d)?.status === "done");
+    return (c.stage_join || "all") === "any" ? ok.some(Boolean) : ok.every(Boolean);
+  };
 
   const runAll = async () => {
     if (!children.length) return;
@@ -601,15 +873,6 @@ export default function TaskDetailPanel({
             задачу автоматически.
           </div>
         )}
-        {parent && (
-          <button
-            onClick={() => onSelect(parent.id)}
-            className="mt-1 text-xs text-accent-2 hover:underline"
-          >
-            ← подзадача задачи «{parent.id}»
-          </button>
-        )}
-
         {/* Статус задачи — в одной строке с кнопками управления (T016).
             Раньше отдельный блок «Живой статус» занимал 3-4 строки над
             кнопками; теперь метка статуса стоит слева в той же строке,
@@ -625,11 +888,12 @@ export default function TaskDetailPanel({
           </span>
           {task.status === "in_progress" ? (
             <button
-              onClick={() => stopTask(task.id)}
+              onClick={doStop}
+              disabled={actionBusy !== null}
               className="flex-1 py-1.5 rounded-lg bg-rose-500/15 text-rose-300 text-sm
-                hover:bg-rose-500/25"
+                hover:bg-rose-500/25 disabled:opacity-40"
             >
-              ⏹ Остановить
+              {actionBusy === "stop" ? "Останавливаю…" : "⏹ Остановить"}
             </button>
           ) : task.status === "scheduled" ? (
             <span className="flex-1 min-w-0 text-xs text-muted rounded-lg bg-panel-2 border border-edge flex items-center justify-center px-2 truncate">
@@ -637,12 +901,12 @@ export default function TaskDetailPanel({
             </span>
           ) : task.status === "done" || task.status === "dropped" ? null : (
             <button
-              onClick={() => !isParent && runTask(task.id)}
-              disabled={isParent}
+              onClick={doRun}
+              disabled={isParent || actionBusy !== null}
               className="flex-1 py-1.5 rounded-lg bg-accent text-white text-sm font-medium
                 hover:bg-accent-2 disabled:opacity-40"
             >
-              {isParent ? "▸ Решать все" : "▶ Решать"}
+              {actionBusy === "run" ? "Запускаю…" : isParent ? "▸ Решать все" : "▶ Решать"}
             </button>
           )}
           {/* Архив и оценка — прижаты вправо (ml-auto), когда основной кнопки
@@ -650,11 +914,8 @@ export default function TaskDetailPanel({
           <div className="ml-auto flex items-stretch gap-1.5">
             {task.status !== "in_progress" && (
               <button
-                onClick={async () => {
-                  await patchTask(task.id, {
-                    status: task.status === "archived" ? "open" : "archived",
-                  });
-                }}
+                onClick={doArchive}
+                disabled={actionBusy !== null}
                 title={
                   task.status === "archived"
                     ? "Вернуть из архива"
@@ -697,10 +958,13 @@ export default function TaskDetailPanel({
             </div>
           </div>
         </div>
-
-        {task.status === "in_progress" && (
-          <div className="mt-2 text-[11px] text-muted">
-            Ход работы можно слушать в чате исполнения ниже — у каждого блока своя кнопка озвучивания.
+        {actionMsg && (
+          <div
+            className={
+              "mt-1 text-xs " + (actionMsg.startsWith("✖") ? "text-bad" : "text-emerald-400")
+            }
+          >
+            {actionMsg}
           </div>
         )}
 
@@ -739,15 +1003,6 @@ export default function TaskDetailPanel({
         task.executor?.provider ||
         isParent ? (
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted">
-            {task.status === "in_progress" && task.assignee && (
-              <span
-                className="text-amber-300"
-                title="Агент продлевает аренду (heartbeat), пока решает задачу"
-              >
-                решает {task.assignee}
-                {task.lease_until ? ` · аренда до ${fmtHM(task.lease_until)}` : ""}
-              </span>
-            )}
             {task.executor?.provider && (
               <span className="truncate">
                 исполнитель: {task.executor.provider}/{task.executor.model}
@@ -763,6 +1018,18 @@ export default function TaskDetailPanel({
         onScroll={onOuterScroll}
         className="flex-1 min-h-0 overflow-auto p-4 space-y-4"
       >
+        {/* Фаза 7 (T384) + T413: DAG-монитор этапов workflow + карточка
+            качества. У родителя — свой граф; у дочерней (этапа) — граф
+            родительского процесса: этапы-подзадачи живут у родителя, поэтому
+            listStages(child) пуст. StagesPanel сам скрывается без этапов.
+            highlightId — открытая задача: её узел в графе выделяется цветом. */}
+        <StagesPanel
+          taskId={isParent || !task.parent ? task.id : task.parent}
+          onSelect={onSelect}
+          refreshKey={stagesTick}
+          highlightId={task.id}
+        />
+
         {/* Подзадачи */}
         {children.length > 0 && (
           <div className="rounded-lg border border-edge bg-panel-2 p-3">
@@ -802,7 +1069,27 @@ export default function TaskDetailPanel({
                       >
                         {STATUS_LABEL[c.status]}
                       </span>
+                      {c.stage_name && (
+                        <span className="text-[11px] shrink-0 rounded-md bg-panel border border-edge px-1.5 py-0.5 text-muted">
+                          этап «{c.stage_name}»{c.stage_type && c.stage_type !== "agent" ? ` · ${c.stage_type === "tool" ? "tool" : c.stage_type === "gate" ? "gate" : "approval"}` : ""}
+                        </span>
+                      )}
+                      {c.stage_skipped && (
+                        <span className="text-[11px] shrink-0 rounded-md bg-panel border border-edge px-1.5 py-0.5 text-muted">
+                          ⏭ пропущен
+                        </span>
+                      )}
+                      {c.approval_required && (
+                        <span className="text-[11px] shrink-0 rounded-md bg-amber-500/10 border border-amber-500/40 px-1.5 py-0.5 text-amber-400">
+                          ⏸ ожидает подтверждения
+                        </span>
+                      )}
                     </div>
+                    {c.stage_name && c.stage_deps && c.stage_deps.length > 0 && !stageReady(c) && (
+                      <div className="text-[11px] text-amber-400/90 mt-0.5">
+                        ⏳ ждёт: {c.stage_deps.join(", ")}
+                      </div>
+                    )}
                     <div className="text-text line-clamp-2 group-hover:text-accent-2">
                       {c.text}
                     </div>
@@ -921,6 +1208,112 @@ export default function TaskDetailPanel({
           </div>
         )}
 
+        {/* AI-помощь (S8.3 + S26.3): скил из задачи и предложение этапов */}
+        {!task.skill && (
+          <div className="text-xs bg-panel-2 rounded-lg p-2 border border-edge space-y-2">
+            <div className="text-muted">✨ AI-помощь</div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {task.status === "done" && (
+                <button
+                  disabled={suggestBusy}
+                  onClick={async () => {
+                    setSuggestBusy(true);
+                    setActionMsg(null);
+                    try {
+                      const r = await taskToSkill(task.id);
+                      setActionMsg(
+                        r.existed
+                          ? "Скил «" + r.skill.name + "» уже существует"
+                          : "✓ Черновик скила «" + r.skill.name + "» создан — настройте его в окне «Скилы»",
+                      );
+                    } catch (e) {
+                      setActionMsg("✖ " + String((e as Error)?.message || e).slice(0, 160));
+                    } finally {
+                      setSuggestBusy(false);
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded border border-edge text-muted hover:text-text hover:border-accent-2/40 disabled:opacity-40"
+                  title="Создать черновик скила из этой задачи: шаблон предзаполнится текстом (S8.3)"
+                >
+                  🧩 Создать скил
+                </button>
+              )}
+              {adviserReady && (
+              <button
+                disabled={suggestBusy}
+                onClick={async () => {
+                  setSuggestBusy(true);
+                  setActionMsg(null);
+                  try {
+                    const r = await suggestStages(task.id);
+                    if (!r.stages?.length) {
+                      setActionMsg("Советник не предложил этапов — попробуйте позже");
+                    } else {
+                      setStageSuggest(r.stages);
+                    }
+                  } catch (e) {
+                    setActionMsg("✖ " + String((e as Error)?.message || e).slice(0, 160));
+                  } finally {
+                    setSuggestBusy(false);
+                  }
+                }}
+                className="px-2 py-0.5 rounded border border-edge text-muted hover:text-text hover:border-accent-2/40 disabled:opacity-40"
+                title="Советник предложит разбиение на этапы; применить — решаете вы (S26.3)"
+              >
+                ✨ Предложить этапы
+              </button>
+              )}
+              {suggestBusy && <span className="text-muted">…думает</span>}
+            </div>
+            {stageSuggest && stageSuggest.length > 0 && (
+              <div className="space-y-1">
+                {stageSuggest.map((s, i) => (
+                  <div key={i} className="rounded-md bg-surface border border-edge p-1.5">
+                    <b>{s.name}</b> — {s.text}
+                    {s.deps && s.deps.length > 0 && (
+                      <span className="text-muted"> ← зависит: {s.deps.join(", ")}</span>
+                    )}
+                  </div>
+                ))}
+                <div className="flex items-center gap-2">
+                  <button
+                    disabled={suggestBusy}
+                    onClick={async () => {
+                      if (!task) return;
+                      setSuggestBusy(true);
+                      try {
+                        const updated = await setPlan(
+                          task.id,
+                          stageSuggest.map((s) => ({
+                            text: s.name ? s.name + ": " + (s.text || "") : (s.text || ""),
+                            done: false,
+                          })),
+                        );
+                        applyTask(updated);
+                        setStageSuggest(null);
+                        setActionMsg("✓ План этапов применён");
+                      } catch (e) {
+                        setActionMsg("✖ " + String((e as Error)?.message || e).slice(0, 160));
+                      } finally {
+                        setSuggestBusy(false);
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-accent text-white text-xs font-medium hover:bg-accent-2 disabled:opacity-40"
+                  >
+                    ✓ Применить как план
+                  </button>
+                  <button
+                    onClick={() => setStageSuggest(null)}
+                    className="text-muted hover:text-text"
+                  >
+                    отклонить
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Жизненный цикл: кто брал, когда отпустил, почему вернулся в очередь. */}
         {(task.history?.length || task.next_claim_after || task.dead_lettered) && (
           <div className="text-xs bg-panel-2 rounded-lg p-2 border border-edge space-y-1">
@@ -967,7 +1360,16 @@ export default function TaskDetailPanel({
           {/* Единый скролл: без внутреннего max-h/overflow — прокручивается
               весь блок панели задачи целиком (шапка остаётся неподвижной). */}
           <div className="text-sm space-y-1.5">
-            {timeline.map((e) =>
+            {timelineHidden > 0 && (
+              <button
+                onClick={() => setChatLimit((n) => n + 200)}
+                className="w-full text-center text-xs text-muted hover:text-accent
+                  border border-edge rounded-lg py-1.5 hover:border-accent/40"
+              >
+                Показать ещё {Math.min(200, timelineHidden)} из {timelineHidden} ранних событий
+              </button>
+            )}
+            {timelineShown.map((e) =>
               e.kind === "step" ? (
                 <div key={e.key} className="flex items-start gap-2">
                   <span className="shrink-0 font-mono text-[10px] text-muted/50 w-[52px] pt-0.5 text-right tabular-nums select-none">
@@ -979,7 +1381,11 @@ export default function TaskDetailPanel({
                       (e.text.startsWith("✔") ? "text-ok" : stepClass(e.text))
                     }
                   >
-                    <InlineLog text={e.text} />
+                    {e.text.startsWith("🔧") ? (
+                      <ToolStep text={e.text} />
+                    ) : (
+                      <InlineLog text={e.text} />
+                    )}
                   </span>
                 </div>
               ) : (
@@ -988,11 +1394,16 @@ export default function TaskDetailPanel({
                       блока чата — справа вверху, рядом с временем. */}
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] text-muted/70 tabular-nums select-none">
-                      {e.ts || "…"}
+                      {e.ts || (e.pending ? "отправляется…" : "…")}
                     </span>
                     <TaskResultSpeech text={e.text} label="Прослушать блок" compact />
                   </div>
-                  <div className="max-w-[92%] min-w-0 overflow-hidden rounded-xl rounded-br-sm bg-accent/15 border border-accent/30 px-3 py-1.5">
+                  <div
+                    className={
+                      "max-w-[92%] min-w-0 overflow-hidden rounded-xl rounded-br-sm bg-accent/15 border border-accent/30 px-3 py-1.5" +
+                      (e.pending ? " opacity-70 animate-pulse" : "")
+                    }
+                  >
                     <div className="text-text leading-snug break-words whitespace-pre-wrap">
                       {e.text.includes("\n") ? (
                         <Markdown text={e.text} />

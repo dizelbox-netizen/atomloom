@@ -1,4 +1,5 @@
 """Смоук-тесты новых слоёв: observability, security, queue, index, context, LLM."""
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -173,6 +174,37 @@ def test_llm_metrics_and_reset(monkeypatch, tmp_path):
     llm.reset_circuit_breakers()
 
 
+def test_context_search_prefix_and_recency(tmp_path, monkeypatch):
+    """Переделка поиска (T407, уточнение владельца «поиск отстой»):
+    усечённый запрос находит слово по префиксу, свежие документы выше."""
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(config, "KNOWLEDGE", tmp_path / "knowledge")
+    monkeypatch.setattr(config, "CONTEXT", tmp_path / "context")
+    monkeypatch.setattr(config, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(config, "SKILLS", tmp_path / "skills")
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    config.KNOWLEDGE.mkdir()
+    (config.KNOWLEDGE / "design.md").write_text(
+        "---\ntitle: Редизайн UI\n---\nРедизайн ассистента затрагивает токены и темы.")
+    # префикс: «редиз» → «редизайн» (точного совпадения токена нет)
+    hits = context.search("редиз")
+    assert hits and hits[0]["title"] == "Редизайн UI"
+    # сниппет строится по реальному токену документа, а не по усечению
+    assert "Редизайн" in hits[0]["snippet"] or "редизайн" in hits[0]["snippet"]
+    # свежесть: документ со свежим mtime ранжируется выше равного по тексту
+    (config.KNOWLEDGE / "design.md").write_text(
+        "---\ntitle: Редизайн UI\n---\nРедизайн ассистента затрагивает токены и темы.")
+    old = tmp_path / "old.md"
+    (config.KNOWLEDGE / "design2.md").write_text(
+        "---\ntitle: Редизайн UI второй\n---\nРедизайн ассистента затрагивает токены и темы.")
+    import os
+    two_weeks_ago = time.time() - 14 * 86400
+    os.utime(config.KNOWLEDGE / "design2.md", (two_weeks_ago, two_weeks_ago))
+    hits = context.search("редизайн ассистента")
+    assert hits[0]["path"].endswith("design.md")  # свежий — выше
+    assert hits[1]["path"].endswith("design2.md")
+
+
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     for attr in ("TASKS", "META", "INBOX", "RUNTIME", "KNOWLEDGE", "CONTEXT", "SKILLS"):
@@ -214,3 +246,22 @@ def test_skill_input_api_preview_and_run(client):
     assert run.status_code == 200
     assert run.json()["skill_inputs"] == {"date": "2026-11-01"}
     assert run.json()["status"] == "open"
+
+
+def test_adviser_endpoints_clear_error_when_not_configured(client, monkeypatch):
+    """Уточнение владельца 04.11: нерабочих механизмов быть не должно — без
+    настроенного советника AI-эндпоинты дают внятную 400 («выберите модель на
+    странице Подключения»), а не 502 «...None»; health отдаёт adviser_ready."""
+    monkeypatch.setattr(config, "_ROLE_SET",
+                        {"exec": False, "adviser": True})
+    monkeypatch.setattr(config, "_ROLE_PROVIDERS",
+                        {"exec": [], "adviser": []})
+    h = client.get("/api/health").json()
+    assert h.get("adviser_ready") is False
+    r = client.post("/api/skills/ai-draft", json={"prompt": "навык"})
+    assert r.status_code == 400
+    assert "советник не настроен" in r.json()["detail"]
+    t = store.create_task(text="задача для советника")
+    r = client.post("/api/tasks/%s/suggest-stages" % t["id"])
+    assert r.status_code == 400
+    assert "советник не настроен" in r.json()["detail"]

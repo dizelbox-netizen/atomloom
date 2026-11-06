@@ -7,9 +7,28 @@ set -uo pipefail
 [ $# -ge 1 ] || { echo "usage: close-safari-tabs.sh <url-substring>..."; exit 1; }
 PATTS="$*"
 
+# Бага 03.11 (T377): раньше маски резались `words of` — AppleScript делит по
+# знакам препинания, и «grafana.o3t.ru/admin.t.o3.ru» превращался в токены
+# «grafana.o3t.ru», «admin.t.o3», «ru». Голое «ru» подстрочно совпадает почти
+# с любым URL → закрывались ВСЕ вкладки владельца. Теперь делим строго по
+# пробелам и игнорируем маски короче 4 символов (страховка от «ru», «t»…).
 osascript - "$PATTS" <<'AS' 2>&1
+on splitSpaces(s)
+  set astid to AppleScript's text item delimiters
+  set AppleScript's text item delimiters to space
+  set lst to text items of s
+  set AppleScript's text item delimiters to astid
+  return lst
+end splitSpaces
+
 on run argv
-  set pats to words of (item 1 of argv)
+  set rawPats to my splitSpaces(item 1 of argv)
+  set pats to {}
+  repeat with p in rawPats
+    set pt to (contents of p) as text
+    if (length of pt) >= 4 then set end of pats to pt
+  end repeat
+  if (count of pats) = 0 then return "closed=0 (нет валидных масок: все короче 4 символов)"
   tell application "Safari"
     set closed to 0
     repeat with w in windows

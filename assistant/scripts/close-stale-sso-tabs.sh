@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # close-stale-sso-tabs.sh — закрыть только ЗАСТРЯВШИЕ вкладки sso.o3.ru
-# (висят дольше SSO_MIN_AGE секунд, дефолт 300).
+# (висят дольше SSO_MIN_AGE секунд, дефолт 300) и вкладки OAuth-callback MCP-шлюза
+# (:10230/callback — их оставляет нативный OAuth-клиент claude CLI после клика
+# «Разрешить», бага T470 06.11: флоу завершён, а вкладка остаётся).
 #
 # 25.10.2026, владелец: «открываю вкладки в сафари, а они автоматом
 # закрываются — пользовательские вкладки не трогать». Причина: безвозрастная
@@ -67,7 +69,7 @@ tell application "Safari"
     repeat with i from 1 to tn
       try
         set u to URL of tab i of w
-        if u contains "sso.o3.ru" then set out to out & u & linefeed
+        if u contains "sso.o3.ru" or u contains "10230/callback" then set out to out & u & linefeed
       end try
     end repeat
   end repeat

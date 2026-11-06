@@ -70,10 +70,17 @@ on run argv
     else if cmd is "js" then
       set jsCode to read (POSIX file jsfile) as «class utf8»
       if myTab is missing value then
-        tell front window
-          set myTab to make new tab with properties {URL:substr}
-          set current tab to myTab
-        end tell
+        -- T445: своё окно агента (не front window владельца), миниатюризировано;
+        -- window id в журнал — серверная уборка (safari-agent-windows-cleanup.sh) при крэше.
+        set agentDoc to make new document
+        delay 0.5
+        set winId to id of (first window whose its document is agentDoc)
+        set agentWin to window id winId
+        set myTab to make new tab at end of tabs of agentWin with properties {URL:substr}
+        try
+          set miniaturized of agentWin to true
+        end try
+        do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
         repeat 20 times
           delay 1
           try

@@ -236,3 +236,51 @@ def test_em_poll_allow_from_filter(notify_cfg, monkeypatch):
     notify._seen_mail.clear()
     notify._em_poll_once(cfg)
     assert len(seen) == 1 and seen[0][1] == notify.AGENT_EMAIL
+
+
+def test_speak_owner_action_voice_dedup_and_toggle(notify_cfg, monkeypatch):
+    """Голос «Требуется ручное действие по задаче T номер» (T415 20:22):
+    дефолт Светлана, дедуп 60 с, выключение в настройках."""
+    from server import bridge
+    cfg = dict(voice=dict(enabled=True, name="Светлана", rate=200))
+    monkeypatch.setattr(notify.settings_mod, "read_settings", lambda: cfg)
+    calls = []
+    monkeypatch.setattr(bridge, "_spawn_say",
+                        lambda text, voice, rate: calls.append((text, voice, rate)))
+    notify._voice_last.clear()
+    assert notify.speak_owner_action("2026-11-04-T415") is True
+    assert calls == [("Требуется ручное действие по задаче Т 415", "Светлана", 200)]
+    # дедуп: повтор в пределах 60 с молчит
+    assert notify.speak_owner_action("2026-11-04-T415") is False
+    assert len(calls) == 1
+    # другая задача — озвучивается
+    assert notify.speak_owner_action("2026-11-04-T500") is True
+    # выключено в настройках — тишина
+    cfg["voice"]["enabled"] = False
+    assert notify.speak_owner_action("2026-11-04-T777") is False
+    assert len(calls) == 2
+
+
+def test_speak_owner_action_defaults(notify_cfg, monkeypatch):
+    """Без секции voice в настройках: включено, голос Светлана."""
+    from server import bridge
+    monkeypatch.setattr(notify.settings_mod, "read_settings", lambda: dict())
+    calls = []
+    monkeypatch.setattr(bridge, "_spawn_say",
+                        lambda text, voice, rate: calls.append((text, voice, rate)))
+    notify._voice_last.clear()
+    assert notify.speak_owner_action("2026-11-04-T42") is True
+    assert calls == [("Требуется ручное действие по задаче Т 42", "Светлана", 200)]
+
+
+def test_speak_owner_action_say_failure_is_silent(notify_cfg, monkeypatch):
+    """say недоступен — функция не роняет вызывающий поток."""
+    from server import bridge
+    cfg = dict(voice=dict(enabled=True, name="Светлана"))
+    monkeypatch.setattr(notify.settings_mod, "read_settings", lambda: cfg)
+
+    def boom(text, voice, rate):
+        raise OSError("no say")
+    monkeypatch.setattr(bridge, "_spawn_say", boom)
+    notify._voice_last.clear()
+    assert notify.speak_owner_action("2026-11-04-T1") is False

@@ -1,4 +1,5 @@
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -412,10 +413,24 @@ def find_task_by_short_id(short_id: str) -> str | None:
     return None
 
 
-def read_task(task_id: str) -> dict | None:
-    p = _task_path(task_id)
-    if not p.exists():
-        return None
+# T442: кэш парсинга файлов задач. list_tasks зовётся на каждый запрос
+# списка (UI сверяется каждые 20 с), /api/tasks/next (long-poll агентов),
+# lease-sweep и health — раньше каждый вызов читал и парсил все файлы задач
+# (~360 шт., ~0.2 с CPU на вызов). Ключ (mtime_ns, size): изменился файл —
+# перечитывается только он. Возвращаются КОПИИ верхнего уровня: вызывающие
+# вправе мутировать поля, кэш от этого не страдает.
+_TASK_FILE_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+_TASK_FILE_CACHE_MAX = 4000
+
+
+def _parse_task_cached(p) -> dict:
+    """Разобрать файл задачи с кэшем по (mtime_ns, size); вернуть КОПИЮ meta."""
+    path = str(p)
+    st = p.stat()
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _TASK_FILE_CACHE.get(path)
+    if hit and hit[0] == key:
+        return dict(hit[1])
     meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
     text = _user_text(body)
     # body/text — текст задачи без служебных секций; notes — уточнения
@@ -427,7 +442,20 @@ def read_task(task_id: str) -> dict | None:
     # задача без статуса — активная (по поручению владельца 22.10)
     if not meta.get("status"):
         meta["status"] = "open"
-    return meta
+    if len(_TASK_FILE_CACHE) > _TASK_FILE_CACHE_MAX:
+        _TASK_FILE_CACHE.clear()
+    _TASK_FILE_CACHE[path] = (key, meta)
+    return dict(meta)
+
+
+def read_task(task_id: str) -> dict | None:
+    p = _task_path(task_id)
+    if not p.exists():
+        return None
+    try:
+        return _parse_task_cached(p)
+    except OSError:
+        return None
 
 
 def list_tasks(status: str | None = None, tag: str | None = None,
@@ -437,17 +465,13 @@ def list_tasks(status: str | None = None, tag: str | None = None,
     result = []
     for p in sorted(config.TASKS.rglob("*.md")):
         try:
-            meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
-        except (FileNotFoundError, PermissionError, IsADirectoryError):
+            # T442: парсинг с кэшем — см. _parse_task_cached
+            meta = _parse_task_cached(p)
+        except (FileNotFoundError, PermissionError, IsADirectoryError, OSError):
             # файл удалён/недоступен между rglob и чтением (гонка архивации
             # или чистки): 25.10 — FileNotFoundError T093.md ронял list_tasks
             # целиком (next/health/UI). Тихо пропускаем пропавший файл.
             continue
-        text = _user_text(body)
-        meta["body"] = text
-        meta["text"] = text
-        meta["notes"] = _parse_notes(body)
-        meta["plan"] = _parse_plan(body)
         # T300: файл задачи без frontmatter (затёрт журнальной строкой либо
         # осиротевший плоский дубликат старой раскладки) не должен попадать
         # в список безличной записью без id/tags — такая запись роняла фильтр
@@ -505,6 +529,25 @@ def update_task(task_id: str, **fields) -> dict:
                 meta[key] = value
         meta["updated"] = now_iso()
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
+        result = read_task(task_id)
+        _index_upsert(result)
+        return result
+
+
+def set_task_text(task_id: str, text: str) -> dict | None:
+    """Заменить тело задачи (текст «что нужно сделать»), не трогая
+    frontmatter и служебные секции (Фаза 9, T384: эталонные запуски)."""
+    p = _task_path(task_id)
+    if not p.exists():
+        raise KeyError(task_id)
+    with _WRITE_LOCK:
+        old = p.read_text(encoding="utf-8")
+        meta, body = _parse_frontmatter(old)
+        # служебные секции (Журнал/Уточнения/План) сохраняем как были
+        new_body = _user_text(body)
+        new_body = body.replace(new_body, text.strip(), 1) \
+            if new_body and new_body in body else text.strip()
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + new_body + "\n")
         result = read_task(task_id)
         _index_upsert(result)
         return result
@@ -738,7 +781,7 @@ def _parse_plan_entries(entries: list[tuple[int, str, bool]], base: int) -> list
         if lvl <= base:
             i += 1
             continue
-        node = {"text": text, "done": done, "children": []}
+        node = {"text": _cap_first(text), "done": done, "children": []}
         i += 1
         child_entries = []
         while i < len(entries) and entries[i][0] > lvl:
@@ -749,16 +792,27 @@ def _parse_plan_entries(entries: list[tuple[int, str, bool]], base: int) -> list
     return out
 
 
+def _cap_first(text: str) -> str:
+    """Первый буквенный символ пункта — заглавным (поручение владельца
+    04.11, T425: каждый пункт плана начинается с заглавной буквы).
+    Не-буквенное начало (цифры, кавычки, эмодзи) пропускается: капитализируется
+    первая БУКВА; текст без букв возвращается как есть."""
+    for i, ch in enumerate(text):
+        if ch.isalpha():
+            return text[:i] + ch.upper() + text[i + 1:]
+    return text
+
+
 def _normalize_plan(items: list, depth: int = 0) -> list[dict]:
     """Приводит присланный JSON-план к каноническому виду дерева
     {text, done, children} (принимает и плоский список строк)."""
     out: list[dict] = []
     for it in items or []:
         if isinstance(it, str):
-            node = {"text": it, "done": False, "children": []}
+            node = {"text": _cap_first(it.strip()), "done": False, "children": []}
         elif isinstance(it, dict):
             kids = it.get("children") or []
-            node = {"text": str(it.get("text") or "").strip(),
+            node = {"text": _cap_first(str(it.get("text") or "").strip()),
                     "done": bool(it.get("done")),
                     "children": _normalize_plan(kids, depth + 1)}
         else:
@@ -800,9 +854,86 @@ def _insert_plan_section(body: str, section: str) -> str:
     return body[:pos] + section + body[pos:]
 
 
-def set_plan(task_id: str, items: list) -> dict:
-    """Полностью заменяет план задачи (дерево пунктов). План живёт в теле
-    задачи (секция «## План») — пере-решающий агент увидит его в контексте."""
+# Блок проверки, который set_plan добавляет в конец каждого непустого плана
+# (поручение владельца 04.11, T425: в плане каждой задачи есть пункты проверки
+# — критерии успеха и контрольная самопроверка перед release, а не только шаги
+# решения). Идемпотентно: если агент уже включил такой блок — не дублируем.
+PLAN_VERIFY_BLOCK = {
+    "text": "Проверка результата (обязательно перед release)",
+    "children": [
+        {"text": "Главный заявленный результат задачи достигнут"},
+        {"text": "Все требования к результату выполнены"},
+        {"text": "Факты из входных данных не искажены, важное не потеряно"},
+        {"text": "Ограничения задачи соблюдены"},
+        {"text": "Контрольная проверка: цифры/названия/количество сверены "
+                 "с первоисточниками"},
+    ],
+}
+
+
+def _has_verify_block(items: list[dict]) -> bool:
+    return any((n.get("text") or "").startswith("Проверка результата")
+               for n in items)
+
+
+def _with_verify_block(items: list[dict]) -> list[dict]:
+    """План без блока проверки дополняется им (вход не мутируется).
+    Пустой план (delete) не дополняется — блок появляется вместе с планом."""
+    if not items or _has_verify_block(items):
+        return items
+    return items + [copy.deepcopy(PLAN_VERIFY_BLOCK)]
+
+
+def _plan_done_index(items: list) -> dict:
+    """Плоский индекс «текст пункта → done» по всему дереву плана."""
+    idx: dict = {}
+    def walk(nodes: list) -> None:
+        for n in nodes:
+            if n.get("text"):
+                idx[n["text"]] = bool(n.get("done"))
+            walk(n.get("children") or [])
+    walk(items)
+    return idx
+
+
+def _preserve_done(nodes: list, idx: dict) -> list:
+    """Копия дерева, где done каждого пункта = присланный ИЛИ прежний:
+    пункт с тем же текстом, уже отмеченный выполненным, не сбрасывается
+    повторным PUT (бага T428: уточнение стирало галочки выполненных шагов)."""
+    out: list = []
+    for n in nodes:
+        out.append(dict(
+            text=n["text"],
+            done=bool(n.get("done")) or idx.get(n["text"], False),
+            children=_preserve_done(n.get("children") or [], idx)))
+    return out
+
+
+def unchecked_plan_items(task: dict) -> list:
+    """Тексты невыполненных пунктов плана (плоско, по всему дереву).
+
+    Используется release-ом: done с невыполненными пунктами плана
+    отклоняется (T428, уточнение по T427 — второй случай за вечер),
+    пока агент не отметит выполненное честно через /plan/toggle или
+    не подтвердит явно (confirm_unchecked_plan=true)."""
+    out: list = []
+    def walk(nodes: list) -> None:
+        for n in nodes:
+            if n.get("text") and not n.get("done"):
+                out.append(n["text"])
+            walk(n.get("children") or [])
+    walk(task.get("plan") or [])
+    return out
+
+
+def set_plan(task_id: str, items: list, replace: bool = False) -> dict:
+    """Записывает план задачи (дерево пунктов). По умолчанию план
+    ДОРАСШИРЯЕТСЯ (поручение владельца 04.11, T428): пункты с тем же текстом
+    сохраняют выполненность, прежние пункты, не присланные повторно, остаются
+    в конце — план только растёт, галочки не сбрасываются. replace=true —
+    полная замена (выполненность совпадающих текстов всё равно сохраняется).
+    План живёт в теле задачи (секция «## План») — пере-решающий агент увидит
+    его в контексте."""
     p = _task_path(task_id)
     if not p.exists():
         raise KeyError(task_id)
@@ -810,6 +941,26 @@ def set_plan(task_id: str, items: list) -> dict:
     with _WRITE_LOCK:
         raw = p.read_text(encoding="utf-8")
         meta, body = _parse_frontmatter(raw)
+        existing = _parse_plan(body)
+        if not norm:
+            merged = []  # пустой план = очистить (DELETE /plan)
+        else:
+            idx = _plan_done_index(existing)
+            if replace:
+                merged = _preserve_done(norm, idx)
+            else:
+                sent = set(n["text"] for n in norm)
+                kept = [old for old in existing if old["text"] not in sent]
+                merged = kept + _preserve_done(norm, idx)
+            # блок проверки — всегда последним (при дельта-PUT он пришёл бы
+            # из прежнего плана раньше новых пунктов)
+            ver = [i for i, n in enumerate(merged)
+                   if (n.get("text") or "").startswith("Проверка результата")]
+            if ver:
+                tail = [merged[i] for i in ver]
+                merged = ([n for i, n in enumerate(merged) if i not in set(ver)]
+                          + tail)
+        norm = _with_verify_block(merged)
         body = _strip_plan(body)
         section = ""
         if norm:
@@ -848,7 +999,31 @@ def toggle_plan(task_id: str, path: list[int], done: bool) -> dict:
     return read_task(task_id)
 
 
-# --- Типизированные задачи (навыки) -----------------------------------------
+def append_plan_item(task_id: str, text: str) -> dict:
+    """Добавляет один пункт в конец плана задачи (уточнения владельца:
+    поручение 04.11, T428 — план дорасширяется новыми замечаниями).
+    Плана ещё нет — создаётся вместе с блоком проверки (T425)."""
+    p = _task_path(task_id)
+    if not p.exists():
+        raise KeyError(task_id)
+    with _WRITE_LOCK:
+        raw = p.read_text(encoding="utf-8")
+        meta, body = _parse_frontmatter(raw)
+        tree = _parse_plan(body)
+        node = dict(text=_cap_first(str(text).strip()), done=False, children=[])
+        # пункт уточнения — перед блоком проверки (он всегда в конце)
+        if tree and (tree[-1].get("text") or "").startswith("Проверка результата"):
+            tree.insert(len(tree) - 1, node)
+        else:
+            tree.append(node)
+        tree = _with_verify_block(tree)
+        body = _strip_plan(body)
+        section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(tree) + "\n"
+        body = _insert_plan_section(body, section)
+        meta["updated"] = now_iso()
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
+    return read_task(task_id)
+# --- Типизированные задачи (навыки) --------------------------------------------
 
 def _safe_slug(name: str) -> str:
     """Безопасное имя навыка: только буквы/цифры/дефис (он же имя папки)."""
@@ -872,13 +1047,208 @@ def _skill_dir(name: str) -> Path:
     return d
 
 
-def _version_skill(skill_p: Path) -> None:
-    """Снапшот шаблона перед правкой: история изменений skill.md."""
-    versions = skill_p.parent / "versions"
-    versions.mkdir(parents=True, exist_ok=True)
-    stamp = now_iso().replace(":", "").replace("-", "")
-    atomic_write_text(versions / f"{stamp}-skill.md",
-                      skill_p.read_text(encoding="utf-8"))
+def _versions_dir(d: Path) -> Path:
+    vd = d / "versions"
+    vd.mkdir(parents=True, exist_ok=True)
+    return vd
+
+
+def _versions_index(d: Path) -> list:
+    """Индекс версий шаблона навыка: versions/index.json — список записей
+    v/ts/file/comment/sha256. Монотонная нумерация v1, v2, ..."""
+    p = _versions_dir(d) / "index.json"
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_versions_index(d: Path, items: list) -> None:
+    atomic_write_text(_versions_dir(d) / "index.json",
+                      json.dumps(items, ensure_ascii=False, indent=1))
+
+
+def _version_skill(skill_p: Path, comment: str = "") -> int:
+    """Снапшот шаблона перед правкой: versions/v<N>-skill.md + запись в
+    versions/index.json (монотонный номер, sha256, комментарий).
+    Возвращает номер созданной версии. Старые снапшоты <ts>-skill.md без
+    index.json мигрируют в индекс ленивым импортом (обратная совместимость)."""
+    d = skill_p.parent
+    vd = _versions_dir(d)
+    items = _versions_index(d)
+    if not items:
+        # миграция легаси-снапшотов: v1..vN по возрастанию имени (времени)
+        legacy = sorted(p.name for p in vd.glob("*-skill.md")
+                        if not p.name.startswith("v"))
+        items = []
+        for fname in legacy:
+            try:
+                raw = (vd / fname).read_bytes()
+            except OSError:
+                continue
+            items.append(dict(v=len(items) + 1, ts=now_iso(), file=fname,
+                              comment="snapshot (до версионирования)",
+                              sha256=hashlib.sha256(raw).hexdigest()))
+    nxt = (items[-1]["v"] if items else 0) + 1
+    raw = skill_p.read_text(encoding="utf-8")
+    fname = f"v{nxt}-skill.md"
+    atomic_write_text(vd / fname, raw)
+    items.append(dict(v=nxt, ts=now_iso(), file=fname,
+                      comment=(comment or "").strip()[:300],
+                      sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest()))
+    _save_versions_index(d, items)
+    return nxt
+
+
+def skill_versions(name: str) -> list | None:
+    """Список версий шаблона навыка (v, ts, comment, sha256)."""
+    try:
+        d = _skill_dir(name)
+    except ValueError:
+        return None
+    if not (d / "skill.md").exists():
+        return None
+    return _versions_index(d)
+
+
+def read_skill_version(name: str, v: int) -> dict | None:
+    """Содержимое конкретной версии skill.md (неизменяемый снапшот)."""
+    try:
+        d = _skill_dir(name)
+    except ValueError:
+        return None
+    for item in _versions_index(d):
+        if int(item.get("v") or 0) == int(v):
+            fp = d / "versions" / str(item.get("file") or "")
+            if fp.exists():
+                return dict(version=int(v), meta=item,
+                            text=fp.read_text(encoding="utf-8"))
+    return None
+
+
+def publish_skill_version(name: str, comment: str = "") -> dict | None:
+    """Публикация версии: текущий черновик (skill.md) фиксируется как
+    неизменяемая версия v<N>, номер пишется в frontmatter published_version
+    и проставляется экземплярам при запуске (задача фиксирует версию)."""
+    d = _skill_dir(name)
+    skill_p = d / "skill.md"
+    if not skill_p.exists():
+        return None
+    with _WRITE_LOCK:
+        v = _version_skill(skill_p, comment=comment or "published")
+        meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+        meta["published_version"] = v
+        meta["lifecycle"] = "published"  # §7: публикация = PUBLISHED
+        atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
+    _invalidate_due_skills_cache()
+    return read_skill(name)
+
+
+# --- Экспорт/импорт и жизненный цикл навыка (§7, T409) ----------------------
+
+LIFECYCLE_STATES = ("draft", "published", "deprecated", "archived")
+
+
+def _skill_lifecycle(meta: dict) -> str:
+    """Статус жизненного цикла: явный lifecycle из frontmatter, иначе
+    published для навыков с опубликованной версией, иначе draft."""
+    lc = str(meta.get("lifecycle") or "")
+    return lc if lc in LIFECYCLE_STATES else (
+        "published" if meta.get("published_version") else "draft")
+
+
+def export_skill(name: str) -> dict | None:
+    """Пакет навыка (§7): весь каталог state/skills/<имя>/ в одном словаре
+    {format, manifest, files, sha256}. Импорт проверяет sha256 каждой записи —
+    повреждённый при передаче пакет не импортируется."""
+    try:
+        d = _skill_dir(name)
+    except ValueError:
+        return None
+    if not (d / "skill.md").exists():
+        return None
+    files: dict[str, str] = {}
+    for fp in sorted(d.rglob("*")):
+        if not fp.is_file() or "__pycache__" in fp.parts:
+            continue
+        files[fp.relative_to(d).as_posix()] = fp.read_text(encoding="utf-8")
+    meta, _ = _parse_frontmatter(files.get("skill.md", ""))
+    return {
+        "format": "assistant-skill-pack",
+        "version": 1,
+        "manifest": {
+            "name": d.name,
+            "title": meta.get("title") or d.name,
+            "published_version": meta.get("published_version"),
+            "lifecycle": _skill_lifecycle(meta),
+            "exported_at": now_iso(),
+        },
+        "files": files,
+        "sha256": {
+            k: hashlib.sha256(v.encode("utf-8")).hexdigest()
+            for k, v in files.items()
+        },
+    }
+
+
+def import_skill(pack: dict, *, replace: bool = False) -> dict:
+    """Импорт пакета навыка (§7) с sha256-проверкой каждого файла.
+    replace=True перезаписывает существующий каталог, иначе — ошибка."""
+    if not isinstance(pack, dict) or pack.get("format") != "assistant-skill-pack":
+        raise ValueError("pack: ожидается формат assistant-skill-pack")
+    files = pack.get("files")
+    sums = pack.get("sha256")
+    if not isinstance(files, dict) or not files or "skill.md" not in files:
+        raise ValueError("pack.files: непустой словарь с skill.md обязателен")
+    if not isinstance(sums, dict):
+        raise ValueError("pack.sha256: словарь контрольных сумм обязателен")
+    for rel, content in files.items():
+        if not isinstance(rel, str) or not isinstance(content, str):
+            raise ValueError("pack.files: строковые значения обязательны")
+        if rel.startswith("/") or ".." in Path(rel).parts or "\\" in rel:
+            raise ValueError(f"pack.files: небезопасный путь {rel!r}")
+        want = str(sums.get(rel) or "")
+        got = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if want != got:
+            raise ValueError(f"sha256 не совпал для {rel}: пакет повреждён")
+    manifest = pack.get("manifest") or {}
+    name = _safe_slug(str(manifest.get("name") or ""))
+    if not name:
+        raise ValueError("manifest.name: имя навыка обязательно")
+    try:
+        d = _skill_dir(name)
+    except ValueError:
+        raise ValueError("manifest.name: недопустимое имя навыка")
+    if d.exists() and not replace:
+        raise ValueError(f"навык {name} уже существует (replace=true для перезаписи)")
+    d.mkdir(parents=True, exist_ok=True)
+    for rel, content in files.items():
+        fp = d / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(fp, content)
+    _invalidate_due_skills_cache()
+    return read_skill(name)
+
+
+def rollback_skill_version(name: str, v: int) -> dict | None:
+    """Откат черновика к версии v: содержимое снапшота копируется в
+    skill.md (с автоматическим снапшотом текущего черновика перед правкой).
+    Опубликованные версии не перезаписываются."""
+    d = _skill_dir(name)
+    skill_p = d / "skill.md"
+    if not skill_p.exists():
+        return None
+    found = read_skill_version(name, v)
+    if not found:
+        raise ValueError(f"version v{v} not found")
+    with _WRITE_LOCK:
+        _version_skill(skill_p, comment=f"auto: перед откатом к v{v}")
+        atomic_write_text(skill_p, found["text"])
+    _invalidate_due_skills_cache()
+    return read_skill(name)
 
 
 def ensure_skill(name: str, *, context: str | None = None) -> dict:
@@ -938,6 +1308,70 @@ def append_experience(skill: str, task_id: str, text: str) -> dict | None:
     with exp_p.open("a", encoding="utf-8") as f:
         f.write(entry + "\n")
     return read_skill(skill)
+
+
+def distill_experience(skill: str, min_runs: int = 5,
+                       max_items: int = 12) -> dict:
+    """Дистилляция опыта в шаблон (T427/P3-14): после min_runs прогонов
+    последние результаты опыта сворачиваются в чек-лист «## Шаги-подсказки»
+    в skill.md — следующий запуск стартует с готовыми подсказками, а не с
+    пустым плейсхолдером. Механически, без LLM: первая фраза каждой записи
+    опыта, дедуп по началу строки. Вызывается после release экземпляра
+    (improve.on_release) и вручную (POST /api/skills/<имя>/distill)."""
+    d = _skill_dir(skill)
+    exp_p = d / "experience.md"
+    if not exp_p.exists():
+        return dict(skill=skill, distilled=False, reason="нет experience.md")
+    entries = []
+    for line in exp_p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line.startswith("- "):
+            continue
+        rest = line[2:]
+        tid = ""
+        if rest.startswith("("):
+            close = rest.find(")")
+            if close > 0:
+                tid = rest[1:close]
+                rest = rest[close + 1:].strip()
+        entries.append(dict(tid=tid, text=rest))
+    if len(entries) < min_runs:
+        return dict(skill=skill, distilled=False, runs=len(entries),
+                    reason="меньше %d прогонов" % min_runs)
+    seen = set()
+    hints = []
+    for e in reversed(entries[-max(20, max_items * 2):]):
+        first = e["text"].split(". ")[0].split("; ")[0][:160].strip()
+        key = first.lower()
+        if not first or key in seen:
+            continue
+        seen.add(key)
+        hints.append("- [ ] %s (из %s)" % (first, e["tid"] or "?"))
+        if len(hints) >= max_items:
+            break
+    if not hints:
+        return dict(skill=skill, distilled=False, reason="нет пригодных записей")
+    skill_p = d / "skill.md"
+    meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+    marker = "## Шаги-подсказки"
+    new_section = marker + "\n\n" + "\n".join(hints) + "\n"
+    if marker in body:
+        pre = body.split(marker, 1)[0]
+        rest = body.split(marker, 1)[1]
+        nl = rest.find("\n## ")
+        tail = rest[nl:] if nl >= 0 else ""
+        body = pre + new_section + tail
+    else:
+        # вставляем перед служебными секциями
+        cut = len(body)
+        for m in ("## Уточнения", "## Вложения", "## Журнал"):
+            i = body.find("\n" + m)
+            if 0 <= i < cut:
+                cut = i
+        body = body[:cut].rstrip() + "\n\n" + new_section + body[cut:]
+    atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
+    return dict(skill=skill, distilled=True, hints=len(hints),
+                runs=len(entries))
 
 
 def _skill_input_definitions(definitions) -> dict[str, dict]:
@@ -1057,10 +1491,28 @@ def run_skill(name: str, *, inputs: dict | None = None,
             return None
         if trigger == "manual":
             raise ValueError(f"skill already has {len(outstanding)} active task(s)")
+    # Фаза 3 (T384): workflow.json -> составная задача с этапами.
+    # Флаг выключен или файл невалиден -> обычная одиночная задача
+    # (обратная совместимость); при невалидном графе предупреждение
+    # добавляется в текст экземпляра, чтобы владелец увидел причину.
+    wf = None
+    wf_warn = ""
+    if config.WORKFLOW_ENABLED:
+        wf = read_skill_workflow(slug)
+        if wf is not None:
+            from server import workflow as _wf
+            errs = _wf.validate_workflow(
+                wf, scripts_dir=_skill_dir(slug) / "scripts")
+            if errs:
+                wf = None
+                wf_warn = ("⚠ workflow.json невалиден, запускаю как "
+                           "одиночную задачу: " + "; ".join(errs[:5]))
     # Текст экземпляра: шаблон + ссылка на рабочий каталог навыка, где лежат
     # скрипты/опыт/накопленные значения — агент читает их перед решением.
     run_text = f"{text}\n\nНавык: {slug} (каталог state/skills/{slug}/ — " \
                f"skill.md, experience.md, скрипты и накопленные значения)."
+    if wf_warn:
+        run_text += "\n\n" + wf_warn
     # runner/needs из шаблона прокидываем на экземпляр
     runner = meta.get("runner") if meta.get("runner") else None
     needs = meta.get("needs") if meta.get("needs") else None
@@ -1082,6 +1534,20 @@ def run_skill(name: str, *, inputs: dict | None = None,
     )
     # привязываем экземпляр к навыку — для накопления опыта в release и UI
     t = update_task(t["id"], skill=slug)
+    # фиксация версии: задача запускается на конкретной версии шаблона
+    # (published_version, либо черновик с контрольной суммой на момент запуска)
+    _pv = meta.get("published_version")
+    _sha = hashlib.sha256(skill_p.read_bytes()).hexdigest()
+    t = update_task(t["id"], skill_version=_pv, skill_sha256=_sha)
+    # workflow-этапы под экземпляром (родителем); граф уже провалидирован
+    if wf is not None:
+        try:
+            from server import workflow as _wf
+            _wf.launch_stages(t["id"], wf,
+                              scripts_dir=_skill_dir(slug) / "scripts")
+            t = read_task(t["id"])
+        except (ValueError, KeyError, OSError) as e:
+            append_log(t["id"], "workflow: этапы не созданы: %s" % e)
     # галочка «результат на e-mail» из шаблона (T237 24.10): после done
     # экземпляра результат уходит письмом получателям из настроек
     if meta.get("email_result"):
@@ -1152,6 +1618,18 @@ def skill_active_until(s: dict) -> datetime | None:
     except (TypeError, ValueError):
         return None
 
+# Настройки скила (уточнение владельца 05.11, T438): булевы флаги во
+# frontmatter skill.md (ключ settings: {...}), редактируются галочками в UI
+# «Скилы → Настройки» и читаются исполнителями (вотч дежурства и т.п.).
+# auto_send_first — «Автоматически отправлять первый ответ»: вотч сразу
+# публикует подготовленный черновик в новый тред (созданный строго после
+# запуска экземпляра скила), не дожидаясь проверки владельцем.
+# auto_dialog — «Автоматически вести диалог»: вотч отвечает и на новые
+# сообщения в уже идущих тредах (обновляет черновик по контексту и сразу
+# публикует), без ограничения на время запуска скила.
+SKILL_SETTINGS = ("auto_send_first", "auto_dialog")
+
+
 def update_skill(name: str, *, title: str | None = None,
                  text: str | None = None,
                  enabled: bool | None = None,
@@ -1170,7 +1648,9 @@ def update_skill(name: str, *, title: str | None = None,
                  inputs: list[dict] | None = None,
                  success_criteria: list[str] | None = None,
                  max_concurrent: int | str | None = None,
-                 misfire_policy: str | None = None) -> dict | None:
+                 misfire_policy: str | None = None,
+                 lifecycle: str | None = None,
+                 settings: dict | None = None) -> dict | None:
     """Редактирует шаблон навыка (skill.md, T030): тело задачи и настройки
     запуска (enabled/run_mode/schedule_text/…). Настройки хранятся во
     frontmatter skill.md и применяются при каждом создании экземпляра.
@@ -1278,6 +1758,28 @@ def update_skill(name: str, *, title: str | None = None,
             if misfire_policy not in ("skip", "queue"):
                 raise ValueError("misfire_policy: skip|queue")
             meta["misfire_policy"] = misfire_policy
+        if lifecycle is not None:
+            # §7: статусы жизненного цикла DRAFT/PUBLISHED/DEPRECATED/ARCHIVED
+            if lifecycle not in LIFECYCLE_STATES:
+                raise ValueError(
+                    "lifecycle: " + "|".join(LIFECYCLE_STATES))
+            meta["lifecycle"] = lifecycle
+        if settings is not None:
+            # Настройки скила (T438): словарь булевых флагов, мержится в
+            # frontmatter skill.md; неизвестные флаги отклоняются — так
+            # опечатка в UI не создаёт «мёртвую» настройку.
+            if not isinstance(settings, dict):
+                raise ValueError("settings: ожидается словарь {флаг: bool}")
+            unknown = set(settings) - set(SKILL_SETTINGS)
+            if unknown:
+                raise ValueError(
+                    "settings: неизвестные флаги " + ", ".join(sorted(unknown)))
+            cur = meta.get("settings") if isinstance(meta.get("settings"), dict) else {}
+            # недостающие флаги — False: PATCH одного флага не должен падать
+            # KeyError при частичном словаре (бага при двух+ настройках)
+            merged = {**{k: False for k in SKILL_SETTINGS}, **cur,
+                      **{k: bool(v) for k, v in settings.items()}}
+            meta["settings"] = {k: merged[k] for k in SKILL_SETTINGS}
         if meta.get("run_mode") == "schedule":
             required_without_default = [
                 field["name"] for field in
@@ -1390,6 +1892,50 @@ def rename_skill(name: str, new_name: str) -> dict | None:
     return read_skill(slug_new)
 
 
+def clone_skill(name: str, new_name: str) -> dict | None:
+    """Клонировать навык (§23.1/§32): копия каталога state/skills/<old>/ в
+    <new>/ — шаблон (skill.md), накопленный опыт, скрипты и workflow.json.
+    У клона СВОИ версии и история запусков: versions/ и runs.jsonl не
+    переносятся, шаблон клона сразу снапшотится как v1 («клон <old>»).
+    Экземпляры-задачи остаются привязаны к источнику. schedule_next
+    сбрасывается — расписание клона не сработает по протухшему времени
+    источника (пересчитается при первой правке/тике планировщика).
+    Возвращает сводку нового навыка; None — навыка с таким именем нет."""
+    slug_old = _safe_slug(name)
+    proposed = str(new_name).strip()
+    if not proposed:
+        raise ValueError("имя не задано")
+    slug_new = _safe_slug(proposed)
+    if slug_new == "skill":
+        raise ValueError("слишком короткое или пустое имя")
+    if slug_new == slug_old:
+        raise ValueError("имя клона совпадает с исходным навыком")
+    d_old = _skill_dir(slug_old)
+    d_new = _skill_dir(slug_new)
+    if not (d_old / "skill.md").is_file():
+        return None
+    if d_new.exists():
+        raise ValueError(f"навык «{slug_new}» уже существует")
+    with _WRITE_LOCK:
+        shutil.copytree(d_old, d_new)
+        # у клона своя история: версии и запуски не наследуются
+        shutil.rmtree(d_new / "versions", ignore_errors=True)
+        runs_p = d_new / "runs.jsonl"
+        if runs_p.exists():
+            runs_p.unlink()
+        skill_p = d_new / "skill.md"
+        meta, body = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+        meta["name"] = slug_new
+        src_title = str(meta.get("title") or slug_old)
+        meta["title"] = (src_title + " (копия)").strip()
+        meta["cloned_from"] = slug_old
+        meta.pop("schedule_next", None)  # не стартуем по времени источника
+        atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
+        _version_skill(skill_p, comment=f"клон {slug_old}")
+    _invalidate_due_skills_cache()
+    return read_skill(slug_new)
+
+
 def skill_solve_script(name: str) -> Path | None:
     """Скрипт авто-решения экземпляров навыка (frontmatter solve_script).
 
@@ -1411,6 +1957,43 @@ def skill_solve_script(name: str) -> Path | None:
         return None
     p = d / "scripts" / raw
     return p if p.exists() else None
+
+
+def read_skill_workflow(name: str) -> dict | None:
+    """workflow.json навыка (Фаза 3, T384): граф этапов многоагентного
+    процесса. None — файла нет или он битый (запуск деградирует до
+    одиночной задачи с предупреждением)."""
+    slug = _safe_slug(str(name).strip())
+    p = _skill_dir(slug) / "workflow.json"
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def save_skill_workflow(name: str, defn: dict) -> Path:
+    """Сохраняет workflow.json навыка (уже провалидированный вызывающим)."""
+    d = _skill_dir(str(name).strip())
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "workflow.json"
+    atomic_write_text(p, json.dumps(defn, ensure_ascii=False, indent=2) + "\n")
+    _version_skill(p.parent / "skill.md", "workflow обновлён")
+    return p
+
+
+def delete_skill_workflow(name: str) -> bool:
+    """Удаляет workflow.json навыка (T419): пустой граф означает «навык без
+    многоэтапного процесса» — снова запускается одиночной задачей.
+    Возвращает True, если файл был и удалён."""
+    p = _skill_dir(str(name).strip()) / "workflow.json"
+    if not p.exists():
+        return False
+    p.unlink()
+    _version_skill(p.parent / "skill.md", "workflow удалён (пустой граф)")
+    return True
 
 
 def read_skill(name: str) -> dict | None:
@@ -1441,6 +2024,9 @@ def read_skill(name: str) -> dict | None:
         "skill": body,
         "experience": experience,
         "versions": versions,
+        "published_version": meta.get("published_version"),
+        "lifecycle": _skill_lifecycle(meta),
+        "version_count": len(_versions_index(d)) if versions_dir.exists() else 0,
         "runs": runs,
         "last": last,
         # настройки запуска шаблона (frontmatter skill.md)
@@ -1464,6 +2050,8 @@ def read_skill(name: str) -> dict | None:
         "success_criteria": meta.get("success_criteria") or [],
         "max_concurrent": int(meta.get("max_concurrent") or 1),
         "misfire_policy": meta.get("misfire_policy") or "skip",
+        # настройки скила (T438): флаги из frontmatter (settings: {...})
+        "settings": dict(meta["settings"]) if isinstance(meta.get("settings"), dict) else {},
     }
 
 
@@ -1650,10 +2238,65 @@ def read_knowledge() -> list[dict]:
     return out
 
 
+ACTIVITY_FILE = "activity.md"
+
+
+def _digest_line(text: str, limit: int = 160) -> str:
+    """Первая содержательная строка текста одной строкой без markdown-заголовков."""
+    line = ""
+    for raw in (text or "").splitlines():
+        raw = raw.strip()
+        if raw and not raw.startswith("#"):
+            line = raw
+            break
+    return re.sub(r"\s+", " ", line)[:limit]
+
+
+def activity_digest() -> dict:
+    """Синтетический дайджест активности (T416): harvest-агент дайджесты не
+    писал никогда, блок «В курсе» пустовал. Собираем живой обзор из задач:
+    что сделано за 48 ч, что в работе, что заблокировано, что по расписанию.
+    Виртуальный документ — файла на диске нет, отдаётся и списком, и через
+    read_context_file()."""
+    now = datetime.now(timezone.utc)
+    done_rows, work_rows, blocked_rows, sched_count = [], [], [], 0
+    for t in list_tasks():
+        status = t.get("status") or "open"
+        updated = parse_dt(str(t.get("updated") or t.get("created") or ""))
+        title = _digest_line(t.get("text") or "", 90)
+        tid = (t.get("id") or "").rsplit("-", 1)[-1] or (t.get("id") or "?")
+        if status == "done":
+            if updated and (now - updated).total_seconds() <= 48 * 3600:
+                res = _digest_line(t.get("result") or "", 140)
+                done_rows.append(f"- ✅ **{tid}**: {title}" + (f" — {res}" if res else ""))
+        elif status == "in_progress":
+            who = t.get("assignee") or "агент"
+            work_rows.append(f"- 🔄 **{tid}** ({who}): {title}")
+        elif status == "blocked":
+            blocked_rows.append(f"- ⛔ **{tid}**: {title}")
+        elif status == "scheduled":
+            sched_count += 1
+    parts = [f"# Обзор активности · {now.astimezone().strftime('%d.%m %H:%M')}", ""]
+    parts.append(f"## Сделано за 48 ч · {len(done_rows)}")
+    parts.extend(done_rows[:6] or ["- за последние двое суток завершённых задач нет"])
+    if work_rows:
+        parts.append(f"## В работе · {len(work_rows)}")
+        parts.extend(work_rows[:6])
+    if blocked_rows:
+        parts.append(f"## Заблокировано · {len(blocked_rows)}")
+        parts.extend(blocked_rows[:6])
+    if sched_count:
+        parts.append(f"## По расписанию · {sched_count} ждут запуска")
+    if not (done_rows or work_rows or blocked_rows or sched_count):
+        parts.append("Очередь пуста — активных задач нет.")
+    return {"file": ACTIVITY_FILE, "title": "Обзор активности", "source": "auto",
+            "date": now.strftime("%Y-%m-%d"), "body": "\n".join(parts)}
+
+
 def read_context() -> list[dict]:
+    out = [activity_digest()]
     if not config.CONTEXT.exists():
-        return []
-    out = []
+        return out
     for p in sorted(config.CONTEXT.glob("*.md"), reverse=True)[:30]:
         meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
         meta["file"] = p.name
@@ -1669,9 +2312,15 @@ def read_context_file(rel: str) -> str:
     («2026-10-18.md» — так зашиты дайджесты). Только .md внутри разрешённых
     корней — защита от выхода за пределы и от чтения секретов."""
     rel = (rel or "").lstrip("/")
+    # Виртуальный дайджест активности (T416): файла на диске нет.
+    if rel == ACTIVITY_FILE:
+        return activity_digest()["body"]
     if not rel.endswith(".md"):
         raise ValueError("wrong path")
-    allowed = [config.CONTEXT, config.KNOWLEDGE, config.INBOX, config.SKILLS]
+    # Корни резолвим: p ниже .resolve() — при симлинках в пути (macOS $TMPDIR)
+    # нерезолвленные корни не совпадут и чтение легального файла падало 404.
+    allowed = [config.CONTEXT.resolve(), config.KNOWLEDGE.resolve(),
+               config.INBOX.resolve(), config.SKILLS.resolve()]
     # Кандидаты: и как имя внутри state/context/ («2026-10-18.md»), и как путь
     # от ROOT («state/knowledge/…» — так их отдаёт поиск T048). Проверка
     # allowed-корней ниже отсекает всё лишнее, поэтому добавляем оба варианта.
@@ -1687,7 +2336,7 @@ def read_context_file(rel: str) -> str:
 def inbox_file_path(rel: str) -> Path:
     """Путь к вложению из inbox с защитой от выхода за пределы каталога."""
     p = (config.INBOX / rel).resolve()
-    if config.INBOX not in p.parents:
+    if config.INBOX.resolve() not in p.parents:
         raise ValueError("wrong path")
     return p
 
@@ -1704,3 +2353,160 @@ def set_harvest_state(data: dict) -> None:
     config.META.mkdir(parents=True, exist_ok=True)
     atomic_write_text(config.META / "harvest-state.json",
                       json.dumps(data, ensure_ascii=False, indent=2))
+
+
+# --- §34 (T409): сквозная трассировка родитель -> агент -> инструмент ---
+def root_task_id(task_id: str, _seen: set | None = None) -> str:
+    """Корень цепочки подзадач: идём по parent до задачи без родителя.
+    Неизвестная задача или цикл — возвращаем сам id (корреляция не хуже
+    отсутствующей)."""
+    cur = task_id
+    seen = _seen if _seen is not None else set()
+    for _ in range(32):
+        if cur in seen:
+            return cur
+        seen.add(cur)
+        t = read_task(cur) or {}
+        parent = str(t.get("parent") or "").strip()
+        if not parent:
+            return cur
+        cur = parent
+    return cur
+
+
+def task_chain(task_id: str) -> list:
+    """Цепочка родитель -> ... -> задача (от корня к данной), для
+    GET /api/tasks/<id>/trace (§34): кто и что исполнял на каждом уровне."""
+    chain = []
+    cur = task_id
+    for _ in range(32):
+        t = read_task(cur)
+        if not t:
+            break
+        chain.append({
+            "id": t.get("id"),
+            "status": t.get("status") or "open",
+            "agent": t.get("assignee") or None,
+            "stage_name": t.get("stage_name") or None,
+            "stage_type": t.get("stage_type") or "agent",
+            "runner": t.get("runner") or None,
+            "text": (t.get("text") or "")[:160],
+        })
+        parent = str(t.get("parent") or "").strip()
+        if not parent:
+            break
+        cur = parent
+    chain.reverse()
+    return chain
+
+
+# --- §28 (T409): типизированная система артефактов ---
+# Артефакт — результат этапа/задачи с типом, чек-суммой, версией и правами.
+# Хранение: state/artifacts/<task_id>/index.json — список артефактов задачи;
+# содержимое текстовых артефактов — рядом, файлом <id>.txt.
+ARTIFACT_TYPES = ("file", "text", "json", "image", "log")
+ARTIFACT_ACCESS = ("agents", "owner")
+
+
+def _artifacts_index_path(task_id: str) -> Path:
+    d = config.STATE / "artifacts" / _safe_slug(task_id.replace("/", "_"))
+    return d
+
+
+def _load_artifacts(task_id: str) -> list:
+    p = _artifacts_index_path(task_id) / "index.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_artifacts(task_id: str, arts: list) -> None:
+    d = _artifacts_index_path(task_id)
+    d.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(d / "index.json",
+                      json.dumps(arts, ensure_ascii=False, indent=1))
+
+
+def add_artifact(task_id: str, *, atype: str, text: str | None = None,
+                 file_path: str | None = None, name: str | None = None,
+                 created_by: str = "system", access: str = "agents") -> dict:
+    """Создать артефакт задачи: тип + содержимое (текст или путь к файлу
+    в inbox/). Считает sha256, ведёт версии по имени. Права access:
+    agents (видят все исполнители) | owner (только владелец)."""
+    if atype not in ARTIFACT_TYPES:
+        raise ValueError("неизвестный тип артефакта: %r (разрешены: %s)"
+                         % (atype, ", ".join(ARTIFACT_TYPES)))
+    if access not in ARTIFACT_ACCESS:
+        raise ValueError("недопустимые права: %r (разрешены: %s)"
+                         % (access, ", ".join(ARTIFACT_ACCESS)))
+    if not read_task(task_id):
+        raise KeyError(task_id)
+    content: bytes = b""
+    src_path: str | None = None
+    if file_path:
+        fp = Path(file_path)
+        if not fp.is_absolute():
+            fp = config.INBOX / fp.name
+        if not fp.is_file():
+            raise ValueError("файл не найден: %s" % file_path)
+        content = fp.read_bytes()
+        src_path = str(fp)
+        name = name or fp.name
+    elif text is not None:
+        content = str(text).encode("utf-8")
+    else:
+        raise ValueError("нужно text или file_path")
+    name = (name or ("artifact-%s" % atype)).strip() or "artifact"
+    with _WRITE_LOCK:
+        arts = _load_artifacts(task_id)
+        version = 1 + max([int(a.get("version") or 0) for a in arts
+                           if a.get("name") == name] or [0])
+        aid = "a-%d" % (len(arts) + 1)
+        art = {
+            "id": aid,
+            "task_id": task_id,
+            "type": atype,
+            "name": name,
+            "version": version,
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "size": len(content),
+            "access": access,
+            "created_by": created_by,
+            "created_at": now_iso(),
+            "path": src_path,
+        }
+        if file_path is None:
+            adir = _artifacts_index_path(task_id)
+            adir.mkdir(parents=True, exist_ok=True)
+            ap = adir / (aid + ".txt")
+            ap.write_text(str(text), encoding="utf-8")
+            art["path"] = str(ap)
+        arts.append(art)
+        _save_artifacts(task_id, arts)
+    return art
+
+
+def list_artifacts(task_id: str, include_owner: bool = True) -> list:
+    """Артефакты задачи; include_owner=False скрывает owner-only (для
+    агентов без прав владельца)."""
+    arts = _load_artifacts(task_id)
+    if include_owner:
+        return arts
+    return [a for a in arts if a.get("access") != "owner"]
+
+
+def read_artifact(task_id: str, artifact_id: str) -> dict | None:
+    """Артефакт с содержимым (для текстовых типов — поле text)."""
+    for a in _load_artifacts(task_id):
+        if a.get("id") == artifact_id:
+            out = dict(a)
+            p = a.get("path")
+            if p and a.get("type") in ("text", "json", "log"):
+                try:
+                    out["text"] = Path(p).read_text(encoding="utf-8")
+                except OSError:
+                    pass
+            return out
+    return None

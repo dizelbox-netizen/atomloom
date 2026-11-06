@@ -349,61 +349,151 @@ const STRESS = "\u0301";
 // Словарь ударений: частые слова отчётов с фиксированным ударением.
 // Краткие причастия ж.р. — самый частый источник ошибок синтеза
 // («со́здана» вместо «создана́», «обновлена́» вместо «обно́влена»).
+// Словарь ударений (Зализняк, ассет ниже) — основной источник: он покрывает
+// знаменательные слова («создана», «каталог», «договор», «красивее», …) и все
+// их частотные формы. Ручные правила — ТОЛЬКО слова, отсутствующие в ассете,
+// и омонимы, исключённые из него. Дублирующие правила удалены (T478 v2):
+// два из них ставили ударение заведомо неверно («обновлена» → «обно́влена»,
+// «загружена» → «загру́жена») и перекрывали правильные записи словаря.
 const STRESS_RULES: Rule[] = [
-  // ударение на конце (глаголы на -ить / -нять / -сти)
-  [wordRe("создана"), "создана" + STRESS],
-  [wordRe("начата"), "начата" + STRESS],
-  [wordRe("занята"), "занята" + STRESS],
-  [wordRe("взята"), "взята" + STRESS],
-  [wordRe("принята"), "принята" + STRESS],
-  [wordRe("получена"), "получена" + STRESS],
-  [wordRe("решена"), "решена" + STRESS],
-  [wordRe("завершена"), "завершена" + STRESS],
-  [wordRe("включена"), "включена" + STRESS],
-  [wordRe("подключена"), "подключена" + STRESS],
-  [wordRe("устранена"), "устранена" + STRESS],
-  [wordRe("отменена"), "отменена" + STRESS],
-  [wordRe("изменена"), "изменена" + STRESS],
-  [wordRe("собрана"), "собрана" + STRESS],
-  [wordRe("разобрана"), "разобрана" + STRESS],
-  [wordRe("распределена"), "распределена" + STRESS],
-  [wordRe("определена"), "определена" + STRESS],
-  [wordRe("переведена"), "переведена" + STRESS],
-  [wordRe("проведена"), "проведена" + STRESS],
-  [wordRe("введена"), "введена" + STRESS],
-  // ударение на основе
-  [wordRe("обновлена"), "обно" + STRESS + "влена"],
-  [wordRe("проверена"), "прове" + STRESS + "рена"],
-  [wordRe("загружена"), "загру" + STRESS + "жена"],
-  [wordRe("отправлена"), "отпра" + STRESS + "влена"],
-  [wordRe("указана"), "ука" + STRESS + "зана"],
-  [wordRe("открыта"), "откры" + STRESS + "та"],
-  [wordRe("закрыта"), "закры" + STRESS + "та"],
-  [wordRe("сделана"), "сде" + STRESS + "лана"],
-  [wordRe("выполнена"), "вы" + STRESS + "полнена"],
-  [wordRe("выбрана"), "вы" + STRESS + "брана"],
-  [wordRe("запущена"), "запу" + STRESS + "щена"],
-  [wordRe("использована"), "испо" + STRESS + "льзована"],
-  // глаголы на -ировать с ударением на -и́- (как «классифици́ровать»)
-  [wordRe("унифицирована"), "унифици" + STRESS + "рована"],
-  [wordRe("сгенерирована"), "сгенери" + STRESS + "рована"],
-  [wordRe("синхронизирована"), "синхронизи" + STRESS + "рована"],
-  [wordRe("модифицирована"), "модифици" + STRESS + "рована"],
-  [wordRe("классифицирована"), "классифици" + STRESS + "рована"],
-  // частые слова с фиксированным ударением
-  [wordRe("каталог[\\p{L}\\p{N}]*"), reword("каталог", "ката" + STRESS + "лог")],
-  [wordRe("договор[\\p{L}\\p{N}]*"), reword("договор", "догово" + STRESS + "р")],
-  [wordRe("звонит"), "звони" + STRESS],
-  [wordRe("звонят"), "звоня" + STRESS],
-  [wordRe("красивее"), "краси" + STRESS + "вее"],
-  [wordRe("одновременно"), "одновреме" + STRESS + "нно"],
-  [/средств/giu, reword("средств", "сре" + STRESS + "дств")],
-  [wordRe("время"), "вре" + STRESS + "мя"],
+  // краткие формы ж.р. вне частотного списка — ударение на конец.
+  // "\u0301?" в шаблоне съедает метку, пришедшую прямо в тексте отчёта, —
+  // иначе после замены оставалась и своя, и авторская метка («занята́́»)
+  [wordRe("занята\\u0301?"), "занята" + STRESS],
+  [wordRe("принята\\u0301?"), "принята" + STRESS],
+  [wordRe("отменена\\u0301?"), "отменена" + STRESS],
+  [wordRe("изменена\\u0301?"), "изменена" + STRESS],
+  // омонимы, исключённые из ассета
   [wordRe("времени"), "вре" + STRESS + "мени"],
-  [wordRe("временем"), "вре" + STRESS + "менем"],
-  [wordRe("алфавит[\\p{L}\\p{N}]*"), reword("алфавит", "алфави" + STRESS + "т")],
-  [/завис/giu, reword("завис", "зави" + STRESS + "с")],
 ];
+
+// --- Словарь ударений (T478) ----------------------------------------------
+
+// Ручных правил выше мало: на словах вне словаря edge-tts сам угадывает
+// ударение и часто ошибается («сОздана», «зАгружена»). Дополняем их полным
+// словарём ударенных форм: ударная гласная хранится в верхнем регистре
+// («сОздана», «каталОг»). Словарь собран из акцентного словаря Зализняка
+// (пакет udar, генерация ударенных словоформ) по частотному списку OpenSubtitles
+// (топ-300k форм), двусмысленные формы (замок, времени) исключены — их берут
+// на себя ручные правила. Загружается лениво с /stress-ru.txt (~3,8 МБ, локально),
+// живёт в памяти; пока не загружен — работают только ручные правила.
+const STRESS_DICT_VOWELS = "аеёиоуыэюя";
+const stressDict = new Map<string, number>();
+let stressDictLoad: Promise<void> | null = null;
+
+/** Лениво загружает словарь ударений (идемпотентно; ошибки глушатся). */
+export function loadStressDictionary(url = "/stress-ru.txt"): Promise<void> {
+  if (stressDictLoad) return stressDictLoad;
+  stressDictLoad = fetch(url)
+    .then((res) => (res.ok ? res.text() : ""))
+    .then((text) => {
+      for (const line of text.split("\n")) {
+        const word = line.trim();
+        if (!word) continue;
+        // ключ — в нижнем регистре, но сканируем оригинал: ударная гласная
+        // в нём помечена верхним регистром
+        const key = word.toLowerCase();
+        let v = 0;
+        for (const ch of word) {
+          if (!STRESS_DICT_VOWELS.includes(ch.toLowerCase())) continue;
+          if (ch !== ch.toLowerCase()) {
+            stressDict.set(key, v);
+            break;
+          }
+          v += 1;
+        }
+      }
+    })
+    .catch(() => {
+      /* словарь недоступен — остаются только ручные правила ударений */
+    });
+  return stressDictLoad;
+}
+
+/** Размер загруженного словаря (для тестов и диагностики). */
+export function stressDictionarySize(): number {
+  return stressDict.size;
+}
+
+/** Морфология -ирован-/-ировани-: ударение на «и» перед -ров- (регулярно для всего ряда). */
+const STRESS_IRVAN_RE = /(\p{L}*и)рова(?=(нн|ни|н))/giu;
+
+/**
+ * Ставит ударение из словаря на слова без него (U+0301).
+ * T478 v2: не метим односложные слова (предлоги, союзы, частицы, «дом», «два»):
+ * их ударение тривиально, а принудительный акцент на служебном слове ломает
+ * естественную просодию фразы — именно это сделало озвучку хуже в v1.
+ * Аббревиатуры (СУБД, ОМС) читаются по буквам — меты им не нужны.
+ */
+/**
+ * Приводит УЖЕ размеченные слова (метка U+0301 пришла прямо в тексте —
+ * отчёты цитируют варианты ударений: «о́бновлена», «обновлена́») к норме
+ * (T478 v4). Без этого: метка после последней гласной остаётся вне
+ * match/[а-яё]+/ и словарь ставит ВТОРУЮ («обновлена́́»), а слово с меткой
+ * внутри режется на куски и метится по кускам («загру́жена» → «загру́
+ * жена́»). Здесь: сдвоенные метки схлопываются, позиция сверяется со
+ * словарём («о́бновлена» → «обновлена́»), метки односложных слов снимаются
+ * (политика v2 — акцент на служебном слове ломает просодию).
+ */
+function normalizeExistingStress(text: string): string {
+  return text.replace(/[а-яё]+(?:\u0301+[а-яё]+)*\u0301*/giu, (word) => {
+    if (!word.includes("\u0301")) return word;
+    const stripped = word.replace(/\u0301+/g, "");
+    const lower = stripped.toLowerCase();
+    let total = 0;
+    for (const ch of lower) {
+      if (STRESS_DICT_VOWELS.includes(ch)) total += 1;
+    }
+    // односложные («на́», «что́», «при́») — без метки, как и в v2
+    if (total < 2) return stripped;
+    // «ё» всегда ударна — метка не нужна
+    if (lower.includes("ё")) return stripped;
+    const pos = stressDict.get(lower);
+    // слова нет в словаре: позицию автора не трогаем, но порядок наводим
+    if (pos === undefined) return word.replace(/\u0301+/g, "\u0301");
+    let v = 0;
+    let out = "";
+    for (const ch of stripped) {
+      out += ch;
+      if (STRESS_DICT_VOWELS.includes(ch.toLowerCase())) {
+        if (v === pos) out += "\u0301";
+        v += 1;
+      }
+    }
+    return out;
+  });
+}
+
+function applyStressDictionary(text: string): string {
+  if (!stressDict.size) return text;
+  // токен включает метки: слово «обновлена́» — ОДИН токен с меткой после
+  // последней гласной, иначе метка остаётся вне match и словарь удваивает её
+  return text.replace(/[а-яё]+(?:\u0301+[а-яё]+)*\u0301?/giu, (word) => {
+    // уже размечено — позицию привёл normalizeExistingStress
+    if (word.includes("\u0301")) return word;
+    // «ё» всегда ударна — edge-tts читает её правильно и без метки
+    if (word.toLowerCase().includes("ё")) return word;
+    // аббревиатуры из заглавных не метим
+    if (/^[А-ЯЁ]+$/.test(word)) return word;
+    let total = 0;
+    for (const ch of word) {
+      if (STRESS_DICT_VOWELS.includes(ch.toLowerCase())) total += 1;
+    }
+    if (total < 2) return word;
+    const pos = stressDict.get(word.toLowerCase());
+    if (pos === undefined) return word;
+    let v = 0;
+    let out = "";
+    for (const ch of word) {
+      out += ch;
+      if (STRESS_DICT_VOWELS.includes(ch.toLowerCase())) {
+        if (v === pos) out += "\u0301";
+        v += 1;
+      }
+    }
+    return out;
+  });
+}
 
 // --- Главная функция ------------------------------------------------------
 
@@ -438,7 +528,15 @@ export function normalizeRussianSpeech(raw: string, opts: NormalizeOptions = {})
   for (const [re, to] of SYMBOL_RULES) out = out.replace(re, to);
   out = out.replace(NOISE_RE, " ").replace(VARIATION_RE, "");
   out = applyRules(out, YO_RULES);
-  if (opts.stress) out = applyRules(out, STRESS_RULES);
+  if (opts.stress) {
+    // T478 v4: сначала нормализуем метки, пришедшие прямо в тексте
+    // (отчёты цитируют «о́бновлена»/«обновлена́́») — иначе неверные и
+    // сдвоенные метки уходят в синтез как есть
+    out = normalizeExistingStress(out);
+    out = out.replace(STRESS_IRVAN_RE, (_m, pre: string) => `${pre}\u0301рова`);
+    out = applyRules(out, STRESS_RULES);
+    out = applyStressDictionary(out);
+  }
   out = out.replace(/\s+/g, " ").replace(/\s+([.,;:!?])/g, "$1").trim();
   return restoreSpans(out, spans);
 }
