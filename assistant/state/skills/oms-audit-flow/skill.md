@@ -1,7 +1,7 @@
 ---
 name: oms-audit-flow
 title: "OMS Audit -> задачи внедрения (поток групп доработок)"
-enabled: False
+enabled: True
 run_mode: manual
 inputs: [{"name": "audit_report", "type": "string", "default": "docs/audit/2026-11-03-postingsplit.md", "description": "Путь к отчёту аудита от корня репозитория сервиса"}, {"name": "service_repo", "type": "string", "default": "/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/service/core", "description": "Абсолютный путь к репозиторию редактируемого сервиса"}, {"name": "functionality", "type": "string", "default": "postingsplit", "description": "Имя функциональности для журнала решений"}]
 success_criteria: ["Каждая одобренная группа доработок — отдельная задача Jira с полями по шаблону", "Для каждой задачи — ветка от develop с именем, равным ключу задачи, и отдельный MR", "По каждому пункту — план (codex) -> апрув владельца -> реализация (codex) -> критическое ИИ-ревью (claude) -> саммери (claude)", "Результаты зафиксированы в журнале решений docs/audit/decisions/<functionality>.yaml"]
