@@ -63,13 +63,20 @@ func TestProactiveContourPullbackBranch(t *testing.T) {
 	// разворотная ветка prevVWAP срабатывает у цены 100.3.
 	ctrl := proactTestController(t, proactDay, []float64{100.0, 101.2, 101.4, 100.8, 100.4, 100.3})
 	cfg := EngineConfig{MaxShare: 0.2, Proactive: ctrl, ProactBranches: map[string]string{}}
-	acts := decide(cfg, proactTestQuote(100.3, proactDay), map[string]int{}, 10000, 10000,
-		constLot(""), nil, proactDay, nil, nil, 0, nil, nil, nil)
+	var checks []cyclePlanCheck
+	deps := productionDecisionDependencies(cfg)
+	deps.PlanCheck = func(check cyclePlanCheck) { checks = append(checks, check) }
+	acts := decideWithDependencies(cfg, proactTestQuote(100.3, proactDay), map[string]int{}, 10000, 10000,
+		constLot(""), nil, proactDay, nil, nil, 0, nil, nil, deps)
 	if len(acts) != 1 || !acts[0].IsBuy || acts[0].ProactMul <= 0 || acts[0].ProactMul > 1 {
 		t.Fatalf("вход через ветку должен пройти с множителем (0,1], получили %+v", acts)
 	}
 	if acts[0].ProactBranch == "" || !strings.Contains(acts[0].ProactBranch, "pullbackLevel") {
 		t.Fatalf("ожидалась разворотная ветка, получили %q", acts[0].ProactBranch)
+	}
+	if len(checks) != 1 || !checks[0].Allowed || checks[0].Branch != acts[0].ProactBranch ||
+		checks[0].BranchKind != "pullbackLevel" || checks[0].Multiplier != acts[0].ProactMul {
+		t.Fatalf("report differs from the branch on the action: %+v", checks)
 	}
 }
 
@@ -138,6 +145,11 @@ func TestProactiveBranchExitFlat(t *testing.T) {
 		MaxShare: 0.2, Proactive: ctrl, ProactBranches: map[string]string{"SBER": brID},
 		StepMins: 5,
 	}
+	pin, err := proactive.SealEntryExit(ctrl.BranchByID("SBER", brID), proactDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ProactExits = map[string]*proactive.EntryExit{"SBER": pin}
 	q := mkQuote("SBER", 99.8, 0, 0, strategy.Hold)
 	q.Regime = "тренд"
 	q.RVOL = 1.5
@@ -168,10 +180,10 @@ func TestProactiveMCGateLive(t *testing.T) {
 	base := time.Date(2026, 10, 13, 10, 0, 0, 0, risk.MSK)
 	p := 100.0
 	for i := 0; i < 300; i++ {
-		declining = append(declining, moex.Candle{Begin: base.Add(time.Duration(i) * 5 * time.Minute), Close: p, Volume: 1000})
+		declining = append(declining, moex.Candle{Begin: base.Add(time.Duration(i) * 5 * time.Minute), Open: p, High: p, Low: p, Close: p, Volume: 1000})
 		p *= 0.999
 	}
-	rej, sc, _ := proactiveMC(&cfg, declining, 100, nil, 0.01, true, 7)
+	rej, sc, _ := proactiveMC(&cfg, declining, 100, nil, 0.01, true, 7, proactive.MCObservation{Ticker: "SBER", AsOf: base.Add(300 * 5 * time.Minute), ObservedAt: base.Add(300 * 5 * time.Minute), IntervalMinutes: 5})
 	if !rej {
 		t.Fatalf("лонг против направленного падения должен отклоняться MC-гейтом (P=%.2f)", sc)
 	}
@@ -181,9 +193,9 @@ func TestProactiveMCGateLive(t *testing.T) {
 		if i%2 == 0 {
 			c = 100.1
 		}
-		flat = append(flat, moex.Candle{Begin: base.Add(time.Duration(i) * 5 * time.Minute), Close: c, Volume: 1000})
+		flat = append(flat, moex.Candle{Begin: base.Add(time.Duration(i) * 5 * time.Minute), Open: c, High: c, Low: c, Close: c, Volume: 1000})
 	}
-	rej, sc, _ = proactiveMC(&cfg, flat, 100, nil, 0.01, true, 7)
+	rej, sc, _ = proactiveMC(&cfg, flat, 100, nil, 0.01, true, 7, proactive.MCObservation{Ticker: "SBER", AsOf: base.Add(300 * 5 * time.Minute), ObservedAt: base.Add(300 * 5 * time.Minute), IntervalMinutes: 5})
 	if rej || sc > 1 {
 		t.Fatalf("на плоском рынке MC-гейт не должен отклонять (rej=%v, scale=%.2f)", rej, sc)
 	}
@@ -201,14 +213,12 @@ func TestProactiveEntryMulApplied(t *testing.T) {
 	}
 }
 
-// TestProactiveBranchPendingStamp — ветка от размещённой заявки пришивается к
-// позиции на первом филле и снимается при закрытии.
-func TestProactiveBranchPendingStamp(t *testing.T) {
+// Order attribution is applied on the first fill and cleared on close.
+func TestProactiveBranchOrderStamp(t *testing.T) {
 	cfg := EngineConfig{ProactBranches: map[string]string{}}
 	e := NewEngine(cfg, &fakeBroker{}, broker.NewJournal(""), risk.New(risk.Config{}), execution.CostModel{}, true)
-	e.proactBranchPending = map[string]string{"SBER": "SBER|pullbackLevel|prevVWAP|100"}
-	e.proactMulPending = map[string]float64{"SBER": 0.75}
-	e.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now(), false)
+	order := &orderFillEvidence{OrderID: "test", Ticker: "SBER", Buy: true, RequestedShares: 10, CumulativeShares: 10, CumulativeNotional: 1000, CumulativeCommission: 1, ProactBranch: "SBER|pullbackLevel|prevVWAP|100", ProactMul: .75}
+	e.applyFillRecordedSerial("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now(), false, "broker", order)
 	if e.ledger["SBER"].proactBranch != "SBER|pullbackLevel|prevVWAP|100" || e.ledger["SBER"].proactMul != 0.75 {
 		t.Fatalf("ветка должна пришиться к позиции: %+v", e.ledger["SBER"])
 	}

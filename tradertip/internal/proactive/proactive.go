@@ -9,6 +9,7 @@
 package proactive
 
 import (
+	"slices"
 	"time"
 )
 
@@ -94,10 +95,25 @@ type Cfg struct {
 	RegistryPath       string `json:"registry_path"`
 }
 
+// Clone detaches the only reference-valued parameter. Runtime plans, budgets
+// and registry state belong to Controller and are not configuration fields.
+func (c Cfg) Clone() Cfg {
+	c.Forbidden = slices.Clone(c.Forbidden)
+	return c
+}
+
 // ForbiddenWin — запрещённое окно входов (B1): аукцион/первый всплеск/обед/закрытие.
 type ForbiddenWin struct {
 	From, To int    // минуты от 10:00 МСК
 	Reason   string `json:",omitempty"`
+}
+
+func defaultForbiddenWindows(reviewedSchedule bool) []ForbiddenWin {
+	windows := []ForbiddenWin{{From: 0, To: 15, Reason: "первый установочный всплеск"}}
+	if !reviewedSchedule {
+		windows = append(windows, ForbiddenWin{From: 235, To: 250, Reason: "дневной аукцион/обед"})
+	}
+	return append(windows, ForbiddenWin{From: 500, To: 530, Reason: "предзакрытие"})
 }
 
 // DefaultCfg — встроенные дефолты (перед применением грузится из
@@ -131,11 +147,8 @@ func DefaultCfg() Cfg {
 		NarrowLossPct:   0.005,
 		NarrowSizeMul:   0.5,
 		NarrowTopN:      5,
-		Forbidden: []ForbiddenWin{
-			{From: 0, To: 15, Reason: "первый установочный всплеск"},
-			{From: 235, To: 250, Reason: "дневной аукцион/обед"},
-			{From: 500, To: 530, Reason: "предзакрытие"},
-		},
+
+		Forbidden:          defaultForbiddenWindows(false),
 		BranchIdleSessions: 5,
 		RegistryPath:       "data/proactive/branches.jsonl",
 	}
@@ -196,12 +209,13 @@ type DayAgg struct {
 
 // PlanDay — план одной сессии по одной бумаге (B1+B2).
 type PlanDay struct {
-	Date     string
-	Ticker   string
-	Mode     string // обычный | суженный
-	Priority float64
-	Levels   []Level
-	Branches []*Branch
+	PreviousDate string `json:"previousDate,omitempty"`
+	Date         string
+	Ticker       string
+	Mode         string // обычный | суженный
+	Priority     float64
+	Levels       []Level
+	Branches     []*Branch
 	DayAgg
 }
 

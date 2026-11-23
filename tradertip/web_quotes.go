@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 	"tradertip/internal/broker"
+	"tradertip/internal/intraday"
+	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
@@ -26,10 +29,42 @@ func (d *dashboard) refreshLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case quotes := <-d.sandboxCycleQuotes:
+			d.refreshFromSandboxCycle(quotes)
 		case <-t.C:
 			d.refreshOnce(ctx)
 		}
 	}
+}
+
+// The engine sends only completed cycle observations. Keep the last pending
+// snapshot without making the next cycle wait for publication or disk writes.
+func (d *dashboard) enqueueSandboxCycleQuotes(quotes []Quote) {
+	quotes = publishedQuotes(quotes, time.Now())
+	select {
+	case <-d.sandboxCycleQuotes:
+	default:
+	}
+	select {
+	case d.sandboxCycleQuotes <- quotes:
+	default:
+	}
+}
+
+func (d *dashboard) refreshFromSandboxCycle(quotes []Quote) {
+	prices := make(map[string]marketMapPrice, len(quotes))
+	now := time.Now()
+	for _, q := range quotes {
+		if sourceQuotePriceIssue(q, now, true) == "" && decisionValidHash(q.EntryMarket.VolumeReceiptID) {
+			market := q.EntryMarket
+			closeAt := market.BarBegin.Add(time.Duration(market.IntervalMinutes) * time.Minute)
+			if !closeAt.After(market.ObservedAt) {
+				prices[q.Ticker] = marketMapPrice{Price: q.Price, BarBegin: market.BarBegin, ClosedAt: &closeAt}
+			}
+		}
+	}
+	sanitizePriceQuotes(quotes, now, true)
+	d.storeDashboardQuotes(quotes, prices)
 }
 
 func (d *dashboard) refreshOnce(ctx context.Context) {
@@ -37,27 +72,45 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	// локальный профиль перед расчетом бюджетов, иначе рекомендации используют
 	// устаревший портфель до следующего рестарта.
 	if d.pf != nil && d.liveBroker() {
-		if err := syncPortfolioFromBroker(d.pf, d.br); err != nil {
+		if err := syncPortfolioFromBrokerContext(ctx, d.pf, d.br); err != nil {
 			log.Printf("[web] синхронизация портфеля с брокером: %v", err)
 		}
 	}
+	if d.sandboxCycleQuotes != nil {
+		return // Positions still refresh on their own cadence.
+	}
 	quotes := make([]Quote, len(d.stocks))
+	mapPrices := make([]marketMapPrice, len(d.stocks))
 	var wg sync.WaitGroup
 	for i, s := range d.stocks {
 		wg.Add(1)
 		go func(i int, s Stock) {
 			defer wg.Done()
 			from := historyFrom(time.Now(), d.interval, d.history)
-			candles, err := d.client.Candles(ctx, s.Ticker, d.interval, from, time.Now())
+			observation, volumeReceiptID, err := readQuoteCandles(ctx, d.client, s.Ticker, d.interval, from, time.Now())
 			if err != nil {
-				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Error: err.Error()}
+				quotes[i] = Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Error: err.Error(), PriceDataIssue: candleReadPriceIssue(err)}
 				return
 			}
+			candles, receivedAt := observation.Candles, observation.ObservedAt
 			// Старший таймфрейм (MTF): дневные закрытия для фильтра направления новых входов.
+			marketData, priceIssue := entryMarketFromCandles(candles, d.interval, receivedAt)
+			if marketData != nil {
+				marketData.VolumeReceiptID = volumeReceiptID
+				mapPrices[i] = marketMapPrice{Price: candles[len(candles)-1].Close, BarBegin: marketData.BarBegin}
+			}
+			marketIssue := priceIssue
+			readDependency := func(tf int, from time.Time) ([]moex.Candle, error) {
+				obs, receiptID, err := readCandleObservation(ctx, d.client, s.Ticker, tf, from, time.Now())
+				if marketIssue == "" {
+					marketIssue = recordEntryMarketDependency(marketData, obs.Candles, tf, obs.ObservedAt, receiptID, err)
+				}
+				return obs.Candles, err
+			}
 			var htfCloses []float64
 			if d.htfBars > 0 && d.interval < 1440 {
-				if daily, derr := d.client.Candles(ctx, s.Ticker, 1440,
-					time.Now().AddDate(0, 0, -400), time.Now()); derr == nil {
+				daily, derr := readDependency(1440, time.Now().AddDate(0, 0, -400))
+				if derr == nil {
 					htfCloses = mtfDailyCloses(daily)
 				}
 			}
@@ -65,8 +118,8 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 			// nil в тестах/вебе без автоторговли — тогда фильтр не активен).
 			var h1Closes []float64
 			if d.eng != nil && d.eng.cfg.H1Bars > 0 && d.interval < 60 {
-				if h1, herr := d.client.Candles(ctx, s.Ticker, 60,
-					time.Now().AddDate(0, 0, -30), time.Now()); herr == nil {
+				h1, herr := readDependency(60, time.Now().AddDate(0, 0, -30))
+				if herr == nil {
 					h1Closes = hourlyCloses(h1)
 				}
 			}
@@ -74,25 +127,39 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 			if d.eng != nil {
 				h1Bars = d.eng.cfg.H1Bars
 			}
-			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, h1Bars, h1Closes, d.minStopPct, strategy.MTFCandles{})
+			quotes[i] = baseQuote(d.ind, s, candles, d.buyBuf, d.sellBuf, d.trendBars, d.htfBars, htfCloses, h1Bars, h1Closes, d.minStopPct, strategy.MTFCandles{},
+				intraday.VWAPContext{IntervalMinutes: d.interval, AsOf: receivedAt})
+			quotes[i].EntryMarket, quotes[i].EntryDataIssue, quotes[i].PriceDataIssue = marketData, marketIssue, priceIssue
 		}(i, s)
 	}
 	wg.Wait()
+	sanitizePriceQuotes(quotes, time.Now(), true)
 
 	// Применяем смещения самообучаемой модели сделок и новостного фона к котировкам
 	// (те же методы, что движок зовёт в Cycle), чтобы карточки дашборда показывали
 	// реальную оценку «Нейросеть сделок», а не фиксированный +0.00.
-	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	if d.eng != nil {
+		d.eng.stampAITradeInputs(quotes, time.Now(), false)
 		d.eng.applyModelToQuotes(quotes, time.Now())
 	} else {
-		applyDashboardModelToQuotes(quotes, time.Now(), d.modelAnalyzer(), shortOn)
+		applyDashboardModelToQuotes(quotes, time.Now(), d.modelAnalyzer(), false)
 	}
+	sanitizePriceQuotes(quotes, time.Now(), true)
+	prices := make(map[string]marketMapPrice, len(quotes))
+	for i, stock := range d.stocks {
+		if price := mapPrices[i]; price.Price > 0 {
+			prices[stock.Ticker] = price
+		}
+	}
+	d.storeDashboardQuotes(quotes, prices)
+}
 
+func (d *dashboard) storeDashboardQuotes(quotes []Quote, mapPrices map[string]marketMapPrice) {
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
 	// шорт-продажу) — см. finalize. Плечо берем из риск-движка: это один источник
 	// истины для маржи и размеров шортов.
 	leverage := d.engLeverage()
+	shortOn := d.eng != nil && d.eng.ShortEnabled()
 	maxShare := 0.0
 	shortMaxShare := 0.0
 	if d.eng != nil {
@@ -100,6 +167,10 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 		shortMaxShare = d.eng.RiskConfig().MaxShortShare
 	}
 	quotes, freeCapital := finalize(quotes, d.pf, shortOn, d.marketOpen(), d.inverseVol, leverage, maxShare)
+	if d.eng != nil && d.eng.cfg.VWAPFilter {
+		applyVWAPDisplayFilter(quotes)
+		quotes = allocateBuys(quotes, d.pf.GetDeposit(), freeCapital, d.inverseVol, maxShare)
+	}
 	// Для шортов действуют оба лимита: общий на бумагу и отдельный лимит номинала шорта.
 	shortShareLimit := maxShare
 	if shortMaxShare > 0 && (shortShareLimit <= 0 || shortMaxShare < shortShareLimit) {
@@ -113,6 +184,14 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 	d.mu.Lock()
 	d.quotes = quotes
 	d.freeCapital = freeCapital
+	if d.mapPrices == nil {
+		d.mapPrices = make(map[string]marketMapPrice, len(d.stocks))
+	}
+	for ticker, price := range mapPrices {
+		if !price.BarBegin.Before(d.mapPrices[ticker].BarBegin) {
+			d.mapPrices[ticker] = price
+		}
+	}
 	d.mu.Unlock()
 	d.publishQuotes() // real-time: обновление котировок/рекомендаций подписчикам
 	if d.snapPath != "" {
@@ -134,43 +213,78 @@ func (d *dashboard) engLeverage() float64 {
 
 func (d *dashboard) apiQuotesHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
-	// Сначала копируем под RLock, потом пишем ответ: даже при очень медленном
-	// клиенте handler не удерживает блокировку и не мешает циклу обновления данных.
-	d.mu.RLock()
-	quotes := append([]Quote(nil), d.quotes...)
-	d.mu.RUnlock()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if err := json.NewEncoder(w).Encode(quotes); err != nil {
+	if d.previewQuoteFeed != nil {
+		raw, err := d.previewQuoteFeed.load(r.Context())
+		if err != nil {
+			http.Error(w, "Публичные котировки недоступны.", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("X-TraderTip-Quote-Source", "moex-public-view")
+		_, _ = w.Write(raw)
+		return
+	}
+	if d.previewPublicMarket {
+		w.Header().Set("X-TraderTip-Quote-Source", "moex-public-view")
+	}
+	if d.sandboxCycleQuotes != nil {
+		w.Header().Set("X-TraderTip-Quote-Source", "sandbox-trading-cycle")
+	}
+	if err := json.NewEncoder(w).Encode(d.publishedQuoteSnapshot()); err != nil {
 		log.Printf("[web] /api/quotes: %v", err)
 	}
 }
 
+func (d *dashboard) publishedQuoteSnapshot() []publishedQuote {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	quotes := quoteTransport(publishedQuotes(d.quotes, time.Now()))
+	for i := range quotes {
+		if price, ok := d.mapPrices[quotes[i].Ticker]; ok {
+			quotes[i].LastMapPrice = &price
+		}
+	}
+	return quotes
+}
+
 type portfolioResp struct {
-	Deposit     float64    `json:"deposit"`
-	FreeCapital float64    `json:"freeCapital"`
-	Reserved    float64    `json:"reserved,omitempty"` // зарезервировано заявками на покупку «в работе»
-	Positions   []Position `json:"positions"`
-	Live        bool       `json:"live,omitempty"`    // данные реального счёта брокера
-	Sandbox     bool       `json:"sandbox,omitempty"` // песочница Т-Инвестиций (баланс можно пополнять SandboxPayIn)
-	Name        string     `json:"name,omitempty"`
+	PositionReferences map[string]positionReferenceView `json:"positionReferences,omitempty"`
+	RetrievedAt        time.Time                        `json:"retrievedAt"`
+	ValidUntil         time.Time                        `json:"validUntil"`
+	Valuation          string                           `json:"valuation"`
+	Deposit            float64                          `json:"deposit"`
+	FreeCapital        float64                          `json:"freeCapital"`
+	Reserved           float64                          `json:"reserved"` // зарезервировано заявками на покупку «в работе»
+	Positions          []Position                       `json:"positions"`
+	Live               bool                             `json:"live"`    // broker-backed account (including sandbox)
+	Sandbox            bool                             `json:"sandbox"` // explicit false distinguishes LIVE from missing state
+	Name               string                           `json:"name,omitempty"`
 	// Buyers — атрибуция входов по тикерам: кто и по какой стратегии купил
 	// (несколько входов — несколько записей). Источник — леджер движка.
 	Buyers map[string][]EntryBuyer `json:"buyers,omitempty"`
 }
 
 func (d *dashboard) liveBroker() bool {
-	_, ok := d.br.(*broker.Tinkoff)
-	return ok
+	tb, ok := d.br.(*broker.Tinkoff)
+	return ok && tb != nil
 }
 
 // marketOpen — можно ли сейчас входить по рекомендациям. При --intraday=false
 // (рыночное гейтирование выключено) всегда true — заявки по рекомендациям создаются
-// и вне торговых часов МСК 10:00–22:45; иначе — фактическое состояние биржи.
+// и вне торговых часов МСК 10:00–22:45. При включённой проверке берём часы
+// движка. Биржевые фазы и остановки инструмента проверяются отдельно.
 func (d *dashboard) marketOpen() bool {
+	return d.marketOpenAt(time.Now())
+}
+
+func (d *dashboard) marketOpenAt(at time.Time) bool {
 	if !d.marketGate {
 		return true
 	}
-	return risk.MarketOpen(time.Now())
+	if d.eng != nil {
+		return d.eng.tradingMarketOpen(at)
+	}
+	return risk.MarketOpen(at)
 }
 
 func toMainPositions(bps []broker.Position) []Position {
@@ -190,28 +304,15 @@ func holdingsMarketValue(ps []broker.Position, price map[string]float64) float64
 }
 
 func syncPortfolioFromBroker(pf *Portfolio, br broker.Broker) error {
-	ps, err := br.Positions()
+	return syncPortfolioFromBrokerContext(context.Background(), pf, br)
+}
+
+func syncPortfolioFromBrokerContext(ctx context.Context, pf *Portfolio, br broker.Broker) error {
+	snapshot, err := broker.ReadAccountSnapshotContext(ctx, br)
 	if err != nil {
-		return fmt.Errorf("чтение позиций брокера: %w", err)
+		return err
 	}
-	bal, err := br.Balance()
-	if err != nil {
-		return fmt.Errorf("чтение баланса брокера: %w", err)
-	}
-	// Portfolio.Deposit — общий капитал, а не свободные деньги. Лонги добавляем
-	// по средней цене. У шортов вычитаем номинал займа: брокерский cash часто
-	// включает proceeds от короткой продажи. Если нет — оценка станет консервативной,
-	// что безопаснее завышения доступного риска.
-	equity := bal
-	for _, p := range ps {
-		switch {
-		case p.Qty > 0:
-			equity += float64(p.Qty) * p.AvgPrice
-		case p.Qty < 0:
-			equity -= float64(-p.Qty) * p.AvgPrice
-		}
-	}
-	return pf.Sync(toMainPositions(ps), equity)
+	return pf.Sync(toMainPositions(snapshot.Positions), snapshot.Equity)
 }
 
 // positionMarketValue — рыночная стоимость позиций счёта по текущим котировкам
@@ -220,7 +321,7 @@ func (d *dashboard) positionMarketValue(ps []broker.Position) float64 {
 	d.mu.RLock()
 	prices := make(map[string]float64, len(d.quotes))
 	for _, q := range d.quotes {
-		if q.Price > 0 {
+		if sourceQuotePriceIssue(q, time.Now(), d.liveBroker()) == "" {
 			prices[q.Ticker] = q.Price
 		}
 	}
@@ -230,82 +331,105 @@ func (d *dashboard) positionMarketValue(ps []broker.Position) float64 {
 
 func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	resp := portfolioResp{}
-	// Атрибуция входов (кто и по какой стратегии купил) — из леджера движка,
-	// один снапшот на оба пути ответа (live и бумажный портфель).
-	var buyers map[string][]EntryBuyer
-	if d.eng != nil {
-		buyers = d.eng.EntryBuyersAll()
-	}
-	resp.Buyers = buyers
-	// Реальная торговля: баланс и позиции берём из API брокерского счёта.
-	if d.liveBroker() {
-		resp.Live = true
-		resp.Name = d.br.Name()
-		if tb, ok := d.br.(*broker.Tinkoff); ok && !tb.Live() {
-			resp.Sandbox = true
-		}
-		deposit := 0.0
-		longCost := 0.0
-		shortNotional := 0.0
-		if bal, err := d.br.Balance(); err == nil {
-			deposit = bal
-		}
-		if ps, err := d.br.Positions(); err == nil {
-			resp.Positions = toMainPositions(ps)
-			// Депозит = cash + лонги по цене покупки − номинал шортов. Cash часто
-			// уже содержит proceeds короткой продажи, поэтому его нельзя добавлять
-			// второй раз. Цена покупки используется, чтобы недоступная котировка
-			// не занижала оценку вложенного капитала.
-			for _, p := range ps {
-				switch {
-				case p.Qty > 0:
-					cost := float64(p.Qty) * p.AvgPrice
-					longCost += cost
-					deposit += cost
-				case p.Qty < 0:
-					liability := float64(-p.Qty) * p.AvgPrice
-					shortNotional += liability
-					deposit -= liability
-				}
-			}
-		}
-		reserved := 0.0
-		shortMargin := shortNotional / d.engLeverage()
-		if d.eng != nil {
-			reserved = d.eng.Reserved()
-		}
-		resp.Deposit = deposit
-		resp.Reserved = reserved + shortMargin
-		free := deposit - longCost - reserved - shortMargin
-		if free < 0 {
-			free = 0
-		}
-		resp.FreeCapital = free
-		_ = json.NewEncoder(w).Encode(resp)
+	noStore(w)
+	resp, err := d.portfolioResponseContext(r.Context())
+	if err != nil {
+		writeAccountUnavailable(w)
 		return
 	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// REST and SSE share the same verified account valuation and cash calculation.
+// No fallback to persisted portfolio/freeCapital is permitted after a failure.
+func (d *dashboard) portfolioResponse() (portfolioResp, error) {
+	return d.portfolioResponseContext(context.Background())
+}
+
+func (d *dashboard) portfolioResponseContext(ctx context.Context) (portfolioResp, error) {
+	if _, ok := d.br.(broker.AccountSnapshotter); !ok {
+		return portfolioResp{}, fmt.Errorf("broker disconnected")
+	}
+	var basis map[string]positionBasis
+	if d.eng != nil {
+		basis = d.eng.positionPublicationBasis()
+	}
+	snapshot, err := broker.ReadAccountSnapshotContext(ctx, d.br)
+	if err != nil {
+		return portfolioResp{}, err
+	}
+	resp := portfolioResp{Deposit: snapshot.Equity, Positions: toMainPositions(snapshot.Positions), Live: true,
+		ValidUntil: snapshot.RetrievedAt.Add(broker.AccountSnapshotTTL),
+		Name:       d.br.Name(), RetrievedAt: snapshot.RetrievedAt, Valuation: snapshot.Valuation}
+	if tb, ok := d.br.(*broker.Tinkoff); ok {
+		resp.Sandbox = !tb.Live()
+	}
+	reserved := 0.0
+	if d.eng != nil {
+		resp.PositionReferences = d.eng.publishPositionReferences(snapshot, basis, time.Now())
+		resp.Buyers = d.eng.EntryBuyersAll()
+		reserved = d.eng.Reserved()
+	}
+	shortNotional, shortMargin := broker.ShortCollateral(snapshot.Positions, d.accountPrices(), d.engLeverage())
+	resp.FreeCapital = snapshot.Spendable(reserved, shortNotional, shortMargin)
+	resp.Reserved = math.Max(snapshot.BlockedCash, reserved) + shortMargin
+	if reserved < 0 || math.IsNaN(resp.Reserved) || math.IsInf(resp.Reserved, 0) {
+		return portfolioResp{}, fmt.Errorf("invalid account reservation")
+	}
+	if err := snapshot.Validate(time.Now()); err != nil {
+		return portfolioResp{}, err
+	}
+	return resp, nil
+}
+
+func writeAccountUnavailable(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+	// Do not expose SDK/transport details or return partial financial fields.
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "Актуальное состояние счёта не подтверждено. Новые входы недоступны."})
+}
+
+func (d *dashboard) accountPrices() map[string]float64 {
 	d.mu.RLock()
-	fc := d.freeCapital
-	d.mu.RUnlock()
-	_ = json.NewEncoder(w).Encode(portfolioResp{
-		Deposit:     d.pf.GetDeposit(),
-		FreeCapital: fc,
-		Positions:   d.pf.Snapshot(),
-	})
+	defer d.mu.RUnlock()
+	prices := make(map[string]float64, len(d.quotes))
+	for _, q := range d.quotes {
+		if sourceQuotePriceIssue(q, time.Now(), d.liveBroker()) == "" {
+			prices[q.Ticker] = q.Price
+		}
+	}
+	return prices
 }
 
 // buildHistory загружает свечи по всем горизонтам параллельно и считает для
 // каждого сигнал, балл и компоненты индикаторов.
 func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
+	return d.buildHistoryWindow(ctx, ticker, time.Time{})
+}
+
+func (d *dashboard) buildHistoryWindow(ctx context.Context, ticker string, day time.Time) histResp {
 	resp := histResp{Ticker: ticker, Ranges: map[string]histSeries{}}
+	ranges := historyRanges
+	now := time.Now()
+	if !day.IsZero() {
+		resp.Day = day.Format(time.DateOnly)
+		// A selected-day chart only needs closed M5 prices. The all-ranges
+		// response remains available for the history popup and analytics.
+		ranges = ranges[:1]
+	}
+	source := d.historyClient()
+	if source == nil {
+		for _, rg := range ranges {
+			resp.Ranges[rg.Name] = histSeries{DataIssue: "history_source_unavailable", Signal: strategy.Hold}
+		}
+		return resp
+	}
 	type res struct {
 		name string
 		s    histSeries
 	}
-	ch := make(chan res, len(historyRanges))
+	ch := make(chan res, len(ranges))
 	var wg sync.WaitGroup
-	for _, rg := range historyRanges {
+	for _, rg := range ranges {
 		wg.Add(1)
 		go func(rg struct {
 			Name     string
@@ -313,30 +437,73 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 			Days     int
 		}) {
 			defer wg.Done()
-			from := time.Now().AddDate(0, 0, -rg.Days)
-			candles, err := d.historyClient().Candles(ctx, ticker, rg.Interval, from, time.Now())
-			s := histSeries{}
-			if err == nil {
-				cs := make([]strategy.Candle, len(candles))
-				for i, c := range candles {
-					cs[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
+			from, until := now.AddDate(0, 0, -rg.Days), now
+			if !day.IsZero() {
+				from = day
+				if end := day.AddDate(0, 0, 1); end.Before(until) {
+					until = end
+				}
+			}
+			var candles []moex.Candle
+			var err error
+			if until.After(from) {
+				// Source calendar dates are inclusive. Keep the next session out
+				// of the request when querying a finished day.
+				till := until
+				if !day.IsZero() {
+					till = until.Add(-time.Nanosecond)
+				}
+				candles, err = source.Candles(ctx, ticker, rg.Interval, from, till)
+			}
+			if err == nil && !day.IsZero() {
+				closed := make([]moex.Candle, 0, len(candles))
+				width := time.Duration(rg.Interval) * time.Minute
+				for _, candle := range candles {
+					if !candle.Begin.Before(from) && !candle.Begin.Add(width).After(until) {
+						closed = append(closed, candle)
+					}
+				}
+				candles = closed
+			}
+			s := histSeries{Signal: strategy.Hold}
+			switch {
+			case err != nil:
+				s.DataIssue = "history_source_unavailable"
+			case len(candles) == 0:
+				s.DataIssue = "history_no_bars"
+			default:
+				s.DataIssue = moex.ShareVolumeIssue(candles)
+				s.VolumeUnit = "shares"
+				if s.DataIssue != "" {
+					s.VolumeUnit = "unavailable"
 				}
 				// Единая точка вызова стратегии (свечной/legacy) для всплывающего графика.
-				s.Signal, _, s.Score = strategy.Evaluate(d.ind, cs)
-				if st, ok := d.ind.(*strategy.Set); ok {
-					s.Comps = st.ComponentsMap(cs)
-					s.Strats = st.Scores(cs)
-				} else if com, ok := d.ind.(*strategy.Composite); ok {
-					s.Comps = com.ComponentsMap(cs)
+				if s.DataIssue == "" && day.IsZero() {
+					cs := make([]strategy.Candle, len(candles))
+					for i, c := range candles {
+						cs[i] = strategy.Candle{High: c.High, Low: c.Low, Close: c.Close, Volume: float64(c.Volume)}
+					}
+					s.Signal, _, s.Score = strategy.Evaluate(d.ind, cs)
+					switch ind := d.ind.(type) {
+					case *strategy.Set:
+						s.Comps = ind.ComponentsMap(cs)
+						s.Strats = ind.Scores(cs)
+					case *strategy.Composite:
+						s.Comps = ind.ComponentsMap(cs)
+					}
 				}
 				for _, c := range candles {
-					s.Points = append(s.Points, histPoint{T: c.Begin.Unix(), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Vol: float64(c.Volume)})
+					volume := 0.
+					if s.DataIssue == "" {
+						volume = float64(c.Volume)
+					}
+					s.Points = append(s.Points, histPoint{T: c.Begin.Unix(), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Vol: volume})
 				}
 			}
 			// Отметки сделок ТОЛЬКО за сегодняшний день (по МСК), независимо от ширины
 			// окна выбранного горизонта: пользователь хочет видеть сделки, совершённые
 			// сегодня, а не всю историю. Нужно при подключённом хранилище сделок (--trade/--data).
-			if d.tr != nil {
+			if d.tr != nil && day.IsZero() {
 				if tr, terr := d.tr.Range(from, time.Now()); terr == nil {
 					s.Trades, s.NTrades = histMarkersForToday(tr, ticker)
 				}
@@ -349,11 +516,15 @@ func (d *dashboard) buildHistory(ctx context.Context, ticker string) histResp {
 	for r := range ch {
 		resp.Ranges[r.name] = r.s
 	}
+	if !day.IsZero() {
+		return resp
+	}
 	// Лучший горизонт для покупки — максимальный (бычий) балл.
 	best, bestScore := "", -2.0
-	for name, s := range resp.Ranges {
-		if s.Score > bestScore {
-			bestScore, best = s.Score, name
+	for _, rg := range ranges {
+		s := resp.Ranges[rg.Name]
+		if s.DataIssue == "" && len(s.Points) > 0 && s.Score > bestScore {
+			bestScore, best = s.Score, rg.Name
 		}
 	}
 	resp.Best = best
@@ -431,21 +602,86 @@ func histMarkersForTodayAt(tr []trades.Trade, ticker string, now time.Time) ([]h
 }
 
 func (d *dashboard) apiHistoryHandler(w http.ResponseWriter, r *http.Request) {
-	ticker := strings.ToUpper(r.URL.Query().Get("ticker"))
+	noStore(w)
+	ticker := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("ticker")))
 	if ticker == "" {
 		http.Error(w, "нужен параметр ?ticker=", http.StatusBadRequest)
 		return
 	}
-	d.histMu.Lock()
-	var e histEntry
-	if ent, ok := d.histCache[ticker]; ok && time.Since(ent.at) < time.Minute {
-		e = ent
-	} else {
-		e.at = time.Now()
-		e.resp = d.buildHistory(r.Context(), ticker)
-		d.histCache[ticker] = e
+	var day time.Time
+	key := ticker
+	if date := r.URL.Query().Get("day"); date != "" {
+		var err error
+		day, err = time.ParseInLocation(time.DateOnly, date, risk.MSK)
+		if err != nil || day.Format(time.DateOnly) != date || day.After(time.Now()) {
+			http.Error(w, "Нужна существующая дата в формате ГГГГ-ММ-ДД.", http.StatusBadRequest)
+			return
+		}
+		key = ticker + "|" + date
 	}
-	d.histMu.Unlock()
+	result, err := d.cachedHistory(r.Context(), key, ticker, day)
+	if err != nil {
+		http.Error(w, "Запрос истории завершён по таймауту.", http.StatusRequestTimeout)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(e.resp)
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+func (d *dashboard) cachedHistory(ctx context.Context, key, ticker string, day time.Time) (histResp, error) {
+	for ctx.Err() == nil {
+		d.histMu.Lock()
+		if entry, ok := d.histCache[key]; ok && time.Since(entry.at) < time.Minute {
+			d.histMu.Unlock()
+			return entry.resp, nil
+		}
+		if pending := d.histPending[key]; pending != nil {
+			d.histMu.Unlock()
+			select {
+			case <-ctx.Done():
+			case <-pending:
+			}
+			continue
+		}
+		if d.histPending == nil {
+			d.histPending = make(map[string]chan struct{})
+		}
+		pending := make(chan struct{})
+		d.histPending[key] = pending
+		d.histMu.Unlock()
+
+		result := d.buildHistoryWindow(ctx, ticker, day)
+		d.histMu.Lock()
+		if ctx.Err() == nil {
+			for _, series := range result.Ranges {
+				if len(series.Points) > 0 {
+					d.cacheHistoryLocked(key, result, time.Now())
+					break
+				}
+			}
+		}
+		delete(d.histPending, key)
+		close(pending)
+		d.histMu.Unlock()
+		return result, ctx.Err()
+	}
+	return histResp{}, ctx.Err()
+}
+
+func (d *dashboard) cacheHistoryLocked(key string, result histResp, now time.Time) {
+	const maxHistoryCache = 512
+	if len(d.histCache) >= maxHistoryCache {
+		for k, entry := range d.histCache {
+			if now.Sub(entry.at) >= time.Minute {
+				delete(d.histCache, k)
+			}
+		}
+	}
+	if len(d.histCache) >= maxHistoryCache {
+		return
+	}
+	if d.histCache == nil {
+		d.histCache = make(map[string]histEntry)
+	}
+	d.histCache[key] = histEntry{at: now, resp: result}
 }

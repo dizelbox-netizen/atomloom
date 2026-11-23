@@ -47,22 +47,22 @@ func fmtWinExp(w []float64) string {
 // miningTextReport — человекочитаемый текст отчёта (для UI и консоли).
 func miningTextReport(rep *backtest.MiningReport, hasAI bool) string {
 	var b strings.Builder
-	fmt.Fprintln(&b, "════════ МАЙНИНГ ПРИБЫЛЬНЫХ ЯЧЕЕК (динамическая конфигурация) ════════")
+	fmt.Fprintln(&b, "════════ ИССЛЕДОВАНИЕ ЯЧЕЕК СИГНАЛОВ (диагностика) ════════")
 	fmt.Fprintf(&b, "кандидатов %d, дней %d (%s … %s), издержки круга %.2f%%, глобальное ожидание %+.3f%% (ИИ %v)\n",
 		rep.Signals, rep.Days, rep.From, rep.To, rep.CostPct, rep.RawExpect, hasAI)
-	fmt.Fprintf(&b, "правил-ячеек всего %d; устойчиво прибыльных %d, устойчиво убыточных %d; n≥%d\n",
+	fmt.Fprintf(&b, "правил-ячеек всего %d; с положительной оценкой %d, с отрицательной оценкой %d; n≥%d\n",
 		len(rep.Cells), len(rep.Positive), len(rep.Negative), rep.NMin)
 	fmt.Fprintf(&b, "ансамбль «только разрешённые ячейки»: %d кандидатов (%.0f%%), ожидание %+.3f%% против %+.3f%% у всех\n\n",
 		rep.Ensemble.AllowedN, rep.Ensemble.Coverage*100, rep.Ensemble.AllowedExpect, rep.RawExpect)
 	if len(rep.Positive) > 0 {
-		fmt.Fprintln(&b, "── УСТОЙЧИВО ПРИБЫЛЬНЫЕ ЯЧЕЙКИ (торговать) ──")
+		fmt.Fprintln(&b, "── ЯЧЕЙКИ С ПОЛОЖИТЕЛЬНОЙ ДИАГНОСТИЧЕСКОЙ ОЦЕНКОЙ ──")
 		for _, c := range rep.Positive {
 			fmt.Fprintf(&b, "  + %s\n", mineRuleLine(c))
 		}
 		fmt.Fprintln(&b)
 	}
 	if len(rep.Negative) > 0 {
-		fmt.Fprintln(&b, "── УСТОЙЧИВО УБЫТОЧНЫЕ ЯЧЕЙКИ (запретить / ужесточить) ──")
+		fmt.Fprintln(&b, "── ЯЧЕЙКИ С ОТРИЦАТЕЛЬНОЙ ДИАГНОСТИЧЕСКОЙ ОЦЕНКОЙ ──")
 		for _, c := range rep.Negative {
 			fmt.Fprintf(&b, "  − %s [устойчиво]\n", mineRuleLine(c))
 		}
@@ -84,8 +84,8 @@ func miningTextReport(rep *backtest.MiningReport, hasAI bool) string {
 		}
 		fmt.Fprintln(&b)
 	}
-	fmt.Fprintln(&b, "Применение: per-ticker/per-hour пороги — контур 1 (оси «тикер X», «NNч режим»);")
-	fmt.Fprintln(&b, "убыточные ячейки — запрет ячейки контура 1 либо ужесточение пороговых флагов.")
+	fmt.Fprintln(&b, "Это форвард-изменения цен после модельных расходов, без исполнения и общего капитала.")
+	fmt.Fprintln(&b, "Правила остаются гипотезами; нужны отдельные испытания исполнения и независимая проверка.")
 	for _, w := range rep.Warn {
 		fmt.Fprintf(&b, "⚠ %s\n", w)
 	}
@@ -112,6 +112,11 @@ func mineVerdict(c backtest.MineCell) string {
 
 // runTuneMineCLI — синхронный прогон майнинга из консоли (--tune-mine=N).
 func runTuneMineCLI(days, top, horizon int, ai *aistrat.AIStrategy) {
+	if e := requireBasketResearchDeclaration(); e != nil {
+		fmt.Println(e.Error())
+		return
+	}
+
 	cb, _ := os.ReadFile("config.json")
 	var stocks []struct {
 		Ticker string `json:"ticker"`
@@ -159,7 +164,7 @@ func runTuneMineCLI(days, top, horizon int, ai *aistrat.AIStrategy) {
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		st := backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, WarmupBars: 240}
+		st := backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, WarmupBars: 240}
 		if ai != nil {
 			st.AI = aiSignalsFromMinutes(ai, u.ticker, u.minutes, u.candles)
 		}
@@ -170,7 +175,11 @@ func runTuneMineCLI(days, top, horizon int, ai *aistrat.AIStrategy) {
 	}
 	ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 	base := gridParamsOf(gridBaseCombo())
-	_, pts := backtest.DiagnoseFull(ind, bsp, base, horizon)
+	diag, pts := diagnoseFullBasketResearch(ind, bsp, base, horizon)
+	if diag.InputError != "" {
+		fmt.Println(diag.InputError)
+		return
+	}
 	if len(pts) == 0 {
 		log.Fatalf("[tune-mine] кандидатов входа нет — майнинг невозможен")
 	}
@@ -247,6 +256,10 @@ func (d *dashboard) startMine(days, top, horizon int) error {
 }
 
 func (j *mineJob) run(ctx context.Context, d *dashboard, days, top, horizon int) {
+	if e := requireBasketResearchDeclaration(); e != nil {
+		j.fail(e.Error())
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			j.fail(fmt.Sprintf("паника майнинга: %v", r))
@@ -258,7 +271,7 @@ func (j *mineJob) run(ctx context.Context, d *dashboard, days, top, horizon int)
 		ai = d.eng.ai
 	}
 	j.setPhase("загрузка данных", fmt.Sprintf("%d дней, топ %d", days, top))
-	uni, warn := optLoadData(ctx, d, days, top, ai, func(note string) { j.setPhase("нейросеть: реплей", note) })
+	uni, warn := optLoadData(ctx, d, days, ai, func(note string) { j.setPhase("нейросеть: реплей", note) })
 	if ctx.Err() != nil {
 		j.mu.Lock()
 		j.st.Running, j.st.Phase, j.st.Error = false, "отменено", "отменено"
@@ -271,7 +284,7 @@ func (j *mineJob) run(ctx context.Context, d *dashboard, days, top, horizon int)
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, AI: u.aiArr, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240})
 	}
 	if horizon <= 0 {
 		horizon = 30
@@ -279,7 +292,11 @@ func (j *mineJob) run(ctx context.Context, d *dashboard, days, top, horizon int)
 	j.setPhase("сбор кандидатов входа", fmt.Sprintf("%d бумаг, горизонт %d баров", len(bsp), horizon))
 	ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 	base := gridParamsOf(gridBaseCombo())
-	_, pts := backtest.DiagnoseFull(ind, bsp, base, horizon)
+	diag, pts := diagnoseFullBasketResearch(ind, bsp, base, horizon)
+	if diag.InputError != "" {
+		j.fail(diag.InputError)
+		return
+	}
 	if len(pts) == 0 {
 		j.fail("кандидатов входа нет — майнинг невозможен (проверьте данные/набор стратегий)")
 		return

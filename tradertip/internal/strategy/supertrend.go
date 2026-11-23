@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"fmt"
+	"math"
 )
 
 // Supertrend — трендовая стратегия на основе ATR с чёткими «динамическими стопами»
@@ -24,9 +25,36 @@ func (s *Supertrend) need() int { return s.Period + 3 }
 func supertrend(c []Candle, period int, mult float64) (st float64, bullish bool) {
 	n := len(c)
 	stPrev := c[0].Close
+	if n == 1 {
+		return stPrev, true
+	}
+	if period <= 0 || period >= n {
+		return math.NaN(), true
+	}
+	// Store each true range once. The second copy keeps the window contiguous
+	// after wrapping and preserves ATR's oldest-to-newest summation order.
+	var smallWindow [32]float64
+	window := smallWindow[:]
+	if 2*period > len(window) {
+		window = make([]float64, 2*period)
+	}
+	next := 0
 	trendUp := true
 	for i := 1; i < n; i++ {
-		atr := ATR(c[:i+1], period)
+		tr := TrueRange(c, i)
+		window[next], window[next+period] = tr, tr
+		next++
+		if next == period {
+			next = 0
+		}
+		atr := math.NaN()
+		if i >= period {
+			sum := 0.0
+			for _, value := range window[next : next+period] {
+				sum += value
+			}
+			atr = sum / float64(period)
+		}
 		// базовая точка для стопа от среднего диапазона бара
 		base := (c[i].High + c[i].Low) / 2.0
 		upper := base + mult*atr

@@ -1,22 +1,46 @@
-export type TaskStatus = "open" | "in_progress" | "blocked" | "done" | "dropped" | "scheduled" | "archived";
+export type TaskStatus = "open" | "in_progress" | "review" | "blocked" | "waits_owner" | "beta" | "done" | "dropped" | "scheduled" | "archived";
 export type TaskRunner = "any" | "claude" | "codex" | "opencode";
+
+/** Intent-карточка цели (assistant-001): что на самом деле нужно от задачи —
+ *  ожидаемый результат, требования и ограничения; заполняется агентом после
+ *  claim. Для старых задач поле отсутствует. */
+export interface TaskIntent {
+  mode?: "answer" | "research" | "plan" | "execute" | "wait";
+  goal?: string;
+  scope?: string;
+  requirements?: string[];
+  constraints?: string[];
+  changes?: string[];
+}
+
+export interface TaskPendingClarify {
+  json: string;
+  key: string;
+  note_index: number;
+}
 
 export interface Task {
   id: string;
   status: TaskStatus;
-  priority: number;
-  score_reason?: string;
   urgency?: string;
   importance?: string;
   tags: string[];
   source?: string;
   created?: string;
   updated?: string;
+  /** Ревизия задачи (оптимистическая блокировка сервера) — растёт при
+   * каждой правке; UI сравнивает по ней свежесть событий. */
+  rev?: number;
   text: string;
+  /** Короткое название (≤120 симв., автогенерация из описания, T906):
+   *  показывается в карточке и шапке панели; полное описание — по кнопке
+   *  «Описание». Для старых задач отсутствует — показываем text. */
+  title?: string;
   attachments?: string[];
   context_links?: string[];
   duplicate_of?: string;
   result?: string;
+  verification?: "pending" | "verified" | "completed_unverified";
   log?: string;
   schedule?: string;
   interval_s?: number;
@@ -25,6 +49,8 @@ export interface Task {
   /** Планировщик подзадач: родитель и подзадачи (разбиение большой задачи). */
   parent?: string;
   children?: string[];
+  /** Исходная задача, результат которой проверяет это ревью. */
+  review_of?: string;
   /** Этап workflow (Фаза 2): имя в графе родителя + зависимости. */
   stage_name?: string;
   stage_deps?: string[];
@@ -45,6 +71,8 @@ export interface Task {
   notes?: string[];
   /** План выполнения (агент составляет после взятия задачи; чекбоксы в UI). */
   plan?: PlanItem[];
+  /** Intent-карточка цели (assistant-001): цель, требования, ограничения. */
+  intent?: TaskIntent;
   /** Тип задачи: обычная ("normal") или типизированная как скил ("skill"). */
   kind?: string;
   /** Имя скила для типизированной задачи (state/skills/<slug>/). */
@@ -72,6 +100,12 @@ export interface Task {
   brief?: boolean;
   notes_tail?: string[];
   notes_count?: number;
+  /** Серверная пагинация чата (T657): notes — хвост полного списка заметок,
+   *  notes_offset — индекс первой загруженной заметки, notes_total — всего. */
+  notes_offset?: number;
+  notes_total?: number;
+  /** Полная история проверена сервером; null — действующих вопросов нет. */
+  pending_clarify?: TaskPendingClarify | null;
 }
 
 export interface TaskHistoryEntry {
@@ -103,6 +137,8 @@ export interface StageInfo {
   skipped?: boolean;
   approval_required?: boolean;
   result?: string;
+  /** Текст этапа (T508): что конкретно делает исполнитель — видно в UI. */
+  text?: string;
   /** Прогресс retry-цикла (Фаза 12): сделано попыток сверх первой / предел. */
   retry_count?: number;
   max_retries?: number | null;
@@ -217,6 +253,8 @@ export type WsEvent =
   | { type: "task:updated"; task: Task }
   | { type: "task:deleted"; task_id: string }
   | { type: "task:status"; task_id: string; status: TaskStatus; task?: Task }
+  | { type: "artifact:created"; task_id: string }
+  | { type: "chief:updated"; entry: import("./api").ChiefEntry }
   | { type: "context:changed" }
   | { type: "knowledge:changed" }
   | { type: "skill:updated"; name?: string }
@@ -225,7 +263,10 @@ export type WsEvent =
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   open: "Ждёт решения",
   in_progress: "Решается",
-  blocked: "Ждёт владельца",
+  review: "Под ревью",
+  blocked: "Приостановлена",
+  waits_owner: "Требует действия владельца",
+  beta: "Бета — ждёт подтверждения",
   done: "Готово",
   dropped: "Отложено",
   scheduled: "По расписанию",

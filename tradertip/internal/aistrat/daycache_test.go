@@ -18,6 +18,12 @@ func writeRawDay(t *testing.T, root string, day time.Time, ticker string, bars [
 	}
 	var sb string
 	for _, b := range bars {
+		// This helper writes a known synthetic minute/share source, never migrates an old file.
+		b.Bar.DurationMinutes = 1
+		b.Observation = ObservationContext{Schema: DenseFeatureSchema, IntervalMinutes: 1}
+		indicators := make([]float64, indicatorCount())
+		copy(indicators, b.Ind)
+		b.Ind = indicators
 		sb += encodeLine(b)
 	}
 	if err := os.WriteFile(filepath.Join(dir, ticker+".txt"), []byte(sb), 0o644); err != nil {
@@ -75,7 +81,7 @@ func TestGetDayDataCacheIsolation(t *testing.T) {
 	if again[0].Bar.Close != 101 {
 		t.Fatalf("кэш повреждён: Close=%v, ожидалось 101", again[0].Bar.Close)
 	}
-	if got, want := len(again[0].Ind), 3; got != want {
+	if got, want := len(again[0].Ind), indicatorCount(); got != want {
 		t.Fatalf("индикаторы потеряны: len=%d, хотим %d", got, want)
 	}
 }

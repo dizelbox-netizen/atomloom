@@ -2,11 +2,16 @@
 
 Провайдеры LLM, роли исполнитель/советник, флаги моста exec. Секреты живут в
 settings.json (chmod 600) и памяти; в веб-ответы НЕ попадают (только has_key).
+
+Пароли email (T504) в settings.json не хранятся: источник — .env в корне
+(права 600, вне бэкапов state/); при сохранении настроек пароль уходит в .env,
+а из JSON вычищается.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 
 from fastapi import APIRouter, HTTPException
 
@@ -14,6 +19,62 @@ from server import config, llm, mcp
 from server.tools import registry
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+
+# Пароли email: ключ настройки -> переменная окружения (T504).
+ENV_SECRETS = dict(imap_pass="ASSISTANT_IMAP_PASS",
+                   smtp_pass="ASSISTANT_SMTP_PASS")
+ENV_FILE = config.ROOT / ".env"  # monkeypatch-цель для тестов
+
+
+def _env_secret_set(name: str, value: str) -> None:
+    """Сохраняет секрет в .env (chmod 600) и в os.environ текущего процесса.
+    Значение в ответ API и логи не попадает."""
+    lines: list[str] = []
+    try:
+        if ENV_FILE.exists():
+            lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    prefix = name + "="
+    lines = [ln for ln in lines if not ln.strip().startswith(prefix)]
+    lines.append(name + "=" + value)
+    try:
+        tmp = ENV_FILE.with_suffix(".tmp")
+        tmp.write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(ENV_FILE)
+        os.chmod(ENV_FILE, 0o600)
+    except OSError:
+        pass  # нет записи $HOME (песочница): секрет остаётся в os.environ
+    os.environ[name] = value
+
+
+def _env_secret_clear(name: str) -> None:
+    """Удаляет секрет из .env (пустое значение в форме = очистка)."""
+    try:
+        if ENV_FILE.exists():
+            prefix = name + "="
+            lines = [ln for ln in ENV_FILE.read_text(encoding="utf-8").splitlines()
+                     if not ln.strip().startswith(prefix)]
+            tmp = ENV_FILE.with_suffix(".tmp")
+            body = chr(10).join(lines)
+            tmp.write_text(body + chr(10) if lines else body, encoding="utf-8")
+            os.chmod(tmp, 0o600)
+            tmp.replace(ENV_FILE)
+            os.chmod(ENV_FILE, 0o600)
+    except OSError:
+        pass
+    os.environ.pop(name, None)
+
+
+def email_secret(name: str) -> str:
+    """Пароль email-канала: из настроек файла, иначе из env (T504)."""
+    em = (read_settings().get("notify") or dict()).get("email") or dict()
+    v = str(em.get(name) or "").strip()
+    if v:
+        return v
+    env_name = ENV_SECRETS.get(name)
+    return str(os.environ.get(env_name, "")) if env_name else ""
 
 PROVIDERS = ("openai", "anthropic", "ollama", "groq",
              "cerebras", "gemini", "openrouter")
@@ -75,8 +136,18 @@ def _remove_retired_providers(data: dict) -> bool:
     return changed
 
 
+def _strip_secrets(data: dict) -> None:
+    """Секреты email в settings.json не хранятся (T504): вычищаются при
+    каждом сохранении; источник паролей — .env (см. email_secret)."""
+    em = (data.get("notify") or dict()).get("email")
+    if isinstance(em, dict):
+        for k in ENV_SECRETS:
+            em.pop(k, None)
+
+
 def write_settings(data: dict) -> None:
     _remove_retired_providers(data)
+    _strip_secrets(data)
     p = config.SETTINGS_JSON
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
@@ -145,17 +216,20 @@ def _notify_view() -> dict:
             "enabled": bool(tg.get("enabled")),
             "has_token": bool(tg.get("bot_token")),
             "chat_id": tg.get("chat_id") or "",
+            "proxy": tg.get("proxy") or "",
+            "allowed_users": [str(u) for u in (tg.get("allowed_users") or [])],
+            "allow_groups": bool(tg.get("allow_groups")),
         },
         "email": {
             "enabled": bool(em.get("enabled")),
             "imap_host": em.get("imap_host") or "",
             "imap_port": em.get("imap_port") or "",
             "imap_user": em.get("imap_user") or "",
-            "has_pass": bool(em.get("imap_pass")),
+            "has_pass": bool(em.get("imap_pass") or email_secret("imap_pass")),
             "smtp_host": em.get("smtp_host") or "",
             "smtp_port": em.get("smtp_port") or "",
             "smtp_user": em.get("smtp_user") or "",
-            "has_smtp_pass": bool(em.get("smtp_pass")),
+            "has_smtp_pass": bool(em.get("smtp_pass") or email_secret("smtp_pass")),
             "allow_from": em.get("allow_from") or "",
             "poll_s": em.get("poll_s") or 120,
             "task_result_recipients": em_cfg.get("task_result_recipients") or em.get("task_result_recipients") or "",
@@ -166,7 +240,7 @@ def _notify_view() -> dict:
 
 def _voice_view() -> dict:
     """Голосовые уведомления о ручных действиях (T415): settings -> voice.
-    Голос по умолчанию — Светлана (выбор владельца), say -v <name>."""
+    Голос по умолчанию — Milena (единственный русский say-голос этой машины, T684), say -v <name>."""
     data = read_settings()
     v = data.get("voice") or {}
     try:
@@ -175,8 +249,10 @@ def _voice_view() -> dict:
         rate = 200
     return {
         "enabled": bool(v.get("enabled", True)),
-        "name": str(v.get("name") or "Светлана"),
+        "name": str(v.get("name") or "Milena"),
         "rate": rate,
+        # T677: нейроголос уведомлений — тот же синтезатор, что читает чат
+        "neural": str(v.get("neural") or "ru-RU-SvetlanaNeural"),
     }
 
 
@@ -332,19 +408,24 @@ async def set_mcp(payload: dict) -> dict:
 @router.post("/voice")
 async def set_voice(payload: dict) -> dict:
     """Голосовые уведомления (T415, уточнение 20:22): {enabled?, name?,
-    rate?}. name — имя системного голоса macOS (say -v), по умолчанию
-    Светлана; rate — темп 80..400 слов/мин."""
+    rate?, neural?}. name — имя системного голоса macOS (say -v, запасной
+    канал), по умолчанию Milena (T684); rate — темп 80..400 слов/мин; neural —
+    имя edge-tts голоса, того же, что читает чат (T677)."""
     data = read_settings()
     v = data.setdefault("voice", {})
     if "enabled" in payload:
         v["enabled"] = bool(payload["enabled"])
     if "name" in payload:
-        v["name"] = str(payload["name"] or "").strip() or "Светлана"
+        v["name"] = str(payload["name"] or "").strip() or "Milena"
     if "rate" in payload:
         try:
             v["rate"] = max(80, min(400, int(payload["rate"])))
         except (TypeError, ValueError):
             pass
+    if "neural" in payload:
+        # T677: имя edge-tts (ru-RU-DmitryNeural и т.п.) или пусто -> дефолт
+        name = str(payload["neural"] or "").strip()
+        v["neural"] = name if re.fullmatch(r"[A-Za-z0-9-]{3,64}", name) else "ru-RU-SvetlanaNeural"
     write_settings(data)
     return _settings_view()
 
@@ -364,12 +445,32 @@ async def set_notify(payload: dict) -> dict:
             tg["enabled"] = bool(t["enabled"])
         if "chat_id" in t:
             tg["chat_id"] = str(t["chat_id"] or "").strip()
+        if "proxy" in t:
+            # T893 13.11: socks5-прокси для api.telegram.org (socks5://host:port)
+            p = str(t["proxy"] or "").strip()
+            if p:
+                tg["proxy"] = p
+            else:
+                tg.pop("proxy", None)
         if "bot_token" in t:
             tok = str(t["bot_token"] or "").strip()
             if tok:
                 tg["bot_token"] = tok
             else:
                 tg.pop("bot_token", None)
+        if "allowed_users" in t:
+            # T953: allowlist Telegram user_id (авторизация бота) — строка
+            # с запятыми или список; пусто = только доверенный чат
+            raw = t["allowed_users"]
+            if isinstance(raw, str):
+                raw = [s.strip() for s in raw.split(",") if s.strip()]
+            users = [str(u).strip() for u in (raw or []) if str(u).strip()]
+            if users:
+                tg["allowed_users"] = users
+            else:
+                tg.pop("allowed_users", None)
+        if "allow_groups" in t:
+            tg["allow_groups"] = bool(t["allow_groups"])
     if "email" in payload:
         em = n.setdefault("email", {})
         e = payload["email"] or {}
@@ -396,12 +497,14 @@ async def set_notify(payload: dict) -> dict:
                     else:
                         em.pop(k, None)
         for k in ("imap_pass", "smtp_pass"):
+            # T504: пароль в settings.json не пишется — уходит в .env
+            # (chmod 600, вне бэкапов); пустое значение = очистка.
             if k in e:
                 v = str(e[k] or "").strip()
                 if v:
-                    em[k] = v
+                    _env_secret_set(ENV_SECRETS[k], v)
                 else:
-                    em.pop(k, None)
+                    _env_secret_clear(ENV_SECRETS[k])
     write_settings(data)
     return _settings_view()
 

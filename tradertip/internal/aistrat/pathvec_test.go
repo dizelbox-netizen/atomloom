@@ -9,11 +9,28 @@ import (
 
 // pathDays — синтетическая история для модели пути: N дней, каждый с разгоном утра
 // (величина своя у дня, по ней модель учится) и ЛИНЕЙНЫМ спадом после пика, равным
-// −0.5×утреннего хода: зависимость «утро → остаток дня» детерминированно извлекаема
-// из вектора признаков — ridge обязана её выучить.
+// −0.5×утреннего хода. Реальный плоский прогрев и хвост дают достаточно наблюдений
+// для признаков и отложенного конуса; пустые часы до открытия ими не считаются.
+const pathFixtureWarmup = 32
+const pathFixtureBars = pathFixtureWarmup + 40 + 32
+
+func pathFixturePrice(index int, move float64) float64 {
+	j := index - pathFixtureWarmup
+	if j < 0 {
+		return 100
+	}
+	if j <= 16 {
+		return 100 * (1 + move*float64(j)/16)
+	}
+	if j > 40 {
+		j = 40
+	}
+	return 100 * (1 + move) * (1 - .5*move*float64(j-16)/24)
+}
+
 func pathDays(n int, noise float64, seed int64) []dayL {
 	step := 5
-	const nBars = 40 // 600..795: утро 0..16 растёт, спад 16..40 = −0.5×M
+	const nBars = pathFixtureBars
 	days := make([]dayL, 0, n)
 	rng := rand.New(rand.NewSource(seed))
 	for d := 0; d < n; d++ {
@@ -21,12 +38,7 @@ func pathDays(n int, noise float64, seed int64) []dayL {
 		closes := make([]float64, nBars)
 		mins := make([]int, nBars)
 		for j := 0; j < nBars; j++ {
-			switch {
-			case j <= 16:
-				closes[j] = 100 * (1 + m*float64(j)/16)
-			default:
-				closes[j] = closes[16] * (1 - 0.5*m*float64(j-16)/float64(nBars-16))
-			}
+			closes[j] = pathFixturePrice(j, m)
 			closes[j] *= 1 + noise*rng.NormFloat64()
 			mins[j] = 600 + j*step
 		}
@@ -53,11 +65,11 @@ func TestPathModelLearnsIntradayReversal(t *testing.T) {
 		t.Fatal("модель пути не обучилась на синтетике с зависимостью")
 	}
 	// «Сегодня» — разгон утра +0.8% до бара 18 (мин 690).
-	const curIdx = 18
+	const curIdx = pathFixtureWarmup + 18
 	todayCloses := make([]float64, curIdx+1)
 	todayMins := make([]int, curIdx+1)
 	for j := 0; j <= curIdx; j++ {
-		todayCloses[j] = 100 * (1 + 0.008*float64(j)/16)
+		todayCloses[j] = pathFixturePrice(j, .008)
 		todayMins[j] = 600 + j*step
 	}
 	todayPath := bucketLogPath(sp, todayCloses, todayMins)
@@ -89,7 +101,7 @@ func TestPathModelLearnsIntradayReversal(t *testing.T) {
 	// Жёлтый путь через shapeForecast: спад, якорность в узлах, детерминизм.
 	s := &AIStrategy{cfg: Config{Shape: sh}}
 	sp.pv = pv
-	endMin := 600 + 40*step
+	endMin := 600 + pathFixtureBars*step
 	run := func() []fBar {
 		return s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step,
 			todayMins[curIdx]+step, endMin, "TEST", nil)
@@ -143,16 +155,16 @@ func TestPathVecConeHonest(t *testing.T) {
 	if sp.pv == nil {
 		t.Fatal("модель пути не обучилась")
 	}
-	const curIdx = 18
+	const curIdx = pathFixtureWarmup + 18
 	todayCloses := make([]float64, curIdx+1)
 	todayMins := make([]int, curIdx+1)
 	for j := 0; j <= curIdx; j++ {
-		todayCloses[j] = 100 * (1 + 0.006*float64(j)/16)
+		todayCloses[j] = pathFixturePrice(j, .006)
 		todayMins[j] = 600 + j*step
 	}
 	s := &AIStrategy{cfg: Config{Shape: sh}}
 	pts := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step,
-		todayMins[curIdx]+step, 600+40*step, "TEST", nil)
+		todayMins[curIdx]+step, 600+pathFixtureBars*step, "TEST", nil)
 	if len(pts) == 0 {
 		t.Fatal("прогноз пуст")
 	}
@@ -184,16 +196,16 @@ func TestPathModelFallbackInsufficient(t *testing.T) {
 	if pv := trainPathModel(sp, sh); pv != nil {
 		t.Fatal("модель обучилась на 4 днях — порог pathMinDays нарушен")
 	}
-	const curIdx = 18
+	const curIdx = pathFixtureWarmup + 18
 	todayCloses := make([]float64, curIdx+1)
 	todayMins := make([]int, curIdx+1)
 	for j := 0; j <= curIdx; j++ {
-		todayCloses[j] = 100 * (1 + 0.005*float64(j)/16)
+		todayCloses[j] = pathFixturePrice(j, .005)
 		todayMins[j] = 600 + j*step
 	}
 	s := &AIStrategy{cfg: Config{Shape: sh}}
 	pts := s.shapeForecast(sp, time.Now(), todayCloses, todayMins, step,
-		todayMins[curIdx]+step, 600+40*step, "TEST", nil)
+		todayMins[curIdx]+step, 600+pathFixtureBars*step, "TEST", nil)
 	if len(pts) == 0 {
 		t.Fatal("фолбэк на профиль не отработал: пустой прогноз")
 	}
@@ -208,16 +220,19 @@ func TestPathVecStableAcrossAnchors(t *testing.T) {
 	sp := buildShapeProfile("TEST", days, step, 1, 3, 0, 0)
 	sh := ShapeCfg{PathEnabled: true, TailDF: 4, GarchLambda: 0.94, VolScale: 1.0, NoiseScale: 1.0}
 	sp.pv = trainPathModel(sp, sh)
+	if sp.pv == nil {
+		t.Fatal("fixture must exercise the path branch")
+	}
 	s := &AIStrategy{cfg: Config{Shape: sh}}
 	day := time.Date(2026, 10, 2, 0, 0, 0, 0, time.Local)
-	n := 40
+	n := pathFixtureBars
 	closes := make([]float64, n)
 	mins := make([]int, n)
 	for j := 0; j < n; j++ {
-		closes[j] = 100 * (1 + 0.006*float64(j)/16)
+		closes[j] = pathFixturePrice(j, .006)
 		mins[j] = 600 + j*step
 	}
-	for _, curIdx := range []int{20, 24, 28} {
+	for _, curIdx := range []int{pathFixtureWarmup + 20, pathFixtureWarmup + 24, pathFixtureWarmup + 28} {
 		pts := s.shapeForecast(sp, day, closes[:curIdx+1], mins[:curIdx+1], step,
 			mins[curIdx]+step, 600+n*step, "TEST", nil)
 		if len(pts) == 0 {

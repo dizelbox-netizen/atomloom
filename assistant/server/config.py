@@ -6,6 +6,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent  # assistant/
 
 
+EVAL_REPLAY = os.environ.get("ASSISTANT_EVAL_REPLAY", "0") == "1"
+
+
 def _load_dotenv() -> None:
     """Читает `.env` в корне проекта в os.environ, НЕ перезаписывая уже
     заданные переменные. Секреты остаются в памяти процесса.
@@ -28,7 +31,8 @@ def _load_dotenv() -> None:
             os.environ.setdefault(key, val.strip().strip('"'))
 
 
-_load_dotenv()
+if not EVAL_REPLAY and os.environ.get("ASSISTANT_NO_DOTENV", "0") != "1":
+    _load_dotenv()
 
 # Корень состояния: ASSISTANT_STATE_DIR позволяет поднять изолированный
 # инстанс (E2E-тесты, эксперименты) без конфликта с рабочим state/.
@@ -44,6 +48,9 @@ META = STATE / "meta"
 RUNTIME = STATE / "runtime"
 LEASES = STATE / "leases"  # аренды задач (мультиагентная координация)
 SKILLS = STATE / "skills"  # типизированные задачи (навыки): skill.md + experience.md
+RESULTS = STATE / "results"  # структурированные результаты задач (этап 03, T515)
+ARTIFACTS = STATE / "artifacts"  # реестр артефактов с sha256 (этап 03, T515)
+WORKSPACES = STATE / "workspaces"  # изолированные рабочие пространства задач с кодом (T516)
 AGENT_DIR = ROOT / "agent"
 AGENT_SYSTEM = AGENT_DIR / "system.md"
 AGENT_SOLVE = AGENT_DIR / "solve.md"
@@ -84,13 +91,23 @@ AGENT_LOOP_SUPERVISE_S = int(os.environ.get("ASSISTANT_AGENT_LOOP_SUPERVISE_S", 
 AGENT_LOOP_AGENTS = [a.strip() for a in os.environ.get(
     "ASSISTANT_AGENT_LOOP_AGENTS", "opencode,claude,codex").split(",") if a.strip()]
 
+# Решение владельца (17.11, T1058): если цикл агента стоит в probe-простое
+# (пинг CLI падает, agent-loop.sh бэкоффится) дольше этого порога, его
+# runner-задачи может снять другой работоспособный агент — иначе ночные
+# сбои o3-шлюза держали задачи runner: claude в ожидании до утра.
+PROBE_STALL_TAKEOVER_S = int(os.environ.get(
+    "ASSISTANT_PROBE_STALL_TAKEOVER_S", str(2 * 3600)))
+
 # --- Мультиагентный оркестратор ------------------------------------------
 # Динамическое распределение: очередь выбирает не «первую попавшуюся» задачу,
 # а задачу с учётом приоритета, прогноза успешности и истории агента.
 ORCHESTRATOR_ENABLED = os.environ.get("ASSISTANT_ORCHESTRATOR", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
-AGENT_MAX_REPLICAS = int(os.environ.get("ASSISTANT_AGENT_MAX_REPLICAS", "2"))
+AGENT_MAX_REPLICAS = int(os.environ.get("ASSISTANT_AGENT_MAX_REPLICAS", "3"))
 AGENT_SCALE_UP_QUEUE = int(os.environ.get("ASSISTANT_AGENT_SCALE_UP_QUEUE", "3"))
+# 2-й допслот (третий всего) — только при большом наплыве (предложение
+# анализа 07.11: «3-й слот при open>15»; T558: 4 слота при 25 open не хватило)
+AGENT_SCALE_UP_QUEUE_2 = int(os.environ.get("ASSISTANT_AGENT_SCALE_UP_QUEUE_2", "15"))
 AGENT_SCALE_DOWN_IDLE_S = int(os.environ.get("ASSISTANT_AGENT_SCALE_DOWN_IDLE_S", "300"))
 AGENT_AUTOSCALE_ENABLED = os.environ.get("ASSISTANT_AGENT_AUTOSCALE", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
@@ -130,7 +147,15 @@ EVALS_ENABLED = os.environ.get("ASSISTANT_EVALS_ENABLED", "1") \
 IMPROVE_ENABLED = os.environ.get("ASSISTANT_IMPROVE_ENABLED", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
 
-STATE_DIRS = [STATE, TASKS, INBOX, KNOWLEDGE, CONTEXT, META, RUNTIME, LEASES, SKILLS, AGENT_DIR]
+# --- Кросс-агентное ревью (T727, решение владельца 12.11) ------------------
+# При release done подходящей задачи (research/audit, таблицы/цифры в
+# result, importance high+) сервер создаёт задачу независимого ревью
+# другому агенту очереди (server/review.py). Выключен -> release не
+# порождает задач-ревью.
+REVIEW_ENABLED = os.environ.get("ASSISTANT_REVIEW_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
+STATE_DIRS = [STATE, TASKS, INBOX, KNOWLEDGE, CONTEXT, META, RUNTIME, LEASES, SKILLS, RESULTS, ARTIFACTS, WORKSPACES, AGENT_DIR]
 
 # --- Автономный движок и хаб инструментов (v2) ---------------------------
 # Исполнитель и советник — разные модели/провайдеры.
@@ -140,14 +165,24 @@ LLM_EXEC_PROVIDER = os.environ.get("LLM_EXEC_PROVIDER", "anthropic")
 if LLM_EXEC_PROVIDER.strip().lower() in _REMOVED_LLM_PROVIDERS:
     LLM_EXEC_PROVIDER = "anthropic"
 LLM_EXEC_MODEL = os.environ.get("LLM_EXEC_MODEL", "claude-sonnet-5-5")
-LLM_ADVISER_PROVIDER = os.environ.get("LLM_ADVISER_PROVIDER", "ollama")
+# T499 (уточнение владельца): дефолтного советника больше нет. Пустая роль =
+# «советника нет» — тогда «Распараллелить» честно уходит в фолбэк-разбиение,
+# а не дёргает выключенного ollama (инцидент 06.11: владелец ничего не выбирал,
+# но fallback подставлял ollama/qwen2.5:7b).
+LLM_ADVISER_PROVIDER = os.environ.get("LLM_ADVISER_PROVIDER", "")
 if LLM_ADVISER_PROVIDER.strip().lower() in _REMOVED_LLM_PROVIDERS:
-    LLM_ADVISER_PROVIDER = "ollama"
-LLM_ADVISER_MODEL = os.environ.get("LLM_ADVISER_MODEL", "qwen2.5:7b")
+    LLM_ADVISER_PROVIDER = ""
+# T716 (11.11.2026): дефолт только для случая, когда провайдер задан через env,
+# а модель — нет; qwen2.5:7b в ollama отсутствовала (HTTP 404) — заменена на
+# фактически установленную и проверенную пробой модель.
+LLM_ADVISER_MODEL = os.environ.get("LLM_ADVISER_MODEL", "deepseek-r1:7b")
 LLM_MAX_STEPS = int(os.environ.get("LLM_MAX_STEPS", "20"))
 LLM_TIMEOUT_S = int(os.environ.get("LLM_TIMEOUT_S", "600"))
 # HTTP-таймаут запроса к провайдеру (раньше 120 c был захардкожен в llm.py)
 LLM_HTTP_TIMEOUT_S = int(os.environ.get("LLM_HTTP_TIMEOUT_S", "120"))
+# Обратный зонд исключённых моделей (T699): раз в сколько секунд дешёвый
+# llm.probe() по каждой паре, исключённой circuit breaker'ом; 0 — выключить.
+LLM_PROBE_INTERVAL_S = int(os.environ.get("LLM_PROBE_INTERVAL_S", "180"))
 LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.2"))
 LLM_TEMPERATURE_ADVISER = float(os.environ.get("LLM_TEMPERATURE_ADVISER", "0.5"))
 
@@ -238,6 +273,17 @@ LEARNING_DB = STATE / "meta" / "learning.json"
 BACKUPS_DIR = STATE / "backups"
 BACKUP_INTERVAL_S = int(os.environ.get("ASSISTANT_BACKUP_INTERVAL_S", "21600"))
 BACKUP_KEEP = int(os.environ.get("ASSISTANT_BACKUP_KEEP", "12"))
+# Долгосрочный ярус (T514, этап 02.5): поверх краткосрочных BACKUP_KEEP копий
+# храним ещё по одной копии за каждый из последних BACKUP_KEEP_DAILY дней —
+# окно восстановления расширяется с ~3 суток до ~2 недель без роста хранилища.
+BACKUP_KEEP_DAILY = int(os.environ.get("ASSISTANT_BACKUP_KEEP_DAILY", "14"))
+# Жёсткий потолок суммарного размера каталога бэкапов (T619): при превышении
+# prune() удаляет самые старые копии вне ярусов KEEP/KEEP_DAILY. 0 — без лимита.
+BACKUP_MAX_TOTAL_GB = float(os.environ.get("ASSISTANT_BACKUP_MAX_TOTAL_GB", "3"))
+# Минимальный разумный размер архива состояния (T619): «пустой» архив —
+# 61-байтовый tar.gz без содержимого. Порог консервативный (128 Б): даже
+# крошечный test-state даёт 300+ Б, а пустой tar.gz не дотягивает никогда.
+BACKUP_MIN_BYTES = int(os.environ.get("ASSISTANT_BACKUP_MIN_BYTES", "128"))
 PLUGINS_DIR = STATE / "plugins"
 # Возможности встроенного движка (engine/autopilot) для роутинга needs.
 # mcp — через мост /api/bridge/mcp; отключить: ASSISTANT_ENGINE_CAPS=bash,web
@@ -268,7 +314,19 @@ def llm_roles(role: str) -> list[dict]:
         return list(_ROLE_PROVIDERS[role])
     if role == "exec":
         return [{"provider": LLM_EXEC_PROVIDER, "model": LLM_EXEC_MODEL}]
+    # T499: пустой fallback-провайдер = советник не настроен (роль без пар)
+    if not (LLM_ADVISER_PROVIDER or "").strip():
+        return []
     return [{"provider": LLM_ADVISER_PROVIDER, "model": LLM_ADVISER_MODEL}]
+
+
+def enabled_llm_roles(role: str) -> list[dict]:
+    """Роли с учётом llm.disabled (T499): настроенный, но выключенный
+    владельцем провайдер готовым не считается — к нему обращаться нельзя
+    (T496: если доступных советников в настройках нет, LLM не дёргаем)."""
+    disabled = globals().get("LLM_DISABLED") or set()
+    return [r for r in llm_roles(role)
+            if str(r.get("provider") or "").strip().lower() not in disabled]
 
 
 def set_llm_roles(role: str, roles: list[dict]) -> None:
@@ -285,9 +343,10 @@ def set_llm_roles(role: str, roles: list[dict]) -> None:
 def next_llm_role(role: str, avoid: str | None = None) -> dict:
     """Очередная роль из списка (round-robin). `avoid` = "provider/model" —
     пропустить упавший узел, пока в списке есть живые альтернативы."""
-    roles = llm_roles(role)
+    # T499: выключенный владельцем провайдер ролью не считается
+    roles = enabled_llm_roles(role)
     if not roles:
-        raise ValueError(f"нет ролей для {role!r}")
+        raise ValueError(f"нет доступных ролей для {role!r}")
     n = len(roles)
     i = _role_idx.get(role, 0) % n
     _role_idx[role] = i + 1
@@ -313,6 +372,26 @@ BRIDGE_MCP_TIMEOUT_S = int(os.environ.get("BRIDGE_MCP_TIMEOUT_S", "60"))
 # (ре-резолюция @latest в registry) живут до ~70 с — 15 с по умолчанию давали
 # гарантированный 502 (T451, 490x502 за 05.11).
 BRIDGE_MCP_INIT_TIMEOUT_S = int(os.environ.get("BRIDGE_MCP_INIT_TIMEOUT_S", "90"))
+BRIDGE_MCP_RETRY_BACKOFF_S = float(os.environ.get("BRIDGE_MCP_RETRY_BACKOFF_S", "2"))
+BRIDGE_MCP_RETRY_MAX_BACKOFF_S = float(os.environ.get("BRIDGE_MCP_RETRY_MAX_BACKOFF_S", "60"))
+
+# --- Policy Engine (этап 01, T513): server/policy.py ------------------------
+# Режим: enforce (нарушение = 403) | audit (лог + исполнение) | permissive.
+# POLICY_UNATTRIBUTED_EXEC=1 — compat-период: exec без атрибуции исполняется,
+# но каждое такое исполнение падает в audit как policy.violation; после
+# обновления шаблонов агентов владелец ставит 0 — прямой вызов без аренды
+# отклоняется. Управление: state/settings.json → policy (mode,
+# unattributed_exec, mcp_block) или переменные окружения.
+POLICY_MODE = os.environ.get("ASSISTANT_POLICY_MODE", "enforce").strip().lower()
+POLICY_UNATTRIBUTED_EXEC = os.environ.get(
+    "ASSISTANT_POLICY_UNATTRIBUTED_EXEC", "1").strip().lower()
+POLICY_MCP_BLOCK: list = []
+# Гранты владельца (assistant-007, T742): destructive/публикации MCP
+# требуют заранее данного владельцем разрешения (confirm агента сам по
+# себе — не согласие). off — выключено; audit — теневой режим (нарушения
+# пишутся в audit-журнал, работа не блокируется); enforce — отказ.
+POLICY_GRANTS_MODE = os.environ.get(
+    "ASSISTANT_POLICY_GRANTS_MODE", "audit").strip().lower()
 # Конфиг MCP-серверов (формат claude: {"mcpServers": {name: {command, args, env}}}
 # или {name: {url, headers}}). Порядок: ASSISTANT_MCP_CONFIG -> assistant/.mcp.json
 # -> <репозиторий>/.mcp.json. Не найден — мост отвечает "mcp not configured".
@@ -415,6 +494,19 @@ def apply_settings(data: dict) -> None:
     if "mcp" in data:
         setattr(sys.modules[__name__], "MCP_DISABLED",
                 {str(n) for n in ((data.get("mcp") or {}).get("disabled") or [])})
+    pcfg = data.get("policy") or {}
+    if pcfg.get("mode"):
+        setattr(sys.modules[__name__], "POLICY_MODE",
+                str(pcfg["mode"]).strip().lower())
+    if "unattributed_exec" in pcfg:
+        setattr(sys.modules[__name__], "POLICY_UNATTRIBUTED_EXEC",
+                "1" if pcfg["unattributed_exec"] else "0")
+    if "mcp_block" in pcfg:
+        setattr(sys.modules[__name__], "POLICY_MCP_BLOCK",
+                [str(x) for x in (pcfg.get("mcp_block") or [])])
+    if pcfg.get("grants_mode"):
+        setattr(sys.modules[__name__], "POLICY_GRANTS_MODE",
+                str(pcfg["grants_mode"]).strip().lower())
     ecfg = data.get("exec") or {}
     if "enabled" in ecfg:
         setattr(sys.modules[__name__], "BRIDGE_EXEC_ENABLED", bool(ecfg["enabled"]))

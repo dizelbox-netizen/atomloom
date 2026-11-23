@@ -23,19 +23,22 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"time"
 
-	"context"
-	"strings"
 	"tradertip/internal/aistrat"
 	"tradertip/internal/proactive"
+	"tradertip/internal/simarchive"
 	"tradertip/internal/trades"
 	"tradertip/internal/tune"
 	"tradertip/internal/tunehist"
@@ -58,9 +61,8 @@ func (d *dashboard) SetTune(tp *tune.LiveProvider, dataDir string, bases tune.Ba
 // ужесточение, переживаемое рестарт); d.tuneBases — только флаговые дефолты.
 func (d *dashboard) providerBases() tune.Bases {
 	if d.tune != nil {
-		if b := d.tune.Bases(); b.MinScore > 0 || b.RVOLMin > 0 {
-			return b
-		}
+		b := d.tune.Bases()
+		return tune.Bases{MinScore: math.Max(b.MinScore, d.tuneBases.MinScore), RVOLMin: math.Max(b.RVOLMin, d.tuneBases.RVOLMin), MinTurnover: math.Max(b.MinTurnover, d.tuneBases.MinTurnover)}
 	}
 	return d.tuneBases
 }
@@ -82,27 +84,35 @@ func (d *dashboard) tuneProviderOrLoad() *tune.LiveTable {
 func (d *dashboard) autoTunePageHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageWithSidebar(autoTuneHTML)))
+	_, _ = w.Write([]byte(d.renderPage(autoTuneHTML)))
 }
 
 // tuneStateResp — ответ GET /api/tune/state: всё, что рисует страница.
 type tuneStateResp struct {
-	Available bool                `json:"available"` // провайдер живого движка подключён
-	Mode      string              `json:"mode"`
-	Version   int                 `json:"version"`
-	Sustain   *tune.SustainState  `json:"sustain,omitempty"`
-	Rolling   tune.Metrics        `json:"rolling"`
-	AvgR      float64             `json:"avgR"`
-	Global    *tune.CellState     `json:"global,omitempty"`
-	Cells     []tuneStateRow      `json:"cells"`
-	Axes      []tuneStateRow      `json:"axes"`
-	Candidate *tune.ShadowState   `json:"candidate,omitempty"`
-	Journal   []tune.JournalEntry `json:"journal"`
-	Enriched  *tuneEnrichedInfo   `json:"enriched,omitempty"`
-	Sim       *simHistory         `json:"sim,omitempty"` // сводка годового прогона (--tune-sim-days)
+	ExecutionProfile          *tune.ExecutionProfileInfo `json:"executionProfile,omitempty"`
+	BanditEvidence            *tune.BanditEvidence       `json:"banditEvidence,omitempty"`
+	BanditEvidenceUnavailable string                     `json:"banditEvidenceUnavailable,omitempty"`
+	EntryBlocked              bool                       `json:"entryBlocked"`
+	EntryBlockReason          string                     `json:"entryBlockReason,omitempty"`
+	Available                 bool                       `json:"available"` // провайдер живого движка подключён
+	Mode                      string                     `json:"mode"`
+	Version                   int                        `json:"version"`
+	Sustain                   *tune.SustainState         `json:"sustain,omitempty"`
+	Rolling                   tune.Metrics               `json:"rolling"`
+	AvgR                      float64                    `json:"avgR"`
+	Global                    *tune.CellState            `json:"global,omitempty"`
+	Cells                     []tuneStateRow             `json:"cells"`
+	Axes                      []tuneStateRow             `json:"axes"`
+	Candidate                 *tune.ShadowState          `json:"candidate,omitempty"`
+	ShadowDays                int                        `json:"shadowDays"`
+	Journal                   []tune.JournalEntry        `json:"journal"`
+	Enriched                  *tuneEnrichedInfo          `json:"enriched,omitempty"`
+	Sim                       *simHistory                `json:"sim,omitempty"` // сводка годового прогона (--tune-sim-days)
 	// StockTune — индивидуальные правила бумаг (data/tune/stock-tune.json,
 	// пишет --stock-tune; применяются к осям «тикер X» при старте движка).
-	StockTune []tune.StockRule `json:"stockTune,omitempty"`
+	StockTuneError string             `json:"stockTuneError,omitempty"`
+	PolicyReview   *tune.PolicyReview `json:"policyReview,omitempty"`
+	StockTune      []tune.StockRule   `json:"stockTune,omitempty"`
 	// Relax — контур ослабления простоя (IdleRelax, tune/relax.go): nil —
 	// контур не активировался (нет ни одного дневного агрегата).
 	Relax *tune.RelaxState `json:"relax,omitempty"`
@@ -114,18 +124,68 @@ type tuneStateRow struct {
 }
 
 type tuneEnrichedInfo struct {
-	Files  int `json:"files"`
-	Trades int `json:"trades"`
+	Files  int    `json:"files"`
+	Trades int    `json:"trades"`
+	SHA256 string `json:"sha256,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // apiTuneStateHandler — GET /api/tune/state.
 func (d *dashboard) apiTuneStateHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	resp := tuneStateResp{Available: d.tune != nil}
-	tbl := d.tuneProviderOrLoad()
+	resp := tuneStateResp{Available: d.tune != nil, ShadowDays: tune.ShadowDays}
+	var tbl *tune.LiveTable
+	if d.tune != nil {
+		tbl = d.tune.SnapshotTable()
+	} else {
+		var err error
+		tbl, err = tune.LoadTable(filepath.Join(d.tuneDataDir, "tune", "tune-live.json"))
+		if err != nil {
+			http.Error(w, "policy state unavailable: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if tbl == nil {
+			tbl = &tune.LiveTable{}
+		}
+		marker, err := tune.LoadEntryHold(d.tuneDataDir)
+		if err != nil {
+			http.Error(w, "entry safety state unavailable: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		if marker != nil {
+			tbl.EntryHold = marker
+		}
+	}
+	if d.tune != nil {
+		resp.EntryBlockReason = d.tune.EntryBlockReason()
+	} else if tbl.EntryHold != nil {
+		resp.EntryBlockReason = tbl.EntryHold.Reason
+	} else if tbl.Sustain != nil && tbl.Sustain.Degraded {
+		resp.EntryBlockReason = tbl.Sustain.Reason
+		if resp.EntryBlockReason == "" {
+			resp.EntryBlockReason = "policy requires independent revalidation"
+		}
+	}
+	resp.EntryBlocked = resp.EntryBlockReason != ""
+	if d.tune != nil {
+		resp.BanditEvidence = tbl.BanditEvidence
+	} else {
+		resp.BanditEvidenceUnavailable = "Провайдер не подключён: происхождение сохранённых счётчиков не проверено."
+	}
 	resp.Mode = tbl.Mode
 	resp.Version = tbl.Version
+	if d.tune != nil {
+		view, err := d.tune.SnapshotExecution(d.tuneBases)
+		if err != nil {
+			http.Error(w, "execution profile unavailable: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		info := view.Info()
+		resp.ExecutionProfile = &info
+		resp.Mode, resp.Version = info.Mode, info.Version
+		resp.EntryBlocked, resp.EntryBlockReason = info.EntryBlocked, info.Reason
+	}
 	resp.Sustain = tbl.Sustain
 	resp.Global = tbl.Global
 	resp.Cells = rowsOf(tbl.Cells)
@@ -140,24 +200,46 @@ func (d *dashboard) apiTuneStateHandler(w http.ResponseWriter, r *http.Request) 
 	resp.Journal = d.tuneJournal(50)
 	resp.Enriched = d.tuneEnrichedInfo()
 	resp.Sim = loadSimHistory(d.tuneDataDir)
-	resp.StockTune = tune.LoadStockTune(d.tuneDataDir)
+	resp.PolicyReview = tbl.PolicyReview
+	var stockErr error
+	resp.StockTune, stockErr = tune.ReadStockTune(d.tuneDataDir)
+	if stockErr != nil {
+		resp.StockTuneError = stockErr.Error()
+	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// loadSimHistory — сводка годового прогона симулятора (data/tune/sim-history.json,
-// пишет --tune-sim-days). Файл маленький (~10 КБ), читается на каждый запрос state;
-// отсутствует — карточка «По истории (симуляция)» просто не показывается.
+// loadSimHistory reads one complete selected report. A broken selection is
+// visible as unavailable, never replaced by an older profitable flat file.
 func loadSimHistory(dataDir string) *simHistory {
 	if dataDir == "" {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(dataDir, "tune", "sim-history.json"))
+	snapshot, err := simarchive.Read(dataDir)
 	if err != nil {
-		return nil
+		return &simHistory{Status: "UNAVAILABLE", Error: err.Error(), PublicationState: "unavailable"}
+	}
+	var raw []byte
+	if snapshot != nil {
+		raw = snapshot.Files["summary.json"]
+	} else {
+		raw, err = os.ReadFile(filepath.Join(dataDir, "tune", "sim-history.json"))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return &simHistory{Status: "UNAVAILABLE", Error: err.Error(), PublicationState: "legacy_unavailable"}
+		}
 	}
 	var h simHistory
-	if json.Unmarshal(b, &h) != nil {
-		return nil
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return &simHistory{Status: "UNAVAILABLE", Error: "invalid simulation summary: " + err.Error(), PublicationState: "unavailable"}
+	}
+	if snapshot != nil {
+		h.PublicationID = snapshot.Reference.SHA256
+		h.PublicationState = "atomic_generation"
+	} else {
+		h.PublicationState = "legacy_unattested"
 	}
 	return &h
 }
@@ -177,25 +259,14 @@ func rowsOf(m map[string]*tune.CellState) []tuneStateRow {
 // tuneEnrichedInfo — быстрая сводка обогащённого архива (число файлов дней и
 // сделок; парсинг лёгкий — файлы маленькие, вызывается только из state).
 func (d *dashboard) tuneEnrichedInfo() *tuneEnrichedInfo {
-	root := filepath.Join(d.tuneDataDir, "tune", "enriched")
-	info := &tuneEnrichedInfo{}
-	_ = filepath.Walk(root, func(path string, de os.FileInfo, err error) error {
-		if err != nil || de == nil || de.IsDir() {
-			return nil //nolint:nilerr // отсутствующий каталог — просто нет архива
-		}
-		if filepath.Ext(path) != ".json" {
-			return nil
-		}
-		info.Files++
-		if day, err := readTradesFile(path); err == nil {
-			info.Trades += len(day)
-		}
-		return nil
-	})
-	if info.Files == 0 {
+	archive, err := tune.LoadEnrichedArchive(d.tuneDataDir)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return info
+	if err != nil {
+		return &tuneEnrichedInfo{Error: err.Error()}
+	}
+	return &tuneEnrichedInfo{Files: len(archive.Files), Trades: archive.Records, SHA256: archive.SHA256}
 }
 
 // readTradesFile — чтение дневного файла сделок (как в tunehist, локально).
@@ -264,8 +335,8 @@ func (d *dashboard) apiTuneModeHandler(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"ok":true,"mode":"` + body.Mode + `"}`))
 }
 
-// apiTuneRollbackHandler — POST /api/tune/rollback: откат последнего
-// применённого пакета корректировок (кнопка Rollback, с подтверждением в UI).
+// apiTuneRollbackHandler saves a rollback proposal without replacing the
+// current policy or consuming its history.
 func (d *dashboard) apiTuneRollbackHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
@@ -275,12 +346,14 @@ func (d *dashboard) apiTuneRollbackHandler(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "провайдер не подключён (запустите движок)", http.StatusConflict)
 		return
 	}
-	if !d.tune.RollbackLast("откат кнопкой Rollback из интерфейса (/auto-tune)") {
-		http.Error(w, "откатывать нечего: цепочка версий пуста", http.StatusConflict)
+	proposal, err := d.tune.ProposeRollback("rollback requested through dashboard")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "applied": false, "releaseAllowed": false, "stage": "IMPLEMENTED", "text": "Кандидат отката сохранён: " + proposal.ID + ". Нужны независимая проверка и контролируемый выпуск. Действующие ограничения сохранены."})
 }
 
 // tuneTextAction — общая обёртка офлайн-инструментов: POST → текстовый отчёт
@@ -361,7 +434,12 @@ func (d *dashboard) apiTuneNightHandler(w http.ResponseWriter, r *http.Request) 
 	var proposed bool
 	d.tuneTextAction(w, r, "ночной подбор", func(all []trades.Trade, bases tune.Bases) (string, error) {
 		cand := tune.NightSweep(all, bases, tune.DefaultSweepGrid, 3)
+		path, err := tune.SaveNightDiagnostic(d.tuneDataDir, cand)
+		if err != nil {
+			return "", fmt.Errorf("diagnostic persistence failed: %w", err)
+		}
 		var buf bytes.Buffer
+		fmt.Fprintf(&buf, "Диагностический артефакт: %s\n", path)
 		fmt.Fprintf(&buf, "НОЧНОЙ АВТОПОДБОР: сделок %d, окон walk-forward %d\n\n", len(all), len(cand.Folds))
 		for i, f := range cand.Folds {
 			fmt.Fprintf(&buf, "OOS-окно %d %s…%s: base P/L %+.0f₽ PF %.2f | кандидат P/L %+.0f₽ PF %.2f | Δ %+.0f₽\n",
@@ -372,7 +450,7 @@ func (d *dashboard) apiTuneNightHandler(w http.ResponseWriter, r *http.Request) 
 			fmt.Fprintf(&buf, "ВЕРДИКТ: конфиг НЕ применяется — худшее OOS-окно отрицательное (программное условие)\n")
 			return buf.String(), nil
 		}
-		fmt.Fprintf(&buf, "ВЕРДИКТ: walk-forward пройден.\n")
+		fmt.Fprintf(&buf, "ВЕРДИКТ: диагностическое сравнение окон пройдено; это не VALIDATED_OOS и не разрешение менять параметры.\n")
 		if d.tune == nil {
 			fmt.Fprintf(&buf, "Провайдер не подключён — поставить кандидата на канарейку нельзя (доступно в живом движке).\n")
 			return buf.String(), nil
@@ -382,7 +460,7 @@ func (d *dashboard) apiTuneNightHandler(w http.ResponseWriter, r *http.Request) 
 			return buf.String(), nil
 		}
 		proposed = true
-		fmt.Fprintf(&buf, "Кандидат поставлен на %d-дневную shadow-канарейку (статус — в карточке «Канарейка»). Применение — только если будет лучше живого профиля.\n", tune.ShadowDays)
+		fmt.Fprintf(&buf, "Кандидат поставлен на диагностическое shadow-наблюдение: %d завершённых торговых дней. Даже положительный результат потребует независимой проверки портфеля и контролируемого выпуска; автоприменения нет.\n", tune.ShadowDays)
 		return buf.String(), nil
 	})
 	_ = proposed // статус канарейки страница видит через state
@@ -428,13 +506,16 @@ func (d *dashboard) apiTuneBranchMineHandler(w http.ResponseWriter, r *http.Requ
 	}
 	rep, text := proactive.MineBranches(30, all, bars)
 	if err := saveBranchManage(d.tuneDataDir, rep); err != nil {
-		log.Printf("[branch-mine] отчёт не сохранён: %v", err)
+		http.Error(w, "исследовательский отчёт не сохранён; активные настройки не изменены", http.StatusInternalServerError)
+		return
 	}
-	if err := proactive.SaveRulesDraft(d.tuneDataDir, rep); err != nil {
-		log.Printf("[branch-mine] черновик правил не сохранён: %v", err)
+	draft, err := proactive.SaveRulesDraftArtifact(d.tuneDataDir, rep)
+	if err != nil {
+		http.Error(w, "исследовательский черновик не сохранён; активные настройки не изменены", http.StatusInternalServerError)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]string{"text": text})
+	_ = json.NewEncoder(w).Encode(map[string]any{"text": text + "\nЧерновик исследования сохранён отдельно. Автоматического применения нет.", "draft": draft})
 }
 
 // apiTuneJournalHandler — GET /api/tune/journal?limit=N: записи журнала.
@@ -516,6 +597,10 @@ func (d *dashboard) apiTuneGridStateHandler(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
+	if st.Best != nil {
+		st.ApplyBlocked = "Результат поиска можно сохранить как кандидата. Для применения нужны независимая проверка портфеля и контролируемый выпуск."
+		st.ApplyFlags = ""
+	}
 	_ = json.NewEncoder(w).Encode(st)
 }
 
@@ -546,7 +631,8 @@ func (d *dashboard) apiTuneGridApplyHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "text": msg})
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "applied": false, "releaseAllowed": false, "stage": "IMPLEMENTED", "text": msg})
 }
 
 // ─── Слоёный оптимизатор (06.10.2026) ────────────────────────────────────────
@@ -563,11 +649,20 @@ func (d *dashboard) apiTuneOptStartHandler(w http.ResponseWriter, r *http.Reques
 		Top  int `json:"top"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	if body.Top <= 0 {
+	if body.Top <= 0 && d.optArchive == nil {
 		body.Top = 12
 	}
 	// Режим legacy из конфига → прежний картезианский грид (обратная совместимость).
-	if loadOptCfg().Mode == "legacy" {
+	cfg, err := readOptCfg(d.optimizerConfigDir())
+	if err != nil {
+		http.Error(w, "optimizer configuration unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if cfg.Mode == "legacy" {
+		if d.optArchive != nil || d.optArchiveIssue != "" {
+			http.Error(w, "архивный подбор доступен в расширенном режиме", http.StatusConflict)
+			return
+		}
 		if err := d.startGrid(body.Days, body.Top, 0, false); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -576,7 +671,7 @@ func (d *dashboard) apiTuneOptStartHandler(w http.ResponseWriter, r *http.Reques
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "mode": "legacy"})
 		return
 	}
-	if err := d.startOpt(body.Days, body.Top); err != nil {
+	if err := d.startOptConfigured(body.Days, body.Top, cfg); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
@@ -589,13 +684,84 @@ func (d *dashboard) apiTuneOptStartHandler(w http.ResponseWriter, r *http.Reques
 func (d *dashboard) apiTuneOptStateHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	st := d.optJobP().snapshot()
-	if st.Best == nil && !st.Running && st.Phase == "" {
-		if last := optLoadReport(); last != nil {
-			st = *last
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "ожидается GET", http.StatusMethodNotAllowed)
+		return
+	}
+	id := r.URL.Query().Get("runId")
+	if id != "" && !validOptimizerRunID(id) {
+		http.Error(w, "некорректная версия отчёта", http.StatusBadRequest)
+		return
+	}
+	st, err := d.optimizerView(id)
+	if err != nil {
+		code := http.StatusServiceUnavailable
+		if os.IsNotExist(err) {
+			code = http.StatusNotFound
+		}
+		http.Error(w, "optimizer report unavailable: "+err.Error(), code)
+		return
+	}
+	if id == "" {
+		if d.optArchive != nil {
+			st.StartSource = &d.optArchive.view
+		}
+		if err := d.requireOptimizerResearch(); err != nil {
+			st.StartError = err.Error()
 		}
 	}
-	_ = json.NewEncoder(w).Encode(st)
+	_ = json.NewEncoder(w).Encode(struct {
+		optState
+		CapitalComparison *optCapitalComparison `json:"capitalComparison,omitempty"`
+		CandidateReview   optCandidateReview    `json:"candidateReview"`
+	}{st, optimizerCapitalComparison(st), optimizerCandidateReview(st)})
+}
+
+func (d *dashboard) apiTuneOptRunsHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "ожидается GET", http.StatusMethodNotAllowed)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	before := query.Get("before")
+	if err != nil || len(query) != 0 && (len(query) != 1 || len(query["before"]) != 1 || !validOptimizerRunID(before)) {
+		http.Error(w, "некорректная версия отчёта", http.StatusBadRequest)
+		return
+	}
+	history, err := readOptimizerRunHistory(r.Context(), d.tuneDataDir, before)
+	if err != nil {
+		code := http.StatusServiceUnavailable
+		if os.IsNotExist(err) {
+			code = http.StatusNotFound
+		}
+		http.Error(w, "история подбора недоступна", code)
+		return
+	}
+	writeJSON(w, history)
+}
+
+func (d *dashboard) optimizerView(id string) (optState, error) {
+	d.optMu.Lock()
+	job := d.optJob
+	var st optState
+	if job != nil {
+		st = job.snapshot()
+	}
+	d.optMu.Unlock()
+	if (id == "" || st.RunID == id) && (st.Running || job != nil && job.runStore == nil && st.Phase != "") {
+		return st, nil
+	}
+	stored, err := readOptimizerRunStatus(d.tuneDataDir, id)
+	if err != nil || stored == nil {
+		return st, err
+	}
+	if stored.RunID == st.RunID && st.Error != "" && stored.Error != st.Error {
+		return st, nil // this process still has the exact persistence error
+	}
+	return *stored, nil
 }
 
 // apiTuneOptCancelHandler — POST /api/tune/opt/cancel: отмена оптимизатора.
@@ -605,7 +771,7 @@ func (d *dashboard) apiTuneOptCancelHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !d.optJobP().cancelOpt() {
-		http.Error(w, "активного запуска нет", http.StatusConflict)
+		http.Error(w, "отмена недоступна: задание завершено или сохраняет отчёт", http.StatusConflict)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -616,93 +782,136 @@ func (d *dashboard) apiTuneOptCancelHandler(w http.ResponseWriter, r *http.Reque
 // (частичный POST поверх дефолтов; сохраняется на диск).
 func (d *dashboard) apiTuneOptCfgHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "ожидается GET или POST", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	optimizerConfigMu.Lock()
+	defer optimizerConfigMu.Unlock()
+	cfg, err := readOptCfg(d.optimizerConfigDir())
+	if err != nil {
+		http.Error(w, "optimizer configuration unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if r.Method == http.MethodPost {
-		var raw map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
-			http.Error(w, "битый JSON: "+err.Error(), http.StatusBadRequest)
+		raw, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if err != nil || len(raw) > 1<<20 {
+			http.Error(w, "не удалось прочитать конфигурацию", http.StatusBadRequest)
 			return
 		}
-		cfg := loadOptCfg()
-		if b, err := json.Marshal(raw); err == nil {
-			_ = json.Unmarshal(b, &cfg)
+		if err := overlayOptimizerCfg(raw, &cfg); err != nil {
+			http.Error(w, "неверная конфигурация: "+err.Error(), http.StatusBadRequest)
+			return
 		}
-		saveOptCfg(cfg)
+		if err := validateOptCfg(cfg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if d.optArchive != nil && cfg.Mode == "legacy" {
+			http.Error(w, "архивный подбор доступен в расширенном режиме", http.StatusBadRequest)
+			return
+		}
+		if err := saveOptimizerCfg(d.optimizerConfigDir(), cfg); err != nil {
+			http.Error(w, "конфигурация не сохранена: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
-	_ = json.NewEncoder(w).Encode(loadOptCfg())
+	_ = json.NewEncoder(w).Encode(cfg)
 }
 
 // startOpt — старт фонового слоёного оптимизатора.
 func (d *dashboard) startOpt(days, top int) error {
-	j := d.optJobP()
-	j.mu.Lock()
-	if j.st.Running {
-		j.mu.Unlock()
-		return fmt.Errorf("оптимизатор уже запущен")
+	cfg, err := readOptCfg(d.optimizerConfigDir())
+	if err != nil {
+		return fmt.Errorf("optimizer configuration unavailable: %w", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	j.cancel = cancel
-	j.st = optState{Running: true, Phase: "загрузка данных", Days: days}
-	j.mu.Unlock() // без defer: двойной Unlock ронял процесс (fatal: unlock of unlocked mutex)
-	go j.run(ctx, d, days, top)
+	return d.startOptConfigured(days, top, cfg)
+}
+
+func (d *dashboard) startOptConfigured(days, top int, cfg optCfg) error {
+	if err := d.requireOptimizerResearch(); err != nil {
+		return err
+	}
+	if archive := d.optArchive; archive != nil {
+		view := archive.view
+		if days == 0 {
+			days = view.CalendarDays
+		}
+		if top == 0 {
+			top = len(view.Tickers)
+		}
+		if days < 1 || days > view.CalendarDays || top < 1 || top > len(view.Tickers) {
+			return fmt.Errorf("укажите от 1 до %d календарных дней и от 1 до %d бумаг", view.CalendarDays, len(view.Tickers))
+		}
+	}
+	j, ctx, err := d.claimOptimizerJob(days, top, cfg)
+	if err != nil {
+		return err
+	}
+	go j.runConfigured(ctx, d, days, top, *j.snapshot().Configuration)
 	return nil
 }
 
-// applyOpt — «Закрепить» слоёного оптимизатора: база провайдера (min-score/rvol
-// НЕ слабее флагов) + рекомендации флагов. Пер-тикерные пороги профилей —
-// текстом (ячейки применяются гридом «Подобрать сейчас»).
-func (d *dashboard) applyOpt() (string, error) {
-	st := d.optJobP().snapshot()
-	if st.Best == nil {
-		if last := optLoadReport(); last != nil {
-			st = *last
+// A proposal binds the version the user reviewed. Concurrent starts cannot
+// substitute a different report or make an interrupted run look finished.
+func (d *dashboard) applyOpt(expectedRun string) (string, error) {
+	d.optMu.Lock()
+	defer d.optMu.Unlock()
+	var memory optState
+	if job := d.optJob; job != nil {
+		memory = job.snapshot()
+		if memory.Running {
+			return "", fmt.Errorf("исследование ещё выполняется")
+		}
+		if job.runStore == nil && (memory.Error != "" || memory.Cancelled) {
+			return "", fmt.Errorf("исследование не завершено успешно")
 		}
 	}
-	if st.Best == nil {
+	lock, err := lockOptimizerRuns(d.tuneDataDir, true)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	st, err := readStoredOptimizerRun(d.tuneDataDir, "")
+	if err != nil {
+		return "", err
+	}
+	if st == nil {
 		return "", fmt.Errorf("нет отчёта оптимизатора — запустите подбор")
+	}
+	if (st.ReportSHA256 != "" || expectedRun != "") && expectedRun != st.RunID {
+		return "", fmt.Errorf("версия отчёта изменилась, обновите данные")
+	}
+	if st.RunID == memory.RunID && memory.Error != "" {
+		return "", fmt.Errorf("исследование не завершено успешно: %s", memory.Error)
+	}
+	if st.Error != "" {
+		return "", fmt.Errorf("исследование не завершено успешно: %s", st.Error)
+	}
+	if st.Cancelled || st.Best == nil {
+		return "", fmt.Errorf("нет завершённого подбора с результатом")
 	}
 	if !st.Best.Valid {
 		return "", fmt.Errorf("конфигурация невалидна: %s", st.Best.Reason)
 	}
+	review := optimizerCandidateReview(*st)
+	if review.Status != "eligible" && review.Status != "legacy" {
+		return "", errors.New(review.Reason)
+	}
 	if d.tune == nil {
 		return "", fmt.Errorf("провайдер самонастройки не подключён (запустите движок)")
 	}
-	best := *st.Best
-	var applied []string
-	newBases := d.providerBases()
-	if v := best.Cfg.MinScore; v > newBases.MinScore+1e-9 {
-		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", newBases.MinScore, v))
-		newBases.MinScore = v
+	source, label, next := "optimizer-report", "Кандидат сохранён. ID ", "Нужна независимая проверка на новых данных."
+	if review.Status == "legacy" {
+		source, label, next = "optimizer-archive", "Исследовательская версия сохранена. ID ", "Отчёт доступен в истории запусков."
 	}
-	if v := best.Cfg.RVOLMin; v > newBases.RVOLMin+1e-9 {
-		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", newBases.RVOLMin, v))
-		newBases.RVOLMin = v
+	proposal, err := d.tune.ProposePolicyChange(source, *st, time.Now())
+	if err != nil {
+		return "", err
 	}
-	if len(applied) > 0 {
-		// PinBases (а не SetBases): закрепление persists в tune-bases.json
-		// и переживает рестарт, пока флаги запуска не изменились.
-		d.tune.PinBases(newBases)
-	}
-	// Пер-тикерные пороги min-score профилей (ТЗ пп.5-6): ось «тикер X» контура 1.
-	profRules := optProfileRules(st.Profiles, d.tuneBases.MinScore)
-	cellApplied := 0
-	if len(profRules) > 0 {
-		cellApplied = d.tune.ApplyGridCells(profRules, d.tuneBases, time.Now())
-	}
-	recs := gridFlagRecommendations(best.Cfg)
-	msg := "Закреплено: " + strings.Join(applied, "; ")
-	if len(applied) == 0 {
-		msg = fmt.Sprintf("База не менялась: лучший конфиг оптимизатора (min-score %.2f, rvol %.2f) не сильнее текущей базы (%.2f/%.2f) — закрепляется только ужесточение",
-			best.Cfg.MinScore, best.Cfg.RVOLMin, d.tuneBases.MinScore, d.tuneBases.RVOLMin)
-	}
-	if cellApplied > 0 {
-		msg += fmt.Sprintf("; пер-тикерных порогов профилей: %d", cellApplied)
-	}
-	if len(recs) > 0 {
-		msg += ". Рекомендации к флагам запуска: " + strings.Join(recs, "; ")
-	}
-	log.Printf("[tune-opt] применение: %s", msg)
-	return msg, nil
+	return label + proposal.ID + ". " + next, nil
 }
 
 // apiTuneOptApplyHandler — POST /api/tune/opt/apply.
@@ -711,13 +920,23 @@ func (d *dashboard) apiTuneOptApplyHandler(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
 		return
 	}
-	msg, err := d.applyOpt()
+	var body struct {
+		RunID string `json:"runId"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1025))
+	if err != nil || len(raw) > 1024 || len(bytes.TrimSpace(raw)) > 0 && decodeOptimizerRun(raw, &body) != nil ||
+		body.RunID != "" && !validOptimizerRunID(body.RunID) {
+		http.Error(w, "некорректная версия отчёта", http.StatusBadRequest)
+		return
+	}
+	msg, err := d.applyOpt(body.RunID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "text": msg})
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "applied": false, "releaseAllowed": false, "stage": "IMPLEMENTED", "text": msg})
 }
 
 // ─── Проверка текущей конфигурации (tune_checkcfg.go) ───────────────────────

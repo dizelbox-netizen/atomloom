@@ -116,25 +116,25 @@ func TestMetaVerdictPayback(t *testing.T) {
 		}
 		all = append(all, metaDay(d, 13, -300, 0.6, 1.0, 500000, "боковик"))
 	}
-	// Полезная коррекция: глобальный min-score +0.25 (режет всё с score 0.6 —
-	// и прибыль, и убыток; вклад = 0 — «окупаются» по знаку).
-	good := &LiveTable{Global: &CellState{MinScoreSteps: 5}}
+	// +0.05 keeps every score 0.6 above base 0.5 + correction: exact zero delta.
+	all = completeSyntheticHistory(all)
+	good := &LiveTable{Global: &CellState{MinScoreSteps: 1}}
 	rep := MetaObserve(all, sweepBases, good, "", base.Add(22*24*time.Hour))
-	if !strings.Contains(rep.Verdict, "окупаются") {
-		t.Fatalf("нулевой вклад должен давать «окупаются», got %q", rep.Verdict)
+	if len(rep.Economics) != 2 || !rep.Economics[0].ContributionKnown || rep.Economics[0].Contribution != 0 || strings.Contains(rep.Verdict, "окупаются") || !strings.Contains(rep.Verdict, "диагностическая разница") {
+		t.Fatalf("neutral recorded-trade projection is not evidence of payback: %q %+v", rep.Verdict, rep.Economics)
 	}
 	// Вредная коррекция: коррекция «наоборот» невозможна добавками (только
 	// ужесточение), поэтому вредный случай — блокировка прибыльных сделок:
 	// глобальный запрет ячейки → вклад отрицателен.
 	bad := &LiveTable{Global: &CellState{Forbidden: true}}
 	rep2 := MetaObserve(all, sweepBases, bad, "", base.Add(22*24*time.Hour))
-	if !strings.Contains(rep2.Verdict, "НЕ окупаются") {
-		t.Fatalf("полная блокировка должна давать «НЕ окупаются», got %q", rep2.Verdict)
+	if len(rep2.Economics) != 2 || !rep2.Economics[0].ContributionKnown || rep2.Economics[0].Contribution != -3000 || !strings.Contains(rep2.Verdict, "отрицательная диагностическая разница") {
+		t.Fatalf("five days of 600 RUB blocked profit should produce -3000 RUB diagnostic delta: %q %+v", rep2.Verdict, rep2.Economics)
 	}
 	// С применённым изменением в журнале пусто — но вердикт всё равно считается
 	// по вкладу (изменения применены раньше недели).
-	if !strings.Contains(rep2.Verdict, "вклад") {
-		t.Fatalf("вердикт должен ссылаться на вклад: %q", rep2.Verdict)
+	if !strings.Contains(rep2.Verdict, "автоматического отката нет") {
+		t.Fatalf("diagnostic must not promise an automatic policy change: %q", rep2.Verdict)
 	}
 }
 

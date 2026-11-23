@@ -31,15 +31,23 @@ func (m Mode) String() string {
 type Result struct {
 	Mode          Mode
 	TrendSlope    float64 // нормированный наклон SMA (направление/сила)
-	Volatility    float64 // реализованная волатильность (std дневных доходностей)
+	Volatility    float64 // std арифметических доходностей входных баров, не годовая величина
 	VolPercentile float64 // перцентиль волатильности в окне (0..1)
 	SizeFactor    float64 // коэффициент размера позиции из режима (<=1 в волатильном)
+	DataIssue     string  `json:",omitempty"` // повреждённый вход/арифметика; Unknown и нулевой размер
 }
 
 // Detect определяет режим рынка по ценам закрытия. Использует наклон быстрой/медленной
-// SMA (сила тренда) и реализованную волатильность (std лог-доходностей) в перцентилях.
+// SMA (сила тренда) и std арифметических доходностей в перцентилях. Вход — только
+// доступный закрытый префикс. Неполный валидный warmup отличается от повреждённых
+// данных: последний возвращает Unknown, SizeFactor=0 и явную причину.
 func Detect(prices []float64) Result {
 	n := len(prices)
+	for _, price := range prices {
+		if price <= 0 || !regimeFinite(price) {
+			return Result{DataIssue: "regime_prices_invalid"}
+		}
+	}
 	r := Result{SizeFactor: 1}
 	if n < 30 {
 		r.Mode = Unknown
@@ -47,10 +55,22 @@ func Detect(prices []float64) Result {
 	}
 	fast := sma(prices, 10)
 	slow := sma(prices, 30)
+	if !regimeFinite(fast) || !regimeFinite(slow) || slow <= 0 {
+		return Result{DataIssue: "regime_arithmetic_invalid"}
+	}
 	slope := (fast - slow) / slow // нормированный разрыв: сила/направление тренда
-	r.TrendSlope = slope
-
 	vols := realizedVolWindow(prices, 20)
+	// An invalid earlier volatility window must not disappear merely because
+	// the final window is finite: it would corrupt the percentile denominator.
+	for _, vol := range vols {
+		if !regimeFinite(vol) || vol < 0 {
+			return Result{DataIssue: "regime_arithmetic_invalid"}
+		}
+	}
+	if !regimeFinite(slope) || len(vols) == 0 {
+		return Result{DataIssue: "regime_arithmetic_invalid"}
+	}
+	r.TrendSlope = slope
 	r.Volatility = vols[len(vols)-1]
 	r.VolPercentile = percentileRank(vols, r.Volatility)
 
@@ -67,7 +87,9 @@ func Detect(prices []float64) Result {
 	return r
 }
 
-// realizedVol — std арифметических дневных доходностей в окне (в долях).
+func regimeFinite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
+
+// realizedVolWindow — std арифметических доходностей входных баров (в долях).
 func realizedVolWindow(prices []float64, win int) []float64 {
 	rets := make([]float64, len(prices)-1)
 	for i := 1; i < len(prices); i++ {

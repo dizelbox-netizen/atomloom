@@ -42,9 +42,9 @@ def _stage(pid, name):
 def _solve_agent_stage(sid, agent="claude#1", result="готово"):
     """Эмуляция агента: claim -> release done."""
     from server import leases
-    leases.claim(sid, agent)
+    lease = leases.claim(sid, agent)
     assert store.read_task(sid)["assignee"] == agent
-    leases.release(sid, agent)
+    leases.release(sid, agent, run_id=lease["run_id"])
     store.update_task(sid, status="done", result=result, assignee="",
                       lease_until="")
     queue_service.append_history(sid, from_status="in_progress",
@@ -56,9 +56,9 @@ def _solve_agent_stage(sid, agent="claude#1", result="готово"):
     workflow.on_step_done(sid)
 
 
-def queue_release_done(tid, agent, result):
+def queue_release_done(tid, agent, result, run_id=""):
     from server import leases
-    leases.release(tid, agent)
+    leases.release(tid, agent, run_id=run_id)
     store.update_task(tid, status="done", result=result, assignee="",
                       lease_until="")
     queue_service.append_history(tid, from_status="in_progress",
@@ -243,8 +243,9 @@ def test_e2e_legacy_tasks_unaffected(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
     t = store.create_task(text="разобрать очередь писем", source="email")
     assert not t.get("skill") and not t.get("parent")
-    leases.claim(t["id"], "opencode")
-    queue_release_done(t["id"], "opencode", "письма разобраны")
+    lease = leases.claim(t["id"], "opencode")
+    queue_release_done(t["id"], "opencode", "письма разобраны",
+                       run_id=lease["run_id"])
     done = store.read_task(t["id"])
     assert done["status"] == "done"
     assert done["result"] == "письма разобраны"

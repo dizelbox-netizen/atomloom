@@ -6,12 +6,105 @@
 
   var $ = function (id) { return document.getElementById(id); };
 
+  function simUnavailable(message) {
+    var line = $('simLine');
+    if (!line) return;
+    line.style.display = '';
+    line.classList.remove('theme-muted');
+    line.classList.add('text-danger');
+    line.textContent = message;
+  }
+
   // ── Состояние ──
+  var portfolioRequest = 0;
+
+  function showPortfolioVersion(id, version, fallback) {
+    var node = $(id);
+    var label = version ? version.slice(0, 12) : fallback;
+    if (node.textContent !== label) node.textContent = label;
+    node.title = version || '';
+  }
+
+  var portfolioMoney = new Intl.NumberFormat('ru-RU', {style: 'currency', currency: 'RUB'});
+  var portfolioPercent = new Intl.NumberFormat('ru-RU', {style: 'percent', maximumFractionDigits: 2});
+  var portfolioSeconds = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 3});
+
+  function renderPortfolioPerformance(p) {
+    var panel = $('portfolioPerformance');
+    panel.hidden = !p;
+    var coverage = p && p.marketCoverage;
+    var coverageNode = $('portfolioQuoteCoverage');
+    if (coverageNode) {
+      coverageNode.hidden = !coverage || !Number.isFinite(coverage.bookObservations) || !Number.isFinite(coverage.unpricedPositionSeconds);
+      if (!coverageNode.hidden) {
+        var uncovered = coverage.unpricedPositionSeconds;
+        var clock = uncovered > 0 && uncovered < 0.001 ? 'менее 0,001' : portfolioSeconds.format(uncovered);
+        var coverageText = 'Снимков стакана ' + portfolioSeconds.format(coverage.bookObservations) +
+          '. Без свежей цены суммарно по открытым позициям ' + clock + ' с.';
+        if (coverageNode.textContent !== coverageText) coverageNode.textContent = coverageText;
+      }
+    }
+    if (!p) return;
+    var money = function (v) { return Number.isFinite(v) ? portfolioMoney.format(v) : '—'; };
+    var percent = function (v) { return Number.isFinite(v) ? portfolioPercent.format(v) : '—'; };
+    var worst = function (v) { return v && v.period ? v.period + ' · ' + money(v.pnl) : '—'; };
+    var fields = {
+      portfolioPeriod: simTime(p.from) + ' — ' + simTime(p.until) + ' МСК. Стартовый капитал ' + money(p.initialEquity) + '.',
+      portfolioNetPnL: money(p.netPnL),
+      portfolioReturn: percent(p.return),
+      portfolioAnnualized: percent(p.annualizedReturn),
+      portfolioDrawdown: percent(p.maxDrawdown),
+      portfolioCosts: money(p.tradingCosts),
+      portfolioWorstDay: worst(p.worstDay),
+      portfolioWorstMonth: worst(p.worstMonth)
+    };
+    Object.keys(fields).forEach(function (id) {
+      var node = $(id);
+      if (node.textContent !== fields[id]) node.textContent = fields[id];
+    });
+  }
+
+  function renderPortfolioProfile(data) {
+    var selection = data.selection || {};
+    var loaded = data.portfolio || {};
+    var state = selection.state;
+    var known = state && state !== 'unavailable';
+    var start = 'Запустите песочницу с флагами --portfolio-profile и --portfolio-profile-key и укажите счёт.';
+    var notes = {
+      unselected: 'Торговый профиль пока не выбран. Для новых входов в песочнице нужен проверенный профиль.',
+      startup_required: 'Выбранный профиль ещё не загружен. Новые входы в песочнице закрыты. ' + start,
+      restart_required: 'Выбор изменился после запуска. Новые входы по загруженному профилю заблокированы. ' + start,
+      recovery_only: 'Срок допуска профиля истёк. Доступны сверка счёта и сокращение позиций. Новые входы закрыты.',
+      verification_failed: loaded.issue || 'Проверка загруженного профиля не завершена.',
+      active: 'Загруженный профиль совпадает с выбранной версией.'
+    };
+    showPortfolioVersion('portfolioLoaded', loaded.id, known ? 'Пакет не загружен' : 'Недоступно');
+    showPortfolioVersion('portfolioSelected', known ? selection.selected : '', known ? 'Пакет не выбран' : 'Недоступно');
+    showPortfolioVersion('portfolioPrevious', known ? selection.previous : '', known ? 'Нет предыдущей версии' : 'Недоступно');
+    var note = notes[state] || 'Не удалось проверить состояние торгового профиля.';
+    if (selection.generation) note += ' Поколение выбора ' + selection.generation + '.';
+    var noteNode = $('portfolioProfileNote');
+    if (noteNode.textContent !== note) noteNode.textContent = note;
+    renderPortfolioPerformance(loaded.id ? loaded.performance : null);
+  }
+
+  function loadPortfolioProfile() {
+    var request = ++portfolioRequest;
+    fetch('/api/execution/profile', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+      .then(function (r) {
+        if (!r.ok && r.status !== 503) throw new Error('profile API unavailable');
+        return r.json();
+      })
+      .then(function (data) { if (request === portfolioRequest) renderPortfolioProfile(data || {}); })
+      .catch(function () { if (request === portfolioRequest) renderPortfolioProfile({}); });
+  }
+
   function loadState() {
+    loadPortfolioProfile();
     fetch('/api/tune/state', { cache: 'no-store' })
-      .then(function (r) { return r.json(); })
+      .then(function (r) { if (!r.ok) throw new Error("state API unavailable"); return r.json(); })
       .then(renderState)
-      .catch(function () { $('modeBadge').textContent = 'API недоступен'; });
+      .catch(function () { $('profileVersion').textContent = 'недоступна'; $('modeNote').textContent = 'Таблица автонастройки недоступна.'; $('modeBadge').textContent = 'API недоступен'; simUnavailable('Результат симуляции неизвестен: нет связи с API.'); $('canaryLine').textContent = 'нет связи'; $('canaryNote').textContent = 'Текущее состояние кандидата неизвестно. Дождитесь восстановления API.'; var line=$('policyReviewLine');if(line)line.textContent='Состояние исследовательских предложений недоступно.';var evidence=$('banditEvidenceLine');if(evidence)evidence.textContent='Источник статистики обучения недоступен.';var hold=$('policyEntryHold');if(hold){hold.hidden=false;$('policyEntryReason').textContent='Статус безопасности недоступен. Дождитесь восстановления связи.';}document.querySelectorAll('.btn-mode[data-mode="apply"]').forEach(function(b){b.disabled=true;}); });
   }
 
   function fmtRub(v) {
@@ -22,6 +115,10 @@
     if (v === undefined || v === null || isNaN(v)) return '—';
     return Number(v).toFixed(d === undefined ? 2 : d);
   }
+  function simTime(value) {
+    var at = new Date(value);
+    return isNaN(at.getTime()) ? '—' : at.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short' });
+  }
   function esc(s) {
     return String(s === undefined || s === null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -29,22 +126,57 @@
 
   function renderState(st) {
     // Режим и бейдж
-    var modeNames = { off: 'off — выключено', observe: 'observe — наблюдение', apply: 'apply — боевое применение' };
+    var modeNames = { off: 'выключена', observe: 'наблюдение', apply: 'предложения' };
     $('modeBadge').textContent = modeNames[st.mode] || st.mode;
     document.querySelectorAll('.btn-mode').forEach(function (b) {
+      b.disabled = b.dataset.mode === 'apply' && !!(st.entryBlocked || (st.sustain && st.sustain.degraded));
+      b.title = b.disabled ? 'После ухудшения результатов нужна независимая повторная проверка стратегии.' : '';
+      b.setAttribute('aria-pressed', String(b.dataset.mode === st.mode));
       b.classList.remove('btn-success', 'btn-warning', 'btn-secondary', 'active');
       if (b.dataset.mode === st.mode) {
         b.classList.add('active');
         b.classList.add(st.mode === 'apply' ? 'btn-success' : (st.mode === 'observe' ? 'btn-warning' : 'btn-secondary'));
       }
     });
-    $('profileVersion').textContent = 'v' + st.version + (st.available ? '' : ' (провайдер не подключён — режим только с диска)');
+    var profile=st.executionProfile;
+    $('profileVersion').textContent = 'v' + st.version + (profile && profile.id ? ' · ID '+profile.id.slice(0,12) : '') + (st.available ? '' : ' (провайдер не подключён — режим только с диска)');
     var notes = {
-      off: 'Контур выключен: движок торгует строго по флагам запуска. Статистика сделок копится, офлайн-инструменты доступны.',
-      observe: 'Наблюдение: бандит копит статистику и пишет ПРЕДЛОЖЕНИЯ в журнал; пороги не трогаются. Безопасный режим.',
-      apply: 'Боевое применение: бандит меняет пороги (один шаг за раз, окно наблюдения 72ч), ночами работает автоподбор, кандидаты проходят 5-дневную канарейку. При потере самоокупаемости система сама спустится в observe и откатит пакет.'
+      off: 'Сбор предложений выключен.',
+      observe: 'Собирает статистику по закрытым сделкам.',
+      apply: 'Сохраняет предложения для независимой проверки.'
     };
     $('modeNote').textContent = notes[st.mode] || '—';
+    if(profile && profile.bases){var b=profile.bases;$('modeNote').textContent+=' Пороги входа · оценка '+fmtNum(b.MinScore)+' · относительный объём '+fmtNum(b.RVOLMin)+' · оборот '+fmtNum(b.MinTurnover,0)+' ₽/мин.';}
+    var evidenceLine=$('banditEvidenceLine'), evidence=st.banditEvidence;
+    if(evidenceLine){
+      if(st.banditEvidenceUnavailable)evidenceLine.textContent=st.banditEvidenceUnavailable;
+      else if(!evidence)evidenceLine.textContent='Источник статистики обучения ещё не проверен.';
+      else if(evidence.status!=='diagnostic_only')evidenceLine.textContent='Статистика не допущена: требуется сверка финансового журнала и checkpoint.';
+      else {
+        var excluded=Object.keys(evidence.excluded||{}).reduce(function(n,k){return n+evidence.excluded[k];},0);
+        evidenceLine.textContent='Контекстная статистика: '+evidence.eligible+' уникальных сделок с исходным решением; исключено из обучения '+excluded+
+          '. Net '+fmtRub(evidence.netPnL)+', комиссии '+fmtRub(evidence.recordedCommission)+
+          ', до комиссии '+fmtRub(evidence.beforeCommissionPnL)+'. SHA256 '+(evidence.ledgerSHA256||'').slice(0,12)+
+          '. Финансовые результаты исключённых записей сохраняются отдельно. Спред и проскальзывание остаются в ценах исполнения. Диагностика не подтверждает независимость наблюдений или торговое преимущество.';
+      }
+    }
+    var hold=$('policyEntryHold');
+    if(hold){hold.hidden=!st.entryBlocked;$('policyEntryReason').textContent=st.entryBlockReason||'';}
+
+    var review=st.policyReview;
+    var policyLine=$('policyReviewLine');
+    if(policyLine){
+      if (review && review.source === 'optimizer-report' && review.id && !review.error) {
+        policyLine.textContent = 'Сохранён результат подбора ' + review.id + '. Допуск к независимой проверке указан в отчёте подбора.';
+      } else if (review && review.source === 'optimizer-archive' && review.id && !review.error) {
+        policyLine.textContent = 'Сохранена исследовательская версия ' + review.id + '.';
+      } else {
+        policyLine.textContent = review
+          ? ((review.error ? 'Ошибка сохранения: '+review.error : review.reason || 'Нужна независимая проверка')+(review.id ? ' · ID '+review.id.slice(0,12) : ''))
+          : 'Для смены торгового профиля нужна независимая проверка.';
+      }
+    }
+
 
     // Самоокупаемость
     var sus = st.sustain;
@@ -53,51 +185,76 @@
       var ok = m.PnL >= 0 && m.PF >= 1;
       $('sustainLine').innerHTML = ok
         ? '<span class="text-success">окупается</span>'
-        : '<span class="text-danger">не окупается</span>' + (sus && sus.Degraded ? ' · контур в observe' : '');
+        : '<span class="text-danger">не окупается</span>' + (sus && sus.degraded ? ' · контур в observe' : '');
       $('sustainMetrics').textContent = 'сделок ' + m.N + ' · P/L ' + fmtRub(m.PnL) + ' · PF ' + fmtNum(m.PF) +
         ' · win ' + (m.N ? Math.round(100 * (m.Wins || 0) / m.N) : 0) + '% · Sharpe ' + fmtNum(m.Sharpe) +
         ' · DD ' + fmtRub(-(m.MaxDD || 0)) + ' · Rср ' + fmtNum(st.avgR);
-      $('sustainReason').textContent = (sus && sus.Reason) ? sus.Reason : '';
+      $('sustainReason').textContent = (sus && sus.reason) ? sus.reason : '';
     } else {
-      $('sustainLine').textContent = 'данных мало';
-      $('sustainMetrics').textContent = 'Сделки появятся по мере закрытия позиций (движок пишет их в контур автоматически).';
+      $('sustainLine').textContent = 'Пока нет закрытых сделок';
+      $('sustainMetrics').textContent = '';
       $('sustainReason').textContent = '';
     }
-    // По истории (симуляция, --tune-sim-days): год P/L/PF + скользящие окна.
+    // Diagnostic historical results; observed days are not a certified calendar.
     var sim = st.sim;
-    if (sim && sim.trades) {
+    if (sim && sim.error) {
+      simUnavailable('Результат симуляции недоступен: ' + sim.error + '. Предыдущий отчёт не подставляется.');
+    } else if (sim) {
       var sl = $('simLine');
+      sl.classList.remove('text-danger');
+      sl.classList.add('theme-muted');
       sl.style.display = '';
-      sl.innerHTML = 'год ' + (sim.from || '?').slice(0, 10) + '…' + (sim.to || '?').slice(0, 10) +
-        ' · ' + (sim.days || 0) + ' торг. дней · сделок ' + sim.trades +
-        ' · P/L <b>' + fmtRub(sim.pnl) + '</b> · PF ' + fmtNum(sim.pf) +
+      var pf = sim.pfState === 'no_losses' ? 'нет убыточных сделок' :
+        (sim.pfState === 'no_closed_trades' ? 'нет закрытых сделок' :
+        (sim.pfState === 'no_nonzero_outcomes' ? 'нет ненулевых результатов' : fmtNum(sim.pf)));
+      var scope = sim.window && sim.window.evaluation || sim.evaluation && sim.evaluation.Window;
+      sl.innerHTML = 'Историческая симуляция · ' + esc((sim.from || '?').slice(0, 10)) + '…' + esc((sim.to || '?').slice(0, 10)) +
+        (scope ? ' · период оценки: ' + esc(simTime(scope.From)) + ' — ' + esc(simTime(scope.Until)) + ' МСК' : '') +
+        (sim.window ? ' · запрошено полных календарных дней: ' + sim.window.requestedDays : '') +
+        ' · ' + (sim.days || 0) + ' наблюдаемых дней · закрытых сделок ' + (sim.trades || 0) +
+        (sim.evaluation ? ' · прогрев: ' + sim.evaluation.WarmupRows + ' баров, исключён из оценки' : '') +
+        ' · P/L закрытых <b>' + fmtRub(sim.pnl) + '</b> · PF ' + pf +
         ' · win ' + Math.round(sim.win || 0) + '%' +
-        (sim.windowsN ? ' · окон 20д: ' + sim.windowsN + ', окупается ' + Math.round(sim.okPct || 0) + '%' +
-          ', медиана ' + fmtRub(sim.median || 0) + ', худшее ' + fmtRub(sim.worstPnl || 0) : '');
+        (sim.accounting ? ' · капитал ' + fmtRub(sim.finalCapital) + ' из ' + fmtRub(sim.initialCapital) +
+          ' · результат всего капитала ' + fmtNum(sim.equityReturnPct) + '%' +
+          ' · P/L открытых с переоценкой ' + fmtRub(sim.accounting.OpenMarkedNetPnL) +
+          ' · комиссии ' + fmtRub(sim.accounting.PaidCommission) +
+          ' · сделок без полного контекста ' + (sim.contextMissing || 0) : ' · прежний формат отчёта, нужна повторная проверка расчётов') +
+        (sim.windowsN ? ' · окон по 20 наблюдаемым дням: ' + sim.windowsN + ', положительных ' + Math.round(sim.okPct || 0) + '%' +
+          ', медиана ' + fmtRub(sim.median || 0) + ', худшее ' + fmtRub(sim.worstPnl || 0) : '') +
+        (sim.publicationId ? ' · отчёт ' + esc(sim.publicationId.slice(0, 12)) : '') +
+        (sim.publicationState === 'legacy_unattested' ? ' · прежний набор файлов без подтверждения целостности' : '') +
+        ' · Диагностика; независимая проверка вне настройки не подтверждена.';
+    } else {
+      $('simLine').style.display = 'none';
     }
 
-    // Канарейка
+    // Diagnostic observation is distinct from a release to trading.
     var c = st.candidate;
-    if (c && c.Status === 'shadow') {
-      var days = (c.Days || []).length;
-      $('canaryLine').innerHTML = '<span class="text-warning">на проверке</span> · день ' + days + ' из 5' +
-        ' · min-score +' + fmtNum(c.MinScoreAdd) + ', rvol +' + fmtNum(c.RVOLAdd) + ', обороты ×' + fmtNum(c.TurnMult);
-      $('canaryNote').textContent = 'Ставится ' + (c.Started || '').slice(0, 10) + '; применение — только если кандидат лучше живого профиля.';
-    } else if (c && c.Status === 'applied') {
-      $('canaryLine').innerHTML = '<span class="text-success">кандидат применён</span>';
-      $('canaryNote').textContent = 'Профиль контура 2 стал глобальной линией (см. таблицу политик).';
-    } else if (c && c.Status === 'rejected') {
-      $('canaryLine').innerHTML = '<span class="text-secondary">кандидат отклонён</span>';
-      $('canaryNote').textContent = 'Кандидат был хуже живого профиля в окне канарейки и не применён.';
+    var line = $('canaryLine');
+    if (c && c.status === 'shadow') {
+      line.textContent = 'диагностическое наблюдение · дней с исходами ' + (c.days || []).length +
+        ', требуется завершённых ' + (st.shadowDays || 1) +
+        ' · min-score +' + fmtNum(c.minScoreAdd) + ', rvol +' + fmtNum(c.rvolAdd) + ', обороты ×' + fmtNum(c.turnMult);
+      $('canaryNote').textContent = 'С ' + (c.started || '').slice(0, 10) + '. Оценка подмножества сделок. Автоприменения нет.';
+    } else if (c && c.status === 'review_required') {
+      line.textContent = 'требуется независимая проверка';
+      $('canaryNote').textContent = c.reason || 'Диагностическое сравнение завершено. Торговый профиль не изменён.';
+    } else if (c && c.status === 'applied') {
+      line.textContent = 'применение в прежней версии';
+      $('canaryNote').textContent = 'Сохранённый статус не подтверждает независимую проверку. Требуется проверка происхождения профиля.';
+    } else if (c && c.status === 'rejected') {
+      line.textContent = 'кандидат отклонён';
+      $('canaryNote').textContent = c.reason || 'Диагностическое сравнение не пройдено. Торговый профиль не изменён.';
     } else {
-      $('canaryLine').textContent = 'нет кандидата';
-      $('canaryNote').textContent = 'Кандидат появляется после «Подобрать сейчас» или ночного автоподбора (режим apply).';
+      line.textContent = 'нет кандидата';
+      $('canaryNote').textContent = 'Ночной подбор создаёт исследовательский кандидат. Положительная оценка не разрешает автоматическое применение.';
     }
 
     // Статусы таблицы «Инструменты»: свежесть обогащения, версия таблицы политик.
     var enr = st.enriched;
     var eSt = $('toolStEnrich');
-    if (eSt) eSt.textContent = (enr && enr.files) ? ('архив: ' + enr.files + ' дн., ' + enr.trades + ' сделок') : 'не запускалось';
+    if (eSt) eSt.textContent = enr && enr.error ? ('ошибка архива: ' + enr.error) : ((enr && enr.files) ? ('архив: ' + enr.files + ' файлов, ' + enr.trades + ' сделок · SHA256 ' + (enr.sha256 || '').slice(0, 12)) : 'не запускалось');
     var rb = $('toolStRollback');
     if (rb) rb.textContent = 'текущая версия таблицы политик: v' + st.version + ', режим ' + (st.mode || '—');
     renderPolicies(st);
@@ -108,45 +265,54 @@
   // ── Таблица политик ──
   // gateDesc — человекочитаемая сводка добавок расширенной лестницы гейтов
   // (--tune-gates, 05.10.2026); пустая строка — гейты не ужесточались.
-  function gateDesc(g) {
+  function gateDesc(g, activeOnly) {
     if (!g) return '';
     var parts = [];
     function add(txt) { parts.push(txt); }
-    if (g.CompositeGateSub > 0) add('композит-гейт −' + fmtNum(g.CompositeGateSub));
-    if (g.ConflictSub > 0) add('конфликт −' + fmtNum(g.ConflictSub));
-    if (g.BreadthAdd > 0) add('охват +' + fmtNum(g.BreadthAdd));
-    if (g.MaxVolSub > 0) add('max-vol −' + fmtNum(g.MaxVolSub));
-    if (g.PeakSub > 0) add('пик −' + fmtNum(g.PeakSub));
-    if (g.KnifeSub > 0) add('нож −' + fmtNum(g.KnifeSub));
-    if (g.MinPriceMult > 0) add('мин.цена ×' + (1 + g.MinPriceMult).toFixed(2));
+    if (g.MinScoreAdd > 0) add('min-score +' + fmtGate(g.MinScoreAdd));
+    if (g.RVOLAdd > 0) add('RVOL +' + fmtGate(g.RVOLAdd));
+    if (g.TurnMult > 1) add('оборот ×' + fmtGate(g.TurnMult));
+    if (g.CompositeGateSub > 0) add('композит-гейт −' + fmtGate(g.CompositeGateSub));
+    if (g.ConflictSub > 0) add('конфликт −' + fmtGate(g.ConflictSub));
+    if (g.BreadthAdd > 0) add('охват +' + fmtGate(g.BreadthAdd));
+    if (g.MaxVolSub > 0) add('max-vol −' + fmtGate(g.MaxVolSub));
+    if (g.PeakSub > 0) add('пик −' + fmtGate(g.PeakSub));
+    if (g.KnifeSub > 0) add('нож −' + fmtGate(g.KnifeSub));
+    if (g.MinPriceMult > 1) add('мин.цена ×' + fmtGate(g.MinPriceMult));
     if (g.NoEntryAdd > 0) add('без-входов +' + g.NoEntryAdd + 'м');
     if (g.EntriesDaySub > 0) add('входов/день −' + g.EntriesDaySub);
-    if (g.CooldownMult > 0) add('кулдаун ×' + g.CooldownMult.toFixed(1));
-    if (g.WeakRvolAdd > 0) add('rvol-слаб +' + fmtNum(g.WeakRvolAdd));
-    if (g.WeakCompAdd > 0) add('комп-слаб +' + fmtNum(g.WeakCompAdd));
-    if (g.AIMinCompAdd > 0) add('ИИ-композит +' + fmtNum(g.AIMinCompAdd));
-    if (g.AIMinRvolAdd > 0) add('ИИ-rvol +' + fmtNum(g.AIMinRvolAdd));
-    if (g.AIMaxVolSub > 0) add('ИИ-max-vol −' + fmtNum(g.AIMaxVolSub));
+    if (g.CooldownMult > 1) add('кулдаун ×' + fmtGate(g.CooldownMult));
+    if (g.WeakRvolAdd > 0) add('rvol-слаб +' + fmtGate(g.WeakRvolAdd));
+    if (g.WeakCompAdd > 0) add('комп-слаб +' + fmtGate(g.WeakCompAdd));
+    if (g.AIMinCompAdd > 0) add('ИИ-композит +' + fmtGate(g.AIMinCompAdd));
+    if (g.AIMinRvolAdd > 0) add('ИИ-rvol +' + fmtGate(g.AIMinRvolAdd));
+    if (g.AIMaxVolSub > 0) add('ИИ-max-vol −' + fmtGate(g.AIMaxVolSub));
     if (g.AIConfirmAdd > 0) add('ИИ-серия +' + g.AIConfirmAdd);
     if (g.AIGateVetoSub > 0) add('ИИ-вето −' + g.AIGateVetoSub);
-    if (g.StopVetoAdd > 0) add('стоп-вето +' + fmtNum(g.StopVetoAdd));
+    if (!activeOnly && g.StopVetoAdd > 0) add('стоп-вето: устаревшее, не применяется');
     return parts.join('; ');
   }
 
+  function fmtGate(value) {
+    return Number(value).toLocaleString('ru-RU', {maximumSignificantDigits:12});
+  }
+
   function policyRow(key, p, level) {
-    var tight = (p && (p.forbidden || p.minScoreSteps > 0 || p.rvolSteps > 0 || p.turnSteps > 0 || p.extraSteps > 0));
+    var rawGates=p && (p.gates || p.Gates);
+    var gates=gateDesc(rawGates);
+    var forbidden=!!(p && (p.forbidden || (rawGates && rawGates.Forbidden)));
+    var tight = (p && (forbidden || p.minScoreSteps > 0 || p.rvolSteps > 0 || p.turnSteps > 0 || gateDesc(rawGates, true)));
     var cls = tight ? 'table-warning' : '';
     var changed = p && p.lastChange ? p.lastChange.slice(0, 16).replace('T', ' ') : '—';
     var win = p && p.n ? Math.round(100 * (p.wins || 0) / p.n) + '%' : '—';
-    var gates = gateDesc(p && p.Gates);
     return '<tr class="' + cls + '">' +
       '<td class="font-monospace small">' + esc(key) + '</td>' +
       '<td class="small">' + level + '</td>' +
       '<td>' + (p.minScoreSteps ? '+' + fmtNum(p.minScoreSteps * 0.05) : '<span class="theme-muted">0</span>') + '</td>' +
       '<td>' + (p.rvolSteps ? '+' + fmtNum(p.rvolSteps * 0.1) : '<span class="theme-muted">0</span>') + '</td>' +
-      '<td>' + (p.turnSteps ? '×' + fmtNum(Math.pow(1.5, p.turnSteps)) : '<span class="theme-muted">×1</span>') + '</td>' +
+      '<td>' + (p.turnSteps ? '×' + fmtNum(Math.min(4,Math.pow(1.5, p.turnSteps))) : '<span class="theme-muted">×1</span>') + '</td>' +
       '<td class="small">' + (gates ? esc(gates) : '<span class="theme-muted">—</span>') + '</td>' +
-      '<td>' + (p.forbidden ? '<span class="badge text-bg-danger">запрет</span>' : '<span class="theme-muted">—</span>') + '</td>' +
+      '<td>' + (forbidden ? '<span class="badge text-bg-danger">запрет</span>' : '<span class="theme-muted">—</span>') + '</td>' +
       '<td>' + (p.n || '—') + '</td><td>' + win + '</td>' +
       '<td>' + (p.n ? fmtRub(p.pnl) : '—') + '</td>' +
       '<td class="small theme-muted">' + changed + '</td></tr>';
@@ -159,7 +325,7 @@
     (st.cells || []).forEach(function (r) { rows.push(policyRow(r.key, r.policy, 'ячейка')); });
     (st.axes || []).forEach(function (r) { rows.push(policyRow(r.key, r.policy, 'ось')); });
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="10" class="text-center theme-muted py-3">политик нет — движок работает на флаговых дефолтах</td></tr>';
+      body.innerHTML = '<tr><td colspan="11" class="text-center theme-muted py-3">Движок использует базовые настройки</td></tr>';
       return;
     }
     body.innerHTML = rows.join('');
@@ -170,20 +336,27 @@
     var body = $('stockTuneBody');
     if (!body) return;
     var list = st.stockTune || [];
+    if(st.stockTuneError){body.innerHTML='<tr><td colspan="7" class="text-danger">'+esc(st.stockTuneError)+'</td></tr>';return;}
     if (!list.length) {
-      body.innerHTML = '<tr><td colspan="7" class="text-center theme-muted py-3">индивидуальных правил нет — все бумаги торгуются на общих порогах (пересчёт: <code>--stock-tune=30</code>)</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="text-center theme-muted py-3">Пока нет результатов подбора по акциям</td></tr>';
       return;
     }
     body.innerHTML = list.map(function (r) {
       var ms = r.minScoreSteps ? '+' + (r.minScoreSteps * 0.05).toFixed(2) : '—';
       var rv = r.rvolSteps ? '+' + (r.rvolSteps * 0.10).toFixed(2) : '—';
       var cg = r.compGateSteps ? '−' + (r.compGateSteps * 0.05).toFixed(2) : '—';
-      var oos = (r.baseExp >= 0 ? '+' : '') + r.baseExp.toFixed(2) + '% → ' +
-        (r.tunedExp >= 0 ? '+' : '') + r.tunedExp.toFixed(2) + '%';
-      return '<tr><td><b>' + esc(r.ticker) + '</b></td><td>' + esc(r.character || '—') + '</td>' +
+      var diagnostic = r.diagnostic;
+      var labels = diagnostic && diagnostic.Windows ? diagnostic.Windows.map(function (w) {
+        return fmtNum(w.Baseline.Mean, 2) + '% → ' + fmtNum(w.Selected.Mean, 2) + '%';
+      }).join(' · ') : 'нет проверяемой диагностики';
+      var counts = diagnostic && diagnostic.Windows ? diagnostic.Windows.map(function (w) {
+        return w.Baseline.N + '/' + w.Selected.N;
+      }).join(' · ') : '—';
+      var scope = r.measurementScope ? 'Гипотеза development; ' + (diagnostic ? diagnostic.Status : 'проверка не проведена') : 'Архивная гипотеза; независимый допуск отсутствует';
+      if (r.portfolioAttempt) scope += ' · портфельное сравнение сохранено, допуска нет';
+      return '<tr><td><b>' + esc(r.ticker) + '</b>' + (r.forbid ? ' <span class="badge text-bg-secondary">NO_TRADE?</span>' : '') + '<div class="small theme-muted">' + esc(scope) + '</div></td><td>' + esc(r.character || '—') + '</td>' +
         '<td>' + ms + '</td><td>' + rv + '</td><td>' + cg + '</td>' +
-        '<td class="' + (r.tunedExp > r.baseExp ? 'text-success' : '') + '">' + oos + '</td>' +
-        '<td>' + (r.testN || '—') + '</td></tr>';
+        '<td>' + esc(labels) + '</td><td>' + esc(counts) + '</td></tr>';
     }).join('');
   }
 
@@ -270,12 +443,12 @@
     }, 4000);
   }
   // showNote — вывод результата/ошибки прямо на страницу (alert тоже глушится).
-  // Всё важное дублируется в баннер #tuneFlash и прокручивается к нему:
-  // маленькие подписи в заголовках карточек легко пропустить.
+  // Повторяем результат в общем статусе, сохраняя позицию прокрутки.
   function showNote(id, text, isErr) {
-    var el = $(id);
+    var el = $(id.charAt(0) === '#' ? id.slice(1) : id);
     if (el) {
       el.textContent = text;
+      el.style.overflowWrap = 'anywhere';
       el.style.color = isErr ? 'var(--bs-danger)' : '';
       if (el.id === 'toolOutput') {
         el.style.display = 'block';
@@ -283,12 +456,12 @@
         if (det) det.open = true;
       }
     }
-    var flash = $('#tuneFlash');
+    var flash = $('tuneFlash');
     if (flash) {
       flash.textContent = text;
+      flash.style.overflowWrap = 'anywhere';
       flash.className = 'alert py-2 small mb-3 ' + (isErr ? 'alert-danger' : 'alert-success');
       flash.style.display = 'block';
-      try { flash.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
     }
   }
 
@@ -317,7 +490,13 @@
     if (statusId) setToolStatus(statusId, 'выполняется…', 'text-warning');
     fetch(url, { method: 'POST' })
       .then(function (r) {
-        return r.json().catch(function () { return r.text().then(function (t) { throw new Error(t); }); });
+        return r.text().then(function(text){
+          var result;
+          try { result=JSON.parse(text); } catch(e) { throw new Error(text||('HTTP '+r.status)); }
+          if(!r.ok)throw new Error(result.error||result.message||('HTTP '+r.status));
+          if(!result||result.error)throw new Error(result&&result.error||'Сервер не подтвердил результат');
+          return result;
+        });
       })
       .then(function (j) {
         if (out) out.textContent = (j && j.text) ? j.text : JSON.stringify(j, null, 2);
@@ -478,7 +657,7 @@
       ['Мин. прибыль выхода', 'minExitProfit', 'pct'],
       ['Ранний убыток выхода', 'earlyExitLoss', 'pct'],
       ['Кулдаун после убытка, мин', 'lossCooldown', 'min5'],
-      ['Стоп-вето (совет при стопе)', 'stopVetoComp', 2],
+      ['Стоп-вето (устаревшее, не применяется)', 'stopVetoComp', 2],
       ['Макс. позиций', 'maxPositions', 0],
       ['Ребаланс', 'rebalance', 'bool'],
       ['Риск на сделку', 'perTradeRisk', 'pct'],
@@ -543,13 +722,13 @@
       var pnlCls = c.pnl >= 0 ? 'text-success' : 'text-danger';
       return '<tr>' +
         '<td>' + (i + 1) + '</td>' +
-        '<td class="font-monospace small" style="max-width:520px;white-space:normal">' + esc(c.desc || '') + '</td>' +
+        '<td class="font-monospace small" style="max-width:520px;white-space:normal">' + esc(c.desc || '') + (c.error ? '<div class="text-danger">' + esc(c.error) + '</div>' : '') + '</td>' +
         '<td class="text-end">' + (c.n || 0) + '</td>' +
         '<td class="text-end ' + pnlCls + '">' + fmtRub(c.pnl) + '</td>' +
         '<td class="text-end">' + fmtNum(c.pf, 2) + '</td>' +
         '<td class="text-end">' + fmtNum(c.winPct || 0, 0) + '%</td>' +
         '<td class="text-end">' + fmtRub(-(c.maxDD || 0)) + '</td>' +
-        '<td class="text-end">' + (c.testN ? fmtRub(c.testPnl) + ' (n=' + c.testN + ')' : '—') + '</td>' +
+        '<td class="text-end">' + (c.testN !== null && c.testN !== undefined ? fmtRub(c.testPnl) + ' (n=' + c.testN + ')' : '—') + '</td>' +
         '<td class="text-end">' + (c.aiEntries || 0) + '</td>' +
         '</tr>';
     }
@@ -583,13 +762,13 @@
       // флагов запуска с копированием (путь применения ослабляющей конфигурации).
       // После закрепления (appliedFor — маркер этого отчёта) кнопки тоже скрыты:
       // повторное закрепление бессмысленно и дублировало бы журнал ячеек.
-      var canApply = !!st.best && !st.applyBlocked && !st.appliedFor;
-      var showApply = (!running && canApply) ? '' : 'none';
+      var canPropose = !!st.best;
+      var showApply = (!running && canPropose) ? '' : 'none';
       var ap1 = $('btnGridApply'); if (ap1) ap1.style.display = showApply;
       var ap2 = $('btnGridApply2'); if (ap2) ap2.style.display = showApply;
       var cf = $('btnCopyFlags');
       if (cf) {
-        cf.style.display = (!running && st.best && st.applyBlocked && st.applyFlags) ? '' : 'none';
+        cf.style.display = 'none';
         if (st.applyFlags) cf.dataset.flags = st.applyFlags;
       }
       if (st.best && !running && st.applyBlocked) {
@@ -640,9 +819,9 @@
       if (stEl) {
         var vn = diffCount(b.cfg, st.base);
         if (st.appliedFor) {
-          stEl.className = 'alert alert-success py-2 small mb-2';
-          stEl.innerHTML = '<span class="badge text-bg-success me-1">ПРИМЕНЕНА</span>' +
-            'Найденная прибыльная комбинация закреплена ' + esc(st.appliedFor) + ' как база самонастройки и торгуется сейчас' +
+          stEl.className = 'alert alert-warning py-2 small mb-2';
+          stEl.innerHTML = '<span class="badge text-bg-warning me-1">ПРЕЖНИЙ СТАТУС</span>' +
+            'В прежней версии отмечено закрепление ' + esc(st.appliedFor) + '; актуальность и независимый допуск не подтверждены' +
             (vn ? ' · от флагов запуска отличается в ' + vn + ' параметр(ах)' : '');
         } else if (st.applyBlocked) {
           stEl.className = 'alert alert-danger py-2 small mb-2';
@@ -650,12 +829,12 @@
         } else {
           stEl.className = 'alert alert-warning py-2 small mb-2';
           stEl.innerHTML = '<span class="badge text-bg-warning me-1">НЕ ПРИМЕНЕНА</span>' +
-            'Прибыльная комбинация найдена, но не применена — закрепить можно кнопкой «Закрепить как автонастроенную»' +
+            'Результат поиска не является независимым подтверждением. Сохраните кандидата для следующего исследования.' +
             (vn ? ' · от текущей отличается в ' + vn + ' параметр(ах) (см. таблицу)' : '');
         }
         stEl.style.display = '';
       }
-      $('gridChart').innerHTML = dailyChart(b.dailyDays, b.dailyPnl);
+      $('gridChart').innerHTML = '<div class="small theme-muted mb-1">' + (b.development ? 'P/L закрытых сделок по дате исхода; переоценка открытых позиций сюда не входит.' : 'Архивная диагностика; методика дневной атрибуции не подтверждена.') + '</div>' + dailyChart(b.dailyDays, b.dailyPnl);
       var rows = (st.combos || []).map(function (c, i) { return comboRow(i, c); }).join('');
       $('gridCombos').innerHTML = rows || '<tr><td colspan="13" class="text-center theme-muted py-3">нет данных</td></tr>';
       var cells = (st.cells || []);
@@ -682,13 +861,12 @@
         .catch(function () {});
     }
     confirmBtn($('btnGridStart'), function () { startGrid(); });
-    confirmBtn($('btnNight'), function () { startGrid(); }); // дубль-кнопка «Подобрать сейчас» (инструменты)
     confirmBtn($('btnGridCancel'), function () {
       postJSON('/api/tune/grid/cancel').then(pollGrid).catch(function () {});
     });
     var applyGrid = function (btn) {
       postJSON('/api/tune/grid/apply').then(function (r) {
-        var msg = (r && r.text) || 'Закреплено';
+        var msg = (r && r.text) || 'Кандидат сохранён';
         showNote('#gridApplyNote', msg);
         showNote('#gridApplyNoteTop', msg);
         showNote('#tuneFlash', msg);
@@ -727,13 +905,13 @@
       if (!rep) { $('checkResult').style.display = 'none'; return; }
       $('checkResult').style.display = '';
       var cards = [
-        ['P/L (NET)', fmtRub(rep.pnl) + ' ₽', rep.pnl >= 0 ? 'text-success' : 'text-danger'],
+        ['P/L капитала (NET)', fmtRub(rep.pnl) + ' ₽', rep.pnl >= 0 ? 'text-success' : 'text-danger'],
         ['Profit factor', fmtNum(rep.pf, 2), ''],
         ['Сделок', String(rep.trades || 0), ''],
         ['Win rate', fmtNum(rep.winPct || 0, 1) + '%', ''],
         ['Ожидание', fmtRub(rep.expect || 0) + ' ₽/сд', (rep.expect || 0) >= 0 ? 'text-success' : 'text-danger'],
         ['Просадка', fmtRub(-(rep.maxDD || 0)) + ' ₽', ''],
-        ['Buy&Hold', fmtNum(rep.buyHold || 0, 1) + '%', '']
+        ['Цены до расходов', fmtNum(rep.buyHold, 1) + (rep.buyHold === null || rep.buyHold === undefined ? '' : '%'), '']
       ];
       $('checkCards').innerHTML = cards.map(function (c) {
         return '<div class="col-6 col-md-2"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">' + c[0] + '</div><div class="mval" style="color:' + (c[2] || 'inherit') + '">' + c[1] + '</div></div></div>';
@@ -751,7 +929,7 @@
       } else {
         cmp.style.display = 'none';
       }
-      $('checkChart').innerHTML = dailyChart(rep.dailyDays, rep.dailyPnl || []);
+      $('checkChart').innerHTML = '<div class="small theme-muted mb-1">' + (rep.measurement ? 'P/L закрытых сделок по дате исхода; переоценка открытых позиций сюда не входит.' : 'Архивная диагностика; методика дневной атрибуции не подтверждена.') + '</div>' + dailyChart(rep.dailyDays, rep.dailyPnl || []);
       var wn = $('checkWarn');
       if (rep.warn && rep.warn.length) {
         wn.textContent = 'Примечания: ' + rep.warn.join('; ') + (rep.aiEnabled ? '' : ' · нейросеть не загружена — эмуляция по технабору');
@@ -779,61 +957,283 @@
 
     // ── Слоёный оптимизатор (06.10.2026) ──
     var optTimer = null;
-    function pollOpt() {
-      fetch('/api/tune/opt/state').then(function (r) { return r.json(); })
-        .then(function (st) { renderOpt(st); })
-        .catch(function () {});
+    var optReadBusy = false;
+    var optStateConfirmed = false;
+    var optReportRunID = '';
+    var optLatest = null;
+    var optArchiveRun = '';
+    var optArchiveBefore = '';
+    var optArchiveLoading = false;
+    var optArchiveSequence = 0;
+
+    async function readOptArchiveJSON(path) {
+      var controller = new AbortController();
+      var timeout = setTimeout(function () { controller.abort(); }, 15000);
+      try {
+        var response = await fetch(path, {cache: 'no-store', signal: controller.signal});
+        if (!response.ok) throw new Error('optimizer archive unavailable');
+        return await response.json();
+      } finally {
+        clearTimeout(timeout);
+      }
     }
+
+    async function loadOptArchive(before) {
+      if (optArchiveLoading) return;
+      optArchiveLoading = true;
+      var select = $('optArchiveRun'), more = $('optArchiveMore'), notice = $('optArchiveStatus');
+      more.disabled = true;
+      if (!optArchiveRun) notice.textContent = 'Загружаем историю запусков…';
+      try {
+        var result = await readOptArchiveJSON('/api/tune/opt/runs' + (before ? '?before=' + encodeURIComponent(before) : ''));
+        if (!Array.isArray(result?.runs) || result.runs.length > 20) throw new Error('invalid optimizer archive');
+        var ids = new Set();
+        var options = result.runs.map(function (row) {
+          var started = Date.parse(row.startedAt);
+          if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.runId) ||
+              !Number.isFinite(started) || ids.has(row.runId)) throw new Error('invalid optimizer archive entry');
+          ids.add(row.runId);
+          var date = new Date(started).toLocaleString('ru-RU', {timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short'});
+          return new Option(date + ' МСК · ' + row.runId.slice(0, 8), row.runId);
+        });
+        if (result.nextBefore && result.nextBefore !== result.runs.at(-1)?.runId) throw new Error('invalid optimizer archive cursor');
+        if (!before) {
+          var selected = Array.from(select.options).find(function (option) { return option.value === optArchiveRun; });
+          select.replaceChildren(new Option('Последний запуск', ''), ...(optArchiveRun && !ids.has(optArchiveRun) && selected ? [selected] : []));
+        }
+        for (var option of options) {
+          if (!Array.from(select.options).some(function (existing) { return existing.value === option.value; })) select.append(option);
+        }
+        select.value = optArchiveRun;
+        optArchiveBefore = result.nextBefore || '';
+        more.hidden = !optArchiveBefore;
+        if (!optArchiveRun) notice.textContent = select.options.length > 1 ? '' : 'Сохранённых запусков пока нет.';
+      } catch {
+        if (!optArchiveRun) notice.textContent = 'История запусков недоступна.';
+      } finally {
+        optArchiveLoading = false;
+        more.disabled = false;
+      }
+    }
+
+    async function selectOptArchive(runId) {
+      optArchiveRun = runId;
+      var seq = ++optArchiveSequence, notice = $('optArchiveStatus');
+      $('btnOptApply').style.display = 'none';
+      $('optApplyNote').textContent = '';
+      if (!runId) {
+        notice.textContent = '';
+        if (optLatest && optStateConfirmed) renderOpt(optLatest);
+        else pollOpt();
+        return;
+      }
+      renderOptReport({});
+      notice.textContent = 'Открываем сохранённую версию…';
+      try {
+        var report = await readOptArchiveJSON('/api/tune/opt/state?runId=' + encodeURIComponent(runId));
+        if (seq !== optArchiveSequence) return;
+        if (report?.runId !== runId || typeof report.phase !== 'string') throw new Error('unexpected optimizer version');
+        var checksum = /^[a-f0-9]{64}$/.test(report.reportSha256);
+        notice.textContent = 'Версия ' + runId.slice(0, 8) + ' · ' + (report.error || report.phase || 'Отчёт отсутствует') +
+          (checksum ? ' · отчёт проверен по контрольной сумме' : '');
+        if (checksum) renderOptReport(report);
+      } catch {
+        if (seq === optArchiveSequence) notice.textContent = 'Сохранённый отчёт недоступен или повреждён.';
+      }
+    }
+    $('optArchive').addEventListener('toggle', function () { if (this.open) void loadOptArchive(''); });
+    $('optArchiveRun').addEventListener('change', function () { void selectOptArchive(this.value); });
+    $('optArchiveMore').addEventListener('click', function () { if (optArchiveBefore) void loadOptArchive(optArchiveBefore); });
+
+    function pollOpt() {
+      if(optReadBusy)return;
+      optReadBusy=true;
+      return readOptArchiveJSON('/api/tune/opt/state').then(function (st) {
+        if(!st||typeof st.running!=='boolean'||typeof st.phase!=='string')throw new Error('invalid optimizer state');
+        if(!optStateConfirmed){$('optApplyNote').textContent='';optLastError='';}
+        optStateConfirmed=true;optLatest=st;$('btnOptStart').disabled=false;$('btnOptApply').disabled=false;
+        renderOpt(st);
+        if(st.running&&!optTimer)optTimer=setInterval(pollOpt,2000);
+        if(!st.running&&optTimer){clearInterval(optTimer);optTimer=null;}
+      }).catch(function () {
+        optStateConfirmed=false;
+        optReportRunID='';
+        $('optPhase').textContent='Состояние оптимизатора не подтверждено. Обновите данные.';
+        $('optVersion').textContent='';
+        $('optVersion').title='';
+        $('optPhase').style.color='var(--bs-danger)';
+        $('optProgressWrap').style.display='none';if(!optArchiveRun)$('optResult').style.display='none';
+        $('optCounts').textContent='';$('optEta').textContent='';
+        $('btnOptStart').disabled=true;$('btnOptApply').disabled=true;
+        $('btnOptCancel').style.display='none';
+        if (!optArchiveRun) showNote('#optApplyNote','Отчёт недоступен. Сохранённый результат не подтверждает текущее состояние.',true);
+      }).finally(function(){optReadBusy=false;});
+    }
+    $('btnRefresh').addEventListener('click',function () {
+      pollOpt();
+      if ($('optArchive').open) void loadOptArchive('');
+    });
     function optCard(label, val, cls) {
       return '<div class="col-auto"><div class="card"><div class="card-body py-2 px-3">' +
         '<div class="small theme-muted">' + label + '</div>' +
         '<div class="h5 mb-0 ' + (cls || '') + '">' + val + '</div></div></div></div>';
     }
+    var optCapitalMoney = new Intl.NumberFormat('ru-RU', {style: 'currency', currency: 'RUB', minimumFractionDigits: 2});
+    var optCapitalDelta = new Intl.NumberFormat('ru-RU', {style: 'currency', currency: 'RUB', signDisplay: 'exceptZero', minimumFractionDigits: 2});
+    var optCapitalPercent = new Intl.NumberFormat('ru-RU', {style: 'percent', maximumFractionDigits: 3});
+    function optCapitalDate(period) {
+      return period.from && period.through ? period.from + ' – ' + period.through : 'Даты недоступны';
+    }
+    function renderOptCapital(comparison) {
+      var periods = comparison?.periods || [];
+      $('optCapital').hidden = !periods.length;
+      var statuses = {REJECTED: 'Отклонено', CANCELLED: 'Расчёт отменён', UNAVAILABLE: 'Результат не подтверждён'};
+      $('optCapitalRows').innerHTML = periods.map(function (period) {
+        var name = period.scope === 'development' ? 'Подбор' : 'Проверочное окно';
+        var status = Object.hasOwn(statuses, period.status) ? statuses[period.status] : '';
+        var m = period.metrics;
+        var dates = optCapitalDate(period);
+        var detail = m?.sessions ? dates + ' · ' + m.sessions + ' сесс.' : dates;
+        var cells = '<tr data-capital-scope="' + esc(period.scope) + '"><th scope="row">' + name +
+          '<div class="small text-body-secondary fw-normal">' + esc(detail) +
+          (status ? ' · ' + esc(status) : '') + '</div></th>';
+        if (!m) return cells + '<td class="text-body-secondary" colspan="5">—</td></tr>';
+        var fmtPct = function (value) { return Number.isFinite(value) ? optCapitalPercent.format(value / 100) : '—'; };
+        var mark = m.net < 0 ? 'text-danger' : m.net > 0 ? 'text-success' : '';
+        return cells + '<td class="text-end text-nowrap">' + optCapitalMoney.format(m.ending) + '</td>' +
+          '<td class="text-end text-nowrap">' + optCapitalMoney.format(m.noTrades) + '</td>' +
+          '<td class="text-end text-nowrap ' + mark + '">' + optCapitalDelta.format(m.net) + '</td>' +
+          '<td class="text-end">' + fmtPct(m.annualizedPct) + '</td><td class="text-end">' + fmtPct(m.drawdownPct) + '</td></tr>';
+      }).join('');
+      var worst = comparison?.worstValidation;
+      var note = $('optWorstValidation');
+      note.textContent = worst?.metrics ? 'Худшее проверочное окно · ' + optCapitalDate(worst) + ' · ' + optCapitalDelta.format(worst.metrics.net) : '';
+      note.hidden = !note.textContent;
+    }
     var optLastError = '';
+    var optSourceKey = '';
     function renderOpt(st) {
       var running = !!st.running;
-      $('btnOptCancel').style.display = running ? '' : 'none';
-      $('btnOptStart').disabled = running;
-      $('optProgressWrap').style.display = (running || st.phase) && st.phase && st.phase !== 'готово' && st.phase !== 'ошибка' ? '' : 'none';
-      $('optPhase').textContent = st.phase || '—';
+      var source = st.startSource, sourceLabel = $('optSource'), startNote = $('optStartNote');
+      if (source && Array.isArray(source.tickers) && source.tickers.length && Number.isSafeInteger(source.calendarDays)) {
+        var dateLabel = function (value) { return String(value).split('-').reverse().join('.'); };
+        var key = JSON.stringify(source);
+        sourceLabel.textContent = 'Архив свечей ' + dateLabel(source.from) + ' – ' + dateLabel(source.through) +
+          ' · ' + source.tickers.join(', ') + ' · технические стратегии';
+        sourceLabel.hidden = false;
+        if (key !== optSourceKey) {
+          $('optDays').min = '1';
+          $('optDays').max = $('optDays').value = String(source.calendarDays);
+          $('optTop').min = '1';
+          $('optTop').max = $('optTop').value = String(source.tickers.length);
+          optSourceKey = key;
+        }
+      }
+      if (st.startError) {
+        startNote.hidden = false;
+        showNote('#optStartNote', st.startError, true);
+      }
+      optReportRunID = typeof st.runId === 'string' ? st.runId : '';
+      $('btnOptCancel').style.display = running && !st.externalRun ? '' : 'none';
+      $('btnOptStart').disabled = running || !!st.startError;
+      $('optProgressWrap').style.display = running ? '' : 'none';
+      $('optPhase').textContent = st.phase || 'Готов к запуску';
       if (st.phaseNote) $('optPhase').textContent += ' — ' + st.phaseNote;
       // Ошибка запуска — на карточке и в баннере (раньше текст ошибки не
       // рендерился вообще: пользователь видел только «Фаза: ошибка»).
       if (st.error) {
-        $('optPhase').textContent = 'Ошибка: ' + st.error;
+        $('optPhase').textContent = st.interrupted ? st.error : 'Ошибка: ' + st.error;
         $('optPhase').style.color = 'var(--bs-danger)';
         if (optLastError !== st.error) {
           optLastError = st.error;
-          showNote('#optApplyNote', st.error, true);
+          if (!optArchiveRun) showNote('#optApplyNote', st.error, true);
           showNote('#tuneFlash', 'Оптимизатор: ' + st.error, true);
         }
       } else {
         $('optPhase').style.color = '';
+        if (optLastError) {
+          var note = $('optApplyNote'), flash = $('tuneFlash');
+          if (note.textContent === optLastError) {
+            note.textContent = '';
+            note.style.color = '';
+          }
+          if (flash.textContent === 'Оптимизатор: ' + optLastError) {
+            flash.textContent = '';
+            flash.style.display = 'none';
+          }
+          optLastError = '';
+        }
       }
+      $('optVersion').title = optReportRunID;
+      $('optVersion').textContent = optReportRunID ? '· версия ' + optReportRunID.slice(0, 8) : '';
       $('optEta').textContent = st.etaSec > 0 ? 'ETA ' + fmtEta(st.etaSec) : '';
       $('optBar').style.width = (st.pct || 0) + '%';
-      $('optCounts').textContent = st.total ? ('наборов ' + st.done + '/' + st.total + ' · прогонов ' + (st.runs || 0) + (st.skipped ? ' (дублей пропущено ' + st.skipped + ')' : '')) : '—';
+      $('optCounts').textContent = st.total ? ('наборов ' + st.done + '/' + st.total + ' · прогонов ' + (st.runs || 0) + (st.skipped ? ' (дублей пропущено ' + st.skipped + ')' : '')) : '';
+      var budget=st.researchBudget;
+      if(budget){
+        var plan=budget.plan,until=Date.parse(budget.deadline);
+        if(!plan||!['total','development','validation','final','profiles'].every(function(k){return Number.isSafeInteger(plan[k])&&plan[k]>=0;})||
+          plan.total<1||plan.development+plan.validation+plan.final+plan.profiles!==plan.total||
+          !Number.isSafeInteger(budget.admitted)||!Number.isSafeInteger(budget.started)||budget.started<0||budget.started>budget.admitted||budget.admitted>plan.total||
+          !Number.isFinite(until)||typeof budget.randomSeed!=='string'||!/^(-?[0-9]+)$/.test(budget.randomSeed))throw new Error('invalid optimizer budget');
+        $('optCounts').textContent+=' · портфельных расчётов '+budget.started+'/'+plan.total+' · допусков '+budget.admitted+
+          ' · seed '+budget.randomSeed+' · дедлайн '+new Date(until).toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow'})+' МСК';
+      }
+      var review = st.candidateReview;
+      var canSave = !optArchiveRun && (review?.status === 'eligible' || review?.status === 'legacy');
+      var button = $('btnOptApply');
+      button.style.display = canSave ? '' : 'none';
+      var reviewed = canSave ? [optReportRunID, st.reportSha256, review.status].join('/') : '';
+      if (button.dataset.reviewed !== reviewed) {
+        button.dataset.reviewed = reviewed;
+        button.dataset.armed = '';
+        button.textContent = review?.status === 'legacy' ? 'Сохранить исследовательскую версию' : 'Сохранить кандидата';
+      }
+      if (!optArchiveRun) renderOptReport(st);
+    }
+    function renderOptReport(st) {
       var hasRes = st.verdict || st.best;
       $('optResult').style.display = hasRes ? '' : 'none';
       if (!hasRes) return;
       var v = $('optVerdict');
       v.textContent = st.verdict || '';
-      v.className = st.verdict && st.verdict.indexOf('НЕТ ВАЛИДНОЙ') === 0 ? 'alert alert-danger py-2 small' : 'alert alert-success py-2 small';
+      var admission = $('optAdmission'), reason = st.candidateReview?.reason || '';
+      admission.hidden = !reason;
+      if (admission.textContent !== reason) admission.textContent = reason;
+      var loss = st.capitalComparison?.periods?.some(function (period) { return period.metrics?.net < 0; });
+      v.className = st.best && st.best.valid && !loss ? 'alert alert-info py-2 small' : 'alert alert-warning py-2 small';
+      renderOptCapital(st.capitalComparison);
+      var limits = st.sandboxLimits;
+      var limitNote = $('optSandboxLimits');
+      limitNote.hidden = !limits;
+      if (limits) {
+        var parts = [];
+        var percent = new Intl.NumberFormat('ru-RU', {style: 'percent', maximumFractionDigits: 2});
+        if (limits.orderCapitalShare > 0) parts.push('заявка до ' + percent.format(limits.orderCapitalShare) + ' капитала');
+        if (limits.minOrderRub > 0) parts.push('минимум ' + limits.minOrderRub.toLocaleString('ru-RU') + ' ₽');
+        if (limits.entriesPerDay > 0) parts.push('до ' + limits.entriesPerDay + ' принятых входов в день');
+        if (limits.adaptiveStreak > 0 && limits.adaptiveScale < 1) {
+          parts.push('после ' + limits.adaptiveStreak + ' убытков подряд размер ' + percent.format(limits.adaptiveScale) + ' от обычного');
+        }
+        limitNote.textContent = parts.length ? 'Лимиты этого подбора · ' + parts.join(' · ') : '';
+        limitNote.hidden = !parts.length;
+      }
       var b = st.best || {};
+      var capital = st.configuration?.initial_capital || b.validation?.find(function (row) { return row.metrics; })?.metrics?.Initial;
       $('optBestCards').innerHTML =
+        (Number.isFinite(capital) && capital > 0 ? optCard('Начальный капитал, ₽', fmtRub(capital)) : '') +
         optCard('Фитнес', fmtNum(b.fitness, 0)) +
         optCard('Expectancy, ₽/сделку', fmtNum(b.expect, 0), b.expect >= 0 ? 'text-success' : 'text-danger') +
         optCard('t-статистика', fmtNum(b.tStat, 2)) +
         optCard('Сделок', b.n || 0) +
-        optCard('test сделок', b.nTest || 0) +
+        optCard('Сделок проверки', b.nTest || 0) +
         optCard('DD, %', fmtNum((b.dd || 0) * 100, 1), 'text-danger') +
         optCard('PF', fmtNum(b.pf, 2)) +
-        optCard('test P/L, ₽', fmtRub(b.testPnl || 0), (b.testPnl || 0) >= 0 ? 'text-success' : 'text-danger');
+        optCard('Сумма P/L отдельных окон, ₽', b.wfInsufficient || !b.validation ? '—' : fmtRub(b.testPnl || 0), b.wfInsufficient ? 'theme-muted' : ((b.testPnl || 0) >= 0 ? 'text-success' : 'text-danger'));
       $('optBestCfg').textContent = b.desc || '';
-      $('btnOptApply').style.display = b.valid ? '' : 'none';
       var folds = st.folds || [];
       $('optFolds').innerHTML = folds.length ? folds.map(function (f, i) {
-        return '<tr><td>' + (i + 1) + '</td><td>' + f.optStart + ' … ' + f.optEnd + '</td><td>' + f.valStart + ' … ' + f.valEnd + '</td></tr>';
+        return '<tr><td>' + (i + 1) + '</td><td>' + esc(f.optStart) + ' … ' + esc(f.optEnd) + '</td><td>' + esc(f.valStart) + ' … ' + esc(f.valEnd) + '</td></tr>';
       }).join('') : '<tr><td colspan="3" class="text-center theme-muted py-2">нет данных</td></tr>';
       var layers = st.layers || [];
       $('optLayers').innerHTML = layers.length ? layers.map(function (l) {
@@ -864,16 +1264,28 @@
       }).join('') : '<tr><td colspan="12" class="text-center theme-muted py-3">нет данных</td></tr>';
     }
     confirmBtn($('btnOptStart'), function () {
-      postJSON('/api/tune/opt', { days: parseInt($('optDays').value, 10) || 60, top: parseInt($('optTop').value, 10) || 12 })
-        .then(function () { if (!optTimer) optTimer = setInterval(pollOpt, 2000); pollOpt(); })
-        .catch(function (e) { showNote('#optApplyNote', 'Не запущено: ' + (e.message || 'ошибка'), true); });
+      if (!$('optDays').reportValidity() || !$('optTop').reportValidity()) return;
+      $('optStartNote').hidden = true;
+      postJSON('/api/tune/opt', { days: parseInt($('optDays').value, 10) || 90, top: parseInt($('optTop').value, 10) || 12 })
+        .then(function () {
+          if (optArchiveRun) void selectOptArchive('');
+          $('optArchiveRun').value = '';
+          if (!optTimer) optTimer = setInterval(pollOpt, 2000);
+          pollOpt();
+          if ($('optArchive').open) void loadOptArchive('');
+        })
+        .catch(function (e) {
+          $('optStartNote').hidden = false;
+          showNote('#optStartNote', 'Не запущено. ' + (e.message || 'Ошибка запроса.'), true);
+        });
     });
     confirmBtn($('btnOptCancel'), function () {
       postJSON('/api/tune/opt/cancel').then(pollOpt).catch(function () {});
     });
     confirmBtn($('btnOptApply'), function () {
-      postJSON('/api/tune/opt/apply').then(function (r) {
-        var msg = (r && r.text) || 'Закреплено';
+      if (!optStateConfirmed || optArchiveRun || !['eligible', 'legacy'].includes(optLatest?.candidateReview?.status)) return;
+      postJSON('/api/tune/opt/apply', {runId: optReportRunID}).then(function (r) {
+        var msg = (r && r.text) || 'Результат сохранён';
         showNote('#optApplyNote', msg);
         showNote('#tuneFlash', msg);
         applyBtnFlash($('btnOptApply'), true, msg);

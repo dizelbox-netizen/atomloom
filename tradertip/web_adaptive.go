@@ -8,21 +8,38 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"tradertip/internal/trades"
 )
+
+type adaptiveLongLimit struct {
+	Scale       float64 `json:"scale"`
+	EquityShare float64 `json:"equityShare"`
+	MinimumRUB  float64 `json:"minimumRub"`
+}
 
 // adaptiveResp — ответ блока «Адаптивная обратная связь» для UI: общее состояние
 // контура (status) плюс детальная статистика по каждому тикеру (table).
 type adaptiveResp struct {
-	Enabled    bool                 `json:"enabled"`
-	LossStreak int                  `json:"lossStreak"`
-	StreakMax  int                  `json:"streakMax"` // порог срабатывания масштабирования
-	Scale      float64              `json:"scale"`     // текущий множитель размера входа
-	Wins       int                  `json:"wins"`
-	Losses     int                  `json:"losses"`
-	Blocked    []string             `json:"blocked"` // тикеры, сейчас заблокированные
-	Table      []adaptiveTickerStat `json:"table,omitempty"`
-	Note       string               `json:"note,omitempty"`    // человекочитаемая сводка текущего положения
-	Rejects    []RejLog             `json:"rejects,omitempty"` // последние отклонения входов с причинами (05.10.2026)
+	Source              *adaptiveSourceRef       `json:"source,omitempty"`
+	SourceIssue         string                   `json:"sourceIssue,omitempty"`
+	NeedsRebuild        bool                     `json:"needsRebuild"`
+	Admission           trades.LearningAdmission `json:"admission"`
+	Enabled             bool                     `json:"enabled"`
+	LossStreak          int                      `json:"lossStreak"`
+	StreakMax           int                      `json:"streakMax"` // порог срабатывания масштабирования
+	Scale               float64                  `json:"scale"`     // текущий множитель размера входа
+	ReducedLong         *adaptiveLongLimit       `json:"reducedLong,omitempty"`
+	NextCalendarResetAt *time.Time               `json:"nextCalendarResetAt,omitempty"`
+	Wins                int                      `json:"wins"`
+	Losses              int                      `json:"losses"`
+	Blocked             []string                 `json:"blocked"` // тикеры, сейчас заблокированные
+	Table               []adaptiveTickerStat     `json:"table,omitempty"`
+	Note                string                   `json:"note,omitempty"`    // человекочитаемая сводка текущего положения
+	Rejects             []RejLog                 `json:"rejects,omitempty"` // последние отклонения входов с причинами (05.10.2026)
 }
 
 // apiAdaptiveHandler — GET /api/adaptive: снимок контура адаптивной обратной связи.
@@ -30,23 +47,100 @@ type adaptiveResp struct {
 // «выключено», а не ошибку).
 func (d *dashboard) apiAdaptiveHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
 	resp := adaptiveResp{Scale: 1}
-	if d.eng == nil || d.eng.ad == nil {
+	ad := d.eng.adaptiveSource()
+	if ad == nil {
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
-	st := d.eng.ad.status()
+	ad.mu.Lock()
+	resp.Source, _ = ad.sourceReferenceLocked()
+	if resp.Source == nil {
+		resp.SourceIssue = "original_transition_evidence_unavailable"
+	}
+	st := ad.statusLocked()
+	reducedScale := ad.cfg.Scale
+	if st.Enabled && !st.NeedsRebuild && st.Scale > 0 && st.Scale < 1 && !ad.day.IsZero() {
+		reset := ad.day.AddDate(0, 0, 1)
+		resp.NextCalendarResetAt = &reset
+	}
+	resp.Table = ad.tickerTableLocked()
+	ad.mu.Unlock()
 	resp.Enabled = st.Enabled
+	resp.NeedsRebuild = st.NeedsRebuild
+	resp.Admission = st.Admission
 	resp.LossStreak = st.LossStreak
 	resp.StreakMax = st.LossStreakMax
 	resp.Scale = st.Scale
+	if st.Enabled && !st.NeedsRebuild && st.LossStreakMax > 0 && reducedScale < 1 &&
+		validFractionFlag(reducedScale, false) && d.eng.rk != nil {
+		limit := entryCapitalFraction(d.eng.cfg.MaxShare, d.eng.rk.Config().MaxPosShare)
+		minimum := d.eng.cfg.MinPositionValue
+		if validFractionFlag(limit, false) && nonnegativeEntryAmount(minimum) {
+			resp.ReducedLong = &adaptiveLongLimit{Scale: reducedScale, EquityShare: limit, MinimumRUB: minimum}
+		}
+	}
 	resp.Wins = st.Wins
 	resp.Losses = st.Losses
 	resp.Blocked = st.Blocked
-	resp.Table = d.eng.ad.tickerTable()
-	resp.Note = adaptiveNote(st)
+	resp.Note = adaptiveNote(st) + adaptiveAdmissionNote(st.Admission)
+	if resp.Source != nil {
+		resp.Note += fmt.Sprintf(" Зафиксировано переходов: %d; полное подтверждение истории ещё не завершено.", resp.Source.Records/2)
+	} else {
+		resp.Note += " Исходный журнал переходов не подтверждён."
+	}
 	resp.Rejects = d.eng.Rejections()
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// Stable, bounded descriptions let the owner distinguish unavailable future
+// outcomes and duplicates from actual financial uncertainty without raw errors.
+func adaptiveAdmissionNote(admission trades.LearningAdmission) string {
+	if admission.InputRecords == 0 {
+		return ""
+	}
+	note := fmt.Sprintf(" Для адаптации принято %d из %d записей выбранного счёта.", admission.Accepted, admission.InputRecords)
+	labels := map[string]string{
+		"accounting_issue":             "не сверены исполнения",
+		"unconfirmed_commission":       "комиссия не подтверждена брокером",
+		"unverified_lifecycle_cash":    "не сверены денежные потоки",
+		"unattributed_execution":       "нет исходных исполнений",
+		"execution_time_mismatch":      "не совпадает время исполнений",
+		"invalid_entry_decision":       "не подтверждено исходное решение",
+		"conflicting_identity":         "противоречивые записи одной сделки",
+		"conflicting_execution_source": "исполнения повторно использованы в другой сделке",
+		"missing_identity":             "не указана сделка или инструмент",
+		"invalid_time":                 "некорректное время сделки",
+		"invalid_outcome":              "некорректные суммы или результат",
+		"invalid_record":               "повреждённая запись сделки",
+		"outcome_not_available":        "результат ещё не наступил",
+		"duplicate":                    "повторно полученная сделка",
+		"rebuild_required":             "ожидает проверенной пересборки",
+	}
+	var keys []string
+	for reason, count := range admission.Excluded {
+		if count > 0 {
+			keys = append(keys, reason)
+		}
+	}
+	sort.Strings(keys)
+	var parts []string
+	for i, reason := range keys {
+		if i == 6 {
+			parts = append(parts, "есть другие причины")
+			break
+		}
+		label := labels[reason]
+		if label == "" {
+			label = "непригодная запись"
+		}
+		parts = append(parts, fmt.Sprintf("%s — %d", label, admission.Excluded[reason]))
+	}
+	if len(parts) > 0 {
+		note += " Не приняты: " + strings.Join(parts, "; ") + "."
+	}
+	return note
 }
 
 // apiAdaptiveUnblockHandler — POST /api/adaptive/unblock {"ticker":"ALRS"}:
@@ -81,9 +175,13 @@ func (d *dashboard) apiAdaptiveUnblockHandler(w http.ResponseWriter, r *http.Req
 // карточки: состояние серии убытков и масштаба входа.
 func adaptiveNote(st adaptiveStatus) string {
 	switch {
+	case st.NeedsRebuild:
+		return "История опыта требует проверенной пересборки. Новые входы остановлены; сброс тикера не снимает этот запрет."
 	case !st.Enabled:
 		return "Адаптивная обратная связь выключена (запустите с --adaptive или задайте --adv-streak / --adv-block-wr)."
-	case st.LossStreak >= st.LossStreakMax:
+	case st.Admission.Accepted == 0:
+		return "По выбранному счёту ещё нет подтверждённых закрытий."
+	case st.LossStreakMax > 0 && st.LossStreak >= st.LossStreakMax:
 		return "Серия убытков активна — размер входа уменьшен до ×" + fmt.Sprintf("%g", st.Scale) + "."
 	case len(st.Blocked) > 0:
 		return "Серия убытков не активна, но есть заблокированные убыточные бумаги."

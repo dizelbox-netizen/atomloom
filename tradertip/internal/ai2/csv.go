@@ -7,96 +7,32 @@ package ai2
 // свежие минуты сливаются с рядом (хвостовой 15-мин бакет пересобирается).
 
 import (
-	"bufio"
-	"fmt"
-	"os"
-	"strconv"
-	"strings"
 	"time"
-
 	"tradertip/internal/moex"
+	"tradertip/internal/researchstore"
 )
 
 // ReadCSV читает CSV формата WriteCSV (строки после заголовка). Битая строка —
 // ошибка: такой ряд лучше пересобрать целиком, чем тихо потерять бары.
 func ReadCSV(path string) ([]moex.Candle, error) {
-	f, err := os.Open(path)
+	return readCSV(path, false)
+}
+
+func readCSV(path string, requireComplete bool) ([]moex.Candle, error) {
+	raw, err := researchstore.ReadFile(path, CSVMaxBytes)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	var out []moex.Candle
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	first := true
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		if first { // заголовок
-			first = false
-			continue
-		}
-		p := strings.Split(line, ",")
-		if len(p) < 6 {
-			return out, fmt.Errorf("битая строка %q", line)
-		}
-		ts, err := time.Parse(time.RFC3339, p[0])
-		if err != nil {
-			return out, fmt.Errorf("дата %q: %w", p[0], err)
-		}
-		o, _ := strconv.ParseFloat(p[1], 64)
-		h, _ := strconv.ParseFloat(p[2], 64)
-		l, _ := strconv.ParseFloat(p[3], 64)
-		c, err := strconv.ParseFloat(p[4], 64)
-		if err != nil {
-			return out, fmt.Errorf("close %q: %w", p[4], err)
-		}
-		v, _ := strconv.ParseFloat(p[5], 64)
-		out = append(out, moex.Candle{Open: o, High: h, Low: l, Close: c, Volume: int(v), Begin: ts})
-	}
-	return out, sc.Err()
+	return decodeCSV(raw, requireComplete)
 }
 
-// readCSVLastDate — дата ПОСЛЕДНЕГО бара CSV по хвосту файла (4 КБ, без полного
-// чтения). Нет файла / битый хвост → нулевая дата (полная пересборка тикера).
+// Only a validated declared-share dataset can define an incremental watermark.
 func readCSVLastDate(path string) time.Time {
-	f, err := os.Open(path)
-	if err != nil {
+	bars, err := ReadCSV(path)
+	if err != nil || len(bars) == 0 {
 		return time.Time{}
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || st.Size() == 0 {
-		return time.Time{}
-	}
-	const tail = 4096
-	off := int64(0)
-	if st.Size() > tail {
-		off = st.Size() - tail
-	}
-	buf := make([]byte, st.Size()-off)
-	if _, err := f.ReadAt(buf, off); err != nil {
-		return time.Time{}
-	}
-	lines := strings.Split(string(buf), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			continue
-		}
-		p := strings.SplitN(line, ",", 2)
-		if len(p) == 0 {
-			continue
-		}
-		ts, err := time.Parse(time.RFC3339, p[0])
-		if err != nil {
-			return time.Time{} // битый/разорванный хвост — пересборка
-		}
-		return ts
-	}
-	return time.Time{}
+	return bars[len(bars)-1].Begin
 }
 
 // sameTail — ряд add уже содержится в хвосте old без изменений (последние бары
@@ -137,4 +73,23 @@ func mergeBars(old, add []moex.Candle) []moex.Candle {
 	out := make([]moex.Candle, 0, cut+len(add))
 	out = append(out, old[:cut]...)
 	return append(out, add...)
+}
+
+// Complete bars are replaced only by a complete observation of the same time.
+func mergeCompleteM15(old, add []moex.Candle) []moex.Candle {
+	out := make([]moex.Candle, 0, len(old)+len(add))
+	for len(old) > 0 && len(add) > 0 {
+		switch {
+		case old[0].Begin.Before(add[0].Begin):
+			out = append(out, old[0])
+			old = old[1:]
+		default:
+			if old[0].Begin.Equal(add[0].Begin) {
+				old = old[1:]
+			}
+			out = append(out, add[0])
+			add = add[1:]
+		}
+	}
+	return append(append(out, old...), add...)
 }

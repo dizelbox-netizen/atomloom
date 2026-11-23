@@ -32,13 +32,15 @@ class MetaModel:
         self.clf: Optional[object] = None
         self.scaler = StandardScaler()
 
-    def prepare_meta_features(self, predictions: dict[str, np.ndarray]) -> pd.DataFrame:
+    def prepare_meta_features(self, predictions: dict[str, np.ndarray], index=None) -> pd.DataFrame:
         """Собирает прогнозы подмоделей в мета-признаки."""
         names = sorted(predictions.keys())
         if not names:
             raise ValueError("нет прогнозов подмоделей")
         mat = np.column_stack([predictions[n] for n in names])
-        out = pd.DataFrame({f"pred_{n}": predictions[n] for n in names})
+        if not np.isfinite(mat).all():
+            raise ValueError("non-finite model prediction")
+        out = pd.DataFrame({f"pred_{n}": predictions[n] for n in names}, index=index)
         out["agreement"] = 1 if len(names) == 1 else (np.sign(mat).std(axis=1) == 0).astype(int)
         out["mean_pred"] = mat.mean(axis=1)
         # ИСПРАВЛЕНО: массив, не скаляр
@@ -64,21 +66,22 @@ class MetaModel:
         """
         cost = 2 * (commission + slippage)
         if direction is None:
-            direction = np.sign(future_return)  # fallback
+            raise ValueError("predicted direction is required; future returns cannot choose a trade")
         # Доходность сделки = направление × доходность рынка
         trade_return = direction * future_return
         return (trade_return > cost).astype(int)
 
     def fit(self, X_meta: pd.DataFrame, y_meta: np.ndarray) -> None:
         """Обучить мета-модель (бинарная классификация «сделка прибыльна?»)."""
+        self.clf = None
+        if len(np.unique(y_meta)) < 2:
+            logger.warning("мета-модель: один класс — abstain, confidence=0")
+            return
         X = self.scaler.fit_transform(X_meta.values)
         if self.model_type == "mlp":
             self.clf = MLPClassifier(hidden_layer_sizes=(32, 16), max_iter=200, random_state=42)
         else:
             self.clf = LogisticRegression(max_iter=500, class_weight="balanced", random_state=42)
-        if len(np.unique(y_meta)) < 2:
-            logger.warning("мета-модель: один класс в y — fit пропущен")
-            return
         self.clf.fit(X, y_meta)
         logger.info("мета-модель (%s) обучена на %d примерах (pos: %d, neg: %d)",
                     self.model_type, len(y_meta), int(y_meta.sum()), int((1 - y_meta).sum()))
@@ -88,7 +91,7 @@ class MetaModel:
         mean = X_meta["mean_pred"].values
         std = X_meta["std_pred"].values
         direction = np.where(mean > 0, 1, np.where(mean < 0, -1, 0)).astype(int)
-        confidence = np.full(len(mean), 0.5)
+        confidence = np.zeros(len(mean))
         if self.clf is not None:
             proba = self.clf.predict_proba(self.scaler.transform(X_meta.values))[:, 1]
             confidence = np.clip(proba, 0.0, 1.0)
@@ -107,6 +110,8 @@ class MetaModel:
                    hard_filters: bool = False) -> pd.DataFrame:
         out = meta_output.copy()
         if isinstance(filter_flags, pd.DataFrame):
+            if not filter_flags.index.equals(out.index):
+                raise ValueError("filter and prediction indices must match")
             allow = filter_flags["allow_trade"].values if "allow_trade" in filter_flags.columns else np.array([True] * len(out))
             mult = filter_flags["size_multiplier"].values if "size_multiplier" in filter_flags.columns else np.array([1.0] * len(out))
         else:

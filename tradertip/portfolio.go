@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
+	"math"
+	"strings"
 	"sync"
+	"tradertip/internal/durablefile"
 )
 
 // Position — одна бумага в портфеле.
@@ -15,40 +16,17 @@ type Position struct {
 	AvgPrice float64 `json:"avgPrice"` // средневзвешенная цена открытия
 }
 
-// Portfolio хранит общий капитал бумажного счёта и позиции, персистит их на диск
-// (атомарно: временный файл + переименование). Deposit — это equity, а не свободные
-// деньги; закрытие позиций реализует P/L. Все методы потокобезопасны.
+// Portfolio is a broker snapshot used by quotes and UI. It never simulates
+// orders or allocates a default deposit. Broker Sync is its only writer.
 type Portfolio struct {
 	mu   sync.Mutex
 	path string
 
 	Deposit   float64    `json:"deposit"`
 	Positions []Position `json:"positions"`
-	// Short — разрешена ли маржинальная торговля/шорты в бумажном портфеле.
-	// Когда false, Sell без имеющейся позиции запрещён (как раньше).
+	// Short is a legacy serialization field used only by test fixtures.
+	// The runtime short permission belongs to Engine and Risk Engine.
 	Short bool `json:"short"`
-}
-
-// NewPortfolio загружает портфель из файла path; если файла нет — создаёт
-// файл с нулевым портфелем и депозитом по умолчанию.
-func NewPortfolio(path string) (*Portfolio, error) {
-	p := &Portfolio{path: path}
-	if err := p.load(); err != nil {
-		return nil, err
-	}
-	return p, nil
-}
-
-func (p *Portfolio) load() error {
-	data, err := os.ReadFile(p.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			p.Deposit = 100_000 // депозит по умолчанию
-			return p.saveLocked()
-		}
-		return fmt.Errorf("portfolio %s: %w", p.path, err)
-	}
-	return json.Unmarshal(data, p)
 }
 
 // saveLocked пишет файл; вызывается при удержании блокировки. Каталог создаётся
@@ -58,14 +36,7 @@ func (p *Portfolio) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
-		return err
-	}
-	tmp := p.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p.path)
+	return durablefile.Write(p.path, data, 0600)
 }
 
 // GetDeposit возвращает общий капитал (equity), а не свободные средства.
@@ -73,17 +44,6 @@ func (p *Portfolio) GetDeposit() float64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.Deposit
-}
-
-// SetDeposit задаёт новый общий капитал бумажного счёта.
-func (p *Portfolio) SetDeposit(v float64) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if v < 0 {
-		return fmt.Errorf("депозит не может быть отрицательным")
-	}
-	p.Deposit = v
-	return p.saveLocked()
 }
 
 // Snapshot возвращает копию позиций.
@@ -101,12 +61,24 @@ func (p *Portfolio) Snapshot() []Position {
 func (p *Portfolio) Sync(positions []Position, deposit float64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if deposit < 0 {
-		return fmt.Errorf("депозит не может быть отрицательным")
+	if deposit < 0 || math.IsNaN(deposit) || math.IsInf(deposit, 0) {
+		return fmt.Errorf("капитал должен быть конечным неотрицательным числом")
 	}
-	p.Deposit = deposit
-	p.Positions = positions
-	return p.saveLocked()
+	seen := make(map[string]bool, len(positions))
+	for _, pos := range positions {
+		if strings.TrimSpace(pos.Ticker) == "" || seen[pos.Ticker] || pos.Qty == 0 || pos.Qty == -int(^uint(0)>>1)-1 || pos.AvgPrice <= 0 ||
+			math.IsNaN(pos.AvgPrice) || math.IsInf(pos.AvgPrice*float64(pos.Qty), 0) {
+			return fmt.Errorf("некорректная или повторная позиция")
+		}
+		seen[pos.Ticker] = true
+	}
+	// Commit to memory only after the durable write succeeds. Copy caller data.
+	next := &Portfolio{path: p.path, Deposit: deposit, Positions: append([]Position{}, positions...), Short: p.Short}
+	if err := next.saveLocked(); err != nil {
+		return err
+	}
+	p.Deposit, p.Positions = next.Deposit, next.Positions
+	return nil
 }
 
 // Held возвращает количество акций тикера в портфеле.
@@ -125,123 +97,5 @@ func (p *Portfolio) heldLocked(ticker string) int {
 	return 0
 }
 
-// Buy добавляет покупку (или покрывает шорт). Если позиции нет — создаёт long.
-// Если есть КОРОТКАЯ позиция (Qty<0) — покрывает её к нулю; излишек сверх шорта
-// становится новой длинной позицией. Long-позиция усредняется взвешенно.
-func (p *Portfolio) Buy(ticker string, qty int, price float64) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if qty <= 0 {
-		return fmt.Errorf("количество должно быть > 0")
-	}
-	if price <= 0 {
-		return fmt.Errorf("цена должна быть > 0")
-	}
-	for i := range p.Positions {
-		if p.Positions[i].Ticker != ticker {
-			continue
-		}
-		pos := &p.Positions[i]
-		if pos.Qty < 0 {
-			// Покрываем шорт: сводим к нулю, излишек — как обычную покупку.
-			cover := qty
-			if cover > -pos.Qty {
-				cover = -pos.Qty
-			}
-			// Реализованный P/L покрытия сразу меняет капитал бумажного счёта.
-			p.Deposit += (pos.AvgPrice - price) * float64(cover)
-			remain := qty - cover
-			newQ := pos.Qty + cover
-			if newQ == 0 {
-				if remain > 0 {
-					pos.Qty, pos.AvgPrice = remain, price
-				} else {
-					*pos = p.Positions[len(p.Positions)-1]
-					p.Positions = p.Positions[:len(p.Positions)-1]
-				}
-			} else {
-				pos.Qty = newQ // частичное покрытие шорта: средняя цена шорта не меняется
-			}
-			return p.saveLocked()
-		}
-		// Длинная позиция: усреднение по количеству.
-		total := pos.Qty + qty
-		pos.AvgPrice = (pos.AvgPrice*float64(pos.Qty) + price*float64(qty)) / float64(total)
-		pos.Qty = total
-		return p.saveLocked()
-	}
-	p.Positions = append(p.Positions, Position{Ticker: ticker, Qty: qty, AvgPrice: price})
-	return p.saveLocked()
-}
-
-// Sell продаёт акции (или открывает/наращивает шорт). price — цена открытия шорта
-// (для Avgerp). При позиции Qty>0 уменьшает её; если продаётся больше, чем есть,
-// а шорты разрешены (Short) — остаток становится короткой позицией. Без позиции
-// шорт открывается, только если Short.
-func (p *Portfolio) Sell(ticker string, qty int, price float64) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if qty <= 0 {
-		return fmt.Errorf("количество должно быть > 0")
-	}
-	for i := range p.Positions {
-		pos := &p.Positions[i]
-		if pos.Ticker != ticker {
-			continue
-		}
-		if pos.Qty > 0 {
-			if qty <= pos.Qty {
-				// Продажа лонга фиксирует P/L в капитале: цена входа уже была
-				// в позициях, поэтому депозит меняется только на разницу цен.
-				p.Deposit += (price - pos.AvgPrice) * float64(qty)
-				pos.Qty -= qty
-				if pos.Qty == 0 {
-					*pos = p.Positions[len(p.Positions)-1]
-					p.Positions = p.Positions[:len(p.Positions)-1]
-				}
-				return p.saveLocked()
-			}
-			if !p.Short {
-				return fmt.Errorf("нельзя продать %d акций %s (в наличии %d)", qty, ticker, pos.Qty)
-			}
-			// Только после разрешения шорта фиксируем продажу всей длинной части.
-			p.Deposit += (price - pos.AvgPrice) * float64(pos.Qty)
-			remain := qty - pos.Qty
-			*pos = p.Positions[len(p.Positions)-1]
-			p.Positions = p.Positions[:len(p.Positions)-1]
-			p.openShortLocked(ticker, remain, price)
-			return p.saveLocked()
-		}
-		// Уже шорт (Qty<0) — наращиваем короткую позицию.
-		if !p.Short {
-			return fmt.Errorf("продажа при шорте запрещена (включите шорты)")
-		}
-		p.openShortLockedAt(pos, qty, price)
-		return p.saveLocked()
-	}
-	if !p.Short {
-		return fmt.Errorf("тикер %s нет в портфеле", ticker)
-	}
-	p.openShortLocked(ticker, qty, price)
-	return p.saveLocked()
-}
-
-// openShortLocked открывает новую короткую позицию (отрицательный Qty).
-func (p *Portfolio) openShortLocked(ticker string, qty int, price float64) {
-	p.Positions = append(p.Positions, Position{Ticker: ticker, Qty: -qty, AvgPrice: price})
-}
-
-// openShortLockedAt наращивает существующую короткую позицию pos на qty (взвешенно).
-func (p *Portfolio) openShortLockedAt(pos *Position, qty int, price float64) {
-	cur := -pos.Qty
-	total := cur + qty
-	pos.AvgPrice = (pos.AvgPrice*float64(cur) + price*float64(qty)) / float64(total)
-	pos.Qty = -total
-}
-
-// SetShort включает/выключает разрешение шортов в бумажном портфеле.
-func (p *Portfolio) SetShort(v bool) {
-	p.mu.Lock()
-	p.Short = v
-	p.mu.Unlock()
-}
+// NewBrokerPortfolio starts empty; old local paper balances are never loaded.
+func NewBrokerPortfolio(path string) *Portfolio { return &Portfolio{path: path} }

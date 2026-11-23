@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from server import config, store
+from server import config, observability, store
 
 # Канонический реестр типов: <домен>_<ДЕЙСТВИЕ>
 EVENT_TYPES = {
@@ -41,6 +41,10 @@ _LEGACY_MAP = {
 
 OUTBOX = config.META / "events.outbox.jsonl"
 OUTBOX_MAX_LINES = 5000
+# Ротация по размеру (assistant-014, аудит 12.11): append дописывает событие
+# O(1), файл перезаписывается только при ротации. ~OUTBOX_MAX_LINES строк
+# при обычном размере конверта (~300 байт).
+OUTBOX_MAX_BYTES = 1_500_000
 
 _LOCK = threading.Lock()
 _HANDLERS: list = []
@@ -83,25 +87,40 @@ def envelope(etype: str, task_id: str | None = None,
 
 
 def outbox_append(event: dict) -> None:
-    """Durable-запись конверта (outbox-паттерн, шаг 1). Файл ограничен:
-    при превышении OUTBOX_MAX_LINES оставляем последнюю половину."""
+    """Durable-запись конверта (outbox-паттерн, шаг 1). Append O(1): прежняя
+    версия на каждый append читала и перезаписывала весь файл. Ротация по
+    размеру (OUTBOX_MAX_BYTES) оставляет последнюю половину строк; семантика
+    replay прежняя — битые/обрезанные при сбое записи строки tail()
+    пропускает (T408)."""
     OUTBOX.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(event, ensure_ascii=False)
     with _LOCK:
-        lines = _read_lines()
-        lines.append(line)
-        if len(lines) > OUTBOX_MAX_LINES:
-            lines = lines[len(lines) // 2:]
-        tmp = OUTBOX.with_name(OUTBOX.name + ".tmp")
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        tmp.replace(OUTBOX)
+        try:
+            if OUTBOX.exists() and OUTBOX.stat().st_size >= OUTBOX_MAX_BYTES:
+                lines = _read_lines()
+                keep = lines[len(lines) // 2:]
+                tmp = OUTBOX.with_name(OUTBOX.name + ".tmp")
+                tmp.write_text("\n".join(keep) + "\n", encoding="utf-8")
+                tmp.replace(OUTBOX)
+        except OSError:
+            pass  # неудавшаяся ротация не теряет текущее событие
+        try:
+            with OUTBOX.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
 
 
 def emit(etype: str, task_id: str | None = None, payload: dict | None = None,
          correlation_id: str | None = None) -> dict:
     """Создать конверт, записать в outbox, разослать подписчикам."""
     ev = envelope(etype, task_id, payload, correlation_id)
+    # T520: каждое событие цепочки — спан трассировки (trace_id = корень)
+    ev_span = observability.start_span(
+        ev["type"], level="event", trace_id=ev.get("correlation_id"),
+        task_id=task_id, attrs=dict(typed=ev.get("typed")))
     outbox_append(ev)
+    observability.finish_span(ev_span, result=ev["id"])
     for h in list(_HANDLERS):
         try:
             h(ev)
@@ -122,12 +141,13 @@ def _read_lines() -> list[str]:
 
 
 def tail(limit: int = 50) -> list:
-    """Последние события outbox (для GET /api/events/recent)."""
-    lines = _read_lines()
+    """Последние события outbox (для GET /api/events/recent). Чтение с конца
+    (observability.tail_lines) — не весь файл: outbox может быть большим."""
+    want = max(1, min(int(limit or 50), 500))
     out = []
-    for line in lines[-max(1, min(int(limit or 50), 500)):]:
+    for line in observability.tail_lines(OUTBOX, want * 2):
         try:
             out.append(json.loads(line))
         except ValueError:
             continue
-    return out
+    return out[-want:]

@@ -1,0 +1,283 @@
+"""Чтение Exchange Server по EWS и Exchange Online через Microsoft Graph."""
+from __future__ import annotations
+
+import base64
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from uuid import UUID
+
+EWS_PROVIDER = "exchange"
+GRAPH_PROVIDER = "microsoft365"
+PROVIDERS = (EWS_PROVIDER, GRAPH_PROVIDER)
+OZON_EWS = "https://mailsec.o3t.ru/EWS/Exchange.asmx"
+_EWS_NS = {
+    "s": "http://schemas.xmlsoap.org/soap/envelope/",
+    "m": "http://schemas.microsoft.com/exchange/services/2006/messages",
+    "t": "http://schemas.microsoft.com/exchange/services/2006/types",
+}
+_EWS_FIELDS = ("item:Subject", "item:DateTimeReceived", "message:From", "message:IsRead",
+               "message:InternetMessageId", "item:HasAttachments")
+_GRAPH_FIELDS = ("id", "subject", "receivedDateTime", "from", "isRead",
+                 "internetMessageId", "hasAttachments")
+_GRAPH = "https://graph.microsoft.com/v1.0"
+_SCOPES = "offline_access https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/User.Read"
+_MAX_RESPONSE = 2 * 1024 * 1024
+
+
+class MailError(ValueError):
+    pass
+
+
+class OAuthError(MailError):
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__("Microsoft отклонил вход. Проверьте настройки приложения и разрешение Mail.Read.")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
+def ews_url(value: str) -> str:
+    try:
+        url = urllib.parse.urlsplit(value)
+        valid = (url.scheme == "https" and url.hostname and not url.username
+                 and url.netloc.isascii() and re.fullmatch(r"[a-zA-Z0-9.:-]+", url.netloc)
+                 and not url.query and not url.fragment and url.port != 0
+                 and url.path.lower() == "/ews/exchange.asmx")
+    except ValueError:
+        valid = False
+    if not valid:
+        raise MailError("Укажите HTTPS-адрес в формате https://сервер/EWS/Exchange.asmx.")
+    return value
+
+
+def application(tenant: str, client_id: str) -> tuple[str, str]:
+    tenant = tenant.lower() or "organizations"
+    if tenant != "organizations" and not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", tenant):
+        raise MailError("Укажите идентификатор или домен организации Microsoft Entra.")
+    try:
+        client_id = str(UUID(client_id))
+    except ValueError as exc:
+        raise MailError("Укажите Application (client) ID приложения Microsoft Entra.") from exc
+    return tenant, client_id
+
+
+def _request(url: str, *, body: bytes | None = None, headers: dict | None = None) -> bytes:
+    req = urllib.request.Request(url, data=body, headers=headers or {})
+    try:
+        with _OPENER.open(req, timeout=15) as response:
+            data = response.read(_MAX_RESPONSE + 1)
+    except urllib.error.HTTPError as exc:
+        with exc:
+            if url.startswith("https://login.microsoftonline.com/") and exc.code in (400, 401):
+                try:
+                    code = json.loads(exc.read(8192)).get("error", "")
+                except (AttributeError, ValueError):
+                    code = ""
+                raise OAuthError(code) from exc
+        if exc.code in (401, 403):
+            raise MailError("Сервер отклонил вход или доступ к ящику (HTTP %s)." % exc.code) from exc
+        raise MailError("Почтовый сервер вернул HTTP %s." % exc.code) from exc
+    except OSError as exc:
+        raise MailError("Почтовый сервер недоступен по HTTPS.") from exc
+    if len(data) > _MAX_RESPONSE:
+        raise MailError("Почтовый сервер вернул слишком большой ответ.")
+    return data
+
+
+def _element(parent, prefix: str, name: str, **attributes):
+    return ET.SubElement(parent, f"{{{_EWS_NS[prefix]}}}{name}", attributes)
+
+
+def _ews_request(account: dict, action: str, build, *, allow_partial: bool = False) -> ET.Element:
+    if not account.get("password"):
+        raise MailError("Подключите ящик заново с паролем приложения Exchange.")
+    url = ews_url(account["ews_url"])
+    envelope = ET.Element(f"{{{_EWS_NS['s']}}}Envelope")
+    header = _element(envelope, "s", "Header")
+    _element(header, "t", "RequestServerVersion", Version="Exchange2013")
+    request = _element(_element(envelope, "s", "Body"), "m", action)
+    build(request)
+    auth = base64.b64encode(f"{account['login']}:{account['password']}".encode()).decode()
+    data = _request(url, body=ET.tostring(envelope, encoding="utf-8", xml_declaration=True),
+                    headers={"Authorization": f"Basic {auth}", "Content-Type": "text/xml; charset=utf-8",
+                             "SOAPAction": f"{_EWS_NS['m']}/{action}"})
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise MailError("Сервер вернул ответ в формате, отличном от EWS.") from exc
+    codes = root.findall(".//m:ResponseCode", _EWS_NS)
+    if not codes or (not allow_partial and any(code.text != "NoError" for code in codes)):
+        code = next((c.text for c in codes if c.text != "NoError"), "")
+        if not re.fullmatch(r"[a-zA-Z]{1,64}", code or ""):
+            code = "UnknownError"
+        raise MailError(f"Exchange вернул ошибку {code}.")
+    return root
+
+
+def _item_shape(request, *, include_body: bool) -> None:
+    shape = _element(request, "m", "ItemShape")
+    _element(shape, "t", "BaseShape").text = "IdOnly"
+    if include_body:
+        _element(shape, "t", "BodyType").text = "Text"
+    properties = _element(shape, "t", "AdditionalProperties")
+    fields = (*_EWS_FIELDS, "item:Body", "item:ConversationId") if include_body else _EWS_FIELDS
+    for field in fields:
+        _element(properties, "t", "FieldURI", FieldURI=field)
+
+
+def _ews_row(node: ET.Element) -> dict:
+    def get(path: str) -> str:
+        return node.findtext(path, default="", namespaces=_EWS_NS)
+
+    item_id = node.find("t:ItemId", _EWS_NS)
+    body = node.find("t:Body", _EWS_NS)
+    conversation = node.find("t:ConversationId", _EWS_NS)
+    return {
+        "uid": item_id.get("Id", "") if item_id is not None else "",
+        "from_name": get("t:From/t:Mailbox/t:Name"),
+        "from_addr": get("t:From/t:Mailbox/t:EmailAddress"),
+        "subject": get("t:Subject"), "date": get("t:DateTimeReceived"),
+        "seen": get("t:IsRead").lower() == "true",
+        "message_id": get("t:InternetMessageId"),
+        "thread_id": conversation.get("Id", "") if conversation is not None else "",
+        "body": (body.text or "") if body is not None else "",
+        "body_html": body is not None and body.get("BodyType") == "HTML",
+        "files_omitted": get("t:HasAttachments").lower() == "true",
+    }
+
+
+def _ews_messages(account: dict, limit: int, include_body: bool) -> tuple[list[dict], int]:
+    def find(request):
+        request.set("Traversal", "Shallow")
+        _item_shape(request, include_body=False)
+        _element(request, "m", "IndexedPageItemView", MaxEntriesReturned=str(limit),
+                 Offset="0", BasePoint="Beginning")
+        order = _element(_element(request, "m", "SortOrder"), "t", "FieldOrder",
+                         Order="Descending")
+        _element(order, "t", "FieldURI", FieldURI="item:DateTimeReceived")
+        _element(_element(request, "m", "ParentFolderIds"), "t", "DistinguishedFolderId",
+                 Id="inbox")
+
+    root = _ews_request(account, "FindItem", find)
+    folder = root.find(".//m:RootFolder", _EWS_NS)
+    if folder is None:
+        raise MailError("Exchange не вернул папку «Входящие».")
+    headers = [_ews_row(item) for item in folder.findall("t:Items/*", _EWS_NS)[:limit]]
+    rows = [row for row in headers if row["uid"]]
+    missed = len(headers) - len(rows)
+    if include_body and rows:
+        def get(request):
+            _item_shape(request, include_body=True)
+            ids = _element(request, "m", "ItemIds")
+            for row in rows:
+                _element(ids, "t", "ItemId", Id=row["uid"])
+
+        details = {}
+        try:
+            result = _ews_request(account, "GetItem", get, allow_partial=True)
+            for item in result.findall(".//m:Items/*", _EWS_NS):
+                full = _ews_row(item)
+                details[full["uid"]] = full
+        except MailError:
+            pass
+        for row in rows:
+            if full := details.get(row["uid"]):
+                row.update(body=full["body"], body_html=full["body_html"], thread_id=full["thread_id"])
+            else:
+                row["body_partial"] = True
+                missed += 1
+    return rows, missed
+
+
+def _json_response(data: bytes) -> dict:
+    try:
+        value = json.loads(data)
+        if isinstance(value, dict):
+            return value
+    except ValueError:
+        pass
+    raise MailError("Microsoft вернул некорректный ответ.")
+
+
+def _oauth(tenant: str, action: str, **fields: str) -> dict:
+    return _json_response(_request(
+        f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/{action}",
+        body=urllib.parse.urlencode(fields).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    ))
+
+
+def begin_login(tenant: str, client_id: str) -> dict:
+    return _oauth(tenant, "devicecode", client_id=client_id, scope=_SCOPES)
+
+
+def complete_login(account: dict, device_code: str) -> dict:
+    result = _oauth(account["tenant"], "token", client_id=account["client_id"],
+                    grant_type="urn:ietf:params:oauth:grant-type:device_code",
+                    device_code=device_code)
+    if not result.get("access_token") or not result.get("refresh_token"):
+        raise MailError("Microsoft не выдал токен для подключения.")
+    profile = _graph(result["access_token"], "/me", {"$select": "mail,userPrincipalName"})
+    address = profile.get("mail") or profile.get("userPrincipalName") or ""
+    if address.lower() != account["login"].lower():
+        raise MailError("В Microsoft выполнен вход под другим адресом.")
+    return result
+
+
+def refresh(account: dict) -> dict:
+    if not account.get("token"):
+        raise MailError("Подключите ящик заново через Microsoft.")
+    result = _oauth(account["tenant"], "token", client_id=account["client_id"],
+                    grant_type="refresh_token", refresh_token=account["token"], scope=_SCOPES)
+    if not result.get("access_token"):
+        raise MailError("Microsoft не выдал токен. Подключите ящик заново.")
+    return result
+
+
+def _graph(access_token: str, path: str, params: dict, prefer: str = "") -> dict:
+    headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+    if prefer:
+        headers["Prefer"] = prefer
+    return _json_response(_request(f"{_GRAPH}{path}?{urllib.parse.urlencode(params)}", headers=headers))
+
+
+def _graph_messages(access_token: str, limit: int, include_body: bool) -> list[dict]:
+    fields = (*_GRAPH_FIELDS, "body", "conversationId") if include_body else _GRAPH_FIELDS
+    data = _graph(access_token, "/me/mailFolders/inbox/messages", {
+        "$top": str(limit), "$select": ",".join(fields), "$orderby": "receivedDateTime desc",
+    }, 'outlook.body-content-type="text"' if include_body else "")
+    if not isinstance(data.get("value"), list):
+        raise MailError("Microsoft Graph не вернул список писем.")
+    rows = []
+    for message in data["value"][:limit]:
+        sender = (message.get("from") or {}).get("emailAddress") or {}
+        body = message.get("body") or {}
+        rows.append({
+            "uid": message.get("id") or "", "from_name": sender.get("name") or "",
+            "from_addr": sender.get("address") or "", "subject": message.get("subject") or "",
+            "date": message.get("receivedDateTime") or "", "seen": message.get("isRead") is True,
+            "message_id": message.get("internetMessageId") or "",
+            "thread_id": message.get("conversationId") or "",
+            "body": body.get("content") or "", "body_html": body.get("contentType") == "html",
+            "files_omitted": message.get("hasAttachments") is True,
+        })
+    return rows
+
+
+def messages(account: dict, folder: str, limit: int, *, include_body: bool = False,
+             access_token: str = "") -> tuple[list[dict], int]:
+    if folder.upper() != "INBOX":
+        raise MailError("Для этого типа ящика доступны «Входящие».")
+    if account["provider"] == EWS_PROVIDER:
+        return _ews_messages(account, limit, include_body)
+    return _graph_messages(access_token, limit, include_body), 0

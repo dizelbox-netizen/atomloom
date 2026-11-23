@@ -52,30 +52,37 @@ func TestDecideTrendPilot(t *testing.T) {
 	}
 }
 
-// TestPilotQuotaExhausted — дневной лимит пилот-входов: третьего за сутки не пускает,
-// на следующий день счётчик обнуляется.
 func TestPilotQuotaExhausted(t *testing.T) {
 	t.Parallel()
 	e := &Engine{cfg: EngineConfig{TrendPilotMaxDay: 2}}
-	day1 := time.Date(2026, 10, 22, 11, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
-	if e.pilotQuotaExhausted(day1) {
-		t.Fatal("в начале дня лимит не должен быть исчерпан")
+	a := Action{Ticker: "A", IsBuy: true, TrendPilot: true}
+	day := time.Date(2026, 10, 22, 11, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
+	if reason := e.pilotQuotaRestriction(a, day); reason != "" {
+		t.Fatal(reason)
 	}
-	e.pilotCount = 2
-	if !e.pilotQuotaExhausted(day1) {
-		t.Fatal("при 2/2 лимит должен считаться исчерпанным")
+	e.recordPilotAdmissionLocked(a, day)
+	a.TrendPilot, a.TrendPilotNano = false, true
+	e.recordPilotAdmissionLocked(a, day)
+	if reason := e.pilotQuotaRestriction(a, day); reason != "trend_pilot_quota" {
+		t.Fatalf("expected shared trend and nano quota, got %q", reason)
 	}
-	day2 := day1.AddDate(0, 0, 1)
-	if e.pilotQuotaExhausted(day2) {
-		t.Fatal("на новый день счётчик должен обнулиться")
+	if reason := e.pilotQuotaRestriction(a, day.AddDate(0, 0, -1)); reason != "pilot_quota_clock" {
+		t.Fatalf("rollback allowed an entry: %q", reason)
 	}
-	if e.pilotCount != 0 {
-		t.Fatalf("ожидали pilotCount=0 после смены дня, получили %d", e.pilotCount)
+	nextDay := day.AddDate(0, 0, 1)
+	if reason := e.pilotQuotaRestriction(a, nextDay); reason != "" {
+		t.Fatal(reason)
 	}
-	// Лимит 0 — без ограничения.
-	e0 := &Engine{cfg: EngineConfig{TrendPilotMaxDay: 0}, pilotCount: 5, pilotCountDay: "2026-10-22"}
-	if e0.pilotQuotaExhausted(day1) {
-		t.Fatal("TrendPilotMaxDay=0 — лимита нет")
+	if e.pilotQuota.Counts["trend_pilot_quota"] != 2 {
+		t.Fatal("looking ahead modified the recorded count")
+	}
+	e.recordPilotAdmissionLocked(a, nextDay)
+	if e.pilotQuota.Counts["trend_pilot_quota"] != 1 {
+		t.Fatal("genuine new-day admission did not roll the quota")
+	}
+	e.cfg.TrendPilotMaxDay = 0
+	if reason := e.pilotQuotaRestriction(a, nextDay); reason != "" {
+		t.Fatal(reason)
 	}
 }
 

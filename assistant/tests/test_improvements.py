@@ -165,6 +165,73 @@ def test_context_search_finds_tasks_and_results(tmp_path, monkeypatch):
     assert not any(h.get("task_id") == t["id"] for h in self_hits)
 
 
+def test_context_search_includes_fts_task_hits(client):
+    """T776: запрос по ID из хода работы (напр. «OMS-10088») отдаёт задачу
+    первой даже на фоне generic oms-документов — дословное FTS-совпадение
+    важнее размытого скоринга context-поиска."""
+    config.TASKS.mkdir(parents=True, exist_ok=True)
+    config.KNOWLEDGE.mkdir(parents=True, exist_ok=True)
+    (config.KNOWLEDGE / "oms-guide.md").write_text(
+        "---\ntitle: oms-guide\n---\nOMS — общее руководство по системе OMS.")
+    t = store.create_task(
+        text="перенос миграции OMS-99999: ветка от develop, отдельный MR", tags=[])
+    r = client.get("/api/context/search", params={"q": "OMS-99999"})
+    hits = r.json()
+    assert hits, "должен быть хоть один хит"
+    assert hits[0]["kind"] == "task" and hits[0]["task_id"] == t["id"]
+    assert hits[0]["ref"] == "task:" + t["id"]
+    # пустой/мусорный запрос не тянет fallback «свежие задачи» из FTS
+    r = client.get("/api/context/search", params={"q": "нет такой комбинации xyzq"})
+    assert isinstance(r.json(), list)
+
+
+def test_context_search_multiword_finds_task_via_fts(client):
+    """T776 (rework 2, уточнение владельца): многословный запрос без точной
+    фразы («миграция OMS-12345 курьер постинга») находит задачу — FTS
+    fallback на AND-пересечение токенов, а не только дословная фраза."""
+    config.TASKS.mkdir(parents=True, exist_ok=True)
+    t = store.create_task(
+        text="миграция группы 1 OMS-12345 выполнена: группа «Курьер постинга», MR !123",
+        tags=[])
+    store.create_task(text="правка фронтенда поиска: фильтры и сортировка", tags=[])
+    r = client.get(
+        "/api/context/search",
+        params={"q": "миграция OMS-12345 курьер постинга"})
+    hits = r.json()
+    assert hits, "должен быть хоть один хит"
+    assert any(h.get("task_id") == t["id"] for h in hits[:5]), hits[:5]
+
+
+def test_context_search_sees_task_notes_and_updates(monkeypatch, tmp_path):
+    """T776 (rework, уточнение владельца): контент чата задачи (заметки)
+    находится поиском, а правки задачи подхватываются без полной пересборки
+    индекса (юнит-кэш ключуется по содержимому)."""
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(config, "KNOWLEDGE", tmp_path / "knowledge")
+    monkeypatch.setattr(config, "CONTEXT", tmp_path / "context")
+    monkeypatch.setattr(config, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(config, "SKILLS", tmp_path / "skills")
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(context, "_CACHE_REBUILD_GAP_S", 0.0)
+    monkeypatch.setattr(context, "_UNIT_CACHE", {})
+    monkeypatch.setattr(context, "_DOC_CACHE", dict(fp=None, docs=None,
+                                                    built=0.0, stems_tf=None,
+                                                    stems=None,
+                                                    stem_tokens=None))
+    config.TASKS.mkdir(parents=True, exist_ok=True)
+    config.KNOWLEDGE.mkdir(parents=True, exist_ok=True)
+    t = store.create_task(text="задача про очистку кэша диска", tags=[],
+                          allow_duplicate=True)
+    store.append_note(t["id"],
+                      "договорились использовать OMS-55501 в качестве пилота")
+    hits = context.search("OMS-55501", limit=5)
+    assert any(h.get("task_id") == t["id"] for h in hits), hits
+    # правка заметки подхватывается: новое упоминание находится
+    store.append_note(t["id"], "финальный код пилота OMS-77700")
+    hits2 = context.search("OMS-77700", limit=5)
+    assert any(h.get("task_id") == t["id"] for h in hits2), hits2
+
+
 def test_llm_metrics_and_reset(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "META", tmp_path / "meta")
     config.META.mkdir()

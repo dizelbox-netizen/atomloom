@@ -7,7 +7,11 @@ package main
 // защищает капитал от чрезмерного сайзинга в отсутствие подтверждённой прибыльности.
 // Включается флагом --kelly-cap (по умолчанию выключено — поведение не меняется).
 
-import "tradertip/internal/trades"
+import (
+	"math"
+
+	"tradertip/internal/trades"
+)
 
 // kellySizingFactor возвращает множитель размера (0..1] по дробному Келли.
 // f* = p − q/b, где p — win-rate, q = 1−p, b = средний выигрыш ÷ средний убыток
@@ -16,6 +20,9 @@ import "tradertip/internal/trades"
 // чем заложено в риск-движок, размер уменьшается кратно. Мало сделок (< kellyMinTrades)
 // и отсутствие данных → 1 (не вмешиваемся). Отрицательный эдж (Kelly ≤ 0) → floor.
 func kellySizingFactor(tr []trades.Trade, perTradeRisk float64) float64 {
+	if math.IsNaN(perTradeRisk) || math.IsInf(perTradeRisk, 0) || perTradeRisk <= 0 || perTradeRisk > 1 {
+		return 0
+	}
 	const (
 		kellyFrac      = 0.25 // дробный Келли (консервативная «четверть»)
 		kellyMinTrades = 10   // минимум сделок для надёжной оценки
@@ -25,6 +32,9 @@ func kellySizingFactor(tr []trades.Trade, perTradeRisk float64) float64 {
 	var sumWin, sumLoss float64
 	for _, t := range tr {
 		r := t.RMultiple
+		if math.IsNaN(r) || math.IsInf(r, 0) {
+			return 0
+		}
 		switch {
 		case r > 0:
 			wins++
@@ -32,6 +42,9 @@ func kellySizingFactor(tr []trades.Trade, perTradeRisk float64) float64 {
 		case r < 0:
 			losses++
 			sumLoss += -r
+		}
+		if math.IsInf(sumWin, 0) || math.IsInf(sumLoss, 0) {
+			return 0
 		}
 	}
 	n := wins + losses
@@ -43,16 +56,13 @@ func kellySizingFactor(tr []trades.Trade, perTradeRisk float64) float64 {
 	b := 1.0
 	if wins > 0 && losses > 0 {
 		b = (sumWin / float64(wins)) / (sumLoss / float64(losses))
-	}
-	if b <= 0 {
-		b = 1
+		if b <= 0 || math.IsNaN(b) || math.IsInf(b, 0) {
+			return 0
+		}
 	}
 	kelly := p - q/b
 	if kelly <= 0 {
 		return floor // отрицательный эдж — минимальный риск
-	}
-	if perTradeRisk <= 0 {
-		return 1
 	}
 	f := kellyFrac * kelly / perTradeRisk
 	switch {
@@ -66,15 +76,9 @@ func kellySizingFactor(tr []trades.Trade, perTradeRisk float64) float64 {
 }
 
 // kellySizeFactor — метод движка: собирает недавние сделки из trades.Store и считает
-// множитель дробного Келли. Возвращает 1, если Kelly-кап выключен, нет данных или
-// риск-конфиг недоступен.
+// множитель дробного Келли. Отключённый cap даёт 1; недоступный обязательный
+// источник или некорректная арифметика дают 0, а не полный размер.
 func (e *Engine) kellySizeFactor() float64 {
-	if !e.cfg.KellyCap || e.trades == nil || e.rk == nil {
-		return 1
-	}
-	tr, err := e.trades.All()
-	if err != nil {
-		return 1
-	}
-	return kellySizingFactor(tr, e.rk.Config().PerTradeRisk)
+	factor, _ := e.kellySizeFactorObserved(false)
+	return factor
 }

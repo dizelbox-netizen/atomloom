@@ -32,7 +32,7 @@ func TestNightSweepFindsImprovement(t *testing.T) {
 			all = append(all, sweepDay(d, 12, 120, 0.95, 1.4))
 		}
 	}
-	c := NightSweep(all, sweepBases, DefaultSweepGrid, 2)
+	c := NightSweep(completeSyntheticHistory(all), sweepBases, DefaultSweepGrid, 2)
 	if c.RVOLAdd < 0.1 {
 		t.Fatalf("спуск должен найти ужесточение rvol, got %+v", c)
 	}
@@ -69,7 +69,7 @@ func TestNightSweepRejectsOverfit(t *testing.T) {
 			all = append(all, sweepDay(d, 12, 120, 0.95, 1.4))
 		}
 	}
-	c := NightSweep(all, sweepBases, DefaultSweepGrid, 2)
+	c := NightSweep(completeSyntheticHistory(all), sweepBases, DefaultSweepGrid, 2)
 	if c.WFOk {
 		t.Fatalf("переобученный кандидат не должен проходить WF: worst=%+.2f, folds=%+v", c.WorstFoldDelta, c.Folds)
 	}
@@ -78,98 +78,60 @@ func TestNightSweepRejectsOverfit(t *testing.T) {
 	}
 }
 
-// TestShadowCanary — канарейка: кандидат с полезным фильтром после 5 торговых
-// дней применяется (глобальная линия профиля), с вредным — отклоняется.
-
-func TestShadowCanary(t *testing.T) {
-	mk := func(mode string) *LiveProvider {
-		dir := t.TempDir()
-		p, err := NewLiveProvider(dir, mode, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.SetBases(sweepBases)
-		t.Cleanup(p.Close)
-		return p
-	}
-	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 500000, Vol: 1.0, Score: 0.95, RVOL: 0.8}
-	day := base
-	// 20 сделок для бенчмарка бандита (чтобы контур 1 не мешал: все в норме).
-	for i := 0; i < 20; i++ {
-		p := mk(ModeApply)
-		p.Observe(EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0, Score: 0.95, RVOL: 1.4},
-			Outcome{TradeID: "g", PnL: 100, Win: true}, base)
-		_ = p
-	}
-	_ = day
-	p := mk(ModeApply)
-	// Кандидат: rvol +0.2 (режет RVOL 0.8).
-	cand := &Candidate{RVOLAdd: 0.2, TurnMult: 1, Source: "night-sweep", WFOk: true,
-		Base: Metrics{PnL: -1000, PF: 0.5}, Cand: Metrics{PnL: -500, PF: 0.8}}
-	if err := p.ProposeCandidate(cand, base); err != nil {
-		t.Fatalf("кандидат не предложен: %v", err)
-	}
-	// 5 торговых дней: в каждый — 1 убыточная сделка с RVOL 0.8 (кандидат её режет)
-	// и 1 прибыльная с RVOL 1.4 (проходит).
-	for d := 0; d < ShadowDays; d++ {
-		day := base.Add(time.Duration(d+1) * 24 * time.Hour)
-		p.Observe(ctx, Outcome{TradeID: "bad", PnL: -100, Win: false}, day)
-		good := ctx
-		good.RVOL = 1.4
-		p.Observe(good, Outcome{TradeID: "good", PnL: 150, Win: true}, day.Add(time.Hour))
-	}
-	sh := p.tbl.Candidate
-	if sh == nil || sh.Status != "applied" {
-		t.Fatalf("полезный кандидат должен быть применён канарейкой, got %+v", sh)
-	}
-	g := p.tbl.Global
-	if g == nil || g.RVOLSteps != 2 {
-		t.Fatalf("глобальная линия не установлена: %+v", g)
-	}
-	// Активные пороги теперь включают глобальную добавку.
-	th := p.Active(ctx)
-	if th.RVOLAdd != 0.2 {
-		t.Fatalf("Active должен включать RVOLAdd 0.2, got %+v", th)
-	}
-	if p.tbl.Version == 0 {
-		t.Fatal("применение канарейки должно поднимать версию профиля")
-	}
-	// Журнал: applied-запись с основанием.
-	p.Close()
-	data, _ := os.ReadFile(filepath.Join(p.tblPath, "..", "param_journal.jsonl"))
-	if !strings.Contains(string(data), `"applied"`) || !strings.Contains(string(data), "night-sweep") {
-		t.Fatalf("в журнале нет applied-записи канарейки:\n%s", data)
-	}
-}
-
-func TestShadowCanaryRejects(t *testing.T) {
-	dir := t.TempDir()
-	p, err := NewLiveProvider(dir, ModeApply, false)
+// A closed-trade subset remains diagnostic even when it improves recorded P/L.
+func TestShadowCanaryRequiresIndependentRelease(t *testing.T) {
+	p, err := NewLiveProvider(t.TempDir(), ModeApply, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
 	p.SetBases(sweepBases)
-	// Кандидат, который режет ПРИБЫЛЬНЫЕ сделки (RVOL 0.8 в плюс).
-	cand := &Candidate{RVOLAdd: 0.2, TurnMult: 1, Source: "night-sweep", WFOk: true}
-	if err := p.ProposeCandidate(cand, base); err != nil {
+	if err := p.ProposeCandidate(diagnosticFixtureCandidate(t, .2), base); err != nil {
 		t.Fatal(err)
 	}
-	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 500000, Vol: 1.0, Score: 0.95, RVOL: 0.8}
+	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 500000, Vol: 1, Score: .95, RVOL: .8}
 	for d := 0; d < ShadowDays; d++ {
 		day := base.Add(time.Duration(d+1) * 24 * time.Hour)
-		p.Observe(ctx, Outcome{TradeID: "win", PnL: 150, Win: true}, day)
+		observeSourceFixture(t, p, ctx, -100, day)
+		good := ctx
+		good.RVOL = 1.4
+		observeSourceFixture(t, p, good, 150, day.Add(time.Hour))
 	}
-	if p.tbl.Candidate == nil || p.tbl.Candidate.Status != "rejected" {
-		t.Fatalf("вредный кандидат должен быть отклонён, got %+v", p.tbl.Candidate)
+	if p.tbl.Candidate.Status != "shadow" {
+		t.Fatal("first session is still in progress")
 	}
-	if p.tbl.Global != nil {
-		t.Fatal("отклонённый кандидат не должен менять профиль")
+	observeSourceFixture(t, p, ctx, -100, base.Add(time.Duration(ShadowDays+1)*24*time.Hour))
+	if p.tbl.Candidate.Status != "review_required" || p.tbl.Global != nil || p.tbl.Version != 0 {
+		t.Fatalf("diagnostic cannot release or version a trading profile: %+v", p.tbl)
+	}
+	p.Close()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(p.tblPath), "param_journal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "review_required") || !strings.Contains(string(data), "independent portfolio") {
+		t.Fatalf("review decision missing: %s", data)
 	}
 }
 
-// TestShadowRestartRestartsWindow — после рестарта канарейка начинается заново
-// (дни обнуляются), чтобы недосмотренное окно не искажало вердикт.
+func TestShadowCanaryRejects(t *testing.T) {
+	p, err := NewLiveProvider(t.TempDir(), ModeObserve, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	p.SetBases(sweepBases)
+	if err := p.ProposeCandidate(diagnosticFixtureCandidate(t, .2), base); err != nil {
+		t.Fatal(err)
+	}
+	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 500000, Score: .95, RVOL: .8}
+	for d := 0; d <= ShadowDays; d++ {
+		observeSourceFixture(t, p, ctx, 150, base.Add(time.Duration(d+1)*24*time.Hour))
+	}
+	if p.tbl.Candidate.Status != "rejected" || p.tbl.Global != nil {
+		t.Fatalf("harmful diagnostic candidate: %+v", p.tbl)
+	}
+}
 
 func TestShadowRestartRestartsWindow(t *testing.T) {
 	dir := t.TempDir()
@@ -178,36 +140,17 @@ func TestShadowRestartRestartsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.SetBases(sweepBases)
-	if err := p.ProposeCandidate(&Candidate{RVOLAdd: 0.1, TurnMult: 1, WFOk: true}, base); err != nil {
+	if err := p.ProposeCandidate(diagnosticFixtureCandidate(t, .1), base); err != nil {
 		t.Fatal(err)
 	}
-	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 500000, Vol: 1.0, Score: 0.95, RVOL: 1.4}
-	for d := 0; d < ShadowDays; d++ {
-		p.Observe(ctx, Outcome{TradeID: "t", PnL: 100, Win: true}, base.Add(time.Duration(d+1)*24*time.Hour))
-	}
-	if p.tbl.Candidate.Status != "applied" {
-		t.Fatalf("ожидали applied до рестарта, got %q", p.tbl.Candidate.Status)
-	}
+	observeSourceFixture(t, p, EntryCtx{Score: .95, RVOL: 1.4, Turnover: 500000}, 100, base)
 	p.Close()
-
-	// Новый кандидат на канарейке, рестарт до конца окна.
-	p2, _ := NewLiveProvider(dir, ModeApply, false)
-	defer p2.Close()
-	p2.SetBases(sweepBases)
-	if err := p2.ProposeCandidate(&Candidate{RVOLAdd: 0.3, TurnMult: 1, WFOk: true}, base); err != nil {
+	p2, err := NewLiveProvider(dir, ModeApply, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	day := base.Add(24 * time.Hour)
-	p2.tbl.Candidate.Days = []string{day.Format("2006-01-02"), day.Add(24 * time.Hour).Format("2006-01-02")}
-	p2.dirty = true
-	p2.Close()
-
-	p3, _ := NewLiveProvider(dir, ModeApply, false)
-	defer p3.Close()
-	if p3.tbl.Candidate == nil || p3.tbl.Candidate.Status != "shadow" {
-		t.Fatalf("кандидат должен остаться на канарейке после рестарта, got %+v", p3.tbl.Candidate)
-	}
-	if len(p3.tbl.Candidate.Days) != 0 {
-		t.Fatalf("окно канарейки после рестарта должно начинаться заново, дней: %d", len(p3.tbl.Candidate.Days))
+	defer p2.Close()
+	if p2.tbl.Candidate == nil || p2.tbl.Candidate.Status != "shadow" || len(p2.tbl.Candidate.Days) != 0 || p2.tbl.Candidate.LiveN != 0 || p2.tbl.Global != nil {
+		t.Fatalf("restart must not complete a partially observed window: %+v", p2.tbl)
 	}
 }

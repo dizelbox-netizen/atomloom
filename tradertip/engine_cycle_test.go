@@ -80,9 +80,9 @@ func TestApplyRiskMinPositionValue(t *testing.T) {
 
 	// Порог 1 млн ₽ — позиция 200×99.5≈20 тыс. ₽ ниже порога → не открываем.
 	engBig := NewEngine(EngineConfig{MinPositionValue: 1_000_000}, &fakeBroker{}, broker.NewJournal(""), rk, execution.CostModel{}, true)
-	act := applyRiskToBuy(engBig, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000)
-	if act.Shares != 0 {
-		t.Fatalf("позиция ниже MinPositionValue не должна открываться, got %d шт", act.Shares)
+	act, _, issue := applyRiskToBuyObserved(engBig, Action{Ticker: "SBER", IsBuy: true, Shares: 999, Price: 99.5, Reason: "x"}, []Quote{q}, 100_000, 500_000, false)
+	if act.Shares != 0 || issue != "position_below_minimum" {
+		t.Fatalf("позиция ниже MinPositionValue должна получить причину отказа, получено %d шт, %q", act.Shares, issue)
 	}
 
 	// Порог выключен (0) или ниже стоимости — позиция открывается.
@@ -265,8 +265,7 @@ func TestEODExitClosesShortHard(t *testing.T) {
 	eng.ledger["SBER"] = &ledgerPos{qty: -5, opened: 5, avg: 100, entryTime: now.Add(-time.Hour)}
 	eng.mu.Unlock()
 
-	quotes := []Quote{mkQuote("SBER", 95, 0, 0, strategy.Hold)}
-	acts := eng.eodExit(now, map[string]int{"SBER": -5}, quotes, nil)
+	acts := eng.eodExit(now, map[string]int{"SBER": -5}, nil, nil)
 	found := false
 	for _, a := range acts {
 		if a.Ticker == "SBER" && a.IsBuy && a.Shares == 5 {
@@ -293,11 +292,10 @@ func TestEODExitHardCut(t *testing.T) {
 	eng.ledger["LKOH"] = &ledgerPos{qty: 3, avg: 200}
 	eng.mu.Unlock()
 	pos := map[string]int{"SBER": 10, "GAZP": 5, "LKOH": 3}
-	quotes := []Quote{{Ticker: "SBER", Price: 10}, {Ticker: "GAZP", Price: 101}, {Ticker: "LKOH", Price: 201}}
 	// GAZP уже закрывается по сигналу — принудительно дублировать не надо.
 	acts := []Action{{Ticker: "GAZP", IsBuy: false, Shares: 5, Reason: "сигнал продажи"}}
 
-	out := eng.eodExit(now, pos, quotes, acts)
+	out := eng.eodExit(now, pos, nil, acts)
 	if len(out) != 2 {
 		t.Fatalf("ожидали 2 действия (GAZP уже + принудительный LKOH), got %d: %+v", len(out), out)
 	}
@@ -329,9 +327,7 @@ func TestEODExitAfterClose(t *testing.T) {
 	eng.ledger["SBER"] = &ledgerPos{qty: 10, avg: 100}
 	eng.mu.Unlock()
 	pos := map[string]int{"GAZP": 5, "SBER": 10}
-	quotes := []Quote{{Ticker: "GAZP", Price: 101}, {Ticker: "SBER", Price: 101}}
-
-	out := eng.eodExit(now, pos, quotes, nil)
+	out := eng.eodExit(now, pos, nil, nil)
 	if len(out) != 1 {
 		t.Fatalf("после закрытия должна продаться только GAZP (SBER — HoldOvernight), got %d: %+v", len(out), out)
 	}
@@ -346,17 +342,25 @@ func TestEODExitAfterClose(t *testing.T) {
 
 func TestEODProfitSweep(t *testing.T) {
 	s := intraday.New(intraday.DefaultConfig())
-	now := time.Date(2026, 9, 3, 18, 32, 0, 0, risk.MSK) // зона прибыли, до жёсткого реза
+	now := time.Date(2026, 9, 3, 22, 32, 0, 0, risk.MSK) // 22:25–22:40, до жёсткого реза
 	cost := execution.CostModel{CommissionPct: 0.0005, SpreadPct: 0.0005, SlippagePct: 0.0005}
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, cost, false)
 	eng.SetIntraday(s)
 	eng.mu.Lock()
 	eng.ledger["GAZP"] = &ledgerPos{qty: 5, avg: 100} // прибыль 0.1% < порога издержек (~0.3%)
 	eng.ledger["LKOH"] = &ledgerPos{qty: 3, avg: 100} // прибыль 10% — сметаем
+	eng.ledger["SBER"] = &ledgerPos{qty: 5, avg: 100, commission: 1.8}
 	eng.mu.Unlock()
-	pos := map[string]int{"GAZP": 5, "LKOH": 3}
-	quotes := []Quote{{Ticker: "GAZP", Price: 100.1}, {Ticker: "LKOH", Price: 110}}
-	out := eng.eodExit(now, pos, quotes, nil)
+	pos := map[string]int{"GAZP": 5, "LKOH": 3, "SBER": 5}
+	marks := map[string]positionPriceObservation{
+		"GAZP": {Price: 100.1, Basis: "source_bar"},
+		"LKOH": {Price: 110, Basis: "source_bar"},
+		"SBER": {Price: 100.5, Basis: "source_bar"}, // Half-spread still applies to a bar.
+	}
+	if early := eng.eodExit(now.Add(-4*time.Hour), pos, marks, nil); len(early) != 0 {
+		t.Fatalf("ordinary session swept before its profit window: %+v", early)
+	}
+	out := eng.eodExit(now, pos, marks, nil)
 	if len(out) != 1 {
 		t.Fatalf("в зоне прибыли сметаем только прибыльную позицию, got %d: %+v", len(out), out)
 	}
@@ -540,7 +544,7 @@ func TestCapEntryToRiskAfterLivePrice(t *testing.T) {
 	rk.MaxPosShare = 0.02
 	eng := NewEngine(EngineConfig{}, &lotBroker{}, broker.NewJournal(""), risk.New(rk), execution.CostModel{}, false)
 	a := Action{Ticker: "SBER", IsBuy: true, Shares: 30, Price: 120}
-	capEntryToRisk(eng, &a, 100_000)
+	capEntryToRisk(eng, &a, 100_000, 1)
 	// Лимит 2000 / 120 = 16 шт, после лота 10 — 10 шт.
 	if a.Shares != 10 {
 		t.Fatalf("после лимита и лота ожидали 10 шт, got %d", a.Shares)
@@ -550,7 +554,7 @@ func TestCapEntryToRiskAfterLivePrice(t *testing.T) {
 	// риск-лимит движка.
 	eng2 := NewEngine(EngineConfig{MaxShare: 0.01}, &lotBroker{}, broker.NewJournal(""), risk.New(rk), execution.CostModel{}, false)
 	a2 := Action{Ticker: "SBER", IsBuy: true, Shares: 50, Price: 50}
-	capEntryToRisk(eng2, &a2, 100_000)
+	capEntryToRisk(eng2, &a2, 100_000, 1)
 	if a2.Shares != 20 {
 		t.Fatalf("MaxShare=1%% должен ограничить 20 шт, got %d", a2.Shares)
 	}
@@ -578,7 +582,7 @@ func TestRiskSizingCapsSharesOnCheapTickers(t *testing.T) {
 
 	// Кап в capEntryToRisk работает и сам по себе (после live-лифтинга цены).
 	b := Action{Ticker: "MRKZ", IsBuy: true, Shares: 3_000_000, Price: 0.02}
-	capEntryToRisk(eng, &b, 1_000_000)
+	capEntryToRisk(eng, &b, 1_000_000, 1)
 	if b.Shares > maxSharesPerOrder {
 		t.Fatalf("capEntryToRisk: ожидали ≤ %d шт, got %d", maxSharesPerOrder, b.Shares)
 	}
@@ -688,16 +692,11 @@ func TestEODExitCoversRemainderAfterPartialScaleOut(t *testing.T) {
 	}
 }
 
-// TestEODExitIgnoresSwallowedStop — жёсткий рез не считает «уже закрывающимся»
-// действие, которое дедупликация проглотит (LENT 01.10: стоп-лосс из acts каждый
-// цикл съедала рабочая продажа, «покрывающая» позицию, — рез не выставлялся и
-// позиция ушла в ночь с −3.7%).
-func TestEODExitIgnoresSwallowedStop(t *testing.T) {
+// An urgent market stop replaces a nearby limit at submission, so EOD must
+// not schedule a duplicate exit. Ordinary limit exits still need the EOD cut.
+func TestEODExitDoesNotDuplicateMarketStop(t *testing.T) {
 	now := time.Date(2026, 9, 12, 22, 41, 0, 0, risk.MSK) // жёсткий рез
 	pos := map[string]int{"LENT": 40}
-	// Стоп-лосс — рыночный выход; против лимитки В ПРЕДЕЛАХ порога он проглотится
-	// дедупликацией, а сама лимитка исполнится, только если цена придёт к ней, —
-	// поэтому рез обязан закрыть позицию сам.
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.SetIntraday(intraday.New(intraday.DefaultConfig()))
@@ -707,15 +706,13 @@ func TestEODExitIgnoresSwallowedStop(t *testing.T) {
 	eng.mu.Unlock()
 	addWorking(eng, "p1", "LENT", false, 40, 1775)
 	acts := []Action{{Ticker: "LENT", IsBuy: false, Shares: 40, Price: 0, Reason: "стоп-лосс"}}
-	out := eng.eodExit(now, pos, []Quote{{Ticker: "LENT", Price: 1770}}, acts)
-	var eod *Action
-	for i := range out {
-		if out[i].EODExit {
-			eod = &out[i]
-		}
+	out := eng.eodExit(now, pos, nil, acts)
+	if hasEODAction(out) {
+		t.Fatalf("market stop already closes position: %+v", out)
 	}
-	if eod == nil || eod.Shares != 40 {
-		t.Fatalf("рез должен продать LENT 40 шт рыночной (стоп проглотится), got %+v", out)
+	limitActs := []Action{{Ticker: "LENT", Shares: 40, Price: 1770}}
+	if out := eng.eodExit(now, pos, nil, limitActs); !hasEODAction(out) {
+		t.Fatal("ordinary limit close still needs EOD exit")
 	}
 
 	// Стале-лимитка выше рынка — стоп-выход сам снимет её и исполнится: рез не дублируется.

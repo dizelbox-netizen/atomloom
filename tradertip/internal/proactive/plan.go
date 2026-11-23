@@ -14,7 +14,7 @@ import (
 func DayAggs(candles []moex.Candle) map[string]DayAgg {
 	byDay := map[string][]moex.Candle{}
 	for _, c := range candles {
-		d := c.Begin.Format("2006-01-02")
+		d := c.Begin.In(msk).Format("2006-01-02")
 		byDay[d] = append(byDay[d], c)
 	}
 	out := map[string]DayAgg{}
@@ -132,6 +132,7 @@ func PriorityOf(agg DayAgg, dayTurn float64) float64 {
 // всех бумаг (для суженного режима); prevDayPnL — результат прошлого дня
 // портфеля (суженный режим после убытка).
 func BuildDay(cfg Cfg, ticker, date string, prev DayAgg, rank int, prevDayPnL, equity float64) *PlanDay {
+	prev.Nodes = append([]float64(nil), prev.Nodes...)
 	pl := &PlanDay{Date: date, Ticker: ticker, DayAgg: prev}
 	if prev.High <= 0 || prev.Low <= 0 {
 		return nil // нет данных предыдущего дня — бумага вне плана

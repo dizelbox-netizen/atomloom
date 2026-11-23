@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"time"
@@ -19,19 +20,29 @@ func tradesRange(tr *trades.Store) ([]trades.Trade, error) {
 	return tr.All()
 }
 
-func parseRange(r *http.Request) (from, to time.Time) {
-	if v := r.URL.Query().Get("from"); v != "" {
-		if t, err := time.ParseInLocation("2006-01-02", v, risk.MSK); err == nil {
-			from = t
+func parseRange(r *http.Request) (from, to time.Time, err error) {
+	for _, name := range []string{"from", "to"} {
+		values := r.URL.Query()[name]
+		if len(values) > 1 {
+			return from, to, fmt.Errorf("дата %s указана неоднозначно", name)
+		}
+		if len(values) == 0 || values[0] == "" {
+			continue
+		}
+		parsed, parseErr := time.ParseInLocation("2006-01-02", values[0], risk.MSK)
+		if parseErr != nil {
+			return from, to, fmt.Errorf("некорректная дата %s: требуется ГГГГ-ММ-ДД", name)
+		}
+		if name == "from" {
+			from = parsed
+		} else {
+			to = parsed.AddDate(0, 0, 1) // inclusive date, exclusive timestamp
 		}
 	}
-	if v := r.URL.Query().Get("to"); v != "" {
-		if t, err := time.ParseInLocation("2006-01-02", v, risk.MSK); err == nil {
-			// «to» — эксклюзивная верхняя граница: берём следующий день.
-			to = t.AddDate(0, 0, 1)
-		}
+	if !from.IsZero() && !to.IsZero() && !from.Before(to) {
+		return from, to, fmt.Errorf("начало периода позже окончания")
 	}
-	return
+	return from, to, nil
 }
 
 type stockDTO struct {
@@ -56,16 +67,25 @@ type analyticsResp struct {
 	Equity  []trades.EquityPoint `json:"equity"`
 	Groups  []trades.Group       `json:"groups"`
 	Trades  []trades.Trade       `json:"trades"`
-	Deposit float64              `json:"deposit"`
+	// A current account valuation cannot supply a historical starting balance.
+	Deposit          float64 `json:"deposit,omitempty"`
+	Basis            string  `json:"basis"`
+	CapitalAvailable bool    `json:"capitalAvailable"`
+	CapitalIssue     string  `json:"capitalIssue,omitempty"`
 }
 
 func (d *dashboard) apiAnalyticsHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if d.tr == nil {
 		http.Error(w, "хранилище сделок не подключено (запустите с --trade и --data)", http.StatusNotFound)
 		return
 	}
-	from, to := parseRange(r)
+	from, to, rangeErr := parseRange(r)
+	if rangeErr != nil {
+		http.Error(w, rangeErr.Error(), http.StatusBadRequest)
+		return
+	}
 	tr, err := d.tr.Range(from, to)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -88,29 +108,27 @@ func (d *dashboard) apiAnalyticsHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	resp := analyticsResp{
 		Summary: trades.SummaryTrades(tr),
-		Equity:  trades.Equity(tr, d.analyticsDeposit()),
+		Equity:  trades.Equity(tr, 0),
 		Groups:  trades.GroupTrades(tr, group),
 		Trades:  tr,
-		Deposit: d.analyticsDeposit(),
+		Basis:   "closed_trades_realized_pnl", CapitalAvailable: false,
+		CapitalIssue: "historical_equity_unavailable",
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// analyticsDeposit — базовый депозит для кривой equity: из движка, иначе из портфеля.
-func (d *dashboard) analyticsDeposit() float64 {
-	if d.pf != nil {
-		return d.pf.GetDeposit()
-	}
-	return 0
-}
-
 func (d *dashboard) apiAnalyticsTradesHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if d.tr == nil {
 		http.Error(w, "хранилище сделок не подключено", http.StatusNotFound)
 		return
 	}
-	from, to := parseRange(r)
+	from, to, rangeErr := parseRange(r)
+	if rangeErr != nil {
+		http.Error(w, rangeErr.Error(), http.StatusBadRequest)
+		return
+	}
 	tr, err := d.tr.Range(from, to)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

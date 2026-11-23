@@ -68,6 +68,108 @@ def require_bridge_access(request: Request, tool: str) -> None:
     audit(tool, ok=True)
 
 
+def _ip_is_local(ip: str) -> bool:
+    """IP принадлежит собственному интерфейсу машины (LAN-IP в т.ч. —
+    мобильная версия T038 ходит по LAN-адресу ассистента). UDP-connect не
+    шлёт пакетов: у собственного адреса getsockname() вернёт его же."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    fam = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+    try:
+        with socket.socket(fam, socket.SOCK_DGRAM) as s:
+            s.connect((ip, 9))
+            return s.getsockname()[0] == ip
+    except OSError:
+        return False
+
+
+def host_allowed(host_header: str) -> bool:
+    """Host-allowlist против DNS rebinding (P0-находка T503): чужой домен
+    в Host (attacker.com, резолвящийся в 127.0.0.1) отклоняем.
+
+    Разрешены: пустой Host, literal IP — loopback или собственный интерфейс,
+    localhost, локальное имя машины (и его *.local mDNS-форма), а также
+    single-label имена без точки (attacker-домен обязан содержать точку —
+    публичный DNS single-label не разрезолвит; сюда попадает testserver
+    тестового клиента)."""
+    if not host_header:
+        return True
+    host = (urlsplit("//" + host_header).hostname or "").lower()
+    if not host:
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return _ip_is_local(host)
+    except ValueError:
+        pass
+    if host == "localhost":
+        return True
+    local = socket.gethostname().lower()
+    if host == local or host.endswith("." + local):
+        return True
+    if host.endswith(".local") and local.split(".")[0] and \
+            host == local.split(".")[0] + ".local":
+        return True
+    return "." not in host
+
+
+def api_access(request: Request) -> tuple[bool, int, str]:
+    """Контроль доступа ко всему /api/* кроме /api/health (T503): не-loopback
+    клиент без валидного токена → 403, чужой Host → 403. Логика повторяет
+    require_bridge_access (fail-closed), но для всех API-ручек."""
+    if not host_allowed(request.headers.get("host", "")):
+        audit("api", ok=False, status_code=403, error="foreign host header")
+        return False, 403, "доступ только с локального интерфейса (Host allowlist)"
+    # CSRF: браузер присылает Origin на мутирующих запросах; чужой сайт не
+    # должен дёргать локальный API из страницы жертвы (T513, этап 01.5)
+    origin = request.headers.get("origin", "")
+    if origin:
+        try:
+            origin_host = urlsplit(origin).netloc
+        except ValueError:
+            origin_host = "bad"
+        if origin_host and not host_allowed(origin_host):
+            audit("api", ok=False, status_code=403, error="foreign origin")
+            return False, 403, "чужой Origin (CSRF)"
+    client = (request.client.host if request.client else "") or ""
+    if _is_local_client(client):
+        return True, 0, ""
+    expected = bridge_expected_token()
+    supplied = bridge_token(request)
+    if not expected or supplied != expected:
+        audit("api", ok=False, status_code=403, error="api from LAN without token")
+        return False, 403, "API доступен локально или с токеном (ASSISTANT_BRIDGE_TOKEN)"
+    return True, 0, ""
+
+
+def require_owner_decision(request: Request, what: str) -> None:
+    """Решение владельца (approval-этапы, гранты — assistant-007/T742).
+    Агент (атрибуция X-Assistant-Agent) не может одобрить собственный
+    approval: его заголовки — заявление, а не согласие. Не-loopback —
+    только с валидным owner-токеном (страховка поверх api_access).
+    Локальный режим: не-агентный loopback = владелец (web-UI без ?bt=,
+    ADR-0002) — иначе кнопка подтверждения в UI ломалась бы."""
+    if (request.headers.get("x-assistant-agent") or "").strip():
+        audit(what, ok=False, status_code=403,
+              error="agent cannot decide for owner")
+        raise HTTPException(403, "решение владельца не может быть принято агентом")
+    client = (request.client.host if request.client else "") or ""
+    if _is_local_client(client):
+        # loopback не-агент = владелец (web-UI без ?bt=, ADR-0002) — решение
+        # разрешено и попадает в audit-журнал; токен здесь отличить владельца
+        # от агента не может (агент на той же машине).
+        audit(what, ok=True)
+        return
+    expected = bridge_expected_token()
+    if expected and bridge_token(request) != expected:
+        audit(what, ok=False, status_code=403, error="owner token required")
+        raise HTTPException(403, "требуется owner-токен (ASSISTANT_BRIDGE_TOKEN)")
+
+
 def audit(tool: str, *, ok: bool = True, status_code: int | None = None,
           error: str | None = None) -> None:
     row = {

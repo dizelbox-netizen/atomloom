@@ -4,11 +4,12 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -46,11 +47,13 @@ type histPoint struct {
 }
 
 type histSeries struct {
-	Points []histPoint        `json:"points"`
-	Score  float64            `json:"score"`
-	Signal strategy.Signal    `json:"signal"`
-	Comps  map[string]float64 `json:"comps,omitempty"`
-	Strats []float64          `json:"strats,omitempty"`
+	VolumeUnit string             `json:"volumeUnit,omitempty"`
+	DataIssue  string             `json:"dataIssue,omitempty"`
+	Points     []histPoint        `json:"points"`
+	Score      float64            `json:"score"`
+	Signal     strategy.Signal    `json:"signal"`
+	Comps      map[string]float64 `json:"comps,omitempty"`
+	Strats     []float64          `json:"strats,omitempty"`
 	// Trades — отметки сделок (покупка/продажа) ТОЛЬКО за видимый период этого горизонта
 	// (вход/выход в пределах его окна свечей), а не за фиксированные 5 дней. NTrades —
 	// число закрытых сделок в этом окне.
@@ -68,6 +71,7 @@ type histMarker struct {
 
 type histResp struct {
 	Ticker string                `json:"ticker"`
+	Day    string                `json:"day,omitempty"`
 	Ranges map[string]histSeries `json:"ranges"`
 	Best   string                `json:"best"`
 }
@@ -98,6 +102,33 @@ func pageWithSidebar(page string) string {
 	return strings.Replace(page, sidebarMarker, sidebarHTML, 1)
 }
 
+func (d *dashboard) renderPage(page string) string {
+	if d.preview {
+		if main := strings.Index(page, "<main "); main >= 0 {
+			if end := strings.IndexByte(page[main:], '>'); end >= 0 {
+				start := main + end + 1
+				notice := "Предпросмотр на архивных данных. Доступен просмотр."
+				if d.previewPublicHistory {
+					notice = "Ценовые графики обновляются по данным MOEX ISS."
+				}
+				if d.previewPublicHistory && (d.previewPublicMarket || d.previewQuoteFeed != nil) {
+					notice = "Карта и ценовые графики обновляются по данным MOEX ISS."
+				}
+				if d.previewPublicHistory {
+					if d.ai != nil || d.ai2 != nil {
+						notice += " Для расчётов ИИ используется архив."
+					} else {
+						notice += " Для расчётов ИИ нужна копия архива моделей."
+					}
+					notice += " Режим просмотра."
+				}
+				page = page[:start] + `<aside id="previewNotice" class="alert alert-secondary small mt-2" role="status">` + notice + `</aside>` + page[start:]
+			}
+		}
+	}
+	return pageWithSidebar(page)
+}
+
 //go:embed webui/custom.css
 var customCSS string
 
@@ -107,8 +138,26 @@ var assetsFS embed.FS
 // dashboard хранит актуальный снимок анализов по всем бумагам и портфель,
 // раздаёт их через HTTP. Фоновый цикл опрашивает MOEX для всего списка параллельно.
 type dashboard struct {
-	stocks []Stock
-	client CandleSource
+	preview                       bool
+	previewPublicHistory          bool
+	previewPublicMarket           bool
+	previewQuoteFeed              *dashboardQuoteFeed
+	proactiveStartupIssue         string                // frozen rejected source; file edits do not clear the runtime hold
+	researchRoot                  string                // optional repository root for read-only research artifacts
+	researchReportPath            string                // read-only sanitized research export
+	researchArchiveSource         researchArchiveSource // separate, pinned read-only evidence catalogue
+	researchExecutionReviewSource researchArchiveSource // separate review; never replaces experiment status
+	researchLotReviewSource       researchArchiveSource // conditional daily-parameter comparison only
+	researchPriceReviewSource     researchArchiveSource // exact saved price/tick review, separate from status
+
+	submissionInspectionMu sync.Mutex
+	sandboxBookReadMu      sync.Mutex
+	stocks                 []Stock
+	mapPrices              map[string]marketMapPrice // under mu, display observations only
+	marketMap              marketMapFeed
+	sandboxCycleQuotes     chan []Quote // set before launch, one producer and one dashboard consumer
+	m5RangeJournal         *m5RangeJournal
+	client                 CandleSource
 	// histClient — отдельный источник для графика истории (/api/history). НЕ разделяет
 	// rate-limiter с циклом опроса: иначе при опросе всех бумаг каждые --refresh секунд
 	// запрос истории «голодает» в общей очереди и окно графика не заполняется.
@@ -129,21 +178,31 @@ type dashboard struct {
 
 	// ai — ИИ-модуль (Блоки 4/5): рекомендации и страница отчёта /ai-strategy
 	// (nil, если модуль выключен флагом --ai-strategy).
-	ai *aistrat.AIStrategy
+	ai                   *aistrat.AIStrategy
+	aiChartArchive       *aistrat.AIStrategy // verified archived parameters, chart access only
+	aiChartResearch      *aistrat.ResearchChartForecast
+	aiClassifierResearch *aistrat.ResearchClassifier
+	aiChartSchedule      chartScheduleHistory
 
 	// tune — провайдер контура самонастройки (страница /auto-tune; nil —
 	// страница работает в офлайн-режиме над файлами данных). tuneDataDir —
 	// корень data/ (enriched-архив, tune-live.json, журнал); tuneBases —
 	// флаговые дефолты движка (база офлайн-инструментов).
-	tune        *tune.LiveProvider
-	tuneDataDir string
-	optMu       sync.Mutex
-	optJob      *optJob
-	grid        *gridJob     // фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go)
-	check       *checkCfgJob // фоновая проверка текущей конфигурации (tune_checkcfg.go)
-	mine        *mineJob     // фоновый майнинг прибыльных ячеек (tune_mine.go)
-	behJob      *behaviorJob // фоновое исследование поведения бумаг (behavior_web.go)
-	tuneBases   tune.Bases
+	tune            *tune.LiveProvider
+	tuneDataDir     string
+	optMarket       optimizerMarketInputs
+	optArchive      *optimizerArchive
+	optArchiveIssue string
+	optMu           sync.Mutex
+	optJob          *optJob
+	grid            *gridJob     // фоновый грид-перебор «Подобрать сейчас» (tune_grid_web.go)
+	check           *checkCfgJob // фоновая проверка текущей конфигурации (tune_checkcfg.go)
+	mine            *mineJob     // фоновый майнинг прибыльных ячеек (tune_mine.go)
+	behJobMu        sync.Mutex
+	behPaths        *behaviorPaths
+	behStartup      *startupBehaviorConfiguration
+	behJob          *behaviorJob // фоновое исследование поведения бумаг (behavior_web.go)
+	tuneBases       tune.Bases
 
 	// chartCacheMu / chartCache / chartRefreshing — кэш ГОТОВЫХ aiTickerForecast для блока
 	// «Рынок · подготовка заявок» (/api/ai-strategy/forecasts) со stale-while-revalidate:
@@ -179,8 +238,10 @@ type dashboard struct {
 	quotes      []Quote
 	freeCapital float64
 
-	histMu    sync.Mutex
-	histCache map[string]histEntry
+	histMu           sync.Mutex
+	histCache        map[string]histEntry
+	histPending      map[string]chan struct{}
+	brokerChartCache map[string]*brokerChartRead
 
 	// Реальное время: SSE-хаб для "/api/stream" и счётчик реализованного P/L сессии
 	// для "/metrics" (nil/выключено — если дашборд не создавался).
@@ -286,7 +347,10 @@ func (d *dashboard) LoadSnapshot() {
 
 // brokerStatusResp — состояние брокера/автоторговли для панели в UI.
 type brokerStatusResp struct {
-	Mode          string            `json:"mode"` // "local" (бумажный) или "broker" (tinkoff)
+	RetrievedAt   time.Time         `json:"retrievedAt"`
+	ValidUntil    time.Time         `json:"validUntil"`
+	Valuation     string            `json:"valuation"`
+	Mode          string            `json:"mode"` // "disconnected" или "broker" (tinkoff)
 	Name          string            `json:"name"`
 	Account       string            `json:"account,omitempty"`
 	LaunchAccount string            `json:"launchAccount,omitempty"` // --account запущенной программы
@@ -298,55 +362,24 @@ type brokerStatusResp struct {
 }
 
 func (d *dashboard) apiBrokerStatusHandler(w http.ResponseWriter, r *http.Request) {
-	resp := brokerStatusResp{Mode: "local", Name: "paper", LaunchAccount: d.account}
-	if d.br != nil {
-		resp.Mode = "broker"
-		resp.Name = d.br.Name()
-		if accs, err := d.br.Accounts(); err == nil && len(accs) > 0 {
-			resp.Account = accs[0].ID
-		}
-		// «Баланс» показываем как полный депозит счёта: свободные средства +
-		// вложенные в позиции (по цене покупки) + зарезервированные активными
-		// заявками. Не по рыночной стоимости: она волатильна и при недоступной
-		// текущей котировке занижает баланс, хотя сам счёт в плюсе.
-		var ps []broker.Position
-		if p, err := d.br.Positions(); err == nil {
-			ps = p // порядок: сначала позиции — для расчёта вложенных средств
-		} else if resp.Error == "" {
-			resp.Error = err.Error()
-		}
-		if bal, err := d.br.Balance(); err == nil {
-			balance := bal // свободные средства
-			// Вложенные: для лонгов — сумма покупки (кол-во × средняя цена входа),
-			// для шортов — залоговая маржа (стоимость позиции / плечо).
-			for _, p := range ps {
-				switch {
-				case p.Qty > 0:
-					balance += float64(p.Qty) * p.AvgPrice
-				case p.Qty < 0:
-					balance += -float64(p.Qty) * p.AvgPrice / d.engLeverage()
-				}
-			}
-			// Зарезервированные активными покупками и маржой активных шортов.
-			if d.eng != nil {
-				balance += d.eng.Reserved()
-			}
-			resp.Balance = balance
-			// «По рынку» — полная стоимость счёта по текущим котировкам
-			// (свободные + рыночная стоимость позиций). Разница с депозитом —
-			// нереализованная прибыль/убыток портфеля.
-			resp.MarketValue = bal + d.positionMarketValue(ps)
-		} else if resp.Error == "" {
-			resp.Error = err.Error()
-		}
-		if ps != nil {
-			resp.Positions = ps
-		}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
+	if _, ok := d.br.(broker.AccountSnapshotter); !ok {
+		writeAccountUnavailable(w)
+		return
 	}
+	snapshot, err := broker.ReadAccountSnapshotContext(r.Context(), d.br)
+	if err != nil {
+		writeAccountUnavailable(w)
+		return
+	}
+	resp := brokerStatusResp{Mode: "broker", Name: d.br.Name(), LaunchAccount: d.account,
+		Account: snapshot.AccountID, Balance: snapshot.Equity, MarketValue: snapshot.Equity,
+		Positions: snapshot.Positions, RetrievedAt: snapshot.RetrievedAt, Valuation: snapshot.Valuation,
+		ValidUntil: snapshot.RetrievedAt.Add(broker.AccountSnapshotTTL)}
 	if d.jn != nil {
 		resp.Journal = d.jn.Snapshot()
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -360,7 +393,7 @@ func noStore(w http.ResponseWriter) {
 func (d *dashboard) indexHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageWithSidebar(indexHTML)))
+	_, _ = w.Write([]byte(d.renderPage(indexHTML)))
 }
 
 func (d *dashboard) SetTradesStore(s *trades.Store) { d.tr = s }
@@ -374,7 +407,7 @@ func (d *dashboard) SetAllTradesStore(s *trades.Store) { d.allTr = s }
 func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageWithSidebar(analyticsHTML)))
+	_, _ = w.Write([]byte(d.renderPage(analyticsHTML)))
 }
 
 // docsHandler отдаёт встроенную страницу «Документация» (статический технический
@@ -382,13 +415,30 @@ func (d *dashboard) analyticsHandler(w http.ResponseWriter, r *http.Request) {
 func (d *dashboard) docsHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageWithSidebar(docsHTML)))
+	_, _ = w.Write([]byte(d.renderPage(docsHTML)))
 }
 
 func (d *dashboard) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.indexHandler)
+	// An older server must not answer an unregistered API request with the HTML dashboard.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		noStore(w)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "Метод API отсутствует в этой версии панели"})
+	})
 	mux.HandleFunc("/analytics", d.analyticsHandler)
+	mux.HandleFunc("/research", d.researchPageHandler)
+	mux.HandleFunc("/api/research", d.apiResearchHandler)
+	mux.HandleFunc("/api/research/archive", d.apiResearchArchiveHandler)
+	mux.HandleFunc("/api/research/activity", d.apiResearchActivityHandler)
+	mux.HandleFunc("/api/research/quotes", d.apiResearchQuotesHandler)
+	mux.HandleFunc("/api/research/sandbox-book", d.apiResearchSandboxBookHandler)
+	mux.HandleFunc("/api/research/prospective-quality", d.apiResearchProspectiveQualityHandler)
+	mux.HandleFunc("/api/research/m5-range", d.apiResearchM5RangeHandler)
+	mux.HandleFunc("/api/research/ai2-range", d.apiResearchAI2RangeHandler)
+	mux.HandleFunc("/api/research/classifier", d.apiResearchClassifierHandler)
 	mux.HandleFunc("/docs", d.docsHandler)
 	mux.HandleFunc("/ai-strategy", d.aiStrategyPageHandler)
 	mux.HandleFunc("/ai-forecast", d.aiForecastPageHandler)
@@ -404,30 +454,20 @@ func (d *dashboard) handler() http.Handler {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write([]byte(customCSS))
 	})
-	// Собственный JS приложения отдаётся без кэширования: браузер иначе держит старую
-	// копию (embed.FS не даёт Last-Modified для 304), и правки графика не доходят до
-	// пользователя без ручного ?v=-бампа во всех шаблонах (розовая линия /ai-forecast).
-	mux.HandleFunc("/assets/ai_forecast.js", func(w http.ResponseWriter, r *http.Request) {
-		noStore(w)
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		b, err := assetsFS.ReadFile("webui/assets/ai_forecast.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(b)
-	})
-	// JS страницы /auto-tune — тоже без кэша (правки должны доходить без ?v=-бампов).
-	mux.HandleFunc("/assets/auto_tune.js", func(w http.ResponseWriter, r *http.Request) {
-		noStore(w)
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		b, err := assetsFS.ReadFile("webui/assets/auto_tune.js")
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write(b)
-	})
+	// Serve graphs with the scripts from the same release as their HTML.
+	for _, name := range []string{"ai_model_state.js", "ai_forecast.js", "auto_tune.js", "candles.js", "price_history.js", "market_map.js"} {
+		name := name
+		mux.HandleFunc("/assets/"+name, func(w http.ResponseWriter, r *http.Request) {
+			noStore(w)
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			b, err := assetsFS.ReadFile("webui/assets/" + name)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(b)
+		})
+	}
 	mux.HandleFunc("/api/stocks", d.apiStocksHandler)
 	mux.HandleFunc("/api/analytics", d.apiAnalyticsHandler)
 	mux.HandleFunc("/api/analytics/trades", d.apiAnalyticsTradesHandler)
@@ -438,14 +478,22 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/history", d.apiHistoryHandler)
 	mux.HandleFunc("/api/deposit", d.apiPostHandler(d.handleDeposit))
 	mux.HandleFunc("/api/buy", d.apiPostHandler(d.handleBuy))
+	mux.HandleFunc("/api/buy/constraints", d.apiBuyConstraintsHandler)
 	mux.HandleFunc("/api/sell", d.apiPostHandler(d.handleSell))
 	mux.HandleFunc("/api/sell/quick", d.apiPostHandler(d.handleQuickSell))
+	mux.HandleFunc("/api/positions/reduce", d.apiPostHandler(d.handleReducePosition))
+	mux.HandleFunc("/api/accounting/reconcile-quantity", d.apiPostHandler(d.handleReconcileQuantity))
+	mux.HandleFunc("/api/accounting/reconcile-adaptive-attribution", d.apiPostHandler(d.handleReconcileAdaptiveAttribution))
+	mux.HandleFunc("/api/accounting/verify-imported-quantity", d.apiPostHandler(d.handleVerifyImportedQuantity))
 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
 	mux.HandleFunc("/api/risk", d.apiRiskHandler)
 	mux.HandleFunc("/api/adaptive", d.apiAdaptiveHandler)
 	mux.HandleFunc("/api/adaptive/unblock", d.apiAdaptiveUnblockHandler)
 	mux.HandleFunc("/api/market", d.apiMarketHandler)
+	mux.HandleFunc("/api/market-map", d.apiMarketMapHandler)
 	mux.HandleFunc("/api/orders", d.apiOrdersHandler)
+	mux.HandleFunc("/api/reconciliation/day-orders", d.apiSandboxDayOrders)
+	mux.HandleFunc("/api/reconciliation/submissions", d.apiSubmissionInspectionHandler)
 	mux.HandleFunc("/api/orders/confirm", d.apiOrderConfirmHandler)
 	mux.HandleFunc("/api/orders/cancel", d.apiOrderCancelHandler)
 	// API ИИ-агента (web_agent.go): данные для решений + исполнение с атрибуцией.
@@ -483,6 +531,7 @@ func (d *dashboard) handler() http.Handler {
 	// Слоёный оптимизатор (06.10.2026): слои TPE/ГА + walk-forward + профили.
 	mux.HandleFunc("/api/tune/opt", d.apiTuneOptStartHandler)
 	mux.HandleFunc("/api/tune/opt/state", d.apiTuneOptStateHandler)
+	mux.HandleFunc("/api/tune/opt/runs", d.apiTuneOptRunsHandler)
 	mux.HandleFunc("/api/tune/opt/cancel", d.apiTuneOptCancelHandler)
 	mux.HandleFunc("/api/tune/opt/cfg", d.apiTuneOptCfgHandler)
 	mux.HandleFunc("/api/tune/opt/apply", d.apiTuneOptApplyHandler)
@@ -503,6 +552,10 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/behavior/cancel", d.apiBehaviorCancelHandler)
 	mux.HandleFunc("/api/behavior/state", d.apiBehaviorStateHandler)
 	mux.HandleFunc("/api/startup", d.apiStartupHandler)
+	mux.HandleFunc("/api/execution/status", d.apiExecutionStatusHandler)
+	mux.HandleFunc("/api/execution/configuration", d.apiExecutionConfigurationHandler)
+	mux.HandleFunc("/api/execution/profile", d.apiCandidateProfileHandler)
+	mux.HandleFunc("/api/behavior/runtime", d.apiBehaviorRuntimeHandler)
 	mux.HandleFunc("/api/ai-strategy", d.apiAIStrategyHandler)
 	mux.HandleFunc("/api/ai-strategy/forecasts", d.apiAIForecastsHandler)    // пачка прогнозов графика (блок рынка)
 	mux.HandleFunc("/api/ai-strategy/forecast-at", d.apiAIForecastAtHandler) // прогноз на точку времени at (ИИ-прогноз)
@@ -510,37 +563,89 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/short", d.apiShortHandler)
 	mux.HandleFunc("/api/stream", d.apiStreamHandler) // SSE: real-time торговля/рекомендации
 	mux.HandleFunc("/metrics", d.metricsHandler)      // Prometheus: метрики сделок
-	return mux
+	if d.preview {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-TraderTip-Mode", "dashboard-preview")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				noStore(w)
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "В предпросмотре доступен просмотр данных.", http.StatusMethodNotAllowed)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+	}
+	return protectDashboardMutations(mux)
 }
 
-// runWeb запускает HTTP-сервер дашборда до завершения ctx.
-func runWeb(ctx context.Context, d *dashboard) {
-	d.ctx = ctx
-	go d.refreshLoop(ctx)
-	d.startRealtime(ctx) // SSE-поток status/quote/trade
+func runWeb(ctx context.Context, d *dashboard, trade func(context.Context)) error {
+	listener, err := net.Listen("tcp", d.addr)
+	if err != nil {
+		return err
+	}
 
 	fmt.Printf("%sWeb-дашборд запущен%s\n", colorYellow, colorReset)
-	fmt.Printf("Откройте в браузере:   http://%s\n", d.addr)
-	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | опрос каждые %d с\n",
-		len(d.stocks), d.interval, int(d.refresh.Seconds()))
-	fmt.Printf("Портфель: %s\n", d.pf.path)
+	fmt.Printf("Откройте в браузере:   http://%s\n", listener.Addr())
+	if d.preview {
+		fmt.Printf("Панель просмотра · бумаг в списке %d\n", len(d.stocks))
+		if d.previewPublicHistory {
+			fmt.Println("Свечи для графиков загружаются из MOEX ISS.")
+		}
+	} else {
+		fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | опрос каждые %d с\n",
+			len(d.stocks), d.interval, int(d.refresh.Seconds()))
+		fmt.Printf("Портфель: %s\n", d.pf.path)
+	}
+	return serveDashboard(ctx, d, listener, trade)
+}
 
+// Join the trade loop before the caller closes its stores and decision log.
+func serveDashboard(ctx context.Context, d *dashboard, listener net.Listener, trade func(context.Context)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d.ctx = ctx
+	var workers sync.WaitGroup
+	start := func(run func()) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			run()
+		}()
+	}
+	if trade != nil {
+		start(func() { trade(ctx) })
+	}
+	if !d.preview || d.previewPublicMarket {
+		start(func() { d.refreshLoop(ctx) })
+	} else if d.client != nil {
+		start(func() { d.refreshOnce(ctx) })
+	}
+	d.startRealtime(ctx)
 	srv := &http.Server{
-		Addr:              d.addr,
 		Handler:           d.handler(),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	shutdown := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		err := srv.Shutdown(shutdownCtx)
+		if err != nil {
+			_ = srv.Close()
+		}
+		shutdown <- err
 	}()
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	err := srv.Serve(listener)
+	cancel()
+	shutdownErr := <-shutdown
+	workers.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		return shutdownErr
 	}
+	return err
 }
 
 // startupInfo — компактный срез параметров запуска, связанных со слоем исполнения

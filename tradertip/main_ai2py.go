@@ -1,28 +1,25 @@
 package main
 
 // Файл main_ai2py.go — автозапуск python-ансамбля ИИ2 (trading_system/) из основной
-// программы: фоновая горутина ждёт появления CSV от экспорта (runAI2Export), находит
-// или создаёт .venv (зеркало run.sh) и периодически запускает main.py. Питон пишет
+// программы: фоновая горутина обновляет CSV и периодически запускает main.py. Питон пишет
 // predictions.json, движок читает его через AI2 (main_ai2.go) — стратегии
 // «ИИ2-модуль»/«ИИ2-прогноз». Ошибки прогона не фатальны: цикл повторится после паузы.
 
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// ai2PyPollCSV — интервал опроса появления CSV перед первым прогоном питона
-// (экспорт raw→CSV идёт в соседней горутине и на пустом старте запаздывает).
-const ai2PyPollCSV = 30 * time.Second
 
 // ai2RunLockStale — замок прогона старше этого срока считается зависшим и
 // перехватывается даже при «живом» PID (штатный прогон занимает ~1-1.5 ч).
@@ -87,14 +84,11 @@ func parseAI2RunLock(data []byte) (int, time.Time) {
 	return pid, time.Time{}
 }
 
-// runAI2PythonLoop — фоновый автозапуск питон-ансамбля: если predictions.json свежее
-// period, прогон пропускается (не греем CPU после рестарта впустую); иначе запускает
-// main.py и повторяет после паузы period, пока не отменён контекст. Питон-прогон
-// НЕ привязан к жизни движка (переживает рестарт) и защищён замком py-run.lock:
-// новый движок не стартует второй прогон, пока идёт прежний.
-func runAI2PythonLoop(ctx context.Context, pyDir, csvDir, outPath string, period time.Duration, extraArgs string) {
+// Run the exporter before requesting inference. A file-level publication
+// timestamp cannot establish which tickers have a new closed candle.
+func runAI2PythonLoop(ctx context.Context, pyDir, csvDir, supplementalDir, outPath string, period time.Duration, extraArgs string, export func(), rangeCalendar func() ai2RangeCalendar) {
 	if period <= 0 {
-		period = time.Hour
+		period = 5 * time.Minute
 	}
 	// Питону передаём АБСОЛЮТНЫЕ пути: cmd.Dir = pyDir, относительные сломались бы.
 	pyDir, _ = filepath.Abs(pyDir)
@@ -102,42 +96,101 @@ func runAI2PythonLoop(ctx context.Context, pyDir, csvDir, outPath string, period
 	outPath, _ = filepath.Abs(outPath)
 	lockPath := ai2RunLockPath(outPath)
 
-	py, err := ensureAI2Venv(ctx, pyDir)
-	if err != nil {
-		log.Printf("[ai2-py] python-окружение недоступно: %v — автозапуск ИИ2 отключён (вручную: cd %s && ./run.sh)", err, pyDir)
-		return
+	var py string
+	args := append(buildAI2PyArgs(csvDir, outPath, extraArgs), "--follow-closed")
+	if supplementalDir != "" {
+		supplementalDir, _ = filepath.Abs(supplementalDir)
+		args = append(args, "--sandbox-research-dir", supplementalDir, "--sandbox-workers", "6", "--sandbox-reuse-fit")
 	}
-	log.Printf("[ai2-py] автозапуск python-ансамбля включён: %s main.py (повтор каждые %s)", py, period)
-	// Ждём первые CSV от экспорта (на пустом старте данных ещё нет).
-	waitLogged := false
-	for !hasAI2CSV(csvDir) {
+	rangeEnabled := slices.Contains(args, "--sandbox-range")
+	if rangeEnabled && supplementalDir != "" {
+		root := strings.TrimSuffix(outPath, filepath.Ext(outPath)) + ".sandbox.range"
+		update := export
+		first := true
+		settle := func() {
+			count, err := settleAI2RangeArchive(ctx, root, supplementalDir, time.Now())
+			if err != nil && ctx.Err() == nil {
+				log.Printf("[ai2-py] журнал закрытий требует сверки: %v", err)
+			} else if count > 0 {
+				log.Printf("[ai2-py] записана сверка %d опубликованных диапазонов", count)
+			}
+		}
+		export = func() {
+			if first {
+				first = false
+				settle()
+			}
+			update()
+			settle()
+		}
+	}
+	exportDelay := func() time.Duration { return period }
+	if supplementalDir != "" {
+		exportDelay = func() time.Duration { return sandboxAI2ExportDelay(time.Now(), period) }
+	}
+	lastBusyPID := -1
+	runAI2ExportLoop(ctx, exportDelay, 10*time.Second, export, func() bool {
+		if !hasAI2CSV(csvDir) && (supplementalDir == "" || !hasAI2CSV(supplementalDir)) {
+			return true
+		}
+		if py == "" {
+			ready, err := ensureAI2Venv(ctx, pyDir)
+			if err != nil {
+				log.Printf("[ai2-py] python-окружение недоступно: %v", err)
+				return true
+			}
+			py = ready
+			log.Printf("[ai2-py] автозапуск python-ансамбля включён: %s main.py (обновление свечей каждые %s)", py, period)
+		}
+		if ctx.Err() != nil {
+			return true
+		}
+		pid, acquired := ai2TryRunLock(lockPath)
+		if !acquired {
+			if pid != lastBusyPID {
+				lastBusyPID = pid
+				log.Printf("[ai2-py] прогон питона уже идёт (PID %d)", pid)
+			}
+			return false
+		}
+		lastBusyPID = -1
+		var extraEnv []string
+		if rangeEnabled {
+			snapshot := ""
+			if rangeCalendar != nil {
+				if raw, err := json.Marshal(rangeCalendar()); err == nil {
+					snapshot = string(raw)
+				}
+			}
+			extraEnv = []string{"TRADERTIP_AI2_RANGE_CALENDAR=" + snapshot}
+		}
+		go runAI2PythonOnce(py, pyDir, args, lockPath, extraEnv...)
+		return true
+	})
+}
+
+// A false launch result means an earlier process still holds the run lock.
+// Retry the prepared snapshot without another broker sweep.
+func runAI2ExportLoop(ctx context.Context, exportDelay func() time.Duration, busyRetry time.Duration, export func(), launch func() bool) {
+	nextExport := time.After(0)
+	var retry <-chan time.Time
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-nextExport:
+			export()
+			nextExport = time.After(exportDelay())
+		case <-retry:
+			retry = nil
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		if !waitLogged {
-			log.Printf("[ai2-py] жду экспорт CSV (%s)…", csvDir)
-			waitLogged = true
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(ai2PyPollCSV):
-		}
-	}
-	for ctx.Err() == nil {
-		if st, err := os.Stat(outPath); err == nil && time.Since(st.ModTime()) < period {
-			log.Printf("[ai2-py] прогнозы свежие (%s назад) — прогон пропущен",
-				time.Since(st.ModTime()).Round(time.Second))
-		} else if pid, busy := ai2TryRunLock(lockPath); !busy {
-			log.Printf("[ai2-py] прогон питона уже идёт (PID %d, замок %s) — не стартую второй параллельно",
-				pid, filepath.Base(lockPath))
-		} else {
-			go runAI2PythonOnce(py, pyDir, buildAI2PyArgs(csvDir, outPath, extraArgs), lockPath)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(period):
+		if launch() {
+			retry = nil
+		} else if retry == nil {
+			retry = time.After(busyRetry)
 		}
 	}
 }
@@ -169,7 +222,7 @@ func hasAI2CSV(dir string) bool {
 // случае). Отсюда два следствия: вывод питона идёт в ФАЙЛ (сломанная труба убила бы
 // осиротевший питон), а движковый лог строкится хвост-сканером, пока движок жив;
 // замок py-run.lock в начале держит движок, после cmd.Start() — PID питона.
-func runAI2PythonOnce(py, pyDir string, args []string, lockPath string) {
+func runAI2PythonOnce(py, pyDir string, args []string, lockPath string, extraEnv ...string) {
 	t0 := time.Now()
 	logPath := strings.TrimSuffix(lockPath, ".lock") + ".log"
 	var startOff int64
@@ -182,6 +235,8 @@ func runAI2PythonOnce(py, pyDir string, args []string, lockPath string) {
 	}
 	cmd := exec.Command(py, args...)
 	cmd.Dir = pyDir
+	cmd.Env = append(cmd.Environ(), "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "VECLIB_MAXIMUM_THREADS=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
 	ai2DetachChild(cmd)
 	if lf != nil {
 		cmd.Stdout, cmd.Stderr = lf, lf
@@ -201,12 +256,12 @@ func runAI2PythonOnce(py, pyDir string, args []string, lockPath string) {
 		cmd.Process.Pid, filepath.Base(logPath), strings.Join(args, " "))
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	tailAI2RunLog(logPath, startOff, done)
+	err = tailAI2RunLog(logPath, startOff, done)
 	if lf != nil {
 		lf.Close()
 	}
 	ai2ReleaseRunLock(lockPath)
-	if err := <-done; err != nil {
+	if err != nil {
 		log.Printf("[ai2-py] прогон с ошибкой за %s: %v", time.Since(t0).Round(time.Second), err)
 	} else {
 		log.Printf("[ai2-py] прогон готов за %s", time.Since(t0).Round(time.Second))
@@ -216,16 +271,15 @@ func runAI2PythonOnce(py, pyDir string, args []string, lockPath string) {
 // tailAI2RunLog — хвостит файл лога прогона в движковый лог (строки «[ai2-py] …»),
 // пока питон пишет; при завершении движка горутина умрёт вместе с процессом, а
 // питон продолжит писать в файл уже без нас. При завершении прогона — финальный дочит.
-func tailAI2RunLog(path string, off int64, done <-chan error) {
+// Результат Wait потребляется один раз и возвращается владельцу прогона.
+func tailAI2RunLog(path string, off int64, done <-chan error) error {
 	f, err := os.Open(path)
 	if err != nil {
-		<-done
-		return
+		return <-done
 	}
 	defer f.Close()
 	if _, err := f.Seek(off, io.SeekStart); err != nil {
-		<-done
-		return
+		return <-done
 	}
 	r := bufio.NewReader(f)
 	var pend string
@@ -250,9 +304,9 @@ func tailAI2RunLog(path string, off int64, done <-chan error) {
 	defer tick.Stop()
 	for {
 		select {
-		case <-done:
+		case err := <-done:
 			read() // финальный дочит после Wait()
-			return
+			return err
 		case <-tick.C:
 			read()
 		}

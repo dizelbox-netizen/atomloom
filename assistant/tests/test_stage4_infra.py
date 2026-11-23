@@ -112,6 +112,38 @@ def test_artifact_api(tmp_path, monkeypatch):
                       json=dict(type="wat", text="x")).status_code == 400
 
 
+
+def test_artifact_raw_mode_state_gate(tmp_path, monkeypatch):
+    """F003 (ревью T929): raw-режим отдаёт файлы только из state/ —
+    артефакт с абсолютным путём вне state/ содержимое не раскрывает.
+    JSON-режим (без raw) работает как раньше, несуществующий id — 404."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="raw-режим артефактов")
+    # в тестовой фикстуре INBOX не внутри STATE (в проде INBOX = STATE/"inbox"),
+    # поэтому «легальный» файл кладём абсолютным путём внутри state/
+    (config.STATE / "инбокс").mkdir(parents=True, exist_ok=True)
+    inside = config.STATE / "инбокс" / "лог.txt"
+    inside.write_text("строка лога", encoding="utf-8")
+    outside = tmp_path / "секрет.txt"
+    outside.write_text("секретно", encoding="utf-8")
+    with _client() as c:
+        ok = c.post("/api/tasks/%s/artifacts" % t["id"], json=dict(
+            type="log", file=str(inside))).json()
+        ext = c.post("/api/tasks/%s/artifacts" % t["id"], json=dict(
+            type="log", file=str(outside))).json()
+        raw = c.get("/api/tasks/%s/artifacts/%s?raw=1" % (t["id"], ok["id"]))
+        assert raw.status_code == 200
+        assert raw.headers["content-type"].startswith("text/plain")
+        assert raw.text == "строка лога"
+        denied = c.get("/api/tasks/%s/artifacts/%s?raw=1"
+                       % (t["id"], ext["id"]))
+        assert denied.status_code == 403
+        js = c.get("/api/tasks/%s/artifacts/%s" % (t["id"], ext["id"]))
+        assert js.status_code == 200 and js.json()["path"] == str(outside)
+        assert c.get("/api/tasks/%s/artifacts/%s?raw=1"
+                     % (t["id"], "a-99")).status_code == 404
+
+
 # ---------- §30: типизированные события + outbox ----------
 
 def test_event_envelope_and_outbox(tmp_path, monkeypatch):

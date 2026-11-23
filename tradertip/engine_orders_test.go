@@ -89,14 +89,14 @@ func TestEngineProposeCancel(t *testing.T) {
 }
 func TestEngineConfirmUnknownOrder(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	if err := eng.Confirm(context.Background(), "nope"); err == nil {
 		t.Fatalf("подтверждение несуществующей заявки должно вернуть ошибку")
 	}
 }
 func TestEnginePlaceTracksRealOrder(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "сигнал покупки"}
 	eng.place(context.Background(), act, nil)
 	if fb.buys != 1 {
@@ -121,7 +121,7 @@ func TestEnginePlaceTracksRealOrder(t *testing.T) {
 
 func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 	wb := &workingBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, wb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, wb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.place(context.Background(), Action{Ticker: "GAZP", IsBuy: true, Shares: 10, Price: 200, Reason: "x"}, nil)
 	if got := eng.Orders()[0].Status; got != statusWorking {
 		t.Fatalf("лимитная заявка должна быть «в работе», got %q", got)
@@ -137,7 +137,7 @@ func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 
 func TestExpireWorking(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	// Две «висящие» заявки: одна «состарена» на 2 часа, вторая свежая.
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "старая"}, nil)
 	eng.mu.Lock()
@@ -163,7 +163,7 @@ func TestExpireWorking(t *testing.T) {
 
 func TestExpireWorkingBuyCutoff(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil) // свежая покупка
 	saleOrd := &PendingOrder{ID: "sale1", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200,
 		Status: statusWorking, OrderID: "g1", Updated: time.Now()}
@@ -173,6 +173,7 @@ func TestExpireWorkingBuyCutoff(t *testing.T) {
 
 	// 19:00 МСК — после рубежа 18:30: покупка снимается, продажа остаётся.
 	evening := time.Date(2025, 1, 1, 19, 0, 0, 0, mskZone)
+	assureCancelledOrderFixture(t, eng)
 	eng.expireWorking(context.Background(), evening)
 	if hb.cancels != 1 {
 		t.Fatalf("ожидали 1 отмену (покупку после 18:30), получили %d", hb.cancels)
@@ -190,7 +191,7 @@ func TestExpireWorkingBuyCutoff(t *testing.T) {
 
 func TestExpireWorkingShortOpenCutoff(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil) // свежая покупка
 	shortOpen := &PendingOrder{ID: "s1", Ticker: "GAZP", IsBuy: false, Short: true, Shares: 5, Price: 200,
 		Status: statusWorking, OrderID: "g1", Updated: time.Now()} // открытие шорта, без лонга
@@ -202,6 +203,7 @@ func TestExpireWorkingShortOpenCutoff(t *testing.T) {
 
 	// 19:00 МСК — после рубежа 18:30: снимаются покупка и шорт-вход, защитный выход остаётся.
 	evening := time.Date(2025, 1, 1, 19, 0, 0, 0, mskZone)
+	assureCancelledOrderFixture(t, eng)
 	eng.expireWorking(context.Background(), evening)
 	if hb.cancels != 2 {
 		t.Fatalf("ожидали 2 отмены (покупка + шорт-вход после 18:30), получили %d", hb.cancels)
@@ -217,10 +219,11 @@ func TestExpireWorkingShortOpenCutoff(t *testing.T) {
 
 func TestCancelAllWorking(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "x"}, nil) // в работе
 	eng.propose(Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "y"})                           // предложена
 
+	assureCancelledOrderFixture(t, eng)
 	n, err := eng.CancelAllWorking()
 	if err != nil {
 		t.Fatalf("CancelAllWorking: %v", err)
@@ -242,7 +245,7 @@ func TestCancelAllWorking(t *testing.T) {
 
 func TestCancelTicker(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	// По SBER: одна «в работе», одна «предложена», одна уже исполнена (её не трогаем).
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "в работе"}, nil)
 	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 3, Price: 100, Reason: "предложена"})
@@ -254,6 +257,7 @@ func TestCancelTicker(t *testing.T) {
 		Status: statusWorking, OrderID: "g1", Updated: time.Now()})
 	eng.mu.Unlock()
 
+	assureCancelledOrderFixture(t, eng)
 	n, err := eng.CancelTicker("SBER")
 	if err != nil {
 		t.Fatalf("CancelTicker: %v", err)
@@ -284,7 +288,7 @@ func TestCancelTicker(t *testing.T) {
 
 func TestCancelAllWorkingKeepsFilled(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	// Покупка через fakeBroker исполняется сразу → «исполнена».
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "x"}, nil)
 	eng.propose(Action{Ticker: "GAZP", IsBuy: true, Shares: 5, Price: 200, Reason: "y"})
@@ -304,7 +308,7 @@ func TestCancelAllWorkingKeepsFilled(t *testing.T) {
 func TestSyncWorking(t *testing.T) {
 	fb := &fakeBroker{working: []broker.Order{
 		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Status: broker.StatusWorking},
-		{ID: "w2", Ticker: "GAZP", IsBuy: false, Shares: 5, Price: 200, Status: broker.StatusPartial},
+		{ID: "w2", Ticker: "GAZP", IsBuy: false, Shares: 5, FilledShares: 1, FilledPrice: 200, Price: 200, Status: broker.StatusPartial},
 	}}
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	if err := eng.SyncWorking(context.Background()); err != nil {
@@ -349,7 +353,7 @@ func TestSyncWorkingPartialLongSaleIsNotShort(t *testing.T) {
 		positions: []broker.Position{{Ticker: "SBER", Qty: 5, AvgPrice: 100}},
 		working: []broker.Order{{
 			ID: "partial-exit", Ticker: "SBER", IsBuy: false,
-			Shares: 10, FilledShares: 5, Price: 100, Status: broker.StatusPartial,
+			Shares: 10, FilledShares: 5, FilledPrice: 100, Price: 100, Status: broker.StatusPartial,
 		}},
 	}
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
@@ -394,6 +398,7 @@ func TestDedupeBuyReplaceBetter(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	addWorking(eng, "p1", "SBER", true, 10, 100)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, 0)
 	if skip {
 		t.Fatal("более выгодная покупка должна заменить старую, а не пропускаться")
@@ -489,6 +494,7 @@ func TestDedupeSellReplacesStaleHighSell(t *testing.T) {
 	eng.applyFill("AKRN", true, 4, 17420, 0, "вход", "", nil, time.Now(), false)
 	addWorking(eng, "p1", "AKRN", false, 4, 17733.56)                    // висящая продажа +1.8%
 	act := Action{Ticker: "AKRN", IsBuy: false, Shares: 4, Price: 17110} // стоп −1.8%
+	assureCancelledOrderFixture(t, eng)
 	skip, note := eng.dedupeWorking(&act, 4)
 	if skip {
 		t.Fatalf("стоп-выход не должен глотаться продажей выше рынка, note=%q", note)
@@ -532,52 +538,24 @@ func TestDedupeSellReplacesStaleHighSell(t *testing.T) {
 	}
 }
 
-// TestDedupeMarketStopReplacesStaleHighSell — рыночный стоп-выход (Price 0) не должен
-// глотаться висящей продажей выше рынка (LENT 01.10: защитная заявка +1.8%, потерявшая
-// после рестарта признак Protect, каждый цикл съедала стоп-лосс при −3.7%: проверка
-// стале-правила требовала a.Price > 0 и пропускалась для рыночных выходов).
-// Рыночный выход сравнивается с последней валидной ценой бумаги; при неизвестной цене
-// сохраняется прежнее поведение (продажа считается покрывающей).
+// Market exits bypass price-proximity deduplication. Cancellation and submission
+// are verified together in engine_urgent_exit_test.go under the order lock.
 func TestDedupeMarketStopReplacesStaleHighSell(t *testing.T) {
-	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng.applyFill("LENT", true, 40, 1839, 0, "вход", "", nil, time.Now(), false)
-	addWorking(eng, "p1", "LENT", false, 40, 1873) // висящая защита +1.8% выше рынка
-	eng.mu.Lock()
-	eng.prevPrice["LENT"] = 1770
-	eng.mu.Unlock()
-
-	// Рыночный стоп-выход против лимитки на 5.8% выше рынка — лимитку снимаем, выходим.
-	act := Action{Ticker: "LENT", IsBuy: false, Shares: 40, Price: 0}
-	if skip, note := eng.dedupeWorking(&act, 40); skip {
-		t.Fatalf("рыночный стоп не должен глотаться лимиткой выше рынка, note=%q", note)
-	}
-	if fb.cancels != 1 {
-		t.Fatalf("висящая заявка выше рынка должна быть отменена, cancels=%d", fb.cancels)
-	}
-
-	// Лимитка в пределах порога (0.3% над последней ценой) продолжает покрывать позицию.
-	fb2 := &fakeBroker{}
-	eng2 := NewEngine(EngineConfig{}, fb2, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng2.applyFill("LENT", true, 40, 1839, 0, "вход", "", nil, time.Now(), false)
-	addWorking(eng2, "p2", "LENT", false, 40, 1775)
-	eng2.mu.Lock()
-	eng2.prevPrice["LENT"] = 1770
-	eng2.mu.Unlock()
-	if skip, _ := eng2.dedupeWorking(&Action{Ticker: "LENT", IsBuy: false, Shares: 40}, 40); !skip {
-		t.Fatal("лимитка в пределах порога считается покрывающей — замены не нужно")
-	}
-	if fb2.cancels != 0 {
-		t.Fatalf("в пределах порога отмен быть не должно, cancels=%d", fb2.cancels)
-	}
-
-	// Без известной цены рынка проверять нечего — прежнее поведение (покрывает).
-	fb3 := &fakeBroker{}
-	eng3 := NewEngine(EngineConfig{}, fb3, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	eng3.applyFill("LENT", true, 40, 1839, 0, "вход", "", nil, time.Now(), false)
-	addWorking(eng3, "p3", "LENT", false, 40, 1873)
-	if skip, _ := eng3.dedupeWorking(&Action{Ticker: "LENT", IsBuy: false, Shares: 40}, 40); !skip {
-		t.Fatal("без последней валидной цены рыночный выход глотается — прежнее поведение")
+	for _, price := range []float64{1775, 1873} {
+		for _, last := range []float64{0, 1770} {
+			fb := &fakeBroker{}
+			eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+			eng.ledger["LENT"] = &ledgerPos{qty: 40, opened: 40, avg: 1839}
+			eng.prevPrice["LENT"] = last
+			addWorking(eng, "old", "LENT", false, 40, price)
+			act := Action{Ticker: "LENT", Shares: 40}
+			if skip, note := eng.dedupeWorking(&act, 40); skip {
+				t.Fatalf("market stop swallowed: %s", note)
+			}
+			if fb.cancels != 0 {
+				t.Fatal("cancellation must be serialized with submission")
+			}
+		}
 	}
 }
 
@@ -594,6 +572,7 @@ func TestDedupeBuyPartialReplaceUsesRemaining(t *testing.T) {
 	})
 	eng.mu.Unlock()
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, 5)
 	if skip {
 		t.Fatal("более выгодная замена остатка должна создаваться")
@@ -710,6 +689,7 @@ func TestDedupeSellReplaceBetter(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	addWorking(eng, "p1", "SBER", false, 4, 100) // старая ниже (хуже) — 100 < 102
 	act := Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 102}
+	assureCancelledOrderFixture(t, eng)
 	if skip, _ := eng.dedupeWorking(&act, 10); skip {
 		t.Fatal("более выгодная продажа должна заменять старую")
 	}
@@ -758,7 +738,8 @@ func TestManualOrderPlacesViaBroker(t *testing.T) {
 		t.Fatalf("статус заявки = %q, ожидалось %q", orders[0].Status, statusFilled)
 	}
 
-	// Продажа рыночной заявкой (price=0).
+	// Продажа рыночной заявкой (price=0) с известной текущей ценой.
+	eng.prevPrice["SBER"] = 100
 	if err := eng.ManualOrder(context.Background(), false, "SBER", 5, 0, "тест"); err != nil {
 		t.Fatalf("ManualOrder (продажа): %v", err)
 	}
@@ -834,12 +815,12 @@ func TestLivePriceLiftFill(t *testing.T) {
 }
 
 // TestErrStreakHaltsAfterMaxAndResets — после MaxOrderErrors подряд идущих ошибок
-// заявок пауза входов включается, а успешная заявка её снимает.
+// заявок пауза входов включается и не обходится прямым вызовом place.
 
 func TestErrStreakHaltsAfterMaxAndResets(t *testing.T) {
 	// 2 ошибки подряд → пауза (порог = 2).
-	fb := &fakeBroker{buyErr: errors.New("брокер недоступен")}
-	eng := NewEngine(EngineConfig{MaxOrderErrors: 2}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	fb := &fakeBroker{buyErr: errors.New("брокер недоступен"), reportedCommission: new(float64)}
+	eng := newExecutionTestEngine(EngineConfig{MaxOrderErrors: 2, OrderErrorCooldown: time.Minute}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100, Reason: "тест"}
 	if err := eng.place(context.Background(), act, nil); err == nil {
 		t.Fatal("первая заявка должна упасть")
@@ -857,8 +838,16 @@ func TestErrStreakHaltsAfterMaxAndResets(t *testing.T) {
 	if h, _ := eng.ErrHalted("LKOH"); h {
 		t.Fatal("ошибки по SBER не должны паузить входы по LKOH")
 	}
-	// Успешная заявка (снимаем buyErr) → сброс, пауза снята.
+	// Восстановление брокера само по себе не разрешает обход паузы.
 	fb.buyErr = nil
+	before := fb.buys
+	if err := eng.place(context.Background(), act, nil); err == nil || fb.buys != before {
+		t.Fatal("direct place bypassed error halt")
+	}
+	// Повторный вход возможен после настроенного cooldown, без ожидания в тесте.
+	eng.mu.Lock()
+	eng.errHaltAtBy["SBER"] = time.Now().Add(-2 * time.Minute)
+	eng.mu.Unlock()
 	if err := eng.place(context.Background(), act, nil); err != nil {
 		t.Fatalf("успешная заявка не должна упасть: %v", err)
 	}
@@ -885,7 +874,7 @@ type partialThenFullBroker struct {
 
 func (b *partialThenFullBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
 	return &broker.Order{ID: "partial-full", Ticker: t, IsBuy: true,
-		Shares: s / 2, FilledShares: s / 2, Price: p, Status: broker.StatusPartial}, nil
+		Shares: s, FilledShares: s / 2, Price: p, Status: broker.StatusPartial}, nil
 }
 
 func (b *partialThenFullBroker) OrderState(string) (*broker.OrderState, error) {
@@ -909,7 +898,7 @@ func (b *shortWorkingBroker) OrderState(string) (*broker.OrderState, error) {
 // TestRefreshWorkingSetsCooldownForShortEntry проверяет, что отложенный филл
 // шорт-входа попадает в cooldown так же, как немедленный филл.
 func TestRefreshWorkingSetsCooldownForShortEntry(t *testing.T) {
-	eng := NewEngine(EngineConfig{}, &shortWorkingBroker{}, broker.NewJournal(""),
+	eng := newExecutionTestEngine(EngineConfig{Short: true}, &shortWorkingBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	if err := eng.place(context.Background(),
 		Action{Ticker: "SBER", Short: true, Shares: 5, Price: 100, Reason: "шорт"}, nil); err != nil {
@@ -931,7 +920,7 @@ type canceledPartialBroker struct {
 
 func (b *canceledPartialBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
 	return &broker.Order{ID: "partial-cancel", Ticker: t, IsBuy: true,
-		Shares: s / 2, FilledShares: s / 2, Price: p, Status: broker.StatusPartial}, nil
+		Shares: s, FilledShares: s / 2, Price: p, Status: broker.StatusPartial}, nil
 }
 
 func (b *canceledPartialBroker) OrderState(string) (*broker.OrderState, error) {
@@ -941,7 +930,7 @@ func (b *canceledPartialBroker) OrderState(string) (*broker.OrderState, error) {
 // TestRefreshWorkingHandlesCanceledPartialFill проверяет, что после отмены заявки
 // уже исполненная часть учитывается, а заявка не остается «в работе».
 func TestRefreshWorkingHandlesCanceledPartialFill(t *testing.T) {
-	eng := NewEngine(EngineConfig{}, &canceledPartialBroker{}, broker.NewJournal(""),
+	eng := newExecutionTestEngine(EngineConfig{}, &canceledPartialBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	if err := eng.place(context.Background(),
 		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
@@ -969,7 +958,7 @@ func (b *canceledInitialPartialBroker) Buy(t string, s int, p float64) (*broker.
 }
 
 func TestPlaceAppliesFillBeforeCancellation(t *testing.T) {
-	eng := NewEngine(EngineConfig{}, &canceledInitialPartialBroker{}, broker.NewJournal(""),
+	eng := newExecutionTestEngine(EngineConfig{}, &canceledInitialPartialBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	if err := eng.place(context.Background(),
 		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
@@ -998,7 +987,7 @@ func (b *protectRaceBroker) OrderState(string) (*broker.OrderState, error) {
 
 func TestPlaceSkipsExitClosedByProtect(t *testing.T) {
 	br := &protectRaceBroker{}
-	eng := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.01}, br, broker.NewJournal(""),
+	eng := newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.01}, br, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100, entryTime: time.Now()}
 	eng.pending = append(eng.pending, &PendingOrder{
@@ -1022,7 +1011,7 @@ func TestPlaceSkipsExitClosedByProtect(t *testing.T) {
 // заявка резервирует только еще не исполненный остаток.
 func TestReservedUsesRemainingPartialShares(t *testing.T) {
 	fb := &fakeBroker{working: []broker.Order{
-		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 20, FilledShares: 10,
+		{ID: "w1", Ticker: "SBER", IsBuy: true, Shares: 20, FilledShares: 10, FilledPrice: 100,
 			Price: 100, Status: broker.StatusWorking},
 	}}
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
@@ -1037,7 +1026,7 @@ func TestReservedUsesRemainingPartialShares(t *testing.T) {
 // TestRefreshWorkingAppliesOnlyRemainingPartialFill защищает от двойного учета
 // частичного исполнения: 5 шт применяются сразу, затем только недостающие 5 шт.
 func TestRefreshWorkingAppliesOnlyRemainingPartialFill(t *testing.T) {
-	eng := NewEngine(EngineConfig{}, &partialThenFullBroker{}, broker.NewJournal(""),
+	eng := newExecutionTestEngine(EngineConfig{}, &partialThenFullBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	if err := eng.place(context.Background(),
 		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
@@ -1060,11 +1049,11 @@ func TestRefreshWorkingAppliesOnlyRemainingPartialFill(t *testing.T) {
 // в paper-брокере исполняется по последней расчетной цене, а не падает из-за price<=0.
 func TestPaperMarketExitUsesLastPrice(t *testing.T) {
 	pf := newTestPortfolio(t)
-	if err := pf.Buy("SBER", 5, 100); err != nil {
+	pb := &paperBroker{pf: pf}
+	eng := newExecutionTestEngine(EngineConfig{}, pb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	if err := eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 5, Price: 100}, nil); err != nil {
 		t.Fatal(err)
 	}
-	pb := &paperBroker{pf: pf}
-	eng := NewEngine(EngineConfig{}, pb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.mu.Lock()
 	eng.prevPrice["SBER"] = 110
 	eng.mu.Unlock()
@@ -1084,7 +1073,7 @@ func TestPaperMarketExitUsesLastPrice(t *testing.T) {
 
 func TestErrStreakDisabledWhenZero(t *testing.T) {
 	fb := &fakeBroker{buyErr: errors.New("сбой")}
-	eng := NewEngine(EngineConfig{MaxOrderErrors: 0}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{MaxOrderErrors: 0}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 1, Price: 100, Reason: "тест"}
 	for i := 0; i < 5; i++ {
 		_ = eng.place(context.Background(), act, nil)
@@ -1102,7 +1091,7 @@ type partialBuyBroker struct{ fakeBroker }
 
 func (b *partialBuyBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
 	b.buys++
-	return &broker.Order{ID: "partial", Ticker: t, IsBuy: true, Shares: s / 2, Price: p,
+	return &broker.Order{ID: "partial", Ticker: t, IsBuy: true, Shares: s, FilledShares: s / 2, Price: p,
 		Status: broker.StatusPartial}, nil
 }
 
@@ -1115,7 +1104,7 @@ func TestPlaceScalesCommissionToPartialFill(t *testing.T) {
 		t.Fatalf("trades.NewStore: %v", err)
 	}
 	fb := &partialBuyBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil,
+	eng := newExecutionTestEngine(EngineConfig{}, fb, broker.NewJournal(""), nil,
 		execution.CostModel{CommissionPct: 0.0005}, false)
 	eng.SetTrades(sts)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil)
@@ -1143,6 +1132,7 @@ func TestDedupeShortCoverReplaceUsesFullPosition(t *testing.T) {
 	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 102, entryTime: time.Now()}
 	addWorking(eng, "p1", "SBER", true, 4, 103)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 101}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, -10)
 	if skip {
 		t.Fatal("покрытие шорта должно заменять старую заявку")
@@ -1167,6 +1157,7 @@ func TestDedupeShortCoverPartialReplaceUsesRemaining(t *testing.T) {
 	})
 	eng.mu.Unlock()
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 101}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, -10)
 	if skip {
 		t.Fatal("остаток покрытия должен заменяться")
@@ -1221,6 +1212,7 @@ func TestDedupeShortTopUpReplaceKeepsNewSize(t *testing.T) {
 	})
 	eng.mu.Unlock()
 	act := Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 102}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, -10)
 	if skip {
 		t.Fatal("более выгодная продажа должна заменять старую")
@@ -1234,7 +1226,7 @@ func TestDedupeShortTopUpReplaceKeepsNewSize(t *testing.T) {
 // дневной circuit breaker, а выход из позиции продолжает работать.
 func TestManualEntryRespectsRiskHalt(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.rk.Update(100_000, time.Now())
 	eng.rk.Update(96_000, time.Now())
 	if err := eng.ManualOrder(context.Background(), true, "SBER", 1, 100, "ручной вход"); err == nil {
@@ -1322,6 +1314,7 @@ func TestDedupeBuyReplaceKeepsDesiredSize(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	addWorking(eng, "p1", "SBER", true, 4, 100)
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, 0)
 	if skip {
 		t.Fatal("выгодная покупка должна заменять старую заявку")
@@ -1345,6 +1338,7 @@ func TestDedupeBuyPartialReplaceUsesDesiredMinusFill(t *testing.T) {
 	})
 	eng.mu.Unlock()
 	act := Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 99.5}
+	assureCancelledOrderFixture(t, eng)
 	skip, _ := eng.dedupeWorking(&act, 2)
 	if skip {
 		t.Fatal("остаток желаемого объема должен заменяться")
@@ -1360,9 +1354,14 @@ func TestConfirmStaleShortCoverRejectsIfClosed(t *testing.T) {
 	fb := &fakeBroker{}
 	rk := risk.New(risk.Config{TradeOnGap: true})
 	eng := NewEngine(EngineConfig{Manual: true}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
+	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 100}
 	eng.propose(Action{Ticker: "SBER", IsBuy: true, Cover: true, Shares: 10,
 		Price: 100, Reason: "закрытие шорта"})
 	po := eng.PendingOrders()[0]
+	delete(eng.ledger, "SBER") // broker position closed while the old confirmation was open
+	if len(eng.PendingOrders()) != 0 {
+		t.Fatal("closed-position proposal still advertised as actionable")
+	}
 	if err := eng.Confirm(context.Background(), po.ID); err == nil {
 		t.Fatal("покрытие закрытого шорта должно отклоняться")
 	}
@@ -1380,6 +1379,7 @@ func TestProposeUpdatesCoverSemantics(t *testing.T) {
 	eng := NewEngine(EngineConfig{Manual: true}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.propose(Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"})
+	eng.ledger["SBER"] = &ledgerPos{qty: -10, opened: 10, avg: 100} // a cover requires an inherited short position
 	eng.propose(Action{Ticker: "SBER", IsBuy: true, Cover: true, Shares: 10, Price: 101,
 		Reason: "закрытие шорта", Strategy: "выход"})
 
@@ -1436,11 +1436,12 @@ func TestRefreshFinalFillSetsCooldownForLateEntry(t *testing.T) {
 // старая защитная продажа снимается и не может закрыть новую позицию.
 func TestPlaceCancelsStaleProtectBeforeBuy(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.pending = append(eng.pending, &PendingOrder{
 		ID: "stale", Ticker: "SBER", IsBuy: false, Shares: 10, Price: 101,
 		Status: statusWorking, OrderID: "stale-ord", Protect: true,
 	})
+	assureCancelledOrderFixture(t, eng)
 	if err := eng.place(context.Background(),
 		Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil); err != nil {
 		t.Fatal(err)
@@ -1456,7 +1457,7 @@ func TestPlaceCancelsStaleProtectBeforeBuy(t *testing.T) {
 // отклонения включается backoff (protectErr), чтобы не долбить брокера защитой каждые 30с.
 func TestProtectRejectReusesErrorOrder(t *testing.T) {
 	fb := &fakeBroker{sellErr: errors.New("rpc error: 30034 недостаточно средств")}
-	eng := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.mu.Lock()
 	eng.ledger["RTKMP"] = &ledgerPos{qty: 670, avg: 41.55}
 	eng.mu.Unlock()
@@ -1492,63 +1493,22 @@ func TestProtectRejectReusesErrorOrder(t *testing.T) {
 	}
 }
 
-// TestSaneFillPrice защищает учёт P/L от битой цены исполнения (половинной от лимита):
-// брокер вернул PHOR 5043 → 2521.5, уводя P/L в фантомные −50% при плоском ходе цены.
-func TestSaneFillPrice(t *testing.T) {
-	// Нормальные филлы не трогаем.
-	for _, c := range []struct{ fill, lim float64 }{
-		{5037.957, 5043}, // лёгкое проскальзывание
-		{5043, 5043},     // ровно по лимиту
-		{2521.0, 2521},   // котировочная цена сама по себе
-	} {
-		if got := saneFillPrice(c.fill, c.lim, "PHOR"); got != c.fill {
-			t.Errorf("saneFillPrice(%.4f, %.4f)=%.4f, ждём %.4f", c.fill, c.lim, got, c.fill)
-		}
-	}
-	// Битый филл (половина лимита) → берём лимитную цену.
-	if got := saneFillPrice(2521.5, 5043, "PHOR"); got != 5043 {
-		t.Errorf("билитый филл должен заменяться лимитом, got %.4f", got)
-	}
-	// Филл ровно (или чуть выше) половины лимита — LKOH 23.09: лимит 5429.46 → филл
-	// 2715.75, где 2715.75·2=5431.5 > 5429.46. Со строгим сравнением эта цена
-	// ускользала от проверки (провал коридора), с запасом (eps 1.02) ловится.
-	if got := saneFillPrice(2715.75, 5429.46, "LKOH"); got != 5429.46 {
-		t.Errorf("филл почти-половины лимита должен заменяться лимитом, got %.4f", got)
-	}
-	// Филл чуть-чуть ниже половины — тоже ловится.
-	if got := saneFillPrice(2700, 5429.46, "LKOH"); got != 5429.46 {
-		t.Errorf("филл ниже половины лимита должен заменяться лимитом, got %.4f", got)
-	}
-	// Без лимита (рыночная заявка) — не трогаем.
-	if got := saneFillPrice(2521.5, 0, "PHOR"); got != 2521.5 {
-		t.Errorf("при отсутствии лимита защиту не применяем, got %.4f", got)
-	}
-	// Нулевой филл — не трогаем.
-	if got := saneFillPrice(0, 5043, "PHOR"); got != 0 {
-		t.Errorf("нулевой филл не трогаем, got %.4f", got)
-	}
-}
-
-// halvedFillBroker — брокер, возвращающий филл по ПОЛОВИНЕ лимитной цены (типичный
-// сбой, когда ExecutedOrderPrice штампуется неверно): проверяем, что мгновенно
-// исполненная заявка в place() чинит такой филл лимитной ценой (а не тащит битый
-// филл в леджер/сделку — регрессия на логе «SANITY TATN 22.557 vs 631.60»).
+// A surprising broker execution must retain its price in the actual order path.
 type halvedFillBroker struct{ fakeBroker }
 
 func (h *halvedFillBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
-	return &broker.Order{ID: "b-half", Ticker: t, IsBuy: true, Shares: s, Price: p * 0.5, Status: broker.StatusFilled}, nil
+	return &broker.Order{ID: "b-half", Ticker: t, IsBuy: true, Shares: s, FilledShares: s, Price: p * 0.5, Status: broker.StatusFilled}, nil
 }
 
 func (h *halvedFillBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
-	return &broker.Order{ID: "s-half", Ticker: t, Shares: s, Price: p * 0.5, Status: broker.StatusFilled}, nil
+	return &broker.Order{ID: "s-half", Ticker: t, Shares: s, FilledShares: s, Price: p * 0.5, Status: broker.StatusFilled}, nil
 }
 
-// TestPlaceSanitizesBadFillPrice — мгновенно исполненная лимитная покупка с битой
-// ценой филла (половина лимита) должна заноситься в леджер по ЛИМИТНОЙ цене, а не по
-// битому филлу. Как и в refreshFinalFill, saneFillPrice применяется и на размещении.
-func TestPlaceSanitizesBadFillPrice(t *testing.T) {
+// The actual order path preserves the broker price even when it differs sharply
+// from the submitted limit. Reconciliation must not manufacture a replacement.
+func TestPlacePreservesBrokerFillPrice(t *testing.T) {
 	hb := &halvedFillBroker{}
-	eng := NewEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	limit := 100.0
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: limit, Reason: "сигнал покупки"}, nil)
 
@@ -1558,8 +1518,8 @@ func TestPlaceSanitizesBadFillPrice(t *testing.T) {
 	if lp == nil {
 		t.Fatal("после исполнения покупки в леджере должна быть позиция")
 	}
-	if math.Abs(lp.avg-limit) > 0.5 {
-		t.Fatalf("avg = %.2f, ожидали лимит %.2f (битый филл должен заменяться лимитной ценой)", lp.avg, limit)
+	if math.Abs(lp.avg-limit*0.5) > 0.5 {
+		t.Fatalf("avg = %.2f, expected actual broker price %.2f", lp.avg, limit/2)
 	}
 }
 

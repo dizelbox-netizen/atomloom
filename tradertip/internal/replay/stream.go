@@ -1,8 +1,8 @@
 // Пакет replay — запись и чтение «потока решений» движка: снимок котировок,
 // состояния движка и принятых решений на каждый цикл торговли. Это сырьё для
-// честной эмуляции: реплей восстанавливает входы decide() из записи и позволяет
-// прогонять альтернативные конфигурации по реальной истории, а валидатор
-// детерминизма доказывает, что эмуляция совпадает с живой торговлей.
+// диагностики. Legacy-формат НЕ содержит всех входов decide(), эффективной
+// конфигурации и ответов автонастройки; совпадение действий не сертифицирует
+// эмуляцию, реальные исполнения или прибыльность.
 //
 // Файлы: data/<аккаунт>/quotes/ГГГГ/ММ/ДД.jsonl.gz — gzip-сжатый JSONL,
 // одна строка = один цикл (CycleSnap). Запись append-only, ротация по дню.
@@ -13,10 +13,13 @@ package replay
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,8 +28,8 @@ import (
 	"time"
 )
 
-// TickSnap — снимок одной бумаги на цикл: все поля Quote, которые читает
-// decide(), плюс состояние позиции и итоговое решение.
+// TickSnap — legacy-подмножество Quote и состояния. Не все входы decide()
+// сохранены; состояние scaled/peak/gates записано уже после решения.
 type TickSnap struct {
 	Ticker      string             `json:"tk"`
 	Price       float64            `json:"p"`
@@ -43,6 +46,7 @@ type TickSnap struct {
 	Regime      string             `json:"reg,omitempty"`
 	Volatility  float64            `json:"vol,omitempty"`
 	RVOL        float64            `json:"rvol,omitempty"`
+	RVOLIssue   string             `json:"rvolIssue,omitempty"`
 	TurnoverPM  float64            `json:"tov,omitempty"`
 	DayTurnover float64            `json:"dtov,omitempty"`
 	Vwap        float64            `json:"vwap,omitempty"`
@@ -164,12 +168,21 @@ func (w *Writer) Close() error {
 	return nil
 }
 
-// ReadDay читает все снимки дня из файла data/<dir>/ГГГГ/ММ/ДД.jsonl.gz.
+// ReadDay returns a complete validated day or no records and an error. A damaged
+// suffix must never turn a partial prefix into apparently successful evidence.
 func ReadDay(root, day string) ([]CycleSnap, error) {
-	parts := strings.SplitN(day, "-", 3)
-	if len(parts) != 3 {
+	return ReadDayContext(context.Background(), root, day)
+}
+
+func ReadDayContext(ctx context.Context, root, day string) ([]CycleSnap, error) {
+	parsed, err := time.Parse("2006-01-02", day)
+	if err != nil || parsed.Format("2006-01-02") != day {
 		return nil, fmt.Errorf("день должен быть в формате ГГГГ-ММ-ДД")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	parts := strings.Split(day, "-")
 	path := filepath.Join(root, parts[0], parts[1], day+".jsonl.gz")
 	f, err := os.Open(path)
 	if err != nil {
@@ -181,17 +194,113 @@ func ReadDay(root, day string) ([]CycleSnap, error) {
 		return nil, err
 	}
 	defer gz.Close()
-	var out []CycleSnap
-	sc := bufio.NewScanner(gz)
-	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-	for sc.Scan() {
-		var c CycleSnap
-		if err := json.Unmarshal(sc.Bytes(), &c); err != nil {
-			continue // битая строка не роняет день
+	return readCycleRecords(ctx, gz, day, 128<<20, 16<<20)
+}
+
+func readCycleRecords(ctx context.Context, src io.Reader, day string, maxBytes int64, maxLine int) ([]CycleSnap, error) {
+	limited := &io.LimitedReader{R: src, N: maxBytes + 1}
+	sc := bufio.NewScanner(limited)
+	sc.Buffer(make([]byte, 0, min(64<<10, maxLine)), maxLine)
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			return i + 1, data[:i], nil
 		}
+		if atEOF && len(data) > 0 {
+			return 0, nil, fmt.Errorf("незавершённая строка потока")
+		}
+		return 0, nil, nil
+	})
+	var out []CycleSnap
+	var previous time.Time
+	line := 0
+	for sc.Scan() {
+		line++
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if limited.N <= 0 {
+			return nil, fmt.Errorf("поток превышает лимит %d байт", maxBytes)
+		}
+		var c CycleSnap
+		if err := uniqueJSONKeys(json.NewDecoder(bytes.NewReader(sc.Bytes())), 0); err != nil {
+			return nil, fmt.Errorf("строка %d: %w", line, err)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&c); err != nil {
+			return nil, fmt.Errorf("строка %d: %w", line, err)
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return nil, fmt.Errorf("строка %d: лишние JSON-данные", line)
+		}
+		if c.Ts.IsZero() || c.Ts.Format("2006-01-02") != day || (!previous.IsZero() && !c.Ts.After(previous)) {
+			return nil, fmt.Errorf("строка %d: неверный день или непоследовательное время", line)
+		}
+		seen := make(map[string]bool, len(c.Ticks))
+		for _, tick := range c.Ticks {
+			if tick.Ticker == "" || seen[tick.Ticker] || tick.Qty < 0 {
+				return nil, fmt.Errorf("строка %d: пустой/повторный тикер или отрицательное количество", line)
+			}
+			seen[tick.Ticker] = true
+		}
+		previous = c.Ts
 		out = append(out, c)
 	}
-	return out, sc.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limited.N <= 0 {
+		return nil, fmt.Errorf("поток превышает лимит %d байт", maxBytes)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("чтение потока после строки %d: %w", line, err)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("пустой поток решений")
+	}
+	return out, nil
+}
+
+func uniqueJSONKeys(dec *json.Decoder, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("слишком глубокий JSON")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			tok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := tok.(string)
+			if !ok || seen[key] {
+				return fmt.Errorf("повторный или неверный JSON-ключ")
+			}
+			seen[key] = true
+			if err := uniqueJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := uniqueJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return fmt.Errorf("неверная JSON-структура")
+	}
+	_, err = dec.Token()
+	return err
 }
 
 // Coverage — полнота записи дня: сколько циклов, среднее число бумаг в цикле

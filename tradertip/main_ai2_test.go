@@ -2,14 +2,14 @@ package main
 
 import (
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"tradertip/internal/aistrat"
+	ai2lib "tradertip/internal/ai2"
+	"tradertip/internal/ai2runtime"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
@@ -39,6 +39,7 @@ func TestAI2Providers(t *testing.T) {
 			"LKOH": map[string]any{"direction": 1, "confidence": 0.9, "expected_return": 0.01, "meta_pass": false},
 		},
 	}
+	authorizeAI2Fixture(raw)
 	b, err := json.Marshal(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +47,7 @@ func TestAI2Providers(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ai2 := NewAI2(path, 0)
+	ai2 := newSignedAI2Fixture(t, path, 0, time.Now())
 
 	mod := ai2StrategySignal(ai2)
 	r := mod("SBER")
@@ -60,7 +61,7 @@ func TestAI2Providers(t *testing.T) {
 		t.Fatalf("ИИ2-модуль: нет записи тикера — не должен срабатывать: %+v", r3)
 	}
 	rs := mod("GAZP")
-	if rs.Signal != strategy.Sell || rs.Score != 0.6 {
+	if rs.Signal != strategy.Sell || rs.Score != -0.6 {
 		t.Fatalf("ИИ2-модуль SELL: %+v", rs)
 	}
 
@@ -75,6 +76,61 @@ func TestAI2Providers(t *testing.T) {
 	}
 	if ps := prog("GAZP"); ps.Signal != strategy.Sell {
 		t.Fatalf("ИИ2-прогноз SELL: %+v", ps)
+	}
+}
+
+func TestAI2EntryAssessmentFollowsTheConsumedRecord(t *testing.T) {
+	known := time.Date(2026, 10, 2, 10, 15, 0, 0, risk.MSK)
+	published := known.Add(time.Minute)
+	at := published.Add(time.Minute)
+	check := ai2runtime.EntryCheck{Reason: "too_few_trades", Windows: 5, MinimumWindows: 3, Trades: 18, MinimumTrades: 100, ConfidenceThreshold: .55}
+	r := AI2Rec{SchemaVersion: "causal-v2", AsOf: known, SourceBar: known.Add(-15 * time.Minute), PublishedAt: &published,
+		ValidUntil: known.Add(30 * time.Minute), ValidationStatus: "complete", ExecutionApproval: "research_only", Confidence: .7,
+		EntryCheck: &check, Direction: 1, ExpectedReturn: .005, PathUncertainty: .1,
+		ForecastQuality: ai2ForecastQualityFixture(2), Forecast: []AI2Point{{Time: known.Add(30 * time.Minute), Price: 105, Lo: 104, Hi: 106}}}
+	store := filepath.Join(t.TempDir(), "predictions.json")
+	write := func(r AI2Rec) *AI2 {
+		t.Helper()
+		data, err := json.Marshal(ai2File{GeneratedAt: published.Format(time.RFC3339), Tickers: map[string]AI2Rec{"SBER": r}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(store, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return NewAI2(store, 0)
+	}
+	a := write(r)
+	const want = "закрытых сделок в проверке 18 при минимуме 100"
+	view, points, publicationIssue, forecastIssue := a.chartForecast("SBER", at)
+	if view == nil || view.EntryAssessment != want || len(points) != 1 || publicationIssue != "" || forecastIssue != "" {
+		t.Fatal("entry assessment damaged independent forecast", view, points, publicationIssue, forecastIssue)
+	}
+	view.EntryCheck.Trades = 999
+	var trace ai2ProviderTrace
+	module, forecast := ai2ResultsAt(a, "SBER", at, &trace)
+	if module.Fired || forecast.Fired || module.Detail != "ИИ2-модуль: "+want || forecast.Detail != "ИИ2-прогноз: "+want {
+		t.Fatal("runtime did not use the same immutable entry assessment", module, forecast)
+	}
+	snapshot, err := ai2runtime.Parse([]byte(trace.State))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := snapshot.At("SBER", at)
+	if err != nil || replayed.Module.Detail != module.Detail || replayed.Forecast.Detail != forecast.Detail {
+		t.Fatal("receipt replay lost the assessment", replayed, err)
+	}
+	for _, other := range []time.Time{published.Add(-time.Second), r.ValidUntil} {
+		module, _ := ai2ResultsAt(a, "SBER", other, nil)
+		if module.Fired || strings.Contains(module.Detail, want) {
+			t.Fatal("model assessment appeared outside its observation window", module)
+		}
+	}
+	r.MetaPass, check.Reason = true, "passed"
+	check.Trades, check.CompoundedReturn = 120, .03
+	accepted, _, _, _ := write(r).chartForecast("SBER", at)
+	if accepted == nil || accepted.EntryAssessment != "сигнал прошёл проверку модели, для заявки нужен независимый допуск" {
+		t.Fatal("model pass was conflated with execution approval", accepted)
 	}
 }
 
@@ -99,6 +155,7 @@ func TestAI2UncertaintyGate(t *testing.T) {
 			},
 		},
 	}
+	authorizeAI2Fixture(raw)
 	b, err := json.Marshal(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +163,7 @@ func TestAI2UncertaintyGate(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ai2 := NewAI2(path, 0.10)
+	ai2 := newSignedAI2Fixture(t, path, 0.10, time.Now())
 	if r := ai2StrategySignal(ai2)("SBER"); r.Fired {
 		t.Fatalf("ИИ2-модуль: конус 15%% > 10%% должен гейтить вход: %+v", r)
 	}
@@ -120,7 +177,7 @@ func TestAI2UncertaintyGate(t *testing.T) {
 		t.Fatalf("ИИ2-прогноз: узкий конус не должен мешать сигналу: %+v", r)
 	}
 	// maxUnc=0 — гейт выключен, широкий конус не мешает.
-	if r := ai2StrategySignal(NewAI2(path, 0))("SBER"); !r.Fired {
+	if r := ai2StrategySignal(newSignedAI2Fixture(t, path, 0, time.Now()))("SBER"); !r.Fired {
 		t.Fatalf("ИИ2-модуль: гейт выключен (--ai2-max-unc=0) — вход должен пройти: %+v", r)
 	}
 }
@@ -182,14 +239,14 @@ func TestAI2ExportOnce(t *testing.T) {
 		fmtTime := ts.Format(time.RFC3339)
 		b.WriteString(strings.Join([]string{
 			fmtTime, "100", "101", "99", "100.5", "1000",
-			"0.1,0.2", "|композит:ПОКУПАТЬ:0.3:true|", "",
+			`@raw:{"schema":"raw_ohlcv_shares_v2","intervalMinutes":1}`,
 		}, "\t") + "\n")
 	}
 	if err := os.WriteFile(filepath.Join(dayDir, "SBER.txt"), []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	csvDir := filepath.Join(dir, "ai2", "csv")
-	n := ai2ExportOnce(rawDir, csvDir, 400, []string{"SBER", "GAZP"}, 0)
+	n := ai2lib.ExportCompleteOnce(rawDir, csvDir, 400, []string{"SBER", "GAZP"}, 0)
 	if n != 1 {
 		t.Fatalf("ожидали экспорт 1 тикера, got %d", n)
 	}
@@ -198,11 +255,17 @@ func TestAI2ExportOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if lines[0] != "date,open,high,low,close,volume" {
-		t.Fatalf("заголовок CSV: %s", lines[0])
+	if !strings.HasPrefix(lines[0], ai2lib.CompleteM15Prelude) || lines[1] != ai2lib.CSVHeader {
+		t.Fatal("declared share contract/header missing")
 	}
-	if len(lines) != 5 { // заголовок + 4 пятнадцатиминутных бара
-		t.Fatalf("ожидали 4 бара M15, got %d", len(lines)-1)
+	bars, err := ai2lib.DecodeCSV(data)
+	if err != nil || len(bars) != 4 {
+		t.Fatal("four known synthetic M15 bars required", err, len(bars))
+	}
+	for _, bar := range bars {
+		if bar.Volume != 15000 {
+			t.Fatal("manual 15*1000 share control differs", bar)
+		}
 	}
 }
 
@@ -217,207 +280,211 @@ func TestWriteAI2CSVFormat(t *testing.T) {
 	}
 	data, _ := os.ReadFile(path)
 	s := string(data)
-	if !strings.HasPrefix(s, "date,open,high,low,close,volume\n") {
-		t.Fatalf("нет заголовка: %q", s)
+	if !strings.HasPrefix(s, ai2lib.CSVPrelude) {
+		t.Fatal("declared share CSV contract missing")
 	}
-	if !strings.Contains(s, "2026-10-01T10:15:00+03:00,100.000000,101.000000,99.000000,100.500000,1234") {
-		t.Fatalf("строка бара не совпала: %q", s)
-	}
-}
-
-// TestAI2ForecastRebase — якорь прогона ИИ2 статичен (последний CSV-бар на момент
-// прогона; полный цикл ~час, к середине дня отстаёт на часы — 02.10: якорь 10:15 при
-// текущих 13:30). Путь — ОТНОСИТЕЛЬНАЯ форма (доходности от якоря): реплей на последний
-// реальный бар переносит уровень на текущую ленту, сохраняя форму; конус масштабируется
-// тем же множителем; прогон с чужого дня не реплеится.
-func TestAI2ForecastRebase(t *testing.T) {
-	base := time.Date(2026, 10, 2, 10, 15, 0, 0, risk.MSK)
-	fc := []AI2Point{
-		{Time: base, Price: 275.0, Lo: 270.0, Hi: 280.0},
-		{Time: base.Add(30 * time.Minute), Price: 277.5, Lo: 271.0, Hi: 284.0}, // +0.91%
-		{Time: base.Add(2 * time.Hour), Price: 281.5, Lo: 272.0, Hi: 291.0},    // +2.36%
-	}
-	// Реплей на бар 13:30 (цена 300): форма сохраняется, уровень переносится.
-	anchorT := base.Add(3*time.Hour + 15*time.Minute)
-	out := rebaseAI2Forecast(fc, 300.0, anchorT)
-	if len(out) != len(fc) {
-		t.Fatalf("реплей должен сохранить число точек, got %d", len(out))
-	}
-	if !out[0].Time.Equal(anchorT) || math.Abs(out[0].Price-300.0) > 1e-9 {
-		t.Fatalf("первая точка должна лечь на якорь (13:30, 300.0), got %v %.3f", out[0].Time, out[0].Price)
-	}
-	want := 300.0 * 277.5 / 275.0
-	if math.Abs(out[1].Price-want) > 1e-9 || out[1].Time.Sub(base.Add(3*time.Hour+45*time.Minute)) > time.Second {
-		t.Fatalf("форма пути должна сохраниться (цена %.3f, время +30м), got %.3f %v", want, out[1].Price, out[1].Time)
-	}
-	if math.Abs(out[1].Hi-300.0*284.0/275.0) > 1e-9 || math.Abs(out[1].Lo-300.0*271.0/275.0) > 1e-9 {
-		t.Fatalf("конус lo/hi должен масштабироваться тем же множителем, got %v..%v", out[1].Lo, out[1].Hi)
-	}
-	// Прогон с чужого дня (вчера) — не реплеится, возвращается как есть.
-	out2 := rebaseAI2Forecast(fc, 300.0, base.AddDate(0, 0, -1))
-	if len(out2) != len(fc) || !out2[0].Time.Equal(base) || out2[0].Price != 275.0 {
-		t.Fatalf("чужой день не должен реплеиться, got %+v", out2[0])
-	}
-	// Дегенерат: нет цены якоря / нет конуса в исходнике — путь как есть / без lo-hi.
-	if got := rebaseAI2Forecast(fc, 0, anchorT); len(got) != len(fc) || got[0].Price != 275.0 {
-		t.Fatalf("без цены якоря путь не должен меняться, got %+v", got[0])
-	}
-	noCone := []AI2Point{{Time: base, Price: 275}}
-	got := rebaseAI2Forecast(noCone, 300.0, anchorT)
-	if got[0].Lo != 0 || got[0].Hi != 0 {
-		t.Fatalf("без конуса в исходнике lo/hi должны остаться нулями, got %+v", got[0])
+	bars, err := ai2lib.DecodeCSV(data)
+	if err != nil || len(bars) != 1 || bars[0].Open != 100 || bars[0].High != 101 || bars[0].Low != 99 || bars[0].Close != 100.5 || bars[0].Volume != 1234 || !bars[0].Begin.Equal(c.Begin) {
+		t.Fatal("exact CSV round trip differs", bars, err)
 	}
 }
 
-// TestAI2ForecastRebaseDayClip — реплей якоря не должен переезжать за полночь:
-// сдвинутые на вечерние часы точки пути выбрасываются (иначе график рисует
-// розовую линию «до 23:55 и обратно в утро» — x() клампит к OPEN, ALRS 02.10).
-func TestAI2ForecastRebaseDayClip(t *testing.T) {
-	base := time.Date(2026, 10, 2, 10, 15, 0, 0, risk.MSK)
-	fc := make([]AI2Point, 0, 40)
-	for i := 0; i < 40; i++ { // 10 часов вперёд — хвост уходит за полночь
-		fc = append(fc, AI2Point{Time: base.Add(time.Duration(i) * 15 * time.Minute), Price: 100 + float64(i)})
+func ai2ForecastQualityFixture(horizons ...int) *AI2ForecastQuality {
+	q := &AI2ForecastQuality{Status: "passed", InputContract: ai2lib.CompleteM15Contract, IntervalMinutes: 15,
+		Horizons: make(map[int]AI2ForecastHorizonQuality, len(horizons))}
+	for _, h := range horizons {
+		rmse := .019
+		q.Horizons[h] = AI2ForecastHorizonQuality{Status: "passed", Samples: 20, Sessions: 4, FlatRMSE: .02, ModelRMSE: &rmse, Coverage: .8}
 	}
-	anchorT := time.Date(2026, 10, 2, 20, 0, 0, 0, risk.MSK)
-	out := rebaseAI2Forecast(fc, 100.0, anchorT)
-	if len(out) == 0 {
-		t.Fatal("реплей не должен быть пустым")
+	return q
+}
+
+func TestAI2HistoricalForecastPreservesEvidence(t *testing.T) {
+	at := time.Date(2026, 10, 2, 12, 0, 0, 0, risk.MSK)
+	rec := AI2Rec{SchemaVersion: "causal-v2", SourceBar: at.Add(-15 * time.Minute), AsOf: at, ValidUntil: at.Add(30 * time.Minute),
+		Forecast:        []AI2Point{{Time: at.Add(15 * time.Minute), Price: 101, Lo: 100, Hi: 102}, {Time: at.Add(time.Hour), Price: 102, Lo: 100, Hi: 104}},
+		ForecastQuality: ai2ForecastQualityFixture(1, 4)}
+	if got, issue := rec.forecastAt(at.Add(time.Minute)); len(got) != 2 || got[0] != rec.Forecast[0] || issue != "" {
+		t.Fatal("forecast altered", got, issue)
 	}
-	for _, p := range out {
-		if !p.Time.Before(anchorT.Truncate(24 * time.Hour).Add(24 * time.Hour)) {
-			t.Fatalf("точка %v за полночь дня графика — обрезка не сработала", p.Time)
+	for _, when := range []time.Time{at.Add(-time.Minute), at.Add(time.Hour), at.AddDate(0, 0, -1), at.AddDate(0, 0, 1)} {
+		if got, issue := rec.forecastAt(when); len(got) != 0 || issue != "forecast_observation_unavailable" {
+			t.Fatal("unavailable forecast displayed in historical view", when, got)
 		}
 	}
-	if !out[0].Time.Equal(anchorT) {
-		t.Fatalf("первая точка должна лечь на якорь 20:00, got %v", out[0].Time)
+	rec.ForecastQuality = nil
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "forecast_evidence_missing" {
+		t.Fatal("old publication without evidence provided chart points", got, issue)
+	}
+	rec.SchemaVersion = ""
+	if got, _ := rec.forecastAt(at); len(got) != 0 {
+		t.Fatal("legacy forecast without causality shown")
 	}
 }
 
-// TestAI2PageReplaySpansDay — реплей пути ИИ2 для страницы /ai-forecast растягивает
-// прогон фиксированной длины на весь остаток дня: розовая линия покрывает [at → 00:00],
-// а не обрывается задолго до конца графика (жалоба «график не строится за весь
-// промежуток времени»). Форма (относительные доходности) сохраняется; прогон,
-// пересекающий полночь, честно разворачивается за неё и растягивается целиком.
-func TestAI2PageReplaySpansDay(t *testing.T) {
-	day := time.Date(2026, 10, 2, 0, 0, 0, 0, risk.MSK)
-	// Прогон в 19:15 с путём за полночь (последняя точка 02:45 следующего дня).
-	t0 := day.Add(19*time.Hour + 15*time.Minute)
-	fc := []AI2Point{
-		{Time: t0, Price: 100.0, Lo: 99.0, Hi: 101.0},
-		{Time: t0.Add(2 * time.Hour), Price: 102.0, Lo: 100.0, Hi: 104.0},
-		{Time: t0.Add(7*time.Hour + 30*time.Minute), Price: 98.0, Lo: 96.0, Hi: 100.0}, // 02:45
+func TestAI2ChartUsesInputDiagnosticsOnlyAfterObservation(t *testing.T) {
+	dir := t.TempDir()
+	a := NewAI2(filepath.Join(dir, "predictions.json"), 0)
+	at := time.Date(2026, 11, 19, 21, 20, 0, 0, risk.MSK)
+	status := ai2InputStatus{ObservedAt: at, Issues: map[string]string{
+		"FESH": "prediction_input_stale", "YDEX": "unknown_issue",
+	}}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
 	}
-	at := day.Add(10 * time.Hour) // ползунок 10:00 → остаток дня 14 часов
-	out := pageAI2Replay(fc, 200.0, at)
-	if len(out) != len(fc) {
-		t.Fatalf("реплей должен сохранить число точек, got %d", len(out))
+	if err := os.WriteFile(filepath.Join(dir, "predictions.inputs.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !out[0].Time.Equal(at) || math.Abs(out[0].Price-200.0) > 1e-9 {
-		t.Fatalf("первая точка должна лечь на якорь (10:00, 200.0), got %v %.2f", out[0].Time, out[0].Price)
-	}
-	dayEnd := day.Add(24 * time.Hour)
-	if out[len(out)-1].Time.Before(dayEnd.Add(-time.Minute)) || out[len(out)-1].Time.After(dayEnd) {
-		t.Fatalf("последняя точка должна дотягивать до конца дня (~00:00), got %v", out[len(out)-1].Time)
-	}
-	// Форма сохранена: вторая точка на том же относительном пути (+2/100 → ×1.02).
-	want := 200.0 * 102.0 / 100.0
-	if math.Abs(out[1].Price-want) > 1e-9 {
-		t.Fatalf("относительная форма должна сохраниться: ждали %.2f, got %.2f", want, out[1].Price)
-	}
-	for i := 1; i < len(out); i++ {
-		if out[i].Time.Before(out[i-1].Time) {
-			t.Fatalf("время пути должно быть монотонным: %v после %v", out[i].Time, out[i-1].Time)
+	for _, tc := range []struct {
+		ticker string
+		when   time.Time
+		issue  string
+	}{
+		{"FESH", at, "prediction_input_stale"},
+		{"FESH", at.Add(-time.Second), "prediction_file_missing"},
+		{"FESH", at.Add(30 * time.Minute), "prediction_file_missing"},
+		{"YDEX", at, "prediction_file_missing"},
+	} {
+		if rec, points, issue, _ := a.chartForecast(tc.ticker, tc.when); rec != nil || len(points) != 0 || issue != tc.issue {
+			t.Errorf("%s at %s: %v %v %q", tc.ticker, tc.when, rec, points, issue)
 		}
-	}
-	// Остаток дня МЕНЬШЕ пути (ползунок 23:00) — путь без растяжения (k=1), обрезка по полночи на клиенте.
-	at2 := day.Add(23 * time.Hour)
-	out2 := pageAI2Replay(fc, 200.0, at2)
-	if !out2[0].Time.Equal(at2) || !out2[1].Time.Equal(at2.Add(2*time.Hour)) {
-		t.Fatalf("при коротком остатке дня путь не должен растягиваться: %v", out2[1].Time)
-	}
-	// Дегенерат: нет цены якоря / одна точка — nil.
-	if got := pageAI2Replay(fc, 0, at); got != nil {
-		t.Fatalf("без цены якоря реплей не строится, got %+v", got)
-	}
-	if got := pageAI2Replay(fc[:1], 200.0, at); got != nil {
-		t.Fatalf("из одной точки путь не строится, got %+v", got)
 	}
 }
 
-// TestAI2ChartForecastStaleRun — ai2ChartForecast (графики страницы ИИ и блока
-// «Рынок»): свежий прогон реплеится штатно, а прогон ЧУЖОГО дня (28.10: питон
-// якорился на вчерашний CSV-бар — CSV-фид стоял из-за простоя raw-записи) больше
-// НЕ пропускается молча: форма переносится на последний реальный бар, розовая
-// линия ложится на текущий день, и консенсус «ИИ + ИИ2» (forecast3) перестаёт
-// молча исчезать с графиков. Буфер заявок по-прежнему берёт rebaseAI2Forecast.
-func TestAI2ChartForecastStaleRun(t *testing.T) {
-	// Прогон питона: якорь вчера 23:15, путь 15×15м пересекает полночь.
-	runStart := time.Date(2026, 10, 27, 23, 15, 0, 0, risk.MSK)
-	fc := make([]AI2Point, 0, 15)
-	for i := 0; i < 15; i++ {
-		fc = append(fc, AI2Point{
-			Time:  runStart.Add(time.Duration(15*i) * time.Minute),
-			Price: 100 + float64(i),
-		})
+func TestAI2ChartReportsResearchPublicationClockWhenPrimaryHasTooLittleHistory(t *testing.T) {
+	dir := t.TempDir()
+	primary := NewAI2(filepath.Join(dir, "predictions.json"), 0)
+	primary.chartResearch = NewAI2(filepath.Join(dir, "predictions.sandbox.json"), 0)
+	closed := time.Date(2026, 11, 20, 11, 45, 0, 0, risk.MSK)
+	published := closed.Add(16 * time.Minute)
+	status := ai2InputStatus{ObservedAt: closed, Issues: map[string]string{"BSPB": "prediction_insufficient_history"}}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Последний реальный бар дня графика — сегодня 14:13, цена 300.
-	at := time.Date(2026, 10, 28, 14, 13, 0, 0, risk.MSK)
-	out := ai2ChartForecast(fc, 300.0, at)
-	if len(out) == 0 {
-		t.Fatal("чужой день должен реплеиться на график, а не пропускаться")
+	if err := os.WriteFile(filepath.Join(dir, "predictions.inputs.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !out[0].Time.Equal(at) || math.Abs(out[0].Price-300.0) > 1e-9 {
-		t.Fatalf("первая точка должна лечь на якорь (14:13, 300.0), got %v %.2f", out[0].Time, out[0].Price)
+	if view, _, issue, _ := primary.chartForecast("BSPB", published); view != nil || issue != "prediction_insufficient_history" {
+		t.Fatalf("missing chart source hid the known primary issue: %v %q", view, issue)
 	}
-	dayEnd := at.Truncate(24 * time.Hour).Add(24 * time.Hour)
-	for i, p := range out {
-		if p.Time.Before(at) || p.Time.After(dayEnd) {
-			t.Fatalf("точка %d (%v) вне дня графика — реплей чужого дня не сработал", i, p.Time)
+	quality := ai2ForecastQualityFixture(2)
+	quality.InputContract = ai2lib.SandboxHistoryContract
+	record := AI2Rec{SchemaVersion: "causal-v2", AsOf: closed, SourceBar: closed.Add(-15 * time.Minute),
+		PublishedAt: &published, ValidUntil: closed.Add(30 * time.Minute), ValidationStatus: "unvalidated",
+		ExecutionApproval: "research_only", ForecastQuality: quality,
+		Forecast: []AI2Point{{Time: closed.Add(30 * time.Minute), Price: 254, Lo: 253, Hi: 255}}}
+	writeAI2PublicationFixture(t, primary.chartResearch.path, ai2File{
+		GeneratedAt: published.Format(time.RFC3339), Tickers: map[string]AI2Rec{"BSPB": record},
+	})
+	for _, tc := range []struct {
+		when  time.Time
+		issue string
+	}{
+		{published.Add(-time.Minute), "prediction_after_selected_time"},
+		{record.ValidUntil, "prediction_expired"},
+	} {
+		if view, points, issue, _ := primary.chartForecast("BSPB", tc.when); view != nil || len(points) != 0 || issue != tc.issue {
+			t.Errorf("at %s: returned %v %v %q, want %q", tc.when, view, points, issue, tc.issue)
 		}
 	}
-	// Свежий прогон того же дня — точный реплей (как rebaseAI2Forecast): первая
-	// точка на якоре, времена сдвинуты без растяжения.
-	sameDay := make([]AI2Point, 0, 4)
-	for i := 0; i < 4; i++ {
-		sameDay = append(sameDay, AI2Point{
-			Time:  at.Add(time.Duration(15*i)*time.Minute).AddDate(0, 0, -1), // вчера, но сдвиг даст тот же день
-			Price: 100 + float64(i),
-		})
+	view, points, issue, forecastIssue := primary.chartForecast("BSPB", published)
+	if view == nil || len(points) != 1 || !view.AsOf.Equal(closed) || !view.PublishedAt.Equal(published) || issue != "" || forecastIssue != "" {
+		t.Fatalf("eligible research chart publication was lost: %v %v %q %q", view, points, issue, forecastIssue)
 	}
-	// Небольшой офсет: якорь 14:13, путь от 14:13 вчера — чужой день; для ветки
-	// «тот же день» строим прогон от 13:43 (за полчаса до якоря).
-	sameDay = sameDay[:0]
-	for i := 0; i < 4; i++ {
-		sameDay = append(sameDay, AI2Point{
-			Time:  at.Add(-30*time.Minute + time.Duration(15*i)*time.Minute),
-			Price: 100 + float64(i),
-		})
+	if rec := primary.RecommendationByTickerAt("BSPB", published); rec != nil {
+		t.Fatalf("chart publication reached the trading source: %+v", rec)
 	}
-	out2 := ai2ChartForecast(sameDay, 300.0, at)
-	if !out2[0].Time.Equal(at) || math.Abs(out2[0].Price-300.0) > 1e-9 {
-		t.Fatalf("свежий прогон должен реплеиться на якорь, got %v %.2f", out2[0].Time, out2[0].Price)
+}
+
+func TestAI2ForecastDisplaysOnlyHorizonsWithVerifiedEvidence(t *testing.T) {
+	at := time.Date(2026, 10, 2, 12, 0, 0, 0, risk.MSK)
+	rec := AI2Rec{SchemaVersion: "causal-v2", SourceBar: at.Add(-15 * time.Minute), AsOf: at, ValidUntil: at.Add(30 * time.Minute),
+		Forecast: []AI2Point{{Time: at.Add(30 * time.Minute), Price: 104, Lo: 100, Hi: 106}}, ForecastQuality: ai2ForecastQualityFixture(2)}
+	if got, issue := rec.forecastAt(at); len(got) != 1 || got[0] != rec.Forecast[0] || issue != "" {
+		t.Fatal("verified anchor not preserved", got)
 	}
-	want := 300.0 * 101.0 / 100.0
-	if math.Abs(out2[1].Price-want) > 1e-9 {
-		t.Fatalf("форма свежего прогона должна сохраниться: ждали %.2f, got %.2f", want, out2[1].Price)
+	rec.ForecastQuality.InputContract = "declared-share-volume-v1"
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "input_coverage_unconfirmed" {
+		t.Fatal("unconfirmed minute coverage reached the chart", got)
 	}
-	// Дегенераты: пустой путь и нулевая цена якоря — путь как есть.
-	if got := ai2ChartForecast(nil, 300.0, at); got != nil {
-		t.Fatalf("пустой путь не должен меняться, got %+v", got)
+	rec.ForecastQuality.InputContract = ai2lib.CompleteM15Contract
+	rec.SourceBar = at
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "forecast_source_clock_invalid" {
+		t.Fatal("a source candle closing after the observation reached the chart", got)
 	}
-	if got := ai2ChartForecast(fc, 0, at); len(got) != len(fc) || got[0].Price != 100 {
-		t.Fatalf("без цены якоря путь не должен меняться, got %+v", got[0])
+	rec.SourceBar = at.Add(-15 * time.Minute)
+	quality := rec.ForecastQuality.Horizons[2]
+	badQuality := quality
+	badQuality.ModelRMSE = nil
+	rec.ForecastQuality.Horizons[2] = badQuality
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "forecast_horizon_unverified" {
+		t.Fatal("missing RMSE interpreted as a perfect fit", got, issue)
 	}
-	// Консенсус «ИИ + ИИ2» по реплеенному чужому дню собирается: жёлтая линия
-	// от якоря до конца дня перекрывается с розовой (после реплея) полностью.
-	yellow := make([]aistrat.ForecastPoint, 0, 4)
-	for i := 0; i < 4; i++ {
-		yellow = append(yellow, aistrat.ForecastPoint{
-			Time:  at.Add(time.Duration(15*(i+1)) * time.Minute).Format(time.RFC3339),
-			Price: 300 + float64(i),
-		})
+	zero := 0.0
+	badQuality.ModelRMSE = &zero
+	rec.ForecastQuality.Horizons[2] = badQuality
+	if got, issue := rec.forecastAt(at); len(got) != 1 || issue != "" {
+		t.Fatal("explicit zero RMSE discarded", got, issue)
 	}
-	if c := forecastConsensus(yellow, out); c == nil || len(c.Points) == 0 {
-		t.Fatalf("консенсус после реплея чужого дня должен собраться: %+v", c)
+	badQuality = quality
+	badQuality.Coverage = .5
+	rec.ForecastQuality.Horizons[2] = badQuality
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "forecast_horizon_unverified" {
+		t.Fatal("unsupported verification reached the chart", got)
+	}
+	rec.ForecastQuality.Horizons[2] = quality
+	rec.Forecast[0].Time = at.Add(45 * time.Minute)
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "forecast_horizon_unverified" {
+		t.Fatal("unverified horizon reached the chart", got)
+	}
+	rec.Forecast[0].Time = at.Add(30 * time.Minute)
+	rec.Forecast[0].Hi = 103
+	if got, issue := rec.forecastAt(at); len(got) != 0 || issue != "invalid_forecast_values" {
+		t.Fatal("inverted interval reached the chart", got)
+	}
+}
+
+// Producer metadata only. Positive execution tests also pin a separate signed
+// synthetic review using newSignedAI2Fixture; these labels grant no authority.
+func authorizeAI2Fixture(raw map[string]any) {
+	if tickers, ok := raw["tickers"].(map[string]any); ok {
+		for _, value := range tickers {
+			if rec, ok := value.(map[string]any); ok {
+				rec["schema_version"] = "causal-v2"
+				rec["validation_status"] = "complete"
+				rec["execution_approval"] = "approved"
+				rec["as_of"] = time.Now().Add(-time.Minute).Format(time.RFC3339)
+				rec["valid_until"] = time.Now().Add(20 * time.Minute).Format(time.RFC3339)
+			}
+		}
+	}
+}
+
+func TestAI2RejectsStaleLegacyUnapprovedAndNoBuy(t *testing.T) {
+	now := time.Now()
+	r := AI2Rec{SchemaVersion: "causal-v2", ValidationStatus: "complete", ExecutionApproval: "approved", AsOf: now.Add(-time.Minute), ValidUntil: now.Add(time.Minute), Confidence: .9, MetaPass: true}
+	a := signedAI2RecordsFixture(t, map[string]AI2Rec{"A": r}, now)
+	if !a.RecommendationByTicker("A").entryEligible(now) {
+		t.Fatal("valid fixture rejected")
+	}
+	for _, mutate := range []func(*AI2Rec){func(x *AI2Rec) { x.SchemaVersion = "" }, func(x *AI2Rec) { x.AsOf = now.Add(-time.Hour) }, func(x *AI2Rec) { x.AsOf = now.Add(time.Minute) }, func(x *AI2Rec) { x.ExecutionApproval = "research_only" }, func(x *AI2Rec) { x.ValidationStatus = "failed" }} {
+		x := r
+		mutate(&x)
+		candidate := signedAI2RecordsFixture(t, map[string]AI2Rec{"A": x}, now).RecommendationByTicker("A")
+		if !candidate.hasExecutionRelease(now) || candidate.entryEligible(now) {
+			t.Fatal("unvalidated forecast accepted")
+		}
+	}
+	r.NoBuy = true
+	r.Direction = 1
+	r.ExpectedReturn = .02
+	a = signedAI2RecordsFixture(t, map[string]AI2Rec{"A": r}, now)
+	if !a.RecommendationByTicker("A").entryEligible(now) {
+		t.Fatal("no-buy test must have valid independent release and timing")
+	}
+	if ai2StrategySignal(a)("A").Fired || ai2ProgSignal(a)("A").Fired {
+		t.Fatal("no-buy ignored")
 	}
 }

@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +20,76 @@ import (
 	"tradertip/internal/trades"
 	"tradertip/internal/tune"
 )
+
+func TestTuneGridConcurrentStartRetainsLockedPhase(t *testing.T) {
+	d := &dashboard{}
+	g := d.gridJobP()
+	g.mu.Lock()
+	g.running = true
+	g.st.Phase = "phase-a"
+	g.mu.Unlock()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			g.mu.Lock()
+			g.st.Phase = "phase-b"
+			g.mu.Unlock()
+			g.mu.Lock()
+			g.st.Phase = "phase-a"
+			g.mu.Unlock()
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for i := 0; i < 2048; i++ {
+		if err := d.startGrid(30, 20, 2, false); err == nil {
+			t.Fatal("second grid admitted while the first is running")
+		}
+	}
+}
+
+func TestTuneGridTerminalFailureReleasesRunAndContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := &gridJob{running: true, cancel: cancel, st: gridState{Running: true}}
+	// An invalid worker count returns before any data access or experiment.
+	g.run(ctx, &dashboard{}, 30, 20, 0, false)
+	g.mu.Lock()
+	stuck, cancelRetained := g.running, g.cancel != nil
+	g.mu.Unlock()
+	if stuck || cancelRetained || ctx.Err() != context.Canceled || g.snapshot().Running {
+		t.Fatalf("failed job retained its execution slot or context: running=%v cancel=%v context=%v", stuck, cancelRetained, ctx.Err())
+	}
+}
+
+func TestTuneGridConcurrentInitializationKeepsOneJob(t *testing.T) {
+	d := &dashboard{}
+	start := make(chan struct{})
+	results := make(chan *gridJob, 32)
+	var tasks sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		tasks.Add(1)
+		go func() {
+			defer tasks.Done()
+			<-start
+			results <- d.gridJobP()
+		}()
+	}
+	close(start)
+	tasks.Wait()
+	close(results)
+	first := d.gridJobP()
+	for job := range results {
+		if job != first {
+			t.Fatal("concurrent requests created different grid jobs")
+		}
+	}
+}
 
 // tuneTestDashboard — дашборд с провайдером самонастройки в temp-каталоге.
 func tuneTestDashboard(t *testing.T) (*dashboard, *tune.LiveProvider) {
@@ -28,7 +101,7 @@ func tuneTestDashboard(t *testing.T) (*dashboard, *tune.LiveProvider) {
 	}
 	tp.SetBases(tune.Bases{MinScore: 0.75, RVOLMin: 0.9, MinTurnover: 20000})
 	t.Cleanup(tp.Close)
-	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetParamProvider(tp)
 	d := newDashboard(defaultStocks, nil, nil, nil, nil, nil, eng, "test", 5, 60, 5, 20, 240, 0.01, false, false, 0, 0, "127.0.0.1:0")
 	d.SetTune(tp, dir, tune.Bases{MinScore: 0.75, RVOLMin: 0.9, MinTurnover: 20000})
@@ -84,93 +157,23 @@ func TestAutoTunePageAndState(t *testing.T) {
 // пакета через API: применённое ужесточение снимается, в журнале — записи.
 
 func TestAutoTuneModeSwitchAndRollback(t *testing.T) {
-	d, tp := tuneTestDashboard(t)
-	srv := httptest.NewServer(d.handler())
-	defer srv.Close()
-
-	// Переключаемся в apply (как из UI) и ужесточаем ячейку бандитом;
-	// затем Rollback через API должен снять правило.
-	if err := tp.SetMode(tune.ModeApply); err != nil {
-		t.Fatal(err)
+	d, p := policyRollbackDashboard(t)
+	r := httptest.NewRecorder()
+	d.apiTuneRollbackHandler(r, httptest.NewRequest(http.MethodPost, "/api/tune/rollback", nil))
+	if r.Code != http.StatusAccepted {
+		t.Fatalf("rollback proposal: %d %s", r.Code, r.Body.String())
 	}
-	bench := tune.EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
-	ctx := tune.EntryCtx{Hour: 13, Regime: "боковик", Turnover: 25000, Vol: 0.8}
-	// Ровно MinCellN убыточных сделок одним штампом времени: ужесточение получает
-	// ТОЛЬКО точная ячейка (на усиленном темпе следующие сделки ушли бы по
-	// иерархии в оси, а тест проверяет откат одного пакета). Мораторий фазы 5
-	// временно снижен: тест проверяет механику отката, не порог доказательств.
-	oldEvidence := tune.EvidenceMinTrades
-	tune.EvidenceMinTrades = tune.MinCellN
-	t.Cleanup(func() { tune.EvidenceMinTrades = oldEvidence })
-	for i := 0; i < tune.MinCellN; i++ {
-		tp.Observe(bench, tune.Outcome{TradeID: "g", PnL: 100, Win: true}, time.Now())
-		tp.Observe(ctx, tune.Outcome{TradeID: "b", PnL: -100, Win: false}, time.Now())
+	tbl := p.SnapshotTable()
+	if tbl.Version != 2 || tbl.Global.MinScoreSteps != 2 || len(tbl.Versions) != 1 {
+		t.Fatal("rollback request changed active policy")
 	}
-	tbl := tp.SnapshotTable()
-	tightened := false
-	for _, st := range tbl.Cells {
-		if st.MinScoreSteps > 0 || st.Forbidden {
-			tightened = true
-		}
+	r = httptest.NewRecorder()
+	d.apiTuneModeHandler(r, httptest.NewRequest(http.MethodPost, "/api/tune/mode", strings.NewReader(`{"mode":"off"}`)))
+	if r.Code != http.StatusOK || p.Mode() != tune.ModeOff {
+		t.Fatal("analysis-mode control failed")
 	}
-	if !tightened {
-		t.Fatal("бандит должен был ужесточить ячейку в apply-режиме")
-	}
-
-	// Откат через API.
-	resp, err := http.Post(srv.URL+"/api/tune/rollback", "application/json", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("rollback: %s", resp.Status)
-	}
-	tbl = tp.SnapshotTable()
-	for k, st := range tbl.Cells {
-		if st.MinScoreSteps > 0 || st.Forbidden {
-			t.Fatalf("после отката правило ячейки %q должно быть снято: %+v", k, st)
-		}
-	}
-
-	// Переключение режима в observe через API.
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/tune/mode",
-		strings.NewReader(`{"mode":"observe"}`))
-	resp2, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp2.Body.Close()
-	if tp.Mode() != tune.ModeObserve {
-		t.Fatalf("режим после переключения: %q", tp.Mode())
-	}
-
-	// Журнал содержит и применение, и откат, и переключение.
-	resp3, err := http.Get(srv.URL + "/api/tune/journal?limit=50")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp3.Body.Close()
-	var j struct {
-		Journal []tune.JournalEntry `json:"journal"`
-	}
-	if err := json.NewDecoder(resp3.Body).Decode(&j); err != nil {
-		t.Fatal(err)
-	}
-	var hasApplied, hasRollback, hasUI bool
-	for _, e := range j.Journal {
-		if e.Status == "applied" && e.Source == "бандит" {
-			hasApplied = true
-		}
-		if e.Status == "rolled-back" {
-			hasRollback = true
-		}
-		if e.Source == "ui" {
-			hasUI = true
-		}
-	}
-	if !hasApplied || !hasRollback || !hasUI {
-		t.Fatalf("в журнале нет ожидаемых записей: applied=%v rollback=%v ui=%v", hasApplied, hasRollback, hasUI)
+	if p.Version() != "t2" {
+		t.Fatal("mode change erased policy identity")
 	}
 }
 
@@ -211,6 +214,12 @@ func TestAutoTuneOfflineTools(t *testing.T) {
 		ExitTime:      day.Add(7 * time.Hour).Format(time.RFC3339),
 		ContextSource: "snapshot", Regime: "тренд", EntryTurnover: 500000, Vol: 1.0, Score: 0.9,
 	})
+	for i := range list {
+		tr := &list[i]
+		tr.ID = strconv.Itoa(i)
+		tr.Qty, tr.Commission, tr.CommissionSource = 100, 1, "broker"
+		tr.ExitPrice, tr.PnLPct, tr.Win, tr.EntryRvol = 100+(tr.PnL+1)/100, tr.PnL/100, tr.PnL > 0, 1.2
+	}
 	out := filepath.Join(dir, "tune", "enriched", "acc", "2026", "10", "02.json")
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		t.Fatal(err)

@@ -1,8 +1,6 @@
 package aistrat
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -78,9 +76,9 @@ func TestUnlearnedRawDays(t *testing.T) {
 func TestCatchUpRetrain(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Storage.Path = t.TempDir()
+	cfg.Model.ValDays = 1 // keep both train and validation in this positive fixture
 	s := NewAIStrategy(cfg, func(string) {})
 	rawRoot, _ := cfg.Dir("raw")
-	labRoot, _ := cfg.Dir("labeled")
 	today := time.Now()
 	for i := 1; i <= 3; i++ { // 3 незакрытых дня назад, 2 тикера в каждом
 		date := today.AddDate(0, 0, -i)
@@ -107,11 +105,15 @@ func TestCatchUpRetrain(t *testing.T) {
 		t.Error("модель рекомендаций должна была переобучиться")
 	}
 	// Маркеры .covered поставлены, в labeled появились файлы дней.
+	view, err := readTrainingSnapshot(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 1; i <= 3; i++ {
 		date := today.AddDate(0, 0, -i)
-		m := filepath.Join(labRoot, date.Format("2006"), date.Format("01"), date.Format("02"), ".covered")
-		if _, err := os.Stat(m); err != nil {
-			t.Errorf("маркер .covered не записан для дня %s: %v", date.Format("2006-01-02"), err)
+		key := date.In(mskZone).Format("2006/01/02/") + ".covered"
+		if _, ok := view.Files[key]; !ok {
+			t.Errorf("маркер .covered не записан для дня %s", date.Format("2006-01-02"))
 		}
 	}
 	// Повторная сверка — недоученных дней уже нет (дни помечены обработанными).

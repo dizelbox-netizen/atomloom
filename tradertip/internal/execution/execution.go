@@ -40,5 +40,24 @@ func (m CostModel) TotalCost(price float64, shares int, isBuy bool) (fillPrice, 
 	return
 }
 
+// ProjectedExitNet estimates the net result of closing the remaining signed
+// quantity. bookedNet includes prior partial exits and all fees already paid.
+// exitPrice and exitCommission are estimates for the remaining quantity.
+func ProjectedExitNet(qty int, average, bookedNet, exitPrice, exitCommission float64) (net float64, profitable bool) {
+	net = bookedNet + (exitPrice-average)*float64(qty) - exitCommission
+	return net, qty != 0 && average > 0 && exitPrice > 0 && net > 0 && !math.IsInf(net, 0)
+}
+
+// BookCosts decomposes the fill's deviation from the observed midpoint. The
+// slippage component is signed and may reflect execution inside the spread.
+// Callers validate the quote, quantity, and market clocks separately.
+func BookCosts(bid, ask, fillPrice, shares float64, isBuy bool) (spread, slippage float64) {
+	spread = shares * (ask - bid) / 2
+	if isBuy {
+		return spread, shares * (fillPrice - ask)
+	}
+	return spread, shares * (bid - fillPrice)
+}
+
 // Round округляет цену до 2 знаков (рубли и копейки).
 func Round(v float64) float64 { return math.Round(v*100) / 100 }

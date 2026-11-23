@@ -21,17 +21,18 @@
 package aistrat
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // DefaultConfig возвращает конфигурацию модуля со значениями по умолчанию из ТЗ.
 func DefaultConfig() Config {
 	return Config{
-		Timeframe: "5m",
-		DataDir:   "./ai_strategy_data",
+		CatchUpWork:  DefaultWorkLimits(),
+		Finalization: FinalizationPolicy{Mode: "previous_civil_day"},
+		Timeframe:    "5m",
+		DataDir:      "./ai_strategy_data",
 		// Бар АНАЛИЗА/разметки (мин). Сбор сырых данных идёт мельче (обычно 1м),
 		// а индикаторы, выходы стратегий, разметка точек входа и признаки модели
 		// считаются на этом шаге. Напр. 5: 12 баров lookahead = 1 час горизонта —
@@ -110,9 +111,9 @@ func DefaultConfig() Config {
 			// (реверс сильнее продолжения; свип mom 0.05..0.3 — RMSE монотонно хуже).
 			MomentumStrength: 0.0,  // сила дрейфа по текущему моментуму последних баров
 			EMAStrength:      0.0,  // сила наклона EMA10/EMA30 (живые индикаторы движения)
-			TailDF:           4.0,  // толстые хвосты шума (Student-t)
-			GarchLambda:      0.94, // память кластера волатильности
-			VolScale:         1.0,  // масштаб шума относительно реализованной волатильности дня
+			TailDF:           4.0,  // legacy JSON: не влияет на центральную линию
+			GarchLambda:      0.94, // legacy JSON: не влияет на центральную линию
+			VolScale:         1.0,  // legacy JSON: не влияет на центральную линию
 			BiasStrength:     1.0,  // сила калиброванного внутридневного дрейфа из walk-forward самообучения
 			// Тюнинг walk-forward --shape-eval (01.10, OOS 14/30/60 дней × 112 тикеров):
 			// аналоговые дни kNN — главный источник сигнала (dir 0.51→0.53-0.54);
@@ -138,17 +139,14 @@ func DefaultConfig() Config {
 			// Амплитуда по куска́м горизонта [≤60м, ≤120м, ≤240м, дальше]: ровно амплитуда
 			// оптимума по всему горизонту (отчёт --shape-eval). Пусто/нулевые — Amplitude.
 			AmpByH: []float64{0.6, 0.6, 0.6, 0.6},
-			// Масштаб текстурного шума (OU-рельеф дня) относительно полной силы: значения
-			// (0..1) сжимают рельеф к фактическому уровню. 1.0 («полная текстура») рисовал
-			// микропики/низы, которых в реальном дне не будет — воспринимались как ложные
-			// «пики и низы» прогноза (03.10.2026); 0.35 оставляет лёгкую рваность без
-			// фальшивых экстремумов, 0 в конфиге = прежнее поведение (полный шум).
+			// Legacy JSON: сохранён для совместимости настроек. Искусственная текстура
+			// исключена из центрального пути и торгового плана при любом значении.
 			NoiseScale: 0.35,
 			// Многогоризонтный путь ПО ВЕКТОРУ ПРИЗНАКОВ (подход ИИ2-ансамбля,
 			// pathvec.go; 02.10.2026 — основной путь жёлтого «ИИ-прогноза»): по каждому
 			// горизонту {6,12,24,48,96,144} анализ-баров обучается ridge-медиана будущей
 			// лог-доходности от вектора состояния; путь — кусочно-линейный через
-			// предсказания узлов + мост Брауна + конус 10/90% OOS-остатков. Мало
+			// предсказания узлов + конус 10/90% отложенных остатков. Мало
 			// истории/нет вектора — фолбэк на профиль «типичного» дня и аналоги.
 			PathEnabled: true,
 			// Калибровка РАЗМАХА пути по «типичному похожему дню» (медиана размахов
@@ -194,16 +192,27 @@ func DefaultConfig() Config {
 
 // Config — конфигурация модуля (переносится в ai_strategy_data/config/config.json).
 type Config struct {
-	Timeframe           string      `json:"timeframe"`
-	DataDir             string      `json:"data_dir"`
-	AnalysisIntervalMin int         `json:"analysis_interval_min"` // бар анализа/разметки, мин (сбор идёт мельче: 1м)
-	StrategyNames       []string    `json:"strategy_names"`        // имена стратегий, чьи выходы собирать
-	Labeling            Labeling    `json:"labeling"`
-	Model               ModelCfg    `json:"model"`
-	Storage             StorageCfg  `json:"storage"`
-	Shape               ShapeCfg    `json:"shape"`
-	Reversal            ReversalCfg `json:"reversal"` // реверс-фильтр внутридневных разворотов
-	MinGate             MinGateCfg  `json:"min_gate"` // гейт «покупка только у минимума»
+	Finalization        FinalizationPolicy `json:"finalization"`
+	CatchUpWork         WorkLimits         `json:"catch_up_work"`
+	Timeframe           string             `json:"timeframe"`
+	DataDir             string             `json:"data_dir"`
+	AnalysisIntervalMin int                `json:"analysis_interval_min"` // бар анализа/разметки, мин (сбор идёт мельче: 1м)
+	StrategyNames       []string           `json:"strategy_names"`        // имена стратегий, чьи выходы собирать
+	Labeling            Labeling           `json:"labeling"`
+	Model               ModelCfg           `json:"model"`
+	Storage             StorageCfg         `json:"storage"`
+	Shape               ShapeCfg           `json:"shape"`
+	Reversal            ReversalCfg        `json:"reversal"` // реверс-фильтр внутридневных разворотов
+	MinGate             MinGateCfg         `json:"min_gate"` // гейт «покупка только у минимума»
+}
+
+// Clone keeps callers and HTTP configuration views from changing the feature
+// order or forecast parameters held by a running research strategy.
+func (c Config) Clone() Config {
+	c.StrategyNames = slices.Clone(c.StrategyNames)
+	c.Shape.AmpByH = slices.Clone(c.Shape.AmpByH)
+	c.Shape.PathHorizons = slices.Clone(c.Shape.PathHorizons)
+	return c
 }
 
 // MinGateCfg — гейт «покупка только у минимума» (и зеркально «продажа только у
@@ -235,9 +244,11 @@ type ShapeCfg struct {
 	Smooth           int     `json:"smooth"`            // окно сглаживания профиля (MA по бакетам)
 	MomentumStrength float64 `json:"momentum_strength"` // сила дрейфа по текущему моментуму
 	EMAStrength      float64 `json:"ema_strength"`      // сила наклона EMA10/EMA30
-	TailDF           float64 `json:"tail_df"`           // толстые хвосты шума (Student-t)
-	GarchLambda      float64 `json:"garch_lambda"`      // память кластера волатильности
-	VolScale         float64 `json:"vol_scale"`         // масштаб шума относительно реализованной волатильности дня
+	// Legacy texture fields remain readable and captured, but do not affect
+	// central forecasts, measured bands or trade plans.
+	TailDF      float64 `json:"tail_df"`
+	GarchLambda float64 `json:"garch_lambda"`
+	VolScale    float64 `json:"vol_scale"`
 	// BiasStrength — сила применения калиброванного внутридневного дрейфа (walk-forward
 	// самообучение, forecast_calib.json) к основному shape-графику: 0 — выключено.
 	BiasStrength float64 `json:"bias_strength"`
@@ -267,25 +278,20 @@ type ShapeCfg struct {
 	// похожей формой утра. Остаток дня берётся у k ближайших состояний. false —
 	// прежний сбор (форма последних analogWindowBars баров, якорь в том же бакете).
 	AnalogState bool `json:"analog_state"`
-	// Amplitude — амплитуда ожидаемого пути прогноза (≤1): walk-forward оценка точности
-	// (--shape-eval) показывает, насколько полный профильный ход точен; сжатие пути
-	// (амплитуда <1) подтягивает линию к факту и снижает RMSE. Оптимальное значение
-	// печатает --shape-eval. 0 — прежнее поведение (полная амплитуда).
+	// Amplitude scales the profile component only. Momentum, EMA and calibration
+	// stay independent; active AmpByH slots override this global value. Zero
+	// preserves legacy full amplitude. Research grid fits are not OOS approval.
 	Amplitude float64 `json:"shape_amplitude"`
-	// AmpByH — амплитуда по куска́м горизонта [≤60м, ≤120м, ≤240м, дальше]: отчёт
-	// --shape-eval («амплитуда по горизонту прогноза») показывает, что короткий
-	// горизонт терпит больше профильного хода, дальний — почти флэт. Пусто/нулевые —
-	// ровно Amplitude на всём горизонте.
+	// AmpByH overrides [<=60m, <=120m, <=240m, tail]. Missing/nonpositive slots
+	// use Amplitude. A missing list entry must never panic.
 	AmpByH []float64 `json:"amp_by_h,omitempty"`
-	// NoiseScale — масштаб текстурного OU-шума пути (0..1]: шум не несёт информации
-	// о конкретном дне и на walk-forward только увеличивает RMSE; уменьшение подтягивает
-	// уровни линии к факту, сохраняя лёгкий «характер движения» для торгового плана.
-	// 0 — прежнее поведение (полный шум, как VolScale=1).
+	// NoiseScale is a legacy, inactive texture field. It never creates a price
+	// movement or changes the measured bands of the central forecast.
 	NoiseScale float64 `json:"noise_scale"`
 	// PathEnabled — многогоризонтный путь ПО ВЕКТОРУ ПРИЗНАКОВ (подход питоновского
 	// ансамбля ИИ2, pathvec.go): в текущей точке собирается вектор состояния, по каждому
 	// горизонту {6,12,24,48,96,144} бакетов обучается ridge-медиана будущей лог-доходности,
-	// путь — через РЕАЛЬНЫЕ предсказания узлов (+ мост Брауна, конус 10/90% OOS-остатков).
+	// путь — через предсказания узлов и конус 10/90% отложенных остатков, без шума.
 	// Качественно реалистичнее профиля «типичного» дня: линия отражает прогноз хода
 	// конкретного дня, а не средний рисунок истории. false — прежний путь (профиль+аналоги).
 	PathEnabled bool `json:"path_enabled"`
@@ -331,12 +337,13 @@ type ReversalCfg struct {
 
 // Labeling — параметры пост-анализа и разметки целевых точек (Блок 2).
 type Labeling struct {
-	Mode           string  `json:"mode"`             // "clean" — детектор чистого хода (как было), "pivot" — свинг-разметка лоу/хай (много покупок/продаж)
-	MinProfitPct   float64 `json:"min_profit_pct"`   // X% — целевое движение для точки покупки/продажи
-	MaxDrawdownPct float64 `json:"max_drawdown_pct"` // Y% — допустимое промежуточное падение/рост (для режима clean)
-	LookaheadBars  int     `json:"lookahead_bars"`   // N баров вперёд (горизонт проверки)
-	LookbackBars   int     `json:"lookback_bars"`    // сколько истории нужно индикаторам
-	PivotWindow    int     `json:"pivot_window"`     // режим pivot: полуширина окна локального экстремума (в барах)
+	NoBuyRoundTripPct float64 `json:"no_buy_round_trip_pct"` // negative labels: estimated round-trip costs, default 0.3%
+	Mode              string  `json:"mode"`                  // "clean" — детектор чистого хода (как было), "pivot" — свинг-разметка лоу/хай (много покупок/продаж)
+	MinProfitPct      float64 `json:"min_profit_pct"`        // X% — целевое движение для точки покупки/продажи
+	MaxDrawdownPct    float64 `json:"max_drawdown_pct"`      // Y% — допустимое промежуточное падение/рост (для режима clean)
+	LookaheadBars     int     `json:"lookahead_bars"`        // N баров вперёд (горизонт проверки)
+	LookbackBars      int     `json:"lookback_bars"`         // сколько истории нужно индикаторам
+	PivotWindow       int     `json:"pivot_window"`          // режим pivot: полуширина окна локального экстремума (в барах)
 	// MaxPointsPerDay — потолок размеченных точек ЗА ДЕНЬ на тикер: не более N покупок и
 	// N продаж, из всех кандидатов дня оставляем самые прибыльные (по GainPct). Нужно, чтобы
 	// датасет модели не раздувался лавиной однотипных точек и ИИ учился на ЛУЧШИХ входах/выходах.
@@ -385,6 +392,9 @@ type StorageCfg struct {
 func (c Config) BaseDir() string { return c.Storage.Path }
 
 // Dir возвращает подкаталог хранилища (raw/labeled/models/reports), создавая его.
+// labeled and models/model.json are the legacy layout after training-store
+// migration. Use LoadDatasetFromDisk/ModelArtifactPath or snapshot export for
+// the authoritative recommendation-model data. Forecast files stay in models.
 func (c Config) Dir(name string) (string, error) {
 	p := filepath.Join(c.BaseDir(), name)
 	if err := os.MkdirAll(p, 0o755); err != nil {
@@ -393,27 +403,10 @@ func (c Config) Dir(name string) (string, error) {
 	return p, nil
 }
 
-// Load загружает конфигурацию из файла; при отсутствии файла возвращает DefaultConfig
-// (и может сохранить её, если cfgPath задан корректно). Необязательный путь.
+// Load is a read-only compatibility wrapper. Empty path selects builtins;
+// an explicit missing/invalid file returns no usable configuration. Defaults
+// are created only by the separate, explicit aiconfig offline command.
 func Load(cfgPath string) (Config, error) {
-	cfg := DefaultConfig()
-	if cfgPath == "" {
-		return cfg, nil
-	}
-	b, err := os.ReadFile(cfgPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// Первый запуск: сохраняем дефолты на диск для ручной правки.
-			_ = os.MkdirAll(filepath.Dir(cfgPath), 0o755)
-			if jb, jerr := json.MarshalIndent(cfg, "", "  "); jerr == nil {
-				_ = os.WriteFile(cfgPath, jb, 0o644)
-			}
-			return cfg, nil
-		}
-		return cfg, fmt.Errorf("aistrat: прочитать конфиг %s: %w", cfgPath, err)
-	}
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		return cfg, fmt.Errorf("aistrat: разобрать конфиг %s: %w", cfgPath, err)
-	}
-	return cfg, nil
+	cfg, _, err := ReadConfigSource(cfgPath)
+	return cfg, err
 }

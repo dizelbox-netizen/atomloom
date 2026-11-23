@@ -206,7 +206,7 @@ export default function PhotoLightbox(): JSX.Element {
           </>
         )}
       </div>
-      <div className="text-center text-[11px] text-white/50 pb-2">
+      <div className="text-center text-[0.75rem] text-white/50 pb-2">
         колесо — зум · двойной клик — 1:1/2× · перетаскивание — сдвиг · ←/→ —
         листать · Esc — закрыть
       </div>

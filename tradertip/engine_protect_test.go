@@ -15,7 +15,7 @@ import (
 // брокером (защита активна проверяется в отдельном тесте; здесь тестируем логику
 // работы с самими заявками, не гейт по типам брокера).
 func mkProtectEngine() *Engine {
-	return NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015},
+	return newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015},
 		&fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 }
 
@@ -128,6 +128,7 @@ func TestCancelProtects(t *testing.T) {
 	fb := &fakeBroker{}
 	e := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	protectOrder(e, "SBER")
+	assureCancelledOrderFixture(t, e)
 	e.cancelProtects("SBER", "стоп-лосс")
 	if fb.cancels != 1 {
 		t.Fatalf("брокер должен был отменить 1 заявку, отменил %d", fb.cancels)
@@ -217,7 +218,12 @@ func (t *tinkoffFakeBroker) MarketOrderSupported() bool { return true }
 func (t *tinkoffFakeBroker) Sell(ticker string, shares int, price float64) (*broker.Order, error) {
 	t.sellCalls++
 	t.lastSellPrice = price
-	return t.fakeBroker.Sell(ticker, shares, price)
+	o, err := t.fakeBroker.Sell(ticker, shares, price)
+	if err == nil && price == 0 {
+		// Acceptance of a market order is not an execution at a zero price.
+		o.Status, o.FilledShares = broker.StatusWorking, 0
+	}
+	return o, err
 }
 
 // TestProtectEscalatesToMarketSell — если лимитная защитная продажа отклоняется брокером
@@ -227,7 +233,7 @@ func (t *tinkoffFakeBroker) Sell(ticker string, shares int, price float64) (*bro
 // день → −1.55%).
 func TestProtectEscalatesToMarketSell(t *testing.T) {
 	fb := &tinkoffFakeBroker{fakeBroker: fakeBroker{sellErr: errors.New("rpc error: 30034 недостаточно средств")}}
-	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
+	e := newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
 		broker.NewJournal(""), nil, execution.CostModel{}, false)
 	e.ledger["DATA"] = &ledgerPos{qty: 195, avg: 87.46}
 	e.prevPrice["DATA"] = 89.0
@@ -264,7 +270,7 @@ func TestProtectEscalatesToMarketSell(t *testing.T) {
 // резервирует бумаги и все последующие продажи упираются в 30034 (FLOT/TGKA 28.09).
 func TestPlaceProtectSkipsDuplicateWhenCovered(t *testing.T) {
 	b := &fakeBroker{}
-	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, b,
+	e := newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, b,
 		broker.NewJournal(""), nil, execution.CostModel{}, false)
 	e.ledger["SBER"] = &ledgerPos{qty: 100, avg: 100}
 	protectOrder(e, "SBER") // активная защита на 100 шт покрывает позицию целиком
@@ -285,7 +291,7 @@ func TestPlaceProtectSkipsDuplicateWhenCovered(t *testing.T) {
 // сверх объёма уже стоящей защитной заявки (остаток лёгкой продажи покрывает не всё).
 func TestPlaceProtectAllowsTopUp(t *testing.T) {
 	b := &fakeBroker{}
-	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, b,
+	e := newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, b,
 		broker.NewJournal(""), nil, execution.CostModel{}, false)
 	e.ledger["SBER"] = &ledgerPos{qty: 150, avg: 100}
 	p := protectOrder(e, "SBER") // активная защита только на 100 шт
@@ -298,6 +304,10 @@ func TestPlaceProtectAllowsTopUp(t *testing.T) {
 	if b.sells == before {
 		t.Fatalf("защита на остаток (150>100) не должна пропускаться: sells=%d", b.sells)
 	}
+	orders := e.Orders()
+	if len(orders) != 2 || orders[1].Shares != 50 || orders[0].Shares-orders[0].Filled+orders[1].Shares != 150 {
+		t.Fatalf("top-up must cover only 50 unreserved shares: %+v", orders)
+	}
 }
 
 // TestProtectEscalationSkipsWhenSessionClosed — рыночную эскалацию застрявшего выхода не
@@ -305,7 +315,7 @@ func TestPlaceProtectAllowsTopUp(t *testing.T) {
 // после N отклонений» вплоть до 22:45). Сессия «закрыта» → эскалация не доходит до посылки.
 func TestProtectEscalationSkipsWhenSessionClosed(t *testing.T) {
 	fb := &tinkoffFakeBroker{fakeBroker: fakeBroker{sellErr: errors.New("rpc error: 30034 недостаточно средств")}}
-	e := NewEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
+	e := newExecutionTestEngine(EngineConfig{ProtectTake: true, ProtectPct: 0.015}, fb,
 		broker.NewJournal(""), nil, execution.CostModel{}, false)
 	e.ledger["DATA"] = &ledgerPos{qty: 195, avg: 87.46}
 	e.prevPrice["DATA"] = 89.0
@@ -346,6 +356,7 @@ func TestReconcilePhantomOnRejectedProtect(t *testing.T) {
 	e.mu.Unlock()
 	protectOrder(e, "TGKA")
 
+	assureCancelledOrderFixture(t, e)
 	e.reconcilePhantomForRejectedProtect("TGKA")
 
 	if !e.phantomBlocked("TGKA") {

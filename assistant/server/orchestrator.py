@@ -147,22 +147,27 @@ def rank_task(task: dict, agent: str, caps: set[str]) -> float:
         + (0.05 if "urgent" in tags else 0.0) + profile_bonus
 
 
-def select_task(tasks: list[dict], agent: str, caps: set[str]) -> dict | None:
-    if not config.ORCHESTRATOR_ENABLED:
-        return tasks[0] if tasks else None
+def ranked_tasks(tasks: list[dict], agent: str, caps: set[str]) -> list[dict]:
     candidates = [t for t in tasks if leases.eligible(t, agent, caps)]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda t: rank_task(t, agent, caps))
+    if config.ORCHESTRATOR_ENABLED:
+        candidates.sort(key=lambda t: rank_task(t, agent, caps), reverse=True)
+    return candidates
+
+
+def select_task(tasks: list[dict], agent: str, caps: set[str]) -> dict | None:
+    return next(iter(ranked_tasks(tasks, agent, caps)), None)
 
 
 def desired_replicas(open_count: int, active: int) -> int:
-    """Сколько слотов нужно базовому агенту: 1 + дополнительный при наплыве."""
+    """Сколько слотов нужно базовому агенту: 1 базовый + допслоты при наплыве.
+    2-й слот — с AGENT_SCALE_UP_QUEUE открытых задач, 3-й — только при
+    большом наплыве AGENT_SCALE_UP_QUEUE_2 (07.11: 3-й слот при open>15)."""
     threshold = max(1, config.AGENT_SCALE_UP_QUEUE)
     extra = 0
     if open_count >= threshold:
-        extra = min(config.AGENT_MAX_REPLICAS - 1,
-                    (open_count - threshold) // max(1, threshold) + 1)
+        extra += 1
+    if open_count >= config.AGENT_SCALE_UP_QUEUE_2:
+        extra = min(config.AGENT_MAX_REPLICAS - 1, extra + 1)
     return min(config.AGENT_MAX_REPLICAS, max(1, active, 1 + extra))
 
 
@@ -211,11 +216,6 @@ def _start_slot(base: str, slot: int, script: Path) -> bool:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True, cwd=str(config.ROOT))
     store.append_log("agent-loop", f"▶ оркестратор: запущен слот {aid}")
-    try:
-        (config.RUNTIME / f"agent-loop-{aid}.script-inode").write_text(
-            str(script.stat().st_ino))
-    except OSError:
-        pass
     return True
 
 

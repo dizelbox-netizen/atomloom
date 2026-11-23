@@ -9,7 +9,7 @@ import (
 
 // NIn — количество признаков сделки, подаваемых на вход сети:
 // nInd значений каждого индикатора-компонента (14) + волатильность + one-hot
-// режима (3) + one-hot дня недели (5) + прошлый опыт (global EV и win rate) +
+// режима (3) + one-hot дня недели (5) + два резервных нулевых входа (schema 2) +
 // направление (IsShort) + показатели-фильтры входа (RVOL, имнульс/нож, тренд-фильтр,
 // старший ТФ up/down) + контекст защитных отклонений перед входом (пик/нож/прочие)
 // + сила каждой стратегии набора (nStrats, 11 свечных + ИИ-модуль + ИИ-прогноз)
@@ -116,22 +116,31 @@ func (m *mlp) marshal() ([]byte, error) {
 	}{m.W1, m.B1, m.W2, m.B2})
 }
 
+// unmarshal validates the complete architecture before replacing any weights.
+// JSON decoding into arrays alone silently pads truncated layers with zeroes.
 func (m *mlp) unmarshal(data []byte) error {
-	// Проверяем размерность сохранённой сети. Размерность входов менялась между версиями
-	// программы (12 → 25 → 41); если загрузить более старую сеть, json.Unmarshal молча
-	// допишет недостающие веса нулями — сеть потеряет смысл и вернёт ~0.5 на любом входе,
-	// то есть «Нейросеть сделок» перестанет что-либо рекомендовать. Такая модель считается
-	// несовместимой → NewAnalyzer сбросит её к чистому состоянию и переобучит заново.
 	var probe struct {
 		W1 [][]float64 `json:"w1"`
+		B1 []float64   `json:"b1"`
+		W2 []float64   `json:"w2"`
+		B2 *float64    `json:"b2"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return err
 	}
-	for _, row := range probe.W1 {
-		if len(row) != NIn {
-			return fmt.Errorf("несовместимая размерность сети: на входе %d признаков, ожидается %d (модель устарела — переобучить)", len(row), NIn)
-		}
+	if len(probe.W1) != nHidden || len(probe.B1) != nHidden || len(probe.W2) != nHidden || probe.B2 == nil {
+		return fmt.Errorf("incomplete or incompatible network layers")
 	}
-	return json.Unmarshal(data, m)
+	var next mlp
+	for i, row := range probe.W1 {
+		if len(row) != NIn {
+			return fmt.Errorf("incompatible input dimension: %d, expected %d", len(row), NIn)
+		}
+		copy(next.W1[i][:], row)
+	}
+	copy(next.B1[:], probe.B1)
+	copy(next.W2[:], probe.W2)
+	next.B2 = *probe.B2
+	*m = next
+	return nil
 }

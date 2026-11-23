@@ -11,6 +11,8 @@ def handler(args: dict, ctx: dict):
     try:
         resp = llm.chat_with_fallback(
             "", [{"role": "user", "content": prompt}], role="adviser",
+            # assistant-008: запрос к советнику — роутеру (shadow)
+            task=dict(text=prompt),
             temperature=config.LLM_TEMPERATURE_ADVISER)
         return {"answer": resp.text}
     except Exception as e:

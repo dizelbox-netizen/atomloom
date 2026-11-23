@@ -23,6 +23,9 @@ func tableTrade(day int, hour int, pnl float64, score float64, mutate func(*trad
 	if mutate != nil {
 		mutate(&tr)
 	}
+	if tr.ContextSource == "snapshot" {
+		tr = syntheticTuneDecision(tr)
+	}
 	return tr
 }
 
@@ -51,7 +54,7 @@ func TestBuildTableRules(t *testing.T) {
 	// Мало данных: час 16 (3 сделки) → правило не появляется.
 	hist = append(hist, tableTrade(20, 16, -100, 0.9, nil), tableTrade(20, 16, -100, 0.9, nil), tableTrade(20, 16, -100, 0.9, nil))
 
-	tbl := BuildTable(hist, DefaultBootstrap)
+	tbl := BuildTable(completeSyntheticHistory(hist), DefaultBootstrap)
 	if p, ok := tbl.Axes["час 13"]; !ok || !p.Forbidden {
 		t.Fatalf("час 13 должен быть под запретом, got %+v ok=%v", p, ok)
 	}
@@ -135,7 +138,7 @@ func TestReplayNoLookAhead(t *testing.T) {
 			}))
 		}
 	}
-	res := Replay(all, 1, DefaultBootstrap)
+	res := Replay(completeSyntheticHistory(all), 1, DefaultBootstrap)
 	if res.Blocked != 20 {
 		t.Fatalf("адаптер должен заблокировать 20 убыточных входов дня 2, заблокировано %d", res.Blocked)
 	}
@@ -145,9 +148,9 @@ func TestReplayNoLookAhead(t *testing.T) {
 	if res.Base.PnL >= res.Adapt.PnL {
 		t.Fatalf("блокировка убыточной серии должна улучшать P/L: base %+.0f adapt %+.0f", res.Base.PnL, res.Adapt.PnL)
 	}
-	// Вердикт: улучшение по всем осям → применяем.
-	if !res.CanApply {
-		t.Fatalf("ожидали вердикт «применим», got: %s", res.Verdict)
+	// Comparison improves, but this method cannot authorize a release.
+	if !res.ComparisonPassed || res.CanApply {
+		t.Fatalf("ожидали положительную диагностику без допуска, got: %s", res.Verdict)
 	}
 }
 
@@ -166,7 +169,7 @@ func TestReplayVerdictObserve(t *testing.T) {
 			all = append(all, tr)
 		}
 	}
-	res := Replay(all, 2, DefaultBootstrap)
+	res := Replay(completeSyntheticHistory(all), 2, DefaultBootstrap)
 	if res.CanApply {
 		t.Fatalf("катастрофическое сокращение сделок не должно давать «применим»: %s", res.Verdict)
 	}
@@ -185,7 +188,7 @@ func TestPrintReplaySections(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		all = append(all, tableTrade(2, 13, -100, 0.9, func(tr *trades.Trade) { tr.ID = "d2" }))
 	}
-	res := Replay(all, 2, DefaultBootstrap)
+	res := Replay(completeSyntheticHistory(all), 2, DefaultBootstrap)
 	var buf bytes.Buffer
 	PrintReplay(res, &buf)
 	s := buf.String()

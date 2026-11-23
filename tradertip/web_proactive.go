@@ -1,33 +1,20 @@
 package main
 
-// Файл web_proactive.go — страница «Проактивная торговля» (/proactive) и её API:
-// текущее состояние проактивного контура (план сессии B1 + ветки уровней B2 +
-// мягкий режим + B5 Монте-Карло, internal/proactive) без заглядывания в консоль.
-//
-// ЖИВАЯ ИНТЕГРАЦИЯ (14.10.2026): контролёр подключён к движку тем же флагом
-// --proactive, что и правила «ведения по ветвям» — filter_by_plan на каждом
-// кандидате входа в decide(), мягкая подстройка размера, риск-бюджет дня,
-// MC-гейт, exit-правила веток (флет-выход, всплеск объёма против позиции),
-// реестр веток аккаунта. Страница показывает статус (вкл/выкл) и live-счётчики.
-// Дисциплина та же: по A/B-замеру контур — редукция риска, а не отбор
-// (контрфактика отклонённых в среднем НЕ хуже одобренных), поэтому дефолт —
-// выкл; решение о работе контура — за флагом и paper-фазой. Страница честно
-// показывает это состояние и всё накопленное по модулю:
-//   - конфигурация контура (data/tune/proactive.json поверх встроенных дефолтов);
-//   - последний A/B-отчёт (data/tune/proactive-ab.json): walk-forward окна,
-//     метрики A (без контура) против B (с контуром), контрфактика отклонённых,
-//     вердикт (гейт шага 4 + часть C), пересчитанный из окон отчёта;
-//   - персистентный реестр веток (data/proactive/branches.jsonl): сделки по
-//     веткам с P/L.
+// Read-only proactive diagnostics: actual controller configuration, separately
+// observed settings file, historical research reports, and unverified outcomes.
+// A research draft is not consumed as executable configuration. Missing,
+// invalid and unapplied settings are distinct; none grants trading authority.
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
+	"time"
 
 	"tradertip/internal/proactive"
 )
@@ -39,7 +26,7 @@ var proactiveHTML string
 func (d *dashboard) proactivePageHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageWithSidebar(proactiveHTML)))
+	_, _ = w.Write([]byte(d.renderPage(proactiveHTML)))
 }
 
 // proactiveDataDirOr — каталог данных страницы: каталог самонастройки
@@ -53,8 +40,10 @@ func (d *dashboard) proactiveDataDirOr() string {
 
 // proactiveLiveState — состояние контура в живой торговле.
 type proactiveLiveState struct {
-	Connected bool   `json:"connected"` // Controller подключён к движку (флаг --proactive)
-	Note      string `json:"note"`      // объяснение состояния
+	Budget       *proactive.BudgetState `json:"budget,omitempty"`
+	BudgetReason string                 `json:"budgetReason,omitempty"`
+	Connected    bool                   `json:"connected"` // Controller подключён к движку (флаг --proactive)
+	Note         string                 `json:"note"`      // объяснение состояния
 	// Live-счётчики контролёра с момента старта движка (Connected=true).
 	Approved int            `json:"approved,omitempty"`
 	Soft     int            `json:"soft,omitempty"` // из них — вне веток (мягкий режим)
@@ -88,6 +77,7 @@ type proactiveABReport struct {
 
 // proactiveBranchAgg — агрегат реестра по ветке (тикер × тип ветки).
 type proactiveBranchAgg struct {
+	Dir    int     `json:"dir"`
 	Ticker string  `json:"ticker"`
 	Kind   string  `json:"kind"`
 	Trades int     `json:"trades"`
@@ -116,46 +106,107 @@ type proactiveRegLine struct {
 
 // proactiveStateResp — ответ GET /api/proactive/state: всё, что рисует страница.
 type proactiveStateResp struct {
-	Live     proactiveLiveState `json:"live"`
-	Cfg      proactive.Cfg      `json:"cfg"`
-	CfgFile  bool               `json:"cfgFile"` // есть переопределения в proactive.json
-	AB       *proactiveABReport `json:"ab,omitempty"`
-	Registry *proactiveRegistry `json:"registry,omitempty"`
+	LastCycle        *proactiveCycleState       `json:"lastCycle,omitempty"`
+	RegistryEvidence proactive.RegistryHistory  `json:"registryEvidence"`
+	RegistrySource   string                     `json:"registrySource"`
+	CfgSource        string                     `json:"cfgSource"` // runtime_controller, file or defaults
+	CfgEvidence      proactive.SettingsEvidence `json:"cfgEvidence"`
+	CfgAvailable     bool                       `json:"cfgAvailable"`
+	CfgRuntimeSHA256 *string                    `json:"cfgRuntimeSHA256"`
+	Live             proactiveLiveState         `json:"live"`
+	Cfg              *proactive.Cfg             `json:"cfg"`
+	CfgFile          bool                       `json:"cfgFile"` // есть переопределения в proactive.json
+	AB               *proactiveABReport         `json:"ab,omitempty"`
+	Registry         *proactiveRegistry         `json:"registry,omitempty"`
 	// Branch — отчёт майнинга правил ведения позиции по ветвям
 	// (data/tune/branch-manage.json; nil — майнинг ещё не запускался).
 	Branch *proactive.BranchMinReport `json:"branch,omitempty"`
+}
+
+type proactiveCycleState struct {
+	CompletedAt time.Time         `json:"completedAt"`
+	Restored    bool              `json:"restored,omitempty"`
+	PlanChecks  *[]cyclePlanCheck `json:"planChecks,omitempty"`
 }
 
 // apiProactiveStateHandler — GET /api/proactive/state.
 func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "GET required", 405)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		http.Error(w, "proactive state accepts no parameters", 400)
+		return
+	}
 	resp := proactiveStateResp{}
+	if _, last := d.eng.cycleStatusSnapshot(); last != nil {
+		resp.LastCycle = &proactiveCycleState{CompletedAt: last.CompletedAt, Restored: last.Restored, PlanChecks: last.PlanChecks}
+	}
 	dir := d.proactiveDataDirOr()
-	resp.Cfg, resp.CfgFile = proactiveCfgForPage(dir)
+	settings, settingsErr := proactive.LoadSettings(filepath.Join(dir, "tune", "proactive.json"), false)
+	resp.CfgEvidence = settings.Evidence
+	resp.CfgAvailable = settingsErr == nil
+	if settingsErr == nil {
+		cfg := settings.Config
+		resp.Cfg = &cfg
+	}
+	resp.CfgFile = settings.Evidence.Status == "LOADED"
+	resp.CfgSource = "unavailable"
+	if settingsErr == nil {
+		resp.CfgSource = "defaults"
+	}
+	if resp.CfgFile {
+		resp.CfgSource = "file"
+	}
 	switch {
+	case d.proactiveStartupIssue != "":
+		resp.Cfg, resp.CfgAvailable, resp.CfgSource = nil, false, "unavailable"
+		resp.Live = proactiveLiveState{Connected: false, Note: "Проактивный модуль не подключён: настройки при запуске требуют проверки (" + d.proactiveStartupIssue + "). Новые входы заблокированы независимым контуром; проверенные сокращения позиций доступны. Изменение файла не снимает блокировку текущего процесса."}
 	case d.eng != nil && d.eng.cfg.Proactive != nil:
+		currentCfg := d.eng.cfg.Proactive.Config()
+		resp.Cfg = &currentCfg
+		resp.CfgSource = "runtime_controller"
+		encoded, err := proactive.RuntimeNativeConfigArtifact(currentCfg)
+		resp.CfgAvailable = err == nil
+		if err == nil {
+			sum := sha256.Sum256(encoded)
+			id := hex.EncodeToString(sum[:])
+			resp.CfgRuntimeSHA256 = &id
+		} else {
+			resp.Cfg = nil
+			resp.CfgSource = "unavailable"
+		}
 		st := d.eng.cfg.Proactive.Stats()
+		budget, budgetReason := d.eng.cfg.Proactive.BudgetStatus()
 		resp.Live = proactiveLiveState{
-			Connected: true,
-			Approved:  st.Approved,
-			Soft:      st.ApprovedSoft,
-			Rejected:  st.Rejected,
-			Reasons:   st.Reasons,
-			MCRun:     st.MCRun,
+			Budget:       &budget,
+			BudgetReason: budgetReason,
+			Connected:    true,
+			Approved:     st.Approved,
+			Soft:         st.ApprovedSoft,
+			Rejected:     st.Rejected,
+			Reasons:      st.Reasons,
+			MCRun:        st.MCRun,
 			Note: "Контур «план сессии» ВКЛЮЧЕН (флаг --proactive): filter_by_plan на каждом " +
-				fmt.Sprintf("кандидате входа, мягкая подстройка размера (вне веток ×%.2f), ", resp.Cfg.SoftSizeMul) +
+				fmt.Sprintf("кандидате входа, мягкая подстройка размера (вне веток ×%.2f), ", currentCfg.SoftSizeMul) +
 				"риск-бюджет дня, exit-правила веток (флет-выход, всплеск объёма против позиции), " +
 				"MC-гейт. Счётчики — с момента старта движка; история срабатываний — реестр веток.",
+		}
+		if budget.Validate() != nil {
+			resp.Live.Budget = nil
+			resp.Live.BudgetReason = "текущая сессия бюджета ещё не подтверждена"
 		}
 	case d.eng != nil:
 		resp.Live = proactiveLiveState{
 			Connected: false,
 			Note: "Движок работает БЕЗ проактивного контура (флаг --proactive выключен): " +
-				"контролёр «план сессии» и правила ведения позиции (S2) молчат. Правило " +
-				"S2_scale_out интегрировано в движок (частичная фиксация при «раздаче на пике», " +
-				"edge +72 ₽/сделку, 3/3 walk-forward окон) и ждёт paper-фазы. Контур плана дня " +
-				"по A/B-замеру — редукция риска, а не отбор; включать или нет — решает флаг --proactive.",
+				"контролёр «план сессии» и правила ведения позиции (S2) не подключены. " +
+				"Исторические отчёты ниже описывают отдельные исследования и не подтверждают " +
+				"прибыльность текущей сборки. Подключение модуля не выдаёт торговый допуск.",
 		}
 	default:
 		resp.Live = proactiveLiveState{
@@ -165,7 +216,8 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	resp.AB = loadProactiveABReport(dir)
-	resp.Registry = loadProactiveRegistry(filepath.Join(dir, "proactive", "branches.jsonl"))
+	resp.RegistryEvidence, resp.RegistrySource = d.proactiveRegistryHistory()
+	resp.Registry = registryForPage(resp.RegistryEvidence)
 	resp.Branch = loadBranchManage(dir)
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -241,57 +293,50 @@ func proactiveVerdictOf(rows []abWin, soft bool) proactiveVerdict {
 
 // loadProactiveRegistry — сводка персистентного реестра веток (nil — реестра нет):
 // агрегат сделок по веткам + последние события.
-func loadProactiveRegistry(path string) *proactiveRegistry {
-	b, err := os.ReadFile(path)
-	if err != nil {
+func registryForPage(history proactive.RegistryHistory) *proactiveRegistry {
+	if !history.Available || history.Rows == nil || history.PnL == nil {
 		return nil
 	}
-	var lines []proactiveRegLine
-	for _, ln := range jsonLines(b) {
-		var l proactiveRegLine
-		if json.Unmarshal(ln, &l) == nil && l.Ticker != "" {
-			lines = append(lines, l)
-		}
+	reg := &proactiveRegistry{Lines: *history.Rows, Trades: *history.Rows, PnL: *history.PnL,
+		Branches: []proactiveBranchAgg{}, Recent: []proactiveRegLine{}}
+	for _, g := range history.Groups {
+		reg.Branches = append(reg.Branches, proactiveBranchAgg{Ticker: g.Ticker, Kind: g.Kind,
+			Dir: g.Dir, Trades: g.Rows, PnL: g.PnL, Last: g.LastDate})
 	}
-	if len(lines) == 0 {
-		return nil
+	for _, row := range history.Recent {
+		reg.Recent = append(reg.Recent, proactiveRegLine(row))
 	}
-	reg := &proactiveRegistry{Lines: len(lines)}
-	agg := map[string]*proactiveBranchAgg{}
-	for _, l := range lines {
-		reg.Trades++
-		reg.PnL += l.PnL
-		key := l.Ticker + "|" + l.Kind
-		a := agg[key]
-		if a == nil {
-			a = &proactiveBranchAgg{Ticker: l.Ticker, Kind: l.Kind}
-			agg[key] = a
-		}
-		a.Trades++
-		a.PnL += l.PnL
-		if l.Date > a.Last {
-			a.Last = l.Date
-		}
-	}
-	for _, a := range agg {
-		reg.Branches = append(reg.Branches, *a)
-	}
-	sort.Slice(reg.Branches, func(i, j int) bool {
-		if reg.Branches[i].Trades != reg.Branches[j].Trades {
-			return reg.Branches[i].Trades > reg.Branches[j].Trades
-		}
-		return reg.Branches[i].PnL > reg.Branches[j].PnL
-	})
-	// Последние события — новые сверху, не больше 30.
-	const recentMax = 30
-	if len(lines) > recentMax {
-		lines = lines[len(lines)-recentMax:]
-	}
-	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-		lines[i], lines[j] = lines[j], lines[i]
-	}
-	reg.Recent = lines
 	return reg
+}
+
+func loadProactiveRegistry(path string) *proactiveRegistry {
+	history, _ := proactive.ReadRegistryHistory(path, time.Now())
+	return registryForPage(history)
+}
+
+// Only a connected controller or the explicitly selected account can own this
+// observation. Shared data/proactive and file-config registry_path are not fallbacks.
+func (d *dashboard) proactiveRegistryHistory() (proactive.RegistryHistory, string) {
+	if d.eng != nil && d.eng.cfg.Proactive != nil {
+		history, _ := d.eng.cfg.Proactive.RegistryHistory()
+		return history, "runtime_controller"
+	}
+	if d.account != "" {
+		root := filepath.Join(d.proactiveDataDirOr(), sanitizeAccount(d.account))
+		if d.tr != nil {
+			if filepath.Base(d.tr.Dir()) != sanitizeAccount(d.account) {
+				history, _ := proactive.ReadRegistryHistory("", time.Now())
+				history.Status, history.Reason = "ACCOUNT_UNAVAILABLE", "STORE_ACCOUNT_MISMATCH"
+				return history, "unavailable"
+			}
+			root = d.tr.Dir()
+		}
+		history, _ := proactive.ReadRegistryHistory(filepath.Join(root, "proactive/branches.jsonl"), time.Now())
+		return history, "selected_account"
+	}
+	history, _ := proactive.ReadRegistryHistory("", time.Now())
+	history.Status, history.Reason = "ACCOUNT_UNAVAILABLE", "NO_SELECTED_ACCOUNT"
+	return history, "unavailable"
 }
 
 // jsonLines — строки JSONL без хвостовых переводов (файл реестра маленький).

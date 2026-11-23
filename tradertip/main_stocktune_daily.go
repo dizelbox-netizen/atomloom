@@ -1,22 +1,7 @@
 package main
 
-// Ежедневное перестроение индивидуальной самонастройки бумаг (19.10.2026) —
-// флаг --stock-tune-daily (по умолчанию включён).
-//
-// Ответ на запрос «перестроение должно происходить каждый день и быть
-// корректным»: правила stock-tune строились вручную (CLI --stock-tune при
-// остановленном движке) и без пересчёта протухали — запрет бумаги, найденный
-// на одной эпохе рынка, оставался навсегда, потому что у запрещённой бумаги
-// нет сделок и живой статистики для purge контура 1 (кейс 19.10: SBER/VTBR
-// под запретом с 14.10, в утреннее окно 10:00–10:30 движок недополучил
-// ~15–20k₽ на пяти голубых фишках).
-//
-// Механика: в 00:30 МСК (рынок закрыт, сырьё за день целиком в raw) движок
-// строит правила заново ТЕМ ЖЕ кодом, что CLI (stockTuneBuild), пишет
-// data/tune/stock-tune.json и ГОРЯЧО применяет к живому провайдеру
-// (LiveProvider.ApplyStockTune — семантика замены: запреты, потерявшие
-// OOS-оправдание, снимаются без рестарта). Догоняющий прогон при старте,
-// если правила старше суток и сейчас вне торговой сессии.
+// Daily stock research refresh: results are saved as proposals only.
+// It cannot remove bans, change active thresholds, or authorize a release.
 
 import (
 	"encoding/json"
@@ -84,17 +69,17 @@ func stockTuneStale(dataDir string) bool {
 // loadStockTuneAI — изолированный экземпляр ИИ-модуля для реплея сигналов
 // (зеркало CLI-ветки в main.go: LoadModelOnly без фоновых горутин, живое
 // состояние движка не трогается). nil — калибровка по технабору.
-func loadStockTuneAI(aiCfgPath string) *aistrat.AIStrategy {
+func loadStockTuneAI(aiCfgPath string) (*aistrat.AIStrategy, error) {
 	aiCfg, err := aistrat.Load(aiCfgPath)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	ai := aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 	if err := ai.LoadModelOnly(); err != nil {
 		log.Printf("[stock-tune-daily] модель нейросети не загружена (%v) — калибровка по технабору", err)
-		return nil
+		return nil, nil
 	}
-	return ai
+	return ai, nil
 }
 
 // stockTuneDailyLoop — ночной цикл: догоняющий прогон при старте (правила
@@ -117,8 +102,12 @@ func stockTuneDailyLoop(dataDir, aiCfgPath string, days, top, horizon int, p *tu
 // применение к живому провайдеру. Ошибка не фатальна: следующая попытка —
 // завтра в 00:30 (живой движок продолжает работать на прежних правилах).
 func stockTuneDailyOnce(dataDir, aiCfgPath string, days, top, horizon int, p *tune.LiveProvider) {
-	ai := loadStockTuneAI(aiCfgPath)
-	rules, _, nCand, err := stockTuneBuild(days, top, horizon, ai)
+	ai, configErr := loadStockTuneAI(aiCfgPath)
+	if configErr != nil {
+		log.Printf("[stock-tune-daily] конфигурация ИИ требует проверки; исследование не запущено")
+		return
+	}
+	rules, _, nCand, err := stockTuneBuild(days, top, horizon, ai, dataDir)
 	if err != nil {
 		log.Printf("[stock-tune-daily] пересчёт не состоялся: %v", err)
 		return
@@ -127,9 +116,9 @@ func stockTuneDailyOnce(dataDir, aiCfgPath string, days, top, horizon int, p *tu
 	log.Printf("[stock-tune-daily] данных %d дней, кандидатов %d → правил %d", days, nCand, len(rules))
 	var forb []string
 	for _, r := range rules {
-		log.Printf("[stock-tune-daily]   %-6s [%s] ступени: min-score %+.2f, rvol %+.2f, композит-гейт −%.2f | OOS %+.2f%% → %+.2f%% (n=%d)%s",
+		log.Printf("[stock-tune-daily]   %-6s [%s] ступени: min-score %+.2f, rvol %+.2f, композит-гейт −%.2f | %s%s",
 			r.Ticker, r.Character, float64(r.MinScoreSteps)*0.05, float64(r.RVOLSteps)*0.10,
-			float64(r.CompGateSteps)*0.05, r.BaseExp, r.TunedExp, r.TestN,
+			float64(r.CompGateSteps)*0.05, stockRuleDiagnosticText(r),
 			map[bool]string{true: " — ЗАПРЕТ входов", false: ""}[r.Forbid])
 		if r.Forbid {
 			forb = append(forb, r.Ticker)
@@ -139,10 +128,14 @@ func stockTuneDailyOnce(dataDir, aiCfgPath string, days, top, horizon int, p *tu
 		log.Printf("[stock-tune-daily] сохранение: %v", err)
 		return
 	}
-	n := p.ApplyStockTune(rules, time.Now())
-	tail := fmt.Sprintf("запрещены: %s", strings.Join(forb, ", "))
-	if len(forb) == 0 {
-		tail = "запретов нет"
+	proposal, err := p.ProposeStockTune(rules, time.Now())
+	if err != nil {
+		log.Printf("[stock-tune-daily] кандидат не сохранён: %v", err)
+		return
 	}
-	log.Printf("[stock-tune-daily] применено осей: %d (%s); %s", n, filepath.Join(dataDir, "tune", "stock-tune.json"), tail)
+	tail := fmt.Sprintf("кандидаты запрета: %s", strings.Join(forb, ", "))
+	if len(forb) == 0 {
+		tail = "кандидатов запрета нет"
+	}
+	log.Printf("[stock-tune-daily] исследовательский кандидат %s (%s); %s; торговый профиль не изменён", proposal.ID, filepath.Join(dataDir, "tune", "stock-tune.json"), tail)
 }

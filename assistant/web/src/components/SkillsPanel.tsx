@@ -59,12 +59,18 @@ type SkillForm = {
   auto_dialog: boolean;
 };
 
+// Настройки автоответа (T438) имеют смысл только у скила дежурства:
+// их потребитель (вотч duty-watch.sh / duty.mjs) живёт в
+// state/skills/дежурство-oms-duty/. У остальных скилов галочки скрыты
+// (бага T1176: показывались и сохранялись всем скилам).
+const DUTY_SKILL = "дежурство-oms-duty";
+
 const inputCls =
   "w-full rounded-lg border border-edge bg-panel px-2.5 py-1.5 text-xs text-text outline-none transition-colors focus:border-accent";
-const lbl = "text-[11px] font-medium text-muted";
+const lbl = "text-[0.75rem] font-medium text-muted";
 const cardCls = "rounded-xl border border-edge bg-panel-2 p-3.5 space-y-3";
 const chipCls =
-  "rounded-md border border-edge px-1.5 py-0.5 text-[10px] text-muted";
+  "rounded-md border border-edge px-1.5 py-0.5 text-[0.6875rem] text-muted";
 const btnGhost =
   "px-2.5 py-1 rounded-lg border border-edge text-xs font-medium hover:border-accent-2/40 hover:text-text disabled:opacity-40 transition-colors";
 const btnPrimary =
@@ -111,7 +117,7 @@ const TABS: [string, string][] = [["обзор", "📄 Обзор"], ["наст�
 
 
 const lblTitle = "text-xs font-semibold text-text";
-const lblDesc = "text-[11px] text-muted mt-0.5";
+const lblDesc = "text-[0.75rem] text-muted mt-0.5";
 
 function Section(p: {
   title: string;
@@ -140,11 +146,32 @@ export default function SkillsPanel({
   const [skills, setSkills] = useState<SkillDoc[]>([]);
   const [sel, setSel] = useState<SkillDoc | null>(null);
   const [search, setSearch] = useState("");
+  // Избранные скилы (T967, фаза F, п.13.1): звёздочка в каталоге,
+  // фильтр «Избранные»; хранятся в localStorage.
+  const [favs, setFavs] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("assistant.skillFavs") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [favOnly, setFavOnly] = useState(false);
+  const toggleFav = (name: string) =>
+    setFavs((f) => {
+      const next = f.includes(name) ? f.filter((x) => x !== name) : [...f, name];
+      try {
+        localStorage.setItem("assistant.skillFavs", JSON.stringify(next));
+      } catch {
+        /* не запомнится, не мешаем */
+      }
+      return next;
+    });
   const [tab, setTab] = useState("обзор");
   const [skillForm, setSkillForm] = useState<SkillForm | null>(null);
   const [savingSkill, setSavingSkill] = useState(false);
   const [skillMsg, setSkillMsg] = useState<string | null>(null);
   const [runInputs, setRunInputs] = useState(MSG_EMPTY_FORM);
+  const [launchValues, setLaunchValues] = useState<Record<string, string | number | boolean>>({});
   const [previewText, setPreviewText] = useState("");
   // архив выключенных скилов: из активного списка скрыт (T048), но виден
   // отдельной свёрнутой секцией — иначе скил с enabled=false «пропадал»
@@ -287,6 +314,7 @@ export default function SkillsPanel({
         setAiDraftOpen(false);
         setDraftInfo(draft ? "черновик восстановлен" : null);
         setRunInputs(MSG_EMPTY_FORM);
+        setLaunchValues({});
         setPreviewText("");
         setVersions(null);
         setVersionsLoaded(null);
@@ -378,8 +406,16 @@ export default function SkillsPanel({
           .filter(Boolean),
         max_concurrent: Number(f.max_concurrent || 1),
         misfire_policy: f.misfire_policy,
-        // настройки скила (T438): сервер мержит словарь во frontmatter
-        settings: { auto_send_first: f.auto_send_first, auto_dialog: f.auto_dialog },
+        // настройки скила (T438): сервер мержит словарь во frontmatter;
+        // шлём только для скила дежурства (T1176) — остальным не пишем
+        ...(sel?.name === DUTY_SKILL
+          ? {
+              settings: {
+                auto_send_first: f.auto_send_first,
+                auto_dialog: f.auto_dialog,
+              },
+            }
+          : {}),
       });
       setSel(sk);
       setSkillForm(mkForm(sk));
@@ -403,10 +439,31 @@ export default function SkillsPanel({
     }
   };
 
+  const launchFields = sel?.inputs ?? [];
+  const showLaunchFields = launchFields.length > 0 && launchFields.every((field) => field.label);
+  const currentLaunchInputs = (): Record<string, unknown> => {
+    if (!showLaunchFields) return JSON.parse(runInputs || MSG_EMPTY_FORM);
+    return Object.fromEntries(
+      launchFields
+        .filter((field) => Object.hasOwn(launchValues, field.name))
+        .map((field) => [field.name, launchValues[field.name]]),
+    );
+  };
+
+  const changeLaunchField = (name: string, value: string | number | boolean | undefined) => {
+    setLaunchValues((previous) => {
+      const next = { ...previous };
+      if (value === undefined) delete next[name];
+      else next[name] = value;
+      return next;
+    });
+    setPreviewText("");
+  };
+
   const launchSkill = async (name: string) => {
     setSkillMsg(null);
     try {
-      await runSkill(name, JSON.parse(runInputs || MSG_EMPTY_FORM));
+      await runSkill(name, currentLaunchInputs());
       setSkillMsg(MSG_LAUNCHED);
     } catch (e) {
       setSkillMsg(MSG_ERR + String((e as Error)?.message || e));
@@ -416,7 +473,7 @@ export default function SkillsPanel({
   const previewLaunch = async (name: string) => {
     setSkillMsg(null);
     try {
-      const result = await previewSkill(name, JSON.parse(runInputs || MSG_EMPTY_FORM));
+      const result = await previewSkill(name, currentLaunchInputs());
       setPreviewText(result.text);
     } catch (e) {
       setPreviewText("");
@@ -615,11 +672,18 @@ export default function SkillsPanel({
   };
 
   // видимость архивной секции в списке слева
-  const listSkillsAll = search.trim()
-    ? [...activeSkills, ...archivedSkills].filter((s) =>
-        s.name.toLowerCase().includes(search.trim().toLowerCase()),
-      )
-    : activeSkills;
+  const listSkillsAll = (() => {
+    let list = search.trim()
+      ? [...activeSkills, ...archivedSkills].filter((s) =>
+          [s.name, s.title].some((label) => label?.toLowerCase().includes(search.trim().toLowerCase())),
+        )
+      : activeSkills;
+    if (favOnly) list = list.filter((s) => favs.includes(s.name));
+    // избранные — сверху каталога
+    return [...list].sort(
+      (a, b) => Number(favs.includes(b.name)) - Number(favs.includes(a.name)),
+    );
+  })();
   const listArchived = search.trim()
     ? []
     : archivedSkills;
@@ -750,6 +814,33 @@ export default function SkillsPanel({
                 className={inputCls}
               />
             </div>
+            <div className="flex items-center gap-1.5 px-2.5 pb-1.5 text-xs">
+              <button
+                onClick={() => setFavOnly(false)}
+                aria-pressed={!favOnly}
+                className={
+                  "rounded-lg border px-2 py-1 transition-colors " +
+                  (!favOnly
+                    ? "border-accent bg-accent/15 text-accent-2"
+                    : "border-edge bg-panel text-muted hover:text-text")
+                }
+              >
+                Все
+              </button>
+              <button
+                onClick={() => setFavOnly(true)}
+                aria-pressed={favOnly}
+                className={
+                  "rounded-lg border px-2 py-1 transition-colors " +
+                  (favOnly
+                    ? "border-accent bg-accent/15 text-accent-2"
+                    : "border-edge bg-panel text-muted hover:text-text")
+                }
+                title="Только избранные скилы"
+              >
+                ⭐ Избранные{favs.length ? ` · ${favs.length}` : ""}
+              </button>
+            </div>
             <div className="overflow-auto min-h-0 flex-1 px-2.5 pb-2.5 space-y-1.5">
               {listSkillsAll.map((s) => {
                 const active = sel?.name === s.name;
@@ -766,7 +857,32 @@ export default function SkillsPanel({
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
                       <span className="truncate text-sm font-medium text-text">
-                        {s.name}
+                        {favs.includes(s.name) ? "★ " : ""}{s.title || s.name}
+                      </span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={favs.includes(s.name) ? "Убрать из избранных" : "В избранное"}
+                        title={favs.includes(s.name) ? "Убрать из избранных" : "В избранное"}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFav(s.name);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            toggleFav(s.name);
+                          }
+                        }}
+                        className={
+                          "ml-auto shrink-0 rounded px-1 text-sm " +
+                          (favs.includes(s.name)
+                            ? "text-amber-300"
+                            : "text-muted/50 hover:text-amber-300")
+                        }
+                      >
+                        {favs.includes(s.name) ? "★" : "☆"}
                       </span>
                     </span>
                     <span className="mt-1 flex items-center gap-1.5 flex-wrap">
@@ -792,7 +908,9 @@ export default function SkillsPanel({
               })}
               {listSkillsAll.length === 0 && (
                 <div className={lblDesc + " px-1 py-2"}>
-                  Нет типизированных задач — создайте через «🧩 Скил»
+                  {favOnly
+                    ? "В избранном пока пусто — добавьте скил звёздочкой ☆"
+                    : "Нет типизированных задач — создайте через «🧩 Скил»"}
                 </div>
               )}
 
@@ -817,7 +935,7 @@ export default function SkillsPanel({
                           className="flex-1 min-w-0 text-left text-xs text-muted hover:text-text truncate"
                           title="Открыть карточку архивного скила"
                         >
-                          🗄 {s.name}
+                          🗄 {s.title || s.name}
                         </button>
                         <button
                           onClick={() => restoreSkill(s.name)}
@@ -842,7 +960,7 @@ export default function SkillsPanel({
                 <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-edge shrink-0">
                   <div className="min-w-0">
                     <h4 className="text-sm font-semibold truncate">
-                      🧩 {sel.name}
+                      🧩 {sel.title || sel.name}
                       <span className={chipCls + " ml-2"}>
                         {sel.runs} прогон{sel.runs === 1 ? "" : "ов"}
                       </span>
@@ -1033,6 +1151,8 @@ export default function SkillsPanel({
                             />
                             Результат на e-mail
                           </label>
+                          {sel?.name === DUTY_SKILL && (
+                          <>
                           <label className="flex items-center gap-2 text-xs">
                             <input
                               type="checkbox"
@@ -1061,6 +1181,8 @@ export default function SkillsPanel({
                             />
                             Автоматически вести диалог
                           </label>
+                          </>
+                          )}
                         </div>
                       </Section>
 
@@ -1242,7 +1364,7 @@ export default function SkillsPanel({
                         <span className="font-semibold text-text">
                           🕸 Workflow — многоагентный процесс
                         </span>
-                        <span className="hidden text-[11px] text-muted xl:inline">
+                        <span className="hidden text-[0.75rem] text-muted xl:inline">
                           этапы: агент · инструмент · проверка · согласование
                         </span>
                         <span className="ml-auto flex items-center gap-2 text-xs">
@@ -1478,7 +1600,7 @@ export default function SkillsPanel({
                             <div className="flex items-start gap-2">
                               <span
                                 className={
-                                  "shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium " +
+                                  "shrink-0 px-1.5 py-0.5 rounded text-[0.6875rem] font-medium " +
                                   (imp.severity === "high"
                                     ? "bg-rose-500/15 text-rose-500"
                                     : imp.severity === "medium"
@@ -1490,7 +1612,7 @@ export default function SkillsPanel({
                               </span>
                               <div className="flex-1 min-w-0">
                                 <div className="text-xs font-medium break-words">{imp.title}</div>
-                                <div className="text-[11px] text-muted mt-0.5">
+                                <div className="text-[0.75rem] text-muted mt-0.5">
                                   {imp.at}
                                   {imp.occurrences && imp.occurrences > 1
                                     ? " · повторов: " + imp.occurrences
@@ -1499,10 +1621,10 @@ export default function SkillsPanel({
                                 </div>
                                 {(imp.facts || []).length > 0 && (
                                   <details className="mt-1">
-                                    <summary className="text-[11px] text-muted cursor-pointer">
+                                    <summary className="text-[0.75rem] text-muted cursor-pointer">
                                       Факты ({imp.facts.length})
                                     </summary>
-                                    <ul className="text-[11px] text-muted list-disc list-inside mt-0.5">
+                                    <ul className="text-[0.75rem] text-muted list-disc list-inside mt-0.5">
                                       {imp.facts.map((f, i) => (
                                         <li key={i} className="break-words">{f}</li>
                                       ))}
@@ -1552,7 +1674,7 @@ export default function SkillsPanel({
                                     </div>
                                   )
                                 ) : (
-                                  <div className="mt-1.5 text-[11px] text-muted">
+                                  <div className="mt-1.5 text-[0.75rem] text-muted">
                                     {imp.status === "accepted" ? "✔ принято" : "✖ отклонено"}
                                     {imp.decided_by ? " — " + imp.decided_by : ""}
                                     {imp.comment ? ":" + imp.comment : ""}
@@ -1600,15 +1722,55 @@ export default function SkillsPanel({
                     <>
                       <Section
                         title="Параметры текущего запуска"
-                        desc="JSON со значениями inputs; кнопки «Предпросмотр» и «Запустить» — в панели действий внизу"
+                        desc="Кнопки «Предпросмотр» и «Запустить» внизу панели"
                       >
-                        <textarea
-                          rows={4}
-                          spellCheck={false}
-                          value={runInputs}
-                          onChange={(e) => setRunInputs(e.target.value)}
-                          className={inputCls + " font-mono min-h-0 flex-1 resize-none"}
-                        />
+                        {showLaunchFields ? launchFields.map((field) => {
+                          const value = launchValues[field.name] ?? field.default;
+                          const numeric = field.type === "integer" || field.type === "number";
+                          return (
+                            <label key={field.name} className="block">
+                              <span className="flex items-center gap-2 text-xs">
+                                {field.type === "boolean" && (
+                                  <input
+                                    type="checkbox"
+                                    checked={value === true}
+                                    onChange={(e) => changeLaunchField(field.name, e.target.checked)}
+                                  />
+                                )}
+                                {field.label}
+                              </span>
+                              {field.description && <span className={lblDesc}>{field.description}</span>}
+                              {numeric && (
+                                <input
+                                  type="number"
+                                  step={field.type === "integer" ? 1 : "any"}
+                                  value={typeof value === "number" ? value : ""}
+                                  onChange={(e) => changeLaunchField(
+                                    field.name, e.target.value ? e.target.valueAsNumber : undefined,
+                                  )}
+                                  className={inputCls + " mt-1"}
+                                />
+                              )}
+                              {!numeric && field.type !== "boolean" && (
+                                <textarea
+                                  rows={3}
+                                  maxLength={4000}
+                                  value={typeof value === "string" ? value : ""}
+                                  onChange={(e) => changeLaunchField(field.name, e.target.value)}
+                                  className={inputCls + " mt-1"}
+                                />
+                              )}
+                            </label>
+                          );
+                        }) : (
+                          <textarea
+                            rows={4}
+                            spellCheck={false}
+                            value={runInputs}
+                            onChange={(e) => setRunInputs(e.target.value)}
+                            className={inputCls + " font-mono min-h-0 flex-1 resize-none"}
+                          />
+                        )}
                         {previewText && (
                           <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-md border border-edge bg-surface p-2.5 text-xs">
                             {previewText}
@@ -1721,7 +1883,7 @@ export default function SkillsPanel({
                   {skillMsg && <span className={lblDesc}>{skillMsg}</span>}
                   {draftInfo && (
                     <span
-                      className="text-[11px] text-amber-400"
+                      className="text-[0.75rem] text-amber-400"
                       title="§23.5: правки сохраняются в браузере и восстановятся при повторном открытии"
                     >
                       ⚿ {draftInfo}

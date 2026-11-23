@@ -1,10 +1,9 @@
 package aistrat
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -41,14 +40,21 @@ const (
 
 // ShapeWalkReport — итог walk-forward оценки точности shape-прогноза.
 type ShapeWalkReport struct {
-	Tickers    int       `json:"tickers"`
-	EvalDays   int       `json:"eval_days"`
-	Forecasts  int       `json:"forecasts"` // число as-of прогнозов (точка дня → остаток дня)
-	Points     int       `json:"points"`    // сравнённых прогнозных точек
-	FirstDate  string    `json:"first_date"`
-	LastDate   string    `json:"last_date"`
-	Blocks     []SwBlock `json:"blocks"`
-	BlockCount int       `json:"block_count"`
+	AmplitudeFit      *AmplitudeFitReport    `json:"amplitude_fit,omitempty"`
+	EvaluationShape   ShapeCfg               `json:"evaluation_shape"`
+	CalibrationBasis  string                 `json:"calibration_basis,omitempty"`
+	TerminalForecasts int                    `json:"terminal_forecasts"`
+	HistoryInputID    string                 `json:"history_input_id"`
+	HistoryInputs     *HistoricalInputReport `json:"history_inputs,omitempty"`
+	HistoryQuality    ShapeHistoryQuality    `json:"history_quality"`
+	Tickers           int                    `json:"tickers"`
+	EvalDays          int                    `json:"eval_days"`
+	Forecasts         int                    `json:"forecasts"` // число as-of прогнозов (точка дня → остаток дня)
+	Points            int                    `json:"points"`    // сравнённых прогнозных точек
+	FirstDate         string                 `json:"first_date"`
+	LastDate          string                 `json:"last_date"`
+	Blocks            []SwBlock              `json:"blocks"`
+	BlockCount        int                    `json:"block_count"`
 	// Итоги по всему отложенному (OOS) периоду: RMSE в % цены и база «флэт от цены».
 	TotalRmsePct     float64 `json:"total_rmse_pct"`
 	TotalBaseRmsePct float64 `json:"total_base_rmse_pct"`
@@ -59,8 +65,8 @@ type ShapeWalkReport struct {
 	// BandCov — доля сравнённых точек, где факт внутри конуса аналогов [lo,hi] (10/90%)
 	// (полоса 15/85% «похожих дней» должна покрывать ~70% факта, если честна).
 	BandCov float64 `json:"band_cov"`
-	// OptAmp/SkillOpt — оптимальная амплитуда пути по всему OOS и skill при ней:
-	// рекомендация для Shape.Amplitude (сколько профильного хода реально работает).
+	// Deprecated numeric profile-grid projection; not an actionable optimum.
+	// Use AmplitudeFit for parameter identity, status and posthoc limitations.
 	OptAmp      float64   `json:"opt_amp"`
 	SkillOpt    float64   `json:"skill_opt"`
 	AmpByH      []float64 `json:"amp_by_h,omitempty"` // оптимум по куска́м горизонта (≤1ч/≤2ч/≤4ч/дальше)
@@ -70,19 +76,20 @@ type ShapeWalkReport struct {
 
 // SwBlock — метрики одного блока времени (между пополнениями калибровки).
 type SwBlock struct {
-	From        string  `json:"from"`
-	To          string  `json:"to"`
-	Days        int     `json:"days"`
-	Forecasts   int     `json:"forecasts"`
-	RmsePct     float64 `json:"rmse_pct"`
-	BaseRmsePct float64 `json:"base_rmse_pct"`
-	Skill       float64 `json:"skill"`
-	DirAcc      float64 `json:"dir_acc"`
-	TermBiasPct float64 `json:"term_bias_pct"`
-	TermRmsePct float64 `json:"term_rmse_pct"`
-	BandCov     float64 `json:"band_cov"`
-	// OptAmp/SkillOpt — оптимальная амплитуда пути блока (см. ampOpt) и skill при ней:
-	// рекомендация для Shape.Amplitude и «потолок» точности сжатия пути.
+	AmplitudeFit      *AmplitudeFitReport `json:"amplitude_fit,omitempty"`
+	TerminalForecasts int                 `json:"terminal_forecasts"`
+	From              string              `json:"from"`
+	To                string              `json:"to"`
+	Days              int                 `json:"days"`
+	Forecasts         int                 `json:"forecasts"`
+	RmsePct           float64             `json:"rmse_pct"`
+	BaseRmsePct       float64             `json:"base_rmse_pct"`
+	Skill             float64             `json:"skill"`
+	DirAcc            float64             `json:"dir_acc"`
+	TermBiasPct       float64             `json:"term_bias_pct"`
+	TermRmsePct       float64             `json:"term_rmse_pct"`
+	BandCov           float64             `json:"band_cov"`
+	// Deprecated profile-only grid projection. AmplitudeFit is authoritative.
 	OptAmp   float64 `json:"opt_amp"`
 	SkillOpt float64 `json:"skill_opt"`
 	// AmpByH — оптимальная амплитуда по куска́м горизонта (≤1ч, ≤2ч, ≤4ч, дальше):
@@ -90,29 +97,22 @@ type SwBlock struct {
 	AmpByH []float64 `json:"amp_by_h,omitempty"`
 }
 
-// swH — моменты одного куска горизонта для подбора амплитуды (см. ampOpt).
-type swH struct {
-	p2, pb, b2 float64
-	n          int
-}
-
-// swAcc — накопитель метрик одного блока: ошибки пути по точкам, терминальные ошибки,
-// направление, смещение по (тикер, час) для калибровки и моменты для подбора амплитуды
-// пути — по КУСКАМ ГОРИЗОНТА (hAmp): ошибка прогноза при амплитуде λ равна λ·p + b
-// (p — лог-путь прогноза от seed, b — лог-база «флэт от seed»), MSE(λ) восстанавливается
-// по Σp², Σb², Σpb каждого куска. Профильный ход может иметь сигнал на ближнем горизонте
-// и шум — на дальнем; куски это показывают.
+// swAcc keeps actual forecast metrics, raw calibration targets and separate
+// exact coordinate-grid losses. Candidate fits reuse the evaluated targets and
+// are explicitly posthoc, never independent validation.
 type swAcc struct {
-	errSq, baseSq   float64
-	termSum, termSq float64
-	dirOK           float64
-	days            int
-	forecasts       int
-	points          int
-	bandN, bandCov  float64 // покрытие конусом: факт внутри [lo,hi] / точек с конусом
-	hAmp            [swAmpBuckets]swH
-	calSum          map[string]*[24]float64
-	calCnt          map[string]*[24]int
+	calibrationTrace *shapeCalibrationTrace
+	errSq, baseSq    float64
+	termSum, termSq  float64
+	dirOK            float64
+	days             int
+	forecasts        int
+	terminalN        int
+	points           int
+	bandN, bandCov   float64 // покрытие конусом: факт внутри [lo,hi] / точек с конусом
+	hAmp             [swAmpBuckets]swH
+	calSum           map[string]*[24]float64
+	calCnt           map[string]*[24]int
 }
 
 // swAmpBuckets — число кусков горизонта для подбора амплитуды, swAmpEdges — границы
@@ -158,62 +158,48 @@ func rmsePct(sumSq float64, n int) float64 {
 	return math.Sqrt(sumSq/float64(n)) * 100
 }
 
-// ampOpt — по моментам (Σp², Σpb, Σb²) возвращает оптимальную амплитуду пути λ*
-// (минимум MSE(λ) = λ²Σp² + 2λΣpb + Σb²) и skill при ней (1 − RMSE(λ*)/RMSE(0)).
-// λ* клампится в [0, 1]: отрицательная амплитуда («разворот пути») и усиление >1
-// вне смысла инструмента; отчёт показывает, есть ли смысл в профильном ходе вообще.
-func ampOpt(p2, pb, b2 float64) (amp, skill float64) {
-	if p2 <= 0 || b2 <= 0 {
-		return 0, 0
-	}
-	amp = -pb / p2
-	if amp < 0 {
-		amp = 0
-	}
-	if amp > 1 {
-		amp = 1
-	}
-	rmseAmp := math.Sqrt(amp*amp*p2 + 2*amp*pb + b2)
-	rmse0 := math.Sqrt(b2)
-	skill = 1 - rmseAmp/rmse0
-	return amp, skill
-}
-
-// ampOptOf — оптимальная амплитуда/skill по сумме кусков горизонта.
-func ampOptOf(h []swH) (amp, skill float64) {
-	var p2, pb, b2 float64
-	for _, x := range h {
-		p2 += x.p2
-		pb += x.pb
-		b2 += x.b2
-	}
-	return ampOpt(p2, pb, b2)
-}
-
 // WalkForwardShape — walk-forward оценка точности shape-прогноза по истории raw и
 // накопление его калибровки смещения. evalDays — сколько календарных дней истории
 // оценивать; blockDays — размер блока накопления калибровки. Шум (OU-рельеф) отключается
 // (VolScale=0): измеряется точность ОЖИДАЕМОГО пути, а не стохастической текстуры.
 func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*ShapeWalkReport, error) {
+	return s.WalkForwardShapeContext(context.Background(), rawDir, evalDays, blockDays)
+}
+
+// Deterministic research computation over an explicit source root and clock.
+// No checkpoint writes, broker access or publication occur in this method.
+func (s *AIStrategy) shapeCalibrationCandidate(rawDir string, evalDays, blockDays int, asOf time.Time) (*ShapeWalkReport, *fCalibStore, error) {
+	return s.shapeCalibrationCandidateContext(context.Background(), rawDir, evalDays, blockDays, asOf)
+}
+
+func (s *AIStrategy) shapeCalibrationCandidateContext(ctx context.Context, rawDir string, evalDays, blockDays int, asOf time.Time) (*ShapeWalkReport, *fCalibStore, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, nil, err
+	}
+
 	if evalDays <= 0 {
 		evalDays = 120
 	}
 	if blockDays <= 0 {
 		blockDays = 14
 	}
+	if evalDays > 1000000 || blockDays > 1000000 {
+		return nil, nil, fmt.Errorf("shape calibration calendar budget exceeded")
+	}
 	step := s.cfg.AnalysisIntervalMin
-	if step < 1 {
-		step = 1
+	today := forecastDate(asOf)
+	profileDays := shapeProfileDays(s.cfg.Shape.Days)
+	profileCal, err := shapeHistoryWindow(profileDays)
+	if err != nil || evalDays > int(^uint(0)>>1)-profileCal {
+		return nil, nil, fmt.Errorf("invalid shape evaluation window")
 	}
-	today := time.Now()
-	// запас календарных дней на профиль (Shape.Days — торговые дни ≈ ×1.5 календарных)
-	profileCal := s.cfg.Shape.Days * 3 / 2
-	if profileCal < 60 {
-		profileCal = 60
+	input, err := readShapeDaysContext(ctx, rawDir, step, evalDays+profileCal, today)
+	if err != nil {
+		return nil, nil, err
 	}
-	allDays := collectShapeDays(rawDir, step, evalDays+profileCal, today)
+	allDays := input.days
 	if len(allDays) == 0 {
-		return nil, fmt.Errorf("нет данных для walk-forward shape-оценки в %s", rawDir)
+		return nil, nil, fmt.Errorf("нет пригодных дней для walk-forward shape-оценки")
 	}
 	byTicker := map[string][]dayL{}
 	tickers := map[string]bool{}
@@ -233,22 +219,32 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 		dateSet[d.dayL.date.Unix()/86400] = d.dayL.date
 	}
 	var evalList []time.Time
+	evalFrom := today.AddDate(0, 0, -evalDays)
 	for _, dt := range dateSet {
-		evalList = append(evalList, dt)
+		if !dt.Before(evalFrom) && dt.Before(today) {
+			evalList = append(evalList, dt)
+		}
 	}
 	sort.Slice(evalList, func(a, b int) bool { return evalList[a].Before(evalList[b]) })
-	if len(evalList) > evalDays {
-		evalList = evalList[len(evalList)-evalDays:]
+	if len(evalList) == 0 {
+		return nil, nil, fmt.Errorf("нет пригодных дней в заявленном календарном периоде оценки")
 	}
 
-	// Конфиг без шума: оцениваем ожидаемый путь (стохастическая текстура — не точность).
-	// Амплитуда — единая глобальная (AmpByH снят): пересчёт оптимальной амплитуды в
-	// отчёте предполагает путь вида evalAmp×«полный ход»; кусочная амплитуда живого
-	// конфига исказила бы рекомендацию по кускам горизонта — её отчёт и выдаёт сам.
-	evalCfg := s.cfg
+	tickerOrder := make([]string, 0, len(byTicker))
+	for ticker := range byTicker {
+		tickerOrder = append(tickerOrder, ticker)
+	}
+	sort.Strings(tickerOrder)
+
+	// Evaluate the actual configured amplitudes and horizon overrides. The
+	// coordinate fits below vary only their own parameter, not fixed terms.
+	evalCfg := s.cfg.Clone()
 	evalCfg.Shape.VolScale = 0
-	evalCfg.Shape.AmpByH = nil
 	evalS := &AIStrategy{cfg: evalCfg, log: s.log}
+	trace, err := newShapeCalibrationTrace(input, s.cfg.Shape, evalCfg.Shape, evalDays, blockDays, evalDays+profileCal)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	logf := func(f string, a ...interface{}) {
 		if s.log != nil {
@@ -257,9 +253,10 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 	}
 	logf("[shape-eval] история: дней=%d тикеров=%d (%s..%s), профиль=%d торг.дней, аналоги k=%d w=%.2f",
 		len(allDays), len(byTicker), evalList[0].Format("2006-01-02"), evalList[len(evalList)-1].Format("2006-01-02"),
-		s.cfg.Shape.Days, s.cfg.Shape.AnalogK, s.cfg.Shape.AnalogWeight)
+		profileDays, s.cfg.Shape.AnalogK, s.cfg.Shape.AnalogWeight)
 
-	rep := &ShapeWalkReport{
+	rep := &ShapeWalkReport{EvaluationShape: evalCfg.Shape,
+		HistoryInputID: input.quality.InputID, HistoryInputs: &input.report, HistoryQuality: input.quality,
 		Tickers:   len(tickers),
 		EvalDays:  len(evalList),
 		FirstDate: evalList[0].Format("2006-01-02"),
@@ -276,23 +273,6 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 	gCnt := map[string]*[24]int{}
 	gAllSum := &[24]float64{}
 	gAllCnt := &[24]int{}
-	// Действующая амплитуда пути в этой оценке (0 в конфиге = 1): измеренные моменты
-	// относятся к пути, уже сжатому ею, — оптимумы в отчёте пересчитываются к ПОЛНОЙ
-	// амплитуде, чтобы рекомендация была сразу пригодна для shape_amplitude в конфиге.
-	evalAmp := evalCfg.Shape.Amplitude
-	if evalAmp <= 0 {
-		evalAmp = 1
-	}
-	rescaleAmp := func(a float64) float64 {
-		a *= evalAmp
-		if a < 0 {
-			a = 0
-		}
-		if a > 1 {
-			a = 1
-		}
-		return a
-	}
 	calibFor := func(tk string) *[24]float64 {
 		var out [24]float64
 		ptSum, ptCnt := gSum[tk], gCnt[tk] // nil — по тикеру ещё нет наблюдений
@@ -315,7 +295,11 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 		return &out
 	}
 	mergeAcc := func(acc *swAcc) {
-		for tk, sm := range acc.calSum {
+		for _, tk := range tickerOrder {
+			sm := acc.calSum[tk]
+			if sm == nil {
+				continue
+			}
 			if gSum[tk] == nil {
 				gSum[tk] = &[24]float64{}
 				gCnt[tk] = &[24]int{}
@@ -332,9 +316,10 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 	var totErrSq, totBaseSq, totTerm, totTermSq, totDir float64
 	var totBandN, totBandCov float64
 	var totH [swAmpBuckets]swH
-	var totForecasts, totPoints int
+	var totForecasts, totPoints, totTerminal int
 
 	acc := newSwAcc()
+	acc.calibrationTrace = trace
 	blockStart := evalList[0]
 	closeBlock := func(endDay time.Time) {
 		if acc.points > 0 {
@@ -343,34 +328,29 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 				skill = 1 - math.Sqrt(acc.errSq)/math.Sqrt(acc.baseSq)
 			}
 			dirAcc := 0.0
-			if acc.forecasts > 0 {
-				dirAcc = acc.dirOK / float64(acc.forecasts)
+			if acc.terminalN > 0 {
+				dirAcc = acc.dirOK / float64(acc.terminalN)
 			}
 			termBias, termRmse := 0.0, 0.0
-			if acc.forecasts > 0 {
-				termBias = acc.termSum / float64(acc.forecasts)
-				termRmse = math.Sqrt(acc.termSq / float64(acc.forecasts))
+			if acc.terminalN > 0 {
+				termBias = acc.termSum / float64(acc.terminalN)
+				termRmse = math.Sqrt(acc.termSq / float64(acc.terminalN))
 			}
 			optAmp, skillOpt := ampOptOf(acc.hAmp[:])
-			bAmps := make([]float64, len(acc.hAmp))
-			for i, hb := range acc.hAmp {
-				a, _ := ampOpt(hb.p2, hb.pb, hb.b2)
-				bAmps[i] = rescaleAmp(a)
-			}
-			rep.Blocks = append(rep.Blocks, SwBlock{
-				From:        blockStart.Format("2006-01-02"),
-				To:          endDay.Format("2006-01-02"),
-				Days:        acc.days,
-				Forecasts:   acc.forecasts,
+
+			rep.Blocks = append(rep.Blocks, SwBlock{AmplitudeFit: amplitudeFitOf(acc.hAmp[:]),
+				From:      blockStart.Format("2006-01-02"),
+				To:        endDay.Format("2006-01-02"),
+				Days:      acc.days,
+				Forecasts: acc.forecasts, TerminalForecasts: acc.terminalN,
 				RmsePct:     rmsePct(acc.errSq, acc.points),
 				BaseRmsePct: rmsePct(acc.baseSq, acc.points),
 				Skill:       skill,
 				DirAcc:      dirAcc,
 				TermBiasPct: termBias * 100,
 				TermRmsePct: termRmse * 100,
-				OptAmp:      rescaleAmp(optAmp),
+				OptAmp:      optAmp,
 				SkillOpt:    skillOpt,
-				AmpByH:      bAmps,
 				BandCov:     bandCov(acc),
 			})
 			totErrSq += acc.errSq
@@ -381,27 +361,37 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 			totTermSq += acc.termSq
 			totDir += acc.dirOK
 			for i, hb := range acc.hAmp {
-				totH[i].p2 += hb.p2
-				totH[i].pb += hb.pb
-				totH[i].b2 += hb.b2
-				totH[i].n += hb.n
+				totH[i].merge(hb)
 			}
 			totForecasts += acc.forecasts
+			totTerminal += acc.terminalN
 			totPoints += acc.points
 			mergeAcc(acc)
+			trace.block(blockStart, endDay, acc.calSum, acc.calCnt)
 		}
 		acc = newSwAcc()
+		acc.calibrationTrace = trace
 		blockStart = endDay.AddDate(0, 0, 1)
 	}
 
 	// Указатель текущего дня в списке дней каждого тикера (списки отсортированы).
 	dayPos := make(map[string]int, len(byTicker))
 	for _, day := range evalList {
+		if err := workCheck(ctx); err != nil {
+			return nil, nil, err
+		}
 		if !day.Before(blockStart.AddDate(0, 0, blockDays)) {
-			closeBlock(day.AddDate(0, 0, -1))
+			// A weekend, suspension or missing source date must not stretch
+			// the declared calibration block beyond its calendar budget.
+			closeBlock(blockStart.AddDate(0, 0, blockDays-1))
+			blockStart = day
 		}
 		acc.days++
-		for ticker, ds := range byTicker {
+		for _, ticker := range tickerOrder {
+			if err := workCheck(ctx); err != nil {
+				return nil, nil, err
+			}
+			ds := byTicker[ticker]
 			i := dayPos[ticker]
 			for i < len(ds) && ds[i].date.Unix()/86400 < day.Unix()/86400 {
 				i++
@@ -413,39 +403,57 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 			// окно профиля: календарный срез + последние Shape.Days торговых дней
 			// (зеркало refreshShapes). Дни СТРОГО ДО дня оценки: день оценки в профиль
 			// не попадает (иначе — утечка: прогнозируем день, зная его путь).
-			cut := day.AddDate(0, 0, -(s.cfg.Shape.Days*2 + 15))
+			cut := day.AddDate(0, 0, -profileCal)
 			var win []dayL
 			for _, d := range ds[:i] {
 				if !d.date.Before(cut) {
 					win = append(win, d)
 				}
 			}
-			if len(win) > s.cfg.Shape.Days {
-				win = win[len(win)-s.cfg.Shape.Days:]
+			if len(win) > profileDays {
+				win = win[len(win)-profileDays:]
 			}
 			if len(win) < s.cfg.Shape.MinDays {
 				continue
 			}
-			sp := buildShapeProfile(ticker, win, step, s.cfg.Shape.Smooth, s.cfg.Shape.WeekMinDays,
+			sp := buildShapeProfileContext(ctx, ticker, win, step, s.cfg.Shape.Smooth, s.cfg.Shape.WeekMinDays,
 				s.cfg.Shape.RecencyHalflife, s.cfg.Shape.OutlierMult)
+			if err := workCheck(ctx); err != nil {
+				return nil, nil, err
+			}
 			if sp == nil || sp.nDays < s.cfg.Shape.MinDays {
 				continue
 			}
 			// Многогоризонтная модель пути по вектору признаков (pathvec.go) обучается
 			// на том же окне СТРОГО ДО дня оценки — as-of без утечки, зеркало refreshShapes.
 			if s.cfg.Shape.PathEnabled {
-				sp.pv = trainPathModel(sp, s.cfg.Shape)
+				sp.pv = trainPathModelContext(ctx, sp, s.cfg.Shape)
+				if err := workCheck(ctx); err != nil {
+					return nil, nil, err
+				}
 			}
 			// оценка строго БЕЗ шума (evalS — копия конфига с VolScale=0):
 			// измеряется точность ожидаемого пути
-			evalS.shapeEvalDay(sp, ticker, ds[i], calibFor(ticker), acc)
+			if err := trace.begin(ticker, ds[i], win, sp); err != nil {
+				return nil, nil, err
+			}
+			if err := evalS.shapeEvalDayContext(ctx, sp, ticker, ds[i], calibFor(ticker), acc); err != nil {
+				return nil, nil, err
+			}
+			if err := trace.end(); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	closeBlock(evalList[len(evalList)-1])
 
 	rep.BlockCount = len(rep.Blocks)
 	rep.Forecasts = totForecasts
+	rep.TerminalForecasts = totTerminal
 	rep.Points = totPoints
+	if totForecasts == 0 || totPoints == 0 {
+		return nil, nil, fmt.Errorf("нет фактически оценённых прогнозов: калибровка не изменена")
+	}
 	if totPoints > 0 {
 		rep.TotalRmsePct = rmsePct(totErrSq, totPoints)
 		rep.TotalBaseRmsePct = rmsePct(totBaseSq, totPoints)
@@ -453,28 +461,27 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 			rep.Skill = 1 - rep.TotalRmsePct/rep.TotalBaseRmsePct
 		}
 	}
-	if totForecasts > 0 {
-		rep.TermBiasPct = totTerm / float64(totForecasts) * 100
-		rep.TermRmsePct = math.Sqrt(totTermSq/float64(totForecasts)) * 100
-		rep.DirAcc = totDir / float64(totForecasts)
+	if totTerminal > 0 {
+		rep.TermBiasPct = totTerm / float64(totTerminal) * 100
+		rep.TermRmsePct = math.Sqrt(totTermSq/float64(totTerminal)) * 100
+		rep.DirAcc = totDir / float64(totTerminal)
 	}
 	if totBandN > 0 {
 		rep.BandCov = totBandCov / totBandN
 	}
 	rep.OptAmp, rep.SkillOpt = ampOptOf(totH[:])
-	rep.OptAmp = rescaleAmp(rep.OptAmp)
-	rep.AmpByH = make([]float64, swAmpBuckets)
-	for i, hb := range totH {
-		a, _ := ampOpt(hb.p2, hb.pb, hb.b2)
-		rep.AmpByH[i] = rescaleAmp(a)
-	}
+	rep.AmplitudeFit = amplitudeFitOf(totH[:])
+	// No horizon-specific recommendation is inferred from posthoc global fits.
 
 	// Финальная калибровка смещения shape-прогноза (вся накопленная история ошибок):
 	// та же двухуровневая формула, что в calibFor — глобальный час полной силой плюс
 	// отклонение тикера с усадкой; значения сохраняются уже сжатыми, живой путь
 	// применяет их как есть (calibReadShape).
-	store := &fCalibStore{Step: step, Per: map[string][24]float64{}}
-	for tk := range gSum {
+	store := &fCalibStore{Basis: calibrationBasisShape, Step: step, Per: map[string][24]float64{}}
+	for _, tk := range tickerOrder {
+		if gSum[tk] == nil {
+			continue
+		}
 		var per [24]float64
 		any := false
 		for h := 0; h < 24; h++ {
@@ -498,14 +505,14 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 			rep.CalibTicked++
 		}
 	}
-	if err := s.saveShapeCalib(store); err != nil {
-		return nil, fmt.Errorf("сохранить калибровку shape-прогноза: %v", err)
+	if err := trace.finish(store); err != nil {
+		return nil, nil, err
 	}
-	s.forecastMu.Lock()
-	s.sCalib = store
-	s.forecastMu.Unlock()
-	rep.SavedCalib = s.shapeCalibPath()
-	return rep, nil
+	rep.CalibrationBasis = store.Basis
+	if err := workCheck(ctx); err != nil {
+		return nil, nil, err
+	}
+	return rep, store, nil
 }
 
 // shapeEvalDay — один день одного тикера: на точках дня (каждые swEvalPointStep минут
@@ -513,6 +520,10 @@ func (s *AIStrategy) WalkForwardShape(rawDir string, evalDays, blockDays int) (*
 // дня и сравнивается с фактом; ошибки накапливаются в acc (путь, терминал, направление,
 // смещение по часам для калибровки).
 func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib *[24]float64, acc *swAcc) {
+	_ = s.shapeEvalDayContext(context.Background(), sp, ticker, d, calib, acc)
+}
+
+func (s *AIStrategy) shapeEvalDayContext(ctx context.Context, sp *shapeProfile, ticker string, d dayL, calib *[24]float64, acc *swAcc) error {
 	step := s.cfg.AnalysisIntervalMin
 	if step < 1 {
 		step = 1
@@ -529,22 +540,18 @@ func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib
 			actPrice[b] = c
 		}
 	}
-	lastP := 0.0
-	for i := range actPrice {
-		if actPrice[i] > 0 {
-			lastP = actPrice[i]
-		} else {
-			actPrice[i] = lastP
-		}
-	}
 	if len(d.mins) == 0 {
-		return
+		return workCheck(ctx)
 	}
 	lastAct := d.mins[len(d.mins)-1]
 	lastActB := lastAct / sp.step
 
 	for _, m := range d.mins {
-		if m < swEvalFromMin || (m/swEvalPointStep)*swEvalPointStep != m {
+		if err := workSpend(ctx, "", 0, 1); err != nil {
+			return err
+		}
+		knownMinute := m + step
+		if knownMinute < swEvalFromMin || knownMinute%swEvalPointStep != 0 {
 			continue // точки оценки — кратные получасу, после разгона утра
 		}
 		if lastAct-m < swEvalMinAhead*step {
@@ -554,7 +561,7 @@ func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib
 		mc := make([]float64, 0, len(d.closes))
 		mm := make([]int, 0, len(d.mins))
 		for i := range d.closes {
-			if d.mins[i] <= m && d.closes[i] > 0 {
+			if d.mins[i]+step <= knownMinute && d.closes[i] > 0 {
 				mc = append(mc, d.closes[i])
 				mm = append(mm, d.mins[i])
 			}
@@ -570,9 +577,23 @@ func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib
 		if seed <= 0 {
 			continue
 		}
+		// Learn replacement bias from the uncalibrated path. Metrics below still
+		// measure the actually calibrated prediction. Adding the old bias back to
+		// an error cannot undo clipping/rounding, so evaluate the raw path itself.
+		rawPath := pts
+		if shapeCorrectionActive(calib, s.cfg.Shape.BiasStrength) {
+			rawPath = s.shapeForecast(sp, d.date, mc, mm, step, m+step, endMin, ticker, nil)
+		}
+		if err := workSpend(ctx, "", 0, len(pts)+len(rawPath)); err != nil {
+			return err
+		}
+		acc.learnShapeCalibration(ticker, d.date, m, step, sp.step, sp.nb, lastAct, actPrice, rawPath)
 		acc.forecasts++
 		var fcEnd float64
 		for _, p := range pts {
+			if _, ok := forecastTargetTime(d.date, p.min, step); !ok {
+				continue
+			}
 			b := p.min / sp.step
 			if b < 0 || b >= sp.nb {
 				continue
@@ -594,37 +615,14 @@ func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib
 					acc.bandCov++
 				}
 			}
-			pl := math.Log(p.close / seed) // лог-путь прогноза от текущей цены
-			hb := &acc.hAmp[swAmpBucket(p.min-m)]
-			hb.p2 += pl * pl
-			hb.b2 += base * base
-			hb.pb += pl * base
-			hb.n++
+			acc.hAmp[swAmpBucket(p.min-m)].add(p, seed, actPrice[b])
 			acc.points++
-			// Калибровка смещения по ГОРИЗОНТУ (насколько вперёд точка прогноза), а не
-			// по абсолютному часу: ошибка точки включает весь дрейф пути от точки старта,
-			// поэтому средняя ошибка точки на горизонте h — это прямая оценка системного
-			// смещения «на столько часов вперёд». Разложение по абсолютным часам (прежний
-			// вариант) смешивало смещения длинных и коротких горизонтов и на полной силе
-			// УХУДШАЛО skill (−0.08…−0.15): короткому прогнозу вычиталось смещение,
-			// накопленное длинными.
-			h := (p.min - m) / 60
-			if h < 0 {
-				h = 0
-			} else if h > 23 {
-				h = 23
-			}
-			if acc.calSum[ticker] == nil {
-				acc.calSum[ticker] = &[24]float64{}
-				acc.calCnt[ticker] = &[24]int{}
-			}
-			acc.calSum[ticker][h] += err
-			acc.calCnt[ticker][h]++
 			if b == lastActB {
 				fcEnd = p.close
 			}
 		}
 		if fcEnd > 0 && lastActB < sp.nb && actPrice[lastActB] > 0 {
+			acc.terminalN++
 			l := math.Log(fcEnd / actPrice[lastActB])
 			acc.termSum += l
 			acc.termSq += l * l
@@ -633,6 +631,7 @@ func (s *AIStrategy) shapeEvalDay(sp *shapeProfile, ticker string, d dayL, calib
 			}
 		}
 	}
+	return workCheck(ctx)
 }
 
 // dayT — день тикера с именем тикера (для группировки по тикерам в WalkForwardShape).
@@ -641,107 +640,32 @@ type dayT struct {
 	dayL
 }
 
-// collectShapeDays — быстрое чтение raw за окно days календарных дней (текущий
-// незакрытый день исключается): парсятся только время и закрытие бара (полный разбор
-// индикаторов/стратегий decodeLine в разы медленнее, а shape-прогнозу они не нужны).
-// Бары агрегируются до шага анализа, как в живом прогнозе.
+// Compatibility query; active refresh/evaluation call readShapeDays directly
+// and handle its error and exclusion report. Invalid input returns no partial day.
 func collectShapeDays(rawRoot string, step, days int, today time.Time) []dayT {
-	if days <= 0 {
-		days = 180
-	}
-	if step < 1 {
-		step = 1
-	}
-	cut := today.AddDate(0, 0, -days)
-	var out []dayT
-	walk := func(path string) {
-		name := filepath.Base(path)
-		if !strings.HasSuffix(name, ".txt") {
-			return
-		}
-		rel, err := filepath.Rel(rawRoot, path)
-		if err != nil {
-			return
-		}
-		parts := strings.Split(rel, "/")
-		if len(parts) < 3 {
-			return
-		}
-		var y, mo, d int
-		if _, e := fmt.Sscanf(parts[0], "%d", &y); e != nil {
-			return
-		}
-		if _, e := fmt.Sscanf(parts[1], "%d", &mo); e != nil {
-			return
-		}
-		if _, e := fmt.Sscanf(parts[2], "%d", &d); e != nil {
-			return
-		}
-		fd := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
-		if fd.Before(cut) || sameDay(fd, today) {
-			return
-		}
-		ticker := strings.TrimSuffix(name, ".txt")
-		b, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return
-		}
-		var closes []float64
-		var mins []int
-		for _, line := range strings.Split(string(b), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			if t, c, ok := decodeLineClose(line); ok {
-				t = t.In(mskZone)
-				closes = append(closes, c)
-				mins = append(mins, t.Hour()*60+t.Minute())
-			}
-		}
-		if len(closes) >= 2 {
-			cl, mn := closesMinsToStep(closes, mins, step)
-			if len(cl) >= 2 {
-				out = append(out, dayT{ticker: ticker, dayL: dayL{date: fd, dow: fd.Weekday(), closes: cl, mins: mn}})
-			}
-		}
-	}
-	_ = filepath.WalkDir(rawRoot, func(path string, de os.DirEntry, err error) error {
-		if de != nil && !de.IsDir() {
-			walk(path)
-		}
+	input, err := readShapeDays(rawRoot, step, days, today)
+	if err != nil {
 		return nil
-	})
-	return out
+	}
+	return input.days
 }
 
-// decodeLineClose — быстрый разбор TSV-строки raw: только время (колонка 0) и закрытие
-// (колонка 4). Формат тот же, что у decodeLine, но без индикаторов/стратегий.
+// The close helper validates the full price row; NaN/invalid OHLC cannot become
+// an apparently successful close observation.
 func decodeLineClose(line string) (time.Time, float64, bool) {
-	tab := strings.IndexByte(line, '\t')
-	if tab < 0 {
+	parts := strings.SplitN(line, "\t", 2)
+	if len(parts) != 2 {
 		return time.Time{}, 0, false
 	}
-	t, err := time.Parse(time.RFC3339, line[:tab])
+	at, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
 		return time.Time{}, 0, false
 	}
-	rest := line[tab+1:]
-	for i := 0; i < 3; i++ { // open, high, low
-		if j := strings.IndexByte(rest, '\t'); j >= 0 {
-			rest = rest[j+1:]
-		} else {
-			return time.Time{}, 0, false
-		}
-	}
-	if j := strings.IndexByte(rest, '\t'); j >= 0 {
-		rest = rest[:j]
-	}
-	c := atof(rest)
-	if c <= 0 {
+	record, err := trainingRaw("CHECK", line, forecastDate(at))
+	if err != nil {
 		return time.Time{}, 0, false
 	}
-	return t, c, true
+	return record.Bar.Time, record.Bar.Close, true
 }
 
 // closesMinsToStep — агрегация 1-минутных закрытий до баров шага step: закрытие —
@@ -781,31 +705,22 @@ func (s *AIStrategy) shapeCalibPath() string {
 	return filepath.Join(dir, "shape_calib.json")
 }
 
-// saveShapeCalib пишет калибровку смещения shape-прогноза в JSON.
+// saveShapeCalib uses the same atomic set as both network parameter families.
 func (s *AIStrategy) saveShapeCalib(c *fCalibStore) error {
-	b, err := json.MarshalIndent(c, "", "  ")
+	update, err := s.beginForecastUpdate()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.shapeCalibPath(), b, 0o644)
+	defer update.close()
+	_, err = update.commit(update.base.network, update.base.networkCalibration, c)
+	return err
 }
 
 // loadShapeCalib читает калибровку смещения shape-прогноза (ошибка при отсутствии файла —
 // это нормально для свежего запуска). Вызывается только из Open(), уже держащего s.mu, —
 // блокировку внутри не берём (RWMutex не реентерабелен, см. loadCalib).
 func (s *AIStrategy) loadShapeCalib() error {
-	c := &fCalibStore{}
-	b, err := os.ReadFile(s.shapeCalibPath())
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(b, c); err != nil {
-		return err
-	}
-	s.forecastMu.Lock()
-	s.sCalib = c
-	s.forecastMu.Unlock()
-	return nil
+	return s.loadForecastSnapshot()
 }
 
 // calibReadShape возвращает профиль смещения shape-прогноза тикера БЕЗ блокировки —
@@ -847,27 +762,38 @@ func (r *ShapeWalkReport) Summary() string {
 	var sb strings.Builder
 	sb.WriteString(console.Paint(console.Bold+console.Accent, "Walk-forward оценка точности shape-прогноза"))
 	sb.WriteString(fmt.Sprintf(": тикеров=%d дней(OOS)=%d (%s..%s)\n", r.Tickers, r.EvalDays, r.FirstDate, r.LastDate))
+	if r.HistoryInputID != "" {
+		q := r.HistoryQuality
+		sb.WriteString(fmt.Sprintf("  Входная история: %s; файлов=%d, принято тикер-дней=%d, исключено неполных=%d с разрывами=%d коротких=%d\n", r.HistoryInputID, q.SelectedFiles, q.AcceptedTickerDays, q.ExcludedIncomplete, q.ExcludedGaps, q.ExcludedShort))
+	}
 	sb.WriteString(console.Mut("  Итог по всем отложенным дням (без утечки будущего):\n"))
 	sb.WriteString(fmt.Sprintf("    RMSE=%.3f%% | база (флэт от цены)=%.3f%% | skill=%s (>0 — прогноз точнее флэта)\n",
 		r.TotalRmsePct, r.TotalBaseRmsePct, colSkill(r.Skill)))
-	sb.WriteString(fmt.Sprintf("    направление остатка дня=%s (случай 0.50) | терминальная цена: смещение=%+.3f%% RMSE=%.3f%%\n",
-		colDir(r.DirAcc), r.TermBiasPct, r.TermRmsePct))
+	if r.TerminalForecasts > 0 {
+		sb.WriteString(fmt.Sprintf("    направление остатка дня=%s (случай 0.50) | терминальная цена: смещение=%+.3f%% RMSE=%.3f%%\n",
+			colDir(r.DirAcc), r.TermBiasPct, r.TermRmsePct))
+		sb.WriteString(fmt.Sprintf("    терминальных сравнений=%d\n", r.TerminalForecasts))
+	} else {
+		sb.WriteString("    терминальная оценка: нет наблюдённых конечных целей\n")
+	}
 	if r.BandCov > 0 {
 		sb.WriteString(fmt.Sprintf("    покрытие конусом аналогов 10/90%%=%.1f%% (честной полосой считается 70%%)\n", r.BandCov*100))
 	}
-	sb.WriteString(fmt.Sprintf("    оптимальная амплитуда пути=%.2f → skill=%s (рекомендация для shape_amplitude)\n",
-		r.OptAmp, colSkill(r.SkillOpt)))
-	if len(r.AmpByH) > 0 {
-		sb.WriteString("    амплитуда по горизонту прогноза:\n")
-		edges := []string{fmt.Sprintf("≤%dм", swAmpB1), fmt.Sprintf("≤%dм", swAmpB2), fmt.Sprintf("≤%dм", swAmpB3), "дальше"}
-		for i, a := range r.AmpByH {
-			if i < len(edges) {
-				sb.WriteString(fmt.Sprintf("      %s: %.2f\n", edges[i], a))
+	if r.AmplitudeFit == nil {
+		sb.WriteString("    Старый отчёт амплитуды: действие параметров не проверено.\n")
+	} else {
+		sb.WriteString(fmt.Sprintf("    POSTHOC: %d проверок амплитуды на уже оценённых целях; независимого подтверждения нет.\n", r.AmplitudeFit.Trials))
+		for _, fit := range []AmplitudeCoordinateFit{r.AmplitudeFit.Profile, r.AmplitudeFit.Path} {
+			if fit.Candidate != nil {
+				sb.WriteString(fmt.Sprintf("      %s: исследовательский кандидат %.2f; требуется отдельная проверка.\n", fit.Parameter, *fit.Candidate))
+			} else {
+				sb.WriteString(fmt.Sprintf("      %s: %s; кандидата для применения нет.\n", fit.Parameter, fit.Status))
 			}
 		}
 	}
+
 	sb.WriteString(console.Mut("  Эволюция по блокам (калибровка смещения накапливается):\n"))
-	headers := []string{"БЛОК (OOS)", "ДНЕЙ", "ПРОГНОЗОВ", "RMSE", "БАЗА", "SKILL", "DIR", "OPTAMP", "SKILL@OPT", "ДИНАМИКА"}
+	headers := []string{"БЛОК (OOS)", "ДНЕЙ", "ПРОГНОЗОВ", "RMSE", "БАЗА", "SKILL", "DIR", "GRIDAMP", "SKILL@GRID", "ДИНАМИКА"}
 	right := []bool{false, true, true, true, true, true, true, true, true, false}
 	rows := make([][]console.Cell, 0, len(r.Blocks))
 	for i, b := range r.Blocks {
@@ -882,6 +808,10 @@ func (r *ShapeWalkReport) Summary() string {
 				trend = "="
 			}
 		}
+		ampText := "—"
+		if b.AmplitudeFit != nil && b.AmplitudeFit.Profile.Candidate != nil {
+			ampText = fmt.Sprintf("%.2f", *b.AmplitudeFit.Profile.Candidate)
+		}
 		rows = append(rows, []console.Cell{
 			console.Str(b.From + ".." + b.To),
 			console.Str(fmt.Sprintf("%d", b.Days)),
@@ -890,7 +820,7 @@ func (r *ShapeWalkReport) Summary() string {
 			console.Str(fmt.Sprintf("%.3f%%", b.BaseRmsePct)),
 			{S: fmt.Sprintf("%+.3f", b.Skill), C: skillCode(b.Skill)},
 			{S: fmt.Sprintf("%.3f", b.DirAcc), C: dirCode(b.DirAcc)},
-			console.Str(fmt.Sprintf("%.2f", b.OptAmp)),
+			console.Str(ampText),
 			{S: fmt.Sprintf("%+.3f", b.SkillOpt), C: skillCode(b.SkillOpt)},
 			{S: trend, C: trendCol},
 		})
@@ -921,4 +851,46 @@ func dirCode(v float64) string {
 		return console.Red
 	}
 	return ""
+}
+
+func shapeCorrectionActive(calib *[24]float64, strength float64) bool {
+	if calib == nil || strength == 0 {
+		return false
+	}
+	for _, value := range calib {
+		if value != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// The target is log(raw prediction / observed price), grouped by elapsed
+// horizon. Prior corrections never enter these replacement-bias observations.
+func (acc *swAcc) learnShapeCalibration(ticker string, day time.Time, anchor, step, bucketStep, buckets, lastObserved int, actual []float64, raw []fBar) {
+	for _, p := range raw {
+		if _, ok := forecastTargetTime(day, p.min, step); !ok {
+			continue
+		}
+		b := p.min / bucketStep
+		if p.min > lastObserved || b < 0 || b >= buckets || b >= len(actual) || actual[b] <= 0 || p.close <= 0 {
+			continue
+		}
+		h := (p.min - anchor) / 60
+		if h < 0 {
+			h = 0
+		} else if h > 23 {
+			h = 23
+		}
+		if acc.calSum[ticker] == nil {
+			acc.calSum[ticker] = &[24]float64{}
+			acc.calCnt[ticker] = &[24]int{}
+		}
+		value := math.Log(p.close / actual[b])
+		acc.calSum[ticker][h] += value
+		if acc.calibrationTrace != nil {
+			acc.calibrationTrace.observe(anchor, p.min, p.close, actual[b], value)
+		}
+		acc.calCnt[ticker][h]++
+	}
 }

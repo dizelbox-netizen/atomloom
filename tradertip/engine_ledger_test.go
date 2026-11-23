@@ -17,8 +17,8 @@ func TestLedgerPnl(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	fb := &fakeBroker{reportedCommission: new(float64)}
+	eng := newExecutionTestEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetTrades(st)
 
 	// Покупка 10 @100 и 10 @120 → средняя 110.
@@ -46,7 +46,8 @@ func TestLedgerPnl(t *testing.T) {
 	if tr.PnL < 449.9 || tr.PnL > 450.1 {
 		t.Fatalf("P/L = %.2f, ожидали 450", tr.PnL)
 	}
-	if tr.EntryPrice != 110 || tr.ExitPrice != 140 {
+	// Weighted exit = (15*130 + 5*140)/20 = 132.5, not the final fill 140.
+	if tr.EntryPrice != 110 || tr.ExitPrice != 132.5 {
 		t.Fatalf("цены входа/выхода неверны: entry=%.2f exit=%.2f", tr.EntryPrice, tr.ExitPrice)
 	}
 }
@@ -61,16 +62,20 @@ func TestLedgerShortPnl(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Short: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetTrades(st)
 
 	// Открытие шорта: продажа без позиции.
-	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil)
+	if err := eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if ti, _ := st.All(); len(ti) != 0 {
 		t.Fatalf("до покрытия сделки быть не должно, got %d", len(ti))
 	}
 	// Покрытие шорта: покупка 10 @80.
-	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 80, Reason: "покрытие шорта"}, nil)
+	if err := eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 80, Reason: "покрытие шорта"}, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	ti, err := st.All()
 	if err != nil {
@@ -100,10 +105,14 @@ func TestLedgerShortLosing(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Short: true}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.SetTrades(st)
-	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil)
-	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 120, Reason: "покрытие шорта"}, nil)
+	if err := eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Short: true, Shares: 10, Price: 100, Reason: "открытие шорта"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 120, Reason: "покрытие шорта"}, nil); err != nil {
+		t.Fatal(err)
+	}
 	ti, _ := st.All()
 	if len(ti) != 1 || !ti[0].IsShort || ti[0].PnL >= 0 {
 		t.Fatalf("шорт в убыток должен дать P/L<0 и IsShort, got %+v", ti)
@@ -115,7 +124,7 @@ func TestLedgerShortLosing(t *testing.T) {
 
 func TestLedgerNoPnlWithoutStore(t *testing.T) {
 	fb := &fakeBroker{}
-	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	// Без SetTrades — сделки никуда не пишутся, ошибок нет.
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "покупка"}, nil)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: false, Shares: 10, Price: 110, Reason: "закрытие"}, nil)
@@ -213,9 +222,8 @@ func TestClosedTradeIncludesAllCommissions(t *testing.T) {
 	}
 }
 
-// TestClosedShortPnLPctUsesMargin проверяет, что при плече доходность шорта
-// считается на маржу: PnLPct — это результат на капитал, а не на номинал.
-func TestClosedShortPnLPctUsesMargin(t *testing.T) {
+// Legacy short history uses entered notional, independent of current leverage.
+func TestClosedShortPnLPctUsesEntryNotional(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	sts, err := trades.NewStore(dir)
 	if err != nil {
@@ -233,8 +241,8 @@ func TestClosedShortPnLPctUsesMargin(t *testing.T) {
 	if len(all) != 1 || !all[0].IsShort {
 		t.Fatalf("ожидали одну короткую сделку, got %+v", all)
 	}
-	if math.Abs(all[0].PnLPct-20) > 1e-9 {
-		t.Fatalf("PnLPct = %.2f%%, ожидали 20%% (P/L 100 на маржу 500)", all[0].PnLPct)
+	if math.Abs(all[0].PnLPct-10) > 1e-9 {
+		t.Fatalf("PnLPct = %.2f%%, ожидали 10%% (P/L 100 на номинал входа 1000)", all[0].PnLPct)
 	}
 }
 
@@ -278,11 +286,11 @@ func TestReconcileCreatesMissingLongPosition(t *testing.T) {
 	}
 }
 
-// TestReconcileAdoptedPositionBackfillsEntryData проверяет, что позиция, принятая от
+// TestReconcileAdoptedPositionDoesNotInventEntryData проверяет, что позиция, принятая от
 // брокера через reconcile (без фиксации признаков входа), при закрытии ВСЁ РАВНО даёт
 // сделку с полным набором данных (regime/score/vol/ind и фильтров), а не схлопывает
 // JSON в минимальный формат: нейросеть и UI всегда получают полную карточку признаков.
-func TestReconcileAdoptedPositionBackfillsEntryData(t *testing.T) {
+func TestReconcileAdoptedPositionDoesNotInventEntryData(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	sts, err := trades.NewStore(dir)
 	if err != nil {
@@ -315,15 +323,10 @@ func TestReconcileAdoptedPositionBackfillsEntryData(t *testing.T) {
 		t.Fatalf("ожидали одну закрытую сделку, got %v (%v)", all, err)
 	}
 	tr := all[0]
-	if len(tr.Ind) != len(eng.prevInd["SBER"]) || len(tr.EntryStrats) != len(eng.prevStrats["SBER"]) {
-		t.Fatalf("признаки входа не до-заполнены: Ind=%v Strats=%v", tr.Ind, tr.EntryStrats)
+	if len(tr.Ind) != 0 || len(tr.EntryStrats) != 0 || tr.Regime != "" || tr.ContextSource != "" || tr.EntryTime != "" {
+		t.Fatalf("invented entry features/time: %+v", tr)
 	}
-	if tr.Regime != "волатильность" || tr.Vol != 1.7 || tr.Score == 0 {
-		t.Fatalf("контекстные поля не до-заполнены: %+v", tr)
-	}
-	if !tr.EntryTrendOK || !tr.EntryHTFOK || tr.EntryRvol != 1.4 || tr.EntryDrop != -0.3 {
-		t.Fatalf("показатели-фильтры не до-заполнены: %+v", tr)
-	}
+
 }
 
 // TestReconcileRecoversEntryTimeFromJournal проверяет, что принятая от брокера позиция
@@ -395,22 +398,22 @@ func TestProtectSellDoesNotOpenShortOnClosedPosition(t *testing.T) {
 	}
 	// Висящая защитная продажа исполнилась по уже закрытой позиции (noShortOpen=true).
 	eng.applyFill("SBER", false, 10, 115, 0, "защитный тейк-профит +1.5%", "", nil, time.Now(), true)
-	if lp := eng.ledger["SBER"]; lp != nil && lp.qty < 0 {
-		t.Fatalf("защитная продажа без позиции не должна открывать шорт, got qty=%d", lp.qty)
+	if lp := eng.ledger["SBER"]; lp == nil || lp.qty != -10 {
+		t.Fatalf("executed oversell must remain in ledger: %+v", lp)
 	}
 }
 
-// TestReconcileSanitizesImpossibleCommission проверяет, что reconcile сбрасывает
+// TestReconcilePreservesDisputedCommission проверяет, что reconcile сбрасывает
 // «комиссию», заметно превышающую номинал позиции (артефакт повторно применённых филлов
 // висящей защиты — как шорты NMTP/AFLT с commission 19 644 и 11 747 ₽). Иначе такая
 // битая комиссия искажала бы P/L и самообучение модели.
-func TestReconcileSanitizesImpossibleCommission(t *testing.T) {
+func TestReconcilePreservesDisputedCommission(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	// Номинал позиции 2400×6.825 ≈ 16 380 ₽; «комиссия» 19 644 ₽ — это ~120% (невозможно).
 	eng.ledger["SBER"] = &ledgerPos{qty: -2400, opened: 2400, avg: 6.825, entryTime: time.Now(), commission: 19644.6}
 	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: -2400, AvgPrice: 6.825}})
-	if got := eng.ledger["SBER"].commission; got != 0 {
-		t.Fatalf("нереальная комиссия должна быть сброшена, got %.2f", got)
+	if got := eng.ledger["SBER"].commission; got != 19644.6 {
+		t.Fatalf("commission evidence changed: %.2f", got)
 	}
 }
 
@@ -424,37 +427,39 @@ func TestExplicitShortEntryStillOpensShort(t *testing.T) {
 	}
 }
 
-// TestReconcileUpdatesAvgAtSameQty проверяет, что средняя цена берется у брокера
-// даже если количество не изменилось: иначе P/L выхода считался по устаревшей avg.
-func TestReconcileUpdatesAvgAtSameQty(t *testing.T) {
+// A revised position average is evidence, not an attributed cost-basis correction.
+func TestReconcilePreservesAvgAtSameQty(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 90, entryTime: time.Now()}
-	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 105}})
-	if got := eng.ledger["SBER"].avg; got != 105 {
-		t.Fatalf("avg после reconcile = %.2f, ожидали 105", got)
+	if err := eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 105}}); err == nil {
+		t.Fatal("changed basis accepted without reconciliation")
+	}
+	if got := eng.ledger["SBER"].avg; got != 90 || !eng.uncertainTickers["SBER"] {
+		t.Fatalf("recorded cost basis changed or uncertainty lost: %.2f", got)
 	}
 }
 
-// TestReconcileResetsLedgerOnReversal проверяет, что при смене знака позиции
-// брокера старые P/L и комиссии не попадают в новую сторону сделки.
-func TestReconcileResetsLedgerOnReversal(t *testing.T) {
+// A reversal must be reconstructed from executions, not by erasing old P/L.
+func TestReconcilePreservesLedgerOnUnexplainedReversal(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100, realized: 120, commission: 3,
 		entryTime: time.Now(), entryStrat: "старый"}
 	eng.stops["SBER"] = 90
 	eng.entryStops["SBER"] = 0.02
 
-	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: -5, AvgPrice: 110}})
+	if err := eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: -5, AvgPrice: 110}}); err == nil {
+		t.Fatal("unexplained reversal accepted")
+	}
 	lp := eng.ledger["SBER"]
-	if lp == nil || lp.qty != -5 || lp.opened != 5 || lp.avg != 110 {
-		t.Fatalf("позиция после разворота должна быть шортом 5 шт по 110, got %+v", lp)
+	if lp == nil || lp.qty != 10 || lp.opened != 10 || lp.avg != 100 {
+		t.Fatalf("recorded position changed without fills: %+v", lp)
 	}
-	if lp.realized != 0 || lp.commission != 0 || lp.entryStrat != "" {
-		t.Fatalf("старая торговая метрика не сброшена: %+v", lp)
+	if lp.realized != 120 || lp.commission != 3 || lp.entryStrat != "старый" {
+		t.Fatalf("unresolved financial history erased: %+v", lp)
 	}
-	if _, ok := eng.stops["SBER"]; ok {
-		t.Fatal("старый лонг-стоп должен быть удален после разворота")
+	if eng.stops["SBER"] != 90 || !eng.uncertainTickers["SBER"] {
+		t.Fatal("unresolved position lost original stop or trading block")
 	}
 }
 
@@ -536,10 +541,12 @@ func TestShortReversalToLongResetsWinnerControls(t *testing.T) {
 func TestReconcilePreservesAvgWhenBrokerOmitsIt(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.ledger["SBER"] = &ledgerPos{qty: 5, opened: 5, avg: 100, entryTime: time.Now()}
-	eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 0}})
+	if err := eng.reconcile([]broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 0}}); err == nil {
+		t.Fatal("incomplete position observation accepted")
+	}
 	lp := eng.ledger["SBER"]
-	if lp == nil || lp.qty != 10 || lp.avg != 100 {
-		t.Fatalf("avg должна сохраняться при нулевой брокерской цене: %+v", lp)
+	if lp == nil || lp.qty != 5 || lp.avg != 100 || !eng.uncertainTickers["*"] {
+		t.Fatalf("last verified quantity and basis must survive missing price: %+v", lp)
 	}
 }
 
@@ -570,14 +577,14 @@ func TestFillPriceSanity(t *testing.T) {
 		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
 	}
 	tr := ti[0]
-	if math.Abs(tr.EntryPrice-100) > 0.01 {
-		t.Fatalf("EntryPrice = %.2f, ожидали 100 (средняя из санитизированного fill)", tr.EntryPrice)
+	if math.Abs(tr.EntryPrice-0.01) > 0.00001 {
+		t.Fatalf("EntryPrice = %.2f, expected original fill 0.01", tr.EntryPrice)
 	}
 	if math.Abs(tr.ExitPrice-110) > 0.01 {
 		t.Fatalf("ExitPrice = %.2f, ожидали 110", tr.ExitPrice)
 	}
-	if tr.PnL < 99.9 || tr.PnL > 100.1 {
-		t.Fatalf("P/L = %.2f, ожидали 100", tr.PnL)
+	if math.Abs(tr.PnL-1099.9) > 0.001 || tr.AccountingIssue == "" {
+		t.Fatalf("unmodified P/L and dispute flag required: %+v", tr)
 	}
 }
 
@@ -662,20 +669,10 @@ func TestReconcileDoesNotFabricateEntryTime(t *testing.T) {
 	if err != nil || len(all) != 1 {
 		t.Fatalf("ожидали одну закрытую сделку, got %v (%v)", all, err)
 	}
-	entry, err := time.Parse(time.RFC3339, all[0].EntryTime)
-	if err != nil {
-		t.Fatalf("EntryTime %q не парсится: %v", all[0].EntryTime, err)
+	if all[0].EntryTime != "" {
+		t.Fatalf("unknown entry time fabricated: %s", all[0].EntryTime)
 	}
-	if entry.Year() < 2000 {
-		t.Fatalf("EntryTime = %v — нулевой год (фолбэк времени входа не сработал)", entry)
-	}
-	// Принятая позиция не знает точного времени входа — ставим НАЧАЛО того же торгового
-	// дня (10:00), а НЕ момент закрытия, чтобы в UI не читалось «открыл и сразу закрыл
-	// в 22:XX» (инцидент SBER 24.09).
-	want := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
-	if !entry.Equal(want) {
-		t.Fatalf("EntryTime = %v, ожидали начало того же дня %v", entry, want)
-	}
+
 }
 
 // TestPhantomPnlMagnitudeGuard — страховка (п.3): даже если битая цена филла
@@ -707,15 +704,10 @@ func TestPhantomPnlMagnitudeGuard(t *testing.T) {
 		t.Fatalf("ожидали 1 закрытую сделку, got %d: %+v", len(ti), ti)
 	}
 	tr := ti[0]
-	if math.Abs(tr.ExitPrice-100) > 0.01 {
-		t.Fatalf("ExitPrice = %.2f, ожидали 100 (цена возвращена к котировке)", tr.ExitPrice)
+	if tr.ExitPrice != 50 || tr.PnL != -500 || tr.PnLPct != -50 || tr.AccountingIssue == "" {
+		t.Fatalf("actual loss must be preserved and flagged: %+v", tr)
 	}
-	if math.Abs(tr.PnL) > 0.01 {
-		t.Fatalf("P/L = %.2f, ожидали ≈0 после коррекции фантомного −50%%", tr.PnL)
-	}
-	if math.Abs(tr.PnLPct) > 0.01 {
-		t.Fatalf("P/L%% = %.2f, ожидали ≈0 после коррекции", tr.PnLPct)
-	}
+
 }
 
 func TestOpenPositions(t *testing.T) {
@@ -766,7 +758,7 @@ func TestOpenPositions(t *testing.T) {
 // на НАЧАЛО того же торгового дня (10:00 МСК), а не на момент закрытия. Раньше фолбэк
 // делал «вход == выход» (напр. оба 22:42), что в UI выглядело как открытие позиции под
 // самый жёсткий рез (инцидент SBER 24.09).
-func TestClosedTradeUnknownEntryUsesDayStart(t *testing.T) {
+func TestClosedTradeUnknownEntryRemainsUnknown(t *testing.T) {
 	fb := &fakeBroker{}
 	eng := NewEngine(EngineConfig{}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	msk := time.FixedZone("MSK", 3*3600)
@@ -774,13 +766,8 @@ func TestClosedTradeUnknownEntryUsesDayStart(t *testing.T) {
 	lp := &ledgerPos{qty: 69, opened: 69, avg: 280.2, realized: -56.55, commission: 9.6}
 
 	tr := makeClosedTrade(eng, "SBER", lp, 279.61, true, "выход до закрытия дня (жёсткий рез, шорт)", exitAt, 5.0)
-	et, err := time.Parse(time.RFC3339, tr.EntryTime)
-	if err != nil {
-		t.Fatalf("не удалось прочитать EntryTime %q: %v", tr.EntryTime, err)
-	}
-	want := time.Date(2026, 9, 24, 10, 0, 0, 0, msk)
-	if !et.Equal(want) {
-		t.Fatalf("EntryTime = %v, ожидали начало дня %v (а не момент закрытия)", et, want)
+	if tr.EntryTime != "" {
+		t.Fatalf("entry time fabricated: %s", tr.EntryTime)
 	}
 	if tr.ExitTime != exitAt.Format(time.RFC3339) {
 		t.Fatalf("ExitTime = %v, ожидали момент закрытия", tr.ExitTime)

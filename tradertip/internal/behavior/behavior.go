@@ -9,10 +9,10 @@ package behavior
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
+	"tradertip/internal/durablefile"
 )
 
 // Schema — версия формата файла правил.
@@ -347,7 +347,7 @@ func weekStats(bars []Bar) []WeekStat {
 
 // Study — полный поведенческий паспорт бумаги по её дневным барам (nil — данных мало).
 func Study(ticker string, bars []Bar) *StockBehavior {
-	if len(bars) < 120 {
+	if len(bars) < MinStudyDays {
 		return nil
 	}
 	sb := &StockBehavior{
@@ -540,27 +540,28 @@ type File struct {
 
 // Save пишет файл правил.
 func Save(dir string, f *File) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(f, "", " ")
+	raw, err := json.MarshalIndent(f, "", " ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "stock-behavior.json"), b, 0o644)
+	if _, _, err := DecodeSource(raw, time.Now()); err != nil {
+		return err
+	}
+	parent, err := studySafePath(dir, true)
+	if err != nil {
+		return err
+	}
+	return durablefile.Write(filepath.Join(parent, "stock-behavior.json"), raw, 0600)
 }
 
-// Load читает файл правил (nil, если его нет или версия другая).
+// Load is the compatibility optional-reader API. Execution startup uses
+// ReadSource directly so missing/unsafe/invalid cannot silently disable it.
 func Load(dir string) *File {
-	b, err := os.ReadFile(filepath.Join(dir, "stock-behavior.json"))
+	f, _, err := ReadSource(dir, time.Now())
 	if err != nil {
 		return nil
 	}
-	var f File
-	if json.Unmarshal(b, &f) != nil || f.Schema != Schema {
-		return nil
-	}
-	return &f
+	return f
 }
 
 // mini/maxi — совместимость с Go < 1.21.

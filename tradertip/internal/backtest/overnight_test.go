@@ -1,6 +1,7 @@
 package backtest
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -8,7 +9,7 @@ import (
 )
 
 func ovCandle(t time.Time, open, close float64) moex.Candle {
-	return moex.Candle{Open: open, High: close, Low: open, Close: close, Begin: t}
+	return moex.Candle{Open: open, High: math.Max(open, close), Low: math.Min(open, close), Close: close, Begin: t}
 }
 
 // Синтетика: overnight систематически растёт (+1%), intraday боком (0%) —
@@ -25,7 +26,7 @@ func TestRunOvernightSeparatesComponents(t *testing.T) {
 		candles = append(candles, ovCandle(t0.Add(time.Duration(i)*24*time.Hour), open, close))
 		p = close * 1.01 // overnight +1%
 	}
-	bs := []BasketStock{{Ticker: "A", Candles: candles, Lot: 1}}
+	bs := []BasketStock{{Ticker: "A", Candles: candles, Lot: 1, IntervalMinutes: 1440}}
 	r := RunOvernight(bs, 100_000, 0)
 	if r.OverRetPct <= 0 {
 		t.Fatalf("overnight должен расти: over=%.2f%%", r.OverRetPct)
@@ -44,7 +45,7 @@ func TestRangeSliceSplits(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		c = append(c, ovCandle(t0.Add(time.Duration(i)*24*time.Hour), 100, 101))
 	}
-	bs := []BasketStock{{Ticker: "A", Candles: c}}
+	bs := []BasketStock{{Ticker: "A", Candles: c, IntervalMinutes: 1440}}
 	early := RangeSlice(bs, 0, 0.5)
 	late := RangeSlice(bs, 0.5, 1.0)
 	if len(early[0].Candles) == 0 || len(late[0].Candles) == 0 {

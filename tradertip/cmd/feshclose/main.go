@@ -1,115 +1,68 @@
-// Command feshclose — разовая утилитель закрытия «хвоста» позиции меньше лота
-// (кейс FESH: 9 шт при лоте 10, аудит 22.10.2026). Обычная продажа 9 шт
-// отклоняется брокером («меньше одного лота»), поэтому схема:
-//  1. пробуем продать всё, что есть (на случай, если лот = 1);
-//  2. при отказе докупаем до целого лота и продаём весь лот.
-//
-// Запуск из корня репозитория:
-//
-//	go run ./cmd/feshclose
-//
-// Токен — из файла token (0600), песочница, аккаунт демо-счёта.
+// Command feshclose diagnoses a supplied odd-lot position offline. The old
+// buy-then-sell repair bypassed engine risk and did not verify actual fills.
+// It is deliberately unavailable: all order mutations belong to Engine.place.
 package main
 
 import (
-	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
+	"io"
 	"os"
-	"strings"
-	"time"
-
-	"tradertip/internal/broker"
+	"regexp"
 )
 
+type oddLotReport struct {
+	Mode           string `json:"mode"`
+	Ticker         string `json:"ticker"`
+	Quantity       int    `json:"quantity"`
+	Lot            int    `json:"lot"`
+	WholeLotShares int    `json:"wholeLotShares"`
+	Remainder      int    `json:"remainder"`
+	OrdersSent     int    `json:"ordersSent"`
+	Next           string `json:"next"`
+}
+
+func inspectOddLot(ticker string, qty, lot int) (oddLotReport, error) {
+	if !regexp.MustCompile(`^[A-Z0-9]{1,16}$`).MatchString(ticker) || qty < 0 || lot <= 0 {
+		return oddLotReport{}, fmt.Errorf("supply --ticker, nonnegative --quantity and positive verified --lot")
+	}
+	r := oddLotReport{Mode: "OFFLINE_DIAGNOSTIC", Ticker: ticker, Quantity: qty, Lot: lot, WholeLotShares: qty - qty%lot, Remainder: qty % lot}
+	switch {
+	case qty == 0:
+		r.Next = "По указанным данным позиции нет."
+	case r.Remainder > 0:
+		r.Next = "Неполный лот: сверить позицию и актуальный лот с брокером; закрытие остатка согласовать с брокером. Автоматическая докупка запрещена."
+	default:
+		r.Next = "Количество кратно лоту. Заявку можно подготовить в основном приложении после сверки позиции и проверок риска."
+	}
+	return r, nil
+}
+
+func run(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("feshclose", flag.ContinueOnError)
+	fs.SetOutput(out)
+	ticker := fs.String("ticker", "FESH", "тикер")
+	qty := fs.Int("quantity", -1, "количество акций из проверенного снимка")
+	lot := fs.Int("lot", 0, "актуальный подтверждённый лот")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments")
+	}
+	r, err := inspectOddLot(*ticker, *qty, *lot)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(r)
+}
+
 func main() {
-	log.SetFlags(log.Ltime)
-	tokenFile := flag.String("token-file", "token", "файл с API-токеном Т-Инвестиций")
-	account := flag.String("account", "fa5065a8-9abe-466c-95a0-4eed6043bc44", "ID счёта (песочница)")
-	ticker := flag.String("ticker", "FESH", "тикер хвоста")
-	endpoint := flag.String("endpoint", "", "эндпоинт API (пусто = песочница)")
-	flag.Parse()
-
-	raw, err := os.ReadFile(*tokenFile)
-	if err != nil {
-		log.Fatalf("токен: %v", err)
-	}
-	tok := strings.TrimSpace(string(raw))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-
-	br, err := broker.NewTinkoff(ctx, broker.TinkoffConfig{
-		Token:     tok,
-		Endpoint:  *endpoint,
-		AccountID: *account,
-		Watchlist: []broker.Ref{{Ticker: *ticker}},
-	})
-	if err != nil {
-		log.Fatalf("подключение: %v", err)
-	}
-
-	lot := br.Lot(*ticker)
-	fmt.Printf("лот %s = %d\n", *ticker, lot)
-
-	pos, err := br.Positions()
-	if err != nil {
-		log.Fatalf("позиции: %v", err)
-	}
-	qty := 0
-	for _, p := range pos {
-		if p.Ticker == *ticker {
-			qty = p.Qty
-		}
-	}
-	fmt.Printf("позиция %s у брокера: %d шт\n", *ticker, qty)
-	if qty <= 0 {
-		fmt.Println("позиции нет — закрывать нечего")
-		return
-	}
-
-	// Шаг 1: прямая продажа всего хвоста (работает, если хвост кратен лоту).
-	if o, err := br.Sell(*ticker, qty, 0); err == nil {
-		fmt.Printf("продано %d шт (заявка %s)\n", qty, o.ID)
-	} else {
-		fmt.Printf("прямая продажа отклонена: %v\n", err)
-		// Шаг 2: докупка до целого лота и продажа лота.
-		need := lot - (qty % lot)
-		if qty%lot == 0 {
-			need = 0
-		}
-		if need > 0 {
-			if _, err := br.Buy(*ticker, need, 0); err != nil {
-				fmt.Printf("докупка %d шт отклонена: %v — закрыть вручную в T-Invest\n", need, err)
-				return
-			}
-			fmt.Printf("докупили %d шт до лота\n", need)
-			time.Sleep(3 * time.Second)
-		}
-		total := qty + need
-		if o, err := br.Sell(*ticker, total, 0); err == nil {
-			fmt.Printf("продано %d шт (заявка %s)\n", total, o.ID)
-		} else {
-			fmt.Printf("продажа лота отклонена: %v — закрыть вручную в T-Invest\n", err)
-			return
-		}
-	}
-
-	time.Sleep(3 * time.Second)
-	pos, err = br.Positions()
-	if err != nil {
-		log.Fatalf("позиции после закрытия: %v", err)
-	}
-	rest := 0
-	for _, p := range pos {
-		if p.Ticker == *ticker {
-			rest = p.Qty
-		}
-	}
-	if rest == 0 {
-		fmt.Printf("ГОТОВО: %s закрыт, хвоста нет\n", *ticker)
-	} else {
-		fmt.Printf("внимание: осталось %d шт — закрыть вручную в T-Invest\n", rest)
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 }

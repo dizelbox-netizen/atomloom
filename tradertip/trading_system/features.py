@@ -13,17 +13,48 @@ from typing import Optional
 
 import numpy as np
 import pandas as pd
+from validation import continuous_horizons
 
 logger = logging.getLogger("ai2.features")
 
 # Признаки, которые НЕ нормализуются z-score (циклические/бинарные/целевая).
 NON_NORMALIZED = {"dow_sin", "dow_cos", "hod_sin", "hod_cos", "moh_sin", "moh_cos",
                   "is_market_open", "is_first_30min", "is_last_30min", "minutes_to_close",
-                  "target", "future_return"}
+                  "target", "future_return", "target_end"}
 
 # Колонки, которые сохраняются в сыром виде (не нормализуются, не идут в модели).
 RAW_COLUMNS = {"open_raw", "high_raw", "low_raw", "close_raw", "volume_raw",
-                "atr_raw", "vwap_raw"}
+                "atr_raw", "vwap_raw", "adx_raw"}
+
+
+def rolling_autocorrelation(values: pd.Series, window: int, lag: int) -> np.ndarray:
+    """Pearson autocorrelation of each full past window, in bounded batches."""
+    x = values.to_numpy(dtype=np.float64)
+    result = np.full(len(x), np.nan)
+    if window < 1 or lag < 1:
+        raise ValueError("positive autocorrelation window and lag required")
+    if len(x) < window:
+        return result
+    views = np.lib.stride_tricks.sliding_window_view(x, window)
+    batch_size = max(1, 262144 // window)
+    for begin in range(0, len(views), batch_size):
+        sample = views[begin:begin + batch_size]
+        valid = np.flatnonzero(np.isfinite(sample).all(axis=1))
+        if not len(valid):
+            continue
+        positions = begin + window - 1 + valid
+        if window <= lag + 1:
+            result[positions] = 0.0
+            continue
+        left, right = sample[valid, :-lag], sample[valid, lag:]
+        varying = (np.ptp(left, axis=1) > 0) & (np.ptp(right, axis=1) > 0)
+        left -= left.mean(axis=1, keepdims=True)
+        right -= right.mean(axis=1, keepdims=True)
+        denom = np.sqrt(np.einsum("ij,ij->i", left, left) * np.einsum("ij,ij->i", right, right))
+        correlations = np.divide(np.einsum("ij,ij->i", left, right), denom,
+                                 out=np.full(len(valid), np.nan), where=varying & (denom > 0))
+        result[positions] = np.clip(correlations, -1, 1)
+    return result
 
 
 def _rsi(close: pd.Series, period: int = 14) -> pd.Series:
@@ -32,7 +63,8 @@ def _rsi(close: pd.Series, period: int = 14) -> pd.Series:
     gain = delta.clip(lower=0).ewm(alpha=1 / period, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / period, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
-    return (100 - 100 / (1 + rs)).fillna(50.0)
+    result = (100 - 100 / (1 + rs)).fillna(50.0)
+    return result.mask((loss == 0) & (gain > 0), 100.0)
 
 
 def _true_range(df: pd.DataFrame) -> pd.Series:
@@ -99,10 +131,13 @@ class FeatureEngineer:
         df["high_low_range"] = (df["high"] - df["low"]) / c.replace(0, np.nan)
         df["close_open_range"] = (df["close"] - df["open"]) / df["open"].replace(0, np.nan)
         body = (df["close"] - df["open"])
-        rng = (df["high"] - df["low"]).replace(0, np.nan)
-        df["body_size"] = body / rng
-        df["upper_shadow"] = (df["high"] - df[["open", "close"]].max(axis=1)) / rng
-        df["lower_shadow"] = (df[["open", "close"]].min(axis=1) - df["low"]) / rng
+        # A valid flat candle has a zero body and zero shadows. Replacing its
+        # zero range with NaN also invalidates the next normalization window.
+        rng = df["high"] - df["low"]
+        divisor = rng.mask(rng == 0, 1)
+        df["body_size"] = body / divisor
+        df["upper_shadow"] = (df["high"] - df[["open", "close"]].max(axis=1)) / divisor
+        df["lower_shadow"] = (df[["open", "close"]].min(axis=1) - df["low"]) / divisor
         return df
 
     def add_volume_features(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -118,7 +153,7 @@ class FeatureEngineer:
 
     def add_time_features(self, df: pd.DataFrame) -> pd.DataFrame:
         """Циклическое кодирование времени (sin/cos) + сессионные флаги."""
-        idx = df.index
+        idx = df.index.tz_convert("Europe/Moscow") if df.index.tz is not None else df.index
         dow = idx.dayofweek
         hod = idx.hour
         moh = idx.minute
@@ -144,8 +179,8 @@ class FeatureEngineer:
         df["rolling_kurt_60"] = r.rolling(window).kurt()
         df["zscore_close_60"] = (c - c.rolling(window).mean()) / c.rolling(window).std().replace(0, np.nan)
         df["zscore_volume_60"] = (df["volume"] - df["volume"].rolling(window).mean()) / df["volume"].rolling(window).std().replace(0, np.nan)
-        df["autocorr_lag1"] = r.rolling(window).apply(lambda x: x.autocorr(1) if len(x) > 2 else 0, raw=False)
-        df["autocorr_lag5"] = r.rolling(window).apply(lambda x: x.autocorr(5) if len(x) > 6 else 0, raw=False)
+        df["autocorr_lag1"] = rolling_autocorrelation(r, window, 1)
+        df["autocorr_lag5"] = rolling_autocorrelation(r, window, 5)
         return df
 
     def add_cross_asset_features(self, df: pd.DataFrame, index_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
@@ -163,9 +198,16 @@ class FeatureEngineer:
     def add_target(self, df: pd.DataFrame, horizon: int = 10,
                    target_type: str = "return") -> pd.DataFrame:
         """Целевая переменная: future return / direction / ordinal."""
-        cfg = self.cfg
+        if not isinstance(horizon, int) or horizon < 1:
+            raise ValueError("horizon must be a positive number of bars")
         h = horizon
-        df["future_return"] = df["close"].shift(-h) / df["close"] - 1
+        prices = df["close_raw"] if "close_raw" in df else df["close"]
+        df["future_return"] = prices.shift(-h) / prices - 1
+        df["target_end"] = pd.Series(df.index, index=df.index).shift(-h)
+        if self.cfg.CONTINUOUS_LABELS:
+            step = pd.Timedelta(self.cfg.TIMEFRAME)
+            df.loc[~continuous_horizons(df.index, h, step), "future_return"] = np.nan
+            df["target_end"] += step
         if target_type == "return":
             df["target"] = df["future_return"]
         elif target_type == "direction":
@@ -174,6 +216,8 @@ class FeatureEngineer:
             thresholds = [-0.01, -0.003, 0.003, 0.01]
             df["target"] = pd.cut(df["future_return"], bins=[-np.inf] + thresholds + [np.inf],
                                   labels=[0, 1, 2, 3, 4]).astype(float)
+        else:
+            raise ValueError(f"unknown target type: {target_type}")
         df = df.dropna(subset=["target"])
         return df
 
@@ -183,7 +227,7 @@ class FeatureEngineer:
         ИСПРАВЛЕНО: сохраняет сырые OHLCV+ATR в *_raw перед нормализацией.
         """
         # Сохраняем сырые значения для бэктеста
-        for col in ["open", "high", "low", "close", "volume", "atr", "vwap"]:
+        for col in ["open", "high", "low", "close", "volume", "atr", "vwap", "adx"]:
             if col in df.columns:
                 df[f"{col}_raw"] = df[col].copy()
 
@@ -192,12 +236,14 @@ class FeatureEngineer:
         cols = [c for c in df.columns if c not in skip and pd.api.types.is_numeric_dtype(df[c])]
         for col in cols:
             m = df[col].rolling(window).mean()
-            s = df[col].rolling(window).std().replace(0, np.nan)
-            df[col] = ((df[col] - m) / s).clip(-5, 5)
+            s = df[col].rolling(window).std()
+            df[col] = ((df[col] - m) / s.where(s != 0, 1)).clip(-5, 5)
         return df
 
-    def build_all(self, df: pd.DataFrame, index_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-        """Полный конвейер признаков → нормализация → target."""
+    def build_features(self, df: pd.DataFrame, index_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+        """Past-only features, including the latest bar. Never requires future labels."""
+        if not isinstance(df.index, pd.DatetimeIndex) or not df.index.is_unique or not df.index.is_monotonic_increasing:
+            raise ValueError("features require a unique, increasing DatetimeIndex")
         cfg = self.cfg
         df = df.copy()
         df = self.add_technical(df)
@@ -207,11 +253,19 @@ class FeatureEngineer:
         df = self.add_statistical_features(df, cfg.ZSCORE_WINDOW)
         if index_df is not None:
             df = self.add_cross_asset_features(df, index_df)
-        df = self.add_target(df, cfg.FORECAST_HORIZON, cfg.TARGET_TYPE)
         df = self.normalize_features(df, cfg.ZSCORE_WINDOW)
-        df = df.dropna()
+        df = df.replace([np.inf, -np.inf], np.nan).dropna()
         logger.info("features: %d строк, %d колонок", len(df), len(df.columns))
         return df
+
+    def build_all(self, df: pd.DataFrame, index_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+        """Training table. Labels use original bars, not a compressed feature index."""
+        features = self.build_features(df, index_df)
+        return self.label_features(features, df)
+
+    def label_features(self, features: pd.DataFrame, df: pd.DataFrame) -> pd.DataFrame:
+        labels = self.add_target(df.copy(), self.cfg.FORECAST_HORIZON, self.cfg.TARGET_TYPE)
+        return features.join(labels[["target", "future_return", "target_end"]], how="inner")
 
     def feature_columns(self, df: pd.DataFrame) -> list[str]:
         """Список колонок-признаков для моделей (без target, raw, служебных)."""

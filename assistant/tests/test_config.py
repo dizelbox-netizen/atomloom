@@ -45,7 +45,8 @@ def test_apply_settings_overrides_config(monkeypatch):
     from server import config as cfg
     old = {k: getattr(cfg, k) for k in (
         "LLM_GROQ_BASE_URL", "LLM_GROQ_API_KEY", "LLM_EXEC_PROVIDER",
-        "LLM_EXEC_MODEL", "LLM_ADVISER_MODEL", "BRIDGE_EXEC_ENABLED",
+        "LLM_EXEC_MODEL", "LLM_ADVISER_PROVIDER", "LLM_ADVISER_MODEL",
+        "BRIDGE_EXEC_ENABLED",
         "BRIDGE_EXEC_MAX_TIMEOUT_S", "BRIDGE_EXEC_MAX_BYTES")}
     try:
         cfg.apply_settings({
@@ -88,6 +89,7 @@ def test_llm_roles_falls_back_to_single_executor(monkeypatch):
 
 
 def test_llm_roles_returns_configured_list(monkeypatch):
+    monkeypatch.setattr(config, "LLM_ADVISER_PROVIDER", "ollama")
     monkeypatch.setattr(config, "_ROLE_SET", {"exec": True, "adviser": False})
     monkeypatch.setattr(config, "_ROLE_PROVIDERS", {
         "exec": [{"provider": "anthropic", "model": "m1"},

@@ -9,6 +9,7 @@ package backtest
 // зеркало 8.3 (SimulateExit), без которого ссылочные цифры фазы 8.4 не совпадали бы.
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -57,13 +58,12 @@ func TestBasketMaxHoldBarsPerTicker(t *testing.T) {
 		t.Fatalf("обе бумаги должны закрыться по горизонту (по 1 сделке), got %d", res.Full.Trades)
 	}
 	for _, tr := range res.Trades {
-		// Вход — сигнал на баре 45 (len(prices)=46), исполнение в начале следующего
-		// бара по fill цена сигнального бара 145. Пер-тикерный горизонт держит 2
-		// бара и закрывает на баре 47 по 147: return = (147−145)/145 ≈ 1.38%.
-		// Ошибочный глобальный merged-счётчик закрыл бы на баре 46 по 146: ≈ 0.69%.
-		// Порог 1.0% надёжно разделяет оба случая.
-		if tr.ReturnPct <= 1.0 {
-			t.Fatalf("%s: горизонт обязан держать 2 ПОЛНЫХ бара тикера, return=%.3f%% (глобальный merged-счётчик закрыл бы раньше — баг фазы 8.4)", tr.Ticker, tr.ReturnPct)
+		// Signal is bar 45 close=145. Actual entry is bar 46 open=146;
+		// two complete holding bars (46,47) queue an exit for bar 48 open=148. A global merged
+		// counter would exit on bar 46, generating zero gross return.
+		want := (148.0/146.0 - 1) * 100
+		if math.Abs(tr.ReturnPct-want) > 1e-9 {
+			t.Fatalf("%s: two instrument bars at actual open: got %.9f%% want %.9f%%", tr.Ticker, tr.ReturnPct, want)
 		}
 	}
 }

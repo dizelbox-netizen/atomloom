@@ -33,35 +33,43 @@ var Default = Params{Window: 60, Entry: 2.0, Exit: 0.5, StopZ: 3.5, MaxHold: 20,
 
 // Trade — закрытая сделка по спреду.
 type Trade struct {
-	EntryIdx, ExitIdx int     // индексы выровненного ряда
-	LongSpread        bool    // true: лонг A против B; false: наоборот
-	RetPct            float64 // чистая доходность сделки, % (после издержек)
-	Reason            string  // «цель» | «стоп» | «таймер»
+	PnL float64 // net P/L, units of initial allocated capital
+
+	EntrySignalIdx, ExitSignalIdx int
+	EntryIdx, ExitIdx             int     // индексы выровненного ряда
+	LongSpread                    bool    // true: лонг A против B; false: наоборот
+	RetPct                        float64 // чистая доходность сделки, % (после издержек)
+	Reason                        string  // «цель» | «стоп» | «таймер»
 }
 
 // Result — итог прогона пары.
 type Result struct {
-	OK          bool // данных достаточно для торговли
+	OK          bool // диагностический расчёт выполнен, не торговый допуск
+	Status      string
+	Limitations []string
 	Trades      []Trade
-	TotalRetPct float64 // суммарная доходность, % (сложение сделок)
+	TotalRetPct float64 // доходность условного общего капитала, % (реинвестирование)
 	AvgPct      float64 // средняя сделка, %
 	WinPct      float64 // доля прибыльных, %
 	PF          float64 // profit factor (Inf — убытков нет)
-	MaxDD       float64 // макс. просадка кумулятивной кривой, п.п.
+	MaxDD       float64 // макс. просадка по закрытиям баров и исполнениям, %
 	HedgeRatio  float64 // β хеджа (по обучающей части)
 	HalfLife    float64 // половина жизни спреда, баров (−1 — не возвращается)
 	N           int     // выровненных баров
 	Params      Params
 }
 
-// HedgeRatio — β регрессии ln(b) на ln(a) методом наименьших квадратов.
+// HedgeRatio fits log(A) = intercept + beta*log(B), matching SpreadSeries.
 func HedgeRatio(a, b []float64) float64 {
 	n := len(a)
 	if n != len(b) || n < 3 {
-		return 1
+		return math.NaN()
 	}
 	var sa, sb float64
 	for i := 0; i < n; i++ {
+		if !positive(a[i]) || !positive(b[i]) {
+			return math.NaN()
+		}
 		sa += math.Log(a[i])
 		sb += math.Log(b[i])
 	}
@@ -70,10 +78,10 @@ func HedgeRatio(a, b []float64) float64 {
 	for i := 0; i < n; i++ {
 		la, lb := math.Log(a[i])-ma, math.Log(b[i])-mb
 		num += la * lb
-		den += la * la
+		den += lb * lb
 	}
 	if den <= 0 {
-		return 1
+		return math.NaN()
 	}
 	return num / den
 }
@@ -111,21 +119,38 @@ func RollingZ(s []float64, win int) []float64 {
 
 // HalfLife — половина жизни спреда: регрессия Δs на s (AR(1)); −1 — возврата нет.
 func HalfLife(s []float64) float64 {
-	n := len(s)
-	if n < 10 {
+	if len(s) < 10 {
 		return -1
 	}
-	var num, den float64
-	for i := 1; i < n; i++ {
-		num += s[i-1] * (s[i] - s[i-1])
-		den += s[i-1] * s[i-1]
+	n := float64(len(s) - 1)
+	mx, my := 0., 0.
+	for i := 1; i < len(s); i++ {
+		if !finite(s[i-1]) || !finite(s[i]) {
+			return -1
+		}
+		mx += s[i-1]
+		my += s[i]
 	}
-	if den <= 0 || num >= 0 {
-		return -1 // спред расходится
+	mx /= n
+	my /= n
+	cov, variance := 0., 0.
+	for i := 1; i < len(s); i++ {
+		x := s[i-1] - mx
+		cov += x * (s[i] - my)
+		variance += x * x
 	}
-	lambda := num / den
-	return math.Ln2 / (-lambda)
+	if variance <= 0 {
+		return -1
+	}
+	phi := cov / variance
+	if phi <= 0 || phi >= 1-1e-12 {
+		return -1
+	}
+	return -math.Ln2 / math.Log(phi)
 }
+
+func finite(x float64) bool   { return !math.IsNaN(x) && !math.IsInf(x, 0) }
+func positive(x float64) bool { return finite(x) && x > 0 }
 
 // align — выровнять два ряда свечей по времени начала бара.
 func align(a, b []moex.Candle) (ca, cb []moex.Candle, dates []time.Time) {
@@ -143,122 +168,114 @@ func align(a, b []moex.Candle) (ca, cb []moex.Candle, dates []time.Time) {
 	return
 }
 
-// Run — прогон пары по дневным (или одинаковым по интервалу) свечам.
+// Run is an isolated, fractional two-leg diagnostic. It cannot validate an
+// executable strategy: historical borrow, lots/ticks, spread, depth and delays
+// are absent. No broker integration and no automatic research promotion.
 func Run(a, b []moex.Candle, p Params) *Result {
-	if p.Window <= 0 {
+	if p.Window == 0 {
 		p.Window = 60
 	}
-	if p.Entry <= 0 {
-		p.Entry = 2.0
+	if p.Entry == 0 {
+		p.Entry = 2
 	}
-	if p.Exit <= 0 {
-		p.Exit = 0.5
+	if p.Exit == 0 {
+		p.Exit = .5
 	}
-	if p.StopZ <= 0 {
+	if p.StopZ == 0 {
 		p.StopZ = 3.5
 	}
-	if p.MaxHold <= 0 {
+	if p.MaxHold == 0 {
 		p.MaxHold = 20
 	}
-	if p.CostPct <= 0 {
-		p.CostPct = 0.4
+	if p.CostPct == 0 {
+		p.CostPct = .4
 	}
-	if p.TrainFrac <= 0 || p.TrainFrac >= 1 {
-		p.TrainFrac = 0.5
+	if p.TrainFrac == 0 {
+		p.TrainFrac = .5
 	}
-	r := &Result{Params: p}
+	r := &Result{Params: p, Status: "DIAGNOSTIC_NOT_VALIDATED", Limitations: []string{"fractional legs; no historical lot/tick or capacity model", "short borrow availability and fees unknown", "daily diagnostic is not the intraday long-only research target", "bar-close drawdown misses intrabar extrema"}}
+	if p.Window < 2 || p.MaxHold < 1 || !positive(p.Entry) || !positive(p.Exit) || !positive(p.StopZ) || p.Exit >= p.Entry || p.StopZ <= p.Entry || !positive(p.CostPct) || p.CostPct >= 100 || !positive(p.TrainFrac) || p.TrainFrac >= 1 || !validCandles(a) || !validCandles(b) {
+		return r
+	}
 	ca, cb, _ := align(a, b)
 	r.N = len(ca)
 	if r.N < p.Window+30 {
-		return r // данных мало — честно не торгуем
-	}
-	pa := make([]float64, r.N)
-	pb := make([]float64, r.N)
-	for i := 0; i < r.N; i++ {
-		if ca[i].Close <= 0 || cb[i].Close <= 0 {
-			r.N = i
-			break
-		}
-		pa[i], pb[i] = ca[i].Close, cb[i].Close
-	}
-	if r.N < p.Window+30 {
 		return r
+	}
+	pa, pb := make([]float64, r.N), make([]float64, r.N)
+	for i := range ca {
+		pa[i], pb[i] = ca[i].Close, cb[i].Close
 	}
 	trainEnd := int(float64(r.N) * p.TrainFrac)
 	if trainEnd < p.Window+10 {
 		trainEnd = p.Window + 10
 	}
+	if trainEnd >= r.N-2 {
+		return r
+	}
 	beta := HedgeRatio(pa[:trainEnd], pb[:trainEnd])
+	if !positive(beta) {
+		return r
+	}
 	r.HedgeRatio = beta
 	spread := SpreadSeries(pa, pb, beta)
 	z := RollingZ(spread, p.Window)
 	r.HalfLife = HalfLife(spread[:trainEnd])
-
-	type pos struct {
-		entry int
-		long  bool
+	type position struct {
+		entry, signal int
+		long          bool
+		capital       float64
 	}
-	var cur *pos
-	flat := func(exit int, reason string) {
-		if cur == nil {
-			return
+	var cur *position
+	cash, peak := 1., 1.
+	mark := func(equity float64) {
+		if equity > peak {
+			peak = equity
 		}
-		base := math.Log(pa[exit]/pa[cur.entry]) - beta*math.Log(pb[exit]/pb[cur.entry])
-		ret := base * 100
-		if !cur.long {
-			ret = -ret
+		if peak > 0 {
+			r.MaxDD = math.Max(r.MaxDD, 100*(1-equity/peak))
 		}
-		ret -= p.CostPct
-		r.Trades = append(r.Trades, Trade{EntryIdx: cur.entry, ExitIdx: exit, LongSpread: cur.long, RetPct: ret, Reason: reason})
-		cur = nil
 	}
 	for i := trainEnd; i < r.N; i++ {
-		az := math.Abs(z[i])
-		if cur == nil {
-			if az >= p.Entry {
-				long := z[i] < 0
-				cur = &pos{entry: i, long: long}
+		// The prior close can submit for this open. Never execute at that close.
+		if cur != nil {
+			reason := pairExitReason(cur.long, z[i-1], i-1-cur.entry, p)
+			if i == r.N-1 {
+				reason = "конец истории"
+			} // fixed end-date liquidation, known in advance
+			if reason != "" {
+				ret := pairReturn(ca[cur.entry].Open, cb[cur.entry].Open, ca[i].Open, cb[i].Open, beta, cur.long, p.CostPct)
+				r.Trades = append(r.Trades, Trade{EntrySignalIdx: cur.signal, ExitSignalIdx: i - 1, EntryIdx: cur.entry, ExitIdx: i, LongSpread: cur.long, RetPct: ret * 100, PnL: cur.capital * ret, Reason: reason})
+				cash = cur.capital * (1 + ret)
+				cur = nil
+				mark(cash)
+				// Do not re-enter on the same close that already requested an exit.
+				continue
 			}
-			continue
+		} else if i > trainEnd && i < r.N-1 && math.Abs(z[i-1]) >= p.Entry && math.Abs(z[i-1]) < p.StopZ && cash > 0 {
+			cur = &position{entry: i, signal: i - 1, long: z[i-1] < 0, capital: cash}
+			mark(cash * (1 - p.CostPct/200))
 		}
-		held := i - cur.entry
-		against := (cur.long && z[i] >= p.StopZ) || (!cur.long && z[i] <= -p.StopZ)
-		switch {
-		case against:
-			flat(i, "стоп")
-		case az <= p.Exit:
-			flat(i, "цель")
-		case held >= p.MaxHold:
-			flat(i, "таймер")
-		}
-	}
-	if cur != nil {
-		flat(r.N-1, "конец истории")
-	}
-
-	// Метрики.
-	r.TotalRetPct = 0
-	gw, gl := 0.0, 0.0
-	wins := 0
-	eq, peak := 0.0, 0.0
-	for _, t := range r.Trades {
-		r.TotalRetPct += t.RetPct
-		eq += t.RetPct
-		if eq > peak {
-			peak = eq
-		}
-		if peak-eq > r.MaxDD {
-			r.MaxDD = peak - eq
-		}
-		if t.RetPct >= 0 {
-			gw += t.RetPct
-			wins++
+		if cur != nil {
+			ret := pairReturn(ca[cur.entry].Open, cb[cur.entry].Open, ca[i].Close, cb[i].Close, beta, cur.long, p.CostPct)
+			mark(cur.capital * (1 + ret))
 		} else {
-			gl -= t.RetPct
+			mark(cash)
+		}
+	}
+	r.TotalRetPct = (cash - 1) * 100
+	gw, gl, sum, wins := 0., 0., 0., 0
+	for _, tr := range r.Trades {
+		sum += tr.RetPct
+		if tr.RetPct > 0 {
+			wins++
+			gw += tr.PnL
+		} else {
+			gl -= tr.PnL
 		}
 	}
 	if len(r.Trades) > 0 {
-		r.AvgPct = r.TotalRetPct / float64(len(r.Trades))
+		r.AvgPct = sum / float64(len(r.Trades))
 		r.WinPct = 100 * float64(wins) / float64(len(r.Trades))
 	}
 	if gl > 0 {
@@ -268,4 +285,40 @@ func Run(a, b []moex.Candle, p Params) *Result {
 	}
 	r.OK = true
 	return r
+}
+
+// Gross exposure is one unit of allocated capital, split 1:beta. Entry and
+// exit costs are charged on actual gross notionals, including the short leg.
+func pairReturn(entryA, entryB, exitA, exitB, beta float64, long bool, costPct float64) float64 {
+	wa, wb := 1/(1+beta), beta/(1+beta)
+	ra, rb := exitA/entryA, exitB/entryB
+	pnl := wa*(ra-1) - wb*(rb-1)
+	if !long {
+		pnl = -pnl
+	}
+	return pnl - (costPct/200)*(1+wa*ra+wb*rb)
+}
+
+func pairExitReason(long bool, z float64, held int, p Params) string {
+	if (long && z <= -p.StopZ) || (!long && z >= p.StopZ) {
+		return "стоп"
+	}
+	// Crossing through zero is also a return to the mean, even if the sampled
+	// close skips the narrow target band.
+	if (long && z >= -p.Exit) || (!long && z <= p.Exit) {
+		return "цель"
+	}
+	if held >= p.MaxHold {
+		return "таймер"
+	}
+	return ""
+}
+
+func validCandles(candles []moex.Candle) bool {
+	for i, c := range candles {
+		if c.Begin.IsZero() || (i > 0 && !c.Begin.After(candles[i-1].Begin)) || !positive(c.Open) || !positive(c.Close) || !positive(c.High) || !positive(c.Low) || c.Volume < 0 || c.High < math.Max(c.Open, c.Close) || c.Low > math.Min(c.Open, c.Close) || c.Low > c.High {
+			return false
+		}
+	}
+	return true
 }

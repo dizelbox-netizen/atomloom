@@ -26,6 +26,34 @@ def _mk_stages(tmp_path, monkeypatch, specs):
     return parent, ids
 
 
+def test_subtask_inherits_intent_constraints(tmp_path, monkeypatch):
+    """assistant-006: запреты intent.constraints родителя переносятся
+    в подзадачи дословно — запрет «не пушить» переживает передачу этапу."""
+    _prep(tmp_path, monkeypatch)
+    parent = store.create_task(text="Большая задача: обновить сервис")
+    store.update_task(parent["id"], intent={
+        "mode": "execute", "goal": "обновить код",
+        "constraints": ["не коммитить и не пушить"]})
+    ids = workflow.create_stages(parent["id"], [
+        {"name": "правка", "text": "Правка кода"},
+    ])
+    child = store.read_task(ids[0])
+    assert child["intent"]["constraints"] == ["не коммитить и не пушить"]
+    assert "унаследовано" in (child["intent"]["changes"] or "")
+
+
+def test_subtask_without_constraints_has_no_intent(tmp_path, monkeypatch):
+    """Без intent/без constraints у родителя подзадача не получает пустую
+    карточку."""
+    _prep(tmp_path, monkeypatch)
+    parent = store.create_task(text="Большая задача без запретов")
+    ids = workflow.create_stages(parent["id"], [
+        {"name": "анализ", "text": "Анализ"},
+    ])
+    child = store.read_task(ids[0])
+    assert not (child.get("intent") or {}).get("constraints")
+
+
 def test_create_stages_and_overview(tmp_path, monkeypatch):
     parent, ids = _mk_stages(tmp_path, monkeypatch, [
         {"name": "анализ", "text": "Анализ требований"},
@@ -40,6 +68,36 @@ def test_create_stages_and_overview(tmp_path, monkeypatch):
     assert ov[0]["ready"] is True
     assert ov[1]["ready"] is False
     assert ov[1]["deps"] == ["анализ"]
+    # T508: обзор отдаёт текст этапа — по UI видно, что конкретно делает
+    # исполнитель, а не только «4/5 готово»
+    # T618 (мера 5): «Готово, когда» дописана к этапам без неё
+    assert ov[0]["text"].startswith("Анализ требований")
+    assert "Готово, когда" in ov[0]["text"]
+    assert ov[1]["text"].startswith("Разработка")
+
+
+def test_stage_gets_checklist_plan_from_text(tmp_path, monkeypatch):
+    """T508 (уточнение владельца): в каждой подзадаче — детальный план.
+    Нумерованные/маркированные шаги из текста этапа становятся чек-листом
+    (планом) задачи-этапа; текст без шагов — план не создаётся."""
+    parent, ids = _mk_stages(tmp_path, monkeypatch, [
+        {"name": "переработка-админки",
+         "text": "Переработать админку.\n"
+                 "1. Разобрать текущую структуру маршрутов\n"
+                 "2. Переписать авторизацию на OzonID\n"
+                 "3. Прогнать интеграционные тесты"},
+        {"name": "без-плана", "text": "Простая задача одним абзацем"},
+    ])
+    with_plan = store.read_task(ids[0])
+    items = with_plan.get("plan") or []
+    # 3 шага из текста + сервер добавляет блок «Проверка результата»
+    assert len(items) == 4
+    assert "разобрать текущую структуру" in items[0]["text"].lower()
+    assert "переписать авторизацию" in items[1]["text"].lower()
+    assert all(not it.get("done") for it in items[:3])
+    # текст без шагов — план не создаётся (шум не генерируем)
+    no_plan = store.read_task(ids[1])
+    assert not (no_plan.get("plan") or [])
 
 
 def test_create_stages_validation(tmp_path, monkeypatch):
@@ -61,6 +119,29 @@ def test_create_stages_validation(tmp_path, monkeypatch):
     workflow.create_stages(parent["id"], [{"name": "a"}])
     with pytest.raises(ValueError):
         workflow.create_stages(parent["id"], [{"name": "b"}])
+
+
+def test_create_stages_replaces_planning_subtask(tmp_path, monkeypatch):
+    """T499: подзадача-планирование («этапы составит агент») заменяется
+    графом этапов; прочие дети по-прежнему запрещены."""
+    import pytest
+    _prep(tmp_path, monkeypatch)
+    parent = store.create_task(text="Родитель")
+    kid = store.create_task(text="Планирование для " + parent["id"],
+                            tags=["subtask", "planning"],
+                            allow_duplicate=True)
+    store.update_task(parent["id"], children=[kid["id"]])
+    ids = workflow.create_stages(parent["id"], [
+        dict(name="анализ", text="Анализ"),
+        dict(name="сводка", text="Свод", deps=["анализ"]),
+    ])
+    parent = store.read_task(parent["id"])
+    assert parent["children"] == ids  # планирование заменено этапами
+    # а вот обычная подзадача — конфликт двух графов, как и раньше
+    other = store.create_task(text="обычный ребёнок", allow_duplicate=True)
+    store.update_task(parent["id"], children=[ids[0], other["id"]])
+    with pytest.raises(ValueError):
+        workflow.create_stages(parent["id"], [dict(name="x", text="X")])
 
 
 def test_deps_all_and_any(tmp_path, monkeypatch):
@@ -143,3 +224,30 @@ def test_task_without_stages_unaffected(tmp_path, monkeypatch):
     cid = plan.create_subtasks(parent, ["часть 1", "часть 2"])
     assert len(cid) == 2
     assert all(workflow.is_runnable(store.read_task(c)) for c in cid)
+
+
+def test_stages_api_rebuilds_parent_plan(tmp_path, monkeypatch):
+    """T508 (уточнение владельца): при создании этапов через POST /stages
+    план родителя перестраивается — «Этап „имя“» + суть + deps, иначе по
+    плану после перепланирования не видно, какие этапы реально созданы."""
+    from fastapi.testclient import TestClient
+    from server import main
+
+    _prep(tmp_path, monkeypatch)
+    parent = store.create_task(text="Родитель для этапов")
+    with TestClient(main.app) as c:
+        r = c.post("/api/tasks/%s/stages" % parent["id"], json={"stages": [
+            {"name": "анализ", "text": "Анализ требований"},
+            {"name": "реализация", "text": "Разработка", "deps": ["анализ"]},
+        ]})
+    assert r.status_code == 200
+    ids = r.json()["stage_ids"]
+    assert len(ids) == 2
+    parent = store.read_task(parent["id"])
+    texts = [i["text"] for i in (parent.get("plan") or [])]
+    assert any("Этап «анализ»" in t for t in texts)
+    assert any("Этап «реализация»" in t for t in texts)
+    # суть этапа — в под-пункте плана
+    sub = " ".join(ch["text"] for i in (parent.get("plan") or [])
+                   for ch in (i.get("children") or []))
+    assert "Анализ требований" in sub

@@ -159,6 +159,12 @@ function runIfLabel(ri: WorkflowRunIf | undefined): string | undefined {
 
 // Базовый шаблон графа (T415, уточнение владельца): минимальный осмысленный
 // процесс — план, одобрение, выполнение, автопроверка, финальное согласование.
+// Вменяемые дефолты нового этапа (T487, уточнение владельца): таймаут —
+// движковый дефолт скриптов, повторы — как в базовом шаблоне и подсказке
+// LLM-генератору, доработки — один возврат на исправление (лимит движка 3 —
+// слишком щедро для дорогих agent-этапов).
+const NODE_DEFAULTS = { timeout_s: 300, max_retries: 2, max_rework: 1 };
+
 const BASE_TEMPLATE: WorkflowNode[] = [
   {
     name: "план",
@@ -499,7 +505,7 @@ function WfNodeCard({ data }: NodeProps<WfFlowNode>) {
         )}
         <span className="text-xs leading-none">{start ? "\u25B6" : "\u23F9"}</span>
         <span className="text-xs font-semibold">{start ? "Старт" : "Финиш"}</span>
-        <span className="text-[10px] text-muted leading-none">
+        <span className="text-[0.6875rem] text-muted leading-none">
           {start ? "вход процесса" : "завершение"}
         </span>
       </div>
@@ -555,7 +561,7 @@ function WfNodeCard({ data }: NodeProps<WfFlowNode>) {
         </span>
         {d.bad && <span className="text-bad text-xs ml-auto">{"\u26A0"}</span>}
       </div>
-      <div className="pl-2 text-[10px] text-muted truncate">
+      <div className="pl-2 text-[0.6875rem] text-muted truncate">
         {(TYPE_LABEL[d.type] || "агент") + (d.profile ? " \u00b7 " + d.profile : "")}
       </div>
       {badges.length > 0 && (
@@ -764,18 +770,26 @@ const input =
 
 function Field({
   label,
+  labelClass,
   hint,
   children,
 }: {
   label: string;
+  /** Доп. класс подписи (напр. whitespace-nowrap в узких сетках, T487). */
+  labelClass?: string;
   hint?: string;
   children: React.ReactNode;
 }) {
   return (
     <label className="block space-y-1">
-      <span className="text-[11px] font-medium text-muted">{label}</span>
+      <span
+        className={"text-[0.75rem] font-medium text-muted " + (labelClass || "")}
+        title={label}
+      >
+        {label}
+      </span>
       {children}
-      {hint && <span className="block text-[10px] text-muted/80">{hint}</span>}
+      {hint && <span className="block text-[0.6875rem] text-muted/80">{hint}</span>}
     </label>
   );
 }
@@ -1198,7 +1212,7 @@ function WorkflowEditorInner({
     setPositions((m) =>
       new Map(m).set(name, { x: maxX, y: maxY + NODE_H + GAP }),
     );
-    onChange({ ...wf, nodes: [...nodes, { name }] });
+    onChange({ ...wf, nodes: [...nodes, { name, ...NODE_DEFAULTS }] });
     setSel(name);
   };
 
@@ -1547,6 +1561,7 @@ function WorkflowEditorInner({
       <div className="flex shrink-0 items-center gap-2 flex-wrap">
         <button
           onClick={addNode}
+          data-testid="wfe-add-node"
           className="px-3 py-1 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent-2 transition-colors shadow-sm"
           title="Создать этап (узел графа)"
         >
@@ -1579,7 +1594,7 @@ function WorkflowEditorInner({
             onClick={() => setIssuesOpen((v) => !v)}
             data-testid="wfe-issues-toggle"
             className={
-              "px-2 py-1 rounded-lg border text-[11px] transition-colors " +
+              "px-2 py-1 rounded-lg border text-[0.75rem] transition-colors " +
               (issuesOpen
                 ? "border-warn bg-warn/10 text-warn"
                 : "border-warn/50 text-warn hover:bg-warn/10")
@@ -1597,7 +1612,7 @@ function WorkflowEditorInner({
           className="shrink-0 rounded-xl border border-warn/50 bg-warn/5 p-3 space-y-1.5 text-xs"
           data-testid="wfe-issues-list"
         >
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-warn">
+          <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-warn">
             Проблемы графа
           </div>
           {[...issues.entries()].map(([nm, msgs]) => (
@@ -1641,7 +1656,7 @@ function WorkflowEditorInner({
             >
               {aiBusy ? "Генерирую…" : "Сгенерировать граф"}
             </button>
-            <span className="text-[10px] text-muted">
+            <span className="text-[0.6875rem] text-muted">
               Сгенерированный граф заменит текущий — поля можно поправить вручную
               перед сохранением.
             </span>
@@ -1649,7 +1664,7 @@ function WorkflowEditorInner({
           {aiMsg && (
             <div
               className={
-                "text-[11px] " + (aiMsg.ok ? "text-emerald-400" : "text-rose-400")
+                "text-[0.75rem] " + (aiMsg.ok ? "text-emerald-400" : "text-rose-400")
               }
             >
               {aiMsg.text}
@@ -1669,7 +1684,7 @@ function WorkflowEditorInner({
             onEdgeRemove={onEdgeRemove}
           />
           {/* легенда типов */}
-          <div className="mt-2 flex shrink-0 items-center gap-3 flex-wrap text-[11px] text-muted">
+          <div className="mt-2 flex shrink-0 items-center gap-3 flex-wrap text-[0.75rem] text-muted">
             <span className="flex items-center gap-1">
               <span className={"h-2 w-2 rounded-full " + TYPE_BAR.agent} /> агент
             </span>
@@ -1718,7 +1733,7 @@ function WorkflowEditorInner({
                     {String(selected.name || "")}
                   </span>
                 </div>
-                <div className="text-[11px] text-muted mt-0.5">
+                <div className="text-[0.75rem] text-muted mt-0.5">
                   {TYPE_LABEL[selected.type || "agent"] || "агент"} · Свойства этапа
                 </div>
               </div>
@@ -1742,7 +1757,7 @@ function WorkflowEditorInner({
             </div>
 
             <div className="space-y-1.5" data-testid="wfe-outgo">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted/80">
+              <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted/80">
                 Переходы из этапа (куда идём дальше)
               </div>
               {outgo.length === 0 ? (
@@ -1796,7 +1811,7 @@ function WorkflowEditorInner({
                           <button
                             data-testid={`wfe-out-open-${oi}`}
                             onClick={() => setSel(o.to)}
-                            className="shrink-0 rounded px-1 text-[10px] text-muted transition-colors hover:text-accent-2"
+                            className="shrink-0 rounded px-1 text-[0.6875rem] text-muted transition-colors hover:text-accent-2"
                             title="Открыть целевой этап"
                           >
                             ↗
@@ -1994,13 +2009,13 @@ function WorkflowEditorInner({
                       onClick={commitOutAdd}
                       disabled={!outAdd.to}
                       data-testid="wfe-out-add-commit"
-                      className="px-2 py-1 rounded-lg bg-accent text-white text-[11px] font-medium hover:bg-accent-2 transition-colors disabled:opacity-50"
+                      className="px-2 py-1 rounded-lg bg-accent text-white text-[0.75rem] font-medium hover:bg-accent-2 transition-colors disabled:opacity-50"
                     >
                       Добавить переход
                     </button>
                     <button
                       onClick={() => setOutAddOpen(false)}
-                      className="text-[10px] text-muted hover:text-text transition-colors"
+                      className="text-[0.6875rem] text-muted hover:text-text transition-colors"
                     >
                       отмена
                     </button>
@@ -2011,14 +2026,14 @@ function WorkflowEditorInner({
                   <button
                     onClick={() => setOutAddOpen(true)}
                     data-testid="wfe-out-add"
-                    className="px-2 py-1 rounded-lg border border-edge text-[10px] text-muted hover:text-text hover:border-accent-2/40 transition-colors"
+                    className="px-2 py-1 rounded-lg border border-edge text-[0.6875rem] text-muted hover:text-text hover:border-accent-2/40 transition-colors"
                     title="Добавить переход из этого этапа"
                   >
                     ＋ переход
                   </button>
                 )
               )}
-              <div className="text-[10px] text-muted/80 leading-snug">
+              <div className="text-[0.6875rem] text-muted/80 leading-snug">
                 Ряд = линия на графе. Всё правится прямо в ряду: цель,
                 вид перехода, условие. Бейдж показывает поле JSON, которое
                 стоит за связью: «после завершения» → deps, «при провале» →
@@ -2123,32 +2138,42 @@ function WorkflowEditorInner({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted/80">
+              <div className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted/80">
                 Выполнение
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <Field label="Таймаут, с">
+              {/* T487 (уточнение владельца): панель узкая, длинные подписи
+                  («Повторы (retry)», «Доработки (rework)») переносились и
+                  сдвигали инпуты. Короткие подписи без переноса + items-end
+                  держат три поля на одной линии; полный смысл — в подсказке. */}
+              <div className="grid grid-cols-3 gap-1.5 items-end">
+                <Field label="Таймаут, с" labelClass="whitespace-nowrap">
                   <input
                     className={input}
                     value={selected.timeout_s ?? ""}
+                    placeholder="300"
+                    title="Таймаут этапа, секунды (для скриптовых этапов; движковый дефолт 300)"
                     onChange={(e) =>
                       patch(String(selected.name), { timeout_s: num(e.target.value) })
                     }
                   />
                 </Field>
-                <Field label="Повторы (retry)">
+                <Field label="Повторы" labelClass="whitespace-nowrap">
                   <input
                     className={input}
                     value={selected.max_retries ?? ""}
+                    placeholder="2"
+                    title="Повторы (retry): число перезапусков при падении этапа"
                     onChange={(e) =>
                       patch(String(selected.name), { max_retries: num(e.target.value) })
                     }
                   />
                 </Field>
-                <Field label="Доработки (rework)">
+                <Field label="Доработки" labelClass="whitespace-nowrap">
                   <input
                     className={input}
                     value={selected.max_rework ?? ""}
+                    placeholder="1"
+                    title="Доработки (rework): лимит возвратов этапа на исправление"
                     onChange={(e) =>
                       patch(String(selected.name), { max_rework: num(e.target.value) })
                     }
@@ -2159,7 +2184,7 @@ function WorkflowEditorInner({
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted/80">
+                <span className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted/80">
                   Проверки качества
                 </span>
                 <button
@@ -2242,7 +2267,7 @@ function WorkflowEditorInner({
                 className="rounded-lg bg-rose-500/10 border border-rose-500/40 p-2 text-rose-200"
                 data-testid="wfe-node-issues"
               >
-                <div className="text-[10px] font-semibold uppercase tracking-wider mb-1">
+                <div className="text-[0.6875rem] font-semibold uppercase tracking-wider mb-1">
                   Проблемы этапа
                 </div>
                 {issueList.map((m, i) => (

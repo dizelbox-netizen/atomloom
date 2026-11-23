@@ -48,7 +48,7 @@ export default function Page({
           ← К задачам
         </button>
         <div className="min-w-0 flex-1">
-          <h2 className="flex items-center gap-2 truncate text-[15px] font-semibold">
+          <h2 className="flex items-center gap-2 truncate text-[0.9375rem] font-semibold">
             {icon && <span aria-hidden="true">{icon}</span>}
             <span className="truncate">{title}</span>
             {headerExtra}

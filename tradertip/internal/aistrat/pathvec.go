@@ -1,8 +1,8 @@
 package aistrat
 
 import (
+	"context"
 	"math"
-	"math/rand"
 	"sort"
 	"time"
 )
@@ -21,12 +21,9 @@ import (
 // линейная альтернатива HistGBM без внешних зависимостей; данных в окне профиля
 // 45 дней ≈ 2-10k строк — бустинг переобучается, ridge со штрафом устойчив).
 //
-// Путь = кусочно-линейная кривая через РЕАЛЬНЫЕ предсказания узлов (как у розовой
-// линии ИИ2) + мост Брауна между узлами (AR(1)-шум в масштабе реализованной
-// волатильности, нулевой В УЗЛАХ — путь точно проходит через предсказания) +
-// калиброванный дрейф смещения (shape_calib). Конус неопределённости lo/hi —
-// квантили 10/90% OOS-остатков модели каждого горизонта (calibrate_bands).
-// Мало истории/нет вектора — прогноз откатывается на профиль «типичного» дня.
+// The central path interpolates fitted nodes plus measured calibration.
+// Quantile bands come from held-out residuals; no Brownian bridge or other
+// artificial shock may create trade opportunities between those nodes.
 
 // defaultPathHorizons — горизонты узлов пути в бакетах анализа (5м): 30м, 1ч, 2ч, 4ч,
 // 8ч, 12ч (зеркало PATH_HORIZONS у ИИ2: {2,6,12,24,36} на M15; 144 добавлен, чтобы
@@ -41,16 +38,12 @@ const (
 	// pathMaxRowsDefault — потолок строк обучения на горизонт (прореживание по stride,
 	// зеркало max_rows у PathQuantiles).
 	pathMaxRowsDefault = 6000
-	// pathValRowsMin — минимум OOS-строк для конуса; меньше — остатки train-хвоста.
+	// pathValRowsMin — минимум отложенных строк; меньше — горизонт не допускается.
 	pathValRowsMin = 30
 	// pathNodeClamp — защитный кламп предсказания узла (±10% за день — не прогноз, а сбой).
 	pathNodeClamp = 0.1
 	// pathFeatClamp — кламп стандартизованного признака при прогнозе (устойчивость к хвостам).
 	pathFeatClamp = 8.0
-	// pathBridgeAR/pathBridgeInnov — мост Брауна: AR(1) с коэффициентом 0.55 и инновацией
-	// sqrt(1−0.55²)≈0.832 (стационарная дисперсия ≈ 1, как у моста в build_path_from_nodes).
-	pathBridgeAR    = 0.55
-	pathBridgeInnov = 0.832
 	// pathNFeat — длина вектора признаков: featVecAt (13) + междневной контекст
 	// crossDayCtx (5: гэп/ход вчера/позиция вчера/недельный дрейф/режим воли —
 	// «ситуация день и неделю назад») + sin/cos времени суток.
@@ -96,6 +89,13 @@ func pathFeatVec(lp []float64, b, nb, step int, ctx []float64) []float64 {
 // (модель учится на первых 85%), внутри refreshShapes/оценки окно и так не содержит
 // прогнозируемого дня. rows/horizons без данных пропускаются; ни одного горизонта — nil.
 func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
+	return trainPathModelContext(context.Background(), sp, sh)
+}
+
+func trainPathModelContext(ctx context.Context, sp *shapeProfile, sh ShapeCfg) *pathModel {
+	if workCheck(ctx) != nil {
+		return nil
+	}
 	if sp == nil || len(sp.days) < pathMinDays {
 		return nil
 	}
@@ -131,11 +131,15 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 	ys := make([][]float64, len(horizons))
 	var dayIdx []int
 	for di := range sp.days {
+		if workCheck(ctx) != nil {
+			return nil
+		}
 		d := &sp.days[di]
 		if len(d.closes) < stateWarmup/2 {
 			continue
 		}
-		feats := sp.dayFeatVecs(d)
+		feats := sp.dayFeatVecsContext(ctx, d)
+		known := observedBuckets(sp, d.closes, d.mins)
 		lp := sp.dayLogPath(d)
 		firstB := d.mins[0] / sp.step
 		lastB := d.mins[len(d.mins)-1] / sp.step
@@ -143,6 +147,9 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 			lastB = sp.nb - 1
 		}
 		for b := firstB; b <= lastB; b++ {
+			if workCheck(ctx) != nil {
+				return nil
+			}
 			fv := feats[b]
 			if fv == nil { // до прогрева признаков вектора нет
 				continue
@@ -155,10 +162,13 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 			xs = append(xs, x)
 			dayIdx = append(dayIdx, di)
 			for hi, h := range horizons {
+				if workCheck(ctx) != nil {
+					return nil
+				}
 				if ys[hi] == nil {
 					ys[hi] = make([]float64, 0, len(xs))
 				}
-				if b+h <= lastB {
+				if b+h <= lastB && observedWindow(known, b, b+h) {
 					ys[hi] = append(ys[hi], lp[b+h]-lp[b])
 				} else {
 					ys[hi] = append(ys[hi], math.NaN())
@@ -235,6 +245,9 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 	pm := &pathModel{horizons: horizons, mu: mu, sd: sd,
 		meanY: map[int]float64{}, w: map[int][]float64{}, band: map[int][2]float64{}}
 	for hi, h := range horizons {
+		if workCheck(ctx) != nil {
+			return nil
+		}
 		// train-строки горизонта: конечная цель, день из train-части
 		var XtX = make([][]float64, nFeat)
 		for j := range XtX {
@@ -255,6 +268,9 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 		}
 		meanY /= float64(nTr)
 		for _, i := range trainIdx {
+			if workCheck(ctx) != nil {
+				return nil
+			}
 			z := std(xs[i])
 			r := ys[hi][i] - meanY
 			for j := 0; j < nFeat; j++ {
@@ -279,21 +295,20 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 			continue
 		}
 		// Конус по OOS-остаткам валидационного хвоста (честная ширина полосы);
-		// хвост короток — остатки последних 30% train (занижение лучше отсутствия).
+		// Недостаточный хвост не заменяется обучающими ошибками.
 		var res []float64
 		nVa := 0
 		for i := split; i < len(xs); i++ {
+			if workCheck(ctx) != nil {
+				return nil
+			}
 			if y := ys[hi][i]; !math.IsNaN(y) {
 				res = append(res, y-(meanY+dotF(w, std(xs[i]))))
 				nVa++
 			}
 		}
 		if nVa < pathValRowsMin {
-			res = res[:0]
-			lo := trainIdx[len(trainIdx)*7/10:] // последние 30% train-строк
-			for _, i := range lo {
-				res = append(res, ys[hi][i]-(meanY+dotF(w, std(xs[i]))))
-			}
+			continue // Never replace held-out residuals with training errors.
 		}
 		q10, q90 := 0.0, 0.0
 		if len(res) >= 10 {
@@ -304,6 +319,12 @@ func trainPathModel(sp *shapeProfile, sh ShapeCfg) *pathModel {
 		pm.meanY[h] = meanY
 		pm.w[h] = w
 		pm.band[h] = [2]float64{q10, q90}
+	}
+	pm.horizons = nil
+	for _, horizon := range horizons {
+		if _, ok := pm.w[horizon]; ok {
+			pm.horizons = append(pm.horizons, horizon)
+		}
 	}
 	if len(pm.w) == 0 {
 		return nil
@@ -375,11 +396,8 @@ type pathNodePred struct {
 	med, lo, hi float64
 }
 
-// pathVecForecast — жёлтый прогноз по многогоризонтной модели пути: узлы из
-// предсказаний по вектору признаков, кусочно-линейная интерполяция между ними,
-// мост Брауна (AR(1) по абсолютным минутам дня — текстура стабильна при движении
-// ползунка «at», в узлах нулевая), калиброванный дрейф смещения, конус lo/hi.
-// nil — модель недоступна (вызывающий откатывается на профиль «типичного» дня).
+// pathVecForecast interpolates the model's nodes, calibrated drift and measured
+// bands. nil means no supported model; the caller may use the profile fallback.
 func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayCloses []float64, todayMins []int, stepMin, startMin, endMin int, ticker string, calib *[24]float64) []fBar {
 	pv := sp.pv
 	if pv == nil || len(todayCloses) == 0 {
@@ -396,7 +414,12 @@ func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayClose
 	if anchor >= sp.nb {
 		anchor = sp.nb - 1
 	}
-	tv := pathFeatVec(todayPath, anchor, sp.nb, sp.step, todayCtxFeat(sp, todayCloses))
+	fv := observedFeatureVector(todayPath, observedBuckets(sp, todayCloses, todayMins), anchor, sp.nb, todayCtxFeat(sp, todayCloses))
+	var tv []float64
+	if fv != nil {
+		angle := 2 * math.Pi * float64(anchor*sp.step) / 1440
+		tv = append(fv, math.Sin(angle), math.Cos(angle))
+	}
 	if tv == nil {
 		return nil
 	}
@@ -427,7 +450,7 @@ func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayClose
 	if aw > 0 {
 		for i := range preds {
 			b := anchor + preds[i].h
-			if b >= sp.nb {
+			if b >= sp.nb || !coreFinite(anMed[b]) || !coreFinite(anLo[b]) || !coreFinite(anHi[b]) {
 				continue
 			}
 			preds[i].med = aw*anMed[b] + (1-aw)*preds[i].med
@@ -500,15 +523,6 @@ func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayClose
 	if amp <= 0 || amp > 1 {
 		amp = 1
 	}
-	// Текстура — AR(1) по абсолютным минутам, масштаб реализованной воли дня × VolScale
-	// (в walk-forward оценке VolScale=0 — путь без шума) × NoiseScale.
-	noiseScale := sh.NoiseScale
-	if noiseScale <= 0 || noiseScale > 1 {
-		noiseScale = 1
-	}
-	texScale := baseVol * sh.VolScale * noiseScale
-	tex := pathBridgeTex(ticker, day, stepMin, endMin)
-
 	out := make([]fBar, 0, (endMin-startMin+stepMin-1)/stepMin+1)
 	ni := 0 // индекс узла слева от t (nodes отсортированы по min)
 	for t := startMin; t < endMin; t += stepMin {
@@ -525,25 +539,12 @@ func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayClose
 		} else {
 			med, lo, hi = nodes[ni].med, nodes[ni].lo, nodes[ni].hi
 		}
-		// Мост Брауна: AR(1)-поле дня с занулением в узлах (линейная интерполяция
-		// endpoints); за последним узлом — блуждание вокруг его уровня.
-		dev := 0.0
-		if texScale > 0 {
-			if ni+1 < len(nodes) {
-				n0, n1 := nodes[ni], nodes[ni+1]
-				w := float64(t-n0.min) / float64(n1.min-n0.min)
-				dev = tex[t] - ((1-w)*tex[n0.min] + w*tex[n1.min])
-			} else {
-				dev = tex[t] - tex[nodes[ni].min]
-			}
-			dev *= texScale
-		}
 		biasDrift := biasDriftAt(calib, sh, cur, t)
-		closeP := clampF(amp*med+biasDrift+dev, -shapeMaxLog, shapeMaxLog)
-		fb := fBar{min: t, close: roundSig(seed * math.Exp(closeP))}
+		closeP := clampF(amp*med+biasDrift, -shapeMaxLog, shapeMaxLog)
+		fb := fBar{min: t, close: roundSig(seed * math.Exp(closeP)), amplitude: forecastAmplitude{family: amplitudePath, component: med, bias: biasDrift}}
 		if lo != hi { // конус есть (вырожденный нулевой не рисуем)
-			loP := clampF(amp*lo+biasDrift+dev, -shapeMaxLog, shapeMaxLog)
-			hiP := clampF(amp*hi+biasDrift+dev, -shapeMaxLog, shapeMaxLog)
+			loP := clampF(amp*lo+biasDrift, -shapeMaxLog, shapeMaxLog)
+			hiP := clampF(amp*hi+biasDrift, -shapeMaxLog, shapeMaxLog)
 			fb.lo = roundSig(seed * math.Exp(loP))
 			fb.hi = roundSig(seed * math.Exp(hiP))
 			if fb.lo > fb.hi {
@@ -553,27 +554,6 @@ func (s *AIStrategy) pathVecForecast(sp *shapeProfile, day time.Time, todayClose
 		out = append(out, fb)
 	}
 	return out
-}
-
-// pathBridgeTex — AR(1)-поле отклонений по абсолютным минутам сессии (10:00..endMin),
-// сеется по (тикер, дата): текстура дня одна и та же при перестроении прогноза на
-// разное время (как shapeOUDay) — ползунок «at» меняет уровень/узлы, а не рельеф.
-// Единичная стационарная дисперсия; масштабирует вызывающий (texScale).
-func pathBridgeTex(ticker string, day time.Time, stepMin, endMin int) []float64 {
-	openMin := 10 * 60
-	start := openMin
-	if start%stepMin != 0 {
-		start = ((start / stepMin) + 1) * stepMin
-	}
-	dayNum := int(day.Unix() / 86400)
-	rng := rand.New(rand.NewSource(shapeSeed(ticker, 0) ^ int64(dayNum)*2654435761))
-	tex := make([]float64, endMin)
-	v := 0.0
-	for m := start; m < endMin; m += stepMin {
-		v = v*pathBridgeAR + pathBridgeInnov*rng.NormFloat64()
-		tex[m] = v
-	}
-	return tex
 }
 
 // biasDriftAt — калиброванное смещение из walk-forward самообучения (shape_calib.json):

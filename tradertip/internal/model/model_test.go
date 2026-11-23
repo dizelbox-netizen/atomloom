@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -9,12 +10,14 @@ import (
 )
 
 func mkWin(ticker string) trades.Trade {
-	return trades.Trade{Ticker: ticker, PnL: 1000, PnLPct: 5, Win: true,
-		ExitTime: "2026-09-03T12:00:00+03:00", Regime: "тренд"}
+	return syntheticModelDecision(trades.Trade{ID: "win-" + ticker, Ticker: ticker, ContextSource: "snapshot", CommissionSource: "broker", Qty: 200, EntryPrice: 100, ExitPrice: 105,
+		EntryTime: "2026-09-03T10:00:00+03:00", Ind: indVector(0.5), EntryStrats: stratVector(0.5), PnL: 1000, PnLPct: 5, Win: true,
+		ExitTime: "2026-09-03T12:00:00+03:00", Regime: "тренд"})
 }
 func mkLoss(ticker string) trades.Trade {
-	return trades.Trade{Ticker: ticker, PnL: -500, PnLPct: -3, Win: false,
-		ExitTime: "2026-09-04T12:00:00+03:00", Regime: "боковик"}
+	return syntheticModelDecision(trades.Trade{ID: "loss-" + ticker, Ticker: ticker, ContextSource: "snapshot", CommissionSource: "broker", Qty: 200, EntryPrice: 100, ExitPrice: 97,
+		EntryTime: "2026-09-04T10:00:00+03:00", Ind: indVector(0.5), EntryStrats: stratVector(0.5), PnL: -600, PnLPct: -3, Win: false,
+		ExitTime: "2026-09-04T12:00:00+03:00", Regime: "боковик"})
 }
 
 func TestStatsEVAndBias(t *testing.T) {
@@ -114,10 +117,13 @@ func TestAnalyzerBiasAndRebuild(t *testing.T) {
 	// после минимальной выборки: иначе ее выход на 1–2 сделках был бы шумом.
 	wins := make([]trades.Trade, 0, minNetTrades)
 	for i := 0; i < minNetTrades; i++ {
-		wins = append(wins, mkWin("SBER"))
+		tr := mkWin("SBER")
+		tr.ID = fmt.Sprintf("win-%d", i)
+		tr = syntheticOutcomeCash(tr)
+		wins = append(wins, tr)
 	}
 	a.Rebuild(wins)
-	feat := Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5), Strats: indVector(0.5)}
+	feat := Features{Ticker: "SBER", Regime: "тренд", Weekday: time.Thursday, Ind: indVector(0.5), Strats: stratVector(0.5)}
 	if b := a.Bias(feat); b <= 0 {
 		t.Fatalf("прибыльный опыт даёт положительное смещение, got %.3f", b)
 	}
@@ -128,10 +134,13 @@ func TestAnalyzerBiasAndRebuild(t *testing.T) {
 	a2, _ := NewAnalyzer("")
 	losses := make([]trades.Trade, 0, minNetTrades)
 	for i := 0; i < minNetTrades; i++ {
-		losses = append(losses, mkLoss("GAZP"))
+		tr := mkLoss("GAZP")
+		tr.ID = fmt.Sprintf("loss-%d", i)
+		tr = syntheticOutcomeCash(tr)
+		losses = append(losses, tr)
 	}
 	a2.Rebuild(losses)
-	feat2 := Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Ind: indVector(0.5), Strats: indVector(0.5)}
+	feat2 := Features{Ticker: "GAZP", Regime: "боковик", Weekday: time.Friday, Ind: indVector(0.5), Strats: stratVector(0.5)}
 	if b := a2.Bias(feat2); b >= 0 {
 		t.Fatalf("убыточный опыт даёт отрицательное смещение, got %.3f", b)
 	}
@@ -168,6 +177,10 @@ func TestInfoAndAccuracy(t *testing.T) {
 	trades := []trades.Trade{
 		mkWin("SBER"), mkWin("SBER"), mkWin("SBER"),
 		mkLoss("GAZP"), // по нему нет данных → EV=0, в accuracy не учитывается
+	}
+	for i := range trades {
+		trades[i].ID = fmt.Sprintf("trade-%d", i)
+		trades[i] = syntheticOutcomeCash(trades[i])
 	}
 	// Обучаем: правильный знак → SBER прибыльные, GAZP убыточная.
 	a.Rebuild(trades)
@@ -290,4 +303,12 @@ func TestTrainOnFilterFeature(t *testing.T) {
 	if p := net.predict(vOff); p > 0.25 {
 		t.Fatalf("выключенный фильтр-признак должен давать низкую вероятность, got %.3f", p)
 	}
+}
+
+func stratVector(v float64) []float64 {
+	out := make([]float64, nStrats)
+	for i := range out {
+		out[i] = v
+	}
+	return out
 }

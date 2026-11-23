@@ -17,6 +17,7 @@ package edge
 import (
 	"math"
 	"sort"
+	"time"
 
 	"tradertip/internal/moex"
 )
@@ -459,12 +460,15 @@ func SimulateSeriesDirOpenNextFor(candles map[string][]moex.Candle, pts []TFLong
 // доходность (% со знаком направления, без издержек): плата за перенос вычитается
 // отдельно, чтобы не смешивать базу (обе меры % от notional, плечо 1).
 type ExitTrade struct {
-	Ticker string  `json:"ticker"`
-	Day    string  `json:"day"`    // дата сигнального бара (входа по close / open D+1)
-	Dir    int     `json:"dir"`    // +1 лонг, −1 шорт
-	Hold   int     `json:"hold"`   // удержание в торговых днях: e.Bar − p.Bar (1440: бар = день)
-	Ret    float64 `json:"ret"`    // брутто-доходность, % на notional
-	Reason int     `json:"reason"` // ExitReason* (стоп/цель/горизонт/трейл)
+	EntryDay     string  `json:"entry_day"`
+	ExitDay      string  `json:"exit_day"`
+	CalendarDays int     `json:"calendar_days"`
+	Ticker       string  `json:"ticker"`
+	Day          string  `json:"day"`    // дата сигнального бара (входа по close / open D+1)
+	Dir          int     `json:"dir"`    // +1 лонг, −1 шорт
+	Hold         int     `json:"hold"`   // удержание в торговых днях: e.Bar − p.Bar (1440: бар = день)
+	Ret          float64 `json:"ret"`    // брутто-доходность, % на notional
+	Reason       int     `json:"reason"` // ExitReason* (стоп/цель/горизонт/трейл)
 }
 
 // SimulateSeriesDirTradesFor — сделки одного направления ПОШТУЧНО с длительностью
@@ -510,7 +514,16 @@ func SimulateSeriesDirTradesFor(candles map[string][]moex.Candle, pts []TFLongPo
 		if hold < 1 {
 			hold = 1 // позиция хотя бы день (вход D+1) даже при выходе в тот же день
 		}
-		out = append(out, ExitTrade{Ticker: p.Ticker, Day: p.Day, Dir: p.Dir, Hold: hold, Ret: e.Ret, Reason: e.Reason})
+		entryBar := p.Bar
+		if openNext {
+			entryBar++
+		}
+		entryDay, exitDay := cs[entryBar].Begin.Format("2006-01-02"), cs[e.Bar].Begin.Format("2006-01-02")
+		start, _ := time.Parse("2006-01-02", entryDay)
+		end, _ := time.Parse("2006-01-02", exitDay)
+		calendarDays := int(end.Sub(start).Hours() / 24)
+		out = append(out, ExitTrade{Ticker: p.Ticker, Day: p.Day, Dir: p.Dir, Hold: hold, Ret: e.Ret, Reason: e.Reason,
+			EntryDay: entryDay, ExitDay: exitDay, CalendarDays: calendarDays})
 	}
 	return out
 }

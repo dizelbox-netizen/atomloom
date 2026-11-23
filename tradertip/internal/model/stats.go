@@ -21,7 +21,7 @@ type stat struct {
 
 func (s *stat) add(t trades.Trade) {
 	s.N++
-	if t.Win || t.PnL >= 0 {
+	if t.PnL > 0 {
 		s.Wins++
 		s.WinSum += t.PnL
 		s.WinSumPct += t.PnLPct
@@ -67,7 +67,8 @@ func (s *stat) evWithout(t trades.Trade) float64 {
 		return 0
 	}
 	c := *s
-	if t.Win || t.PnL >= 0 {
+	c.N--
+	if t.PnL > 0 {
 		c.Wins--
 		c.WinSum -= t.PnL
 		c.WinSumPct -= t.PnLPct
@@ -137,6 +138,9 @@ func NewStats() *Stats {
 // Learn добавляет сделку в статистику (в обе ветки: полную и «чистую» — без искажённых
 // ошибками брокера выходов).
 func (st *Stats) Learn(t trades.Trade) {
+	if t.AccountingIssue != "" || !finite(t.PnL) || !finite(t.PnLPct) {
+		return
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.global.add(t)
@@ -200,7 +204,7 @@ func regimeBiasOf(list []trades.Trade, now time.Time) float64 {
 	if w <= 0 {
 		return 0
 	}
-	const scale = 0.02
+	const scale = 2.0    // EV is measured in percentage points, not fractional returns.
 	conf := w / (w + 10) // та же калибровка уверенности, что у stat.confidence()
 	return math.Tanh(ev/scale) * conf
 }
@@ -305,7 +309,7 @@ func (st *Stats) Bias(ticker string) float64 {
 	tickEV, globalEV := st.CleanEV(ticker)
 	ev := 0.7*tickEV + 0.3*globalEV
 	// EV в п.п.: насыщаем около ±2% (tanh), домножая на уверенность.
-	const scale = 0.02
+	const scale = 2.0 // EV is measured in percentage points, not fractional returns.
 	b := math.Tanh(ev / scale)
 	return b * st.CleanConfidence(ticker)
 }

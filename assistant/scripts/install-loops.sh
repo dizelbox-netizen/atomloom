@@ -6,8 +6,14 @@
 #
 #   bash scripts/install-loops.sh
 set -euo pipefail
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --server-only ]; }; then
+  echo "Использование: bash scripts/install-loops.sh [--server-only]" >&2
+  exit 2
+fi
+SERVER_ONLY=false
+[ "${1:-}" = --server-only ] && SERVER_ONLY=true
 cd "$(dirname "$0")"
-LAUNCH_DIR="$HOME/Library/LaunchAgents"
+LAUNCH_DIR="${ASSISTANT_LAUNCH_DIR:-$HOME/Library/LaunchAgents}"
 
 # сам сервер (o3.assistant.server) — тоже launchd: переживает сессии и перезагрузку
 srv_plist="assistant.server.plist"
@@ -19,6 +25,10 @@ if [ -f "$srv_src" ]; then
   launchctl unload "$srv_dst" 2>/dev/null || true
   launchctl load "$srv_dst"
   echo "✔ сервер: launchd загружен ($srv_dst)"
+fi
+
+if [ "$SERVER_ONLY" = true ]; then
+  exit 0
 fi
 
 # Универсальный список агентов (25.10, владелец: claude/codex/opencode —

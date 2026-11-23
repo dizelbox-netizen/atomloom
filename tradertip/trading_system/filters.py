@@ -27,6 +27,7 @@ class FilterManager:
         Returns:
             DataFrame: колонки allow_trade (bool), size_multiplier (float).
         """
+        df = self.raw_units(df)
         n = len(df)
         result = pd.DataFrame(index=df.index)
 
@@ -60,21 +61,37 @@ class FilterManager:
             else:
                 result.loc[~vol_ok, "size_multiplier"] *= 0.5
 
-        # --- Calendar filter: выходные на каждом баре ---
-        is_weekday = pd.Series(df.index.dayofweek < 5, index=df.index)
-        result["allow_trade"] = result["allow_trade"] & is_weekday
+        # The source exchange calendar decides which sessions exist, including
+        # MOEX weekend sessions. Never infer a closure from weekday alone.
+        if "session_open" in df:
+            result["allow_trade"] &= df["session_open"].astype(bool)
 
         return result
+
+    @staticmethod
+    def raw_units(df: pd.DataFrame) -> pd.DataFrame:
+        """Risk thresholds are defined in market units, never in feature z-scores."""
+        out = df.copy()
+        normalized = "close_raw" in out
+        for col in ("adx", "atr", "volume"):
+            raw = col + "_raw"
+            if raw in out:
+                out[col] = out[raw]
+            elif normalized and col in out:
+                raise ValueError(f"missing {raw} for risk filters")
+        return out
 
     # --- Старые методы (для совместимости) ---
 
     def regime_filter(self, df: pd.DataFrame, adx_threshold: int = 20) -> bool:
+        df = self.raw_units(df)
         if "adx" not in df.columns or len(df) == 0:
             return True
         return bool(df["adx"].iloc[-1] > adx_threshold)
 
     def volatility_filter(self, df: pd.DataFrame, atr_mult: float = 2.5,
                           long_window: int = 96) -> tuple[bool, float]:
+        df = self.raw_units(df)
         if "atr" not in df.columns or len(df) < long_window:
             return True, 1.0
         base = df["atr"].iloc[-long_window:].mean()
@@ -89,14 +106,13 @@ class FilterManager:
         return True, 1.0
 
     def volume_filter(self, df: pd.DataFrame, ratio: float = 0.7) -> bool:
+        df = self.raw_units(df)
         if "volume" not in df.columns or len(df) < 21:
             return True
         avg = df["volume"].iloc[-21:-1].mean()
         return bool(avg <= 0 or df["volume"].iloc[-1] >= ratio * avg)
 
     def calendar_filter(self, timestamp: datetime, events: Optional[dict] = None) -> bool:
-        if timestamp.weekday() >= 5:
-            return False
         if events:
             for ev, _name in events.items():
                 delta = abs((timestamp - ev).total_seconds())

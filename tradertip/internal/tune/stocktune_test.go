@@ -68,7 +68,9 @@ func stockPoints(day string, n int, strongOnly bool) []StockPoint {
 		if strongOnly && score >= 0.90 {
 			fwd = 0.50
 		}
-		pts = append(pts, StockPoint{Day: day, Score: score, RVOL: 1.5, Fwd: fwd})
+		at, _ := time.ParseInLocation("2006-01-02", day, time.FixedZone("MSK", 3*3600))
+		at = at.Add(10*time.Hour + time.Duration(i)*5*time.Minute)
+		pts = append(pts, StockPoint{Day: day, SignalAt: at, LabelAt: at.Add(5 * time.Minute), Score: score, Composite: score, RVOL: 1.5, Fwd: fwd})
 	}
 	return pts
 }
@@ -139,9 +141,7 @@ func TestMineStockRulesForbid(t *testing.T) {
 	}
 	// Прикладной уровень: ось тикера запрещена, Active отдаёт Forbidden.
 	p := newTestProvider(t, ModeApply)
-	if n := p.ApplyStockTune([]StockRule{{Ticker: "LOSS", Forbid: true}}, time.Now()); n != 1 {
-		t.Fatalf("запрет должен примениться, applied=%d", n)
-	}
+	planStockRules(p.tbl, []StockRule{{Ticker: "LOSS", Forbid: true}})
 	if th := p.Active(EntryCtx{Hour: 10, Ticker: "LOSS"}); !th.Forbidden {
 		t.Fatal("ось тикера с запретом должна отдавать Forbidden в Active")
 	}
@@ -157,15 +157,13 @@ func TestApplyStockTuneOnlyTightens(t *testing.T) {
 	// Существующая ось тикера (от грида): min-score +2 ступени.
 	p.tbl.Axes["тикер SBER"] = &CellState{MinScoreSteps: 2}
 	rules := []StockRule{{Ticker: "SBER", Character: "пила", MinScoreSteps: 4, RVOLSteps: 3, CompGateSteps: 2, TestN: 100, BaseExp: -0.2, TunedExp: 0.1}}
-	if n := p.ApplyStockTune(rules, time.Now()); n != 1 {
-		t.Fatalf("правило должно примениться, applied=%d", n)
-	}
+	planStockRules(p.tbl, rules)
 	st := p.tbl.Axes["тикер SBER"]
 	if st.MinScoreSteps != 4 || st.RVOLSteps != 3 || st.Gates.CompositeGateSub < 0.1 {
 		t.Fatalf("ось тикера не обновлена: %+v", st)
 	}
 	// Слабое правило не ослабляет существующую ось.
-	p.ApplyStockTune([]StockRule{{Ticker: "SBER", MinScoreSteps: 1, RVOLSteps: 1}}, time.Now())
+	planStockRules(p.tbl, []StockRule{{Ticker: "SBER", MinScoreSteps: 1, RVOLSteps: 1}})
 	if p.tbl.Axes["тикер SBER"].MinScoreSteps != 4 {
 		t.Fatalf("ослабление запрещено: %+v", p.tbl.Axes["тикер SBER"])
 	}
@@ -213,50 +211,21 @@ func TestSaveLoadStockTune(t *testing.T) {
 // запрещённой бумаги нет сделок, purge контура 1 её ось не снимает);
 // ось, выпавшая из набора правил, удаляется; чужой голый запрет (наследие
 // старого stock-tune) снимается; чужая ось со ступенями (грид) не трогается.
-func TestApplyStockTuneReplaceLiftsStaleForbid(t *testing.T) {
+func TestStockPlannerPreservesMissingAndLowerRules(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
-	p.tbl.Axes["тикер AAA"] = &CellState{Forbidden: true, StockSrc: true}         // свой запрет
-	p.tbl.Axes["тикер BBB"] = &CellState{Forbidden: true}                         // чужой голый запрет
-	p.tbl.Axes["тикер CCC"] = &CellState{Forbidden: true, MinScoreSteps: 2, N: 7} // чужая с содержимым
-	rules := []StockRule{{Ticker: "DDD", MinScoreSteps: 2, TestN: 50}}
-	if n := p.ApplyStockTune(rules, time.Now()); n != 3 {
-		t.Fatalf("ожидалось 3 изменения (AAA снят, BBB снят, DDD создан), got %d", n)
+	p.tbl.Axes["тикер AAA"] = &CellState{Forbidden: true, StockSrc: true}
+	p.tbl.Axes["тикер BBB"] = &CellState{Forbidden: true}
+	p.tbl.Axes["тикер DDD"] = &CellState{MinScoreSteps: 4, StockSrc: true}
+	planned := clonePolicyTable(p.tbl)
+	planStockRules(planned, []StockRule{{Ticker: "DDD", MinScoreSteps: 1}})
+	if !planned.Axes["тикер AAA"].Forbidden || !planned.Axes["тикер BBB"].Forbidden || planned.Axes["тикер DDD"].MinScoreSteps != 4 {
+		t.Fatal("planner weakened prior restrictions")
 	}
-	if _, ok := p.tbl.Axes["тикер AAA"]; ok {
-		t.Fatal("свой запрет должен сниматься при пересчёте без правила")
+	planStockRules(planned, []StockRule{{Ticker: "DDD", MinScoreSteps: 6, Forbid: true}})
+	if planned.Axes["тикер DDD"].MinScoreSteps != 6 || !planned.Axes["тикер DDD"].Forbidden {
+		t.Fatal("planner omitted requested tightening")
 	}
-	if _, ok := p.tbl.Axes["тикер BBB"]; ok {
-		t.Fatal("голый чужой запрет (наследие старого stock-tune) должен сниматься")
-	}
-	if st := p.tbl.Axes["тикер CCC"]; st == nil || !st.Forbidden {
-		t.Fatalf("чужая ось с содержимым не должна сниматься: %+v", st)
-	}
-	if st := p.tbl.Axes["тикер DDD"]; st == nil || !st.StockSrc || st.MinScoreSteps != 2 {
-		t.Fatalf("новое правило не записано своей осью: %+v", st)
-	}
-	// Идемпотентность: то же правило — ноль изменений (журнал не спамится).
-	if n := p.ApplyStockTune(rules, time.Now()); n != 0 {
-		t.Fatalf("повторное применение не должно менять таблицу, got %d", n)
-	}
-	// Ослабление правила заменяет СВОЮ ось (для своих ослабление разрешено).
-	rules[0].MinScoreSteps = 1
-	if n := p.ApplyStockTune(rules, time.Now()); n != 1 {
-		t.Fatalf("ослабление своей оси должно применяться, got %d", n)
-	}
-	if p.tbl.Axes["тикер DDD"].MinScoreSteps != 1 {
-		t.Fatalf("своя ось должна заменяться новым правилом: %+v", p.tbl.Axes["тикер DDD"])
-	}
-	// Запрет ставится своей оси и снимается вместе с правилом.
-	if n := p.ApplyStockTune([]StockRule{{Ticker: "DDD", Forbid: true, TestN: 50}}, time.Now()); n != 1 {
-		t.Fatalf("запрет не применён, got %d", n)
-	}
-	if !p.tbl.Axes["тикер DDD"].Forbidden {
-		t.Fatalf("запрет не поставлен: %+v", p.tbl.Axes["тикер DDD"])
-	}
-	if n := p.ApplyStockTune(nil, time.Now()); n != 1 {
-		t.Fatalf("ось без правила должна удаляться (снятие запрета-вампира), got %d", n)
-	}
-	if _, ok := p.tbl.Axes["тикер DDD"]; ok {
-		t.Fatal("ось удалена, но всё ещё в таблице")
+	if p.tbl.Axes["тикер DDD"].MinScoreSteps != 4 || p.tbl.Axes["тикер DDD"].Forbidden {
+		t.Fatal("planner leaked into execution")
 	}
 }

@@ -65,11 +65,10 @@ func TestFillPriceFromOrderStateUsesTotalDividedByShares(t *testing.T) {
 		t.Fatalf("shares=0 должен дать 0, получили %v", p)
 	}
 
-	// При отсутствии фактического исполнения используем начальную цену инструмента
-	// (это уже цена за единицу — не делим).
+	// Without execution evidence the initial order limit is not a fill price.
 	state.ExecutedOrderPrice = nil
-	if p := fillPriceFromOrderState(state, 0); math.Abs(p-100) > 1e-6 {
-		t.Fatalf("fallback fillPriceFromOrderState = %.4f, ожидали 100", p)
+	if p := fillPriceFromOrderState(state, 0); p != 0 {
+		t.Fatalf("missing fill evidence = %.4f, expected zero", p)
 	}
 }
 
@@ -90,13 +89,15 @@ func TestGenOrderIDValidUUID(t *testing.T) {
 	}
 }
 
-// tinkoffInterval: известные интервалы маппятся точно, незнакомые — на час.
+// tinkoffInterval: известные интервалы маппятся точно, незнакомые отклоняются.
 func TestTinkoffInterval(t *testing.T) {
 	cases := []struct {
 		min  int
 		want pb.CandleInterval
 	}{
 		{1, pb.CandleInterval_CANDLE_INTERVAL_1_MIN},
+		{2, pb.CandleInterval_CANDLE_INTERVAL_2_MIN},
+		{3, pb.CandleInterval_CANDLE_INTERVAL_3_MIN},
 		{5, pb.CandleInterval_CANDLE_INTERVAL_5_MIN},
 		{10, pb.CandleInterval_CANDLE_INTERVAL_10_MIN},
 		{15, pb.CandleInterval_CANDLE_INTERVAL_15_MIN},
@@ -105,7 +106,7 @@ func TestTinkoffInterval(t *testing.T) {
 		{120, pb.CandleInterval_CANDLE_INTERVAL_2_HOUR},
 		{240, pb.CandleInterval_CANDLE_INTERVAL_4_HOUR},
 		{1440, pb.CandleInterval_CANDLE_INTERVAL_DAY},
-		{7, pb.CandleInterval_CANDLE_INTERVAL_HOUR}, // нестандартный → час
+		{7, pb.CandleInterval_CANDLE_INTERVAL_UNSPECIFIED},
 	}
 	for _, c := range cases {
 		got, _ := tinkoffInterval(c.min)
@@ -138,23 +139,20 @@ func TestFigiCacheRoundTripSkipsInvalidEntries(t *testing.T) {
 	}
 }
 
-// TestFillPriceFromPostOrderUsesTotalDividedByShares проверяет, что цена из ответа
-// на размещение считается как ОБЩАЯ стоимость исполнения, делённая на акции:
-// ExecutedOrderPrice в PostOrderResponse — общий объём, а не цена за единицу.
-func TestFillPriceFromPostOrderUsesTotalDividedByShares(t *testing.T) {
+// PostOrderResponse uses unit prices; OrderState uses totals (SDK v1.40.1).
+func TestFillPriceFromPostOrderUsesExecutedUnitPrice(t *testing.T) {
 	resp := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
-		ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_PARTIALLYFILL,
-		LotsExecuted:          2,
-		ExecutedOrderPrice:    &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000}, // 120.50 ₽ ВСЕГО
-		InitialSecurityPrice:  &pb.MoneyValue{Currency: "rub", Units: 100},
+		LotsExecuted:         2,
+		ExecutedOrderPrice:   &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000},
+		InitialSecurityPrice: &pb.MoneyValue{Currency: "rub", Units: 130},
 	}}
-	// 2 исполненные акции: цена за бумагу = 120.50 / 2 = 60.25.
-	if got := fillPriceFromPostOrder(resp, 2); math.Abs(got-60.25) > 1e-6 {
-		t.Fatalf("цена частичного филла = %.4f, ожидали 60.25", got)
+	for _, shares := range []int{1, 2, 20} {
+		if got := fillPriceFromPostOrder(resp, shares); math.Abs(got-120.50) > 1e-6 {
+			t.Fatalf("executed unit price changed with quantity: %.4f", got)
+		}
 	}
-	// shares неизвестен → фантомную цену из общей суммы не выводим.
 	if got := fillPriceFromPostOrder(resp, 0); got != 0 {
-		t.Fatalf("shares=0 должен дать 0, got %.2f", got)
+		t.Fatal("price without execution", got)
 	}
 }
 
@@ -169,42 +167,26 @@ func TestFillPriceFromPostOrderDoesNotUseInitialPriceForNewOrder(t *testing.T) {
 	}
 }
 
-// TestFillPriceFromPostOrderUnitPrefersPerUnit — корневой фикс half-fill: цена
-// исполнения за 1 акцию берётся из per-unit InitialSecurityPrice. Деление
-// ExecutedOrderPrice на shares для заказа qty>1 давало РОВНО долю лимита
-// (реальные аварии: PHOR 5043→2521.5, LKOH 23.09 5429→2715.75 — оба qty=2), уводя
-// P/L в фантомный минус при плоском ходе цены.
-func TestFillPriceFromPostOrderUnitPrefersPerUnit(t *testing.T) {
-	resp := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
-		ExecutionReportStatus: pb.OrderExecutionReportStatus_EXECUTION_REPORT_STATUS_FILL,
-		LotsExecuted:          1,
-		// ExecutedOrderPrice здесь «уже per-акцию» (признак битых ответов) — лимит 5429.
-		ExecutedOrderPrice:   &pb.MoneyValue{Currency: "rub", Units: 5429, Nano: 460000000},
-		InitialSecurityPrice: &pb.MoneyValue{Currency: "rub", Units: 5429, Nano: 460000000}, // лимит, per-акцию
-	}}
-	// executedShares = LotsExecuted(1) × lot — если лот 1 и заказ на 1 шт, деление
-	// не било бы; но эталонный случай: InitialSecurityPrice должен вернуться ПРЯМО,
-	// а не делиться на 2.
-	if got := fillPriceFromPostOrderUnit(resp.PostOrderResponse, 1); math.Abs(got-5429.46) > 1e-2 {
-		t.Fatalf("цена за 1 акцию = %.4f, ожидали 5429.46 (InitialSecurityPrice per-unit)", got)
+func TestFillPriceNeverSubstitutesOrderLimit(t *testing.T) {
+	pr := &pb.PostOrderResponse{LotsExecuted: 2, InitialSecurityPrice: &pb.MoneyValue{Currency: "rub", Units: 100}}
+	if got := fillPriceFromPostOrderUnit(pr, 2); got != 0 {
+		t.Fatal("limit price presented as actual fill", got)
 	}
-	// Ключевой случай: заказ qty=2 (executedShares=2). Со старым путём
-	// (ExecutedOrderPrice/shares) получили бы 5429.46/2≈2714.7 — фантом. Новый путь
-	// возвращает InitialSecurityPrice без деления.
-	if got := fillPriceFromPostOrderUnit(resp.PostOrderResponse, 2); math.Abs(got-5429.46) > 1e-2 {
-		t.Fatalf("цена за 1 акцию при qty=2 = %.4f, ожидали 5429.46 без деления", got)
+}
+
+func TestReportedCommissionDistinguishesZeroFromUnknown(t *testing.T) {
+	if reportedCommission(nil) != nil {
+		t.Fatal("missing commission must remain unknown")
 	}
-	// Нет исполнения → 0.
-	if got := fillPriceFromPostOrderUnit(resp.PostOrderResponse, 0); got != 0 {
-		t.Fatalf("нет исполнения → 0, got %.2f", got)
+	v := reportedCommission(&pb.MoneyValue{Currency: "rub"})
+	if v == nil || *v != 0 {
+		t.Fatal("explicit zero fee lost")
 	}
-	// Запасной путь: если InitialSecurityPrice отсутствует, ExecutedOrderPrice
-	// трактуется как общая стоимость и делится на shares.
-	resp2 := &investgo.PostOrderResponse{PostOrderResponse: &pb.PostOrderResponse{
-		LotsExecuted:       1,
-		ExecutedOrderPrice: &pb.MoneyValue{Currency: "rub", Units: 120, Nano: 500000000}, // 120.50 всего
-	}}
-	if got := fillPriceFromPostOrderUnit(resp2.PostOrderResponse, 2); math.Abs(got-60.25) > 1e-6 {
-		t.Fatalf("запасной путь = %.4f, ожидали 60.25", got)
+	v = reportedCommission(&pb.MoneyValue{Currency: "rub", Units: 12, Nano: 500000000})
+	if v == nil || *v != 12.5 {
+		t.Fatal("broker fee changed")
+	}
+	if reportedCommission(&pb.MoneyValue{Currency: "usd", Units: 1}) != nil {
+		t.Fatal("unsupported fee currency treated as rubles")
 	}
 }

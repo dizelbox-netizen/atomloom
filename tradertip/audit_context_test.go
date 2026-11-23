@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
 	"tradertip/internal/strategy"
 	"tradertip/internal/testutil"
@@ -217,7 +218,7 @@ func TestBaseQuoteContextFeatures(t *testing.T) {
 			htf := dailyClosesMsk(cs)
 			h1 := hourlyClosesMsk(cs)
 			q := baseQuote(ind, Stock{Ticker: tk, Name: tk}, cs, 0.001, 0.001,
-				100, 20, htf, 24, h1, 0, strategy.MTFCandles{})
+				100, 20, htf, 24, h1, 0, strategy.MTFCandles{}, intraday.VWAPContext{IntervalMinutes: 5, AsOf: cs[len(cs)-1].Begin.Add(5 * time.Minute)})
 
 			// RVOL(5): сумма объёма последних 5 к предыдущим 5 (при len>=12).
 			if len(cs) >= 12 {
@@ -299,14 +300,24 @@ func TestBaseQuoteContextFeatures(t *testing.T) {
 					t.Fatalf("[MomUp %s bar=%d] got=%v want=%v", tk, i, q.MomUp, want)
 				}
 			}
-			// Vwap: сумма(типичная цена × объём)/сумма(объём), VwapPct — отклонение.
+			// Independent current program-window coverage and two-pass weighted mean.
 			var sumPV, sumV float64
+			local := cs[len(cs)-1].Begin.In(mskZone)
+			anchor := time.Date(local.Year(), local.Month(), local.Day(), 10, 0, 0, 0, mskZone)
+			expected, complete := anchor, !cs[len(cs)-1].Begin.Before(anchor)
 			for _, c := range cs {
+				if c.Begin.Before(anchor) {
+					continue
+				}
+				if !c.Begin.Equal(expected) {
+					complete = false
+				}
+				expected = c.Begin.Add(5 * time.Minute)
 				typ := (c.High + c.Low + c.Close) / 3
 				sumPV += typ * float64(c.Volume)
 				sumV += float64(c.Volume)
 			}
-			if sumV > 0 {
+			if complete && sumV > 0 {
 				wantVwap := sumPV / sumV
 				if math.Abs(q.Vwap-wantVwap) > ctxTol {
 					t.Fatalf("[Vwap %s bar=%d] got=%.12g want=%.12g", tk, i, q.Vwap, wantVwap)
@@ -315,6 +326,8 @@ func TestBaseQuoteContextFeatures(t *testing.T) {
 				if math.Abs(q.VwapPct-wantPct) > ctxTol {
 					t.Fatalf("[VwapPct %s bar=%d] got=%.12g want=%.12g", tk, i, q.VwapPct, wantPct)
 				}
+			} else if q.Vwap != 0 || q.VwapPct != 0 || q.VwapObservation == nil || q.VwapObservation.Issue == "" {
+				t.Fatal("incomplete VWAP became a valid feature", tk, i, q.VwapObservation)
 			}
 			// RSI2: последний RSI(2) Уайлдера.
 			if len(prices) >= 3 {

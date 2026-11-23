@@ -1,1 +1,0 @@
-T442: web/ пересобран (vite build ok), service.lock освобождён. Тесты: pytest 489, vitest 123, tsc/eslint чисто.

@@ -3,6 +3,7 @@ package aistrat
 import (
 	"math"
 	"testing"
+	"time"
 )
 
 // T320: калибровка вероятностей — рекомендации больше не бинарные 0/1.
@@ -84,9 +85,11 @@ func TestCalibTRoundtrip(t *testing.T) {
 func makeSyntheticVal(n int) []LabeledBar {
 	out := make([]LabeledBar, 0, n)
 	for i := 0; i < n; i++ {
-		rec := BarRecord{Ticker: "T", Bar: Bar{Close: 100, Open: 100, High: 100, Low: 100}, RangePos: 0.5, Ind: []float64{0}}
+		rec := mkBar(time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC).Add(time.Duration(i)*5*time.Minute), 100)
+		rec.Ticker = "T"
+		rec.RangePos = .5
 		if i%2 == 0 {
-			rec.Ind = []float64{1}
+			rec.Ind[0] = 1
 			rec.Bar.Close = 101
 			out = append(out, LabeledBar{BarRecord: rec, Target: TargetBuy})
 		} else {

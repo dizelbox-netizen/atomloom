@@ -23,7 +23,7 @@ class MetricsCalculator:
     """Расчёт метрик и графики по equity curve и журналу сделок."""
 
     def calculate(self, equity_curve: pd.Series, trades: pd.DataFrame,
-                  bars_per_year: float = 96 * 250) -> dict:
+                  bars_per_year: Optional[float] = None) -> dict:
         """Полный набор метрик (Sharpe/Sortino/MaxDD/Calmar/hit rate/expectancy…).
 
         Args:
@@ -36,32 +36,46 @@ class MetricsCalculator:
         m: dict = {}
         if len(equity_curve) == 0:
             return {"total_trades": 0}
-        rets = equity_curve.pct_change().dropna()
-        m["total_return"] = float(equity_curve.iloc[-1] / equity_curve.iloc[0] - 1)
-        years = max(len(equity_curve) / bars_per_year, 1e-9)
-        m["annual_return"] = float((1 + m["total_return"]) ** (1 / years) - 1)
+        if not np.isfinite(equity_curve).all() or (equity_curve <= 0).any():
+            raise ValueError("equity must be finite and positive")
+        initial = float(equity_curve.attrs.get("initial_capital", equity_curve.iloc[0]))
+        if bars_per_year is None:
+            daily = equity_curve.resample("D").last().ffill()
+            rets = daily.pct_change()
+            rets.iloc[0] = daily.iloc[0] / initial - 1
+            rets = rets.dropna()
+            annualization = 365.25
+        else:
+            if bars_per_year <= 0:
+                raise ValueError("bars_per_year must be positive")
+            rets = equity_curve.pct_change().dropna()
+            annualization = bars_per_year
+        m["total_return"] = float(equity_curve.iloc[-1] / initial - 1)
+        elapsed = (equity_curve.index[-1] - equity_curve.index[0]).total_seconds() / 86400
+        m["annual_return"] = (float(np.expm1(np.log1p(m["total_return"]) * 365.25 / elapsed))
+                              if elapsed >= 30 else None)
         if rets.std() > 0:
-            m["sharpe_ratio"] = float(rets.mean() / rets.std() * np.sqrt(bars_per_year))
+            m["sharpe_ratio"] = float(rets.mean() / rets.std() * np.sqrt(annualization))
             downside = rets[rets < 0]
-            m["sortino_ratio"] = (float(rets.mean() / downside.std() * np.sqrt(bars_per_year))
+            m["sortino_ratio"] = (float(rets.mean() / downside.std() * np.sqrt(annualization))
                                   if len(downside) and downside.std() > 0 else 0.0)
         else:
             m["sharpe_ratio"] = m["sortino_ratio"] = 0.0
-        roll_max = equity_curve.cummax()
+        roll_max = equity_curve.cummax().clip(lower=initial)
         dd = (equity_curve - roll_max) / roll_max
         m["max_drawdown"] = float(dd.min())
         m["calmar_ratio"] = (m["annual_return"] / abs(m["max_drawdown"])
-                             if m["max_drawdown"] < 0 else 0.0)
+                             if m["max_drawdown"] < 0 and m["annual_return"] is not None else None)
         if len(trades):
             wins = trades[trades["pnl"] > 0]
-            losses = trades[trades["pnl"] <= 0]
+            losses = trades[trades["pnl"] < 0]
             m["total_trades"] = int(len(trades))
             m["hit_rate"] = float(len(wins) / len(trades))
             m["avg_win"] = float(wins["pnl"].mean()) if len(wins) else 0.0
             m["avg_loss"] = float(losses["pnl"].mean()) if len(losses) else 0.0
             gross_win = float(wins["pnl"].sum())
             gross_loss = abs(float(losses["pnl"].sum()))
-            m["profit_factor"] = gross_win / gross_loss if gross_loss > 0 else float("inf")
+            m["profit_factor"] = gross_win / gross_loss if gross_loss > 0 else None
             hold = (pd.to_datetime(trades["time_out"]) - pd.to_datetime(trades["time_in"]))
             m["avg_holding_period"] = float(hold.dt.total_seconds().mean() / 60)  # минут
             m["expectancy"] = float(trades["pnl"].mean())
@@ -141,6 +155,6 @@ class MetricsCalculator:
             ("expectancy", "Expectancy/сделку", lambda v: f"{v:.2f} ₽"),
         ]
         for key, title, f in fmt:
-            if key in metrics:
+            if key in metrics and metrics[key] is not None:
                 print(f"{title:<28}{f(metrics[key]):>16}")
         print(line)

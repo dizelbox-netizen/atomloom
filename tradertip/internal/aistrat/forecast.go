@@ -25,12 +25,13 @@ var mskZone = time.FixedZone("MSK", 3*60*60)
 
 // ForecastPoint — точка прогнозной линии цены.
 type ForecastPoint struct {
-	Time  string  `json:"time"`  // RFC 3339, момент прогнозного бара
+	Time  string  `json:"time"`  // RFC 3339, целевое время закрытия прогнозной свечи
 	Price float64 `json:"price"` // прогнозная цена закрытия бара
 	// Lo/Hi — квантильный конус распределения «похожих дней» (15/85%): честный
 	// разброс исходов вокруг центральной линии. 0 — конуса нет (старые данные).
-	Lo float64 `json:"lo,omitempty"`
-	Hi float64 `json:"hi,omitempty"`
+	Lo               float64 `json:"lo,omitempty"`
+	Hi               float64 `json:"hi,omitempty"`
+	networkSaturated bool
 }
 
 // SessionEnd — время конца торгового дня: 00:00 следующих суток (МСК, локаль day).
@@ -47,17 +48,17 @@ func (s *AIStrategy) Forecast(day time.Time, ticker string) []ForecastPoint {
 	return s.ForecastAt(day, ticker, time.Time{})
 }
 
-// barsAtOrBefore — бары дня, наступившие не позже at (сохраняя порядок). Используется
-// для «прогноза на момент времени at» (страница ИИ-прогноз): точка времени отсекает
-// историю, чтобы прогноз строился только по известным к тому моменту барам и не «подглядывал»
-// в будущее. При at.IsZero() возвращает бары как есть.
+// barsAtOrBefore selects only source candles whose closes are available at at.
+// Zero-duration legacy raw records use the documented one-minute source contract.
+// The returned slice owns its storage; the input is never filtered in place.
 func barsAtOrBefore(bars []BarRecord, at time.Time) []BarRecord {
 	if at.IsZero() {
-		return bars
+		return append([]BarRecord(nil), bars...)
 	}
-	out := bars[:0]
+	out := make([]BarRecord, 0, len(bars))
 	for _, b := range bars {
-		if !b.Bar.Time.After(at) {
+		minutes := forecastSourceMinutes(b)
+		if minutes > 0 && minutes <= 1440 && !b.Bar.Time.IsZero() && !b.Bar.Time.Add(time.Duration(minutes)*time.Minute).After(at) {
 			out = append(out, b)
 		}
 	}
@@ -65,29 +66,43 @@ func barsAtOrBefore(bars []BarRecord, at time.Time) []BarRecord {
 }
 
 // ForecastAt — прогноз цены тикера, построенный «на момент at» (точка времени, на которую
-// считается прогноз): используются только бары дня ≤ at, прогноз тянется от последнего
-// такого бара до 00:00. Нулевой at → прогноз по всем барам дня (= Forecast). Нужен странице
-// «ИИ-прогноз» для ползунка: переместили ползунок на T — пересчитали прогноз так, как если
-// бы «сейчас» наступила точка T (только вчерашние к тому моменту данные, без заглядывания
-// в будущую часть дня).
+// считается прогноз): используются завершённые интервалы анализа, доступные к at.
+// На выходе остаются точки строго позже at. Нулевой at — текущий/полный дневной
+// вид (= Forecast). Веса моделей берутся текущие: один cutoff рыночных баров
+// не доказывает историческую доступность обучения и не является OOS-проверкой.
 func (s *AIStrategy) ForecastAt(day time.Time, ticker string, at time.Time) []ForecastPoint {
+	s.forecastMu.RLock()
+	defer s.forecastMu.RUnlock()
 	day = day.In(mskZone)
+	source, sp := s.forecastSourceLocked(day, ticker, at)
+	if source.Issue != "" {
+		return nil
+	}
+	return s.forecastAtLocked(day, ticker, at, sp)
+}
 
+// Caller holds forecastMu and has checked the selected source before any cache.
+func (s *AIStrategy) forecastAtLocked(day time.Time, ticker string, at time.Time, sp *shapeProfile) []ForecastPoint {
 	// Короткий кэш ГОТОВОГО прогноза: между 5-секундными опросами дашборда прогноз почти
 	// не меняется, и не надо пересчитывать его для каждого тикера из /api/market и
 	// /api/ai-strategy/forecasts — иначе блок «Рынок» (и график под ним) тонет в тяжёлом
 	// расчёте (чтение raw + shape/нейросеть) для всех бумаг и не успевает загрузиться.
 	atKey := "0"
 	if !at.IsZero() {
-		atKey = at.In(mskZone).Format("1504")
+		atKey = at.UTC().Format(time.RFC3339Nano)
 	}
-	key := fcKey{day: day.Format("2006-01-02"), ticker: ticker, at: atKey}
+	cutoff := forecastCutoff(day, at, time.Now())
+	key := fcKey{epoch: s.forecastEpoch.Load(), day: day.Format("2006-01-02"), ticker: ticker, at: atKey}
 	if p, ok := s.forecastCacheGet(key); ok {
-		return p
+		return forecastAfter(p, cutoff)
 	}
-	pts := s.forecastAtCompute(day, ticker, at)
+	computeAt := at
+	if at.IsZero() && !cutoff.IsZero() {
+		computeAt = cutoff
+	}
+	pts := s.forecastFromSelectedInput(day, ticker, computeAt, s.DayBars(day, ticker), sp)
 	s.forecastCachePut(key, pts)
-	return pts
+	return forecastAfter(pts, cutoff)
 }
 
 // forecastAtCompute — тяжёлый (не закешированный) расчёт прогноза «на момент at».
@@ -96,13 +111,31 @@ func (s *AIStrategy) ForecastAt(day time.Time, ticker string, at time.Time) []Fo
 func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Time) []ForecastPoint {
 	s.forecastMu.RLock()
 	defer s.forecastMu.RUnlock()
+	return s.forecastFromInput(day, ticker, at, s.DayBars(day, ticker))
+}
 
+// Shared mathematical path for ordinary forecasts and detached offline replay.
+// The caller supplies the observations; this method has no storage access.
+func (s *AIStrategy) forecastFromInput(day time.Time, ticker string, at time.Time, records []BarRecord) []ForecastPoint {
+	source, sp := s.forecastSourceLocked(day, ticker, at)
+	if source.Issue != "" {
+		return nil
+	}
+	return s.forecastFromSelectedInput(day, ticker, at, records, sp)
+}
+
+func (s *AIStrategy) forecastFromSelectedInput(day time.Time, ticker string, at time.Time, records []BarRecord, sp *shapeProfile) []ForecastPoint {
 	// Смещение дня приводим к МСК: time.Parse("2006-01-02") отдаёт UTC, и без этого
 	// time.Date(..., day.Location()) сериализовал бы прогнозные минуты дня (по МСК) как
 	// UTC — со сдвигом +3ч и «обёртыванием» хвоста за полночь в начало графика.
 	day = day.In(mskZone)
+	at = forecastClock(day, at)
 
-	bars := barsAtOrBefore(s.DayBars(day, ticker), at.In(mskZone))
+	return s.forecastFromClosedInput(day, ticker, at, s.forecastInputAt(day, records, at), sp)
+}
+
+func (s *AIStrategy) forecastFromClosedInput(day time.Time, ticker string, at time.Time, bars []BarRecord, sp *shapeProfile) []ForecastPoint {
+	day = day.In(mskZone)
 	if len(bars) == 0 {
 		return nil
 	}
@@ -131,62 +164,45 @@ func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Tim
 		return nil
 	}
 
-	// Самообученная калибровка смещения (walk-forward): среднее систематическое смещение
-	// по (тикер, час). Для SHAPE-пути предпочтительна СОБСТВЕННАЯ калибровка (shape_calib,
-	// из walk-forward оценки --shape-eval); если её нет — сетевая (forecast_calib).
-	// Берём БЕЗ повторной блокировки (Forecast уже держит s.mu.RLock) — см. calibRead.
-	var hourBias *[24]float64
-	if c := s.calibReadShape(ticker); c != nil {
-		hourBias = c
-	} else if c := s.calibRead(ticker); c != nil {
-		hourBias = c
-	}
+	// Shape calibration is indexed by elapsed forecast horizon. Network
+	// calibration is indexed by the feature anchor's hour. They are not
+	// interchangeable, even though both are stored as 24-value tables.
+	shapeBias := s.calibReadShape(ticker)
 
 	// Предпочтительный путь — профиль «типичного» дня (shape prior): реалистичная
 	// линия с учётом прошлых дней/недель и общего вида поведения акции (см. shape.go).
 	// Если по тикеру мало истории для надёжного профиля — откат на нейросеть.
-	if sp := s.shape(ticker); sp != nil && sp.nDays >= s.cfg.Shape.MinDays {
-		pts := s.shapeForecast(sp, day, closes, mins, stepMin, startMin, endMin, ticker, hourBias)
-		out := make([]ForecastPoint, 0, len(pts))
-		for _, p := range pts {
-			t := time.Date(day.Year(), day.Month(), day.Day(), p.min/60, p.min%60, 0, 0, day.Location())
-			out = append(out, ForecastPoint{Time: t.Format(time.RFC3339), Price: p.close, Lo: p.lo, Hi: p.hi})
-		}
-		return out
+	if sp != nil {
+		pts := s.shapeForecast(sp, day, closes, mins, stepMin, startMin, endMin, ticker, shapeBias)
+		return forecastPoints(day, stepMin, pts)
 	}
 
 	// Предпочтительный путь — отдельная нейросеть прогноза графика (если обучена).
 	if s.fnet != nil {
-		vol := realizedVol(closes)
-		pts := s.fnet.predictPath(closes, mins, startMin, stepMin, endMin, vol, len(ticker), hourBias)
-		out := make([]ForecastPoint, 0, len(pts))
-		for _, p := range pts {
-			t := time.Date(day.Year(), day.Month(), day.Day(), p.min/60, p.min%60, 0, 0, day.Location())
-			out = append(out, ForecastPoint{Time: t.Format(time.RFC3339), Price: p.close})
-		}
-		return out
+		return s.fnet.forecastDay(day, closes, mins, stepMin, s.calibRead(ticker))
 	}
 
 	// Запасной путь — гладкий прогноз к целевой цене последней рекомендации.
 	anchor := last.Bar.Close
 	haveAnchor := false
-	if r, ok := s.recs[ticker]; ok {
+	if r, ok := s.recs[ticker]; ok && recommendationKnownAt(r, day, at) {
 		if r.Action == "BUY" && r.TargetPrice > 0 {
 			anchor, haveAnchor = r.TargetPrice, true
 		} else if r.Action == "SELL" && r.StopLoss > 0 {
 			anchor, haveAnchor = r.StopLoss, true
 		}
 	}
-	stepScale := realizedStep(bars)
-	span := end.Sub(last.Bar.Time).Minutes()
+	lastAvailable := last.Bar.Time.Add(time.Duration(stepMin) * time.Minute)
+	span := end.Sub(lastAvailable).Minutes()
 	var out []ForecastPoint
 	for _, m := range progressMins(lastMin, stepMin, endMin) {
-		timeMin := (m / stepMin) * stepMin // прячем дробность шага из плавности
-		_ = timeMin
-		cur := time.Date(day.Year(), day.Month(), day.Day(), m/60, m%60, 0, 0, day.Location())
+		cur, ok := forecastTargetTime(day, m, stepMin)
+		if !ok {
+			continue
+		}
 		progress := 1.0
 		if span > 0 {
-			progress = cur.Sub(last.Bar.Time).Minutes() / span
+			progress = cur.Sub(lastAvailable).Minutes() / span
 			if progress > 1 {
 				progress = 1
 			}
@@ -196,8 +212,6 @@ func (s *AIStrategy) forecastAtCompute(day time.Time, ticker string, at time.Tim
 		if haveAnchor {
 			price = last.Bar.Close + (anchor-last.Bar.Close)*e
 		}
-		jitter := math.Sin(1e-6*float64(cur.UnixMilli())+float64(len(ticker))) * stepScale * (1 - e)
-		price = math.Max(0, price+jitter)
 		price = roundSig(price)
 		out = append(out, ForecastPoint{Time: cur.Format(time.RFC3339), Price: price})
 	}
@@ -269,23 +283,6 @@ func realizedVol(closes []float64) float64 {
 			sum += math.Abs(closes[i]/closes[i-1] - 1)
 			n++
 		}
-	}
-	if n == 0 {
-		return 0
-	}
-	return sum / float64(n)
-}
-
-// realizedStep — средний абсолютный шаг цены между соседними барами дня (масштаб
-// внутридневной волатильности в денежном виде для гладкого прогноза).
-func realizedStep(bars []BarRecord) float64 {
-	if len(bars) < 2 {
-		return 0
-	}
-	sum, n := 0.0, 0
-	for i := 1; i < len(bars); i++ {
-		sum += math.Abs(bars[i].Bar.Close - bars[i-1].Bar.Close)
-		n++
 	}
 	if n == 0 {
 		return 0

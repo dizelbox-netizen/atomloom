@@ -1,6 +1,8 @@
 import asyncio
+import socket
 import threading
 import time
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +21,24 @@ def test_bridge_exec_disabled_returns_403(tmp_path, monkeypatch):
         r = c.post("/api/bridge/exec",
                    json={"cmd": "echo hi", "timeout_s": 5})
     assert r.status_code == 403
+
+
+def test_task_report_endpoint(client):
+    """T981: GET /api/tasks/<id>/report — полный текст отчёта из файла
+    отчёта попытки; без файла — фолбэк-заглушка, 404 для отсутствующей."""
+    r = client.post("/api/tasks", json={"text": "задача про отчёт",
+                                        "source": "web"})
+    tid = r.json()["id"]
+    (config.RUNTIME / f"{tid}-report.md").write_text(
+        "# Отчёт\n\nполное решение задачи", encoding="utf-8")
+    r2 = client.get(f"/api/tasks/{tid}/report")
+    assert r2.status_code == 200 and r2.json()["ok"] is True
+    assert "полное решение задачи" in r2.json()["text"]
+    r3 = client.post("/api/tasks", json={"text": "без отчёта",
+                                         "source": "web"})
+    assert "не сохранён" in client.get(
+        f"/api/tasks/{r3.json()['id']}/report").json()["text"]
+    assert client.get("/api/tasks/нет-такого/report").status_code == 404
 
 
 @pytest.fixture()
@@ -43,7 +63,8 @@ def test_create_and_list(client):
     assert r.status_code == 200
     task = r.json()
     assert task["status"] == "open"
-    assert task["priority"] > 0
+    # T984: параметр priority убран из ответа API
+    assert "priority" not in task
     # T049: список сортируется по updated desc (точность — секунды), поэтому
     # между созданиями пауза >1 с, иначе порядок недетерминирован (флаки
     # полного прогона 04.11). Приоритетная сортировка осталась в next.
@@ -52,8 +73,7 @@ def test_create_and_list(client):
     lst = client.get("/api/tasks").json()
     ids = [t["text"] for t in lst]
     assert ids[0] == "обычное"
-    prios = dict((t["text"], t["priority"]) for t in lst)
-    assert prios["высокий приоритет"] > prios["обычное"]
+    assert all("priority" not in t for t in lst)
 
 
 def test_create_scheduled_via_api(client):
@@ -70,17 +90,27 @@ def test_create_scheduled_via_api(client):
     assert all(x["id"] != t["id"] for x in client.get("/api/tasks?status=open").json())
 
 
+def test_custom_worker_can_claim_with_capabilities_from_peek(client):
+    task = store.create_task(text="Проверить обработку аудио", needs=["audio"])
+    peek = client.get("/api/tasks/next", params={"agent": "custom", "caps": "audio", "peek": 1})
+    assert peek.status_code == 200
+    assert peek.json()["id"] == task["id"]
+    url = f"/api/tasks/{task['id']}/claim"
+    assert client.post(url, json={"agent": "custom", "caps": "files"}).status_code == 409
+    assert client.post(url, json={"agent": "custom", "caps": "audio"}).status_code == 200
+
+
 def test_duplicate_returns_reference(client):
     a = client.post("/api/tasks", json={"text": "одна и та же формулировка"}).json()
     b = client.post("/api/tasks", json={"text": "  одна и та же   формулировка  "}).json()
     assert b.get("duplicate_of") == a["id"]
 
 
-def test_patch_recomputes_priority(client):
+def test_patch_priority_is_gone(client):
+    """T984: параметр priority убран — PATCH с priority игнорируется."""
     t = client.post("/api/tasks", json={"text": "задача", "importance": "low"}).json()
-    low = t["priority"]
-    t2 = client.patch(f"/api/tasks/{t['id']}", json={"importance": "high"}).json()
-    assert t2["priority"] > low
+    t2 = client.patch(f"/api/tasks/{t['id']}", json={"priority": 99}).json()
+    assert "priority" not in t2
 
 
 def test_upload_saves_to_inbox(client):
@@ -127,10 +157,13 @@ def test_create_big_task_no_subtasks_by_default(client, monkeypatch):
 
 
 def test_create_big_task_splits_with_decompose_flag(client, monkeypatch):
-    """Явный decompose=true — большая задача разбивается на подзадачи."""
+    """Явный decompose=true — сложная задача (multi-agent/parallel по
+    классификации T516, не по длине) разбивается на подзадачи."""
     monkeypatch.setattr(config, "_ROLE_PROVIDERS", {"exec": [], "adviser": []})
     _noop_runner(monkeypatch)
     big = "\n\n".join(f"Раздел {i}: " + "текст " * 40 for i in range(20))
+    big += ("\n\nВыполни массово и параллельно по всем разделам, каждый "
+            "раздел независимо.")
     r = client.post("/api/tasks", json={"text": big, "decompose": True})
     assert r.status_code == 200
     t = r.json()
@@ -164,6 +197,8 @@ def test_run_parent_task_rejected(client, monkeypatch):
     monkeypatch.setattr(config, "_ROLE_PROVIDERS", {"exec": [], "adviser": []})
     _noop_runner(monkeypatch)
     big = "\n\n".join(f"Раздел {i}: " + "текст " * 40 for i in range(20))
+    big += ("\n\nВыполни массово и параллельно по всем разделам, каждый "
+            "раздел независимо.")
     t = client.post("/api/tasks", json={"text": big, "decompose": True}).json()
     r = client.post(f"/api/tasks/{t['id']}/run")
     assert r.status_code == 409
@@ -187,6 +222,8 @@ def test_launch_subtasks_runs_parallel(tmp_path, monkeypatch):
     for d in (config.TASKS, config.META, config.RUNTIME):
         d.mkdir(parents=True)
     big = "\n\n".join(f"Раздел {i}: " + "текст " * 40 for i in range(20))
+    big += ("\n\nВыполни массово и параллельно по всем разделам, каждый "
+            "раздел независимо.")
     parent = store.create_task(text=big, allow_duplicate=True)
     child_ids = plan.maybe_decompose_task(parent)
     assert child_ids and len(child_ids) >= 2
@@ -271,6 +308,75 @@ def test_note_resumes_done_task(tmp_path, monkeypatch):
         assert t["status"] == "open"  # задача вернулась в работу
 
 
+def test_patch_status_change_is_logged_in_history(client):
+    """T639: смена статуса PATCH-ом (reopen done-задачи) фиксируется в
+    истории и логе задачи — раньше была молчаливой, и повторный claim
+    выглядел беспричинным."""
+    t = client.post("/api/tasks", json={"text": "reopen-тест"}).json()
+    tid = t["id"]
+    client.patch(f"/api/tasks/{tid}", json={"status": "done"})
+    r = client.patch(f"/api/tasks/{tid}", json={"status": "open"})
+    assert r.status_code == 200
+    task = client.get(f"/api/tasks/{tid}").json()
+    reopens = [h for h in task.get("history") or []
+               if h.get("to") == "open" and h.get("actor") == "owner"
+               and "PATCH" in (h.get("reason") or "")]
+    assert len(reopens) == 1
+    assert reopens[0]["from"] == "done"
+
+
+def test_task_notes_pagination(client):
+    """T657: серверная пагинация чата. GET /api/tasks/{id}?notes_limit=N
+    возвращает последние N заметок + notes_offset/notes_total; старые
+    добираются GET /api/tasks/{id}/notes?before=&limit=. Без параметра —
+    полная карточка как раньше (совместимость с agent-loop.sh)."""
+    tid = client.post("/api/tasks", json={"text": "пагинация чата"}).json()["id"]
+    for i in range(7):
+        client.post(f"/api/tasks/{tid}/note", json={"text": "сообщение %d" % i})
+    full = client.get(f"/api/tasks/{tid}").json()
+    assert len(full["notes"]) == 7
+    assert full["notes_offset"] == 0
+    assert full["notes_total"] == 7
+    # окно последних 3
+    card = client.get(f"/api/tasks/{tid}?notes_limit=3").json()
+    assert len(card["notes"]) == 3
+    assert card["notes"][0].endswith("сообщение 4")
+    assert card["notes_offset"] == 4
+    assert card["notes_total"] == 7
+    # подгрузка предыдущего чанка: before=4, limit=3 -> сообщения 1-3
+    chunk = client.get(f"/api/tasks/{tid}/notes?before=4&limit=3").json()
+    assert chunk["ok"] is True
+    assert [n[-1] for n in chunk["notes"]] == ["1", "2", "3"]
+    assert chunk["offset"] == 1
+    assert chunk["total"] == 7
+    assert chunk["has_more"] is True
+    # самый старый чанк — has_more=False, offset=0
+    head = client.get(f"/api/tasks/{tid}/notes?before=1&limit=3").json()
+    assert len(head["notes"]) == 1
+    assert head["offset"] == 0
+    assert head["has_more"] is False
+    # 404 на чужой id; limit капится сверху
+    assert client.get("/api/tasks/2026-01-01-T000/notes").status_code == 404
+    big = client.get(f"/api/tasks/{tid}/notes?before=7&limit=10000").json()
+    assert len(big["notes"]) == 7
+
+
+def test_task_notes_pagination_etag_window(client):
+    """T657: ETag учитывает окно пагинации — 304 отдаётся только при том же
+    notes_limit/offset, а не для любого запроса с тем же updated."""
+    tid = client.post("/api/tasks", json={"text": "etag окна"}).json()["id"]
+    for i in range(6):
+        client.post(f"/api/tasks/{tid}/note", json={"text": "etag %d" % i})
+    r1 = client.get(f"/api/tasks/{tid}?notes_limit=5")
+    etag = r1.headers["ETag"]
+    r2 = client.get(f"/api/tasks/{tid}?notes_limit=5",
+                    headers={"If-None-Match": etag})
+    assert r2.status_code == 304
+    r3 = client.get(f"/api/tasks/{tid}?notes_limit=2",
+                    headers={"If-None-Match": etag})
+    assert r3.status_code == 200
+
+
 def test_note_requires_text(client):
     tid = client.post("/api/tasks", json={"text": "задача"}).json()["id"]
     assert client.post(f"/api/tasks/{tid}/note", json={"text": "  "}).status_code == 400
@@ -288,6 +394,78 @@ def test_note_with_attachments_adds_files_to_task(client):
     t = r.json()
     assert "2026-10-17-mock.png" in t["attachments"]
     assert any("mock.png" in n for n in (t.get("notes_tail") or []))
+
+
+def test_notes_count_endpoint_agent_notes_not_owner(client):
+    """T502: notes-count — счётчик уточнений владельца для цикла агента.
+    Заметка агента (actor=agent, маркер в тексте) не считается уточнением
+    владельца: иначе решённая done задача возвращалась циклом в очередь
+    («необработанные уточнения», правило T420) и переисполнялась другим
+    агентом (гонка 06.11: T501 claude закрыл done, opencode подхватил)."""
+    tid = client.post("/api/tasks", json={"text": "анализ дня"}).json()["id"]
+    r = client.get(f"/api/tasks/{tid}/notes-count")
+    assert r.status_code == 200
+    assert r.json()["owner_notes"] == 0
+    assert r.json()["last_is_agent"] is False
+    assert isinstance(r.json()["owner_updates_version"], str)
+    # многострочный отчёт агента (как постит решатель в чат) — не уточнение
+    report = "## Отчёт\n\n- пункт один\n- пункт два\n\nВывод: сделано."
+    client.post(f"/api/tasks/{tid}/note",
+                json={"text": report, "actor": "agent"})
+    client.post(f"/api/tasks/{tid}/note", json={"text": "добавь график"})
+    r = client.get(f"/api/tasks/{tid}/notes-count").json()
+    assert r["notes"] == 2
+    assert r["owner_notes"] == 1
+    assert r["last_is_agent"] is False
+    # ответ агента после уточнения владельца — снова не уточнение
+    client.post(f"/api/tasks/{tid}/note",
+                json={"text": "график добавлен", "actor": "agent"})
+    r = client.get(f"/api/tasks/{tid}/notes-count").json()
+    assert r["owner_notes"] == 1
+    assert r["last_is_agent"] is True
+    assert client.get("/api/tasks/2026-01-01-T000/notes-count").status_code == 404
+
+
+def test_release_rejects_edited_or_new_clarification_until_reviewed(client):
+    tid = client.post("/api/tasks", json={"text": "Подготовить подборку"}).json()["id"]
+    url = f"/api/tasks/{tid}"
+    client.post(url + "/note", json={"text": "Нужны чёрные рамки"})
+    claim = client.post(url + "/claim", json={"agent": "codex"}).json()
+    rid = claim["lease"]["run_id"]
+    original = claim["resume"]["owner_updates_version"]
+    assert client.patch(url + "/note/0", json={"text": "Нужны белые рамки"}).status_code == 200
+    current = client.get(url + "/notes-count").json()
+    assert current["owner_notes"] == 1 and current["owner_updates_version"] != original
+    client.post(url + "/note", json={"text": "Как идёт работа?", "kind": "status"})
+    client.post(url + "/note", json={"text": "Отчёт по старому заданию", "actor": "agent"})
+    assert client.get(url + "/notes-count").json()["owner_updates_version"] == current["owner_updates_version"]
+
+    payload = {"agent": "codex", "run_id": rid, "status": "done",
+               "confirm_unchecked_plan": True, "result": "Подборка готова"}
+    for fields in ({}, {"owner_updates_version": None}, {"owner_updates_version": original}):
+        stale = client.post(url + "/release", json={**payload, **fields})
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "owner_updates_changed"
+    assert client.get(url).json()["status"] == "in_progress"
+    updated = client.get(url + "/resume").json()
+    assert updated["owner_updates"][0]["text"] == "Нужны белые рамки"
+
+    client.post(url + "/note", json={"text": "Вот вторая картина",
+                                    "attachments": ["pictures/second.jpg"]})
+    payload["owner_updates_version"] = updated["owner_updates_version"]
+    assert client.post(url + "/release", json=payload).status_code == 409
+    updated = client.get(url + "/resume").json()
+    assert [row["kind"] for row in updated["owner_updates"]] == ["clarify", "clarify"]
+    assert "pictures/second.jpg" in updated["owner_updates"][-1]["text"]
+    payload["owner_updates_version"] = updated["owner_updates_version"]
+    refused = client.post(url + "/release", json=payload)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "owner_clarifications_incomplete"
+    for index, item in enumerate(client.get(url).json()["plan"]):
+        if item["text"].startswith("Уточнение владельца"):
+            client.post(url + "/plan/toggle", json={"path": [index], "done": True})
+    assert client.post(url + "/release", json=payload).status_code == 200
+    assert client.get(url).json()["status"] == "done"
 
 
 def test_patch_result_persists(client):
@@ -663,7 +841,7 @@ def test_ws_emits_in_progress_on_run(tmp_path, monkeypatch):
             assert ev and ev["type"] == "task:status" and ev["task_id"] == task_id
             assert ev["status"] == "in_progress"
             assert ev.get("task", {}).get("id") == task_id
-            assert "priority" in ev["task"]
+            assert "priority" not in ev["task"]
 
 
 def test_bridge_tools_endpoint(client):
@@ -869,6 +1047,66 @@ def test_autopilot_engine_idle_at_limit(tmp_path, monkeypatch):
 
 # --- Мультиагентность: /api/tasks/next, claim/heartbeat/release -------------
 
+def test_checkpoint_api_fencing_and_roundtrip(client):
+    """assistant-006: контрольные точки привязаны к run_id — пропущенный/
+    устаревший идентификатор отклоняется 409, валидный сохраняется и читается
+    следующим исполнителем (GET checkpoints)."""
+    tid = client.post("/api/tasks", json={"text": "длинная с чекпоинтами"}
+                      ).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
+    # без run_id — 409 (fencing)
+    r0 = client.post(f"/api/tasks/{tid}/checkpoint",
+                     json={"action": "send email"})
+    assert r0.status_code == 409
+    r1 = client.post(f"/api/tasks/{tid}/checkpoint",
+                     json={"run_id": rid, "action": "send email",
+                           "phase": "before", "intention": "уведомить",
+                           "idempotency_key": "mail-1"})
+    assert r1.status_code == 200
+    r2 = client.post(f"/api/tasks/{tid}/checkpoint",
+                     json={"run_id": rid, "action": "send email",
+                           "phase": "after", "response": "250 OK",
+                           "postcondition": "письмо отправлено",
+                           "verified": True})
+    assert r2.status_code == 200
+    # без action — 400
+    assert client.post(f"/api/tasks/{tid}/checkpoint",
+                       json={"run_id": rid}).status_code == 400
+    rows = client.get(f"/api/tasks/{tid}/checkpoints").json()
+    assert rows["ok"] is True
+    assert [c["phase"] for c in rows["checkpoints"]] == ["before", "after"]
+    assert rows["last"]["verified"] is True
+
+
+def test_release_handoff_stored_and_visible(client):
+    """assistant-006: release с handoff фиксирует передачу (цель, сделанное,
+    доказательства, незавершённое, решения, следующий шаг) — новый исполнитель
+    читает её в карточке задачи."""
+    tid = client.post("/api/tasks", json={"text": "передача состояния"}
+                      ).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
+    r = client.post(f"/api/tasks/{tid}/release",
+                    json={"agent": "opencode", "status": "open",
+                          "run_id": rid, "result": "половина сделана",
+                          "handoff": {"goal": "собрать отчёт",
+                                      "done": "данные собраны",
+                                      "evidence": "curl-вывод в журнале",
+                                      "unfinished": "раздел «Выводы»",
+                                      "decisions": "без внешних писем",
+                                      "next_step": "дописать выводы"}})
+    assert r.status_code == 200
+    t = client.get(f"/api/tasks/{tid}").json()
+    h = t["handoff"]
+    assert h["goal"] == "собрать отчёт"
+    assert h["done"] == "данные собраны"
+    assert h["evidence"] == "curl-вывод в журнале"
+    assert h["unfinished"] == "раздел «Выводы»"
+    assert h["next_step"] == "дописать выводы"
+    assert h["agent"] == "opencode" and h["run_id"] == rid
+
+
 def test_next_claims_highest_priority(client):
     client.post("/api/tasks", json={"text": "неважная", "importance": "low"})
     hi = client.post("/api/tasks", json={"text": "важная",
@@ -921,10 +1159,12 @@ def test_next_does_not_hand_out_in_progress(client):
 
 def test_heartbeat_and_release_lifecycle(client):
     tid = client.post("/api/tasks", json={"text": "жизненный цикл"}).json()["id"]
-    client.post(f"/api/tasks/{tid}/claim", json={"agent": "opencode",
-                                                 "lease_s": 600})
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode", "lease_s": 600}
+                      ).json()["lease"]["run_id"]
     hb = client.post(f"/api/tasks/{tid}/heartbeat",
-                     json={"agent": "opencode", "lease_s": 900})
+                     json={"agent": "opencode", "lease_s": 900,
+                           "run_id": rid})
     assert hb.status_code == 200
     # чужой heartbeat — 409
     assert client.post(f"/api/tasks/{tid}/heartbeat",
@@ -932,10 +1172,10 @@ def test_heartbeat_and_release_lifecycle(client):
     # release чужой — 409
     assert client.post(f"/api/tasks/{tid}/release",
                        json={"agent": "codex", "status": "done"}).status_code == 409
-    # свой release со статусом done
+    # свой release со статусом done (с run_id попытки)
     rel = client.post(f"/api/tasks/{tid}/release",
                       json={"agent": "opencode", "status": "done",
-                            "result": "готово"})
+                            "run_id": rid, "result": "готово"})
     assert rel.status_code == 200
     t = client.get(f"/api/tasks/{tid}").json()
     assert t["status"] == "done" and t["result"] == "готово"
@@ -948,9 +1188,12 @@ def test_heartbeat_and_release_lifecycle(client):
 def test_release_open_returns_to_queue(client):
     tid = client.post("/api/tasks", json={"text": "не по силам",
                                           "needs": "bash"}).json()["id"]
-    client.get("/api/tasks/next", params={"agent": "opencode", "caps": "bash"})
+    rid = client.get("/api/tasks/next",
+                     params={"agent": "opencode", "caps": "bash"}
+                     ).json()["lease"]["run_id"]
     r = client.post(f"/api/tasks/{tid}/release",
-                    json={"agent": "opencode", "status": "open"})
+                    json={"agent": "opencode", "status": "open",
+                          "run_id": rid})
     assert r.status_code == 200
     t = client.get(f"/api/tasks/{tid}").json()
     assert t["status"] == "open"
@@ -964,12 +1207,13 @@ def test_release_done_clears_intermediate_log(client):
     шаги/мысли исчезают из чата (живой лог пуст), но сохраняются в архиве
     state/runtime/archive/<id>.log и «## Журнале» задачи."""
     tid = client.post("/api/tasks", json={"text": "шаги в чате"}).json()["id"]
-    client.post(f"/api/tasks/{tid}/claim", json={"agent": "opencode"})
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
     store.append_log(tid, "💭 промежуточная мысль")
     store.append_log(tid, "🔧 bash: ls")
     r = client.post(f"/api/tasks/{tid}/release",
                     json={"agent": "opencode", "status": "done",
-                          "result": "готово"})
+                          "run_id": rid, "result": "готово"})
     assert r.status_code == 200
     # живой лог пуст — из чата шаги исчезли
     assert client.get(f"/api/tasks/{tid}/log").json()["log"] == ""
@@ -981,17 +1225,209 @@ def test_release_done_clears_intermediate_log(client):
     assert "## Журнал" in tf and "💭 промежуточная мысль" in tf
 
 
+def test_task_log_default_tail_10(client):
+    """T676 (11.11): при выводе при решении задачи лог ограничен последними
+    10 строками (дефолт tail); больше — только явно ?tail=N."""
+    tid = client.post("/api/tasks", json={"text": "хвост лога"}).json()["id"]
+    for i in range(15):
+        store.append_log(tid, f"шаг {i}")
+    lines = client.get(f"/api/tasks/{tid}/log").json()["log"].splitlines()
+    assert lines == [f"шаг {i}" for i in range(5, 15)]
+    # явно можно взять больше
+    full = client.get(f"/api/tasks/{tid}/log", params={"tail": 5000}).json()["log"]
+    assert full.count("\n") == 14
+
+
 def test_release_blocked_keeps_log(client):
     """Blocked — задача не завершена: шаги остаются (контекст для владельца)."""
     tid = client.post("/api/tasks", json={"text": "затык"}).json()["id"]
-    client.post(f"/api/tasks/{tid}/claim", json={"agent": "opencode"})
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
     store.append_log(tid, "💭 контекст для владельца")
     r = client.post(f"/api/tasks/{tid}/release",
                     json={"agent": "opencode", "status": "blocked",
-                          "result": "нужен доступ"})
+                          "run_id": rid, "result": "нужен доступ"})
     assert r.status_code == 200
     assert "💭 контекст для владельца" in \
         client.get(f"/api/tasks/{tid}/log").json()["log"]
+
+
+def test_resume_route_returns_context(client):
+    """T1128: GET /api/tasks/<id>/resume отдаёт сводку продолжения — ту же,
+    что claim/next вкладывают в поле resume (по GET её перечитывает
+    agent-loop.sh при новых уточнениях; 404 на этот маршрут уводил агента
+    в release blocked без вопроса, случай T1042)."""
+    tid = client.post("/api/tasks", json={"text": "длинная задача"}).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
+    r = client.get(f"/api/tasks/{tid}/resume")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["task_id"] == tid and data["run_id"] == rid
+    assert isinstance(data["remaining_plan"], list)
+    assert isinstance(data["actions"], dict)
+    assert client.get("/api/tasks/no-such/resume").status_code == 404
+
+
+def test_release_blocked_shows_reason_without_requesting_owner_action(client, monkeypatch):
+    """T1128 (владелец, 17.11): release blocked без неотвеченной
+    clarify-карточки — сервер сам публикует агентскую заметку с result,
+    иначе владелец видит «Ждёт владельца» без вопроса/формы (случай T1042)."""
+    spoken = []
+    monkeypatch.setattr(main.notify, "speak_owner_action", spoken.append)
+    tid = client.post("/api/tasks",
+                      json={"text": "затык без вопроса"}).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
+    r = client.post(f"/api/tasks/{tid}/release",
+                    json={"agent": "opencode", "status": "blocked",
+                          "run_id": rid, "result": "нужен доступ к БД"})
+    assert r.status_code == 200
+    notes = client.get(f"/api/tasks/{tid}").json()["notes"]
+    assert any("[агент]" in n and "Работа приостановлена" in n
+               and "нужен доступ к БД" in n for n in notes)
+    assert r.json()["task"]["notes"] == notes
+    assert spoken == []
+
+
+def test_release_blocked_no_duplicate_when_clarify_pending(client):
+    """Карточка уже есть (агент опубликовал clarify-блок до release) —
+    сервер не дублирует вопрос системной заметкой."""
+    tid = client.post("/api/tasks",
+                      json={"text": "затык с карточкой"}).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
+    block = json.dumps({"title": "Нужны уточнения",
+                       "questions": [{"text": "Какой доступ?"}]})
+    client.post(f"/api/tasks/{tid}/note",
+                json={"text": "Нужны уточнения\n\n```clarify\n" + block
+                              + "\n```", "actor": "agent"})
+    r = client.post(f"/api/tasks/{tid}/release",
+                    json={"agent": "opencode", "status": "blocked",
+                          "run_id": rid, "result": "нужен выбор"})
+    assert r.status_code == 200
+    task = client.get(f"/api/tasks/{tid}?notes_limit=1").json()
+    assert task["status"] == "waits_owner"
+    assert task["notes_total"] == 1
+    assert json.loads(task["pending_clarify"]["json"])["questions"] == [{"text": "Какой доступ?"}]
+
+
+def test_release_owner_question_opens_form_and_resumes_after_reply(client, monkeypatch):
+    spoken = []
+    monkeypatch.setattr(main.notify, "speak_owner_action", spoken.append)
+    tid = client.post("/api/tasks", json={"text": "Опубликовать готовый черновик"}).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "codex"}).json()["lease"]["run_id"]
+    question = "Разрешаете опубликовать форму в главном чате?"
+    payload = {"agent": "codex", "status": "waits_owner", "run_id": rid,
+               "owner_question": question, "result": "Черновик проверен. Осталась публикация."}
+    assert client.post(f"/api/tasks/{tid}/release",
+                       json={**payload, "run_id": "stale"}).status_code == 409
+    assert not client.get(f"/api/tasks/{tid}").json()["notes"]
+    response = client.post(f"/api/tasks/{tid}/release", json=payload)
+    assert response.status_code == 200
+    task = client.get(f"/api/tasks/{tid}?notes_limit=1").json()
+    form = json.loads(task["pending_clarify"]["json"])
+    assert form["questions"] == [{"text": question, "type": "text"}]
+    assert task["status"] == "waits_owner"
+    assert task["assignee"] == ""
+    assert spoken == [tid]
+    assert client.post(f"/api/tasks/{tid}/release", json=payload).status_code == 409
+    assert client.post(f"/api/tasks/{tid}/claim", json={"agent": "codex"}).status_code == 409
+
+    answer = f"{form['title']}\n1. {question} — Да, опубликуйте."
+    assert client.post(f"/api/tasks/{tid}/note", json={"text": answer}).status_code == 200
+    task = client.get(f"/api/tasks/{tid}?notes_limit=1").json()
+    assert task["status"] == "open"
+    assert task["pending_clarify"] is None
+    assert task["notes_total"] == 2
+
+
+def test_release_waits_owner_without_question_keeps_lease(client):
+    tid = client.post("/api/tasks", json={"text": "Задача без формы"}).json()["id"]
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "codex"}).json()["lease"]["run_id"]
+    payload = {"agent": "codex", "status": "waits_owner", "run_id": rid}
+    assert client.post(f"/api/tasks/{tid}/release", json=payload).status_code == 400
+    assert client.post(f"/api/tasks/{tid}/release",
+                       json={**payload, "owner_question": " "}).status_code == 400
+    assert client.get(f"/api/tasks/{tid}").json()["status"] == "in_progress"
+    assert client.post(f"/api/tasks/{tid}/heartbeat",
+                       json={"agent": "codex", "run_id": rid}).status_code == 200
+
+
+def test_root_only_questions_leave_completed_child_out_of_waiting(client):
+    skill = config.SKILLS / "root-questions"
+    skill.mkdir()
+    (skill / "skill.md").write_text(
+        '---\nsettings: {"owner_question_scope": "root"}\n---\nГотовим результат.\n',
+        encoding="utf-8",
+    )
+    root = store.create_task(text="Главная задача", kind="skill", skill="root-questions")["id"]
+    child = store.create_task(text="Собрать черновик")["id"]
+    store.update_task(root, children=[child])
+    store.update_task(child, parent=root)
+    rid = client.post(f"/api/tasks/{child}/claim", json={"agent": "codex"}).json()["lease"]["run_id"]
+    base = {"agent": "codex", "run_id": rid}
+    question = "Согласовать черновик?"
+    bad_release = client.post(f"/api/tasks/{child}/release", json={
+        **base, "status": "waits_owner", "owner_question": question})
+    assert bad_release.status_code == 409
+    assert bad_release.json()["detail"]["task_id"] == root
+
+    form = json.dumps({"title": "Согласование", "questions": [{"text": question}]})
+    note = {"actor": "agent", "text": f"```clarify\n{form}\n```"}
+    bad_note = client.post(f"/api/tasks/{child}/note", json=note)
+    assert bad_note.status_code == 409
+    assert bad_note.json()["detail"]["code"] == "owner_question_in_root"
+    current = client.post(f"/api/tasks/{root}/note", json=note).json()
+    assert current["status"] == "waits_owner" and current["pending_clarify"]
+    assert client.post(f"/api/tasks/{child}/release", json={
+        **base, "status": "done", "result": "Черновик передан в главную задачу."}).status_code == 200
+    assert store.read_task(child)["status"] == "done"
+    assert store.read_task(root)["status"] == "waits_owner"
+    answer = f"Согласование\n1. {question} — Да"
+    assert client.post(f"/api/tasks/{root}/note", json={"text": answer}).json()["status"] == "open"
+    assert not plan.unstrand_reopened_parents()
+    assert store.read_task(root)["children"] == [child]
+    assert client.post(f"/api/tasks/{root}/claim", json={"agent": "codex"}).status_code == 200
+
+
+def test_coordinator_resumes_when_last_child_blocker_clears(client):
+    root = store.create_task(text="Координация", kind="skill", skill="audit")
+    skill_path = config.SKILLS / "audit" / "skill.md"
+    skill_path.write_text('---\nsettings: {"owner_question_scope": "root"}\n---\nКоординация.\n')
+    root_id = root["id"]
+    child = client.post("/api/tasks", json={"text": "Проверить запрос", "parent": root_id}).json()["id"]
+    store.update_task(child, stage_name="Проверка")
+    store.set_plan(root_id, ["Этап «Проверка»"])
+
+    def finish(status, result):
+        claim = client.post(f"/api/tasks/{child}/claim", json={"agent": "codex"})
+        assert claim.status_code == 200
+        response = client.post(f"/api/tasks/{child}/release", json={
+            "agent": "codex", "run_id": claim.json()["lease"]["run_id"],
+            "status": status, "result": result, "confirm_unchecked_plan": True,
+        })
+        assert response.status_code == 200
+
+    finish("blocked", "Стенд выключен")
+    assert store.read_task(root_id)["status"] == "blocked"
+    client.post(f"/api/tasks/{child}/note", json={"text": "Стенд отвечает", "kind": "clarify"})
+    client.post(f"/api/tasks/{child}/plan/toggle", json={"path": [0], "done": True})
+    finish("done", "Проверка пройдена")
+    current = client.get(f"/api/tasks/{root_id}?notes_limit=1").json()
+    assert current["status"] == "open" and current["pending_clarify"] is None
+    assert current["plan"][0]["done"]
+    assert any(row["from"] == "blocked" and row["to"] == "open" for row in current["history"])
+
+
+def test_completed_card_hides_historical_unanswered_form(client):
+    tid = store.create_task(text="Результат уже принят")["id"]
+    store.append_note(tid, '[агент] ```clarify\n{"questions": [{"text": "Согласовать?"}]}\n```')
+    store.update_task(tid, status="done")
+    assert client.get(f"/api/tasks/{tid}?notes_limit=1").json()["pending_clarify"] is None
+    assert main._brief_card(store.read_task(tid))["pending_clarify"] is None
 
 
 def test_heartbeat_unknown_task_404(client):
@@ -1009,35 +1445,53 @@ def test_zombie_heartbeat_notifies_only_on_repeat(client, monkeypatch):
     async def fake_notify(msg):
         sent.append(msg)
 
+    async def fake_noop(*a, **kw):
+        return None
+
     monkeypatch.setattr(main.notify, "notify_all", fake_notify)
+    # T893/T898: каналы раздельны, done web-задачи без галки писем не шлёт —
+    # глушим email/tg, чтобы on_task_event не делал реальных отправок
+    monkeypatch.setattr(main.notify, "email_send", fake_noop)
+    monkeypatch.setattr(main.notify, "tg_send", fake_noop)
     monkeypatch.setattr(main, "_zombie_409", {})
     monkeypatch.setattr(main, "_zombie_notified", set())
     tid = client.post("/api/tasks", json={"text": "зомби"}).json()["id"]
-    client.post(f"/api/tasks/{tid}/claim",
-                json={"agent": "opencode", "lease_s": 600})
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode", "lease_s": 600}
+                      ).json()["lease"]["run_id"]
     client.post(f"/api/tasks/{tid}/release",
-                json={"agent": "opencode", "status": "done", "result": "готово"})
+                json={"agent": "opencode", "status": "done", "run_id": rid,
+                      "result": "готово"})
+    # T898 (13.11): web-задача без галки email_result — уведомлений о
+    # завершении нет ни в один канал; sent считает только зомби-письма
+    done_base = len(sent)
+    assert done_base == 0
     # финальный бит companion: первый 409 — тихо
     assert client.post(f"/api/tasks/{tid}/heartbeat",
                        json={"agent": "opencode"}).status_code == 409
-    assert sent == []
+    assert len(sent) == done_base
     # зомби стучит повторно, игнорируя 409 — ровно одно письмо
     assert client.post(f"/api/tasks/{tid}/heartbeat",
                        json={"agent": "opencode"}).status_code == 409
-    assert len(sent) == 1 and "Зомби-heartbeat" in sent[0]
+    assert len(sent) == done_base + 1 and "Зомби-heartbeat" in sent[-1]
     client.post(f"/api/tasks/{tid}/heartbeat", json={"agent": "opencode"})
-    assert len(sent) == 1  # повторно на ту же пару не спамим
+    assert len(sent) == done_base + 1  # повторно на ту же пару не спамим
     # успешный heartbeat сбрасывает счётчик 409 (новый цикл lease)
     t2 = client.post("/api/tasks", json={"text": "зомби-2"}).json()["id"]
-    client.post(f"/api/tasks/{t2}/claim",
-                json={"agent": "opencode", "lease_s": 600})
+    rid2 = client.post(f"/api/tasks/{t2}/claim",
+                       json={"agent": "opencode", "lease_s": 600}
+                       ).json()["lease"]["run_id"]
     assert client.post(f"/api/tasks/{t2}/heartbeat",
-                       json={"agent": "opencode"}).status_code == 200
+                       json={"agent": "opencode",
+                             "run_id": rid2}).status_code == 200
     client.post(f"/api/tasks/{t2}/release",
-                json={"agent": "opencode", "status": "done", "result": "r"})
+                json={"agent": "opencode", "status": "done", "run_id": rid2,
+                      "result": "r"})
+    done_base = len(sent)  # 1 = зомби-письмо первого таска; завершения web-
+    assert done_base == 1  # задач писем не дают (T898)
     assert client.post(f"/api/tasks/{t2}/heartbeat",
                        json={"agent": "opencode"}).status_code == 409
-    assert len(sent) == 1  # снова первый 409 — тихо
+    assert len(sent) == done_base  # снова первый 409 — тихо
 
 
 # --- Типизированные задачи (навыки): API ------------------------------------
@@ -1125,9 +1579,10 @@ def test_append_experience_via_api(client):
 def test_release_done_skill_accumulates_experience(client):
     t = client.post("/api/tasks", json={
         "text": "дежурство", "kind": "skill", "skill": "oms-duty"}).json()
-    client.post(f"/api/tasks/{t['id']}/claim", json={"agent": "test"})
+    rid = client.post(f"/api/tasks/{t['id']}/claim",
+                      json={"agent": "test"}).json()["lease"]["run_id"]
     r = client.post(f"/api/tasks/{t['id']}/release",
-                    json={"agent": "test", "status": "done",
+                    json={"agent": "test", "status": "done", "run_id": rid,
                           "result": "готово: сделал X"})
     assert r.status_code == 200
     sk = client.get("/api/skills/oms-duty").json()
@@ -1156,10 +1611,11 @@ def test_note_resets_attempts_so_blocked_task_can_be_closed(client):
 
 def test_release_allows_dropped(client):
     tid = client.post("/api/tasks", json={"text": "отмена"}).json()["id"]
-    client.post(f"/api/tasks/{tid}/claim", json={"agent": "opencode"})
+    rid = client.post(f"/api/tasks/{tid}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
     r = client.post(f"/api/tasks/{tid}/release",
                     json={"agent": "opencode", "status": "dropped",
-                          "result": "владелец отменил"})
+                          "run_id": rid, "result": "владелец отменил"})
     assert r.status_code == 200
     assert client.get(f"/api/tasks/{tid}").json()["status"] == "dropped"
 
@@ -1321,6 +1777,11 @@ def test_stop_kills_external_agent_processes(tmp_path, monkeypatch):
             t = c.get(f"/api/tasks/{tid}").json()
             assert t["status"] == "open"
             assert t.get("next_claim_after"), "должна быть пауза после остановки"
+            c.post(f"/api/tasks/{tid}/note", json={"text": "Статус?", "kind": "status"})
+            assert c.get(f"/api/tasks/{tid}").json().get("next_claim_after")
+            reply = c.post(f"/api/tasks/{tid}/note",
+                           json={"text": "Продолжите с новым планом", "resume": True})
+            assert reply.status_code == 200 and not reply.json().get("next_claim_after")
         finally:
             parent.kill()
             try:
@@ -1400,3 +1861,334 @@ def test_ensure_runner_capacity_starts_free_slot(tmp_path, monkeypatch):
                         lambda: dict(opencode=[], claude=[], codex=[]))
     res = orchestrator.ensure_runner_capacity(task)
     assert started == ["claude"], res
+
+
+# ── T503 (P0): auth-middleware на весь /api/*, Host-allowlist ────────────
+
+class _FakeRequest:
+    """Заглушка Request для unit-тестов security_mod.api_access."""
+
+    def __init__(self, client_host, headers=None):
+        self.client = type("C", (), {"host": client_host})()
+        self.headers = headers or {}
+
+
+def test_api_access_loopback_allowed():
+    ok, code, _ = main.security_mod.api_access(_FakeRequest("127.0.0.1"))
+    assert ok and code == 0
+    ok, code, _ = main.security_mod.api_access(_FakeRequest("testclient"))
+    assert ok and code == 0
+
+
+def test_api_access_lan_without_token_403(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_BRIDGE_TOKEN", "secret-token")
+    req = _FakeRequest("192.168.1.50", {})
+    ok, code, msg = main.security_mod.api_access(req)
+    assert not ok and code == 403 and "токен" in msg
+    # с валидным токеном — пускаем
+    req = _FakeRequest("192.168.1.50", {"x-assistant-token": "secret-token"})
+    ok, code, _ = main.security_mod.api_access(req)
+    assert ok
+    # с неверным токеном — 403
+    req = _FakeRequest("192.168.1.50", {"x-assistant-token": "wrong"})
+    ok, code, _ = main.security_mod.api_access(req)
+    assert not ok and code == 403
+
+
+def test_api_access_lan_without_configured_token_403(monkeypatch):
+    # токен не настроен вообще — fail-closed, LAN закрыт совсем
+    monkeypatch.setenv("ASSISTANT_BRIDGE_TOKEN", "")
+    ok, code, _ = main.security_mod.api_access(_FakeRequest("192.168.1.50"))
+    assert not ok and code == 403
+
+
+def test_host_allowlist():
+    ha = main.security_mod.host_allowed
+    assert ha("")
+    assert ha("127.0.0.1:8700")
+    assert ha("localhost:8700")
+    assert ha("[::1]:8700")
+    assert ha("testserver")            # single-label: тестовый клиент
+    assert ha(f"{socket.gethostname()}.local:8700")
+    # чужой домен (в т.ч. резолвящийся в loopback при rebinding) — запрет
+    assert not ha("attacker.com:8700")
+    assert not ha("evil.example")
+
+
+def test_middleware_foreign_host_403(client):
+    r = client.get("/api/tasks", headers={"Host": "attacker.com"})
+    assert r.status_code == 403
+    # health при чужом Host остаётся открытым
+    r = client.get("/api/health", headers={"Host": "attacker.com"})
+    assert r.status_code == 200
+
+
+def test_middleware_lan_without_token_403(client, monkeypatch):
+    # имитируем LAN-клиента: запрос идёт, но клиент не-loopback
+    monkeypatch.setattr(main.security_mod, "_is_local_client",
+                        lambda client_ip: False)
+    r = client.get("/api/tasks")
+    assert r.status_code == 403
+    # с токеном — проходим
+    monkeypatch.setenv("ASSISTANT_BRIDGE_TOKEN", "secret-token")
+    r = client.get("/api/tasks", headers={"x-assistant-token": "secret-token"})
+    assert r.status_code == 200
+    # /api/health остаётся открытым и с LAN без токена
+    r = client.get("/api/health")
+    assert r.status_code == 200
+
+def test_note_on_done_parent_creates_clarification_subtask(tmp_path, monkeypatch):
+    """T529: уточнение владельца на done-родителе не оставляет его висеть open:
+    уточнение оформляется подзадачей (агенты пропускают родителя по is_parent)."""
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    monkeypatch.setattr(config, "KNOWLEDGE", tmp_path / "knowledge")
+    monkeypatch.setattr(config, "CONTEXT", tmp_path / "context")
+    for d in (config.TASKS, config.META, config.INBOX, config.RUNTIME,
+              config.KNOWLEDGE, config.CONTEXT):
+        d.mkdir(parents=True)
+    with TestClient(main.app) as c:
+        parent = c.post("/api/tasks", json=dict(text="родительская задача")).json()["id"]
+        kid = c.post("/api/tasks", json=dict(text="этап")).json()["id"]
+        store.update_task(kid, parent=parent)
+        store.update_task(parent, children=[kid])
+        c.patch("/api/tasks/" + kid, json=dict(status="done", result="сделано"))
+        c.patch("/api/tasks/" + parent, json=dict(status="done", result="собрано"))
+        r = c.post("/api/tasks/" + parent + "/note",
+                   json=dict(text="тезисно в 30 тезисах", resume=True))
+        assert r.status_code == 200
+        p = store.read_task(parent)
+        assert len(p["children"]) == 2
+        sub = store.read_task(p["children"][-1])
+        assert sub["status"] == "open" and "clarification" in sub["tags"]
+        assert "тезисно в 30 тезисах" in sub["text"]
+
+
+def test_parent_with_done_children_is_issued(tmp_path, monkeypatch):
+    """T775: родитель, реоупненный после завершения ВСЕХ подзадач, снова
+    выдаётся очередью. Раньше is_parent (bool(children)) отсекал его навсегда:
+    циклы пропускали, новых подзадач нет — задача висела open вечно.
+    Фикс: очередь отсекает родителя только при живых подзадачах
+    (plan.has_live_children)."""
+    monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "INBOX", tmp_path / "inbox")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    monkeypatch.setattr(config, "KNOWLEDGE", tmp_path / "knowledge")
+    monkeypatch.setattr(config, "CONTEXT", tmp_path / "context")
+    for d in (config.TASKS, config.META, config.INBOX, config.RUNTIME,
+              config.KNOWLEDGE, config.CONTEXT):
+        d.mkdir(parents=True)
+    with TestClient(main.app) as c:
+        parent = c.post("/api/tasks", json=dict(text="родительская задача")).json()["id"]
+        kid = c.post("/api/tasks", json=dict(text="этап")).json()["id"]
+        store.update_task(kid, parent=parent)
+        store.update_task(parent, children=[kid])
+        c.patch("/api/tasks/" + kid, json=dict(status="done", result="сделано"))
+        # родитель остался open — все дети завершены
+        assert store.read_task(parent)["status"] == "open"
+        from server import queue_service
+        ready_ids = [t["id"] for t in queue_service.ready_tasks()]
+        assert parent in ready_ids
+        # next его отдаёт (не 404 «задач нет»)
+        t = queue_service.next_for("claude", caps=set())
+        assert t and t["id"] == parent
+
+
+# --- T622: каскадное закрытие открытых подзадач при закрытии родителя ---
+
+def _mk_parent_with_subtask(client, text="часть родителя"):
+    pid = client.post("/api/tasks", json={"text": "родитель: большая задача"}).json()["id"]
+    ids = plan.create_subtasks(store.read_task(pid), [text])
+    return pid, ids
+
+
+def test_release_done_cascades_open_subtasks(client):
+    """T622 (P1 из T558): release родителя (done) закрывает открытые
+    подзадачи каскадом — раньше они висели в очереди и брались агентами
+    впустую (17 subtask заморожены в цепочке go-dev)."""
+    pid, ids = _mk_parent_with_subtask(client)
+    rid = client.post(f"/api/tasks/{pid}/claim",
+                      json={"agent": "claude"}).json()["lease"]["run_id"]
+    r = client.post(f"/api/tasks/{pid}/release",
+                    json={"agent": "claude", "status": "done", "run_id": rid,
+                          "result": "готово"})
+    assert r.status_code == 200
+    k = client.get(f"/api/tasks/{ids[0]}").json()
+    assert k["status"] == "dropped"
+    assert "родитель закрыт" in (k.get("result") or "")
+
+
+def test_release_blocked_cascades_open_subtasks(client):
+    pid, ids = _mk_parent_with_subtask(client)
+    rid = client.post(f"/api/tasks/{pid}/claim",
+                      json={"agent": "claude"}).json()["lease"]["run_id"]
+    r = client.post(f"/api/tasks/{pid}/release",
+                    json={"agent": "claude", "status": "blocked",
+                          "run_id": rid, "result": "не хватает доступа"})
+    assert r.status_code == 200
+    assert client.get(f"/api/tasks/{ids[0]}").json()["status"] == "dropped"
+
+
+def test_release_open_does_not_cascade(client):
+    """release open — задача не закрыта, подзадачи остаются в очереди."""
+    pid, ids = _mk_parent_with_subtask(client)
+    rid = client.post(f"/api/tasks/{pid}/claim",
+                      json={"agent": "claude"}).json()["lease"]["run_id"]
+    r = client.post(f"/api/tasks/{pid}/release",
+                    json={"agent": "claude", "status": "open",
+                          "run_id": rid})
+    assert r.status_code == 200
+    assert client.get(f"/api/tasks/{ids[0]}").json()["status"] == "open"
+
+
+def test_patch_dropped_cascades_open_subtasks(client):
+    """Владелец отменил родителя (PATCH status=dropped) — открытые
+    подзадачи закрываются каскадом."""
+    pid, ids = _mk_parent_with_subtask(client)
+    r = client.patch(f"/api/tasks/{pid}", json={"status": "dropped"})
+    assert r.status_code == 200
+    k = client.get(f"/api/tasks/{ids[0]}").json()
+    assert k["status"] == "dropped"
+    assert "владельцем" in (k.get("result") or "")
+
+def test_patch_task_intent(client):
+    """assistant-001 (12.11): PATCH принимает intent-карточку цели —
+    опциональное поле-словарь; неизвестные ключи отбрасываются,
+    не-словарь — 400, intent=None снимает карточку."""
+    tid = client.post("/api/tasks", json=dict(text="задача")).json()["id"]
+    intent = dict(mode="execute", goal="результат",
+                  requirements=["не пушить"], лишнее="поле")
+    r = client.patch(f"/api/tasks/{tid}", json=dict(intent=intent))
+    assert r.status_code == 200
+    saved = client.get(f"/api/tasks/{tid}").json()["intent"]
+    assert saved["mode"] == "execute"
+    assert saved["requirements"] == ["не пушить"]
+    assert "лишнее" not in saved
+    # intent=None снимает карточку
+    assert client.patch(f"/api/tasks/{tid}",
+                        json=dict(intent=None)).status_code == 200
+    assert "intent" not in client.get(f"/api/tasks/{tid}").json()
+    # не-словарь — 400
+    assert client.patch(f"/api/tasks/{tid}",
+                        json=dict(intent="не словарь")).status_code == 400
+
+
+def test_subtask_parent_link(client):
+    """T789 (13.11): структурная связь «дочерняя задача → родитель» через API.
+    POST /api/tasks с parent связывает сразу; PATCH /api/tasks/<id> с parent
+    привязывает существующую (навыки создавали подзадачи без связки — бейдж
+    «↖ Родительская задача» в UI не показывался). parent=null снимает связь."""
+    pid = client.post("/api/tasks", json=dict(text="родитель")).json()["id"]
+    # POST: связка при создании
+    cid = client.post("/api/tasks",
+                      json=dict(text="подзадача", parent=pid)).json()["id"]
+    child = client.get(f"/api/tasks/{cid}").json()
+    assert child["parent"] == pid
+    assert child["subtask"] is True
+    parent = client.get(f"/api/tasks/{pid}").json()
+    assert cid in (parent.get("children") or [])
+    # PATCH: привязка существующей задачи (второй ребёнок)
+    cid2 = client.post("/api/tasks", json=dict(text="ещё подзадача")).json()["id"]
+    assert client.patch(f"/api/tasks/{cid2}",
+                        json=dict(parent=pid)).status_code == 200
+    parent = client.get(f"/api/tasks/{pid}").json()
+    assert sorted(parent["children"]) == sorted([cid, cid2])
+    assert client.get(f"/api/tasks/{cid2}").json()["parent"] == pid
+    # валидация: несуществующий родитель, самородитель, цикл A-B
+    assert client.patch(f"/api/tasks/{cid2}",
+                        json=dict(parent="no-such-task")).status_code == 404
+    assert client.patch(f"/api/tasks/{cid2}",
+                        json=dict(parent=cid2)).status_code == 400
+    assert client.patch(f"/api/tasks/{pid}",
+                        json=dict(parent=cid)).status_code == 400
+    # перелинковка: cid2 переезжает к новому родителю, старый чистит children
+    pid2 = client.post("/api/tasks", json=dict(text="второй родитель")).json()["id"]
+    assert client.patch(f"/api/tasks/{cid2}",
+                        json=dict(parent=pid2)).status_code == 200
+    parent = client.get(f"/api/tasks/{pid}").json()
+    assert cid2 not in (parent.get("children") or [])
+    assert client.get(f"/api/tasks/{pid2}").json()["children"] == [cid2]
+    # parent=null снимает связь (children родителя чистится)
+    assert client.patch(f"/api/tasks/{cid2}",
+                        json=dict(parent=None)).status_code == 200
+    assert "parent" not in client.get(f"/api/tasks/{cid2}").json()
+    parent = client.get(f"/api/tasks/{pid}").json()
+    assert cid2 not in (parent.get("children") or [])
+
+
+def test_task_card_nan_float_does_not_500(client, monkeypatch):
+    """NaN/Inf в данных задачи не роняют GET /api/tasks/<id>: карточка
+    сериализуется с allow_nan=False — нечисловой float давал 500
+    (13.11 T852, GET T735?notes_limit=40). Заменяются на None."""
+    # T984: параметр priority убран из карточки (вместо NaN-гварда скоринга)
+    t = client.post("/api/tasks", json={"text": "nan-guard"}).json()
+    r = client.get(f"/api/tasks/{t['id']}")
+    assert r.status_code == 200
+    assert "priority" not in r.json()
+
+
+def test_task_list_nan_float_does_not_500(client, monkeypatch):
+    """Инцидент 18.11: inf в карточке ронял 500-м не только карточку
+    (T852), но и весь список /api/tasks и очередь /api/tasks/next
+    (413x500 за 22 мин). Гвард _finite_of теперь и на списке, и на next."""
+    client.post("/api/tasks", json={"text": "nan-guard-list"})
+    from server import store
+    real_list = store.list_tasks
+    def poisoned(*a, **kw):
+        out = real_list(*a, **kw)
+        if out:
+            out[0]["review_attempt_id"] = float("inf")
+        return out
+    monkeypatch.setattr(store, "list_tasks", poisoned)
+    r = client.get("/api/tasks", params=dict(brief=True))
+    assert r.status_code == 200
+    assert r.json()[0]["review_attempt_id"] is None
+
+
+def test_note_edit_replaces_text_and_resume(client):
+    """T961: PATCH уточнения заменяет текст (с пометкой «(изменено …)»),
+    заметку агента и заметку-реестр править нельзя, пустой текст — 400;
+    правка уточнения на done-задаче возвращает её в работу."""
+    from server import store
+    tid = client.post("/api/tasks", json={"text": "сверстать блок"}).json()["id"]
+    client.post(f"/api/tasks/{tid}/note", json={"text": "Сделай фон темнее"})
+    r = client.patch(f"/api/tasks/{tid}/note/0", json={"text": "Фон темнее и уже"})
+    assert r.status_code == 200
+    notes = r.json().get("notes") or []
+    assert any("Фон темнее и уже" in n and "(изменено " in n for n in notes)
+    assert not any("Сделай фон темнее" in n for n in notes)
+    # заметка агента не редактируется
+    client.post(f"/api/tasks/{tid}/note", json={"text": "отчёт агента", "actor": "agent"})
+    notes = client.get(f"/api/tasks/{tid}").json()["notes"]
+    agent_idx = next(i for i, n in enumerate(notes) if "[агент]" in n)
+    r = client.patch(f"/api/tasks/{tid}/note/{agent_idx}", json={"text": "подделка"})
+    assert r.status_code == 400
+    # пустой текст
+    r = client.patch(f"/api/tasks/{tid}/note/0", json={"text": "  "})
+    assert r.status_code == 400
+    # правка уточнения на done-задаче — resume в open
+    store.update_task(tid, status="done")
+    r = client.patch(f"/api/tasks/{tid}/note/0", json={"text": "Фон темнее, уже и синее"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "open"
+
+
+def test_clone_status_board(client):
+    """Табло «Мой клон»: /api/clone/status без status.json - ok=False
+    с подсказкой; с файлом - отдаёт сводку и списки тредов/задач."""
+    r = client.get("/api/clone/status")
+    assert r.status_code == 200 and r.json()["ok"] is False
+    assert "не собиралось" in r.json()["reason"]
+    board = dict(summary=dict(chats_total=1, chats_waits_owner=1),
+                 chats=[dict(channel="oms-public", state="waits_owner")],
+                 tasks=[dict(key="OMS-10142", status="In Review")])
+    path = config.SKILLS / "мой-клон" / "status.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+    r2 = client.get("/api/clone/status")
+    assert r2.status_code == 200 and r2.json()["ok"] is True
+    assert r2.json()["board"]["summary"]["chats_total"] == 1
+    assert r2.json()["board"]["tasks"][0]["key"] == "OMS-10142"

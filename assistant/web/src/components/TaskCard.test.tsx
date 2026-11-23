@@ -7,7 +7,6 @@ import type { Task } from "../types";
 const base: Task = {
   id: "2026-11-05-T442",
   status: "open",
-  priority: 0.7,
   tags: [],
   text: "проверка",
 };
@@ -43,5 +42,26 @@ describe("TaskCard (T442: memo)", () => {
     expect((TaskCard as unknown as { $$typeof: symbol }).$$typeof).toBe(
       Symbol.for("react.memo"),
     );
+  });
+});
+
+describe("TaskCard (T906: короткое название)", () => {
+  it("показывает title, если он пришёл от сервера", () => {
+    const { container } = render(
+      <TaskCard
+        task={{ ...base, title: "Короткое название задачи", text: "Полный длинный текст описания" }}
+        selected={false}
+        onSelect={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Короткое название задачи");
+    expect(container.textContent).not.toContain("Полный длинный текст описания");
+  });
+
+  it("fallback на текст задачи, когда title нет (старые задачи)", () => {
+    const { container } = render(
+      <TaskCard task={base} selected={false} onSelect={() => {}} />,
+    );
+    expect(container.textContent).toContain("Проверка");
   });
 });

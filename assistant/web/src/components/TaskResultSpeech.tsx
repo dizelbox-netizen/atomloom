@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { inboxUrl, synthesizeSpeech } from "../api";
+import { inboxUrl, setVoice as saveVoiceSettings, synthesizeSpeech } from "../api";
 import { loadStressDictionary, normalizeRussianSpeech } from "../speechRu";
 
 type SpeechState = "idle" | "preparing" | "speaking" | "paused" | "error" | "unsupported";
@@ -8,18 +8,21 @@ type SpeechState = "idle" | "preparing" | "speaking" | "paused" | "error" | "uns
 // браузерный синтез (Милена) на случай, когда серверный синтез недоступен.
 const VOICE_ID_DM = "ru-RU-DmitryNeural";
 const VOICE_ID_SV = "ru-RU-SvetlanaNeural";
-const VOICE_ID_BROWSER = "browser";
+export const VOICE_ID_BROWSER = "browser";
 const VOICE_LABEL_DM = "Дмитрий · живой голос";
 const VOICE_LABEL_SV = "Светлана · живой голос";
 const VOICE_LABEL_BROWSER = "Браузерный (Милена)";
-const NEURAL_VOICES = [
+// T684: константы экспортируются — селектор нейроголоса диагностики
+// (DiagnosticsPanel) использует тот же список, ключ localStorage и поведение,
+// что и селектор озвучки чата задачи.
+export const NEURAL_VOICES = [
   { id: VOICE_ID_DM, label: VOICE_LABEL_DM },
   { id: VOICE_ID_SV, label: VOICE_LABEL_SV },
   { id: VOICE_ID_BROWSER, label: VOICE_LABEL_BROWSER },
 ];
 
-const VOICE_STORAGE_KEY = "assistant.taskSpeech.neuralVoice";
-const DEFAULT_VOICE = VOICE_ID_DM;
+export const VOICE_STORAGE_KEY = "assistant.taskSpeech.neuralVoice";
+export const DEFAULT_VOICE = VOICE_ID_DM;
 
 /** Убирает знаки ударения (U+0301): браузерный запасной голос читает их буквально. */
 const stripStress = (text: string): string => text.replace(/\u0301/g, "");
@@ -134,6 +137,22 @@ function voiceScore(
     - (/robot|compact|basic/i.test(name) ? 30 : 0);
 }
 
+// T684 (уточнение «выбрал Дмитрия — говорит женский голос»): браузерный
+// запасной голос подбирает РОД выбранного нейроголоса — для мужского
+// (Дмитрий) первым ищем мужской русский голос браузера; на машинах без
+// мужских русских (как у владельца) остаётся лучший русский — женский.
+const MALE_RU_VOICE_RE = /yuri|yuriy|yuri\b|maxim|dmitry|dmitriy|pavel|aleksandr|alexander|artemiy|ivan|filipp/i;
+
+function pickBrowserVoice(preferMale: boolean): SpeechSynthesisVoice | undefined {
+  const ru = rankedVoices(window.speechSynthesis.getVoices())
+    .filter((item) => /^ru(?:[-_]|$)/i.test(item.lang));
+  if (preferMale) {
+    const male = ru.find((item) => MALE_RU_VOICE_RE.test(item.name));
+    if (male) return male;
+  }
+  return ru[0];
+}
+
 /** Кнопки озвучивания итогов, этапов и ленты исполнения задачи.
  *  Рядом с «прослушать» — кнопка «копировать»: кладёт в буфер исходный
  *  markdown-текст блока, при вставке форматирование сохраняется (T472). */
@@ -155,6 +174,8 @@ export default function TaskResultSpeech({
   const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const chunksRef = useRef<string[]>([]);
   const nextChunkRef = useRef(0);
+  // Род выбранного нейроголоса для запасного браузерного голоса (T684).
+  const fallbackMaleRef = useRef(false);
   const streamTokenRef = useRef(0);
   // Защита от «клина» браузерного синтеза (T478): keepalive-таймер и
   // watchdog старта utterance — Chrome после cancel() может молча не начать
@@ -169,12 +190,6 @@ export default function TaskResultSpeech({
     } catch {
       /* без localStorage (приватный режим) — голос по умолчанию */
     }
-  }, []);
-
-  // Словарь ударений (T478): подгружается один раз на страницу, пока не готов —
-  // работают только ручные правила. Живёт в памяти модуля, повторные маунты бесплатны.
-  useEffect(() => {
-    void loadStressDictionary();
   }, []);
 
   const stopAll = useCallback(() => {
@@ -227,9 +242,7 @@ export default function TaskResultSpeech({
     const utterance = new SpeechSynthesisUtterance(chunk);
     utterance.lang = "ru-RU";
     utterance.rate = 0.93;
-    const ruVoice = rankedVoices(synthesis.getVoices()).find(
-      (item) => /^ru(?:[-_]|$)/i.test(item.lang),
-    );
+    const ruVoice = pickBrowserVoice(fallbackMaleRef.current);
     if (ruVoice) utterance.voice = ruVoice;
     utterance.onstart = () => {
       if (utterWatchRef.current !== null) {
@@ -280,7 +293,8 @@ export default function TaskResultSpeech({
     }, 10000);
   }, []);
 
-  const startBrowser = useCallback((speechText: string) => {
+  const startBrowser = useCallback((speechText: string, preferMale = false) => {
+    fallbackMaleRef.current = preferMale;
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       setState("unsupported");
       return;
@@ -326,8 +340,8 @@ export default function TaskResultSpeech({
         // Нейроголос недоступен (сеть, синтезатор или ступор) — не молчим
         // и не начинаем текст заново: дочитываем ТОЛЬКО остаток голосом
         // браузера (без знаков ударения — браузер читает мету буквально).
-        setNote("Живой голос недоступен — дочитываю голосом браузера");
-        startBrowser(stripStress(chunks.slice(i).join(" ")));
+        setNote("Живой голос недоступен (лимит синтеза) — дочитываю голосом браузера");
+        startBrowser(stripStress(chunks.slice(i).join(" ")), selectedVoice !== VOICE_ID_SV);
         return;
       }
       if (token !== streamTokenRef.current) return;
@@ -385,8 +399,8 @@ export default function TaskResultSpeech({
       });
       if (token !== streamTokenRef.current) return;
       if (!played) {
-        setNote("Живой голос недоступен — дочитываю голосом браузера");
-        startBrowser(stripStress(chunks.slice(i).join(" ")));
+        setNote("Живой голос недоступен (лимит синтеза) — дочитываю голосом браузера");
+        startBrowser(stripStress(chunks.slice(i).join(" ")), selectedVoice !== VOICE_ID_SV);
         return;
       }
     }
@@ -398,21 +412,26 @@ export default function TaskResultSpeech({
   const start = useCallback(async () => {
     const selectedVoice = compact ? readSavedVoice() : voice;
     const cleaned = plainSpeechText(text);
+    if (!cleaned.trim()) return;
+    stopAll();
+    const token = streamTokenRef.current;
+    setState("preparing");
+    setNote("Подготавливаю озвучку…");
+    // Словарь 3,8 МБ нужен только озвучке, а не каждому открытию карточки.
+    if (selectedVoice !== VOICE_ID_BROWSER) await loadStressDictionary();
+    if (token !== streamTokenRef.current) return;
     // Нормализация для синтеза (T348): «~1-2 с» → «примерно одну-две секунды»,
     // слэши → «или», ё и ударения. Знаки ударения — только нейроголосу:
     // браузерный запасной голос может прочесть мету буквально.
     const speechText = normalizeRussianSpeech(cleaned, {
       stress: selectedVoice !== VOICE_ID_BROWSER,
     });
-    if (!speechText) return;
+    if (!speechText) { setState("idle"); return; }
     setNote("");
     if (selectedVoice === VOICE_ID_BROWSER) {
       startBrowser(speechText);
       return;
     }
-    stopAll();
-    const token = streamTokenRef.current;
-    setState("preparing");
     setNote("Озвучиваю на лету нейроголосом…");
     await runStream(speechText, selectedVoice, token);
   }, [compact, runStream, startBrowser, stopAll, text, voice]);
@@ -461,11 +480,11 @@ export default function TaskResultSpeech({
   // Компактный режим (блоки): только кнопка со значком, без селектора и
   // подписей — голос берём тот, что выбран в полном селекторе (localStorage).
   const buttonClass = compact
-    ? "px-1.5 py-0.5 rounded-md bg-transparent border border-edge text-[11px] text-muted hover:text-text hover:bg-panel-2"
-    : "px-2 py-1 rounded-md bg-panel-2 border border-edge text-[11px] text-text hover:bg-accent/10 hover:text-accent-2";
+    ? "px-1.5 py-0.5 rounded-md bg-transparent border border-edge text-[0.75rem] text-muted hover:text-text hover:bg-panel-2"
+    : "px-2 py-1 rounded-md bg-panel-2 border border-edge text-[0.75rem] text-text hover:bg-accent/10 hover:text-accent-2";
   const controlClass = compact
-    ? "px-1.5 py-0.5 rounded-md bg-transparent border border-edge text-[10px] text-muted hover:text-text"
-    : "px-2 py-1 rounded-md bg-panel-2 border border-edge text-[11px] text-muted hover:text-text";
+    ? "px-1.5 py-0.5 rounded-md bg-transparent border border-edge text-[0.6875rem] text-muted hover:text-text"
+    : "px-2 py-1 rounded-md bg-panel-2 border border-edge text-[0.75rem] text-muted hover:text-text";
   return (
     <div className="flex items-center gap-1.5 shrink-0">
       <button
@@ -483,13 +502,16 @@ export default function TaskResultSpeech({
         onChange={(event) => {
           const next = event.target.value;
           setVoice(next);
+          // T677: выбранный голос чата — он же голос системного уведомления
+          // «Требуется ручное действие»; серверу шлём только нейроголос.
+          if (next !== VOICE_ID_BROWSER) void saveVoiceSettings({ neural: next }).catch(() => {});
           try {
             window.localStorage.setItem(VOICE_STORAGE_KEY, next);
           } catch {
             /* без localStorage — выбор живёт до перезагрузки */
           }
         }}
-        className="max-w-44 rounded-md border border-edge bg-panel-2 px-1.5 py-1 text-[10px] text-muted"
+        className="max-w-44 rounded-md border border-edge bg-panel-2 px-1.5 py-1 text-[0.6875rem] text-muted"
         aria-label="Выбрать голос для озвучивания"
         title={voiceTitle}
         disabled={busy}
@@ -503,7 +525,7 @@ export default function TaskResultSpeech({
       )}
       {state === "preparing" ? (
         <>
-          <span className="text-[10px] text-muted animate-pulse" role="status" title={note || "Готовлю аудио…"}>
+          <span className="text-[0.6875rem] text-muted animate-pulse" role="status" title={note || "Готовлю аудио…"}>
             ⏳{compact ? "" : ` ${note || "Готовлю аудио…"}`}
           </span>
           {/* T478: подготовка тоже останавливаема — зависший синтез можно
@@ -548,7 +570,7 @@ export default function TaskResultSpeech({
         </button>
       )}
       {(state === "error" || state === "unsupported") && (
-        <span className="text-[10px] text-muted" role="status" title={
+        <span className="text-[0.6875rem] text-muted" role="status" title={
           state === "unsupported"
             ? "Озвучивание не поддерживается браузером"
             : "Не удалось озвучить"}>
@@ -556,7 +578,7 @@ export default function TaskResultSpeech({
         </span>
       )}
       {note && state !== "preparing" && !compact && (
-        <span className="text-[10px] text-muted" role="status">
+        <span className="text-[0.6875rem] text-muted" role="status">
           {note}
         </span>
       )}

@@ -23,6 +23,15 @@ type Result struct {
 	Score  float64 // сила в [-1,1], >0 — «бычья», <0 — «медвежья»
 	Fired  bool    // стратегия подала ненулевой сигнал (Buy или Sell)
 	Detail string  // человекочитаемые расчёты (уровни, RVOL, паттерн) для лога/UI
+	// Set only by the checked external-source boundary, never parsed from Detail.
+	providerIssue string
+	// Immutable, opt-in research receipt. Never interpreted as a trading signal
+	// or exported through Result's JSON/UI fields.
+	providerObservation         string
+	aiRecommendationObservation string
+	aiRecommendationModel       string
+	forecastObservation         string
+	forecastParameters          string
 	// TP/SL — целевая цена выхода (тейк-профит) и ориентир защитного стоп-лосса в
 	// денежных единицах, если стратегия задаёт их явно (например, «канал»: тейк у
 	// верхней границы, стоп у нижней). 0 — стратегия своих уровней не задаёт,
@@ -56,15 +65,17 @@ type SetConfig struct {
 
 // Set — набор стратегий в фиксированном порядке (первая — «композит»).
 type Set struct {
-	mu        sync.RWMutex // защита mutable-состояния «пробоя-ретеста» при web+trade
-	list      []NamedStrategy
-	enabled   map[string]bool            // nil — все включены
-	composite *Composite                 // ссылка на композит для Components/ComponentsMap
-	breakout  *breakout                  // ссылка на «пробой-ретест» для выключения вне окна сессии (nil, если не включён)
-	ai        func(ticker string) Result // 12-я стратегия «ИИ-модуль»: сигнал по тикеру из внешнего модуля (nil — нет)
-	aiProg    func(ticker string) Result // 13-я стратегия «ИИ-прогноз»: сигнал по тикеру из aistrat (nil — нет)
-	ai2       func(ticker string) Result // 14-я стратегия «ИИ2-модуль»: сигнал по тикеру из python-ансамбля (nil — нет)
-	ai2Prog   func(ticker string) Result // 15-я стратегия «ИИ2-прогноз»: балл ожидаемой доходности из python-ансамбля (nil — нет)
+	mu               sync.RWMutex      // защита mutable-состояния «пробоя-ретеста» при web+trade
+	providerAdapters map[string]string // declared native wiring; never execution authority
+	list             []NamedStrategy
+	enabled          map[string]bool               // nil — все включены
+	composite        *Composite                    // ссылка на композит для Components/ComponentsMap
+	breakout         *breakout                     // ссылка на «пробой-ретест» для выключения вне окна сессии (nil, если не включён)
+	ai               func(ticker string) Result    // 12-я стратегия «ИИ-модуль»: сигнал по тикеру из внешнего модуля (nil — нет)
+	aiProg           func(ticker string) Result    // 13-я стратегия «ИИ-прогноз»: сигнал по тикеру из aistrat (nil — нет)
+	ai2              func(ticker string) Result    // 14-я стратегия «ИИ2-модуль»: сигнал по тикеру из python-ансамбля (nil — нет)
+	ai2Prog          func(ticker string) Result    // 15-я стратегия «ИИ2-прогноз»: балл ожидаемой доходности из python-ансамбля (nil — нет)
+	ai2Pair          func(string) (Result, Result) // one AI2 observation for both components of an evaluation
 }
 
 // AIStrategyName — имя 12-й стратегии набора: ИИ-модуль (aistrat). В отличие от
@@ -122,6 +133,16 @@ type MTFStrategy interface {
 // NewSet собирает набор всех стратегий в порядке defaultOrder. Стратегии, выключенные
 // через cfg.Enabled, в набор не попадают.
 func NewSet(cfg SetConfig) *Set {
+	// Own selection parameters just as the constructed candle list owns its
+	// membership. Later writes to the caller's map must not alter providers or
+	// make SnapshotDefinition disagree with that already constructed list.
+	if cfg.Enabled != nil {
+		selected := make(map[string]bool, len(cfg.Enabled))
+		for name, enabled := range cfg.Enabled {
+			selected[name] = enabled
+		}
+		cfg.Enabled = selected
+	}
 	comp := cfg.Composite
 	if comp == nil {
 		comp = NewComposite()
@@ -166,6 +187,20 @@ func (s *Set) SetBreakoutWindow(on bool) {
 		s.breakout.Disabled = !on
 		s.mu.Unlock()
 	}
+}
+
+// BreakoutNeedsM15 reports whether the M15 close could change the breakout
+// result. Call it with verified daily and M5 inputs. Missing inputs are not a
+// reason to skip a required read.
+func (s *Set) BreakoutNeedsM15(daily, m5 []Candle) bool {
+	if s.breakout == nil {
+		return false
+	}
+	if len(daily) == 0 || len(m5) < 2 {
+		return true
+	}
+	bull, bear := breakoutRetestPatterns(daily[len(daily)-1], m5)
+	return bull != "" || bear != ""
 }
 
 // Names возвращает имена включённых стратегий в порядке набора.
@@ -224,6 +259,7 @@ func (s *Set) EvaluateMTFResult(work []Candle, bias MTFCandles) (Signal, float64
 func (s *Set) SetAISignal(f func(ticker string) Result) {
 	s.mu.Lock()
 	s.ai = f
+	delete(s.providerAdapters, AIStrategyName)
 	s.mu.Unlock()
 }
 
@@ -232,6 +268,7 @@ func (s *Set) SetAISignal(f func(ticker string) Result) {
 func (s *Set) SetAIProgSignal(f func(ticker string) Result) {
 	s.mu.Lock()
 	s.aiProg = f
+	delete(s.providerAdapters, AIProgName)
 	s.mu.Unlock()
 }
 
@@ -239,7 +276,9 @@ func (s *Set) SetAIProgSignal(f func(ticker string) Result) {
 // возвращает Result (направление/уверенность мета-модели python-ансамбля). nil отключает.
 func (s *Set) SetAI2Signal(f func(ticker string) Result) {
 	s.mu.Lock()
+	s.detachAI2PairLocked()
 	s.ai2 = f
+	delete(s.providerAdapters, AI2StrategyName)
 	s.mu.Unlock()
 }
 
@@ -247,56 +286,10 @@ func (s *Set) SetAI2Signal(f func(ticker string) Result) {
 // возвращает Result (нормированная ожидаемая доходность). nil отключает стратегию.
 func (s *Set) SetAI2ProgSignal(f func(ticker string) Result) {
 	s.mu.Lock()
+	s.detachAI2PairLocked()
 	s.ai2Prog = f
+	delete(s.providerAdapters, AI2ProgName)
 	s.mu.Unlock()
-}
-
-// aiResult возвращает результат 12-й стратегии «ИИ-модуль» по тикеру, либо (nil, false),
-// если провайдер не задан.
-func (s *Set) aiResult(ticker string) (Result, bool) {
-	s.mu.RLock()
-	f := s.ai
-	s.mu.RUnlock()
-	if f == nil {
-		return Result{}, false
-	}
-	return f(ticker), true
-}
-
-// aiProgResult возвращает результат 13-й стратегии «ИИ-прогноз» по тикеру, либо
-// (Result{}, false), если провайдер не задан.
-func (s *Set) aiProgResult(ticker string) (Result, bool) {
-	s.mu.RLock()
-	f := s.aiProg
-	s.mu.RUnlock()
-	if f == nil {
-		return Result{}, false
-	}
-	return f(ticker), true
-}
-
-// ai2Result возвращает результат 14-й стратегии «ИИ2-модуль» по тикеру, либо
-// (Result{}, false), если провайдер не задан.
-func (s *Set) ai2Result(ticker string) (Result, bool) {
-	s.mu.RLock()
-	f := s.ai2
-	s.mu.RUnlock()
-	if f == nil {
-		return Result{}, false
-	}
-	return f(ticker), true
-}
-
-// ai2ProgResult возвращает результат 15-й стратегии «ИИ2-прогноз» по тикеру, либо
-// (Result{}, false), если провайдер не задан.
-func (s *Set) ai2ProgResult(ticker string) (Result, bool) {
-	s.mu.RLock()
-	f := s.ai2Prog
-	s.mu.RUnlock()
-	if f == nil {
-		return Result{}, false
-	}
-	return f(ticker), true
 }
 
 // EvaluateAllForTicker — как EvaluateAll, плюс (если подключён ИИ-модуль) 12-я
@@ -304,58 +297,22 @@ func (s *Set) ai2ProgResult(ticker string) (Result, bool) {
 // набора и строки [стратегии]. Используется анализом движка; набор aistrat (без
 // провайдера) остаётся из 11 свечных стратегий.
 func (s *Set) EvaluateAllForTicker(cs []Candle, ticker string) []Result {
-	rs := s.EvaluateAll(cs)
-	if r, ok := s.aiResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.aiProgResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.ai2Result(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.ai2ProgResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	return rs
+	providers := s.selectedProviders(ticker)
+	return appendProviderResults(s.EvaluateAll(cs), ticker, providers)
 }
 
-// EvaluateMTFResultForTicker — MTF-аналог EvaluateMTFResult с подключением ИИ-модуля
-// по тикеру (12-я стратегия набора).
+// EvaluateMTFResultForTicker evaluates the same selected source set as the
+// ordinary and all-results MTF routes. Aggregate exactly these returned results.
 func (s *Set) EvaluateMTFResultForTicker(work []Candle, bias MTFCandles, ticker string) (Signal, float64, string, []Result) {
-	rs := s.EvaluateAllMTF(work, bias)
-	if r, ok := s.aiResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.aiProgResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.ai2Result(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.ai2ProgResult(ticker); ok {
-		rs = append(rs, r)
-	}
+	rs := s.EvaluateAllMTFForTicker(work, bias, ticker)
 	sig, score, reason := s.aggregate(rs)
 	return sig, score, reason, rs
 }
 
-// EvaluateAllMTFForTicker — версия EvaluateAllMTF с подключением ИИ-модуля по тикеру.
+// EvaluateAllMTFForTicker includes only configured, enabled external providers.
 func (s *Set) EvaluateAllMTFForTicker(work []Candle, bias MTFCandles, ticker string) []Result {
-	rs := s.EvaluateAllMTF(work, bias)
-	if r, ok := s.aiResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.aiProgResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.ai2Result(ticker); ok {
-		rs = append(rs, r)
-	}
-	if r, ok := s.ai2ProgResult(ticker); ok {
-		rs = append(rs, r)
-	}
-	return rs
+	providers := s.selectedProviders(ticker)
+	return appendProviderResults(s.EvaluateAllMTF(work, bias), ticker, providers)
 }
 
 // ScoresFrom переводит готовые результаты стратегий в признаковый вектор силы в
@@ -374,18 +331,9 @@ func (s *Set) ScoresFrom(rs []Result) []float64 {
 	return out
 }
 
-// WinningFrom возвращает имя сильнейшей сработавшей стратегии из готовых результатов.
+// WinningFrom returns the source of the direction selected from these results.
 func (s *Set) WinningFrom(rs []Result) string {
-	best, bestAbs := "", 0.0
-	for _, r := range rs {
-		if !r.Fired {
-			continue
-		}
-		if a := math.Abs(r.Score); a > bestAbs {
-			best, bestAbs = r.Name, a
-		}
-	}
-	return best
+	return s.SelectFrom(rs).Winner
 }
 
 // ScoreMapFrom возвращает силу каждой стратегии как карту «имя → балл».
@@ -503,27 +451,34 @@ func (s *Set) SignalLevels(cs []Candle) (tp, sl float64) {
 // Важно использовать ровно тот же rs, из которого собран сигнал: при MTF-пути
 // уровни «канала» иначе могут прийти от другого прохода по обычным свечам.
 func (s *Set) SignalLevelsFrom(rs []Result) (tp, sl float64) {
-	bestAbs := 0.0
-	for _, r := range rs {
-		if !r.Fired {
-			continue
-		}
-		if a := math.Abs(r.Score); a > bestAbs {
-			bestAbs = a
-			tp, sl = r.TP, r.SL
-		}
-	}
-	return tp, sl
+	selected := s.SelectFrom(rs)
+	return selected.TP, selected.SL
 }
 
-// aggregate сводит результаты в (сигнал, балл, причина). Реализация OR по плану:
-// любые Buy → Buy (если нет Sell с большей силой), иначе любые Sell → Sell.
 func (s *Set) aggregate(rs []Result) (Signal, float64, string) {
+	selected := s.SelectFrom(rs)
+	return selected.Signal, selected.Score, selected.Reason
+}
+
+// Selection binds a direction, its provenance and its levels to a single
+// evaluation. A tied recommendation has no winning strategy or levels.
+type Selection struct {
+	Signal Signal
+	Score  float64
+	Reason string
+	Winner string
+	TP, SL float64
+}
+
+// SelectFrom combines one already evaluated strategy set. The score retains
+// its original units, including the mean of the components when none fired.
+func (s *Set) SelectFrom(rs []Result) Selection {
 	bestBuy, bestSell := -1.0, -1.0
+	buyIndex, sellIndex := -1, -1
 	buyFired, sellFired := false, false
 	var fired []string
 	sum := 0.0
-	for _, r := range rs {
+	for i, r := range rs {
 		sum += r.Score
 		if !r.Fired {
 			continue
@@ -532,31 +487,32 @@ func (s *Set) aggregate(rs []Result) (Signal, float64, string) {
 		case Buy:
 			buyFired = true
 			if a := math.Abs(r.Score); a > bestBuy {
-				bestBuy = a
+				bestBuy, buyIndex = a, i
 			}
 			fired = append(fired, fmt.Sprintf("%s (%s)", r.Name, r.Detail))
 		case Sell:
 			sellFired = true
 			if a := math.Abs(r.Score); a > bestSell {
-				bestSell = a
+				bestSell, sellIndex = a, i
 			}
 			fired = append(fired, fmt.Sprintf("%s (%s)", r.Name, r.Detail))
 		}
 	}
 	sig := Hold
 	score := 0.0
+	winner := -1
 	switch {
 	case buyFired && sellFired:
 		switch {
 		case bestBuy > bestSell:
-			sig, score = Buy, bestBuy
+			sig, score, winner = Buy, bestBuy, buyIndex
 		case bestSell > bestBuy:
-			sig, score = Sell, -bestSell
+			sig, score, winner = Sell, -bestSell, sellIndex
 		}
 	case buyFired:
-		sig, score = Buy, bestBuy
+		sig, score, winner = Buy, bestBuy, buyIndex
 	case sellFired:
-		sig, score = Sell, -bestSell
+		sig, score, winner = Sell, -bestSell, sellIndex
 	default:
 		if len(rs) > 0 {
 			score = sum / float64(len(rs))
@@ -566,7 +522,12 @@ func (s *Set) aggregate(rs []Result) (Signal, float64, string) {
 	if len(fired) > 0 {
 		reason = "Сработали стратегии: " + strings.Join(fired, "; ")
 	}
-	return sig, score, reason
+	selected := Selection{Signal: sig, Score: score, Reason: s.providerReason(rs, sig, reason)}
+	if winner >= 0 && score != 0 {
+		r := rs[winner]
+		selected.Winner, selected.TP, selected.SL = r.Name, r.TP, r.SL
+	}
+	return selected
 }
 
 // compositeNamed — обёртка Composite в NamedStrategy (первая стратегия набора).

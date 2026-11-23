@@ -51,6 +51,8 @@ if __name__ == "__main__":
     from server import email as email_mod
     had_error = False
     for acc in email_mod._poll_accounts():
+        if email_mod._imap_backoff_active(acc):
+            continue  # бэкофф Gmail-лимита соединений (T852)
         try:
             if _watch(acc):
                 raise SystemExit(_EXIT_EVENT)
@@ -59,6 +61,8 @@ if __name__ == "__main__":
         except Exception as ex:
             # сбой виден родителю: причина в stderr, код 125 отличим от тишины
             # (раньше сбой выглядел как «тишина», и лог молчал)
+            if email_mod._IMAP_LIMIT_MARK in str(ex).lower():
+                email_mod._imap_backoff_set(acc)
             had_error = True
             print(f"idle watch {acc.get('label') or acc.get('login')}: "
                   f"{type(ex).__name__}: {ex}", file=sys.stderr)

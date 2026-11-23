@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -8,20 +9,24 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from server import (agent, agents, audit, backup, flow, workflow, knowledge as knowledge_engine, quality_dash, bridge, cache, config, harness, profiles, quality, evals, improve, context as context_search, leases,
-                    email as email_mod, llm, notify, orchestrator, observability, plan,
-                    queue_service, resources, procs, runner, scheduler, scoring, search_index,
-                    settings, store, system, learning, watch, security as security_mod,
-                    events as events_mod,)
+from server import chief_api, chief_of_staff
+from server import (agent, agents, audit, backup, checkpoints, clarify, cost, flow, workflow, knowledge as knowledge_engine, quality_dash, bridge, compute_api, cache, config, harness, profiles, quality, evals, improve, context as context_search, leases,
+                    email as email_mod, llm, llm_health, mcp, model_registry, model_router,
+                    notify, orchestrator, observability, plan,
+                    queue_service, resources, review, procs, runner, scheduler, search_index,
+                    results, settings, store, system, learning, watch, execution_api, security as security_mod,
+                    events as events_mod, policy, note_kind)
 
 _PROC_START = time.time()  # рестарт-детектор (T427/P0-2): mtime кода vs старт процесса
 
@@ -49,6 +54,19 @@ def _patch_uvicorn_log_ts() -> None:
                 style._fmt = f"%(asctime)s {style_fmt}"  # noqa: SLF001
                 f.datefmt = "%Y-%m-%dT%H:%M:%S%z"
 
+    # Предупреждения модульных логгеров (bridge: причины 502 моста и т.п.)
+    # не имеют handler'а и уходят в logging.lastResort — сырой строкой БЕЗ
+    # даты, поэтому анализатор дня не может их атрибутировать дню (14.11:
+    # 370 предупреждений 502 посчитаны «0 ошибок за день»). Подвешиваем
+    # готовый handler uvicorn.error (уже с датированным форматтером выше).
+    uv = logging.getLogger("uvicorn.error")
+    bridge = logging.getLogger("bridge")
+    if uv.handlers and not bridge.handlers:
+        for h in uv.handlers:
+            bridge.addHandler(h)
+        bridge.setLevel(logging.INFO)
+        bridge.propagate = False
+
 
 _patch_uvicorn_log_ts()
 
@@ -62,6 +80,8 @@ def _cleanup_browser_tabs() -> None:
     state/runtime/safari-agent-windows.log, expire +30 мин), закрываем
     страховкой safari-agent-windows-cleanup.sh — скрипт сам закрывает своё
     окно, но при крэше мог не успеть."""
+    if config.EVAL_REPLAY:
+        return  # Изолированный replay не управляет браузером владельца.
     import subprocess
     try:
         subprocess.run(["bash", "scripts/browser-tabs-clean.sh"],
@@ -96,11 +116,18 @@ def _spawn_bg(coro) -> None:
     задачи»): event loop держит таски слабой ссылкой — без реестра GC мог
     собрать таск посреди работы (симптом: «задача молча зависла in_progress»,
     «harvest вечно собирает»)."""
-    if _MAIN_LOOP is None or _MAIN_LOOP.is_closed():
+    loop = _event_loop()
+    if loop is None or loop.is_closed():
+        coro.close()
         return
-    t = _MAIN_LOOP.create_task(coro)
-    _BG_TASKS.add(t)
-    t.add_done_callback(_BG_TASKS.discard)
+    def start():
+        task = loop.create_task(coro)
+        _BG_TASKS.add(task)
+        task.add_done_callback(_BG_TASKS.discard)
+    try:
+        loop.call_soon_threadsafe(start)
+    except RuntimeError:
+        coro.close()
 
 
 def _open_tasks_excluding_parents() -> list[dict]:
@@ -186,7 +213,7 @@ async def _maybe_take_next_open_task() -> None:
              }]
     if not tasks:
         return
-    _event_loop().create_task(_run_task(tasks[0]["id"]))
+    _spawn_bg(_run_task(tasks[0]["id"]))
 
 
 _OPEN_IDLE = {"since": 0.0, "alerted": 0.0}
@@ -230,6 +257,22 @@ def _queue_idle_reasons() -> str:
             except (OSError, ValueError):
                 pass
             reasons.append(f"{name}: {reason}")
+        else:
+            # Живой цикл со свободными слотами тоже может не брать задачи:
+            # активный probe-бэкофф (пинг CLI падает; T1021 15.11: ночь
+            # 01:00-07:20 алерт обвинял только выключенный codex, реальная
+            # причина — probe claude). Видна здесь, а не только в agent-loop
+            # логе.
+            now_ts = time.time()
+            pu = config.RUNTIME / f"agent-loop-{name}.probe-until"
+            try:
+                ts = float(pu.read_text().strip() or 0)
+            except (OSError, ValueError):
+                ts = 0.0
+            if ts > now_ts:
+                reasons.append(
+                    f"{name}: probe CLI не проходит (цикл жив, задачи не "
+                    f"берёт), перепроверка через {int(ts - now_ts) // 60} мин")
     if not reasons:
         reasons.append("видимых причин нет: агенты включены, слоты свободны — возможен сбой claim/next")
     return "; ".join(reasons)
@@ -242,7 +285,11 @@ async def _autopilot_loop() -> None:
             # Алерт «очередь простаивает» (25.10, владелец: «задача не должна
             # простаивать»): открытая задача без аренды висит >10 минут —
             # работоспособных агентов нет (probe не проходит: квота/авторизация
-            # CLI). Сообщаем владельцу не чаще раза в 30 минут, пока простои.
+            # CLI). T500 06.11, владелец: «До сих пор приходят письма… не
+            # присылать и решить первопричину» — простаивание очереди в дни,
+            # когда агенты выключены/заняты долгими задачами, ШТАТНО, а письма
+            # раз в 30 мин — спам. Отправку на каналы убрали; причина остаётся
+            # видна в server.log и в диагностике (/api/health, search_index).
             try:
                 open_now = queue_service.open_tasks()
                 now_ts = time.time()
@@ -254,16 +301,14 @@ async def _autopilot_loop() -> None:
                         _OPEN_IDLE["alerted"] = now_ts
                         ids = ", ".join(str(t.get("id")) for t in open_now[:3])
                         idle_min = int((now_ts - _OPEN_IDLE["since"]) // 60)
-                        # T444: в алерте — реальная причина простоя, а не
+                        # T444: в сообщении — реальная причина простоя, а не
                         # шаблон «probe/квота» (инцидент 05.11: владелец
                         # получал обвинение квоты, когда все слоты были
                         # заняты долгими задачами).
-                        await notify.notify_all(
-                            f"⚠️ Открытые задачи ({ids}) висят в очереди "
-                            f">{idle_min} мин. Причины: {_queue_idle_reasons()}. "
-                            f"Если причина неустраняема (квота, выключенный агент) — "
-                            f"переназначь или подожди; иначе очередь разберётся сама.",
-                            subject="Очередь простаивает")
+                        logging.getLogger(__name__).warning(
+                            "Очередь простаивает: открытые задачи (%s) без "
+                            "аренды >%d мин. Причины: %s",
+                            ids, idle_min, _queue_idle_reasons())
                 else:
                     _OPEN_IDLE["since"] = 0.0
             except Exception:
@@ -408,10 +453,6 @@ async def _agent_loop_supervisor() -> None:
                     store.append_log(
                         "agent-loop", f"▶ супервизор: (пере)запущен цикл {agent_name} "
                         f"({store.now_iso()})")
-                    try:
-                        ino_file.write_text(str(cur_ino))
-                    except OSError:
-                        pass
         except Exception:
             observability.record_fail("agent_supervisor", "сбой супервизора циклов")
         try:
@@ -504,6 +545,45 @@ async def _schedule_loop() -> None:
                 })
         except Exception:
             observability.record_fail("scheduler", "сбой тика планировщика")
+        try:
+            created_tasks, reviews = await asyncio.to_thread(chief_of_staff.tick)
+            for task in created_tasks:
+                chief_api.announce_task(task)
+            for review in reviews:
+                if review["telegram"]:
+                    if review["kind"] == "urgent":
+                        entry_id = review["chief_entry_id"]
+                        await notify.tg_send(
+                            f"<b>{review['title']}</b>",
+                            kb={"inline_keyboard": [[{"text": "Открыть дело",
+                                                      "callback_data": f"b:chief_item:{entry_id}"}]]}
+                        )
+                        continue
+                    if review["kind"] == "decision":
+                        # редизайн реестра (апрув 20.11): дело ждёт решения —
+                        # WS-событие (бейдж/звук/тост) + Telegram с кнопкой
+                        try:
+                            entry = chief_of_staff.details(review["chief_entry_id"])["entry"]
+                            chief_api.announce_entry(entry)
+                            title = entry.get("title", "").strip() or review["chief_entry_id"]
+                            await notify.tg_send(
+                                f"<b>⏳ {review['title']}</b>\n{notify._esc(title)}"
+                                + ("\nПлан и ответ готовы в карточке дела."
+                                   if review.get("has_product") else ""),
+                                kb={"inline_keyboard": [[{"text": "Открыть дело",
+                                                          "callback_data": f"b:chief_item:{entry['id']}"}]]}
+                            )
+                        except Exception:
+                            observability.record_fail("chief-of-staff", "сбой уведомления о деле")
+                        continue
+                    counts = review["counts"]
+                    await notify.tg_send(
+                        f"<b>{review['title']}</b>\n"
+                        f"В работе: {counts['active']} · Нужно решение: {counts['waiting_owner']}\n"
+                        f"Ждут ответа: {counts['waiting_external']} · Просрочено: {counts['overdue']}"
+                    )
+        except Exception:
+            observability.record_fail("chief-of-staff", "сбой сверки реестра")
         await asyncio.sleep(getattr(config, "SCHEDULER_POLL_S", 15))
 
 
@@ -527,6 +607,19 @@ async def _safari_windows_cleanup_loop() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app):
+    global _MAIN_LOOP
+    if config.EVAL_REPLAY:
+        _MAIN_LOOP = asyncio.get_running_loop()
+        try:
+            await asyncio.to_thread(search_index.rebuild)
+            yield
+        finally:
+            pending = [t for t in list(_BG_TASKS) if t.get_loop() is asyncio.get_running_loop()]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            _MAIN_LOOP = None
+        return
     # T442 (третий раунд): синхронные хендлеры FastAPI исполняются в пуле
     # потоков anyio (по умолчанию 40). Долгие bridge/exec (pytest, сборки —
     # до 10 мин на вызов) + запросы UI при активной очереди упирались в
@@ -547,6 +640,8 @@ async def _lifespan(_app):
         backup_task = asyncio.create_task(_backup_loop())
     log_rotation = asyncio.create_task(_log_rotation_loop())
     self_probe = asyncio.create_task(_self_probe_loop())
+    llm_prober = asyncio.create_task(_llm_probe_loop()) \
+        if config.LLM_PROBE_INTERVAL_S > 0 else None
     # каналы уведомлений/управления (T040): Telegram long-poll + email poller;
     # конфиг читается на каждом тике — включение в «Подключениях» без рестарта
     notify.start()
@@ -563,13 +658,18 @@ async def _lifespan(_app):
     # watcher: прямые правки state/* (агент интерактивный пишет в файлы сам)
     # превращаются в WS-события -> UI обновляется динамично
     loop = _event_loop()
-    global _MAIN_LOOP
     _MAIN_LOOP = loop
-    watcher = watch.start(lambda ev: _post_event(loop, ev))
+    stop_watcher = threading.Event()
+    watcher = watch.start(lambda ev: _post_event(loop, ev), stop=stop_watcher)
+    # прогрев context-индекса в фоне (T776): холодная сборка корпуса
+    # (~6 с) уходит в daemon-поток — первый поиск владельца после
+    # рестарта не ждёт её
+    warmup = asyncio.create_task(asyncio.to_thread(context_search.warmup))
     try:
         await asyncio.to_thread(search_index.rebuild)
         yield
     finally:
+        stop_watcher.set()
         if autopilot:
             autopilot.cancel()
         scheduler_task.cancel()
@@ -580,8 +680,20 @@ async def _lifespan(_app):
             backup_task.cancel()
         log_rotation.cancel()
         self_probe.cancel()
+        if llm_prober:
+            llm_prober.cancel()
+        # assistant-014 (аудит 12.11): lifecycle не отменял safari_cleanup,
+        # email-поллер и фоновые задачи _spawn_bg — оставались запущенными
+        # при остановке сервера
+        safari_cleanup.cancel()
+        email_mod.stop_poller()
+        for bg in list(_BG_TASKS):
+            bg.cancel()
         notify.stop()
-        watcher.join(timeout=1)
+        await asyncio.to_thread(watcher.join)
+        await asyncio.gather(warmup, return_exceptions=True)
+        _MAIN_LOOP = None
+        await asyncio.to_thread(mcp.close_sessions)
 
 
 async def _self_probe_loop() -> None:
@@ -607,7 +719,29 @@ async def _self_probe_loop() -> None:
         await asyncio.sleep(60)
 
 
+async def _llm_probe_loop() -> None:
+    """Обратный зонд исключённых моделей (T699, п. 3.1): раз в
+    LLM_PROBE_INTERVAL_S дешёвый вызов llm.probe() по каждой паре,
+    исключённой circuit breaker'ом за повторные сбои; успех возвращает
+    модель в роутинг. Первая проба — через минуту после старта, не сразу."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await asyncio.to_thread(llm_health.probe_tick)
+            observability.record_ok("llm_probe")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            observability.record_fail("llm_probe", e)
+        await asyncio.sleep(max(60, config.LLM_PROBE_INTERVAL_S))
+
+
 async def _backup_loop() -> None:
+    # Первый тик — через 10 мин, не сразу при старте (T687): 11.11 каждый из
+    # 10 рестартов порождал полный бэкап 752 МБ, а промежуточный сервер
+    # pid 1155 (жил 18 с) оставил усечённый tar.gz. Сдвиг гасит и шторм
+    # рестартов (несколько копий подряд), и копии от короткоживущих процессов.
+    await asyncio.sleep(min(600, max(300, config.BACKUP_INTERVAL_S)))
     while True:
         try:
             await asyncio.to_thread(backup.create_backup, "auto")
@@ -644,6 +778,36 @@ app.include_router(bridge.router)
 app.include_router(email_mod.router)
 app.include_router(settings.router)
 app.include_router(system.router)
+app.include_router(compute_api.router)
+app.include_router(execution_api.router)
+app.include_router(chief_api.router)
+
+
+@app.middleware("http")
+async def _trace_http_middleware(request, call_next):
+    """HTTP-спан на каждый запрос (T520): имя = шаблон маршрута (низкая
+    кардинальность), статус, длительность. Тела запросов не пишутся."""
+    sp = observability.start_span("http", level="api")
+    status_code = 500
+    err = None
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        route = request.scope.get("route")
+        sp["name"] = getattr(route, "path", "") or request.url.path
+        return response
+    except Exception as exc:
+        route = request.scope.get("route")
+        sp["name"] = getattr(route, "path", "") or request.url.path
+        err = exc
+        raise
+    finally:
+        try:
+            sp["attrs"]["http_status"] = status_code
+            observability.finish_span(sp, status=str(status_code), error=err)
+        except Exception:
+            pass  # телеметрия не ломает обработку запроса
+
 
 
 def _origin_ok(origin: str | None, request_host: str = "") -> bool:
@@ -675,6 +839,20 @@ async def _origin_guard(request: Request, call_next):
     if p == "/" or p.endswith("/index.html"):
         response.headers["Cache-Control"] = "no-cache"
     return response
+
+
+@app.middleware("http")
+async def _api_access_guard(request: Request, call_next):
+    """P0-фикс T503: весь /api/* (кроме /api/health) требует локального
+    клиента или валидный токен; чужой Host — 403 (DNS rebinding). Мост
+    дополнительно проверяет токен сам (require_bridge_access)."""
+    p = request.url.path
+    if p.startswith("/api/") and p != "/api/health":
+        ok, code, msg = security_mod.api_access(request)
+        if not ok:
+            return JSONResponse(status_code=code, content={
+                "code": "forbidden_api", "message": msg})
+    return await call_next(request)
 
 
 _WITH_CARD_EVENTS = ("task:status", "task:updated", "agent:done")
@@ -737,21 +915,38 @@ def _post_event(loop: asyncio.AbstractEventLoop | None, event: dict) -> None:
     asyncio.run_coroutine_threadsafe(_send(), loop)
 
 
+def _finite_of(obj):
+    """NaN/Inf в карточке роняли JSON-ответ целиком: FastAPI сериализует с
+    allow_nan=False, один нечисловой float (гонка чтения данных задачи во
+    время записи) превращал GET /api/tasks/<id> в 500 (13.11 T852, разово).
+    Заменяем нечисловые float на None — карточка отдаётся, дефект виден."""
+    import math
+
+    def _w(o):
+        if isinstance(o, dict):
+            return {k: _w(v) for k, v in o.items()}
+        if isinstance(o, list):
+            return [_w(v) for v in o]
+        if isinstance(o, float) and not math.isfinite(o):
+            return None
+        return o
+
+    return _w(obj)
+
+
 def _task_card_any(task_id: str) -> dict | None:
     """Как _task_card, но без 404: None, если задачи нет (для фоновых событий)."""
     t_task = store.read_task(task_id)
     if not t_task:
         return None
-    prio, reason = scoring.compute_score(t_task)
-    return {**t_task, "priority": prio, "score_reason": reason}
+    return _finite_of(results.task_verification_view(t_task))
 
 
-def _task_card(task_id: str) -> dict:
-    t = store.read_task(task_id)
+def _task_card(task_id: str, *, file_version=False) -> dict:
+    t = store.read_task(task_id, file_version=file_version)
     if not t:
         raise HTTPException(404, "task not found")
-    prio, reason = scoring.compute_score(t)
-    return {**t, "priority": prio, "score_reason": reason}
+    return _finite_of(results.task_verification_view(t))
 
 
 # Лимиты лёгкой карточки (T442): текст в списке/WS — превью для карточки
@@ -762,7 +957,13 @@ _BRIEF_NOTES_TAIL = 5
 _BRIEF_NOTE_LIMIT = 4000
 
 
-def _brief_card(card: dict, tail: bool = True) -> dict:
+def _pending_clarify_view(card: dict, notes: list[str]) -> dict | None:
+    if card.get("status") in ("done", "dropped", "archived"):
+        return None
+    return clarify.pending_view(notes, str(card.get("id") or ""))
+
+
+def _brief_card(card: dict, tail: bool = True, *, verification_normalized: bool = False) -> dict:
     """Лёгкая карточка задачи для списка и WS-рассылки.
 
     Полная карточка большой задачи (T376) — >1 МБ (notes + дублированный
@@ -773,7 +974,7 @@ def _brief_card(card: dict, tail: bool = True) -> dict:
     journal; флаг brief позволяет клиенту смержить хвост заметок с уже
     загруженными (панель задачи). Совместимость: классические клиенты,
     передающие brief=false, получают полную карточку как раньше."""
-    out = dict(card)
+    out = dict(card if verification_normalized else results.task_verification_view(card))
     text = out.get("text") or ""
     if len(text) > _BRIEF_TEXT_LIMIT:
         text = text[:_BRIEF_TEXT_LIMIT]
@@ -790,11 +991,15 @@ def _brief_card(card: dict, tail: bool = True) -> dict:
     # задачи всё равно тянет через GET /api/tasks/{id}. Хвост оставляем только
     # в WS-событиях — там он служит дельтой для открытого чата.
     if tail:
+        if isinstance(card.get("notes"), list):
+            out["pending_clarify"] = _pending_clarify_view(card, notes)
         out["notes_tail"] = [
             n if len(n) <= _BRIEF_NOTE_LIMIT
             else n[:_BRIEF_NOTE_LIMIT] + "…"
             for n in notes[-_BRIEF_NOTES_TAIL:]
         ]
+    else:
+        out.pop("pending_clarify", None)
     out["notes_count"] = len(notes)
     out["brief"] = True
     return out
@@ -803,11 +1008,11 @@ def _brief_card(card: dict, tail: bool = True) -> dict:
 _BRIEF_RESULT_LIMIT = 300
 
 
-def _list_brief(card: dict) -> dict:
+def _list_brief(card: dict, *, verification_normalized: bool = False) -> dict:
     """Ещё более лёгкая карточка для СПИСКА задач (T442): без notes_tail,
     plan, body-дубля; result — превью. Доска использует только статус/текст/
     счётчики; план и полный результат панель задачи берёт из GET детали."""
-    out = _brief_card(card, tail=False)
+    out = _brief_card(card, tail=False, verification_normalized=verification_normalized)
     out.pop("plan", None)
     out.pop("body", None)
     r = out.get("result")
@@ -909,6 +1114,28 @@ async def mobile_qr_svg(request: Request):
         raise HTTPException(503, "сервер без модуля qrcode (uv pip install qrcode)")
 
 
+def _safe_stats(fn):
+    """Опциональная статистика не должна ломать health: ночью 21.11 сбой
+    sqlite-кэша (том 97%, sqlite не мог создать WAL) ронял /api/health
+    500-м, а по нему следят циклы и вотчдог (задача 2026-11-21-T1358)."""
+    try:
+        return fn()
+    except Exception:
+        return {"error": True}
+
+
+def _disk_stats() -> dict:
+    """Свободное место на томе состояния: при забитом диске sqlite не может
+    создать WAL/временные файлы и роняет ручки (21.11, 03:57–04:35 МСК)."""
+    try:
+        usage = shutil.disk_usage(config.STATE)
+        return {"free_gb": round(usage.free / (1 << 30), 1),
+                "total_gb": round(usage.total / (1 << 30), 1),
+                "percent_used": round(usage.used / usage.total * 100, 1)}
+    except Exception:
+        return {"error": True}
+
+
 @app.get("/api/health")
 def health():
     """Живой честный статус: не «сервер отвечает», а реально ли ассистент
@@ -916,7 +1143,11 @@ def health():
     задач берёт на себя ИИ-агент (интерактивный исполнитель); на связи ли он —
     показывает agent_alive/agent_last_seen (heartbeat агента)."""
     engine_mode = config.EXECUTOR in ("engine", "autopilot")
-    exec_roles = config.llm_roles("exec")
+    # T499: провайдер может быть настроен, но выключен владельцем
+    # (llm.disabled) — считать его готовым нельзя, иначе фронт показывает
+    # AI-кнопки («Распараллелить»), а сервер падает в фолбэк.
+    exec_roles = config.enabled_llm_roles("exec")
+    llm_readiness = llm.readiness()
     # счётчики статусов — из SQLite-индекса (group by), а НЕ два полных скана
     # каталога задач (health поллит каждый агент каждые ~60 с; фикс 23.10)
     index_stats = search_index.stats()
@@ -930,19 +1161,19 @@ def health():
     active_leases = leases.active()
     loops = observability.status()
     loop_hb = None
-    loop_checked = 0
     for agent_name in config.AGENT_LOOP_AGENTS:
+        if not agents.is_enabled(agent_name):
+            continue
         # CLI нет — цикл не заведётся, из живости его исключаем
         if not shutil.which(_LOOP_CLI.get(agent_name, agent_name)):
             continue
-        loop_checked += 1
         try:  # живость headless-цикла: файл обновляет сам цикл каждые 30 с
             age = max(0.0, time.time() - (config.RUNTIME /
                       f"agent-loop-{agent_name}.heartbeat").stat().st_mtime)
         except OSError:
             continue
         loop_hb = age if loop_hb is None else min(loop_hb, age)
-    if loop_checked == 0:
+    if not config.AGENT_LOOP_AGENTS:
         try:  # совместимость: список агентов пуст — смотрим старый opencode-файл
             loop_hb = max(0.0, time.time() -
                           (config.RUNTIME / "agent-loop-opencode.heartbeat").stat().st_mtime)
@@ -954,13 +1185,77 @@ def health():
     code_newest = 0.0
     code_newest_name = ""
     try:
-        for _f in (config.ROOT / "server").glob("*.py"):
-            _mt = _f.stat().st_mtime
-            if _mt > code_newest:
-                code_newest, code_newest_name = _mt, _f.name
+        server_root = config.ROOT / "server"
+        for directory, dirs, files in os.walk(server_root):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d != "__pycache__"]
+            for name in files:
+                if not name.endswith(".py"):
+                    continue
+                path = Path(directory) / name
+                _mt = path.stat().st_mtime
+                if _mt > code_newest:
+                    code_newest, code_newest_name = _mt, str(path.relative_to(server_root))
     except OSError:
         pass
     restart_needed = bool(code_newest) and code_newest > _PROC_START + 5
+
+    # Подозрения на зависание (T623, P3 из анализа T460): in_progress с
+    # протухшей арендой, in_progress вовсе без аренды, задачи в backoff
+    # (attempts>=3 или next_claim_after ещё не наступил). Помогает замечать
+    # залипшие задачи без ручного grep по state/tasks.
+    now_utc = datetime.now(timezone.utc)
+    stuck = {
+        "total": 0,
+        "expired_lease": [],   # in_progress, аренда есть, но lease_until в прошлом
+        "no_lease": [],        # in_progress, аренды нет вовсе
+        "backoff": [],         # attempts>=3 или ждёт next_claim_after
+        "starved": [],         # open, недоступные ни одному включённому агенту (runner/needs)
+    }
+    try:
+        active_lease_ids = set(active_leases.keys())
+        for t in store.list_tasks(status="in_progress"):
+            tid = t.get("id") or ""
+            if not tid:
+                continue
+            if tid not in active_lease_ids:
+                stuck["no_lease"].append(tid)
+                continue
+            info = active_leases.get(tid) or {}
+            raw_until = info.get("lease_until") or t.get("lease_until") or ""
+            try:
+                if info.get("stale") or (
+                        raw_until and store.parse_dt(str(raw_until)) < now_utc):
+                    stuck["expired_lease"].append(tid)
+            except (ValueError, TypeError):
+                stuck["expired_lease"].append(tid)
+        for t in store.list_tasks(status="open"):
+            tid = t.get("id") or ""
+            if not tid:
+                continue
+            try:
+                attempts = int(t.get("attempts") or 0)
+            except (TypeError, ValueError):
+                attempts = 0
+            raw_after = str(t.get("next_claim_after") or "")
+            waiting = False
+            if raw_after:
+                try:
+                    waiting = store.parse_dt(raw_after) > now_utc
+                except (ValueError, TypeError):
+                    waiting = False
+            if attempts >= 3 or waiting:
+                stuck["backoff"].append(tid)
+        try:
+            starved = queue_service.starved_open_tasks()
+        except Exception:  # диагностика не должна ломать health
+            starved = []
+        stuck["starved"] = [s["id"] for s in starved]
+        stuck["total"] = (len(stuck["expired_lease"]) + len(stuck["no_lease"])
+                          + len(stuck["backoff"]) + len(stuck["starved"]))
+    except Exception:  # диагностика не должна ломать health
+        stuck = {"total": 0, "expired_lease": [], "no_lease": [], "backoff": [], "starved": [],
+                 "error": True}
+
     return {
         "ok": True,
         "executor": config.EXECUTOR,
@@ -974,16 +1269,21 @@ def health():
         },
         "autopilot_s": config.AUTOPILOT_POLL_S if engine_mode else 0,
         "exec_roles": len(exec_roles),
-        "engine_ready": bool(exec_roles),
+        "engine_ready": llm_readiness["exec"]["available"],
+        # Этап 05 (T517): честные состояния READY/DEGRADED/UNAVAILABLE
+        # по каждой настроенной паре provider/model — с причиной неготовности
+        "llm_readiness": llm_readiness,
         # советник настроен? — фронт прячет AI-кнопки, пока моделей нет
-        # (раньше кнопки были всегда и падали 502 «...None»)
-        "adviser_ready": bool(config.llm_roles("adviser")),
+        # (раньше кнопки были всегда и падали 502 «...None»);
+        # T499: выключенные провайдеры (llm.disabled) не считаются готовыми
+        "adviser_ready": llm_readiness["adviser"]["available"],
         "sandboxed": config.is_sandboxed(),
         "running": runner.active_count(),
         "in_progress": int(by_status.get("in_progress", 0)),
         "open_tasks": open_count,
         "agent_alive": hb is not None and hb < 600,
         "agent_last_seen": hb,
+        "stuck_tasks": stuck,
         "loop_alive": loop_hb is not None and loop_hb < 3 * max(30, config.AGENT_LOOP_SUPERVISE_S),
         "loop_last_seen": loop_hb,
         "leases": {tid: {"agent": l.get("agent"), "started": l.get("started"),
@@ -999,8 +1299,10 @@ def health():
             "last_terminal": index_stats.get("last_terminal"),
         },
         "llm_metrics": llm.llm_metrics(limit=20),
+        "mcp": mcp.stats(),
         "orchestrator": orchestrator.status(open_count),
-        "cache": cache.stats(),
+        "cache": _safe_stats(cache.stats),
+        "disk": _disk_stats(),
         "learning": learning.stats(),
         "resources": resources.active(),
     }
@@ -1031,57 +1333,251 @@ def list_tasks(response: Response, status: str | None = None, tag: str | None = 
     """Список задач. brief=true — лёгкие карточки без notes/history/journal
     и с текстом-превью (T442): список из 360 задач 24.5 МБ -> ~1 МБ, UI
     перестаёт качать/парсить мегабайты при загрузке и каждой сверке.
-    ETag по отпечатку списка: ничего не изменилось — 304 без тела."""
-    out = []
-    for t in store.list_tasks(status=status, tag=tag, q=q):
-        prio, reason = scoring.compute_score(t)
-        out.append({**t, "priority": prio, "score_reason": reason})
+    ETag по отпечатку списка: ничего не изменилось — 304 без тела.
+    Без TTL-кэша (проба 23.11, откат): кэш нарушает гарантию «условный GET
+    видит прямую правку markdown» (test_conditional_get_sees_direct_markdown_edit)
+    и даёт владельцу устаревший список до 2 с; ускорение списка — только через
+    инвалидацию по факту изменения."""
+    out = [_finite_of(results.task_verification_view(t)) for t in
+           store.list_tasks(status=status, tag=tag, q=q, file_version=True)]
     # T049: в списке задач — обратный хронологический порядок по времени
     # последнего обновления (очередь next при этом остаётся приоритетной)
     out.sort(key=lambda t: t.get("updated", ""), reverse=True)
-    # отпечаток из ПОЛНЫХ карточек (updated + счётчики заметок/истории) —
-    # секундная точность updated не должна маскировать уточнение (T442)
-    rows = [[t.get("id"), t.get("updated", ""), len(t.get("notes") or []),
-             len(t.get("history") or [])] for t in out]
+    # Прямая правка Markdown и независимая проверка результата могут не менять rev.
+    rows = [(t.get("id"), t.pop("_file_version"), t.get("verification")) for t in out]
     # вариант (brief) — в отпечатке: у brief и полного списка разное тело,
     # общий ETag отдавал бы 304 не для того варианта (T442, второй раунд)
     fingerprint = hashlib.sha1(
         (json.dumps(rows) + str(bool(brief))).encode()).hexdigest()[:16]
-    if brief:
-        out = [_list_brief(t) for t in out]
-    etag = 'W/"tasks-' + fingerprint
+    etag = f'W/"tasks-{fingerprint}"'
     response.headers["ETag"] = etag
     if if_none_match == etag:
-        return Response(status_code=304)
+        return Response(status_code=304, headers={"ETag": etag})
+    if brief:
+        out = [_list_brief(t, verification_normalized=True) for t in out]
     return out
 
 
 @app.get("/api/tasks/{task_id}/log")
-def task_log(task_id: str, tail: int = 500):
+def task_log(task_id: str, tail: int = 10):
     """История шагов задачи отдельным эндпоинтом: карточка задачи больше
-    не тащит весь лог в каждом чтении (list_tasks(N) = N чтений логов)."""
+    не тащит весь лог в каждом чтении (list_tasks(N) = N чтений логов).
+    T676 (11.11): при выводе в чате решаемой задачи лог ограничен
+    последними 10 строками (дефолт tail); больше — только явно ?tail=N."""
     return {"id": task_id, "log": store.read_log(task_id, tail=max(1, min(tail, 5000)))}
+
+
+# --- Потребление LLM по задаче (T620, уточнение владельца 08.11) ------------
+
+_LLM_USAGE_MOD = None
+_LLM_USAGE_MOD_MTIME = 0.0
+_LLM_USAGE_SNAPSHOT: dict = dict(ts=0.0, reqs=None, windows=None)
+
+
+def _llm_usage_module():
+    """Загружает scripts/llm-usage.py (дефис в имени — обычный import нельзя).
+
+    Модуль перезагружается при изменении файла скрипта (T620, 09.11): правки
+    учёта подхватываются эндпоинтом без рестарта сервера. Иначе фикс живёт
+    в файле, а эндпоинт молчит по старому коду — дважды вводил владельца
+    в заблуждение (таймзонный фикс 09.11 не был виден в UI)."""
+    global _LLM_USAGE_MOD, _LLM_USAGE_MOD_MTIME
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "scripts", "llm-usage.py")
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0.0
+    if _LLM_USAGE_MOD is not None and mtime and mtime != _LLM_USAGE_MOD_MTIME:
+        _LLM_USAGE_MOD = None                      # скрипт изменился — сброс
+        _LLM_USAGE_SNAPSHOT.update(ts=0.0, reqs=None, windows=None)
+    if _LLM_USAGE_MOD is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("assistant_llm_usage", path)
+        if spec is None or spec.loader is None:
+            raise FileNotFoundError(path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _LLM_USAGE_MOD = mod
+        _LLM_USAGE_MOD_MTIME = mtime
+    return _LLM_USAGE_MOD
+
+
+@app.get("/api/tasks/{task_id}/llm-usage")
+def task_llm_usage(task_id: str):
+    """Потребление ИИ-запросов задачей (T620): расчёт по логам локального
+    o3-прокси (scripts/llm-usage.py), атрибуция CLI-сессий к окнам
+    claim->release из истории задач. Снимок прокси-логов кэшируется на 120 с:
+    обход ~50 МБ jsonl занимает секунды, а панель задачи опрашивает часто."""
+    out = dict(ok=False, task_id=task_id, matched=0, windows=[],
+               rows=[], total=dict(requests=0, input=0, output=0, cache=0))
+    try:
+        mod = _llm_usage_module()
+    except Exception as e:  # скрипта нет/не читается — UI просто не покажет бейдж
+        out["error"] = "llm-usage module unavailable: %s" % e
+        return out
+    now = time.time()
+    snap = _LLM_USAGE_SNAPSHOT
+    if snap["reqs"] is None or now - snap["ts"] > 120:
+        try:
+            reqs = mod.load_requests()
+            windows = mod.load_task_windows()
+            mod.assign_tasks(reqs, windows)
+        except Exception as e:
+            out["error"] = "llm-usage snapshot failed: %s" % e
+            return out
+        snap.update(ts=now, reqs=reqs, windows=windows)
+    from collections import defaultdict
+    rows = defaultdict(lambda: [0, 0, 0, 0])
+    for r in snap["reqs"]:
+        if r.get("task") != task_id:
+            continue
+        out["matched"] += 1
+        v = rows[(r["agent"], r["model"])]
+        v[0] += 1
+        v[1] += r["in"]
+        v[2] += r["out"]
+        v[3] += r["cache"]
+    out["rows"] = [dict(agent=a, model=m, requests=v[0], input=v[1],
+                        output=v[2], cache=v[3])
+                   for (a, m), v in sorted(rows.items(), key=lambda kv: -kv[1][1])]
+    total = out["total"]
+    for v in rows.values():
+        total["requests"] += v[0]
+        total["input"] += v[1]
+        total["output"] += v[2]
+        total["cache"] += v[3]
+    out["windows"] = [dict(agent=a, start=s.isoformat(sep=" "), end=e.isoformat(sep=" "))
+                      for a, s, e in snap["windows"].get(task_id) or []]
+    out["ok"] = True
+    return out
+
+
+# --- Полная стоимость и скорость поручения (assistant-013, волна 0, T740) ---
+
+def _usage_snapshot():
+    """Общий снимок прокси-логов для /llm-usage-подобных эндпоинтов (кэш 120 с):
+    обход ~50 МБ jsonl занимает секунды, а панель задачи опрашивает часто.
+    Возвращает модуль llm-usage; reqs/windows берёт из _LLM_USAGE_SNAPSHOT."""
+    mod = _llm_usage_module()
+    now = time.time()
+    snap = _LLM_USAGE_SNAPSHOT
+    if snap["reqs"] is None or now - snap["ts"] > 120:
+        reqs = mod.load_requests()
+        windows = mod.load_task_windows()
+        mod.assign_tasks(reqs, windows)
+        snap.update(ts=now, reqs=reqs, windows=windows)
+    return mod
+
+
+@app.get("/api/tasks/{task_id}/cost")
+def task_cost(task_id: str):
+    """Полная стоимость задачи (assistant-013, T740): время по фазам
+    (очередь / решение / модель / инструменты / ожидание владельца) из
+    истории задач + токены, кэш, повторы, ошибки и вызовы инструментов из
+    логов o3-прокси. Неатрибутированные запросы окна — отдельным блоком
+    unknown (CLI-токены вне атрибуции не равны нулю)."""
+    task = store.read_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    try:
+        _usage_snapshot()
+    except Exception as e:
+        return dict(ok=False, task_id=task_id, error="usage snapshot failed: %s" % e)
+    snap = _LLM_USAGE_SNAPSHOT
+    return cost.task_cost(task, snap["reqs"], snap["windows"])
+
+
+@app.get("/api/cost/pending")
+def cost_pending():
+    """Сводка затрат незавершённых/неуспешных задач (assistant-013, T740):
+    цена и задержка принятого результата против затрат незавершённых.
+    Бейдж незавершённых в UI берётся отсюда (кэш общего снимка 120 с)."""
+    try:
+        _usage_snapshot()
+    except Exception as e:
+        return dict(ok=False, error="usage snapshot failed: %s" % e)
+    snap = _LLM_USAGE_SNAPSHOT
+    return cost.pending_summary(store.list_tasks(), snap["reqs"], snap["windows"])
 
 
 @app.get("/api/tasks/search")
 def search_tasks(q: str, status: str | None = None, limit: int = 50):
     def _search():
         return search_index.search(q, status=status, limit=max(1, min(limit, 200)))
-    result, hit = cache.get_or_set(cache.key("tasks-search", q, status, limit), _search, ttl_s=60)
+    result, hit = cache.get_or_set(cache.key("tasks-search-v2", q, status, limit,
+                                           search_index.revision()), _search, ttl_s=60)
     return result
 
 
 @app.get("/api/context/search")
 def search_context(q: str, limit: int = 8):
     def _search():
-        return context_search.search(q, limit=max(1, min(limit, 20)))
-    result, hit = cache.get_or_set(cache.key("context-search", q, limit), _search, ttl_s=120)
+        cap = max(1, min(limit, 50))
+        hits = context_search.current_task_hits(context_search.search(q, limit=cap), q)
+        # T776: FTS-хиты задач (полный текст с журналом) вперёд размытого
+        # скоринга — дословный поиск по ID/кодам из хода работы важнее
+        # морфологического совпадения; дубли по task_id убираем.
+        fts = context_search.fts_task_hits(q, limit=min(5, cap))
+        seen = set(h.get("task_id") for h in fts)
+        return fts + [h for h in hits if h.get("task_id") not in seen][:max(0, cap - len(fts))]
+    result, hit = cache.get_or_set(cache.key("context-search-v2", q, limit,
+                                           search_index.revision(),
+                                           context_search._DOC_CACHE.get("built")), _search, ttl_s=5)
     return result
 
 
 @app.get("/api/llm/metrics")
 def llm_metrics():
     return llm.llm_metrics(limit=200)
+
+
+# --- Этап 05 (T517): готовность моделей, registry, router, learning ---------
+
+@app.get("/api/llm/readiness")
+def llm_readiness():
+    """Честные состояния READY/DEGRADED/UNAVAILABLE по ролям и парам
+    provider/model — с причиной неготовности каждой."""
+    return llm.readiness()
+
+
+@app.get("/api/llm/registry")
+def llm_registry():
+    """Model Capability Registry: паспортные и проверенные свойства пар."""
+    return {"models": model_registry.read_all()}
+
+
+@app.post("/api/llm/probe")
+async def llm_probe(payload: dict):
+    """Реальная проба модели (минимальный вызов) + запись в registry."""
+    provider = str(payload.get("provider") or "").strip()
+    model = str(payload.get("model") or "").strip()
+    if not provider:
+        raise HTTPException(400, "provider required")
+    return await asyncio.to_thread(
+        model_registry.probe_and_record, provider, model)
+
+
+@app.get("/api/learning/evaluate")
+def learning_evaluate():
+    """Holdout-оценка и калибровка модели успешности (для владельца/UI)."""
+    return learning.evaluate()
+
+
+@app.post("/api/learning/promote-shadow")
+def learning_promote_shadow():
+    """Промоут shadow-модели (фактический успех) в основную — осознанное
+    действие владельца; shadow до этого в маршрутизации не участвует."""
+    return learning.promote_shadow()
+
+
+@app.post("/api/model-router/rank")
+def model_router_rank(payload: dict):
+    """Диагностика роутера: упорядоченные кандидаты под задачу (без вызовов)."""
+    task = payload.get("task") or {}
+    role = str(payload.get("role") or "exec")
+    return {"enabled": model_router.enabled(),
+            "candidates": model_router.rank(task, role)}
 
 
 def _caps(payload_or_param) -> set[str]:
@@ -1155,20 +1651,25 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
     if not task and wait_s > 0:
         deadline = time.time() + min(wait_s, 120)
         while time.time() < deadline and not task:
-            await asyncio.sleep(0.5)
+            # Интервал 1.0 с (было 0.5 с, 23.11): каждый ждущий агент сканирует
+            # каталог задач каждые полсекунды, при ~9 ждущих циклах это ~18
+            # полных сканов/с (~50-60% ядра сервера круглосуточно). Задержка
+            # взятия задачи растёт до 1 с — на фоне медианного ожидания в
+            # очереди (минуты) это незаметно.
+            await asyncio.sleep(1.0)
             task = await asyncio.to_thread(
                 queue_service.next_for, agent, caps_set, lease_s=lease_s,
                 exclude=skip, pid=pid, peek=bool(peek))
     if task:
         if peek:
-            return task   # карточка без lease — аренда не захватывалась
+            return _finite_of(task)   # карточка без lease — аренда не захватывалась
         card = queue_service.read_card(task["id"])
         lease = task["lease"]
         _recall_to_log(task["id"], str(card.get("text") or ""))
         loop = _event_loop()
         _post_event(loop, {"type": "task:status", "task_id": task["id"],
                            "status": "in_progress"})
-        return {**card, "lease": lease}
+        return _finite_of({**card, "lease": lease, "resume": checkpoints.claimed_context(task["id"])})
     # Диагностика вместо немого 404: отличаем «действительно пусто» от «задачи
     # открыты, но скрыты cooldown-ом/бэкоффом/капсами» (инцидент 23.10: health
     # показывал open>0, а next отвечал «нет задач» — выглядело как ложь).
@@ -1187,8 +1688,10 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
     if busy:
         parts.append("в работе: " + "; ".join(busy))
     if blocked_ids:
-        parts.append("заблокированы (нужен комментарий владельца): "
-                     + ", ".join(blocked_ids))
+        parts.append("приостановлены: " + ", ".join(blocked_ids))
+    waiting_ids = [t["id"] for t in all_t if t.get("status") == "waits_owner"]
+    if waiting_ids:
+        parts.append("ожидают ответа владельца: " + ", ".join(waiting_ids))
     hidden = len(queue_service.open_tasks())
     if hidden:
         parts.append(f"открыто, но скрыто для вас (cooldown/backoff/капсы): {hidden}")
@@ -1207,10 +1710,12 @@ async def claim_task(task_id: str, payload: dict):
         raise HTTPException(403, f"агент «{agent_name}» выключен владельцем — "
                                  "задачи не берёт (включить: POST /api/agents/"
                                  f"{agents._norm(agent_name)}/enabled)")
+    caps = _caps(payload["caps"]) if "caps" in payload else orchestrator.caps_for(agent_name)
     try:
         lease = await asyncio.to_thread(
-            leases.claim, task_id, agent_name,
-            lease_s=payload.get("lease_s"), pid=payload.get("pid"))
+            leases.claim, task_id, agent_name, caps=caps,
+            lease_s=payload.get("lease_s"), pid=payload.get("pid"),
+            managed_loop=payload.get("managed_loop") is True)
     except KeyError:
         raise HTTPException(404, "task not found")
     except leases.LeaseHeld as e:
@@ -1221,14 +1726,20 @@ async def claim_task(task_id: str, payload: dict):
                               f"{lease.get('lease_until')})")
     old = store.read_task(task_id) or {}
     _recall_to_log(task_id, str(old.get("text") or ""))
-    queue_service.append_history(task_id, from_status=old.get("status"),
+    # Прежний статус берём из lease (leases.claim фиксирует его под локом ДО
+    # перезаписи): чтение после claim всегда видело «in_progress» (T639).
+    queue_service.append_history(task_id,
+                                 from_status=lease.get("from_status")
+                                 or old.get("status"),
                                  to_status="in_progress", actor=agent_name,
-                                 reason="claim")
+                                 reason="claim", run_id=lease.get("run_id") or "")
     loop = _event_loop()
     _post_event(loop, {"type": "task:status", "task_id": task_id,
                        "status": "in_progress"})
     return {"ok": True, "task_id": task_id,
-            "lease": {k: lease[k] for k in ("agent", "started", "lease_until")}}
+            "lease": {k: lease[k] for k in
+                      ("agent", "started", "lease_until", "run_id")},
+            "resume": checkpoints.claimed_context(task_id)}
 
 
 @app.post("/api/tasks/{task_id}/heartbeat")
@@ -1242,7 +1753,9 @@ async def heartbeat_task(task_id: str, payload: dict):
     try:
         lease = await asyncio.to_thread(leases.heartbeat, task_id, agent_name,
                                         lease_s=payload.get("lease_s"),
-                                        pid=payload.get("pid"))
+                                        pid=payload.get("pid"),
+                                        worker_pid=payload.get("worker_pid"),
+                                        run_id=payload.get("run_id"))
     except leases.LeaseHeld as e:
         # зомби-companion: сессия, решавшая задачу, умерла/отпустила её, а её
         # фоновый heartbeat-цикл жив и стучится дальше (27.10, T256: 789
@@ -1260,6 +1773,12 @@ async def heartbeat_task(task_id: str, payload: dict):
             _zombie_409[key] = n409
         if n409 >= 2 and key not in _zombie_notified:
             _zombie_notified.add(key)
+            # Дубль в server.log: письмо владельцу не грепается при разборе
+            # дня, а access-строка 409 не называет агента (12.11 T729: 24x409
+            # за 30 мин, виновника по логам не найти).
+            logging.getLogger(__name__).warning(
+                "Зомби-heartbeat: агент %s бьёт 409 по задаче %s "
+                "(%d подряд): %s", agent_name, task_id, n409, e)
             if len(_zombie_notified) > 500:  # защита от роста на века
                 _zombie_notified.clear()
             try:
@@ -1273,21 +1792,73 @@ async def heartbeat_task(task_id: str, payload: dict):
         raise HTTPException(409, str(e))
     _zombie_409.pop((task_id, agent_name), None)
     return {"ok": True, "task_id": task_id,
-            "lease": {k: lease[k] for k in ("agent", "started", "lease_until")}}
+            "lease": {k: lease[k] for k in
+                      ("agent", "started", "lease_until", "run_id")}}
+
+
+@app.post("/api/tasks/{task_id}/checkpoint")
+async def checkpoint_task(task_id: str, payload: dict):
+    """Контрольная точка значимого действия (assistant-006).
+
+    {run_id, action, phase?, intention?, idempotency_key?, response?,
+    postcondition?, verified?, note?}. run_id обязателен и должен совпадать
+    с живой арендой (fencing) — контрольная точка привязана к попытке и
+    переживает потерю аренды: новый исполнитель продолжает с неё, повтор
+    значимого действия не дублирует внешнее побочное действие."""
+    action = str(payload.get("action") or "").strip()
+    if not action:
+        raise HTTPException(400, "action required")
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    try:
+        rec = await asyncio.to_thread(
+            checkpoints.record, task_id, payload.get("run_id"), action,
+            phase=str(payload.get("phase") or "after"),
+            agent=str(payload.get("agent") or ""),
+            intention=payload.get("intention") or "",
+            idempotency_key=str(payload.get("idempotency_key") or ""),
+            response=payload.get("response") or "",
+            postcondition=str(payload.get("postcondition") or ""),
+            verified=payload.get("verified"),
+            note=str(payload.get("note") or ""),
+            outcome=str(payload.get("outcome") or ""))
+    except checkpoints.CheckpointConflict as e:
+        raise HTTPException(409, {"code": e.code, "message": str(e)})
+    except leases.LeaseHeld as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "checkpoint": rec}
+
+
+@app.get("/api/tasks/{task_id}/checkpoints")
+def checkpoints_list(task_id: str):
+    """Контрольные точки задачи (для продолжения с подтверждённого состояния)."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    rows = checkpoints.list_records(task_id)
+    return {"ok": True, "checkpoints": rows, "last": rows[-1] if rows else None,
+            "summary": checkpoints.summary(task_id)}
 
 
 @app.post("/api/tasks/{task_id}/release")
-async def release_task(task_id: str, payload: dict):
-    """Отпустить задачу: {agent, status?, result?}.
+async def release_task(task_id: str, payload: dict, background_tasks: BackgroundTasks):
+    """Отпустить задачу с run_id и при необходимости owner_updates_version из /resume.
 
-    status: open (вернуть в очередь), done (решена), blocked (не решена).
+    waits_owner требует открытой clarify-формы или текста owner_question.
     Не владелец аренды получает 409."""
     agent_name = str(payload.get("agent") or "").strip()
     if not agent_name:
         raise HTTPException(400, "agent required")
     status = payload.get("status")
-    if status not in (None, "open", "done", "blocked", "dropped"):
-        raise HTTPException(400, "status: open|done|blocked|dropped")
+    if status not in (None, "open", "done", "blocked", "waits_owner", "dropped"):
+        raise HTTPException(400, "status: open|done|blocked|waits_owner|dropped")
+    owner_question = payload.get("owner_question")
+    if "owner_question" in payload:
+        if (status != "waits_owner" or not isinstance(owner_question, str)
+                or not owner_question.strip()):
+            raise HTTPException(400, "owner_question: непустой текст для status=waits_owner")
+        owner_question = " ".join(owner_question.split())
     outcome = str(payload.get("outcome") or "").strip().lower()
     if outcome not in ("", "success", "failure", "neutral"):
         raise HTTPException(400, "outcome: success|failure|neutral")
@@ -1296,78 +1867,177 @@ async def release_task(task_id: str, payload: dict):
     # обязан отметить выполненное (POST /plan/toggle) или явно подтвердить
     # (confirm_unchecked_plan=true), что план закрыт не полностью. Guard
     # стоит ДО снятия аренды: отклонённый release не должен её тратить.
-    old = store.read_task(task_id)
-    if old is None:
-        raise HTTPException(404, "task not found")
-    if status == "done":
-        unchecked = store.unchecked_plan_items(old)
-        if unchecked and not payload.get("confirm_unchecked_plan"):
-            preview = "; ".join(u[:80] for u in unchecked[:3])
-            raise HTTPException(
-                409, f"в плане {len(unchecked)} невыполненных пунктов "
-                     f"(напр.: {preview}) — отметь выполненные через "
-                     f"POST /plan/toggle или повтори release с "
-                     f"confirm_unchecked_plan=true")
-    try:
-        released = await asyncio.to_thread(leases.release, task_id, agent_name)
-    except KeyError:
-        raise HTTPException(404, "task not found")
-    if not released:
-        lease = leases.info(task_id)
-        if lease and (lease.get("agent") or "") != agent_name:
-            raise HTTPException(409, "аренда не ваша или уже снята")
-        # аренды нет вовсе: завершать (done/blocked) нельзя — это гонка
-        # зомби-сессий (инцидент 23.10, T216: сессия с отвалившейся арендой
-        # перезаписала готовый результат другим агентом). Разрешаем только
-        # вернуть в очередь / отменить / снять аренду.
-        if status in ("done", "blocked"):
-            raise HTTPException(
-                409, "аренды нет — сделайте claim заново (защита от гонки сессий)")
-    t = store.read_task(task_id) or {}
-    result = str(payload.get("result") or "").strip()
-    old = store.read_task(task_id) or {}
-    # T384/§37: зомби-сессия без аренды не должна откатывать завершённый
-    # этап workflow (живой случай приёмки: двойной release агента вернул
-    # done-этап в open и заблокировал агрегацию родителя). Доработка этапа
-    # делается rework-механизмом качества, а не release open.
-    if (status == "open" and old.get("status") == "done"
-            and (old.get("stage_name") or old.get("stage_type"))):
-        raise HTTPException(409, "этап workflow уже завершён — повторный "
-                                 "release open невозможен; доработка через "
-                                 "качество (rework)")
-    # anti-churn (T427/P1-9, из петли T364: 62 мин и сожжённые attempts):
-    # завершённая задача не возвращается в очередь release-ом агента —
-    # reopen только через уточнение владельца (note с resume).
-    if status == "open" and old.get("status") == "done":
-        raise HTTPException(409, "задача завершена (done) — возврат в open "
-                                 "release-ом запрещён (anti-churn); reopen — "
-                                 "только уточнением владельца в чате задачи")
-    if status:
-        fields = {"status": status}
-        if result:
-            fields["result"] = result[:2000]
-        if status == "open":
-            # метка для анти-«быстрого перехвата»: следующий claim в течение
-            # 120 c не считает себя неудачной попыткой (см. leases.claim)
-            fields["released_open_at"] = store.now_iso()
-            fields["next_claim_after"] = None
-            # анти-дребезг (T004 21.10: 9 попыток за 47 мин, 3 агента по кругу
-            # сдались): неудача агента ставит персональный cooldown на задачу
-            fails = dict(old.get("agent_fail_at") or {})
-            fails[agent_name] = store.now_iso()
-            fields["agent_fail_at"] = fails
-        t = store.update_task(task_id, **fields)
-        queue_service.append_history(task_id, from_status=old.get("status"),
-                                     to_status=status, actor=agent_name,
-                                     reason=result[:200] or "release")
-        store.append_log(task_id, f"✔ Агент «{agent_name}» завершил: {status}"
-                                  + (f" — {result[:200]}" if result else ""))
+    def commit_release(status):
+        with leases._LOCK, store._WRITE_LOCK:
+            old = store.read_task(task_id)
+            if old is None:
+                raise HTTPException(404, "task not found")
+            lease = leases.info(task_id)
+            if (lease and leases.same_agent(lease.get("agent"), agent_name)
+                    and lease.get("run_id") == payload.get("run_id") and status):
+                if old.get("status") == "dropped" and status != "dropped":
+                    raise HTTPException(409, {"code": "task_cancelled", "message": "Владелец отменил задачу."})
+                latest = note_kind.updates_version(note_kind.owner_updates(old))
+                seen = payload.get("owner_updates_version", lease.get("owner_updates_version"))
+                has_snapshot = "owner_updates_version" in lease or "owner_updates_version" in payload
+                if status != "open" and has_snapshot and seen != latest:
+                    raise HTTPException(409, {
+                        "code": "owner_updates_changed",
+                        "message": "Уточнения изменились. Перечитайте /resume и учтите их перед завершением.",
+                    })
+            pending = (clarify.pending_text(old.get("notes") or [])
+                       if status in ("done", "blocked", "waits_owner") else None)
+            question_root = plan.owner_question_root(old) if pending or status == "waits_owner" else None
+            if question_root and question_root != task_id:
+                if status == "waits_owner" or (status == "blocked" and pending):
+                    raise HTTPException(409, {
+                        "code": "owner_question_in_root", "task_id": question_root,
+                        "message": "Опубликуйте вопрос в главной задаче. Завершённый этап закройте как done.",
+                    })
+                pending = None
+            if pending:
+                status = "waits_owner"
+            elif status == "waits_owner" and not owner_question:
+                raise HTTPException(400, "Опубликуйте clarify-форму или передайте owner_question")
+            if status == "done":
+                try:
+                    checkpoints.assert_complete(task_id)
+                except checkpoints.CheckpointConflict as error:
+                    raise HTTPException(409, {"code": error.code, "message": str(error)})
+                unchecked = store.unchecked_plan_items(old)
+                pending_owner = [item for item in unchecked if item.startswith(
+                    ("Уточнение владельца: ", "Уточнение владельца (изменено): "))]
+                if pending_owner:
+                    raise HTTPException(409, {
+                        "code": "owner_clarifications_incomplete",
+                        "message": "Выполните уточнения владельца и отметьте их в плане.",
+                        "items": pending_owner[:10],
+                    })
+                if unchecked and not payload.get("confirm_unchecked_plan"):
+                    preview = "; ".join(u[:80] for u in unchecked[:3])
+                    raise HTTPException(
+                        409, f"в плане {len(unchecked)} невыполненных пунктов "
+                             f"(напр.: {preview}) — отметь выполненные через "
+                             f"POST /plan/toggle или повтори release с "
+                             f"confirm_unchecked_plan=true")
+            try:
+                released = leases.release(task_id, agent_name, run_id=payload.get("run_id"))
+            except KeyError:
+                raise HTTPException(404, "task not found")
+            if not released:
+                lease = leases.info(task_id)
+                if lease:
+                    raise HTTPException(409, "аренда не ваша или run_id попытки устарел")
+                if old.get("run_id") and old["run_id"] != payload.get("run_id"):
+                    raise HTTPException(409, "run_id попытки устарел — состояние задачи не изменено")
+                # Без аренды нельзя завершить или приостановить попытку — это гонка
+                # зомби-сессий (инцидент 23.10, T216: сессия с отвалившейся арендой
+                # перезаписала готовый результат другим агентом). Разрешаем только
+                # вернуть в очередь / отменить / снять аренду.
+                if status in ("done", "blocked", "waits_owner"):
+                    raise HTTPException(
+                        409, "аренды нет — сделайте claim заново (защита от гонки сессий)")
+            t = store.read_task(task_id) or {}
+            result = str(payload.get("result") or "").strip()
+            if status == "waits_owner" and not pending:
+                title = "Нужен ваш ответ"
+                card = {"title": title, "questions": [{"text": owner_question, "type": "text"}]}
+                note = f"[агент] {title}.\n\n{store.CLARIFY_FENCE}\n{json.dumps(card)}\n```"
+                if result:
+                    note += f"\n\n{result[:2000]}"
+                store.append_note(task_id, note)
+            # T384/§37: зомби-сессия без аренды не должна откатывать завершённый
+            # этап workflow (живой случай приёмки: двойной release агента вернул
+            # done-этап в open и заблокировал агрегацию родителя). Доработка этапа
+            # делается rework-механизмом качества, а не release open.
+            if (status == "open" and old.get("status") == "done"
+                    and (old.get("stage_name") or old.get("stage_type"))):
+                raise HTTPException(409, "этап workflow уже завершён — повторный "
+                                         "release open невозможен; доработка через "
+                                         "качество (rework)")
+            # anti-churn (T427/P1-9, из петли T364: 62 мин и сожжённые attempts):
+            # завершённая задача не возвращается в очередь release-ом агента —
+            # reopen только через уточнение владельца (note с resume).
+            if status == "open" and old.get("status") == "done":
+                raise HTTPException(409, "задача завершена (done) — возврат в open "
+                                         "release-ом запрещён (anti-churn); reopen — "
+                                         "только уточнением владельца в чате задачи")
+            # Передача попытки (assistant-006): release фиксирует цель, сделанное,
+            # доказательства, незавершённое, решения и следующий шаг — новый
+            # исполнитель продолжает с проверенного состояния, а не с нуля. Текст
+            # модели не объявляет непроверенное выполненным: за это отвечает
+            # verified в контрольных точках и evidence здесь.
+            handoff = payload.get("handoff")
+            fields_handoff = {}
+            if isinstance(handoff, dict) and any(
+                    str(v or "").strip() for v in handoff.values()):
+                cleaned = checkpoints.clean_handoff(handoff, old)
+                cleaned["agent"] = agent_name
+                cleaned["run_id"] = str(payload.get("run_id") or "")
+                cleaned["at"] = store.now_iso()
+                fields_handoff["handoff"] = cleaned
+            if status or fields_handoff:
+                fields = dict(fields_handoff)
+                if status:
+                    fields["status"] = status
+                if result:
+                    fields["result"] = result[:2000]
+                if status == "open":
+                    # метка для анти-«быстрого перехвата»: следующий claim в течение
+                    # 120 c не считает себя неудачной попыткой (см. leases.claim)
+                    fields["released_open_at"] = store.now_iso()
+                    fields["next_claim_after"] = None
+                    # анти-дребезг (T004 21.10: 9 попыток за 47 мин, 3 агента по кругу
+                    # сдались): неудача агента ставит персональный cooldown на задачу
+                    fails = dict(old.get("agent_fail_at") or {})
+                    fails[agent_name] = store.now_iso()
+                    fields["agent_fail_at"] = fails
+                t = store.update_task(task_id, **fields)
+                if status:  # handoff без смены статуса историю переходов не пишет
+                    queue_service.append_history(task_id, from_status=old.get("status"),
+                                                 to_status=status, actor=agent_name,
+                                                 reason=result[:200] or "release", run_id=payload.get("run_id") or "")
+                    store.append_log(task_id, f"✔ Агент «{agent_name}» завершил: {status}"
+                                              + (f" — {result[:200]}" if result else ""))
+                if status == "blocked":
+                    note = result or "Исполнитель не указал причину."
+                    t = store.append_note(task_id, f"[агент] Работа приостановлена.\n\n{note}")
+            return t, status, result, fields_handoff
+
+    t, status, result, fields_handoff = await asyncio.to_thread(commit_release, status)
+    def after_release(callback, *args):
+        try:
+            callback(*args)
+        except Exception:
+            logging.getLogger(__name__).exception("Ошибка после завершения %s: %s", task_id, callback.__name__)
+
+    if status or fields_handoff:
+        # T622 (P1 из T558): родитель закрыт (done/blocked/dropped) —
+        # открытые подзадачи закрываются каскадом, чтобы не висеть в
+        # очереди и не разбираться агентами впустую
+        if status == "dropped":
+            # assistant-006: работа отменена — изолированный worktree задачи
+            # больше не нужен (done/blocked сохраняют worktree: артефакты
+            # правок могут понадобиться владельцу; уборка — assistant-015)
+            try:
+                from server import workspace as _ws
+                if _ws.remove_worktree(task_id):
+                    store.append_log(task_id,
+                                     "🧹 workspace: worktree задачи удалён")
+            except Exception:
+                pass
+        if status in ("done", "blocked", "dropped"):
+            try:
+                plan.superseed_children(
+                    task_id, actor=agent_name,
+                    reason="родитель закрыт (%s)%s" % (
+                        status, ": " + result[:120] if result else ""))
+            except (KeyError, OSError, ValueError):
+                pass
         # T415 (уточнение 20:22): агент вернул задачу как заблокированную —
         # голосом «Требуется ручное действие по задаче T номер»
-        if status == "blocked":
-            import threading
-            threading.Thread(target=notify.speak_owner_action, args=(task_id,),
-                             daemon=True).start()
+        if status == "waits_owner":
+            background_tasks.add_task(after_release, notify.speak_owner_action, task_id)
         # Типизированная задача (навык): результат решения автоматически
         # накапливается в опыте навыка — следующие запуски идут уже с опытом.
         if status == "done" and t.get("skill") and result:
@@ -1387,31 +2057,63 @@ async def release_task(task_id: str, payload: dict):
         # зависимых этапов и агрегация родителя (раньше работала только для
         # движковых путей; release локального агента родителя не собирал).
         if t.get("parent"):
-            _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
-                               "status": t.get("status", "open")})
+            if status != "waits_owner":
+                _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
+                                   "status": t.get("status", "open")})
             workflow.on_step_done(task_id)
         # §36 (T384, проход 15): Self-Improvement — фоновый анализ фактов
         # завершённого экземпляра навыка -> предложения улучшений. Не
         # блокирует release: все ошибки глушатся внутри on_release.
         if t.get("skill") and status in ("done", "blocked"):
-            import threading
-            threading.Thread(target=improve.on_release, args=(t,),
-                             daemon=True).start()
+            background_tasks.add_task(after_release, improve.on_release, t)
+
+        # assistant-004: штатный CLI-путь подключается к Result Registry —
+        # на release done сохраняем структурированный результат (контракт
+        # агента из payload["structured_result"] или честный минимальный,
+        # собранный сервером) и артефакты попытки (runtime-лог, отчёт).
+        # Ошибка глушится в лог — release не блокируется.
+        if status == "done":
+            try:
+                from server import results as _results_engine
+                _results_engine.save_cli_result(
+                    task_id, payload, agent=agent_name,
+                    run_id=str(payload.get("run_id") or ""))
+            except Exception as e:  # noqa: BLE001 — release не блокируем
+                store.append_log(task_id,
+                                 "structured result не сохранён: " + str(e))
+        # Автоматическое кросс-агентное ревью (T727, решение владельца
+        # 12.11): release done подходящей задачи создаёт задачу независимого
+        # ревью другому агенту. Фон — release не блокируется, ошибки
+        # глушатся внутри maybe_auto_review.
+        if status == "done":
+            background_tasks.add_task(after_release, review.maybe_auto_review, t, agent_name)
+            # T960 (владелец, 14.11): release done ЗАДАЧИ-РЕВЬЮ завершает
+            # итерацию верификации исходной задачи — без замечаний цикл
+            # финализируется (один итоговый ответ + одно уведомление).
+            if t.get("source") == "review" and t.get("review_of"):
+                background_tasks.add_task(after_release, review.on_review_done, t, agent_name)
+        elif status == "blocked" and t.get("source") == "review" \
+                and t.get("review_of"):
+            # T960 (находка F001 кросс-ревью, 14.11): blocked задачи-ревью
+            # тоже завершает итерацию — без хука исходная задача молча висит
+            # без итогового ответа и уведомления (blocked-уведомление
+            # notify.py покрывает только source=telegram/email).
+            background_tasks.add_task(after_release, review.on_review_blocked, t, agent_name, result)
         audit.record("task.release", actor=agent_name, resource=task_id,
                      result=status, reason=result[:200])
         # T227: галочка «отправить результат на e-mail» — после успешного
         # завершения задачи шлём полный контент письмом (фон, без блокировки
         # release; перебор send-аккаунтов до первой успешной)
-        if status == "done" and t.get("email_result"):
-            import threading
-            threading.Thread(target=email_mod.send_task_result,
-                             args=(task_id,), daemon=True).start()
+        # T960: для задач с авто-ревью письмо — один раз, на финальной
+        # версии после цикла ревью (шлёт review._finalize_final_answer),
+        # а не на каждом промежуточном done.
+        if status == "done" and t.get("email_result") and not review.requires_review(t):
+            background_tasks.add_task(after_release, email_mod.send_task_result, task_id)
         # Бага 24.10 (T001): после задач остаются открытые вкладки браузера.
         # Уборка на КАЖДОМ release (фон): playwright-вкладки моста закрываем
         # всегда — это вкладки агентов по определению.
-        if status in ("done", "blocked", "dropped"):
-            import threading
-            threading.Thread(target=_cleanup_browser_tabs, daemon=True).start()
+        if status in ("done", "blocked", "waits_owner", "dropped"):
+            background_tasks.add_task(after_release, _cleanup_browser_tabs)
         # Уточнение владельца 30.10 (T331): промежуточные шаги/мысли нужны
         # в чате только на время решения. После завершения (done/dropped)
         # лог уходит в архив и «## Журнал», живой лог удаляется, открытые
@@ -1424,14 +2126,70 @@ async def release_task(task_id: str, payload: dict):
     else:
         store.append_log(task_id, f"⏏ Агент «{agent_name}» отпустил задачу "
                                   f"(статус {t.get('status')})")
-    prio, reason = scoring.compute_score(t)
     loop = _event_loop()
     _post_event(loop, {"type": "task:status", "task_id": task_id,
                        "status": t.get("status", "open"),
                        "result": t.get("result") or "",
                        "actor": agent_name})
-    return {"ok": True, "task_id": task_id,
-            "task": {**t, "priority": prio, "score_reason": reason}}
+    return {"ok": True, "task_id": task_id, "task": t}
+
+
+def _link_subtask(child_id: str, parent_id: str, actor: str = "owner") -> dict:
+    """Структурная связь «дочерняя задача → родитель» (T789): бейдж
+    «↖ Родительская задача» в UI работает только по полю parent, а подзадачи,
+    создаваемые агентами через API (навыки), оставались без связки — родство
+    жило лишь текстом задачи. По образцу plan.clarification_subtask:
+    parent/subtask/trace_id у ребёнка + children у родителя + логи обеим."""
+    parent_id = str(parent_id or "").strip()
+    if not parent_id:
+        raise HTTPException(400, "parent пуст")
+    if parent_id == child_id:
+        raise HTTPException(400, "задача не может быть родителем самой себя")
+    parent = store.read_task(parent_id)
+    if not parent:
+        raise HTTPException(404, f"родительская задача не найдена: {parent_id}")
+    # цикл: ребёнок уже в цепочке родителей нового родителя -> цикл
+    # (A.parent=B при B.parent=A ломает task_chain/root_task_id)
+    if any(c.get("id") == child_id for c in store.task_chain(parent_id)):
+        raise HTTPException(400, f"цикл: {child_id} уже в цепочке "
+                                 f"родителей {parent_id}")
+    # перелинковка: чистим children старого родителя, иначе ребёнок
+    # числится у двух родителей
+    old_parent = str((store.read_task(child_id) or {})
+                     .get("parent") or "").strip()
+    if old_parent and old_parent != parent_id:
+        op = store.read_task(old_parent) or {}
+        if op:
+            store.update_task(old_parent, children=[
+                c for c in (op.get("children") or []) if c != child_id])
+    child = store.update_task(child_id, parent=parent_id, subtask=True,
+                              trace_id=store.root_task_id(parent_id))
+    children = [c for c in (parent.get("children") or []) if c != child_id]
+    store.update_task(parent_id, children=children + [child_id])
+    store.append_log(child_id, f"🔗 Связь с родительской задачей: {parent_id}"
+                               f" ({actor})")
+    store.append_log(parent_id, f"🔗 Добавлена дочерняя задача: {child_id}"
+                                f" ({actor})")
+    return child
+
+
+def _unlink_subtask(child_id: str, actor: str = "owner") -> dict:
+    """Снять связь с родителем (PATCH parent=null): чистка children старого
+    родителя + сброс parent/subtask/trace_id у ребёнка."""
+    child = store.read_task(child_id) or {}
+    old_parent = str(child.get("parent") or "").strip()
+    if old_parent:
+        parent = store.read_task(old_parent) or {}
+        if parent:
+            store.update_task(old_parent, children=[
+                c for c in (parent.get("children") or []) if c != child_id])
+            store.append_log(old_parent, f"⛓️ Удалена дочерняя задача: "
+                                         f"{child_id} ({actor})")
+    child = store.update_task(child_id, parent=None, subtask=None,
+                              trace_id=None)
+    store.append_log(child_id, f"⛓️ Связь с родительской задачей снята "
+                               f"({actor})")
+    return child
 
 
 @app.post("/api/tasks")
@@ -1465,14 +2223,18 @@ def create_task(payload: dict):
         raise HTTPException(400, str(e))
     if t.get("duplicate_of"):
         return t
+    # T789: подзадача, создаваемая агентом/навыком, сразу связывается с
+    # родителем (бейдж «↖ Родительская задача» в UI живёт по полю parent)
+    if payload.get("parent"):
+        _link_subtask(t["id"], str(payload["parent"]), actor="owner")
+        t = store.read_task(t["id"]) or t
     # T227: галочка «отправить результат на e-mail» (по умолчанию выключена)
     if payload.get("email_result"):
         store.update_task(t["id"], email_result=True)
     audit.record("task.create", actor="owner", resource=t["id"], result="created")
-    prio, reason = scoring.compute_score(t)
-    t = store.update_task(t["id"], priority=prio)
+    t = store.read_task(t["id"]) or t
     loop = _event_loop()
-    _post_event(loop, {"type": "task:created", "task": {**t, "score_reason": reason}})
+    _post_event(loop, {"type": "task:created", "task": t})
     # Разбиение на подзадачи (параллельные исполнители) — ТОЛЬКО по явному
     # флагу decompose=true (T018): раньше любая задача >1200 символов с
     # абзацами (двойными переносами) сама превращалась в parent+subtasks,
@@ -1482,8 +2244,7 @@ def create_task(payload: dict):
                  if payload.get("decompose") else None)
     if child_ids:
         t = store.read_task(t["id"]) or t
-        _post_event(loop, {"type": "task:updated",
-                           "task": {**t, "score_reason": reason}})
+        _post_event(loop, {"type": "task:updated", "task": t})
         if loop is not None:
             _spawn_bg(_launch_subtasks(child_ids))
     # T479: галка «Распараллелить» — промт анализируется советником, по плану
@@ -1500,7 +2261,7 @@ def create_task(payload: dict):
         except (KeyError, OSError, ValueError) as e:
             store.append_log(t["id"],
                              "⚠ Распараллеливание не запущено: %s" % e)
-    return {**t, "score_reason": reason}
+    return t
 
 
 # --- Типизированные задачи (навыки): сводки и накопление опыта ---
@@ -1513,11 +2274,36 @@ def list_skills():
 
 @app.get("/api/skills/{name}")
 def get_skill(name: str):
-    """Навык целиком: skill.md («как и что работать») + опыт experience.md."""
+    """Навык целиком: skill.md («как и что работать») + опыт experience.md
+    + индикаторы зрелости и актуальный рецепт (assistant-009)."""
     sk = store.read_skill(name)
     if not sk:
         raise HTTPException(404, "skill not found")
+    try:
+        sk["indicators"] = store.skill_indicators(name)
+    except Exception:
+        sk["indicators"] = {}
+    sk["recipe"] = store.read_recipe(name)
     return sk
+
+
+@app.get("/api/clone/status")
+def clone_status_board():
+    """Табло «Мой клон» (вкладка «Дела», уточнение владельца 18.11):
+    текущее состояние дел на рабочих источниках - что кому отвечено,
+    какие задачи в работе. Данные пишет scripts/clone_status.py навыка
+    при прогоне; здесь только чтение файла, никаких отправок."""
+    path = config.SKILLS / chief_of_staff.SKILL / "status.json"
+    if not path.exists():
+        path = config.SKILLS / chief_of_staff.LEGACY_SKILL / "status.json"
+    if not path.exists():
+        return dict(ok=False, reason="Табло ещё не собиралось - запустите "
+                                     "навык «Личный управляющий» с чтением рабочих источников")
+    try:
+        board = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "status.json не читается: %s" % exc)
+    return dict(ok=True, board=board)
 
 
 @app.get("/api/skills/{name}/metrics")
@@ -1614,19 +2400,119 @@ def decide_skill_improvement(name: str, iid: str, payload: dict):
         raise HTTPException(400, str(e))
 
 
+@app.get("/api/improve/scope")
+def improve_scope():
+    """Реестр областей самоулучшения (Этап 11, T523): что система может
+    предлагать улучшать и что НИКОГДА не меняет самостоятельно."""
+    return improve.scope()
+
+
+@app.get("/api/skills/{name}/experiments")
+def skill_experiments(name: str):
+    """Контролируемые эксперименты навыка (Этап 11, T523):
+    предложение -> экспериментальная версия -> эталоны -> сравнение
+    -> безопасность -> одобрение/canary -> мониторинг -> promote/rollback."""
+    if not store.read_skill(name):
+        raise HTTPException(404, "skill not found")
+    return dict(skill=name, enabled=improve.enabled(),
+                experiments=improve.list_experiments(name))
+
+
+@app.post("/api/skills/{name}/experiments/start")
+def start_skill_experiment(name: str, payload: dict):
+    """Запустить эксперимент: {iid, by?} — baseline + черновик-кандидат
+    + прогон эталонного набора. Площадь изменения проверяется защитой
+    запрещённых областей."""
+    if not store.read_skill(name):
+        raise HTTPException(404, "skill not found")
+    try:
+        return improve.start_experiment(
+            name, iid=str((payload or {}).get("iid") or ""),
+            by=str((payload or {}).get("by") or "owner"))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "proposal not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _skill_experiment_action(name: str, eid: str, payload: dict, fn):
+    if not store.read_skill(name):
+        raise HTTPException(404, "skill not found")
+    try:
+        return fn()
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "experiment not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/skills/{name}/experiments/{eid}/compare")
+def compare_skill_experiment(name: str, eid: str):
+    """Сравнение с базовой версией по фактам эталонных запусков:
+    verdict better/worse/insufficient; worse -> отклонение с сохранением
+    вывода."""
+    return _skill_experiment_action(
+        name, eid, {}, lambda: improve.compare(name, eid))
+
+
+@app.post("/api/skills/{name}/experiments/{eid}/safety")
+def safety_skill_experiment(name: str, eid: str):
+    """Проверка безопасности и прав (только для вердикта better)."""
+    return _skill_experiment_action(
+        name, eid, {}, lambda: improve.safety_check(name, eid))
+
+
+@app.post("/api/skills/{name}/experiments/{eid}/approve")
+def approve_skill_experiment(name: str, eid: str, payload: dict):
+    """Одобрение владельца + canary-выпуск (by != owner -> 403)."""
+    return _skill_experiment_action(
+        name, eid, payload,
+        lambda: improve.approve(name, eid,
+                                by=str((payload or {}).get("by") or "owner"),
+                                canary=bool((payload or {}).get("canary", True))))
+
+
+@app.post("/api/skills/{name}/experiments/{eid}/monitor")
+def monitor_skill_experiment(name: str, eid: str):
+    """Мониторинг качества canary: регрессия -> rollback, иначе publish."""
+    return _skill_experiment_action(
+        name, eid, {}, lambda: improve.monitor(name, eid))
+
+
+@app.post("/api/skills/{name}/experiments/{eid}/rollback")
+def rollback_skill_experiment(name: str, eid: str, payload: dict):
+    """Явный откат эксперимента к baseline: {reason?, by?}."""
+    return _skill_experiment_action(
+        name, eid, payload,
+        lambda: improve.rollback(
+            name, eid, by=str((payload or {}).get("by") or "owner"),
+            reason=str((payload or {}).get("reason") or "")))
+
+
 @app.post("/api/skills/{name}/experience")
 def add_experience(name: str, payload: dict):
-    """Дописать опыт навыка: {task_id?, text}. При завершении типизированной
-    задачи опыт копится сам; этот роут — для ручных/агенстких дополнений."""
+    """Дописать опыт навыка: {task_id?, text, kind?}. При завершении
+    типизированной задачи опыт копится сам (kind=fact); этот роут — для
+    ручных/агентских дополнений. kind — класс записи опыта (этап 06.5):
+    fact | observation | proposed | validated | rejected | stale.
+    Наблюдения агента пишутся kind=observation (не факт!), проверенное
+    знание — kind=validated, ошибочные записи помечаются rejected."""
     task_id = str(payload.get("task_id") or "").strip() or "manual"
     text = str(payload.get("text") or "").strip()
+    kind = str(payload.get("kind") or "observation").strip() or "observation"
     if not text:
         raise HTTPException(400, "text required")
-    sk = store.append_experience(name, task_id, text)
+    try:
+        sk = store.append_experience(name, task_id, text, kind=kind)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     if not sk:
         raise HTTPException(404, "skill not found")
     return sk
-
 
 @app.post("/api/skills")
 def create_skill(payload: dict):
@@ -1645,7 +2531,7 @@ def create_skill(payload: dict):
     # применить остальные настройки шаблона
     fields = {k: payload.get(k) for k in (
         "title", "enabled", "run_mode", "schedule_text",
-        "importance", "priority", "tags", "context_links",
+        "importance", "tags", "context_links",
         "runner", "needs",
         "duration_min", "until", "update_interval_min", "inputs",
         "success_criteria", "max_concurrent", "misfire_policy")
@@ -1663,14 +2549,16 @@ def create_skill(payload: dict):
 @app.patch("/api/skills/{name}")
 def patch_skill(name: str, payload: dict):
     """Редактировать шаблон навыка: {title?, text?, enabled?, run_mode?,
-    schedule_text?, importance?, priority?, tags?, context_links?, runner?,
+    schedule_text?, importance?, tags?, context_links?, runner?,
     needs?, duration_min?, until?, update_interval_min?, settings?}."""
     allowed = {"title", "text", "enabled", "run_mode", "schedule_text",
-               "importance", "priority", "tags", "context_links",
+               "importance", "tags", "context_links",
                "runner", "needs", "email_result",
                "duration_min", "until", "update_interval_min", "inputs",
                "success_criteria", "max_concurrent", "misfire_policy",
-               "lifecycle", "settings"}
+               "lifecycle", "settings",
+               # assistant-009: индикаторы области применимости/ограничений
+               "applies_to", "limitations"}
     fields = {k: v for k, v in payload.items() if k in allowed}
     if not fields:
         raise HTTPException(400, "нет допустимых полей")
@@ -1737,7 +2625,7 @@ def skill_ai_draft(payload: dict):
     prompt = str((payload or {}).get("prompt") or "").strip()
     if not prompt:
         raise HTTPException(400, "prompt required (описание навыка)")
-    if not config.llm_roles("adviser"):
+    if not config.enabled_llm_roles("adviser"):
         raise HTTPException(400, "советник не настроен: выберите модель "
                                  "на странице «Подключения»")
     L = chr(123)
@@ -1754,7 +2642,10 @@ def skill_ai_draft(payload: dict):
         resp = llm.chat_with_fallback("", [
             dict(role="system", content=system),
             dict(role="user", content=prompt),
-        ], role="adviser", temperature=config.LLM_TEMPERATURE_ADVISER)
+        ], role="adviser",
+            # assistant-008: описание навыка — роутеру (shadow)
+            task=dict(text=prompt),
+            temperature=config.LLM_TEMPERATURE_ADVISER)
     except Exception as e:
         raise HTTPException(502, f"советник недоступен: {e}")
     draft = _parse_llm_json(resp.text or "")
@@ -1778,7 +2669,7 @@ def task_suggest_stages(task_id: str):
     t = store.read_task(task_id)
     if not t:
         raise HTTPException(404, "task not found")
-    if not config.llm_roles("adviser"):
+    if not config.enabled_llm_roles("adviser"):
         raise HTTPException(400, "советник не настроен: выберите модель "
                                  "на странице «Подключения»")
     L = chr(123)
@@ -1794,7 +2685,10 @@ def task_suggest_stages(task_id: str):
         resp = llm.chat_with_fallback("", [
             dict(role="system", content=system),
             dict(role="user", content=(t.get("text") or "")[:6000]),
-        ], role="adviser", temperature=config.LLM_TEMPERATURE_ADVISER)
+        ], role="adviser",
+            # assistant-008: полная задача — роутеру (shadow)
+            task=t,
+            temperature=config.LLM_TEMPERATURE_ADVISER)
     except Exception as e:
         raise HTTPException(502, f"советник недоступен: {e}")
     data = _parse_llm_json(resp.text or "") or dict()
@@ -1802,6 +2696,33 @@ def task_suggest_stages(task_id: str):
     return dict(summary=str(data.get("summary") or ""),
                 stages=stages[:8],
                 raw=(resp.text or "")[:2000])
+
+
+@app.post("/api/skills/{name}/consolidate")
+def consolidate_skill_experience(name: str, payload: dict | None = None):
+    """Консолидация опыта (assistant-009): дедуп повторов, старые факты —
+    в архив без потери источников; validated/technique/decision остаются.
+    {keep_recent?: int}."""
+    if not store.read_skill(name):
+        raise HTTPException(404, "skill not found")
+    keep = 12
+    if payload and payload.get("keep_recent") is not None:
+        keep = max(0, int(payload["keep_recent"]))
+    return store.consolidate_experience(name, keep_recent=keep)
+
+
+@app.post("/api/skills/{name}/recipe/build")
+def build_skill_recipe(name: str, payload: dict):
+    """Механическая сборка рецепта навыка (assistant-009): {apply?: bool}.
+    apply=true — сохранить собранный рецепт в recipe.md (черновик)."""
+    if not store.read_skill(name):
+        raise HTTPException(404, "skill not found")
+    built = store.build_recipe(name)
+    if not built:
+        raise HTTPException(400, "нет прогонов — рецепт собрать не из чего")
+    if payload and payload.get("apply"):
+        store.save_recipe(name, built["recipe"], comment="manual build")
+    return built
 
 
 @app.post("/api/skills/{name}/distill")
@@ -1879,11 +2800,9 @@ def run_skill(name: str, payload: dict | None = None):
         raise HTTPException(400, str(e))
     if not t:
         raise HTTPException(400, "не удалось создать задачу из шаблона")
-    prio, reason = scoring.compute_score(t)
-    t = store.update_task(t["id"], priority=prio)
     loop = _event_loop()
-    _post_event(loop, {"type": "task:created", "task": {**t, "score_reason": reason}})
-    return {**t, "score_reason": reason}
+    _post_event(loop, {"type": "task:created", "task": t})
+    return t
 
 
 @app.get("/api/skills/{name}/versions")
@@ -2171,6 +3090,15 @@ def task_trace_endpoint(task_id: str):
             "events": evs}
 
 
+@app.get("/api/traces/recent")
+def traces_recent_endpoint(limit: int = 200, trace_id: str | None = None,
+                           task_id: str | None = None,
+                           level: str | None = None):
+    """Хвост спанов сквозной трассировки (T520)."""
+    return dict(spans=observability.trace_tail(
+        limit, trace_id=trace_id, task_id=task_id, level=level))
+
+
 @app.get("/api/tasks/{task_id}/artifacts")
 def artifacts_list_endpoint(task_id: str, include_owner: bool = True):
     """Артефакты задачи (§28); include_owner=False — скрыть owner-only."""
@@ -2194,7 +3122,8 @@ def artifact_create_endpoint(task_id: str, payload: dict):
             file_path=payload.get("file"),
             name=payload.get("name"),
             created_by=str(payload.get("created_by") or "owner"),
-            access=str(payload.get("access") or "agents"))
+            access=str(payload.get("access") or "agents"),
+            origin=payload.get("origin"), note=payload.get("note"))
     except KeyError:
         raise HTTPException(404, "task not found")
     except ValueError as e:
@@ -2206,19 +3135,41 @@ def artifact_create_endpoint(task_id: str, payload: dict):
 
 
 @app.get("/api/tasks/{task_id}/artifacts/{artifact_id}")
-def artifact_read_endpoint(task_id: str, artifact_id: str):
-    """Артефакт с содержимым (текстовые типы отдают text)."""
+def artifact_read_endpoint(task_id: str, artifact_id: str, raw: bool = False):
+    """Артефакт с содержимым (текстовые типы отдают text).
+    raw=true — отдать содержимое как файл: текстовые типы — text/plain,
+    файловые — как есть по сохранённому пути (для кликабельных артефактов в UI)."""
     art = store.read_artifact(task_id, artifact_id)
     if not art:
         raise HTTPException(404, "artifact not found")
+    if not raw:
+        return art
+    p = art.get("path")
+    if p and Path(p).is_file():
+        # F003 (ревью T929): raw-режим отдаёт файлы только из state/ —
+        # артефакт с абсолютным путём вне state/ содержимое не раскрывает.
+        if not Path(p).resolve().is_relative_to(config.STATE.resolve()):
+            raise HTTPException(403, "файл артефакта вне state/ не отдаётся")
+        media_type = ("text/plain; charset=utf-8"
+                      if art.get("type") in ("text", "json", "log") else None)
+        return FileResponse(p, media_type=media_type,
+                            filename=art.get("name") or Path(p).name)
+    if art.get("text") is not None:
+        return Response(content=str(art["text"]),
+                        media_type="text/plain; charset=utf-8")
     return art
 
 
 @app.post("/api/tasks/{task_id}/stages/{stage_name}/decision")
-def decide_stage_endpoint(task_id: str, stage_name: str, payload: dict):
+def decide_stage_endpoint(task_id: str, stage_name: str, payload: dict,
+                          request: Request):
     """Решение владельца по HUMAN_APPROVAL-этапу: {"decision": "approve"|
     "reject", "comment": "..."}. approve -> этап завершён, зависимые
-    запускаются; reject -> этап на доработку."""
+    запускаются; reject -> этап на доработку.
+    assistant-007: решение принимает только владелец — агент не может
+    одобрить собственный approval (атрибуция -> 403); не-loopback —
+    только с owner-токеном; loopback не-агент = владелец (ADR-0002)."""
+    security_mod.require_owner_decision(request, "stage.decision")
     t = store.read_task(task_id)
     if not t:
         raise HTTPException(404, "task not found")
@@ -2327,6 +3278,134 @@ def task_quality_result(task_id: str, check_id: str, payload: dict):
     _post_event(loop, {"type": "task:updated", "task": t})
     return t
 
+# --- Структурированные результаты (этап 03, T515) -------------------------
+
+@app.post("/api/tasks/{task_id}/result")
+def task_result_submit(task_id: str, payload: dict):
+    """Сохранить структурированный результат задачи: JSON-контракт по
+    server/schemas/task_result.schema.json рядом с человекочитаемым
+    Markdown-отчётом. Тело — сам контракт либо {"result": {...}, "by"?}.
+    Возвращает результат и сводку Quality Gate (уровни L1-L5)."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    data = payload.get("result") if isinstance(payload.get("result"), dict) \
+        else dict((k, v) for k, v in (payload or {}).items() if k != "by")
+    try:
+        r = results_engine.save_result(
+            task_id, data, by=str(payload.get("by") or "agent"),
+            attempt_id=payload.get("attempt_id"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return dict(task_id=task_id, result=r,
+                verification=results_engine.verification(task_id))
+
+
+@app.get("/api/tasks/{task_id}/result")
+def task_result_get(task_id: str):
+    """Структурированный результат + доказательства, приёмка (Acceptance
+    Engine) и сводка проверки по уровням L1-L5."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    data = results_engine.read_result_full(task_id)
+    if not data:
+        raise HTTPException(404, "структурированный результат не сохранён")
+    evidence = results_engine.validate_evidence(task_id, data["result"])
+    return dict(data,
+                verification=results_engine.verification(task_id, record=data, evidence=evidence),
+                acceptance=results_engine.acceptance(task_id, data["result"]),
+                evidence=evidence)
+
+
+@app.get("/api/results")
+def results_registry(category: str = "", outcome: str = ""):
+    """Result Registry: сохранённые типизированные результаты (опционально
+    ?category=development|audit|research|oms_answer|calculation|general)."""
+    from server import results as results_engine
+    return dict(results=results_engine.registry(category or None, outcome or None))
+
+
+@app.post("/api/tasks/{task_id}/review")
+def task_review_request(task_id: str, payload: dict):
+    """Independent Reviewer: запросить независимое ревью результата другим
+    агентом: {"reviewer"?, "by"?}. reviewer не может совпадать с автором
+    результата; результат ревью записывается назначенным reviewer через
+    /api/tasks/<id>/quality/<check_id>/result."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    try:
+        out = results_engine.request_independent_review(
+            task_id, reviewer=str(payload.get("reviewer") or ""),
+            by=str(payload.get("by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return out
+
+
+@app.post("/api/tasks/{task_id}/rework")
+def task_rework_request(task_id: str, payload: dict):
+    """Rework Controller: адресный возврат на исправление по находкам
+    структурированного результата: {"finding_ids": ["F001"], "comment"?,
+    "by"?}. Без повторного выполнения всей задачи; для этапа workflow —
+    штатный rework-цикл качества."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    try:
+        out = results_engine.request_rework(
+            task_id, payload.get("finding_ids") or [],
+            comment=str(payload.get("comment") or ""),
+            by=str(payload.get("by") or "reviewer"),
+            expected_version=payload.get("expected_version"),
+            expected_attempt_id=payload.get("expected_attempt_id"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except results_engine.ResultVersionConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return out
+
+@app.post("/api/tasks/{task_id}/review-findings")
+def task_review_findings(task_id: str, payload: dict):
+    """assistant-004: замечания независимого ревью добавляются в
+    структурированный результат отдельными находками (тело — объект с
+    ключом findings; элемент: title обязателен, severity/details
+    опциональны). Затем адресный rework делается по finding_id через
+    POST /api/tasks/<id>/rework — конкретное замечание исправляется без
+    повторного исследования всей задачи."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    try:
+        res = results_engine.add_review_findings(
+            task_id, payload.get("findings") or [],
+            by=str(payload.get("by") or "reviewer"),
+            expected_version=payload.get("expected_version"),
+            expected_attempt_id=payload.get("expected_attempt_id"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except results_engine.ResultVersionConflict as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return dict(task_id=task_id, result=res)
+
+
 @app.post("/api/tasks/{task_id}/stages")
 def task_stages_create(task_id: str, payload: dict):
     """Создать подзадачи-этапы по структуре: stages: [{name, text, deps, join,
@@ -2343,6 +3422,14 @@ def task_stages_create(task_id: str, payload: dict):
         raise HTTPException(404, "task not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    # T508: план родителя перестраивается по факту флоу — иначе после
+    # перезапуска/перепланирования в плане остаются только старые пункты,
+    # и по плану не видно, какие этапы реально созданы
+    try:
+        store.set_plan(task_id, flow._plan_items(
+            "Флоу этапов: %d шт. (перечислены ниже)" % len(ids), specs, ids))
+    except (KeyError, ValueError, OSError):
+        pass
     t = store.read_task(task_id)
     _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
                                 "status": t.get("status", "open")})
@@ -2351,45 +3438,170 @@ def task_stages_create(task_id: str, payload: dict):
 
 @app.get("/api/tasks/{task_id}")
 def get_task(task_id: str, response: Response,
-             if_none_match: str | None = Header(default=None)):
+             if_none_match: str | None = Header(default=None),
+             notes_limit: int | None = None):
     """Карточка задачи целиком (с notes/history). ETag по updated: панель
     задачи опрашивает карточку каждые 10 с — без изменений приходит 304
-    без тела, и большая задача (T376, >1 МБ) не парсится заново (T442)."""
-    t = _task_card(task_id)
-    fp = "-".join([t.get("updated", ""),
-                    str(len(t.get("notes") or [])),
-                    str(len(t.get("history") or []))])
-    etag = 'W/"task-' + task_id + '-' + fp
+    без тела, и большая задача (T376, >1 МБ) не парсится заново (T442).
+
+    notes_limit (T657) — серверная пагинация чата: возвращаются только
+    ПОСЛЕДНИЕ N заметок + notes_offset (индекс первой в полном списке) и
+    notes_total. Старые сообщения панель добирает через
+    GET /api/tasks/{id}/notes. В оконном ответе text/body содержат постановку
+    без служебных секций уточнений. Без параметра — полная карточка как раньше
+    (совместимость: классические клиенты и agent-loop.sh)."""
+    t = _task_card(task_id, file_version=True)
+    file_version = t.pop("_file_version", "")
+    notes = t.get("notes") or []
+    notes_offset = 0
+    windowed = notes_limit is not None and notes_limit >= 0
+    if windowed:
+        notes_offset = max(0, len(notes) - notes_limit)
+    representation = (task_id, file_version, t.get("verification"), notes_offset,
+                      "statement-v4" if windowed else "full")
+    fp = hashlib.sha256(json.dumps(representation).encode()).hexdigest()[:32]
+    etag = f'W/"task-{fp}"'
     response.headers["ETag"] = etag
     if if_none_match == etag:
-        return Response(status_code=304)
+        return Response(status_code=304, headers={"ETag": etag})
+    if windowed:
+        t = dict(t)
+        t["notes"] = notes[notes_offset:]
+        t["pending_clarify"] = _pending_clarify_view(t, notes)
+        # _user_text retains notes for solver compatibility. The UI explicitly
+        # requests a notes window and must not receive the same history again
+        # through its text/body fields.
+        text = t.get("text")
+        body = t.get("body")
+        if isinstance(text, str):
+            t["text"] = store.task_statement_view(text)
+        if isinstance(body, str):
+            t["body"] = t["text"] if body == text else store.task_statement_view(body)
+    t["notes_offset"] = notes_offset
+    t["notes_total"] = len(notes)
     return t
+
+
+@app.get("/api/tasks/{task_id}/notes")
+def get_task_notes(task_id: str, before: int = 0, limit: int = 50):
+    """Чанк уточнений для подгрузки старых сообщений чата (T657).
+
+    Возвращает заметки с индексами [max(0, before-limit), before) полного
+    списка — то есть до limit штук, заканчивающихся на позиции before
+    (самой ранней уже загруженной). Ответ: notes, offset (индекс первой),
+    total, has_more (есть ли ещё более старые)."""
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    notes = t.get("notes") or []
+    limit = max(1, min(limit, 200))
+    before = max(0, min(before, len(notes)))
+    start = max(0, before - limit)
+    return dict(ok=True, task_id=task_id,
+                notes=notes[start:before],
+                offset=start, total=len(notes),
+                has_more=start > 0)
+
+
+@app.get("/api/tasks/{task_id}/report")
+def get_task_report(task_id: str):
+    """Полный текст итогового отчёта задачи (T981, 14.11): в Telegram-боте
+    чат задачи недоступен и внутренние ссылки не открываются — владелец
+    читает решение прямо в боте. Источник: state/runtime/<id>-report.md,
+    который вёл автор через все итерации ревью (review._report_text);
+    фолбэк — result задачи."""
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    return dict(ok=True, task_id=task_id, text=review._report_text(task_id))
+
+
+@app.get("/api/tasks/{task_id}/notes-count")
+def get_task_notes_count(task_id: str):
+    """Лёгкий счётчик уточнений для цикла агента (T502). Полная карточка
+    большой задачи — мегабайты, а agent-loop.sh опрашивает уточнения каждые
+    5 с во время решения. Считаем тем же парсером, что и сервер
+    (store._parse_notes): заметки агентов помечены маркером и уточнениями
+    владельца не считаются (инцидент 06.11: решённая done задача
+    возвращалась циклом в очередь по ложному «необработанные уточнения» и
+    подхватывалась другим агентом — T501, T470, T482, T496, T498, T499)."""
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    notes = t.get("notes") or []
+    updates = note_kind.owner_updates(t)
+    return {"ok": True, "notes": len(notes), "owner_notes": len(updates),
+            "owner_updates_version": note_kind.updates_version(updates), "status": t.get("status"),
+            "last_is_agent": bool(notes) and "[агент]" in str(notes[-1])[:40]}
 
 
 @app.patch("/api/tasks/{task_id}")
 def patch_task(task_id: str, payload: dict):
     allowed = {"status", "importance", "urgency", "tags",
                "context_links", "attachments", "owner", "result",
-               "needs", "runner", "email_result",
-               "duration_min", "until", "update_interval_min"}
+               "needs", "runner", "email_result", "intent",
+               "duration_min", "until", "update_interval_min",
+               "parent", "title"}
     skill_allowed = {"enabled", "run_mode", "schedule_text", "duration_min"}
     fields = {k: v for k, v in payload.items() if k in allowed or k in skill_allowed}
-    if not fields:
+    # intent-карточка цели (assistant-001, 12.11): одно опциональное
+    # поле-словарь, для старых задач отсутствует. Не-словарь — 400;
+    # неизвестные ключи отбрасываем, intent=None снимает карточку.
+    if "intent" in fields:
+        it = fields["intent"]
+        if it is not None and not isinstance(it, dict):
+            raise HTTPException(400, "intent должен быть словарём")
+        if isinstance(it, dict):
+            fields["intent"] = {k: it[k] for k in store.INTENT_KEYS if k in it}
+    # T789: parent — не сырая правка поля, а структурная связка
+    # (_link_subtask/_unlink_subtask: children родителя, trace_id, логи);
+    # null/"" снимает связь. parent-only PATCH тоже валиден.
+    parent_patch = fields.pop("parent", None)
+    has_parent_patch = "parent" in payload
+    if not fields and not has_parent_patch:
         raise HTTPException(400, "нет допустимых полей")
-    if not store.read_task(task_id):
+    old = store.read_task(task_id)
+    if not old:
         raise HTTPException(404, "task not found")
-    t = store.update_task(task_id, **fields)
+    try:
+        t = store.update_task(task_id, **fields)
+    except store.RevisionConflict as e:
+        # 409: задачу изменили после чтения клиентом — правка не применена,
+        # клиенту нужно перечитать задачу и повторить поверх свежей ревизии
+        raise HTTPException(409, str(e))
+    if has_parent_patch:
+        if parent_patch:
+            t = _link_subtask(task_id, str(parent_patch), actor="owner")
+        else:
+            t = _unlink_subtask(task_id, actor="owner")
     # правка параметров навыка (вкл/выкл, режим, расписание) — пересчитываем
     # расписание и статус по правилам create_task (T015)
     if any(k in skill_allowed for k in fields):
         t = store.recalc_skill(task_id)
-    prio, reason = scoring.compute_score(t)
-    if "priority" not in fields:
-        t = store.update_task(task_id, priority=prio)
+    # T622 (P1 из T558): владелец закрыл родителя (done/blocked/dropped) —
+    # открытые подзадачи закрываются каскадом
+    if fields.get("status") in ("done", "blocked", "dropped"):
+        try:
+            plan.superseed_children(
+                task_id, actor="owner",
+                reason="родитель закрыт владельцем (%s)" % fields["status"])
+        except (KeyError, OSError, ValueError):
+            pass
+    # Смена статуса PATCH-ом (напр. reopen done-задачи) не должна быть
+    # молчаливой: без записи в историю/лог повторный claim выглядел
+    # беспричинным (T639: done 21:34:28 → PATCH open 21:34:42 → claim
+    # 21:34:47, в истории reopen не виден вовсе).
+    if "status" in fields and t.get("status") != old.get("status"):
+        queue_service.append_history(
+            task_id, from_status=old.get("status"),
+            to_status=t.get("status"), actor="owner",
+            reason="правка владельца через PATCH")
+        store.append_log(task_id, "✎ Статус изменён правкой владельца: "
+                                  f"{old.get('status')} → {t.get('status')}")
     loop = _event_loop()
     _post_event(loop, {"type": "task:status", "task_id": task_id,
                        "status": t.get("status")})
-    return {**t, "priority": prio, "score_reason": reason}
+    return t
 
 
 async def _run_task(task_id: str) -> None:
@@ -2517,11 +3729,164 @@ async def run_task(task_id: str):
     return {"ok": True, "task_id": task_id}
 
 
+@app.post("/api/tasks/{task_id}/confirm")
+def confirm_task(task_id: str, payload: dict | None = None,
+                 request: Request = None):
+    """T618 (мера 4): подтверждение беты владельцем. Родитель с бета-гейтом
+    после сведения этапов имеет статус beta (не done); подтверждение
+    закрывает его — POST /api/tasks/<id>/confirm {comment?}. Замечания
+    вместо подтверждения — обычным уточнением в чат (задача вернётся в
+    работу через clarification-подзадачу, после доработки снова beta).
+    assistant-007: только владелец (агент не подтверждает сам себя)."""
+    if request is not None:
+        security_mod.require_owner_decision(request, "task.confirm")
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    if t.get("status") != "beta":
+        raise HTTPException(409, "задача не в статусе beta (сейчас: %s)"
+                            % t.get("status"))
+    comment = str((payload or {}).get("comment") or "").strip()
+    t = store.update_task(task_id, status="done")
+    queue_service.append_history(task_id, from_status="beta",
+                                 to_status="done", actor="owner",
+                                 reason="beta confirmed"
+                                        + (": " + comment if comment else ""))
+    store.append_log(task_id, "✅ Бета подтверждена владельцем — задача "
+                              "закрыта" + (": " + comment if comment else ""))
+    _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
+                                "status": "done"})
+    return t
+
+
+# --- Гранты владельца (assistant-007, T742) ----------------------------------
+# Подтверждение владельца отделено от заявления агента: destructive/публикации
+# MCP требуют заранее данного разрешения; confirm=true из аргументов
+# инструмента согласием не является. Журнал — server/policy.py (единый
+# Policy Engine), append-only JSONL в state/meta/owner-grants.jsonl.
+
+_GRANT_OPS = (policy.GRANT_OP_DESTRUCTIVE, policy.GRANT_OP_PUBLISH)
+
+
+@app.get("/api/policy/grants")
+def grants_list_endpoint(status: str = ""):
+    """Список грантов с актуальным статусом (read — всем локальным)."""
+    out = policy.grants_list()
+    if status:
+        out = [g for g in out if g.get("status") == status]
+    return {"grants": out}
+
+
+@app.post("/api/policy/grants/request")
+def grant_request_endpoint(payload: dict, request: Request):
+    """Заявка на разрешение (агент с живой арендой). Решение принимает
+    только владелец: POST /api/policy/grants/<id>/decision {"decision":
+    "grant"|"deny", "ttl_s"?}. Заявка видна в Диагностике (UI) и в WS
+    событии grant:updated."""
+    ctx = policy.context_for(
+        request, agent=str(payload.get("agent") or ""),
+        task_id=str(payload.get("task") or ""))
+    op = str(payload.get("op") or "")
+    if op not in _GRANT_OPS:
+        raise HTTPException(400, "op: " + "|".join(_GRANT_OPS))
+    row = policy.request_grant(
+        op=op, task_id=ctx.task_id or str(payload.get("task") or ""),
+        agent=ctx.agent or str(payload.get("agent") or ""),
+        server=str(payload.get("server") or ""),
+        tool=str(payload.get("tool") or ""),
+        target=str(payload.get("target") or ""),
+        text=str(payload.get("text") or ""),
+        summary=str(payload.get("summary") or ""),
+        reason=str(payload.get("reason") or ""),
+        ttl_s=payload.get("ttl_s"))
+    _post_event(_event_loop(), {"type": "grant:updated", "grant": dict(row)})
+    return row
+
+
+@app.post("/api/policy/grants/{grant_id}/decision")
+def grant_decision_endpoint(grant_id: str, payload: dict, request: Request):
+    """Решение владельца по заявке: {"decision": "grant"|"deny",
+    "ttl_s"?, "comment"?}. Агент не может обработать свою заявку."""
+    security_mod.require_owner_decision(request, "grant.decision")
+    try:
+        g = policy.decide_grant(grant_id, str(payload.get("decision") or ""),
+                                comment=str(payload.get("comment") or ""),
+                                ttl_s=payload.get("ttl_s"))
+    except KeyError:
+        raise HTTPException(404, "заявка не найдена")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _post_event(_event_loop(), {"type": "grant:updated", "grant": dict(g)})
+    return g
+
+
+@app.post("/api/policy/grants/{grant_id}/revoke")
+def grant_revoke_endpoint(grant_id: str, payload: dict, request: Request):
+    """Отзыв разрешения владельцем: ещё не выполненные действия блокируются
+    (грант проверяется перед каждым вызовом)."""
+    security_mod.require_owner_decision(request, "grant.revoke")
+    try:
+        g = policy.revoke_grant(grant_id,
+                                comment=str((payload or {}).get("comment") or ""))
+    except KeyError:
+        raise HTTPException(404, "грант не найден")
+    _post_event(_event_loop(), {"type": "grant:updated", "grant": dict(g)})
+    return g
+
+
+
+_NOTE_ACTS = ("clarify", "scope", "decision")
+
+
+def _plan_progress(plan):
+    """Счётчик (выполнено, всего) по дереву пунктов плана."""
+    total = done = 0
+    stack = list(plan or [])
+    while stack:
+        n = stack.pop()
+        if not isinstance(n, dict):
+            continue
+        total += 1
+        if n.get("done"):
+            done += 1
+        stack.extend(n.get("children") or [])
+    return done, total
+
+
+def _post_status_note(task_id: str, t: dict) -> None:
+    """assistant-002: вопрос о статусе — краткий ответ из фактов выполнения
+    (статус, исполнитель, план, попытки) заметкой агента. Заметка с маркером
+    [агент] не возобновляет задачу и уточнением владельца не считается —
+    решатель из-за вопроса «что там?» не перезапускается, полезная работа
+    не обнуляется (приёмка T744)."""
+    done, total = _plan_progress(t.get("plan"))
+    st = str(t.get("status") or "?")
+    parts = ["Статус: " + st]
+    if st == "in_progress" and t.get("assignee"):
+        parts.append("решает " + str(t["assignee"]))
+    if total:
+        parts.append("план: %d/%d" % (done, total))
+    if t.get("attempts"):
+        parts.append("попыток: %s" % t["attempts"])
+    store.append_note(task_id, "[агент] 📊 " + ", ".join(parts))
+
+
 @app.post("/api/tasks/{task_id}/note")
 def note_task(task_id: str, payload: dict):
+    with store._WRITE_LOCK:
+        t = _append_task_note(task_id, payload)
+    _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
+                               "status": t.get("status")})
+    return _brief_card(t)
+
+
+def _append_task_note(task_id: str, payload: dict):
     """Уточнение/комментарий к задаче. Дописывается в тело задачи (движок и
     агент увидят его при решении). resume=true — вернуть задачу в работу, если
     она была решена/заблокирована (статус -> open).
+    kind — тип сообщения владельца (assistant-002): статус/уточнение/
+    объём/решение/отмена/обсуждение; без kind — консервативный
+    авто-детект (см. server/note_kind.py).
 
     actor="agent" — заметка самого агента (публикация отчёта в чат задачи,
     правило T020). Заметки агентов НЕ возобновляют задачу и не считаются
@@ -2533,44 +3898,75 @@ def note_task(task_id: str, payload: dict):
     text = str(payload.get("text") or "").strip()
     if not text:
         raise HTTPException(400, "текст уточнения пуст")
-    if not store.read_task(task_id):
+    original = store.read_task(task_id)
+    if not original:
         raise HTTPException(404, "task not found")
     attachments = [str(a) for a in (payload.get("attachments") or [])]
     registry_tag = str(payload.get("registry_tag") or "") or None
     actor = str(payload.get("actor") or "owner").strip() or "owner"
     is_agent_note = actor == "agent"
+    # assistant-002 (13.11): тип сообщения владельца. Явный kind из UI
+    # приоритетнее авто-детекта; без kind — консервативный авто-детект
+    # (только статус и отмена), неопознанное — уточнение (прежнее поведение).
+    kind = str(payload.get("kind") or "").strip() or None
+    if is_agent_note:
+        kind = "clarify"
+    if kind and kind not in note_kind.KINDS:
+        raise HTTPException(400, "kind: " + "|".join(note_kind.KINDS))
+    if not kind:
+        kind = note_kind.detect_kind(text) or "clarify"
+    owner_text = text
+    explicit_intent = None
+    if "intent" in payload and not is_agent_note:
+        if kind not in _NOTE_ACTS:
+            raise HTTPException(400, "изменение intent требует уточнения или решения")
+        try:
+            explicit_intent = note_kind.validate_intent(payload["intent"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    text = note_kind.tagged(text, kind)
     if is_agent_note:
         # маркер нужен и в файле: цикл агента по нему отличает сообщения
         # агента от уточнений владельца (notes_count), UI — видит автора
         text = "[агент] " + text
+    question_root = None
+    if is_agent_note and store.CLARIFY_FENCE in text and clarify.pending_text([text]):
+        question_root = plan.owner_question_root(original)
+        if question_root and question_root != task_id:
+            raise HTTPException(409, {
+                "code": "owner_question_in_root", "task_id": question_root,
+                "message": "Опубликуйте форму в главной задаче.",
+            })
     t = store.append_note(task_id, text, attachments=attachments,
                           registry_tag=registry_tag)
-    # Поручение владельца 04.11 (T428): уточнение дорасширяет план задачи —
-    # новый пункт сразу виден в чек-листе; выполненные пункты при этом не
-    # сбрасываются (их сохраняет merge-режим set_plan).
-    if not is_agent_note:
-        try:
-            store.append_plan_item(
-                task_id, "Уточнение владельца: " + text[:120])
-        except (KeyError, OSError, ValueError):
-            pass
     # T021: уточнение по задаче-навыку — в опыт навыка. Тогда последующие
     # запуски (новые экземпляры) уже идут с учётом замечаний владельца.
-    if t.get("skill") and not is_agent_note:
+    if t.get("skill") and not is_agent_note and kind in _NOTE_ACTS:
         try:
             store.append_experience(t["skill"], task_id,
-                                    "уточнение владельца: " + text[:500])
+                                    "уточнение владельца: " + text[:500],
+                                    kind="observation")
         except (KeyError, OSError, ValueError):
             pass
-    prio, reason = scoring.compute_score(t)
     # T442 (третий раунд): один update_task вместо двух-трёх — каждый был
     # полным перечитыванием+перезаписью файла задачи (для большой задачи —
     # мегабайты под _WRITE_LOCK). Сброс попыток и resume объединены сюда же.
-    updates: dict = {"priority": prio}
+    updates: dict = dict()
+    if question_root == task_id and t.get("status") in ("open", "blocked") and not t.get("assignee"):
+        queue_service.append_history(task_id, from_status=t.get("status"),
+                                    to_status="waits_owner", actor="system",
+                                    reason="в главной задаче опубликована форма")
+        updates["status"] = "waits_owner"
+    if not is_agent_note:
+        intent = note_kind.amend_intent(t, owner_text, kind,
+                                        at=store.now_iso(), explicit=explicit_intent)
+        if intent is not None:
+            updates["intent"] = intent
     # вмешательство владельца сбрасывает счётчик неудачных попыток: иначе
     # задача с attempts>=MAX навсегда заблокирована и её нельзя ни взять,
     # ни закрыть вручную («закрыть задачу» не срабатывал именно поэтому)
-    if not is_agent_note and (int(t.get("attempts") or 0) > 0 or t.get("agent_fail_at")):
+    if (not is_agent_note and kind in _NOTE_ACTS
+            and (int(t.get("attempts") or 0) > 0 or t.get("agent_fail_at"))):
         updates["attempts"] = 0
         updates["agent_fail_at"] = {}
         store.append_log(task_id, "▶ Уточнение владельца: счётчик попыток сброшен")
@@ -2580,14 +3976,25 @@ def note_task(task_id: str, payload: dict):
     # Цикл агента (agent-loop.sh) параллельно следит за ростом «## Уточнения»
     # и перезапускает решатель с полным списком доработок.
     if not is_agent_note and t.get("status") == "in_progress":
-        store.append_log(task_id,
-                         f"⚠ Уточнение владельца (задача в работе): {text[:400]}")
+        if kind in _NOTE_ACTS:
+            store.append_log(task_id,
+                             f"⚠ Уточнение владельца (задача в работе): {text[:400]}")
+        elif kind == "status":
+            store.append_log(task_id,
+                             "💬 Вопрос о статусе (ответ из фактов, решатель не перезапускается): "
+                             + text[:200])
+        elif kind == "cancel":
+            store.append_log(task_id, "🛑 Отмена владельца: " + text[:200])
     # Уточнение владельца на решённой задаче = задача снова в работе
     # (resume теперь по умолчанию; замечание 22.10: уточнения на done
     # «полностью игнорировались»). Явный resume=false это отключает.
     # Заметки агентов задачу не трогают (см. docstring выше).
-    resume = bool(payload.get("resume", True)) and not is_agent_note
-    if resume and t.get("status") in ("done", "blocked", "dropped"):
+    resume = (bool(payload.get("resume", True)) and not is_agent_note
+              and kind in _NOTE_ACTS)
+    if resume and t.get("next_claim_after"):
+        updates["next_claim_after"] = None
+    if resume and t.get("status") in ("done", "blocked", "dropped",
+                                      "waits_owner", "review"):
         # history тоже: без этого циклы claims выглядят разрывом (25.10:
         # «done 15:05 → claim 15:14 from in_progress» — reopen не виден)
         queue_service.append_history(task_id, from_status=t.get("status"),
@@ -2596,14 +4003,37 @@ def note_task(task_id: str, payload: dict):
         store.append_log(task_id, "▶ Возобновлено пользователем: добавлено "
                                   "уточнение — задача снова в работе")
         updates["status"] = "open"
+        if t.get("children") and plan.owner_question_root(t) != task_id:
+            # T529: родитель из очереди не берётся (is_parent) — реоупненный
+            # уточнением родитель висел open вечно: агенты его пропускают,
+            # этапы workflow завершены. Уточнение оформляется подзадачей;
+            # по её завершении aggregate() пересоберёт родителя.
+            try:
+                plan.clarification_subtask(task_id, text)
+            except Exception:
+                pass
+    # assistant-002: вопрос о статусе — отвечаем из фактов (заметка [агент],
+    # задачу не трогает); отмена — состояние остановки: статус dropped,
+    # решатель остановит agent-loop.sh, увидев dropped.
+    if not is_agent_note and kind == "status":
+        try:
+            _post_status_note(task_id, t)
+        except (KeyError, OSError, ValueError):
+            pass
+    elif not is_agent_note and kind == "cancel" and t.get("status") not in ("done", "dropped"):
+        updates["status"] = "dropped"
+        queue_service.append_history(task_id, from_status=t.get("status"),
+                                     to_status="dropped", actor="owner",
+                                     reason="отмена владельца (kind=cancel)")
+        store.append_log(task_id,
+                         "🛑 Задача отменена владельцем — решатель остановлен")
     t = store.update_task(task_id, **updates)
-    loop = _event_loop()
-    _post_event(loop, {"type": "task:status", "task_id": task_id,
-                       "status": t.get("status")})
-    # T442: ответ — ЛЁГКАЯ карточка (клиенты используют только status/
-    # счётчики; полные заметки большой задачи в ответе — лишние мегабайты
-    # на каждый чат-пост). Полная карточка по-прежнему в GET /api/tasks/{id}.
-    return _brief_card({**t, "priority": prio, "score_reason": reason})
+    if not is_agent_note and kind in _NOTE_ACTS:
+        try:
+            t = store.append_plan_item(task_id, "Уточнение владельца: " + text[:120])
+        except (KeyError, OSError, ValueError):
+            pass
+    return t
 
 
 @app.put("/api/tasks/{task_id}/plan")
@@ -2699,14 +4129,142 @@ def delete_task(task_id: str):
 
 @app.delete("/api/tasks/{task_id}/note/{index}")
 def delete_note(task_id: str, index: int):
+    with store._WRITE_LOCK:
+        t = _delete_task_note(task_id, index)
+    _post_event(_event_loop(), {"type": "task:updated", "task": t})
+    return t
+
+
+def _delete_task_note(task_id: str, index: int):
     """Удаление уточнения по индексу (0-based, порядок как в GET). Чистка
     дублирующихся заметок-реестров (дежурство OMS)."""
-    if not store.read_task(task_id):
+    t = store.read_task(task_id)
+    if not t:
         raise HTTPException(404, "task not found")
+    notes = t.get("notes") or []
+    if index < 0 or index >= len(notes):
+        raise HTTPException(404, "note index out of range")
+    previous = notes[index]
     try:
-        return store.delete_note(task_id, index)
+        t = store.delete_note(task_id, index)
     except IndexError:
         raise HTTPException(404, "note index out of range")
+    intent = note_kind.amend_intent(t, "", "chat", at=store.now_iso(), previous=previous)
+    if intent is not None:
+        t = store.update_task(task_id, intent=intent)
+    if not any(u["text"] == note_kind.content(previous) for u in note_kind.owner_updates(t)):
+        revised_plan = note_kind.amend_plan(t.get("plan") or [], previous, "", "chat")
+        if revised_plan is not None:
+            t = store.set_plan(task_id, revised_plan, replace=True)
+    return t
+
+
+@app.patch("/api/tasks/{task_id}/note/{index}")
+def edit_note(task_id: str, index: int, payload: dict):
+    with store._WRITE_LOCK:
+        t = _edit_task_note(task_id, index, payload)
+    _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
+                               "status": t.get("status")})
+    return t
+
+
+def _edit_task_note(task_id: str, index: int, payload: dict):
+    """Редактирование уточнения владельца по индексу (T961, уточнение
+    14.11: «в этой задаче я писал уточнение — и там нет кнопки
+    редактирования»). Текст заменяется, метка времени сохраняется (заметка
+    остаётся на месте в хронологии), в конец дописывается «(изменено …)».
+
+    Правка работает как новое уточнение владельца: сброс счётчика неудачных
+    попыток, пункт в план, зеркало в живой лог для решающейся задачи, resume
+    done/blocked → open («после редактирования уточнение снова в работу»).
+    Заметки агентов ([агент]) и заметки-реестры ([registry:*]) не
+    редактируются — это отчёты исполнителя, а не постановка владельца."""
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "текст уточнения пуст")
+    notes = t.get("notes") or []
+    if index < 0 or index >= len(notes):
+        raise HTTPException(404, "note index out of range")
+    old_head = notes[index].split("\n", 1)[0]
+    old_body = old_head.split(": ", 1)[-1]
+    if old_body.startswith("[агент]"):
+        raise HTTPException(400, "заметка агента не редактируется")
+    if old_body.startswith("[registry:"):
+        raise HTTPException(400, "заметка-реестр не редактируется")
+    kind = str(payload.get("kind") or "").strip() or None
+    if kind and kind not in note_kind.KINDS:
+        raise HTTPException(400, "kind: " + "|".join(note_kind.KINDS))
+    kind = (kind or note_kind.stored_kind(text) or note_kind.stored_kind(notes[index])
+            or note_kind.detect_kind(text) or "clarify")
+    owner_text = note_kind.content(text)
+    explicit_intent = None
+    if "intent" in payload:
+        if kind not in _NOTE_ACTS:
+            raise HTTPException(400, "изменение intent требует уточнения или решения")
+        try:
+            explicit_intent = note_kind.validate_intent(payload["intent"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    text = note_kind.tagged(owner_text, kind)
+    try:
+        t = store.edit_note(task_id, index, text)
+    except IndexError:
+        raise HTTPException(404, "note index out of range")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store.append_log(task_id, "✏ Уточнение владельца изменено (было: "
+                     + old_head[:160] + ")")
+    updates: dict = {}
+    intent = note_kind.amend_intent(t, owner_text, kind, at=store.now_iso(),
+                                    previous=notes[index], explicit=explicit_intent)
+    if intent is not None:
+        updates["intent"] = intent
+    if kind in _NOTE_ACTS and (int(t.get("attempts") or 0) > 0 or t.get("agent_fail_at")):
+        updates["attempts"] = 0
+        updates["agent_fail_at"] = {}
+    if kind in _NOTE_ACTS and t.get("status") == "in_progress":
+        store.append_log(task_id,
+                         "⚠ Уточнение владельца (изменено, задача в работе): "
+                         + text[:400])
+    elif (kind in _NOTE_ACTS and payload.get("resume", True)
+          and t.get("status") in ("done", "blocked", "dropped", "review", "waits_owner")):
+        queue_service.append_history(task_id, from_status=t.get("status"),
+                                     to_status="open", actor="owner",
+                                     reason="уточнение владельца изменено — снова в работе")
+        store.append_log(task_id,
+                         "▶ Возобновлено пользователем: уточнение изменено "
+                         "— задача снова в работе")
+        updates["status"] = "open"
+    if kind == "status":
+        try:
+            _post_status_note(task_id, t)
+        except (KeyError, OSError, ValueError):
+            pass
+    elif kind == "cancel" and t.get("status") not in ("done", "dropped"):
+        updates["status"] = "dropped"
+        queue_service.append_history(task_id, from_status=t.get("status"),
+                                     to_status="dropped", actor="owner",
+                                     reason="отмена владельца (kind=cancel)")
+        store.append_log(task_id, "🛑 Задача отменена владельцем — решатель остановлен")
+    if updates:
+        t = store.update_task(task_id, **updates)
+    previous_text = note_kind.content(notes[index])
+    keep_previous = any(u["text"] == previous_text for u in note_kind.owner_updates(t))
+    revised_plan = (None if keep_previous else
+                    note_kind.amend_plan(t.get("plan") or [], notes[index], owner_text, kind))
+    try:
+        if revised_plan is not None:
+            t = store.set_plan(task_id, revised_plan, replace=True)
+        elif kind in _NOTE_ACTS and not (keep_previous and owner_text == previous_text):
+            t = store.append_plan_item(task_id, "Уточнение владельца (изменено): " + text[:120])
+        else:
+            t = store.read_task(task_id) or t
+    except (KeyError, OSError, ValueError):
+        pass
+    return t
 
 
 @app.post("/api/tasks/{task_id}/stop")
@@ -2739,7 +4297,8 @@ async def stop_task(task_id: str):
                 more = "…" if len(killed) > 5 else ""
                 parts.append("остановлены процессы решателя " + lease_agent
                              + " (pid " + shown + more + ")")
-        leases.release(task_id, lease_agent)
+        leases.release(task_id, lease_agent,
+                       run_id=str(lease.get("run_id") or ""))
         t = store.read_task(task_id) or dict()
         if t.get("status") == "in_progress":
             t = store.update_task(task_id, status="open")

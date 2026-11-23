@@ -1,16 +1,17 @@
 package aistrat
 
 import (
+	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"tradertip/internal/durablefile"
 	"tradertip/internal/strategy"
 )
 
@@ -41,6 +42,7 @@ const fcTTL = 15 * time.Second
 
 // fcKey — ключ кэша прогноза: день, тикер и минута точки at (at.IsZero() → "0").
 type fcKey struct {
+	epoch  uint64
 	day    string
 	ticker string
 	at     string
@@ -59,11 +61,15 @@ type planItem struct {
 }
 
 type AIStrategy struct {
-	cfg Config
-	rec *DataRecorder
-	anl *DayAnalyzer
-	mdl *TradingModel
-	log func(string)
+	cfg                Config
+	rec                *DataRecorder
+	anl                *DayAnalyzer
+	mdl                *TradingModel
+	modelStorageID     string // model hash observed at startup or last successful publication
+	storageError       string
+	forecastStoreID    string // protected by forecastMu; storage identity, not fit provenance
+	forecastStoreError string // protected by forecastMu
+	log                func(string)
 	// fnet — отдельная нейросеть прогноза графика (см. forecast_net.go). nil, если
 	// модель ещё не обучена (тогда прогноз на странице — гладкий к целевой цене).
 	fnet *fnet
@@ -82,7 +88,11 @@ type AIStrategy struct {
 	shapes map[string]*shapeProfile
 	// shapesLock — отдельный мьютекс под картой профилей: чтение профиля (Forecast)
 	// и его подмена (refreshShapes) идут часто и не должны блокировать рекомендации.
-	shapesLock sync.RWMutex
+	shapesLock          sync.RWMutex
+	shapeRefreshMu      sync.Mutex          // serialize detached profile builds
+	shapeHistoryID      string              // protected by shapesLock; a read receipt, not fit provenance
+	shapeHistoryError   string              // protected by shapesLock
+	shapeHistoryQuality ShapeHistoryQuality // protected by shapesLock
 
 	// forecastMu — мьютекс ПРОГНОЗНОГО состояния (fnet + recs). Прогнозные чтения
 	// (ForecastAt/ReversalPlanAt/ForecastTradePlan* — страницы /ai-strategy и /ai-forecast)
@@ -90,7 +100,8 @@ type AIStrategy struct {
 	// стартовая сверка) долго держит s.mu.Lock, но прогнозное состояние не трогает — без этого
 	// страницы «ИИ-прогноз»/«ИИ-модуль» висели бы на «загрузка…» всё время обучения. Писатели
 	// fnet и recs берут forecastMu.Lock (коротко), соблюдая порядок s.mu → forecastMu.
-	forecastMu sync.RWMutex
+	forecastMu    sync.RWMutex
+	forecastEpoch atomic.Uint64
 
 	// forecastCache — мемо-кэш ГОТОВЫХ прогнозов графика (см. ForecastAt). Прогноз дорогой
 	// (чтение raw-файла тикера + построение shape/нейросети), а между 5-секундными опросами
@@ -111,18 +122,27 @@ type AIStrategy struct {
 	planRefreshMu  sync.Mutex
 	planRefreshing map[fcKey]bool
 
-	mu sync.RWMutex
+	mu                     sync.RWMutex
+	sandboxAdmissionMu     sync.RWMutex
+	sandboxAdmission       *sandboxModelGeneration
+	sandboxRecommendations map[string]*RecommendationObservation
+	labelMu                sync.Mutex // destructive relabelling is single-flight
+	catchUpMu              sync.Mutex // whole background workflow, including phase recovery
+	lifecycleMu            sync.Mutex // recorder Open/reopen/flush and complete EOD ownership
+	finalizationMu         sync.RWMutex
+	finalizationState      FinalizationStatus
 	// последний бар на тикер (нужен как prev для признаков).
 	last map[string]*BarRecord
 	// реально-временные рекомендации (Блок 5), последнее предсказание на тикер.
-	recs map[string]Recommendation
+	recs                map[string]Recommendation
+	recommendationAudit *recommendationAuditState // optional bounded original-input evidence; not model parameters
 	// accStore — пер-тикерная историческая точность ИИ-модуля ([T320] пункт 5):
 	// копится на валидации после каждого обучения, весит гейт/размер байпасов
 	// «сильный сигнал ИИ» в движке. Персистентна: models/ticker_accuracy.json.
 	accStore *TickerAccuracyStore
 	// накопленный размеченный датасет за окно обучения (в памяти + на диске).
 	dataset []LabeledBar
-	// число прошедших EOD-обучений (для первого запуска "только сбор данных").
+	// Completed archive commits observed in this process; not a fit count.
 	eodRuns int
 	running bool
 
@@ -131,33 +151,39 @@ type AIStrategy struct {
 
 // Recommendation — реально-временная рекомендация по тикеру (Блок 5).
 type Recommendation struct {
-	Ticker      string    `json:"ticker"`
-	Time        time.Time `json:"time"`   // время последнего бара
-	Action      string    `json:"action"` // BUY / SELL / HOLD
-	Confidence  float64   `json:"confidence"`
-	Price       float64   `json:"price"` // текущая (последняя) цена
-	TargetPrice float64   `json:"target_price"`
-	StopLoss    float64   `json:"stop_loss"`
-	Source      string    `json:"source"`  // "ai-strategy"
-	Trained     bool      `json:"trained"` // модель уже обучена (иначе режим «сбор данных»)
-	Probs       Prob      `json:"probs"`   // P(buy/sell/hold)
+	SourceVolumeReceiptID string      `json:"sourceVolumeReceiptID,omitempty"`
+	BarBegin              time.Time   `json:"bar_begin,omitempty"`
+	DataAvailableAt       time.Time   `json:"data_available_at,omitempty"`
+	Coverage              BarCoverage `json:"coverage"`
+	Ticker                string      `json:"ticker"`
+	Time                  time.Time   `json:"time"`   // время получения текущего наблюдения
+	Action                string      `json:"action"` // BUY / SELL / HOLD
+	Confidence            float64     `json:"confidence"`
+	Price                 float64     `json:"price"` // текущая (последняя) цена
+	TargetPrice           float64     `json:"target_price"`
+	StopLoss              float64     `json:"stop_loss"`
+	Source                string      `json:"source"`  // "ai-strategy"
+	Trained               bool        `json:"trained"` // модель уже обучена (иначе режим «сбор данных»)
+	Probs                 Prob        `json:"probs"`   // P(buy/sell/hold)
 	// VetoReason — причина гашения рекомендации гейтом «покупка только у минимума»
 	// (applyMinGate); пусто — рекомендация прошла без вето.
 	VetoReason string `json:"veto_reason,omitempty"`
 }
 
-// NewAIStrategy создаёт ИИ-стратегию под конфигурацию.
-func NewAIStrategy(cfg Config, log func(string)) *AIStrategy {
+// newAIStrategyState allocates owned local state without filesystem reads or jobs.
+func newAIStrategyState(cfg Config, log func(string)) *AIStrategy {
+	cfg = cfg.Clone()
 	if log == nil {
 		log = func(string) {}
 	}
 	s := &AIStrategy{
-		cfg:            cfg,
-		rec:            NewDataRecorder(cfg, log),
-		anl:            NewDayAnalyzer(cfg, nil, log),
-		mdl:            NewTradingModel(cfg.Model, FeatureDim(cfg)),
-		log:            log,
-		fnet:           newFnet(), // отдельная нейросеть прогноза графика (загрузится в Open)
+		cfg: cfg,
+		rec: NewDataRecorder(cfg, log),
+		anl: NewDayAnalyzer(cfg, nil, log),
+		mdl: NewTradingModel(cfg.Model, FeatureDim(cfg)),
+		log: log,
+		// A forecast network is installed only by loading/training. Random
+		// initialization is an optimizer seed, never an available forecast.
 		last:           map[string]*BarRecord{},
 		recs:           map[string]Recommendation{},
 		shapes:         map[string]*shapeProfile{},
@@ -167,13 +193,7 @@ func NewAIStrategy(cfg Config, log func(string)) *AIStrategy {
 		stratSetVal:    strategy.NewSet(strategy.SetConfig{}),
 	}
 	s.mdl.SetStrategyNames(cfg.StrategyNames)
-	// Пер-тикерная точность ([T320] пункт 5): грузим накопленную статистику сразу —
-	// движок использует её для гейта/размера байпасов с первого цикла, не дожидаясь
-	// первого EOD-обучения в этом запуске.
 	s.accStore = NewTickerAccuracyStore(s.tickerAccPath())
-	if err := s.accStore.Load(); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN загрузка пер-тикерной точности: %v", err))
-	}
 	return s
 }
 
@@ -193,7 +213,7 @@ func (s *AIStrategy) forecastCacheGet(key fcKey) ([]ForecastPoint, bool) {
 		delete(s.forecastCache, key)
 		return nil, false
 	}
-	return c.points, true
+	return append([]ForecastPoint(nil), c.points...), true
 }
 
 // forecastCachePut — сохранить посчитанный прогноз. Кэш ограничиваем по размеру: при
@@ -208,7 +228,7 @@ func (s *AIStrategy) forecastCachePut(key fcKey, pts []ForecastPoint) {
 			}
 		}
 	}
-	s.forecastCache[key] = fcItem{at: time.Now(), points: pts}
+	s.forecastCache[key] = fcItem{at: time.Now(), points: append([]ForecastPoint(nil), pts...)}
 }
 
 // planCacheGetTouched — готовый план «ИИ-прогноз» из кэша + флаг свежести. В отличие от
@@ -222,7 +242,7 @@ func (s *AIStrategy) planCacheGetTouched(key fcKey) (plan *ForecastTradePlan, fr
 	if !exists {
 		return nil, false, false
 	}
-	return c.plan, time.Since(c.at) <= fcTTL, true
+	return cloneForecastPlan(c.plan), time.Since(c.at) <= fcTTL, true
 }
 
 // planRefreshMark — single-flight фонового освежения плана по ключу: true, если освежение
@@ -259,7 +279,16 @@ func (s *AIStrategy) planCachePut(key fcKey, plan *ForecastTradePlan) {
 			}
 		}
 	}
-	s.planCache[key] = planItem{at: time.Now(), plan: plan}
+	s.planCache[key] = planItem{at: time.Now(), plan: cloneForecastPlan(plan)}
+}
+
+func cloneForecastPlan(plan *ForecastTradePlan) *ForecastTradePlan {
+	if plan == nil {
+		return nil
+	}
+	owned := *plan
+	owned.Points = append([]ForecastTradePoint(nil), plan.Points...)
+	return &owned
 }
 
 // ProcessCandles — точка интеграции Блоков 4/5: движок (или фоновый цикл main)
@@ -275,62 +304,24 @@ func (s *AIStrategy) planCachePut(key fcKey, plan *ForecastTradePlan) {
 //
 // bars — свечи с полным OHLCV+Time (движок конвертирует из своего источника).
 func (s *AIStrategy) ProcessCandles(ticker string, bars []Bar) *Recommendation {
-	if len(bars) == 0 {
-		return nil
-	}
-	// 1) Архив сырых баров сбора на диск (как есть, 1м).
-	for _, r := range s.buildRecords(ticker, bars) {
-		s.rec.recordBar(r)
-	}
-	// 2)+3) Анализ на шаге cfg.AnalysisIntervalMin и прогноз по последнему бару.
-	recs := s.analyze(ticker, bars)
-	if len(recs) == 0 {
-		return nil
-	}
-	return s.recommendFrom(recs[len(recs)-1])
+	return s.ProcessCandlesAt(ticker, bars, sourceInterval(bars), time.Now())
 }
 
 // resampleBarsToMin агрегирует бары сбора в бары анализа: группирует по целому
 // AnalysisIntervalMin (время юзаем как начало группы) и берёт Open первого бара,
 // максимум High, минимум Low, последние Close/Time, сумму Volume.
 func resampleBarsToMin(bars []Bar, min int) []Bar {
-	if min <= 1 {
-		return bars
-	}
-	step := time.Duration(min) * time.Minute
-	out := make([]Bar, 0, len(bars)/min+1)
-	var cur *Bar
-	var grp time.Time
-	for i := range bars {
-		b := bars[i]
-		g := b.Time.Truncate(step)
-		if cur == nil || !g.Equal(grp) {
-			if cur != nil {
-				out = append(out, *cur)
-			}
-			nb := b
-			nb.Volume = 0
-			cur = &nb
-			grp = g
-		}
-		if b.High > cur.High {
-			cur.High = b.High
-		}
-		if cur.Low == 0 || b.Low < cur.Low {
-			cur.Low = b.Low
-		}
-		cur.Close = b.Close
-		cur.Volume += b.Volume
-	}
-	if cur != nil {
-		out = append(out, *cur)
+	source := sourceInterval(bars)
+	out, _, err := ResampleClosed(bars, source, min, historicalCoverageEnd(bars, source))
+	if err != nil {
+		return nil
 	}
 	return out
 }
 
 // buildRecords строит BarRecord'ы по бару с шагом как в bars (без агрегации):
 // для каждого бара окна считает 14 индикаторов и выходы набора стратегий.
-// Используется для записи сырых баров сбора (архив).
+// Архив OHLCV использует rawObservations и не зависит от прогрева индикаторов.
 func (s *AIStrategy) buildRecords(ticker string, bars []Bar) []BarRecord {
 	if len(bars) == 0 {
 		return nil
@@ -407,6 +398,10 @@ type ctxState struct {
 // и 5-й сессии назад («неделю назад», RetWeekPct) и положение закрытия в диапазоне
 // текущей сессии (PosDay). st — состояние ряда (пустое перед первым баром).
 func (s *AIStrategy) ctxFillBar(ticker string, st *ctxState, series []Bar, i int) (rets [6]float64, gap, retDay, retWeek, posDay float64) {
+	return fillFeatureContext(ticker, st, series, i, s.rec.sessionAnchors)
+}
+
+func fillFeatureContext(ticker string, st *ctxState, series []Bar, i int, anchors func(string, time.Time) (float64, float64)) (rets [6]float64, gap, retDay, retWeek, posDay float64) {
 	posDay = 0.5
 	bar := series[i]
 	c := bar.Close
@@ -417,7 +412,7 @@ func (s *AIStrategy) ctxFillBar(ticker string, st *ctxState, series []Bar, i int
 	if dk != st.dayKey {
 		st.dayKey = dk
 		st.open, st.lo, st.hi = bar.Open, bar.Low, bar.High
-		st.prevClose, st.weekClose = s.rec.sessionAnchors(ticker, bar.Time)
+		st.prevClose, st.weekClose = anchors(ticker, bar.Time)
 	} else {
 		if bar.Low > 0 && (st.lo == 0 || bar.Low < st.lo) {
 			st.lo = bar.Low
@@ -496,39 +491,69 @@ func (s *AIStrategy) makeRecords(ticker string, bars []Bar) []BarRecord {
 // makeRecordsWith — makeRecords с явным набором (реплей грида передаёт
 // изолированный экземпляр).
 func (s *AIStrategy) makeRecordsWith(ticker string, bars []Bar, set *strategy.Set) []BarRecord {
+	return s.makeRecordsWithContext(context.Background(), ticker, bars, set)
+}
+
+func (s *AIStrategy) makeRecordsWithContext(ctx context.Context, ticker string, bars []Bar, set *strategy.Set) []BarRecord {
+	for i, b := range bars {
+		if workCheck(ctx) != nil {
+			return nil
+		}
+		if !validObservationBar(b) || i > 0 && !b.Time.After(bars[i-1].Time) {
+			return nil
+		}
+	}
 	sc := make([]strategy.Candle, len(bars))
 	for i, b := range bars {
 		sc[i] = strategy.Candle{High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
 	}
-	s.mdl.SetStrategyNames(set.Names())
-	const warmup = 120
+	const warmup = historicalFeatureWindow
 	out := make([]BarRecord, 0, len(bars))
 	var st ctxState // состояние сессии для «вектора развития» (много-сессионный ряд)
 	for i := range bars {
+		if workCheck(ctx) != nil {
+			return nil
+		}
 		start := i + 1 - warmup
 		if start < 0 {
 			start = 0
 		}
 		win := sc[start : i+1]
-		ind := ComputeIndicators(win)
-		if ind == nil {
-			continue // в начале окна нет истории — бар пропускаем
+		var prior *Bar
+		if i > 0 {
+			prior = &bars[i-1]
 		}
-		res := set.EvaluateAll(win)
-		strats := make([]StrategyOut, 0, len(res))
-		for _, r := range res {
-			strats = append(strats, StrategyOut{Name: r.Name, Signal: string(r.Signal), Score: r.Score, Fired: r.Fired})
+		// Session open/extremes are known even before indicators have enough
+		// bars. Dropping those observations changes the day's later position.
+		rets, gap, retDay, retWeek, posDay := s.ctxFillBar(ticker, &st, bars, i)
+		rec, ready := featureWindowRecord(s.cfg, ticker, bars[i], prior, win, set)
+		if !ready {
+			continue
 		}
-		rp, md, xd, bm := windowRangePos(win, s.cfg.MinGate.WindowBars)
-		rec := BarRecord{Ticker: ticker, Bar: bars[i], Ind: ind, IndN: indicatorOrder(),
-			Strats: strats, KnifeLows: windowKnifeLows(win),
-			RangePos: rp, MinDistPct: md, MaxDistPct: xd, BarsFromMin: bm}
 		// «Вектор развития»: много-горизонтные возвраты и междневной контекст сессии
 		// (каузально по ходу ряда — в т.ч. через границу дня, если ряд много-сессионный).
-		rec.CtxRets, rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay = s.ctxFillBar(ticker, &st, bars, i)
+		rec.CtxRets, rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay = rets, gap, retDay, retWeek, posDay
 		out = append(out, rec)
 	}
 	return out
+}
+
+// Shared exact numerical kernel. Both the established runtime builder and
+// bounded supplied-source replay use the same indicators and strategy rules.
+func featureWindowRecord(cfg Config, ticker string, bar Bar, prior *Bar, win []strategy.Candle, set *strategy.Set) (BarRecord, bool) {
+	ind := ComputeIndicators(win)
+	if ind == nil {
+		return BarRecord{}, false
+	}
+	res := set.EvaluateAll(win)
+	strats := make([]StrategyOut, 0, len(res))
+	for _, r := range res {
+		strats = append(strats, StrategyOut{Name: r.Name, Signal: string(r.Signal), Score: r.Score, Fired: r.Fired})
+	}
+	rp, md, xd, bm := windowRangePos(win, cfg.MinGate.WindowBars)
+	observation := observationContext(prior)
+	observation.IntervalMinutes = bar.DurationMinutes
+	return BarRecord{Observation: observation, Ticker: ticker, Bar: bar, Ind: ind, IndN: indicatorOrder(), Strats: strats, KnifeLows: windowKnifeLows(win), RangePos: rp, MinDistPct: md, MaxDistPct: xd, BarsFromMin: bm}, true
 }
 
 // minGateBlocks — чистое правило гейта «покупка только у минимума» для одного бара:
@@ -580,18 +605,36 @@ func (s *AIStrategy) applyMinGate(rec BarRecord, pred Prediction) (Prediction, s
 // recommendFrom строит реально-временную рекомендацию по готовому анализ-бару
 // (Блок 5): признаки → прогноз модели → цены цель/стоп, сохраняет и возвращает.
 func (s *AIStrategy) recommendFrom(rec BarRecord) *Recommendation {
+	at := rec.Bar.Time.Add(time.Duration(s.cfg.AnalysisIntervalMin) * time.Minute)
+	return s.recommendObserved(rec, at, BarCoverage{})
+}
+func (s *AIStrategy) recommendObserved(rec BarRecord, at time.Time, coverage BarCoverage) *Recommendation {
+	return s.recommendObservedWithVolumeReceipt(rec, at, coverage, "")
+}
+func (s *AIStrategy) recommendObservedWithVolumeReceipt(rec BarRecord, at time.Time, coverage BarCoverage, receiptID string) *Recommendation {
+	return s.publishObservedRecommendation(rec, at, coverage, receiptID, true)
+}
+
+func (s *AIStrategy) publishObservedRecommendation(rec BarRecord, at time.Time, coverage BarCoverage, receiptID string, captureSandbox bool) *Recommendation {
 	s.mu.Lock()
-	prev := s.last[rec.Ticker]
 	s.last[rec.Ticker] = &rec
-	x := BuildFeatures(s.cfg, rec, prev)
-	pred, veto := s.applyMinGate(rec, s.mdl.Predict(x))
+	work := s.mdl.detached()
+	pred, veto := work.predictDetachedObservation(s.cfg, rec)
+	if veto == "" {
+		pred, veto = s.applyMinGate(rec, pred)
+	}
 	// Ориентиры цены целевой/стоп по правилам разметки (Блок 2).
 	target, stop := s.priceTargets(rec, pred.Action)
 	recM := Recommendation{
-		Ticker: rec.Ticker, Time: rec.Bar.Time, Action: pred.Action,
+		SourceVolumeReceiptID: receiptID,
+		Ticker:                rec.Ticker, Time: at, BarBegin: rec.Bar.Time, DataAvailableAt: rec.Bar.Time.Add(time.Duration(s.cfg.AnalysisIntervalMin) * time.Minute), Coverage: coverage, Action: pred.Action,
 		Confidence: pred.ActionProb, Price: rec.Bar.Close,
 		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
-		Trained: s.mdl.Trained(), Probs: pred.Probs, VetoReason: veto,
+		Trained: work.trained, Probs: pred.Probs, VetoReason: veto,
+	}
+	s.captureRecommendationLocked(rec, recM, work)
+	if captureSandbox {
+		s.captureSandboxRecommendationLocked(rec, at, coverage)
 	}
 	// recs читаются прогнозом (ForecastAt — якорь гладкого прогноза) под forecastMu.RLock,
 	// поэтому запись держим под forecastMu.Lock (кратко, уже под s.mu).
@@ -611,106 +654,129 @@ func FeatureDim(cfg Config) int {
 	return indicatorCount() + len(cfg.StrategyNames) + 6 + 3 + 1 + 4 + 10
 }
 
-// Model возвращает внутреннюю модель (для UI и валидации).
-func (s *AIStrategy) Model() *TradingModel { return s.mdl }
+// Model returns an owned research view; callers cannot mutate the active model.
+func (s *AIStrategy) Model() *TradingModel {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mdl.detached()
+}
 
-// SaveModel сохраняет текущую обученную модель в <models>/model.json. Вызывается
-// после обучающих процедур (TrainBackfillNet), чтобы бэкфилл реально персистил модель.
+// SaveModel persists an immutable model and atomically publishes its reference.
+// ModelArtifactPath resolves the authoritative bytes for external inspection.
 func (s *AIStrategy) SaveModel() error {
-	return s.mdl.SaveModel(s.modelPath())
+	_, err := s.SaveModelContext(context.Background())
+	return err
+}
+
+// modelBaseline binds an off-lock fit to the exact installed model it observed.
+func (s *AIStrategy) modelBaseline() (*TradingModel, uint64, []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m := s.mdl
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m, m.generation, append([]string(nil), m.names...)
+}
+
+// publishModel persists before publication and rejects stale concurrent fits.
+// A nil dataset preserves the newer records accumulated during EOD fitting.
+func (s *AIStrategy) publishModel(previous *TradingModel, generation uint64, candidate *TradingModel, ds []LabeledBar) error {
+	return s.publishTraining(previous, generation, candidate, ds, nil)
+}
+
+func (s *AIStrategy) publishTraining(previous *TradingModel, generation uint64, candidate *TradingModel, ds []LabeledBar, batch *trainingBatch) error {
+	return s.publishTrainingContext(context.Background(), previous, generation, candidate, ds, batch)
+}
+
+func (s *AIStrategy) publishTrainingContext(ctx context.Context, previous *TradingModel, generation uint64, candidate *TradingModel, ds []LabeledBar, batch *trainingBatch) error {
+	if err := catchUpLock(ctx, s.mu.TryLock); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if err := catchUpLock(ctx, previous.mu.TryRLock); err != nil {
+		return err
+	}
+	defer previous.mu.RUnlock()
+	if s.mdl != previous || previous.generation != generation {
+		return fmt.Errorf("модель изменилась во время обучения; кандидат не применён")
+	}
+	if batch != nil && batch.requireCleanStorage && (s.storageError != "" || s.modelStorageID != batch.base.Model) {
+		return fmt.Errorf("training storage hold or installed model changed; explicit recovery/reload required")
+	}
+	if batch != nil && batch.beforePublish != nil {
+		if err := batch.beforePublish(ctx); err != nil {
+			return err
+		}
+	}
+	if batch != nil {
+		var raw []byte
+		if candidate != nil {
+			var err error
+			raw, err = candidate.modelBytes()
+			if err != nil {
+				return err
+			}
+		}
+		v, err := batch.commitContext(ctx, raw)
+		if err != nil {
+			return fmt.Errorf("набор и модель не опубликованы: %w", err)
+		}
+		s.modelStorageID = v.Model
+	} else if err := s.persistTrainingModel(candidate); err != nil {
+		return fmt.Errorf("модель не сохранена: %w", err)
+	}
+	if candidate != nil {
+		s.mdl = candidate
+	}
+	if candidate != nil || batch != nil {
+		s.invalidateRecommendationsLocked()
+	}
+	s.storageError = ""
+	if ds != nil {
+		s.dataset = ds
+	}
+	if batch != nil && batch.completedEOD {
+		s.eodRuns++
+	}
+	return nil
 }
 
 // Config возвращает конфигурацию модуля.
-func (s *AIStrategy) Config() Config { return s.cfg }
+func (s *AIStrategy) Config() Config { return s.cfg.Clone() }
 
 // Trained сообщает, есть ли у модели веса (режим «только сбор данных» до первого EOD).
-func (s *AIStrategy) Trained() bool { return s.mdl.Trained() }
+func (s *AIStrategy) Trained() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mdl.Trained()
+}
 
 // Open (on_market_open) — начало торгового дня: старт записи, сборка счётчиков.
 func (s *AIStrategy) Open() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.running {
+	ctx, cancel, work, err := s.workerContext(context.Background())
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR запуск: %v", err))
 		return
 	}
-	if err := s.rec.startRecording(); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN старт записи: %v", err))
+	defer cancel()
+	_, err = s.openResearchContext(ctx, work, "legacy_open", true)
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR запуск не завершён: %v", err))
 	}
-	// Загружаем ранее сохранённую модель (если есть).
-	mp := s.modelPath()
-	if err := s.mdl.LoadModel(mp); err == nil && s.mdl.Trained() {
-		s.log("[aistrat] модель загружена из " + mp)
-		// Подтягиваем размеченный датасет с диска в память: страница/инфо должны
-		// показывать реальное число точек (а не 0 после рестарта), а первый EOD
-		// получает историю для дообучения. Скользящее окно — как при обучении.
-		if ds, derr := s.LoadDatasetFromDisk(time.Time{}); derr == nil && len(ds) > 0 {
-			latest := ds[0].Bar.Time
-			for _, lb := range ds {
-				if lb.Bar.Time.After(latest) {
-					latest = lb.Bar.Time
-				}
-			}
-			s.dataset = s.trimWindow(ds, latest)
-			s.eodRuns = 1 // модель несёт историю обучения с прошлых запусков
-			s.log(fmt.Sprintf("[aistrat] размеченный датасет подгружен с диска: точек=%d", len(s.dataset)))
-		}
-	} else {
-		// Сохранённой модели нет (первый запуск / ещё не было EOD или backfill):
-		// сразу обучаемся из размеченного датасета на диске и сохраняем модель.
-		// Иначе каждый перезапуск начинал бы со «сбор данных», ждал первого
-		// закрытия дня и model.json так и не создавался до обучения.
-		if nTr, _, _ := s.RetrainFromDisk(time.Time{}); nTr > 0 {
-			s.log("[aistrat] модель обучена из размеченного датасета на диске и сохранена (cold start, train=" + strconv.Itoa(nTr) + ")")
-		} else {
-			s.log("[aistrat] нет сохранённой модели и нет размеченных данных — режим «сбор данных»")
-		}
-	}
-	// Загружаем отдельную нейросеть прогноза графика (если есть). Если нет — на
-	// странице будет гладкий прогноз к целевой цене (см. Forecast).
-	fp := s.forecastNetPath()
-	if s.fnet != nil && s.fnet.load(fp) == nil {
-		s.log("[aistrat] нейросеть прогноза загружена из " + fp)
-	} else {
-		s.forecastMu.Lock()
-		s.fnet = nil
-		s.forecastMu.Unlock()
-		s.log("[aistrat] нейросеть прогноза не обучена — прогноз дня гладкий (" + fp + ")")
-	}
-	// Калибровка смещения прогноза (walk-forward самообучение) — если есть, живой
-	// прогноз сети сразу вычитает выученное систематическое смещение по часам.
-	if err := s.loadCalib(); err == nil && s.fCalib != nil {
-		s.log("[aistrat] калибровка смещения прогноза загружена из " + s.calibPath())
-	}
-	// Собственная калибровка SHAPE-прогноза (--shape-eval): точнее чужой (сетевой),
-	// shape-путь предпочтёт её.
-	if err := s.loadShapeCalib(); err == nil && s.sCalib != nil {
-		s.log("[aistrat] калибровка смещения shape-прогноза загружена из " + s.shapeCalibPath())
-	}
-	// Собираем профили «типичного» дня по накопленным raw (для реалистичного прогноза).
-	// Пересборка обходит окно raw (~45 дней по всем тикерам) и на старте могла бы блокировать
-	// запуск приложения на минуты — поэтому сначала помечаем модуль работающим и возвращаем
-	// управление, а профили достраиваем ФОНОВО. До их готовности shape()==nil и прогноз дня
-	// временно «гладкий» (без shape-приора) — это допустимо на первые секунды старта.
-	s.running = true
-	go s.refreshShapes()
 }
 
 // modelPath — путь к файлу сохранённой модели.
 func (s *AIStrategy) modelPath() string {
-	dir, err := s.cfg.Dir("models")
+	path, err := s.ModelArtifactPath()
 	if err != nil {
-		return filepath.Join(s.cfg.BaseDir(), "model.json")
+		return ""
 	}
-	return filepath.Join(dir, "model.json")
+	return path
 }
 
 // tickerAccPath — путь к файлу пер-тикерной точности ([T320] пункт 5).
 func (s *AIStrategy) tickerAccPath() string {
-	dir, err := s.cfg.Dir("models")
-	if err != nil {
-		return filepath.Join(s.cfg.BaseDir(), "ticker_accuracy.json")
-	}
-	return filepath.Join(dir, "ticker_accuracy.json")
+	return filepath.Join(s.cfg.BaseDir(), "models", "ticker_accuracy.json")
 }
 
 // ApplyTickerAccuracy вливает пер-тикерную точность очередного обучения в
@@ -722,7 +788,10 @@ func (s *AIStrategy) ApplyTickerAccuracy(res *EvalResult) {
 	}
 	// Затухание 0.7: три последних обучения дают ~97% веса — модель меняется,
 	// точность «прошлогодней модели» по тикеру уже не её точность.
-	s.accStore.Merge(res.PerTicker, 0.7)
+	if err := s.accStore.MergeChecked(res.PerTicker, 0.7); err != nil {
+		s.log("[aistrat] ERROR accuracy: обновление отклонено; требуется проверенное восстановление статистики")
+		return
+	}
 	if err := s.accStore.Save(); err != nil {
 		s.log(fmt.Sprintf("[aistrat] WARN сохранение пер-тикерной точности: %v", err))
 	}
@@ -783,19 +852,26 @@ func (s *AIStrategy) OnTick(ticker string, bar Bar, candles []strategy.Candle, s
 	}
 
 	s.mu.Lock()
-	prev := s.last[ticker]
+	// This legacy interface has no timestamp for the preceding candle. Do not
+	// manufacture a dense context from the last polled recommendation.
 	s.last[ticker] = &rec
-	x := BuildFeatures(s.cfg, rec, prev)
-	s.rec.recordBar(rec) // Блок 1 (неблокирующе — в память)
-	pred, veto := s.applyMinGate(rec, s.mdl.Predict(x))
+	s.rec.recordBar(rec)
+	work := s.mdl.detached()
+	pred, veto := work.predictDetachedObservation(s.cfg, rec)
+	if veto == "" {
+		pred, veto = s.applyMinGate(rec, pred)
+	}
 	// Ориентиры цены целевой/стоп по правилам разметки (Блок 2).
 	target, stop := s.priceTargets(rec, pred.Action)
 	recM := Recommendation{
 		Ticker: ticker, Time: rec.Bar.Time, Action: pred.Action,
 		Confidence: pred.ActionProb, Price: rec.Bar.Close,
 		TargetPrice: target, StopLoss: stop, Source: "ai-strategy",
-		Trained: s.mdl.Trained(), Probs: pred.Probs, VetoReason: veto,
+		Trained: work.trained, Probs: pred.Probs, VetoReason: veto,
 	}
+	// This legacy interface has no closed-bar receipt. Preserve its signal but
+	// never reuse evidence from a preceding complete ProcessCandlesAt call.
+	s.forgetRecommendationLocked(ticker)
 	// recs читаются прогнозом под forecastMu.RLock — запись под forecastMu.Lock (см. выше).
 	s.forecastMu.Lock()
 	s.recs[ticker] = recM
@@ -835,6 +911,24 @@ func (s *AIStrategy) Recommendations() []Recommendation {
 	return out
 }
 
+// Caller holds s.mu. A replacement or failure must not reuse decisions or
+// model-anchored previews from the preceding model. Epochs reject late cache puts.
+func (s *AIStrategy) invalidateRecommendationsLocked() {
+	s.forecastMu.Lock()
+	s.recs = map[string]Recommendation{}
+	if s.recommendationAudit != nil {
+		s.recommendationAudit = newRecommendationAuditState()
+	}
+	s.forecastEpoch.Add(1)
+	s.forecastMu.Unlock()
+	s.forecastCacheMu.Lock()
+	clear(s.forecastCache)
+	s.forecastCacheMu.Unlock()
+	s.planCacheMu.Lock()
+	clear(s.planCache)
+	s.planCacheMu.Unlock()
+}
+
 // RecommendationByTicker возвращает рекомендацию по тикеру (или nil).
 func (s *AIStrategy) RecommendationByTicker(ticker string) *Recommendation {
 	s.mu.RLock()
@@ -850,57 +944,9 @@ func (s *AIStrategy) RecommendationByTicker(ticker string) *Recommendation {
 // дня (Блок 2), дообучение модели на скользящем окне с валидацией (Блок 3),
 // сохранение модели и датасета (Блок 6).
 func (s *AIStrategy) CloseDay(day time.Time) {
-	s.mu.Lock()
-	if !s.running {
-		s.mu.Unlock()
-		return
+	if err := s.CloseDayContext(context.Background(), day); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR обработка конца дня не завершена: %v", err))
 	}
-	s.rec.endRecording() // Блок 1: сброс буфера на диск
-
-	// Размечаем день по АНАЛИЗ-барам (cfg.AnalysisIntervalMin), построенным из сырых
-	// баров сбора (1м): точки входа ищем на 5-м шаге (горизонт 12 баров = 1 час),
-	// признаки — по много-сессионному ряду (прогрев предыдущими сессиями).
-	labeled := s.labelDay(day, s.dayData(day))
-	s.dataset = append(s.dataset, labeled...)
-	s.dataset = s.trimWindow(s.dataset, day)
-	if err := s.anl.AppendToDataset(labeled); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN датасет: %v", err))
-	}
-
-	// Обучение модели рекомендаций: train (последние RetrainWindowDays) /
-	// val (последние ValDays). Раньше шло ПОД s.mu — fitBoost на окне ~100k
-	// размеченных баров крутит CPU минуты, и всё это время блокировались
-	// recommendFrom (Lock) и RecommendationByTicker (RLock) — вплоть до зависания
-	// торгового цикла и срабатывания watchdog'а (инцидент 01.10: процесс убивался
-	// вотчдогом на ночном переобучении — стеки-цикла-20261001-234619). Поэтому
-	// под s.mu делаем только снапшот датасета, обучаем КОПИЮ модели вне
-	// блокировки и подменяем s.mdl под замком (читатели видят старую или новую
-	// модель, никогда не полуобученную).
-	s.eodRuns++
-	doTrain := s.eodRuns >= 1 && len(s.dataset) > 0
-	snapshot := make([]LabeledBar, len(s.dataset))
-	copy(snapshot, s.dataset)
-	s.running = false
-	s.mu.Unlock()
-
-	if doTrain {
-		s.trainAndValidate(day, snapshot)
-	}
-
-	// ДООБУЧЕНИЕ НЕЙРОСЕТИ ПРОГНОЗА ГРАФИКА (forecast_net) — ПОСЛЕ снятия s.mu:
-	// buildForecastNet/RetrainForecastLive сами берут s.mu для подмены s.fnet, поэтому
-	// вызов под блокировкой привёл бы к взаимоблокировке. Дообучаемся по последним
-	// cfg.Model.ForecastRetrainDays сырых дней — так график «следит» за рынком.
-	if doTrain {
-		if n, err := s.RetrainForecastLive(); err != nil {
-			s.log(fmt.Sprintf("[aistrat] WARN живое дообучение прогноза: %v", err))
-		} else if n > 0 {
-			s.log(fmt.Sprintf("[aistrat] живое дообучение прогноза: примеров=%d", n))
-		}
-	}
-	// Пересобираем профили «типичного» дня с учётом только что закрывшегося дня —
-	// прогноз графика на следующих сессиях будет опираться на свежайшую историю.
-	s.refreshShapes()
 }
 
 // ReopenDay (reopen_day) — переоткрытие записи нового торгового дня в ДОЛГОЖИВУЩЕМ
@@ -910,18 +956,44 @@ func (s *AIStrategy) CloseDay(day time.Time) {
 // (DayShown) показывал вчерашний день, пока движок не перезапустят. Метод лёгкий:
 // только рестарт записи и флаг running — модель/датасет/прогнозная сеть уже в памяти,
 // перезагружать их (в отличие от Open) не нужно.
-func (s *AIStrategy) ReopenDay() {
-	s.mu.Lock()
+func (s *AIStrategy) ReopenDay() error {
+	return s.ReopenDayContext(context.Background())
+}
+
+func (s *AIStrategy) ReopenDayContext(parent context.Context) error {
+	ctx, cancel, _, err := newWorkContext(parent, s.cfg.CatchUpWork)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	if !s.lifecycleMu.TryLock() {
+		return fmt.Errorf("AI recording lifecycle busy")
+	}
+	defer s.lifecycleMu.Unlock()
+	if err := catchUpLock(ctx, s.mu.TryLock); err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 	if s.running {
-		return // день ещё не закрывался — запись уже идёт
+		status := s.rec.RecordingStatus()
+		if status.Available && status.Running {
+			return nil
+		}
+		if !status.Available && status.Issue == "raw_recording_busy" {
+			return fmt.Errorf("raw recording state busy")
+		}
 	}
-	if err := s.rec.startRecording(); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN переоткрытие записи нового дня: %v", err))
+	if err := s.rec.startRecordingContext(ctx); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR переоткрытие записи отклонено: %v", err))
+		s.running = false
+		return err
 	}
 	s.running = true
 	s.log("[aistrat] новый торговый день: запись сырых баров переоткрыта")
+	return nil
 }
+
+func (s *AIStrategy) RawRecordingStatus() RawRecordingStatus { return s.rec.RecordingStatus() }
 
 // dayData — загружает сырые бары за день из рекордера (Блок 1 файлы).
 func (s *AIStrategy) dayData(day time.Time) []BarRecord {
@@ -963,9 +1035,7 @@ func (s *AIStrategy) trainAndValidate(today time.Time, ds []LabeledBar) {
 	}
 	// Новая модель, чтобы не крутить fitBoost под s.mu: порядок стратегий берём
 	// у текущей модели (SetStrategyNames синхронизирует его в makeRecords).
-	s.mu.RLock()
-	names := append([]string(nil), s.mdl.names...)
-	s.mu.RUnlock()
+	previous, generation, names := s.modelBaseline()
 	newMdl := NewTradingModel(s.cfg.Model, FeatureDim(s.cfg))
 	newMdl.SetStrategyNames(names)
 	if err := newMdl.train(trainSet, true); err != nil {
@@ -974,36 +1044,48 @@ func (s *AIStrategy) trainAndValidate(today time.Time, ds []LabeledBar) {
 	}
 	var res *EvalResult
 	if nVal > 0 {
-		res = newMdl.Evaluate(valSet)
-		if res != nil && newMdl.trained {
+		var err error
+		res, err = newMdl.evaluateCandidateContext(context.Background(), valSet)
+		if err != nil {
+			s.log(fmt.Sprintf("[aistrat] ERROR проверка модели: %v", err))
+			return
+		}
+		if res != nil && newMdl.Trained() {
 			s.log(fmt.Sprintf(
 				"[aistrat] обучение дня: тренировочных=%d валидационных=%d | F1 buy=%.3f recall=%.3f | F1 sell=%.3f recall=%.3f | калибровка T=%.2f",
 				nTr, nVal, res.F1Buy, res.RecallBuy, res.F1Sell, res.RecallSell, newMdl.temperature()))
-			// Пер-тикерная точность ([T320] пункт 5): вливаем свежую валидацию
-			// в накопленную статистику — ею движок весит байпасы сильного ИИ.
-			s.ApplyTickerAccuracy(res)
 		}
 	} else {
 		s.log(fmt.Sprintf("[aistrat] обучение дня: тренировочных=%d (валидации нет пренебрежимо мало)", nTr))
 	}
-	// Подменяем модель под блокировкой — читатели (Predict) увидят новую целиком.
-	s.mu.Lock()
-	s.mdl = newMdl
-	s.mu.Unlock()
-	// Сохраняем модель после каждого EOD.
-	if err := newMdl.SaveModel(s.modelPath()); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
+	if err := s.publishModel(previous, generation, newMdl, nil); err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR публикация модели дня: %v", err))
+		return
 	}
+	s.ApplyTickerAccuracy(res)
 }
 
 // splitVal делит датасет на train и val: валидация — последние ValDays торговых дней.
 func (s *AIStrategy) splitVal(ds []LabeledBar, today time.Time) (train, val []LabeledBar) {
-	cutoff := today.AddDate(0, 0, -s.cfg.Model.ValDays)
+	cutoff := today
+	if s.cfg.Model.ValDays > 0 {
+		t := today.In(mskZone)
+		cutoff = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, mskZone).AddDate(0, 0, -s.cfg.Model.ValDays)
+	}
 	for _, lb := range ds {
-		if lb.Bar.Time.After(cutoff) {
-			val = append(val, lb)
+		// Unknown maturity is not proof that a historical target was available.
+		if lb.LabelKnownAt.IsZero() || !lb.LabelKnownAt.After(lb.Bar.Time) || lb.LabelKnownAt.After(today) {
+			continue
+		}
+		if _, err := BuildFeaturesChecked(Config{StrategyNames: s.cfg.StrategyNames}, lb.BarRecord); err != nil {
+			continue
+		}
+		if lb.Bar.Time.Before(cutoff) {
+			if !lb.LabelKnownAt.After(cutoff) {
+				train = append(train, lb)
+			}
 		} else {
-			train = append(train, lb)
+			val = append(val, lb)
 		}
 	}
 	return
@@ -1016,7 +1098,7 @@ func (s *AIStrategy) DatasetSize() int {
 	return len(s.dataset)
 }
 
-// EODRuns — число прошедших дневных обучений (для UI).
+// EODRuns is the legacy name for local completed archive passes, not fits.
 func (s *AIStrategy) EODRuns() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1025,30 +1107,72 @@ func (s *AIStrategy) EODRuns() int {
 
 // ModelInfo — сводка о состоянии модели для страницы отчёта (Блок 6/UI).
 type ModelInfo struct {
-	Trained     bool        `json:"trained"`
-	Dataset     int         `json:"dataset_size"`
-	EODRuns     int         `json:"eod_runs"`
-	LastEval    *EvalResult `json:"last_eval,omitempty"`
-	DecisionThr float64     `json:"decision_threshold"`
-	Algorithm   string      `json:"algorithm"`
+	SandboxAdmission     SandboxAdmissionStatus  `json:"sandbox_admission"`
+	ActivityScope        string                  `json:"activity_scope"`
+	Finalization         FinalizationStatus      `json:"finalization"`
+	RawRecording         RawRecordingStatus      `json:"raw_recording"`
+	ShapeHistoryID       string                  `json:"shape_history_id,omitempty"`
+	ShapeHistoryError    string                  `json:"shape_history_error,omitempty"`
+	ShapeHistoryQuality  ShapeHistoryQuality     `json:"shape_history_quality"`
+	Scope                string                  `json:"scope"`
+	ModelArtifactID      string                  `json:"model_artifact_id,omitempty"`
+	ForecastStorageID    string                  `json:"forecast_storage_id,omitempty"`
+	ForecastStorageError string                  `json:"forecast_storage_error,omitempty"`
+	StorageError         string                  `json:"storage_error,omitempty"`
+	AccuracyStorageError string                  `json:"accuracy_storage_error,omitempty"`
+	FeatureSchema        string                  `json:"feature_schema"`
+	FeatureInputReady    bool                    `json:"feature_input_ready"`
+	Trained              bool                    `json:"trained"`
+	ClassifierTraining   *ClassifierTrainingInfo `json:"classifier_training,omitempty"`
+	ForecastNetwork      bool                    `json:"forecast_network"`
+	ForecastTraining     *ForecastTrainingInfo   `json:"forecast_training,omitempty"`
+	Dataset              int                     `json:"dataset_size"`
+	EODRuns              int                     `json:"eod_runs"`
+	LastEval             *EvalResult             `json:"last_eval,omitempty"`
+	DecisionThr          float64                 `json:"decision_threshold"`
+	Algorithm            string                  `json:"algorithm"`
 }
 
 // Info собирает метаданные модели для UI (справедливо и без обучения).
 func (s *AIStrategy) Info() ModelInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	s.forecastMu.RLock()
+	defer s.forecastMu.RUnlock()
+	s.shapesLock.RLock()
+	defer s.shapesLock.RUnlock()
+	schema, ready := s.mdl.featureInputStatus(s.cfg.StrategyNames)
+	var forecastTraining *ForecastTrainingInfo
+	if s.forecastStoreError == "" && s.fnet != nil {
+		forecastTraining = s.fnet.Fit.trainingInfo()
+	}
+	classifierTraining, evaluation := s.mdl.classifierDiagnostics()
+	if s.storageError != "" {
+		classifierTraining = nil
+	}
 	return ModelInfo{
-		Trained:     s.mdl.Trained(),
-		Dataset:     len(s.dataset),
-		EODRuns:     s.eodRuns,
-		LastEval:    s.mdl.LastEval,
-		DecisionThr: s.cfg.Model.DecisionThreshold,
-		Algorithm:   s.cfg.Model.Algorithm,
+		SandboxAdmission: s.SandboxAdmissionStatus(), ActivityScope: "CURRENT_PROCESS_ARCHIVE_COMMITS_ONLY",
+		Finalization: s.FinalizationStatus(),
+		RawRecording: s.rec.RecordingStatus(),
+		Scope:        "RESEARCH_ONLY", ModelArtifactID: s.modelStorageID,
+		ShapeHistoryID: s.shapeHistoryID, ShapeHistoryError: s.shapeHistoryError, ShapeHistoryQuality: s.shapeHistoryQuality,
+		StorageError: s.storageError, ForecastStorageID: s.forecastStoreID, ForecastStorageError: s.forecastStoreError,
+		AccuracyStorageError: s.accStore.IntegrityIssue(),
+		FeatureSchema:        schema, FeatureInputReady: ready,
+		Trained:            s.mdl.Trained(),
+		ClassifierTraining: classifierTraining,
+		ForecastNetwork:    s.forecastStoreError == "" && s.fnet != nil,
+		ForecastTraining:   forecastTraining,
+		Dataset:            len(s.dataset),
+		EODRuns:            s.eodRuns,
+		LastEval:           evaluation,
+		DecisionThr:        s.cfg.Model.DecisionThreshold,
+		Algorithm:          s.cfg.Model.Algorithm,
 	}
 }
 
 // AvailableDays — даты (YYYY-MM-DD), по которым в raw есть данные по тикеру.
-// Страница ИИ-модуля использует их, чтобы подставить последнюю дату с отчётом.
+// Страницы ИИ используют их, чтобы предложить перейти к предыдущей сессии.
 func (s *AIStrategy) AvailableDays(ticker string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1093,6 +1217,7 @@ func (s *AIStrategy) ctxSessionsRaw(ticker string, day time.Time) []Bar {
 			out = append(out, r.Bar)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out
 }
 
@@ -1123,7 +1248,7 @@ func (s *AIStrategy) labelDay(day time.Time, dayBars []BarRecord) []LabeledBar {
 				dayRecs = append(dayRecs, r)
 			}
 		}
-		out = append(out, s.anl.LabelBars(dayRecs)...)
+		out = append(out, s.anl.TrainingBars(dayRecs)...)
 	}
 	return out
 }
@@ -1275,10 +1400,25 @@ func attachExits(recs []BarRecord, labeled []LabeledBar, n int, minProfitPct flo
 // вается всегда (это либо закрытый день докачки, либо сегодняшний — его бары
 // обновляются свежими данными MOEX).
 func (s *AIStrategy) WriteRawBackfill(ticker string, candles []Bar, skipThroughDay string) int {
+	if !trainingTicker(ticker) {
+		return 0
+	}
+	release, lockErr := lockRawArchive(s.cfg)
+	if lockErr != nil {
+		s.log("[aistrat] ERROR raw archive writer unavailable; backfill rejected")
+		return 0
+	}
+	defer release()
+	source := sourceInterval(candles)
+	closed, _, err := ResampleClosed(candles, source, source, time.Now())
+	if err != nil {
+		return 0
+	}
+	candles = closed
 	if len(candles) == 0 {
 		return 0
 	}
-	collection := s.buildRecords(ticker, candles)
+	collection := rawObservations(ticker, candles)
 	rawDir, _ := s.cfg.Dir("raw")
 	if rawDir == "" {
 		return 0
@@ -1291,6 +1431,9 @@ func (s *AIStrategy) WriteRawBackfill(ticker string, candles []Bar, skipThroughD
 			dayKeys = append(dayKeys, key)
 		}
 		byDay[key] = append(byDay[key], r)
+	}
+	if len(dayKeys) == 0 {
+		return 0
 	}
 	lastKey := dayKeys[0]
 	for _, k := range dayKeys[1:] {
@@ -1312,7 +1455,7 @@ func (s *AIStrategy) WriteRawBackfill(ticker string, candles []Bar, skipThroughD
 		for _, r := range byDay[key] {
 			sb.WriteString(encodeLine(r))
 		}
-		if err := os.WriteFile(path, []byte(sb.String()), 0o644); err != nil {
+		if err := durablefile.Write(path, []byte(sb.String()), 0o600); err != nil {
 			s.log(fmt.Sprintf("[aistrat] write raw %s %s: %v", ticker, key, err))
 			continue
 		}
@@ -1323,134 +1466,63 @@ func (s *AIStrategy) WriteRawBackfill(ticker string, candles []Bar, skipThroughD
 }
 
 func (s *AIStrategy) BackfillTicker(ticker string, candles []Bar) int {
-	if len(candles) == 0 {
-		return 0
+	return s.BackfillTickerAt(ticker, candles, sourceInterval(candles), time.Now())
+}
+func (s *AIStrategy) BackfillTickerAt(ticker string, candles []Bar, source int, at time.Time) int {
+	out, err := s.BackfillTickerAtContext(context.Background(), ticker, candles, source, at)
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR historical import (raw_files=%d labeled=%d committed=%t): %v", out.RawFiles, out.Labeled, out.Committed, err))
 	}
-	// Сырые бары сбора для записи на диск (архив, 1м) и анализ-бары (5м) для разметки.
-	collection := s.buildRecords(ticker, candles)
-	analysis := s.analyze(ticker, candles)
-
-	colByDay := map[string][]BarRecord{}
-	anByDay := map[string][]BarRecord{}
-	var dayKeys []string
-	for _, r := range collection {
-		key := r.Bar.Time.Format("2006-01-02")
-		if _, ok := colByDay[key]; !ok {
-			dayKeys = append(dayKeys, key)
-		}
-		colByDay[key] = append(colByDay[key], r)
-	}
-	for _, r := range analysis {
-		key := r.Bar.Time.Format("2006-01-02")
-		anByDay[key] = append(anByDay[key], r)
-	}
-
-	rawDir, _ := s.cfg.Dir("raw")
-	total := 0
-	for _, key := range dayKeys {
-		// Пишем сырой файл дня (backfill — первоисточник для этих дат) из баров сбора.
-		if rawDir != "" {
-			day, _ := time.Parse("2006-01-02", key)
-			path := filepath.Join(rawDir, day.Format("2006"), day.Format("01"), day.Format("02"), ticker+".txt")
-			_ = os.MkdirAll(filepath.Dir(path), 0o755)
-			var sb strings.Builder
-			for _, r := range colByDay[key] {
-				sb.WriteString(encodeLine(r))
-			}
-			_ = os.WriteFile(path, []byte(sb.String()), 0o644)
-		}
-		// Нерабочий/почти пустой день (меньше 5 баров сбора) — осмысленной разметки нет.
-		if len(colByDay[key]) < 5 {
-			continue
-		}
-		analysisDay := anByDay[key]
-		if len(analysisDay) < 2 {
-			continue // на шаге анализа ещё нет полноценных баров (самый хвост окна)
-		}
-		labeled := s.anl.LabelBars(analysisDay)
-		s.dataset = append(s.dataset, labeled...)
-		_ = s.anl.AppendToDataset(labeled)
-		total += len(labeled)
-	}
-	s.log(fmt.Sprintf("[aistrat] backfill %s: сбор-баров=%d разметка на шаге %dм: размечено=%d за %d дней",
-		ticker, len(candles), s.cfg.AnalysisIntervalMin, total, len(dayKeys)))
-	return total
+	return out.Labeled
 }
 
 // TrainBackfill — обучает модель на накопленном backfill-датасете (окно последних
 // RetrainWindowDays, валидация — последние ValDays), сохраняет модель и возвращает
 // размеры выборок и метрики валидации (Блок 3, офлайн).
 func (s *AIStrategy) TrainBackfill() (nTrain, nVal int, eval *EvalResult) {
-	if len(s.dataset) == 0 {
-		return 0, 0, nil
+	result, err := s.TrainBackfillContext(context.Background())
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR offline backfill (published=%v): %v", result.Published, err))
+		return 0, result.Validation, nil
 	}
-	latest := s.dataset[0].Bar.Time
-	for _, lb := range s.dataset {
-		if lb.Bar.Time.After(latest) {
-			latest = lb.Bar.Time
-		}
-	}
-	s.dataset = s.trimWindow(s.dataset, latest)
-	train, val := s.splitVal(s.dataset, latest)
-	if len(train) == 0 {
-		return 0, len(val), nil
-	}
-	if err := s.mdl.train(train, true); err != nil {
-		s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
-		return 0, 0, nil
-	}
-	if len(val) > 0 {
-		eval = s.mdl.Evaluate(val)
-		s.ApplyTickerAccuracy(eval) // пер-тикерная точность ([T320] пункт 5)
-	}
-	if err := s.mdl.SaveModel(s.modelPath()); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
-	}
-	s.log(fmt.Sprintf("[aistrat] backfill-обучение: train=%d val=%d", len(train), len(val)))
-	return len(train), len(val), eval
+	return result.Train, result.Validation, result.Evaluation
 }
 
-// TrainBackfillNet — то же, что TrainBackfill, но вдобавок возвращает ЧИСТУЮ
-// оценку прибыльности (NetEval) на валидационной выборке после вычета полной
-// издержки круглой сделки costPct (%). Используется свипом интервалов, чтобы
-// сравнить интервалы по нет-прибыльности, а не по gross-точности.
+// TrainBackfillNet also returns signal-count diagnostics. Economic performance
+// is unavailable without a separate causal execution study; do not rank by NetEval.
 func (s *AIStrategy) TrainBackfillNet(costPct float64) (nTrain, nVal int, eval *EvalResult, net *NetEval) {
-	if len(s.dataset) == 0 {
-		return 0, 0, nil, nil
+	result, err := s.TrainBackfillNetContext(context.Background(), costPct)
+	if err != nil {
+		s.log(fmt.Sprintf("[aistrat] ERROR offline backfill diagnostic (published=%v): %v", result.Published, err))
+		return 0, result.Validation, nil, nil
 	}
-	latest := s.dataset[0].Bar.Time
-	for _, lb := range s.dataset {
-		if lb.Bar.Time.After(latest) {
-			latest = lb.Bar.Time
-		}
-	}
-	s.dataset = s.trimWindow(s.dataset, latest)
-	train, val := s.splitVal(s.dataset, latest)
-	if len(train) == 0 {
-		return 0, len(val), nil, nil
-	}
-	if err := s.mdl.train(train, true); err != nil {
-		s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
-		return 0, 0, nil, nil
-	}
-	if len(val) > 0 {
-		eval = s.mdl.Evaluate(val)
-		net = s.mdl.EvaluateNet(val, costPct)
-		s.ApplyTickerAccuracy(eval) // пер-тикерная точность ([T320] пункт 5)
-	}
-	s.log(fmt.Sprintf("[aistrat] backfill-обучение: train=%d val=%d", len(train), len(val)))
-	return len(train), len(val), eval, net
+	return result.Train, result.Validation, result.Evaluation, result.Diagnostic
 }
 
 // LabelAllAndRetrainResult — итог принудительной переразметки и переобучения (кнопка UI).
 type LabelAllAndRetrainResult struct {
-	Points int         `json:"points"` // всего размеченных точек
-	Days   int         `json:"days"`   // сколько дней из raw обработано
-	Train  int         `json:"train"`
-	Val    int         `json:"val"`
-	Eval   *EvalResult `json:"eval,omitempty"`
-	Net    *NetEval    `json:"net,omitempty"`
-	Error  string      `json:"error,omitempty"`
+	ProcessedFiles   int         `json:"processedFiles"`
+	TotalFiles       int         `json:"totalFiles"`
+	RemainingFiles   int         `json:"remainingFiles"`
+	VerifiedSources  int         `json:"verifiedSources,omitempty"`
+	TotalSources     int         `json:"totalSources,omitempty"`
+	StagingSaved     bool        `json:"stagingSaved"`
+	StageID          string      `json:"stageId,omitempty"`
+	Resumed          bool        `json:"resumed"`
+	DatasetUpdated   bool        `json:"datasetUpdated"`
+	WorkflowComplete bool        `json:"workflowComplete"`
+	ProcessedDays    int         `json:"processedDays"`
+	RemainingDays    int         `json:"remainingDays"`
+	ResourceDeferred bool        `json:"resourceDeferred"`
+	Usage            WorkUsage   `json:"usage"`
+	ModelUpdated     bool        `json:"modelUpdated"` // only after persistence and publication
+	Points           int         `json:"points"`       // всего размеченных точек
+	Days             int         `json:"days"`         // сколько дней из raw обработано
+	Train            int         `json:"train"`
+	Val              int         `json:"val"`
+	Eval             *EvalResult `json:"eval,omitempty"`
+	Net              *NetEval    `json:"net,omitempty"`
+	Error            string      `json:"error,omitempty"`
 }
 
 // LabelAllAndRetrain — принудительная ПОЛНАЯ переразметка всех сырых данных в raw
@@ -1467,191 +1539,23 @@ type LabelAllAndRetrainResult struct {
 // ПОСТОЯННО по одному дню (иначе весь raw, десятки ГБ, упал бы в память разом — OOM /
 // signal: killed); в памяти держится только окно обучения RetrainWindowDays.
 func (s *AIStrategy) LabelAllAndRetrain() LabelAllAndRetrainResult {
-	res := LabelAllAndRetrainResult{}
-
-	rawDir, err := s.cfg.Dir("raw")
-	if err != nil {
-		res.Error = "raw: " + err.Error()
-		s.log("[aistrat] ERROR переразметка: " + res.Error)
-		return res
-	}
-	// Собрать только ПУТИ сырых файлов по дням (год/месяц/день/тикер.txt). Бары НЕ
-	// декодируем на этом шаге: иначе весь raw (десятки ГБ, ~38 тыс. файлов) попал бы в
-	// память разом и переразметка падала бы с OOM (signal: killed). Вместо этого каждый
-	// день читается, размечается и сразу освобождается ниже; в памяти держим лишь окно
-	// обучения cfg.Model.RetrainWindowDays для финального train().
-	//
-	// dayFiles — один календарный день: дата + пути его сырых файлов.
-	type dayFiles struct {
-		date  time.Time
-		files []string
-	}
-	byDay := map[string]*dayFiles{}
-	var dayKeys []string
-	seeDay := func(day string) *dayFiles {
-		if df, ok := byDay[day]; ok {
-			return df
-		}
-		df := &dayFiles{}
-		byDay[day] = df
-		dayKeys = append(dayKeys, day)
-		var y, mo, d int
-		if _, e := fmt.Sscanf(day, "%d-%d-%d", &y, &mo, &d); e == nil {
-			df.date = time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
-		}
-		return df
-	}
-	_ = filepath.WalkDir(rawDir, func(p string, de fs.DirEntry, err error) error {
-		if err != nil || de.IsDir() || !strings.HasSuffix(de.Name(), ".txt") {
-			return nil
-		}
-		rel, rerr := filepath.Rel(rawDir, p)
-		if rerr != nil {
-			return nil
-		}
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) != 4 { // год/месяц/день/ticker.txt
-			return nil
-		}
-		day := parts[0] + "-" + parts[1] + "-" + parts[2]
-		df := seeDay(day)
-		df.files = append(df.files, p)
-		return nil
-	})
-	sort.Strings(dayKeys)
-	res.Days = len(dayKeys)
-
-	// Наибольшая дата (дата последнего дня) — граница окна обучения.
-	latest := time.Time{}
-	for _, k := range dayKeys {
-		if d := byDay[k]; d.date.After(latest) {
-			latest = d.date
-		}
-	}
-	// Пересоздаём labeled/ с нуля (как WriteAllToDataset: чистая переразметка, без
-	// остатков от прошлых прогонов). Точки пишем на диск по дням по мере разметки.
-	labRoot, lerr := s.cfg.Dir("labeled")
-	if lerr != nil {
-		res.Error = "labeled: " + lerr.Error()
-		s.log("[aistrat] ERROR переразметка: " + res.Error)
-		return res
-	}
-	if rerr := os.RemoveAll(labRoot); rerr != nil {
-		res.Error = "labeled: " + rerr.Error()
-		s.log("[aistrat] ERROR переразметка: " + res.Error)
-		return res
-	}
-	if rerr := os.MkdirAll(labRoot, 0o755); rerr != nil {
-		res.Error = "labeled: " + rerr.Error()
-		s.log("[aistrat] ERROR переразметка: " + res.Error)
-		return res
-	}
-	// Память: держим только последние RetrainWindowDays календарных дней (как trimWindow
-	// в TrainBackfill). Более старые дни записаны в labeled/ на диск, но не в память.
-	win := s.cfg.Model.RetrainWindowDays
-	if win <= 0 {
-		win = 30
-	}
-	windowCut := latest.AddDate(0, 0, -win)
-	var trainSet []LabeledBar // окно обучения финального train()
-
-	for _, k := range dayKeys {
-		df := byDay[k]
-		// Читаем и декодируем бары ТОЛЬКО этого дня (память одного дня, потом освобождается).
-		var recs []BarRecord
-		for _, p := range df.files {
-			ticker := strings.TrimSuffix(filepath.Base(p), ".txt")
-			b, rerr := os.ReadFile(p)
-			if rerr != nil {
-				continue
-			}
-			for _, line := range strings.Split(string(b), "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" {
-					continue
-				}
-				if rec, ok := decodeLine(ticker, line); ok {
-					recs = append(recs, rec)
-				}
-			}
-		}
-		if len(recs) == 0 {
-			continue
-		}
-		labeled := s.labelDay(df.date, recs)
-		res.Points += len(labeled)
-		if len(labeled) == 0 {
-			continue
-		}
-		if aerr := s.anl.AppendToDataset(labeled); aerr != nil {
-			res.Error = "датасет: " + aerr.Error()
-			s.log("[aistrat] ERROR переразметка: " + res.Error)
-			return res
-		}
-		// В память для тренировки попадают только дни обучающего окна.
-		if !df.date.Before(windowCut) {
-			trainSet = append(trainSet, labeled...)
-		}
-	}
-	// recs/labeled каждого дня выходят из области видимости — память дня освобождается.
-	if res.Points == 0 {
-		res.Error = "нет размеченных точек — нечего обучать"
-		s.log("[aistrat] WARN переразметка: пусто, " + res.Error)
-		return res
-	}
-	// Обучающее окно (как TrainBackfill): обрезаем trainSet до RetrainWindowDays и
-	// делим train/val (latest — уже вычисленная максимальная дата последнего дня raw).
-	// Разметка и обучение идут БЕЗ s.mu; модель — локальная копия.
-	ds := s.trimWindow(trainSet, latest)
-	train, val := s.splitVal(ds, latest)
-	if len(train) > 0 {
-		// Имена стратегий текущей модели (краткий RLock — порядок match-н набору,
-		// как в RetrainFromDiskOffLock).
-		s.mu.RLock()
-		names := append([]string(nil), s.mdl.names...)
-		s.mu.RUnlock()
-		newMdl := NewTradingModel(s.cfg.Model, FeatureDim(s.cfg))
-		newMdl.SetStrategyNames(names)
-		if err := newMdl.train(train, true); err != nil {
-			s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
-			res.Error = "обучение: " + err.Error()
-			return res
-		}
-		if len(val) > 0 {
-			res.Eval = newMdl.Evaluate(val)
-			res.Net = newMdl.EvaluateNet(val, 0.3)
-			s.ApplyTickerAccuracy(res.Eval) // пер-тикерная точность ([T320] пункт 5)
-		}
-		// Подмена модели и датасета под блокировкой — читатели увидят их атомарно.
-		s.mu.Lock()
-		s.mdl = newMdl
-		s.dataset = ds
-		s.mu.Unlock()
-	}
-	res.Train, res.Val = len(train), len(val)
-	s.log(fmt.Sprintf("[aistrat] принудительная переразметка: точек=%d за %d дней, train=%d val=%d",
-		res.Points, res.Days, res.Train, res.Val))
-	return res
+	result, _ := s.LabelAllAndRetrainContext(context.Background())
+	return result
 }
 
 // RetrainFromDisk — переобучает модель из уже размеченного датасета на диске
 // (labeled/ подкаталогами), без запроса к бирже. cutBefore — нижняя граница даты
 // (нулевое время — все данные). Используется для ежедневного переобучения и
 // для повторных прогонов после изменения параметров модели/разметки.
-// ВНИМАНИЕ: обучение идёт ПОД s.mu — вызывать только вне живого цикла (CLI/прогревы);
-// для фоновых путей рядом с торговлей есть RetrainFromDiskOffLock.
+// Обе совместимые обёртки используют журналируемое обучение вне s.mu.
+// Вызывать без удержания s.mu; для явной отмены используйте context-вариант.
 func (s *AIStrategy) RetrainFromDisk(cutBefore time.Time) (nTrain, nVal int, eval *EvalResult) {
-	ds, err := s.LoadDatasetFromDisk(cutBefore)
+	result, err := s.RetrainFromDiskContext(context.Background(), cutBefore)
 	if err != nil {
-		s.log(fmt.Sprintf("[aistrat] ERROR загрузка датасета: %v", err))
-		return 0, 0, nil
+		s.log(fmt.Sprintf("[aistrat] ERROR offline disk retrain (published=%v): %v", result.Published, err))
+		return 0, result.Validation, nil
 	}
-	if len(ds) == 0 {
-		s.log("[aistrat] WARN датасет на диске пуст — нечего переобучать")
-		return 0, 0, nil
-	}
-	s.dataset = ds
-	return s.TrainBackfill()
+	return result.Train, result.Validation, result.Evaluation
 }
 
 // RetrainFromDiskOffLock — то же, что RetrainFromDisk, но обучение выполняет ВНЕ s.mu:
@@ -1661,50 +1565,12 @@ func (s *AIStrategy) RetrainFromDisk(cutBefore time.Time) (nTrain, nVal int, eva
 // под s.mu он блокировал RecommendationByTicker/recommendFrom и вешал торговый
 // цикл до срабатывания watchdog'а (02.10.2026 00:06, стартовая сверка CatchUpRetrain).
 func (s *AIStrategy) RetrainFromDiskOffLock(cutBefore time.Time) (nTrain, nVal int, eval *EvalResult) {
-	ds, err := s.LoadDatasetFromDisk(cutBefore)
+	result, err := s.RetrainFromDiskOffLockContext(context.Background(), cutBefore)
 	if err != nil {
-		s.log(fmt.Sprintf("[aistrat] ERROR загрузка датасета: %v", err))
-		return 0, 0, nil
+		s.log(fmt.Sprintf("[aistrat] ERROR offline disk retrain off-lock (published=%v): %v", result.Published, err))
+		return 0, result.Validation, nil
 	}
-	if len(ds) == 0 {
-		s.log("[aistrat] WARN датасет на диске пуст — нечего переобучать")
-		return 0, 0, nil
-	}
-	latest := ds[0].Bar.Time
-	for _, lb := range ds {
-		if lb.Bar.Time.After(latest) {
-			latest = lb.Bar.Time
-		}
-	}
-	ds = s.trimWindow(ds, latest)
-	train, val := s.splitVal(ds, latest)
-	if len(train) == 0 {
-		return 0, len(val), nil
-	}
-	// Порядок стратегий — у текущей модели (синхронизируется в makeRecords, как в trainAndValidate).
-	s.mu.RLock()
-	names := append([]string(nil), s.mdl.names...)
-	s.mu.RUnlock()
-	newMdl := NewTradingModel(s.cfg.Model, FeatureDim(s.cfg))
-	newMdl.SetStrategyNames(names)
-	if err := newMdl.train(train, true); err != nil {
-		s.log(fmt.Sprintf("[aistrat] ERROR обучение backfill: %v", err))
-		return 0, 0, nil
-	}
-	if len(val) > 0 {
-		eval = newMdl.Evaluate(val)
-		s.ApplyTickerAccuracy(eval) // пер-тикерная точность ([T320] пункт 5)
-	}
-	// Подмена модели и датасета под блокировкой — читатели увидят их атомарно.
-	s.mu.Lock()
-	s.mdl = newMdl
-	s.dataset = ds
-	s.mu.Unlock()
-	if err := newMdl.SaveModel(s.modelPath()); err != nil {
-		s.log(fmt.Sprintf("[aistrat] WARN сохранение модели: %v", err))
-	}
-	s.log(fmt.Sprintf("[aistrat] backfill-обучение (вне блокировки): train=%d val=%d", len(train), len(val)))
-	return len(train), len(val), eval
+	return result.Train, result.Validation, result.Evaluation
 }
 
 // LoadDatasetFromDisk читает размеченный датасет из подкаталогов labeled/<год>/<мес>/<день>/
@@ -1713,24 +1579,64 @@ func (s *AIStrategy) RetrainFromDiskOffLock(cutBefore time.Time) (nTrain, nVal i
 // обратной совместимости (тикер там пустой). Используется для переобучения модели без
 // живых EOD-циклов.
 func (s *AIStrategy) LoadDatasetFromDisk(cutBefore time.Time) ([]LabeledBar, error) {
-	dir, err := s.cfg.Dir("labeled")
+	view, err := readTrainingSnapshot(s.cfg)
 	if err != nil {
 		return nil, err
 	}
+	return loadTrainingDataset(view, cutBefore)
+}
+
+func loadTrainingDataset(view *trainingSnapshot, cutBefore time.Time) ([]LabeledBar, error) {
+	return loadTrainingDatasetContext(context.Background(), view, cutBefore)
+}
+
+func loadTrainingDatasetContext(ctx context.Context, view *trainingSnapshot, cutBefore time.Time) ([]LabeledBar, error) {
 	var out []LabeledBar
-	_ = filepath.WalkDir(dir, func(p string, de fs.DirEntry, err error) error {
-		if err != nil || de.IsDir() || !strings.HasSuffix(de.Name(), ".txt") {
-			return nil
+	seen := map[string]string{}
+	for _, key := range trainingKeys(view) {
+		if err := workCheck(ctx); err != nil {
+			return nil, err
 		}
-		ticker := strings.TrimSuffix(de.Name(), ".txt")
-		if b, rerr := os.ReadFile(p); rerr == nil {
-			out = append(out, s.decodeDatasetLines(ticker, string(b), cutBefore)...)
+		if !strings.HasSuffix(key, ".txt") && key != "dataset.tsv" {
+			continue
 		}
-		return nil
-	})
-	// Обратная совместимость: старый единый файл в корне labeled/ (тика без подкаталогов).
-	if b, lerr := os.ReadFile(filepath.Join(dir, "dataset.tsv")); lerr == nil {
-		out = append(out, s.decodeDatasetLines("", string(b), cutBefore)...)
+		raw, err := view.fileContext(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		ticker := strings.TrimSuffix(filepath.Base(key), ".txt")
+		if key == "dataset.tsv" {
+			ticker = ""
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if err := workSpend(ctx, "", 0, 1); err != nil {
+				return nil, err
+			}
+			if i%1024 == 0 {
+				if err := workCheck(ctx); err != nil {
+					return nil, err
+				}
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			row, ok := decodeDatasetLine(ticker, line)
+			if !ok || !trainingOHLC(row.Bar) {
+				return nil, fmt.Errorf("invalid training record %s:%d", key, i+1)
+			}
+			id := ticker + "/" + row.Bar.Time.UTC().Format(time.RFC3339Nano)
+			encoded := canonicalTrainingRow(row)
+			if previous, exists := seen[id]; exists {
+				if previous != encoded {
+					return nil, fmt.Errorf("conflicting duplicate training record")
+				}
+				continue
+			}
+			seen[id] = encoded
+			if cutBefore.IsZero() || !row.Bar.Time.Before(cutBefore) {
+				out = append(out, row)
+			}
+		}
 	}
 	return out, nil
 }
@@ -1740,40 +1646,18 @@ func (s *AIStrategy) LoadDatasetFromDisk(cutBefore time.Time) ([]LabeledBar, err
 // раньше cutBefore (нулевое время — все данные).
 func (s *AIStrategy) decodeDatasetLines(ticker, data string, cutBefore time.Time) []LabeledBar {
 	var out []LabeledBar
-	// Защита от дубликатов на диске (файл дня мог задвоиться из-за повторной разметки
-	// одного дня): оставляем по одному бару на (тикер, время).
 	seen := map[string]bool{}
 	for _, line := range strings.Split(data, "\n") {
-		line = strings.TrimRight(line, "\n")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		// Последняя колонка — target; остальное — строка бара.
-		tab := strings.LastIndexByte(line, '\t')
-		if tab < 0 {
-			continue
-		}
-		rec, ok := decodeLine(ticker, line[:tab])
+		row, ok := decodeDatasetLine(ticker, line)
 		if !ok {
 			continue
 		}
-		key := ticker + "\x00" + rec.Bar.Time.Format(time.RFC3339Nano)
-		if seen[key] {
+		key := ticker + "/" + row.Bar.Time.UTC().Format(time.RFC3339Nano)
+		if seen[key] || (!cutBefore.IsZero() && row.Bar.Time.Before(cutBefore)) {
 			continue
 		}
 		seen[key] = true
-		trg := int(atof(line[tab+1:]))
-		if trg > 0 {
-			trg = TargetBuy
-		} else if trg < 0 {
-			trg = TargetSell
-		} else {
-			trg = TargetHold
-		}
-		if !cutBefore.IsZero() && rec.Bar.Time.Before(cutBefore) {
-			continue
-		}
-		out = append(out, LabeledBar{BarRecord: rec, Target: trg})
+		out = append(out, row)
 	}
 	return out
 }

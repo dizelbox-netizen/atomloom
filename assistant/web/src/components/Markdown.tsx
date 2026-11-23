@@ -3,7 +3,7 @@
  * Поддерживает: заголовки, параграфы, код-блоки, таблицы, списки, цитаты,
  * жирный/курсив, `код`, ссылки, картинки, авто-ссылки на голые URL,
  * чек-листы с прогрессом (- [x]), цветные callout-блоки (:::warn и др.),
- * свёртываемые секции (:::details <заголовок>), LaTeX $$…$$ (katex),
+ * свёртываемые секции (:::details <заголовок>), LaTeX $$…$$ и инлайн $…$ (katex),
  * спарклайны ~[1,2,3]~, подсветка кода с кнопкой копирования, mermaid.
  * Безопасен: строится через React-элементы; единственное исключение —
  * SVG из mermaid (securityLevel=strict, встроенная санитизация DOMPurify).
@@ -11,9 +11,21 @@
 import React, { memo } from "react";
 import { openLightbox } from "./Lightbox";
 import ThreadRegistry from "./ThreadRegistry";
+import ClarifyCard from "./ClarifyCard";
+import CodeBlock from "./CodeBlock";
 import "katex/dist/katex.min.css";
 
 const URL_RE_G = /(https?:\/\/[^\s<>"']+)/g;
+
+/** Перекрёстные ссылки на задачи (T826): id вида 2026-11-12-T720 в тексте
+ *  заметки/результата/лога рендерится ссылкой, клик открывает задачу
+ *  (событие ловит App.tsx — по образцу openLightbox). */
+export const OPEN_TASK_EVENT = "assistant:open-task";
+const TASK_ID_RE = /\d{4}-\d{2}-\d{2}-T\d+/;
+
+export function openTaskRef(id: string): void {
+  window.dispatchEvent(new CustomEvent(OPEN_TASK_EVENT, { detail: { id } }));
+}
 
 /** Bare URL → img (по расширению), иначе остаётся ссылкой. */
 const IMG_EXT_RE = /\.(?:png|jpe?g|webp|gif|avif|svg)(?:[?#]|$)/i;
@@ -214,13 +226,13 @@ function MermaidBlock({ code }: { code: string }): JSX.Element {
   if (failed) {
     return (
       <pre className="bg-panel-2 border border-edge rounded-lg p-3
-        overflow-x-auto text-[13px]">
+        overflow-x-auto text-[0.8125rem]">
         <code>{code}</code>
       </pre>
     );
   }
   if (!svg) {
-    return <div className="my-1 text-muted text-[13px]">⏳ диаграмма рендерится…</div>;
+    return <div className="my-1 text-muted text-[0.8125rem]">⏳ диаграмма рендерится…</div>;
   }
   return (
     <div className="my-2 overflow-x-auto rounded-lg border border-edge bg-panel-2 p-2
@@ -257,73 +269,6 @@ function Sparkline({ values }: { values: number[] }): JSX.Element {
   );
 }
 
-/** Лёгкая подсветка синтаксиса без внешних библиотек (T046): строки,
- *  комментарии, числа и ключевые слова разными тонами. Возвращает массив
- *  React-узлов для строки исходника. */
-const CODE_KW_RE =
-  /\b(if|then|else|elif|fi|for|while|do|done|case|esac|function|return|local|export|def|class|import|from|as|try|except|finally|with|lambda|pass|raise|break|continue|global|return|and|or|not|in|is|async|await|assert|del|None|True|False|echo|printf|exit|case|switch|func|let|var|const)\b/;
-function highlightCodeLine(line: string, lang: string, i: number): React.ReactNode {
-  const nodes: React.ReactNode[] = [];
-  // комментарии по языку: python/bash/yaml — #, js/ts/go — //, sql — --
-  const cmt = /^(#|\/\/|--)/.test(line.trim()) && lang !== "json"
-    ? line : null;
-  if (cmt !== null) {
-    return <span key={i} className="text-muted italic">{line}</span>;
-  }
-  const parts = line.split(
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\b\d+(?:\.\d+)?\b|\b[a-zA-Z_]\w*\b|[^\w]+)/g,
-  );
-  for (const p of parts) {
-    if (!p) continue;
-    if (/^"|^'|^`/.test(p)) {
-      nodes.push(<span key={`${i}s${nodes.length}`} className="text-accent-2/80">{p}</span>);
-    } else if (/^\d+(\.\d+)?$/.test(p)) {
-      nodes.push(<span key={`${i}n${nodes.length}`} className="text-warn/80">{p}</span>);
-    } else if (CODE_KW_RE.test(p)) {
-      nodes.push(<span key={`${i}k${nodes.length}`} className="text-ok/80">{p}</span>);
-    } else if (/^[a-zA-Z_]\w*$/.test(p) && line.startsWith(p) && /\bdef\s+\w+|class\s+\w+/.test(line)) {
-      nodes.push(<span key={`${i}d${nodes.length}`} className="text-accent">{p}</span>);
-    } else {
-      nodes.push(<span key={`${i}t${nodes.length}`}>{p}</span>);
-    }
-  }
-  return <span key={i}>{nodes}</span>;
-}
-
-/** Код-блок с подписью языка и кнопкой «копировать» (T046). */
-function CodeBlock({ lang, code }: { lang?: string; code: string }): JSX.Element {
-  const [copied, setCopied] = React.useState(false);
-  const lines = code.split("\n");
-  return (
-    <div className="rounded-lg border border-edge bg-panel-2 overflow-hidden">
-      <div className="flex items-center justify-between px-2 py-0.5 border-b border-edge bg-panel/60">
-        <span className="text-[10px] text-muted uppercase tracking-wide">{lang || "text"}</span>
-        <button
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(code);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1200);
-            } catch { /* буфер может быть недоступен — не мешаем */ }
-          }}
-          className="text-[11px] text-muted hover:text-text px-1.5 py-0.5 rounded hover:bg-panel-2"
-        >
-          {copied ? "✓ скопировано" : "⧉ копировать"}
-        </button>
-      </div>
-      <pre className="p-3 overflow-x-auto text-[13px] leading-relaxed">
-        <code>
-          {lines.map((ln, i) => (
-            <span key={i} className="block">
-              {highlightCodeLine(ln, lang || "", i)}
-            </span>
-          ))}
-        </code>
-      </pre>
-    </div>
-  );
-}
-
 /** LaTeX-блок $$…$$ через katex (katex уже в бандле от mermaid). Рендер
  *  ленивый; при ошибке/недоступности — аккуратный фолбэк в код-блок. */
 type KatexApi = {
@@ -349,16 +294,32 @@ function MathBlock({ code }: { code: string }): JSX.Element {
   }, [code]);
   if (failed) {
     return (
-      <pre className="bg-panel-2 border border-edge rounded-lg p-3 overflow-x-auto text-[13px]">
+      <pre className="bg-panel-2 border border-edge rounded-lg p-3 overflow-x-auto text-[0.8125rem]">
         <code>{code}</code>
       </pre>
     );
   }
-  if (!html) return <div className="my-1 text-muted text-[13px]">⏳ формула…</div>;
+  if (!html) return <div className="my-1 text-muted text-[0.8125rem]">⏳ формула…</div>;
   return (
     <div className="my-1 overflow-x-auto rounded-lg border border-edge bg-panel-2 px-2 py-1"
          dangerouslySetInnerHTML={{ __html: html }} />
   );
+}
+
+/** Инлайн-математика $…$ (T1076): владелец читает формулы прямо в тексте.
+ *  Тот же ленивый katex, displayMode=false; при ошибке — фолбэк в `код`. */
+function InlineMath({ code }: { code: string }): JSX.Element {
+  const [html, setHtml] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    let alive = true;
+    katexLoad()
+      .then((k) => k.renderToString(code, { throwOnError: false, displayMode: false }))
+      .then((h) => { if (alive) setHtml(h); })
+      .catch(() => { if (alive) setHtml(null); });
+    return () => { alive = false; };
+  }, [code]);
+  if (!html) return <code>{code}</code>;
+  return <span className="inline-block" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /** Плейсхолдеры внутри кода/литералов → исходный markdown-текст
@@ -406,12 +367,17 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
     refs.set(key, `${label.replace(/\0/g, "")}\u0000${url}`);
     return key;
   });
-  // разбиваем оставшийся текст на сегменты вокруг URL и плейсхолдеров
+  // разбиваем оставшийся текст на сегменты вокруг URL, плейсхолдеров и id задач
   const parts = rest.split(
-    /(\[\[\d+\]\]|__img\d+__|__ref\d+__|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`|~\[[^\]]+\]~|https?:\/\/[^\s<>"']+)/g,
+    /(\[\[\d+\]\]|__img\d+__|__ref\d+__|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`|~\[[^\]]+\]~|#{2,4}[^#\n]+?#{2,4}|https?:\/\/[^\s<>"']+|\d{4}-\d{2}-\d{2}-T\d+|\$[^\s$](?:[^$\n]*[^\s$])?\$)/g,
   );
   for (const part of parts) {
     if (!part) continue;
+    // инлайн-формула $…$ (T1076): не-пробел у границ — «цена $5» не математика
+    if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
+      nodes.push(<InlineMath key={`${keyBase}m${k++}`} code={part.slice(1, -1)} />);
+      continue;
+    }
     if (part.startsWith("__img") && part.endsWith("__")) {
       const raw = refs.get(part);
       if (raw) {
@@ -456,6 +422,18 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
       pushText(part); // литеральный текст владельца («__ref297__») — как есть
       continue;
     }
+    // ##выделение## (T655): парные решётки — артефакт обхода фильтра песочницы
+    // (** и ` в payload-командах заменялись на ##). Рендерим как выделение
+    // без решёток; двойная пара ####имя#### разбирается той же веткой.
+    const hl = part.match(/^#{2,4}([^#\n]+?)#{2,4}$/);
+    if (hl && hl[1].trim()) {
+      nodes.push(
+        <strong key={`${keyBase}h${k++}`} className="bg-accent/15 rounded px-0.5">
+          {inline(hl[1], `${keyBase}h${k}`, full, refs)}
+        </strong>,
+      );
+      continue;
+    }
     // **жирный** и *курсив* могут СОДЕРЖАТЬ плейсхолдер ссылки
     // (**[текст](url)** → **__refN__**): раньше брался inlineToText и токен
     // светился сырым текстом (баг «__ref297__» в ответах). Рекурсия с той же
@@ -493,6 +471,21 @@ function inline(text: string, keyBase = "", fullText?: string, parentRefs?: Refs
         continue;
       }
     }
+    if (TASK_ID_RE.test(part)) {
+      // id задачи → перекрёстная ссылка (T826): клик открывает задачу в UI
+      // без перезагрузки; href ?task=<id> — запасной путь (откроется при
+      // загрузке), в новую вкладку не ведём.
+      const id = part.trim();
+      nodes.push(
+        <a key={`${keyBase}task${k++}`} href={`?task=${encodeURIComponent(id)}`}
+           onClick={(e) => { e.preventDefault(); openTaskRef(id); }}
+           title="Открыть задачу"
+           className="text-accent-2 underline decoration-accent/40 hover:text-accent-2">
+          {part}
+        </a>,
+      );
+      continue;
+    }
     if (URL_RE_G.test(part)) {
       URL_RE_G.lastIndex = 0;
       const url = part.trim();
@@ -526,6 +519,8 @@ function inlineToText(s: string): string {
 interface Block {
   kind: "h1" | "h2" | "h3" | "p" | "ul" | "ol" | "table" | "code" | "quote" | "hr" | "check" | "callout" | "math";
   text?: string;
+  /** авторский префикс заметки («[агент] » перед заголовком, T655). */
+  tag?: string;
   items?: string[];
   rows?: string[][];
   head?: string[];
@@ -534,6 +529,8 @@ interface Block {
   checks?: { done: boolean; text: string }[];
   /** callout: тип (info/tip/ok/warn/danger). */
   type?: string;
+  /** callout: заголовок после типа (:::details Ответ → «Ответ»). */
+  title?: string;
 }
 
 /** Внешние стили callout-блоков по типу (ключ — текст после :::). */
@@ -581,7 +578,7 @@ const UL_RE = /^\s*[-*•]\s+(.*)$/;
 const OL_RE = /^\s*\d+[.)]\s+(.*)$/;
 const QUOTE_RE = /^\s*>\s?(.*)$/;
 const CHECK_RE = /^\s*[-*•]\s+\[([ xX])\]\s+(.*)$/;
-const CALLOUT_OPEN_RE = /^:::\s*([a-zA-Z-]+)\s*$/;
+const CALLOUT_OPEN_RE = /^:::\s*([a-zA-Z-]+)(?:\s+(.*\S))?\s*$/;
 
 function splitBlocks(src: string): Block[] {
   const lines = src.replace(/\r\n/g, "\n").split("\n");
@@ -595,6 +592,7 @@ function splitBlocks(src: string): Block[] {
   let quote: string[] = [];
   let chk: { done: boolean; text: string }[] | null = null;
   let calloutType = "info";
+  let calloutTitle: string | null = null;
   let callout: string[] | null = null;
   let mathLines: string[] | null = null;
 
@@ -603,7 +601,7 @@ function splitBlocks(src: string): Block[] {
   let tblRows: string[][] = [];
 
   const startPar = () => {
-    ul = null; ol = null; chk = null; callout = null; mathLines = null;
+    ul = null; ol = null; chk = null; callout = null; calloutTitle = null; mathLines = null;
     tblHead = null; tblRows = [];
   };
   const endPar = () => {
@@ -628,8 +626,9 @@ function splitBlocks(src: string): Block[] {
       mathLines = null;
     }
     if (callout) {
-      blocks.push({ kind: "callout", type: calloutType, text: callout.join("\n") });
+      blocks.push({ kind: "callout", type: calloutType, text: callout.join("\n"), title: calloutTitle ?? undefined });
       callout = null;
+      calloutTitle = null;
     }
     if (tblHead) {
       blocks.push({ kind: "table", head: tblHead, rows: tblRows });
@@ -645,7 +644,7 @@ function splitBlocks(src: string): Block[] {
     line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 
   for (i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    let line = lines[i];
     // код-блок тройными обратными кавычками
     if (codeLines !== null) {
       if (/^```/.test(line)) {
@@ -655,6 +654,25 @@ function splitBlocks(src: string): Block[] {
       } else {
         codeLines.push(line);
       }
+      continue;
+    }
+    // Разэкранирование (T655, этап 2): агенты обходят фильтр песочницы,
+    // экранируя маркеры слешем (\*, \`, \#, \_, \~) — сырой слеш попадал
+    // в чат («\* 409 у T652/T658»). Разворачиваем в обычных строках;
+    // строки внутри код-блоков не трогаем (ветка выше).
+    line = line.replace(/\\([*`#_~])/g, "$1");
+    // Авторский префикс заметки перед фенсом (T674): сервер дописывает
+    // «[агент] » к тексту заметки; заметка, начинающаяся прямо с clarify-блока,
+    // давала «[агент] ```clarify» — фенс не распознавался и интерактивная
+    // карточка не рендерилась (владелец видел сырой JSON). Срезаем префикс,
+    // фенс парсим штатно.
+    line = line.replace(/^(\[[^\]\n]{1,24}\])(?:\s+\1)*\s+(?=```)/, "");
+    // Код-фенс внутри callout (T1252, жалоба владельца 19.11: go-тесты из
+    // :::details рендерились выше свёртываемой панели): фенс не открывает
+    // код-блок верхнего уровня, а собирается в тело callout — рендерит его
+    // вложенный разбор (MarkdownImpl в case "details").
+    if (callout !== null && /^```/.test(line)) {
+      callout.push(line);
       continue;
     }
     if (/^```/.test(line)) {
@@ -675,6 +693,14 @@ function splitBlocks(src: string): Block[] {
     }
     if (/^\$\$/.test(line.trim())) {
       endPar();
+      // однострочный display-математика «$$…$$» (T1076): раньше такая строка
+      // только ОТКРЫВАЛА math-блок и глотала все абзацы до следующего $$ —
+      // они целиком уходили в katex-error. Замыкание на той же строке — блок.
+      const one = line.trim().match(/^\$\$(.+)\$\$$/);
+      if (one) {
+        blocks.push({ kind: "math", text: one[1] });
+        continue;
+      }
       mathLines = [];
       continue;
     }
@@ -706,9 +732,11 @@ function splitBlocks(src: string): Block[] {
       if (callout === null) {
         callout = [];
         calloutType = co[1].toLowerCase();
+        calloutTitle = co[2] ? co[2].trim() : null;
       } else {
-        blocks.push({ kind: "callout", type: calloutType, text: callout.join("\n") });
+        blocks.push({ kind: "callout", type: calloutType, text: callout.join("\n"), title: calloutTitle ?? undefined });
         callout = null;
+        calloutTitle = null;
       }
       continue;
     }
@@ -726,11 +754,22 @@ function splitBlocks(src: string): Block[] {
       startPar();
       continue;
     }
-    const hm = line.match(BLOCK_RE);
+    // Авторский префикс заметки (T655): сервер дописывает «[агент] » перед
+    // текстом заметки агента, заголовок «## Резюме» перестаёт быть в начале
+    // строки и рендерится сырыми решётками. Отрезаем префикс в tag,
+    // заголовок парсим штатно.
+    let work = line;
+    let noteTag: string | undefined;
+    const tg = work.match(/^(\[[^\]\n]{1,24}\])(?:\s+\1)*\s+(#{1,3}\s+.*)$/);
+    if (tg) {
+      noteTag = tg[1];
+      work = tg[2];
+    }
+    const hm = work.match(BLOCK_RE);
     if (hm) {
       endPar();
       blocks.push({ kind: hm[1].length === 1 ? "h1" : hm[1].length === 2 ? "h2" : "h3",
-                    text: hm[2] });
+                    text: hm[2], tag: noteTag });
       startPar();
       continue;
     }
@@ -791,16 +830,20 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
   const blocks = splitBlocks(full);
   const usedIds = new Map<string, number>();
   return (
-    <div className="space-y-2 text-[14px] leading-relaxed text-text">
+    <div className="space-y-2 text-[0.875rem] leading-relaxed text-text">
       {blocks.map((b, i) => {
         const key = `b${i}`;
+        const tagChip = b.tag ? (
+          <span key={key + "tag"} className="mr-1.5 align-middle rounded bg-panel-2 px-1 py-0.5
+            text-[0.75rem] font-normal text-muted">{b.tag}</span>
+        ) : null;
         switch (b.kind) {
           case "h1":
-            return <h1 key={key} id={anchorId(b.text || "", usedIds)} className="text-xl font-semibold pt-1">{inline(b.text || "", "", full)}</h1>;
+            return <h1 key={key} id={anchorId(b.text || "", usedIds)} className="text-xl font-semibold pt-1">{tagChip}{inline(b.text || "", "", full)}</h1>;
           case "h2":
-            return <h2 key={key} id={anchorId(b.text || "", usedIds)} className="text-lg font-semibold pt-1">{inline(b.text || "", "", full)}</h2>;
+            return <h2 key={key} id={anchorId(b.text || "", usedIds)} className="text-lg font-semibold pt-1">{tagChip}{inline(b.text || "", "", full)}</h2>;
           case "h3":
-            return <h3 key={key} id={anchorId(b.text || "", usedIds)} className="text-base font-semibold">{inline(b.text || "", "", full)}</h3>;
+            return <h3 key={key} id={anchorId(b.text || "", usedIds)} className="text-base font-semibold">{tagChip}{inline(b.text || "", "", full)}</h3>;
           case "p": {
             const para = b.text || "";
             const imgs = collectParaImages(para);
@@ -838,6 +881,11 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
             if (b.lang === "threads") {
               return <ThreadRegistry key={key} json={b.text || ""} />;
             }
+            if (b.lang === "clarify") {
+              // T568: интерактивные уточнения (радио/чекбоксы/текст) —
+              // владелец отвечает прямо в чате, ответ уходит заметкой задачи
+              return <ClarifyCard key={key} json={b.text || ""} />;
+            }
             if (b.lang === "mermaid") {
               return <MermaidBlock key={key} code={b.text || ""} />;
             }
@@ -849,7 +897,7 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
             const doneN = checks.filter((c) => c.done).length;
             return (
               <div key={key} className="rounded-lg border border-edge bg-panel-2/40 p-2">
-                <div className="flex items-center justify-between text-[11px] text-muted mb-1">
+                <div className="flex items-center justify-between text-[0.75rem] text-muted mb-1">
                   <span>Прогресс</span>
                   <span className="tabular-nums">{doneN}/{checks.length}</span>
                 </div>
@@ -878,26 +926,37 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
             // заголовок-саммари, остальное скрыто до раскрытия)
             if (b.type === "details") {
               const nl = body.indexOf("\n");
-              const title = nl < 0 ? body : body.slice(0, nl);
-              const rest = nl < 0 ? "" : body.slice(nl + 1);
+              // title теперь приходит из парсера (:::details Ответ);
+              // без него — прежнее поведение, первая строка тела
+              const title = b.title ?? (nl < 0 ? body : body.slice(0, nl));
+              const rest = b.title === undefined ? (nl < 0 ? "" : body.slice(nl + 1)) : body;
               return (
                 <details key={key} className="rounded-lg border border-edge
-                  bg-panel-2/50 p-2 text-[13px]">
+                  bg-panel-2/50 p-2 text-[0.8125rem]">
                   <summary className="cursor-pointer text-muted hover:text-text
                     font-medium">
                     {inline(title.trim() || "Подробности", key + "sum", full)}
                   </summary>
                   <div className="mt-2">
-                    {inline(rest.trim() || "…", key + "det", full)}
+                    {rest.trim() ? (
+                      <MarkdownImpl text={rest} />
+                    ) : (
+                      <span className="text-muted">…</span>
+                    )}
                   </div>
                 </details>
               );
             }
             const c = CALLOUTS[b.type || "info"] || CALLOUTS.info;
             return (
-              <div key={key} className={"flex gap-2 rounded-lg border p-2.5 text-[13px] " + c.cls}>
+              <div key={key} className={"flex gap-2 rounded-lg border p-2.5 text-[0.8125rem] " + c.cls}>
                 <span className="shrink-0">{c.icon}</span>
-                <div className="min-w-0">{inline(body, "", full)}</div>
+                <div className="min-w-0">
+                  {b.title ? (
+                    <div className="font-medium mb-0.5">{inline(b.title, key + "ttl", full)}</div>
+                  ) : null}
+                  {inline(body, "", full)}
+                </div>
               </div>
             );
           }
@@ -906,7 +965,7 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
             const rows = b.rows || [];
             return (
               <div key={key} className="overflow-x-auto max-w-full rounded-lg border border-edge">
-                <table className="w-full text-[13px] border-collapse">
+                <table className="w-full text-[0.8125rem] border-collapse">
                   <thead>
                     <tr className="bg-panel-2">
                       {head.map((h, j) => (

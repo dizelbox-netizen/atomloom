@@ -254,9 +254,10 @@ func TestShapeForecastAnalogDeterministic(t *testing.T) {
 // decodeLineClose должен читать время/закрытие из реального формата TSV-строки raw.
 func TestDecodeLineClose(t *testing.T) {
 	rec := BarRecord{
-		Ticker: "SBER",
-		Bar:    Bar{Time: time.Date(2025, 3, 5, 10, 5, 0, 0, mskZone), Open: 100, High: 101, Low: 99, Close: 100.5, Volume: 10},
-		Ind:    make([]float64, indicatorCount()),
+		Observation: ObservationContext{Schema: DenseFeatureSchema, IntervalMinutes: 1},
+		Ticker:      "SBER",
+		Bar:         Bar{DurationMinutes: 1, Time: time.Date(2025, 3, 5, 10, 5, 0, 0, mskZone), Open: 100, High: 101, Low: 99, Close: 100.5, Volume: 10},
+		Ind:         make([]float64, indicatorCount()),
 	}
 	line := encodeLine(rec)
 	tm, c, ok := decodeLineClose(line)

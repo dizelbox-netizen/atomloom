@@ -34,6 +34,7 @@ type ft struct {
 
 // ForecastTradePlan — план внутридневной сделки по прогнозной кривой ИИ-сети.
 type ForecastTradePlan struct {
+	Issue     string               `json:"issue,omitempty"`  // checked source refusal; cannot be masked by reversal
 	Signal    string               `json:"signal"`           // BUY | SELL | HOLD
 	Score     float64              `json:"score"`            // сила в [-1,1] (для набора стратегий)
 	ReturnPct float64              `json:"returnPct"`        // ожидаемая доходность выбранного сетапа, %
@@ -116,30 +117,7 @@ func flatTop(pts []ft, i int) (int, float64) {
 // live-детекция отскока от свежего дна/пика (reversal.go) перекрывает прогноз при
 // конфликте направлений — так ловятся отскоки типа SBER 18:05→18:58.
 func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTradePlan {
-	day = day.In(mskZone)
-	key := fcKey{day: day.Format("2006-01-02"), ticker: ticker, at: "p"}
-	// Stale-while-revalidate (planCache, fcTTL): готовый план (кривая + live-реверс + выбор
-	// пар) кэшируем, а протухший НЕ пересчитываем синхронно — мгновенно отдаём прежний и
-	// освежаем фоном (по одной горутине на ключ). Иначе блок «Рынок» (/api/market) тонет в
-	// разовом пересчёте ВСЕХ 112 бумаг на каждое истечение TTL и не успевает загрузиться.
-	if p, fresh, ok := s.planCacheGetTouched(key); ok {
-		if !fresh && s.planRefreshMark(key) {
-			day2, t2, k2 := day, ticker, key
-			go func() {
-				defer s.planRefreshDone(k2)
-				np := mergePlans(forecastTradePlanFrom(s.Forecast(day2, t2)), s.ReversalPlan(day2, t2))
-				if np != nil {
-					s.planCachePut(k2, np)
-				}
-			}()
-		}
-		return p
-	}
-	// Плана ещё нет (первый опрос после старта / мало данных) — отдавать нечего, считаем
-	// синхронно. Дальше кэш держит его, и запросы перестают блокироваться.
-	p := mergePlans(forecastTradePlanFrom(s.Forecast(day, ticker)), s.ReversalPlan(day, ticker))
-	s.planCachePut(key, p)
-	return p
+	return s.ForecastViewAt(day, ticker, time.Time{}).DecisionPlan()
 }
 
 // ForecastTradePlanAt — план внутридневных точек входа/выхода «на момент at»: строится по
@@ -152,7 +130,7 @@ func (s *AIStrategy) ForecastTradePlan(day time.Time, ticker string) *ForecastTr
 // иначе при перетаскивании ползунка точка покупки «прыгала» бы между парами всего дня и не
 // показывала полезный вход у выбранного времени.
 func (s *AIStrategy) ForecastTradePlanAt(day time.Time, ticker string, at time.Time) *ForecastTradePlan {
-	return selectPlanNear(mergePlans(forecastTradePlanFrom(s.ForecastAt(day, ticker, at)), s.ReversalPlanAt(day, ticker, at)), at)
+	return s.ForecastViewAt(day, ticker, at).DecisionPlan()
 }
 
 // selectPlanNear — выбирает из плана пару (entry→exit), чей ВХОД ближайший к at и не раньше
@@ -214,9 +192,7 @@ func selectPlanNear(p *ForecastTradePlan, at time.Time) *ForecastTradePlan {
 // тренда с прибыльной целью, иначе nil (фильтр молчит, план кроет только прогнозная кривая).
 // Это синоним ReversalPlanAt с нулевой точкой отсечки (по всем барам дня).
 func (s *AIStrategy) ReversalPlan(day time.Time, ticker string) *ForecastTradePlan {
-	s.forecastMu.RLock()
-	defer s.forecastMu.RUnlock()
-	return s.reversalPlanLocked(s.DayBars(day, ticker), day, ticker)
+	return s.ReversalPlanAt(day, ticker, time.Time{})
 }
 
 // ReversalPlanAt — live-разворотный сетуп «на момент at» (cм. ReversalPlan): разворот
@@ -226,12 +202,50 @@ func (s *AIStrategy) ReversalPlan(day time.Time, ticker string) *ForecastTradePl
 func (s *AIStrategy) ReversalPlanAt(day time.Time, ticker string, at time.Time) *ForecastTradePlan {
 	s.forecastMu.RLock()
 	defer s.forecastMu.RUnlock()
-	return s.reversalPlanLocked(barsAtOrBefore(s.DayBars(day, ticker), at.In(mskZone)), day, ticker)
+	at = forecastClock(day, at)
+	closed := s.forecastInputAt(day, s.DayBars(day, ticker), at)
+	if issue := s.reversalInputIssue(closed, at); issue != nil {
+		return forecastPlanWithoutReversal(nil, issue, at)
+	}
+	return s.reversalPlanLocked(closed, day, ticker, at)
+}
+
+const ForecastReversalWindowShort = "forecast_reversal_window_short"
+const ForecastReversalInputStale = "forecast_reversal_input_stale"
+
+func (s *AIStrategy) reversalInputIssue(closed []BarRecord, at time.Time) *ForecastInputIssue {
+	cfg := s.cfg.Reversal
+	if !cfg.Enabled || cfg.LookbackBars < 4 {
+		return nil
+	}
+	stepMin := s.cfg.AnalysisIntervalMin
+	step := time.Duration(stepMin) * time.Minute
+	// Both detectors require lookback+2 closes before examining extrema.
+	count, lastClose := recentClosedWindow(closed, step, min(len(closed), cfg.LookbackBars)+2)
+	if count < 2 || count-2 < cfg.LookbackBars {
+		return &ForecastInputIssue{ForecastReversalWindowShort,
+			fmt.Sprintf("Для поиска разворота нужно %d закрытых %d-минутных свечей подряд. Доступно %d.", uint64(cfg.LookbackBars)+2, stepMin, count)}
+	}
+	if !at.IsZero() && !at.Before(lastClose.Add(step)) {
+		return &ForecastInputIssue{ForecastReversalInputStale,
+			fmt.Sprintf("Поиск разворота ждёт свежую %d-минутную свечу. Последняя закрылась в %s МСК.", stepMin, lastClose.In(mskZone).Format("15:04"))}
+	}
+	return nil
+}
+
+func forecastPlanWithoutReversal(curve *ForecastTradePlan, issue *ForecastInputIssue, at time.Time) *ForecastTradePlan {
+	if curve != nil && (curve.Signal == "BUY" || curve.Signal == "SELL") {
+		return selectPlanNear(curve, at)
+	}
+	return &ForecastTradePlan{Signal: "HOLD", Issue: issue.Issue, Reason: issue.Detail}
 }
 
 // reversalPlanLocked — тело ReversalPlan/ReversalPlanAt на уже срезанных барах (RLock
 // сам-загда удерживается вызывающим).
-func (s *AIStrategy) reversalPlanLocked(bars []BarRecord, day time.Time, ticker string) *ForecastTradePlan {
+func (s *AIStrategy) reversalPlanLocked(bars []BarRecord, day time.Time, ticker string, observedAt time.Time) *ForecastTradePlan {
+	if s.forecastStoreError != "" || !s.shapeHistoryAvailable() {
+		return nil
+	}
 	day = day.In(mskZone)
 	if len(bars) == 0 {
 		return nil
@@ -250,13 +264,22 @@ func (s *AIStrategy) reversalPlanLocked(bars []BarRecord, day time.Time, ticker 
 			last = b
 		}
 	}
-	entryT := last.Bar.Time
+	entryT := last.Bar.Time.Add(time.Duration(forecastSourceMinutes(last)) * time.Minute)
+	if observedAt.After(entryT) {
+		entryT = observedAt
+	}
+	if !entryT.Before(SessionEnd(day).Add(-time.Minute)) || s.cfg.Labeling.LookaheadBars <= 0 {
+		return nil
+	}
 	exitT := entryT.Add(time.Duration(s.cfg.Labeling.LookaheadBars*step) * time.Minute)
-	if exitT.After(SessionEnd(day)) {
+	if !exitT.Before(SessionEnd(day)) {
 		exitT = SessionEnd(day).Add(-time.Minute)
 	}
-	pEntry := ForecastTradePoint{Time: entryT.Format(time.RFC3339), Price: rev.Entry, Action: rev.Side, Kind: "entry"}
-	pExit := ForecastTradePoint{Time: exitT.Format(time.RFC3339), Price: rev.Target, Action: rev.Side, Kind: "exit"}
+	if !exitT.After(entryT) {
+		return nil
+	}
+	pEntry := ForecastTradePoint{Time: entryT.Format(time.RFC3339Nano), Price: rev.Entry, Action: rev.Side, Kind: "entry"}
+	pExit := ForecastTradePoint{Time: exitT.Format(time.RFC3339Nano), Price: rev.Target, Action: rev.Side, Kind: "exit"}
 	score := rev.ReturnPct / 100 / 0.012
 	if score > 0.9 {
 		score = 0.9
@@ -280,6 +303,9 @@ func (s *AIStrategy) reversalPlanLocked(bars []BarRecord, day time.Time, ticker 
 // при конфликте направлений или когда прогноз бездействует (HOLD); при совпадении
 // направлений берём сетап с большей ожидаемой доходностью.
 func mergePlans(forecast, rev *ForecastTradePlan) *ForecastTradePlan {
+	if forecast != nil && forecast.Issue != "" {
+		return forecast
+	}
 	if rev == nil {
 		return forecast
 	}
@@ -406,7 +432,7 @@ func forecastTradePlanFrom(fc []ForecastPoint) *ForecastTradePlan {
 	// Потолок пар на графике — 5 (вход+выход × 5 точек); минимальная прибыль пары — minRoundTripPct.
 	chain := optimalPairs(buys, sells, 5, minRoundTripPct*100)
 	if len(chain) == 0 {
-		return &ForecastTradePlan{Signal: "HOLD", Score: 0}
+		return &ForecastTradePlan{Signal: "HOLD", Score: 0, Reason: "NO_TRADE: на центральной линии нет движения выше порога планировщика"}
 	}
 
 	// Точки отрисовки: все с Action=BUY (направление длинной цепочки), а вход/выход различает

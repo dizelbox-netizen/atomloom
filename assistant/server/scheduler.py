@@ -163,7 +163,8 @@ def _supersede_stale(skill: str, new_id: str, now: datetime) -> list[str]:
                     continue
                 agent = str(owner.get("agent") or "")
             if agent:
-                leases.release(tid, agent)
+                leases.release(tid, agent,
+                               run_id=str(owner.get("run_id") or ""))
             store.update_task(tid, status="dropped",
                               result="заменён плановым экземпляром " + new_id)
             store.append_note(tid, "[агент] Экземпляр закрыт планировщиком: "

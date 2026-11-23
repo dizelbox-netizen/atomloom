@@ -40,7 +40,7 @@ func consensusYellow(base time.Time, anchor, step float64) []aistrat.ForecastPoi
 // −1%): консенсус — середина (≈ флэт от якоря), расхождение положительно и растёт
 // к дальнему горизонту.
 func TestForecastConsensusFlatAverage(t *testing.T) {
-	base := time.Date(2026, 10, 12, 15, 0, 0, 0, risk.MSK)
+	base := time.Date(2026, 10, 12, 10, 20, 0, 0, risk.MSK)
 	y := consensusYellow(base, 100, 0.01)  // +1% за 45 минут
 	p := consensusPoints(base, 100, -0.01) // −1% за 45 минут
 	c := forecastConsensus(y, p)
@@ -70,7 +70,7 @@ func TestForecastConsensusFlatAverage(t *testing.T) {
 // конусе ИИ2 консенсус прижимается к жёлтой линии (и наоборот), но капом 0.75/0.25
 // чужой голос не замолкает целиком.
 func TestForecastConsensusConeWeights(t *testing.T) {
-	base := time.Date(2026, 10, 12, 15, 0, 0, 0, risk.MSK)
+	base := time.Date(2026, 10, 12, 10, 20, 0, 0, risk.MSK)
 	y := consensusYellow(base, 100, 0.01)
 	p := consensusPoints(base, 100, -0.01)
 	// Жёлтый конус узкий (±0.1%), розовый широкий (±5%) → консенсус ближе к жёлтому.
@@ -97,7 +97,7 @@ func TestForecastConsensusConeWeights(t *testing.T) {
 // (каждая модель продолжает свою линию), на частичном перекрытии — точки только
 // в перекрытии.
 func TestForecastConsensusNoOverlap(t *testing.T) {
-	base := time.Date(2026, 10, 12, 15, 0, 0, 0, risk.MSK)
+	base := time.Date(2026, 10, 12, 10, 20, 0, 0, risk.MSK)
 	y := consensusYellow(base, 100, 0.01)                 // 15:00–15:45
 	p := consensusPoints(base.Add(time.Hour), 100, -0.01) // 16:00–16:45
 	if c := forecastConsensus(y, p); c != nil {
@@ -114,29 +114,26 @@ func TestForecastConsensusNoOverlap(t *testing.T) {
 	}
 }
 
-// TestForecastConsensusJSON — поля консенсуса доходят до клиента /api/ai-strategy
-// (forecast3 + forecastDivergence) вместе с forecast2.
-func TestForecastConsensusJSON(t *testing.T) {
+func TestForecastConsensusRequiresBothSources(t *testing.T) {
 	cfg := aistrat.DefaultConfig()
 	cfg.Storage.Path = t.TempDir()
 	ai := aistrat.NewAIStrategy(cfg, func(string) {})
 	rawRoot, _ := cfg.Dir("raw")
-	// Фиксированный момент ВНУТРИ сессии (МСК), как у соседних тестов: реплей формы
-	// ИИ2 (rebaseAI2Forecast) требует совпадения дня якоря и дня прогноза, а проверка
-	// дня идёт через Truncate(24h) — т.е. по абсолютному UTC-дню. На wall clock тест
-	// был нестабилен ночью (00:00–02:59 МСК = предшествующий UTC-день): реплей не
-	// применялся, консенсусная линия не собиралась — «0 точек».
-	now := time.Date(2026, 10, 12, 15, 0, 0, 0, risk.MSK)
+	// Fixed timestamp matches the last recorded bar, independent of wall clock.
+	now := time.Date(2026, 10, 12, 10, 20, 0, 0, risk.MSK)
 	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104})
 	dir := t.TempDir()
-	msk15 := func(i int) string { return now.Add(time.Duration(15*i) * time.Minute).Format(time.RFC3339) }
+	known := now.Truncate(15 * time.Minute)
+	msk15 := func(i int) time.Time { return known.Add(time.Duration(15*i) * time.Minute) }
 	raw := map[string]any{
 		"generated_at": now.Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
 		"tickers": map[string]any{"SBER": map[string]any{
+			"schema_version": "causal-v2", "source_bar": msk15(-1), "as_of": known, "valid_until": msk15(2),
 			"direction": 1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true,
-			"forecast": []map[string]any{
-				{"time": msk15(1), "price": 104.5},
-				{"time": msk15(2), "price": 105.0},
+			"forecast_quality": ai2ForecastQualityFixture(1, 2),
+			"forecast": []AI2Point{
+				{Time: msk15(1), Price: 104.5, Lo: 104, Hi: 106},
+				{Time: msk15(2), Price: 105, Lo: 104, Hi: 106},
 			},
 		}},
 	}
@@ -167,10 +164,7 @@ func TestForecastConsensusJSON(t *testing.T) {
 	if len(resp.Forecast2) == 0 {
 		t.Fatal("розовая линия пропала")
 	}
-	if len(resp.Forecast3) < 2 {
-		t.Fatalf("консенсусная линия не пришла: %d точек", len(resp.Forecast3))
-	}
-	if resp.ForecastDivergence < 0 {
-		t.Fatalf("отрицательное расхождение: %v", resp.ForecastDivergence)
+	if len(resp.Forecast3) != 0 || resp.ForecastDivergence != 0 {
+		t.Fatalf("forecast consensus used an unfitted Go fallback: %+v", resp)
 	}
 }

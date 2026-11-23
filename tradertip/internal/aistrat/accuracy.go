@@ -12,10 +12,7 @@ package aistrat
 //   - размер: байпасный вход платит размером ∝ точности (×clamp(acc, 0.5, 1)).
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 )
@@ -37,9 +34,13 @@ func (s TickerAccStat) Acc() float64 {
 // TickerAccuracyStore — потокобезопасное хранилище пер-тикерной точности
 // (map читают торговый цикл и UI, пишет — горутина обучения).
 type TickerAccuracyStore struct {
-	mu    sync.RWMutex
-	stats map[string]TickerAccStat
-	path  string
+	mu         sync.RWMutex
+	persistMu  sync.Mutex
+	stats      map[string]TickerAccStat
+	path       string
+	issue      string
+	generation uint64
+	seen       bool
 }
 
 // NewTickerAccuracyStore — пустое хранилище с путём персистентности.
@@ -49,62 +50,28 @@ func NewTickerAccuracyStore(path string) *TickerAccuracyStore {
 
 // Load читает статистику с диска (нет файла — пустое хранилище, не ошибка).
 func (ts *TickerAccuracyStore) Load() error {
-	b, err := os.ReadFile(ts.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	var m map[string]TickerAccStat
-	if err := json.Unmarshal(b, &m); err != nil {
-		return fmt.Errorf("ticker_accuracy.json: %w", err)
-	}
-	ts.mu.Lock()
-	ts.stats = m
-	ts.mu.Unlock()
-	return nil
+	return ts.loadAccuracy()
 }
 
 // Save атомарно пишет статистику на диск (tmp → rename).
 func (ts *TickerAccuracyStore) Save() error {
-	ts.mu.RLock()
-	b, err := json.MarshalIndent(ts.stats, "", " ")
-	ts.mu.RUnlock()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(ts.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp := ts.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, ts.path)
+	return ts.saveAccuracy()
 }
 
 // Merge добавляет свежую статистику обучения к накопленной с затуханием:
 // старые счётчики гасятся (decay < 1), новые входят полностью — точность
 // «последних обучений» важнее накопленной за месяцы (модель меняется).
 func (ts *TickerAccuracyStore) Merge(fresh map[string]TickerAccStat, decay float64) {
-	if decay <= 0 || decay >= 1 {
-		decay = 0.7
-	}
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-	for t, st := range fresh {
-		old := ts.stats[t]
-		old.Hits = int(float64(old.Hits)*decay) + st.Hits
-		old.Total = int(float64(old.Total)*decay) + st.Total
-		ts.stats[t] = old
-	}
+	_ = ts.MergeChecked(fresh, decay)
 }
 
 // Get возвращает точность по тикеру и объём выборки (ok=false — данных нет).
 func (ts *TickerAccuracyStore) Get(ticker string) (acc float64, n int, ok bool) {
 	ts.mu.RLock()
+	if ts.issue != "" {
+		ts.mu.RUnlock()
+		return 0, 0, false
+	}
 	st, has := ts.stats[ticker]
 	ts.mu.RUnlock()
 	if !has || st.Total <= 0 {
@@ -116,6 +83,10 @@ func (ts *TickerAccuracyStore) Get(ticker string) (acc float64, n int, ok bool) 
 // Summary — топ-строки «лучшие/худшие тикеры» для лога обучения (для владельца).
 func (ts *TickerAccuracyStore) Summary(limit int) (worst, best []string) {
 	ts.mu.RLock()
+	if ts.issue != "" {
+		ts.mu.RUnlock()
+		return nil, nil
+	}
 	type kv struct {
 		t string
 		s TickerAccStat

@@ -43,49 +43,55 @@ func readDates(path string) []string {
 	return out
 }
 
-// strategyFlagSet строит map «имя стратегии → включена» по флагам --strategy
-// (включить только перечисленные) и --no-strategy (исключить перечисленные).
-// Пустые оба флага → nil (все стратегии включены). Неизвестные имена игнорируются.
-func strategyFlagSet(include, exclude string) map[string]bool {
-	valid := func(n string) bool {
-		for _, v := range strategy.NameSet() {
-			if v == n {
-				return true
+// strategyFlagSet validates exact strategy names before any trading startup.
+// Exclusions narrow an explicit inclusion list. A complete false map preserves
+// an intentionally empty result: SetConfig interprets nil/empty as defaults.
+func strategyFlagSet(include, exclude string) (map[string]bool, error) {
+	if include == "" && exclude == "" {
+		return nil, nil
+	}
+	names := strategy.NameSet()
+	known := make(map[string]bool, len(names))
+	for _, name := range names {
+		known[name] = true
+	}
+	parse := func(value, flagName string) ([]string, error) {
+		if value == "" {
+			return nil, nil
+		}
+		if len(value) > 16<<10 {
+			return nil, fmt.Errorf("%s: список стратегий слишком длинный", flagName)
+		}
+		parts := strings.Split(value, ",")
+		for i, part := range parts {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				return nil, fmt.Errorf("%s: пустое имя стратегии", flagName)
 			}
+			if !known[name] {
+				return nil, fmt.Errorf("%s: неизвестная стратегия %q; допустимы: %s", flagName, name, strings.Join(names, ", "))
+			}
+			parts[i] = name
 		}
-		return false
+		return parts, nil
 	}
-	var inc, exc []string
-	for _, n := range strings.Split(include, ",") {
-		n = strings.TrimSpace(n)
-		if n != "" && valid(n) {
-			inc = append(inc, n)
-		} else if n != "" {
-			fmt.Fprintf(os.Stderr, "предупреждение: неизвестная стратегия %q — игнорирую\n", n)
-		}
+	inc, err := parse(include, "--strategy")
+	if err != nil {
+		return nil, err
 	}
-	for _, n := range strings.Split(exclude, ",") {
-		n = strings.TrimSpace(n)
-		if n != "" && valid(n) {
-			exc = append(exc, n)
-		}
+	exc, err := parse(exclude, "--no-strategy")
+	if err != nil {
+		return nil, err
 	}
-	if len(inc) > 0 {
-		m := make(map[string]bool, len(inc))
-		for _, n := range inc {
-			m[n] = true
-		}
-		return m
+	selected := make(map[string]bool, len(names))
+	for _, name := range names {
+		selected[name] = len(inc) == 0
 	}
-	if len(exc) > 0 {
-		m := make(map[string]bool)
-		for _, n := range strategy.NameSet() {
-			m[n] = true
-		}
-		for _, n := range exc {
-			delete(m, n)
-		}
-		return m
+	for _, name := range inc {
+		selected[name] = true
 	}
-	return nil
+	for _, name := range exc {
+		selected[name] = false
+	}
+	return selected, nil
 }

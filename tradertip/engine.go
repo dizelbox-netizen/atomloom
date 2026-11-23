@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tradertip/internal/aistrat"
@@ -15,6 +16,7 @@ import (
 	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
 	"tradertip/internal/model"
+	"tradertip/internal/moex"
 	"tradertip/internal/proactive"
 	"tradertip/internal/replay"
 	"tradertip/internal/risk"
@@ -100,11 +102,23 @@ func debugf(format string, args ...any) {
 
 // Action — решение автоторгового движка по одной бумаге
 type Action struct {
-	Ticker string
-	IsBuy  bool
-	Shares int
-	Price  float64 // лимитная цена (<=0 — рыночная)
-	Reason string
+	automaticExecution                                 bool                // trusted automatic call path, never supplied by clients
+	decisionOrigin                                     decisionCorrelation // trusted engine context, never decoded from clients
+	PositionRef                                        string              `json:"positionRef,omitempty"`
+	PositionLifeID                                     string              `json:"positionLifeId,omitempty"`
+	positionClient, positionAccepted, positionRequired bool
+	manualRoleKnown, positionExpectedReduction         bool
+	positionMaxShares                                  int
+	preserveLimit                                      bool                  // explicit manual maximum buy/minimum sell; runtime-only, never an AI risk override
+	EntryDecision                                      *trades.EntryDecision `json:"entryDecision,omitempty"`
+	PolicyID                                           string                `json:"policyId,omitempty"`
+	PolicyContextID                                    string                `json:"policyContextId,omitempty"`
+	ExitIntentID                                       string                `json:"exitIntentId,omitempty"` // original position lifecycle
+	Ticker                                             string
+	IsBuy                                              bool
+	Shares                                             int
+	Price                                              float64 // лимитная цена (<=0 — рыночная)
+	Reason                                             string
 	// Short — это ОТКРЫТИЕ короткой позиции (продажа без наличия). Выставляется
 	// только на шорт-входе, чтобы гейтить его как вход и отмечать в журнале.
 	Short bool
@@ -189,22 +203,23 @@ type Action struct {
 	// блокировка при n=7 сливов резала и setups score 0.9+). Сделка учитывается
 	// адаптацией как обычная (обоими исходами); в логе и снимке помечается.
 	Trial bool
-	// EODExit — принудительный выход к закрытию дня (жёсткий рез): гарантированный
-	// рыночный выход, не подлежит дедупликации рабочей заявкой — надо выйти любой
-	// ценой (см. dedupeWorking/его обход в Cycle).
+	// EODExit requests full intraday closure. Actual execution still depends on
+	// broker acceptance and liquidity; confirmed residuals use exit continuation.
 	EODExit bool
-	// StopDist — дистанция стопа (доля цены), использованная при риск-сайзинге.
-	// Нужна, чтобы после live-лифтинга цены пересчитать и не превысить базовый
-	// риск на сделку.
+	// StopDist is the conservative sizing distance as a fraction of Price.
+	// Repricing must retain its absolute stop reference as well as its percentage
+	// floor. It measures nominal price loss, not guaranteed stop execution.
 	StopDist float64
 	// ProactMul — итоговый множитель размера от проактивного контура «план
 	// сессии» (мягкий режим/ветка/суженный день/MC-масштаб): 0 — контур не
 	// участвовал (множитель 1). Применяется в applyRiskToBuy/applyRiskToShort.
 	ProactMul float64
 	// ProactBranch — ID ветки плана, разрешившей вход (пусто — вход вне веток,
-	// мягкий режим). Пишется в леджер позиции: exit-правила ветки (флет-выход,
-	// всплеск объёма против) применяются по нему (BranchByID).
-	ProactBranch string
+	// мягкий режим). Это атрибуция; исходные правила выхода хранятся в ProactExit.
+	ProactBranch      string
+	ProactExit        *proactive.EntryExit
+	ProactMCID        string `json:"proactMcId,omitempty"`
+	proactMCRequestID string // runtime-only; never accepted through JSON/checkpoints
 }
 
 // EngineConfig — настройки принятия решений (без состояния)
@@ -235,8 +250,10 @@ type EngineConfig struct {
 	ProactivePlanSoftMul float64
 	// ProactBranches — тикер → ID ветки плана, через которую открыта позиция
 	// (карта общая с движком, как ProactiveScaled; переживает рестарт через
-	// engine_state.json). По нему decide() применяет exit-правила ветки.
+	// engine_state.json). Правила выхода хранятся отдельно в ProactExits.
 	ProactBranches map[string]string
+	// Original per-position exit context; never reconstructed from today's plan.
+	ProactExits map[string]*proactive.EntryExit
 	// StepMins — шаг баров рабочего ТФ в минутах (для exit-правил ветки:
 	// barsHeld из возраста позиции). 0 → 5.
 	StepMins int
@@ -251,10 +268,12 @@ type EngineConfig struct {
 	// BehaviorPriors — runtime-поле: активные поведенческие priors дня
 	// (заполняет Cycle из Engine.behPriors, engine_behavior.go; в конфиге
 	// пользователем не задаётся; nil — слой молчит).
-	BehaviorPriors map[string]behavior.Prior
-	TakeProfit     bool          // продавать также при достижении TakeProfit
-	Cooldown       time.Duration // не пере-открывать покупку по бумаге чаще этого интервала
-	MaxShare       float64       // предельная доля капитала на одну заявку (вход/докупку)
+	BehaviorPriors      map[string]behavior.Prior
+	TakeProfit          bool          // продавать также при достижении TakeProfit
+	Cooldown            time.Duration // не пере-открывать покупку по бумаге чаще этого интервала
+	MaxEntryAttemptsDay int           // account-wide submission attempts, including definite broker rejections; 0 disables
+	MinEntryInterval    time.Duration // minimum account-wide interval between entry attempts; 0 disables
+	MaxShare            float64       // предельная доля капитала на одну заявку (вход/докупку)
 	// Trailing — скользящий стоп-лосс: стоп движется только вверх за ценой, чтобы
 	// прибыльные позиции «защёлкивали» прибыль и не скатывались в минус.
 	Trailing bool
@@ -262,8 +281,8 @@ type EngineConfig struct {
 	// малой волатильности 1-минутных свечей (стоп не должен быть «теснее» этой доли)
 	// и одинаково влияет на размер позиции (чем шире стоп — тем меньше риск-размер).
 	MinStopPct float64
-	// Manual — не исполнять заявки автоматически, а выводить их в список
-	// «предложенных» и ждать ручного подтверждения в веб-интерфейсе.
+	// Manual — подтверждать входы и сигнальные выходы в веб-интерфейсе.
+	// Срочные ограниченные сокращения и защиты исполняются общим риск-контуром.
 	Manual bool
 	// TrendBars — трендовый фильтр НОВЫХ покупок: при > 0 открывать длинные позиции
 	// только при цене выше SMA(TrendBars) (не «ловить падающие ножи»). 0 — выключено.
@@ -405,14 +424,13 @@ type EngineConfig struct {
 	WeakComposite float64
 
 	// KnifePct — страж «падающего ножа»: минимальное свежее падение цены за последние
-	// ~10 свечей (имнульс, %), при котором НОВЫЙ длинный вход блокируется (не «ловить нож»);
+	// ~10 свечей (доля, 0.05 = 5%), при котором НОВЫЙ длинный вход блокируется;
 	// для шортов — блок при резком росте на тот же порог. 0 — выключено.
 	KnifePct float64
 
 	// PeakPct — страж «пика» (зеркало KnifePct для перегрева): минимальный свежий РОСТ
-	// цены за последние ~10 свечей (имнульс, %), при котором НОВЫЙ длинный вход
-	// блокируется — не покупать вершину разогретого имнульса (напр. вход на +0.8% c
-	// RVOL 3.3 — «покупка вершины», далее откат). 0 — выключено.
+	// цены за последние ~10 свечей (доля, 0.12 = 12%), при котором НОВЫЙ длинный вход
+	// блокируется. 0 — выключено.
 	PeakPct float64
 
 	// MaxVol — кап волатильности для НОВЫХ входов (доля: 0.2 = 20%): при волатильности
@@ -630,14 +648,7 @@ type EngineConfig struct {
 	// стопы до −4.6% — гэпы между циклами и широкие волатильные стопы). 0 — выключено.
 	PanicStopPct float64
 
-	// StopVetoComp / StopVetoDepth — «совет при стопе»: РАЗОВАЯ отсрочка защитного
-	// стопа, когда композит СИЛЬНО бычий (Score ≥ StopVetoComp; для шорта зеркально
-	// Score ≤ −порога), а выход за стопом ещё мелкий — не глубже StopVetoDepth
-	// ширины стопа от средней цены. Смысл: врезка в стоп на шуме при уверенно
-	// бычьем фоне (например, отскок с дна) — но ровно один раз на позицию
-	// (ратчет в gateCounts.stopVeto): следующий триггер исполняется безусловно.
-	// Жёсткие защиты не откладываются: панический стоп, EOD-рез и повторный
-	// триггер работают как раньше. 0 — выключено (стоп мгновенный, как всегда).
+	// Deprecated compatibility fields. Triggered stops cannot be deferred.
 	StopVetoComp  float64
 	StopVetoDepth float64
 
@@ -818,7 +829,7 @@ type EngineConfig struct {
 	// 19–22.10) систематически резались порогами фона (min-score/ai-min-композит);
 	// для них разрешаем вход урезанным размером (0.25 = ×25%; 0 — выключено).
 	// Жёсткие стражи (композит-гейт противофон, конфликт-hard, нож/пик, поведение,
-	// сессия, дедлайн, план-дня, stop-veto) не смягчаются.
+	// сессия, дедлайн, план-дня) не смягчаются.
 	TrendPilotSize float64
 
 	// TrendPilotMaxDay — максимум пилот-тренд входов за день ([пилот-тренд];
@@ -972,22 +983,43 @@ type EngineConfig struct {
 // статус исполнения, чтобы секция «Заявки и автоторговля» отражала реальное
 // состояние заявки на бирже
 type PendingOrder struct {
-	ID      string    `json:"id"`
-	Created time.Time `json:"created"`
-	Ticker  string    `json:"ticker"`
-	IsBuy   bool      `json:"isBuy"`
-	Short   bool      `json:"short,omitempty"` // открытие шорта (продажа без позиции)
+	pilotFlags           pilotEntryFlags
+	legacyPilotEntry     bool                  // restored pre-upgrade proposal without pilot classification
+	CycleID              string                `json:"cycleId,omitempty"`
+	DecisionActionID     string                `json:"decisionActionId,omitempty"`
+	StateIssue           string                `json:"stateIssue,omitempty"` // display-only; invalid rows cannot be confirmed
+	Trial                bool                  `json:"trial,omitempty"`
+	PositionLifeID       string                `json:"positionLifeId,omitempty"`
+	Revision             string                `json:"revision,omitempty"`
+	feeObservationDigest [32]byte              // transient deduplication of durably appended observations; guarded by mu
+	EntryDecision        *trades.EntryDecision `json:"entryDecision,omitempty"`
+	PolicyID             string                `json:"policyId,omitempty"`
+	PolicyContextID      string                `json:"policyContextId,omitempty"`
+	PortfolioSelectionID string                `json:"portfolioSelectionId,omitempty"`
+	ExitIntentID         string                `json:"exitIntentId,omitempty"`
+	ID                   string                `json:"id"`
+	Created              time.Time             `json:"created"`
+	Ticker               string                `json:"ticker"`
+	IsBuy                bool                  `json:"isBuy"`
+	Short                bool                  `json:"short,omitempty"` // открытие шорта (продажа без позиции)
 	// Cover — покупка-покрытие существующего шорта. Нужна предложенным заявкам:
 	// после долгого ожидания подтверждения шорт мог закрыться, и такую заявку нельзя
 	// превращать в новый лонг.
-	Cover  bool    `json:"cover,omitempty"`
-	Shares int     `json:"shares"`
-	Price  float64 `json:"price"`
-	Reason string  `json:"reason"`
+	Cover    bool    `json:"cover,omitempty"`
+	Shares   int     `json:"shares"`
+	Price    float64 `json:"price"`
+	StopDist float64 `json:"stopDist,omitempty"`
+	Reason   string  `json:"reason"`
+	// ExecutionType records the submitted broker order type, not the accounting
+	// price. Empty means unknown (including legacy checkpoints).
+	ExecutionType string `json:"executionType,omitempty"`
 	// Filled — сколько штук из этой заявки уже применено к леджеру. Он нужен,
 	// чтобы частичный филл, а затем финальное исполнение, не учитывались дважды.
-	Filled int    `json:"filled,omitempty"`
-	Status string `json:"status"` // предложена | в работе | исполнена | отменена | ошибка | частично исполнена
+	Filled           int     `json:"filled,omitempty"`
+	FilledNotional   float64 `json:"filledNotional,omitempty"`
+	FilledCommission float64 `json:"filledCommission,omitempty"`
+	FeeSource        string  `json:"feeSource,omitempty"`
+	Status           string  `json:"status"` // предложена | в работе | исполнена | отменена | ошибка | частично исполнена
 	// Protect — защитная лимитная продажа после покупки (см. Action.Protect): её движок
 	// не снимает по времени и не принимает за обычную продажу в dedupeWorking.
 	Protect bool `json:"protect,omitempty"`
@@ -1003,8 +1035,12 @@ type PendingOrder struct {
 	// Strategy / Strats — сработавшая стратегия и вектор силы стратегий на момент
 	// входа (из Action при размещении). Нужны, чтобы заявка, исполнившаяся позже
 	// (рабочая/лимитная), сохранила стратегию в записи сделки.
-	Strategy string    `json:"-"`
-	Strats   []float64 `json:"-"`
+	Strategy     string               `json:"-"`
+	Strats       []float64            `json:"-"`
+	ProactBranch string               `json:"proactBranch,omitempty"`
+	ProactMul    float64              `json:"proactMul,omitempty"`
+	ProactExit   *proactive.EntryExit `json:"proactExit,omitempty"`
+	ProactMCID   string               `json:"proactMcId,omitempty"`
 }
 
 // aiSignalStreak — серия одинаковых направленных сигналов ИИ-модуля по тикеру.
@@ -1022,14 +1058,54 @@ type aiSignalStreak struct {
 // опирается на блоки: риски (стоп/тейк, лимит позиции, дневной стоп), исполнение
 // (комиссии/спред) и адаптацию (режим рынка)
 type Engine struct {
-	cfg EngineConfig
-	br  broker.Broker
-	jn  *broker.Journal
+	portfolioRoot            string                          // immutable after startup
+	portfolioProfile         *activePortfolioProfile         // immutable after startup
+	confirmingProposal       *PendingOrder                   // guarded by mu; orderMu owns its accepted execution through late fills
+	manualControlMu          operationMutex                  // explicit mode updates; does not wait on an in-flight broker order
+	cycleMu                  operationMutex                  // cycle/restore lifecycle; order and fill operations remain independent
+	proactiveMCAdmissions    map[string]proactiveMCAdmission // guarded by mu; never restored
+	cycleObservation         cycleObservation                // runtime diagnostics only; guarded by mu, never grants permission
+	lastCycleDecisions       *cycleDecisionReport            // immutable after publication under mu
+	cycleSequence            uint64
+	positionSigner           positionReferenceSigner // immutable runtime-only signer
+	positionEpoch            uint64
+	positionVersions         map[string]positionVersion // guarded by mu
+	positionReferenceBroken  bool
+	entryMarkets             map[string]*trades.EntryMarketData // transient primary market observations; never restored
+	experienceDecisions      map[string]struct{}                // sealed broker decisions from the most recent full cycle, guarded by mu
+	entryAIObservations      map[string]entryAIObservation      // original provider reads from the most recent full cycle, guarded by mu
+	policyContexts           map[string]policyContextObservation
+	policyRequired           bool
+	adaptiveRequired         bool
+	adaptiveAttributionReady bool         // checked account, immutable history and journal prefixes; guarded by mu
+	adaptiveMu               sync.RWMutex // pointer lifecycle and confirmed-outcome epoch
+	adaptiveOutcomeEpoch     uint64
+	kellyOutcomeEpoch        uint64                      // guarded by mu; invalidates reads overtaken by a close/restore
+	kellyControl             *kellyEntryControl          // private runtime capability; never checkpointed or client supplied
+	exitContinuations        map[string]exitContinuation // guarded by mu, checkpointed with fills
+	fillCheckpoint           fillCheckpointState         // guarded by mu; journal/checkpoint transaction under fillMu
+	orderHistoryMu           operationMutex              // independent read-model cache, never an execution lock
+	orderHistoryCache        *orderHistoryCache
 
-	rk       *risk.Engine        // блок рисков (может быть nil → default)
-	cost     execution.CostModel // модель издержек исполнения
-	regimeOn bool                // учитывать режим рынка при размере позиции
-	iday     *intraday.Session   // блок внутридневной торговли (nil → выключен)
+	orderMu                operationMutex // serialises competing submissions, with cancellable admission
+	fillMu                 sync.Mutex     // pending progress and position checkpoint are one transition
+	uncertainTickers       map[string]bool
+	submissionRecovery     map[string]submissionRecovery // account-bound checkpoint receipts, guarded by mu
+	nextSubmissionRecovery time.Time
+	accountingIssues       map[string]string          // persistent reconciliation holds; guarded by mu
+	accountingOriginal     *accountingOriginalJournal // bounded original source; guarded by mu
+	accountingBoundary     *accountingOriginalRef     // minimum checkpointed source prefix; guarded by mu
+	pendingCheckpointIssue string                     // malformed/ambiguous restore must never overwrite its source checkpoint; guarded by mu
+	closedOutbox           []trades.Trade             // checkpointed with positions before publishing history
+	cfg                    EngineConfig
+	br                     broker.Broker
+	jn                     *broker.Journal
+
+	rk              *risk.Engine            // блок рисков (может быть nil → default)
+	cost            execution.CostModel     // модель издержек исполнения
+	regimeOn        bool                    // учитывать режим рынка при размере позиции
+	sessionSchedule *runtimeSessionSchedule // operator-controlled TQBR publication, installed at startup
+	iday            *intraday.Session       // блок внутридневной торговли (nil → выключен)
 
 	mu        sync.Mutex
 	manual    bool
@@ -1051,8 +1127,8 @@ type Engine struct {
 	lastBuyAt time.Time       // момент последней заявки на покупку (глобальный лимит 1/с)
 	pending   []*PendingOrder // предложенные/обработанные заявки текущей сессии
 	// agentOwned — признак владельца позиции: тикер → true, если позиция открыта
-	// ИИ-агентом через API (reason «ИИ-агент…»). Движок такие позиции НЕ закрывает
-	// и не ведёт (см. engine_agent.go / filterAgentOwned) — торгует сам агент.
+	// ИИ-агентом через API (reason «ИИ-агент…»). Атрибуция не отключает
+	// независимые выходы; новые движковые входы в такие позиции запрещены.
 	agentOwned map[string]bool
 	// agentProtects — защитные ордера, порученные агентом для своих позиций
 	// (тикер → стоп/тейк): движок исполняет их как поручения агента.
@@ -1113,16 +1189,20 @@ type Engine struct {
 	ledgerSanitized bool
 
 	// Учёт реализованной прибыли/убытка по сделкам (avg-cost) и самообучаемый анализатор.
-	trades        *trades.Store       // хранилище закрытых сделок аккаунта (nil → не вести P/L)
-	allTrades     *trades.Store       // хранилище закрытых сделок ВСЕХ аккаунтов (для адаптивных рекомендаций по общей истории), nil → нет
-	adStoreLoaded bool                // адаптивный контур загружен из хранилища сделок — не перезаписывать его persisted-состоянием при RestoreState
-	model         *model.Analyzer     // самообучаемый анализатор (nil → выключен)
-	ai            *aistrat.AIStrategy // ИИ-модуль (Блоки 4/5) — для отображения/логов рекомендаций (nil → выключен)
+	trades             *trades.Store   // хранилище закрытых сделок аккаунта (nil → не вести P/L)
+	adStoreLoaded      bool            // адаптивный контур загружен из хранилища сделок — не перезаписывать его persisted-состоянием при RestoreState
+	modelMu            sync.RWMutex    // short pointer exchanges only; never research I/O
+	model              *model.Analyzer // mutable research model, never called by inference
+	modelSnapshot      *model.InferenceSnapshot
+	modelSnapshotIssue string
+	modelConfigured    bool                // latched: detaching a researcher cannot authorize broker entry
+	ai                 *aistrat.AIStrategy // ИИ-модуль (Блоки 4/5) — для отображения/логов рекомендаций (nil → выключен)
 
 	// Кольцо последних отклонений входов (причины гейтов для UI, 05.10.2026):
 	// заполняется колбэком NoteReject из decide, читается /api/adaptive.
-	rejMu      sync.Mutex
-	rejections []RejLog
+	rejMu                 sync.Mutex
+	rejections            []RejLog
+	executionFailureDrops atomic.Uint64 // missed transient rows; never a risk/attempt counter
 
 	// ai2Store — хранилище прогнозов python-ансамбля ИИ2: источник ИИ2-планов для
 	// буфера заявок (refreshAI2). См. SetAI2Store.
@@ -1163,42 +1243,22 @@ type Engine struct {
 	sanityFails map[string]int
 	// entryCount/entryCountDay — дневной счётчик успешно размещённых НОВЫХ входов
 	// (MaxEntriesDay): день (МСК) → счётчик, сброс на смене даты.
-	entryCount    int
-	entryCountDay string
+	entryCount        int
+	entryCountDay     string
+	entryCountUnknown bool // legacy checkpoint has no trustworthy count for this day
+	entryAttempts     int
+	lastEntryAttempt  time.Time
 	// dayLosers/dayLosersDay — дневной circuit breaker (MaxDailyLosers): число
 	// закрытых убыточных сделок текущего дня (МСК), сброс на смене даты.
 	dayLosers    int
 	dayLosersDay string
-	// pilotCount/pilotCountDay — дневной счётчик пилот-тренд входов ([пилот-тренд];
-	// 22.10.2026): лимит TrendPilotMaxDay, сутки по МСК (зеркально entryCount).
-	pilotCount    int
-	pilotCountDay string
-	// sidePilotCount/sidePilotCountDay — дневной счётчик пилот-боковик входов
-	// ([пилот-боковик]; 23.10.2026): лимит SidePilotMaxDay, сутки по МСК.
-	sidePilotCount    int
-	sidePilotCountDay string
-	// aiConfirmCount/aiConfirmCountDay — дневной счётчик ИИ-конфирм входов
-	// ([ИИ-конфирм]; 27.10.2026): лимит AIPilotConfirmMaxDay, сутки по МСК.
-	aiConfirmCount    int
-	aiConfirmCountDay string
-	// shortPilotCount/shortPilotCountDay — дневной счётчик шорт-пилот входов
-	// ([шорт-пилот]; 27.10.2026): лимит ShortPilotMaxDay, сутки по МСК.
-	shortPilotCount    int
-	shortPilotCountDay string
-	// cellPilotCount/cellPilotCountDay — дневной счётчик пилотных проб
-	// запрещённых ячеек самонастройки ([квота ячеек]; 27.10.2026): лимит
-	// CellPilotQuota, сутки по МСК.
-	cellPilotCount    int
-	cellPilotCountDay string
+	pilotQuota   pilotQuotaState // confirmed admissions and the MSK date, guarded by mu
 	// Контур ослабления простоя (IdleRelax, tune/relax.go; 24.10.2026): день
 	// и число успешных новых входов ТЕКУЩЕГО дня; агрегат завершённого дня
 	// (входы + пороговые отклонения из tuneRejCounter) отдаётся провайдеру
 	// (ObserveIdle) на первом цикле после смены МСК-дня.
 	tuneIdleDay   string
 	tuneIdleEntry int
-	// contrarianDay — дата последнего противофонового входа по тикеру
-	// (лимит: не более одного в день на тикер, риск-контроль).
-	contrarianDay map[string]string
 	deposit       float64 // базовый депозит для кривой equity
 
 	// proactScaled — тикер → частичный выход по проактивному правилу (S2_scale_out)
@@ -1208,22 +1268,10 @@ type Engine struct {
 	// Контур «план сессии» (живая интеграция 14.10.2026): proactFed — тикер →
 	// время последнего СКОРМЛЕННОГО контролёру бара (дедупликация Feed при
 	// циклах чаще бара ТФ; после рестарта хвост дня скармливается заново);
-	// proactDay — торговый день последнего RollDay; proactDayPnL — реализованный
-	// P/L текущего дня (в RollDay уходит как результат вчерашнего дня);
-	// proactBranchPending/proactMulPending — ветка и множитель размещённой
-	// заявки входа, ожидающей исполнения (пришиваются к леджеру на филле).
-	proactFed           map[string]time.Time
-	proactDay           string
-	proactDayPnL        float64
-	proactBranchPending map[string]string
-	proactMulPending    map[string]float64
-	// proactAggs — агрегаты предыдущих торговых дней (DayAggs из локальной
-	// истории 5-м баров), кэш на торговый день: без них контролёр план-дня
-	// строит планы в режиме «вне плана» и режет все не-пилотные входы
-	// (инцидент 26.10.2026: 19 047 отказов «бумага вне плана дня»);
-	// proactAggsDay — день, на который кэш построен.
-	proactAggs    map[string]map[string]proactive.DayAgg
-	proactAggsDay string
+	// proactDay — session cache date; monetary accounting belongs to Controller
+	// and is checkpointed with the execution ledger.
+	proactFed map[string]time.Time
+	proactDay string
 	// s2Peak — пик цены С МОМЕНТА ВХОДА для правила S2 (лонг — максимум,
 	// шорт — минимум). Семантика майнера/корзины (bpos.s2Peak): НЕ winPeak
 	// (он заполняется только под контролем прибыли) — иначе live-правило
@@ -1232,11 +1280,15 @@ type Engine struct {
 	// protectScaled — тикер → защитный scale-out уже поставлен для этой жизни позиции
 	// (ProtectScale<1): остаток позиции ведёт обычная механика, вторую защиту не ставим.
 	protectScaled map[string]bool
-	// Поведенческий слой: behDay — торговый день последнего пересчёта prior'ов;
-	// behPriors — тикер → активный prior дня (гэп/серия/просадка против 10-летнего
-	// паспорта; engine_behavior.go). Пересчитывается в Cycle раз в день.
-	behDay    string
-	behPriors map[string]behavior.Prior
+	// Behavioral contexts are recomputed from each causal source prefix.
+	// Records and priors are immutable maps replaced under mu, not persisted
+	// permission; publication is serialized with orderMu.
+	behDay              string
+	behPriors           map[string]behavior.Prior
+	behRuntime          map[string]behaviorRuntime
+	behConfigGeneration uint64
+	behCovered          map[string]bool       // latched source coverage; removal is not a broker release
+	behHistory          behaviorHistoryLoader // separate lock and bounded, asynchronous daily reads
 	// reentry — тикер → метка прибыльного выхода (цена + время) для повторного входа:
 	// если цена вернулась выше цены выхода, повторный вход не блокируется режимом
 	// «боковик» и cooldown-кулдауном тикера в течение того же торгового дня МСК.
@@ -1256,16 +1308,19 @@ type Engine struct {
 	aiStop   map[string]float64 // тикер → собственный стоп ИИ-модуля на входе (для --ai-entry-stop)
 	prevRev  map[string]bool    // тикер → вход последнего цикла был через реверс «ИИ-прогноз» (метки сигналов)
 
-	sigTr   *SignalTracker     // forward-метрики качества сигналов (nil → выключен)
-	tuneP   tune.ParamProvider // провайдер обучаемых порогов (контур самонастройки; nil → off)
-	scaled  map[string]bool    // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
-	winPeak map[string]float64 // тикер → пик цены после взятия «на контроль» (>0 = позиция ведётся)
-	gateMu  sync.RWMutex
-	gateCtx map[string]*gateCounts // тикер → контекст защитных отклонений входов (окно 10 мин)
-	stream  *replay.Writer         // запись «потока решений» (nil — выключено)
+	sigTr         *SignalTracker     // forward-метрики качества сигналов (nil → выключен)
+	tuneP         tune.ParamProvider // провайдер обучаемых порогов (контур самонастройки; nil → off)
+	scaled        map[string]bool    // тикер → уже брали «первую фиксацию» каскадного тейка (текущая жизнь позиции)
+	winPeak       map[string]float64 // тикер → пик цены после взятия «на контроль» (>0 = позиция ведётся)
+	gateMu        sync.RWMutex
+	gateCtx       map[string]*gateCounts // тикер → контекст защитных отклонений входов (окно 10 мин)
+	stream        *replay.Writer         // запись «потока решений» (nil — выключено)
+	decisionAudit *engineDecisionAudit   // startup-only, nil unless sandbox recording explicitly requested
 
-	ad       *adaptive          // адаптивная обратная связь (рефлексия), nil → выключена
-	onClosed func(trades.Trade) // колбэк при закрытии сделки (SSE/метрики), nil → нет
+	ad                    *adaptive                               // адаптивная обратная связь (рефлексия), nil → выключена
+	onClosed              func(trades.Trade)                      // колбэк при закрытии сделки (SSE/метрики), nil → нет
+	onSandboxCycleQuotes  func([]Quote)                           // Optional observer, set before starting the cycle loop.
+	onSandboxRangeCandles func([]Quote, map[string][]moex.Candle) // set before running the cycle
 
 	// sessionOpen — текущая торговая сессия открыта? Рыночная эскалация защитной продажи
 	// (застревание выхода) не шлётся вне сессии. По умолчанию risk.MarketOpen; тесты могут
@@ -1326,6 +1381,11 @@ func (e *Engine) gateWindow() time.Duration {
 // NewEngine создаёт движок. Стартовый режим исполнения берётся из cfg.Manual.
 // rk — рисковый движок (nil → конфиг по умолчанию), cost — модель издержек
 func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.Engine, cost execution.CostModel, regimeOn bool) *Engine {
+	cfg = ownEngineConfig(cfg)
+	covered := make(map[string]bool, len(cfg.Behavior))
+	for ticker := range cfg.Behavior {
+		covered[ticker] = true
+	}
 	if rk == nil {
 		rk = risk.New(risk.DefaultConfig())
 	}
@@ -1337,6 +1397,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		rk = risk.New(rc)
 	}
 	return &Engine{cfg: cfg, br: br, jn: jn, manual: cfg.Manual, short: cfg.Short,
+		positionSigner: newPositionReferenceSigner(), positionEpoch: 1, positionVersions: map[string]positionVersion{},
 		rk: rk, cost: cost, regimeOn: regimeOn,
 		lastTrade:          map[string]time.Time{},
 		lastLoss:           map[string]time.Time{},
@@ -1388,6 +1449,8 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		proactScaled:       map[string]bool{},
 		s2Peak:             map[string]float64{},
 		behPriors:          map[string]behavior.Prior{},
+		behRuntime:         map[string]behaviorRuntime{},
+		behCovered:         covered,
 		reentry:            map[string]reentryMark{},
 		gateCtx:            map[string]*gateCounts{},
 		sessionOpen:        func() bool { return risk.MarketOpen(time.Now()) },
@@ -1402,8 +1465,9 @@ type reentryMark struct {
 
 // markReentry фиксирует прибыльный выход из позиции (контроль прибыли/тейк/защитный
 // тейк) как точку повторного входа: если в тот же торговый день цена вернётся выше
-// цены выхода, повторный вход не будет заблокирован режимом «боковик» и
-// cooldown-кулдауном тикера. Убыточные/стоп-выходы метку НЕ ставят — их задача
+// цены выхода, повторный вход не будет заблокирован режимом «боковик».
+// Настроенная пауза между входами остаётся обязательной. Убыточные/стоп-выходы
+// метку НЕ ставят — их задача
 // обратная (куплдауны AfterLossCooldown/LossRecoverPct защищают от «ножа»).
 func (e *Engine) markReentry(ticker string, exitPrice float64, t time.Time, reason string, pnl float64) {
 	if pnl < 0 || exitPrice <= 0 {
@@ -1435,7 +1499,17 @@ func (e *Engine) reentryActive(ticker string, price float64, now time.Time) bool
 // SetParamProvider подключает провайдер обучаемых порогов (контур самонастройки,
 // этап 4: --auto-tune observe|apply). nil — отключён (--auto-tune=off).
 func (e *Engine) SetParamProvider(p tune.ParamProvider) {
+	e.orderMu.Lock()
+	defer e.orderMu.Unlock()
+	e.mu.Lock()
+	old := e.tuneP
 	e.tuneP = p
+	if p != nil {
+		e.policyRequired = true
+	}
+	e.mu.Unlock()
+	e.latchPolicyFailure(old)
+	e.latchPolicyFailure(p)
 }
 
 func (e *Engine) SetSignalTracker(t *SignalTracker) {
@@ -1468,33 +1542,25 @@ func (e *Engine) recordEntrySignal(ticker, dir string, price float64, t time.Tim
 }
 
 // SetTrades подключает хранилище закрытых сделок (nil — не вести P/L)
-func (e *Engine) SetTrades(s *trades.Store) { e.trades = s }
-
-// SetAdaptive подключает контур адаптивной обратной связи (nil — выключен) и
-// инициализирует его статистику из уже закрытых сделок хранилища
-// SetAllTradesStore подключает хранилище закрытых сделок ВСЕХ аккаунтов (общая история)
-// — используется адаптивным контуром для рекомендаций на общей статистике, а не только
-// на сделках текущего счёта.
-func (e *Engine) SetAllTradesStore(s *trades.Store) { e.allTrades = s }
-
-func (e *Engine) SetAdaptive(a *adaptive) {
-	e.ad = a
-	e.adStoreLoaded = false
-	if a != nil {
-		// Адаптивные рекомендации строятся на сделках за последние 2 недели. Отдаём
-		// предпочтение общему хранилищу всех аккаунтов (отражает всю историю торговли),
-		// при его отсутствии — сделкам текущего счёта.
-		src := e.allTrades
-		if src == nil {
-			src = e.trades
-		}
-		if src != nil {
-			// Контур уже заполнен из хранилища сделок — при RestoreState его не перезаписывать
-			// (сохранённое per-account состояние аккаунта могло быть пустым/устаревшим).
-			e.adStoreLoaded = true
-			a.loadRecent(src, time.Now().AddDate(0, 0, -14))
-		}
+func (e *Engine) SetTrades(s *trades.Store) {
+	e.mu.Lock()
+	if e.trades == s {
+		e.mu.Unlock()
+		return
 	}
+	if e.cfg.KellyCap && e.trades != nil {
+		e.mu.Unlock()
+		e.HoldNewEntries("Kelly history replacement requires controlled release")
+		return
+	}
+	e.invalidateKellyControlLocked()
+	e.trades = s
+	e.mu.Unlock()
+}
+
+// SetAdaptive подключает адаптивную связь и загружает закрытые сделки выбранного счёта.
+func (e *Engine) SetAdaptive(a *adaptive) {
+	e.attachAdaptive(a)
 }
 
 // SetOnClosed задаёт колбэк, вызываемый при каждой закрытой сделке (после записи
@@ -1504,7 +1570,12 @@ func (e *Engine) SetOnClosed(fn func(trades.Trade)) { e.onClosed = fn }
 // SetStatePath включает персистентность состояния движка: состояние сохраняется
 // в конец каждого цикла и восстанавливается при RestoreState. Пустой путь — выключено
 // SetProactiveRules — правила «ведения по ветвям» (nil — модуль выключен).
-func (e *Engine) SetProactiveRules(r *proactive.Rules) { e.proactiveRules = r }
+func (e *Engine) SetProactiveRules(r *proactive.Rules) {
+	r = r.Clone()
+	e.mu.Lock()
+	e.proactiveRules = r
+	e.mu.Unlock()
+}
 
 // proactScaledDrop — снять одноразовую отметку проактивного частичного выхода
 // (nil-безопасно: карта может не создаваться в тестах).
@@ -1521,30 +1592,13 @@ func (e *Engine) s2PeakDrop(ticker string) {
 	}
 }
 
-// proactBranchDrop — закрытие позиции: снять ветку контура (карта для exit-
-// правил decide, pending заявки входа и поля леджера) — единый путь, как у
-// protectScaled/proactScaled.
+// proactBranchDrop clears attribution of the closed position. Working orders
+// retain their own immutable attribution; another ticker-level queue is unsafe.
 func (e *Engine) proactBranchDrop(ticker string, lp *ledgerPos) {
-	if e.cfg.ProactBranches != nil {
-		delete(e.cfg.ProactBranches, ticker)
-	}
-	delete(e.proactBranchPending, ticker)
-	delete(e.proactMulPending, ticker)
+	delete(e.cfg.ProactBranches, ticker)
 	lp.proactBranch, lp.proactMul = "", 0
-}
-
-// proactStampPending — пришить ветку/множитель контура (от успешно размещённой
-// заявки входа) к открывшейся позиции. Докупки признак не перезаписывают.
-func (e *Engine) proactStampPending(ticker string, lp *ledgerPos) {
-	if id, ok := e.proactBranchPending[ticker]; ok && lp.proactBranch == "" {
-		lp.proactBranch = id
-		lp.proactMul = e.proactMulPending[ticker]
-		if id != "" && e.cfg.ProactBranches != nil {
-			e.cfg.ProactBranches[ticker] = id
-		}
-		delete(e.proactBranchPending, ticker)
-		delete(e.proactMulPending, ticker)
-	}
+	lp.proactExit = nil
+	delete(e.cfg.ProactExits, ticker)
 }
 
 func (e *Engine) SetStatePath(path string) {
@@ -1562,28 +1616,40 @@ func (e *Engine) SetStatePath(path string) {
 // открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка,
 // cooldown и статистику адаптации. Вызывается до начала торговли.
 
-func (e *Engine) SetModel(m *model.Analyzer) { e.model = m }
-
 // SetAI подключает ИИ-модуль для отображения его рекомендаций в логах (--debug).
 // Модуль независим от движка и не управляет заявками; это справочный сигнал.
-func (e *Engine) SetAI(a *aistrat.AIStrategy) { e.ai = a }
+func (e *Engine) SetAI(a *aistrat.AIStrategy) { e.mu.Lock(); e.ai = a; e.mu.Unlock() }
 
 // SetForecastBuffer подключает буфер заявок ИИ-прогноза (см. engine_aibuf.go). nil — выключен.
-func (e *Engine) SetForecastBuffer(b *forecastBuffer) { e.forecastBuf = b }
+func (e *Engine) SetForecastBuffer(b *forecastBuffer) { e.mu.Lock(); e.forecastBuf = b; e.mu.Unlock() }
 
 // SetAI2Store подключает хранилище прогнозов python-ансамбля ИИ2 — источник второго
 // типа буферных заявок (свинг-план по розовому пути, refreshAI2). nil — выключено.
-func (e *Engine) SetAI2Store(a *AI2) { e.ai2Store = a }
+func (e *Engine) SetAI2Store(a *AI2) { e.mu.Lock(); e.ai2Store = a; e.mu.Unlock() }
 
 // SetBehavior подключает поведенческий слой (тикет → паспорт поведения из
 // data/behavior/stock-behavior.json; nil/пусто — слой молчит).
-func (e *Engine) SetBehavior(m map[string]*behavior.StockBehavior) { e.cfg.Behavior = m }
+func (e *Engine) SetBehavior(m map[string]*behavior.StockBehavior) {
+	m = behavior.CloneMap(m)
+	e.orderMu.Lock()
+	defer e.orderMu.Unlock()
+	e.mu.Lock()
+	e.cfg.Behavior = m
+	e.behConfigGeneration++
+	e.behRuntime = map[string]behaviorRuntime{}
+	e.behPriors = map[string]behavior.Prior{}
+	if e.behCovered == nil {
+		e.behCovered = map[string]bool{}
+	}
+	for ticker := range m {
+		e.behCovered[ticker] = true
+		e.behPriors[ticker] = behaviorBlockedPrior("behavior_context_missing")
+	}
+	e.mu.Unlock()
+}
 
 // SetDepositBase задаёт базовый депозит (для кривой equity на странице «Аналитика»)
 func (e *Engine) SetDepositBase(d float64) { e.deposit = d }
-
-// Model возвращает самообучаемый анализатор (nil — выключен)
-func (e *Engine) Model() *model.Analyzer { return e.model }
 
 // ledgerPos — средневзвешенная позиция движка для расчёта реализованного P/L.
 
@@ -1593,7 +1659,7 @@ func (e *Engine) RiskState() risk.State { return e.rk.State() }
 func (e *Engine) RiskConfig() risk.Config { return e.rk.Config() }
 
 // SetIntraday подключает блок внутридневной торговли (nil — выключить)
-func (e *Engine) SetIntraday(s *intraday.Session) { e.iday = s }
+func (e *Engine) SetIntraday(s *intraday.Session) { e.mu.Lock(); e.iday = s; e.mu.Unlock() }
 
 // Intraday возвращает подключённый блок внутридневной торговли (nil — выключен)
 func (e *Engine) Intraday() *intraday.Session { return e.iday }
@@ -1655,24 +1721,20 @@ func (e *Engine) setConsoleStats(f func(*ConStats)) {
 
 // RejLog — запись кольца отклонений входов (причины гейтов для UI).
 type RejLog struct {
-	At     time.Time `json:"at"`
-	Ticker string    `json:"ticker"`
-	Dir    string    `json:"dir"`
-	Reason string    `json:"reason"`
+	Code     string    `json:"code,omitempty"`
+	Phase    string    `json:"phase,omitempty"`
+	CycleID  string    `json:"cycleID,omitempty"`
+	ActionID string    `json:"actionID,omitempty"`
+	At       time.Time `json:"at"`
+	Ticker   string    `json:"ticker"`
+	Dir      string    `json:"dir"`
+	Reason   string    `json:"reason"`
 }
 
 // noteReject — точка записи отклонений (ставится в EngineConfig.NoteReject циклом).
 // Кольцо ограничено (последние 50) — UI показывает свежие причины, диск не растёт.
 func (e *Engine) noteReject(ticker, dir, reason string) {
-	if e == nil {
-		return
-	}
-	e.rejMu.Lock()
-	e.rejections = append(e.rejections, RejLog{At: time.Now(), Ticker: ticker, Dir: dir, Reason: reason})
-	if len(e.rejections) > 50 {
-		e.rejections = e.rejections[len(e.rejections)-50:]
-	}
-	e.rejMu.Unlock()
+	e.appendRejection(RejLog{At: time.Now(), Ticker: ticker, Dir: dir, Reason: reason})
 }
 
 // Rejections — копия кольца отклонений (свежие сверху).
@@ -1694,10 +1756,11 @@ func (e *Engine) Rejections() []RejLog {
 // тикера сбрасывается, блокировка пересоберётся на свежих доказательствах.
 // Возвращает человекочитаемый итог; состояние сохраняется на диск сразу.
 func (e *Engine) UnblockTicker(ticker string) (string, error) {
-	if e == nil || e.ad == nil {
+	source := e.adaptiveSource()
+	if source == nil {
 		return "", fmt.Errorf("адаптивный контур не включён (--adaptive)")
 	}
-	if !e.ad.unblock(ticker) {
+	if !source.unblock(ticker) {
 		return "", fmt.Errorf("тикер %s не найден в статистике адаптации", ticker)
 	}
 	e.saveState() // персистентность адаптации (engine_state.go)

@@ -15,10 +15,13 @@ import (
 
 // DaySignal — сигнал модели на одном анализ-баре (результат реплея).
 type DaySignal struct {
-	T    time.Time // время анализ-бара (для привязки к свечам симуляции)
-	Min  int       // минута дня МСК (0..1439)
-	Dir  int       // +1 BUY, -1 SELL, 0 HOLD
-	Prob float64   // уверенность модели в действии (ActionProb)
+	T        time.Time // earliest theoretical availability, after all source bars close
+	BarBegin time.Time
+	ModelID  string
+	Reason   string
+	Min      int     // минута дня МСК (0..1439)
+	Dir      int     // +1 BUY, -1 SELL, 0 HOLD
+	Prob     float64 // уверенность модели в действии (ActionProb)
 }
 
 // ReplayBars — реплей модели по серии сырых баров тикера (весь период сразу).
@@ -31,7 +34,7 @@ func (s *AIStrategy) ReplayBars(ticker string, bars []Bar) []DaySignal {
 		return nil
 	}
 	s.mu.RLock()
-	mdl := s.mdl
+	mdl := s.mdl.detached()
 	trained := mdl != nil && mdl.Trained()
 	cfg := s.cfg
 	s.mu.RUnlock()
@@ -45,17 +48,27 @@ func (s *AIStrategy) ReplayBars(ticker string, bars []Bar) []DaySignal {
 	if len(recs) == 0 {
 		return nil
 	}
+	core, err := mdl.Snapshot()
+	if err != nil {
+		return nil
+	}
 	out := make([]DaySignal, 0, len(recs))
-	var prev *BarRecord
 	loc := time.FixedZone("MSK", 3*60*60)
 	for i := range recs {
 		rec := &recs[i]
-		x := BuildFeatures(cfg, *rec, prev)
 		// Гейт «покупка только у минимума» — как в live (recommendFrom/OnTick):
 		// симуляция грида должна видеть ТУ ЖЕ рекомендацию, что и живой движок.
-		pred, _ := s.applyMinGate(*rec, mdl.Predict(x))
-		sig := DaySignal{Prob: pred.ActionProb, T: rec.Bar.Time}
-		if t := rec.Bar.Time.In(loc); !t.IsZero() {
+		pred, issue := mdl.PredictObservation(cfg, *rec)
+		if reason := mdl.replayIssue(rec.Bar.Time); reason != "" {
+			pred = Prediction{Action: "HOLD"}
+			issue = reason
+		}
+		if issue == "" {
+			pred, _ = s.applyMinGate(*rec, pred)
+		}
+		available := rec.Bar.Time.Add(time.Duration(cfg.AnalysisIntervalMin) * time.Minute)
+		sig := DaySignal{Prob: pred.ActionProb, T: available, BarBegin: rec.Bar.Time, Reason: issue, ModelID: core.Info().ID}
+		if t := available.In(loc); !t.IsZero() {
 			sig.Min = t.Hour()*60 + t.Minute()
 		}
 		switch pred.Action {
@@ -65,7 +78,6 @@ func (s *AIStrategy) ReplayBars(ticker string, bars []Bar) []DaySignal {
 			sig.Dir = -1
 		}
 		out = append(out, sig)
-		prev = rec
 	}
 	return out
 }

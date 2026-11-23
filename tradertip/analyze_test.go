@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
 	"tradertip/internal/strategy"
 )
@@ -329,15 +330,20 @@ func TestFinalizeShortUsesMarginNotLiability(t *testing.T) {
 // и отклонение последней цены от него. Проверяем численный расчёт, обработку нулевого
 // объёма и неизменность при отсутствии данных.
 func TestSessionVwap(t *testing.T) {
-	cs := []strategy.Candle{
-		{High: 100, Low: 96, Close: 98, Volume: 100},
-		{High: 101, Low: 97, Close: 99, Volume: 200},
-		{High: 103, Low: 99, Close: 102, Volume: 300},
+	at := time.Date(2026, 11, 6, 10, 0, 0, 0, mskZone)
+	cs := []moex.Candle{
+		{Begin: at, Open: 98, High: 100, Low: 96, Close: 98, Volume: 100},
+		{Begin: at.Add(5 * time.Minute), Open: 99, High: 101, Low: 97, Close: 99, Volume: 200},
+		{Begin: at.Add(10 * time.Minute), Open: 102, High: 103, Low: 99, Close: 102, Volume: 300},
 	}
 	// типичные: (100+96+98)/3=98; (101+97+99)/3=99; (103+99+102)/3=101.33̄
 	// VWAP = (98*100 + 99*200 + 101.33̄*300)/(100+200+300)
 	//      = (9800 + 19800 + 30400)/(600) = 60000/600 = 100
-	vw, pct := sessionVwap(cs, 102)
+	quote := func(cs []moex.Candle) Quote {
+		return baseQuote(nil, Stock{Ticker: "FIXTURE"}, cs, 0, 0, 0, 0, nil, 0, nil, 0, strategy.MTFCandles{}, intraday.VWAPContext{IntervalMinutes: 5, AsOf: at.Add(15 * time.Minute)})
+	}
+	q := quote(cs)
+	vw, pct := q.Vwap, q.VwapPct
 	if vw < 99.9 || vw > 100.1 {
 		t.Fatalf("sessionVwap() = %.4f, ожидали ≈100", vw)
 	}
@@ -346,17 +352,18 @@ func TestSessionVwap(t *testing.T) {
 	}
 
 	// Нулевой объём во всех свечах — VWAP недоступен (0,0).
-	vw0, pct0 := sessionVwap([]strategy.Candle{{High: 1, Low: 1, Close: 1, Volume: 0}}, 1)
+	q0 := quote([]moex.Candle{{Begin: at, Open: 1, High: 1, Low: 1, Close: 1, Volume: 0}})
+	vw0, pct0 := q0.Vwap, q0.VwapPct
 	if vw0 != 0 || pct0 != 0 {
 		t.Fatalf("при нулевом объёме ожидали (0,0), получили (%v,%v)", vw0, pct0)
 	}
 
 	// Часть свечей с нулевым объёмом — они не портят расчёт (пропускаются).
-	cs2 := []strategy.Candle{
-		{High: 10, Low: 8, Close: 9, Volume: 0}, // пропускается
-		{High: 12, Low: 10, Close: 11, Volume: 10},
+	cs2 := []moex.Candle{
+		{Begin: at, Open: 9, High: 10, Low: 8, Close: 9, Volume: 0}, // известный нулевой объём
+		{Begin: at.Add(5 * time.Minute), Open: 11, High: 12, Low: 10, Close: 11, Volume: 10},
 	}
-	vw2, _ := sessionVwap(cs2, 11)
+	vw2 := quote(cs2).Vwap
 	if vw2 < 10.9 || vw2 > 11.1 {
 		t.Fatalf("sessionVwap() c нулевым объёмом = %.4f, ожидали 11", vw2)
 	}

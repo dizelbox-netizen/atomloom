@@ -65,6 +65,7 @@ type Table struct {
 	Cfg      BootstrapCfg          `json:"cfg"`      // правила построения (воспроизводимость)
 	Cells    map[string]CellPolicy `json:"cells"`    // полные ячейки (ключ Cell.String())
 	Axes     map[string]CellPolicy `json:"axes"`     // оси: "час 10", "ликв мёртвая <30k", "режим боковик", "волат низкая <1%"
+	Evidence HistoricalEvidence    `json:"evidence"`
 }
 
 // BuildTable строит таблицу политик по истории сделок. Группа трогается только
@@ -77,7 +78,8 @@ func BuildTable(history []trades.Trade, cfg BootstrapCfg) *Table {
 	byLiq := map[string]*Group{}
 	byVol := map[string]*Group{}
 	first, last := "", ""
-	for _, tr := range history {
+	admitted, admission := trades.PrepareLearningOutcomes(history, time.Now())
+	for _, tr := range admitted {
 		c, ok := CellOf(tr)
 		if !ok {
 			continue // без контекста — в обучение не идёт (не выдумывать данные)
@@ -126,6 +128,11 @@ func BuildTable(history []trades.Trade, cfg BootstrapCfg) *Table {
 		Trades:  len(history),
 		Cells:   map[string]CellPolicy{},
 		Axes:    map[string]CellPolicy{},
+		Evidence: HistoricalEvidence{Version: HistoricalDiagnosticVersion, Scope: ClosedTradeSubsetScope,
+			FinancialAdmission: &admission,
+			ContextAdmission:   trades.AssessEntryContexts(history),
+			Records:            len(history), DataSHA256: historicalConfigHash(history), ConfigSHA256: historicalConfigHash(cfg),
+			Reason: "bootstrap proposal only; no independent portfolio validation or release authorization"},
 	}
 	policy := func(g *Group) (CellPolicy, bool) {
 		if g == nil || g.N < cfg.MinCellN {

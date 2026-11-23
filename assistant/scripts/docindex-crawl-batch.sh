@@ -24,7 +24,7 @@ end run
 on closeAgentWin()
   try
     if agentWinRef is not missing value then
-      tell application "Safari" to close agentWinRef
+      tell application "Safari" to close (every window whose id is (id of agentWinRef)) -- T617: рабочая форма
       set agentWinRef to missing value
     end if
   end try
@@ -97,7 +97,7 @@ on runInner(argv)
     -- закрывает только вкладку — окно-пустышка favorites:// оставалось висеть
     -- миниатюризированным, владелец видел его часами).
     try
-      close agentWin
+      close (every window whose id is (id of agentWin)) -- T617: рабочая форма
     end try
     return "N=" & total & " ERR=" & err & "
 " & acc

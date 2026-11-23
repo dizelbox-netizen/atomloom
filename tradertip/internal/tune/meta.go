@@ -229,17 +229,28 @@ func MetaObserve(all []trades.Trade, bases Bases, tbl *LiveTable, journalPath st
 	switch {
 	case nApplied == 0 && rep.RolledBack == 0 && !hasCorrections:
 		rep.Verdict = "применённых изменений за неделю не было — вопрос окупаемости не применим"
+	case economicsHasUnknown(rep.Economics):
+		rep.Verdict = "Недостаточно данных для оценки гейтов: разница P/L не определена. Нужны исходные признаки и флаговые базы; независимый допуск отсутствует."
 	case len(rep.Economics) > 0 && rep.Economics[len(rep.Economics)-1].Contribution >= 0:
-		rep.Verdict = fmt.Sprintf("изменения окупаются: вклад последнего окна %+.0f₽ (блокировано %d сделок, из них прибыльных %d)",
+		rep.Verdict = fmt.Sprintf("диагностическая разница подмножества %+.0f₽ (отфильтровано %d записей, из них прибыльных %d); причинный эффект и независимый допуск не подтверждены",
 			rep.Economics[len(rep.Economics)-1].Contribution,
 			rep.Economics[len(rep.Economics)-1].BlockedN, rep.Economics[len(rep.Economics)-1].BlockedWinners)
 	case len(rep.Economics) > 0:
-		rep.Verdict = fmt.Sprintf("изменения НЕ окупаются: вклад последнего окна %+.0f₽; при двух отрицательных окнах подряд контур 4.2 откатывает пакет автоматически",
+		rep.Verdict = fmt.Sprintf("отрицательная диагностическая разница подмножества %+.0f₽; требуется независимая проверка, автоматического отката нет",
 			rep.Economics[len(rep.Economics)-1].Contribution)
 	default:
 		rep.Verdict = "экономика недоступна (мало истории) — вердикт отложен"
 	}
 	return rep
+}
+
+func economicsHasUnknown(windows []EconWindow) bool {
+	for _, w := range windows {
+		if !w.ContributionKnown {
+			return true
+		}
+	}
+	return false
 }
 
 // tblHasCorrections — есть ли в таблице активные коррекции (глобальная линия
@@ -289,7 +300,11 @@ func PrintMeta(rep *MetaReport, w io.Writer) {
 	}
 	fmt.Fprintln(w, "\n── Экономика корректировок (4.2) ──")
 	for i, win := range rep.Economics {
-		fmt.Fprintf(w, "  окно %d (%s…%s): вклад %+.0f₽, блокировано %d сделок (прибыльных %d)\n",
+		if !win.ContributionKnown {
+			fmt.Fprintf(w, "  окно %d (%s…%s): разница не определена, недостаточно контекста для %d из %d записей (%s)\n", i+1, win.From, win.To, win.UnknownN, win.N, win.Reason)
+			continue
+		}
+		fmt.Fprintf(w, "  окно %d (%s…%s): диагностическая разница %+.0f₽, отфильтровано %d записей (прибыльных %d)\n",
 			i+1, win.From, win.To, win.Contribution, win.BlockedN, win.BlockedWinners)
 	}
 	// Мораторий фазы 5 (07.10.2026): статус каждого правила — сколько сделок

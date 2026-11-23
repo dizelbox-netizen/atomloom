@@ -24,6 +24,9 @@ func snapTrade(pnl float64, at time.Time, mutate func(*trades.Trade)) trades.Tra
 	if mutate != nil {
 		mutate(&tr)
 	}
+	if tr.ContextSource == "snapshot" {
+		tr = syntheticTuneDecision(tr)
+	}
 	return tr
 }
 
@@ -115,11 +118,11 @@ func TestReportContainsKnownSections(t *testing.T) {
 		tr := snapTrade(-300, at.Add(time.Duration(i)*time.Minute), nil)
 		tr.ID = string(rune('a' + i))
 		tr.Ticker = "BAD"
-		all = append(all, tr)
+		all = append(all, syntheticTuneDecision(tr))
 	}
 	good := snapTrade(200, msk(time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)), nil)
 	good.Ticker = "GOOD"
-	all = append(all, good)
+	all = append(all, syntheticTuneDecision(good))
 
 	var buf bytes.Buffer
 	Report(all, &buf)

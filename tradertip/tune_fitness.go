@@ -75,13 +75,13 @@ func EdgeVerdict(out FitOut) string {
 	case !out.Valid:
 		return "невалидно: " + out.Reason
 	case out.NetExpect > 0 && !out.NoSignal:
-		return "живой (нетто-эдж положителен и значим)"
+		return "диагностический NET положителен; независимая статистическая проверка не выполнена"
 	case out.NetExpect > 0:
 		return "нет сигнала (нетто > 0, но брутто-эдж неотличим от нуля)"
 	case out.GrossExpect > 0:
-		return "ДАННЫЕ УБЫТОЧНЫ: брутто-эдж есть, но его съедают издержки — подбирать пороги бессмысленно"
+		return "ДАННЫЕ УБЫТОЧНЫ в проверенном прогоне: положительный gross не покрывает модельные расходы"
 	default:
-		return "ДАННЫЕ УБЫТОЧНЫ: брутто-эдж сигнала отрицателен — ни один порог не сделает его прибыльным"
+		return "ДАННЫЕ УБЫТОЧНЫ в проверенном прогоне: gross отрицателен; преимущество других правил этим не опровергнуто"
 	}
 }
 
@@ -100,7 +100,7 @@ func lambdaOf(cfg FitCfg, initial float64) float64 {
 	return 40 * ref / (soft * initial)
 }
 
-// fitnessOf — оценка прогона эмуляции. dayOf — дата ВХОДА сделки (для дневного
+// fitnessOf — оценка одного изолированного прогона. dayOf — дата доступности исхода (для дневного
 // лимита и тестового окна; nil — обе проверки выключены); testCutDay — первый
 // день тестового окна ("" — счётчик тестовых сделок не ведётся).
 func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.Trade) string, testCutDay string, cfg FitCfg) FitOut {
@@ -108,6 +108,18 @@ func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.
 	if res == nil {
 		out.Reason = "нет результата прогона"
 		return out
+	}
+	if res.Full.InputError != "" {
+		out.Reason = res.Full.InputError
+		return out
+	}
+	if dayOf != nil {
+		for _, tr := range res.Trades {
+			if dayOf(tr) == "" {
+				out.Reason = "invalid or unavailable trade outcome clock"
+				return out
+			}
+		}
 	}
 	n := len(res.Trades)
 	out.N = n

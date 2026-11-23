@@ -5,11 +5,94 @@
    классы задают display: alert, spinner, card и т.п.). */
 [hidden]{display:none !important}
 
+/* Shared surfaces and semantic colors for the trading workspace. */
+:root[data-bs-theme="dark"] {
+  --tt-canvas: #111720;
+  --tt-panel: #1a232f;
+  --tt-raised: #222e3c;
+  --tt-sidebar: #151e29;
+  --tt-ink: #eef2f8;
+  --tt-muted: #a8b7cb;
+  --tt-line: #36455a;
+  --tt-accent: #9bbcff;
+  --tt-action: #3564bc;
+  --tt-positive: #8bd9aa;
+  --tt-negative: #ffa4a7;
+  --tt-warning: #f2c984;
+  --tt-sidebar-width: 232px;
+  --bs-body-bg: var(--tt-canvas);
+  --bs-body-bg-rgb: 17, 23, 32;
+  --bs-body-color: var(--tt-ink);
+  --bs-body-color-rgb: 238, 242, 248;
+  --bs-secondary-color: var(--tt-muted);
+  --bs-secondary-bg: var(--tt-raised);
+  --bs-secondary-bg-rgb: 34, 46, 60;
+  --bs-tertiary-bg: var(--tt-sidebar);
+  --bs-tertiary-bg-rgb: 21, 30, 41;
+  --bs-border-color: var(--tt-line);
+  --bs-link-color: var(--tt-accent);
+  --bs-link-color-rgb: 155, 188, 255;
+  --bs-link-hover-color: #c2d4ff;
+  --bs-link-hover-color-rgb: 194, 212, 255;
+  --bs-success: var(--tt-positive);
+  --bs-success-rgb: 139, 217, 170;
+  --bs-danger: var(--tt-negative);
+  --bs-danger-rgb: 255, 164, 167;
+  --bs-warning: var(--tt-warning);
+  --bs-warning-rgb: 242, 201, 132;
+}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--tt-ink)}
+body.bg-body-tertiary{background-color:var(--tt-canvas)!important}
+main .card{--bs-card-bg:var(--tt-panel);border:1px solid var(--tt-line);border-radius:10px;box-shadow:none!important}
+main .card>.card-header{padding:.78rem 1rem!important;background:var(--tt-raised)!important;border-color:var(--tt-line);border-radius:9px 9px 0 0;gap:.65rem;flex-wrap:wrap}
+main .card>.card-header .fw-semibold{font-size:1rem;letter-spacing:-.025em}
+main .card>.card-body{padding:1rem}
+main .table-responsive{border-radius:0 0 9px 9px}
+#ordersList{overflow-x:auto}
+main .btn{border-radius:7px;font-weight:600}
+main .btn-dark{--bs-btn-bg:var(--tt-action);--bs-btn-border-color:#5481d3;--bs-btn-hover-bg:#4877ca;--bs-btn-hover-border-color:#7298dc}
+main .form-control,main .form-select{border-radius:7px;background-color:var(--tt-canvas);border-color:var(--tt-line)}
+main .text-secondary{color:var(--tt-muted)!important}
+:focus-visible{outline:2px solid var(--tt-accent)!important;outline-offset:3px}
+.sidebar.bg-dark,.offcanvas.bg-dark{background-color:var(--tt-sidebar)!important}
+.sidebar .nav-link,.offcanvas .nav-link{font-size:.875rem;padding:.65rem .8rem!important;min-height:42px}
+.sidebar .nav-link.active,.offcanvas .nav-link.active{background-color:#263b5e!important;box-shadow:inset 3px 0 var(--tt-accent)}
+.sidebar-caption{display:block;color:#b5c5d7;font-size:.68rem;letter-spacing:.025em;font-weight:400;margin-top:.2rem}
+.workspace-status{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-bottom:1.5rem}
+.workspace-status>div,.workspace-status>a{padding:1rem;background:var(--tt-panel);border:1px solid var(--tt-line);border-radius:10px;text-decoration:none;color:var(--tt-ink)}
+.workspace-status>a:hover{border-color:var(--tt-accent);background:var(--tt-raised)}
+.workspace-label{display:block;font-size:.68rem;text-transform:uppercase;letter-spacing:.06em;color:var(--tt-muted);margin-bottom:.55rem}
+.workspace-status strong{display:block;font-size:1.15rem;font-weight:700;letter-spacing:-.035em}
+.workspace-detail{display:block;margin-top:.35rem;font-size:.75rem;color:var(--tt-muted)}
+#workspaceMode[data-mode="live"]{color:var(--tt-negative)}
+#workspaceMode[data-mode="sandbox"]{color:var(--tt-positive)}
+@media(max-width:767px){.workspace-status{grid-template-columns:1fr;gap:.65rem}.workspace-status>div,.workspace-status>a{padding:1rem}.workspace-status strong{font-size:1rem}}
+.learning-workflow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-bottom:1.25rem}
+.learning-step{display:flex;align-items:flex-start;gap:.75rem;padding:1rem;border:1px solid var(--tt-line);border-radius:9px;background:var(--tt-raised)}
+.learning-step strong{font-size:.84rem;font-weight:650}
+.learning-step p{margin:.3rem 0 0;font-size:.77rem;color:var(--tt-muted);line-height:1.5}
+.step-number{display:grid;place-items:center;flex-shrink:0;width:30px;height:30px;border-radius:7px;background:#223b32;color:var(--tt-positive);font-size:.73rem;font-weight:750;font-variant-numeric:tabular-nums}
+.learning-step.pending .step-number{background:#493923;color:var(--tt-warning)}
+.evidence-badge{border:1px solid #456378;background:#213847;color:#b8d8ee;font-size:.73rem;border-radius:99px;padding:.35rem .7rem;white-space:nowrap}
+.dataset-summary{padding:1rem 1.1rem;margin-bottom:1.25rem;border:1px solid var(--tt-line);border-radius:9px;background:var(--tt-panel)}
+.dataset-summary strong{font-size:.87rem}
+.dataset-summary meter{display:block;width:100%;height:12px;margin:.7rem 0;accent-color:var(--tt-accent)}
+.dataset-summary summary{font-size:.8rem;color:var(--tt-accent);cursor:pointer;min-height:28px;padding:.2rem 0}
+.dataset-hash{display:block;overflow-wrap:anywhere;font-size:.7rem;color:var(--tt-muted)}
+.exclusion-list{margin:.5rem 0 0;padding-left:1.2rem;color:var(--tt-muted);font-size:.8rem;line-height:1.9}
+#modelCard .row.g-3>.col-6>div{border-radius:8px!important;background:var(--tt-raised);border-color:var(--tt-line)!important;padding:.9rem!important;min-height:98px}
+#modelCard .mval{font-size:1.08rem;font-weight:700;margin-top:.4rem;font-variant-numeric:tabular-nums}
+#modelCard .ordrecent{padding:1rem;line-height:1.6;font-size:.78rem;background:var(--tt-raised);border-radius:0 0 9px 9px}
+@media(max-width:1199px){.learning-workflow{grid-template-columns:1fr}.learning-step{padding:.8rem}.learning-step p{margin-top:.1rem}}
+@media(max-width:767px){main .card>.card-header,main .card>.card-body{padding:1rem!important}header .row.flex-nowrap{flex-wrap:wrap!important;row-gap:1rem}header .row>.col-4:last-child{width:100%;justify-content:center!important;flex-wrap:wrap}header .row>.col-4:nth-child(2){width:66.666%}header .row>.col-4:nth-child(2).text-center{text-align:right!important}.learning-step strong{font-size:.83rem}#modelCard .mval{font-size:1rem}footer .text-nowrap{white-space:normal!important}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto!important}.ldr i{animation:none!important}*,*::before,*::after{transition:none!important}}
+
 /* Тёмная тема шапки, сайдбара и футера — в стиле первого примера Sidebars (#212529).
    Класс .dark-hero задаёт тёмно-серый фон и светлый текст; .theme-muted — приглушённый
    светлый текст поверх тёмного фона (замена text-secondary в тёмных зонах). */
-.dark-hero{background:#212529;color:#f8f9fa}
-.theme-muted{color:#adb5bd}
+.dark-hero{background:var(--tt-raised);color:var(--tt-ink)}
+.theme-muted{color:var(--tt-muted)}
+.dark-hero .theme-muted,.bg-dark .theme-muted{color:#adb5bd}
 .dark-hero .blog-header-logo{color:#f8f9fa}
 .dark-hero .blog-header-logo:hover{text-decoration-color:rgba(255,255,255,.3)}
 .dark-hero .navbar-toggler-icon{filter:invert(1)}
@@ -20,7 +103,7 @@
 
 /* Навигация в тёмном сайдбаре (в т.ч. offcanvas): светлые пункты, выделение активного. */
 .sidebar .nav-link, .offcanvas .nav-link{color:#e9ecef;border-radius:.375rem}
-.sidebar .nav-link:hover, .offcanvas .nav-link:hover{background:#343a40;color:#fff}
+.sidebar .nav-link:hover, .offcanvas .nav-link:hover{background:var(--tt-raised);color:var(--tt-ink)}
 .offcanvas .nav-link{color:#e9ecef}
 
 /* Единый стиль таблиц дашборда: одинаковый размер шрифта, отступы ячеек, шапка и hover,
@@ -39,8 +122,8 @@
 /* Сайдбар-навигация в стиле Bootstrap sidebars: якоря на разделы дашборда.
    На широких экранах сайдбар зафиксирован слева, а тело сдвигается на его ширину;
    на узких — сайдбар скрыт и открывается кнопкой-бургером как offcanvas. */
-.sidebar{position:fixed;top:0;left:0;bottom:0;width:260px;overflow-y:auto;z-index:1030}
-@media (min-width:992px){body.sidebar-on{padding-left:260px}}
+.sidebar{position:fixed;top:0;left:0;bottom:0;width:var(--tt-sidebar-width);overflow-y:auto;z-index:1030}
+@media (min-width:992px){body.sidebar-on{padding-left:var(--tt-sidebar-width)}}
 @media (max-width:991.98px){body.sidebar-on{padding-left:0!important}}
 
 /* Плавный переход между разделами и отступ сверху, чтобы заголовок раздела не
@@ -49,62 +132,85 @@ html{scroll-behavior:smooth}
 #ordersSec,#mapSec,#marketSec,#riskSec,#buySec,#portfolioSec,#modelCard,#newsCard{scroll-margin-top:14px}
 
 /* Алиасы старых CSS-переменных → Bootstrap (JS устанавливает style.color через них). */
-:root{--green:var(--bs-success);--red:var(--bs-danger);--hold:#8b93a3;
+:root{--green:var(--tt-positive);--red:var(--tt-negative);--hold:var(--tt-muted);
   --border:var(--bs-border-color);--muted:var(--bs-secondary-color);
-  --green-bg:#d1e7dd;--red-bg:#f8d7da;--hold-bg:#e9ecef;--bg:#f7f8fa;--text:#16191f;--panel:#fff}
+  --green-bg:#223b32;--red-bg:#462c36;--hold-bg:var(--tt-raised);--bg:var(--tt-canvas);--text:var(--tt-ink);--panel:var(--tt-panel)}
 
 /* Крупный «газетный» заголовок в шапке (стиль Bootstrap Blog). Используем локальный
    serif-стек — без Google Fonts, чтобы страница оставалась офлайн. */
-.blog-header-logo{font-family:Georgia,"Times New Roman",serif;-webkit-text-size-adjust:100%;
-  font-size:2rem;font-weight:700;line-height:1;color:inherit}
+.blog-header-logo{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-text-size-adjust:100%;
+  font-size:1.35rem;font-weight:740;letter-spacing:-.035em;line-height:1;color:inherit}
 .blog-header-logo:hover{text-decoration:underline;text-decoration-color:rgba(0,0,0,.15)}
 
 /* Индикатор соединения */
 .dot{width:10px;height:10px;border-radius:50%;background:var(--bs-success);display:inline-block}
 
-/* Треемап занимает область карточки; плитки позиционируются абсолютно. */
-#map{position:relative;width:100%;height:560px;background:var(--bs-secondary-bg);border-radius:.375rem}
-@media(max-width:700px){ #map{height:420px} }
-.tile{position:absolute;overflow:hidden;border:1px solid rgba(255,255,255,.4);border-radius:6px;
-  display:flex;flex-direction:column;justify-content:flex-start;padding:6px 8px;cursor:pointer;
-  box-shadow:inset 0 -16px 24px -20px rgba(0,0,0,.45)}
-.tile .chg{font-weight:800;color:#fff;font-size:12px;text-shadow:0 1px 2px rgba(0,0,0,.3)}
-.tile .pr{font-size:12px;font-weight:700;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.3)}
-.tile .head{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%}
-.tile .tk{font-weight:700;font-size:13px;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.25);line-height:1.15}
-.tile .stb{font-size:10px;font-weight:700;color:#fff;background:rgba(0,0,0,.28);
-  border-radius:9px;padding:1px 6px;letter-spacing:.2px;white-space:nowrap}
-.tile .nm{font-size:11px;color:rgba(255,255,255,.85)}
-.tile .meta{font-size:10px;line-height:1.35;color:rgba(255,255,255,.9);margin-top:2px;
-  text-shadow:0 1px 2px rgba(0,0,0,.2)}
-.tile .amt{font-size:11px;font-weight:600;color:#fff;margin-top:2px;opacity:.95}
-.tile .sector{font-size:11px;font-weight:600;letter-spacing:.3px;color:var(--bs-secondary-color);
-  background:rgba(255,255,255,.75);border-radius:4px;padding:1px 5px;align-self:flex-start;margin-bottom:auto}
-
-/* Легенда тепловой карты — градиент от красного к зелёному. */
-.chgleg{display:inline-block;width:140px;height:12px;border-radius:6px;vertical-align:middle;
-  background:linear-gradient(90deg,hsl(0,78%,42%),hsl(0,38%,57%),hsl(0,0%,62%),hsl(120,38%,57%),hsl(118,78%,42%))}
+#mapSec{overflow:hidden}
+.market-map-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.1rem 1.25rem;border-bottom:1px solid var(--bs-border-color)}
+.market-map-header h2{margin:0 0 .25rem;font-size:1.125rem;font-weight:700}
+.market-map-header p{margin:0;color:var(--bs-secondary-color);font-size:.78rem}
+#mapFilter{max-width:12rem}
+.market-map-summary{display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:.6rem;padding:1rem 1.25rem}
+#mapDirection{font-size:1rem}
+#mapCoverage,#mapSources{font-size:.78rem;color:var(--bs-secondary-color)}
+#mapSources{grid-column:1/-1}
+.market-map-breadth{grid-column:1/-1;display:flex;gap:3px;overflow:hidden;height:6px;border-radius:6px}
+.market-map-breadth{background:var(--bs-border-color)}
+.market-map-breadth span{background:var(--map-state-color,var(--bs-secondary-color));min-width:2px;flex-basis:0}
+.market-map-counts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.25rem 1rem;font-size:.78rem}
+.market-map-breadth[hidden],.market-map-counts[hidden]{display:none}
+.market-map-counts span,#mapDirection{color:var(--map-state-color,var(--bs-body-color))}
+#mapSec [data-direction="up"]{--map-state-color:#8bd9aa;--map-tile-bg:#1b332c;--map-tile-line:#35594b}
+#mapSec [data-direction="down"]{--map-state-color:#ffa4a7;--map-tile-bg:#38282e;--map-tile-line:#60414a}
+#map{padding:0 1.25rem .35rem;max-height:min(40rem,69vh);overflow:auto;scrollbar-gutter:stable}
+#map[data-anchored="true"]{height:min(40rem,69vh)}
+.market-map-sectors{columns:16.5rem;column-gap:.75rem}
+.market-map-sector{display:inline-block;width:100%;margin:0 0 .75rem;min-width:0;break-inside:avoid;
+  border:1px solid var(--bs-border-color);border-radius:10px;background:var(--bs-tertiary-bg);padding:.6rem}
+.market-map-sector header{display:flex;justify-content:space-between;gap:.5rem;align-items:center;padding:0 .15rem .55rem}
+.market-map-sector h3{margin:0;color:var(--bs-body-color);font-size:.77rem;font-weight:650}
+.market-map-sector header span{color:var(--bs-secondary-color);font-size:.72rem;font-variant-numeric:tabular-nums}
+.market-map-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,6.9rem),1fr));gap:.4rem}
+.market-tile{display:grid;align-content:start;min-width:0;gap:.2rem;padding:.55rem .55rem .5rem;border:1px solid var(--map-tile-line,var(--bs-border-color));
+  border-radius:7px;background:var(--map-tile-bg,var(--bs-secondary-bg));color:var(--bs-body-color);text-decoration:none;line-height:1.2}
+.market-tile:hover,.market-tile:focus-visible{color:var(--bs-body-color);border-color:var(--map-state-color,var(--bs-link-color));outline-offset:1px}
+.market-tile-meta{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:.16rem .25rem;font-size:.74rem}
+.market-tile-meta strong{font-weight:750}
+.market-tile-change{color:var(--map-state-color,var(--bs-secondary-color));font-weight:720;font-variant-numeric:tabular-nums}
+.market-tile-name{color:var(--bs-secondary-color);font-size:.66rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.market-tile-price{color:var(--bs-body-color);font-size:.73rem;font-variant-numeric:tabular-nums}
+.market-map-empty{color:var(--bs-secondary-color);margin:0;padding:.3rem 0;font-size:.85rem}
+.market-tile-time{min-height:2lh;color:var(--bs-secondary-color);font-size:.66rem;overflow-wrap:anywhere}
+@media(max-width:575px){
+  .market-map-header,.market-map-summary{padding-left:.8rem;padding-right:.8rem}
+  .market-map-summary{grid-template-columns:1fr;gap:.35rem}
+  .market-map-header{align-items:flex-start;flex-direction:column;gap:.65rem}
+  #map{padding-left:.8rem;padding-right:.8rem;max-height:34rem}
+  #map[data-anchored="true"]{height:min(34rem,69vh)}
+  .market-map-sectors{columns:1}
+  .market-map-counts{gap:.25rem .65rem}
+}
 
 /* Всплывающий попап с графиком при наведении на акцию. */
-.popup{position:fixed;width:960px;max-width:94vw;background:#fff;border:1px solid var(--bs-border-color);border-radius:12px;
+.popup{position:fixed;width:960px;max-width:94vw;background:var(--tt-panel);border:1px solid var(--bs-border-color);border-radius:10px;
   box-shadow:0 12px 32px rgba(16,24,40,.18);z-index:1080;padding:14px;font-size:13px}
-.popup .chart svg{display:block;width:100%;background:var(--bs-body-bg);border-radius:8px}
-.popup .chart path.pl{stroke:#1a2027;stroke-width:1.6;fill:none}
-.popup .chart path.sm9{stroke:#d97706;stroke-width:1.1;fill:none;opacity:.85}
-.popup .chart path.sm21{stroke:#2563eb;stroke-width:1.1;fill:none;opacity:.85}
-.popup .chart .lab{fill:var(--bs-secondary-color);font-size:11px}
-.popup .chart .tl{fill:var(--bs-secondary-color);font-size:10px}
+:is(.popup .chart,.history-candles) svg{display:block;width:100%;background:var(--bs-body-bg);border-radius:8px}
+:is(.popup .chart,.history-candles) path.pl{stroke:var(--tt-accent);stroke-width:1.6;fill:none}
+:is(.popup .chart,.history-candles) path.sm9{stroke:#d97706;stroke-width:1.1;fill:none;opacity:.85}
+:is(.popup .chart,.history-candles) path.sm21{stroke:#2563eb;stroke-width:1.1;fill:none;opacity:.85}
+:is(.popup .chart,.history-candles) .lab{fill:var(--bs-secondary-color);font-size:11px}
+:is(.popup .chart,.history-candles) .tl{fill:var(--bs-secondary-color);font-size:10px}
 /* Свечной график: тело свечи и тени. */
-.popup .chart rect.cnd{stroke-width:1}
-.popup .chart rect.cnd.up{fill:#198754;stroke:#198754}
-.popup .chart rect.cnd.down{fill:#dc3545;stroke:#dc3545}
-.popup .chart path.wick{stroke-width:1;fill:none}
-.popup .chart path.wick.up{stroke:#198754}
-.popup .chart path.wick.down{stroke:#dc3545}
+:is(.popup .chart,.history-candles) rect.cnd{stroke-width:1}
+:is(.popup .chart,.history-candles) rect.cnd.up{fill:#198754;stroke:#198754}
+:is(.popup .chart,.history-candles) rect.cnd.down{fill:#dc3545;stroke:#dc3545}
+:is(.popup .chart,.history-candles) path.wick{stroke-width:1;fill:none}
+:is(.popup .chart,.history-candles) path.wick.up{stroke:#198754}
+:is(.popup .chart,.history-candles) path.wick.down{stroke:#dc3545}
 /* Маркеры сделок: покупка ▲ снизу, продажа ▼ сверху. */
-.popup .chart path.mkr{stroke:none}
-.popup .chart path.mkr.buy{fill:#198754}
-.popup .chart path.mkr.sell{fill:#dc3545}
+:is(.popup .chart,.history-candles) path.mkr{stroke:none}
+:is(.popup .chart,.history-candles) path.mkr.buy{fill:#198754}
+:is(.popup .chart,.history-candles) path.mkr.sell{fill:#dc3545}
 .popup .legend{display:flex;gap:14px;align-items:center;margin-top:6px;font-size:11px;color:var(--bs-secondary-color)}
 .popup .legend .leg{display:inline-flex;align-items:center;gap:4px}
 .popup .legend .leg .mk{font-size:13px;line-height:1}
@@ -126,8 +232,8 @@ html{scroll-behavior:smooth}
 .q{font-weight:500;color:var(--bs-secondary-color);font-size:.875em}
 /* Прибыль/убыток в столбце «Прибыль» Портфеля: зелёная заливка+цвет для плюса,
    красная — для минуса (ноль остаётся нейтральным, см. renderPositions). */
-.pnl-up{color:#146c43;font-weight:600;background:var(--bs-success-bg-subtle)}
-.pnl-down{color:#b02a37;font-weight:600;background:var(--bs-danger-bg-subtle)}
+.pnl-up{color:var(--tt-positive);font-weight:600;background:var(--bs-success-bg-subtle)}
+.pnl-down{color:var(--tt-negative);font-weight:600;background:var(--bs-danger-bg-subtle)}
 .muted{color:var(--bs-secondary-color)}
 .dir.buy{color:var(--bs-success)} .dir.sell{color:var(--bs-danger)}
 .d-up{color:var(--bs-success)} .d-down{color:var(--bs-danger)}
@@ -157,6 +263,8 @@ html{scroll-behavior:smooth}
    активен выход по прогнозу) — голубая подсветка, чтобы отличалась от зелёных отложенных. */
 .obs-chip.obs-observing{border-color:rgba(52,152,219,.55);background:rgba(52,152,219,.10);color:#3498db}
 .obs-chip.obs-observing b{color:#3498db}
+.obs-chip.obs-blocked{border-color:var(--bs-warning);color:var(--bs-secondary-color);background:var(--bs-tertiary-bg)}
+.obs-chip.obs-blocked b{color:var(--bs-secondary-color)}
 .obs-chip .obs-left{color:var(--bs-secondary-color)}
 
 /* Слой исполнения (подраздел блока «Риски»): чипы слоя исполнения и ключевых гейтов. */
@@ -174,24 +282,28 @@ html{scroll-behavior:smooth}
 .strat-grid{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px}
 .strat-winner{font-weight:700;text-decoration:underline;text-underline-offset:3px}
 
-/* Табличное представление деталей «подготовки заявок»: ТРАНСПОНИРОВАННАЯ таблица, где
-   разделы — столбцы (Стратегии·сила | ИИ-модуль | ИИ-прогноз | Нейросеть сделок |
-   Проверки входа·заявка), строки каждого столбца выровнены по общему номеру.
-   Обёртка .prep-cols-block — блочная, на всю ширину родителя (в отличие от прежней
-   .prep-cols-сетки). График — отдельным блоком ниже в постоянном контейнере .market-chart. */
-.prep-cols-block{width:100%;margin-top:4px}
-/* Фиксированная раскладка: колонки равны и всегда умещаются в ширину родителя, длинный
-   текст переносится (overflow-wrap) — без горизонтальной прокрутки. */
-.prep-cols-t{width:100%;table-layout:fixed;border-collapse:collapse}
-.prep-cols-t thead th{font-size:11px;text-align:left;padding:3px 6px;overflow-wrap:anywhere;
-  border-bottom:1px solid var(--bs-border-color)}
-.prep-cols-t tbody td{vertical-align:top;padding:3px 6px;overflow-wrap:anywhere;
-  border-bottom:1px solid var(--bs-border-color)}
-.prep-cols-t tbody tr:last-child td{border-bottom:none}
-.prep-cols-t .prow{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
-.prep-cols-t .prow .p-lbl{color:var(--bs-secondary-color);font-weight:600;min-width:0}
-.prep-cols-t .prow .p-val{text-align:right;white-space:nowrap}
-.prep-cols-t td .gbadge,.prep-cols-t th .gbadge{white-space:nowrap}
+.prep-cols-block {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .75rem;
+  width: 100%;
+  margin-block: .5rem;
+  align-items: start;
+}
+.prep-group {
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: .65rem;
+  overflow-wrap: anywhere;
+}
+.prep-group h4 { margin: 0 0 .5rem; font-size: .9rem; font-weight: 700; }
+.prep-field { padding-block: .3rem; font-size: .8125rem; line-height: 1.45; }
+.prep-field + .prep-field { border-top: 1px solid var(--bs-border-color); }
+.prep-field .prow { display: flex; flex-wrap: wrap; align-items: baseline; gap: .125rem .5rem; }
+.prep-field .p-lbl { color: var(--bs-secondary-color); }
+.prep-field .p-val { margin-inline-start: auto; text-align: end; min-width: 0; }
+.prep-field :is(.gbadge, .prep-sec-title) { white-space: normal; }
 .prep-sec-title{font-size:11px;font-weight:800;color:var(--bs-secondary-color);text-transform:uppercase;letter-spacing:.4px;margin-bottom:3px;white-space:nowrap}
 .ptable{width:100%;border-collapse:collapse;font-size:12px}
 .ptable th{text-align:left;font-size:11px;color:var(--bs-secondary-color);font-weight:700;padding:2px 6px;border-bottom:1px solid var(--bs-border-color);white-space:nowrap}
@@ -200,9 +312,10 @@ html{scroll-behavior:smooth}
 .ptable tr.win td{background:var(--bs-success-bg-subtle)}
 .strat-num{font-variant-numeric:tabular-nums}
 .gbadge{display:inline-block;padding:0 6px;border-radius:999px;font-size:10.5px;font-weight:700;white-space:nowrap}
-.gbadge.ok{background:var(--bs-success-bg-subtle);color:var(--bs-success)}
-.gbadge.no{background:var(--bs-danger-bg-subtle);color:var(--bs-danger)}
-.gbadge.warn{background:#fff3cd;color:#664d03}
+.gbadge.ok,.gbadge.buy{background:#223b32;color:var(--tt-positive)}
+.gbadge.no,.gbadge.sell{background:#462c36;color:var(--tt-negative)}
+.gbadge.warn{background:#493923;color:var(--tt-warning)}
+.gbadge.hold{background:var(--tt-raised);color:var(--tt-muted)}
 
 /* Чип рекомендации ИИ-модуля в «подготовке заявок» (справочный сигнал, Блок 5). */
 .chip-ai{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:700;line-height:1.4;border:1px solid;vertical-align:middle}
@@ -211,14 +324,13 @@ html{scroll-behavior:smooth}
 .chip-ai.hold-ai{background:rgba(148,163,184,.12);color:#94a3b8;border-color:rgba(148,163,184,.35)}
 
 /* Бейджи сигналов (ПОКУПАТЬ/ПРОДАВАТЬ/ДЕРЖАТЬ) и статусов заявок. */
-.badge.buy{background:var(--bs-success);color:#fff}
-.badge.sell{background:var(--bs-danger);color:#fff}
+.badge.buy{background:#223b32;color:var(--tt-positive)}
+.badge.sell{background:#462c36;color:var(--tt-negative)}
 .badge.hold{background:var(--bs-secondary-bg);color:var(--bs-secondary-color)}
 .st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600}
 .st.fill{background:var(--bs-success-bg-subtle);color:var(--bs-success)}
-.st.work{background:#eef2ff;color:#4338ca}
-.st.prop{background:#fff3cd;color:#664d03}
-.st.part{background:#fff3cd;color:#9a5b00}
+.st.work{background:#263b5e;color:var(--tt-accent)}
+.st.prop,.st.part{background:#493923;color:var(--tt-warning)}
 .st.err{background:var(--bs-danger-bg-subtle);color:var(--bs-danger)}
 .st.hold{background:var(--bs-secondary-bg);color:var(--bs-secondary-color)}
 
@@ -254,7 +366,106 @@ html{scroll-behavior:smooth}
 .market-chart{width:100%;aspect-ratio:900/560;min-height:420px}
 .market-chart svg{display:block;width:100%;height:100%;border-radius:8px}
 .market-chart .muted{height:100%}
+#aiWrap svg{display:block;width:100%;height:auto}
+.strategy-details{margin-bottom:.75rem;padding:.65rem .85rem;border:1px solid var(--tt-line);border-radius:8px;background:var(--tt-canvas);color:var(--tt-muted);font-size:.85rem}
+.strategy-details summary{color:var(--tt-ink);cursor:pointer}
+.strategy-details table{margin-top:.65rem}
+
+.lab-page{--lab-surface:var(--tt-panel);--lab-border:var(--tt-line)}
+.lab-page .lab-panel:not(.lab-continuous),.lab-page .lab-metrics article{background:var(--tt-panel);border-color:var(--tt-line);border-radius:10px}
+.lab-page :is(.lab-button,.lab-filters select,.lab-filters input){border-color:var(--tt-line);border-radius:7px}
+@media(max-width:767px){.market-chart{min-height:280px}}
 
 /* Строка атрибуции в портфеле («Купили: …» мелким текстом под строкой позиции). */
 .tt-table tbody tr.pos-buyers td{padding:.1rem .75rem .45rem;font-size:.72rem;color:var(--bs-secondary-color);border-top:0}
 .tt-table tbody tr.pos-buyers:hover{background-color:transparent}
+
+.desk-heading,.desk-brand,.desk-controls,.desk-connection,.account-strip{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
+.desk-brand{margin-right:auto}
+.desk-connection{gap:.5rem;color:#cad7e4}
+.desk-controls{column-gap:1.5rem}
+.account-strip{gap:.4rem 1.1rem}
+.dark-hero .navbar-toggler{display:inline-grid;place-items:center;width:40px;height:40px;color:white}
+.dark-hero .navbar-toggler-icon{background:none;filter:none;height:1rem;width:1.35rem;border-block:2px solid currentColor;position:relative}
+.dark-hero .navbar-toggler-icon::after{content:"";position:absolute;left:0;right:0;top:50%;border-top:2px solid currentColor;transform:translateY(-50%)}
+.desk-price,.market-chart[data-price-history]{padding:.6rem 1rem 1rem}
+.cycle-decision-stages:not([hidden]){
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));
+  gap:.5rem 1rem;
+}
+.cycle-decision-stages>div{
+  padding:.5rem .65rem;
+  background:var(--tt-canvas);
+  border:1px solid var(--bs-border-color);
+  border-radius:var(--bs-border-radius);
+}
+.price-caption{font-size:.82rem;color:var(--tt-muted);margin-bottom:.4rem}
+.history-candles svg{max-width:100%;width:100%;height:auto;max-height:300px}
+.market-chart[data-price-history]{aspect-ratio:auto;min-height:3rem}
+.dark-hero .header-page-links{display:none!important}
+@media(max-width:767px){
+  .desk-heading,.desk-controls,.account-strip{gap:.45rem .8rem}
+  .desk-brand{width:100%}
+  .desk-connection{width:100%}
+  .desk-price{padding:.6rem}
+}
+
+.account-details{position:relative;margin-left:auto}
+.account-details summary{padding:.3rem 0;color:#d2dfed;cursor:pointer}
+.account-popover{position:absolute;right:0;top:100%;z-index:5;min-width:min(360px,85vw);padding:1rem;display:grid;gap:.75rem;border-radius:10px;background:#22364a;box-shadow:0 8px 28px #10203040}
+@media(max-width:767px){
+  .workspace-status{grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem;margin-bottom:1rem}
+  .workspace-status>div,.workspace-status>a{padding:.7rem}
+  .workspace-status .session-status{grid-column:1/-1}
+  .workspace-label{margin-bottom:.2rem}
+  .workspace-detail{margin-top:.15rem}
+  .account-details{margin-left:0}
+  .account-popover{position:static;min-width:0;margin-top:.4rem}
+}
+
+.consensus-reason{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
+.model-diagnostics{border-top:1px solid var(--tt-line);padding-top:.75rem}
+.model-diagnostics summary{color:var(--tt-muted);font-size:.875rem;cursor:pointer}
+#pointsBox td,#pointsBox th{vertical-align:top}
+
+.workspace-status .session-status{grid-column:1/-1;padding:.75rem 1rem}
+.session-status .workspace-label{margin-bottom:.2rem}
+@media(max-width:767px){.workspace-status>a[href="#modelCard"]{grid-column:1/-1}}
+
+#marketSec { container-type: inline-size; }
+#marketSec .prep-detail-box { max-width: calc(100cqi - 2rem); }
+@container (max-width: 1000px) {
+  #marketSec .table-responsive > table, #prepBody, #prepBody > tr > td { display: block; width: 100%; }
+  #marketSec .table-responsive > table > thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  #prepBody > .prep-row {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem .8rem; padding: .75rem;
+  }
+  #prepBody > .prep-row > td {
+    border: 0; padding: .15rem 0; min-width: 0; text-align: start !important; overflow-wrap: anywhere;
+  }
+  #prepBody > .prep-row > td:first-child { grid-column: 1 / -1; }
+  #prepBody > .prep-row > [data-label]::before {
+    content: attr(data-label); display: block; font-size: .75rem; color: var(--tt-muted);
+  }
+  #prepBody > .prep-detail { display: block; }
+  #prepBody > .prep-detail > td { padding: .25rem; }
+  .prep-detail-box { display: flex; flex-direction: column; min-width: 0; }
+  .prep-cols-block { order: 1; max-width: 100%; }
+}
+
+.tune-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;padding:.35rem 0 1.1rem}
+.tune-heading h1{font-size:clamp(1.5rem,3vw,2rem);font-weight:750;margin-bottom:.35rem}
+.tune-heading p{margin:0;color:var(--bs-secondary-color);font-size:.875rem}
+.tune-steps{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;padding:.55rem 0 1rem}
+.tune-steps a{color:var(--bs-link-color);font-size:.875rem;text-underline-offset:3px}
+.tune-task .card-header,.tune-details .card-header{font-size:1rem;font-weight:650}
+.tune-details summary{cursor:pointer}
+.tune-details:not([open]) summary{border-bottom:0;border-radius:inherit}
+.tune-task,.tune-details{scroll-margin-top:1rem}
+@media(max-width:575px){
+  .tune-heading{flex-wrap:wrap;gap:.55rem}
+  .tune-steps{gap:.45rem 1rem}
+}

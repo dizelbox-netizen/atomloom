@@ -23,6 +23,13 @@ pending). Предел — max_rework (frontmatter, по умолчанию 3): 
 
 Флаг ASSISTANT_QUALITY_ENABLED (server/config.QUALITY_ENABLED): выключен —
 запись проверок и автоматика дают 403/не запускаются, чтение работает.
+
+Этап 03 (T515): прохождение автоматической проверки НЕ равно общей
+правильности результата. Пройденные script-проверки подтверждают только
+формальную/детерминированную корректность (L1-L2); правильность результата
+подтверждают L4 (независимое ревью, server/results.request_independent_review)
+и L5 (human-одобрение). Структурированные результаты и уровни —
+server/results.py (verification()).
 """
 from __future__ import annotations
 
@@ -105,6 +112,12 @@ def validate_check(spec, scripts_dir=None) -> list:
     ev = spec.get("evidence")
     if ev is not None and not isinstance(ev, list):
         errs.append("evidence — список")
+    reviewer = spec.get("reviewer")
+    if reviewer is not None:
+        if ctype != "agent":
+            errs.append("reviewer допустим только для type=agent")
+        elif not str(reviewer).strip():
+            errs.append("reviewer — непустая строка")
     return errs
 
 
@@ -138,6 +151,7 @@ def add_check(task_id: str, spec: dict, actor: str = "owner") -> dict:
     if not t:
         raise KeyError(task_id)
     cs = checks(t)
+    ctype = str(spec["type"]).strip().lower()
     cs.append({
         "id": "q-%d" % (len(cs) + 1),
         "type": str(spec["type"]).strip().lower(),
@@ -147,6 +161,8 @@ def add_check(task_id: str, spec: dict, actor: str = "owner") -> dict:
         "by": str(actor or "owner"),
         "evidence": [],
     })
+    if ctype == "agent" and str(spec.get("reviewer") or "").strip():
+        cs[-1]["reviewer"] = str(spec["reviewer"]).strip()
     fields = {"quality": cs}
     if spec.get("max_rework") is not None:
         fields["max_rework"] = int(spec["max_rework"])
@@ -177,6 +193,14 @@ def set_result(task_id: str, check_id: str, status: str, result: str = "",
     if (target.get("type") == "script" and not _internal):
         raise ValueError("результат script-проверки выставляет исполнение "
                          "скрипта, не вручную")
+    # Independent Reviewer (этап 03, T515): результат ревью записывает
+    # назначенный reviewer, не автор результата
+    if (target.get("type") == "agent" and not _internal
+            and str(target.get("reviewer") or "").strip()
+            and by != str(target["reviewer"]).strip()):
+        raise ValueError("результат независимого ревью записывает "
+                         "назначенный reviewer (%s), не %s"
+                         % (target["reviewer"], by))
     try:
         ev = _validate_evidence(evidence)
     except ValueError as e:
@@ -313,6 +337,20 @@ def run_script_check(task_id: str, check_id: str, sync: bool = False) -> bool:
                           % target.get("script"), by="quality",
                    _internal=True)
         return True
+    # Workspace Policy (этап 01, T513): скрипт проверки исполняется только
+    # из рабочего каталога ассистента — symlinks/чужие пути наружу запрещены
+    try:
+        # T513: только рабочий каталог ассистента; скрипты проверок живут
+        # в scripts/ навыка (config.SKILLS — в тестах monkeypatch на tmp_path)
+        rs = script.resolve()
+        if not (rs.is_relative_to(Path(config.ROOT).resolve())
+                or rs.is_relative_to(Path(config.SKILLS).resolve())):
+            set_result(task_id, check_id, "blocked",
+                       result="скрипт проверки вне рабочего каталога: %s"
+                              % script, by="quality", _internal=True)
+            return True
+    except OSError:
+        pass
 
     def _run():
         timeout_s = 300
@@ -414,7 +452,7 @@ def overview(task_id: str) -> dict:
     if not t:
         raise KeyError(task_id)
     cs = checks(t)
-    return {
+    out = {
         "task_id": task_id,
         "checks": cs,
         "rework_count": int(t.get("rework_count") or 0),
@@ -423,3 +461,11 @@ def overview(task_id: str) -> dict:
                                        for c in cs),
         "blocking": [c["id"] for c in cs if c.get("status") != "passed"],
     }
+    # этап 03 (T515): структурированный результат и уровни L1-L5
+    try:
+        from server import results as results_engine
+        if results_engine.read_result(task_id) is not None:
+            out["result_verification"] = results_engine.verification(task_id)
+    except (OSError, ValueError, KeyError):
+        pass
+    return out

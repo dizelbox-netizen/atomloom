@@ -9,6 +9,7 @@
 package trades
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,24 +18,35 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"tradertip/internal/durablefile"
 )
 
 // Trade — одна закрытая сделка (покупка→продажа позиции), реализованная
 // прибыль/убыток считается по средневзвешенной цене входа.
 type Trade struct {
-	ID         string  `json:"id"`
-	Ticker     string  `json:"ticker"`
-	Qty        int     `json:"qty"`
-	EntryPrice float64 `json:"entryPrice"` // средняя цена покупки позиции
-	ExitPrice  float64 `json:"exitPrice"`  // цена продажи (фактическое исполнение)
-	EntryTime  string  `json:"entryTime"`  // RFC3339
-	ExitTime   string  `json:"exitTime"`   // RFC3339
-	PnL        float64 `json:"pnl"`        // реализованный, с учётом комиссий
-	PnLPct     float64 `json:"pnlPct"`
-	Commission float64 `json:"commission"`
-	Reason     string  `json:"reason"` // стоп-лосс / тейк-профит / сигнал / выход…
-	Regime     string  `json:"regime,omitempty"`
+	CashFlow           *LifecycleCash    `json:"cashFlow,omitempty"`
+	PnLPctBasis        string            `json:"pnlPctBasis,omitempty"`
+	InitialRisk        *InitialRiskBasis `json:"initialRisk,omitempty"`
+	EntryDecision      *EntryDecision    `json:"entryDecision,omitempty"`
+	EntryDecisionIssue string            `json:"entryDecisionIssue,omitempty"`
+	PolicyID           string            `json:"policyId,omitempty"`
+	PolicyContextID    string            `json:"policyContextId,omitempty"`
+	CommissionSource   string            `json:"commissionSource,omitempty"` // broker or estimated_or_unknown
+	AccountingIssue    string            `json:"accountingIssue,omitempty"`  // amounts disputed, never erased
+	ID                 string            `json:"id"`
+	Ticker             string            `json:"ticker"`
+	Qty                int               `json:"qty"`
+	EntryPrice         float64           `json:"entryPrice"` // средняя всех исполнений входа, если cashFlow полон
+	ExitPrice          float64           `json:"exitPrice"`  // средняя всех исполнений выхода, если cashFlow полон
+	EntryTime          string            `json:"entryTime"`  // RFC3339
+	ExitTime           string            `json:"exitTime"`   // RFC3339
+	PnL                float64           `json:"pnl"`        // реализованный, с учётом комиссий
+	PnLPct             float64           `json:"pnlPct"`
+	Commission         float64           `json:"commission"`
+	Reason             string            `json:"reason"` // стоп-лосс / тейк-профит / сигнал / выход…
+	Regime             string            `json:"regime,omitempty"`
 	// Индикаторы на момент ВХОДА (покупки позиции): зафиксированы при открытии, чтобы
 	// самообучаемая модель видела те же признаки, что и при формировании рекомендации.
 	Score float64   `json:"score,omitempty"` // балл стратегии на входе, ≈[-1,1] (композит до версии 14-вектора)
@@ -64,7 +76,8 @@ type Trade struct {
 	EntryTurnover float64 `json:"entryTurnover,omitempty"` // медианный оборот ленты тикера, ₽/мин (q.TurnoverPM)
 	EntryBreadth  float64 `json:"entryBreadth,omitempty"`  // рыночная широта [0..1]: доля бумаг списка выше своего тренда
 	// ContextSource — происхождение снимка контекста: "snapshot" — зафиксирован
-	// движком в момент входа (setEntry); "raw-replay" — восстановлен постфактум
+	// как исходное решение до отправки (EntryDecision); старые метки snapshot
+	// сами по себе не подтверждают это происхождение. "raw-replay" — восстановлен постфактум
 	// по 1-минутным raw-барам (tunehist.Enrich); пусто — снимка нет, сделка
 	// исключается из обучения самонастройки (ограничение «не выдумывать данные»).
 	ContextSource string `json:"contextSource,omitempty"`
@@ -84,10 +97,10 @@ type Trade struct {
 	// открытия, ExitPrice — цена покрытия.
 	IsShort bool `json:"isShort,omitempty"`
 	// RMultiple — результат сделки в единицах начального риска R (концепция Van Tharp,
-	// «Trade Your Way to Financial Freedom»): R = 1 × (дистанция стопа входа в долях
-	// цены) × цена входа × объём. R = +1 — сработал ровно на стопе (убыток = R),
-	// R = +N — выиграно N×R. Ключ к оценке ожидания E(R) сделки и риск разорения:
-	// win-rate в отрыве от R бессмыслен. 0 — начальный риск не определён.
+	// «Trade Your Way to Financial Freedom»): чистый PnL / сумму номинального риска
+	// исходных входных исполнений (InitialRisk). R=-1 — убыток равен одному такому
+	// риску; R=+N — выиграно N рисков. 0 также обозначает неизвестный знаменатель;
+	// наличие и пригодность источника проверяются отдельно от самого числа.
 	RMultiple float64 `json:"rMultiple,omitempty"`
 	// ExitDistorted — выход по тикеру искажён ошибками брокера: защитный/выходной ордер
 	// отклонялся (30034 «недостаточно средств», 30079 «инструмент недоступен» и т.п.) и
@@ -99,8 +112,11 @@ type Trade struct {
 
 // Store — потокобезопасный доступ к сделкам на диске (каталог data/).
 type Store struct {
-	mu  sync.Mutex
-	dir string
+	mu            sync.Mutex
+	dir           string
+	sourceVersion atomic.Uint64 // generation << 1 | ready; execution reads without locks/I/O
+	version       uint64        // guarded by mu, never persisted or supplied by clients
+	sourceDigest  string        // complete last successfully read typed history
 }
 
 // NewStore открывает каталог сделок; при отсутствии создаёт его.
@@ -141,24 +157,37 @@ func (s *Store) Add(t Trade) error {
 	}
 	exit, err := time.Parse(time.RFC3339, t.ExitTime)
 	if err != nil {
-		exit = time.Now()
+		return fmt.Errorf("trades: invalid exit time: %w", err)
+	}
+	if t.ID == "" {
+		return fmt.Errorf("trades: stable trade ID required")
 	}
 	path := s.dailyJSON(exit)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.invalidateSnapshotLocked(); err != nil {
+		return err
+	}
 
 	var day []Trade
-	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+	if data, err := os.ReadFile(path); err == nil {
 		if jerr := json.Unmarshal(data, &day); jerr != nil {
 			return fmt.Errorf("trades: чтение %s: %w", path, jerr)
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("trades: чтение %s: %w", path, err)
 	}
 	// Дедупликация по ID защищает от повторной записи при ретраях или повторном
 	// импорте. Идентификатор генерируется движком из тикера и nanoseconds, поэтому
 	// коллизия между разными сделками практически исключена.
 	for _, old := range day {
 		if old.ID != "" && old.ID == t.ID {
+			oldJSON, oldErr := json.Marshal(old)
+			newJSON, newErr := json.Marshal(t)
+			if oldErr != nil || newErr != nil || !bytes.Equal(oldJSON, newJSON) {
+				return fmt.Errorf("trades: conflicting content for existing trade ID %s", t.ID)
+			}
 			return nil
 		}
 	}
@@ -178,11 +207,7 @@ func writeAtomic(path string, trades []Trade) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return durablefile.Write(path, data, 0600)
 }
 
 // All возвращает все сделки каталога, самые новые первыми.
@@ -199,7 +224,7 @@ func (s *Store) All() ([]Trade, error) {
 // Читаются только файлы сделок вида data/ГГГГ/ММ/ДД.json — остальные .json-файлы
 // в каталоге (например data/model.json с весами нейросети) не являются сделками
 // и пропускаются.
-func (s *Store) loadAllLocked() ([]Trade, error) {
+func (s *Store) loadAllUnversionedLocked() ([]Trade, error) {
 	var out []Trade
 	err := filepath.Walk(s.dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

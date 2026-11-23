@@ -186,15 +186,23 @@ func TestOptCfgRoundtrip(t *testing.T) {
 	cfg := defaultOptCfg()
 	cfg.MaxRuns = 555
 	cfg.Engine = "ga"
-	saveOptCfg(cfg)
-	got := loadOptCfg()
+	if err := saveOptCfg(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readOptCfg("data")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.MaxRuns != 555 || got.Engine != "ga" || got.Fit.NMin != 50 {
 		t.Fatalf("конфиг потерян: %+v", got)
 	}
 	if err := os.WriteFile(optCfgPath(), []byte(`{"mode":"legacy"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got = loadOptCfg()
+	got, err = readOptCfg("data")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Mode != "legacy" || got.MaxRuns != 900 { // частичный файл → дефолтные поля
 		t.Fatalf("частичный конфиг: %+v", got)
 	}
@@ -225,21 +233,24 @@ func TestOptFoldSlice(t *testing.T) {
 	for i := range ai {
 		ai[i] = float64(i)
 	}
-	bsp := []backtest.BasketStock{{Ticker: "SBER", Candles: optTestCandles(100, 1e6), AI: ai}}
+	bsp := []backtest.BasketStock{{Ticker: "SBER", Candles: optTestCandles(100, 1e6), AI: ai, IntervalMinutes: 5}}
 	// Окно: opt с 61-го дня (2026-03-03), val 5 дней с 2026-04-01.
-	f := wfFold{OptStart: "2026-03-02", OptEnd: "2026-04-04", ValStart: "2026-04-01", ValEnd: "2026-04-05"}
+	f := wfFold{OptStart: "2026-03-02", OptEnd: "2026-03-31", ValStart: "2026-04-01", ValEnd: "2026-04-05"}
 	slice := optFoldSlice(bsp, f, 240)
 	if len(slice) != 1 {
 		t.Fatalf("срез пуст: %+v", slice)
 	}
 	s := slice[0]
+	if s.IntervalMinutes != 5 {
+		t.Fatalf("source interval lost in optimization fold: %+v", s)
+	}
 	if s.WarmupBars != 60 { // бары до optStart (60 полных дней до 2026-03-02)
 		t.Fatalf("WarmupBars = %d, хочу 60", s.WarmupBars)
 	}
-	if len(s.Candles) != 95 { // прогрев 60 (до 2026-03-02) + 35 дней до 2026-04-05
+	if len(s.Candles) != 90 { // прогрев 60 + 30 дней разработки; validation не входит
 		t.Fatalf("длина среза %d, хочу 95", len(s.Candles))
 	}
-	if len(s.AI) != len(s.Candles) || s.AI[0] != 0 || s.AI[len(s.AI)-1] != 94 {
+	if len(s.AI) != len(s.Candles) || s.AI[0] != 0 || s.AI[len(s.AI)-1] != 89 {
 		t.Fatalf("ИИ не выровнен: длина %d", len(s.AI))
 	}
 }

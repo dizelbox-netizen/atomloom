@@ -1,11 +1,11 @@
 // Файл engine_stream.go — запись «потока решений»: после каждого decide()
-// движок складывает в internal/replay снимок котировок (все входы решения),
-// состояния позиций/капитала и итоговых действий. Назначение: детерминистический
-// реплей (валидатор совпадения живых и повторных решений) и перебор альтернативных
-// конфигураций на реальной истории — без пересчёта индикаторов и допущений симуляции.
+// движок складывает в internal/replay legacy-подмножество котировок,
+// состояния позиций/капитала и действий. Запись неполна и содержит часть
+// состояния после решения: пригодна для диагностики, не точного replay.
 package main
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -19,9 +19,8 @@ func (e *Engine) SetStreamRecorder(w *replay.Writer) {
 	e.mu.Unlock()
 }
 
-// cfgToF/cfgToB/cfgToS — снимок порогов конфигурации, которые читает decide()
-// (файл engine_decide.go): числовые, булевы и строковые поля EngineConfig.
-// Один и тот же набор используется при записи и при восстановлении в реплее.
+// cfgToF/cfgToB/cfgToS — неполное legacy-подмножество EngineConfig.
+// Не заменяет эффективную конфигурацию на границе вызова decide().
 func cfgToF(c EngineConfig) map[string]float64 {
 	return map[string]float64{
 		"MinEntryScore": c.MinEntryScore, "RVOLMin": c.RVOLMin, "MinTurnover": c.MinTurnover,
@@ -61,6 +60,7 @@ func cfgToS(c EngineConfig) map[string]string {
 			blocked = append(blocked, tk)
 		}
 	}
+	sort.Strings(blocked)
 	return map[string]string{
 		"H1Mode":         c.H1Mode,
 		"BlockedTickers": strings.Join(blocked, ","),
@@ -70,7 +70,7 @@ func cfgToS(c EngineConfig) map[string]string {
 // actionKind — метка итогового решения для снимка.
 func actionKind(a Action) string {
 	switch {
-	case a.IsBuy && a.Short:
+	case !a.IsBuy && a.Short:
 		return "SHORT"
 	case a.IsBuy && a.Cover:
 		return "COVER"
@@ -124,6 +124,7 @@ func (e *Engine) recordCycle(quotes []Quote, acts []Action, pos map[string]int,
 			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit,
 			ShortStop: q.ShortStop, ShortCover: q.ShortCover,
 			Regime: q.Regime, Volatility: q.Volatility, RVOL: q.RVOL,
+			RVOLIssue:  q.RVOLIssue,
 			TurnoverPM: q.TurnoverPM, DayTurnover: q.DayTurnover,
 			Vwap: q.Vwap, VwapPct: q.VwapPct, DropPct: q.DropPct, GrindDrop: q.GrindDrop,
 			Indicators: q.Indicators, Strats: q.Strats, StratsMap: q.StratsMap,

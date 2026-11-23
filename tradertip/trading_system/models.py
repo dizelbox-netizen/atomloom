@@ -30,6 +30,7 @@ except Exception:  # noqa: BLE001 — lightgbm опционален
     LGBM_OK = False
 
 from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.preprocessing import StandardScaler
 
 PathLike = Union[str, "Path"]
 
@@ -206,6 +207,9 @@ if TORCH_OK:
             self.p = params
             self.name = name
             self.best_state: Optional[dict] = None
+            self.input_center = 0.0
+            self.input_scale = 1.0
+            self.return_scale = 1.0
 
         @staticmethod
         def make_windows(X: np.ndarray, seq_len: int) -> np.ndarray:
@@ -232,12 +236,21 @@ if TORCH_OK:
                 self.p["input_dim"] = n_in
                 self.net = self.rebuild(self.p)
                 self.best_state = None
-            x_tr = torch.tensor(self.make_windows(X_train, seq), dtype=torch.float32)
-            y_tr = torch.tensor(y_train[seq - 1:], dtype=torch.float32)
+            # Raw technical features use different units, while returns are small
+            # fractions. Fit scales on training data and restore return units at inference.
+            scaler = StandardScaler().fit(X_train)
+            self.input_center = scaler.mean_
+            self.input_scale = scaler.scale_
+            self.return_scale = max(float(np.std(y_train)), 1e-6)
+            self.best_state = None
+            scaled_train = (X_train - self.input_center) / self.input_scale
+            x_tr = torch.tensor(self.make_windows(scaled_train, seq), dtype=torch.float32)
+            y_tr = torch.tensor(y_train[seq - 1:] / self.return_scale, dtype=torch.float32)
             x_va = y_va = None
             if X_val is not None and len(X_val) > seq:
-                x_va = torch.tensor(self.make_windows(X_val, seq), dtype=torch.float32)
-                y_va = torch.tensor(y_val[seq - 1:], dtype=torch.float32)
+                scaled_val = (X_val - self.input_center) / self.input_scale
+                x_va = torch.tensor(self.make_windows(scaled_val, seq), dtype=torch.float32)
+                y_va = torch.tensor(y_val[seq - 1:] / self.return_scale, dtype=torch.float32)
             opt = torch.optim.Adam(self.net.parameters(), lr=float(self.p["lr"]),
                                    weight_decay=float(self.p.get("weight_decay", 1e-5)))
             sched = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, patience=5, factor=0.5)
@@ -274,22 +287,28 @@ if TORCH_OK:
         def predict(self, X: np.ndarray) -> np.ndarray:
             seq = int(self.p["seq_len"])
             if len(X) < seq:
-                return np.zeros(len(X))
+                return np.full(len(X), np.nan)
             self.net.eval()
             with torch.no_grad():
-                x = torch.tensor(self.make_windows(X, seq), dtype=torch.float32)
-                out = self.net(x).squeeze(-1).numpy()
-            pad = np.full(seq - 1, out[0])
+                scaled = (X - self.input_center) / self.input_scale
+                x = torch.tensor(self.make_windows(scaled, seq), dtype=torch.float32)
+                out = self.net(x).squeeze(-1).numpy() * self.return_scale
+            pad = np.full(seq - 1, np.nan)
             return np.concatenate([pad, out])
 
         def save(self, path: PathLike) -> None:
-            torch.save({"state": self.net.state_dict(), "params": self.p}, path)
+            torch.save({"state": self.net.state_dict(), "params": self.p,
+                        "input_center": self.input_center, "input_scale": self.input_scale,
+                        "return_scale": self.return_scale}, path)
 
         def load(self, path: PathLike) -> "TorchEnsembleModel":
             d = torch.load(path, weights_only=False)
             self.p = d["params"]
             self.net = self.rebuild(self.p)
             self.net.load_state_dict(d["state"])
+            self.input_center = d.get("input_center", 0.0)
+            self.input_scale = d.get("input_scale", 1.0)
+            self.return_scale = d.get("return_scale", 1.0)
             return self
 
         def rebuild(self, p: dict) -> "tnn.Module":
@@ -300,11 +319,7 @@ if TORCH_OK:
         """TCN-обёртка (dilations [1,2,4,8,16] — экспоненциальный receptive field)."""
 
         def __init__(self, params: dict) -> None:
-            self.p = dict(params)
-            self.name = "tcn"
-            self.best_state = None
-            self.net = TCNNet(self.p["input_dim"], self.p["num_channels"], self.p["kernel_size"],
-                              self.p["dropout"], self.p.get("dilations", [1, 2, 4, 8, 16]))
+            super().__init__(self.rebuild(params), dict(params), "tcn")
 
         def rebuild(self, p: dict) -> "tnn.Module":
             return TCNNet(p["input_dim"], p["num_channels"], p["kernel_size"],
@@ -315,11 +330,7 @@ if TORCH_OK:
         """Attention-модель (d_model×n_heads×num_layers) — долгие зависимости."""
 
         def __init__(self, params: dict) -> None:
-            self.p = dict(params)
-            self.name = "attn"
-            self.best_state = None
-            self.net = AttentionNet(self.p["input_dim"], self.p["d_model"], self.p["n_heads"],
-                                    self.p["num_layers"], self.p["dropout"])
+            super().__init__(self.rebuild(params), dict(params), "attn")
 
         def rebuild(self, p: dict) -> "tnn.Module":
             return AttentionNet(p["input_dim"], p["d_model"], p["n_heads"], p["num_layers"], p["dropout"])
@@ -345,18 +356,18 @@ class PathQuantiles:
     не несла информации о ходе дня. Теперь по каждому горизонту (M15-баров
     от последнего бара: {2,6,12,24,36} — 30м, 1.5ч, 3ч, 6ч, 9ч) обучается
     СВОЯ медианная модель (objective=quantile, alpha=0.5) будущей доходности:
-    путь строится из реальных предсказаний по горизонтам, а медиана горизонта
-    сигнала дополнительно входит в мета-ансамбль подмоделью «path_q»
-    (другой лосс — добавляет разнообразие ансамблю).
+    путь строится из предсказаний по горизонтам. Это диагностический путь;
+    он не входит в торговый ансамбль без отдельной walk-forward проверки.
 
     Конус 10/90% — квантили OOS-остатков модели на валидационном хвосте
     (честная ширина полосы): три отдельных квантильных модели на короткой
     истории тикера (1-5k строк) давали шумные полосы и 3× время обучения.
     """
 
-    def __init__(self, horizons, params: Optional[dict] = None) -> None:
+    def __init__(self, horizons, params: Optional[dict] = None, index=None, step=None) -> None:
         self.horizons = tuple(sorted(set(int(h) for h in horizons)))
         self.p = dict(params or {})
+        self.index, self.step = index, step
         self.models: dict[int, Any] = {}
         self.band: dict[int, tuple] = {}
 
@@ -367,7 +378,8 @@ class PathQuantiles:
         if LGBM_OK:
             return lgb.LGBMRegressor(objective="quantile", alpha=0.5, n_estimators=n,
                                      learning_rate=lr, num_leaves=leaves,
-                                     min_child_samples=20, verbosity=-1)
+                                     min_child_samples=20, verbosity=-1,
+                                     n_jobs=self.p.get("n_jobs"))
         return HistGradientBoostingRegressor(loss="quantile", quantile=0.5, max_iter=n,
                                              learning_rate=lr, max_leaf_nodes=leaves,
                                              min_samples_leaf=20, early_stopping=False,
@@ -381,36 +393,55 @@ class PathQuantiles:
             y[:-h] = closes[h:] / closes[:-h] - 1.0
         return y
 
+    def targets(self, closes: np.ndarray, h: int) -> np.ndarray:
+        from validation import continuous_horizons
+
+        y = self.horizon_returns(closes, h)
+        if self.index is not None:
+            y[~continuous_horizons(self.index, h, self.step)] = np.nan
+        return y
+
+    @staticmethod
+    def non_overlapping_origins(X: np.ndarray, y: np.ndarray, h: int, start: int, end: int) -> np.ndarray:
+        last = start - h
+        origins = []
+        for i in range(start, max(start, min(end, len(y)) - h)):
+            if i >= last + h and np.isfinite(y[i]) and np.isfinite(X[i]).all():
+                origins.append(i)
+                last = i
+        return np.asarray(origins, dtype=int)
+
+    @staticmethod
+    def training_origins(X: np.ndarray, y: np.ndarray, horizon: int, cut: int, max_rows: int) -> np.ndarray:
+        if max_rows < 1:
+            raise ValueError("positive forecast training row limit required")
+        idx = np.arange(max(0, min(cut, len(y)) - horizon))
+        idx = idx[np.isfinite(X[idx]).all(axis=1) & np.isfinite(y[idx])]
+        stride = max(1, (len(idx) + max_rows - 1) // max_rows)
+        return idx[::stride]
+
     def fit(self, X: np.ndarray, closes: np.ndarray, cut: int) -> None:
         """Обучение медианы по горизонтам на train-части [:cut]. Строки с
         недостижимым будущим (NaN-цель) исключаются; при длинной истории —
         прореживание до max_rows."""
         max_rows = int(self.p.get("max_rows", 8000))
         for h in self.horizons:
-            y = self.horizon_returns(closes, h)
-            idx = np.arange(min(cut, max(0, len(y) - h)))
-            if len(idx) == 0:
-                logger.warning("путь: горизонт %d — нет валидных строк, пропущен", h)
+            y = self.targets(closes, h)
+            idx = self.training_origins(X, y, h, cut, max_rows)
+            if len(idx) < 2:
+                logger.warning("путь: горизонт %d — недостаточно обучающих строк (%d), пропущен", h, len(idx))
                 continue
-            if len(idx) > max_rows:
-                idx = idx[:: int(np.ceil(len(idx) / max_rows))]
             m = self._make()
             m.fit(X[idx], y[idx])
             self.models[h] = m
 
-    def calibrate_bands(self, X: np.ndarray, closes: np.ndarray, cut: int) -> None:
-        """Ширина конуса по квантилям OOS-остатков на хвосте [cut:] — честная
-        полоса 10/90%. Если хвост короткий (<50 строк) — остатки train-хвоста
-        (последние 30% train; занижение ширины лучше её отсутствия)."""
-        n = len(closes)
+    def calibrate_bands(self, X: np.ndarray, closes: np.ndarray, cut: int, end: int) -> None:
+        """Fit 10/90% residual bounds only within the calibration partition."""
         for h in self.horizons:
             if h not in self.models:
                 continue
-            y = self.horizon_returns(closes, h)
-            idx = np.arange(cut, max(cut, n - h))
-            if len(idx) < 50:
-                t0 = int(cut * 0.7)
-                idx = np.arange(t0, max(t0, min(cut, n - h)))
+            y = self.targets(closes, h)
+            idx = self.non_overlapping_origins(X, y, h, cut, end)
             if len(idx) < 10:
                 continue
             err = y[idx] - self.models[h].predict(X[idx])
@@ -420,25 +451,39 @@ class PathQuantiles:
             self.band[h] = (float(np.quantile(err, 0.10)), float(np.quantile(err, 0.90)))
 
     def validate(self, X: np.ndarray, closes: np.ndarray, cut: int) -> dict:
-        """OOS-метки медианы по горизонтам на хвосте [cut:] — честная оценка
-        пути: dir — доля верных знаков, skill = 1 − RMSE модели / RMSE флэт-базы
-        (прогноз константой 0 = «цена не изменится»)."""
+        """Screen intervals on a subsequent partition held out from fit and calibration."""
         out = {}
-        n = len(closes)
         for h in self.horizons:
+            y = self.targets(closes, h)
+            idx = self.non_overlapping_origins(X, y, h, cut, len(closes))
+            sessions = len(set(self.index[idx].tz_convert("Europe/Moscow").date)) if self.index is not None else 0
+            result = {"samples": int(len(idx)), "sessions": sessions, "status": "insufficient_evaluation"}
+            out[h] = result
             if h not in self.models:
+                result["status"] = "insufficient_training"
                 continue
-            y = self.horizon_returns(closes, h)
-            idx = np.arange(cut, max(cut, n - h))
-            if len(idx) < 30:
+            if h not in self.band:
+                result["status"] = "insufficient_calibration"
+                continue
+            if len(idx) < 20 or sessions < 4:
                 continue
             pred = self.models[h].predict(X[idx])
             act = y[idx]
             rmse_m = float(np.sqrt(np.mean((pred - act) ** 2)))
-            rmse_flat = float(np.sqrt(np.mean(act ** 2))) or 1e-12
-            out[h] = {"n": int(len(idx)),
-                      "dir": float(np.mean(np.sign(pred) == np.sign(act))),
-                      "skill": 1.0 - rmse_m / rmse_flat}
+            rmse_flat = float(np.sqrt(np.mean(act ** 2)))
+            if not np.isfinite(rmse_m) or not np.isfinite(rmse_flat) or rmse_flat <= 0:
+                result["status"] = "invalid_evaluation"
+                continue
+            e10, e90 = self.band[h]
+            coverage = float(np.mean((act >= pred + min(e10, 0.0)) & (act <= pred + max(e90, 0.0))))
+            skill = 1.0 - rmse_m / rmse_flat
+            result.update(model_rmse=rmse_m, flat_rmse=rmse_flat, skill=skill, coverage=coverage)
+            if skill < 0.02:
+                result["status"] = "no_baseline_improvement"
+            elif coverage < 0.65:
+                result["status"] = "insufficient_interval_coverage"
+            else:
+                result["status"] = "passed"
         return out
 
     def predict_median(self, X: np.ndarray, h: int) -> Optional[np.ndarray]:
@@ -451,9 +496,9 @@ class PathQuantiles:
         плюс/минус квантили OOS-остатков (конус неопределённости)."""
         out = {}
         for h in self.horizons:
-            if h not in self.models:
+            if h not in self.models or h not in self.band:
                 continue
             med = float(self.models[h].predict(x_last)[0])
-            e10, e90 = self.band.get(h, (med * 0.5, med * 1.5))
+            e10, e90 = self.band[h]
             out[h] = (med + min(e10, 0.0), med, med + max(e90, 0.0))
         return out

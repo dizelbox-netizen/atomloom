@@ -7,14 +7,16 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"tradertip/internal/broker"
+	"tradertip/internal/strictjson"
 )
 
 // Файл web_trade.go — торговые POST-обработчики дашборда: пополнение депозита,
 // покупка/продажа/быстрая продажа и ручные заявки из интерфейса.
 
 // apiPostHandler — общий обработчик мутирующих POST-эндпоинтов: разбирает тело,
-// вызывает fn, при ошибке отвечает 400, при успехе — принудительно обновляет снимок.
+// вызывает fn, при ошибке отвечает 400, при успехе подтверждает известный результат.
 // Контекст запроса передаётся в fn, чтобы выполняемая заявка отменялась вместе с запросом.
 func (d *dashboard) apiPostHandler(fn func(ctx context.Context, body []byte) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -22,8 +24,8 @@ func (d *dashboard) apiPostHandler(fn func(ctx context.Context, body []byte) err
 			http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if err != nil || len(body) > 1<<20 {
 			http.Error(w, "ошибка чтения тела", http.StatusBadRequest)
 			return
 		}
@@ -31,7 +33,9 @@ func (d *dashboard) apiPostHandler(fn func(ctx context.Context, body []byte) err
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		d.refreshOnce(d.ctx)
+		// The mutation is already acknowledged. A market-wide refresh must not
+		// delay that acknowledgement or outlive the request. Normal refresh/SSE
+		// and the next account GET publish current broker observations.
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}
@@ -53,64 +57,144 @@ func (d *dashboard) handleDeposit(ctx context.Context, body []byte) error {
 		}
 		return fmt.Errorf("при реальной торговле баланс берётся из API счёта — менять его нельзя")
 	}
-	var in struct {
-		Amount float64 `json:"amount"`
-	}
-	if err := json.Unmarshal(body, &in); err != nil {
-		return fmt.Errorf("неверный JSON: %w", err)
-	}
-	return d.pf.SetDeposit(in.Amount)
+	return fmt.Errorf("брокер не подключён: локальное пополнение удалено")
 }
 
 func (d *dashboard) handleBuy(ctx context.Context, body []byte) error {
 	var in struct {
-		Ticker string  `json:"ticker"`
-		Qty    int     `json:"qty"`
-		Price  float64 `json:"price"`
+		PositionRef string  `json:"positionRef"`
+		Ticker      string  `json:"ticker"`
+		Qty         int     `json:"qty"`
+		Price       float64 `json:"price"`
 	}
-	if err := json.Unmarshal(body, &in); err != nil {
+	if err := decodePositionBody(body, &in); err != nil {
 		return fmt.Errorf("неверный JSON: %w", err)
 	}
 	if d.liveBroker() {
-		qty := roundToLot(d.br.Lot(in.Ticker), in.Qty)
-		if qty <= 0 {
-			return fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", in.Ticker, in.Qty, d.br.Lot(in.Ticker))
+		qty := in.Qty
+		if lot := d.br.Lot(in.Ticker); lot <= 0 || qty <= 0 || qty%lot != 0 {
+			return fmt.Errorf("%s: количество должно быть положительным и кратным лоту (%d шт)", in.Ticker, lot)
 		}
 		if in.Price <= 0 {
 			return fmt.Errorf("укажите цену лимитной заявки (в поле «Цена»)")
 		}
-		if err := d.placeManual(ctx, true, in.Ticker, qty, in.Price, "ручная покупка из веб-интерфейса"); err != nil {
+		if err := d.placeManual(ctx, true, in.Ticker, qty, in.Price, "ручная покупка из веб-интерфейса", in.PositionRef); err != nil {
 			return friendlyOrderErr(in.Ticker, err)
 		}
 		return nil
 	}
-	return d.pf.Buy(in.Ticker, in.Qty, in.Price)
+	return fmt.Errorf("брокер не подключён: локальное исполнение удалено")
 }
 
 func (d *dashboard) handleSell(ctx context.Context, body []byte) error {
 	var in struct {
-		Ticker string `json:"ticker"`
-		Qty    int    `json:"qty"`
+		Ticker      string `json:"ticker"`
+		Qty         int    `json:"qty"`
+		PositionRef string `json:"positionRef"`
 	}
-	if err := json.Unmarshal(body, &in); err != nil {
+	if err := decodePositionBody(body, &in); err != nil {
 		return fmt.Errorf("неверный JSON: %w", err)
 	}
-	return d.sellPosition(ctx, in.Ticker, in.Qty, "ручная продажа из веб-интерфейса")
+	return d.reduceObservedPosition(ctx, in.Ticker, in.Qty, "long", in.PositionRef)
 }
 
-func (d *dashboard) sellPosition(ctx context.Context, ticker string, qty int, reason string) error {
-	if d.liveBroker() {
-		qty := roundToLot(d.br.Lot(ticker), qty)
-		if qty <= 0 {
-			return fmt.Errorf("%s: %d шт меньше одного лота (%d шт)", ticker, qty, d.br.Lot(ticker))
+// Explicit side makes a stale portfolio row fail closed instead of becoming a
+// trade in the other direction. Legacy sell endpoints keep their sell semantics.
+func (d *dashboard) handleReducePosition(ctx context.Context, body []byte) error {
+	var in struct {
+		Ticker      string          `json:"ticker"`
+		Qty         int             `json:"qty"`
+		Side        string          `json:"side"`
+		PositionRef string          `json:"positionRef"`
+		LimitPrice  json.RawMessage `json:"limitPrice"`
+	}
+	if err := decodePositionBody(body, &in); err != nil {
+		return fmt.Errorf("неверный JSON: %w", err)
+	}
+	if len(in.LimitPrice) != 0 {
+		var limit float64
+		if err := json.Unmarshal(in.LimitPrice, &limit); err != nil {
+			return fmt.Errorf("некорректная лимитная цена")
 		}
-		if err := d.placeManual(ctx, false, ticker, qty, 0, reason); err != nil {
-			return friendlyOrderErr(ticker, err)
+		if !d.liveBroker() || d.eng == nil {
+			return fmt.Errorf("торговый движок или брокер недоступен: заявка не отправлена")
+		}
+		if in.PositionRef == "" {
+			return positionReferenceError()
+		}
+		if err := d.eng.ReduceObservedLimitPosition(ctx, in.Ticker, in.Qty, in.Side, in.PositionRef, limit); err != nil {
+			return friendlyOrderErr(in.Ticker, err)
 		}
 		return nil
 	}
-	// Для бумажного портфеля ценой открытия (в т.ч. шорта) берём текущую по рынку.
-	return d.pf.Sell(ticker, qty, d.quotePrice(ticker))
+	return d.reduceObservedPosition(ctx, in.Ticker, in.Qty, in.Side, in.PositionRef)
+}
+
+func decodePositionBody(body []byte, out any) error {
+	if len(body) > 4096 || strictjson.Check(body) != nil {
+		return fmt.Errorf("неверный или неоднозначный JSON поручения")
+	}
+	d := json.NewDecoder(strings.NewReader(string(body)))
+	d.DisallowUnknownFields()
+	return d.Decode(out)
+}
+
+func (d *dashboard) handleReconcileQuantity(ctx context.Context, body []byte) error {
+	var in struct {
+		Ticker  string `json:"ticker"`
+		Account string `json:"account"`
+	}
+	if err := decodePositionBody(body, &in); err != nil {
+		return err
+	}
+	if d.eng == nil {
+		return fmt.Errorf("движок недоступен")
+	}
+	return d.eng.ReconcileJournalQuantity(ctx, in.Ticker, in.Account)
+}
+
+func (d *dashboard) handleVerifyImportedQuantity(ctx context.Context, body []byte) error {
+	var in struct {
+		Ticker  string `json:"ticker"`
+		Account string `json:"account"`
+	}
+	if err := decodePositionBody(body, &in); err != nil {
+		return err
+	}
+	if d.eng == nil {
+		return fmt.Errorf("движок недоступен")
+	}
+	return d.eng.VerifyImportedJournalQuantity(ctx, in.Ticker, in.Account)
+}
+
+func (d *dashboard) handleReconcileAdaptiveAttribution(ctx context.Context, body []byte) error {
+	var in struct {
+		Account string `json:"account"`
+		TradeID string `json:"tradeId"`
+	}
+	if err := decodePositionBody(body, &in); err != nil {
+		return err
+	}
+	if d.eng == nil {
+		return fmt.Errorf("движок недоступен")
+	}
+	return d.eng.ReconcileAdaptiveAttribution(ctx, in.Account, in.TradeID)
+}
+
+func (d *dashboard) reduceObservedPosition(ctx context.Context, ticker string, qty int, side, reference string) error {
+	if !d.liveBroker() {
+		return fmt.Errorf("брокер не подключён: локальное исполнение удалено")
+	}
+	if d.eng == nil {
+		return fmt.Errorf("торговый движок недоступен: заявка не отправлена")
+	}
+	if reference == "" {
+		return positionReferenceError()
+	}
+	if err := d.eng.ReduceObservedPosition(ctx, ticker, qty, side, reference); err != nil {
+		return friendlyOrderErr(ticker, err)
+	}
+	return nil
 }
 
 func (d *dashboard) quotePrice(ticker string) float64 {
@@ -118,6 +202,9 @@ func (d *dashboard) quotePrice(ticker string) float64 {
 	defer d.mu.RUnlock()
 	for _, q := range d.quotes {
 		if q.Ticker == ticker {
+			if sourceQuotePriceIssue(q, time.Now(), d.liveBroker()) != "" {
+				return 0
+			}
 			return q.Price
 		}
 	}
@@ -126,30 +213,14 @@ func (d *dashboard) quotePrice(ticker string) float64 {
 
 func (d *dashboard) handleQuickSell(ctx context.Context, body []byte) error {
 	var in struct {
-		Ticker string `json:"ticker"`
-		Qty    int    `json:"qty"`
+		Ticker      string `json:"ticker"`
+		Qty         int    `json:"qty"`
+		PositionRef string `json:"positionRef"`
 	}
-	if err := json.Unmarshal(body, &in); err != nil {
+	if err := decodePositionBody(body, &in); err != nil {
 		return fmt.Errorf("неверный JSON: %w", err)
 	}
-	// Снимаем текущие заявки по акции. Частичный/неудачный отзыв не блокирует продажу —
-	// просто логируем; висящие заявки движок снимет в следующем цикле (expireWorking).
-	if d.eng != nil {
-		n, err := d.eng.CancelTicker(in.Ticker)
-		if err != nil {
-			fmt.Printf("[web] быстрая продажа: снято заявок по %s: %d (остальные с ошибкой): %v\n", in.Ticker, n, err)
-		} else {
-			debugf("быстрая продажа: снято заявок по %s: %d", in.Ticker, n)
-		}
-	}
-	return d.sellPosition(ctx, in.Ticker, in.Qty, "быстрая продажа из веб-интерфейса")
-}
-
-func roundToLot(lot, qty int) int {
-	if lot <= 0 {
-		return qty
-	}
-	return (qty / lot) * lot
+	return d.reduceObservedPosition(ctx, in.Ticker, in.Qty, "long", in.PositionRef)
 }
 
 func friendlyOrderErr(ticker string, err error) error {
@@ -171,28 +242,14 @@ func friendlyOrderErr(ticker string, err error) error {
 	return err
 }
 
-func (d *dashboard) placeManual(ctx context.Context, isBuy bool, ticker string, qty int, price float64, reason string) error {
+func (d *dashboard) placeManual(ctx context.Context, isBuy bool, ticker string, qty int, price float64, reason string, references ...string) error {
 	debugf("ручная заявка: %s %d шт по %.2f (%s)", ticker, qty, price, reason)
 	if d.eng != nil {
-		return d.eng.ManualOrder(ctx, isBuy, ticker, qty, price, reason)
-	}
-	var o *broker.Order
-	var err error
-	if isBuy {
-		o, err = d.br.Buy(ticker, qty, price)
-	} else {
-		o, err = d.br.Sell(ticker, qty, price)
-	}
-	if err != nil {
-		return err
-	}
-	if d.jn != nil {
-		st := broker.StatusWorking
-		if o != nil && o.Status != "" {
-			st = o.Status
+		ref := ""
+		if len(references) == 1 {
+			ref = references[0]
 		}
-		d.jn.Add(broker.Entry{Ticker: ticker, IsBuy: isBuy, Shares: qty, Price: price,
-			FillPrice: price, Status: st, Message: reason})
+		return d.eng.ManualObservedOrder(ctx, isBuy, ticker, qty, price, reason, ref)
 	}
-	return nil
+	return fmt.Errorf("торговый движок недоступен: заявка не отправлена")
 }

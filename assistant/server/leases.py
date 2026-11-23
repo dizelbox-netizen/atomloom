@@ -21,10 +21,11 @@ import os
 import subprocess
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from server import config, store
+from server import config, note_kind, procs, store
 
 
 class LeaseHeld(Exception):
@@ -66,12 +67,31 @@ def _read_owner(task_id: str) -> dict | None:
 
 
 def _write_owner(task_id: str, owner: dict) -> None:
-    p = _dir(task_id) / "owner.json"
-    p.write_text(json.dumps(owner, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Через atomic_write_text (T506, P1-аудит родителя T498): owner.json —
+    # горячий файл аренды (claim/heartbeat/release на каждом шаге).
+    # Атомарная замена + fsync переживают отключение питания и не оставляют
+    # обрывок, который _read_owner прочитала бы как битый JSON (аренда
+    # «протухла» без реального истечения).
+    store.atomic_write_text(_dir(task_id) / "owner.json",
+                            json.dumps(owner, ensure_ascii=False, indent=2))
 
 
 def _ttl(lease_s: int | None) -> int:
     return int(lease_s) if lease_s and int(lease_s) > 0 else config.LEASE_TTL_S
+
+
+def _managed_processes_gone(owner: dict) -> bool:
+    """Ранний возврат только для локального цикла с известными PID."""
+    loop = owner.get("loop_pid") or 0
+    worker = owner.get("worker_pid") or 0
+    if not loop or not worker or owner.get("host") != _local_host():
+        return False
+    try:
+        if (_now() - store.parse_dt(owner["started"])).total_seconds() < 15:
+            return False
+    except (KeyError, ValueError, TypeError):
+        return False
+    return not procs.pid_alive(loop) and not procs.pid_alive(worker)
 
 
 def stale(task_id: str) -> bool:
@@ -101,7 +121,7 @@ def stale(task_id: str) -> bool:
     # лог (_recent_activity в sweep()) и продлит аренду работающему агенту.
     # pid=0 (file-fallback) — явная пометка «живость определяет lease_until»,
     # pid-проверка для него и раньше никогда не выполнялась.
-    return False
+    return _managed_processes_gone(owner)
 
 
 def _local_host() -> str:
@@ -109,21 +129,44 @@ def _local_host() -> str:
 
 
 def claim(task_id: str, agent: str, *, lease_s: int | None = None,
-          pid: int | None = None) -> dict:
+          pid: int | None = None, caps: set[str] | None = None,
+          managed_loop: bool = False) -> dict:
     """Атомарно захватывает задачу. Бросает LeaseHeld, если занята живым
     владельцем; TooManyAttempts, если попыток решения уже слишком много."""
     agent = (agent or "").strip()
     if not agent:
         raise ValueError("agent required")
     with _LOCK:
+        task, lease = _claim_lease(task_id, agent, lease_s, pid, caps, managed_loop)
+        _prepare_claimed_workspace(task_id, task)
+        return lease
+
+
+def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
+                 caps: set[str] | None, managed_loop: bool) -> tuple[dict, dict]:
+    """Проверяем назначение и сохраняем аренду до следующей правки карточки."""
+    with store._WRITE_LOCK:
         task = store.read_task(task_id)
         if not task:
             raise KeyError(task_id)
+        # После peek владелец мог сменить runner или вернуть задачу на ревью.
+        if caps is not None:
+            if task.get("status") not in ("open", "in_progress"):
+                raise LeaseHeld(f"{task_id}: захват закрыт, статус {task.get('status')}")
+            if not eligible(task, agent, caps):
+                raise LeaseHeld(f"{task_id}: назначение или возможности исполнителя изменились")
+        # Прежний статус фиксируется ПОД локом ДО перезаписи: обработчик
+        # claim читает задачу уже после update_task(in_progress) и в историю
+        # попадал всегда «from: in_progress», даже когда задача была open
+        # (T639: reopen через PATCH выглядел как «in_progress → in_progress»).
+        from_status = task.get("status")
+        if _dir(task_id).exists() and not stale(task_id):
+            raise LeaseHeld(f"{task_id} занята живым владельцем")
         # Захват только нерешённых задач: циклы кэшируют id из очереди и могли
         # claim-нуть задачу, уже решённую другим агентом (22.10: opencode
         # перевёл готовые T034/T023 обратно в in_progress). Вернуть решённую
         # в работу можно только через resume (status=open).
-        if task.get("status") in ("done", "blocked", "dropped", "archived"):
+        if task.get("status") in ("done", "blocked", "waits_owner", "dropped", "archived"):
             raise LeaseHeld(
                 f"{task_id} уже {task.get('status')} — захват закрыт; "
                 f"вернуть в работу можно уточнением с resume=true")
@@ -177,8 +220,22 @@ def claim(task_id: str, agent: str, *, lease_s: int | None = None,
             except FileExistsError:
                 raise LeaseHeld(f"{task_id} только что захватил другой агент")
         now = _now()
+        # Fencing (этап 02, T514): у каждой попытки решения свой Run ID и
+        # монотонный номер поколения (generation). Старый процесс, потерявший
+        # аренду, при heartbeat/release называет свой run_id — сервер видит,
+        # что аренда уже у новой попытки, и отклоняет операцию (409). Совпадения
+        # имени агента (claude#1) недостаточно: два процесса одного имени
+        # неотличимы без устойчивого идентификатора попытки.
+        run_id = uuid.uuid4().hex[:12]
+        try:
+            gen = int(task.get("lease_gen") or 0) + 1
+        except (TypeError, ValueError):
+            gen = 1
         owner = {
             "agent": agent,
+            "owner_updates_version": note_kind.updates_version(note_kind.owner_updates(task)),
+            "run_id": run_id,
+            "gen": gen,
             # pid только если его ПЕРЕДАЛ агент (файловый fallback пишет свой).
             # Сервер свой pid подставлять НЕЛЬЗЯ (было os.getpid()): рестарт
             # сервера делал все такие аренды «протухшими» (мёртвый pid) — sweep
@@ -190,7 +247,8 @@ def claim(task_id: str, agent: str, *, lease_s: int | None = None,
             "started": store.fmt_dt(now),
             "lease_until": store.fmt_dt(now + timedelta(seconds=ttl)),
         }
-        _write_owner(task_id, owner)
+        if managed_loop and owner["pid"] > 0:
+            owner["loop_pid"] = owner["pid"]
         # защита от «быстрых перехватов»: если задачу только что (<=120 c)
         # отпустили со status=open, это передача между сессиями, а не краш —
         # attempts не растёт (иначе 5 мгновенных claims блокировали задачу)
@@ -202,21 +260,84 @@ def claim(task_id: str, agent: str, *, lease_s: int | None = None,
         except (ValueError, TypeError):
             pass
         try:
+            _write_owner(task_id, owner)
             store.update_task(task_id, status="in_progress", assignee=agent,
                               lease_until=owner["lease_until"],
                               released_open_at="",
                               next_claim_after=None,
+                              lease_gen=gen, run_id=run_id,
                               attempts=attempts + 1)
         except Exception:
             # не смогли обновить файл задачи — отпускаем аренду, чтобы не висела
             import shutil
             shutil.rmtree(d, ignore_errors=True)
             raise
-        return dict(owner, task_id=task_id)
+        return task, dict(owner, task_id=task_id, from_status=from_status)
+
+
+def _prepare_claimed_workspace(task_id: str, task: dict) -> None:
+    # assistant-006 (T516 -> производственный контур): после захвата
+    # регистрируем заявленные задачей пути (пересечения не выдаются
+    # очередью — workflow.is_runnable) и создаём worktree, когда задача
+    # запросила изоляцию (workspace: worktree). Изоляция — лучшее
+    # усилие: ошибка workspace не ломает взятие задачи.
+    try:
+        from server import workspace as _ws
+        paths = task.get("workspace_paths") or []
+        if paths:
+            reg = _ws.register_paths(task_id, list(paths))
+            if reg.get("conflicts"):
+                store.append_log(
+                    task_id, "⚠ workspace: пути заняты живыми задачами: "
+                    + str(reg["conflicts"])[:200])
+        if str(task.get("workspace") or "").strip().lower() == "worktree":
+            wdir = _ws.prepare_worktree(
+                task_id, repo=task.get("workspace_repo") or None)
+            if wdir:
+                store.update_task(task_id, workspace_dir=str(wdir))
+                store.append_log(task_id, "🧩 workspace: изоляция "
+                                          "worktree — " + str(wdir))
+    except Exception:
+        pass
+
+
+def same_agent(owner_agent: str, agent: str) -> bool:
+    """Совпадение агента с допуском базового имени: «opencode» считает
+    своей аренду «opencode#1». Суффикс слота добавляет agent-loop.sh,
+    а ручные вызовы агента (по документации: agent=opencode) его не знают —
+    каждый такой heartbeat/release отбивался 409 и порождал ложные
+    «зомби»-алерты владельцу (07.11, T592). Fencing по run_id сохраняется:
+    устаревшая попытка по-прежнему отсекается независимо от имени."""
+    a, o = (agent or "").strip(), (owner_agent or "").strip()
+    return bool(a) and (a == o or o.startswith(a + "#"))
+
+
+def _check_fencing(owner: dict, run_id: str | None, task_id: str) -> None:
+    """Fencing по run_id (T514, assistant-006): переходы аренды (heartbeat,
+    release, контрольные точки) обязаны предъявлять идентификатор попытки.
+    Устаревший run_id И ПРОПУЩЕННЫЙ обязательный идентификатор отклоняются —
+    иначе старый worker с тем же именем БЕЗ run_id мог продлить или завершить
+    более новую попытку (аудит 12.11: omitted_run_id_can_renew/
+    release_new_attempt = true). owner.json без run_id (файловый fallback,
+    mkdir при лежащем сервере) сохраняет прежнее поведение: у такой аренды
+    идентификатора нет по определению, проверять нечего (отказ T512/№3 —
+    fallback не удалять)."""
+    expected = str(owner.get("run_id") or "")
+    if not expected:
+        return
+    if not run_id:
+        raise LeaseHeld(
+            f"{task_id}: требуется run_id попытки (из ответа claim или "
+            f"leases.info) — переходы без идентификатора отклоняются")
+    if run_id != expected:
+        raise LeaseHeld(
+            f"{task_id}: попытка {run_id} устарела — аренда у "
+            f"новой попытки {expected}")
 
 
 def heartbeat(task_id: str, agent: str, *, lease_s: int | None = None,
-              pid: int | None = None) -> dict:
+              pid: int | None = None, run_id: str | None = None,
+              worker_pid: int | None = None) -> dict:
     """Продлевает аренду. Если аренды нет — считает, что агент её потерял
     (sweep вернул задачу в очередь): требует повторного claim.
     pid: если передан живой pid (решатель пережил смерть цикла-спавнера —
@@ -227,8 +348,13 @@ def heartbeat(task_id: str, agent: str, *, lease_s: int | None = None,
         owner = _read_owner(task_id)
         if not _dir(task_id).exists() or not owner:
             raise LeaseHeld(f"{task_id}: аренды нет — сделайте claim заново")
-        if (owner.get("agent") or "") != agent:
+        if not same_agent(owner.get("agent"), agent):
             raise LeaseHeld(f"{task_id}: аренда у {owner.get('agent')}")
+        # Fencing: попытка без актуального run_id — устаревшая (её аренда
+        # истекла и задачу взяли заново). Результаты/heartbeat старой попытки
+        # не принимаются, иначе зомби-процесс вечно продлевал бы чужую аренду.
+        # Пропущенный идентификатор тоже отклоняется (assistant-006).
+        _check_fencing(owner, run_id, task_id)
         ttl = _ttl(lease_s)
         now = _now()
         owner["lease_until"] = store.fmt_dt(now + timedelta(seconds=ttl))
@@ -238,22 +364,38 @@ def heartbeat(task_id: str, agent: str, *, lease_s: int | None = None,
             new_pid = 0
         if new_pid > 0 and new_pid != int(owner.get("pid") or 0):
             owner["pid"] = new_pid  # живой pid решателя важнее исторического
+        if owner.get("loop_pid") and type(worker_pid) is int and worker_pid > 0:
+            owner["worker_pid"] = worker_pid
         _write_owner(task_id, owner)
         store.update_task(task_id, lease_until=owner["lease_until"])
         return dict(owner, task_id=task_id)
 
 
-def release(task_id: str, agent: str) -> bool:
-    """Снимает свою аренду. Чужую не трогает (False)."""
+def release(task_id: str, agent: str, *, run_id: str | None = None) -> bool:
+    """Снимает свою аренду. Чужую не трогает (False). С run_id: попытка,
+    потерявшая аренду (задачу взяли заново), чужую аренду не сносит (False)."""
     with _LOCK:
         d = _dir(task_id)
         if not d.exists():
             return False
         owner = _read_owner(task_id)
-        if owner and (owner.get("agent") or "") != agent:
+        if owner and not same_agent(owner.get("agent"), agent):
             return False
+        if owner:
+            try:
+                _check_fencing(owner, run_id, task_id)
+            except LeaseHeld:
+                return False  # устаревшая попытка или пропущен run_id:
+                # аренда принадлежит новой, чужую не сносим
         import shutil
         shutil.rmtree(d, ignore_errors=True)
+        # assistant-006: заявленные задачей пути (workspace-реестр)
+        # освобождаются вместе с арендой — этапы-конкуренты снова runnable
+        try:
+            from server import workspace as _ws
+            _ws.release_paths(task_id)
+        except Exception:
+            pass
         t = store.read_task(task_id)
         if t and t.get("assignee") == agent:
             store.update_task(task_id, assignee="", lease_until="")
@@ -301,9 +443,13 @@ def sweep() -> list[str]:
             # продлеваем аренду вместо возврата в очередь. Иначе задача,
             # взятая в работу, отбиралась бы при каждом протухшем heartbeat
             # (следcsv: тот же агент гоняет её по кругу с бэкоффом).
-            if _recent_activity(task_id):
+            processes_gone = _managed_processes_gone(owner)
+            if not processes_gone and _recent_activity(task_id):
                 try:
-                    heartbeat(task_id, agent)
+                    # продлеваем С run_id владельца (assistant-006): без него
+                    # fencing сам бы отклонил продление живой работе
+                    heartbeat(task_id, agent,
+                              run_id=str(owner.get("run_id") or ""))
                     continue
                 except LeaseHeld:
                     pass  # не удалось продлить — снимаем как обычно
@@ -316,6 +462,8 @@ def sweep() -> list[str]:
             task = store.read_task(task_id)
             if not task or task.get("status") != "in_progress":
                 continue  # владелец успел завершить — статус не трогаем
+            if processes_gone:
+                store.append_log(task_id, "Цикл и исполнитель завершились. Аренда снята досрочно.")
             attempts = int(task.get("attempts") or 0)
             if attempts >= config.LEASE_MAX_ATTEMPTS:
                 store.update_task(task_id, status="blocked", assignee="",
@@ -357,21 +505,120 @@ def _needs_tokens(needs) -> set[str]:
     return set()
 
 
+def probe_stall_s(agent: str, now: float | None = None) -> float:
+    """Длительность ТЕКУЩЕГО probe-простоя агента, сек (0 — не в простое).
+
+    Признаки берём из артефактов цикла agent-loop.sh:
+    - `agent-loop-<agent>*.probe-until` в будущем — цикл сейчас в бэкоффе
+      после проваленного probe-пинга (журнал причин — T1059);
+    - `agent-loop-probe-fails.log` — восстанавливаем по нему, сколько длится
+      непрерывная полоса сбоев (записи идут каждый ретрай; разрыв больше
+      окна считается концом полосы);
+    - свежий `*.ok-until` — probe недавно проходил, значит полоса сбоев
+      уже прервана успехом (простоя нет).
+
+    Решение владельца (17.11, T1058): простой дольше PROBE_STALL_TAKEOVER_S
+    разрешает другим агентам снимать runner-задачи стоящего агента.
+    Квотный бэкофф (исчерпана квота CLI, ретрай раз в 6 ч, в алерте дата
+    сброса) takeover НЕ включает: это не транзиентный сбой шлюза, у простоя
+    есть известная дата конца, и судьбу задач решает владелец (ревью F001).
+    """
+    now = time.time() if now is None else now
+    # активный бэкофф: хотя бы один слот цикла ждёт перепроверки.
+    # Квотный бэкофф отличаем по высоте окна: обычный ретрай <= 600 с
+    # (+ пинг до 150 с), квотный — 21600 с; порог 1800 с разделяет их
+    # с запасом (ревью F001).
+    in_backoff = False
+    quota_only = True
+    for f in config.RUNTIME.glob(f"agent-loop-{agent}*.probe-until"):
+        try:
+            pu = float(f.read_text().strip() or 0)
+        except (OSError, ValueError):
+            continue
+        if pu <= now:
+            continue
+        in_backoff = True
+        if pu - now <= _PROBE_QUOTA_MIN_S:
+            quota_only = False
+    if not in_backoff:
+        return 0.0
+    if quota_only:
+        return 0.0
+
+    entries: list[float] = []  # эпохи сбоев этого агента (любой слот), по возрастанию
+    fails = config.RUNTIME / "agent-loop-probe-fails.log"
+    try:
+        for line in fails.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split(" ", 2)
+            if len(parts) < 2:
+                continue
+            agent_id, ts = parts[1], parts[0]
+            if agent_id != agent and not agent_id.startswith(agent + "#"):
+                continue
+            try:
+                entries.append(datetime.fromisoformat(ts).timestamp())
+            except ValueError:
+                continue
+    except OSError:
+        return 0.0
+    if not entries:
+        return 0.0
+    entries.sort()
+    last = entries[-1]
+    # полоса сбоев оборвана: ретраи не идут дольше окна (цикл ожил или умер)
+    if now - last > _PROBE_STALL_GAP_S:
+        return 0.0
+    # непрерывная полоса: идём с конца, пока разрыв между ретраями мал
+    streak_start = last
+    for prev in reversed(entries[:-1]):
+        if last - prev > _PROBE_STALL_GAP_S:
+            break
+        streak_start = prev
+    # полоса оборвана успехом: probe проходил позже начала полосы
+    for f in config.RUNTIME.glob(f"agent-loop-{agent}*.ok-until"):
+        try:
+            if f.stat().st_mtime >= streak_start:
+                return 0.0
+        except OSError:
+            continue
+    return max(0.0, now - streak_start)
+
+
+# Разрыв между ретраями probe внутри одной полосы сбоев: максимальный бэкофф
+# цикла 600 с (+ пинг до 150 с), квотный — 21600 с; окно с запасом.
+_PROBE_STALL_GAP_S = max(config.PROBE_STALL_TAKEOVER_S, 6 * 3600) // 2
+# Ниже этого окна бэкофф считается обычным ретраем (макс. 600 с + пинг 150 с),
+# выше — квотным (21600 с); takeover квоту не включает (ревью F001).
+_PROBE_QUOTA_MIN_S = 1800
+
+
 def eligible(task: dict, agent: str, caps) -> bool:
     """Может ли агент с возможностями caps взять эту задачу.
 
     - `runner` задачи (claude|opencode|codex|engine|any) — точное назначение;
-      absent/any — кому угодно.
-    - `needs` (напр. "mcp") — все токены должны входить в caps агента.
+      absent/any — кому угодно. Исключение (решение владельца 17.11, T1058):
+      runner-задачи агента, стоящего в probe-простое дольше
+      PROBE_STALL_TAKEOVER_S, может снять другой агент — ночные сбои
+      o3-шлюза больше не держат очередь до утра. Takeover НЕ открывает
+      очередь движку (engine подзадачи больших задач, очередь не разбирает —
+      ревью F002).
+    - `needs` (напр. "mcp") — все токены должны входить в caps агента
+      (в т.ч. при снятии runner: без нужной возможности чужую задачу
+      не берём).
     """
     runner = str(task.get("runner") or "").strip().lower()
     slot_base = base_agent(agent)
-    if slot_base == "engine" and runner in {"any", "*"}:
+    if slot_base == "engine" and runner not in ("", "engine"):
         # В UI «Любой» означает любого локального агента из списка Claude,
         # Codex и OpenCode; встроенный движок отдельным выбором не является.
+        # Takeover runner-задач движку тоже не открывается (ревью F002).
         return False
     if runner and runner not in ("any", "*", agent, slot_base):
-        return False
+        if probe_stall_s(runner) < config.PROBE_STALL_TAKEOVER_S:
+            return False
+        # runner-задачу простаивающего агента снимает другой агент —
+        # дальше обычная проверка needs (см. docstring)
+
     need = _needs_tokens(task.get("needs"))
     if not need:
         return True

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
+	"strconv"
 	"time"
+
+	"tradertip/internal/intraday"
 	"tradertip/internal/proactive"
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
@@ -20,14 +22,18 @@ import (
 // Переопределяется флагом --ai-gate-veto-window (EngineConfig.GateVetoWindow).
 const gateCtxWindow = 10 * time.Minute
 
+// DropPct is expressed in percent, while the configured and tuned guards use fractions.
+func impulseGuardBlocks(movePct, limit, tightening float64) bool {
+	return limit > 0 && movePct > 0 && movePct/100 >= limit-tightening
+}
+
 // proactStructuralRejection — структурный отказ проактивного контура «план
 // сессии»: запрещённые окна, дневной лимит сделок, риск-бюджет дня. Эти отказы
 // соблюдаются ВСЕМИ входами, включая пилот-тренд (каскад 24.10.2026); план-левел
 // отказы («бумага вне плана дня», «ветка: ничего не делать») пилот проходит мимо,
 // платя размером — см. блок Proactive.Filter в decide().
 func proactStructuralRejection(why string) bool {
-	return strings.HasPrefix(why, "окно запрещено") ||
-		why == "лимит сделок дня" || why == "бюджет дня исчерпан"
+	return proactive.StructuralRejection(why)
 }
 
 // gateCounts — счётчики защитных отклонений входов по тикеру за окно: контекст// сетапа прямо перед рекомендацией. peak — страж «пика» (покупка вершины), knife —
@@ -37,7 +43,7 @@ func proactStructuralRejection(why string) bool {
 type gateCounts struct {
 	peak, knife, wall int
 	last              time.Time
-	stopVeto          bool // «совет при стопе» уже использован для этой позиции (ратчет)
+	stopVeto          bool // legacy witness field; never authorizes a stop delay
 }
 
 // stopHitForRebalance — пробил ли тикер защитный стоп/панический стоп в ТОМ ЖЕ цикле
@@ -61,56 +67,6 @@ func stopHitForRebalance(cfg EngineConfig, q *Quote, held int, avgp map[string]f
 			q.Price >= avgp[q.Ticker]*(1+cfg.PanicStopPct)
 	}
 	return false
-}
-
-// stopAdvisory — «совет при стопе» для лонга: можно ли РАЗОВО отсрочить
-// защитный стоп. Все условия обязательны: флаг включён (StopVetoComp > 0);
-// ратчет ещё не использован (gc == nil || !gc.stopVeto); композит сильно бычий
-// (Score ≥ StopVetoComp — стратегии верят в рост); просадка за стопом мелкая —
-// не глубже StopVetoDepth ширины стопа от средней цены (иначе это не шум, а ход).
-// Отсрочка длится один цикл: следующий триггер стопа исполняется безусловно.
-// Жёсткие защиты (панический стоп, вечерний рез) отсрочке не подлежат.
-func stopAdvisory(cfg EngineConfig, q *Quote, avgp map[string]float64, gc *gateCounts) (bool, string) {
-	if cfg.StopVetoComp <= 0 {
-		return false, ""
-	}
-	if gc != nil && gc.stopVeto {
-		return false, ""
-	}
-	if q.Score < cfg.StopVetoComp {
-		return false, ""
-	}
-	avg := avgp[q.Ticker]
-	if avg <= 0 || avg <= q.StopLoss {
-		return false, ""
-	}
-	if q.StopLoss-q.Price > cfg.StopVetoDepth*(avg-q.StopLoss) {
-		return false, ""
-	}
-	return true, fmt.Sprintf("композит %+.2f ≥ %.2f, под стопом в пределах %.0f%% ширины", q.Score, cfg.StopVetoComp, cfg.StopVetoDepth*100)
-}
-
-// stopAdvisoryShort — зеркало для шорта: отсрочка стопа при СИЛЬНО медвежьем
-// композите (Score ≤ −StopVetoComp — стратегии верят в падение) и мелком
-// подъёме над стопом. Ратчет и допуски те же.
-func stopAdvisoryShort(cfg EngineConfig, q *Quote, avgp map[string]float64, gc *gateCounts) (bool, string) {
-	if cfg.StopVetoComp <= 0 {
-		return false, ""
-	}
-	if gc != nil && gc.stopVeto {
-		return false, ""
-	}
-	if q.Score > -cfg.StopVetoComp {
-		return false, ""
-	}
-	avg := avgp[q.Ticker]
-	if avg <= 0 || avg >= q.ShortStop {
-		return false, ""
-	}
-	if q.Price-q.ShortStop > cfg.StopVetoDepth*(q.ShortStop-avg) {
-		return false, ""
-	}
-	return true, fmt.Sprintf("композит %+.2f ≤ −%.2f, над стопом в пределах %.0f%% ширины", q.Score, cfg.StopVetoComp, cfg.StopVetoDepth*100)
 }
 
 // gateRec — отметить отклонение гейта kind ("peak"|"knife"|wall) по тикеру.
@@ -210,11 +166,32 @@ func reversalShort(q *Quote) bool { return q.StratsMap[strategy.AIProgName] < 0 
 //
 // Выходы, стопы и защитные продажи не затрагивает. Возвращает true с причиной.
 func entrySessionBlocked(cfg EngineConfig, q *Quote, now time.Time) (bool, string) {
+	if issue := quoteLiquidityIssue(cfg, q); issue != "" {
+		return true, issue
+	}
+	if q.EntryDataIssue != "" {
+		return true, q.EntryDataIssue
+	}
+	if q.RegimeIssue != "" {
+		return true, q.RegimeIssue
+	}
+	if cfg.VWAPFilter {
+		if issue := quoteVWAPEntryIssue(q); issue != "" {
+			return true, issue
+		}
+	}
+	if q.EntryMarket != nil {
+		if err := q.EntryMarket.ValidateFreshness(now); err != nil {
+			return true, err.Error()
+		}
+	}
 	if b, why := morningEntryBlocked(cfg, now); b {
 		return b, why
 	}
 	if cfg.MinEntryPrice > 0 && q.Price > 0 && q.Price < cfg.MinEntryPrice {
-		return true, fmt.Sprintf("цена %.2f₽ ниже порога %.2f₽ (спред/комиссия съедают ход)", q.Price, cfg.MinEntryPrice)
+		price := strconv.FormatFloat(q.Price, 'f', -1, 64)
+		threshold := strconv.FormatFloat(cfg.MinEntryPrice, 'f', -1, 64)
+		return true, fmt.Sprintf("цена %s ₽ ниже порога %s ₽", price, threshold)
 	}
 	if q.SanityBad {
 		return true, "фантомная котировка (гэп от последней валидной цены)"
@@ -227,11 +204,18 @@ func entrySessionBlocked(cfg EngineConfig, q *Quote, now time.Time) (bool, strin
 // безусловный с 07.10.2026: ai-early и прочие байпасы «мягких» гейтов фона его не
 // обходят (RAGR 07.10 10:03:20, ИИ BUY 1.0 при RVOL 0.66 → −192 ₽ в первые минуты).
 func morningEntryBlocked(cfg EngineConfig, now time.Time) (bool, string) {
+	return morningEntryBlockedAt(cfg, now, nil)
+}
+
+func morningEntryBlockedAt(cfg EngineConfig, now time.Time, reviewed *time.Time) (bool, string) {
 	if cfg.NoEntryFirstMin > 0 {
-		msk := now.In(time.FixedZone("MSK", 3*60*60))
-		if m := msk.Hour()*60 + msk.Minute(); m < 600+cfg.NoEntryFirstMin {
-			return true, fmt.Sprintf("утренний гейт: входы открываются в %02d:%02d МСК",
-				(600+cfg.NoEntryFirstMin)/60, (600+cfg.NoEntryFirstMin)%60)
+		msk := now.In(risk.MSK)
+		opening := time.Date(msk.Year(), msk.Month(), msk.Day(), 10, 0, 0, 0, risk.MSK)
+		if reviewed != nil {
+			opening = reviewed.In(risk.MSK)
+		}
+		if now.Sub(opening).Minutes() < float64(cfg.NoEntryFirstMin) {
+			return true, fmt.Sprintf("утренний гейт: первые %d минут после %s МСК", cfg.NoEntryFirstMin, opening.Format("15:04"))
 		}
 	}
 	return false, ""
@@ -328,18 +312,26 @@ func clampScore(v float64) float64 {
 // сигналов нет. Поиск силы сопротивления композиту: композит может быть слабым усреднением
 // конфликтующих стратегий, и вход против заметного противоположного сигнала — рискованный.
 func strongestOpposite(q *Quote, wantBuy bool) float64 {
-	best := 0.0
-	for name, s := range q.StratsMap {
-		if name == q.Strategy || (q.StratsFired != nil && !q.StratsFired[name]) {
+	_, best := strongestOpposition(q, wantBuy, false)
+	return best
+}
+
+// Entry decisions include the selected strategy even if its original signal did
+// not fire. Other strategies count only when they actually fired.
+func strongestOpposition(q *Quote, wantBuy, includeSelected bool) (name string, best float64) {
+	for strategyName, score := range q.StratsMap {
+		if strategyName == q.Strategy && !includeSelected ||
+			strategyName != q.Strategy && q.StratsFired != nil && !q.StratsFired[strategyName] {
 			continue
 		}
-		if wantBuy && s < 0 && -s > best {
-			best = -s
-		} else if !wantBuy && s > 0 && s > best {
-			best = s
+		if wantBuy {
+			score = -score
+		}
+		if score > best || score > 0 && score == best && strategyName < name {
+			name, best = strategyName, score
 		}
 	}
-	return best
+	return name, best
 }
 
 // strongestOppositeNamed — как strongestOpposite, но возвращает имя стратегии
@@ -357,26 +349,6 @@ func strongestOppositeNamed(q *Quote, wantBuy bool, thr float64) (string, float6
 		}
 	}
 	return bestName, best
-}
-
-// masterOpposing — сила сигнала самой стратегии-победителя (q.Strategy), если он
-// ПРОТИВОПОЛОЖЕН планируемому входу. strongestOpposite намеренно исключает q.Strategy,
-// но когда движок собирается открыть ЛОНГ, а «мастер» набора — уверенный SELL (напр.
-// ИИ-модуль −1.0), это «покупка против мастера» и должно быть вето, а не промах.
-// Для лонга (wantBuy=true) возвращает |балл|, если мастер медвежий; для шорта — балл,
-// если мастер бычий; иначе 0.
-func masterOpposing(q *Quote, wantBuy bool) float64 {
-	s, ok := q.StratsMap[q.Strategy]
-	if !ok {
-		return 0
-	}
-	if wantBuy && s < 0 {
-		return -s
-	}
-	if !wantBuy && s > 0 {
-		return s
-	}
-	return 0
 }
 
 // compositeScore возвращает балл технического композита (стратегия «композит»
@@ -454,6 +426,40 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
 	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64,
 	gateCtx map[string]*gateCounts, tuneP ...tune.ParamProvider) []Action {
+	return decideWithDependencies(cfg, quotes, pos, free, deposit, lot, lastTrade, now,
+		avgp, scaled, hurdle, winPeak, gateCtx, productionDecisionDependencies(cfg), tuneP...)
+}
+
+func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit float64,
+	lot func(string) int, lastTrade map[string]time.Time, now time.Time,
+	avgp map[string]float64, scaled map[string]bool, hurdle float64, winPeak map[string]float64,
+	gateCtx map[string]*gateCounts, dependencies decisionDependencies, tuneP ...tune.ParamProvider) []Action {
+	lot = decisionLots(lot)
+	debugf := dependencies.Debug
+	if debugf == nil {
+		debugf = func(string, ...any) {}
+	}
+	candJournalWrite := dependencies.Candidate
+	if candJournalWrite == nil {
+		candJournalWrite = func(*Quote, string, string, time.Time) {}
+	}
+	proactJournalWrite := dependencies.ScaleEvent
+	if proactJournalWrite == nil {
+		proactJournalWrite = func(proactive.S2Event) {}
+	}
+	notePlan := func(ticker string, direction int, allowed bool, branch *proactive.Branch, multiplier float64, reason string) {
+		if dependencies.PlanCheck == nil {
+			return
+		}
+		check := cyclePlanCheck{Ticker: ticker, Direction: direction, Allowed: allowed, Reason: reason}
+		if allowed && fillNumber(multiplier) && multiplier > 0 {
+			check.Multiplier = multiplier
+		}
+		if branch != nil {
+			check.Branch, check.BranchKind = branch.ID, branch.Kind
+		}
+		dependencies.PlanCheck(check)
+	}
 	// costPct — полные издержки круглой сделки (комиссия+спред+слиппедж ×2):
 	// hurdle = 1 + costPct (считается в Cycle от модели издержек). Используется
 	// «фиксацией остатка» (контроль прибыли/сползание): прибыль мельче издержек —
@@ -472,6 +478,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 	if len(tuneP) > 0 {
 		tp = tuneP[0]
 	}
+	cfg, tp, _, _ = prepareDecisionProfile(cfg, tp)
 	// gateTuned — активные пороги входа для одного тикера: базовые три + добавки
 	// расширенной лестницы (th). Значения гейтов считаются на месте из флага и
 	// добавки; выключенный флаг (0) тюнингом не включается.
@@ -497,9 +504,15 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			Vol:      q.Volatility,
 			Ticker:   q.Ticker,
 		})
+		if err := tune.ValidateThresholds(th); err != nil {
+			gt.forbidden = true
+			return gt
+		}
 		gt.minScore += th.MinScoreAdd
 		gt.rvolMin += th.RVOLAdd
-		gt.turnMin *= th.TurnMult
+		if th.TurnMult > 1 {
+			gt.turnMin *= th.TurnMult
+		}
 		gt.forbidden = th.Forbidden
 		gt.th = th
 		return gt
@@ -583,7 +596,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		}
 		dep := free
 		for _, q := range quotes {
-			if h := pos[q.Ticker]; h != 0 && q.Price > 0 && q.Error == "" {
+			if h := pos[q.Ticker]; h != 0 && sourceQuotePriceIssue(q, now, false) == "" {
 				if h > 0 {
 					dep += float64(h) * q.Price
 				} else {
@@ -606,7 +619,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		for i := range quotes {
 			q := &quotes[i]
 			h := pos[q.Ticker]
-			if h == 0 || q.Price <= 0 || q.Error != "" {
+			if h == 0 || sourceQuotePriceIssue(*q, now, false) != "" {
 				continue
 			}
 			// Защитный стоп/панический стоп в этом же цикле приоритетнее трима
@@ -624,7 +637,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if val <= target {
 				continue
 			}
-			extra := int((val-target)/q.Price/float64(lot(q.Ticker))) * lot(q.Ticker)
+			l := lot(q.Ticker)
+			if l <= 0 {
+				continue // no lot-dependent trim from unknown metadata
+			}
+			extra := roundToLot(l, int((val-target)/q.Price))
 			if extra <= 0 {
 				continue
 			}
@@ -641,14 +658,16 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 
 	for i := range quotes {
 		q := &quotes[i]
-		if q.Error != "" || q.Price <= 0 {
+		if sourceQuotePriceIssue(*q, now, false) != "" {
 			continue
+		}
+		if q.EntryDataIssue != "" {
+			copy := *q
+			stripUnusableSignal(&copy)
+			q = &copy
 		}
 		held := pos[q.Ticker]
 		l := lot(q.Ticker)
-		if l < 1 {
-			l = 1
-		}
 		if rebalanced[q.Ticker] {
 			continue
 		}
@@ -662,27 +681,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			sig = q.Raw
 		}
 
-		// Защитный стоп: падение ниже StopLoss → немедленная продажа всего.
-		// «Совет при стопе» (--stop-veto-comp): разовая отсрочка при сильно бычьем
-		// композите и мелкой просадке за стопом (см. stopAdvisory). После отсрочки
-		// ратчет: следующий триггер исполняется безусловно.
+		// A triggered stop is binding regardless of model score or legacy knobs.
 		if held > 0 && q.StopLoss > 0 && q.Price <= q.StopLoss {
-			gc := gctx[q.Ticker]
-			vetoCfg := cfg
-			// Ужесточение «совета при стопе» самонастройкой: добавка к порогу композита.
-			vetoCfg.StopVetoComp += tuneAdj(q).th.StopVetoAdd
-			if ok, why := stopAdvisory(vetoCfg, q, avgp, gc); ok {
-				if gc == nil {
-					gc = &gateCounts{}
-					gctx[q.Ticker] = gc
-				}
-				gc.stopVeto = true
-				debugf("[стоп-совет] лонг %s: стоп отложен (%s) — следующий триггер исполняется безусловно", q.Ticker, why)
-			} else {
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
-					Price: 0, Reason: fmt.Sprintf("стоп-лосс (цена %.2f ≤ %.2f)", q.Price, q.StopLoss)})
-				continue
-			}
+			acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
+				Price: 0, Reason: fmt.Sprintf("стоп-лосс (цена %.2f ≤ %.2f)", q.Price, q.StopLoss)})
+			continue
 		}
 
 		// «Панический стоп» — жёсткий кэп убытка лонга. Обычный стоп может стоять широко
@@ -783,8 +786,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// по скользящему пику (при ScaleOut фиксируем первую долю, остаток едет).
 			if cfg.ManageWinners {
 				if cfg.ScaleOut && !scaled[q.Ticker] {
-					sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
-					if sell >= l {
+					sell := roundToLot(l, int(float64(held)*cfg.ScaleFirst))
+					if sell > 0 {
 						scaled[q.Ticker] = true
 						wp[q.Ticker] = q.Price // остаток — на контроль
 						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: sell,
@@ -796,8 +799,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				continue
 			}
 			if cfg.ScaleOut && !scaled[q.Ticker] {
-				sell := int(float64(held)*cfg.ScaleFirst/float64(l)) * l
-				if sell >= l {
+				sell := roundToLot(l, int(float64(held)*cfg.ScaleFirst))
+				if sell > 0 {
 					scaled[q.Ticker] = true
 					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: sell,
 						Price: 0, Reason: fmt.Sprintf("тейк-профит (фиксация %.0f%% позиции)", cfg.ScaleFirst*100)})
@@ -818,8 +821,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		// не трогает стоп/тейк/circuit breaker — только ДОБАВЛЯЕТ выход; одноразовость
 		// на жизнь позиции — ProactiveScaled (переживает рестарт), снимается при
 		// закрытии. Совместимость: не трогает protectScaled, reentry, grind-гейты.
-		if held > 0 && avgp[q.Ticker] > 0 && cfg.ProactiveRules != nil &&
-			cfg.ProactiveRules.Enabled("S2_scale_out") && cfg.ProactiveScaled != nil &&
+		if held > 0 && avgp[q.Ticker] > 0 && dependencies.Rules != nil &&
+			dependencies.Rules.Enabled("S2_scale_out") && cfg.ProactiveScaled != nil &&
 			cfg.ProactivePeak != nil && !cfg.ProactiveScaled[q.Ticker] {
 			// Пик С МОМЕНТА ВХОДА (лонг — максимум close): семантика майнера и
 			// корзины (bpos.s2Peak); НЕ winPeak — тот живёт только под контролем
@@ -831,14 +834,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				peakFrac := wp/avgp[q.Ticker] - 1
 				drawdown := (wp - q.Price) / wp
 				if peakFrac >= 0.01 && drawdown >= 0.003 && q.RVOL >= 1.5 && q.DropPct < 0 {
-					scale := cfg.ProactiveRules.ScalePct("S2_scale_out")
+					scale := dependencies.Rules.ScalePct("S2_scale_out")
 					if scale <= 0 || scale >= 1 {
 						scale = 0.5
 					}
-					shares := int(float64(held) * scale)
-					if l := lot(q.Ticker); l > 1 {
-						shares = (shares / l) * l
-					}
+					shares := roundToLot(l, int(float64(held)*scale))
 					if shares > 0 && shares < held {
 						cfg.ProactiveScaled[q.Ticker] = true
 						reason := fmt.Sprintf("проактив S2: раздача на пике (откат %.2f%% от пика, RVOL %.2f) — фиксация %.0f%% позиции", drawdown*100, q.RVOL, scale*100)
@@ -873,17 +873,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		// входа, — флет-выход («время без прогресса») и всплеск объёма против позиции.
 		// Защитные механики движка (стоп/тейк/контроль прибыли/S2/вечерний рез) НЕ
 		// заменяются и остаются выше по коду.
-		if held > 0 && cfg.Proactive != nil && cfg.ProactBranches != nil {
-			if br := cfg.Proactive.BranchByID(q.Ticker, cfg.ProactBranches[q.Ticker]); br != nil {
-				step := cfg.StepMins
-				if step <= 0 {
-					step = 5
-				}
+		if held > 0 && dependencies.Proactive != nil {
+			if br := originalProactiveExit(cfg, q.Ticker, true, now); br != nil {
+				step := cfg.ProactExits[q.Ticker].StepMinutes
 				barsHeld := 0
 				if !q.PosSince.IsZero() {
 					barsHeld = int(now.Sub(q.PosSince).Minutes() / float64(step))
 				}
-				if bad, why := cfg.Proactive.ExitCheck(br, q.Price, avgp[q.Ticker], true, barsHeld, step, q.BarVolume); bad {
+				if bad, why := dependencies.Proactive.ExitCheck(br, q.Price, avgp[q.Ticker], true, barsHeld, step, q.BarVolume); bad {
 					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: false, Shares: held,
 						Price: q.SellLimit, Reason: why})
 					continue
@@ -923,22 +920,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 		// запрещает только НОВЫЕ шорты: уже открытую позицию нельзя оставлять без стопа.
 		if held < 0 {
 			if q.ShortStop > 0 && q.Price >= q.ShortStop {
-				gc := gctx[q.Ticker]
-				vetoCfg := cfg
-				// Ужесточение «совета при стопе» самонастройкой (зеркало лонга).
-				vetoCfg.StopVetoComp += tuneAdj(q).th.StopVetoAdd
-				if ok, why := stopAdvisoryShort(vetoCfg, q, avgp, gc); ok {
-					if gc == nil {
-						gc = &gateCounts{}
-						gctx[q.Ticker] = gc
-					}
-					gc.stopVeto = true
-					debugf("[стоп-совет] шорт %s: стоп отложен (%s) — следующий триггер исполняется безусловно", q.Ticker, why)
-				} else {
-					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
-						Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
-					continue
-				}
+				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
+					Price: 0, Reason: fmt.Sprintf("стоп-лосс шорта (цена %.2f ≥ %.2f)", q.Price, q.ShortStop)})
+				continue
 			}
 			// «Панический стоп» шорта (зеркало лонга): убыток превысил PanicStopPct от
 			// средней цены входа (цена ушла ВВЕРХ) — немедленный рыночный выкуп шорта.
@@ -1008,11 +992,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				// по «дну» (при ScaleOut фиксируем первую долю, остаток едет).
 				if cfg.ManageWinners {
 					if cfg.ScaleOut && !scaled[q.Ticker] {
-						cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
-						if cover >= l {
+						cover := roundToLot(l, int(float64(-held)*cfg.ScaleFirst))
+						if cover > 0 {
 							scaled[q.Ticker] = true
 							wp[q.Ticker] = q.Price // остаток — на контроль
-							acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Shares: cover,
+							acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: cover,
 								Price: 0, Reason: "тейк-профит шорта (частичное покрытие, остаток на контроле)"})
 							continue
 						}
@@ -1022,8 +1006,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				}
 				// Каскадная фиксация шорта: первая часть покрывается раньше, остаток едет дальше.
 				if cfg.ScaleOut && !scaled[q.Ticker] {
-					cover := int(float64(-held)*cfg.ScaleFirst/float64(l)) * l
-					if cover >= l {
+					cover := roundToLot(l, int(float64(-held)*cfg.ScaleFirst))
+					if cover > 0 {
 						scaled[q.Ticker] = true
 						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: cover,
 							Price: 0, Reason: "тейк-профит шорта (частичное покрытие)"})
@@ -1037,8 +1021,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Проактивное правило S2_scale_out для шорта (зеркало лонга): пик прибыли
 			// ≥ +1% (дно ниже средней), откат от дна ≥ 0.3% вверх, RVOL ≥ 1.5 против
 			// шорта, импульс вверх (DropPct > 0) → частичное покрытие scale_pct.
-			if held < 0 && avgp[q.Ticker] > 0 && cfg.ProactiveRules != nil &&
-				cfg.ProactiveRules.Enabled("S2_scale_out") && cfg.ProactiveScaled != nil &&
+			if held < 0 && avgp[q.Ticker] > 0 && dependencies.Rules != nil &&
+				dependencies.Rules.Enabled("S2_scale_out") && cfg.ProactiveScaled != nil &&
 				cfg.ProactivePeak != nil && !cfg.ProactiveScaled[q.Ticker] {
 				// Шорт: «пик прибыли» = дно (минимум close с момента входа).
 				if wp := cfg.ProactivePeak[q.Ticker]; wp == 0 || q.Price < wp {
@@ -1048,14 +1032,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					peakFrac := 1 - wp/avgp[q.Ticker]
 					drawdown := (q.Price - wp) / wp
 					if peakFrac >= 0.01 && drawdown >= 0.003 && q.RVOL >= 1.5 && q.DropPct > 0 {
-						scale := cfg.ProactiveRules.ScalePct("S2_scale_out")
+						scale := dependencies.Rules.ScalePct("S2_scale_out")
 						if scale <= 0 || scale >= 1 {
 							scale = 0.5
 						}
-						cover := int(float64(-held) * scale)
-						if l := lot(q.Ticker); l > 1 {
-							cover = (cover / l) * l
-						}
+						cover := roundToLot(l, int(float64(-held)*scale))
 						if cover > 0 && cover < -held {
 							cfg.ProactiveScaled[q.Ticker] = true
 							reason := fmt.Sprintf("проактив S2: раздача на развороте шорта (откат %.2f%% от дна, RVOL %.2f) — покрытие %.0f%% позиции", drawdown*100, q.RVOL, scale*100)
@@ -1082,17 +1063,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				}
 			}
 			// Exit-правила ветки для шорта (зеркало лонга, B2).
-			if cfg.Proactive != nil && cfg.ProactBranches != nil {
-				if br := cfg.Proactive.BranchByID(q.Ticker, cfg.ProactBranches[q.Ticker]); br != nil {
-					step := cfg.StepMins
-					if step <= 0 {
-						step = 5
-					}
+			if dependencies.Proactive != nil {
+				if br := originalProactiveExit(cfg, q.Ticker, false, now); br != nil {
+					step := cfg.ProactExits[q.Ticker].StepMinutes
 					barsHeld := 0
 					if !q.PosSince.IsZero() {
 						barsHeld = int(now.Sub(q.PosSince).Minutes() / float64(step))
 					}
-					if bad, why := cfg.Proactive.ExitCheck(br, q.Price, avgp[q.Ticker], false, barsHeld, step, q.BarVolume); bad {
+					if bad, why := dependencies.Proactive.ExitCheck(br, q.Price, avgp[q.Ticker], false, barsHeld, step, q.BarVolume); bad {
 						acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
 							Price: q.BuyLimit, Reason: why})
 						continue
@@ -1121,6 +1099,20 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 		}
 
+		// Full mandatory reductions above retain their intent; an unknown lot
+		// cannot authorize new exposure, additions, or a guessed unit quantity.
+		if l <= 0 {
+			debugf("[метаданные] %s: неизвестен лот — новые входы и наращивание запрещены", q.Ticker)
+			switch {
+			case held >= 0 && sig == strategy.Buy && q.Score > 0:
+				noteRej(cfg, q.Ticker, "лонг", "Размер биржевого лота не подтверждён")
+				candJournalWrite(q, "long", "лот", now)
+			case held == 0 && cfg.Short && sig == strategy.Sell && q.Score < 0:
+				noteRej(cfg, q.Ticker, "шорт", "Размер биржевого лота не подтверждён")
+				candJournalWrite(q, "short", "лот", now)
+			}
+			continue
+		}
 		// Сигнал покупки — новый лонг (held==0) или ДОКУПКА существующей позиции (held>0)
 		// с учётом cooldown. При held<0 (открыт шорт) докупать в лонг нельзя — это реверс,
 		// а не наращивание. Капитал на бумагу ограничен долей депозита ниже (см. бюджет).
@@ -1191,7 +1183,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// порога — вход урезанным размером (Action.TrendPilot → ×TrendPilotSize),
 			// дневной лимит TrendPilotMaxDay в Cycle. Жёсткие стражи (композит-гейт
 			// противофон, конфликт-hard, нож/пик, поведение, сессия, дедлайн,
-			// план-дня, stop-veto) не смягчаются.
+			// план-дня) не смягчаются.
 			pilotTrend := cfg.TrendPilotSize > 0 && q.Regime == "тренд"
 			// Пилот-боковик ([пилот-боковик]; 23.10.2026): в боковые дни (23.10:
 			// 52k отклонений «боковик», 0 сделок) счёт всегда 0/0 и статистика для
@@ -1255,7 +1247,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// штампуется в котировку в Cycle (q.AIAcc/q.AIAccN — Engine в decide()
 			// недоступен). Тикеры без достаточной выборки — нейтральные (байпасы
 			// как раньше): штрафуем только доказанно плохие, а не «пока неизученные».
-			if cfg.AIEarlyMinAcc > 0 && (aiEarly || aiConfirm) && q.AIAcc > 0 {
+			if cfg.AIEarlyMinAcc > 0 && (aiEarly || aiConfirm) {
 				minN := cfg.AIAccMinSamples
 				if minN <= 0 {
 					minN = 10
@@ -1306,6 +1298,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					// гасил САМИ ai-early входы (20.10: ~3 700 отклонений
 					// «защитный контекст горячий» поверх 20k боковика).
 					debugf("[режим] вход %s отклонён: рынок в боковике — направленности нет", q.Ticker)
+					noteRej(cfg, q.Ticker, "лонг", "Фильтр боковика закрыл вход")
 					candJournalWrite(q, "long", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -1318,6 +1311,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) && !pilotSide {
 				// Без rec("wall") — макро-режим не питает «горячий контекст» (T020).
 				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
+				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Боковик. Сила сигнала %.2f при повышенном пороге %.2f", q.Score, cfg.RangeMinScore))
 				candJournalWrite(q, "long", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -1347,13 +1341,19 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			{
 				sessCfg := cfg
 				if tu.th.NoEntryAdd > 0 && sessCfg.NoEntryFirstMin > 0 {
-					sessCfg.NoEntryFirstMin += tu.th.NoEntryAdd // ужесточение утреннего гейта
+					maxMinutes := int(^uint(0) >> 1)
+					if sessCfg.NoEntryFirstMin > maxMinutes-tu.th.NoEntryAdd {
+						sessCfg.NoEntryFirstMin = maxMinutes
+					} else {
+						sessCfg.NoEntryFirstMin += tu.th.NoEntryAdd
+					}
 				}
-				if tu.th.MinPriceMult > 1.001 && sessCfg.MinEntryPrice > 0 {
+				if tu.th.MinPriceMult > 1 && sessCfg.MinEntryPrice > 0 {
 					sessCfg.MinEntryPrice *= tu.th.MinPriceMult // ужесточение мин-цены
 				}
 				if blocked, why := entrySessionBlocked(sessCfg, q, now); blocked {
 					debugf("[гейт] лонг %s отклонён: %s", q.Ticker, why)
+					noteRej(cfg, q.Ticker, "лонг", why)
 					candJournalWrite(q, "long", "гейт", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -1384,43 +1384,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Контур самонастройки (этап 4): активные пороги обучаемых параметров
 			// для ячейки контекста входа (час|режим|ликв|волат) + запрет ячейки
 			// (tu вычислен в начале ветки лонга вместе с ai-gate-veto).
-			cellPilot := false // пилотная проба запрещённой ячейки ([квота ячеек]; 27.10.2026)
-			if tu.forbidden && !aiEarly && !aiConfirm {
-				if cfg.CellPilotQuota > 0 {
-					// Пилотная проба запрещённой ячейки (квота CellPilotQuota/день
-					// в Cycle): ЛЮБОЙ кандидат проходит сквозь запрет — остальные
-					// гейты (min-score/RVOL/…) с ужесточёнными порогами ячейки
-					// сохраняются, качество фильтруется дальше. Расширение T285
-					// (27.10.2026): проба работает не только в «тренде» — день
-					// 27.10 был забанен именно в «боковике» (ось «режим боковик»
-					// + «ликв ×4»), и ограничение pilotTrend оставляло там 0 проб.
-					cellPilot = true
-					if pilotTrend {
-						pilotBypass = true // размер ×TrendPilotSize и лимит пилот-тренда в Cycle
-					}
-					debugf("[auto-tune] лонг %s: запрещённая ячейка пропущена — пилотная проба ×%.0f%% (квота %d/день)", q.Ticker, cfg.TrendPilotSize*100, cfg.CellPilotQuota)
-				} else {
-					// Без rec("wall"): статический запрет ячейки — не сигнал о качестве
-					// сетапа (сигнал был бы отклонён при любом состоянии рынка), а кормить
-					// им «горячий контекст» — самоусиление: запрет порождает отклонения,
-					// отклонения держат контекст горячим, ai-гейт вето режет ПОВЕРХ запрета
-					// (19.10.2026: 874 отклонения по SBER, из них ~260 от самого запрета).
-					debugf("[auto-tune] лонг %s отклонён: ячейка контекста запрещена самонастройкой (час %02d МСК, режим %s)", q.Ticker, now.In(time.FixedZone("MSK", 3*60*60)).Hour(), q.Regime)
-					candJournalWrite(q, "long", "auto-tune", now) // журнал кандидатов (этап 0 проактивного модуля)
-					continue
-				}
-			}
-			if tu.forbidden && aiEarly {
-				// T020 (20.10): сильный сигнал ИИ (AIStrongBuy) проходит сквозь
-				// запрещённую ячейку ПИЛОТНЫМ размером (×AIEarlyEntry) — ячейка
-				// получает свежую статистику, движок не простаивает весь день.
-				debugf("[ai-early] лонг %s: запрещённая ячейка пропущена — пилотный вход ×%.0f%%", q.Ticker, cfg.AIEarlyEntry*100)
-			}
-			if tu.forbidden && aiConfirm {
-				// [ИИ-конфирм] (27.10.2026, T287): двойное подтверждение проходит
-				// запрещённую ячейку пилотным размером (×AIPilotConfirmSize) —
-				// ячейка получает свежую статистику обоими исходами.
-				debugf("[ИИ-конфирм] лонг %s: запрещённая ячейка пропущена — пилотный вход ×%.0f%%", q.Ticker, cfg.AIPilotConfirmSize*100)
+			cellPilot := false // Compatibility field; probes cannot override a saved ban.
+			if tu.forbidden {
+				noteRej(cfg, q.Ticker, "лонг", "сохранённый запрет торговой политики")
+				candJournalWrite(q, "long", "auto-tune", now)
+				continue
 			}
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore). Для реверса порог заменяет
@@ -1437,6 +1405,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 						if q.Score < cfg.TrendPilotNanoFloor {
 							rec(q.Ticker, "wall") // контекст: wall
 							debugf("[пилот-тренд] лонг %s отклонён: score=%.2f ниже нано-порога %.2f — шум не торгуем", q.Ticker, q.Score, cfg.TrendPilotNanoFloor)
+							noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Сила сигнала %.3f при минимуме для пилотного входа %.3f", q.Score, cfg.TrendPilotNanoFloor))
 							candJournalWrite(q, "long", "min-score", now)
 							continue
 						}
@@ -1449,6 +1418,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				} else {
 					rec(q.Ticker, "wall") // контекст: wall
 					debugf("[min-score] лонг %s отклонён: score=%.2f < порога %.2f", q.Ticker, q.Score, tu.minScore)
+					noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Сила сигнала %.3f при минимуме %.3f", q.Score, tu.minScore))
 					candJournalWrite(q, "long", "min-score", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -1460,10 +1430,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// мягкий режим/суженный день). Контур НЕ генерирует сделок. Отказ —
 			// с причиной; кандидат уходит в журнал (троттлинг 10 мин).
 			var proactBranch string
+			var proactExit *proactive.EntryExit
 			proactMul := 0.0 // 0 = контур не участвовал (множитель 1)
-			if cfg.Proactive != nil {
+			if dependencies.Proactive != nil {
 				day := now.In(risk.MSK).Format("2006-01-02")
-				ok, why, br, mul := cfg.Proactive.Filter(q.Ticker, day, now, q.Price, 1, q.StratsMap[strategy.AIStrategyName])
+				ok, why, br, mul := dependencies.Proactive.Filter(q.Ticker, day, now, q.Price, 1, q.StratsMap[strategy.AIStrategyName])
 				if !ok && !pilotTrend && !proactStructuralRejection(why) && cfg.ProactivePlanSoftMul > 0 {
 					// Мягкий проход план-уровня (поручение владельца 26.10.2026):
 					// сигнал вне ветки/плана — не отказ, а урезанный размер (как
@@ -1478,6 +1449,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				}
 				if !ok {
 					// Пилот-тренд без мягкого прохода: структурные отказы контура.
+					notePlan(q.Ticker, 1, false, br, 0, why)
 					rec(q.Ticker, "wall") // контекст: wall
 					debugf("[план-дня] лонг %s отклонён: %s", q.Ticker, why)
 					noteRej(cfg, q.Ticker, "лонг", why)
@@ -1487,8 +1459,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				proactBranch, proactMul = "", 1
 				if br != nil {
 					proactBranch = br.ID
+					var err error
+					proactExit, err = proactive.SealEntryExit(br, now, cfg.StepMins)
+					if err != nil {
+						const reason = "исходный план выхода не подтверждён"
+						notePlan(q.Ticker, 1, false, br, 0, reason)
+						noteRej(cfg, q.Ticker, "лонг", reason)
+						continue
+					}
 				}
 				proactMul = mul
+				notePlan(q.Ticker, 1, true, br, mul, why)
 			}
 			// «Конфликт-вето»: не входим, если хоть одна стратегия набора (ВКЛЮЧАЯ саму
 			// стратегию-победителя) даёт противоположный сигнал заметной силы. Композит может
@@ -1502,10 +1483,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				if oppThr < 0.05 {
 					oppThr = 0.05
 				}
-				opp := strongestOpposite(q, true)
-				if m := masterOpposing(q, true); m > opp {
-					opp = m
-				}
+				opposing, opp := strongestOpposition(q, true, true)
 				if opp >= oppThr {
 					if contrarianOK {
 						contrarian = true
@@ -1513,6 +1491,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					} else {
 						rec(q.Ticker, "wall") // контекст: wall
 						debugf("[конфликт] лонг %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, oppThr)
+						noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("«%s» даёт сигнал на продажу. Сила %.2f при пороге %.2f", opposing, opp, oppThr))
 						candJournalWrite(q, "long", "конфликт", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -1581,6 +1560,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 							rec(q.Ticker, "wall") // контекст: wall
 							debugf("[композит-гейт] лонг %s отклонён: техкомпозит %+.2f ≤ −%.2f — покупка против технофона (в т.ч. сильный BUY ИИ)", q.Ticker, cs, gate)
 						}
+						noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Технический балл %+.2f при пороге для покупки %+.2f", cs, -gate))
 						candJournalWrite(q, "long", "композит-гейт", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -1617,7 +1597,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					}
 					if cfg.AIMinRvol > 0 && q.RVOL < aiRvol {
 						rec(q.Ticker, "wall") // контекст: wall
-						debugf("[ai-min-rvol] лонг %s отклонён: ИИ-вход при RVOL=%.2f < %.2f — без подтверждения объёмом", q.Ticker, q.RVOL, aiRvol)
+						debugf("[ai-min-rvol] лонг %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, aiRvol))
+						noteLowRelativeVolume(cfg, q, "лонг", aiRvol)
 						candJournalWrite(q, "long", "ai-min-rvol", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -1637,7 +1618,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.RvolCompGate && cfg.RvolCompRvol > 0 && q.RVOL >= cfg.RvolCompRvol &&
 				compositeScore(q) <= cfg.RvolCompComp && !revL {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[rvol-композит] лонг %s отклонён: объёмный всплеск RVOL=%.1f при композите %+.2f — покупка разгона против технофона", q.Ticker, q.RVOL, compositeScore(q))
+				technical := compositeScore(q)
+				debugf("[rvol-композит] лонг %s отклонён: объёмный всплеск RVOL=%.1f при композите %+.2f — покупка разгона против технофона", q.Ticker, q.RVOL, technical)
+				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Относительный объём %.2f× при пороге %.2f×. Технический балл %+.2f при пороге %+.2f", q.RVOL, cfg.RvolCompRvol, technical, cfg.RvolCompComp))
 				candJournalWrite(q, "long", "rvol-композит", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -1650,6 +1633,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.MinTurnover > 0 && q.TurnoverPM < tu.turnMin {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[обороты] лонг %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, tu.turnMin, q.RVOL)
+				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Медианный оборот %.0f ₽/мин при минимуме %.0f ₽/мин", q.TurnoverPM, tu.turnMin))
 				candJournalWrite(q, "long", "обороты", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -1661,6 +1645,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.TrendBars > 0 && !q.TrendOK && !revL && !aiEarly {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[фильтр-тренд] вход %s отклонён: цена ниже SMA(%d) — «падающий нож»", q.Ticker, cfg.TrendBars)
+				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Цена ниже или равна средней за %d свечей", cfg.TrendBars))
 				candJournalWrite(q, "long", "фильтр-тренд", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -1683,6 +1668,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					if q.RVOL < cfg.H1ConfirmRvol {
 						rec(q.Ticker, "wall") // контекст: wall
 						debugf("[h1-фильтр] вход %s отклонён: часовой ТФ нисходящий, объёмного подтверждения нет (RVOL %.2f < %.2f)", q.Ticker, q.RVOL, cfg.H1ConfirmRvol)
+						noteRej(cfg, q.Ticker, "лонг", "Часовой тренд снижается. "+relativeVolumeRefusal(q, cfg.H1ConfirmRvol))
 						candJournalWrite(q, "long", "h1-фильтр", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -1713,9 +1699,14 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				if breadthThr > 1 {
 					breadthThr = 1
 				}
-				if safePct(upCnt, totCnt) < breadthThr*100 {
+				if breadth := safePct(upCnt, totCnt); breadth < breadthThr*100 {
 					rec(q.Ticker, "wall") // контекст: wall
-					debugf("[широта] лонг %s отклонён: рыночная широта %.1f%% < %.0f%% (risk-off)", q.Ticker, safePct(upCnt, totCnt), breadthThr*100)
+					debugf("[широта] лонг %s отклонён: рыночная широта %.1f%% < %.0f%% (risk-off)", q.Ticker, breadth, breadthThr*100)
+					reason := "Для расчёта широты рынка нет бумаг с индикаторами"
+					if totCnt > 0 {
+						reason = fmt.Sprintf("Выше своего тренда %d из %d бумаг (%.1f%%) при минимуме %.1f%%", upCnt, totCnt, breadth, breadthThr*100)
+					}
+					noteRej(cfg, q.Ticker, "лонг", reason)
 					candJournalWrite(q, "long", "широта", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -1732,7 +1723,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 						contrarian = true
 						debugf("[ai-early] лонг %s ПРОТИВОФОНОВЫЙ: RVOL=%.2f ниже %.2f, но сигнал ИИ сильный — вход с размером ×%.0f%%", q.Ticker, q.RVOL, cfg.AIEarlyMinRvol, cfg.AIEarlyRelaxSize*100)
 					} else {
-						debugf("[ai-early] лонг %s отклонён: RVOL=%.2f ниже минимального %.2f для раннего входа — нет объёма", q.Ticker, q.RVOL, cfg.AIEarlyMinRvol)
+						debugf("[ai-early] лонг %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, cfg.AIEarlyMinRvol))
+						noteLowRelativeVolume(cfg, q, "лонг", cfg.AIEarlyMinRvol)
 						candJournalWrite(q, "long", "ai-early", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -1742,7 +1734,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 						debugf("[RVOL] вход %s ПРОТИВОФОНОВЫЙ: RVOL=%.2f ниже %.2f, но сильный сигнал ИИ — вход с размером ×%.0f%%", q.Ticker, q.RVOL, tu.rvolMin, cfg.AIEarlyRelaxSize*100)
 					} else {
 						rec(q.Ticker, "wall") // контекст: wall
-						debugf("[RVOL] вход %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, tu.rvolMin)
+						debugf("[RVOL] вход %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, tu.rvolMin))
+						noteLowRelativeVolume(cfg, q, "лонг", tu.rvolMin)
 						candJournalWrite(q, "long", "RVOL", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -1752,7 +1745,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// фильтра, но совсем «сухое дно» при падающем ходе — не отскок, а перекат
 			// ножа (IRKT 01.10: реверс-вход при RVOL 0.17 → стоп −1.3% за 11 минут).
 			if revL && cfg.RevMinRvol > 0 && q.RVOL < cfg.RevMinRvol {
-				debugf("[rev-rvol] реверс-вход %s отклонён: RVOL=%.2f ниже минимального %.2f — дно без объёма", q.Ticker, q.RVOL, cfg.RevMinRvol)
+				debugf("[rev-rvol] реверс-вход %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, cfg.RevMinRvol))
+				noteLowRelativeVolume(cfg, q, "лонг", cfg.RevMinRvol)
 				continue
 			}
 			// Фон-гейт реверс-входа: реверс снимает конфликт-вето и снижает RVOL-гейт,
@@ -1813,7 +1807,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Страж «падающего ножа»: не входим в лонг на свежем резком падении. Реверс
 			// — это именно покупка после падения (отскок от дна), для него страж снимается.
-			if cfg.KnifePct > 0 && q.DropPct <= -(cfg.KnifePct-tu.th.KnifeSub) && !revL {
+			if !revL && impulseGuardBlocks(-q.DropPct, cfg.KnifePct, tu.th.KnifeSub) {
 				rec(q.Ticker, "knife") // контекст: knife
 				debugf("[фильтр-нож] лонг %s отклонён: имнульс %.1f%% за 10 свечей — падающий нож", q.Ticker, q.DropPct)
 				candJournalWrite(q, "long", "фильтр-нож", now) // журнал кандидатов (этап 0 проактивного модуля)
@@ -1834,7 +1828,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			}
 			// Страж «пика» (зеркало ножа): не входим в лонг на свежем резком РОСТЕ — не
 			// покупаем вершину разогретого имнульса (далее вероятен откат).
-			if cfg.PeakPct > 0 && q.DropPct >= cfg.PeakPct-tu.th.PeakSub {
+			if impulseGuardBlocks(q.DropPct, cfg.PeakPct, tu.th.PeakSub) {
 				rec(q.Ticker, "peak") // контекст: peak
 				debugf("[фильтр-пик] лонг %s отклонён: имнульс %.1f%% за 10 свечей — покупка вершины", q.Ticker, q.DropPct)
 				candJournalWrite(q, "long", "фильтр-пик", now) // журнал кандидатов (этап 0 проактивного модуля)
@@ -1869,16 +1863,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				candJournalWrite(q, "long", "VWAP", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
-			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
-				// Re-entry: цена вернулась выше цены сегодняшнего прибыльного выхода —
-				// кулдаун между покупками по тикеру обходится (выход был ранним).
-				if q.ReentryAbove > 0 && q.Price >= q.ReentryAbove {
-					debugf("[re-entry] вход %s: cooldown %v обходится — цена %.2f вернулась выше прибыльного выхода %.2f", q.Ticker, cfg.Cooldown, q.Price, q.ReentryAbove)
-				} else {
-					debugf("[cooldown] вход %s отклонён: с прошлой покупки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
-					candJournalWrite(q, "long", "cooldown", now) // журнал кандидатов (этап 0 проактивного модуля)
-					continue                                     // ещё не прошёл интервал между покупками
-				}
+			lt, knownTrade := lastTrade[q.Ticker]
+			if reason := configuredEntryCooldownReason(cfg.Cooldown, lt, knownTrade, now); reason != "" {
+				debugf("[cooldown] вход %s отклонён: %s", q.Ticker, reason)
+				candJournalWrite(q, "long", "cooldown", now)
+				continue
 			}
 			// Гейты обходных входов (T320, 29.10.2026, разбор SBERP −307₽: вход
 			// ai-early ×50% + пилот-боковик ×25% + «вне плана» ×75% при композите
@@ -1942,13 +1931,13 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					}
 					// Фикс 3: дистанция до сопротивления — не покупать у верхней
 					// границы диапазона (уровни плана сессии видны до входа).
-					if cfg.BypassResistATR > 0 && q.Regime == "боковик" && cfg.Proactive != nil {
-						atr := cfg.Proactive.PlanATR(q.Ticker)
+					if cfg.BypassResistATR > 0 && q.Regime == "боковик" && dependencies.Proactive != nil {
+						atr := dependencies.Proactive.PlanATR(q.Ticker)
 						if atr <= 0 && q.Volatility > 0 {
 							atr = q.Volatility / 100 * q.Price // фолбэк: среднедневной ход ≈ ATR
 						}
 						if atr > 0 {
-							if res := cfg.Proactive.ResistAbove(q.Ticker, q.Price); res > 0 && res-q.Price < cfg.BypassResistATR*atr {
+							if res := dependencies.Proactive.ResistAbove(q.Ticker, q.Price); res > 0 && res-q.Price < cfg.BypassResistATR*atr {
 								debugf("[дистанция-сопротивления] лонг %s отклонён: обходной вход в %.2f%% от сопротивления %.2f (< %.1f×ATR=%.2f) — не покупаем у верхней границы боковика (SBERP 29.10: вход под 298.65)", q.Ticker, (res/q.Price-1)*100, res, cfg.BypassResistATR, cfg.BypassResistATR*atr)
 								noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("сопротивление %.2f в %.2f%% (< %.1f×ATR)", res, (res/q.Price-1)*100, cfg.BypassResistATR))
 								candJournalWrite(q, "long", "дистанция-сопротивления", now)
@@ -1992,7 +1981,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					TrendPilot: pilotBypass, TrendPilotNano: pilotNano,
 					CellPilot: cellPilot,
 					SidePilot: pilotSide, AIConfirm: aiConfirm,
-					ProactMul: proactMul, ProactBranch: proactBranch},
+					ProactMul: proactMul, ProactBranch: proactBranch, ProactExit: proactive.CopyEntryExit(proactExit)},
 			})
 			continue
 		}
@@ -2028,6 +2017,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					// Без rec("wall") — зеркало лонга: макро-режим не питает
 					// «горячий контекст» (T020).
 					debugf("[режим] шорт %s отклонён: рынок в боковике — направленности нет", q.Ticker)
+					noteRej(cfg, q.Ticker, "шорт", "Фильтр боковика закрыл вход")
 					candJournalWrite(q, "short", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -2038,6 +2028,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && -q.Score < cfg.RangeMinScore && !shortPilot {
 				// Без rec("wall") — зеркало лонга (T020).
 				debugf("[режим] шорт %s отклонён: боковик — score=%.2f слабее повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
+				noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("Боковик. Сила сигнала %.2f при повышенном пороге %.2f", -q.Score, cfg.RangeMinScore))
 				candJournalWrite(q, "short", "режим", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -2056,6 +2047,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// Сессионный гейт входов для шорта (зеркало лонга).
 			if blocked, why := entrySessionBlocked(cfg, q, now); blocked {
 				debugf("[гейт] шорт %s отклонён: %s", q.Ticker, why)
+				noteRej(cfg, q.Ticker, "шорт", why)
 				candJournalWrite(q, "short", "гейт", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -2068,17 +2060,10 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			h1SoftShort := false
 			// Контур самонастройки для шорта (зеркало лонга, этап 4).
 			tu := tuneAdj(q)
-			if tu.forbidden && !shortPilot {
-				// Без rec("wall") — зеркало лонга: запрет не питает «горячий контекст».
-				debugf("[auto-tune] шорт %s отклонён: ячейка контекста запрещена самонастройкой (час %02d МСК, режим %s)", q.Ticker, now.In(time.FixedZone("MSK", 3*60*60)).Hour(), q.Regime)
-				candJournalWrite(q, "short", "auto-tune", now) // журнал кандидатов (этап 0 проактивного модуля)
+			if tu.forbidden {
+				noteRej(cfg, q.Ticker, "шорт", "сохранённый запрет торговой политики")
+				candJournalWrite(q, "short", "auto-tune", now)
 				continue
-			}
-			if tu.forbidden && shortPilot {
-				// [шорт-пилот]: сильный SELL ИИ проходит запрещённую ячейку
-				// пилотным размером (×ShortPilotSize) — ячейка получает свежую
-				// статистику обоими исходами.
-				debugf("[шорт-пилот] шорт %s: запрещённая ячейка пропущена — пилотный вход ×%.0f%%", q.Ticker, cfg.ShortPilotSize*100)
 			}
 			// Поведенческий слой: вето шорта (зеркало лонга).
 			if bp, ok := cfg.BehaviorPriors[q.Ticker]; ok && bp.VetoShort {
@@ -2093,16 +2078,18 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.MinEntryScore > 0 && -q.Score < tu.minScore && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[min-score] шорт %s отклонён: score=%.2f слабее порога %.2f", q.Ticker, q.Score, tu.minScore)
+				noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("Сила сигнала %.3f при минимуме %.3f", -q.Score, tu.minScore))
 				candJournalWrite(q, "short", "min-score", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
 			// Проактивный контур «план сессии» для шорта (зеркало лонга): ветки
 			// сопротивления (prevHigh/узел выше), запрещённые окна, бюджет дня.
 			var proactBranch string
+			var proactExit *proactive.EntryExit
 			proactMul := 0.0
-			if cfg.Proactive != nil {
+			if dependencies.Proactive != nil {
 				day := now.In(risk.MSK).Format("2006-01-02")
-				ok, why, br, mul := cfg.Proactive.Filter(q.Ticker, day, now, q.Price, -1, q.StratsMap[strategy.AIStrategyName])
+				ok, why, br, mul := dependencies.Proactive.Filter(q.Ticker, day, now, q.Price, -1, q.StratsMap[strategy.AIStrategyName])
 				if !ok && !proactStructuralRejection(why) && cfg.ProactivePlanSoftMul > 0 {
 					// Мягкий проход план-уровня для шорта (зеркало лонга,
 					// поручение владельца 26.10.2026): структурные отказы остаются.
@@ -2110,6 +2097,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					ok, mul = true, cfg.ProactivePlanSoftMul
 				}
 				if !ok {
+					notePlan(q.Ticker, -1, false, br, 0, why)
 					rec(q.Ticker, "wall") // контекст: wall
 					debugf("[план-дня] шорт %s отклонён: %s", q.Ticker, why)
 					noteRej(cfg, q.Ticker, "шорт", why)
@@ -2119,8 +2107,17 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				proactBranch, proactMul = "", 1
 				if br != nil {
 					proactBranch = br.ID
+					var err error
+					proactExit, err = proactive.SealEntryExit(br, now, cfg.StepMins)
+					if err != nil {
+						const reason = "исходный план выхода не подтверждён"
+						notePlan(q.Ticker, -1, false, br, 0, reason)
+						noteRej(cfg, q.Ticker, "шорт", reason)
+						continue
+					}
 				}
 				proactMul = mul
+				notePlan(q.Ticker, -1, true, br, mul, why)
 			}
 			// «Конфликт-вето» для шорта (зеркало лонга): не шортиро, если хоть одна
 			// стратегия набора (включая саму стратегию-победителя) даёт противоположный
@@ -2135,13 +2132,11 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				if oppThr < 0.05 {
 					oppThr = 0.05
 				}
-				opp := strongestOpposite(q, false)
-				if m := masterOpposing(q, false); m > opp {
-					opp = m
-				}
+				opposing, opp := strongestOpposition(q, false, true)
 				if opp >= oppThr {
 					rec(q.Ticker, "wall") // контекст: wall
 					debugf("[конфликт] шорт %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, oppThr)
+					noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("«%s» даёт сигнал на покупку. Сила %.2f при пороге %.2f", opposing, opp, oppThr))
 					candJournalWrite(q, "short", "конфликт", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -2170,6 +2165,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				if cs := compositeScore(q); cs >= gate {
 					rec(q.Ticker, "wall") // контекст: wall
 					debugf("[композит-гейт] шорт %s отклонён: техкомпозит %+.2f ≥ +%.2f — шорт против технофона", q.Ticker, cs, gate)
+					noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("Технический балл %+.2f при пороге для шорта %+.2f", cs, gate))
 					candJournalWrite(q, "short", "композит-гейт", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -2192,7 +2188,8 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				}
 				if cfg.AIMinRvol > 0 && q.RVOL < aiRvol {
 					rec(q.Ticker, "wall") // контекст: wall
-					debugf("[ai-min-rvol] шорт %s отклонён: ИИ-вход при RVOL=%.2f < %.2f — без подтверждения объёмом", q.Ticker, q.RVOL, aiRvol)
+					debugf("[ai-min-rvol] шорт %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, aiRvol))
+					noteLowRelativeVolume(cfg, q, "шорт", aiRvol)
 					candJournalWrite(q, "short", "ai-min-rvol", now) // журнал кандидатов (этап 0 проактивного модуля)
 					continue
 				}
@@ -2208,7 +2205,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.RvolCompGate && cfg.RvolCompRvol > 0 && q.RVOL >= cfg.RvolCompRvol &&
 				compositeScore(q) >= cfg.RvolCompComp && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[rvol-композит] шорт %s отклонён: объёмный всплеск RVOL=%.1f при композите %+.2f — шорт разгона против технофона", q.Ticker, q.RVOL, compositeScore(q))
+				technical := compositeScore(q)
+				debugf("[rvol-композит] шорт %s отклонён: объёмный всплеск RVOL=%.1f при композите %+.2f — шорт разгона против технофона", q.Ticker, q.RVOL, technical)
+				noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("Относительный объём %.2f× при пороге %.2f×. Технический балл %+.2f при пороге %+.2f", q.RVOL, cfg.RvolCompRvol, technical, cfg.RvolCompComp))
 				candJournalWrite(q, "short", "rvol-композит", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -2217,6 +2216,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.MinTurnover > 0 && q.TurnoverPM < tu.turnMin {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[обороты] шорт %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, tu.turnMin, q.RVOL)
+				noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("Медианный оборот %.0f ₽/мин при минимуме %.0f ₽/мин", q.TurnoverPM, tu.turnMin))
 				candJournalWrite(q, "short", "обороты", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
@@ -2225,6 +2225,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			if cfg.TrendBars > 0 && !q.TrendDown && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[фильтр-тренд] шорт %s отклонён: тренд не нисходящий (цена выше SMA(%d))", q.Ticker, cfg.TrendBars)
+				noteRej(cfg, q.Ticker, "шорт", fmt.Sprintf("Цена выше или равна средней за %d свечей", cfg.TrendBars))
 				candJournalWrite(q, "short", "фильтр-тренд", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue                                          // шорт допустим только при нисходящем тренде
 			}
@@ -2243,6 +2244,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					if q.RVOL < cfg.H1ConfirmRvol {
 						rec(q.Ticker, "wall") // контекст: wall
 						debugf("[h1-фильтр] шорт %s отклонён: часовой ТФ восходящий, объёмного подтверждения нет (RVOL %.2f < %.2f)", q.Ticker, q.RVOL, cfg.H1ConfirmRvol)
+						noteRej(cfg, q.Ticker, "шорт", "Часовой тренд растёт. "+relativeVolumeRefusal(q, cfg.H1ConfirmRvol))
 						candJournalWrite(q, "short", "h1-фильтр", now) // журнал кандидатов (этап 0 проактивного модуля)
 						continue
 					}
@@ -2258,14 +2260,16 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			if cfg.RVOLMin > 0 && q.RVOL < tu.rvolMin && !revS {
 				rec(q.Ticker, "wall") // контекст: wall
-				debugf("[RVOL] шорт %s отклонён: RVOL=%.2f ниже порога %.2f", q.Ticker, q.RVOL, tu.rvolMin)
+				debugf("[RVOL] шорт %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, tu.rvolMin))
+				noteLowRelativeVolume(cfg, q, "шорт", tu.rvolMin)
 				candJournalWrite(q, "short", "RVOL", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
 			// Реверс-шорт (откат от пика) без объёма — «пик без покупателя»: отскока
 			// не будет (зеркало реверс-лонга, IRKT 01.10).
 			if revS && cfg.RevMinRvol > 0 && q.RVOL < cfg.RevMinRvol {
-				debugf("[rev-rvol] реверс-шорт %s отклонён: RVOL=%.2f ниже минимального %.2f — пик без объёма", q.Ticker, q.RVOL, cfg.RevMinRvol)
+				debugf("[rev-rvol] реверс-шорт %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, cfg.RevMinRvol))
+				noteLowRelativeVolume(cfg, q, "шорт", cfg.RevMinRvol)
 				continue
 			}
 			// Фон-гейт реверс-шорта (зеркало лонга): продажа против бычьего технофона
@@ -2303,7 +2307,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				candJournalWrite(q, "short", "у-дна", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
-			if cfg.KnifePct > 0 && q.DropPct >= cfg.KnifePct-tu.th.KnifeSub && !revS {
+			if !revS && impulseGuardBlocks(q.DropPct, cfg.KnifePct, tu.th.KnifeSub) {
 				rec(q.Ticker, "knife") // контекст: knife
 				debugf("[фильтр-нож] шорт %s отклонён: имнульс %+.1f%% за 10 свечей — резкий рост", q.Ticker, q.DropPct)
 				candJournalWrite(q, "short", "фильтр-нож", now) // журнал кандидатов (этап 0 проактивного модуля)
@@ -2334,8 +2338,9 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 				candJournalWrite(q, "short", "VWAP", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue
 			}
-			if lt, ok := lastTrade[q.Ticker]; ok && cfg.Cooldown > 0 && now.Sub(lt) < cfg.Cooldown {
-				debugf("[cooldown] шорт %s отклонён: с прошлой сделки прошло %v < %v", q.Ticker, now.Sub(lt), cfg.Cooldown)
+			lt, knownTrade := lastTrade[q.Ticker]
+			if reason := configuredEntryCooldownReason(cfg.Cooldown, lt, knownTrade, now); reason != "" {
+				debugf("[cooldown] шорт %s отклонён: %s", q.Ticker, reason)
 				candJournalWrite(q, "short", "cooldown", now) // журнал кандидатов (этап 0 проактивного модуля)
 				continue                                      // ещё не прошёл интервал между сделками
 			}
@@ -2364,7 +2369,7 @@ func decide(cfg EngineConfig, quotes []Quote, pos map[string]int, free, deposit 
 					Price: q.SellLimit, Reason: "открытие шорта по сигналу продажи",
 					Strategy: q.Strategy, Strats: q.Strats, Rev: revS, Trial: trial,
 					ShortPilot: shortPilot,
-					ProactMul:  proactMul, ProactBranch: proactBranch},
+					ProactMul:  proactMul, ProactBranch: proactBranch, ProactExit: proactive.CopyEntryExit(proactExit)},
 			})
 		}
 	}
@@ -2463,5 +2468,24 @@ func strongOppositionCount(q *Quote, long bool, thr float64) int {
 func noteRej(cfg EngineConfig, ticker, dir, reason string) {
 	if cfg.NoteReject != nil {
 		cfg.NoteReject(ticker, dir, reason)
+	}
+}
+
+func noteLowRelativeVolume(cfg EngineConfig, q *Quote, dir string, minimum float64) {
+	if cfg.NoteReject != nil {
+		noteRej(cfg, q.Ticker, dir, relativeVolumeRefusal(q, minimum))
+	}
+}
+
+func relativeVolumeRefusal(q *Quote, minimum float64) string {
+	switch q.RVOLIssue {
+	case intraday.RVOLHistoryMissing:
+		return fmt.Sprintf("Относительный объём недоступен. Для расчёта нужно не менее %d свечей", intraday.RVOLWarmupBars)
+	case intraday.RVOLWindowIncomplete:
+		return "Относительный объём недоступен. Есть разрыв в последовательности из 10 свечей"
+	case intraday.RVOLReferenceZero:
+		return "Относительный объём недоступен. Объём предыдущих пяти свечей равен нулю"
+	default:
+		return fmt.Sprintf("Относительный объём %.3f× при минимуме %.3f×", q.RVOL, minimum)
 	}
 }

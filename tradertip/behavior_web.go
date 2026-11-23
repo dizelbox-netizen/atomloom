@@ -11,13 +11,17 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
+
+	"bytes"
 	"sync"
 	"time"
+	"tradertip/internal/behavior"
+	"tradertip/internal/durablefile"
+	"tradertip/internal/strictjson"
 )
 
 // behaviorLastPath — файл сводки последнего завершённого исследования.
-func behaviorLastPath() string { return filepath.Join("data", "behavior", "last-study.json") }
+func behaviorLastPath() string { return defaultBehaviorPaths().lastPath() }
 
 // behState — публичное состояние задания (для UI/API).
 type behaviorState struct {
@@ -78,6 +82,8 @@ func (j *behaviorJob) started() time.Time {
 }
 
 func (d *dashboard) behaviorJobP() *behaviorJob {
+	d.behJobMu.Lock()
+	defer d.behJobMu.Unlock()
 	if d.behJob == nil {
 		d.behJob = &behaviorJob{}
 	}
@@ -95,7 +101,7 @@ func (d *dashboard) startBehaviorStudy() error {
 	j.running = true
 	j.cancel = make(chan struct{})
 	j.closed = false
-	j.st = behaviorState{Running: true, Phase: "подготовка", Started: time.Now().Format("15:04:05")}
+	j.st = behaviorState{Running: true, Phase: "подготовка", Started: time.Now().Format(time.RFC3339)}
 	j.mu.Unlock()
 	cancelled := func() bool {
 		j.mu.Lock()
@@ -110,16 +116,25 @@ func (d *dashboard) startBehaviorStudy() error {
 			return false
 		}
 	}
-	stocks := d.stocks // рабочий список дашборда (те же 112)
+	stocks := append([]Stock(nil), d.stocks...) // рабочий список дашборда (те же 112)
+	paths := d.behaviorPaths()
 	go func() {
 		start := time.Now()
 		j.setPhase("данные", "сбор дневных баров из кэша и RAW-поминуток")
-		res, err := runBehaviorStudy(stocks, func(done, total int, note string) {
+		res, err := runBehaviorStudyAt(paths, stocks, func(done, total int, note string) {
 			j.setProgress(done, total, note)
 		}, cancelled)
 		// Финал БЕЗ вызова cancelled() под мьютексом (он сам берёт j.mu —
 		// иначе самодедлок): флаг отмены читаем отдельным select'ом.
 		wasCancelled := cancelled()
+		if !wasCancelled && err == nil {
+			raw, encodeErr := json.Marshal(res)
+			if encodeErr != nil {
+				err = fmt.Errorf("research draft saved; summary encoding failed")
+			} else if durablefile.Write(paths.lastPath(), raw, 0600) != nil {
+				err = fmt.Errorf("research draft saved; summary persistence failed")
+			}
+		}
 		j.mu.Lock()
 		j.running = false
 		j.st.Running = false
@@ -136,10 +151,7 @@ func (d *dashboard) startBehaviorStudy() error {
 			j.st.Done, j.st.Total, j.st.Pct = res.Studied, len(stocks), 100
 			j.st.Result = res
 			j.st.BuiltAt = res.BuiltAt
-			// Персистентная сводка для страницы после рестарта.
-			if b, mErr := json.MarshalIndent(res, "", " "); mErr == nil {
-				_ = os.WriteFile(behaviorLastPath(), b, 0o644)
-			}
+
 		}
 		j.mu.Unlock()
 	}()
@@ -180,15 +192,40 @@ func (d *dashboard) apiBehaviorCancelHandler(w http.ResponseWriter, r *http.Requ
 // apiBehaviorStateHandler — GET /api/behavior/state: состояние + последняя сводка.
 func (d *dashboard) apiBehaviorStateHandler(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
+	if r.Method != http.MethodGet {
+		http.Error(w, "ожидается GET", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	st := d.behaviorJobP().snapshot()
-	// Персистентная сводка последнего завершённого исследования (вне задания).
-	if st.Result == nil {
-		if b, err := os.ReadFile(behaviorLastPath()); err == nil {
+	if st.Result == nil && !st.Running && st.Error == "" && !st.Cancelled {
+		raw, err := behavior.ReadStudyMember(d.behaviorPaths().lastPath(), 2<<20)
+		if err != nil && !os.IsNotExist(err) {
+			st.Error = "Сохранённый результат исследования недоступен"
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else if err == nil {
 			var last studyResult
-			if json.Unmarshal(b, &last) == nil && last.Studied > 0 {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if strictjson.Check(raw) != nil || decoder.Decode(&last) != nil || last.Studied <= 0 {
+				st.Error = "Сохранённый результат исследования повреждён"
+				w.WriteHeader(http.StatusServiceUnavailable)
+			} else if last.Draft == nil && last.Status == "" {
+				last.Status = "LEGACY_UNVERIFIED"
 				st.Result = &last
 				st.BuiltAt = last.BuiltAt
+			} else if last.Draft != nil && last.Status == "RESEARCH_ONLY" {
+				checked, e := behavior.InspectStudyDraft(d.behaviorPaths().Data, last.Draft.ID)
+				if e != nil || checked != *last.Draft || checked.Tickers != last.Studied || checked.SummarySHA256 != behaviorSummaryID(last) {
+					st.Error = "Архив исследования не подтверждён"
+					w.WriteHeader(http.StatusServiceUnavailable)
+				} else {
+					st.Result = &last
+					st.BuiltAt = last.BuiltAt
+				}
+			} else {
+				st.Error = "Статус исследования не подтверждён"
+				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 		}
 	}

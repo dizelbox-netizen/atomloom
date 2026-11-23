@@ -37,6 +37,23 @@ func TestAddDeduplicatesByID(t *testing.T) {
 	}
 }
 
+func TestAddRejectsConflictingReplay(t *testing.T) {
+	s := tmpStore(t)
+	tr := mkTrade("SBER", 2, 200, true, "2026-09-03T12:00:00+03:00")
+	if err := s.Add(tr); err != nil {
+		t.Fatal(err)
+	}
+	changed := tr
+	changed.PnL--
+	if err := s.Add(changed); err == nil {
+		t.Fatal("different amounts silently accepted for same ID")
+	}
+	all, err := s.All()
+	if err != nil || len(all) != 1 || all[0].PnL != tr.PnL {
+		t.Fatal("original evidence changed", all, err)
+	}
+}
+
 // TestAllDoesNotDropNonDayFiles проверяет, что сторонние JSON-файлы (например
 // model.json) не ломают загрузку истории сделок.
 func TestAllDoesNotDropNonDayFiles(t *testing.T) {

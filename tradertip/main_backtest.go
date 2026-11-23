@@ -35,14 +35,16 @@ func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, int
 			if err != nil || len(candles) == 0 {
 				return
 			}
-			lot := 1
+			// A present reference/configuration value is still historically
+			// unverified; an absent value must not become a one-share lot.
+			lot := 0
 			if s.Lot > 0 {
 				lot = s.Lot
 			} else if l := lotSizes[s.Ticker]; l > 0 {
 				lot = l
 			}
 			mu.Lock()
-			bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: lot, Candles: candles})
+			bsp = append(bsp, backtest.BasketStock{Ticker: s.Ticker, Lot: lot, Candles: candles, IntervalMinutes: interval})
 			mu.Unlock()
 		}()
 	}
@@ -50,8 +52,22 @@ func loadBasketStocks(ctx context.Context, src CandleSource, stocks []Stock, int
 	return bsp
 }
 
+// A cached price history does not supply an instrument lot. Missing reference
+// values stay absent for Basket's rejection instead of becoming lot one.
+func cachedBasketStocks(candles map[string][]moex.Candle, tickers []string, interval int, lotSizes map[string]int) []backtest.BasketStock {
+	result := make([]backtest.BasketStock, 0, len(tickers))
+	for _, ticker := range tickers {
+		result = append(result, backtest.BasketStock{Ticker: ticker, Lot: lotSizes[ticker], Candles: candles[ticker], IntervalMinutes: interval})
+	}
+	return result
+}
+
 // printReport печатает метрики бэктест-отчёта (полный или OOS).
 func printReport(r backtest.Report) {
+	if r.InputError != "" {
+		console.Status("error", r.InputError)
+		return
+	}
 	retCol := colorMuted
 	if r.TotalRetPct > 0 {
 		retCol = colorGood
@@ -69,28 +85,48 @@ func printReport(r backtest.Report) {
 }
 
 // volStopDesc описывает способ установки стоп/тейк для стартовой конфигурации.
-// localDailyFromRaw — дневные свечи из локальных raw-баров: агрегирует
-// 5-минутные бары симулятора (simDayCandles) в дневные закрытия. Fallback
-// режима --pairs, когда MOEX недоступен. Свеча получает время последнего бара дня.
+// localDailyFromRaw is an OHLCV aggregation, not the last five-minute candle
+// relabeled as a whole trading day. Calendar completeness remains unverified.
 func localDailyFromRaw(ticker string, days int) []moex.Candle {
-	m5 := simDayCandles(ticker, days)
+	return aggregateDailyCandles(simDayCandles(ticker, days))
+}
+
+func aggregateDailyCandles(bars []moex.Candle) []moex.Candle {
+	loc := time.FixedZone("MSK", 3*60*60)
 	var out []moex.Candle
-	var curDay string
-	var last moex.Candle
-	for _, c := range m5 {
-		d := c.Begin.Format("2006-01-02")
-		if d != curDay {
-			if curDay != "" {
-				out = append(out, last)
-			}
-			curDay = d
+	var currentDay string
+	for i, c := range bars {
+		if c.Begin.IsZero() || c.Volume < 0 || !positiveFiniteCandle(c) {
+			return nil
 		}
-		last = c
-	}
-	if curDay != "" {
-		out = append(out, last)
+		if i > 0 && !c.Begin.After(bars[i-1].Begin) {
+			return nil
+		}
+		day := c.Begin.In(loc).Format("2006-01-02")
+		if day != currentDay {
+			out = append(out, c)
+			currentDay = day
+			continue
+		}
+		p := &out[len(out)-1]
+		if c.Volume > int(^uint(0)>>1)-p.Volume {
+			return nil
+		}
+		p.High = math.Max(p.High, c.High)
+		p.Low = math.Min(p.Low, c.Low)
+		p.Close = c.Close
+		p.Volume += c.Volume
 	}
 	return out
+}
+
+func positiveFiniteCandle(c moex.Candle) bool {
+	for _, x := range []float64{c.Open, c.High, c.Low, c.Close} {
+		if x <= 0 || math.IsNaN(x) || math.IsInf(x, 0) {
+			return false
+		}
+	}
+	return c.High >= math.Max(c.Open, c.Close) && c.Low <= math.Min(c.Open, c.Close) && c.High >= c.Low
 }
 
 func volStopDesc(useVol bool, stopPct, takePct float64) string {

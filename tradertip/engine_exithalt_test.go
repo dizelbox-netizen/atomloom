@@ -67,7 +67,7 @@ func TestExitRejectHalt(t *testing.T) {
 func TestExitHaltPlaceGate(t *testing.T) {
 	t.Parallel()
 	fb := &fakeBroker{sellErr: fmt.Errorf("rpc error: code = Unknown desc = 30079")}
-	e := NewEngine(EngineConfig{ExitRejectHalt: 2}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	e := newExecutionTestEngine(EngineConfig{ExitRejectHalt: 2}, fb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 
 	exit := Action{Ticker: "A", IsBuy: false, Shares: 10, Price: 100}
 	// Позиция в леджере — заявка признаётся выходом (exitByLedger).

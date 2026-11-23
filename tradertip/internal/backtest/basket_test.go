@@ -23,11 +23,17 @@ func (flipInd) Signal(prices []float64) (strategy.Signal, string) {
 	return strategy.Sell, ""
 }
 
-// mkCandles строит свечи из цен закрытия (ежедневно с start, по МСК).
+// mkCandles supplies a continuous synthetic path: each open equals the previous
+// close, so code tests never rely on a production fallback for missing opens.
 func mkCandles(prices []float64, start time.Time) []moex.Candle {
 	out := make([]moex.Candle, len(prices))
 	for i, p := range prices {
-		out[i] = moex.Candle{Begin: start.AddDate(0, 0, i), Close: p, Volume: 1_000_000}
+		open := p
+		if i > 0 {
+			open = prices[i-1]
+		}
+		out[i] = moex.Candle{Begin: start.AddDate(0, 0, i), Open: open,
+			High: math.Max(open, p), Low: math.Min(open, p), Close: p, Volume: 1_000_000}
 	}
 	return out
 }
@@ -132,18 +138,22 @@ func TestBasketRegimeCutsSize(t *testing.T) {
 }
 
 func TestBasketIntradayExitsDaily(t *testing.T) {
-	// Два бара в каждом дне: сигнал на первом баре успевает исполниться, последний
-	// бар дня не генерирует новый вход, потому что его close известен после EOD.
-	prices := []float64{100, 101, 102, 103}
-	hours := []int{10, 11, 10, 11}
-	days := []int{1, 1, 2, 2}
+	// Each day includes an observed 22:40 opening for the predeclared hard exit.
+	prices := []float64{100, 101, 101, 102, 103, 103}
+	hours := []int{10, 11, 22, 10, 11, 22}
+	days := []int{1, 1, 1, 2, 2, 2}
 	candles := make([]moex.Candle, len(prices))
 	for i, p := range prices {
+		minute := 0
+		if hours[i] == 22 {
+			minute = 40
+		}
 		candles[i] = moex.Candle{
-			Begin:  time.Date(2025, 1, days[i], hours[i], 0, 0, 0, msk),
+			Begin:  time.Date(2025, 1, days[i], hours[i], minute, 0, 0, msk),
+			Open:   prices[max(0, i-1)],
 			Close:  p,
-			High:   p,
-			Low:    p,
+			High:   math.Max(prices[max(0, i-1)], p),
+			Low:    math.Min(prices[max(0, i-1)], p),
 			Volume: 1_000_000,
 		}
 	}
@@ -158,8 +168,8 @@ func TestBasketIntradayExitsDaily(t *testing.T) {
 		BuyBias:  0.002,
 		SellBias: 0.002,
 	})
-	if res.Full.Trades == 0 {
-		t.Fatalf("внутридневной прогон должен дать сделки, got 0")
+	if res.Full.Trades != 2 || res.ExitExecution.OvernightCarryViolations != 0 || len(res.Positions) != 0 {
+		t.Fatalf("expected two scheduled daily exits without overnight carry: %+v", res)
 	}
 }
 
@@ -217,15 +227,20 @@ func TestBasketShortEntryAndCover(t *testing.T) {
 func TestBasketShortClosedAtEOD(t *testing.T) {
 	// Падение в первый день: шорт открылся на первом баре. Последний бар дня не
 	// генерирует новый вход; позиция закрывается EOD.
-	prices := []float64{110, 100}
-	hours := []int{10, 11}
+	prices := []float64{110, 100, 100}
+	hours := []int{10, 11, 22}
 	candles := make([]moex.Candle, len(prices))
 	for i, p := range prices {
+		minute := 0
+		if hours[i] == 22 {
+			minute = 40
+		}
 		candles[i] = moex.Candle{
-			Begin:  time.Date(2025, 1, 1, hours[i], 0, 0, 0, msk),
+			Begin:  time.Date(2025, 1, 1, hours[i], minute, 0, 0, msk),
+			Open:   prices[max(0, i-1)],
 			Close:  p,
-			High:   p,
-			Low:    p,
+			High:   math.Max(prices[max(0, i-1)], p),
+			Low:    math.Min(prices[max(0, i-1)], p),
 			Volume: 1_000_000,
 		}
 	}
@@ -357,9 +372,9 @@ func TestBasketTopNRanksByScore(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
 	stocks := []BasketStock{
 		// A — первый по порядку, но слабый по баллу.
-		{Ticker: "A", Lot: 1, Candles: mkCandles([]float64{100, 101}, start)},
+		{Ticker: "A", Lot: 1, Candles: mkCandles([]float64{100, 101, 101}, start)},
 		// B — второй по порядку и сильный по баллу.
-		{Ticker: "B", Lot: 1, Candles: mkCandles([]float64{200, 220}, start)},
+		{Ticker: "B", Lot: 1, Candles: mkCandles([]float64{200, 220, 220}, start)},
 	}
 	res := RunBasket(priceScored{}, stocks, BasketParams{
 		Initial:      100_000,
@@ -444,6 +459,13 @@ func TestBasketDailyBreakerBlocksOtherTickers(t *testing.T) {
 		{Ticker: "LOSER", Lot: 1, Candles: mkCandles([]float64{100, 90, 91}, start)},
 		{Ticker: "OTHER", Lot: 1, Candles: mkCandles([]float64{200, 200, 200}, start)},
 	}
+	// All three bars belong to the same session; daily fixtures would reset the
+	// daily breaker before OTHER's next-open order, testing a different rule.
+	for si := range stocks {
+		for ci := range stocks[si].Candles {
+			stocks[si].Candles[ci].Begin = start.Add(time.Duration(ci) * time.Minute)
+		}
+	}
 	riskCfg := risk.DefaultConfig()
 	riskCfg.MaxDailyLoss = 0.005
 	riskCfg.MaxPosShare = 0.95
@@ -466,9 +488,9 @@ func TestBasketDailyBreakerBlocksOtherTickers(t *testing.T) {
 func TestBasketTopNAllowsFullLimit(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
 	stocks := []BasketStock{
-		{Ticker: "WEAK", Lot: 1, Candles: mkCandles([]float64{100, 101}, start)},
-		{Ticker: "GOOD", Lot: 1, Candles: mkCandles([]float64{200, 220}, start)},
-		{Ticker: "BEST", Lot: 1, Candles: mkCandles([]float64{300, 330}, start)},
+		{Ticker: "WEAK", Lot: 1, Candles: mkCandles([]float64{100, 101, 101}, start)},
+		{Ticker: "GOOD", Lot: 1, Candles: mkCandles([]float64{200, 220, 220}, start)},
+		{Ticker: "BEST", Lot: 1, Candles: mkCandles([]float64{300, 330, 330}, start)},
 	}
 	res := RunBasket(priceScored{}, stocks, BasketParams{
 		Initial:      1_000_000,
@@ -487,8 +509,8 @@ func TestBasketTopNAllowsFullLimit(t *testing.T) {
 func TestBasketTopNRanksShortsByStrength(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
 	stocks := []BasketStock{
-		{Ticker: "A", Lot: 1, Candles: mkCandles([]float64{100, 99}, start)},
-		{Ticker: "B", Lot: 1, Candles: mkCandles([]float64{200, 160}, start)},
+		{Ticker: "A", Lot: 1, Candles: mkCandles([]float64{100, 99, 99}, start)},
+		{Ticker: "B", Lot: 1, Candles: mkCandles([]float64{200, 160, 160}, start)},
 	}
 	res := RunBasket(priceShortScored{}, stocks, BasketParams{
 		Initial:   100_000,
@@ -513,7 +535,7 @@ func TestBasketTopNRanksShortsByStrength(t *testing.T) {
 // при плече: капитал после шорта «в ноль» должен отличаться только двумя комиссиями.
 func TestBasketShortMarginAndCommission(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
-	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 100}, start)}}
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 100, 100}, start)}}
 	res := RunBasket(priceShortScored{}, stocks, BasketParams{
 		Initial:  100_000,
 		Cost:     execution.CostModel{CommissionPct: 0.001},
@@ -533,7 +555,7 @@ func TestBasketShortMarginAndCommission(t *testing.T) {
 // комиссию заявка ужимается, а не отбрасывается целиком.
 func TestBasketAffordabilityKeepsEntry(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
-	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 100}, start)}}
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 100, 100}, start)}}
 	res := RunBasket(priceScored{}, stocks, BasketParams{
 		Initial: 1_000,
 		Cost:    execution.CostModel{CommissionPct: 0.01},
@@ -552,7 +574,7 @@ func TestBasketAffordabilityKeepsEntry(t *testing.T) {
 // стороне цены, а не по идеальному close.
 func TestBasketStopUsesSpread(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
-	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 90}, start)}}
+	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles([]float64{100, 90, 90}, start)}}
 	res := RunBasket(alwaysBuyC{}, stocks, BasketParams{
 		Initial:    100_000,
 		Cost:       execution.CostModel{SpreadPct: 0.01},
@@ -562,8 +584,9 @@ func TestBasketStopUsesSpread(t *testing.T) {
 		BuyBias:    0,
 		SellBias:   0,
 	})
-	// Риск-движок открывает 50 шт: вход 101, стоп-продажа 89.1.
-	if math.Abs(res.Full.Capital-99_405) > 1e-6 {
+	// The 5% position ceiling is rechecked at actual fill=101: floor(5000/101)
+	// is 49 shares, not the signal-time 50. Exit costs apply once at 89.1.
+	if math.Abs(res.Full.Capital-99_416.9) > 1e-6 {
 		t.Fatalf("стоп должен учитывать спред, capital=%.2f, trades=%+v", res.Full.Capital, res.Trades)
 	}
 }
@@ -595,7 +618,7 @@ func TestBasketBuyAndHoldBaseline(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
 	stocks := []BasketStock{
 		{Ticker: "A", Lot: 1, Candles: mkCandles([]float64{100, 110}, start)},
-		{Ticker: "B", Lot: 1, Candles: mkCandles([]float64{100, 90}, start)},
+		{Ticker: "B", Lot: 1, Candles: mkCandles([]float64{100, 90, 90}, start)},
 	}
 	res := RunBasket(alwaysBuyC{}, stocks, BasketParams{Initial: 100_000, Risk: risk.DefaultConfig()})
 	// Ожидаем среднее от +10% и −10% = 0%.
@@ -611,16 +634,21 @@ func TestBasketDailyCircuitBreakerBlocksNewEntries(t *testing.T) {
 	// Движение задаем достаточно резким, чтобы волатильностный стоп реально
 	// срабатывал до следующего сигнала: иначе кандидат на повторный вход
 	// корректно не создается, потому что первая позиция еще открыта.
-	prices := []float64{100, 80, 81, 100, 70, 72, 40}
-	hours := []int{10, 11, 12, 10, 11, 12, 13}
-	days := []int{1, 1, 1, 2, 2, 2, 2}
+	prices := []float64{100, 80, 81, 100, 70, 72, 40, 40}
+	hours := []int{10, 11, 12, 10, 11, 12, 13, 14}
+	days := []int{1, 1, 1, 2, 2, 2, 2, 2}
 	candles := make([]moex.Candle, len(prices))
 	for i, p := range prices {
+		minute := 0
+		if hours[i] == 22 {
+			minute = 40
+		}
 		candles[i] = moex.Candle{
-			Begin:  time.Date(2025, 1, days[i], hours[i], 0, 0, 0, msk),
+			Begin:  time.Date(2025, 1, days[i], hours[i], minute, 0, 0, msk),
+			Open:   prices[max(0, i-1)],
 			Close:  p,
-			High:   p,
-			Low:    p,
+			High:   math.Max(prices[max(0, i-1)], p),
+			Low:    math.Min(prices[max(0, i-1)], p),
 			Volume: 1_000_000,
 		}
 	}
@@ -709,7 +737,7 @@ func TestBasketTakeProfitClosesAtTarget(t *testing.T) {
 // частичная фиксация должна входить в ReturnPct итоговой сделки, а не теряться
 // в агрегате и не искажать Monte Carlo.
 func TestBasketScaleOutTradeReturnIncludesPartialProfit(t *testing.T) {
-	prices := []float64{100, 120, 110, 90}
+	prices := []float64{100, 120, 110, 90, 90}
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
 	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: mkCandles(prices, start)}}
 	res := RunBasket(alwaysBuyC{}, stocks, BasketParams{
@@ -821,10 +849,11 @@ func TestBasketShortScaleOutLeavesRemainder(t *testing.T) {
 	start := time.Date(2025, 1, 1, 10, 0, 0, 0, msk)
 	// Шорт по ~100; первое касание тейка (90), возврат к 95, затем стоп по 99.9.
 	candles := []moex.Candle{
-		{Begin: start, Close: 100, High: 100, Low: 100, Volume: 1_000_000},
-		{Begin: start.Add(time.Hour), Close: 89, High: 89, Low: 89, Volume: 1_000_000},
-		{Begin: start.Add(2 * time.Hour), Close: 95, High: 95, Low: 95, Volume: 1_000_000},
-		{Begin: start.Add(3 * time.Hour), Close: 99, High: 99, Low: 99, Volume: 1_000_000},
+		{Begin: start, Open: 100, Close: 100, High: 100, Low: 100, Volume: 1_000_000},
+		{Begin: start.Add(time.Hour), Open: 100, Close: 89, High: 100, Low: 89, Volume: 1_000_000},
+		{Begin: start.Add(2 * time.Hour), Open: 89, Close: 95, High: 95, Low: 89, Volume: 1_000_000},
+		{Begin: start.Add(3 * time.Hour), Open: 95, Close: 99, High: 99, Low: 95, Volume: 1_000_000},
+		{Begin: start.Add(4 * time.Hour), Open: 99, Close: 99, High: 99, Low: 99, Volume: 1_000_000},
 	}
 	stocks := []BasketStock{{Ticker: "SBER", Lot: 1, Candles: candles}}
 	res := RunBasket(sellThenBuyC{nSell: 3}, stocks, BasketParams{

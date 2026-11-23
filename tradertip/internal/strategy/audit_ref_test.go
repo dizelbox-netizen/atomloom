@@ -583,6 +583,26 @@ func TestRefSupertrend(t *testing.T) {
 	}
 }
 
+func TestSupertrendExactPrefixParity(t *testing.T) {
+	candles := make([]Candle, 192)
+	for i := range candles {
+		price := 100 + 7*math.Sin(float64(i)/9) + float64(i)/14
+		candles[i] = Candle{High: price + .4, Low: price - .2, Close: price}
+	}
+	for _, period := range []int{1, 10, 16, 17, 37} {
+		for n := period + 3; n <= len(candles); n++ {
+			stop, up := supertrend(candles[:n], period, 3.25)
+			refStop, refUp := refSupertrend(candles[:n], period, 3.25)
+			if up != refUp || math.Float64bits(stop) != math.Float64bits(refStop) {
+				t.Fatalf("period %d prefix %d: got %.17g, %v; want %.17g, %v", period, n, stop, up, refStop, refUp)
+			}
+		}
+	}
+	if stop, up := supertrend(candles[:6], 10, 3); !math.IsNaN(stop) || !up {
+		t.Fatalf("an incomplete window produced a stop: %g, %v", stop, up)
+	}
+}
+
 // TestATRVsWilder — измеряет отклонение реализации ATR (средняя TrueRange) от
 // классического сглаженного ATR Уайлдера на реальных данных, чтобы зафиксировать
 // задокументированное различие в числах.

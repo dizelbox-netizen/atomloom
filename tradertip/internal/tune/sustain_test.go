@@ -1,9 +1,11 @@
 package tune
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,91 +28,51 @@ func sustainProvider(t *testing.T) *LiveProvider {
 // убыточный период → система сама спускается в observe, откатывает последний
 // применённый пакет корректировок и пишет алерт в журнал.
 
-func TestDegradationFlipsToObserveAndRollsBack(t *testing.T) {
-	lowEvidence(t, MinCellN)
+func TestDegradationHoldsEntriesWithoutRemovingPolicy(t *testing.T) {
 	p := sustainProvider(t)
 	day := base
-	rec := func(pnl float64) {
-		p.Report(day, pnl, 0)
-	}
-
-	// Фаза 1: окупающийся период (20 торговых дней, PF > 1).
 	for d := 0; d < 20; d++ {
-		rec(150)
-		rec(-100)
-		day = day.Add(24 * time.Hour)
+		reportSustainFixture(p, day, 150, 0)
+		reportSustainFixture(p, day, -100, 0)
+		day = day.AddDate(0, 0, 1)
 	}
-	if st := p.tbl.Sustain; st == nil || !st.Sustainable || st.Status != ModeApply {
-		t.Fatalf("оккупированный период должен держать apply: %+v", p.tbl.Sustain)
+	if p.tbl.Sustain == nil || !p.tbl.Sustain.Sustainable {
+		t.Fatal("positive control failed")
 	}
-
-	// Применяем пакет корректировок (бандит ужесточает ячейку) — он должен
-	// попасть в цепочку версий и быть откачен при деградации. Бенчмарк бандита
-	// задаём нормальной группой (половина в плюс).
-	for i := 0; i < 20; i++ {
-		p.Observe(EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}, Outcome{TradeID: "g", PnL: 100, Win: true}, day)
-		p.Observe(EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}, Outcome{TradeID: "g", PnL: -100, Win: false}, day)
-	}
-	before := p.tbl.Version
-	snapN := len(p.tbl.Versions)
-	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 20000, Vol: 0.8}
-	for i := 0; i < 20; i++ {
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, day)
-	}
-	if p.tbl.Version <= before || len(p.tbl.Versions) <= snapN {
-		t.Fatal("изменение не зафиксировано в цепочке версий")
-	}
-	// С усиленным темпом бандита (окно 12ч, N≥10) за один день успевают
-	// ужесточиться НЕСКОЛЬКО состояний иерархии — фиксируем ступень часовой оси
-	// непосредственно перед деградацией: откат обязан вернуть ровно её.
-	stepsHour13 := 0
-	if st := p.tbl.Axes["час 13"]; st != nil {
-		stepsHour13 = st.MinScoreSteps
-	}
-
-	// Фаза 2: искусственная деградация — 20 убыточных торговых дней.
+	p.snapshotLocked("legacy restriction fixture")
+	p.tbl.Global = &CellState{MinScoreSteps: 2}
+	p.tbl.Version++
+	version := p.tbl.Version
+	history := len(p.tbl.Versions)
 	for d := 0; d < 20; d++ {
-		rec(-200)
-		day = day.Add(24 * time.Hour)
+		reportSustainFixture(p, day, -200, 0)
+		day = day.AddDate(0, 0, 1)
 	}
-	st := p.tbl.Sustain
-	if st == nil || !st.Degraded {
-		t.Fatalf("деградация не обнаружена: %+v", st)
+	if p.Mode() != ModeObserve || !p.tbl.Sustain.Degraded || p.EntryBlockReason() == "" {
+		t.Fatal("degradation did not hold new entries")
 	}
-	if st.Status != ModeObserve && st.Status != "rollback" {
-		t.Fatalf("после деградации режим должен быть observe/rollback, got %q", st.Status)
+	if p.tbl.Global == nil || p.tbl.Global.MinScoreSteps != 2 || p.tbl.Version != version || len(p.tbl.Versions) != history {
+		t.Fatal("degradation removed the existing policy")
 	}
-	if p.mode != ModeObserve {
-		t.Fatalf("режим провайдера должен спуститься в observe, got %q", p.mode)
-	}
-	// Профиль откачен к состоянию до ПОСЛЕДНЕГО пакета: ступень часовой оси —
-	// какой была перед фазой деградации (фаза 2 бандит не трогает: Report ≠ Observe).
-	if got := p.tbl.Axes["час 13"]; got != nil && got.MinScoreSteps != stepsHour13 {
-		t.Fatalf("последний пакет должен быть откачен: ступень час 13 = %d, до деградации была %d", got.MinScoreSteps, stepsHour13)
-	}
-	// Алерт в журнале.
-	p.Close()
-	data, _ := os.ReadFile(filepath.Join(p.tblPath, "..", "param_journal.jsonl"))
-	if !strings.Contains(string(data), "ДЕГРАДАЦИЯ") {
-		t.Fatalf("в журнале нет алерта деградации:\n%s", data)
+	if !p.Active(EntryCtx{}).Forbidden {
+		t.Fatal("degraded policy allowed new entries")
 	}
 }
 
-// TestRecoveryAfterCooldown — после деградации и кулдауна восстановление метрик
-// на новом окне возвращает apply.
+// Recovery after cooldown is evidence for review, not automatic activation.
 
-func TestRecoveryAfterCooldown(t *testing.T) {
+func TestRecoveryAfterCooldownRequiresValidation(t *testing.T) {
 	p := sustainProvider(t)
 	day := base
 	// Хороший старт.
 	for d := 0; d < 20; d++ {
-		p.Report(day, 150, 0)
-		p.Report(day, -100, 0)
+		reportSustainFixture(p, day, 150, 0)
+		reportSustainFixture(p, day, -100, 0)
 		day = day.Add(24 * time.Hour)
 	}
 	// Деградация.
 	for d := 0; d < 20; d++ {
-		p.Report(day, -200, 0)
+		reportSustainFixture(p, day, -200, 0)
 		day = day.Add(24 * time.Hour)
 	}
 	if !p.tbl.Sustain.Degraded {
@@ -118,7 +80,7 @@ func TestRecoveryAfterCooldown(t *testing.T) {
 	}
 	// Кулдаун ещё не прошёл — даже хорошие сделки не возвращают apply.
 	for d := 0; d < 5; d++ {
-		p.Report(day, 200, 0)
+		reportSustainFixture(p, day, 200, 0)
 		day = day.Add(24 * time.Hour)
 	}
 	if p.mode == ModeApply {
@@ -126,12 +88,12 @@ func TestRecoveryAfterCooldown(t *testing.T) {
 	}
 	// Новое окно после кулдауна: 20 торговых дней в плюс.
 	for d := 0; d < 20; d++ {
-		p.Report(day, 150, 0)
-		p.Report(day, -100, 0)
+		reportSustainFixture(p, day, 150, 0)
+		reportSustainFixture(p, day, -100, 0)
 		day = day.Add(24 * time.Hour)
 	}
-	if p.mode != ModeApply || p.tbl.Sustain.Degraded {
-		t.Fatalf("после восстановления ожидали apply, got mode=%q sustain=%+v", p.mode, p.tbl.Sustain)
+	if p.mode != ModeObserve || !p.tbl.Sustain.Degraded || !p.tbl.Sustain.Sustainable {
+		t.Fatalf("recovered metrics must retain the review hold: mode=%q sustain=%+v", p.mode, p.tbl.Sustain)
 	}
 }
 
@@ -158,7 +120,7 @@ func TestEconomicsRollback(t *testing.T) {
 	p.tbl.Version++
 	p.dirty = true
 
-	rep := p.CheckEconomics(all, base)
+	rep := p.CheckEconomics(completeSyntheticHistory(all), base.Add(30*24*time.Hour))
 	if len(rep.Windows) != 2 {
 		t.Fatalf("ожидали два окна экономики, got %d", len(rep.Windows))
 	}
@@ -169,11 +131,11 @@ func TestEconomicsRollback(t *testing.T) {
 	if rep.Windows[0].Contribution >= 0 || rep.Windows[1].Contribution >= 0 {
 		t.Fatalf("в обоих окнах вклад должен быть отрицательным: %+v", rep.Windows)
 	}
-	if rep.Action != "rolled-back" {
-		t.Fatalf("два отрицательных окна должны откатывать пакет, got %q", rep.Action)
+	if rep.Action != "review_required" {
+		t.Fatalf("negative subset diagnostics require review, got %q (%s)", rep.Action, rep.Reason)
 	}
-	if p.tbl.Global != nil {
-		t.Fatal("после отката глобальная линия должна быть снята")
+	if p.tbl.Global == nil || p.tbl.Global.MinScoreSteps != 5 || p.tbl.Version != 1 || len(p.tbl.Versions) != 1 {
+		t.Fatal("diagnostics must preserve trading restrictions and version history")
 	}
 }
 
@@ -185,8 +147,8 @@ func TestDecayKillSwitch(t *testing.T) {
 	day := base
 	// Роллинг-окно с PF 0.8 (живой PF слабый).
 	for d := 0; d < 20; d++ {
-		p.Report(day, 80, 0)
-		p.Report(day, -100, 0)
+		reportSustainFixture(p, day, 80, 0)
+		reportSustainFixture(p, day, -100, 0)
 		day = day.Add(24 * time.Hour)
 	}
 	p.SetExpectation(2.0) // офлайн-ожидание PF 2.0 → порог 1.0
@@ -203,11 +165,11 @@ func TestDecayKillSwitch(t *testing.T) {
 	if p.mode != ModeObserve {
 		t.Fatalf("после kill-switch режим должен быть observe, got %q", p.mode)
 	}
-	if p.tbl.Global != nil || len(p.tbl.Cells) != 0 {
-		t.Fatal("kill-switch должен откатить пороги к флаговым дефолтам")
+	if p.tbl.Global == nil || p.tbl.Global.MinScoreSteps != 2 {
+		t.Fatal("kill-switch removed existing restrictions")
 	}
-	if th := p.Active(EntryCtx{Hour: 13, Regime: "боковик", Turnover: 500000, Vol: 1.0}); th.MinScoreAdd != 0 {
-		t.Fatalf("после kill-switch пороги должны быть флаговыми, got %+v", th)
+	if !p.Active(EntryCtx{}).Forbidden || p.EntryBlockReason() == "" {
+		t.Fatal("kill-switch did not hold entries")
 	}
 }
 
@@ -217,8 +179,8 @@ func TestDailyReportContent(t *testing.T) {
 	p := sustainProvider(t)
 	day := base
 	for d := 0; d < 20; d++ {
-		p.Report(day, 150, 1.5)
-		p.Report(day, -100, -1.0)
+		reportSustainFixture(p, day, 150, 1.5)
+		reportSustainFixture(p, day, -100, -1.0)
 		day = day.Add(24 * time.Hour)
 	}
 	rep := p.DailyReport(day)
@@ -241,8 +203,8 @@ func TestLedgerPersistsAcrossRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for d := 0; d < 5; d++ { // 5 торговых дней по 2 сделки
-		p1.Report(day, 100, 0.5)
-		p1.Report(day, -40, -0.2)
+		reportSustainFixture(p1, day, 100, 0.5)
+		reportSustainFixture(p1, day, -40, -0.2)
 		day = day.Add(24 * time.Hour)
 	}
 	p1.Close()
@@ -275,7 +237,7 @@ func TestLedgerPersistsAcrossRestarts(t *testing.T) {
 	}
 
 	// Новые сделки дописываются и снова сохраняются.
-	p2.Report(day, 70, 0.3)
+	reportSustainFixture(p2, day, 70, 0.3)
 	if got := len(p2.ledger); got != 11 {
 		t.Fatalf("после Report в леджере %d записей, ждём 11", got)
 	}
@@ -302,29 +264,25 @@ func TestSustainableNoLossWindow(t *testing.T) {
 	}
 }
 
-// TestSetModeApplyClearsStaleDegrade — ручное включение apply из интерфейса
-// снимает застарелую деградацию: оператор принял решение, а окно самоокупаемости
-// само переоткроется на следующих сделках.
-func TestSetModeApplyClearsStaleDegrade(t *testing.T) {
+// A mode switch is not evidence that the rejected policy has been fixed.
+func TestSetModeApplyCannotClearDegradation(t *testing.T) {
 	p := sustainProvider(t)
 	p.tbl.Sustain = &SustainState{Degraded: true, Status: ModeObserve,
-		CooldownUntil: time.Now().AddDate(0, 0, 5).Format(time.RFC3339),
-		Reason:        "роллинг: порог не достигнут"}
+		CooldownUntil: time.Now().AddDate(0, 0, 5).Format(time.RFC3339), Reason: "failed evaluation"}
 	p.mode = ModeObserve
-	if err := p.SetMode(ModeApply); err != nil {
-		t.Fatalf("SetMode: %v", err)
+	if err := p.SetMode(ModeApply); err == nil {
+		t.Fatal("mode switch cleared failed evaluation")
 	}
-	if p.tbl.Sustain.Degraded || p.tbl.Sustain.CooldownUntil != "" {
-		t.Fatalf("ручной apply должен снять деградацию и кулдаун: %+v", p.tbl.Sustain)
+	if !p.tbl.Sustain.Degraded || p.tbl.Sustain.CooldownUntil == "" || p.mode != ModeObserve {
+		t.Fatal("failed switch mutated policy hold")
 	}
-	if p.mode != ModeApply || p.tbl.Sustain.Status != ModeApply {
-		t.Fatalf("режим должен быть apply: mode=%q status=%q", p.mode, p.tbl.Sustain.Status)
+	if err := p.SetMode(ModeOff); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestStartupHealsStaleDegrade — на старте apply застоявшаяся деградация
-// снимается сама, если текущее роллинг-окно окупается.
-func TestStartupHealsStaleDegrade(t *testing.T) {
+// Restarts must preserve the failed evaluation even with positive recent PnL.
+func TestStartupPreservesDegradation(t *testing.T) {
 	dir := t.TempDir()
 	// Готовим таблицу с деградацией и зелёной кривой сделок на диске.
 	p, err := NewLiveProvider(dir, ModeApply, false)
@@ -333,7 +291,7 @@ func TestStartupHealsStaleDegrade(t *testing.T) {
 	}
 	p.tbl.Sustain = &SustainState{Degraded: true, Status: ModeObserve,
 		CooldownUntil: time.Now().AddDate(0, 0, 5).Format(time.RFC3339)}
-	p.ledger = []tradeRec{{day: base.Format("2006-01-02"), pnl: 852}}
+	reportSustainFixture(p, base, 852, 0)
 	p.saveLocked()
 	p.saveLedgerLocked()
 	p.Close()
@@ -343,10 +301,36 @@ func TestStartupHealsStaleDegrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p2.Close()
-	if p2.tbl.Sustain == nil || p2.tbl.Sustain.Degraded {
-		t.Fatalf("старт должен снять деградацию при зелёном окне: %+v", p2.tbl.Sustain)
+	if p2.tbl.Sustain == nil || !p2.tbl.Sustain.Degraded {
+		t.Fatalf("restart lost the degraded policy hold: %+v", p2.tbl.Sustain)
 	}
-	if p2.mode != ModeApply {
-		t.Fatalf("режим должен остаться apply, got %q", p2.mode)
+	if p2.mode != ModeObserve {
+		t.Fatalf("restart must stay in observe, got %q", p2.mode)
+	}
+}
+
+func TestRecoveredMetricsCannotOverrideOffMode(t *testing.T) {
+	p := sustainProvider(t)
+	p.tbl.Sustain = &SustainState{Degraded: true, Status: ModeObserve,
+		CooldownUntil: base.AddDate(0, 0, -10).Format(time.RFC3339)}
+	if err := p.SetMode(ModeOff); err != nil {
+		t.Fatal(err)
+	}
+	for d := 0; d < 40; d++ {
+		reportSustainFixture(p, base.AddDate(0, 0, d), 100, 0)
+	}
+	if p.Mode() != ModeOff || !p.tbl.Sustain.Degraded {
+		t.Fatal("rolling recovery enabled a disabled policy")
+	}
+}
+
+var sustainFixtureID atomic.Int64
+
+func sustainTradeFixture(day time.Time, pnl, r float64) trades.Trade {
+	return syntheticOutcomeCash(trades.Trade{ID: fmt.Sprintf("sustain-fixture-%d", sustainFixtureID.Add(1)), Ticker: "A", Qty: 1000, EntryPrice: 100, ExitPrice: 100 + pnl/1000, EntryTime: day.Add(-time.Hour).Format(time.RFC3339Nano), ExitTime: day.Format(time.RFC3339Nano), PnL: pnl, PnLPct: pnl / 1000, CommissionSource: "broker", Win: pnl > 0, RMultiple: r})
+}
+func reportSustainFixture(p *LiveProvider, day time.Time, pnl, r float64) {
+	if err := p.ReportTrade(sustainTradeFixture(day, pnl, r), day); err != nil {
+		panic(err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 	"tradertip/internal/model"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -24,9 +25,11 @@ type modelRec struct {
 
 // modelResp — снимок состояния модели и её текущие рекомендации.
 type modelResp struct {
-	Enabled bool       `json:"enabled"`
-	Info    model.Info `json:"info"`
-	Recs    []modelRec `json:"recs"`
+	Enabled          bool                `json:"enabled"`
+	Info             model.Info          `json:"info"`
+	Recs             []modelRec          `json:"recs"`
+	ResearchSnapshot model.SnapshotInfo  `json:"researchSnapshot"`
+	Execution        modelExecutionState `json:"execution"`
 }
 
 func (d *dashboard) modelAnalyzer() *model.Analyzer {
@@ -46,27 +49,25 @@ func applyDashboardModelToQuotes(quotes []Quote, now time.Time, an *model.Analyz
 	if an == nil || !an.Enabled() {
 		return
 	}
+	frozen, err := an.Snapshot()
+	if err != nil {
+		return
+	}
 	for i := range quotes {
 		q := &quotes[i]
 		if q.Error != "" || q.Price <= 0 {
 			continue
 		}
-		b := an.Bias(model.Features{
+		estimate := frozen.Evaluate(model.Features{
 			Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
-			Regime: q.Regime, Weekday: now.Weekday(),
+			Regime: q.Regime, Weekday: now.In(risk.MSK).Weekday(),
 			IsShort: shortEnabled && q.Raw == strategy.Sell && q.Held == 0,
 			Rvol:    q.RVOL, DropPct: q.DropPct,
 			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
 			Strats: q.Strats,
-		})
-		edge := an.NetEdge(model.Features{
-			Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
-			Regime: q.Regime, Weekday: now.Weekday(),
-			IsShort: shortEnabled && q.Raw == strategy.Sell && q.Held == 0,
-			Rvol:    q.RVOL, DropPct: q.DropPct,
-			TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
-			Strats: q.Strats,
-		})
+		}, now)
+		b, edge := estimate.Bias, estimate.NetEdge
+		q.ExperienceModelID = frozen.Info().ID
 		q.ModelFactor = clampM(1+edge, 0.25, 1.5)
 		q.traceModel = b
 		q.traceEdge = edge
@@ -89,19 +90,32 @@ func applyDashboardModelToQuotes(quotes []Quote, now time.Time, an *model.Analyz
 func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	an := d.modelAnalyzer()
-	resp := modelResp{Enabled: an != nil && an.Enabled()}
-
-	src := d.allTr
-	if src == nil {
-		src = d.tr
-	}
-	tradesList, _ := tradesRange(src)
+	resp := modelResp{Enabled: an != nil && an.Enabled(), Execution: d.eng.modelState()}
+	var frozen *model.InferenceSnapshot
 	if an != nil {
-		resp.Info = an.Info(tradesList)
+		var err error
+		frozen, err = an.Snapshot()
+		if err != nil {
+			http.Error(w, "Исследовательская модель обновляется или требует проверки. Повторите чтение.", http.StatusServiceUnavailable)
+			return
+		}
+		resp.ResearchSnapshot = frozen.Info()
+	} else if d.eng == nil {
+		resp.Execution.Mode = "DISABLED"
+	}
+
+	src := d.tr // account-scoped; pooled history belongs to research only
+	tradesList, err := tradesRange(src)
+	if err != nil {
+		http.Error(w, "История текущего счёта недоступна. Статистика модели не подтверждена.", http.StatusServiceUnavailable)
+		return
+	}
+	if an != nil {
+		resp.Info = frozen.ResearchInfo(tradesList)
 	}
 	if an != nil && an.Enabled() {
 		d.mu.RLock()
-		quotes := d.quotes
+		quotes := append([]Quote(nil), d.quotes...)
 		d.mu.RUnlock()
 		now := time.Now()
 		for i := range quotes {
@@ -109,13 +123,13 @@ func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 			if q.Error != "" || q.Price <= 0 {
 				continue
 			}
-			b := an.Bias(model.Features{
+			b := frozen.Evaluate(model.Features{
 				Ticker: q.Ticker, Ind: q.Indicators, Vol: q.Volatility,
-				Regime: q.Regime, Weekday: now.Weekday(),
+				Regime: q.Regime, Weekday: now.In(risk.MSK).Weekday(),
 				Rvol: q.RVOL, DropPct: q.DropPct,
 				TrendOK: q.TrendOK, HTFOK: q.HTFOK, HTFDown: q.HTFDown,
 				Strats: q.Strats,
-			})
+			}, now).Bias
 			rec := modelRec{Ticker: q.Ticker, Bias: b, Score: q.Score}
 			switch {
 			case b > 0.2:
@@ -146,15 +160,17 @@ func (d *dashboard) apiModelHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *dashboard) apiModelLearnHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "используйте POST для переобучения", http.StatusMethodNotAllowed)
+		return
+	}
 	an := d.modelAnalyzer()
 	if an == nil || !an.Enabled() {
 		http.Error(w, "модель не включена (запустите с --model)", http.StatusBadRequest)
 		return
 	}
-	src := d.allTr
-	if src == nil {
-		src = d.tr
-	}
+	src := d.tr // account-scoped; pooled history belongs to research only
 	if src == nil {
 		http.Error(w, "хранилище сделок не подключено", http.StatusBadRequest)
 		return
@@ -165,6 +181,15 @@ func (d *dashboard) apiModelLearnHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	an.Rebuild(tl)
+	info := an.Info(tl)
+	if info.PersistenceError != "" {
+		http.Error(w, "Обучение рассчитано, но модель не сохранена. Проверьте доступность хранилища.", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	_ = json.NewEncoder(w).Encode(struct {
+		OK        bool                `json:"ok"`
+		Info      model.Info          `json:"info"`
+		Execution modelExecutionState `json:"execution"`
+	}{OK: true, Info: info, Execution: d.eng.modelState()})
 }

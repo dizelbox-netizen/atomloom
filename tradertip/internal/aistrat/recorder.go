@@ -2,8 +2,12 @@ package aistrat
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"tradertip/internal/rawdata"
+
+	"tradertip/internal/strictjson"
 )
 
 // DataRecorder — Блок 1. Сбор и запись данных в реальном времени.
@@ -25,14 +32,22 @@ import (
 // DataRecorder защищён mutex'ом; бар пишется в буфер и сбрасывается в конец дня.
 // При сбое записи на диск — одна повторная попытка, затем fallback в память с логированием.
 type DataRecorder struct {
-	mu      sync.Mutex
-	cfg     Config
-	log     func(string)
-	dir     string                      // raw/...
-	buf     map[string]*strings.Builder // тикер → буфер текущего дня (для подсчёта/целостности)
-	last    map[string]time.Time        // тикер → время последнего записанного бара (дедупликация)
-	pend    map[string][]BarRecord      // бары, не записанные на диск из-за сбоя (fallback в память)
-	running bool
+	mu                  sync.Mutex
+	cfg                 Config
+	log                 func(string)
+	dir                 string                 // raw/...
+	counts              map[string]int         // per-ticker counters; raw text is not retained for statistics
+	last                map[string]time.Time   // тикер → время последнего записанного бара (дедупликация)
+	pend                map[string][]BarRecord // бары, не записанные на диск из-за сбоя (fallback в память)
+	running             bool
+	rawWriterRelease    func()
+	rawRecoveryLoaded   bool
+	rawRecoveryID       string
+	rawPendingPersisted bool
+	rawRecordingIssue   string
+	rawDayWrites        map[string]uint64
+	rawWriteSequence    uint64
+	rawRecordingEpoch   uint64
 
 	// dayCache — TTL-кэш разобранных дней (одна запись, последний прочитанный день).
 	// Сырые данные дня бывают большими (десятки МБ 1-минутных баров), и их повторное
@@ -73,7 +88,7 @@ func NewDataRecorder(cfg Config, log func(string)) *DataRecorder {
 	}
 	return &DataRecorder{
 		cfg: cfg, log: log,
-		buf:         map[string]*strings.Builder{},
+		counts:      map[string]int{},
 		last:        map[string]time.Time{},
 		pend:        map[string][]BarRecord{},
 		tkDayCache:  map[string]*tkDayCacheEntry{},
@@ -83,10 +98,32 @@ func NewDataRecorder(cfg Config, log func(string)) *DataRecorder {
 
 // startRecording (start_recording) — инициализация на начало торгового дня.
 func (r *DataRecorder) startRecording() error {
-	r.mu.Lock()
+	ctx, cancel, _, err := newWorkContext(context.Background(), r.cfg.CatchUpWork)
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	return r.startRecordingContext(ctx)
+}
+
+func (r *DataRecorder) startRecordingContext(ctx context.Context) error {
+	if err := catchUpLock(ctx, r.mu.TryLock); err != nil {
+		return err
+	}
 	defer r.mu.Unlock()
+	defer r.finishRawWriterLocked()
 	if r.running {
 		return nil
+	}
+	if err := r.ensureRawWriterLocked(ctx); err != nil {
+		r.rawRecordingIssue = "raw_recovery_unavailable"
+		return err
+	}
+	// Never reset a failed finalization's only in-memory copy. A repaired
+	// recorder can resume only after exact pending records were acknowledged.
+	if err := r.flushPendingLocked(ctx); err != nil {
+		r.rawRecordingIssue = "raw_recovery_pending"
+		return err
 	}
 	dir, err := r.cfg.Dir("raw")
 	if err != nil {
@@ -107,28 +144,47 @@ func (r *DataRecorder) startRecording() error {
 	last := map[string]time.Time{}
 	nowDay := time.Now().In(mskZone)
 	for back := 0; back < 3; back++ {
+		if err := workCheck(ctx); err != nil {
+			return err
+		}
 		dayDir := filepath.Join(dir, nowDay.AddDate(0, 0, -back).Format("2006/01/02"))
 		entries, derr := os.ReadDir(dayDir)
+		if os.IsNotExist(derr) {
+			continue
+		}
 		if derr != nil {
-			continue // дня ещё нет (сегодня) / не существует (прошлые) — не ошибка
+			return derr
 		}
 		for _, e := range entries {
+			if err := workCheck(ctx); err != nil {
+				return err
+			}
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
 				continue
 			}
-			if t, ok := dayFileLastTime(filepath.Join(dayDir, e.Name())); ok {
-				ticker := strings.TrimSuffix(e.Name(), ".txt")
-				if prev, seen := last[ticker]; !seen || t.After(prev) {
-					last[ticker] = t
+			ticker := strings.TrimSuffix(e.Name(), ".txt")
+			at, ok, err := recordingWatermarkContext(ctx, filepath.Join(dayDir, e.Name()), ticker, nowDay.AddDate(0, 0, -back))
+			if err != nil {
+				r.rawRecordingIssue = "raw_tail_unverified"
+				return err
+			}
+			if ok {
+				if prev, seen := last[ticker]; !seen || at.After(prev) {
+					last[ticker] = at
 				}
 			}
 		}
 	}
+	if err := workCheck(ctx); err != nil {
+		return err
+	}
 	r.dir = dir
-	r.buf = map[string]*strings.Builder{}
+	r.counts = map[string]int{}
 	r.last = last
 	r.pend = map[string][]BarRecord{}
 	r.running = true
+	r.rawRecordingEpoch++
+	r.rawRecordingIssue = ""
 	r.log(fmt.Sprintf("[aistrat] запись данных на день началась (dir=%s)", r.dir))
 	return nil
 }
@@ -138,96 +194,155 @@ func (r *DataRecorder) startRecording() error {
 // чтобы данные появлялись в raw в реальном времени и переживали рестарт. При сбое
 // записи бар откладывается в память и дописывается в endRecording.
 func (r *DataRecorder) recordBar(rec BarRecord) {
-	if err := rec.Validate(); err != nil {
-		r.log(fmt.Sprintf("[aistrat] WARN пропуск бара %s: %v", rec.Ticker, err))
+	ctx, cancel, _, err := newWorkContext(context.Background(), r.cfg.CatchUpWork)
+	if err != nil {
+		r.log(fmt.Sprintf("[aistrat] ERROR политика записи raw: %v", err))
 		return
+	}
+	defer cancel()
+	if err := r.recordBarContext(ctx, rec); err != nil {
+		r.log(fmt.Sprintf("[aistrat] ERROR запись raw: %v", err))
+	}
+}
+
+func (r *DataRecorder) recordBarContext(ctx context.Context, rec BarRecord) error {
+	if err := rec.Validate(); err != nil {
+		return err
 	}
 	// Нормализуем к МСК (см. mskZone), чтобы файл дня писался канонически "+03:00", а не
 	// вперемешку смещений (иначе при смене источника/формата один момент накапливался бы
 	// на диске в двух записях — предпосылка дублей из-за разнобоя RFC3339-ключей).
 	rec.Bar.Time = rec.Bar.Time.In(mskZone)
-	r.mu.Lock()
+	if err := catchUpLock(ctx, r.mu.TryLock); err != nil {
+		return err
+	}
 	defer r.mu.Unlock()
+	defer r.finishRawWriterLocked()
 	if !r.running {
-		return
+		return fmt.Errorf("raw recording is stopped")
 	}
 	// Дедупликация: в цикл приходит всё скользящее окно свечей (нужно для индикаторов),
 	// а не только новый бар — поэтому пропускаем ЛЮБОЙ бар не новее последнего уже
 	// записанного по тикеру, а не только с тем же временем. Иначе каждый опрос
 	// дописывал бы всё окно заново и файл дня раздувался до гигабайт (см. raw за сутки).
 	if prev, ok := r.last[rec.Ticker]; ok && !rec.Bar.Time.After(prev) {
-		return
+		if rec.Bar.Time.Equal(prev) && len(r.pend) > 0 {
+			return r.flushPendingLocked(ctx)
+		}
+		return nil
+	}
+	// The lifetime lease excludes cooperating metadata writers. Already
+	// acknowledged rolling-window rows need no filesystem reads. Head identity
+	// is rechecked on lease acquisition, pending transitions and finalization.
+	if r.rawWriterRelease == nil || !r.rawRecoveryLoaded {
+		if err := r.ensureRawWriterLocked(ctx); err != nil {
+			r.running = false
+			r.rawRecordingIssue = "raw_recovery_unavailable"
+			return err
+		}
 	}
 	line := encodeLine(rec)
-	b, ok := r.buf[rec.Ticker]
-	if !ok {
-		b = &strings.Builder{}
-		r.buf[rec.Ticker] = b
+	limits, err := r.cfg.CatchUpWork.normalized()
+	if err != nil || int64(len(line)) > limits.MaxPendingBytes {
+		r.rawRecordingIssue = "raw_pending_capacity"
+		return fmt.Errorf("raw record exceeds pending capacity")
 	}
-	b.WriteString(line)
-	r.last[rec.Ticker] = rec.Bar.Time
+	if len(r.pend) > 0 {
+		_ = r.flushPendingLocked(ctx)
+		if err := workCheck(ctx); err != nil {
+			return err
+		}
+	}
+	if len(r.pend[rec.Ticker]) > 0 {
+		return r.queuePendingRecordLocked(ctx, rec, line)
+	}
 
 	// Реальная запись на диск (в файл дня по времени самого бара).
 	if err := r.appendLine(r.dayPath(rec.Bar.Time, rec.Ticker), line); err != nil {
-		r.log(fmt.Sprintf("[aistrat] WARN запись %s: %v — отложим в память", rec.Ticker, err))
-		r.pend[rec.Ticker] = append(r.pend[rec.Ticker], rec)
+		if saveErr := r.queuePendingRecordLocked(ctx, rec, line); saveErr != nil {
+			return fmt.Errorf("raw append failed and pending data is not durably acknowledged: %w", saveErr)
+		}
+		r.rawRecordingIssue = "raw_recovery_pending"
+		return fmt.Errorf("raw append failed; pending data checkpointed: %w", err)
 	}
+	r.counts[rec.Ticker]++
+	r.noteRawDayWriteLocked(rec.Bar.Time)
+	r.last[rec.Ticker] = rec.Bar.Time
+	r.rawRecordingIssue = ""
+	return nil
+}
+
+func (r *DataRecorder) queuePendingRecordLocked(ctx context.Context, rec BarRecord, line string) error {
+	owned, err := trainingRaw(rec.Ticker, strings.TrimSuffix(line, "\n"), rec.Bar.Time)
+	if err != nil || encodeLine(owned) != line {
+		return fmt.Errorf("raw observation cannot be preserved exactly")
+	}
+	proposed := copyPending(r.pend)
+	proposed[rec.Ticker] = append(proposed[rec.Ticker], owned)
+	if _, err := pendingWire(ctx, r.cfg, proposed); err != nil {
+		r.rawRecordingIssue = "raw_pending_capacity"
+		return err
+	}
+	r.pend, r.rawPendingPersisted = proposed, false
+	r.last[rec.Ticker] = rec.Bar.Time
+	r.counts[rec.Ticker]++
+	if err := r.persistRawPendingLocked(ctx, proposed); err != nil {
+		r.rawRecordingIssue = "raw_pending_save_failed"
+		return err
+	}
+	r.rawRecordingIssue = "raw_recovery_pending"
+	return nil
 }
 
 // endRecording (end_recording) — финализация дня: дописываем бары, отложенные в память
 // из-за сбоев при реально-временной записи, и сбрасываем состояние. Основные данные
 // уже на диске (recordBar пишет сразу), поэтому полной перезаписи не делаем — иначе
 // задвоили бы бары.
-func (r *DataRecorder) endRecording() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.running {
-		return
+func (r *DataRecorder) endRecording() error {
+	ctx, cancel, _, err := newWorkContext(context.Background(), r.cfg.CatchUpWork)
+	if err != nil {
+		return err
 	}
-	// Дописываем отложенные бары (не удалось записать в реальном времени).
-	// Путь файла — по времени САМОГО бара (как в recordBar), а не по текущему моменту:
-	// при пересечении полуночи/длительном сбое бар не должен уехать в файл соседнего дня.
-	for t, recs := range r.pend {
-		byDay := map[string]*strings.Builder{}
-		for _, rc := range recs {
-			p := r.dayPath(rc.Bar.Time, t)
-			b, ok := byDay[p]
-			if !ok {
-				b = &strings.Builder{}
-				byDay[p] = b
-			}
-			b.WriteString(encodeLine(rc))
-		}
-		for p, sb := range byDay {
-			if err := r.appendLine(p, sb.String()); err != nil {
-				r.log(fmt.Sprintf("[aistrat] ERROR финальная запись %s (%d баров): %v", t, len(recs), err))
-			} else {
-				r.log(fmt.Sprintf("[aistrat] записаны отложенные бары %s (%d)", t, len(recs)))
-			}
-		}
+	defer cancel()
+	return r.endRecordingContext(ctx)
+}
+
+func (r *DataRecorder) endRecordingContext(ctx context.Context) error {
+	if err := catchUpLock(ctx, r.mu.TryLock); err != nil {
+		return err
+	}
+	defer r.mu.Unlock()
+	defer r.finishRawWriterLocked()
+	r.running = false
+	if err := r.ensureRawWriterLocked(ctx); err != nil {
+		r.rawRecordingIssue = "raw_recovery_unavailable"
+		return err
+	}
+	if err := r.flushPendingLocked(ctx); err != nil {
+		r.rawRecordingIssue = "raw_recovery_pending"
+		r.log(fmt.Sprintf("[aistrat] ERROR запись дня не завершена; очередь требует восстановления: %v", err))
+		return err
 	}
 	// Счётчики дня по буферу.
 	tickers, bars := 0, 0
-	for _, b := range r.buf {
+	for _, count := range r.counts {
 		tickers++
-		bars += strings.Count(strings.TrimRight(b.String(), "\n"), "\n") + 1
-		if b.String() == "" {
-			bars--
-		}
+		bars += count
 	}
 	r.running = false
 	r.last = map[string]time.Time{}
 	r.pend = map[string][]BarRecord{}
+	r.rawRecordingIssue = ""
 	r.log(fmt.Sprintf("[aistrat] запись дня завершена: %d тикеров, %d баров", tickers, bars))
+	return nil
 }
 
-// appendLine — дописывает строку в конец файла (создаёт при отсутствии) с одной
-// повторной попыткой после пере-создания каталога.
+// A write can fail after some or all bytes reached the file. Never blindly
+// repeat it: pending recovery compares the recorded row before another append.
 func (r *DataRecorder) appendLine(path, line string) error {
-	if err := appendFile(path, line); err == nil {
-		return nil
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	return appendFile(path, line)
 }
 
@@ -237,18 +352,33 @@ func appendFile(path, line string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.WriteString(line)
-	return err
+	n, err := f.WriteString(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return syncRawParent(path)
 }
 
 // availableDaysTicker возвращает список дат (YYYY-MM-DD), по которым в raw есть
 // сырые данные по тикеру (идём по raw/<год>/<месяц>/<день>/<ticker>.txt).
-// Используется страницей ИИ-модуля, чтобы подставить последнюю дату с данными.
+// Для конкретного тикера проверяет его файл без обхода всех записей дня.
 func (r *DataRecorder) availableDaysTicker(ticker string) []string {
+	if ticker != "" && !rawdata.ValidTicker(ticker) {
+		return nil
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	root := r.dir
+	r.mu.Unlock()
 	if root == "" {
 		// Рекордер ещё не стартовал (например, офлайн/backfill) — берём каталог из конфига.
 		if dir, err := r.cfg.Dir("raw"); err == nil {
@@ -260,10 +390,7 @@ func (r *DataRecorder) availableDaysTicker(ticker string) []string {
 	}
 	var days []string
 	_ = filepath.WalkDir(root, func(p string, de fs.DirEntry, err error) error {
-		if err != nil || de.IsDir() {
-			return nil
-		}
-		if !strings.HasSuffix(de.Name(), ticker+".txt") {
+		if err != nil {
 			return nil
 		}
 		rel, rerr := filepath.Rel(root, p)
@@ -271,10 +398,19 @@ func (r *DataRecorder) availableDaysTicker(ticker string) []string {
 			return nil
 		}
 		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) != 4 { // год/месяц/день/ticker.txt
-			return nil
+		if ticker != "" && de.IsDir() && len(parts) == 3 {
+			day := strings.Join(parts, "-")
+			if _, err := time.Parse(time.DateOnly, day); err != nil {
+				return fs.SkipDir
+			}
+			if info, err := os.Lstat(filepath.Join(p, ticker+".txt")); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				days = append(days, day)
+			}
+			return fs.SkipDir
 		}
-		days = append(days, parts[0]+"-"+parts[1]+"-"+parts[2])
+		if ticker == "" && len(parts) == 4 && !de.IsDir() && strings.HasSuffix(de.Name(), ".txt") {
+			days = append(days, strings.Join(parts[:3], "-"))
+		}
 		return nil
 	})
 	sort.Strings(days)
@@ -283,11 +419,9 @@ func (r *DataRecorder) availableDaysTicker(ticker string) []string {
 
 // dayPath строит путь raw/ГГГГ/ММ/ДД/ticker.txt.
 func (r *DataRecorder) dayPath(day time.Time, ticker string) string {
-	return filepath.Join(r.dir,
-		fmt.Sprintf("%04d", day.Year()),
-		fmt.Sprintf("%02d", int(day.Month())),
-		fmt.Sprintf("%02d", day.Day()),
-		ticker+".txt")
+	// Recovery runs before the recorder becomes active. Never derive this from
+	// r.dir, which is not initialized on a fresh process yet.
+	return filepath.Join(r.cfg.BaseDir(), "raw", day.In(mskZone).Format("2006/01/02"), ticker+".txt")
 }
 
 // getDayData (get_day_data) — загрузка данных за указанный день по всем тикерам.
@@ -342,6 +476,9 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
+			if _, err := rawdata.SourceInterval(strings.Split(line, "\t")); err != nil {
+				return nil, fmt.Errorf("raw volume units unverified for %s: %w", e.Name(), err)
+			}
 			rec, ok := decodeLine(ticker, line)
 			if ok {
 				key := ticker + "\x00" + rec.Bar.Time.UTC().Format(time.RFC3339Nano)
@@ -351,7 +488,7 @@ func (r *DataRecorder) getDayData(day time.Time) ([]BarRecord, error) {
 				seen[key] = true
 				out = append(out, rec)
 			} else {
-				r.log(fmt.Sprintf("[aistrat] WARN битая строка %s: %s", e.Name(), line))
+				return nil, fmt.Errorf("invalid raw observation in %s", e.Name())
 			}
 		}
 	}
@@ -377,87 +514,160 @@ const dayFileLastTimeTail = 64 * 1024
 // Читаем только ХВОСТ файла: файл append-only, последний бар — последняя полная строка
 // (раньше сканировали файл целиком: на старте это 112 файлов × до 8 МБ — сотни МБ чтений).
 func dayFileLastTime(path string) (time.Time, bool) {
+	at, ok, _ := dayFileLastTimeContext(context.Background(), path)
+	return at, ok
+}
+
+func dayFileLastTimeContext(ctx context.Context, path string) (time.Time, bool, error) {
+	data, ok, err := readDayFileCompleteTailContext(ctx, path)
+	if err != nil || !ok {
+		return time.Time{}, false, err
+	}
+	for len(data) > 0 {
+		i := bytes.LastIndexByte(data, '\n')
+		ln := string(data[i+1:])
+		if i < 0 {
+			data = nil // The first row is complete too when the file starts here.
+		} else {
+			data = data[:i]
+		}
+		if strings.TrimSpace(ln) == "" {
+			continue
+		}
+		if t, ok := barTimeKey(ln); ok {
+			return t, true, nil
+		}
+	}
+	return time.Time{}, false, nil
+}
+
+// Reads at most 64 KiB, excludes unfinished final bytes and the unknown prefix
+// of a tail that starts within a row. Returned bytes have no final newline.
+func readDayFileCompleteTail(path string) ([]byte, bool) {
+	data, ok, _ := readDayFileCompleteTailContext(context.Background(), path)
+	return data, ok
+}
+
+func readDayFileCompleteTailContext(ctx context.Context, path string) ([]byte, bool, error) {
+	return readDayFileTailContext(ctx, path, false)
+}
+
+func recordingWatermarkContext(ctx context.Context, path, ticker string, day time.Time) (time.Time, bool, error) {
+	data, ok, err := readDayFileTailContext(ctx, path, true)
+	if err != nil || !ok {
+		return time.Time{}, false, err
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return time.Time{}, false, nil
+	}
+	line := string(data[bytes.LastIndexByte(data, '\n')+1:])
+	row, err := trainingRaw(ticker, line, day)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("raw watermark row invalid; explicit recovery required: %w", err)
+	}
+	return row.Bar.Time, true, nil
+}
+
+func readDayFileTailContext(ctx context.Context, path string, strict bool) ([]byte, bool, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, false, err
+	}
+	initial, err := os.Lstat(path)
+	if os.IsNotExist(err) && !strict {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !initial.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("raw tail source must be a regular file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return time.Time{}, false
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
 	defer f.Close()
+	if err := workSpend(ctx, path, 0, 0); err != nil {
+		return nil, false, err
+	}
 	st, err := f.Stat()
-	if err != nil || st.Size() == 0 {
-		return time.Time{}, false
+	if err != nil {
+		return nil, false, err
+	}
+	if !st.Mode().IsRegular() || !os.SameFile(initial, st) {
+		return nil, false, fmt.Errorf("raw tail source changed while opening")
+	}
+	if st.Size() <= 0 {
+		return nil, false, nil
 	}
 	off := int64(0)
 	if st.Size() > dayFileLastTimeTail {
 		off = st.Size() - dayFileLastTimeTail
 	}
+	if err := workSpend(ctx, path, st.Size()-off, 0); err != nil {
+		return nil, false, err
+	}
 	buf := make([]byte, st.Size()-off)
 	if _, err := f.ReadAt(buf, off); err != nil {
-		return time.Time{}, false
+		return nil, false, err
 	}
-	// Последняя ПОЛНАЯ строка (по завершающему '\n'); недописанный хвост игнорируем.
+	if err := workCheck(ctx); err != nil {
+		return nil, false, err
+	}
+	finished, statErr := f.Stat()
+	named, pathErr := os.Lstat(path)
+	if statErr != nil || pathErr != nil || !os.SameFile(st, named) || finished.Size() != st.Size() || !finished.ModTime().Equal(st.ModTime()) {
+		return nil, false, fmt.Errorf("raw tail changed during read")
+	}
+	if strict && buf[len(buf)-1] != '\n' {
+		return nil, false, fmt.Errorf("incomplete raw append; explicit recovery required")
+	}
 	data := buf
+	if off > 0 {
+		// Without the preceding byte, the first row's completeness is unknown.
+		// Do not turn a syntactically plausible fragment into an observation.
+		first := bytes.IndexByte(data, '\n')
+		if first < 0 {
+			if strict {
+				return nil, false, fmt.Errorf("raw watermark outside tail boundary")
+			}
+			return nil, false, nil
+		}
+		data = data[first+1:]
+	}
 	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
-		data = data[:i+1]
-	}
-	for i := len(data) - 1; i >= 0; i-- {
-		if data[i] != '\n' {
-			continue
-		}
-		ln := strings.TrimSuffix(string(data[i+1:]), "\n")
 		data = data[:i]
-		if strings.TrimSpace(ln) == "" {
-			continue
+	} else {
+		if strict {
+			return nil, false, fmt.Errorf("raw watermark outside tail boundary")
 		}
-		if t, ok := barTimeKey(ln); ok {
-			return t, true
-		}
+		return nil, false, nil
 	}
-	// Хвост 64 КБ не содержал полной строки (короткий/битый файл) — не нашли.
-	return time.Time{}, false
+	return data, true, nil
 }
 
 // dayFileLastClose возвращает close последней полной строки файла дня (ok=false, если
 // файла нет/пуст/бит). Читает только хвост (64 КБ) — закрывающий бар append-only файла.
 func dayFileLastClose(path string) (float64, bool) {
-	f, err := os.Open(path)
-	if err != nil {
+	data, ok := readDayFileCompleteTail(path)
+	if !ok {
 		return 0, false
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || st.Size() == 0 {
-		return 0, false
-	}
-	off := int64(0)
-	if st.Size() > dayFileLastTimeTail {
-		off = st.Size() - dayFileLastTimeTail
-	}
-	buf := make([]byte, st.Size()-off)
-	if _, err := f.ReadAt(buf, off); err != nil {
-		return 0, false
-	}
-	data := buf
-	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
-		data = data[:i]
-	} else {
-		return 0, false // нет завершённой строки
-	}
-	ln := ""
-	if j := bytes.LastIndexByte(data, '\n'); j >= 0 {
-		ln = string(data[j+1:])
-	} else {
-		ln = string(data)
-	}
-	ln = strings.TrimSpace(ln)
-	if ln == "" {
+	data = bytes.TrimSpace(data)
+	ln := string(data[bytes.LastIndexByte(data, '\n')+1:])
+	if _, ok := barTimeKey(ln); !ok {
 		return 0, false
 	}
 	parts := strings.Split(ln, "\t")
 	if len(parts) < 5 {
 		return 0, false
 	}
-	c := atof(parts[4])
-	if c <= 0 {
+	c, err := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64)
+	if err != nil || c <= 0 || math.IsNaN(c) || math.IsInf(c, 0) {
 		return 0, false
 	}
 	return c, true
@@ -508,38 +718,42 @@ func (r *DataRecorder) sessionAnchors(ticker string, day time.Time) (prevClose, 
 
 // ---- Сериализация строки бара (TSV) ----
 
-// encodeLine собирает TSV-строку бара: time|o|h|l|c|v|ind0,..,ind13|strat:огнеспinейр.
+// encodeLine preserves the first six OHLCV columns in every format. Raw-only
+// observations carry @raw metadata; dense features retain the @obs format.
 func encodeLine(rec BarRecord) string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t",
-		rec.Bar.Time.Format(time.RFC3339), rec.Bar.Open, rec.Bar.High, rec.Bar.Low, rec.Bar.Close, rec.Bar.Volume)
-	for i, x := range rec.Ind {
-		if i > 0 {
-			sb.WriteByte(',')
+	if rec.Observation.Schema == RawOHLCVSchema {
+		return encodeRawObservation(rec)
+	}
+	precise := rec.Observation.Schema == DenseFeatureSchema
+	floatText := func(v float64, places int) string {
+		if precise {
+			return strconv.FormatFloat(v, 'g', -1, 64)
 		}
-		fmt.Fprintf(&sb, "%.4f", x)
+		return strconv.FormatFloat(v, 'f', places, 64)
 	}
-	// Индикаторы и выходы стратегий — отдельные таб-колонки (см. decodeLine: parts[6] — инд,
-	// parts[7] — стратегии через '|').
-	sb.WriteByte('\t')
-	for _, s := range rec.Strats {
-		sb.WriteByte('|')
-		fmt.Fprintf(&sb, "%s:%s:%.4f:%t", s.Name, s.Signal, s.Score, s.Fired)
+	parts := []string{rec.Bar.Time.Format(time.RFC3339Nano), floatText(rec.Bar.Open, 6), floatText(rec.Bar.High, 6), floatText(rec.Bar.Low, 6), floatText(rec.Bar.Close, 6), floatText(rec.Bar.Volume, 6)}
+	var indicators, strategies []string
+	for _, v := range rec.Ind {
+		indicators = append(indicators, floatText(v, 4))
 	}
-	// Признак «падающего ножа» (число нисходящих минимумов окна) — отдельная таб-колонка,
-	// чтобы переразметка/переобучение с диска сохраняли его (старые файлы без колонки → 0).
-	fmt.Fprintf(&sb, "\t%d", rec.KnifeLows)
-	// Признаки «где сейчас цена» относительно экстремума окна — те же четыре колонки
-	// признаков (RangePos/MinDistPct/MaxDistPct/BarsFromMin), что подаёт модель: старые
-	// файлы без колонок декодируются в −1 («нет данных», гейт и деревья молчат).
-	fmt.Fprintf(&sb, "\t%.4f\t%.4f\t%.4f\t%d", rec.RangePos, rec.MinDistPct, rec.MaxDistPct, rec.BarsFromMin)
-	// «Вектор развития» (много-горизонтные возвраты + междневной контекст) — ещё 10
-	// колонок (6×CtxRets, GapPct, RetDayPct, RetWeekPct, PosDay): переобучение/разметка
-	// с диска сохраняют контекст, старые файлы без колонок декодируются в −1.
-	fmt.Fprintf(&sb, "\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\n",
-		rec.CtxRets[0], rec.CtxRets[1], rec.CtxRets[2], rec.CtxRets[3], rec.CtxRets[4], rec.CtxRets[5],
-		rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay)
-	return sb.String()
+	for _, v := range rec.Strats {
+		strategies = append(strategies, v.Name+":"+v.Signal+":"+floatText(v.Score, 4)+":"+strconv.FormatBool(v.Fired))
+	}
+	parts = append(parts, strings.Join(indicators, ","), strings.Join(strategies, "|"), strconv.Itoa(rec.KnifeLows), floatText(rec.RangePos, 4), floatText(rec.MinDistPct, 4), floatText(rec.MaxDistPct, 4), strconv.Itoa(rec.BarsFromMin))
+	for _, v := range rec.CtxRets {
+		parts = append(parts, floatText(v, 4))
+	}
+	for _, v := range []float64{rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay} {
+		parts = append(parts, floatText(v, 4))
+	}
+	if precise {
+		raw, err := json.Marshal(rec.Observation)
+		if err != nil {
+			return "invalid_observation\n"
+		}
+		parts = append(parts, "@obs:"+string(raw))
+	}
+	return strings.Join(parts, "\t") + "\n"
 }
 
 // decodeLine разбирает TSV-строку в BarRecord (полная форма — со стратегиями).
@@ -574,6 +788,9 @@ func decodeLineCore(ticker, line string, withStrats bool) (BarRecord, bool) {
 	// бара UTC-час (сдвиг на 3ч), а из-за разнобоя смещений ломались расчёт прогноза
 	// и отрисовка графика (линия «двоилась»/«оборачивалась»).
 	rec.Bar.Time = t.In(mskZone)
+	if strings.HasPrefix(strings.TrimSpace(parts[6]), "@") {
+		return decodeRawObservation(rec, parts)
+	}
 	rec.Bar.Open = atof(parts[1])
 	rec.Bar.High = atof(parts[2])
 	rec.Bar.Low = atof(parts[3])
@@ -630,6 +847,21 @@ func decodeLineCore(ticker, line string, withStrats bool) (BarRecord, bool) {
 		}
 		rec.GapPct, rec.RetDayPct, rec.RetWeekPct, rec.PosDay = -1, -1, -1, -1
 	}
+	if len(parts) > 23 {
+		if len(parts) != 24 || !strings.HasPrefix(parts[23], "@obs:") {
+			return BarRecord{}, false
+		}
+		raw := []byte(strings.TrimSpace(strings.TrimPrefix(parts[23], "@obs:")))
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if strictjson.Check(raw) != nil || decoder.Decode(&rec.Observation) != nil {
+			return BarRecord{}, false
+		}
+		rec.Bar.DurationMinutes = rec.Observation.IntervalMinutes
+		if _, err := BuildFeaturesChecked(Config{}, rec); err != nil {
+			return BarRecord{}, false
+		}
+	}
 	if rec.Bar.Close <= 0 || len(rec.Ind) == 0 {
 		return BarRecord{}, false
 	}
@@ -662,12 +894,5 @@ func parseNumbers(s string) []float64 {
 func (r *DataRecorder) bufferedLines(ticker string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if b, ok := r.buf[ticker]; ok {
-		s := strings.TrimRight(b.String(), "\n")
-		if s == "" {
-			return 0
-		}
-		return strings.Count(s, "\n") + 1
-	}
-	return 0
+	return r.counts[ticker]
 }

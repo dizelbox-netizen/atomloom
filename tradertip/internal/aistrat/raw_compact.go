@@ -36,6 +36,16 @@ func CompactRawDir(root string, logf func(string), dryRun bool) CompactStats {
 	if log == nil {
 		log = func(string) {}
 	}
+	if !dryRun {
+		cfg := DefaultConfig()
+		cfg.Storage.Path = filepath.Dir(filepath.Clean(root))
+		release, err := lockRawArchive(cfg)
+		if err != nil {
+			log("rawdedup: raw archive writer unavailable; compaction rejected")
+			return st
+		}
+		defer release()
+	}
 	_ = filepath.WalkDir(root, func(path string, de os.DirEntry, err error) error {
 		if err != nil || de == nil || de.IsDir() || !strings.HasSuffix(de.Name(), ".txt") {
 			return nil

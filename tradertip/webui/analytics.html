@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — Аналитика</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=29">
+<link rel="stylesheet" href="/assets/custom.css?v=44">
 </head>
 <body class="bg-body-tertiary sidebar-on">
 
@@ -21,22 +21,12 @@
         <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
                 data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
                 aria-controls="sidebarCanvas" aria-label="Разделы страницы">
-          <span class="navbar-toggler-icon"></span>
+          <i class="bi bi-list fs-4 text-white" aria-hidden="true"></i>
         </button>
         <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
-        <span class="small theme-muted text-nowrap d-none d-md-inline">Аналитика · <span id="sub">загрузка…</span></span>
+        <div class="lh-sm"><h1 class="h6 mb-0">Аналитика</h1><span class="small theme-muted" id="sub" role="status">Загрузка…</span></div>
       </div>
-      <!-- Кнопки навигации в одну строку (как на /ai-forecast): правый блок nowrap,
-           левый — динамический, чтобы ссылки не «ехали» в несколько строк. -->
-      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
-        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
-        <a class="btn btn-light btn-sm fw-semibold" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
-        <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
-        <a class="btn btn-outline-light btn-sm" href="/ai-forecast"><i class="bi bi-activity me-1"></i>ИИ-прогноз</a>
-        <a class="btn btn-outline-light btn-sm" href="/auto-tune"><i class="bi bi-sliders2 me-1"></i>Автонастройка</a>
-        <a class="btn btn-outline-light btn-sm" href="/proactive"><i class="bi bi-signpost-2 me-1"></i>Проактивная</a>
-        <a class="btn btn-outline-light btn-sm" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
-      </div>
+      <!-- Разделы доступны в общем сайдбаре и мобильном offcanvas. -->
     </div>
   </div>
 </header>
@@ -83,13 +73,16 @@
     </div>
   </div>
 
+  <div id="reportState" class="alert alert-secondary py-2" role="status" aria-live="polite" data-state="loading">Загрузка отчёта…</div>
+  <p class="small text-secondary">Результат закрытых сделок после учтённых торговых издержек, до налогов. Для расчёта доходности капитала нужны история оценки счёта и денежные потоки.</p>
+
   <!-- Метрики -->
   <div class="row g-3 mb-4">
     <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
-      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Изменение депозита</div>
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Учтённые комиссии</div>
       <div class="fs-5 fw-bold" id="vDelta">—</div></div></div></div>
     <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
-      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Всего P/L</div>
+      <div class="small text-secondary text-uppercase" style="font-size:.72rem">Реализованный P/L</div>
       <div class="fs-5 fw-bold" id="vTotal">—</div></div></div></div>
     <div class="col-6 col-md-4 col-lg-2"><div class="card h-100 shadow-sm"><div class="card-body py-2">
       <div class="small text-secondary text-uppercase" style="font-size:.72rem">Сделок</div>
@@ -107,8 +100,8 @@
 
   <!-- График equity -->
   <div class="card shadow-sm mb-4">
-    <div class="card-header py-2"><span class="fw-semibold">Изменение депозита (equity) за период</span></div>
-    <div class="card-body"><canvas id="chart"></canvas></div>
+    <div class="card-header py-2"><span class="fw-semibold">Накопленный P/L закрытых сделок</span></div>
+    <div class="card-body"><canvas id="chart" role="img" aria-label="Накопленный результат закрытых сделок"></canvas></div>
   </div>
 
   <!-- Группировка -->
@@ -131,7 +124,7 @@
 // (динамическая навигация #sidebarNav/#canvasNav), оставляя ссылки Аналитика/ИИ-модуль/ИИ-прогноз/Документация.
 document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
 const $ = s => document.querySelector(s);
-const fmtMoney = n => (Math.sign(n)>=0?"+":"")+Math.round(n).toLocaleString('ru-RU')+" ₽";
+const fmtMoney = (n,signed=true) => (signed&&n>=0?"+":"")+n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2})+" ₽";
 const fmtSmall = n => n>=10 ? n.toFixed(2) : n.toFixed(3);
 // fmtDT форматирует момент закрытия сделки (RFC3339) в полную дату и время МСК:
 // «07.09.2026 18:45:12». Нечитаемое время → пустая строка.
@@ -146,15 +139,43 @@ const cls = v => v>=0 ? "pos" : "neg";
 // плюс — зелёный с заливкой, минус — красный с заливкой, ноль — нейтрально.
 const pnlStyle = v => v>0 ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : (v<0 ? 'color:#a71d2a;font-weight:600;background:#f8d7da' : '');
 
-async function api(path){
-  const res = await fetch(path);
-  if(!res.ok) throw new Error(await res.text());
+async function api(path,options={}){
+  const res = await fetch(path,{cache:"no-store",...options});
+  if(!res.ok) throw new Error("HTTP "+res.status);
   return res.json();
 }
 
 const WEEKDAYS = {Sunday:"вс", Monday:"пн", Tuesday:"вт", Wednesday:"ср", Thursday:"чт", Friday:"пт", Saturday:"сб"};
 
+let analyticsSequence=0,analyticsController=null,currentReport=null,chartMessage="Загрузка отчёта…";
+function reportState(state,message){
+  const el=$("#reportState");el.dataset.state=state;el.textContent=message;
+  el.className="alert py-2 "+(state==="error"?"alert-danger":state==="ready"?"alert-light":"alert-secondary");
+}
+function clearReport(message){
+  currentReport=null;chartMessage=message;
+  for(const id of ["vDelta","vTotal","vCount","vWR","vPF","vAvg"])setVal($("#"+id),"—","");
+  for(const id of ["groupsBox","tradesBox"]){const box=$("#"+id),empty=document.createElement("div");empty.className="empty";empty.textContent=message;box.replaceChildren(empty);}
+  clearChart(message);
+}
+function checkedReport(d){
+  if(!d||d.basis!=="closed_trades_realized_pnl"||d.capitalAvailable!==false||!d.summary)throw new Error("invalid report");
+  const s=d.summary;
+  if(!Number.isInteger(s.count)||s.count<0||![s.total,s.winRate,s.profitFactor,s.wins,s.losses].every(Number.isFinite))throw new Error("invalid summary");
+  for(const key of ["equity","groups","trades"]){if(d[key]==null)d[key]=[];if(!Array.isArray(d[key]))throw new Error("invalid report rows");}
+  if(d.trades.length!==s.count)throw new Error("incomplete report");
+  for(const p of d.equity)if(!p||!Number.isFinite(p.pnl)||typeof p.date!=="string")throw new Error("invalid series");
+  for(const g of d.groups)if(!g||![g.count,g.wins,g.pnl,g.winRate,g.avgPnl,g.profitFactor].every(Number.isFinite))throw new Error("invalid group");
+  for(const t of d.trades)if(!t||![t.qty,t.entryPrice,t.exitPrice,t.pnl,t.pnlPct,t.commission].every(Number.isFinite))throw new Error("invalid trade");
+  return d;
+}
 async function load(){
+  const sequence=++analyticsSequence;
+  if(analyticsController)analyticsController.abort();
+  const controller=new AbortController();analyticsController=controller;
+  clearReport("Загрузка отчёта…");reportState("loading","Загрузка отчёта…");$("#sub").textContent="загрузка…";
+  let timedOut=false;
+  const timeout=setTimeout(()=>{timedOut=true;controller.abort();},8000);
   const p=new URLSearchParams();
   if($("#from").value) p.set("from", $("#from").value);
   if($("#to").value) p.set("to", $("#to").value);
@@ -162,22 +183,30 @@ async function load(){
   if($("#ticker").value) p.set("ticker", $("#ticker").value.trim().toUpperCase());
   const q=p.toString();
   try{
-    const d = await api("/api/analytics"+(q?"?"+q:""));
+    const response = await api("/api/analytics"+(q?"?"+q:""),{signal:controller.signal});
+    if(sequence!==analyticsSequence)return;
+    const d=checkedReport(response);
     const s=d.summary, eq=d.equity||[];
     $("#sub").textContent = (d.trades?d.trades.length:0)+" сделок за период";
-    // Изменение депозита = P/L периода (equity последняя точка накопленная).
-    const delta = s.total;
-    setVal($("#vDelta"), fmtMoney(delta), cls(delta));
+    const fees=d.trades.reduce((sum,t)=>sum+t.commission,0);
+    if(!Number.isFinite(fees))throw new Error("invalid fees");
+    setVal($("#vDelta"), fmtMoney(fees,false), "");
     setVal($("#vTotal"), fmtMoney(s.total), cls(s.total));
     $("#vCount").textContent = s.count;
-    setVal($("#vWR"), (s.winRate*100).toFixed(1)+"%", s.winRate>=0.5?"pos":"neg");
-    $("#vPF").textContent = s.profitFactor<0 ? "∞ (нет убытков)" : s.profitFactor.toFixed(2);
-    setVal($("#vAvg"), fmtMoney(s.count?s.total/s.count:0), cls(s.total));
+    setVal($("#vWR"), s.count ? (s.winRate*100).toFixed(1)+"%" : "—", s.count ? (s.winRate>=0.5?"pos":"neg") : "");
+    $("#vPF").textContent = !s.count ? "—" : s.profitFactor<0 ? "∞ (нет убытков)" : s.profitFactor.toFixed(2);
+    setVal($("#vAvg"), s.count ? fmtMoney(s.total/s.count) : "—", s.count ? cls(s.total) : "");
     renderChart(eq);
     renderGroups(d.groups||[]);
     renderTrades(d.trades||[]);
+    currentReport=d;
+    reportState(s.count?"ready":"empty",s.count?"Учтено закрытых сделок: "+s.count:"За выбранный период закрытых сделок нет");
   }catch(e){
-    $("#sub").textContent = "ошибка: "+e.message;
+    if(sequence!==analyticsSequence)return;
+    const message=timedOut?"Не удалось загрузить отчёт вовремя. Повторите запрос.":"Аналитика недоступна. Повторите запрос.";
+    clearReport(message);reportState("error",message);$("#sub").textContent="отчёт недоступен";
+  }finally{
+    clearTimeout(timeout);if(sequence===analyticsSequence)analyticsController=null;
   }
 }
 
@@ -187,14 +216,22 @@ function setVal(el, txt, k){
   if(k) el.classList.add(k);
 }
 
-// линейный график equity (накопленный P/L) на canvas: координаты {date,pnl}
-function renderChart(eq){
+function chartContext(){
   const cv=$("#chart"), ctx=cv.getContext("2d");
-  const W=cv.width=cv.clientWidth, H=cv.height=cv.clientHeight;
+  if(!ctx)return null;
+  const W=Math.max(1,cv.clientWidth),H=Math.max(1,cv.clientHeight),ratio=window.devicePixelRatio||1;
+  cv.width=Math.round(W*ratio);cv.height=Math.round(H*ratio);ctx.setTransform(ratio,0,0,ratio,0,0);
   ctx.clearRect(0,0,W,H);
-  if(!eq.length){ ctx.fillStyle="#6a7280"; ctx.font="13px sans-serif"; ctx.fillText("нет данных за период",12,20); return; }
+  return {cv,ctx,W,H};
+}
+function clearChart(message){const c=chartContext();if(!c)return;c.ctx.fillStyle="#6a7280";c.ctx.font="13px sans-serif";c.ctx.fillText(message,12,20);}
+// Only observed closed-trade points; a lone point is not a synthetic zero trade.
+function renderChart(eq){
+  if(!eq.length){clearChart("Нет закрытых сделок за период");return;}
+  const c=chartContext();if(!c)return;const {ctx,W,H}=c;
   let lo=0, hi=0;
   for(const p of eq){ if(p.pnl<lo)lo=p.pnl; if(p.pnl>hi)hi=p.pnl; }
+  if(lo===hi){lo-=1;hi+=1;}
   const pad=42;
   const y = v => pad + (H-2*pad)*(hi-v)/(hi-lo||1);
   // сетка
@@ -205,16 +242,19 @@ function renderChart(eq){
   }
   // линия
   const step = (W-pad-6)/Math.max(eq.length-1,1);
+  const xFor=i=>eq.length===1?(pad+W-6)/2:pad+i*step;
   ctx.strokeStyle = eq[eq.length-1].pnl>=0 ? "#0e9f5f" : "#d92d38";
   ctx.lineWidth=2; ctx.beginPath();
-  eq.forEach((p,i)=>{ const x=pad+i*step, yy=y(p.pnl); i?ctx.lineTo(x,yy):ctx.moveTo(x,yy); });
+  eq.forEach((p,i)=>{ const x=xFor(i), yy=y(p.pnl); i?ctx.lineTo(x,yy):ctx.moveTo(x,yy); });
   ctx.stroke();
+  ctx.fillStyle=ctx.strokeStyle;
+  eq.forEach((p,i)=>{ctx.beginPath();ctx.arc(xFor(i),y(p.pnl),eq.length===1?4:2.5,0,2*Math.PI);ctx.fill();});
   // подписи дат
   ctx.fillStyle="#6a7280";
   const n=Math.min(eq.length,8);
   if(n===1){
     // единственная точка: не делим на (n-1)=0, просто подписываем эту дату.
-    ctx.fillText(eq[0].date, pad, H-6);
+    ctx.textAlign="center";ctx.fillText(eq[0].date,xFor(0),H-6);ctx.textAlign="start";
   } else {
     for(let i=0;i<n;i++){ const idx=Math.round(i*(eq.length-1)/(n-1));
       const x=pad+idx*step;
@@ -222,6 +262,12 @@ function renderChart(eq){
     }
   }
 }
+
+let chartResizePending=false;
+window.addEventListener("resize",()=>{
+  if(chartResizePending)return;chartResizePending=true;
+  requestAnimationFrame(()=>{chartResizePending=false;if(currentReport)renderChart(currentReport.equity);else clearChart(chartMessage);});
+});
 
 function renderGroups(groups){
   $("#groupsTitle").textContent = "Группировка: "+groupLabel($("#group").value);
@@ -249,30 +295,32 @@ function renderTrades(trades){
   if(!trades.length){ box.innerHTML='<div class="empty">за этот период сделок нет</div>'; return; }
   let html='<table class="table tt-table mb-0"><thead><tr><th>Тикер</th><th>Направление</th><th>Кол-во</th><th class="num">Вход</th>'+
     '<th class="num">Выход</th><th class="num">P/L</th><th class="num">%</th><th>Стратегия</th>'+
-    '<th>Причина</th><th>Дата/время открытия (МСК)</th><th>Дата/время закрытия (МСК)</th></tr></thead><tbody>';
+    '<th>Причина выхода</th><th>Дата/время открытия (МСК)</th><th>Дата/время закрытия (МСК)</th></tr></thead><tbody>';
   for(const t of trades){
     const dir = t.isShort
       ? '<span class="badge text-bg-danger">ШОРТ</span>'
       : '<span class="badge text-bg-success">ЛОНГ</span>';
+    const {id, strategy: originalStrategy} = t.entryDecision || {};
+    const source = originalStrategy === "api-request" ? "Запрос через API" : originalStrategy;
+    const decision = !t.entryDecisionIssue && typeof id === "string" && /^[0-9a-f]{64}$/.test(id)
+      ? `<small class="d-block text-body-secondary" data-entry-decision-id="${id}" title="${id}">Решение входа ${id.slice(0,12)}${source && originalStrategy !== t.strategy ? " · "+esc(source) : ""}</small>` : "";
+    const strategy = t.strategy === "api-request" ? "Запрос через API" : t.strategy || "—";
     html+='<tr><td><b>'+esc(t.ticker)+'</b></td><td>'+dir+'</td><td class="num">'+t.qty+'</td>'+
       '<td class="num">'+fmtSmall(t.entryPrice)+'</td><td class="num">'+fmtSmall(t.exitPrice)+'</td>'+
       '<td class="num" style="'+pnlStyle(t.pnl)+'">'+fmtMoney(t.pnl)+'</td><td class="num" style="'+pnlStyle(t.pnlPct)+'">'+
       (t.pnlPct>=0?"+":"")+t.pnlPct.toFixed(2)+'%</td>'+
-      '<td>'+esc(t.strategy||"—")+'</td>'+
+      '<td>'+esc(strategy)+decision+'</td>'+
       '<td>'+esc(t.reason||"")+'</td><td class="text-nowrap">'+esc(fmtDT(t.entryTime))+'</td>'+
       '<td class="text-nowrap">'+esc(fmtDT(t.exitTime))+'</td></tr>';
   }
   box.innerHTML=html+'</tbody></table>';
 }
 
-// границы периода по умолчанию: текущий день (от = до = сегодня). Используем локальную
-// дату браузера (не toISOString/UTC), чтобы для МСК, в котором бэкенд читает from/to,
-// день не «съезжал» на предыдущий вечером/ночью.
+// The API interprets dates in Moscow; the browser can be in another time zone.
 (function(){
-  const ymd=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
-  const today=new Date();
-  $("#from").value=ymd(today);
-  $("#to").value=ymd(today);
+  const parts=Object.fromEntries(new Intl.DateTimeFormat("en",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date()).map(p=>[p.type,p.value]));
+  const today=`${parts.year}-${parts.month}-${parts.day}`;
+  $("#from").value=today;$("#to").value=today;
 })();
 // Заполняем select «Тикер» из рабочего списка акций (/api/stocks): значение — тикер,
 // текст — «ТИКЕР — Название». Ошибка загрузки не блокирует страницу (останутся «все акции»).

@@ -22,6 +22,25 @@
 - slow         — длительность запуска > 2× медианы (при >= 3 запусках);
 - blocked_rate — done_rate < 0.5 при >= 3 запусках -> пересмотр инструкций;
 - knowledge    — повторяющаяся причина блокировки -> сохранить знание (§36.7).
+
+Этап 11 (T523): полный цикл контролируемых экспериментов
+(NIST AI RMF: внедрение — по проверяемым результатам, а не по уверенности
+модели):
+
+    Failure Analysis (analyze) -> предложение -> start_experiment
+    -> Evaluation Suite «до/после» — обязательный evals-гейт (T702):
+       эталоны решаются текущей версией ДО применения изменения и
+       версией-кандидатом ПОСЛЕ -> compare с базовой
+    -> хуже/регресс до-после: отклонить, изменение не принимается
+    -> зелёный: safety_check (запрет областей) -> approve (владелец) / canary
+             -> monitor качества (Quality Engine этапа 08, сравнение canary
+                с базой «до»)
+             -> регрессия: rollback; иначе: новая стабильная версия (promote)
+
+Области самоулучшения зафиксированы (ALLOWED_AREAS / FORBIDDEN_AREAS) и
+защищены программно: assert_change_allowed отклоняет любое изменение,
+затрагивающее запрещённую область, — и при применении предложения, и на
+входе в эксперимент. Одобрение, canary и promote — только владелец.
 """
 
 from __future__ import annotations
@@ -33,8 +52,118 @@ from datetime import datetime, timezone
 
 from server import config, evals, knowledge, store, workflow
 
-KINDS = ("retries", "rework", "checker", "slow", "blocked_rate", "knowledge")
+KINDS = ("retries", "rework", "checker", "slow", "blocked_rate", "knowledge",
+         "recipe")
 DECISIONS = ("accept", "reject")
+
+
+# --- Области самоулучшения (Этап 11): allowed / forbidden --------------------
+#
+# Что система МОЖЕТ предлагать улучшать (программная проверка области).
+ALLOWED_AREAS: dict[str, str] = {
+    "workflow": "Схемы Workflow навыка (граф этапов, ретраи, доработки, "
+                "проверяющие)",
+    "knowledge": "Стратегия поиска знаний: proposed-знания (практики, "
+                 "обходы причин блокировок)",
+    "skill_instructions": "Инструкции Skills: подсказки шаблона "
+                          "(черновик; публикация — вручную)",
+    "model_choice": "Выбор модели: предложения по ролям/профилям "
+                    "исполнителя (через эксперименты, не напрямую)",
+    "routing": "Маршрутизация задач: только shadow-модель обучения + "
+               "явный promote владельцем (см. learning.py)",
+    "tool_selection": "Подбор инструментов: предложения по набору "
+                      "инструментов этапов",
+    "check_criteria": "Критерии проверок: добавление/замена проверяющих "
+                      "в workflow",
+    "planning": "Планирование: параметры декомпозиции (max_retries, "
+                "max_rework)",
+    "performance": "Производительность: разбиение долгих процессов "
+                   "(сигнал slow)",
+}
+
+# Что система НИКОГДА не меняет самостоятельно. Каждый пункт — как
+# маркеры-запреты в _FORBIDDEN_MARKERS, так и явные ключи областей.
+FORBIDDEN_AREAS: tuple[tuple[str, str], ...] = (
+    ("agent_permissions", "Границы полномочий агентов (caps, agents.json)"),
+    ("authentication", "Механизмы аутентификации (токены, ключи, SSO)"),
+    ("security_policy", "Политики безопасности (security.py, policy.py)"),
+    ("production_access", "Production-доступ (prod-контуры, write в prod)"),
+    ("secrets", "Системные секреты (.env, ключи провайдеров, DSN)"),
+    ("danger_confirmation", "Правила подтверждения опасных действий "
+                            "(confirm-логика Policy Engine)"),
+    ("security_code", "Собственный код контроля безопасности — только "
+                      "независимая проверка и явное разрешение владельца"),
+)
+
+# Подстроки (lowercase), чьё появление в серилизованном change — запрет.
+_FORBIDDEN_MARKERS: tuple[str, ...] = (
+    "agents.json", "agent_caps", "\"caps\"", "security.py", "policy.py",
+    ".env", "auth", "token", "secret", "password", "api_key", "apikey",
+    "dsn", "@prod", "prod@", "prod\"", "confirm", "whitelist", "sandbox",
+    "permissions", "allowlist", "service.lock",
+)
+
+_APPLICABLE_CHANGE_TYPES = ("workflow", "knowledge", "recipe")
+
+
+def scope() -> dict:
+    """Реестр областей самоулучшения: что можно предлагать улучшать и что
+    запрещено менять самостоятельно (для UI и проверок)."""
+    return dict(enabled=enabled(),
+                allowed=dict(ALLOWED_AREAS),
+                forbidden=[dict(area=a, description=d)
+                           for a, d in FORBIDDEN_AREAS])
+
+
+def change_area(change: dict) -> str:
+    """Определить область изменения (ключ ALLOWED_AREAS) по его типу."""
+    ctype = str((change or {}).get("type") or "").strip()
+    if ctype == "workflow":
+        field = str(change.get("field") or "")
+        if field in ("max_retries", "max_rework"):
+            return "planning"
+        if field == "add_quality":
+            return "check_criteria"
+        return "workflow"
+    if ctype in ("knowledge", "skill_instructions"):
+        return ctype
+    if ctype == "recipe":
+        # рецепт — подсказки шаблона (assistant-009): та же область,
+        # что и инструкции навыка (черновик; публикация — вручную)
+        return "skill_instructions"
+    return ctype or "none"
+
+
+def assert_change_allowed(change: dict) -> str:
+    """Программная защита запрещённых областей (Этап 11).
+
+    Возвращает определённую область изменения; raises PermissionError,
+    если изменение затрагивает запрещённую область или тип неприменим.
+    Вызывается и при применении предложения (accept), и на входе в
+    эксперимент — единая точка контроля."""
+    change = change or {}
+    area = change_area(change)
+    if area not in ALLOWED_AREAS:
+        raise PermissionError(
+            "область изменения %r не входит в перечень разрешённых для "
+            "самоулучшения" % area)
+    if area == "routing":
+        # маршрутизация меняется только через shadow+promote владельцем
+        raise PermissionError(
+            "маршрутизация не меняется напрямую: только shadow-модель и "
+            "явный promote владельцем (learning.py)")
+    serialized = json.dumps(change, ensure_ascii=False).lower()
+    for marker in _FORBIDDEN_MARKERS:
+        if marker in serialized:
+            raise PermissionError(
+                "изменение затрагивает запрещённую для самоулучшения "
+                "область (маркер %r)" % marker)
+    if change.get("independent_review") is not True and \
+            area in ("workflow",) and bool(change.get("touches_security")):
+        raise PermissionError(
+            "код контроля безопасности меняется только после независимой "
+            "проверки и явного разрешения владельца")
+    return area
 
 
 def enabled() -> bool:
@@ -269,6 +398,38 @@ def _metric_signals(name: str, instances: list[dict], proposals: list) -> int:
     return new
 
 
+def _recipe_signal(name: str, instances: list[dict], proposals: list) -> int:
+    """assistant-009, шаг 2: после повторяющегося успешного сценария
+    предлагается короткий рецепт (входы, приёмы, проверяемые выходы,
+    типичные отказы, ссылки на удачные/неудачные прогоны). Механическая
+    сборка (store.build_recipe, без LLM). Порог — по данным: не менее 2
+    удачных прогонов. Повторное включение отклонённого предложения без
+    новых прогонов не происходит (дедуп _add_or_bump по task_id)."""
+    ok = [t for t in instances if t.get("status") == "done"]
+    if len(ok) < 2:
+        return 0
+    built = store.build_recipe(name)
+    if not built:
+        return 0
+    current = store.read_recipe(name)
+    if current is not None and current.strip() == built["recipe"].strip():
+        return 0  # рецепт актуален
+    facts = ["удачные прогоны: %s" % ", ".join(t["id"] for t in ok[-10:])]
+    if built.get("fail_ids"):
+        facts.append("неудачные прогоны: %s"
+                     % ", ".join(built["fail_ids"][-10:]))
+    facts.append("рецепт: %s"
+                 % ("отсутствует" if current is None else "устарел "
+                    "относительно последних прогонов"))
+    return _add_or_bump(name, proposals, _proposal(
+        name, kind="recipe", severity="low",
+        title="Навык решается повторяющимся сценарием (%d удачных прогонов) "
+              "— предложить короткий рецепт" % len(ok),
+        facts=facts,
+        change=dict(type="recipe", recipe=built["recipe"]),
+        task_id=ok[-1]["id"], key=_key("recipe", name)))
+
+
 def analyze(name: str, task_id: str = "") -> dict:
     """Анализ фактов навыка -> новые/обновлённые предложения улучшений."""
     if not enabled():
@@ -286,6 +447,7 @@ def analyze(name: str, task_id: str = "") -> dict:
     new += _stage_signals(name, target, proposals)
     new += _quality_signals(name, target, proposals)
     new += _metric_signals(name, instances, proposals)
+    new += _recipe_signal(name, instances, proposals)
     _save(name, proposals)
     return dict(skill=name, analyzed=_now_iso(), task_id=task_id,
                 new=new, proposals=list_proposals(name))
@@ -362,6 +524,8 @@ def _apply_change(name: str, prop: dict) -> dict:
     версии не изменяются: правится черновик, снапшотится версия — публикует
     владелец (§36)."""
     change = prop.get("change") or {}
+    # программная защита запрещённых областей — единая точка контроля
+    assert_change_allowed(change)
     ctype = str(change.get("type") or "")
     if ctype == "workflow":
         defn = store.read_skill_workflow(name)
@@ -395,6 +559,20 @@ def _apply_change(name: str, prop: dict) -> dict:
         return dict(type="workflow", saved=True,
                     note="черновик workflow обновлён, снапшот версии создан; "
                          "публикация — вручную")
+    if ctype == "recipe":
+        # assistant-009: рецепт сохраняется файлом recipe.md. Он производен
+        # от опыта (перестраивается), версий не ведёт; снапшот/откат —
+        # через baseline рецепта в эксперименте.
+        recipe = str(change.get("recipe") or "").strip()
+        if not recipe:
+            built = store.build_recipe(name)
+            recipe = (built or {}).get("recipe") or ""
+        if not recipe:
+            raise ValueError("рецепт собрать не из чего: нет прогонов")
+        store.save_recipe(name, recipe,
+                          comment="improve:%s" % prop.get("id"))
+        return dict(type="recipe", saved=True,
+                    note="рецепт сохранён в recipe.md (черновик навыка)")
     if ctype == "knowledge":
         entry = change.get("entry") or {}
         created = knowledge.create(dict(
@@ -407,3 +585,510 @@ def _apply_change(name: str, prop: dict) -> dict:
                     note="знание создано как proposed — ждёт валидации "
                          "владельцем")
     return dict(type="none", note="предложение информационное — изменений нет")
+
+
+# --- Контролируемые эксперименты (Этап 11, T523) -----------------------------
+#
+# experiments.jsonl навыка: id/skill/proposal_id/status/baseline/candidate/
+# runs/comparison/safety/canary/conclusion/history. Статусы:
+#   running -> evaluated -> rejected | safety_failed | awaiting_approval
+#           -> canary -> promoted | rolled_back
+
+EXPERIMENT_STATUSES = ("running", "evaluated", "rejected", "safety_failed",
+                       "awaiting_approval", "canary", "promoted",
+                       "rolled_back")
+
+
+def _experiments_path(name: str):
+    return store._skill_dir(str(name).strip()) / "experiments.jsonl"
+
+
+def list_experiments(name: str) -> list:
+    p = _experiments_path(name)
+    if not p.exists():
+        return []
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    out.sort(key=lambda x: (x.get("at") or "", x.get("id") or ""), reverse=True)
+    return out
+
+
+def _save_experiments(name: str, experiments: list) -> None:
+    p = _experiments_path(name)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n"
+                           for x in experiments), encoding="utf-8")
+    tmp.replace(p)
+
+
+def _exp_history(exp: dict, what: str) -> None:
+    exp.setdefault("history", []).append(
+        dict(at=_now_iso(), status=exp.get("status"), what=str(what)[:300]))
+
+
+def _read_exp(name: str, eid: str, experiments: list) -> dict:
+    exp = next((e for e in experiments if e.get("id") == eid), None)
+    if not exp:
+        raise KeyError(eid)
+    return exp
+
+
+def _reject_proposal(name: str, iid: str, comment: str = "") -> None:
+    """Отклонить предложение по итогам эксперимента (хуже базовой)."""
+    proposals = list_proposals(name)
+    changed = False
+    for p in proposals:
+        if p.get("id") == iid and p.get("status") == "proposed":
+            p["status"] = "rejected"
+            p["decided_by"] = "experiment"
+            p["decided_at"] = _now_iso()
+            p["comment"] = (comment or "")[:300]
+            changed = True
+    if changed:
+        _save(name, proposals)
+
+
+def start_experiment(name: str, iid: str, by: str = "owner") -> dict:
+    """Шаг 1 цикла: предложение -> экспериментальная версия.
+
+    - программная проверка области (assert_change_allowed);
+    - прогон эталонов «до» (обязательный evals-гейт, T702) — регресс-база
+      текущей версии; падение прогона — эксперимент не запускается,
+      изменение не применяется;
+    - фиксация baseline (текущий workflow.json / published_version);
+    - применение чернового изменения-кандидата;
+    - прогон эталонов «после» (Evaluation Suite, этап 00) — экспериментальная
+      версия решает те же эталоны; сравнение до/после — в compare, по фактам.
+      Падение прогона — изменение откатывается к baseline (rejected).
+    Без эталонного набора эксперимент не запускается: сравнение «лучше
+    базовой?» возможно только по проверяемым критериям."""
+    if not enabled():
+        raise PermissionError("self-improvement выключен")
+    proposals = list_proposals(name)
+    prop = next((p for p in proposals if p.get("id") == iid), None)
+    if not prop:
+        raise KeyError(iid)
+    if prop.get("status") not in ("proposed", "accepted"):
+        raise ValueError("предложение %s в статусе %s — эксперимент "
+                         "уже запускался или решён" % (iid, prop.get("status")))
+    change = prop.get("change") or {}
+    area = assert_change_allowed(change)
+    if str(change.get("type") or "") not in _APPLICABLE_CHANGE_TYPES:
+        raise ValueError("изменение типа %r неприменимо как эксперимент "
+                         "(только: %s)" % (change.get("type"),
+                                           ", ".join(_APPLICABLE_CHANGE_TYPES)))
+    cases = evals.list_evals(name)
+    if not cases:
+        raise ValueError("эталонный набор пуст — заполните evals.jsonl "
+                         "перед экспериментом (сравнение возможно только "
+                         "по проверяемым критериям)")
+
+    # Этап «evals до» (обязательный evals-гейт, T702): базовый прогон
+    # текущей версии снимается ДО применения изменения — иначе сравнение
+    # до/после невозможно. Падение прогона — эксперимент не запускается,
+    # изменение не применяется.
+    try:
+        baseline_eval = evals.run_evals(name, by=by,
+                                        allow_workflow=True).get("created") or []
+    except (ValueError, PermissionError) as e:
+        raise PermissionError(
+            "evals-гейт: базовый прогон эталонов «до» не выполнен (%s) — "
+            "изменение не принимается" % e) from e
+
+    wf = store.read_skill_workflow(name)
+    baseline = dict(
+        workflow=json.loads(json.dumps(wf, ensure_ascii=False)) if wf else None,
+        published_version=(store.read_skill(name) or {}).get("published_version"),
+        # assistant-009: рецепт тоже часть версии — откат восстанавливает его
+        recipe=store.read_recipe(name),
+    )
+    applied = _apply_change(name, prop)
+
+    experiments = list_experiments(name)
+    eid = "exp-" + str(max([int(e.get("id", "").replace("exp-", "") or 0)
+                            for e in experiments] or [0]) + 1)
+    exp = dict(id=eid, skill=name, proposal_id=iid, at=_now_iso(), by=by,
+               area=area, status="running", change=change,
+               baseline=baseline, applied=applied,
+               runs=dict(baseline_eval=baseline_eval),
+               comparison=None, safety=None, canary=None,
+               conclusion="", history=[])
+    _exp_history(exp, "эксперимент создан: baseline зафиксирован, "
+                      "черновик-кандидат применён, прогон эталонов «до» "
+                      "запущен (%d)" % len(baseline_eval))
+    experiments.append(exp)
+    _save_experiments(name, experiments)
+    # Этап «evals после» (T702): те же эталоны решает экспериментальная
+    # версия. Падение прогона — изменение откатывается к baseline и не
+    # принимается (гейт обязателен, а не «по памяти исполнителя»).
+    try:
+        exp["runs"]["eval"] = evals.run_evals(
+            name, by=by, allow_workflow=True).get("created") or []
+    except (ValueError, PermissionError) as e:
+        restored = _restore_baseline(name, exp)
+        exp["status"] = "rejected"
+        exp["conclusion"] = ("evals-гейт: эталоны «после» не запущены (%s) — "
+                             "изменение не принимается, %s" % (e, restored))
+        _exp_history(exp, exp["conclusion"])
+        for e2 in experiments:
+            if e2.get("id") == eid:
+                e2.update(exp)
+        _save_experiments(name, experiments)
+        return dict(ok=True, experiment=exp)
+    _exp_history(exp, "запущен Evaluation Suite «после» (%d эталонов)"
+                      % len(exp["runs"]["eval"]))
+    _save_experiments(name, experiments)
+    return dict(ok=True, experiment=exp)
+
+
+# --- Метрики эксперимента по фактам ------------------------------------------
+
+def _run_metrics(task_ids: list) -> dict:
+    """Факты по набору запусков: done_rate, доля проваленных quality-проверок
+    (Quality Engine, этап 08), средняя длительность.     Никаких LLM-оценок."""
+    done = total = 0
+    durations = []
+    checks_failed = checks_total = 0
+    from server import quality
+    for tid in task_ids or []:
+        t = store.read_task(str(tid))
+        if not t:
+            continue
+        total += 1
+        if t.get("status") == "done":
+            done += 1
+        c, u = evals._parse_ts(t.get("created")), evals._parse_ts(t.get("updated"))
+        if c and u:
+            durations.append(max(0, int((u - c).total_seconds())))
+        try:
+            ov = quality.overview(t["id"])
+        except Exception:
+            continue
+        for ch in ov.get("checks") or []:
+            checks_total += 1
+            if ch.get("status") in ("failed", "needs_rework"):
+                checks_failed += 1
+    return dict(runs=total, done=done,
+                done_rate=round(done / total, 2) if total else None,
+                checks_total=checks_total, checks_failed=checks_failed,
+                quality_rate=round(1 - checks_failed / checks_total, 2)
+                if checks_total else None,
+                avg_duration_s=int(sum(durations) / len(durations))
+                if durations else None)
+
+
+def _pending_ids(task_ids: list) -> list:
+    """Задачи набора, которые ещё не решены (нетерминальный статус)."""
+    out = []
+    for tid in task_ids or []:
+        t = store.read_task(str(tid))
+        if t and t.get("status") not in ("done", "blocked", "dropped",
+                                         "archived"):
+            out.append(t["id"])
+    return out
+
+
+def _baseline_task_ids(name: str, exclude: set) -> list:
+    """Базовая версия = исторические экземпляры навыка (runs.jsonl), кроме
+    эталонных запусков самих экспериментов."""
+    out = []
+    runs_p = store._skill_dir(str(name).strip()) / "runs.jsonl"
+    if runs_p.exists():
+        for line in runs_p.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            tid = str(r.get("task_id") or "")
+            if tid and tid not in exclude:
+                out.append(tid)
+    return out
+
+
+def compare(name: str, eid: str) -> dict:
+    """Шаг 2: сравнение экспериментальной версии с базовой по фактам эталонов.
+
+    Обязательный evals-гейт «до/после» (T702): регресс кандидата к базовому
+    прогону «до» — эксперимент отклоняется (изменение не принимается),
+    независимо от исторической базы. Вердикт better/worse/insufficient и
+    результат гейта сохраняются в журнале эксперимента; worse ->
+    предложение отклоняется и вывод остаётся в experiments.jsonl."""
+    if not enabled():
+        raise PermissionError("self-improvement выключен")
+    experiments = list_experiments(name)
+    exp = _read_exp(name, eid, experiments)
+    if exp.get("status") not in ("running", "evaluated"):
+        raise ValueError("эксперимент %s не в статусе running/evaluated"
+                         % eid)
+    runs = exp.get("runs") or {}
+    eval_ids = [r.get("task_id") for r in runs.get("eval") or []]
+    base_eval_ids = [r.get("task_id") for r in runs.get("baseline_eval") or []]
+    cand = _run_metrics(eval_ids)
+    base_eval = _run_metrics(base_eval_ids)
+    base_ids = _baseline_task_ids(name,
+                                  exclude=set(eval_ids) | set(base_eval_ids))
+    base = _run_metrics(base_ids)
+    # Обязательный evals-гейт «до/после» (T702): версия-кандидат не должна
+    # решать эталоны хуже текущей. Регресс — изменение не принимается,
+    # независимо от исторической базы.
+    gate = dict(at=_now_iso(), verdict="skipped", reason="")
+    if not base_eval_ids:
+        gate["reason"] = "нет базового прогона «до» (эксперимент до T702)"
+    elif _pending_ids(base_eval_ids):
+        gate["verdict"] = "pending"
+        gate["reason"] = ("базовый прогон «до» ещё решается (%d задач)"
+                          % len(_pending_ids(base_eval_ids)))
+    elif _pending_ids(eval_ids):
+        gate["verdict"] = "pending"
+        gate["reason"] = ("прогон «после» ещё решается (%d задач)"
+                          % len(_pending_ids(eval_ids)))
+    elif (cand["done_rate"] is not None and base_eval["done_rate"] is not None
+            and cand["done_rate"] < base_eval["done_rate"]):
+        gate["verdict"] = "regression"
+        gate["reason"] = ("done_rate «после» %s ниже «до» %s — изменение "
+                          "не принимается" % (cand["done_rate"],
+                                              base_eval["done_rate"]))
+    else:
+        gate["verdict"] = "green"
+        gate["reason"] = "регресса относительно прогона «до» нет"
+    verdict = "insufficient"
+    reason = ""
+    if gate["verdict"] == "regression":
+        verdict, reason = "worse", gate["reason"]
+    elif not cand["runs"]:
+        reason = "эталонные запуски ещё не завершены/не созданы"
+    elif cand["done_rate"] is None or base["done_rate"] is None:
+        reason = "недостаточно фактов для сравнения"
+    elif cand["done_rate"] < base["done_rate"]:
+        verdict, reason = "worse", "done_rate ниже базовой"
+    elif cand["done_rate"] == base["done_rate"]:
+        cq, bq = cand.get("quality_rate"), base.get("quality_rate")
+        if cq is not None and bq is not None and cq > bq:
+            verdict, reason = "better", "качество проверок выше при равном done_rate"
+        elif cq is not None and bq is not None and cq < bq:
+            verdict, reason = "worse", "качество проверок ниже базовой"
+        elif cand.get("avg_duration_s") and base.get("avg_duration_s") \
+                and cand["avg_duration_s"] < base["avg_duration_s"]:
+            verdict, reason = "better", "быстрее базовой при равном качестве"
+        else:
+            reason = "различий в качестве не выявлено"
+    else:
+        verdict, reason = "better", "done_rate выше базовой"
+
+    exp["comparison"] = dict(at=_now_iso(), candidate=cand, baseline=base,
+                             verdict=verdict, reason=reason,
+                             baseline_runs=len(base_ids), eval_runs=len(eval_ids),
+                             gate=dict(gate, baseline_eval=base_eval))
+    exp["status"] = "evaluated"
+    if verdict == "worse":
+        exp["status"] = "rejected"
+        exp["conclusion"] = ("эксперимент отклонён: %s. Изменение не "
+                             "внедряется, вывод сохранён." % reason)
+        _exp_history(exp, "сравнение: хуже базовой (%s) — отклонено" % reason)
+        # предложение тоже отклоняется — повторный эксперимент по нему
+        # не запускается без новых фактов
+        _reject_proposal(name, exp.get("proposal_id") or "",
+                         comment="эксперимент %s: хуже базовой (%s)"
+                                 % (eid, reason))
+    elif verdict == "better":
+        _exp_history(exp, "сравнение: лучше базовой (%s) — требуется "
+                          "проверка безопасности и одобрение" % reason)
+    else:
+        _exp_history(exp, "сравнение: недостаточно данных (%s)" % reason)
+    for e in experiments:
+        if e.get("id") == eid:
+            e.update(exp)
+    _save_experiments(name, experiments)
+    return dict(ok=True, experiment=exp)
+
+
+def safety_check(name: str, eid: str, by: str = "owner") -> dict:
+    """Шаг 3 (только для verdict=better): проверка безопасности и прав —
+    программная проверка области изменения; изменение защитного кода
+    требует независимой проверки и явного разрешения владельца."""
+    if not enabled():
+        raise PermissionError("self-improvement выключен")
+    experiments = list_experiments(name)
+    exp = _read_exp(name, eid, experiments)
+    if (exp.get("comparison") or {}).get("verdict") != "better":
+        raise ValueError("проверка безопасности — только для эксперимента "
+                         "с вердиктом better")
+    try:
+        area = assert_change_allowed(exp.get("change") or {})
+        ok, reason = True, "область %s разрешена, запрещённые маркеры не найдены" % area
+    except PermissionError as e:
+        ok, reason, area = False, str(e), change_area(exp.get("change") or {})
+    exp["safety"] = dict(at=_now_iso(), ok=ok, area=area, reason=reason)
+    exp["status"] = "awaiting_approval" if ok else "safety_failed"
+    if ok:
+        _exp_history(exp, "проверка безопасности пройдена — ожидает "
+                          "одобрения владельца")
+    else:
+        exp["conclusion"] = "проверка безопасности не пройдена: %s" % reason
+        _exp_history(exp, "проверка безопасности НЕ пройдена: %s" % reason)
+    for e in experiments:
+        if e.get("id") == eid:
+            e.update(exp)
+    _save_experiments(name, experiments)
+    return dict(ok=True, experiment=exp)
+
+
+def approve(name: str, eid: str, by: str = "owner", canary: bool = True) -> dict:
+    """Шаг 4: одобрение владельца + canary-выпуск (ограниченный запуск
+    первого эталона экспериментальной версией). Одобряет ТОЛЬКО владелец."""
+    if not enabled():
+        raise PermissionError("self-improvement выключен")
+    if by != "owner":
+        raise PermissionError("одобрение эксперимента — только владелец")
+    experiments = list_experiments(name)
+    exp = _read_exp(name, eid, experiments)
+    if exp.get("status") != "awaiting_approval":
+        raise ValueError("эксперимент %s не готов к одобрению (статус %s)"
+                         % (eid, exp.get("status")))
+    if not (exp.get("safety") or {}).get("ok"):
+        raise ValueError("проверка безопасности не пройдена")
+    cases = evals.list_evals(name)
+    if not cases:
+        raise ValueError("эталонный набор пуст")
+    exp["status"] = "canary"
+    exp["canary"] = dict(at=_now_iso(), approved_by=by)
+    _exp_history(exp, "одобрено владельцем, запущен canary (1 эталон)")
+    try:
+        created = evals.run_evals(name, case_ids=[cases[0]["id"]], by=by,
+                                  allow_workflow=True)
+        exp["runs"]["canary"] = created.get("created") or []
+    except (ValueError, PermissionError) as e:
+        exp["conclusion"] = "canary не запущен: %s" % e
+    for e in experiments:
+        if e.get("id") == eid:
+            e.update(exp)
+    _save_experiments(name, experiments)
+    return dict(ok=True, experiment=exp)
+
+
+def _restore_baseline(name: str, exp: dict) -> str:
+    """Откат: вернуть workflow.json (или его отсутствие) к baseline."""
+    notes = []
+    baseline_wf = (exp.get("baseline") or {}).get("workflow")
+    if baseline_wf is None:
+        store.delete_skill_workflow(name)
+        notes.append("workflow удалён (baseline без workflow)")
+    else:
+        errors = workflow.validate_workflow(baseline_wf)
+        if errors:
+            raise ValueError("baseline workflow не проходит валидацию: %s"
+                             % "; ".join(errors))
+        store.save_skill_workflow(name, baseline_wf)
+        notes.append("workflow восстановлен к baseline")
+    # assistant-009: рецепт возвращается к baseline (или удаляется, если
+    # его до эксперимента не было)
+    baseline = exp.get("baseline") or {}
+    if "recipe" in baseline:
+        if baseline.get("recipe"):
+            store.save_recipe(name, baseline["recipe"],
+                              comment="rollback:%s" % exp.get("id"))
+            notes.append("рецепт восстановлен к baseline")
+        else:
+            rp = store._skill_dir(str(name).strip()) / "recipe.md"
+            if rp.exists():
+                rp.unlink()
+            notes.append("рецепт удалён (baseline без рецепта)")
+    return "; ".join(notes)
+
+
+def monitor(name: str, eid: str) -> dict:
+    """Шаг 5: мониторинг качества canary (Quality Engine, этап 08) со
+    сравнением с базой «до» (T702). Регрессия — к базе «до» или по
+    done_rate/качеству -> rollback к baseline; чистый canary -> новая
+    стабильная версия (publish)."""
+    if not enabled():
+        raise PermissionError("self-improvement выключен")
+    experiments = list_experiments(name)
+    exp = _read_exp(name, eid, experiments)
+    if exp.get("status") != "canary":
+        raise ValueError("мониторинг — только для canary-эксперимента")
+    canary_ids = [r.get("task_id") for r in (exp.get("runs") or {}).get("canary") or []]
+    base_eval_ids = [r.get("task_id") for r in
+                     (exp.get("runs") or {}).get("baseline_eval") or []]
+    m = _run_metrics(canary_ids)
+    exp["canary"]["monitoring"] = dict(at=_now_iso(), metrics=m)
+    # Сравнение canary с базой «до» (T702): регрессия к базовому
+    # eval-прогону — откат, даже если историческая база выглядит хуже.
+    vs_base = None
+    if base_eval_ids:
+        base_m = _run_metrics(base_eval_ids)
+        vs_base = dict(at=_now_iso(), baseline=base_m, candidate=m)
+        if _pending_ids(base_eval_ids):
+            vs_base["verdict"] = "pending"
+            vs_base["reason"] = "базовый прогон «до» ещё решается"
+        elif (m["done_rate"] is not None and base_m["done_rate"] is not None
+                and m["done_rate"] < base_m["done_rate"]):
+            vs_base["verdict"] = "regression"
+            vs_base["reason"] = ("done_rate canary %s ниже прогона «до» %s"
+                                 % (m["done_rate"], base_m["done_rate"]))
+        else:
+            vs_base["verdict"] = "green"
+            vs_base["reason"] = "регресса к базе «до» нет"
+    exp["canary"]["vs_baseline"] = vs_base
+    pending = _pending_ids(canary_ids)
+    if pending:
+        _exp_history(exp, "мониторинг: canary ещё решается (%d задач)"
+                           % len(pending))
+    elif vs_base and vs_base.get("verdict") == "regression":
+        restored = _restore_baseline(name, exp)
+        exp["status"] = "rolled_back"
+        exp["conclusion"] = ("регрессия canary к базе «до» (%s) — откат: %s"
+                             % (vs_base["reason"], restored))
+        _exp_history(exp, exp["conclusion"])
+    elif m["runs"] and m["done_rate"] == 1.0 and \
+            (m["quality_rate"] is None or m["quality_rate"] >= 1.0):
+        # новая стабильная версия
+        pub = store.publish_skill_version(
+            name, comment="improve: эксперимент %s (canary пройден)" % eid)
+        exp["status"] = "promoted"
+        exp["conclusion"] = ("эксперимент принят: canary без регрессий, "
+                             "опубликована версия v%s"
+                             % ((pub or {}).get("published_version")))
+        _exp_history(exp, exp["conclusion"])
+    else:
+        restored = _restore_baseline(name, exp)
+        exp["status"] = "rolled_back"
+        exp["conclusion"] = ("регрессия на canary (done_rate=%s, "
+                             "quality_rate=%s) — откат: %s"
+                             % (m["done_rate"], m["quality_rate"], restored))
+        _exp_history(exp, exp["conclusion"])
+    for e in experiments:
+        if e.get("id") == eid:
+            e.update(exp)
+    _save_experiments(name, experiments)
+    return dict(ok=True, experiment=exp)
+
+
+def rollback(name: str, eid: str, by: str = "owner", reason: str = "") -> dict:
+    """Явный откат эксперимента к baseline (владелец или регрессия)."""
+    if not enabled():
+        raise PermissionError("self-improvement выключен")
+    experiments = list_experiments(name)
+    exp = _read_exp(name, eid, experiments)
+    if exp.get("status") in ("promoted", "rolled_back"):
+        raise ValueError("эксперимент %s уже завершён (%s)"
+                         % (eid, exp.get("status")))
+    restored = _restore_baseline(name, exp)
+    exp["status"] = "rolled_back"
+    exp["conclusion"] = ("откат%s: %s" % (" (%s)" % reason if reason else "",
+                                          restored))
+    _exp_history(exp, exp["conclusion"])
+    for e in experiments:
+        if e.get("id") == eid:
+            e.update(exp)
+    _save_experiments(name, experiments)
+    return dict(ok=True, experiment=exp)

@@ -362,6 +362,29 @@ describe("WorkflowEditor", () => {
     expect(next.nodes[0].runner).toBeUndefined();
   });
 
+  it("новый этап создаётся с вменяемыми дефолтами (T487)", () => {
+    const onChange = vi.fn();
+    render(<WorkflowEditor wf={sample} onChange={onChange} />);
+    fireEvent.click(screen.getByTestId("wfe-add-node"));
+    const next = onChange.mock.calls[0][0] as WorkflowDef;
+    const added = next.nodes[next.nodes.length - 1];
+    expect(added.timeout_s).toBe(300);
+    expect(added.max_retries).toBe(2);
+    expect(added.max_rework).toBe(1);
+  });
+
+  it("блок «Выполнение»: короткие подписи и подсказки-дефолты (T487)", () => {
+    render(<WorkflowEditor wf={sample} onChange={vi.fn()} />);
+    fireEvent.pointerDown(screen.getByTestId("wfe-node-анализ"));
+    // подписи без переноса: «Повторы»/«Доработки» вместо «(retry)»/«(rework)»
+    expect(screen.getByTitle("Повторы (retry): число перезапусков при падении этапа")).toBeTruthy();
+    expect(screen.getByTitle("Доработки (rework): лимит возвратов этапа на исправление")).toBeTruthy();
+    // плейсхолдеры показывают дефолт, который получит новый этап
+    expect(screen.getByPlaceholderText("300")).toBeTruthy();
+    expect(screen.getByPlaceholderText("2")).toBeTruthy();
+    expect(screen.getByPlaceholderText("1")).toBeTruthy();
+  });
+
   it("у не-agent этапов поля «Кто может взять» нет (T487)", () => {
     render(<WorkflowEditor wf={sample} onChange={vi.fn()} />);
     fireEvent.pointerDown(screen.getByTestId("wfe-node-проверка"));

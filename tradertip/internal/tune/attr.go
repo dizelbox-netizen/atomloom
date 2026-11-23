@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"time"
 
 	"tradertip/internal/trades"
 )
@@ -72,18 +71,18 @@ type Cell struct {
 	Vol       string // кластер волатильности, %
 }
 
-// CellOf разбирает снимок контекста сделки в ячейку. ok=false — снимка нет
-// (ContextSource пуст: сделка без контекста, в атрибуцию не идёт).
+// CellOf requires a consistent original decision. Legacy labels and replayed
+// features remain available in history, but cannot generate learned cells.
 func CellOf(tr trades.Trade) (Cell, bool) {
-	if tr.ContextSource == "" {
+	if trades.ContextLearningExclusion(tr) != "" {
 		return Cell{}, false
 	}
-	entryT, err := time.Parse(time.RFC3339, tr.EntryTime)
-	if err != nil {
+	entryT := trades.DecisionTime(tr)
+	if entryT.IsZero() {
 		return Cell{}, false
 	}
 	return Cell{
-		Hour:      entryT.Hour(),
+		Hour:      entryT.In(moscow).Hour(),
 		Regime:    tr.Regime,
 		Liquidity: LiquidityCluster(tr.EntryTurnover),
 		Vol:       VolCluster(tr.Vol),
@@ -296,6 +295,15 @@ func Report(all []trades.Trade, w io.Writer) {
 		len(attr), total.N, total.N, pct(total.WinRate()), total.PF(), total.PnL, total.AvgR(), noCtxN)
 	fmt.Fprintf(w, "снимки: живых snapshot %d, восстановленных raw-replay %d (для восстановленных гейт-контекст входа недоступен — атрибуция «рано/поздно» по ним ограничена)\n\n",
 		snapN, replayN)
+	contextReport := trades.AssessEntryContexts(all)
+	reasons := make([]string, 0, len(contextReport.Excluded))
+	for reason := range contextReport.Excluded {
+		reasons = append(reasons, reason)
+	}
+	sort.Strings(reasons)
+	for _, reason := range reasons {
+		fmt.Fprintf(w, "исключено из контекстной атрибуции: %s — %d (финансовая история сохранена)\n", reason, contextReport.Excluded[reason])
+	}
 
 	// — Разрезы по осям контекста —
 	axis := func(title string, key func(Attributed) string) {

@@ -5,6 +5,12 @@ from server import config, llm, main
 from server.bridge import ExecReq, FetchReq, LLMReq, _run_exec, _run_fetch
 
 
+@pytest.fixture(autouse=True)
+def local_exec_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "BRIDGE_EXEC_ENABLED", True)
+    monkeypatch.setattr(config, "CACHE_DB", tmp_path / "cache.db")
+
+
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "TASKS", tmp_path / "tasks")
@@ -47,15 +53,24 @@ def test_bridge_fetch_rejects_non_http(client):
 
 
 class _FakeResp:
-    """Фейковый httpx.Response для _run_fetch (json не зовётся)."""
-    def __init__(self, status_code, text, content_type):
+    """Фейковый httpx.Response для _run_fetch (json не зовётся).
+    Потоковое чтение (assistant-014): _run_fetch идёт через httpx.stream,
+    поэтому мок — контекст-менеджер с iter_bytes."""
+
+    def __init__(self, status_code, text, content_type, headers=None):
         self.status_code = status_code
         self._text = text
-        self.headers = {"content-type": content_type}
+        self.headers = headers or {"content-type": content_type}
+        self.charset_encoding = None  # как у httpx.Response без charset
 
-    @property
-    def text(self):
-        return self._text
+    def iter_bytes(self):
+        yield self._text.encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 def test_bridge_fetch_mock(monkeypatch):
@@ -63,11 +78,12 @@ def test_bridge_fetch_mock(monkeypatch):
 
     monkeypatch.setattr("server.bridge.security.assert_fetch_allowed", lambda _url: None)
 
-    def fake_request(method, url, **kw):
-        calls.update(method=method, url=url, timeout=kw.get("timeout"))
+    def fake_stream(method, url, **kw):
+        calls.update(method=method, url=url, timeout=kw.get("timeout"),
+                     follow_redirects=kw.get("follow_redirects"))
         return _FakeResp(200, "тело ответа", "text/plain")
 
-    monkeypatch.setattr("server.bridge.httpx.request", fake_request)
+    monkeypatch.setattr("server.bridge.httpx.stream", fake_stream)
     # use_cache=False: иначе первый прогон кэширует мок-ответ в
     # персистентный cache.db, а следующий возвращает кэш-хит мимо
     # fake_request (флаки полного прогона 04.11)
@@ -75,6 +91,7 @@ def test_bridge_fetch_mock(monkeypatch):
                               use_cache=False))
     assert res["ok"] is True and res["status_code"] == 200
     assert res["body"] == "тело ответа"
+    assert res["truncated"] is False
     assert calls["method"] == "GET" and calls["timeout"] == 10
 
 
@@ -87,16 +104,37 @@ def test_bridge_fetch_revalidates_redirect_target(monkeypatch):
     class RedirectResp:
         status_code = 302
         headers = {"location": "http://127.0.0.1/admin"}
-        text = ""
 
-    def fake_request(method, url, **kw):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_stream(method, url, **kw):
         calls.append((method, url, kw.get("follow_redirects")))
         return RedirectResp()
 
-    monkeypatch.setattr("server.bridge.httpx.request", fake_request)
+    monkeypatch.setattr("server.bridge.httpx.stream", fake_stream)
     res = _run_fetch(FetchReq(url="https://example.com/start"))
     assert res["ok"] is False and res["error"] == "blocked_by_security"
     assert len(calls) == 1 and calls[0][2] is False
+
+
+def test_bridge_fetch_truncates_stream(monkeypatch):
+    """assistant-014 (аудит 12.11): большой ответ ограничивается в потоке —
+    тело копится не больше BRIDGE_FETCH_MAX_BYTES, флаг truncated виден."""
+    monkeypatch.setattr("server.bridge.security.assert_fetch_allowed", lambda _url: None)
+    big = "x" * (config.BRIDGE_FETCH_MAX_BYTES + 1000)
+
+    def fake_stream(method, url, **kw):
+        return _FakeResp(200, big, "text/plain")
+
+    monkeypatch.setattr("server.bridge.httpx.stream", fake_stream)
+    res = _run_fetch(FetchReq(url="https://example.com/big", use_cache=False))
+    assert res["ok"] is True
+    assert res["truncated"] is True
+    assert len(res["body"]) == config.BRIDGE_FETCH_MAX_BYTES
 
 
 def test_bridge_llm_proxy(monkeypatch):
@@ -120,6 +158,24 @@ def _no_say(text, voice, rate):
     raise AssertionError(f"не должен запускать say: {text!r}")
 
 
+
+
+def _mk_lease(task_id="t-policy", agent="claude#1"):
+    """Живая аренда для проверки политики атрибуции (X-Assistant-Agent)."""
+    import json as _j
+    from datetime import datetime, timedelta, timezone
+    d = config.LEASES / task_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "owner.json").write_text(_j.dumps(dict(
+        agent=agent, pid=0, host="t",
+        started=datetime.now(timezone.utc).isoformat(),
+        lease_until=(datetime.now(timezone.utc)
+                     + timedelta(minutes=10)).isoformat())), encoding="utf-8")
+
+
+_HEADERS = dict()
+_HEADERS["x-assistant-agent"] = "claude#1"
+
 def test_bridge_tts_spawns_say(client, monkeypatch):
     from server import bridge as bl
     spawned = {}
@@ -129,7 +185,8 @@ def test_bridge_tts_spawns_say(client, monkeypatch):
         return 4242
 
     monkeypatch.setattr(bl, "_spawn_say", fake_spawn)
-    r = client.post("/api/bridge/tts",
+    _mk_lease()
+    r = client.post("/api/bridge/tts", headers=_HEADERS,
                     json={"text": "  Привет, ассистент!  ", "rate": 150})
     assert r.status_code == 200
     assert r.json() == {"ok": True, "pid": 4242}
@@ -140,14 +197,42 @@ def test_bridge_tts_spawns_say(client, monkeypatch):
 def test_bridge_tts_rejects_empty(client, monkeypatch):
     from server import bridge as bl
     monkeypatch.setattr(bl, "_spawn_say", _no_say)
-    r = client.post("/api/bridge/tts", json={"text": "   "})
+    _mk_lease()
+    r = client.post("/api/bridge/tts", headers=_HEADERS,
+                    json={"text": "   "})
     assert r.status_code == 400
+
+
+def test_say_voice_resolve(monkeypatch):
+    """T684 (уточнение): неустановленное имя голоса (нейро-id, «Светлана»)
+    резолвится в установленный русский системный голос с сохранением рода:
+    мужское нейро-имя — в мужской русский, женское — в первый русский
+    (женский); установленное имя проходит как есть; без say — как есть."""
+    from server import bridge as bl
+    voices = [dict(name="Alex", lang="en_US", sample=""),
+              dict(name="Milena", lang="ru_RU", sample="")]
+    monkeypatch.setattr(bl, "installed_say_voices", lambda: voices)
+    assert bl._resolve_say_voice("ru-RU-SvetlanaNeural") == "Milena"
+    # мужское нейро-имя без мужского русского — первый русский (Milena)
+    assert bl._resolve_say_voice("ru-RU-DmitryNeural") == "Milena"
+    assert bl._resolve_say_voice("Milena") == "Milena"
+    assert bl._resolve_say_voice("Alex") == "Alex"
+    monkeypatch.setattr(bl, "installed_say_voices", lambda: [])
+    assert bl._resolve_say_voice("Светлана") == "Светлана"
+    # установлен мужской русский — Дмитрия говорим им, а не Milena (T684)
+    voices_yuri = [dict(name="Milena", lang="ru_RU", sample=""),
+                   dict(name="Yuri", lang="ru_RU", sample="")]
+    monkeypatch.setattr(bl, "installed_say_voices", lambda: voices_yuri)
+    assert bl._resolve_say_voice("ru-RU-DmitryNeural") == "Yuri"
+    assert bl._resolve_say_voice("ru-RU-SvetlanaNeural") == "Milena"
 
 
 def test_bridge_tts_spawn_command(monkeypatch, tmp_path):
     """_spawn_say стартует say с текстовым файлом из RUNTIME и отдаёт pid."""
     from server import bridge as bl, config
     monkeypatch.setattr(config, "RUNTIME", tmp_path)
+    monkeypatch.setattr(bl, "installed_say_voices",
+                        lambda: [dict(name="Milena", lang="ru_RU", sample="")])
     procs = []
 
     class _FakeProc:
@@ -170,3 +255,22 @@ def test_bridge_tts_spawn_command(monkeypatch, tmp_path):
     fname = args[args.index("-f") + 1]
     assert (tmp_path / fname.split("/")[-1]).exists()
     assert (tmp_path / fname.split("/")[-1]).read_text() == "Голос!"
+
+
+def test_bridge_llm_proxy_fallback_without_provider(monkeypatch):
+    """T1273: bridge/llm без явного провайдера идёт через chat_with_fallback
+    (T499): выключенные владельцем провайдеры не кандидаты — раньше били
+    напрямую в LLM_EXEC_PROVIDER (19.11: 11×502 по выключенному anthropic)."""
+    calls = {}
+
+    def fake_fallback(model, messages, *, role="exec", system=None, tools=None,
+                      temperature=None, **kw):
+        calls.update(model=model, role=role)
+        return llm.LLMResponse(calls=[])
+
+    from server import bridge as bl
+    monkeypatch.setattr(bl.llm, "chat_with_fallback", fake_fallback)
+    res = bl._run_llm_proxy(LLMReq(messages=[{"role": "user", "content": "hi"}],
+                                   model="m"))
+    assert res["text"] == ""
+    assert calls["role"] == "exec" and calls["model"] == "m"

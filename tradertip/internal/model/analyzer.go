@@ -1,23 +1,24 @@
 // Пакет model — самообучаемый анализатор исторических сделок. Гибрид двух
 // моделей: лёгкой статистики по тикерам (быстрая оценка ожидаемого профита) и
 // небольшой нейросети (MLP), которая по признакам сделки, зафиксированным на момент
-// входа (балл, волатильность, режим рынка, день недели, прошлый опыт), предсказывает
+// входа (балл, волатильность, режим рынка, день недели), предсказывает
 // нормализованный ОЖИДАЕМЫЙ ИСХОД сделки (величину прибыли, а не только её знак).
-// Анализатор обучается в фоне на закрытых сделках и в моменте добавляет смещение к
-// базовой рекомендации движка: положительный исторический опыт → сделки этой бумаги
-// рекомендуются чуть увереннее, негативный → перестраховка.
+// Анализатор обучается в исследовательском контуре. Исполнитель получает отдельный
+// неизменяемый снимок; обучение само по себе не является выпуском торговой версии.
 package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"os"
-	"path/filepath"
+	"reflect"
 	"sort"
 	"sync"
 	"time"
 
+	"tradertip/internal/durablefile"
 	"tradertip/internal/trades"
 )
 
@@ -68,21 +69,27 @@ type Features struct {
 
 // Analyzer объединяет статистику и нейросеть; потокобезопасен.
 type Analyzer struct {
-	mu    sync.RWMutex
-	stats *Stats
-	net   *mlp
-	path  string // файл сохранения (data/model.json); "" — не сохранять
-	nTr   int    // сколько сделок «видела» модель
-	on    bool
+	mu               sync.RWMutex
+	stats            *Stats
+	net              *mlp
+	path             string // файл сохранения (data/model.json); "" — не сохранять
+	nTr              int    // сколько сделок «видела» модель
+	on               bool
+	history          []trades.Trade // accepted source records; also restore regime statistics
+	training         TrainingReport
+	needsRebuild     bool
+	stateReason      string
+	persistenceError string
+	rebuildRequests  chan struct{} // coalesced notifications; records remain in the financial store
 }
 
 // NewAnalyzer создаёт пустой анализатор. path — файл для сохранения ("" — без
 // персистенции). При наличии файла модель загружается; если файл модели
 // несовместим (например, старая размерность весов после изменения набора
-// индикаторов), модель не блокирует запуск — веса сбрасываются к новым
-// и обучение продолжится со свежей сети.
+// индикаторов), рекомендации нейтральны до полного Rebuild. Загрузка не
+// перезаписывает несовместимый файл и не принимает его старые веса.
 func NewAnalyzer(path string) (*Analyzer, error) {
-	a := &Analyzer{stats: NewStats(), net: newMLP(), path: path, on: true}
+	a := &Analyzer{stats: NewStats(), net: newMLP(), path: path, on: true, training: TrainingReport{Excluded: map[string]int{}}, rebuildRequests: make(chan struct{}, 1)}
 	if path != "" {
 		if data, err := os.ReadFile(path); err == nil {
 			if lerr := a.load(data); lerr != nil {
@@ -91,7 +98,12 @@ func NewAnalyzer(path string) (*Analyzer, error) {
 				a.net = newMLP()
 				a.nTr = 0
 				a.stats = NewStats()
+				a.needsRebuild = true
+				a.stateReason = "incompatible_checkpoint"
 			}
+		} else if !os.IsNotExist(err) {
+			a.needsRebuild = true
+			a.stateReason = "checkpoint_read_error"
 		}
 	}
 	return a, nil
@@ -107,8 +119,8 @@ const (
 	idxVol      = nInd      // x[14] — волатильность
 	idxRegime   = nInd + 1  // x[15..17] — режим рынка (one-hot)
 	idxWeekday  = nInd + 4  // x[18..22] — день недели (one-hot)
-	idxGlobalEV = nInd + 9  // x[23] — глобальный EV тикера
-	idxWinRate  = nInd + 10 // x[24] — win rate тикера
+	idxGlobalEV = nInd + 9  // x[23] — reserved, always 0 in schema 2
+	idxWinRate  = nInd + 10 // x[24] — reserved, always 0 in schema 2
 	idxIsShort  = nInd + 11 // x[25] — направление: 1 = шорт, 0 = лонг
 	// Показатели-фильтры входа.
 	idxRvol    = nInd + 12 // x[26] — относительный объём (RVOL)
@@ -125,12 +137,13 @@ const (
 	nStrats   = 15              // сколько стратегий в наборе (см. strategy.NStrategies; +ИИ2-модуль/+ИИ2-прогноз)
 )
 
-// vec строит признаковый вектор из карточки (для MLP). Статистика читается через
-// собственные блокировки Stats — рекурсивных блокировок Analyzer не требуется.
-// В отличие от старой схемы (один итоговый балл Score), здесь на вход подаётся
-// КОМБИНАЦИЯ значений каждого индикатора-компонента: сеть учится, какое сочетание
-// индикаторов предсказывает прибыльный/убыточный исход сделки.
+// vec encodes only the saved entry snapshot. No mutable outcome statistics
+// participate, so inference, online learning and rebuild use the same mapping.
 func (a *Analyzer) vec(f Features) [NIn]float64 {
+	return featureVector(f)
+}
+
+func featureVector(f Features) [NIn]float64 {
 	var x [NIn]float64
 	for i := 0; i < nInd && i < len(f.Ind); i++ {
 		x[idxInd+i] = clamp(f.Ind[i], -1, 1)
@@ -149,11 +162,7 @@ func (a *Analyzer) vec(f Features) [NIn]float64 {
 	if wd := int(f.Weekday); wd >= 1 && wd <= 5 {
 		x[idxWeekday+wd-1] = 1 // пн(1)→18 … пт(5)→22
 	}
-	// прошлый опыт: глобальный EV (в п.п.) и win rate тикера
-	_, globalEV := a.stats.EV(f.Ticker)
-	wr := a.stats.WinRate(f.Ticker)
-	x[idxGlobalEV] = clamp(globalEV/2, -1, 1) // ±2 п.п. → ±1
-	x[idxWinRate] = wr
+	// Former EV / win-rate slots stay zero; legacy weights require a rebuild.
 	if f.IsShort {
 		x[idxIsShort] = 1
 	}
@@ -177,12 +186,18 @@ func (a *Analyzer) vec(f Features) [NIn]float64 {
 // Bias возвращает итоговое смещение рекомендации в [-1, 1]: взвешенная сумма
 // статистического смещения (опыт по бумаге) и предсказания нейросети.
 func (a *Analyzer) Bias(f Features) float64 {
-	if !a.Enabled() {
+	return a.BiasAt(f, time.Now())
+}
+
+// BiasAt makes the observation time explicit for reproducible research. It is
+// still a mutable research view; execution must use InferenceSnapshot instead.
+func (a *Analyzer) BiasAt(f Features, now time.Time) float64 {
+	if !a.Enabled() || !finiteFeatures(f) {
 		return 0
 	}
 	a.mu.RLock()
 	// Модель ничего ещё не видела — случайные веса сети не должны влиять.
-	if a.nTr == 0 {
+	if a.nTr == 0 || a.needsRebuild {
 		a.mu.RUnlock()
 		return 0
 	}
@@ -198,9 +213,30 @@ func (a *Analyzer) Bias(f Features) float64 {
 	// RegimeBias (24.10.2026) — затухающий по времени опыт (полураспад ~4 торговых
 	// дня) с раздельным учётом по режиму рынка: убытки боковика не тащатся в
 	// трендовый день, свежие сделки весят больше недельных.
-	statBias := stats.RegimeBias(f.Ticker, f.Regime, time.Now())
+	statBias := stats.RegimeBias(f.Ticker, f.Regime, now)
 	// статистика — «быстрый» сигнал, сеть — «медленный»; в сумме не выходим за ±1.
 	return 0.7*statBias + 0.3*netBias
+}
+
+// RequestRebuild never waits for training, the analyzer mutex or checkpoint I/O.
+// It carries no trade data: the worker rereads the persisted account journal.
+// Coalescing notifications therefore cannot discard a financial observation.
+func (a *Analyzer) RequestRebuild() {
+	if a == nil {
+		return
+	}
+	select {
+	case a.rebuildRequests <- struct{}{}:
+	default:
+	}
+}
+
+// RebuildRequests is consumed only by the account-scoped research worker.
+func (a *Analyzer) RebuildRequests() <-chan struct{} {
+	if a == nil {
+		return nil
+	}
+	return a.rebuildRequests
 }
 
 // NetEdge — «чистая» оценка нейросети для КОНКРЕТНОГО набора признаков входа
@@ -213,103 +249,105 @@ func (a *Analyzer) Bias(f Features) float64 {
 // Используется движком для риск-ориентированной аллокации: уверенные сетапы
 // получают больше капитала, сомнительные — меньше (см. ModelFactor в Cycle).
 func (a *Analyzer) NetEdge(f Features) float64 {
-	if !a.Enabled() {
+	if !a.Enabled() || !finiteFeatures(f) {
 		return 0
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.nTr < minNetTrades {
+	if a.nTr < minNetTrades || a.needsRebuild {
 		return 0
 	}
 	out := a.net.predict(a.vec(f))
 	return (out - 0.5) * 2
 }
 
-// Learn добавляет одну закрытую сделку: обновляет статистику и делает один
-// онлайн-шаг обучения сети.
+// Learn accepts only persisted entry features. The feature argument remains for
+// interface compatibility; a mismatched caller snapshot is rejected explicitly.
 func (a *Analyzer) Learn(t trades.Trade, f Features) {
 	if !a.Enabled() {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	// Сначала строим вектор на момент ВХОДА: он не должен уже содержать результат
-	// текущей сделки (иначе признаки «утекают» в обучение).
-	x := a.vecUnlocked(f)
+	a.training.InputRecords++
+	now := time.Now()
+	reason := "outcome_not_available"
+	if exit, err := time.Parse(time.RFC3339Nano, t.ExitTime); err != nil || !exit.After(now) {
+		reason = trainingExclusion(t, now)
+	}
+	if a.needsRebuild && reason != "outcome_not_available" {
+		reason = "rebuild_required"
+	}
+	if reason == "" && (!finiteFeatures(f) || f.Ticker != t.Ticker || a.vec(f) != a.vec(FeaturesFromTrade(t))) {
+		reason = "entry_features_mismatch"
+	}
+	for _, old := range a.history {
+		if reason == "outcome_not_available" {
+			break
+		}
+		if old.ID != t.ID {
+			if old.CashFlow != nil && t.CashFlow != nil && old.CashFlow.Digest == t.CashFlow.Digest {
+				reason = "conflicting_execution_source"
+				a.needsRebuild, a.stateReason = true, reason
+				break
+			}
+			continue
+		}
+		if reflect.DeepEqual(old, t) {
+			reason = "duplicate"
+		} else {
+			reason = "conflicting_identity"
+			a.needsRebuild = true
+			a.stateReason = reason
+		}
+		break
+	}
+	if reason != "" {
+		a.training.Excluded[reason]++
+		if (reason == "conflicting_identity" || reason == "conflicting_execution_source") && a.path != "" {
+			a.persistLocked() // keep the hold across restart
+		}
+		return
+	}
+	x := a.vec(FeaturesFromTrade(t))
 	a.stats.Learn(t)
-	// Метка — нормализованная ВЕЛИЧИНА прибыли сделки (не только знак): сеть учится,
-	// насколько «правильной» была рекомендация при данных индикаторах.
 	a.net.trainOne(x, outcomeLabel(t.PnLPct), learnRate)
+	a.history = append(a.history, copyTrade(t))
 	a.nTr++
+	a.training.Accepted = a.nTr
+	canonical, _ := prepareDataset(a.history, time.Now())
+	a.training.DatasetSHA256 = datasetDigest(canonical)
 	if a.path != "" && a.nTr%saveEvery == 0 {
-		_ = a.saveLocked()
+		a.persistLocked()
 	}
 }
 
-// Rebuild переучивает модель на полном списке сделок (фоновое «вспоминание»
-// всей истории): пересчитывает статистику и прогоняет несколько эпох SGD.
+// Rebuild starts from fixed weights and a validated, deterministically ordered
+// dataset. It trains on entry snapshots and closed labels; this is fitting, not
+// an out-of-sample performance evaluation or permission to deploy the model.
 func (a *Analyzer) Rebuild(tradesList []trades.Trade) {
 	if !a.Enabled() {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
-	// Сортируем сделки по времени входа и учим сеть только на прошлом: вектор
-	// признака для сделки не должен включать ни её собственный исход, ни более
-	// поздние сделки. Иначе Rebuild использует утечку данных и переоценивает
-	// пригодность модели.
-	// Старые файлы могли содержать дубли (например после повторного импорта):
-	// одна и та же сделка не должна попадать в обучение несколько раз.
-	seen := map[string]bool{}
-	ordered := make([]trades.Trade, 0, len(tradesList))
-	for _, t := range tradesList {
-		if t.ID != "" {
-			if seen[t.ID] {
-				continue
-			}
-			seen[t.ID] = true
-		}
-		ordered = append(ordered, t)
-	}
-	sort.SliceStable(ordered, func(i, j int) bool {
-		te, _ := time.Parse(time.RFC3339, ordered[i].EntryTime)
-		je, _ := time.Parse(time.RFC3339, ordered[j].EntryTime)
-		return te.Before(je)
-	})
-	// Дообучаем сеть на истории (эпохи), без сброса весов к нулю.
+	ordered, report := prepareDataset(tradesList, time.Now())
+	a.net = newMLP()
 	for epoch := 0; epoch < rebuildEpochs; epoch++ {
-		past := NewStats()
 		for _, t := range ordered {
-			// Признаки — индикаторы на момент входа (вектор Ind/Vol из сделки, день входа),
-			// метка — нормализованная ВЕЛИЧИНА прибыли сделки. Прошлый опыт для этой
-			// сделки не содержит ни её саму, ни будущие сделки.
-			f := Features{Ticker: t.Ticker, Regime: t.Regime, Ind: t.Ind, Vol: t.Vol, IsShort: t.IsShort,
-				Rvol: t.EntryRvol, DropPct: t.EntryDrop,
-				TrendOK: t.EntryTrendOK, HTFOK: t.EntryHTFOK, HTFDown: t.EntryHTFDown,
-				GatePeak: float64(t.EntryGatePeak), GateKnife: float64(t.EntryGateKnife), GateWall: float64(t.EntryGateWall),
-				Strats: t.EntryStrats}
-			if entry, err := time.Parse(time.RFC3339, t.EntryTime); err == nil {
-				f.Weekday = entry.Weekday()
-			}
-			a.stats = past
-			x := a.vecUnlocked(f)
+			x := a.vec(FeaturesFromTrade(t))
 			a.net.trainOne(x, outcomeLabel(t.PnLPct), learnRate)
-			past.Learn(t)
 		}
 	}
-	st := NewStats()
+	a.stats = NewStats()
 	for _, t := range ordered {
-		st.Learn(t)
+		a.stats.Learn(t)
 	}
-	a.stats = st
-	// Модель заново обучилась на полном списке tradesList, поэтому число
-	// «просмотренных» сделок — ровно len(tradesList), а НЕ накопление: иначе при
-	// каждом фоновом переобучении (каждые 5 мин) счётчик раздувался бы до сотен
-	// тысяч, не отражая реального количества сделок.
-	a.nTr = len(tradesList)
+	a.history, a.training = ordered, report
+	a.nTr = len(ordered)
+	a.needsRebuild, a.stateReason = false, ""
 	if a.path != "" {
-		_ = a.saveLocked()
+		a.persistLocked()
 	}
 }
 
@@ -328,12 +366,20 @@ type StatLine struct {
 
 // Info — снимок состояния модели для панели.
 type Info struct {
-	Enabled  bool       `json:"enabled"`  // включён ли анализатор
-	Trades   int        `json:"trades"`   // сколько сделок модель «видела» суммарно
-	Accuracy float64    `json:"accuracy"` // доля сделок, исход совпал с ожиданием модели (0..1)
-	Global   StatLine   `json:"global"`   // сводная статистика по всем сделкам
-	ByTicker []StatLine `json:"byTicker"` // по тикерам, по убыванию числа сделок
-	Updated  time.Time  `json:"updated"`
+	TrainingPolicyVersion int            `json:"trainingPolicyVersion"`
+	FeatureSchemaVersion  int            `json:"featureSchemaVersion"`
+	Training              TrainingReport `json:"training"`
+	NeedsRebuild          bool           `json:"needsRebuild"`
+	StateReason           string         `json:"stateReason,omitempty"`
+	PersistenceError      string         `json:"persistenceError,omitempty"`
+	AccuracyKind          string         `json:"accuracyKind"` // retrospective statistic, not forecast validation
+	AccuracySampleCount   int            `json:"accuracySampleCount"`
+	Enabled               bool           `json:"enabled"`  // включён ли анализатор
+	Trades                int            `json:"trades"`   // сколько сделок модель «видела» суммарно
+	Accuracy              float64        `json:"accuracy"` // доля сделок, исход совпал с ожиданием модели (0..1)
+	Global                StatLine       `json:"global"`   // сводная статистика по всем сделкам
+	ByTicker              []StatLine     `json:"byTicker"` // по тикерам, по убыванию числа сделок
+	Updated               time.Time      `json:"updated"`
 }
 
 // Info собирает снимок состояния модели. tradesList — полный список известных сделок
@@ -345,12 +391,15 @@ func (a *Analyzer) Info(tradesList []trades.Trade) Info {
 	a.mu.RLock()
 	on := a.on
 	n := a.nTr
+	report := a.training.clone()
+	needsRebuild, stateReason, persistenceError := a.needsRebuild, a.stateReason, a.persistenceError
 	stats := a.stats
 	global, byTick := stats.snapshot()
 	a.mu.RUnlock()
 
 	el := StatLine{Count: global.N, Wins: global.Wins, WinRate: global.winRate(), EV: global.evPct()}
-	info := Info{Enabled: on, Trades: n, Global: el, Updated: time.Now(), Accuracy: a.Accuracy(tradesList)}
+	accuracy, sampleCount := a.retrospectiveAccuracy(tradesList)
+	info := Info{FeatureSchemaVersion: featureSchemaVersion, TrainingPolicyVersion: trainingPolicyVersion, Training: report, NeedsRebuild: needsRebuild, StateReason: stateReason, PersistenceError: persistenceError, AccuracyKind: "retrospective_leave_one_out_statistics", AccuracySampleCount: sampleCount, Enabled: on, Trades: n, Global: el, Updated: time.Now(), Accuracy: accuracy}
 	rows := make([]StatLine, 0, len(byTick))
 	for ticker, s := range byTick {
 		if s.N == 0 {
@@ -366,78 +415,42 @@ func (a *Analyzer) Info(tradesList []trades.Trade) Info {
 	return info
 }
 
-// Accuracy — доля закрытых сделок, чей фактический исход (прибыль/убыток) совпал
-// с ожиданием модели (знаком EV по тикеру). Это мера того, верные ли рекомендации
-// даёт нейросеть на практике, т.е. эффективность самообучения.
+// Accuracy is a retrospective leave-one-out statistic. Other records may be
+// later than the evaluated trade; this is not out-of-sample forecast accuracy.
 func (a *Analyzer) Accuracy(tradesList []trades.Trade) float64 {
+	value, _ := a.retrospectiveAccuracy(tradesList)
+	return value
+}
+
+func (a *Analyzer) retrospectiveAccuracy(tradesList []trades.Trade) (float64, int) {
 	if a == nil || len(tradesList) == 0 {
-		return 0
+		return 0, 0
 	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
+	eligible, _ := prepareDataset(tradesList, time.Now())
+	stats := NewStats()
+	for _, tr := range eligible {
+		stats.Learn(tr)
+	}
 	match, tot := 0, 0
-	for _, t := range tradesList {
-		s := a.stats.ByTickerUnlocked(t.Ticker)
-		if s == nil {
+	for _, t := range eligible {
+		s := stats.ByTickerUnlocked(t.Ticker)
+		tickEV := s.evWithout(t)
+		if tickEV == 0 || t.PnL == 0 {
 			continue
 		}
-		// Leave-one-out: исключаем исход самой сделки из EV. Иначе Accuracy
-		// проверяет подпись агрегата, в который этот результат уже добавлен.
-		tickEV := s.evWithout(t)
-		if tickEV == 0 {
-			continue // недостаточно данных для честной оценки
-		}
 		tot++
-		if (tickEV > 0) == t.Win {
+		if (tickEV > 0) == (t.PnL > 0) {
 			match++
 		}
 	}
 	if tot == 0 {
-		return 0
+		return 0, 0
 	}
-	return float64(match) / float64(tot)
+	return float64(match) / float64(tot), tot
 }
 
-// vecUnlocked — построение вектора без захвата a.mu (вызывается под блокировкой);
-// использует a.stats напрямую (без внутренней блокировки — уже удержана).
-func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 {
-	var x [NIn]float64
-	for i := 0; i < nInd && i < len(f.Ind); i++ {
-		x[idxInd+i] = clamp(f.Ind[i], -1, 1)
-	}
-	x[idxVol] = clamp(f.Vol/10, 0, 3)
-	switch f.Regime {
-	case "тренд":
-		x[idxRegime] = 1
-	case "боковик":
-		x[idxRegime+1] = 1
-	case "волатильность":
-		x[idxRegime+2] = 1
-	}
-	if wd := int(f.Weekday); wd >= 1 && wd <= 5 {
-		x[idxWeekday+wd-1] = 1
-	}
-	_, g := a.stats.EVUnlocked(f.Ticker)
-	x[idxGlobalEV] = clamp(g/2, -1, 1)
-	x[idxWinRate] = a.stats.WinRateUnlocked(f.Ticker)
-	if f.IsShort {
-		x[idxIsShort] = 1
-	}
-	// Показатели-фильтры входа: RVOL и имнульс (нож) масштабируем, булевы → 0/1.
-	x[idxRvol] = clamp(f.Rvol/3, 0, 1)      // RVOL ~норма 1, акцент 2..3+ → 0..1
-	x[idxDrop] = clamp(f.DropPct/20, -1, 1) // имнульс ±20% → ±1
-	x[idxTrendOK] = b2f(f.TrendOK)
-	x[idxHTFOK] = b2f(f.HTFOK)
-	x[idxHTFDown] = b2f(f.HTFDown)
-	// Контекст защитных отклонений: счётчик окна → 0..1 (насыщение на 5).
-	x[idxGatePeak] = clamp(f.GatePeak/5, 0, 1)
-	x[idxGateKnife] = clamp(f.GateKnife/5, 0, 1)
-	x[idxGateWall] = clamp(f.GateWall/5, 0, 1)
-	for i := 0; i < nStrats && i < len(f.Strats); i++ {
-		x[idxStrats+i] = clamp(f.Strats[i], -1, 1)
-	}
-	return x
-}
+// vecUnlocked shares the exact same pure mapping as inference.
+func (a *Analyzer) vecUnlocked(f Features) [NIn]float64 { return a.vec(f) }
 
 // ------------------------- сохранение -------------------------
 
@@ -449,71 +462,89 @@ const (
 )
 
 type persisted struct {
-	Stats map[string]persistedStat `json:"stats"`
-	Net   json.RawMessage          `json:"net"`
-	NTr   int                      `json:"nTr"`
+	TrainingPolicyVersion int             `json:"trainingPolicyVersion"`
+	FeatureSchemaVersion  int             `json:"featureSchemaVersion"`
+	Net                   json.RawMessage `json:"net"`
+	NTr                   int             `json:"nTr"`
+	History               []trades.Trade  `json:"history"`
+	Training              TrainingReport  `json:"training"`
+	NeedsRebuild          bool            `json:"needsRebuild,omitempty"`
+	StateReason           string          `json:"stateReason,omitempty"`
 }
 
-type persistedStat struct {
-	N, Wins               int
-	WinSum, LossSum       float64
-	WinSumPct, LossSumPct float64
+func (a *Analyzer) persistLocked() {
+	if err := a.saveLocked(); err != nil {
+		a.persistenceError = "checkpoint_write_failed"
+		log.Print("model: checkpoint write failed")
+	} else {
+		a.persistenceError = ""
+	}
 }
 
 func (a *Analyzer) saveLocked() error {
 	if a.path == "" {
 		return nil
 	}
-	global, byTick := a.stats.snapshot()
-	p := persisted{NTr: a.nTr, Stats: map[string]persistedStat{}}
-	// элемент под ключом "" — глобальная статистика.
-	ps := persistedStat{global.N, global.Wins, global.WinSum, global.LossSum, global.WinSumPct, global.LossSumPct}
-	p.Stats[""] = ps
-	for k, s := range byTick {
-		p.Stats[k] = persistedStat{s.N, s.Wins, s.WinSum, s.LossSum, s.WinSumPct, s.LossSumPct}
-	}
 	netData, err := a.net.marshal()
 	if err != nil {
 		return err
 	}
-	p.Net = netData
+	p := persisted{FeatureSchemaVersion: featureSchemaVersion, TrainingPolicyVersion: trainingPolicyVersion, NTr: a.nTr,
+		Net: netData, History: a.history, Training: a.training,
+		NeedsRebuild: a.needsRebuild, StateReason: a.stateReason}
 	data, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(a.path), 0o755); err != nil {
-		return err
-	}
-	tmp := a.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, a.path)
+	return durablefile.Write(a.path, data, 0600)
 }
 
 func (a *Analyzer) load(data []byte) error {
+	return a.loadAt(data, time.Now())
+}
+
+func (a *Analyzer) loadAt(data []byte, at time.Time) error {
 	var p persisted
 	if err := json.Unmarshal(data, &p); err != nil {
 		return err
 	}
-	if len(p.Net) > 0 {
-		if err := a.net.unmarshal(p.Net); err != nil {
-			return err
-		}
+	if p.FeatureSchemaVersion != featureSchemaVersion {
+		return fmt.Errorf("feature schema %d requires a rebuild from entry snapshots", p.FeatureSchemaVersion)
 	}
-	a.nTr = p.NTr
+	if p.TrainingPolicyVersion != trainingPolicyVersion {
+		return fmt.Errorf("training policy %d requires a rebuild from original decisions and broker-reported costs", p.TrainingPolicyVersion)
+	}
+	ordered, report := prepareDataset(p.History, at)
+	if report.Accepted != p.NTr || len(p.History) != p.NTr || report.DatasetSHA256 != p.Training.DatasetSHA256 || p.Training.Accepted != p.NTr {
+		return fmt.Errorf("checkpoint training dataset mismatch")
+	}
+	remaining := p.Training.InputRecords - p.Training.Accepted
+	if remaining < 0 {
+		return fmt.Errorf("invalid training counters")
+	}
+	for _, n := range p.Training.Excluded {
+		if n < 0 || n > remaining {
+			return fmt.Errorf("invalid exclusion counters")
+		}
+		remaining -= n
+	}
+	if remaining != 0 {
+		return fmt.Errorf("inconsistent training counters")
+	}
+	if len(p.Net) == 0 {
+		return fmt.Errorf("missing network weights")
+	}
+	net := newMLP()
+	if err := net.unmarshal(p.Net); err != nil {
+		return err
+	}
 	st := NewStats()
-	for k, ps := range p.Stats {
-		s := &stat{N: ps.N, Wins: ps.Wins, WinSum: ps.WinSum, LossSum: ps.LossSum,
-			WinSumPct: ps.WinSumPct, LossSumPct: ps.LossSumPct}
-		if k == "" {
-			st.global = *s
-		} else {
-			cc := *s
-			st.byTick[k] = &cc
-		}
+	for _, tr := range ordered {
+		st.Learn(tr)
 	}
-	a.stats = st
+	a.net, a.stats, a.nTr = net, st, p.NTr
+	a.history, a.training = ordered, p.Training.clone()
+	a.needsRebuild, a.stateReason = p.NeedsRebuild, p.StateReason
 	return nil
 }
 
@@ -533,21 +564,4 @@ func clamp(v, lo, hi float64) float64 {
 		return hi
 	}
 	return v
-}
-
-// ------------------------- методы Stats без блокировки -------------------------
-
-func (st *Stats) EVUnlocked(ticker string) (tickEV, globalEV float64) {
-	if s := st.byTick[ticker]; s != nil {
-		tickEV = s.evPct()
-	}
-	globalEV = st.global.evPct()
-	return
-}
-
-func (st *Stats) WinRateUnlocked(ticker string) float64 {
-	if s := st.byTick[ticker]; s != nil {
-		return s.winRate()
-	}
-	return 0.5
 }

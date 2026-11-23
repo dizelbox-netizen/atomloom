@@ -254,3 +254,13 @@ def test_harvest_prompt_contains_role_and_scenario(tmp_path, monkeypatch):
     p = agent.harvest_prompt()
     assert "собрать новое" in p
     assert "last_run" in p
+
+
+def test_task_prompt_meta_excludes_title(tmp_path, monkeypatch):
+    # ревью T909 F002: title — производная тела задачи, в мете промпта её
+    # нет (иначе текст задачи утекает в инструкции до <task_body>)
+    tid = _prep(tmp_path, monkeypatch)
+    p = agent.task_prompt(tid)
+    before = p.split("<task_body>", 1)[0]
+    assert "title" not in before
+    assert "напиши отчёт" in p.split("<task_body>", 1)[1].split("</task_body>", 1)[0]

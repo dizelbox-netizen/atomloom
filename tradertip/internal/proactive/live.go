@@ -6,45 +6,18 @@
 package proactive
 
 import (
-	"encoding/json"
-	"os"
 	"path/filepath"
 )
 
-// LoadCfgOverlay — дефолтный конфиг контура, поверх которого применяются
-// только ключи, реально присутствующие в файле (data/tune/proactive.json —
-// тот же файл, что и для правил «ведения по ветвям»; ключ rules загрузчиком
-// конфига игнорируется). Второй возврат — был ли найден и разобран файл.
+// LoadCfgOverlay preserves the legacy tuple API. Production startup and UI use
+// LoadSettings, whose evidence distinguishes missing from rejected sources.
+// Invalid files return false; no file is created or repaired here.
 func LoadCfgOverlay(path string) (Cfg, bool) {
-	cfg := DefaultCfg()
-	b, err := os.ReadFile(path)
+	s, err := LoadSettings(path, false)
 	if err != nil {
-		return cfg, false
+		return DefaultCfg(), false
 	}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(b, &raw) != nil || len(raw) == 0 {
-		return cfg, false
-	}
-	mb, err := json.Marshal(cfg)
-	if err != nil {
-		return cfg, false
-	}
-	mm := map[string]json.RawMessage{}
-	if json.Unmarshal(mb, &mm) != nil {
-		return cfg, false
-	}
-	for k, v := range raw {
-		mm[k] = v
-	}
-	nb, err := json.Marshal(mm)
-	if err != nil {
-		return cfg, false
-	}
-	merged := cfg
-	if json.Unmarshal(nb, &merged) != nil {
-		return cfg, false
-	}
-	return merged, true
+	return s.Config, s.Evidence.Status == "LOADED"
 }
 
 // BranchByID — ветка плана текущего дня по ID (для exit-правил позиции:
@@ -62,7 +35,7 @@ func (c *Controller) BranchByID(ticker, id string) *Branch {
 	}
 	for _, br := range pl.Branches {
 		if br.ID == id {
-			return br
+			return cloneRuntimeBranch(br)
 		}
 	}
 	return nil

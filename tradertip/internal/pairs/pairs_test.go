@@ -14,7 +14,7 @@ func dayCandles(base, trend float64, noise func(i int) float64, n int) []moex.Ca
 	p := base
 	for i := 0; i < n; i++ {
 		p = p*(1+trend/100) + noise(i)
-		out = append(out, moex.Candle{Begin: day(i), Close: p, Volume: 1000})
+		out = append(out, diagnosticCandle(i, p/(1+trend/100), p))
 	}
 	return out
 }
@@ -34,8 +34,12 @@ func pairSeries(n int) (a, b []moex.Candle) {
 		s = 0.9*s + g
 		pa := 100 * math.Exp(f+s/2)
 		pb := 100 * math.Exp(f-s/2)
-		a = append(a, moex.Candle{Begin: day(i), Close: pa, Volume: 1000})
-		b = append(b, moex.Candle{Begin: day(i), Close: pb, Volume: 1000})
+		oa, ob := 100., 100.
+		if i > 0 {
+			oa, ob = a[i-1].Close, b[i-1].Close
+		}
+		a = append(a, diagnosticCandle(i, oa, pa))
+		b = append(b, diagnosticCandle(i, ob, pb))
 	}
 	return
 }
@@ -77,9 +81,16 @@ func TestRunTradesMeanRevertingPair(t *testing.T) {
 	if len(res.Trades) == 0 {
 		t.Fatal("на возвратном спреде ожидались сделки")
 	}
-	if res.PF <= 1.0 {
-		t.Fatalf("на синтетическом возвратном спреде PF должен быть >1, got %.2f (total %+.2f%%, n=%d)", res.PF, res.TotalRetPct, len(res.Trades))
+	if res.Status != "DIAGNOSTIC_NOT_VALIDATED" {
+		t.Fatal("diagnostic became a trading certificate")
 	}
+	for _, tr := range res.Trades {
+		if tr.EntryIdx <= tr.EntrySignalIdx || tr.ExitIdx <= tr.ExitSignalIdx || tr.ExitIdx <= tr.EntryIdx {
+			t.Fatal("noncausal execution")
+		}
+	}
+	// Synthetic prices verify accounting and timing, never a profitability claim.
+
 }
 
 func TestRunInsufficientData(t *testing.T) {
@@ -100,4 +111,8 @@ func closes(c []moex.Candle) []float64 {
 		out[i] = v.Close
 	}
 	return out
+}
+
+func diagnosticCandle(i int, open, close float64) moex.Candle {
+	return moex.Candle{Begin: day(i), Open: open, High: math.Max(open, close), Low: math.Min(open, close), Close: close, Volume: 1000}
 }

@@ -80,3 +80,31 @@ def test_openai_style_maps_http_error_to_value_error(monkeypatch):
         assert False, "ожидался ValueError для HTTP 401"
     except ValueError as e:
         assert "401" in str(e) or "bad key" in str(e)
+
+
+def test_chat_with_fallback_skips_disabled(monkeypatch):
+    """T499: выключенный preferred/role-провайдер не кандидат — фолбэк идёт
+    по включённым, а не падает на вызове «провайдер отключён»."""
+    calls = []
+
+    @llm.register_provider("fb-on")
+    def on(model, messages, *, system=None, tools=None, temperature=None):
+        calls.append(("fb-on", model))
+        return llm.LLMResponse(text="ok")
+
+    @llm.register_provider("fb-off")
+    def off(model, messages, *, system=None, tools=None, temperature=None):
+        calls.append(("fb-off", model))
+        return llm.LLMResponse(text="ok")
+
+    monkeypatch.setattr(llm.config, "LLM_DISABLED", {"fb-off"})
+    monkeypatch.setattr(llm.config, "_ROLE_SET",
+                        dict(exec=True, adviser=True))
+    monkeypatch.setattr(llm.config, "_ROLE_PROVIDERS",
+                        dict(exec=[dict(provider="fb-on", model="m1")],
+                             adviser=[dict(provider="fb-off", model="m0")]))
+    resp = llm.chat_with_fallback("m1", [dict(role="user", content="hi")],
+                                  role="exec",
+                                  preferred=dict(provider="fb-off", model="m0"))
+    assert resp.text == "ok"
+    assert calls == [("fb-on", "m1")]

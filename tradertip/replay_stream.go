@@ -2,11 +2,9 @@
 // торговли по записанному «потоку решений». Каждый цикл дня восстанавливается
 // из снимка (котировки, позиции, капитал, конфигурация) и решается ЗАНОВО той
 // же функцией decide(), что и в живой торговле. Сравнение с записанными живыми
-// действиями даёт оценку детерминизма: если реплей совпадает с живой торговлей —
-// эмуляция доказуемо сопоставима с реальной, и любые переборы конфигураций на
-// ней легитимны. С --replay-config — контрфактика: какие решения приняла бы
-// альтернативная конфигурация и их оценка P/L на горизонте 4 часов по записанным
-// ценам (приближение: без механики исполнений движка).
+// действиями даёт только диагностику: legacy-снимок неполон и не может
+// сертифицировать исполнение или отбор стратегии. --replay-config показывает
+// изменения решений и событийное изменение цены, а не доходность портфеля.
 package main
 
 import (
@@ -22,7 +20,7 @@ import (
 	"tradertip/internal/strategy"
 )
 
-// snapToQuote — восстановить Quote из снимка (все поля, которые читает decide()).
+// snapToQuote restores only recorded legacy fields; absent inputs are unknown.
 func snapToQuote(t replay.TickSnap) Quote {
 	q := Quote{
 		Ticker: t.Ticker, Price: t.Price, Score: t.Score,
@@ -31,6 +29,7 @@ func snapToQuote(t replay.TickSnap) Quote {
 		StopLoss: t.StopLoss, TakeProfit: t.TakeProfit,
 		ShortStop: t.ShortStop, ShortCover: t.ShortCover,
 		Regime: t.Regime, Volatility: t.Volatility, RVOL: t.RVOL,
+		RVOLIssue:  t.RVOLIssue,
 		TurnoverPM: t.TurnoverPM, DayTurnover: t.DayTurnover,
 		Vwap: t.Vwap, VwapPct: t.VwapPct, DropPct: t.DropPct, GrindDrop: t.GrindDrop,
 		Indicators: t.Indicators, Strats: t.Strats, StratsMap: t.StratsMap,
@@ -186,15 +185,15 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 	counterfactual := strings.TrimSpace(cfgOverride) != ""
 
 	console.Section(fmt.Sprintf("Реплей потока решений · дни %d (%s)", len(days),
-		map[bool]string{true: "контрфактика: " + cfgOverride, false: "валидатор детерминизма"}[counterfactual]))
+		map[bool]string{true: "диагностический сценарий: " + cfgOverride, false: "диагностика legacy-записи"}[counterfactual]))
+	console.Status("warn", "LEGACY_INCOMPLETE: лот 1 — допущение; совпадения не подтверждают воспроизводимость. Допуск к торговле запрещён.")
 
 	totCycles, totMatch, totCnt, totNew := 0, 0, 0, 0
 	var estRet []float64
 	for _, day := range days {
 		snaps, err := replay.ReadDay(root, day)
 		if err != nil {
-			console.Status("warn", day+": не читается: "+err.Error())
-			continue
+			return fmt.Errorf("%s: неполный/повреждённый поток; оценка прервана: %w", day, err)
 		}
 		want := map[string]bool{}
 		if len(snaps) > 0 {
@@ -211,8 +210,7 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 			ts time.Time
 			p  float64
 		}{}
-		// Сначала полный индекс цен дня: контрфактическая оценка P/L смотрит
-		// на 4 часа вперёд от решения — цены должны быть известны заранее.
+		// Future prices are used only for outcome labels, never passed to decide.
 		for _, s := range snaps {
 			for _, t := range s.Ticks {
 				priceIdx[t.Ticker] = append(priceIdx[t.Ticker], struct {
@@ -222,55 +220,16 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 			}
 		}
 		for _, s := range snaps {
-			// Восстановление входов decide().
-			quotes := make([]Quote, 0, len(s.Ticks))
-			pos := map[string]int{}
-			avgp := map[string]float64{}
-			scaledB := map[string]bool{}
-			winPk := map[string]float64{}
-			lastTrade := map[string]time.Time{}
-			gateCtx := map[string]*gateCounts{}
-			for _, t := range s.Ticks {
-				quotes = append(quotes, snapToQuote(t))
-				if t.Held > 0 {
-					pos[t.Ticker] = t.Held
-					avgp[t.Ticker] = t.AvgCost
-					scaledB[t.Ticker] = t.Scaled
-					winPk[t.Ticker] = t.WinPeak
-				}
-				if t.Cooldown != "" {
-					if cd, perr := time.Parse(time.RFC3339, t.Cooldown); perr == nil {
-						lastTrade[t.Ticker] = cd
-					}
-				}
-				if t.GatePeak > 0 || t.GateKnife > 0 || t.GateWall > 0 {
-					gateCtx[t.Ticker] = &gateCounts{peak: t.GatePeak, knife: t.GateKnife, wall: t.GateWall, last: s.Ts}
-				}
+			acts, err := evaluateLegacyDecision(s, cfgOverride)
+			if err != nil {
+				return fmt.Errorf("%s: %w", s.Ts.Format(time.RFC3339Nano), err)
 			}
-			cfg := snapCfg(s)
-			_ = applyCfgOverride(&cfg, cfgOverride)
 			liveActs := map[string]string{}
 			for _, t := range s.Ticks {
 				liveActs[t.Ticker] = t.Action
 			}
-			acts := decide(cfg, quotes, pos, s.Free, s.Total, func(string) int { return 1 },
-				lastTrade, s.Ts, avgp, scaledB, s.Hurdle, winPk, gateCtx)
-			again := map[string]string{}
 			for _, a := range acts {
-				k := "HOLD"
-				switch {
-				case a.IsBuy && a.Short:
-					k = "SHORT"
-				case a.IsBuy && a.Cover:
-					k = "COVER"
-				case a.IsBuy:
-					k = "BUY"
-				default:
-					k = "SELL"
-				}
-				if _, dup := again[a.Ticker]; !dup {
-					again[a.Ticker] = k
-				}
+				k := actionKind(a)
 				// Контрфактика: новый вход, которого не было в живой торговле.
 				if counterfactual && k == "BUY" && liveActs[a.Ticker] != "BUY" {
 					if newSeen[a.Ticker] {
@@ -278,7 +237,7 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 					}
 					newSeen[a.Ticker] = true
 					flipped++
-					if r, ok := estForward(priceIdx[a.Ticker], s.Ts, 4*time.Hour); ok {
+					if r, ok := forwardEventNet(priceIdx[a.Ticker], s.Ts, 4*time.Hour, 5*time.Minute, 0.3); ok {
 						estRet = append(estRet, r)
 					}
 					if len(samples) < 8 {
@@ -286,18 +245,13 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 					}
 				}
 			}
-			for tk, la := range liveActs {
-				if la == "HOLD" && again[tk] == "" {
-					continue
-				}
-				cnt++
-				if again[tk] == la {
-					match++
-				} else {
-					mismatch++
-					if !counterfactual && len(samples) < 8 {
-						samples = append(samples, fmt.Sprintf("%s %s: живое %s, реплей %s", s.Ts.Format("15:04"), tk, la, orHold(again[tk])))
-					}
+			comparison := compareReplayActions(s.Ticks, acts)
+			cnt += comparison.Compared + comparison.ExtraActions
+			match += comparison.ExactMatches
+			mismatch += comparison.Compared - comparison.ExactMatches + comparison.ExtraActions
+			for _, detail := range comparison.Details {
+				if !counterfactual && len(samples) < 8 {
+					samples = append(samples, s.Ts.Format("15:04")+" "+detail)
 				}
 			}
 		}
@@ -317,7 +271,7 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 			)
 		} else {
 			rows = append(rows,
-				[]console.Cell{console.Str("совпало"), console.Str(fmt.Sprintf("%d (%.1f%%)", match, streamPct(cnt, match)))},
+				[]console.Cell{console.Str("совпало направление + количество (лот 1 условный)"), console.Str(fmt.Sprintf("%d (%.1f%%)", match, streamPct(cnt, match)))},
 				[]console.Cell{console.Str("расошлось"), console.Str(fmt.Sprintf("%d", mismatch))},
 			)
 		}
@@ -329,30 +283,15 @@ func runReplayStream(dataDir, account, rangeStr, cfgOverride string) error {
 
 	if counterfactual && len(estRet) > 0 {
 		var sum float64
-		pos_, neg := 0.0, 0.0
-		wins := 0
 		for _, r := range estRet {
 			sum += r
-			if r >= 0 {
-				pos_ += r
-				wins++
-			} else {
-				neg -= r
-			}
 		}
-		pf := 0.0
-		if neg > 0 {
-			pf = pos_ / neg
-		}
-		console.Status("info", fmt.Sprintf("контрфактика: новых входов %d (всего за период %d), оценка P/L на горизонте 4ч (после 0.3%% издержек): %+.2f%% суммарно, ср. %+.3f%%/вход, винрейт %.0f%%, PF %.2f",
-			len(estRet), totNew, sum, sum/float64(len(estRet)), 100*float64(wins)/float64(len(estRet)), pf))
-		console.Hint("оценка приближённая: без механики исполнений/стопов движка — только изменение цены за 4ч по записанным котировкам.")
+		console.Status("info", fmt.Sprintf("событийная диагностика: наблюдений %d из %d сигналов; среднее изменение за 4ч %+.3f%% после сценарных 0.3 п.п. расходов",
+			len(estRet), totNew, sum/float64(len(estRet))))
+		console.Hint("Это не P/L портфеля: без общего капитала, исполнений и стопов. Наблюдения могут зависеть друг от друга; отсутствующие исходы исключены, не заменены нулём.")
 	}
 	if totCnt > 0 && !counterfactual {
-		verdict := "ЭМУЛЯЦИЯ СОПОСТАВИМА С ЖИВОЙ ТОРГОВЛЕЙ — переборы конфигураций на потоке легитимны"
-		if streamPct(totCnt, totMatch) < 99.0 {
-			verdict = "есть расхождения — эмуляция требует доработки (см. примеры выше)"
-		}
+		verdict := "LEGACY_INCOMPLETE: диагностика направления и количества; точный replay и прибыльность не подтверждены"
 		console.Status("info", fmt.Sprintf("итог: совпадение %d/%d (%.2f%%) — %s", totMatch, totCnt, streamPct(totCnt, totMatch), verdict))
 	}
 	return nil

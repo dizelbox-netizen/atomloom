@@ -7,6 +7,7 @@ HTTP-вызовы всегда с timeout (правило o3).
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import time as _time
@@ -16,7 +17,7 @@ from typing import Callable
 
 import httpx
 
-from server import config
+from server import config, observability
 
 
 @dataclass
@@ -41,6 +42,11 @@ _CB_FAILURES = 2
 _CB_COOLDOWN_S = 300
 _CB_STATE: dict[str, dict] = {}
 _METRICS_LOCK = threading.Lock()
+# Хвост metrics.jsonl старше суток — мёртвые данные (провайдер выключен /
+# проб больше нет), а health и анализаторы читали его как «текущие» сбои
+# (16.11: ollama fail=20 при последней записи 13.11). Свежесть = 24 ч.
+# Источник: 2026-11-16-T1058.
+_METRICS_FRESH_S = 24 * 3600
 
 
 def _metrics_path():
@@ -55,7 +61,28 @@ def _circuit_open(provider: str, model: str, now: float | None = None) -> bool:
     now = now or _time.time()
     with _CB_LOCK:
         item = _CB_STATE.get(_key(provider, model))
-        return bool(item and item.get("until", 0) > now)
+        if not item:
+            return False
+        # исключённая health-зондом пара (T699) закрыта до успешного
+        # обратного проба — cooldown здесь исключение не снимает
+        if item.get("excluded"):
+            return True
+        return bool(item.get("until", 0) > now)
+
+
+def excluded_pairs() -> list[dict]:
+    """Пары provider/model, исключённые health-зондом из роутинга (T699)."""
+    with _CB_LOCK:
+        out = []
+        for k, v in _CB_STATE.items():
+            if not v.get("excluded"):
+                continue
+            prov, _, model = k.partition("/")
+            out.append(dict(provider=prov, model=model,
+                            failures=int(v.get("failures") or 0),
+                            reason=str(v.get("reason") or ""),
+                            excluded_at=v.get("excluded_at")))
+    return out
 
 
 def _record_success(provider: str, model: str) -> None:
@@ -68,16 +95,199 @@ _AUTH_ERROR_RE = re.compile(r"HTTP (401|403)\b|not logged in|unauthorized|"
 
 
 def _record_failure(provider: str, model: str, error: str = "") -> None:
+    newly_excluded = False
     with _CB_LOCK:
         item = _CB_STATE.setdefault(_key(provider, model), {"failures": 0, "until": 0.0})
         item["failures"] = int(item.get("failures") or 0) + 1
+        auth_error = bool(_AUTH_ERROR_RE.search(error))
         # 401/403/протухший токен — провайдер недоступен ЦЕЛИКОМ: второй
         # звонок в него в том же цикле fallback бессмыслен, открываем сразу
-        if _AUTH_ERROR_RE.search(error):
+        if auth_error:
             item["failures"] = max(item["failures"], _CB_FAILURES)
+        if item["failures"] >= _CB_FAILURES:
             item["until"] = _time.time() + _CB_COOLDOWN_S
-        elif item["failures"] >= _CB_FAILURES:
-            item["until"] = _time.time() + _CB_COOLDOWN_S
+            # health-зонд (T699): повторный сбой (404/403, таймаут) исключает
+            # модель из роутинга до успешного обратного проба; хук — один раз,
+            # на переходе (дедуп задачи делает llm_health)
+            if not item.get("excluded"):
+                item["excluded"] = True
+                item["reason"] = str(error)[:300]
+                item["excluded_at"] = _time.time()
+                newly_excluded = True
+    if newly_excluded:
+        _notify_excluded(provider, model, error)
+
+
+def _notify_excluded(provider: str, model: str, error: str) -> None:
+    """Хук исключения из роутинга (T699): задача в очереди с причиной.
+    Best-effort: сбой записи не должен ломать сам вызов модели."""
+    try:
+        from server import llm_health  # локальный импорт: без цикла зависимостей
+        llm_health.on_model_excluded(provider, model, error)
+    except Exception:
+        pass
+
+
+# --- Готовность моделей (Этап 05, T517) -------------------------------------
+# Честные состояния READY / DEGRADED / UNAVAILABLE для каждой пары
+# provider/model: не «сервер отвечает», а «модель реально можно позвать».
+# Паспортная настроенность отделяется от результата реальных вызовов (метрики).
+
+# провайдеры, которым нужен ключ (без него — UNAVAILABLE, звонить бессмысленно)
+_KEYED_PROVIDERS = {"anthropic", "openai", "groq", "cerebras", "gemini",
+                    "openrouter"}
+
+_DEGRADE_WINDOW_S = 1800  # окно наблюдения для свежести метрик
+
+
+def _metrics_tail() -> list[dict]:
+    """Хвост metrics.jsonl (одно чтение на вызов readiness/llm_metrics)."""
+    rows: list[dict] = []
+    if not _metrics_path().exists():
+        return rows
+    try:
+        with _metrics_path().open("rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            window = min(size, 512 * 1024)
+            f.seek(size - window)
+            tail = f.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return rows
+    cutoff = _time.time() - _METRICS_FRESH_S
+    for line in tail[-200:]:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (not isinstance(row, dict)
+                or not isinstance(row.get("at"), (int, float))
+                or not math.isfinite(row["at"]) or row["at"] < cutoff
+                or not isinstance(row.get("provider"), str)
+                or not isinstance(row.get("model"), str)
+                or not isinstance(row.get("duration_ms", 0), (int, float))
+                or not math.isfinite(row.get("duration_ms", 0))):
+            continue  # устаревшая строка — не доказательство живости пары
+        rows.append(row)
+    return rows
+
+
+def _recent_metrics(provider: str, model: str, limit: int = 20,
+                    rows: list[dict] | None = None) -> list[dict]:
+    """Последние метрики конкретной пары provider/model (из хвоста jsonl)."""
+    if rows is None:
+        rows = _metrics_tail()
+    return [r for r in rows
+            if r.get("provider") == provider and r.get("model") == model][-limit:]
+
+
+def _pair_readiness(provider: str, model: str,
+                    rows: list[dict] | None = None) -> dict:
+    """Состояние одной пары provider/model и человекочитаемая причина."""
+    prov = (provider or "").strip()
+    model_key = model or getattr(config, config.llm_attr(prov, "model"), "") \
+        if prov else ""
+    disabled = getattr(config, "LLM_DISABLED", set()) or set()
+    if not prov:
+        return dict(state="UNAVAILABLE", reason="провайдер не настроен")
+    if prov.lower() in disabled:
+        return dict(state="UNAVAILABLE",
+                    reason="провайдер выключен владельцем (llm.disabled)")
+    if prov not in PROVIDERS:
+        return dict(state="UNAVAILABLE",
+                    reason=f"неизвестный провайдер: {prov!r}")
+    key_attr = getattr(config, f"LLM_{prov.upper()}_API_KEY", None)
+    if prov in _KEYED_PROVIDERS and not key_attr:
+        return dict(state="UNAVAILABLE",
+                    reason=f"{prov.upper()}_API_KEY не задан")
+    # реальная работоспособность: circuit breaker + свежие метрики
+    with _CB_LOCK:
+        cb = dict(_CB_STATE.get(_key(prov, model_key)) or {})
+    if cb.get("excluded"):
+        # health-зонд (T699): исключение из роутинга, а не просто DEGRADED —
+        # model_router такие пары отбрасывает (score -100)
+        return dict(state="UNAVAILABLE",
+                    reason="исключена из роутинга health-зондом: "
+                           f"{cb.get('reason') or 'повторные сбои'}")
+    if _circuit_open(prov, model_key):
+        return dict(state="DEGRADED",
+                    reason="circuit breaker открыт (повторные сбои)")
+    recent = [r for r in _recent_metrics(prov, model_key, rows=rows)
+              if _time.time() - float(r.get("at") or 0) < _DEGRADE_WINDOW_S]
+    if not recent:
+        return dict(state="DEGRADED",
+                    reason="нет свежих подтверждённых вызовов (проба не делалась)")
+    oks = sum(1 for r in recent if r.get("ok"))
+    if oks == 0:
+        last_err = str(recent[-1].get("error") or "")[:200]
+        return dict(state="UNAVAILABLE",
+                    reason=f"последние вызовы падают: {last_err}")
+    if oks < len(recent):
+        return dict(state="DEGRADED",
+                    reason=f"часть вызовов падает ({oks}/{len(recent)} ok)")
+    return dict(state="READY", reason="свежие вызовы успешны")
+
+
+def readiness() -> dict:
+    """Готовность всех настроенных ролей (exec/adviser) по парам provider/model.
+
+    Возвращает {role: {state, pairs: [...]}}: READY — есть хотя бы одна
+    готовая пара; DEGRADED — настроена, но ни одна пара не подтверждена;
+    UNAVAILABLE — звонить некому (все выключены/без ключей/падают).
+    """
+    out: dict[str, dict] = {}
+    tail = _metrics_tail()  # одно чтение хвоста на все пары (health поллит часто)
+    for role in ("exec", "adviser"):
+        roles = config.llm_roles(role)
+        pairs = []
+        for r in roles:
+            prov = str(r.get("provider") or "")
+            model = str(r.get("model") or "")
+            st = _pair_readiness(prov, model, rows=tail)
+            model_key = model or getattr(config, config.llm_attr(prov, "model"), "")
+            available = st["state"] != "UNAVAILABLE" and not _circuit_open(prov, model_key)
+            pairs.append(dict(provider=prov, model=model, available=available, **st))
+        states = [p["state"] for p in pairs]
+        if any(s == "READY" for s in states):
+            agg = "READY"
+        elif pairs and any(s == "DEGRADED" for s in states):
+            agg = "DEGRADED"
+        else:
+            agg = "UNAVAILABLE"
+        reason = ""
+        if not pairs:
+            reason = ("роль не настроена (providers пуст) — осознанная "
+                      "конфигурация «движок не исполняет»" if role == "exec"
+                      else "советник не настроен (providers пуст)")
+        else:
+            selected = [p for p in pairs if p["state"] == agg]
+            reason = "; ".join(f"{p['provider']}/{p['model']}: {p['reason']}"
+                               for p in selected[:3])
+        out[role] = dict(state=agg, reason=reason, pairs=pairs,
+                         configured=bool(pairs), available=any(p["available"] for p in pairs))
+    return out
+
+
+def probe(provider: str, model: str) -> dict:
+    """Реальная проба модели: минимальный вызов chat() с коротким таймаутом.
+
+    Результат записывается в метрики как обычный вызов — readiness и registry
+    видят его как свежее подтверждение работоспособности."""
+    prov = (provider or "").strip().lower()
+    if prov in getattr(config, "LLM_DISABLED", set()) or set():
+        return dict(ok=False, error="провайдер выключен владельцем")
+    prev_timeout = config.LLM_HTTP_TIMEOUT_S
+    try:
+        config.LLM_HTTP_TIMEOUT_S = 15
+        resp = chat(model, [{"role": "user", "content": "ping: ответь словом pong"}],
+                    provider=prov, force=True)
+        ok = bool(resp.text.strip()) or bool(resp.calls)
+        return dict(ok=ok, text=(resp.text or "")[:100],
+                    error="" if ok else "пустой ответ модели")
+    except Exception as e:
+        return dict(ok=False, error=str(e)[:300])
+    finally:
+        config.LLM_HTTP_TIMEOUT_S = prev_timeout
 
 
 def reset_circuit_breakers() -> None:
@@ -101,24 +311,7 @@ def _metric(provider: str, model: str, *, ok: bool, duration_ms: int,
 
 
 def llm_metrics(limit: int = 100) -> dict:
-    rows: list[dict] = []
-    if _metrics_path().exists():
-        try:
-            # читаем только хвост файла (metrics.jsonl растёт бесконечно;
-            # целое чтение на каждый /api/health — лишний IO, фикс 23.10)
-            with _metrics_path().open("rb") as f:
-                f.seek(0, 2)
-                size = f.tell()
-                window = min(size, 512 * 1024)
-                f.seek(size - window)
-                tail = f.read().decode("utf-8", errors="replace").splitlines()
-            for line in tail[-limit:]:
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-        except OSError:
-            pass
+    rows = _metrics_tail()[-max(1, min(limit, 200)):]
     by_provider: dict[str, dict] = {}
     for row in rows:
         item = by_provider.setdefault(row["provider"], {"ok": 0, "fail": 0, "avg_ms": 0})
@@ -129,7 +322,9 @@ def llm_metrics(limit: int = 100) -> dict:
     with _CB_LOCK:
         breakers = {k: {"failures": v.get("failures"),
                         "until": v.get("until"),
-                        "open": _circuit_open(*k.split("/", 1))}
+                        "open": _circuit_open(*k.split("/", 1)),
+                        "excluded": bool(v.get("excluded")),
+                        "reason": str(v.get("reason") or "")}
                     for k, v in _CB_STATE.items()}
     return {"recent": rows, "by_provider": by_provider, "circuit_breakers": breakers}
 
@@ -137,28 +332,80 @@ def llm_metrics(limit: int = 100) -> dict:
 def chat_with_fallback(model: str, messages: list[dict], *, role: str = "exec",
                        preferred: dict | None = None, system: str | None = None,
                        tools: list[dict] | None = None,
-                       temperature: float | None = None) -> LLMResponse:
-    """Вызов по списку ролей с circuit breaker; падающий провайдер пропускаем."""
-    roles = list(config.llm_roles(role))
+                       temperature: float | None = None,
+                       task: dict | None = None) -> LLMResponse:
+    """Вызов по списку ролей с circuit breaker; падающий провайдер пропускаем.
+
+    task (опционально): при передаче контекста задачи кандидаты оцениваются
+    Model Router'ом по пригодности под задачу; при включённом роутере
+    (ASSISTANT_MODEL_ROUTER=1) порядок меняется, иначе — только shadow-запись
+    предложения против фактического пути (model_router.shadow_record,
+    assistant-008). Явный исполнитель (preferred) приоритетен и не
+    пересортировывается.
+    """
+    from server import model_router  # локальный импорт: без цикла зависимостей
+
+    # T499: выключенные владельцем провайдеры (llm.disabled) не кандидаты —
+    # иначе fallback «проваливается» в chat() и падает уже на вызове
+    disabled = getattr(config, "LLM_DISABLED", set()) or set()
+    roles = [r for r in config.llm_roles(role)
+             if str(r.get("provider") or "").strip().lower() not in disabled]
+    pinned = False  # явный исполнитель (выбор владельца / фиксированный runner)
     if preferred and preferred.get("provider"):
-        first = {"provider": preferred.get("provider"),
-                 "model": preferred.get("model") or model}
-        roles = [first] + [r for r in roles
-                           if f"{r.get('provider')}/{r.get('model')}" !=
-                              f"{first.get('provider')}/{first.get('model')}"]
+        pref_prov = str(preferred.get("provider") or "").strip().lower()
+        if pref_prov not in disabled:
+            pinned = True
+            first = {"provider": preferred.get("provider"),
+                     "model": preferred.get("model") or model}
+            roles = [first] + [r for r in roles
+                               if f"{r.get('provider')}/{r.get('model')}" !=
+                                  f"{first.get('provider')}/{first.get('model')}"]
+    # Model Router (T517, assistant-008): при переданной задаче кандидаты
+    # оцениваются роутером всегда (для shadow-журнала), переставляются —
+    # только при явном включении (ASSISTANT_MODEL_ROUTER=1). Явный
+    # исполнитель (pinned preferred — выбор владельца или фиксированный
+    # runner) приоритетен и не пересортировывается. Недоступные
+    # (UNAVAILABLE) в конец не прыгают — список ролей не расширяется.
+    ranked: list[dict] = []
+    if task:
+        try:
+            ranked = model_router.rank(task, role)
+        except Exception:
+            ranked = []  # сбой роутера не должен ломать вызов модели
+    if task and model_router.enabled() and len(roles) > 1:
+        try:
+            score = {f"{c['provider']}/{c['model']}": c["score"]
+                     for c in ranked}
+            head, tail = (roles[:1], roles[1:]) if pinned else ([], roles)
+            tail = sorted(
+                tail,
+                key=lambda r: -score.get(
+                    f"{r.get('provider')}/{r.get('model')}", 0.0))
+            roles = head + tail
+        except Exception:
+            pass  # сбой роутера не должен ломать вызов модели
+    started = _time.monotonic()
     last_error: Exception | None = None
     for candidate in roles:
         provider = str(candidate.get("provider") or "")
         cand_model = str(candidate.get("model") or model)
         if not provider or _circuit_open(provider, cand_model):
             continue
-        started = _time.monotonic()
         try:
             resp = chat(cand_model, messages, provider=provider, system=system,
                         tools=tools, temperature=temperature)
+            model_router.shadow_record(
+                task=task, role=role, order=roles, used=provider,
+                model=cand_model, suggested=ranked[0] if ranked else None,
+                ok=True,
+                duration_ms=int((_time.monotonic() - started) * 1000))
             return resp
         except Exception as e:
             last_error = e
+    model_router.shadow_record(
+        task=task, role=role, order=roles, used="", model="",
+        suggested=ranked[0] if ranked else None, ok=False,
+        duration_ms=int((_time.monotonic() - started) * 1000))
     raise ValueError(f"нет доступных LLM для роли {role!r}: {last_error}")
 
 
@@ -175,7 +422,10 @@ def chat(model: str, messages: list[dict], *,
          provider: str | None = None,
          system: str | None = None,
          tools: list[dict] | None = None,
-         temperature: float | None = None) -> LLMResponse:
+         temperature: float | None = None,
+         force: bool = False) -> LLMResponse:
+    # force=True — только для обратного зонда llm.probe (T699): проба
+    # исключённой пары должна дойти до провайдера сквозь открытый breaker
     provider = provider or config.LLM_EXEC_PROVIDER
     if provider.strip().lower() in getattr(config, "LLM_DISABLED", set()):
         raise ValueError(f"провайдер отключён в настройках: {provider}")
@@ -183,20 +433,28 @@ def chat(model: str, messages: list[dict], *,
     if fn is None:
         raise ValueError(f"unknown provider: {provider!r}")
     model_key = model or getattr(config, config.llm_attr(provider, "model"), "")
-    if _circuit_open(provider, model_key):
+    if not force and _circuit_open(provider, model_key):
         raise ValueError(f"circuit breaker открыт: {provider}/{model_key}")
     started = _time.monotonic()
+    # T520: спан ModelCall (токены/длительность; тексты сообщений не пишем)
+    _span = observability.start_span(
+        "model_call", level="model_call",
+        attrs=dict(provider=provider, model=model_key))
     try:
         resp = fn(model, messages, system=system, tools=tools, temperature=temperature)
+        if resp.usage:
+            _span["attrs"]["tokens"] = dict(resp.usage)
         _record_success(provider, model_key)
         _metric(provider, model_key, ok=True,
                 duration_ms=int((_time.monotonic() - started) * 1000),
                 usage=resp.usage)
+        observability.finish_span(_span)
         return resp
     except Exception as e:
         _record_failure(provider, model_key, error=str(e))
         _metric(provider, model_key, ok=False,
                 duration_ms=int((_time.monotonic() - started) * 1000), error=str(e))
+        observability.finish_span(_span, error=str(e))
         raise
 
 

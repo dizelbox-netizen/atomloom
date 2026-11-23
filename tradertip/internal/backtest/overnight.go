@@ -1,262 +1,297 @@
 package backtest
 
-// Файл overnight.go — декомпозиция доходности на overnight (закрытие → следующее
-// открытие) и intraday (открытие → закрытие). Мировой документированный эффект:
-// акционерная премия и моментум концентрируются в overnight-части, а внутридневная
-// часть слаба/значимо меньше. Если на MOEX это так и стабильно — инвестабельный
-// сигнал без подбора конфигов (просто держим только overnight). Структурно это
-// ДРУГОЙ класс альфы: микроструктура границ сессий, а не тренд/моментум по close.
+// Daily price decomposition is descriptive research, not an execution model.
+// It cannot establish tradability, independent alpha or strategy admission.
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 
-	"tradertip/internal/moex"
+	"tradertip/internal/execution"
 )
 
-// OVResult — результаты декомпозиции (капитал из Initial с компаундом дневных
-// кросс-секционных средних по вселенной).
+var overnightMSK = time.FixedZone("MSK", 3*60*60)
+
+// OVResult preserves the legacy fields; gross and net statistics are explicit.
+// FullCap is a daily equal-weight close-to-close gross index, not buy-and-hold.
 type OVResult struct {
-	Label      string
-	Initial    float64
-	OverCap    float64 // капитал, если держать только overnight (close→open) каждый день
-	IntrCap    float64 // капитал, если держать только intraday (open→close) каждый день
-	FullCap    float64 // buy&hold обоих компонентов подряд
-	OverRetPct float64
-	IntrRetPct float64
-	FullRetPct float64
-	// Net — та же стратегия за вычетом издержек на полный ежедневный оборот
-	// (2 сделки × costPct на единицу капитала в день: overnight и intraday требуют
-	// торговли каждый день, чтобы изолировать компонент доходности).
-	OverNetPct  float64
-	IntrNetPct  float64
-	CostPct     float64 // суммарные издержки на ОДНУ сделку (комиссия+спред+скольжение)
-	OverSharpe  float64
-	IntrSharpe  float64
-	OverDD      float64
-	IntrDD      float64
-	OverWinRate float64 // доля дней, когда overnight среднее > intraday среднее
-	NDays       int
-	Years       float64
+	Label, Status, InputError                                                  string
+	Limitations                                                                []string
+	Initial, OverCap, IntrCap, FullCap                                         float64
+	OverRetPct, IntrRetPct, FullRetPct                                         float64
+	OverNetPct, IntrNetPct, CostPct                                            float64
+	OverSharpe, IntrSharpe, OverDD, IntrDD, OverWinRate                        float64
+	OverNetCap, IntrNetCap, OverNetSharpe, IntrNetSharpe, OverNetDD, IntrNetDD float64
+	NDays                                                                      int
+	Years                                                                      float64
+	Costs                                                                      execution.CostModel
+	RoundTripMultiplier                                                        float64
+	FullBenchmark                                                              string
+	MinConstituents, MaxConstituents, MaxObservedGapDays                       int
+	Weekdays                                                                   []WeekdayOV
+	ExecutionAuthorized, ValidatedOOS, LiveApproved                            bool
 }
 
-// RangeSlice — подмножество бумаг, у каждой оставлены свечи в долях [a;b) её
-// временного интервала (0..1). Нужно для честного out-of-sample раскола.
+// Weekday is the MSK session of the exit open, not the prior entry close.
+type WeekdayOV struct {
+	Weekday          string
+	GrossPct, NetPct float64
+	NDays            int
+}
+
+func overnightSession(at time.Time) time.Time {
+	local := at.In(overnightMSK)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, overnightMSK)
+}
+
+// RangeSlice uses one chronological MSK-session boundary for the whole input.
+// These are descriptive subsamples, never an independent validation protocol.
 func RangeSlice(stocks []BasketStock, a, b float64) []BasketStock {
+	if !finiteBasketValue(a) || !finiteBasketValue(b) || a < 0 || a >= b || b > 1 {
+		return nil
+	}
+	days := map[int64]bool{}
+	for _, s := range stocks {
+		for _, c := range s.Candles {
+			if c.Begin.IsZero() {
+				return nil
+			}
+			days[overnightSession(c.Begin).Unix()] = true
+		}
+	}
+	dates := make([]int64, 0, len(days))
+	for day := range days {
+		dates = append(dates, day)
+	}
+	sort.Slice(dates, func(i, j int) bool { return dates[i] < dates[j] })
+	low, high := int(float64(len(dates))*a), int(float64(len(dates))*b)
+	if low >= high {
+		return nil
+	}
+	selected := map[int64]bool{}
+	for _, day := range dates[low:high] {
+		selected[day] = true
+	}
 	out := make([]BasketStock, 0, len(stocks))
 	for _, s := range stocks {
-		if len(s.Candles) == 0 {
-			continue
-		}
-		t0 := s.Candles[0].Begin
-		t1 := s.Candles[len(s.Candles)-1].Begin
-		span := t1.Sub(t0)
-		if span <= 0 {
-			continue
-		}
-		lo := t0.Add(time.Duration(float64(span) * a))
-		hi := t0.Add(time.Duration(float64(span) * b))
-		var c []moex.Candle
-		for _, cc := range s.Candles {
-			if !cc.Begin.Before(lo) && cc.Begin.Before(hi) {
-				c = append(c, cc)
+		copied := s
+		copied.Candles, copied.ExecutionCandles, copied.AI = nil, nil, nil
+		for i, c := range s.Candles {
+			if selected[overnightSession(c.Begin).Unix()] {
+				copied.Candles = append(copied.Candles, c)
+				if len(s.AI) == len(s.Candles) {
+					copied.AI = append(copied.AI, s.AI[i])
+				}
 			}
 		}
-		if len(c) > 0 {
-			copied := s
-			copied.Candles = c
+		for _, c := range s.ExecutionCandles {
+			if selected[overnightSession(c.Begin).Unix()] {
+				copied.ExecutionCandles = append(copied.ExecutionCandles, c)
+			}
+		}
+		if len(copied.Candles) > 0 {
 			out = append(out, copied)
 		}
 	}
 	return out
 }
 
-// RunOvernight — кросс-секционная overnight/intraday декомпозиция.
-// costPct — суммарные издержки на одну сделку (комиссия+спред+скольжение);
-// 0 — без издержек (только gross).
-func RunOvernight(stocks []BasketStock, initial, costPct float64) *OVResult {
-	if initial <= 0 {
-		initial = 100_000
-	}
-	r := &OVResult{Label: "overnight", Initial: initial, CostPct: costPct}
+type overnightDay struct {
+	at               time.Time
+	over, intr, full float64
+	count, gap       int
+}
 
-	// per-date: сумма и счётчики overnight/intraday доходностей по всем бумагам.
-	type acc struct {
-		overSum, intrSum float64
-		overN, intrN     int
+// Validate before aggregation. Missing sessions/calendar, corporate actions and
+// point-in-time membership remain explicit limitations of descriptive inputs.
+func overnightObservations(stocks []BasketStock) ([]overnightDay, error) {
+	if len(stocks) == 0 {
+		return nil, fmt.Errorf("daily observations required")
 	}
-	day := map[int64]*acc{}
-	var dates []int64
-	addDay := func(k int64) *acc {
-		a, ok := day[k]
-		if !ok {
-			a = &acc{}
-			day[k] = a
-			dates = append(dates, k)
-		}
-		return a
-	}
+	seen := map[string]bool{}
+	byDay := map[int64]*overnightDay{}
 	for _, s := range stocks {
-		c := s.Candles
-		if len(c) < 2 {
-			continue
+		if s.Ticker == "" || s.Ticker != strings.TrimSpace(s.Ticker) || seen[s.Ticker] || s.IntervalMinutes != 1440 || len(s.Candles) < 2 {
+			return nil, fmt.Errorf("unique instrument with at least two explicit 1440-minute daily observations required")
 		}
-		// свечи отсортированы по Begin (гарантировано источником); overnight — close[b-1]→open[b].
-		for i := 1; i < len(c); i++ {
-			prev, cur := c[i-1], c[i]
-			if prev.Close <= 0 || cur.Open <= 0 || cur.Close <= 0 {
-				continue
+		seen[s.Ticker] = true
+		var previous time.Time
+		for i, c := range s.Candles {
+			day := overnightSession(c.Begin)
+			if c.Begin.IsZero() || !finiteBasketValue(c.Open) || !finiteBasketValue(c.High) || !finiteBasketValue(c.Low) || !finiteBasketValue(c.Close) ||
+				c.Low <= 0 || c.High < c.Low || c.Open < c.Low || c.Open > c.High || c.Close < c.Low || c.Close > c.High ||
+				i > 0 && (!c.Begin.After(s.Candles[i-1].Begin) || !day.After(previous)) {
+				return nil, fmt.Errorf("invalid, duplicate or unordered daily OHLC for %s", s.Ticker)
 			}
-			k := cur.Begin.Unix() / 86400
-			a := addDay(k)
-			a.overSum += cur.Open/prev.Close - 1
-			a.overN++
-			a.intrSum += cur.Close/cur.Open - 1
-			a.intrN++
+			if i > 0 {
+				prior := s.Candles[i-1]
+				o, intr, full := c.Open/prior.Close-1, c.Close/c.Open-1, c.Close/prior.Close-1
+				if !finiteBasketValue(o) || !finiteBasketValue(intr) || !finiteBasketValue(full) {
+					return nil, fmt.Errorf("nonfinite daily ratio for %s", s.Ticker)
+				}
+				key := day.Unix()
+				d := byDay[key]
+				if d == nil {
+					d = &overnightDay{at: day}
+					byDay[key] = d
+				}
+				d.over += o
+				d.intr += intr
+				d.full += full
+				d.count++
+				gap := int(day.Sub(previous) / (24 * time.Hour))
+				if gap > d.gap {
+					d.gap = gap
+				}
+				if !finiteBasketValue(d.over) || !finiteBasketValue(d.intr) || !finiteBasketValue(d.full) {
+					return nil, fmt.Errorf("nonfinite daily aggregate")
+				}
+			}
+			previous = day
 		}
 	}
-	if len(dates) == 0 {
-		return r
+	days := make([]overnightDay, 0, len(byDay))
+	for _, d := range byDay {
+		d.over /= float64(d.count)
+		d.intr /= float64(d.count)
+		d.full /= float64(d.count)
+		days = append(days, *d)
 	}
-	sort.Slice(dates, func(i, j int) bool { return dates[i] < dates[j] })
+	sort.Slice(days, func(i, j int) bool { return days[i].at.Before(days[j].at) })
+	return days, nil
+}
 
-	overZ, intrZ := initial, initial
-	fullZ := initial
-	// net: за вычетом издержек на полный ежедневный оборот (2 сделки × costPct).
-	overNZ, intrNZ := initial, initial
-	overPeak, intrPeak := initial, initial
-	overDD, intrDD := 0.0, 0.0
-	var overRe, intrRe []float64
-	dO, dI := 0, 0 // дни когда overnight>0, intr>0 (для winrate сравнения)
+func rejectOvernight(initial float64, reason string) *OVResult {
+	if !finiteBasketValue(initial) || initial < 0 {
+		initial = 0
+	}
+	return &OVResult{Label: "daily price decomposition", Status: "REJECTED", InputError: reason, Initial: initial}
+}
 
-	for _, k := range dates {
-		a := day[k]
-		if a.overN == 0 || a.intrN == 0 {
+func overnightDrawdown(capital float64, peak, drawdown *float64) {
+	if capital > *peak {
+		*peak = capital
+	}
+	if dd := (*peak - capital) / (*peak); dd > *drawdown {
+		*drawdown = dd
+	}
+}
+
+// AnalyzeDailySessions uses the existing CostModel for a cash-funded fractional
+// cost proxy. No lots, fills, calendar/halts or liquidity are simulated here.
+func AnalyzeDailySessions(stocks []BasketStock, initial float64, cost execution.CostModel) *OVResult {
+	if !finiteBasketValue(initial) || initial <= 0 || !finiteBasketValue(cost.CommissionPct) || cost.CommissionPct < 0 || cost.CommissionPct >= 1 ||
+		!finiteBasketValue(cost.SpreadPct) || cost.SpreadPct < 0 || !finiteBasketValue(cost.SlippagePct) || cost.SlippagePct < 0 || cost.SpreadPct+cost.SlippagePct >= 1 {
+		return rejectOvernight(initial, "finite positive reference capital and nonnegative bounded costs required")
+	}
+	days, err := overnightObservations(stocks)
+	if err != nil {
+		return rejectOvernight(initial, err.Error())
+	}
+	// Affordability uses buy notional plus its commission. Exit proceeds use
+	// adverse sell fill minus its commission; neither cost is charged twice.
+	buy, sell := cost.FillPrice(1, true), cost.FillPrice(1, false)
+	factor := (sell - cost.Commission(sell)) / (buy + cost.Commission(buy))
+	r := &OVResult{Label: "daily price decomposition", Status: "DIAGNOSTIC_NOT_VALIDATED", Initial: initial,
+		OverCap: initial, IntrCap: initial, FullCap: initial, OverNetCap: initial, IntrNetCap: initial,
+		Costs: cost, CostPct: cost.CommissionPct + cost.SpreadPct + cost.SlippagePct, RoundTripMultiplier: factor,
+		FullBenchmark: "daily_equal_weight_close_to_close_gross_index",
+		Limitations: []string{"descriptive_daily_price_ratios_not_executable_positions", "fractional_cost_proxy_no_lots_ticks_liquidity_or_order_timing",
+			"calendar_halts_and_adjacent_session_completeness_unverified", "point_in_time_membership_and_corporate_action_adjustments_unverified",
+			"available_constituent_means_may_change_by_date", "subsamples_are_not_independent_validation"}}
+	overPeak, intrPeak, overNetPeak, intrNetPeak := initial, initial, initial, initial
+	var over, intr, overNet, intrNet []float64
+	wins, comparisons := 0, 0
+	var weekdays [7][]overnightDay
+	for _, d := range days {
+		on, in := (1+d.over)*factor-1, (1+d.intr)*factor-1
+		r.OverCap *= 1 + d.over
+		r.IntrCap *= 1 + d.intr
+		r.FullCap *= 1 + d.full
+		r.OverNetCap *= 1 + on
+		r.IntrNetCap *= 1 + in
+		if !finiteBasketValue(r.OverCap) || !finiteBasketValue(r.IntrCap) || !finiteBasketValue(r.FullCap) || !finiteBasketValue(r.OverNetCap) || !finiteBasketValue(r.IntrNetCap) {
+			return rejectOvernight(initial, "nonfinite compounded daily index")
+		}
+		overnightDrawdown(r.OverCap, &overPeak, &r.OverDD)
+		overnightDrawdown(r.IntrCap, &intrPeak, &r.IntrDD)
+		overnightDrawdown(r.OverNetCap, &overNetPeak, &r.OverNetDD)
+		overnightDrawdown(r.IntrNetCap, &intrNetPeak, &r.IntrNetDD)
+		over = append(over, d.over)
+		intr = append(intr, d.intr)
+		overNet = append(overNet, on)
+		intrNet = append(intrNet, in)
+		if d.over != d.intr {
+			comparisons++
+			if d.over > d.intr {
+				wins++
+			}
+		}
+		if r.MinConstituents == 0 || d.count < r.MinConstituents {
+			r.MinConstituents = d.count
+		}
+		if d.count > r.MaxConstituents {
+			r.MaxConstituents = d.count
+		}
+		if d.gap > r.MaxObservedGapDays {
+			r.MaxObservedGapDays = d.gap
+		}
+		weekdays[int(d.at.Weekday())] = append(weekdays[int(d.at.Weekday())], d)
+	}
+	r.OverRetPct = (r.OverCap/initial - 1) * 100
+	r.IntrRetPct = (r.IntrCap/initial - 1) * 100
+	r.FullRetPct = (r.FullCap/initial - 1) * 100
+	r.OverNetPct = (r.OverNetCap/initial - 1) * 100
+	r.IntrNetPct = (r.IntrNetCap/initial - 1) * 100
+	r.OverSharpe = sliceSharpe(over)
+	r.IntrSharpe = sliceSharpe(intr)
+	r.OverNetSharpe = sliceSharpe(overNet)
+	r.IntrNetSharpe = sliceSharpe(intrNet)
+	if !finiteBasketValue(r.OverRetPct) || !finiteBasketValue(r.IntrRetPct) || !finiteBasketValue(r.FullRetPct) ||
+		!finiteBasketValue(r.OverNetPct) || !finiteBasketValue(r.IntrNetPct) || !finiteBasketValue(r.OverSharpe) || !finiteBasketValue(r.IntrSharpe) ||
+		!finiteBasketValue(r.OverNetSharpe) || !finiteBasketValue(r.IntrNetSharpe) {
+		return rejectOvernight(initial, "nonfinite daily index statistic")
+	}
+	r.NDays = len(days)
+	if len(days) > 1 {
+		r.Years = days[len(days)-1].at.Sub(days[0].at).Hours() / 24 / 365.25
+	}
+	if comparisons > 0 {
+		r.OverWinRate = float64(wins) / float64(comparisons) * 100
+	}
+	names := [7]string{"\u0432\u0441", "\u043f\u043d", "\u0432\u0442", "\u0441\u0440", "\u0447\u0442", "\u043f\u0442", "\u0441\u0431"}
+	for wd, observations := range weekdays {
+		if len(observations) == 0 {
 			continue
 		}
-		o := a.overSum / float64(a.overN)
-		it := a.intrSum / float64(a.intrN)
-		overZ *= 1 + o
-		intrZ *= 1 + it
-		fullZ *= (1 + o) * (1 + it)
-		// ежедневный полный оборот: overnight требует вход и выход каждый день.
-		overNZ *= (1 + o) * (1 - 2*costPct)
-		intrNZ *= (1 + it) * (1 - 2*costPct)
-		overRe = append(overRe, o)
-		intrRe = append(intrRe, it)
-		if o > it {
-			dO++
-		} else if it > o {
-			dI++
+		gross, net := 1., 1.
+		for _, d := range observations {
+			gross *= 1 + d.over
+			net *= (1 + d.over) * factor
 		}
-		if overZ > overPeak {
-			overPeak = overZ
+		gp, np := (gross-1)*100, (net-1)*100
+		if !finiteBasketValue(gp) || !finiteBasketValue(np) {
+			return rejectOvernight(initial, "nonfinite weekday index")
 		}
-		if intrZ > intrPeak {
-			intrPeak = intrZ
-		}
-		if dd := (overPeak - overZ) / overPeak; dd > overDD {
-			overDD = dd
-		}
-		if dd := (intrPeak - intrZ) / intrPeak; dd > intrDD {
-			intrDD = dd
-		}
-	}
-
-	r.OverCap, r.IntrCap, r.FullCap = overZ, intrZ, fullZ
-	r.OverRetPct = (overZ/initial - 1) * 100
-	r.IntrRetPct = (intrZ/initial - 1) * 100
-	r.FullRetPct = (fullZ/initial - 1) * 100
-	r.OverNetPct = (overNZ/initial - 1) * 100
-	r.IntrNetPct = (intrNZ/initial - 1) * 100
-	r.OverSharpe = sliceSharpe(overRe)
-	r.IntrSharpe = sliceSharpe(intrRe)
-	r.OverDD, r.IntrDD = overDD, intrDD
-	r.NDays = len(overRe)
-	if len(dates) > 1 {
-		span := time.Duration(dates[len(dates)-1]-dates[0]) * 24 * time.Hour
-		r.Years = span.Hours() / 24 / 365.25
-	}
-	n := dO + dI
-	if n > 0 {
-		r.OverWinRate = float64(dO) / float64(n) * 100
+		r.Weekdays = append(r.Weekdays, WeekdayOV{Weekday: names[wd], GrossPct: gp, NetPct: np, NDays: len(observations)})
 	}
 	return r
 }
 
-// WeekdayOV — overnight-стратегия, привязанная к конкретному дню недели.
-// NetCap: держим с закрытия дня W до открытия следующего дня, раз в неделю
-// (оборот в 5 раз меньше ежедневного) → издержки 2×costPct за одну недельную сделку.
-type WeekdayOV struct {
-	Weekday  string
-	GrossPct float64 // компаунд overnight-доходностей только по дням W (без издержек)
-	NetPct   float64 // с издержками на одну недельную сделку
-	NDays    int
+// RunOvernight preserves the scalar API: costPct is a one-side equivalent
+// commission proxy. Use AnalyzeDailySessions for separately declared costs.
+func RunOvernight(stocks []BasketStock, initial, costPct float64) *OVResult {
+	return AnalyzeDailySessions(stocks, initial, execution.CostModel{CommissionPct: costPct})
 }
 
-// RunOvernightByWeekday — разбивка overnight по дням недели. Показывает, где
-// концентрируется ночная доходность и переживает ли недельная селекция издержки.
+// Deprecated: the slice API cannot return a rejection reason. Use the combined
+// AnalyzeDailySessions result and inspect InputError before reading Weekdays.
 func RunOvernightByWeekday(stocks []BasketStock, initial, costPct float64) []WeekdayOV {
-	if initial <= 0 {
-		initial = 100_000
+	r := RunOvernight(stocks, initial, costPct)
+	if r.InputError != "" {
+		return nil
 	}
-	// Агрегируем по УНИКАЛЬНОЙ дате: кросс-секционная средняя overnight по бумагам
-	// за сессию дня (именно это берёт портфель, торгуя раз в этот день недели).
-	type dacc struct {
-		wd  int
-		sum float64
-		n   int
-	}
-	perDate := map[int64]*dacc{}
-	for _, s := range stocks {
-		c := s.Candles
-		if len(c) < 2 {
-			continue
-		}
-		for i := 1; i < len(c); i++ {
-			prev, cur := c[i-1], c[i]
-			if prev.Close <= 0 || cur.Open <= 0 {
-				continue
-			}
-			k := cur.Begin.Unix() / 86400
-			a, ok := perDate[k]
-			if !ok {
-				a = &dacc{wd: int(cur.Begin.Weekday())}
-				perDate[k] = a
-			}
-			a.sum += cur.Open/prev.Close - 1
-			a.n++
-		}
-	}
-	// per weekday: средняя overnight за каждое вхождение (по дате), компаунд.
-	type wacc struct {
-		means []float64
-	}
-	var wm [7]wacc
-	for _, a := range perDate {
-		if a.n == 0 {
-			continue
-		}
-		wm[a.wd].means = append(wm[a.wd].means, a.sum/float64(a.n))
-	}
-	names := [7]string{"вс", "пн", "вт", "ср", "чт", "пт", "сб"}
-	out := make([]WeekdayOV, 0, 7)
-	for wd := 0; wd < 7; wd++ {
-		m := wm[wd].means
-		if len(m) == 0 {
-			continue
-		}
-		gross, net := initial, initial
-		for _, mv := range m {
-			gross *= 1 + mv
-			net *= (1 + mv) * (1 - 2*costPct)
-		}
-		out = append(out, WeekdayOV{
-			Weekday:  names[wd],
-			GrossPct: (gross/initial - 1) * 100,
-			NetPct:   (net/initial - 1) * 100,
-			NDays:    len(m),
-		})
-	}
-	return out
+	return r.Weekdays
 }

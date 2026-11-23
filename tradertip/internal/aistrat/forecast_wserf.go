@@ -1,10 +1,9 @@
 package aistrat
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,14 +27,14 @@ import (
 //	4. Каждые blockDays календарных дней сеть ПЕРЕОБУЧАЕТСЯ (self-learning) на скользящем
 //	   окне retrainWindow календарных дней: впитывает только что прошедшие дни и становится
 //	   точнее на будущее.
-//	5. В конце модель переобучается на ВСЕЙ истории и сохраняется в forecast_net.json,
-//	   а калибровка смещения — в forecast_calib.json (и подгружается в память, чтобы
+//	5. В конце модель переобучается на ВСЕЙ истории и атомарно сохраняется вместе
+//	   с калибровкой смещения в forecast-store (и подгружается в память, чтобы
 //	   живой прогноз сразу вычитал выученное систематическое смещение). Печатается отчёт
 //	   о том, как точность OOS менялась по блокам времени.
 
 const (
-	// calibMinN — минимум наблюдений на (тикер, час суток), чтобы считать смещение
-	// статистически значимым; меньше — не трогаем (ноль), боремся с переобучением.
+	// calibMinN is a minimum aggregation count, not a statistical-significance
+	// threshold. Forecast points can be strongly dependent within a day.
 	calibMinN = 5
 
 	// calibShrinkN — сила усадки пер-тикерного отклонения к глобальному часовому
@@ -52,13 +51,20 @@ type wfDay struct {
 	mins   []int
 }
 
-// fCalibStore — калибровка систематического смещения прогноза сети: средняя ошибка
-// (прогноз − факт) по каждому (тикер, час суток), накопленная на отложенных днях
-// walk-forward самообучения. При построении прогноза вычитается из выхода сети —
-// убирает устойчивую ошибку (напр., сеть систематически переоценивает утренний ход).
+const (
+	calibrationBasisNetwork = "raw_one_step_simple_return_error_v1"
+	calibrationBasisShape   = "raw_shape_log_error_by_horizon_v1"
+)
+
+// fCalibStore contains per-ticker corrections. Basis declares the target units
+// and grouping; empty legacy basis and complete input provenance remain unknown.
+// A target definition alone never establishes economic or execution authority.
 type fCalibStore struct {
-	Step int                    `json:"step"` // бар анализа, мин
-	Per  map[string][24]float64 `json:"per"`  // по тикерам: [час суток]среднее смещение
+	Fit        *ShapeCalibrationFit   `json:"fit,omitempty"`
+	NetworkFit *NetworkCalibrationFit `json:"networkFit,omitempty"`
+	Basis      string                 `json:"basis,omitempty"` // empty means legacy/unknown target definition
+	Step       int                    `json:"step"`            // бар анализа, мин
+	Per        map[string][24]float64 `json:"per"`             // по тикерам: [час суток]среднее смещение
 }
 
 // ForecastWalkReport — результат walk-forward самообучения: метрики по блокам времени,
@@ -66,6 +72,7 @@ type fCalibStore struct {
 type ForecastWalkReport struct {
 	Tickers    int       `json:"tickers"`
 	EvalDays   int       `json:"eval_days"`
+	EvalSeries int       `json:"eval_series"` // ticker/contiguous segments, not independent dates
 	Examples   int       `json:"examples"`
 	FirstDate  string    `json:"first_date"`
 	LastDate   string    `json:"last_date"`
@@ -86,6 +93,7 @@ type FwBlock struct {
 	From     string  `json:"from"`
 	To       string  `json:"to"`
 	Days     int     `json:"days"`
+	Series   int     `json:"series"`
 	Examples int     `json:"examples"`
 	Mse      float64 `json:"mse"`
 	RwMse    float64 `json:"rw_mse"`
@@ -102,74 +110,7 @@ func collectForecastDays(rawRoot string, step, days int, today time.Time) ([]wfD
 	if days <= 0 {
 		days = 730
 	}
-	if step < 1 {
-		step = 1
-	}
-	cut := today.AddDate(0, 0, -days)
-	dayFromPath := func(path string) (time.Time, bool) {
-		rel, err := filepath.Rel(rawRoot, path)
-		if err != nil {
-			return time.Time{}, false
-		}
-		parts := strings.Split(rel, "/")
-		if len(parts) < 3 {
-			return time.Time{}, false
-		}
-		var y, mo, d int
-		if _, err := fmt.Sscanf(parts[0], "%d", &y); err != nil {
-			return time.Time{}, false
-		}
-		if _, err := fmt.Sscanf(parts[1], "%d", &mo); err != nil {
-			return time.Time{}, false
-		}
-		if _, err := fmt.Sscanf(parts[2], "%d", &d); err != nil {
-			return time.Time{}, false
-		}
-		return time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local), true
-	}
-	var out []wfDay
-	walk := func(path string) {
-		name := filepath.Base(path)
-		if !strings.HasSuffix(name, ".txt") {
-			return
-		}
-		fd, ok := dayFromPath(path)
-		if !ok || fd.Before(cut) || sameDay(fd, today) {
-			return
-		}
-		ticker := strings.TrimSuffix(name, ".txt")
-		b, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return
-		}
-		var bars []BarRecord
-		for _, line := range strings.Split(string(b), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			if rec, ok := decodeLine(ticker, line); ok {
-				bars = append(bars, rec)
-			}
-		}
-		if len(bars) == 0 {
-			return
-		}
-		closes, mins := analysisCloses(bars, step)
-		if len(closes) > fnetK+1 { // нужно хотя бы одно обучающее/проверочное окно
-			out = append(out, wfDay{ticker: ticker, date: fd, closes: closes, mins: mins})
-		}
-	}
-	err := filepath.WalkDir(rawRoot, func(path string, de os.DirEntry, e error) error {
-		if de != nil && !de.IsDir() {
-			walk(path)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("обход raw для walk-forward: %v", err)
-	}
-	return out, nil
+	return readForecastDays(rawRoot, step, forecastDate(today).AddDate(0, 0, -days), today)
 }
 
 // wfAcc — накопитель метрик одного блока (и глобальных): одношаговые ошибки + смещение
@@ -179,6 +120,7 @@ type wfAcc struct {
 	n            int
 	calSum       map[string]*[24]float64
 	calCnt       map[string]*[24]int
+	trace        *networkCalibrationTrace
 }
 
 func newWfAcc() *wfAcc {
@@ -188,7 +130,17 @@ func newWfAcc() *wfAcc {
 // evalDayFnet прогоняет модель по дню (OOS): для каждого бара предсказывается доходность
 // следующего шага и сравнивается с реальной (самоанализ «прогноз vs реальный график»).
 func evalDayFnet(m *fnet, d wfDay, acc *wfAcc) {
+	_ = evalDayFnetContext(context.Background(), m, d, acc)
+}
+
+func evalDayFnetContext(ctx context.Context, m *fnet, d wfDay, acc *wfAcc) error {
+	if acc.trace != nil && acc.trace.err != nil {
+		return acc.trace.err
+	}
 	for i := fnetK; i < len(d.closes)-1; i++ {
+		if err := workSpend(ctx, "", 0, 1); err != nil {
+			return err
+		}
 		x := fnetFeaturesAt(d.closes, d.mins, i)
 		p := m.predictReturn(&x)
 		y := 0.0
@@ -196,6 +148,12 @@ func evalDayFnet(m *fnet, d wfDay, acc *wfAcc) {
 			y = clipReturn(d.closes[i+1]/d.closes[i] - 1)
 		}
 		diff := p - y
+		if acc.trace != nil {
+			acc.trace.observe(d, i, acc.trace.step, p, y, diff)
+			if acc.trace.err != nil {
+				return acc.trace.err
+			}
+		}
 		acc.mse += diff * diff
 		acc.rw += y * y // MSE тривиального baseline «random walk» (прогноз 0 изменения)
 		if (p >= 0 && y >= 0) || (p < 0 && y < 0) {
@@ -215,6 +173,7 @@ func evalDayFnet(m *fnet, d wfDay, acc *wfAcc) {
 		acc.calSum[d.ticker][h] += diff
 		acc.calCnt[d.ticker][h]++
 	}
+	return workCheck(ctx)
 }
 
 // WalkForwardForecast — самообучение нейросети прогноза графика по всей накопленной
@@ -226,15 +185,27 @@ func evalDayFnet(m *fnet, d wfDay, acc *wfAcc) {
 //   - retrainWindow— скользящее окно (календарных дней) обучающего буфера при переобучении;
 //   - blockDays    — частота переобучения: каждые N календарных дней (≤0 → 14).
 func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrainWindow, blockDays int) (*ForecastWalkReport, error) {
-	daysList, err := collectForecastDays(rawDir, s.cfg.AnalysisIntervalMin, days, time.Now())
-	if err != nil {
-		return nil, err
-	}
-	if len(daysList) == 0 {
-		return nil, fmt.Errorf("нет данных для walk-forward в %s", rawDir)
-	}
-	sort.SliceStable(daysList, func(a, b int) bool { return daysList[a].date.Before(daysList[b].date) })
+	return s.WalkForwardForecastContext(context.Background(), rawDir, days, warmupDays, retrainWindow, blockDays)
+}
 
+// The complete deterministic research computation has no store, broker or
+// publication side effects and uses an explicit source root and clock.
+func (s *AIStrategy) networkCalibrationCandidateContext(ctx context.Context, rawDir string, days, warmupDays, retrainWindow, blockDays int, asOf time.Time) (*ForecastWalkReport, *fnet, *fCalibStore, error) {
+	return s.networkCalibrationCandidateForAlgorithm(ctx, rawDir, days, warmupDays, retrainWindow, blockDays, asOf, forecastAlgorithmHash())
+}
+
+func (s *AIStrategy) networkCalibrationCandidateForAlgorithm(ctx context.Context, rawDir string, days, warmupDays, retrainWindow, blockDays int, asOf time.Time, algorithm string) (*ForecastWalkReport, *fnet, *fCalibStore, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, nil, nil, err
+	}
+	legacyOutput := algorithm == legacyForecastAlgorithmHash()
+	if !knownForecastAlgorithm(algorithm) {
+		return nil, nil, nil, fmt.Errorf("unknown forecast training algorithm")
+	}
+
+	if days <= 0 {
+		days = 730
+	}
 	if warmupDays <= 0 {
 		warmupDays = 120
 	}
@@ -244,6 +215,18 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 	if retrainWindow < warmupDays {
 		retrainWindow = warmupDays
 	}
+	if days > 1000000 || warmupDays > 1000000 || blockDays > 1000000 || retrainWindow > 1000000 {
+		return nil, nil, nil, fmt.Errorf("network calibration calendar budget exceeded")
+	}
+	daysList, inputs, err := readForecastInputsContext(ctx, rawDir, s.cfg.AnalysisIntervalMin, forecastDate(asOf).AddDate(0, 0, -days), asOf)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if len(daysList) == 0 {
+		return nil, nil, nil, fmt.Errorf("нет данных для walk-forward в %s", rawDir)
+	}
+	sort.SliceStable(daysList, func(a, b int) bool { return daysList[a].date.Before(daysList[b].date) })
+
 	logf := func(f string, a ...interface{}) {
 		if s.log != nil {
 			s.log(fmt.Sprintf(f, a...))
@@ -251,32 +234,31 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 	}
 
 	// Стартовая модель на первых warmupDays днях (мин. 30 серий, иначе добираем вперёд).
-	toFSeries := func(d wfDay) fSeries {
-		return fSeries{closes: d.closes, mins: d.mins, date: d.date}
-	}
-	warmupCut := daysList[0].date.AddDate(0, 0, warmupDays)
-	train := make([]fSeries, 0, warmupDays*2)
-	var rest []wfDay
-	for _, d := range daysList {
-		if d.date.Before(warmupCut) {
-			train = append(train, toFSeries(d))
-		} else {
-			rest = append(rest, d)
+	trainModel := func(days []wfDay) (*fnet, error) {
+		series := make([]fSeries, 0, len(days))
+		for _, d := range days {
+			if err := workCheck(ctx); err != nil {
+				return nil, err
+			}
+			series = append(series, fSeries{closes: d.closes, mins: d.mins, date: d.date})
 		}
-	}
-	if len(train) < 30 {
-		need := 30 - len(train)
-		if need > len(rest) {
-			need = len(rest)
+		model := initializeFnet(legacyOutput)
+		if err := model.trainWithAlgorithm(ctx, series, s.log, algorithm); err != nil {
+			return nil, err
 		}
-		for _, d := range rest[:need] {
-			train = append(train, toFSeries(d))
-		}
-		rest = rest[need:]
+		return model, nil
 	}
+	warmup, rest := splitForecastWarmup(daysList, warmupDays, 30)
+	if len(rest) == 0 {
+		return nil, nil, nil, fmt.Errorf("нет отложенных оценок: сеть и калибровка не изменены")
+	}
+	train := append([]wfDay{}, daysList[:len(warmup)]...)
+	trace := newNetworkCalibrationTrace(days, warmupDays, retrainWindow, blockDays, algorithm)
 
-	m := newFnet()
-	m.train(train, s.log)
+	m, err := trainModel(train)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	logf("[forecast-wself] стартовая модель: серий=%d (raw=%s, окно=+%dd от %s)",
 		len(train), rawDir, warmupDays, daysList[0].date.Format("2006-01-02"))
 
@@ -318,9 +300,21 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 
 	var totMse, totRw, totDir float64
 	for bi, bl := range blocks {
+		if err := workCheck(ctx); err != nil {
+			return nil, nil, nil, err
+		}
 		acc := newWfAcc()
+		acc.trace = trace
+		if err := trace.begin(m, train, bl.days, s.cfg.AnalysisIntervalMin); err != nil {
+			return nil, nil, nil, err
+		}
 		for _, d := range bl.days {
-			evalDayFnet(m, d, acc)
+			if err := evalDayFnetContext(ctx, m, d, acc); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		if err := trace.end(acc); err != nil {
+			return nil, nil, nil, err
 		}
 		mse, rw, dir := 0.0, 0.0, 0.0
 		if acc.n > 0 {
@@ -329,7 +323,8 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 		rep.Blocks = append(rep.Blocks, FwBlock{
 			From:     bl.days[0].date.Format("2006-01-02"),
 			To:       bl.days[len(bl.days)-1].date.Format("2006-01-02"),
-			Days:     len(bl.days),
+			Days:     uniqueForecastDates(bl.days),
+			Series:   len(bl.days),
 			Examples: acc.n,
 			Mse:      mse, RwMse: rw, DirAcc: dir, RmsePct: math.Sqrt(mse) * 100,
 		})
@@ -337,27 +332,29 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 		totRw += acc.rw
 		totDir += acc.dir
 		rep.Examples += acc.n
-		rep.EvalDays += len(bl.days)
+		rep.EvalDays += uniqueForecastDates(bl.days)
+		rep.EvalSeries += len(bl.days)
 		mergeCalib(acc)
 		logf("[forecast-wself] блок %d/%d (%s..%s): дней=%d примеров=%d val MSE=%.7f rw=%.7f dir=%.3f",
 			bi+1, len(blocks), bl.days[0].date.Format("2006-01-02"), bl.days[len(bl.days)-1].date.Format("2006-01-02"),
-			len(bl.days), acc.n, mse, rw, dir)
+			uniqueForecastDates(bl.days), acc.n, mse, rw, dir)
 
 		// САМООБУЧЕНИЕ: впитываем блок и переобучаем на скользящем окне.
 		blockCut := bl.days[len(bl.days)-1].date.AddDate(0, 0, -retrainWindow)
 		for _, d := range bl.days {
-			train = append(train, toFSeries(d))
+			train = append(train, d)
 		}
-		kept := make([]fSeries, 0, len(train))
+		kept := make([]wfDay, 0, len(train))
 		for _, f := range train {
 			if !f.date.Before(blockCut) {
 				kept = append(kept, f)
 			}
 		}
 		train = kept
-		m2 := newFnet()
-		m2.train(train, s.log)
-		m = m2
+		m, err = trainModel(train)
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		logf("[forecast-wself]   день блока впитан: окно обучения=%d серий → сеть переобучена", len(train))
 	}
 
@@ -369,18 +366,20 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 	}
 
 	// Финальное переобучение на ВСЕЙ истории (для живой модели) и сохранение.
-	final := make([]fSeries, 0, len(daysList))
-	for _, d := range daysList {
-		final = append(final, toFSeries(d))
+	finM, err := trainModel(daysList)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	finM := newFnet()
-	finM.train(final, s.log)
-	if err := finM.save(s.forecastNetPath()); err != nil {
-		return nil, fmt.Errorf("сохранить самообученную сеть: %v", err)
+	// The final refit is a different model from every preceding OOS block.
+	// Its receipt describes training, never those older models' validation.
+	fit, err := captureForecastFit(finM, "walk_forward_final_refit", algorithm, inputs, daysList, nil)
+	if err != nil {
+		return nil, nil, nil, err
 	}
+	finM.Fit = fit
 
 	// Калибровка смещения: средняя ошибка (прогноз−факт) по (тикер, час).
-	store := &fCalibStore{Step: s.cfg.AnalysisIntervalMin, Per: map[string][24]float64{}}
+	store := &fCalibStore{Basis: calibrationBasisNetwork, Step: s.cfg.AnalysisIntervalMin, Per: map[string][24]float64{}}
 	calibTicked := 0
 	for tk := range gcalSum {
 		var per [24]float64
@@ -398,20 +397,14 @@ func (s *AIStrategy) WalkForwardForecast(rawDir string, days, warmupDays, retrai
 			calibTicked++
 		}
 	}
-	if err := s.saveCalib(store); err != nil {
-		return nil, fmt.Errorf("сохранить калибровку: %v", err)
+	if err := trace.finish(finM, store); err != nil {
+		return nil, nil, nil, err
 	}
-
-	s.mu.Lock()
-	s.forecastMu.Lock()
-	s.fnet = finM
-	s.fCalib = store
-	s.forecastMu.Unlock()
-	s.mu.Unlock()
 	rep.CalibTicked = calibTicked
-	rep.SavedModel = s.forecastNetPath()
-	rep.SavedCalib = s.calibPath()
-	return rep, nil
+	if err := workCheck(ctx); err != nil {
+		return nil, nil, nil, err
+	}
+	return rep, finM, store, nil
 }
 
 // uniqueTickerCount возвращает число уникальных тикеров в списке дней.
@@ -419,6 +412,14 @@ func uniqueTickerCount(days []wfDay) int {
 	seen := map[string]bool{}
 	for _, d := range days {
 		seen[d.ticker] = true
+	}
+	return len(seen)
+}
+
+func uniqueForecastDates(days []wfDay) int {
+	seen := map[time.Time]bool{}
+	for _, day := range days {
+		seen[forecastDate(day.date)] = true
 	}
 	return len(seen)
 }
@@ -434,39 +435,29 @@ func (s *AIStrategy) calibPath() string {
 	return filepath.Join(dir, "forecast_calib.json")
 }
 
-// saveCalib пишет калибровку смещения в JSON.
+// saveCalib replaces network calibration through the same complete-set transaction.
 func (s *AIStrategy) saveCalib(c *fCalibStore) error {
-	b, err := json.MarshalIndent(c, "", "  ")
+	update, err := s.beginForecastUpdate()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.calibPath(), b, 0o644)
+	defer update.close()
+	_, err = update.commit(update.base.network, c, update.base.shapeCalibration)
+	return err
 }
 
-// loadCalib читает калибровку смещения из JSON (nil при отсутствии файла/ошибке).
+// loadCalib reads the entire set; no independently loaded family can mix versions.
 // ВНИМАНИЕ: вызывается только из Open(), который уже держит s.mu (запись), поэтому
 // блокировку ЗДЕСЬ НЕ БЕРЁМ — иначе самоблокировка (RWMutex не реентерабелен).
 func (s *AIStrategy) loadCalib() error {
-	c := &fCalibStore{}
-	b, err := os.ReadFile(s.calibPath())
-	if err != nil {
-		return err // файла нет — это нормально для свежего запуска
-	}
-	if err := json.Unmarshal(b, c); err != nil {
-		return err
-	}
-	// fCalib читается прогнозом (calibRead из ForecastAt) под forecastMu.RLock.
-	s.forecastMu.Lock()
-	s.fCalib = c
-	s.forecastMu.Unlock()
-	return nil
+	return s.loadForecastSnapshot()
 }
 
 // calibFor возвращает профиль смещения по часам для тикера (nil, если нет/мало данных).
 // Значение-копия: указатель безопасен после выхода из блокировки.
 func (s *AIStrategy) calibFor(ticker string) *[24]float64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.forecastMu.RLock()
+	defer s.forecastMu.RUnlock()
 	return s.calibRead(ticker)
 }
 

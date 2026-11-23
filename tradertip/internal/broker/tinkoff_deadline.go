@@ -1,16 +1,8 @@
 package broker
 
-// Файл tinkoff_deadline.go — жёсткий дедлайн ОДНОГО вызова SDK Т-Инвестиций.
-// SDK (investgo) не поддерживает per-call context: контекст фиксируется при
-// создании клиента (md.ctx) и живёт столько же, сколько процесс, а пер-колл
-// дедлайна нет вовсе. На троттлинге (Resource Exhausted) ретраи SDK ждут по
-// retryInfo сервера (60 с и более × MaxRetries), при сетевом «чёрном дыре»
-// вызов висит бесконечно — цикл движка не укладывается в maxCycleStuck (5 мин)
-// и watchdog убивает процесс (инцидент 16.10.2026 18:19: 1210 горутин,
-// копившихся в SDK от цикла и дашборда, стеки-цикла-20261016-182353.txt).
-// sdkCall ограничивает каждый вызов дедлайном: зависший RPC бросается (он
-// догонит в фоне и уйдёт в буферизованный канал), а движок получает ошибку
-// и повторяет запрос штатно в следующем цикле.
+// The old SDK wait wrapper is retained only for regression diagnostics. It
+// does NOT cancel its callback or bound the number of abandoned RPCs. Native
+// production paths use operation contexts on generated RPCs instead.
 
 import (
 	"fmt"
@@ -22,9 +14,11 @@ import (
 // цикла (maxCycleStuck, 5 мин).
 const sdkCallTimeout = 45 * time.Second
 
-// sdkCall выполняет call() с жёстким дедлайном sdkCallTimeout. Брошенный вызов
-// завершится в фоне — результат уйдёт в буферизованный канал, горутина не
-// зависает на отправке (утечка ограничена числом ретраев SDK).
+// OperationTimeout exposes the existing technical SDK request budget for
+// callers that must share it across admission and several RPCs.
+const OperationTimeout = sdkCallTimeout
+
+// Deprecated: local wait bound only; never use for broker operations.
 func sdkCall[T any](name string, call func() (T, error)) (T, error) {
 	return sdkCallWithin(sdkCallTimeout, name, call)
 }

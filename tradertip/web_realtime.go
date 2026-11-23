@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"tradertip/internal/broker"
 	"tradertip/internal/trades"
 )
 
@@ -101,38 +102,44 @@ func (m *sessionMetrics) snapshot() (pnl float64, wins, losses, n int) {
 
 // statusEvent — полный снимок состояния для SSE-события "status".
 type statusEvent struct {
-	Time          time.Time       `json:"time"`
-	Deposit       float64         `json:"deposit,omitempty"`
-	FreeCapital   float64         `json:"freeCapital,omitempty"`
-	OpenPositions int             `json:"openPositions"`
-	SessionPnl    float64         `json:"sessionPnl"` // реализованный P/L сессии
-	Wins          int             `json:"wins"`
-	Losses        int             `json:"losses"`
-	TradeCount    int             `json:"tradeCount"`
-	Adaptive      *adaptiveStatus `json:"adaptive,omitempty"` // nil, если адаптация выключена
+	Time               time.Time       `json:"time"`
+	AccountAvailable   bool            `json:"accountAvailable"`
+	AccountError       string          `json:"accountError,omitempty"`
+	AccountRetrievedAt *time.Time      `json:"accountRetrievedAt,omitempty"`
+	AccountValidUntil  *time.Time      `json:"accountValidUntil,omitempty"`
+	Deposit            *float64        `json:"deposit,omitempty"`
+	FreeCapital        *float64        `json:"freeCapital,omitempty"`
+	OpenPositions      *int            `json:"openPositions,omitempty"`
+	SessionPnl         float64         `json:"sessionPnl"` // реализованный P/L сессии
+	Wins               int             `json:"wins"`
+	Losses             int             `json:"losses"`
+	TradeCount         int             `json:"tradeCount"`
+	Adaptive           *adaptiveStatus `json:"adaptive,omitempty"` // nil, если адаптация выключена
 }
 
 // publishStatus собирает текущий снимок и рассылает его подписчикам (SSE "status").
 func (d *dashboard) publishStatus() {
+	d.publishStatusContext(context.Background())
+}
+
+func (d *dashboard) publishStatusContext(ctx context.Context) {
 	if d.hub == nil {
 		return
 	}
 	st := statusEvent{Time: time.Now()}
-	if d.pf != nil {
-		st.Deposit = d.pf.GetDeposit()
-		st.FreeCapital = d.freeCapital
-		st.OpenPositions = len(d.pf.Snapshot())
-	}
-	if d.br != nil {
-		if ps, err := d.br.Positions(); err == nil {
-			st.OpenPositions = len(ps)
-		}
+	if account, err := d.portfolioResponseContext(ctx); err == nil {
+		count := len(account.Positions)
+		st.AccountAvailable = true
+		st.Deposit, st.FreeCapital, st.OpenPositions = &account.Deposit, &account.FreeCapital, &count
+		st.AccountRetrievedAt, st.AccountValidUntil = &account.RetrievedAt, &account.ValidUntil
+	} else {
+		st.AccountError = "Актуальное состояние счёта не подтверждено"
 	}
 	if d.mtr != nil {
 		st.SessionPnl, st.Wins, st.Losses, st.TradeCount = d.mtr.snapshot()
 	}
-	if d.eng != nil && d.eng.ad != nil {
-		ads := d.eng.ad.status()
+	if ad := d.eng.adaptiveSource(); ad != nil {
+		ads := ad.status()
 		st.Adaptive = &ads
 	}
 	d.hub.publish(jsonEvent("status", st))
@@ -144,18 +151,25 @@ func (d *dashboard) publishQuotes() {
 	if d.hub == nil {
 		return
 	}
-	d.mu.RLock()
-	quotes := append([]Quote(nil), d.quotes...)
-	d.mu.RUnlock()
+	quotes := d.publishedQuoteSnapshot()
 	type q struct {
-		Ticker string  `json:"ticker"`
-		Price  float64 `json:"price"`
-		Signal string  `json:"signal,omitempty"`
-		Score  float64 `json:"score,omitempty"`
+		Ticker           string                  `json:"ticker"`
+		Price            float64                 `json:"price"`
+		Signal           string                  `json:"signal,omitempty"`
+		Score            float64                 `json:"score,omitempty"`
+		Error            string                  `json:"error,omitempty"`
+		PriceDataIssue   string                  `json:"priceDataIssue,omitempty"`
+		EntryDataIssue   string                  `json:"entryDataIssue,omitempty"`
+		EntryMarket      *trades.EntryMarketData `json:"entryMarket,omitempty"`
+		PriceValidUntil  string                  `json:"priceValidUntil,omitempty"`
+		SignalValidUntil string                  `json:"signalValidUntil,omitempty"`
+		LastMapPrice     *marketMapPrice         `json:"lastMapPrice,omitempty"`
 	}
 	out := make([]q, 0, len(quotes))
 	for _, x := range quotes {
-		out = append(out, q{Ticker: x.Ticker, Price: x.Price, Signal: string(x.Signal), Score: x.Score})
+		out = append(out, q{Ticker: x.Ticker, Price: x.Price, Signal: string(x.Signal), Score: x.Score,
+			Error: x.Error, PriceDataIssue: x.PriceDataIssue, EntryDataIssue: x.EntryDataIssue, EntryMarket: x.EntryMarket,
+			PriceValidUntil: x.PriceValidUntil, SignalValidUntil: x.SignalValidUntil, LastMapPrice: x.LastMapPrice})
 	}
 	d.hub.publish(jsonEvent("quote", out))
 }
@@ -187,7 +201,7 @@ func (d *dashboard) startRealtime(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				d.publishStatus()
+				d.publishStatusContext(ctx)
 			}
 		}
 	}()
@@ -215,7 +229,7 @@ func (d *dashboard) apiStreamHandler(w http.ResponseWriter, r *http.Request) {
 	debugf("[реальное время] клиент %s подписался на SSE-поток /api/stream (quote/trade/status в реальном времени)", r.RemoteAddr)
 
 	// Сразу отдаём текущий снимок, чтобы клиент не ждал первого тика.
-	d.publishStatus()
+	d.publishStatusContext(r.Context())
 	// heartbeat для удержания соединения и обхода таймаутов прокси.
 	hb := time.NewTicker(15 * time.Second)
 	defer hb.Stop()
@@ -257,7 +271,7 @@ func (d *dashboard) metricsHandler(w http.ResponseWriter, r *http.Request) {
 		free = d.freeCapital
 	}
 	if d.br != nil {
-		if ps, err := d.br.Positions(); err == nil {
+		if ps, err := broker.ReadPositions(r.Context(), d.br); err == nil {
 			pos = float64(len(ps))
 		}
 	}
@@ -286,8 +300,8 @@ func (d *dashboard) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	metric("tradertip_free_capital_rur", "Свободный капитал (руб.).", "gauge", free, "")
 
 	// Адаптивная обратная связь (если включена).
-	if d.eng != nil && d.eng.ad != nil {
-		ads := d.eng.ad.status()
+	if ad := d.eng.adaptiveSource(); ad != nil {
+		ads := ad.status()
 		enabled := 0
 		if ads.Enabled {
 			enabled = 1

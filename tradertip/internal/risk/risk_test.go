@@ -1,6 +1,7 @@
 package risk
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -125,7 +126,7 @@ func TestDayCircuitBreaker(t *testing.T) {
 	}
 }
 
-func TestDayCircuitBreakerRecovers(t *testing.T) {
+func TestDayCircuitBreakerRemainsLatched(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.MaxDailyLoss = 0.03
 	e := New(cfg)
@@ -140,11 +141,11 @@ func TestDayCircuitBreakerRecovers(t *testing.T) {
 	}
 	// Капитал восстановился до просадки 1% (ниже порога) — робот размораживается.
 	st = e.Update(99_000, at(14, 30))
-	if st.Halted {
-		t.Fatal("при восстановлении капитала выше порога робот должен возобновить торговлю")
+	if !st.Halted {
+		t.Fatal("daily halt must survive an equity recovery")
 	}
-	if r := e.CanEnter(at(14, 35)); !r.Allow {
-		t.Fatal("после восстановления капитала вход должен быть разрешён, got:", r.Reason)
+	if r := e.CanEnter(at(14, 35)); r.Allow {
+		t.Fatal("daily halt must block new entries after recovery")
 	}
 	// Снова ушли в просадку 4% — робот опять остановлен.
 	if st := e.Update(96_000, at(15, 0)); !st.Halted {
@@ -223,7 +224,7 @@ func TestZeroEquityHaltsTrading(t *testing.T) {
 	// Восстановление положительного капитала снимает запретительный стоп и
 	// начинает дневную базу с фактического капитала.
 	st = e.Update(50_000, at(12, 10))
-	if st.Halted || st.DayStart != 50_000 {
+	if !st.Halted || st.DayStart != 50_000 {
 		t.Fatalf("после восстановления капитала ожидали торговлю с DayStart=50000, got %+v", st)
 	}
 }
@@ -237,5 +238,17 @@ func TestPositionSizeUsesEquityNotFreeCash(t *testing.T) {
 	shares, _ := positionSize(cfg, 100, 0.05, 10_000, 100_000)
 	if shares != 200 {
 		t.Fatalf("риск от equity должен дать 200 шт, получили %d", shares)
+	}
+}
+
+func TestRiskRejectsNonFiniteEquityAcrossRestart(t *testing.T) {
+	e := New(DefaultConfig())
+	e.Update(100000, at(10, 0))
+	e.Update(math.NaN(), at(11, 0))
+	r := New(DefaultConfig())
+	r.SetState(e.State())
+	r.Update(100000, at(12, 0))
+	if r.CanEnter(at(12, 1)).Allow {
+		t.Fatal("invalid equity halt forgotten on restart")
 	}
 }

@@ -153,6 +153,22 @@ def test_aggregate_waits_for_unfinished(_prep):
     assert store.read_task(parent["id"])["status"] == "open"  # не тронули
 
 
+def test_aggregate_keeps_parent_question_visible(_prep):
+    parent = store.create_task(text="Согласовать результат", allow_duplicate=True)
+    tid = parent["id"]
+    child = _child(_prep, parent, "Подготовить материалы")
+    store.update_task(tid, children=[child], status="waits_owner")
+    store.append_note(tid, '[агент] ```clarify\n{"questions":[{"text":"Публикуем?"}]}\n```')
+
+    assert plan.aggregate(tid) is False
+    assert store.read_task(tid)["status"] == "waits_owner"
+    assert store.has_pending_clarify(tid)
+
+    store.append_note(tid, "1. Публикуем? — Да")
+    assert plan.aggregate(tid) is True
+    assert store.read_task(tid)["status"] == "done"
+
+
 def test_aggregate_partial_failure_blocks_parent(_prep):
     parent = store.create_task(text="большой запрос", allow_duplicate=True)
     c1 = _child(_prep, parent, "часть 1", status="done", result="р1",
@@ -164,6 +180,42 @@ def test_aggregate_partial_failure_blocks_parent(_prep):
     p = store.read_task(parent["id"])
     assert p["status"] == "blocked"
     assert "не вышло" in p["result"]
+    assert f"[{c2}](?task={c2})" in p["result"]
+    assert c1 not in p["result"]
+    assert "р1" in p["notes"][-1]
+    assert plan.aggregate(parent["id"]) is True
+    assert len(store.read_task(parent["id"])["notes"]) == 1
+
+
+def test_aggregate_waits_for_review_and_active_coordinator(_prep):
+    parent = store.create_task(text="Согласование", allow_duplicate=True)
+    tid = parent["id"]
+    child = _child(_prep, parent, "Подготовка", status="review")
+    store.update_task(tid, children=[child])
+    assert plan.has_live_children(tid)
+    assert plan.aggregate(tid) is False
+    assert store.read_task(tid)["status"] == "open"
+
+    store.update_task(child, status="done")
+    store.update_task(tid, status="in_progress", assignee="claude")
+    assert plan.aggregate(tid) is False
+    assert store.read_task(tid)["status"] == "in_progress"
+
+
+def test_aggregate_planning_without_stages_blocks_parent(_prep):
+    """T499: подзадача-планирование отчиталась done, но этапы не создала —
+    родитель не становится done без сделанной работы."""
+    parent = store.create_task(text="большой запрос", allow_duplicate=True)
+    kid = store.create_task(text="планирование распараллеливания",
+                            tags=["subtask", "planning"],
+                            allow_duplicate=True)
+    store.update_task(kid["id"], parent=parent["id"], part_index=0,
+                      status="done", result="отчиталась без этапов")
+    store.update_task(parent["id"], children=[kid["id"]])
+    assert plan.aggregate(parent["id"]) is True
+    p = store.read_task(parent["id"])
+    assert p["status"] == "blocked"
+    assert "без создания этапов" in p["result"]
 
 
 def test_aggregate_without_children_returns_false(_prep):
@@ -191,6 +243,7 @@ def test_aggregate_uses_adviser_summary(_prep, monkeypatch):
     c2 = _child(_prep, parent, "часть 2", result="р2", part_index=2)
     store.update_task(parent["id"], children=[c1, c2])
     config.set_llm_roles("adviser", [{"provider": "ollama", "model": "q3"}])
+    monkeypatch.setattr(config, "LLM_DISABLED", set())
     seen = {}
 
     def fake(model, messages, *, provider=None, system=None, tools=None,
@@ -205,6 +258,64 @@ def test_aggregate_uses_adviser_summary(_prep, monkeypatch):
     assert "сводка советника" in store.read_task(parent["id"])["result"]
 
 
+# --- classify_task (T516, Этап 04.1): режимы выполнения ----------------------
+
+def test_classify_fast_path_simple_action():
+    r = plan.classify_task("поправь опечатку в README")
+    assert r["mode"] == "fast_path"
+
+
+def test_classify_human_guided_on_owner_decision():
+    r = plan.classify_task("согласуй со мной и только после моего "
+                           "подтверждения выкатывай релиз")
+    assert r["mode"] == "human_guided"
+
+
+def test_classify_parallel_compute_many_independent_steps():
+    text = ("1. выгрузи список всех шардов\n2. проверь диск каждого шарда\n"
+            "3. сравни с ITC\n4. составь таблицу массово\n5. отправь отчёт")
+    r = plan.classify_task(text)
+    assert r["mode"] == "parallel_compute"
+    assert r["steps"] >= 4
+
+
+def test_classify_plan_execute_tooling_or_steps():
+    r = plan.classify_task("1. собери метрики\n2. проверь в grafana")
+    assert r["mode"] == "plan_execute"
+
+
+def test_classify_multi_agent_research_roles():
+    text = ("Разобраться, почему шарды отстают.\n"
+            "1. исследовать трейсы каждого шарда\n"
+            "2. изучить архитектурные схемы и документацию")
+    r = plan.classify_task(text)
+    assert r["mode"] in ("multi_agent", "plan_execute")
+    assert "uncertainty" in r["features"] or "knowledge" in r["features"]
+
+
+def test_classify_length_is_not_complexity():
+    """Длинное поручение без признаков сложности — НЕ многоагентное."""
+    long_simple = "\n\n".join(f"Раздел {i}: " + "текст " * 40
+                              for i in range(40))
+    r = plan.classify_task(long_simple)
+    assert r["mode"] != "multi_agent"
+    assert r["mode"] != "parallel_compute"
+
+
+def test_classify_mode_is_from_fixed_set():
+    for text in ("ок", "проверь гипотезу о причинах лагов и исследуй метрики",
+                 "массово обнови диски всех шардов параллельно"):
+        assert plan.classify_task(text)["mode"] in plan.EXECUTION_MODES
+
+
+def test_execution_mode_explicit_overrides():
+    assert plan.execution_mode({"text": "ок", "execution_mode":
+                                "parallel_compute"}) == "parallel_compute"
+    assert plan.execution_mode({"text": "массово и параллельно:\n"
+                                      "1. a\n2. b\n3. c\n4. d"}) \
+        == "parallel_compute"
+
+
 # --- maybe_decompose_task ----------------------------------------------------
 
 def test_maybe_decompose_ignores_small(_prep):
@@ -213,10 +324,18 @@ def test_maybe_decompose_ignores_small(_prep):
     assert not (store.read_task(t["id"]).get("children") or [])
 
 
+def test_maybe_decompose_ignores_simple_long_text(_prep):
+    """T516: длина текста больше не триггер разбиения — простое длинное
+    поручение (без признаков multi-agent/parallel) не дробится."""
+    t = store.create_task(text=_long_text(30), allow_duplicate=True)
+    assert plan.maybe_decompose_task(t) is None
+
+
 def test_maybe_decompose_creates_children_and_guards_parent(_prep):
     config.set_llm_roles("exec", [{"provider": "p1", "model": "m1"}])
     t = store.create_task(text=_long_text(30), allow_duplicate=True)
-    ids = plan.maybe_decompose_task(t)
+    store.update_task(t["id"], execution_mode="multi_agent")
+    ids = plan.maybe_decompose_task(store.read_task(t["id"]))
     assert ids and len(ids) > 1
     p = store.read_task(t["id"])
     assert p["children"] == ids
@@ -224,3 +343,163 @@ def test_maybe_decompose_creates_children_and_guards_parent(_prep):
     # родитель сам на исполнение не берётся
     for cid in ids:
         assert plan.is_parent(cid) is False
+
+
+def test_maybe_decompose_parallel_compute_mode(_prep):
+    """Parallel Compute с независимыми шагами дробится без ручного флага."""
+    config.set_llm_roles("exec", [{"provider": "p1", "model": "m1"}])
+    text = ("\n\n".join(
+        "Раздел %d: массово проверь диск шарда %d параллельно, "
+        "выгрузка по всем хостам" % (i, i) + " текст " * 60
+        for i in range(10)))
+    t = store.create_task(text=text, allow_duplicate=True)
+    ids = plan.maybe_decompose_task(store.read_task(t["id"]))
+    assert ids and len(ids) > 1
+
+
+def test_llm_merge_skipped_without_adviser(monkeypatch):
+    # T496: доступных советников в настройках нет — LLM не вызывается,
+    # свод собирает fallback (конкатенация).
+    monkeypatch.setattr(config, "_ROLE_SET", dict(exec=True, adviser=True))
+    monkeypatch.setattr(config, "_ROLE_PROVIDERS", dict(exec=[], adviser=[]))
+
+    def boom(model, messages, **kw):
+        raise AssertionError("LLM не должен вызываться без советников")
+    monkeypatch.setattr(plan.llm, "chat_with_fallback", boom)
+    assert plan._llm_merge("часть 1\n\nчасть 2") is None
+
+# --- Уточнения владельца к родителю (T529) --------------------------------------
+
+def test_clarification_subtask_appends_child(_prep):
+    parent = store.create_task(text="родительская задача", allow_duplicate=True)
+    kid = store.create_task(text="этап", allow_duplicate=True)
+    store.update_task(kid["id"], parent=parent["id"])
+    store.update_task(parent["id"], children=[kid["id"]])
+    cid = plan.clarification_subtask(parent["id"], "переделай свод тезисно")
+    assert cid
+    p = store.read_task(parent["id"])
+    assert p["children"][-1] == cid
+    c = store.read_task(cid)
+    assert c["parent"] == parent["id"] and c["subtask"] is True
+    assert "clarification" in c["tags"]
+    assert plan.is_parent(p) is True
+
+
+def test_clarification_subtask_without_children_returns_none(_prep):
+    parent = store.create_task(text="простая задача", allow_duplicate=True)
+    assert plan.clarification_subtask(parent["id"], "уточнение") is None
+
+
+def test_unstrand_reopened_parents_creates_subtask(_prep):
+    parent = store.create_task(text="родитель с хвостовым уточнением",
+                               allow_duplicate=True)
+    kid = store.create_task(text="этап", allow_duplicate=True)
+    store.update_task(kid["id"], parent=parent["id"], status="done",
+                      result="сделано")
+    store.update_task(parent["id"], children=[kid["id"]], status="open")
+    store.append_note(parent["id"], "тезисно в 30 тезисах")
+    ids = plan.unstrand_reopened_parents()
+    assert len(ids) == 1
+    c = store.read_task(ids[0])
+    assert "тезисно в 30 тезисах" in c["text"]
+    # штамп времени уточнения срезан: текст подзадачи начинается с содержимого
+    import re as _re
+    assert not _re.match(r"\d{4}-\d{2}-\d{2}T", c["text"])
+    # идемпотентность: подзадача-уточнение уже есть — новая не создаётся
+    assert plan.unstrand_reopened_parents() == []
+
+
+def test_unstrand_ignores_parent_without_notes(_prep):
+    parent = store.create_task(text="родитель без заметок", allow_duplicate=True)
+    kid = store.create_task(text="этап", allow_duplicate=True)
+    store.update_task(kid["id"], parent=parent["id"], status="done", result="ок")
+    store.update_task(parent["id"], children=[kid["id"]], status="open")
+    assert plan.unstrand_reopened_parents() == []
+
+
+def test_aggregate_ticks_parent_plan_items(_prep):
+    parent = store.create_task(text="большая задача", allow_duplicate=True)
+    kid = store.create_task(text="этап", allow_duplicate=True)
+    store.update_task(kid["id"], parent=parent["id"], part_index=1,
+                      status="done", result="сделано",
+                      stage_name="Этап 00: Аудит")
+    store.update_task(parent["id"], children=[kid["id"]])
+    store.set_plan(parent["id"], [
+        dict(text="Этап «Этап 00: Аудит»", done=False),
+        dict(text="Этап «Этап 01: Безопасность»", done=False),
+    ])
+    assert plan.aggregate(parent["id"]) is True
+    items = store.read_task(parent["id"]).get("plan") or []
+    by_text = dict((n.get("text"), n.get("done")) for n in items)
+    assert by_text.get("Этап «Этап 00: Аудит»") is True
+    assert by_text.get("Этап «Этап 01: Безопасность»") is False
+
+
+def test_aggregate_ticks_clarification_plan_item(_prep):
+    parent = store.create_task(text="родитель", allow_duplicate=True)
+    kid = store.create_task(text="тезисно в 30 тезисах", allow_duplicate=True,
+                            tags=["subtask", "clarification"])
+    store.update_task(kid["id"], parent=parent["id"], status="done",
+                      result="тезисы готовы")
+    store.update_task(parent["id"], children=[kid["id"]])
+    store.set_plan(parent["id"], [
+        dict(text="Уточнение владельца: тезисно в 30 тезисах", done=False),
+    ])
+    assert plan.aggregate(parent["id"]) is True
+    items = store.read_task(parent["id"]).get("plan") or []
+    assert items and items[0].get("done") is True
+
+
+# --- superseed_children (T622: каскадное закрытие при закрытии родителя) ---
+
+def _mk_parent_with_subtasks(statuses):
+    pid = store.create_task(text="родитель: большая задача с частями",
+                            allow_duplicate=True)["id"]
+    ids = plan.create_subtasks(store.read_task(pid),
+                               ["часть %d" % i for i in range(len(statuses))])
+    for cid, st in zip(ids, statuses):
+        if st != "open":
+            store.update_task(cid, status=st)
+    return pid, ids
+
+
+def test_superseed_cascades_open_children(_prep):
+    pid, ids = _mk_parent_with_subtasks(["open", "done", "open"])
+    closed = plan.superseed_children(pid, actor="claude",
+                                     reason="родитель закрыт (blocked)")
+    assert sorted(closed) == sorted([ids[0], ids[2]])
+    assert store.read_task(ids[0])["status"] == "dropped"
+    assert "родитель закрыт" in store.read_task(ids[0])["result"]
+    # завершённая подзадача не трогается — результат остаётся в истории
+    assert store.read_task(ids[1])["status"] == "done"
+
+
+def test_superseed_skips_in_progress(_prep):
+    """in_progress с живой арендой агент дорешает сам — каскад его не трогает."""
+    pid, ids = _mk_parent_with_subtasks(["in_progress", "open"])
+    closed = plan.superseed_children(pid)
+    assert closed == [ids[1]]
+    assert store.read_task(ids[0])["status"] == "in_progress"
+
+
+def test_superseed_closes_grandchildren(_prep):
+    pid, ids = _mk_parent_with_subtasks(["open"])
+    gids = plan.create_subtasks(store.read_task(ids[0]), ["внук 1", "внук 2"])
+    closed = plan.superseed_children(pid)
+    assert sorted(closed) == sorted([ids[0]] + gids)
+    for gid in gids:
+        assert store.read_task(gid)["status"] == "dropped"
+
+
+def test_superseed_without_children_noop(_prep):
+    t = store.create_task(text="обычная задача без детей", allow_duplicate=True)
+    assert plan.superseed_children(t["id"]) == []
+
+
+def test_superseed_history_and_parent_log(_prep):
+    pid, ids = _mk_parent_with_subtasks(["open"])
+    plan.superseed_children(pid, actor="claude", reason="родитель закрыт (done)")
+    k = store.read_task(ids[0])
+    assert any(h.get("to") == "dropped" for h in (k.get("history") or []))
+    log = store.read_log(pid)
+    assert "каскадом" in log

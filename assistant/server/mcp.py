@@ -6,7 +6,7 @@
 
 Транспорты:
 - stdio: процесс из конфига {command, args, env}; JSON-RPC построчно (MCP stdio);
-  процесс стартуется на каждый вызов (простота > скорость).
+  одна сессия на сервер, вызовы сериализуются до завершения ответа.
 - http: {url, headers} — одиночный JSON-RPC POST (streamable http / mcp-proxy).
 
 Конфиг (формат claude code): {"mcpServers": {name: {...}}} — путь
@@ -14,11 +14,15 @@ ASSISTANT_MCP_CONFIG, иначе assistant/.mcp.json, иначе <репо>/.mcp
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import signal
 import subprocess
 import threading
+import time
 import uuid
+from collections import deque
 from queue import Empty, Queue
 
 import httpx
@@ -31,6 +35,37 @@ _CLIENT_INFO = {"name": "assistant-bridge", "version": "1.0"}
 
 class MCPError(Exception):
     pass
+
+
+class MCPTimeoutError(MCPError):
+    pass
+
+
+class MCPTransportError(MCPError):
+    pass
+
+
+_sessions: dict[str, _StdioSession] = {}
+_sessions_lock = threading.Lock()
+_metrics_lock = threading.Lock()
+_init_timeouts: deque[float] = deque()
+
+
+def stats() -> dict:
+    """Скользящее окно таймаутов handshake в текущем процессе сервера."""
+    cutoff = time.monotonic() - 3600
+    with _metrics_lock:
+        while _init_timeouts and _init_timeouts[0] <= cutoff:
+            _init_timeouts.popleft()
+        return {"init_timeouts_last_hour": len(_init_timeouts)}
+
+
+def _record_init_timeout() -> None:
+    with _metrics_lock:
+        now = time.monotonic()
+        while _init_timeouts and _init_timeouts[0] <= now - 3600:
+            _init_timeouts.popleft()
+        _init_timeouts.append(now)
 
 
 def load_servers(only_enabled: bool = True) -> dict[str, dict]:
@@ -76,21 +111,22 @@ def _rpc(proc, req_id, method, params, timeout_s, out_q):
         proc.stdin.write(line + "\n")
         proc.stdin.flush()
     except (BrokenPipeError, OSError) as e:
-        raise MCPError(f"MCP-процесс умер при записи: {e}")
+        raise MCPTransportError(f"MCP-процесс умер при записи: {e}")
     return _wait_response(req_id, out_q, timeout_s, method)
 
 
 def _wait_response(req_id, out_q, timeout_s, method):
-    import time
     deadline = time.monotonic() + timeout_s
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise MCPError(f"MCP: таймаут ответа на {method}")
+            raise MCPTimeoutError(f"MCP: таймаут ответа на {method}")
         try:
             msg = out_q.get(timeout=max(0.0, remaining))
         except Empty:
-            raise MCPError(f"MCP: таймаут ответа на {method}")
+            raise MCPTimeoutError(f"MCP: таймаут ответа на {method}")
+        if msg is None:
+            raise MCPTransportError(f"MCP-процесс закрыл stdout во время {method}")
         if msg.get("id") == req_id:
             if "error" in msg:
                 err = msg["error"]
@@ -100,15 +136,39 @@ def _wait_response(req_id, out_q, timeout_s, method):
 
 
 def _pump(stdout, out_q, err_buf):
-    for line in stdout:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            out_q.put(json.loads(line))
-        except json.JSONDecodeError:
-            if len(err_buf) < 4000:
-                err_buf.append(line[:200])
+    try:
+        for line in stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+                if isinstance(msg, dict) and "id" in msg and (
+                        "result" in msg or "error" in msg):
+                    out_q.put(msg)
+            except json.JSONDecodeError:
+                if len(err_buf) < 4000:
+                    err_buf.append(line[:200])
+    finally:
+        out_q.put(None)
+
+
+def _close_process(proc) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # Песочница может запретить killpg уже завершённой группы.
+        if proc.poll() is None:
+            proc.kill()
+    proc.wait()
+    for stream in (proc.stdin, proc.stdout):
+        if stream:
+            stream.close()
 
 
 def _session(cfg: dict, err_buf: list):
@@ -119,23 +179,100 @@ def _session(cfg: dict, err_buf: list):
             [cfg["command"], *cfg.get("args", [])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-            errors="replace", env=env, cwd=str(config.ROOT))
+            errors="replace", env=env, cwd=str(config.ROOT),
+            start_new_session=True)
     except OSError as e:
         raise MCPError(f"не удалось запустить MCP-сервер "
                        f"{cfg['command']!r}: {e}")
     out_q: Queue = Queue()
     threading.Thread(target=_pump, args=(proc.stdout, out_q, err_buf),
                      daemon=True).start()
-    _rpc(proc, 1, "initialize",
-         {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-          "clientInfo": _CLIENT_INFO}, config.BRIDGE_MCP_INIT_TIMEOUT_S, out_q)
     try:
+        _rpc(proc, 1, "initialize",
+             {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+              "clientInfo": _CLIENT_INFO},
+             config.BRIDGE_MCP_INIT_TIMEOUT_S, out_q)
         proc.stdin.write(json.dumps(
             {"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.flush()
-    except (BrokenPipeError, OSError):
-        pass
+    except Exception as e:
+        if isinstance(e, MCPTimeoutError):
+            _record_init_timeout()
+        _close_process(proc)
+        if isinstance(e, OSError):
+            raise MCPTransportError(f"MCP-процесс умер при handshake: {e}") from e
+        raise
     return proc, out_q
+
+
+class _StdioSession:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cfg = None
+        self.proc = None
+        self.out_q = None
+        self.failures = 0
+        self.retry_at = 0.0
+
+    def _close(self):
+        if self.proc is not None:
+            _close_process(self.proc)
+            self.proc = None
+            self.out_q = None
+
+    def close(self):
+        with self.lock:
+            self._close()
+
+    def rpc(self, cfg, method, params, timeout_s):
+        with self.lock:
+            if self.cfg != cfg:
+                self._close()
+                self.cfg = cfg
+                self.failures = 0
+                self.retry_at = 0.0
+            if self.proc is not None and self.proc.poll() is not None:
+                self._close()
+            if self.proc is None:
+                remaining = self.retry_at - time.monotonic()
+                if remaining > 0:
+                    raise MCPError(f"MCP: повтор initialize через {remaining:.1f} с (backoff)")
+                try:
+                    self.proc, self.out_q = _session(cfg, [])
+                except MCPError:
+                    self.failures += 1
+                    delay = min(config.BRIDGE_MCP_RETRY_BACKOFF_S *
+                                2 ** min(self.failures - 1, 10),
+                                config.BRIDGE_MCP_RETRY_MAX_BACKOFF_S)
+                    self.retry_at = time.monotonic() + delay
+                    raise
+                self.failures = 0
+                self.retry_at = 0.0
+            try:
+                return _rpc(self.proc, str(uuid.uuid4()), method, params,
+                            timeout_s, self.out_q)
+            except (MCPTransportError, MCPTimeoutError):
+                # Результат tools/call неизвестен: повторять вызов нельзя.
+                self._close()
+                raise
+
+
+def _stdio_rpc(server, cfg, method, params, timeout_s):
+    with _sessions_lock:
+        session = _sessions.setdefault(server, _StdioSession())
+    return session.rpc(cfg, method, params, timeout_s)
+
+
+def close_sessions() -> None:
+    """Освободить процессы и их потомков при остановке приложения."""
+    with _sessions_lock:
+        sessions = list(_sessions.values())
+        _sessions.clear()
+    for session in sessions:
+        session.close()
+
+
+atexit.register(close_sessions)
 
 
 def _content_text(result: dict) -> str:
@@ -154,15 +291,8 @@ def list_tools(server: str, timeout_s: int | None = None) -> list[dict]:
     if cfg["transport"] == "http":
         data = _http_rpc(cfg["url"], cfg.get("headers"), "tools/list", {}, timeout_s)
         return data.get("tools") or []
-    err_buf: list[str] = []
-    proc = None
-    try:
-        proc, out_q = _session(cfg, err_buf)
-        result = _rpc(proc, 2, "tools/list", {}, timeout_s, out_q)
-        return result.get("tools") or []
-    finally:
-        if proc:
-            proc.kill()
+    result = _stdio_rpc(server, cfg, "tools/list", {}, timeout_s)
+    return result.get("tools") or []
 
 
 def call(server: str, tool: str, arguments: dict | None = None,
@@ -178,20 +308,10 @@ def call(server: str, tool: str, arguments: dict | None = None,
                            {"name": tool, "arguments": arguments or {}}, timeout_s)
         return {"ok": not result.get("isError"), "text": _content_text(result),
                 "raw": result}
-    err_buf: list[str] = []
-    proc = None
-    try:
-        proc, out_q = _session(cfg, err_buf)
-        result = _rpc(proc, 2, "tools/call",
-                      {"name": tool, "arguments": arguments or {}},
-                      timeout_s, out_q)
-        text = _content_text(result)
-        if not text and err_buf:
-            text = ""
-        return {"ok": not result.get("isError"), "text": text, "raw": result}
-    finally:
-        if proc:
-            proc.kill()
+    result = _stdio_rpc(server, cfg, "tools/call",
+                        {"name": tool, "arguments": arguments or {}},
+                        timeout_s)
+    return {"ok": not result.get("isError"), "text": _content_text(result), "raw": result}
 
 
 def _http_rpc(url: str, headers: dict, method: str, params: dict,

@@ -6,20 +6,46 @@
 package proactive
 
 import (
-	"math/rand"
+	"math"
 	"sort"
 )
 
-// MCRes — сводка Монте-Карло по одному кандидату на сделку.
-type MCRes struct {
-	NSim  int     // прогонов
-	PStop float64 // P(стоп сработал раньше тейка)
-	Med   float64 // медиана исхода (доля от входа: +тейк/−стоп с учетом знака)
-	P5    float64 // 5-й процентиль исхода
-	P95   float64 // 95-й процентиль исхода
-	ExpDD float64 // ожидаемая максимальная просадка внутри сделки (доля)
+const MCSimulationPolicy = "iid-close-barrier-proxy-splitmix64-v1"
+
+// SplitMix64 fixes the numerical stream independently of the Go runtime's
+// random implementation. Rejection sampling avoids modulo bias for Intn.
+type mcRandom struct{ state uint64 }
+
+func (r *mcRandom) index(n int) int {
+	bound := uint64(n)
+	threshold := (-bound) % bound
+	for {
+		r.state += 0x9e3779b97f4a7c15
+		z := r.state
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		z ^= z >> 31
+		if z >= threshold {
+			return int(z % bound)
+		}
+	}
 }
 
+// MCRes — сводка Монте-Карло по одному кандидату на сделку.
+type MCRes struct {
+	Available bool
+	Issue     string
+	NSim      int     // прогонов
+	PStop     float64 // P(стоп сработал раньше тейка)
+	Med       float64 // медиана исхода (доля от входа: +тейк/−стоп с учетом знака)
+	P5        float64 // 5-й процентиль исхода
+	P95       float64 // 95-й процентиль исхода
+	ExpDD     float64 // ожидаемая максимальная просадка внутри сделки (доля)
+}
+
+// RunMC is an IID close-path/barrier proxy. It does not model execution,
+// intrabar order, fees, spread, liquidity, calibration or market uncertainty.
+// Available means a numeric simulation completed, never trading authority.
 // RunMC — бутстрап-симуляция nSim траекторий цены на горизонте позиции.
 //   - incr — эмпирические приращения цены p_i/p_{i-1} бумаги (5-м бары);
 //   - stopFrac/takeFrac — расстояния стопа и тейка от входа (доли цены);
@@ -30,13 +56,23 @@ type MCRes struct {
 // Исход: стоп (−stopFrac для лонга), тейк (+takeFrac) или терминальная цена на
 // maxBars (если ни барьер не коснулся). Горизонт по умолчанию — 78 баров (6.5 ч).
 func RunMC(incr []float64, nSim, maxBars int, stopFrac, takeFrac float64, long bool, seed uint64) MCRes {
-	res := MCRes{NSim: nSim}
-	if nSim <= 0 || maxBars <= 0 || stopFrac <= 0 || takeFrac <= 0 || len(incr) < 50 {
-		res.PStop = 0.5 // данных мало — нейтральная оценка, гейт молчит
-		res.Med, res.P5, res.P95 = 0, -stopFrac, takeFrac
-		return res
+	unavailable := func(issue string) MCRes { return MCRes{PStop: .5, Issue: issue} }
+	if nSim <= 0 || maxBars <= 0 || !runtimeFinite(stopFrac) || !runtimeFinite(takeFrac) || stopFrac <= 0 || stopFrac >= 1 || takeFrac <= 0 || takeFrac >= 1 {
+		return unavailable("mc_parameters_invalid")
 	}
-	rng := rand.New(rand.NewSource(int64(seed)))
+	if nSim > 20000 || maxBars > 1024 || int64(nSim)*int64(maxBars) > 8000000 || len(incr) > 1000000 {
+		return unavailable("mc_compute_budget_exceeded")
+	}
+	if len(incr) < MCMinimumIncrements {
+		return unavailable("mc_sample_insufficient")
+	}
+	for _, v := range incr {
+		if !runtimeFinite(v) || v <= 0 {
+			return unavailable("mc_increment_invalid")
+		}
+	}
+	res := MCRes{NSim: nSim, Available: true}
+	rng := mcRandom{state: seed}
 	n := len(incr)
 	stops := 0
 	rets := make([]float64, nSim)
@@ -47,7 +83,7 @@ func RunMC(incr []float64, nSim, maxBars int, stopFrac, takeFrac float64, long b
 		out := 0.0
 		hit := false
 		for b := 0; b < maxBars; b++ {
-			x *= incr[rng.Intn(n)]
+			x *= incr[rng.index(n)]
 			var adv float64 // движение против позиции
 			if long {
 				adv = 1 - x
@@ -98,8 +134,13 @@ func RunMC(incr []float64, nSim, maxBars int, stopFrac, takeFrac float64, long b
 	res.P95 = sortF[len(sortF)-1-len(sortF)/20]
 	sum := 0.0
 	for _, d := range dds {
-		sum += d
+		sum += d / float64(nSim)
 	}
-	res.ExpDD = sum / float64(nSim)
+	res.ExpDD = sum
+	for _, v := range []float64{res.PStop, res.Med, res.P5, res.P95, res.ExpDD} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return unavailable("mc_numeric_overflow")
+		}
+	}
 	return res
 }

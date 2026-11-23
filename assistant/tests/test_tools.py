@@ -112,6 +112,7 @@ def test_ask_fails_when_all_advisers_down(tmp_path, monkeypatch):
 
     monkeypatch.setattr(config, "_ROLE_PROVIDERS",
                         {"exec": [], "adviser": [{"provider": "broken", "model": "x"}]})
+    monkeypatch.setattr(config, "_ROLE_SET", {"exec": False, "adviser": True})
     monkeypatch.setattr(config, "_role_idx", {})
 
     def boom(model, messages, *, provider=None, system=None, tools=None,

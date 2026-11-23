@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — Проактивная торговля</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=40">
+<link rel="stylesheet" href="/assets/custom.css?v=44">
 </head>
 <body class="bg-body-tertiary sidebar-on">
 
@@ -27,7 +27,7 @@
       </div>
       <!-- Панель ссылок на соседние разделы (тот же набор, что на других страницах;
            текущая страница подсвечена btn-light). -->
-      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
+      <div class="header-page-links col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
         <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
         <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
         <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
@@ -44,9 +44,9 @@
 <script>document.querySelectorAll(".sidebar-sections").forEach(function (el) { el.remove(); });</script>
 
   <div class="row g-3 mb-1">
-    <div class="col-12 d-flex justify-content-between align-items-center">
+    <div class="col-12 d-flex justify-content-between align-items-center gap-2">
       <h1 class="h4 mb-0"><i class="bi bi-signpost-2 me-2"></i>Проактивная торговля</h1>
-      <button class="btn btn-sm btn-outline-secondary" id="btnRefresh" title="Обновить состояние">
+      <button class="btn btn-sm btn-outline-secondary text-nowrap flex-shrink-0" id="btnRefresh" title="Обновить состояние">
         <i class="bi bi-arrow-repeat"></i> Обновить
       </button>
     </div>
@@ -56,16 +56,15 @@
   <div class="row g-3 mb-4">
     <div class="col-12 col-xl-4">
       <div class="card h-100" id="cardLive">
-        <div class="card-header"><i class="bi bi-toggles me-1"></i>Статус в живой торговле</div>
+        <div class="card-header"><i class="bi bi-toggles me-1"></i>Проактивный модуль в движке</div>
         <div class="card-body">
           <div class="mb-2"><span class="badge text-bg-danger" id="liveBadge">—</span></div>
           <div class="small" id="liveNote">—</div>
           <div class="mt-2" id="liveStats"></div>
           <hr class="my-2">
           <div class="small theme-muted">
-            Архитектурное ограничение (B0): контур не генерирует сделок — сигнал на вход даёт
-            только стратегия; контур может запретить вход, подстроить размер и вести позицию
-            по плану выхода ветки.
+            Стратегия предлагает вход. Проактивный модуль проверяет бюджет и условия сделки,
+            может уменьшить заявку или запретить вход, затем сопровождает открытую позицию.
           </div>
         </div>
       </div>
@@ -89,8 +88,8 @@
             <li><b>B2 — ветки уровней:</b> пробойные (урезанный размер), разворотные «откат к уровню»
                 (полный размер) и обязательная ветка «ничего не делать»; план выхода ветки
                 (стоп/тейк/трейл ×ATR) прописывается ДО входа.</li>
-            <li><b>Мягкий режим:</b> сигнал вне веток не отклоняется, а торгуется урезанным
-                размером ×0.75; жёсткими остаются только окна и бюджет дня.</li>
+            <li><b>Мягкий режим:</b> разрешённый конфигурацией сигнал вне уровней может получить
+                меньший размер. Окна, лимиты, ошибки и неподтверждённое состояние запрещают вход.</li>
             <li><b>B5 — Монте-Карло при входе:</b> оценка P(стоп раньше тейка) bootstrap-ом
                 приращений (вклад ≈ ноль — выключено).</li>
           </ul>
@@ -98,6 +97,26 @@
       </div>
     </div>
   </div>
+
+  <section class="card mb-4" aria-labelledby="sessionPlanTitle">
+    <h2 class="card-header fs-6" id="sessionPlanTitle">Проверка плана в последнем цикле</h2>
+    <p class="small theme-muted px-3 pt-3 mb-2" id="sessionPlanStatus" role="status">Загружаем отчёт цикла…</p>
+    <div class="table-responsive" id="sessionPlanTable" hidden>
+      <table class="table table-sm align-middle mb-0">
+        <thead>
+          <tr>
+            <th scope="col">Акция</th>
+            <th scope="col">Направление</th>
+            <th scope="col">Решение плана</th>
+            <th scope="col">Ветка</th>
+            <th scope="col">Размер по плану</th>
+            <th scope="col">Причина</th>
+          </tr>
+        </thead>
+        <tbody id="sessionPlanRows"></tbody>
+      </table>
+    </div>
+  </section>
 
   <!-- ═══ A/B-окна ═══ -->
   <div class="card mb-4" id="sec-ab">
@@ -163,8 +182,8 @@
 
   <!-- ═══ Поведение бумаг: 10 лет дневных данных ═══ -->
   <div class="card mb-4" id="sec-behavior">
-    <div class="card-header"><i class="bi bi-activity me-1"></i>Поведение бумаг — исследование 10 лет дневных данных
-      <span class="small theme-muted fw-normal ms-2">(гэпы, серии дневных закрытий, просадки, день недели — по каждой из 112 бумаг; правила применяются движком как ужесточение входов и вето направлений, причина «поведение: …»)</span></div>
+    <div class="card-header"><i class="bi bi-activity me-1"></i>Поведение бумаг — исследование дневных данных
+      <span class="small theme-muted fw-normal ms-2">(гэпы, серии закрытий и просадки по рабочему списку; проверяемые гипотезы на фактически доступном периоде)</span></div>
     <div class="card-body">
       <div class="d-flex align-items-center gap-2 mb-2">
         <button class="btn btn-sm btn-primary" id="behRun">Исследовать поведение</button>
@@ -180,7 +199,7 @@
         <summary class="small theme-muted">Бумаги с самыми выраженными правилами</summary>
         <div class="small mt-2" id="behTop"></div>
       </details>
-      <div class="small theme-muted mt-2">Гейты правил: N ≥ 100/150/60 событий, знак эффекта одинаков во всех трёх третях истории; бумаги без устойчивого поведения остаются на общих порогах. Файл правил — data/behavior/stock-behavior.json, применяется при следующем старте движка (полный отчёт — BEHAVIOR.md).</div>
+      <div class="small theme-muted mt-2">Результат сохраняется как исследовательский кандидат с версией данных. Активные правила не меняются. Число наблюдений и стабильность по третям — предварительные фильтры; прибыль после расходов и независимая проверка ещё требуются.</div>
     </div>
   </div>
 
@@ -216,15 +235,15 @@
   <!-- ═══ Реестр веток ═══ -->
   <div class="card mb-4" id="sec-reg">
     <div class="card-header"><i class="bi bi-journal-text me-1"></i>Реестр веток
-      <span class="small theme-muted fw-normal ms-2">(data/proactive/branches.jsonl — сделки, проведённые через ветки контура)</span></div>
+      <span class="small theme-muted fw-normal ms-2">(сохранённые исходы выбранного счёта; без автоматического допуска к обучению)</span></div>
     <div class="card-body">
-      <div class="small mb-2" id="regTotals">—</div>
+      <div class="small mb-2" id="regTotals" role="status" aria-live="polite" data-state="loading">—</div>
       <div class="table-responsive mb-3">
         <table class="table table-sm table-hover align-middle mb-0">
           <thead class="small theme-muted">
-            <tr><th>Тикер</th><th>Ветка</th><th class="text-end">Сделок</th><th class="text-end">P/L, ₽</th><th>Посл. сделка</th></tr>
+            <tr><th>Тикер</th><th>Ветка</th><th>Направление</th><th class="text-end">Записей</th><th class="text-end">Сумма строк, ₽</th><th>Последняя дата</th></tr>
           </thead>
-          <tbody id="regBody"><tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr></tbody>
+          <tbody id="regBody"><tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr></tbody>
         </table>
       </div>
       <div class="small fw-semibold mb-1">Последние события</div>
@@ -289,25 +308,86 @@ function cfgRow(k, v, cls) {
   return `<tr><td class="theme-muted">${esc(k)}</td><td class="${cls || ""} text-end">${esc(v)}</td></tr>`;
 }
 
-function renderState(st) {
-  // ── Статус в live ──
-  const live = st.live || {};
+function renderController(live) {
+  if (typeof live?.connected !== "boolean") {
+    $id("liveBadge").textContent = "Нет данных";
+    $id("liveBadge").className = "badge text-bg-secondary";
+    $id("liveNote").textContent = "Ожидаем подтверждение состояния модуля от движка.";
+    $id("hdrStatus").textContent = "статус недоступен";
+    $id("liveStats").replaceChildren();
+    return;
+  }
   $id("liveBadge").textContent = live.connected ? "ВКЛЮЧЁН" : "ВЫКЛЮЧЕН";
   $id("liveBadge").className = live.connected ? "badge text-bg-success" : "badge text-bg-danger";
   $id("liveNote").textContent = live.note || "—";
-  $id("hdrStatus").textContent = live.connected ? "включён" : "выключен (live)";
+  $id("hdrStatus").textContent = live.connected ? "включён" : "выключен";
   // Live-счётчики контролёра (с момента старта движка).
-  if (live.connected && (live.approved || live.rejected)) {
+  if (live.connected) {
+    const budget = live.budget;
+    const measured = typeof budget?.date === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(budget.date) && Number.isFinite(budget.pnl) &&
+      Number.isSafeInteger(budget.entries) && budget.entries >= 0;
     const reasons = Object.entries(live.reasons || {}).sort((a, b) => b[1] - a[1]).slice(0, 5)
       .map(([k, v]) => `${esc(k)}: ${v}`).join(" · ");
     $id("liveStats").innerHTML = `<div class="small">Разрешено: <b>${live.approved ?? 0}</b>` +
       ` (вне веток: ${live.soft ?? 0}) · отклонено: <b>${live.rejected ?? 0}</b>` +
       ` · MC-оценок: ${live.mcRun ?? 0}</div>` +
-      (reasons ? `<div class="small theme-muted">Причины отказов: ${reasons}</div>` : "");
+      (reasons ? `<div class="small theme-muted">Причины отказов: ${reasons}</div>` : "") +
+      (measured && budget.unknown === false ? `<div class="small mt-2">Бюджет риска за ${esc(budget.date)}: ` +
+        `<b>${budget.pnl.toLocaleString('ru-RU', {maximumFractionDigits:2})} ₽</b>` +
+        ` · принятых входов: ${budget.entries} · учёт восстановим</div>` +
+        `<div class="small ${live.budgetReason ? 'text-danger' : 'theme-muted'}">` +
+        `${esc(live.budgetReason || 'Дневной бюджет допускает вход; остальные проверки обязательны.')}</div>` :
+        `<div class="small mt-2">Бюджет риска за сессию не подтверждён.</div>` +
+        (measured && budget.unknown === true && (budget.pnl !== 0 || budget.entries > 0)
+          ? `<div class="small">По доступным записям: ${budget.pnl.toLocaleString('ru-RU', {maximumFractionDigits:2})} ₽ · входов: ${budget.entries}. Итог дня неизвестен.</div>` : "") +
+        (live.budgetReason ? `<div class="small text-danger">${esc(live.budgetReason)}</div>` : ""));
   } else {
     $id("liveStats").textContent = "";
   }
+}
 
+function renderSessionPlan(cycle, error = false) {
+  const status = $id("sessionPlanStatus"), table = $id("sessionPlanTable"), body = $id("sessionPlanRows");
+  const revision = JSON.stringify([cycle?.completedAt, cycle?.restored, error]);
+  if (status.dataset.revision === revision) return;
+  status.dataset.revision = revision;
+  table.hidden = true;
+  body.replaceChildren();
+  const at = new Date(cycle?.completedAt);
+  if (!Number.isFinite(at.getTime())) {
+    status.textContent = error ? "Отчёт цикла недоступен." : "Завершённых циклов пока нет.";
+    return;
+  }
+  const time = at.toLocaleString("ru-RU", {timeZone: "Europe/Moscow"}) + " МСК";
+  const stamp = cycle.restored ? time + " · до перезапуска" : time;
+  const checks = cycle.planChecks;
+  if (!Array.isArray(checks)) {
+    status.textContent = stamp + " · проверки плана не записывались.";
+    return;
+  }
+  if (checks.length === 0) {
+    status.textContent = stamp + " · ни один сигнал не дошёл до проверки плана.";
+    return;
+  }
+  status.textContent = stamp + " · после плана движок отдельно проверяет риск и заявку.";
+  for (const check of checks) {
+    const row = body.insertRow();
+    const reduced = check.multiplier > 0 && check.multiplier < 1;
+    const result = check.allowed ? (reduced ? "Разрешён меньший размер" : "Разрешён") : "Отклонён";
+    const size = check.allowed && Number.isFinite(check.multiplier) && check.multiplier > 0
+      ? check.multiplier.toLocaleString("ru-RU", {style: "percent", maximumFractionDigits: 2}) : "—";
+    const values = [check.ticker, dirName(check.direction), result,
+      check.branch ? kindName(check.branchKind) : check.allowed ? "Без ветки" : "—", size, check.reason || "—"];
+    for (const value of values) row.insertCell().textContent = value;
+    if (check.branch) row.cells[3].title = check.branch;
+  }
+  table.hidden = false;
+}
+
+function renderState(st) {
+  renderController(st.live);
+  renderSessionPlan(st.lastCycle);
   // ── Вердикт A/B ──
   const vb = $id("verdictBody"), vm = $id("verdictMeta");
   if (!st.ab) {
@@ -370,11 +450,56 @@ function renderState(st) {
     ab.innerHTML = rows;
   }
 
-  // ── Конфигурация ──
-  const c = st.cfg || {};
-  $id("cfgSource").textContent = st.cfgFile
-    ? "(data/tune/proactive.json поверх встроенных дефолтов)"
-    : "(встроенные дефолты — файла data/tune/proactive.json нет)";
+  renderConfig(st);
+
+  // ── Сохранённые исходы: отдельны от бюджета и текущих счётчиков ──
+  const reg=st.registry, proof=st.registryEvidence;
+  const noAuthority=proof&&['uniqueTradeIDsAvailable','brokerReconciled','trainingEligible','executionAuthorized','validatedOOS','liveApproved'].every(k=>proof[k]===false);
+  const valid=reg&&proof&&proof.schema==='proactive-registry-observation-v1'&&proof.readOnly===true&&proof.available===true&&proof.status==='RECORDED_UNVERIFIED'&&noAuthority&&
+    ['runtime_controller','selected_account'].includes(st.registrySource)&&/^[a-f0-9]{64}$/.test(proof.sourceSHA256)&&
+    Number.isSafeInteger(proof.rows)&&proof.rows>=0&&proof.rows===reg.lines&&reg.trades===reg.lines&&Number.isFinite(proof.pnl)&&proof.pnl===reg.pnl&&
+    Array.isArray(reg.branches)&&Array.isArray(reg.recent)&&reg.recent.length<=30&&
+    reg.branches.every(b=>Number.isSafeInteger(b.trades)&&b.trades>=0&&[-1,0,1].includes(b.dir)&&Number.isFinite(b.pnl));
+  if(!valid){
+    $id("regTotals").dataset.state="unavailable";
+    const missing=proof&&proof.status==='MISSING', unavailable=proof&&proof.status==='ACCOUNT_UNAVAILABLE';
+    const writeFailure=proof&&(proof.reason==='APPEND_PENDING_OR_UNSAFE'||(proof.writer&&proof.writer.scope==='current_controller'&&proof.writer.status==='REVIEW_REQUIRED'));
+    $id('regTotals').textContent=writeFailure?'Запись истории не завершена или произошёл сбой сохранения. Полнота журнала неизвестна; показатели очищены. Денежный учёт и исполнение проверяются отдельно.':unavailable?'Источник истории выбранного счёта не подтверждён.':missing?'Файл истории выбранного счёта отсутствует. Это не доказывает отсутствие сделок.':'История недоступна или требует проверки. Прежние показатели очищены.';
+    $id('regBody').innerHTML='<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+    $id('regRecentBody').innerHTML='<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+  }else{
+    $id('regTotals').dataset.state='ready';
+    $id('regTotals').textContent=`Сохранённых исходов: ${reg.lines} · сумма по строкам: ${money(reg.pnl,2)} ₽. Совпадающих по значениям строк: ${proof.identicalValueRows}. Идентификаторы сделок и сверка с брокером отсутствуют; строки не считаются независимыми сделками. Источник SHA-256: ${proof.sourceSHA256}.`;
+    $id('regTotals').style.overflowWrap='anywhere';
+    $id('regBody').innerHTML=reg.branches.map(b=>`<tr><td class="fw-semibold">${esc(b.ticker)}</td><td>${esc(kindName(b.kind))}</td><td>${esc(dirName(b.dir))}</td><td class="text-end">${num(b.trades)}</td><td class="text-end">${pnl(b.pnl,2)}</td><td class="theme-muted">${esc(b.lastDate||'—')}</td></tr>`).join('')||'<tr><td colspan="6" class="text-center theme-muted py-3">Пустой сохранённый журнал</td></tr>';
+    $id('regRecentBody').innerHTML=reg.recent.map(e=>`<tr><td class="theme-muted">${esc(e.date)}</td><td class="fw-semibold">${esc(e.ticker)}</td><td class="small theme-muted">${esc(e.branch||'—')}</td><td>${esc(kindName(e.kind))}</td><td>${esc(dirName(e.dir))}</td><td class="text-end">${pnl(e.pnl,2)}</td></tr>`).join('')||'<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+  }
+
+}
+
+function clearSettings(note,state="loading"){
+  const source=$id('cfgSource');source.textContent=note;source.dataset.state=state;
+  for(const id of ['cfgBranch','cfgSoft','cfgExit','cfgRisk','cfgMC','cfgForbidden']){
+    const el=$id(id);if(el)el.innerHTML=id==='cfgForbidden'?'<span class="theme-muted">—</span>':'<tr><td class="theme-muted">—</td></tr>';
+  }
+}
+function renderConfig(st){
+  const proof=st.cfgEvidence,source=st.cfgSource;
+  const noAuthority=proof&&proof.schema==='proactive-settings-observation-v1'&&proof.readOnly===true&&
+    ['trainingEligible','executionAuthorized','validatedOOS','liveApproved'].every(k=>proof[k]===false);
+  const fromRuntime=source==='runtime_controller'&&/^[a-f0-9]{64}$/.test(st.cfgRuntimeSHA256);
+  const fromFile=source==='file'&&proof&&proof.status==='LOADED'&&proof.filePresent===true&&/^[a-f0-9]{64}$/.test(proof.sourceSHA256);
+  const fromDefaults=source==='defaults'&&proof&&proof.status==='BUILTIN_DEFAULTS'&&proof.filePresent===false;
+  if(st.cfgAvailable!==true||!noAuthority||!(fromRuntime||fromFile||fromDefaults)){
+    clearSettings('Конфигурация недоступна или требует проверки. Повреждение файла не считается его отсутствием.','unavailable');return;
+  }
+  const c=st.cfg||{};
+  $id('cfgSource').dataset.state='ready';
+  $id('cfgSource').style.overflowWrap='anywhere';
+  $id('cfgSource').textContent=fromRuntime
+    ? '(действующая конфигурация контролёра; изменения файла сами по себе не применяются) SHA-256: '+st.cfgRuntimeSHA256+(proof.status==='REVIEW_REQUIRED'?' Файл настроек требует проверки; действующий контролёр не изменён.':'')
+    :fromFile?'(проверенный файл поверх встроенных дефолтов; это не торговый допуск) SHA-256: '+proof.sourceSHA256+(proof.legacyUnversionedRules?' Правила legacy без исходной версии.':'')
+    :'Встроенные дефолты: файл отсутствует. Это не подтверждение торгового преимущества.';
   $id("cfgBranch").innerHTML =
     cfgRow("Кап веток на бумагу", num(c.branch_cap, 0)) +
     cfgRow("Удержание пробоя", num(c.hold_bars, 0) + " бар(5м)") +
@@ -384,7 +509,7 @@ function renderState(st) {
     cfgRow("Мин. ход отката", num(c.pull_min_atr, 1) + " ATR") +
     cfgRow("Кластеры объёма: бинов", num(c.node_bins, 0)) +
     cfgRow("Кластеры объёма: порог", "×" + num(c.node_mult, 1)) +
-    cfgRow("Деактивация спящей ветки", num(c.branch_idle_sessions, 0) + " сессий");
+    cfgRow("Порог неактивности (пока не используется)", num(c.branch_idle_sessions, 0) + " сессий");
   $id("cfgSoft").innerHTML =
     cfgRow("Мягкий режим", c.soft_mode ? "вкл" : "выкл") +
     cfgRow("Размер вне веток", "×" + num(c.soft_size_mul, 2)) +
@@ -411,37 +536,13 @@ function renderState(st) {
     .map((w) => `<div><span class="badge text-bg-secondary me-1">${mmToHHMM(w.From)}–${mmToHHMM(w.To)}</span>${esc(w.Reason || "")}</div>`)
     .join("") || '<span class="theme-muted">нет</span>';
 
-  // ── Реестр веток ──
-  const reg = st.registry;
-  if (!reg) {
-    $id("regTotals").innerHTML = '<span class="theme-muted">Реестра нет: контур ещё не проводил сделок через ветки (A/B-прогоны пишут в изолированный реестр, не в production).</span>';
-    $id("regBody").innerHTML = '<tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr>';
-    $id("regRecentBody").innerHTML = '<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
-  } else {
-    $id("regTotals").innerHTML = `Записей: <b>${num(reg.lines)}</b> · сделок через ветки: <b>${num(reg.trades)}</b> · суммарный P/L: <b>${pnl(reg.pnl)}</b>`;
-    $id("regBody").innerHTML = (reg.branches || []).map((b) => `<tr>
-      <td class="fw-semibold">${esc(b.ticker)}</td>
-      <td>${esc(kindName(b.kind))}</td>
-      <td class="text-end">${num(b.trades)}</td>
-      <td class="text-end">${pnl(b.pnl)}</td>
-      <td class="theme-muted">${esc(b.lastDate || "—")}</td>
-    </tr>`).join("") || '<tr><td colspan="5" class="text-center theme-muted py-3">—</td></tr>';
-    $id("regRecentBody").innerHTML = (reg.recent || []).map((e) => `<tr>
-      <td class="theme-muted">${esc(e.date)}</td>
-      <td class="fw-semibold">${esc(e.ticker)}</td>
-      <td class="small theme-muted">${esc(e.branch || "—")}</td>
-      <td>${esc(kindName(e.kind))}</td>
-      <td>${esc(dirName(e.dir))}</td>
-      <td class="text-end">${pnl(e.pnl)}</td>
-    </tr>`).join("") || '<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
-  }
 }
 
 // ── Ведение по ветвям: замеры состояний S1–S6 ──
 function renderBranch(st) {
   const br = st.branch;
   if (!br) {
-    $id("branchMeta").innerHTML = '<span class="theme-muted">Майнинг ещё не запускался. Запустите на /auto-tune («Ведение по ветвям») или CLI: <code>--branch-mine=30</code>.</span>';
+    clearBranch("Отчёт по ветвям пока отсутствует. Его можно получить в разделе «Автонастройка».");
     return;
   }
   $id("branchMeta").innerHTML = `Отчёт от <b>${esc(br.builtAt)}</b> · сделок с минутками: <b>${num(br.trades)}</b>` +
@@ -473,50 +574,85 @@ function renderBranch(st) {
   $id("branchNote").innerHTML = (br.note || []).map((n) => `<div>${esc(n)}</div>`).join("");
 }
 
+function clearBranch(message) {
+  $id("branchMeta").textContent = message;
+  for (const id of ["branchBody", "branchBuckets", "branchNote"]) $id(id).replaceChildren();
+}
+
+let proactiveRequest=0,proactiveController;
+function clearRegistry(note,state="loading"){
+  clearSettings(state==='loading'?'Настройки обновляются…':'Состояние настроек не получено; прежние значения очищены.',state);
+  $id("regTotals").dataset.state=state;
+  $id('regTotals').textContent=note;
+  $id('regBody').innerHTML='<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+  $id('regRecentBody').innerHTML='<tr><td colspan="6" class="text-center theme-muted py-3">—</td></tr>';
+}
 async function refresh() {
+  const ticket=++proactiveRequest;
+  if(proactiveController)proactiveController.abort();
+  const current=new AbortController();proactiveController=current;
+  clearRegistry('Читаем историю выбранного счёта…');
+  let timeout;
   try {
-    const r = await fetch("/api/proactive/state", {cache: "no-store"});
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const st = await r.json();
-    renderState(st);
-    renderBranch(st);
-  } catch (e) {
-    $id("hdrStatus").textContent = "ошибка: " + e.message;
-  }
+    const st=await Promise.race([(async()=>{
+      const r=await fetch('/api/proactive/state',{cache:'no-store',signal:current.signal});
+      if(!r.ok)throw Error('HTTP');return r.json();
+    })(),new Promise((_,reject)=>{timeout=setTimeout(()=>{current.abort();reject(Error('timeout'));},8000);})]);
+    if(ticket!==proactiveRequest||current.signal.aborted)return;
+    renderState(st);renderBranch(st);
+  } catch (_) {
+    if(ticket!==proactiveRequest)return;
+    renderController(null);
+    renderSessionPlan(null, true);
+    $id("verdictBody").textContent = "Отчёт A/B недоступен.";
+    $id("verdictMeta").replaceChildren();
+    $id("abBody").replaceChildren();
+    clearBranch("Отчёт по ветвям недоступен.");
+    clearRegistry('История недоступна. Прежние показатели очищены; повторите обновление.','error');
+  } finally {clearTimeout(timeout);}
 }
 
 // ── Поведение бумаг: фоновое исследование ──
+let behaviorRequest=0,behaviorController;
+function clearBehavior(note,state="loading") {
+ $id("behStatus").dataset.state=state;$id("behStatus").textContent=note;
+ for(const id of ["behMeta","behGlobal","behTop"])$id(id).textContent="—";
+}
 async function behRefresh() {
-  try {
-    const r = await fetch("/api/behavior/state", {cache: "no-store"});
-    if (!r.ok) return;
-    const st = await r.json();
-    const running = !!st.running;
-    $id("behRun").disabled = running;
-    $id("behCancel").classList.toggle("d-none", !running);
-    $id("behProgWrap").classList.toggle("d-none", !running);
-    if (running) {
-      $id("behProg").style.width = (st.pct || 0) + "%";
-      $id("behStatus").innerHTML = `<span class="badge text-bg-info">${esc(st.phase || "идёт")}</span> ` +
-        `<span class="theme-muted">${st.done ?? 0}/${st.total ?? 0} · ${esc(st.note || "")}</span>`;
-    } else if (st.error) {
-      $id("behStatus").innerHTML = `<span class="badge text-bg-danger">ошибка</span> <span class="text-danger">${esc(st.error)}</span>`;
-    } else if (st.cancelled) {
-      $id("behStatus").innerHTML = `<span class="badge text-bg-secondary">отменено</span>`;
-    } else if (st.result) {
-      $id("behStatus").innerHTML = `<span class="badge text-bg-success">готово</span> <span class="theme-muted">${esc(st.builtAt || "")}</span>`;
-    } else {
-      $id("behStatus").textContent = "не запускалось в этой сессии";
-    }
-    const res = st.result;
-    if (res) {
-      const chars = res.characters || {};
-      $id("behMeta").innerHTML = `Бумаг с профилем: <b>${res.studied}</b> · активных правил: <b>${res.rules}</b> · ` +
-        `из RAW-поминуток: ${res.fromRaw} · характер: моментум ${chars["моментум"] ?? 0} / реверс ${chars["реверс"] ?? 0} / нейтральные ${chars["нейтральная"] ?? 0}`;
-      $id("behGlobal").innerHTML = (res.global || []).map((l) => `<div>${esc(l)}</div>`).join("");
-      $id("behTop").innerHTML = (res.top || []).map((l) => `<div>${esc(l)}</div>`).join("") || "—";
-    }
-  } catch (e) { /* страница живёт и без блока поведения */ }
+ const ticket=++behaviorRequest;if(behaviorController)behaviorController.abort();
+ const current=new AbortController();behaviorController=current;
+ clearBehavior("Читаем состояние исследования…");let timeout;
+ try {
+  const st=await Promise.race([(async()=>{
+   const r=await fetch("/api/behavior/state",{cache:"no-store",signal:current.signal});
+   if(!r.ok)throw Error("HTTP");return r.json();
+  })(),new Promise((_,reject)=>{timeout=setTimeout(()=>{current.abort();reject(Error("timeout"));},8000);})]);
+  if(ticket!==behaviorRequest||current.signal.aborted)return;
+  const running=!!st.running;
+  $id("behRun").disabled=running;
+  $id("behCancel").classList.toggle("d-none",!running);
+  $id("behProgWrap").classList.toggle("d-none",!running);
+  if(running) {
+   $id("behProg").style.width=Math.max(0,Math.min(100,Number(st.pct)||0))+"%";
+   clearBehavior(`${st.phase||"идёт"} · ${st.done??0}/${st.total??0} · ${st.note||""}`,"running");return;
+  }
+  if(st.error){clearBehavior("Ошибка исследования: "+st.error,"error");return;}
+  if(st.cancelled){clearBehavior("Исследование отменено","cancelled");return;}
+  const res=st.result;
+  if(!res){clearBehavior("Исследование ещё не выполнялось","empty");return;}
+  if(!Number.isInteger(res.studied)||res.studied<=0||!Number.isInteger(res.rules)||res.rules<0||!Number.isInteger(res.fromRaw)||res.fromRaw<0||res.fromRaw>res.studied)throw Error("invalid counts");
+  const draft=res.draft;
+  const research=res.status==="RESEARCH_ONLY" && draft && draft.status==="RESEARCH_ONLY" && draft.schema==="behavior-study-draft-v1" && /^[a-f0-9]{64}$/.test(draft.id) && draft.tickers===res.studied && ["trainingEligible","executionAuthorized","validatedOOS","liveApproved"].every(k=>draft[k]===false);
+  const legacy=res.status==="LEGACY_UNVERIFIED" && !draft;
+  if(!research&&!legacy)throw Error("unverified authority or status");
+  clearBehavior(research?"RESEARCH_ONLY · активные правила не изменены":"Старый отчёт · происхождение и допуск не подтверждены",research?"research":"legacy");
+  $id("behMeta").textContent=`Бумаг: ${res.studied} · правил-кандидатов: ${res.rules} · из RAW: ${res.fromRaw}`+(research?` · ID ${draft.id}`:"");
+  $id("behGlobal").textContent=(res.global||[]).join(" · ");
+  $id("behTop").textContent=(res.top||[]).join(" · ")||"—";
+ } catch(_) {
+  if(ticket!==behaviorRequest)return;
+  clearBehavior("Результат недоступен. Прежние показатели очищены; повторите обновление.","error");
+ } finally{clearTimeout(timeout);if(ticket===behaviorRequest)behaviorController=null;}
 }
 
 $id("behRun").addEventListener("click", async function () {
@@ -537,7 +673,7 @@ $id("btnRefresh").addEventListener("click", refresh);
 refresh();
 setInterval(refresh, 30000);
 behRefresh();
-setInterval(behRefresh, 3000);
+setInterval(()=>{if(!behaviorController)behRefresh();}, 3000);
 </script>
 </body>
 </html>

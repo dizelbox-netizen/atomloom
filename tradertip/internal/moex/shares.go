@@ -8,7 +8,6 @@ package moex
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 )
@@ -27,6 +26,9 @@ type Security struct {
 // (проверено 09.10.2026: обыкновенные SECTYPE=1, привилегированные =2;
 // в списке 214 ао + 48 ап).
 func (c *Client) Shares(ctx context.Context) ([]Security, error) {
+	if err := referenceRequest(ctx, ""); err != nil {
+		return nil, err
+	}
 	resp, err := c.get(ctx, "securities.json", url.Values{
 		"iss.meta":           {"off"},
 		"iss.only":           {"securities,marketdata"},
@@ -36,82 +38,57 @@ func (c *Client) Shares(ctx context.Context) ([]Security, error) {
 	if err != nil {
 		return nil, err
 	}
-	var doc struct {
-		Securities struct {
-			Columns []string `json:"columns"`
-			Data    [][]any  `json:"data"`
-		} `json:"securities"`
-		Marketdata struct {
-			Columns []string `json:"columns"`
-			Data    [][]any  `json:"data"`
-		} `json:"marketdata"`
+	defer resp.Body.Close()
+	doc, err := decodeReferenceResponse(resp.Body)
+	if err != nil {
+		return nil, err
 	}
-	decodeErr := json.NewDecoder(resp.Body).Decode(&doc)
-	resp.Body.Close() // тело больше не нужно; закрываем сразу после декодирования
-	if decodeErr != nil {
-		return nil, fmt.Errorf("decode securities: %w", decodeErr)
+	indices, err := referenceColumns(doc.Securities, "SECID", "SECTYPE")
+	if err != nil {
+		return nil, err
 	}
-
-	// Индексы колонок securities: SECID, SECNAME, SECTYPE.
-	secIdx, nameIdx, typeIdx := -1, -1, -1
-	for i, col := range doc.Securities.Columns {
-		switch col {
-		case "SECID":
-			secIdx = i
-		case "SECNAME":
-			nameIdx = i
-		case "SECTYPE":
-			typeIdx = i
+	if _, err := referenceIdentities(doc.Securities, indices["SECID"]); err != nil {
+		return nil, err
+	}
+	turn := make(map[string]float64)
+	if doc.MarketData != nil {
+		columns, err := referenceColumns(doc.MarketData, "SECID")
+		if err != nil {
+			return nil, err
 		}
-	}
-	if secIdx < 0 {
-		return nil, fmt.Errorf("MOEX: нет колонки SECID")
-	}
-	// Индексы колонок marketdata: SECID и VALTODAY (оборот, может отсутствовать).
-	mdSecIdx, mdValIdx := -1, -1
-	for i, col := range doc.Marketdata.Columns {
-		switch col {
-		case "SECID":
-			mdSecIdx = i
-		case "VALTODAY":
-			mdValIdx = i
+		identities, err := referenceIdentities(doc.MarketData, columns["SECID"])
+		if err != nil {
+			return nil, err
 		}
-	}
-	turn := map[string]float64{}
-	if mdSecIdx >= 0 && mdValIdx >= 0 {
-		for _, row := range doc.Marketdata.Data {
-			if len(row) <= mdSecIdx || len(row) <= mdValIdx {
-				continue
-			}
-			ticker, ok := row[mdSecIdx].(string)
-			if !ok || ticker == "" {
-				continue
-			}
-			if v, err := toFloat(row[mdValIdx]); err == nil {
-				turn[ticker] = v
+		if index, available := columns["VALTODAY"]; available {
+			for ticker, row := range identities {
+				if row[index] == nil {
+					continue // Unavailable turnover is not evidence of liquidity.
+				}
+				value, err := toFloat(row[index])
+				if err != nil || value < 0 {
+					return nil, fmt.Errorf("MOEX VALTODAY for %s must be finite and nonnegative", ticker)
+				}
+				turn[ticker] = value
 			}
 		}
 	}
-
 	out := make([]Security, 0, len(doc.Securities.Data))
 	for _, row := range doc.Securities.Data {
-		if len(row) <= secIdx {
-			continue
+		ticker := row[indices["SECID"]].(string)
+		securityType, err := toInt(row[indices["SECTYPE"]])
+		if err != nil {
+			return nil, fmt.Errorf("MOEX SECTYPE for %s unavailable or invalid", ticker)
 		}
-		ticker, ok := row[secIdx].(string)
-		if !ok || ticker == "" {
+		if securityType != 1 && securityType != 2 {
 			continue
-		}
-		// Оставляем только акции: обыкновенные (1) и привилегированные (2).
-		if typeIdx >= 0 && len(row) > typeIdx {
-			if st, ok := row[typeIdx].(string); ok && st != "1" && st != "2" {
-				continue
-			}
 		}
 		name := ""
-		if nameIdx >= 0 && len(row) > nameIdx {
-			if s, ok := row[nameIdx].(string); ok {
-				name = s
+		if index, available := indices["SECNAME"]; available && row[index] != nil {
+			var ok bool
+			name, ok = row[index].(string)
+			if !ok {
+				return nil, fmt.Errorf("MOEX SECNAME must be a string")
 			}
 		}
 		out = append(out, Security{Ticker: ticker, Name: name, Turnover: turn[ticker]})

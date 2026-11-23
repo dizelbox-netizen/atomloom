@@ -26,21 +26,29 @@ import (
 
 // checkCfgReport — отчёт прогона текущей конфигурации.
 type checkCfgReport struct {
-	BuiltAt   string    `json:"builtAt"`
-	CfgDesc   string    `json:"cfgDesc"`
-	Cfg       gridCombo `json:"cfg"`
-	AIEnabled bool      `json:"aiEnabled"`
-	Days      int       `json:"days"`
-	Top       int       `json:"top"`
+	MeasurementScope string                       `json:"measurementScope"`
+	Measurement      *gridWindowResult            `json:"measurement,omitempty"`
+	ClosedPnL        float64                      `json:"closedPnl"`
+	OpenMarkedPnL    float64                      `json:"openMarkedPnl"`
+	PFState          string                       `json:"pfState,omitempty"`
+	Research         *backtest.BasketResearchInfo `json:"research,omitempty"`
+	ResearchArtifact json.RawMessage              `json:"researchArtifact,omitempty"`
+	BuiltAt          string                       `json:"builtAt"`
+	CfgDesc          string                       `json:"cfgDesc"`
+	Cfg              gridCombo                    `json:"cfg"`
+	AIEnabled        bool                         `json:"aiEnabled"`
+	Days             int                          `json:"days"`
+	Top              int                          `json:"top"`
 	// Метрики (как в карточках «Лучший результат» грида).
-	PnL     float64 `json:"pnl"` // NET P/L, ₽
-	PF      float64 `json:"pf"`
-	Trades  int     `json:"trades"`
-	WinPct  float64 `json:"winPct"`
-	Expect  float64 `json:"expect"`  // ₽/сделку
-	MaxDD   float64 `json:"maxDD"`   // ₽
-	BuyHold float64 `json:"buyHold"` // % Buy&Hold за тот же период
-	AITrade int     `json:"aiTrades"`
+	PnL          float64  `json:"pnl"` // NET P/L, ₽
+	PF           float64  `json:"pf"`
+	Trades       int      `json:"trades"`
+	WinPct       float64  `json:"winPct"`
+	Expect       float64  `json:"expect"`  // ₽/сделку
+	MaxDD        float64  `json:"maxDD"`   // ₽
+	BuyHold      *float64 `json:"buyHold"` // Equal-weight price change, before costs; not portfolio return.
+	BuyHoldScope string   `json:"buyHoldScope"`
+	AITrade      int      `json:"aiTrades"`
 	// Кривая P/L по дням.
 	DailyDays []string  `json:"dailyDays,omitempty"`
 	Daily     []float64 `json:"dailyPnl,omitempty"`
@@ -160,6 +168,10 @@ func (d *dashboard) startCheck(days, top int) error {
 }
 
 func (j *checkCfgJob) run(ctx context.Context, d *dashboard, days, top int) {
+	if err := requireBasketResearchDeclaration(); err != nil {
+		j.fail(err.Error())
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			j.fail(fmt.Sprintf("паника проверки: %v", r))
@@ -172,7 +184,7 @@ func (j *checkCfgJob) run(ctx context.Context, d *dashboard, days, top int) {
 	}
 	cfg, cfgWarn := d.currentTuneCombo()
 	j.setPhase("загрузка данных", fmt.Sprintf("%d дней, топ %d", days, top))
-	uni, loadWarn := optLoadData(ctx, d, days, top, ai, func(note string) { j.setPhase("нейросеть: реплей", note) })
+	uni, loadWarn := optLoadData(ctx, d, days, ai, func(note string) { j.setPhase("нейросеть: реплей", note) })
 	warn := append(cfgWarn, loadWarn...)
 	if ctx.Err() != nil {
 		j.mu.Lock()
@@ -186,9 +198,9 @@ func (j *checkCfgJob) run(ctx context.Context, d *dashboard, days, top int) {
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, AI: u.aiArr, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240})
 	}
-	dayList, barT := optTimeline(bsp)
+	dayList, _ := optTimeline(bsp)
 	if len(dayList) < 3 {
 		j.fail(fmt.Sprintf("торговых дней %d — слишком мало для эмуляции", len(dayList)))
 		return
@@ -199,10 +211,15 @@ func (j *checkCfgJob) run(ctx context.Context, d *dashboard, days, top int) {
 	j.setPhase("эмуляция торговли", fmt.Sprintf("%d бумаг, %d дней", len(bsp), len(dayList)))
 	ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 	p := gridParamsOf(cfg)
-	p.Signals = backtest.PrecomputeSignals(ind, bsp, p)
-	r := backtest.RunBasket(ind, bsp, p)
+	p.Signals = precomputeBasketResearchSignals(ind, bsp, p)
+	r := runBasketExperiment(ind, bsp, p)
+	if r.Full.InputError != "" {
+		j.fail(r.Full.InputError)
+		return
+	}
 
 	rep := checkCfgReport{
+		Research: r.Full.Research, ResearchArtifact: r.Full.ResearchArtifact,
 		BuiltAt:   time.Now().Format("02.01 15:04"),
 		CfgDesc:   describeCfg(cfg),
 		Cfg:       cfg,
@@ -211,42 +228,26 @@ func (j *checkCfgJob) run(ctx context.Context, d *dashboard, days, top int) {
 		Top:       top,
 		DailyDays: dayList,
 	}
-	rep.Trades = len(r.Trades)
-	rep.PnL = r.Full.Capital - gridPortfolio
-	var pnls []float64
-	for _, tr := range r.Trades {
-		pnl := tr.ReturnPct * tr.Margin / 100
-		pnls = append(pnls, pnl)
-		if tr.AIStrat {
-			rep.AITrade++
-		}
+	measured := measureGridWindow(bsp, p, r)
+	if measured.Error != "" {
+		j.fail(measured.Error)
+		return
 	}
-	m := gridMetricsOf(pnls)
-	rep.PnL, rep.PF, rep.WinPct = m.PnL, m.PF, m.WinPct
-	rep.Trades = len(r.Trades)
-	if rep.Trades > 0 {
-		rep.Expect = rep.PnL / float64(rep.Trades)
-	}
-	rep.MaxDD = r.Full.MaxDrawdown * gridPortfolio
-	rep.BuyHold = r.Full.BuyHoldPct
-	// Кривая по дням — как в отчёте грида.
-	byDay := map[string]float64{}
-	for _, tr := range r.Trades {
-		idx := tr.EntryTime
-		if idx < 0 || idx >= len(barT) {
-			continue
-		}
-		byDay[barT[idx].Format("2006-01-02")] += tr.ReturnPct * tr.Margin / 100
-	}
-	rep.DailyDays, rep.Daily = dayList, make([]float64, len(dayList))
-	for i, dd := range dayList {
-		rep.Daily[i] = byDay[dd]
-	}
+	attachCheckCfgMeasurement(&rep, measured)
+	rep.BuyHold, rep.BuyHoldScope = gridPriceBenchmark(bsp)
 	// Сравнение с лучшим отчётом грида (если на диске).
 	if g := d.gridJobP().snapshot(); g.Best != nil {
-		rep.GridBest = g.Best
+		if comparableGridDiagnostic(measured, g.Best) {
+			rep.GridBest = g.Best
+		} else {
+			warn = append(warn, "grid result has a different data/capital window; comparison omitted")
+		}
 	} else if last := loadGridLiveReport(d.tuneDataDir); last != nil {
-		rep.GridBest = last.Best
+		if comparableGridDiagnostic(measured, last.Best) {
+			rep.GridBest = last.Best
+		} else {
+			warn = append(warn, "saved grid result has a different data/capital window; comparison omitted")
+		}
 	}
 	rep.Warn = warn
 

@@ -16,5 +16,7 @@ state/leases/
 .env
 /state/
 /.playwright-mcp/
+.pytest_cache/
+web/tsconfig.tsbuildinfo
 /.claude-mcp.json
 /.venv-cian/*

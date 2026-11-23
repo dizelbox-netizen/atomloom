@@ -47,7 +47,8 @@ func TestAgentOrderSellOwnPositionAllowed(t *testing.T) {
 	eng.agentOwned["SBER"] = true
 	eng.mu.Unlock()
 	d := &dashboard{quotes: []Quote{{Ticker: "SBER", Price: 100}}, eng: eng, br: fb}
-	out, err := d.agentOrderBody(context.Background(), []byte(`{"ticker":"SBER","side":"sell","reason":"выход"}`))
+	ref := positionReferenceForTest(t, eng, "SBER", time.Now())
+	out, err := d.agentOrderBody(context.Background(), []byte(`{"ticker":"SBER","side":"sell","reason":"выход","positionRef":"`+ref+`"}`))
 	if err != nil {
 		t.Fatalf("продажа собственной позиции агента не должна отклоняться: %v", err)
 	}
@@ -63,7 +64,7 @@ func TestAgentOrderSellOwnPositionAllowed(t *testing.T) {
 // блокирует повторную ручную/агентскую продажу (двойное исполнение = шорт).
 func TestManualOrderDuplicateExitBlocked(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.mu.Lock()
 	eng.ledger["VSEH"] = &ledgerPos{qty: 434, avg: 80.5}
 	eng.mu.Unlock()
@@ -80,7 +81,7 @@ func TestManualOrderDuplicateExitBlocked(t *testing.T) {
 // покупка блокирует вторую покупку-покрытие.
 func TestManualOrderDuplicateCoverBlocked(t *testing.T) {
 	hb := &hungBroker{}
-	eng := NewEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	eng := newExecutionTestEngine(EngineConfig{Manual: true}, hb, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng.mu.Lock()
 	eng.ledger["T"] = &ledgerPos{qty: -434, avg: 80.5}
 	eng.mu.Unlock()
@@ -123,7 +124,7 @@ func TestAgentOrderDuplicateRejected(t *testing.T) {
 // TestAgentOrderDupWindowExpires — по истечении окна дедупликации ордер снова
 // проходит (дубль-защита не вечная).
 func TestAgentOrderDupWindowExpires(t *testing.T) {
-	fb := &fakeBroker{bid: 99, ask: 100}
+	fb := &fakeBroker{bid: 99, ask: 100, reportedCommission: new(float64)}
 	rk := risk.New(risk.Config{TradeOnGap: true})
 	eng := NewEngine(EngineConfig{Manual: false}, fb, broker.NewJournal(""), rk, execution.CostModel{}, false)
 	d := &dashboard{quotes: []Quote{{Ticker: "LSNG", Price: 100}}, eng: eng, br: fb}

@@ -12,19 +12,17 @@ state/knowledge и пушит события клиентам, чтобы всё
 в задачном режиме; для интерактивного агента — нет).
 """
 import threading
-import time
 from pathlib import Path
 
-from server import agent, config, runner, scoring, store
+from server import agent, config, runner, search_index, store
 
 
 def _card(task_id: str) -> dict | None:
-    """Полная карточка задачи со свежим скорингом; None, если файла нет."""
+    """Полная карточка задачи; None, если файла нет."""
     t = store.read_task(task_id)
     if not t:
         return None
-    prio, reason = scoring.compute_score(t)
-    return {**t, "priority": prio, "score_reason": reason}
+    return t
 
 
 def _is_running(task_id: str) -> bool:
@@ -128,15 +126,32 @@ def tick(emit, state: dict) -> None:
     snap = task_snapshot()
     created, changed, removed = tasks_diff(state["tasks"], snap)
     for tid in created:
-        card = _card(tid)
+        with store._WRITE_LOCK:
+            card = _card(tid)
+            store._index_upsert(card)
         if card:
             emit({"type": "task:created", "task": card})
     for tid in changed:
-        card = _card(tid)
+        with store._WRITE_LOCK:
+            card = _card(tid)
+            store._index_upsert(card)
         if card:
             emit({"type": "task:updated", "task": card})
     for tid in removed:
-        emit({"type": "task:deleted", "task_id": tid})
+        with store._WRITE_LOCK:
+            # A task may have been recreated since the directory snapshot.
+            card = _card(tid)
+            if card:
+                store._index_upsert(card)
+            else:
+                try:
+                    search_index.remove_task(tid)
+                except Exception:
+                    pass  # Markdown/UI stay usable when the optional index fails.
+        if card:
+            emit({"type": "task:updated", "task": card})
+        else:
+            emit({"type": "task:deleted", "task_id": tid})
     state["tasks"] = snap
 
     # логи: стримим только неисполняемые сейчас задачи (исполняемые шлют сами).
@@ -179,18 +194,17 @@ def tick(emit, state: dict) -> None:
         emit({"type": "knowledge:changed"})
 
 
-def _loop(emit, state: dict, interval: float) -> None:
-    while True:
-        time.sleep(interval)
+def _loop(emit, state: dict, interval: float, stop: threading.Event) -> None:
+    while not stop.wait(interval):
         try:
             tick(emit, state)
         except Exception:
             pass  # сбой тика не должен ронять сервер
 
 
-def start(emit, interval: float = 0.4) -> threading.Thread:
+def start(emit, interval: float = 0.4, *, stop: threading.Event | None = None) -> threading.Thread:
     """Запускает watcher в фоновом (daemon) потоке. Возвращает поток."""
-    t = threading.Thread(target=_loop, args=(emit, make_state(), interval),
+    t = threading.Thread(target=_loop, args=(emit, make_state(), interval, stop or threading.Event()),
                          name="state-watcher", daemon=True)
     t.start()
     return t

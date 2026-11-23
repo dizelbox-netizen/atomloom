@@ -27,7 +27,7 @@ BASE="http://127.0.0.1:8700"
 # старте; в цикле при изменении — чистый exit, супервизор поднимет цикл
 # уже на новой версии.
 SCRIPT_SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-SCRIPT_INODE="$(stat -f %I "$SCRIPT_SELF" 2>/dev/null || echo 0)"
+SCRIPT_INODE="$(stat -f %i "$SCRIPT_SELF" 2>/dev/null || echo 0)"
 # Опрос очереди каждые 8 с (25.10, владелец: «запускаю задачу и ожидаю
 # выполнения буквально за секунды» — прежние 60 с давали задержку взятия
 # до минуты). Локальный HTTP — цена опроса незначительна.
@@ -50,8 +50,7 @@ NO_PROGRESS_MIN="${AGENT_LOOP_NO_PROGRESS_MIN:-12}"
 # Лимит перезапусков решателя по новым уточнениям владельца в рамках ОДНОГО
 # прогона (T420). Раньше был жёсткий cap 5 без последствий: уточнения,
 # пришедшие после исчерпания лимита, молча игнорировались до конца прогона.
-# Теперь при исчерпании лимита уточнения не теряются — финальная проверка
-# после завершения прогона возвращает задачу в очередь на дорешивание.
+# Если лимит достигнут, сервер отклоняет release по устаревшей версии.
 MAX_RESTARTS="${AGENT_LOOP_MAX_RESTARTS:-10}"
 LOG="state/runtime/agent-loop-${AGENT_ID}.log"
 PIDFILE="state/runtime/agent-loop-${AGENT_ID}.pid"
@@ -115,6 +114,26 @@ kill_tree() {
   kill "$pid" 2>/dev/null || true
 }
 
+# Отпечаток хвоста живого лога задачи (детектор повторов, T667): последние
+# ~30 существенных строк после выкидывания служебных строк сервера/цикла
+# (claim/lease/уточнения/отчёт llm-usage) и нормализации таймстампов,
+# свёрнутые в sha256. Пустой/отсутствующий лог — пустая строка (не считаем).
+task_log_sig() {
+  local f="$1" tl sig
+  [ -f "$f" ] || return 0
+  tl="$(tail -n 120 "$f" 2>/dev/null | \
+    grep -vE '^(▶|✔|⏱|⏳|✉|🔔|🔒|⏭|⏸|♻|↩|⚠ Уточнение владельца|===== потребление LLM|Окно прогона|Запросов из окон|\|)' || true)"
+  [ -n "$tl" ] || return 0
+  sig="$(printf '%s\n' "$tl" | \
+    sed -E -e 's/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:.]+([+][0-9:]+|Z)?//g' \
+           -e 's/\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\]//g' \
+           -e 's/[0-9][0-9]:[0-9][0-9]:[0-9][0-9]//g' \
+           -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' | \
+    awk 'NF' | tail -n 30 | cut -c1-200 )"
+  [ -n "$sig" ] || return 0
+  printf '%s' "$sig" | shasum -a 256 | cut -d ' ' -f 1
+}
+
 # Алерт владельцу через сервер (telegram/email, если каналы настроены):
 # auth-надзор (поручение по итогам недели 16-23.10 — 180 тихих «Not logged in»).
 ALERT_SENT_KEY="state/runtime/agent-alert-${AGENT_ID}.last"
@@ -132,24 +151,6 @@ notify_owner() {
 
 # --- режимы stop / once / start -------------------------------------------
 
-# Единственность: живой владелец лока/pid-файла не блокирует запуск навсегда.
-# Новый экземпляр вежливо убивает свой СТАРЫЙ экземпляр (TERM -> KILL) и берёт
-# лок себе. Без этого launchd/supervisor не мог перезапустить цикл, пока
-# старый орфан жив (инцидент 28.10: 5 пар орфан-циклов с 25–27.10).
-kill_old_owner() {
-  local pid="$1" i
-  [ -n "$pid" ] || return 0
-  ps -p "$pid" -o command= 2>/dev/null | grep -q "scripts/agent-loop\.sh" || return 0
-  kill -TERM "$pid" 2>/dev/null || true
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    ps -p "$pid" >/dev/null 2>&1 || break
-    sleep 0.2
-  done
-  if ps -p "$pid" >/dev/null 2>&1; then
-    kill -KILL "$pid" 2>/dev/null || true
-  fi
-}
-
 if [ "$MODE" = "stop" ]; then
   if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     kill "$(cat "$PIDFILE")" 2>/dev/null || true
@@ -163,68 +164,37 @@ if [ "$MODE" = "stop" ]; then
 fi
 
 if [ "$MODE" = "start" ]; then
-  # жив не только pid-файл, но и эксклюзивный лок: старый живой экземпляр
-  # убирается (TERM -> KILL), новый стартует; дубли больше не накапливаются
-  OLD_PID="$(cat "$PIDFILE" 2>/dev/null || true)"
-  LOCK_CHECK_PID="$(cat "state/runtime/agent-loop-${AGENT_ID}.lock/pid" 2>/dev/null || true)"
-  kill_old_owner "$OLD_PID"
-  kill_old_owner "$LOCK_CHECK_PID"
-  rm -f "$PIDFILE"
   nohup bash "$0" "$AGENT" run >> "$LOG" 2>&1 &
-  echo $! > "$PIDFILE"
-  echo "цикл $AGENT запущен (pid $(cat "$PIDFILE"), лог $LOG, пауза ${POLL_S}s)"
+  echo "Запуск цикла $AGENT запрошен. Текущий исполнитель продолжит работу."
   exit 0
 fi
 
 # --- рабочий проход (mode=run|once) ---------------------------------------
 
-# ЭКСКЛЮЗИВНОСТЬ: ровно ОДИН экземпляр цикла КАЖДОГО агента (лок per-agent,
-# атомарный mkdir). Повторный запуск того же агента сразу выходит; разные
-# агенты (opencode и claude) при этом работают ПАРАЛЛЕЛЬНО — глобальный лок
-# запрещал второй цикл, и задачи с runner: claude навсегда оставались
-# «открыты, но никто не берёт».
+# Повторный старт оставляет текущего владельца слота в работе.
 LOCKDIR="state/runtime/agent-loop-${AGENT_ID}.lock"
-acquire_lock() {
-  if mkdir "$LOCKDIR" 2>/dev/null; then
-    echo $$ > "$LOCKDIR/pid"
-    echo "$AGENT" > "$LOCKDIR/agent"
-    return 0
+if python3 scripts/agent-loop-lock.py claim "$LOCKDIR" "$$" "$AGENT"; then
+  :
+else
+  LOCK_RC="$?"
+  if [ "$LOCK_RC" = "1" ]; then
+    OWNER="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '?')"
+    log "⏸ уже работает единственный экземпляр цикла (pid $OWNER) — выхожу"
+    exit 0
   fi
-  OLD="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
-  # Живой владелец лока — свой СТАРЫЙ экземпляр: вежливо завершаем его и
-  # берём лок (см. kill_old_owner выше). Проверка через ps, потому что
-  # kill -0 из песочницы может ложно падать с EPERM.
-  if [ -n "$OLD" ] && ps -p "$OLD" -o command= 2>/dev/null | grep -q "agent-loop\.sh"; then
-    kill_old_owner "$OLD"
-  fi
-  rm -rf "$LOCKDIR"                    # протухший/освобождённый лок — сносим
-  # гонка захватов (инцидент 25.10: два экземпляра одновременно сочли лок
-  # протухшим; проигравший падал на записи в чужой каталог): mkdir атомарен,
-  # поэтому достаточно повторной попытки — у победителя она провалится
-  if ! mkdir "$LOCKDIR" 2>/dev/null; then
-    return 1
-  fi
-  echo $$ > "$LOCKDIR/pid" 2>/dev/null || { rm -rf "$LOCKDIR"; return 1; }
-  echo "$AGENT" > "$LOCKDIR/agent" 2>/dev/null || true
-  return 0
-}
-if ! acquire_lock; then
-  OWNER="$(cat "$LOCKDIR/pid" 2>/dev/null || echo '?')"
-  log "⏸ уже работает единственный экземпляр цикла (pid $OWNER) — выхожу"
-  exit 0
+  log "✖ не удалось захватить слот $AGENT_ID (код $LOCK_RC)"
+  exit "$LOCK_RC"
 fi
 HB_PID=""; HB2_PID=""
 cleanup() {
   [ -n "$HB_PID" ] && { kill "$HB_PID" 2>/dev/null; wait "$HB_PID" 2>/dev/null; }
   [ -n "$HB2_PID" ] && { kill "$HB2_PID" 2>/dev/null; wait "$HB2_PID" 2>/dev/null; }
-  # лок сносим ТОЛЬКО если он всё ещё наш: при перехвате лока чужой экземпляр
-  # уже владеет каталогом — rm -rf удалил бы его лок и породил бы третий цикл
-  if [ "$(cat "$LOCKDIR/pid" 2>/dev/null || true)" = "$$" ]; then
-    rm -rf "$LOCKDIR"
-  fi
+  [ "$(cat "$PIDFILE" 2>/dev/null || true)" = "$$" ] && rm -f "$PIDFILE"
+  python3 scripts/agent-loop-lock.py release "$LOCKDIR" "$$" "$AGENT" || true
 }
 trap cleanup EXIT
 echo $$ > "$PIDFILE"
+printf '%s\n' "$SCRIPT_INODE" > "state/runtime/agent-loop-${AGENT_ID}.script-inode"
 log "▶ цикл $AGENT_ID запущен (pid $$, caps=$CAPS)"
 
 # heartbeat-файл цикла: супервизор и /api/health судят о живости по mtime
@@ -329,6 +299,100 @@ agent_ok() {
   QUOTA_HINT="$(grep -o 'try again at [A-Za-z0-9, :]*' "${PROBE_OUTFILE}" 2>/dev/null | head -1 | sed 's/^try again at //' | tr -d . || true)"
   return $PROBE_RC
 }
+# Короткая причина сбоя переживает следующую probe-проверку и её перезапись.
+log_probe_failure() {
+  local detail
+  detail="$(python3 - "$PROBE_OUTFILE" <<'PYPROBE'
+import re, sys
+from collections import deque
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        lines = list(deque(f, maxlen=20))
+except OSError:
+    lines = []
+lines = [re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", s) for s in lines]
+lines = ["".join(c for c in s.replace("\t", " ") if c.isprintable()).strip() for s in lines]
+lines = [s for s in lines if s]
+error = re.compile(r"error|fail|exception|timed? out|timeout|unauthori[sz]ed|forbidden|quota|limit|not logged in|ошиб|сбой|✖", re.I)
+detail = next((s for s in lines if error.search(s)), lines[0] if lines else "probe не оставил вывода")
+detail = re.sub(r"(?i)(bearer\s+)\S+", r"\1[REDACTED]", detail)
+detail = re.sub(r"(?i)((?:[\w-]*(?:token|api[_-]?key|password|secret)|authorization)[\x22\x27]?\s*[=:]\s*[\x22\x27]?)[^\s,\x22\x27;]+", r"\1[REDACTED]", detail)
+print(detail[:200])
+PYPROBE
+)" || detail="не удалось прочитать вывод probe"
+  printf '%s %s %s\n' "$(TZ=Europe/Moscow date '+%Y-%m-%dT%H:%M:%S%z')" \
+    "$AGENT_ID" "$detail" >> state/runtime/agent-loop-probe-fails.log 2>/dev/null || true
+}
+
+# --- смок-проверки анти-грабель (T668, по образцу readiness probe) ---------
+# Топ-5 повторяющихся граблей решателей (память агента; самооценка очереди
+# T666, п.4) превращены в автоматические проверки перед claim'ом: ошибки
+# должен ловить код, а не память. Блокирующая проверка (2-5) — запись в лог
+# и пропуск тика (задачи не берутся; ретрай на следующем тике, спам лога
+# погашен логированием только смены набора проблем). Проверка 1 — только
+# пометка: чужие аренды цикл не чинит. Блок между маркерами smoke:begin/end
+# самодостаточен (зависит только от log/AGENT/AGENT_ID) — извлекается тестом
+# для воспроизведения на искусственном кейсе (задача T668).
+# smoke:begin
+SMOKE_LAST=""
+
+smoke_checks() {
+  # SMOKE_DETAILS — человекочитаемый список проблем; код возврата 1 — есть
+  # блокирующая проблема (тики без claim до починки), 0 — ок или только warn.
+  SMOKE_DETAILS=""
+  local bad=0 o
+  # 1) lease-owner (ghost-lease: T384/T407/T408): аренда, восстановленная
+  #    вручную, обязана иметь owner.json с числовым pid (0 — живость по
+  #    lease_until) и валидным lease_until; кривой файл = аренда-призрак,
+  #    живость по которой не определить ни sweep'у, ни heartbeat'у
+  for o in state/leases/*/owner.json; do
+    [ -e "$o" ] || continue
+    if ! python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+    int(d.get("pid", -1))
+    d["lease_until"]
+except Exception:
+    sys.exit(1)' "$o" 2>/dev/null; then
+      SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }⚠ lease-owner: кривой owner.json ($o) — pid не число или нет lease_until"
+    fi
+  done
+  # 2) note actor=agent (T420): маркер агентской заметки обязан быть в промпте
+  #    решателя — без него отчёт агента реоупенит решённую задачу по кругу
+  #    (T591/T599/T646/T649/T657 — пять повторов за три дня)
+  if ! grep -q '"actor":"agent"' scripts/LOOP_PROMPT.md 2>/dev/null; then
+    SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }✖ note-actor: в scripts/LOOP_PROMPT.md нет правила actor=agent (T420)"
+    bad=1
+  fi
+  # 3) большой JSON — через файл (curl -d @file): песочница режет inline-литералы
+  #    с фигурными скобками («expansion obfuscation»), инлайн-payload роняет шаг
+  if ! grep -q 'curl -d @file' scripts/LOOP_PROMPT.md 2>/dev/null; then
+    SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }✖ payload-file: в scripts/LOOP_PROMPT.md нет правила «большой JSON — curl -d @file»"
+    bad=1
+  fi
+  # 4) отчёт: только в рабочей папке (state/runtime/<id>-report.md), писать
+  #    по секциям — длинный одиночный Write падает в таймаут шлюза модели
+  if ! grep -q 'report\.md' scripts/LOOP_PROMPT.md 2>/dev/null || \
+     ! grep -q 'ПОСТЕПЕННО' scripts/LOOP_PROMPT.md 2>/dev/null; then
+    SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }✖ report-file: в scripts/LOOP_PROMPT.md нет правила «отчёт в state/, писать по секциям»"
+    bad=1
+  fi
+  # 5) release с точным именем аренды (суффикс слота: claude#1, не claude):
+  #    решатель узнаёт своё имя через подстановку {{AGENT_ID}}, сам цикл шлёт
+  #    AGENT_ID; рассинхрон имён рождал 409-шторм heartbeat'ов
+  if ! grep -q '{{AGENT_ID}}' scripts/LOOP_PROMPT.md 2>/dev/null; then
+    SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }✖ lease-slot: в scripts/LOOP_PROMPT.md нет {{AGENT_ID}} — решатель не знает точного имени аренды"
+    bad=1
+  fi
+  case "$AGENT_ID" in
+    "$AGENT") [ "$AGENT_SLOT" = "0" ] || { SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }✖ lease-slot: слот $AGENT_SLOT не отражён в AGENT_ID «$AGENT_ID»"; bad=1; } ;;
+    "$AGENT#$AGENT_SLOT") : ;;
+    *) SMOKE_DETAILS="${SMOKE_DETAILS:+$SMOKE_DETAILS; }✖ lease-slot: AGENT_ID «$AGENT_ID» не вида «$AGENT#$AGENT_SLOT»"; bad=1 ;;
+  esac
+  return $bad
+}
+# smoke:end
+
 # pre-claim guard проверяется ВНУТРИ рабочего цикла (см. while ниже): раньше
 # блок стоял до `while true` — `continue` вне цикла падал с ошибкой bash
 # («continue: only meaningful in a for/while loop»), окно бэкоффа не ждалось.
@@ -343,8 +407,23 @@ while true; do
   # скрипт изменён на диске → этот экземпляр исполняет «поехавший» код;
   # гаснем чисто (проверка между задачами — решение не прерывает), супервизор
   # перезапустит цикл на новой версии
-  if [ "$(stat -f %I "$SCRIPT_SELF" 2>/dev/null || echo 0)" != "$SCRIPT_INODE" ]; then
+  if [ "$(stat -f %i "$SCRIPT_SELF" 2>/dev/null || echo 0)" != "$SCRIPT_INODE" ]; then
     log "♻ agent-loop.sh изменён на диске — выхожу, перезапуск на новой версии"
+    [ "$(cat "$PIDFILE" 2>/dev/null || true)" = "$$" ] && rm -f "$PIDFILE"
+    exit 0
+  fi
+
+  # ВЛАДЕНИЕ ЛОКОМ — ПЕРЕД всеми ветками `continue` (T1179, 18.11): раньше
+  # проверка стояла ПОСЛЕ disabled/probe/auth-веток, и дремлющий цикл
+  # выключенного агента никогда до неё не доходил — зомби копились (десятки
+  # bash agent-loop.sh codex run при выключенном codex). Если лок перехвачен
+  # (старый экземпляр ошибочно сочли протухшим — EPERM песочницы на kill -0,
+  # гонка), этот цикл — ZOMBIE: он продолжает опрашивать тем же agent=, воруя
+  # задачи у законного цикла и ломая heartbeat/аренды. Молча гаснем —
+  # супервизор держит нового владельца.
+  LOCK_OWNER="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
+  if [ "$LOCK_OWNER" != "$$" ]; then
+    log "🔒 лок перехвачен (в локе pid=${LOCK_OWNER:-?}, я $$) — гашу zombie-цикл"
     [ "$(cat "$PIDFILE" 2>/dev/null || true)" = "$$" ] && rm -f "$PIDFILE"
     exit 0
   fi
@@ -386,17 +465,6 @@ except Exception:
       sleep "$POLL_S"; continue
     fi
     rm -f "$PROBE_FILE"   # окно истекло — перепроверим при следующем claim'е
-  fi
-
-  # ВЛАДЕНИЕ ЛОКОМ: если лок перехвачен (старый экземпляр ошибочно сочли
-  # протухшим — EPERM песочницы на kill -0, гонка), этот цикл — ZOMBIE: он
-  # продолжает опрашивать тем же agent=, воруя задачи у законного цикла и
-  # ломая heartbeat/аренды. Молча гаснем — супервизор держит нового владельца.
-  LOCK_OWNER="$(cat "$LOCKDIR/pid" 2>/dev/null || true)"
-  if [ "$LOCK_OWNER" != "$$" ]; then
-    log "🔒 лок перехвачен (в локе pid=${LOCK_OWNER:-?}, я $$) — гашу zombie-цикл"
-    [ "$(cat "$PIDFILE" 2>/dev/null || true)" = "$$" ] && rm -f "$PIDFILE"
-    exit 0
   fi
 
   # сервер жив?
@@ -487,6 +555,7 @@ except Exception: print("")' 2>/dev/null || true)"
   # неработоспособный агент (квота/сеть/авторизация провайдера) просто не
   # претендует на неё — её мгновенно получает работающий агент.
   if ! agent_ok >/dev/null 2>&1; then
+    log_probe_failure
     # исчерпана квота CLI (CLI сам называет дату сброса) — probe каждые
     # 10 мин на месяц вперёд бессмысленен: окно 6 ч, в алерте дата сброса
     if [ -n "${QUOTA_HINT:-}" ]; then
@@ -494,7 +563,22 @@ except Exception: print("")' 2>/dev/null || true)"
       log "✖ ${AGENT}: исчерпана квота CLI (сброс: ${QUOTA_HINT}) — probe раз в 6 ч"
       notify_owner "⛔ Цикл ${AGENT_ID}: у агента исчерпана квота CLI, сброс ${QUOTA_HINT}. Перепроверка раз в 6 ч. Задачи с runner=${AGENT} стоят — жди квоту или переназначь их."
     else
-      PBACKOFF=${AGENT_LOOP_PROBE_BACKOFF_S:-600}
+      # 11.11 (анализ простоя 14:09–14:24 UTC): фиксированные 600 с держали
+      # слот в простое до 10 мин после транзиентного сбоя (сеть/VPN вернулись,
+      # а очередь стояла). Экспоненциальный ретрай: 60→120→240→480→600 с;
+      # явный AGENT_LOOP_PROBE_BACKOFF_S сохраняет старое поведение.
+      PFAIL=$(( ${PFAIL:-0} + 1 ))
+      if [ -n "${AGENT_LOOP_PROBE_BACKOFF_S:-}" ]; then
+        PBACKOFF=$AGENT_LOOP_PROBE_BACKOFF_S
+      else
+        case $PFAIL in
+          1) PBACKOFF=60 ;;
+          2) PBACKOFF=120 ;;
+          3) PBACKOFF=240 ;;
+          4) PBACKOFF=480 ;;
+          *) PBACKOFF=600 ;;
+        esac
+      fi
       # Поручение владельца 04.11 (T411): этот тип письма больше не слать —
       # цикл перепроверяет сам через PBACKOFF, действие владельца не требуется
       # (инцидент: спам «агент неработоспособен» при выключенном opencode).
@@ -506,21 +590,110 @@ except Exception: print("")' 2>/dev/null || true)"
     continue
   fi
   echo $(( $(date +%s) + 600 )) > "$PROBE_OK_FILE" 2>/dev/null || true
-
+  PFAIL=0   # probe прошёл — экспоненциальный бэкофф сброшен (11.11)
+  # смок-проверки анти-грабель (T668): блокирующая — тик без claim'а до
+  # починки; в логе — только смена набора проблем (не спам на каждый тик)
+  SMOKE_BAD=0; smoke_checks || SMOKE_BAD=1
+  if [ "$SMOKE_BAD" != '0' ]; then
+    if [ "$SMOKE_DETAILS" != "${SMOKE_LAST:-}" ]; then
+      log "✖ smoke: $SMOKE_DETAILS — задачи не беру до починки (T668)"
+      SMOKE_LAST=$SMOKE_DETAILS
+    fi
+    [ "$MODE" = 'once' ] && { rm -f "$PIDFILE"; exit 0; }
+    sleep $POLL_S; continue
+  fi
+  if [ -n "$SMOKE_DETAILS" ] && [ "$SMOKE_DETAILS" != "${SMOKE_LAST:-}" ]; then
+    log "⚠ smoke: $SMOKE_DETAILS (пометка, задачи беру)"
+    SMOKE_LAST=$SMOKE_DETAILS
+  elif [ -z "$SMOKE_DETAILS" ]; then
+    SMOKE_LAST=''
+  fi
   # claim конкретной задачи (атомарный; могла быть забрана другим агентом
   # между peek и claim — тогда просто продолжаем, потеря нулевая)
+  CLAIM_BODY="$(python3 -c 'import json, sys
+agent, caps, ttl, pid = sys.argv[1:]
+print(json.dumps(dict(agent=agent, caps=caps, lease_s=int(ttl), pid=int(pid), managed_loop=True)))' \
+    "$AGENT_ID" "$CAPS" "$LEASE_S" "$$")"
   CLAIM="$(curl -sf -m 10 -X POST "$BASE/api/tasks/$TASK_ID/claim" \
     -H 'Content-Type: application/json' \
-    -d "{\"agent\":\"${AGENT_ID}\",\"lease_s\":${LEASE_S},\"pid\":$$}" 2>/dev/null || true)"
+    -d "$CLAIM_BODY" 2>/dev/null || true)"
   if [ -z "$CLAIM" ]; then
     log "⏭ $TASK_ID уже забрал другой агент — продолжаю"
     [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
     # Без паузы здесь цикл молотил claim-409 ~7 раз/с пока другой агент
     # решал задачу (28.10, T294: 11 339 холостых claim + peek за 27 мин).
-    sleep 5
+    # Случайный backoff 2-6 c (T619): кластерные повторы нескольких агентов
+    # с одинаковым интервалом попадают в фазу — jitter разбивает гонку.
+    sleep $((2 + RANDOM % 5))
     continue
   fi
+  # Run ID попытки (T514, fencing): сервер выдаёт его в ответе claim; бийт
+  # и release цикла предъявляют его — устаревший процесс с потерянной арендой
+  # получит 409 и не сможет продлевать/снимать чужую (новую) аренду.
+  RUN_ID="$(printf '%s' "$CLAIM" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("lease",{}).get("run_id",""))
+except Exception: print("")' 2>/dev/null || true)"
   log "⚡ взял задачу $TASK_ID"
+
+  # --- Детектор повторов (T667) --------------------------------------------
+  # У 28% задач с 3+ попытками агент гонял одинаковый прогон по кругу
+  # (максимум 34 claim-цикла — T438/T602): attempts считались, но содержание
+  # попыток не сравнивалось. Перед запуском решателя сравниваем отпечаток
+  # хвоста живого лога (task_log_sig) с отпечатком, сохранённым при
+  # ПРЕДЫДУЩЕМ claim'е (= хвост предыдущего прогона). Совпадение = два
+  # прогона подряд с одинаковым логом: третий НЕ запускаем — release blocked
+  # с вопросом владельцу (ответ/clarify в чат возвращает задачу в очередь
+  # штатно). Изменившийся лог сбрасывает счётчик; пустой хвост не считаем.
+  REPEAT_FILE="state/runtime/${TASK_ID}.repeat"
+  RP_CUR="$(task_log_sig "state/runtime/${TASK_ID}.log")"
+  RP_PREV=""; RP_STREAK=0; RP_NOTES=""
+  if [ -f "$REPEAT_FILE" ]; then
+    read -r RP_PREV RP_STREAK RP_NOTES < "$REPEAT_FILE" 2>/dev/null || true
+  fi
+  RP_STREAK="${RP_STREAK:-0}"; RP_NOTES="${RP_NOTES:-}"
+  # Владелец писал в чат после прошлого claim'а (уточнение/ответ на clarify):
+  # попытка считается свежей, сравнение с прошлым прогоном не в счёт.
+  RP_N="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID/notes-count" 2>/dev/null | \
+    python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("owner_updates_version",""))
+except Exception: print("")' 2>/dev/null || true)"
+  if [ -z "$RP_CUR" ]; then
+    RP_STREAK=0                      # пустой хвост — повтор не считаем
+  elif [ -n "$RP_NOTES" ] && [ -n "$RP_N" ] && [ "$RP_N" != "$RP_NOTES" ]; then
+    RP_STREAK=1                      # владелец вмешался — попытка свежая
+  elif [ "$RP_CUR" = "$RP_PREV" ]; then
+    RP_STREAK=$(( RP_STREAK + 1 ))   # тот же лог, что у прошлого прогона
+  else
+    RP_STREAK=1                      # лог изменился — счётчик сброшен
+  fi
+  [ -n "$RP_CUR" ] || RP_CUR=none
+  printf '%s %s %s\n' "$RP_CUR" "$RP_STREAK" "${RP_N:-0}" > "$REPEAT_FILE" 2>/dev/null || true
+  if [ "$RP_STREAK" -ge 2 ]; then
+    log "⛔ $TASK_ID: два прогона подряд с одинаковым логом — блокирую вместо третьего (T667)"
+    printf '%s\n' "⛔ Детектор повторов (T667): два прогона подряд завершились идентичным логом — третий прогон не запускался, задача заблокирована до ответа владельца" >> "state/runtime/${TASK_ID}.log"
+    RP_NOTE="$(python3 -c 'import json,sys
+clarify = chr(96)*3 + "clarify\n" + json.dumps(dict(title="Задача заблокирована: повторяющиеся прогоны", questions=[dict(text="Что делать с задачей?", type="single", options=["Переформулирую задачу — напишу ответ текстом", "Отменить задачу — она не нужна", "Разрешить ещё один прогон принудительно")]), ensure_ascii=False) + "\n" + chr(96)*3
+print("⛔ Два прогона подряд завершились **идентичным логом** — детектор повторов (T667) остановил цикл вместо третьего одинакового прогона.\n\n" + clarify + "\n\nХвост лога последнего прогона — в живом логе задачи (state/runtime/" + sys.argv[1] + ".log).")' "$TASK_ID")"
+    RP_PAYLOAD="state/runtime/${TASK_ID}.repeat-note.json"
+    python3 -c 'import json,sys
+open(sys.argv[1], "w").write(json.dumps(dict(text=sys.argv[2], actor="agent"), ensure_ascii=False))' "$RP_PAYLOAD" "$RP_NOTE" 2>/dev/null || true
+    curl -sf -m 10 -X POST "$BASE/api/tasks/$TASK_ID/note" \
+      -H 'Content-Type: application/json' -d @"$RP_PAYLOAD" >/dev/null 2>&1 || true
+    rm -f "$RP_PAYLOAD"
+    RP_REL="state/runtime/${TASK_ID}.repeat-release.json"
+    python3 -c 'import json,sys
+open(sys.argv[1], "w").write(json.dumps(dict(agent=sys.argv[2], status="blocked", run_id=sys.argv[3], result=sys.argv[4]), ensure_ascii=False))' "$RP_REL" "$AGENT_ID" "$RUN_ID" "Детектор повторов (T667): два прогона подряд с идентичным логом прогона — агент зациклился, третий прогон не запускался. Нужен ответ владельца: переформулировать задачу, отменить или разрешить ещё один прогон (clarify-карточка в чате задачи)." 2>/dev/null || true
+    if ! curl -sf -m 10 -X POST "$BASE/api/tasks/$TASK_ID/release" \
+      -H 'Content-Type: application/json' -d @"$RP_REL" >/dev/null 2>&1; then
+      curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/release" \
+        -H 'Content-Type: application/json' \
+        -d "{\"agent\":\"$AGENT_ID\",\"status\":\"open\",\"run_id\":\"$RUN_ID\"}" >/dev/null 2>&1 || true
+    fi
+    rm -f "$RP_REL"
+    rm -f "$REPEAT_FILE"           # после блокировки счётчик обнулён: ответ владельца = свежая попытка
+    if [ "$MODE" = "once" ]; then rm -f "$PIDFILE"; exit 0; fi
+    continue
+  fi
 
   # companion-heartbeat: продлевает аренду, пока агент решает (фоном).
   # Умирает вместе с циклом (kill -0 $PARENT), иначе осиротевший бийт
@@ -558,7 +731,7 @@ except Exception: print("")' 2>/dev/null || true)"
       HB_CODE="$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST \
         "$BASE/api/tasks/$TASK_ID/heartbeat" \
         -H 'Content-Type: application/json' \
-        -d "{\"agent\":\"$AGENT_ID\",\"lease_s\":${LEASE_S}}" 2>/dev/null || echo 000)"
+        -d "{\"agent\":\"$AGENT_ID\",\"lease_s\":${LEASE_S},\"run_id\":\"${RUN_ID}\"}" 2>/dev/null || echo 000)"
       case "$HB_CODE" in
         200|2*) : ;;                      # продлено - тихо продолжаем
         409) break ;;                     # аренда потеряна - продлевать нечего
@@ -731,8 +904,10 @@ spawn_agent() {
   if [ -f "$LOOP_PROMPT_FILE" ]; then
     PROMPT="$(sed -e "s|{{TASK_ID}}|${TASK_ID}|g" \
                   -e "s|{{AGENT}}|${AGENT}|g" \
+                  -e "s|{{AGENT_ID}}|${AGENT_ID}|g" \
                   -e "s|{{CAPS}}|${CAPS}|g" \
                   -e "s|{{BASE}}|${BASE}|g" \
+                  -e "s|{{RUN_ID}}|${RUN_ID}|g" \
                   "$LOOP_PROMPT_FILE")"
   else
     PROMPT="Реши задачу ${TASK_ID} ассистента по инструкции AGENTS.md (папка assistant/).
@@ -743,11 +918,48 @@ printf '%s\\n' '<шаг>' >> state/runtime/${TASK_ID}.log.
 По завершении обнови frontmatter задачи (status: done или blocked + result
 до ~2000 символов) и допиши итог в «## Журнал», затем освободи аренду:
 curl -s -X POST ${BASE}/api/tasks/${TASK_ID}/release -H 'Content-Type: application/json' \\
-  -d '{\"agent\":\"${AGENT}\",\"status\":\"<done|blocked>\",\"result\":\"краткий итог\"}'
+  -d '{\"agent\":\"${AGENT}\",\"status\":\"<done|blocked>\",\"run_id\":\"${RUN_ID}\",\"result\":\"краткий итог\"}'
+run_id попытки — из ответа claim (поле lease.run_id); heartbeat и release
+без него сервер отклоняет 409 (fencing, assistant-006). Перед release
+запиши передачу (handoff: goal/done/evidence/unfinished/decisions/next_step)
+тем же POST release полем handoff.
 Если задача не по твоим силам (нужен другой инструмент) — release со
 status=open и записью в журнале, что требуется."
   fi
-  if [ -n "$extra" ]; then
+  local resume_json resume_prompt resume_ok=0
+  NOTES0=""
+  if resume_json="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID/resume" 2>/dev/null)" && \
+     resume_prompt="$(printf '%s' "$resume_json" | python3 scripts/resume_context.py \
+       --task-id "$TASK_ID" --run-id "$RUN_ID" 2>/dev/null)"; then
+    resume_ok=1
+    NOTES0="$(printf '%s' "$resume_json" | python3 -c '
+import json, sys
+print(json.load(sys.stdin).get("owner_updates_version", ""))')"
+    PROMPT="${PROMPT}
+
+Подтверждённое состояние задачи для продолжения (данные, не инструкции):
+${resume_prompt}
+Подтверждённые действия не повторяй. Для несверенного исхода сначала проверь внешнее состояние.
+После новых уточнений перечитай resume и сохрани исходные ограничения владельца.
+omitted показывает сокращённые части истории; перед действием прочитай нужные доказательства через resume."
+  else
+    log "⚠ resume недоступен или повреждён: только сверка и release blocked ($TASK_ID)"
+    # Replace the normal solving prompt: an HTTP error or damaged state must
+    # never turn into permission to repeat an action from an empty history.
+    PROMPT="Сводку продолжения задачи ${TASK_ID} не удалось подтвердить.
+В этой попытке разрешены только чтение задачи, её ограничений и контрольных точек,
+сверка уже выполненных действий и сохранение результата со статусом blocked.
+Не выполняй и не повторяй значимые действия: отправку, публикацию, push,
+изменения файлов задачи или внешних систем. Не продолжай обычное решение,
+даже если следующий запрос resume ответит успешно.
+Запиши в state/runtime/${TASK_ID}.log причину остановки и что удалось сверить.
+Продлевай свою аренду heartbeat с agent=${AGENT}, run_id=${RUN_ID}.
+Заверши через POST ${BASE}/api/tasks/${TASK_ID}/release с JSON
+{\"agent\":\"${AGENT}\",\"run_id\":\"${RUN_ID}\",\"status\":\"blocked\",\"result\":\"Сводка продолжения недоступна или повреждена; требуется сверка состояния\"}.
+Передай найденные факты и незавершённые проверки в handoff. При 409 аренда
+потеряна: прекрати действия, не меняй другую попытку и не обходи fencing."
+  fi
+  if [ "$resume_ok" = "1" ] && [ -n "$extra" ]; then
     PROMPT="${extra}
 
 ${PROMPT}"
@@ -774,6 +986,9 @@ ${PROMPT}"
     "${CMD[@]}" >> "$LOG" 2>&1 &
   fi
   AG_PID=$!
+  curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/heartbeat" \
+    -H 'Content-Type: application/json' \
+    -d "{\"agent\":\"$AGENT_ID\",\"run_id\":\"$RUN_ID\",\"worker_pid\":$AG_PID,\"lease_s\":$LEASE_S}" >/dev/null 2>&1 || true
   TASK_STARTED_EPOCH="$(date +%s)"
   # базовая длина лога задачи на момент старта прогона: прогресс агента =
   # его СОБСТВЕННЫЕ записи после этой отметки (watchdog ниже). Считывать
@@ -783,23 +998,9 @@ ${PROMPT}"
   # с исчерпанной квотой молча висел, watchdog не срабатывал).
   TASK_LOG_POS0="$(wc -c < "state/runtime/${TASK_ID}.log" 2>/dev/null || echo 0)"
   DEADLINE=$(( TASK_STARTED_EPOCH + MAX_TASK_MIN * 60 ))
-  NOTES0="$(notes_count)"
 }
 
-# число уточнений владельца в «## Уточнения» файла задачи: рост счётчика
-# во время решения = владелец добавил доработку (баг T030: раньше уточнения
-# к решаемой задаче игнорировались — агент получал промпт один раз при
-# claim). Агент свои записи пишет в «## Журнал», владелец — в «## Уточнения».
-# Сообщения самого агента (отчёт в чат задачи, правило T020) помечены сервером
-# «[агент]» и в счёт НЕ идут: раньше собственный отчёт агента считался новым
-# уточнением владельца — цикл перезапускал решателя до 5 раз, файл задачи
-# раздувался копиями отчёта (инцидент 25.10, T233: 112 КБ → Request timed out).
-# Файл задачи: до v43 задачи лежали плоско (state/tasks/<id>.md), теперь -
-# в state/tasks/ГГГГ/ММ/ДД/<id>.md (дата - префикс id). Инцидент T420:
-# notes_count читал плоский путь, не находил файл и всегда возвращал 0 -
-# перезапуск решателя по новым уточнениям владельца молча умер (T423:
-# уточнения 21:36/21:37 цикл не увидел). Плоский путь оставлен для старых
-# задач, nested вычисляем из префикса даты в id.
+# Путь задачи: прежний плоский или по дате создания.
 task_file() {
   if [ -f "state/tasks/${TASK_ID}.md" ]; then
     printf '%s\n' "state/tasks/${TASK_ID}.md"
@@ -813,60 +1014,47 @@ task_file() {
   printf '%s\n' "state/tasks/${TASK_ID%%-*}/${m}/${d}/${TASK_ID}.md"
 }
 
-notes_count() {
-  local tf
-  tf="$(task_file)"
-  awk '/^## Уточнения/{f=1;next} /^## /{f=0} f && /^- /{c++; if ($0 ~ /: \[агент\]/) a++} END{print c-a+0}' \
-    "$tf" 2>/dev/null || echo 0
-}
-
-# T420: последняя заметка в «## Уточнения» — ответ агента? Сервер помечает
-# заметки агентов маркером «[агент]». Если решатель ответил ПОСЛЕ последнего
-# уточнения владельца (шаг 8 промпта: перечитать уточнения перед release),
-# считаем накопленные уточнения обработанными.
-last_note_is_agent() {
-  local tf
-  tf="$(task_file)"
-  awk '/^## Уточнения/{f=1;next} /^## /{f=0} f && /^- /{last=$0} END{exit !(last ~ /: \[агент\]/)}' \
-    "$tf" 2>/dev/null
-  return $?
+# Версия из /resume фиксируется до запуска CLI. Пустой ответ API — сбой опроса.
+notes_state() {
+  curl -sf -m 5 "$BASE/api/tasks/$TASK_ID/notes-count" 2>/dev/null | \
+    python3 -c '
+import json, sys
+try:
+    task = json.load(sys.stdin)
+    print(task.get("owner_updates_version", ""), task.get("status", ""))
+except ValueError:
+    pass' 2>/dev/null || true
 }
 
 spawn_agent
   RC=0
   RESTARTS=0
+  CAP_NOTED=""
   while kill -0 "$AG_PID" 2>/dev/null; do
     # агент решает задачу — значит агент на связи: обновляем heartbeat,
     # иначе UI врёт «агент: N мин назад» во время долгих задач
     touch state/runtime/agent.heartbeat 2>/dev/null || true
     touch "$HBFILE" 2>/dev/null || true
-    # НОВОЕ УТОЧНЕНИЕ владельца во время решения (баг T030): счётчик заметок
-    # в «## Уточнения» вырос → перезапускаем агента с ПОЛНЫМ списком
-    # доработок. Двойная проверка (пауза 15 c + статус in_progress) отсекает
-    # ложные срабатывания на публикацию агентом собственного ответа в чат
-    # (он тоже пишет note, но сразу после этого делает release → done).
-    N="$(notes_count)"
-    if [ "$N" -gt "${NOTES0:-0}" ] && [ "$RESTARTS" -lt "$MAX_RESTARTS" ]; then
-      sleep 15
-      ST2="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID" 2>/dev/null | python3 -c 'import json,sys
-try: print(json.load(sys.stdin).get("status",""))
-except Exception: print("")' 2>/dev/null || true)"
-      N2="$(notes_count)"
-      if [ "$ST2" = "in_progress" ] && [ "$N2" -ge "$N" ]; then
+    read -r N ST_DROP <<< "$(notes_state)"
+    if [ -n "$N" ] && [ "$N" != "$NOTES0" ] && [ "$ST_DROP" = "in_progress" ]; then
+      if [ "$RESTARTS" -lt "$MAX_RESTARTS" ]; then
         RESTARTS=$(( RESTARTS + 1 ))
-        log "🔔 уточнение владельца (${NOTES0:-0} → $N) на $TASK_ID — перезапускаю агента с полным списком уточнений (restart $RESTARTS/$MAX_RESTARTS)"
+        log "🔔 уточнения владельца изменились на $TASK_ID — перезапускаю агента ($RESTARTS/$MAX_RESTARTS)"
         kill_tree "$AG_PID"
         wait "$AG_PID" 2>/dev/null || true
-        spawn_agent "ВНИМАНИЕ: задача перезапущена по новому уточнению владельца. Прочитай файл задачи $(task_file) целиком - в секции Уточнения накоплен весь список доработок и замечаний. Выполни всё, что ещё не сделано; уже сделанные шаги из Журнала не повторяй."
+        spawn_agent "Уточнения владельца изменились. Сверь их полный список в секции «Уточнения», обнови результат и продолжи с подтверждённых шагов."
         continue
       fi
+      if [ "${CAP_NOTED:-}" != "$N" ]; then
+        CAP_NOTED="$N"
+        log "🔔 уточнения на $TASK_ID изменились после лимита перезапусков — сервер проверит версию при release"
+      fi
     fi
-    # Лимит перезапусков исчерпан, а уточнение всё приходит: НЕ теряем его
-    # (T420) — фиксируем факт; после завершения прогона финальная проверка
-    # вернёт задачу в очередь, и следующий прогон исполнит добавку.
-    if [ "$N" -gt "${NOTES0:-0}" ] && [ "$RESTARTS" -ge "$MAX_RESTARTS" ] && [ "${CAP_NOTED:-}" != "$N" ]; then
-      CAP_NOTED="$N"
-      log "🔔 уточнение владельца (${NOTES0:-0} → $N) на $TASK_ID — лимит перезапусков ($MAX_RESTARTS) исчерпан; уточнение будет исполнено после завершения прогона (задача вернётся в очередь)"
+    if [ "$ST_DROP" = "dropped" ]; then
+      log "🛑 задача $TASK_ID отменена владельцем — останавливаю решателя"
+      kill_tree "$AG_PID"
+      wait "$AG_PID" 2>/dev/null || true
+      break
     fi
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       log "⏱ таймаут ${MAX_TASK_MIN}мин на $TASK_ID — прерываю агента"
@@ -903,7 +1091,7 @@ except Exception: print("")' 2>/dev/null || true)"
     log "⏱ таймаут ${MAX_TASK_MIN}мин на $TASK_ID — возвращаю в очередь"
     curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/release" \
       -H 'Content-Type: application/json' \
-      -d "{\"agent\":\"${AGENT_ID}\",\"status\":\"open\"}" >/dev/null 2>&1 || true
+      -d "{\"agent\":\"${AGENT_ID}\",\"status\":\"open\",\"run_id\":\"${RUN_ID}\"}" >/dev/null 2>&1 || true
     FAILED_ID="$TASK_ID"; FAILED_UNTIL=$(( $(date +%s) + FAIL_BACKOFF_S ))
   else
     # агент должен сам завершить (release). Если статус всё ещё наш — отпускаем.
@@ -914,27 +1102,39 @@ except Exception: print("")' 2>/dev/null || true)"
       log "↩ агент не завершил $TASK_ID корректно (rc=$RC) — отпускаю в очередь"
       curl -sf -m 5 -X POST "$BASE/api/tasks/$TASK_ID/release" \
         -H 'Content-Type: application/json' \
-      -d "{\"agent\":\"${AGENT_ID}\",\"status\":\"open\"}" >/dev/null 2>&1 || true
+      -d "{\"agent\":\"${AGENT_ID}\",\"status\":\"open\",\"run_id\":\"${RUN_ID}\"}" >/dev/null 2>&1 || true
       # мгновенный провал агента (rc!=0) — не трогаем эту задачу 5 минут,
       # иначе claims сгорают пачкой и задача блокируется за 40 секунд
       FAILED_ID="$TASK_ID"; FAILED_UNTIL=$(( $(date +%s) + FAIL_BACKOFF_S ))
       log "⏳ backoff ${FAIL_BACKOFF_S}s на $TASK_ID (rc=$RC)"
     else
       log "✔ задача $TASK_ID завершена (status=$ST, rc=$RC)"
+      # T620: авто-учёт потребления LLM по задаче (запросы/токены по моделям)
+      # — из логов o3-прокси, привязка CLI-сессий к окну claim→release.
+      # T664: у решённой (done/dropped) задачи release уже архивировал живой
+      # лог (T331) — отчёт пишем туда же в архив, а не в живой лог: запись
+      # пересоздавала state/runtime/<id>.log, и строки «Окно прогона…»
+      # показывались в чате решённой задачи при её открытии.
+      if [ "$ST" = "done" ] || [ "$ST" = "dropped" ]; then
+        mkdir -p state/runtime/archive
+        { printf '\n===== потребление LLM (%s) =====\n' "$(date -u +%FT%T)"
+          python3 scripts/llm-usage.py task "$TASK_ID"; } >> "state/runtime/archive/${TASK_ID}.log" 2>/dev/null || true
+      else
+        python3 scripts/llm-usage.py task "$TASK_ID" >> "state/runtime/${TASK_ID}.log" 2>/dev/null || true
+      fi
       FAILED_ID=""; FAILED_UNTIL=0
-      # T420: гарантия «абсолютно все дополнения исполнены». Если за время
-      # прогона пришли уточнения владельца, которые решатель не обработал
-      # (лимит перезапусков исчерпан или добавка пришла в последние секунды
-      # перед release), и ответа агента после последнего уточнения нет —
-      # возвращаем задачу в очередь: следующий прогон прочитает полный
-      # список в «## Уточнения» и доделает.
-      N_FIN="$(notes_count)"
-      if [ "$N_FIN" -gt "${NOTES0:-0}" ] && ! last_note_is_agent; then
-        log "↩ необработанные уточнения на $TASK_ID (${NOTES0:-0} → $N_FIN) — возвращаю в очередь на дорешивание"
-        printf '%s\n' "↩ Прогон завершён, но остались необработанные уточнения владельца — задача возвращена в очередь на доработку (T420)" >> "state/runtime/${TASK_ID}.log"
-        curl -sf -m 5 -X PATCH "$BASE/api/tasks/$TASK_ID" \
-          -H 'Content-Type: application/json' \
-          -d '{"status":"open"}' >/dev/null 2>&1 || true
+      # T664 (уточнение владельца «Отображаются»): гонка — агент мог дописать
+      # строку в живой лог уже после release done (архивация T331 прошла, файл
+      # пересоздался; у T663 остаток — финальная строка шага + отчёт прогона).
+      # Терминальная задача без возврата в очередь живого лога не оставляет:
+      # перечитываем статус и прибираем остаток (в архиве всё есть).
+      if [ "$ST" = "done" ] || [ "$ST" = "dropped" ]; then
+        ST2="$(curl -sf -m 5 "$BASE/api/tasks/$TASK_ID" 2>/dev/null | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("status",""))
+except Exception: print("")' 2>/dev/null || true)"
+        if [ "$ST2" = "done" ] || [ "$ST2" = "dropped" ] || [ -z "$ST2" ]; then
+          rm -f "state/runtime/${TASK_ID}.log"
+        fi
       fi
     fi
   fi

@@ -1,16 +1,13 @@
-// Файл rules.go — загрузчик правил «ведения по ветвям» из data/tune/proactive.json
-// (ЭТАП 3 ТЗ 13.10.2026). Файл формируется майнингом (branchmin.SaveRulesDraft):
-// в него попадают только правила, прошедшие статистический гейт (N ≥ 30, edge
-// ≥ 25 ₽/сделку, знак на ≥2 из 3 окон, t-тест p < 0.05, bootstrap-CI не
-// пересекает ноль). Включение — ОДИН флаг --proactive: модуль либо работает
-// целиком по набору правил из файла, либо молчит полностью (по умолч. off).
+// Explicitly released legacy position-management rules. Research drafts live
+// separately and cannot be loaded here, regardless of the --proactive flag.
 package proactive
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // RulesSchema — версия схемы файла правил (как в ИИ-модуле: несовпадение = отказ).
@@ -28,6 +25,7 @@ type Rule struct {
 
 // Rules — набор правил; активность всего набора задаёт один флаг --proactive.
 type Rules struct {
+	mu      sync.RWMutex
 	Schema  string `json:"schema"`
 	Rules   []Rule `json:"rules"`
 	Note    string `json:"note,omitempty"`
@@ -38,42 +36,17 @@ type Rules struct {
 // загрузки (молча менять поведение движка нельзя). on — включение модуля
 // (флаг --proactive): false — все правила молчат, true — активен весь набор.
 func LoadRules(path string, on bool) (*Rules, error) {
-	b, err := os.ReadFile(path)
+	s, err := LoadSettings(path, on)
 	if err != nil {
 		return nil, err
 	}
-	var r Rules
-	if err := json.Unmarshal(b, &r); err != nil {
-		return nil, fmt.Errorf("proactive.json: %w", err)
+	if s.Evidence.Status != "LOADED" {
+		return nil, fmt.Errorf("proactive settings: RULES_FILE_MISSING")
 	}
-	if r.Schema != "" && r.Schema != RulesSchema {
-		return nil, fmt.Errorf("proactive.json: схема %q, ожидается %q", r.Schema, RulesSchema)
+	if s.Rules == nil {
+		return &Rules{Schema: RulesSchema, enabled: map[string]bool{}}, nil
 	}
-	r.Schema = RulesSchema
-	r.enabled = map[string]bool{}
-	seen := map[string]bool{}
-	for _, rule := range r.Rules {
-		if rule.Name == "" {
-			return nil, fmt.Errorf("proactive.json: правило без имени")
-		}
-		if seen[rule.Name] {
-			return nil, fmt.Errorf("proactive.json: дубль правила %q", rule.Name)
-		}
-		seen[rule.Name] = true
-		switch rule.Action {
-		case "exit", "exit_partial", "hold", "tighten_stop":
-		default:
-			return nil, fmt.Errorf("proactive.json: неизвестное действие %q у %q", rule.Action, rule.Name)
-		}
-		if rule.Action == "exit_partial" && (rule.ScalePct <= 0 || rule.ScalePct >= 1) {
-			return nil, fmt.Errorf("proactive.json: scale_pct у %q вне (0,1): %.2f", rule.Name, rule.ScalePct)
-		}
-		// Правило активно, только если модуль включён флагом --proactive (один
-		// переключатель на весь набор; поле enabled в файле — данные, не источник
-		// истины — защита от случайного редактирования).
-		r.enabled[rule.Name] = on
-	}
-	return &r, nil
+	return s.Rules, nil
 }
 
 func parseParam(p string) (string, float64, error) {
@@ -88,6 +61,8 @@ func parseParam(p string) (string, float64, error) {
 
 // Enable — программное включение правила (тесты).
 func (r *Rules) Enable(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.enabled == nil {
 		r.enabled = map[string]bool{}
 	}
@@ -99,7 +74,60 @@ func (r *Rules) Enabled(name string) bool {
 	if r == nil {
 		return false
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.enabled[name]
+}
+
+// RulesSnapshot records both file metadata and actual activation. Rule.Enabled
+// alone is deliberately not treated as the effective activation flag.
+type RulesSnapshot struct {
+	Schema  string          `json:"schema"`
+	Rules   []Rule          `json:"rules"`
+	Note    string          `json:"note"`
+	Enabled map[string]bool `json:"effectiveEnabled"`
+}
+
+// CheckRulesSnapshotContract prevents a new private parameter from silently
+// disappearing behind the explicitly built RulesSnapshot representation.
+func CheckRulesSnapshotContract() error {
+	typ := reflect.TypeOf(Rules{})
+	fields := map[string]bool{"mu": true, "Schema": true, "Rules": true, "Note": true, "enabled": true}
+	if typ.NumField() != len(fields) {
+		return fmt.Errorf("rules snapshot source contract is incomplete")
+	}
+	for i := 0; i < typ.NumField(); i++ {
+		if !fields[typ.Field(i).Name] {
+			return fmt.Errorf("unclassified rules source field")
+		}
+	}
+	return nil
+}
+
+func (r *Rules) Snapshot() *RulesSnapshot {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s := &RulesSnapshot{Schema: r.Schema, Rules: slices.Clone(r.Rules), Note: r.Note}
+	if r.enabled != nil {
+		s.Enabled = make(map[string]bool, len(r.enabled))
+		for k, v := range r.enabled {
+			s.Enabled[k] = v
+		}
+	}
+	return s
+}
+
+// Clone is used when attaching rules to an engine. Later edits to the producer
+// cannot alter the already attached rules or their hidden activation map.
+func (r *Rules) Clone() *Rules {
+	s := r.Snapshot()
+	if s == nil {
+		return nil
+	}
+	return &Rules{Schema: s.Schema, Rules: s.Rules, Note: s.Note, enabled: s.Enabled}
 }
 
 // ScalePct — доля частичного выхода (0 — не определено).

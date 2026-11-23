@@ -149,15 +149,32 @@ def save_evals(name: str, cases: list) -> list:
     return cleaned
 
 
-def run_evals(name: str, case_ids=None, by: str = "owner") -> dict:
+def run_evals(name: str, case_ids=None, by: str = "owner",
+              allow_workflow: bool = False) -> dict:
     """Запустить эталоны: на каждый случай создаётся ОБЫЧНЫЙ экземпляр
     навыка (run_skill) с критериями в тексте и тегом eval - решается
-    штатной очередью; результат потом сверяется с критериями."""
+    штатной очередью; результат потом сверяется с критериями.
+
+    allow_workflow=True — для явных owner-прогонов этапного навыка
+    (improve-эксперименты, T702): ночной/автоматический прогон остаётся
+    закрыт (07.11: экземпляр-эталон этапного навыка разворачивается в
+    полный пайплайн с реальной работой агентов)."""
     if not enabled():
         raise PermissionError("evaluation выключен (ASSISTANT_EVALS_ENABLED=0)")
     cases = list_evals(name)
     if not cases:
         raise ValueError("эталонный набор пуст (evals.jsonl)")
+    # Составные навыки (workflow.json с этапами) в eval-прогон не запускаем:
+    # экземпляр-эталон разворачивается в ПОЛНЫЙ пайплайн — с исполнимыми
+    # tool-этапами и реальной работой агентов (07.11: ночной evals-прогон
+    # создал 25 задач, агенты начали разработку и исполнение скриптов).
+    # Эвал такого навыка — отдельное решение владельца, не ночной прогон
+    # (improve-эксперименты проходят с allow_workflow=True).
+    if store.read_skill_workflow(name) is not None and not allow_workflow:
+        raise ValueError(
+            "навык с этапами (workflow.json) не прогоняется через evals/run: "
+            "экземпляр-эталон разворачивается в полный пайплайн с исполнимыми "
+            "этапами. Эвал этапного навыка — вручную, по решению владельца")
     want = set(str(c).strip() for c in (case_ids or []) if str(c).strip())
     created = []
     for c in cases:
@@ -167,7 +184,11 @@ def run_evals(name: str, case_ids=None, by: str = "owner") -> dict:
         text = ("Запуск эталона «%s» навыка «%s» (%s).\n\n"
                 "Критерии готовности (проверяются по факту результата):\n%s\n\n"
                 "%s %s" % (c["title"], name, c["id"], criteria, EVAL_MARK, c["id"]))
-        t = store.run_skill(name, inputs=c.get("inputs") or dict())
+        # trigger="eval": эталонные прогоны не ограничены max_concurrent
+        # навыка — прогоны «до/после» эксперимента сосуществуют по дизайну
+        # (лимит защищает обычные manual/schedule-запуски, не замеры).
+        t = store.run_skill(name, inputs=c.get("inputs") or dict(),
+                            trigger="eval")
         # текст эталона - в тело экземпляра (frontmatter не трогаем)
         t = store.set_task_text(t["id"], text)
         t = store.update_task(t["id"], tags=[EVALS_TAG])

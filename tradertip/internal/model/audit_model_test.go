@@ -15,6 +15,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -54,9 +55,8 @@ func TestAuditModelDimensionConsistency(t *testing.T) {
 
 // refVec — независимое построение признакового вектора по документации полей
 // Features (масштабы и клампы из комментариев в analyzer.go), без переиспользования
-// реализаций-проверяемых. Статистика прошлого опыта (globalEV, winRate) подаётся
-// извне — композиция референса явная.
-func refVec(f Features, globalEV, winRate float64) [NIn]float64 {
+// реализаций-проверяемых. В schema 2 бывшие входы EV/WR зарезервированы и равны 0.
+func refVec(f Features) [NIn]float64 {
 	var x [NIn]float64
 	for i := 0; i < nInd && i < len(f.Ind); i++ {
 		x[idxInd+i] = refClamp(f.Ind[i], -1, 1)
@@ -73,8 +73,8 @@ func refVec(f Features, globalEV, winRate float64) [NIn]float64 {
 	if wd := int(f.Weekday); wd >= 1 && wd <= 5 {
 		x[idxWeekday+wd-1] = 1
 	}
-	x[idxGlobalEV] = refClamp(globalEV/2, -1, 1)
-	x[idxWinRate] = winRate
+	x[idxGlobalEV] = 0
+	x[idxWinRate] = 0
 	if f.IsShort {
 		x[idxIsShort] = 1
 	}
@@ -131,7 +131,6 @@ func TestAuditVecReference(t *testing.T) {
 	if math.Abs(globalEV-2.5) > 1e-9 {
 		t.Fatalf("опорный глобальный EV=%.6f, ожидали 2.5 (различие тикер/глобал должно быть)", globalEV)
 	}
-	wr := a.stats.WinRate("REF")
 
 	weeks := []time.Weekday{time.Sunday, time.Monday, time.Wednesday, time.Saturday}
 	regimes := []string{"", "тренд", "боковик", "волатильность", "флэт"}
@@ -145,10 +144,8 @@ func TestAuditVecReference(t *testing.T) {
 				Strats: []float64{2, -0.3, 0.9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1},
 			}
 			got := a.vec(f)
-			// Зафиксируем семантику: в x[idxGlobalEV] идёт ГЛОБАЛЬНЫЙ EV среза, а не
-			// тикерный (комментарий к константе говорит «глобальный EV тикера» —
-			// фактически читается a.stats.EV → вторая компонента — global).
-			want := refVec(f, globalEV, wr)
+			// Агрегаты поздних исходов не меняют вектор сохранённого входа.
+			want := refVec(f)
 			for i := 0; i < NIn; i++ {
 				if math.Abs(got[i]-want[i]) > 1e-12 {
 					t.Fatalf("vec[%d] = %.6f, эталон %.6f (wd=%v reg=%q)", i, got[i], want[i], wd, reg)
@@ -338,12 +335,12 @@ func TestAuditBiasComposite(t *testing.T) {
 	fresh := time.Now().UTC().Format(time.RFC3339)
 	tradesList := make([]trades.Trade, 0, n)
 	for i := 0; i < n; i++ {
-		tradesList = append(tradesList, trades.Trade{Ticker: "REF", Win: true, PnL: 1000, PnLPct: 5,
-			EntryTime: fresh, ExitTime: fresh, Regime: "тренд"})
+		tradesList = append(tradesList, syntheticModelDecision(trades.Trade{ID: fmt.Sprintf("fresh-%d", i), Ticker: "REF", ContextSource: "snapshot", CommissionSource: "broker", Qty: 200, EntryPrice: 100, ExitPrice: 105, Ind: indVector(0.4), EntryStrats: stratVector(0.4), Win: true, PnL: 1000, PnLPct: 5,
+			EntryTime: fresh, ExitTime: fresh, Regime: "тренд"}))
 	}
 	a.Rebuild(tradesList)
 	f := Features{Ticker: "REF", Regime: "тренд", Weekday: time.Wednesday,
-		Ind: indVector(0.4), Strats: indVector(0.4)}
+		Ind: indVector(0.4), Strats: stratVector(0.4)}
 	net, stat := a.net, a.stats
 	out := net.predict(a.vec(f))
 	wantNet := (out - 0.5) * 2
@@ -371,13 +368,14 @@ func TestAuditRebuildDeterministic(t *testing.T) {
 			if !w {
 				pct = -2.5
 			}
-			out = append(out, trades.Trade{
-				ID: "id-" + string(rune('A'+i)), Ticker: "REF",
-				Win: w, PnL: pct * 100, PnLPct: pct, Regime: "боковик",
+			out = append(out, syntheticModelDecision(trades.Trade{
+				ID: "id-" + string(rune('A'+i)), Ticker: "REF", ContextSource: "snapshot", CommissionSource: "broker", Qty: 200, EntryPrice: 100, ExitPrice: 100 + pct,
+				ExitTime: time.Date(2026, 9, day, 12, i%50, 0, 0, time.UTC).Format(time.RFC3339),
+				Win:      w, PnL: pct * 200, PnLPct: pct, Regime: "боковик",
 				EntryTime: time.Date(2026, 9, day, 10, i%50, 0, 0, time.UTC).Format(time.RFC3339),
 				Ind:       indVector(0.1 * float64(i%7)),
-				EntryRvol: 0.5 + 0.1*float64(i%6), EntryStrats: indVector(0.2 * float64(i%4)),
-			})
+				EntryRvol: 0.5 + 0.1*float64(i%6), EntryStrats: stratVector(0.2 * float64(i%4)),
+			}))
 			day = day + 1 + i%2
 		}
 		return out
@@ -411,10 +409,13 @@ func TestAuditPersistRoundtrip(t *testing.T) {
 		t.Fatalf("NewAnalyzer: %v", err)
 	}
 	tl := []trades.Trade{
-		{Ticker: "REF", Win: true, PnL: 1000, PnLPct: 5, EntryTime: "2026-09-01T10:00:00+03:00",
-			Regime: "тренд", Ind: indVector(0.3), EntryRvol: 1.2, EntryStrats: indVector(0.1)},
-		{Ticker: "REF", Win: false, PnL: -400, PnLPct: -2, EntryTime: "2026-09-02T10:00:00+03:00",
-			Regime: "тренд", Ind: indVector(0.3), EntryRvol: 0.9, EntryStrats: indVector(0.1)},
+		{ID: "roundtrip-1", Ticker: "REF", ContextSource: "snapshot", CommissionSource: "broker", Qty: 200, EntryPrice: 100, ExitPrice: 105, Win: true, PnL: 1000, PnLPct: 5, EntryTime: "2026-09-01T10:00:00+03:00", ExitTime: "2026-09-01T12:00:00+03:00",
+			Regime: "тренд", Ind: indVector(0.3), EntryRvol: 1.2, EntryStrats: stratVector(0.1)},
+		{ID: "roundtrip-2", Ticker: "REF", ContextSource: "snapshot", CommissionSource: "broker", Qty: 200, EntryPrice: 100, ExitPrice: 98, Win: false, PnL: -400, PnLPct: -2, EntryTime: "2026-09-02T10:00:00+03:00", ExitTime: "2026-09-02T12:00:00+03:00",
+			Regime: "тренд", Ind: indVector(0.3), EntryRvol: 0.9, EntryStrats: stratVector(0.1)},
+	}
+	for i := range tl {
+		tl[i] = syntheticModelDecision(tl[i])
 	}
 	a1.Rebuild(tl)
 
@@ -428,6 +429,9 @@ func TestAuditPersistRoundtrip(t *testing.T) {
 	a2, err := NewAnalyzer(path)
 	if err != nil {
 		t.Fatalf("load: %v", err)
+	}
+	if a2.nTr != len(tl) || a2.Info(nil).NeedsRebuild {
+		t.Fatal("round-trip fixture did not train and restore its records")
 	}
 	b2, _ := a2.net.marshal()
 	if string(b2) != string(b1) {
@@ -451,7 +455,7 @@ func TestAuditResetOnIncompatibleModel(t *testing.T) {
 	path := filepath.Join(dir, "model.json")
 	// Пишем файл с заведомо меньшей размерностью W1 (2 входа вместо NIn).
 	bad := json.RawMessage(`{"w1": [[0.1,0.2],[0.3,0.4]], "b1": [0,0], "w2": [0,0], "b2": 0}`)
-	p := persisted{Stats: map[string]persistedStat{}, Net: bad, NTr: 99}
+	p := persisted{FeatureSchemaVersion: featureSchemaVersion, TrainingPolicyVersion: trainingPolicyVersion, Net: bad, NTr: 0, History: []trades.Trade{}, Training: TrainingReport{DatasetSHA256: datasetDigest([]trades.Trade{})}}
 	data, err := json.Marshal(p)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

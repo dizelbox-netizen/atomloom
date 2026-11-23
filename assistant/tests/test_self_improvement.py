@@ -74,14 +74,16 @@ def test_dedup_bumps_occurrences(tmp_path, monkeypatch):
     t2 = _skill_instance("нав-дедуп", status="done")
     _add_stage(t2, "контроль", status="blocked", retry_count=2, max_retries=2)
     r2 = improve.analyze("нав-дедуп")
-    assert r2["new"] == 1  # новый факт (второй экземпляр) -> bump, не дубль
-    assert len(r2["proposals"]) == 1
-    assert r2["proposals"][0]["occurrences"] == 2
+    assert r2["new"] == 2  # новое наблюдение retries и рецепт по двум прогонам
+    retries = [p for p in r2["proposals"] if p["kind"] == "retries"]
+    assert len(retries) == 1
+    assert retries[0]["occurrences"] == 2
+    assert len([p for p in r2["proposals"] if p["kind"] == "recipe"]) == 1
     # повторный анализ без новых фактов ничего не меняет
     r3 = improve.analyze("нав-дедуп")
     assert r3["new"] == 0
-    assert len(r3["proposals"]) == 1
-    assert r3["proposals"][0]["occurrences"] == 2
+    assert len(r3["proposals"]) == 2
+    assert next(p for p in r3["proposals"] if p["kind"] == "retries")["occurrences"] == 2
 
 
 def test_rework_and_knowledge_signals(tmp_path, monkeypatch):

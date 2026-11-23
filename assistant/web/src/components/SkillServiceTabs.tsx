@@ -14,8 +14,8 @@ import type { QualityOverview, Task } from "../types";
  *  Компонент монтируется только при активной вкладке, данные грузит лениво. */
 
 const chipCls =
-  "rounded-md border border-edge px-1.5 py-0.5 text-[10px] text-muted";
-const lblDesc = "text-[11px] text-muted mt-0.5";
+  "rounded-md border border-edge px-1.5 py-0.5 text-[0.6875rem] text-muted";
+const lblDesc = "text-[0.75rem] text-muted mt-0.5";
 const cardCls = "rounded-xl border border-edge bg-panel-2 p-3.5 space-y-3";
 
 type OrchAgents = {

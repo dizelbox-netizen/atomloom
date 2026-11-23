@@ -8,16 +8,19 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from server import audit, config, leases, orchestrator, plan, store, workflow
+from server import agents, audit, config, leases, orchestrator, plan, store, workflow
 
 
 def open_tasks() -> list[dict]:
     # is_parent — по уже распарсенной карточке: раньше на каждую открытую
     # задачу файл перечитывался заново (двойной скан на каждый тик health/
-    # автопилота; фикс 23.10)
+    # автопилота; фикс 23.10). Родитель с завершёнными подзадачами очереди
+    # выдаётся (T775): иначе реоупненный родитель после release open агента
+    # зависал open навсегда — циклы его пропускали, а новых подзадач нет.
     # Фаза 2 (T384): этапы workflow с невыполненными зависимостями
     # (stage_deps) очереди не выдаются — эквивалент BLOCKED.
-    return [t for t in store.list_tasks(status="open") if not plan.is_parent(t)
+    return [t for t in store.list_tasks(status="open")
+            if not (plan.is_parent(t) and plan.has_live_children(t))
             and workflow.is_runnable(t)]
 
 
@@ -64,13 +67,34 @@ def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
     # частичная запись) роняла next/health целиком с KeyError: 'id' (24.10, 2× в
     # server.log) — вместо «у всех пропала очередь» тихо пропускаем такой файл.
     return [t for t in tasks
-            if t.get("status") == "open" and not plan.is_parent(t)
+            if t.get("status") == "open"
+            and not (plan.is_parent(t) and plan.has_live_children(t))
             if t.get("id") and t["id"] not in skip and _ready(t)
             and (not t.get("skill") or
                  active_by_skill.get(str(t["skill"]), 0) <
                  limits.get(str(t["skill"]), 1))
             and not _lease_live_held(t["id"])
             and workflow.is_runnable(t)]
+
+
+def starved_open_tasks() -> list[dict]:
+    """Открытые задачи-«голодранцы» (анализ 20.11, T1346): ни один включённый
+    агент не может взять задачу по роутингу runner/needs — например,
+    runner=codex + needs=mcp (у codex нет нативного mcp). Такая задача висит
+    open неограниченно долго: её нельзя даже claim-нуть, чтобы отдать
+    release blocked. Диагностика для health; решение (снять needs или
+    сменить runner) — за владельцем."""
+    out = []
+    for t in store.list_tasks(status="open"):
+        tid = str(t.get("id") or "")
+        if not tid or (plan.is_parent(t) and plan.has_live_children(t)):
+            continue
+        if any(agents.is_enabled(a) and leases.eligible(t, a, orchestrator.caps_for(a))
+               for a in orchestrator.known_agents()):
+            continue
+        out.append(dict(id=tid, runner=str(t.get("runner") or ""),
+                        needs=str(t.get("needs") or "")))
+    return out
 
 
 def _history_entry(task_id: str, from_status: str | None, to_status: str,
@@ -85,44 +109,54 @@ def _history_entry(task_id: str, from_status: str | None, to_status: str,
 
 
 def append_history(task_id: str, *, from_status: str | None, to_status: str,
-                   actor: str, reason: str = "") -> dict:
+                   actor: str, reason: str = "", run_id: str = "", at: str = "") -> dict:
     t = store.read_task(task_id)
     if not t:
         raise KeyError(task_id)
     hist = list(t.get("history") or [])
-    hist.append(_history_entry(task_id, from_status, to_status, actor, reason))
+    entry = _history_entry(task_id, from_status, to_status, actor, reason)
+    if run_id:
+        entry["run_id"] = run_id
+    if at:
+        entry["at"] = at
+    hist.append(entry)
     return store.update_task(task_id, history=hist[-100:])
 
 
 def finish_fastpath(task_id: str, *, status: str, result: str) -> bool:
     """Finish the deterministic skill runner through the normal lease lifecycle.
 
-    The caller must have claimed the task as ``fastpath``. Releasing the lease
-    while the task is still in_progress prevents another worker from claiming
-    it between lease removal and the final status write.
+    The caller must have claimed the task as ``fastpath``. Keep lease removal
+    and the final status write under the same locks as claim and recovery.
     """
     if status not in ("open", "done", "blocked"):
         raise ValueError("status: open|done|blocked")
-    old = store.read_task(task_id)
-    if not old or old.get("status") != "in_progress" or old.get("assignee") != "fastpath":
-        return False
-    if not leases.release(task_id, "fastpath"):
-        return False
-    fields = {"status": status, "result": (result or "")[:2000],
-              "assignee": "", "lease_until": ""}
-    if status == "open":
-        fails = dict(old.get("agent_fail_at") or {})
-        fails["fastpath"] = store.now_iso()
-        fields["agent_fail_at"] = fails
-        fields["released_open_at"] = store.now_iso()
-        fields["next_claim_after"] = None
-    task = store.update_task(task_id, **fields)
-    append_history(task_id, from_status="in_progress", to_status=status,
-                   actor="fastpath", reason=result[:200] or "skill script")
-    store.append_log(task_id, f"✔ fastpath завершил: {status}"
-                              + (f" — {result[:200]}" if result else ""))
-    audit.record("task.release", actor="fastpath", resource=task_id,
-                 result=status, reason=(result or "")[:200])
+    with leases._LOCK, store._WRITE_LOCK:
+        old = store.read_task(task_id)
+        if not old or old.get("status") != "in_progress" or old.get("assignee") != "fastpath":
+            return False
+        # run_id попытки берём из живой аренды (assistant-006): finish_fastpath
+        # вызывает тот же процесс, что и claim, — fencing пропустит; без него
+        # строгий fencing (аренда с run_id) отклонил бы штатное завершение
+        info = leases.info(task_id) or dict()
+        if not leases.release(task_id, "fastpath",
+                              run_id=str(info.get("run_id") or "")):
+            return False
+        fields = {"status": status, "result": (result or "")[:2000],
+                  "assignee": "", "lease_until": ""}
+        if status == "open":
+            fails = dict(old.get("agent_fail_at") or {})
+            fails["fastpath"] = store.now_iso()
+            fields["agent_fail_at"] = fails
+            fields["released_open_at"] = store.now_iso()
+            fields["next_claim_after"] = None
+        task = store.update_task(task_id, **fields)
+        append_history(task_id, from_status="in_progress", to_status=status,
+                       actor="fastpath", reason=result[:200] or "skill script")
+        store.append_log(task_id, f"✔ fastpath завершил: {status}"
+                                  + (f" — {result[:200]}" if result else ""))
+        audit.record("task.release", actor="fastpath", resource=task_id,
+                     result=status, reason=(result or "")[:200])
     if status == "done":
         if task.get("skill") and result:
             try:
@@ -139,16 +173,21 @@ def _agent_failed_recently(t: dict, agent: str) -> bool:
     """Персональный cooldown агента на задачу после его же неудачи (release
     со status=open): не даём циклам дербанить задачу по кругу — пусть берут
     другие агенты или истечёт пауза AGENT_FAIL_COOLDOWN_S."""
-    raw = (t.get("agent_fail_at") or {}).get(agent) \
-        if isinstance(t.get("agent_fail_at"), dict) else None
-    if not raw:
+    failures = t.get("agent_fail_at")
+    if not isinstance(failures, dict):
         return False
-    try:
-        dt = store.parse_dt(raw)
-    except (ValueError, TypeError):
-        return False
-    cooldown = int(getattr(config, "AGENT_FAIL_COOLDOWN_S", 300))
-    return (datetime.now(timezone.utc) - dt).total_seconds() < cooldown
+    base = orchestrator.base_agent(agent)
+    now = datetime.now(timezone.utc)
+    cooldown = config.AGENT_FAIL_COOLDOWN_S
+    for name, timestamp in failures.items():
+        if orchestrator.base_agent(name) != base:
+            continue
+        try:
+            if (now - store.parse_dt(timestamp)).total_seconds() < cooldown:
+                return True
+        except (ValueError, TypeError):
+            continue
+    return False
 
 
 def next_for(agent: str, caps: set[str], *, lease_s: int | None = None,
@@ -157,44 +196,32 @@ def next_for(agent: str, caps: set[str], *, lease_s: int | None = None,
     skip = exclude or set()
     ready = [t for t in ready_tasks(exclude=skip)
              if not _agent_failed_recently(t, agent)]
-    task = orchestrator.select_task(ready, agent, caps)
-    if task is None:
-        return None
-    # peek: показать задачу без захвата (сухой next). Нужен циклам агентов:
-    # сначала смотрим, ЕСТЬ ли работа, потом проверяем работоспособность
-    # агента (probe) и только затем захватываем аренду — неработоспособный
-    # агент больше не держит задачу 90 секунд и не дёргает «взял/вернул»
-    # (25.10, владелец: «алгоритм взятия задач полностью переделать»).
-    if peek:
-        return read_card(task["id"])
-    for t in [task]:
+    for t in orchestrator.ranked_tasks(ready, agent, caps):
         try:
-            # pid агента (не сервера!): иначе stale-детект аренды видит
-            # живой uvicorn вместо умершего цикла и задача висит весь TTL
-            # (инцидент 24.10, T221 залипла на 30 мин после падения headless)
-            lease = leases.claim(t["id"], agent, lease_s=lease_s, pid=pid)
-        except (leases.LeaseHeld, leases.TooManyAttempts):
+            if peek:
+                return read_card(t["id"])
+            lease = leases.claim(t["id"], agent, lease_s=lease_s, pid=pid, caps=caps)
+        except (KeyError, leases.LeaseHeld, leases.TooManyAttempts):
+            # Другой слот успел взять задачу или она изменилась после отбора.
             continue
-        from_status = t.get("status")
+        from_status = lease.get("from_status") or t.get("status")
         append_history(t["id"], from_status=from_status, to_status="in_progress",
-                       actor=agent, reason="claim")
+                       actor=agent, reason="claim", run_id=lease.get("run_id") or "")
         card = read_card(t["id"])
         store.append_log(t["id"], f"▶ Задачу взял агент «{agent}» "
                                   f"(lease до {lease.get('lease_until')})")
         audit.record("task.claim", actor=agent, resource=t["id"],
                      result="in_progress")
         return {**card, "lease": {k: lease[k] for k in
-                                  ("agent", "started", "lease_until")}}
+                                  ("agent", "started", "lease_until", "run_id")}}
     return None
 
 
 def read_card(task_id: str) -> dict:
-    from server import scoring
     t = store.read_task(task_id)
     if not t:
         raise KeyError(task_id)
-    prio, reason = scoring.compute_score(t)
-    return {**t, "priority": prio, "score_reason": reason}
+    return t
 
 
 def mark_backoff(task_id: str, agent: str = "unknown") -> None:
@@ -227,29 +254,36 @@ def sweep() -> list[str]:
     # in_progress с истёкшим lease_until, но каталог аренды уже исчез —
     # leases.sweep() ходит только по каталогам и такие никогда не видит.
     # Подчищаем: возвращаем в очередь тем же путём, что и обычный sweep.
-    for t in store.list_tasks(status="in_progress"):
-        tid = str(t.get("id") or "")
-        if not tid or leases._dir(tid).exists():
+    for snapshot in store.list_tasks(status="in_progress"):
+        tid = str(snapshot.get("id") or "")
+        if not tid:
             continue
-        # грейс 120 c: lease_until пишется без микросекунд, сразу после claim
-        # «свежая» аренда формально уже «в прошлом» — не трогаем.
-        # parse_dt("") бросает ValueError: задача in_progress с пустым
-        # lease_until (сбой fastpath/частичный claim) роняла ВЕСЬ тик sweep'а
-        # исключением — призрачные аренды никогда не чистились, задача висела
-        # в очереди часами (27.10, T264 простояла 05:05→09:37). Битый/пустой
-        # штамп считаем просроченным: чистим, а не умираем.
-        try:
-            lease_expired = store.parse_dt(str(t.get("lease_until") or "")) < \
-                datetime.now(timezone.utc) - timedelta(seconds=120)
-        except (ValueError, TypeError):
-            lease_expired = True
-        if not lease_expired:
-            continue
-        store.update_task(tid, status="open", assignee="", lease_until="")
-        store.update_task(tid, released_open_at=store.now_iso(), next_claim_after=None)
-        append_history(tid, from_status="in_progress", to_status="open",
-                       actor=str(t.get("assignee") or "lease-sweep"),
-                       reason="lease expired (lease-каталог отсутствовал)")
-        mark_backoff(tid, str(t.get("assignee") or "unknown"))
-        touched.append(tid)
+        # release убирает аренду и пишет итог под теми же блокировками.
+        # Проверяем свежую карточку, чтобы снимок между этими записями не
+        # вернул уже завершённую задачу в очередь.
+        with leases._LOCK, store._WRITE_LOCK:
+            t = store.read_task(tid)
+            if not t or t.get("status") != "in_progress" or leases._dir(tid).exists():
+                continue
+            try:
+                lease_expired = store.parse_dt(str(t.get("lease_until") or "")) < \
+                    datetime.now(timezone.utc) - timedelta(seconds=120)
+            except (ValueError, TypeError):
+                lease_expired = True
+            if not lease_expired:
+                continue
+            store.update_task(tid, status="open", assignee="", lease_until="",
+                              released_open_at=store.now_iso(), next_claim_after=None)
+            append_history(tid, from_status="in_progress", to_status="open",
+                           actor=str(t.get("assignee") or "lease-sweep"),
+                           reason="lease expired (lease-каталог отсутствовал)")
+            mark_backoff(tid, str(t.get("assignee") or "unknown"))
+            touched.append(tid)
+    # T529: backstop — родители, реоупненные уточнением до фикса, висели
+    # open вечно (агенты пропускают их по is_parent). Хвостовое уточнение
+    # оформляем подзадачей; id идут в touched, чтобы WS увидел обновление.
+    try:
+        touched.extend(plan.unstrand_reopened_parents())
+    except Exception:
+        pass
     return touched

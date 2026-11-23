@@ -1,9 +1,5 @@
-// Файл grid_apply.go — применение результатов фонового грида самонастройки
-// («Подобрать сейчас» на /auto-tune, 05.10.2026): пер-тикерные и пер-ячеечные
-// правила «умной настройки» (тикер × час × режим) записываются в живую таблицу
-// tune-live.json как состояния осей с порогом min-score, каждая корректировка —
-// в журнал параметров с причиной. Правило применяется только как УЖЕСТОЧЕНИЕ
-// против флаговой базы (инвариант провайдера: Active только добавляет шаги).
+// Grid results produce persistent research proposals. Planning is pure and
+// preserves stronger existing restrictions. No automatic profile release.
 package tune
 
 import (
@@ -43,9 +39,31 @@ func stepsForThreshold(th, base float64) int {
 // ApplyGridCells — применяет правила грида: агрегаты по осям «тикер X» и
 // «NNч режим» (взвешенное по числу сделок среднее порогов) записываются в
 // tune-live.json. Возвращает число изменённых состояний.
-func (p *LiveProvider) ApplyGridCells(rules []GridCellRule, bases Bases, nowT time.Time) int {
+func (p *LiveProvider) ApplyGridCells(rules []GridCellRule, bases Bases, at time.Time) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(rules) == 0 {
+		return 0
+	}
+	if !validBases(bases) {
+		return 0
+	}
+	for _, r := range rules {
+		if math.IsNaN(r.BestTh) || math.IsInf(r.BestTh, 0) || r.BestTh < 0 || r.KeptN < 0 || r.Hour < 0 || r.Hour > 23 {
+			return 0
+		}
+	}
+	planned := clonePolicyTable(p.tbl)
+	planGridCells(planned, rules, bases)
+	p.proposePolicyLocked("grid", struct {
+		Rules []GridCellRule
+		Bases Bases
+		Axes  map[string]*CellState
+	}{rules, bases, planned.Axes}, at)
+	return 0
+}
+
+func planGridCells(tbl *LiveTable, rules []GridCellRule, bases Bases) int {
 	if len(rules) == 0 {
 		return 0
 	}
@@ -85,20 +103,15 @@ func (p *LiveProvider) ApplyGridCells(rules []GridCellRule, bases Bases, nowT ti
 		if steps <= 0 {
 			return
 		}
-		st := p.tbl.Axes[key]
+		st := tbl.Axes[key]
 		if st == nil {
 			st = &CellState{}
 		}
-		if st.MinScoreSteps == steps {
+		if st.MinScoreSteps >= steps {
 			return // без изменений
 		}
-		old := st.MinScoreSteps
 		st.MinScoreSteps = steps
-		st.LastChange = nowT.Format(time.RFC3339)
-		p.tbl.Axes[key] = st
-		p.jrnl.log(JournalEntry{Ts: nowT.Format(time.RFC3339), Param: "min-score-add (грид)",
-			Old: float64(old) * StepMinScore, New: float64(steps) * StepMinScore, Cell: key,
-			Reason: "грид самонастройки: " + desc, Source: "грид", Status: "applied"})
+		tbl.Axes[key] = st
 		applied++
 	}
 	// Тикеры — по убыванию веса (детерминированный порядок для журнала).
@@ -123,10 +136,6 @@ func (p *LiveProvider) ApplyGridCells(rules []GridCellRule, bases Bases, nowT ti
 		avgTh := a.thSum / float64(a.weight)
 		setAxis(hr, stepsForThreshold(avgTh, bases.MinScore),
 			fmt.Sprintf("контекст %s (средний порог %.2f по %d сделкам)", hr, avgTh, a.weight))
-	}
-	if applied > 0 {
-		p.tbl.Version++
-		p.saveLocked()
 	}
 	return applied
 }

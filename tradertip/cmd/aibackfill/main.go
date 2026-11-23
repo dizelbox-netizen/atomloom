@@ -21,9 +21,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -49,7 +49,7 @@ func main() {
 	list := flag.String("list", "", "тикеры через запятую (по умолчанию — из --config)")
 	rps := flag.Float64("rps", 4, "предел запросов/с к MOEX")
 	retrainOnly := flag.Bool("retrain-only", false, "не качать данные, а переобучить модель из уже размеченного labeled/<год>/<мес>/<день>/<ticker>.txt")
-	resume := flag.Bool("resume", false, "возобновляемое наполнение: НЕ стирать labeled/модель и пропускать тикеры, у которых сырые данные уже скачаны (продолжить прерванный прогон)")
+	resume := flag.Bool("resume", false, "продолжить сохранённый план с теми же окном, источниками и подтверждёнными участками; raw filename не означает готовность")
 	forecastNet := flag.Bool("forecast-net", false, "обучить только отдельную нейросеть прогноза графика (forecast_net) из существующих raw и выйти (без сети/разметки)")
 	rawRetrain := flag.Int("raw-retrain", 0, "переобучить из имеющихся raw БЕЗ сети: переразметить дни за N календарных дней назад (заново считаются признаки, включая KnifeLows) и обучить модель; 0 — выключено. В отличие от --retrain-only (читает старый labeled без нового признака) пересчитывает признаки на сырых данных.")
 	forecastWSelf := flag.Bool("forecast-wself", false, "walk-forward САМООБУЧЕНИЕ нейросети прогноза графика: перебрать все дни raw за последние ~2 года по всем акциям в хронологическом порядке, для каждого дня построить прогноз текущей моделью, сравнить с реальным графиком (самоанализ) и периодически переобучать сеть (самообучение); сохраняет финальную модель + калибровку смещения и печатает отчёт об эволюции точности")
@@ -60,8 +60,14 @@ func main() {
 	shapeEval := flag.Bool("shape-eval", false, "walk-forward ОЦЕНКА ТОЧНОСТИ shape-прогноза (основной график «ИИ-прогноз»): прогнать профиль «типичного дня» (плюс веса свежести, фильтр выбросов и аналоговые дни kNN) по истории raw as-of — без заглядывания в будущее, сравнить с фактом (RMSE против базы «флэт от цены», направление, терминальная цена) и сохранить СОБСТВЕННУЮ калибровку смещения shape_calib.json")
 	shapeEvalDays := flag.Int("shape-eval-days", 120, "--shape-eval: сколько календарных дней истории оценивать")
 	shapeEvalBlock := flag.Int("shape-eval-block", 14, "--shape-eval: размер блока накопления калибровки (календарных дней)")
-	costPct := flag.Float64("cost-pct", 0.3, "полная издержка круглой сделки в % от цены (2×спред/скольжение + 2×комиссия) — для нет-оценки")
-	sweepIntervals := flag.String("sweep-intervals", "", "свип по интервалам свечи через запятую (напр. 1,5,10,60): качает данные по каждому, обучает и печатает по нет-прибыльности после издержек; реальные raw/labeled НЕ трогает (работает во временном каталоге)")
+	costPct := flag.Float64("cost-pct", 0.3, "заявленная издержка круглой сделки, %; доходность требует отдельного бэктеста исполнений")
+	sweepIntervals := flag.String("sweep-intervals", "", "свип интервалов свечи через запятую (напр. 1,5,10,60): обучение и диагностика классификации во временном каталоге; доходность по разметке не вычисляется")
+	exportTraining := flag.String("export-training", "", "экспорт снимка обучения в НОВЫЙ каталог и выход, без сети")
+	trainingVersion := flag.String("training-version", "", "точная сохранённая версия для --export-training; пусто — текущая")
+	trainingStatus := flag.Bool("training-status", false, "JSON версии обучающего хранилища и выход, без сети")
+	historyStatus := flag.Bool("history-import-status", false, "показать ID незавершённого исторического импорта и выйти без сети/обучения")
+	retireHistory := flag.String("retire-history-import", "", "точный ID отменяемого исследовательского импорта; сохраняет данные/модели и все промежуточные объекты")
+	retireReason := flag.String("retire-reason", "", "обязательная причина для --retire-history-import")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
@@ -69,6 +75,43 @@ func main() {
 	aiCfg, err := aistrat.Load(*aiConfigPath)
 	if err != nil {
 		log.Fatalf("конфиг ИИ: %v", err)
+	}
+	if *historyStatus || *retireHistory != "" {
+		ai := aistrat.NewAIStrategy(aiCfg, func(line string) { log.Print(line) })
+		if *retireHistory != "" {
+			if err := ai.RetireHistoricalArchiveContext(context.Background(), *retireHistory, *retireReason); err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println("historical import retired request=" + *retireHistory)
+			return
+		}
+		id, err := ai.HistoricalArchivePendingContext(context.Background())
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"pendingRequest": id, "scope": "research_only", "liveApproved": false}); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *exportTraining != "" {
+		if err := aistrat.ExportTrainingSnapshotAt(aiCfg, *exportTraining, *trainingVersion); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *trainingStatus {
+		state, err := aistrat.TrainingSnapshotInfo(aiCfg)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(state); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *rawRetrain > aiCfg.Model.CatchUpWindowDays {
+		aiCfg.Model.CatchUpWindowDays = *rawRetrain
 	}
 
 	// Список акций.
@@ -133,26 +176,34 @@ func main() {
 	}
 
 	// Отдельная нейросеть прогноза графика: читает накопленный raw и тренирует
-	// forecast_net.json — не трогает сети и размеченные данные.
+	// согласованный набор прогноза — не получает котировки по сети и не меняет labeled.
 	if *forecastNet {
-		console.Banner("tradertip — обучение нейросети прогноза графика", "источник: накопленный raw → forecast_net.json")
+		console.Banner("tradertip — обучение нейросети прогноза графика", "источник: накопленный raw → согласованный снимок прогноза")
 		log.Print("режим --forecast-net: обучаю нейросеть прогноза графика из raw")
 		n, ferr := ai.TrainForecastNet()
 		if ferr != nil {
 			log.Fatalf("нейросеть прогноза: %v", ferr)
 		}
-		console.Status("ok", fmt.Sprintf("обучено примеров=%d, модель сохранена — живой процесс подхватит при --ai-strategy", n))
+		console.Status("ok", fmt.Sprintf("обучено примеров=%d, параметры сохранены; допуск к торговле требует независимой проверки", n))
 		return
 	}
 
-	// Чистый старт (только для полного прогона): пересобираем размеченный датасет и модель
-	// с нуля. Файл датасета усекаем, модель удаляем — backfill и есть первоисточник для
-	// этих дат (иначе повторный запуск задвоил бы точки и обучение сместилось бы).
-	// В режиме --retrain-only сброс НЕ делаем — он как раз читает существующий датасет.
+	// Existing dataset/model versions are retained. The dedicated disk mode
+	// reads saved labels; a new import does not imply an automatic reset.
 	if *retrainOnly {
 		log.Print("режим --retrain-only: переобучаю из размеченного датасета на диске (без сети)")
+		info, err := aistrat.TrainingSnapshotInfo(aiCfg)
+		if err != nil {
+			log.Fatal("снимок обучения недоступен: ", err)
+		}
+		if _, err := ai.ReloadResearchTrainingContext(context.Background(), info["version"].(string)); err != nil {
+			log.Fatal("загрузка исследовательского снимка: ", err)
+		}
 		nTr, nVal, eval := ai.RetrainFromDisk(time.Time{})
 		log.Printf("Обучение (retrain-only): train=%d val=%d", nTr, nVal)
+		if nTr == 0 {
+			log.Fatal("модель не обновлена: нет train либо публикация отклонена; см. журнал")
+		}
 		if eval != nil {
 			log.Printf("Оценка (N=%d): Buy precision=%.3f recall=%.3f F1=%.3f | Sell precision=%.3f recall=%.3f F1=%.3f",
 				eval.N, eval.PrecisionBuy, eval.RecallBuy, eval.F1Buy,
@@ -167,16 +218,18 @@ func main() {
 	// «оживляет» признак на реальных барах и даёт модели возможность его выучить.
 	if *rawRetrain > 0 {
 		log.Printf("режим --raw-retrain: переразметка raw за %d календарных дней и переобучение (без сети)", *rawRetrain)
-		if *rawRetrain > aiCfg.Model.CatchUpWindowDays {
-			aiCfg.Model.CatchUpWindowDays = *rawRetrain
+		if err := clearLabeledCoverage(ai, *rawRetrain); err != nil {
+			log.Fatal(err)
 		}
-		clearLabeledCoverage(aiCfg, *rawRetrain)
 		// startRecording выставляет каталог сырых данных рекордера (без него офлайн-
 		// чтение raw для переразметки пустое). getDayData теперь устойчив и сам, но
 		// это лишний предохранитель.
 		ai.Open()
 		rep := ai.CatchUpRetrain()
 		fmt.Println(rep.Summary())
+		if rep.Error != "" || !rep.ModelTrained {
+			log.Fatal("raw-retrain: модель не обновлена; см. отчёт")
+		}
 		if err := ai.SaveModel(); err != nil {
 			log.Printf("WARN сохранение модели: %v", err)
 		}
@@ -190,43 +243,37 @@ func main() {
 		return
 	}
 
-	// Возобновляемое наполнение (--resume): не стираем labeled/модель и пропускаем тикеры,
-	// чьи сырые данные уже скачаны — так прерванный прогон продолжается, а не перезапускается
-	// с нуля (112 тикеров × 2 года 1-мин — это многие часы и лимиты MOEX).
-	if *resume {
-		filtered := tickersMissingRaw(aiCfg, tickers)
-		log.Printf("resume: всего акций %d, докачать осталось %d", len(tickers), len(filtered))
-		tickers = filtered
-	} else {
-		for _, sub := range []string{"labeled", "models"} {
-			if dir, derr := aiCfg.Dir(sub); derr == nil {
-				if sub == "labeled" {
-					_ = os.RemoveAll(dir) // датасет теперь подкаталогами — чистим весь каталог
-				} else {
-					_ = os.Remove(filepath.Join(dir, "model.json"))
-				}
-			}
-		}
+	// Every new import keeps prior store versions/model. Only explicitly
+	// acknowledged exact-source partitions may be skipped across restarts.
+	root := filepath.Join(aiCfg.BaseDir(), "history-import")
+	release, err := lockImportJob(root)
+	if err != nil {
+		log.Fatal(err)
 	}
-
-	log.Printf("качаю данные по %d акциям с бар-интервалом %d мин", len(tickers), *interval)
-
-	// Начало окна: --days назад с запасом на прогрев индикаторов (модуль сам требует ~120 баров).
-	from := time.Now().AddDate(0, 0, -(*daysBack + 4)).Truncate(24 * time.Hour)
-
-	totalPts := backfillTickers(ai, tickers, *interval, from, client, log.Default())
-	if totalPts == 0 {
-		log.Fatal("размеченных точек нет — нечего обучать (проверьте --interval/--days и сетевой доступ к MOEX)")
+	defer release()
+	configuration, err := ai.ResearchConfigurationID()
+	if err != nil {
+		log.Fatal(err)
 	}
-
-	nTr, nVal, eval, net := ai.TrainBackfillNet(*costPct)
-	log.Printf("Обучение backfill: train=%d val=%d", nTr, nVal)
-	printEval(log.Default(), eval, net)
-	// TrainBackfillNet обучает модель в памяти, но НЕ сохраняет её — персистим явно.
-	if err := ai.SaveModel(); err != nil {
-		log.Fatalf("сохранить модель: %v", err)
+	ctx := context.Background()
+	job, err := openImportJob(ctx, root, configuration, tickers, *interval, *daysBack, *resume, time.Now())
+	if err != nil {
+		log.Fatal("import plan: ", err)
 	}
-	fmt.Printf("\nГотово: датасет= %d размеченных точек, модель сохранена (загрузка живым процессом на --ai-strategy).\n", ai.DatasetSize())
+	result, err := runImportJob(ctx, aiCfg, ai, job, client, func(line string) { log.Print(line) })
+	if err != nil || !result.DataComplete {
+		log.Fatalf("импорт не завершён: job=%s completed=%d/%d; прогресс сохранён, обучение запрещено: %v", job.id, result.Completed, result.Requested, err)
+	}
+	if _, err := ai.ReloadResearchTrainingContext(ctx, result.TrainingVersion); err != nil {
+		log.Fatal("не удалось загрузить полный исследовательский снимок: ", err)
+	}
+	trained, err := ai.RetrainImportedStoreContext(ctx, result.TrainingVersion, job.plan.AsOf, job.plan.Tickers)
+	if err != nil || !trained.Published || trained.Train == 0 {
+		log.Fatalf("модель не обновлена: train=%d, %v", trained.Train, err)
+	}
+	printEval(log.Default(), trained.Evaluation, trained.Diagnostic)
+	fmt.Printf("\nГотово: job=%s, импорт %d/%d; train=%d val=%d, исследовательская модель сохранена. Допуск к исполнению проверяется отдельно.\n", job.id, result.Completed, result.Requested, trained.Train, trained.Validation)
+
 }
 
 // backfillTickers — общая загрузка + разметка по всем тикерам за окно [from, now]
@@ -237,12 +284,12 @@ func backfillTickers(ai *aistrat.AIStrategy, tickers []string, interval int, fro
 	for _, tk := range tickers {
 		mc, cerr := client.Candles(ctx, tk, interval, from, time.Now())
 		if cerr != nil {
-			lg.Printf("WARN %s: %v", tk, cerr)
-			continue
+			lg.Printf("ERROR %s: загрузка неполная: %v", tk, cerr)
+			return 0
 		}
 		if len(mc) == 0 {
-			lg.Printf("WARN %s: свечей за окно нет", tk)
-			continue
+			lg.Printf("ERROR %s: свечей за окно нет, полнота не доказана", tk)
+			return 0
 		}
 		bars := make([]aistrat.Bar, 0, len(mc))
 		for _, c := range mc {
@@ -251,69 +298,53 @@ func backfillTickers(ai *aistrat.AIStrategy, tickers []string, interval int, fro
 				Close: c.Close, Volume: float64(c.Volume),
 			})
 		}
-		pts := ai.BackfillTicker(tk, bars)
+		pts, importErr := importHistoricalSeries(ctx, ai, tk, bars, interval, time.Now())
+		if importErr != nil {
+			lg.Printf("ERROR %s: импорт не завершён, сохранено размеченных точек=%d: %v", tk, pts, importErr)
+			return 0 // The caller must not train or print completion after refusal.
+		}
 		total += pts
 		lg.Printf("Тикер %-5s свечей=%d размечено=%d", tk, len(mc), pts)
 	}
 	return total
 }
 
-// tickersMissingRaw возвращает только те тикеры, у которых сырые данные ещё не скачаны
-// за окно (нет файла raw/<год>/<мес>/<день>/<ticker>.txt за последние несколько дней).
-// Используется в режиме --resume, чтобы прерванный прогон не перекачивал уже готовые
-// тикеры заново.
-func tickersMissingRaw(cfg aistrat.Config, tickers []string) []string {
-	rawRoot, rerr := cfg.Dir("raw")
-	if rerr != nil {
-		return tickers
+type historicalSeriesImporter interface {
+	BackfillTickerRangeContext(context.Context, string, []aistrat.Bar, int, time.Time, string) (aistrat.BackfillResult, error)
+}
+
+func importHistoricalSeries(ctx context.Context, ai historicalSeriesImporter, ticker string, bars []aistrat.Bar, interval int, asOf time.Time) (int, error) {
+	after, total := "", 0
+	days := map[string]bool{}
+	zone := time.FixedZone("MSK", 3*60*60)
+	for _, bar := range bars {
+		days[bar.Time.In(zone).Format("2006-01-02")] = true
 	}
-	// Максимальная дата сырого файла по каждому тикеру.
-	maxBy := map[string]time.Time{}
-	_ = filepath.WalkDir(rawRoot, func(p string, de fs.DirEntry, err error) error {
-		if err != nil || de.IsDir() {
-			return nil
+	// Each continuation must advance through a supplied day. One final metadata
+	// invocation is allowed after a committed last day, never an endless retry.
+	for call := 0; call < len(days)+2; call++ {
+		out, err := ai.BackfillTickerRangeContext(ctx, ticker, bars, interval, asOf, after)
+		total += out.Labeled
+		if err == nil && out.RemainingDays == 0 {
+			return total, nil
 		}
-		tk := strings.TrimSuffix(de.Name(), ".txt")
-		if tk == "" || tk == ".covered" {
-			return nil
+		if err == nil {
+			return total, fmt.Errorf("import reported incomplete progress without a deferred outcome")
 		}
-		rel, r2 := filepath.Rel(rawRoot, p)
-		if r2 != nil {
-			return nil
+		if !errors.Is(err, aistrat.ErrWorkBudget) || out.NextAfterDay <= after {
+			return total, err
 		}
-		parts := strings.Split(rel, "/")
-		if len(parts) != 4 { // год/месяц/день/ticker.txt
-			return nil
+		day, parseErr := time.ParseInLocation("2006-01-02", out.NextAfterDay, zone)
+		if parseErr != nil || day.Format("2006-01-02") != out.NextAfterDay || !days[out.NextAfterDay] {
+			return total, fmt.Errorf("import returned a cursor outside the supplied history")
 		}
-		var y, mo, d int
-		if _, e := fmt.Sscanf(parts[0], "%d", &y); e != nil {
-			return nil
-		}
-		if _, e := fmt.Sscanf(parts[1], "%d", &mo); e != nil {
-			return nil
-		}
-		if _, e := fmt.Sscanf(parts[2], "%d", &d); e != nil {
-			return nil
-		}
-		dt := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
-		if cur, ok := maxBy[tk]; !ok || dt.After(cur) {
-			maxBy[tk] = dt
-		}
-		return nil
-	})
-	// Считаем тикер скачанным, если его сырые данные доходят до недавнего торгового дня.
-	recent := time.Now().AddDate(0, 0, -4)
-	out := make([]string, 0, len(tickers))
-	for _, tk := range tickers {
-		if md, ok := maxBy[tk]; !ok || md.Before(recent) {
-			out = append(out, tk)
-		}
+		after = out.NextAfterDay
 	}
-	return out
+	return total, fmt.Errorf("historical import exhausted its finite continuation budget")
 }
 
 // runSweep — свип по интервалам свечи: для каждого качает данные, заново собирает
-// датасет (во временном каталоге), обучает и печатает ЧИСТУЮ нет-прибыльность.
+// датасет (во временном каталоге), обучает и печатает классификационную диагностику.
 func runSweep(tickers []string, intervals string, costPct float64, daysBack int, aiCfg aistrat.Config, client *moex.Client, lg *log.Logger) {
 	var ivs []int
 	for _, p := range strings.Split(intervals, ",") {
@@ -342,6 +373,7 @@ func runSweep(tickers []string, intervals string, costPct float64, daysBack int,
 		// Копия конфига с временным хранилищем, чтобы свип не засорял реальные данные.
 		cfg := aiCfg
 		cfg.Storage.Path = dir
+		cfg.AnalysisIntervalMin = iv
 		ai := aistrat.NewAIStrategy(cfg, func(s string) {})
 		pts := backfillTickers(ai, tickers, iv, from, client, lg)
 		if pts == 0 {
@@ -350,7 +382,7 @@ func runSweep(tickers []string, intervals string, costPct float64, daysBack int,
 		}
 		nTr, nVal, eval, net := ai.TrainBackfillNet(costPct)
 		buy, sell := "нет", "нет"
-		if net != nil {
+		if net != nil && net.Available {
 			buy = fmt.Sprintf("%+.2f%% (хит %d%%)", net.BuyNetPct, int(net.BuyHitNet*100))
 			sell = fmt.Sprintf("%+.2f%% (хит %d%%)", net.SellNetPct, int(net.SellHitNet*100))
 		}
@@ -364,7 +396,7 @@ func runSweep(tickers []string, intervals string, costPct float64, daysBack int,
 	}
 	console.Section(fmt.Sprintf("Свип интервалов · издержки %.2f%%/сделку", costPct))
 	fmt.Print(buf.String())
-	console.Hint("NET>0 — сигналы в среднем перекрывают издержки; выбирайте интервал с наибольшим устойчивым NET.")
+	console.Hint("NET недоступен по разметке: нужны причинный бэктест и исполнения после расходов. F1 не является доходностью.")
 }
 
 // printEval печатает классификационную и нет-оценку в лог и консоль.
@@ -376,54 +408,18 @@ func printEval(lg *log.Logger, eval *aistrat.EvalResult, net *aistrat.NetEval) {
 	lg.Printf("Оценка (N=%d): Buy  precision=%.3f recall=%.3f F1=%.3f | Sell  precision=%.3f recall=%.3f F1=%.3f",
 		eval.N, eval.PrecisionBuy, eval.RecallBuy, eval.F1Buy,
 		eval.PrecisionSell, eval.RecallSell, eval.F1Sell)
-	if net != nil {
+	if net != nil && net.Available {
 		lg.Printf("Нет-оценка после издержек: BUY  средн.=%+.3f%%/сигнал, хит=%d%% (N=%d) | SELL  средн.=%+.3f%%/сигнал, хит=%d%% (N=%d)",
 			net.BuyNetPct, int(net.BuyHitNet*100), net.BuyN, net.SellNetPct, int(net.SellHitNet*100), net.SellN)
+	} else {
+		lg.Print("Доходность по разметке не рассчитана: нет подтверждённой модели входов, выходов и исполнения. Нужен отдельный бэктест.")
 	}
 }
 
-// clearLabeledCoverage удаляет размеченные файлы (и маркеры .covered) дней окна
-// winDays из labeled/, чтобы CatchUpRetrain посчитал их «недоученными» и переразметил
-// заново из raw (пересчитав признаки, включая KnifeLows). Сырое (raw) не трогаем —
-// это источник истины, разметка из него выводится.
-func clearLabeledCoverage(cfg aistrat.Config, winDays int) {
-	labRoot, err := cfg.Dir("labeled")
-	if err != nil {
-		log.Printf("WARN каталога labeled нет: %v", err)
-		return
-	}
-	cut := time.Now().AddDate(0, 0, -winDays).Truncate(24 * time.Hour)
-	today := time.Now().Truncate(24 * time.Hour)
-	_ = filepath.WalkDir(labRoot, func(p string, de fs.DirEntry, err error) error {
-		if err != nil || !de.IsDir() {
-			return nil
-		}
-		rel, rerr := filepath.Rel(labRoot, p)
-		if rerr != nil {
-			return nil
-		}
-		parts := strings.Split(rel, "/")
-		if len(parts) != 3 { // только год/месяц/день
-			return nil
-		}
-		var y, mo, d int
-		if _, e := fmt.Sscanf(parts[0], "%d", &y); e != nil {
-			return nil
-		}
-		if _, e := fmt.Sscanf(parts[1], "%d", &mo); e != nil {
-			return nil
-		}
-		if _, e := fmt.Sscanf(parts[2], "%d", &d); e != nil {
-			return nil
-		}
-		date := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
-		if date.Before(cut) || date.After(today) {
-			return nil // вне окна — не трогаем
-		}
-		entries, _ := os.ReadDir(p)
-		for _, e := range entries {
-			_ = os.Remove(filepath.Join(p, e.Name()))
-		}
-		return nil
-	})
+// clearLabeledCoverage changes the versioned view; old bytes are retained.
+func clearLabeledCoverage(ai *aistrat.AIStrategy, winDays int) error {
+	zone, _ := time.LoadLocation("Europe/Moscow")
+	now := time.Now().In(zone)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, zone)
+	return ai.InvalidateTrainingCoverage(today.AddDate(0, 0, -winDays), today)
 }

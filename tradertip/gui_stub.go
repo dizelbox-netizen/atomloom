@@ -5,13 +5,8 @@
 // собрать вариант с окном. Реальная реализация — в gui.go (см. //go:build gui).
 package main
 
-import (
-	"context"
-	"fmt"
-	"os"
-)
+import "context"
 
-func runGUI(_ context.Context, _ *dashboard) {
-	fmt.Fprintln(os.Stderr, "графическая оболочка не включена в эту сборку: соберите с -tags gui")
-	os.Exit(2)
+func runGUI(_ context.Context, _ *dashboard, _ func(context.Context)) error {
+	return errGUIUnavailable
 }

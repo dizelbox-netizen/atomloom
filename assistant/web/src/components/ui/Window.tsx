@@ -69,7 +69,7 @@ export default function Window({
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-edge px-5 py-3.5">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+            <h2 className="flex items-center gap-2 text-[0.9375rem] font-semibold">
               {icon && (
                 <span aria-hidden="true">{icon}</span>
               )}

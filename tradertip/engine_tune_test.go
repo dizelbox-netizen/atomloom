@@ -103,7 +103,10 @@ func TestLedgerAutoTuneObserveAndVersion(t *testing.T) {
 	eng.prevTurnover["SBER"] = 350000
 	eng.prevVol["SBER"] = 1.2
 	eng.mu.Unlock()
-	eng.applyFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, time.Now(), false)
+	eng.fillMu.Lock()
+	entryAt := time.Now()
+	eng.fixtureNativeFill("SBER", true, 10, 100, 1, "сигнал покупки", "", nil, entryAt, false, eng.fixtureEntryDecision("SBER", true, 100, "", nil, entryAt))
+	eng.fillMu.Unlock()
 
 	// Позиция от брокера (без снимка) — в обучение не идёт.
 	eng2 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
@@ -116,7 +119,9 @@ func TestLedgerAutoTuneObserveAndVersion(t *testing.T) {
 	eng.mu.Lock()
 	eng.prevRegime["SBER"] = "волатильность"
 	eng.mu.Unlock()
-	eng.applyFill("SBER", false, 10, 110, 1, "тейк-профит", "", nil, time.Now(), false)
+	eng.fillMu.Lock()
+	eng.fixtureNativeFill("SBER", false, 10, 110, 1, "тейк-профит", "", nil, time.Now(), false, nil)
+	eng.fillMu.Unlock()
 
 	all, err := sts.All()
 	if err != nil || len(all) != 2 {
@@ -316,9 +321,11 @@ func TestGridCellSearch(t *testing.T) {
 		t.Fatalf("сделок ячейки: %d", c.N)
 	}
 	// Ожидание: порог 0.65 сохраняет сделки с баллами 0.7 и 0.85 (остаток ≥2 сделок).
-	if !c.Apply || math.Abs(c.BestTh-0.65) > 1e-9 || c.KeptN != 2 {
+	if c.Apply || math.Abs(c.BestTh-0.65) > 1e-9 || c.KeptN != 2 {
 		t.Fatalf("порог не подобран: %+v", c)
 	}
+	// A posthoc subset is a research hypothesis. Skipping a trade changes cash,
+	// exposure and subsequent signals, so these numbers cannot authorize apply.
 	if math.Abs(c.KeptPnL-400) > 1 {
 		t.Fatalf("P/L остатка: %.0f, ожидалось ~400", c.KeptPnL)
 	}
@@ -501,10 +508,7 @@ func TestDecideContrarianMaster(t *testing.T) {
 	}
 }
 
-// TestDecideCellPilotSidewaysProbe — пилотная проба запрещённой ячейки
-// ([квота ячеек]; расширение T285, 27.10.2026) работает и в «боковике»:
-// кандидат с CellPilotQuota > 0 проходит запрет пилотной пробой (Action.CellPilot),
-// остальные гейты (min-score) сохраняются; CellPilotQuota = 0 — прежний полный бан.
+// Pilot configuration cannot override a saved prohibition.
 func TestDecideCellPilotSidewaysProbe(t *testing.T) {
 	lot := func(string) int { return 10 }
 	fp := &fakeTuneProvider{th: tune.Thresholds{Forbidden: true}, version: "t1"}
@@ -519,14 +523,11 @@ func TestDecideCellPilotSidewaysProbe(t *testing.T) {
 	if acts := decide(cfgOff, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil, nil, fp); len(acts) != 0 {
 		t.Fatalf("CellPilotQuota=0: запрещённая ячейка должна блокировать вход в боковике, получили %+v", acts)
 	}
-	// Проба включена — вход проходит как CellPilot.
+	// A nonzero probe quota preserves the same prohibition.
 	cfgOn := EngineConfig{MaxShare: 0.2, MinEntryScore: 0.6, CellPilotQuota: 3, TrendPilotSize: 0.25}
 	acts := decide(cfgOn, []Quote{q}, map[string]int{}, 10000, 10000, lot, nil, time.Now(), nil, nil, 0, nil, nil, fp)
-	if len(acts) != 1 {
-		t.Fatalf("CellPilotQuota>0: проба должна пройти запрещённую ячейку, получили %+v", acts)
-	}
-	if !acts[0].CellPilot {
-		t.Fatalf("действие должно быть помечено CellPilot: %+v", acts[0])
+	if len(acts) != 0 {
+		t.Fatalf("CellPilotQuota cannot override a saved restriction: %+v", acts)
 	}
 	// Слабый балл проба не спасает: min-score гейт с порогом ячейки работает.
 	qw := mkQuote("SBER", 100, 0, 0, strategy.Buy)

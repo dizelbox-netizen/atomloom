@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"tradertip/internal/broker"
-	"tradertip/internal/risk"
 )
 
 // protectExitWarnN — после скольких подряд ОТКЛОНЁННЫХ брокером попыток выставить
@@ -30,14 +29,13 @@ import (
 // но вовремя показать оператору «позиция не закрывается».
 const protectExitWarnN = 6
 
-// protectActive — включён ли механизм защитных продаж для этого движка: только при
-// явно включённом ProtectTake, положительном ProtectPct и на live-брокере
-// Т-Инвестиций (реальный лимитный стакан).
+// protectActive requires protective orders and fresh instrument availability.
+// Tinkoff implements this capability in both broker environments.
 func (e *Engine) protectActive() bool {
 	if !e.cfg.ProtectTake || e.cfg.ProtectPct <= 0 {
 		return false
 	}
-	_, ok := e.br.(*broker.Tinkoff)
+	_, ok := e.br.(broker.TradingAvailability)
 	return ok
 }
 
@@ -62,47 +60,75 @@ type protectedPosition struct {
 // цикла, после исполнения заявок), и снимает защитные заявки по позициям, которые уже
 // закрыты (страховка от висящей заявки по закрытой позиции).
 func (e *Engine) ensureProtects() {
+	e.ensureProtectsContext(context.Background())
+}
+
+func (e *Engine) ensureProtectsContext(ctx context.Context) {
+	ctx, cancel, err := engineOperationContext(ctx)
+	if err != nil {
+		return
+	}
+	defer cancel()
 	if !e.protectActive() {
 		return
 	}
-	// Вне торговых часов брокер отклоняет заявки с ошибкой 30079 («инструмент
-	// недоступен для торгов»): не спамим — защита выставится на первом цикле
-	// после открытия рынка. Снятие «осиротевших» защит работает всегда.
-	if !risk.MarketOpen(time.Now()) {
+	// Maintenance uses fresh instrument availability before changing cover.
+	// Orphan cancellations remain reachable across exchange sessions.
+	e.maintainPositionProtectsContext(ctx)
+}
+
+// Called after the broker capability check; tests use in-memory transports.
+func (e *Engine) maintainPositionProtects() {
+	e.maintainPositionProtectsContext(context.Background())
+}
+
+func (e *Engine) maintainPositionProtectsContext(ctx context.Context) {
+	ctx, cancel, err := engineOperationContext(ctx)
+	if err != nil {
 		return
 	}
+	defer cancel()
 	e.mu.Lock()
 	longs := make(map[string]protectedPosition, 8)
 	for t, lp := range e.ledger {
+		if _, closing := e.exitContinuations[t]; closing {
+			continue
+		}
 		if lp != nil && lp.qty > 0 && lp.avg > 0 {
 			longs[t] = protectedPosition{avg: lp.avg, shares: lp.qty}
 		}
 	}
 	var stale []string
 	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
 		if p.Protect && (p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
-			if _, ok := longs[p.Ticker]; !ok {
-				stale = append(stale, p.Ticker) // позиции больше нет — защиту снимаем
+			// Positions waiting for a full exit are omitted from maintenance.
+			// Their existing protection stays in place until the exit can proceed.
+			if held := e.ledger[p.Ticker]; held == nil || held.qty <= 0 {
+				stale = append(stale, p.Ticker)
 			}
 		}
 	}
 	e.mu.Unlock()
 
 	for _, t := range stale {
-		e.cancelProtects(t, "позиция закрыта — защитная продажа снята")
+		if ctx.Err() != nil {
+			return
+		}
+		e.cancelProtectsContext(ctx, t, "позиция закрыта — защитная продажа снята")
 	}
 	for t, pos := range longs {
-		// Позиции ИИ-агента движок не защищает и не ведёт — агент сам управляет
-		// выходами (защитные ордера агента идут через /api/agent/protect).
-		if e.isAgentOwned(t) {
-			continue
+		if ctx.Err() != nil {
+			return
 		}
 		// По «фантомному» тикеру (движок числит позицию, а брокер бумаг не держит — 30034 на
 		// защитной продаже, см. reconcilePhantomForRejectedProtect) защиту НЕ выставляем и не
 		// эскалируем: иначе долбёжка брокера каждые protectRetryWait продолжалась бы до конца
 		// окна (TGKA/FLOT 28.09: 14 отказов на тикер). Входы по тикеру тоже заблокированы.
 		if e.phantomBlocked(t) {
-			e.reconcilePhantom(t)
+			e.reconcilePhantomContext(ctx, t)
 			continue
 		}
 		// АНТИ-ДУБЛЬ против висящего ВЫХОДА: если по бумаге уже стоит ОБЫЧНАЯ незаполненная
@@ -121,7 +147,7 @@ func (e *Engine) ensureProtects() {
 			// не опознана как таковая и числится обычным выходом). Две продажи одной позиции
 			// резервируют одни и те же бумаги → брокер отклоняет вторую кодом 30034. Позиция
 			// уйдёт по висящему выходу, а защита восстановится после его исполнения.
-			if canceled := e.cancelProtects(t, "висящий выход уже покрывает позицию — защита снята"); canceled > 0 {
+			if canceled := e.cancelProtectsContext(ctx, t, "висящий выход уже покрывает позицию — защита снята"); canceled > 0 {
 				log.Printf("[engine] защита %s снята: висит обычный выход — две продажи одной позиции не держим (устранение дубля 30034)", t)
 			}
 			continue
@@ -136,9 +162,28 @@ func (e *Engine) ensureProtects() {
 		avg := pos.avg
 		target := e.protectTarget(avg)
 		rem, filled := e.protectRemainder(t)
+		// A successful scale-out placement owns its existing remainder. Cancelling
+		// that order because it covers only half of the position removes cover:
+		// placeProtect deliberately refuses a second scale-out for this lifecycle.
+		e.mu.Lock()
+		scaledCover := e.cfg.ProtectScale > 0 && e.cfg.ProtectScale < 1 && e.protectScaled[t]
+		e.mu.Unlock()
+		if scaledCover && rem > 0 && rem <= shares {
+			continue
+		}
 		if rem == 0 && filled >= shares {
 			// Защита уже частично исполнилась ровно на текущую позицию.
 			continue
+		}
+		if rem > 0 {
+			// Never remove an existing cover when a replacement price cannot be
+			// verified. Use the same effective target as the initial placement.
+			prepared, err := e.protectiveMinimumContext(ctx, t, target)
+			if err != nil {
+				e.noteReject(t, "SELL", "замена защитной продажи отложена: границы цены не подтверждены; действующая заявка сохранена")
+				continue
+			}
+			target = prepared
 		}
 		if rem == shares {
 			// Объем совпадает. Если средняя изменилась, обновляем целевую цену;
@@ -148,11 +193,18 @@ func (e *Engine) ensureProtects() {
 				continue
 			}
 		}
+		// Preserve existing cover and avoid status requests during retry backoff.
+		if lastErr := e.protectErrAt(t); !lastErr.IsZero() && time.Since(lastErr) < protectRetryWait {
+			continue
+		}
+		if !e.protectionTradingAvailable(ctx, t, e.protectStreakCount(t) >= protectMarketFallbackN) {
+			continue
+		}
 		if rem > 0 {
 			// Защитных заявок теоретически может быть несколько (например после
 			// восстановления состояния). Перед новой защитой снимаем все активные;
 			// если хотя бы одна не снялась, новую не ставим — иначе останется дубль.
-			if e.cancelProtects(t, "замена защитной продажи") == 0 {
+			if e.cancelProtectsContext(ctx, t, "замена защитной продажи") == 0 {
 				continue
 			}
 			if left, _ := e.protectRemainder(t); left > 0 {
@@ -160,15 +212,19 @@ func (e *Engine) ensureProtects() {
 				continue
 			}
 		}
-		// Backoff после отклонения: пока прошлая попытка выставить защиту закончилась
-		// ошибкой (напр. 30034 — недостаточно средств/бумаг на счёте), не повторяем её
-		// каждый цикл. Иначе брокер отклоняет новую RTKMP-защиту раз в ~30с и блок
-		// «Заявки» штампует свежие ошибки поверх неснятой старой заявки.
-		if lastErr := e.protectErrAt(t); !lastErr.IsZero() && time.Since(lastErr) < protectRetryWait {
-			continue
-		}
-		e.placeProtect(t, avg)
+		e.placeProtectContext(ctx, t, avg)
 	}
+}
+
+func (e *Engine) protectionTradingAvailable(ctx context.Context, ticker string, market bool) bool {
+	if availability, ok := e.br.(broker.TradingAvailability); ok {
+		if err := availability.TradingAvailableContext(ctx, ticker, market); err != nil {
+			debugf("[engine] статус защитной продажи %s недоступен: %v", ticker, err)
+			return false
+		}
+		return true
+	}
+	return !market || e.sessionOpen == nil || e.sessionOpen() || e.sessionDecision(ticker, time.Now()).ReviewedOpen != nil
 }
 
 // hasWorkingSell возвращает true, если по тикеру «висит» ОБЫЧНАЯ (незащитная) заявка
@@ -181,6 +237,9 @@ func (e *Engine) hasWorkingSell(ticker string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
 		if !p.Protect && p.Ticker == ticker && !p.IsBuy &&
 			(p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
 			return true
@@ -195,6 +254,9 @@ func (e *Engine) protectRemainder(ticker string) (remaining, filled int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
 		if !p.Protect || p.Ticker != ticker ||
 			(p.Status != statusWorking && p.Status != statusPartial) || p.OrderID == "" {
 			continue
@@ -236,6 +298,15 @@ func (e *Engine) activeProtect(ticker string) *PendingOrder {
 // Используется прямой вызов place (не propose): это защитный выход и ставка не ждёт
 // ручного подтверждения даже в ручном режиме входов.
 func (e *Engine) placeProtect(ticker string, avg float64) {
+	e.placeProtectContext(context.Background(), ticker, avg)
+}
+
+func (e *Engine) placeProtectContext(ctx context.Context, ticker string, avg float64) {
+	ctx, cancel, err := engineOperationContext(ctx)
+	if err != nil {
+		return
+	}
+	defer cancel()
 	streak := e.protectStreakCount(ticker)
 	// Эскалация: после нескольких подряд отклонений ЛИМИТНОЙ защиты переходим на
 	// РЫНОЧНУЮ продажу — иначе прибыльная позиция «зависает» и скатывается в убыток
@@ -263,6 +334,9 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 		return
 	}
 	lot := e.br.Lot(ticker)
+	if lot <= 0 {
+		return
+	}
 	if lot > 1 {
 		shares = (shares / lot) * lot
 	}
@@ -282,31 +356,34 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 		}
 		shares = want
 	}
-	// Жёсткий анти-дубль: если по тикеру уже стоит АКТИВНАЯ защитная лимитная продажа на
-	// объём, покрывающий текущую позицию, — вторую НЕ выставляем ни при каких условиях.
-	// Иначе брокер отклоняет её как дубликат (30057), а зависшая защита резервирует бумаги:
-	// каждая следующая продажа упирается в 30034 «недостаточно средств/бумаг» (FLOT/TGKA
-	// 28.09 — 861 отказ за день, позиции не выходили часами). Ветка rem==shares→continue
-	// в ensureProtects срывается при аномальной цене стоящей заявки (protectPrice()==0 либо
-	// отличается от цели), поэтому защита от дубля здесь неустранима.
-	if ap := e.activeProtect(ticker); ap != nil && ap.Shares-ap.Filled >= shares {
+	// Защищаем только незарезервированный остаток целевого объёма. Все активные
+	// продажи, включая частично исполненные и обычные выходы, резервируют акции.
+	// Перед отправкой place повторно проверяет общий объём под orderMu.
+	e.mu.Lock()
+	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
+		if p.Ticker == ticker && !p.IsBuy && (p.Status == statusWorking || p.Status == statusPartial) {
+			shares -= min(shares, max(0, p.Shares-p.Filled))
+		}
+	}
+	e.mu.Unlock()
+	shares = (shares / lot) * lot
+	if shares <= 0 {
+		return
+	}
+	if !e.protectionTradingAvailable(ctx, ticker, market) {
 		return
 	}
 	price := target
 	reason := fmt.Sprintf("защитный тейк-профит %+.1f%% (скачок в прибыль)", e.cfg.ProtectPct*100)
 	if market {
-		// Рыночную эскалацию не шлём вне торговой сессии: после закрытия рынка она всё равно
-		// лишь плодит отказы (наблюдали в 20:57+ — 30034 на «защитный выход: рыночная продажа
-		// после N отклонений»). Лимитная защита продолжит висеть, а рынок добьём с открытием
-		// торгов, чтобы не долбить брокера вплоть до 22:45 бессмысленными рыночными заявками.
-		if e.sessionOpen != nil && !e.sessionOpen() {
-			log.Printf("[engine] пропуск рыночной эскалации %s: торговая сессия закрыта — повтор с открытием торгов", ticker)
-			return
-		}
+		// Fresh market-order availability was checked before escalation.
 		// Диагностика фактического состояния брокера (пункт: баланс сверять через
 		// брокера, а не только модель) + громкое оповещение о переходе на маркет.
 		log.Printf("[engine] ⚠ ЭСКАЛАЦИЯ выхода %s: лимитная защита отклонена брокером %d раз подряд — переходим на РЫНОЧНУЮ продажу. %s",
-			ticker, streak, e.brokerFundsDiag(ticker))
+			ticker, streak, e.brokerFundsDiagContext(ctx, ticker))
 		price = 0 // 0 = рыночная заявка (ORDER_TYPE_MARKET), исполняет по текущему рынку
 		reason = fmt.Sprintf("защитный выход: рыночная продажа после %d отклонений лимитки (застревание выхода)", streak)
 	} else {
@@ -324,6 +401,16 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 				return
 			}
 		}
+		prepared, err := e.protectiveMinimumContext(ctx, ticker, price)
+		if err != nil {
+			e.noteReject(ticker, "SELL", "защитная продажа отложена: границы лимитной цены не подтверждены")
+			debugf("[engine] защита %s отложена: границы лимитной цены не подтверждены: %v", ticker, err)
+			return
+		}
+		if prepared > price {
+			reason += "; цена повышена до допустимой биржевой границы"
+		}
+		price = prepared
 	}
 	a := Action{
 		Ticker: ticker, IsBuy: false, Shares: shares, Price: price, Protect: true,
@@ -336,13 +423,16 @@ func (e *Engine) placeProtect(ticker string, avg float64) {
 	var ref *PendingOrder
 	e.mu.Lock()
 	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
 		if p.Protect && p.Ticker == ticker && p.Status == statusError {
 			ref = p
 			break
 		}
 	}
 	e.mu.Unlock()
-	if err := e.place(context.Background(), a, ref); err != nil {
+	if err := e.place(ctx, a, ref); err != nil {
 		log.Printf("[engine] защитная продажа %s: %v", ticker, err)
 		return
 	}
@@ -421,13 +511,17 @@ func (e *Engine) protectStreakLocked(ticker string) int {
 // считать доступными одни средства, а брокер их не учитывает (резервы/заморозки/своя модель
 // маржинальной доступности). Пустая строка — брокер не T-Инвестиции или прочитать не вышло.
 func (e *Engine) brokerFundsDiag(ticker string) string {
+	return e.brokerFundsDiagContext(context.Background(), ticker)
+}
+
+func (e *Engine) brokerFundsDiagContext(ctx context.Context, ticker string) string {
 	t, ok := e.br.(*broker.Tinkoff)
 	if !ok {
 		return ""
 	}
-	bal, berr := t.Balance()
+	bal, berr := t.BalanceContext(ctx)
 	held := -1
-	if ps, perr := t.Positions(); perr == nil {
+	if ps, perr := t.PositionsContext(ctx); perr == nil {
 		for _, p := range ps {
 			if p.Ticker == ticker {
 				held = p.Qty
@@ -453,8 +547,11 @@ func (e *Engine) protectsFor(ticker string) []*PendingOrder {
 	defer e.mu.Unlock()
 	var out []*PendingOrder
 	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
 		if p.Protect && p.Ticker == ticker &&
-			(p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
+			(p.Status == statusWorking || p.Status == statusPartial) {
 			out = append(out, p)
 		}
 	}
@@ -465,38 +562,47 @@ func (e *Engine) protectsFor(ticker string) []*PendingOrder {
 // их «отменена». Вызывается при выходе из позиции (например по стоп-лоссу), чтобы
 // оставшаяся в стакане защитная продажа не сработала по уже закрытой позиции.
 func (e *Engine) cancelProtects(ticker, msg string) int {
+	return e.cancelProtectsContext(context.Background(), ticker, msg)
+}
+
+func (e *Engine) cancelProtectsContext(ctx context.Context, ticker, msg string) int {
+	ctx, cancel, err := engineOperationContext(ctx)
+	if err != nil {
+		return 0
+	}
+	defer cancel()
+	if err := e.orderMu.LockContext(ctx); err != nil {
+		return 0
+	}
+	defer e.orderMu.Unlock()
+	return e.cancelProtectsSerialContext(ctx, ticker, msg)
+}
+
+// Caller holds orderMu, including place and the rejected-protection handler.
+func (e *Engine) cancelProtectsSerial(ticker, msg string) int {
+	return e.cancelProtectsSerialContext(context.Background(), ticker, msg)
+}
+
+func (e *Engine) cancelProtectsSerialContext(ctx context.Context, ticker, msg string) int {
 	e.mu.Lock()
 	var targets []*PendingOrder
 	for _, p := range e.pending {
+		if !e.pendingUsableLocked(p) {
+			continue
+		}
 		if p.Protect && p.Ticker == ticker &&
-			(p.Status == statusWorking || p.Status == statusPartial) && p.OrderID != "" {
+			(p.Status == statusWorking || p.Status == statusPartial) {
 			targets = append(targets, p)
 		}
 	}
 	e.mu.Unlock()
 	cancelled := 0
 	for _, p := range targets {
-		if err := e.br.CancelOrder(p.OrderID); err != nil {
-			log.Printf("[engine] ошибка отмены защитной продажи %s (%s): %v", p.ID, p.Ticker, err)
+		if err := e.cancelOrderSerialContext(ctx, p, msg); err != nil {
+			log.Printf("[engine] отмена защиты %s не подтверждена: %v", p.OrderID, err)
 			continue
 		}
-		e.refreshFinalFill(p)
-		e.mu.Lock()
-		p.Status = statusCanceled
-		p.Updated = time.Now()
-		e.mu.Unlock()
 		cancelled++
-		if msg != "" {
-			log.Printf("[engine] снята защитная продажа %s (%s): %s", p.ID, p.Ticker, msg)
-		}
-		if e.jn != nil {
-			remaining := p.Shares - p.Filled
-			if remaining < 0 {
-				remaining = 0
-			}
-			e.jn.Add(broker.Entry{Ticker: p.Ticker, IsBuy: false, Shares: remaining, Price: p.Price,
-				Status: statusCanceled, Message: msg})
-		}
 	}
 	return cancelled
 }
@@ -513,7 +619,11 @@ func (e *Engine) phantomBlocked(ticker string) bool {
 // (знак как в Positions: >0 — длинная позиция). Отрицательное значение — позицию прочитать
 // не удалось.
 func (e *Engine) brokerHeldQty(ticker string) int {
-	ps, err := e.br.Positions()
+	return e.brokerHeldQtyContext(context.Background(), ticker)
+}
+
+func (e *Engine) brokerHeldQtyContext(ctx context.Context, ticker string) int {
+	ps, err := broker.ReadPositions(ctx, e.br)
 	if err != nil {
 		return -1
 	}
@@ -534,6 +644,23 @@ func (e *Engine) brokerHeldQty(ticker string) int {
 // Если брокер бумаги держит — это НЕ фантом (бумаги временно зарезервированы зависшей
 // заявкой, чинит анти-дубль в placeProtect): оставляем обычный backoff-цикл.
 func (e *Engine) reconcilePhantomForRejectedProtect(ticker string) {
+	ctx, cancel, err := engineOperationContext(context.Background())
+	if err != nil {
+		return
+	}
+	defer cancel()
+	if err := e.orderMu.LockContext(ctx); err != nil {
+		return
+	}
+	defer e.orderMu.Unlock()
+	e.reconcilePhantomForRejectedProtectSerialContext(ctx, ticker)
+}
+
+func (e *Engine) reconcilePhantomForRejectedProtectSerial(ticker string) {
+	e.reconcilePhantomForRejectedProtectSerialContext(context.Background(), ticker)
+}
+
+func (e *Engine) reconcilePhantomForRejectedProtectSerialContext(ctx context.Context, ticker string) {
 	e.mu.Lock()
 	wantsLong := false
 	if lp := e.ledger[ticker]; lp != nil && lp.qty > 0 {
@@ -543,7 +670,7 @@ func (e *Engine) reconcilePhantomForRejectedProtect(ticker string) {
 	if !wantsLong {
 		return // движок не числит длинную позицию — расхождение не в нашей зоне
 	}
-	held := e.brokerHeldQty(ticker)
+	held := e.brokerHeldQtyContext(ctx, ticker)
 	if held < 0 {
 		return // позицию прочитать не удалось — не экстраполируем
 	}
@@ -553,7 +680,7 @@ func (e *Engine) reconcilePhantomForRejectedProtect(ticker string) {
 	e.mu.Lock()
 	e.phantom[ticker] = true
 	e.mu.Unlock()
-	e.cancelProtects(ticker, "расхождение брокер/леджер (фантом) — защитная продажа снята, входы по тикеру заблокированы")
+	e.cancelProtectsSerialContext(ctx, ticker, "расхождение брокер/леджер (фантом) — защитная продажа снята, входы по тикеру заблокированы")
 	// Счётчики backoff не трогаем: ensureProtects и так не ставит защиту и не эскалирует по
 	// фантомному тикеру (см. phantomBlocked-пропуск), а protectErr продолжает защищать от
 	// повторных попыток в том же окне, если расхождение внезапно рассосётся.
@@ -564,6 +691,10 @@ func (e *Engine) reconcilePhantomForRejectedProtect(ticker string) {
 // признаёт позицию (held>0) либо леджер движка по тикеру опустел (ledger==0). Вызывается на
 // входе в цикл (см. engine_cycle.go), чтобы разблокировать тикер после устранения расхождения.
 func (e *Engine) reconcilePhantom(ticker string) {
+	e.reconcilePhantomContext(context.Background(), ticker)
+}
+
+func (e *Engine) reconcilePhantomContext(ctx context.Context, ticker string) {
 	e.mu.Lock()
 	if !e.phantom[ticker] {
 		e.mu.Unlock()
@@ -574,7 +705,7 @@ func (e *Engine) reconcilePhantom(ticker string) {
 		ledQty = lp.qty
 	}
 	e.mu.Unlock()
-	held := e.brokerHeldQty(ticker)
+	held := e.brokerHeldQtyContext(ctx, ticker)
 	if ledQty == 0 || held > 0 {
 		e.mu.Lock()
 		delete(e.phantom, ticker)

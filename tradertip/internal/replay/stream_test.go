@@ -27,6 +27,7 @@ func TestWriterReadRoundtrip(t *testing.T) {
 	}
 	// Второй цикл того же дня + цикл следующего дня (ротация).
 	c2 := c
+	c2.Ts = ts.Add(time.Minute)
 	c2.Ticks = c.Ticks[:1]
 	if err := w.Write(c2); err != nil {
 		t.Fatalf("запись 2: %v", err)
@@ -106,14 +107,14 @@ func TestReadDayBrokenLine(t *testing.T) {
 	_ = w.Write(CycleSnap{Ts: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC), Ticks: []TickSnap{{Ticker: "SBER"}}})
 	_ = w.Close()
 	// Допишем битую строку в файл вручную.
-	path := filepath.Join(dir, "2026", "10", "01.jsonl.gz")
+	path := filepath.Join(dir, "2026", "10", "2026-10-01.jsonl.gz")
 	b, _ := os.ReadFile(path)
 	_ = os.WriteFile(path, append(b, []byte("{битая json строка}\n")...), 0o644)
 	got, err := ReadDay(dir, "2026-10-01")
-	if err != nil {
-		t.Fatalf("битая строка не должна ломать чтение: %v", err)
+	if err == nil {
+		t.Fatal("повреждённый gzip должен прерывать чтение")
 	}
-	if len(got) != 1 {
-		t.Fatalf("валидный цикл должен остаться: got %d", len(got))
+	if got != nil {
+		t.Fatalf("частичный префикс нельзя возвращать как свидетельство: got %d", len(got))
 	}
 }

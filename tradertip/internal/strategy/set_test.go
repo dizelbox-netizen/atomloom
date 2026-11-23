@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestSelectionBindsSignalStrategyAndLevels(t *testing.T) {
+	s := NewSet(SetConfig{})
+	buy := Result{Name: "покупка", Signal: Buy, Score: .8, Fired: true, TP: 102, SL: 98}
+	sell := Result{Name: "продажа", Signal: Sell, Score: -.8, Fired: true, TP: 96, SL: 104}
+	wait := Result{Name: "наблюдение", Signal: Hold, Score: 1, TP: 900, SL: 1}
+	for _, results := range [][]Result{{buy, sell, wait}, {sell, wait, buy}} {
+		got := s.SelectFrom(results)
+		if got.Signal != Hold || got.Score != 0 || got.Winner != "" || got.TP != 0 || got.SL != 0 {
+			t.Fatalf("tie inherited an unselected strategy: %+v", got)
+		}
+	}
+	sell.Score = -.9
+	got := s.SelectFrom([]Result{buy, wait, sell})
+	if got.Signal != Sell || got.Score != -.9 || got.Winner != sell.Name || got.TP != sell.TP || got.SL != sell.SL {
+		t.Fatalf("outcome was assembled from different sources: %+v", got)
+	}
+}
+
 // mkCandles строит ряд свечей из закрытий с заданным «размахом» (High/Low вокруг Close).
 func mkCandlesV(closes []float64, vol float64) []Candle {
 	cs := make([]Candle, len(closes))

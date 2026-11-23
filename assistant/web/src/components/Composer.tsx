@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { addNote, createSkill, createTask, runTask, uploadFiles } from "../api";
 import type { TaskRunner, TaskStatus } from "../types";
-import { useSpeech } from "../hooks/useSpeech";
+import { browserName, useSpeech } from "../hooks/useSpeech";
+import { useDraft } from "../hooks/useDraft";
+import { isBareConsent } from "../voiceConsent";
 
 function ModeChip({
   active,
@@ -81,11 +83,15 @@ export default function Composer({
   taskId?: string;
   taskStatus?: TaskStatus;
 }) {
-  const [text, setText] = useState("");
+  const draftKey = taskId ? `assistant.draft.task.${taskId}` : "assistant.draft.new";
+  const [text, setText] = useDraft(draftKey);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [noteOk, setNoteOk] = useState<string | null>(null);
+  // assistant-002 (13.11): тип сообщения владельца — определяет, как
+  // ассистент его обработает (статус/объём/решение/отмена/обсуждение)
+  const [noteKind, setNoteKind] = useState("auto");
   const [sentOk, setSentOk] = useState<string | null>(null);
   // T227: галочка «отправить результат на e-mail» (по умолчанию выключена)
   const [emailResult, setEmailResult] = useState(false);
@@ -108,24 +114,30 @@ export default function Composer({
   const [lastFeedAt, setLastFeedAt] = useState(() => Date.now());
   // T282: авто-отправка голосового текста после паузы — можно выключить;
   // состояние переживает перезагрузку страницы
-  const [autoSend, setAutoSend] = useState(
-    () => localStorage.getItem("assistant-voice-autosend") !== "0",
-  );
+  const [autoSend, setAutoSend] = useState(() => {
+    try { return localStorage.getItem("assistant-voice-autosend") !== "0"; }
+    catch { return false; }
+  });
   // сколько секунд осталось до авто-отправки (для показа рядом с волной)
   const [autoIn, setAutoIn] = useState<number | null>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const submitting = useRef(false);
+  const currentDraftKey = useRef(draftKey);
+  currentDraftKey.current = draftKey;
 
   const onSpeak = (t: string) => {
     setText((prev) => (prev ? prev + " " + t : t));
     setLastFeedAt(Date.now());
   };
-  const { listening, toggle, stop } = useSpeech(onSpeak, () => {
+  const { listening, toggle, stop, error: speechError } = useSpeech(onSpeak, () => {
     // T282: любое распознанное звучание (даже недоговорённое) — это активность:
     // раньше учитывались только «финалы», и пауза между ними срывала диктовку
     setLastFeedAt(Date.now());
   });
+  const stopSpeech = useRef(stop);
+  stopSpeech.current = stop;
   const AUTOSEND_MS = 30_000; // пауза после последнего слова до авто-отправки
 
   /** Включение записи (T282, фикс №2): обязаны сбросить таймер авто-отправки.
@@ -164,12 +176,43 @@ export default function Composer({
   };
 
   const isComment = Boolean(taskId);
+  // Ждём статусы, которые сервер возобновляет уточнением (main.py note_task:
+  // done/blocked/dropped/waits_owner/review); waits_owner пропущен — уточнение
+  // владельца к ждущей ответа задаче не возвращало её в работу (17.11).
   const canResume = isComment &&
-    (taskStatus === "done" || taskStatus === "blocked");
+    (taskStatus === "done" || taskStatus === "blocked" ||
+     taskStatus === "waits_owner" || taskStatus === "review");
+
+  useEffect(() => {
+    stopSpeech.current();
+    setFiles([]);
+    setNoteKind("auto");
+    setError(null);
+    setNoteOk(null);
+    setSentOk(null);
+  }, [draftKey]);
 
   const submit = async (resume = false) => {
-    if (busy) return;
+    if (submitting.current) return;
     if (!text.trim() && files.length === 0) return;
+    // assistant-002: отмена — необратимое действие, подтверждаем явно
+    if (isComment && noteKind === "cancel" &&
+        !window.confirm(`Отменить задачу ${taskId}? Решатель будет остановлен.`)) {
+      return;
+    }
+    submitting.current = true;
+    const submittedText = text;
+    const submittedFiles = files;
+    const isCurrent = () => currentDraftKey.current === draftKey;
+    const clearSubmitted = () => {
+      try {
+        if (localStorage.getItem(draftKey) === submittedText)
+          localStorage.removeItem(draftKey);
+      } catch { /* Текст в памяти сохраняется и без localStorage. */ }
+      if (!isCurrent()) return;
+      setText((prev) => prev === submittedText ? "" : prev);
+      setFiles((prev) => prev.filter((file) => !submittedFiles.includes(file)));
+    };
     // сообщение уходит в чат — голосовую запись выключаем: волна и активный
     // микрофон гаснут автоматически (иначе запись продолжала бы «слушать»)
     stop();
@@ -188,18 +231,18 @@ export default function Composer({
         // При ошибке task:note-optimistic-failed убирает его из чата.
         window.dispatchEvent(new CustomEvent("task:note-optimistic", { detail: { id: taskId, text: noteText } }));
         try {
-          const updated = await addNote(taskId!, noteText, resume, rels);
-          setText("");
-          setFiles([]);
+          const updated = await addNote(taskId!, noteText, resume, rels, noteKind);
+          clearSubmitted();
+          if (isCurrent()) setNoteKind("auto");
           // баг 23.10: сообщение «стиралось, но не появлялось» — панель чата
           // ждала WS-события task:status и перечитывала задачу с задержкой.
           // Сигнализируем панели напрямую: она сразу перечитает задачу и
           // покажет заметку мгновенно (WS остаётся фолбэком).
           window.dispatchEvent(new CustomEvent("task:note-sent", { detail: { id: taskId } }));
-          setNoteOk(
+          if (isCurrent()) setNoteOk(
             resume && updated.status === "open"
-              ? "✓ Уточнение добавлено — задача снова в работе."
-              : "✓ Уточнение добавлено к задаче."
+              ? "✓ Сообщение добавлено. Задача возвращена в очередь."
+              : "✓ Сообщение добавлено к задаче."
           );
         } catch (noteErr) {
           window.dispatchEvent(new CustomEvent("task:note-optimistic-failed", { detail: { id: taskId, text: noteText } }));
@@ -226,8 +269,8 @@ export default function Composer({
           duration_min: skillDurationMin ? Number(skillDurationMin) : 0,
           until: skillUntil || "",
         });
-        setText("");
-        setFiles([]);
+        clearSubmitted();
+        if (!isCurrent()) return;
         setSkillMode(false);
         setTaskRunner("any");
         setSkillName("");
@@ -250,23 +293,25 @@ export default function Composer({
         parallelize: parallelize || undefined,
         runner: taskRunner,
       });
+      let launchError = "";
       if (task.duplicate_of) {
-        setError(`Это уже есть в задаче ${task.duplicate_of} — не дублирую.`);
-        onCreated?.(task.duplicate_of);
+        if (isCurrent()) onCreated?.(task.duplicate_of);
       } else {
         // новая задача всегда открывается как выбранная
-        onCreated?.(task.id);
+        if (isCurrent()) onCreated?.(task.id);
         if (task.status === "scheduled") {
-          setError(`Расписание создано: запуск планировщиком по расписанию.`);
+          // Задача уже сохранена, её запустит планировщик.
         } else if (parallelize) {
           // T479: сервер сам планирует флоу этапов — родителя в очередь не отдаём
         } else if (task.status !== "done" && !(task.children || []).length) {
           // большие задачи сервер уже разбил на подзадачи и запустил их
-          await runTask(task.id);
+          try { await runTask(task.id); } catch {
+            launchError = `Задача ${task.id} сохранена. Запуск не подтверждён; проверьте её статус перед повторным запуском.`;
+          }
         }
       }
-      setText("");
-      setFiles([]);
+      clearSubmitted();
+      if (!isCurrent()) return;
       setSkillMode(false);
       setTaskRunner("any");
       setSkillName("");
@@ -277,10 +322,14 @@ export default function Composer({
       setSkillUntil("");
       setSkillIntervalMin("");
       setParallelize(false);
-      setSentOk("✓ Задача поставлена — открыта справа в списке.");
+      if (launchError) setError(launchError);
+      else setSentOk(task.duplicate_of ? "✓ Открыта существующая задача."
+        : task.status === "scheduled" ? "✓ Задача сохранена и ждёт запуска по расписанию."
+        : "✓ Задача сохранена.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Ошибка при создании");
+      if (isCurrent()) setError(e instanceof Error ? e.message : "Не удалось отправить. Текст сохранён в черновике.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -310,8 +359,9 @@ export default function Composer({
         setAutoIn(null);
         return;
       }
-      setAutoIn(has ? Math.max(0, Math.ceil(left / 1000)) : null);
-      if (left <= 0 && has) {
+      const bare = has && isBareConsent(text);
+      setAutoIn(has && !bare ? Math.max(0, Math.ceil(left / 1000)) : null);
+      if (left <= 0 && has && !bare) {
         stop(); // выключаем запись — текст уже набран
         void submit(resumeMode);
       }
@@ -330,16 +380,48 @@ export default function Composer({
       }}
     >
       {isComment && (
-        <div className="mb-2 flex items-center gap-2 flex-wrap text-[11px] text-muted">
+        <div className="mb-2 flex items-center gap-2 flex-wrap text-[0.75rem] text-muted">
           <span>
-            ✏️ Уточнение по задаче{" "}
-            <span className="text-accent-2 font-medium">{taskId}</span> — попадает
-            в её решение как комментарий.
+            ✏️ Сообщение по задаче{" "}
+            <span className="text-accent-2 font-medium">{taskId}</span> — тип
+            определяет, как ассистент его обработает.
           </span>
-          {canResume && (
+          {/* assistant-002: тип сообщения — статус/объём/решение/отмена/
+              обсуждение обрабатываются иначе, чем уточнение */}
+          <select
+            value={noteKind}
+            onChange={(e) => setNoteKind(e.target.value)}
+            className="px-2 py-0.5 rounded-md bg-panel-2 border border-edge text-[0.75rem] text-text outline-none focus:border-accent"
+            title="Тип сообщения: вопрос о статусе отвечает из фактов, отмена останавливает задачу, обсуждение не перезапускает решателя"
+          >
+            <option value="auto">Определить по сообщению</option>
+            <option value="clarify">Уточнение</option>
+            <option value="status">❓ Статус</option>
+            <option value="decision">✅ Решение</option>
+            <option value="scope">📐 Изменить объём</option>
+            <option value="chat">💬 Обсуждение</option>
+            <option value="cancel">🛑 Отмена</option>
+          </select>
+          {noteKind === "status" && (
+            <span>Ответ о текущем состоянии задачи; работа не запускается заново.</span>
+          )}
+          {noteKind === "chat" && (
+            <span>обсуждение: задача не возобновляется, решатель не трогается</span>
+          )}
+          {noteKind === "cancel" && (
+            <span className="text-bad">
+              задача будет отменена (dropped), решатель остановлен
+            </span>
+          )}
+          {canResume && !["status", "chat", "cancel"].includes(noteKind) && (
             <span className="text-warn">
-              Задача {taskStatus === "done" ? "решена" : "заблокирована"}
-              {" "}— «Отправить и возобновить» вернёт её в работу.
+              Задача {taskStatus === "done" ? "решена"
+                : taskStatus === "waits_owner" ? "ждёт вашего ответа"
+                : taskStatus === "review" ? "на ревью"
+                : "заблокирована"}
+              {noteKind === "auto"
+                ? ". Новые требования вернут её в очередь. Вопрос о статусе и обсуждение её не возобновляют."
+                : ". Сообщение вернёт её в очередь."}
             </span>
           )}
         </div>
@@ -348,13 +430,22 @@ export default function Composer({
       {/* T282: живой статус диктовки — понятно, что запись идёт и когда
           (и почему) текст уедет сам; переключатель авто-отправки рядом */}
       {listening && (
-        <div className="mb-2 flex items-center gap-2 flex-wrap text-[11px] text-muted">
+        <div className="mb-2 flex items-center gap-2 flex-wrap text-[0.75rem] text-muted">
           <span className="text-bad font-medium">🎤 идёт запись</span>
+          {isBareConsent(text) && (
+            <span className="text-warn">
+              · короткое согласие («да») само не уйдет — отправьте кнопкой,
+              чтобы адресат операции был виден
+            </span>
+          )}
           {autoSend ? (
             autoIn !== null && (text.trim() || files.length) ? (
               <span>
                 · авто-отправка через{" "}
                 <span className="text-accent-2 font-semibold">{autoIn} с</span>
+                {isComment
+                  ? ` — уточнение в задачу ${taskId}${canResume ? " (возобновит решённую)" : ""}`
+                  : " — новая задача"}
               </span>
             ) : (
               <span>
@@ -370,16 +461,20 @@ export default function Composer({
             onClick={() => {
               const next = !autoSend;
               setAutoSend(next);
-              localStorage.setItem(
-                "assistant-voice-autosend",
-                next ? "1" : "0",
-              );
+              try { localStorage.setItem("assistant-voice-autosend", next ? "1" : "0"); }
+              catch { /* Настройка продолжит действовать в этой вкладке. */ }
               setLastFeedAt(Date.now());
             }}
           >
             {autoSend ? "выключить" : "включить"}
           </button>
         </div>
+      )}
+
+      {/* T621: ошибка голосового ввода — раньше терминальные ошибки
+          распознавателя гасили запись молча, и кнопка выглядела «мёртвой» */}
+      {speechError && (
+        <div className="mb-2 text-xs text-bad">⚠ {speechError}</div>
       )}
 
       {files.length > 0 && (
@@ -537,13 +632,13 @@ export default function Composer({
         {/* T426 (уточнение владельца): поле, кнопка «+» и «Отправить» — одной
           высоты 44px. py-1 (4+4) + кнопка микрофона h-9 (36px) = ровно 44;
           min-h задаёт только пол, а старый py-2.5 делал поле 56px. */}
-      <div className="composer-field min-h-[44px] flex-1 flex items-center gap-2 rounded-xl border border-edge bg-panel-2/60 px-3.5 py-1 shadow-raise transition-colors focus-within:border-accent">
+      <div className="composer-field min-w-0 min-h-[44px] flex-1 flex items-center gap-2 rounded-xl border border-edge bg-panel-2/60 px-3.5 py-1 shadow-raise transition-colors focus-within:border-accent">
           <textarea
             ref={taRef}
             value={text}
             onChange={onChange}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 // Enter вызывает submit() напрямую: requestSubmit() по спецификации
                 // молча ничего не делает, если дефолтная кнопка формы disabled
@@ -555,11 +650,15 @@ export default function Composer({
             placeholder={
               isComment
                 ? canResume
-                  ? "Что изменить в задаче?"
-                  : "Комментарий или уточнение по этой задаче…"
+                  ? taskStatus === "done"
+                    ? "Что уточнить или изменить?"
+                    : "Ответить агенту…"
+                  : taskStatus === "in_progress"
+                    ? "Добавить уточнение…"
+                    : "Комментарий или уточнение по этой задаче…"
                 : "О чём напомнить или что решить?"
             }
-            className="flex-1 resize-none border-0 bg-transparent p-0 outline-none text-[15px] leading-snug placeholder:text-muted text-left align-top"
+            className="min-w-0 w-full flex-1 resize-none border-0 bg-transparent p-0 outline-none text-[0.9375rem] leading-snug placeholder:text-muted text-left align-top"
           />
           <div className="shrink-0 flex items-center gap-2">
             {listening && (
@@ -577,7 +676,7 @@ export default function Composer({
               title={
                 listening
                   ? "Остановить запись (авто-отправка после 30 с тишины, если включена)"
-                  : "Голосовой ввод (Chrome)"
+                  : `Голосовой ввод (${browserName()})`
               }
               className={`relative shrink-0 w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
                 listening

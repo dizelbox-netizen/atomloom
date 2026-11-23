@@ -32,7 +32,7 @@ while IFS= read -r f; do
   moved=$(( moved + 1 ))
 done < <(find "$RT" -maxdepth 1 -name "20[0-9][0-9]-*.log" -o -maxdepth 1 -name "t*-*.log" -o -maxdepth 1 -name "tts-*.txt" | grep -vE 'agent-loop|loops\.jsonl|server\.log' || true)
 
-# 2) agent-loop-*.log больше лимита — оставляем хвост
+# 2) agent-loop-*.log, включая журнал probe-сбоев: больше лимита — оставляем хвост
 for f in "$RT"/agent-loop-*.log; do
   [ -f "$f" ] || continue
   size="$(stat -f %z "$f" 2>/dev/null || echo 0)"

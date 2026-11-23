@@ -205,7 +205,11 @@ func shortsNets(ts []edge.ExitTrade, roundTrip float64) []float64 {
 func shortsNetsMargin(ts []edge.ExitTrade, roundTrip, annual float64) []float64 {
 	out := make([]float64, len(ts))
 	for i, t := range ts {
-		fee := annual * float64(t.Hold) / 365 * 100
+		if t.EntryDay == "" || t.ExitDay == "" || t.CalendarDays < 0 {
+			out[i] = math.NaN() // legacy records cannot establish borrow cost
+			continue
+		}
+		fee := annual * float64(t.CalendarDays) / 365 * 100
 		out[i] = t.Ret - roundTrip - fee
 	}
 	return out

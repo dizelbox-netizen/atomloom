@@ -7,8 +7,10 @@
 package broker
 
 import (
+	"context"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/russianinvestments/invest-api-go-sdk/investgo"
 	pb "github.com/russianinvestments/invest-api-go-sdk/proto"
@@ -28,8 +30,10 @@ type Position struct {
 // Bid — лучшая цена покупки (какой максимум готовы заплатить покупатели),
 // Ask — лучшая цена продажи (минимум, за который готовы продать).
 type Quote struct {
-	Bid float64
-	Ask float64
+	At   time.Time // exchange order-book timestamp; zero means unknown
+	Bid  float64
+	Ask  float64
+	Book *TopOfBook `json:",omitempty"`
 }
 
 // ErrNoLiveQuote — брокер/инструмент не даёт живой котировки уровня L1
@@ -54,11 +58,15 @@ const (
 
 // Order — результат (или намерение) выставления заявки.
 type Order struct {
-	ID     string  `json:"id"`
-	Ticker string  `json:"ticker"`
-	IsBuy  bool    `json:"isBuy"`
-	Shares int     `json:"shares"`
-	Price  float64 `json:"price"`
+	ReferencePriceConvention string   `json:"referencePriceConvention,omitempty"`
+	QuantityConvention       string   `json:"quantityConvention,omitempty"` // explicit, validated Sandbox protocol correction
+	FilledPrice              float64  `json:"filledPrice,omitempty"`        // cumulative executed unit price when Price is working limit
+	Commission               *float64 `json:"commission,omitempty"`         // broker cumulative fee; nil = unknown
+	ID                       string   `json:"id"`
+	Ticker                   string   `json:"ticker"`
+	IsBuy                    bool     `json:"isBuy"`
+	Shares                   int      `json:"shares"`
+	Price                    float64  `json:"price"`
 	// FilledShares — уже исполненный объём заявки. Для полной заявки равен Shares,
 	// для частично исполненной меньше, для новой «в работе» равен 0. Движку он нужен,
 	// чтобы не применить один и тот же филл дважды.
@@ -72,9 +80,18 @@ type Order struct {
 // OrderState — расширенный статус ранее выставленной заявки. Не все брокеры умеют
 // отдавать исполненный объём; движок использует реализацию через optional interface.
 type OrderState struct {
+	Commission   *float64 // broker cumulative fee for FilledShares; nil = unknown
 	Status       string
 	FilledShares int
 	Price        float64 // средняя цена одной штуки по исполненному объему
+}
+
+func reportedCommission(v *pb.MoneyValue) *float64 {
+	if v == nil || (v.Currency != "rub" && v.Currency != "RUB") {
+		return nil
+	}
+	f := moneyToFloat(v, v.Currency)
+	return &f
 }
 
 // DetailedOrderStatus — опциональное расширение Broker: расширенный статус с
@@ -82,6 +99,12 @@ type OrderState struct {
 // корректно учитывать последовательные частичные исполнения.
 type DetailedOrderBroker interface {
 	OrderState(orderID string) (*OrderState, error)
+}
+
+// TradingAvailability supplies fresh instrument and order-type status for
+// maintenance decisions. Submission still performs its own pretrade check.
+type TradingAvailability interface {
+	TradingAvailableContext(ctx context.Context, ticker string, market bool) error
 }
 
 // Ref — ссылка на бумагу рабочего списка с её тикером на Т-Инвестициях.
@@ -180,15 +203,28 @@ func stepRound(f, minStep float64) float64 {
 	return math.Round(f/minStep) * minStep
 }
 
-// fillPriceFromOrderState извлекает цену исполнения ОДНОЙ бумаги из состояния заявки.
-// ExecutedOrderPrice — ОБЩАЯ стоимость исполненных лотов (в рублях), поэтому делим её
-// на число исполненных акций shares. Если shares неизвестен (≤0), возвращаем 0 и
-// полагаемся на InitialSecurityPrice (цена за единицу лимитной заявки). Раньше код
-// трактовал ExecutedOrderPrice как цену за единицу — это давало exitPrice = номинал
-// сделки и вздувало P/L в qty× раз (см. trades data: продажа 58000×0.478 давала 27724).
+// OrderState and PostOrderResponse use different units in SDK v1.40.1.
+// Prefer execution stages (unit price weighted by lots). The OrderState total
+// fallback divides by executed SHARES. InitialSecurityPrice is never a fill.
 func fillPriceFromOrderState(state *pb.OrderState, shares int) float64 {
 	if state == nil {
 		return 0
+	}
+	var stageLots int64
+	var stageNotional float64
+	for _, stage := range state.Stages {
+		if stage == nil || stage.Quantity <= 0 {
+			continue
+		}
+		price := moneyToFloat(stage.Price, "rub")
+		if price <= 0 {
+			continue
+		}
+		stageLots += stage.Quantity
+		stageNotional += price * float64(stage.Quantity)
+	}
+	if stageLots > 0 && stageLots == state.LotsExecuted {
+		return stageNotional / float64(stageLots)
 	}
 	if p := moneyToFloat(state.ExecutedOrderPrice, "rub"); p > 0 {
 		if shares > 0 {
@@ -196,45 +232,23 @@ func fillPriceFromOrderState(state *pb.OrderState, shares int) float64 {
 		}
 		return 0
 	}
-	return moneyToFloat(state.InitialSecurityPrice, "rub")
+	return 0
 }
 
-// fillPriceFromPostOrderUnit извлекает цену исполнения ОДНОЙ акции из ответа на
-// размещение заявки. Предпочитает InitialSecurityPrice — в пути чтения OrderState/
-// WorkingOrders он трактуется однозначно как ЦЕНА ЗА 1 АКЦИЮ (без деления; см.
-// fillPriceFromOrderState). Трактовать ExecutedOrderPrice делением на shares опасно:
-// в реальных ответах он бывает то ОБЩЕЙ стоимостью (делить верно), то уже ценой за
-// бумагу — для заказа qty>1 деление даёт РОВНО долю лимита (PHOR 5043→2521.5,
-// LKOH 23.09 5429→2715.75 — оба qty=2), уводя P/L в фантомный минус при плоском
-// ходе цены. Поэтому делим на shares только в запасном пути, когда per-unit
-// InitialSecurityPrice недоступен.
+// PostOrderResponse.ExecutedOrderPrice is the executed average UNIT price
+// (SDK proto/orders.pb.go), unlike OrderState's total. Do not divide it again
+// or substitute the order's InitialSecurityPrice.
 func fillPriceFromPostOrderUnit(pr *pb.PostOrderResponse, executedShares int) float64 {
 	if pr == nil || executedShares <= 0 {
 		return 0
 	}
-	if p := moneyToFloat(pr.InitialSecurityPrice, "rub"); p > 0 {
-		return p
-	}
-	if p := moneyToFloat(pr.ExecutedOrderPrice, "rub"); p > 0 {
-		return p / float64(executedShares)
-	}
-	return 0
+	return moneyToFloat(pr.ExecutedOrderPrice, "rub")
 }
 
-// fillPriceFromPostOrder извлекает цену исполнения одной бумаги из ответа на
-// размещение заявки. В отличие от OrderState, здесь возможен частичный филл,
-// поэтому нельзя использовать InitialSecurityPrice как факт исполнения.
-// ExecutedOrderPrice — общая стоимость исполненных лотов: делим на shares (акций).
+// fillPriceFromPostOrder unwraps the SDK response without changing units.
 func fillPriceFromPostOrder(resp *investgo.PostOrderResponse, shares int) float64 {
-	if resp == nil || resp.PostOrderResponse == nil {
+	if resp == nil {
 		return 0
 	}
-	pr := resp.PostOrderResponse
-	if p := moneyToFloat(pr.ExecutedOrderPrice, "rub"); p > 0 {
-		if shares > 0 {
-			return p / float64(shares)
-		}
-		return 0
-	}
-	return 0
+	return fillPriceFromPostOrderUnit(resp.PostOrderResponse, shares)
 }

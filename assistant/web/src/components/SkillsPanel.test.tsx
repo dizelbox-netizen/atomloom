@@ -26,7 +26,7 @@ vi.mock("../api", () => ({
 }));
 
 import { listSkills, patchSkill, cloneSkill, getSkill,
-  listSkillImprovements, decideSkillImprovement } from "../api";
+  listSkillImprovements, decideSkillImprovement, previewSkill } from "../api";
 import type { SkillDoc } from "../api";
 
 const mk = (name: string, enabled: boolean): SkillDoc =>
@@ -193,5 +193,46 @@ describe("SkillsPanel — повторное открытие настроек �
       await screen.findByPlaceholderText(/например «контроль очереди»/),
     ).toBeInTheDocument();
     expect(screen.queryByText("Шаблон не загружен.")).not.toBeInTheDocument();
+  });
+});
+
+describe("SkillsPanel — параметры запуска", () => {
+  it("показывает флажки и передаёт явно снятый флажок в предпросмотр", async () => {
+    const skill: SkillDoc = {
+      ...ACTIVE,
+      name: "мой-клон",
+      inputs: [
+        { name: "incoming", label: "Входящие для разбора", type: "string" },
+        { name: "allow_report", label: "Готовить сводку", type: "boolean", default: true },
+      ],
+    };
+    vi.mocked(listSkills).mockResolvedValue([skill]);
+    vi.mocked(getSkill).mockResolvedValue(skill);
+    vi.mocked(previewSkill).mockResolvedValue({
+      name: skill.name, text: "Предпросмотр", inputs: {}, success_criteria: [],
+    });
+    render(<SkillsPanel onClose={() => {}} tasks={[]} />);
+    fireEvent.click(await screen.findByText(/📋 Запуски|🕒 Запуски|Запуски/));
+    const report = await screen.findByRole("checkbox", { name: "Готовить сводку" });
+    expect(report).toBeChecked();
+    fireEvent.click(report);
+    fireEvent.change(screen.getByRole("textbox", { name: "Входящие для разбора" }), {
+      target: { value: "Письмо E-1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Предпросмотр/ }));
+    expect(previewSkill).toHaveBeenCalledWith(skill.name, {
+      incoming: "Письмо E-1",
+      allow_report: false,
+    });
+  });
+
+  it("принимает JSON для шаблонов без подписанных полей", async () => {
+    vi.mocked(getSkill).mockResolvedValue(ACTIVE);
+    render(<SkillsPanel onClose={() => {}} tasks={[]} />);
+    fireEvent.click(await screen.findByText(/Запуски/));
+    const json = await screen.findByDisplayValue("{}");
+    fireEvent.change(json, { target: { value: '{"flag":true}' } });
+    fireEvent.click(screen.getByRole("button", { name: /Предпросмотр/ }));
+    expect(previewSkill).toHaveBeenCalledWith(ACTIVE.name, { flag: true });
   });
 });

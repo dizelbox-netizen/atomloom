@@ -2,5 +2,8 @@
 <project version="4">
   <component name="VcsDirectoryMappings">
     <mapping directory="$PROJECT_DIR$/.." vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/state/runtime/2026-11-23-T1158-worktree" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/state/runtime/t1158-oms-10151-followup" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/state/runtime/t1194-wt" vcs="Git" />
   </component>
 </project>

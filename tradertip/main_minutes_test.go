@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,16 +44,16 @@ func minutesTestAI(t *testing.T) (*aistrat.AIStrategy, string) {
 }
 
 // TestWriteRawBackfillDays — первичный прогон пишет raw-файлы каждого дня в
-// ai_strategy_data/raw/ГГГГ/ММ/ДД/<тикер>.txt в полном формате строки бара
-// (время RFC3339 + 14 индикаторов) — ровно то, что читает aistrat/decodeLine.
+// ai_strategy_data/raw/ГГГГ/ММ/ДД/<тикер>.txt без потери начальных баров.
+// RawOHLCVSchema хранит исходные свечи; индикаторы рассчитываются отдельно.
 func TestWriteRawBackfillDays(t *testing.T) {
 	t.Parallel()
 	ai, rawDir := minutesTestAI(t)
 	const ticker = "SBER"
 	bars := minutesTestBars(t, 3, 300)
 	n := ai.WriteRawBackfill(ticker, bars, "")
-	if n == 0 {
-		t.Fatal("ожидалось >0 записанных баров")
+	if n != len(bars) {
+		t.Fatalf("сохранено %d из %d исходных баров", n, len(bars))
 	}
 	path := filepath.Join(rawDir, "2026", "01", "07", ticker+".txt")
 	data, err := os.ReadFile(path)
@@ -59,16 +61,28 @@ func TestWriteRawBackfillDays(t *testing.T) {
 		t.Fatalf("чтение raw дня: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) == 0 {
-		t.Fatal("raw файл дня пуст")
+	if len(lines) != 300 {
+		t.Fatalf("в raw дне %d строк вместо 300", len(lines))
 	}
-	// Полная строка: время|O|H|L|C|V|инд0,..,инд13|стратегии|knifeLows — индикаторы есть.
-	if !strings.HasPrefix(lines[0], "2026-01-07T10:00:00+03:00\t") {
-		t.Errorf("первая строка не в формате raw: %q", lines[0])
-	}
-	ind := strings.Split(lines[0], "\t")
-	if len(ind) < 8 || !strings.Contains(ind[6], ",") {
-		t.Errorf("строка не содержит 14 индикаторов: %d таб-колонок", len(ind))
+	for i, line := range lines {
+		columns := strings.Split(line, "\t")
+		want := bars[600+i]
+		if len(columns) != 7 || columns[0] != want.Time.Format(time.RFC3339Nano) || !strings.HasPrefix(columns[6], "@raw:") {
+			t.Fatalf("неверный raw формат или время строки %d: %q", i, line)
+		}
+		var metadata struct {
+			Schema          string `json:"schema"`
+			IntervalMinutes int    `json:"intervalMinutes"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(columns[6], "@raw:")), &metadata); err != nil || metadata.Schema != aistrat.RawOHLCVSchema || metadata.IntervalMinutes != 1 {
+			t.Fatalf("неверная схема или интервал строки %d: %s", i, columns[6])
+		}
+		for j, value := range []float64{want.Open, want.High, want.Low, want.Close, want.Volume} {
+			got, err := strconv.ParseFloat(columns[j+1], 64)
+			if err != nil || got != value {
+				t.Fatalf("OHLCV изменён в строке %d, поле %d: %v вместо %v, %v", i, j, got, value, err)
+			}
+		}
 	}
 }
 
@@ -143,9 +157,8 @@ func TestFirstRawBarTime(t *testing.T) {
 	if !ok {
 		t.Fatal("первый бар в raw не найден")
 	}
-	// В raw первые ~119 баров дня не пишутся (окну индикаторов нужна предыстория,
-	// warmup 120), поэтому первый записанный бар 05.01 — 10:00 + 119 мин.
-	want := time.Date(2026, 1, 5, 10, 59, 0, 0, minutesMSK)
+	// Сбор исходных свечей не зависит от прогрева индикаторов и сохраняет 10:00.
+	want := time.Date(2026, 1, 5, 10, 0, 0, 0, minutesMSK)
 	if !first.Equal(want) {
 		t.Errorf("первый бар = %s, ожидался %s", first, want)
 	}

@@ -189,7 +189,7 @@ func TestFilterPlanReasons(t *testing.T) {
 		t.Fatalf("запрещённое окно: ok=%v reason=%q", ok, reason)
 	}
 	// Бумага вне плана.
-	if ok, reason, _, _ := c.Filter("LKOH", "2025-03-03", t0, 7000, 1, 0); ok || reason != "бумага вне плана дня" {
+	if ok, reason, _, _ := c.Filter("LKOH", "2025-03-03", t0.Add(time.Hour), 7000, 1, 0); ok || reason != "бумага вне плана дня" {
 		t.Fatalf("вне плана: ok=%v reason=%q", ok, reason)
 	}
 	// Лимит сделок дня.
@@ -294,8 +294,9 @@ func TestNarrowModeSizeMul(t *testing.T) {
 	if ok, reason, _, _ := c.Filter("SMLT", "2025-03-03", t1, 100.5, 1, 0); ok || reason != "бумага вне плана дня" {
 		t.Fatalf("суженный режим, бумага вне топ-N: ok=%v reason=%q", ok, reason)
 	}
-	c.Feed("GAZP", "2025-03-03", t1, 100.8, 1500, aggs)
-	ok, _, br, mul := c.Filter("GAZP", "2025-03-03", t1, 100.8, 1, 0)
+	t2 := t1.Add(5 * time.Minute)
+	c.Feed("GAZP", "2025-03-03", t2, 100.8, 1500, aggs)
+	ok, _, br, mul := c.Filter("GAZP", "2025-03-03", t2, 100.8, 1, 0)
 	if !ok || br == nil {
 		t.Fatalf("топ-бумага в суженном режиме должна проходить")
 	}
@@ -422,11 +423,12 @@ func TestMCDeterminism(t *testing.T) {
 	}
 }
 
-// TestMCLittleData — при короткой истории MC даёт нейтральную оценку
-// (P(стоп)=0.5 — гейт молчит, вход не блокируется).
+// TestMCLittleData — короткая история не позволяет оценить модель. Значение
+// PStop=0.5 сохраняется для чтения старого интерфейса; Available=false, и
+// вызывающий торговый гейт обязан отказать во входе.
 func TestMCLittleData(t *testing.T) {
 	res := RunMC(mcIncr(0.01, 0.5, 20), 100, 78, 0.02, 0.04, true, 1)
-	if res.PStop != 0.5 {
+	if res.PStop != 0.5 || res.Available || res.Issue == "" {
 		t.Fatalf("мало данных: P(стоп)=%.3f, ожидался нейтральный 0.5", res.PStop)
 	}
 }

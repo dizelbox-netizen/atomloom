@@ -7,6 +7,7 @@ Markdown остаётся источником правды. Индекс уск
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -47,7 +48,6 @@ def _ensure(conn: sqlite3.Connection) -> None:
       tags text not null,
       created text not null,
       updated text not null,
-      priority real not null,
       history text not null
     );
     create index if not exists idx_tasks_status_updated
@@ -58,6 +58,11 @@ def _ensure(conn: sqlite3.Connection) -> None:
       id unindexed, text, tags, tokenize='unicode61'
     );
     """)
+    # миграция T984: в старой базе осталась колонка priority — сносим
+    # (в запросах не использовалась, но NOT NULL ломал бы новые вставки)
+    cols = [r[1] for r in conn.execute("pragma table_info(tasks)")]
+    if "priority" in cols:
+        conn.execute("alter table tasks drop column priority")
 
 
 def _row(t: dict) -> tuple:
@@ -66,9 +71,43 @@ def _row(t: dict) -> tuple:
         str(t.get("kind") or "normal"), str(t.get("text") or ""),
         json.dumps(t.get("tags") or [], ensure_ascii=False),
         str(t.get("created") or ""), str(t.get("updated") or ""),
-        float(t.get("priority") or 0.0),
         json.dumps(t.get("history") or [], ensure_ascii=False),
     )
+
+
+def searchable_text(task: dict) -> str:
+    """Owner search includes the saved result and journal, not only the brief."""
+    from server import store
+    parts = [str(task.get(key) or "") for key in ("id", "title", "result")]
+    journal = []
+    task_id = str(task.get("id") or "")
+    if task_id and Path(task_id).name == task_id and not task_id.startswith(".env"):
+        path = store._task_path(task_id)
+        try:
+            if path.resolve().is_relative_to(config.TASKS.resolve()):
+                raw = path.read_text(encoding="utf-8")
+                body = raw.split("\n---\n", 1)[1] if raw.startswith("---") and "\n---\n" in raw else raw
+                from server.task_sections import sections
+                journal = [body[section.content:section.end] for section in sections(body)
+                           if section.heading == "## Журнал"]
+        except (OSError, UnicodeError):
+            pass
+    parts.append(str(task.get("text") or ""))
+    parts.extend(str(note) for note in task.get("notes") or [])
+    parts.extend(journal)
+    return "\n".join(part for part in parts if part)
+
+
+def revision() -> tuple:
+    """A cheap cache identity that changes after SQLite/WAL writes."""
+    stamps = []
+    for path in (Path(DB), Path(str(DB) + "-wal")):
+        try:
+            stat = path.stat()
+            stamps.append((stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            stamps.append(None)
+    return (str(DB), *stamps)
 
 
 def upsert_task(task: dict) -> None:
@@ -78,14 +117,14 @@ def upsert_task(task: dict) -> None:
         _ensure(conn)
         row = _row(task)
         conn.execute(
-            "insert into tasks(id,status,kind,text,tags,created,updated,priority,history) "
-            "values(?,?,?,?,?,?,?,?,?) on conflict(id) do update set "
+            "insert into tasks(id,status,kind,text,tags,created,updated,history) "
+            "values(?,?,?,?,?,?,?,?) on conflict(id) do update set "
             "status=excluded.status, kind=excluded.kind, text=excluded.text, "
             "tags=excluded.tags, created=excluded.created, updated=excluded.updated, "
-            "priority=excluded.priority, history=excluded.history", row)
+            "history=excluded.history", row)
         conn.execute("delete from tasks_fts where id=?", (row[0],))
         conn.execute("insert into tasks_fts(id,text,tags) values(?,?,?)",
-                     (row[0], row[3], row[4]))
+                     (row[0], searchable_text(task), row[4]))
 
 
 def remove_task(task_id: str) -> None:
@@ -96,6 +135,15 @@ def remove_task(task_id: str) -> None:
 
 
 def rebuild() -> int:
+    from server import store
+    # Store writers acquire these locks in this order. Keep the source
+    # snapshot and its publication together so an older rebuild cannot
+    # overwrite a newly committed result or note in the index.
+    with store._WRITE_LOCK, _LOCK:
+        return _rebuild_locked()
+
+
+def _rebuild_locked() -> int:
     from server import store
     tasks = store.list_tasks()
     # дедуп по id: файл задачи может существовать в двух местах (дубль при
@@ -111,15 +159,15 @@ def rebuild() -> int:
         if prev is None or str(t.get("updated") or "") > str(prev.get("updated") or ""):
             dedup[tid] = t
     tasks = list(dedup.values())
-    with _LOCK, _db() as conn:
+    with _db() as conn:
         _ensure(conn)
         conn.execute("delete from tasks")
         conn.execute("delete from tasks_fts")
         conn.executemany(
-            "insert into tasks(id,status,kind,text,tags,created,updated,priority,history) "
-            "values(?,?,?,?,?,?,?,?,?)", [_row(t) for t in tasks])
+            "insert into tasks(id,status,kind,text,tags,created,updated,history) "
+            "values(?,?,?,?,?,?,?,?)", [_row(t) for t in tasks])
         conn.executemany("insert into tasks_fts(id,text,tags) values(?,?,?)",
-                         [(t.get("id"), t.get("text") or "",
+                         [(t.get("id"), searchable_text(t),
                            json.dumps(t.get("tags") or [], ensure_ascii=False))
                           for t in tasks])
     return len(tasks)
@@ -136,12 +184,27 @@ def search(query: str, *, status: str | None = None, limit: int = 50) -> list[di
         else:
             # quoted FTS phrase avoids syntax errors from user punctuation
             phrase = '"' + query.replace('"', '""') + '"'
-            sql = "select id from tasks_fts where tasks_fts match ? limit ?"
-            rows = conn.execute(sql, (phrase, limit)).fetchall()
+            sql = ("select tasks_fts.id from tasks_fts join tasks on tasks.id=tasks_fts.id "
+                   "where tasks_fts match ? and (? is null or tasks.status=?) "
+                   "order by rank limit ?")
+            rows = conn.execute(sql, (phrase, status, status or "", limit)).fetchall()
             if not rows:
-                return []
+                # Фраза целиком в задачах обычно не встречается (T776):
+                # fallback — AND-пересечение токенов запроса, ранжируем
+                # bm25-рангом FTS5. Без него многословный запрос не находит
+                # задачу, в которой все слова есть, но не подряд.
+                toks = [t for t in re.split(r"\W+", query, flags=re.UNICODE) if len(t) >= 2]
+                if len(toks) >= 2:
+                    and_q = " AND ".join(
+                        '"' + t.replace('"', '""') + '"' for t in toks)
+                    rows = conn.execute(
+                        "select tasks_fts.id from tasks_fts join tasks on tasks.id=tasks_fts.id "
+                        "where tasks_fts match ? and (? is null or tasks.status=?) "
+                        "order by rank limit ?", (and_q, status, status or "", limit)).fetchall()
+                if not rows:
+                    return []
         ids = [r[0] for r in rows]
-    from server import store, scoring
+    from server import store
     out = []
     for tid in ids:
         t = store.read_task(tid)
@@ -149,8 +212,7 @@ def search(query: str, *, status: str | None = None, limit: int = 50) -> list[di
             continue
         if status and t.get("status") != status:
             continue
-        prio, reason = scoring.compute_score(t)
-        out.append({**t, "priority": prio, "score_reason": reason})
+        out.append(t)
     return out
 
 

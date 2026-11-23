@@ -1,6 +1,7 @@
 """Тесты почтового поллера (email.py, механика «письмо → задача»):
 моментальная квитанция владельцу, видимость игнорируемых отправителей."""
 import email as em
+import imaplib
 
 from server import config
 from email.message import EmailMessage
@@ -21,6 +22,8 @@ def poll_env(tmp_path, monkeypatch):
     email_mod._SEEN_MAIL.clear()
     monkeypatch.setattr(email_mod, "_POLL_SEEN_PATH",
                         config.META / "email-poll-state.json")
+    monkeypatch.setattr(email_mod, "_IMAP_BACKOFF_PATH",
+                        config.META / "email-imap-backoff.json")
     yield tmp_path
 
 
@@ -265,3 +268,69 @@ def test_smtp_send_sets_in_reply_to(poll_env, monkeypatch):
     assert m["X-Assistant-Sent"]
     assert m["In-Reply-To"] == "<mid@x>"
     assert "<mid@x>" in (m["References"] or "")
+
+
+def test_poll_accounts_fallback_skips_empty_creds(monkeypatch):
+    """Фолбэк на старую форму «Уведомления → Email» без логина не даёт
+    пустой аккаунт: логин пустым ящиком = Gmail «Empty username or
+    password» пачками (T852, 13.11)."""
+    from server import notify
+
+    class _Rw:
+        def __setattr__(self, k, v):
+            object.__setattr__(self, k, v)
+
+    monkeypatch.setattr(notify, "_em_cfg",
+                        lambda: {"imap_user": "", "imap_pass": "",
+                                 "imap_host": "imap.gmail.com"})
+    accs = email_mod._poll_accounts()
+    assert accs == [], "пустой аккаунт не должен попадать в поллер"
+
+    monkeypatch.setattr(notify, "_em_cfg",
+                        lambda: {"imap_user": "dudorov.assistant@gmail.com",
+                                 "imap_pass": "x",
+                                 "imap_host": "imap.gmail.com"})
+    accs = email_mod._poll_accounts()
+    assert len(accs) == 1 and accs[0]["login"] == "dudorov.assistant@gmail.com"
+
+def test_imap_limit_error_sets_backoff_and_skips(poll_env, monkeypatch, acks):
+    """«Too many simultaneous connections» ставит файловый бэкофф: следующий
+    пасс аккаунт пропускает — пачка ошибок гасится (T852, ночь 13.11: серия
+    рестартов 00:09–00:36 дала 34 ошибки подряд)."""
+
+    def _limited(acc):
+        raise imaplib.IMAP4.error("Too many simultaneous connections")
+
+    acc = {"label": "t", "login": "x@example.com", "imap_host": "x"}
+    monkeypatch.setattr(email_mod, "_poll_accounts", lambda: [acc])
+    monkeypatch.setattr(email_mod, "_allowed_senders",
+                        lambda: {"dizelbox@gmail.com"})
+    monkeypatch.setattr(email_mod, "_imap_connect", _limited)
+
+    st = email_mod.poll_accounts_once()
+    assert st["errors"] == 1 and st["backoff_skipped"] == 0
+
+    st2 = email_mod.poll_accounts_once()
+    assert st2["backoff_skipped"] == 1
+    assert st2["checked"] == 0 and st2["errors"] == 0
+
+
+def test_other_imap_error_no_backoff(poll_env, monkeypatch, acks):
+    """Прочие ошибки IMAP бэкофф не ставят — аккаунт продолжает опроситься."""
+
+    def _boom(acc):
+        raise ConnectionError("connection reset by peer")
+
+    acc = {"label": "t", "login": "x@example.com", "imap_host": "x"}
+    monkeypatch.setattr(email_mod, "_poll_accounts", lambda: [acc])
+    monkeypatch.setattr(email_mod, "_allowed_senders",
+                        lambda: {"dizelbox@gmail.com"})
+    monkeypatch.setattr(email_mod, "_imap_connect", _boom)
+
+    st = email_mod.poll_accounts_once()
+    assert st["errors"] == 1 and st["backoff_skipped"] == 0
+    assert not email_mod._imap_backoff_active(acc)
+
+    st2 = email_mod.poll_accounts_once()
+    assert st2["errors"] == 1 and st2["checked"] == 1
+

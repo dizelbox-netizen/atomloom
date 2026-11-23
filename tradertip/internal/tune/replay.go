@@ -43,12 +43,15 @@ func computeMetrics(list []trades.Trade) Metrics {
 	sorted := append([]trades.Trade(nil), list...)
 	sort.Slice(sorted, func(i, j int) bool {
 		et, ei := exitT(sorted[i]), exitT(sorted[j])
+		if et.Equal(ei) {
+			return sorted[i].ID < sorted[j].ID
+		}
 		return et.Before(ei)
 	})
 	eq, peak, winSum, lossSum := 0.0, 0.0, 0.0, 0.0
 	for _, tr := range sorted {
 		m.PnL += tr.PnL
-		if tr.PnL >= 0 {
+		if tr.PnL > 0 {
 			m.Wins++
 			winSum += tr.PnL
 		} else {
@@ -85,14 +88,20 @@ func dailySharpe(sorted []trades.Trade) float64 {
 		if et.IsZero() {
 			continue
 		}
-		perDay[et.Format("2006-01-02")] += tr.PnL
+		perDay[et.In(moscow).Format("2006-01-02")] += tr.PnL
 	}
 	if len(perDay) < 2 {
 		return 0
 	}
 	var sum float64
 	vals := make([]float64, 0, len(perDay))
-	for _, v := range perDay {
+	days := make([]string, 0, len(perDay))
+	for d := range perDay {
+		days = append(days, d)
+	}
+	sort.Strings(days)
+	for _, d := range days {
+		v := perDay[d]
 		vals = append(vals, v)
 		sum += v
 	}
@@ -117,6 +126,7 @@ type FoldResult struct {
 	Adapt            Metrics // адаптер на окне
 	Blocked          int     // входов, заблокированных таблицей
 	BlockedPnL       float64 // их суммарный P/L (сэкономлено, если блокировка верна)
+	Purged           int     // outcomes unavailable by this window's end
 }
 
 // ReplayResult — итог реплея.
@@ -131,12 +141,23 @@ type ReplayResult struct {
 	Folds             []FoldResult
 	Verdict           string
 	CanApply          bool
+	ComparisonPassed  bool
+	Evidence          HistoricalEvidence
 }
 
 // Replay прогоняет адаптер по истории день-за-днём. folds — число
 // последовательных walk-forward окон (1 — без разбиения). cfg — правила
 // построения таблиц (DefaultBootstrap).
 func Replay(all []trades.Trade, folds int, cfg BootstrapCfg) *ReplayResult {
+	checked, evidence, err := historicalEvidence(all, struct {
+		Folds int
+		Cfg   BootstrapCfg
+	}{folds, cfg}, time.Now())
+	if err != nil {
+		evidence.Reason = err.Error()
+		return &ReplayResult{Evidence: evidence, Verdict: "ОСТАЁТСЯ В НАБЛЮДЕНИИ: " + err.Error()}
+	}
+	all = checked
 	// Группируем сделки по ДНЯМ ВХОДА (МСК); всё — по индексам в all.
 	byDay := map[string][]int{}
 	var days []string
@@ -145,7 +166,7 @@ func Replay(all []trades.Trade, folds int, cfg BootstrapCfg) *ReplayResult {
 		if err != nil {
 			continue // сделка без разбираемого времени входа не фильтруется
 		}
-		d := et.Format("2006-01-02")
+		d := et.In(moscow).Format("2006-01-02")
 		if _, seen := byDay[d]; !seen {
 			days = append(days, d)
 		}
@@ -164,6 +185,7 @@ func Replay(all []trades.Trade, folds int, cfg BootstrapCfg) *ReplayResult {
 	foldSpan := (len(days) + folds - 1) / folds
 
 	res := &ReplayResult{
+		Evidence: evidence,
 		FirstDay: days[0], LastDay: days[len(days)-1],
 		HourBase: map[string]*Group{}, HourAdapt: map[string]*Group{},
 		Base: computeMetrics(all),
@@ -193,7 +215,7 @@ func Replay(all []trades.Trade, folds int, cfg BootstrapCfg) *ReplayResult {
 	blocked := map[int]bool{}
 	head := 0
 	for i, day := range days {
-		dayStart, _ := time.Parse("2006-01-02", day)
+		dayStart, _ := time.ParseInLocation("2006-01-02", day, moscow)
 		for head < len(pending) {
 			xt := exitT(all[pending[head]])
 			if xt.IsZero() || !xt.Before(dayStart) {
@@ -280,7 +302,9 @@ func Replay(all []trades.Trade, folds int, cfg BootstrapCfg) *ReplayResult {
 		res.Folds[f].BlockedPnL = sum
 	}
 
-	res.CanApply, res.Verdict = verdict(res)
+	res.ComparisonPassed, res.Verdict = verdict(res)
+	res.CanApply = false
+	res.Verdict += "; только диагностика подмножества сделок, применение запрещено до независимой проверки портфеля и контролируемого выпуска"
 	return res
 }
 
@@ -305,7 +329,7 @@ func verdict(r *ReplayResult) (bool, string) {
 	pnlOK := r.Adapt.PnL > r.Base.PnL
 	ddOK := r.Adapt.MaxDD <= r.Base.MaxDD
 	if nOK && pfOK && pnlOK && ddOK {
-		return true, fmt.Sprintf("ПРИМЕНИМ: PF %.2f→%.2f, P/L %+.0f→%+.0f₽, DD %.0f→%.0f₽, сделок %d→%d (%.0f%%) — включение в этапе 4, сначала режим observe",
+		return true, fmt.Sprintf("ДИАГНОСТИЧЕСКОЕ СРАВНЕНИЕ ПРОЙДЕНО: PF %.2f→%.2f, P/L %+.0f→%+.0f₽, DD %.0f→%.0f₽, сделок %d→%d (%.0f%%)",
 			r.Base.PF, r.Adapt.PF, r.Base.PnL, r.Adapt.PnL, r.Base.MaxDD, r.Adapt.MaxDD, r.Base.N, r.Adapt.N, 100*float64(r.Adapt.N)/float64(r.Base.N))
 	}
 	return false, fmt.Sprintf("ОСТАЁТСЯ В НАБЛЮДЕНИИ: PF %.2f→%.2f (%s), P/L %+.0f→%+.0f₽ (%s), DD %.0f→%.0f₽ (%s), сделок %d→%d (%.0f%%, порог 50%%: %s)",
@@ -326,13 +350,14 @@ func hourMSK(tr trades.Trade) int {
 	if err != nil {
 		return 0
 	}
-	return et.Hour()
+	return et.In(moscow).Hour()
 }
 
 // PrintReplay печатает отчёт реплея.
 func PrintReplay(r *ReplayResult, w io.Writer) {
 	fmt.Fprintf(w, "═══ РЕПЛЕЙ АДАПТЕРА (этап 3, bootstrap) ═══\n")
 	fmt.Fprintf(w, "история: %s … %s; таблица дня строится только по сделкам, закрытым до начала дня (без подглядывания)\n\n", r.FirstDay, r.LastDay)
+	fmt.Fprintf(w, "scope=%s; data=%s; config=%s; это фильтрация закрытых сделок, без общего капитала и модели исполнения\n\n", r.Evidence.Scope, r.Evidence.DataSHA256, r.Evidence.ConfigSHA256)
 	fmt.Fprintf(w, "── Замороженный дефолт vs адаптер ──\n")
 	fmt.Fprintf(w, "  сделок:  %d → %d\n", r.Base.N, r.Adapt.N)
 	fmt.Fprintf(w, "  net P/L: %+.0f₽ → %+.0f₽\n", r.Base.PnL, r.Adapt.PnL)

@@ -16,6 +16,7 @@ class Config:
     DATA_FILE: str = "data.csv"          # один CSV (date,open,high,low,close,volume)
     DATA_DIR: str = ""                   # каталог CSV по тикерам (прод: ai_strategy_data/ai2/csv)
     TIMEFRAME: str = "15min"
+    CONTINUOUS_LABELS: bool = False
     TRAIN_SIZE_DAYS: int = 365
     TEST_SIZE_DAYS: int = 30
     STEP_DAYS: int = 30
@@ -45,6 +46,7 @@ class Config:
         "colsample_bytree": 0.8,
         "reg_alpha": 0.1,
         "reg_lambda": 1.0,
+        "n_jobs": 1,  # Native LightGBM training must coexist with the Torch backends.
         "verbose": -1,
     })
 
@@ -88,9 +90,12 @@ class Config:
     SLIPPAGE_PCT: float = 0.001          # 0.1% от цены
     STOP_LOSS_ATR_MULT: float = 2.0
     TAKE_PROFIT_ATR_MULT: float = 3.0
-    MAX_POSITION_PCT: float = 0.25       # макс 25% капитала на позицию
+    ALLOW_SHORT: bool = False
+    RISK_PER_TRADE: float = 0.0025
+    SHORT_BORROW_ANNUAL: float = 0.18
+    MAX_POSITION_PCT: float = 0.10       # максимум 10% капитала на позицию
     KELLY_FRACTION: float = 0.25         # fractional Kelly
-    MAX_DRAWDOWN_DAY_PCT: float = 0.03   # стоп на день
+    MAX_DRAWDOWN_DAY_PCT: float = 0.01   # стоп на день
     MAX_TRADES_PER_DAY: int = 10
 
     # ── Фильтры ──────────────────────────────────────────────────────────────
@@ -107,13 +112,14 @@ class Config:
     # По каждому горизонту (M15-баров от последнего бара) — медианная модель
     # будущей доходности; путь строится из предсказаний по горизонтам, конус
     # 10/90% — из OOS-остатков. Горизонт сигнала (FORECAST_HORIZON) добавляется
-    # автоматически; его медиана входит в мета-ансамбль подмоделью «path_q».
+    # автоматически; путь диагностический, не голосует в торговом ансамбле.
     PATH_HORIZONS: tuple = (2, 6, 12, 24, 36)   # 30м, 1.5ч, 3ч, 6ч, 9ч
     PATH_MODEL_PARAMS: dict = field(default_factory=lambda: {
         "n_estimators": 120,   # деревьев на горизонт
         "learning_rate": 0.06,
         "num_leaves": 15,
         "max_rows": 8000,      # прореживание длинной истории
+        "n_jobs": 1,
     })
 
     # ── Воспроизводимость / выход ────────────────────────────────────────────

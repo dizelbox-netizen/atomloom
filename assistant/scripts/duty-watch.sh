@@ -76,6 +76,15 @@ EOF
 
 # --- один проход -----------------------------------------------------------
 tick() {
+  # Фоновый сбор базы знаний (уточнение владельца 12.11 T722 «конечно нужен
+  # фоновый сбор, дежурю и запускаю скил раз в неделю, а список тредов растёт
+  # постоянно»): learn идёт НЕЗАВИСИМО от окна дежурства — раз в LEARN_H
+  # часов докачивает свежие треды и пересобирает qa-fts.db, когда бы тик ни
+  # случился. Гейт окна ниже управляет только СЛЕЖЕНИЕМ за чатзоном
+  # (sync/prepare/уведомления — правило владельца 25.10).
+  learn_periodic
+  learn_full_periodic
+
   # Окно дежурства: вне окна — ничего не делаем. Лог только на переходе
   # (иначе при интервале 30 с лог растёт на сотни строк в день).
   mkdir -p /tmp/claude
@@ -126,20 +135,56 @@ try {
 // авто-диалог: черновик готовится заново и по тредам, где он уже был,
 // если после подготовки появилось новое сообщение (last_at > drafted_at)
 const dialog = settings.auto_dialog === true;
-// prepare теперь НЕ пишет черновик (его готовит агент): тред ставится в
-// очередь только пока факты не собраны или устарели (last_at новее facts_at) —
-// иначе research гонялся бы админками каждый тик (уточнение владельца 05.11
-// 22:15 T438 «скрипты не выполняют лишнюю работу впустую»).
+// Черновик готовит агент после prepare. Повторный prepare использует
+// свежие факты, а интервал попыток контролирует duty-watch-prepared.json.
+// Факты одного
+// prewarm (prepared_by=prewarm, T828) свежести НЕ означают: тред остаётся
+// кандидатом prepare, пока research не запишет админ-факты (или не увидит,
+// что новых сущностей нет).
+const factsStale = (t) => !t.facts_at
+  || String(t.last_at || '') > String(t.facts_at || '')
+  || t.prepared_by === 'prewarm';
+// Самолечение зависших «готовится» (уточнение владельца 19.11 T1188 «задача
+// done, а тред вечно 🤖 готовит ответ»): prepare при живой задаче
+// (in_progress) пропускает requeue, затем прогон выпускает done, не
+// проверив pending-треды; facts_at после research свежее last_at — прежний
+// фильтр выкидывал такой тред из очереди НАВСЕГДА. Тред в preparing без
+// черновика (или с необработанным уточнением владельца) — кандидат всегда:
+// пауза 10 мин (prepared.json) не даёт долбить research каждый тик, а
+// requeue поднимет задачу, как только она не open/in_progress (после done
+// упавшего прогона — за ≤10 мин).
+const pendingAgent = (t) =>
+  t.status === 'preparing' && (!t.draft || t.owner_refine);
 const active = reg.threads.filter((t) =>
-  (t.status === 'preparing' || (t.status === 'active' && t.needs_reply !== false)) &&
-  ((!t.draft && (!t.facts_at || String(t.last_at || '') > String(t.facts_at || ''))) ||
-    (dialog && t.needs_reply !== false && t.draft &&
-      String(t.last_at || '') > String(t.drafted_at || '') &&
-      String(t.last_at || '') > String(t.facts_at || ''))));
+  pendingAgent(t) ||
+  (t.status === 'active' && t.needs_reply !== false &&
+    (!t.draft || t.owner_refine ||
+      (dialog && String(t.last_at || '') > String(t.drafted_at || '') && factsStale(t)))));
+// prewarm-кандидаты (T828): похожие кейсы/FAQ кладутся в facts ДО старта
+// прогона агента. Свежесть — по prewarmed_at (свой маркер prewarm);
+// facts_at не трогаем — он водяной знак research (F001, ревью T830)
+const prewarmIds = active.filter((t) =>
+  !t.prewarmed_at || String(t.last_at || '') > String(t.prewarmed_at || ''))
+  .map((t) => t.id);
+if (prewarmIds.length) fs.writeFileSync('/tmp/claude/duty-watch-prewarm.txt', prewarmIds.join('\n') + '\n');
+else if (fs.existsSync('/tmp/claude/duty-watch-prewarm.txt')) fs.unlinkSync('/tmp/claude/duty-watch-prewarm.txt');
 if (active.length) fs.writeFileSync('/tmp/claude/duty-watch-active.txt', active.map((t) => t.id).join('\n') + '\n');
 else if (fs.existsSync('/tmp/claude/duty-watch-active.txt')) fs.unlinkSync('/tmp/claude/duty-watch-active.txt');
 for (const t of active) console.log(`prepare-queue ${t.id} ${t.status} ${t.title.slice(0, 50)}`);
 EOF
+
+  # 2-бис) предпрогрев похожих кейсов (T828, уточнение владельца 13.11 16:21
+  # «надо ускориться в поиске ответов»): similar (qa-fts.db) + faq.md — в
+  # факты треда ещё ДО старта прогона агента. Фоном, тик не блокирует;
+  # повторный вызов duty.mjs prewarm сам пропускает, если prewarmed_at
+  # свежее last_at; facts_at prewarm не ставит — он водяной знак research
+  # (упавший prepare остаётся в очереди и ретраится бэкоффом).
+  if [ -f /tmp/claude/duty-watch-prewarm.txt ]; then
+    while IFS= read -r id || [ -n "$id" ]; do
+      [ -n "$id" ] || continue
+      node "$SKILL/scripts/duty.mjs" prewarm "$id" >> "$LOG" 2>&1 &
+    done < /tmp/claude/duty-watch-prewarm.txt
+  fi
 
   # 3) prepare по одному (research фактов + тред → preparing + задача в
   #    очередь) + уведомление в чат экземпляра навыка. Неудачные prepare —
@@ -199,8 +244,6 @@ EOF
   fi
   notify_attention
   janitor_safari
-  learn_periodic
-  learn_full_periodic
 }
 
 # Джанитор Safari (инцидент 06.11 T438 «снова куча окон»): safari-fetch2.sh
@@ -250,7 +293,8 @@ learn_periodic() {
       && node "$SKILL/scripts/learn-public.mjs" build >> "$LOG" 2>&1
     node "$SKILL/scripts/learn-adjacent.mjs" harvest >> "$LOG" 2>&1 \
       && node "$SKILL/scripts/learn-adjacent.mjs" build >> "$LOG" 2>&1 \
-      && log "learn: база знаний обновлена (oms-public + смежные паблики)"
+      && python3 "$SKILL/scripts/qa-fts.py" build >> "$LOG" 2>&1 \
+      && log "learn: база знаний обновлена (oms-public + смежные паблики + FTS-индекс qa-fts)"
   ) &
 }
 
@@ -305,7 +349,10 @@ notify_window_expired() {
 const http = require('http');
 const fs = require('fs');
 const SKILL = 'state/skills/дежурство-oms-duty';
-const STATE = '/tmp/claude/duty-watch-window-notified.json';
+// Персистентный стейт (T561): /tmp/claude чистится — после чистки
+// уведомление переопубликовалось и resume:true вернуло done-задачу
+// (eval-экземпляр) в очередь. Храним рядом с duty-schedule.json.
+const STATE = `${SKILL}/window-notified.json`;
 function get(path) {
   return new Promise((res, rej) => {
     http.get(`http://127.0.0.1:8700${path}`, (r) => {
@@ -391,8 +438,20 @@ function post(path, body) {
   // (полные ответы уходят от аккаунта владельца и двигают
   // last_at) тоже не будят — иначе каждое наше сообщение даёт ложное
   // «требует внимания» и бесконечно переоткрывает задачу
-  const fresh = reg.threads.filter((t) => !isBotLast(t) && !isOurLast(t)
+  // П3/9 (T679): вотч уведомляет и по тредам «на ревью» (раньше — пробел:
+  // автор оставлял release open и надеялся на живых агентов; вне активных
+  // часов черновик ждал следующего claim очереди), и по «готовы к отправке»
+  // (ревью ok — нужен только клик владельца, П10 T679). Watermark —
+  // notified_at; duty.mjs notified пишет max(last_at, review_requested_at,
+  // reviewed_at), поэтому каждое уведомление — ровно один раз.
+  const base = reg.threads.filter((t) => !isBotLast(t) && !isOurLast(t)
     && (t.status === 'active' || t.status === 'waiting_owner' || t.status === 'preparing'));
+  const inReview = reg.threads.filter((t) => t.status === 'review'
+    && t.review_requested_at && String(t.review_requested_at) > String(t.notified_at || ''));
+  const readyOk = reg.threads.filter((t) => t.draft && t.review_verdict === 'ok'
+    && t.reviewed_at && String(t.reviewed_at) > String(t.notified_at || ''));
+  const fresh = [...base, ...inReview, ...readyOk].filter(
+    (t, i, a) => a.findIndex((x) => x.id === t.id) === i);
   // Watermark «что уже уведомлено» — в реестре (t.notified_at), а не в /tmp:
   // рестарт вотчера больше не теряет память и не переуведомляет об
   // обработанных обновлениях (инцидент 05.11 T438, поручение владельца:
@@ -449,7 +508,13 @@ function post(path, body) {
       }
     }
   }
-  const rows = changed.map((t) => `- ${t.status === 'active' ? '🔴 новый тред/сообщение' : '⏳ черновик готов'}: [${t.title}](${t.link}) · ${t.author} · ${t.draft ? 'ответ подготовлен — проверьте и отправьте' : 'готовим ответ'}`);
+  const rows = changed.map((t) => {
+    let tag = '⏳ черновик готов';
+    if (t.status === 'review') tag = '🔍 на ревью: ответ ждёт проверки вторым агентом — возьми ревью этим прогоном';
+    else if (t.draft && t.review_verdict === 'ok') tag = '📨 готов к отправке (ревью ok): нужен клик владельца «Отправить»';
+    else if (t.status === 'active') tag = '🔴 новый тред/сообщение';
+    return '- ' + tag + ': [' + t.title + '](' + t.link + ') · ' + t.author + ' · ' + (t.draft ? 'ответ подготовлен' : 'готовим ответ');
+  });
   // Полный свежий реестр (отсортирован по последнему обновлению) прикладываем
   // к каждому уведомлению: заметка в чате статична, без этого порядок в чате
   // «уезжает» (замечание владельца 21.10 15:56).

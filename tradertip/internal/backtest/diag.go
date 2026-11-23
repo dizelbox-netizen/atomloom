@@ -20,22 +20,24 @@ import (
 // DiagPoint — один кандидат входа со значениями всех фильтров и сырым
 // форвард-результатом (без управления выходами).
 type DiagPoint struct {
-	Ticker string
-	Day    string
-	Min    int     // минуты суток МСК (0 = 00:00) — для майнинга ячеек «час дня»
-	Score  float64 // композит набора (min-score)
-	AI     float64 // сигнал нейросети (-1 — нет модели)
-	RVOL   float64
-	Vol    float64 // реализованная вола (кап max-vol)
-	Fall   float64 // падение за 10 баров, ≥0 (нож)
-	Rise   float64 // рост за 10 баров, ≥0 (пик)
-	TurnPm float64 // медианный оборот, ₽/мин
-	Price  float64
-	Confl  float64 // сила «против»: -мин.балл сработавших продаж, ≥0
-	VwapD  float64 // цена/VWAP − 1
-	TrendD float64 // цена/SMA(TrendBars) − 1
-	Brdth  float64 // рыночная широта: доля бумаг корзины выше SMA20
-	Fwd    float64 // сырой результат горизонта, % (с издержками)
+	Ticker            string
+	SignalAt, LabelAt time.Time // causal close availability; zero when interval is unknown
+	EntryScore        float64   // effective long entry confidence, not signed technical composite
+	Day               string
+	Min               int     // минуты суток МСК (0 = 00:00) — для майнинга ячеек «час дня»
+	Score             float64 // композит набора (min-score)
+	AI                float64 // сигнал нейросети (-1 — нет модели)
+	RVOL              float64
+	Vol               float64 // реализованная вола (кап max-vol)
+	Fall              float64 // падение за 10 баров, ≥0 (нож)
+	Rise              float64 // рост за 10 баров, ≥0 (пик)
+	TurnPm            float64 // медианный оборот, ₽/мин
+	Price             float64
+	Confl             float64 // сила «против»: -мин.балл сработавших продаж, ≥0
+	VwapD             float64 // цена/VWAP − 1
+	TrendD            float64 // цена/SMA(TrendBars) − 1
+	Brdth             float64 // рыночная широта: доля бумаг корзины выше SMA20
+	Fwd               float64 // сырой результат горизонта, % (с издержками)
 }
 
 // DiagLevel — один уровень порога фильтра.
@@ -68,20 +70,24 @@ type DiagTicker struct {
 
 // DiagReport — отчёт диагностического прогона.
 type DiagReport struct {
-	Days        int          `json:"days"`
-	From, To    string       // окно данных
-	Tickers     int          `json:"tickers"`
-	Bars        int          `json:"bars"`
-	Signals     int          `json:"signals"`
-	HorizonBars int          `json:"horizon_bars"`
-	CostPct     float64      `json:"cost_pct"` // круг издержек, % (вход+выход)
-	RawExpect   float64      `json:"raw_expect"`
-	RawMedian   float64      `json:"raw_median"`
-	Wins        int          `json:"wins"`
-	NMin        int          `json:"n_min"`
-	Filters     []DiagFilter `json:"filters"`
-	PerTicker   []DiagTicker `json:"per_ticker"`
-	Warn        []string     `json:"warn,omitempty"`
+	InputError   string         `json:"inputError,omitempty"`
+	Attempt      *BasketAttempt `json:"attempt,omitempty"`
+	CacheAttempt *BasketAttempt `json:"cacheAttempt,omitempty"`
+	Scope        string         `json:"scope"`
+	Days         int            `json:"days"`
+	From, To     string         // окно данных
+	Tickers      int            `json:"tickers"`
+	Bars         int            `json:"bars"`
+	Signals      int            `json:"signals"`
+	HorizonBars  int            `json:"horizon_bars"`
+	CostPct      float64        `json:"cost_pct"` // круг издержек, % (вход+выход)
+	RawExpect    float64        `json:"raw_expect"`
+	RawMedian    float64        `json:"raw_median"`
+	Wins         int            `json:"wins"`
+	NMin         int            `json:"n_min"`
+	Filters      []DiagFilter   `json:"filters"`
+	PerTicker    []DiagTicker   `json:"per_ticker"`
+	Warn         []string       `json:"warn,omitempty"`
 }
 
 // Diagnose — диагностический прогон «сигналы без сделок» по корзине.
@@ -101,12 +107,29 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 		horizonBars = 30 // 2.5 часа на 5-минутках
 	}
 	cost := 2 * (p.Cost.CommissionPct + p.Cost.SpreadPct + p.Cost.SlippagePct) // доля
-	cache := PrecomputeSignals(ind, stocks, p)
-	rep := &DiagReport{HorizonBars: horizonBars, CostPct: cost * 100, NMin: 50}
+	cache := p.Signals
 	if cache == nil {
+		cache = PrecomputeSignals(ind, stocks, p)
+	}
+	if cache != nil && cache.InputError == "" {
+		if audit := ValidateBasketInputs(stocks, func() BasketParams { q := p; q.Signals = cache; return q }()); audit.FatalCount > 0 {
+			cache = &SignalCache{InputError: audit.RejectionReason()}
+		} else if reason := signalCacheStrategyFailure(ind, cache); reason != "" {
+			cache = &SignalCache{InputError: reason}
+		}
+	}
+	rep := &DiagReport{HorizonBars: horizonBars, CostPct: cost * 100, NMin: 50, Scope: "signal_forward_change_diagnostic_not_portfolio_return"}
+	if cache == nil {
+		rep.InputError = "diagnostic strategy Set adapter required"
 		rep.Warn = append(rep.Warn, "набор стратегий не распознан — диагностика требует *strategy.Set")
 		return rep, nil
 	}
+	if cache.InputError != "" {
+		rep.InputError = cache.InputError
+		rep.Warn = append(rep.Warn, cache.InputError)
+		return rep, nil
+	}
+	rep.CacheAttempt = cache.Attempt
 	tickers := make([]string, 0, len(stocks))
 	for _, s := range stocks {
 		tickers = append(tickers, s.Ticker)
@@ -162,6 +185,9 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 		arr := cache.ByTk[s.Ticker]
 		aiArr := s.AI
 		for i := 1; i < n-horizonBars; i++ {
+			if i < s.WarmupBars {
+				continue
+			}
 			var cb CachedBar
 			if i < len(arr) {
 				cb = arr[i]
@@ -179,13 +205,22 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 			}
 			pt := DiagPoint{
 				Ticker: s.Ticker,
-				Day:    s.Candles[i].Begin.Format("2006-01-02"),
+				Day:    s.Candles[i].Begin.In(mskZone).Format("2006-01-02"),
 				Score:  float64(cb.Score),
 				AI:     ai,
 				Price:  s.Candles[i].Close,
 				RVOL:   rvolAt(s.Candles, i),
 				Vol:    strategy.RecentVol(pr[:i+1]),
 				Brdth:  -1,
+			}
+			pt.EntryScore = pt.Score
+			if p.AIScoreMin > 0 && ai >= p.AIScoreMin && ai > pt.EntryScore {
+				pt.EntryScore = ai
+			}
+			if s.IntervalMinutes > 0 && s.IntervalMinutes <= 1440 {
+				interval := time.Duration(s.IntervalMinutes) * time.Minute
+				pt.SignalAt = s.Candles[i].Begin.Add(interval).UTC()
+				pt.LabelAt = s.Candles[i+horizonBars].Begin.Add(interval).UTC()
 			}
 			lt := s.Candles[i].Begin.In(mskZone)
 			pt.Min = lt.Hour()*60 + lt.Minute()

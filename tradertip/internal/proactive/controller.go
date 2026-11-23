@@ -1,10 +1,6 @@
 package proactive
 
 import (
-	"bufio"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -18,6 +14,8 @@ type barCtx struct {
 	v float64 // volume
 }
 
+const invalidPlanHistory = "предыстория плана не подтверждена"
+
 // RejectEvent — запись журнала решений: сигнал → вердикт фильтра с причиной
 // (ТЗ «Логи по каждому решению»); контрфактический P/L добавляет корзина.
 type RejectEvent struct {
@@ -30,6 +28,7 @@ type RejectEvent struct {
 
 // Stats — метрики A/B проактивного контура (ТЗ Часть C).
 type Stats struct {
+	DayPnL         float64        `json:"day_pnl"`
 	Approved       int            `json:"approved"`      // кандидатов, разрешённых контуром
 	ApprovedPL     float64        `json:"approved_pl"`   // суммарный P/L разрешённых сделок
 	ApprovedSoft   int            `json:"approved_soft"` // из них разрешённых мягким режимом (вне веток)
@@ -60,12 +59,15 @@ type Controller struct {
 	dayEquity     float64
 	prevDayPnL    float64
 	lossLimitFrac float64 // дневной лимит убытка (наследует Risk.MaxDailyLoss)
+	budgetUnknown bool    // incomplete execution-budget evidence; never permits entries
 
 	priority map[string]float64
 	stats    Stats
 	rejects  []RejectEvent
 	regPath  string
-	noPrev   int // отладка: сколько раз не нашёлся предыдущий день
+	noPrev   int               // отладка: сколько раз не нашёлся предыдущий день
+	issues   map[string]string // rejected/malformed current-session observations
+	registry registryWriter    // filesystem diagnostics only; excluded from execution replay
 }
 
 // regLine — строка персистентного реестра веток (JSONL): срабатывания и исходы
@@ -81,13 +83,24 @@ type regLine struct {
 
 // New — контролёр с конфигурацией (пороги по умолчанию — DefaultCfg).
 func New(cfg Cfg) *Controller {
+	return newController(cfg, true)
+}
+
+// NewIsolated owns its state and never reads or appends the caller's registry.
+// Live callers continue to use New and retain their existing persistence.
+func NewIsolated(cfg Cfg) *Controller { return newController(cfg, false) }
+
+func newController(cfg Cfg, persistent bool) *Controller {
+	cfg = cfg.Clone()
 	if cfg.BranchCap <= 0 {
 		cfg.BranchCap = 4
 	}
 	if cfg.HoldBars < 1 {
 		cfg.HoldBars = 1
 	}
-	if cfg.RegistryPath == "" {
+	if !persistent {
+		cfg.RegistryPath = ""
+	} else if cfg.RegistryPath == "" {
 		cfg.RegistryPath = "data/proactive/branches.jsonl"
 	}
 	return &Controller{
@@ -100,8 +113,13 @@ func New(cfg Cfg) *Controller {
 			BranchFires: map[string]int{},
 		},
 		regPath: cfg.RegistryPath,
+		issues:  map[string]string{},
 	}
 }
+
+// Config returns the normalized, owned configuration. It never returns the
+// controller's plans, day counters or a shared Forbidden slice.
+func (c *Controller) Config() Cfg { return c.cfg.Clone() }
 
 // SetBudget — риск-бюджет дня: дневной лимит убытка (доля капитала) и капитал.
 func (c *Controller) SetBudget(lossLimitFrac, equity float64) {
@@ -121,10 +139,68 @@ func (c *Controller) RollDay(prevDayPnL float64) {
 	c.mu.Unlock()
 }
 
+// BeginDay must run before opening executions; the first subsequent Feed must
+// not erase their entry count or realized cash-budget changes.
+func (c *Controller) BeginDay(date string) { c.mu.Lock(); defer c.mu.Unlock(); c.beginDayLocked(date) }
+func (c *Controller) beginDayLocked(date string) {
+	if !validRuntimeDate(date) || c.curDate != "" && date < c.curDate {
+		return
+	}
+	if c.curDate != date {
+		c.curDate = date
+		c.dayTrades = 0
+		c.dayPnL = 0
+		c.budgetUnknown = false
+		c.recent = map[string][]barCtx{}
+		c.issues = map[string]string{}
+	}
+}
+
+func (c *Controller) budgetReasonLocked(newAdmission bool) string {
+	if c.budgetUnknown {
+		return "история бюджета дня не подтверждена"
+	}
+	if !runtimeFinite(c.dayPnL) || !runtimeFinite(c.prevDayPnL) || !runtimeFinite(c.dayEquity) || !runtimeFinite(c.lossLimitFrac) || c.dayEquity < 0 || c.lossLimitFrac < 0 || c.lossLimitFrac > 1 || c.dayTrades < 0 {
+		return "данные бюджета дня не подтверждены"
+	}
+	if c.lossLimitFrac > 0 && c.dayEquity == 0 {
+		return "нет подтверждённой оценки капитала для дневного лимита убытка"
+	}
+	if newAdmission && c.cfg.MaxTradesPerDay > 0 && c.dayTrades >= c.cfg.MaxTradesPerDay {
+		return "лимит сделок дня"
+	}
+	if c.lossLimitFrac > 0 && c.dayEquity > 0 && c.dayPnL <= -c.lossLimitFrac*c.dayEquity {
+		return "бюджет дня исчерпан"
+	}
+	return ""
+}
+
+// EntryBudgetAllowed rechecks budget at execution, without firing branches or
+// repeating signal statistics.
+func (c *Controller) EntryBudgetAllowed() (bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	reason := c.budgetReasonLocked(true)
+	return reason == "", reason
+}
+
+// WorkingEntryRiskReason applies the loss limit to an admitted order. Its
+// admission already consumed quota, so a full quota does not cancel it.
+func (c *Controller) WorkingEntryRiskReason() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.budgetReasonLocked(false)
+}
+
+func (c *Controller) OnRealized(pnl float64) { c.mu.Lock(); c.dayPnL += pnl; c.mu.Unlock() }
+
 // SetPriorities — приоритеты бумаг (оборот × стабильность) для суженного режима.
 func (c *Controller) SetPriorities(m map[string]float64) {
 	c.mu.Lock()
-	c.priority = m
+	c.priority = make(map[string]float64, len(m))
+	for k, v := range m {
+		c.priority[k] = v
+	}
 	c.mu.Unlock()
 }
 
@@ -138,7 +214,12 @@ func (c *Controller) rankOf(ticker string) int {
 	for tk, v := range c.priority {
 		arr = append(arr, pr{tk, v})
 	}
-	sort.Slice(arr, func(i, j int) bool { return arr[i].v > arr[j].v })
+	sort.Slice(arr, func(i, j int) bool {
+		if arr[i].v == arr[j].v {
+			return arr[i].tk < arr[j].tk
+		}
+		return arr[i].v > arr[j].v
+	})
 	for i, p := range arr {
 		if p.tk == ticker {
 			return i
@@ -147,63 +228,85 @@ func (c *Controller) rankOf(ticker string) int {
 	return 1 << 30
 }
 
-// Feed — корзина скармливает каждый бар тикера. При смене дня план сессии
-// строится из агрегатов ПРЕДЫДУЩЕГО торгового дня (aggs от корзины).
+// NeedsPlan reports whether this session is still waiting for usable history.
+func (c *Controller) NeedsPlan(ticker, date string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.needsPlanLocked(ticker, date)
+}
+
+func (c *Controller) needsPlanLocked(ticker, date string) bool {
+	p := c.plans[ticker]
+	return p == nil || p.Date != date || p.Mode == "вне плана" && p.PreviousDate == ""
+}
+
+// Feed adds a closed bar and builds the session plan from the previous day.
+// An identical repeat of the latest bar can supply missing history.
 func (c *Controller) Feed(ticker, date string, t time.Time, close, volume float64, aggs map[string]DayAgg) {
 	c.mu.Lock()
-	rc := c.recent[ticker]
-	rc = append(rc, barCtx{t: t, c: close, v: volume})
-	if n := 32; len(rc) > n {
-		rc = rc[len(rc)-n:]
-	}
-	c.recent[ticker] = rc
-
-	if c.curDate != date {
-		c.curDate = date
-		c.dayTrades = 0
-		c.dayPnL = 0
-	}
-	// План сессии строится на КАЖДЫЙ день (из агрегатов предыдущего торгового
-	// дня); план старого дня не переиспользуется.
-	if cur, ok := c.plans[ticker]; ok && cur.Date == date {
-		c.mu.Unlock()
+	defer c.mu.Unlock()
+	if !validRuntimeDate(date) || t.IsZero() || t.In(msk).Format("2006-01-02") != date || c.curDate != "" && date < c.curDate {
 		return
 	}
-	// План дня: агрегаты предыдущего торгового дня этой бумаги.
+	c.beginDayLocked(date)
+	if !runtimeFinite(close) || close <= 0 || !runtimeFinite(volume) || volume < 0 {
+		c.issues[ticker] = "данные плана не подтверждены"
+		return
+	}
+	rc := c.recent[ticker]
+	if len(rc) > 0 && !t.After(rc[len(rc)-1].t) {
+		last := rc[len(rc)-1]
+		if t.Before(last.t) {
+			return
+		}
+		if close != last.c || volume != last.v {
+			c.issues[ticker] = "данные плана не подтверждены"
+			return
+		}
+	} else {
+		rc = append(rc, barCtx{t: t, c: close, v: volume})
+		if n := 32; len(rc) > n {
+			rc = rc[len(rc)-n:]
+		}
+		c.recent[ticker] = rc
+	}
+
+	if !c.needsPlanLocked(ticker, date) {
+		return
+	}
 	var prev DayAgg
 	prevDate := ""
-	dates := make([]string, 0, len(aggs))
-	for d := range aggs {
-		dates = append(dates, d)
-	}
-	sort.Strings(dates)
-	for _, d := range dates {
-		if d < date {
-			prevDate, prev = d, aggs[d] // последний отсортированный < date
+	for d, agg := range aggs {
+		if d < date && d > prevDate {
+			prevDate, prev = d, agg
 		}
 	}
-	c.mu.Unlock()
 	if prevDate == "" {
-		c.mu.Lock()
-		c.noPrev++
-		c.plans[ticker] = &PlanDay{Date: date, Ticker: ticker, Mode: "вне плана"}
-		c.mu.Unlock()
+		if p := c.plans[ticker]; p == nil || p.Date != date {
+			c.noPrev++
+			c.plans[ticker] = &PlanDay{Date: date, Ticker: ticker, Mode: "вне плана"}
+		}
 		return
 	}
-	c.mu.Lock()
-	agg := prev
+	if !validRuntimeDate(prevDate) || !validRuntimeAggregate(prev) {
+		if c.issues[ticker] == "" {
+			c.issues[ticker] = invalidPlanHistory
+		}
+		return
+	}
+	if c.issues[ticker] == invalidPlanHistory {
+		delete(c.issues, ticker)
+	}
 	pl := BuildDay(c.cfg, ticker, date, prev, c.rankOf(ticker), c.prevDayPnL, c.dayEquity)
 	if pl == nil {
-		c.plans[ticker] = &PlanDay{Date: date, Ticker: ticker, Mode: "вне плана"}
-		c.mu.Unlock()
-		return
+		pl = &PlanDay{Date: date, Ticker: ticker, Mode: "вне плана"}
 	}
 	for _, br := range pl.Branches {
-		br.atr = agg.ATR
-		br.medianVol = agg.MedianVol
+		br.atr = prev.ATR
+		br.medianVol = prev.MedianVol
 	}
+	pl.PreviousDate = prevDate
 	c.plans[ticker] = pl
-	c.mu.Unlock()
 }
 
 // Filter — filter_by_plan(signal, ticker, now) из ТЗ B0/B4: разрешить или
@@ -214,9 +317,8 @@ func (c *Controller) Feed(ticker, date string, t time.Time, close, volume float6
 func (c *Controller) Filter(ticker, date string, t time.Time, price float64, dir int, aiScore float64) (bool, string, *Branch, float64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pl := c.plans[ticker]
-	if pl == nil || pl.Mode == "вне плана" {
-		return c.reject(ticker, date, t, "бумага вне плана дня"), "бумага вне плана дня", nil, 1
+	if reason := c.runtimeEntryIssueLocked(ticker, date, t, price, dir, aiScore); reason != "" {
+		return c.reject(ticker, date, t, reason), reason, nil, 1
 	}
 	// Запрещённые окна (B1): аукцион/первый всплеск/обед/предзакрытие.
 	m := minutesOfDay(t)
@@ -228,11 +330,16 @@ func (c *Controller) Filter(ticker, date string, t time.Time, price float64, dir
 	// Риск-бюджет дня (B1/B4): лимит сделок и дневной лимит убытка. При
 	// исчерпании бюджета прекращается ПОИСК (отказ всем кандидатам), открытые
 	// позиции продолжают управляться своими exit-планами.
-	if c.cfg.MaxTradesPerDay > 0 && c.dayTrades >= c.cfg.MaxTradesPerDay {
-		return c.reject(ticker, date, t, "лимит сделок дня"), "лимит сделок дня", nil, 1
+	if reason := c.budgetReasonLocked(true); reason != "" {
+		return c.reject(ticker, date, t, reason), reason, nil, 1
 	}
-	if c.lossLimitFrac > 0 && c.dayEquity > 0 && c.dayPnL <= -c.lossLimitFrac*c.dayEquity {
-		return c.reject(ticker, date, t, "бюджет дня исчерпан"), "бюджет дня исчерпан", nil, 1
+	pl := c.plans[ticker]
+	if pl == nil || pl.Mode == "вне плана" {
+		return c.reject(ticker, date, t, "бумага вне плана дня"), "бумага вне плана дня", nil, 1
+	}
+	if pl.Date != date {
+		reason := "план другой торговой сессии"
+		return c.reject(ticker, date, t, reason), reason, nil, 1
 	}
 	mul := 1.0
 	if pl.Mode == "суженный" {
@@ -267,13 +374,13 @@ func (c *Controller) Filter(ticker, date string, t time.Time, price float64, dir
 		c.stats.BranchFires[pull.Kind]++
 		pull.Stats.Fires++
 		pull.Stats.LastFire = date
-		return true, "", pull, mul * pull.SizeMul
+		return true, "", cloneRuntimeBranch(pull), mul * pull.SizeMul
 	}
 	if brk != nil {
 		c.stats.BranchFires[brk.Kind]++
 		brk.Stats.Fires++
 		brk.Stats.LastFire = date
-		return true, "", brk, mul * brk.SizeMul
+		return true, "", cloneRuntimeBranch(brk), mul * brk.SizeMul
 	}
 	// Мягкий режим (бэклог): сигнал вне веток плана не отклоняется, а торгуется
 	// урезанным размером — открытая позиция без ветки ведёт обычная механика
@@ -350,9 +457,16 @@ func (c *Controller) OnEntry(ticker string, br *Branch) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.dayTrades++
+	c.onEntryStatsLocked(ticker, br)
+}
+
+func (c *Controller) onEntryStatsLocked(ticker string, br *Branch) {
 	c.stats.Approved++
 	if br != nil {
 		br.Stats.Trades++
+		if owned := c.ownedBranchLocked(ticker, br.ID); owned != nil && owned != br {
+			owned.Stats.Trades++
+		}
 	}
 }
 
@@ -368,12 +482,37 @@ func (c *Controller) NoteMC(pStop float64, rejected bool) {
 	}
 }
 
+func (c *Controller) NoteMCRefusal(ticker string, at time.Time, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reject(ticker, at.In(msk).Format("2006-01-02"), at, "MC: "+MCExplanation(reason))
+}
+
 // OnClose — учёт закрытия сделки (дневной P/L, статистика ветки и класса
 // размера, реестр JSONL). mul — итоговый множитель размера контура на входе:
 // mul ≥ 1 — полноразмерная сделка, mul < 1 — контур платил размером.
 func (c *Controller) OnClose(ticker, date string, pnl float64, br *Branch, mul float64) {
+	c.OnCloseSettled(ticker, date, pnl, pnl, br, mul)
+}
+
+// OnCloseSettled separates a completed lifecycle outcome from this execution's
+// day-budget contribution. Partial cash effects have already been observed.
+func (c *Controller) OnCloseSettled(ticker, date string, pnl, dayDelta float64, br *Branch, mul float64) {
+	c.onCloseSettled(ticker, date, pnl, dayDelta, br, mul, nil)
+}
+
+// OnCloseOriginal retains original attribution even when today's plan is absent
+// or reused the same branch ID. It never credits cash a second time.
+func (c *Controller) OnCloseOriginal(ticker, date string, pnl float64, p *EntryExit, mul float64) {
+	if p == nil || p.Validate() != nil || p.Ticker != ticker {
+		return
+	}
+	c.onCloseSettled(ticker, date, pnl, 0, p.Branch(), mul, p)
+}
+
+func (c *Controller) onCloseSettled(ticker, date string, pnl, dayDelta float64, br *Branch, mul float64, original *EntryExit) {
 	c.mu.Lock()
-	c.dayPnL += pnl
+	c.dayPnL += dayDelta
 	c.stats.ApprovedPL += pnl
 	if mul >= 1 {
 		c.stats.FullN++
@@ -384,6 +523,13 @@ func (c *Controller) OnClose(ticker, date string, pnl float64, br *Branch, mul f
 	}
 	if br != nil {
 		br.Stats.PnL += pnl
+		current := original == nil
+		if original != nil {
+			current = c.currentEntryExitBranchLocked(ticker, original) != nil
+		}
+		if owned := c.ownedBranchLocked(ticker, br.ID); current && owned != nil && owned != br {
+			owned.Stats.PnL += pnl
+		}
 	}
 	c.mu.Unlock()
 	if br == nil {
@@ -429,6 +575,7 @@ func (c *Controller) Stats() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := c.stats
+	out.DayPnL = c.dayPnL
 	out.Reasons = map[string]int{}
 	for k, v := range c.stats.Reasons {
 		out.Reasons[k] = v
@@ -467,59 +614,10 @@ func (c *Controller) Rejects() []RejectEvent {
 	return out
 }
 
-// appendRegistry — дописать строку в персистентный реестр веток (JSONL).
-// Пустой путь — изолированный режим (A/B-прогоны не пишут в production-реестр).
-func (c *Controller) appendRegistry(l regLine) {
-	if c.regPath == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(c.regPath), 0o755); err != nil {
-		return
-	}
-	f, err := os.OpenFile(c.regPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	b, _ := json.Marshal(l)
-	f.Write(append(b, '\n'))
-}
-
-// LoadRegistry — восстановить статистику веток из реестра (постфактум-анализ
-// и деактивация «спящих» веток при построении планов).
+// LoadRegistry validates the persisted outcome history. History is read on
+// demand by RegistryHistory and never imported into today's branch counters,
+// budget or strategy admission. Loading before Feed therefore loses no history.
 func (c *Controller) LoadRegistry() error {
-	f, err := os.Open(c.regPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	stats := map[string]*BranchStats{}
-	for sc.Scan() {
-		var l regLine
-		if json.Unmarshal(sc.Bytes(), &l) != nil {
-			continue
-		}
-		key := l.Ticker + "|" + l.Kind
-		s := stats[key]
-		if s == nil {
-			s = &BranchStats{}
-			stats[key] = s
-		}
-		s.Trades++
-		s.PnL += l.PnL
-		if l.Date > s.LastFire {
-			s.LastFire = l.Date
-		}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, pl := range c.plans {
-		for _, br := range pl.Branches {
-			if s, ok := stats[br.Ticker+"|"+br.Kind]; ok {
-				br.Stats = *s
-			}
-		}
-	}
-	return nil
+	_, err := c.RegistryHistory()
+	return err
 }

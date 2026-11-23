@@ -228,8 +228,8 @@ func TestEngineRestoreAdaptive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine_state.json")
 
 	a := NewAdaptive(adaptiveConfig{Streak: 3, Scale: 0.5, BlockWR: 0.35, MinTrades: 3})
-	a.account(mkTrade("GAZP", -10))
-	a.account(mkTrade("SBER", -5)) // обе убыточные — серия накапливается
+	a.account(trustedAdaptiveFixture(mkTrade("GAZP", -10)))
+	a.account(trustedAdaptiveFixture(mkTrade("SBER", -5))) // обе убыточные — серия накапливается
 	e := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
 	e.SetAdaptive(a)
 	e.SetStatePath(path)
@@ -249,7 +249,7 @@ func TestEngineRestoreAdaptive(t *testing.T) {
 }
 
 // TestEngineRestoreAdaptivePrefersTradeStore проверяет, что persisted-состояние
-// адаптации не затирает статистику, восстановленную из общего хранилища сделок.
+// адаптации не затирает статистику, восстановленную из хранилища счёта.
 func TestEngineRestoreAdaptivePrefersTradeStore(t *testing.T) {
 	root := t.TempDir()
 	store, err := trades.NewStore(root)
@@ -263,14 +263,15 @@ func TestEngineRestoreAdaptivePrefersTradeStore(t *testing.T) {
 			ID: fmt.Sprintf("GAZP-%d", i), Ticker: "GAZP", PnL: -10,
 			ExitTime: now.Add(-time.Duration(3-i) * time.Minute).Format(time.RFC3339),
 		}
+		tr = trustedAdaptiveFixture(tr)
 		if err := store.Add(tr); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// Первый движок агрегирует общую историю и сохраняет состояние.
+	// Первый движок загружает историю выбранного счёта и сохраняет состояние.
 	e := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
-	e.SetAllTradesStore(store)
+	e.SetTrades(store)
 	e.SetAdaptive(NewAdaptive(adaptiveConfig{Streak: 3, Scale: 0.5, BlockWR: 0.35, MinTrades: 3}))
 	if !e.adStoreLoaded {
 		t.Fatal("адаптация должна быть загружена из trade store")
@@ -279,9 +280,9 @@ func TestEngineRestoreAdaptivePrefersTradeStore(t *testing.T) {
 	e.SetStatePath(path)
 	e.saveState()
 
-	// Перезапуск: сначала снова загружаем общий trade store, затем RestoreState.
+	// Перезапуск снова загружает хранилище счёта до RestoreState.
 	e2 := NewEngine(EngineConfig{}, nil, nil, nil, execution.CostModel{}, false)
-	e2.SetAllTradesStore(store)
+	e2.SetTrades(store)
 	e2.SetAdaptive(NewAdaptive(adaptiveConfig{Streak: 3, Scale: 0.5, BlockWR: 0.35, MinTrades: 3}))
 	e2.SetStatePath(path)
 	e2.RestoreState()

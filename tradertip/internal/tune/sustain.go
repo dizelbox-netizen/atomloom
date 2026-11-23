@@ -5,33 +5,32 @@
 //     PF, винрейт, Sharpe дневных P/L, просадка, средний R. Порог: PF < 1
 //     ИЛИ P/L < 0 ИЛИ Sharpe < −1 → система АВТОМАТИЧЕСКИ спускается в
 //     observe (параметры не трогаются, только диагностика и предложения),
-//     последний применённый пакет корректировок откатывается. Возврат в
-//     apply — только после восстановления метрик на новом окне после
-//     кулдауна (5 торговых дней).
+//     ограничения сохраняются, новые входы запрещаются. Возврат в
+//     apply требует независимой повторной проверки: восстановление метрик
+//     и истечение кулдауна сами по себе не снимают блокировку деградации.
 //   - 4.2 Экономика адаптера: вклад корректировок = Δ P/L текущего профиля
 //     против дефолтных флагов на свежих окнах (контрфактическая оценка по
-//     enriched-архиву). Вклад < 0 два окна подряд → откат последнего пакета.
+//     enriched-архиву). Вклад < 0 два окна подряд → независимая проверка.
 //   - 4.4 Performance decay / kill-switch: еженедельно живой PF сверяется с
 //     офлайн-ожиданием (night-sweep/replay); живой PF < 0.5 × ожидаемого два
-//     сверки подряд → kill-switch: откат к последнему подтверждённому
-//     профилю, затем к флаговым дефолтам, режим observe, уведомление.
+//     сверки подряд → запрет новых входов, режим observe, уведомление;
+//     действующий профиль и история ограничений сохраняются.
 //   - 4.5 Ежедневный отчёт: DailyReport печатает «адаптер окупается/не
 //     окупается», вклад корректировок, роллинг-метрики, статус контура.
 //
-// Состояние самонастройки переживает рестарт (LiveTable.Sustain); кривая
-// сделок роллинга — в памяти процесса (после рестарта копится заново, окно
-// честно переоткрывается — это не искажает вердикт, лишь откладывает его).
+// Состояние самонастройки и кривая сделок сохраняются. Перезапуск не снимает
+// блокировку деградации и не служит допуском к применению правил.
 package tune
 
 import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"tradertip/internal/durablefile"
 	"tradertip/internal/trades"
 )
 
@@ -64,9 +63,10 @@ type SustainState struct {
 // tradeRec — учётная запись закрытой сделки для роллинг-метрик (все сделки,
 // включая принятые от брокера без снимка контекста).
 type tradeRec struct {
-	day string // день закрытия, МСК
-	pnl float64
-	r   float64
+	day     string // день закрытия, МСК
+	pnl     float64
+	r       float64
+	outcome *trades.Trade
 }
 
 // Report учитывает закрытую сделку в роллинг-кривой (раздел 4.1). Вызывается
@@ -74,63 +74,59 @@ type tradeRec struct {
 func (p *LiveProvider) Report(day time.Time, pnl, rMultiple float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.ledger = append(p.ledger, tradeRec{day: day.In(time.FixedZone("MSK", 3*60*60)).Format("2006-01-02"), pnl: pnl, r: rMultiple})
-	// Леджер ограничен: 20 торговых дней сделок — с запасом храним хвост.
-	if len(p.ledger) > 10000 {
-		p.ledger = p.ledger[len(p.ledger)-5000:]
-	}
-	p.saveLedgerLocked()
-	p.checkSustainability(day)
+	p.rejectLearningOutcomeLocked(trades.Trade{ExitTime: day.Format(time.RFC3339Nano), PnL: pnl, RMultiple: rMultiple}, "unattributed_numeric_report")
 }
 
 // ledgerFile — формат файла роллинг-кривой (data/tune/trade_ledger.json).
 // tradeRec имеет неэкспортированные поля, поэтому сериализуется через DTO.
 type ledgerRecJSON struct {
-	Day string  `json:"day"` // день закрытия, МСК
-	PnL float64 `json:"pnl"`
-	R   float64 `json:"r"`
+	Day     string        `json:"day"` // день закрытия, МСК
+	PnL     float64       `json:"pnl"`
+	R       float64       `json:"r"`
+	Outcome *trades.Trade `json:"outcome"`
 }
 
 type ledgerFile struct {
-	Days []ledgerRecJSON `json:"days"`
+	Version          int             `json:"version"`
+	Days             []ledgerRecJSON `json:"days"`
+	UnverifiedLegacy string          `json:"unverifiedLegacy,omitempty"`
 }
 
-// loadLedger читает кривую с диска; отсутствие файла — не ошибка (пустая история).
+// loadLedger is retained for internal diagnostic/test compatibility. Invalid
+// or unverified legacy data cannot become admitted performance observations.
 func loadLedger(path string) []tradeRec {
-	b, err := os.ReadFile(path)
+	out, _, err := readLearningLedger(path)
 	if err != nil {
 		return nil
-	}
-	var f ledgerFile
-	if json.Unmarshal(b, &f) != nil {
-		return nil // битый файл начинаем с пустого окна, не роняя движок
-	}
-	if len(f.Days) > 5000 {
-		f.Days = f.Days[len(f.Days)-5000:]
-	}
-	out := make([]tradeRec, 0, len(f.Days))
-	for _, d := range f.Days {
-		out = append(out, tradeRec{day: d.Day, pnl: d.PnL, r: d.R})
 	}
 	return out
 }
 
-// saveLedgerLocked атомарно перезаписывает файл кривой (файл крошечный — до
-// нескольких тысяч записей, переписывать целиком дешевле и надёжнее журнала).
-func (p *LiveProvider) saveLedgerLocked() {
+func (p *LiveProvider) learningLedgerBytesLocked() ([]byte, error) {
 	days := make([]ledgerRecJSON, 0, len(p.ledger))
 	for _, t := range p.ledger {
-		days = append(days, ledgerRecJSON{Day: t.day, PnL: t.pnl, R: t.r})
+		if t.outcome == nil {
+			return nil, fmt.Errorf("performance record has no trade provenance")
+		}
+		days = append(days, ledgerRecJSON{Day: t.day, PnL: t.pnl, R: t.r, Outcome: t.outcome})
 	}
-	b, err := json.Marshal(ledgerFile{Days: days})
+	return json.Marshal(ledgerFile{Version: trades.LearningPolicyVersion, Days: days, UnverifiedLegacy: p.unverifiedLedger})
+}
+
+func (p *LiveProvider) learningLedgerFingerprintLocked() (string, error) {
+	b, err := p.learningLedgerBytesLocked()
 	if err != nil {
-		return
+		return "", err
 	}
-	tmp := p.ledgerPath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return
+	return historicalHash(b), nil
+}
+
+func (p *LiveProvider) saveLedgerLocked() error {
+	b, err := p.learningLedgerBytesLocked()
+	if err != nil {
+		return err
 	}
-	_ = os.Rename(tmp, p.ledgerPath)
+	return durablefile.Write(p.ledgerPath, b, 0600)
 }
 
 // rollingMetrics — метрики последних RollingWindow торговых дней (по дням,
@@ -184,8 +180,8 @@ func sustainableNow(m Metrics) bool {
 	return m.PF >= PFFloor || m.PF == 0
 }
 
-// checkSustainability — контроллер 4.1/4.4: деградация → observe + откат
-// последнего пакета; восстановление после кулдауна → apply; kill-switch по decay.
+// checkSustainability retains the current profile and holds new entries on
+// degradation. Recovered metrics only request independent revalidation.
 func (p *LiveProvider) checkSustainability(nowT time.Time) {
 	st := p.tbl.Sustain
 	if st == nil {
@@ -204,15 +200,15 @@ func (p *LiveProvider) checkSustainability(nowT time.Time) {
 			st.CooldownUntil = nowT.AddDate(0, 0, CooldownDays*7/5).Format(time.RFC3339) // 5 торговых ≈ 7 календарных
 			st.Status = ModeObserve
 			st.Reason = fmt.Sprintf("роллинг %d дн.: P/L %+.0f₽, PF %.2f, Sharpe %.2f — порог самоокупаемости не достигнут", RollingWindow, m.PnL, m.PF, m.Sharpe)
-			// Откат последнего применённого пакета корректировок + downgrade.
-			if p.rollbackLocked(nowT, "деградация самоокупаемости") {
-				st.Status = "rollback"
+			p.recordEntryHoldLocked(st.Reason)
+			if len(p.tbl.Versions) > 0 {
+				p.proposeRollbackLocked(nowT, "performance degradation; entry hold retained")
 			}
 			p.mode = ModeObserve
 			p.tbl.Mode = ModeObserve
 			p.dirty = true
 			p.jrnl.log(JournalEntry{Ts: ts, Param: "режим самонастройки", Cell: "глобально",
-				Reason: "ДЕГРАДАЦИЯ: " + st.Reason + " → observe, последний пакет корректировок откатен; алерт в TUI",
+				Reason: "ДЕГРАДАЦИЯ: " + st.Reason + " → observe; новые входы запрещены, ограничения сохранены",
 				Source: "самоокупаемость", Version: p.tbl.Version, Status: "applied"})
 		}
 		return
@@ -221,20 +217,14 @@ func (p *LiveProvider) checkSustainability(nowT time.Time) {
 	// — Восстановление после деградации (новое окно после кулдауна) —
 	if st.Degraded && sustainableNow(m) {
 		cd := parseOr(st.CooldownUntil, time.Time{})
-		if !cd.IsZero() && nowT.After(cd) {
-			st.Degraded = false
+		if !cd.IsZero() && nowT.After(cd) && !st.Sustainable {
 			st.Sustainable = true
-			st.Status = ModeApply
-			st.CooldownUntil = ""
-			st.Reason = fmt.Sprintf("восстановлено на новом окне: P/L %+.0f₽, PF %.2f, Sharpe %.2f", m.PnL, m.PF, m.Sharpe)
-			p.mode = ModeApply
-			p.tbl.Mode = ModeApply
+			st.Reason = fmt.Sprintf("rolling metrics recovered (PnL %.2f, PF %.2f); independent revalidation required", m.PnL, m.PF)
 			p.dirty = true
-			p.jrnl.log(JournalEntry{Ts: ts, Param: "режим самонастройки", Cell: "глобально",
-				Reason: "ВОССТАНОВЛЕНИЕ: " + st.Reason + " → apply", Source: "самоокупаемость",
-				Version: p.tbl.Version, Status: "applied"})
+			p.jrnl.log(JournalEntry{Ts: ts, Param: "revalidation", Cell: "global",
+				Reason: st.Reason, Source: "sustainability", Version: p.tbl.Version, Status: "proposed"})
 		}
-		return
+		return // no automatic activation, including when the owner selected off
 	}
 
 	// — Обычный мониторинг —
@@ -264,33 +254,55 @@ func (p *LiveProvider) ledgerFull() bool {
 // EconomicsReport — отчёт «экономики адаптера» (4.2): вклад корректировок
 // против дефолтных флагов на свежих окнах.
 type EconomicsReport struct {
-	Windows []EconWindow
-	Action  string // "" | "rolled-back"
+	Windows  []EconWindow
+	Action   string // "" | "review_required" | "invalid_data"; never a release
+	Reason   string
+	Evidence HistoricalEvidence
 }
 
 type EconWindow struct {
-	From, To       string
-	Contribution   float64 // Δ P/L профиля против дефолтов, ₽
-	BlockedN       int     // сделок, блокированных профилем
-	BlockedWinners int     // из них прибыльных — «цена ложных срабатываний»
-	N              int
+	ContributionKnown bool
+	UnknownN          int
+	Scope             string
+	Reason            string
+	From, To          string
+	Contribution      float64 // Δ P/L профиля против дефолтов, ₽
+	BlockedN          int     // сделок, блокированных профилем
+	BlockedWinners    int     // из них прибыльных — «цена ложных срабатываний»
+	N                 int
 }
 
 // CheckEconomics — контрфактическая оценка профиля на двух последних окнах по
-// enriched-архиву. Вклад < 0 оба окна → откат последнего пакета (4.2).
+// enriched-архиву. Вклад < 0 оба окна → запрос независимой проверки.\n// Подмножество сделок не разрешает откат ограничений торгового профиля.
 // Работает под мьютексом провайдера: профиль и откат должны быть атомарны.
 func (p *LiveProvider) CheckEconomics(all []trades.Trade, nowT time.Time) EconomicsReport {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	rep := EconomicsReport{}
-	windows := EconomicsOf(all, p.bases, p.tbl)
+	checked, evidence, err := historicalEvidence(all, struct {
+		Bases Bases
+		Table *LiveTable
+	}{p.bases, p.tbl}, nowT)
+	rep := EconomicsReport{Evidence: evidence}
+	if err != nil {
+		rep.Action, rep.Reason = "invalid_data", err.Error()
+		return rep
+	}
+	windows := EconomicsOf(checked, p.bases, p.tbl)
 	rep.Windows = windows
+	for _, window := range windows {
+		if !window.ContributionKnown {
+			rep.Action = "insufficient_policy_context"
+			rep.Reason = "historical gate inputs or flag bases unavailable; contribution withheld"
+			return rep
+		}
+	}
 	// Вклад < 0 два окна подряд → откат последнего пакета корректировок.
 	if len(rep.Windows) == 2 &&
 		rep.Windows[0].Contribution < 0 && rep.Windows[1].Contribution < 0 {
-		if p.rollbackLocked(nowT, "экономика адаптера отрицательна два окна подряд") {
-			rep.Action = "rolled-back"
-		}
+		rep.Action = "review_required"
+		rep.Reason = "negative closed-trade subset contribution; no causal portfolio comparison or authorized rollback"
+		p.jrnl.log(JournalEntry{Ts: nowT.Format(time.RFC3339), Param: "historical economics review", Cell: "global",
+			Reason: rep.Reason, Source: "economics-diagnostic", Version: p.tbl.Version, Status: rep.Action})
 	}
 	return rep
 }
@@ -309,14 +321,21 @@ func EconomicsOf(all []trades.Trade, bases Bases, tbl *LiveTable) []EconWindow {
 		if lo < 0 {
 			break
 		}
-		win := EconWindow{From: days[lo], To: days[hi-1]}
+		win := EconWindow{From: days[lo], To: days[hi-1], ContributionKnown: true, Scope: ClosedTradeSubsetScope}
 		var livePnL, defPnL float64
 		for _, d := range days[lo:hi] {
 			for _, i := range byDay[d] {
 				tr := all[i]
 				win.N++
 				defPnL += tr.PnL
-				if !profileAllowsView(tr, bases, tbl) {
+				allowed, unknown := profileViewAssessment(tr, bases, tbl)
+				if unknown != "" {
+					win.UnknownN++
+					win.ContributionKnown = false
+					win.Reason = unknown
+					continue
+				}
+				if !allowed {
 					win.BlockedN++
 					if tr.PnL > 0 {
 						win.BlockedWinners++
@@ -326,7 +345,9 @@ func EconomicsOf(all []trades.Trade, bases Bases, tbl *LiveTable) []EconWindow {
 				livePnL += tr.PnL
 			}
 		}
-		win.Contribution = math.Round((livePnL-defPnL)*100) / 100
+		if win.ContributionKnown {
+			win.Contribution = math.Round((livePnL-defPnL)*100) / 100
+		}
 		out = append(out, win)
 	}
 	return out
@@ -338,60 +359,69 @@ func EconomicsOf(all []trades.Trade, bases Bases, tbl *LiveTable) []EconWindow {
 // пропуск всего, иначе в «вклад корректировок» затесался бы эффект смены
 // флагов, а не эффект самонастройки.
 func profileAllowsView(tr trades.Trade, bases Bases, tbl *LiveTable) bool {
-	th := activeThresholds(tbl, EntryCtx{
-		Hour:     hourOfRFC3339(tr.EntryTime),
-		Regime:   tr.Regime,
-		Turnover: tr.EntryTurnover,
-		Vol:      tr.Vol,
-	})
+	allowed, unknown := profileViewAssessment(tr, bases, tbl)
+	return allowed && unknown == ""
+}
+
+// A basic recorded-trade projection is diagnostic only. Extended execution
+// gates require contemporaneous inputs and flag bases absent from this archive.
+func profileViewAssessment(tr trades.Trade, bases Bases, tbl *LiveTable) (bool, string) {
+	if math.IsNaN(tr.PnL) || math.IsInf(tr.PnL, 0) {
+		return false, "nonfinite_outcome"
+	}
+	if reason := trades.ContextLearningExclusion(tr); reason != "" {
+		return false, reason
+	}
+	entry, err := time.Parse(time.RFC3339Nano, tr.EntryTime)
+	if err != nil && tblHasCorrections(tbl) {
+		return false, "entry_time_unavailable"
+	}
+	entry = trades.DecisionTime(tr)
+	th, err := resolvePolicyThresholds(tbl, EntryCtx{Hour: entry.In(moscow).Hour(), Regime: tr.Regime, Turnover: tr.EntryTurnover, Vol: tr.Vol, Ticker: tr.Ticker})
+	if err != nil {
+		return false, "invalid_policy_composition"
+	}
 	if th.Forbidden {
-		return false
+		return false, ""
 	}
-	if th.MinScoreAdd > 0 && tr.Score > 0 && bases.MinScore > 0 && tr.Score < bases.MinScore+th.MinScoreAdd {
-		return false
+	extra := th
+	extra.MinScoreAdd, extra.RVOLAdd, extra.TurnMult, extra.Forbidden = 0, 0, 0, false
+	if thresholdAdjustmentsPresent(extra) {
+		return false, "gate_inputs_and_flag_bases_unavailable"
 	}
-	if th.RVOLAdd > 0 && tr.EntryRvol > 0 && bases.RVOLMin > 0 && tr.EntryRvol < bases.RVOLMin+th.RVOLAdd {
-		return false
+	if th.MinScoreAdd > 0 && bases.MinScore > 0 {
+		if tr.ContextSource == "" || math.IsNaN(tr.Score) || math.IsInf(tr.Score, 0) {
+			return false, "entry_score_unavailable"
+		}
+		if tr.Score < bases.MinScore+th.MinScoreAdd {
+			return false, ""
+		}
 	}
-	if th.TurnMult > 1 && tr.EntryTurnover > 0 && bases.MinTurnover > 0 && tr.EntryTurnover < bases.MinTurnover*th.TurnMult {
-		return false
+	if th.RVOLAdd > 0 && bases.RVOLMin > 0 {
+		if tr.EntryRvol <= 0 || math.IsNaN(tr.EntryRvol) || math.IsInf(tr.EntryRvol, 0) {
+			return false, "entry_rvol_unavailable"
+		}
+		if tr.EntryRvol < bases.RVOLMin+th.RVOLAdd {
+			return false, ""
+		}
 	}
-	return true
+	if th.TurnMult > 1 && bases.MinTurnover > 0 {
+		if tr.EntryTurnover <= 0 || math.IsNaN(tr.EntryTurnover) || math.IsInf(tr.EntryTurnover, 0) {
+			return false, "entry_turnover_unavailable"
+		}
+		if tr.EntryTurnover < bases.MinTurnover*th.TurnMult {
+			return false, ""
+		}
+	}
+	return true, ""
 }
 
 // activeThresholds — пороги профиля tbl для контекста (чистая функция:
 // глобальная линия + первое специфичное правило, аддитивно).
 func activeThresholds(tbl *LiveTable, c EntryCtx) Thresholds {
-	th := Thresholds{}
-	if g := tbl.Global; g != nil && g.tightened() {
-		th.MinScoreAdd = round2(float64(g.MinScoreSteps) * StepMinScore)
-		th.RVOLAdd = round2(float64(g.RVOLSteps) * StepRVOL)
-		th.TurnMult = turnMult(g.TurnSteps)
-		th.Forbidden = g.Forbidden
-	}
-	for i, key := range ctxKeys(c) {
-		var st *CellState
-		if i == 0 {
-			st = tbl.Cells[key]
-		} else {
-			st = tbl.Axes[key]
-		}
-		if !st.tightened() {
-			continue
-		}
-		th.MinScoreAdd = round2(th.MinScoreAdd + float64(st.MinScoreSteps)*StepMinScore)
-		th.RVOLAdd = round2(th.RVOLAdd + float64(st.RVOLSteps)*StepRVOL)
-		if m := turnMult(st.TurnSteps); m > 1 {
-			if th.TurnMult < 1 {
-				th.TurnMult = 1
-			}
-			th.TurnMult = round2(th.TurnMult * m)
-		}
-		th.Forbidden = th.Forbidden || st.Forbidden
-		break
-	}
-	if th.TurnMult < 1 {
-		th.TurnMult = 1
+	th, err := resolvePolicyThresholds(tbl, c)
+	if err != nil {
+		return Thresholds{Forbidden: true}
 	}
 	return th
 }
@@ -412,10 +442,8 @@ func (p *LiveProvider) SetExpectation(pf float64) {
 	p.expectedPF = pf
 }
 
-// CheckDecay — еженедельная сверка живого PF с офлайн-ожиданием (4.4).
-// Живой PF < 0.5 × ожидаемого DecayChecks сверок подряд → kill-switch:
-// откат к флаговым дефолтам (все обученные ужесточения снимаются),
-// режим observe, уведомление в журнал.
+// CheckDecay holds new entries on repeated performance decay. It never
+// resets execution restrictions or consumes policy history.
 func (p *LiveProvider) CheckDecay(nowT time.Time) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -447,54 +475,38 @@ func (p *LiveProvider) CheckDecay(nowT time.Time) string {
 	st.DecayCount = 0
 	st.Status = ModeObserve
 	st.Reason = fmt.Sprintf("kill-switch: живой PF %.2f < %.1f × ожидаемого %.2f в %d сверках подряд — нестационарность/переобучение", m.PF, DecayFactor, p.expectedPF, DecayChecks)
-	p.resetToDefaultsLocked()
+	st.Degraded = true
+	st.Sustainable = false
+	p.recordEntryHoldLocked(st.Reason)
 	p.mode = ModeObserve
 	p.tbl.Mode = ModeObserve
 	p.dirty = true
 	p.jrnl.log(JournalEntry{Ts: nowT.Format(time.RFC3339), Param: "профиль самонастройки", Cell: "глобально",
-		Reason: "KILL-SWITCH: " + st.Reason + " → откат к флаговым дефолтам, режим observe, требуется внимание пользователя",
-		Source: "decay", Version: p.tbl.Version, Status: "rolled-back"})
+		Reason: "KILL-SWITCH: " + st.Reason + " → новые входы запрещены; действующие ограничения сохранены",
+		Source: "decay", Version: p.tbl.Version, Status: "held"})
 	return "kill-switch"
 }
 
-// resetToDefaultsLocked снимает ВСЕ обученные ужесточения (к флагам запуска).
-func (p *LiveProvider) resetToDefaultsLocked() {
-	p.tbl.Global = nil
-	p.tbl.Cells = map[string]*CellState{}
-	p.tbl.Axes = map[string]*CellState{}
-	p.tbl.Version++
-	p.dirty = true
-}
-
-// rollbackLocked откатывает ПОСЛЕДНИЙ применённый пакет корректировок по цепочке
-// версий (4.4: «rollback всегда доступен»). Возвращает true, если откат был.
-func (p *LiveProvider) rollbackLocked(nowT time.Time, why string) bool {
+// Rollback planning never consumes history or replaces the current policy.
+func (p *LiveProvider) proposeRollbackLocked(at time.Time, why string) (*PolicyProposal, error) {
 	if len(p.tbl.Versions) == 0 {
-		return false
+		return nil, fmt.Errorf("policy history is empty")
 	}
-	prev := p.tbl.Versions[len(p.tbl.Versions)-1]
-	p.tbl.Versions = p.tbl.Versions[:len(p.tbl.Versions)-1]
-	// Восстанавливаем состояние предыдущей версии.
-	p.tbl.Global = prev.Global
-	p.tbl.Cells = prev.Cells
-	p.tbl.Axes = prev.Axes
-	p.tbl.Version = prev.Version + 1 // новая версия поверх отката
-	p.dirty = true
-	p.jrnl.log(JournalEntry{Ts: nowT.Format(time.RFC3339), Param: "профиль самонастройки",
-		Cell: "глобально", Reason: fmt.Sprintf("откат версии v%d к v%d (%s): %s", prev.Version+1, prev.Version, why, prev.Reason),
-		Source: "rollback", Version: p.tbl.Version, Status: "rolled-back"})
-	return true
+	previous := cloneProfileSnapshot(p.tbl.Versions[len(p.tbl.Versions)-1])
+	return p.proposePolicyLocked("rollback", struct {
+		Reason   string
+		Previous ProfileSnapshot
+	}{why, previous}, at)
 }
 
-// snapshotLocked — зафиксировать текущее состояние в цепочке версий ПЕРЕД
-// применением нового изменения (вызывается из record()).
+// snapshotLocked retains a detached copy of the current execution profile.
 func (p *LiveProvider) snapshotLocked(reason string) {
 	snap := ProfileSnapshot{
 		Version: p.tbl.Version,
 		Applied: time.Now().Format(time.RFC3339),
 		Reason:  reason,
 		Status:  "applied",
-		Global:  p.tbl.Global,
+		Global:  cloneCell(p.tbl.Global),
 		Cells:   copyStates(p.tbl.Cells),
 		Axes:    copyStates(p.tbl.Axes),
 	}
@@ -508,8 +520,11 @@ func (p *LiveProvider) snapshotLocked(reason string) {
 func copyStates(m map[string]*CellState) map[string]*CellState {
 	out := make(map[string]*CellState, len(m))
 	for k, v := range m {
-		cp := *v
-		out[k] = &cp
+		if v == nil {
+			out[k] = nil
+			continue
+		}
+		out[k] = cloneCell(v)
 	}
 	return out
 }

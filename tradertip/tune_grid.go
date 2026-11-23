@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,7 +22,6 @@ import (
 	"tradertip/internal/execution"
 	"tradertip/internal/moex"
 	"tradertip/internal/risk"
-	"tradertip/internal/strategy"
 )
 
 // Флаги грида (регистрируются рядом с --tune-sim-days).
@@ -66,14 +64,41 @@ type gridWin struct {
 
 // gridRes — результат одного конфига.
 type gridRes struct {
-	Cfg   gridCfg `json:"cfg"`
-	Train gridWin `json:"train"`
-	Test  gridWin `json:"test"`
-	Pass  bool    `json:"pass"` // тест: PnL ≥ 0 и PF ≥ 1 (зеркало tune.PFFloor)
-	Secs  float64 `json:"secs"`
+	MeasurementScope string                       `json:"measurementScope"`
+	Development      *gridWindowResult            `json:"development,omitempty"`
+	Validation       *gridWindowResult            `json:"validation,omitempty"`
+	FrozenChoice     *gridFrozenChoice            `json:"frozenChoice,omitempty"`
+	Selection        gridComboRes                 `json:"selection"`
+	Error            string                       `json:"error,omitempty"`
+	Research         *backtest.BasketResearchInfo `json:"research,omitempty"`
+	ResearchArtifact json.RawMessage              `json:"researchArtifact,omitempty"`
+	Cfg              gridCfg                      `json:"cfg"`
+	Train            gridWin                      `json:"train"`
+	Test             gridWin                      `json:"test"`
+	Pass             bool                         `json:"pass"` // тест: PnL ≥ 0 и PF ≥ 1 (зеркало tune.PFFloor)
+	Secs             float64                      `json:"secs"`
 }
 
 func runTuneGrid(dataRoot string, days int) error {
+	if err := requireBasketResearchDeclaration(); err != nil {
+		return err
+	}
+	if *tuneGridWorkers <= 0 {
+		return fmt.Errorf("positive grid worker count required")
+	}
+	cfgs := gridConfigs()
+	budgetCfg, cfgErr := readOptCfg(dataRoot)
+	if cfgErr != nil {
+		return fmt.Errorf("optimizer configuration unavailable: %w", cfgErr)
+	}
+	maxRuns := budgetCfg.MaxRuns
+	if maxRuns > len(cfgs)+1 {
+		maxRuns = len(cfgs) + 1
+	}
+	budget, err := newGridSearchBudget(maxRuns, budgetCfg.MaxMinutes)
+	if err != nil {
+		return err
+	}
 	cb, _ := os.ReadFile("config.json")
 	var stocks []struct {
 		Ticker string `json:"ticker"`
@@ -103,7 +128,7 @@ func runTuneGrid(dataRoot string, days int) error {
 	var uni []loaded
 	for _, s := range stocks {
 		candles := simDayCandles(s.Ticker, days+40)
-		if len(candles) < 500 {
+		if len(candles) == 0 {
 			continue
 		}
 		vol := 0.0
@@ -111,60 +136,30 @@ func runTuneGrid(dataRoot string, days int) error {
 			vol += float64(c.Volume) * c.Close // оборот в ₽ (не акции) — против копеечных бумаг в топе
 		}
 		lot := lots[s.Ticker]
-		if lot <= 0 {
-			lot = 1
-		}
 		uni = append(uni, loaded{s.Ticker, lot, candles, vol})
 	}
-	sort.Slice(uni, func(i, j int) bool { return uni[i].volume > uni[j].volume })
-	if *tuneGridTop > 0 && len(uni) > *tuneGridTop {
-		uni = uni[:*tuneGridTop]
-	}
-	log.Printf("[tune-grid] вселенная: %d бумаг (топ по объёму), дней %d (из них тест %d), конфигов %d, воркеров %d",
-		len(uni), days, *tuneGridTest, len(gridConfigs()), *tuneGridWorkers)
-
-	bsp := make([]backtest.BasketStock, 0, len(uni))
+	stocksAll := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, WarmupBars: 240})
+		stocksAll = append(stocksAll, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, WarmupBars: 240})
 	}
+	plan, err := newGridResearchPlan(stocksAll, *tuneGridTest, *tuneGridTop)
+	if err != nil {
+		return err
+	}
+	cutDay := plan.Window.ValStart
+	plan.Budget = &budget.spec
 
-	// Общая шкала баров — только для маппинга «индекс сделки → день входа».
-	barT := make([]time.Time, 0, 1<<20)
-	for _, u := range uni {
-		for _, c := range u.candles {
-			barT = append(barT, c.Begin)
-		}
-	}
-	sort.Slice(barT, func(i, j int) bool { return barT[i].Before(barT[j]) })
-
-	// Граница train/test: последние K различных дней шкалы — тест.
-	daySet := map[string]bool{}
-	var dayList []string
-	for _, t := range barT {
-		d := t.Format("2006-01-02")
-		if !daySet[d] {
-			daySet[d] = true
-			dayList = append(dayList, d)
-		}
-	}
-	sort.Strings(dayList)
-	cutIdx := len(dayList) - *tuneGridTest
-	if cutIdx < 1 {
-		return fmt.Errorf("тестовое окно шире данных: дней %d, тест %d", len(dayList), *tuneGridTest)
-	}
-	cutDay := dayList[cutIdx]
-	log.Printf("[tune-grid] train до %s включительно, test с %s", dayList[cutIdx-1], cutDay)
-
-	cfgs := gridConfigs()
 	jobs := make(chan int, len(cfgs))
 	results := make([]gridRes, len(cfgs))
+	for i, c := range cfgs {
+		results[i] = gridRes{Cfg: c, MeasurementScope: gridResearchScope, Error: "not admitted within declared budget", Selection: gridComboRes{Error: "not admitted within declared budget"}}
+	}
 	var wg sync.WaitGroup
 	worker := func() {
 		defer wg.Done()
 		for ci := range jobs {
 			c := cfgs[ci]
 			t0 := time.Now()
-			ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 			riskCfg := risk.Config{PerTradeRisk: 0.008, MaxPosShare: 0.05, MaxShortShare: 0.05, UseVolStop: true, MaxDailyLoss: 0.02}
 			p := backtest.BasketParams{
 				Initial: 1_000_000,
@@ -185,16 +180,19 @@ func runTuneGrid(dataRoot string, days int) error {
 				MomentumGate: false, BreadthMin: 0.45, VWAPFilter: false,
 				MaxPositions: c.MaxPos,
 			}
-			res := backtest.RunBasket(ind, bsp, p)
-			log.Printf("[tune-grid] DEBUG конфиг %d: сделок=%d ret=%.2f%%", ci+1, len(res.Trades), res.Full.TotalRetPct)
-			r := gridRes{Cfg: c}
-			r.Train, r.Test = gridSplit(res.Trades, barT, cutDay)
-			r.Pass = r.Test.PnL >= 0 && r.Test.PF >= 1.0
-			r.Secs = time.Since(t0).Seconds()
-			results[ci] = r
-			log.Printf("[tune-grid] конфиг %d/%d: ms=%.2f pos=%d turn=%.0f trend=%d | train n=%d pnl=%+.0f pf=%.2f | test n=%d pnl=%+.0f pf=%.2f %s",
-				ci+1, len(cfgs), c.MinScore, c.MaxPos, c.MinTurnover, c.TrendBars,
-				r.Train.N, r.Train.PnL, r.Train.PF, r.Test.N, r.Test.PnL, r.Test.PF, gateWord(r.Pass))
+			combo := gridCombo{MinScore: c.MinScore, MaxPositions: c.MaxPos, MinTurnover: c.MinTurnover, TrendBars: c.TrendBars}
+			selected := evaluateGridDevelopmentParams(plan, combo, p, nil, runBasketExperiment)
+			selected.Desc = fmt.Sprintf("CLI ms %.2f pos %d turnover %.0f trend %d; fixed parameters in profile", c.MinScore, c.MaxPos, c.MinTurnover, c.TrendBars)
+			result := gridRes{Cfg: c, MeasurementScope: gridResearchScope, Selection: selected, Development: selected.Development, Research: selected.Research, ResearchArtifact: selected.ResearchArtifact, Error: selected.Error, Secs: time.Since(t0).Seconds()}
+			if m := selected.Development; m != nil && m.Metrics != nil {
+				v := m.Metrics
+				result.Train = gridWin{N: v.Trades, PnL: v.EquityPnL, PF: ratioGridPF(v.ProfitFactor, v.ProfitFactorState)}
+				if v.Trades > 0 {
+					result.Train.WinPct = 100 * float64(v.Wins) / float64(v.Trades)
+				}
+			}
+			results[ci] = result
+
 		}
 	}
 	for w := 0; w < *tuneGridWorkers; w++ {
@@ -202,31 +200,47 @@ func runTuneGrid(dataRoot string, days int) error {
 		go worker()
 	}
 	for i := range cfgs {
+		if !budget.take() {
+			break
+		}
 		jobs <- i
 	}
 	close(jobs)
 	wg.Wait()
 
-	sort.Slice(results, func(i, j int) bool {
-		if results[i].Test.PnL != results[j].Test.PnL {
-			return results[i].Test.PnL > results[j].Test.PnL
+	sort.SliceStable(results, func(i, j int) bool { return better(&results[i].Selection, &results[j].Selection) })
+	if len(results) == 0 || !gridCandidateUsable(&results[0].Selection) {
+		_ = saveGridReport(results, cutDay)
+		return fmt.Errorf("no eligible completed development result; rejected attempts retained")
+	}
+	frozen, err := freezeGridChoice(basketResearchSession.Snapshot(), plan, &results[0].Selection)
+	if err != nil {
+		return err
+	}
+	validation := &gridWindowResult{Scope: "separate_frozen_choice_validation_not_untouched_final_test", Error: "declared time budget exhausted before validation"}
+	if budget.takeValidation() {
+		validation = validateGridChoice(basketResearchSession.Snapshot(), plan, frozen, runBasketExperiment)
+	}
+	first := &results[0]
+	first.FrozenChoice = frozen
+	first.Validation = validation
+	attachGridValidation(&first.Selection, frozen, validation)
+	if validation.Metrics != nil {
+		m := validation.Metrics
+		first.Test = gridWin{N: m.Trades, PnL: m.EquityPnL, PF: ratioGridPF(m.ProfitFactor, m.ProfitFactorState)}
+		if m.Trades > 0 {
+			first.Test.WinPct = 100 * float64(m.Wins) / float64(m.Trades)
 		}
-		return results[i].Test.PF > results[j].Test.PF
-	})
-	passed := 0
-	fmt.Println()
+		first.Pass = validation.eligible() && m.EquityPnL > 0
+	}
 	for i, r := range results {
-		if r.Pass {
-			passed++
-		}
-		fmt.Printf("%2d. ms=%.2f pos=%2d turn=%6.0f trend=%2d | train n=%4d pnl=%+9.0f pf=%.2f | test n=%4d pnl=%+9.0f pf=%5.2f %s\n",
-			i+1, r.Cfg.MinScore, r.Cfg.MaxPos, r.Cfg.MinTurnover, r.Cfg.TrendBars,
-			r.Train.N, r.Train.PnL, r.Train.PF, r.Test.N, r.Test.PnL, r.Test.PF, gateWord(r.Pass))
+		fmt.Printf("%2d. development n=%d equity P/L=%+.2f; %s\n", i+1, r.Train.N, r.Train.PnL, r.Error)
 	}
-	fmt.Printf("\nИтог: прошли тест-гейт (PnL≥0 и PF≥1 на отложенном окне): %d из %d\n", passed, len(results))
-	if err := saveGridReport(results, cutDay); err != nil {
-		log.Printf("WARN grid-report: %v", err)
+	fmt.Println("Validation evaluated only for the frozen development choice; independent final test and trading approval absent.")
+	if err = saveGridReport(results, cutDay); err != nil {
+		return err
 	}
+
 	return nil
 }
 
@@ -279,10 +293,11 @@ func gateWord(pass bool) string {
 
 func saveGridReport(results []gridRes, cutDay string) error {
 	rep := map[string]interface{}{
-		"builtAt":     time.Now().Format(time.RFC3339),
-		"cutDay":      cutDay,
-		"universeTop": *tuneGridTop,
-		"results":     results,
+		"builtAt":          time.Now().Format(time.RFC3339),
+		"measurementScope": gridResearchScope,
+		"cutDay":           cutDay,
+		"universeTop":      *tuneGridTop,
+		"results":          results,
 	}
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {

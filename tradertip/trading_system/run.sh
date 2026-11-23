@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Запуск python-ансамбля ИИ2 (trading_system) для tradertip.
 # Использование:
-#   ./run.sh                                  # все тикеры из ../ai_strategy_data/ai2/csv
+#   ./run.sh                                  # все тикеры из ../ai_strategy_data/ai2/csv-complete
 #   ./run.sh --tickers SBER,GAZP --quick      # быстрый прогон по двум тикерам
 #   ./run.sh --synthetic --rows 5000          # проверка без реальных данных
 # Скрипт сам ищет подходящий python (3.11+), создаёт .venv и ставит зависимости.
@@ -29,4 +29,4 @@ if [ ! -x .venv/bin/python ]; then
     || ./.venv/bin/pip install --quiet pandas numpy scipy scikit-learn joblib
 fi
 
-exec ./.venv/bin/python main.py --dir ../ai_strategy_data/ai2/csv "$@"
+exec ./.venv/bin/python main.py --dir ../ai_strategy_data/ai2/csv-complete "$@"

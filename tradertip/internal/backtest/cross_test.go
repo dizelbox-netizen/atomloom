@@ -1,73 +1,32 @@
 package backtest
 
 import (
-	"math"
 	"testing"
 	"time"
-
 	"tradertip/internal/moex"
 )
 
-// mkTick строит свечи тикера от стартовой цены с линейным трендом + шум.
-func mkTick(name string, start, step, vol float64, n int, t0 time.Time) BasketStock {
-	candles := make([]moex.Candle, 0, n)
-	p := start
-	for i := 0; i < n; i++ {
-		p += step
-		candles = append(candles, moex.Candle{
-			Begin: t0.Add(time.Duration(i) * time.Minute),
-			Open:  p,
-			High:  p + vol,
-			Low:   p - vol,
-			Close: p,
-		})
+func TestLegacyCrossRejectsApparentlyProfitableTape(t *testing.T) {
+	stocks := []BasketStock{{Ticker: "A", Lot: 1}, {Ticker: "B", Lot: 1}}
+	for i := 0; i < 30; i++ {
+		at := time.Date(2026, 1, 12, 10, i, 0, 0, time.UTC)
+		for k := range stocks {
+			price := 100 + float64(i*(1-k))
+			stocks[k].Candles = append(stocks[k].Candles, moex.Candle{Begin: at, Open: price, High: price, Low: price, Close: price})
+		}
 	}
-	return BasketStock{Ticker: name, Candles: candles, Lot: 1}
-}
-
-func TestRunCrossSectionalLongOnlyPicksRiser(t *testing.T) {
-	t0 := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
-	// A растёт, B падает — поведение кросс-секционного моментума очевидно.
-	bsp := []BasketStock{
-		mkTick("A", 100, 0.5, 0.1, 120, t0),
-		mkTick("B", 100, -0.4, 0.1, 120, t0),
+	r := RunCrossSectional(stocks, CSCfg{Initial: 10000, Lookback: 2, Rebalance: 5, TopK: 1, LongW: 1})
+	if r.Full.InputError != LegacyCrossSectionalError || r.OOS.InputError != LegacyCrossSectionalError || r.Full.Capital != 10000 || r.Full.TotalRetPct != 0 || r.Full.Trades != 0 || len(r.Trades) != 0 || len(r.OOSTrades) != 0 {
+		t.Fatalf("unbound momentum produced financial evidence: %+v", r)
 	}
-	// Только лонги (BottomK=0), TopK=1, ребаланс большой — долго держим сильнейшего.
-	res := RunCrossSectional(bsp, CSCfg{
-		Lookback: 10, Rebalance: 40, TopK: 1, BottomK: 0,
-		LongW: 1.0, ShortW: 0,
-		CommissionPct: 0.0005, SpreadPct: 0.0005, Initial: 100_000,
-	})
-	if res == nil || res.Full.Capital <= 100_000 {
-		t.Fatalf("лонг-только должен расти на растущем списке: капитал %v", res.Full.Capital)
-	}
-	if res.Full.Trades < 1 {
-		t.Fatalf("ожидались сделки при TopK-лонге")
+	if r.Full.Research == nil || r.Full.Research.EconomicsValidated || r.Full.Research.ExecutionAuthorized || r.Full.Research.LiveAuthorized {
+		t.Fatal("retired model acquired authority")
 	}
 }
 
-func TestRunCrossSectionalLongShortSkewsDown(t *testing.T) {
-	t0 := time.Date(2025, 1, 1, 10, 0, 0, 0, time.UTC)
-	bsp := []BasketStock{
-		mkTick("A", 100, 0.5, 0.1, 120, t0),  // сильный
-		mkTick("B", 100, -0.4, 0.1, 120, t0), // слабый
-		mkTick("C", 100, 0.1, 0.1, 120, t0),  // боковой
-	}
-	longOnly := RunCrossSectional(bsp, CSCfg{
-		Lookback: 10, Rebalance: 15, TopK: 1, BottomK: 0,
-		LongW: 0.5, ShortW: 0,
-		CommissionPct: 0.0005, SpreadPct: 0.0005, Initial: 100_000,
-	}).Full
-	ls := RunCrossSectional(bsp, CSCfg{
-		Lookback: 10, Rebalance: 15, TopK: 1, BottomK: 1,
-		LongW: 0.5, ShortW: 0.5,
-		CommissionPct: 0.0005, SpreadPct: 0.0005, Initial: 100_000,
-	}).Full
-	if math.IsNaN(ls.Capital) || math.IsNaN(longOnly.Capital) {
-		t.Fatalf("NaN в капитале")
-	}
-	// Шорт слабейшего не должен ломать результат сильнее лонг-только на этом наборе.
-	if ls.Capital < 0 || longOnly.Capital < 0 {
-		t.Fatalf("капитал не должен быть отрицательным")
+func TestLegacyCrossCannotEnableShortsThroughConfiguration(t *testing.T) {
+	r := RunCrossSectional(nil, CSCfg{Initial: 10000, BottomK: 5, ShortW: 1})
+	if r.Full.InputError == "" || r.Full.Trades != 0 || len(r.Trades) != 0 || r.Full.Research == nil || r.Full.Research.ExecutionAuthorized {
+		t.Fatal("retired short configuration was admitted")
 	}
 }

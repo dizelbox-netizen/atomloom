@@ -1,6 +1,7 @@
 package aistrat
 
 import (
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,9 +15,10 @@ import (
 // mkBar строит сырой бар с заданной ценой закрытия.
 func mkBar(t time.Time, close float64) BarRecord {
 	return BarRecord{
-		Ticker: "SBER",
-		Bar:    Bar{Time: t, Open: close, High: close * 1.01, Low: close * 0.99, Close: close, Volume: 1000},
-		Ind:    make([]float64, indicatorCount()),
+		Observation: ObservationContext{Schema: DenseFeatureSchema, IntervalMinutes: 1},
+		Ticker:      "SBER",
+		Bar:         Bar{DurationMinutes: 1, Time: t, Open: close, High: close * 1.01, Low: close * 0.99, Close: close, Volume: 1000},
+		Ind:         make([]float64, indicatorCount()),
 	}
 }
 
@@ -42,7 +44,7 @@ func TestEncodeDecodeLine(t *testing.T) {
 }
 
 func TestResampleBarsToMin(t *testing.T) {
-	// 1-минутные бары → 5-минутные: 6 баров дают 2 анализ-бара.
+	// Из 6 минутных баров завершена одна пятиминутная свеча; хвост исключён.
 	base := time.Date(2026, 9, 21, 10, 0, 0, 0, time.UTC)
 	var in []Bar
 	for i := 0; i < 6; i++ {
@@ -51,8 +53,8 @@ func TestResampleBarsToMin(t *testing.T) {
 			Open: c, High: c + 1, Low: c - 1, Close: c, Volume: 10})
 	}
 	out := resampleBarsToMin(in, 5)
-	if len(out) != 2 {
-		t.Fatalf("ожидал 2 анализ-бара из 6 1-м, получил %d", len(out))
+	if len(out) != 1 {
+		t.Fatalf("ожидал 1 полный анализ-бар из 6 минутных, получил %d", len(out))
 	}
 	// Первый 5-м бар: Open=первого (100), Close=последнего в группе (104), объём=сумма.
 	if out[0].Open != 100 || out[0].Close != 104 {
@@ -67,9 +69,9 @@ func TestResampleBarsToMin(t *testing.T) {
 	if !out[0].Time.Equal(base) {
 		t.Errorf("время анализ-бара должно быть началом группы, получено %v", out[0].Time)
 	}
-	// min=1 — без агрегации, тот же слайс баров (тот же указатель).
-	if got := resampleBarsToMin(in, 1); &got[0] != &in[0] {
-		t.Errorf("при min=1 бары должны вернуться как есть")
+	// The source observations remain unchanged; returned duration is explicit.
+	if got := resampleBarsToMin(in, 1); len(got) != len(in) || got[0].DurationMinutes != 1 || in[0].DurationMinutes != 0 {
+		t.Fatal("source interval or ownership was lost")
 	}
 }
 
@@ -258,8 +260,11 @@ func TestAppendToDatasetIdempotent(t *testing.T) {
 	if err := a.AppendToDataset(lbs); err != nil {
 		t.Fatalf("append 2: %v", err)
 	}
-	p := filepath.Join(cfg.Storage.Path, "labeled", "2026", "09", "21", "GAZP.txt")
-	b, err := os.ReadFile(p)
+	view, err := readTrainingSnapshot(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := view.file("2026/09/21/GAZP.txt")
 	if err != nil {
 		t.Fatalf("файл размеченных точек не создан: %v", err)
 	}
@@ -345,25 +350,26 @@ func TestEvaluateNet(t *testing.T) {
 		t.Fatalf("train: %v", err)
 	}
 
-	// Ноль издержек: BUY с GainPct 2% → средний чистый возврат ~2%, хит 100%.
-	ne0 := mdl.EvaluateNet(data, 0)
-	if ne0.BuyN != len(data) {
-		t.Errorf("ожидал BUY-сигналов %d, получил %d", len(data), ne0.BuyN)
-	}
-	if math.Abs(ne0.BuyNetPct-2.0) > 0.3 {
-		t.Errorf("при нулевых издержках BuyNetPct≈2.0, получен %.3f", ne0.BuyNetPct)
-	}
-	if math.Abs(ne0.BuyHitNet-1) > 1e-9 {
-		t.Errorf("при нулевых издержках BuyHitNet≈1, получен %.3f", ne0.BuyHitNet)
-	}
-	// Издержка 2.5% (больше GainPct 2%): сигнал больше не перекрывает издержки → хит 0,
-	// средний возврат ≈ −0.5% (2.0−2.5).
-	ne1 := mdl.EvaluateNet(data, 2.5)
-	if ne1.BuyHitNet != 0 {
-		t.Errorf("при издержке 2.5%%>GainPct хит должен быть 0, получен %.3f", ne1.BuyHitNet)
-	}
-	if math.Abs(ne1.BuyNetPct-(-0.5)) > 0.3 {
-		t.Errorf("ожидал BuyNetPct≈−0.5, получен %.3f", ne1.BuyNetPct)
+	// Oracle labels do not establish executable entry/exit returns, even if
+	// the classifier has memorized the label. Costs cannot fix missing fills.
+	for _, costs := range []float64{0, 2.5} {
+		ne := mdl.EvaluateNet(data, costs)
+		if ne.Available || ne.Scope != "label_diagnostic_only" || ne.Reason != "execution_outcomes_missing" || ne.BuyN != len(data) {
+			t.Fatalf("unavailable execution study: %+v", ne)
+		}
+		raw, err := json.Marshal(ne)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view map[string]any
+		if json.Unmarshal(raw, &view) != nil || view["available"] != false {
+			t.Fatal("invalid diagnostic response", string(raw))
+		}
+		for _, field := range []string{"buy_net_pct", "sell_net_pct", "buy_hit_net", "sell_hit_net"} {
+			if value, ok := view[field]; !ok || value != nil {
+				t.Fatal("missing execution returns became numbers", string(raw))
+			}
+		}
 	}
 }
 
@@ -594,6 +600,102 @@ func TestEncodeDecodeRangeColumns(t *testing.T) {
 // RLock) не должны видеть полуобученную модель, а s.mu не должен держаться минуты
 // fitBoost — иначе торговый цикл зависает и watchdog убивает процесс (инцидент 01.10:
 // ночной CloseDay держал s.mu минутами — стеки-цикла-20261001-234619).
+func TestEnabledModulesModelSaveFailurePreservesInstalledModel(t *testing.T) {
+	for _, method := range []string{"eod", "disk", "backfill", "backfill_net"} {
+		t.Run(method, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Storage.Path = t.TempDir()
+			cfg.Model.Trees, cfg.Model.Depth = 4, 2
+			faulted := false
+			s := NewAIStrategy(cfg, func(line string) {
+				if !faulted && strings.Contains(line, "кандидат обучен; публикация модели") {
+					faulted = true
+					head := filepath.Join(trainingRoot(cfg), "current.json")
+					if err := os.Rename(head, head+".saved"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(head, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			base := time.Date(2026, 9, 1, 10, 0, 0, 0, mskZone)
+			var ds []LabeledBar
+			for _, day := range []time.Time{base, base.AddDate(0, 0, cfg.Model.ValDays+1)} {
+				for i := 0; i < 40; i++ {
+					rec := mkBar(day.Add(time.Duration(i)*5*time.Minute), 100)
+					rec.Ind = make([]float64, indicatorCount())
+					ds = append(ds, LabeledBar{BarRecord: rec, Target: TargetBuy, LabelKnownAt: rec.Bar.Time.Add(time.Hour)})
+				}
+			}
+			if err := s.anl.AppendToDataset(ds); err != nil {
+				t.Fatal(err)
+			}
+			s.dataset = ds
+			previous := s.mdl
+			switch method {
+			case "eod":
+				s.trainAndValidate(latestLabelObservation(ds), ds)
+			case "disk":
+				if n, _, _ := s.RetrainFromDiskOffLock(time.Time{}); n != 0 {
+					t.Fatal("reported unsaved training", n)
+				}
+			case "backfill":
+				if n, _, _ := s.TrainBackfill(); n != 0 {
+					t.Fatal("reported unsaved training", n)
+				}
+			case "backfill_net":
+				if n, _, _, _ := s.TrainBackfillNet(.3); n != 0 {
+					t.Fatal("reported unsaved training", n)
+				}
+			}
+			if s.mdl != previous || s.Trained() {
+				t.Fatal("unsaved model published")
+			}
+			if !faulted {
+				t.Fatal("save fault did not execute after fitting")
+			}
+			if _, n, ok := s.TickerAccuracy("SBER"); ok || n != 0 {
+				t.Fatal("unsaved candidate changed accuracy", n, ok)
+			}
+		})
+	}
+}
+
+func TestEnabledModulesStaleTrainingCannotOverwriteNewerModel(t *testing.T) {
+	for _, change := range []string{"replacement", "generation"} {
+		t.Run(change, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Storage.Path = t.TempDir()
+			s := NewAIStrategy(cfg, nil)
+			previous, generation, _ := s.modelBaseline()
+			candidate := previous.detached()
+			if change == "replacement" {
+				if err := s.publishModel(previous, generation, previous.detached(), nil); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				previous.SetStrategyNames([]string{"new schema"})
+				if err := s.SaveModel(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installed := s.mdl
+			before, err := os.ReadFile(s.modelPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.publishModel(previous, generation, candidate, []LabeledBar{{}}); err == nil {
+				t.Fatal("stale fit accepted")
+			}
+			after, err := os.ReadFile(s.modelPath())
+			if err != nil || string(before) != string(after) || s.mdl != installed || len(s.dataset) != 0 {
+				t.Fatal("stale fit changed installed state", err)
+			}
+		})
+	}
+}
+
 func TestTrainAndValidateSwapsModelOffLock(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Storage.Path = t.TempDir()
@@ -607,7 +709,7 @@ func TestTrainAndValidateSwapsModelOffLock(t *testing.T) {
 		rec := mkBar(base.Add(time.Duration(i)*5*time.Minute), 100)
 		rec.Ind = make([]float64, indicatorCount())
 		rec.Ind[0] = 15
-		ds = append(ds, LabeledBar{BarRecord: rec, Target: TargetBuy, GainPct: 2.0})
+		ds = append(ds, LabeledBar{BarRecord: rec, Target: TargetBuy, GainPct: 2.0, LabelKnownAt: rec.Bar.Time.Add(time.Hour)})
 	}
 	today := base.AddDate(0, 0, cfg.Model.ValDays+1)
 	s.trainAndValidate(today, ds)
@@ -642,7 +744,7 @@ func TestRetrainFromDiskOffLockSwapsModel(t *testing.T) {
 		rec.Ticker = "GAZP"
 		rec.Ind = make([]float64, indicatorCount())
 		rec.Ind[0] = 15
-		lines = append(lines, encodeLine(rec)+"\t1")
+		lines = append(lines, encodeDatasetLine(LabeledBar{BarRecord: rec, Target: TargetBuy, LabelKnownAt: rec.Bar.Time.Add(time.Hour)}))
 	}
 	valDay := base.AddDate(0, 0, cfg.Model.ValDays+1)
 	for i := 0; i < 8; i++ {
@@ -650,13 +752,13 @@ func TestRetrainFromDiskOffLockSwapsModel(t *testing.T) {
 		rec.Ticker = "GAZP"
 		rec.Ind = make([]float64, indicatorCount())
 		rec.Ind[0] = -15
-		lines = append(lines, encodeLine(rec)+"\t-1")
+		lines = append(lines, encodeDatasetLine(LabeledBar{BarRecord: rec, Target: TargetSell, LabelKnownAt: rec.Bar.Time.Add(time.Hour)}))
 	}
 	labDir := filepath.Join(cfg.Storage.Path, "labeled")
 	if err := os.MkdirAll(labDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(labDir, "dataset.tsv"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(labDir, "GAZP.txt"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -745,8 +847,18 @@ func TestGetTickerDayDataIncrementalCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
+	if got := r.getTickerDayData(day, "SBER"); len(got) != 0 {
+		t.Fatalf("полная повреждённая строка должна блокировать весь файл: %d", len(got))
+	}
+	var repaired strings.Builder
+	for i := 0; i < 4; i++ {
+		repaired.WriteString(encodeLine(mkBar(base.Add(time.Duration(i)*time.Minute), 100+float64(i))))
+	}
+	if err := os.WriteFile(path, []byte(repaired.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if got := r.getTickerDayData(day, "SBER"); len(got) != 4 || got[3].Bar.Close != 103 {
-		t.Fatalf("после завершения строки: %d баров, close=%v (ожидал 4/103)", len(got), got[3].Bar.Close)
+		t.Fatal("кэш не восстановился после явного исправления файла")
 	}
 	// Чужой тикер не наследует кэш SBER.
 	if got := r.getTickerDayData(day, "GAZP"); len(got) != 0 {

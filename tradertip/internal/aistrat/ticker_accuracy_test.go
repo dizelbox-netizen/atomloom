@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestTickerAccStoreMergeDecaySaveLoad(t *testing.T) {
@@ -69,9 +70,13 @@ func TestEvaluatePerTickerAccuracy(t *testing.T) {
 	// GT (истина): все BUY подтверждены; GM — все опровергнуты (метки hold).
 	var val []LabeledBar
 	for i := 0; i < 20; i++ {
-		rec := BarRecord{Ticker: "GT", Bar: Bar{Close: 101, Open: 100, High: 101, Low: 100}, RangePos: 0.5, Ind: []float64{1}}
+		rec := mkBar(time.Date(2026, 1, 1, 10, i, 0, 0, time.UTC), 101)
+		rec.Ticker = "GT"
+		rec.RangePos = .5
+		rec.Ind[0] = 1
 		val = append(val, LabeledBar{BarRecord: rec, Target: TargetBuy})
-		rec2 := BarRecord{Ticker: "GM", Bar: Bar{Close: 101, Open: 100, High: 101, Low: 100}, RangePos: 0.5, Ind: []float64{1}}
+		rec2 := rec
+		rec2.Ticker = "GM"
 		val = append(val, LabeledBar{BarRecord: rec2, Target: TargetHold})
 	}
 	res := m.Evaluate(val)

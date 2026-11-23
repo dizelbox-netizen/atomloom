@@ -1,42 +1,19 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
-	"fmt"
+	"maps"
+	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"tradertip/internal/aistrat"
 	"tradertip/internal/risk"
 )
-
-// ai2PlanFrom — свинг-план по пути ИИ2 (точки с source="ai2"): те же маркеры вход/выход,
-// что у жёлтой «ИИ-прогноз», но построенные по розовому пути python-ансамбля.
-func ai2PlanFrom(fc []AI2Point) *aistrat.ForecastTradePlan {
-	if len(fc) < 4 {
-		return nil
-	}
-	pts := make([]aistrat.ForecastPoint, len(fc))
-	for i, p := range fc {
-		pts[i] = aistrat.ForecastPoint{Time: p.Time.Format(time.RFC3339), Price: p.Price}
-	}
-	return aistrat.ForecastTradePlanFromAI2(pts)
-}
-
-// concatPlanPoints — для ОТРИСОВКИ: добавляет точки плана ИИ2 к точкам жёлтого плана
-// (в отличие от mergePlans выборки «один из», маркеры обоих источников видны вместе).
-func concatPlanPoints(base, extra *aistrat.ForecastTradePlan) *aistrat.ForecastTradePlan {
-	if extra == nil || extra.Signal == "HOLD" || extra.Signal == "" || len(extra.Points) == 0 {
-		return base
-	}
-	if base == nil || base.Signal == "HOLD" || base.Signal == "" {
-		return extra
-	}
-	base.Points = append(base.Points, extra.Points...)
-	return base
-}
 
 // web_aistrat.go — страница и API ИИ-модуля (Блоки 4/5/6).
 //
@@ -76,7 +53,7 @@ func (d *dashboard) aiStrategyPageHandler(w http.ResponseWriter, r *http.Request
 		http.Error(w, "шаблон не найден", http.StatusInternalServerError)
 		return
 	}
-	_, _ = w.Write([]byte(pageWithSidebar(string(b))))
+	_, _ = w.Write([]byte(d.renderPage(string(b))))
 }
 
 // aiForecastPageHandler отдаёт страницу «ИИ-прогноз» (график прогноза акции на точку
@@ -89,91 +66,426 @@ func (d *dashboard) aiForecastPageHandler(w http.ResponseWriter, r *http.Request
 		http.Error(w, "шаблон не найден", http.StatusInternalServerError)
 		return
 	}
-	_, _ = w.Write([]byte(pageWithSidebar(string(b))))
+	_, _ = w.Write([]byte(d.renderPage(string(b))))
+}
+
+type aiReportBar struct {
+	aistrat.BarRecord
+	ClosedAt  time.Time `json:"closedAt"`
+	GapBefore bool      `json:"gapBefore,omitempty"`
 }
 
 // apiAIStrategyHandler — JSON-ответ для страницы: рекомендации + метрики + точки.
 func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	noStore(w)
+	requestView := r.URL.Query().Get("view")
 	if d.ai == nil {
-		_, _ = w.Write([]byte(`{"enabled":false}`))
+		if d.ai2 == nil || requestView == "jobs" {
+			_, _ = w.Write([]byte(`{"enabled":false}`))
+			return
+		}
+		if requestView == "status" {
+			_, _ = w.Write([]byte(`{"enabled":false,"ai2Configured":true}`))
+			return
+		}
+	}
+	if requestView == "jobs" {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		day, err := time.ParseInLocation("2006-01-02", r.URL.Query().Get("day"), risk.MSK)
+		if err != nil {
+			http.Error(w, "invalid day", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(d.ai.DailyResearchStatus(r.Context(), day))
+		return
+	}
+	if requestView == "status" {
+		work := d.ai.CatchUpWorkStatus(r.Context())
+		_ = json.NewEncoder(w).Encode(struct {
+			Enabled       bool                        `json:"enabled"`
+			AI2Configured bool                        `json:"ai2Configured"`
+			Info          aistrat.ModelInfo           `json:"info"`
+			Stocks        []Stock                     `json:"stocks"`
+			CatchUp       aistrat.WorkStatus          `json:"catchup"`
+			DailyResearch aistrat.DailyResearchStatus `json:"daily_research"`
+		}{true, d.ai2 != nil, d.ai.Info(), d.tradingStocks(), work, d.ai.LatestResearchStatus(r.Context())})
 		return
 	}
 	ticker := r.URL.Query().Get("ticker")
+	now := time.Now().In(risk.MSK)
 	dayStr := r.URL.Query().Get("day")
+	latestSession := requestView == "report" && dayStr == "" && r.URL.Query().Get("session") == "latest"
 	if dayStr == "" {
 		// «Сегодня» — по ТОРГОВОМУ МСК-дню, а не по локальной таймзоне процесса: график
 		// нового дня перерисовывается сразу после МСК-полуночи, а не ждёт смены локальной
 		// даты (иначе блок «Рынок · подготовка заявок» сутки показывает вчерашний день).
-		dayStr = time.Now().In(risk.MSK).Format("2006-01-02")
+		dayStr = now.Format(time.DateOnly)
 	}
-	day, _ := time.Parse("2006-01-02", dayStr)
+	day, err := time.ParseInLocation(time.DateOnly, dayStr, risk.MSK)
+	if err != nil {
+		http.Error(w, "Неверная дата прогноза", http.StatusBadRequest)
+		return
+	}
 	resp := struct {
-		Enabled            bool                     `json:"enabled"`
-		Info               aistrat.ModelInfo        `json:"info"`
-		Recommendations    []aistrat.Recommendation `json:"recommendations"`
-		Stocks             []Stock                  `json:"stocks"`                       // весь рабочий список акций, по которым идёт торговля
-		AvailableDays      []string                 `json:"available_days,omitempty"`     // даты с сырыми данными по выбранной акции
-		Bars               []aistrat.BarRecord      `json:"bars,omitempty"`               // все бары дня по тикеру (для линии цены)
-		Points             []aistrat.LabeledBar     `json:"points,omitempty"`             // размеченные BUY/SELL точки
-		Forecast           []aistrat.ForecastPoint  `json:"forecast,omitempty"`           // прогноз цены на оставшуюся часть сессии (жёлтая линия)
-		Forecast2          []AI2Point               `json:"forecast2,omitempty"`          // прогноз ИИ2 (python-ансамбль, розовая линия)
-		Forecast3          []AI2Point               `json:"forecast3,omitempty"`          // консенсус «ИИ + ИИ2» (циановая линия)
-		ForecastDivergence float64                  `json:"forecastDivergence,omitempty"` // среднее расхождение моделей, п.п.
-		AI2Rec             *AI2Rec                  `json:"ai2,omitempty"`                // направление/уверенность ИИ2
-		TickerAI           aiTickerConsensus        `json:"tickerAI,omitempty"`           // сводный ИИ по выбранной акции (все нейросети)
-		Day                string                   `json:"day"`
-		Ticker             string                   `json:"ticker"`
+		DailyResearch       aistrat.DailyResearchStatus  `json:"daily_research"`
+		CatchUp             aistrat.WorkStatus           `json:"catchup"`
+		NoBuyPeriods        []aistrat.NoBuyPeriod        `json:"no_buy_periods,omitempty"`
+		Enabled             bool                         `json:"enabled"`
+		Info                aistrat.ModelInfo            `json:"info"`
+		Recommendations     []aistrat.Recommendation     `json:"recommendations"`
+		Stocks              []Stock                      `json:"stocks"`                   // весь рабочий список акций, по которым идёт торговля
+		AvailableDays       []string                     `json:"available_days,omitempty"` // даты с сырыми данными по выбранной акции
+		PreviousSession     string                       `json:"previousSession,omitempty"`
+		Bars                []aiReportBar                `json:"bars,omitempty"`
+		Points              []aistrat.LabeledBar         `json:"points,omitempty"` // размеченные BUY/SELL точки
+		ForecastSource      *aistrat.ForecastSource      `json:"forecastSource,omitempty"`
+		ForecastAlternative *aistrat.ForecastAlternative `json:"forecastAlternative,omitempty"`
+		RangeChecks         []aiRangeCheck               `json:"rangeChecks,omitempty"`
+		RangeObservation    *ai2RangeObservation         `json:"rangeObservation,omitempty"`
+		ClassifierArchive   *classifierChartObservation  `json:"classifierArchive,omitempty"`
+		ReversalInput       *aistrat.ForecastInputIssue  `json:"reversalInput,omitempty"`
+		Forecast            []aistrat.ForecastPoint      `json:"forecast,omitempty"`           // прогноз цены на оставшуюся часть сессии (жёлтая линия)
+		Forecast2           []AI2Point                   `json:"forecast2,omitempty"`          // прогноз ИИ2 (python-ансамбль, розовая линия)
+		Forecast3           []AI2Point                   `json:"forecast3,omitempty"`          // консенсус «ИИ + ИИ2» (циановая линия)
+		ForecastDivergence  float64                      `json:"forecastDivergence,omitempty"` // среднее расхождение моделей, п.п.
+		AI2Rec              *ai2ChartRecord              `json:"ai2,omitempty"`                // направление/уверенность ИИ2
+		AI2Configured       bool                         `json:"ai2Configured"`
+		AI2Issue            string                       `json:"ai2Issue,omitempty"`
+		AI2ForecastIssue    string                       `json:"ai2ForecastIssue,omitempty"`
+		TickerAI            aiTickerConsensus            `json:"tickerAI,omitempty"` // сводный ИИ по выбранной акции (все нейросети)
+		Day                 string                       `json:"day"`
+		Ticker              string                       `json:"ticker"`
 	}{
-		Enabled:         true,
-		Info:            d.ai.Info(),
-		Recommendations: d.ai.Recommendations(),
-		Stocks:          d.tradingStocks(),
-		AvailableDays:   d.ai.AvailableDays(ticker),
-		Bars:            d.ai.DayBars(day, ticker),
-		Points:          d.ai.DayPoints(day, ticker),
-		Forecast:        d.ai.Forecast(day, ticker),
-		TickerAI:        d.aiTickerConsensus(day, ticker),
-		Day:             dayStr,
-		Ticker:          ticker,
+		Enabled:       d.ai != nil,
+		Stocks:        d.tradingStocks(),
+		AI2Configured: d.ai2 != nil,
+
+		Day:    dayStr,
+		Ticker: ticker,
 	}
-	// Прогноз ИИ2: путь будущих цен из predictions.json + метаданные рекомендации.
-	// Якорь прогона статичен и к середине дня отстаёт от рынка — реплеим форму пути
-	// на последний реальный бар запрошенного дня (чужой день — как есть, для реплея
-	// формы на странице /ai-forecast).
-	if d.ai2 != nil {
-		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
-			r := *rec
-			resp.AI2Rec = &r
-			if bars := resp.Bars; len(bars) > 0 {
-				last := bars[len(bars)-1]
-				// График: свежий прогон — точный реплей, чужой день — перенос формы
-				// на последний бар (ai2ChartForecast), иначе при застарелом прогоне
-				// питона розовая линия и консенсус пропадают (уточнение 28.10).
-				resp.Forecast2 = ai2ChartForecast(r.Forecast, last.Bar.Close, last.Bar.Time)
-			} else {
-				resp.Forecast2 = r.Forecast
+	if d.ai != nil {
+		resp.DailyResearch = d.ai.LatestResearchStatus(r.Context())
+		resp.Info = d.ai.Info()
+		resp.CatchUp = d.ai.CatchUpWorkStatus(r.Context())
+		cfg := d.ai.Config()
+		resp.Recommendations = slices.DeleteFunc(d.ai.Recommendations(), func(r aistrat.Recommendation) bool {
+			return !aistrat.RecommendationFreshAt(&r, cfg, now)
+		})
+	}
+	hasSelection := ticker != "" || requestView != "report"
+	var history aiChartData
+	if hasSelection {
+		day, history, resp.PreviousSession = d.aiChartSession(r.Context(), day, ticker, now, latestSession)
+		dayStr = day.Format(time.DateOnly)
+		resp.Day = dayStr
+		if d.ai != nil && !day.After(now) {
+			resp.Points = d.ai.DayPoints(day, ticker)
+			resp.NoBuyPeriods = d.ai.DayNoBuyPeriods(day, ticker)
+		}
+	}
+	if d.ai != nil && ticker != "" && requestView != "report" {
+		resp.AvailableDays = d.ai.AvailableDays(ticker)
+	}
+	if day.After(now) {
+		resp.ForecastSource, resp.AI2Issue = unavailableFutureAIForecasts(day, resp.AI2Configured)
+	} else if hasSelection {
+		ai2At := chartObservationTime(dayStr, history.bars, now)
+		view := d.aiChartForecast(r.Context(), day, ticker, time.Time{}, ai2At, true)
+		view, comparisonAt := d.closedPhaseComparison(r.Context(), day, ticker, history.bars, ai2At, view)
+		if d.aiChartResearch == nil && len(view.ChartBars) > 0 {
+			history = mergeChartHistory(history.bars, view.ChartBars, ticker, dayStr, now)
+		}
+		ai2At = chartObservationTime(dayStr, history.bars, now)
+		if !comparisonAt.IsZero() {
+			ai2At = comparisonAt
+		}
+		if len(history.bars) >= 2 {
+			resp.PreviousSession = ""
+		}
+		resp.Forecast, resp.ForecastSource = view.Forecast, &view.Source
+		resp.ForecastAlternative = view.Alternative
+		resp.RangeChecks = aiRangeChecks(view.Alternative, history.closes, now)
+		resp.ReversalInput = view.ReversalInput
+		resp.AI2Rec, resp.Forecast2, resp.AI2Issue, resp.AI2ForecastIssue = d.ai2ForecastForChart(ticker, ai2At)
+		resp.AI2Rec.setOutcomes(history.closes, now)
+		resp.RangeObservation = d.ai2RangeForChart(ticker, day, ai2At, now)
+		resp.ClassifierArchive = d.classifierForDay(ticker, day, now)
+	}
+	for _, bar := range history.bars {
+		closedAt := aiChartClosedAt(bar).In(risk.MSK)
+		if !closedAt.After(now) && closedAt.Format(time.DateOnly) == dayStr {
+			resp.Bars = append(resp.Bars, aiReportBar{BarRecord: bar, ClosedAt: closedAt, GapBefore: history.gaps[closedAt.UnixNano()]})
+		}
+	}
+	resp.TickerAI = d.aiTickerConsensus(ticker, history.bars, resp.Forecast, dayStr)
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// Latest is an opt-in for the initial chart. Explicit days and times always
+// use their own prices, model inputs and publication date.
+func (d *dashboard) aiChartSession(ctx context.Context, day time.Time, ticker string, now time.Time, latest bool) (time.Time, aiChartData, string) {
+	var history aiChartData
+	if !day.After(now) {
+		history = d.aiChartHistory(ctx, day, ticker, now)
+	}
+	if len(history.bars) >= 2 || d.ai == nil || ticker == "" {
+		return day, history, ""
+	}
+	today := now.In(risk.MSK).Format(time.DateOnly)
+	days := d.ai.AvailableDays(ticker)
+	previous := previousAISession(days, day.Format(time.DateOnly), today)
+	if latest && previous != "" && day.Format(time.DateOnly) == today {
+		archiveCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		for i := len(days) - 1; i >= 0 && archiveCtx.Err() == nil; i-- {
+			if days[i] >= today {
+				continue
 			}
-			// Консенсусная линия «ИИ + ИИ2» (третья, циановая) + метрика расхождения.
-			if c := forecastConsensus(resp.Forecast, resp.Forecast2); c != nil {
-				resp.Forecast3 = c.Points
-				resp.ForecastDivergence = c.DivergencePct
+			archived, err := time.ParseInLocation(time.DateOnly, days[i], risk.MSK)
+			if err == nil {
+				if historical := d.aiChartHistory(archiveCtx, archived, ticker, now); len(historical.bars) >= 2 {
+					return archived, historical, ""
+				}
 			}
 		}
 	}
-	_ = json.NewEncoder(w).Encode(resp)
+	return day, history, previous
+}
+
+// Exchange prices shown alongside an independent AI2 publication are display
+// observations. They are never forwarded as inputs to the published model.
+func (d *dashboard) aiChartHistory(ctx context.Context, day time.Time, ticker string, now time.Time) aiChartData {
+	dayKey := day.Format(time.DateOnly)
+	if d.ai != nil {
+		bars := d.ai.DayBars(day, ticker)
+		var brokerBars []aistrat.BarRecord
+		if d.aiChartResearch != nil || len(bars) < 2 {
+			brokerBars = d.readAISandboxChartBars(ctx, d.ai, day, ticker, time.Time{})
+		}
+		if len(bars) < 2 && len(brokerBars) > len(bars) {
+			bars, brokerBars = brokerBars, nil
+		}
+		return mergeChartHistory(bars, brokerBars, ticker, dayKey, now)
+	}
+	if d.historyClient() == nil || !slices.ContainsFunc(d.tradingStocks(), func(stock Stock) bool { return stock.Ticker == ticker }) {
+		return aiChartData{}
+	}
+	// The independent publication should remain visible even during a slow
+	// price read. The dedicated price chart can keep waiting on its own request.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	hist, err := d.cachedHistory(ctx, ticker+"|"+dayKey, ticker, day)
+	if err != nil {
+		return aiChartData{}
+	}
+	return mergeChartHistory(ai2DisplayBars(hist, dayKey, now), nil, ticker, dayKey, now)
+}
+
+func ai2DisplayBars(hist histResp, day string, now time.Time) []aistrat.BarRecord {
+	interval := historyRanges[0].Interval
+	var bars []aistrat.BarRecord
+	for _, point := range hist.Ranges[historyRanges[0].Name].Points {
+		at := time.Unix(point.T, 0).In(risk.MSK)
+		if at.Format(time.DateOnly) != day || at.Add(time.Duration(interval)*time.Minute).After(now) {
+			continue
+		}
+		bars = append(bars, aistrat.BarRecord{Ticker: hist.Ticker, Bar: aistrat.Bar{
+			Time: at, DurationMinutes: interval, Open: point.Open, High: point.High,
+			Low: point.Low, Close: point.Close, Volume: point.Vol,
+		}})
+	}
+	return bars
+}
+
+func (d *dashboard) aiChartForecast(ctx context.Context, day time.Time, ticker string, at, observation time.Time, allowEarlier bool) aistrat.ForecastView {
+	if d.ai != nil {
+		if d.aiChartResearch != nil {
+			if at.IsZero() {
+				at = observation
+				if end := day.AddDate(0, 0, 1).Add(-time.Second); at.IsZero() || at.After(end) {
+					at = end
+				}
+			}
+			return d.aiPriceRange(ctx, day, ticker, at, allowEarlier)
+		}
+		model := d.ai
+		view := model.ForecastChartAt(day, ticker, at)
+		if d.aiChartArchive != nil && view.Source.Method == "fallback" {
+			model = d.aiChartArchive
+			view = model.ForecastChartAt(day, ticker, at)
+		}
+		view = d.aiBrokerChartFallback(ctx, model, day, ticker, view)
+		if model == d.aiChartArchive {
+			view.Source.Detail += " Модель из архива. Журнал обучения ожидает сверки."
+			if len(view.Forecast) > 0 {
+				view.Alternative = &aistrat.ForecastAlternative{Method: "network_archived", Points: view.Forecast}
+				view.Forecast = nil
+			}
+			view.Plan = &aistrat.ForecastTradePlan{Signal: "HOLD", Issue: view.Source.Issue, Reason: view.Source.Detail}
+		}
+		return view
+	}
+	return aistrat.ForecastView{Source: aistrat.ForecastSource{
+		At: observation, Method: "unavailable", Issue: "forecast_provider_disabled",
+		Detail: "ИИ-прогноз отключён. История цен и публикация ИИ2 доступны отдельно.", Scope: "diagnostic_current_parameters",
+	}}
+}
+
+func (d *dashboard) aiPriceRange(ctx context.Context, day time.Time, ticker string, at time.Time, allowEarlier bool) aistrat.ForecastView {
+	phase := d.forecastPhase(ticker, at)
+	if phase.issue != "" {
+		detail := forecastCalendarMessage(phase.issue)
+		return aistrat.ForecastView{Source: aistrat.ForecastSource{At: at, Method: "unavailable",
+			Scope: "research_chart_price_range", Issue: phase.issue, Detail: detail},
+			Plan: &aistrat.ForecastTradePlan{Signal: "HOLD", Issue: phase.issue, Reason: detail}}
+	}
+	local := phase.rangeBars(d.ai.DayBars(day, ticker))
+	view, ok := d.aiChartResearch.PriceRange(d.ai, day, at, local, false)
+	if ok || view.Source.Issue != "forecast_range_window_unavailable" {
+		return phase.limitRange(view)
+	}
+	bars := d.readAISandboxChartBars(ctx, d.ai, day, ticker, at)
+	phaseBars := phase.rangeBars(bars)
+	brokerView := func(candidate aistrat.ForecastView) aistrat.ForecastView {
+		candidate.ChartBars = bars
+		candidate.Source.Detail += " Закрытые свечи Т-Инвестиций."
+		return phase.limitRange(candidate)
+	}
+	if complete, ready := d.aiChartResearch.PriceRange(d.ai, day, at, phaseBars, false); ready {
+		return brokerView(complete)
+	}
+	if shorter, ready := d.aiChartResearch.GapPriceRange(d.ai, day, at, phaseBars); ready {
+		return brokerView(shorter)
+	}
+	if shorter, ready := d.aiChartResearch.GapPriceRange(d.ai, day, at, local); ready {
+		return phase.limitRange(shorter)
+	}
+	if !allowEarlier {
+		return view
+	}
+	past, localReady := d.aiChartResearch.PriceRange(d.ai, day, at, local, true)
+	if previous, ready := d.aiChartResearch.PriceRange(d.ai, day, at, phaseBars, true); ready &&
+		(!localReady || previous.Source.At.After(past.Source.At)) {
+		return brokerView(previous)
+	}
+	if localReady {
+		return phase.limitRange(past)
+	}
+	return view
+}
+
+func previousAISession(days []string, selected, today string) string {
+	// AvailableDays returns the dates in chronological order.
+	for i := len(days) - 1; i >= 0; i-- {
+		if days[i] < selected && days[i] <= today {
+			return days[i]
+		}
+	}
+	return ""
+}
+
+func unavailableFutureAIForecasts(at time.Time, ai2Configured bool) (*aistrat.ForecastSource, string) {
+	source := &aistrat.ForecastSource{At: at, Method: "unavailable", Issue: "forecast_after_current_time",
+		Detail: "Выбранное время ещё не наступило.", Scope: "diagnostic_current_parameters"}
+	if ai2Configured {
+		return source, "prediction_after_current_time"
+	}
+	return source, ""
+}
+
+func chartObservationTime(day string, bars []aistrat.BarRecord, now time.Time) time.Time {
+	if day == now.In(risk.MSK).Format(time.DateOnly) {
+		return now
+	}
+	var latest time.Time
+	for _, bar := range bars {
+		closedAt := aiChartClosedAt(bar)
+		if closedAt.After(latest) && closedAt.In(risk.MSK).Format(time.DateOnly) == day {
+			latest = closedAt
+		}
+	}
+	return latest
+}
+
+func aiChartClosedAt(bar aistrat.BarRecord) time.Time {
+	minutes := bar.Bar.DurationMinutes
+	if minutes == 0 {
+		minutes = bar.Observation.IntervalMinutes
+	}
+	return bar.Bar.Time.Add(time.Duration(max(1, minutes)) * time.Minute)
+}
+
+// A coarse candle can cover an apparent gap between two finer ones. Merge
+// the observed intervals first, then break the line at the first plotted
+// close after each uncovered interval.
+func chartPriceGaps(local, broker []aistrat.BarRecord, ticker, day string, now time.Time) map[int64]bool {
+	if ticker == "" {
+		return nil
+	}
+	type span struct{ begin, end time.Time }
+	spans := make([]span, 0, len(local)+len(broker))
+	add := func(bar aistrat.BarRecord, end time.Time) {
+		if bar.Ticker == ticker && !bar.Bar.Time.IsZero() && !end.IsZero() && bar.Bar.Close > 0 && !math.IsInf(bar.Bar.Close, 0) &&
+			!end.After(now) && end.In(risk.MSK).Format(time.DateOnly) == day {
+			spans = append(spans, span{bar.Bar.Time, end})
+		}
+	}
+	for _, bar := range local {
+		add(bar, aiChartClosedAt(bar))
+	}
+	for _, bar := range broker {
+		add(bar, confirmedChartClose(bar, ticker))
+	}
+	slices.SortFunc(spans, func(a, b span) int { return a.begin.Compare(b.begin) })
+	var firstCloses []time.Time
+	var coveredThrough time.Time
+	for _, interval := range spans {
+		if interval.begin.After(coveredThrough) {
+			firstCloses = append(firstCloses, interval.end)
+		} else if i := len(firstCloses) - 1; interval.end.Before(firstCloses[i]) {
+			firstCloses[i] = interval.end
+		}
+		if interval.end.After(coveredThrough) {
+			coveredThrough = interval.end
+		}
+	}
+	if len(firstCloses) < 2 {
+		return nil
+	}
+	gaps := make(map[int64]bool, len(firstCloses)-1)
+	for _, closeTime := range firstCloses[1:] {
+		gaps[closeTime.UnixNano()] = true
+	}
+	return gaps
 }
 
 // aiTickerConsensus — сводный результат всех нейросетей по одному тикеру:
 // рекомендация ИИ-модуля (GBM), прогноз цены (forecast_net) и пер-тикерный сигнал
-// движкового MLP сделок (Bias/Edge/ModelFactor), плюс итоговый комбинированный вердикт.
+// движкового MLP сделок (Bias/Edge/ModelFactor) и последнее решение движка.
 type aiTickerConsensus struct {
-	Ticker   string                  `json:"ticker"`
-	Model    *aistrat.Recommendation `json:"model,omitempty"` // aistrat GBM: BUY/SELL/HOLD + уверенность
-	Forecast aiForecastSummary       `json:"forecast"`        // головной итог forecast_net
-	Engine   aiEngineSignal          `json:"engine"`          // движковый MLP сделок
-	Verdict  aiVerdict               `json:"verdict"`         // комбинированный вердикт всех сетей
+	Ticker             string                          `json:"ticker"`
+	Model              *aistrat.Recommendation         `json:"model,omitempty"` // aistrat GBM: BUY/SELL/HOLD + уверенность
+	ModelIssue         string                          `json:"modelIssue,omitempty"`
+	ClassifierResearch *aistrat.ClassifierResearchView `json:"classifierResearch,omitempty"`
+	ClassifierResults  *classifierDailyReport          `json:"classifierResults,omitempty"`
+	Forecast           aiForecastSummary               `json:"forecast"` // головной итог forecast_net
+	Engine             aiEngineSignal                  `json:"engine"`   // движковый MLP сделок
+	Decision           *cycleDecisionReport            `json:"decision,omitempty"`
+	Cycle              *cycleObservation               `json:"cycle,omitempty"`
+	CycleMessage       string                          `json:"cycleMessage,omitempty"`
+	Strategies         *aiStrategySnapshot             `json:"strategies,omitempty"`
+}
+
+type aiStrategySnapshot struct {
+	Raw        string             `json:"raw"`
+	Winner     string             `json:"winner,omitempty"`
+	Scores     map[string]float64 `json:"scores,omitempty"`
+	DataIssue  string             `json:"dataIssue,omitempty"`
+	ObservedAt time.Time          `json:"observedAt"`
 }
 
 // aiForecastSummary — сжатая сводка прогноза цены на день по выбранной акции.
@@ -195,32 +507,19 @@ type aiEngineSignal struct {
 	ModelFactor float64 `json:"model_factor"` // риск-ориентированный размер входа ~[0.25,1.5]
 }
 
-// aiVerdict — комбинированный вердикт всех нейросетей по выбранной акции.
-type aiVerdict struct {
-	Action   string  `json:"action"`   // BUY/SELL/HOLD по знаку суммы сигналов
-	Strength float64 `json:"strength"` // сила согласия сетей в [0,1]
-	Reason   string  `json:"reason"`   // человекочитаемое объяснение
-}
-
 // aiTickerConsensus собирает сводный результат всех нейросетей по одному тикеру
 // (эийи handler /api/ai-strategy?ticker=…). Движковый сигнал берём из последних
 // котировок дашборда (traceModel/traceEdge — уже посчитаны в refreshOnce), чтобы не
 // пересобирать признаки модели.
-func (d *dashboard) aiTickerConsensus(day time.Time, ticker string) aiTickerConsensus {
+func (d *dashboard) aiTickerConsensus(ticker string, bars []aistrat.BarRecord, fc []aistrat.ForecastPoint, day string) aiTickerConsensus {
 	c := aiTickerConsensus{Ticker: ticker}
-	// 1) рекомендация ИИ-модуля (GBM).
-	if rec := d.ai.RecommendationByTicker(ticker); rec != nil {
-		r := *rec
-		c.Model = &r
-	}
 	// 2) прогноз цены: текущая реальная цена (последний бар дня) + прогноз к концу дня.
 	lastClose := 0.0
-	for _, b := range d.ai.DayBars(day, ticker) {
+	for _, b := range bars {
 		if b.Bar.Close > 0 {
 			lastClose = b.Bar.Close // бары идут по возрастанию времени — остаётся последний
 		}
 	}
-	fc := d.ai.Forecast(day, ticker)
 	c.Forecast.Points = len(fc)
 	if len(fc) > 0 {
 		lo, hi := fc[0].Price, fc[0].Price
@@ -247,118 +546,106 @@ func (d *dashboard) aiTickerConsensus(day time.Time, ticker string) aiTickerCons
 			c.Forecast.Direction = "flat"
 		}
 	}
-	// 3) движковая нейросеть сделок: сигнал из последней котировки дашборда.
-	if an := d.modelAnalyzer(); an != nil {
-		c.Engine.Enabled = an.Enabled()
-	}
-	for _, q := range d.quotes {
-		if q.Ticker != ticker {
-			continue
+	now := time.Now()
+	today := now.In(risk.MSK).Format(time.DateOnly)
+	if d.ai != nil && ticker != "" {
+		if day == today {
+			var current *aistrat.Recommendation
+			if d.aiClassifierResearch != nil && m5RangeEligibleTicker(ticker, now) {
+				recommendation, comparison := d.ai.CompareResearchClassifier(d.aiClassifierResearch, ticker, now)
+				current, c.ClassifierResearch = recommendation, &comparison
+			} else {
+				current = d.ai.RecommendationByTicker(ticker)
+				if d.aiClassifierResearch != nil {
+					comparison := d.aiClassifierResearch.View("excluded")
+					c.ClassifierResearch = &comparison
+				}
+			}
+			c.Model, c.ModelIssue = classifierDisplayAt(current, d.ai.Config(), now)
+		} else {
+			c.ModelIssue = "Рекомендации ИИ-модуля доступны за текущий день."
+			if d.aiClassifierResearch != nil {
+				comparison := d.aiClassifierResearch.View("current_session_only")
+				c.ClassifierResearch = &comparison
+			}
 		}
-		c.Engine.Bias = q.traceModel
-		c.Engine.Edge = q.traceEdge
-		c.Engine.ModelFactor = q.ModelFactor
-		if q.traceEdge != 0 || q.traceModel != 0 {
-			c.Engine.Enabled = true
-		}
-		break
 	}
-	// 4) итоговый вердикт: суммируем согласованные сигналы сетей.
-	c.Verdict = combineAIVerdict(c)
+	if d.m5RangeJournal != nil && d.m5RangeJournal.classifier != nil {
+		date, err := time.ParseInLocation(time.DateOnly, day, risk.MSK)
+		if err == nil && !date.After(now) && m5RangeEligibleTicker(ticker, date) {
+			report, err := d.m5RangeJournal.classifier.daily(date, now, []string{ticker})
+			if err != nil {
+				report = classifierDailyReport{Status: "unavailable"}
+			}
+			c.ClassifierResults = &report
+		}
+	}
+	cycle, report := d.eng.cycleStatusSnapshot()
+	if report != nil && report.At.In(risk.MSK).Format(time.DateOnly) == day {
+		for _, decision := range report.Symbols {
+			if decision.Ticker == ticker {
+				view := *report
+				view.Symbols = []cycleSymbolDecision{decision}
+				if report.PlanChecks != nil {
+					checks := make([]cyclePlanCheck, 0)
+					for _, check := range *report.PlanChecks {
+						if check.Ticker == ticker {
+							checks = append(checks, check)
+						}
+					}
+					view.PlanChecks = &checks
+				}
+				c.Decision = &view
+				break
+			}
+		}
+	}
+	if day == today {
+		c.Cycle, c.CycleMessage = &cycle, cycleObservationText(cycle)
+		if an := d.modelAnalyzer(); an != nil {
+			c.Engine.Enabled = an.Enabled()
+		}
+		d.mu.RLock()
+		for _, q := range d.quotes {
+			if q.Ticker != ticker {
+				continue
+			}
+			c.Engine.Bias = q.traceModel
+			c.Engine.Edge = q.traceEdge
+			c.Engine.ModelFactor = q.ModelFactor
+			if q.traceEdge != 0 || q.traceModel != 0 {
+				c.Engine.Enabled = true
+			}
+			if q.EntryMarket != nil && q.EntryMarket.ObservedAt.In(risk.MSK).Format("2006-01-02") == day {
+				c.Strategies = &aiStrategySnapshot{Raw: string(q.Raw), Winner: q.Strategy, Scores: maps.Clone(q.StratsMap),
+					DataIssue: q.PriceDataIssue, ObservedAt: q.EntryMarket.ObservedAt}
+			}
+			break
+		}
+		d.mu.RUnlock()
+	}
 	return c
 }
 
-// combineAIVerdict сводит сигналы всех нейросетей по акции в один вердикт.
-func combineAIVerdict(c aiTickerConsensus) aiVerdict {
-	var score float64
-	var reasons []string
-	var strength float64
-
-	// Вклад ИИ-модуля (GBM).
-	if c.Model != nil && c.Model.Trained {
-		switch c.Model.Action {
-		case "BUY":
-			score += c.Model.Confidence
-			reasons = append(reasons, "ИИ: покупка (увер. "+pct(c.Model.Confidence)+")")
-		case "SELL":
-			score -= c.Model.Confidence
-			reasons = append(reasons, "ИИ: продажа (увер. "+pct(c.Model.Confidence)+")")
-		default:
-			reasons = append(reasons, "ИИ: нейтрально")
+func classifierDisplayAt(rec *aistrat.Recommendation, cfg aistrat.Config, at time.Time) (*aistrat.Recommendation, string) {
+	if aistrat.RecommendationFreshAt(rec, cfg, at) {
+		return rec, ""
+	}
+	if rec == nil || rec.Time.IsZero() || rec.Time.After(at) ||
+		rec.Time.In(risk.MSK).Format(time.DateOnly) != at.In(risk.MSK).Format(time.DateOnly) {
+		return nil, "Расчёт по этой бумаге ещё не поступил."
+	}
+	if rec.Price == 0 && rec.VetoReason != "" {
+		atClose := rec.Coverage.LatestAvailableAt
+		if !atClose.IsZero() && !atClose.After(at) {
+			return nil, rec.VetoReason + ". Последняя полная свеча закрылась в " + atClose.In(risk.MSK).Format("15:04") + " МСК."
 		}
+		return nil, rec.VetoReason
 	}
-	// Вклад прогноза цены (forecast_net).
-	if c.Forecast.Points > 0 {
-		switch c.Forecast.Direction {
-		case "up":
-			score += 0.5
-			reasons = append(reasons, "прогноз: рост к "+fmt2(c.Forecast.EndOfDay))
-		case "down":
-			score -= 0.5
-			reasons = append(reasons, "прогноз: снижение к "+fmt2(c.Forecast.EndOfDay))
-		default:
-			reasons = append(reasons, "прогноз: флэт")
-		}
+	if aistrat.RecommendationFreshAt(rec, cfg, rec.Time) {
+		return nil, "Расчёт по свече, закрытой в " + rec.DataAvailableAt.In(risk.MSK).Format("15:04") + " МСК, устарел. Нужна новая закрытая свеча."
 	}
-	// Вклад движковой модели сделок (пер-тикерный Bias).
-	if c.Engine.Enabled {
-		if c.Engine.Bias > 0.15 {
-			score += c.Engine.Bias
-			reasons = append(reasons, "модель сделок: опытно +")
-		} else if c.Engine.Bias < -0.15 {
-			score += c.Engine.Bias
-			reasons = append(reasons, "модель сделок: опытно −")
-		}
-	}
-
-	act := "HOLD"
-	if score > 0.25 {
-		act = "BUY"
-	} else if score < -0.25 {
-		act = "SELL"
-	}
-	switch len(reasons) {
-	case 0:
-		reasons = append(reasons, "нет данных сетей")
-	case 1, 2:
-		// естественная запятая
-	default:
-		reasons[len(reasons)-1] = "и " + reasons[len(reasons)-1]
-	}
-	reason := strings.Join(reasons, ", ")
-	// Сила согласия: нормируем |score| по числу источников.
-	if score < 0 {
-		strength = clampF32(-score / float64(minI(len(reasons), 3)))
-	} else {
-		strength = clampF32(score / float64(minI(len(reasons), 3)))
-	}
-	if strength > 1 {
-		strength = 1
-	}
-	return aiVerdict{Action: act, Strength: strength, Reason: reason}
-}
-
-func pct(v float64) string { return fmt.Sprintf("%.0f%%", v*100) }
-func fmt2(v float64) string {
-	if v == 0 {
-		return "0"
-	}
-	return fmt.Sprintf("%.2f", v)
-}
-func clampF32(v float64) float64 {
-	if v > 1 {
-		return 1
-	}
-	if v < 0 {
-		return 0
-	}
-	return v
-}
-func minI(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
+	return nil, "Расчёт по этой бумаге ещё не поступил."
 }
 
 // chartCacheTTL — срок жизни кэша ГОТОВЫХ aiTickerForecast для блока «Рынок · подготовка
@@ -379,9 +666,11 @@ type aiTickerCacheItem struct {
 // иначе пачка прогнозов по 15 тикерам раздувалась до десятков МБ и блок «Рынок»
 // долго висел на «загрузка» — batch-запрос стоял на await ДО отрисовки строк.
 type aiLeanBar struct {
-	T   string    `json:"t"`   // время бара в RFC 3339 (JS toMin считывает HH:MM)
-	C   float64   `json:"c"`   // цена закрытия
-	Ind []float64 `json:"ind"` // 14 индикаторов, порядок см. internal/aistrat/indicators.go
+	confirmedAt time.Time
+	T           string    `json:"t"`   // время бара в RFC 3339 (JS toMin считывает HH:MM)
+	C           float64   `json:"c"`   // цена закрытия
+	Ind         []float64 `json:"ind"` // 14 индикаторов, порядок см. internal/aistrat/indicators.go
+	GapBefore   bool      `json:"gapBefore,omitempty"`
 }
 
 // aiTickerForecast — бары + прогноз графика дня для одного тикера (для блока «Рынок»).
@@ -389,10 +678,17 @@ type aiLeanBar struct {
 // а не на каждом баре, чтобы не дублировать и не раздувать ответ. Plan — найденные
 // по прогнозной кривой точки входа/выхода (стратегия «ИИ-прогноз»).
 type aiTickerForecast struct {
-	Bars     []aiLeanBar                `json:"bars,omitempty"`     // реальные бары дня (синяя линия)
-	IndN     []string                   `json:"indN,omitempty"`     // имена 14 индикаторов (для сетки графиков)
-	Forecast []aistrat.ForecastPoint    `json:"forecast,omitempty"` // прогноз ИИ на остаток сессии (жёлтая линия)
-	Plan     *aistrat.ForecastTradePlan `json:"plan,omitempty"`     // точки входа/выхода «ИИ-прогноз»
+	ai2HistoricalAt     time.Time
+	ForecastSource      *aistrat.ForecastSource      `json:"forecastSource,omitempty"`
+	ForecastAlternative *aistrat.ForecastAlternative `json:"forecastAlternative,omitempty"`
+	RangeChecks         []aiRangeCheck               `json:"rangeChecks,omitempty"`
+	RangeObservation    *ai2RangeObservation         `json:"rangeObservation,omitempty"`
+	ClassifierArchive   *classifierChartObservation  `json:"classifierArchive,omitempty"`
+	ReversalInput       *aistrat.ForecastInputIssue  `json:"reversalInput,omitempty"`
+	Bars                []aiLeanBar                  `json:"bars,omitempty"`     // реальные бары дня (синяя линия)
+	IndN                []string                     `json:"indN,omitempty"`     // имена 14 индикаторов (для сетки графиков)
+	Forecast            []aistrat.ForecastPoint      `json:"forecast,omitempty"` // прогноз ИИ на остаток сессии (жёлтая линия)
+	Plan                *aistrat.ForecastTradePlan   `json:"plan,omitempty"`     // точки входа/выхода «ИИ-прогноз»
 	// Forecast2 — путь прогноза python-ансамбля ИИ2 («ИИ2-прогноз») на гор. баров
 	// (розовая пунктирная линия на тех же графиках, что и жёлтый ИИ-прогноз).
 	Forecast2 []AI2Point `json:"forecast2,omitempty"`
@@ -400,9 +696,12 @@ type aiTickerForecast struct {
 	// двух прогнозов в относительных доходностях с обратно-дисперсионными весами по
 	// ширине конусов (циановая линия на графиках). ForecastDivergence — среднее
 	// расхождение моделей в п.п. доходности (большое = верить нельзя ни той, ни другой).
-	Forecast3          []AI2Point `json:"forecast3,omitempty"`
-	ForecastDivergence float64    `json:"forecastDivergence,omitempty"`
-	AI2Rec             *AI2Rec    `json:"ai2,omitempty"` // направление/уверенность/ожид. доходность ИИ2
+	Forecast3          []AI2Point      `json:"forecast3,omitempty"`
+	ForecastDivergence float64         `json:"forecastDivergence,omitempty"`
+	AI2Rec             *ai2ChartRecord `json:"ai2,omitempty"` // направление/уверенность/ожид. доходность ИИ2
+	AI2Configured      bool            `json:"ai2Configured"`
+	AI2Issue           string          `json:"ai2Issue,omitempty"`
+	AI2ForecastIssue   string          `json:"ai2ForecastIssue,omitempty"`
 	// Trades — фактически совершённые сегодня сделки по тикеру (покупка/продажа с ценой
 	// и временем), чтобы на графике подготовки заявок было видно, ГДЕ реально вошли/вышли.
 	Trades []histMarker `json:"trades,omitempty"` // реальные входы/выходы позиций
@@ -426,32 +725,106 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	noStore(w)
 	dayStr := r.URL.Query().Get("day")
-	if dayStr == "" {
+	latest := dayStr == ""
+	if latest {
 		// «Сегодня» — по ТОРГОВОМУ МСК-дню, а не по локальной таймзоне процесса: график
 		// нового дня перерисовывается сразу после МСК-полуночи, а не ждёт смены локальной
 		// даты (иначе блок «Рынок · подготовка заявок» сутки показывает вчерашний день).
 		dayStr = time.Now().In(risk.MSK).Format("2006-01-02")
 	}
-	day, _ := time.Parse("2006-01-02", dayStr)
-	resp := struct {
-		Enabled   bool                        `json:"enabled"`
-		Day       string                      `json:"day"`
-		Forecasts map[string]aiTickerForecast `json:"forecasts"`
-	}{
-		Enabled:   d.ai != nil,
-		Day:       dayStr,
-		Forecasts: map[string]aiTickerForecast{},
+	day, err := time.ParseInLocation(time.DateOnly, dayStr, risk.MSK)
+	if err != nil {
+		http.Error(w, "Неверная дата прогноза", http.StatusBadRequest)
+		return
 	}
-	if d.ai != nil {
+	resp := struct {
+		Enabled       bool                        `json:"enabled"`
+		AI2Configured bool                        `json:"ai2Configured"`
+		Day           string                      `json:"day"`
+		Forecasts     map[string]aiTickerForecast `json:"forecasts"`
+	}{
+		Enabled:       d.ai != nil,
+		AI2Configured: d.ai2 != nil,
+		Day:           dayStr,
+		Forecasts:     map[string]aiTickerForecast{},
+	}
+	if resp.Enabled || resp.AI2Configured {
+		now := time.Now().In(risk.MSK)
 		for _, t := range strings.Split(r.URL.Query().Get("tickers"), ",") {
 			t = strings.TrimSpace(t)
 			if t == "" {
 				continue
 			}
-			resp.Forecasts[t] = d.aiTickerForecastCached(day, t)
+			switch {
+			case day.After(now):
+				source, issue := unavailableFutureAIForecasts(day, resp.AI2Configured)
+				resp.Forecasts[t] = aiTickerForecast{Day: dayStr, Ticker: t, AI2Configured: resp.AI2Configured,
+					ForecastSource: source, AI2Issue: issue}
+			case t == r.URL.Query().Get("detail"):
+				resp.Forecasts[t] = d.aiMarketDetail(r.Context(), day, t, now, latest)
+			case d.ai != nil:
+				resp.Forecasts[t] = d.aiTickerForecastCached(day, t)
+			default:
+				resp.Forecasts[t] = d.ai2MarketChart(day, t, now)
+			}
 		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// The expanded row uses the same selected session and close clock as the AI
+// pages. Its requested date is kept separately for clients following today.
+func (d *dashboard) aiMarketDetail(ctx context.Context, day time.Time, ticker string, now time.Time, latest bool) aiTickerForecast {
+	f := aiTickerForecast{Day: day.Format(time.DateOnly), Ticker: ticker, AI2Configured: d.ai2 != nil}
+	shown, history, _ := d.aiChartSession(ctx, day, ticker, now, latest)
+	shownDate := shown.Format(time.DateOnly)
+	if shownDate != f.Day {
+		f.DayShown = shownDate
+	}
+	at := chartObservationTime(shownDate, history.bars, now)
+	view := d.aiChartForecast(ctx, shown, ticker, time.Time{}, at, true)
+	view, comparisonAt := d.closedPhaseComparison(ctx, shown, ticker, history.bars, at, view)
+	if d.aiChartResearch == nil && len(view.ChartBars) > 0 {
+		history = mergeChartHistory(history.bars, view.ChartBars, ticker, shownDate, now)
+		at = chartObservationTime(shownDate, history.bars, now)
+	}
+	if !comparisonAt.IsZero() {
+		at = comparisonAt
+	}
+	f.Forecast, f.ForecastSource, f.Plan = view.Forecast, &view.Source, view.Plan
+	f.ForecastAlternative, f.ReversalInput = view.Alternative, view.ReversalInput
+	f.RangeChecks = aiRangeChecks(view.Alternative, history.closes, now)
+	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at)
+	f.AI2Rec.setOutcomes(history.closes, now)
+	f.RangeObservation = d.ai2RangeForChart(ticker, shown, at, now)
+	f.ClassifierArchive = d.classifierForDay(ticker, shown, now)
+	f.setChartBars(history, d.aiChartResearch != nil, now)
+	d.addMarketChartTrades(&f, shown)
+	return f
+}
+
+func (d *dashboard) ai2MarketChart(day time.Time, ticker string, now time.Time) aiTickerForecast {
+	date := day.Format(time.DateOnly)
+	// A market poll covers the whole watchlist. Reuse the price history of
+	// charts the user has opened without starting one fetch per ticker.
+	d.histMu.Lock()
+	entry, ok := d.histCache[ticker+"|"+date]
+	if !ok || now.Sub(entry.at) >= time.Minute {
+		entry = d.histCache[ticker]
+	}
+	d.histMu.Unlock()
+	var bars []aistrat.BarRecord
+	if !entry.at.IsZero() && now.Sub(entry.at) < time.Minute {
+		bars = ai2DisplayBars(entry.resp, date, now)
+	}
+	at := chartObservationTime(date, bars, now)
+	f := aiTickerForecast{Day: date, Ticker: ticker, AI2Configured: true}
+	view := d.aiChartForecast(context.Background(), day, ticker, time.Time{}, at, true)
+	f.ForecastSource = &view.Source
+	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at)
+	f.setBars(bars)
+	f.AI2Rec.outcomesFromLeanBars(f.Bars, now)
+	return f
 }
 
 // aiTickerForecastCached — готовый набор «бары + прогноз + план + сделки» по тикеру для блока
@@ -467,7 +840,7 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 // 1–2 опроса после старта.
 func (d *dashboard) aiTickerForecastCached(day time.Time, t string) aiTickerForecast {
 	if d.chartCache == nil {
-		return d.aiTickerForecastCompute(day, t) // кэш не инициализирован (напр. тестовый дашборд)
+		return d.withMarketAI2(d.aiTickerForecastCompute(day, t))
 	}
 	key := day.Format("2006-01-02") + "|" + t
 	d.chartCacheMu.Lock()
@@ -500,9 +873,41 @@ func (d *dashboard) aiTickerForecastCached(day time.Time, t string) aiTickerFore
 		}()
 	}
 	if ok {
-		return c.f // свежий либо устаревший — отдаём мгновенно, не блокируя
+		f := c.f
+		shown := day
+		if f.DayShown != "" {
+			if parsed, err := time.Parse("2006-01-02", f.DayShown); err == nil {
+				shown = parsed
+			}
+		}
+		source := d.ai.ForecastSourceAt(shown, t, time.Time{})
+		if source.Issue != "" || f.ForecastSource == nil || f.ForecastSource.Generation != source.Generation {
+			f.Forecast, f.Plan, f.ForecastAlternative = nil, nil, nil
+			f.ReversalInput = nil
+			if source.Issue == "" {
+				source.Issue = "forecast_refresh_pending"
+				source.Detail = "Прогноз обновляется после смены параметров; показана фактическая цена."
+			}
+			f.ForecastSource = &source
+		}
+		return d.withMarketAI2(f)
 	}
-	return aiTickerForecast{Day: day.Format("2006-01-02"), Ticker: t} // ещё нет данных — придёт фоново
+	return d.withMarketAI2(aiTickerForecast{Day: day.Format(time.DateOnly), Ticker: t, AI2Configured: d.ai2 != nil})
+}
+
+// AI2 publications expire independently of the cached Go chart and quotes.
+func (d *dashboard) withMarketAI2(f aiTickerForecast) aiTickerForecast {
+	day := f.Day
+	if f.DayShown != "" {
+		day = f.DayShown
+	}
+	at, now := f.ai2HistoricalAt, time.Now()
+	if day == now.In(risk.MSK).Format(time.DateOnly) {
+		at = now
+	}
+	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(f.Ticker, at)
+	f.AI2Rec.outcomesFromLeanBars(f.Bars, now)
+	return f
 }
 
 // aiTickerForecastCompute — собственно расчёт набора «бары + прогноз + план + сделки» по тикеру
@@ -512,7 +917,7 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 	// Нормализуем день к МСК: иначе DayBars/Forecast читают файл дня по UTC-полночи, а бары
 	// и сделки дня лежат по МСК (свд -> единый торговый день для графика).
 	day = day.In(time.FixedZone("MSK", 3*60*60))
-	f := aiTickerForecast{Day: dayStr, Ticker: t}
+	f := aiTickerForecast{Day: dayStr, Ticker: t, AI2Configured: d.ai2 != nil}
 
 	// Фолбэк даты: если за запрошенный «день» (обычно сегодня) баров по тикеру ещё нет —
 	// сбор не начался / рынок закрыт — берём ближайший ПРОШЛЫЙ день, у которого есть сырые
@@ -535,37 +940,17 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 	}
 	day = dayShown
 
-	f.Forecast = d.ai.Forecast(day, t)
-	f.Plan = d.ai.ForecastTradePlan(day, t)
-	// Прогноз ИИ2 (python-ансамбль): путь будущих цен на гор. баров — рисуем розовым
-	// рядом с жёлтым ИИ-прогнозом; rec — направление/уверенность мета-модели.
-	// Прогон питона статичен (якорь — последний CSV-бар на момент прогона, к середине
-	// дня отстаёт на часы) — реплеим форму пути на последний реальный бар дня.
-	if d.ai2 != nil {
-		if rec := d.ai2.RecommendationByTicker(t); rec != nil {
-			r := *rec
-			f.AI2Rec = &r
-			if len(r.Forecast) > 0 {
-				if n := len(bars); n > 0 {
-					// График блока «Рынок»: свежий прогон — точный реплей, чужой день —
-					// перенос формы на последний бар (ai2ChartForecast), иначе при
-					// застарелом прогоне питона розовая линия и консенсус пропадают
-					// (уточнение 28.10).
-					f.Forecast2 = ai2ChartForecast(r.Forecast, bars[n-1].Bar.Close, bars[n-1].Bar.Time)
-				} else {
-					f.Forecast2 = r.Forecast
-				}
-				// Точки входа/выхода ИИ2: свинг-цепочка по реплеенному пути — маркеры
-				// совпадают с розовой линией на графике (раньше ИИ2 давал только линию).
-				f.Plan = concatPlanPoints(f.Plan, ai2PlanFrom(f.Forecast2))
-			}
-		}
-	}
-	// Консенсусная линия «ИИ + ИИ2» (третья, циановая): агрегат там, где обе линии есть.
-	if c := forecastConsensus(f.Forecast, f.Forecast2); c != nil {
-		f.Forecast3 = c.Points
-		f.ForecastDivergence = c.DivergencePct
-	}
+	view := d.ai.ForecastChartAt(day, t, time.Time{})
+	f.Forecast, f.Plan, f.ForecastSource = view.Forecast, view.Plan, &view.Source
+	f.ForecastAlternative = view.Alternative
+	f.ReversalInput = view.ReversalInput
+	f.ai2HistoricalAt = chartObservationTime(day.Format(time.DateOnly), bars, time.Time{})
+	d.addMarketChartTrades(&f, day)
+	f.setBars(bars)
+	return f
+}
+
+func (d *dashboard) addMarketChartTrades(f *aiTickerForecast, day time.Time) {
 	// Фактические сделки за день выбранного графика (из движкового хранилища закрытых
 	// сделок — то, что real-время исполнилось по этому тикеру): вход/выход с ценой и
 	// временем. Рисуем их как «реальные» маркеры на графике подготовки заявок.
@@ -573,7 +958,7 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 	toDay := fromDay.AddDate(0, 0, 1)
 	if d.tr != nil {
 		if tr, terr := d.tr.Range(fromDay, toDay); terr == nil {
-			f.Trades = histMarkersFor(tr, t, fromDay, toDay)
+			f.Trades = histMarkersFor(tr, f.Ticker, fromDay, toDay)
 		}
 	}
 	// Открытые позиции движка: даже если сделка ещё НЕ закрыта (покупка есть, а продажа
@@ -581,7 +966,7 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 	// (нулевое время входа — позиция принята от брокера, ставим в начало дня).
 	if d.eng != nil {
 		for _, op := range d.eng.OpenPositions() {
-			if op.Ticker != t {
+			if op.Ticker != f.Ticker {
 				continue
 			}
 			et := op.EntryTime
@@ -599,134 +984,187 @@ func (d *dashboard) aiTickerForecastCompute(day time.Time, t string) aiTickerFor
 			f.Trades = append(f.Trades, histMarker{T: et.Unix(), Price: op.AvgPrice, Side: side})
 		}
 	}
-	for _, b := range bars {
+}
+
+func (f *aiTickerForecast) setBars(bars []aistrat.BarRecord) {
+	f.setChartBars(aiChartData{bars: bars}, false, time.Now())
+}
+
+func (f *aiTickerForecast) setChartBars(history aiChartData, atClose bool, now time.Time) {
+	shown := f.Day
+	if f.DayShown != "" {
+		shown = f.DayShown
+	}
+	for _, b := range history.bars {
+		closedAt := aiChartClosedAt(b).In(risk.MSK)
+		at := b.Bar.Time
+		if atClose {
+			at = closedAt
+			if at.After(now) || at.Format(time.DateOnly) != shown {
+				continue
+			}
+		}
 		if f.IndN == nil && len(b.IndN) > 0 {
 			f.IndN = b.IndN
 		}
 		f.Bars = append(f.Bars, aiLeanBar{
-			T:   b.Bar.Time.Format(time.RFC3339),
-			C:   b.Bar.Close,
-			Ind: b.Ind,
+			confirmedAt: confirmedChartClose(b, f.Ticker),
+			T:           at.Format(time.RFC3339),
+			C:           b.Bar.Close,
+			Ind:         b.Ind,
+			GapBefore:   history.gaps[closedAt.UnixNano()],
 		})
 	}
-	return f
 }
 
-// parseHHMM — "HH:MM" → (часы, минуты). Используется страницей «ИИ-прогноз» для приёма
-// точки времени с ползунка.
-func parseHHMM(s string) (int, int, error) {
-	hh, mm := 0, 0
-	h, err := fmt.Sscanf(strings.TrimSpace(s), "%d:%d", &hh, &mm)
-	if err != nil || h != 2 {
-		return 0, 0, fmt.Errorf("неверный формат времени %q", s)
-	}
-	if hh < 0 || hh > 23 || mm < 0 || mm > 59 {
-		return 0, 0, fmt.Errorf("время вне диапазона %q", s)
-	}
-	return hh, mm, nil
-}
-
-// aiForecastAtResp — ответ /api/ai-strategy/forecast-at: реальные бары ≤ at + прогноз от at
-// до 00:00 + план точек входа/выхода, пересчитанный «на момент at». At — строковая точка
-// времени (HH:MM МСК), на которую построен прогноз (нужна заголовку и ползунку страницы).
+// aiForecastAtResp содержит наблюдения за сессию и оценки на момент At (HH:MM МСК).
 type aiForecastAtResp struct {
 	aiTickerForecast
-	Enabled bool   `json:"enabled"`
-	At      string `json:"at"`     // HH:MM (МСК) точки прогноза
-	MaxBar  string `json:"maxBar"` // HH:MM последнего реального бара дня (для ползунка)
+	Enabled         bool   `json:"enabled"`
+	At              string `json:"at"`     // HH:MM (МСК) точки прогноза
+	MaxBar          string `json:"maxBar"` // верхняя граница ползунка (HH:MM МСК)
+	PreviousSession string `json:"previousSession,omitempty"`
 }
 
-// apiAIForecastAtHandler — JSON для страницы «ИИ-прогноз» («график прогноза акции на точку
-// времени»). Один запрос закрывает и начальное состояние (t пусто → прогноз по всем барам
-// дня, at = последний реальный бар), и каждое перемещение ползунка.
+type aiRangeCheck struct {
+	Minutes int      `json:"minutes"`
+	Time    string   `json:"time"`
+	Low     float64  `json:"low"`
+	High    float64  `json:"high"`
+	Status  string   `json:"status"`
+	Actual  float64  `json:"actual,omitempty"`
+	Inside  *bool    `json:"inside,omitempty"`
+	Miss    *float64 `json:"miss,omitempty"` // signed distance to the nearest bound; zero inside
+}
+
+func aiRangeChecks(alt *aistrat.ForecastAlternative, closes chartCloseSeries, now time.Time) []aiRangeCheck {
+	if alt == nil || alt.Method != aistrat.PriceRangeMethod || len(alt.Points) < 2 {
+		return nil
+	}
+	anchor, err := time.Parse(time.RFC3339, alt.Points[0].Time)
+	if err != nil {
+		return nil
+	}
+	var checks []aiRangeCheck
+	for i, point := range alt.Points[1:] {
+		target, err := time.Parse(time.RFC3339, point.Time)
+		if err != nil || !target.After(anchor) {
+			continue
+		}
+		minutes := int(target.Sub(anchor) / time.Minute)
+		if i != 0 && minutes != 30 && i != len(alt.Points)-2 {
+			continue
+		}
+		row := aiRangeCheck{Minutes: minutes, Time: target.In(risk.MSK).Format("15:04"), Low: point.Lo, High: point.Hi}
+		switch actual := closes[target.UnixNano()]; {
+		case target.After(now):
+			row.Status = "pending"
+		case actual <= 0:
+			row.Status = "close_unavailable"
+		default:
+			inside := point.Lo <= actual && actual <= point.Hi
+			miss := actual - math.Min(math.Max(actual, point.Lo), point.Hi)
+			row.Status, row.Actual, row.Inside, row.Miss = "observed", actual, &inside, &miss
+		}
+		checks = append(checks, row)
+	}
+	return checks
+}
+
+// apiAIForecastAtHandler отдаёт данные для выбранной точки ползунка.
+// Без t используется текущее время для сегодняшней сессии и время последнего
+// закрытия последней записанной свечи для прошлой.
 //
 //	/api/ai-strategy/forecast-at?ticker=SBER&day=YYYY-MM-DD[&t=HH:MM]
 //
-// t — точка времени МСК, «на которую» строится прогноз: используются только бары ≤ t,
-// прогноз и точки BUY/SELL считаются от t до 00:00 (без заглядывания в будущее дня).
+// t — время в Москве. Для расчёта берутся интервалы, закрытые к этому времени.
 func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	noStore(w)
+	now := time.Now().In(risk.MSK)
 	dayStr := r.URL.Query().Get("day")
+	tStr := r.URL.Query().Get("t")
+	latestSession := dayStr == "" && tStr == "" && r.URL.Query().Get("session") == "latest"
 	if dayStr == "" {
 		// «Сегодня» — по ТОРГОВОМУ МСК-дню, а не по локальной таймзоне процесса: график
 		// нового дня перерисовывается сразу после МСК-полуночи, а не ждёт смены локальной
 		// даты (иначе блок «Рынок · подготовка заявок» сутки показывает вчерашний день).
-		dayStr = time.Now().In(risk.MSK).Format("2006-01-02")
+		dayStr = now.Format(time.DateOnly)
 	}
-	day, _ := time.Parse("2006-01-02", dayStr)
+	day, err := time.ParseInLocation(time.DateOnly, dayStr, risk.MSK)
+	if err != nil {
+		http.Error(w, "Неверная дата прогноза", http.StatusBadRequest)
+		return
+	}
 	ticker := r.URL.Query().Get("ticker")
+	at := time.Time{}
+	if tStr != "" {
+		clock, err := time.Parse("15:04", tStr)
+		if err != nil || clock.Format("15:04") != tStr {
+			http.Error(w, "Неверное время прогноза", http.StatusBadRequest)
+			return
+		}
+		at = day.Add(time.Duration(clock.Hour())*time.Hour + time.Duration(clock.Minute())*time.Minute)
+	}
 
 	resp := aiForecastAtResp{Enabled: d.ai != nil, At: "", MaxBar: ""}
-	resp.aiTickerForecast = aiTickerForecast{Day: dayStr, Ticker: ticker}
-	if d.ai == nil {
+	resp.aiTickerForecast = aiTickerForecast{Day: dayStr, Ticker: ticker, AI2Configured: d.ai2 != nil}
+	if d.ai == nil && d.ai2 == nil {
 		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
 
-	all := d.ai.DayBars(day, ticker)
-	if len(all) == 0 {
-		_ = json.NewEncoder(w).Encode(resp)
-		return
-	}
-	// Последний реальный бар дня — правая граница ползунка и точка at по умолчанию.
-	maxBar := all[0].Bar.Time
-	for _, b := range all {
-		if b.Bar.Time.After(maxBar) {
-			maxBar = b.Bar.Time
-		}
-	}
-	resp.MaxBar = maxBar.Format("15:04")
-
-	// Точка at из параметра t, иначе — последний бар дня (прогноз «как сейчас»).
-	at := time.Time{}
-	if tStr := r.URL.Query().Get("t"); tStr != "" {
-		if hh, mm, err := parseHHMM(tStr); err == nil {
-			at = time.Date(day.Year(), day.Month(), day.Day(), hh, mm, 0, 0, risk.MSK)
-		}
+	day, history, previous := d.aiChartSession(r.Context(), day, ticker, now, latestSession)
+	dayStr = day.Format(time.DateOnly)
+	resp.Day, resp.PreviousSession = dayStr, previous
+	end := chartObservationTime(dayStr, history.bars, now)
+	if len(history.bars) > 0 && !end.IsZero() {
+		resp.MaxBar = end.In(risk.MSK).Format("15:04")
 	}
 	if at.IsZero() {
-		at = maxBar
+		at = end
 	}
-	resp.At = at.In(risk.MSK).Format("15:04")
-
-	resp.Forecast = d.ai.ForecastAt(day, ticker, at)
-	resp.Plan = d.ai.ForecastTradePlanAt(day, ticker, at)
-
-	// Прогноз ИИ2 (python-ансамбль): розовый путь на гор. M15-баров от последнего CSV-бара.
-	// Прогон питона ОДИН на последний CSV-бар, точки датированы днём прогона. На странице
-	// /ai-forecast путь РЕПЛЕИТСЯ на точку ползунка at СЕРВЕРОМ (pageAI2Replay): форма
-	// прогона переносится на якорь «последний реальный бар ≤ at» и РАСТЯГИВАЕТСЯ на весь
-	// остаток дня — иначе путь фиксированной длины (~8 ч) обрывался задолго до 00:00 и
-	// розовая линия не покрывала график («не строится за весь промежуток»). Линия и точки
-	// плана строятся из ОДНОГО реплеенного пути — маркеры всегда лежат на линии.
-	if d.ai2 != nil {
-		if rec := d.ai2.RecommendationByTicker(ticker); rec != nil {
-			r := *rec
-			resp.AI2Rec = &r
-			anchorPrice := 0.0
-			for i := range all {
-				if all[i].Bar.Time.After(at) {
-					break
+	if at.IsZero() && day.After(now) {
+		at = day
+	}
+	if !at.IsZero() {
+		resp.At = at.In(risk.MSK).Format("15:04")
+	}
+	if at.After(now) {
+		resp.ForecastSource, resp.AI2Issue = unavailableFutureAIForecasts(at, resp.AI2Configured)
+	} else {
+		view := d.aiChartForecast(r.Context(), day, ticker, at, at, tStr == "")
+		if tStr == "" {
+			var comparisonAt time.Time
+			view, comparisonAt = d.closedPhaseComparison(r.Context(), day, ticker, history.bars, at, view)
+			if !comparisonAt.IsZero() {
+				at, resp.At = comparisonAt, comparisonAt.In(risk.MSK).Format("15:04")
+			}
+		}
+		if d.aiChartResearch == nil && len(view.ChartBars) > 0 {
+			history = mergeChartHistory(history.bars, view.ChartBars, ticker, dayStr, now)
+		}
+		if len(history.bars) >= 2 {
+			resp.PreviousSession = ""
+		}
+		if len(history.bars) > 0 {
+			if end := chartObservationTime(dayStr, history.bars, now); !end.IsZero() {
+				resp.MaxBar = end.In(risk.MSK).Format("15:04")
+				if at.IsZero() {
+					at, resp.At = end, resp.MaxBar
 				}
-				anchorPrice = all[i].Bar.Close
 			}
-			if anchorPrice > 0 {
-				if fc2at := pageAI2Replay(r.Forecast, anchorPrice, at); len(fc2at) >= 4 {
-					resp.Forecast2 = fc2at
-					resp.Plan = concatPlanPoints(resp.Plan, ai2PlanFrom(fc2at))
-				} else {
-					resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
-				}
-			} else {
-				resp.Forecast2 = append(resp.Forecast2, r.Forecast...)
+		}
+		resp.AI2Rec, resp.Forecast2, resp.AI2Issue, resp.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at)
+		resp.AI2Rec.setOutcomes(history.closes, now)
+		resp.ForecastSource = &view.Source
+		resp.ReversalInput = view.ReversalInput
+		if len(history.bars) > 0 {
+			resp.Forecast, resp.Plan, resp.ForecastAlternative = view.Forecast, view.Plan, view.Alternative
+			if view.Alternative != nil && view.Alternative.Method == aistrat.PriceRangeMethod && view.Source.At.Before(at) {
+				resp.At = view.Source.At.In(risk.MSK).Format("15:04")
 			}
-			// Консенсус «ИИ + ИИ2» на точке at (третья, циановая линия страницы) —
-			// из реплеенного на at розового пути и жёлтого прогноза на тот же at.
-			if c := forecastConsensus(resp.Forecast, resp.Forecast2); c != nil {
-				resp.Forecast3 = c.Points
-				resp.ForecastDivergence = c.DivergencePct
-			}
+			resp.RangeChecks = aiRangeChecks(view.Alternative, history.closes, now)
 		}
 	}
 
@@ -735,16 +1173,9 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	// at лишь указывает, от какой точки истории строить прогноз и точки BUY/SELL — реальный
 	// график остаётся полным (для завершённого прошлого дня — всё до конца сессии, для
 	// текущего — до последнего реального бара). Имена индикаторов — один раз на тикер.
-	for _, b := range all {
-		if resp.IndN == nil && len(b.IndN) > 0 {
-			resp.IndN = b.IndN
-		}
-		resp.Bars = append(resp.Bars, aiLeanBar{
-			T:   b.Bar.Time.Format(time.RFC3339),
-			C:   b.Bar.Close,
-			Ind: b.Ind,
-		})
-	}
+	resp.RangeObservation = d.ai2RangeForChart(ticker, day, at, now)
+	resp.ClassifierArchive = d.classifierForChart(ticker, day, at, now)
+	resp.setChartBars(history, d.aiChartResearch != nil, now)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -762,5 +1193,6 @@ func (d *dashboard) aiStrategyRetrainHandler(w http.ResponseWriter, r *http.Requ
 		_, _ = w.Write([]byte(`{"error":"ИИ-модуль выключен (запустите с --ai-strategy)"}`))
 		return
 	}
-	_ = json.NewEncoder(w).Encode(d.ai.LabelAllAndRetrain())
+	result, _ := d.ai.LabelAllAndRetrainContext(r.Context())
+	_ = json.NewEncoder(w).Encode(result)
 }

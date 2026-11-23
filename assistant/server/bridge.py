@@ -8,11 +8,14 @@
 """
 from __future__ import annotations
 
+import logging
 import os
+import re
 import signal
 import subprocess
 import pathlib
 import threading
+import time
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
@@ -20,9 +23,11 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server import cache, config, llm, mcp, security
+from server import cache, config, llm, mcp, policy, security
 
 router = APIRouter(prefix="/api/bridge", tags=["bridge"])
+
+log = logging.getLogger("bridge")
 
 # Параллельные exec'и ограничены: каждый занимает нить threadpool (их ~40 на
 # весь сервер), массовый свип иначе блокирует все sync-ручки вплоть до UI.
@@ -31,10 +36,37 @@ router = APIRouter(prefix="/api/bridge", tags=["bridge"])
 _EXEC_SLOTS = threading.BoundedSemaphore(6)
 
 
+def _policy_ctx(request: Request, req=None) -> policy.Context:
+    """Атрибуция вызова: токен → owner; X-Assistant-Agent (+опц. task) или
+    поля agent/task тела запроса → агент с живой арендой; иначе anonymous."""
+    return policy.context_for(request,
+                              agent=getattr(req, "agent", "") or "",
+                              task_id=getattr(req, "task", "") or "")
+
+
+def _pcheck(ctx: policy.Context, cls: str, what: str) -> None:
+    try:
+        policy.check(ctx, cls, what=what)
+    except policy.PolicyDenied as e:
+        security.audit(what, ok=False, status_code=403, error=e.reason)
+        raise HTTPException(403, e.message)
+
+
+def _untrusted_of(res: dict, text: str, source: str) -> dict:
+    scan = policy.scan_untrusted(text, source=source)
+    res["untrusted"] = scan["untrusted"]
+    if scan["untrusted"]:
+        res["untrusted_findings"] = scan["findings"]
+    return res
+
+
 class ExecReq(BaseModel):
     cmd: str
     cwd: str | None = None
     timeout_s: int = Field(default=60, ge=1, le=600)
+    # атрибуция для Policy Engine (альтернатива заголовкам X-Assistant-*)
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
 
 
 class FetchReq(BaseModel):
@@ -45,6 +77,8 @@ class FetchReq(BaseModel):
     timeout_s: int = Field(default=20, ge=1, le=120)
     use_cache: bool = True
     cache_ttl_s: int | None = Field(default=None, ge=1, le=86400)
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
 
 
 class LLMReq(BaseModel):
@@ -54,12 +88,16 @@ class LLMReq(BaseModel):
     messages: list[dict] = []
     tools: list[dict] | None = None
     temperature: float | None = None
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
 
 
 class TTSReq(BaseModel):
     text: str
     voice: str | None = Field(default="Milena", max_length=64)
     rate: int | None = Field(default=155, ge=80, le=300)
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
 
 
 class MCPReq(BaseModel):
@@ -67,6 +105,10 @@ class MCPReq(BaseModel):
     tool: str
     arguments: dict = {}
     timeout_s: int = Field(default=60, ge=1, le=120)
+    # destructive-инструменты требуют явного подтверждения + живой аренды
+    confirm: bool = False
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
 
 
 def _run_exec(req: ExecReq) -> dict:
@@ -93,21 +135,18 @@ def _run_exec(req: ExecReq) -> dict:
                 "timed_out": False}
     try:
         out, err, rc, timed_out = _run_subprocess(
-            req.cmd, cwd, min(req.timeout_s, config.BRIDGE_EXEC_MAX_TIMEOUT_S))
+            req.cmd, cwd, min(req.timeout_s, config.BRIDGE_EXEC_MAX_TIMEOUT_S),
+            limit)
     finally:
         _EXEC_SLOTS.release()
     if timed_out:
         return {"exit_code": -1, "stdout": out, "stderr": err or "timeout",
                 "timed_out": True}
-    out_tr = len(out) > limit
-    err_tr = len(err) > limit
-    return {"exit_code": rc,
-            "stdout": out[:limit] if out_tr else out,
-            "stderr": err[:limit] if err_tr else err,
-            "timed_out": False}
+    return {"exit_code": rc, "stdout": out, "stderr": err, "timed_out": False}
 
 
-def _run_subprocess(cmd: str, cwd: pathlib.Path, timeout_s: int) -> tuple[str, str, int, bool]:
+def _run_subprocess(cmd: str, cwd: pathlib.Path, timeout_s: int,
+                    limit: int) -> tuple[str, str, int, bool]:
     """shell-команда в отдельной группе процессов.
 
     start_new_session + killpg нужны, чтобы по таймауту гибли и внуки
@@ -119,16 +158,46 @@ def _run_subprocess(cmd: str, cwd: pathlib.Path, timeout_s: int) -> tuple[str, s
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace",
         start_new_session=True)
+    out_buf: list = []
+    err_buf: list = []
+    cap = limit + 1
+
+    def _drain(stream, store: list) -> None:
+        # Ограничение чтения в потоке (assistant-014, аудит 12.11): копим не
+        # больше cap символов, остаток дренируем (не читай — ребёнок встанет
+        # на полном пайпе). communicate() накапливал весь вывод до обрезки.
+        got = 0
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                if got < cap:
+                    piece = chunk[:cap - got]
+                    store.append(piece)
+                    got += len(piece)
+        finally:
+            stream.close()
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_buf),
+                             daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_buf),
+                             daemon=True)
+    t_out.start()
+    t_err.start()
+    timed_out = False
     try:
-        out, err = proc.communicate(timeout=timeout_s)
-        return out or "", err or "", proc.returncode, False
+        rc = proc.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
+        timed_out = True
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             proc.kill()
-        out, err = proc.communicate()
-        return out or "", err or "", -1, True
+        rc = proc.wait()
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
+    return "".join(out_buf)[:limit], "".join(err_buf)[:limit], rc, timed_out
 
 
 def _run_fetch(req: FetchReq) -> dict:
@@ -152,40 +221,60 @@ def _run_fetch(req: FetchReq) -> dict:
         url = req.url
         headers = dict(req.headers or {})
         body = req.body
-        r = None
+        status_code = 0
+        resp_headers = None
+        raw = b""
+        enc = "utf-8"
         seen = {url}
         for hop in range(6):
             # Validate every destination immediately before connecting. Do not
             # let the HTTP client follow redirects without reapplying SSRF rules.
             security.assert_fetch_allowed(url)
-            r = httpx.request(method, url, headers=headers or None,
+            # Потоковое чтение (assistant-014, аудит 12.11): тело копим до
+            # BRIDGE_FETCH_MAX_BYTES+1 байт, остаток не читаем — раньше
+            # httpx.request накапливал весь ответ в памяти до обрезки.
+            with httpx.stream(method, url, headers=headers or None,
                               content=body, timeout=req.timeout_s,
-                              follow_redirects=False)
-            if r.status_code not in (301, 302, 303, 307, 308):
+                              follow_redirects=False) as resp:
+                status_code = resp.status_code
+                resp_headers = resp.headers
+                if status_code in (301, 302, 303, 307, 308):
+                    location = resp_headers.get("location")
+                    if not location:
+                        break
+                    if hop == 5:
+                        return {"ok": False, "error": "too_many_redirects"}
+                    target = urljoin(url, location)
+                    security.assert_fetch_allowed(target)
+                    if target in seen:
+                        return {"ok": False, "error": "redirect_loop"}
+                    seen.add(target)
+                    old_parts, new_parts = urlsplit(url), urlsplit(target)
+                    old_origin = (old_parts.scheme, old_parts.hostname, old_parts.port)
+                    new_origin = (new_parts.scheme, new_parts.hostname, new_parts.port)
+                    if old_origin != new_origin:
+                        headers = {k: v for k, v in headers.items()
+                                   if k.lower() not in ("authorization", "cookie", "proxy-authorization")}
+                    if status_code == 303 or (
+                            status_code in (301, 302) and method not in ("GET", "HEAD")):
+                        method, body = "GET", None
+                    url = target
+                    continue
+                enc = resp.charset_encoding or "utf-8"
+                cap = config.BRIDGE_FETCH_MAX_BYTES + 1
+                chunks = []
+                got = 0
+                for chunk in resp.iter_bytes():
+                    if got >= cap:
+                        break
+                    piece = chunk[:cap - got]
+                    chunks.append(piece)
+                    got += len(piece)
+                raw = b"".join(chunks)
                 break
-            location = r.headers.get("location")
-            if not location:
-                break
-            if hop == 5:
-                return {"ok": False, "error": "too_many_redirects"}
-            target = urljoin(url, location)
-            security.assert_fetch_allowed(target)
-            if target in seen:
-                return {"ok": False, "error": "redirect_loop"}
-            seen.add(target)
-            old_parts, new_parts = urlsplit(url), urlsplit(target)
-            old_origin = (old_parts.scheme, old_parts.hostname, old_parts.port)
-            new_origin = (new_parts.scheme, new_parts.hostname, new_parts.port)
-            if old_origin != new_origin:
-                headers = {k: v for k, v in headers.items()
-                           if k.lower() not in ("authorization", "cookie", "proxy-authorization")}
-            if r.status_code == 303 or (
-                    r.status_code in (301, 302) and method not in ("GET", "HEAD")):
-                method, body = "GET", None
-            url = target
         else:
             return {"ok": False, "error": "too_many_redirects"}
-        if r is None:
+        if resp_headers is None:
             return {"ok": False, "error": "http_error",
                     "message": "request was not sent"}
     except httpx.TimeoutException:
@@ -196,23 +285,34 @@ def _run_fetch(req: FetchReq) -> dict:
     except httpx.HTTPError as e:
         return {"ok": False, "error": "http_error",
                 "message": str(e)[:300]}
-    body = r.text
-    truncated = len(body) > config.BRIDGE_FETCH_MAX_BYTES
-    if truncated:
-        body = body[:config.BRIDGE_FETCH_MAX_BYTES]
-    result = {"ok": True, "status_code": r.status_code, "body": body,
+    truncated = len(raw) > config.BRIDGE_FETCH_MAX_BYTES
+    try:
+        body_out = raw[:config.BRIDGE_FETCH_MAX_BYTES].decode(enc, errors="replace")
+    except LookupError:
+        body_out = raw[:config.BRIDGE_FETCH_MAX_BYTES].decode("utf-8", errors="replace")
+    result = {"ok": True, "status_code": status_code, "body": body_out,
               "truncated": truncated,
-              "content_type": r.headers.get("content-type", "")}
-    if cache_key is not None and 200 <= r.status_code < 300:
+              "content_type": resp_headers.get("content-type", "")}
+    if cache_key is not None and 200 <= status_code < 300:
         cache.set_value(cache_key, result, req.cache_ttl_s)
     return result
 
 
 def _run_llm_proxy(req: LLMReq) -> dict:
     model = req.model or config.LLM_EXEC_MODEL
-    resp = llm.chat(model, req.messages or [], provider=req.provider,
-                    system=req.system, tools=req.tools,
-                    temperature=req.temperature)
+    if req.provider:
+        # явный провайдер — как просили, без фолбэка (ошибка видна как есть)
+        resp = llm.chat(model, req.messages or [], provider=req.provider,
+                        system=req.system, tools=req.tools,
+                        temperature=req.temperature)
+    else:
+        # T1273: без явного провайдера — штатный фолбэк по ролям (T499):
+        # выключенные владельцем (llm.disabled) и ненастроенные провайдеры
+        # не кандидаты; раньше били напрямую в LLM_EXEC_PROVIDER и сыпали
+        # 502 (19.11: 11×502 по выключенному anthropic за 20:55-20:59 МСК).
+        resp = llm.chat_with_fallback(model, req.messages or [], role="exec",
+                                      system=req.system, tools=req.tools,
+                                      temperature=req.temperature)
     return {"text": resp.text,
             "calls": [{"name": c.name, "arguments": c.arguments}
                       for c in resp.calls]}
@@ -221,6 +321,9 @@ def _run_llm_proxy(req: LLMReq) -> dict:
 @router.post("/exec")
 def bridge_exec(req: ExecReq, request: Request) -> dict:
     security.require_bridge_access(request, "exec")
+    # Произвольный shell — High Risk: владелец или агент с живой арендой;
+    # unattributed — только в compat-период (POLICY_UNATTRIBUTED_EXEC, audit).
+    _pcheck(_policy_ctx(request, req), policy.CLASS_HIGH_RISK, "bridge/exec")
     res = _run_exec(req)
     if res.get("error") == "exec disabled":
         raise HTTPException(403, "exec disabled")
@@ -230,7 +333,17 @@ def bridge_exec(req: ExecReq, request: Request) -> dict:
 @router.post("/fetch")
 def bridge_fetch(req: FetchReq, request: Request) -> dict:
     security.require_bridge_access(request, "fetch")
-    return _run_fetch(req)
+    ctx = _policy_ctx(request, req)
+    # GET/HEAD = чтение; POST/PUT/PATCH/DELETE = внешнее действие (External)
+    try:
+        policy.check_http_method(ctx, req.method, what="bridge/fetch")
+    except policy.PolicyDenied as e:
+        security.audit("fetch", ok=False, status_code=403, error=e.reason)
+        raise HTTPException(403, e.message)
+    res = _run_fetch(req)
+    if res.get("ok"):
+        _untrusted_of(res, str(res.get("body") or "")[:4000], req.url)
+    return res
 
 
 class DBReq(BaseModel):
@@ -240,6 +353,8 @@ class DBReq(BaseModel):
     write: bool = False
     timeout_s: int = Field(default=30, ge=1, le=120)
     max_rows: int = Field(default=1000, ge=1, le=100_000)
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
 
 
 @router.post("/db")
@@ -247,6 +362,10 @@ def bridge_db(req: DBReq, request: Request) -> dict:
     """SQL к PostgreSQL: по умолчанию read-only, один оператор, с таймаутом
     и лимитом строк (см. server/pgdb.py — подключения в ASSISTANT_DB_<ИМЯ>)."""
     security.require_bridge_access(request, "db")
+    if req.write:
+        # запись в PostgreSQL — Modify: без владельца/живой аренды отказ
+        _pcheck(_policy_ctx(request, req), policy.CLASS_MODIFY,
+                "bridge/db write=true")
     from server import pgdb
     try:
         return pgdb.run_query(conn=req.conn, sql=req.sql, params=req.params,
@@ -267,6 +386,16 @@ def bridge_db_connections(request: Request) -> dict:
 @router.post("/llm")
 def bridge_llm(req: LLMReq, request: Request) -> dict:
     security.require_bridge_access(request, "llm")
+    ctx = _policy_ctx(request, req)
+    # прокси к моделям ассистента — штатный канал агентов (Read); граница —
+    # Data Egress Policy: секреты к внешней модели не уходят (ниже)
+    outgoing = str(req.system or "") + " " + " ".join(
+        str(m.get("content") or "") for m in (req.messages or []))
+    try:
+        policy.check_secrets_egress(ctx, outgoing, dest=req.provider or "llm")
+    except policy.PolicyDenied as e:
+        security.audit("llm", ok=False, status_code=403, error=e.reason)
+        raise HTTPException(403, e.message)
     try:
         return _run_llm_proxy(req)
     except ValueError as e:
@@ -274,6 +403,10 @@ def bridge_llm(req: LLMReq, request: Request) -> dict:
         # раньше прилетало необработанным исключением и пачками сыпало
         # «Exception in ASGI» с полным трейсбеком в server.log
         # (29.10: 77 ошибок внешних LLM API за день).
+        # Причина — в warning-лог: в access-строке 502 причины не видно,
+        # разбор отказов дня (навык анализ-ассистента) без неё невозможен.
+        log.warning("bridge/llm 502: провайдер %s модель %s: %s",
+                    req.provider, req.model, str(e)[:200])
         raise HTTPException(502, str(e)[:300])
 
 
@@ -317,6 +450,7 @@ def bridge_mcp_tools(server: str, timeout_s: int = 30, *, request: Request) -> d
         return {"server": server,
                 "tools": mcp.list_tools(server, timeout_s=min(timeout_s, 120))}
     except mcp.MCPError as e:
+        log.warning("bridge/mcp tools 502: сервер %s: %s", server, str(e)[:200])
         raise HTTPException(502, str(e))
 
 
@@ -325,10 +459,110 @@ def bridge_mcp_call(req: MCPReq, request: Request) -> dict:
     security.require_bridge_access(request, "mcp")
     if not config.BRIDGE_MCP_ENABLED:
         raise HTTPException(403, "mcp bridge disabled")
+    ctx = _policy_ctx(request, req)
     try:
-        return mcp.call(req.server, req.tool, req.arguments, req.timeout_s)
+        # assistant-007: destructive/публикации — грант владельца; confirm
+        # агента сам по себе согласием не является. Грантовая проверка ДО
+        # check_mcp: без гранта отказ owner_grant_required с авто-заявкой
+        # (вместо менее понятного «нужен confirm»). Возврат op == '' значит
+        # «грант не требуется / проверка не применялась».
+        grant_op = policy.check_mcp_grant(ctx, req.server, req.tool,
+                                          req.arguments)
+        # живой грант заменяет confirm агента: согласие уже дано владельцем
+        confirmed = req.confirm or (grant_op != "" and bool(ctx.grant))
+        cls = policy.check_mcp(ctx, req.server, req.tool, confirm=confirmed)
+    except policy.PolicyDenied as e:
+        security.audit("mcp", ok=False, status_code=403, error=e.reason)
+        raise HTTPException(403, e.message)
+    try:
+        res = mcp.call(req.server, req.tool, req.arguments, req.timeout_s)
     except mcp.MCPError as e:
-        raise HTTPException(502, str(e))
+        msg = str(e)
+        log.warning("bridge/mcp call 502: сервер %s инструмент %s: %s",
+                    req.server, req.tool, msg[:200])
+        # 23.11: все 502 дня — «unknown tool»: агент угадывает имя вместо
+        # GET /api/bridge/mcp/tools. Подсказываем реальные имена в самом 502,
+        # чтобы следующий вызов был сразу верным (список — до 40 имён).
+        if "unknown tool" in msg.lower():
+            try:
+                names = [t.get("name") or "?" for t in
+                         mcp.list_tools(req.server, timeout_s=15)][:40]
+                if names:
+                    msg += (" | доступные инструменты сервера %s: %s"
+                            % (req.server, ", ".join(names)))
+            except Exception:
+                pass  # подсказка не должна ломать сам 502
+        raise HTTPException(502, msg)
+    res["policy_class"] = cls
+    res["grant_op"] = grant_op
+    # one-shot публикация использована: повторная потребует нового согласия
+    if grant_op and ctx.grant.get("one_shot"):
+        policy.consume_grant(str(ctx.grant.get("id") or ""))
+    # ответ инструмента — недоверенные данные: помечаем injection-паттерны
+    return _untrusted_of(res, str(res.get("text") or ""),
+                         req.server + ":" + req.tool)
+
+
+_SAY_VOICES_TTL_S = 300  # say -v ? стоит ~50 мс, но кэш всё равно честнее
+_say_voices_cache: dict = dict(ts=0.0, voices=[])
+
+
+def installed_say_voices() -> list:
+    """Установленные системные голоса macOS (say -v ?), кэш 5 минут (T684).
+
+    На не-macOS или при ошибке say — пустой список. Используется
+    /api/system/say-voices и резолвом голоса в _spawn_say.
+    """
+    now = time.time()
+    if now - _say_voices_cache["ts"] < _SAY_VOICES_TTL_S:
+        return _say_voices_cache["voices"]
+    try:
+        p = subprocess.run(["say", "-v", "?"], capture_output=True, text=True,
+                           timeout=5)
+        if p.returncode != 0:
+            raise RuntimeError((p.stderr or "say failed")[:120])
+        lines = p.stdout.splitlines()
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        lines = []
+    voices = []
+    for line in lines:
+        # «Milena              ru_RU    # Люблю говорить по-русски.»
+        m = re.match(r"^(.+?)\s{2,}(\S+)\s*(?:#\s*(.*))?$", line.strip())
+        if m:
+            voices.append(dict(name=m.group(1).strip(), lang=m.group(2),
+                               sample=(m.group(3) or "").strip()))
+    _say_voices_cache.update(ts=now, voices=voices)
+    return voices
+
+
+# Мужские русские системные голоса macOS (T684: фолбэк сохраняет род
+# выбранного нейроголоса — для «Дмитрия» ищем мужской голос, а не Milena).
+_MALE_RU_SAY_RE = re.compile(
+    r"yuri|yuriy|maxim|dmitry|dmitriy|pavel|aleksandr|alexander|artemiy|ivan|filipp",
+    re.IGNORECASE)
+
+
+def _resolve_say_voice(voice: str) -> str:
+    """Резолв имени голоса say (T684, уточнение владельца): в диагностике
+    «голос say» — тот же список, что у нейроголоса (нейро-id вроде
+    «ru-RU-SvetlanaNeural»), поэтому неустановленное имя заменяем ближайшим
+    установленным русским системным голосом — с сохранением рода: мужские
+    нейро-id («ru-RU-DmitryNeural») резолвим в мужской русский голос, если
+    он установлен. Без say (не-macOS) имя уходит как есть; macOS иначе
+    молча подставила бы голос по умолчанию."""
+    voices = installed_say_voices()
+    if not voices or any(v["name"] == voice for v in voices):
+        return voice
+    ru = [v["name"] for v in voices if v["lang"].lower().startswith("ru")]
+    male = next((n for n in ru if _MALE_RU_SAY_RE.search(n)), None)
+    # «Светлана»/женское нейро-имя — женский голос (первый русский);
+    # мужское — мужской, при отсутствии мужского — первый русский.
+    want_male = not voice.lower().startswith("ru-ru-svetlana")
+    resolved = (male if want_male else None) or (ru[0] if ru else None)
+    if resolved and resolved != voice:
+        log.info("say voice %r не установлен — говорим %r", voice, resolved)
+        return resolved
+    return voice
 
 
 def _spawn_say(text: str, voice: str, rate: int) -> int:
@@ -337,8 +571,9 @@ def _spawn_say(text: str, voice: str, rate: int) -> int:
     Пишется временный файл в state/runtime; `say` читает его через динамик
     машины владельца. Процесс отсоединён (start_new_session) — эндпоинт
     отвечает сразу, не дожидаясь конца озвучки (длинные тексты не упираются
-    в таймаут).
+    в таймаут). Голос резолвится через _resolve_say_voice (T684).
     """
+    voice = _resolve_say_voice(voice)
     fname = f"tts-{uuid4().hex[:8]}.txt"
     path = pathlib.Path(config.RUNTIME) / fname
     path.write_text(text, encoding="utf-8")
@@ -352,8 +587,40 @@ def _spawn_say(text: str, voice: str, rate: int) -> int:
 @router.post("/tts")
 def bridge_tts(req: TTSReq, request: Request) -> dict:
     security.require_bridge_access(request, "tts")
+    _pcheck(_policy_ctx(request, req), policy.CLASS_EXTERNAL, "bridge/tts")
     text = (req.text or "").strip()
     if not text:
         raise HTTPException(400, "text required")
     pid = _spawn_say(text, req.voice or "Milena", req.rate or 155)
     return {"ok": True, "pid": pid}
+
+# --- Типизированный путь исполнения (этап 01/T513) ---------------------------
+
+class ToolCallReq(BaseModel):
+    tool: str = Field(max_length=128)
+    args: dict = {}
+    agent: str = Field(default="", max_length=64)
+    task: str = Field(default="", max_length=64)
+
+
+@router.post("/tools/call")
+def bridge_tools_call(req: ToolCallReq, request: Request) -> dict:
+    """Вызов инструмента из реестра (server/tools): проверка аргументов по
+    схеме + Policy Engine по классу побочных эффектов. Это основной
+    контролируемый путь исполнения; произвольный shell (/exec) — High Risk
+    с отдельной политикой."""
+    security.require_bridge_access(request, "tools.call")
+    from server.tools import registry
+    t = registry.TOOLS.get(req.tool)
+    if t is None:
+        raise HTTPException(404, "unknown tool: " + req.tool)
+    ok, err = registry.validate_args(t, req.args)
+    if not ok:
+        raise HTTPException(400, err)
+    _pcheck(_policy_ctx(request, req), registry.tool_class(req.tool, req.args),
+            "tools/" + req.tool)
+    res = registry.dispatch(req.tool, req.args,
+                            ctx=dict(task_id=req.task, on_line=None))
+    result_text = "" if res.get("result") is None else str(res.get("result"))
+    # ответ инструмента — недоверенные данные
+    return _untrusted_of(res, result_text[:4000], req.tool)

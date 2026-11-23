@@ -7,7 +7,7 @@ import subprocess
 from fastapi import APIRouter, HTTPException
 
 from server import (agents, audit, backup, cache, config, orchestrator, plugins,
-                    resources, scoring, sources, store)
+                    resources, sources, store)
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -24,6 +24,15 @@ async def system_status() -> dict:
         "backups": backup.list_backups()[:10],
         "audit": audit.rows(20),
     }
+
+
+@router.get("/system/say-voices")
+async def say_voices() -> dict:
+    """Список системных голосов macOS (say -v ?) — парсинг и кэш 5 минут
+    в bridge.installed_say_voices (T684). На не-macOS или при ошибке say —
+    пустой список."""
+    from server import bridge
+    return {"voices": bridge.installed_say_voices()}
 
 
 @router.get("/orchestrator/status")
@@ -210,5 +219,33 @@ async def task_feedback(task_id: str, payload: dict) -> dict:
             pass
     audit.record("task.feedback", actor=fields["feedback_actor"], resource=task_id,
                  result=str(score), comment=fields["feedback_comment"][:200])
-    prio, reason = scoring.compute_score(updated)
-    return {**updated, "priority": prio, "score_reason": reason}
+    return updated
+
+
+@router.get("/metrics/success")
+async def metrics_success() -> dict:
+    """Метрики успеха ассистента (11 показателей, T524): текущий расчёт
+    + зафиксированный baseline + количественные цели (если baseline есть)."""
+    from server import success_metrics
+    current = success_metrics.compute()
+    baseline_doc = success_metrics.read_baseline()
+    return {
+        "current": current,
+        "baseline": (baseline_doc or {}).get("baseline"),
+        "captured_at": (baseline_doc or {}).get("captured_at"),
+        "goals": (baseline_doc or {}).get("goals") or {},
+    }
+
+
+@router.post("/metrics/success/baseline")
+async def metrics_success_baseline(payload: dict) -> dict:
+    """Зафиксировать/обновить baseline метрик успеха. payload: {replace?: bool}."""
+    from server import success_metrics
+    data = success_metrics.compute()
+    doc = success_metrics.write_baseline(
+        goals=success_metrics.goals_document(data),
+        replace=bool(payload.get("replace")))
+    audit.record("metrics.baseline", actor=str(payload.get("actor") or "owner"),
+                 resource=str(success_metrics.baseline_path()),
+                 result="captured_at=%s" % doc.get("captured_at"))
+    return doc

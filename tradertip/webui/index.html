@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>tradertip — карта рынка</title>
+<title>TraderTip — торговля и исследования</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=29">
+<link rel="stylesheet" href="/assets/custom.css?v=48">
 </head>
 <body class="d-flex flex-column min-vh-100 bg-body-tertiary sidebar-on">
 
@@ -17,53 +17,41 @@
 <!--SIDEBAR-->
 
 <header class="dark-hero border-bottom mb-3">
-  <!-- Верхняя строка: мачт-заголовок в стиле Bootstrap Blog (крупный заголовок по центру,
-       по краям — элементы управления) -->
-  <div class="container-xl py-3 lh-1">
-    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
-      <div class="col-4 pt-1 d-flex align-items-center">
-        <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
-                data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
-                aria-controls="sidebarCanvas" aria-label="Разделы страницы">
-          <span class="navbar-toggler-icon"></span>
-        </button>
+  <div class="container-xl py-3">
+    <div class="desk-heading">
+      <div class="desk-brand">
+        <button class="navbar-toggler d-lg-none" type="button" data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas" aria-controls="sidebarCanvas" aria-label="Открыть меню"><span class="navbar-toggler-icon"></span></button>
+        <h1 class="h5 mb-0">Торговая панель</h1>
       </div>
-      <div class="col-4 text-center">
-        <a class="blog-header-logo link-light text-decoration-none" href="/">TraderTip</a>
-        <div class="small theme-muted mt-1">Карта рынка · Комплексный индикатор</div>
-      </div>
-      <div class="col-4 d-flex justify-content-end align-items-center gap-3">
-        <div class="d-flex align-items-center gap-2 theme-muted small text-nowrap">
-          <span class="dot" id="dot"></span><span id="updated">загрузка…</span>
-        </div>
+      <div class="desk-connection small"><span class="dot" id="dot"></span><span id="updated">Подключение…</span></div>
+      <div class="desk-controls">
         <div class="form-check form-switch mb-0 text-nowrap" id="manualToggle"
-             title="Вкл: рекомендации выводятся списком и исполняются после подтверждения. Выкл: выполняются автоматически.">
-          <input class="form-check-input" type="checkbox" role="switch" id="manualExec" checked>
-          <label class="form-check-label small" for="manualExec">вручную</label>
+             title="Вкл: входы и сигнальные выходы требуют подтверждения. Срочные стопы, закрытие дня и продолжение выхода выполняются автоматически.">
+          <input class="form-check-input" type="checkbox" role="switch" id="manualExec" checked disabled aria-describedby="manualExecState">
+          <label class="form-check-label small" for="manualExec">Ручное подтверждение</label>
+          <span class="d-block small theme-muted" id="manualExecState" role="status" aria-live="polite">проверка…</span>
         </div>
         <div class="form-check form-switch mb-0 text-nowrap" id="shortToggle"
              title="Вкл: по сильной рекомендации продажи без бумаги в портфеле открывается короткая позиция (шорт). Только внутридневно — закрывается к концу дня.">
-          <input class="form-check-input" type="checkbox" role="switch" id="shortExec">
-          <label class="form-check-label small" for="shortExec">шорты/маржа</label>
+          <input class="form-check-input" type="checkbox" role="switch" id="shortExec" disabled aria-describedby="shortExecState">
+          <label class="form-check-label small" for="shortExec">Шорты и маржа</label>
+          <span class="d-block small theme-muted" id="shortExecState" role="status" aria-live="polite">проверка…</span>
         </div>
       </div>
     </div>
   </div>
   <!-- Нижняя полоса: показатели капитала, брокер и депозит (в стиле навигации блога) -->
   <div class="border-top">
-    <div class="container-xl py-2 d-flex flex-wrap align-items-center gap-4 small">
-      <span class="text-nowrap fw-semibold text-light">Аккаунт: <span id="accountName" class="text-white">…</span></span>
+    <div class="container-xl py-2 account-strip small">
       <span class="text-nowrap">Свободный капитал <b class="ms-1 text-white" id="free">—</b></span>
       <span class="text-nowrap">Вложено <b class="ms-1 text-white" id="invested">—</b></span>
       <span class="text-nowrap">Зарезервировано <b class="ms-1 text-white" id="reserved">—</b></span>
-      <span class="text-nowrap theme-muted" id="brokerRow" style="display:none"><span id="brokerText"></span></span>
+      <details class="account-details">
+        <summary>Счёт и пополнение</summary>
+        <div class="account-popover">
+      <span class="fw-semibold text-light text-break">Аккаунт: <span id="accountName" class="text-white">…</span></span>
+      <span class="theme-muted text-break" id="brokerRow" style="display:none;max-width:100%"><span id="brokerText"></span></span>
       <span class="ms-auto py-1">
-        <span id="paperDeposit" class="input-group input-group-sm" title="Сумма депозита — хранится локально">
-          <span class="input-group-text">Депозит</span>
-          <input id="deposit" class="form-control" type="number" min="0" step="1000" inputmode="numeric"
-                 style="width:110px;font-variant-numeric:tabular-nums">
-          <button id="saveDeposit" class="btn btn-outline-light" type="button">Сохранить</button>
-        </span>
         <span id="sandboxDeposit" class="input-group input-group-sm" style="display:none"
               title="Пополнение виртуального счёта песочницы Т-Инвестиций (SandboxPayIn)">
           <span class="input-group-text">Пополнить</span>
@@ -73,55 +61,114 @@
           <button id="topUpDeposit" class="btn btn-success" type="button">+ ₽</button>
         </span>
       </span>
+        </div>
+      </details>
     </div>
   </div>
 </header>
 
 <main class="container-xl py-3 flex-grow-1 w-100">
+  <section class="workspace-status" aria-label="Состояние платформы">
+    <div><span class="workspace-label">Среда исполнения</span><strong id="workspaceMode" data-mode="unknown">Проверяется</strong><span class="workspace-detail" id="workspaceModeNote">Ожидание ответа сервера</span></div>
+    <a href="#riskSec"><span class="workspace-label">Контроль риска</span><strong id="workspaceRisk">Проверяется</strong><span class="workspace-detail">Лимиты и причины остановки <i class="bi bi-arrow-up-right" aria-hidden="true"></i></span></a>
+    <a href="#modelCard"><span class="workspace-label">Обучение на опыте</span><strong id="workspaceLearning">Проверяется</strong><span class="workspace-detail">Выборка и статус проверки <i class="bi bi-arrow-up-right" aria-hidden="true"></i></span></a>
+    <a href="#ordersSec" class="session-status"><span class="workspace-label" id="tradeModeLabel">Автоторговля</span><span id="tradeStatus" class="small fw-semibold" role="status">Проверяем состояние заявок…</span></a>
+  </section>
 
+  <section class="card mb-3" aria-labelledby="priceHeading">
+    <div class="card-header d-flex align-items-center justify-content-between">
+      <h2 class="h6 mb-0" id="priceHeading">Цена акции</h2>
+      <select id="priceTicker" class="form-select form-select-sm w-auto" aria-label="Акция для графика"></select>
+    </div>
+    <div id="deskPrice" class="desk-price" role="region" aria-label="История цены">Загружаем рабочий список…</div>
+    <section id="cycleDecisionSummary" class="border-top px-3 py-2" aria-labelledby="cycleDecisionHeading">
+      <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-1">
+        <h3 class="h6 mb-0" id="cycleDecisionHeading">Решение движка</h3>
+        <time class="small text-body-secondary"></time>
+      </div>
+      <p class="small text-body-secondary mt-1 mb-0" data-cycle-note role="status">Нет данных завершённого торгового цикла.</p>
+      <dl class="cycle-decision-stages mt-2 mb-0" hidden></dl>
+      <p class="small mt-2 mb-0" data-cycle-admission role="status" hidden></p>
+    </section>
+  </section>
   <!-- Заявки и автоторговля -->
   <div class="card shadow-sm mb-4" id="ordersSec">
     <div class="card-header d-flex justify-content-between align-items-center py-2">
       <span class="fw-semibold"><i class="bi bi-clipboard-check me-1 text-secondary"></i>Заявки и автоторговля
-        <span class="text-secondary fw-normal small">Рекомендации стратегии. В ручном режиме — исполнить/отменить вручную</span>
+
       </span>
       <button id="clearWorking" class="btn btn-outline-secondary btn-sm"
-        title="Снять через брокера и удалить из списка все заявки, которые ещё не исполнены (в работе, предложенные, с ошибкой)">Очистить в работе</button>
+        title="Снять неисполненные заявки и приостановить автоматическое завершение выходов. Открытые позиции останутся на счёте.">Очистить в работе</button>
     </div>
-    <div id="tradeStatus" class="px-3 py-2 small fw-semibold border-bottom"></div>
-    <div id="ordersList" class="ldr px-3 py-2"><i></i>Загрузка заявок…</div>
-    <div id="ordersEvents" class="events"></div>
+    <div class="px-3 py-2 small border-bottom" id="orderCycle" role="status">Ожидаем сведения о торговом цикле</div>
+    <div class="px-3 py-2 small border-bottom" id="orderLastCycle" aria-live="polite" hidden></div>
+    <details class="px-3 py-2 small border-bottom" id="orderBuyRefusals" hidden>
+      <summary class="fw-semibold"></summary>
+      <ul class="list-unstyled d-grid gap-2 mt-2 mb-0"></ul>
+    </details>
+    <div class="px-3 py-2 small border-bottom text-body-secondary" id="orderEntryProfile" hidden></div>
+    <div class="px-3 py-2 small border-bottom text-warning-emphasis" id="orderDecisionAudit" role="status" hidden></div>
+    <details class="px-3 py-2 small border-bottom" id="orderDiagnostics">
+      <summary class="fw-semibold">Последние отказы и ошибки решений</summary>
+      <div id="orderRejects" class="mt-2 text-break">Ожидаем данные движка</div>
+    </details>
+    <div id="exitContinuations" class="px-3 py-2 small border-bottom text-break" role="status" hidden></div>
+    <div id="ordersList" class="table-responsive ldr px-3 py-2"><i></i>Загрузка заявок…</div>
+    <a class="px-3 py-2 small border-top" id="dayOrdersLink" href="/research#dayOrders" hidden>Заявки за день в песочнице ↗</a>
+    <details class="px-3 py-2 border-top" open>
+      <summary class="fw-semibold small">История исполнений</summary>
+      <div id="recordedOrderHistory" class="mt-2 small" aria-live="polite">Ожидаем подтверждённый журнал</div>
+    </details>
+    <details class="px-3 py-2" open>
+      <summary class="small text-secondary">Последние 100 событий: заявки, исполнения и ошибки</summary>
+      <div id="ordersEvents" class="events"></div>
+    </details>
   </div>
 
   <!-- Карта рынка -->
   <div class="card shadow-sm mb-3" id="mapSec">
-    <div class="card-header py-2">
-      <span class="fw-semibold"><i class="bi bi-grid-1x2 me-1 text-secondary"></i>Карта рынка</span>
-      <span class="text-secondary fw-normal small">Чем больше прямоугольник — тем больше рекомендуется купить</span>
+    <header class="market-map-header">
+      <div>
+        <h2>Карта рынка</h2>
+        <p>Изменение цены к предыдущему закрытию</p>
+      </div>
+      <select id="mapFilter" class="form-select form-select-sm" aria-label="Фильтр карты рынка">
+        <option value="all">Все акции</option>
+        <option value="up">Растут</option>
+        <option value="down">Падают</option>
+        <option value="missing">Без цены</option>
+      </select>
+    </header>
+    <div class="market-map-summary" aria-live="polite">
+      <strong id="mapDirection">Загружаем срез MOEX…</strong>
+      <span id="mapCoverage"></span>
+      <span id="mapSources" hidden></span>
+      <div id="mapBreadth" class="market-map-breadth" aria-hidden="true" hidden>
+        <span data-direction="up" hidden></span><span data-direction="down" hidden></span>
+        <span data-direction="flat" hidden></span><span data-direction="unknown" hidden></span>
+      </div>
+      <div id="mapCounts" class="market-map-counts" hidden>
+        <span data-direction="up"></span><span data-direction="down"></span>
+        <span data-direction="flat"></span><span data-direction="unknown"></span>
+      </div>
     </div>
-    <div id="map"><div class="ldr h-100 justify-content-center align-items-center"><i></i>Загрузка карты рынка…</div></div>
-  </div>
-  <div class="d-flex flex-wrap gap-3 small text-secondary mb-3">
-    <span>Размер плитки = рекомендуемая сумма к покупке</span>
-    <span class="d-flex align-items-center gap-2">
-      <span>−2%</span><span class="chgleg"></span><span>+2%</span>
-    </span>
-    <span>цвет = динамика цены за период</span>
+    <div id="map" data-state="empty"><div class="ldr justify-content-center align-items-center"><i></i>Загрузка карты рынка…</div></div>
   </div>
 
   <!-- Рынок · подготовка заявок -->
   <div class="card shadow-sm mb-4" id="marketSec">
     <div class="card-header py-2">
       <span class="fw-semibold"><i class="bi bi-graph-up-arrow me-1 text-secondary"></i>Рынок · подготовка заявок</span>
-      <span class="text-secondary fw-normal small">Настроение рынка, волатильность и что движок готовит по каждой бумаге</span>
+      <span class="text-secondary fw-normal small">Сигналы движка и условия по каждой бумаге</span>
     </div>
     <div class="card-body py-3 d-flex gap-4 flex-wrap align-items-center">
-      <span id="mood">…</span>
+      <span id="mood" class="mood">Сигналы стратегий</span>
       <div class="small text-secondary">
         <div id="moodMet" class="ldr py-0"><i></i>Загрузка…</div>
         <div class="d-flex gap-2 mt-1" id="moodDots"></div>
       </div>
     </div>
+    <div id="marketAIStatus" class="px-3 pb-3" aria-live="polite" hidden></div>
     <!-- Рекомендации «слоя наблюдения»: движок ведёт их, но ЗАЯВКИ ЕЩЁ НЕ СОЗДАНЫ —
          ждут подтверждения (N циклов подряд + минимальное время). Показываем плашками.
          Скрыт по умолчанию (display:none), появляется, когда есть хоть одна. -->
@@ -140,9 +187,9 @@
       <table class="table tt-table mb-0">
         <thead><tr>
           <th>Тикер</th><th>Сигнал</th><th class="text-end">Скор</th><th>Режим</th><th class="text-end">Волат</th>
-          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th><th class="text-end"><i class="bi bi-chevron-expand text-secondary" title="Стратегии и рекомендации нейросети"></i></th>
+          <th class="text-end">Стоп/Цель</th><th class="text-end">Бюджет</th><th>Стадия</th><th class="text-end">Действие</th>
         </tr></thead>
-        <tbody id="prepBody"><tr id="prepLoading"><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
+        <tbody id="prepBody"><tr id="prepLoading" data-prep-state><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка рынка…</div></td></tr></tbody>
       </table>
     </div>
   </div>
@@ -173,22 +220,23 @@
     </div>
     <div class="card-body py-3">
       <div class="row g-3">
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Контур</div><div class="mval" id="aEnabled">выключен</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Контур</div><div class="mval" id="aEnabled">Загрузка…</div></div></div>
         <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Серия убытков</div><div class="mval" id="aStreak">—</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Размер входа</div><div class="mval" id="aScale">×1</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Размер входа</div><div class="mval" id="aScale">—</div></div></div>
         <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Исходы сделок</div><div class="mval" id="aWL">—</div></div></div>
         <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Заблокировано</div><div class="mval" id="aBlocked">—</div></div></div>
       </div>
       <div class="small text-secondary mt-3" id="aNote"></div>
+      <p class="small mt-2 mb-0" id="aReducedEntry" role="status" hidden></p>
     </div>
-    <h3 class="msub mb-0">Статистика по тикерам (убыточные/заблокированные сверху)</h3>
+    <h3 class="h6 fw-semibold px-3 py-2 mb-0 bg-body-tertiary">Результаты по инструментам</h3>
     <div class="table-responsive">
       <table class="table tt-table mb-0">
-        <thead><tr><th>Тикер</th><th>Статус</th><th class="text-end">Сделок</th><th class="text-end">Win rate</th><th class="text-end">P/L, ₽</th><th>Причина блокировки</th><th></th></tr></thead>
+        <thead><tr><th>Тикер</th><th>Статус</th><th class="text-end">Сделок</th><th class="text-end">Без убытка</th><th class="text-end">Чистый результат, ₽</th><th>Причина блокировки</th><th></th></tr></thead>
         <tbody id="adaptRows"><tr><td colspan="7"><div class="ordempty">Загрузка…</div></td></tr></tbody>
       </table>
     </div>
-    <h3 class="msub mb-0 mt-3">Последние отклонения входов (причины гейтов)</h3>
+    <h3 class="h6 fw-semibold px-3 py-2 mb-0 mt-3 bg-body-tertiary">Почему система пропускает входы</h3>
     <div class="table-responsive">
       <table class="table tt-table mb-0">
         <thead><tr><th style="width:150px">Время</th><th style="width:90px">Тикер</th><th style="width:70px">Напр.</th><th>Причина</th></tr></thead>
@@ -197,22 +245,24 @@
     </div>
   </div>
 
-  <!-- Покупка (бумажный портфель) -->
-  <div class="card shadow-sm mb-4" id="buySec">
+  <!-- Брокерская заявка: доступна только при подключённом счёте -->
+  <div class="card shadow-sm mb-4" id="buySec" hidden>
     <div class="card-header py-2">
       <span class="fw-semibold"><i class="bi bi-cart-plus me-1 text-secondary"></i>Покупка</span>
       <span class="text-secondary fw-normal small">Рекомендованная цена лимитной заявки подставляется автоматически</span>
     </div>
     <div class="card-body py-3 d-flex flex-wrap gap-2 align-items-center">
       <select id="buyTicker" class="form-select form-select-sm w-auto"></select>
-      <input id="buyQty" class="form-control form-control-sm" type="number" min="1" step="1" value="10"
+      <input id="buyQty" class="form-control form-control-sm" type="number" min="1" step="1" placeholder="Акции"
              style="width:110px" title="Количество акций">
       <input id="buyPrice" class="form-control form-control-sm" type="number" min="0" step="any"
              style="width:130px" title="Цена за акцию">
-      <button id="doBuy" class="btn btn-success btn-sm" type="button">Купить</button>
+      <button id="doBuy" class="btn btn-success btn-sm" type="button" disabled>Купить</button>
+      <button id="buyRefresh" class="btn btn-outline-secondary btn-sm" type="button">Обновить параметры</button>
       <span id="buyLiveHint" class="text-secondary small" hidden>
         <i class="bi bi-exclamation-triangle me-1"></i>живой счёт: заявка уйдёт в Т-Инвестиции
       </span>
+      <div id="buySizing" class="small text-secondary w-100" role="status" aria-live="polite">Выберите бумагу для расчёта количества.</div>
     </div>
   </div>
 
@@ -227,9 +277,9 @@
         <thead><tr>
           <th>Тикер</th><th class="text-end">В наличии</th><th class="text-end">Средняя цена</th>
           <th class="text-end">Цена</th><th class="text-end">Стоимость</th><th class="text-end">Прибыль</th>
-          <th>Сигнал</th><th class="text-end">Продажа</th><th class="text-end">Быстрая продажа</th>
+          <th>Сигнал</th><th class="text-end" title="Локальное условие выхода, которое отслеживает программа">Стоп робота</th><th class="text-end">Сократить</th><th class="text-end">Закрыть</th>
         </tr></thead>
-        <tbody id="posRows"><tr><td colspan="9"><div class="ldr px-2 py-2"><i></i>Загрузка портфеля…</div></td></tr></tbody>
+        <tbody id="posRows"><tr><td colspan="10"><div class="ldr px-2 py-2"><i></i>Загрузка портфеля…</div></td></tr></tbody>
       </table>
     </div>
     <div class="text-secondary small px-3 py-2" id="posEmpty" hidden>
@@ -240,24 +290,44 @@
   <!-- Машинное обучение -->
   <div class="card shadow-sm mb-4" id="modelCard" hidden>
     <div class="card-header py-2 d-flex justify-content-between align-items-center">
-      <span class="fw-semibold"><i class="bi bi-cpu me-1 text-secondary"></i>Машинное обучение и рекомендации</span>
-      <span class="text-secondary fw-normal small">нейросеть обучается на истории сделок и в моменте корректирует базовые рекомендации</span>
+      <span class="fw-semibold"><i class="bi bi-cpu me-1 text-secondary"></i>Обучение на опыте сделок</span>
+      <span class="evidence-badge" id="mSchema">Версия признаков —</span>
     </div>
     <div class="card-body py-3">
+      <div class="learning-workflow" aria-label="Статус исследования модели">
+        <div class="learning-step"><span class="step-number">01</span><div><strong>Данные своего счёта</strong><p>Сохранённые признаки входа и закрытые сделки</p></div></div>
+        <div class="learning-step"><span class="step-number">02</span><div><strong>Обучение модели</strong><p id="mTrainingState">Ожидание данных</p></div></div>
+        <div class="learning-step pending"><span class="step-number">03</span><div><strong>Независимая проверка</strong><p>Преимущество ещё не подтверждено</p></div></div>
+      </div>
+      <div class="dataset-summary mb-3" aria-live="polite">
+        <strong id="mExecutionState">Торговый допуск не подтверждён</strong>
+        <p id="mExecutionDetail" class="small text-secondary mt-1 mb-1">Обучение и выпуск торговой версии выполняются отдельно.</p>
+        <details><summary>Снимки модели</summary>
+          <p class="small text-secondary mt-2 mb-1">Исследование</p><code id="mResearchSnapshot" class="dataset-hash">Нет данных</code>
+          <p class="small text-secondary mt-2 mb-1">Закреплённый снимок</p><code id="mFrozenSnapshot" class="dataset-hash">Нет данных</code>
+        </details>
+      </div>
+      <div class="dataset-summary" aria-live="polite">
+        <div class="d-flex flex-wrap justify-content-between gap-2"><strong id="mEligibility">Проверяем обучающую выборку…</strong><span id="mRejected" class="text-secondary small"></span></div>
+        <meter id="mDataCoverage" min="0" max="100" value="0" aria-label="Доля записей, допущенных в обучение"></meter>
+        <details id="mExclusionDetails" hidden><summary>Почему записи не допущены</summary><ul id="mExclusions" class="exclusion-list"></ul></details>
+        <details class="mt-2"><summary>Версия данных</summary><p class="small text-secondary mt-2 mb-1">Контрольная сумма принятой выборки позволяет сопоставить повторные эксперименты.</p><code id="mDatasetHash" class="dataset-hash">Нет данных</code></details>
+        <p id="mPersistence" class="text-danger small mt-2 mb-0" hidden></p>
+      </div>
       <div class="row g-3">
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Анализатор</div><div class="mval" id="mEnabled">выключен</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Проанализировано сделок</div><div class="mval" id="mTrades">0</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Точность рекомендаций</div><div class="mval" id="mAcc">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Анализатор</div><div class="mval" id="mEnabled">Загрузка…</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Сделок в обучении</div><div class="mval" id="mTrades">0</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Совпадение с историей</div><div class="mval" id="mAcc">—</div></div></div>
         <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Win rate</div><div class="mval" id="mWR">—</div></div></div>
-        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Ожидаемая доходность</div><div class="mval" id="mEV">—</div></div></div>
+        <div class="col-6 col-md"><div class="border rounded p-2"><div class="small text-secondary text-uppercase" style="font-size:.72rem">Средний результат истории</div><div class="mval" id="mEV">—</div></div></div>
       </div>
       <div class="d-flex align-items-center gap-3 mt-3">
         <button id="learnBtn" class="btn btn-dark btn-sm" disabled
-          title="Переобучить нейросеть на всей накопленной истории сделок">Обучить сейчас</button>
+          title="Проверить историю текущего счёта и переобучить модель">Проверить данные и обучить</button>
         <span class="small text-secondary" id="learnNote"></span>
       </div>
     </div>
-    <h3 class="msub mb-0">Что нейросеть рекомендует сейчас (по накопленному опыту)</h3>
+    <h3 class="msub mb-0">Исследовательская оценка накопленного опыта</h3>
     <div class="table-responsive">
       <table class="table tt-table mb-0">
         <thead><tr><th>Тикер</th><th class="text-end">Балл</th><th class="text-end">Смещение</th><th>Эффект</th>
@@ -268,7 +338,40 @@
     <div class="ordrecent" id="modelNote"></div>
   </div>
 
+  <div class="card shadow-sm mb-4" id="configProfileCard" hidden>
+    <div class="card-header py-2"><span class="fw-semibold">Параметры исполнения</span></div>
+    <div class="card-body py-3">
+      <strong id="cfgProfileState">Проверяем снимок параметров…</strong>
+      <p class="small text-secondary mt-2 mb-2" id="cfgProfileNote">Снимок параметров и независимый торговый допуск проверяются отдельно.</p>
+      <details><summary>Что требуется для полного выпуска</summary><ul id="cfgProfileMissing" class="exclusion-list"></ul></details>
+      <details class="mt-2"><summary>Версия параметров</summary>
+        <code id="cfgProfileHash" class="dataset-hash mt-2">Нет данных</code>
+        <p class="small text-secondary mt-2 mb-0">Позиции, рыночные наблюдения и счётчики относятся к состоянию и фиксируются отдельно.</p>
+      </details>
+    </div>
+  </div>
 
+
+  <div class="card shadow-sm mb-4" id="candidateProfileCard" hidden>
+    <div class="card-header py-2"><span class="fw-semibold">Версии торговых компонентов</span></div>
+    <div class="card-body py-3">
+      <strong id="candidateProfileState">Проверяем состав профиля…</strong>
+      <p id="candidateProfileNote" class="small text-secondary mt-2 mb-2">Исследовательский снимок связывает настройки и зафиксированные модели.</p>
+      <p id="candidateProfilePerformance" class="small mb-2 text-break" hidden></p>
+      <div class="table-responsive"><table class="table tt-table mb-2"><thead><tr><th>Компонент</th><th>Снимок</th></tr></thead><tbody id="candidateProfileRows"></tbody></table></div>
+      <details><summary>Версия и условия выпуска</summary><code id="candidateProfileHash" class="dataset-hash mt-2">Нет данных</code><ul id="candidateProfileMissing" class="exclusion-list mt-2"></ul></details>
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-4" id="behaviorRuntimeCard" hidden>
+    <div class="card-header py-2"><span class="fw-semibold">Поведенческие ограничения</span></div>
+    <div class="card-body py-3">
+      <strong id="behaviorRuntimeState">Проверяем текущий контекст…</strong>
+      <div id="behaviorRuntimeSource" class="small text-secondary text-break mt-2"></div>
+      <p id="behaviorRuntimeNote" class="small text-secondary mt-2 mb-0">Контекст рассчитывается по доступным данным. Торговый допуск проверяется отдельно.</p>
+    </div>
+    <div class="table-responsive"><table class="table tt-table mb-0"><thead><tr><th>Акция</th><th>Контекст</th><th>Причина и срок</th></tr></thead><tbody id="behaviorRuntimeRows"></tbody></table></div>
+  </div>
 </main>
 
 <!-- Футер страницы в тёмно-сером стиле (в тон шапке и сайдбару). -->
@@ -276,9 +379,8 @@
   <div class="container-xl py-3 small">
     <div class="d-flex flex-wrap justify-content-between gap-2">
       <span>Рекомендуемые цены — для лимитной заявки (покупка чуть выше рынка, продажа чуть ниже).
-        Суммы к покупке распределяются от свободного капитала с ограничением ~5% депозита на одну
-        бумагу (диверсификация).</span>
-      <span class="text-nowrap theme-muted">Инструмент носит образовательный характер и не является инвестиционной рекомендацией.</span>
+        Размер заявки ограничивается доступными средствами и текущими лимитами риска.</span>
+      <span class="theme-muted">Инструмент носит образовательный характер и не является инвестиционной рекомендацией.</span>
     </div>
   </div>
 </footer>
@@ -294,15 +396,17 @@
       <div class="modal-body">
         <div class="small text-secondary mb-2" id="buymInfo"></div>
         <label class="form-label" for="buymQty">Количество, шт</label>
-        <input id="buymQty" class="form-control" type="number" min="1" step="1" value="10">
+        <input id="buymQty" class="form-control" type="number" min="1" step="1" placeholder="Акции">
         <label class="form-label mt-2" for="buymPrice">Цена лимитной заявки, ₽</label>
         <input id="buymPrice" class="form-control" type="number" min="0" step="any">
+        <div id="buymSizing" class="small text-secondary mt-2" role="status" aria-live="polite"></div>
+        <button id="buymRefresh" class="btn btn-outline-secondary btn-sm mt-2" type="button">Обновить параметры</button>
         <div class="alert alert-danger mt-3 mb-0 py-2 small" id="buymErr" hidden></div>
         <div class="spinner-border spinner-border-sm mt-3 text-primary" id="buymWait" hidden></div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" id="buymClose">Отмена</button>
-        <button class="btn btn-success" id="buymOk">Купить</button>
+        <button class="btn btn-success" id="buymOk" disabled>Купить</button>
       </div>
     </div>
   </div>
@@ -319,10 +423,28 @@
 </div>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=40"></script>
+<script src="/assets/ai_forecast.js?v=70"></script>
+<script src="/assets/ai_model_state.js"></script>
+<script src="/assets/provider_status.js"></script>
+<script src="/assets/position_protection.js"></script>
+<script src="/assets/buy_order.js"></script>
+<script src="/assets/candles.js"></script>
+<script src="/assets/price_history.js"></script>
+<script src="/assets/market_map.js?v=5"></script>
+<script src="/assets/cycle_decision.js?v=37"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
+function setViewText(element, value){
+  if(element.textContent!==value)element.textContent=value;
+}
+const viewMarkup = new WeakMap();
+function setViewMarkup(element, markup){
+  if(viewMarkup.get(element)===markup)return false;
+  element.innerHTML=markup;
+  viewMarkup.set(element,markup);
+  return true;
+}
 const signals = { };
 // Отображаем любые JS-ошибки прямо в дашборде: иначе блоки могут остаться в
 // состоянии «Загрузка…», а причина будет только в консоли браузера.
@@ -335,7 +457,11 @@ window.addEventListener("unhandledrejection", ev => {
   const reason = ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason||"unknown");
   uiError("ошибка интерфейса: "+reason);
 });
-let quotes = [], portfolio = { deposit:0, freeCapital:0, positions:[] };
+let quotes = [], portfolio = { positions:[] }, portfolioAvailable = false;
+let watchlistStocks = [];
+let boardMap = null;
+let boardMapState = "loading";
+let boardMapBusy = false;
 
 /* ---------- служебное ---------- */
 // fmtNum — форматирование числа; устойчиво к отсутствующим/нечисловым значениям
@@ -371,148 +497,75 @@ function tone(kind){
   else { o.frequency.setValueAtTime(784,t); o.frequency.exponentialRampToValueAtTime(330,t+0.28); }
   o.start(t); o.stop(t+0.35);
 }
-async function api(path, data){
-  const res = data ? await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+async function api(path, data, signal){
+  const res = data ? await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),...(signal?{signal}:{})})
                    : await fetch(path);
-  if(!res.ok){ const t=await res.text(); throw new Error(t||res.status); }
+  if(!res.ok){
+    const text=await res.text();
+    let message=text||String(res.status);
+    try{
+      const failure=JSON.parse(text);
+      if(typeof failure?.error==="string" && failure.error) message=failure.error;
+      if(Number.isInteger(failure?.cancelled) && failure.cancelled>=0) message="Удалено заявок: "+failure.cancelled+". "+message;
+    }catch{}
+    throw new Error(message);
+  }
   return data ? res.json() : res.json();
 }
 
-/* ---------- treemap (squarified) ---------- */
-function squarify(items,x,y,w,h){
-  // Почти квадратные плитки разного размера. Строка тянется вдоль ДЛИННОЙ стороны
-  // свободной области, а её толщина — вдоль короткой; в строки жадно набираются
-  // бумаги, пока добавление не ухудшает соотношение сторон (алгоритм Брюлса —
-  // Хёйзинга — ван Вейка). Это укладывает компактные прямоугольники без узких
-  // столбцов, в отличие от старого варианта, тянувшего строки вдоль короткой стороны.
-  const it=items.slice().sort((a,b)=>b.w-a.w);
-  const out=[], total=it.reduce((s,i)=>s+i.w,0);
-  if(!total) return out;
-  let rx=x,ry=y,rw=w,rh=h,rem=total,i=0;
-  // Худшее соотношение сторон строки row, если её положить в свободную область (rw,rh).
-  const worst=(row)=>{
-    let s=0,mx=0,mn=Infinity;
-    for(const r of row){ s+=r.w; if(r.w>mx)mx=r.w; if(r.w<mn)mn=r.w; }
-    if(s<=0||mn<=0) return Infinity;
-    return rw>=rh
-      ? Math.max(mx*rw*rem/(s*s*rh), s*s*rh/(mn*rw*rem))
-      : Math.max(mx*rh*rem/(s*s*rw), s*s*rw/(mn*rh*rem));
-  };
-  while(i<it.length){
-    let row=[it[i]]; i++;
-    while(i<it.length){
-      if(worst(row.concat([it[i]])) > worst(row)) break;
-      row.push(it[i]); i++;
-    }
-    const s=row.reduce((a,b)=>a+b.w,0);
-    if(rw>=rh){ // горизонтальная полоса: во всю ширину, толщина по высоте
-      const bandH=(s/rem)*rh; let cx=rx;
-      for(const r of row){ const aw=(r.w/s)*rw; out.push({d:r.d,x:cx,y:ry,w:aw,h:bandH}); cx+=aw; }
-      ry+=bandH; rh-=bandH;
-    } else { // вертикальная полоса: во всю высоту, толщина по ширине
-      const bandW=(s/rem)*rw; let cy=ry;
-      for(const r of row){ const ah=(r.w/s)*rh; out.push({d:r.d,x:rx,y:cy,w:bandW,h:ah}); cy+=ah; }
-      rx+=bandW; rw-=bandW;
-    }
-    rem-=s;
-  }
-  return out;
+function renderMap(){
+  TraderTipMarketMap.render(watchlistStocks, quotes, boardMap, boardMapState, quotePriceFresh);
 }
 
-/* ---------- карта рынка ---------- */
-function renderMap(){
-  const map=$("#map"), W=map.clientWidth, H=map.clientHeight;
-  if(!quotes.length){
-    map.innerHTML='<div class="ordempty">Данных по бумагам пока нет — проверьте /api/quotes и лог программы.</div>';
-    return;
-  }
-  map.innerHTML="";
-  if(!W||!H) return;
-  const valid=quotes.filter(q=>!q.error && q.price>0);
-  if(!valid.length){
-    const hasError=quotes.some(q=>q.error);
-    const msg=hasError
-      ? 'Данные по текущему списку недоступны (все запросы вернулись с ошибками).'
-      : 'Данные обновляются — первая выборка по бумагам еще не завершена.';
-    map.innerHTML='<div class="ordempty">'+msg+'</div>';
-    return;
-  }
-  const maxBud=Math.max(0,...valid.map(q=>q.buyBudget||0));
-  // Размер плитки — по рекомендуемой сумме покупки (buyBudget), но с ограниченным
-  // разбросом весов (максимальное отношение ~9:1), чтобы алгоритм укладывал почти
-  // квадратные плитки разного размера, а не вытянутые полосы: при сильном разбросе
-  // весов мелкие плитки «расплющивались» бы в узкие ленты.
-  const RATIO=5; // верхний вес покупки = 1+RATIO ≈ 6, минимальный вес = 1
-  const weight=q=>{
-    if(q.signal!=="ПОКУПАТЬ") return 1;
-    const r=maxBud>0 ? (q.buyBudget||0)/maxBud : 0;
-    return 1 + RATIO*Math.max(0,Math.min(1,r)); // от 1 до 9 относительно других плиток
-  };
+$("#mapFilter").addEventListener("change", renderMap);
 
-  // Цвет плитки — по динамике цены за период (как в тепловой карте рынка): сильный
-  // рост — зелёный, падение — красный, около нуля — серый. Масштаб подстраивается
-  // под максимальное изменение в данных (не менее ±2%), чтобы карта была контрастной.
-  let maxchg=2;
-  for(const q of valid){ const a=Math.abs(q.chgPct||0); if(a>maxchg) maxchg=a; }
-  const chgColor=c=>{
-    const t=Math.max(-1,Math.min(1,(c||0)/maxchg)), a=Math.abs(t);
-    const hue=t>=0?118-24*a:0;     // 118..94 — зелёный, 0 — красный
-    const sat=32+58*a;             // насыщенность растёт от центра к краям
-    const lig=50-9*a;              // к краям чуть темнее
-    return `hsl(${hue},${sat}%,${lig}%)`;
-  };
-  // «+1.8%» / «−0.6%» с явным знаком.
-  const fmtChg=c=> (c>0?"+":"−")+Math.abs(Number(c)||0).toFixed(1)+"%";
-
-  // Одна плоская карта: без группировки по отраслям.
-  const rects=squarify(valid.map(q=>({d:q,w:weight(q)})),0,0,W,H);
-  const sigCls=q=> q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold";
-  for(const r of rects){
-    const q=r.d, el=document.createElement("div");
-    el.className="tile "+sigCls(q);
-    el.dataset.ticker=q.ticker;
-    el.dataset.url=q.url||"";
-    el.style.left=r.x+"px"; el.style.top=r.y+"px"; el.style.width=r.w+"px"; el.style.height=r.h+"px";
-    el.style.background=chgColor(q.chgPct);
-
-    const big = r.w>64 && r.h>40;
-    const chg = fmtChg(q.chgPct);
-    // На плитке — только название акции, цена и рост за период (без лишней
-    // информации); на крупных плитках дополнительно — полное название компании.
-    let html = `<div class="head"><span class="tk">${q.ticker}</span>`+
-               `<span class="chg">${chg}</span></div>`;
-    if(big) html += `<div class="nm">${q.name||""}</div>`;
-    html += `<div class="pr">${fmtNum(q.price)} ₽</div>`;
-    el.title=(q.name||q.ticker)+
-      `\nцена: ${fmtNum(q.price)} ₽ · изменение: ${chg}`+
-      (q.signal?`\nсигнал: ${q.signal}`:"")+(q.reason?" — "+q.reason:"")+
-      (q.regime?`\nрежим рынка: ${q.regime}`:"")+
-      (q.volatility?`\nволатильность: ${q.volatility.toFixed(1)}%`:"")+
-      (q.held>0&&q.pnl!==undefined?`\nпортфель: ${q.held} шт · ${(q.pnl>=0?"+":"")+fmtMoney(q.pnl)} (${(q.pnlPct>=0?"+":"")+Number(q.pnlPct).toFixed(1)}%)`:"")+
-      (q.stopLoss?`\nстоп: ${fmtNum(q.stopLoss)}`:"")+(q.takeProfit?`\nцель: ${fmtNum(q.takeProfit)}`:"")+
-      (q.signal==="ПОКУПАТЬ"&&q.buyBudget>0?`\nсумма к покупке: ${fmtMoney(q.buyBudget)} ₽`:"")+
-      (isShortRec(q)?`\nстоп шорта: ${fmtNum(q.shortStop)} · цель: ${fmtNum(q.shortCover)}`:"")+
-      (isShortRec(q)&&q.shortBudget>0?`\nсумма для шорта: ${fmtMoney(q.shortBudget)} ₽`:"")+
-      "\n(клик — купить в Т-Инвестициях)";
-    el.innerHTML = html;
-    map.appendChild(el);
+async function loadBoardMap(){
+  if(boardMapBusy) return;
+  boardMapBusy=true;
+  try{
+    const response=await fetch("/api/market-map",{cache:"no-store",signal:AbortSignal.timeout(6000)});
+    if(!response.ok) throw Error("MOEX");
+    const data=await response.json();
+    if(!data.quotes || !Number.isFinite(Date.parse(data.asOf))) throw Error("MOEX");
+    if(!boardMap || Date.parse(data.asOf)>=Date.parse(boardMap.asOf)) boardMap=data;
+    boardMapState=data.refreshFailed?"unavailable":"ready";
+  }catch{
+    boardMapState="unavailable";
+  }finally{
+    boardMapBusy=false;
+    renderMap();
+    renderDataStatus();
   }
 }
 
 /* ---------- портфель ---------- */
+function positionReferenceCurrent(ticker, reference, now=Date.now()){
+  const view=portfolio.positionReferences?.[ticker],until=Date.parse(view?.validUntil);
+  return portfolioAvailable&&portfolioFresh(portfolio,now)&&typeof reference==="string"&&reference.length>0&&
+    reference===view?.reference&&!view.issue&&Number.isFinite(until)&&now<until&&until<=Date.parse(portfolio.validUntil);
+}
 function renderPositions(){
   const tb=$("#posRows"); tb.innerHTML="";
-  $("#posEmpty").hidden = portfolio.positions.length>0;
-  const by=new Map(); for(const q of quotes) if(!q.error) by.set(q.ticker,q);
-  let invested=0;
+  $("#posEmpty").textContent=portfolioAvailable ? "Открытых позиций нет" : "Состояние счёта не подтверждено. Позиции и средства недоступны.";
+  $("#posEmpty").hidden = portfolioAvailable && portfolio.positions.length>0;
+  if(!portfolioAvailable){ $("#invested").textContent="—"; return; }
+  const by=new Map(); for(const q of quotes) if(quotePriceFresh(q)) by.set(q.ticker,q);
+  let invested=0, valuationComplete=true;
   for(const p of portfolio.positions){
+    const side=p.qty<0?"short":"long", closeQty=Math.abs(p.qty);
+    const reduceLabel=side==="short"?"Покрыть":"Продать";
+    const observed=portfolio.positionReferences?.[p.ticker],reference=observed?.reference||"";
+    const canReduce=positionReferenceCurrent(p.ticker,reference);
+    const reduceIssue=canReduce?"":(observed?.issue||"Обновите портфель: позиция для поручения не подтверждена");
     const q=by.get(p.ticker)||{price:0,signal:"",name:""};
+    const priceKnown=Number.isFinite(q.price) && q.price>0;
+    const pnlKnown=priceKnown && Number.isFinite(p.avgPrice) && p.avgPrice>0;
     const value=p.qty*q.price;
-    invested+=value;
+    if(priceKnown) invested+=value; else valuationComplete=false;
     const pnl=value-p.qty*p.avgPrice, pnlPct=q.price? (q.price/p.avgPrice-1)*100 : 0;
     // Подсветка прибыли инлайн-цветом (надёжно, не зависит от кеша CSS):
     // плюс — зелёный с заливкой, минус — красный с заливкой, ноль — нейтрально.
-    const pnlStyle = pnl>0 ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : (pnl<0 ? 'color:#a71d2a;font-weight:600;background:#f8d7da' : '');
+    const pnlStyle = !pnlKnown ? '' : pnl>0 ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : (pnl<0 ? 'color:#a71d2a;font-weight:600;background:#f8d7da' : '');
     const pnlSign = pnl>0 ? "+" : (pnl<0 ? "-" : "");
     const tr=document.createElement("tr");
     tr.innerHTML =
@@ -521,14 +574,17 @@ function renderPositions(){
       `<td class="text-end">${fmtNum(p.avgPrice)}</td>`+
       `<td class="text-end">${q.price?fmtNum(q.price):"—"}</td>`+
       `<td class="text-end">${q.price?fmtMoney(value):"—"}</td>`+
-      `<td class="text-end" style="${pnlStyle}">${q.price?pnlSign+fmtMoney(Math.abs(pnl))+" ("+pnlSign+Math.abs(pnlPct).toFixed(1)+"%)":"—"}</td>`+
+      `<td class="text-end" style="${pnlStyle}">${pnlKnown?pnlSign+fmtMoney(Math.abs(pnl))+" ("+pnlSign+Math.abs(pnlPct).toFixed(1)+"%)":"—"}</td>`+
       `<td>${q.signal?`<span class="badge ${q.signal==="ПОКУПАТЬ"?"buy":q.signal==="ПРОДАВАТЬ"?"sell":"hold"}">${q.signal}</span>`:""}</td>`+
-      `<td class="text-end"><form class="input-group input-group-sm" data-sell="${p.ticker}">
-          <input class="form-control qty" type="number" min="1" max="${p.qty}" value="${p.qty}" style="width:72px">
-          <button class="btn btn-danger" type="submit">Продать</button>
-        </form></td>`+
-      `<td class="text-end"><button class="btn btn-danger btn-sm qsell" data-ticker="${p.ticker}" data-qty="${p.qty}"
-          title="Снять текущие заявки по ${p.ticker} и продать по лучшей цене (мгновенный выход)">Продать быстро</button></td>`;
+      `<td class="text-end">${TraderTipPositionProtection.html(observed,canReduce,fmtNum,esc)}</td>`+
+      `<td class="text-end"><form class="input-group input-group-sm" data-reduce="${esc(p.ticker)}" data-side="${side}" data-position-ref="${esc(reference)}">
+          <select class="form-select reduce-type" aria-label="Тип заявки ${esc(p.ticker)}" style="min-width:110px" ${canReduce?"":"disabled"}><option value="market">Рыночная</option><option value="limit">Лимитная</option></select>
+          <input class="form-control qty" type="number" min="1" max="${closeQty}" value="${closeQty}" style="width:72px" ${canReduce?"":"disabled"}>
+          <input class="form-control limit-price" type="number" min="0.000000001" step="any" value="${priceKnown?q.price:""}" placeholder="${side==="long"?"Не ниже, ₽":"Не выше, ₽"}" aria-label="${side==="long"?"Минимум продажи":"Максимум покрытия"} ${esc(p.ticker)}, ₽" style="min-width:110px" hidden ${canReduce?"":"disabled"}>
+          <button class="btn btn-danger" type="submit" ${canReduce?"":"disabled"}>${reduceLabel}</button>
+        </form>${reduceIssue?`<small class="text-secondary">${esc(reduceIssue)}</small>`:""}</td>`+
+      `<td class="text-end"><button class="btn btn-danger btn-sm qreduce" data-ticker="${esc(p.ticker)}" data-qty="${closeQty}" data-side="${side}" data-position-ref="${esc(reference)}" ${canReduce?"":"disabled"}
+          title="${esc(reduceIssue||"Сократить позицию рыночной заявкой после проверки исполнений и отмены конфликтующих заявок")}">${reduceLabel} всё</button></td>`;
     tb.appendChild(tr);
     // Кто и по какой стратегии купил (маленьким текстом под строкой); несколько входов — несколько источников.
     const buyers=(portfolio.buyers||{})[p.ticker];
@@ -543,11 +599,11 @@ function renderPositions(){
       });
       const sub=document.createElement("tr");
       sub.className="pos-buyers";
-      sub.innerHTML=`<td colspan="9"><i class="bi bi-person-check me-1"></i>Купили: ${parts.join("; ")}</td>`;
+      sub.innerHTML=`<td colspan="10"><i class="bi bi-person-check me-1"></i>Купили: ${parts.join("; ")}</td>`;
       tb.appendChild(sub);
     }
   }
-  $("#invested").textContent = invested? fmtMoney(invested)+" ₽" : "—";
+  $("#invested").textContent = !valuationComplete ? "Нет полной оценки" : fmtMoney(invested)+" ₽";
 }
 
 // fmtWhen — «ДД.ММ ЧЧ:ММ» из RFC3339 (время входа в позицию).
@@ -560,48 +616,134 @@ function fmtWhen(iso){
 }
 
 /* ---------- формы ---------- */
+const buyForms={
+  main:{qty:$("#buyQty"),price:$("#buyPrice"),button:$("#doBuy"),info:$("#buySizing"),sequence:0},
+  modal:{qty:$("#buymQty"),price:$("#buymPrice"),button:$("#buymOk"),info:$("#buymSizing"),sequence:0}
+};
+let manualBuyPending=false;
+function manualBuyValues(form){
+  if(!portfolioAvailable||!portfolioFresh(portfolio)) throw new Error("Состояние счёта устарело — дождитесь обновления.");
+  if(!form.ticker||form.rules?.ticker!==form.ticker) throw new Error("Параметры выбранной бумаги не подтверждены.");
+  const position=portfolio.positions.find(p=>p.ticker===form.ticker);
+  const reductionQty=position?.qty<0?Math.abs(position.qty):0;
+  const positionRef=reductionQty?portfolio.positionReferences?.[form.ticker]?.reference:undefined;
+  if(reductionQty&&!positionReferenceCurrent(form.ticker,positionRef)) throw new Error("Позиция изменилась — обновите портфель.");
+  return {...TraderTipBuyOrder.validate(form.qty.value,form.price.value,form.rules,{reductionQty}),positionRef};
+}
+function renderBuySizing(form){
+  let error="",value;
+  try{value=manualBuyValues(form);}catch(e){error=e.message;}
+  const rules=form.rules,minimum=rules?.entryMinimumValueRUB;
+  const reference=rules?`Лот: ${rules.lot} шт. · минимум нового входа: ${Number.isFinite(minimum)?minimum.toLocaleString('ru-RU')+' ₽':'не подтверждён'}. `:"";
+  form.info.textContent=reference+(form.loading?"Получаем параметры брокера…":form.issue||error||`Стоимость: ${value.amount.toLocaleString('ru-RU',{maximumFractionDigits:8})} ₽ без комиссии. `)+
+    (form.note?" "+form.note:"")+" Перед отправкой движок повторно проверит средства, комиссию и ограничения риска.";
+  form.button.disabled=manualBuyPending||form.loading||Boolean(form.issue)||Boolean(error);
+}
+async function prepareBuySizing(form,ticker,q,reset=false){
+  if(!reset&&form.ticker===ticker&&form.loading) return;
+  if(!reset&&form.ticker===ticker&&form.rules){
+    try{TraderTipBuyOrder.constraints(form.rules,ticker);renderBuySizing(form);return;}catch{}
+  }
+  const sequence=++form.sequence;
+  const edits=form.edits||0;
+  form.ticker=ticker;form.rules=null;form.issue="";form.note="";form.loading=Boolean(ticker);
+  if(reset)form.qty.value="";
+  renderBuySizing(form);
+  if(!ticker){form.loading=false;return;}
+  try{
+    const data=await dashboardGET("/api/buy/constraints?ticker="+encodeURIComponent(ticker),new AbortController());
+    if(sequence!==form.sequence||ticker!==form.ticker)return;
+    const rules=TraderTipBuyOrder.constraints(data,ticker);
+    form.rules=rules;form.qty.min=rules.lot;form.qty.step=rules.lot;form.qty.max=rules.maxShares;
+    if(reset&&edits===(form.edits||0)){
+      const position=portfolio.positions.find(p=>p.ticker===ticker);
+      if(position?.qty<0){
+        form.qty.value=Math.floor(Math.abs(position.qty)/rules.lot)*rules.lot||"";
+        form.note="Покупка сокращает подтверждённую короткую позицию. Минимум нового входа к ней не применяется.";
+      }else{
+        try{
+          const suggestion=TraderTipBuyOrder.suggest(q?.buyBudget,form.price.value,rules);
+          form.qty.value=suggestion.qty||"";form.note=suggestion.reason;
+        }catch(e){form.note=e.message;}
+      }
+    }
+  }catch(e){if(sequence===form.sequence){form.rules=null;form.issue=e.message;}}
+  finally{if(sequence===form.sequence){form.loading=false;renderBuySizing(form);}}
+}
+for(const form of Object.values(buyForms)){
+  for(const field of [form.qty,form.price])field.addEventListener("input",()=>{form.edits=(form.edits||0)+1;form.note="";renderBuySizing(form);});
+}
+async function submitManualBuy(form){
+  if(manualBuyPending)return;
+  const value=manualBuyValues(form),ticker=form.ticker;
+  manualBuyPending=true;for(const f of Object.values(buyForms))renderBuySizing(f);
+  try{
+    await api("/api/buy",{ticker,qty:value.qty,price:value.price,positionRef:value.positionRef});
+    refreshBalance();loadData();
+    return ticker;
+  }catch(e){throw new Error("Результат запроса не подтверждён: "+e.message+". Проверьте заявки перед повтором.");}
+  finally{manualBuyPending=false;for(const f of Object.values(buyForms))renderBuySizing(f);}
+}
 function fillBuyForm(){
   const sel=$("#buyTicker"), cur=sel.value;
   sel.innerHTML="";
   for(const q of quotes){
-    if(q.error) continue;
+    if(!quotePriceFresh(q)) continue;
     const op=document.createElement("option");
     op.value=q.ticker; op.textContent=`${q.ticker} — ${q.name}`;
     if(q.signal==="ПОКУПАТЬ") op.textContent+="  ●";
     sel.appendChild(op);
   }
-  sel.value=cur || (sel.options[0]?.value||"");
+  sel.value=[...sel.options].some(op=>op.value===cur)?cur:(sel.options[0]?.value||"");
   setBuyPrice();
 }
-function setBuyPrice(){
+function setBuyPrice(force=false){
   const t=$("#buyTicker").value, q=quotes.find(x=>x.ticker===t);
-  if(q) $("#buyPrice").value = q.buyLimit||q.price||"";
+  const reset=force||buyForms.main.ticker!==t;
+  if(reset)$("#buyPrice").value = q && quotePriceFresh(q) ? q.buyLimit||q.price||"" : "";
+  prepareBuySizing(buyForms.main,t,q,reset);
 }
-$("#buyTicker").addEventListener("change", setBuyPrice);
+$("#buyTicker").addEventListener("change", ()=>setBuyPrice(true));
+$("#buyRefresh").addEventListener("click",()=>{buyForms.main.rules=null;setBuyPrice();});
 $("#doBuy").addEventListener("click", async ()=>{
   try{
-    await api("/api/buy",{ticker:$("#buyTicker").value, qty:parseInt($("#buyQty").value), price:parseFloat($("#buyPrice").value)});
-    loadData(); flash("Куплено");
+    const ticker=await submitManualBuy(buyForms.main);
+    if(ticker)flash("Запрос покупки "+ticker+" обработан. Исполнение — в заявках.");
   }catch(e){ flash("Ошибка: "+e.message, true); }
+});
+$("#posRows").addEventListener("change", (e)=>{
+  if(!e.target.matches(".reduce-type")) return;
+  const field=e.target.closest("form[data-reduce]")?.querySelector(".limit-price");
+  if(field){ field.hidden=e.target.value!=="limit"; if(!field.hidden) field.focus(); }
 });
 $("#posRows").addEventListener("submit", async (e)=>{
   e.preventDefault();
-  const form=e.target.closest("form"), ticker=form.dataset.sell, qty=parseInt(form.querySelector(".qty").value);
-  try{ await api("/api/sell",{ticker, qty}); loadData(); flash("Продано"); }
-  catch(err){ flash("Ошибка: "+err.message, true); }
-});
-// «Продать быстро»: снять текущие заявки по акции и продать по лучшей цене.
-$("#posRows").addEventListener("click", async (e)=>{
-  const btn=e.target.closest(".qsell");
-  if(!btn) return;
-  const ticker=btn.dataset.ticker, qty=parseInt(btn.dataset.qty);
-  if(!confirm(`Быстрая продажа ${ticker}: снять текущие заявки и продать ${qty} шт по лучшей цене?`)) return;
-  try{ await api("/api/sell/quick",{ticker, qty}); loadData(); flash("Быстрая продажа выполнена"); }
+  const form=e.target.closest("form[data-reduce]");
+  if(!form) return;
+  if(!portfolioFresh(portfolio)){clearPortfolio();flash("Состояние счёта устарело — обновите портфель",true);return;}
+  const ticker=form.dataset.reduce, side=form.dataset.side, qty=Number(form.querySelector(".qty").value),positionRef=form.dataset.positionRef;
+  if(!form.isConnected||!positionReferenceCurrent(ticker,positionRef)){flash("Позиция изменилась — обновите портфель",true);loadData();return;}
+  if(!Number.isSafeInteger(qty)||qty<=0){flash("Укажите положительное целое количество",true);return;}
+  const useLimit=form.querySelector(".reduce-type")?.value==="limit", limitPrice=useLimit?Number(form.querySelector(".limit-price").value):undefined;
+  if(useLimit&&(!Number.isFinite(limitPrice)||limitPrice<=0)){flash("Укажите положительную лимитную цену",true);return;}
+  const btn=form.querySelector('button'); if(btn.disabled) return; btn.disabled=true;
+  try{ await api("/api/positions/reduce",{ticker, qty, side,positionRef,limitPrice}); loadData(); flash("Запрос на сокращение обработан. Исполнение — в заявках."); }
   catch(err){ flash("Ошибка: "+err.message, true); loadData(); }
+  finally{btn.disabled=!form.isConnected||!positionReferenceCurrent(ticker,positionRef);}
 });
-$("#saveDeposit").addEventListener("click", async ()=>{
-  try{ await api("/api/deposit",{amount:parseFloat($("#deposit").value)}); loadData(); flash("Депозит сохранён"); }
-  catch(e){ flash("Ошибка: "+e.message, true); }
+// Full close uses the same bounded reduction contract, including inherited shorts.
+$("#posRows").addEventListener("click", async (e)=>{
+  const btn=e.target.closest(".qreduce");
+  if(!btn||btn.disabled) return;
+  if(!portfolioFresh(portfolio)){clearPortfolio();flash("Состояние счёта устарело — обновите портфель",true);return;}
+  const ticker=btn.dataset.ticker, qty=Number(btn.dataset.qty), side=btn.dataset.side,positionRef=btn.dataset.positionRef;
+  if(!btn.isConnected||!positionReferenceCurrent(ticker,positionRef)){flash("Позиция изменилась — обновите портфель",true);loadData();return;}
+  if(!confirm(`${side==="short"?"Покрыть короткую":"Закрыть длинную"} позицию ${ticker}: ${qty} шт рыночной заявкой после проверки и отмены конфликтующих заявок?`)) return;
+  if(!btn.isConnected||!positionReferenceCurrent(ticker,positionRef)){flash("Позиция изменилась — обновите портфель",true);loadData();return;}
+  btn.disabled=true;
+  try{ await api("/api/positions/reduce",{ticker, qty, side,positionRef}); loadData(); flash("Запрос на закрытие обработан. Исполнение — в заявках."); }
+  catch(err){ flash("Ошибка: "+err.message, true); loadData(); }
+  finally{btn.disabled=!btn.isConnected||!positionReferenceCurrent(ticker,positionRef);}
 });
 $("#topUpDeposit").addEventListener("click", async ()=>{
   const amt = parseFloat($("#depositAmount").value)||0;
@@ -624,46 +766,184 @@ function flash(msg,err){
 }
 
 /* ---------- данные и цикл ---------- */
-async function loadData(){
-  try{
-    // Котировки и портфель читаем независимо: если портфель недоступен,
-    // карта рынка все равно должна обновиться, а не оставаться в загрузке.
-    const q = await api("/api/quotes");
-    quotes=q;
-    try{
-      const p = await api("/api/portfolio");
-      if(p && typeof p==="object"){ portfolio=p; }
-    }catch(err){ console.warn("портфель недоступен:",err); }
-    // звук при смене сигнала
-    for(const it of q){ const old=signals[it.ticker];
-      if(old && old!==it.signal){
-        if(it.signal==="ПОКУПАТЬ") tone("buy"); else if(it.signal==="ПРОДАВАТЬ") tone("sell");
-      }
-      signals[it.ticker]=it.signal; }
-    $("#deposit").value = portfolio.deposit;
-    // Реальная торговля: баланс из API. В песочнице Т-Инвестиций счёт можно пополнять
-    // кнопкой «Пополнить» (SandboxPayIn), в боевом контуре менять баланс нельзя вовсе.
-    // Бумажный портфель — редактируемое поле «Депозит» + «Сохранить».
-    const live = !!portfolio.live;
-    const sandbox = !!portfolio.sandbox;
-    const paper = !live;
-    $("#paperDeposit").style.display = paper ? "" : "none";
-    $("#sandboxDeposit").style.display = sandbox ? "" : "none";
-    if(paper){ $("#deposit").readOnly=false; $("#saveDeposit").disabled=false; }
-    const buySec=$("#buySec"); if(buySec) buySec.style.display = ""; // форма «Покупка» видна всегда: рекомендованная цена лимитной заявки подставляется автоматически (setBuyPrice по q.buyLimit) и в живом режиме тоже
-    const buyLiveHint=$("#buyLiveHint"); if(buyLiveHint) buyLiveHint.hidden = !live;
-    $("#free").textContent = fmtMoney(portfolio.freeCapital)+" ₽";
-    $("#reserved").textContent = portfolio.reserved? fmtMoney(portfolio.reserved)+" ₽" : "—";
-    $("#dot").style.background="var(--bs-success)";
-    $("#updated").textContent="обновлено: "+new Date().toLocaleTimeString("ru-RU");
-    renderMap(); renderPositions(); fillBuyForm();
-    renderNav();
-  }catch(e){
-    $("#dot").style.background="var(--bs-danger)";
-    $("#updated").textContent="ошибка соединения — повтор…";
-    const map=$("#map");
-    if(map) map.innerHTML='<div class="ordempty">Данные недоступны — сервер вернул ошибку. Проверьте лог программы.</div>';
+// Matches the server's fixed account freshness bound. A response cannot extend
+// its source expiry; this watchdog also runs while an HTTP request is pending.
+const ACCOUNT_MAX_AGE_MS=15000;
+let brokerStatusValidUntil=0;
+let tradingStatusSnapshot=null, tradingStatusValidUntil=0;
+function renderTradingStatus(now=Date.now()){
+  const node=$("#tradeStatus"); if(!node) return;
+  const label=$("#tradeModeLabel");
+  const state=tradingStatusSnapshot;
+  const fresh=state && now<=tradingStatusValidUntil;
+  const pending=executionControls.hasPending();
+  label.textContent=!fresh || pending ? "Автоторговля" : !state.tradeOn ? "Движок выключен" :
+    state.manual ? "Движок включён · ручное подтверждение" : "Движок включён · автоматический режим";
+  if(pending){
+    node.style.color="var(--bs-warning-text-emphasis)";
+    node.textContent="Изменение режима ещё не подтверждено — ожидаем сверку";
+    return;
   }
+  if(!fresh){
+    node.textContent="Состояние заявок не подтверждено — ожидаем ответ сервера";
+    clearOrderDetails("Сведения о цикле и событиях недоступны — обновляем данные");
+    node.style.color="var(--bs-warning-text-emphasis)";return;
+  }
+  if(state.tradeOn&&(!brokerStatusValidUntil||now>brokerStatusValidUntil)){
+    node.textContent="Состояние счёта не подтверждено — новые входы недоступны. История заявок показана отдельно.";
+    node.style.color="var(--bs-warning-text-emphasis)";return;
+  }
+  // Older Sandbox processes describe the engine clock as a venue closure.
+  node.textContent=state.status.replace(/^рынок закрыт · движок ожидает торговую сессию(?=\.|$)/,
+    "Движок ожидает начала своего торгового окна");
+  node.style.color=!state.tradeOn||/пауза|закрыты|закрыл новые входы|запрещены|недоступ|требуется|отклонена|прерван/.test(state.status)
+    ?"var(--bs-danger)":!state.marketOpen||/вручную|ожидается|без новых заявок|выполняется|Следующая проверка закрытой свечи/.test(state.status)?"var(--bs-secondary-color)":"var(--bs-success)";
+}
+function portfolioFresh(p, now=Date.now()){
+  const at=Date.parse(p?.retrievedAt), until=Date.parse(p?.validUntil);
+  return Number.isFinite(at)&&Number.isFinite(until)&&at<=now+1000&&until>=at&&
+    until<=at+ACCOUNT_MAX_AGE_MS&&now<=until;
+}
+function quotePriceFresh(q, now=Date.now()){
+  const until=Date.parse(q?.priceValidUntil);
+  return !q?.error&&!q?.priceDataIssue&&Number.isFinite(q?.price)&&q.price>0&&
+    Number.isFinite(until)&&now<=until&&until<=now+120000+1000;
+}
+function expireDashboardViews(now=Date.now()){
+  let changed=false;
+  if(portfolioAvailable&&!portfolioFresh(portfolio,now)){clearPortfolio();changed=true;}
+  if(adaptiveEntryUntil&&now>adaptiveEntryUntil){
+    adaptiveEntryUntil=0;
+    renderAdaptiveEntryLimit(now);
+  }
+  for(const node of document.querySelectorAll('#posRows [data-position-ref]')){
+    if(!positionReferenceCurrent(node.dataset.reduce||node.dataset.ticker,node.dataset.positionRef,now)){
+      for(const control of node.matches('button')?[node]:node.querySelectorAll('button,input')) control.disabled=true;
+    }
+  }
+  if(brokerStatusValidUntil&&now>brokerStatusValidUntil){
+    brokerStatusValidUntil=0;
+    $("#brokerText").textContent="Состояние счёта не подтверждено · ожидаем данные брокера";
+    changed=true;
+  }
+  for(const q of quotes){
+    if(q.price>0&&!quotePriceFresh(q,now)){
+      q.price=0;q.priceDataIssue="client_price_expired";q.error="Цена устарела — ожидаем новые данные";changed=true;
+    }
+    const until=Date.parse(q.signalValidUntil);
+    if((q.priceDataIssue||!Number.isFinite(until)||now>until)&&!q.entryDataIssue){
+      q.entryDataIssue="client_signal_expired";changed=true;
+    }
+    if(q.entryDataIssue){
+      q.signal=q.raw="НЕ ТОРГОВАТЬ";q.score=0;q.buyBudget=q.shortBudget=q.buyLimit=q.sellLimit=0;
+      q.reason="Сигнал недоступен: "+q.entryDataIssue;
+    }
+  }
+  renderTradingStatus(now);
+  executionControls.render(now);
+  for(const form of Object.values(buyForms))renderBuySizing(form);
+  if(changed){renderMap();renderPositions();fillBuyForm();renderDataStatus();}
+}
+function renderDataStatus(){
+  const valid=quotes.filter(q=>quotePriceFresh(q));
+  const state=portfolioAvailable ? (valid.length?"var(--bs-success)":"var(--bs-warning)") : "var(--bs-danger)";
+  $("#dot").style.background=state;
+  const timeMSK=value=>new Date(value).toLocaleTimeString("ru-RU",{timeZone:"Europe/Moscow"});
+  const account=portfolioAvailable?"Счёт обновлён в "+timeMSK(portfolio.retrievedAt)+" МСК":"Счёт не подтверждён";
+  const orderPrices=valid.length?`Свежие цены для заявок ${valid.length} из ${quotes.length}`:"Для заявок пока нет свежих свечей";
+  setViewText($("#updated"),account+" · "+orderPrices);
+}
+async function dashboardGET(path, controller){
+  const timeout=setTimeout(()=>controller.abort(),ACCOUNT_MAX_AGE_MS);
+  try{
+    const response=await fetch(path,{signal:controller.signal,cache:"no-store"});
+    if(!response.ok) throw new Error("Данные недоступны: "+response.status);
+    return await response.json();
+  }finally{clearTimeout(timeout);}
+}
+function renderWorkspaceMode(p){
+  const mode=$("#workspaceMode"), note=$("#workspaceModeNote");
+  $("#dayOrdersLink").hidden = !(p?.live === true && p.sandbox === true);
+  if(!p || typeof p.live!=="boolean" || (p.live && typeof p.sandbox!=="boolean")){
+    mode.textContent="Неизвестна"; mode.dataset.mode="unknown"; note.textContent="Нет актуального ответа о среде"; $("#buySec").hidden=true; $("#sandboxDeposit").style.display="none"; return;
+  }
+  const kind=p.live ? (p.sandbox ? "sandbox" : "live") : "disconnected";
+  mode.dataset.mode=kind;
+  mode.textContent=kind==="disconnected" ? "Не подключён" : kind.toUpperCase();
+  $("#buySec").hidden=kind==="disconnected";
+  note.textContent=kind==="live" ? "Реальный брокерский счёт" : kind==="sandbox" ? "Виртуальный счёт брокера" : "Этот экземпляр запущен без брокерского счёта";
+}
+function acceptPortfolio(p){
+  if(!p || p.live!==true || typeof p.sandbox!=="boolean" || !Number.isFinite(p.deposit) ||
+     !Number.isFinite(p.freeCapital) || p.freeCapital<0 || !Array.isArray(p.positions) || !portfolioFresh(p) ||
+     (p.reserved!==undefined&&(!Number.isFinite(p.reserved)||p.reserved<0))) throw new Error("Неполный или устаревший ответ портфеля");
+  const tickers=new Set();
+  for(const position of p.positions){
+    if(!position||typeof position.ticker!=="string"||!position.ticker.trim()||tickers.has(position.ticker)||
+       !Number.isSafeInteger(position.qty)||position.qty===0||!Number.isFinite(position.avgPrice)||position.avgPrice<=0) throw new Error("Некорректные позиции счёта");
+    tickers.add(position.ticker);
+  }
+  portfolio=p; portfolioAvailable=true;
+  renderAdaptiveEntryLimit();
+  renderWorkspaceMode(p);
+  $("#sandboxDeposit").style.display=p.sandbox ? "" : "none";
+  $("#free").textContent=fmtMoney(p.freeCapital)+" ₽";
+  $("#reserved").textContent=Number.isFinite(p.reserved) ? fmtMoney(p.reserved)+" ₽" : "—";
+}
+function clearPortfolio(disconnected=false){
+  portfolio={positions:[]}; portfolioAvailable=false;
+  renderAdaptiveEntryLimit();
+  brokerStatusValidUntil=0;
+  renderTradingStatus();
+  renderWorkspaceMode(disconnected ? {live:false} : null);
+  $("#accountName").textContent="—";
+  $("#brokerText").textContent=disconnected ? "Подключение к брокеру выключено" : "Состояние счёта не подтверждено · ожидаем данные брокера";
+  $("#free").textContent="—"; $("#reserved").textContent="—";
+  renderPositions();
+}
+let quoteReadBusy=false, portfolioReadBusy=false, portfolioReadSequence=0, portfolioReadController=null;
+async function loadQuoteData(){
+  if(quoteReadBusy) return;
+  quoteReadBusy=true;
+  try{
+    const q=await dashboardGET("/api/quotes",new AbortController());
+    if(!Array.isArray(q)) throw new Error("Неполный ответ котировок");
+    quotes=q;expireDashboardViews();
+    for(const it of quotes){
+      const old=signals[it.ticker];
+      if(old&&old!==it.signal){if(it.signal==="ПОКУПАТЬ")tone("buy");else if(it.signal==="ПРОДАВАТЬ")tone("sell");}
+      signals[it.ticker]=it.signal;
+    }
+  }catch(e){quotes=[];}
+  finally{quoteReadBusy=false;renderMap();renderPositions();fillBuyForm();renderDataStatus();}
+}
+async function loadPortfolioData(force=false){
+  if(portfolioReadBusy&&!force) return;
+  if(force&&portfolioReadController) portfolioReadController.abort();
+  const sequence=++portfolioReadSequence, controller=new AbortController();
+  portfolioReadController=controller;portfolioReadBusy=true;
+  try{
+    const p=await dashboardGET("/api/portfolio",controller);
+    if(sequence!==portfolioReadSequence) return;
+    acceptPortfolio(p);
+    const hint=$("#buyLiveHint");if(hint)hint.hidden=p.sandbox;
+  }catch(e){
+    if(sequence!==portfolioReadSequence) return;
+    clearPortfolio();
+    try{
+      const status=await dashboardGET("/api/execution/status",controller);
+      if(sequence===portfolioReadSequence && status?.environment==="DISCONNECTED" && status.engineAvailable===false){
+        clearPortfolio(true);
+      }
+    }catch(_){}
+  }
+  finally{
+    if(sequence===portfolioReadSequence){portfolioReadBusy=false;portfolioReadController=null;renderPositions();renderDataStatus();}
+  }
+}
+async function loadData(){
+  await Promise.allSettled([loadQuoteData(),loadPortfolioData()]);
+  renderNav();
 }
 
 // риски: состояние рискового движка (дневная просадка, лимиты, стоп робота).
@@ -671,6 +951,8 @@ async function loadRisk(){
   const el=$("#riskBody"); if(!el) return;
   try{
     const rk = await api("/api/risk");
+    $("#workspaceRisk").textContent = !rk || rk.maxPosShare===undefined ? "Нет данных" :
+      rk.halted || rk.entryRiskCode ? "Входы остановлены" : rk.errHalted ? "Пауза после ошибки" : "Подключён";
     if(!rk || rk.maxPosShare===undefined){
       el.textContent="Включите автоторговлю (--trade)."; el.style.color=""; return;
     }
@@ -689,27 +971,70 @@ async function loadRisk(){
         +(sg.open?" · открыто "+sg.open:"");
     }
     if(rk.halted){ s = "⛔ "+(rk.reason||"Остановлен на день")+". Новые покупки не открываются. "+s; el.style.color="var(--bs-danger)"; }
+    else if(rk.entryRiskReason){ s = "⛔ "+rk.entryRiskReason+". "+s; el.style.color="var(--bs-danger)"; }
     else if(rk.errHalted){ s = "⚠️ Пауза новых входов: "+(rk.errReason||"ошибки заявок подряд")+". "+s; el.style.color="var(--bs-warning)"; }
     else { el.style.color=""; }
     el.textContent = s;
-  }catch(e){ el.textContent="недоступно"; }
+  }catch(e){ el.textContent="недоступно"; $("#workspaceRisk").textContent="Нет связи"; }
 }
 
 // Адаптивная обратная связь: состояние контура самоанализа (серия убытков, масштаб
 // входа, заблокированные бумаги) и статистика по каждому тикеру.
+let adaptiveEntryLimit=null, adaptiveEntryUntil=0;
+const adaptiveResetTime = new Intl.DateTimeFormat("ru-RU", {
+  timeZone:"Europe/Moscow", day:"numeric", month:"long", hour:"2-digit", minute:"2-digit"
+});
+function adaptivePercent(fraction){
+  return fraction.toLocaleString("ru-RU",{style:"percent",maximumFractionDigits:2});
+}
+function renderAdaptiveEntryLimit(now=Date.now()){
+  const node=$("#aReducedEntry");
+  const a=adaptiveEntryLimit, limit=a?.reducedLong;
+  let text="";
+  if(a?.enabled&&!a.needsRebuild&&adaptiveEntryUntil>=now&&limit&&
+      limit.scale>0&&limit.scale<1&&limit.equityShare>0&&limit.equityShare<=1&&
+      Number.isFinite(limit.minimumRub)&&limit.minimumRub>=0){
+    const scale=adaptivePercent(limit.scale);
+    text=a.scale<1 ? `Размер покупки снижен до ${scale} обычного.` :
+      `После серии убытков размер покупки снизится до ${scale} обычного.`;
+    if(portfolioAvailable&&portfolioFresh(portfolio,now)&&portfolio.valuation==="broker_market"&&portfolio.deposit>0){
+      const reducedShare=limit.equityShare*limit.scale;
+      const cap=portfolio.deposit*reducedShare;
+      const rub=value=>value.toLocaleString("ru-RU",{maximumFractionDigits:2})+" ₽";
+      text+=` При текущем капитале потолок уменьшенной покупки ${rub(cap)}.`;
+      if(limit.minimumRub>0)text+=` Минимум заявки ${rub(limit.minimumRub)}.`;
+      if(cap<limit.minimumRub){
+        text+=" Уменьшенную заявку выставить нельзя.";
+        const minimumEquity=limit.minimumRub/reducedShare;
+        if(Number.isFinite(minimumEquity))text+=` Для достижения минимума нужно от ${rub(Math.ceil(minimumEquity))} капитала до учёта лотов.`;
+      }
+    }
+    if(a.scale<1){
+      const reset=Date.parse(a.nextCalendarResetAt);
+      const date=Number.isFinite(reset)?` (${adaptiveResetTime.format(reset)} МСК)`:"";
+      text+=` Обычный размер вернётся после подтверждённого закрытия без убытка или при обработке новой даты${date}.`;
+    }
+  }
+  setViewText(node,text);
+  node.hidden=text==="";
+}
 async function loadAdaptive(){
   const el=$("#adaptSec"); if(!el) return;
   try{
-    const a = await api("/api/adaptive");
+    const started=Date.now();
+    const a = await dashboardGET("/api/adaptive",new AbortController());
+    adaptiveEntryLimit=a;
+    adaptiveEntryUntil=started+ACCOUNT_MAX_AGE_MS;
+    renderAdaptiveEntryLimit();
     const en = !!a.enabled;
-    $("#aEnabled").textContent = en ? "активен" : "выключен";
-    $("#aEnabled").style.color = en ? "var(--bs-success)" : "var(--bs-secondary-color)";
+    $("#aEnabled").textContent = a.needsRebuild ? "нужна сверка" : (en ? "активен" : "выключен");
+    $("#aEnabled").style.color = a.needsRebuild ? "var(--bs-danger)" : (en ? "var(--bs-success)" : "var(--bs-secondary-color)");
     const act = a.lossStreak>0 && a.streakMax>0 && a.lossStreak>=a.streakMax;
     $("#aStreak").textContent = a.lossStreak+" / "+a.streakMax;
     $("#aStreak").style.color = act ? "var(--bs-danger)" : (a.lossStreak>0 ? "var(--bs-warning)" : "");
-    $("#aScale").textContent = "×"+(a.scale!=null?a.scale.toFixed(2):"1");
-    $("#aScale").style.color = act ? "var(--bs-danger)" : "";
-    $("#aWL").textContent = (a.wins||0)+" / "+(a.losses||0)+" (приб/уб)";
+    $("#aScale").textContent = a.needsRebuild ? "пауза" : Number.isFinite(a.scale) ? adaptivePercent(a.scale) : "—";
+    $("#aScale").style.color = (act || a.needsRebuild) ? "var(--bs-danger)" : "";
+    $("#aWL").textContent = (a.wins||0)+" / "+(a.losses||0)+" (без убытка / с убытком)";
     $("#aBlocked").textContent = (a.blocked&&a.blocked.length)? a.blocked.length : "0";
     $("#aBlocked").style.color = (a.blocked&&a.blocked.length) ? "var(--bs-danger)" : "";
     $("#aNote").textContent = a.note || "";
@@ -717,22 +1042,22 @@ async function loadAdaptive(){
     const tbl = a.table||[];
     rows.innerHTML="";
     if(!tbl.length){
-      rows.innerHTML='<tr><td colspan="5"><div class="ordempty">Ещё нет закрытых сделок — статистика появится по мере торговли (--trade).</div></td></tr>';
-      return;
+      rows.innerHTML='<tr><td colspan="7"><div class="ordempty">Пока нет сделок, допущенных к обучению.</div></td></tr>';
     }
     for(const it of tbl){
-      const bl = it.blocked ? '<span class="badge sell">блок</span>'
-                : it.winRate>=0.5 ? '<span class="badge buy">прибыльная</span>'
-                : '<span class="badge hold">убыточная</span>';
-      const pnlCls = it.pnl>=0 ? "text-success" : "text-danger";
-      const unblock = it.blocked ? `<button class="btn btn-sm btn-outline-warning py-0 px-2" data-unblock="${it.ticker}" title="Сбросить статистику адаптации по тикеру — блокировка пересоберётся на свежих сделках">Разблокировать</button>` : '';
+      const bl = it.blocked ? '<span class="badge sell">Заблокирован</span>'
+                : it.pnl>0 ? '<span class="badge buy">Прибыль</span>'
+                : it.pnl<0 ? '<span class="badge sell">Убыток</span>'
+                : '<span class="badge hold">Нулевой итог</span>';
+      const pnlCls = it.pnl>0 ? "text-success" : it.pnl<0 ? "text-danger" : "";
+      const unblock = it.blocked && !a.needsRebuild ? `<button class="btn btn-sm btn-outline-warning py-0 px-2" data-unblock="${esc(it.ticker)}" title="Сбросить статистику адаптации по тикеру — блокировка пересоберётся на свежих сделках">Разблокировать</button>` : '';
       const tr=document.createElement("tr");
       tr.innerHTML =
-        `<td><b>${it.ticker}</b></td>`+
+        `<td><b>${esc(it.ticker)}</b></td>`+
         `<td>${bl}</td>`+
         `<td class="text-end">${it.n}</td>`+
         `<td class="text-end">${(it.winRate*100).toFixed(0)}%</td>`+
-        `<td class="text-end ${pnlCls}">${it.pnl>=0?"+":""}${fmtMoney(it.pnl)} ₽</td>`+
+        `<td class="text-end ${pnlCls}">${it.pnl>0?"+":""}${fmtMoney(it.pnl)} ₽</td>`+
         `<td class="small theme-muted">${it.reason ? esc(it.reason) : "—"}</td>`+
         `<td>${unblock}</td>`;
       rows.appendChild(tr);
@@ -763,24 +1088,105 @@ async function loadAdaptive(){
         }).join("");
       }
     }
-  }catch(e){ el.style.display="none"; }
+  }catch(e){
+    adaptiveEntryLimit=null;
+    adaptiveEntryUntil=0;
+    renderAdaptiveEntryLimit();
+    $("#aEnabled").textContent="нет связи";
+    $("#aEnabled").style.color="var(--bs-danger)";
+    ["#aStreak","#aScale","#aWL","#aBlocked"].forEach(id=>{$(id).textContent="—";$(id).style.color=""});
+    $("#aNote").textContent="Состояние обучения недоступно. Данные карточки не подтверждены.";
+    $("#adaptRows").textContent="";
+    $("#adaptRejects").textContent="";
+  }
 }
 
 // рынок: сводка (настроение/волатильность, широта) + живая подготовка заявок.
 // ai2Enabled — включён ли python-ансамбль ИИ2 (флаг из /api/market): строки
 // «ИИ2-модуль»/«ИИ2-прогноз» в столбцах деталей показываются только при включённом ансамбле.
 let ai2Enabled=false;
+let cycleDecisionReport=null;
+let cycleDecisionActivity=null;
+function renderCycleDecision(refreshAdmission=false){
+  const host=$("#cycleDecisionSummary"), ticker=$("#priceTicker").value;
+  window.TraderTipCycleDecision?.render(host,cycleDecisionReport,ticker,cycleDecisionActivity);
+  void window.TraderTipCycleDecision?.checkAdmission(host,ticker,cycleDecisionReport,refreshAdmission);
+}
+async function refreshPricePanel(){
+  const select = document.getElementById("priceTicker"), host = document.getElementById("deskPrice");
+  if (!select.options.length) {
+    try {
+      const stocks = await api("/api/stocks");
+      if (!select.options.length) {
+        watchlistStocks=stocks;
+        const tickers=stocks.map(stock=>stock.ticker);
+        select.replaceChildren(...tickers.map(ticker=>new Option(ticker,ticker)));
+        const linkedTicker=new URLSearchParams(location.search).get("ticker");
+        if(tickers.includes(linkedTicker)) select.value=linkedTicker;
+        renderMap();
+      }
+    } catch {
+      host.textContent = "Рабочий список недоступен.";
+      return;
+    }
+  }
+  renderCycleDecision(true);
+  TraderTipPrices.show(host, select.value);
+}
+document.getElementById("priceTicker").addEventListener("change", refreshPricePanel);
+refreshPricePanel();
+loadBoardMap();
+setInterval(loadBoardMap, 5000);
+setInterval(refreshPricePanel, 60000);
+
+let marketReadSequence = 0;
+const forecastReads = new Map();
+
+function cancelPrepForecast(ticker){
+  forecastReads.get(ticker)?.abort();
+  forecastReads.delete(ticker);
+}
+
+function cancelPrepForecasts(){
+  for(const ticker of forecastReads.keys()) cancelPrepForecast(ticker);
+}
+
+async function refreshPrepForecast(ticker){
+  const rc = mktCharts[ticker];
+  if(!rc?._open || !rc.forecastDetails?.open || forecastReads.has(ticker)) return;
+  const controller = new AbortController();
+  forecastReads.set(ticker,controller);
+  let view;
+  try{
+    const query = new URLSearchParams({tickers:ticker, detail:ticker});
+    const data = await dashboardGET("/api/ai-strategy/forecasts?"+query,controller);
+    if(data.forecasts?.[ticker]?.ticker===ticker) view = {day:data.day, f:data.forecasts[ticker]};
+    else if(data.enabled===false && data.ai2Configured===false) view = {day:data.day, f:{ticker}};
+  }catch{
+    // An expanded row can still show the independent OHLC history.
+  }
+  if(forecastReads.get(ticker)!==controller) return;
+  forecastReads.delete(ticker);
+  if(view) fcCache[ticker] = view;
+  rc.forecastReadFailed = !view;
+  if(rc._open && rc.forecastDetails.open) renderMarketChart(rc,ticker);
+}
+
 async function loadMarket(){
   const mood=$("#mood"), met=$("#moodMet"); if(!mood) return;
+  const sequence = ++marketReadSequence;
   try{
-    const m = await api("/api/market");
+    const m = await dashboardGET("/api/market",new AbortController());
+    if(sequence!==marketReadSequence) return;
+    if(!m || !Array.isArray(m.prep) || typeof m.mood!=="string") throw Error("invalid market response");
     ai2Enabled = !!m.ai2Enabled;
+    const aiHost=$("#marketAIStatus");
+    aiHost.hidden=!m.aiModel;
+    if(m.aiModel)TraderTipAIState.render(aiHost,TraderTipAIState.describe({enabled:true,info:m.aiModel}));
     const b = m.breadth||{buy:0,sell:0,hold:0,total:0};
     // настроение рынка
-    const emoji = m.mood==="бычий"?"🐂":m.mood==="медвежий"?"🐻":"⚖";
-    mood.textContent = emoji+" "+m.mood+" рынок";
-    mood.className = "mood "+(m.mood==="бычий"?"bull":m.mood==="медвежий"?"bear":"neutral");
-    let s = "покупок "+b.buy+" · продаж "+b.sell+" · держать "+b.hold+" (всего "+b.total+")";
+    mood.textContent = "Сигналы стратегий";
+    let s = "К покупке "+b.buy+" · к продаже "+b.sell+" · держать "+b.hold+" (всего "+b.total+")";
     s += " · волатильность ~"+(m.vol&&m.vol.avg?m.vol.avg.toFixed(2)+"%":"—");
     if(m.vol&&m.vol.mostVol) s += ", высокая: "+m.vol.mostVol;
     if(m.topBuy) s += " · лидер покупок: "+m.topBuy;
@@ -806,13 +1212,17 @@ async function loadMarket(){
           // секунду между 5-секундными опросами /api/market), чтобы плашка не выглядела
           // «зависшей». Когда время вышло — обновляется текстом «исполняется…» и триггерит
           // перечитывание состояния (чип исчезнет, появится заявка).
-          let left = ` · <span class="obs-left">время вышло — ждём циклов</span>`;
-          if(o.eta){
+          const unit = o.closedBars ? "закрытых свечей" : "циклов";
+          const basis = o.strategy ? ` · ${esc(o.strategy)}` : "";
+          let left = o.closedBars
+            ? ` · <span class="obs-left">ждём следующую свечу</span>`
+            : ` · <span class="obs-left">время вышло — ждём циклов</span>`;
+          if(o.eta && !o.closedBars){
             const ms = Date.parse(o.eta) - Date.now();
             left = ` · <span class="obs-left">до исполнения <b class="obs-eta" data-eta="${o.eta}">${ms>0?fmtClock(ms):"исполняется…"}</b></span>`;
           }
-          return `<span class="obs-chip ${kindCls}" title="вид: ${o.kindRu} · подтверждено циклов ${o.streak} из ${o.need} · минимальное наблюдение ${o.hold}">`+
-            `<b>${o.ticker}</b>${o.kindRu} · <span>${o.streak}/${o.need} циклов</span>${left}</span>`;
+          return `<span class="obs-chip ${kindCls}" title="${o.kindRu}${basis} · ${o.streak} из ${o.need} ${unit} · минимальное наблюдение ${o.hold}">`+
+            `<b>${o.ticker}</b>${o.kindRu}${basis} · <span>${o.streak}/${o.need} ${unit}</span>${left}</span>`;
         }).join("");
       } else {
         obsBox.style.display="none";
@@ -832,13 +1242,14 @@ async function loadMarket(){
           // Буферные заявки ИИ-прогноза (вход/выход по времени прогноза): отложенные
           // (ждут времени входа) подсвечиваем ЗЕЛЁНЫМ; уже перешедшие в наблюдение —
           // ГОЛУБЫМ. Observing-заявки идут в начале списка (сортирует бэкенд).
-          if(o.observing) cls += " obs-observing";
+          if(o.entryIssue) cls = "obs-blocked";
+          else if(o.observing) cls += " obs-observing";
           else if(o.deferred) cls += " obs-deferred";
           const dir = (o.signal==="SELL") ? "продажа/шорт" : "покупка";
           const src = o.source==="ai2" ? " · ИИ2" : "";
-          const exit = o.exitTime?` · выход ${o.exitTime}`:"";
-          return `<span class="obs-chip ${cls}" title="${o.status}">`+
-            `<b>${o.ticker}</b>${dir} · вход ${o.entryTime||"—"}${exit}${src} · <span>${o.status}</span></span>`;
+          const exit = o.exitTime?` · выход ${esc(o.exitTime)}`:"";
+          return `<span class="obs-chip ${cls}" title="${esc(o.status)}">`+
+            `<b>${esc(o.ticker)}</b>${dir} · вход ${esc(o.entryTime||"—")}${exit}${src} · <span>${esc(o.status)}</span></span>`;
         }).join("");
       } else {
         bufBox.style.display="none";
@@ -852,98 +1263,157 @@ async function loadMarket(){
 
     const tb=$("#prepBody"); if(!tb) return;
     drawPrepRows(tb, prep);
-    // Прогнозы графика ИИ-модуля — один фоновый запрос. Графики НЕ рисуем здесь: строки
-    // деталей по умолчанию свёрнуты (см. drawPrepRows), а SVG рендерится лениво — только
-    // при разворачивании строки (обработчик .prep-toggle) или для уже раскрытых строк
-    // (обновление «на месте», marketChart лишь меняет атрибуты путей — без «мигания»).
-    // Так на странице изначально НЕТ ни одного нарисованного графика, пока пользователь
-    // не раскроет строку. Запрос идёт раз в ~5с вместе с рынком; результат кэшируется.
-    if(window.marketChart && prep.length){
-      (async ()=>{
-        let fcMap={}, fcDay="";
-        try{
-          const fr = await api("/api/ai-strategy/forecasts?tickers="+
-            encodeURIComponent(prep.map(p=>p.ticker).join(",")));
-          fcMap = (fr && fr.forecasts) ? fr.forecasts : {};
-          fcDay = (fr && fr.day) ? fr.day : "";
-        }catch(e){ return; /* ИИ-модуль выключен или недоступен — просто без графиков */ }
-        for(const p of prep){
-          const rc=mktCharts[p.ticker];
-          fcCache[p.ticker] = { day: fcDay||"", f: fcMap[p.ticker] };
-          // Раскрытые строки держим «живыми»: обновляем их график на месте каждые ~5с.
-          if(rc && rc.chrt && rc._open) renderMarketChart(rc, p.ticker);
-        }
-      })();
+    tb.querySelectorAll("button[data-buy]:disabled").forEach(button=>button.disabled=false);
+    for(const {ticker} of prep) void refreshPrepForecast(ticker);
+  }catch(e){
+    if(sequence!==marketReadSequence) return;
+    cancelPrepForecasts();
+    ai2Enabled = false;
+    mood.textContent = "Сигналы недоступны";
+    met.textContent = "Ожидаем расчёт стратегий.";
+    $("#moodDots").replaceChildren();
+    for(const id of ["obs","buf"]){
+      $("#"+id+"Body").replaceChildren();
+      $("#"+id+"Box").style.display="none";
     }
-  }catch(e){ met.textContent="недоступно"; }
+    const body=$("#prepBody");
+    if(body.querySelector(".prep-row")){
+      met.textContent="Обновление недоступно. Показан последний расчёт.";
+      body.querySelectorAll("button[data-buy]").forEach(button=>button.disabled=true);
+    }else{
+      drawPrepRows(body, [], "Подготовка заявок недоступна. Повторяем запрос.");
+    }
+    const host=$("#marketAIStatus");
+    host.hidden=false;
+    TraderTipAIState.render(host,TraderTipAIState.unavailable());
+  }
 }
 
 // --- Постоянные строки и контейнеры графиков блока «Рынок · подготовка заявок» ---
 // Ключевая идея: <tr> строки и контейнеры .market-chart создаются ОДИН раз на тикер и
 // живут, а при каждом обновлении (раз в ~5с) меняются только ячейки текста и атрибуты
 // путей SVG. Это устраняет «моргание»/исчезновение графиков и «прыжки» таблицы.
-const mktCharts={}; // ticker -> {tr, det, cols, chrt, _open}
+const mktCharts=Object.create(null); // ticker -> {tr, det, cols, chrt, _open}
 
-// fcCache — кэш прогнозов ИИ-модуля по тикеру {day, f}. Заполняется фоновым запросом в
-// loadMarket; из него рисует график renderMarketChart при разворачивании строки. Хранение
-// данных и рендер SVG разделены, чтобы графики НЕ строились до первого раскрытия строки.
-const fcCache={};
+// Each open forecast has its own request and renders into the existing chart.
+const fcCache=Object.create(null);
 
-// renderMarketChart — рисует/обновляет график тикера в постоянном контейнере .market-chart
-// из кэша прогнозов (fcCache). Если прогноз ещё не пришёл — оставляет заглушку «загружается».
-// Вызывается лениво (при раскрытии строки) и затем каждые ~5с для раскрытых строк.
 function renderMarketChart(rc, ticker){
-  if(!rc || !rc.chrt || !window.marketChart) return;
+  if(!rc || !rc.chrt) return;
+  // Keep the exchange candles visible while the model refreshes its own bars.
+  if(!rc.forecastDetails){
+    rc.chrt.className = "desk-price";
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "Индикаторы и прогноз";
+    rc.forecastStatus = document.createElement("div");
+    rc.rangeEvidence = document.createElement("div");
+    rc.rangeEvidence.className = "table-responsive";
+    rc.rangeEvidence.hidden = true;
+    rc.reversalStatus = document.createElement("div");
+    rc.classifierArchive = document.createElement("div");
+    rc.classifierArchive.className = "small text-secondary mb-2";
+    rc.classifierArchive.style.whiteSpace = "pre-line";
+    rc.classifierArchive.hidden = true;
+    rc.ai2Status = document.createElement("div");
+    rc.ai2Status.className = "small text-secondary mb-2";
+    rc.ai2Outcomes = document.createElement("div");
+    rc.ai2Outcomes.className = "table-responsive";
+    rc.ai2Outcomes.hidden = true;
+    rc.forecastChart = document.createElement("div");
+    details.append(summary, rc.forecastStatus, rc.rangeEvidence, rc.reversalStatus, rc.classifierArchive, rc.ai2Status, rc.ai2Outcomes, rc.forecastChart);
+    rc.chrt.after(details);
+    rc.forecastDetails = details;
+    details.addEventListener("toggle", () => {
+      if(details.open && rc._open){
+        renderMarketChart(rc,ticker);
+        void refreshPrepForecast(ticker);
+      }else{
+        cancelPrepForecast(ticker);
+      }
+    });
+  }
+  void TraderTipPrices.show(rc.chrt,ticker);
+  if(!rc.forecastDetails.open) return;
   const c=fcCache[ticker];
-  if(!c || !c.f){ return; /* прогноз ещё не подгрузился — заглушка остаётся */ }
-  const f=c.f;
-  if(!f.bars || f.bars.length<2){
-    rc.chrt.innerHTML=`<div class="muted" style="padding:30px;text-align:center">Нет данных для графика.</div>`;
+  const f=c?.f;
+  window.renderForecastDiagnostics(rc.forecastStatus,rc.reversalStatus,f);
+  window.renderPriceRangeEvidence(rc.rangeEvidence,f);
+  window.renderClassifierArchive(rc.classifierArchive,f?.classifierArchive);
+  window.renderAI2Status(rc.ai2Status,f,rc.ai2Outcomes);
+  if(!window.marketChart || !Array.isArray(f?.bars) || f.bars.length<2){
+    window.marketChart?.(rc.forecastChart,ticker,"",[]);
+    rc.forecastChart.className = "small text-secondary";
+    rc.forecastChart.textContent = rc.forecastReadFailed ? "Обновление прогноза недоступно." :
+      f ? "Для индикаторов и прогноза пока нет данных." : "Загружаем свечи и расчёт.";
     return;
   }
-  // Когда «сегодня» ещё не имеет собранных баров (сбор не начался / рынок закрыт), сервер
-  // отдаёт ближайший прошлый день с данными (f.dayShown) — подписываем фактическую дату,
-  // чтобы не спутать её с текущим днём.
-  let dayLabel = c.day || f.day || "";
-  if(f.dayShown && f.dayShown !== (f.day||"")) dayLabel = f.dayShown + " (нет данных за "+(f.day||"")+")";
-  window.marketChart(rc.chrt, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades, {forecast2: f.forecast2, forecast3: f.forecast3});
+  rc.forecastChart.className = "market-chart";
+  const dayLabel = f.dayShown || f.day || c.day || "";
+  window.marketChart(rc.forecastChart, ticker, dayLabel, f.bars, f.indN, f.forecast, f.plan, f.trades,
+    {forecast2: f.forecast2, forecast3: f.forecast3, forecastAlternative: f.forecastAlternative,
+      rangeChecks: f.rangeChecks, screenedAI2: !!f.ai2?.forecast_quality, rangeObservation: f.rangeObservation});
 }
 
 // prepRowHTML — содержимое основной строки таблицы (без деталей/графика). open — раскрыта ли
 // строка деталей: от этого зависит стрелка-шеврон (chevron-up при раскрытом / down при свёрнутом).
+function renderPrepStage(rc){
+  const p = rc.prep;
+  if(!p) return;
+  const observed = window.TraderTipCycleDecision?.summary(cycleDecisionReport,p.ticker);
+  const stCls = !observed && p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
+               : (p.action==="держать"?"":"wait");
+  const details = [p.reason, ...(p.gates || []).map(g => [g.name, g.detail].filter(Boolean).join(" · "))];
+  const stage = rc.tr.querySelector("[data-prep-stage]");
+  const source = rc.tr.querySelector("[data-prep-stage-source]");
+  const text = observed?.text || p.stage || "—";
+  const label = observed ? (observed.restored ? "Сохранённый цикл · " + observed.at : "Последний завершённый цикл · " + observed.clock) +
+    (cycleDecisionActivity?.readFailed ? " · обновление недоступно" : "") : "Расчёт панели";
+  const classes = "stage " + stCls;
+  const title = observed ? "Торговый цикл от " + observed.at : details.filter(Boolean).join(" · ");
+  if(stage.textContent !== text) stage.textContent = text;
+  if(stage.className !== classes) stage.className = classes;
+  if(stage.title !== title) stage.title = title;
+  if(source.textContent !== label) source.textContent = label;
+}
+
+function setCycleDecisionReport(report,activity){
+  const previous = cycleDecisionReport?.completedAt || cycleDecisionReport?.at;
+  const wasRestored = cycleDecisionReport?.restored;
+  const readFailed = cycleDecisionActivity?.readFailed;
+  cycleDecisionReport = report;
+  cycleDecisionActivity = activity;
+  renderCycleDecision();
+  if(previous !== (report?.completedAt || report?.at) || wasRestored !== report?.restored || readFailed !== activity?.readFailed){
+    for(const rc of Object.values(mktCharts)) renderPrepStage(rc);
+  }
+}
+
 function prepRowHTML(p, open){
   const cls = p.action==="купить"?"buy":p.action==="продать"?"sell":"hold";
-  const stCls = p.ready ? (p.action==="купить"?"ready-buy":"ready-sell")
-               : (p.action==="держать"?"":"wait");
-  // В подсказке к «Стадии» — и исходная причина, и все блокирующие гейты входа.
-  let ttp=(p.reason||"").replace(/"/g,"&quot;");
-  if(p.gates&&p.gates.length){
-    const glist=p.gates.map(g=>(g.name||"")+": "+(g.detail||"")).join(" · ").replace(/"/g,"&quot;");
-    ttp += (ttp?" · ":"")+glist;
-  }
-  const aiCls = p.aiAction==="BUY"?"gain-ai":p.aiAction==="SELL"?"loss-ai":"hold-ai";
-  const aiChip = p.aiOn
-    ? `<span class="chip-ai ${aiCls}" title="Рекомендация ИИ-модуля (Блок 5) · уверенность ${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"} · модель ${p.aiTrained?"обучена":"сбор данных"}">ИИ&nbsp;${p.aiAction||"—"}</span>`
-    : "";
-  return `<td><b>${p.ticker}</b> <span class="q">${p.name||""}</span></td>`+
-    `<td><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span>${aiChip}</td>`+
-    `<td class="text-end">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
-    `<td>${p.regime||"—"}</td>`+
-    `<td class="text-end">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
-    `<td class="text-end">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
-    `<td class="text-end">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
-    `<td><span class="stage ${stCls}" title="${ttp}">${p.stage||"—"}</span></td>`+
-    `<td class="text-end"><i class="bi bi-chevron-${open?"up":"down"} prep-toggle" data-t="${p.ticker}"></i></td>`;
+  const aiCls=p.aiStorageError?"hold-ai":p.aiAction==="BUY"?"gain-ai":p.aiAction==="SELL"?"loss-ai":"hold-ai";
+  const aiTitle=p.aiStorageError?"Ошибка хранилища. Входы по модели недоступны.":`Исследовательская рекомендация · уверенность ${p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—"} · модель ${p.aiTrained?"обучена":"сбор данных"} · торговый допуск отдельно`;
+  const aiChip=p.aiOn?`<span class="chip-ai ${aiCls}" title="${esc(aiTitle)}">ИИ ${esc(p.aiStorageError?"NO_TRADE":p.aiAction||"ожидание")}</span>`:"";
+  const providerChip=window.TraderTipProviders?.chipHTML(p.providerIssues)||"";
+  return `<td><button type="button" class="btn btn-sm btn-outline-secondary prep-toggle" data-t="${esc(p.ticker)}" aria-expanded="${open}" aria-label="График и расчёт по ${esc(p.ticker)}"><i aria-hidden="true" class="bi bi-chevron-${open?"up":"down"}"></i></button> <b>${esc(p.ticker)}</b> <span class="q">${esc(p.name||"")}</span></td>`+
+    `<td data-label="Сигнал"><span class="badge ${cls}">${isShortRec(p)?"ШОРТ":(p.signal||"")}</span>${aiChip}</td>`+
+    `<td class="text-end" data-label="Оценка">${(p.score||0)>=0?"+":""}${(p.score||0).toFixed(2)}</td>`+
+    `<td data-label="Режим">${p.regime||"—"}</td>`+
+    `<td class="text-end" data-label="Волатильность">${p.vol?(p.vol.toFixed(2)+"%"):"—"}</td>`+
+    `<td class="text-end" data-label="Стоп / цель">${(p.stopLoss&&p.takeProfit)?(fmtNum(p.stopLoss)+" / "+fmtNum(p.takeProfit)):"—"}</td>`+
+    `<td class="text-end" data-label="Бюджет">${(isShortRec(p)&&p.shortBudget>0)?fmtMoney(p.shortBudget)+" ₽":(p.buyBudget>0?fmtMoney(p.buyBudget)+" ₽":"—")}</td>`+
+    `<td data-label="Стадия"><span class="stage" data-prep-stage></span><small class="d-block text-body-secondary mt-1" data-prep-stage-source></small>${providerChip}</td>`+
+    `<td class="text-end">${p.action==="купить"&&Number.isFinite(p.buyLimit)&&p.buyLimit>0?`<button type="button" class="btn btn-outline-success btn-sm me-2" data-buy="${esc(p.ticker)}" data-price="${p.buyLimit}" title="Ручная лимитная покупка с проверками движка">Купить</button>`:""}</td>`;
 }
 
 // drawPrepRows — создаёт/обновляет строки рынка «на месте»: <tr> деталей и контейнер
 // .market-chart постоянны, пересоздаём только текст основной строки и таблицы деталей.
-function drawPrepRows(tb, prep){
+function drawPrepRows(tb, prep, emptyText="Нет бумаг в подготовке заявок."){
   // Статическая заглушка «Загрузка рынка…» (первый <tr> в HTML) не является строкой ни
   // одного тикера и раньше навсегда оставалась ПЕРВОЙ строкой таблицы поверх реальных
   // заявок (данные уже загружены, а «Загрузка рынка…» висит). Убираем её при первом же
   // отрисовывании; реальные строки ниже не трогаем.
-  document.getElementById("prepLoading")?.remove();
+  tb.querySelector("[data-prep-state]")?.remove();
   for(const p of prep){
     let rc = mktCharts[p.ticker];
     if(!rc){
@@ -961,30 +1431,41 @@ function drawPrepRows(tb, prep){
       rc.det.style.display="none";
       rc.det.innerHTML=`<td colspan="9"><div class="prep-detail-box">`+
         `<div class="prep-cols-block"></div>`+
-        `<div class="prep-sec-title" style="margin-top:12px">График · цена + индикаторы</div>`+
+        `<div class="prep-sec-title" style="margin-top:12px">График цены</div>`+
         `<div class="market-chart"></div></div></td>`;
       rc.cols = rc.det.querySelector(".prep-cols-block");
       rc.chrt = rc.det.querySelector(".market-chart");
       rc.chrt.innerHTML=`<div class="muted" style="padding:30px;text-align:center">график загружается…</div>`;
-      rc.tr.innerHTML = prepRowHTML(p, false);
+      setViewMarkup(rc.tr,prepRowHTML(p,false));
+      setViewMarkup(rc.cols,prepDetailHTML(p));
       tb.appendChild(rc.tr); tb.appendChild(rc.det);
     } else {
       // Обновляем текст ячеек основной строки и таблицы деталей; <tr> и SVG графика живы.
-      rc.tr.innerHTML = prepRowHTML(p, rc._open);
-      rc.cols.innerHTML = prepDetailHTML(p);
+      const focused = rc.tr.contains(document.activeElement) ? document.activeElement.closest("button") : null;
+      if(setViewMarkup(rc.tr,prepRowHTML(p,rc._open))&&focused){
+        rc.tr.querySelector(focused.hasAttribute("data-buy") ? "[data-buy]" : ".prep-toggle")?.focus({preventScroll:true});
+      }
+      setViewMarkup(rc.cols,prepDetailHTML(p));
     }
+    rc.prep = p;
+    renderPrepStage(rc);
   }
   // Удаляем строки тикеров, которых больше нет в рабочем списке.
   for(const t in mktCharts){
     if(!prep.some(p=>p.ticker===t)){
-      const rc=mktCharts[t]; rc.tr.remove(); rc.det.remove(); delete mktCharts[t];
+      cancelPrepForecast(t);
+      const rc=mktCharts[t]; TraderTipPrices.clear(rc.chrt); rc.tr.remove(); rc.det.remove(); delete mktCharts[t]; delete fcCache[t];
     }
   }
   // Если по итогу в рабочем списке нет ни одной бумаги — показываем понятное
   // уведомление (а не заводскую заглушку «Загрузка рынка…»).
   if(tb.querySelectorAll("tr").length===0){
     const tr=document.createElement("tr");
-    tr.innerHTML=`<td colspan="9"><div class="muted px-2 py-3 text-center">Нет бумаг в подготовке заявок (список пуст или рынок закрыт).</div></td>`;
+    tr.dataset.prepState = "";
+    const cell = tr.insertCell();
+    cell.colSpan = 9;
+    cell.className = "muted px-2 py-3 text-center";
+    cell.textContent = emptyText;
     tb.appendChild(tr);
   }
 }
@@ -995,32 +1476,21 @@ function drawPrepRows(tb, prep){
 // график (renderMarketChart) из кэша прогнозов — пока строка свёрнута, SVG не строится.
 document.addEventListener("click", function(ev){
   const t=ev.target.closest(".prep-toggle"); if(!t) return;
-  const tr=t.closest("tr");
-  const dt=tr.nextElementSibling;
-  if(dt && dt.classList.contains("prep-detail")){
-    // Находим объект строки по её <tr> (данные тикера лежат в mktCharts).
-    let rc=null;
-    for(const k in mktCharts){ if(mktCharts[k].tr===tr){ rc=mktCharts[k]; break; } }
-    const open = dt.style.display!=="none";
-    if(open){
-      dt.style.display="none";
-      t.className="bi bi-chevron-down prep-toggle";
-      if(rc) rc._open=false;
-    } else {
-      dt.style.display="";
-      t.className="bi bi-chevron-up prep-toggle";
-      if(rc){ rc._open=true; renderMarketChart(rc, tr.querySelector("b")?.textContent || ""); }
-    }
+  const rc=mktCharts[t.dataset.t];
+  if(!rc || t.closest("tr")!==rc.tr) return;
+  rc._open = !rc._open;
+  rc.det.style.display = rc._open ? "" : "none";
+  t.setAttribute("aria-expanded",String(rc._open));
+  t.firstElementChild.className = "bi bi-chevron-"+(rc._open ? "up" : "down");
+  if(rc._open){
+    renderMarketChart(rc,t.dataset.t);
+    void refreshPrepForecast(t.dataset.t);
+  }else{
+    cancelPrepForecast(t.dataset.t);
   }
 });
 
-// prepDetailHTML — содержимое разворачиваемой строки «подготовки заявок» (БЕЗ графика):
-// ТРАНСПОНИРОВАННАЯ ТАБЛИЦА (теги table/tr/td): разделы-столбцы (Стратегии·сила,
-// ИИ-модуль, ИИ-прогноз, Нейросеть сделок, Проверки входа·заявка), в каждом столбце
-// строки его параметров, выровненные по общему номеру строки. Обёртка — блочный
-// .prep-cols-block на всю ширину родителя (см. drawPrepRows). График цены+индикаторов
-// рисуется отдельно в ПОСТОЯННЫЙ контейнер .market-chart (см. window.marketChart),
-// чтобы при обновлении он не пересоздавался и не «мигал».
+// Детали решения сгруппированы по источнику. График живёт в отдельном контейнере.
 function prepDetailHTML(p){
   const strats = p.stratsMap||{};
   const names = Object.keys(strats);
@@ -1043,35 +1513,61 @@ function prepDetailHTML(p){
   } else {
     stratCol = ['<div class="text-secondary">—</div>'];
   }
+  const providerNotice=window.TraderTipProviders?.noticeHTML(p.providerIssues)||"";
+  if(providerNotice) stratCol.push(providerNotice);
 
   // --- 2. ИИ-модуль (столбец) + ИИ2-модуль (python-ансамбль) ---
   let aiCol;
-  if(p.aiOn){
+  if(p.aiStorageError){
+    aiCol=[pair('Состояние','<span class="gbadge no">NO_TRADE · ошибка хранилища</span>'),pair('Причина',esc(p.aiStorageError))];
+  } else if(p.aiOn){
     const acls = p.aiAction==="BUY"?"ok":p.aiAction==="SELL"?"no":"warn";
     aiCol = [
       pair('Рекомендация', `<span class="gbadge ${acls}">${esc(p.aiAction||"—")}</span>`),
-      pair('Уверенность', p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—",
+      pair('Балл модели', p.aiConfidence!=null?p.aiConfidence.toFixed(2):"—",
         'strat-num '+(acls==="warn"?"sent-0":"sent-pos")),
       pair('Цена бара', p.aiPrice?fmtNum(p.aiPrice):"—"),
-      pair('Модель', p.aiTrained?"обучена":"сбор данных"),
+      pair('Модель', p.aiTrained?"обучена · исследование":"сбор данных"),
     ];
   } else {
-    aiCol = ['<div class="text-secondary">выключен или нет данных</div>'];
+    aiCol = ['<div class="text-secondary">Для этого инструмента нет рекомендации</div>'];
   }
   // ИИ2-модуль (python-ансамбль trading_system/) — в том же столбце, под ИИ-модулем:
   // направление мета-модели из predictions.json (meta_pass — «мета отсекла», сигнал мёртв).
   if(ai2Enabled){
     if(p.ai2On){
       const a2cls = p.ai2Action==="BUY"?"ok":p.ai2Action==="SELL"?"no":"warn";
-      aiCol.push('<div class="prep-sec-title" style="margin-top:8px">ИИ2 · python-ансамбль</div>');
-      aiCol.push(pair('Рекомендация',
+      aiCol.push('<div class="prep-sec-title" style="margin-top:8px">ИИ2-модуль</div>');
+      const ai2Execution = {
+        sandbox_independent_review_required: 'Сверенные свечи ISS и Sandbox. Для заявок нужен независимый допуск.',
+        portfolio_profile_required: 'Торговый профиль не выбран',
+        portfolio_profile_unverified: 'Торговый профиль не прошёл проверку',
+        forecast_uncertainty: 'Диапазон прогноза шире лимита или не прошёл проверку',
+        ai2_entry_missing: 'В текущем решении нет входа по ИИ2',
+        ai2_entry_unverified: 'Публикация или исходное решение требуют сверки'
+      };
+      const ai2Reason = ai2Execution[p.ai2ExecutionIssue] || (p.ai2ReleaseReason === 'independent_release_not_verified'
+        ? 'Подпись публикации не подтверждена' : 'Публикация не получила независимый допуск');
+      aiCol.push(pair('Допуск источника', p.ai2ExecutionEligible
+        ? '<span class="text-secondary">ИИ2 подтверждён для решения цикла. Заявка проходит отдельную проверку риска.</span>'
+        : '<span class="text-warning-emphasis">'+esc(ai2Reason)+'</span>'));
+      const ai2Clock = value => new Date(value).toLocaleTimeString('ru-RU', {timeZone:'Europe/Moscow', hour:'2-digit', minute:'2-digit', second:'2-digit'});
+      if(Number.isFinite(Date.parse(p.ai2PublishedAt)) && Number.isFinite(Date.parse(p.ai2ValidUntil))){
+        aiCol.push(pair('Публикация', ai2Clock(p.ai2PublishedAt)+' · действует до '+ai2Clock(p.ai2ValidUntil)+' МСК'));
+      }
+      aiCol.push(pair('Оценка направления',
         `<span class="gbadge ${a2cls}">${esc(p.ai2Action||"—")}</span>`+
-        (p.ai2MetaPass?'':' <span class="text-secondary" style="font-size:11px">мета отсекла</span>')));
-      aiCol.push(pair('Уверенность', p.ai2Confidence!=null?p.ai2Confidence.toFixed(2):"—",
-        'strat-num '+(a2cls==="ok"?"sent-pos":a2cls==="no"?"sent-neg":"sent-0")));
-      aiCol.push(pair('Риск', p.ai2Risk!=null?p.ai2Risk.toFixed(2):"—"));
+        (p.ai2MetaPass?'':p.ai2ValidationStatus==='complete'
+          ? ' <span class="text-secondary small">сигнал не прошёл условия отбора</span>'
+          : ' <span class="text-secondary small">историческая проверка не завершена</span>')));
+      if(p.ai2NoBuy) aiCol.push('<div class="text-secondary small">Модель запретила покупки.</div>');
+      if(p.ai2MetaPass){
+        aiCol.push(pair('Балл модели', p.ai2Confidence!=null?p.ai2Confidence.toFixed(2):"—",
+          'strat-num '+(a2cls==="ok"?"sent-pos":a2cls==="no"?"sent-neg":"sent-0")));
+        aiCol.push(pair('Риск', p.ai2Risk!=null?p.ai2Risk.toFixed(2):"—"));
+      }
     } else {
-      aiCol.push('<div class="text-secondary" style="margin-top:8px;font-size:11px">ИИ2 · нет прогноза по тикеру</div>');
+      aiCol.push('<div class="text-secondary small mt-2">ИИ2 · '+esc(ai2PublicationReason(p.ai2Issue))+'</div>');
     }
   }
 
@@ -1079,34 +1575,35 @@ function prepDetailHTML(p){
   let progCol;
   if(p.aiProgOn){
     const gcls = p.aiProgAction==="BUY"?"ok":p.aiProgAction==="SELL"?"no":"warn";
-    // Кругосветка всегда прибыльна (ReturnPct ≥ порога), поэтому доходность всегда «+».
+    // Это геометрический ход на прогнозной кривой, без подтверждения доходности
+    // капитала после расходов. Знак относится только к выбранной паре уровней.
     // Для шорта (SELL) «вход» — продажа по верху, «выход» — покупка ниже; подписи по реальной
     // сделке, чтобы покупка всегда была дешевле продажи.
     const inName  = p.aiProgAction==="BUY" ? "Покупка" : "Продажа";
     const outName = p.aiProgAction==="BUY" ? "Продажа"  : "Покупка";
     progCol = [
-      pair('Рекомендация', `<span class="gbadge ${gcls}">${esc(p.aiProgAction||"—")}</span>`),
-      pair('Ожидаемая доходность', p.aiProgReturnPct!=null?"+"+p.aiProgReturnPct.toFixed(2)+"%":"—",
+      pair('Сценарий', `<span class="gbadge ${gcls}">${esc(p.aiProgAction||"—")}</span>`),
+      pair('Ход цены по сценарию', p.aiProgReturnPct!=null?"+"+p.aiProgReturnPct.toFixed(2)+"%":"—",
         'strat-num sent-pos'),
       pair(inName+' → '+outName, (p.aiProgEntry||"—")+" → "+(p.aiProgExit||"—")),
       pair('Точки', `<span class="muted" style="font-size:11px" title="${(p.aiProgReason||"").replace(/"/g,"&quot;")}">на графике прогноза</span>`),
     ];
   } else {
-    progCol = ['<div class="text-secondary">нет прибыльного сетапа на прогнозе остатка дня</div>'];
+    progCol = ['<div class="text-secondary">'+esc(p.aiProgReason || 'Для этого сигнала нет сценария сделки')+'</div>'];
   }
   // ИИ2-прогноз (python-ансамбль) — в том же столбце, под ИИ-прогнозом: ожидаемая доходность
   // за горизонт из predictions.json (горизонт — M15-бары вперёд, обычно 10 ≈ 2.5 ч).
   if(ai2Enabled){
-    if(p.ai2On){
+    if(p.ai2On && p.ai2MetaPass){
       const g2cls = p.ai2ProgAction==="BUY"?"ok":p.ai2ProgAction==="SELL"?"no":"warn";
       const er = (p.ai2ProgReturnPct==null)?0:p.ai2ProgReturnPct;
-      progCol.push('<div class="prep-sec-title" style="margin-top:8px">ИИ2-прогноз · python</div>');
-      progCol.push(pair('Рекомендация', `<span class="gbadge ${g2cls}">${esc(p.ai2ProgAction||"HOLD")}</span>`));
-      progCol.push(pair('Ожидаемая доходность', (er>=0?"+":"")+er.toFixed(2)+"%",
+      progCol.push('<div class="prep-sec-title" style="margin-top:8px">ИИ2-прогноз</div>');
+      progCol.push(pair('Сигнал по оценке цены', `<span class="gbadge ${g2cls}">${esc(p.ai2ProgAction||"HOLD")}</span>`));
+      progCol.push(pair('Оценка изменения цены', (er>=0?"+":"")+er.toFixed(2)+"%",
         'strat-num '+(er>0?'sent-pos':er<0?'sent-neg':'sent-0')));
       progCol.push(pair('Горизонт', p.ai2ProgHorizon? p.ai2ProgHorizon+" баров ≈ "+(p.ai2ProgHorizon*15/60).toFixed(1)+" ч" : "—"));
-    } else {
-      progCol.push('<div class="text-secondary" style="margin-top:8px;font-size:11px">ИИ2-прогноз · нет данных по тикеру</div>');
+    } else if(p.ai2On) {
+      progCol.push('<div class="text-secondary small mt-2">ИИ2 · оценка сделки недоступна. Статус ценового прогноза указан на графике.</div>');
     }
   }
 
@@ -1123,7 +1620,7 @@ function prepDetailHTML(p){
         'strat-num '+st),
     ];
   } else {
-    modelCol = ['<div class="text-secondary">выключена (--model)</div>'];
+    modelCol = ['<div class="text-secondary">Для этого сигнала нет оценки модели</div>'];
   }
 
   // --- 5. Проверки входа · заявка (столбец) ---
@@ -1132,11 +1629,13 @@ function prepDetailHTML(p){
     gateCol = ['<div class="text-secondary">данные о проверках недоступны</div>'];
   } else if(p.enterOk){
     gateCol = ['<div><span class="gbadge ok">✓ пройдено</span>'+
-      `<span class="text-secondary" style="font-size:11px"> — при --trade --execute auto заявка была бы создана</span></div>`];
+      `<span class="text-secondary" style="font-size:11px"> · перед отправкой движок сверит состояние счёта и лимиты</span></div>`];
   } else {
     const gates=p.gates||[];
     if(!gates.length){
-      gateCol = ['<div><span class="gbadge no">не пройдено</span></div>'];
+      const issueCode = (p.reason || "").replace(/^Сигнал недоступен: /, "");
+      const reason = window.TraderTipCycleDecision?.inputIssue(issueCode) || p.reason || "Движок пока не сообщил причину отказа.";
+      gateCol = [pair('Вход закрыт', esc(reason))];
     } else {
       gateCol = gates.map(g=>pair(
         `<span class="fw-semibold">${esc(g.name)}</span>`+
@@ -1146,46 +1645,76 @@ function prepDetailHTML(p){
     }
   }
 
-  // Общая высота = максимум по столбцам; короткие столбцы дополняются пустыми ячейками.
-  const maxLen = Math.max(stratCol.length, aiCol.length, progCol.length, modelCol.length, gateCol.length);
-  let h = '<table class="ptable prep-cols-t"><thead><tr>'+
-    '<th>Стратегии · сила</th><th>ИИ-модуль</th><th>ИИ-прогноз</th>'+
-    '<th>Нейросеть сделок</th><th>Проверки входа · заявка</th>'+
-    '</tr></thead><tbody>';
-  for(let r=0; r<maxLen; r++){
-    h += `<tr>`+
-      `<td>${stratCol[r]||''}</td><td>${aiCol[r]||''}</td><td>${progCol[r]||''}</td>`+
-      `<td>${modelCol[r]||''}</td><td>${gateCol[r]||''}</td></tr>`;
-  }
-  h += '</tbody></table>';
-  return h;
+  const groups = [
+    ["Стратегии · сила", stratCol],
+    ["ИИ-модуль", aiCol],
+    ["ИИ-прогноз", progCol],
+    ["Нейросеть сделок", modelCol],
+    ["Проверки входа · заявка", gateCol],
+  ];
+  return groups.map(([title, rows]) =>
+    `<section class="prep-group"><h4>${title}</h4>` +
+    rows.map(row => `<div class="prep-field"${rows === aiCol ? ' data-ai-model-cell' : ''}>${row}</div>`).join("") +
+    "</section>"
+  ).join("");
 }
 
 // Машинное обучение и рекомендации: что выучила нейросеть, насколько точна, какие
 // даёт рекомендации в настоящий момент.
+let modelReadGeneration=0;
 async function loadModel(){
   const card=$("#modelCard"); if(!card) return;
+  const generation=++modelReadGeneration;
   try{
     const m = await api("/api/model");
+    if(generation!==modelReadGeneration) return;
     card.hidden=false;
     const en = !!m.enabled;
-    $("#mEnabled").textContent = en ? "активен" : "выключен (--model)";
-    $("#mEnabled").style.color = en ? "var(--bs-success)" : "var(--bs-secondary-color)";
     const info = m.info||{trades:0, accuracy:0, global:{}};
+    const needsRebuild = !!info.needsRebuild;
+    const execution = m.execution||{};
+    const snapshot = execution.snapshot||{};
+    $("#mResearchSnapshot").textContent = m.researchSnapshot?.id||"Нет данных";
+    $("#mFrozenSnapshot").textContent = snapshot.id||"Нет закреплённого снимка";
+    $("#mExecutionState").textContent = execution.entriesBlocked ? "Новые входы приостановлены" : !en ? "Обучение выключено" : execution.mode === "FROZEN_RESEARCH" ? "Исторический режим: снимок закреплён" : "Только исследование";
+    $("#mExecutionDetail").textContent = execution.entriesBlocked
+      ? "У модели опыта нет независимого допуска полного торгового профиля. Этот запрет не блокирует сокращение позиций."
+      : execution.mode === "FROZEN_RESEARCH"
+      ? "Обучение и ручная пересборка не меняют закреплённый снимок. Это историческое исследование, без допуска к брокерским входам."
+      : "Оценки ниже относятся к исследованию. Обучение не включает модель в торговлю и не выдаёт торговый допуск.";
+    $("#mEnabled").textContent = !en ? "выключен" : needsRebuild ? "требует проверки" : info.trades > 0 ? "обучен" : "нет выборки";
+    $("#workspaceLearning").textContent = !en ? "Выключено" : needsRebuild ? "Требует проверки" : info.trades > 0 ? `${info.trades.toLocaleString('ru-RU')} сделок` : "Ожидает закрытых сделок";
+    $("#mEnabled").style.color = needsRebuild ? "var(--bs-danger)" : "var(--bs-body-color)";
+    $("#mSchema").textContent = info.featureSchemaVersion ? "Признаки · v"+info.featureSchemaVersion : "Версия признаков неизвестна";
+    if(info.trainingPolicyVersion) $("#mSchema").textContent += " · Допуск данных v"+info.trainingPolicyVersion;
+    const training = info.training||{};
+    const accepted = training.accepted||0, total = training.inputRecords||0;
+    $("#mTrainingState").textContent = needsRebuild ? "Приостановлено до переобучения" : accepted > 0 ? "Рассчитано на допущенной выборке" : "Ожидает пригодные записи";
+    $("#mEligibility").textContent = total > 0 ? `Допущено ${accepted.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')} записей` : "Обучающая выборка ещё не собрана";
+    $("#mRejected").textContent = total > 0 ? `Исключено: ${(total-accepted).toLocaleString('ru-RU')}` : "";
+    $("#mDataCoverage").value = total > 0 ? 100*accepted/total : 0;
+    const reasons = {unconfirmed_commission:"Комиссия не подтверждена брокером", accounting_issue:"Спорный учёт исполнения", missing_identity:"Нет идентификатора сделки или тикера", invalid_outcome:"Некорректный финансовый результат", missing_entry_snapshot:"Нет сохранённого контекста входа", missing_entry_decision:"Нет исходного снимка решения", invalid_entry_decision:"Исходное решение повреждено или не совпадает с записью", invalid_time:"Некорректное время входа или выхода", outcome_not_available:"Результат ещё не наступил", incomplete_features:"Неполный набор признаков", invalid_features:"Некорректные признаки", invalid_record:"Повреждённая запись", duplicate:"Повторная запись", conflicting_identity:"Разные данные с одним идентификатором", entry_features_mismatch:"Признаки отличаются от снимка входа", rebuild_required:"Модель требует переобучения"};
+    const excluded = Object.entries(training.excluded||{}).filter(([,n])=>n>0).sort((a,b)=>b[1]-a[1]);
+    $("#mExclusions").replaceChildren();
+    for(const [reason,n] of excluded){ const li=document.createElement("li"); li.textContent=`${reasons[reason]||reason} — ${n.toLocaleString('ru-RU')}`; $("#mExclusions").appendChild(li); }
+    $("#mExclusionDetails").hidden = excluded.length===0;
+    $("#mDatasetHash").textContent = training.datasetSHA256||"Нет данных";
+    $("#mPersistence").hidden = !info.persistenceError;
+    $("#mPersistence").textContent = info.persistenceError ? "Модель не сохранена. Проверьте доступность хранилища перед перезапуском." : "";
     $("#mTrades").textContent = (info.trades||0).toLocaleString('ru-RU');
-    $("#mAcc").textContent = info.accuracy ? (info.accuracy*100).toFixed(1)+"%" : "нет данных";
+    $("#mAcc").textContent = info.accuracySampleCount > 0 && Number.isFinite(info.accuracy) ? (info.accuracy*100).toFixed(1)+"% · n="+info.accuracySampleCount : "нет данных";
     const g = info.global||{};
-    $("#mWR").textContent = g.winRate!=null ? (g.winRate*100).toFixed(1)+"%" : "—";
-    $("#mEV").textContent = g.ev!=null ? ((g.ev>=0?"+":"")+g.ev.toFixed(2)+" п.п.") : "—";
+    $("#mWR").textContent = g.count>0 && g.winRate!=null ? (g.winRate*100).toFixed(1)+"%" : "—";
+    $("#mEV").textContent = g.count>0 && g.ev!=null ? ((g.ev>=0?"+":"")+g.ev.toFixed(2)+" п.п.") : "—";
     $("#learnBtn").disabled = !en;
-    $("#learnBtn").title = !en ? "Модель выключена (запустите с флагом --model)" : "Переобучить на всей истории сделок";
+    $("#learnBtn").title = !en ? "Модель выключена (запустите с флагом --model)" : "Проверить и переобучить на истории текущего счёта";
     $("#modelNote").textContent = en
-      ? "Обучение идёт автоматически в фоне каждые 5 минут на закрытых сделках. Точность — доля сделок, чей результат совпал с ожиданием модели."
+      ? "Модель учится только на пригодных закрытых сделках текущего счёта. Исключённые записи остаются в финансовой истории. Совпадение с историей сравнивает исход сделки со статистикой остальных сделок, включая более поздние. Это не проверка точности новых прогнозов. Допуск к торговле требует отдельного испытания."
       : "";
     const rows=$("#modelRows");
     const recs = m.recs||[];
     rows.innerHTML="";
-    if(!recs.length){ rows.innerHTML='<tr><td colspan="6"><div class="ordempty">Нейросеть пока ничего не рекомендует — накопите сделки (запустите --model и --trade).</div></td></tr>'; return; }
+    if(!recs.length){ rows.innerHTML='<tr><td colspan="6"><div class="ordempty">Рекомендаций пока нет. Для проверки модели используйте историю и виртуальную торговлю.</div></td></tr>'; return; }
     for(const it of recs){
       const bCls = Math.abs(it.bias)>0.2 ? (it.bias>0?"bias-pos":"bias-neg") : "bias-0";
       rows.insertAdjacentHTML("beforeend",
@@ -1197,57 +1726,74 @@ async function loadModel(){
         `<td class="text-end">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
     }
   }catch(e){
+    if(generation!==modelReadGeneration) return;
     card.hidden=false;
     $("#mEnabled").textContent="недоступен";
+    $("#mExecutionState").textContent="Торговый допуск неизвестен";
+    $("#mExecutionDetail").textContent="Нет актуального ответа. Прежний статус модели не подтверждает разрешение новых входов.";
+    $("#mResearchSnapshot").textContent="Нет актуальных данных";
+    $("#mFrozenSnapshot").textContent="Нет актуальных данных";
+    $("#workspaceLearning").textContent="Нет связи";
+    $("#mEligibility").textContent="Нет актуальных данных о выборке";
+    $("#mTrainingState").textContent="Статус недоступен";
+    $("#mRejected").textContent="";
+    $("#mDataCoverage").value=0;
+    $("#mExclusionDetails").hidden=true;
+    $("#mDatasetHash").textContent="Нет актуальных данных";
+    $("#mSchema").textContent="Версия признаков неизвестна";
+    $("#mPersistence").hidden=true;
     $("#mEnabled").style.color="var(--bs-danger)";
     $("#mTrades").textContent="—";
     $("#mAcc").textContent="—";
     $("#mWR").textContent="—";
     $("#mEV").textContent="—";
     $("#learnBtn").disabled=true;
+    $("#modelRows").innerHTML='<tr><td colspan="6"><div class="ordempty">Нет актуальных исследовательских оценок</div></td></tr>';
     $("#modelNote").textContent="ошибка загрузки /api/model: "+e.message;
   }
 }
 
 // принудительная покупка вручную из таблицы «Рынок · подготовка заявок».
-let buyTicker=null;
 const buyModalEl=$("#buyModal");
 const bsBuyModal = buyModalEl && window.bootstrap ? new bootstrap.Modal(buyModalEl) : null;
 $("#prepBody").addEventListener("click", e=>{
   const b=e.target.closest("button[data-buy]"); if(!b) return;
-  buyTicker=b.dataset.buy;
+  if(manualBuyPending)return;
+  const buyTicker=b.dataset.buy;
   const q=quotes.find(x=>x.ticker===buyTicker)||{};
   const price=b.dataset.price||q.buyLimit||q.price||0;
   let inf = `${buyTicker} (${q.name||""}) · сигнал ${q.signal||"—"}. `+
-    "Принудительная покупка вручную — независимо от ворот автоторговли.";
-  if(portfolio.live){ inf += " Реальная заявка будет выставлена на брокерский счёт Т-Инвестиций."; }
+    "Ручная заявка проходит проверки риска, объёма и незавершённых заявок перед отправкой.";
+  if(portfolio.live===true && portfolio.sandbox===true){ inf += " Заявка поступит в песочницу Т-Инвестиций и использует виртуальные деньги."; }
+  else if(portfolio.live===true && portfolio.sandbox===false){ inf += " Реальная заявка будет выставлена на брокерский счёт Т-Инвестиций."; }
+  else { inf += " Среда исполнения не подтверждена; обновите состояние счёта."; }
   $("#buymInfo").textContent = inf;
-  $("#buymQty").value = Math.max(1, Math.round((q.buyBudget||0)/price)||10);
   $("#buymPrice").value = price;
   $("#buymErr").hidden = true; // сбрасываем сообщение об ошибке при открытии
   $("#buymWait").hidden = true; // и состояние отправки (лоадер выключен, кнопка активна)
-  $("#buymOk").disabled = false;
+  prepareBuySizing(buyForms.modal,buyTicker,q,true);
   if(bsBuyModal) bsBuyModal.show(); else buyModalEl.hidden=false;
 });
 function closeBuyModal(){ if(bsBuyModal) bsBuyModal.hide(); else buyModalEl.hidden=true; }
+$("#buymRefresh").addEventListener("click",()=>{
+  const form=buyForms.modal;form.rules=null;
+  prepareBuySizing(form,form.ticker,quotes.find(q=>q.ticker===form.ticker));
+});
 // Крестик/фон Bootstrap-модалки сами закрывают окно; дублируем ручное закрытие.
 $("#buymClose").addEventListener("click", closeBuyModal);
 $("#buyModal").addEventListener("click", e=>{ if(e.target===$("#buyModal")) closeBuyModal(); });
 $("#buymOk").addEventListener("click", async ()=>{
-  if(!buyTicker) return;
-  const btn=$("#buymOk");
-  btn.disabled = true;                 // пока идёт запрос — кнопка неактивна
+  if(manualBuyPending||!buyForms.modal.ticker) return;
   $("#buymWait").hidden = false;       // показываем лоадер
   $("#buymErr").hidden = true;
   try{
-    await api("/api/buy",{ticker:buyTicker, qty:parseInt($("#buymQty").value), price:parseFloat($("#buymPrice").value)});
-    closeBuyModal(); loadData(); flash("Куплено: "+buyTicker);  // успех — окно закрывается
+    const ticker=await submitManualBuy(buyForms.modal);
+    if(ticker){closeBuyModal();flash("Запрос покупки "+ticker+" обработан. Исполнение — в заявках.");}
   }catch(e){
-    // Заявка НЕ создана: показываем ошибку прямо в окне и явно это фиксируем.
-    $("#buymErr").textContent = "❌ Заявка НЕ создана: " + (e.message||"неизвестная ошибка");
+    $("#buymErr").textContent = e.message||"Не удалось проверить заявку.";
     $("#buymErr").hidden = false;
   }finally{
-    btn.disabled = false;              // снова доступна кнопка
+    renderBuySizing(buyForms.modal);
     $("#buymWait").hidden = true;
   }
 });
@@ -1268,19 +1814,33 @@ const NAV=[
 function renderNav(){
   for(const id of ["sidebarNav","canvasNav"]){
     const ul=document.getElementById(id); if(!ul) continue;
-    ul.innerHTML="";
     for(const [cid,label,icon] of NAV){
       const el=document.getElementById(cid);
-      if(el && el.hidden) continue; // скрытый раздел (например, модель выключена) не показываем
+      if(!el) continue;
+      // Polling must preserve a focused link between keydown and activation.
+      const item=ul.querySelector('[data-section="'+cid+'"]');
+      if(item){item.hidden=el.hidden;continue;}
       const li=document.createElement("li"); li.className="nav-item";
+      li.dataset.section=cid;
+      li.hidden=el.hidden;
       const a=document.createElement("a");
       a.className="nav-link d-flex gap-2 align-items-center text-light";
       a.href="#"+cid;
       a.innerHTML='<i class="bi '+icon+'"></i><span>'+label+'</span>';
-      a.addEventListener("click", ()=>{
-        // На узких экранах после перехода закрываем offcanvas.
-        const oc=document.getElementById("sidebarCanvas");
-        if(oc && window.bootstrap && bootstrap.Offcanvas.getInstance(oc)) bootstrap.Offcanvas.getInstance(oc).hide();
+      if(id==="canvasNav") a.addEventListener("click", event=>{
+        if(event.button!==0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const menu=ul.closest(".offcanvas");
+        const drawer=window.bootstrap?.Offcanvas.getInstance(menu);
+        if(!drawer) return;
+        // Bootstrap restores focus to the header after the drawer closes.
+        // Finish the native fragment navigation after that focus restoration.
+        menu.addEventListener("hidden.bs.offcanvas", ()=>{
+          if(location.hash!==a.hash || !el.isConnected || el.hidden) return;
+          el.tabIndex=-1;
+          el.focus({preventScroll:true});
+          el.scrollIntoView({block:"start", behavior:"instant"});
+        }, {once:true});
+        drawer.hide();
       });
       li.appendChild(a); ul.appendChild(li);
     }
@@ -1289,38 +1849,39 @@ function renderNav(){
 
 async function loadBrokerStatus(){
   try{
-    const b = await api("/api/broker");
+    const b = await dashboardGET("/api/broker",new AbortController());
     const row=$("#brokerRow");
-    if(!b){ row.style.display="none"; return; }
+    if(!b||!portfolioFresh(b)) throw new Error("Устаревшее состояние брокера");
+    brokerStatusValidUntil=Date.parse(b.validUntil);
     // Идентификатор счёта, с которым работает программа (--account).
     const an=$("#accountName");
     if(an) an.textContent = b.launchAccount || "—";
     let s = "Брокер: "+(b.name||b.mode||"—");
-    if(b.balance!==undefined) s += " · Баланс "+fmtMoney(b.balance)+" ₽";
-    if(b.marketValue!==undefined && b.marketValue>0) s += " (по рынку "+fmtMoney(b.marketValue)+" ₽)";
+    if(Number.isFinite(b.balance)) s += " · Капитал по оценке брокера "+fmtMoney(b.balance)+" ₽";
     if(b.positions && b.positions.length) s += " · позиций "+b.positions.length;
     const last = (b.journal&&b.journal.length) ? b.journal[b.journal.length-1] : null;
     if(last) s += " · посл.: "+(last.isBuy?"купил":"продал")+" "+last.ticker+" "+last.shares+" шт";
     $("#brokerText").textContent=s; row.style.display="";
-  }catch(e){ const row=$("#brokerRow"); if(row) row.style.display="none"; }
+    renderTradingStatus();
+  }catch(e){
+    brokerStatusValidUntil=0;
+    renderTradingStatus();
+    const row=$("#brokerRow");
+    if(row){
+      row.style.display="";
+      $("#accountName").textContent="—";
+      $("#brokerText").textContent=$("#workspaceMode").dataset.mode==="disconnected"
+        ? "Подключение к брокеру выключено" : "Состояние счёта не подтверждено · ожидаем данные брокера";
+    }
+  }
 }
 
 // refreshBalance перечитывает «баланс» и позиции из API (депозит, свободный капитал,
 // зарезервировано) без пересчёта всей карты — вызывается сразу после каждой сделки
 // или заявки, чтобы суммы были актуальными, а не ждали следующего цикла опроса.
 async function refreshBalance(){
-  try{
-    const p = await api("/api/portfolio");
-    portfolio = p;
-    $("#deposit").value = p.deposit;
-    const live = !!p.live;                       // реальный счёт: баланс только для чтения
-    $("#deposit").readOnly = live;
-    $("#saveDeposit").disabled = live;
-    $("#free").textContent = fmtMoney(p.freeCapital)+" ₽";
-    $("#reserved").textContent = p.reserved? fmtMoney(p.reserved)+" ₽" : "—";
-    renderPositions();
-    loadBrokerStatus();
-  }catch(e){}
+  await loadPortfolioData(true);
+  loadBrokerStatus();
 }
 
 // заявки: предложенные на подтверждение и выставленные на счёт с фактическим
@@ -1330,42 +1891,332 @@ const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<"
 
 const stCls={ "в работе":"work", "исполнена":"fill", "предложена":"prop",
   "отменена":"hold", "ошибка":"err", "частично исполнена":"part" };
+let ordersReadSequence=0, ordersReadController=null;
+// A command acknowledgement and a current state read are different facts.
+// Keep each switch locked until a read started after its response confirms
+// state; polls cannot overwrite an in-flight selection or confirm older data.
+const executionControls=(()=>{
+  const controls={
+    manual:{id:"manualExec",path:"/api/mode",value:null,until:0,pending:null,readIssue:false},
+    short:{id:"shortExec",path:"/api/short",value:null,until:0,pending:null,readIssue:false}
+  };
+  let epoch=0,enabled=null;
+  const hasPending=()=>Object.values(controls).some(s=>!!s.pending);
+  function render(now=Date.now()){
+    for(const s of Object.values(controls)){
+      const node=document.getElementById(s.id),note=document.getElementById(s.id+"State");
+      if(!node)continue;
+      if(now>s.until)s.until=0;
+      const fresh=typeof s.value==="boolean"&&s.until>0&&now<=s.until;
+      if(typeof s.value==="boolean")node.checked=s.value;
+      node.disabled=enabled!==true||!fresh||!!s.pending;
+      node.setAttribute("aria-busy",String(!!s.pending));
+      node.dataset.state=s.pending?"pending":fresh&&enabled===true?"verified":"unknown";
+      if(note){
+        const verified=s===controls.manual?(s.value?"вручную":"автоматически"):(s.value?"разрешены":"запрещены");
+        const message=s.pending
+          ? (s.pending.phase==="sending"?"ожидаем ответ…":s.readIssue?"не подтверждено":"сверяем состояние…")
+          : enabled===false?"движок выключен":fresh?verified:s.readIssue?"состояние недоступно":"нет свежих данных";
+        if(note.textContent!==message)note.textContent=message;
+      }
+    }
+    const s=controls.short;
+    shortOn=enabled===true&&s.until>0&&now<=s.until&&!s.pending&&s.value===true;
+  }
+  function barrier(){
+    ++epoch;
+    ++ordersReadSequence;
+    if(ordersReadController)ordersReadController.abort();
+    ordersReadController=null;
+    tradingStatusSnapshot=null;tradingStatusValidUntil=0;renderTradingStatus();
+    return epoch;
+  }
+  function unavailable(){
+    for(const s of Object.values(controls)){s.until=0;s.readIssue=true;}
+    render();
+  }
+  function success(key,value){
+    return key==="manual"?"режим: "+(value?"входы и сигнальные выходы вручную; срочные защиты автоматически":"выполнять автоматически")
+      : "шорты: "+(value?"включены (маржинальная торговля)":"выключены");
+  }
+  function accept(snapshot,readEpoch,startedAt){
+    if(readEpoch!==epoch)return false;
+    if(typeof snapshot.manual!=="boolean"||typeof snapshot.short!=="boolean"||typeof snapshot.tradeOn!=="boolean")throw new Error("Неполное состояние переключателей");
+    const until=startedAt+ACCOUNT_MAX_AGE_MS;
+    if(Date.now()>until){unavailable();return false;}
+    enabled=snapshot.tradeOn;
+    for(const [key,s] of Object.entries(controls)){
+      if(s.pending?.phase==="sending")continue;
+      s.value=snapshot[key];s.until=until;s.readIssue=false;
+      if(s.pending&&readEpoch>=s.pending.responseEpoch){
+        const command=s.pending;s.pending=null;
+        if(command.acknowledged){
+          if(enabled&&s.value===command.requested)flash(success(key,s.value));
+          else flash("Текущее состояние отличается от запрошенного — проверьте переключатель",true);
+        }
+      }
+    }
+    render();renderTradingStatus();
+    return true;
+  }
+  async function request(key,requested){
+    const s=controls[key];
+    if(s.pending||enabled!==true||typeof s.value!=="boolean"||!s.until||Date.now()>s.until){render();return;}
+    const command={requested,phase:"sending",acknowledged:false,responseEpoch:Infinity};
+    s.pending=command;s.readIssue=false;barrier();render();
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ACCOUNT_MAX_AGE_MS);
+    try{
+      const result=await api(s.path,{[key]:requested},controller.signal);
+      if(result?.ok!==true)throw new Error("Сервер не подтвердил изменение");
+      command.acknowledged=true;
+    }catch(err){
+      flash("Изменение не подтверждено; сверяем состояние: "+(err?.name==="AbortError"?"истекло время ожидания":String(err?.message||err)),true);
+    }finally{
+      clearTimeout(timer);
+      command.phase="readback";s.until=0;
+      command.responseEpoch=barrier();render();
+      await loadOrders();
+    }
+  }
+  function bind(){
+    for(const [key,s] of Object.entries(controls)){
+      const node=document.getElementById(s.id);
+      if(node)node.addEventListener("change",event=>request(key,event.currentTarget.checked));
+    }
+    render();
+  }
+  return {epoch:()=>epoch,hasPending,render,accept,unavailable,bind};
+})();
+function clearOrderDetails(message){
+  for(const id of ["orderCycle","orderRejects","ordersEvents","recordedOrderHistory"]){
+    const node=document.getElementById(id);if(node)node.textContent=message;
+  }
+  for(const id of ["orderLastCycle","orderEntryProfile","orderDecisionAudit"]){
+    const node=document.getElementById(id);node.hidden=true;node.textContent="";
+  }
+  window.TraderTipCycleDecision?.renderBuyRefusals($("#orderBuyRefusals"),null);
+}
+function renderOrderDiagnostics(o){
+  const cycle=document.getElementById("orderCycle"), rejects=document.getElementById("orderRejects"), s=o.cycle;
+  const last=document.getElementById("orderLastCycle");
+  const fields=["quotes","invalidPrices","entryDataIssues","buySignals","decisions","proposed","proposalErrors","placementAttempts","placementReturnedOK","placementErrors","researchReleaseBlocked"];
+  const validCounts=observation=>observation&&fields.every(k=>Number.isSafeInteger(observation[k])&&observation[k]>=0);
+  const cycleTime=value=>{
+    const stamp=new Date(value);
+    if(typeof value!=="string"||value.startsWith("0001-")||!Number.isFinite(stamp.getTime()))throw new Error("Нет времени торгового цикла");
+    return stamp.toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК";
+  };
+  const counts=observation=>{
+    let text=`котировки ${observation.quotes} · недоступны ${observation.invalidPrices+observation.entryDataIssues} · сигналы покупки ${observation.buySignals} · решения по стратегиям ${observation.decisions}`;
+    if(Number.isSafeInteger(observation.confirmationWaits)&&observation.confirmationWaits>0)text+=` · ждут подтверждения ${observation.confirmationWaits}`;
+    text+=` · предложений ${observation.proposed} · попыток исполнения ${observation.placementAttempts} · ошибок ${observation.proposalErrors+observation.placementErrors}`;
+    if(observation.quoteDeadlineReached===true)text+=" · сбор котировок остановлен по лимиту времени";
+    if(observation.expiredSourceBars>0)text+=` · устаревших свечей ${observation.expiredSourceBars}`;
+    if(observation.candleReadTimeouts>0)text+=` · истёк срок получения свечей по ${observation.candleReadTimeouts} бумагам`;
+    if(observation.researchReleaseBlocked)text+=` · запрещено до независимого допуска ${observation.researchReleaseBlocked}`;
+    return text;
+  };
+  if(cycle){
+    const states={disabled:"Движок выключен",not_started:"После запуска цикл ещё не выполнен",running:"Цикл выполняется",waiting:"Ожидаем закрытую свечу M5",completed:"Цикл завершён",blocked:"Цикл не завершён",cancelled:"Цикл отменён",interrupted:"Цикл прерван"};
+    if(!validCounts(s)||!Object.hasOwn(states,s.state))throw new Error("Неполная статистика торгового цикла");
+    const completed=o.decision?.observation??(s.state==="completed"?s:null);
+    let summary="";
+    if(completed){
+      if(completed.state!=="completed"||!validCounts(completed))throw new Error("Неполный итог торгового цикла");
+      const title=o.decision?.restored===true?"Сохранённый итог цикла":"Итог последнего цикла";
+      summary=`${title} · ${cycleTime(completed.finishedAt)} · ${counts(completed)}`;
+    }
+    let text=states[s.state];
+    if(s.state!=="disabled"&&s.state!=="not_started"&&s.state!=="completed"){
+      text+=" · "+cycleTime(s.finishedAt&&!s.finishedAt.startsWith("0001-")?s.finishedAt:s.startedAt);
+      if(s.state!=="waiting"&&!summary)text+=" · "+counts(s);
+    }
+    if(cycle.textContent!==text)cycle.textContent=text;
+    if(last.textContent!==summary)last.textContent=summary;
+    last.hidden=summary==="";
+  }
+  window.TraderTipCycleDecision?.renderBuyRefusals($("#orderBuyRefusals"),o.decision);
+  const profile=$("#orderEntryProfile");
+  const profileMessages={
+    unselected:"Проверенный торговый профиль не выбран. Входы по исследовательским сигналам требуют допуска.",
+    restart_required:"Торговый профиль выбран. Перезапустите движок с выбранным профилем.",
+    unavailable:"Выбор торгового профиля не подтверждён. Новые входы заблокированы.",
+    outside_approval_window:"Допуск загруженного профиля сейчас не действует. Новые входы заблокированы.",
+    loaded:"Торговый профиль загружен. Перед входом движок сверяет допуск, настройки и счёт."
+  };
+  const profileText=o.entryProfileHold==="INDEPENDENT_EXPERIENCE_PROFILE_REQUIRED"
+    ?"Новые входы закрыты. Для включённой модели опыта нужен проверенный торговый профиль."
+    :Number.isSafeInteger(o.behaviorProfileHeld)&&o.behaviorProfileHeld>0
+      ?`Для новых входов по бумагам с поведенческим паспортом нужен проверенный торговый профиль. Бумаг: ${o.behaviorProfileHeld.toLocaleString("ru-RU")}.`
+      :Object.hasOwn(profileMessages,o.entryProfile)?profileMessages[o.entryProfile]:"";
+  if(profile.textContent!==profileText)profile.textContent=profileText;
+  profile.hidden=profileText==="";
+  const audit=$("#orderDecisionAudit"), recording=o.decisionAudit;
+  const auditMessages={
+    disk_full:"На диске нет места для записи журнала решений.",
+    recording_with_gap:"Запись журнала решений возобновилась. История с пропуском.",
+    unavailable:"Журнал решений недоступен. История может быть неполной."
+  };
+  const auditMessage=Object.hasOwn(auditMessages,recording?.state)?auditMessages[recording.state]:"";
+  const missed=recording?.missedCycles;
+  const auditText=auditMessage&&Number.isSafeInteger(missed)&&missed>0
+    ?`${auditMessage} Циклов без записи · ${missed.toLocaleString("ru-RU")}.`:auditMessage;
+  if(audit.textContent!==auditText)audit.textContent=auditText;
+  audit.hidden=auditText==="";
+  if(rejects){
+    rejects.replaceChildren();
+    const rows=Array.isArray(o.rejects)?o.rejects:[];
+    for(const r of rows){
+      const row=document.createElement("div");
+      const at=new Date(r.at);
+      const when=Number.isFinite(at.getTime())?at.toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК":"время не указано";
+      row.textContent=`${when} · ${r.ticker||"—"} · ${r.reason||"причина не указана"}`;
+      const phases={proposal:"подготовка предложения",placement:"исполнение заявки"};
+      if(Object.hasOwn(phases,r.phase))row.textContent+=" · "+phases[r.phase];
+      if(typeof r.code==="string")row.dataset.code=r.code;
+      if(typeof r.actionID==="string"&&r.actionID){row.textContent+=" · решение "+r.actionID;row.dataset.actionId=r.actionID;}
+      rejects.appendChild(row);
+    }
+    if(!rows.length)rejects.textContent="Записанных отклонений пока нет. Это не подтверждает наличие торгового сигнала.";
+    const dropped=o.failureDiagnosticsDropped;
+    if(dropped!==undefined&&(!Number.isSafeInteger(dropped)||dropped<0||dropped>0)){
+      const warning=document.createElement("div");
+      warning.className="alert alert-warning py-2 mb-2";
+      warning.setAttribute("role","status");
+      const known=Number.isSafeInteger(dropped)&&dropped>0;
+      warning.dataset.diagnosticsGap=known?"counted":"unavailable";
+      warning.textContent=known?`Пропущено записей диагностики: ${dropped}. Список причин неполный; проверьте журнал решений и состояние заявок.`:"Полнота списка причин не подтверждена; проверьте журнал решений и состояние заявок.";
+      rejects.prepend(warning);
+    }
+  }
+}
+function validRecordedOrder(row){
+  return row?.readOnly===true && typeof row.orderId==="string" && row.orderId.length>0 && row.id==="history:"+row.orderId &&
+    typeof row.ticker==="string" && typeof row.isBuy==="boolean" && typeof row.feeConfirmed==="boolean" &&
+    ["requestedShares","filledShares","recordedDeltas"].every(k=>Number.isSafeInteger(row[k])&&row[k]>0) &&
+    ["averageFillPrice","notionalRUB"].every(k=>Number.isFinite(row[k])&&row[k]>0) &&
+    Number.isFinite(row.reportedCommissionRUB)&&row.reportedCommissionRUB>=0 &&
+    ["full_recorded","partial_recorded","incomplete_history","overfilled"].includes(row.state);
+}
+function recordedFee(row){
+  const amount=row.reportedCommissionRUB.toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:6});
+  return row.feeConfirmed ? amount+" ₽" :
+    "не подтверждена (записано "+amount+" ₽)";
+}
+function recordedState(row){
+  const states={full_recorded:"Объём исполнен",partial_recorded:"Часть объёма; конечный статус брокера неизвестен",incomplete_history:"Неполная история: начало исполнений отсутствует",overfilled:"Превышение заявленного объёма — требуется сверка"};
+  const issues={missing_fill_prefix:"начало истории отсутствует",quantity_exceeds_request:"объём превышен",fee_adjustment_requires_review:"корректировка комиссии требует проверки",future_record_timestamp:"время записи находится в будущем"};
+  return states[row.state]+(row.issue?" · "+row.issue.split(";").map(k=>issues[k]||k).join("; "):"");
+}
+function orderDecisionDetails({entryDecisionId,entryStrategy,proactBranch,proactMul,lastFillReason}){
+  const lines=[];
+  if(typeof entryDecisionId==="string"&&/^[0-9a-f]{64}$/.test(entryDecisionId)){
+    const strategy=entryStrategy==="api-request"?"Запрос через API":entryStrategy;
+    if(strategy)lines.push(esc(strategy));
+    lines.push(`<span data-entry-decision-id="${entryDecisionId}" title="${entryDecisionId}">Решение входа ${entryDecisionId.slice(0,12)}</span>`);
+  }
+  if(proactBranch){
+    const size=Number.isFinite(proactMul)&&proactMul>0
+      ?" · "+proactMul.toLocaleString("ru-RU",{style:"percent",maximumFractionDigits:1})+" расчётного размера":"";
+    lines.push(esc("Ветка плана "+proactBranch+size));
+  }
+  if(lastFillReason)lines.push(esc(lastFillReason));
+  return lines.join("<br>");
+}
+function renderRecordedOrderHistory(history,orders){
+  const box=document.getElementById("recordedOrderHistory");
+  const rows=new Map();
+  if(!box)return rows;
+  box.replaceChildren();
+  if(history?.schema!=="acknowledged-native-order-history-v1" || history.readOnly!==true || history.status!=="ready" ||
+      !Array.isArray(history.rows)||history.rows.length>100||!history.rows.every(validRecordedOrder)){
+    box.textContent=history?.status==="disabled"?"Журнал исполнений не настроен.":
+      history?.status==="unacknowledged"?"История не подтверждена контрольной точкой. События показаны отдельно.":
+      "История исполнений недоступна. Текущие заявки показаны выше; повторяем чтение.";
+    return rows;
+  }
+  for(const row of history.rows)rows.set(row.orderId,row);
+  const represented=new Set(orders.map(it=>it.orderId).filter(Boolean));
+  const visible=history.rows.filter(row=>!represented.has(row.orderId));
+  const note=document.createElement("div");note.className="text-secondary mb-2 text-break";
+  note.textContent="Только чтение · до 100 заявок из сохранённого журнала. Это объёмы исполнений, а не результат закрытых сделок. "+
+    (history.rows.length-visible.length?"Исполнения текущих заявок указаны в их строках выше. ":"")+
+    (history.legacyRecords?`Старых записей без номера брокера: ${history.legacyRecords}; они не включены. `:"")+
+    (history.beyondCheckpointBytes?"Новые байты журнала ещё не подтверждены контрольной точкой и не показаны. ":"")+
+    (history.recoveryBlocked?"Восстановление учёта заблокировано; этот снимок не снимает ограничения. ":"")+
+    (history.truncated?`Всего записанных заявок: ${history.totalRecordedOrders}. `:"");
+  box.appendChild(note);
+  if(!visible.length){
+    const empty=document.createElement("div");empty.textContent=rows.size?"Все доступные исполнения указаны выше.":"Подтверждённых исполнений с номером брокера пока нет.";
+    box.appendChild(empty);return rows;
+  }
+  const wrap=document.createElement("div");wrap.className="table-responsive";
+  wrap.innerHTML='<table class="table tt-table align-middle mb-0"><thead><tr><th>Направление / тикер</th><th class="text-end">Исполнено / заявлено, шт.</th><th class="text-end">Средняя цена, ₽</th><th class="text-end">Оборот, ₽</th><th class="text-end">Комиссия</th><th>Состояние</th><th>Решение и причина</th><th>Последняя запись, МСК / номер брокера</th></tr></thead><tbody>'+
+    visible.map(row=>{
+      const stamp=parseTS(row.lastRecordedAt),when=stamp?stamp.toLocaleString("ru-RU",{timeZone:"Europe/Moscow"}):"время неизвестно";
+      return `<tr data-recorded-order="${esc(row.orderId)}"><td><span class="dir ${row.isBuy?'buy':'sell'}">${row.isBuy?'ПОКУПКА':'ПРОДАЖА'}</span> <b>${esc(row.ticker)}</b></td>`+
+        `<td class="text-end">${row.filledShares} / ${row.requestedShares}</td><td class="text-end">${fmtNum(row.averageFillPrice)}</td><td class="text-end">${fmtNum(row.notionalRUB)}</td>`+
+        `<td class="text-end">${esc(recordedFee(row))}</td><td>${esc(recordedState(row))}</td><td class="text-break">${orderDecisionDetails(row)||"—"}</td><td><span>${esc(when)}</span><small class="d-block text-break">${esc(row.orderId)}</small></td></tr>`;
+    }).join("")+'</tbody></table>';
+  box.appendChild(wrap);return rows;
+}
 async function loadOrders(){
   const box=$("#ordersList"); if(!box) return;
+  if(ordersReadController)ordersReadController.abort();
+  const sequence=++ordersReadSequence,controller=new AbortController(),controlEpoch=executionControls.epoch(),startedAt=Date.now();ordersReadController=controller;
   try{
-    const o = await api("/api/orders");
+    const o = await dashboardGET("/api/orders",controller);
+    if(sequence!==ordersReadSequence)return;
+    if (o.orders !== null && (!Array.isArray(o.orders) ||
+        !o.orders.every(row => row && typeof row.status === "string" && row.status.length))) {
+      throw new Error("Сервер вернул неполный список заявок");
+    }
+    const exits = $("#exitContinuations");
+    if(exits){
+      exits.replaceChildren();
+      const continuations = Array.isArray(o.exitContinuations) ? o.exitContinuations : [];
+      exits.hidden = continuations.length === 0;
+      for(const intent of continuations){
+        const row = document.createElement("div");
+        row.className = intent.suspended ? "text-warning-emphasis" : "text-body-secondary";
+        const state = intent.suspended ? "новые заявки на выход приостановлены — проверьте действующие заявки и позицию" :
+          "завершение ранее начатого выхода — автоматически, включая ручной режим";
+        row.textContent = `${intent.ticker}: осталось ${intent.remaining} акций · ${state}`;
+        exits.appendChild(row);
+      }
+    }
     // почему заявки (не) создаются: рынок закрыт / автоторговля не запущена /
     // пауза по риску / режим «вручную» / готов.
-    const ts=$("#tradeStatus");
-    if(ts && o.status){
-      ts.textContent = o.status;
-      if(!o.tradeOn || !o.marketOpen || /пауза/.test(o.status)) ts.style.color="var(--bs-danger)";
-      else if(/вручную/.test(o.status)) ts.style.color="var(--bs-secondary-color)";
-      else ts.style.color="var(--bs-success)";
-    }
-    const cb=$("#manualExec"); if(cb) cb.checked = !!o.manual;
-    shortOn = !!o.short;
-    const scb=$("#shortExec"); if(scb) scb.checked = shortOn;
+    if(typeof o.status!=="string"||typeof o.tradeOn!=="boolean"||typeof o.marketOpen!=="boolean"||typeof o.manual!=="boolean"||typeof o.short!=="boolean")throw new Error("Неполное состояние заявок");
+    tradingStatusSnapshot={status:o.status,tradeOn:o.tradeOn,manual:o.manual,marketOpen:o.marketOpen};
+    tradingStatusValidUntil=startedAt+ACCOUNT_MAX_AGE_MS;
+    renderTradingStatus();
+    renderOrderDiagnostics(o);
+    setCycleDecisionReport(o.decision ?? null,{observation:o.cycle,message:o.cycleMessage});
+    executionControls.accept(o,controlEpoch,startedAt);
     let html = '<table class="table tt-table align-middle mb-0 w-100"><thead><tr>'+
       '<th>Направление</th><th>Тикер</th><th class="text-end">Кол-во</th><th class="text-end">Цена</th>'+
       '<th class="text-end">Сумма</th><th class="text-end">Создана</th><th class="text-end">Δ портфель</th>'+
       '<th>Статус</th><th class="text-end">Действие</th></tr></thead><tbody>';
-    const list = (o.orders && o.orders.length) ? o.orders : [];
+    const list = o.orders ?? [];
+    const recordedRows=renderRecordedOrderHistory(o.recordedHistory,list);
     if(list.length){
       for(const it of list){
         const cls = it.isBuy ? "buy" : "sell";
         const st = stCls[it.status]||"hold";
         let act = "";
-        if(it.status==="предложена")
-          act = `<button class="btn btn-success btn-sm" data-id="${it.id}" data-act="confirm">Исполнить</button>`+
-                `<button class="btn btn-outline-secondary btn-sm" data-id="${it.id}" data-act="cancel">Отмена</button>`;
+        if(it.status==="предложена" && !it.stateIssue)
+          act = `<button class="btn btn-success btn-sm" data-id="${esc(it.id)}" data-revision="${esc(it.revision||"")}" data-act="confirm" ${/^[0-9a-f]{64}$/.test(it.revision||"")?"":"disabled"}>Исполнить</button>`+
+                `<button class="btn btn-outline-secondary btn-sm" data-id="${esc(it.id)}" data-revision="${esc(it.revision||"")}" data-act="cancel">Отмена</button>`;
+        else if((it.status==="в работе" || it.status==="частично исполнена") && it.orderId && !it.stateIssue)
+          act = `<button class="btn btn-outline-secondary btn-sm" data-id="${esc(it.id)}" data-broker-order-id="${esc(it.orderId)}" data-act="cancel">Снять заявку</button>`;
         // Дата создания заявки (в подсказке — полная дата и время). Парсим безопасно:
         // некорректный таймстамп не должен ронять рендер блока «Заявки».
-        const createdCell = fmtTimeCell(it.created, true);
+        const createdCell = it.stateIssue && (!it.created || it.created.startsWith("0001-")) ? '<td>—</td>' : fmtTimeCell(it.created, true);
         // Дельта общей суммы между ценой заявки и средней ценой тикера в портфеле.
         // Подсветка инлайн-цветом как в «Портфеле»: плюс — зелёный, минус — красный.
         let deltaCell = `<td class="text-end">—</td>`;
-        if(it.pfAvg){
+        if(it.pfAvg && !it.stateIssue){
           const up = (it.deltaTotal||0)>=0;
           const sign = up?"+":"−";
           const deltaStyle = up ? 'color:#0a7d3c;font-weight:600;background:#d4edda' : 'color:#a71d2a;font-weight:600;background:#f8d7da';
@@ -1373,38 +2224,47 @@ async function loadOrders(){
             `title="портфель: ${fmtNum(it.pfAvg)} ₽ · Δ ${up?"+":""}${fmtNum(it.deltaPct)}%">`+
             `${sign}${fmtNum(Math.abs(it.deltaTotal))} ₽</td>`;
         }
-        const dirlabel = it.short ? "ШОРТ" : (it.isBuy ? "ПОКУПКА" : "ПРОДАЖА");
+        const dirlabel = !it.ticker ? "—" : it.short ? "ШОРТ" : (it.isBuy ? "ПОКУПКА" : "ПРОДАЖА");
         // Защитная лимитная продажа после покупки — помечаем бейджем, чтобы отличать
         // её от обычной заявки (движок такую заявку не снимает по времени).
         // Процент надбавки защитной продажи: из портфельной средней цены, если она
         // доступна, иначе — из настроенного --protect-pct (pfAvg может не быть на живом счёте).
         const pc = it.pfAvg ? ((it.price/it.pfAvg-1)*100) : (it.protectPct? it.protectPct*100 : 0);
-        const protectBadge = it.protect ? ` <span class="badge" style="background:#0a7d3c">🛡 защита +${fmtNum(pc)}%</span>` : "";
+        const protectBadge = it.protect && !it.stateIssue ? ` <span class="badge" style="background:#0a7d3c">🛡 защита +${fmtNum(pc)}%</span>` : "";
         html += `<tr class="ordrow ${st}">`+
           `<td><span class="dir ${cls}">${dirlabel}</span>${protectBadge}</td>`+
-          `<td><b>${it.ticker}</b></td>`+
-          `<td class="text-end">${it.shares}</td>`+
-          `<td class="text-end">${fmtNum(it.price)} ₽</td>`+
-          `<td class="text-end">${fmtNum(it.shares*it.price)} ₽</td>`+
+          `<td><b>${esc(it.ticker)}</b></td>`+
+          `<td class="text-end">${it.ticker?it.shares:"—"}</td>`+
+          `<td class="text-end">${it.stateIssue?"—":fmtNum(it.price)+" ₽"}</td>`+
+          `<td class="text-end">${it.stateIssue?"—":fmtNum(it.shares*it.price)+" ₽"}</td>`+
           createdCell+
           deltaCell+
-          `<td><span class="st ${st}" ${it.errMsg?`title="${esc(it.errMsg)}"`:""}>${it.status||""}</span></td>`+
+          `<td><span class="st ${st}" ${it.errMsg?`title="${esc(it.errMsg)}"`:""}>${esc(it.status)}</span></td>`+
           `<td class="text-end"><span style="white-space:nowrap">${act}</span></td>`+
           `</tr>`;
+        const recorded=recordedRows.get(it.orderId);
+        if(recorded){
+          const decision=orderDecisionDetails(recorded);
+          html+=`<tr class="small"><td colspan="9">Исполнено ${recorded.filledShares} / ${recorded.requestedShares} шт. · средняя цена ${fmtNum(recorded.averageFillPrice)} ₽ · комиссия ${esc(recordedFee(recorded))} · ${esc(recordedState(recorded))}${decision?"<br>"+decision:""}</td></tr>`;
+        }else if(!it.stateIssue && it.entryDecision){
+          const decision=orderDecisionDetails({entryDecisionId:it.entryDecision.id,entryStrategy:it.entryDecision.strategy,proactBranch:it.proactBranch,proactMul:it.proactMul});
+          if(decision)html+=`<tr class="small"><td colspan="9">${decision}</td></tr>`;
+        }
         // Отклонённая заявка: дополнительно показываем расшифровку ошибки (что именно не так).
         if(it.status==="ошибка" && it.errMsg)
           html += `<tr class="ord-err"><td colspan="9">⚠ ${esc(it.errMsg)}</td></tr>`;
+        if(it.stateIssue)
+          html += `<tr class="ord-err"><td colspan="9">⚠ ${esc(it.stateIssue)}</td></tr>`;
       }
     } else {
-      const hint = o.live
-        ? ' Баланс и позиции — с реального брокерского счёта.'
-        : ' Включите автоторговлю (--trade).';
+      const hint = o.tradeOn
+        ? ' Движок включён. Причины ожидания и отказов — в разделах «Рынок · подготовка заявок» и «Риски».'
+        : ' Движок автоторговли не запущен (--trade).';
       html += `<tr><td colspan="9"><div class="ordempty">Заявок нет.${hint}</div></td></tr>`;
     }
     html += '</tbody></table>';
-    box.innerHTML = html;
-    // Чистая лента последних событий автоторговли (создание/исполнение/отмена,
-    // в т.ч. снятые «висевшие» заявки и по кнопке «Очистить в работе»).
+    setViewMarkup(box,html);
+    // Bounded journal history, including failures. Text is never trusted HTML.
     const evBox = $("#ordersEvents");
     if(evBox){
       const rec = (o.recent && o.recent.length) ? o.recent : [];
@@ -1412,15 +2272,25 @@ async function loadOrders(){
         const dir = it.isBuy ? "ПОКУПКА" : "ПРОДАЖА";
         const st = stCls[it.status] || "hold";
         const when = fmtTime(it.time, false);
-        return `<div class="ev"><span class="st ${st}">${it.status||""}</span>`+
-          `<span class="dir ${it.isBuy?'buy':'sell'}">${dir}</span><b>${it.ticker}</b>`+
+        return `<div class="ev"><span class="st ${st}">${esc(it.status)}</span>`+
+          `<span class="dir ${it.isBuy?'buy':'sell'}">${dir}</span><b>${esc(it.ticker)}</b>`+
           (it.shares?` ${it.shares} шт`:"")+
-          (it.message?`<span class="msg">· ${it.message}</span>`:"")+
-          `<span style="margin-left:auto">${when}</span></div>`;
+          (it.message?`<span class="msg">· ${esc(it.message)}</span>`:"")+
+          `<span style="margin-left:auto">${when}</span></div>`+
+          (it.status==="ошибка"&&it.message?`<details class="px-3 pb-2 small text-break"><summary>Причина ошибки</summary><div>${esc(it.message)}</div></details>`:"");
       }).join("");
-      evBox.innerHTML = eh || '<div class="ordrecent">Событий пока нет</div>';
+      setViewMarkup(evBox,eh || '<div class="ordrecent">Событий пока нет</div>');
     }
-  }catch(e){ box.innerHTML = '<div class="px-3 py-2 text-secondary small">недоступно: '+esc(e&&e.message||e)+'</div>'; }
+  }catch(e){
+    if(sequence!==ordersReadSequence)return;
+    executionControls.unavailable();
+    tradingStatusSnapshot=null;tradingStatusValidUntil=0;renderTradingStatus();
+    setCycleDecisionReport(cycleDecisionReport,{readFailed:true});
+    clearOrderDetails("Не удалось получить сведения о цикле и событиях. Повторяем чтение.");
+    setViewMarkup(box,'<div class="px-3 py-2 text-secondary small">недоступно: '+esc(e&&e.message||e)+'</div>');
+    const exits = $("#exitContinuations");
+    if(exits){ exits.hidden = false; exits.textContent = "Статус незавершённых выходов недоступен. Проверьте связь с сервером."; }
+  }finally{if(sequence===ordersReadSequence)ordersReadController=null;}
 }
 
 // fmtTimeCell / fmtTime — безопасный рендер таймстампа: некорректное/пустое значение
@@ -1445,27 +2315,27 @@ function parseTS(raw){
   }catch(e){ return null; }
 }
 
-$("#manualExec").addEventListener("change", async e=>{
-  try{
-    await api("/api/mode", {manual: e.target.checked});
-    flash("режим: " + (e.target.checked ? "подтверждать вручную" : "выполнять автоматически"));
-  }catch(err){ flash("не удалось: " + err.message); loadOrders(); }
-});
-
-$("#shortExec").addEventListener("change", async e=>{
-  try{
-    await api("/api/short", {short: e.target.checked});
-    flash("шорты: " + (e.target.checked ? "включены (маржинальная торговля)" : "выключены"));
-  }catch(err){ flash("не удалось: " + err.message); loadOrders(); }
-});
+executionControls.bind();
 
 $("#ordersList").addEventListener("click", async e=>{
-  const b=e.target.closest("button[data-act]"); if(!b) return;
+  const b=e.target.closest("button[data-act]"); if(!b||b.disabled||!b.isConnected) return;
+  const request={id:b.dataset.id};
+  if(b.dataset.act==="confirm"){
+    if(!/^[0-9a-f]{64}$/.test(b.dataset.revision||"")){flash("Обновите список заявок: предложение не подтверждено",true);return;}
+    request.revision=b.dataset.revision;
+  }else if(b.dataset.brokerOrderId){
+    request.brokerOrderId=b.dataset.brokerOrderId;
+  }else if(/^[0-9a-f]{64}$/.test(b.dataset.revision||"")){
+    request.revision=b.dataset.revision;
+  }else{
+    flash("Обновите список заявок перед отменой",true);return;
+  }
+  b.disabled=true;
   try{
-    await api("/api/orders/"+b.dataset.act, {id: b.dataset.id});
+    await api("/api/orders/"+b.dataset.act, request);
     loadOrders();
     refreshBalance(); // после сделки/заявки — актуальное значение «Баланс» из API
-    flash(b.dataset.act==="confirm" ? "Заявка исполнена" : "Заявка отменена");
+    flash(b.dataset.act==="confirm" ? "Заявка передана на исполнение. Статус — в заявках." : "Заявка отменена");
   }catch(err){ flash("ошибка: " + err.message); loadOrders(); }
 });
 
@@ -1477,25 +2347,20 @@ $("#clearWorking").addEventListener("click", async ()=>{
   try{
     const r = await api("/api/orders/clear", {});
     flash(r.cancelled>0 ? "Удалено заявок: "+r.cancelled : "Неисполненных заявок нет");
-  }catch(err){ flash("ошибка: " + err.message); }
+  }catch(err){ flash("ошибка: " + err.message,true); }
   btn.disabled=false;
   loadOrders();
   refreshBalance(); // отменённые заявки освобождают зарезервированные средства — обновляем «Баланс»
 });
-// Клик по плитке карты открывает внешнюю ссылку (если она есть) — без открытия попапа повторно.
-const MAP=$("#map");
-if(MAP) MAP.addEventListener("click", e=>{
-  const t=e.target.closest(".tile");
-  if(t && t.dataset.url) { e.stopPropagation(); window.open(t.dataset.url,"_blank"); }
-});
-
 // Кнопка «Обучить сейчас»: принудительно переобучает нейросеть на всей истории сделок.
 $("#learnBtn").addEventListener("click", async ()=>{
   const btn=$("#learnBtn"), note=$("#learnNote");
   btn.disabled=true; note.textContent="обучаю…";
   try{
-    await fetch("/api/model/learn",{method:"POST"});
-    note.textContent="Модель переобучена на всей истории — рекомендации обновлены.";
+    const result = await api("/api/model/learn", {});
+    if(!result.ok) throw new Error("Сервер не подтвердил завершение обучения");
+    const n = result.info?.training?.accepted||0;
+    note.textContent = n > 0 ? `Исследовательская модель обучена на ${n.toLocaleString('ru-RU')} сделках. Закреплённая торговая версия не изменена.` : "Пригодных сделок нет. Торговый допуск не выдан.";
   }catch(e){ note.textContent="ошибка обучения: "+e.message; }
   btn.disabled=false;
   loadModel();
@@ -1504,6 +2369,250 @@ $("#learnBtn").addEventListener("click", async ()=>{
 window.addEventListener("resize", ()=>requestAnimationFrame(renderMap));
 
 /* ---------- Слой исполнения (в блоке «Риски») ---------- */
+let behaviorRuntimePayload=null,behaviorRuntimeReadAt=0,behaviorRuntimeRenderUntil=0;
+let behaviorRuntimeController=null,behaviorRuntimeReadFailed=false;
+const behaviorStartupReasons={
+  REQUESTED_SOURCE_MISSING:"При запуске не найден файл stock-behavior.json.",
+  SOURCE_UNAVAILABLE_OR_UNSAFE:"При запуске не удалось безопасно прочитать файл правил.",
+  JSON_TIME_OR_BUDGET:"Файл правил пуст, повреждён или превышает допустимый размер.",
+  NATIVE_FIELD_CONTRACT:"Поля в файле правил не соответствуют ожидаемому формату.",
+  SCHEMA_OR_BUILD_TIME:"Версия формата или дата подготовки правил не прошла проверку.",
+  PASSPORT_IDENTITY_STATISTICS_OR_TIME:"В паспорте акции не прошли проверку код, период или статистика.",
+  EVENT_COUNT_EXCEEDS_HISTORY:"Число событий в паспорте превышает объём истории.",
+  WEEK_STATISTICS:"В паспорте некорректна статистика по дням недели.",
+  AGGREGATE_DAYS_DIFFER:"Общая глубина истории не совпадает с суммой по паспортам.",
+  OBSERVATION_TIME_REQUIRED:"Не удалось определить время проверки файла правил."
+};
+const behaviorRuntimeReasons=(() => {
+  const reasons={behavior_context_missing:"Нет текущего наблюдения",behavior_context_expired:"Наблюдение устарело",behavior_coverage_insufficient:"Недостаточная глубина истории",behavior_current_day_or_history_missing:"Нужны дневная история и закрытая свеча за сегодня",behavior_current_day_closed_bar_missing:"В торговом цикле нет пригодной закрытой свечи за сегодня",behavior_passport_missing:"Паспорт поведения отсутствует",behavior_passport_not_available:"Паспорт использует ещё недоступный период",behavior_period_invalid:"Период паспорта не подтверждён",behavior_identity_invalid:"Не совпадает идентификатор бумаги",behavior_ohlcv_invalid:"Некорректные свечи",behavior_bars_unordered:"Свечи повторяются или нарушен порядок",behavior_source_expired:"Источник устарел"};
+  Object.assign(reasons,{behavior_history_pending:"Загружаем дневную предысторию",behavior_history_timeout:"Источник не успел вернуть дневную историю",behavior_history_fetch_failed:"Не удалось получить дневную историю",behavior_history_cancelled:"Загрузка истории прервана",behavior_history_empty:"Источник не вернул закрытых дневных баров",behavior_history_expired:"Дневная история требует обновления",behavior_history_expired_or_mismatched:"Дневная история устарела или не соответствует наблюдению",behavior_history_observation_in_future:"История получена позже момента расчёта",behavior_history_receipt_day_mismatch:"Во время загрузки изменился день или время",behavior_history_days_unordered:"Дневные бары повторяются или нарушен порядок",behavior_history_ohlcv_invalid:"Некорректные дневные свечи",behavior_history_bar_outside_request:"Дневные бары вне запрошенного периода",behavior_history_bar_time_invalid:"В дневной истории нет корректного времени",behavior_history_response_oversized:"Источник вернул слишком много дневных баров",behavior_history_source_identity_unknown:"Источник дневной истории не подтверждён",behavior_history_source_panicked:"Ошибка источника дневной истории",behavior_history_inputs_unrecordable:"Не удалось зафиксировать версию дневной истории",behavior_intraday_interval_required:"Для контекста нужен внутридневной интервал"});
+  return reasons;
+})();
+const behaviorRuntimeClock = new Intl.DateTimeFormat("ru-RU", {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Europe/Moscow"
+});
+function behaviorRuntimeStatus(title, note, source=""){
+  if(behaviorRuntimeReadFailed&&behaviorRuntimePayload){
+    note="Связь прервалась. Последний ответ получен в "+behaviorRuntimeClock.format(behaviorRuntimeReadAt)+" МСК. "+note;
+  }
+  $("#behaviorRuntimeCard").hidden=false;
+  setViewText($("#behaviorRuntimeState"),title);
+  setViewText($("#behaviorRuntimeNote"),note);
+  setViewText($("#behaviorRuntimeSource"),source);
+}
+function clearBehaviorRuntime(message="Контекст недоступен"){
+  behaviorRuntimePayload=null;
+  behaviorRuntimeStatus(message,"Нет актуального расчёта. Входы проверяет движок.");
+  $("#behaviorRuntimeRows").replaceChildren();
+}
+function behaviorHistoryIsCurrent(h,now){
+  const observed=Date.parse(h?.observedAt);
+  return h&&!h.issue&&/^[0-9a-f]{64}$/.test(h.inputsId||"")&&Number.isFinite(observed)&&observed<=now&&Date.parse(h.validUntil)>now;
+}
+function updateBehaviorRuntimeRows(records, now){
+  const body=$("#behaviorRuntimeRows");
+  const previous=new Map(Array.from(body.rows, row=>[row.dataset.ticker,row]));
+  let cursor=body.firstElementChild;
+  for(const item of records){
+    const h=item.history, prepared=item.preparedHistory;
+    const historyReady=!h||behaviorHistoryIsCurrent(h,now);
+    const preparedReady=behaviorHistoryIsCurrent(prepared,now);
+    const b=item.evidence, evidenceUntil=Date.parse(b?.validUntil), observed=Date.parse(b?.at);
+    const ready=historyReady&&item.status==="CONTEXT_READY"&&b&&b.ticker===item.ticker&&/^[0-9a-f]{64}$/.test(b.id||"")&&/^[0-9a-f]{64}$/.test(b.stateId||"")&&Number.isFinite(observed)&&observed<=now&&evidenceUntil>now&&evidenceUntil-observed<=120000;
+    const ticker=item.ticker||"—";
+    const state=ready?(b.vetoLong||b.vetoShort?"Расчёт ограничивает вход":"Контекст рассчитан")
+      : preparedReady?"Предыстория загружена" : prepared?"Подготовка к открытию":"Вход заблокирован";
+    const coverage=item.days>0&&item.requiredDays>0
+      ? "Дней в расчёте: "+item.days+" (минимум "+item.requiredDays+")" : "";
+    const dailyHistory=ready||!prepared?h:preparedReady?prepared:null;
+    const daily=dailyHistory&&Number.isSafeInteger(dailyHistory.rows)&&dailyHistory.rows>0 ? "Дневных свечей: "+dailyHistory.rows : "";
+    const issue=item.issue==="behavior_current_day_or_history_missing"&&historyReady&&daily
+      ? "behavior_current_day_closed_bar_missing" : item.issue;
+    const why=ready ? (b.why||"В текущем контексте ограничений нет")
+      : preparedReady ? "Ожидаем первую закрытую свечу сессии"
+      : prepared ? (behaviorRuntimeReasons[prepared.issue]||"Дневная история требует обновления")
+      : item.status==="CONTEXT_READY" ? "Срок контекста истёк"
+      : Object.hasOwn(behaviorRuntimeReasons,issue) ? behaviorRuntimeReasons[issue] : "Контекст не подтверждён";
+    const caption = value => value ? '<div class="small text-secondary">'+esc(value)+'</div>' : "";
+    const until=ready ? "До "+behaviorRuntimeClock.format(evidenceUntil)+" МСК" : "";
+    for(const history of [h,prepared]){
+      const historyUntil=Date.parse(history?.validUntil);
+      if(historyUntil>now)behaviorRuntimeRenderUntil=Math.min(behaviorRuntimeRenderUntil,historyUntil);
+    }
+    if(ready)behaviorRuntimeRenderUntil=Math.min(behaviorRuntimeRenderUntil,evidenceUntil);
+    const row=previous.get(ticker)||document.createElement("tr");
+    row.dataset.ticker=ticker;
+    setViewMarkup(row,"<td>"+esc(ticker)+"</td><td>"+esc(state)+caption(coverage)+caption(daily)+"</td><td>"+esc(why)+caption(until)+"</td>");
+    if(row!==cursor)body.insertBefore(row,cursor);
+    cursor=row.nextElementSibling;
+    previous.delete(ticker);
+  }
+  for(const row of previous.values())row.remove();
+}
+function renderBehaviorRuntime(){
+  const state=behaviorRuntimePayload,now=Date.now();
+  if(!state)return;
+  behaviorRuntimeRenderUntil=behaviorRuntimeReadAt+120000;
+  if(now>=behaviorRuntimeRenderUntil){clearBehaviorRuntime("Срок контекста истёк");return;}
+  const source=state.source;
+  if(source){
+    const allowed=source.schema==="behavior-source-v1" && Number.isFinite(Date.parse(source.observedAt)) && Date.parse(source.observedAt)<=now && source.readOnly===true && ["trainingEligible","executionAuthorized","validatedOOS","liveApproved"].every(k=>source[k]===false) && ["LOADED","MISSING","REVIEW_REQUIRED","DISABLED","UNOBSERVED"].includes(source.status);
+    if(!allowed){clearBehaviorRuntime("Версия настроек не подтверждена");return;}
+    if(source.entryBlocked){
+      $("#behaviorRuntimeRows").replaceChildren();
+      const reason=Object.hasOwn(behaviorStartupReasons,source.reason)
+        ? behaviorStartupReasons[source.reason] : "Не удалось подтвердить правила при запуске.";
+      behaviorRuntimeStatus(source.status==="MISSING"?"Файл поведенческих правил отсутствует":"Поведенческие правила требуют проверки",
+        reason+" Новые входы заблокированы. Движок проверяет сокращение открытых позиций отдельно.");
+      return;
+    }
+    if(source.status==="DISABLED"){
+      $("#behaviorRuntimeRows").replaceChildren();
+      behaviorRuntimeStatus("Поведенческий фильтр выключен","Загрузка файла правил отключена. Движок проверяет торговый допуск и риск отдельно.");
+      return;
+    }
+    if(source.status!=="LOADED"||source.available!==true||source.requested!==true||source.filePresent!==true||source.entryBlocked!==false||!Number.isInteger(source.passports)||source.passports<1||!/^[a-f0-9]{64}$/.test(source.sourceSHA256||"")){
+      clearBehaviorRuntime("Версия настроек не подтверждена");return;
+    }
+  }
+  const version=source?"Версия при старте · паспортов: "+source.passports+" · SHA-256 "+source.sourceSHA256:"";
+  if(state.engineAvailable===false){
+    $("#behaviorRuntimeRows").replaceChildren();
+    behaviorRuntimeStatus("Движок не подключён","Настройки прочитаны. Расчёт контекста появится после запуска движка.",version);
+    return;
+  }
+  const title=state.enabled?"Контекст исследовательских правил":"Правила не подключены";
+  let note=state.researchReleaseRequired?"Входы по этим правилам требуют независимой проверки торгового профиля.":"Торговый допуск проверяется отдельно.";
+  const preparing=state.records.filter(item=>item.preparedHistory);
+  if(preparing.length){
+    const ready=preparing.filter(item=>behaviorHistoryIsCurrent(item.preparedHistory,now)).length;
+    note=`Дневная история к открытию: ${ready} из ${preparing.length}. `+note;
+  }
+  behaviorRuntimeStatus(title,note,version);
+  updateBehaviorRuntimeRows(state.records,now);
+}
+async function loadBehaviorRuntime(){
+  if(!$("#behaviorRuntimeCard")||behaviorRuntimeController)return;
+  const current=new AbortController();
+  behaviorRuntimeController=current;
+  if(!behaviorRuntimePayload&&$("#behaviorRuntimeCard").hidden){
+    behaviorRuntimeStatus("Загружаем контекст…","Ожидаем расчёт движка.");
+  }
+  const timeout=setTimeout(()=>current.abort(),8000);
+  try{
+    const response=await fetch("/api/behavior/runtime",{cache:"no-store",signal:current.signal});
+    if(!response.ok)throw Error("HTTP");
+    const state=await response.json();
+    if(state.status!=="RESEARCH_ONLY"||state.executionAuthorized!==false||!Array.isArray(state.records)){
+      clearBehaviorRuntime("Ответ о контексте не подтверждён");return;
+    }
+    behaviorRuntimePayload=state;
+    behaviorRuntimeReadAt=Date.now();
+    behaviorRuntimeReadFailed=false;
+    renderBehaviorRuntime();
+  }catch(_){
+    behaviorRuntimeReadFailed=true;
+    if(behaviorRuntimePayload)renderBehaviorRuntime();
+    else clearBehaviorRuntime();
+  }finally{
+    clearTimeout(timeout);
+    behaviorRuntimeController=null;
+  }
+}
+
+let configurationReadGeneration=0;
+let candidateProfileReadGeneration=0,candidateProfileValidUntil=0;
+function clearCandidateProfile(message="Профиль недоступен"){
+  const card=$("#candidateProfileCard");if(!card)return;
+  candidateProfileValidUntil=0;card.hidden=false;
+  $("#candidateProfileState").textContent=message;
+  $("#candidateProfileNote").textContent="Нет актуального снимка компонентов. Независимый торговый выпуск не подтверждён.";
+  $("#candidateProfilePerformance").textContent="";$("#candidateProfilePerformance").hidden=true;
+  $("#candidateProfileHash").textContent="Нет актуальных данных";
+  $("#candidateProfileRows").replaceChildren();$("#candidateProfileMissing").replaceChildren();
+}
+function expireCandidateProfile(now=Date.now()){
+  if(candidateProfileValidUntil&&now>=candidateProfileValidUntil)clearCandidateProfile("Снимок компонентов устарел");
+}
+async function loadCandidateProfile(){
+  if(!$("#candidateProfileCard"))return;
+  const generation=++candidateProfileReadGeneration;
+  try{
+    const state=await api("/api/execution/profile");if(generation!==candidateProfileReadGeneration)return;
+    const now=Date.now(),at=Date.parse(state.observedAt),until=Date.parse(state.validUntil);
+    const labels={configuration:"Настройки",experienceModel:"Модель опыта",tuning:"Автонастройка",adaptive:"Адаптация",ai:"ИИ-модуль",ai2:"ИИ2",forecastBuffer:"Отложенные прогнозы",proactive:"Проактивный контур",behavior:"Поведенческие правила"};
+    const states={CAPTURED:"Снимок получен",DISABLED:"Выключено",UNAVAILABLE:"Снимок недоступен",UNSUPPORTED:"Фиксация ещё не реализована"};
+    if(state.available!==true||state.schema!=="execution-candidate-profile-v1"||state.scope!=="captured_components"||!/^[0-9a-f]{64}$/.test(state.id||"")||state.fullProfileReady!==false||state.executionAuthorized!==false||state.liveAuthorized!==false||!Array.isArray(state.components)||state.components.length!==9||!Array.isArray(state.missingBindings)||!state.missingBindings.length||!Number.isFinite(at)||!Number.isFinite(until)||at>now+1000||until-at!==30000||now>=until)throw new Error("Неполный профиль");
+    const seen=new Set();
+    for(const component of state.components){
+      if(!Object.hasOwn(labels,component.name)||seen.has(component.name)||!Object.hasOwn(states,component.state)||
+        (component.state==="CAPTURED"?(!/^[0-9a-f]{64}$/.test(component.id||"")||!Number.isSafeInteger(component.bytes)||component.bytes<=0):!!component.id))throw new Error("Неполный состав профиля");
+      seen.add(component.name);
+    }
+    candidateProfileValidUntil=until;$("#candidateProfileCard").hidden=false;
+    $("#candidateProfileState").textContent="Исследовательский снимок собран";
+    $("#candidateProfileNote").textContent="Полный профиль ещё не выпущен. Снимки компонентов не разрешают новые сделки.";
+    const performanceNote=$("#candidateProfilePerformance");
+    performanceNote.textContent="";performanceNote.hidden=true;
+    const portfolio=state.portfolio;
+    if(portfolio&&/^[0-9a-f]{64}$/.test(portfolio.id||"")){
+      const expiry=Date.parse(portfolio.expiresAt);
+      const matches=portfolio.matches===true&&Number.isFinite(expiry)&&expiry>now&&state.definition?.id===portfolio.definitionID;
+      if(matches)candidateProfileValidUntil=Math.min(until,expiry);
+      $("#candidateProfileState").textContent=matches?"Параметры песочницы сверены с допуском":"Профиль песочницы требует проверки";
+      $("#candidateProfileNote").textContent="Версия "+portfolio.id.slice(0,12)+". "+(matches?"Движок проверяет допуск и риск перед каждой заявкой на новый вход.":(portfolio.issue||"Данные допуска недоступны."));
+      const p=portfolio.performance;
+      if(p&&[p.from,p.until].every(v=>Number.isFinite(Date.parse(v)))&&
+        [p.netPnL,p.initialEquity,p.return,p.annualizedReturn,p.maxDrawdown,p.worstDay?.pnl,p.worstMonth?.pnl].every(Number.isFinite)){
+        const rub=new Intl.NumberFormat("ru-RU",{style:"currency",currency:"RUB",maximumFractionDigits:2});
+        const pct=new Intl.NumberFormat("ru-RU",{style:"percent",maximumFractionDigits:2});
+        const date=new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",dateStyle:"short"});
+        performanceNote.textContent=`Проверка с ${date.format(new Date(p.from))} до ${date.format(new Date(p.until))} · ${rub.format(p.netPnL)} (${pct.format(p.return)}) после издержек на капитал ${rub.format(p.initialEquity)} · годовой пересчёт ${pct.format(p.annualizedReturn)} · просадка по сохранённым оценкам ${pct.format(p.maxDrawdown)} · худший день ${p.worstDay.period} ${rub.format(p.worstDay.pnl)} · худший месяц ${p.worstMonth.period} ${rub.format(p.worstMonth.pnl)}`;
+        const gap=p.marketCoverage?.maxHeldBookGapSeconds;
+        if(Number.isFinite(gap)&&gap>=0){
+          const number=new Intl.NumberFormat("ru-RU",{maximumFractionDigits:1});
+          const duration=gap>=3600?number.format(gap/3600)+" ч":
+            gap>=60?number.format(gap/60)+" мин":number.format(gap)+" с";
+          performanceNote.textContent+=" · самый долгий промежуток без обновления стакана при открытой позиции "+duration;
+        }
+        performanceNote.hidden=false;
+      }
+    }
+    $("#candidateProfileHash").textContent=state.id;$("#candidateProfileRows").replaceChildren();
+    for(const component of state.components){
+      const tr=document.createElement("tr"),name=document.createElement("td"),status=document.createElement("td");
+      name.textContent=labels[component.name];status.textContent=states[component.state];
+      if(component.id){const id=document.createElement("small");id.className="d-block text-secondary";id.textContent=component.id.slice(0,12);status.appendChild(id);}
+      tr.append(name,status);$("#candidateProfileRows").appendChild(tr);
+    }
+    const conditions={proactive_snapshot_unavailable:"Доступное состояние проактивного контура",proactive_input_and_session_attestation_missing:"Проверенные данные плана торговой сессии",proactive_runtime_state_observation_unattested:"Подтверждённое состояние проактивного контура",proactive_full_profile_release_binding:"Независимый допуск проактивного алгоритма",proactive_post_decision_execution_unbound:"Проверка проактивных ограничений перед исполнением",proactive_post_decision_mc_unbound:"Проверка моделирования риска перед исполнением",ai2_snapshot_unavailable:"Доступные данные ИИ2",ai2_training_and_forecast_provenance_unverified:"Проверенная история обучения и прогнозов ИИ2",ai2_runtime_state_observation_unattested:"Подтверждённое состояние ИИ2",ai2_full_profile_release_binding:"Независимый допуск полного алгоритма ИИ2",forecast_buffer_upstream_forecast_binding_missing:"Проверенная связь отложенной заявки с прогнозом",forecast_buffer_state_observation_unattested:"Подтверждённое состояние отложенных заявок",forecast_buffer_release_binding:"Независимый допуск отложенных прогнозов",behavior_source_and_session_attestation_missing:"Подтверждённые данные и торговая сессия поведенческих правил",behavior_passport_input_provenance_unverified:"Проверенная история поведенческих паспортов",behavior_release_binding:"Независимый допуск поведенческих правил",verified_code_identity:"Проверенная связь с кодом и сборкой",strategy_definition:"Полное определение алгоритма",data_provenance:"Проверенная история данных",independent_evaluation:"Независимая оценка стратегии",full_profile_publisher:"Контролируемый выпуск",experience_model_release_binding:"Допуск модели опыта",experience_model_unusable:"Пригодные обучающие наблюдения",tuning_entries_blocked:"Разрешение сохранённого запрета автонастройки",experienceModel_snapshot_unavailable:"Доступный снимок модели опыта",tuning_snapshot_unavailable:"Доступный снимок автонастройки",adaptive_artifact_adapter_missing:"Фиксация адаптивного состояния",adaptive_snapshot_unavailable:"Доступный снимок адаптивного состояния",adaptive_entries_blocked:"Проверенная история для адаптивного контроля",adaptive_release_binding:"Независимая проверка адаптивного состояния",ai_artifact_adapter_missing:"Фиксация ИИ-модуля",ai2_artifact_adapter_missing:"Фиксация ИИ2",forecastBuffer_artifact_adapter_missing:"Фиксация отложенных прогнозов",proactive_artifact_adapter_missing:"Фиксация проактивного контура",behavior_artifact_adapter_missing:"Привязка поведенческих правил к данным"};
+    $("#candidateProfileMissing").replaceChildren();
+    for(const key of state.missingBindings){const li=document.createElement("li");li.textContent=Object.hasOwn(conditions,key)?conditions[key]:"Дополнительная независимая проверка";$("#candidateProfileMissing").appendChild(li);}
+  }catch(e){if(generation===candidateProfileReadGeneration)clearCandidateProfile();}
+}
+async function loadConfiguration(){
+  const card=$("#configProfileCard");if(!card)return;
+  const generation=++configurationReadGeneration;
+  try{
+    const state=await api("/api/execution/configuration");
+    if(generation!==configurationReadGeneration)return;
+    if(!state.available||state.schema!=="execution-configuration-v1"||state.scope!=="configuration_only"||!/^[0-9a-f]{64}$/.test(state.id||"")||state.fullProfileReady!==false||state.executionAuthorized!==false||!Array.isArray(state.missingBindings)||state.missingBindings.length===0)throw new Error("Согласованный снимок параметров не получен");
+    card.hidden=false;
+    $("#cfgProfileState").textContent="Снимок параметров доступен";
+    $("#cfgProfileNote").textContent="Полный торговый профиль ещё не выпущен. Этот снимок не разрешает новые сделки.";
+    $("#cfgProfileHash").textContent=state.id;
+    const names={behavior_artifact_binding:"Артефакт поведенческих правил",verified_code_identity:"Проверенная версия кода",strategy_definition:"Версия торгового алгоритма",data_provenance:"Подтверждённая версия данных",independent_evaluation:"Независимая оценка",full_profile_publisher:"Контролируемый выпуск полного профиля",adaptive_state_binding:"Версия адаптивного состояния",tuning_profile_binding:"Версия профиля автонастройки",ai_model_artifacts:"Полные артефакты ИИ-моделей",ai2_artifacts:"Артефакты ИИ2",forecast_artifact_binding:"Версия прогноза",experience_model_release_binding:"Допуск модели опыта",proactive_runtime_evidence:"Исходные наблюдения проактивного контура"};
+    $("#cfgProfileMissing").replaceChildren();
+    for(const key of state.missingBindings){const li=document.createElement("li");li.textContent=Object.hasOwn(names,key)?names[key]:"Неописанное условие выпуска";$("#cfgProfileMissing").appendChild(li);}
+  }catch(e){
+    if(generation!==configurationReadGeneration)return;
+    card.hidden=false;
+    $("#cfgProfileState").textContent="Снимок параметров недоступен";
+    $("#cfgProfileNote").textContent="Актуальная версия не подтверждена. Прежний снимок не даёт торгового допуска.";
+    $("#cfgProfileHash").textContent="Нет актуальных данных";
+    $("#cfgProfileMissing").replaceChildren();
+  }
+}
 // loadStartup — GET /api/startup: параметры слоя исполнения (exec-confirm/exec-hold),
 // режим, живые лимитки, пауза после ошибок, шорты и ключевые гейты. Цветные чипы — dup
 // консольного отчёта main.go; подраздел скрыт, пока движок автоторговли выключен.
@@ -1532,6 +2641,8 @@ function loadStartup(){
 loadStartup();
 loadData();
 setInterval(loadData, 5000);
+setInterval(()=>expireDashboardViews(),1000);
+document.addEventListener("visibilitychange",()=>{expireDashboardViews();if(!document.hidden)loadData();});
 
 // Независимое обновление блоков подготовка/заявки/риски/адаптив/модель/брокер КАЖДЫЕ 5
 // секунд. Раньше они вызывались внутри цепочки loadData: если один из ранних запросов
@@ -1541,7 +2652,7 @@ setInterval(loadData, 5000);
 // (busy-флаг), при сбое одного другие продолжают обновляться, и минимальный период
 // гарантирован ~5с.
 (function(){
-  var blocks = [loadBrokerStatus, loadOrders, loadRisk, loadAdaptive, loadMarket, loadModel];
+  var blocks = [loadBrokerStatus, loadOrders, loadRisk, loadAdaptive, loadMarket, loadModel, loadConfiguration, loadCandidateProfile, loadBehaviorRuntime];
   blocks.forEach(function(fn){
     var busy = false;
     function tick(){
@@ -1554,6 +2665,11 @@ setInterval(loadData, 5000);
     tick();
   });
 })();
+
+setInterval(()=>{
+  if(behaviorRuntimePayload&&Date.now()>=behaviorRuntimeRenderUntil)renderBehaviorRuntime();
+},1000);
+setInterval(()=>expireCandidateProfile(),1000);
 
 /* ---------- Живые обратные отсчёты плашек слоя исполнения ---------- */
 // fmtClock — миллисекунды → «Xм Yс» / «Yс». Используется живым отсчётом «до исполнения»,

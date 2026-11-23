@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"math"
 	"math/rand"
@@ -21,46 +20,92 @@ import (
 	"tradertip/internal/tune"
 )
 
+const optUnplannedCarryReason = "внутридневная позиция перенесена на следующую сессию"
+
 // ─── Контекст оценки ─────────────────────────────────────────────────────────
 
 type evalCtx struct {
-	stocks   []backtest.BasketStock
-	sigCache *backtest.SignalCache
-	dayTimes map[string][]string
-	valStart string
-	fit      FitCfg
+	limits         *optimizerSandboxLimits
+	initialCapital float64
+	runner         optBasketRunner
+	stocks         []backtest.BasketStock
+	sigCache       *backtest.SignalCache
+	dayTimes       []optOutcomeTime
+	fit            FitCfg
+	window         wfFold
 }
 
 func (ec *evalCtx) dayOf(tr backtest.Trade) string {
-	if ts, ok := ec.dayTimes[tr.Ticker]; ok && tr.EntryTime >= 0 && tr.EntryTime < len(ts) {
-		return ts[tr.EntryTime]
+	if tr.EntryTime < 0 || tr.ExitTime < tr.EntryTime || tr.ExitTime >= len(ec.dayTimes) {
+		return ""
 	}
-	return "9999-12-31"
+	entry, exit := ec.dayTimes[tr.EntryTime], ec.dayTimes[tr.ExitTime]
+	if entry.Ticker != tr.Ticker || exit.Ticker != tr.Ticker {
+		return ""
+	}
+	return exit.Day
 }
 
-// optEvalOne — прогон комбинации на срезе фолда; фитнес — по ОКНУ ОПТИМИЗАЦИИ
-// (сделки до valStart). Просадка — по всему срезу (включая val-хвост): слегка
-// пессимистично, будущее в отбор не утекает. PnL/TestPnL — суммы по окнам.
+// optEvalOne sees development only, including drawdown, cash and feedback.
+// Validation counts cannot gate or alter the development objective.
 func optEvalOne(ec *evalCtx, c gridCombo) optRes {
-	p := gridParamsOf(c)
+	return optEvalWith(ec, c, runBasketExperiment)
+}
+
+func optEvalWith(ec *evalCtx, c gridCombo, run optBasketRunner) optRes {
+	if ec == nil || run == nil {
+		return optRes{Cfg: c, Desc: describeCfg(c), Fitness: FitInvalid, Reason: "development context unavailable"}
+	}
+	slice, err := optWindowSlice(ec.stocks, ec.window.OptStart, ec.window.OptEnd, 240)
+	if err != nil {
+		return optRes{Cfg: c, Desc: describeCfg(c), Fitness: FitInvalid, Reason: err.Error()}
+	}
+	c = ec.limits.combo(c)
+	p := ec.limits.params(c, ec.initialCapital)
 	p.Signals = ec.sigCache
 	ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
-	r := backtest.RunBasket(ind, ec.stocks, p)
-	out := fitToOptRes(r, gridPortfolio, ec.dayOf, ec.valStart, ec.fit)
+	r := run(ind, slice, p)
+	out := fitToOptRes(r, p.Initial, (&evalCtx{dayTimes: optDayOfTimes(slice)}).dayOf, "", ec.fit)
 	out.Cfg, out.Desc = c, describeCfg(c)
 	return out
 }
 
 func fitToOptRes(r *backtest.BasketResult, initial float64, dayOf func(backtest.Trade) string, testCutDay string, cfg FitCfg) optRes {
 	f := fitnessOf(r, initial, dayOf, testCutDay, cfg)
+	if r != nil && !basketResearchReportUsable(r.Full) {
+		f.Valid = false
+		f.Fitness = FitInvalid
+		if f.Reason == "" {
+			f.Reason = "unbound research result"
+		}
+	}
+	if r != nil && (len(r.Positions) > 0 || len(r.ExitExecution.Pending) > 0) {
+		f.Valid = false
+		f.Fitness = FitInvalid
+		f.Reason = "incomplete lifecycle at window boundary; marked positions retained"
+	}
+	if r != nil && r.ExitExecution.OvernightCarryViolations > 0 {
+		f.Valid = false
+		f.Fitness = FitInvalid
+		f.Reason = optUnplannedCarryReason
+	}
 	out := optRes{Fitness: f.Fitness, Valid: f.Valid, Reason: f.Reason,
 		Expect: f.Expect, TStat: f.TStat, DD: f.DD, N: f.N, NTest: f.NTest,
 		PF: f.PF, WinPct: f.WinPct,
 		GrossExpect: f.GrossExpect, NetExpect: f.NetExpect, NoSignal: f.NoSignal}
+	if r == nil {
+		return out
+	}
+	out.PFState = r.Full.ProfitFactorState
+	out.Research, out.ResearchArtifact = r.Full.Research, r.Full.ResearchArtifact
+	out.CapitalPnL = r.Full.Capital - initial
+	out.OpenPositions = append([]backtest.BasketPosition(nil), r.Positions...)
+	out.PendingExits = append([]backtest.BasketPendingExit(nil), r.ExitExecution.Pending...)
+	out.OvernightCarryViolations = r.ExitExecution.OvernightCarryViolations
 	for _, tr := range r.Trades {
 		pnl := tr.ReturnPct * tr.Margin / 100
 		out.PnL += pnl
-		if dayOf(tr) >= testCutDay {
+		if testCutDay != "" && dayOf != nil && dayOf(tr) >= testCutDay {
 			out.TestPnL += pnl
 		}
 	}
@@ -70,8 +115,9 @@ func fitToOptRes(r *backtest.BasketResult, initial float64, dayOf func(backtest.
 // ─── Пул оценки (2 воркера + паузы: щадяще против торгового цикла) ──────────
 
 type evalReq struct {
-	c   gridCombo
-	res chan optRes
+	stage string
+	c     gridCombo
+	res   chan optRes
 }
 
 type evalPool struct {
@@ -88,10 +134,14 @@ func startEvalPool(ctx context.Context, ec *evalCtx) *evalPool {
 			defer p.wg.Done()
 			for it := range p.jobs {
 				if ctx.Err() != nil {
-					it.res <- optRes{Fitness: math.Inf(-1), Reason: "отменено"}
+					it.res <- optRes{Fitness: FitInvalid, Reason: "отменено"}
 					continue
 				}
-				it.res <- optEvalOne(ec, it.c)
+				run := optimizerBasketRun(ctx)
+				if ec != nil && ec.runner != nil {
+					run = ec.runner
+				}
+				it.res <- optEvalWith(ec, it.c, optimizerBudgetRunner(ctx, it.stage, run))
 				time.Sleep(2 * time.Millisecond)
 			}
 		}()
@@ -99,9 +149,13 @@ func startEvalPool(ctx context.Context, ec *evalCtx) *evalPool {
 	return p
 }
 
-func (p *evalPool) submit(c gridCombo) optRes {
+func (p *evalPool) submit(c gridCombo, stages ...string) optRes {
+	stage := "search"
+	if len(stages) > 0 {
+		stage = stages[0]
+	}
 	ch := make(chan optRes, 1)
-	p.jobs <- evalReq{c: c, res: ch}
+	p.jobs <- evalReq{c: c, res: ch, stage: stage}
 	return <-ch
 }
 
@@ -207,7 +261,7 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 			}
 			nc := out
 			optSetAxis(&nc, d, vals[j])
-			r := pool.submit(nc)
+			r := pool.submit(nc, "sensitivity")
 			atomic.AddInt32(budgetLeft, -1)
 			if best.Fitness > 0 && r.Fitness > math.Inf(-1) {
 				if dp := (best.Fitness - r.Fitness) / best.Fitness * 100; dp > drop {
@@ -228,7 +282,7 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 			}
 			nc := out
 			optSetAxis(&nc, d, v)
-			r := pool.submit(nc)
+			r := pool.submit(nc, "sensitivity")
 			atomic.AddInt32(budgetLeft, -1)
 			fitByVal[v] = r.Fitness
 		}
@@ -261,77 +315,9 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 
 // ─── Walk-forward (пп.5 ТЗ) ──────────────────────────────────────────────────
 
-// optWalkForward — фолды 1..F-1 (фолд 0 — окно поиска): для каждого кандидата —
-// прогон и test P/L фолда. Устойчив: положителен в ≥ MinTestFrac фолдов и
-// суммарно. Возвращает (устойчивые, проверенные), обе — по убыванию суммы.
-func optWalkForward(cfg optCfg, bsp []backtest.BasketStock, folds []wfFold, cands []optRes, sigInd *strategy.Set) (stable, tested []optRes) {
-	type acc struct {
-		res    optRes
-		pos    int
-		total  int
-		foldN  []int // сделок на окно (фаза 2: минимум для валидного вердикта)
-		shortN bool  // хоть на одном окне сделок < WFMinTrades
-	}
-	accs := make([]*acc, len(cands))
-	for i := range cands {
-		accs[i] = &acc{res: cands[i]}
-	}
-	for k := 1; k < len(folds); k++ {
-		slice := optFoldSlice(bsp, folds[k], 240)
-		if len(slice) == 0 {
-			continue
-		}
-		cache := backtest.PrecomputeSignals(sigInd, slice, gridParamsOf(gridBaseCombo()))
-		if cache == nil {
-			continue
-		}
-		dayTimes := optDayOfTimes(slice)
-		for _, a := range accs {
-			p := gridParamsOf(a.res.Cfg)
-			p.Signals = cache
-			ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
-			r := backtest.RunBasket(ind, slice, p)
-			testPnL := 0.0
-			foldTrades := 0
-			for _, tr := range r.Trades {
-				day := "9999-12-31"
-				if ts, ok := dayTimes[tr.Ticker]; ok && tr.EntryTime >= 0 && tr.EntryTime < len(ts) {
-					day = ts[tr.EntryTime]
-				}
-				if day >= folds[k].ValStart {
-					testPnL += tr.ReturnPct * tr.Margin / 100
-					foldTrades++
-				}
-			}
-			a.total++
-			a.foldN = append(a.foldN, foldTrades)
-			if cfg.WFMinTrades > 0 && foldTrades < cfg.WFMinTrades {
-				a.shortN = true // «недостаточно данных», а не «пройдено»
-			}
-			if testPnL > 0 {
-				a.pos++
-			}
-			a.res.TestPnL += testPnL
-		}
-	}
-	for _, a := range accs {
-		a.res.FoldsOK = a.pos
-		a.res.WFFoldN = a.foldN
-		a.res.WFInsufficient = a.shortN
-		tested = append(tested, a.res)
-		need := int(math.Ceil(cfg.MinTestFrac * float64(a.total)))
-		// Фаза 2: стабильность засчитывается только при достаточной частоте
-		// на КАЖДОМ окне; иначе честный статус «недостаточно данных».
-		if a.total > 0 && a.pos >= need && a.res.TestPnL > 0 && !a.shortN {
-			stable = append(stable, a.res)
-		} else if a.shortN {
-			a.res.WFNote = fmt.Sprintf("недостаточно данных: на окне walk-forward меньше %d сделок", cfg.WFMinTrades)
-			tested[len(tested)-1] = a.res
-		}
-	}
-	sort.SliceStable(stable, func(i, j int) bool { return stable[i].TestPnL > stable[j].TestPnL })
-	sort.SliceStable(tested, func(i, j int) bool { return tested[i].TestPnL > tested[j].TestPnL })
-	return stable, tested
+// Forward diagnostics use separate flat starts and every declared future window.
+func optWalkForward(cfg optCfg, bsp []backtest.BasketStock, folds []wfFold, cands []optRes, sigInd *strategy.Set, contexts ...context.Context) (stable, tested []optRes) {
+	return optForwardValidation(cfg, bsp, folds, cands, sigInd, optimizerBasketRun(optimizerContext(contexts)), contexts...)
 }
 
 // ─── Финализация: голосование (пп.5 ТЗ) ─────────────────────────────────────
@@ -455,9 +441,29 @@ func optProfiles(uni []optLoaded) map[string]string {
 }
 
 // optStratify — свой набор порогов входа на профиль (5 ключевых осей), риск и
-// выходы — общие (final). Оптимизация TPE от финальной базы, бюджет 60 прогонов.
-func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, sigInd *strategy.Set) []optProfile {
-	assign := optProfiles(uni)
+// выходы — общие (final). Бюджет и seed берутся из снимка задания.
+func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, sigInd *strategy.Set, contexts ...context.Context) []optProfile {
+	ctx := optimizerContext(contexts)
+	if optimizerContextErr(ctx) != nil {
+		return nil
+	}
+	if len(folds) == 0 {
+		return nil
+	}
+	var development []optLoaded
+	for _, u := range uni {
+		if optimizerContextErr(ctx) != nil {
+			return nil
+		}
+		sliced, err := optWindowSlice([]backtest.BasketStock{{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5}}, folds[0].OptStart, folds[0].OptEnd, 0)
+		if err != nil {
+			return nil
+		}
+		v := u
+		v.candles = sliced[0].Candles
+		development = append(development, v)
+	}
+	assign := optProfiles(development)
 	if assign == nil {
 		return nil
 	}
@@ -481,7 +487,10 @@ func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, s
 	}
 	var out []optProfile
 	for _, name := range []string{"голубые фишки", "средний оборот", "волатильный малый кап"} {
-		tks := groups[name]
+		if optimizerContextErr(ctx) != nil {
+			return out
+		}
+		tks := optimizerOrderTickers(groups[name])
 		if len(tks) < 3 {
 			continue
 		}
@@ -493,25 +502,38 @@ func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, s
 		}
 		full := make([]backtest.BasketStock, len(uniSub))
 		for i, u := range uniSub {
-			full[i] = backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, AI: u.aiArr, WarmupBars: 240}
+			full[i] = backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240}
 		}
 		slice := optFoldSlice(full, folds[0], 240)
 		if len(slice) < 2 {
 			continue
 		}
-		cache := backtest.PrecomputeSignals(sigInd, slice, gridParamsOf(final))
+		limits := optimizerLimitsFrom(ctx)
+		cache := optimizerSignals(ctx, "profile_signals", sigInd, slice, limits.params(final, cfg.InitialCapital))
 		if cache == nil {
 			continue
 		}
-		ec := &evalCtx{stocks: slice, sigCache: cache, dayTimes: optDayOfTimes(slice),
-			valStart: folds[0].ValStart, fit: cfg.Fit}
-		pool := startEvalPool(context.Background(), ec)
-		rnd := rand.New(rand.NewSource(1))
+		ec := &evalCtx{stocks: slice, sigCache: cache, dayTimes: optDayOfTimes(slice), fit: cfg.Fit, window: folds[0], initialCapital: cfg.InitialCapital, limits: limits}
+		if optimizerContextErr(ctx) != nil {
+			return out
+		}
+		pool := startEvalPool(ctx, ec)
+		rnd, _, err := optimizerRandom(cfg)
+		if err != nil {
+			pool.close()
+			if control := optimizerControl(ctx); control != nil {
+				control.fail(err)
+			}
+			return out
+		}
 		chunk := optChunk{Layer: 1, Defs: coreDefs}
 		bestFit := math.Inf(-1)
 		bestC := final
 		var hist []optHistItem
-		for i := 0; i < 60; i++ {
+		for i := 0; i < cfg.ProfileRuns; i++ {
+			if optimizerContextErr(ctx) != nil {
+				break
+			}
 			var vals map[string]float64
 			if i < 12 {
 				vals = optRandomCombo(chunk, rnd)
@@ -519,13 +541,16 @@ func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, s
 				vals = tpeSample(chunk, hist, 0.2, rnd)
 			}
 			c := applyVals(final, chunk, vals)
-			r := pool.submit(c)
+			r := pool.submit(c, "profile")
 			hist = append(hist, optHistItem{vals: vals, fitness: r.Fitness, valid: r.Valid})
 			if r.Valid && r.Fitness > bestFit {
 				bestFit, bestC = r.Fitness, c
 			}
 		}
 		pool.close()
+		if math.IsInf(bestFit, -1) {
+			continue
+		} // no valid group candidate, no profile
 		th := map[string]float64{}
 		for _, d := range coreDefs {
 			th[d.Name] = optGet(bestC, d)

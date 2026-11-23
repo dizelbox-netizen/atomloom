@@ -3,30 +3,87 @@ package main
 // Файл engine_exec.go — «слой наблюдения» (trade execution layer): рекомендации движка
 // (новые входы лонг/шорт и сигнальные выходы) не исполняются сразу, а берутся под
 // наблюдение («в наблюдении и ведём») и исполняются только после подтверждения:
-//   - решение приходит от decide() cfg.ExecConfirm циклов подряд (как --ai-confirm);
+//   - решение приходит от decide() cfg.ExecConfirm циклов подряд;
 //   - и наблюдается не меньше cfg.ExecHold времени.
+//
+// В Sandbox вход подтверждают разные закрытые M5 одной стратегии.
 //
 // Защитные решения исполняются ВСЕГДА сразу, минуя слой: стоп-лосс (лонг/шорт),
 // тейк-профит (+ каскадная фиксация), контроль прибыли, жёсткий рез к закрытию дня,
 // time-stop, rebalance. Их задерживать нельзя — иначе позиция уходит в незакрытый риск.
-// Серия сбрасывается, когда сигнал исчезает из decide() или позиция перестаёт
-// соответствовать виду наблюдения. Включение — оба параметра ExecConfirm>0 и ExecHold>0.
+// Исчезновение сигнала или изменение позиции сбрасывают серию. Серия Sandbox
+// может переждать короткую паузу до следующей закрытой M5.
 
 import (
 	"log"
 	"sort"
 	"strings"
 	"time"
+
+	"tradertip/internal/trades"
 )
 
 // obsCandidate — состояние одной дискреционной рекомендации под наблюдением.
-// kind — вид наблюдения (enterLong | enterShort | exitLong | exitShort).
-// streak — сколько циклов подряд decide() приносит одно и то же решение.
-// since — момент начала наблюдения (для требования минимального времени ExecHold).
+// streak counts decisions, or distinct closed bars for a Sandbox entry.
 type obsCandidate struct {
-	kind   string
-	streak int
-	since  time.Time
+	streak     int
+	strategy   string
+	since      time.Time
+	lastBar    time.Time
+	phaseUntil time.Time
+	waiting    bool
+}
+
+const sandboxConfirmationInterval = 5 * time.Minute
+
+type sandboxExecBar struct {
+	begin, observedAt, phaseUntil, entryDeadline time.Time
+	receiptID                                    string
+	gap                                          bool
+}
+
+// Only a recent read of the same closed M5 can explain an expected gap.
+// Transport failures, missing lots, other filters and an overdue next M5 all
+// leave the ticker absent, so the observer discards the series.
+func (e *Engine) sandboxExecBars(now time.Time, quotes []Quote, canEnter bool, blocked, working map[string]bool) map[string]sandboxExecBar {
+	out := make(map[string]sandboxExecBar)
+	if !canEnter {
+		return out
+	}
+	seen := make(map[string]bool, len(quotes))
+	for _, q := range quotes {
+		ticker := q.Ticker
+		if seen[ticker] {
+			delete(out, ticker)
+			continue
+		}
+		seen[ticker] = true
+		m := q.EntryMarket
+		if blocked[ticker] || working[ticker] || q.SanityBad || m == nil || m.VolumeReceiptID == "" ||
+			m.IntervalMinutes != int(sandboxConfirmationInterval/time.Minute) || m.Validate() != nil ||
+			!m.BarBegin.Equal(m.BarBegin.Truncate(sandboxConfirmationInterval)) ||
+			m.BarBegin.Add(sandboxConfirmationInterval).After(m.ObservedAt) ||
+			m.ObservedAt.After(now) || now.Sub(m.ObservedAt) > trades.EntrySignalTTL {
+			continue
+		}
+		hasNoIssue := q.Error == "" && q.PriceDataIssue == "" && q.EntryDataIssue == ""
+		expiredOnly := q.PriceDataIssue == "entry_source_bar_expired" && q.EntryDataIssue == q.PriceDataIssue
+		gap := (hasNoIssue || expiredOnly) &&
+			now.After(m.BarBegin.Add(sandboxConfirmationInterval+trades.EntrySignalTTL)) &&
+			!now.After(sandboxNextConfirmationDeadline(m.BarBegin))
+		if !gap && (!hasNoIssue || m.ValidateFreshness(now) != nil) {
+			continue
+		}
+		session := e.sessionDecision(ticker, now)
+		if session.EntryAllowed && session.configuredWindowReason(e.cfg, now) == "" {
+			out[ticker] = sandboxExecBar{m.BarBegin, m.ObservedAt, session.PhaseUntil, session.EntryDeadline, m.VolumeReceiptID, gap}
+		}
+	}
+	return out
+}
+
+func sandboxNextConfirmationDeadline(begin time.Time) time.Time {
+	return begin.Add(2*sandboxConfirmationInterval + trades.EntrySignalTTL)
 }
 
 // execLayerEnabled — слой наблюдения включён, когда заданы ОБА параметра
@@ -69,13 +126,14 @@ func isDiscretionaryExitReason(r string) bool {
 // действий, из которого удалены НЕподтверждённые дискреционные решения (их ведёт e.obs),
 // а защитные и подтверждённые — оставлены. Вызывается в Cycle после eodExit/time-stop и
 // до sortActionsForExecution, чтобы риск-сайзинг/размещение видели только подтверждённое.
-func (e *Engine) applyExecObservation(now time.Time, pos map[string]int, acts []Action) []Action {
+func (e *Engine) applyExecObservation(now time.Time, pos map[string]int, acts []Action, sandboxBars map[string]sandboxExecBar, report *cycleDecisionBuilder) []Action {
 	if !e.execLayerEnabled() {
 		return acts
 	}
 	e.obsMu.Lock()
 	defer e.obsMu.Unlock()
 	kept := make([]Action, 0, len(acts))
+	present := make(map[string]bool, len(acts))
 	for _, a := range acts {
 		held := pos[a.Ticker]
 		kind := obsKind(a, held)
@@ -85,15 +143,56 @@ func (e *Engine) applyExecObservation(now time.Time, pos map[string]int, acts []
 		}
 		key := a.Ticker + "|" + kind
 		c := e.obs[key]
-		if c == nil {
-			c = &obsCandidate{kind: kind}
+		if sandboxBars != nil && isNewEntry(a, held) {
+			bar := sandboxBars[a.Ticker]
+			d := a.EntryDecision
+			var refusal string
+			switch {
+			case bar.gap:
+				refusal = "confirmation_next_bar_pending"
+			case bar.begin.IsZero():
+				refusal = "confirmation_bar_unavailable"
+			case d == nil:
+				refusal = "confirmation_decision_missing"
+			case d.Ticker != a.Ticker || d.Buy != a.IsBuy || d.ValidateFreshness(now, true) != nil:
+				refusal = "confirmation_decision_invalid"
+			case strings.TrimSpace(d.Strategy) == "":
+				refusal = "confirmation_strategy_missing"
+			case d.Market.VolumeReceiptID != bar.receiptID || d.Market.IntervalMinutes != int(sandboxConfirmationInterval/time.Minute) ||
+				!d.Market.BarBegin.Equal(bar.begin) || !d.Market.ObservedAt.Equal(bar.observedAt):
+				refusal = "confirmation_bar_mismatch"
+			case c != nil && !c.lastBar.IsZero() && bar.begin.Before(c.lastBar):
+				refusal = "confirmation_bar_regressed"
+			}
+			if refusal != "" {
+				log.Printf("[engine] %s %s подтверждение входа остановлено: %s", a.Ticker, arrow(a.IsBuy), refusal)
+				if report != nil {
+					report.execution(a, held, refusal, nil)
+				}
+				delete(e.obs, key)
+				continue
+			}
+			if c == nil || c.strategy != d.Strategy || !c.phaseUntil.Equal(bar.phaseUntil) || bar.begin.After(c.lastBar.Add(sandboxConfirmationInterval)) {
+				c = &obsCandidate{strategy: d.Strategy, since: now, phaseUntil: bar.phaseUntil}
+			}
+			if !bar.begin.Equal(c.lastBar) {
+				c.lastBar = bar.begin
+				c.streak++
+			}
+			c.waiting = false
 			e.obs[key] = c
+		} else {
+			if c == nil || !c.lastBar.IsZero() {
+				c = &obsCandidate{since: now}
+				e.obs[key] = c
+			}
+			c.streak++
 		}
-		c.streak++
-		if c.since.IsZero() {
-			c.since = now
-		}
+		present[key] = true
 		if c.streak >= e.cfg.ExecConfirm && !now.Before(c.since.Add(e.cfg.ExecHold)) {
+			if report != nil && sandboxBars != nil && kind == "enterLong" {
+				report.confirmedEntries = append(report.confirmedEntries, candidateBookConfirmation{action: a, streak: c.streak})
+			}
 			delete(e.obs, key) // подтверждена — исполняем и сбрасываем серию
 			kept = append(kept, a)
 			continue
@@ -103,15 +202,20 @@ func (e *Engine) applyExecObservation(now time.Time, pos map[string]int, acts []
 		if t := c.since.Add(e.cfg.ExecHold); now.Before(t) {
 			left = t.Sub(now)
 		}
-		log.Printf("[engine] %s %s в наблюдении: циклов %d/%d, до исполнения ещё %v — ждём подтверждения торговым слоем",
+		log.Printf("[engine] %s %s в наблюдении: подтверждений %d/%d, остаток минимальной выдержки %v",
 			a.Ticker, arrow(a.IsBuy), c.streak, e.cfg.ExecConfirm, left.Round(time.Second))
 	}
-	// Сброс серий, потерявших актуальность: сигнал исчез из decide() в этом цикле или
-	// позиция перестала соответствовать виду наблюдения (например, защитный выход сработал,
-	// или в позицию вошли иным путём) — такой кандидат больше не подтверждается.
-	for key := range e.obs {
+	for key, c := range e.obs {
 		ticker, kind := splitObsKey(key)
-		if !obsApplies(kind, pos, ticker) || !obsPresent(key, acts, pos) {
+		bar := sandboxBars[ticker]
+		switch {
+		case !obsApplies(kind, pos, ticker):
+			delete(e.obs, key)
+		case present[key]:
+			continue
+		case bar.gap && c.lastBar.Equal(bar.begin) && c.phaseUntil.Equal(bar.phaseUntil):
+			c.waiting = true
+		default:
 			delete(e.obs, key)
 		}
 	}
@@ -132,17 +236,6 @@ func obsApplies(kind string, pos map[string]int, ticker string) bool {
 	return false
 }
 
-// obsPresent — приходит ли в этом цикле от decide() действие с данным ключом наблюдения
-// (т.е. решение не «разошлось» и серия должна продолжаться).
-func obsPresent(key string, acts []Action, pos map[string]int) bool {
-	for _, a := range acts {
-		if a.Ticker+"|"+obsKind(a, pos[a.Ticker]) == key {
-			return true
-		}
-	}
-	return false
-}
-
 // splitObsKey — разбор ключа «тикер|вид» наблюдения.
 func splitObsKey(key string) (string, string) {
 	i := strings.IndexByte(key, '|')
@@ -153,14 +246,17 @@ func splitObsKey(key string) (string, string) {
 // «Рынок · подготовка заявок»): заявка по ней ещё НЕ создана, движок ведёт её и исполнит
 // только после подтверждения (--exec-confirm циклов подряд и выдержки --exec-hold времени).
 type obsInfo struct {
-	Ticker string `json:"ticker"`
-	Kind   string `json:"kind"`   // enterLong | enterShort | exitLong | exitShort
-	KindRu string `json:"kindRu"` // человекопонятный вид (для плашки в интерфейсе)
-	Streak int    `json:"streak"` // циклов подряд подтверждено
-	Need   int    `json:"need"`   // требуется всего (--exec-confirm)
-	Hold   string `json:"hold"`   // минимальное время наблюдения (--exec-hold), напр. "2m0s"
-	Left   string `json:"left"`   // осталось до исполнения по времени; "" — время уже прошло
-	Eta    string `json:"eta"`    // абсолютный момент исполнения (RFC3339) для живого обратного отсчёта в браузере; "" — время уже прошло
+	Ticker        string `json:"ticker"`
+	Strategy      string `json:"strategy,omitempty"`
+	Kind          string `json:"kind"`   // enterLong | enterShort | exitLong | exitShort
+	KindRu        string `json:"kindRu"` // человекопонятный вид (для плашки в интерфейсе)
+	Streak        int    `json:"streak"` // циклов подряд подтверждено
+	Need          int    `json:"need"`   // требуется всего (--exec-confirm)
+	Hold          string `json:"hold"`   // минимальное время наблюдения (--exec-hold), напр. "2m0s"
+	Left          string `json:"left"`   // осталось до исполнения по времени; "" — время уже прошло
+	Eta           string `json:"eta"`    // абсолютный момент исполнения (RFC3339) для живого обратного отсчёта в браузере; "" — время уже прошло
+	ClosedBars    bool   `json:"closedBars,omitempty"`
+	WaitingForBar bool   `json:"waitingForBar,omitempty"`
 }
 
 // obsKindRu — русские подписи видов наблюдения для отображения.
@@ -183,14 +279,20 @@ func (e *Engine) observedSnapshot(now time.Time) []obsInfo {
 	hold := e.cfg.ExecHold
 	out := make([]obsInfo, 0, len(e.obs))
 	for key, c := range e.obs {
+		closedBars := !c.lastBar.IsZero()
+		if closedBars && now.After(sandboxNextConfirmationDeadline(c.lastBar)) {
+			continue
+		}
 		ticker, kind := splitObsKey(key)
 		o := obsInfo{
-			Ticker: ticker,
-			Kind:   kind,
-			KindRu: obsKindRu[kind],
-			Streak: c.streak,
-			Need:   e.cfg.ExecConfirm,
-			Hold:   hold.Round(time.Second).String(),
+			Ticker:     ticker,
+			Strategy:   c.strategy,
+			Kind:       kind,
+			KindRu:     obsKindRu[kind],
+			Streak:     c.streak,
+			Need:       e.cfg.ExecConfirm,
+			Hold:       hold.Round(time.Second).String(),
+			ClosedBars: closedBars, WaitingForBar: c.waiting,
 		}
 		if t := c.since.Add(hold); now.Before(t) {
 			o.Left = t.Sub(now).Round(time.Second).String()
@@ -200,4 +302,14 @@ func (e *Engine) observedSnapshot(now time.Time) []obsInfo {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ticker < out[j].Ticker })
 	return out
+}
+
+func (e *Engine) clearSandboxExecObservations() {
+	e.obsMu.Lock()
+	defer e.obsMu.Unlock()
+	for key, c := range e.obs {
+		if !c.lastBar.IsZero() {
+			delete(e.obs, key)
+		}
+	}
 }

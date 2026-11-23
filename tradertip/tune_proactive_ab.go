@@ -27,17 +27,18 @@ type abWin struct {
 }
 
 type abRun struct {
-	Trades    int
-	PnL       float64
-	Expect    float64 // ₽/сделку
-	PF        float64
-	MaxDD     float64
-	Approved  int
-	Rejected  int
-	RejPL     float64 // контрфактический P/L отклонённых, ₽
-	RejExpect float64 // контрфактическое ожидание отклонённых, ₽/сделку
-	RejWins   int
-	Reasons   map[string]int
+	Trades      int
+	PnL         float64
+	Expect      float64 // ₽/сделку
+	PF          float64
+	MaxDD       float64
+	Approved    int
+	Rejected    int
+	RejPL       float64 // контрфактический P/L отклонённых, ₽
+	RejExpect   float64 // средний результат по измеренным сценариям, ₽
+	RejWins     int
+	RejMeasured int
+	Reasons     map[string]int
 	// Сплит по размеру контура: Full — входы полным размером (контур доверяет),
 	// Soft — входы с множителем < 1 (вне веток / пробой / ИИ против / суженный).
 	FullN, SoftN   int
@@ -46,18 +47,15 @@ type abRun struct {
 
 // proactiveCfgForAB — конфиг контура: дефолты + переопределения из
 // data/tune/proactive.json; реестр изолирован (A/B не пишет в production).
-func proactiveCfgForAB() proactive.Cfg {
-	cfg := proactive.DefaultCfg()
-	cfg.RegistryPath = ""
-	if b, err := os.ReadFile(filepath.Join("data", "tune", "proactive.json")); err == nil {
-		var over proactive.Cfg
-		if json.Unmarshal(b, &over) == nil {
-			over.Enabled = true
-			over.RegistryPath = ""
-			cfg = over
-		}
+func proactiveCfgForAB() (proactive.Cfg, error) {
+	settings, err := proactive.LoadSettings(filepath.Join("data", "tune", "proactive.json"), false)
+	if err != nil {
+		return proactive.Cfg{}, err
 	}
-	return cfg
+	cfg := settings.Config
+	cfg.Enabled = true // comparison arm B explicitly enables the same controller
+	cfg.RegistryPath = ""
+	return cfg, nil
 }
 
 // runProactiveABCLI — прогон A/B по walk-forward окнам и вердикт по ТЗ Часть C.
@@ -112,7 +110,7 @@ func abLoadStocks(days, top int, ai *aistrat.AIStrategy) []backtest.BasketStock 
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		st := backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, WarmupBars: 240}
+		st := backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, WarmupBars: 240}
 		if ai != nil {
 			st.AI = aiSignalsFromMinutes(ai, u.ticker, parseRawMinutes(u.ticker, days+3), u.candles)
 		}
@@ -122,6 +120,15 @@ func abLoadStocks(days, top int, ai *aistrat.AIStrategy) []backtest.BasketStock 
 }
 
 func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
+	if err := requireBasketResearchDeclaration(); err != nil {
+		fmt.Println(err)
+		return
+	}
+	cfgB, err := proactiveCfgForAB()
+	if err != nil {
+		log.Printf("[proactive-ab] settings require review; experiment was not started: %v", err)
+		return
+	}
 	bsp := abLoadStocks(days, top, ai)
 	// Окна: 12+5 со сдвигом 5 — минимум 3 РАЗНЫХ окна на доступной истории
 	// (критерий шага 4: преимущество минимум на 2 окнах).
@@ -131,7 +138,6 @@ func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
 		log.Fatalf("[proactive-ab] данных мало даже для одного окна")
 	}
 	base := gridParamsOf(gridBaseCombo())
-	cfgB := proactiveCfgForAB()
 	cfgC := cfgB
 	cfgC.MCSim = 1000 // рог C = B5 Монте-Карло при входе (вклад B5 = C против B)
 	type cWin struct {
@@ -143,27 +149,27 @@ func runProactiveABCLI(days, top int, ai *aistrat.AIStrategy) {
 	var rowsC []cWin
 	var rows []abWin
 	for _, f := range wins {
-		sl := optFoldSlice(bsp, f, 240)
+		sl := optCombinedSlice(bsp, f, 240)
 		if len(sl) == 0 {
 			continue
 		}
 		ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 		// Прогон A: без контура.
 		pa := base
-		pa.Signals = backtest.PrecomputeSignals(ind, sl, pa)
-		ra := backtest.RunBasket(ind, sl, pa)
+		pa.Signals = precomputeBasketResearchSignals(ind, sl, pa)
+		ra := runBasketExperiment(ind, sl, pa)
 		// Прогон B: те же стратегии + контур.
 		pb := base
 		pb.Proactive = new(proactive.Cfg)
 		*pb.Proactive = cfgB
-		pb.Signals = backtest.PrecomputeSignals(ind, sl, pb)
-		rb := backtest.RunBasket(ind, sl, pb)
+		pb.Signals = precomputeBasketResearchSignals(ind, sl, pb)
+		rb := runBasketExperiment(ind, sl, pb)
 		// Прогон C (шаг 5): контур + Монте-Карло при входе.
 		pc := base
 		pc.Proactive = new(proactive.Cfg)
 		*pc.Proactive = cfgC
 		pc.Signals = pb.Signals
-		rc := backtest.RunBasket(ind, sl, pc)
+		rc := runBasketExperiment(ind, sl, pc)
 		rows = append(rows, abWin{
 			Start: f.OptStart, End: f.ValEnd,
 			A: abRunOf(ra), B: abRunOf(rb),
@@ -202,13 +208,14 @@ func abRunOf(r *backtest.BasketResult) abRun {
 		out.Approved = r.Proactive.Approved
 		out.Rejected = r.Proactive.Rejected
 		out.RejPL = r.Proactive.RejectedPL
-		if r.Proactive.Rejected > 0 {
-			out.RejExpect = r.Proactive.RejectedPL / float64(r.Proactive.Rejected)
-		}
 		out.RejWins = r.Proactive.RejectedWins
 		out.Reasons = r.Proactive.Reasons
 		out.FullN, out.SoftN = r.Proactive.FullN, r.Proactive.SoftN
 		out.FullPL, out.SoftPL = r.Proactive.FullPL, r.Proactive.SoftPL
+	}
+	if r.RejectedOutcomes != nil && r.RejectedOutcomes.Plan.Resolved > 0 {
+		out.RejMeasured = r.RejectedOutcomes.Plan.Resolved
+		out.RejExpect = r.RejectedOutcomes.Plan.NetRub / float64(out.RejMeasured)
 	}
 	return out
 }
@@ -221,8 +228,10 @@ func printABReport(rows []abWin) {
 			w.A.Trades, w.A.PnL, w.A.Expect, w.A.PF, w.A.MaxDD*100)
 		fmt.Printf("  B: сделок %d, P/L %+.0f ₽, ожидание %+.0f ₽/сд, PF %.2f, DD %.2f%%\n",
 			w.B.Trades, w.B.PnL, w.B.Expect, w.B.PF, w.B.MaxDD*100)
-		fmt.Printf("  B: разрешено %d, отклонено %d; контрфактика отклонённых %+.0f ₽ (%+.0f ₽/сд, прибыльных %d)\n",
-			w.B.Approved, w.B.Rejected, w.B.RejPL, w.B.RejExpect, w.B.RejWins)
+		fmt.Printf("  B: разрешено %d, отклонено %d, измеренных сценариев %d\n", w.B.Approved, w.B.Rejected, w.B.RejMeasured)
+		if w.B.RejMeasured > 0 {
+			fmt.Printf("  B: сценарии отказа %+.0f ₽, в среднем %+.0f ₽, прибыльных %d\n", w.B.RejPL, w.B.RejExpect, w.B.RejWins)
+		}
 		if w.B.FullN > 0 || w.B.SoftN > 0 {
 			fe, se := 0.0, 0.0
 			if w.B.FullN > 0 {

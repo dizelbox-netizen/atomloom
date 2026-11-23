@@ -29,8 +29,8 @@ func writeWSDay(t *testing.T, root string, date time.Time, ticker string, closes
 	start := time.Date(date.Year(), date.Month(), date.Day(), 10, 0, 0, 0, time.Local)
 	for i, c := range closes {
 		rec := BarRecord{
-			Ticker: ticker,
-			Bar: Bar{Time: start.Add(time.Duration(i*5) * time.Minute),
+			Ticker:      ticker,
+			Observation: ObservationContext{Schema: DenseFeatureSchema, IntervalMinutes: 5}, Bar: Bar{DurationMinutes: 5, Time: start.Add(time.Duration(i*5) * time.Minute),
 				Open: c, High: c * 1.01, Low: c * 0.99, Close: c, Volume: 100},
 			Ind: make([]float64, indicatorCount()),
 		}
@@ -111,7 +111,9 @@ func TestWalkForwardSelfTrain(t *testing.T) {
 		writeWSDay(t, root, date, "SBER", wssyntheticDay(100+float64(i), rng))
 		writeWSDay(t, root, date, "GAZP", wssyntheticDay(150+float64(i), rng))
 	}
-	s := NewAIStrategy(DefaultConfig(), func(string) {})
+	cfg := DefaultConfig()
+	cfg.Storage.Path = t.TempDir()
+	s := NewAIStrategy(cfg, func(string) {})
 	// Маленький нагрев и частое переобучение — быстрый автотест механизма.
 	rep, err := s.WalkForwardForecast(root, 730, 2, 10, 3)
 	if err != nil {

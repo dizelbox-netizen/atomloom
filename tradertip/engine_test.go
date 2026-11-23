@@ -31,15 +31,16 @@ func mkQuote(ticker string, price, stop, take float64, sig strategy.Signal) Quot
 }
 
 type fakeBroker struct {
-	buys, sells int
-	cancels     int
-	positions   []broker.Position
-	balance     float64
-	working     []broker.Order
-	bid, ask    float64 // живая котировка L1 (0 → ErrNoLiveQuote)
-	quoteErr    error   // принудительная ошибка котировки
-	buyErr      error   // принудительная ошибка размещения покупки
-	sellErr     error   // принудительная ошибка размещения продажи
+	buys, sells        int
+	cancels            int
+	positions          []broker.Position
+	balance            float64
+	working            []broker.Order
+	bid, ask           float64  // живая котировка L1 (0 → ErrNoLiveQuote)
+	quoteErr           error    // принудительная ошибка котировки
+	buyErr             error    // принудительная ошибка размещения покупки
+	sellErr            error    // принудительная ошибка размещения продажи
+	reportedCommission *float64 // nil is unknown; an explicit zero is a confirmed fixture fact
 }
 
 func (f *fakeBroker) Name() string { return "fake" }
@@ -57,7 +58,7 @@ func (f *fakeBroker) Buy(t string, s int, p float64) (*broker.Order, error) {
 	if f.buyErr != nil {
 		return nil, f.buyErr
 	}
-	return &broker.Order{ID: "b1", Ticker: t, IsBuy: true, Shares: s, Price: p, Status: broker.StatusFilled}, nil
+	return &broker.Order{ID: "b1", Ticker: t, IsBuy: true, Shares: s, FilledShares: s, Price: p, Commission: f.reportedCommission, Status: broker.StatusFilled}, nil
 }
 
 func (f *fakeBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
@@ -65,7 +66,7 @@ func (f *fakeBroker) Sell(t string, s int, p float64) (*broker.Order, error) {
 	if f.sellErr != nil {
 		return nil, f.sellErr
 	}
-	return &broker.Order{ID: "s1", Ticker: t, Shares: s, Price: p, Status: broker.StatusFilled}, nil
+	return &broker.Order{ID: "s1", Ticker: t, Shares: s, FilledShares: s, Price: p, Commission: f.reportedCommission, Status: broker.StatusFilled}, nil
 }
 
 func (f *fakeBroker) OrderStatus(string) (string, error) { return broker.StatusFilled, nil }

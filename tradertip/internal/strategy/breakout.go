@@ -39,55 +39,56 @@ const breakoutRetestTol = 0.5
 //	звезда / медвежье поглощение (для шорта) — точка входа.
 func (s breakout) EvaluateMTF(c MTFCandles) Result {
 	r := Result{Name: s.Name(), Signal: Hold}
-	if s.Disabled {
+	if s.Disabled || len(c.M15) < 2 {
 		return r
 	}
-	daily, m15, m5 := c.Daily, c.M15, c.M5
-	if len(daily) == 0 || len(m15) < 2 || len(m5) < 2 {
+	daily, m5 := c.Daily, c.M5
+	if len(daily) == 0 || len(m5) < 2 {
 		return r
 	}
-	// Шаг 1: вчерашний дневной диапазон.
 	y := daily[len(daily)-1]
-	yHigh, yLow := y.High, y.Low
-	if yHigh <= 0 || yHigh <= yLow {
-		return r
-	}
-	atr := ATR(m5, 14)
-	if math.IsNaN(atr) || atr <= 0 {
-		atr = m5[len(m5)-1].Close * 0.01
-	}
-	tol := atr * breakoutRetestTol
 	last := m5[len(m5)-1]
-
-	// Шаг 2 + Шаг 3: бычий сетап — закрытие 15-м за вчерашним High, затем ретест уровня
-	// 5-м баром с бычьей разворотной свечой (молот / бычье поглощение).
-	if m15cls := m15[len(m15)-1]; m15cls.Close > yHigh {
-		if last.Low <= yHigh+tol && (isHammer(last) || isBullEngulf(m5)) {
-			cp := "бычье поглощение"
-			if isHammer(last) {
-				cp = "молот"
-			}
-			r.Signal, r.Fired, r.Score = Buy, true, 0.72
-			r.Detail = fmt.Sprintf("пробой-ретест: вчерашний диапазон %.2f–%.2f; 15м закрытие %.2f > %.2f; ретест %.2f (%s)",
-				yLow, yHigh, m15cls.Close, yHigh, last.Close, cp)
-			return r
-		}
-		return r
-	}
-	// Медвежий сетап — закрытие 15-м ниже вчерашнего Low + ретест снизу с медвежьей свечой.
-	if m15cls := m15[len(m15)-1]; m15cls.Close < yLow {
-		if last.High >= yLow-tol && (isShootingStar(last) || isBearEngulf(m5)) {
-			cp := "медвежье поглощение"
-			if isShootingStar(last) {
-				cp = "падающая звезда"
-			}
-			r.Signal, r.Fired, r.Score = Sell, true, -0.72
-			r.Detail = fmt.Sprintf("пробой-ретест: вчерашний диапазон %.2f–%.2f; 15м закрытие %.2f < %.2f; ретест %.2f (%s)",
-				yLow, yHigh, m15cls.Close, yLow, last.Close, cp)
-			return r
-		}
+	bull, bear := breakoutRetestPatterns(y, m5)
+	m15Close := c.M15[len(c.M15)-1].Close
+	if bull != "" && m15Close > y.High {
+		r.Signal, r.Fired, r.Score = Buy, true, 0.72
+		r.Detail = fmt.Sprintf("пробой-ретест: вчерашний диапазон %.2f–%.2f; 15м закрытие %.2f > %.2f; ретест %.2f (%s)",
+			y.Low, y.High, m15Close, y.High, last.Close, bull)
+	} else if bear != "" && m15Close < y.Low {
+		r.Signal, r.Fired, r.Score = Sell, true, -0.72
+		r.Detail = fmt.Sprintf("пробой-ретест: вчерашний диапазон %.2f–%.2f; 15м закрытие %.2f < %.2f; ретест %.2f (%s)",
+			y.Low, y.High, m15Close, y.Low, last.Close, bear)
 	}
 	return r
+}
+
+// The retest is required independently of the M15 close. Sharing the check
+// lets the quote collector prove Hold without reading an irrelevant M15.
+func breakoutRetestPatterns(day Candle, m5 []Candle) (bull, bear string) {
+	if day.High <= 0 || day.High <= day.Low {
+		return "", ""
+	}
+	last := m5[len(m5)-1]
+	atr := ATR(m5, 14)
+	if math.IsNaN(atr) || atr <= 0 {
+		atr = last.Close * 0.01
+	}
+	tol := atr * breakoutRetestTol
+	if last.Low <= day.High+tol {
+		if isHammer(last) {
+			bull = "молот"
+		} else if isBullEngulf(m5) {
+			bull = "бычье поглощение"
+		}
+	}
+	if last.High >= day.Low-tol {
+		if isShootingStar(last) {
+			bear = "падающая звезда"
+		} else if isBearEngulf(m5) {
+			bear = "медвежье поглощение"
+		}
+	}
+	return bull, bear
 }
 
 // isHammer — молот: длинная нижняя тень, закрытие у верха бара (разворотная свеча лонга).

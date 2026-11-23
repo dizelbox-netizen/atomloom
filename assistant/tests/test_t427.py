@@ -66,9 +66,12 @@ def test_release_open_on_done_blocked(client):
     """P1-9: release open на завершённой задаче — 409 (anti-churn)."""
     t = client.post("/api/tasks", json=dict(text="задача")).json()
     tid = t["id"]
-    client.post("/api/tasks/" + tid + "/claim", json=dict(agent="claude"))
+    # fencing (assistant-006): release обязан предъявить run_id из claim
+    lease = client.post("/api/tasks/" + tid + "/claim",
+                        json=dict(agent="claude")).json()["lease"]
     client.post("/api/tasks/" + tid + "/release",
-                json=dict(agent="claude", status="done", result="готово"))
+                json=dict(agent="claude", status="done", result="готово",
+                          run_id=lease["run_id"]))
     r = client.post("/api/tasks/" + tid + "/release",
                     json=dict(agent="claude", status="open"))
     assert r.status_code == 409
@@ -83,13 +86,17 @@ def test_quality_dashboard(client):
     """P4-17: дашборд качества считает reopen и blocked из фактов."""
     t = client.post("/api/tasks", json=dict(text="метрики")).json()
     tid = t["id"]
-    client.post("/api/tasks/" + tid + "/claim", json=dict(agent="claude"))
+    lease = client.post("/api/tasks/" + tid + "/claim",
+                        json=dict(agent="claude")).json()["lease"]
     client.post("/api/tasks/" + tid + "/release",
-                json=dict(agent="claude", status="done", result="ok"))
+                json=dict(agent="claude", status="done", result="ok",
+                          run_id=lease["run_id"]))
     t2 = client.post("/api/tasks", json=dict(text="сломалась")).json()
-    client.post("/api/tasks/" + t2["id"] + "/claim", json=dict(agent="claude"))
+    lease2 = client.post("/api/tasks/" + t2["id"] + "/claim",
+                         json=dict(agent="claude")).json()["lease"]
     client.post("/api/tasks/" + t2["id"] + "/release",
-                json=dict(agent="claude", status="blocked", result="нужен доступ"))
+                json=dict(agent="claude", status="blocked",
+                          result="нужен доступ", run_id=lease2["run_id"]))
     r = client.get("/api/quality/dashboard")
     assert r.status_code == 200
     d = r.json()
@@ -97,6 +104,59 @@ def test_quality_dashboard(client):
     assert d["blocked"] >= 1
     assert 0.0 <= d["reopen_rate"] <= 1.0
     assert isinstance(d["trend"], list)
+
+
+def test_quality_dashboard_reliability(client):
+    """T695 (пункт 1.1 плана T694): метрики надёжности очереди — done с
+    первого claim, ретраи, re-open после уточнения, вмешательства владельца.
+    Заодно: история пишется ключами from/to — метрики не должны быть нулями
+    при живых фактах (раньше дашборд читал несуществующие to_status)."""
+    # задача 1: done с первого claim
+    t1 = client.post("/api/tasks", json=dict(text="с первого раза")).json()
+    lease1 = client.post("/api/tasks/" + t1["id"] + "/claim",
+                         json=dict(agent="claude")).json()["lease"]
+    client.post("/api/tasks/" + t1["id"] + "/release",
+                json=dict(agent="claude", status="done", result="ok",
+                          run_id=lease1["run_id"]))
+    # задача 2: done, затем re-open уточнением владельца, второй claim, снова done
+    t2 = client.post("/api/tasks", json=dict(text="с доработкой")).json()
+    lease2 = client.post("/api/tasks/" + t2["id"] + "/claim",
+                         json=dict(agent="claude")).json()["lease"]
+    client.post("/api/tasks/" + t2["id"] + "/release",
+                json=dict(agent="claude", status="done", result="почти",
+                          run_id=lease2["run_id"]))
+    r = client.post("/api/tasks/" + t2["id"] + "/note",
+                    json=dict(text="доработай ещё"))
+    assert r.status_code == 200
+    lease2b = client.post("/api/tasks/" + t2["id"] + "/claim",
+                          json=dict(agent="claude")).json()["lease"]
+    # Уточнение выполнено. Технический блок проверки можно закрыть отдельно.
+    marked = client.post(f"/api/tasks/{t2['id']}/plan/toggle",
+                         json={"path": [0], "done": True})
+    assert marked.status_code == 200
+    released = client.post("/api/tasks/" + t2["id"] + "/release",
+                           json=dict(agent="claude", status="done", result="готово",
+                                     confirm_unchecked_plan=True,
+                                     run_id=lease2b["run_id"]))
+    assert released.status_code == 200
+    d = client.get("/api/quality/dashboard").json()
+    assert d["first_try_done"] >= 1
+    assert d["retried_done"] >= 1
+    assert d["first_try_rate"] is not None and 0.0 < d["first_try_rate"] < 1.0
+    assert d["reopened"] >= 1
+    assert d["owner_interventions"] >= 1  # уточнение владельца по задаче 2
+    assert d["avg_attempts"] is not None and d["avg_attempts"] >= 1.0
+    assert d["median_solve_s"] is not None  # from/to починен и здесь
+    # задача 3: blocked — попадает в среднее попыток
+    t3 = client.post("/api/tasks", json=dict(text="упёрлась")).json()
+    lease3 = client.post("/api/tasks/" + t3["id"] + "/claim",
+                         json=dict(agent="claude")).json()["lease"]
+    client.post("/api/tasks/" + t3["id"] + "/release",
+                json=dict(agent="claude", status="blocked",
+                          result="нужен доступ", run_id=lease3["run_id"]))
+    d3 = client.get("/api/quality/dashboard").json()
+    assert d3["done"] == d["done"] + 0
+    assert d3["avg_attempts"] is not None
 
 
 def test_recall_knowledge(tmp_path, monkeypatch):

@@ -65,10 +65,10 @@ export default function DocsPage({ onClose }: { onClose: () => void }) {
           {toc.length > 0 && (
             <nav className="hidden w-64 shrink-0 lg:block" aria-label="Оглавление">
               <div className="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto rounded-lg border border-edge bg-panel-2/40 p-3">
-                <div className="mb-2 text-[11px] uppercase tracking-wide text-muted">
+                <div className="mb-2 text-[0.75rem] uppercase tracking-wide text-muted">
                   Содержание
                 </div>
-                <ul className="space-y-0.5 text-[13px]">
+                <ul className="space-y-0.5 text-[0.8125rem]">
                   {toc.map((t) => {
                     const href = "#" + t.id;
                     return (

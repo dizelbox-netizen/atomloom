@@ -13,6 +13,7 @@ package intraday
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ type Session struct {
 
 // New создаёт сессию внутридневного режима по конфигу.
 func New(cfg Config) *Session {
+	cfg.HoldOvernight = slices.Clone(cfg.HoldOvernight)
 	s := &Session{cfg: cfg, holds: map[string]bool{}}
 	for _, h := range cfg.HoldOvernight {
 		s.holds[strings.ToUpper(strings.TrimSpace(h))] = true
@@ -69,7 +71,11 @@ func New(cfg Config) *Session {
 }
 
 // Config возвращает копию конфига.
-func (s *Session) Config() Config { return s.cfg }
+func (s *Session) Config() Config {
+	cfg := s.cfg
+	cfg.HoldOvernight = slices.Clone(cfg.HoldOvernight)
+	return cfg
+}
 
 // HoldOvernight — держать ли тикер через ночь (исключён из принудительного выхода).
 func (s *Session) HoldOvernight(ticker string) bool { return s.holds[strings.ToUpper(ticker)] }

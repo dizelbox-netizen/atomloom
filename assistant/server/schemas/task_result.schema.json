@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TaskResult",
+  "description": "Контракт структурированного результата задачи (этап 03, T515). Человекочитаемый Markdown-отчёт остаётся параллельным представлением; эта схема — машиночитаемое представление для платформы: Result Registry, проверок качества и следующего агента в цепочке.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "task_id",
+    "attempt_id",
+    "status",
+    "outcome",
+    "summary"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempt_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "partial",
+        "failed",
+        "blocked"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "verification_pending",
+        "verified",
+        "completed_unverified",
+        "needs_rework",
+        "rejected"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "category": {
+      "type": "string",
+      "description": "Категория результата (Result Registry): разработка, аудит, исследования, ответы OMS, расчёты.",
+      "enum": [
+        "development",
+        "audit",
+        "research",
+        "oms_answer",
+        "calculation",
+        "general"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "verification_status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical",
+              "info"
+            ]
+          },
+          "verification_status": {
+            "type": "string",
+            "enum": [
+              "unverified",
+              "evidence_ok",
+              "evidence_failed",
+              "confirmed",
+              "refuted"
+            ]
+          },
+          "evidence_refs": {
+            "type": "array",
+            "description": "ID зарегистрированных файлов этой задачи, на которые опирается находка. Сервер проверяет их наличие и SHA-256.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "details": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Идентификаторы артефактов из Artifact Registry."
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "pending",
+              "skipped"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "L1",
+              "L2",
+              "L3",
+              "L4",
+              "L5"
+            ]
+          },
+          "evidence_refs": {
+            "type": "array",
+            "description": "ID зарегистрированных файлов этой задачи с результатом указанной проверки. Статус передаёт исполнитель, целостность приложенных файлов проверяет сервер.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "next_actions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

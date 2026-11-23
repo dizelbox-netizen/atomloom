@@ -190,11 +190,11 @@ func TestSaveLoad(t *testing.T) {
 	if sb == nil {
 		t.Fatal("nil профиль")
 	}
-	if err := Save(dir, &File{Schema: Schema, Built: time.Now(), Tickers: map[string]*StockBehavior{"UP": sb}}); err != nil {
+	if err := Save(dir, &File{Schema: Schema, Built: time.Now(), Tickers: map[string]*StockBehavior{"MOM": sb}}); err != nil {
 		t.Fatal(err)
 	}
 	f := Load(dir)
-	if f == nil || f.Tickers["UP"] == nil || f.Tickers["UP"].Character != sb.Character {
+	if f == nil || f.Tickers["MOM"] == nil || f.Tickers["MOM"].Character != sb.Character {
 		t.Fatalf("roundtrip не удался: %+v", f)
 	}
 	if Load(t.TempDir()) != nil {

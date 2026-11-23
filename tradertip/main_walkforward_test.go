@@ -21,8 +21,8 @@ func mkWFCandles(n int) []moex.Candle {
 // общей шкале времени, а прогрев остаётся вне торговой части.
 func TestWalkForwardFoldsUsesSharedTimeline(t *testing.T) {
 	stocks := []backtest.BasketStock{
-		{Ticker: "A", Lot: 1, Candles: mkWFCandles(20)},
-		{Ticker: "B", Lot: 1, Candles: mkWFCandles(20)},
+		{Ticker: "A", Lot: 1, Candles: mkWFCandles(20), IntervalMinutes: 1440},
+		{Ticker: "B", Lot: 1, Candles: mkWFCandles(20), IntervalMinutes: 1440},
 	}
 	folds := walkForwardFolds(stocks, 0.6, 2, 2)
 	if len(folds) != 2 {
@@ -33,11 +33,17 @@ func TestWalkForwardFoldsUsesSharedTimeline(t *testing.T) {
 			t.Fatalf("fold %d: ожидали 2 тестовых и 2 train-набора, got %d/%d", i, len(f.Stocks), len(f.Train))
 		}
 		for _, s := range f.Train {
+			if s.IntervalMinutes != 1440 {
+				t.Fatalf("source interval lost in train fold: %+v", s)
+			}
 			if s.WarmupBars != 0 || len(s.Candles) == 0 {
 				t.Fatalf("fold %d %s: train должен быть префиксом без прогрева, got warm=%d n=%d", i, s.Ticker, s.WarmupBars, len(s.Candles))
 			}
 		}
 		for _, s := range f.Stocks {
+			if s.IntervalMinutes != 1440 {
+				t.Fatalf("source interval lost in validation fold: %+v", s)
+			}
 			if s.WarmupBars != 2 {
 				t.Fatalf("fold %d %s: WarmupBars=%d, ожидали 2", i, s.Ticker, s.WarmupBars)
 			}

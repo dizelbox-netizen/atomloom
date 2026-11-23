@@ -6,13 +6,15 @@
 <aside class="sidebar d-none d-lg-flex flex-column flex-shrink-0 p-3 border-end bg-dark text-light"
        aria-label="Разделы страницы">
   <a href="/" class="d-flex align-items-center gap-2 mb-3 link-light text-decoration-none">
-    <i class="bi bi-graph-up-arrow fs-5"></i><span class="fs-5 fw-semibold">Разделы</span>
+    <i class="bi bi-intersect fs-5"></i><span class="fs-5 fw-semibold">TraderTip<span class="sidebar-caption">Торговля и исследования</span></span>
   </a>
   <div class="sidebar-sections">
     <hr class="border-secondary">
     <ul class="nav nav-pills flex-column gap-1 mb-auto" id="sidebarNav"></ul>
   </div>
   <hr class="border-secondary">
+  <a href="/" class="nav-link d-flex gap-2 align-items-center text-light"><i class="bi bi-grid-1x2 me-2"></i>Торговая панель</a>
+  <a href="/research" class="nav-link d-flex gap-2 align-items-center text-light"><i class="bi bi-bezier2 me-2"></i>Лаборатория</a>
   <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light" id="analyticsLink">
     <i class="bi bi-bar-chart-line me-2"></i>Аналитика
   </a>
@@ -31,7 +33,7 @@
   <a href="/docs" class="nav-link d-flex gap-2 align-items-center text-light" id="docsLink">
     <i class="bi bi-book me-2"></i>Документация
   </a>
-  <div class="small theme-muted px-1 mt-2">Быстрый переход по разделам</div>
+
 </aside>
 
 <!-- Мобильная версия сайдбара (offcanvas): содержимое то же, что в сайдбаре. -->
@@ -45,6 +47,8 @@
       <ul class="nav nav-pills flex-column gap-1 mb-auto" id="canvasNav"></ul>
     </div>
     <hr class="border-secondary">
+    <a href="/" class="nav-link d-flex gap-2 align-items-center text-light"><i class="bi bi-grid-1x2 me-2"></i>Торговая панель</a>
+    <a href="/research" class="nav-link d-flex gap-2 align-items-center text-light"><i class="bi bi-bezier2 me-2"></i>Лаборатория</a>
     <a href="/analytics" class="nav-link d-flex gap-2 align-items-center text-light">
       <i class="bi bi-bar-chart-line me-2"></i>Аналитика
     </a>
@@ -54,6 +58,7 @@
     <a href="/ai-forecast" class="nav-link d-flex gap-2 align-items-center text-light">
       <i class="bi bi-activity me-2"></i>ИИ-прогноз
     </a>
+    <a href="/auto-tune" class="nav-link d-flex gap-2 align-items-center text-light"><i class="bi bi-sliders2 me-2"></i>Автонастройка</a>
     <a href="/proactive" class="nav-link d-flex gap-2 align-items-center text-light">
       <i class="bi bi-signpost-2 me-2"></i>Проактивная
     </a>
@@ -62,3 +67,11 @@
     </a>
   </div>
 </div>
+<script>
+  for (const link of document.querySelectorAll('.sidebar a[href], #sidebarCanvas a[href]')) {
+    if (link.pathname === location.pathname) {
+      link.setAttribute('aria-current', 'page');
+      if (link.classList.contains('nav-link')) link.classList.add('active');
+    }
+  }
+</script>

@@ -27,6 +27,13 @@ def client(prep):
 @pytest.fixture()
 def prep(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
+    # T499: советник настраивается явно — раньше эти тесты полагались на
+    # утечку LLM_ADVISER_PROVIDER из чужих тестов (fallback-пара ollama)
+    monkeypatch.setattr(config, "_ROLE_SET",
+                        dict(exec=True, adviser=True))
+    monkeypatch.setattr(config, "_ROLE_PROVIDERS",
+                        dict(exec=[], adviser=[
+                            dict(provider="ollama", model="q3")]))
 
 
 def test_task_to_skill_creates_draft(prep, client):

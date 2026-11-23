@@ -22,6 +22,10 @@ import (
 
 // runRegimeABCLI — A/B: базовая корзина против той же с режимозависимым размером.
 func runRegimeABCLI(days, top int, scale float64) {
+	if err := requireBasketResearchDeclaration(); err != nil {
+		fmt.Println(err)
+		return
+	}
 	cb, _ := os.ReadFile("config.json")
 	var stocks []struct {
 		Ticker string `json:"ticker"`
@@ -67,17 +71,17 @@ func runRegimeABCLI(days, top int, scale float64) {
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.cs, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.cs, IntervalMinutes: 5, WarmupBars: 240})
 	}
 	ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 	base := gridParamsOf(gridBaseCombo())
-	base.Signals = backtest.PrecomputeSignals(ind, bsp, base)
+	base.Signals = precomputeBasketResearchSignals(ind, bsp, base)
 	pa := base
 	pa.RegimeSizeScale = 0
 	pb := base
 	pb.RegimeSizeScale = scale
-	ra := backtest.RunBasket(ind, bsp, pa)
-	rb := backtest.RunBasket(ind, bsp, pb)
+	ra := runBasketExperiment(ind, bsp, pa)
+	rb := runBasketExperiment(ind, bsp, pb)
 	pnlOf := func(r *backtest.BasketResult) float64 { return r.Full.Capital - gridPortfolio }
 	fmt.Println("════════ A/B: режимозависимый размер в «смене режима» (фаза 4) ════════")
 	fmt.Printf("бумаг %d, дней %d, масштаб смены режима ×%.2f\n", len(bsp), days, scale)

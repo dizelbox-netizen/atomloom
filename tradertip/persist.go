@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
+	"tradertip/internal/durablefile"
+	"tradertip/internal/proactive"
 	"tradertip/internal/risk"
+	"tradertip/internal/trades"
 )
 
 // ── Персистентность промежуточных расчётов ─────────────────────────────────────
@@ -60,8 +64,61 @@ func SaveEngineState(path string, s engineStateJSON) error {
 // SaveSnapshotIfChanged): состояние движка меняется редко (заявки/позиции/стопы),
 // а saveState зовётся каждый цикл. Штамп времени ставится в момент реальной записи.
 func SaveEngineStateIfChanged(path string, s engineStateJSON, last *[]byte) error {
+	return saveEngineStateIfChanged(path, s, last, false)
+}
+
+func saveEngineStateIfChanged(path string, s engineStateJSON, last *[]byte, ownerModeRelease bool) error {
 	if path == "" {
 		return nil
+	}
+	if err := checkEngineStateVersion(s.AccountingVersion); err != nil {
+		return err
+	}
+	if err := validateAccountingSafetyState(s.AccountingSafety); err != nil {
+		return err
+	}
+	if err := validateExecutionControlState(s.ExecutionControl); err != nil {
+		return err
+	}
+	if err := validatePilotQuota(s.PilotQuota); err != nil {
+		return err
+	}
+	if !validSubmissionReceipts(&s) {
+		return fmt.Errorf("invalid checkpointed submission receipts")
+	}
+	// An older writer cannot safely interpret newer financial semantics.
+	// Preserve that file even when its own in-memory state/cache is valid.
+	previous, err := LoadEngineState(path)
+	if err != nil {
+		return err
+	}
+	if previous != nil {
+		if err := checkPilotQuotaTransition(previous.PilotQuota, s.PilotQuota); err != nil {
+			return err
+		}
+		if previous.AccountingVersion >= 3 && s.AccountingVersion < 3 {
+			return fmt.Errorf("cannot downgrade native accounting checkpoint origin contract")
+		}
+		if err := checkExecutionControlChange(previous.ExecutionControl, s.ExecutionControl, ownerModeRelease); err != nil {
+			return err
+		}
+		if err := checkAccountingSafetyNotWeakened(previous.AccountingSafety, s.AccountingSafety); err != nil {
+			// The general writer still cannot remove restrictions. Only a typed,
+			// durable resolution in both exact source boundaries permits this
+			// narrow transition.
+			if resolutionErr := checkAccountingResolutionCheckpoint(path, previous, &s); resolutionErr != nil {
+				return fmt.Errorf("%w: %v", err, resolutionErr)
+			}
+		}
+		if err := checkAccountingOriginNotWeakened(previous.AccountingOrigin, s.AccountingOrigin); err != nil {
+			return err
+		}
+	}
+	if s.ExecutionControl != nil && s.AccountingVersion != 3 {
+		return fmt.Errorf("execution control requires a native accounting checkpoint")
+	}
+	if err := validateAccountingCheckpointOrigin(&s); err != nil {
+		return err
 	}
 	build := func(stamp bool) interface{} {
 		st := s
@@ -70,7 +127,7 @@ func SaveEngineStateIfChanged(path string, s engineStateJSON, last *[]byte) erro
 		}
 		return st
 	}
-	_, err := writeJSONIfChanged(path, build, last)
+	_, err = writeJSONIfChanged(path, build, last)
 	return err
 }
 
@@ -96,10 +153,26 @@ func LoadSnapshot(path string) (*dashboardSnapshot, error) {
 
 // ledgerPosJSON — сериализуемая копия средневзвешенной позиции движка.
 type ledgerPosJSON struct {
-	Qty       int       `json:"qty"`
-	Opened    int       `json:"opened"`
-	Avg       float64   `json:"avg"`
-	EntryTime time.Time `json:"entryTime,omitempty"`
+	CashFlow             *trades.LifecycleCash    `json:"cashFlow,omitempty"`
+	InitialRisk          *trades.InitialRiskBasis `json:"initialRisk,omitempty"`
+	ProactExit           *proactive.EntryExit     `json:"proactExit,omitempty"`
+	EntryDecision        *trades.EntryDecision    `json:"entryDecision,omitempty"`
+	EntryDecisionIssue   string                   `json:"entryDecisionIssue,omitempty"`
+	EntryPolicyID        string                   `json:"entryPolicyId,omitempty"`
+	EntryPolicyContextID string                   `json:"entryPolicyContextId,omitempty"`
+	EntryVwap            float64                  `json:"entryVwap,omitempty"`
+	EntryVwapPct         float64                  `json:"entryVwapPct,omitempty"`
+	EntryBreadthOK       bool                     `json:"entryBreadthOK,omitempty"`
+	CommissionEstimated  bool                     `json:"commissionEstimated,omitempty"`
+	EntryCaptured        bool                     `json:"entryCaptured,omitempty"`
+	EntryTurnover        float64                  `json:"entryTurnover,omitempty"`
+	EntryBreadth         float64                  `json:"entryBreadth,omitempty"`
+	EntryTuneVer         string                   `json:"entryTuneVer,omitempty"`
+	Qty                  int                      `json:"qty"`
+	Opened               int                      `json:"opened"`
+	Avg                  float64                  `json:"avg"`
+	SizingStop           float64                  `json:"sizingStop,omitempty"`
+	EntryTime            time.Time                `json:"entryTime,omitempty"`
 	// Время последней догруппы: time-stop отсчитывает срок от неё (переживает рестарт;
 	// в старых файлах отсутствует — нулевое, значит действует entryTime).
 	LastAdd  time.Time `json:"lastAdd,omitempty"`
@@ -142,11 +215,16 @@ type entryStampJSON struct {
 
 // adaptiveStateJSON — сериализуемое состояние контура адаптивной обратной связи.
 type adaptiveStateJSON struct {
-	Day        time.Time                 `json:"day,omitempty"`
-	LossStreak int                       `json:"lossStreak"`
-	Wins       int                       `json:"wins"`
-	Losses     int                       `json:"losses"`
-	Tickers    map[string]tickerStatJSON `json:"tickers,omitempty"`
+	FeedbackVersion  int                       `json:"feedbackVersion,omitempty"`
+	TickerResets     map[string]time.Time      `json:"tickerResets,omitempty"`
+	AdmissionVersion int                       `json:"admissionVersion,omitempty"`
+	History          []trades.Trade            `json:"history,omitempty"`
+	NeedsRebuild     bool                      `json:"needsRebuild,omitempty"`
+	Day              time.Time                 `json:"day,omitempty"`
+	LossStreak       int                       `json:"lossStreak"`
+	Wins             int                       `json:"wins"`
+	Losses           int                       `json:"losses"`
+	Tickers          map[string]tickerStatJSON `json:"tickers,omitempty"`
 }
 
 // tickerStatJSON — сериализуемая статистика по тикеру в контуре адаптации.
@@ -161,35 +239,67 @@ type tickerStatJSON struct {
 // они нужны: заявка, исполнившаяся после рестарта, должна сохранить в записи сделки
 // сработавшую стратегию — это признак модели.
 type pendingOrderJSON struct {
-	ID       string    `json:"id"`
-	Created  time.Time `json:"created"`
-	Ticker   string    `json:"ticker"`
-	IsBuy    bool      `json:"isBuy"`
-	Short    bool      `json:"short,omitempty"`
-	Cover    bool      `json:"cover,omitempty"`
-	Shares   int       `json:"shares"`
-	Price    float64   `json:"price"`
-	Reason   string    `json:"reason,omitempty"`
-	Filled   int       `json:"filled,omitempty"`
-	Status   string    `json:"status"`
-	Protect  bool      `json:"protect,omitempty"`
-	Updated  time.Time `json:"updated,omitempty"`
-	OrderID  string    `json:"orderId,omitempty"`
-	ErrMsg   string    `json:"errMsg,omitempty"`
-	Strategy string    `json:"strategy,omitempty"`
-	Strats   []float64 `json:"strats,omitempty"`
+	PilotFlags           pilotEntryFlags       `json:"pilotFlags,omitempty"`
+	CycleID              string                `json:"cycleId,omitempty"`
+	DecisionActionID     string                `json:"decisionActionId,omitempty"`
+	ProactMCID           string                `json:"proactMcId,omitempty"`
+	ProactExit           *proactive.EntryExit  `json:"proactExit,omitempty"`
+	Trial                bool                  `json:"trial,omitempty"`
+	EntryDecision        *trades.EntryDecision `json:"entryDecision,omitempty"`
+	PolicyID             string                `json:"policyId,omitempty"`
+	PolicyContextID      string                `json:"policyContextId,omitempty"`
+	PortfolioSelectionID string                `json:"portfolioSelectionId,omitempty"`
+	ExitIntentID         string                `json:"exitIntentId,omitempty"`
+	PositionLifeID       string                `json:"positionLifeId,omitempty"`
+	ExecutionType        string                `json:"executionType,omitempty"`
+	ID                   string                `json:"id"`
+	Created              time.Time             `json:"created"`
+	Ticker               string                `json:"ticker"`
+	IsBuy                bool                  `json:"isBuy"`
+	Short                bool                  `json:"short,omitempty"`
+	Cover                bool                  `json:"cover,omitempty"`
+	Shares               int                   `json:"shares"`
+	Price                float64               `json:"price"`
+	StopDist             float64               `json:"stopDist,omitempty"`
+	Reason               string                `json:"reason,omitempty"`
+	Filled               int                   `json:"filled,omitempty"`
+	FilledNotional       float64               `json:"filledNotional,omitempty"`
+	FilledCommission     float64               `json:"filledCommission,omitempty"`
+	FeeSource            string                `json:"feeSource,omitempty"`
+	Status               string                `json:"status"`
+	Protect              bool                  `json:"protect,omitempty"`
+	Updated              time.Time             `json:"updated,omitempty"`
+	OrderID              string                `json:"orderId,omitempty"`
+	ErrMsg               string                `json:"errMsg,omitempty"`
+	Strategy             string                `json:"strategy,omitempty"`
+	Strats               []float64             `json:"strats,omitempty"`
+	ProactBranch         string                `json:"proactBranch,omitempty"`
+	ProactMul            float64               `json:"proactMul,omitempty"`
 }
 
 // engineStateJSON — внутреннее состояние движка для восстановления после рестарта:
 // открытые позиции (для realised P/L), скользящие стопы, статус каскадного тейка и
 // контроля прибыли, cooldown по тикерам и статистика адаптации.
 type engineStateJSON struct {
-	SavedAt    time.Time                `json:"savedAt"`
-	Ledger     map[string]ledgerPosJSON `json:"ledger,omitempty"`
-	Stops      map[string]float64       `json:"stops,omitempty"`
-	ShortStops map[string]float64       `json:"shortStops,omitempty"`
-	EntryStops map[string]float64       `json:"entryStops,omitempty"`
-	Scaled     []string                 `json:"scaled,omitempty"`
+	PilotQuota         *pilotQuotaState                  `json:"pilotQuota,omitempty"`
+	ExecutionControl   *executionControlState            `json:"executionControl,omitempty"`
+	AccountingOrigin   *accountingCheckpointOrigin       `json:"accountingOrigin,omitempty"`
+	AccountingSafety   *accountingSafetyState            `json:"accountingSafety,omitempty"`
+	ProactiveBudget    *proactive.BudgetState            `json:"proactiveBudget,omitempty"`
+	AdaptiveRequired   bool                              `json:"adaptiveRequired,omitempty"`
+	ExitContinuations  map[string]exitContinuation       `json:"exitContinuations,omitempty"`
+	EntryQuota         *entryQuotaState                  `json:"entryQuota,omitempty"`
+	FillJournal        *fillJournalCursor                `json:"fillJournal,omitempty"`
+	SubmissionReceipts map[string]checkpointedSubmission `json:"submissionReceipts,omitempty"`
+
+	AccountingVersion int                      `json:"accountingVersion,omitempty"`
+	ClosedOutbox      []trades.Trade           `json:"closedOutbox,omitempty"`
+	SavedAt           time.Time                `json:"savedAt"`
+	Ledger            map[string]ledgerPosJSON `json:"ledger,omitempty"`
+	Stops             map[string]float64       `json:"stops,omitempty"`
+	ShortStops        map[string]float64       `json:"shortStops,omitempty"`
+	EntryStops        map[string]float64       `json:"entryStops,omitempty"`
+	Scaled            []string                 `json:"scaled,omitempty"`
 	// ProtectScaled — scale-out защиты поставлен (ProtectScale<1), остаток позиции
 	// ведёт обычная механика. Переживает рестарт, как Scaled.
 	ProtectScaled []string `json:"protectScaled,omitempty"`
@@ -198,18 +308,19 @@ type engineStateJSON struct {
 	ProactScaled []string `json:"proactScaled,omitempty"`
 	// ProactPeak — пик цены с момента входа для правила S2 (лонг max/шорт min).
 	ProactPeak map[string]float64 `json:"proactPeak,omitempty"`
-	// AgentOwned — тикеры, позиции по которым открыл ИИ-агент через /api/agent/*.
-	// ВЛАДЕЛЕЦ обязан переживать рестарт: карта была только в памяти, после
-	// рестарта движка агентские позиции становились «engine» — движок начинал
-	// вести их сам и снимать агентские защиты («замена защитной продажи»
-	// 22.10: тейк MTLR отменён без замены, позиция осталась без защиты).
+	// AgentOwned preserves entry attribution, never a risk exemption.
 	AgentOwned []string `json:"agentOwned,omitempty"`
+	// Optional agent conditions supplement independent protections, bound to an entry.
+	AgentProtects map[string]agentProtect `json:"agentProtects,omitempty"`
 	// ProactBranches — тикер → ID ветки плана, через которую открыта позиция
 	// (живая интеграция контура «план сессии»): exit-правила ветки переживают рестарт.
 	ProactBranches map[string]string    `json:"proactBranches,omitempty"`
 	WinPeak        map[string]float64   `json:"winPeak,omitempty"`
 	LastTrade      map[string]time.Time `json:"lastTrade,omitempty"`
 	LastLoss       map[string]time.Time `json:"lastLoss,omitempty"`
+	LastLossPrice  map[string]float64   `json:"lastLossPrice,omitempty"`
+	DayLosers      int                  `json:"dayLosers,omitempty"`
+	DayLosersDay   string               `json:"dayLosersDay,omitempty"`
 	Adaptive       *adaptiveStateJSON   `json:"adaptive,omitempty"`
 	// Рабочие заявки («в работе»/«частично исполнена») переживают рестарт вместе
 	// с признаком Protect: иначе защитная продажа после рестарта подбиралась
@@ -231,18 +342,14 @@ func LoadEngineState(path string) (*engineStateJSON, error) {
 	if path == "" {
 		return nil, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readEngineCheckpoint(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	var s engineStateJSON
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
-	}
-	return &s, nil
+	return decodeEngineCheckpoint(data)
 }
 
 // writeJSONAtomic пишет JSON-значение атомарно (временный файл + rename), создавая
@@ -256,11 +363,7 @@ func writeJSONAtomic(path string, v interface{}) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return durablefile.Write(path, data, 0600)
 }
 
 // writeJSONIfChanged — атомарная запись КОМПАКТНОГО JSON только при изменении
@@ -297,9 +400,5 @@ func writeJSONBytes(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return durablefile.Write(path, data, 0600)
 }

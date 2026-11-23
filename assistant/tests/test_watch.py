@@ -4,7 +4,17 @@
 стриминг дозаписанных строк лога, тик со сбором событий, пропуск дублей для
 задач, исполняемых движком (движок сам шлёт agent:step)."""
 import pytest
+import threading
 from server import watch
+
+
+def test_watcher_stops_at_shutdown(tmp_path, monkeypatch):
+    _prep(tmp_path, monkeypatch)
+    stop = threading.Event()
+    watcher = watch.start(lambda event: None, interval=60, stop=stop)
+    stop.set()
+    watcher.join(timeout=1)
+    assert not watcher.is_alive()
 
 
 def _prep(tmp_path, monkeypatch, *, has_tasks=True, has_runtime=True):
@@ -98,7 +108,7 @@ def test_tick_emits_full_card_and_steps(tmp_path, monkeypatch):
     created = [e for e in events if e["type"] == "task:created"]
     assert created, "новый файл задачи должен пушить task:created"
     assert created[0]["task"]["status"] == "in_progress"
-    assert "priority" in created[0]["task"]  # полная карточка со скорингом
+    assert "priority" not in created[0]["task"]  # T984: параметр убран
 
     steps = [e for e in events if e["type"] == "agent:step"]
     assert steps == [{"type": "agent:step", "task_id": "TX", "line": "шаг первый"}]

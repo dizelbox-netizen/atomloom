@@ -287,9 +287,11 @@ def test_release_done_blocked_by_unchecked_plan(tmp_path, monkeypatch):
         tid = c.post("/api/tasks", json={"text": "задача"}).json()["id"]
         c.put(f"/api/tasks/{tid}/plan", json={"plan": [
             {"text": "шаг 1"}, {"text": "шаг 2"}]})
-        c.post(f"/api/tasks/{tid}/claim", json={"agent": "claude"})
+        rid = c.post(f"/api/tasks/{tid}/claim",
+                     json={"agent": "claude"}).json()["lease"]["run_id"]
         r = c.post(f"/api/tasks/{tid}/release",
-                   json={"agent": "claude", "status": "done", "result": "готово"})
+                   json={"agent": "claude", "status": "done", "result": "готово",
+                         "run_id": rid})
         assert r.status_code == 409
         assert "невыполненных" in r.json()["detail"]
         assert "Шаг 1" in r.json()["detail"]
@@ -306,7 +308,8 @@ def test_release_done_blocked_by_unchecked_plan(tmp_path, monkeypatch):
             c.post(f"/api/tasks/{tid}/plan/toggle",
                    json={"path": pth, "done": True})
         r = c.post(f"/api/tasks/{tid}/release",
-                   json={"agent": "claude", "status": "done", "result": "готово"})
+                   json={"agent": "claude", "status": "done", "result": "готово",
+                         "run_id": rid})
         assert r.status_code == 200
         assert store.read_task(tid)["status"] == "done"
 
@@ -318,11 +321,12 @@ def test_release_done_confirm_unchecked_plan(tmp_path, monkeypatch):
     with TestClient(main.app) as c:
         tid = c.post("/api/tasks", json={"text": "задача"}).json()["id"]
         c.put(f"/api/tasks/{tid}/plan", json={"plan": [{"text": "не требуется"}]})
-        c.post(f"/api/tasks/{tid}/claim", json={"agent": "claude"})
+        rid = c.post(f"/api/tasks/{tid}/claim",
+                     json={"agent": "claude"}).json()["lease"]["run_id"]
         r = c.post(f"/api/tasks/{tid}/release",
                    json={"agent": "claude", "status": "done",
                          "confirm_unchecked_plan": True,
-                         "result": "пункт оказался не нужен"})
+                         "result": "пункт оказался не нужен", "run_id": rid})
         assert r.status_code == 200
         assert store.read_task(tid)["status"] == "done"
 
@@ -376,4 +380,31 @@ def test_plan_capital_idempotent_put(tmp_path, monkeypatch):
         assert texts.count("шаг один") == 0
         top = store.read_task(tid)["plan"]
         assert top[0]["done"] is True
+
+def test_plan_verify_block_includes_intent_requirements(tmp_path, monkeypatch):
+    """assistant-001 (12.11): блок проверки получает по пункту на каждое
+    обязательное требование intent-карточки; повторный PUT плана
+    дубликатов требований не плодит; у задачи без intent — базовый блок."""
+    main = _prep(tmp_path, monkeypatch)
+    with TestClient(main.app) as c:
+        tid = c.post("/api/tasks", json=dict(text="большая задача")).json()["id"]
+        c.patch(f"/api/tasks/{tid}", json=dict(intent=dict(
+            mode="research", goal="анализ",
+            requirements=["не коммитить", "свести таблицу"])))
+        t = c.put(f"/api/tasks/{tid}/plan",
+                  json=dict(plan=[dict(text="шаг 1")])).json()
+        texts = [ch["text"] for ch in t["plan"][-1]["children"]]
+        assert any("не коммитить" in x for x in texts)
+        assert any("свести таблицу" in x for x in texts)
+        # повторный PUT — требование не дублируется
+        c.put(f"/api/tasks/{tid}/plan", json=dict(plan=[dict(text="шаг 2")]))
+        texts = [ch["text"] for ch in
+                 store.read_task(tid)["plan"][-1]["children"]]
+        assert sum("не коммитить" in x for x in texts) == 1
+        # задача без intent — без пунктов «Требование:»
+        tid2 = c.post("/api/tasks", json=dict(text="обычная")).json()["id"]
+        t2 = c.put(f"/api/tasks/{tid2}/plan",
+                   json=dict(plan=[dict(text="шаг")])).json()
+        texts2 = [ch["text"] for ch in t2["plan"][-1]["children"]]
+        assert not any(x.startswith("Требование:") for x in texts2)
 

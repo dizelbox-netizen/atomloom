@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -343,7 +344,8 @@ func tuiSidebar(info tuiInfo, rows, side int) []string {
 			dir, q, col = "  шорт ", -p.Qty, tuiRed
 		}
 		pl, pct := 0.0, 0.0
-		if p.Price > 0 && p.Avg > 0 {
+		known := p.Price > 0 && p.Avg > 0 && !math.IsNaN(p.Price) && !math.IsInf(p.Price, 0) && !math.IsNaN(p.Avg) && !math.IsInf(p.Avg, 0)
+		if known {
 			if p.Qty >= 0 {
 				pl = (p.Price - p.Avg) * float64(p.Qty)
 				pct = p.Price/p.Avg - 1
@@ -352,8 +354,12 @@ func tuiSidebar(info tuiInfo, rows, side int) []string {
 				pct = p.Avg/p.Price - 1
 			}
 		}
+		result := pnlCol(pl) + rub(pl) + " " + fmtPct(pct)
+		if !known {
+			result = tuiMuted + "P/L неизвестен"
+		}
 		add("  " + clipANSI(col+p.Ticker+tuiMuted+dir+tuiText+strconv.Itoa(q)+
-			" @ "+tuiNum(p.Avg, 2)+tuiReset+" "+pnlCol(pl)+rub(pl)+" "+fmtPct(pct)+tuiReset, side-3))
+			" @ "+tuiNum(p.Avg, 2)+tuiReset+" "+result+tuiReset, side-3))
 	}
 
 	sec("СЕССИЯ")

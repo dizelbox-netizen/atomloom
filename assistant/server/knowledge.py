@@ -31,9 +31,17 @@ from pathlib import Path
 from server import config, context
 from server.store import _parse_frontmatter, atomic_write_text
 
-SCOPES = ("global", "skill", "project", "service", "func", "task")
+# personal — память предпочтений владельца (T518/этап 06.4): записи пишет
+# только владелец, агентам чтение без явного разрешения недоступно
+# (server/memory.py). В knowledge.py — только как допустимый scope.
+SCOPES = ("global", "skill", "project", "service", "func", "task", "personal")
 KINDS = ("rule", "practice", "decision", "rejected", "pitfall", "reference")
 STATUSES = ("proposed", "validated", "rejected", "superseded", "stale", "archived")
+# assistant-003 (волна 1, 12.11): статусы, в которых запись выдаётся как
+# справка/факт во ВСЕХ путях чтения (collect/recall/search_rejected/memory).
+# rejected/superseded/archived — решения владельца, фактами не выдаются
+# (отклонённое — отдельная сущность kind=rejected с причиной и revisit_if).
+VISIBLE_STATUSES = ("validated", "proposed", "stale")
 DECISIONS = ("validate", "reject", "supersede", "stale", "archive")
 _DECISION_STATUS = dict(validate="validated", reject="rejected",
                         supersede="superseded", stale="stale",
@@ -42,7 +50,8 @@ _DECISION_STATUS = dict(validate="validated", reject="rejected",
 # Поля записи, доступные при создании/обновлении (body/history служебные)
 _FIELDS = ("scope", "kind", "status", "title", "service", "code_ref",
            "applies_to", "refs", "source", "source_task", "decided_by",
-           "decided_at", "revisit_if", "superseded_by", "tags")
+           "decided_at", "revisit_if", "superseded_by", "tags", "reviewed",
+           "checked_at", "valid_until", "constraints")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _LOCK = threading.RLock()
@@ -87,7 +96,7 @@ def _write(entry: dict) -> None:
 def _read_file(p: Path) -> dict | None:
     try:
         raw = p.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     meta, body = _parse_frontmatter(raw)
     if not meta.get("id"):
@@ -102,26 +111,125 @@ def _read_file(p: Path) -> dict | None:
 
 
 def _legacy_entries() -> list:
-    """Существующие свободные файлы state/knowledge/*.md как записи
-    scope=global/status=validated/kind=reference (совместимость, §2)."""
+    """Свободные файлы сохраняют свою область, статус и происхождение."""
     out: list = []
     root = Path(config.KNOWLEDGE)
     if not root.exists():
         return out
     for p in sorted(root.glob("*.md")):
+        if p.name.startswith("."):
+            continue
         try:
             raw = p.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeError):
             continue
         meta, body = _parse_frontmatter(raw)
-        out.append(dict(
-            id=p.stem, file=p.name, legacy=True,
-            scope="global", kind="reference", status="validated",
-            title=str(meta.get("title") or p.stem),
-            created=str(meta.get("updated") or meta.get("created") or ""),
-            body=body.strip(),
-        ))
+        entry = dict(meta)
+        entry.update(id=p.stem, file=p.name, legacy=True,
+                     title=str(meta.get("title") or p.stem), body=body.strip())
+        entry.setdefault("scope", "global")
+        entry.setdefault("kind", "reference")
+        entry.setdefault("status", "validated")
+        entry.setdefault("created", str(meta.get("updated") or ""))
+        out.append(entry)
     return out
+
+
+def _date(value) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def is_personal_scope(scope) -> bool:
+    return str(scope or "").strip().lower().split(":", 1)[0] == "personal"
+
+
+def _provenance_errors(payload: dict) -> list[str]:
+    errors = []
+    for field in ("source", "source_task", "code_ref"):
+        if field in payload and not isinstance(payload[field], str):
+            errors.append("%s: строка" % field)
+    if "refs" in payload:
+        refs = payload["refs"]
+        if not isinstance(refs, (list, tuple)):
+            errors.append("refs: список строк")
+        elif any(not isinstance(ref, str) or not ref.strip() for ref in refs):
+            errors.append("refs: непустые строки")
+    return errors
+
+
+def context_view(entry: dict) -> dict:
+    """Достоверность справки не подменяет статус, назначенный владельцем."""
+    item = dict(entry)
+    status = str(item.get("status") or "validated")
+    malformed = _provenance_errors(item)
+    source = item.get("source") if isinstance(item.get("source"), str) else ""
+    source = source.strip()
+    refs = item.get("refs", [])
+    refs = [r.strip() for r in refs if isinstance(r, str) and r.strip()] \
+        if isinstance(refs, (list, tuple)) else []
+    refs_total = len(refs)
+    refs = refs[:5]
+    source_task = item.get("source_task") if isinstance(item.get("source_task"), str) else ""
+    code_ref = item.get("code_ref") if isinstance(item.get("code_ref"), str) else ""
+    source_task, code_ref = source_task.strip(), code_ref.strip()
+    dated = str(item.get("checked_at") or item.get("reviewed")
+                or item.get("decided_at") or item.get("created") or "")
+    sourced = bool((source and not source.casefold().startswith("memory:"))
+                   or refs or source_task or code_ref)
+    now = datetime.now(timezone.utc)
+    dated_at = _date(dated)
+    date_verified = dated_at is not None and dated_at <= now
+    until = _date(item.get("valid_until"))
+    invalid_until = bool(item.get("valid_until")) and until is None
+    expired = until is not None and until <= now
+    effective = "stale" if expired and status in VISIBLE_STATUSES else status
+    confidence = effective
+    warnings = []
+    if effective == "validated" and not (
+            sourced and date_verified and not invalid_until and not malformed):
+        confidence = "unverified"
+    if malformed:
+        warnings.append("неверный формат сведений об источнике")
+    if not sourced:
+        warnings.append("нет первоисточника")
+    if dated_at is None:
+        warnings.append("нет даты проверки или записи")
+    elif not date_verified:
+        warnings.append("дата проверки или записи ещё не наступила")
+    if invalid_until:
+        warnings.append("неверный срок актуальности")
+    if effective == "stale":
+        warnings.append("истёк срок актуальности" if expired else "знание устарело")
+    if effective == "proposed":
+        warnings.append("запись ещё не подтверждена")
+    item.update(
+        status=status, effective_status=effective, confidence=confidence,
+        requires_verification=confidence != "validated",
+        provenance={"source": source, "refs": refs, "refs_total": refs_total,
+                    "source_task": source_task,
+                    "code_ref": code_ref, "recorded_at": str(item.get("created") or ""),
+                    "checked_at": str(item.get("checked_at") or item.get("reviewed") or ""),
+                    "valid_until": str(item.get("valid_until") or "")},
+        warning=("Непроверено: " + "; ".join(warnings)) if warnings else "",
+    )
+    if item.get("kind") == "rejected":
+        decided_by = item.get("decided_by")
+        revisit_if = item.get("revisit_if")
+        decided_by = decided_by.strip() if isinstance(decided_by, str) else ""
+        revisit_if = revisit_if.strip() if isinstance(revisit_if, str) else ""
+        item["decision_summary"] = (
+            "Отклонённая рекомендация. Решение: %s. Условие пересмотра: %s."
+            % (decided_by or "автор не указан", revisit_if or "не указано"))
+    return item
+
+
+def annotate_snippet(view: dict, snippet: str) -> str:
+    return "\n".join(str(part) for part in (
+        view.get("decision_summary"), view.get("warning"), snippet) if part)
 
 
 def validate(payload: dict) -> list:
@@ -149,9 +257,13 @@ def validate(payload: dict) -> list:
                       % (status, ", ".join(STATUSES)))
     if not str(payload.get("title") or "").strip():
         errors.append("title не может быть пустым")
-    for f in ("applies_to", "refs", "tags"):
+    for f in ("applies_to", "tags", "constraints"):
         if f in payload and not isinstance(payload[f], (list, tuple)):
             errors.append("%s: список" % f)
+    errors.extend(_provenance_errors(payload))
+    for f in ("checked_at", "reviewed", "valid_until"):
+        if payload.get(f) and _date(payload[f]) is None:
+            errors.append("%s: дата ISO 8601" % f)
     # память отклонённой рекомендации без решения владельца бессмысленна (§10.2)
     if str(payload.get("kind") or "") == "rejected":
         if not str(payload.get("decided_by") or "").strip():
@@ -238,6 +350,9 @@ def decide(kid: str, decision: str, comment: str = "", by: str = "owner") -> dic
         entry["status"] = _DECISION_STATUS[decision]
         if decision == "validate":
             entry["reviewed"] = _now()
+        if entry.get("kind") != "rejected":
+            entry["decided_by"] = str(by or "owner")
+            entry["decided_at"] = _now()
         entry["updated"] = _now()
         entry["version"] = int(entry.get("version") or 1) + 1
         entry.setdefault("history", []).append(dict(
@@ -266,6 +381,8 @@ def list_entries(scope: str = "", kind: str = "", status: str = "",
     d = _dir()
     if d.exists():
         for p in sorted(d.glob("*.md")):
+            if p.name.startswith("."):
+                continue
             e = _read_file(p)
             if e:
                 out.append(e)
@@ -305,7 +422,7 @@ def search_rejected(service: str = "", code_ref: str = "", query: str = "",
     scored: list = []
     for e in list_entries(kind="rejected", include_legacy=False):
         # сама запись отклонена/заменена/в архиве — активной памятью не считаем
-        if str(e.get("status") or "") not in ("validated", "proposed", "stale"):
+        if str(e.get("status") or "") not in VISIBLE_STATUSES:
             continue
         score = 0.0
         why: list = []
@@ -331,16 +448,16 @@ def search_rejected(service: str = "", code_ref: str = "", query: str = "",
             if overlap:
                 why.append("text:%s" % ", ".join(sorted(overlap)[:5]))
         if score > 0 or no_filter:
-            hit = dict(e)
+            hit = context_view(e)
             hit["match_score"] = round(score, 3)
             hit["match_reason"] = why
-            hit["needs_revisit"] = str(e.get("status") or "") == "stale"
+            hit["needs_revisit"] = hit["effective_status"] == "stale"
             scored.append((score, hit, str(e.get("updated") or "")))
     scored.sort(key=lambda x: (x[0], x[2]), reverse=True)
     return [h for _, h, _ in scored[:max(1, limit)]]
 
 
-def collect(scopes, query: str = "", limit: int = 12) -> list:
+def collect(scopes, query: str = "", limit: int = 12, *, actor: str = "agent") -> list:
     """Знания для контекста этапа (мастер-промпт §17): наследование от
     частного к общему — цепочка скоупов в порядке приоритета
     (task -> func -> service -> project -> skill -> global). Без цепочки
@@ -350,25 +467,33 @@ def collect(scopes, query: str = "", limit: int = 12) -> list:
     out: list = []
     for e in list_entries(include_legacy=True):
         st = str(e.get("status") or "")
-        if st not in ("validated", "proposed", "stale"):
+        if st not in VISIBLE_STATUSES:
             continue
         sc = str(e.get("scope") or "global")
+        if is_personal_scope(sc) and actor != "owner":
+            continue
         if chain:
             if sc not in chain:
                 continue
         elif sc != "global":
             continue
-        item = dict(e)
-        item["confidence"] = "proposed" if st == "proposed" else (
-            "stale" if st == "stale" else "validated")
+        item = context_view(e)
         item["scope_rank"] = chain.index(sc) if chain else 0
+        # assistant-003: обязательные ограничения (kind=rule, validated) —
+        # вне top-N и первыми: запрет push не исчезает из-за лимита справок
+        item["mandatory"] = (st == "validated"
+                             and str(e.get("kind") or "") == "rule")
         out.append(item)
-    out.sort(key=lambda x: x["scope_rank"])
+    # assistant-003: обязательные ограничения отдельно от ранжируемых справок
+    mandatory = [x for x in out if x.get("mandatory")]
+    refs = [x for x in out if not x.get("mandatory")]
+    mandatory.sort(key=lambda x: x["scope_rank"])
+    refs.sort(key=lambda x: x["scope_rank"])
     if query:
         q = set(context._tokens(query))
-        out.sort(key=lambda x: -len(q & set(context._tokens(
+        refs.sort(key=lambda x: -len(q & set(context._tokens(
             str(x.get("title") or "") + " " + str(x.get("body") or "")))))
-    return out[:max(1, limit)]
+    return mandatory + refs[:max(1, limit)]
 
 
 def recall(text: str, limit: int = 5) -> list[dict]:
@@ -381,34 +506,32 @@ def recall(text: str, limit: int = 5) -> list[dict]:
         return []
     scored: list[tuple[float, dict]] = []
     for e in list_entries(include_legacy=True):
-        if str(e.get("status") or "") == "rejected":
+        # assistant-003: rejected/superseded/archived не выдаются как факты
+        if str(e.get("status") or "") not in VISIBLE_STATUSES:
+            continue
+        # assistant-003: personal-память не подмешивается агентам
+        if is_personal_scope(e.get("scope")):
             continue
         blob = " ".join([str(e.get("title") or ""), str(e.get("body") or ""),
                          " ".join(e.get("applies_to") or [])])
         ov = q_tokens & set(context._tokens(blob))
         if ov:
+            view = context_view(e)
+            snippet = context._snippet(str(e.get("body") or ""), list(q_tokens), limit=300)
+            snippet = annotate_snippet(view, snippet)
             scored.append((len(ov) / len(q_tokens), {
-                "source": "entry", "title": str(e.get("title") or ""),
-                "snippet": " ".join(str(e.get("body") or "").split())[:300],
-                "status": str(e.get("status") or ""),
+                "source": "file" if e.get("legacy") else "entry",
+                "id": e.get("id"), "title": str(e.get("title") or ""),
+                "snippet": snippet, "scope": e.get("scope"),
+                "status": view["status"], "confidence": view["confidence"],
+                "kind": e.get("kind") or "reference",
+                "decided_by": e.get("decided_by") or "",
+                "decided_at": e.get("decided_at") or "",
+                "revisit_if": e.get("revisit_if") or "",
+                "decision_summary": view.get("decision_summary") or "",
+                "requires_verification": view["requires_verification"],
+                "provenance": view["provenance"], "warning": view["warning"],
+                "constraints": e.get("constraints") or [],
                 "score": round(len(ov) / len(q_tokens), 3)}))
-    kd = config.KNOWLEDGE
-    if kd.is_dir():
-        for p in sorted(kd.glob("*.md")):
-            try:
-                raw = p.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            lines = raw.splitlines()
-            best_line, best_hits = "", 0
-            for ln in lines:
-                hits = len(q_tokens & set(context._tokens(ln)))
-                if hits > best_hits:
-                    best_hits, best_line = hits, ln.strip()
-            if best_hits >= 2 and best_line:
-                scored.append((best_hits / max(1, len(q_tokens)), {
-                    "source": "file", "title": p.name,
-                    "snippet": best_line[:300],
-                    "status": "", "score": round(best_hits / len(q_tokens), 3)}))
     scored.sort(key=lambda x: -x[0])
     return [h for _, h in scored[:max(1, limit)]]

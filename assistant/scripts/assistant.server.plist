@@ -6,12 +6,8 @@
   <string>o3.assistant.server</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/.venv/bin/uvicorn</string>
-    <string>server.main:app</string>
-    <string>--host</string>
-    <string>127.0.0.1</string>
-    <string>--port</string>
-    <string>8700</string>
+    <string>/bin/bash</string>
+    <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/scripts/run.sh</string>
   </array>
   <key>WorkingDirectory</key>
   <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant</string>

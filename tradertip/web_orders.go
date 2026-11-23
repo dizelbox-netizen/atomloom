@@ -1,27 +1,42 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"time"
+
 	"tradertip/internal/broker"
+	"tradertip/internal/risk"
 )
 
 // Файл web_orders.go — заявки и режимы: список заявок, переключение авто/ручного,
 // шорты, подтверждение/отмена/очистка заявок.
 
 type ordersResp struct {
-	Manual     bool            `json:"manual"` // подтверждать заявки вручную
-	Short      bool            `json:"short"`  // разрешена маржинальная торговля (шорты)
-	Live       bool            `json:"live"`
-	TradeOn    bool            `json:"tradeOn"`    // автоторговля запущена (--trade)
-	MarketOpen bool            `json:"marketOpen"` // биржа MOEX сейчас в торговые часы
-	Status     string          `json:"status"`     // почему заявки (не) создаются
-	Pending    []*PendingOrder `json:"pending"`    // предложенные (ждут подтверждения)
-	Orders     []*orderView    `json:"orders"`     // заявки сессии + связка с портфелем
-	Recent     []broker.Entry  `json:"recent"`     // последние события журнала
+	FailureDiagnosticsDropped uint64                `json:"failureDiagnosticsDropped"`
+	Cycle                     cycleObservation      `json:"cycle"`
+	CycleMessage              string                `json:"cycleMessage"`
+	Decision                  *cycleDecisionReport  `json:"decision,omitempty"`
+	DecisionAudit             *decisionAuditStatus  `json:"decisionAudit,omitempty"`
+	Rejects                   []RejLog              `json:"rejects"`
+	ExitContinuations         []exitContinuation    `json:"exitContinuations"`
+	Manual                    bool                  `json:"manual"` // подтверждать входы и сигнальные выходы вручную
+	Short                     bool                  `json:"short"`  // разрешена маржинальная торговля (шорты)
+	Live                      bool                  `json:"live"`
+	TradeOn                   bool                  `json:"tradeOn"`    // автоторговля запущена (--trade)
+	MarketOpen                bool                  `json:"marketOpen"` // базовое торговое окно движка по МСК
+	Status                    string                `json:"status"`     // почему заявки (не) создаются
+	EntryProfile              string                `json:"entryProfile,omitempty"`
+	EntryProfileHold          string                `json:"entryProfileHold,omitempty"`
+	BehaviorProfileHeld       int                   `json:"behaviorProfileHeld,omitempty"`
+	Pending                   []*PendingOrder       `json:"pending"` // предложенные (ждут подтверждения)
+	Orders                    []*orderView          `json:"orders"`  // заявки сессии + связка с портфелем
+	Recent                    []broker.Entry        `json:"recent"`  // последние события журнала
+	RecordedHistory           *recordedOrderHistory `json:"recordedHistory,omitempty"`
 }
 
 type orderView struct {
@@ -43,7 +58,7 @@ func enrichOrders(orders []*PendingOrder, positions []Position, protectPct float
 		if p.Protect {
 			v.ProtectPct = protectPct
 		}
-		if p.Price > 0 {
+		if p.Price > 0 && p.StateIssue == "" {
 			avg := avgFor(positions, p.Ticker)
 			if avg > 0 {
 				v.PfAvg = avg
@@ -57,88 +72,216 @@ func enrichOrders(orders []*PendingOrder, positions []Position, protectPct float
 }
 
 func tradeStatus(eng *Engine, marketOpen bool) string {
+	return tradeStatusObserved(eng, marketOpen, eng.CycleObservation(), time.Now())
+}
+
+func tradeStatusObserved(eng *Engine, marketOpen bool, cycle cycleObservation, now time.Time) string {
+	status := tradeSessionStatus(eng, marketOpen, cycle, now)
+	if eng != nil {
+		eng.mu.Lock()
+		held := eng.entryQuotaHoldLocked(now)
+		lossRestriction := eng.dailyLossRestrictionLocked(now)
+		eng.mu.Unlock()
+		if held {
+			status += ". Новые входы запрещены до сверки дневной истории заявок"
+		}
+		switch lossRestriction {
+		case dailyLossClockBeforeHistory:
+			status += ". Дата учёта убыточных закрытий опережает текущую"
+		case dailyLosingTradesLimit:
+			status += ". Достигнут дневной лимит убыточных закрытий"
+		}
+	}
+	if reason := currentProactiveBudgetReason(eng, now); reason != "" {
+		return status + ". Проактивный бюджет закрыл новые входы — " + reason
+	}
+	return status
+}
+
+// This is the loaded profile's selection and time window, not an entry
+// approval. Actual entries also compare the account and effective settings.
+func orderEntryProfileState(eng *Engine, at time.Time) string {
+	if eng == nil || eng.portfolioRoot == "" {
+		return ""
+	}
+	if err := eng.checkPortfolioSelection(); err != nil {
+		if errors.Is(err, errPortfolioSelectionChanged) || errors.Is(err, errPortfolioProfileNotLoaded) {
+			return "restart_required"
+		}
+		return "unavailable"
+	}
+	if eng.portfolioProfile == nil {
+		return "unselected"
+	}
+	if eng.portfolioProfile.grant.CheckApproval(at) != nil {
+		return "outside_approval_window"
+	}
+	return "loaded"
+}
+
+// Describe profile vetoes that are already known without reloading the full
+// definition or reading the broker. An empty hold only permits further checks.
+func entryProfileObservation(eng *Engine, at time.Time) (state, hold string, behaviorHeld []string) {
+	state = orderEntryProfileState(eng, at)
+	switch state {
+	case "restart_required", "unavailable":
+		return state, "PORTFOLIO_PROFILE_BLOCKED", nil
+	case "outside_approval_window":
+		return state, "PORTFOLIO_PROFILE_OUTSIDE_APPROVAL_WINDOW", nil
+	}
+	if eng == nil || eng.portfolioProfile != nil {
+		return state, "", nil
+	}
+	if _, accountBacked := eng.br.(broker.AccountSnapshotter); !accountBacked {
+		return state, "", nil
+	}
+	eng.modelMu.RLock()
+	configured := eng.modelConfigured
+	eng.modelMu.RUnlock()
+	if configured {
+		return state, "INDEPENDENT_EXPERIENCE_PROFILE_REQUIRED", nil
+	}
+	eng.mu.Lock()
+	for ticker, covered := range eng.behCovered {
+		if covered {
+			behaviorHeld = append(behaviorHeld, ticker)
+		}
+	}
+	eng.mu.Unlock()
+	return state, "", behaviorHeld
+}
+
+// The submission path rolls accounting forward. A dashboard read must never
+// advance the session or apply yesterday's loss limit to today's entries.
+func currentProactiveBudgetReason(eng *Engine, now time.Time) string {
+	if eng == nil || eng.cfg.Proactive == nil {
+		return ""
+	}
+	budget, reason := eng.cfg.Proactive.BudgetStatus()
+	today := now.In(risk.MSK).Format("2006-01-02")
+	if budget.Date > today {
+		return "дата учёта опережает текущую сессию"
+	}
+	if budget.Date != today {
+		return ""
+	}
+	return reason
+}
+
+func tradeSessionStatus(eng *Engine, marketOpen bool, cycle cycleObservation, now time.Time) string {
 	switch {
 	case eng == nil:
 		return "автоторговля не запущена — добавьте --trade, чтобы заявки создавались"
-	case !marketOpen:
-		return "рынок закрыт — покупки только в торговые часы МСК 10:00–22:45"
-	case eng.RiskState().Halted:
-		return "пауза по риску: " + eng.RiskState().HaltReason
-	case eng.Manual():
-		return "режим «вручную»: сигналы создают «предложенные» заявки — подтверждайте их в этой карточке"
-	default:
-		return "автоторговля готова: заявки по сигналам будут создаваться"
+	case eng.requiresReconciliation():
+		return "новые входы запрещены — требуется сверка заявок и учёта с брокером"
 	}
+	eng.mu.Lock()
+	schedule, session := eng.sessionSchedule, eng.iday
+	window := EngineConfig{NoEntryFirstMin: eng.cfg.NoEntryFirstMin, LastEntryMinute: eng.cfg.LastEntryMinute}
+	eng.mu.Unlock()
+	venue := schedule.decision(session, "", now)
+	if !marketOpen {
+		if schedule != nil && !venue.EntryAllowed {
+			return "Новые входы закрыты · " + venue.entryError().Error()
+		}
+		return "Движок ожидает начала своего торгового окна"
+	}
+	if code, reason, _ := eng.entryRiskForDisplay(now, venue); code != "" {
+		return "пауза по риску: " + reason
+	}
+	if err := venue.entryError(); err != nil {
+		return "Новые входы закрыты · " + err.Error()
+	}
+	if reason := venue.configuredWindowReason(window, now); reason != "" {
+		return "Новые входы закрыты · " + reason
+	}
+	if reason := restingLimitReason(schedule, session, now); reason != "" {
+		return reason + " · " + cycleObservationText(cycle)
+	}
+	if eng.Manual() {
+		return "режим «вручную»: входы и сигнальные выходы требуют подтверждения; срочные защиты выполняются автоматически. " + cycleObservationText(cycle)
+	}
+	return "движок включён: " + cycleObservationText(cycle)
 }
 
 func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
-	open := d.marketOpen()
-	resp := ordersResp{Live: d.liveBroker(), MarketOpen: open, Status: tradeStatus(d.eng, open)}
+	cycle, decision := d.eng.cycleStatusSnapshot()
+	resp := ordersResp{Live: d.liveBroker(), Cycle: cycle, CycleMessage: cycleObservationText(cycle),
+		Decision: decision, FailureDiagnosticsDropped: d.eng.FailureDiagnosticsDropped()}
 	if d.eng != nil {
 		resp.TradeOn = true
+		if audit := d.eng.decisionAudit; audit != nil && audit.journal != nil {
+			status := audit.journal.recordingStatus()
+			resp.DecisionAudit = &status
+		}
 		resp.Manual = d.eng.Manual()
 		resp.Short = d.eng.ShortEnabled()
 		resp.Pending = d.eng.PendingOrders()
-		// Новейшие заявки — сверху; исполненные старше минуты скрываем из списка
-		// (в памяти движка и в журнале они остаются — просто не отдаются в UI).
-		// Среднюю цену тикера для столбца «Портфель» берём из источника истины: на живом
-		// счёте — из API брокера (portfolio.json может не содержать позицию), иначе из
-		// локального портфеля.
+		resp.Rejects = d.eng.Rejections()
+		resp.ExitContinuations = d.eng.ExitContinuations()
+		// Active orders and bounded terminal history, newest first.
+		// Use the same verified account contract as /api/portfolio, including
+		// sandbox and alternate adapters. A persisted local portfolio cannot
+		// supply a current average when the broker account is unavailable.
+		visible := recentOrders(d.eng.Orders(), time.Now())
 		var positions []Position
-		if d.liveBroker() {
-			if ps, err := d.br.Positions(); err == nil {
-				positions = toMainPositions(ps)
+		if _, ok := d.br.(broker.AccountSnapshotter); ok && len(visible) > 0 {
+			if snapshot, err := broker.ReadAccountSnapshotContext(r.Context(), d.br); err == nil {
+				positions = toMainPositions(snapshot.Positions)
 			}
-		} else if d.pf != nil {
-			positions = d.pf.Snapshot()
 		}
-		resp.Orders = enrichOrders(recentOrders(d.eng.Orders(), time.Now()), positions, d.eng.ProtectPct())
+		resp.Orders = enrichOrders(visible, positions, d.eng.ProtectPct())
+		history := d.eng.recordedOrderHistory(r.Context())
+		resp.RecordedHistory = &history
 	}
 	if d.jn != nil {
-		resp.Recent = cleanEvents(d.jn.Snapshot(), 25)
+		resp.Recent = cleanEvents(d.jn.Snapshot(), 100)
 	}
+	// Display copies may discover invalid nested values while encoding. Include
+	// the newly latched hold in this response, without a second broker request.
+	at := time.Now()
+	resp.MarketOpen = d.marketOpenAt(at)
+	resp.Status = tradeStatusObserved(d.eng, resp.MarketOpen, cycle, at)
+	profile, hold, behaviorHeld := entryProfileObservation(d.eng, at)
+	resp.EntryProfile, resp.EntryProfileHold, resp.BehaviorProfileHeld = profile, hold, len(behaviorHeld)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// recentOrders готовит список заявок для веб-блока «Заявки и автоторговля»: новейшие
-// созданные — сверху, а исполненные старше минуты скрываются из списка (лента заявок в
-// памяти движка и журнале не теряется). Отсчёт минуты после исполнения идёт от
-// таймстампа изменения статуса (Updated), а не создания — лимитная заявка может висеть
-// «в работе» долго и исполниться позже.
-// cleanEvents готовит последние n «жизненных» событий журнала для чистой ленты в UI:
-// пропускает спамовые записи об ошибках отклонения заявок (код 30034 и т.п.), которые
-// повторяются каждый цикл и засоряли блок «Заявки». Жизненные события — создание,
-// исполнение и отмена (в т.ч. снятые застарелые и по кнопке «Очистить в работе») —
-// остаются видны. Консоль и журнал journal.json фиксируют всё без фильтра.
-// Возвращаются в обратном хронологическом порядке (самые новые — первыми).
+// cleanEvents includes failures and sorts before truncating; restored journals
+// need not be ordered. The source slice is never mutated.
 func cleanEvents(j []broker.Entry, n int) []broker.Entry {
-	out := make([]broker.Entry, 0, len(j))
-	for _, e := range j {
-		if e.Status == statusError {
-			continue
-		}
-		out = append(out, e)
+	if n <= 0 {
+		return []broker.Entry{}
 	}
-	if n < len(out) {
-		out = out[len(out)-n:]
-	}
-	// Восстановленный журнал хронологический; в ленте UI самое новое — первым.
+	out := append([]broker.Entry(nil), j...)
 	sort.SliceStable(out, func(i, k int) bool { return out[i].Time.After(out[k].Time) })
+	if n < len(out) {
+		out = out[:n]
+	}
 	return out
 }
 
-func recentOrders(orders []*PendingOrder, now time.Time) []*PendingOrder {
-	sorted := make([]*PendingOrder, len(orders))
-	copy(sorted, orders)
-	sort.Slice(sorted, func(i, j int) bool {
+// Keep every active/unknown order and at most 100 retained terminal orders.
+// Older records pruned by the engine remain in the separately displayed journal.
+func recentOrders(orders []*PendingOrder, _ time.Time) []*PendingOrder {
+	sorted := make([]*PendingOrder, 0, len(orders))
+	for _, p := range orders {
+		if p != nil {
+			sorted = append(sorted, p)
+		}
+	}
+	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].Created.After(sorted[j].Created)
 	})
-	cutoff := now.Add(-time.Minute)
 	out := make([]*PendingOrder, 0, len(sorted))
+	terminal := 0
 	for _, p := range sorted {
-		if p.Status == statusFilled && p.Updated.Before(cutoff) {
-			continue
+		if p.Status == statusFilled || p.Status == statusCanceled || p.Status == statusError {
+			if terminal >= 100 {
+				continue
+			}
+			terminal++
 		}
 		out = append(out, p)
 	}
@@ -146,42 +289,69 @@ func recentOrders(orders []*PendingOrder, now time.Time) []*PendingOrder {
 }
 
 func (d *dashboard) apiModeHandler(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Manual bool `json:"manual"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "неверный JSON", http.StatusBadRequest)
+	manual, ok := readRuntimeSwitch(w, r, "manual")
+	if !ok {
 		return
 	}
 	if d.eng == nil {
 		http.Error(w, "автоторговля выключена (запустите с --trade)", http.StatusBadRequest)
 		return
 	}
-	d.eng.SetManual(in.Manual)
+	if err := d.eng.SetManualContext(r.Context(), manual); err != nil {
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusRequestTimeout
+		}
+		http.Error(w, "изменение не подтверждено; проверьте текущий режим и состояние хранилища", status)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
 func (d *dashboard) apiShortHandler(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Short bool `json:"short"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "неверный JSON", http.StatusBadRequest)
+	short, ok := readRuntimeSwitch(w, r, "short")
+	if !ok {
 		return
 	}
 	if d.eng == nil {
 		http.Error(w, "автоторговля выключена (запустите с --trade)", http.StatusBadRequest)
 		return
 	}
-	d.eng.SetShort(in.Short)
-	// У «бумажного» брокера шорт разрешается и в локальном портфеле, иначе pf.Sell
-	// отвергнет продажу без позиции вопреки включённому переключателю.
-	if d.pf != nil {
-		d.pf.SetShort(in.Short)
-	}
+	d.eng.SetShort(short)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// A missing boolean is not an instruction to disable manual confirmation.
+// These controls change execution state and must have one explicit field.
+func readRuntimeSwitch(w http.ResponseWriter, r *http.Request, key string) (bool, bool) {
+	noStore(w)
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return false, false
+	}
+	if r.Context().Err() != nil {
+		http.Error(w, "запрос отменён; режим не изменён", http.StatusRequestTimeout)
+		return false, false
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+	var fields map[string]json.RawMessage
+	if err != nil || decodePositionBody(body, &fields) != nil || len(fields) != 1 {
+		http.Error(w, "требуется одно явное логическое значение режима", http.StatusBadRequest)
+		return false, false
+	}
+	var value *bool
+	if raw, exists := fields[key]; !exists || json.Unmarshal(raw, &value) != nil || value == nil {
+		http.Error(w, "требуется одно явное логическое значение режима", http.StatusBadRequest)
+		return false, false
+	}
+	if r.Context().Err() != nil {
+		http.Error(w, "запрос отменён; режим не изменён", http.StatusRequestTimeout)
+		return false, false
+	}
+	return *value, true
 }
 
 func (d *dashboard) apiOrderConfirmHandler(w http.ResponseWriter, r *http.Request) {
@@ -193,34 +363,62 @@ func (d *dashboard) apiOrderCancelHandler(w http.ResponseWriter, r *http.Request
 }
 
 // apiOrderClearHandler — отменяет все заявки «в работе», ещё не исполненные (кнопка
-// «Очистить»). Неудачно снятые остаются в списке и вернутся в отчёте cancelled < всех.
+// «Очистить»). Неудачно снятые остаются в списке; частичный результат возвращается
+// с ошибкой, чтобы UI не сообщал об успешной отмене всех заявок.
 func (d *dashboard) apiOrderClearHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
 	if d.eng == nil {
 		http.Error(w, "автоторговля выключена (запустите с --trade)", http.StatusBadRequest)
 		return
 	}
-	n, _ := d.eng.CancelAllWorking()
+	n, err := d.eng.CancelAllWorkingContext(r.Context())
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write([]byte(fmt.Sprintf(`{"ok":true,"cancelled":%d}`, n)))
+	if err != nil {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(struct {
+			OK        bool   `json:"ok"`
+			Cancelled int    `json:"cancelled"`
+			Error     string `json:"error"`
+		}{false, n, "Не все заявки отменены. Обновите список; неподтверждённое состояние требует сверки с брокером."})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(struct {
+		OK        bool `json:"ok"`
+		Cancelled int  `json:"cancelled"`
+	}{true, n})
 }
 
 func (d *dashboard) handleOrderAction(w http.ResponseWriter, r *http.Request, cancel bool) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
 	if d.eng == nil {
 		http.Error(w, "автоторговля выключена (запустите с --trade)", http.StatusBadRequest)
 		return
 	}
 	var in struct {
-		ID string `json:"id"`
+		ID            string `json:"id"`
+		Revision      string `json:"revision"`
+		BrokerOrderID string `json:"brokerOrderId"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.ID == "" {
+	body, readErr := io.ReadAll(io.LimitReader(r.Body, 4097))
+	if readErr != nil || decodePositionBody(body, &in) != nil || in.ID == "" {
 		http.Error(w, "нужен id заявки", http.StatusBadRequest)
 		return
 	}
 	var err error
 	if cancel {
-		err = d.eng.Cancel(in.ID)
+		err = d.eng.CancelObservedContext(r.Context(), in.ID, in.BrokerOrderID, in.Revision)
 	} else {
-		err = d.eng.Confirm(d.ctx, in.ID)
+		if len(in.Revision) != 64 {
+			http.Error(w, "обновите список заявок: нужна версия показанного предложения", http.StatusBadRequest)
+			return
+		}
+		err = d.eng.Confirm(r.Context(), in.ID, in.Revision)
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

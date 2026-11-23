@@ -5,10 +5,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -19,7 +16,12 @@ import (
 	"tradertip/internal/moex"
 )
 
-const optAccID = "fa5065a8-9abe-466c-95a0-4eed6043bc44"
+type optimizerMarketInputs struct {
+	rawDir    string
+	lotCache  string
+	asOf      time.Time
+	checksums map[string]string
+}
 
 type optLoaded struct {
 	ticker  string
@@ -32,25 +34,31 @@ type optLoaded struct {
 
 // optLoadData — параллельная загрузка (I/O — 2 воркера, реплей ИИ — 2 воркера,
 // паузы 5 мс: не душим диск/CPU живого цикла; паттерны грида).
-func optLoadData(ctx context.Context, d *dashboard, days, top int, ai *aistrat.AIStrategy, note func(string)) ([]optLoaded, []string) {
-	cb, _ := os.ReadFile("config.json")
-	var stocks []struct {
-		Ticker string `json:"ticker"`
+func optLoadData(ctx context.Context, d *dashboard, days int, ai *aistrat.AIStrategy, note func(string)) ([]optLoaded, []string) {
+	var stocks []Stock
+	inputs := d.optMarket
+	if d.optArchive != nil {
+		stocks, inputs, ai = d.optArchive.stocks, d.optArchive.market, nil
+	} else {
+		stocks = d.tradingStocks()
 	}
-	if err := json.Unmarshal(cb, &stocks); err != nil || len(stocks) == 0 {
-		return nil, []string{"config.json не читается или пуст"}
+	if len(stocks) == 0 {
+		return nil, []string{"Не задан список акций для исторического расчёта."}
 	}
-	lots := map[string]int{}
-	if b, err := os.ReadFile(filepath.Join(d.tuneDataDir, optAccID, "figi_cache.json")); err == nil {
-		var lm map[string]struct {
-			Lot int `json:"lot"`
-		}
-		_ = json.Unmarshal(b, &lm)
-		for tk, m := range lm {
-			lots[tk] = m.Lot
-		}
+	if inputs.rawDir == "" || days <= 0 || days > 3660 {
+		return nil, []string{"Нужен каталог свечей и период от 1 до 3660 календарных дней."}
 	}
+	at := inputs.asOf
+	if at.IsZero() {
+		at = time.Now()
+	}
+	day := at.In(optMSK)
+	until := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, optMSK)
+	from := until.AddDate(0, 0, -days)
+	source := rawSource{root: inputs.rawDir, checksums: inputs.checksums}
+	lots := loadLotsFromFigiCache(inputs.lotCache)
 	var uni []optLoaded
+	var warnings []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 2)
@@ -59,16 +67,30 @@ func optLoadData(ctx context.Context, d *dashboard, days, top int, ai *aistrat.A
 			break
 		}
 		wg.Add(1)
-		go func(tk string) {
+		go func(stock Stock) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			if ctx.Err() != nil {
 				return
 			}
-			minutes := parseRawMinutesCtx(ctx, tk, days)
+			tk := stock.Ticker
+			bars, err := source.Candles(ctx, tk, 1, from, until.Add(-time.Nanosecond))
+			if err != nil {
+				mu.Lock()
+				warnings = append(warnings, fmt.Sprintf("%s: %v", tk, err))
+				mu.Unlock()
+				return
+			}
+			minutes := make([]aistrat.Bar, 0, len(bars))
+			for _, bar := range bars {
+				minutes = append(minutes, aistrat.Bar{Time: bar.Begin, Open: bar.Open, High: bar.High, Low: bar.Low, Close: bar.Close, Volume: float64(bar.Volume)})
+			}
 			candles := aggregate5mBars(minutes)
-			if len(candles) < 500 {
+			if len(candles) == 0 {
+				mu.Lock()
+				warnings = append(warnings, tk+": нет полных пятиминутных свечей")
+				mu.Unlock()
 				return
 			}
 			vol := 0.0
@@ -78,23 +100,26 @@ func optLoadData(ctx context.Context, d *dashboard, days, top int, ai *aistrat.A
 				// документированный класс убытков (спред/комиссия съедают ход).
 				vol += float64(c.Volume) * c.Close
 			}
+			lot := stock.Lot
+			if lot == 0 {
+				lot = lots[tk]
+			}
 			mu.Lock()
-			uni = append(uni, optLoaded{ticker: tk, lot: lots[tk], candles: candles, minutes: minutes, volume: vol})
+			uni = append(uni, optLoaded{ticker: tk, lot: lot, candles: candles, minutes: minutes, volume: vol})
 			mu.Unlock()
 			time.Sleep(5 * time.Millisecond)
-		}(s.Ticker)
+		}(s)
 	}
 	wg.Wait()
 	if ctx.Err() != nil {
 		return nil, nil
 	}
-	if len(uni) == 0 {
-		return nil, []string{"нет данных raw за окно (ai_strategy_data/raw)"}
+	sort.Strings(warnings)
+	if d.optArchive != nil && len(warnings) > 0 {
+		return nil, warnings
 	}
-	sort.Slice(uni, func(i, j int) bool { return uni[i].volume > uni[j].volume })
-	if len(uni) > top {
-		uni = uni[:top]
-	}
+	// Universe ranking/truncation happens after development boundaries exist.
+	sort.Slice(uni, func(i, j int) bool { return uni[i].ticker < uni[j].ticker })
 	if ai != nil {
 		done := int32(0)
 		var wgAI sync.WaitGroup
@@ -118,7 +143,7 @@ func optLoadData(ctx context.Context, d *dashboard, days, top int, ai *aistrat.A
 		}
 		wgAI.Wait()
 	}
-	return uni, nil
+	return uni, warnings
 }
 
 // optTimeline — глобальная шкала баров и список торговых дней (как у грида).
@@ -133,7 +158,7 @@ func optTimeline(bsp []backtest.BasketStock) ([]string, []time.Time) {
 	daySet := map[string]bool{}
 	var dayList []string
 	for _, t := range barT {
-		dd := t.Format("2006-01-02")
+		dd := t.In(optMSK).Format("2006-01-02")
 		if !daySet[dd] {
 			daySet[dd] = true
 			dayList = append(dayList, dd)
@@ -143,52 +168,49 @@ func optTimeline(bsp []backtest.BasketStock) ([]string, []time.Time) {
 	return dayList, barT
 }
 
-// optFoldSlice — срез данных фолда: свечи от optStart (с прогревом ≤warmup баров)
-// до конца val-окна. WarmupBars — барьер новых входов до начала opt-окна;
-// AI-массивы режутся синхронно свечам (выравнивание по индексам сохраняется).
+// optFoldSlice is development only. Callers that intentionally diagnose a
+// combined interval must request optCombinedSlice explicitly.
 func optFoldSlice(bsp []backtest.BasketStock, f wfFold, warmup int) []backtest.BasketStock {
-	out := make([]backtest.BasketStock, 0, len(bsp))
-	for _, s := range bsp {
-		startIdx, endIdx := len(s.Candles), len(s.Candles)
-		for i, c := range s.Candles {
-			d := c.Begin.Format("2006-01-02")
-			if startIdx == len(s.Candles) && d >= f.OptStart {
-				startIdx = i
-			}
-			if d > f.ValEnd {
-				endIdx = i
-				break
-			}
-		}
-		if startIdx >= endIdx {
-			continue
-		}
-		lo := startIdx - warmup
-		if lo < 0 {
-			lo = 0
-		}
-		ns := backtest.BasketStock{Ticker: s.Ticker, Lot: s.Lot,
-			Candles: s.Candles[lo:endIdx], WarmupBars: startIdx - lo}
-		if s.AI != nil {
-			ai := make([]float64, endIdx-lo)
-			copy(ai, s.AI[lo:endIdx])
-			ns.AI = ai
-		}
-		out = append(out, ns)
+	s, err := optWindowSlice(bsp, f.OptStart, f.OptEnd, warmup)
+	if err != nil {
+		return nil
 	}
-	return out
+	return s
+}
+func optCombinedSlice(bsp []backtest.BasketStock, f wfFold, warmup int) []backtest.BasketStock {
+	s, err := optWindowSlice(bsp, f.OptStart, f.ValEnd, warmup)
+	if err != nil {
+		return nil
+	}
+	return s
 }
 
-// optDayOfTimes — даты баров каждой бумаги по индексу (для дневного лимита
-// и сплита train/test в fitnessOf).
-func optDayOfTimes(bsp []backtest.BasketStock) map[string][]string {
-	m := map[string][]string{}
-	for _, s := range bsp {
-		ts := make([]string, len(s.Candles))
-		for i, c := range s.Candles {
-			ts[i] = c.Begin.Format("2006-01-02")
-		}
-		m[s.Ticker] = ts
+// Global indices match Basket's (timestamp,ticker) order. Empty cells are
+// foreign instruments, never a fabricated future date. Dates are when the
+// complete execution window becomes observable, in Moscow time.
+type optOutcomeTime struct{ Ticker, Day string }
+
+func optDayOfTimes(bsp []backtest.BasketStock) []optOutcomeTime {
+	type clock struct {
+		at        time.Time
+		ticker    string
+		available time.Time
 	}
-	return m
+	var bars []clock
+	for _, s := range bsp {
+		for _, c := range s.Candles {
+			bars = append(bars, clock{c.Begin, s.Ticker, c.Begin.Add(time.Duration(s.IntervalMinutes) * time.Minute)})
+		}
+	}
+	sort.Slice(bars, func(i, j int) bool {
+		if !bars[i].at.Equal(bars[j].at) {
+			return bars[i].at.Before(bars[j].at)
+		}
+		return bars[i].ticker < bars[j].ticker
+	})
+	out := make([]optOutcomeTime, len(bars))
+	for i, b := range bars {
+		out[i] = optOutcomeTime{b.ticker, b.available.In(optMSK).Format("2006-01-02")}
+	}
+	return out
 }

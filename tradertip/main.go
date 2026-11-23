@@ -15,13 +15,14 @@
 // Примеры запуска:
 //
 //	go run . --web                                // дашборд по списку акций
-//	go run . --web --trade --broker paper         // автоторговля на бумажном портфеле
+//	go run . --web --trade --broker tinkoff --sandbox // виртуальная торговля у брокера
 //	go run . --web --trade --broker tinkoff --live   // реальный брокерский счёт
 //	go run . --backtest                           // бэктест по всем бумагам списка
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,15 +31,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 
+	"tradertip/internal/ai2"
 	"tradertip/internal/aistrat"
 	"tradertip/internal/backtest"
-	"tradertip/internal/behavior"
 	"tradertip/internal/broker"
 	"tradertip/internal/console"
 	"tradertip/internal/datacenter"
@@ -50,6 +50,7 @@ import (
 	"tradertip/internal/proactive"
 	"tradertip/internal/replay"
 	"tradertip/internal/risk"
+	"tradertip/internal/runtimelease"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
 	"tradertip/internal/tune"
@@ -239,8 +240,8 @@ func tuneNightLoop(ctx context.Context, dataDir string, tp *tune.LiveProvider, b
 			log.Printf("[tune-night] экономика окно %d (%s…%s): вклад %+.0f₽, блокировано %d (из них прибыльных %d)",
 				i+1, w.From, w.To, w.Contribution, w.BlockedN, w.BlockedWinners)
 		}
-		if econ.Action == "rolled-back" {
-			log.Printf("[tune-night] ЭКОНОМИКА: вклад корректировок < 0 два окна подряд — последний пакет откатен")
+		if econ.Action != "" {
+			log.Printf("[tune-night] экономика: %s; %s (диагностика не меняет профиль)", econ.Action, econ.Reason)
 		}
 		if msg := tp.CheckDecay(time.Now()); msg != "" {
 			log.Printf("[tune-night] %s — требуется внимание пользователя", msg)
@@ -248,9 +249,7 @@ func tuneNightLoop(ctx context.Context, dataDir string, tp *tune.LiveProvider, b
 		// Оффлайн-ожидание PF для следующей сверки decay: метрики дефолтного профиля
 		// на свежих данных (реплей нулевых порогов по архиву).
 		baseCand := tune.NightSweepIdentity(all, bases)
-		if baseCand.Cand.N > 0 {
-			tp.SetExpectation(baseCand.Cand.PF)
-		}
+		log.Printf("[tune-night] диагностическая база: N=%d PF=%.2f data=%s; не используется как независимое ожидание для kill-switch", baseCand.Cand.N, baseCand.Cand.PF, baseCand.Evidence.DataSHA256)
 		// Ежедневный отчёт самоокупаемости (4.5).
 		log.Print(tp.DailyReport(time.Now()))
 		// Метанаблюдатель (этап 7): раз в 7 ночных прогонов — еженедельная сводка.
@@ -266,6 +265,12 @@ func tuneNightLoop(ctx context.Context, dataDir string, tp *tune.LiveProvider, b
 		}
 
 		cand := tune.NightSweep(all, bases, tune.DefaultSweepGrid, 3)
+		if path, err := tune.SaveNightDiagnostic(dataDir, cand); err != nil {
+			log.Printf("[tune-night] diagnostic persistence failed: %v; candidate not proposed", err)
+			continue
+		} else {
+			log.Printf("[tune-night] diagnostic saved: %s", path)
+		}
 		if !cand.WFOk {
 			log.Printf("[tune-night] кандидат отклонён walk-forward: %s", cand.String(bases))
 			continue
@@ -274,7 +279,7 @@ func tuneNightLoop(ctx context.Context, dataDir string, tp *tune.LiveProvider, b
 			log.Printf("[tune-night] кандидат не предложен: %v", err)
 			continue
 		}
-		log.Printf("[tune-night] кандидат на канарейке (%d торг. дней): %s", tune.ShadowDays, cand.String(bases))
+		log.Printf("[tune-night] диагностическое наблюдение кандидата (%d завершённых торг. дней), без автоприменения: %s", tune.ShadowDays, cand.String(bases))
 	}
 }
 
@@ -287,13 +292,161 @@ func tuneNightLoop(ctx context.Context, dataDir string, tp *tune.LiveProvider, b
 // и на страницу /auto-tune; при нечего чистить — тихо.
 func startTunePurgeStale(tp *tune.LiveProvider) {
 	go func() {
-		if n := tp.PurgeStale(time.Now()); n > 0 {
-			log.Printf("[auto-tune] чистка устаревших запретов при старте: снято правил %d (журнал data/tune/param_journal.jsonl, откат — «Откатить пакет» на /auto-tune)", n)
+		tp.PurgeStale(time.Now())
+		if review := tp.SnapshotTable().PolicyReview; review != nil && review.Source == "purge" {
+			log.Printf("[auto-tune] исследование устаревших запретов: кандидат %s; ошибка %s; действующие ограничения сохранены", review.ID, review.Error)
 		}
 	}()
 }
 
+func applicationSignalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+var errGUIUnavailable = errors.New("графическая оболочка не включена в эту сборку: соберите с -tags gui")
+
 func main() {
+	if code := runTraderTip(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runTraderTip() (exitCode int) {
+	if len(os.Args) > 1 && os.Args[1] == "--dashboard-preview" {
+		ctx, stop := applicationSignalContext()
+		defer stop()
+		if err := runDashboardPreview(ctx, os.Args[2:], os.Stderr); err != nil && err != flag.ErrHelp {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--portfolio-release" {
+		if err := runPortfolioRelease(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--accounting-journal-check" {
+		if err := runAccountingOriginalCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--adaptive-journal-check" {
+		if err := runAdaptiveSourceCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--runtime-chain-check" {
+		if err := runRuntimeChainCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--research-basket-task" {
+		if err := runResearchBasketTask(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--engine-checkpoint-check" {
+		if err := runEngineCheckpointCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--entry-preflight-check" {
+		if err := runEntryPreflightCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--execution-control-audit-check" {
+		if err := runExecutionControlAuditCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--audit-parameters-check" {
+		if err := runDecisionParameterAuditCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--decision-parameters-check" {
+		if err := runDecisionParametersCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--proactive-runtime-check" {
+		if e := runProactiveRuntimeCheck(os.Args[2:], os.Stdout, os.Stderr); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--ai2-runtime-check" {
+		if err := runAI2RuntimeCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--forecast-buffer-check" {
+		if err := runForecastBufferCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--decision-schema" {
+		if err := describeDecisionSchema(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--platform-component-check" {
+		if err := runPlatformComponentCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--behavior-source-check" {
+		if err := runBehaviorSourceCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--behavior-decision-check" {
+		if err := runBehaviorDecisionCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--research-console" {
+		if err := runResearchConsole(os.Args[2:], os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	interval := flag.Int("interval", 5, "интервал свечи в минутах (1-5-10 — внутридневной, 60 — часовой, 1440 — дневной). МОЕХ нативно отдаёт 1/10/60/1440; 5-мин и другие внутридневные агрегируются из 1-минутных")
 	refresh := flag.Int("refresh", 5, "период опроса в секундах (пересчёт рекомендаций)")
 	daysBack := flag.Int("history", 1, "сколько дней назад начинать загрузку свечей")
@@ -301,23 +454,30 @@ func main() {
 	webFlag := flag.Bool("web", false, "запустить web-дашборд для списка акций")
 	guiFlag := flag.Bool("gui", false, "графическая оболочка: нативное окно с дашбордом (сборка с -tags gui)")
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес HTTP-сервера дашборда")
+	researchRoot := flag.String("research-root", ".", "каталог TraderTip с опубликованными отчётами для страницы лаборатории")
+	sandboxObservers := flag.Bool("sandbox-research-observers", false, "вести исследования ИИ и опыта сделок для веб-панели песочницы независимо от подключения их к движку")
 	configPath := flag.String("config", "config.json", "путь к JSON-конфигу списка акций (отсутствует → встроенный список)")
+	riskConfigPath := flag.String("risk-config", defaultRiskConfigPath, "JSON-конфиг лимитов риска; затем --profile и явные CLI-параметры; пусто — встроенные значения")
+	showRiskConfig := flag.Bool("show-risk-config", false, "показать итоговые параметры риска и завершиться без брокера, ключей и торговли")
 	buyBuffer := flag.Float64("buy-buffer", 0.0001, "запас выше рынка для цены покупки — маркетибельная лимитка (доля, напр. 0.002 = 0.2%)")
 	sellBuffer := flag.Float64("sell-buffer", 0.0001, "запас ниже рынка для цены продажи (доля)")
-	portfolioPath := flag.String("portfolio", "", "путь к файлу локального хранилища портфеля и депозита (пусто → data/<аккаунт>/portfolio.json)")
+	portfolioPath := flag.String("portfolio", "", "путь к кэшу брокерского портфеля (пусто → data/<аккаунт>/broker_portfolio.json)")
 
-	brokerKind := flag.String("broker", "paper", "брокер для автоторговли: paper | tinkoff")
+	brokerKind := flag.String("broker", "tinkoff", "брокер: tinkoff (по умолчанию песочница; локальный PAPER удалён)")
 	dataSource := flag.String("data-source", "auto", "источник рыночных данных (свечи для индикаторов): moex | tinkoff | raw | auto (по умолч. auto: Т-Инвестиции на реальном счёте, иначе MOEX; raw — локальные бары ИИ-модуля из --raw-dir, офлайн-бэктесты)")
+	candleVolumeConfig := flag.String("candle-volume-config", "", "явная конфигурация нормализации объёмов и квитанций только для Sandbox")
 	rawDir := flag.String("raw-dir", "ai_strategy_data/raw", "каталог локального хранилища 1-минутных баров ИИ-модуля для --data-source raw")
 	token := flag.String("token", "", "API-токен Т-Инвестиций (приоритет над файлом)")
 	tokenFile := flag.String("token-file", "token", "путь к локальному файлу с API-токеном Т-Инвестиций")
 	account := flag.String("account", "", "идентификатор счёта Т-Инвестиций (пусто → авто-выбор/новый в песочнице)")
+	dashboardLockFD := flag.Int("dashboard-lock-fd", 0, "дескриптор блокировки счёта от запускателя панели")
 	sandbox := flag.Bool("sandbox", true, "работать с песочницей Т-Инвестиций (виртуальные деньги)")
 	live := flag.Bool("live", false, "боевой контур Т-Инвестиций (реальные заявки)")
+	liveCapital := flag.Float64("live-capital-limit", 0, "явный предел общей экспозиции LIVE в рублях; по умолчанию реальные заявки запрещены")
 	liveConfirm := flag.Bool("live-confirm", false, "явное подтверждение боевого реального счёта; без этого флага --live отклоняется")
 	tradeFlag := flag.Bool("trade", false, "включить автоторговлю")
 	debugFlag := flag.Bool("debug", false, "подробный лог: попытки создания заявок и детали расчётов")
-	executeMode := flag.String("execute", "auto", "режим исполнения рекомендаций: auto (автоматически) | manual (вручную, с подтверждением)")
+	executeMode := flag.String("execute", "auto", "режим исполнения рекомендаций: auto (автоматически) | manual (вручную входы и сигнальные выходы; срочные защиты автоматически)")
 	cooldown := flag.Duration("cooldown", 10*time.Minute, "интервал повторной покупки по одной бумаге")
 	takeProfit := flag.Bool("takeprofit", true, "продавать также при достижении целевой цены")
 	maxShare := flag.Float64("max-share", 0.005, "максимальная доля капитала на одну заявку (вход/докупку)")
@@ -327,6 +487,7 @@ func main() {
 	orderErrorCooldown := flag.Duration("order-error-cooldown", 5*time.Minute, "через сколько пауза входов (из-за max-order-errors) снимется сама и движок попробует входить снова (0 — держать паузу до первой успешной заявки)")
 	shortLeverage := flag.Float64("short-leverage", 1.0, "плечо при открытии шорта (маржа = notional/плечо)")
 	figiCache := flag.String("figi-cache", "", "файл кэша FIGI (пусто → data/<аккаунт>/figi_cache.json; '' явно — без кэша)")
+	instrumentMetadataMaxAge := flag.Duration("instrument-metadata-max-age", broker.DefaultInstrumentMetadataMaxAge, "максимальный возраст справочника лотов и шага цены; перед отправкой заявки справочник проверяется заново")
 	journalPath := flag.String("journal", "", "файл журнала автоторговли (пусто → data/<аккаунт>/journal.json; '' явно — только в памяти)")
 
 	// 🔁 Адаптивная обратная связь (рефлексия): по исходам закрытых сделок урезать
@@ -341,7 +502,11 @@ func main() {
 
 	// 📈 Аналитика и самообучаемый анализатор.
 	dataDir := flag.String("data", "data", "каталог хранения закрытых сделок (data/ГГГГ/ММ/ДД.json)")
-	modelFlag := flag.Bool("model", true, "включить самообучаемый анализатор истории сделок (нейросеть)")
+	brokerEvidence := flag.Bool("broker-evidence", true, "сохранять сырые операции, комиссии и снимки счёта при подключении брокера: только чтение, каждые 15 минут, окно 7 дней")
+	collectEvidence := flag.Bool("collect-broker-evidence", false, "однократно сохранить историю операций и снимки брокера без торгового движка; несовместимо с --trade")
+	evidenceFrom := flag.String("evidence-from", "", "начало запрашиваемой истории RFC3339 с часовым поясом, для --collect-broker-evidence")
+	evidenceTo := flag.String("evidence-to", "", "конец запрашиваемой истории RFC3339; один запрос охватывает не более 31 дня")
+	modelFlag := flag.Bool("model", true, "исследовать опыт сделок; брокерские входы требуют независимого выпуска полного профиля")
 
 	// 🔒 Блок рисков.
 	riskPerTrade := flag.Float64("risk-per-trade", 0.008, "риск на сделку, доля капитала (0.01 => 1% при стопе)")
@@ -351,6 +516,9 @@ func main() {
 	riskStopPct := flag.Float64("risk-stop-pct", 0.01, "стоп-лосс, доля цены (если не волатильный)")
 	riskTakePct := flag.Float64("risk-take-pct", 0.15, "тейк-профит, доля цены (если не волатильный)")
 	riskMaxDaily := flag.Float64("risk-max-daily-loss", 0.02, "дневная просадка, при которой робот останавливается (блокирует новые входы, не трогая открытые позиции)")
+	riskMaxDrawdown := flag.Float64("risk-max-drawdown", 0, "предел просадки от сохранённого пика капитала; 0 — не задан, LIVE запрещён; срабатывание требует отдельной сверки")
+	maxEntryAttempts := flag.Int("max-entry-attempts-day", 0, "лимит попыток входа на весь счёт за день МСК, включая отказы брокера; 0 — не задан, LIVE запрещён")
+	minEntryInterval := flag.Duration("min-entry-interval", 0, "минимальный интервал между попытками входа на всём счёте; 0 — не задан, LIVE запрещён")
 	tradeOnGap := flag.Bool("trade-on-gap", false, "разрешить вход вне торговых часов")
 	blackoutFile := flag.String("blackout-dates", "", "файл «чёрных» дат (строки YYYY-MM-DD): не открывать новые позиции")
 
@@ -424,8 +592,8 @@ func main() {
 	grindPct := flag.Float64("grind-pct", 0.003, "«медленное сползание» в контроле прибыли — доля (0.003 = 0.3%): позиция под доведением ещё в прибыли, но цена устойчиво падает ≥ доли за --grind-mins минут (не пробивая допуск от пика) — фиксируем остаток прибыли, не дожидаясь, пока сползание съест навар; 0 — выключено")
 	grindMins := flag.Int("grind-mins", 30, "период оценки «медленного сползания» в контроле прибыли, минут (падение ≥ --grind-pct за этот период фиксирует остаток прибыли; 0 — выключено)")
 	panicStop := flag.Float64("panic-stop", 0.02, "«панический стоп» — жёсткий кэп убытка позиции, доля цены (0.02 = 2%): при превышении немедленный РЫНОЧНЫЙ выход, не дожидаясь широкого волатильного стопа/гэпа (сентябрь 2026: 39 сделок глубже −2% = −47k₽); 0 — выключено")
-	stopVetoComp := flag.Float64("stop-veto-comp", 0.3, "«совет при стопе»: РАЗОВАЯ отсрочка защитного стопа, если композит сильно бычий (≥ 0.3; для шорта — зеркально медвежий) и выход за стопом не глубже --stop-veto-depth ширины стопа; один раз на позицию (ратчет), следующий триггер исполняется безусловно; панический стоп и вечерний рез не откладываются; 0 — выкл (стоп мгновенный)")
-	stopVetoDepth := flag.Float64("stop-veto-depth", 0.3, "допуск просадки за стопом в долях ширины стопа для --stop-veto-comp (0.3 = не глубже 30% ширины стопа от средней)")
+	stopVetoComp := flag.Float64("stop-veto-comp", 0, "устаревший параметр совместимости: игнорируется; сработавший стоп не откладывается")
+	stopVetoDepth := flag.Float64("stop-veto-depth", 0, "устаревший параметр совместимости: игнорируется; сработавший стоп не откладывается")
 	quoteJump := flag.Float64("quote-jump", 0.30, "гард «фантомных» котировок — доля (0.30 = 30%): цена, отличающаяся от последней валидной сильнее порога, считается битой (глюк источника/сплит) — входы блокируются, решения по последней валидной цене; после 3 циклов подряд новый уровень принимается; 0 — выключено")
 	tuiFlag := flag.Bool("tui", true, "полноэкранная консоль в стиле OpenCode для автоторговли: лог-панель + правый сайдбар (счёт, позиции с P/L, итоги дня, риски, кривая капитала); вне терминала не включается; --tui=false — обычный лог")
 	maxEntriesDay := flag.Int("max-entries-day", 50, "дневной лимит НОВЫХ входов (лонг+шорт): сентябрь 2026 — 46 сделок/день при PF 0.31; лимит режет шумовые входы и комиссии; счётчик — успешно размещённые заявки входа, сброс на смене дня; 0 — выключено")
@@ -439,7 +607,8 @@ func main() {
 	// и реально-временные рекомендации. Работает независимым фоном рядом с движком
 	// (см. main_aistrat.go); страница отчёта/графиков — /ai-strategy на дашборде.
 	aiStrategy := flag.Bool("ai-strategy", true, "включить ИИ-модуль: сбор данных, обучение модели, рекомендации и страница отчёта /ai-strategy")
-	aiConfigPath := flag.String("ai-config", "", "путь к конфигу ИИ-модуля (JSON); при отсутствии создаст файл с дефолтами")
+	aiConfigPath := flag.String("ai-config", "", "конфигурация ИИ: только чтение JSON; явный отсутствующий/непригодный файл блокирует запуск. Создание defaults отдельно: go run ./cmd/aiconfig defaults --out NEW_FILE")
+	aiChartResearchFlag := flag.Bool("ai-chart-research", false, "показывать исследовательские модели прогноза цены и классификации")
 	aiRefresh := flag.Int("ai-refresh", 30, "период обновления ИИ-модуля, сек (для бар-интервала 1м ставьте ≤30, чтобы не пропускать закрытые бары)")
 	aiInterval := flag.Int("ai-interval", 1, "бар-интервал ИИ-модуля, мин (своя гранулярность сбора/разметки: 1 — сбор каждую минуту)")
 	noAICatchup := flag.Bool("no-ai-catchup", false, "отключить фоновую стартовую сверку недоученных дней и дообучение нейросетей (разметка+обучение на старте)")
@@ -447,13 +616,14 @@ func main() {
 	// собранных данных (экспорт raw→M15 CSV) и пишет predictions.json, движок
 	// подставляет его как 14-ю/15-ю стратегии набора («ИИ2-модуль»/«ИИ2-прогноз»).
 	ai2Flag := flag.Bool("ai2", true, "включить ИИ2: экспорт CSV для python-ансамбля и стратегии «ИИ2-модуль»/«ИИ2-прогноз» из predictions.json (если файла нет — стратегии молчат)")
-	ai2Dir := flag.String("ai2-dir", "./ai_strategy_data/ai2", "каталог ИИ2: csv/ (экспорт для python) и predictions.json (прогнозы)")
+	ai2Dir := flag.String("ai2-dir", "./ai_strategy_data/ai2", "каталог ИИ2: csv-complete/ (закрытые интервалы M15) и predictions.json")
 	ai2ExportDays := flag.Int("ai2-export-days", 400, "глубина экспорта CSV для ИИ2, календарных дней")
 	ai2MaxUnc := flag.Float64("ai2-max-unc", 0.10, "гейт входов по ширине конуса неопределённости ИИ2 (path_uncertainty — полоса 10–90% на гор.сигнала, доля цены): прогноз с более широким конусом «не видит» ход и не ведёт к входам «ИИ2-модуль»/«ИИ2-прогноз» (0 — выкл)")
 	// Автозапуск питон-ансамбля ИИ2: Go сам гоняет trading_system/main.py фоном
 	// (см. main_ai2py.go), вручную запускать не нужно.
-	ai2Py := flag.Bool("ai2-py", true, "автозапуск python-ансамбля ИИ2 (trading_system/main.py) фоном: первый прогон после появления CSV от экспорта, далее каждые --ai2-py-period минут; false — запускать питон вручную (cd trading_system && ./run.sh)")
-	ai2PyPeriod := flag.Int("ai2-py-period", 60, "период повторных прогонов python-ансамбля ИИ2, мин (свежий predictions.json младше периода — прогон пропускается)")
+	ai2Py := flag.Bool("ai2-py", true, "автоматически обновлять свечи и запускать ансамбль ИИ2")
+	ai2PyPeriod := flag.Int("ai2-py-period", 5, "интервал обновления свечей и проверки новых входных данных ИИ2, мин")
+	ai2ISSHistory := flag.String("ai2-iss-history", "", "проверенный архив MOEX ISS для исследовательских расчётов ИИ2 со свежими M15 Sandbox")
 	ai2PyDir := flag.String("ai2-py-dir", "trading_system", "каталог python-ансамбля ИИ2 с main.py (venv создаётся автоматически при первом запуске)")
 	ai2PyArgs := flag.String("ai2-py-args", "--quick", "доп. аргументы python-ансамбля ИИ2 (по умолчанию \"--quick\": прогон ~10-15 мин, прогнозы не стареют; полный режим с walk-forward — передайте пустую строку --ai2-py-args=\"\" либо свои аргументы)")
 	retrainWindowDays := flag.Int("retrain-window-days", 0, "окно обучения модели сделок ИИ-модуля, календарных дней (дефолт конфига — 730, два года; увеличивает объём размеченных данных для обучения, но и расход памяти/времени дообучения); 0 — использовать значение из конфига")
@@ -462,7 +632,9 @@ func main() {
 	// ⏱ Блок внутридневной торговли (максимальный выход до закрытия дня).
 	// Включён по умолчанию — робот торгует в течение дня и к закрытию максимально
 	// выходит из позиций (прибыльные сметает, убыточные режет в последние минуты).
+	sessionScheduleFile := flag.String("session-schedule", "session-schedule.json", "проверенное расписание TQBR в JSON для режима --trade; без актуального расписания новые входы закрыты")
 	intradayFlag := flag.Bool("intraday", true, "внутридневной режим: принудительный выход до закрытия торгового дня (--intraday=false — выключить)")
+	registerIntradayMargins(flag.CommandLine)
 	intradayHold := flag.String("intraday-hold", "", "тикеры, которые можно держать через ночь (через запятую)")
 	// 📈 Управление выходом «не в минус»: скользящий стоп и нижняя граница стопа.
 	trailFlag := flag.Bool("trail", true, "скользящий стоп-лосс: стоп движется вверх за ценой, прибыль «защёлкивается»")
@@ -497,10 +669,9 @@ func main() {
 	protectPct := flag.Float64("protect-pct", 0.018, "надбавка к цене входа для защитной лимитной продажи после покупки (доля: 0.015 = +1.5%)")
 	protectScale := flag.Float64("protect-scale", 0.5, "доля позиции, которую закрывает защитный тейк (scale-out: 0.5 = половина); остаток ведёт обычная механика движка — трейлинг-стоп, контроль прибыли, вечерняя фиксация. Сильные ходы после первого тейка продолжаются (13.10.2026: AFLT/NLMK/MAGN после тейка +1.8% дали ещё +0.3…+1.9%). 0 или ≥1 — закрывать всю позицию (прежнее поведение)")
 	// Проактивная торговля («ведение по ветвям», этапы 1–4 ТЗ 13.10.2026) —
-	// ОДИН переключатель: данные правил — data/tune/proactive.json (пишет майнинг
-	// --branch-mine, только прошедшие статистический гейт), флаг включает модуль
-	// целиком. По умолчанию выключено — движок торгует как раньше.
-	proactiveOn := flag.Bool("proactive", true, "включить проактивную торговлю («ведение по ветвям»): правила из data/tune/proactive.json применяются к открытым позициям (сейчас: S2 «раздача на пике» — пик ≥ +1%, откат ≥ 0.3%, RVOL ≥ 1.5 против, импульс против → частичная фиксация 50%; замер live 30 дн: edge +72 ₽/сделку после издержек, 3/3 walk-forward окон, p=0.033). Выключено — модуль молчит полностью. Правила не трогают стопы/тейк/circuit breaker")
+	// Один флаг подключает план и явно выпущенные правила. Майнинг пишет
+	// отдельные immutable drafts и не меняет активную конфигурацию.
+	proactiveOn := flag.Bool("proactive", true, "план сессии и фильтры проактивного модуля; явные правила из data/tune/proactive.json. Исследовательские черновики сохраняются отдельно и автоматически не применяются; флаг не выдаёт торговый допуск")
 	// Мягкий проход план-уровневых отказов контура «план сессии» (поручение
 	// владельца 26.10.2026): сигнал вне ветки/плана — не отказ, а урезанный
 	// размер (как у пилот-тренда). 0 — старое жёсткое отклонение.
@@ -517,8 +688,8 @@ func main() {
 	oscVetoThr := flag.Float64("osc-veto-thr", 0.6, "порог силы защитного вето осциллятора (0..1): блок входа, если осциллятор отклонился против направления на |балл| >= порог")
 	// 🎯 Состав набора стратегий: по умолчанию включены все; --strategy — только
 	// перечисленные, --no-strategy — исключить (имена см. в логе на старте).
-	strategyInclude := flag.String("strategy", "", "включить ТОЛЬКО перечисленные стратегии набора (через запятую; имена: композит, пробой-ретест, отскок-уровень, ложный-пробой, канал, паттерны, объёмы, фибоначчи, пивот, отскок-тренд). По умолчанию только трендовые — контртрендовые (паттерны, канал, отскок-уровень, ложный-пробой, фибоначчи, пивот) отключены, потому что на падающем рынке они «ловят падающие ножи»")
-	strategyExclude := flag.String("no-strategy", "", "исключить перечисленные стратегии из набора (через запятую)")
+	strategyInclude := flag.String("strategy", "", "включить только перечисленные стратегии (через запятую; неизвестное имя — ошибка). По умолчанию весь набор. Имена: "+strings.Join(strategy.NameSet(), ", "))
+	strategyExclude := flag.String("no-strategy", "", "исключить перечисленные стратегии, в том числе из --strategy (через запятую; неизвестное имя — ошибка)")
 	// 💰 Топ-N ротация, ребаланс и RVOL-подтверждение (Trade Ideas/Scanz/TrendSpider).
 	maxPositions := flag.Int("max-positions", 0, "лимит одновременных длинных позиций (топ-N по силе); 0 — без ограничения")
 	maxShorts := flag.Int("max-shorts", 0, "лимит одновременных шортов; 0 — без ограничения")
@@ -596,14 +767,14 @@ func main() {
 	swingBasket := flag.Bool("swing-basket", false, "корзинный бэктест свинг-профиля ПО КЭШУ фазы 8.2 (фаза 8.4, шаг 4): вместо сети загружаются свечи data/cache/edge-tf/1440 (750 торговых дней, топ-20 по обороту ₽) — «те же данные», что у референса 8.2/8.3; метрики движковой корзины с --profile сравниваются с 8.3. Требует интервала 1440 и предварительного --edge-tf-hist=750 --edge-tf=1440")
 	maxHoldDays := flag.Int("max-hold-days", 0, "горизонт удержания позиции в БАРАХ (0 — без горизонта): закрытие по закрытию бара при достижении срока. Для свинг-профиля 1440м = торговые дни («до 20 торговых дней» из ТЗ фазы 8.4); профиль задаёт 20")
 	swingIntrabar := flag.Bool("swing-intrabar", false, "внутрибаровая семантика стоп/цели корзины для свинг-референса фазы 8.4 (шаг 4): касание OHLC исполняется по цене уровня, при гэпе — по открытию, стоп приоритетнее цели в одном баре — ровно как симулятор 8.3 (иначе корзина выходит по ЗАКРЫТИЮ бара и расхождение с 8.3 превращает референс в «пессимистичную» оценку). Применяется профилем; прежнее поведение корзины не меняет")
-	csBacktestFlag := flag.Bool("cs-backtest", false, "кросс-секционный long-short по относительной силе: ранжируем ВЕСЬ список по доходности за --cs-lookback, держим TopK сильнейших (лонг) и BottomK слабейших (шорт). Проверка другого класса альфы. Свечи: --interval, --history")
-	csLookback := flag.Int("cs-lookback", 20, "баров для расчёта силы (trailing return) в --cs-backtest")
-	csRebalance := flag.Int("cs-rebalance", 5, "через сколько баров ребаланс в --cs-backtest")
-	csTopK := flag.Int("cs-topk", 5, "сколько сильнейших держать в лонге в --cs-backtest")
-	csBottomK := flag.Int("cs-bottomk", 5, "сколько слабейших держать в шорте в --cs-backtest (0 — только лонги)")
-	csGrid := flag.Bool("cs-grid", false, "сетка конфигураций кросс-секционного long-short (лонг-только/лонг-шорт × lookback) за одну загрузку данных")
-	csOOS := flag.Bool("cs-oos", false, "out-of-sample раскол: прогнать сетку на РАННЕЙ и ПОЗДНЕЙ половинах истории независимо (проверка устойчивости lookback)")
-	overnightFlag := flag.Bool("overnight-backtest", false, "overnight/intraday декомпозиция: держим только close→open (overnight) или только open→close (intraday) по всей вселенной; вывод по всему окну и по ранней/поздней половинам (OOS)")
+	flag.Bool("cs-backtest", false, "устаревший симулятор отключён из-за ошибок учёта; используйте --research-basket-task с кандидатом RELATIVE и явными условиями исследования")
+	flag.Int("cs-lookback", 20, "устаревший параметр отключённого --cs-backtest; автоматического переноса настроек нет")
+	flag.Int("cs-rebalance", 5, "устаревший параметр отключённого --cs-backtest")
+	flag.Int("cs-topk", 5, "устаревший параметр отключённого --cs-backtest")
+	flag.Int("cs-bottomk", 5, "устаревший параметр отключённого --cs-backtest; шорты не включаются")
+	flag.Bool("cs-grid", false, "устаревшая сетка отключена; эксперименты требуют зарегистрированного плана")
+	flag.Bool("cs-oos", false, "устаревший раскол отключён; параметры и независимый период задаются в плане исследования")
+	overnightFlag := flag.Bool("overnight-backtest", false, "описательная дневная декомпозиция overnight/intraday по МСК; требуется --interval=1440; ранний и поздний периоды не являются независимой валидацией")
 	sweepFlag := flag.Bool("sweep", false, "поиск параметров для трейдинга: координатный спуск по фильтрам движка (кворум/veto, тренд-SMA, min-стоп, RVOL, инверсия, топ-N, ребаланс) на одних и тех же данных → лучший по Sharpe набор параметров. Свечи: --interval, --history")
 	sweepStocks := flag.Int("sweep-stocks", 50, "сколько бумаг из списка брать в --sweep (0 — все)")
 	sweepOOS := flag.Float64("sweep-oos", 0.2, "доля истории, отводимая под КАЖДОЕ out-of-sample окно (всего 2): тренируемся на ранних (1−2·oos), проверяем на двух поздних holdout-окнах")
@@ -627,27 +798,33 @@ func main() {
 
 	// Поток решений и реплей (честная эмуляция на записанной истории).
 	recordStream := flag.Bool("record-stream", true, "записывать «поток решений» (снимки котировок и решений каждого цикла) в data/<акк>/quotes/ — сырьё для детерминистического реплея и перебора конфигураций; плюс часовые снимки model.json/predictions.json/tune-live.json")
-	replayStream := flag.String("replay-stream", "", "реплей потока решений за период ГГГГ-ММ-ДД или ГГГГ-ММ-ДД:ГГГГ-ММ-ДД: валидатор детерминизма (повтор decide() по записанным входам против живых действий) + отчёт полноты записи")
-	replayCfg := flag.String("replay-config", "", "JSON-альтернативная конфигурация порогов для --replay-stream (контрфактика): {\"MinEntryScore\":0.9,\"RVOLMin\":1.2} — показывает, какие решения изменились бы и их оценку P/L на горизонте 4ч")
+	decisionAuditDir := flag.String("decision-audit-dir", "", "новый каталог полного журнала решений v2; выключено по умолчанию, только песочница")
+	decisionCodeID := flag.String("decision-code-id", "", "SHA256 манифеста исходников для полного журнала решений")
+	decisionAuditMiB := flag.Int("decision-audit-mib", 256, "лимит полного журнала решений на запуск, MiB (1–1024)")
+	decisionBookTickers := flag.String("decision-book-tickers", "", "тикеры через запятую для записи стакана в журнал решений Sandbox")
+	replayStream := flag.String("replay-stream", "", "диагностика legacy-потока за ГГГГ-ММ-ДД или диапазон дней: сравнение направления и количества; неполные снимки не подтверждают точный replay")
+	replayCfg := flag.String("replay-config", "", "JSON-пороги для диагностического --replay-stream: {\"MinEntryScore\":0.9,\"RVOLMin\":1.2}; изменение решений и цены через 4ч, не P/L портфеля")
 
 	// 🔍 Аудит: прогон всех 4 блоков на реальных данных по встроенному списку.
 	auditFlag := flag.Bool("audit", false, "аудит: прогнать реальные данные за период по встроенному списку акций через все 4 блока, проверить корректность и сформировать отчёт")
 	tuneEnrich := flag.Bool("tune-enrich", false, "обогащение истории сделок снимками контекста (система самонастройки, этап 1): для сделок без живого снимка восстановить ликвидность ленты и рыночную широту по 1-минутным raw-барам; результат — обогащённый архив data/<аккаунт>/tune/enriched/ГГГГ/ММ/ДД.json (исходные файлы сделок не изменяются); сделки без raw-данных помечаются «без контекста» и исключаются из обучения")
 	autoTune := flag.String("auto-tune", "apply", "контур самонастройки порогов входа (система самонастройки, этап 4): off — выключено; observe — диагностика: бандит копирует статистику ячеек контекста и ПРЕДЛАГАЕТ изменения в param_journal.jsonl, пороги не трогает; apply — живая корректировка порогов (min-score/rvol/обороты/запрет ячейки) по бандит-правилам: один шаг за раз, окно наблюдения 12ч и ≥2 сделок ячейки, ослабление по TTL 7 дней. Замороженные риск-параметры (max-daily-loss, max-pos-share, panic-stop, плечо) не подстраиваются никогда; флаги запуска остаются жёстким дефолтом — конфиг может только ужесточать активную копию")
 	tuneMeta := flag.Bool("tune-meta", false, "еженедельная сводка метанаблюдателя (система самонастройки, этап 7): ячейки контекста, улучшившиеся/ухудшевшиеся неделя-к-неделе (винрейт/P·L), список изменений параметров за неделю с причинами и откатами (из param_journal.jsonl), вклад корректировок против дефолтных флагов и вердикт «окупились ли изменения»")
-	tuneGates := flag.String("tune-gates", "all", "какие гейты входа включает в расширенную лестницу самонастройки (контур 1, ужесточение по ячейкам контекста): all — все; список имён через запятую: composite-gate, conflict, breadth, max-vol, peak, knife, min-price, no-entry-first, entries-day, cooldown, weak-rvol, weak-comp, ai-min-composite, ai-min-rvol, ai-max-vol, ai-confirm, ai-gate-veto, stop-veto; пустое значение — прежнее поведение (только min-score/rvol/обороты/запрет ячейки). Ужесточаются только ВКЛЮЧЁННЫЕ флаги (порог 0 — параметр вне тюнинга)")
-	tuneOpt := flag.Int("tune-opt", 0, "слоёный оптимизатор (переработка автонастройки, 06.10.2026): диагностика сигналов → слои (входные фильтры → выходы → риск → адаптация, TPE-суррогат/генетика из data/tune/optimizer.json) → walk-forward валидация топ-K → профили акций. Прогон валиден только при ≥ N_MIN сделках, DD ≤ DD_MAX, дневном убытке в лимите; нулевые сделки — худший результат. N — глубина истории в торговых днях; отчёт сохраняется в data/tune/opt-live-report.json")
+	tuneGates := flag.String("tune-gates", "all", "какие гейты входа включает в расширенную лестницу самонастройки (контур 1, ужесточение по ячейкам контекста): all — все; список имён через запятую: composite-gate, conflict, breadth, max-vol, peak, knife, min-price, no-entry-first, entries-day, cooldown, weak-rvol, weak-comp, ai-min-composite, ai-min-rvol, ai-max-vol, ai-confirm, ai-gate-veto; пустое значение — прежнее поведение (только min-score/rvol/обороты/запрет ячейки). Ужесточаются только ВКЛЮЧЁННЫЕ флаги (порог 0 — параметр вне тюнинга)")
+	tuneOpt := flag.Int("tune-opt", 0, "слоёный оптимизатор на N завершённых календарных днях МСК до --tune-opt-asof. Версии отчёта сохраняются в tune/opt-runs внутри выбранного --data")
+	tuneOptAsOf := flag.String("tune-opt-asof", "", "верхняя граница исторических данных подбора в RFC3339. По умолчанию используются дни до текущей даты МСК")
+	tuneOptArchive := flag.String("tune-opt-archive", "", "каталог зарегистрированного архива свечей для расширенного веб-подбора")
 	tuneDiag := flag.Int("tune-diag", 0, "диагностический прогон автонастройки (шаг 1 переработки, 06.10.2026): «только сигналы, без сделок» — распределения значений фильтров на кандидатах входа за N торговых дней, уровни порогов квантилями (10/30/50/70/90%), сырое ожидание сигналов. Отчёт печатается и сохраняется в data/tune/diag-report.json; программа после отчёта завершается")
 	tuneDiagTop := flag.Int("tune-diag-top", 12, "сколько самых ликвидных бумаг взять в диагностику (--tune-diag)")
 	tuneDiagHorizon := flag.Int("tune-diag-horizon", 30, "горизонт сырого ожидания сигнала в 5-мин барах для --tune-diag (30 = 2.5 часа)")
 	tuneMine := flag.Int("tune-mine", 0, "майнинг прибыльных ячеек контекста (07.10.2026): перебор ячеек «тикер × час × RVOL × воля × обороты × широта × VWAP × нож/пик» (1D+2D) на всех кандидатах входа за N торговых дней с сырым форвардом NET издержек; устойчивость — ожидание нужного знака в ≥2 из 3 walk-forward окон и |t|≥1. Отчёт печатается и сохраняется в data/tune/mining-report.json (кнопка «Майнинг ячеек» на /auto-tune — то же самое); программа после отчёта завершается")
-	stockTune := flag.Int("stock-tune", 0, "ИНДИВИДУАЛЬНАЯ самонастройка бумаг (14.10.2026): паспорт каждой бумаги по её историческому движению (ликвидность, дневной размах, трендовость, возвратность) + пер-тикерная калибровка порогов (min-score / RVOL / композит-гейт) на ЕЁ собственных кандидатах входа за N торговых дней; правило живёт только при улучшении OOS-ожидания на обоих непересекающихся тестовых окнах (только ужесточение, ступени капнуты). Результат: data/tune/stock-tune.json + оси «тикер X» в tune-live.json (применятся при следующем старте движка, поверх контекстных ячеек). ЗАПУСКАТЬ ПРИ ОСТАНОВЛЕННОМ ДВИЖКЕ; после отчёта программа завершается")
-	stockTuneDaily := flag.Bool("stock-tune-daily", true, "ежедневное автоматическое перестроение индивидуальной самонастройки бумаг (19.10.2026): в 00:30 МСК движок пересчитывает data/tune/stock-tune.json тем же кодом, что --stock-tune, и ГОРЯЧО применяет правила к живому контуру — запреты, потерявшие OOS-оправдание на свежих данных, снимаются без рестарта (запрещённая бумага не делает сделок, purge контура 1 такие запреты-«вампиры» снять не может). При старте, если правила старше суток и сейчас вне сессии, — догоняющий прогон. false — только ручной CLI")
+	stockTune := flag.Int("stock-tune", 0, "исследование индивидуальных порогов: выбор по development, два последующих диагностических окна forward labels; результаты сохраняются как гипотезы без изменения торгового профиля и без подтверждения портфельной доходности")
+	stockTuneDaily := flag.Bool("stock-tune-daily", true, "ежедневное исследование индивидуальных профилей: сохраняет кандидатов без изменения действующих правил; false — только ручной CLI")
 	stockTuneDailyDays := flag.Int("stock-tune-daily-days", 60, "глубина истории еженощного пересчёта stock-tune, торговых дней")
 	behaviorFetch := flag.Int("behavior-fetch", 0, "сбор 10-летней ДНЕВНОЙ истории по рабочему списку (N торговых дней, ≈2500 = 10 лет) в кэш data/behavior/cache/ — данные для поведенческого слоя (--behavior-study); инкрементально, после отчёта программа завершается")
-	behaviorStudy := flag.Bool("behavior-study", false, "исследование поведения бумаг по кэшу data/behavior/cache/ (--behavior-fetch=2500 сначала): гэпы, серии дней, просадки, день недели — пер-бумажные паспорта + глобальный отчёт BEHAVIOR.md + файл правил data/behavior/stock-behavior.json (гейты: N≥100/150/60 событий, знак эффекта одинаков во всех третях истории); после отчёта программа завершается")
-	behaviorOn := flag.Bool("behavior", true, "поведенческий слой (15.10.2026): движок применяет измеренные за 10 лет правила поведения каждой бумаги (реакция дня на гэп, продолжение серий, поведение в просадках) как ужесточение min-score и вето направлений; только ужесточение, причина отсечения — «поведение: …»; молчит, если data/behavior/stock-behavior.json нет")
-	tunePurgeStale := flag.Bool("tune-purge-stale", false, "чистка устаревших запретов контура 1 (13.10.2026): снять запрет/ужесточение с осей и ячеек, чья ЖИВАЯ статистика уже прибыльна (N ≥ 10, WR ≥ 50%, P/L > 0), и с пустых ячеек (N=0) очищенных часов. Бандит, настроенный на сентябре, оставил запертыми уже прибыльные в октябре оси («час 11», «ликв низкая», «режим боковик»...) — они резали входы 12–13.10. Изменения с журналом и снапшотом (откат — «Откатить пакет» на /auto-tune). ЗАПУСКАТЬ ПРИ ОСТАНОВЛЕННОМ ДВИЖКЕ; после отчёта программа завершается")
+	behaviorStudy := flag.Bool("behavior-study", false, "исследование поведения бумаг по кэшу data/behavior/cache/ (--behavior-fetch=2500 сначала): гэпы, серии дней, просадки, день недели — пер-бумажные паспорта + неизменяемый research-only кандидат и отчёт в <data>/behavior/research-drafts; активные правила не меняются (гейты: N≥100/150/60 событий, знак эффекта одинаков во всех третях истории); после отчёта программа завершается")
+	behaviorOn := flag.Bool("behavior", true, "поведенческий слой (15.10.2026): движок применяет измеренные за 10 лет правила поведения каждой бумаги (реакция дня на гэп, продолжение серий, поведение в просадках) как ужесточение min-score и вето направлений; только ужесточение, причина отсечения — «поведение: …»; при включённом фильтре отсутствующий/повреждённый файл <data>/behavior/stock-behavior.json запрещает новые входы, сокращения сохранены")
+	tunePurgeStale := flag.Bool("tune-purge-stale", false, "сохранить исследовательское предложение по устаревшим ограничениям без снятия запретов; затем завершить программу")
 	tuneMineTop := flag.Int("tune-mine-top", 12, "сколько самых ликвидных бумаг взять в майнинг (--tune-mine)")
 	tuneMineHorizon := flag.Int("tune-mine-horizon", 30, "горизонт форварда в 5-мин барах для --tune-mine")
 	regimeSizeScale := flag.Float64("regime-size-scale", 0, "режимозависимый размер позиции в «смене режима» (фаза 4 переработки, 07.10.2026): режим бумаги изменился с прошлого известного → размер входа ×масштаб (например 0.5 = 50%); крупнейшая статья убытков атрибуции — «смена режима» (240 сделок, −111k₽). 0 — выкл")
@@ -663,7 +840,9 @@ func main() {
 	minutesRPS := flag.Float64("minutes-rps", 4, "запросов в секунду к MOEX ISS при --collect-minutes (лимит бесплатного API)")
 	minutesTop := flag.Int("minutes-top", 0, "сколько бумаг списка взять в --collect-minutes (0 — все; с --all-shares без явного лимита дефолт — топ-112 ликвидных по обороту ₽, см. --all-shares)")
 	minutesForceFull := flag.Bool("minutes-force-full", false, "при --collect-minutes качать КАЖДЫЙ тикер полным прогоном от начала окна (без инкрементальной докачки): использовать, чтобы закрыть дыры/артефакты, оставленные ранними версиями сборщика")
-	profilePath := flag.String("profile", "", "применить пресет параметров из JSON-файла (например profiles/swing.json — свинг-профиль 1440м фазы 8.4): значения поля \"flags\" переопределяют значения по умолчанию, но уступают явно заданным флагам командной строки; дефолты движка не меняются")
+	profilePath := flag.String("profile", "", "применить пресет параметров из JSON-файла: flags переопределяют дефолты и уступают явным CLI-флагам; режим, счёт, ключи и пути состояния задаются только CLI; обязательные LIVE-лимиты должны быть явно заданы владельцем в CLI")
+	portfolioProfile := flag.Bool("portfolio-profile", false, "загрузить выбранную проверенную версию торгового профиля при запуске песочницы")
+	portfolioKey := flag.String("portfolio-profile-key", "", "открытый ключ Ed25519 независимой проверки профиля в hex")
 	edgeExit := flag.Bool("edge-exit", false, "замер ПРАВИЛ ВЫХОДА на живой паре фазы 8.2 (фаза 8.3 аудита): входы ЗАМОРОЖЕНЫ (кэш data/cache/edge-tf/, тот же CollectTFLong, окно 400 — сеть не используется), перебор выходов поэтапный A→B→C (стопы 4×ATR+3 фикс-%, цели 1–3R на лучшем стопе, трейлинг 0.5–2×ATR на лучшем стопе+цели), дисциплина n<30 и Bonferroni |t|≥3.7 (165 проверок), сюррогат-база вычитается, устойчивость по годам/месяцам, walk-forward (60м: 60 ТД, 1440м: 250 ТД), пассивный вход полспреда 0.15%%. Артефакты: EDGE-EXIT.md (корень) + data/edge/edge-exit.json; после отчёта программа завершается")
 	swingRef := flag.Bool("swing-ref", false, "свинг-профиль 1440м — референсный тайминг входа (фаза 8.4, шаг 3): на тех же данных и точках, что 8.3 (кэш data/cache/edge-tf/1440, три живые пары — моментум/отскок-тренд/композит на 20д), три стратегии выхода «стоп 8% + цель 2R» гоняются ДВАЖДЫ: по допущению 8.3 (вход по закрытию сигнального бара) и по реальному таймингу (вход по ОТКРЫТИЮ следующего торгового дня — сигнал по дневному закрытию формируется только после торгов). Разница net-ожиданий — «цена допущения» (гэпы D→D+1) отдельной строкой; пассивный вход полспреда — доля исполнения. Артефакт: data/edge/edge-swing-ref.json; после отчёта программа завершается")
 	swingMargin := flag.Bool("swing-margin", false, "свинг-профиль 1440м — шорт-эдж под плату за перенос (фаза 8.5, шаг 3): по шорт-сделкам референса (8.3/8.4, вход по open D+1) вычитается пер-сделочная маржинальная плата fee = ставка×держание/365 на занятый объём (12/18/25% годовых) и пересчитывается нетто expectancy/t/PF/win против бэктеста. Показывает, выживает ли шорт-эдж после платы за заём бумаги. Артефакт: data/edge/edge-swing-margin.json; после отчёта программа завершается")
@@ -673,7 +852,7 @@ func main() {
 	branchMine := flag.Int("branch-mine", 0, "майнинг правил ведения позиции по ветвям («ведение по ветвям», 13.10.2026): по закрытым сделкам и минутным барам измеряет, в каких состояниях позиции выход сейчас был бы лучше фактического держания; правила-кандидаты с walk-forward гейтом (знак на 2+ из 3 окон). N — глубина истории в днях; отчёт в data/tune/branch-manage.json и на странице /proactive")
 	proactiveABTop := flag.Int("proactive-ab-top", 15, "сколько самых ликвидных бумаг взять в A/B (--proactive-ab)")
 	tuneNight := flag.Bool("tune-night", false, "ночной автоподбор контура 2 (система самонастройки, этап 5): координатный спуск по глобальным порогам (min-score/rvol/обороты) на свежих сделках, метрика Calmar после издержек, walk-forward гейт (худшее OOS-окно отрицательное → конфиг не применяется), дифф кандидата против текущего профиля с ожидаемым эффектом. В живом движке (--auto-tune=apply) та же проверка запускается фоновой горутиной в ночном окне МСК, прошедший гейт кандидат едет на однодневную shadow-канарейку")
-	tuneSimDays := flag.Int("tune-sim-days", 0, "годовой прогон симулятора для системы самонастройки: корзинный бэктест по правилам движка на локальных 1-минутных raw-барах за N календарных дней (365 = последний год, warmup +40 дней); каждая симулированная сделка несёт контекст входа (час/режим/ликвидность/вола, ContextSource=sim); артефакты: data/tune/sim-history/trades/ГГГГ-ММ.json (вход бандита), data/tune/sim-history.json (карточка «По истории» на /auto-tune), data/tune/tune-config-sim.json (bootstrap-таблица по году — провайдер предпочитает её tune-config.json). Время: год ≈ 2–3 ч, 2 недели ≈ 5 мин. Симуляция НЕ попадает в живое окно самоокупаемости — тот вердикт доказывается только реальной торговлей")
+	tuneSimDays := flag.Int("tune-sim-days", 0, "офлайн-исследование за N полных календарных дней МСК до даты --tune-sim-asof (по умолчанию сегодня): отдельный40-дневный прогрев не входит в сделки/метрики; требуется basket-research-profile и реестр. Полный отчёт выбирается атомарно в data/tune/simulation-reports; предложения не применяются к торговле автоматически")
 	tuneReplay := flag.Bool("tune-replay", false, "оффлайн-реплей адаптера самонастройки (система самонастройки, этап 3): прокручивает историю сделок по дням, адаптер каждый день видит только ранее закрытые сделки и фильтрует входы дня; метрики против замороженного дефолта (net P/L, PF, max DD, Sharpe, число сделок) + walk-forward по 4 фолдам; вердикт «применим/остаётся в наблюдении»; заодно пишет начальную таблицу data/tune/tune-config.json (статус bootstrap-proposed, движку не применяется)")
 	tuneReport := flag.Bool("tune-report", false, "отчёт атрибуции сделок (система самонастройки, этап 2): каждая закрытая сделка разбирается по снимку контекста входа (час МСК, режим, ликвидность, волатильность, широта, гейты) и получает диагноз одной из категорий: «вход слишком рано», «вход слишком поздно», «вход не нужен был вообще», «типер-специфика», «смена режима рынка»; плюс проверка известных эффектов (вечерние входы, копеечные бумаги, утро). Ничего не корректирует; перед отчётом обновляет обогащённый архив (как --tune-enrich)")
 	auditReport := flag.String("audit-report", "AUDIT.md", "путь к файлу отчёта аудита (markdown)")
@@ -681,24 +860,128 @@ func main() {
 	auditTopN := flag.Int("audit-top", 100, "сколько наиболее ликвидных бумаг участвует в аудите")
 	auditInterval := flag.Int("audit-interval", 5, "интервал свечи в минутах для аудита (60 — часовые, 1440 — дневные)")
 	flag.Parse()
+	if err := retainDashboardAccountLock(*dashboardLockFD); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := rejectLegacyCrossSectionalFlags(flag.CommandLine); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := validateOvernightDiagnosticFlags(*overnightFlag, *interval); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *candleVolumeConfig != "" && (*live || !*sandbox) {
+		fmt.Fprintln(os.Stderr, "конфигурация объёмов разрешена только в Sandbox")
+		os.Exit(2)
+	}
+	ownerStartupFlags := explicitStartupFlags(flag.CommandLine)
 	regimeSizeScaleGlobal = *regimeSizeScale // зеркало флага в корзинную эмуляцию (фаза 4)
+	if err := applyStartupRiskConfig(*riskConfigPath, ownerStartupFlags["risk-config"], ownerStartupFlags); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	// Пресет параметров (фаза 8.4): применяется сразу после разбора флагов, чтобы
 	// все ветки (автоторговля, бэктесты, офлайн-инструменты) видели профильные
 	// значения. Профиль не меняет дефолты: он работает только когда --profile задан
 	// явно и уступает явным флагам командной строки (см. applyProfile).
 	if *profilePath != "" {
-		if err := applyProfile(*profilePath); err != nil {
+		if err := applyStartupProfile(*profilePath, ownerStartupFlags); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	var selectedPortfolio *selectedPortfolioProfile
+	if *portfolioProfile {
+		if *profilePath != "" || !*tradeFlag || !*sandbox || *live || *brokerKind != "tinkoff" {
+			fmt.Fprintln(os.Stderr, "проверенный профиль применяется в песочнице Т-Инвестиций с --trade")
+			os.Exit(2)
+		}
+		store, err := newPortfolioReleaseStore(*dataDir, *account, *portfolioKey)
+		if err == nil {
+			selectedPortfolio, err = store.loadSelected(time.Now())
+		}
+		if err == nil {
+			err = applyPortfolioPreset(selectedPortfolio.Preset(), ownerStartupFlags)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if selectedPortfolio.RecoveryOnly() {
+			log.Printf("[auto-tune] профиль %s загружен для восстановления. Новые входы закрыты", selectedPortfolio.ID())
+		} else {
+			log.Printf("[auto-tune] выбран проверенный профиль %s", selectedPortfolio.ID())
+		}
+	}
+	idayCfg, err := readIntradayMargins(nil, flag.CommandLine)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *sandboxObservers && (!*webFlag || !*sandbox || *live || *brokerKind != "tinkoff" || !*tradeFlag) {
+		fmt.Fprintln(os.Stderr, "наблюдение требует веб-панель и торговый движок в песочнице Т-Инвестиций")
+		os.Exit(2)
+	}
+	if *showRiskConfig {
+		if err := writeStartupRiskConfiguration(os.Stdout, flag.CommandLine); err != nil {
+			fmt.Fprintln(os.Stderr, "не удалось показать конфигурацию риска")
+			os.Exit(2)
+		}
+		return
+	}
+	strategyEnabled, strategyErr := strategyFlagSet(*strategyInclude, *strategyExclude)
+	if err := validateStartupExecutionMode(*executeMode); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if strategyErr != nil {
+		fmt.Fprintln(os.Stderr, strategyErr)
+		os.Exit(2)
+	}
+	if err := validateDecisionAuditOptions(*decisionAuditDir, *decisionCodeID, *sandbox, *live, *tradeFlag, *brokerKind, *decisionAuditMiB); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *decisionBookTickers != "" && *decisionAuditDir == "" {
+		fmt.Fprintln(os.Stderr, "--decision-book-tickers требует --decision-audit-dir")
+		os.Exit(2)
+	}
+
+	if *backtestFlag || *walkForwardFlag || *backtestBasketFlag || *sweepFlag {
+		if err := requireBasketResearchDeclaration(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
 	}
 
+	startupAI := newStartupAIConfiguration(*aiConfigPath)
+	if !*collectEvidence {
+		if err := startupAI.Preflight(*aiStrategy || *sandboxObservers); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+
+	optMarket := optimizerMarketInputs{rawDir: *rawDir, lotCache: *figiCache}
+	if *tuneOptAsOf != "" {
+		at, err := time.Parse(time.RFC3339Nano, *tuneOptAsOf)
+		if err != nil || at.After(time.Now()) {
+			fmt.Fprintln(os.Stderr, "Нужна дата --tune-opt-asof в RFC3339 до текущего времени.")
+			os.Exit(2)
+		}
+		optMarket.asOf = at
+	}
+	if optMarket.lotCache == "" && *account != "" && !flagSet("figi-cache") {
+		optMarket.lotCache = filepath.Join(*dataDir, sanitizeAccount(*account), "figi_cache.json")
+	}
 	// Слоёный оптимизатор: полный цикл и выход (шаги 3-4 переработки, 06.10.2026).
 	if *tuneOpt > 0 {
 		var aiOpt *aistrat.AIStrategy
 		if *aiStrategy {
-			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+			if aiCfg, err := startupAI.Load(); err == nil {
 				aiOpt = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 				if err := aiOpt.LoadModelOnly(); err != nil {
 					log.Printf("[tune-opt] модель нейросети не загружена (%v) — симуляция по технабору", err)
@@ -706,7 +989,10 @@ func main() {
 				}
 			}
 		}
-		runTuneOptCLI(*tuneOpt, 12, aiOpt)
+		if err := runTuneOptCLI(*tuneOpt, 12, aiOpt, *dataDir, *configPath, optMarket); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
 		return
 	}
 
@@ -714,7 +1000,7 @@ func main() {
 	if *tuneDiag > 0 {
 		var aiDiag *aistrat.AIStrategy
 		if *aiStrategy {
-			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+			if aiCfg, err := startupAI.Load(); err == nil {
 				aiDiag = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 				if err := aiDiag.LoadModelOnly(); err != nil {
 					log.Printf("[tune-diag] модель нейросети не загружена (%v) — диагностика по технабору", err)
@@ -732,11 +1018,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("[tune-purge] провайдер самонастройки: %v", err)
 		}
-		n := tp.PurgeStale(time.Now())
-		if n == 0 {
-			log.Printf("[tune-purge] устаревших запретов с прибыльной живой статистикой не найдено — таблица не менялась")
+		tp.PurgeStale(time.Now())
+		if review := tp.SnapshotTable().PolicyReview; review != nil && review.Source == "purge" {
+			log.Printf("[tune-purge] кандидат %s; ошибка %s; торговые ограничения сохранены", review.ID, review.Error)
 		} else {
-			log.Printf("[tune-purge] снято правил: %d (журнал data/tune/param_journal.jsonl, откат — «Откатить пакет» на /auto-tune)", n)
+			log.Printf("[tune-purge] новых кандидатов на проверку нет; торговые ограничения сохранены")
 		}
 		tp.Close()
 		return
@@ -746,7 +1032,7 @@ func main() {
 	if *tuneMine > 0 {
 		var aiMine *aistrat.AIStrategy
 		if *aiStrategy {
-			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+			if aiCfg, err := startupAI.Load(); err == nil {
 				aiMine = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 				if err := aiMine.LoadModelOnly(); err != nil {
 					log.Printf("[tune-mine] модель нейросети не загружена (%v) — майнинг по технабору", err)
@@ -763,7 +1049,7 @@ func main() {
 	if *stockTune > 0 {
 		var aiMine *aistrat.AIStrategy
 		if *aiStrategy {
-			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+			if aiCfg, err := startupAI.Load(); err == nil {
 				aiMine = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 				if err := aiMine.LoadModelOnly(); err != nil {
 					log.Printf("[stock-tune] модель нейросети не загружена (%v) — калибровка по технабору", err)
@@ -789,7 +1075,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		runBehaviorFetchCLI(*behaviorFetch, stocks)
+		runBehaviorFetchCLIAt(behaviorPaths{Data: *dataDir, Raw: simRawRoot}, *behaviorFetch, stocks)
 		return
 	}
 
@@ -800,7 +1086,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		runBehaviorStudyCLI(stocks)
+		cfg, err := startupAI.Load()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		runBehaviorStudyCLIAt(behaviorPaths{Data: *dataDir, Raw: filepath.Join(cfg.BaseDir(), "raw")}, stocks)
 		return
 	}
 
@@ -832,7 +1123,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		aiCfg, aierr := aistrat.Load(*aiConfigPath)
+		aiCfg, aierr := startupAI.Load()
 		if aierr != nil {
 			fmt.Fprintln(os.Stderr, aierr)
 			os.Exit(1)
@@ -889,7 +1180,7 @@ func main() {
 	if *proactiveAB > 0 {
 		var aiAB *aistrat.AIStrategy
 		if *aiStrategy {
-			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+			if aiCfg, err := startupAI.Load(); err == nil {
 				aiAB = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 				if err := aiAB.LoadModelOnly(); err != nil {
 					log.Printf("[proactive-ab] модель нейросети не загружена (%v) — A/B по технабору", err)
@@ -914,7 +1205,7 @@ func main() {
 	if *ruleAB > 0 {
 		var aiAB *aistrat.AIStrategy
 		if *aiStrategy {
-			if aiCfg, err := aistrat.Load(*aiConfigPath); err == nil {
+			if aiCfg, err := startupAI.Load(); err == nil {
 				aiAB = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
 				if err := aiAB.LoadModelOnly(); err != nil {
 					log.Printf("[rule-ab] модель нейросети не загружена (%v) — прогон по технабору", err)
@@ -946,25 +1237,35 @@ func main() {
 		{"--risk-max-pos-share", *riskMaxPosShare, false},
 		{"--risk-max-short-share", *riskMaxShortShare, true},
 		{"--risk-max-daily-loss", *riskMaxDaily, true},
+		{"--risk-max-drawdown", *riskMaxDrawdown, true},
 		{"--max-share", *maxShare, true},
 	}
 	for _, f := range fractions {
-		if f.value < 0 || (!f.allow && f.value == 0) || f.value > 1 {
+		if !validFractionFlag(f.value, f.allow) {
 			fmt.Fprintf(os.Stderr, "некорректное значение %s=%.4g: ожидалось число от 0 до 1%s\n",
-				f.name, f.value, map[bool]string{true: " (>0)", false: ""}[f.allow])
+				f.name, f.value, map[bool]string{false: " (>0)", true: ""}[f.allow])
 			os.Exit(2)
 		}
 	}
-	if *shortLeverage < 1 {
+	if math.IsNaN(*shortLeverage) || math.IsInf(*shortLeverage, 0) || *shortLeverage < 1 {
 		fmt.Fprintf(os.Stderr, "некорректное значение --short-leverage=%.4g: минимум 1\n", *shortLeverage)
 		os.Exit(2)
 	}
-	if *scaleFirst < 0 || *scaleFirst > 1 {
+	if !validFractionFlag(*scaleFirst, true) {
 		fmt.Fprintf(os.Stderr, "некорректное значение --scale-first=%.4g: ожидалась доля от 0 до 1\n", *scaleFirst)
 		os.Exit(2)
 	}
 	if *interval <= 0 {
 		fmt.Fprintf(os.Stderr, "некорректное значение --interval=%d: должно быть > 0 минут\n", *interval)
+		os.Exit(2)
+	}
+	if *maxEntriesDay < 0 || *maxEntryAttempts < 0 || *minEntryInterval < 0 {
+		fmt.Fprintln(os.Stderr, "лимиты количества и частоты входов не могут быть отрицательными")
+		os.Exit(2)
+	}
+	captureFrom, captureTo, captureErr := validateEvidenceCaptureRequest(*collectEvidence, *tradeFlag, *evidenceFrom, *evidenceTo)
+	if captureErr != nil {
+		fmt.Fprintln(os.Stderr, captureErr)
 		os.Exit(2)
 	}
 	if *daysBack <= 0 {
@@ -1031,8 +1332,8 @@ func main() {
 	// по фолдам. Вердикт: адаптер включается в бой только если на реплее его
 	// корректировки улучшали результат; иначе остаётся в наблюдении.
 	if *tuneSimDays > 0 {
-		if _, err := os.Stat(simRawRoot); err != nil {
-			fmt.Fprintf(os.Stderr, "tune-sim: нет каталога raw-данных %s\n", simRawRoot)
+		if _, err := os.Stat(*rawDir); err != nil {
+			fmt.Fprintf(os.Stderr, "tune-sim: нет каталога raw-данных %s\n", *rawDir)
 			os.Exit(1)
 		}
 		if err := runTuneSim(*dataDir, *tuneSimDays); err != nil {
@@ -1101,6 +1402,12 @@ func main() {
 		}
 		bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
 		cand := tune.NightSweep(all, bases, tune.DefaultSweepGrid, 3)
+		if path, err := tune.SaveNightDiagnostic(*dataDir, cand); err != nil {
+			fmt.Fprintf(os.Stderr, "tune-night: diagnostic persistence failed: %v\n", err)
+			os.Exit(1)
+		} else {
+			fmt.Printf("Диагностический артефакт: %s\n", path)
+		}
 		fmt.Printf("═══ НОЧНОЙ АВТОПОДБОР (контур 2) ═══\nсделок %d, окон walk-forward %d\n", len(all), len(cand.Folds))
 		for i, f := range cand.Folds {
 			fmt.Printf("  OOS-окно %d %s…%s: base P/L %+.0f₽ PF %.2f | кандидат P/L %+.0f₽ PF %.2f | Δ %+.0f₽\n",
@@ -1108,9 +1415,9 @@ func main() {
 		}
 		fmt.Printf("Кандидат: %s\n", cand.String(bases))
 		if cand.WFOk {
-			fmt.Println("ВЕРДИКТ: walk-forward пройден — кандидат может ехать на канарейку (перезапуск движка с --auto-tune=apply, кандидат будет предложен ночью автоматически; или взять профиль вручную из этого диффа)")
+			fmt.Println("ВЕРДИКТ: диагностическое сравнение окон пройдено. Это не VALIDATED_OOS; автоприменения нет. Нужны независимая проверка портфеля и контролируемый выпуск.")
 		} else {
-			fmt.Println("ВЕРДИКТ: конфиг НЕ применяется — худшее OOS-окно отрицательное (программное условие раздела 2 ТЗ)")
+			fmt.Printf("ВЕРДИКТ: диагностическое сравнение не пройдено; конфиг не применяется: %s\n", cand.Evidence.Reason)
 		}
 		return
 	}
@@ -1136,10 +1443,19 @@ func main() {
 		return
 	}
 
-	// Защита от случайного боевого контура: --live без явного подтверждения запрещён.
-	// Это отдельный флаг, а не просто двойное --live, чтобы решение было осознанным.
-	if *live && !*liveConfirm {
-		fmt.Fprintln(os.Stderr, "боевой режим --live запрещён без явного подтверждения: добавьте --live-confirm, если понимаете риск реальных заявок")
+	if err := validateTradingMode(*brokerKind, *live, *sandbox, *liveConfirm, *liveCapital); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := validateLiveFlagProvenance(*live || !*sandbox, ownerStartupFlags); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := validateLiveRiskLimits(*live || !*sandbox, liveRiskLimits{
+		DailyLoss: *riskMaxDaily, Drawdown: *riskMaxDrawdown, PositionShare: *riskMaxPosShare, PerTradeRisk: *riskPerTrade,
+		EntriesDay: *maxEntriesDay, AttemptsDay: *maxEntryAttempts, MinInterval: *minEntryInterval,
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
 
@@ -1149,6 +1465,19 @@ func main() {
 	if *sweepWF {
 		*sweepFlag = true
 	}
+	var startupProactive proactive.Settings
+	var proactiveStartupBlocked bool
+	if !*collectEvidence {
+		var err error
+		startupProactive, proactiveStartupBlocked, err = proactiveSettingsForRuntime(*dataDir, *proactiveOn, *webFlag || *guiFlag, *sandbox, *live)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		if proactiveStartupBlocked {
+			log.Printf("[proactive] %s / %s; Sandbox dashboard will start with new entries held and this module disconnected", startupProactive.Evidence.Status, startupProactive.Evidence.Reason)
+		}
+	}
 
 	// Идентификатор счёта обязателен: по нему разделяется хранение сделок
 	// (data/<аккаунт>/…) и статистика «Аналитики».
@@ -1157,9 +1486,15 @@ func main() {
 		os.Exit(2)
 	}
 
+	startupBehavior := newStartupBehaviorConfiguration(*dataDir, *behaviorOn && (*tradeFlag || *webFlag || *guiFlag) && !*collectEvidence, time.Now())
+	behaviorSource := startupBehavior.Evidence() // one read, before broker/model I/O
+	if behaviorSource.EntryBlocked {
+		log.Printf("[behavior] %s: %s; startup will hold new entries", behaviorSource.Status, behaviorSource.Reason)
+	}
+
 	debugEnabled = *debugFlag // включаем подробный лог, если задан --debug
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := applicationSignalContext()
 	defer stop()
 
 	// Блок данных/исполнения: устойчивый клиент к бирже (таймаут + ретраи + RPS).
@@ -1176,6 +1511,7 @@ func main() {
 	riskCfg.StopPct = *riskStopPct
 	riskCfg.TakePct = *riskTakePct
 	riskCfg.MaxDailyLoss = *riskMaxDaily
+	riskCfg.MaxDrawdown = *riskMaxDrawdown
 	// Плечо шорта должно быть одинаковым в расчёте размера и в контроле маржи корзины;
 	// иначе --short-leverage менял бюджет только на одном этапе.
 	riskCfg.ShortLeverage = *shortLeverage
@@ -1195,7 +1531,6 @@ func main() {
 	// Блок внутридневной торговли: принудительный выход до закрытия торгового дня.
 	var iday *intraday.Session
 	if *intradayFlag {
-		idayCfg := intraday.DefaultConfig()
 		for _, t := range strings.Split(*intradayHold, ",") {
 			if t = strings.TrimSpace(t); t != "" {
 				idayCfg.HoldOvernight = append(idayCfg.HoldOvernight, t)
@@ -1203,6 +1538,8 @@ func main() {
 		}
 		iday = intraday.New(idayCfg)
 	}
+
+	var tradingSchedule *runtimeSessionSchedule
 
 	// Набор стратегий: композит (среднее 14 индикаторов) + отдельные торговые
 	// стратегии (пробой-ретест, отскок от уровня, ложный пробой, канал, паттерны,
@@ -1215,7 +1552,7 @@ func main() {
 	composite.Veto = *veto
 	composite.OscVeto = *oscVeto
 	composite.OscVetoThr = *oscVetoThr
-	ind := strategy.NewSet(strategy.SetConfig{Composite: composite, Enabled: strategyFlagSet(*strategyInclude, *strategyExclude)})
+	ind := strategy.NewSet(strategy.SetConfig{Composite: composite, Enabled: strategyEnabled})
 
 	// Список акций грузим всегда: по нему работают web-дашборд, автоторговля и бэктест.
 	stocks, err := loadStocks(*configPath)
@@ -1247,6 +1584,63 @@ func main() {
 	accountPath := filepath.Join(*dataDir, sanitizeAccount(*account))
 	_ = os.MkdirAll(accountPath, 0o755)
 
+	if *collectEvidence {
+		endpoint := broker.EndpointSandbox
+		if *live || !*sandbox {
+			endpoint = broker.EndpointProd
+		}
+		tok, _ := resolveToken(*token, *tokenFile, os.Getenv("TINKOFF_TOKEN"))
+		reader, err := broker.NewEvidenceClient(ctx, broker.EvidenceConfig{
+			Token: tok, Endpoint: endpoint, AccountID: *account, RPS: *rps,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		path, collectErr := collectBrokerEvidence(ctx, reader, filepath.Join(accountPath, "broker-evidence"), captureFrom, captureTo)
+		closeErr := reader.Close()
+		if path != "" {
+			fmt.Println("Сохранено наблюдение брокера:", path)
+		}
+		if collectErr != nil || closeErr != nil {
+			if collectErr != nil {
+				fmt.Fprintln(os.Stderr, collectErr)
+			} else {
+				fmt.Fprintln(os.Stderr, "evidence connection close failed")
+			}
+			os.Exit(2)
+		}
+		fmt.Println("Только чтение: торговый движок не запущен, учёт и блокировки не изменены.")
+		return
+	}
+
+	// A broker-backed dashboard can also submit manual operations. Both it and
+	// automated trading must own the local account before journal/cache/SDK I/O.
+	// The read-only evidence collector returned above and does not take ownership.
+	if needLive && *brokerKind == "tinkoff" {
+		environment := "sandbox"
+		if *live || !*sandbox {
+			environment = "production"
+		}
+		ownership, err := runtimelease.Acquire(runtimelease.Config{
+			Broker: *brokerKind, Endpoint: environment, Account: *account, Directory: accountPath,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "торговый процесс: "+err.Error())
+			os.Exit(2)
+		}
+		defer ownership.Close()
+		if *tradeFlag {
+			tradingSchedule = openAccountSessionSchedule(*sessionScheduleFile, accountPath)
+			// A signed portfolio keeps the window used for its financial evaluation.
+			tradingSchedule.reviewedSessionHours = *sandbox && !*live && *candleVolumeConfig != "" && selectedPortfolio == nil
+			tradingSchedule.refresh()
+			if w := tradingSchedule.decision(iday, "", time.Now()); !w.EntryAllowed {
+				log.Printf("[расписание TQBR] новые входы закрыты: %s", w.entryError())
+			}
+		}
+	}
+
 	// В debug-режиме весь консольный лог (не только [debug], но и [engine]/[web]/…)
 	// дублируем в файл аккаунта data/<аккаунт>/debug.log, чтобы его можно было смотреть
 	// без прокрутки терминала. Как и раньше, события по-прежнему идут и в консоль.
@@ -1257,7 +1651,7 @@ func main() {
 
 	portfolioFile := *portfolioPath
 	if portfolioFile == "" {
-		portfolioFile = filepath.Join(accountPath, "portfolio.json")
+		portfolioFile = filepath.Join(accountPath, "broker_portfolio.json")
 	}
 	// Уважаем явный пустой флаг: oн отключает кэш FIGI / журнал (в отличие от
 	// неназначенного флага, который подставляет значение по умолчанию в каталог).
@@ -1271,32 +1665,12 @@ func main() {
 	}
 
 	if wantDash {
-		pf, err = NewPortfolio(portfolioFile)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+		pf = NewBrokerPortfolio(portfolioFile)
 	}
 
 	if *tradeFlag || needLive {
 		jn = broker.NewJournal(journalFile)
 		switch *brokerKind {
-		case "paper":
-			if pf == nil {
-				pf, err = NewPortfolio(portfolioFile)
-				if err != nil {
-					fmt.Fprintln(os.Stderr, err)
-					os.Exit(1)
-				}
-			}
-			pb := &paperBroker{pf: pf}
-			pb.SetCost(costModel)
-			pb.SetLeverage(*shortLeverage)
-			br = pb
-			// Разрешение шортов в бумажном портфеле синхронизируем со стартовым флагом.
-			if *shortFlag {
-				pf.SetShort(true)
-			}
 		case "tinkoff":
 			endpoint := broker.EndpointSandbox
 			if *live || !*sandbox {
@@ -1313,18 +1687,31 @@ func main() {
 			}
 			br, err = broker.NewTinkoff(ctx, broker.TinkoffConfig{
 				Token: tok, Endpoint: endpoint, AccountID: *account,
+				LiveAuthorized: *live && *liveConfirm, LiveCapitalLimit: *liveCapital,
 				Watchlist: refs, FigiCache: figiCacheFile, FigiCacheSave: true,
-				RPS: *rps,
+				RPS: *rps, InstrumentMetadataMaxAge: *instrumentMetadataMaxAge,
 			})
 			if err != nil {
+				br = nil // failed connection cannot masquerade as a broker-backed account
 				fmt.Fprintln(os.Stderr, err)
 				if *tradeFlag {
 					os.Exit(1)
 				}
 			}
 		default:
-			fmt.Printf("неизвестный брокер %q (допустимо: paper, tinkoff)\n", *brokerKind)
+			fmt.Printf("неизвестный брокер %q (допустимо: tinkoff)\n", *brokerKind)
 			os.Exit(2)
+		}
+	}
+
+	if *sandboxObservers && executionEnvironment(br) != "SANDBOX" {
+		fmt.Fprintln(os.Stderr, "наблюдение требует подтверждённое подключение к Sandbox")
+		os.Exit(2)
+	}
+
+	if *brokerEvidence && br != nil {
+		if reader, ok := br.(broker.EvidenceReader); ok {
+			go brokerEvidenceLoop(ctx, reader, filepath.Join(accountPath, "broker-evidence"))
 		}
 	}
 
@@ -1335,7 +1722,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, srcName)
 		os.Exit(2)
 	}
+	brokerCandles, _ := br.(CandleSource)
+	src, tradingSource, closeVolumeSource, volumeErr := configureRuntimeCandleSources(ctx, src, brokerCandles, *candleVolumeConfig, *tradeFlag, *interval)
+	if volumeErr != nil {
+		fmt.Fprintln(os.Stderr, volumeErr)
+		os.Exit(2)
+	}
+	defer closeVolumeSource()
+	if market, ok := src.(*moex.Client); ok && *tradeFlag {
+		market.EnableRuntimeCandleHistory()
+	}
 	console.Status("info", "Источник рыночных данных: "+srcName)
+	if _, split := tradingSource.(*sandboxTradingCandles); split {
+		console.Status("info", "Свечи торгового цикла: M5 и M15 из Sandbox, старшие интервалы из MOEX ISS")
+	}
 
 	// ИИ-модулю — СОБСТВЕННЫЙ источник свечей с отдельным rate-limiter, когда данные
 	// идут из MOEX. Иначе его фоновый цикл (последовательный опрос 112 тикеров каждые
@@ -1346,17 +1746,24 @@ func main() {
 	// (/api/history); для Т-Инвестиций — тот же брокерский источник, как и там.
 	aiSrc := src
 	if _, isMoex := src.(*moex.Client); isMoex {
-		aiSrc = moex.NewResilient(20*time.Second,
+		aiMarket := moex.NewResilient(20*time.Second,
 			datacenter.RetryOpts{Attempts: *retries, BaseDelay: 200 * time.Millisecond, MaxDelay: 2 * time.Second},
 			*aiRPS)
+		aiMarket.EnableRuntimeCandleHistory()
+		aiSrc = aiMarket
+	}
+	aiSources := aiCollector{raw: aiSrc}
+	if sandbox, ok := tradingSource.(*sandboxTradingCandles); ok {
+		aiSources.sandbox = sandbox
+		aiSources.sandboxGate = &aiSandboxFallbackGate{schedule: tradingSchedule, lastRead: make(map[string]time.Time)}
 	}
 
-	// Один общий справочник лотов MOEX: нужен и бумажному портфелю, и бэктестам.
+	// Один общий справочник лотов MOEX для расчётов и бэктестов.
 	// Ошибка не останавливает программу, но делает предупреждение — дешевле, чем
 	// фрагментировать позиции по одной штуке там, где реальный лот 1000 шт.
 	lotSizes, lotErr := client.LotSizes(ctx)
 	if lotErr != nil {
-		console.Status("warn", fmt.Sprintf("не получены лоты MOEX (%v) — paper/бэктест могут быть неточными", lotErr))
+		console.Status("warn", fmt.Sprintf("не получены лоты MOEX (%v) — бэктесты могут быть неточными", lotErr))
 		// Офлайн (--data-source raw) справочник берём из кэша FIGI аккаунта:
 		// там уже лежат лоты 110+ бумаг, собранные живым брокером.
 		if *dataSource == "raw" {
@@ -1366,35 +1773,35 @@ func main() {
 			}
 		}
 	}
-	if pb, ok := br.(*paperBroker); ok {
-		pb.SetLots(lotSizes)
-	}
 
 	// Контур «план сессии» (B1/B2) — второй слой того же флага --proactive:
 	// планы дней из предыдущих торговых дней, ветки уровней, мягкая подстройка
 	// размера, риск-бюджет дня, MC-гейт. Реестр веток — в каталоге аккаунта.
 	var proactCtrl *proactive.Controller
 	var proactCfg *proactive.Cfg
-	if *proactiveOn {
-		pcfg, _ := proactive.LoadCfgOverlay(filepath.Join(*dataDir, "tune", "proactive.json"))
+	if *proactiveOn && !proactiveStartupBlocked {
+		pcfg := startupProactive.SessionConfig(tradingSchedule != nil && tradingSchedule.reviewedSessionHours)
 		pcfg.RegistryPath = filepath.Join(accountPath, "proactive", "branches.jsonl")
 		proactCtrl = proactive.New(pcfg)
-		_ = proactCtrl.LoadRegistry()
+		if err := proactCtrl.LoadRegistry(); err != nil {
+			log.Printf("[proactive] история исходов недоступна или требует проверки; статистика не восстановлена: %v", err)
+		}
 		proactCfg = &pcfg
 		log.Printf("[proactive] контур «план сессии» включён: реестр веток %s", pcfg.RegistryPath)
 	}
 
 	engCfg := EngineConfig{
-		TakeProfit: *takeProfit,
-		Cooldown:   *cooldown,
-		MaxShare:   *maxShare,
-		Trailing:   *trailFlag,
-		MinStopPct: *minStopPct,
-		// Правила «ведения по ветвям»: файл — data/tune/proactive.json (пишет
-		// майнинг); правило активно только при включённом флаге. Файла нет/битый —
-		// правило не работает (лог), торговля идёт как раньше.
-		ProactiveRules: loadProactiveRules(filepath.Join(*dataDir, "tune", "proactive.json"),
-			*proactiveOn),
+		TakeProfit:          *takeProfit,
+		Cooldown:            *cooldown,
+		MaxEntryAttemptsDay: *maxEntryAttempts,
+		MinEntryInterval:    *minEntryInterval,
+		MaxShare:            *maxShare,
+		Trailing:            *trailFlag,
+		MinStopPct:          *minStopPct,
+		// Settings and explicit rules came from one checked startup read.
+		// Research drafts are never consumed. A rejected Sandbox dashboard source
+		// leaves this module disconnected and latches an entry-only hold below.
+		ProactiveRules:       startupProactive.Rules,
 		Proactive:            proactCtrl,
 		ProactiveCfg:         proactCfg,
 		ProactivePlanSoftMul: *proactivePlanSoftMul,
@@ -1571,18 +1978,22 @@ func main() {
 		}
 	}
 	var an *model.Analyzer
-	if *modelFlag {
+	if *modelFlag || *sandboxObservers {
 		if accountTS == nil {
 			fmt.Fprintln(os.Stderr, "предупреждение: --model требует указанный --data (хранилище недоступно)")
 		} else {
-			an, err = model.NewAnalyzer(filepath.Join(*dataDir, "model.json"))
+			an, err = model.NewAnalyzer(filepath.Join(accountTS.Dir(), "model.json"))
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
-			console.Status("ok", "Самообучаемый анализатор включён (нейросеть + статистика).")
-			// Фоновая дообучение модели на данных ВСЕХ аккаунтов.
-			go learnLoop(ctx, allTS, an)
+			if *modelFlag {
+				console.Status("ok", "Исследование опыта сделок включено. До независимого выпуска профиля новые брокерские входы запрещены; сокращения позиций сохранены.")
+			} else {
+				console.Status("ok", "Модель опыта изучает сделки этого счёта только для панели песочницы.")
+			}
+			// Исследовательская модель учится только на истории выбранного аккаунта.
+			go learnLoop(ctx, accountTS, an)
 		}
 	}
 
@@ -1635,7 +2046,7 @@ func main() {
 				brokerLine = "Т-Инвестиции: песочница (виртуальные деньги)"
 			}
 		default:
-			brokerLine = "paper — бумажный портфель"
+			brokerLine = "брокер не подключён — торговля недоступна"
 		}
 	}
 	intraDesc := "выключен"
@@ -1701,7 +2112,7 @@ func main() {
 		printCfg("Счёт и данные", []cfgRow{
 			{"Счёт", *account, "muted"},
 			{"Сделки аккаунта", accountTS.Dir(), "muted"},
-			{"Модель (все счета)", filepath.Join(*dataDir, "model.json"), "muted"},
+			{"Исследовательская модель счёта", filepath.Join(accountTS.Dir(), "model.json"), "muted"},
 			{"Портфель / журнал", portfolioFile + " / " + journalFile, ""},
 		})
 	}
@@ -1735,19 +2146,24 @@ func main() {
 		printCfg("Включено дополнительно", []cfgRow{{"Опции", strings.Join(onFlags, ", "), "good"}})
 	}
 
+	captureTradeAI := *decisionAuditDir != "" || selectedPortfolio != nil
 	// 🤖 ИИ-модуль (Блоки 4/5): создаём заранее (до веток дашборда и автотрейдера),
 	// чтобы подключить и к дашборду, и к движку (лого рекомендаций). Фоновый цикл
 	// runAI запускаем внутри соответствующей ветки — только в живых режимах, чтобы
 	// не грузить MBAией бэктест/свип за ненадобностью.
+	behaviorResearchPaths := behaviorPaths{Data: *dataDir, Raw: simRawRoot}
 	var aiMod *aistrat.AIStrategy
+	var aiChartArchive *aistrat.AIStrategy
+	var aiCatchUpOnStart bool
 	// fbuf — буфер заявок ИИ-прогноза (engine_aibuf.go): отложенные вход/выход по времени
 	// прогноза. Создаём только в автоторговле, чтобы не менять поведение дашборда без движка.
 	var fbuf *forecastBuffer
 	var ai2Store *AI2
-	if *aiStrategy && (wantDash || (*tradeFlag && br != nil)) {
-		aiCfg, aierr := aistrat.Load(*aiConfigPath)
+	if (*aiStrategy || *sandboxObservers) && (wantDash || (*tradeFlag && br != nil)) {
+		aiCfg, aierr := startupAI.Load()
 		if aierr != nil {
-			log.Printf("[ai-strategy] конфиг: %v", aierr)
+			fmt.Fprintln(os.Stderr, aierr)
+			os.Exit(2)
 		}
 		// Окна обучения ИИ-модуля можно переопределить флагами, не правя JSON-конфиг
 		// (и наоборот — 0 оставляет значения из конфига; см. --retrain-window-days,
@@ -1758,46 +2174,74 @@ func main() {
 		if *forecastRetrainDays > 0 {
 			aiCfg.Model.ForecastRetrainDays = *forecastRetrainDays
 		}
-		aiMod = aistrat.NewAIStrategy(aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
-		aiMod.Open()
+		behaviorResearchPaths.Raw = filepath.Join(aiCfg.BaseDir(), "raw")
+		var startupErr error
+		aiMod, startupErr = aistrat.StartAIStrategyContext(ctx, aiCfg, func(s string) { log.Printf("[ai-strategy] %s", s) })
+		if startupErr != nil {
+			log.Printf("[ai-strategy] запуск не завершён; состояние доступно для диагностики: %v", startupErr)
+		}
+		if wantDash && errors.Is(startupErr, aistrat.ErrDailyResearchReview) {
+			archive, archiveErr := aistrat.LoadAIStrategyArchive(ctx, aiCfg, func(s string) { log.Printf("[ai-archive] %s", s) })
+			if archiveErr == nil {
+				aiChartArchive = archive
+			} else {
+				log.Printf("[ai-archive] сохранённая модель недоступна: %v", archiveErr)
+			}
+		}
+		if *aiStrategy {
+			if admissionErr := loadAISandboxGeneration(ctx, aiMod, br, *brokerKind, *sandbox, *live); admissionErr != nil {
+				log.Printf("[ai-strategy] торговое поколение ИИ не подключено; исследования доступны: %v", admissionErr)
+			}
+			aiMod.SetRecommendationAudit(captureTradeAI)
+		}
 		// Стартовая сверка недоученности: проверяем, за какой период нейросети не дообучены
 		// (сырые дни без размеченных/обученных точек), и в фоне размечаем + дообучаем их
 		// (см. internal/aistrat/catchup.go). Не блокирует запуск web/циклов.
-		if aiCfg.Model.CatchUpOnStart && !*noAICatchup {
-			go func() {
-				rep := aiMod.CatchUpRetrain()
-				log.Printf("[ai-strategy] %s", rep.Summary())
-			}()
-		}
-		// ИИ-модуль участвует в принятии решений движка как 12-я стратегия набора:
-		// его сигнал по тикеру подставляется в композитный балл и строку [стратегии]
-		// (см. strategy.Set.SetAISignal). Без этого (ИИ выключен) набор остаётся из 11.
-		ind.SetAISignal(aiStrategySignal(aiMod))
-		// «ИИ-прогноз» — 13-я стратегия набора: точки входа/выхода по прогнозной кривой
-		// остатка дня (aistrat.ForecastTradePlan) влияют на решение о рекомендации.
-		// Если включена автоторговля, провайдер консультирует буфер заявок ИИ-прогноза
-		// (engine_aibuf.go): отложенный вход по времени прогноза идёт через все гейты.
-		ind.SetAIProgSignal(aiProgSignal(aiMod, fbuf))
+		aiCatchUpOnStart = aiCfg.Model.CatchUpOnStart && !*noAICatchup
 		// ИИ2 (python-ансамбль trading_system/): 14-я стратегия «ИИ2-модуль» (направление
 		// мета-модели) и 15-я «ИИ2-прогноз» (ожидаемая доходность + путь прогноза для
 		// розовой линии на графиках). Прогнозы читаются из predictions.json; если файла
 		// нет или --ai2=false, стратегии молчат. Экспорт CSV запускается фоном.
 		if *ai2Flag {
-			ai2Store = NewAI2(filepath.Join(*ai2Dir, "predictions.json"), *ai2MaxUnc)
-			ind.SetAI2Signal(ai2StrategySignal(ai2Store))
-			ind.SetAI2ProgSignal(ai2ProgSignal(ai2Store))
+			predictionPath := filepath.Join(*ai2Dir, "predictions.json")
+			ai2Store = NewAI2(predictionPath, *ai2MaxUnc)
+
 			tickers := make([]string, 0, len(stocks))
 			for _, s := range stocks {
 				tickers = append(tickers, s.Ticker)
 			}
 			// Сырые бары лежат в <BaseDir>/raw/ГГГГ/ММ/ДД — передаём именно raw-каталог.
-			go runAI2Export(ctx, filepath.Join(aiCfg.BaseDir(), "raw"), *ai2Dir, *ai2ExportDays, tickers)
+			rawDir := filepath.Join(aiCfg.BaseDir(), "raw")
+			csvDir := filepath.Join(*ai2Dir, ai2.CompleteCSVDir)
 			// Автозапуск питон-ансамбля: после экспорта CSV Go сам гоняет
 			// trading_system/main.py, который пишет predictions.json.
 			if *ai2Py {
-				go runAI2PythonLoop(ctx, *ai2PyDir, filepath.Join(*ai2Dir, "csv"),
-					filepath.Join(*ai2Dir, "predictions.json"),
-					time.Duration(*ai2PyPeriod)*time.Minute, *ai2PyArgs)
+				var supplementalDir string
+				var supplement func(context.Context)
+				var rangeCalendar func() ai2RangeCalendar
+				if *ai2ISSHistory != "" && executionEnvironment(br) == "SANDBOX" {
+					dir := filepath.Join(*ai2Dir, "csv-sandbox-iss")
+					supplement = sandboxAI2Refresh(tradingSource, tradingSchedule, tickers, *ai2ISSHistory, dir)
+					if supplement != nil {
+						supplementalDir = dir
+						// Use the broker's closed M15 and reconciled ISS history for both
+						// Sandbox strategies and charts. This source alone grants no entry.
+						ai2Store = newSandboxAI2(predictionPath, *ai2MaxUnc)
+						rangeCalendar = func() ai2RangeCalendar {
+							tradingSchedule.refresh()
+							return sandboxAI2RangeCalendar(tradingSchedule, tickers, time.Now())
+						}
+					}
+				}
+				go runAI2PythonLoop(ctx, *ai2PyDir, csvDir, supplementalDir, predictionPath, time.Duration(*ai2PyPeriod)*time.Minute, *ai2PyArgs,
+					func() {
+						if supplement != nil {
+							supplement(ctx)
+						}
+						exportAI2Candles(rawDir, csvDir, *ai2ExportDays, tickers)
+					}, rangeCalendar)
+			} else {
+				go runAI2Export(ctx, rawDir, csvDir, *ai2ExportDays, tickers)
 			}
 			if _, err := os.Stat(ai2Store.path); err != nil {
 				log.Printf("[ai2] прогнозов пока нет (%s): питон-ансамбль запустится автоматически после первого экспорта CSV (стратегии «ИИ2-модуль»/«ИИ2-прогноз» появятся после первого прогноза)", ai2Store.path)
@@ -1806,26 +2250,56 @@ func main() {
 		// В автоторговле создаём буфер заявок ИИ-прогноза и подключаем к движку: движок
 		// наполняет его новыми рекомендациями (не чаще 15 мин по тикеру), а провайдер
 		// 13-й стратегии предлагает вход, когда наступает время входа по прогнозу.
-		if *tradeFlag && br != nil {
+		if *aiStrategy && *tradeFlag && br != nil {
 			fbuf = newForecastBuffer()
 			// Персистентность буфера: отложенные «вход/выход по времени прогноза»
 			// переживают рестарт (time-заявки и троттлинг пополнения).
 			fbuf.SetStatePath(bufPath)
 			fbuf.restore()
 		}
+		// Capture the initialized buffer pointer. Registering this callback before
+		// buffer creation permanently captures nil and silently bypasses its entries.
+		if *aiStrategy {
+			ind.SetNativeAISignal(aiStrategySignal(aiMod, captureTradeAI))
+			ind.SetNativeAIProgSignal(aiProgSignal(aiMod, fbuf, captureTradeAI), fbuf != nil)
+			if ai2Store != nil {
+				ind.SetNativeAI2Signals(ai2Signals(ai2Store, captureTradeAI))
+			}
+		}
 	}
 
 	// Режим дашборда (web или графическая оболочка): список акций из конфига,
 	// HTTP-сервер с теми же «контроллерами».
 	if wantDash {
+		var aiChartResearch *aistrat.ResearchChartForecast
+		if *aiChartResearchFlag {
+			var err error
+			aiChartResearch, err = aistrat.LoadResearchChartForecast()
+			if err != nil {
+				log.Fatalf("[ai-forecast] %v", err)
+			}
+		}
 		var eng *Engine
 		if *tradeFlag && br != nil {
-			eng = NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
+			eng = newRuntimeEngine(statePath, engCfg, br, jn, riskEng, costModel, *regimeFlag)
+			if err := configureDecisionAudit(eng, *decisionAuditDir, *decisionCodeID, int64(*decisionAuditMiB)<<20); err != nil {
+				log.Fatal(err)
+			}
+			if err := eng.configureDecisionBookSamples(*decisionAuditDir, *decisionBookTickers); err != nil {
+				log.Fatal(err)
+			}
+			defer func() {
+				if err := eng.closeDecisionAudit(); err != nil {
+					log.Printf("[decision-audit] %v", err)
+				}
+			}()
+			eng.sessionSchedule = tradingSchedule
 			eng.SetIntraday(iday)
 			eng.SetTrades(accountTS)
-			eng.SetAllTradesStore(allTS)
 			eng.SetAdaptive(ad)
-			eng.SetModel(an)
+			if *modelFlag {
+				eng.SetModel(an)
+			}
 			// Поток решений: снимок каждого цикла в data/<акк>/quotes/ГГГГ/ММ/ДД.jsonl.gz —
 			// сырьё для детерминистического реплея и перебора конфигураций на истории.
 			if *recordStream {
@@ -1835,30 +2309,28 @@ func main() {
 				go archiveLoop(ctx, *dataDir, accountPath)
 			}
 			eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
-			// Поведенческий слой (15.10.2026): 10-летние паспорта поведения бумаг
-			// (гэпы/серии/просадки) → ужесточение min-score и вето в decide().
-			// Молчит, если --behavior=false или файла правил ещё нет.
-			if *behaviorOn {
-				if bf := behavior.Load(filepath.Join(*dataDir, "behavior")); bf != nil && len(bf.Tickers) > 0 {
-					eng.SetBehavior(bf.Tickers)
-					log.Printf("[behavior] поведенческий слой активен: паспорта %d бумаг (data/behavior/stock-behavior.json)", len(bf.Tickers))
-				}
-			}
 			// Провайдер самонастройки создаётся ВСЕГДА (и в off — инертен):
 			// страница /auto-tune дашборда им управляет без рестарта, режим
 			// переключается на горячую (SetMode), статистика копится с нуля.
 			if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
-				log.Printf("[auto-tune] провайдер не создан: %v — пороги движка остаются флаговыми", terr)
+				eng.HoldNewEntries("cannot initialize trading policy: " + terr.Error())
+				log.Printf("[auto-tune] policy unavailable: %v; entries held, position reductions remain available", terr)
 			} else {
 				bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
-				tp.SetBases(bases)
+				if err := tp.SetBases(bases); err != nil {
+					eng.HoldNewEntries("invalid execution bases: " + err.Error())
+					log.Printf("[auto-tune] bases unavailable: %v", err)
+				}
 				// Индивидуальная самонастройка бумаг (14.10.2026): правила из
 				// data/tune/stock-tune.json (пишет --stock-tune) → оси «тикер X»
 				// (только ужесточение против уже стоящих ступеней; оси действуют
 				// поверх контекстных ячеек — паспорт бумаги важнее часа/режима).
 				if rules := tune.LoadStockTune(*dataDir); len(rules) > 0 {
-					if n := tp.ApplyStockTune(rules, time.Now()); n > 0 {
-						log.Printf("[stock-tune] индивидуальные пороги применены к %d бумагам (оси «тикер X»)", n)
+					if proposal, err := tp.ProposeStockTune(rules, time.Now()); err != nil {
+						log.Printf("[stock-tune] кандидат не сохранён: %v", err)
+					} else {
+						log.Printf("[stock-tune] кандидат %s; торговый профиль не изменён", proposal.ID)
+
 					}
 				}
 				// Ежедневное перестроение индивидуальных правил (19.10.2026):
@@ -1885,14 +2357,19 @@ func main() {
 			}
 			// Персистентность: восстанавливаем внутреннее состояние движка (открытые
 			// позиции для P/L, стопы, cooldown, серию убытков) после рестарта.
-			eng.SetStatePath(statePath)
 			eng.RestoreState()
+			if err := applyStartupExecutionMode(ctx, eng, *executeMode, ownerStartupFlags["execute"]); err != nil {
+				fmt.Fprintln(os.Stderr, "не удалось сохранить явный режим исполнения; торговля не запущена")
+				os.Exit(2)
+			}
+			startupBehavior.Apply(eng)
+			applyStartupProactiveSafety(eng, startupProactive, proactiveStartupBlocked)
 			// Подгружаем активные заявки брокера, уже выставленные на счёт (после
 			// перезапуска), — чтобы учитывать зарезервированные ими средства.
 			if err := eng.SyncWorking(ctx); err != nil {
 				log.Printf("[main] синхронизация заявок брокера: %v", err)
 			}
-			if aiMod != nil {
+			if *aiStrategy && aiMod != nil {
 				eng.SetAI(aiMod) // рекомендации ИИ видны в debug-логе движка
 			}
 			if fbuf != nil {
@@ -1901,8 +2378,9 @@ func main() {
 					eng.SetAI2Store(ai2Store) // ИИ2-планы — второй источник буфера
 				}
 			}
-			go runTrade(ctx, src, ind, stocks, eng,
-				time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
+			if err := eng.bindPortfolioProfile(*dataDir, selectedPortfolio, ind, portfolioPipeline(stocks, *interval, *daysBack, *buyBuffer, *sellBuffer)); err != nil {
+				log.Fatalf("[auto-tune] запуск профиля отклонён: %v", err)
+			}
 		}
 		// Для графической оболочки иной порт по умолчанию, чтобы не конфликтовать
 		// с одновременным --web (8080); явный --addr уважается.
@@ -1914,9 +2392,26 @@ func main() {
 		// в конце дня) и передаём дашборду ссылку — страница /ai-strategy читает
 		// рекомендации/метрики модели, а блок «подготовка заявок» показывает сигнал ИИ.
 		if aiMod != nil {
-			go runAI(ctx, aiSrc, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
+			stopAI := startAIPolling(ctx, aiSources, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second, aiCatchUpOnStart)
+			defer stopAI()
 		}
 		d := newDashboard(stocks, src, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
+		d.tuneDataDir = *dataDir
+		d.optMarket = optMarket
+		d.optMarket.lotCache = figiCacheFile
+		if archive, err := loadOptimizerArchive(*tuneOptArchive, *decisionCodeID, time.Now()); err != nil {
+			d.optArchiveIssue = err.Error()
+			log.Printf("[tune-opt] архив не подключён: %v", err)
+		} else {
+			d.optArchive = archive
+		}
+		d.marketMap.client = moex.New(marketMapRequestTimeout)
+		d.setResearchRoot(*researchRoot)
+		d.behPaths = &behaviorResearchPaths
+		d.behStartup = startupBehavior
+		if proactiveStartupBlocked {
+			d.proactiveStartupIssue = startupProactive.Evidence.Reason
+		}
 		if ai2Store != nil {
 			d.SetAI2(ai2Store) // прогнозы ИИ2 — на графиках дашборда (розовая линия)
 		}
@@ -1936,6 +2431,15 @@ func main() {
 		if aiMod != nil {
 			d.SetAI(aiMod)
 		}
+		d.aiChartArchive = aiChartArchive
+		d.aiChartResearch = aiChartResearch
+		if aiChartResearch != nil && aiMod != nil {
+			var err error
+			d.aiClassifierResearch, err = aistrat.LoadResearchClassifier()
+			if err != nil {
+				log.Fatalf("[ai-strategy] %v", err)
+			}
+		}
 		// Каждую закрытую сделку движок передаёт дашборду: она уходит в SSE-поток
 		// ("trade") и в метрики сессии "/metrics".
 		if eng != nil {
@@ -1954,7 +2458,9 @@ func main() {
 			if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
 				log.Printf("[auto-tune] провайдер дашборда не создан: %v", terr)
 			} else {
-				tp.SetBases(tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover})
+				if err := tp.SetBases(tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}); err != nil {
+					log.Printf("[auto-tune] dashboard bases unavailable: %v", err)
+				}
 				d.SetTune(tp, *dataDir, tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover})
 				startTunePurgeStale(tp) // фоновая чистка устаревших запретов при старте
 				defer tp.Close()
@@ -1963,30 +2469,85 @@ func main() {
 		// Персистентность дашборда: восстанавливаем снапшот (котировки/баллы/индикаторы)
 		// из прошлого запуска, чтобы карта была заполнена сразу, до первого цикла.
 		d.SetSnapshotPath(snapPath)
-		d.LoadSnapshot()
-		if *guiFlag {
-			runGUI(ctx, d)
+		if _, split := tradingSource.(*sandboxTradingCandles); split && eng != nil {
+			d.sandboxCycleQuotes = make(chan []Quote, 1)
+			eng.onSandboxCycleQuotes = d.enqueueSandboxCycleQuotes
+			if aiChartResearch != nil && aiMod != nil && executionEnvironment(br) == "SANDBOX" {
+				d.m5RangeJournal = newM5RangeJournal(filepath.Join(*dataDir, "m5-range-journal"), aiChartResearch, aiMod, eng.sessionSchedule)
+				d.m5RangeJournal.closeRecovery = &m5RangeCloseRecovery{
+					source: tradingSource, stocks: d.tradingStocks(), marketOpen: eng.tradingMarketOpen,
+				}
+				if model := d.aiClassifierResearch; model != nil {
+					d.m5RangeJournal.classifier = &classifierJournal{
+						root: filepath.Join(*dataDir, "classifier-journal"), candidateID: model.View("").ModelSHA256,
+						clock: d.m5RangeJournal.clock, phaseIDs: d.m5RangeJournal.phaseIDs,
+						observe: func(ticker string, at time.Time) (aistrat.ClassifierResearchObservation, bool) {
+							return aiMod.ResearchClassifierObservation(model, ticker, at)
+						},
+					}
+				}
+				eng.onSandboxRangeCandles = d.m5RangeJournal.enqueue
+				stop := d.m5RangeJournal.start(ctx)
+				defer stop()
+			}
 		} else {
-			runWeb(ctx, d)
+			d.LoadSnapshot()
+		}
+		var trade func(context.Context)
+		if eng != nil {
+			trade = func(ctx context.Context) {
+				runTrade(ctx, tradingSource, ind, stocks, eng,
+					time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
+			}
+		}
+		var dashboardErr error
+		if *guiFlag {
+			dashboardErr = runGUI(ctx, d, trade)
+		} else {
+			dashboardErr = runWeb(ctx, d, trade)
+		}
+		if dashboardErr != nil {
+			fmt.Fprintln(os.Stderr, dashboardErr)
+			exitCode = 1
+			if errors.Is(dashboardErr, errGUIUnavailable) {
+				exitCode = 2
+			}
 		}
 		return
 	}
 
 	// Режим чистого автотрейдера (без web-интерфейса).
 	if *tradeFlag && br != nil {
-		eng := NewEngine(engCfg, br, jn, riskEng, costModel, *regimeFlag)
+		eng := newRuntimeEngine(statePath, engCfg, br, jn, riskEng, costModel, *regimeFlag)
+		if err := configureDecisionAudit(eng, *decisionAuditDir, *decisionCodeID, int64(*decisionAuditMiB)<<20); err != nil {
+			log.Fatal(err)
+		}
+		if err := eng.configureDecisionBookSamples(*decisionAuditDir, *decisionBookTickers); err != nil {
+			log.Fatal(err)
+		}
+		defer func() {
+			if err := eng.closeDecisionAudit(); err != nil {
+				log.Printf("[decision-audit] %v", err)
+			}
+		}()
+		eng.sessionSchedule = tradingSchedule
 		eng.SetIntraday(iday)
 		eng.SetTrades(accountTS)
-		eng.SetAllTradesStore(allTS)
 		eng.SetAdaptive(ad)
-		eng.SetModel(an)
+		if *modelFlag {
+			eng.SetModel(an)
+		}
 		eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 		// Провайдер самонастройки создаётся ВСЕГДА (см. комментарий в web-ветке).
 		if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
-			log.Printf("[auto-tune] провайдер не создан: %v — пороги движка остаются флаговыми", terr)
+			eng.HoldNewEntries("cannot initialize trading policy: " + terr.Error())
+			log.Printf("[auto-tune] policy unavailable: %v; entries held, position reductions remain available", terr)
 		} else {
 			bases := tune.Bases{MinScore: *minScore, RVOLMin: *rvol, MinTurnover: *minTurnover}
-			tp.SetBases(bases)
+			if err := tp.SetBases(bases); err != nil {
+				eng.HoldNewEntries("invalid execution bases: " + err.Error())
+				log.Printf("[auto-tune] bases unavailable: %v", err)
+			}
 			if gl := tuneGateLadder(*tuneGates, log.Printf); len(gl) > 0 {
 				tp.SetGateLadder(gl)
 				log.Printf("[auto-tune] расширенная лестница гейтов: %d ступеней (%s)", len(gl), strings.Join(gl, ","))
@@ -2003,8 +2564,13 @@ func main() {
 			eng.SetDepositBase(pf.GetDeposit())
 		}
 		// Персистентность: восстанавливаем внутреннее состояние движка после рестарта.
-		eng.SetStatePath(statePath)
 		eng.RestoreState()
+		if err := applyStartupExecutionMode(ctx, eng, *executeMode, ownerStartupFlags["execute"]); err != nil {
+			fmt.Fprintln(os.Stderr, "не удалось сохранить явный режим исполнения; торговля не запущена")
+			os.Exit(2)
+		}
+		startupBehavior.Apply(eng)
+		applyStartupProactiveSafety(eng, startupProactive, proactiveStartupBlocked)
 		// Подгружаем активные заявки брокера, уже выставленные на счёт (после
 		// перезапуска), — чтобы учитывать зарезервированные ими средства.
 		if err := eng.SyncWorking(ctx); err != nil {
@@ -2012,7 +2578,14 @@ func main() {
 		}
 		if aiMod != nil {
 			eng.SetAI(aiMod) // рекомендации ИИ видны в debug-логе движка
-			go runAI(ctx, aiSrc, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second)
+			stopAI := startAIPolling(ctx, aiSources, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second, aiCatchUpOnStart)
+			defer stopAI()
+		}
+		if fbuf != nil {
+			eng.SetForecastBuffer(fbuf)
+			if ai2Store != nil {
+				eng.SetAI2Store(ai2Store)
+			}
 		}
 		// Полноэкранная консоль в стиле OpenCode (--tui, console_tui.go): сайдбар
 		// получает снимок состояния движка; при выходе экран восстанавливается.
@@ -2047,112 +2620,11 @@ func main() {
 				defer t.Stop()
 			}
 		}
-		runTrade(ctx, src, ind, stocks, eng,
+		if err := eng.bindPortfolioProfile(*dataDir, selectedPortfolio, ind, portfolioPipeline(stocks, *interval, *daysBack, *buyBuffer, *sellBuffer)); err != nil {
+			log.Fatalf("[auto-tune] запуск профиля отклонён: %v", err)
+		}
+		runTrade(ctx, tradingSource, ind, stocks, eng,
 			time.Duration(*refresh)*time.Second, *interval, *daysBack, *buyBuffer, *sellBuffer)
-		return
-	}
-
-	// Режим бэктеста/валидации по всему списку: дневные свечи по каждой бумаге,
-	// комиссии, OOS, сводка по списку и Monte Carlo по агрегированным сделкам.
-	if *backtestFlag {
-		from := time.Now().AddDate(0, 0, -365**btYears)
-		type btOut struct {
-			ticker, name string
-			label        string // ошибка загрузки/пустые данные
-			res          *backtest.Result
-			candles      int
-		}
-		outs := make([]btOut, len(stocks))
-		var wg sync.WaitGroup
-		for i, s := range stocks {
-			wg.Add(1)
-			i, s := i, s
-			go func() {
-				defer wg.Done()
-				outs[i].ticker, outs[i].name = s.Ticker, s.Name
-				candles, err := src.Candles(ctx, s.Ticker, 1440, from, time.Now())
-				if err != nil {
-					outs[i].label = "ошибка: " + err.Error()
-					return
-				}
-				params := backtest.Params{
-					Initial:  100_000,
-					Cost:     execution.CostModel{CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct},
-					Short:    *shortFlag,
-					Leverage: *shortLeverage,
-				}
-				if *btOOS > 0 {
-					params.OOSFrac = *btOOS
-				}
-				// --backtest всегда работает на дневных свечах (интервал 1440), поэтому
-				// внутридневной режим (принудительный выход в конце дня) к нему не
-				// применяется: на дневном баре он вырождал торговлю в мгновенные
-				// «купил-продал» с двойной комиссией. Intraday осмыслен только в
-				// корзинном бэктесте --backtest-basket на внутридневном интервале.
-				outs[i].res = backtest.Run(ind, candles, params)
-				outs[i].candles = len(candles)
-			}()
-		}
-		wg.Wait()
-
-		var rets []float64
-		var allTrades []backtest.Trade
-		totalTrades, done := 0, 0
-		var retSum float64
-		for _, o := range outs {
-			if o.res == nil || o.candles == 0 {
-				console.Status("warn", fmt.Sprintf("%s (%s): %s — данные не получены", o.ticker, o.name, o.label))
-				continue
-			}
-			fmt.Printf("\n  %s%s · %s%s\n", console.Bold, o.ticker, o.name, console.Reset)
-			printReport(o.res.Full)
-			if o.res.OOS.Trades > 0 {
-				printReport(o.res.OOS)
-			}
-			done++
-			retSum += o.res.Full.TotalRetPct
-			totalTrades += o.res.Full.Trades
-			rets = append(rets, o.res.Full.TotalRetPct)
-			allTrades = append(allTrades, o.res.Trades...)
-		}
-
-		// Сводка по рынку: средняя/медианная доходность стратегии и доля прибыльных.
-		if done > 0 {
-			sort.Float64s(rets)
-			avg := retSum / float64(done)
-			med := rets[len(rets)/2]
-			if len(rets)%2 == 0 {
-				med = (rets[len(rets)/2-1] + rets[len(rets)/2]) / 2
-			}
-			prof := 0
-			for _, r := range rets {
-				if r > 0 {
-					prof++
-				}
-			}
-			console.Section(fmt.Sprintf("Сводка по рынку · %d бумаг", done))
-			console.Card("итог стратегии", []console.KVRow{
-				{Key: "средняя доходность", Val: console.NumPct(avg/100, 2)},
-				{Key: "медиана", Val: console.NumPct(med/100, 2)},
-				{Key: "прибыльных стратегий", Val: fmt.Sprintf("%d из %d (%.0f%%)", prof, done, float64(prof)/float64(done)*100), Color: posNegColor(float64(prof), float64(done))},
-				{Key: "суммарно сделок", Val: strconv.Itoa(totalTrades)},
-			})
-		} else {
-			fmt.Println("\nБэктест: данные не получены ни по одной бумаге.")
-		}
-
-		if *btMC > 0 && len(allTrades) > 0 {
-			mc := backtest.MonteCarlo(allTrades, 100_000.0, *btMC, 0.3, 42)
-			console.Section(fmt.Sprintf("Monte Carlo · %d симуляций по %d сделкам (bootstrap)", mc.Runs, len(allTrades)))
-			console.Card("риски распределения", []console.KVRow{
-				{Key: "слив депозита (финал ≤ 30% старта)", Val: fmt.Sprintf("%.2f%%", mc.RuinPct), Color: warnIfPos(mc.RuinPct)},
-				{Key: "макс. просадка 5-й перцентиль", Val: fmt.Sprintf("%.2f%%", mc.MCDD5*100)},
-				{Key: "95-й перцентиль (худший случай)", Val: fmt.Sprintf("%.2f%%", mc.MCDD95*100)},
-				{Key: "медианная доходность", Val: console.NumPct(mc.MedRet/100, 2)},
-			})
-		} else if *btMC > 0 {
-			fmt.Println("\nMonte Carlo пропущен: нет закрытых сделок.")
-		}
 		return
 	}
 
@@ -2169,14 +2641,14 @@ func main() {
 	makeBasketInd := func(comp *strategy.Composite) interface{} {
 		return strategy.NewSet(strategy.SetConfig{Composite: comp, Enabled: enabledStrategies})
 	}
-	basketBase := func() backtest.BasketParams {
+	basketBaseForInterval := func(intervalMinutes int) backtest.BasketParams {
 		cooldownBars := 0
-		if *interval > 0 && *cooldown > 0 {
-			cooldownBars = int((*cooldown).Minutes() / float64(*interval))
+		if intervalMinutes > 0 && *cooldown > 0 {
+			cooldownBars = int((*cooldown).Minutes() / float64(intervalMinutes))
 		}
 		lossCooldownBars := 0
-		if *interval > 0 && *afterLossCooldown > 0 {
-			lossCooldownBars = int((*afterLossCooldown).Minutes() / float64(*interval))
+		if intervalMinutes > 0 && *afterLossCooldown > 0 {
+			lossCooldownBars = int((*afterLossCooldown).Minutes() / float64(intervalMinutes))
 		}
 		var hold []string
 		for _, t := range strings.Split(*intradayHold, ",") {
@@ -2206,7 +2678,7 @@ func main() {
 			ScaleFirst:    *scaleFirst,
 			// На дневных свечах EOD-выход вырождается в «закрыл на следующий день»;
 			// внутридневная логика имеет смысл только на внутридневных интервалах.
-			Intraday:        *intradayFlag && *interval != 1440,
+			Intraday:        *intradayFlag && intervalMinutes != 1440,
 			HoldOvernight:   hold,
 			BuyBias:         *buyBuffer,
 			SellBias:        *sellBuffer,
@@ -2260,6 +2732,13 @@ func main() {
 		}
 	}
 
+	basketBase := func() backtest.BasketParams { return basketBaseForInterval(*interval) }
+
+	if *backtestFlag {
+		runSingleBacktests(ctx, src, ind, stocks, lotSizes, basketBaseForInterval(1440), *btYears, *btOOS, *btMC > 0)
+		return
+	}
+
 	// Rolling walk-forward: каждое окно — новый OOS-тест, а не один отрезок в конце.
 	// Это более строгая проверка, чем один статический OOS, и она ловит смену режима рынка.
 	if *walkForwardFlag {
@@ -2286,7 +2765,11 @@ func main() {
 		worst := math.Inf(1)
 		positive := 0
 		for _, fold := range folds {
-			res := backtest.RunBasket(ind, fold.Stocks, base)
+			res := runBasketExperiment(ind, fold.Stocks, base)
+			if res.Full.InputError != "" {
+				console.Status("error", res.Full.InputError)
+				continue
+			}
 			fmt.Printf("\n  %s\n", console.Ac(console.Bold+fold.Name))
 			printReport(res.Full)
 			console.Hint("шагов: %d | сделок: %d", res.Dates, len(res.Trades))
@@ -2315,7 +2798,7 @@ func main() {
 			{Key: "положительных окон", Val: fmt.Sprintf("%d из %d", positive, len(reports)), Color: posNegColor(float64(positive), float64(len(reports)))},
 			{Key: "среднее окно", Val: console.NumPct(avg/100, 2)},
 			{Key: "худшее окно", Val: console.NumPct(worst/100, 2)},
-			{Key: "компаунд-оценка", Val: console.NumPct((compound-1)/100, 2)},
+			{Key: "компаунд-оценка", Val: console.NumPct(compound-1, 2)},
 			{Key: "сделок", Val: strconv.Itoa(totalTrades)},
 		})
 		if totalTrades == 0 {
@@ -2342,19 +2825,13 @@ func main() {
 				fmt.Fprintf(os.Stderr, "--swing-basket: кэш 1440 не найден — сначала фаза 8.2 (--edge-tf-hist=750 --edge-tf=1440): %v\n", err)
 				os.Exit(1)
 			}
-			for _, tk := range tks {
-				lot := 1
-				if l := lotSizes[tk]; l > 0 {
-					lot = l
-				}
-				bsp = append(bsp, backtest.BasketStock{Ticker: tk, Lot: lot, Candles: cm[tk]})
-			}
+			bsp = cachedBasketStocks(cm, tks, 1440, lotSizes)
 			srcDesc = fmt.Sprintf("кэш фазы 8.2 (data/cache/edge-tf/1440) · %d бумаг · 750 торговых дней", len(bsp))
 		} else {
 			bsp = loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
 		}
 		console.Section(fmt.Sprintf("Корзинный бэктест по правилам движка · %s", srcDesc))
-		res := backtest.RunBasket(ind, bsp, basketBase())
+		res := runBasketExperiment(ind, bsp, basketBase())
 		printReport(res.Full)
 		console.Hint("просимуллировано шагов: %d | сделок: %d", res.Dates, len(res.Trades))
 		if len(res.Trades) > 0 && *btMC > 0 {
@@ -2394,7 +2871,7 @@ func main() {
 			tkA, tkB, *pairsYears, p.Window, p.Entry, p.CostPct))
 		res := pairs.Run(ca, cb, p)
 		if !res.OK {
-			fmt.Println("данных недостаточно для торговли (мало пересекающихся баров)")
+			fmt.Println("pairs: недостаточно корректных OHLCV или параметры/хедж непригодны для диагностики")
 			return
 		}
 		tbl := [][]console.Cell{
@@ -2405,10 +2882,10 @@ func main() {
 			{console.Str("средняя сделка"), {S: fmt.Sprintf("%+.3f%%", res.AvgPct), C: pctColor(res.AvgPct)}},
 			{console.Str("винрейт"), console.Str(fmt.Sprintf("%.0f%%", res.WinPct))},
 			{console.Str("profit factor"), console.Str(pfStr(res.PF))},
-			{console.Str("макс. просадка"), console.Str(fmt.Sprintf("%.1f п.п.", res.MaxDD))},
+			{console.Str("макс. просадка"), console.Str(fmt.Sprintf("%.1f%%", res.MaxDD))},
 		}
 		console.Table([]string{"МЕТРИКА", "ЗНАЧЕНИЕ"}, []bool{false, true}, tbl)
-		// Устойчивость: ранняя и поздняя половины истории независимо.
+		// Descriptive subsamples, not independent validation or a new held-out test.
 		half := len(ca) / 2
 		early := pairs.Run(ca[:half], cb[:half], p)
 		late := pairs.Run(ca[half-30:], cb[half-30:], p) // перекрытие 30 баров на прогрев окна
@@ -2423,37 +2900,7 @@ func main() {
 		addHalf("ранняя половина", early)
 		addHalf("поздняя половина", late)
 		console.Table([]string{"ПОЛОВИНА ИСТОРИИ", "СДЕЛКИ / ИТОГ"}, []bool{false, true}, rows)
-		// Deflated Sharpe: значимость результата с учётом перебора порогов.
-		if len(res.Trades) > 10 {
-			var sum, sumSq float64
-			skew, kurt := 0.0, 3.0
-			for _, t := range res.Trades {
-				sum += t.RetPct
-				sumSq += t.RetPct * t.RetPct
-			}
-			mean := sum / float64(len(res.Trades))
-			var m2, m3, m4 float64
-			for _, t := range res.Trades {
-				d := t.RetPct - mean
-				m2 += d * d
-				m3 += d * d * d
-				m4 += d * d * d * d
-			}
-			nf := float64(len(res.Trades))
-			m2 /= nf
-			if m2 > 0 {
-				skew = m3 / nf / (m2 * math.Sqrt(m2))
-				kurt = m4 / nf / (m2 * m2)
-			}
-			sr := mean / math.Sqrt(m2)
-			dsr := backtest.DeflatedSharpe(sr, nf, 16, skew, kurt)
-			verdict := "НЕ значим — результат неотличим от случайности"
-			if dsr > 0.95 {
-				verdict = "значим (не случайность)"
-			}
-			console.Status("info", fmt.Sprintf("deflated Sharpe (по сделкам, 16 перебранных конфигураций): %.2f — %s", dsr, verdict))
-		}
-		console.Hint("лонг спреда = купить первую бумагу, продать вторую (шорт требует маржи). Прибыльность проверяйте на обеих половинах истории.")
+		console.Hint("DIAGNOSTIC_NOT_VALIDATED: дробные объёмы обеих ног, нет исторической стоимости/доступности шорта, лотов, глубины и внутрисвечных просадок. Расчёт не подтверждает прибыльность и не входит в текущий long-only допуск.")
 		return
 	}
 
@@ -2467,126 +2914,13 @@ func main() {
 		return
 	}
 
-	// Кросс-секционный long-short по относительной силе — отдельный класс альфы
-	// (состояние всего списка, а не одного тикера). Другие данные/условия для
-	// проверки, даёт ли cross-sectional momentum устойчивый перевес.
-	if *csBacktestFlag {
-		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
-		console.Section(fmt.Sprintf("Кросс-секционный long-short · %d бумаг · интервал %d мин · %d дней",
-			len(bsp), *interval, *daysBack))
-		mkCS := func(lb, reb, top, bot int, lw, sw float64) backtest.CSCfg {
-			return backtest.CSCfg{
-				Lookback: lb, Rebalance: reb, TopK: top, BottomK: bot,
-				LongW: lw, ShortW: sw,
-				CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct,
-			}
-		}
-		if *csGrid {
-			type csRow struct {
-				label string
-				cfg   backtest.CSCfg
-			}
-			var rows []csRow
-			for _, lb := range []int{5, 10, 20, 40} {
-				rows = append(rows,
-					csRow{fmt.Sprintf("лонг-только LB=%d R=%d", lb, *csRebalance), mkCS(lb, *csRebalance, 3, 0, 0.5, 0)},
-					csRow{fmt.Sprintf("лонг-шорт LB=%d R=%d", lb, *csRebalance), mkCS(lb, *csRebalance, 3, 3, 0.5, 0.5)},
-				)
-			}
-			console.Section(fmt.Sprintf("Сетка кросс-секционного long-short · %d бумаг · интервал %d мин · справа B&H за период", len(bsp), *interval))
-			tbl := make([][]console.Cell, 0, len(rows))
-			for _, r := range rows {
-				rep := backtest.RunCrossSectional(bsp, r.cfg).Full
-				tbl = append(tbl, []console.Cell{
-					console.Str(r.label),
-					console.Str(fmt.Sprintf("%.0f", rep.Capital)),
-					{S: fmt.Sprintf("%+.2f%%", rep.TotalRetPct), C: pctColor(rep.TotalRetPct)},
-					{S: fmt.Sprintf("%+.2f%%", rep.BuyHoldPct), C: pctColor(rep.BuyHoldPct)},
-					{S: fmt.Sprintf("%.2f%%", rep.MaxDrawdown*100), C: pctColor(-rep.MaxDrawdown * 100)},
-					console.Str(fmt.Sprintf("%.2f", rep.Sharpe)),
-				})
-			}
-			console.Table([]string{"КОНФИГ", "КАПИТАЛ", "ДОХ-ТЬ", "B&H", "ПРОСАДКА", "SHARPE"},
-				[]bool{false, true, true, true, true, true}, tbl)
-			return
-		}
-		if *csOOS {
-			type oosRow struct {
-				label string
-				cfg   backtest.CSCfg
-			}
-			var oRows []oosRow
-			for _, lb := range []int{10, 20, 40} {
-				oRows = append(oRows,
-					oosRow{fmt.Sprintf("лонг-только LB=%d", lb), mkCS(lb, *csRebalance, 3, 0, 0.5, 0)},
-					oosRow{fmt.Sprintf("лонг-шорт LB=%d", lb), mkCS(lb, *csRebalance, 3, 3, 0.5, 0.5)},
-				)
-			}
-			console.Section(fmt.Sprintf("OOS-раскол кросс-секции · %d бумаг · ранняя (0–50%%) vs поздняя (50–100%%) половины", len(bsp)))
-			tbl := make([][]console.Cell, 0, len(oRows))
-			for _, r := range oRows {
-				early := backtest.CrossOnRange(bsp, r.cfg, 0, 0.5).Full
-				late := backtest.CrossOnRange(bsp, r.cfg, 0.5, 1.0).Full
-				tbl = append(tbl, []console.Cell{
-					console.Str(r.label),
-					{S: fmt.Sprintf("%+.2f%%", early.TotalRetPct), C: pctColor(early.TotalRetPct)},
-					{S: fmt.Sprintf("%+.2f%%", late.TotalRetPct), C: pctColor(late.TotalRetPct)},
-					{S: fmt.Sprintf("%+.2f%%", early.TotalRetPct-early.BuyHoldPct), C: pctColor(early.TotalRetPct - early.BuyHoldPct)},
-					{S: fmt.Sprintf("%+.2f%%", late.TotalRetPct-late.BuyHoldPct), C: pctColor(late.TotalRetPct - late.BuyHoldPct)},
-				})
-			}
-			console.Table([]string{"КОНФИГ", "РАННЯЯ", "ПОЗДНЯЯ", "ALPHA (РАННЯЯ)", "ALPHA (ПОЗДНЯЯ)"},
-				[]bool{false, true, true, true, true}, tbl)
-			return
-		}
-		res := backtest.RunCrossSectional(bsp, mkCS(*csLookback, *csRebalance, *csTopK, *csBottomK, 0.5, 0.5))
-		printReport(res.Full)
-		fmt.Printf("Лонг TopK=%d (вес 50%%) | Шорт BottomK=%d (вес 50%%)\n", *csTopK, *csBottomK)
-		return
-	}
-
-	// Overnight/intraday декомпозиция — микроструктура границ сессий, структурно
-	// другой класс альфы, чем тренд/моментум по close. Печатаем по всему окну и по
-	// ранней/поздней половинам (OOS): устойчив ли overnight-перевес над intraday.
+	// Descriptive daily-session decomposition; no execution or strategy admission.
 	if *overnightFlag {
 		bsp := loadBasketStocks(ctx, src, stocks, *interval, *daysBack, lotSizes)
-		costPct := *commissionPct + *spreadPct + *slippagePct
-		priner := func(label string, r *backtest.OVResult) {
-			fmt.Printf("%-14s overnight gross %8.2f%% / net %8.2f%% (Sharp %.2f, DD %.0f%%) | intraday gross %8.2f%% / net %8.2f%% | B&H %8.2f%% | дней=%d o>i=%4.1f%%\n",
-				label, r.OverRetPct, r.OverNetPct, r.OverSharpe, r.OverDD*100, r.IntrRetPct, r.IntrNetPct,
-				r.FullRetPct, r.NDays, r.OverWinRate)
-		}
-		console.Section(fmt.Sprintf("Overnight vs Intraday · %d бумаг · интервал %d мин · издержки/сделку %.3f%%",
-			len(bsp), *interval, costPct*100))
-		priner("весь период", backtest.RunOvernight(bsp, 100_000, costPct))
-		early := backtest.RunOvernight(backtest.RangeSlice(bsp, 0, 0.5), 100_000, costPct)
-		late := backtest.RunOvernight(backtest.RangeSlice(bsp, 0.5, 1.0), 100_000, costPct)
-		fmt.Printf("%sOOS-раскол: ранняя(0-50%%) / поздняя(50-100%%)%s\n", colorYellow, colorReset)
-		priner("ранняя(0-50%)", early)
-		priner("поздняя(50-100%)", late)
-		// Разбивка overnight по дням недели: если ночная прибыль концентрируется на
-		// одном дне, недельная селекция (оборот раз в неделю) может пережить издержки.
-		fmt.Printf("%sOvernight по дням недели (недельный оборот, издержки %.3f%%/сделку)%s\n",
-			colorYellow, costPct*100, colorReset)
-		wd := backtest.RunOvernightByWeekday(bsp, 100_000, costPct)
-		fmt.Printf("%-9s %10s %12s %6s\n", "день", "gross дох-ть", "net дох-ть", "дней")
-		for _, w := range wd {
-			fmt.Printf("%-9s %10.2f%% %12.2f%% %6d\n", w.Weekday, w.GrossPct, w.NetPct, w.NDays)
-		}
-		// Break-even по издержкам: net-доходность overnight при разной стоимости сделки.
-		fmt.Printf("%sOvernight: net-доходность при уровне издержек/сделка (весь период)%s\n", colorYellow, colorReset)
-		fmt.Printf("%-14s %10s %12s %12s\n", "cost/сделка", "net overnight", "net intraday", "best день net")
-		for _, c := range []float64{0.0, 0.0002, 0.00035, 0.0005, 0.00075, 0.001, 0.0015} {
-			r := backtest.RunOvernight(bsp, 100_000, c)
-			wds := backtest.RunOvernightByWeekday(bsp, 100_000, c)
-			bestWeek := -1e18 // лучший по net день недели (недельный оборот)
-			for _, w := range wds {
-				if w.NetPct > bestWeek {
-					bestWeek = w.NetPct
-				}
-			}
-			fmt.Printf("%-14s %+10.2f%% %12.2f%% %12.2f%%\n",
-				fmt.Sprintf("%.2f%%", c*100), r.OverNetPct, r.IntrNetPct, bestWeek)
+		costs := execution.CostModel{CommissionPct: *commissionPct, SpreadPct: *spreadPct, SlippagePct: *slippagePct}
+		if err := writeOvernightDiagnostic(os.Stdout, bsp, 100_000, costs); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
 		}
 		return
 	}
@@ -2641,12 +2975,7 @@ func main() {
 			// найденную только на его train-префиксе. Общий конфиг между фолдами не
 			// передаем: иначе подбор по поздним префиксам «подглядывал» бы в данные,
 			// которые для раннего OOS еще были будущим.
-			betterTrain := func(a, b backtest.Report) bool {
-				if a.Calmar != b.Calmar {
-					return a.Calmar > b.Calmar
-				}
-				return a.TotalRetPct > b.TotalRetPct
-			}
+			betterTrain := betterBasketResearchReport
 			setComp := func(ma int, thr float64, veto string) func(*wfCfg) {
 				return func(c *wfCfg) { c.comp.MinAgree, c.comp.AgreeThr, c.comp.Veto = ma, thr, veto }
 			}
@@ -2725,7 +3054,7 @@ func main() {
 			}
 			descentOnFold := func(fold walkFold, start *wfCfg) (*wfCfg, backtest.Report) {
 				cur := cloneCfg(start)
-				bestR := backtest.RunBasket(makeBasketInd(cur.comp), fold.Train, cur.bp).Full
+				bestR := runBasketExperiment(makeBasketInd(cur.comp), fold.Train, cur.bp).Full
 				for round := 1; round <= 4; round++ {
 					moved := false
 					for _, ax := range axes {
@@ -2734,7 +3063,7 @@ func main() {
 						for i := range ax.cands {
 							c := cloneCfg(cur)
 							ax.cands[i].apply(c)
-							r := backtest.RunBasket(makeBasketInd(c.comp), fold.Train, c.bp).Full
+							r := runBasketExperiment(makeBasketInd(c.comp), fold.Train, c.bp).Full
 							if betterTrain(r, bestR) && (bi < 0 || betterTrain(r, be)) {
 								bi, be = i, r
 							}
@@ -2758,6 +3087,9 @@ func main() {
 				var bestTrain backtest.Report
 				for _, st := range starts {
 					cfg, trainR := descentOnFold(fold, st)
+					if !basketResearchReportUsable(trainR) {
+						continue
+					}
 					if bestCfg == nil || betterTrain(trainR, bestTrain) {
 						bestCfg, bestTrain = cfg, trainR
 					}
@@ -2774,7 +3106,15 @@ func main() {
 			var runs []wfRun
 			for _, fold := range wfWindows {
 				cfg, trainR := optimizeFold(fold)
-				oosR := backtest.RunBasket(makeBasketInd(cfg.comp), fold.Stocks, cfg.bp).Full
+				if cfg == nil {
+					console.Status("error", "нет исследовательского прогона с корректным профилем исполнения")
+					return
+				}
+				oosR := runBasketExperiment(makeBasketInd(cfg.comp), fold.Stocks, cfg.bp).Full
+				if oosR.InputError != "" {
+					console.Status("error", oosR.InputError)
+					return
+				}
 				runs = append(runs, wfRun{fold: fold, cfg: cfg, train: trainR, oos: oosR})
 			}
 			if len(runs) == 0 {
@@ -2948,10 +3288,16 @@ func main() {
 			trades int
 		}
 		evalTrain := func(c *scfg) trainEval {
-			rr := backtest.RunBasket(makeBasketInd(c.comp), trainB, cappedParams(c)).Full
+			rr := runBasketExperiment(makeBasketInd(c.comp), trainB, cappedParams(c)).Full
 			return trainEval{report: rr, trades: rr.Trades}
 		}
 		betterTrain := func(a, b trainEval) bool {
+			if !basketResearchReportUsable(a.report) {
+				return false
+			}
+			if !basketResearchReportUsable(b.report) {
+				return true
+			}
 			// На train-firstOOS отборе сначала риск-скорректированный результат,
 			// затем доходность и число сделок как tie-breaker.
 			if a.report.Calmar != b.report.Calmar {
@@ -3117,11 +3463,18 @@ func main() {
 		for si, st := range starts {
 			res := descent(st, axes, 6, fmt.Sprintf("#%d", si+1))
 			e := evalTrain(res)
+			if !basketResearchReportUsable(e.report) {
+				continue
+			}
 			if bestCfg == nil || betterTrain(e, bestTrain) {
 				bestCfg, bestTrain = res, e
 			}
 		}
 
+		if bestCfg == nil {
+			console.Status("error", "нет исследовательского прогона с корректным профилем исполнения")
+			return
+		}
 		// Тонкая настройка (маленький шаг по float-осям) вокруг лучшего грубого конфига:
 		// плотные сетки agreeThr / minStop / trimThresh / rvol и перебор minAgree/topN
 		// — чтобы не застрять между узлами грубой сетки. OOS по-прежнему не участвует.
@@ -3162,7 +3515,7 @@ func main() {
 			e.worstCalmar = math.Inf(1)
 			windows := [][]backtest.BasketStock{oos1B, oos2B}
 			for i, bk := range windows {
-				rr := backtest.RunBasket(makeBasketInd(c.comp), bk, cappedParams(c)).Full
+				rr := runBasketExperiment(makeBasketInd(c.comp), bk, cappedParams(c)).Full
 				e.reps[i] = rr
 				e.trades += rr.Trades
 				if rr.TotalRetPct < e.worst {
@@ -3179,7 +3532,7 @@ func main() {
 			return e
 		}
 		bestOOS := evalOOS(bestCfg)
-		trainReport := backtest.RunBasket(makeBasketInd(bestCfg.comp), trainB, cappedParams(bestCfg)).Full
+		trainReport := runBasketExperiment(makeBasketInd(bestCfg.comp), trainB, cappedParams(bestCfg)).Full
 
 		console.Section(fmt.Sprintf("Робастный набор параметров · %d бумаг · интервал %d мин · %d дней",
 			len(bsp), *interval, *daysBack))
@@ -3240,4 +3593,5 @@ func main() {
 	fmt.Println("  --trade        — автоторговля (по всем бумагам), обычно вместе с --web")
 	fmt.Println("  --backtest     — бэктест по всем бумагам списка")
 	fmt.Println("Список бумаг: --config <file.json> (по умолчанию — встроенный список ликвидных компаний).")
+	return
 }

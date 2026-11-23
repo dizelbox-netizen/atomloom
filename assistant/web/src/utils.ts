@@ -5,6 +5,19 @@ export function capFirst(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** Описание задачи без служебных секций (уточнение владельца 14.11 17:55,
+ *  T967: во вкладке «Описание» — только описание задачи). Сервер (store.py
+ *  _user_text) вырезает «## Вложения» и «## Журнал», но оставляет в text
+ *  секцию «## Уточнения» — здесь отрезаем её и другие служебные заголовки.
+ *  Заголовки распознаём только в начале строки: inline-упоминание маркера
+ *  в тексте описания (как в T502) секцию не открывает. */
+export function taskDescription(text: string): string {
+  const head = (text || "").split(
+    /^## (?:Уточнения|Журнал|Вложения|Шаги-подсказки)[ \t]*$/m,
+  )[0];
+  return head.trim();
+}
+
 /** «ключ: значение» в начале фразы (для итогов агентов); время вида «13:02»
  *  ключом не считается. */
 function asKeyed(s: string): RegExpMatchArray | null {
@@ -88,7 +101,16 @@ export function prettyResult(src: string): string {
 /** Часовой пояс владельца — Москва. Сервер хранит времена в наивном UTC
  *  («2026-10-17T14:54:59», без зоны), а браузер агента часто живёт в UTC,
  *  поэтому время показывалось не по-московски. Все времена в UI — МСК. */
-const MSK = "Europe/Moscow";
+const mskFormatter = new Intl.DateTimeFormat("ru-RU", {
+  timeZone: "Europe/Moscow",
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
 
 /** Разбор времени с сервера: наивную строку считаем UTC (иначе JS примет её за
  *  локальную). Если зона уже указана (Z / ±hh:mm) — уважаем её. */
@@ -102,18 +124,8 @@ export function parseTs(iso?: string | null): Date | null {
 }
 
 function mskParts(d: Date): Record<string, string> {
-  const f = new Intl.DateTimeFormat("ru-RU", {
-    timeZone: MSK,
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  });
   const out: Record<string, string> = {};
-  for (const p of f.formatToParts(d)) out[p.type] = p.value;
+  for (const p of mskFormatter.formatToParts(d)) out[p.type] = p.value;
   return out;
 }
 

@@ -42,7 +42,28 @@ describe("StagesPanel — retry-прогресс этапа (Фаза 12)", () =
       task_id: "t1", stages: [stage({ retry_count: 0, max_retries: 3 })],
     });
     render(<StagesPanel taskId="t1" onSelect={vi.fn()} />);
-    await screen.findByText(/реализация/);
+    await screen.findAllByText(/реализация/);
     expect(screen.queryByText(/↻/)).toBeNull();
+  });
+});
+
+// T508: по этапам видно, что конкретно выполняется — текст этапа
+// (listStages → overview text) показан списком под DAG и в подсказке узла.
+describe("StagesPanel — текст этапа (T508)", () => {
+  it("показывает текст этапа в списке под DAG", async () => {
+    vi.mocked(listStages).mockResolvedValue({
+      task_id: "t1",
+      stages: [stage({ text: "Перенести отчёт на новый движок" })],
+    });
+    render(<StagesPanel taskId="t1" onSelect={vi.fn()} />);
+    await screen.findAllByText(/Перенести отчёт на новый движок/);
+  });
+
+  it("не ломается, если у этапа нет текста", async () => {
+    vi.mocked(listStages).mockResolvedValue({
+      task_id: "t1", stages: [stage({})],
+    });
+    render(<StagesPanel taskId="t1" onSelect={vi.fn()} />);
+    await screen.findAllByText(/реализация/);
   });
 });

@@ -6,9 +6,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math"
-	"math/rand"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,29 +17,100 @@ import (
 )
 
 func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
+	if err := d.requireOptimizerResearch(); err != nil {
+		g.fail(err.Error())
+		return
+	}
+	if d == nil {
+		g.fail("optimizer dashboard unavailable")
+		return
+	}
+	cfg, err := readOptCfg(d.optimizerConfigDir())
+	if err != nil {
+		g.fail("optimizer configuration unavailable: " + err.Error())
+		return
+	}
+	g.runConfigured(ctx, d, days, top, cfg)
+}
+
+func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int, cfg optCfg) {
+	// An unregistered request must not access dashboard data or write reports.
+	if err := d.requireOptimizerResearch(); err != nil {
+		g.fail(err.Error())
+		if g.runStore != nil {
+			_ = g.publishTerminal(ctx, g.runStore.root)
+		}
+		return
+	}
+	if d == nil {
+		g.fail("optimizer dashboard unavailable")
+		if g.runStore != nil {
+			_ = g.publishTerminal(ctx, g.runStore.root)
+		}
+		return
+	}
+	if !g.beginExecution(cfg) {
+		return
+	}
+	dataDir := d.tuneDataDir
+	runID := g.snapshot().RunID
+	started := time.Now()
+	var resource *optimizerResearchBudget
+	defer func() {
+		if resource != nil {
+			resource.cancel()
+		}
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			g.fail(fmt.Sprintf("паника оптимизатора: %v", r))
 		}
+		if err := g.publishTerminal(ctx, dataDir); err != nil {
+			return
+		}
+		terminal := g.snapshot()
+		if !terminal.Cancelled && terminal.Error == "" {
+			log.Printf("[opt] задание %s завершено за %.0f мин: %s", terminal.RunID, time.Since(started).Minutes(), terminal.Verdict)
+		}
 	}()
-	started := time.Now()
-	cfg := loadOptCfg()
+	if optimizerContextErr(ctx) != nil {
+		return
+	}
+	if d.optArchive != nil {
+		ctx = context.WithValue(ctx, optimizerArchiveKey{}, d.optArchive)
+	}
+	limits := g.snapshot().SandboxLimits
+	if limits != nil {
+		ctx = context.WithValue(ctx, optimizerSandboxLimitsKey{}, limits)
+	}
+	controlled, budget, budgetErr := newOptimizerResearchContext(ctx, cfg, top, optimizerBudgetScope{root: dataDir, runID: runID})
+	if budgetErr != nil {
+		g.fail("optimizer plan rejected: " + budgetErr.Error())
+		return
+	}
+	resource = budget
+	ctx = controlled
+	cfg = cloneOptimizerCfg(budget.cfg)
+	g.mu.Lock()
+	g.control = budget
+	g.st.Configuration = &cfg
+	g.mu.Unlock()
 	ai := d.ai
 	if ai == nil && d.eng != nil {
 		ai = d.eng.ai
 	}
+	if d.optArchive != nil {
+		ai = nil
+	}
 
 	// Данные: opt + val + сдвиги фолдов + прогрев.
-	needDays := cfg.OptDays + cfg.ValDays + (cfg.Folds-1)*cfg.ShiftDays + 3
-	if days > 0 && days < needDays {
-		needDays = days
+	historyDays := days
+	if historyDays <= 0 {
+		historyDays = 90
 	}
-	g.setPhase("загрузка данных", fmt.Sprintf("%d дней, топ %d", needDays, top))
-	uni, warn := optLoadData(ctx, d, needDays, top, ai, func(note string) { g.setPhase("нейросеть: реплей", note) })
+	g.setPhase("загрузка данных", fmt.Sprintf("%d календарных дней, топ %d", historyDays, top))
+	uni, warn := optLoadData(ctx, d, historyDays, ai, func(note string) { g.setPhase("нейросеть: реплей", note) })
 	if ctx.Err() != nil {
-		g.mu.Lock()
-		g.st.Running, g.st.Cancelled, g.st.Phase = false, true, "отменено"
-		g.mu.Unlock()
 		return
 	}
 	if len(uni) == 0 {
@@ -51,7 +119,7 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, AI: u.aiArr, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240})
 	}
 	dayList, _ := optTimeline(bsp)
 	g.mu.Lock()
@@ -61,37 +129,21 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	}
 	g.mu.Unlock()
 
-	// Гибкие окна walk-forward: если торговых дней меньше, чем opt+val из
-	// конфига, окна СЖИМАЮТСЯ под реальную глубину истории (2/3 — оптимизация,
-	// остаток минус запас — валидация; пол opt 10 / val 4), а не роняют запуск.
-	// Честный отказ — только когда не влезает даже минимум.
-	optD, valD, shiftD := cfg.OptDays, cfg.ValDays, cfg.ShiftDays
-	if len(dayList) < optD+valD {
-		if len(dayList) < 14 {
-			g.fail(fmt.Sprintf("данных мало даже для сжатых окон: торговых дней %d, минимум для walk-forward — 14 (opt 10 + val 4); конфиг требует opt_days %d + val_days %d — соберите больше истории raw",
-				len(dayList), cfg.OptDays, cfg.ValDays))
-			return
-		}
-		optD = len(dayList) * 2 / 3
-		valD = len(dayList) - optD - 1
-		if optD < 10 {
-			optD = 10
-		}
-		if valD < 4 {
-			valD = 4
-		}
-		if shiftD > valD {
-			shiftD = valD
-		}
-		g.mu.Lock()
-		g.st.Warn = append(g.st.Warn, fmt.Sprintf("окна walk-forward сжаты под данные: opt %d + val %d (торговых дней %d; в конфиге opt_days %d + val_days %d)",
-			optD, valD, len(dayList), cfg.OptDays, cfg.ValDays))
-		g.mu.Unlock()
-	}
-	folds := wfWindows(dayList, optD, valD, shiftD, cfg.Folds)
-	if len(folds) == 0 {
-		g.fail(fmt.Sprintf("данных недостаточно даже для одного фолда: торговых дней %d, требуется opt %d + val %d", len(dayList), optD, valD))
+	// Do not shorten predeclared windows to obtain a passing selection.
+	folds, err := optForwardWindows(dayList, cfg.OptDays, cfg.ValDays, cfg.ShiftDays, cfg.Folds)
+	if err != nil {
+		needed := cfg.OptDays + cfg.ValDays + (cfg.Folds-1)*cfg.ShiftDays
+		g.fail(fmt.Sprintf("За %d календарных дней найдено %d сессий, для заданных окон нужно %d: %v", historyDays, len(dayList), needed, err))
 		return
+	}
+	uni, err = optSelectUniverse(uni, folds[0], top)
+	if err != nil {
+		g.fail(err.Error())
+		return
+	}
+	bsp = nil
+	for _, u := range uni {
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240})
 	}
 	g.mu.Lock()
 	g.st.Folds = folds
@@ -99,13 +151,26 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 
 	// Диагностика (п.2 ТЗ): пороги, не оставляющие N_MIN сигналов, — стоп.
 	g.setPhase("диагностика сигналов", fmt.Sprintf("фолд %s…%s", folds[0].OptStart, folds[0].OptEnd))
+	if ctx.Err() != nil {
+		return
+	}
 	sigInd := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 	fold0 := optFoldSlice(bsp, folds[0], 240)
 	if len(fold0) == 0 {
 		g.fail("фолд 0 пуст — данных мало")
 		return
 	}
-	diag := backtest.Diagnose(sigInd, fold0, gridParamsOf(gridBaseCombo()), 30)
+	if err := optimizerPreparation(ctx, "development_diagnostics"); err != nil {
+		g.fail(err.Error())
+		return
+	}
+	base := limits.combo(gridBaseCombo())
+	baseParams := limits.params(base, cfg.InitialCapital)
+	diag, _ := optimizerDiagnostics(ctx, sigInd, fold0, baseParams)
+	if diag.InputError != "" {
+		g.fail(diag.InputError)
+		return
+	}
 	if diag.Signals < cfg.Fit.NMin {
 		g.fail(fmt.Sprintf("НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ: кандидатов входа %d < N_MIN %d — сигнал не проходит фильтры/выборка мала", diag.Signals, cfg.Fit.NMin))
 		return
@@ -129,9 +194,19 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	// кандидатах фолда 0 с walk-forward-устойчивостью — отчёт идёт в UI и
 	// вердикт, правила выразимы в live (оси тикер/час контура 1, запрет ячейки).
 	g.setPhase("майнинг ячеек контекста", "кандидаты фолда 0")
-	optBase := gridParamsOf(gridBaseCombo())
-	_, minePts := backtest.DiagnoseFull(sigInd, fold0, optBase, 30)
-	costPct := 2 * (optBase.Cost.CommissionPct + optBase.Cost.SpreadPct + optBase.Cost.SlippagePct) * 100
+	if ctx.Err() != nil {
+		return
+	}
+	if err := optimizerPreparation(ctx, "development_mining"); err != nil {
+		g.fail(err.Error())
+		return
+	}
+	mineReport, minePts := optimizerDiagnostics(ctx, sigInd, fold0, baseParams)
+	if mineReport.InputError != "" {
+		g.fail(mineReport.InputError)
+		return
+	}
+	costPct := 2 * (baseParams.Cost.CommissionPct + baseParams.Cost.SpreadPct + baseParams.Cost.SlippagePct) * 100
 	mine := backtest.MineCells(minePts, cfg.Fit.NMin/3, 1.0, costPct)
 	mineText := miningTextReport(mine, ai != nil)
 	g.mu.Lock()
@@ -141,14 +216,17 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 		len(mine.Cells), len(mine.Positive), len(mine.Negative), mine.Ensemble.AllowedN,
 		mine.Ensemble.Coverage*100, mine.Ensemble.AllowedExpect, mine.RawExpect)
 	g.setPhase("кэш сигналов", "")
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Ключ дедупликации: уже прогоны конфигурации не гоняем повторно.
-	seen := optRegistrySeen()
-	budgetLeft := int32(cfg.MaxRuns)
+	memo := newOptimizerSearchMemo() // Current job only; no historical results.
+	budgetLeft := int32(resource.plan.Development)
 	deadline := started.Add(time.Duration(cfg.MaxMinutes) * time.Minute)
 
-	ec := &evalCtx{stocks: fold0, sigCache: backtest.PrecomputeSignals(sigInd, fold0, gridParamsOf(gridBaseCombo())),
-		dayTimes: optDayOfTimes(fold0), valStart: folds[0].ValStart, fit: cfg.Fit}
+	ec := &evalCtx{stocks: fold0, sigCache: optimizerSignals(ctx, "development_signals", sigInd, fold0, baseParams), initialCapital: cfg.InitialCapital, limits: limits,
+		dayTimes: optDayOfTimes(fold0), fit: cfg.Fit, window: folds[0]}
 	pool := startEvalPool(ctx, ec)
 	defer pool.close()
 
@@ -156,8 +234,13 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	var valids []optRes
 	var histMu histLock
 	hist := map[string][]optHistItem{}
-	best := gridBaseCombo()
-	baseRes := pool.submit(best)
+	best := base
+	baseRes := pool.submit(best, "base")
+	memo.results[optComboKey(best)] = baseRes
+	atomic.AddInt32(&budgetLeft, -1)
+	if ctx.Err() != nil {
+		return
+	}
 	if baseRes.Valid {
 		bestRes := baseRes
 		bestPtr.Store(&bestRes)
@@ -170,7 +253,7 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	g.mu.Unlock()
 	log.Printf("[opt] база: фитнес %.0f, сделок %d, валид %v (%s)", baseRes.Fitness, baseRes.N, baseRes.Valid, baseRes.Reason)
 
-	chunks := optChunks(optApplyATRRanges(gridAxesAll(false), cfg), cfg.ChunkSize)
+	chunks := optChunks(limits.axes(optApplyATRRanges(gridAxesAll(false), cfg)), cfg.ChunkSize)
 	g.mu.Lock()
 	g.st.Total, g.st.Done = len(chunks), 0
 	g.mu.Unlock()
@@ -178,20 +261,25 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 	if chunkRuns < 12 {
 		chunkRuns = 12
 	}
-	tops := optSeedTop(cfg.SeedTop)
-	rnd := rand.New(rand.NewSource(time.Now().UnixNano()))
+	var tops []gridCombo // historical seeds have no development lineage
+	rnd, _, randomErr := optimizerRandom(cfg)
+	if randomErr != nil {
+		g.fail(randomErr.Error())
+		return
+	}
 	skipped := int32(0)
 	sensByCombo := map[string][]string{}
 
 	evalC := func(ch optChunk, c gridCombo) optRes {
 		layer, chunkIdx := ch.Layer, ch.Idx
-		key := optComboKey(c)
-		if seen[key] {
+		r, fresh := memo.evaluate(c, func() optRes { return pool.submit(c) })
+		if !fresh {
 			atomic.AddInt32(&skipped, 1)
-			return optRes{Fitness: math.Inf(-1), Reason: "дубль"}
+			return r
 		}
-		seen[key] = true
-		r := pool.submit(c)
+		if ctx.Err() != nil {
+			return optRes{Fitness: FitInvalid, Reason: "отменено"}
+		}
 		atomic.AddInt32(&budgetLeft, -1)
 		vals := map[string]float64{}
 		for _, d := range ch.Defs {
@@ -200,9 +288,10 @@ func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
 		histMu.Lock()
 		hist[chKey(layer, chunkIdx)] = append(hist[chKey(layer, chunkIdx)], optHistItem{vals: vals, fitness: r.Fitness, valid: r.Valid})
 		histMu.Unlock()
-		optRegistryAppend(map[string]any{"ts": time.Now().Format(time.RFC3339), "layer": layer, "chunk": chunkIdx,
-			"key": key, "fitness": r.Fitness, "valid": r.Valid, "reason": r.Reason,
-			"n": r.N, "expect": r.Expect, "tStat": r.TStat, "dd": r.DD, "testPnl": r.TestPnL})
+		if resource.error() != "" {
+			atomic.StoreInt32(&budgetLeft, 0)
+			return optRes{Fitness: FitInvalid, Reason: resource.error()}
+		}
 		if r.Valid {
 			valids = append(valids, r)
 			if r.Fitness > bestFit {
@@ -231,45 +320,17 @@ layers:
 		}
 		g.setPhase(fmt.Sprintf("слой %d, набор %d", ch.Layer, ch.Idx+1), strings.Join(names, ", "))
 		layerLog := optLayerLog{Layer: ch.Layer, Chunk: ch.Idx + 1, Names: strings.Join(names, ", ")}
+		startedBefore := resource.snapshot().Started
 		runs, stop := 0, ""
 		if cfg.Engine == "ga" {
-			// ГА: сиды (случайные + из ТОПа) → поколения с элитизмом.
-			var pop []map[string]float64
-			var fits []float64
-			seedN := cfg.SeedRandom + cfg.SeedTop
-			if seedN > chunkRuns {
-				seedN = chunkRuns
-			}
-			for i := 0; i < seedN; i++ {
-				var vals map[string]float64
-				if i < cfg.SeedRandom {
-					vals = optRandomCombo(ch, rnd)
-				} else {
-					vals = optSeedTopVals(ch, tops, rnd)
-				}
-				r := evalC(ch, applyVals(bestCfg, ch, vals))
-				pop = append(pop, vals)
-				fits = append(fits, r.Fitness)
-				runs++
-				if ctx.Err() != nil || atomic.LoadInt32(&budgetLeft) <= 0 {
-					break
-				}
-			}
-			for gen := 0; gen < cfg.Generations && runs < chunkRuns; gen++ {
-				if ctx.Err() != nil || time.Now().After(deadline) || atomic.LoadInt32(&budgetLeft) <= 0 {
-					stop = "лимит бюджета"
-					break
-				}
-				pop = gaEvolve(ch, pop, fits, cfg.Elitism, rnd)
-				fits = fits[:0]
-				for _, vals := range pop {
-					if runs >= chunkRuns {
-						break
-					}
-					r := evalC(ch, applyVals(bestCfg, ch, vals))
-					fits = append(fits, r.Fitness)
-					runs++
-				}
+			summary := optimizerSearchGA(ctx, cfg, ch, chunkRuns, rnd, tops, func() bool {
+				return !time.Now().After(deadline) && atomic.LoadInt32(&budgetLeft) > 0
+			}, func(vals map[string]float64) optRes { return evalC(ch, applyVals(bestCfg, ch, vals)) })
+			runs, stop = summary.Proposals, summary.Stop
+			layerLog.GA = &summary
+			if summary.Error != "" {
+				g.fail(summary.Error)
+				return
 			}
 		} else {
 			// TPE: сиды, далее сэмплы суррогата по независимым осям.
@@ -295,11 +356,13 @@ layers:
 				runs++
 			}
 		}
-		layerLog.Runs = runs
 		layerLog.Stop = stop
 		if b := bestPtr.Load(); b != nil {
 			layerLog.Best = b.Desc
 			layerLog.Detail = fmt.Sprintf("фитнес %.0f, сделок %d, ожидание %.0f ₽/сделку, t=%.2f", b.Fitness, b.N, b.Expect, b.TStat)
+		}
+		if layerLog.GA != nil {
+			layerLog.Detail += fmt.Sprintf("; GA: целевая популяция %d, размеры поколений %v, предложений %d", layerLog.GA.PopulationTarget, layerLog.GA.PopulationSizes, layerLog.GA.Proposals)
 		}
 		// Чувствительность/плато по активным осям (п.7 ТЗ).
 		if b := bestPtr.Load(); b != nil && b.Valid && ctx.Err() == nil && atomic.LoadInt32(&budgetLeft) > 0 {
@@ -314,17 +377,25 @@ layers:
 				bestFit = r.Fitness
 			}
 		}
+		layerLog.Runs = resource.snapshot().Started - startedBefore
 		g.mu.Lock()
 		g.st.Layers = append(g.st.Layers, layerLog)
 		g.st.Done++
 		g.st.Pct = 100 * float64(g.st.Done) / float64(len(chunks))
 		g.mu.Unlock()
-		log.Printf("[opt] слой %d набор %d: прогонов %d (%s)", ch.Layer, ch.Idx+1, runs, layerLog.Detail)
+		log.Printf("[opt] слой %d набор %d: расчётов %d (%s)", ch.Layer, ch.Idx+1, layerLog.Runs, layerLog.Detail)
 		if stop != "" {
 			break layers
 		}
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
+	if message := resource.error(); message != "" {
+		g.fail("optimizer research blocked: " + message)
+		return
+	}
 	bestRes := bestPtr.Load()
 	if bestRes == nil || !bestRes.Valid {
 		reason := "все прогоны невалидны"
@@ -333,98 +404,67 @@ layers:
 		}
 		g.mu.Lock()
 		g.st.Verdict = fmt.Sprintf("НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ: %s (сигнал не проходит фильтры / выборка мала / просадка превышена)", reason)
-		g.st.Phase, g.st.Running = "готово", false
+		g.st.Phase = "готово"
 		g.mu.Unlock()
-		optSaveReport(g.snapshot())
 		return
 	}
 
-	// Walk-forward топ-K валидных (пп.5 ТЗ).
-	sort.SliceStable(valids, func(i, j int) bool { return valids[i].Fitness > valids[j].Fitness })
-	if len(valids) > cfg.TopK {
-		valids = valids[:cfg.TopK]
+	valids = optForwardCandidates(valids, cfg.TopK)
+	g.setPhase("последовательная проверка", fmt.Sprintf("кандидатов %d, фолдов %d", len(valids), len(folds)))
+	if ctx.Err() != nil {
+		return
 	}
-	g.setPhase("walk-forward", fmt.Sprintf("кандидатов %d, фолдов %d", len(valids), len(folds)-1))
-	stable, tested := optWalkForward(cfg, bsp, folds, valids, sigInd)
+	stable, tested := optWalkForward(cfg, bsp, folds, valids, sigInd, ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	log.Printf("[opt] walk-forward: устойчивых %d из %d проверенных", len(stable), len(tested))
 	g.mu.Lock()
 	g.st.Done++
 	g.mu.Unlock()
 
-	// Финальная конфигурация: голосование (дефолт) или лучший по сумме test P/L.
-	final := bestRes.Cfg
-	finalNote := "лучший по фитнесу окна оптимизации"
-	switch {
-	case cfg.Finalize == "best" && len(stable) > 0:
-		final = stable[0].Cfg
-		finalNote = "лучший по сумме test P/L"
-	case len(stable) > 0:
-		final = optVoteCombo(stable)
-		finalNote = fmt.Sprintf("голосование %d устойчивых", len(stable))
-	case len(valids) > 1:
-		final = optVoteCombo(valids)
-		finalNote = fmt.Sprintf("голосование %d валидных (нет устойчивых)", len(valids))
+	finalRes, finalNote := optChooseFinal(cfg.Finalize, stable, tested, func(voted gridCombo) optRes {
+		return optFinalizeResult(ec, limits.combo(voted), cfg, bsp, folds, sigInd, optimizerBasketRun(ctx), ctx)
+	})
+	if ctx.Err() != nil {
+		return
 	}
+	if message := resource.error(); message != "" {
+		g.fail("optimizer research blocked: " + message)
+		return
+	}
+	finalRes.Sens = dedupStr(sensByCombo[optComboKey(finalRes.Cfg)])
 
-	// Стратификация (пп.6 ТЗ).
 	var profiles []optProfile
-	if cfg.Stratify && ctx.Err() == nil {
-		g.setPhase("профили акций", "")
-		profiles = optStratify(cfg, uni, folds, final, sigInd)
+	if cfg.Stratify && ctx.Err() == nil && finalRes.Valid {
+		g.setPhase("профили акций", "только данные разработки; отдельная проверка не выполнена")
+		profiles = optStratify(cfg, uni, folds, finalRes.Cfg, sigInd, ctx)
 	}
-
+	if ctx.Err() != nil {
+		return
+	}
 	g.mu.Lock()
 	st := &g.st
-	finalRes := *bestRes
-	finalRes.Cfg = final
-	finalRes.Desc = describeCfg(final)
-	finalRes.Sens = dedupStr(sensByCombo[optComboKey(finalRes.Cfg)])
 	st.Best = &finalRes
-	// Фаза 2 (07.10.2026): цель — брутто-эдж, NET — финальная проверка.
-	// Убыточные данные называются убыточными, а не «лучшим валидным».
-	edgeV := EdgeVerdict(FitOut{Valid: true, NetExpect: bestRes.NetExpect, GrossExpect: bestRes.GrossExpect, NoSignal: bestRes.NoSignal})
-	verdict := ""
-	if len(stable) > 0 {
-		verdict = fmt.Sprintf("ЛУЧШИЙ ВАЛИДНЫЙ (устойчивый в %d/%d фолдах): брутто-эдж %+.0f ₽/сделку, нетто %+.0f ₽/сделку, t=%.2f, сделок %d, DD %.1f%% — %s; финал: %s",
-			stable[0].FoldsOK, len(folds)-1, bestRes.GrossExpect, bestRes.NetExpect, bestRes.TStat, bestRes.N, bestRes.DD*100, edgeV, finalNote)
-	} else {
-		insuff := 0
-		for _, cand := range tested {
-			if cand.WFInsufficient {
-				insuff++
-			}
-		}
-		wfNote := "walk-forward НЕ подтверждён — только наблюдение"
-		if insuff > 0 {
-			wfNote = fmt.Sprintf("walk-forward: недостаточно данных (у %d/%d кандидатов на окне меньше %d сделок)", insuff, len(tested), cfg.WFMinTrades)
-		}
-		verdict = fmt.Sprintf("ЛУЧШИЙ ВАЛИДНЫЙ: брутто-эдж %+.0f ₽/сделку, нетто %+.0f ₽/сделку, t=%.2f, сделок %d; %s — %s; финал: %s",
-			bestRes.GrossExpect, bestRes.NetExpect, bestRes.TStat, bestRes.N, wfNote, edgeV, finalNote)
+	edgeV := EdgeVerdict(FitOut{Valid: finalRes.Valid, Reason: finalRes.Reason, NetExpect: finalRes.NetExpect, GrossExpect: finalRes.GrossExpect, NoSignal: finalRes.NoSignal})
+	verdict := fmt.Sprintf("ИССЛЕДОВАНИЕ: %s; финал: %s; закрытых сделок %d, net %+.0f ₽/сделку, DD %.1f%%; последовательных окон %d/%d. Проверочные окна использованы для отбора; независимый финальный тест и торговый допуск отсутствуют.", edgeV, finalNote, finalRes.N, finalRes.NetExpect, finalRes.DD*100, finalRes.FoldsOK, len(folds))
+	verdict += " " + optFinancialVerdict(finalRes)
+	if finalRes.WFInsufficient {
+		verdict += " Неполная/отклонённая проверка: " + finalRes.WFNote
 	}
-	// Майнинг-приписка к вердикту: если глобальная конфигурация убыточна, а
-	// ячейки прибыльные есть — пользователю видно, ГДЕ живёт край.
-	if g.st.Mining != nil {
-		m := g.st.Mining
-		switch {
-		case len(m.Positive) > 0:
-			verdict += fmt.Sprintf("; майнинг: устойчиво прибыльных ячеек %d (ансамбль %+.2f%% против %+.2f%% у всех, покрытие %.0f%%) — правила в карточке «Майнинг ячеек»",
-				len(m.Positive), m.Ensemble.AllowedExpect, m.RawExpect, m.Ensemble.Coverage*100)
-		default:
-			verdict += "; майнинг: прибыльных ячеек не найдено — на этой истории край не в порогах входа (глобальный сигнал ≈ 0), убыточность — свойство данных, а не перебора"
-		}
+	if st.Mining != nil {
+		verdict += fmt.Sprintf(" Ячеек с положительной диагностической оценкой: %d; отдельная проверка отсутствует.", len(st.Mining.Positive))
 	}
 	st.Verdict = verdict
-	st.Top = topN(valids, 20)
+	st.Top = topN(tested, 20)
 	for i := range st.Top {
 		st.Top[i].Sens = dedupStr(sensByCombo[optComboKey(st.Top[i].Cfg)])
 	}
 	st.Profiles = profiles
 	st.Skipped = int(skipped)
-	st.Phase, st.Running = "готово", false
+	st.Phase = "готово"
 	st.BuiltAt = time.Now().Format("02.01.2006 15:04")
 	g.mu.Unlock()
-	optSaveReport(g.snapshot())
-	log.Printf("[opt] готово за %.0f мин: %s", time.Since(started).Minutes(), st.Verdict)
 }
 
 func topN(valids []optRes, n int) []optRes {
@@ -447,19 +487,31 @@ func chKey(layer, chunk int) string { return fmt.Sprintf("%d:%d", layer, chunk) 
 
 // runTuneOptCLI — синхронный прогон слоёного оптимизатора из консоли
 // (без web-дашборда): отчёт в stdout, программа завершается.
-func runTuneOptCLI(days, top int, ai *aistrat.AIStrategy) {
-	if loadOptCfg().Mode == "legacy" {
-		fmt.Println("mode=legacy в data/tune/optimizer.json — прежний картезианский грид доступен карточкой «Подобрать сейчас» на /auto-tune или флагами грида")
-		return
+func runTuneOptCLI(days, top int, ai *aistrat.AIStrategy, root, config string, market optimizerMarketInputs) error {
+	cfg, err := readOptCfg(root)
+	if err != nil {
+		return fmt.Errorf("optimizer configuration unavailable: %w", err)
 	}
-	d := &dashboard{tuneDataDir: "data"}
-	if ai != nil {
-		d.ai = ai
+	if cfg.Mode == "legacy" {
+		fmt.Println("mode=legacy — прежний картезианский грид доступен карточкой «Подобрать сейчас» на /auto-tune или флагами грида")
+		return nil
 	}
-	j := d.optJobP()
-	j.run(context.Background(), d, days, top)
+	if err := requireBasketResearchDeclaration(); err != nil {
+		return err
+	}
+	stocks, err := readTuneSimulationStocks(config)
+	if err != nil {
+		return fmt.Errorf("optimizer: %w", err)
+	}
+	d := &dashboard{tuneDataDir: root, stocks: stocks, ai: ai, optMarket: market}
+	j, ctx, err := d.claimOptimizerJob(days, top, cfg)
+	if err != nil {
+		return err
+	}
+	j.runConfigured(ctx, d, days, top, cfg)
 	st := j.snapshot()
 	fmt.Println("════════ СЛОЁНЫЙ ОПТИМИЗАТОР ════════")
+	fmt.Println("Версия отчёта: " + st.RunID)
 	if st.Error != "" {
 		fmt.Println("ОШИБКА: " + st.Error)
 	}
@@ -497,6 +549,10 @@ func runTuneOptCLI(days, top int, ai *aistrat.AIStrategy) {
 		fmt.Println("⚠ " + w)
 	}
 	fmt.Println("═══════════════════════════════════════")
+	if st.Error != "" {
+		return fmt.Errorf("optimizer failed: %s", st.Error)
+	}
+	return nil
 }
 
 func stopMark(s string) string {

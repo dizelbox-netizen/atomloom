@@ -1,7 +1,7 @@
 package ai2
 
-// Тесты инкрементального экспорта (05.10.2026): повторный проход НЕ перечитывает
-// raw-дни, уже попавшие в CSV, а только новые дни и хвостовой бакет. Прежде
+// Тесты инкрементального экспорта: повторный проход читает пропущенные или
+// новые raw-дни и пересобирает хвостовой бакет. Прежде
 // каждый проход перечитывал всё окно (400 дней × 112 бумаг ≈ 22 ГБ) каждые
 // 30 минут — сотни гигабайт дисковых чтений в сутки.
 
@@ -30,7 +30,7 @@ func writeRawDay(t *testing.T, rawDir string, day time.Time, n int, base float64
 	var b []byte
 	for i := 0; i < n; i++ {
 		ts := time.Date(day.Year(), day.Month(), day.Day(), 10, i, 0, 0, msk)
-		b = append(b, []byte(fmt.Sprintf("%s\t%.2f\t%.2f\t%.2f\t%.2f\t100\t\t||\n",
+		b = append(b, []byte(fmt.Sprintf("%s\t%.2f\t%.2f\t%.2f\t%.2f\t100\t@raw:{\"schema\":\"raw_ohlcv_shares_v2\",\"intervalMinutes\":1}\n",
 			ts.Format(time.RFC3339), base+float64(i), base+float64(i)+0.5, base+float64(i)-0.5, base+float64(i)))...)
 	}
 	if err := os.WriteFile(path, b, 0o644); err != nil {
@@ -46,6 +46,36 @@ func readBars(t *testing.T, csvDir string) []moex.Candle {
 		t.Fatalf("чтение CSV: %v", err)
 	}
 	return bars
+}
+
+func TestExportCompleteM15DoesNotUseMissingOrFormingMinutes(t *testing.T) {
+	root := t.TempDir()
+	rawDir, csvDir := root+"/raw", root+"/csv"
+	start := time.Date(2026, 11, 16, 10, 0, 0, 0, msk)
+	rawPath := writeRawDay(t, rawDir, start, 45, 100)
+	raw, err := os.ReadFile(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	lines = append(lines[:16], lines[17:]...)
+	if err := os.WriteFile(rawPath, []byte(strings.Join(lines, "\n")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if n := exportOnce(rawDir, csvDir, 1, nil, 1, true, start.Add(44*time.Minute)); n != 1 {
+		t.Fatalf("expected the first closed complete bucket, got %d exports", n)
+	}
+	if bars := readBars(t, csvDir); len(bars) != 1 || !bars[0].Begin.Equal(start) || bars[0].Volume != 1500 || bars[0].Close != 114 {
+		t.Fatalf("unexpected fully observed candle: %+v", bars)
+	}
+	// The final minute was already present on disk. Advancing the clock alone
+	// makes that bucket eligible without resurrecting the earlier gap.
+	if n := exportOnce(rawDir, csvDir, 1, nil, 1, true, start.Add(45*time.Minute)); n != 1 {
+		t.Fatalf("closure without a file change did not update CSV: %d", n)
+	}
+	if bars := readBars(t, csvDir); len(bars) != 2 || !bars[1].Begin.Equal(start.Add(30*time.Minute)) || bars[1].Volume != 1500 {
+		t.Fatalf("missing interval was bridged or closed interval lost: %+v", bars)
+	}
 }
 
 // openCounter подменяет osOpen, считая открытия путей с фильтром.
@@ -132,6 +162,34 @@ func TestExportOnceIncremental(t *testing.T) {
 	}
 }
 
+func TestExportOnceMergesLateHistoryAndKeepsPreviouslyPublishedDays(t *testing.T) {
+	root := t.TempDir()
+	rawDir, csvDir := root+"/raw", root+"/csv"
+	end := time.Now().In(msk).AddDate(0, 0, -1)
+	first := end.AddDate(0, 0, -2)
+	gap := end.AddDate(0, 0, -1)
+	writeRawDay(t, rawDir, first, 15, 100)
+	writeRawDay(t, rawDir, end, 15, 300)
+	if got := ExportOnce(rawDir, csvDir, 30, []string{"TEST"}, 0); got != 1 {
+		t.Fatal("initial export count", got)
+	}
+	previous := readBars(t, csvDir)
+	gapPath := writeRawDay(t, rawDir, gap, 15, 200)
+	if got := ExportOnce(rawDir, csvDir, 30, []string{"TEST"}, 0); got != 1 {
+		t.Fatal("history import wasn't exported", got)
+	}
+	got := readBars(t, csvDir)
+	if len(got) != 3 || got[0] != previous[0] || got[2] != previous[1] ||
+		got[1].Open != 200 || got[1].Close != 214 || got[1].Volume != 1500 {
+		t.Fatal("late day altered the surrounding CSV", got)
+	}
+	c := newOpenCounter()
+	t.Cleanup(c.restore)
+	if got := ExportOnce(rawDir, csvDir, 30, []string{"TEST"}, 0); got != 0 || c.countRaw()[gapPath] != 0 {
+		t.Fatal("imported day read again", got, c.countRaw())
+	}
+}
+
 // TestExportOnceRebuildsTailBucket — минутки, дописанные в УЖЕ экспортированный
 // день, пересобирают хвостовой 15-мин бакет (закрытие/объём добираются),
 // а не плодят дубль-бар.
@@ -165,7 +223,7 @@ func TestExportOnceRebuildsTailBucket(t *testing.T) {
 func TestWriteCSVAtomic(t *testing.T) {
 	root := t.TempDir()
 	path := root + "/X.csv"
-	if err := WriteCSV(path, []moex.Candle{{Begin: time.Now(), Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}}); err != nil {
+	if err := WriteCSV(path, []moex.Candle{{Begin: time.Now().UTC().Truncate(time.Minute), Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {

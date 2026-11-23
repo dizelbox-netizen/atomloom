@@ -29,6 +29,7 @@ export default function SearchPage({
   // Safari/IME: не трогаем value посреди композиции ввода (кириллица, T048)
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previewRead = useRef(0);
   // Раскрытый предпросмотр файла (T048): клик по хиту — аккордеон под карточкой
   const [preview, setPreview] = useState<{
     title: string;
@@ -41,29 +42,42 @@ export default function SearchPage({
     inputRef.current?.focus();
   }, []);
 
+  useEffect(() => setQuery(seed), [seed]);
+  useEffect(() => () => { previewRead.current += 1; }, []);
+
   // Дебаунс 250 мс: запрос уходит после паузы в наборе, а не на каждый символ
   useEffect(() => {
     const q = query.trim();
+    previewRead.current += 1;
+    let active = true;
+    const controller = new AbortController();
+    setPreview(null);
+    setHits([]);
+    setError(null);
     if (!q || q.length < 2) {
-      setHits([]);
-      setError(null);
       setBusy(false);
       return;
     }
     setBusy(true);
     const t = window.setTimeout(() => {
-      searchContext(q, 30)
+      searchContext(q, 30, { signal: controller.signal })
         .then((r) => {
+          if (!active) return;
           setHits(r);
           setError(null);
         })
         .catch((e) => {
+          if (!active) return;
           setHits([]);
           setError(String((e as Error)?.message || e).slice(0, 120));
         })
-        .finally(() => setBusy(false));
+        .finally(() => { if (active) setBusy(false); });
     }, 250);
-    return () => window.clearTimeout(t);
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(t);
+    };
   }, [query, retry]);
 
   const q = query.trim();
@@ -117,7 +131,7 @@ export default function SearchPage({
             </button>
           )}
         </div>
-        <div className="mt-2 text-[11px] text-muted">
+        <div className="mt-2 text-[0.75rem] text-muted">
           «редиз» найдёт «редизайн» — префиксы и опечатки работают; клик по задаче
           открывает её, по файлу — содержимое под карточкой
         </div>
@@ -175,6 +189,7 @@ export default function SearchPage({
                       <div key={hit.path}>
                         <button
                           onClick={() => {
+                            const readId = ++previewRead.current;
                             if (hit.kind === "task" && hit.task_id) {
                               onOpenTask(hit.task_id);
                               return;
@@ -190,20 +205,22 @@ export default function SearchPage({
                               content: "⏳ читаю…",
                             });
                             readContext(hit.path)
-                              .then((r) =>
+                              .then((r) => {
+                                if (previewRead.current !== readId) return;
                                 setPreview((pv) =>
                                   pv && pv.path === hit.path
                                     ? { ...pv, content: r.content || "«нет содержимого»" }
                                     : pv,
-                                ),
-                              )
-                              .catch(() =>
+                                );
+                              })
+                              .catch(() => {
+                                if (previewRead.current !== readId) return;
                                 setPreview((pv) =>
                                   pv && pv.path === hit.path
                                     ? { ...pv, content: hit.snippet || "не удалось прочитать" }
                                     : pv,
-                                ),
-                              );
+                                );
+                              });
                           }}
                           title={
                             hit.kind === "task"
@@ -221,7 +238,7 @@ export default function SearchPage({
                                 : "border-edge bg-surface/50 hover:border-accent-2/40")
                           }
                         >
-                          <div className="truncate text-[15px]">
+                          <div className="truncate text-[0.9375rem]">
                             {hit.kind === "task"
                               ? "📋"
                               : hit.kind === "knowledge"
@@ -244,10 +261,10 @@ export default function SearchPage({
                           >
                             {hl(cleanMd(hit.snippet) || hit.title, hit.matched)}
                           </div>
-                          <div className="mt-0.5 truncate text-[11px] text-muted/80">{hit.path}</div>
+                          <div className="mt-0.5 truncate text-[0.75rem] text-muted/80">{hit.path}</div>
                         </button>
                         {open && (
-                          <div className="mt-1 max-h-[60vh] overflow-auto rounded-xl border border-edge bg-surface/60 p-3 text-[13px] text-text">
+                          <div className="mt-1 max-h-[60vh] overflow-auto rounded-xl border border-edge bg-surface/60 p-3 text-[0.8125rem] text-text">
                             <Markdown text={preview.content} />
                           </div>
                         )}

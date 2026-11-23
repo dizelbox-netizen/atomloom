@@ -9,11 +9,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
-	"time"
 
 	"github.com/webview/webview_go" // пакет называется webview
 )
@@ -21,34 +20,21 @@ import (
 // runGUI запускает графическую оболочку: тот же refreshLoop и локальный HTTP-сервер
 // (d.handler() — те же контроллеры, что у --web), показанные внутри нативного окна.
 // Блокируется, пока окно открыто; по закрытию гасит сервер и фоновый цикл.
-func runGUI(ctx context.Context, d *dashboard) {
-	d.ctx = ctx
-	go d.refreshLoop(ctx)
-	d.startRealtime(ctx) // SSE-поток status/quote/trade
+func runGUI(ctx context.Context, d *dashboard, trade func(context.Context)) error {
+	listener, err := net.Listen("tcp", d.addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 
 	fmt.Printf("%sГрафическая оболочка запущена%s\n", colorYellow, colorReset)
-	fmt.Printf("Дашборд:                http://%s\n", d.addr)
+	fmt.Printf("Дашборд:                http://%s\n", listener.Addr())
 	fmt.Printf("Бумаг в списке: %d | интервал свечи: %d мин | опрос каждые %d с\n",
 		len(d.stocks), d.interval, int(d.refresh.Seconds()))
 	fmt.Printf("Портфель: %s\n", d.pf.path)
 
 	guiCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	srv := &http.Server{Addr: d.addr, Handler: d.handler()}
-	go func() { // гасим сервер по закрытию окна/ctx
-		<-guiCtx.Done()
-		shutdownCtx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer scancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}()
-	time.Sleep(300 * time.Millisecond) // дать серверу подняться до навигации
 
 	// Окно свободно масштабируется (HintNone), размер задан в логических пикселях:
 	// на Retina/HiDPI систему учитывает коэффициент масштаба сама (WKWebView), так
@@ -64,8 +50,16 @@ func runGUI(ctx context.Context, d *dashboard) {
 		fmt.Fprintln(os.Stderr, "Графическая оболочка: привязка внешних ссылок:", err)
 	}
 	w.Init(externalLinkJS)
-	w.Navigate("http://" + d.addr)
+	result := make(chan error, 1)
+	go func() {
+		err := serveDashboard(guiCtx, d, listener, trade)
+		w.Terminate()
+		result <- err
+	}()
+	w.Navigate("http://" + listener.Addr().String())
 	w.Run() // блокируется на главной goroutine (нужно для Cocoa/WebKit на macOS)
+	cancel()
+	return <-result
 }
 
 // externalLinkJS перехватывает клики по внешним ссылкам: предотвращает переход внутри

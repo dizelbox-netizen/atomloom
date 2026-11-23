@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTs } from "./utils";
+import { parseTs, taskDescription } from "./utils";
 
 // T347: сервер отдаёт метки наивным UTC («2026-11-01T14:09:02», без зоны).
 // Если такой строке дать доесть Date.parse напрямую, браузер посчитает её
@@ -30,5 +30,30 @@ describe("parseTs — метки сервера (T347)", () => {
     expect(parseTs(null)).toBeNull();
     expect(parseTs("")).toBeNull();
     expect(parseTs("не дата")).toBeNull();
+  });
+});
+
+// Уточнение владельца 14.11 17:55 (T967): во вкладке «Описание» — только
+// описание задачи. Сервер оставляет в task.text секцию «## Уточнения» —
+// taskDescription отрезает её и другие служебные заголовки.
+describe("taskDescription — описание без служебных секций (T967, 17:55)", () => {
+  it("отрезает секцию «## Уточнения» и всё после неё", () => {
+    const text = "Само описание задачи\n\nвторой абзац\n\n## Уточнения\n- ответ владельца";
+    expect(taskDescription(text)).toBe("Само описание задачи\n\nвторой абзац");
+  });
+
+  it("отрезает «## Журнал» и «## Вложения»", () => {
+    expect(taskDescription("Описание\n\n## Журнал\n- шаг")).toBe("Описание");
+    expect(taskDescription("Описание\n\n## Вложения\n- файл")).toBe("Описание");
+  });
+
+  it("inline-упоминание маркера в тексте секцию не открывает", () => {
+    const text = "читаем «## Уточнения» ниже по тексту — это часть описания";
+    expect(taskDescription(text)).toBe(text);
+  });
+
+  it("текст без служебных секций возвращается как есть (кроме краёв)", () => {
+    expect(taskDescription("  просто описание  ")).toBe("просто описание");
+    expect(taskDescription("")).toBe("");
   });
 });

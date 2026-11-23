@@ -2,6 +2,27 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import TaskResultSpeech, { plainSpeechText, speechChunks } from "./TaskResultSpeech";
 import { synthesizeSpeech } from "../api";
+import * as speechRu from "../speechRu";
+import * as api from "../api";
+
+it("словарь не грузится при открытии; закрытие карточки отменяет ожидающую озвучку", async () => {
+  window.localStorage.clear();
+  let finish!: () => void;
+  const dictionary = vi.spyOn(speechRu, "loadStressDictionary").mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+  const synthesize = vi.spyOn(api, "synthesizeSpeech").mockResolvedValue("unused.mp3");
+  try {
+    const { unmount } = render(<TaskResultSpeech text="Текст результата" label="Прослушать результат" />);
+    expect(dictionary).not.toHaveBeenCalled();
+    await act(async () => screen.getByRole("button", { name: "Прослушать результат", exact: true }).click());
+    expect(dictionary).toHaveBeenCalledTimes(1);
+    unmount();
+    await act(async () => finish());
+    expect(synthesize).not.toHaveBeenCalled();
+  } finally {
+    dictionary.mockRestore();
+    synthesize.mockRestore();
+  }
+});
 
 describe("plainSpeechText — подготовка текста к озвучиванию (T348)", () => {
   it("убирает mermaid, код-блоки, ссылки и эм-разметку", () => {
@@ -71,7 +92,7 @@ describe("synthesizeSpeech — синтез на сервере (T348)", () => {
     expect(body.cmd).toContain("test -s state/inbox/" + file);
   });
 
-  it("падение edge-tts после четырёх попыток — исключение с stderr", async () => {
+  it("падение edge-tts после пяти попыток — исключение с stderr", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async () => {
       calls += 1;
@@ -83,10 +104,11 @@ describe("synthesizeSpeech — синтез на сервере (T348)", () => {
     vi.useFakeTimers();
     const promise = synthesizeSpeech("тест", "ru-RU-SvetlanaNeural");
     const assertion = expect(promise).rejects.toThrow("NoAudioReceived");
-    await vi.advanceTimersByTimeAsync(13000);
+    // T684: пять попыток, паузы 1+2.5+5+8 = 16.5 с суммарно
+    await vi.advanceTimersByTimeAsync(17000);
     await assertion;
     vi.useRealTimers();
-    expect(calls).toBe(4);
+    expect(calls).toBe(5);
   });
 
   it("фланговый NoAudioReceived — до трёх попыток, вторая успешна", async () => {
@@ -108,6 +130,45 @@ describe("synthesizeSpeech — синтез на сервере (T348)", () => {
     vi.useRealTimers();
     expect(file).toMatch(/^tts-ru-RU-DmitryNeural-/);
     expect(calls).toBe(2);
+  });
+
+  it("Дмитрий отклонён Microsoft — фолбэк на мужской Остап (T684)", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls += 1;
+      const ok = calls > 5; // первые пять — Дмитрий, шестая — Остап
+      return new Response(JSON.stringify({
+        exit_code: ok ? 0 : 1,
+        stdout: "",
+        stderr: ok ? "" : "NoAudioReceived",
+        timed_out: false,
+      }), { status: 200 });
+    }));
+    vi.useFakeTimers();
+    const promise = synthesizeSpeech("фраза", "ru-RU-DmitryNeural");
+    // паузы Дмитрия 16.5 с + попытки Остапа
+    await vi.advanceTimersByTimeAsync(25000);
+    const file = await promise;
+    vi.useRealTimers();
+    expect(file).toMatch(/^tts-uk-UA-OstapNeural-/);
+    expect(calls).toBe(6);
+  });
+
+  it("Светлана отклонена — Остап не подключается (только ретраи)", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      calls += 1;
+      return new Response(JSON.stringify({
+        exit_code: 1, stdout: "", stderr: "NoAudioReceived", timed_out: false,
+      }), { status: 200 });
+    }));
+    vi.useFakeTimers();
+    const assertion = expect(synthesizeSpeech("фраза", "ru-RU-SvetlanaNeural"))
+      .rejects.toThrow("NoAudioReceived");
+    await vi.advanceTimersByTimeAsync(17000);
+    await assertion;
+    vi.useRealTimers();
+    expect(calls).toBe(5);
   });
 });
 

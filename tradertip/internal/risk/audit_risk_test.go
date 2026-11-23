@@ -229,8 +229,6 @@ func refUpdate(st State, cfg Config, equity float64, now time.Time) State {
 	if st.DayStart <= 0 {
 		st.DayStart = equity
 		st.DayPnL = 0
-		st.Halted = false
-		st.HaltReason = ""
 	}
 	st.Day = dayStart
 	st.DayPnL = (equity - st.DayStart) / st.DayStart
@@ -238,9 +236,6 @@ func refUpdate(st State, cfg Config, equity float64, now time.Time) State {
 		st.Halted = true
 		st.HaltReason = fmt.Sprintf("дневной лимит просадки: %.2f%% (порог -%.0f%%)",
 			st.DayPnL*100, cfg.MaxDailyLoss*100)
-	} else if st.Halted {
-		st.Halted = false
-		st.HaltReason = ""
 	}
 	return st
 }
@@ -274,7 +269,7 @@ func TestAuditUpdateDifferential(t *testing.T) {
 		{"д1 просадка -0.5%", 99_500, day1.Add(11 * time.Hour)},               // граница порога (99_500/100000-1 = -0.005)
 		{"д1 глубже порога", 99_200, day1.Add(11*time.Hour + 30*time.Minute)}, // → триггер
 		{"д1 гейт входов", 99_200, day1.Add(12 * time.Hour)},                  // halted остаётся
-		{"д1 восстановление", 99_800, day1.Add(13 * time.Hour)},               // self-heal
+		{"д1 восстановление", 99_800, day1.Add(13 * time.Hour)},               // remains latched until next session
 		{"д1 робот снова упал", 99_300, day1.Add(14 * time.Hour)},             // опять триггер
 		{"д2 новое утро", 99_500, day2.Add(10*time.Hour + 10*time.Minute)},    // сброс дня
 		{"д2 рост", 100_500, day2.Add(12 * time.Hour)},

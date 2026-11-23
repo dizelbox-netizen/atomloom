@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -397,8 +399,7 @@ func TestForecastBuffer_SourcePriority(t *testing.T) {
 }
 
 // TestForecastBuffer_RefreshAI2BuildsPlan — refreshAI2 строит буферную заявку из пути
-// ИИ2: путь реплеится на живую цену (форма относительная), по нему ищется свинг-цепочка;
-// задача помечается source="ai2". Прогон с чужого дня (не реплеится) задачи не создаёт.
+// ИИ2: исходный путь сохраняет свои цены и время; задача помечается source="ai2".
 func TestForecastBuffer_RefreshAI2BuildsPlan(t *testing.T) {
 	b := newForecastBuffer()
 	// Путь ИИ2 от 10:00 с dips/пиками: 100 → дно 99 → пик 101.
@@ -407,7 +408,7 @@ func TestForecastBuffer_RefreshAI2BuildsPlan(t *testing.T) {
 	for i, p := range []float64{100, 100, 99, 99.3, 100.2, 100.8, 101, 100.6} {
 		fc = append(fc, AI2Point{Time: atMin(10, 0).Add(time.Duration(i*15) * time.Minute), Price: p})
 	}
-	a := &AI2{path: "", data: &ai2File{Tickers: map[string]AI2Rec{"SBER": {Forecast: fc}}}}
+	a := signedAI2RecordsFixture(t, map[string]AI2Rec{"SBER": {Forecast: fc, SchemaVersion: "causal-v2", ValidationStatus: "complete", ExecutionApproval: "approved", AsOf: now.Add(-time.Minute), ValidUntil: now.Add(20 * time.Minute), Confidence: .9, MetaPass: true}}, now)
 	b.refreshAI2(a, "SBER", 100, now)
 	tk := b.tasks["SBER"]
 	if tk == nil || tk.Source != "ai2" {
@@ -416,10 +417,37 @@ func TestForecastBuffer_RefreshAI2BuildsPlan(t *testing.T) {
 	if tk.Signal != "BUY" {
 		t.Fatalf("ожидали BUY из свинг-плана пути, got %s", tk.Signal)
 	}
-	// Время входа — в будущем (реплей сдвинул путь на живое время).
+	// The scheduled entry must match an original forecast timestamp.
 	if !tk.EntryAt.After(now) {
-		t.Fatalf("время входа должно быть в будущем после реплея, got %v", tk.EntryAt)
+		t.Fatalf("entry must still be in the future, got %v", tk.EntryAt)
 	}
+	found := false
+	for _, p := range fc {
+		if tk.EntryAt.Equal(p.Time) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("entry time was rebased", tk.EntryAt)
+	}
+	if _, _, _, ok := b.offerEntry("SBER", now.Add(31*time.Minute)); ok {
+		t.Fatal("buffer revived expired forecast")
+	}
+	// A revoked forecast must clear the task even during the refresh throttle.
+	rec := *a.RecommendationByTicker("SBER")
+	rec.ExecutionApproval = "research_only"
+	raw, err := json.Marshal(ai2File{Tickers: map[string]AI2Rec{"SBER": rec}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.refreshAI2(a, "SBER", 100, now.Add(time.Second))
+	if b.tasks["SBER"] != nil {
+		t.Fatal("throttle retained unapproved plan")
+	}
+
 }
 
 // TestForecastBuffer_PersistSource — источник заявки переживает рестарт (save/restore).

@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — ИИ-модуль</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=29">
+<link rel="stylesheet" href="/assets/custom.css?v=44">
 </head>
 <body class="bg-body-tertiary sidebar-on">
 
@@ -16,7 +16,7 @@
 <!-- Шапка в стиле главной страницы (dark-hero) -->
 <header class="dark-hero border-bottom mb-3">
   <div class="container-xl py-3 lh-1">
-    <div class="row flex-nowrap justify-content-between align-items-center gx-2">
+    <div class="row flex-wrap justify-content-between align-items-center gx-2 gy-2">
       <div class="col-auto pt-1 d-flex align-items-center gap-3">
         <button class="navbar-toggler d-lg-none border-0 p-1 me-1" type="button"
                 data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas"
@@ -24,11 +24,10 @@
           <span class="navbar-toggler-icon"></span>
         </button>
         <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
-        <span class="small theme-muted text-nowrap d-none d-md-inline">ИИ-модуль · <span id="sub">загрузка…</span></span>
+        <div class="lh-sm"><h1 class="h6 mb-0">ИИ-модуль</h1><span class="small theme-muted" id="sub" role="status">Загрузка…</span></div>
       </div>
-      <!-- Кнопки навигации в одну строку (как на /ai-forecast): правый блок держим nowrap,
-           левый — динамическим, чтобы при 4-5 ссылках не «ехали» в 2-3 строки. -->
-      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
+      <!-- Navigation wraps within the available desktop/sidebar width. -->
+      <div class="header-page-links col-auto ms-auto d-flex flex-wrap justify-content-end align-items-center gap-2">
         <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
         <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
         <a class="btn btn-light btn-sm fw-semibold" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
@@ -43,11 +42,42 @@
 
 <main class="container-xl py-3">
 
+  <!-- Отчёт по акции: график точек входа/выхода -->
+  <div class="card shadow-sm mb-4">
+    <div class="card-header bg-transparent fw-semibold">Отчёт по акции — оптимальные точки входа/выхода</div>
+    <div class="card-body">
+      <div class="row g-3 align-items-end mb-3">
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="ticker">Акция</label>
+          <select class="form-select form-select-sm w-auto mw-100" id="ticker"><option value="">— выберите —</option></select>
+        </div>
+        <div class="col-auto">
+          <label class="form-label small text-secondary mb-1" for="day">День</label>
+          <input class="form-control form-control-sm" type="date" id="day">
+        </div>
+        <div class="col-auto">
+          <button class="btn btn-dark btn-sm" id="apply">Показать</button>
+        </div>
+      </div>
+      <div id="actualPriceBox" class="desk-price mb-3" role="region" aria-label="Свечи выбранного дня"></div>
+      <p id="dayNotice" class="small text-secondary mb-2" role="status" hidden></p>
+      <div id="strategyDetails" class="strategy-details" hidden></div>
+      <div id="forecastSourceStatus" aria-live="polite"></div>
+      <div id="rangeEvidence" class="table-responsive" hidden></div>
+      <div id="reversalInputStatus" aria-live="polite"></div>
+      <div id="classifierArchive" class="small text-secondary mb-2" style="white-space: pre-line" aria-live="polite" hidden></div>
+      <div id="ai2Status" class="small text-secondary mb-2" aria-live="polite" hidden></div>
+      <div id="ai2Outcomes" class="table-responsive" hidden></div>
+      <div id="chartBox"><div class="muted">Выберите акцию и день, чтобы увидеть график точек входа/выхода.</div></div>
+      <div id="pointsBox" class="table-responsive"></div>
+    </div>
+  </div>
+
   <!-- Состояние модели -->
   <div class="card shadow-sm mb-4">
     <div class="card-header bg-transparent fw-semibold d-flex flex-wrap justify-content-between align-items-center gap-2">
       <span>Состояние модели</span>
-      <span class="d-flex gap-2 align-items-center">
+      <span class="d-flex flex-wrap gap-2 align-items-center">
         <span id="retrainMsg" class="small"></span>
         <button class="btn btn-sm btn-dark" id="retrainBtn" title="Разметить все сырые данные в raw по точкам покупки/продажи и переобучить модель">
           <i class="bi bi-arrow-repeat me-1"></i>Переразметить и переобучить
@@ -61,44 +91,27 @@
 
   <!-- Реально-временные рекомендации -->
   <div class="card shadow-sm mb-4">
-    <div class="card-header bg-transparent fw-semibold">Реально-временные рекомендации ИИ-модуля</div>
+    <div class="card-header bg-transparent fw-semibold">Исследовательские рекомендации · текущие свечи</div>
     <div class="card-body p-0 table-responsive">
       <table class="table table-sm table-hover align-middle mb-0" id="recsTable">
         <thead><tr>
           <th>Тикер</th><th>Сигнал</th><th>Уверенность</th><th>Цена</th>
-          <th>Цель</th><th>Стоп</th><th>Время</th><th>P(buy)</th><th>P(sell)</th>
+          <th>Цель</th><th>Стоп</th><th>Получен (МСК)</th><th>P(buy)</th><th>P(sell)</th>
         </tr></thead>
         <tbody></tbody>
       </table>
     </div>
   </div>
 
-  <!-- Отчёт по акции: график точек входа/выхода -->
-  <div class="card shadow-sm mb-4">
-    <div class="card-header bg-transparent fw-semibold">Отчёт по акции — оптимальные точки входа/выхода</div>
-    <div class="card-body">
-      <div class="row g-3 align-items-end mb-3">
-        <div class="col-auto">
-          <label class="form-label small text-secondary mb-1" for="ticker">Акция</label>
-          <select class="form-select form-select-sm" id="ticker" style="width:auto"><option value="">— выберите —</option></select>
-        </div>
-        <div class="col-auto">
-          <label class="form-label small text-secondary mb-1" for="day">День</label>
-          <input class="form-control form-control-sm" type="date" id="day">
-        </div>
-        <div class="col-auto">
-          <button class="btn btn-dark btn-sm" id="apply">Показать</button>
-        </div>
-      </div>
-      <div id="chartBox"><div class="muted">Выберите акцию и день, чтобы увидеть график точек входа/выхода.</div></div>
-      <div id="pointsBox"></div>
-    </div>
-  </div>
 
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=40"></script>
+<script src="/assets/ai_forecast.js?v=70"></script>
+<script src="/assets/cycle_decision.js?v=36"></script>
+<script src="/assets/ai_model_state.js"></script>
+<script src="/assets/candles.js"></script>
+<script src="/assets/price_history.js"></script>
 <script>
 // Общий сайдбар: на этой странице нет якорей-разделов, поэтому убираем их из списка
 // (динамическая навигация #sidebarNav/#canvasNav), оставляя ссылки Аналитика/ИИ-модуль/ИИ-прогноз/Документация.
@@ -107,43 +120,44 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt2 = n => (n==null||isNaN(n)) ? "—" : Number(n).toFixed(2);
 const fmt3 = n => (n==null||isNaN(n)) ? "—" : Number(n).toFixed(3);
-const today = () => new Date().toISOString().slice(0,10);
+const today = () => {
+  const p=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+};
 
 // Для тултипа цены/времени при наведении на линию графика.
 let chartBars = [];   // [{t,b,c}]: время и цена закрытия по каждому бару
 let chartTipBound = false;
 
 async function api(path){
-  const res = await fetch(path);
+  const res = await fetch(path, {signal: AbortSignal.timeout(15000), cache: "no-store"});
   if(!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
-function modelHTML(info){
-  let m = `<span class="fw-semibold">Модель: </span>`;
-  m += info.trained
-    ? `<span class="gbadge ok">&#10003; обучена</span>`
-    : `<span class="gbadge warn">&#9679; сбор данных (обучится после первого закрытия дня)</span>`;
-  m += ` <span class="muted">· датасет: <b>${info.dataset_size}</b> точек · EOD-обучений: <b>${info.eod_runs}</b>` +
-       ` · алгоритм: ${esc(info.algorithm||"")} · порог решения: ${fmt2(info.decision_threshold)}</span>`;
-  const e = info.last_eval;
-  if(e){
-    m += `<div class="small muted mt-2">Оценка на отложенной выборке (N=${e.N}): ` +
-         `BUY precision=${fmt3(e.PrecisionBuy)} recall=${fmt3(e.RecallBuy)} F1=${fmt3(e.F1Buy)}` +
-         ` · SELL precision=${fmt3(e.PrecisionSell)} recall=${fmt3(e.RecallSell)} F1=${fmt3(e.F1Sell)}</div>`;
-  }
-  return m;
+function modelHTML(info, enabled,work,daily){
+  const state=TraderTipAIState.describe({enabled,info});
+  let html=TraderTipAIState.noticeHTML(state)+TraderTipAIState.admissionHTML(info?.sandbox_admission)+TraderTipAIState.dailyHTML(daily)+TraderTipAIState.workHTML(work)+TraderTipAIState.rawHTML(info?.raw_recording)+TraderTipAIState.finalizationHTML(info?.finalization);
+  if(!info || typeof info.trained!=='boolean'||state.code==='UNAVAILABLE'||state.code==='DISABLED')return html;
+  const count=value=>Number.isFinite(value)&&value>=0?value.toLocaleString('ru-RU'):"—";
+  html+=`<div class="small text-secondary mt-2">В текущем наборе разметки <b>${count(info.dataset_size)}</b> точек · завершено обработок архива <b>${count(info.eod_runs)}</b> · алгоритм ${esc(info.algorithm||"—")} · порог решения ${fmt2(info.decision_threshold)}</div>`;
+  html+=TraderTipAIState.trainingHTML(info);
+  if(!state.blocked)html+=TraderTipAIState.classificationHTML(info);
+  return html;
 }
 
 function recRow(r){
   const cls = r.action==="BUY" ? "buy" : (r.action==="SELL" ? "sell" : "hold");
   const link = `<a href="#" class="js-pick" data-t="`+esc(r.ticker)+`">`+esc(r.ticker)+`</a>`;
+  const evaluated = Number.isFinite(r.price) && r.price > 0;
+  const closed = r.coverage?.complete;
+  const coverage = Number.isInteger(closed) ? `<div class="small text-secondary">Полных интервалов: ${closed}</div>` : "";
   return `<tr><td>${link}</td>`+
-         `<td><span class="gbadge ${cls}">${esc(r.action)}</span></td>`+
-         `<td>${fmt2(r.confidence)}</td><td>${fmt2(r.price)}</td>`+
-         `<td>${fmt2(r.target_price)}</td><td>${fmt2(r.stop_loss)}</td>`+
-         `<td>${esc((r.time||"").slice(11,16))}</td>`+
-         `<td>${fmt3(r.probs&&r.probs.Buy)}</td><td>${fmt3(r.probs&&r.probs.Sell)}</td></tr>`;
+         `<td><span class="gbadge ${cls}">${evaluated ? esc(r.action) : "Нет расчёта"}</span>${r.veto_reason?`<div class="small text-secondary text-wrap">${esc(r.veto_reason)}</div>`:""}${coverage}</td>`+
+         `<td>${evaluated ? fmt2(r.confidence) : "—"}</td><td>${evaluated ? fmt2(r.price) : "—"}</td>`+
+         `<td>${r.target_price > 0 ? fmt2(r.target_price) : "—"}</td><td>${r.stop_loss > 0 ? fmt2(r.stop_loss) : "—"}</td>`+
+         `<td>${esc(Number.isFinite(Date.parse(r.time))?new Date(r.time).toLocaleTimeString("ru-RU",{timeZone:"Europe/Moscow",hour:"2-digit",minute:"2-digit"}):"—")}</td>`+
+         `<td>${evaluated ? fmt3(r.probs?.Buy) : "—"}</td><td>${evaluated ? fmt3(r.probs?.Sell) : "—"}</td></tr>`;
 }
 
 // График (chartSVG/toMin/fmtHM) — общий модуль assets/ai_forecast.js, подключён выше.
@@ -160,7 +174,7 @@ function bindChartHover(){
     if(!b){ hideChartTip(); return; }
     const tip = $("#aiTip"), wrap = $("#aiWrap");
     if(!tip || !wrap) return;
-    tip.innerHTML = `${fmt2(b.c)} ₽ · ${(b.t||"").slice(11,16)}`;
+    tip.innerHTML = `${fmt2(b.c)} ₽ · ${aiForecastChart.mskLabel(b.t)}`;
     tip.style.display = "block";
     const r = wrap.getBoundingClientRect();
     let lx = e.clientX - r.left + 14, ly = e.clientY - r.top - 34;
@@ -188,27 +202,29 @@ function pointsTable(pts){
     // есть лучший выход — показываем его; пусто для продаж/hold.
     let tps="—";
     if(p.Target===1){
-      const list=(p.take_profits||[]).map(t=>esc((t.time||"").slice(11,16))+"@"+fmt2(t.price)).join(", ");
-      tps = list || (p.exit_time ? esc((p.exit_time||"").slice(11,16))+"@"+fmt2(p.exit_price) : "—");
+      const list=(p.take_profits||[]).map(t=>esc(aiForecastChart.mskLabel(t.time))+"@"+fmt2(t.price)).join(", ");
+      tps = list || (p.exit_time ? esc(aiForecastChart.mskLabel(p.exit_time))+"@"+fmt2(p.exit_price) : "—");
     }
-    h+=`<tr><td class="text-body-secondary">${esc(p.ticker||"")}</td><td>${esc((p.bar.Time||"").slice(11,16))}</td><td>${fmt2(p.bar.Close)}</td><td>${side}</td><td>${fmt2(p.GainPct)}%</td><td class="text-body-secondary">${tps}</td></tr>`;
+    h+=`<tr><td class="text-body-secondary">${esc(p.ticker||"")}</td><td>${esc(aiForecastChart.mskLabel(p.bar.Time))}</td><td>${fmt2(p.bar.Close)}</td><td>${side}</td><td>${fmt2(p.GainPct)}%</td><td class="text-body-secondary">${tps}</td></tr>`;
   });
   return h+"</tbody></table>";
 }
 
 // renderRecs — рисует таблицу реально-временных рекомендаций по ответу /api/ai-strategy.
 function renderRecs(d){
+  const state=TraderTipAIState.describe(d);
+  if(state.blocked){
+    $("#recsTable thead").hidden=true;
+    $("#recsTable tbody").innerHTML=`<tr><td colspan="9" class="text-secondary text-wrap text-center py-3">${esc(state.label)}. ${esc(state.message)}</td></tr>`;
+    return;
+  }
+
   const byT = {};
   (d.recommendations||[]).forEach(r=>byT[r.ticker]=r);
   const tbody = $("#recsTable tbody");
+  $("#recsTable thead").hidden = !(d.recommendations||[]).length;
   if(!(d.recommendations||[]).length){
-    // Модуль ещё не выдал ни одной рекомендации (фоновый цикл не завершил первый опрос
-    // свечей или источник пока не отдаёт данные). Объясняем, чем это вызвано, а не
-    // показываем «нет рекомендации» по каждому тикеру — это выглядело как поломка.
-    tbody.innerHTML = `<tr><td colspan="9" class="muted text-center py-3">Фоновый цикл ИИ ещё не собрал данные по тикерам — `+
-      `рекомендации появятся автоматически после первого опроса свечей (раз в ~30с). `+
-      `Если таблица остаётся пустой — проверьте, что рабочий источник свечей (MOEX/T-Инвестиции) `+
-      `отдаёт данные в это время суток.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-secondary text-wrap text-center py-3">Модель обучена для исследования. Ожидается расчёт по свежим закрытым свечам.</td></tr>`;
     return;
   }
   const rows = (d.stocks||[]).map(s=>byT[s.ticker] ? recRow(byT[s.ticker]) :
@@ -216,148 +232,218 @@ function renderRecs(d){
   tbody.innerHTML = rows || `<tr><td colspan="9" class="muted text-center">Нет данных</td></tr>`;
 }
 
-// renderAIConsensus — сводный ИИ-блок по выбранной акции: вердикт всех нейросетей
-// (рекомендация ИИ-модуля, прогноз цены, движковая модель сделок) в одном контексте.
-function renderAIConsensus(t, ticker){
+function renderAIObservations(t){
   if(!t) return "";
-  const v = t.verdict||{};
-  const actCls = v.action==="BUY"?"buy":(v.action==="SELL"?"sell":"hold");
   const model = t.model, fc = t.forecast||{}, en = t.engine||{};
   const fmtdir = d=> d==="up" ? "вверх ▲" : (d==="down" ? "вниз ▼" : "флэт");
   const upCls = fc.direction==="up" ? "style='color:#2ecc71'" : (fc.direction==="down" ? "style='color:#e74c3c'" : "class='muted'");
   let h = `<div class="card mb-2"><div class="card-body py-2">
-    <div class="d-flex flex-wrap gap-3 align-items-center">
-      <div class="text-nowrap"><span class="fw-semibold">ИИ-вердикт:</span>
-        <span class="gbadge ${actCls}">${esc(v.action||"—")}</span>
-        <span class="muted small ms-1">согласие поддержки ${fmt2((v.strength||0)*100)}%</span></div>
-      <div class="small theme-muted" style="min-width:220px;flex:1">${esc(v.reason||"")}</div>
-    </div>`;
+    <section id="aiCycleDecision" class="mb-2" aria-labelledby="aiCycleHeading">
+      <div class="d-flex flex-wrap justify-content-between gap-1">
+        <h3 id="aiCycleHeading" class="h6 mb-0">Решение движка</h3>
+        <time class="small text-body-secondary"></time>
+      </div>
+      <p class="small text-body-secondary mb-0" data-cycle-note role="status">Нет данных завершённого торгового цикла.</p>
+      <dl class="cycle-decision-stages mt-2 mb-0" hidden></dl>
+    </section>`;
   h += `<table class="table table-sm mt-2 mb-0 small" style="width:auto"><tbody>`;
-  h += `<tr><td class="text-secondary text-nowrap">Рекомендация ИИ-модуля</td><td>`+
-       (model ? `<span class="gbadge ${model.action==="BUY"?"buy":(model.action==="SELL"?"sell":"hold")}">${esc(model.action)}</span>`+
-                ` уверенность <b>${fmt2(model.confidence)}</b>`+
+  h += `<tr><td class="text-secondary">Рекомендация ИИ-модуля</td><td>`+
+       (model?.price > 0 ? `<span class="gbadge ${model.action==="BUY"?"buy":(model.action==="SELL"?"sell":"hold")}">${esc(model.action)}</span>`+
+                ` ${model.trained ? "балл модели" : "оценка по правилам"} <b>${fmt2(model.confidence)}</b>`+
                 (model.trained ? ` <span class="muted">цель ${fmt2(model.target_price)} · стоп ${fmt2(model.stop_loss)}</span>` : ``)
-        : `<span class="muted">нет</span>`) + `</td></tr>`;
-  h += `<tr><td class="text-secondary text-nowrap">Прогноз цены (нейросеть)</td><td>`+
+        : `<span class="muted" data-classifier-input-issue>${esc(t.modelIssue || "Нет свежего расчёта")}</span>`) + `</td></tr>`;
+  const comparison=t.classifierResearch;
+  if(comparison){
+    const fit=comparison.training;
+    const source=Number.isSafeInteger(fit?.examples)&&Number.isSafeInteger(fit?.tickers)
+      ? `${fit.examples.toLocaleString("ru-RU")} примеров по ${fit.tickers.toLocaleString("ru-RU")} бумагам` : "";
+    const status={waiting_for_candle:"Ожидает свежую закрытую свечу",current_session_only:"Сравнение доступно за текущую сессию",
+      excluded:"Бумага исключена из текущего исследования",incompatible_input:"Несовместимая схема признаков или интервал свечей",
+      model_inputs_not_available_at_prediction:"Свеча предшествует завершению обучения"};
+    const signal=comparison.signal;
+    h+=`<tr data-classifier-comparison><td class="text-secondary">ИИ-модель на десятилетней истории</td><td>`+
+      (comparison.status==="observed"&&["BUY","SELL","HOLD"].includes(signal?.action)&&Number.isFinite(signal.score)
+        ? `<b>${esc(signal.action)}</b> · балл ${fmt2(signal.score)} · свеча ${esc(aiForecastChart.mskLabel(signal.barClosedAt))} МСК`+
+          (signal.vetoReason?`<div class="muted">${esc(signal.vetoReason)}</div>`:"")
+        : `<span class="muted">${esc(status[comparison.status]||"Не удалось рассчитать признаки закрытой свечи")}</span>`)+
+      `<div class="muted">Сравнение сигналов${source?" · "+esc(source):""}</div></td></tr>`;
+    const verified=t.classifierResults;
+    if(verified){
+      let message="За выбранную дату сохранённых сигналов пока нет.";
+      let metrics="";
+      if(verified.status==="unavailable")message="Журнал ИИ требует сверки.";
+      if(verified.status==="observed"){
+        const counts=[`${verified.settled} из ${verified.recorded} сверены`];
+        if(verified.pending>0)counts.push(`ждут закрытия ${verified.pending}`);
+        if(verified.missing>0)counts.push(`нет закрытия ${verified.missing}`);
+        if(verified.revised>0)counts.push(`свеча исправлена ${verified.revised}`);
+        message=counts.join(" · ");
+        const metric=(label,row)=>Number.isFinite(row?.meanAfterCostPct)
+          ? `${label} ${fmt2(row.meanAfterCostPct)}% · ${row.positiveAfterCost} из ${row.buy+row.sell} в плюс`
+          : `${label} без направленных сигналов`;
+        if(verified.settled>0)metrics=`<div class="muted">Среднее движение через час по направлению сигнала с условными расходами ${fmt2(verified.hypotheticalCostPct)}%<br>${esc(metric("Штатная",verified.scores?.reference))}<br>${esc(metric("Десятилетняя",verified.scores?.candidate))}</div>`;
+      }
+      h+=`<tr data-classifier-results><td class="text-secondary">Проверка через час</td><td>${esc(message)}${metrics}</td></tr>`;
+    }
+  }
+  h += `<tr><td class="text-secondary">Сценарий цены</td><td>`+
        (fc.points ? `${fmt2(fc.current)} → <b>${fmt2(fc.end_of_day)}</b> <span ${upCls}>${fmtdir(fc.direction)}</span> `+
                    `<span class="muted">(${(fc.change_pct>=0?"+":"")+fc.change_pct.toFixed(2)}%, диапазон ${fmt2(fc.range_low)}…${fmt2(fc.range_high)}, ${fc.points} точек)</span>`
         : `<span class="muted">нет прогноза</span>`) + `</td></tr>`;
-  h += `<tr><td class="text-secondary text-nowrap">Модель сделок (MLP+опыт)</td><td>`+
-       (en.enabled ? `bias <b>${fmt2(en.bias)}</b> · edge <b>${fmt2(en.edge)}</b> · размер входа ×${fmt2(en.model_factor||1)}`
+  h += `<tr><td class="text-secondary">Модель сделок (MLP+опыт)</td><td>`+
+       (en.enabled && en.model_factor > 0 ? `bias <b>${fmt2(en.bias)}</b> · edge <b>${fmt2(en.edge)}</b> · размер входа ×${fmt2(en.model_factor)}`
         : `<span class="muted">нет опыта/обучения</span>`) + `</td></tr>`;
   h += `</tbody></table></div></div>`;
   return h;
 }
 
-// refresh/autoRefresh — периодическое обновление состояния модели и таблицы
-// рекомендаций. Страница обычно открывается раньше, чем фоновый цикл ИИ успевает
-// выдать первые рекомендации (опрос раз в --ai-refresh, ~30с), поэтому без
-// автообновления таблица долго пустует. График/точки при этом не трогаем.
-async function autoRefresh(){
-  const ticker = $("#ticker").value, day = $("#day").value || today();
+let modelEpoch=0;
+function selectedReport(){return JSON.stringify([$("#ticker").value,$("#day").value||today()]);}
+function clearReport(message){
+  renderPreviousAISession($("#dayNotice"),null);
+  $("#strategyDetails").hidden=true;
+  renderForecastSource($("#forecastSourceStatus"),null);
+  renderPriceRangeEvidence($("#rangeEvidence"),null);
+  renderForecastSource($("#reversalInputStatus"),null);
+  renderClassifierArchive($("#classifierArchive"),null);
+  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"));
+  chartBars=[];
+  $("#chartBox").innerHTML=`<div class="text-secondary text-break">${esc(message)}</div>`;
+  $("#pointsBox").innerHTML="";
+}
+function showUnavailable(){
+  const state=TraderTipAIState.unavailable();
+  $("#sub").textContent=state.label;
+  TraderTipAIState.render($("#modelBox"),state);
+  $("#recsTable thead").hidden=true;
+  $("#recsTable tbody").innerHTML=`<tr><td colspan="9" class="text-secondary text-wrap text-center py-3">${esc(state.message)}</td></tr>`;
+  clearReport(state.message);
+}
+async function readModel(url){
+  const token=++modelEpoch,selection=selectedReport();
   try{
-    const d = await api(`/api/ai-strategy?ticker=${encodeURIComponent(ticker)}&day=${encodeURIComponent(day)}`);
-    if(d && d.enabled){
-      $("#sub").textContent = d.info && d.info.trained ? "обучена" : "сбор данных";
-      $("#modelBox").innerHTML = modelHTML(d.info);
-      renderRecs(d);
-    }
-  }catch(e){ /* тихий пропуск цикла — не заваливаем страницу, дождёмся следующего */
+    const d=await api(url);
+    if(token!==modelEpoch||selection!==selectedReport())return null;
+    const state=TraderTipAIState.describe(d);
+    $("#sub").textContent=state.label;
+    $("#modelBox").innerHTML=modelHTML(d?.info,d?.enabled,d?.catchup,d?.daily_research);
+    renderRecs(d);
+    if(!d?.ai2Configured&&(d?.enabled!==true||state.code==='UNAVAILABLE')){clearReport(state.message);return null;}
+    return d;
+  }catch(error){
+    if(token===modelEpoch&&selection===selectedReport())showUnavailable();
+    return null;
   }
 }
-
-// refreshChart — быстрый пересчёт ТОЛЬКО графика и точек выбранной акции каждые 5с
-// (не трогает состояние модели/рекомендации — их обновляет медленный autoRefresh).
-// Вынесен отдельно от load(), чтобы перерисовка графика не сбрасывала модель и
-// рекомендации и не моргала селектором акций.
-async function refreshChart(){
-  const ticker = $("#ticker").value, day = $("#day").value || today();
-  if(!ticker) return; // без выбранной акции графика нет — не пересчитываем
-  let d;
-  try { d = await api(`/api/ai-strategy?ticker=${encodeURIComponent(ticker)}&day=${encodeURIComponent(day)}`); }
-  catch(e){ return; }
-  if(!d.enabled) return;
-  // Обновляем только сводный ИИ-блок, линию цены/прогноз и таблицу точек входа/выхода.
-  chartBars = (d.bars||[]).map(b=>({t:b.bar.Time, c:b.bar.Close}));
-  $("#chartBox").innerHTML = renderAIConsensus(d.tickerAI, ticker)+
-    `<div id="aiWrap" style="position:relative">`+
-    chartSVG(d.bars, d.points, d.forecast, ticker, day, d.forecast2, d.forecast3, d.forecastDivergence)+
-    `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;`+
-    `border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div>`+
-    `</div>`;
-  if((d.points||[]).length){
-    $("#pointsBox").innerHTML = pointsTable(d.points);
-  } else if(d.bars && d.bars.length >= 2){
-    $("#pointsBox").innerHTML = `<div class="small text-secondary mt-2">Данные за день есть, но размеченных точек BUY/SELL нет (ни один бар не достиг критерия: целевое движение за горизонт без просадки). Показана линия цены.</div>`;
-  }
+function noBuyLegend(d){
+  const count = (d.no_buy_periods || []).length;
+  return count ? `<div class="small text-warning mt-2">Жёлтые зоны: исторические периоды «не покупать» (${count}). Максимальный ход после входа на следующем открытии не покрывал заданные издержки. Разметка известна только после завершения горизонта; это материал для обучения, а не сигнал, известный заранее.</div>` : "";
 }
-
-
-async function load(){
-  const ticker = $("#ticker").value, day = $("#day").value || today();
-  let d;
-  try { d = await api(`/api/ai-strategy?ticker=${encodeURIComponent(ticker)}&day=${encodeURIComponent(day)}`); }
-  catch(e){ $("#sub").textContent="ошибка загрузки"; return; }
-  if(!d.enabled){
-    $("#sub").textContent="выключен";
-    $("#modelBox").innerHTML = `<span class="warn">ИИ-модуль выключен.</span> Запустите программу с флагом <code>--ai-strategy</code>.`;
+function renderStrategies(snapshot, day){
+  const host=$("#strategyDetails");
+  host.hidden=day!==today();
+  if(host.hidden)return;
+  const scores=Object.entries(snapshot?.scores||{}).filter(([,score])=>Number.isFinite(score));
+  if(!scores.length){
+    host.textContent=snapshot?.dataIssue ? "Торговые стратегии ожидают пригодную котировку." : "Расчёт торговых стратегий ещё не поступил.";
     return;
   }
-  $("#sub").textContent = d.info && d.info.trained ? "обучена" : "сбор данных";
-  $("#modelBox").innerHTML = modelHTML(d.info);
-  // Наполняем селектор акций всем рабочим списком (по которым идёт торговля),
-  // без дублей и без потери текущего выбора.
-  const sel = $("#ticker");
-  if(!sel.dataset.filled && (d.stocks||[]).length){
-    sel.dataset.filled="1";
-    (d.stocks||[]).forEach(s=>{
-      const o=document.createElement("option"); o.value=s.ticker; o.textContent=s.ticker+" — "+s.name; sel.appendChild(o);
-    });
-  }
-  renderRecs(d);
+  scores.sort((a,b)=>Math.abs(b[1])-Math.abs(a[1])||a[0].localeCompare(b[0],"ru"));
+  const state=snapshot.dataIssue ? "Котировка устарела. Показан последний расчёт." : snapshot.raw;
+  const rows=scores.map(([name,score])=>`<tr><th scope="row">${esc(name)}</th><td class="num">${fmt2(score)}</td><td>${name===snapshot.winner?"Выбрана":"—"}</td></tr>`).join("");
+  const open=host.querySelector("details")?.open ? " open" : "";
+  host.innerHTML=`<details${open}><summary>Торговые стратегии · ${esc(state)} · ${esc(aiForecastChart.mskLabel(snapshot.observedAt))} МСК</summary>
+    <div class="table-responsive"><table class="table tt-table table-sm mb-0"><thead><tr><th>Стратегия</th><th class="num">Балл</th><th>Отбор</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+}
+function renderReport(d,ticker,day){
+  renderStrategies(d.tickerAI?.strategies,day);
+  renderForecastDiagnostics($("#forecastSourceStatus"),$("#reversalInputStatus"),d);
+  renderPriceRangeEvidence($("#rangeEvidence"),d);
+  renderClassifierArchive($("#classifierArchive"),d.classifierArchive);
+  renderAI2Status($("#ai2Status"),d,$("#ai2Outcomes"));
+  renderPreviousAISession($("#dayNotice"),d.previousSession,date=>{
+    $("#day").value = date;
+    loadSelectedReport();
+  }, openedArchive ? () => { $("#day").value = today(); loadSelectedReport(); } : null);
+  chartBars=(d.bars||[]).map(b=>({t:b.closedAt||b.bar.Time,c:b.bar.Close}));
+  const box=$("#chartBox");
+  box.innerHTML=renderAIObservations(d.tickerAI)+
+    `<div id="aiWrap" style="position:relative">`+
+    chartSVG(d.bars,d.points,d.forecast,ticker,day,d.forecast2,d.forecast3,d.forecastDivergence,d.no_buy_periods,box.clientWidth,!!d.ai2?.forecast_quality,d.forecastAlternative,d.rangeObservation)+
+    `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div></div>`;
+  const decision = $("#aiCycleDecision");
+  if(decision)window.TraderTipCycleDecision?.render(decision,d.tickerAI?.decision,ticker,
+    {observation:d.tickerAI?.cycle,message:d.tickerAI?.cycleMessage});
+  if(!chartTipBound){chartTipBound=true;bindChartHover();}
+  $("#pointsBox").innerHTML=(d.points||[]).length?pointsTable(d.points):
+    ((d.bars||[]).length>=2?`<div class="small text-secondary mt-2">Данные за день есть, но размеченных точек BUY/SELL нет. Показана линия цены.</div>`:"");
+  $("#pointsBox").innerHTML+=noBuyLegend(d);
+}
+let activeReport;
+let followReportToday = true;
+let openLatest = true;
+let openedArchive = false;
+const preferredPriceTicker = new URLSearchParams(location.search).get("ticker");
+function refreshPrice(){
+  return TraderTipPrices.showSelection($("#actualPriceBox"),$("#ticker"),$("#day"),today,preferredPriceTicker);
+}
+async function load(){
+  const task = refreshPrice().then(loadReport);
+  activeReport = task;
+  try { await task; }
+  finally { if (activeReport === task) activeReport = null; }
+}
+
+function loadSelectedReport(){
+  openLatest = false;
+  openedArchive = false;
+  followReportToday = !$("#day").value || $("#day").value === today();
+  ++modelEpoch;
+  return load();
+}
+
+function autoRefresh(){
+  if(followReportToday)$("#day").value=today();
+  return load();
+}
+
+async function loadReport(){
+  const ticker=$("#ticker").value,day=$("#day").value||today();
+  const latest = openLatest && !!ticker;
+  const query = new URLSearchParams({view: "report", ticker});
+  if(latest) query.set("session", "latest");
+  else query.set("day", day);
+  const d=await readModel(`/api/ai-strategy?${query}`);
+  if(!d)return;
   // Без выбранной акции график и список точек входа/выхода не показываем —
   // остаются только состояние модели и таблица рекомендаций.
   if(!ticker){
+    renderPriceRangeEvidence($("#rangeEvidence"),null);
     $("#chartBox").innerHTML = `<div class="muted">Выберите акцию, чтобы увидеть график точек входа/выхода.</div>`;
     $("#pointsBox").innerHTML = "";
     return;
   }
-  // График: линия цены строится по ВСЕМ барам дня (даже если BUY/SELL точек нет —
-  // данные в raw есть), маркеры входа/выхода — по размеченным точкам.
-  const hasBars = d.bars && d.bars.length >= 2;
-  chartBars = (d.bars||[]).map(b=>({t:b.bar.Time, c:b.bar.Close}));
-  $("#chartBox").innerHTML = renderAIConsensus(d.tickerAI, ticker)+
-    `<div id="aiWrap" style="position:relative">`+
-    chartSVG(d.bars, d.points, d.forecast, ticker||d.ticker, day, d.forecast2, d.forecast3, d.forecastDivergence)+
-    `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;`+
-    `border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div>`+
-    `</div>`;
-  if(!chartTipBound){ chartTipBound = true; bindChartHover(); }
-  if(hasBars && (!d.points || !d.points.length)){
-    $("#pointsBox").innerHTML = `<div class="small text-secondary mt-2">Данные за день есть, но размеченных точек BUY/SELL нет (ни один бар не достиг критерия: целевое движение за горизонт без просадки). Показана линия цены.</div>`;
-  } else {
-    $("#pointsBox").innerHTML = pointsTable(d.points);
+  openLatest = false;
+  if(latest && d.day < day && d.bars?.length >= 2){
+    $("#day").value = d.day;
+    openedArchive = true;
+    followReportToday = false;
+    refreshPrice();
   }
-  // Авто-подбор даты только когда по выбранному дню НЕТ данных вовсе (пуст bars):
-  // подставляем последнюю дату с данными. Если данные есть — уважаем выбор, линия отрисуется.
-  if(ticker && !hasBars && (d.available_days||[]).length && !load.autoDay){
-    load.autoDay = true;
-    const last = d.available_days[d.available_days.length-1];
-    if(last && last !== day){ $("#day").value = last; load(); }
-  } else {
-    load.autoDay = false;
-  }
+  renderReport(d,ticker,d.day || day);
 }
 
 // Клик по тикеру в таблице рекомендаций выбирает акцию для отчёта.
 document.addEventListener("click", e=>{
   const pick = e.target.closest && e.target.closest(".js-pick");
   if(pick){ e.preventDefault(); const t=pick.getAttribute("data-t");
-    $("#ticker").value=t; load();
+    $("#ticker").value=t; loadSelectedReport();
     window.scrollTo({top: $("#chartBox").getBoundingClientRect().top + window.pageYOffset - 80, behavior:"smooth"});
   }
 });
-$("#apply").addEventListener("click", load);
+$("#apply").addEventListener("click", loadSelectedReport);
+$("#ticker").addEventListener("change", loadSelectedReport);
+$("#day").addEventListener("change", loadSelectedReport);
 $("#day").value = today();
 
 // Кнопка «Переразметить и переобучить»: принудительно размечает все сырые данные
@@ -368,31 +454,19 @@ $("#retrainBtn").addEventListener("click", async ()=>{
   msg.innerHTML = `<span class="theme-muted">размечаю и переобучаю…</span>`;
   try{
     const res = await fetch("/api/ai-strategy/retrain", {method:"POST"});
+    if(!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     const j = await res.json();
-    if(j.error){
-      msg.innerHTML = `<span class="warn">Ошибка: ${esc(j.error)}</span>`;
-    } else {
-      let s = `Переразметка: <b>${j.points}</b> точек за <b>${j.days}</b> дней · train=<b>${j.train}</b> val=<b>${j.val}</b>`;
-      if(j.eval){
-        s += `<div class="small theme-muted mt-1">F1 buy=${fmt3(j.eval.F1Buy)} sell=${fmt3(j.eval.F1Sell)}`;
-        if(j.net){ s += ` · NET buy=${(j.net.buy_net_pct>=0?"+":"")+(j.net.buy_net_pct||0).toFixed(3)}%/сигнал`; }
-        s += `</div>`;
-      }
-      msg.innerHTML = `<span class="gbadge ok">&#10003; готово</span> ` + s;
-      load(); // обновить состояние/рекомендации
-    }
+    msg.innerHTML = window.TraderTipAIState.relabelHTML(j);
+    if(j.datasetUpdated === true) load();
+
   }catch(e){
-    msg.innerHTML = `<span class="warn">Ошибка запроса: ${esc(e)}</span>`;
+    msg.innerHTML = `<span class="warn">Ошибка запроса: ${esc(e)}. Проверьте сохранённый исход в журнале исследования.</span>`;
   }
   btn.disabled = false;
 });
 load();
-// Автообновление модели и рекомендаций каждые 30с (совпадает с дефолтным опросом
-// фонового цикла --ai-refresh). Не трогает выбранный график/дату.
-setInterval(autoRefresh, 30000);
-// Пересчёт графика выбранной акции каждые 5с (live-обновление линии цены и прогноза),
-// как и в блоке «Рынок · подготовка заявок» на главной странице.
-setInterval(refreshChart, 5000);
+// One poll refreshes the model and the selected chart, including after a failed first read.
+setInterval(() => { if (activeReport) return refreshPrice(); return autoRefresh(); }, 5000);
 </script>
 </body>
 </html>

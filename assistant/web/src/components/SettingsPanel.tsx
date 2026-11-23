@@ -2,19 +2,49 @@ import { useEffect, useState } from "react";
 import Page from "./ui/Page";
 import {
   getSettings, saveExec, saveLlm, saveMcp, saveNotify, saveRoles, testNotify, testLlm,
-  addEmailAccount, checkEmailAccount, deleteEmailAccount, fetchEmailMessages,
-  getEmailAccounts, patchEmailAccount, sendEmail,
+  addEmailAccount, cancelMicrosoftMailLogin, checkEmailAccount, deleteEmailAccount, fetchEmailMessages,
+  finishMicrosoftMailLogin, getEmailAccounts, patchEmailAccount, sendEmail, startMicrosoftMailLogin,
 } from "../api";
 import type { EmailAccount, Settings } from "../api";
+import { useChiefSound } from "../hooks/usePrefs";
 
-/** Блок «Почта» (T226): подключение ящиков (mail.ru / Gmail / свой IMAP+SMTP)
- *  с галочками «собирать почту» и «отправлять»; просмотр входящих и отправка. */
+// Редизайн реестра (апрув владельца 20.11): звук о делах «⏳ готово к вашему
+// решению» — опциональный, переключатель в «Подключениях».
+function InterfaceSoundSection() {
+  const { enabled, setEnabled } = useChiefSound();
+  return (
+    <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
+      <h3 className="text-sm font-medium text-muted">🔔 Уведомления интерфейса</h3>
+      <label className="block text-sm">
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />{" "}
+        Звук, когда дело в «Моих делах» готово к вашему решению
+      </label>
+      <div className="text-xs text-muted">
+        Всплывающая карточка и бейдж на «Моих делах» приходят всегда; звук — по этому переключателю.
+      </div>
+    </section>
+  );
+}
+
+const EMAIL_PROVIDERS = {
+  mailru: "Mail.ru", gmail: "Gmail", custom: "Свой сервер",
+  exchange: "Exchange Server", microsoft365: "Microsoft 365",
+};
+const OZON_EWS = "https://mailsec.o3t.ru/EWS/Exchange.asmx";
+const readOnlyMail = (provider: EmailAccount["provider"]) =>
+  provider === "exchange" || provider === "microsoft365";
+
 function EmailSection() {
   const [accs, setAccs] = useState<EmailAccount[] | null>(null);
   const [status, setStatus] = useState("");
   const [msgs, setMsgs] = useState<Record<string, { from: string; subject: string; date: string }[]>>({});
-  const [form, setForm] = useState({ label: "", provider: "mailru", login: "", password: "",
-    imap_host: "imap.mail.ru", smtp_host: "smtp.mail.ru", collect: true, send: false });
+  const [form, setForm] = useState({
+    label: "", provider: "mailru" as EmailAccount["provider"], login: "", password: "",
+    imap_host: "imap.mail.ru", smtp_host: "smtp.mail.ru", collect: true, send: false,
+    ews_url: "", tenant: "", client_id: "",
+  });
+  const [device, setDevice] = useState<{ login_id: string; user_code: string } | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [compose, setCompose] = useState<{ acc: string; to: string; subject: string; body: string } | null>(null);
   const load = () => getEmailAccounts().then((r) => setAccs(r.accounts)).catch((e) => setStatus("ошибка: " + e));
   useEffect(() => { load(); }, []);
@@ -23,13 +53,71 @@ function EmailSection() {
     p.then(() => { setStatus(okText); load(); })
       .catch((e) => setStatus("ошибка: " + e));
   };
-  const preset = (prov: string) => {
-    const map: Record<string, [string, string]> = {
+  const preset = (provider: EmailAccount["provider"]) => {
+    const hosts: Partial<Record<EmailAccount["provider"], [string, string]>> = {
       mailru: ["imap.mail.ru", "smtp.mail.ru"],
       gmail: ["imap.gmail.com", "smtp.gmail.com"],
-      custom: ["", ""],
     };
-    setForm((f) => ({ ...f, provider: prov, imap_host: map[prov][0], smtp_host: map[prov][1] }));
+    const [imap_host, smtp_host] = hosts[provider] ?? ["", ""];
+    setForm((f) => ({
+      ...f, provider, imap_host, smtp_host, password: "", ews_url: "", tenant: "", client_id: "",
+      collect: readOnlyMail(provider) ? false : f.collect || readOnlyMail(f.provider),
+      send: readOnlyMail(provider) ? false : f.send,
+    }));
+  };
+  const isReadOnly = readOnlyMail(form.provider);
+  const isOzon = form.login.trim().toLowerCase().endsWith("@ozon.ru");
+  const replacing = isReadOnly && accs?.find((a) =>
+    a.login.toLowerCase() === form.login.trim().toLowerCase());
+  const connect = async () => {
+    setConnecting(true);
+    setStatus("Проверяю подключение…");
+    const label = form.label || (replacing ? replacing.label : "");
+    const replaceId = replacing ? replacing.id : undefined;
+    try {
+      if (form.provider === "microsoft365") {
+        const flow = await startMicrosoftMailLogin({
+          label, login: form.login, tenant: form.tenant, client_id: form.client_id,
+          replace_id: replaceId,
+        });
+        setDevice(flow);
+        setStatus("");
+        return;
+      }
+      const { provider, login, password, imap_host, smtp_host, collect, send } = form;
+      await addEmailAccount({
+        label, provider, login, password, imap_host, smtp_host, collect, send,
+        ews_url: provider === "exchange" ? form.ews_url || (isOzon ? OZON_EWS : "") : undefined,
+        replace_id: replaceId,
+      });
+      setForm((f) => ({ ...f, login: "", password: "", ews_url: "" }));
+      setStatus(isReadOnly ? "Входящие доступны ✓" : "добавлено ✓");
+      load();
+    } catch (e) {
+      setStatus("Ошибка подключения. " + e);
+    } finally {
+      setConnecting(false);
+    }
+  };
+  const completeMicrosoftLogin = async () => {
+    if (!device) return;
+    setConnecting(true);
+    try {
+      const result = await finishMicrosoftMailLogin(device.login_id);
+      if (result.pending) {
+        setStatus(`Подтвердите вход в Microsoft и повторите через ${result.retry_after} с.`);
+        return;
+      }
+      setDevice(null);
+      setForm((f) => ({ ...f, login: "", client_id: "" }));
+      setStatus("Microsoft 365 подключён. Входящие доступны ✓");
+      load();
+    } catch (e) {
+      setDevice(null);
+      setStatus("Ошибка подключения. " + e);
+    } finally {
+      setConnecting(false);
+    }
   };
   return (
     <section className="rounded-xl border border-edge bg-panel p-4 space-y-3">
@@ -45,34 +133,42 @@ function EmailSection() {
         <div key={a.id} className="rounded-lg border border-edge p-3 space-y-2">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-medium">{a.label}</span>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-edge text-muted">{a.provider}</span>
-            <span className="text-[11px] text-muted">{a.login}</span>
+            <span className="text-[0.75rem] px-1.5 py-0.5 rounded bg-edge text-muted">{EMAIL_PROVIDERS[a.provider]}</span>
+            <span className="text-[0.75rem] text-muted">{a.login}</span>
+            {readOnlyMail(a.provider) ? <span className="text-xs text-muted">только ручное чтение</span> : <>
             <label className="flex items-center gap-1 text-xs ml-2">
               <input type="checkbox" checked={a.collect}
                      onChange={(e) => act(patchEmailAccount(a.id, { collect: e.target.checked }), "сохранено ✓")} />
               собирать почту
             </label>
             <label className="flex items-center gap-1 text-xs">
-              <input type="checkbox" checked={a.send}
+              <input type="checkbox" checked={a.send} disabled={!a.smtp_host}
                      onChange={(e) => act(patchEmailAccount(a.id, { send: e.target.checked }), "сохранено ✓")} />
               отправлять
             </label>
+            </>}
             <div className="ml-auto flex gap-1">
-              <button onClick={() => act(checkEmailAccount(a.id).then((r) => {
-                setStatus(r.ok ? "подключение ok ✓ (IMAP+SMTP)" : "ошибка: " + (r.errors || []).join("; "));
-              }))}
-                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel">проверить</button>
+              <button onClick={() => {
+                setStatus("Проверяю подключение…");
+                checkEmailAccount(a.id).then((r) => {
+                  const connected = readOnlyMail(a.provider)
+                    ? `${EMAIL_PROVIDERS[a.provider]} подключён. Входящие доступны ✓`
+                    : r.smtp ? "IMAP и SMTP подключены ✓" : "IMAP подключён ✓";
+                  setStatus(r.ok ? connected : "Ошибка подключения. " + r.errors.join(". "));
+                }).catch((e) => setStatus("Ошибка подключения. " + e));
+              }}
+                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">проверить</button>
               <button onClick={() => fetchEmailMessages(a.id).then((r) => setMsgs((m) => ({
                 ...m, [a.id]: r.messages.map((x) => ({ from: x.from_addr, subject: x.subject, date: x.date })) }))).catch((e) => setStatus("ошибка: " + e))}
-                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel">письма</button>
-              {a.send && <button onClick={() => setCompose({ acc: a.id, to: "", subject: "", body: "" })}
-                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel">написать</button>}
+                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">письма</button>
+              {a.send && !readOnlyMail(a.provider) && <button onClick={() => setCompose({ acc: a.id, to: "", subject: "", body: "" })}
+                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">написать</button>}
               <button onClick={() => { if (confirm(`Удалить ${a.label}?`)) act(deleteEmailAccount(a.id), "удалено ✓"); }}
-                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel">удалить</button>
+                      className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">удалить</button>
             </div>
           </div>
           {msgs[a.id] && (
-            <div className="text-[11px] text-muted space-y-0.5 border-t border-edge/60 pt-1">
+            <div className="text-[0.75rem] text-muted space-y-0.5 border-t border-edge/60 pt-1">
               {msgs[a.id].map((x, i) => (
                 <div key={i}>✉ {x.date} · {x.from} — {x.subject || "(без темы)"}</div>
               ))}
@@ -91,9 +187,9 @@ function EmailSection() {
                         className="w-full px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm" />
               <div className="flex gap-2">
                 <button onClick={() => act(sendEmail(a.id, compose).then(() => setCompose(null)), "отправлено ✓")}
-                        className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[12px] hover:bg-panel">отправить</button>
+                        className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">отправить</button>
                 <button onClick={() => setCompose(null)}
-                        className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[12px] hover:bg-panel">отмена</button>
+                        className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">отмена</button>
               </div>
             </div>
           )}
@@ -101,34 +197,66 @@ function EmailSection() {
       ))}
       <div className="rounded-lg border border-edge p-3 space-y-2">
         <div className="text-sm font-medium">Добавить ящик</div>
-        <div className="flex flex-wrap gap-2 items-center">
-          <select value={form.provider} onChange={(e) => preset(e.target.value)}
+        <fieldset disabled={connecting || !!device} className="flex flex-wrap gap-2 items-center">
+          <select aria-label="Тип почты" value={form.provider}
+                  onChange={(e) => preset(e.target.value as EmailAccount["provider"])}
                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm">
             <option value="mailru">Mail.ru</option>
             <option value="gmail">Gmail</option>
             <option value="custom">Свой сервер</option>
+            <optgroup label="Exchange / Microsoft 365">
+              <option value="exchange">Exchange Server (EWS)</option>
+              <option value="microsoft365">Microsoft 365 (вход через Microsoft)</option>
+            </optgroup>
           </select>
           <input placeholder="название (например «личный»)" value={form.label}
                  onChange={(e) => setForm({ ...form, label: e.target.value })}
                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-          <input placeholder="адрес (user@mail.ru)" value={form.login}
+          <input placeholder="почтовый адрес" type="email" value={form.login}
                  onChange={(e) => setForm({ ...form, login: e.target.value })}
                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-          <input type="password" placeholder="пароль приложения" value={form.password}
+          {form.provider !== "microsoft365" && <input type="password"
+                 placeholder={form.provider === "exchange" && isOzon ? "код приложения:доменный пароль" : "пароль приложения"}
+                 autoComplete="new-password" value={form.password}
                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                 className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-        </div>
+                 className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />}
+          {form.provider === "exchange" && <>
+            <input aria-label="Адрес Exchange Web Services" placeholder="https://сервер/EWS/Exchange.asmx"
+                   value={form.ews_url || (isOzon ? OZON_EWS : "")}
+                   onChange={(e) => setForm({ ...form, ews_url: e.target.value })}
+                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
+            {isOzon && <p className="text-xs text-muted">
+              Для Ozon нужен код от @mail-bot и доменный пароль в одном поле через двоеточие.{" "}
+              <a href="https://confluence.o3.ru/pages/viewpage.action?pageId=505941913"
+                 target="_blank" rel="noreferrer" className="underline">Инструкция Ozon</a>
+            </p>}
+          </>}
+          {form.provider === "microsoft365" && <>
+            <input placeholder="Application (client) ID" value={form.client_id}
+                   onChange={(e) => setForm({ ...form, client_id: e.target.value })}
+                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
+            <input placeholder="Tenant ID или домен организации (необязательно)" value={form.tenant}
+                   onChange={(e) => setForm({ ...form, tenant: e.target.value })}
+                   className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
+            <p className="text-xs text-muted">Нужен идентификатор приложения Microsoft Entra с разрешениями
+              Mail.Read и User.Read и включённым входом для публичных клиентов.</p>
+          </>}
+        </fieldset>
+        {replacing && <p className="text-xs text-muted">
+          После проверки входа новое подключение заменит существующее для {replacing.login}.
+        </p>}
         {form.provider === "custom" && (
           <div className="flex flex-wrap gap-2">
             <input placeholder="imap_host" value={form.imap_host}
                    onChange={(e) => setForm({ ...form, imap_host: e.target.value })}
                    className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
-            <input placeholder="smtp_host" value={form.smtp_host}
+            <input placeholder="smtp_host (для отправки)" value={form.smtp_host}
                    onChange={(e) => setForm({ ...form, smtp_host: e.target.value })}
                    className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-full min-w-0" />
           </div>
         )}
         <div className="flex gap-3 items-center">
+          {!isReadOnly && <>
           <label className="flex items-center gap-1 text-xs">
             <input type="checkbox" checked={form.collect}
                    onChange={(e) => setForm({ ...form, collect: e.target.checked })} /> собирать почту
@@ -137,13 +265,26 @@ function EmailSection() {
             <input type="checkbox" checked={form.send}
                    onChange={(e) => setForm({ ...form, send: e.target.checked })} /> отправлять
           </label>
-          <button onClick={() => {
-              setStatus("добавление…");
-              addEmailAccount(form).then(() => { setStatus("добавлено ✓"); setForm({ ...form, login: "", password: "" }); load(); })
-                .catch((e) => setStatus("ошибка: " + e));
-            }}
-                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[12px] hover:bg-panel">добавить</button>
+          </>}
+          {!device && <button onClick={connect} disabled={connecting}
+                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm hover:bg-panel">
+            {form.provider === "microsoft365" ? "Войти через Microsoft" : isReadOnly ? "Подключить Exchange" : "добавить"}
+          </button>}
         </div>
+        {device && <div className="space-y-2 text-sm">
+          <p>Откройте <a href="https://microsoft.com/devicelogin" target="_blank" rel="noreferrer"
+                         className="underline">страницу входа Microsoft</a> и введите код <strong>{device.user_code}</strong>.</p>
+          <div className="flex gap-2">
+            <button onClick={completeMicrosoftLogin} disabled={connecting}
+                    className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm">Завершить вход</button>
+            <button onClick={() => {
+                cancelMicrosoftMailLogin(device.login_id).catch((e) => setStatus("Ошибка отмены входа. " + e));
+                setDevice(null);
+                setStatus("");
+              }} disabled={connecting}
+                    className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm">Отмена</button>
+          </div>
+        </div>}
       </div>
       {status && <div className="text-xs text-accent-2">{status}</div>}
     </section>
@@ -156,6 +297,8 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
   const n = s.notify;
   const [tok, setTok] = useState("");
   const [chatId, setChatId] = useState("");
+  // socks5-прокси Telegram (T893 13.11): "socks5://host:port", пусто = напрямую
+  const [tgProxy, setTgProxy] = useState("");
   // Форма предзаполняется значениями с сервера (баг 24.10: инициализировалась
   // пустыми строками — владелец видел «ничего не заполнено», а повторное
   // «сохранить» пустой формы затирало сохранённые настройки пустыми паролями).
@@ -173,11 +316,12 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
     );
   }
   const effChatId = chatId || n.telegram.chat_id;
+  const effTgProxy = tgProxy || n.telegram.proxy || "";
   const saveEmail = () => {
     // Пустые пароли не отправляем: бэкенд трактует пустую строку как «очистить»,
     // а форма не показывает сохранённые пароли (has_pass) — повторное «сохранить»
     // иначе стирало бы пароль без ведома владельца.
-    const { imap_pass, smtp_pass, has_pass, has_smtp_pass, ...rest } = em;
+    const { imap_pass, smtp_pass, ...rest } = em;
     const payload: any = { ...rest };
     if ((imap_pass || "").trim()) payload.imap_pass = imap_pass;
     if ((smtp_pass || "").trim()) payload.smtp_pass = smtp_pass;
@@ -208,11 +352,11 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
           <input type="checkbox" checked={n.telegram.enabled}
                  onChange={(e) => save({ telegram: { enabled: e.target.checked } })} />
           <span className="text-sm font-medium">Telegram-бот</span>
-          <span className={"text-[11px] " + (n.telegram.has_token ? "text-accent-2" : "text-muted")}>
+          <span className={"text-[0.75rem] " + (n.telegram.has_token ? "text-accent-2" : "text-muted")}>
             {n.telegram.has_token ? "токен задан" : "токен не задан"}
           </span>
           <button onClick={() => test("telegram")}
-                  className="ml-auto px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel">
+                  className="ml-auto px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">
             тест
           </button>
         </div>
@@ -221,8 +365,10 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
                  onChange={(e) => setTok(e.target.value)} className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm font-mono" />
           <input placeholder="chat_id" value={effChatId}
                  onChange={(e) => setChatId(e.target.value)} className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm w-40 min-w-0" />
-          <button onClick={() => save({ telegram: { bot_token: tok || undefined, chat_id: chatId || undefined } })}
-                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[12px] hover:bg-panel">
+          <input placeholder="socks5-прокси (необязательно)" value={effTgProxy}
+                 onChange={(e) => setTgProxy(e.target.value)} className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm font-mono w-56 min-w-0" />
+          <button onClick={() => save({ telegram: { bot_token: tok || undefined, chat_id: chatId || undefined, proxy: tgProxy || undefined } })}
+                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">
             сохранить
           </button>
         </div>
@@ -232,13 +378,13 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
           <input type="checkbox" checked={n.email.enabled}
                  onChange={(e) => save({ email: { enabled: e.target.checked } })} />
           <span className="text-sm font-medium">Email (IMAP/SMTP)</span>
-          <span className={"text-[11px] " + ((n.email.imap_host || n.email.imap_user) ? "text-accent-2" : "text-muted")}>
+          <span className={"text-[0.75rem] " + ((n.email.imap_host || n.email.imap_user) ? "text-accent-2" : "text-muted")}>
             {n.email.imap_host || n.email.imap_user
               ? `настроен: ${n.email.imap_user || n.email.imap_host}${n.email.has_pass ? "" : " · нет пароля"}`
               : "не настроен"}
           </span>
           <button onClick={() => test("email")}
-                  className="ml-auto px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel">
+                  className="ml-auto px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">
             тест
           </button>
         </div>
@@ -260,10 +406,10 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm col-span-2" />
         </div>
         <button onClick={saveEmail}
-                className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[12px] hover:bg-panel">
+                className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel">
           сохранить email
         </button>
-        <div className="text-[11px] text-muted">
+        <div className="text-[0.75rem] text-muted">
           Новое письмо с адреса из списка → задача ассистенту; ответ приходит письмом.
           Для отправки результата задачи по галочке можно указать получателей «Куда слать результат задачи».
           Пароли хранятся в state/settings.json (chmod 600) и не отображаются.
@@ -308,7 +454,7 @@ function MobileQr() {
           Отсканируйте камерой телефона — откроется сайт ассистента с полным
           функционалом (токен моста внутри ссылки).
         </div>
-        <div className="break-all font-mono text-[11px] text-text/80">{qrUrl ?? info.url}</div>
+        <div className="break-all font-mono text-[0.75rem] text-text/80">{qrUrl ?? info.url}</div>
         <div>Этап 1 — локальная сеть Wi-Fi. Доступ извне (через интернет) — следующий этап.</div>
       </div>
     </div>
@@ -382,17 +528,13 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [roleStatus, setRoleStatus] = useState<Record<string, string>>({});
 
   /** Сохраняет выбранный набор роли на сервер (автосохранение при изменении).
-   * Пустой список не сохраняется — роль просто остаётся как была. */
+   * Пустой список отправляется как есть — сервер трактует его как явную
+   * очистку роли («исполнители не выбраны» — решает ИИ-агент). */
   const saveRolesMulti = (role: "exec" | "adviser", sel?: string[]) => {
     const providers = (sel ?? roleSel[role] ?? []).map((p) => ({
       provider: p,
       model: (roleModel[role]?.[p] ?? "").trim(),
     }));
-    if (!providers.length) {
-      setRoleStatus((p) => ({ ...p, [role]: "" }));
-      setError("");
-      return; // пустой выбор не стирает роль — ждём, пока пользователь выберет
-    }
     setRoleStatus((p) => ({ ...p, [role]: "сохранение…" }));
     saveRoles({ role, providers })
       .then((upd) => {
@@ -613,11 +755,11 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                     {role === "exec" ? "Исполнители (движок)" : "Советники"}
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-muted">
+                    <span className="text-[0.75rem] text-muted">
                       выбрано: {(roleSel[role] ?? []).length}
                     </span>
                     {roleStatus[role] && (
-                      <span className={"text-[11px] " +
+                      <span className={"text-[0.75rem] " +
                         (roleStatus[role].startsWith("ошибка")
                           ? "text-bad" : "text-accent-2")}>
                         {roleStatus[role]}
@@ -625,7 +767,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                     )}
                   </div>
                 </div>
-                <div className="text-[11px] text-muted -mt-1">
+                <div className="text-[0.75rem] text-muted -mt-1">
                   {role === "exec"
                     ? "Большие задачи разбиваются на подзадачи — каждая решается своим исполнителем параллельно."
                     : "Советники консультируют в сложных случаях; недоступный провайдер пропускается."}
@@ -664,15 +806,21 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                 >
                   Сохранить роли
                 </button>
-                <div className="text-[11px] text-muted">
+                <div className="text-[0.75rem] text-muted">
                   Выбор и модели сохраняются автоматически при изменении.
                 </div>
               </div>
             ))}
           </div>
           <div className="text-xs text-muted">
-            Текущий исполнитель по умолчанию: {s.roles.exec.provider}/{s.roles.exec.model || "—"} ·
-            советник: {s.roles.adviser.provider}/{s.roles.adviser.model || "—"}.
+            Текущий исполнитель по умолчанию:{" "}
+            {(s.roles.exec.providers?.length ?? 0) > 0
+              ? `${s.roles.exec.provider}/${s.roles.exec.model || "—"}`
+              : "не выбран (движок не исполняет — задачи решают ИИ-агенты)"}{" "}
+            · советник:{" "}
+            {(s.roles.adviser.providers?.length ?? 0) > 0
+              ? `${s.roles.adviser.provider}/${s.roles.adviser.model || "—"}`
+              : "не настроен"}.
           </div>
         </section>
 
@@ -680,6 +828,8 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           <h3 className="text-sm font-medium text-muted">📱 Мобильная версия (локальная сеть)</h3>
           <MobileQr />
         </section>
+
+        <InterfaceSoundSection />
 
         <NotifySection s={s} onSaved={setS} />
 
@@ -690,19 +840,19 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
             <h3 className="text-sm font-medium text-muted">MCP-серверы (мост инструментов)</h3>
             <div className="flex items-center gap-2">
               {s.mcp && (
-                <span className="text-[11px] text-muted">
+                <span className="text-[0.75rem] text-muted">
                   включено {s.mcp.servers.filter((m) => m.enabled).length}/{s.mcp.servers.length}
                 </span>
               )}
               <button
                 onClick={() => toggleMcp({ all: true, enabled: true })}
-                className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel"
+                className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel"
               >
                 Все вкл
               </button>
               <button
                 onClick={() => toggleMcp({ all: true, enabled: false })}
-                className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[11px] hover:bg-panel"
+                className="px-2 py-0.5 rounded-lg bg-panel-2 border border-edge text-[0.75rem] hover:bg-panel"
               >
                 Все выкл
               </button>
@@ -720,7 +870,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
               return (
                 <div key={g.title} className="rounded-lg border border-edge overflow-hidden">
                   <div className="flex items-center justify-between px-2.5 py-1.5 bg-panel-2/60 border-b border-edge">
-                    <span className="text-[11px] uppercase tracking-wide text-muted font-medium">
+                    <span className="text-[0.75rem] uppercase tracking-wide text-muted font-medium">
                       {g.title}
                       <span className="ml-2 normal-case tracking-normal">
                         {g.items.filter((m) => m.enabled).length}/{g.items.length}
@@ -732,7 +882,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                     <button
                       onClick={() => g.items.forEach((m) =>
                         toggleMcp({ name: m.name, enabled: !allOn }))}
-                      className="px-2 py-0.5 rounded bg-panel-2 border border-edge text-[10px] text-muted hover:bg-panel hover:text-text"
+                      className="px-2 py-0.5 rounded bg-panel-2 border border-edge text-[0.6875rem] text-muted hover:bg-panel hover:text-text"
                     >
                       {allOn ? "все выкл" : "все вкл"}
                     </button>
@@ -749,13 +899,13 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
                         <span className="flex-1">
                           {m.name}
                           {MCP_DESC[m.name] && (
-                            <span className="ml-2 text-[11px] text-muted/80 normal-case">{MCP_DESC[m.name]}</span>
+                            <span className="ml-2 text-[0.75rem] text-muted/80 normal-case">{MCP_DESC[m.name]}</span>
                           )}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-panel-2 border border-edge text-[10px] text-muted">
+                        <span className="px-1.5 py-0.5 rounded bg-panel-2 border border-edge text-[0.6875rem] text-muted">
                           {m.transport}
                         </span>
-                        <span className={"w-14 text-right text-[11px] " +
+                        <span className={"w-14 text-right text-[0.75rem] " +
                           (m.enabled ? "text-accent-2" : "text-muted")}>
                           {m.enabled ? "включён" : "выключен"}
                         </span>

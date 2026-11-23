@@ -27,12 +27,49 @@ const SILENCE_MS = 45000; // полное молчание (ни звука, н�
 const AUDIO_POLL_MS = 200; // период замера уровня микрофона
 // RMS выше этого порога считаем речью (обычная речь 0.05–0.3, фоновый шум < 0.02)
 const AUDIO_LEVEL_MIN = 0.02;
+// T621: микрофон не слышит НИ ЗВУКА так долго (и распознаватель молчит) —
+// вероятно, сломано устройство ввода или отозвано разрешение: показываем подсказку
+const MIC_DEAF_MS = 20000;
+// T621: подряд идущих сетевых сбоев распознавания, после которых запись честно
+// останавливается с сообщением (раньше цикл рестартов молотил молча)
+const NET_ERR_LIMIT = 3;
+
+/** T621 (уточнение владельца): владелец в Safari — инструкции в сообщениях
+ *  об ошибках должны называть его браузер, а не Chrome. */
+export function browserName(): string {
+  const ua = navigator.userAgent;
+  if (/Edg\//.test(ua)) return "Edge";
+  if (/OPR\//.test(ua)) return "Opera";
+  if (/Chrome\//.test(ua)) return "Chrome";
+  if (/Firefox\//.test(ua)) return "Firefox";
+  if (/Safari\//.test(ua)) return "Safari";
+  return "браузере";
+}
+
+/** Подсказка «как разрешить микрофон» — своя для каждого браузера. */
+export function micPermissionHint(): string {
+  const b = browserName();
+  if (b === "Safari") {
+    return "Доступ к микрофону запрещён. Разрешите микрофон для этого сайта в Safari (меню «aA» в адресной строке → Настройки для этого сайта → Микрофон: Разрешить; либо Safari → Настройки → Веб-сайты → Микрофон) и проверьте Системные настройки → Конфиденциальность и безопасность → Микрофон → Safari.";
+  }
+  if (b === "Chrome" || b === "Edge" || b === "Opera") {
+    return `Доступ к микрофону запрещён. Разрешите микрофон для этого сайта в ${b} (замочек в адресной строке) и проверьте Системные настройки → Конфиденциальность и безопасность → Микрофон → ${b}.`;
+  }
+  return "Доступ к микрофону запрещён. Разрешите микрофон для этого сайта в настройках браузера и проверьте Системные настройки → Конфиденциальность и безопасность → Микрофон.";
+}
 
 export function useSpeech(
   onFinal: (text: string) => void,
   onActivity?: () => void,
 ) {
   const [listening, setListening] = useState(false);
+  // T621: последняя ошибка голосового ввода (человекопонятная) — показывается
+  // в Composer; null — проблем нет. Раньше ошибки глотались молча, и владелец
+  // видел только «кнопка ничего не делает» (бага после рестарта, T621).
+  const [error, setError] = useState<string | null>(null);
+  const netErrRef = useRef(0); // подряд идущие network-ошибки распознавателя
+  const heardRef = useRef(false); // был ли хоть какой-то звук/результат за сессию
+  const deafRef = useRef(false); // подсказка «микрофон не слышит» уже показана
   const recRef = useRef<SR | null>(null);
   const timerRef = useRef<number | null>(null);
   const restartRef = useRef<number | null>(null);
@@ -51,6 +88,7 @@ export function useSpeech(
     ctx: AudioContext;
     stream: MediaStream;
     poll: number;
+    started: number;
   } | null>(null);
 
   const getCtor = (): SRConstructor | null => {
@@ -106,12 +144,34 @@ export function useSpeech(
           for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
           const rms = Math.sqrt(sum / buf.length);
           if (rms > AUDIO_LEVEL_MIN) {
+            heardRef.current = true;
+            if (deafRef.current) {
+              deafRef.current = false;
+              setError(null); // звук появился — подсказка больше не нужна
+            }
             armTimer(); // реальный голос — человек ещё говорит
             onActivityRef.current?.();
+          } else if (
+            !heardRef.current &&
+            !deafRef.current &&
+            audioRef.current &&
+            Date.now() - audioRef.current.started > MIC_DEAF_MS
+          ) {
+            // T621: запись идёт, но вход тише порога уже 20 с — микрофон,
+            // скорее всего, не подключён/запрещён: честно говорим об этом
+            deafRef.current = true;
+            setError(
+              "Запись идёт, но микрофон не слышит звука — проверьте устройство ввода и разрешения микрофона."
+            );
           }
           if (audioRef.current) audioRef.current.poll = window.setTimeout(poll, AUDIO_POLL_MS);
         };
-        audioRef.current = { ctx, stream, poll: window.setTimeout(poll, AUDIO_POLL_MS) };
+        audioRef.current = {
+        ctx,
+        stream,
+        poll: window.setTimeout(poll, AUDIO_POLL_MS),
+        started: Date.now(),
+      };
       })
       .catch(() => {
         /* нет доступа к отдельному потоку микрофона — работаем по распознавателю */
@@ -133,6 +193,19 @@ export function useSpeech(
     clearRestart();
     stopAudioWatch();
     recRef.current?.stop();
+  };
+
+  /** T621: честная остановка записи с понятным сообщением об ошибке.
+   *  Раньше терминальные ошибки распознавателя гасили запись молча —
+   *  владелец видел «нажимаю на микрофон, а ничего не происходит». */
+  const fail = (msg: string) => {
+    intendedRef.current = false;
+    clearTimer();
+    clearRestart();
+    stopAudioWatch();
+    recRef.current = null;
+    setListening(false);
+    setError(msg);
   };
 
   const armTimer = () => {
@@ -159,11 +232,8 @@ export function useSpeech(
       } catch {
         if (attempt < 3) scheduleRestart(attempt + 1);
         else {
-          // Chrome так и не перезапустился — честно гасим запись
-          intendedRef.current = false;
-          clearTimer();
-          stopAudioWatch();
-          setListening(false);
+          // Chrome так и не перезапустился — честно гасим запись (T621: с сообщением)
+          fail("Не удалось перезапустить распознавание речи — запись остановлена. Попробуйте ещё раз.");
         }
       }
     }, delay);
@@ -171,15 +241,19 @@ export function useSpeech(
 
   const toggle = () => {
     const Ctor = getCtor();
-    if (!Ctor) {
-      alert("Голосовой ввод поддерживается в Chrome (Web Speech API).");
-      return;
-    }
+      if (!Ctor) {
+        alert(`Голосовой ввод поддерживается в ${browserName()} (Web Speech API).`);
+        return;
+      }
     if (listening) {
       stop();
       return;
     }
     intendedRef.current = true;
+    setError(null);
+    netErrRef.current = 0;
+    heardRef.current = false;
+    deafRef.current = false;
     const rec = new Ctor();
     rec.lang = "ru-RU";
     rec.continuous = true;
@@ -188,7 +262,13 @@ export function useSpeech(
     rec.interimResults = true;
     rec.maxAlternatives = 1;
     rec.onresult = (e: SREvent) => {
-      // распознаватель услышал речь — сбрасываем счётчики тишины
+      // распознаватель услышал речь — сбрасываем счётчики тишины и ошибки
+      netErrRef.current = 0;
+      heardRef.current = true;
+      if (deafRef.current) {
+        deafRef.current = false;
+        setError(null);
+      }
       armTimer();
       onActivityRef.current?.();
       // обрабатываем только новые финальные фрагменты (без дублей промежуточных)
@@ -206,13 +286,21 @@ export function useSpeech(
     // Chrome убивал сессию молча и непредсказуемо. Теперь: потеря доступа —
     // честная остановка, остальное (no-speech/aborted/network) лечит рестарт
     // в onend.
+    // T621: терминальные ошибки теперь НЕ глотаются молча — владелец видит
+    // причину, почему микрофон «не записывает и не распознаёт».
     rec.onerror = (e: SRErrorEvent) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        intendedRef.current = false;
-        clearTimer();
-        stopAudioWatch();
-        setListening(false);
+        fail(micPermissionHint());
+      } else if (e.error === "audio-capture") {
+        fail("Микрофон не найден или не работает — проверьте устройство ввода звука.");
+      } else if (e.error === "network") {
+        netErrRef.current += 1;
+        if (netErrRef.current >= NET_ERR_LIMIT) {
+          fail("Сервис распознавания речи недоступен (сбой сети) — запись остановлена.");
+        }
+        // иначе — рестарт в onend попробует снова (T282)
       }
+      // no-speech/aborted и прочее лечатся рестартом в onend (T282)
     };
     rec.onend = () => {
       clearTimer();
@@ -238,5 +326,5 @@ export function useSpeech(
     }
   };
 
-  return { listening, toggle, stop, supported: getCtor() !== null };
+  return { listening, toggle, stop, supported: getCtor() !== null, error };
 }

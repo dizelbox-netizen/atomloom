@@ -11,6 +11,7 @@ from pathlib import Path
 
 from server import config
 from server.schedule import cron_expr_valid, next_run, parse_schedule
+from server import scoring, task_sections
 
 
 # Все read-modify-write операции над файлами состояния (счётчик id, frontmatter
@@ -20,15 +21,43 @@ from server.schedule import cron_expr_valid, next_run, parse_schedule
 _WRITE_LOCK = threading.RLock()
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, fsync: bool = True) -> None:
     """Запись состояния без риска усечённого файла: сначала tmp-файл в том же
     каталоге, затем атомарный os.replace. Краш посреди записи не оставляет
-    обрывок на месте живого файла (образец — settings.write_settings)."""
+    обрывок на месте живого файла (образец — settings.write_settings).
+    Долговечность (T506, P1-аудит родителя T498): по умолчанию данные
+    fsync-ятся ДО replace, а каталог — после. os.replace сам по себе не
+    гарантирует, что после отключения питания на диске окажется новая
+    версия: порядок выгрузки данных и метаданных на диск не определён.
+    Файлы задач, счётчик id и owner.json аренд — горячее состояние очереди,
+    терять их нельзя. fsync=False — быстрый путь для некритичных перезаписей."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(text)
+            if fsync:
+                f.flush()
+                os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        # обрывок tmp удаляем: следующий вызов не должен найти чужой мусор
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    if fsync:
+        # rename переживает отключение питания только вместе с fsync каталога
+        try:
+            dfd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError:
+            pass  # не все ФС дают fsync каталога — запись уже атомарна
 
 
 def now_iso() -> str:
@@ -116,15 +145,16 @@ def _record_dupe(text: str, attachments: list[str] | None, task_id: str) -> None
 
 # --- Frontmatter -----------------------------------------------------------
 
-def _parse_frontmatter(text: str) -> tuple[dict, str]:
+def _parse_frontmatter(text: str, *, preserve_body: bool = False) -> tuple[dict, str]:
     meta: dict = {}
     if not text.startswith("---"):
         return meta, text
     # закрывающий «---» ищем только отдельной строкой: иначе «---» внутри
     # значения (даже в JSON-строке с экранированным \n) разрывает frontmatter
-    end = text.find("\n---\n", 3)
-    if end == -1:
+    boundary = re.search(r"\r?\n---\r?\n", text[3:])
+    if boundary is None:
         return meta, text
+    end = 3 + boundary.start()
     for line in text[3:end].strip().splitlines():
         if ":" not in line:
             continue
@@ -136,6 +166,10 @@ def _parse_frontmatter(text: str) -> tuple[dict, str]:
                 meta[key] = json.loads(value)
             except json.JSONDecodeError:
                 meta[key] = value
+        elif key == "run_id":
+            # Старые файлы хранят 12 hex-символов без кавычек. Значение
+            # вроде 71e652496868 совпадает с записью числа в Python.
+            meta[key] = value
         elif value.startswith(("[", "{")):
             try:
                 meta[key] = json.loads(value)
@@ -143,10 +177,21 @@ def _parse_frontmatter(text: str) -> tuple[dict, str]:
                 meta[key] = value  # не валидный JSON — литерал ниже не поможет
         else:
             try:
-                meta[key] = ast.literal_eval(value)
+                parsed = ast.literal_eval(value)
+                # строка обязана читаться строкой: hex-id из 12 символов
+                # (run_id в review_attempt_id) вроде 21e491929223 совпадает
+                # с записью числа — literal_eval даёт float inf, ответ
+                # /api/tasks не сериализуется в JSON (500, 18.11).
+                # Оставляем литерал только если он воспроизводит запись.
+                if isinstance(parsed, (bool, int, float)) and str(parsed) != value:
+                    meta[key] = value
+                else:
+                    meta[key] = parsed
             except (ValueError, SyntaxError):
                 meta[key] = value
-    body = text[end + 4:].strip()
+    body = text[3 + boundary.end():]
+    if not preserve_body:
+        body = body.strip()
     return meta, body
 
 
@@ -181,13 +226,46 @@ def _task_path(task_id: str) -> Path:
 
 def _user_text(body: str) -> str:
     """Текст задачи без служебных секций (заголовка, вложений, журнала)."""
-    b = body
-    if b.startswith("## Что нужно сделать"):
-        b = b.split("## Что нужно сделать", 1)[1]
-    for marker in ("## Вложения", "## Журнал"):
-        if marker in b:
-            b = b.split(marker, 1)[0]
-    return b.strip()
+    start = 0
+    end = len(body)
+    for section in task_sections.sections(body):
+        if section.start == 0 and section.heading == "## Что нужно сделать":
+            start = section.content
+        if section.heading in ("## Вложения", "## Журнал"):
+            end = section.start
+            break
+    return body[start:end].strip()
+
+
+def task_statement_view(text: str) -> str:
+    """Постановка для окна переписки, без повторной передачи самих заметок."""
+    return task_sections.excluding(text, "## Уточнения")
+
+
+TITLE_LIMIT = 120
+
+
+def make_title(text: str, limit: int = TITLE_LIMIT) -> str:
+    """Короткое название задачи из описания (поручение владельца 13.11,
+    T906): одна строка без разметки, до `limit` символов. Используется
+    в карточках и шапке панели; полное описание остаётся в теле задачи."""
+    # первая содержательная строка: заголовки «# …» снимаем до символа
+    line = ""
+    for raw in (text or "").splitlines():
+        s = raw.strip().lstrip("#").strip()
+        if s and s != "Что нужно сделать":  # служебный заголовок тела не название
+            line = s
+            break
+    # убираем служебные маркеры списков («- », «1. ») и выделение разметкой
+    line = re.sub(r"^(?:[-*+>]|\d{1,3}[.)])\s+", "", line)
+    line = re.sub(r"[*_`]{1,3}", "", line)
+    line = re.sub(r"\s+", " ", line)
+    if not line:
+        return "Без названия"
+    line = line[0].upper() + line[1:]
+    if len(line) > limit:
+        line = line[: limit - 1].rstrip() + "…"
+    return line
 
 
 def _skill_task_text(raw: str) -> str:
@@ -221,7 +299,6 @@ def _index_upsert(task: dict | None) -> None:
 def create_task(*, text: str, attachments: list[str] | None = None,
                 source: str = "web", importance: str = "normal",
                 tags: list[str] | None = None, context_links: list[str] | None = None,
-                priority: float | None = None,
                 schedule: str | None = None,
                 interval_s: int | None = None,
                 schedule_parent: str | None = None,
@@ -245,7 +322,7 @@ def create_task(*, text: str, attachments: list[str] | None = None,
         return _create_task_locked(text=text, attachments=attachments,
                                    source=source, importance=importance,
                                    tags=tags, context_links=context_links,
-                                   priority=priority, schedule=schedule,
+                                   schedule=schedule,
                                    interval_s=interval_s,
                                    schedule_parent=schedule_parent,
                                    needs=needs, runner=runner,
@@ -259,7 +336,7 @@ def create_task(*, text: str, attachments: list[str] | None = None,
 
 
 def _create_task_locked(*, text, attachments, source, importance, tags,
-                        context_links, priority, schedule, interval_s,
+                        context_links, schedule, interval_s,
                         schedule_parent, needs, runner, kind, skill,
                         enabled, run_mode, schedule_text, duration_min,
                         schedule_occurrence, skill_inputs,
@@ -289,7 +366,6 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
     meta = {
         "id": task_id,
         "status": "open",
-        "priority": float(priority) if priority is not None else 0.0,
         "importance": importance,
         "tags": list(tags or []),
         "context_links": list(context_links or []),
@@ -363,6 +439,11 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
         meta["needs"] = needs if isinstance(needs, list) else str(needs)
     if runner:
         meta["runner"] = str(runner).strip().lower()
+    # Короткое название из описания (T906): карточки/шапка панели показывают
+    # title, полное описание — по кнопке «Описание». Название владельца,
+    # заданное через PATCH, помечается title_custom и не пересоздаётся
+    # (см. update_task и set_task_text).
+    meta["title"] = make_title(text)
     body = f"## Что нужно сделать\n\n{text}\n"
     if attachments:
         body += "\n## Вложения\n" + "\n".join(f"- {a}" for a in attachments) + "\n"
@@ -372,6 +453,7 @@ def _create_task_locked(*, text, attachments, source, importance, tags,
     # не должен молча перезаписать существующую задачу.
     if tp.exists():
         raise FileExistsError(f"задача {task_id} уже существует — счётчик id разошёлся")
+    meta["rev"] = 1  # ревизия карточки: любая запись инкрементирует (T514)
     atomic_write_text(tp, _dump_frontmatter(meta) + "\n" + body)
     _record_dupe(text, duplicates, task_id)
     result = read_task(task_id)
@@ -406,7 +488,7 @@ def find_task_by_short_id(short_id: str) -> str | None:
     if not m:
         return None
     want = int(m.group(1))
-    for p in TASKS.rglob("*.md"):
+    for p in config.TASKS.rglob("*.md"):
         mm = re.search(r"T(\d+)\.md$", p.name)
         if mm and int(mm.group(1)) == want:
             return p.stem
@@ -416,57 +498,78 @@ def find_task_by_short_id(short_id: str) -> str | None:
 # T442: кэш парсинга файлов задач. list_tasks зовётся на каждый запрос
 # списка (UI сверяется каждые 20 с), /api/tasks/next (long-poll агентов),
 # lease-sweep и health — раньше каждый вызов читал и парсил все файлы задач
-# (~360 шт., ~0.2 с CPU на вызов). Ключ (mtime_ns, size): изменился файл —
+# (~360 шт., ~0.2 с CPU на вызов). Ключ учитывает inode, mtime, ctime и размер:
 # перечитывается только он. Возвращаются КОПИИ верхнего уровня: вызывающие
 # вправе мутировать поля, кэш от этого не страдает.
-_TASK_FILE_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
+_TASK_FILE_CACHE: dict[str, tuple[tuple[int, ...], dict, str]] = {}
 _TASK_FILE_CACHE_MAX = 4000
 
 
-def _parse_task_cached(p) -> dict:
-    """Разобрать файл задачи с кэшем по (mtime_ns, size); вернуть КОПИЮ meta."""
+def _parse_task_cached(p, *, file_version=False) -> dict:
+    """Возвращает копию карточки. HTTP может запросить отпечаток прочитанных байтов."""
     path = str(p)
     st = p.stat()
-    key = (st.st_mtime_ns, st.st_size)
+    key = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     hit = _TASK_FILE_CACHE.get(path)
     if hit and hit[0] == key:
-        return dict(hit[1])
-    meta, body = _parse_frontmatter(p.read_text(encoding="utf-8"))
+        return dict(hit[1], _file_version=hit[2]) if file_version else dict(hit[1])
+    raw = p.read_bytes()
+    version = hashlib.sha256(raw).hexdigest()[:24]
+    meta, body = _parse_frontmatter(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
+    if not meta.get("id") and p == _task_path(p.stem):
+        meta["id"] = p.stem
+        # T699/T716: прежняя запись добавила вторую шапку поверх исходной.
+        # Для чтения восстанавливаем постановку и дату. Статус, права и
+        # исполнителя определяет только текущая шапка.
+        header = re.search(r"(?m)^---\nid: " + re.escape(p.stem) + r"\n", body)
+        if header and not body[:header.start()].lstrip().startswith("#"):
+            inner, statement = _parse_frontmatter(body[header.start():])
+            if inner.get("id") == p.stem and statement.startswith("## Что нужно сделать"):
+                body = statement
+                if inner.get("created"):
+                    meta.setdefault("created", inner["created"])
+    # параметр priority убран (поручение владельца 14.11, T984): вес очереди
+    # вычисляется scoring.compute_score на лету, в файле задачи не хранится;
+    # pop здесь — чтобы старые файлы не отдавали параметр через API.
+    meta.pop("priority", None)
     text = _user_text(body)
+    if meta.get("notes_layout") == "before-journal":
+        text = task_sections.excluding(text, NOTES_MARKER)
     # body/text — текст задачи без служебных секций; notes — уточнения
     # (отдельным полем, чтобы движок добавил их в контекст при решении).
     meta["body"] = text
     meta["text"] = text
-    meta["notes"] = _parse_notes(body)
+    meta["notes"] = _parse_notes(body, task_id=str(meta.get("id") or ""),
+                                 canonical=meta.get("notes_layout") == "before-journal")
     meta["plan"] = _parse_plan(body)
     # задача без статуса — активная (по поручению владельца 22.10)
     if not meta.get("status"):
         meta["status"] = "open"
     if len(_TASK_FILE_CACHE) > _TASK_FILE_CACHE_MAX:
         _TASK_FILE_CACHE.clear()
-    _TASK_FILE_CACHE[path] = (key, meta)
-    return dict(meta)
+    _TASK_FILE_CACHE[path] = (key, meta, version)
+    return dict(meta, _file_version=version) if file_version else dict(meta)
 
 
-def read_task(task_id: str) -> dict | None:
+def read_task(task_id: str, *, file_version=False) -> dict | None:
     p = _task_path(task_id)
     if not p.exists():
         return None
     try:
-        return _parse_task_cached(p)
+        return _parse_task_cached(p, file_version=file_version)
     except OSError:
         return None
 
 
 def list_tasks(status: str | None = None, tag: str | None = None,
-               q: str | None = None) -> list[dict]:
+               q: str | None = None, *, file_version=False) -> list[dict]:
     if not config.TASKS.exists():
         return []
     result = []
     for p in sorted(config.TASKS.rglob("*.md")):
         try:
             # T442: парсинг с кэшем — см. _parse_task_cached
-            meta = _parse_task_cached(p)
+            meta = _parse_task_cached(p, file_version=file_version)
         except (FileNotFoundError, PermissionError, IsADirectoryError, OSError):
             # файл удалён/недоступен между rglob и чтением (гонка архивации
             # или чистки): 25.10 — FileNotFoundError T093.md ронял list_tasks
@@ -495,28 +598,76 @@ def list_tasks(status: str | None = None, tag: str | None = None,
             if q.lower() not in hay:
                 continue
         result.append(meta)
-    # очередь задач идёт по приоритету (next берёт первую); порядок
-    # «по времени обновления» для UI применяется в /api/tasks (main.py)
+    # очередь задач идёт по весу, вычисленному на лету (T984: параметр
+    # priority убран; next берёт первую); порядок «по времени обновления»
+    # для UI применяется в /api/tasks (main.py)
     result.sort(
-        key=lambda t: (float(t.get("priority") or 0.0), t.get("created", "")),
+        key=lambda t: (scoring.compute_score(t)[0], t.get("created", "")),
         reverse=True,
     )
     return result
 
 
+class RevisionConflict(Exception):
+    """Оптимистическая блокировка: задача изменена кем-то другим после
+    чтения (expected_rev не совпал с текущей ревизией). Вызывающий обязан
+    перечитать задачу и повторить операцию поверх свежего состояния."""
+
+
+def _bump_rev(meta: dict) -> None:
+    """Ревизия карточки задачи при прямой записи файла (не через update_task):
+    тот же инкремент, что в update_task — ревизия честно отражает ЛЮБУЮ
+    мутацию карточки, а не только change_task-операции."""
+    try:
+        meta["rev"] = int(meta.get("rev") or 0) + 1
+    except (TypeError, ValueError):
+        meta["rev"] = 1
+
+
 def update_task(task_id: str, **fields) -> dict:
+    """Единая точка изменения задач (read-modify-write под _WRITE_LOCK).
+
+    Ревизии (этап 02, T514): каждая запись увеличивает rev в frontmatter.
+    Опциональный expected_rev — ожидаемая ревизия на момент чтения вызывающим;
+    не совпала (задачу изменили между чтением и записью) → RevisionConflict,
+    вместо молчаливой перезаписи чужих изменений последним писателем.
+    Поле rev серверное — переданное вызывающим значение игнорируется.
+    """
+    expected_rev = fields.pop("expected_rev", None)
+    fields.pop("rev", None)
     p = _task_path(task_id)
     if not p.exists():
         raise KeyError(task_id)
     with _WRITE_LOCK:
-        text = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(text)
+        text = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(text, preserve_body=True)
+        try:
+            current_rev = int(meta.get("rev") or 0)
+        except (TypeError, ValueError):
+            current_rev = 0
+        if expected_rev is not None and int(expected_rev) != current_rev:
+            raise RevisionConflict(
+                f"{task_id}: ревизия задачи уже {current_rev}, "
+                f"ожидалась {expected_rev} — перечитайте задачу и повторите")
         # Архив: запоминаем прежний статус, чтобы «вернуть из архива»
         # восстановил его, а не кидал готовую задачу обратно в очередь.
         if fields.get("status") == "archived" and meta.get("status") != "archived":
             meta["archived_from"] = meta.get("status") or "open"
         for key, value in fields.items():
-            if key in ("id", "created"):
+            # priority больше не поле задачи (T984) — молча игнорируем
+            if key in ("id", "created", "priority"):
+                continue
+            # title (T906, ревью F001): явное название владельца помечаем
+            # флагом title_custom — set_task_text не пересоздаёт его при
+            # замене текста задачи; пустое значение снимает и название,
+            # и флаг (вернётся автогенерация из нового текста)
+            if key == "title":
+                if value is None or not str(value).strip():
+                    meta.pop("title", None)
+                    meta.pop("title_custom", None)
+                    continue
+                meta["title"] = str(value)
+                meta["title_custom"] = True
                 continue
             # «↩ Вернуть из архива» (status=open) — восстанавливаем прежний
             # статус задачи (done остаётся done, открытая остаётся открытой).
@@ -528,6 +679,7 @@ def update_task(task_id: str, **fields) -> dict:
             else:
                 meta[key] = value
         meta["updated"] = now_iso()
+        meta["rev"] = current_rev + 1
         atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
         result = read_task(task_id)
         _index_upsert(result)
@@ -541,13 +693,22 @@ def set_task_text(task_id: str, text: str) -> dict | None:
     if not p.exists():
         raise KeyError(task_id)
     with _WRITE_LOCK:
-        old = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(old)
+        old = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(old, preserve_body=True)
         # служебные секции (Журнал/Уточнения/План) сохраняем как были
-        new_body = _user_text(body)
-        new_body = body.replace(new_body, text.strip(), 1) \
-            if new_body and new_body in body else text.strip()
-        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + new_body + "\n")
+        boundary = next((section.start for section in task_sections.sections(body)
+                         if section.heading in ("## План", "## Уточнения", "## Вложения",
+                                                "## Журнал", "## Шаги-подсказки")), len(body))
+        new_body = "## Что нужно сделать\n\n" + text.strip() + "\n\n" + body[boundary:]
+        meta["updated"] = now_iso()
+        # текст заменили — пересоздаём автоназвание (T906): своё название
+        # владельца (title_custom через PATCH) не трогаем, авто — обновляем
+        # (ревью T909 F001: title всегда пишется при создании, прежняя
+        # проверка not-title была недостижима и название устаревало)
+        if not meta.get("title_custom"):
+            meta["title"] = make_title(text)
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + new_body)
         result = read_task(task_id)
         _index_upsert(result)
         return result
@@ -613,8 +774,45 @@ def recalc_skill(task_id: str) -> dict:
 
 NOTES_MARKER = "## Уточнения"
 
+# Ограждение clarify-блока в заметках чата (три обратных апострофа + слово)
+CLARIFY_FENCE = chr(96) * 3 + "clarify"
 
-def _parse_notes(body: str) -> list[str]:
+# Карточка — фенс в НАЧАЛЕ строки либо сразу после служебного префикса
+# заметки («2026-11-17T10:11:30: [агент] »). Inline-упоминание фенса внутри
+# текста («цитатой ```clarify внутри другой агентской заметки», T1092,
+# 17.11) карточкой не считается: иначе отчёт агента о самом механизме
+# clarify матчится как карточка и рендерит владельцу диалог «Требуется
+# действие» на выполненной (done) задаче.
+_CLARIFY_CARD_RE = re.compile(
+    r"(?:^|\n)(?:(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}: )?\[агент\] )?"
+    + re.escape(CLARIFY_FENCE))
+
+
+def has_pending_clarify(task_id: str) -> bool:
+    """Неотвеченная clarify-форма в чате задачи (T1092, владелец 17.11):
+    последняя неотвеченная агентская заметка с интерактивным блоком
+    уточнений — ответа владельца после неё нет.
+
+    Отчёт агента и статусный пинг владельца не скрывают вопрос. Карточка
+    проверяется по схеме, а структурированный ответ — по её заголовку и
+    вопросам. Повтор отвеченной карточки в отчёте не требует нового ответа.
+
+    Такая задача фактически ждёт действия владельца: release done переводит
+    её в waits_owner вместо done («Выполнено» при неотвеченном вопросе
+    вводит в заблуждение), а UI показывает диалог с формой вопросов."""
+    return pending_clarify_text(task_id) is not None
+
+
+def pending_clarify_text(task_id: str) -> str | None:
+    """Последний действующий вопрос; отчёты и статусные пинги не являются ответом."""
+    from server import clarify
+    t = read_task(task_id)
+    if not t:
+        return None
+    return clarify.pending_text(t.get("notes") or [])
+
+
+def _parse_notes(body: str, *, task_id: str = "", canonical: bool = False) -> list[str]:
     """Строки уточнений из секции «## Уточнения» (тело задачи, не frontmatter).
 
     Уточнение может быть многострочным (переносы строк в тексте). Раньше
@@ -626,15 +824,23 @@ def _parse_notes(body: str) -> list[str]:
         перенос уже разбил уточнение на строки).
     Заголовок секции «## …» — только в колонке 0 (иначе сломал бы уточнение
     с переносом внутри, у которого заголовок пишется с отступом)."""
-    if NOTES_MARKER not in body:
-        return []
-    _, rest = body.split(NOTES_MARKER, 1)
+    if body.startswith(("---\n", "---\r\n")):
+        metadata, body = _parse_frontmatter(body)
+        task_id = task_id or str(metadata.get("id") or "")
+        canonical = canonical or metadata.get("notes_layout") == "before-journal"
+    out = []
+    for section in task_sections.task_blocks(body, NOTES_MARKER, task_id=task_id, canonical=canonical):
+        out.extend(_parse_note_lines(body[section.content:section.end]))
+    return out
+
+
+def _parse_note_lines(rest: str) -> list[str]:
     out: list[str] = []
     # Служебные строки прогона (архивный лог: 🔧 шаг, 💭 мысль, 📚 recall,
     # ▶/✔/⏱/✖ статусы) не могут быть уточнением или его продолжением —
     # раньше строка без маркера приклеивалась к последнему уточнению, и весь
     # трейс становился частью результата в чате (T488).
-    trace_prefixes = ("🔧", "💭", "📚", "✔ ", "▶ ", "⏱ ", "✖ ")
+    trace_prefixes = task_sections.TRACE_PREFIXES
     for raw in rest.splitlines():
         if raw.startswith("## ") or (raw and raw.startswith(trace_prefixes)):
             break
@@ -662,12 +868,21 @@ def _fmt_note(note: str) -> str:
     return "- " + lines[0] + "".join("\n  " + line for line in lines[1:])
 
 
-def _strip_notes(body: str) -> str:
-    """Убирает секцию «## Уточнения» (пересобираем её целиком при добавлении)."""
-    import re
-    if NOTES_MARKER not in body:
-        return body
-    return re.sub(r"\n## Уточнения\n.*?(?=\n## |\Z)", "", body, flags=re.S).rstrip() + "\n"
+def _replace_notes(body: str, notes: list[str]) -> str:
+    # Canonical data lives outside the journal. Historical source dumps and
+    # legacy note copies inside the journal remain byte-for-byte as evidence.
+    section = NOTES_MARKER + "\n" + "\n".join(_fmt_note(note) for note in notes) + "\n\n"
+    blocks = list(task_sections.task_blocks(body, NOTES_MARKER, canonical=True))
+    if blocks:
+        pieces = [body[:blocks[0].start], section]
+        for left, right in zip(blocks, blocks[1:]):
+            pieces.append(body[left.end:right.start])
+        pieces.append(body[blocks[-1].end:])
+        return "".join(pieces)
+    journal = next((s for s in task_sections.sections(body) if s.heading == "## Журнал"), None)
+    if journal:
+        return body[:journal.start] + section + body[journal.start:]
+    return body.rstrip("\r\n") + "\n\n" + section
 
 
 def append_note(task_id: str, text: str,
@@ -685,10 +900,9 @@ def append_note(task_id: str, text: str,
     if not p.exists():
         raise KeyError(task_id)
     with _WRITE_LOCK:
-        raw = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw)
-        existing = _parse_notes(body)
-        body = _strip_notes(body)
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
+        existing = _parse_notes(body, task_id=task_id, canonical=meta.get("notes_layout") == "before-journal")
         att = [a for a in (attachments or []) if a]
         # уточнение — ОДНО сообщение: переносы строк сохраняем как есть —
         # _fmt_note пишет продолжения с отступом 2 пробела, _parse_notes
@@ -708,17 +922,14 @@ def append_note(task_id: str, text: str,
             note += " 📎 " + ", ".join(att)
             meta["attachments"] = sorted(
                 set((meta.get("attachments") or []) + att))
-        notes = existing + [note]
-        section = "\n" + NOTES_MARKER + "\n" + "\n".join(
-            _fmt_note(n) for n in notes) + "\n"
-        journal = "\n## Журнал\n"
-        if journal in body:
-            body = body.replace(journal, section + "\n" + journal, 1)
-        else:
-            body = body.rstrip() + section
+        body = _replace_notes(body, existing + [note])
+        meta["notes_layout"] = "before-journal"
         meta["updated"] = now_iso()
-        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
-        return read_task(task_id)
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
+        result = read_task(task_id)
+        _index_upsert(result)
+        return result
 
 
 def delete_note(task_id: str, index: int) -> dict:
@@ -727,25 +938,54 @@ def delete_note(task_id: str, index: int) -> dict:
     if not p.exists():
         raise KeyError(task_id)
     with _WRITE_LOCK:
-        raw = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw)
-        existing = _parse_notes(body)
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
+        existing = _parse_notes(body, task_id=task_id, canonical=meta.get("notes_layout") == "before-journal")
         if index < 0 or index >= len(existing):
             raise IndexError(index)
         existing = [n for i, n in enumerate(existing) if i != index]
-        body = _strip_notes(body)
-        section = ""
-        if existing:
-            section = "\n" + NOTES_MARKER + "\n" + "\n".join(
-                _fmt_note(n) for n in existing) + "\n"
-        journal = "\n## Журнал\n"
-        if journal in body:
-            body = body.replace(journal, section + "\n" + journal, 1)
-        else:
-            body = body.rstrip() + section
+        body = _replace_notes(body, existing)
+        meta["notes_layout"] = "before-journal"
         meta["updated"] = now_iso()
-        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
-    return read_task(task_id)
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
+        result = read_task(task_id)
+        _index_upsert(result)
+        return result
+
+
+def edit_note(task_id: str, index: int, text: str) -> dict:
+    """Заменяет текст уточнения по индексу (редактирование владельцем, T961).
+
+    Метка времени исходного сообщения сохраняется — заметка остаётся на своём
+    месте в хронологии чата; в конец дописывается «(изменено <ts>)». Старый
+    текст не сохраняется в секции — история правки уходит в живой лог
+    (append_log в обработчике API). Пустой текст запрещён."""
+    p = _task_path(task_id)
+    if not p.exists():
+        raise KeyError(task_id)
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise ValueError("текст уточнения пуст")
+    with _WRITE_LOCK:
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
+        existing = _parse_notes(body, task_id=task_id, canonical=meta.get("notes_layout") == "before-journal")
+        if index < 0 or index >= len(existing):
+            raise IndexError(index)
+        old = existing[index]
+        m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}):\s*(.*)$",
+                     old, flags=re.S)
+        prefix = f"{m.group(1)}: " if m else ""
+        existing[index] = prefix + text + f" (изменено {now_iso()})"
+        body = _replace_notes(body, existing)
+        meta["notes_layout"] = "before-journal"
+        meta["updated"] = now_iso()
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
+        result = read_task(task_id)
+        _index_upsert(result)
+        return result
 
 
 # --- План задачи (чек-лист агента) -------------------------------------------
@@ -761,14 +1001,10 @@ def _parse_plan(body: str) -> list[dict]:
       - [x] выполненный пункт
       - [ ] вложенный пункт (отступ 2 пробела на каждый уровень)
     Возвращает список узлов {text, done, children: [...]}."""
-    # Маркер ищем ТОЛЬКО в начале строки (^## План$): inline-упоминание
-    # «## План - [x]…» внутри описания задачи (T481/T489) затеняло настоящую
-    # секцию — split по первому вхождению схлопывал план в один пункт.
-    # _strip_plan якорит \n## План\n — разбор и вырезка должны совпадать.
-    m = re.search(r"^## План\s*$", body, flags=re.M)
-    if not m:
+    section = next(task_sections.task_blocks(body, PLAN_MARKER), None)
+    if not section:
         return []
-    rest = body[m.end():]
+    rest = body[section.content:section.end]
     entries: list[tuple[int, str, bool]] = []
     for raw in rest.splitlines():
         if raw.startswith("## "):
@@ -847,9 +1083,7 @@ def _fmt_plan(items: list[dict]) -> str:
 
 def _strip_plan(body: str) -> str:
     """Убирает секцию «## План» (пересобираем её целиком при записи)."""
-    if PLAN_MARKER not in body:
-        return body
-    return re.sub(r"\n## План\n.*?(?=\n## |\Z)", "", body, flags=re.S).rstrip() + "\n"
+    return task_sections.excluding(body, PLAN_MARKER, trim=False)
 
 
 def _insert_plan_section(body: str, section: str) -> str:
@@ -857,11 +1091,7 @@ def _insert_plan_section(body: str, section: str) -> str:
     перед первой служебной секцией (Уточнения/Журнал пишутся ПОСЛЕ описания,
     append_note вставляет Уточнения перед первым «## Журнал» — план на конце
     тела оказался бы за журналом). Нет служебных секций — план в конец."""
-    m = re.search(r"\n## ", body)
-    if not m:
-        return body.rstrip() + section
-    pos = m.start()
-    return body[:pos] + section + body[pos:]
+    return task_sections.insert_before(body, section, {"## Уточнения", "## Вложения", "## Журнал"})
 
 
 # Блок проверки, который set_plan добавляет в конец каждого непустого плана
@@ -880,18 +1110,68 @@ PLAN_VERIFY_BLOCK = {
     ],
 }
 
+# Intent-карточка цели (assistant-001, 12.11): опциональное поле-контракт
+# намерения в frontmatter задачи — режим, цель, область, обязательные
+# требования, ограничения, источник существенных изменений. Старые задачи
+# без intent — норма, поля необязательны.
+INTENT_KEYS = ("mode", "goal", "scope", "requirements", "constraints",
+               "changes")
+INTENT_MODES = ("answer", "research", "plan", "execute", "wait")
+
+
+def _intent_requirements(meta: dict) -> list[str]:
+    """Обязательные требования intent-карточки (assistant-001) списком строк.
+    Отсутствие intent — норма (старые задачи): пустой список."""
+    it = meta.get("intent")
+    if not isinstance(it, dict):
+        return []
+    return [str(r).strip() for r in (it.get("requirements") or [])
+            if str(r).strip()]
+
+
+def _verify_block(requirements: list[str] | None = None) -> dict:
+    """Блок проверки; при заданных требованиях intent (assistant-001) —
+    по пункту на каждое требование: оно должно быть закрыто результатом
+    или явно помечено ограничением, а не потеряться к концу прогона."""
+    block = copy.deepcopy(PLAN_VERIFY_BLOCK)
+    for r in requirements or []:
+        block["children"].append({
+            "text": f"Требование: «{r}» — подтверждено проверкой "
+                    f"или явно указано ограничением"})
+    return block
+
 
 def _has_verify_block(items: list[dict]) -> bool:
     return any((n.get("text") or "").startswith("Проверка результата")
                for n in items)
 
 
-def _with_verify_block(items: list[dict]) -> list[dict]:
+def _with_verify_block(items: list[dict],
+                       requirements: list[str] | None = None) -> list[dict]:
     """План без блока проверки дополняется им (вход не мутируется).
-    Пустой план (delete) не дополняется — блок появляется вместе с планом."""
-    if not items or _has_verify_block(items):
+    Пустой план (delete) не дополняется — блок появляется вместе с планом.
+    У плана с блоком требования intent добавляются идемпотентно в
+    существующий блок — повторный PUT дубликатов не плодит."""
+    if not items:
         return items
-    return items + [copy.deepcopy(PLAN_VERIFY_BLOCK)]
+    if _has_verify_block(items):
+        if not requirements:
+            return items
+        out: list[dict] = []
+        for n in items:
+            if (n.get("text") or "").startswith("Проверка результата"):
+                node = dict(n)
+                have = set((c.get("text") or "")
+                           for c in (node.get("children") or []))
+                node["children"] = (
+                    [dict(c) for c in (node.get("children") or [])]
+                    + [dict(c) for c in _verify_block(requirements)["children"]
+                       if c["text"] not in have])
+                out.append(node)
+            else:
+                out.append(n)
+        return out
+    return items + [_verify_block(requirements)]
 
 
 def _plan_done_index(items: list) -> dict:
@@ -949,8 +1229,8 @@ def set_plan(task_id: str, items: list, replace: bool = False) -> dict:
         raise KeyError(task_id)
     norm = _normalize_plan(items)
     with _WRITE_LOCK:
-        raw = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw)
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
         existing = _parse_plan(body)
         if not norm:
             merged = []  # пустой план = очистить (DELETE /plan)
@@ -970,14 +1250,15 @@ def set_plan(task_id: str, items: list, replace: bool = False) -> dict:
                 tail = [merged[i] for i in ver]
                 merged = ([n for i, n in enumerate(merged) if i not in set(ver)]
                           + tail)
-        norm = _with_verify_block(merged)
+        norm = _with_verify_block(merged, _intent_requirements(meta))
         body = _strip_plan(body)
         section = ""
         if norm:
             section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(norm) + "\n"
         body = _insert_plan_section(body, section)
         meta["updated"] = now_iso()
-        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
     return read_task(task_id)
 
 
@@ -988,8 +1269,8 @@ def toggle_plan(task_id: str, path: list[int], done: bool) -> dict:
     if not p.exists():
         raise KeyError(task_id)
     with _WRITE_LOCK:
-        raw = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw)
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
         tree = _parse_plan(body)
         node = tree
         cur = None
@@ -1005,7 +1286,8 @@ def toggle_plan(task_id: str, path: list[int], done: bool) -> dict:
         section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(tree) + "\n"
         body = _insert_plan_section(body, section)
         meta["updated"] = now_iso()
-        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
     return read_task(task_id)
 
 
@@ -1017,8 +1299,8 @@ def append_plan_item(task_id: str, text: str) -> dict:
     if not p.exists():
         raise KeyError(task_id)
     with _WRITE_LOCK:
-        raw = p.read_text(encoding="utf-8")
-        meta, body = _parse_frontmatter(raw)
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
         tree = _parse_plan(body)
         node = dict(text=_cap_first(str(text).strip()), done=False, children=[])
         # пункт уточнения — перед блоком проверки (он всегда в конце)
@@ -1026,13 +1308,57 @@ def append_plan_item(task_id: str, text: str) -> dict:
             tree.insert(len(tree) - 1, node)
         else:
             tree.append(node)
-        tree = _with_verify_block(tree)
+        tree = _with_verify_block(tree, _intent_requirements(meta))
         body = _strip_plan(body)
         section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(tree) + "\n"
         body = _insert_plan_section(body, section)
         meta["updated"] = now_iso()
-        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body.rstrip() + "\n")
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
     return read_task(task_id)
+
+
+def complete_plan_items(task_id: str, texts: list[str]) -> int:
+    """Отмечает пункты плана выполненными по тексту (любой уровень дерева).
+
+    Совпадение — точное ИЛИ «пункт начинается с текста»: этапные пункты
+    планировщика имеют хвост «← зависимости» после закрывающей «» (T529:
+    этапы, решённые подзадачами, не отмечались в плане родителя — полностью
+    решённая задача показывала владельцу «план не выполнен»). Возвращает
+    число отмеченных пунктов (0 — совпадений нет, файл не трогаем).
+    """
+    want = [str(x).strip() for x in (texts or []) if str(x).strip()]
+    if not want:
+        return 0
+    p = _task_path(task_id)
+    if not p.exists():
+        raise KeyError(task_id)
+    with _WRITE_LOCK:
+        raw = p.read_bytes().decode("utf-8")
+        meta, body = _parse_frontmatter(raw, preserve_body=True)
+        tree = _parse_plan(body)
+        marked = 0
+
+        def _walk(nodes):
+            nonlocal marked
+            for node in nodes:
+                txt = (node.get("text") or "").strip()
+                if not node.get("done") and any(
+                        txt == w or txt.startswith(w) for w in want):
+                    node["done"] = True
+                    marked += 1
+                _walk(node.get("children") or [])
+
+        _walk(tree)
+        if not marked:
+            return 0
+        body = _strip_plan(body)
+        section = "\n" + PLAN_MARKER + "\n" + _fmt_plan(tree) + "\n"
+        body = _insert_plan_section(body, section)
+        meta["updated"] = now_iso()
+        _bump_rev(meta)
+        atomic_write_text(p, _dump_frontmatter(meta) + "\n" + body)
+    return marked
 # --- Типизированные задачи (навыки) --------------------------------------------
 
 def _safe_slug(name: str) -> str:
@@ -1306,15 +1632,80 @@ def ensure_skill(name: str, *, context: str | None = None) -> dict:
     return read_skill(slug)
 
 
-def append_experience(skill: str, task_id: str, text: str) -> dict | None:
-    """Дописывает запись в опыт навыка: '- <now> (<task_id>): <text>'.
-    Так решения типизированных задач накапливаются и следующие запуски
-    идут уже с опытом (агент читает experience.md перед решением)."""
+# Типы записей опыта (T518/этап 06.5): опыт ≠ знание. Автозапись release —
+# всегда факт выполнения; остальное классифицирует агент/владелец явно.
+# Одна ошибочная задача не должна портить будущие запуски навыка: только
+# kind=validated считается проверенным знанием, proposed/observation —
+# под вопросом, rejected/stale помечаются явно и в distill не попадают.
+EXPERIENCE_KINDS = ("fact", "observation", "technique", "validated",
+                    "proposed", "decision", "rejected", "stale")
+_EXPERIENCE_KIND_LABEL = {
+    "fact": "факт выполнения",
+    "observation": "наблюдение агента",
+    # assistant-009: устойчивый проверенный приём (не привязан к прогону)
+    "technique": "устойчивый приём",
+    "proposed": "предложенное знание",
+    "validated": "проверенное знание",
+    # assistant-009: решение владельца — автоматика (distill/consolidate)
+    # его не сжимает и не архивирует
+    "decision": "решение владельца",
+    "rejected": "отклонённое знание",
+    "stale": "устаревшее знание",
+}
+
+
+def parse_experience_entries(text: str) -> list[dict]:
+    """Разобрать записи experience.md: dict(at, task_id, kind, text).
+    Форматы: '- <now> (<task_id>) [<kind>]: <text>' (новый, этап 06.5) и
+    '- <now> (<task_id>): <text>' (старый, kind=fact)."""
+    out: list[dict] = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("- "):
+            continue
+        rest = line[2:]
+        at, tid, kind, body = "", "", "fact", rest
+        # дата — первый токен до первого '('
+        paren = rest.find("(")
+        if paren > 0:
+            at = rest[:paren].strip()
+            rest = rest[paren:]
+        if rest.startswith("("):
+            close = rest.find(")")
+            if close > 0:
+                tid = rest[1:close]
+                rest = rest[close + 1:].strip()
+        if rest.startswith("["):
+            close = rest.find("]")
+            if close > 0:
+                kind = rest[1:close].strip() or "fact"
+                rest = rest[close + 1:].strip()
+        if rest.startswith(":"):
+            rest = rest[1:].strip()
+        if kind not in EXPERIENCE_KINDS:
+            kind = "fact"
+        out.append(dict(at=at, task_id=tid, kind=kind, text=rest))
+    return out
+
+
+def append_experience(skill: str, task_id: str, text: str,
+                      kind: str = "fact") -> dict | None:
+    """Дописывает запись в опыт навыка с явным типом (этап 06.5):
+    '- <now> (<task_id>) [<kind>]: <text>'. kind — один из
+    EXPERIENCE_KINDS (fact | observation | proposed | validated |
+    rejected | stale); по умолчанию факт выполнения. Так опыт
+    (наблюдения агента) отделён от проверенного знания: distill
+    принимает только fact/validated, ошибочные записи помечаются
+    rejected и не тиражируются в следующие запуски."""
     if not (text or "").strip():
         return read_skill(skill)
+    kind = str(kind or "fact").strip()
+    if kind not in EXPERIENCE_KINDS:
+        raise ValueError("kind опыта: разрешены %s"
+                         % ", ".join(EXPERIENCE_KINDS))
     ensure_skill(skill)
     exp_p = _skill_dir(skill) / "experience.md"
-    entry = f"- {now_iso()} ({task_id}): {text.strip()}"
+    entry = f"- {now_iso()} ({task_id}) [{kind}]: {text.strip()}"
     with exp_p.open("a", encoding="utf-8") as f:
         f.write(entry + "\n")
     return read_skill(skill)
@@ -1332,19 +1723,13 @@ def distill_experience(skill: str, min_runs: int = 5,
     exp_p = d / "experience.md"
     if not exp_p.exists():
         return dict(skill=skill, distilled=False, reason="нет experience.md")
-    entries = []
-    for line in exp_p.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line.startswith("- "):
-            continue
-        rest = line[2:]
-        tid = ""
-        if rest.startswith("("):
-            close = rest.find(")")
-            if close > 0:
-                tid = rest[1:close]
-                rest = rest[close + 1:].strip()
-        entries.append(dict(tid=tid, text=rest))
+    # этап 06.5: в шаблон идут только факты выполнения и проверенные
+    # знания; наблюдения/предложения (proposed) и помеченные
+    # rejected/stale записи не тиражируются.
+    raw_entries = [e for e in parse_experience_entries(
+        exp_p.read_text(encoding="utf-8"))
+        if e["kind"] in ("fact", "validated")]
+    entries = [dict(tid=e["task_id"], text=e["text"]) for e in raw_entries]
     if len(entries) < min_runs:
         return dict(skill=skill, distilled=False, runs=len(entries),
                     reason="меньше %d прогонов" % min_runs)
@@ -1382,6 +1767,209 @@ def distill_experience(skill: str, min_runs: int = 5,
     atomic_write_text(skill_p, _dump_frontmatter(meta) + "\n" + body)
     return dict(skill=skill, distilled=True, hints=len(hints),
                 runs=len(entries))
+
+
+# --- Консолидация опыта и рецепты (assistant-009, 12.11) ---------------------
+
+# Записи, которые автоматика не сжимает и не архивирует: проверенные знания,
+# устойчивые приёмы и решения владельца (assistant-009, шаг 1).
+_PROTECTED_KINDS = ("validated", "technique", "decision")
+
+
+def _render_experience_entry(e: dict) -> str:
+    tids = ",".join([t for t in (e.get("task_id") or "").split(",") if t])
+    return "- %s (%s) [%s]: %s" % (e.get("at") or "", tids,
+                                   e.get("kind") or "fact",
+                                   e.get("text") or "")
+
+
+def _skill_run_tasks(skill: str) -> list:
+    """Экземпляры навыка из runs.jsonl + карточки задач (для рецептов)."""
+    runs_p = _skill_dir(str(skill).strip()) / "runs.jsonl"
+    out = []
+    if not runs_p.exists():
+        return out
+    for line in runs_p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        t = read_task(str(r.get("task_id") or ""))
+        if t:
+            out.append(t)
+    return out
+
+
+def build_recipe(skill: str) -> dict | None:
+    """Механическая сборка короткого рецепта навыка (assistant-009, шаг 2):
+    входы, приёмы/команды (из фактов и приёмов, проверенных на прогонах),
+    проверяемые выходы (success_criteria), типичные отказы (blocked) и
+    ссылки на удачные/неудачные прогоны. Без LLM; у каждой строки —
+    источник (task_id). None — данных недостаточно (нет прогонов)."""
+    slug = _safe_slug(str(skill).strip())
+    d = _skill_dir(slug)
+    skill_p = d / "skill.md"
+    if not skill_p.exists():
+        return None
+    meta, _ = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+    runs = _skill_run_tasks(slug)
+    if not runs:
+        return None
+    ok = [t for t in runs if t.get("status") == "done"]
+    fail = [t for t in runs if t.get("status") == "blocked"]
+    exp_p = d / "experience.md"
+    entries = parse_experience_entries(
+        exp_p.read_text(encoding="utf-8") if exp_p.exists() else "")
+    steps, seen = [], set()
+    for e in reversed([e for e in entries
+                       if e["kind"] in ("fact", "validated", "technique")]):
+        first = e["text"].split(". ")[0].split("; ")[0][:160].strip()
+        if not first or first.lower() in seen:
+            continue
+        seen.add(first.lower())
+        steps.append("- %s (из %s)" % (first, e["task_id"] or "?"))
+        if len(steps) >= 8:
+            break
+    fails, fseen = [], set()
+    for t in reversed(fail):
+        head = (t.get("result") or "").strip()[:160]
+        if head and head.lower() not in fseen:
+            fseen.add(head.lower())
+            fails.append("- %s (отказ в запуске %s)" % (head, t["id"]))
+        if len(fails) >= 5:
+            break
+    lines = ["# Рецепт навыка «%s»" % (meta.get("title") or slug), ""]
+    inputs = meta.get("inputs") or []
+    lines.append("## Входы")
+    lines += (["- %s (%s)%s" % (i.get("name"), i.get("type"),
+                                ", обязателен" if i.get("required") else "")
+               for i in inputs] if inputs else ["- без параметров"])
+    lines += ["", "## Как решать (проверенные приёмы)"]
+    lines += (steps if steps else ["- приёмов в опыте пока не накоплено"])
+    lines += ["", "## Проверяемый результат"]
+    crit = meta.get("success_criteria") or []
+    lines += (["- %s" % c for c in crit] if crit
+              else ["- критерии готовности в шаблоне не заданы"])
+    lines += ["", "## Типичные отказы"]
+    lines += (fails if fails else ["- отказов пока не зафиксировано"])
+    lines += ["", "## Прогоны-источники"]
+    lines += ["- удачные: %s" % (", ".join(t["id"] for t in ok[-10:]) or "—")]
+    lines += ["- неудачные: %s" % (", ".join(t["id"] for t in fail[-10:]) or "—")]
+    return dict(recipe="\n".join(lines) + "\n",
+                ok_ids=[t["id"] for t in ok], fail_ids=[t["id"] for t in fail])
+
+
+def read_recipe(skill: str) -> str | None:
+    """Актуальный рецепт навыка (recipe.md) или None, если его нет."""
+    p = _skill_dir(str(skill).strip()) / "recipe.md"
+    return p.read_text(encoding="utf-8") if p.exists() else None
+
+
+def save_recipe(skill: str, text: str, comment: str = "") -> Path:
+    """Сохранить рецепт (recipe.md). Черновик/актуальная версия — файл один,
+    история не ведётся: рецепт производен от опыта и перестраивается."""
+    if not (text or "").strip():
+        raise ValueError("текст рецепта пуст")
+    d = _skill_dir(str(skill).strip())
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "recipe.md"
+    atomic_write_text(p, text.strip() + "\n")
+    return p
+
+
+def skill_indicators(skill: str) -> dict:
+    """Индикаторы зрелости навыка (assistant-009, шаг 5): последняя
+    успешная проверка (validated/technique-запись или последний удачный
+    эталон), область применимости и ограничения (frontmatter applies_to /
+    limitations), число сопоставимых запусков и доля успехов. Факты, без
+    LLM; всё считается из runs.jsonl, опыта и frontmatter."""
+    slug = _safe_slug(str(skill).strip())
+    d = _skill_dir(slug)
+    skill_p = d / "skill.md"
+    if not skill_p.exists():
+        return dict()
+    meta, _ = _parse_frontmatter(skill_p.read_text(encoding="utf-8"))
+    exp_p = d / "experience.md"
+    entries = parse_experience_entries(
+        exp_p.read_text(encoding="utf-8") if exp_p.exists() else "")
+    verified = [e for e in entries if e["kind"] in ("validated", "technique",
+                                                    "decision")]
+    runs = _skill_run_tasks(slug)
+    ok = [t for t in runs if t.get("status") == "done"]
+    last_success = max((str(t.get("updated") or "") for t in ok), default="")
+    recipe_p = d / "recipe.md"
+    last_check = max([str(e.get("at") or "") for e in verified]
+                     + ([last_success] if last_success else [""]))
+    return dict(
+        last_checked_at=last_check or None,
+        last_success_at=last_success or None,
+        applies_to=str(meta.get("applies_to") or "") or None,
+        limitations=list(meta.get("limitations") or []),
+        runs_total=len(runs),
+        runs_ok=len(ok),
+        success_rate=round(len(ok) / len(runs), 2) if runs else None,
+        recipe_present=recipe_p.exists(),
+        recipe_updated=(datetime.fromtimestamp(recipe_p.stat().st_mtime)
+                        .strftime("%Y-%m-%dT%H:%M:%S")
+                        if recipe_p.exists() else None),
+    )
+
+
+def consolidate_experience(skill: str, keep_recent: int = 12) -> dict:
+    """Консолидация опыта (assistant-009, шаг 3): дедуп повторов и вынос
+    старых фактов в архив без потери источников.
+
+    - дубликаты (одинаковая первая фраза) схлопываются в одну запись со
+      списком task_id-источников;
+    - факты/наблюдения за пределами последних keep_recent уникальных уходят
+      в experience-archive.md (исходные строки сохраняются дословно);
+    - validated/technique/decision остаются в опыте всегда: действующие
+      решения и приёмы не меняются автоматической сводкой.
+    """
+    d = _skill_dir(str(skill).strip())
+    exp_p = d / "experience.md"
+    if not exp_p.exists():
+        return dict(skill=skill, consolidated=False, reason="нет experience.md")
+    entries = parse_experience_entries(exp_p.read_text(encoding="utf-8"))
+    if not entries:
+        return dict(skill=skill, consolidated=False, reason="нет записей")
+    dedup: dict = {}
+    ordered: list = []
+    for e in entries:
+        key = e["text"].lower()[:120]
+        if key in dedup:
+            prev = dedup[key]
+            parts = [x for x in (prev.get("task_id") or "").split(",")
+                     + (e.get("task_id") or "").split(",") if x]
+            prev["task_id"] = ",".join(dict.fromkeys(parts))
+            continue
+        dedup[key] = e
+        ordered.append(e)
+    droppable = [e for e in ordered if e["kind"] not in _PROTECTED_KINDS]
+    drop_n = max(0, len(droppable) - max(0, int(keep_recent)))
+    drop_ids = set(id(e) for e in droppable[:drop_n])
+    # порядок сохраняем исходный; protected-записи не архивируются никогда
+    kept = [e for e in ordered
+            if e["kind"] in _PROTECTED_KINDS or id(e) not in drop_ids]
+    archived = [e for e in ordered if id(e) in drop_ids]
+    has_merge = any("," in (e.get("task_id") or "") for e in ordered)
+    if not archived and not has_merge:
+        return dict(skill=skill, consolidated=False, reason="нет повторов "
+                                                             "и нечего архивировать")
+    if archived:
+        arch_p = d / "experience-archive.md"
+        block = "## Архив консолидации %s\n\n%s\n" % (
+            now_iso(), "\n".join(_render_experience_entry(e) for e in archived))
+        with arch_p.open("a", encoding="utf-8") as f:
+            f.write(block + "\n")
+    atomic_write_text(
+        exp_p, "\n".join(_render_experience_entry(e) for e in kept) + "\n")
+    merged_n = len(entries) - len(ordered)
+    return dict(skill=skill, consolidated=True, kept=len(kept),
+                archived=len(archived), merged=merged_n)
 
 
 def _skill_input_definitions(definitions) -> dict[str, dict]:
@@ -1458,13 +2046,19 @@ def preview_skill(name: str, inputs: dict | None = None) -> dict | None:
     if criteria:
         text += "\n\n## Критерии готовности\n\n" + "\n".join(
             f"- {item}" for item in criteria)
+    # assistant-009 (шаг 3): экземпляр получает АКТУАЛЬНЫЙ рецепт, а не
+    # весь архив запусков — архив остаётся в каталоге навыка
+    recipe = read_recipe(slug)
+    if recipe:
+        text += "\n\n## Рецепт навыка (актуальный)\n\n" + recipe.strip()
     return {"name": slug, "text": text, "inputs": values,
             "success_criteria": criteria}
 
 
 def run_skill(name: str, *, inputs: dict | None = None,
               schedule_occurrence: str | None = None,
-              trigger: str = "manual") -> dict | None:
+              trigger: str = "manual",
+              context_links: list[str] | None = None) -> dict | None:
     """Создаёт экземпляр задачи из шаблона навыка (T030).
 
     Шаблон хранит текст задачи, расписание (schedule_text) и параметры в
@@ -1531,9 +2125,9 @@ def run_skill(name: str, *, inputs: dict | None = None,
         text=run_text,
         source="skill",
         importance=importance,
-        priority=meta.get("priority") if meta.get("priority") is not None else None,
         tags=meta.get("tags") or None,
-        context_links=meta.get("context_links") or None,
+        context_links=list(dict.fromkeys([*(meta.get("context_links") or []),
+                                          *(context_links or [])])) or None,
         needs=needs,
         runner=runner,
         kind="normal",
@@ -1646,7 +2240,6 @@ def update_skill(name: str, *, title: str | None = None,
                  run_mode: str | None = None,
                  schedule_text: str | None = None,
                  importance: str | None = None,
-                 priority: float | None = None,
                  tags: list[str] | None = None,
                  context_links: list[str] | None = None,
                  runner: str | None = None,
@@ -1660,7 +2253,9 @@ def update_skill(name: str, *, title: str | None = None,
                  max_concurrent: int | str | None = None,
                  misfire_policy: str | None = None,
                  lifecycle: str | None = None,
-                 settings: dict | None = None) -> dict | None:
+                 settings: dict | None = None,
+                 applies_to: str | None = None,
+                 limitations: list[str] | None = None) -> dict | None:
     """Редактирует шаблон навыка (skill.md, T030): тело задачи и настройки
     запуска (enabled/run_mode/schedule_text/…). Настройки хранятся во
     frontmatter skill.md и применяются при каждом создании экземпляра.
@@ -1707,8 +2302,6 @@ def update_skill(name: str, *, title: str | None = None,
                 meta.pop("schedule_next", None)
         if importance is not None:
             meta["importance"] = str(importance)
-        if priority is not None:
-            meta["priority"] = float(priority)
         if tags is not None:
             meta["tags"] = list(tags)
         if context_links is not None:
@@ -1790,6 +2383,20 @@ def update_skill(name: str, *, title: str | None = None,
             merged = {**{k: False for k in SKILL_SETTINGS}, **cur,
                       **{k: bool(v) for k, v in settings.items()}}
             meta["settings"] = {k: merged[k] for k in SKILL_SETTINGS}
+        # assistant-009: индикаторы навыка — область применимости и
+        # известные ограничения (показываются в сводке и рецепте)
+        if applies_to is not None:
+            at = str(applies_to).strip()
+            if at:
+                meta["applies_to"] = at
+            else:
+                meta.pop("applies_to", None)
+        if limitations is not None:
+            lim = [str(x).strip() for x in (limitations or []) if str(x).strip()]
+            if lim:
+                meta["limitations"] = lim
+            else:
+                meta.pop("limitations", None)
         if meta.get("run_mode") == "schedule":
             required_without_default = [
                 field["name"] for field in
@@ -2020,13 +2627,11 @@ def read_skill(name: str) -> dict | None:
     body = skill_p.read_text(encoding="utf-8")
     meta, sb = _parse_frontmatter(body)
     text = _skill_task_text(body)
-    runs = 0
-    last = ""
-    for line in experience.splitlines():
-        m = re.match(r"^-\s+\S+\s+\(([^)]+)\):", line)
-        if m:
-            runs += 1
-            last = m.group(1)
+    # runs считаются по разобранным записям опыта (формат этапа 06.5
+    # и старый '- now (tid): text' — оба даёт parse_experience_entries)
+    entries = parse_experience_entries(experience)
+    runs = len(entries)
+    last = entries[-1]["task_id"] if entries else ""
     return {
         "name": d.name,
         "title": meta.get("title") or d.name,
@@ -2051,17 +2656,20 @@ def read_skill(name: str) -> dict | None:
         "email_result": bool(meta.get("email_result")),
         "created": meta.get("created"),
         "importance": meta.get("importance"),
-        "priority": meta.get("priority"),
         "tags": meta.get("tags") or [],
         "context_links": meta.get("context_links") or [],
         "runner": meta.get("runner"),
         "needs": meta.get("needs"),
         "inputs": meta.get("inputs") or [],
         "success_criteria": meta.get("success_criteria") or [],
+        "verify_level": meta.get("verify_level"),
         "max_concurrent": int(meta.get("max_concurrent") or 1),
         "misfire_policy": meta.get("misfire_policy") or "skip",
         # настройки скила (T438): флаги из frontmatter (settings: {...})
         "settings": dict(meta["settings"]) if isinstance(meta.get("settings"), dict) else {},
+        # assistant-009: индикаторы области применимости/ограничений
+        "applies_to": str(meta.get("applies_to") or "") or None,
+        "limitations": list(meta.get("limitations") or []),
     }
 
 
@@ -2183,20 +2791,16 @@ def merge_log(task_id: str) -> None:
         if content:
             tpath = _task_path(task_id)
             text = tpath.read_text(encoding="utf-8")
-            journal_marker = "\n## Журнал\n"
-            # T488: лог вставляется ВНУТРЬ секции «## Журнал» (в её конец,
-            # перед следующей секцией), а не слепо в конец файла. Раньше
-            # append-в-конец приклеивал весь трейс прогона (🔧/💭/📚/▶) к
-            # секции «## Уточнения», если та шла последней, — и трейс
-            # становился частью уточнения-результата в чате задачи.
-            if journal_marker in text:
-                start = text.index(journal_marker) + len(journal_marker)
-                nxt = re.search(r"\n## ", text[start:])
-                end = start + (nxt.start() if nxt else len(text[start:]))
-                text = text[:end] + "\n" + content + "\n" + text[end:]
+            # Вывод инструмента может содержать целую копию другой карточки.
+            # Сохраняем его блоком кода, чтобы её план и заметки остались в логе.
+            archived = "\n" + "\n".join("    " + line for line in content.splitlines()) + "\n"
+            section = next((s for s in task_sections.sections(text) if s.heading == "## Журнал"), None)
+            if section:
+                text = text[:section.end].rstrip("\n") + "\n" + archived + text[section.end:]
             else:
-                text += journal_marker + "\n" + content + "\n"
+                text += "\n## Журнал\n" + archived
             atomic_write_text(tpath, text)
+            _index_upsert(read_task(task_id))
         p.unlink(missing_ok=True)
 
 
@@ -2449,10 +3053,12 @@ def _save_artifacts(task_id: str, arts: list) -> None:
 
 def add_artifact(task_id: str, *, atype: str, text: str | None = None,
                  file_path: str | None = None, name: str | None = None,
-                 created_by: str = "system", access: str = "agents") -> dict:
+                 created_by: str = "system", access: str = "agents",
+                 origin: str | None = None, note: str | None = None) -> dict:
     """Создать артефакт задачи: тип + содержимое (текст или путь к файлу
     в inbox/). Считает sha256, ведёт версии по имени. Права access:
-    agents (видят все исполнители) | owner (только владелец)."""
+    agents (видят все исполнители) | owner (только владелец).
+    origin/note (этап 03, T515) — происхождение и пояснение (опционально)."""
     if atype not in ARTIFACT_TYPES:
         raise ValueError("неизвестный тип артефакта: %r (разрешены: %s)"
                          % (atype, ", ".join(ARTIFACT_TYPES)))
@@ -2495,6 +3101,10 @@ def add_artifact(task_id: str, *, atype: str, text: str | None = None,
             "created_at": now_iso(),
             "path": src_path,
         }
+        if origin:
+            art["origin"] = str(origin)[:500]
+        if note:
+            art["note"] = str(note)[:1000]
         if file_path is None:
             adir = _artifacts_index_path(task_id)
             adir.mkdir(parents=True, exist_ok=True)

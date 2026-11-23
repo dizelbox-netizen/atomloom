@@ -10,15 +10,23 @@ import {
 import type { QualityOverview, StageInfo } from "../types";
 import { STATUS_LABEL } from "../types";
 
-/** Цвет статуса этапа (консистентно с бейджами списка подзадач). */
-function stageColor(s: string): { bg: string; text: string; dot: string } {
+/** Цвет статуса этапа — палитра владельца T527, консистентно с карточками
+ *  задач (ui/status.ts): решающиеся — оранжевый, ожидающие — голубой,
+ *  готовые — зелёный, проблемные (blocked/dropped) — красный,
+ *  по расписанию — фиолетовый. text — цвет для SVG currentColor (заливка и
+ *  рамка блока на флоу), border — рамка строки в списке этапов. */
+function stageColor(s: string): { text: string; dot: string; border: string } {
   if (s === "done")
-    return { bg: "bg-emerald-500/10 border-emerald-500/40", text: "text-emerald-400", dot: "bg-emerald-500" };
+    return { text: "text-emerald-400", dot: "bg-emerald-500", border: "border-emerald-500/30" };
   if (s === "in_progress")
-    return { bg: "bg-accent/10 border-accent/40", text: "text-accent-2", dot: "bg-accent animate-pulse" };
-  if (s === "blocked")
-    return { bg: "bg-rose-500/10 border-rose-500/40", text: "text-bad", dot: "bg-rose-400" };
-  return { bg: "bg-panel-2 border-edge", text: "text-muted", dot: "bg-amber-400" };
+    return { text: "text-amber-300", dot: "bg-amber-400 animate-pulse", border: "border-amber-400/50" };
+  if (s === "blocked" || s === "dropped")
+    return { text: "text-rose-400", dot: "bg-rose-400", border: "border-rose-500/40" };
+  if (s === "scheduled")
+    return { text: "text-violet-300", dot: "bg-violet-400", border: "border-violet-500/40" };
+  if (s === "open")
+    return { text: "text-sky-300", dot: "bg-sky-400", border: "border-sky-500/30" };
+  return { text: "text-muted", dot: "bg-amber-400", border: "border-edge" };
 }
 
 const STAGE_TYPE_LABEL: Record<string, string> = {
@@ -122,18 +130,27 @@ function StageDag({
           const selected = s.id === highlightId;
           return (
             <g key={s.id} transform={`translate(${p.x}, ${p.y})`}
-               className="cursor-pointer" onClick={() => onSelect(s.id)}>
+               className={"cursor-pointer" +
+                 (!selected && s.status === "in_progress"
+                   ? " animate-[pulse-soft_3s_ease-in-out_infinite]" : "")}
+               onClick={() => onSelect(s.id)}>
+              {/* T508: подсказка на узле — что конкретно делает этап */}
+              <title>
+                {s.name + " — " + (STATUS_LABEL[s.status] || s.status) +
+                  (s.text ? "\n\n" + s.text : "")}
+              </title>
+              {/* T527 (уточнение владельца): блок флоу подсвечивается
+                  статусом целиком — заливка + рамка цветом статуса */}
               <rect width={NODE_W} height={NODE_H} rx={8}
-                className={selected ? "text-accent" : c.bg}
-                fillOpacity={selected ? 0.2 : 0.15}
-                fill={selected ? "currentColor" : undefined} />
+                className={selected ? "text-accent" : c.text}
+                fill="currentColor"
+                fillOpacity={selected ? 0.2 : 0.14} />
               <rect width={NODE_W} height={NODE_H} rx={8} fill="none"
-                stroke="currentColor" strokeWidth={selected ? 2 : 1}
-                className={selected
-                  ? "text-accent"
-                  : s.ready && s.status === "open" ? "text-accent" : "text-edge"} />
+                stroke="currentColor" strokeWidth={selected ? 2 : 1.5}
+                className={selected ? "text-accent" : c.text}
+                strokeOpacity={selected ? 1 : 0.7} />
               <circle cx={13} cy={NODE_H / 2} r={4} className={c.dot} />
-              <text x={25} y={18} className="fill-current text-[10px] font-medium">
+              <text x={25} y={18} className="fill-current text-[0.6875rem] font-medium">
                 {s.name.slice(0, 18)}
               </text>
               <text x={25} y={33} className="fill-current text-[9px] opacity-70">
@@ -186,7 +203,7 @@ function QualityCard({ taskId }: { taskId: string }) {
     <div className="rounded-lg border border-edge bg-panel-2 p-3 space-y-1.5">
       <div className="flex items-center justify-between">
         <span className="text-xs text-muted">🧪 Качество</span>
-        <span className="text-[11px] text-muted" title="Возвраты на доработку / предел">
+        <span className="text-[0.75rem] text-muted" title="Возвраты на доработку / предел">
           доработки: {q.rework_count}/{q.max_rework}
           {q.all_passed && <span className="text-emerald-400 ml-1.5">✓ все пройдены</span>}
         </span>
@@ -197,13 +214,13 @@ function QualityCard({ taskId }: { taskId: string }) {
         return (
           <div key={c.id} className="rounded-md bg-surface border border-edge p-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className={"text-[11px] rounded border px-1.5 py-0.5 " + st.cls}>
+              <span className={"text-[0.75rem] rounded border px-1.5 py-0.5 " + st.cls}>
                 {st.label}
               </span>
               <span className="text-sm min-w-0 truncate" title={c.title}>
                 {c.title || c.id}
               </span>
-              <span className="text-[11px] text-muted">
+              <span className="text-[0.75rem] text-muted">
                 {c.type === "script"
                   ? "script: " + (c.script || "?")
                   : c.type === "human"
@@ -211,15 +228,15 @@ function QualityCard({ taskId }: { taskId: string }) {
                     : "проверка агентом"}
               </span>
               {c.by && (
-                <span className="text-[10px] text-muted/70 ml-auto shrink-0">{c.by}</span>
+                <span className="text-[0.6875rem] text-muted/70 ml-auto shrink-0">{c.by}</span>
               )}
             </div>
             {c.result && (
-              <div className="text-[11px] text-muted mt-1 line-clamp-3 whitespace-pre-wrap">
+              <div className="text-[0.75rem] text-muted mt-1 line-clamp-3 whitespace-pre-wrap">
                 {c.result}
               </div>
             )}
-            {c.error && <div className="text-[11px] text-bad mt-1">{c.error}</div>}
+            {c.error && <div className="text-[0.75rem] text-bad mt-1">{c.error}</div>}
             {manual && (
               <div className="flex items-center gap-1.5 mt-1.5">
                 <button onClick={() => act(c.id, "passed")} disabled={busy}
@@ -346,28 +363,51 @@ export default function StagesPanel({
           🧪 Этапы workflow ({stages.filter((s) => s.status === "done").length}/{stages.length})
         </span>
         <div className="flex items-center gap-2">
-          {paused && <span className="text-[11px] text-amber-400">⏸ на паузе</span>}
+          {paused && <span className="text-[0.75rem] text-amber-400">⏸ на паузе</span>}
           {processActive && (
             <button onClick={togglePause} disabled={busy === "workflow"}
-              className="text-[11px] text-accent-2 hover:underline disabled:opacity-40"
+              className="text-[0.75rem] text-accent-2 hover:underline disabled:opacity-40"
               title={paused ? "Возобновить выдачу этапов агентам" : "Поставить процесс на паузу (этапы не выдаются)"}>
               {paused ? "▶ продолжить" : "⏸ пауза"}
             </button>
           )}
           {processActive && (
             <button onClick={cancelProcess} disabled={busy === "workflow"}
-              className="text-[11px] text-bad hover:underline disabled:opacity-40"
+              className="text-[0.75rem] text-bad hover:underline disabled:opacity-40"
               title="Остановить весь процесс (незавершённые этапы -> dropped)">
               ✖ отменить
             </button>
           )}
-          <button onClick={load} className="text-[11px] text-accent-2 hover:underline"
+          <button onClick={load} className="text-[0.75rem] text-accent-2 hover:underline"
             title="Обновить граф этапов">
             обновить
           </button>
         </div>
       </div>
       <StageDag stages={stages} onSelect={onSelect} highlightId={highlightId} />
+      {/* T508: расшифровка этапов списком — по DAG «4/5 готово» не видно,
+          чем занят каждый исполнитель; здесь имя + статус + суть работы */}
+      <ul className="space-y-1">
+        {stages.map((s) => (
+          <li key={s.id}>
+            <button onClick={() => onSelect(s.id)}
+              className={"w-full text-left text-xs rounded-md px-2 py-1 bg-surface "
+                + stageColor(s.status).border + " hover:border-accent/50 flex items-start gap-2"}>
+              <span className={"shrink-0 w-2 h-2 rounded-full mt-1.5 " + stageColor(s.status).dot} />
+              <span className="min-w-0">
+                <span className="font-medium text-text">{s.name}</span>
+                <span className="text-muted"> · {STATUS_LABEL[s.status] || s.status}</span>
+                {s.deps.length > 0 && (
+                  <span className="text-muted/70"> · после: {s.deps.join(", ")}</span>
+                )}
+                {s.text && (
+                  <span className="block text-muted line-clamp-2 whitespace-pre-wrap">{s.text}</span>
+                )}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
       {pending.map((s) => (
         <div key={s.id}
           className="flex items-center gap-2 rounded-md bg-amber-500/10 border border-amber-500/40 p-2">

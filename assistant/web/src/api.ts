@@ -30,8 +30,16 @@ try {
 const etagCache = new Map<string, { etag: string; data: unknown }>();
 const ETAG_CACHE_MAX = 300;
 
+export function tasksWebSocketUrl(): string {
+  const url = new URL("/ws/tasks", window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  if (path.startsWith("/api/bridge/")) {
+  // T503: весь /api/* на не-loopback требует токен (middleware сервера) —
+  // шлём его на любой /api/*, не только /api/bridge/*.
+  if (path.startsWith("/api/")) {
     const bt = localStorage.getItem("assistant.bridgeToken");
     if (bt) {
       init = {
@@ -67,6 +75,40 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+// Гранты владельца (assistant-007, T742): destructive/публикации MCP
+// требуют заранее данного владельцем разрешения; confirm агента — не согласие.
+export type OwnerGrant = {
+  id: string;
+  at: string;
+  status: string; // requested | granted | denied | revoked | consumed | expired
+  by?: string;
+  op: string; // mcp_destructive | mcp_publish
+  server?: string;
+  tool?: string;
+  target?: string;
+  text?: string;
+  summary?: string;
+  reason?: string;
+  task_id?: string;
+  agent?: string;
+  one_shot?: boolean;
+  expires_at?: string;
+};
+export const listGrants = () =>
+  api<{ grants: OwnerGrant[] }>("/api/policy/grants");
+export const decideGrant = (id: string, decision: "grant" | "deny", ttlS?: number) =>
+  api<OwnerGrant>(`/api/policy/grants/${id}/decision`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(ttlS ? { decision, ttl_s: ttlS } : { decision }),
+  });
+export const revokeGrant = (id: string, comment = "") =>
+  api<OwnerGrant>(`/api/policy/grants/${id}/revoke`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ comment }),
+  });
+
 export const listTasks = (params?: { status?: string; tag?: string; q?: string }) => {
   const qs = new URLSearchParams();
   if (params?.status) qs.set("status", params.status);
@@ -79,9 +121,140 @@ export const listTasks = (params?: { status?: string; tag?: string; q?: string }
 
 /** Карточка задачи целиком; null почти не встречается (только если 304
  * пришёл без кэша — например, после сброса кэша при тестах). */
-export const getTask = (id: string) => api<Task | null>(`/api/tasks/${id}`);
+/** notesLimit (T657): серверная пагинация чата — карточка несёт только
+ *  последние N заметок (+notes_offset/notes_total); старые добирает
+ *  getTaskNotes. Без опции — полная карточка как раньше. */
+export const getTask = (id: string, opts?: { notesLimit?: number; signal?: AbortSignal }) => {
+  const qs = opts?.notesLimit != null ? `?notes_limit=${opts.notesLimit}` : "";
+  return api<Task | null>(`/api/tasks/${id}${qs}`, opts?.signal ? { signal: opts.signal } : undefined);
+};
+
+/** Чанк старых сообщений чата (T657): заметки с индексами
+ *  [max(0, before-limit), before) полного списка. */
+export type TaskNotesChunk = {
+  ok: boolean;
+  task_id: string;
+  notes: string[];
+  offset: number;
+  total: number;
+  has_more: boolean;
+};
+
+export const getTaskNotes = (id: string, before: number, limit: number) =>
+  api<TaskNotesChunk>(`/api/tasks/${id}/notes?before=${before}&limit=${limit}`);
+
 export const getTaskLog = (id: string) =>
   api<{ id: string; log: string }>(`/api/tasks/${id}/log`);
+
+/** Структурированный результат задачи (Result Registry, assistant-012):
+ *  один актуальный контракт — summary, проверки, ограничения, артефакты;
+ *  meta.version растёт при каждом исправлении (исправление обновляет
+ *  связанную версию, а не создаёт новый отчёт). */
+export type ResultCheck = { name?: string; status?: string; evidence_refs?: string[] };
+export type TaskResultContract = {
+  schema_version?: string;
+  category?: string;
+  status?: string;
+  outcome?: string;
+  summary?: string;
+  findings?: Array<{ id: string; title?: string; severity?: string; verification_status?: string; evidence_refs?: string[] }>;
+  artifacts?: string[];
+  checks?: ResultCheck[];
+  limitations?: string[];
+  next_actions?: string[];
+  attempt_id?: string;
+};
+export type TaskResultFull = {
+  task_id: string;
+  result: TaskResultContract;
+  evidence?: { artifacts?: Record<string, "intact" | "missing" | "invalid"> };
+  meta?: { saved_at?: string; saved_by?: string; attempt_id?: string; version?: number; supersedes?: string;
+    verification_warning?: string; finalized_reason?: string };
+  verification?: { required?: string; achieved?: string; verified?: boolean;
+    outcome?: string; independent_review?: boolean };
+};
+/** Контракт задачи или null (нет структурированного результата — норма). */
+export const getTaskResult = (id: string) =>
+  api<TaskResultFull | null>(`/api/tasks/${id}/result`).catch(() => null);
+
+/** Зарегистрированные артефакты задачи (Artifact Registry, §28). */
+export type TaskArtifact = {
+  id: string;
+  name?: string;
+  type?: string;
+  path?: string;
+  origin?: string;
+  note?: string;
+  version?: number;
+  sha256?: string;
+};
+export const getTaskArtifacts = (id: string) =>
+  api<{ artifacts: TaskArtifact[] }>(`/api/tasks/${id}/artifacts`);
+
+/** Ссылка на содержимое артефакта (raw=true — как файл, открывается в новой вкладке). */
+export const artifactUrl = (taskId: string, artifactId: string) =>
+  `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}?raw=1`;
+
+/** Полная стоимость и скорость поручения (assistant-013, T740): фазы времени
+ * из истории задач + токены/кэш/повторы/ошибки из логов o3-прокси.
+ * unknown — неатрибутированные запросы окна (CLI-токены вне атрибуции сессии). */
+export type CostTokens = {
+  requests: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  model_s: number;
+  errors: number;
+  retries: number;
+  tool_calls: number;
+  /** запросы, для которых прокси не сообщает кэш (модель без cache-полей) */
+  cache_absent: number;
+  /** агенты, чьи запросы остались вне атрибуции сессии (T1166) */
+  agents?: string[];
+};
+
+export type TaskCost = {
+  ok: boolean;
+  task_id: string;
+  status?: string;
+  error?: string;
+  time: {
+    queue_s: number;
+    work_s: number;
+    model_s: number;
+    tool_and_other_s: number;
+    owner_wait_s: number;
+    review_s?: number;
+    unknown_s?: number;
+    proxy_model_s?: number;
+    engine_model_s?: number;
+    ambiguous_model_s?: number;
+  };
+  attempts: { agent: string; start: string; end: string; wall_s: number; model_s: number }[];
+  tokens: CostTokens;
+  unknown: CostTokens;
+  coverage?: { proxy_requests: number; unattributed_requests: number;
+    engine_usage_known: boolean; cli_usage_complete: boolean; history_available: boolean;
+    model_time_complete?: boolean };
+  execution?: { source: string; run_count: number; usage_known: boolean;
+    totals: Record<string, number>; runs: Record<string, unknown>[];
+    errors?: { run_id: string; error: string }[] };
+  recovery?: { verified_count: number; pending_count: number; error?: string };
+  budget?: ExecutionBudget;
+};
+
+export type ExecutionBudget = Partial<Record<
+  "max_llm_calls" | "max_tool_calls" | "max_tokens" | "timeout_s" | "max_repeated_calls", number>>;
+
+export const setExecutionBudget = (id: string, budget: ExecutionBudget) =>
+  api<{ task_id: string; budget: ExecutionBudget; budget_scope: string }>(`/api/tasks/${id}/execution-budget`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(budget),
+  });
+
+export const getTaskCost = (id: string) =>
+  api<TaskCost>(`/api/tasks/${id}/cost`);
+
 
 export const createTask = (payload: {
   text: string;
@@ -99,6 +272,8 @@ export const createTask = (payload: {
   schedule_text?: string;
   duration_min?: number;
   runner?: TaskRunner;
+  /** Связанная задача-родитель (сервер линкует подзадачу, main.py create_task). */
+  parent?: string;
 }) =>
   api<Task>("/api/tasks", {
     method: "POST",
@@ -132,11 +307,17 @@ export type SkillDoc = {
   email_result?: boolean;
   created?: string;
   importance?: string;
-  priority?: number;
   tags?: string[];
   runner?: string;
   needs?: string | string[];
-  inputs?: { name: string; type?: "string" | "number" | "integer" | "boolean"; required?: boolean; default?: unknown; description?: string }[];
+  inputs?: {
+    name: string;
+    type?: "string" | "number" | "integer" | "boolean";
+    required?: boolean;
+    default?: unknown;
+    label?: string;
+    description?: string;
+  }[];
   success_criteria?: string[];
   max_concurrent?: number;
   misfire_policy?: "skip" | "queue";
@@ -323,10 +504,6 @@ export const renameSkill = (name: string, newName: string) =>
     body: JSON.stringify({ name: newName }),
   });
 
-/** S8.3: создать черновик скила из задачи (шаблон предзаполняется). */
-export const taskToSkill = (id: string) =>
-  api<{ skill: SkillDoc; existed: boolean }>(`/api/tasks/${id}/to-skill`, { method: "POST" });
-
 /** S8.2: AI-черновик скила по описанию (не сохраняется — подтверждает владелец). */
 export const aiDraftSkill = (prompt: string) =>
   api<{ name: string; title?: string; text: string; inputs?: unknown[]; success_criteria?: string[]; runner?: string; raw?: string }>(
@@ -335,11 +512,6 @@ export const aiDraftSkill = (prompt: string) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt }),
     });
-
-/** S26.3: предложение разбиения сложной задачи на этапы (советник). */
-export type StageSuggestion = { name: string; text: string; deps?: string[] };
-export const suggestStages = (id: string) =>
-  api<{ summary: string; stages: StageSuggestion[] }>(`/api/tasks/${id}/suggest-stages`, { method: "POST" });
 
 export const patchTask = (id: string, patch: Record<string, unknown>) =>
   api<Task>(`/api/tasks/${id}`, {
@@ -369,6 +541,15 @@ export const togglePlan = (id: string, path: number[], done?: boolean) =>
 export const stopTask = (id: string) =>
   api<{ ok: boolean }>(`/api/tasks/${id}/stop`, { method: "POST" });
 
+/** T618 (мера 4): подтверждение беты владельцем — статус beta -> done.
+ *  Замечания вместо подтверждения — обычным уточнением (addNote). */
+export const confirmBeta = (id: string, comment?: string) =>
+  api<Task>(`/api/tasks/${id}/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ comment: comment || "" }),
+  });
+
 /** Добавить уточнение/комментарий к задаче; resume=true — возобновить, если
  *  done/blocked; attachments — вложенные файлы (rel из /api/upload). */
 export const addNote = (
@@ -376,6 +557,7 @@ export const addNote = (
   text: string,
   resume?: boolean,
   attachments?: string[],
+  kind?: string,
 ) =>
   api<Task>(`/api/tasks/${id}/note`, {
     method: "POST",
@@ -384,6 +566,7 @@ export const addNote = (
       text,
       resume: Boolean(resume),
       attachments: attachments ?? [],
+      kind: kind && kind !== "auto" ? kind : undefined,
     }),
   });
 
@@ -395,6 +578,16 @@ export const uploadFiles = async (files: File[]): Promise<string[]> => {
   const data = (await res.json()) as { files: string[] };
   return data.files;
 };
+
+/** Редактирование уточнения владельца (T961): заменить текст заметки по
+ *  индексу (порядок как в GET /api/tasks/{id}, с учётом notes_offset).
+ *  Сервер помечает «(изменено …)» и возвращает задачу в работу. */
+export const editNote = (id: string, index: number, text: string) =>
+  api<Task>(`/api/tasks/${id}/note/${index}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
 
 export const getKnowledge = () => api<KnowledgeDoc[]>("/api/knowledge");
 
@@ -411,8 +604,8 @@ export type ContextHit = {
   task_id?: string;
 };
 
-export const searchContext = (query: string, limit = 8) =>
-  api<ContextHit[]>(`/api/context/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+export const searchContext = (query: string, limit = 8, opts?: { signal?: AbortSignal }) =>
+  api<ContextHit[]>(`/api/context/search?q=${encodeURIComponent(query)}&limit=${limit}`, { signal: opts?.signal });
 
 export const readContext = (file: string) =>
   api<{ content: string }>(
@@ -440,16 +633,31 @@ export type Health = {
   };
   autopilot_s: number;
   exec_roles: number;
-  /** Есть ли настроенные решающие LLM (встроенный движок реально сможет) */
+  /** Есть ли доступные модели исполнителя, включая ещё не проверенные. */
   engine_ready: boolean;
-  /** Настроен ли советник (LLM-роль adviser) — AI-кнопки скрыты, пока нет */
+  /** Есть ли доступные модели советника. */
   adviser_ready?: boolean;
+  llm_readiness?: Record<"exec" | "adviser", {
+    state: "READY" | "DEGRADED" | "UNAVAILABLE";
+    reason: string;
+    configured: boolean;
+    available: boolean;
+    pairs: Array<{ provider: string; model: string; state: string; reason: string; available: boolean }>;
+  }>;
   running: number;
   in_progress: number;
   open_tasks: number;
   /** ИИ-агент на связи (heartbeat < 5 мин) */
   agent_alive: boolean;
   agent_last_seen: number | null;
+  /** Подозрения на зависание (T623): протухшие/отсутствующие аренды, backoff */
+  stuck_tasks?: {
+    total: number;
+    expired_lease?: string[];
+    no_lease?: string[];
+    backoff?: string[];
+    error?: boolean;
+  };
   /** Живые аренды: task_id -> агент, время claim и срок аренды. */
   leases?: Record<
     string,
@@ -487,11 +695,39 @@ export type QualityDashboard = {
   window_days: number;
   done: number;
   reopened: number;
-  reopen_rate: number;
+  reopen_rate: number | null;
+  reopened_tasks?: number;
+  reopen_denominator?: number;
+  done_time_estimated?: number;
+  first_try_done?: number;
+  first_try_rate?: number | null;
+  first_try_measured?: number;
+  first_try_unknown?: number;
+  retried_done?: number;
+  avg_attempts?: number | null;
+  attempts_measured?: number;
+  attempts_unknown?: number;
+  owner_interventions?: number;
+  owner_notes?: number;
+  owner_status_changes?: number;
+  system_notes_excluded?: number;
   blocked: number;
   blocked_share: number;
   median_solve_s: number | null;
   solved_measured: number;
+  /** Наблюдаемые доработки среди задач с завершёнными проверками. */
+  false_completion_rate?: number | null;
+  false_completed?: number;
+  checked_done?: number;
+  unchecked_done?: number;
+  check_coverage?: number | null;
+  data_quality?: {
+    history_missing_tasks: number;
+    history_capped_tasks: number;
+    history_invalid_tasks: number;
+    done_time_unknown: number;
+    result_read_errors: number;
+  };
   trend: { day: string; done: number }[];
 };
 
@@ -601,13 +837,15 @@ export type Settings = {
 
 export type VoiceSettings = {
   enabled: boolean;
-  /** Имя системного голоса macOS (say -v), по умолчанию Светлана */
+  /** Имя системного голоса macOS (say -v), по умолчанию Milena (T684) */
   name: string;
   rate: number;
+  /** Нейроголос edge-tts (T677): тот же, что читает чат; say — запасной */
+  neural?: string;
 };
 
 export type NotifySettings = {
-  telegram: { enabled: boolean; has_token: boolean; chat_id: string };
+  telegram: { enabled: boolean; has_token: boolean; chat_id: string; proxy: string };
   email: {
     enabled: boolean;
     imap_host: string; imap_port: string; imap_user: string; has_pass: boolean;
@@ -620,8 +858,8 @@ export type NotifySettings = {
 
 export const getSettings = () => api<Settings>("/api/settings");
 
-/** Голосовые уведомления (T415): {enabled?, name?, rate?}. */
-export const setVoice = (payload: { enabled?: boolean; name?: string; rate?: number }) =>
+/** Голосовые уведомления (T415): {enabled?, name?, rate?, neural?}. */
+export const setVoice = (payload: { enabled?: boolean; name?: string; rate?: number; neural?: string }) =>
   api<Settings>("/api/settings/voice", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -675,7 +913,7 @@ export const saveMcp = (payload: { name?: string; all?: boolean; enabled: boolea
 
 /** Каналы уведомлений/управления (T040): telegram + email. */
 export const saveNotify = (payload: {
-  telegram?: { enabled?: boolean; bot_token?: string; chat_id?: string };
+  telegram?: { enabled?: boolean; bot_token?: string; chat_id?: string; proxy?: string };
   email?: Record<string, unknown>;
 }) =>
   api<Settings>("/api/settings/notify", {
@@ -729,12 +967,13 @@ export const bridgeExec = (cmd: string, timeout_s = 120) =>
 export interface EmailAccount {
   id: string;
   label: string;
-  provider: "mailru" | "gmail" | "custom";
+  provider: "mailru" | "gmail" | "custom" | "exchange" | "microsoft365";
   login: string;
   imap_host: string;
   imap_port: number;
   smtp_host: string;
   smtp_port: number;
+  ews_url?: string;
   collect: boolean;
   send: boolean;
 }
@@ -751,12 +990,31 @@ export const getEmailAccounts = () =>
 export const addEmailAccount = (p: {
   label: string; provider: string; login: string; password: string;
   imap_host?: string; imap_port?: number; smtp_host?: string; smtp_port?: number;
-  collect?: boolean; send?: boolean;
+  ews_url?: string; replace_id?: string; collect?: boolean; send?: boolean;
 }) =>
   api<{ ok: boolean; account: EmailAccount }>("/api/email/accounts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(p),
+  });
+export const startMicrosoftMailLogin = (p: {
+  label: string; login: string; tenant: string; client_id: string; replace_id?: string;
+}) =>
+  api<{ login_id: string; user_code: string; retry_after: number }>("/api/email/accounts/microsoft365/device", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(p),
+  });
+export const finishMicrosoftMailLogin = (loginId: string) =>
+  api<{ pending: true; retry_after: number } | { pending: false; account: EmailAccount }>(
+    "/api/email/accounts/microsoft365/device/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ login_id: loginId }),
+    });
+export const cancelMicrosoftMailLogin = (loginId: string) =>
+  api<{ ok: boolean }>(`/api/email/accounts/microsoft365/device/${encodeURIComponent(loginId)}`, {
+    method: "DELETE",
   });
 export const patchEmailAccount = (id: string, p: Record<string, unknown>) =>
   api<{ ok: boolean; account: EmailAccount }>(`/api/email/accounts/${id}`, {
@@ -799,6 +1057,14 @@ function textToHex(text: string): string {
   return hex;
 }
 
+// T684 (уточнение «до сих пор голос не мужской»): Дмитрий выборочно
+// отклоняется Microsoft — NoAudioReceived на отдельных текстах («правок»,
+// «Да, окончательно»; проверено живыми прогонами 11.11), Светлана и Остап
+// те же фразы читают. Мужской запасной нейроголос: украинский Остап читает
+// русский текст — озвучка остаётся мужской, пока жив хотя бы один из двух.
+const MALE_RU_NEURAL_RE = /^ru-RU-(Dmitry|Dmytro)/i;
+const MALE_NEURAL_FALLBACK = "uk-UA-OstapNeural";
+
 /** Синтез речи нейроголосом: возвращает имя mp3 в state/inbox. */
 export const synthesizeSpeech = async (text: string, voice: string): Promise<string> => {
   const safeVoice = /^[A-Za-z0-9-]+$/.test(voice) ? voice : "ru-RU-DmitryNeural";
@@ -811,39 +1077,68 @@ export const synthesizeSpeech = async (text: string, voice: string): Promise<str
   const id = safeVoice + "-" + hash.toString(16) + "-" + bytes.length.toString(16);
   const file = "tts-" + id + ".mp3";
   const reqFile = "state/runtime/tts-req-" + id + ".txt";
-  const cmd = [
-    "printf %s " + textToHex(clipped) + " | xxd -r -p > " + reqFile,
-    "state/runtime/tts-venv/bin/edge-tts --voice " + safeVoice + " --file " + reqFile
-      + " --write-media state/inbox/" + file,
-    "rm -f " + reqFile,
-    // T478 v3: edge-tts при NoAudioReceived успевает создать ПУСТОЙ mp3 и
-    // упасть; гарантируем непустой файл — иначе браузер получил бы битый
-    // фрагмент (молчаливый пропуск в плеере).
-    "test -s state/inbox/" + file,
-  ].join(" && ");
-  // edge-tts периодически отвечает NoAudioReceived (троттлинг Microsoft) —
-  // без повтора каждая такая фраза сбрасывала озвучку на роботизированный
-  // запасной голос браузера. Пробуем ещё трижды с короткой паузой.
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1500 + attempt * 1000));
-    }
-    const result = await api<BridgeExecResult>("/api/bridge/exec", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // T478: edge-tts при сетевом ступоре висит молча - 240 с на попытку
-      // означали до ~12 минут тишины в озвучке. 20 с хватает короткой фразе
-      // с запасом (живые провалы NoAudioReceived приходят за 1-2 с),
-      // зависший синтез обрывается и идёт следующая попытка.
-      body: JSON.stringify({ cmd, timeout_s: 20 }),
-    });
-    if (result.exit_code === 0 && !result.timed_out) return file;
-    lastError = new Error(
-      (result.stderr || result.stdout || "edge-tts failed").slice(0, 200),
-    );
+  const synth = (voiceId: string, out: string, attempts: number): Promise<string> => {
+    const cmd = [
+      // T684: готовый фрагмент не пересинтезируем — повторное прослушивание
+      // не тратит квоту Microsoft, и троттлинг реже застаёт фолбэк.
+      "test -s state/inbox/" + out,
+      "printf %s " + textToHex(clipped) + " | xxd -r -p > " + reqFile,
+      "state/runtime/tts-venv/bin/edge-tts --voice " + voiceId + " --file " + reqFile
+        + " --write-media state/inbox/" + out,
+      "rm -f " + reqFile,
+      // T478 v3: edge-tts при NoAudioReceived успевает создать ПУСТОЙ mp3 и
+      // упасть; гарантируем непустой файл — иначе браузер получил бы битый
+      // фрагмент (молчаливый пропуск в плеере).
+      "test -s state/inbox/" + out,
+    ].join(" && ");
+    // edge-tts периодически отвечает NoAudioReceived (троттлинг Microsoft) —
+    // без повтора каждая такая фраза сбрасывала озвучку на роботизированный
+    // запасной голос браузера. Окна троттлинга короткие и непредсказуемые:
+    // пять попыток с растущей паузой, паузы 19.5 с суммарно — в пределах
+    // клиентского потолка 45 с.
+    const run = async (): Promise<string> => {
+      const result = await api<BridgeExecResult>("/api/bridge/exec", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // T478: edge-tts при сетевом ступоре висит молча - 240 с на попытку
+        // означали до ~12 минут тишины в озвучке. 20 с хватает короткой фразе
+        // с запасом (живые провалы NoAudioReceived приходят за 1-2 с),
+        // зависший синтез обрывается и идёт следующая попытка.
+        body: JSON.stringify({ cmd, timeout_s: 20 }),
+      });
+      if (result.exit_code === 0 && !result.timed_out) return out;
+      throw new Error(
+        (result.stderr || result.stdout || "edge-tts failed").slice(0, 200),
+      );
+    };
+    const chain = async (): Promise<string> => {
+      let lastError: Error | null = null;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, [1000, 2500, 5000, 8000][attempt - 1]));
+        }
+        try {
+          return await run();
+        } catch (e) {
+          lastError = e instanceof Error ? e : new Error(String(e));
+        }
+      }
+      throw lastError ?? new Error("edge-tts failed");
+    };
+    return chain();
+  };
+
+  try {
+    return await synth(safeVoice, file, 5);
+  } catch (err) {
+    // T684: у Дмитрия падение зависит от текста, а не от времени (проверено
+    // живыми прогонами) — ретраи того же голоса не помогают. Мужской
+    // запасной: Остап, чтобы озвучка не срывалась в женский голос браузера.
+    if (!MALE_RU_NEURAL_RE.test(safeVoice)) throw err;
+    const maleFile = "tts-" + MALE_NEURAL_FALLBACK + "-"
+      + hash.toString(16) + "-" + bytes.length.toString(16) + ".mp3";
+    return await synth(MALE_NEURAL_FALLBACK, maleFile, 3);
   }
-  throw lastError ?? new Error("edge-tts failed");
 };
 
 // --- Workflow / этапы / качество / профили / знания (Фазы 2-6, T384) ---
@@ -1032,3 +1327,148 @@ export const searchRejectedKnowledge = (f: { service?: string; code_ref?: string
   return api<{ entries: KnowledgeEntry[] }>(
     "/api/knowledge/entries/rejected" + (s ? `?${s}` : ""));
 };
+
+/** Табло «Мой клон» (вкладка «Дела», уточнение владельца 18.11): состояние
+ *  дел на рабочих источниках — что кому отвечено, какие задачи в работе.
+ *  Данные пишет clone_status.py навыка при прогоне; сервер только читает. */
+export type CloneChatRow = {
+  channel: string;
+  thread_id: string;
+  thread_url?: string;
+  last_at?: string;
+  last_by_owner: boolean;
+  state: string;
+  last_text?: string;
+  posts?: number;
+  owner_posts?: number;
+  context_error?: string | null;
+};
+
+export type CloneTaskRow = {
+  key: string;
+  url?: string;
+  summary?: string;
+  status: string;
+  due?: string | null;
+  action?: string;
+  source?: string;
+};
+
+export type CloneStatusBoard = {
+  task_id?: string;
+  generated_at?: string;
+  summary?: {
+    chats_total?: number;
+    chats_waits_owner?: number;
+    chats_answered?: number;
+    chatzone_status?: string;
+    tasks_open?: number;
+    tasks_sampled?: number;
+    tasks_by_status?: Record<string, number>;
+    jit_live?: boolean;
+    jit_error?: string | null;
+  };
+  chats?: CloneChatRow[];
+  tasks?: CloneTaskRow[];
+  activity?: Array<Record<string, unknown>>;
+};
+
+export const getCloneStatus = () =>
+  api<{ ok: boolean; board?: CloneStatusBoard; reason?: string }>("/api/clone/status");
+
+export const chiefKinds = [
+  "Task", "Project", "Commitment", "WaitingFor", "Event", "Idea",
+  "Decision", "FollowUp", "Routine", "Reference",
+] as const;
+export type ChiefKind = (typeof chiefKinds)[number];
+export type ChiefArea = "work" | "personal";
+export type ChiefAction = "none" | "internal_task" | "email_send";
+export type ChiefPriority = "low" | "normal" | "high" | "urgent";
+export type ChiefDraft = { account: string; to: string; subject: string; body: string };
+export type ChiefSource = { source: string; event_id: string; url: string };
+export type ChiefCapture = {
+  title: string; type: ChiefKind; area: ChiefArea; event_id: string;
+  description: string; due_at: string | null; next_action: string; priority: ChiefPriority;
+  task_id: string | null; project_id: string | null; source_url: string; assignee: string;
+  action: ChiefAction; draft: ChiefDraft | Record<string, never>; confirmed: boolean;
+  skill: string | null; profile: string | null; question?: string; contacts?: string[];
+  plan?: string; answer?: string;
+};
+export type ChiefReview = { verdict: "ok" | "fail"; note?: string; at?: string; by?: string };
+export type ChiefRework = { at: string; reason: string };
+export type ChiefEntry = Omit<ChiefCapture, "confirmed"> & {
+  id: string; status: string; revision: number; source: string; sources: ChiefSource[];
+  dispatch?: string; task_status?: string; task_title?: string;
+  plan?: string; answer?: string; review?: ChiefReview | null; rework?: ChiefRework | null;
+};
+export type ChiefPolicy = { paused: boolean; revision: number; levels: Record<string, number> };
+export type ChiefSchedule = {
+  times: Record<string, string>; zone: string; telegram: boolean; pilot_minutes: number;
+};
+export type ChiefHistory = {
+  at: string; event: string; actor: string; fields?: string[]; outcome?: string;
+  reason?: string; observed?: string; counts?: Record<string, number>; title?: string;
+  evidence?: string; entry_title?: string; proposal?: string; corrected?: string;
+  highlights?: { id: string; title: string; status: string; due_at: string | null; next_action: string }[];
+};
+export type ChiefRule = {
+  id: string; version: number; title: string; body: string; source: string;
+  applies_to: string[]; status: string;
+};
+export type ChiefBoard = {
+  entries: ChiefEntry[]; policy: ChiefPolicy; schedule: Partial<ChiefSchedule>;
+  sources: Record<string, string>; now: string;
+  sync: Record<string, { status: string; checked_at: string; last_success: string | null }>;
+};
+export type ChiefDayPlan = {
+  day: string; area: ChiefArea; revision: number;
+  state: "draft" | "running" | "paused" | "done";
+  steps: { text: string; task_id: string | null; status: string }[];
+};
+export type ChiefDayPlanAction = "start" | "pause" | "resume";
+
+const chiefApi = "/api/chief-of-staff";
+function chiefWrite<T>(path: string, method: string, data: unknown) {
+  return api<T>(chiefApi + path, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+  });
+}
+export const getChiefBoard = (area: ChiefArea) => api<ChiefBoard>(`${chiefApi}?area=${area}`);
+const dayPlanPath = (area: ChiefArea, day: string) => `/day-plans/${day}?area=${area}`;
+export const getChiefDayPlan = (area: ChiefArea, day: string) =>
+  api<ChiefDayPlan>(chiefApi + dayPlanPath(area, day));
+export const saveChiefDayPlan = (area: ChiefArea, day: string, revision: number, text: string) =>
+  chiefWrite<ChiefDayPlan>(dayPlanPath(area, day), "PUT", { revision, text });
+export const controlChiefDayPlan = (area: ChiefArea, day: string, revision: number, action: ChiefDayPlanAction) =>
+  chiefWrite<ChiefDayPlan>(dayPlanPath(area, day), "POST", { revision, action });
+export type ChiefUnlinkedTask = { id: string; title: string; status: string };
+export const getChiefUnlinkedTasks = (area: ChiefArea) =>
+  api<ChiefUnlinkedTask[]>(`${chiefApi}/unlinked-tasks?area=${area}`);
+export const getChiefDetails = (id: string) =>
+  api<{ entry: ChiefEntry; history: ChiefHistory[] }>(`${chiefApi}/entries/${id}`);
+export const getChiefHistory = (area: ChiefArea) => api<ChiefHistory[]>(`${chiefApi}/history?area=${area}`);
+export const addChiefEntry = (data: ChiefCapture) =>
+  chiefWrite<{ entry: ChiefEntry }>("/events", "POST", data);
+export const editChiefEntry = (id: string, revision: number, fields: Partial<ChiefCapture> & { status?: string }) =>
+  chiefWrite<ChiefEntry>(`/entries/${id}`, "PATCH", { revision, fields });
+export const decideChiefEntry = (id: string, revision: number, decision: string) =>
+  chiefWrite<ChiefEntry>(`/entries/${id}/decision`, "POST", { revision, decision });
+export const verifyChiefEmail = (id: string, revision: number, accepted: boolean, evidence: string) =>
+  chiefWrite<ChiefEntry>(`/entries/${id}/email-evidence`, "POST", { revision, accepted, evidence });
+export const reworkChiefEntry = (id: string, revision: number, reason: string) =>
+  chiefWrite<ChiefEntry>(`/entries/${id}/rework`, "POST", { revision, reason });
+export const getChiefAttention = () =>
+  api<{ work: number; personal: number }>(`${chiefApi}/attention`);
+export const recordChiefFeedback = (id: string, revision: number, outcome: string, reason: string,
+  corrected: string, repeatable: boolean) =>
+  chiefWrite<ChiefEntry>(`/entries/${id}/feedback`, "POST", { revision, outcome, reason, corrected, repeatable });
+export const updateChiefPolicy = (data: ChiefPolicy) =>
+  chiefWrite<ChiefPolicy>("/policy", "PUT", data);
+export const updateChiefSchedule = (data: ChiefSchedule) =>
+  chiefWrite<ChiefSchedule>("/schedule", "PUT", data);
+export const getChiefRules = (area: ChiefArea) =>
+  api<{ history: ChiefRule[]; conflicts: string[] }>(`${chiefApi}/rules?area=${area}`);
+export const writeChiefRule = (data: {
+  id?: string; version?: number; title: string; body: string; source: string;
+  area: ChiefArea; category: string; retire?: boolean;
+}) => chiefWrite<ChiefRule>("/rules", "POST", data);

@@ -1,16 +1,15 @@
 package aistrat
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"math"
 	"math/rand"
-	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 	"time"
+
+	"tradertip/internal/durablefile"
 )
 
 // forecast_net.go — отдельная нейросеть прогноза графика цены на странице ИИ-модуля.
@@ -20,35 +19,36 @@ import (
 // относительный уровень цены и признак времени суток (sin/cos); на выход — ожидаемая
 // ДОХОДНОСТЬ следующего бара. Линия прогноза на день строится итеративно: на каждом
 // шаге сеть смотрит на текущее окно (сначала реальные бары, затем уже предсказанные),
-// возвращает ожидаемую доходность следующего бара, цена умножается на (1+r̂) с небольшой
-// детерминированной вариацией — получается реалистичный авторегрессионный хвост до 00:00,
-// учитывающий внутридневную динамику, моментум и время суток, а не просто гладкую
-// траекторию к целевой цене. Обучается на накопленных анализа-барах из raw и хранится
-// отдельной моделью models/forecast_net.json (не путать с GBM моделей рекомендаций).
+// возвращает ожидаемую простую доходность следующего бара, цена умножается на (1+r̂).
+// Искусственные шоки и detrend в центральную кривую не добавляются.
+// Сеть обучается на накопленных анализа-барах из raw и хранится
+// в согласованном forecast-store (legacy: models/forecast_net.json).
 
 const (
-	fnetK          = 40        // размер входного окна доходностей
-	fnetHidden     = 64        // нейронов скрытого слоя
-	fnetIn         = fnetK + 3 // K доходностей + уровень + sin(t) + cos(t)
-	fnetSampleCap  = 400000    // максимум обучающих примеров (контроль времени обучения)
-	fnetEpochs     = 6
-	fnetBatch      = 256
-	fnetLR         = 0.01
-	fnetHuberDelta = 0.01 // порог smooth-L1 (Huber) для потери: меньше норм. доходностей
+	fnetK           = 40        // размер входного окна доходностей
+	fnetHidden      = 64        // нейронов скрытого слоя
+	fnetIn          = fnetK + 3 // K доходностей + уровень + sin(t) + cos(t)
+	fnetSampleCap   = 400000    // максимум обучающих примеров (контроль времени обучения)
+	fnetEpochs      = 6
+	fnetBatch       = 256
+	fnetLR          = 0.01
+	fnetHuberDelta  = 0.01 // порог smooth-L1 (Huber) для потери: меньше норм. доходностей
+	fnetReturnLimit = 0.05
 )
 
 // clipReturn ограничивает доходности, чтобы выбросы не раздували градиенты.
-func clipReturn(r float64) float64 { return math.Max(-0.05, math.Min(0.05, r)) }
+func clipReturn(r float64) float64 { return math.Max(-fnetReturnLimit, math.Min(fnetReturnLimit, r)) }
 
 // clipLevel ограничивает относительный уровень цены относительно скользящей.
 func clipLevel(v float64) float64 { return math.Max(-0.2, math.Min(0.2, v)) }
 
 // fnet — параметры сети (веса и смещения двух слоёв).
 type fnet struct {
-	W1 [fnetHidden][fnetIn]float64
-	B1 [fnetHidden]float64
-	W2 [fnetHidden]float64
-	B2 float64
+	W1  [fnetHidden][fnetIn]float64
+	B1  [fnetHidden]float64
+	W2  [fnetHidden]float64
+	B2  float64
+	Fit *ForecastFitLineage `json:"fit,omitempty"`
 }
 
 // fnetSeed — фиксированная инициализация: обучение воспроизводимо и не зависит
@@ -56,6 +56,10 @@ type fnet struct {
 const fnetSeed = 19870101
 
 func newFnet() *fnet {
+	return initializeFnet(false)
+}
+
+func initializeFnet(legacyOutput bool) *fnet {
 	m := &fnet{}
 	rng := rand.New(rand.NewSource(fnetSeed))
 	fan := math.Sqrt(fnetIn)
@@ -64,7 +68,12 @@ func newFnet() *fnet {
 			m.W1[i][j] = (rng.Float64()*2 - 1) / fan
 		}
 		m.B1[i] = (rng.Float64()*2 - 1) / fan
-		m.W2[i] = (rng.Float64()*2 - 1) / math.Sqrt(float64(fnetHidden))
+		// Preserve the hidden-layer draws in both versions. The previous output
+		// weights are needed to reconstruct already published calibrations.
+		outputDraw := rng.Float64()
+		if legacyOutput {
+			m.W2[i] = (outputDraw*2 - 1) / math.Sqrt(float64(fnetHidden))
+		}
 	}
 	return m
 }
@@ -102,18 +111,27 @@ type fSeries struct {
 // Признаки строятся на лету (память не расходуем на хранение векторов), по мини-батчам
 // стохастического градиентного спуска по среднеквадратичной ошибке доходности.
 func (m *fnet) train(series []fSeries, log func(string)) {
-	var examples []fSampleIdx
-outer:
-	for si := range series {
-		ser := series[si]
-		for i := fnetK; i < len(ser.closes)-1; i++ {
-			examples = append(examples, fSampleIdx{si: si, i: i})
-			if len(examples) >= fnetSampleCap {
-				break outer
-			}
+	_ = m.trainContext(context.Background(), series, log)
+}
+
+func (m *fnet) trainContext(ctx context.Context, series []fSeries, log func(string)) error {
+	return m.trainWithAlgorithm(ctx, series, log, forecastAlgorithmHash())
+}
+
+func (m *fnet) trainWithAlgorithm(ctx context.Context, series []fSeries, log func(string), algorithm string) error {
+	if err := workCheck(ctx); err != nil {
+		return err
+	}
+	// Any change of weights invalidates the preceding input/weight binding.
+	m.Fit = nil
+	examples := make([]fSampleIdx, 0, forecastSampleCount(series))
+	for _, span := range forecastSampleSpans(len(series), func(i int) int { return len(series[i].closes) }, fnetSampleCap, algorithm == forecastAlgorithmHash()) {
+		if err := workCheck(ctx); err != nil {
+			return err
 		}
-		if len(examples) >= fnetSampleCap {
-			break
+		start := fnetK + span.offset
+		for i := start; i < start+span.count; i++ {
+			examples = append(examples, fSampleIdx{si: span.series, i: i})
 		}
 	}
 	total := len(examples)
@@ -121,7 +139,7 @@ outer:
 		if log != nil {
 			log("[forecast-net] предупреждение: нет данных для обучения")
 		}
-		return
+		return nil
 	}
 	logf := func(format string, a ...interface{}) {
 		if log != nil {
@@ -131,9 +149,15 @@ outer:
 	rng := rand.New(rand.NewSource(fnetSeed + int64(total)))
 	logf("[forecast-net] обучение: примеров=%d", total)
 	for ep := 0; ep < fnetEpochs; ep++ {
+		if err := workCheck(ctx); err != nil {
+			return err
+		}
 		rng.Shuffle(total, func(a, b int) { examples[a], examples[b] = examples[b], examples[a] })
 		var lossSum, nB float64
 		for start := 0; start < total; start += fnetBatch {
+			if err := workCheck(ctx); err != nil {
+				return err
+			}
 			end := start + fnetBatch
 			if end > total {
 				end = total
@@ -193,139 +217,72 @@ outer:
 		}
 	}
 	logf("[forecast-net] обучение завершено: примеров=%d", total)
+	return workCheck(ctx)
 }
 
-// Константы стабилизации авторегрессионного прогноза. Чистое рекурсивное
-// компаундирование одношаговой доходности «взрывает» путь: малый перекос сети
-// умножается на сотни шагов (280 ₽ → 5000 ₽). Чтобы прогноз оставался разумным,
-// придерживаемся двух приёмов:
-//   - детренд: вычитаем скользящее среднее последних предсказаний сети — убираем
-//     устойчивый тренд, оставляя колебания вокруг нуля;
-//   - возвратность (mean-reversion): тянем накопленный log-возврат обратно к нулю
-//     (т.е. к последней реальной цене), как у OU-процесса.
-//
-// Итог — реалистичный «дрейфующий» хвост в разумном диапазоне, а не улетающая линия.
-const (
-	fnetDetrendW = 12 // окно скользящего среднего для детренда
-	// fnetMeanRev — сила возвратности прогнозной кривой к последней реальной цене.
-	// Статистически лучший несмещённый прогноз будущей цены — текущая (случайное блуждание),
-	// поэтому кривая должна «висит» вблизи неё, а не накапливать шум в произвольный уровень.
-	// 0.03 давало установившееся отклонение уровня ≈ 4.1×шум («холмы коррелируют с реальным
-	// графиком, но цена стоит на смещённом уровне»); 0.15 возвращает ~в 2.6 раза быстрее —
-	// уровень держится ближе к последней цене, а холмы сохраняет (они от GARCH-текстуры шума).
-	fnetMeanRev   = 0.15
-	fnetMaxLogRet = 0.5 // жёсткая защита от переполнения exp
-	// Стохастический шум прогноза. Вместо детерминированной синусоиды
-	// (которая давала гладкую нереалистичную линию) используем GARCH-подобную
-	// EWMA-дисперсию — за резким баром идут резкие бары (кластеры волатильности,
-	// гетероскедастичность) — и инновации из распределения Стьюдента с малым
-	// числом степеней свободы («толстые хвосты», редкие крупные скачки).
-	fnetGarchLambda = 0.94 // память EWMA-дисперсии (0.94 — классика RiskMetrics)
-	fnetTailDF      = 4.0  // степени свободы Student-t: толстые хвосты
-	fnetNoiseScale  = 0.6  // масштаб шума относительно ГАРЧ-волатильности
-	fnetNoiseCap    = 0.02 // кламп единичного шока, доля (2% за бар — уже экстремум)
-)
+// Numerical overflow guard, not an admission limit or forecast of market risk.
+const fnetMaxLogRet = 0.5
 
-// predictPath строит прогноз цены от последнего реального бара до endMin шагом stepMin:
-// авторегрессионно подаёт окно в сеть, а стабилизированную доходность накапливает в
-// лог-возврате от последней реальной цены.
-//
-// Шум стохастический (GARCH-кластеры + толстые хвосты), но ГПСЧ сидируется от
-// (startMin, nTicker): прогноз выглядит как реальный рынок, но для одной и той же
-// страницы/дня/тикера воспроизводится одинаково при перезагрузке (не «дрожит»).
-func (m *fnet) predictPath(seedCloses []float64, seedMin []int, startMin, stepMin, endMin int, vol float64, nTicker int, calib *[24]float64) []fBar {
-	capLen := len(seedCloses) + 64
-	closes := make([]float64, len(seedCloses), capLen)
-	copy(closes, seedCloses)
-	mins := make([]int, len(seedMin), capLen)
-	copy(mins, seedMin)
-	out := make([]fBar, 0, (endMin-startMin+stepMin-1)/stepMin+1)
-	seed := seedCloses[len(seedCloses)-1]
-	// Шум детерминирован по АБСОЛЮТНОЙ минуте (а не по точке старта startMin): текстура
-	// прогноза (холмы/доли) стабильна при сдвиге ползунка «at» — каждая минута имеет своё
-	// фиксированное значение инновации, не зависящее от того, с какого момента начат
-	// прогноз. Раньше ГПСЧ сеялся по startMin и малейший сдвиг точки построения
-	// «перетасовывал» весь шумовой рисунок — прогноз резко менял структуру.
-	raws := make([]float64, 0, fnetDetrendW) // окно «сырых» предсказаний для детренда
-	logRet := 0.0
-	varT := vol * vol // стартовая дисперсия — реализованная волатильность дня
-	if varT <= 0 {
-		varT = 1e-10
+func (m *fnet) forecastDay(day time.Time, closes []float64, minutes []int, step int, bias *[24]float64) []ForecastPoint {
+	if len(minutes) == 0 {
+		return nil
 	}
-	prevR := 0.0 // прошлая доходность (для EWMA-дисперсии)
-	t := startMin
-	for t < endMin {
-		i := len(closes) - 1
-		x := fnetFeaturesAt(closes, mins, i)
-		r0 := clipReturn(m.predictReturn(&x))
-		// вычитаем самообученное (walk-forward) систематическое смещение часа суток —
-		// сеть учится на своих же ошибках и становится точнее (см. forecast_wserf.go).
+	start := minutes[len(minutes)-1] + step
+	return forecastPoints(day, step, m.predictPath(closes, minutes, start, step, 24*60, 0, 0, bias))
+}
+
+// predictPath recursively applies the network's calibrated simple return, in
+// the same units as nextReturn. It is a model-implied central path, not a
+// stochastic scenario, a distributional expectation or evidence of trading edge.
+// The two legacy texture arguments remain for package-call compatibility and
+// do not affect the expected path. Measured calibration uses the feature hour.
+func (m *fnet) predictPath(seedCloses []float64, seedMin []int, startMin, stepMin, endMin int, _ float64, _ int, calib *[24]float64) []fBar {
+	if m == nil || len(seedCloses) == 0 || len(seedCloses) != len(seedMin) || stepMin <= 0 || startMin < 0 || startMin >= endMin || endMin > 1440 {
+		return nil
+	}
+	for _, price := range seedCloses {
+		if !coreFinite(price) || price <= 0 {
+			return nil
+		}
+	}
+	closes := append([]float64(nil), seedCloses...)
+	mins := append([]int(nil), seedMin...)
+	out := make([]fBar, 0, (endMin-startMin+stepMin-1)/stepMin)
+	seed := closes[len(closes)-1]
+	logRet := 0.0
+	saturated := false
+	for minute := startMin; minute < endMin; minute += stepMin {
+		anchor := len(closes) - 1
+		x := fnetFeaturesAt(closes, mins, anchor)
+		r := m.predictReturn(&x)
+		if !coreFinite(r) {
+			return nil
+		}
 		if calib != nil {
-			h := t / 60
-			if h >= 0 && h < 24 {
-				r0 -= calib[h]
+			hour := mins[anchor] / 60
+			if hour >= 0 && hour < len(calib) {
+				if !coreFinite(calib[hour]) {
+					return nil
+				}
+				r -= calib[hour]
 			}
 		}
-		raws = append(raws, r0)
-		if len(raws) > fnetDetrendW {
-			raws = raws[1:]
+		if !coreFinite(r) {
+			return nil
 		}
-		bias := 0.0
-		for _, rr := range raws {
-			bias += rr
-		}
-		bias /= float64(len(raws))
-		// детренд (убираем устойчивый дрейф сети) + возвратность
-		r := (r0 - bias) - fnetMeanRev*logRet
-		// GARCH-подобный кластер волатильности: дисперсия наследует квадрат
-		// прошлой доходности — после резкого бара дисперсия выросла (гетероскедастичность).
-		varT = fnetGarchLambda*varT + (1-fnetGarchLambda)*prevR*prevR
-		// Инновация минуты t детерминирована по (тикер, минута) — текстура стабильна при
-		// сдвиге at; varT по-прежнему GARCH-наследует прошлый шок (кластеры сохраняются).
-		trng := rand.New(rand.NewSource(int64(t)*2654435761 + int64(nTicker)*97 + fnetSeed))
-		noise := studentT(trng, fnetTailDF) * math.Sqrt(varT) * fnetNoiseScale
-		if noise > fnetNoiseCap {
-			noise = fnetNoiseCap
-		} else if noise < -fnetNoiseCap {
-			noise = -fnetNoiseCap
-		}
-		prevR = r + noise
-		logRet += prevR
-		if logRet > fnetMaxLogRet {
-			logRet = fnetMaxLogRet
-		} else if logRet < -fnetMaxLogRet {
-			logRet = -fnetMaxLogRet
-		}
+		// Preserve the existing per-step ±5% clip and cumulative ±.5 log cap.
+		// log1p converts the trained SIMPLE return before accumulating in log space.
+		logRet += math.Log1p(clipReturn(r))
+		saturated = saturated || math.Abs(r) >= fnetReturnLimit || math.Abs(logRet) >= fnetMaxLogRet
+		logRet = clampF(logRet, -fnetMaxLogRet, fnetMaxLogRet)
 		price := seed * math.Exp(logRet)
-		if price < 0 {
-			price = 0
+		if !coreFinite(price) || price <= 0 {
+			return nil
 		}
-		out = append(out, fBar{min: t, close: roundSig(price)})
-		closes = append(closes, price)
-		mins = append(mins, t)
-		t += stepMin
+		out = append(out, fBar{min: minute, close: roundSig(price), networkSaturated: saturated})
+		closes, mins = append(closes, price), append(mins, minute)
 	}
 	return out
-}
-
-// studentT возвращает стандартизованную (Var≈1) реализацию распределения Стьюдента
-// с df степенями свободы. Хвосты тяжелее гауссовых, поэтому в прогнозе появляются
-// реалистичные редкие крупные скачки. Детерминированная последовательность за счёт
-// передаваемого rng (см. predictPath).
-func studentT(rng *rand.Rand, df float64) float64 {
-	d := int(df)
-	if d < 1 {
-		d = 1
-	}
-	var s float64
-	for i := 0; i < d; i++ {
-		z := rng.NormFloat64()
-		s += z * z
-	}
-	z := rng.NormFloat64()
-	t := z / math.Sqrt(s/df)
-	// нормируем к единичной дисперсии: Var(t) = df/(df-2)
-	return t * math.Sqrt((df-2)/df)
 }
 
 // ---- хранение/загрузка ----
@@ -339,19 +296,22 @@ func (m *fnet) save(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	if _, err := parseForecastNetwork(b); err != nil {
+		return err
+	}
+	return durablefile.Write(path, b, 0600)
 }
 
 // TrainForecastNet обучает нейросеть прогноза графика на накопленных анализа-барах из
-// raw (файлы <год>/<месяц>/<день>/<тикер>.txt) и сохраняет модель в forecast_net.json.
+// raw (файлы <год>/<месяц>/<день>/<тикер>.txt) и сохраняет согласованный снимок.
 // Возвращает число обучающих примеров. Запускается из aibackfill (или вручную).
 // TrainForecastNet обучает нейросеть прогноза графика по ВСЕЙ накопленной истории raw
-// (файлы <год>/<месяц>/<день>/<ticker>.txt) и сохраняет модель в forecast_net.json.
+// (файлы <год>/<месяц>/<день>/<ticker>.txt) и сохраняет модель в forecast-store.
 // Используется из aibackfill (--forecast-net) или вручную. Блокировку s.mu на время
 // обучения НЕ берёт (чтение cfg безопасно: данные raw неизменны) — подмену модели
 // короткой блокировкой делает buildForecastNet; вызов под s.mu дал бы дедлок.
 func (s *AIStrategy) TrainForecastNet() (int, error) {
-	return s.buildForecastNet(filepath.Join(s.cfg.BaseDir(), "raw"), time.Time{})
+	return s.TrainForecastNetContext(context.Background())
 }
 
 // RetrainForecastLive дообучает нейросеть прогноза графика в ЖИВОМ процессе после
@@ -359,80 +319,74 @@ func (s *AIStrategy) TrainForecastNet() (int, error) {
 // вся история), переобучает сеть и сохраняет. Блокировку для swap берёт коротко
 // внутри buildForecastNet; сам вызов не должен происходить под s.mu (см. CloseDay).
 func (s *AIStrategy) RetrainForecastLive() (int, error) {
-	days := s.cfg.Model.ForecastRetrainDays
-	cut := time.Time{}
-	if days > 0 {
-		cut = time.Now().AddDate(0, 0, -days)
-	}
-	return s.buildForecastNet(filepath.Join(s.cfg.BaseDir(), "raw"), cut)
+	return s.RetrainForecastLiveContext(context.Background())
 }
 
 // buildForecastNet — общая сборка/обучение нейросети прогноза по raw-сериям не старше
-// cutBefore (нулевое время — все данные). Хронологический train/val split (85/15),
-// сохранение в forecast_net.json и подмена s.fnet короткой блокировкой s.mu.
+// cutBefore (нулевое время — все завершённые дни). Train/val split (85/15 по датам),
+// атомарное сохранение набора параметров и подмена под forecastMu.
 // НЕ должен вызываться, пока вызывающий уже держит s.mu (иначе взаимоблокировка).
 func (s *AIStrategy) buildForecastNet(rawDir string, cutBefore time.Time) (int, error) {
-	var series []fSeries
-	nSel := 0
-	wErr := filepath.WalkDir(rawDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".txt") {
-			return nil
+	return s.buildForecastNetContext(context.Background(), rawDir, cutBefore)
+}
+
+func (s *AIStrategy) buildForecastNetContext(ctx context.Context, rawDir string, cutBefore time.Time) (int, error) {
+	samples, _, err := s.fitForecastNetContext(ctx, rawDir, cutBefore, "")
+	return samples, err
+}
+
+// The automatic workflow supplies the input receipt it scanned. The explicit
+// offline training entry point can still produce a model for research.
+func (s *AIStrategy) fitForecastNetContext(ctx context.Context, rawDir string, cutBefore time.Time, expectedInputID string) (int, *ForecastUpdateReview, error) {
+	if filepath.Clean(rawDir) == filepath.Join(s.cfg.BaseDir(), "raw") {
+		if err := s.rawHistoryReadyContext(ctx); err != nil {
+			return 0, nil, err
 		}
-		ticker := strings.TrimSuffix(d.Name(), ".txt")
-		b, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return nil
-		}
-		var bars []BarRecord
-		for _, line := range strings.Split(string(b), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			if rec, ok := decodeLine(ticker, line); ok {
-				bars = append(bars, rec)
-			}
-		}
-		closes, mins := analysisCloses(bars, s.cfg.AnalysisIntervalMin)
-		if len(closes) > fnetK+1 {
-			d := time.Time{}
-			if len(bars) > 0 {
-				d = bars[0].Bar.Time
-			}
-			if !cutBefore.IsZero() && d.Before(cutBefore) {
-				return nil // вне окна живой дообучения
-			}
-			nSel++
-			series = append(series, fSeries{closes: closes, mins: mins, date: d})
-		}
-		return nil
-	})
-	if wErr != nil {
-		return 0, fmt.Errorf("обход %s: %v", rawDir, wErr)
 	}
-	if len(series) == 0 {
-		return 0, fmt.Errorf("нет данных для обучения нейросети прогноза в %s", rawDir)
+	update, err := s.beginForecastUpdateContext(ctx)
+	if err != nil {
+		return 0, nil, err
 	}
-	if !cutBefore.IsZero() {
-		s.log(fmt.Sprintf("[forecast-net] живое дообучение: selected сырых дней=%d (raw=%s, от %s)",
-			nSel, rawDir, cutBefore.Format("2006-01-02")))
+	defer update.close()
+	days, inputs, err := readForecastInputsContext(ctx, rawDir, s.cfg.AnalysisIntervalMin, cutBefore, time.Now())
+	if err != nil {
+		return 0, nil, err
 	}
-	s.log(fmt.Sprintf("[forecast-net] серий дней для обучения: %d (raw=%s)", len(series), rawDir))
-	// Хронологический train/val split (НЕ случайный): сортируем серии по дате и
-	// обучаемся на ранних 85%, валидируемся на поздних 15%. Так на отложенном
-	// периоде оценивается реальная предсказательная способность без утечки данных
-	// из будущего (временной ряд перемешивать нельзя).
-	sort.SliceStable(series, func(a, b int) bool { return series[a].date.Before(series[b].date) })
-	cut := len(series) * 85 / 100
-	if cut < 1 {
-		cut = 1
+	if expectedInputID != "" && expectedInputID != inputs.ID() {
+		return 0, nil, fmt.Errorf("forecast source changed across phase")
 	}
-	trainSeries := series[:cut]
-	valSeries := series[cut:]
+	if len(days) == 0 && expectedInputID == "" {
+		return 0, nil, fmt.Errorf("нет завершённых непрерывных серий для обучения прогноза")
+	}
+	series := make([]fSeries, 0, len(days))
+	for _, d := range days {
+		series = append(series, fSeries{closes: d.closes, mins: d.mins, date: d.date})
+	}
+	trainSeries, valSeries := splitForecastSeries(series)
+	s.log(fmt.Sprintf("[forecast-net] завершённых непрерывных серий: train=%d val=%d; разделение по датам MSK", len(trainSeries), len(valSeries)))
 	m := newFnet()
-	m.train(trainSeries, s.log)
-	if len(valSeries) > 0 {
-		mse, varRet, dirAcc, n := evalForecast(m, valSeries)
+	if err := m.trainContext(ctx, trainSeries, s.log); err != nil {
+		return 0, nil, err
+	}
+	var review *ForecastUpdateReview
+	if expectedInputID != "" {
+		review, err = reviewForecastCandidate(ctx, m, valSeries, s.cfg.AnalysisIntervalMin, expectedInputID)
+		if err != nil {
+			return 0, nil, err
+		}
+		if review.keepCurrent() {
+			if err := verifyHistoricalInputs(ctx, rawDir, inputs); err != nil {
+				return 0, nil, err
+			}
+			review.StoreID = update.base.id
+			review.Retained = update.base.network != nil
+			return 0, review, nil
+		}
+	} else if len(valSeries) > 0 {
+		mse, varRet, dirAcc, n, err := evalForecastContext(ctx, m, valSeries)
+		if err != nil {
+			return 0, nil, err
+		}
 		// varRet — «дисперсия доходностей» = MSE baseline «random walk» (прогноз 0,
 		// т.е. цена не меняется). mse < varRet означает, что сеть бьёт random walk.
 		s.log(fmt.Sprintf("[forecast-net] валидация на отложенном периоде (последние %d серий): примеров=%d",
@@ -447,43 +401,50 @@ func (s *AIStrategy) buildForecastNet(rawDir string, cutBefore time.Time) (int, 
 			s.log(fmt.Sprintf("[forecast-net]   directional accuracy=%.3f (случай → 0.50)", dirAcc))
 		}
 	}
-	if err := m.save(s.forecastNetPath()); err != nil {
-		return 0, err
+	// A newly trained network cannot inherit a calibration for older weights.
+	fit, err := captureForecastFit(m, "chronological_85_15_dates", forecastAlgorithmHash(), inputs, days[:len(trainSeries)], days[len(trainSeries):])
+	if err != nil {
+		return 0, nil, err
 	}
-	s.mu.Lock()
-	s.forecastMu.Lock()
-	s.fnet = m
-	s.forecastMu.Unlock()
-	s.mu.Unlock()
-	n := 0
-	for _, se := range series {
-		if l := len(se.closes) - fnetK - 1; l > 0 {
-			n += l
-		}
+	m.Fit = fit
+	if err := verifyHistoricalInputs(ctx, rawDir, inputs); err != nil {
+		return 0, nil, err
 	}
-	if n > fnetSampleCap {
-		n = fnetSampleCap
+	stored, err := update.commitContext(ctx, m, nil, update.base.shapeCalibration)
+	if err != nil {
+		return 0, nil, err
 	}
+	n := forecastSampleCount(trainSeries)
 	if s.log != nil {
-		s.log("[forecast-net] модель прогноза сохранена в " + s.forecastNetPath())
+		s.log("[forecast-net] модель прогноза сохранена: " + stored.path(stored.manifest.Network))
 	}
-	return n, nil
+	if review != nil {
+		review.StoreID = stored.id
+	}
+	return n, review, nil
 }
 
 // load читает веса сети из JSON.
 func (m *fnet) load(path string) error {
-	b, err := os.ReadFile(path)
+	b, err := trainingRead(path, trainingMaxBytes)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, m)
+	parsed, err := parseForecastNetwork(b)
+	if err != nil {
+		return err
+	}
+	*m = *parsed
+	return nil
 }
 
 type fBar struct {
-	min   int
-	close float64
-	lo    float64 // квантильный конус аналогов (0 — полосы нет)
-	hi    float64
+	amplitude        forecastAmplitude // immutable diagnostic components; absent on network-only paths
+	min              int
+	close            float64
+	lo               float64 // квантильный конус аналогов (0 — полосы нет)
+	hi               float64
+	networkSaturated bool
 }
 
 // fSampleIdx — указатель на обучающий пример: серия + позиция.
@@ -507,10 +468,18 @@ func nextReturn(se *fSeries, i int) float64 {
 //   - dirAcc — доля совпавших знаков (directional accuracy), случай → 0.50.
 //
 // Если mse < varRet — сеть предсказывает движение лучше, чем «цена не изменится».
-func evalForecast(m *fnet, series []fSeries) (mse, varRet, dirAcc float64, n int) {
+func evalForecast(m *fnet, series []fSeries) (float64, float64, float64, int) {
+	a, b, c, n, _ := evalForecastContext(context.Background(), m, series)
+	return a, b, c, n
+}
+
+func evalForecastContext(ctx context.Context, m *fnet, series []fSeries) (mse, varRet, dirAcc float64, n int, err error) {
 	for si := range series {
 		se := &series[si]
 		for i := fnetK; i < len(se.closes)-1; i++ {
+			if err := workCheck(ctx); err != nil {
+				return 0, 0, 0, 0, err
+			}
 			x := fnetFeatures(se, i)
 			p := m.predictReturn(&x)
 			y := nextReturn(se, i)
@@ -528,7 +497,7 @@ func evalForecast(m *fnet, series []fSeries) (mse, varRet, dirAcc float64, n int
 		varRet /= float64(n)
 		dirAcc /= float64(n)
 	}
-	return mse, varRet, dirAcc, n
+	return mse, varRet, dirAcc, n, workCheck(ctx)
 }
 
 // fnetFeatures строит входной вектор для позиции i серии.

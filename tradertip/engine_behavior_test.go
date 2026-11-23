@@ -4,6 +4,7 @@ package main
 // ужесточение min-score в decide(), построение дневного контекста из свечей.
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func TestBehaviorDayCtx(t *testing.T) {
 			r = -0.005
 		}
 		np := p * (1 + r)
-		cs = append(cs, moex.Candle{Begin: day, Open: p, High: np, Low: p, Close: np, Volume: 1000})
+		cs = append(cs, moex.Candle{Begin: day, Open: p, High: math.Max(p, np), Low: math.Min(p, np), Close: np, Volume: 1000})
 		p = np
 		day = day.AddDate(0, 0, 1)
 	}

@@ -254,6 +254,150 @@ func TestDecideConflictVetoMaster(t *testing.T) {
 	}
 }
 
+func TestDecideExplainsOppositionAndCompositeRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name, selected, gate, reason string
+		short                        bool
+		contradict, composite        float64
+		scores                       map[string]float64
+		fired                        map[string]bool
+	}{
+		{name: "fired opposition with tied scores", selected: "объёмы", gate: "конфликт", contradict: .35,
+			reason: "«композит» даёт сигнал на продажу. Сила 0.46 при пороге 0.35",
+			scores: map[string]float64{"объёмы": .8, "фибоначчи": -.46, "композит": -.46, "паттерны": -1},
+			fired:  map[string]bool{"объёмы": true, "фибоначчи": true, "композит": true}},
+		{name: "selected strategy opposed", selected: "объёмы", gate: "конфликт", short: true, contradict: .35,
+			reason: "«объёмы» даёт сигнал на покупку. Сила 0.55 при пороге 0.35",
+			scores: map[string]float64{"объёмы": .55, "паттерны": .9}, fired: map[string]bool{}},
+		{name: "technical score for buy", gate: "композит-гейт", composite: .15,
+			reason: "Технический балл -0.25 при пороге для покупки -0.15", scores: map[string]float64{"композит": -.25}},
+		{name: "technical score for short", gate: "композит-гейт", short: true, composite: .15,
+			reason: "Технический балл +0.25 при пороге для шорта +0.15", scores: map[string]float64{"композит": .25}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signal, score, direction := strategy.Buy, .6, "лонг"
+			if tc.short {
+				signal, score, direction = strategy.Sell, -.6, "шорт"
+			}
+			q := mkQuote("SBER", 100, 0, 0, signal)
+			q.Raw, q.Score, q.Strategy, q.StratsMap, q.StratsFired = signal, score, tc.selected, tc.scores, tc.fired
+			at := behNow()
+			quotes := []Quote{q}
+			decisions := newCycleDecisionBuilder(quotes, at)
+			cfg := EngineConfig{MaxShare: .2, Short: tc.short, ContradictThr: tc.contradict, CompositeGate: tc.composite, NoteReject: decisions.reject}
+			deps := decisionDependencies{Candidate: func(q *Quote, side, gate string, _ time.Time) {
+				decisions.candidate(q, side, gate)
+			}}
+			actions := decideWithDependencies(cfg, quotes, map[string]int{}, 10_000, 10_000, constLot(""), nil, at, nil, nil, 1.003, nil, nil, deps)
+			want := cycleGateRefusal{Direction: direction, Gate: tc.gate, Reason: tc.reason}
+			got := decisions.symbol("SBER").Rejections
+			if len(actions) != 0 || len(got) != 1 || got[0] != want {
+				t.Fatalf("actions=%+v rejections=%+v, want only %+v", actions, got, want)
+			}
+		})
+	}
+}
+
+func TestDecideReportsMarketContextRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name, gate, reason string
+		short              bool
+		setup              func(*EngineConfig, *Quote)
+	}{
+		{"sideways", "режим", "Фильтр боковика закрыл вход", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.AvoidSideways, q.Regime = true, "боковик"
+		}},
+		{"sideways short score", "режим", "Боковик. Сила сигнала 0.60 при повышенном пороге 0.75", true, func(cfg *EngineConfig, q *Quote) {
+			cfg.RangeGuard, cfg.RangeMinScore, q.Regime = true, .75, "боковик"
+		}},
+		{"breadth", "широта", "Выше своего тренда 0 из 1 бумаг (0.0%) при минимуме 25.0%", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.BreadthMin, q.Indicators, q.TrendOK = .25, []float64{1}, false
+		}},
+		{"breadth unavailable", "широта", "Для расчёта широты рынка нет бумаг с индикаторами", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.BreadthMin, q.Indicators = .25, nil
+		}},
+		{"volume against buying", "rvol-композит", "Относительный объём 4.00× при пороге 3.00×. Технический балл -0.15 при пороге +0.00", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.RvolCompGate, cfg.RvolCompRvol, q.RVOL = true, 3, 4
+			q.StratsMap = map[string]float64{"композит": -.15}
+		}},
+		{"volume against shorting", "rvol-композит", "Относительный объём 4.00× при пороге 3.00×. Технический балл +0.15 при пороге +0.00", true, func(cfg *EngineConfig, q *Quote) {
+			cfg.RvolCompGate, cfg.RvolCompRvol, q.RVOL = true, 3, 4
+			q.StratsMap = map[string]float64{"композит": .15}
+		}},
+		{"trend", "фильтр-тренд", "Цена ниже или равна средней за 30 свечей", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.TrendBars, q.TrendOK = 30, false
+		}},
+		{"trend short", "фильтр-тренд", "Цена выше или равна средней за 30 свечей", true, func(cfg *EngineConfig, q *Quote) {
+			cfg.TrendBars, q.TrendDown = 30, false
+		}},
+		{"turnover", "обороты", "Медианный оборот 15000 ₽/мин при минимуме 25000 ₽/мин", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.MinTurnover, q.TurnoverPM = 25_000, 15_000
+		}},
+		{"buy strength", "min-score", "Сила сигнала 0.600 при минимуме 0.800", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.MinEntryScore = .8
+		}},
+		{"short strength", "min-score", "Сила сигнала 0.600 при минимуме 0.800", true, func(cfg *EngineConfig, q *Quote) {
+			cfg.MinEntryScore = .8
+		}},
+		{"relative volume buy", "RVOL", "Относительный объём 0.735× при минимуме 0.900×", false, func(cfg *EngineConfig, q *Quote) {
+			cfg.RVOLMin, q.RVOL = .9, .735
+		}},
+		{"relative volume short", "RVOL", "Относительный объём 0.735× при минимуме 0.900×", true, func(cfg *EngineConfig, q *Quote) {
+			cfg.RVOLMin, q.RVOL = .9, .735
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signal, score, side := strategy.Buy, .6, "лонг"
+			if tc.short {
+				signal, score, side = strategy.Sell, -.6, "шорт"
+			}
+			q := mkQuote("BSPB", 100, 0, 0, signal)
+			q.Raw, q.Score = signal, score
+			cfg := EngineConfig{MaxShare: .2, Short: tc.short}
+			tc.setup(&cfg, &q)
+			at := behNow()
+			quotes := []Quote{q}
+			decisions := newCycleDecisionBuilder(quotes, at)
+			cfg.NoteReject = decisions.reject
+			deps := decisionDependencies{Candidate: func(q *Quote, side, gate string, _ time.Time) {
+				decisions.candidate(q, side, gate)
+			}}
+			actions := decideWithDependencies(cfg, quotes, map[string]int{}, 10_000, 10_000, constLot(""), nil, at, nil, nil, 1.003, nil, nil, deps)
+			got := decisions.symbol(q.Ticker).Rejections
+			want := cycleGateRefusal{Direction: side, Gate: tc.gate, Reason: tc.reason}
+			if len(actions) != 0 || len(got) != 1 || got[0] != want {
+				t.Fatalf("actions=%+v rejections=%+v, want only %+v", actions, got, want)
+			}
+		})
+	}
+}
+
+func TestDecideReportsTheSpecificEntrySessionRefusal(t *testing.T) {
+	at := behNow()
+	for _, short := range []bool{false, true} {
+		signal, score, direction := strategy.Buy, .6, "лонг"
+		if short {
+			signal, score, direction = strategy.Sell, -.6, "шорт"
+		}
+		t.Run(direction, func(t *testing.T) {
+			quote := mkQuote("TGKA", .004918, 0, 0, signal)
+			quote.Raw, quote.Score = signal, score
+			quotes := []Quote{quote}
+			decisions := newCycleDecisionBuilder(quotes, at)
+			cfg := EngineConfig{MaxShare: .2, Short: short, MinEntryPrice: 1, NoteReject: decisions.reject}
+			deps := decisionDependencies{Candidate: func(q *Quote, side, gate string, _ time.Time) {
+				decisions.candidate(q, side, gate)
+			}}
+			actions := decideWithDependencies(cfg, quotes, map[string]int{}, 10_000, 10_000, constLot(""), nil, at, nil, nil, 1.003, nil, nil, deps)
+			want := cycleGateRefusal{Direction: direction, Gate: "гейт", Reason: "цена 0.004918 ₽ ниже порога 1 ₽"}
+			got := decisions.symbol(quote.Ticker).Rejections
+			if len(actions) != 0 || len(got) != 1 || got[0] != want {
+				t.Fatalf("actions=%+v rejections=%+v, want only %+v", actions, got, want)
+			}
+		})
+	}
+}
+
 func TestDecideCompositeGateBlocksContraTrend(t *testing.T) {
 	// «Композит-гейт»: лонг блокируется, если технический композит заметно медвежий
 	// (≤ −порога) — «покупка против технофона» по сильному, но нестабильному сигналу
@@ -549,7 +693,7 @@ func TestDecideAIEarlyKeepsHardGates(t *testing.T) {
 	q2 := mkQuote("SBER", 276.18, 0, 0, strategy.Buy)
 	q2.Strategy = ai
 	q2.AIStrongBuy = true
-	q2.DropPct = 0.13
+	q2.DropPct = 13
 	if acts := decide(early, []Quote{q2}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("ранний вход не должен обходить страж пика, получили %+v", acts)
 	}
@@ -941,7 +1085,7 @@ func TestDecideKnifeBlocksFallingLong(t *testing.T) {
 	// Свежее резкое падение (имнульс −5% < порога 2%) → лонг не открываем («нож»).
 	cfg := EngineConfig{MaxShare: 0.2, KnifePct: 0.02}
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = -0.05
+	q.DropPct = -5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("резкое падение должно заблокировать лонг, получили %+v", acts)
 	}
@@ -950,7 +1094,7 @@ func TestDecideKnifeAllowsSteadyLong(t *testing.T) {
 	// Умеренный имнульс (−0.5% < порога 2%) — падающий нож не засчитан, покупаем.
 	cfg := EngineConfig{MaxShare: 0.2, KnifePct: 0.02}
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = -0.005
+	q.DropPct = -0.5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
 		t.Fatalf("умеренное падение не должно блокировать покупку, получили %+v", acts)
 	}
@@ -959,7 +1103,7 @@ func TestDecideKnifeDisabled(t *testing.T) {
 	// Порог 0 → страж выключен: даже при резком падении покупаем как раньше.
 	cfg := EngineConfig{MaxShare: 0.2} // KnifePct=0
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = -0.05
+	q.DropPct = -5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
 		t.Fatalf("при KnifePct=0 фильтр не применяется, получили %+v", acts)
 	}
@@ -969,7 +1113,7 @@ func TestDecideKnifeShortBlocksRising(t *testing.T) {
 	cfg := EngineConfig{MaxShare: 0.2, Short: true, KnifePct: 0.02}
 	q := mkQuote("SBER", 200, 0, 0, strategy.Sell)
 	q.Score = -0.5 // шорт открывается по отрицательному баллу
-	q.DropPct = 0.05
+	q.DropPct = 5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("резкий рост должен заблокировать шорт, получили %+v", acts)
 	}
@@ -980,7 +1124,7 @@ func TestDecidePeakBlocksRisingLong(t *testing.T) {
 	// Свежий резкий рост (имнульс +5% > порога 3%) → лонг не открываем («покупка вершины»).
 	cfg := EngineConfig{MaxShare: 0.2, PeakPct: 0.03}
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = 0.05
+	q.DropPct = 5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 0 {
 		t.Fatalf("резкий рост должен заблокировать лонг (вершина), получили %+v", acts)
 	}
@@ -989,7 +1133,7 @@ func TestDecidePeakAllowsSteadyLong(t *testing.T) {
 	// Умеренный рост (+0.5% < порога 3%) — не вершина, покупаем.
 	cfg := EngineConfig{MaxShare: 0.2, PeakPct: 0.03}
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = 0.005
+	q.DropPct = 0.5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
 		t.Fatalf("умеренный рост не должен блокировать покупку, получили %+v", acts)
 	}
@@ -998,7 +1142,7 @@ func TestDecidePeakDisabled(t *testing.T) {
 	// Порог 0 → страж выключен: даже при резком росте покупаем как раньше.
 	cfg := EngineConfig{MaxShare: 0.2} // PeakPct=0
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = 0.05
+	q.DropPct = 5
 	if acts := decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, time.Now(), nil, nil, 0, nil, nil, nil); len(acts) != 1 {
 		t.Fatalf("при PeakPct=0 фильтр не применяется, получили %+v", acts)
 	}
@@ -1804,7 +1948,7 @@ func TestDecideReversalLongBypassesGuards(t *testing.T) {
 		q.Indicators = make([]float64, 14)
 		q.StratsMap = map[string]float64{"композит": composite}
 		q.TrendOK = false // цена ниже SMA — «падающий нож»
-		q.DropPct = -0.08 // свежий имнульс вниз
+		q.DropPct = -8    // свежий импульс вниз
 		q.MomUp = false
 		q.Strategy = "ИИ-прогноз"
 		if rev {
@@ -1840,7 +1984,7 @@ func TestDecideReversalShortBypassesGuards(t *testing.T) {
 		q.StratsMap = map[string]float64{"композит": composite}
 		q.TrendDown = false // тренд не нисходящий
 		q.TrendOK = true
-		q.DropPct = 0.08 // свежий резкий рост
+		q.DropPct = 8 // свежий резкий рост
 		q.Strategy = "ИИ-прогноз"
 		if rev {
 			q.StratsMap[strategy.AIProgName] = -0.5 // реверс-фильтр даёт SELL
@@ -1906,7 +2050,7 @@ func TestDecideGateContextRecords(t *testing.T) {
 	now := time.Now()
 	ctx := map[string]*gateCounts{}
 	q := mkQuote("SBER", 100, 0, 0, strategy.Buy)
-	q.DropPct = 0.05 // резкий рост — [фильтр-пик] отклоняет
+	q.DropPct = 5 // резкий рост — [фильтр-пик] отклоняет
 	for i := 0; i < 3; i++ {
 		decide(cfg, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""), nil, now, nil, nil, 0, nil, ctx, nil)
 	}

@@ -9,7 +9,6 @@ package main
 // Лоты бумаг офлайн берутся из кэша FIGI аккаунта (loadLotsFromFigiCache).
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,7 +16,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"tradertip/internal/moex"
@@ -25,7 +23,8 @@ import (
 
 // rawSource читает 1-минутные бары из хранилища raw и агрегирует их в интервал.
 type rawSource struct {
-	root string // каталог хранилища (…/ai_strategy_data/raw)
+	root      string            // каталог хранилища (…/ai_strategy_data/raw)
+	checksums map[string]string // optional registered ticker/day receipts
 }
 
 // rawMSK — торговое время хранилища — фикс. пояс МСК (как mskZone у aistrat).
@@ -33,8 +32,8 @@ var rawMSK = time.FixedZone("MSK", 3*60*60)
 
 // Candles отдаёт свечи тикера за [from, till] в запрошенном интервале.
 func (r *rawSource) Candles(ctx context.Context, ticker string, intervalMinutes int, from, till time.Time) ([]moex.Candle, error) {
-	if r.root == "" {
-		return nil, fmt.Errorf("raw: не задан каталог хранилища")
+	if ctx == nil || r.root == "" || !simulationRawTicker(ticker) || intervalMinutes <= 0 || intervalMinutes > 1440 || 1440%intervalMinutes != 0 || from.IsZero() || till.IsZero() || till.Before(from) {
+		return nil, fmt.Errorf("raw: invalid root, ticker, interval or period")
 	}
 	var mins []moex.Candle
 	f := from.In(rawMSK)
@@ -42,7 +41,7 @@ func (r *rawSource) Candles(ctx context.Context, ticker string, intervalMinutes 
 	for day := time.Date(f.Year(), f.Month(), f.Day(), 0, 0, 0, 0, rawMSK); !day.After(t); day = day.AddDate(0, 0, 1) {
 		select {
 		case <-ctx.Done():
-			return mins, ctx.Err()
+			return nil, ctx.Err()
 		default:
 		}
 		path := filepath.Join(r.root,
@@ -50,9 +49,16 @@ func (r *rawSource) Candles(ctx context.Context, ticker string, intervalMinutes 
 			fmt.Sprintf("%02d", int(day.Month())),
 			fmt.Sprintf("%02d", day.Day()),
 			ticker+".txt")
-		part, err := readRawDay(path, ticker)
+		checksum := r.checksums[ticker+"/"+day.Format(time.DateOnly)]
+		if r.checksums != nil && checksum == "" {
+			continue
+		}
+		part, err := readSimulationRawDay(ctx, path, ticker, day, intervalMinutes, checksum)
 		if err != nil {
-			continue // нет файла за день — рабочий/выходной/нет данных: не ошибка
+			if os.IsNotExist(err) && r.checksums == nil {
+				continue // A missing file is a gap, not a fabricated candle.
+			}
+			return nil, fmt.Errorf("raw %s %s: %w", ticker, day.Format("2006-01-02"), err)
 		}
 		mins = append(mins, part...)
 	}
@@ -67,52 +73,12 @@ func (r *rawSource) Candles(ctx context.Context, ticker string, intervalMinutes 
 		}
 	}
 	mins = out
-	if intervalMinutes >= 1440 {
-		return resampleRawDaily(mins), nil
-	}
-	return resampleRaw(mins, intervalMinutes), nil
+	return resampleSimulationRaw(mins, intervalMinutes)
 }
 
 // readRawDay читает один дневной файл 1-минутных баров.
 func readRawDay(path, ticker string) ([]moex.Candle, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []moex.Candle
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Text()
-		if line == "" {
-			continue
-		}
-		// Формат: время \t open \t high \t low \t close \t volume \t …
-		parts := strings.Split(line, "\t")
-		if len(parts) < 6 {
-			continue
-		}
-		ts, err := time.Parse(time.RFC3339, parts[0])
-		if err != nil {
-			continue
-		}
-		close_, err := strconv.ParseFloat(parts[4], 64)
-		if err != nil || close_ <= 0 {
-			continue
-		}
-		open, _ := strconv.ParseFloat(parts[1], 64)
-		high, _ := strconv.ParseFloat(parts[2], 64)
-		low, _ := strconv.ParseFloat(parts[3], 64)
-		vol, _ := strconv.ParseFloat(parts[5], 64)
-		// Свеча начала минуты: время бара = начало минуты (как у MOEX).
-		out = append(out, moex.Candle{
-			Open: open, High: high, Low: low, Close: close_,
-			Volume: int(vol),
-			Begin:  ts.In(rawMSK).Truncate(time.Minute),
-		})
-	}
-	return out, sc.Err()
+	return readSimulationRawDay(context.Background(), path, ticker, time.Time{}, 1440, "")
 }
 
 // resampleRaw агрегирует 1-минутные свечи в интервал minutes (бакет по целочисленной
@@ -136,7 +102,7 @@ func resampleRaw(mins []moex.Candle, minutes int) []moex.Candle {
 				cur.Low = c.Low
 			}
 			cur.Close = c.Close
-			cur.Volume += c.Volume
+			cur.AddVolume(c)
 			continue
 		}
 		b := c
@@ -167,7 +133,7 @@ func resampleRawDaily(mins []moex.Candle) []moex.Candle {
 				cur.Low = c.Low
 			}
 			cur.Close = c.Close
-			cur.Volume += c.Volume
+			cur.AddVolume(c)
 			continue
 		}
 		b := c

@@ -17,26 +17,33 @@ import (
 // закрытых сделок: периодически перечитывает хранилище и переучивает модель
 // (статистику и нейросеть), чтобы рекомендации учитывали весь накопленный опыт.
 func learnLoop(ctx context.Context, ts *trades.Store, an *model.Analyzer) {
+	if ts == nil || an == nil {
+		return
+	}
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
-	if all, err := ts.All(); err == nil && len(all) > 0 {
+	rebuild := func() {
+		if ctx.Err() != nil {
+			return
+		}
+		all, err := ts.All()
+		if err != nil {
+			log.Print("[model] исследовательская история недоступна; повтор через 5 минут")
+			return
+		}
 		an.Rebuild(all)
-		log.Printf("[model] первичное обучение на %d сделках", len(all))
+		info := an.Info(nil)
+		log.Printf("[model] исследовательское обучение: допущено %d из %d записей, schema %d; торговая версия не изменена", info.Trades, len(all), info.FeatureSchemaVersion)
 	}
+	rebuild()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			all, err := ts.All()
-			if err != nil {
-				log.Printf("[model] чтение сделок: %v", err)
-				continue
-			}
-			if len(all) == 0 {
-				continue
-			}
-			an.Rebuild(all)
+			rebuild()
+		case <-an.RebuildRequests():
+			rebuild()
 		}
 	}
 }

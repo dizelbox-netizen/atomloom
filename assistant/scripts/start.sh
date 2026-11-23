@@ -89,10 +89,17 @@ export PATH
 
 PY=.venv/bin/uvicorn
 [ -x "$PY" ] || PY="uv run uvicorn"
-# Хост: по умолчанию все интерфейсы (мобильная версия в локальной сети, T038);
-# loopback — ASSISTANT_HOST=127.0.0.1. Мост /api/bridge/* на не-loopback
-# требует ASSISTANT_BRIDGE_TOKEN (server/security.py).
-ASSISTANT_HOST="${ASSISTANT_HOST:-0.0.0.0}"
+
+# Уборка зомби-серверов до старта (T619): uvicorn на чужих портах остаётся
+# после жёстко убитых E2E-прогонов, шарит state/ и пишет бэкапы параллельно.
+# Идём под service.lock — параллельный start не убьёт чужой инстанс.
+bash scripts/kill-stale-uvicorn.sh --kill || true
+
+# Хост: по умолчанию loopback (T503/P0: 0.0.0.0 выставлял весь /api/* в
+# локальную сеть без авторизации). Мобильная версия в LAN (T038) — явная
+# переменная: ASSISTANT_HOST=0.0.0.0 bash scripts/start.sh (не-loopback
+# клиенты к /api/* требуют токен, см. server/security.py).
+ASSISTANT_HOST="${ASSISTANT_HOST:-127.0.0.1}"
 # Токен моста для не-loopback клиентов: стабильный, генерируется один раз,
 # живёт в state/bridge-token (QR мобильной версии передаёт его ?bt=...).
 # (set -u: явный дефолт — иначе скрипт падает, если токен не в окружении,

@@ -17,11 +17,14 @@ package main
 //   - новые рассчитанные рекомендации «ИИ-прогноз» добавляются в буфер под дальнейшее
 //     наблюдение, но НЕ ЧАЩЕ bufRefresh (15 мин) от предыдущей по тому же тикеру.
 //
-// Буфер живёт только в автоторговле (--trade) при включённом ИИ и держится в памяти
-// сессии: после рестарта рекомендации заново наполняют буфер в течение bufRefresh.
+// Буфер живёт в автоторговле (--trade) при включённом ИИ. Сохранённые задачи
+// восстанавливаются с исходным расчётом; transient authority ИИ2 после рестарта
+// требует новой независимой проверки.
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log"
 	"os"
 	"sort"
@@ -29,29 +32,39 @@ import (
 	"time"
 
 	"tradertip/internal/aistrat"
+	"tradertip/internal/forecastbuffer"
 	"tradertip/internal/risk"
+	"tradertip/internal/strictjson"
 )
 
 // bufRefresh — как часто новые рекомендации «ИИ-прогноз» пополняют буферные заявки по
 // одному и тому же тикеру (троттлинг): не чаще 15 минут от предыдущей рекомендации.
-const bufRefresh = 15 * time.Minute
+const bufRefresh = forecastbuffer.Refresh
 
 // aiBufEntryWindow — окно, в течение которого попавшая во «время входа по прогнозу»
 // буферная заявка предлагается как 13-я стратегия набора (идёт через гейты). По истечении
 // окна сетап считается устаревшим и больше не предлагается, пока буфер не пополнится новой
 // рекомендацией (в течение bufRefresh) — иначе «протухший» прогноз-вход висел бы вечно.
-const aiBufEntryWindow = 45 * time.Minute
+const aiBufEntryWindow = forecastbuffer.EntryWindow
 
 // aiBufTask — одна буферная заявка ИИ-прогноза по тикеру: пара «вход по времени прогноза»
 // и «выход по времени прогноза». Цена не хранится — только рекомендуемые моменты времени.
 type aiBufTask struct {
-	Ticker  string    // бумага
-	Signal  string    // BUY | SELL — направление цепочки прогноза
-	Score   float64   // сила сетапа (знак «за» направление) для 13-й стратегии набора
-	EntryAt time.Time // рекомендованное ВРЕМЯ входа по прогнозу (цена не фиксируется)
-	ExitAt  time.Time // рекомендованное время выхода по прогнозу (zero — выхода нет)
-	Created time.Time // момент добавления рекомендации (для троттлинга bufRefresh)
-	Reason  string    // человекочитаемое обоснование (показывается в заявке/логе)
+	forecastOrigin         *aistrat.ForecastOrigin // immutable original calculation
+	forecastOriginRejected string                  // preserve a damaged receipt for diagnosis; entry refuses
+	AvailableAt            time.Time               // completed calculation receipt; never offered earlier
+	// Transient independent authority. Persisted source labels/time windows are
+	// never sufficient to re-enable an AI2 entry after restart.
+	ai2Authority func(time.Time) bool
+	ai2ReleaseID string
+	ValidUntil   time.Time // original AI2 expiry, never extended by buffer refresh
+	Ticker       string    // бумага
+	Signal       string    // BUY | SELL — направление цепочки прогноза
+	Score        float64   // сила сетапа (знак «за» направление) для 13-й стратегии набора
+	EntryAt      time.Time // рекомендованное ВРЕМЯ входа по прогнозу (цена не фиксируется)
+	ExitAt       time.Time // рекомендованное время выхода по прогнозу (zero — выхода нет)
+	Created      time.Time // момент добавления рекомендации (для троттлинга bufRefresh)
+	Reason       string    // человекочитаемое обоснование (показывается в заявке/логе)
 	// Source — источник рекомендации: "ai" (жёлтая «ИИ-прогноз») | "ai2" (python-
 	// ансамбль). По тикеру живёт ОДНА заявка — источник с более сильным сетапом
 	// (score) вытесняет слабого; свой источник обновляет свою заявку безусловно.
@@ -93,14 +106,17 @@ func newForecastBuffer() *forecastBuffer {
 
 // aiBufTaskP — персистентная форма буферной заявки (файл aibuf.json).
 type aiBufTaskP struct {
-	Ticker  string    `json:"ticker"`
-	Signal  string    `json:"signal"`
-	Score   float64   `json:"score,omitempty"`
-	EntryAt time.Time `json:"entryAt"`
-	ExitAt  time.Time `json:"exitAt,omitempty"`
-	Created time.Time `json:"created"`
-	Reason  string    `json:"reason,omitempty"`
-	Source  string    `json:"source,omitempty"` // "" = "ai" (старые файлы без поля)
+	Origin      string    `json:"origin,omitempty"`
+	AvailableAt time.Time `json:"availableAt,omitempty"`
+	ValidUntil  time.Time `json:"validUntil,omitempty"`
+	Ticker      string    `json:"ticker"`
+	Signal      string    `json:"signal"`
+	Score       float64   `json:"score,omitempty"`
+	EntryAt     time.Time `json:"entryAt"`
+	ExitAt      time.Time `json:"exitAt,omitempty"`
+	Created     time.Time `json:"created"`
+	Reason      string    `json:"reason,omitempty"`
+	Source      string    `json:"source,omitempty"` // "" = "ai" (старые файлы без поля)
 }
 
 // forecastBufferJSON — состояние буфера для сохранения/восстановления между запусками.
@@ -138,12 +154,18 @@ func (b *forecastBuffer) save() {
 			st.LastFeed[k] = v
 		}
 		for t, task := range b.tasks {
+			if task == nil {
+				continue
+			}
 			src := task.Source
 			if src == "" {
 				src = "ai"
 			}
 			st.Tasks[t] = aiBufTaskP{
-				Ticker: task.Ticker, Signal: task.Signal, Score: task.Score,
+				Origin:      forecastTaskOriginRaw(task),
+				ValidUntil:  task.ValidUntil,
+				AvailableAt: task.AvailableAt,
+				Ticker:      task.Ticker, Signal: task.Signal, Score: task.Score,
 				EntryAt: task.EntryAt, ExitAt: task.ExitAt,
 				Created: task.Created, Reason: task.Reason, Source: src,
 			}
@@ -168,34 +190,58 @@ func (b *forecastBuffer) restore() {
 	if b.path == "" {
 		return
 	}
-	data, err := os.ReadFile(b.path)
+	f, err := os.Open(b.path)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			log.Printf("[aibuf] чтение буфера: %v", err)
 		}
 		return // нет файла — первый запуск буфера
 	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, forecastBufferDiskMaxBytes+1))
+	if err != nil || len(data) > forecastBufferDiskMaxBytes {
+		log.Printf("[aibuf] buffer_state_read_or_budget")
+		return
+	}
 	var st forecastBufferJSON
-	if err := json.Unmarshal(data, &st); err != nil {
-		log.Printf("[aibuf] разбор буфера: %v", err)
+	if strictjson.Check(data) != nil || json.Unmarshal(data, &st) != nil {
+		log.Printf("[aibuf] buffer_state_json_invalid")
 		return
 	}
 	for k, v := range st.LastFeed {
 		b.lastFeed[k] = v
 	}
+	originBytes := 0
+	for _, p := range st.Tasks {
+		originBytes += len(p.Origin)
+	}
 	for t, p := range st.Tasks {
-		if p.Ticker == "" || p.Signal == "" || p.EntryAt.IsZero() {
+		if p.Ticker == "" || p.Ticker != t || p.Signal == "" || p.EntryAt.IsZero() {
 			continue // повреждённая запись — пропускаем
 		}
 		src := p.Source
 		if src == "" {
 			src = "ai" // старые файлы без поля — жёлтая «ИИ-прогноз»
 		}
-		b.tasks[t] = &aiBufTask{
-			Ticker: p.Ticker, Signal: p.Signal, Score: p.Score,
+		task := &aiBufTask{
+			ValidUntil:  p.ValidUntil,
+			AvailableAt: p.AvailableAt,
+			Ticker:      p.Ticker, Signal: p.Signal, Score: p.Score,
 			EntryAt: p.EntryAt, ExitAt: p.ExitAt,
 			Created: p.Created, Reason: p.Reason, Source: src,
 		}
+		if p.Origin != "" {
+			projection := bufferTaskView(task)
+			task.forecastOriginRejected = p.Origin
+			if originBytes <= forecastBufferOriginMaxBytes {
+				origin, err := aistrat.ParseForecastOrigin([]byte(p.Origin))
+				if err == nil && checkForecastTaskOrigin(projection, origin) == nil {
+					task.forecastOrigin = origin
+					task.forecastOriginRejected = ""
+				}
+			}
+		}
+		b.tasks[t] = task
 	}
 	if len(b.tasks) > 0 {
 		debugf("[aibuf] буфер восстановлен: %d задач пережили рестарт", len(b.tasks))
@@ -206,7 +252,10 @@ func (b *forecastBuffer) restore() {
 // позиция по тикеру уже открыта (вход тогда превратился бы в двойной).
 func (b *forecastBuffer) setHeld(pos map[string]int) {
 	b.mu.Lock()
-	b.held = pos
+	b.held = make(map[string]int, len(pos))
+	for ticker, qty := range pos {
+		b.held[ticker] = qty
+	}
 	b.mu.Unlock()
 }
 
@@ -215,27 +264,61 @@ func (b *forecastBuffer) setHeld(pos map[string]int) {
 // aiBufEntryWindow не истекло), а позиции ещё нет. Провайдер 13-й стратегии кладёт этот
 // результат в quote.StratsMap → decide() гонит его через все обычные гейты входа.
 // ok=false — буфер молчит (провайдер берёт обычный живой прогноз).
-func (b *forecastBuffer) offerEntry(ticker string, now time.Time) (sig string, score float64, detail string, ok bool) {
+func (b *forecastBuffer) offerEntry(ticker string, now time.Time) (string, float64, string, bool) {
+	result, _, _ := b.offerEntryObserved(ticker, now, false)
+	return result.Signal, result.Score, result.Detail, result.Offered
+}
+func (b *forecastBuffer) offerEntryObserved(ticker string, now time.Time, capture bool) (forecastbuffer.Entry, *bufferEntryObservation, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	selected := b.tasks[ticker]
+	var verify func(time.Time) bool
+	var releaseID string
+	ai2 := selected != nil && selected.Source == "ai2"
+	if ai2 {
+		verify = selected.ai2Authority
+		releaseID = selected.ai2ReleaseID
+	}
+	b.mu.Unlock()
+	var authority *bool
+	if ai2 {
+		allowed := verify != nil && verify(now)
+		authority = &allowed
+	}
+	b.mu.Lock()
 	t := b.tasks[ticker]
-	if t == nil || t.Signal == "" || t.Signal == "HOLD" || t.EntryAt.IsZero() {
-		return "", 0, "", false
+	result := forecastbuffer.EntryFor(bufferTaskView(t), b.held[ticker], now, authority)
+	if t != selected {
+		result = forecastbuffer.Entry{Issue: "buffer_changed_during_check"}
 	}
-	if b.held[ticker] != 0 {
-		return "", 0, "", false // позиция уже есть — вход не предлагаем
+	var state forecastbuffer.State
+	var origin *aistrat.ForecastOrigin
+	if capture {
+		state = b.captureStateLocked()
+		if t == selected && t != nil && t.forecastOrigin != nil {
+			origin = t.forecastOrigin
+		}
 	}
-	if now.Before(t.EntryAt) || now.After(t.EntryAt.Add(aiBufEntryWindow)) {
-		return "", 0, "", false // время входа ещё не наступило либо сетап устарел
+	b.mu.Unlock()
+	if !capture {
+		return result, nil, nil
 	}
-	return t.Signal, t.Score,
-		"ИИ-прогноз: буферная заявка — вход по времени прогноза " + t.EntryAt.In(risk.MSK).Format("15:04") +
-			" (" + t.Reason + ")", true
+	view, err := forecastbuffer.Capture(state)
+	if err != nil {
+		return result, nil, err
+	}
+	observation := &bufferEntryObservation{State: string(view.Artifact()), At: now, Ticker: ticker, AuthorityObserved: authority, Result: result, Stable: t == selected}
+	if ai2 && result.Offered {
+		observation.AI2ReleaseID = releaseID
+	}
+	if origin != nil {
+		observation.Origin = string(origin.Artifact())
+	}
+	return result, observation, nil
 }
 
 // refresh — пополняет буфер по тикеру из текущей рекомендации «ИИ-прогноз», но не чаще
 // bufRefresh от предыдущей по тому же тикеру. Находит будущий вход по прогнозу
-// (ForecastTradePlanAt + selectPlanNear отдаёт пару, ближайшую к now) и создаёт/обновляет
+// (ForecastOriginAt + selectPlanNear отдаёт пару, ближайшую к now) и создаёт/обновляет
 // буферную заявку «вход по времени прогноза → выход по времени прогноза». Прибыльного
 // будущего сетапа нет (HOLD / вход уже прошёл) — буферная заявка по тикеру очищается.
 func (b *forecastBuffer) refresh(ai *aistrat.AIStrategy, ticker string, day, now time.Time) {
@@ -248,7 +331,7 @@ func (b *forecastBuffer) refresh(ai *aistrat.AIStrategy, ticker string, day, now
 	if throttled {
 		return // троттлинг: новые рекомендации — не чаще 15 минут по тикеру
 	}
-	// Расчёт плана — ВНЕ цикла движка: ForecastTradePlanAt читает и разбирает сырые бары
+	// Расчёт плана — ВНЕ цикла движка: ForecastOriginAt читает и разбирает сырые бары
 	// под замком рекордера, и на раздутых файлах дня занимал минуты, ставя Cycle в очередь
 	// за сотней горутин (стеки-цикла-20261001). Буфер совещательный: план подтянется
 	// асинхронно, к следующему циклу; панека/зависание расчёта не трогают торговлю.
@@ -258,8 +341,15 @@ func (b *forecastBuffer) refresh(ai *aistrat.AIStrategy, ticker string, day, now
 				log.Printf("[aibuf] паника расчёта прогноза %s: %v", ticker, r)
 			}
 		}()
-		plan := ai.ForecastTradePlanAt(day, ticker, now)
-		b.feedPlan(ticker, plan, now)
+		origin, err := ai.ForecastOriginAt(day, ticker, now)
+		if err != nil {
+			b.feedPlanSrcReceived(ticker, &aistrat.ForecastTradePlan{Signal: "HOLD", Issue: "forecast_origin_unavailable"}, now, time.Now(), "ai")
+			if errors.Is(err, aistrat.ErrParametersBusy) {
+				b.releaseForecastRefreshSlot(ticker, now)
+			}
+			return
+		}
+		b.feedForecastOrigin(origin)
 	}()
 }
 
@@ -276,75 +366,81 @@ func (b *forecastBuffer) feedPlan(ticker string, plan *aistrat.ForecastTradePlan
 // безусловно (свежая рекомендация), ЧУЖОЙ вытесняет только более сильным сетапом
 // (score). HOLD/просроченный вход снимает задачу только СВОЕГО источника — иначе
 // «нет сетапа у одной модели» стирало бы живую заявку другой.
-func (b *forecastBuffer) feedPlanSrc(ticker string, plan *aistrat.ForecastTradePlan, now time.Time, src string) {
+func (b *forecastBuffer) feedPlanSrc(ticker string, plan *aistrat.ForecastTradePlan, now time.Time, src string) *aiBufTask {
+	return b.feedPlanSrcReceived(ticker, plan, now, now, src)
+}
+func (b *forecastBuffer) feedPlanSrcReceived(ticker string, plan *aistrat.ForecastTradePlan, request, received time.Time, src string) *aiBufTask {
+	return b.feedPlanOriginReceived(ticker, plan, request, received, src, nil)
+}
+func (b *forecastBuffer) feedPlanOriginReceived(ticker string, plan *aistrat.ForecastTradePlan, request, received time.Time, src string, origin *aistrat.ForecastOrigin) *aiBufTask {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if src == "ai2" {
-		b.lastFeed2[ticker] = now
-	} else {
-		b.lastFeed[ticker] = now
-	}
 	if src == "" {
 		src = "ai"
 	}
-	// plan == nil — модель ещё не дала ответа (прогрев после рестарта, нет баров).
-	// Задачу не трогаем (и свою, и чужую): нечего ни ставить, ни снимать.
-	if plan == nil {
-		return
+	var p *forecastbuffer.Plan
+	if plan != nil {
+		p = &forecastbuffer.Plan{Issue: plan.Issue, Signal: plan.Signal, Score: plan.Score, Entry: plan.Entry.Time, Exit: plan.Exit.Time, Reason: plan.Reason}
 	}
-	if plan.Signal == "" || plan.Signal == "HOLD" {
-		// прибыльного будущего сетапа нет — снимаем заявку, если она СВОЯ
-		if t := b.tasks[ticker]; t != nil && t.Source == src {
-			delete(b.tasks, ticker)
-		}
-		return
+	last := b.lastFeed[ticker]
+	if src == "ai2" {
+		last = b.lastFeed2[ticker]
 	}
-	entryT, err := time.Parse(time.RFC3339, plan.Entry.Time)
-	if err != nil {
-		return
-	}
-	// Заявку создаём, только если вход ещё в БУДУЩЕМ: прошедшие входы «буферить» незачем —
-	// их движок уже занёс бы живым прогнозом (наступившее время — уже окно offerEntry).
-	if !entryT.After(now) {
-		if t := b.tasks[ticker]; t != nil && t.Source == src {
-			delete(b.tasks, ticker)
-		}
-		return
-	}
-	// Приоритет источников: чужую задачу вытесняем только более сильным сетапом.
-	if t := b.tasks[ticker]; t != nil && t.Source != src && plan.Score <= t.Score {
-		return
-	}
-	exitT := time.Time{}
-	if plan.Exit.Time != "" {
-		if e2, err2 := time.Parse(time.RFC3339, plan.Exit.Time); err2 == nil {
-			exitT = e2
+	step := forecastbuffer.DecideFeed(ticker, bufferTaskView(b.tasks[ticker]), last, p, request, received, src)
+	if step.TouchFeed {
+		if src == "ai2" {
+			b.lastFeed2[ticker] = request
+		} else {
+			b.lastFeed[ticker] = request
 		}
 	}
-	b.tasks[ticker] = &aiBufTask{
-		Ticker: ticker, Signal: plan.Signal, Score: plan.Score,
-		EntryAt: entryT, ExitAt: exitT, Created: now, Reason: plan.Reason, Source: src,
+	switch step.Disposition {
+	case "DELETE":
+		delete(b.tasks, ticker)
+	case "REPLACE":
+		t := step.Task
+		native := &aiBufTask{Ticker: t.Ticker, Signal: t.Signal, Score: t.Score, EntryAt: t.EntryAt, ExitAt: t.ExitAt, Created: t.Created, AvailableAt: t.AvailableAt, ValidUntil: t.ValidUntil, Reason: t.Reason, Source: t.Source}
+		if origin != nil {
+			if checkForecastTaskOrigin(t, origin) != nil || !b.forecastOriginFitsLocked(ticker, origin) {
+				if old := b.tasks[ticker]; old != nil && (old.Source == "ai" || old.Source == "") {
+					delete(b.tasks, ticker)
+				}
+				return nil
+			}
+			native.forecastOrigin = origin
+		}
+		b.tasks[ticker] = native
+		return native
 	}
+	return nil
 }
 
-// refreshAI2 — пополнение буфера планом ИИ2 (python-ансамбль): путь прогноза реплеится
-// на живую цену/время (якорь прогона отстаёт от рынка, см. rebaseAI2Forecast), по
-// реплеенному пути ищется свинг-цепочка — тот же планировщик, что у жёлтой «ИИ-прогноз»
-// (ForecastTradePlanFromAI2). Расчёт дешёвый (путь в памяти, ≤ ~40 точек) — синхронно.
-// Нет данных по тикеру — буфер не трогаем (и свою задачу не снимаем: прогон питона
-// редкий, между прогонами путь статичен).
+// refreshAI2 uses only original forecast prices and timestamps. A forecast is
+// never moved forward in time to manufacture a new entry opportunity.
 func (b *forecastBuffer) refreshAI2(a *AI2, ticker string, price float64, now time.Time) {
+	var r *AI2Rec
+	if a != nil {
+		r = a.RecommendationByTickerAt(ticker, now)
+	}
+	// Separately checked horizons estimate prices at isolated times. A swing
+	// plan requires evidence about the intervening path as well.
+	if !r.entryEligible(now) || r.NoBuy || a.uncertain(r) || r.ForecastQuality != nil || len(r.Forecast) < 4 || price <= 0 {
+		b.mu.Lock()
+		if task := b.tasks[ticker]; task != nil && task.Source == "ai2" {
+			delete(b.tasks, ticker)
+		}
+		b.mu.Unlock()
+		return
+	}
 	if b.throttled2(ticker, now) {
 		return
 	}
-	if a == nil || price <= 0 {
-		return
+	var fc []AI2Point
+	for _, p := range r.Forecast {
+		if p.Time.After(now) {
+			fc = append(fc, p)
+		}
 	}
-	r := a.RecommendationByTicker(ticker)
-	if r == nil || len(r.Forecast) < 4 {
-		return
-	}
-	fc := rebaseAI2Forecast(r.Forecast, price, now)
 	if len(fc) < 4 {
 		return
 	}
@@ -352,7 +448,21 @@ func (b *forecastBuffer) refreshAI2(a *AI2, ticker string, price float64, now ti
 	for i, p := range fc {
 		pts[i] = aistrat.ForecastPoint{Time: p.Time.Format(time.RFC3339), Price: p.Price}
 	}
-	b.feedPlanSrc(ticker, aistrat.ForecastTradePlanFromAI2(pts), now, "ai2")
+	selected := b.feedPlanSrc(ticker, aistrat.ForecastTradePlanFromAI2(pts), now, "ai2")
+	b.mu.Lock()
+	if task := b.tasks[ticker]; task != nil && task == selected && task.Source == "ai2" {
+		releaseID := r.ExecutionReleaseID
+		task.ai2ReleaseID = releaseID
+		task.ai2Authority = func(at time.Time) bool {
+			current := a.RecommendationByTickerAt(ticker, at)
+			return current.entryEligible(at) && !current.NoBuy && !a.uncertain(current) && current.ForecastQuality == nil && current.ExecutionReleaseID == releaseID
+		}
+		task.ValidUntil = r.ValidUntil
+		if bound := r.AsOf.Add(30 * time.Minute); bound.Before(task.ValidUntil) {
+			task.ValidUntil = bound
+		}
+	}
+	b.mu.Unlock()
 }
 
 // throttled2 — троттлинг ИИ2-пополнения (bufRefresh на тикер, отдельный от жёлтого).
@@ -383,36 +493,8 @@ func (b *forecastBuffer) exitActions(now time.Time, prices, avgs map[string]floa
 	defer b.mu.Unlock()
 	var out []Action
 	for ticker, t := range b.tasks {
-		if t.ExitAt.IsZero() || now.Before(t.ExitAt) {
-			continue // время выхода по прогнозу ещё не наступило
-		}
-		held := b.held[ticker]
-		ht := t.ExitAt.In(risk.MSK).Format("15:04")
-		if t.Signal == "SELL" {
-			// Зеркало лонга: шорт в УБЫТКЕ (цена выше средней входа) по расписанию
-			// прогноза не покрываем — обычная механика.
-			if avg := avgs[ticker]; avg > 0 {
-				if p := prices[ticker]; p > 0 && p > avg {
-					continue
-				}
-			}
-			// цепочка на шорт: выход = покрытие шорта покупкой
-			if held < 0 {
-				out = append(out, Action{Ticker: ticker, IsBuy: true, Short: true, Shares: -held,
-					Price: 0, Reason: "закрытие шорта по сигналу покупки — " + srcName(t.Source) + ": буферное покрытие в " + ht})
-			}
-			continue
-		}
-		// цепочка на лонг: выход = продажа длинной позиции, но только В ПРИБЫЛЬ:
-		// в убытке (цена ниже средней входа) по расписанию не продаём.
-		if avg := avgs[ticker]; avg > 0 {
-			if p := prices[ticker]; p > 0 && p < avg {
-				continue
-			}
-		}
-		if held > 0 {
-			out = append(out, Action{Ticker: ticker, IsBuy: false, Shares: held,
-				Price: 0, Reason: "сигнал продажи — " + srcName(t.Source) + ": буферный выход из лонга в " + ht})
+		if exit := forecastbuffer.ExitFor(ticker, bufferTaskView(t), b.held[ticker], now, prices[ticker], avgs[ticker]); exit != nil {
+			out = append(out, Action{Ticker: exit.Ticker, IsBuy: exit.Buy, Short: exit.Short, Shares: exit.Shares, Price: 0, Reason: exit.Reason})
 		}
 	}
 	return out
@@ -430,12 +512,13 @@ func srcName(src string) string {
 // тикер, направление и время входа/выхода по прогнозу + текущая стадия. Цена не показывается
 // (она не фиксируется — только время).
 type aiBufInfo struct {
-	Ticker    string `json:"ticker"`
-	Signal    string `json:"signal"`           // BUY | SELL — направление цепочки прогноза
-	EntryTime string `json:"entryTime"`        // HH:MM времени входа по прогнозу
-	ExitTime  string `json:"exitTime"`         // HH:MM времени выхода по прогнозу ("" — выхода нет)
-	Status    string `json:"status"`           // текущая стадия буферной заявки
-	Source    string `json:"source,omitempty"` // "ai2" — план python-ансамбля
+	EntryIssue string `json:"entryIssue,omitempty"` // checked local refusal; no callback or grant
+	Ticker     string `json:"ticker"`
+	Signal     string `json:"signal"`           // BUY | SELL — направление цепочки прогноза
+	EntryTime  string `json:"entryTime"`        // HH:MM времени входа по прогнозу
+	ExitTime   string `json:"exitTime"`         // HH:MM времени выхода по прогнозу ("" — выхода нет)
+	Status     string `json:"status"`           // текущая стадия буферной заявки
+	Source     string `json:"source,omitempty"` // "ai2" — план python-ансамбля
 	// Observing — заявка уже «в наблюдении» (время входа наступило и она идёт через
 	// гейты/слой исполнения, либо активен выход по прогнозу). Такие показываем первыми.
 	Observing bool `json:"observing,omitempty"`
@@ -455,6 +538,10 @@ func (b *forecastBuffer) snapshot(now time.Time) []aiBufInfo {
 	}
 	out := make([]aiBufInfo, 0, len(b.tasks))
 	for t, task := range b.tasks {
+		if task == nil {
+			out = append(out, aiBufInfo{Ticker: t, Status: "NO_TRADE: недоступное состояние заявки", EntryIssue: "buffer_task_missing"})
+			continue
+		}
 		info := aiBufInfo{Ticker: t, Signal: task.Signal, Source: task.Source}
 		if !task.EntryAt.IsZero() {
 			info.EntryTime = task.EntryAt.In(risk.MSK).Format("15:04")
@@ -469,10 +556,20 @@ func (b *forecastBuffer) snapshot(now time.Time) []aiBufInfo {
 			info.Observing = true
 		case held != 0:
 			info.Status = "в позиции — ожидание выхода по прогнозу"
+		case forecastbuffer.TaskIssue(bufferTaskView(task), now) != "":
+			info.EntryIssue = forecastbuffer.TaskIssue(bufferTaskView(task), now)
+			info.Status = "NO_TRADE: состояние или время доступности заявки не подтверждено"
+		case task.Source == "ai2" && (task.ValidUntil.IsZero() || !now.Before(task.ValidUntil)):
+			info.EntryIssue = "buffer_original_forecast_expired"
+			info.Status = "NO_TRADE: истёк срок прогноза ИИ2"
+		case task.Source == "ai2" && task.ai2Authority == nil:
+			info.EntryIssue = "buffer_ai2_authority_absent"
+			info.Status = "NO_TRADE: допуск прогноза ИИ2 не подтверждён"
 		case task.EntryAt.IsZero() || now.Before(task.EntryAt):
 			info.Status = "ожидает времени входа «ИИ-прогноза»"
 			info.Deferred = true
 		case now.After(task.EntryAt.Add(aiBufEntryWindow)):
+			info.EntryIssue = "buffer_entry_window_expired"
 			info.Status = "сетап устарел (окно входа истекло)"
 		default:
 			info.Status = "время входа наступило — в наблюдении/гейтах"

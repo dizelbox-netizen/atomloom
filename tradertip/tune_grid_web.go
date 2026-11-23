@@ -135,8 +135,6 @@ func gridAxesAll(full bool) []gridAxisDef {
 			SetI: func(c *gridCombo, v int) { c.LossCooldown = v }},
 		{Name: "кулдаун между входами, баров", Ints: []int{1, 2, 4},
 			SetI: func(c *gridCombo, v int) { c.Cooldown = v }},
-		{Name: "совет при стопе", Floats: []float64{0, 0.3},
-			Get: func(c gridCombo) float64 { return c.StopVetoComp }, SetF: func(c *gridCombo, v float64) { c.StopVetoComp = v }},
 		// ── Гейты входа ──
 		{Name: "тренд-фильтр SMA", Core: full, Ints: []int{20, 60},
 			SetI: func(c *gridCombo, v int) { c.TrendBars = v }},
@@ -224,7 +222,7 @@ func gridBaseCombo() gridCombo {
 		TakeProfit: true, Trailing: true, MinStopPct: 0.01, ManageWinners: true, ManageWinPct: 0.008,
 		ScaleOut: true, ScaleFirst: 0.5, GrindPct: 0.003, GrindMins: 30,
 		MinExitProfit: 0.01, EarlyExitLoss: 0.01, LossCooldown: 12, Cooldown: 2,
-		StopVetoComp: 0.3, MaxPositions: 5, Rebalance: true,
+		MaxPositions: 5, Rebalance: true,
 		PerTradeRisk: 0.008, MaxDailyLoss: 0.02, MaxPosShare: 0.05, PanicStopPct: 0.02, UseVolStop: true,
 		AdvStreak: 2, AdvScale: 0.7, AdvBlockWR: 0, AdvMinTrades: 7, AdvTrialScore: 0, AdvTrialSize: 0.25,
 		AIMinRvol: 1.2, AIMinRvolEarly: 1.0,
@@ -397,28 +395,36 @@ type gridCombo struct {
 
 // gridComboRes — результат прогона одной комбинации.
 type gridComboRes struct {
-	Cfg        gridCombo        `json:"cfg"`
-	Desc       string           `json:"desc"` // человекочитаемая конфигурация
-	TrainN     int              `json:"trainN"`
-	TrainPnL   float64          `json:"trainPnl"`
-	TrainPF    float64          `json:"trainPf"`
-	TestN      int              `json:"testN"`
-	TestPnL    float64          `json:"testPnl"`
-	TestPF     float64          `json:"testPf"`
-	N          int              `json:"n"`
-	PnL        float64          `json:"pnl"` // NET P/L всего окна, ₽ (портфель 10М)
-	PF         float64          `json:"pf"`
-	WinPct     float64          `json:"winPct"`
-	MaxDD      float64          `json:"maxDD"` // ₽
-	FinalEq    float64          `json:"finalEq"`
-	AIEntries  int              `json:"aiEntries"` // сделок по сигналам нейросети
-	Daily      []float64        `json:"dailyPnl,omitempty"`
-	DailyDays  []string         `json:"dailyDays,omitempty"`
-	Secs       float64          `json:"secs"`
-	Trades     []backtest.Trade `json:"-"` // для пер-ячеечного контрфакта (только у лидера)
-	barT       []time.Time
-	closesByTk map[string][]float64
-	idxByTk    map[string]map[int64]int
+	MeasurementScope string                       `json:"measurementScope"`
+	PFState          string                       `json:"pfState,omitempty"`
+	Development      *gridWindowResult            `json:"development,omitempty"`
+	Validation       *gridWindowResult            `json:"validation,omitempty"`
+	FrozenChoice     *gridFrozenChoice            `json:"frozenChoice,omitempty"`
+	Error            string                       `json:"error,omitempty"`
+	Research         *backtest.BasketResearchInfo `json:"research,omitempty"`
+	ResearchArtifact json.RawMessage              `json:"researchArtifact,omitempty"`
+	Cfg              gridCombo                    `json:"cfg"`
+	Desc             string                       `json:"desc"` // человекочитаемая конфигурация
+	TrainN           int                          `json:"trainN"`
+	TrainPnL         float64                      `json:"trainPnl"`
+	TrainPF          float64                      `json:"trainPf"`
+	TestN            int                          `json:"testN"`
+	TestPnL          float64                      `json:"testPnl"`
+	TestPF           float64                      `json:"testPf"`
+	N                int                          `json:"n"`
+	PnL              float64                      `json:"pnl"` // NET P/L всего окна, ₽ (портфель 10М)
+	PF               float64                      `json:"pf"`
+	WinPct           float64                      `json:"winPct"`
+	MaxDD            float64                      `json:"maxDD"` // ₽
+	FinalEq          float64                      `json:"finalEq"`
+	AIEntries        int                          `json:"aiEntries"` // сделок по сигналам нейросети
+	Daily            []float64                    `json:"dailyPnl,omitempty"`
+	DailyDays        []string                     `json:"dailyDays,omitempty"`
+	Secs             float64                      `json:"secs"`
+	Trades           []backtest.Trade             `json:"-"` // для пер-ячеечного контрфакта (только у лидера)
+	barT             []time.Time
+	closesByTk       map[string][]float64
+	idxByTk          map[string]map[int64]int
 }
 
 // gridCell — пер-ячеечная рекомендация «умной» настройки.
@@ -437,28 +443,29 @@ type gridCell struct {
 
 // gridState — публичное состояние фонового задания (для UI/API).
 type gridState struct {
-	Running   bool           `json:"running"`
-	Phase     string         `json:"phase"`               // загрузка данных / нейросеть / перебор / уточнение / ячейки / готово / отменено / ошибка
-	PhaseNote string         `json:"phaseNote,omitempty"` // деталь фазы: «тикер SBER (5/100)», «комбинация №123/864…»
-	Total     int            `json:"total"`
-	Done      int            `json:"done"`
-	Pct       float64        `json:"pct"`
-	EtaSec    float64        `json:"etaSec"`
-	AvgSec    float64        `json:"avgSec"`             // среднее время одной комбинации, с
-	Current   string         `json:"current,omitempty"`  // выполняемая комбинация прямо сейчас
-	LastDone  string         `json:"lastDone,omitempty"` // последняя завершённая (с её P/L)
-	Started   string         `json:"started,omitempty"`
-	Elapsed   float64        `json:"elapsed"`
-	Days      int            `json:"days"`
-	Top       int            `json:"top"`
-	Workers   int            `json:"workers"`
-	AIEnabled bool           `json:"aiEnabled"` // нейросеть участвует в симуляции
-	Error     string         `json:"error,omitempty"`
-	Cancelled bool           `json:"cancelled,omitempty"`
-	Best      *gridComboRes  `json:"best,omitempty"`
-	Combos    []gridComboRes `json:"combos,omitempty"` // топ-20 (для отчёта)
-	Cells     []gridCell     `json:"cells,omitempty"`
-	BuiltAt   string         `json:"builtAt,omitempty"`
+	MeasurementScope string         `json:"measurementScope"`
+	Running          bool           `json:"running"`
+	Phase            string         `json:"phase"`               // загрузка данных / нейросеть / перебор / уточнение / ячейки / готово / отменено / ошибка
+	PhaseNote        string         `json:"phaseNote,omitempty"` // деталь фазы: «тикер SBER (5/100)», «комбинация №123/864…»
+	Total            int            `json:"total"`
+	Done             int            `json:"done"`
+	Pct              float64        `json:"pct"`
+	EtaSec           float64        `json:"etaSec"`
+	AvgSec           float64        `json:"avgSec"`             // среднее время одной комбинации, с
+	Current          string         `json:"current,omitempty"`  // выполняемая комбинация прямо сейчас
+	LastDone         string         `json:"lastDone,omitempty"` // последняя завершённая (с её P/L)
+	Started          string         `json:"started,omitempty"`
+	Elapsed          float64        `json:"elapsed"`
+	Days             int            `json:"days"`
+	Top              int            `json:"top"`
+	Workers          int            `json:"workers"`
+	AIEnabled        bool           `json:"aiEnabled"` // нейросеть участвует в симуляции
+	Error            string         `json:"error,omitempty"`
+	Cancelled        bool           `json:"cancelled,omitempty"`
+	Best             *gridComboRes  `json:"best,omitempty"`
+	Combos           []gridComboRes `json:"combos,omitempty"` // топ-20 (для отчёта)
+	Cells            []gridCell     `json:"cells,omitempty"`
+	BuiltAt          string         `json:"builtAt,omitempty"`
 	// ApplyBlocked — непусто, когда закреплять нечего (лучший конфиг не сильнее
 	// базы и применимых ячеек нет): кнопка «Закрепить» скрывается с причиной.
 	ApplyBlocked string `json:"applyBlocked,omitempty"`
@@ -482,6 +489,8 @@ type gridJob struct {
 
 // grid job storage на дашборде.
 func (d *dashboard) gridJobP() *gridJob {
+	d.optMu.Lock()
+	defer d.optMu.Unlock()
 	if d.grid == nil {
 		d.grid = &gridJob{}
 	}
@@ -493,6 +502,9 @@ func (g *gridJob) snapshot() gridState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	st := g.st
+	if st.MeasurementScope == "" {
+		st.MeasurementScope = "legacy_observed_bar_execution_diagnostic"
+	}
 	return st
 }
 
@@ -543,7 +555,7 @@ func atrK(v float64) string {
 
 func describeCfg(c gridCombo) string {
 	w := map[bool]string{true: "вкл", false: "выкл"}
-	return fmt.Sprintf("min-score %.2f, rvol %.2f, гейт %.2f, тренд SMA%d, широта %.2f, max-vol %.2f, пик %.2f, нож %.2f, конфликт %.2f, обороты %.0f, утро %dм, дедлайн %dм, мин-цена %.1f, моментум %s, vwap %s, rvol-композит %s | тейк %s, трейл %s, мин-стоп %.3f, контроль %s (%.3f), каскад %s/%.0f%%, сползание %.3f/%dм, выход ≥%.3f/−%.3f, кулдауны %d/%d, стоп-вето %.2f, поз. %d, ребаланс %s | риск: на сделку %.3f, дневной лимит %.2f, кап %.2f, паника %.3f, вол-стоп %s | адаптация: серия %d×%.1f, блок WR %.2f/%d, пробный %.2f×%.2f | внутридень %s (%d/%d/%dм), ИИ-rvol %.1f/%.1f, ATR %s/%s/%s, рынок-гейт %d, против-фон %s, вых-сигнал %s/%s",
+	return fmt.Sprintf("min-score %.2f, rvol %.2f, гейт %.2f, тренд SMA%d, широта %.2f, max-vol %.2f, пик %.2f, нож %.2f, конфликт %.2f, обороты %.0f, утро %dм, дедлайн %dм, мин-цена %.1f, моментум %s, vwap %s, rvol-композит %s | тейк %s, трейл %s, мин-стоп %.3f, контроль %s (%.3f), каскад %s/%.0f%%, сползание %.3f/%dм, выход ≥%.3f/−%.3f, кулдауны %d/%d, стоп-вето (устаревшее, не применяется) %.2f, поз. %d, ребаланс %s | риск: на сделку %.3f, дневной лимит %.2f, кап %.2f, паника %.3f, вол-стоп %s | адаптация: серия %d×%.1f, блок WR %.2f/%d, пробный %.2f×%.2f | внутридень %s (%d/%d/%dм), ИИ-rvol %.1f/%.1f, ATR %s/%s/%s, рынок-гейт %d, против-фон %s, вых-сигнал %s/%s",
 		c.MinScore, c.RVOLMin, c.CompGate, c.TrendBars, c.BreadthMin, c.MaxVol, c.PeakPct, c.KnifePct,
 		c.ContradictThr, c.MinTurnover, c.NoEntryFirstMin, c.LastEntryMinute, c.MinEntryPrice,
 		w[c.MomentumGate], w[c.VWAPFilter], w[c.RvolCompGate],
@@ -596,6 +608,12 @@ func gridRefineCombos(best gridCombo, defs []gridAxisDef, seen map[gridCombo]boo
 // better — ранжирование комбинаций: главный критерий пользователя — прибыль
 // (NET P/L всего окна), тай-брейки PF, затем число сделок.
 func better(a, b *gridComboRes) bool {
+	if !gridCandidateUsable(a) {
+		return false
+	}
+	if !gridCandidateUsable(b) {
+		return true
+	}
 	if a.PnL != b.PnL {
 		return a.PnL > b.PnL
 	}
@@ -612,8 +630,9 @@ func (d *dashboard) startGrid(days, top, workers int, full bool) error {
 	g := d.gridJobP()
 	g.mu.Lock()
 	if g.running {
+		phase := g.st.Phase
 		g.mu.Unlock()
-		return fmt.Errorf("перебор уже идёт (фаза %q) — сначала отмените или дождитесь завершения", g.st.Phase)
+		return fmt.Errorf("перебор уже идёт (фаза %q) — сначала отмените или дождитесь завершения", phase)
 	}
 	if days < 5 {
 		days = 30
@@ -661,6 +680,41 @@ func (g *gridJob) cancelGrid() bool {
 
 // run — тело фонового задания.
 func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int, fullMode bool) {
+	// Release the slot on every return, including rejected research declarations
+	// before data loading. Public terminal state and admission must agree.
+	defer func() {
+		g.mu.Lock()
+		cancel := g.cancel
+		g.cancel = nil
+		g.running = false
+		g.st.Running = false
+		g.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}()
+	if workers <= 0 {
+		g.fail("positive worker count and declared grid budget required")
+		return
+	}
+	if err := requireBasketResearchDeclaration(); err != nil {
+		g.fail(err.Error())
+		return
+	}
+	if d == nil {
+		g.fail("grid dashboard unavailable")
+		return
+	}
+	budgetCfg, cfgErr := readOptCfg(d.tuneDataDir)
+	if cfgErr != nil {
+		g.fail("optimizer configuration unavailable: " + cfgErr.Error())
+		return
+	}
+	budget, err := newGridSearchBudget(budgetCfg.MaxRuns, budgetCfg.MaxMinutes)
+	if err != nil {
+		g.fail("positive worker count and declared grid budget required")
+		return
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			g.fail(fmt.Sprintf("паника перебора: %v", r))
@@ -731,7 +785,7 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 			}
 			minutes := parseRawMinutesCtx(ctx, tk, days+3) // прерывается между днями
 			candles := aggregate5mBars(minutes)
-			if len(candles) < 500 {
+			if len(candles) == 0 {
 				atomic.AddInt32(&loadDone, 1)
 				return
 			}
@@ -762,40 +816,28 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 		g.fail("нет данных raw за выбранный период (ai_strategy_data/raw)")
 		return
 	}
-	sort.Slice(uni, func(i, j int) bool { return uni[i].volume > uni[j].volume })
-	if len(uni) > top {
-		uni = uni[:top]
-	}
-
-	bsp := make([]backtest.BasketStock, 0, len(uni))
+	allStocks := make([]backtest.BasketStock, 0, len(uni))
+	byTicker := map[string]loaded{}
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, WarmupBars: 240})
+		allStocks = append(allStocks, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, WarmupBars: 240})
+		byTicker[u.ticker] = u
 	}
-
-	// Общая шкала времени (для train/test-сплита и дат кривой).
-	barT := make([]time.Time, 0, 1<<20)
-	for _, u := range uni {
-		for _, c := range u.candles {
-			barT = append(barT, c.Begin)
-		}
+	const testDays = 7
+	plan, err := newGridResearchPlan(allStocks, testDays, top)
+	if err != nil {
+		g.fail(err.Error())
+		return
 	}
-	sort.Slice(barT, func(i, j int) bool { return barT[i].Before(barT[j]) })
-	daySet := map[string]bool{}
-	var dayList []string
-	for _, t := range barT {
-		dd := t.Format("2006-01-02")
-		if !daySet[dd] {
-			daySet[dd] = true
-			dayList = append(dayList, dd)
-		}
+	plan.Budget = &budget.spec
+	uni = nil
+	for _, tk := range plan.Universe {
+		uni = append(uni, byTicker[tk])
 	}
-	sort.Strings(dayList)
-	const testDays = 7 // последних торговых дней — тестовое окно (вердикт устойчивости)
-	cutIdx := len(dayList) - testDays
-	if cutIdx < 1 {
-		cutIdx = 1
-	}
-	cutDay := dayList[cutIdx]
+	bsp := plan.Train
+	dayList, barT := optTimeline(bsp)
+	_ = dayList
+	_ = barT
+	cutDay := plan.Window.ValStart
 
 	// Реплей нейросети: по каждому тикеру — массив сигналов, выравненный по свечам.
 	// Параллельный пул по тикерам; живой путь инференса (analyze → Predict).
@@ -847,7 +889,11 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 		}
 	}
 	for i := range bsp {
-		bsp[i].AI = aiArrays[bsp[i].Ticker]
+		arr := aiArrays[bsp[i].Ticker]
+		if len(arr) > 0 {
+			bsp[i].AI = append([]float64(nil), arr[:len(bsp[i].Candles)]...)
+			plan.full[i].AI = append([]float64(nil), arr...)
+		}
 	}
 
 	// Перебор: этап 1 — картезианское ядро (в быстром режиме 5 осей = 864, в полном
@@ -874,7 +920,11 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 	// только механику исполнения. Ускорение на порядки; комбинация после кэша
 	// считается доли секунды — отмена срабатывает мгновенно.
 	sigInd := strategy.NewSet(strategy.SetConfig{Enabled: nil})
-	sigCache := backtest.PrecomputeSignals(sigInd, bsp, baseParams(gridBaseCombo()))
+	sigCache := precomputeBasketResearchSignals(sigInd, bsp, baseParams(gridBaseCombo()))
+	if sigCache.InputError != "" {
+		g.fail(sigCache.InputError)
+		return
+	}
 	log.Printf("[tune-grid] кэш сигналов: %d бумаг", len(sigCache.ByTk))
 
 	type jobRes struct {
@@ -882,45 +932,9 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 		res gridComboRes
 	}
 	runOne := func(c gridCombo) gridComboRes {
-		t0 := time.Now()
-		p := baseParams(c)
-		p.Signals = sigCache // готовые сигналы набора (кэш грида)
-		ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
-		r := backtest.RunBasket(ind, bsp, p)
-		out := gridComboRes{Cfg: c, Desc: describeCfg(c), Secs: time.Since(t0).Seconds()}
-		out.N = len(r.Trades)
-		out.FinalEq = r.Full.Capital
-		out.MaxDD = r.Full.MaxDrawdown * gridPortfolio
-		var pnls []float64
-		aiEntries := 0
-		for _, tr := range r.Trades {
-			pnl := tr.ReturnPct * tr.Margin / 100
-			pnls = append(pnls, pnl)
-			if tr.AIStrat {
-				aiEntries++
-			}
-		}
-		m := gridMetricsOf(pnls)
-		out.PnL, out.PF, out.WinPct = m.PnL, m.PF, m.WinPct
-		tr, te := splitOf(r.Trades, barT, cutDay)
-		out.TrainN, out.TrainPnL, out.TrainPF = tr.N, tr.PnL, tr.PF
-		out.TestN, out.TestPnL, out.TestPF = te.N, te.PnL, te.PF
-		out.Trades = r.Trades
-		out.barT = barT
-		out.AIEntries = aiEntries
-		// Кривая по дням (для графика отчёта).
-		byDay := map[string]float64{}
-		for _, tr := range r.Trades {
-			idx := tr.EntryTime
-			if idx < 0 || idx >= len(barT) {
-				continue
-			}
-			byDay[barT[idx].Format("2006-01-02")] += tr.ReturnPct * tr.Margin / 100
-		}
-		for _, dd := range dayList {
-			out.DailyDays = append(out.DailyDays, dd)
-			out.Daily = append(out.Daily, byDay[dd])
-		}
+		start := time.Now()
+		out := evaluateGridDevelopment(plan, c, sigCache, runBasketExperiment)
+		out.Secs = time.Since(start).Seconds()
 		return out
 	}
 
@@ -949,7 +963,7 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 				rc := r
 				rc.Trades = nil // память: сделки храним только у кандидата в лучшие
 				results[ci] = &rc
-				if b := bestPtr.Load(); b == nil || better(&r, b) {
+				if b := bestPtr.Load(); gridCandidateUsable(&r) && (b == nil || better(&r, b)) {
 					bestPtr.Store(&r)
 				}
 				doneCount++
@@ -966,6 +980,9 @@ func (g *gridJob) run(ctx context.Context, d *dashboard, days, top, workers int,
 	}
 loop:
 	for i := range combos {
+		if !budget.take() {
+			break loop
+		}
 		select {
 		case jobs <- i:
 		case <-ctx.Done():
@@ -1010,11 +1027,14 @@ loop:
 				defer wgS.Done()
 				for c := range jobsS {
 					g.mu.Lock()
-					g.st.Current = describeCombo(stageDone+1, len(items), c)
+					muS.Lock()
+					current := stageDone + 1
+					muS.Unlock()
+					g.st.Current = describeCombo(current, len(items), c)
 					g.mu.Unlock()
 					r := runOne(c)
 					muS.Lock()
-					if b := bestPtr.Load(); b == nil || better(&r, b) {
+					if b := bestPtr.Load(); gridCandidateUsable(&r) && (b == nil || better(&r, b)) {
 						bestPtr.Store(&r)
 					}
 					rc := r
@@ -1032,6 +1052,9 @@ loop:
 			}()
 		}
 		for _, c := range items {
+			if !budget.take() {
+				break
+			}
 			select {
 			case jobsS <- c:
 			case <-ctx.Done():
@@ -1048,10 +1071,10 @@ loop:
 			g.mu.Unlock()
 		}
 	}
-	totalDone := total
+	totalDone := budget.count()
 	for round := 1; round <= 2; round++ {
 		best = bestPtr.Load()
-		if best == nil || ctx.Err() != nil {
+		if best == nil || ctx.Err() != nil || !budget.available() {
 			break
 		}
 		coord := gridCoordCombos(best.Cfg, defs, seen)
@@ -1059,7 +1082,7 @@ loop:
 		if ctx.Err() != nil {
 			return
 		}
-		totalDone += len(coord)
+		totalDone = budget.count()
 	}
 
 	// Этап 3: уточнение вокруг финальной лучшей — числовые оси со span/step.
@@ -1068,29 +1091,28 @@ loop:
 		g.fail("перебор не дал ни одного результата")
 		return
 	}
-	refine := gridRefineCombos(best.Cfg, defs, seen)
-	runStage(refine, "уточнение (шаг 0.01 и мельче)", totalDone)
+	if budget.available() {
+		refine := gridRefineCombos(best.Cfg, defs, seen)
+		runStage(refine, "уточнение (шаг 0.01 и мельче)", totalDone)
+	}
 	if ctx.Err() != nil {
 		return
 	}
-	totalDone += len(refine)
 
 	best = bestPtr.Load()
-
-	// Ряды закрытий и индексы времени тикеров	best = bestPtr.Load()
 
 	// Ряды закрытий и индексы времени тикеров — для режима в пер-ячеечном контрфакте.
 	closesByTk := map[string][]float64{}
 	idxByTk := map[string]map[int64]int{}
-	for _, u := range uni {
-		cl := make([]float64, len(u.candles))
+	for _, source := range plan.Train {
+		cl := make([]float64, len(source.Candles))
 		m := map[int64]int{}
-		for j, c := range u.candles {
+		for j, c := range source.Candles {
 			cl[j] = c.Close
 			m[c.Begin.Unix()] = j
 		}
-		closesByTk[u.ticker] = cl
-		idxByTk[u.ticker] = m
+		closesByTk[source.Ticker] = cl
+		idxByTk[source.Ticker] = m
 	}
 	best.closesByTk, best.idxByTk = closesByTk, idxByTk
 
@@ -1103,12 +1125,29 @@ loop:
 	g.st.Cells = cells
 	g.mu.Unlock()
 
+	frozen, err := freezeGridChoice(basketResearchSession.Snapshot(), plan, best)
+	if err != nil {
+		g.fail(err.Error())
+		return
+	}
+	validation := &gridWindowResult{Scope: "separate_frozen_choice_validation_not_untouched_final_test", Error: "declared time budget exhausted before validation"}
+	if budget.takeValidation() {
+		validation = validateGridChoice(basketResearchSession.Snapshot(), plan, frozen, runBasketExperiment)
+	}
+	selected := *best
+	attachGridValidation(&selected, frozen, validation)
+	best = &selected
+
 	// Итоговое состояние + сохранение отчёта.
 	g.mu.Lock()
 	topN := make([]*gridComboRes, 0, len(results))
-	topN = append(topN, results...)
+	for _, r := range results {
+		if r != nil {
+			topN = append(topN, r)
+		}
+	}
 	sort.SliceStable(topN, func(i, j int) bool { return better(topN[i], topN[j]) })
-	st := gridState{Running: false, Phase: "готово", Total: total + len(refine), Done: total + len(refine), Pct: 100,
+	st := gridState{MeasurementScope: gridResearchScope, Running: false, Phase: "готово", Total: budget.count(), Done: budget.count(), Pct: 100,
 		Days: days, Top: top, Workers: workers, AIEnabled: ai != nil, BuiltAt: time.Now().Format(time.RFC3339)}
 	st.Elapsed = time.Since(start).Seconds()
 	bcopy := *best
@@ -1119,6 +1158,9 @@ loop:
 			break
 		}
 		c := *r
+		if c.Cfg == best.Cfg {
+			attachGridValidation(&c, frozen, validation)
+		}
 		c.Trades = nil
 		st.Combos = append(st.Combos, c)
 	}
@@ -1182,29 +1224,17 @@ func parseRawMinutesCtx(ctx context.Context, ticker string, days int) []aistrat.
 // aggregate5mBars — 1-минутные бары → 5-минутные свечи (та же логика, что была
 // в simDayCandles; она теперь строится на parseRawMinutes + эта функция).
 func aggregate5mBars(all []aistrat.Bar) []moex.Candle {
-	bucket := map[time.Time]*moex.Candle{}
-	var keys []time.Time
-	for _, m := range all {
-		k := m.Time.Truncate(5 * time.Minute)
-		bk, ok := bucket[k]
-		if !ok {
-			bucket[k] = &moex.Candle{Open: m.Open, Close: m.Close, High: m.High, Low: m.Low, Volume: int(m.Volume), Begin: k}
-			keys = append(keys, k)
-			continue
-		}
-		bk.Close = m.Close
-		if m.High > bk.High {
-			bk.High = m.High
-		}
-		if m.Low < bk.Low {
-			bk.Low = m.Low
-		}
-		bk.Volume += int(m.Volume)
+	if len(all) == 0 {
+		return nil
 	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i].Before(keys[j]) })
-	out := make([]moex.Candle, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, *bucket[k])
+	end := all[len(all)-1].Time.Add(time.Minute)
+	bars, _, err := aistrat.ResampleClosed(all, 1, 5, end)
+	if err != nil {
+		return nil
+	}
+	out := make([]moex.Candle, 0, len(bars))
+	for _, b := range bars {
+		out = append(out, moex.Candle{Begin: b.Time, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: int(b.Volume)})
 	}
 	return out
 }
@@ -1297,8 +1327,8 @@ func gridCellInfo(tr backtest.Trade, barT []time.Time, closesByTk map[string][]f
 	hour = t.Hour()
 	regimeStr := "н/д"
 	if closes := closesByTk[tr.Ticker]; len(closes) > 30 {
-		if idx, ok := idxByTk[tr.Ticker][barT[tr.EntryTime].Unix()]; ok && idx < len(closes) {
-			if rg := regime.Detect(closes[:idx+1]); rg.Mode != regime.Unknown {
+		if idx, ok := idxByTk[tr.Ticker][barT[tr.EntryTime].Unix()]; ok && idx > 0 && idx < len(closes) {
+			if rg := regime.Detect(closes[:idx]); rg.Mode != regime.Unknown {
 				regimeStr = rg.Mode.String()
 			}
 		}
@@ -1308,8 +1338,8 @@ func gridCellInfo(tr backtest.Trade, barT []time.Time, closesByTk map[string][]f
 
 // gridCellSearchT — поиск пер-ячеечных порогов по сделкам лучшего прогона.
 // Для ячейки с ≥3 сделками перебираем пороги балла входа (шаг 0.05 от 0.4 до 1.0):
-// контрфакт «пропустить только сделки с |баллом| ≥ порога» — свойство подмножества
-// для гейтов входа, поэтому честно без повторной симуляции.
+// Подмножество закрытых исходов — только гипотеза. Новый входной гейт требует
+// отдельного исполнения на development, заморозки и последующей проверки.
 func gridCellSearch(best *gridComboRes) []gridCell {
 	if best == nil || len(best.Trades) == 0 {
 		return nil
@@ -1371,7 +1401,7 @@ func gridCellSearch(best *gridComboRes) []gridCell {
 			c.BestTh, c.KeptN, c.KeptPnL = bestTh, bestKeptN, bestKeptPnL
 			// Применяем только осмысленные улучшения: прирост есть и порог не
 			// выкидывает почти всё (остаток ≥ половины ячейки).
-			c.Apply = bestTh > 0 && bestKeptPnL > a.pnl+1 && bestKeptN >= a.n/2
+			c.Apply = false // subset diagnostics do not reproduce policy/cash/feedback
 		}
 		out = append(out, c)
 	}
@@ -1391,7 +1421,7 @@ func saveGridLiveReport(dataDir string, st *gridState, cutDay string) {
 	}
 	path := filepath.Join(dataDir, "tune", "grid-live-report.json")
 	rep := map[string]any{
-		"builtAt": st.BuiltAt, "cutDay": cutDay, "days": st.Days, "top": st.Top,
+		"builtAt": st.BuiltAt, "cutDay": cutDay, "days": st.Days, "top": st.Top, "measurementScope": st.MeasurementScope,
 		"aiEnabled": st.AIEnabled, "best": st.Best, "combos": st.Combos, "cells": st.Cells,
 	}
 	b, err := json.MarshalIndent(rep, "", "  ")
@@ -1413,18 +1443,19 @@ func loadGridLiveReport(dataDir string) *gridState {
 		return nil
 	}
 	var rep struct {
-		BuiltAt   string         `json:"builtAt"`
-		Days      int            `json:"days"`
-		Top       int            `json:"top"`
-		AIEnabled bool           `json:"aiEnabled"`
-		Best      *gridComboRes  `json:"best"`
-		Combos    []gridComboRes `json:"combos"`
-		Cells     []gridCell     `json:"cells"`
+		MeasurementScope string         `json:"measurementScope"`
+		BuiltAt          string         `json:"builtAt"`
+		Days             int            `json:"days"`
+		Top              int            `json:"top"`
+		AIEnabled        bool           `json:"aiEnabled"`
+		Best             *gridComboRes  `json:"best"`
+		Combos           []gridComboRes `json:"combos"`
+		Cells            []gridCell     `json:"cells"`
 	}
 	if json.Unmarshal(b, &rep) != nil || rep.Best == nil {
 		return nil
 	}
-	return &gridState{Phase: "готово", BuiltAt: rep.BuiltAt, Days: rep.Days, Top: rep.Top,
+	return &gridState{MeasurementScope: rep.MeasurementScope, Phase: "готово", BuiltAt: rep.BuiltAt, Days: rep.Days, Top: rep.Top,
 		AIEnabled: rep.AIEnabled, Best: rep.Best, Combos: rep.Combos, Cells: rep.Cells}
 }
 
@@ -1483,65 +1514,14 @@ func (d *dashboard) applyGrid() (string, error) {
 	if d.tune == nil {
 		return "", fmt.Errorf("провайдер самонастройки не подключён (запустите движок)")
 	}
-	best := st.Best
-	var applied []string
-	// База: min-score и rvol применяются только НЕ слабее флаговых дефолтов
-	// (сравнение с фактической базой провайдера: она может быть выше флаговой
-	// из-за предыдущего закрепления).
-	bases := d.providerBases()
-	newBases := bases
-	if v := best.Cfg.MinScore; v > bases.MinScore+1e-9 {
-		newBases.MinScore = v
-		applied = append(applied, fmt.Sprintf("min-score %.2f → %.2f", bases.MinScore, v))
+	if st.Running {
+		return "", fmt.Errorf("исследование ещё выполняется")
 	}
-	if v := best.Cfg.RVOLMin; v > bases.RVOLMin+1e-9 {
-		newBases.RVOLMin = v
-		applied = append(applied, fmt.Sprintf("rvol %.2f → %.2f", bases.RVOLMin, v))
+	proposal, err := d.tune.ProposePolicyChange("grid-report", st, time.Now())
+	if err != nil {
+		return "", err
 	}
-	if len(applied) > 0 {
-		// PinBases (а не SetBases): закрепление persists в tune-bases.json
-		// и переживает рестарт, пока флаги запуска не изменились.
-		d.tune.PinBases(newBases)
-	}
-	// Пер-ячеечные пороги (тикер × час × режим): оси «тикер X» и «NNч режим».
-	var rules []tune.GridCellRule
-	for _, c := range st.Cells {
-		if !c.Apply {
-			continue
-		}
-		rules = append(rules, tune.GridCellRule{Key: c.Key, Ticker: c.Ticker, Hour: c.Hour,
-			Regime: c.Regime, BestTh: c.BestTh, KeptN: c.KeptN})
-	}
-	cellApplied := 0
-	if len(rules) > 0 {
-		cellApplied = d.tune.ApplyGridCells(rules, d.tuneBases, time.Now())
-	}
-	// База дашборда синхронизируется с применённой: следующий опрос состояния
-	// не должен снова предлагать тот же конфиг как «более сильный». Маркер
-	// «этот отчёт закреплён» — для постоянного статуса в UI. Оба пишутся ТОЛЬКО
-	// при фактическом применении (база сдвинута или ячейки закреплены): no-op
-	// из-за инварианта «только ужесточение» не должен помечать отчёт
-	// как закреплённый.
-	if len(applied) > 0 || cellApplied > 0 {
-		d.tuneBases = newBases
-		saveGridAppliedInfo(d.tuneDataDir, st.BuiltAt, time.Now().Format("02.01 15:04"))
-	}
-	// Рекомендации по остальным осям: лучшие значения против живых дефолтов флагов
-	// (меняются рестартом — инвариант «провайдер только ужесточает»).
-	recs := gridFlagRecommendations(best.Cfg)
-	msg := "Закреплено: " + strings.Join(applied, "; ")
-	if len(applied) == 0 {
-		msg = fmt.Sprintf("База не менялась: лучшая конфигурация перебора (min-score %.2f, rvol %.2f) не сильнее текущей базы (%.2f/%.2f) — закрепляется только ужесточение",
-			best.Cfg.MinScore, best.Cfg.RVOLMin, bases.MinScore, bases.RVOLMin)
-	}
-	if cellApplied > 0 {
-		msg += fmt.Sprintf("; пер-ячеечных порогов min-score: %d", cellApplied)
-	}
-	if len(recs) > 0 {
-		msg += fmt.Sprintf(". Рекомендации к флагам запуска (меняются рестартом): %s", strings.Join(recs, "; "))
-	}
-	log.Printf("[tune-grid] применение: %s", msg)
-	return msg, nil
+	return "Кандидат сохранён: " + proposal.ID + ". Нужны независимая проверка и контролируемый выпуск. Торговый профиль не изменён.", nil
 }
 
 // gridFlagArgs — готовая строка флагов запуска для применения конфигурации c:
@@ -1598,7 +1578,6 @@ func gridFlagArgs(c gridCombo, bases tune.Bases) string {
 	addF("min-exit-profit", base.MinExitProfit, c.MinExitProfit, f3)
 	addF("early-exit-loss", base.EarlyExitLoss, c.EarlyExitLoss, f3)
 	addI("after-loss-cooldown", base.LossCooldown*5, c.LossCooldown*5)
-	addF("stop-veto-comp", base.StopVetoComp, c.StopVetoComp, f2)
 	addI("max-positions", base.MaxPositions, c.MaxPositions)
 	addB("rebalance", base.Rebalance, c.Rebalance)
 	addF("risk-per-trade", base.PerTradeRisk, c.PerTradeRisk, f3)
@@ -1668,7 +1647,6 @@ func gridFlagRecommendations(c gridCombo) []string {
 	addF("early-exit-loss", base.EarlyExitLoss, c.EarlyExitLoss, f3)
 	// Кулдауны в корзине — в барах по 5 мин; живые флаги — в минутах.
 	addI("after-loss-cooldown", base.LossCooldown*5, c.LossCooldown*5)
-	addF("stop-veto-comp", base.StopVetoComp, c.StopVetoComp, f2)
 	addI("max-positions", base.MaxPositions, c.MaxPositions)
 	addB("rebalance", base.Rebalance, c.Rebalance)
 	// Риск-блок, адаптация, внутридневка (перебираются гридом с 05.10.2026).

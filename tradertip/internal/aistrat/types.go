@@ -8,12 +8,13 @@ import (
 // Bar — один 5-минутный бар (OHLCV + время открытия). High/Low/Close/Volume
 // API-совместимы со strategy.Candle (см. internal/strategy/candles.go).
 type Bar struct {
-	Time   time.Time
-	Open   float64
-	High   float64
-	Low    float64
-	Close  float64
-	Volume float64
+	DurationMinutes int `json:"durationMinutes,omitempty"`
+	Time            time.Time
+	Open            float64
+	High            float64
+	Low             float64
+	Close           float64
+	Volume          float64
 }
 
 // ToStrategy перегоняет бар в свечу набора стратегий (чтобы вызвать те же функции
@@ -32,15 +33,16 @@ type StrategyOut struct {
 	Fired  bool    `json:"fired"`
 }
 
-// BarRecord — полная запись одного бара одного тикера (Блок 1): OHLCV + 14
-// индикаторов + выходы всех стратегий. Собирается DataRecorder'ом и является
-// основой как для хранения, так и для признаков модели.
+// BarRecord stores a source OHLCV observation or a feature-ready observation.
+// Observation.Schema distinguishes raw-only rows from dense model features and
+// readable legacy records. Raw capture never invents unavailable indicators.
 type BarRecord struct {
-	Ticker string        `json:"ticker"`
-	Bar    Bar           `json:"bar"`
-	Ind    []float64     `json:"ind"`    // 14 индикаторов, порядок см. indicatorOrder()
-	IndN   []string      `json:"indN"`   // имена индикаторов (для отчётов/UI)
-	Strats []StrategyOut `json:"strats"` // выходы всех стратегий
+	Observation ObservationContext `json:"observation"`
+	Ticker      string             `json:"ticker"`
+	Bar         Bar                `json:"bar"`
+	Ind         []float64          `json:"ind"`    // 14 индикаторов, порядок см. indicatorOrder()
+	IndN        []string           `json:"indN"`   // имена индикаторов (для отчётов/UI)
+	Strats      []StrategyOut      `json:"strats"` // выходы всех стратегий
 	// KnifeLows — число нисходящих минимумов (падений «падающего ножа») в окне бара:
 	// новый признак модели, чтобы она НЕ обучалась ловить первое падение, а входила
 	// только после набора минимумов (см. descendingMinima). Считается из того же окна,
@@ -85,6 +87,9 @@ const (
 
 // Validate проверяет целостность записи (неполные бары → warning в логрекодере).
 func (r BarRecord) Validate() error {
+	if r.Observation.Schema == RawOHLCVSchema {
+		return r.validateRawObservation()
+	}
 	if r.Ticker == "" {
 		return fmt.Errorf("пустой тикер")
 	}

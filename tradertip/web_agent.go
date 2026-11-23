@@ -6,9 +6,8 @@ package main
 // исполнение (/order), защита позиции (/protect), мониторинг (/positions, /orders,
 // /state) и обучение на своих результатах (/my-stats, /history).
 //
-// ПРИЗНАК ВЛАДЕЛЬЦА: заявки агента (reason «ИИ-агент: …») открывают позиции с
-// owner=agent — торговый движок их НЕ закрывает и не ведёт (см. engine_agent.go);
-// агент управляет выходами сам, включая поручаемые движку защитные ордера.
+// owner=agent сохраняет атрибуцию, но не отключает независимые защиты движка.
+// Условия агента дополняют общий контур выходов.
 
 import (
 	"context"
@@ -19,9 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"path/filepath"
-
-	"tradertip/internal/behavior"
+	"tradertip/internal/broker"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
 )
@@ -35,14 +32,15 @@ const agentDoc = `{
   "4. GET /api/agent/stock?ticker=X — карточка: индикаторы/страты/поведение 10 лет/тюнинг",
   "5. GET /api/agent/candles?ticker=X&tf=5|60|1440&limit=N — бары (свой TA, мульти-окна)",
   "6. POST /api/agent/precheck — что скажут гейты/лимиты (без заявки)",
+  "6a. Перед сокращением GET /api/portfolio — взять positionReferences[ticker].reference и передать как positionRef; устаревший ответ не продлевается",
   "7. POST /api/agent/order — исполнить решение (атрибуция «ИИ-агент» автоматически)",
-  "8. POST /api/agent/protect — стоп/тейк на свою позицию (движок НЕ управляет ей)",
+  "8. POST /api/agent/protect — дополнительный стоп/тейк на свою позицию; независимые защиты сохраняются",
   "9. GET /api/agent/positions | /orders | /my-stats | /history — мониторинг и обучение"
  ],
  "методы": {
   "GET /api/agent/universe": {"выход": "count, universe[]: ticker, name, price, score, signal, strategy, strats{}, rvol, volatility, regime, turnover, trendOK, htfOK, position, avgPrice, unrealPnL, buyLimit/sellLimit/stopLoss/takeProfit, tradeBlocked+blockWhy (запрет самонастройки)"},
   "GET /api/agent/market": {"выход": "marketOpen, leverage, total, buy/sell/hold (по сигналам), breadth (доля выше тренда), avgRvol, dayPnL, dayTrades"},
-  "GET /api/agent/positions": {"выход": "positions[]: ticker, qty, avgPrice, price, unrealPnL, owner (engine|agent), entryTime, strategy, held; orders[]: рабочие заявки"},
+  "GET /api/agent/positions": {"выход": "positions[]: ticker, qty, avgPrice, price, unrealPnL, owner (engine|agent), entryTime, strategy, held, riskExempt=false, agentProtection (условия, не биржевой стоп); orders[]: рабочие заявки"},
   "GET /api/agent/stock?ticker=SBER": {"выход": "quote (все поля), behavior (паспорт 10 лет: характер, моментум, гэпы, серии, просадки), tune (пороги/запрет оси тикера), trades (закрытые сделки)"},
   "GET /api/agent/candles?ticker=X&tf=5|60|1440&limit=200": {"выход": "tf, candles[]: {t, o, h, l, c, v} — для самостоятельного TA и мульти-оконного анализа"},
   "GET /api/agent/orders": {"выход": "orders[]: ticker, isBuy, qty, price, status, reason, created"},
@@ -50,13 +48,13 @@ const agentDoc = `{
   "GET /api/agent/my-stats": {"выход": "статистика ТОЛЬКО сделок ИИ-агента: total, wins, winrate, pnl, avgPnl, profitFactor, открытые"},
   "GET /api/agent/state": {"выход": "trading, shorts, marketOpen, leverage, risks{maxSharePct, maxPositions, ...}, free"},
   "GET /api/agent/doc": {"выход": "этот документ"},
-  "POST /api/agent/precheck": {"вход": "{ticker, side: buy|sell|short, qty?, budget?} — qty можно не давать: budget ₽ → расчёт шт с учётом maxShare и лота", "выход": "ok, reasons[] (почему гейты пустят/не пустят), suggestedQty"},
-  "POST /api/agent/order": {"вход": "{ticker, side: buy|sell|short, qty?, price?, reason} — sell без qty = вся СВОЯ позиция (owner=agent); продажа движковой позиции отклоняется; price без = по рынку; reason ОБЯЗАТЕЛЕН (фиксируется в журнале и сделке)", "выход": "ok, ticker, side, qty, price, source: ИИ-агент"},
-  "POST /api/agent/protect": {"вход": "{ticker, stop?, take?} — защитные уровни для позиции агента; движок исполняет как поручение агента (позиция движковыми стратегиями не ведётся); stop/take 0 = снять уровень", "выход": "ok, ticker, stop, take"}
+  "POST /api/agent/precheck": {"вход": "{ticker, side: buy|sell|short, qty?, budget?}. Расчёт по лоту и подтверждённой позиции.", "выход": "reasons[], suggestedQty, priceSource. Между закрытыми свечами Sandbox может использовать свежий стакан. При отправке заявки движок повторяет все проверки."},
+  "POST /api/agent/order": {"вход": "{ticker, side: buy|sell|short, qty?, price?, reason, positionRef?} — sell без qty = вся СВОЯ позиция (owner=agent); продажа движковой позиции отклоняется; positionRef из свежего /api/portfolio обязателен для продажи и покрытия шорта; price без = актуальная котировка для лимитной заявки; reason ОБЯЗАТЕЛЕН (фиксируется в журнале и сделке)", "выход": "ok, ticker, side, qty, price, source: ИИ-агент"},
+  "POST /api/agent/protect": {"вход": "{ticker, stop?, take?} — дополнительные условия позиции агента, сохраняемые до подтверждения API; срабатывание идёт через общий рыночный выход, остаток отслеживается после частичного исполнения; независимые защиты сохраняются; stop/take 0 = снять условие", "выход": "ok, ticker, stop, take"}
  ],
  "правила": [
   "агент торгует только при --trade; бумаги с tradeBlocked не торгуются",
-  "позиции агента (owner=agent) движок не закрывает: ни стопы/тейки decide, ни трейлинг, ни time-stop, ни EOD-рез",
+  "owner=agent — атрибуция; независимые стопы, выходы по времени и закрытие дня действуют для всех позиций; движок не наращивает позицию агента",
   "агент НЕ продаёт позиции движка (owner=engine) — их ведёт движок; продажа движковой позиции отклоняется (владение проверяется до размещения)",
   "пока по бумаге активна заявка того же направления (в работе/частично исполнена), новая не ставится — дождитесь исхода или отмените (идемпотентность)",
   "рисковые лимиты движка применяются полностью (макс-доля, дневной стоп, cooldown, частота покупок)"
@@ -66,29 +64,30 @@ const agentDoc = `{
 // ---------- данные ----------
 
 type agentUniverseItem struct {
-	Ticker       string             `json:"ticker"`
-	Name         string             `json:"name"`
-	Price        float64            `json:"price"`
-	Score        float64            `json:"score"`
-	Signal       string             `json:"signal"`
-	Strategy     string             `json:"strategy"`
-	RVOL         float64            `json:"rvol,omitempty"`
-	Volatility   float64            `json:"volatility,omitempty"`
-	Regime       string             `json:"regime,omitempty"`
-	Turnover     float64            `json:"turnover,omitempty"`
-	TrendOK      bool               `json:"trendOK,omitempty"`
-	HTFOK        bool               `json:"htfOK,omitempty"`
-	Strats       map[string]float64 `json:"strats,omitempty"`
-	Position     int                `json:"position"`
-	AvgPrice     float64            `json:"avgPrice,omitempty"`
-	UnrealPnL    float64            `json:"unrealPnL,omitempty"`
-	BuyLimit     float64            `json:"buyLimit,omitempty"`
-	SellLimit    float64            `json:"sellLimit,omitempty"`
-	StopLoss     float64            `json:"stopLoss,omitempty"`
-	TakeProfit   float64            `json:"takeProfit,omitempty"`
-	TradeBlocked bool               `json:"tradeBlocked,omitempty"`
-	BlockWhy     string             `json:"blockWhy,omitempty"`
-	Error        string             `json:"error,omitempty"`
+	Ticker         string             `json:"ticker"`
+	Name           string             `json:"name"`
+	Price          float64            `json:"price"`
+	Score          float64            `json:"score"`
+	Signal         string             `json:"signal"`
+	Strategy       string             `json:"strategy"`
+	RVOL           float64            `json:"rvol,omitempty"`
+	Volatility     float64            `json:"volatility,omitempty"`
+	Regime         string             `json:"regime,omitempty"`
+	Turnover       float64            `json:"turnover,omitempty"`
+	TrendOK        bool               `json:"trendOK,omitempty"`
+	HTFOK          bool               `json:"htfOK,omitempty"`
+	Strats         map[string]float64 `json:"strats,omitempty"`
+	Position       int                `json:"position"`
+	AvgPrice       float64            `json:"avgPrice,omitempty"`
+	UnrealPnL      float64            `json:"unrealPnL,omitempty"`
+	UnrealPnLKnown bool               `json:"unrealPnLKnown"`
+	BuyLimit       float64            `json:"buyLimit,omitempty"`
+	SellLimit      float64            `json:"sellLimit,omitempty"`
+	StopLoss       float64            `json:"stopLoss,omitempty"`
+	TakeProfit     float64            `json:"takeProfit,omitempty"`
+	TradeBlocked   bool               `json:"tradeBlocked,omitempty"`
+	BlockWhy       string             `json:"blockWhy,omitempty"`
+	Error          string             `json:"error,omitempty"`
 }
 
 // atoiDefault — int из строки или дефолт.
@@ -113,13 +112,12 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// snapshotQuotes — копия котировок под мьютексом.
+// snapshotQuotes deep-copies and checks eligibility under the cache read lock.
+// The lock is released before JSON serialization or writes to a slow client.
 func (d *dashboard) snapshotQuotes() []Quote {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	out := make([]Quote, len(d.quotes))
-	copy(out, d.quotes)
-	return out
+	return publishedQuotes(d.quotes, time.Now())
 }
 
 // positionOfFrom — позиция из движка либо бумажного портфеля.
@@ -130,7 +128,7 @@ func (d *dashboard) positionOfFrom(tk string) (int, float64) {
 		}
 	}
 	if d.pf != nil {
-		for _, p := range d.pf.Positions {
+		for _, p := range d.pf.Snapshot() {
 			if p.Ticker == tk && p.Qty > 0 {
 				return p.Qty, p.AvgPrice
 			}
@@ -175,10 +173,11 @@ func (d *dashboard) agentUniverseHandler(w http.ResponseWriter, r *http.Request)
 			Strats: q.StratsMap, BuyLimit: q.BuyLimit, SellLimit: q.SellLimit,
 			StopLoss: q.StopLoss, TakeProfit: q.TakeProfit, Error: q.Error,
 		}
-		if q.Price > 0 {
-			it.Position, it.AvgPrice = d.positionOfFrom(q.Ticker)
+		it.Position, it.AvgPrice = d.positionOfFrom(q.Ticker)
+		if sourceQuotePriceIssue(q, time.Now(), d.liveBroker()) == "" {
 			if it.Position != 0 && it.AvgPrice > 0 {
 				it.UnrealPnL = (q.Price - it.AvgPrice) * float64(it.Position)
+				it.UnrealPnLKnown = true
 			}
 		}
 		if why, ok := blocked[q.Ticker]; ok {
@@ -191,9 +190,13 @@ func (d *dashboard) agentUniverseHandler(w http.ResponseWriter, r *http.Request)
 
 func (d *dashboard) agentMarketHandler(w http.ResponseWriter, r *http.Request) {
 	quotes := d.snapshotQuotes()
-	buy, sell, hold, aboveTrend := 0, 0, 0, 0
+	buy, sell, hold, aboveTrend, valid := 0, 0, 0, 0, 0
 	rvolSum, n := 0.0, 0
 	for _, q := range quotes {
+		if q.Error != "" || q.Price <= 0 {
+			continue
+		}
+		valid++
 		switch q.Signal {
 		case strategy.Buy:
 			buy++
@@ -212,10 +215,11 @@ func (d *dashboard) agentMarketHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	m := map[string]any{
 		"time": time.Now().Format(time.RFC3339), "total": len(quotes),
+		"valid": valid, "unavailable": len(quotes) - valid,
 		"buy": buy, "sell": sell, "hold": hold, "marketOpen": d.marketOpen(),
 	}
-	if len(quotes) > 0 {
-		m["breadth"] = float64(aboveTrend) / float64(len(quotes))
+	if valid > 0 {
+		m["breadth"] = float64(aboveTrend) / float64(valid)
 	}
 	if n > 0 {
 		m["avgRvol"] = rvolSum / float64(n)
@@ -250,9 +254,10 @@ func (d *dashboard) agentStockHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var q *Quote
-	for i := range d.snapshotQuotes() {
-		if d.snapshotQuotes()[i].Ticker == tk {
-			q = &d.snapshotQuotes()[i]
+	quotes := d.snapshotQuotes()
+	for i := range quotes {
+		if quotes[i].Ticker == tk {
+			q = &quotes[i]
 			break
 		}
 	}
@@ -265,7 +270,7 @@ func (d *dashboard) agentStockHandler(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(b, &card)
 	resp := map[string]any{"ticker": tk, "time": time.Now().Format(time.RFC3339), "quote": card}
 	{
-		if bf := behavior.Load(filepath.Dir(behaviorRulesPath())); bf != nil {
+		if bf := d.behaviorStartupFile(); bf != nil {
 			if sb := bf.Tickers[tk]; sb != nil {
 				resp["behavior"] = map[string]any{
 					"character": sb.Character, "momentum": sb.Momentum, "days": sb.Days,
@@ -352,7 +357,7 @@ func (d *dashboard) agentStateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.eng != nil {
 		st["risks"] = d.eng.AgentRiskSummary()
-		if bal, err := d.br.Balance(); err == nil {
+		if bal, err := broker.ReadBalance(r.Context(), d.br); err == nil {
 			st["free"] = bal
 		}
 	}
@@ -365,7 +370,13 @@ func (d *dashboard) agentDocHandler(w http.ResponseWriter, r *http.Request) {
 
 // ---------- POST-методы ----------
 
-func (d *dashboard) agentPrecheckBody(_ context.Context, body []byte) (any, error) {
+func (d *dashboard) agentPrecheckBody(ctx context.Context, body []byte) (any, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("контекст предпроверки недоступен")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var in struct {
 		Ticker string  `json:"ticker"`
 		Side   string  `json:"side"`
@@ -376,37 +387,106 @@ func (d *dashboard) agentPrecheckBody(_ context.Context, body []byte) (any, erro
 		return nil, fmt.Errorf("неверный JSON: %w", err)
 	}
 	tk := strings.ToUpper(strings.TrimSpace(in.Ticker))
+	side := strings.ToLower(strings.TrimSpace(in.Side))
 	reasons := []string{}
+	if side != "buy" && side != "sell" && side != "short" {
+		reasons = append(reasons, "side должен быть buy | sell | short")
+	}
 	if d.eng == nil {
 		reasons = append(reasons, "автоторговля не включена (--trade)")
-	} else if why, ok := d.eng.BlockedTickers()[tk]; ok {
-		reasons = append(reasons, "запрет самонастройки: "+why)
+	}
+	if side == "short" && d.eng != nil && !d.eng.ShortEnabled() {
+		reasons = append(reasons, "шорты выключены (--short)")
+	}
+	if d.br == nil {
+		reasons = append(reasons, "брокер не подключён")
 	}
 	price := d.quotePrice(tk)
+	priceSource := ""
+	var bookQuote *broker.Quote
+	if price > 0 {
+		priceSource = "dashboard_quote"
+	} else if len(reasons) == 0 {
+		bookQuote = d.agentSandboxPrecheckQuote(ctx, tk)
+		if bookQuote != nil {
+			priceSource = "sandbox_order_book"
+			price = bookQuote.Bid
+			if side == "buy" {
+				price = bookQuote.Ask
+			}
+		}
+	}
 	if price <= 0 {
-		reasons = append(reasons, "нет актуальной цены (бумага вне ленты?)")
+		reasons = append(reasons, "актуальная цена недоступна")
 	}
 	suggested := 0
-	if price > 0 && in.Budget > 0 {
-		cap := in.Budget
-		if bal, err := d.br.Balance(); err == nil && cap > bal {
-			cap = bal
+	reduction := false
+	if len(reasons) == 0 {
+		var err error
+		suggested, reduction, err = d.agentPrecheckQuantity(ctx, tk, side, in.Qty, in.Budget, price, d.br.Lot(tk))
+		if err != nil {
+			reasons = append(reasons, err.Error())
 		}
-		suggested = roundToLot(d.br.Lot(tk), int(cap/price))
-	} else if in.Qty > 0 {
-		suggested = roundToLot(d.br.Lot(tk), in.Qty)
 	}
-	if suggested <= 0 {
-		reasons = append(reasons, "нулевой объём после округления к лоту")
+	action := Action{Ticker: tk, IsBuy: side == "buy", Shares: suggested, Price: price}
+	var entryMinimumValueRUB *float64
+	if d.eng != nil {
+		var err error
+		entryMinimumValueRUB, err = d.eng.agentEntryMinimumPreview(action, !reduction && suggested > 0)
+		if err != nil {
+			if entryMinimumValueRUB == nil {
+				reasons = append(reasons, "минимальная стоимость входа не подтверждена: проверьте конфигурацию")
+			} else {
+				reasons = append(reasons, fmt.Sprintf("объём ниже минимальной стоимости позиции: %.2f ₽", *entryMinimumValueRUB))
+			}
+		}
+	}
+	accountingDecision := "not_checked"
+	if d.eng != nil && suggested > 0 {
+		var reason string
+		accountingDecision, reason = d.eng.agentAccountingPreview(action)
+		if reason != "" {
+			reasons = append(reasons, reason)
+		}
+	}
+	entryAdmissionDecision := "not_checked"
+	if d.eng != nil && suggested > 0 {
+		var reason string
+		entryAdmissionDecision, reason = d.eng.agentEntryAdmissionPreview(action, reduction, time.Now())
+		if reason != "" {
+			reasons = append(reasons, reason)
+		}
 	}
 	if d.eng != nil {
-		if res := d.eng.RiskCanEnter(time.Now()); res != "" {
-			reasons = append(reasons, res)
+		if why, ok := d.eng.BlockedTickers()[tk]; ok {
+			reasons = append(reasons, "запрет самонастройки: "+why)
+		}
+		if !reduction {
+			now := time.Now()
+			if res := d.eng.RiskCanEnter(now); res != "" {
+				reasons = append(reasons, res)
+			} else if err := d.eng.checkEntryTimeWithClock(tk, price > 0, func() time.Time { return now }); err != nil {
+				reasons = append(reasons, err.Error())
+			}
 		}
 	}
-	ok := price > 0 && suggested > 0 && d.eng != nil
-	return map[string]any{"ok": ok, "ticker": tk, "side": in.Side,
-		"suggestedQty": suggested, "price": price, "reasons": reasons}, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if bookQuote != nil && !broker.ValidEntryQuote(*bookQuote, time.Now()) {
+		bookQuote, price, priceSource, suggested = nil, 0, "", 0
+		reasons = append(reasons, "котировка Sandbox устарела во время предпроверки")
+	}
+	result := map[string]any{"ok": len(reasons) == 0, "ticker": tk, "side": in.Side,
+		"readOnly": true, "executionAuthorized": false, "accountingDecision": accountingDecision,
+		"entryAdmissionDecision": entryAdmissionDecision,
+		"entryMinimumValueRUB":   entryMinimumValueRUB,
+		"suggestedQty":           suggested, "price": price, "priceSource": priceSource, "reasons": reasons}
+	if bookQuote != nil {
+		result["priceObservedAt"] = bookQuote.At
+		result["priceValidUntil"] = bookQuote.At.Add(broker.EntryQuoteTTL)
+	}
+	return result, nil
 }
 
 // agentDupWindow — окно дедупликации агентских ордеров API: тот же тикер+сторона
@@ -442,13 +522,14 @@ func (d *dashboard) agentOrderRemember(tk, side string) {
 
 func (d *dashboard) agentOrderBody(ctx context.Context, body []byte) (any, error) {
 	var in struct {
-		Ticker string  `json:"ticker"`
-		Side   string  `json:"side"` // buy | sell | short
-		Qty    int     `json:"qty"`
-		Price  float64 `json:"price"`
-		Reason string  `json:"reason"`
+		PositionRef string  `json:"positionRef"`
+		Ticker      string  `json:"ticker"`
+		Side        string  `json:"side"` // buy | sell | short
+		Qty         int     `json:"qty"`
+		Price       float64 `json:"price"`
+		Reason      string  `json:"reason"`
 	}
-	if err := json.Unmarshal(body, &in); err != nil {
+	if err := decodePositionBody(body, &in); err != nil {
 		return nil, fmt.Errorf("неверный JSON: %w", err)
 	}
 	if d.eng == nil {
@@ -496,6 +577,9 @@ func (d *dashboard) agentOrderBody(ctx context.Context, body []byte) (any, error
 			}
 			qty = pos
 		}
+		if in.PositionRef == "" {
+			return nil, positionReferenceError()
+		}
 	}
 	if qty <= 0 {
 		return nil, fmt.Errorf("укажите qty (шт)")
@@ -507,14 +591,10 @@ func (d *dashboard) agentOrderBody(ctx context.Context, body []byte) (any, error
 	if age, dup := d.agentOrderDup(tk, side); dup {
 		return nil, fmt.Errorf("дубликат: %s %s уже размещался %.0f с назад (дедуп окно 120 с) — повтор отклонён", tk, side, age.Seconds())
 	}
-	if err := d.placeManual(ctx, side == "buy", tk, qty, price, reason); err != nil {
+	if err := d.placeManual(ctx, side == "buy", tk, qty, price, reason, in.PositionRef); err != nil {
 		return nil, friendlyOrderErr(tk, err)
 	}
 	d.agentOrderRemember(tk, side)
-	// Атрибуция сделки «ИИ-агент» (вход) — штамп стратегии на позиции.
-	if side == "buy" || side == "short" {
-		d.eng.stampAgentEntryPublic(tk)
-	}
 	return map[string]any{"ok": true, "ticker": tk, "side": side, "qty": qty,
 		"price": price, "source": "ИИ-агент", "reason": reason}, nil
 }
@@ -539,7 +619,9 @@ func (d *dashboard) agentProtectBody(_ context.Context, body []byte) (any, error
 	if !d.eng.IsAgentOwned(tk) {
 		return nil, fmt.Errorf("позиция %s не принадлежит агенту (owner=engine) — защитные уровни ставит движок", tk)
 	}
-	d.eng.SetAgentProtect(tk, in.Stop, in.Take)
+	if err := d.eng.SetAgentProtect(tk, in.Stop, in.Take); err != nil {
+		return nil, err
+	}
 	return map[string]any{"ok": true, "ticker": tk, "stop": in.Stop, "take": in.Take}, nil
 }
 

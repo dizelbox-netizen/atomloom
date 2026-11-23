@@ -19,12 +19,9 @@
 package proactive
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -742,38 +739,4 @@ func bootstrapCI(xs []float64) (float64, float64) {
 	}
 	sort.Float64s(means)
 	return means[branchBootstrapN/40], means[branchBootstrapN-branchBootstrapN/40-1] // 2.5% и 97.5%
-}
-
-// SaveRulesDraft — черновик правил (только прошедшие гейт) в
-// data/tune/proactive.json (ключ rules; конфиг контура незнакомые ключи
-// игнорирует). Включение набора — один флаг --proactive (по умолч. off).
-func SaveRulesDraft(dataDir string, rep *BranchMinReport) error {
-	var confirmed []Rule
-	for _, r := range rep.Rules {
-		if !strings.HasPrefix(r.Verdict, "ПРОШЕЛ ГЕЙТ") {
-			continue
-		}
-		rule := Rule{Name: r.Name, State: r.State, Action: r.Action, Horizon: r.Horizon}
-		if r.Param != "" {
-			if k, v, err := parseParam(r.Param); err == nil && k == "scale_pct" {
-				rule.ScalePct = v
-			}
-		}
-		confirmed = append(confirmed, rule)
-	}
-	if len(confirmed) == 0 {
-		return nil
-	}
-	doc := map[string]any{
-		"schema":       RulesSchema,
-		"rules":        confirmed,
-		"rulesBuiltAt": rep.BuiltAt,
-	}
-	if b, err := json.MarshalIndent(doc, "", " "); err == nil {
-		p := filepath.Join(dataDir, "tune", "proactive.json")
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
-			return os.WriteFile(p, b, 0o644)
-		}
-	}
-	return nil
 }

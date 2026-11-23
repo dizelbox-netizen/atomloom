@@ -8,7 +8,6 @@ package tune
 import (
 	"math"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -18,8 +17,14 @@ var relaxNow = time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 // idle — три дня простоя (0 входов, достаточно пороговых отклонений).
 func idleDays(t *testing.T, p *LiveProvider, n int) {
 	t.Helper()
+	start := relaxNow
+	if p.tbl.Relax != nil && p.tbl.Relax.LastDay != "" {
+		if d, err := time.ParseInLocation("2006-01-02", p.tbl.Relax.LastDay, moscow); err == nil && d.After(start) {
+			start = d
+		}
+	}
 	for i := 1; i <= n; i++ {
-		p.ObserveIdle(relaxNow.AddDate(0, 0, i), 0, 300)
+		p.ObserveIdle(start.AddDate(0, 0, i), 0, 300)
 	}
 }
 
@@ -28,10 +33,10 @@ func idleDays(t *testing.T, p *LiveProvider, n int) {
 func TestRelaxIdleTriggersLadder(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
 	idleDays(t, p, 3)
-	if p.tbl.Relax == nil || len(p.tbl.Relax.Steps) != 1 {
+	if p.tbl.Relax == nil || len(p.tbl.Relax.ProposedSteps) != 1 {
 		t.Fatalf("после 3 дней простоя ожидается 1 шаг, есть %+v", p.tbl.Relax)
 	}
-	s := p.tbl.Relax.Steps[0]
+	s := p.tbl.Relax.ProposedSteps[0]
 	if s.Param != "minScore" || s.Delta != 0.05 {
 		t.Fatalf("первый шаг = %s %.2f, ожидали minScore 0.05", s.Param, s.Delta)
 	}
@@ -39,8 +44,8 @@ func TestRelaxIdleTriggersLadder(t *testing.T) {
 		t.Fatalf("серия простоя должна обнулиться после шага, есть %d", p.tbl.Relax.IdleDays)
 	}
 	idleDays(t, p, 3)
-	if len(p.tbl.Relax.Steps) != 2 || p.tbl.Relax.Steps[1].Param != "aiMinComp" {
-		t.Fatalf("после ещё 3 дней ожидается шаг aiMinComp, есть %+v", p.tbl.Relax.Steps)
+	if len(p.tbl.Relax.ProposedSteps) != 2 || p.tbl.Relax.ProposedSteps[1].Param != "aiMinComp" {
+		t.Fatalf("после ещё 3 дней ожидается шаг aiMinComp, есть %+v", p.tbl.Relax.ProposedSteps)
 	}
 }
 
@@ -49,11 +54,11 @@ func TestRelaxIdleTriggersLadder(t *testing.T) {
 func TestRelaxObserveModeNoChange(t *testing.T) {
 	p := newTestProvider(t, ModeObserve)
 	idleDays(t, p, 5)
-	if p.tbl.Relax == nil || len(p.tbl.Relax.Steps) != 0 {
-		t.Fatalf("observe не должен ослаблять, шаги: %+v", p.tbl.Relax)
+	if p.tbl.Relax == nil || len(p.tbl.Relax.ProposedSteps) != 1 || p.RelaxCount() != 0 || p.tbl.Version != 0 {
+		t.Fatalf("observe must research without changing execution: %+v", p.tbl.Relax)
 	}
-	if !strings.Contains(p.tbl.Relax.Note, "observe") {
-		t.Fatalf("note должен сообщать о намерении, есть %q", p.tbl.Relax.Note)
+	if p.tbl.PolicyReview == nil || p.tbl.PolicyReview.Source != "idle-relax" {
+		t.Fatal("observe proposal not durably retained")
 	}
 }
 
@@ -91,19 +96,19 @@ func TestRelaxApplyThresholds(t *testing.T) {
 	for i := range steps {
 		steps[i] = RelaxStep{Param: "minScore", Delta: 0.05, ExpiresDay: "2099-01-01"}
 	}
-	p.tbl.Relax = &RelaxState{Steps: steps}
+	p.tbl.Relax = &RelaxState{ProposedSteps: steps}
 	th := p.activeLocked(EntryCtx{})
-	if th.MinScoreAdd != -0.25 {
+	if th.MinScoreAdd != 0 {
 		t.Fatalf("MinScoreAdd = %.2f, ожидали −0.25 (пол 0.40 от базы 0.65)", th.MinScoreAdd)
 	}
 	// Без базы (bases.MinScore=0) действует кап 0.30.
 	p.bases = Bases{}
 	th = p.activeLocked(EntryCtx{})
-	if th.MinScoreAdd != -0.30 {
+	if th.MinScoreAdd != 0 {
 		t.Fatalf("MinScoreAdd без базы = %.2f, ожидали −0.30 (кап)", th.MinScoreAdd)
 	}
 	// Шаги других параметров вычитаются и клампятся капами.
-	p.tbl.Relax = &RelaxState{Steps: []RelaxStep{
+	p.tbl.Relax = &RelaxState{ProposedSteps: []RelaxStep{
 		{Param: "rvol", Delta: 0.30, ExpiresDay: "2099-01-01"},
 		{Param: "aiMinRvol", Delta: 0.30, ExpiresDay: "2099-01-01"},
 		{Param: "aiMinComp", Delta: 0.10, ExpiresDay: "2099-01-01"},
@@ -111,7 +116,7 @@ func TestRelaxApplyThresholds(t *testing.T) {
 		{Param: "rvol", Delta: 0.10, ExpiresDay: "2099-01-01"}, // сверх капа
 	}}
 	th = p.activeLocked(EntryCtx{})
-	if th.RVOLAdd != -0.30 || th.AIMinRvolAdd != -0.30 || th.AIMinCompAdd != -0.10 || th.CompositeGateSub != -0.10 {
+	if th.RVOLAdd != 0 || th.AIMinRvolAdd != 0 || th.AIMinCompAdd != 0 || th.CompositeGateSub != 0 {
 		t.Fatalf("капы ослабления нарушены: rvol %.2f aiMinRvol %.2f aiMinComp %.2f compGate %.2f",
 			th.RVOLAdd, th.AIMinRvolAdd, th.AIMinCompAdd, th.CompositeGateSub)
 	}
@@ -120,51 +125,29 @@ func TestRelaxApplyThresholds(t *testing.T) {
 // TestRelaxTTL — шаги старше TTL снимаются.
 func TestRelaxTTL(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
-	p.tbl.Relax = &RelaxState{Steps: []RelaxStep{
+	p.tbl.Relax = &RelaxState{ProposedSteps: []RelaxStep{
 		{Param: "minScore", Delta: 0.05, ExpiresDay: "2026-10-22"}, // истёк к 25.10
 		{Param: "rvol", Delta: 0.10, ExpiresDay: "2099-01-01"},
 	}}
 	p.ObserveIdle(relaxNow.AddDate(0, 0, 5), 3, 300) // 25.10, входы есть
-	if len(p.tbl.Relax.Steps) != 1 || p.tbl.Relax.Steps[0].Param != "rvol" {
-		t.Fatalf("протухший шаг должен сняться, есть %+v", p.tbl.Relax.Steps)
+	if len(p.tbl.Relax.ProposedSteps) != 1 || p.tbl.Relax.ProposedSteps[0].Param != "rvol" {
+		t.Fatalf("протухший шаг должен сняться, есть %+v", p.tbl.Relax.ProposedSteps)
 	}
 }
 
 // TestRelaxAntiOscillation — 3 убытка подряд при активном ослаблении снимают
 // все шаги и ставят cooldown; ObserveIdle в cooldown шагов не делает.
-func TestRelaxAntiOscillation(t *testing.T) {
+func TestRelaxUntradedProposalsDoNotLearnCurrentPolicyOutcomes(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
 	idleDays(t, p, 3)
-	if len(p.tbl.Relax.Steps) != 1 {
-		t.Fatalf("ожидается 1 шаг, есть %d", len(p.tbl.Relax.Steps))
+	if len(p.tbl.Relax.ProposedSteps) != 1 {
+		t.Fatal("missing proposal")
 	}
-	// Серия убытков на ослабленных порогах.
 	for i := 0; i < 3; i++ {
-		p.relaxFeedbackLocked(false, relaxNow.AddDate(0, 0, 4))
+		observeSourceFixture(t, p, EntryCtx{Hour: 12, RVOL: 1.2}, -100, relaxNow.AddDate(0, 0, 4))
 	}
-	if len(p.tbl.Relax.Steps) != 0 || p.tbl.Relax.Cooldown == "" {
-		t.Fatalf("анти-качели должны снять шаги и поставить cooldown: %+v", p.tbl.Relax)
-	}
-	// Cooldown: серия простоя растёт, но шагов нет.
-	idleDays(t, p, 3)
-	if len(p.tbl.Relax.Steps) != 0 {
-		t.Fatalf("в cooldown шагов быть не должно, есть %d", len(p.tbl.Relax.Steps))
-	}
-	// Победа сбрасывает серию убытков до отката.
-	p.tbl.Relax.Cooldown = ""
-	p.tbl.Relax.IdleDays = 0
-	p.ObserveIdle(relaxNow.AddDate(0, 0, 10), 0, 300)
-	p.ObserveIdle(relaxNow.AddDate(0, 0, 11), 0, 300)
-	p.ObserveIdle(relaxNow.AddDate(0, 0, 12), 0, 300)
-	if len(p.tbl.Relax.Steps) != 1 {
-		t.Fatalf("после cooldown шаг снова делается, есть %d", len(p.tbl.Relax.Steps))
-	}
-	p.relaxFeedbackLocked(false, relaxNow.AddDate(0, 0, 13))
-	p.relaxFeedbackLocked(true, relaxNow.AddDate(0, 0, 13)) // победа — серия сброшена
-	p.relaxFeedbackLocked(false, relaxNow.AddDate(0, 0, 13))
-	p.relaxFeedbackLocked(false, relaxNow.AddDate(0, 0, 13))
-	if len(p.tbl.Relax.Steps) != 1 {
-		t.Fatalf("победа в середине серии должна предотвращать откат, шаги: %d", len(p.tbl.Relax.Steps))
+	if len(p.tbl.Relax.ProposedSteps) != 1 || p.tbl.Relax.LossStreak != 0 || p.tbl.Version != 0 || p.RelaxCount() != 0 {
+		t.Fatal("untraded proposal was treated as traded policy")
 	}
 }
 
@@ -172,8 +155,8 @@ func TestRelaxAntiOscillation(t *testing.T) {
 func TestRelaxPersistRoundtrip(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
 	idleDays(t, p, 3)
-	if len(p.tbl.Relax.Steps) != 1 {
-		t.Fatalf("ожидается шаг, есть %d", len(p.tbl.Relax.Steps))
+	if len(p.tbl.Relax.ProposedSteps) != 1 {
+		t.Fatalf("ожидается шаг, есть %d", len(p.tbl.Relax.ProposedSteps))
 	}
 	p.saveLocked()
 	p2, err := NewLiveProvider(filepath.Dir(filepath.Dir(p.tblPath)), ModeApply, false)
@@ -181,7 +164,7 @@ func TestRelaxPersistRoundtrip(t *testing.T) {
 		t.Fatalf("reload: %v", err)
 	}
 	defer p2.Close()
-	if p2.tbl.Relax == nil || len(p2.tbl.Relax.Steps) != 1 || p2.tbl.Relax.Steps[0].Param != "minScore" {
+	if p2.tbl.Relax == nil || len(p2.tbl.Relax.ProposedSteps) != 1 || p2.tbl.Relax.ProposedSteps[0].Param != "minScore" {
 		t.Fatalf("состояние контура не пережило рестарт: %+v", p2.tbl.Relax)
 	}
 }
@@ -191,46 +174,20 @@ func TestRelaxPersistRoundtrip(t *testing.T) {
 // покрывали 100% кандидатов) → последняя ступень лестницы снимает ОДИН
 // запрет за шаг: сначала группу с достаточной выборкой и лучшим WR,
 // оси «тикер X» не трогаются.
-func TestRelaxBanLiftLastResort(t *testing.T) {
+func TestRelaxBanReviewLastResortPreservesBans(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
-	// Бан рынка: ось режима с нормальной статистикой (снимется первой),
-	// ось ликва с худшим WR (снимется второй), бумажный запрет (не трогаем).
 	p.tbl.Axes["режим боковик"] = &CellState{Forbidden: true, N: 32, Wins: 17, PnL: -4754}
-	p.tbl.Axes["ликв мёртвая <30k"] = &CellState{Forbidden: true, N: 7, Wins: 2, PnL: -5499}
 	p.tbl.Axes["тикер PHOR"] = &CellState{Forbidden: true, N: 5, Wins: 0, PnL: -700}
-	// Заполняем лестницу порогов до дна (все капы исчерпаны) — напрямую,
-	// чтобы не задеть ступень снятия банов.
 	p.tbl.Relax = &RelaxState{}
 	for _, l := range relaxLadder() {
 		for i := 0; i < int(math.Round(l.cap/l.step)); i++ {
-			p.tbl.Relax.Steps = append(p.tbl.Relax.Steps, RelaxStep{Param: l.param, Delta: l.step})
+			p.tbl.Relax.ProposedSteps = append(p.tbl.Relax.ProposedSteps, RelaxStep{Param: l.param, Delta: l.step})
 		}
 	}
-	if nSteps := len(p.tbl.Relax.Steps); nSteps == 0 {
-		t.Fatal("лестница порогов не наполнилась — сценарий теста сломан")
-	}
-	// Ещё серия простоя: порогов больше нет → должен сняться запрет «режим боковик»
-	// (лучший WR при достаточной выборке).
 	if made, desc := p.relaxStepLocked("2026-10-21", relaxNow.AddDate(0, 0, 1)); !made {
-		t.Fatalf("последняя ступень должна снять запрет: %s", desc)
+		t.Fatalf("research ban review missing: %s", desc)
 	}
-	if p.tbl.Axes["режим боковик"].Forbidden {
-		t.Fatal("ось с лучшим WR должна быть разбанена первой")
-	}
-	if p.tbl.Axes["тикер PHOR"].Forbidden != true || p.tbl.Axes["ликв мёртвая <30k"].Forbidden != true {
-		t.Fatal("бумажный запрет и ось с худшим WR должны остаться")
-	}
-	// Следующий шаг — следующая ось по WR («ликв мёртвая»), тикер PHOR — никогда.
-	if made, _ := p.relaxStepLocked("2026-10-22", relaxNow.AddDate(0, 0, 2)); !made {
-		t.Fatal("второй шаг простоя должен снять следующий запрет")
-	}
-	if p.tbl.Axes["ликв мёртвая <30k"].Forbidden {
-		t.Fatal("вторая по WR ось должна быть разбанена")
-	}
-	if !p.tbl.Axes["тикер PHOR"].Forbidden {
-		t.Fatal("оси «тикер X» контур простоя не трогает")
-	}
-	if !strings.Contains(p.tbl.Relax.Note, "снят полный запрет") {
-		t.Fatalf("note должен сообщать о снятии запрета, есть %q", p.tbl.Relax.Note)
+	if !p.tbl.Axes["режим боковик"].Forbidden || !p.tbl.Axes["тикер PHOR"].Forbidden || p.tbl.Version != 0 {
+		t.Fatal("proposal removed execution bans")
 	}
 }

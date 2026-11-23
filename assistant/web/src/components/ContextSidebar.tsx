@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { getContext, getHealth, readContext, runHarvest } from "../api";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { getContext, getHealth, readContext, runHarvest, tasksWebSocketUrl } from "../api";
 import type { Health } from "../api";
 import type { ContextDoc, Task } from "../types";
 import { parseTs } from "../utils";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
+import { useTextScale, useDensity } from "../hooks/usePrefs";
 
 // T030: штамп сборки (диагностика устаревшего бандла Safari) — только в консоли.
 console.info("ассистент: сборка 04.11");
@@ -88,22 +89,41 @@ export function cleanMd(s: string): string {
     .trim();
 }
 
-/** Пункты навигации по служебным окнам (T407): раньше это были плавающие
- *  кнопки fixed-оверлеями внизу слева; теперь — регулярный блок навигации
- *  в сайдбаре (и иконки в свёрнутом рейле). Поиск (T417) — тоже пункт меню
- *  вместо прежнего отдельного блока «Поиск по ассистенту…». */
-export const WINDOW_NAV: Array<{
-  id: "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search";
+/** ИА навигации (T967, фаза B3, п.6/7 мастер-промпта): первый уровень —
+ *  только ключевые пользовательские направления (Главная, Задачи, Скилы,
+ *  Знания, Агенты, Поиск); служебные разделы — в меню «Ещё». «Мои дела» —
+ *  на первом уровне (уточнение владельца 20.11, T1314: не прятать за «Ещё»). */
+export const PRIMARY_NAV: Array<{
+  id: "home" | null | "skills" | "knowledge" | "agents" | "search" | "clone";
   icon: string;
   label: string;
 }> = [
-  { id: "search", icon: "🔎", label: "Поиск" },
-  { id: "knowledge", icon: "🧠", label: "Знания" },
+  { id: "home", icon: "🏠", label: "Главная" },
+  { id: null, icon: "📋", label: "Задачи" },
+  { id: "clone", icon: "🗂", label: "Мои дела" },
   { id: "skills", icon: "🧩", label: "Скилы" },
+  { id: "knowledge", icon: "🧠", label: "Знания" },
+  { id: "agents", icon: "🤖", label: "Агенты" },
+  { id: "search", icon: "🔎", label: "Поиск" },
+];
+
+/** Служебные разделы — второй уровень (меню «Ещё»). */
+export const MORE_NAV: Array<{
+  id: "settings" | "diagnostics" | "docs";
+  icon: string;
+  label: string;
+}> = [
   { id: "settings", icon: "⚙", label: "Подключения" },
   { id: "diagnostics", icon: "🩺", label: "Диагностика" },
   { id: "docs", icon: "📖", label: "Документация" },
 ];
+
+/** Совместимость со старым импортам: прежний плоский список разделов. */
+export const WINDOW_NAV = [...PRIMARY_NAV.filter((i) => i.id !== null && i.id !== "home" && i.id !== "agents"), ...MORE_NAV] as Array<{
+  id: "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search";
+  icon: string;
+  label: string;
+}>;
 
 /** Группы результатов поиска в порядке показа (переделка T407): сначала то,
  *  что чаще всего ищет владелец. */
@@ -160,16 +180,22 @@ const THEME_NEXT: Record<ThemeMode, string> = {
 
 export default function ContextSidebar({
   tasks,
+  selected,
   onOpenTask,
-  onOpenWindow,
+  onOpenPage,
+  chiefAttention = 0,
 }: {
   tasks: Task[];
+  /** Активная задача — для подсветки в «Недавних/Закреплённых» (фаза B4). */
+  selected?: string | null;
   /** T030: хит поиска-задача открывает просмотр задачи (панель деталей). */
   onOpenTask: (id: string) => void;
-  /** T407: открыть служебное окно (Подключения/Диагностика/Знания/Скилы). */
-  onOpenWindow: (
-    w: "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search",
+  /** T967 фаза B3: открыть раздел (PageId) или null — вернуться к задачам. */
+  onOpenPage: (
+    w: "home" | "agents" | "clone" | "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search" | null,
   ) => void;
+  /** Редизайн реестра (апрув 20.11): дел, ждущих решения владельца. */
+  chiefAttention?: number;
 }) {
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
   // Сворачивание сайдбара (T033): узкая полоска 44px вместо панели.
@@ -219,7 +245,8 @@ export default function ContextSidebar({
         })
         .catch(() => {});
     };
-    refresh();    const ws = new WebSocket(`ws://${location.host}/ws/tasks`);
+    refresh();
+    const ws = new WebSocket(tasksWebSocketUrl());
     ws.onopen = () => setWsAlive(true);
     ws.onclose = () => setWsAlive(false);
     ws.onerror = () => setWsAlive(false);
@@ -265,6 +292,16 @@ export default function ContextSidebar({
 
   const agentAlive = Boolean(health?.agent_alive);
   const workInProgress = health?.in_progress ?? 0;
+  // Подозрения на зависание (T623): протухшая/отсутствующая аренда, backoff
+  const stuckTotal = health?.stuck_tasks?.total ?? 0;
+  const stuckDetail = [
+    (health?.stuck_tasks?.expired_lease?.length ?? 0) &&
+      `аренда истекла: ${health?.stuck_tasks?.expired_lease?.length}`,
+    (health?.stuck_tasks?.no_lease?.length ?? 0) &&
+      `без аренды: ${health?.stuck_tasks?.no_lease?.length}`,
+    (health?.stuck_tasks?.backoff?.length ?? 0) &&
+      `backoff: ${health?.stuck_tasks?.backoff?.length}`,
+  ].filter(Boolean).join(" · ");
   // Цвет точки «данные/обновление» — по СВЕЖЕСТИ данных, а не по WebSocket
   // (T049): WS временами отваливается, но данные обновляются опросом каждые
   // 15–60 с; красным точка горит только когда реально устарело.
@@ -283,6 +320,70 @@ export default function ContextSidebar({
   const openCount = tasks.filter(
     (t) => t.status === "open" || t.status === "in_progress",
   ).length;
+  // Сводка по агентам для свёрнутой секции (T967, п.7): вместо постоянного
+  // списка слотов — одна строка «запущено X · занято Y».
+  const agentSlots = health
+    ? (health.orchestrator?.agents?.claude?.alive_slots?.length ?? 0) +
+      (health.orchestrator?.agents?.codex?.alive_slots?.length ?? 0) +
+      (health.orchestrator?.agents?.opencode?.alive_slots?.length ?? 0)
+    : 0;
+  const agentActive = health
+    ? (health.orchestrator?.agents?.claude?.active ?? 0) +
+      (health.orchestrator?.agents?.codex?.active ?? 0) +
+      (health.orchestrator?.agents?.opencode?.active ?? 0)
+    : 0;
+
+  // --- Недавние и закреплённые задачи (T967, фаза B4) ---
+  // Недавние пишет App (pushRecent при выборе); закреплённые — звёздочкой
+  // прямо здесь. Оба списка — id; названия резолвим из tasks.
+  const [recentVersion, setRecentVersion] = useState(0);
+  const [pinned, setPinned] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("assistant.pinned") || "[]");
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    // подписка на изменение «Недавних» (тот же таб): перечитать список
+    const onStorage = () => setRecentVersion((v) => v + 1);
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  const recentIds = (() => {
+    try {
+      const ids: string[] = JSON.parse(
+        localStorage.getItem("assistant.recentTasks") || "[]",
+      );
+      // зависимость от recentVersion: событие storage / повторный рендер
+      void recentVersion;
+      return ids;
+    } catch {
+      return [];
+    }
+  })();
+  const togglePinned = (id: string) =>
+    setPinned((p) => {
+      const next = p.includes(id) ? p.filter((x) => x !== id) : [id, ...p].slice(0, 12);
+      try {
+        localStorage.setItem("assistant.pinned", JSON.stringify(next));
+      } catch {
+        /* не запомнится, не мешаем */
+      }
+      return next;
+    });
+  const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const recentTasks = recentIds
+    .map((id) => byId.get(id))
+    .filter((t): t is Task => Boolean(t))
+    .slice(0, 5);
+  const pinnedTasks = pinned
+    .map((id) => byId.get(id))
+    .filter((t): t is Task => Boolean(t));
+
+  // --- Настройки представления (T967, фазы D3/D5/G) ---
+  const { scale, setScale } = useTextScale();
+  const { density, setDensity } = useDensity();
 
   return (
     <aside
@@ -294,10 +395,30 @@ export default function ContextSidebar({
       {/* В свёрнутом рейле навигация остаётся доступной иконками (T407) */}
       {collapsed && (
         <div className="flex flex-1 flex-col items-center gap-1.5 pt-1">
-            {WINDOW_NAV.map((item) => (
+            {PRIMARY_NAV.map((item) => (
+              <button
+                key={item.label}
+                onClick={() => onOpenPage(item.id as Parameters<typeof onOpenPage>[0])}
+                title={item.label}
+                aria-label={item.label}
+                className="relative w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
+              >
+                {item.icon}
+                {item.id === "clone" && chiefAttention > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-1.5 -right-1.5 rounded-full bg-accent-2 px-1 text-[0.625rem] font-semibold leading-4 text-white"
+                  >
+                    {chiefAttention}
+                  </span>
+                )}
+              </button>
+            ))}
+            <div className="my-1 h-px w-6 bg-edge" aria-hidden="true" />
+            {MORE_NAV.map((item) => (
               <button
                 key={item.id}
-                onClick={() => onOpenWindow(item.id)}
+                onClick={() => onOpenPage(item.id)}
                 title={item.label}
                 aria-label={item.label}
                 className="w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
@@ -347,7 +468,7 @@ export default function ContextSidebar({
                   : "bg-amber-400")
             }
           />
-          <span className="text-[11px] text-muted tabular-nums whitespace-nowrap">
+          <span className="text-[0.75rem] text-muted tabular-nums whitespace-nowrap">
             {lastUpdate ? relAge(lastUpdate, now) : "…"}
           </span>
           <button
@@ -396,22 +517,31 @@ export default function ContextSidebar({
             {health?.open_tasks ?? openCount}
           </span></span>
           <span>в работе: <span className="font-semibold text-text">{workInProgress}</span></span>
-          {health && health.agent_last_seen != null && (
-            <span className="text-muted/80" title="Когда агент последний раз отправлял heartbeat">
-              heartbeat {fmtAgoSec(health.agent_last_seen)}
-            </span>
-          )}
         </div>
+        {stuckTotal > 0 && (
+          <button
+            onClick={() => onOpenPage("diagnostics")}
+            title={`Подозрения на зависание — ${stuckDetail}. Открыть диагностику`}
+            className="flex items-center gap-1.5 rounded-md border border-bad/40 bg-bad/10 px-2 py-1 text-left text-bad transition-colors hover:bg-bad/20"
+          >
+            <span aria-hidden="true">⏸</span>
+            <span className="font-semibold">зависло: {stuckTotal}</span>
+            <span className="truncate text-bad/80">{stuckDetail}</span>
+          </button>
+        )}
         {health && !health.agent_alive && health.open_tasks > 0 && (
           <div className="text-bad">
             ⚠ есть открытые задачи, но никто их сейчас не берёт
           </div>
         )}
-        <div className="pt-1">
-          <div className="mb-1 text-[10px] uppercase tracking-wide text-muted/80">
-            Запущенные агенты · занято задач
-          </div>
-          <div className="flex flex-wrap gap-1.5">
+        <details className="pt-1">
+          <summary
+            className="cursor-pointer select-none list-none text-[0.75rem] text-muted hover:text-text"
+            title="Запущенные слоты агентов и занятость — раскрыть"
+          >
+            Агенты · запущено {agentSlots} · занято {agentActive} ▾
+          </summary>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
             {health ? ["claude", "codex", "opencode"].map((name) => {
               const info = health?.orchestrator?.agents?.[name];
               const count = info?.alive_slots?.length ?? 0;
@@ -419,7 +549,7 @@ export default function ContextSidebar({
               return (
                 <span
                   key={name}
-                  className="inline-flex items-center gap-1 rounded-md border border-edge bg-panel px-2 py-1 text-[11px]"
+                  className="inline-flex items-center gap-1 rounded-md border border-edge bg-panel px-2 py-1 text-[0.75rem]"
                   title={`${AGENT_LABELS[name]}: запущено ${count}, решает задач ${active}`}
                 >
                   <span className={`h-1.5 w-1.5 rounded-full ${count ? "bg-emerald-400" : "bg-muted/50"}`} />
@@ -428,9 +558,9 @@ export default function ContextSidebar({
                   <span className="text-muted">· {active} занято</span>
                 </span>
               );
-            }) : <span className="text-[11px] text-muted">Статус циклов недоступен</span>}
+            }) : <span className="text-[0.75rem] text-muted">Статус циклов недоступен</span>}
           </div>
-        </div>
+        </details>
 
         {/* Активные аренды: агент, задача, время claim и длительность. */}
         {(() => {
@@ -439,7 +569,7 @@ export default function ContextSidebar({
           );
           return (
             <div className="pt-1">
-              <div className="mb-1 text-[10px] uppercase tracking-wide text-muted/80">
+              <div className="mb-1 text-[0.6875rem] uppercase tracking-wide text-muted/80">
                 Сейчас в работе · {leases.length}
               </div>
               {leases.length ? (
@@ -461,7 +591,7 @@ export default function ContextSidebar({
                             {summary && <span className="mt-0.5 block truncate text-text/90">{summary}</span>}
                           </button>
                         </div>
-                        <div className="mt-0.5 text-[10px] text-muted min-w-0 truncate">
+                        <div className="mt-0.5 text-[0.6875rem] text-muted min-w-0 truncate">
                           взял {fmtClaimDate(lease.started)} · решается {fmtElapsed(lease.started, now)}
                         </div>
                       </div>
@@ -469,35 +599,164 @@ export default function ContextSidebar({
                   })}
                 </div>
               ) : (
-                <div className="text-[11px] text-muted">Пока никто не взял задачу.</div>
+                <div className="text-[0.75rem] text-muted">Пока никто не взял задачу.</div>
               )}
             </div>
           );
         })()}
       </div>
 
-      {/* Навигация по служебным окнам + переключатель темы (T407) */}
-      <section>
-        <h2 className="text-xs uppercase tracking-wider text-muted mb-2">
-          Разделы
-        </h2>
-        <nav className="grid grid-cols-2 gap-1.5" aria-label="Разделы ассистента">
-          {WINDOW_NAV.map((item) => (
+      {/* Основная навигация (фаза B3): ключевые направления — первый уровень,
+          служебные разделы — в меню «Ещё»; компактный индикатор агентов (фаза C). */}
+      <nav aria-label="Разделы ассистента" className="space-y-1">
+        {PRIMARY_NAV.map((item) => (
             <button
-              key={item.id}
-              onClick={() => onOpenWindow(item.id)}
+              key={item.label}
+              onClick={() => onOpenPage(item.id as Parameters<typeof onOpenPage>[0])}
               title={item.label}
-              className="flex min-w-0 items-center gap-2 px-2.5 py-2 rounded-lg border border-edge bg-surface/50 text-sm text-text hover:border-accent-2/40 hover:bg-panel-2 transition-colors"
+              className="flex w-full min-w-0 items-center gap-2.5 px-2.5 py-2 rounded-lg border border-edge bg-surface/50 text-sm text-text transition-colors hover:border-accent-2/40 hover:bg-panel-2"
             >
               <span aria-hidden="true" className="shrink-0">{item.icon}</span>
               <span className="truncate">{item.label}</span>
+              {item.id === "clone" && chiefAttention > 0 && (
+                <span className="ml-auto shrink-0 rounded-md bg-accent-2/20 px-1.5 text-[0.6875rem] font-semibold tabular-nums text-text">
+                  {chiefAttention}
+                </span>
+              )}
+              {item.id === null && openCount > 0 && (
+                <span className="ml-auto shrink-0 rounded-md border border-edge bg-panel-2/60 px-1.5 text-[0.6875rem] tabular-nums text-muted">
+                  {openCount}
+                </span>
+              )}
+            </button>
+        ))}
+        {/* «Агенты» — один пункт из PRIMARY_NAV выше (уточнение владельца 15.11,
+            T1007: дублирующий индикатор «Агенты: X работают · Y доступно» убран,
+            живые счётчики — в статус-блоке и разделе «Агенты») */}
+        <details className="pt-0.5">
+          <summary
+            className="cursor-pointer select-none list-none flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-sm text-muted hover:text-text"
+            title="Служебные разделы"
+          >
+            <span aria-hidden="true">⋯</span> Ещё ▾
+          </summary>
+          <div className="mt-1 space-y-1">
+            {MORE_NAV.map((item) => (
+              <button
+                key={item.id}
+                onClick={() => onOpenPage(item.id)}
+                title={item.label}
+                className="flex w-full min-w-0 items-center gap-2.5 px-2.5 py-2 rounded-lg border border-edge bg-surface/50 text-sm text-text transition-colors hover:border-accent-2/40 hover:bg-panel-2"
+              >
+                <span aria-hidden="true" className="shrink-0">{item.icon}</span>
+                <span className="truncate">{item.label}</span>
+              </button>
+            ))}
+          </div>
+        </details>
+      </nav>
+
+      {/* Контекстная часть (фаза B4): закреплённые и недавние задачи */}
+      {(pinnedTasks.length > 0 || recentTasks.length > 0) && (
+        <section aria-label="Закреплённые и недавние задачи" className="space-y-2">
+          {pinnedTasks.length > 0 && (
+            <div>
+              <h2 className="mb-1 text-xs uppercase tracking-wider text-muted">
+                Закреплённые
+              </h2>
+              {pinnedTasks.map((t) => (
+                <div key={t.id} className="group flex min-w-0 items-center gap-1">
+                  <button
+                    onClick={() => onOpenTask(t.id)}
+                    className="min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left text-xs text-text hover:bg-panel-2/70"
+                    title={t.title || t.text}
+                  >
+                    📌 {(t.title ?? t.text ?? "").trim().slice(0, 60) || t.id}
+                  </button>
+                  <button
+                    onClick={() => togglePinned(t.id)}
+                    title="Открепить"
+                    aria-label={`Открепить ${t.id}`}
+                    className="shrink-0 px-1 text-xs text-muted hover:text-bad"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {recentTasks.length > 0 && (
+            <div>
+              <h2 className="mb-1 text-xs uppercase tracking-wider text-muted">
+                Недавние
+              </h2>
+              {recentTasks.map((t) => (
+                <div key={t.id} className="group flex min-w-0 items-center gap-1">
+                  <button
+                    onClick={() => onOpenTask(t.id)}
+                    className={
+                      "min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left text-xs hover:bg-panel-2/70 " +
+                      (selected === t.id ? "text-accent-2" : "text-text")
+                    }
+                    title={t.title || t.text}
+                  >
+                    {(t.title ?? t.text ?? "").trim().slice(0, 60) || t.id}
+                  </button>
+                  <button
+                    onClick={() => togglePinned(t.id)}
+                    title="Закрепить задачу"
+                    aria-label={`Закрепить ${t.id}`}
+                    className="shrink-0 px-1 text-xs text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-accent-2"
+                  >
+                    ★
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Настройки представления (фазы D3/D5/G): масштаб текста и плотность */}
+      <section aria-label="Настройки представления" className="space-y-1.5">
+        <label className="flex items-center gap-2 text-xs text-muted">
+          <span className="shrink-0">Масштаб</span>
+          <select
+            value={scale}
+            onChange={(e) => setScale(Number(e.target.value) as 90 | 100 | 110 | 125)}
+            className="min-w-0 flex-1 text-xs"
+            title="Масштаб текста интерфейса"
+          >
+            <option value={90}>90%</option>
+            <option value={100}>100%</option>
+            <option value={110}>110%</option>
+            <option value={125}>125%</option>
+          </select>
+        </label>
+        <div
+          role="group"
+          aria-label="Плотность списков"
+          className="grid w-full grid-cols-2 overflow-hidden rounded-lg border border-edge bg-surface/50"
+        >
+          {(["comfortable", "compact"] as const).map((d) => (
+            <button
+              key={d}
+              onClick={() => setDensity(d)}
+              aria-pressed={density === d}
+              title={d === "comfortable" ? "Свободная компоновка" : "Больше задач на экране"}
+              className={
+                "flex h-8 items-center justify-center text-xs transition-colors " +
+                (density === d ? "bg-panel-2 font-medium text-text" : "text-muted hover:text-text")
+              }
+            >
+              {d === "comfortable" ? "Свободно" : "Компактно"}
             </button>
           ))}
-        </nav>
+        </div>
         <div
           role="group"
           aria-label="Тема интерфейса"
-          className="mt-1.5 grid w-full grid-cols-3 overflow-hidden rounded-lg border border-edge bg-surface/50"
+          className="grid w-full grid-cols-3 overflow-hidden rounded-lg border border-edge bg-surface/50"
         >
           {(["dark", "light", "system"] as const).map((m) => (
             <button

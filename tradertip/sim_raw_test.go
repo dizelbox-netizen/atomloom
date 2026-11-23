@@ -90,6 +90,9 @@ func loadRaw5m(t *testing.T, ticker string, days int) []moex.Candle {
 }
 
 func TestSimBreadth(t *testing.T) {
+	if testing.Short() {
+		t.Skip("local historical diagnostic; run explicitly with -run TestSimBreadth -timeout 40m")
+	}
 	if _, err := os.Stat(rawRootB); err != nil {
 		t.Skip("нет локальных raw-данных")
 	}

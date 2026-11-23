@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,10 @@ import (
 	"strings"
 	"testing"
 
+	"tradertip/internal/broker"
+	"tradertip/internal/execution"
 	"tradertip/internal/proactive"
+	"tradertip/internal/strategy"
 )
 
 // TestProactivePageRenders — GET /proactive: 200, сайдбар подставлен, раздел есть.
@@ -35,6 +39,70 @@ func TestProactivePageRenders(t *testing.T) {
 	}
 	if !strings.Contains(body, `href="/proactive"`) {
 		t.Fatal("в навигации страницы нет ссылки на сам раздел")
+	}
+}
+
+func TestProactiveStateUsesCompletedPlanChecks(t *testing.T) {
+	for _, mode := range []string{"soft", "forbidden", "no-candidate"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			br := &cycleCheckpointBroker{workflowTestBroker: &workflowTestBroker{cash: 10000}, account: "fixture"}
+			cfg := proactive.DefaultCfg()
+			cfg.SoftMode, cfg.SoftSizeMul = true, .75
+			cfg.Forbidden = nil
+			if mode == "forbidden" {
+				cfg.Forbidden = []proactive.ForbiddenWin{{From: 0, To: 1440, Reason: "проверка окна"}}
+			}
+			open := func() *Engine {
+				config := EngineConfig{MaxShare: .1, Proactive: proactive.NewIsolated(cfg), ProactiveCfg: &cfg}
+				e := newExecutionTestEngine(config, br, broker.NewJournal(""), nil, execution.CostModel{}, false)
+				e.SetStatePath(filepath.Join(dir, "engine.json"))
+				e.SetManual(true)
+				return e
+			}
+			e := open()
+			signal := strategy.Buy
+			if mode == "no-candidate" {
+				signal = strategy.Hold
+			}
+			e.Cycle(context.Background(), mcExecutionSource{}, mandatoryChoiceIndicator{signal}, []Stock{{Ticker: "FESH"}}, 1, 2, 0, 0)
+			state, report := e.cycleStatusSnapshot()
+			if state.State != "completed" || report == nil || report.PlanChecks == nil || br.requests != 0 {
+				t.Fatalf("missing plan checks from completed cycle: %+v %+v", state, report)
+			}
+			checks := *report.PlanChecks
+			if mode == "no-candidate" {
+				if len(checks) != 0 {
+					t.Fatalf("no signal reached the plan: %+v", checks)
+				}
+			} else {
+				if len(checks) != 1 || checks[0].Ticker != "FESH" || checks[0].Direction != 1 {
+					t.Fatalf("wrong check identity: %+v", checks)
+				}
+				if check := checks[0]; mode == "soft" {
+					if !check.Allowed || check.Multiplier != .75 || check.Branch != "" || check.Reason != "" {
+						t.Fatalf("soft decision did not reach the report: %+v", check)
+					}
+				} else if check.Allowed || check.Multiplier != 0 || check.Reason != "окно запрещено: проверка окна" {
+					t.Fatalf("refusal did not reach the report: %+v", check)
+				}
+			}
+			reopened := open()
+			reopened.RestoreState()
+			d := &dashboard{eng: reopened, br: br, tuneDataDir: dir}
+			w := httptest.NewRecorder()
+			d.apiProactiveStateHandler(w, httptest.NewRequest(http.MethodGet, "/api/proactive/state", nil))
+			var response proactiveStateResp
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.LastCycle == nil ||
+				!response.LastCycle.Restored || !response.LastCycle.CompletedAt.Equal(report.CompletedAt) {
+				t.Fatalf("API lost the restored report: %s (%v)", w.Body.String(), err)
+			}
+			got, err := json.Marshal(response.LastCycle.PlanChecks)
+			want, _ := json.Marshal(report.PlanChecks)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("restored plan checks = %s, want %s (%v)", got, want, err)
+			}
+		})
 	}
 }
 
@@ -103,11 +171,14 @@ func TestAPIProactiveStateFull(t *testing.T) {
 		`{"date":"2026-09-29","ticker":"T","branch":"T|breakoutHigh","kind":"breakoutHigh","dir":1,"pnl":-1934.3}`,
 		"",
 	}, "\n")
-	if err := os.WriteFile(filepath.Join(dir, "proactive", "branches.jsonl"), []byte(reg), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "fixture-account", "proactive"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture-account", "proactive", "branches.jsonl"), []byte(reg), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	d := &dashboard{tuneDataDir: dir}
+	d := &dashboard{tuneDataDir: dir, account: "fixture-account"}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/proactive/state", nil)
 	d.apiProactiveStateHandler(w, r)

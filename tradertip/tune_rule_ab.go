@@ -16,12 +16,15 @@ import (
 	"time"
 
 	"tradertip/internal/aistrat"
-	"tradertip/internal/backtest"
 	"tradertip/internal/strategy"
 )
 
 // runRuleABCLI — прогон: --rule-ab=N (глубина, дней), --rule-ab-top=K.
 func runRuleABCLI(days, top int, ai *aistrat.AIStrategy) {
+	if err := requireBasketResearchDeclaration(); err != nil {
+		fmt.Println(err)
+		return
+	}
 	bsp := abLoadStocks(days, top, ai)
 	dayList, _ := optTimeline(bsp)
 	wins := wfWindows(dayList, 12, 5, 5, 3)
@@ -36,20 +39,20 @@ func runRuleABCLI(days, top int, ai *aistrat.AIStrategy) {
 	}
 	var rows []ruleWin
 	for _, f := range wins {
-		sl := optFoldSlice(bsp, f, 240)
+		sl := optCombinedSlice(bsp, f, 240)
 		if len(sl) == 0 {
 			continue
 		}
 		ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
 		// A: база без правила.
 		pa := base
-		pa.Signals = backtest.PrecomputeSignals(ind, sl, pa)
-		ra := backtest.RunBasket(ind, sl, pa)
+		pa.Signals = precomputeBasketResearchSignals(ind, sl, pa)
+		ra := runBasketExperiment(ind, sl, pa)
 		// B: база + правило S2 (частичная фиксация 50%).
 		pb := base
 		pb.S2ScalePct = 0.5
-		pb.Signals = backtest.PrecomputeSignals(ind, sl, pb)
-		rb := backtest.RunBasket(ind, sl, pb)
+		pb.Signals = precomputeBasketResearchSignals(ind, sl, pb)
+		rb := runBasketExperiment(ind, sl, pb)
 		rows = append(rows, ruleWin{Start: f.OptStart, End: f.ValEnd, A: abRunOf(ra), B: abRunOf(rb)})
 	}
 	// Вердикт. Честная формулировка (замечание к приёмке 13.10): критерий

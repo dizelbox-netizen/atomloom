@@ -77,6 +77,8 @@ def test_backup_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "INBOX", tmp_path / "state" / "inbox")
     monkeypatch.setattr(config, "META", tmp_path / "state" / "meta")
     monkeypatch.setattr(config, "BACKUPS_DIR", tmp_path / "state" / "backups")
+    monkeypatch.setattr(config, "STATE", tmp_path / "state")
+    monkeypatch.setattr(config, "SETTINGS_JSON", tmp_path / "state" / "settings.json")
     for p in (config.TASKS, config.SKILLS, config.KNOWLEDGE, config.CONTEXT,
               config.INBOX, config.META, config.BACKUPS_DIR):
         p.mkdir(parents=True, exist_ok=True)
@@ -84,6 +86,80 @@ def test_backup_roundtrip(tmp_path, monkeypatch):
     b = backup.create_backup("test")
     assert Path(b["path"]).exists()
     assert backup.restore(b["file"], confirm=True)["restored"] == b["file"]
+
+
+def test_backup_settings_json_without_secrets(tmp_path, monkeypatch):
+    """T504: settings.json в архиве без паролей (imap/smtp/telegram)."""
+    import json as _json
+    import tarfile as _tarfile
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(config, "STATE", tmp_path / "state")
+    monkeypatch.setattr(config, "TASKS", tmp_path / "state" / "tasks")
+    monkeypatch.setattr(config, "SKILLS", tmp_path / "state" / "skills")
+    monkeypatch.setattr(config, "KNOWLEDGE", tmp_path / "state" / "knowledge")
+    monkeypatch.setattr(config, "CONTEXT", tmp_path / "state" / "context")
+    monkeypatch.setattr(config, "INBOX", tmp_path / "state" / "inbox")
+    monkeypatch.setattr(config, "META", tmp_path / "state" / "meta")
+    monkeypatch.setattr(config, "BACKUPS_DIR", tmp_path / "state" / "backups")
+    settings_json = tmp_path / "state" / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_JSON", settings_json)
+    for p in (config.TASKS, config.META, config.BACKUPS_DIR):
+        p.mkdir(parents=True, exist_ok=True)
+    settings_json.write_text(_json.dumps(
+        {"notify": {"email": dict(imap_user="u@x.ru", imap_pass="pw-SECRET-1",
+                                  smtp_pass="pw-SECRET-2"),
+                    "telegram": dict(bot_token="tok-SECRET")}}), encoding="utf-8")
+    b = backup.create_backup("test")
+    with _tarfile.open(b["path"]) as t:
+        assert "state/settings.json" in t.getnames()
+        data = t.extractfile("state/settings.json").read().decode("utf-8")
+    assert "pw-SECRET-1" not in data and "pw-SECRET-2" not in data
+    assert "tok-SECRET" not in data
+    assert "imap_user" in data  # несекретные поля сохраняются
+    # restore возвращает валидный вычищенный settings.json
+    r = backup.restore(b["file"], confirm=True)
+    assert r["restored"] == b["file"]
+    restored = _json.loads(settings_json.read_text(encoding="utf-8"))
+    assert "imap_pass" not in (restored.get("notify") or dict()).get("email", dict())
+
+
+def test_say_voices_endpoint(client, monkeypatch):
+    """T684: /api/system/say-voices — парсинг say -v ?; на не-macOS пусто.
+    Парсинг и кэш живут в bridge.installed_say_voices — кэш сбрасываем."""
+    from server import bridge as bl
+
+    class FakeProc:
+        returncode = 0
+        stdout = (
+            "Alex                en_US    # Most people recognize me by my voice.\n"
+            "Milena              ru_RU    #test\n"
+            "Bad News            en_US    # A voice with a bad attitude.\n"
+            "не-голос строка\n"
+        )
+
+    captured = {}
+
+    def fake_run(*a, **kw):
+        captured["cmd"] = a[0] if a else kw.get("args")
+        return FakeProc()
+
+    monkeypatch.setattr(bl.subprocess, "run", fake_run)
+    bl._say_voices_cache.update(ts=0.0, voices=[])
+    r = client.get("/api/system/say-voices")
+    assert r.status_code == 200
+    vs = r.json()["voices"]
+    assert captured["cmd"] == ["say", "-v", "?"]
+    assert {"name": "Milena", "lang": "ru_RU", "sample": "test"} in vs
+    assert {"name": "Bad News", "lang": "en_US",
+            "sample": "A voice with a bad attitude."} in vs
+    assert not any(v["name"] == "не-голос строка" for v in vs)
+
+    def boom(*a, **kw):
+        raise FileNotFoundError()
+
+    monkeypatch.setattr(bl.subprocess, "run", boom)
+    bl._say_voices_cache.update(ts=0.0, voices=[])
+    assert client.get("/api/system/say-voices").json() == {"voices": []}
 
 
 def test_system_status_and_feedback(client, tmp_path):

@@ -5,9 +5,11 @@ import (
 	"sort"
 	"time"
 
+	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
 	"tradertip/internal/regime"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 // maxBasketShare — верхний предел доли депозита на одну бумагу (не класть все
@@ -20,15 +22,34 @@ const rsi2Min = 3
 
 // Quote — результат анализа одной бумаги (с учётом наличия в портфеле).
 type Quote struct {
-	Ticker   string          `json:"ticker"`
-	Name     string          `json:"name"`
-	Sector   string          `json:"sector"`
-	Priority bool            `json:"priority,omitempty"` // «голубая фишка»: приоритет при создании заявок
-	Price    float64         `json:"price"`
-	Score    float64         `json:"score"`  // композитный балл силы [-1,1]
-	Signal   strategy.Signal `json:"signal"` // итоговый сигнал (с учётом портфеля)
-	Raw      strategy.Signal `json:"raw"`    // сырой сигнал стратегии
-	Reason   string          `json:"reason"`
+	ai2Observation        string // original owned research receipt; not UI or execution input
+	ai2ObservationID      string // digest retained by the decision witness
+	aiObservation         string
+	aiObservationID       string
+	aiClassifierModel     string
+	forecastObservation   string
+	forecastObservationID string
+	forecastParameters    string
+	PriceDataIssue        string                   `json:"priceDataIssue,omitempty"`
+	DerivedDataIssue      string                   `json:"derivedDataIssue,omitempty"`
+	StopInputsIssue       string                   `json:"stopInputsIssue,omitempty"`
+	VolumeDataIssue       string                   `json:"volumeDataIssue,omitempty"`
+	PositionRiskPrice     float64                  `json:"positionRiskPrice,omitempty"`
+	PositionPriceSource   string                   `json:"positionPriceSource,omitempty"`
+	PositionPriceTime     string                   `json:"positionPriceTime,omitempty"`
+	PositionPriceIssue    string                   `json:"positionPriceIssue,omitempty"`
+	EntryMarket           *trades.EntryMarketData  `json:"entryMarket,omitempty"`
+	EntryDataIssue        string                   `json:"entryDataIssue,omitempty"`
+	Ticker                string                   `json:"ticker"`
+	Name                  string                   `json:"name"`
+	Sector                string                   `json:"sector"`
+	Priority              bool                     `json:"priority,omitempty"` // «голубая фишка»: приоритет при создании заявок
+	Price                 float64                  `json:"price"`
+	Score                 float64                  `json:"score"`  // композитный балл силы [-1,1]
+	Signal                strategy.Signal          `json:"signal"` // итоговый сигнал (с учётом портфеля)
+	Raw                   strategy.Signal          `json:"raw"`    // сырой сигнал стратегии
+	Reason                string                   `json:"reason"`
+	ProviderIssues        []strategy.ProviderIssue `json:"providerIssues,omitempty"`
 	// BuyLimit / SellLimit — рекомендуемые цены лимитной заявки.
 	BuyLimit  float64 `json:"buyLimit"`
 	SellLimit float64 `json:"sellLimit"`
@@ -41,7 +62,8 @@ type Quote struct {
 
 	// ChgPct — изменение цены за загруженный период, % (для «карты рынка»:
 	// последняя свеча к первой за окно). Окрашивает плитку карты в градиент.
-	ChgPct float64 `json:"chgPct,omitempty"`
+	ChgPct          float64 `json:"chgPct,omitempty"`
+	ChangeAvailable bool    `json:"changeAvailable,omitempty"`
 
 	BuyBudget float64 `json:"buyBudget"` // рекомендуемая сумма покупки (руб.)
 
@@ -80,13 +102,17 @@ type Quote struct {
 	// Режим рынка (адаптация) и коэффициент размера позиции из него.
 	Regime     string  `json:"regime,omitempty"`
 	SizeFactor float64 `json:"sizeFactor,omitempty"`
+	// RegimeIssue blocks new risk on invalid history, independently of the
+	// optional regime sizing overlay. It does not invalidate a verified last price.
+	RegimeIssue string `json:"regimeIssue,omitempty"`
 
 	// Volatility — реализованная волатильность, % (среднедневное движение цены).
 	Volatility float64 `json:"volatility,omitempty"`
 
-	// RVOL — относительный объём: сумма объёма последних k свечей к предыдущим k.
+	// RVOL — относительный объём: сумма объёма последних пяти свечей к предыдущим пяти.
 	// >1 — повышенная активность/подтверждение пробоя (Scanz, TrendSpider).
-	RVOL float64 `json:"rvol,omitempty"`
+	RVOL      float64 `json:"rvol,omitempty"`
+	RVOLIssue string  `json:"rvolIssue,omitempty"`
 	// BarVolume — объём последнего бара рабочего ТФ (шт). Не рисуется в UI;
 	// используется exit-правилом проактивного контура «всплеск объёма против
 	// позиции» (сравнение с медианным объёмом бара предыдущего дня).
@@ -120,10 +146,10 @@ type Quote struct {
 	// смягчением композит-гейта для отскоковых стратегий (EngineConfig.BounceRelaxGate).
 	RSI2 float64 `json:"-"`
 
-	// Vwap — сессионный VWAP (средневзвешенная по объёму типичная цена за рабочий ряд
-	// свечей): «якорь» институционального исполнения. Используется фильтром направления
-	// входа (EngineConfig.VWAPFilter) и как справка для UI. 0 — нет данных/объёма.
-	Vwap float64 `json:"vwap,omitempty"`
+	// Vwap — HLC3/volume proxy of the declared program window, not a trade-tape
+	// VWAP or an attestation of the exchange session. Zero means unavailable.
+	Vwap            float64                   `json:"vwap,omitempty"`
+	VwapObservation *intraday.VWAPObservation `json:"vwapObservation,omitempty"`
 	// VwapPct — отклонение текущей цены от VWAP, % (положительное — цена выше VWAP).
 	VwapPct float64 `json:"vwapPct,omitempty"`
 
@@ -172,6 +198,10 @@ type Quote struct {
 	// ModelFactor — множитель размера входа из самообучаемой модели (уверенный сетап
 	// → больше капитала, сомнительный → меньше); проставляется в Cycle, по умолчанию 1.
 	ModelFactor float64 `json:"modelFactor,omitempty"`
+	// Identity of the frozen experience model that transformed this decision.
+	// A content hash does not grant deployment authority.
+	ExperienceModelID string `json:"experienceModelId,omitempty"`
+	BehaviorStateID   string `json:"behaviorStateId,omitempty"`
 
 	// TrendOK — цена выше долгой SMA(trendBars): разрешён ли НОВЫЙ длинный вход
 	// по трендовому фильтру (не «ловить падающие ножи»). true при trendBars==0
@@ -226,7 +256,7 @@ type Quote struct {
 // h1Closes (положение цены относительно EMA + наклон EMA).
 // mtf — мультитаймфреймовые данные для MTF-стратегий (трёхшаговый «пробой-ретест»): при
 // наличии Daily/M15/M5 сигнал набора считается через EvaluateMTFResult, иначе — как раньше.
-func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, h1Bars int, h1Closes []float64, minStopPct float64, mtf strategy.MTFCandles) Quote {
+func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, h1Bars int, h1Closes []float64, minStopPct float64, mtf strategy.MTFCandles, vwapContexts ...intraday.VWAPContext) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Priority: s.Priority}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -240,6 +270,26 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	}
 	last := prices[len(prices)-1]
 	q.Price = last
+	rg := regime.Detect(prices)
+	if rg.DataIssue != "" {
+		// Do not publish a provider BUY or NaN-derived features from a corrupt
+		// history. Preserve a usable terminal price for ledger-based protection;
+		// never substitute an earlier price when the terminal one is invalid.
+		q.Raw, q.Signal = strategy.Hold, strategy.Hold
+		q.RegimeIssue, q.Reason = rg.DataIssue, rg.DataIssue
+		q.DerivedDataIssue, q.StopInputsIssue = rg.DataIssue, rg.DataIssue
+		if last <= 0 || math.IsNaN(last) || math.IsInf(last, 0) {
+			q.Price = 0
+		}
+		return q
+	}
+	if issue := moex.ShareVolumeIssue(candles); issue != "" {
+		// A usable terminal price remains available for existing protection.
+		// No provider, stop recalculation or training consumes the ambiguous tape.
+		q.VolumeDataIssue, q.EntryDataIssue, q.DerivedDataIssue, q.StopInputsIssue = issue, issue, issue, issue
+		q.Raw, q.Signal, q.Reason = strategy.Hold, strategy.Hold, issue
+		return q
+	}
 	// BarVolume — объём последнего бара ТФ (для exit-правил проактивного контура:
 	// всплеск объёма против позиции — ExitCheck, зеркало корзинного бэктеста).
 	q.BarVolume = float64(candles[len(candles)-1].Volume)
@@ -272,42 +322,57 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 			q.RSI2 = r
 		}
 	}
-	// Сессионный VWAP: сумма(типичная цена × объём) / суммарный объём за рабочий ряд.
-	// Классика внутридневного «якоря» исполнения (топ-500: №001, №355, №356, №385).
-	// Фильтр направления входа (VWAPFilter) и UI читают q.Vwap / q.VwapPct.
-	q.Vwap, q.VwapPct = sessionVwap(cs, last)
+	// A missing explicit clock remains unavailable; never infer an interval
+	// from gaps or pool prior days into the current declared window.
+	var vwapContext intraday.VWAPContext
+	if len(vwapContexts) == 1 {
+		vwapContext = vwapContexts[0]
+	}
+	vwapContext.Ticker = s.Ticker
+	observation := intraday.ProgramVWAP(candles, vwapContext)
+	q.VwapObservation = &observation
+	if observation.Available() && observation.ReferencePrice == last {
+		q.Vwap = observation.Value
+		q.VwapPct = (last/q.Vwap - 1) * 100
+	}
 	// Изменение цены за период: последняя свеча к первой в загруженном окне.
 	if len(prices) >= 2 && prices[0] > 0 {
 		q.ChgPct = (last/prices[0] - 1) * 100
+		q.ChangeAvailable = finiteReplay(q.ChgPct)
 	}
 	// Вектор значений всех индикаторов-компонентов композита и сила каждой стратегии
 	// набора (признаки для модели, UI и аналитики).
-	var levelRs []strategy.Result
+	var selection strategy.Selection
 	if set, ok := ind.(*strategy.Set); ok {
 		// Один проход по набору достаточно для сигнала и всех признаков. Повторные
 		// Scores/Winning/ScoreMap/FiredMap умножали нагрузку в несколько раз —
 		// это особенно заметно в корзинном бэктесте и rolling-свипе.
 		// Оценка набора по тикеру: сигнал ИИ-модуля подставляется именно для этой бумаги
 		// (безтикерный EvaluateAll не знает тикера и вернул бы для ИИ всегда Hold).
-		rs := set.EvaluateAllForTicker(cs, s.Ticker)
-		q.Raw, q.Score, q.Reason = set.AggregateFrom(rs)
+		var rs []strategy.Result
+		if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
+			rs = set.EvaluateAllMTFForTicker(cs, mtf, s.Ticker)
+		} else {
+			rs = set.EvaluateAllForTicker(cs, s.Ticker)
+		}
+		selection = set.SelectFrom(rs)
+		q.Raw, q.Score, q.Reason, q.Strategy = selection.Signal, selection.Score, selection.Reason, selection.Winner
 		q.Indicators = set.ComponentsFrom(rs, cs)
 		q.Strats = set.ScoresFrom(rs)
-		q.Strategy = set.WinningFrom(rs)
 		q.StratsMap = set.ScoreMapFrom(rs)
 		q.StratsFired = set.FiredMapFrom(rs)
-		levelRs = rs
-		// Мультитаймфреймовые данные поданы — считаем сигнал набора через MTF-путь
-		// (трёхшаговый «пробой-ретест» по дневному/15м/5м), остальные стратегии — по
-		// рабочим свечам. Компоненты композита не меняются.
-		if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
-			sig, score, reason, mrs := set.EvaluateMTFResultForTicker(cs, mtf, s.Ticker)
-			q.Raw, q.Score, q.Reason = sig, score, reason
-			q.Strats = set.ScoresFrom(mrs)
-			q.Strategy = set.WinningFrom(mrs)
-			q.StratsMap = set.ScoreMapFrom(mrs)
-			q.StratsFired = set.FiredMapFrom(mrs)
-			levelRs = mrs
+		q.ProviderIssues = set.ProviderIssuesFrom(rs)
+		q.ai2Observation = set.AI2ObservationFrom(rs)
+		if q.ai2Observation != "" {
+			q.ai2ObservationID = ai2ObservationHash(q.ai2Observation)
+		}
+		q.aiObservation, q.aiClassifierModel = set.AIRecommendationObservationFrom(rs)
+		if q.aiObservation != "" {
+			q.aiObservationID = ai2ObservationHash(q.aiObservation)
+		}
+		q.forecastObservation, q.forecastParameters = set.ForecastObservationFrom(rs)
+		if q.forecastObservation != "" {
+			q.forecastObservationID = ai2ObservationHash(q.forecastObservation)
 		}
 	} else if com, ok := ind.(*strategy.Composite); ok {
 		q.Raw, q.Reason, q.Score = strategy.Evaluate(ind, cs)
@@ -345,7 +410,7 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		if takePct < 0.02 {
 			takePct = 0.02
 		}
-		q.StopLoss = roundPrice(last * (1 - stopPct))
+		q.StopLoss = roundLongStop(last * (1 - stopPct))
 		q.TakeProfit = roundPrice(last * (1 + takePct))
 		// Для шорта — инвертированные ориентиры: стоп при росте (вверх), цель при
 		// падении (вниз).
@@ -357,50 +422,35 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	// при покупке по стратегии боковика формируется исходя из максимума/минимума торгов
 	// в канале, а не из общего 1.5×волатильности. Уровни возвращает сильнейшая сработавшая
 	// стратегия; если она их не задала (TP/SL == 0) — остаётся общий расчёт выше.
-	if set, ok := ind.(*strategy.Set); ok {
-		if setTP, setSL := set.SignalLevelsFrom(levelRs); setTP > 0 || setSL > 0 {
-			switch q.Raw {
-			case strategy.Buy:
-				if setTP > 0 {
-					q.TakeProfit = roundPrice(setTP)
+	if setTP, setSL := selection.TP, selection.SL; setTP > 0 || setSL > 0 {
+		switch q.Raw {
+		case strategy.Buy:
+			if setTP > 0 {
+				q.TakeProfit = roundPrice(setTP)
+			}
+			if setSL > 0 {
+				// Пол стопа — не ближе minStopPct от входа, иначе в канале у нижней
+				// границы стоп впритирку выбивало бы внутридневным шумом.
+				if minStopPct > 0 && last > 0 && setSL > last*(1-minStopPct) {
+					setSL = last * (1 - minStopPct)
 				}
-				if setSL > 0 {
-					// Пол стопа — не ближе minStopPct от входа, иначе в канале у нижней
-					// границы стоп впритирку выбивало бы внутридневным шумом.
-					if minStopPct > 0 && last > 0 && setSL < last*(1-minStopPct) {
-						setSL = last * (1 - minStopPct)
-					}
-					q.StopLoss = roundPrice(setSL)
+				q.StopLoss = roundLongStop(setSL)
+			}
+		case strategy.Sell:
+			if setTP > 0 {
+				q.ShortCover = roundPrice(setTP)
+			}
+			if setSL > 0 {
+				// Для шорта стоп находится выше цены. Пол — не ближе minStopPct,
+				// поэтому слишком низкий стратегический стоп поднимаем до пола.
+				if minStopPct > 0 && last > 0 && setSL < last*(1+minStopPct) {
+					setSL = last * (1 + minStopPct)
 				}
-			case strategy.Sell:
-				if setTP > 0 {
-					q.ShortCover = roundPrice(setTP)
-				}
-				if setSL > 0 {
-					// Для шорта стоп находится выше цены. Пол — не ближе minStopPct,
-					// поэтому слишком низкий стратегический стоп поднимаем до пола.
-					if minStopPct > 0 && last > 0 && setSL < last*(1+minStopPct) {
-						setSL = last * (1 + minStopPct)
-					}
-					q.ShortStop = roundPrice(setSL)
-				}
+				q.ShortStop = roundPrice(setSL)
 			}
 		}
 	}
-	// Относительный объём (RVOL): сумма объёма последних k свечей к предыдущим k.
-	if len(cs) >= 12 {
-		k := 5
-		recent, earlier := 0.0, 0.0
-		for _, c := range cs[len(cs)-k:] {
-			recent += c.Volume
-		}
-		for _, c := range cs[len(cs)-2*k : len(cs)-k] {
-			earlier += c.Volume
-		}
-		if earlier > 0 {
-			q.RVOL = recent / earlier
-		}
-	}
+	q.RVOL, q.RVOLIssue = intraday.RelativeVolume(candles, vwapContext.IntervalMinutes)
 	// Ликвидность в деньгах: медианный оборот ₽/мин последних 12 баров + оборот
 	// сегодня. RVOL относителен и на пустой ленте даёт фантомы «+22×» — гейты
 	// входа (MinTurnover/MaxOrderShare) читают абсолютные метрики.
@@ -485,7 +535,7 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 	}
 	q.Url = "https://www.tinkoff.ru/invest/stocks/" + s.TinkoffTicker() + "/"
 	// Режим рынка для адаптации (тренд/боковик/волатильность) и множитель размера.
-	if rg := regime.Detect(prices); rg.Mode != regime.Unknown {
+	if rg.Mode != regime.Unknown {
 		q.Regime = rg.Mode.String()
 		q.SizeFactor = rg.SizeFactor
 	}
@@ -567,9 +617,6 @@ func finalize(quotes []Quote, pf *Portfolio, shortEnabled, marketOpen, inverseVo
 	return allocateBuys(quotes, deposit, freeCapital, inverseVol, maxShare), freeCapital
 }
 
-// sessionVwap считает сессионный VWAP по рабочим свечам (сумма типичной цены,
-// взвешенной объёмом, делённая на суммарный объём) и отклонение последней цены
-// от него, %. Возвращает (0, 0), если данных или объёма нет.
 // medianBarSpacing — медианный шаг баров рабочего ТФ (0 — меньше трёх баров).
 // Гейты с временным окном (HighPeak: 30 минут) используют шаг, чтобы отсечь
 // часовик/дневку, где окно внутридневного масштаба теряет смысл.
@@ -621,8 +668,13 @@ func grindDropOf(candles []moex.Candle, mins int) float64 {
 // не искажают нормировку на минуту).
 func liquidityMetrics(candles []moex.Candle) (pm, day float64) {
 	n := len(candles)
-	if n == 0 {
+	if n == 0 || moex.ShareVolumeIssue(candles) != "" {
 		return 0, 0
+	}
+	for _, c := range candles {
+		if c.Close <= 0 || math.IsNaN(c.Close) || math.IsInf(c.Close, 0) || math.IsInf(c.Close*float64(c.Volume), 0) {
+			return 0, 0
+		}
 	}
 	step := time.Duration(0)
 	for i := 1; i < n; i++ {
@@ -644,36 +696,21 @@ func liquidityMetrics(candles []moex.Candle) (pm, day float64) {
 	if len(turns) > 0 {
 		pm = turns[len(turns)/2]
 		if len(turns)%2 == 0 {
-			pm = (turns[len(turns)/2-1] + turns[len(turns)/2]) / 2
+			pm = turns[len(turns)/2-1]/2 + turns[len(turns)/2]/2
 		}
 	}
-	last := candles[n-1].Begin.Truncate(24 * time.Hour)
+	moscow := time.FixedZone("MSK", 3*60*60)
+	last := candles[n-1].Begin.In(moscow).Format("2006-01-02")
 	for _, c := range candles {
-		if c.Begin.Truncate(24*time.Hour).Equal(last) && c.Begin.Hour() >= 6 { // пре-маркет и сессия
+		local := c.Begin.In(moscow)
+		if local.Format("2006-01-02") == last && local.Hour() >= 6 { // declared program window, not exchange-calendar certification
 			day += c.Close * float64(c.Volume)
+			if math.IsInf(day, 0) {
+				return 0, 0
+			}
 		}
 	}
 	return pm, day
-}
-
-func sessionVwap(cs []strategy.Candle, last float64) (vwap, pct float64) {
-	var sumPV, sumV float64
-	for _, c := range cs {
-		if c.Volume <= 0 {
-			continue
-		}
-		typ := (c.High + c.Low + c.Close) / 3
-		sumPV += typ * c.Volume
-		sumV += c.Volume
-	}
-	if sumV <= 0 || last <= 0 {
-		return 0, 0
-	}
-	vwap = sumPV / sumV
-	if vwap > 0 {
-		pct = (last/vwap - 1) * 100
-	}
-	return
 }
 
 // clampM ограничивает v диапазоном [lo, hi].
@@ -821,4 +858,16 @@ func roundPrice(v float64) float64 {
 	default:
 		return math.Round(v*10000) / 10000
 	}
+}
+
+// Stop levels are calculation thresholds, not exchange tick-size declarations.
+// Rounding a long stop upwards could violate its minimum distance from entry.
+func roundLongStop(v float64) float64 {
+	scale := 10000.0
+	if v >= 10 {
+		scale = 100
+	} else if v >= 1 {
+		scale = 1000
+	}
+	return math.Floor(v*scale) / scale
 }

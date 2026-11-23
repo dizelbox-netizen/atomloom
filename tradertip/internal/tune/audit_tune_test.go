@@ -17,9 +17,9 @@ package tune
 //     обновить и этот тест-документ).
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
-	"time"
 
 	"tradertip/internal/trades"
 )
@@ -78,11 +78,11 @@ func TestAuditTuneActiveNeverWeakens(t *testing.T) {
 	wantMin := round2(float64(2)*StepMinScore + float64(1)*StepMinScore)
 	wantRVOL := round2(float64(2) * StepRVOL)
 	wantTurn := turnMult(1)
-	if th.MinScoreAdd != wantMin {
+	if math.Abs(th.MinScoreAdd-wantMin) > 1e-12 {
 		t.Fatalf("MinScoreAdd=%v, ожидали глобальный 2×%.2f + часовая ось 1×%.2f = %.2f",
 			th.MinScoreAdd, StepMinScore, StepMinScore, wantMin)
 	}
-	if th.RVOLAdd != wantRVOL {
+	if math.Abs(th.RVOLAdd-wantRVOL) > 1e-12 {
 		t.Fatalf("RVOLAdd=%v, ожидали 2×%v=%.2f (глобальный без специфики)", th.RVOLAdd, StepRVOL, wantRVOL)
 	}
 	if th.TurnMult != wantTurn {
@@ -128,32 +128,36 @@ func TestAuditTuneActiveNeverWeakens(t *testing.T) {
 // Observe применЯЕТ ровно одно изменение (первое по иерархии), остальные ждут.
 func TestAuditTuneOneChangePerObserve(t *testing.T) {
 	lowEvidence(t, MinCellN)
-	p := newTestProvider(t, ModeApply)
-	// Бенчмарк 60%: глобально 30 побед из 50.
-	p.globalN, p.globalWins = 50, 30
-	// Ячейка и часовая ось — обе «готовы» к ужесточению (0 побед → UCB ≪ 0.6),
-	// окно наблюдения истекло (LastChange сутки назад > 12ч, SinceChange=10 ≥ 2).
-	past := time.Now().Add(-24 * time.Hour).Format(time.RFC3339)
+	p := newTestProvider(t, ModeOff)
 	cell := (&Cell{Hour: 10, Regime: "боковик", Liquidity: "высокая >1M", Vol: "средняя 1-3%"}).String()
-	p.tbl.Cells[cell] = &CellState{N: 50, Wins: 0, LastChange: past, LastTighten: past, SinceChange: 10, RecentLosses: []string{"a", "b", "c"}}
 	ctx := EntryCtx{Hour: 10, Regime: "боковик", Turnover: 2000000, Vol: 2.0}
-	axisSt := &CellState{N: 50, Wins: 0, LastChange: past, LastTighten: past, SinceChange: 10, RecentLosses: []string{"x", "y", "z"}}
-	axisSt.Gates = Thresholds{CompositeGateSub: 0}
-	p.tbl.Axes["час 10"] = axisSt
+	// Populate both cell and hour through unique, admitted financial outcomes.
+	for i := 0; i < 50; i++ {
+		observeSourceFixture(t, p, EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1}, 100, base)
+	}
+	for i := 0; i < MinCellN-1; i++ {
+		observeSourceFixture(t, p, ctx, -100, base)
+	}
+	if err := p.SetMode(ModeApply); err != nil {
+		t.Fatal(err)
+	}
 
 	before := p.tbl.Version
-	p.Observe(ctx, Outcome{TradeID: "t", PnL: -100, Win: false}, time.Now())
+	observeSourceFixture(t, p, ctx, -100, base)
 
 	cellSt := p.tbl.Cells[cell]
-	if cellSt.MinScoreSteps != 1 {
-		t.Fatalf("ячейка (первая по иерархии) должна получить ранг, got %+v", cellSt)
+	if cellSt.MinScoreSteps != 0 || p.tbl.Axes["час 10"].MinScoreSteps != 0 || p.tbl.Version != before {
+		t.Fatal("Observe published a policy mutation")
 	}
-	if axisSt.MinScoreSteps != 0 {
-		t.Fatalf("часовая ось НЕ должна измениться в том же вызове (одно изменение за раз): %+v", axisSt)
+	proposal := readPolicyProposal(t, p)
+	var delta PolicyDelta
+	if err := json.Unmarshal(proposal.Payload, &delta); err != nil {
+		t.Fatal(err)
 	}
-	if p.tbl.Version != before+1 {
-		t.Fatalf("версия профиля должна вырасти ровно на 1 (одно изменение), got %d→%d", before, p.tbl.Version)
+	if delta.Key != cell || delta.Before.MinScoreSteps != 0 || delta.After.MinScoreSteps != 1 {
+		t.Fatal("first hypothesis did not preserve hierarchy or single-step rule")
 	}
+
 }
 
 // TestAuditTuneLadderSymmetric — подъём и спуск по лестнице симметричны:
@@ -239,8 +243,8 @@ func refContribution(all []trades.Trade, bases Bases, tbl *LiveTable) (live, def
 func TestAuditTuneEconomicsBlocksOnlyCorrections(t *testing.T) {
 	bases := Bases{MinScore: 0.65, RVOLMin: 0.7, MinTurnover: 20000}
 	mkT := func(score, pnl float64) trades.Trade {
-		return trades.Trade{EntryTime: "2026-09-10T12:00:00+03:00", Ticker: "TEST", PnL: pnl,
-			Score: score, EntryRvol: 1.5, EntryTurnover: 100000, ContextSource: "snapshot"}
+		return syntheticTuneDecision(trades.Trade{EntryPrice: 100, EntryTime: "2026-09-10T12:00:00+03:00", Ticker: "TEST", PnL: pnl,
+			Score: score, EntryRvol: 1.5, EntryTurnover: 100000, ContextSource: "snapshot"})
 	}
 	// 6 сделок: три ниже порога (score 0.6) убыточны, три выше (0.9) прибыльны.
 	all := []trades.Trade{
@@ -286,16 +290,11 @@ func TestAuditTuneEconomicsBlocksOnlyCorrections(t *testing.T) {
 	}
 }
 
-// TestAuditTuneGateVSEconomicsContract — документирование методологии 4.2:
-// Active (движок) учитывает расширенную лестницу гейтов в активных порогах,
-// а активнаяИтог (economics) — нет. Это КОНТРАКТ-ТЕСТ текущего поведения:
-// при исправлении экономики на учёт гейтов обновить и этот тест.
+// Live and historical policy composition must agree on every gate value.
 func TestAuditTuneGateVSEconomicsContract(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
 	cell := (&Cell{Hour: 13, Regime: "боковик", Liquidity: "высокая >1M", Vol: "средняя 1-3%"}).String()
-	// Ячейка несёт расширенную гейт-добавку composite-gate (в реальности ступени
-	// гейтов всегда сопровождаются ExtraSteps>0 — лестница; tightened() зависит от
-	// ExtraSteps, поэтому ставим 1 ступень).
+	// The bookkeeping rank does not determine whether the saved gate is active.
 	p.tbl.Cells[cell] = &CellState{ExtraSteps: 1, Gates: Thresholds{CompositeGateSub: 0.05}}
 	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 2000000, Vol: 2.0}
 
@@ -305,11 +304,7 @@ func TestAuditTuneGateVSEconomicsContract(t *testing.T) {
 	if liveTh.CompositeGateSub <= 0 {
 		t.Fatalf("движковый Active обязан видеть гейт-добавку ячейки, got %+v", liveTh)
 	}
-	// Известное ограничение: экономическая активнаяИтог гейт-добавок не видит.
-	// Тест фиксирует РАЗОШЕДШИЙСЯ контракт — он должен стать ассертом на равенство
-	// (ecoTh == liveTh по всем гейтам), когда экономика начнёт учитывать лестницу.
-	if ecoTh.CompositeGateSub != 0 {
-		t.Fatalf("сейчас экономика не учитывает гейты: ecoTh=%+v", ecoTh)
+	if ecoTh != liveTh {
+		t.Fatalf("historical and live policy composition disagree: live=%+v historical=%+v", liveTh, ecoTh)
 	}
-	t.Logf("известный рассинхрон: движок видит CompositeGateSub=%.2f, экономика 0.00 — см. AUDIT-LOG фаза 5", liveTh.CompositeGateSub)
 }

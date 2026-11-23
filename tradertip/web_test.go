@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +29,33 @@ import (
 func mq(ticker string, sig strategy.Signal, score float64) Quote {
 	return Quote{Ticker: ticker, Name: ticker, Price: 100, Score: score, Signal: sig,
 		Volatility: 2.5, Regime: "тренд", BuyBudget: 5000, Reason: "тест"}
+}
+
+func TestHistoryRecoversAfterMissingSource(t *testing.T) {
+	d := &dashboard{}
+	read := func() histResp {
+		t.Helper()
+		w := httptest.NewRecorder()
+		d.apiHistoryHandler(w, httptest.NewRequest(http.MethodGet, "/api/history?ticker=SBER", nil))
+		var result histResp
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("history response %d: %s", w.Code, w.Body.String())
+		}
+		return result
+	}
+	missing := read()
+	if missing.Best != "" || len(missing.Ranges) != len(historyRanges) || len(d.histCache) != 0 {
+		t.Fatalf("missing history became cached market evidence: %+v", missing)
+	}
+	for _, series := range missing.Ranges {
+		if series.DataIssue != "history_source_unavailable" || len(series.Points) != 0 {
+			t.Fatalf("missing source presented as an observed range: %+v", series)
+		}
+	}
+	d.SetHistoryClient(aiClosedSource{bars: []moex.Candle{{Begin: time.Now().Add(-time.Hour), Open: 100, High: 101, Low: 99, Close: 100, Volume: 10}}})
+	if got := read(); len(got.Ranges["5м"].Points) != 1 || len(d.histCache) != 1 {
+		t.Fatalf("history did not recover when the source connected: %+v", got)
+	}
 }
 
 func TestMarketSummaryBullish(t *testing.T) {
@@ -71,23 +98,27 @@ func TestMarketSummaryNeutral(t *testing.T) {
 }
 
 func TestTradeStatus(t *testing.T) {
+	at := time.Date(2026, time.November, 23, 12, 0, 0, 0, risk.MSK)
+	status := func(engine *Engine, marketOpen bool) string {
+		return tradeStatusObserved(engine, marketOpen, engine.CycleObservation(), at)
+	}
 	// Без движка (нет --trade) — статус подсказывает про --trade.
-	if s := tradeStatus(nil, true); !strings.Contains(s, "--trade") {
+	if s := status(nil, true); !strings.Contains(s, "--trade") {
 		t.Fatalf("без движка должен быть намёк на --trade, got %q", s)
 	}
 	// Ручной режим.
 	man := NewEngine(EngineConfig{Manual: true}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	if s := tradeStatus(man, true); !strings.Contains(s, "вручную") {
+	if s := status(man, true); !strings.Contains(s, "вручную") {
 		t.Fatalf("ручной режим должен сообщаться, got %q", s)
 	}
-	// Закрытый рынок — приоритетнее ручного режима.
-	if s := tradeStatus(man, false); !strings.Contains(s, "рынок закрыт") {
-		t.Fatalf("закрытый рынок должен сообщаться, got %q", s)
+	// The fixed engine clock can exclude hours when MOEX still publishes trades.
+	if s := status(man, false); s != "Движок ожидает начала своего торгового окна" {
+		t.Fatalf("ожидалось состояние торгового окна движка, got %q", s)
 	}
-	// Авто-режим готов.
+	// Включённый процесс ещё не подтверждает первый цикл.
 	auto := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	if s := tradeStatus(auto, true); !strings.Contains(s, "готова") {
-		t.Fatalf("авто-режим должен быть «готова», got %q", s)
+	if s := status(auto, true); !strings.Contains(s, "ожидается первый торговый цикл") {
+		t.Fatalf("нужен фактический статус первого цикла, got %q", s)
 	}
 }
 
@@ -134,7 +165,7 @@ func TestMarketSummaryJSON(t *testing.T) {
 func TestPrepListReadyBuy(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	q := mq("SBER", strategy.Buy, 0.8) // Score 0.8, BuyBudget 5000, лот 1 — все гейты проходимы
-	prep := prepList([]Quote{q}, 100_000, eng, time.Now())
+	prep := prepList([]Quote{q}, 100_000, eng, scheduleTestDay(11, 0))
 	if len(prep) != 1 {
 		t.Fatalf("ожидали одну строку подготовки, got %d", len(prep))
 	}
@@ -164,7 +195,7 @@ func TestPrepListBuyNoCapital(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	q := mq("SBER", strategy.Buy, 0.8)
 	q.BuyBudget = 0
-	p := prepList([]Quote{q}, 0, eng, time.Now())[0]
+	p := prepList([]Quote{q}, 0, eng, scheduleTestDay(11, 0))[0]
 	if p.Ready || p.EnterOK || p.Stage != "нет свободного капитала" {
 		t.Fatalf("без капитала покупка не готова и показывает причину, got %+v", p)
 	}
@@ -189,7 +220,7 @@ func TestPrepListBuyHeldAndSell(t *testing.T) {
 func TestPrepListShortNotAvailable(t *testing.T) {
 	eng := NewEngine(EngineConfig{Short: true}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	q := mq("LKOH", strategy.Sell, -0.5) // позиции нет, бюджета шорта нет
-	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
+	p := prepList([]Quote{q}, 100_000, eng, scheduleTestDay(11, 0))[0]
 	if p.Ready || p.EnterOK || !strings.HasPrefix(p.Stage, "шорт недоступен") {
 		t.Fatalf("шорт без бюджета не должен быть готов, got %+v", p)
 	}
@@ -253,13 +284,14 @@ func TestPrepListModelAndStrats(t *testing.T) {
 	q.Strategy = "композит"
 	q.traceModel = 0.3
 	q.traceEdge = 0.4
+	q.ExperienceModelID = eng.modelState().Snapshot.ID
 
 	p := prepList([]Quote{q}, 100_000, eng, time.Now())[0]
 	// Стратегии переносятся «как есть».
 	if len(p.StratsMap) != 3 || p.Strategy != "композит" {
 		t.Fatalf("стратегии не перенесены, got %+v", p.StratsMap)
 	}
-	// Модель включена → рекомендация по сетапу заполнена из trace-полей.
+	// Трассировка относится к текущему закреплённому снимку, не к исследователю.
 	if !p.ModelOn || p.ModelBias != 0.3 || p.ModelEdge != 0.4 {
 		t.Fatalf("оценка модели не заполнена, got %+v", p)
 	}
@@ -275,7 +307,7 @@ func TestRoundToLot(t *testing.T) {
 		{10, 20, 20}, // ровно лот
 		{10, 5, 0},   // меньше лота → 0 (обрабатывается как ошибка вызывающим)
 		{10, 0, 0},
-		{0, 7, 7}, // без информации о лоте — как есть
+		{0, 7, 0}, // неизвестный лот не разрешает количество
 		{1, 3, 3},
 	}
 	for _, c := range cases {
@@ -359,7 +391,7 @@ func TestTinkoffErrCodesCoverage(t *testing.T) {
 }
 
 // TestRecentOrders проверяет подготовку списка заявок для веб-блока: новейшие сверху,
-// а исполненные старше минуты исключаются из списка.
+// включая исполненные старше минуты.
 func TestRecentOrders(t *testing.T) {
 	now := time.Now()
 	mk := func(id string, created time.Time, st string, updated time.Time) *PendingOrder {
@@ -368,32 +400,28 @@ func TestRecentOrders(t *testing.T) {
 	}
 	orders := []*PendingOrder{
 		mk("newest", now.Add(-10*time.Second), statusFilled, now.Add(-10*time.Second)), // свежая исполненная — остаётся
-		mk("old-fill", now.Add(-5*time.Minute), statusFilled, now.Add(-2*time.Minute)), // исполнена давно — скрывается
+		mk("old-fill", now.Add(-5*time.Minute), statusFilled, now.Add(-2*time.Minute)), // исполнена давно — остаётся
 		mk("working", now.Add(-3*time.Minute), statusWorking, now.Add(-3*time.Minute)), // «в работе» — остаётся
 		mk("proposed", now.Add(-20*time.Minute), statusProposed, now.Add(-20*time.Minute)),
 	}
 	out := recentOrders(orders, now)
 
 	// Новейшая созданная — первой.
-	if len(out) != 3 || out[0].ID != "newest" {
+	if len(out) != 4 || out[0].ID != "newest" {
 		t.Fatalf("ожидали [newest, …], получили %d: %s", len(out), out[0].ID)
 	}
 	seen := map[string]bool{}
 	for _, p := range out {
 		seen[p.ID] = true
 	}
-	if seen["old-fill"] {
-		t.Fatal("исполненная старше минуты должна быть скрыта из списка")
+	if !seen["old-fill"] {
+		t.Fatal("исполненная старше минуты должна остаться в истории")
 	}
 	if !seen["working"] || !seen["proposed"] {
 		t.Fatal("новые исполненная / «в работе» / «предложена» должны остаться в списке")
 	}
 }
 
-// TestCleanEvents — чистая лента событий журнала для UI: спамовые записи об ошибках
-// отклонения заявок (30034 и т.п.) отбрасываются, а создание/исполнение/отмена
-// (в т.ч. снятые застарелые и по кнопке «Очистить в работе») остаются видимыми
-// и идут в обратном хронологическом порядке (самые новые — первыми).
 // TestEnrichOrders: к заявкам привязывается средняя цена тикера из портфеля и дельта
 // общей суммы между ценой заявки и портфельной ценой; для тикера без позиции — пусто.
 func TestEnrichOrders(t *testing.T) {
@@ -432,17 +460,11 @@ func TestCleanEvents(t *testing.T) {
 	j.Add(broker.Entry{Ticker: "GAZP", IsBuy: true, Shares: 3, Status: statusError, Message: "недостаточно средств", Time: base.Add(3 * time.Minute)})
 
 	out := cleanEvents(j.Snapshot(), 25)
-	if len(out) != 2 {
-		t.Fatalf("ожидали 2 «жизненных» события (без ошибок), получили %d: %+v", len(out), out)
+	if len(out) != 4 {
+		t.Fatalf("ожидали все четыре события, включая ошибки: %+v", out)
 	}
-	for _, e := range out {
-		if e.Status == statusError {
-			t.Fatalf("записи об ошибках не должны попадать в чистую ленту: %+v", e)
-		}
-	}
-	// Обратный хронологический порядок: самое новое (отмена LKOH) — первым.
-	if out[0].Ticker != "LKOH" || out[1].Ticker != "SBER" {
-		t.Fatalf("ожидали обратный хронологический порядок (LKOH → SBER), получили: %+v", out)
+	if out[0].Ticker != "GAZP" || out[1].Ticker != "LKOH" || out[2].Ticker != "NKNC" || out[3].Ticker != "SBER" {
+		t.Fatalf("ошибки и исполнения должны быть отсортированы по времени: %+v", out)
 	}
 }
 
@@ -551,6 +573,8 @@ func TestDashboardHandlerRoutes(t *testing.T) {
 		{"/analytics", "text/html", `<!DOCTYPE`},
 		{"/docs", "text/html", `<!DOCTYPE`},
 		{"/assets/custom.css", "text/css", ""},
+		{"/assets/candles.js", "text/javascript", "global.CandleChart"},
+		{"/assets/price_history.js", "text/javascript", "window.TraderTipPrices"},
 		{"/api/orders", "application/json", `"status"`},
 		{"/api/market", "application/json", `"prep"`},
 		{"/api/model", "application/json", `"enabled"`},
@@ -567,6 +591,9 @@ func TestDashboardHandlerRoutes(t *testing.T) {
 		}
 		if c.want != "" && !strings.Contains(rec.Body.String(), c.want) {
 			t.Fatalf("%s: тело не содержит %q", c.path, c.want)
+		}
+		if c.ct == "text/javascript" && rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: браузер может использовать старую версию скрипта графика", c.path)
 		}
 	}
 }
@@ -674,23 +701,7 @@ func TestAPIRiskExposesShortLimit(t *testing.T) {
 // writeAIDay пишет сырой файл дня тикера (анализ-бары 5м) для фолбэк-теста графика блока рынка.
 func writeAIDay(t *testing.T, root string, date time.Time, ticker string, closes []float64) {
 	t.Helper()
-	dir := filepath.Join(root,
-		fmt.Sprintf("%d", date.Year()),
-		fmt.Sprintf("%02d", int(date.Month())),
-		fmt.Sprintf("%02d", date.Day()))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	inds := strings.TrimSuffix(strings.Repeat("0,", 13), ",")
-	var sb strings.Builder
-	start := time.Date(date.Year(), date.Month(), date.Day(), 10, 0, 0, 0, time.FixedZone("MSK", 3*60*60))
-	for i, c := range closes {
-		bt := start.Add(time.Duration(i*5) * time.Minute).Format(time.RFC3339)
-		fmt.Fprintf(&sb, "%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.0f\t%s\n", bt, c, c*1.01, c*0.99, c, float64(100), inds)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ticker+".txt"), []byte(sb.String()), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeDeclaredAIForecastDay(t, root, date, ticker, closes)
 }
 
 func TestAITickerForecastComputeFallsBackToLastDay(t *testing.T) {
@@ -740,9 +751,9 @@ func TestAITickerForecastComputeFallsBackToLastDay(t *testing.T) {
 func TestAPIMarketAI2(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "predictions.json")
-	now := time.Now().Truncate(time.Minute).Format(time.RFC3339)
+	published := time.Now().Add(-time.Minute).Truncate(time.Second)
 	raw := map[string]any{
-		"generated_at": now,
+		"generated_at": published.Format(time.RFC3339),
 		"timeframe":    "15min",
 		"horizon":      10,
 		"tickers": map[string]any{
@@ -755,7 +766,24 @@ func TestAPIMarketAI2(t *testing.T) {
 			// meta_pass есть, но |ER| < порога — HOLD без прогнозного действия.
 			"LKOH": map[string]any{"direction": 0, "confidence": 0.5, "expected_return": 0.001,
 				"meta_pass": true},
+			"T": map[string]any{"direction": 1, "confidence": 0.9, "expected_return": 0.05,
+				"meta_pass": true},
 		},
+	}
+	for ticker, data := range raw["tickers"].(map[string]any) {
+		rec := data.(map[string]any)
+		at := published
+		if ticker == "T" {
+			at = at.Add(-time.Hour)
+			rec["published_at"] = at.Format(time.RFC3339)
+		}
+		rec["schema_version"] = "causal-v2"
+		rec["as_of"] = at.Add(-time.Minute).Format(time.RFC3339)
+		rec["valid_until"] = at.Add(15 * time.Minute).Format(time.RFC3339)
+		rec["validation_status"] = "complete"
+		if ticker == "GAZP" {
+			rec["validation_status"] = "unvalidated"
+		}
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
@@ -764,7 +792,7 @@ func TestAPIMarketAI2(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d := &dashboard{quotes: []Quote{{Ticker: "SBER"}, {Ticker: "GAZP"}, {Ticker: "LKOH"}},
+	d := &dashboard{quotes: []Quote{{Ticker: "SBER"}, {Ticker: "GAZP"}, {Ticker: "LKOH"}, {Ticker: "T"}},
 		ai2: NewAI2(path, 0)}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/api/market", nil)
@@ -779,8 +807,8 @@ func TestAPIMarketAI2(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if !resp.AI2Enabled || len(resp.Prep) != 3 {
-		t.Fatalf("ожидали ai2Enabled=true и 3 prep-строки, got %+v", resp)
+	if !resp.AI2Enabled || len(resp.Prep) != 4 {
+		t.Fatalf("ожидали ai2Enabled=true и 4 prep-строки, got %+v", resp)
 	}
 	by := map[string]prepResp{}
 	for _, p := range resp.Prep {
@@ -794,12 +822,15 @@ func TestAPIMarketAI2(t *testing.T) {
 		t.Fatalf("SBER «ИИ2-прогноз»: %+v", s)
 	}
 	g := by["GAZP"]
-	if !g.AI2On || g.AI2Action != "HOLD" || g.AI2ProgAction != "" || g.AI2MetaPass {
+	if !g.AI2On || g.AI2Action != "HOLD" || g.AI2ProgAction != "" || g.AI2MetaPass || g.AI2ProgReturnPct != 0 {
 		t.Fatalf("GAZP: мета отсекла — HOLD без прогнозного действия: %+v", g)
 	}
 	l := by["LKOH"]
 	if l.AI2Action != "HOLD" || l.AI2ProgAction != "" || l.AI2ProgReturnPct != 0.1 {
 		t.Fatalf("LKOH: слабый ER — HOLD: %+v", l)
+	}
+	if expired := by["T"]; expired.AI2On || expired.AI2Issue != "prediction_expired" || expired.AI2ProgReturnPct != 0 {
+		t.Fatalf("expired estimate presented as fresh: %+v", expired)
 	}
 }
 
@@ -835,22 +866,26 @@ func TestAIForecastAtAI2(t *testing.T) {
 	cfg.Storage.Path = t.TempDir()
 	ai := aistrat.NewAIStrategy(cfg, func(string) {})
 	rawRoot, _ := cfg.Dir("raw")
-	now := time.Now().In(risk.MSK)
+	now := time.Date(2026, 10, 2, 10, 20, 0, 0, risk.MSK)
 	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104})
 	// Бары за вчера: исторический день должен пройти до блока ИИ2 (реплей на ползунке).
 	writeAIDay(t, rawRoot, now.AddDate(0, 0, -1), "SBER", []float64{98, 99, 100, 101, 102})
 
 	// predictions.json с прогнозными точками за сегодня (МСК).
 	dir := t.TempDir()
-	msk15 := func(i int) string { return now.Add(time.Duration(15*i) * time.Minute).Format(time.RFC3339) }
+	known := now.Truncate(15 * time.Minute)
+	msk15 := func(i int) time.Time { return known.Add(time.Duration(15*i) * time.Minute) }
 	raw := map[string]any{
-		"generated_at": now.Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
+		"generated_at": now.Add(20 * time.Minute).Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
 		"tickers": map[string]any{"SBER": map[string]any{
-			"direction": 1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true,
-			"forecast": []map[string]any{
-				{"time": msk15(1), "price": 105.0},
-				{"time": msk15(2), "price": 105.5},
-				{"time": msk15(3), "price": 106.0},
+			"schema_version": "causal-v2", "source_bar": msk15(-1), "as_of": known, "valid_until": msk15(2),
+			"published_at": now.Format(time.RFC3339),
+			"direction":    1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true,
+			"forecast_quality": ai2ForecastQualityFixture(1, 2, 3),
+			"forecast": []AI2Point{
+				{Time: msk15(1), Price: 105, Lo: 104, Hi: 107},
+				{Time: msk15(2), Price: 105.5, Lo: 104, Hi: 107},
+				{Time: msk15(3), Price: 106, Lo: 104, Hi: 107},
 			},
 		}},
 	}
@@ -864,9 +899,12 @@ func TestAIForecastAtAI2(t *testing.T) {
 	}
 
 	d := &dashboard{ai: ai, ai2: NewAI2(pj, 0)}
-	call := func(day string) (n int) {
+	call := func(day, at string) (int, bool, string) {
 		w := httptest.NewRecorder()
 		q := url.Values{"ticker": {"SBER"}, "day": {day}}
+		if at != "" {
+			q.Set("t", at)
+		}
 		r := httptest.NewRequest(http.MethodGet, "/api/ai-strategy/forecast-at?"+q.Encode(), nil)
 		d.apiAIForecastAtHandler(w, r)
 		if w.Code != http.StatusOK {
@@ -874,41 +912,94 @@ func TestAIForecastAtAI2(t *testing.T) {
 		}
 		var resp struct {
 			Forecast2 []AI2Point `json:"forecast2"`
+			AI2       *AI2Rec    `json:"ai2"`
+			Issue     string     `json:"ai2Issue"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
-		return len(resp.Forecast2)
+		return len(resp.Forecast2), resp.AI2 != nil, resp.Issue
 	}
-	if n := call(now.Format("2006-01-02")); n != 3 {
+	if n, module, issue := call(now.Format("2006-01-02"), ""); n != 3 || !module || issue != "" {
 		t.Fatalf("за день прогноза ожидали 3 точки ИИ2, получили %d", n)
 	}
-	// Точки ИИ2 отдаются и на исторический день: страница перерисовывает путь
-	// относительно точки ползунка (реплей формы прогона), без точек розовая
-	// линия на прошлых днях не рисовалась вовсе.
-	if n := call(now.AddDate(0, 0, -1).Format("2006-01-02")); n != 3 {
-		t.Fatalf("на исторический день ожидали те же 3 точки ИИ2 (реплей на ползунке), получили %d", n)
+	if n, module, issue := call(now.Format("2006-01-02"), "10:19"); n != 0 || module || issue != "prediction_after_selected_time" {
+		t.Fatalf("ИИ2 доступен до публикации: модель=%t, точек=%d", module, n)
+	}
+	// Forecasts generated later must never appear on an earlier day.
+	if n, module, _ := call(now.AddDate(0, 0, -1).Format("2006-01-02"), ""); n != 0 || module {
+		t.Fatalf("forecast from the future shown in historical chart: %d", n)
+	}
+
+	old := raw["tickers"].(map[string]any)["SBER"].(map[string]any)
+	delete(old, "forecast_quality")
+	old["forecast"] = append(old["forecast"].([]AI2Point), AI2Point{Time: msk15(4), Price: 107, Lo: 106, Hi: 108})
+	b, err = json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pj, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.ai2 = NewAI2(pj, 0)
+	for name, handler := range map[string]http.HandlerFunc{
+		"report": d.apiAIStrategyHandler,
+		"slider": d.apiAIForecastAtHandler,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler(w, httptest.NewRequest(http.MethodGet, "/?ticker=SBER&day="+now.Format(time.DateOnly), nil))
+			var result struct {
+				Bars             []json.RawMessage
+				AI2              *AI2Rec
+				Forecast2        []AI2Point
+				Forecast3        []AI2Point
+				AI2ForecastIssue string
+				Plan             *aistrat.ForecastTradePlan
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || len(result.Bars) != 5 || result.AI2 == nil || result.AI2.Direction != 1 ||
+				len(result.AI2.Forecast)+len(result.Forecast2)+len(result.Forecast3) != 0 || result.AI2ForecastIssue != "forecast_evidence_missing" {
+				t.Fatal("older forecast should retain observed prices and recommendation with explicit chart refusal", w.Body.String())
+			}
+			if result.Plan != nil && slices.ContainsFunc(result.Plan.Points, func(p aistrat.ForecastTradePoint) bool { return p.Source == "ai2" }) {
+				t.Fatal("unverified forecast produced a trade plan", result.Plan)
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	d.apiAIForecastsHandler(w, httptest.NewRequest(http.MethodGet, "/api/ai-strategy/forecasts?tickers=SBER&day="+now.Format(time.DateOnly), nil))
+	var batch struct{ Forecasts map[string]aiTickerForecast }
+	if err := json.Unmarshal(w.Body.Bytes(), &batch); w.Code != http.StatusOK || err != nil {
+		t.Fatal("market forecast API", w.Code, err)
+	}
+	market := batch.Forecasts["SBER"]
+	if len(market.Bars) != 5 || market.AI2Rec == nil || len(market.Forecast2)+len(market.AI2Rec.Forecast) != 0 || market.AI2ForecastIssue != "forecast_evidence_missing" {
+		t.Fatal("market chart differs from report and slider", market)
 	}
 }
 
-// TestAI2ForecastRebaseCompute — реплей якоря ИИ2 в живом пути блока «Рынок»:
-// aiTickerForecastCompute должен отдать forecast2, ПРИКЛЕЕННУЮ к последнему
-// реальному бару дня (якорь прогона 10:15 при барах до вечера — «прогноз в прошлом»).
-func TestAI2ForecastRebaseCompute(t *testing.T) {
+// The chart keeps original future points and the outcomes keep settled targets.
+func TestAI2ForecastPreservesPricesCompute(t *testing.T) {
 	cfg := aistrat.DefaultConfig()
 	cfg.Storage.Path = t.TempDir()
 	ai := aistrat.NewAIStrategy(cfg, func(string) {})
 	rawRoot, _ := cfg.Dir("raw")
-	now := time.Now().In(risk.MSK)
+	now := time.Date(2026, 10, 2, 10, 20, 0, 0, risk.MSK)
 	writeAIDay(t, rawRoot, now, "SBER", []float64{100, 101, 102, 103, 104, 105, 106})
 
 	dir := t.TempDir()
 	// Прогон питона с якорем УТРОМ (последний CSV-бар на момент запуска прогона).
-	anchor := time.Date(now.Year(), now.Month(), now.Day(), 10, 15, 0, 0, risk.MSK)
+	known := now.Truncate(15 * time.Minute)
+	anchor := known.Add(15 * time.Minute)
 	raw := map[string]any{
-		"generated_at": anchor.Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
+		"generated_at": known.Format(time.RFC3339), "timeframe": "15min", "horizon": 3,
 		"tickers": map[string]any{"SBER": map[string]any{
+			"schema_version": "causal-v2", "source_bar": known.Add(-15 * time.Minute), "as_of": known, "valid_until": known.Add(30 * time.Minute),
 			"direction": 1, "confidence": 0.7, "expected_return": 0.005, "meta_pass": true,
+			"forecast_quality": ai2ForecastQualityFixture(1, 2, 3),
 			"forecast": []map[string]any{
 				{"time": anchor.Format(time.RFC3339), "price": 104.0, "lo": 102.0, "hi": 106.0},
 				{"time": anchor.Add(15 * time.Minute).Format(time.RFC3339), "price": 104.4, "lo": 102.2, "hi": 106.6},
@@ -925,34 +1016,27 @@ func TestAI2ForecastRebaseCompute(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &dashboard{ai: ai, ai2: NewAI2(pj, 0)}
-	f := d.aiTickerForecastCompute(now, "SBER")
-	if len(f.Forecast2) != 3 {
-		t.Fatalf("ожидали 3 точки ИИ2, получили %d", len(f.Forecast2))
+	f := d.aiTickerForecastCached(now, "SBER")
+	if len(f.Bars) != 7 || len(f.Forecast2) != 2 {
+		t.Fatalf("expected seven observed bars and two future targets: %d, %+v", len(f.Bars), f.Forecast2)
 	}
-	bars := ai.DayBars(now, "SBER")
-	if len(bars) == 0 {
-		t.Fatal("нет баров дня для реплея")
+	if !f.Forecast2[0].Time.Equal(anchor.Add(15*time.Minute)) || f.Forecast2[0].Price != 104.4 ||
+		!f.Forecast2[1].Time.Equal(anchor.Add(30*time.Minute)) || f.Forecast2[1].Price != 104.8 {
+		t.Fatal("original forecast times or prices changed", f.Forecast2)
 	}
-	last := bars[len(bars)-1]
-	if !f.Forecast2[0].Time.Equal(last.Bar.Time) || math.Abs(f.Forecast2[0].Price-last.Bar.Close) > 1e-9 {
-		t.Fatalf("первая точка forecast2 должна лечь на последний бар (%v %.2f), got %v %.3f",
-			last.Bar.Time, last.Bar.Close, f.Forecast2[0].Time, f.Forecast2[0].Price)
+	if f.AI2Rec == nil || len(f.AI2Rec.Outcomes) != 3 {
+		t.Fatalf("missing forecast outcomes: %+v", f.AI2Rec)
 	}
-	// Форма сохранена: вторая точка = якорь × (104.4/104.0).
-	want := last.Bar.Close * 104.4 / 104.0
-	if math.Abs(f.Forecast2[1].Price-want) > 1e-9 {
-		t.Fatalf("форма пути должна сохраниться (%.4f), got %.4f", want, f.Forecast2[1].Price)
+	settled := f.AI2Rec.Outcomes[0]
+	if !settled.Time.Equal(anchor) || settled.Price != 104 || settled.Status != "observed" || settled.Actual != 105 {
+		t.Fatalf("settled target lost its forecast or actual close: %+v", settled)
 	}
 }
 
-// TestTuneGridAPI — API фонового грида: старт возвращает ok, состояние отдаёт
-// прогресс, повторный старт отклоняется (409), отмена работает; после отмены
-// состояние не running. Запуск без raw-данных завершается честной ошибкой фазы.
+// TestTuneGridAPI checks conflict while busy and retry after a terminal failure.
+// No research declaration or market data is supplied: no experiment may run.
 func TestTuneGridAPI(t *testing.T) {
 	dir := t.TempDir()
-	// Изоляция CWD: задание грида читает config.json и ai_strategy_data/raw из
-	// рабочего каталога — в тестах их быть не должно, иначе тест запускает РЕАЛЬНЫЙ
-	// перебор на живых данных (пакетный таймаут 15м). Возврат CWD — по завершении.
 	tmpCwd := t.TempDir()
 	oldCwd, _ := os.Getwd()
 	if err := os.Chdir(tmpCwd); err != nil {
@@ -967,49 +1051,65 @@ func TestTuneGridAPI(t *testing.T) {
 	mux.HandleFunc("/api/tune/grid/apply", d.apiTuneGridApplyHandler)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-
-	// Старт: ok (задание ушло в фон).
-	resp, err := http.Post(srv.URL+"/api/tune/grid", "application/json", strings.NewReader(`{"days":30,"top":20,"workers":2}`))
+	// A fixed active-job fixture makes the conflict test independent of how
+	// quickly a separately launched, invalid research request fails.
+	g := d.gridJobP()
+	g.mu.Lock()
+	g.running = true
+	g.st = gridState{Running: true, Phase: "active fixture"}
+	g.mu.Unlock()
+	conflict, err := http.Post(srv.URL+"/api/tune/grid", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"ok":true`) {
-		t.Fatalf("старт: %d %s", resp.StatusCode, b)
+	conflict.Body.Close()
+	if conflict.StatusCode != http.StatusConflict {
+		t.Fatalf("active job: %d, expected 409", conflict.StatusCode)
 	}
-	// Повторный старт — конфликт.
-	resp2, _ := http.Post(srv.URL+"/api/tune/grid", "application/json", strings.NewReader(`{}`))
-	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusConflict {
-		t.Fatalf("повторный старт: %d, ожидался 409", resp2.StatusCode)
-	}
-	// Ждём завершения фона: без raw-данных задание быстро падает в фазу «ошибка».
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := http.Get(srv.URL + "/api/tune/grid/state")
+	g.mu.Lock()
+	g.running = false
+	g.st = gridState{}
+	g.mu.Unlock()
+	// Both attempts must be admitted, fail honestly, release their slot and
+	// finish before the test restores CWD. A completed failure is not a busy job.
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err := http.Post(srv.URL+"/api/tune/grid", "application/json", strings.NewReader(`{"days":30,"top":20,"workers":2}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var st gridState
-		err = json.NewDecoder(r.Body).Decode(&st)
-		r.Body.Close()
-		if err != nil {
-			t.Fatal(err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) {
+			t.Fatalf("attempt %d: %d %s %v", attempt, resp.StatusCode, body, err)
 		}
-		if !st.Running {
-			if st.Phase != "ошибка" || st.Error == "" {
-				t.Fatalf("ожидается фаза «ошибка» с причиной (нет raw-данных), получили %+v", st)
+		complete := false
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			r, err := http.Get(srv.URL + "/api/tune/grid/state")
+			if err != nil {
+				t.Fatal(err)
 			}
-			return
+			var st gridState
+			err = json.NewDecoder(r.Body).Decode(&st)
+			r.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.mu.Lock()
+			active, hasCancel := g.running, g.cancel != nil
+			g.mu.Unlock()
+			if !active && !st.Running {
+				if st.Phase != "ошибка" || st.Error == "" || hasCancel {
+					t.Fatalf("invalid terminal failure: %+v cancel=%v", st, hasCancel)
+				}
+				complete = true
+				break
+			}
+			time.Sleep(time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	// Не дождались (медленная загрузка в окружении с данными) — отменяем.
-	rc, _ := http.Post(srv.URL+"/api/tune/grid/cancel", "application/json", nil)
-	rc.Body.Close()
-	if rc.StatusCode != http.StatusOK {
-		t.Fatalf("отмена: %d", rc.StatusCode)
+		if !complete {
+			t.Fatal("background request did not release its slot before test teardown")
+		}
 	}
 }
 

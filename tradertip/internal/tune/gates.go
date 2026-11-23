@@ -6,7 +6,7 @@ package tune
 // движка: композит-гейт, конфликт-вето, широта, кап-вол, нож/пик, мин-цена,
 // утренний гейт, дневной лимит входов, cooldown после убытка, weak-фильтр,
 // семейство ИИ-фильтров (ai-min-composite/ai-min-rvol/ai-max-vol, ai-confirm,
-// ai-gate-veto) и stop-veto. Состав включённых ступеней настраивается флагом
+// ai-gate-veto). Stop-veto сохранён только для чтения старых схем. Состав включённых ступеней настраивается флагом
 // --tune-gates (по умолчанию — все; пустое значение — прежнее поведение).
 //
 // Принципы прежние: флаг запуска — жёсткий дефолт, бандит только ДОБАВЛЯЕТ
@@ -159,7 +159,7 @@ func AllGateRungs() []GateRung {
 		{Name: "min-price",
 			Tighten: func(th *Thresholds) (float64, float64) {
 				o := th.MinPriceMult
-				th.MinPriceMult = math.Min(o*StepMinPrice, MaxMinPriceMult)
+				th.MinPriceMult = math.Min(or1(o)*StepMinPrice, MaxMinPriceMult)
 				return o, th.MinPriceMult
 			},
 			Loosen: func(th *Thresholds) (float64, float64) {
@@ -168,7 +168,7 @@ func AllGateRungs() []GateRung {
 				return o, th.MinPriceMult
 			},
 			Maxed:  func(th *Thresholds) bool { return th.MinPriceMult >= MaxMinPriceMult-1e-9 },
-			Active: func(th *Thresholds) bool { return th.MinPriceMult > 1.001 },
+			Active: func(th *Thresholds) bool { return th.MinPriceMult > 1 },
 		},
 		{Name: "no-entry-first",
 			Tighten: func(th *Thresholds) (float64, float64) {
@@ -201,7 +201,7 @@ func AllGateRungs() []GateRung {
 		{Name: "cooldown",
 			Tighten: func(th *Thresholds) (float64, float64) {
 				o := th.CooldownMult
-				th.CooldownMult = math.Min(o*StepCooldown, MaxCooldownMult)
+				th.CooldownMult = math.Min(or1(o)*StepCooldown, MaxCooldownMult)
 				return o, th.CooldownMult
 			},
 			Loosen: func(th *Thresholds) (float64, float64) {
@@ -210,7 +210,7 @@ func AllGateRungs() []GateRung {
 				return o, th.CooldownMult
 			},
 			Maxed:  func(th *Thresholds) bool { return th.CooldownMult >= MaxCooldownMult-1e-9 },
-			Active: func(th *Thresholds) bool { return th.CooldownMult > 1.001 },
+			Active: func(th *Thresholds) bool { return th.CooldownMult > 1 },
 		},
 		{Name: "weak-rvol",
 			Tighten: func(th *Thresholds) (float64, float64) {
@@ -340,6 +340,9 @@ var gateRungsByName = func() map[string]GateRung {
 func GateRungNames() []string {
 	out := make([]string, 0, len(gateRungsByName))
 	for _, r := range AllGateRungs() {
+		if r.Name == "stop-veto" {
+			continue
+		}
 		out = append(out, r.Name)
 	}
 	return out
@@ -353,6 +356,9 @@ func buildGateLadder(names []string) []GateRung {
 	}
 	out := make([]GateRung, 0, len(names))
 	for _, n := range names {
+		if n == "stop-veto" {
+			continue
+		}
 		if r, ok := gateRungsByName[n]; ok {
 			out = append(out, r)
 		}
@@ -373,7 +379,7 @@ func tightenGates(rungs []GateRung, st *CellState) (param string, old, newv floa
 
 // relaxGates — один ранг вниз по расширенной лестнице (обратный порядок).
 func relaxGates(rungs []GateRung, st *CellState) (param string, old, newv float64, ok bool) {
-	if st.ExtraSteps <= 0 {
+	if st.ExtraSteps <= 0 || st.ExtraSteps > len(rungs) {
 		return "", 0, 0, false
 	}
 	r := rungs[st.ExtraSteps-1]
@@ -427,6 +433,11 @@ func describeGates(th *Thresholds) string {
 	if th.AIGateVetoSub > 0 {
 		add("ai-gate-veto", -float64(th.AIGateVetoSub), "")
 	}
-	add("stop-veto", th.StopVetoAdd, "")
+	if th.StopVetoAdd > 0 {
+		if s != "" {
+			s += ", "
+		}
+		s += "stop-veto: устаревшее поле, не применяется"
+	}
 	return s
 }

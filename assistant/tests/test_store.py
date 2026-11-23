@@ -1,5 +1,9 @@
+import json
+import os
+import re
+
 import pytest
-from server import config, store
+from server import config, leases, store
 
 
 def _prep(tmp_path, monkeypatch):
@@ -36,11 +40,13 @@ def test_create_scheduled_task_sets_scheduled_status(tmp_path, monkeypatch):
     assert f["interval_s"] == 3600
 
 
-def test_list_sorted_by_priority_and_filters(tmp_path, monkeypatch):
+def test_list_sorted_by_score_and_filters(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
-    store.create_task(text="низкий", priority=1)
-    store.create_task(text="высокий", priority=5, tags=["срочно"])
-    store.create_task(text="средний", priority=3)
+    # T984: priority убран — порядок очереди по score, вычисленному на лету
+    # (срочно+normal ~1.65 > normal ~0.78 > low ~0.4)
+    store.create_task(text="низкий", importance="low")
+    store.create_task(text="высокий", tags=["срочно"])
+    store.create_task(text="средний")
     tasks = store.list_tasks()
     assert [t["text"] for t in tasks] == ["высокий", "средний", "низкий"]
     only_srochno = store.list_tasks(tag="срочно")
@@ -108,6 +114,23 @@ def test_parse_notes_stops_on_trace_tail(tmp_path, monkeypatch):
     assert len(notes) == 1
     assert "🔧" not in notes[0] and "▶" not in notes[0]
     assert "отчёт агента: всё готово" in notes[0]
+
+
+def test_parse_notes_inline_marker_does_not_shadow_section(tmp_path, monkeypatch):
+    """T502: инлайн-упоминание маркера в журнале («…после «## Уточнения»…»)
+    не затеняет настоящую секцию — иначе хвост журнала становился
+    «уточнением» и цикл возвращал решённую задачу в очередь."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="задача")
+    p = store._task_path(t["id"])
+    raw = p.read_text(encoding="utf-8")
+    raw = raw.replace(
+        "## Журнал",
+        "## Журнал\n- 2026-11-06T17:35: итог — журнальные строки пишутся "
+        "в конец файла, после «## Уточнения» маркер инлайн не считается", 1)
+    p.write_text(raw, encoding="utf-8")
+    meta, body = store._parse_frontmatter(raw)
+    assert store._parse_notes(body) == []
 
 
 def test_create_task_blank_text(tmp_path, monkeypatch):
@@ -357,3 +380,160 @@ def test_create_task_refuses_overwrite_existing_id(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         store.create_task(text="задача с коллизией id")
     assert store.read_task(t["id"])["body"] == "первая задача"
+
+def test_atomic_write_text_fsyncs_data_and_dir(tmp_path, monkeypatch):
+    """Долговечность записи (T506, P1 родителя T498): atomic_write_text по
+    умолчанию fsync-ит данные tmp-файла ДО replace и каталог ПОСЛЕ — после
+    отключения питания на диске гарантированно новая версия файла."""
+    _prep(tmp_path, monkeypatch)
+    calls = []
+    real_fsync = os.fsync
+
+    def _spy(fd):
+        calls.append(fd)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _spy)
+    p = tmp_path / "sub" / "state.json"
+    store.atomic_write_text(p, "данные")
+    assert p.read_text(encoding="utf-8") == "данные"
+    assert not list(p.parent.glob("*.tmp"))
+    # минимум два fsync: данные tmp-файла + каталог после replace
+    assert len(calls) >= 2
+
+
+def test_atomic_write_text_fsync_off(tmp_path, monkeypatch):
+    """fsync=False — быстрый путь: содержимое целостно, os.fsync не зовётся."""
+    _prep(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr(os, "fsync", lambda fd: calls.append(fd))
+    p = tmp_path / "fast.json"
+    store.atomic_write_text(p, "быстро", fsync=False)
+    assert p.read_text(encoding="utf-8") == "быстро"
+    assert calls == []
+
+
+def test_atomic_write_cleans_tmp_on_failure(tmp_path, monkeypatch):
+    """Ошибка при замене не оставляет обрывок .tmp (T506): следующий вызов
+    не должен найти чужой мусор и подменить им состояние задачи."""
+    p = tmp_path / "state.json"
+
+    def _fail_replace(src, dst):
+        raise OSError(30, "replace failed")
+
+    monkeypatch.setattr(os, "replace", _fail_replace)
+    with pytest.raises(OSError):
+        store.atomic_write_text(p, "данные")
+    assert not p.exists()
+    assert not list(p.parent.glob("*.tmp"))
+
+
+def _fd_count() -> int:
+    try:
+        return len(os.listdir("/proc/self/fd"))
+    except OSError:
+        return len(os.listdir("/dev/fd"))
+
+
+def test_leases_active_thousand_calls_no_fd_leak(tmp_path, monkeypatch):
+    """Регрессия Errno 24 (T498/T506): leases.active() дёргается /api/health
+    постоянно; 1000 вызовов подряд не должны наращивать число открытых
+    файловых дескрипторов (утечка в health-цепочке валила /api/health и
+    email-poll по лимиту дескрипторов)."""
+    _prep(tmp_path, monkeypatch)
+    config.LEASES.mkdir(parents=True, exist_ok=True)
+    for i in range(5):
+        ld = config.LEASES / ("2026-11-06-T9%02d" % i)
+        ld.mkdir()
+        (ld / "owner.json").write_text(
+            json.dumps({"agent": "claude", "pid": 0,
+                        "started": "2026-11-06T10:00:00",
+                        "lease_until": "2099-01-01T00:00:00"}),
+            encoding="utf-8")
+    before = _fd_count()
+    for _ in range(1000):
+        assert len(leases.active()) == 5
+    # допуск 2 — на транзиентные дескрипторы окружения; утечка дала бы +1000
+    assert _fd_count() <= before + 2
+
+
+def test_claim_writes_owner_json_atomically(tmp_path, monkeypatch):
+    """owner.json аренды — горячий файл (claim/heartbeat/release): пишется
+    через atomic_write_text — атомарная замена + fsync, без обрывка .tmp,
+    который _read_owner прочитала бы как битый JSON (T506)."""
+    _prep(tmp_path, monkeypatch)
+    config.LEASES.mkdir(parents=True, exist_ok=True)
+    t = store.create_task(text="задача под аренду")
+    leases.claim(t["id"], "claude", lease_s=600)
+    ld = config.LEASES / t["id"]
+    owner = json.loads((ld / "owner.json").read_text(encoding="utf-8"))
+    assert owner["agent"] == "claude"
+    assert not list(ld.glob("*.tmp"))
+
+
+def test_title_regeneration_on_text_change(tmp_path, monkeypatch):
+    # ревью T909 F001: авто-title пересоздаётся при замене текста задачи,
+    # своё название владельца (title_custom через PATCH) сохраняется
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="Старое описание задачи")
+    tid = t["id"]
+    assert t["title"] == "Старое описание задачи"
+    store.set_task_text(tid, "Новое описание задачи")
+    assert store.read_task(tid)["title"] == "Новое описание задачи"
+    store.update_task(tid, title="Своё название")
+    r = store.read_task(tid)
+    assert r["title"] == "Своё название" and r["title_custom"] is True
+    store.set_task_text(tid, "Ещё одно описание задачи")
+    assert store.read_task(tid)["title"] == "Своё название"
+    # пустой PATCH снимает название и флаг — автогенерация возвращается
+    store.update_task(tid, title="")
+    r = store.read_task(tid)
+    assert "title" not in r and "title_custom" not in r
+    store.set_task_text(tid, "Финальное описание задачи")
+    assert store.read_task(tid)["title"] == "Финальное описание задачи"
+
+
+def test_edit_note_replaces_text_keeps_position(tmp_path, monkeypatch):
+    """T961: правка уточнения владельца — текст заменён, метка времени и место
+    в хронологии сохранены, остальные заметки не тронуты, в конец дописано
+    «(изменено …)»; пустой текст и чужой индекс запрещены."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="задача")
+    store.append_note(t["id"], "первое уточнение")
+    store.append_note(t["id"], "второе уточнение")
+    old_first = store.read_task(t["id"])["notes"][0]
+    old_ts = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}):", old_first).group(1)
+    r = store.edit_note(t["id"], 0, "первое уточнение, но точнее")
+    notes = r["notes"]
+    assert len(notes) == 2
+    assert notes[0].startswith(old_ts + ": ")
+    assert "первое уточнение, но точнее" in notes[0]
+    assert "(изменено " in notes[0]
+    assert "второе уточнение" in notes[1]
+    # старый текст уходит из секции
+    raw = store._task_path(t["id"]).read_text(encoding="utf-8")
+    assert "первое уточнение\n" not in raw
+    with pytest.raises(ValueError):
+        store.edit_note(t["id"], 0, "   ")
+    with pytest.raises(IndexError):
+        store.edit_note(t["id"], 5, "x")
+
+
+def test_frontmatter_hex_id_stays_string(tmp_path, monkeypatch):
+    """Бага 18.11 (владелец: «перестали показываться списки задач»): hex-id
+    из 12 символов (run_id в review_attempt_id) вида 21e491929223 совпадает
+    с записью числа в Python — literal_eval даёт float inf, JSON-сериализация
+    ответа /api/tasks падает (ValueError: Out of range float values), и весь
+    список задач отдаёт 500. Значение-строка обязано читаться обратно
+    строкой, если literal_eval не воспроизводит исходную запись."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="задача-ревью", tags=["review"])
+    store.update_task(t["id"], review_of="2026-11-18-T1159",
+                      review_attempt_id="21e491929223")
+    meta, _ = store._parse_frontmatter(
+        store._task_path(t["id"]).read_text(encoding="utf-8"))
+    assert meta["review_attempt_id"] == "21e491929223"
+    assert meta["review_of"] == "2026-11-18-T1159"
+    # честные числа парсятся как раньше
+    assert meta["rev"] == 2
+    assert meta["tags"] == ["review"]

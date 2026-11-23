@@ -1,6 +1,7 @@
 package aistrat
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -19,6 +20,8 @@ type TakeProfit struct {
 
 // LabeledBar — размеченный бар (Блок 2): сырые данные + целевая метка + максим. выигрыш.
 type LabeledBar struct {
+	NoBuy        bool      `json:"no_buy,omitempty"`
+	LabelKnownAt time.Time `json:"label_known_at,omitempty"`
 	BarRecord
 	Target      int          // 1=покупка, -1=продажа(шорт), 0=hold
 	GainPct     float64      // гипотетическая максимальная прибыль бар-точки (для отчёта/топ-10)
@@ -58,9 +61,10 @@ func (a *DayAnalyzer) AnalyzeDay(day time.Time) (DaySummary, error) {
 	if err != nil {
 		return DaySummary{}, err
 	}
-	labeled := a.LabelBars(data)
+	labeled := a.TrainingBars(data)
 	if err := a.AppendToDataset(labeled); err != nil {
 		a.log(fmt.Sprintf("[aistrat] WARN датасет %s: %v", day.Format("2006-01-02"), err))
+		return DaySummary{}, err
 	}
 	rep := a.generateReport(day, labeled)
 	dir, derr := a.cfg.Dir("reports")
@@ -90,41 +94,63 @@ func (a *DayAnalyzer) AnalyzeDay(day time.Time) (DaySummary, error) {
 // LabelBars (label_bars) — разметка целевых точек по всем тикерам дня.
 func (a *DayAnalyzer) LabelBars(data []BarRecord) []LabeledBar {
 	lb := a.cfg.Labeling
-	// Группируем бары по тикеру (getDayData уже сортирует по времени внутри тикера).
-	byTicker := map[string][]BarRecord{}
+	step := labelStep(a.cfg)
+	byDay := map[string][]BarRecord{}
 	order := []string{}
 	for _, r := range data {
-		if _, ok := byTicker[r.Ticker]; !ok {
-			order = append(order, r.Ticker)
+		key := labelDayKey(r)
+		if _, ok := byDay[key]; !ok {
+			order = append(order, key)
 		}
-		byTicker[r.Ticker] = append(byTicker[r.Ticker], r)
+		byDay[key] = append(byDay[key], r)
 	}
 	var out []LabeledBar
-	for _, t := range order {
-		bars := byTicker[t]
-		if lb.Mode != "pivot" {
-			// Прежний путь (режим "clean"): независимые точки без анализа пар.
-			for i := range bars {
-				trg, gain := a.labelAt(bars, i, lb)
-				if trg == TargetHold {
-					continue
-				}
-				if trg == TargetBuy && !knifeBuyOK(bars, i, a.cfg.Reversal) {
-					continue
-				}
-				out = append(out, LabeledBar{BarRecord: bars[i], Target: trg, GainPct: gain})
+	for _, key := range order {
+		bars := byDay[key]
+		sort.SliceStable(bars, func(i, j int) bool { return bars[i].Bar.Time.Before(bars[j].Bar.Time) })
+		var buys, sells []LabeledBar
+		segments := make(map[time.Time]int, len(bars))
+		for start := 0; start < len(bars); {
+			end := start + 1
+			for end < len(bars) && adjacentLabelBars(bars[end-1], bars[end], step) {
+				end++
 			}
-			continue
+			run := bars[start:end]
+			if lb.Mode == "pivot" {
+				b, s := a.pairCandidates(run, lb)
+				buys, sells = append(buys, b...), append(sells, s...)
+				for _, row := range run {
+					segments[row.Bar.Time] = start
+				}
+			} else {
+				for i, row := range run {
+					trg, gain := a.labelAt(run, i, lb)
+					if trg != TargetHold && (trg != TargetBuy || knifeBuyOK(run, i, a.cfg.Reversal)) {
+						out = append(out, LabeledBar{BarRecord: row, Target: trg, GainPct: gain})
+					}
+				}
+			}
+			start = end
 		}
-		// Пары «покупка→продажа» (pivot): собираем кандидатов — покупки во впадинах,
-		// продажи в вершинах, — затем строим ОПТИМАЛЬНУЮ чередующуюся цепочку пар:
-		// BUY→SELL→BUY→SELL… начиная с BUY, следующая пара строго после предыдущей
-		// (время buy_i < sell_i < buy_{i+1}). Не больше MaxPointsPerDay пар — это и есть
-		// потолок «не более N каждого»: N покупок и N продаж.
-		buys, sells := a.pairCandidates(bars, lb)
-		out = append(out, optimalPairs(buys, sells, lb.MaxPointsPerDay, lb.MinPairProfitPct)...)
+		out = append(out, optimalPairsWithin(buys, sells, lb.MaxPointsPerDay, lb.MinPairProfitPct, segments)...)
 	}
 	return out
+}
+
+func labelStep(cfg Config) time.Duration {
+	if cfg.AnalysisIntervalMin <= 0 {
+		return 5 * time.Minute
+	}
+	return time.Duration(cfg.AnalysisIntervalMin) * time.Minute
+}
+
+func labelDayKey(row BarRecord) string {
+	return row.Ticker + "/" + row.Bar.Time.In(mskZone).Format(time.DateOnly)
+}
+
+func adjacentLabelBars(previous, current BarRecord, step time.Duration) bool {
+	return current.Bar.Time.Sub(previous.Bar.Time) == step &&
+		dayKeyOf(previous.Bar.Time) == dayKeyOf(current.Bar.Time)
 }
 
 // pairCandidates собирает кандидатов пары «купил→продал» за день (покупки и продажи в
@@ -214,6 +240,10 @@ func (a *DayAnalyzer) pairCandidates(bars []BarRecord, lb Labeling) (buys, sells
 // чередующиеся пары. Динамическое программирование по продажам (последней закрытой паре)
 // с восстановлением цепочки.
 func optimalPairs(buys, sells []LabeledBar, maxPairs int, minPairPct float64) []LabeledBar {
+	return optimalPairsWithin(buys, sells, maxPairs, minPairPct, nil)
+}
+
+func optimalPairsWithin(buys, sells []LabeledBar, maxPairs int, minPairPct float64, segments map[time.Time]int) []LabeledBar {
 	if len(buys) == 0 || len(sells) == 0 {
 		return nil
 	}
@@ -228,7 +258,7 @@ func optimalPairs(buys, sells []LabeledBar, maxPairs int, minPairPct float64) []
 	// и допуск по минимальному порогу. Порог в % от цены покупки.
 	pairProfit := func(b, s int) (bool, float64) {
 		bp := buys[b].Bar.Low
-		if bp <= 0 {
+		if bp <= 0 || segments != nil && segments[buys[b].Bar.Time] != segments[sells[s].Bar.Time] {
 			return false, 0
 		}
 		p := sells[s].Bar.High - bp
@@ -490,102 +520,15 @@ func labelBar(bars []BarRecord, i int, x, y float64, n int) (target int, gain fl
 // Формат строки: <encodeLine бара> + TAB + target. Точки раскладываются по подкаталогам
 // как у raw: labeled/<год>/<мес>/<день>/<ticker>.txt (тикер следует из имени файла).
 func (a *DayAnalyzer) AppendToDataset(labeled []LabeledBar) error {
-	type fs struct {
-		f    *os.File
-		seen map[string]bool // тикер+"\x00"+время — уже записанные бары файла (анти-дубликаты)
-	}
-	bufs := map[string]*fs{}
-	var order []string
-	getF := func(p, ticker string) (*fs, error) {
-		if st, ok := bufs[p]; ok {
-			return st, nil
-		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return nil, err
-		}
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return nil, err
-		}
-		st := &fs{f: f, seen: map[string]bool{}}
-		// Собираем уже записанные бары файла, чтобы повторная разметка того же дня
-		// (CloseDay после рестарта/повторного запуска) НЕ задваивала строки на диске.
-		if b, rerr := os.ReadFile(p); rerr == nil {
-			for _, line := range strings.Split(string(b), "\n") {
-				line = strings.TrimRight(line, "\n")
-				if strings.TrimSpace(line) == "" {
-					continue
-				}
-				if tab := strings.LastIndexByte(line, '\t'); tab >= 0 {
-					if rec, ok := decodeLine(ticker, line[:tab]); ok {
-						// Ключ — по моменту в UTC: бары файла после decodeLine теперь в МСК,
-						// а входящие — в любой локации; RFC3339-строка смещения различала бы
-						// один и тот же бар (см. getDayData) и повторно дублировала бы его.
-						st.seen[ticker+"\x00"+rec.Bar.Time.UTC().Format(time.RFC3339Nano)] = true
-					}
-				}
-			}
-		}
-		bufs[p] = st
-		order = append(order, p)
-		return st, nil
-	}
-	for _, lb := range labeled {
-		if lb.Ticker == "" {
-			continue // точка без тикера неразличима по файловой структуре — пропускаем
-		}
-		p, err := a.labeledPath(lb.BarRecord)
-		if err != nil {
-			return err
-		}
-		st, err := getF(p, lb.Ticker)
-		if err != nil {
-			return err
-		}
-		key := lb.Ticker + "\x00" + lb.Bar.Time.UTC().Format(time.RFC3339Nano)
-		if st.seen[key] {
-			continue // бар уже размечен в этом файле — не добавляем повторно
-		}
-		st.seen[key] = true
-		line := encodeLine(lb.BarRecord)
-		line = strings.TrimRight(line, "\n") + fmt.Sprintf("\t%d\n", lb.Target)
-		if _, err := st.f.WriteString(line); err != nil {
-			return err
-		}
-	}
-	for _, p := range order {
-		_ = bufs[p].f.Close()
-	}
-	return nil
+	_, err := a.AppendToDatasetContext(context.Background(), labeled)
+	return err
 }
 
-// WriteAllToDataset — пересоздаёт размеченный датасет с нуля из заданных точек:
-// чистит все подкаталоги labeled/ и записывает точки заново по
-// labeled/<год>/<мес>/<день>/<ticker>.txt (без дубликатов). Используется принудительной
-// переразметкой всех сырых данных.
+// WriteAllToDataset publishes a complete replacement only after all rows persist.
+// Previous versions and legacy inputs remain intact for recovery/export.
 func (a *DayAnalyzer) WriteAllToDataset(labeled []LabeledBar) error {
-	dir, err := a.cfg.Dir("labeled")
-	if err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return a.AppendToDataset(labeled)
-}
-
-// labeledPath возвращает файл точки в labeled/<год>/<мес>/<день>/<ticker>.txt —
-// та же структура подкаталогов, что и у сырых баров в raw/.
-func (a *DayAnalyzer) labeledPath(rec BarRecord) (string, error) {
-	dir, err := a.cfg.Dir("labeled")
-	if err != nil {
-		return "", err
-	}
-	t := rec.Bar.Time
-	return filepath.Join(dir, t.Format("2006"), t.Format("01"), t.Format("02"), rec.Ticker+".txt"), nil
+	_, err := a.WriteAllToDatasetContext(context.Background(), labeled)
+	return err
 }
 
 // DaySummary — сводка анализа дня (для UI/log).

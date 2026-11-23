@@ -10,6 +10,9 @@ package main
 // «Поведение бумаг» на /proactive (фоновое задание behavior_web.go).
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,13 +30,15 @@ type studyProgress func(done, total int, note string)
 
 // studyResult — итог исследования (для UI и CLI).
 type studyResult struct {
-	Studied    int            `json:"studied"`
-	FromRaw    int            `json:"fromRaw"` // бумаг, чьи дневные собраны из RAW-поминуток
-	Rules      int            `json:"rules"`
-	Characters map[string]int `json:"characters"`
-	Global     []string       `json:"global"` // строки сводки рынка
-	Top        []string       `json:"top"`    // бумаги с выраженными правилами
-	BuiltAt    string         `json:"builtAt"`
+	Studied    int                         `json:"studied"`
+	FromRaw    int                         `json:"fromRaw"` // бумаг, чьи дневные собраны из RAW-поминуток
+	Rules      int                         `json:"rules"`
+	Characters map[string]int              `json:"characters"`
+	Global     []string                    `json:"global"` // строки сводки рынка
+	Top        []string                    `json:"top"`    // бумаги с выраженными правилами
+	BuiltAt    string                      `json:"builtAt"`
+	Status     string                      `json:"status"`
+	Draft      *behavior.StudyDraftReceipt `json:"draft,omitempty"`
 }
 
 // countBehaviorRules — сколько правил бумаги прошло гейты.
@@ -113,10 +118,24 @@ func contVerb(c float64) string {
 // паспорта → файл правил + BEHAVIOR.md. cancelled() проверяется между
 // тикерами (true — вернуть ErrStudyCancelled).
 func runBehaviorStudy(stocks []Stock, prog studyProgress, cancelled func() bool) (*studyResult, error) {
+	return runBehaviorStudyAt(defaultBehaviorPaths(), stocks, prog, cancelled)
+}
+
+func runBehaviorStudyAt(paths behaviorPaths, stocks []Stock, prog studyProgress, cancelled func() bool) (*studyResult, error) {
 	total := len(stocks)
-	if total == 0 {
+	if total == 0 || total > 8192 {
 		return nil, fmt.Errorf("рабочий список пуст")
 	}
+	seen := map[string]bool{}
+	for _, stock := range stocks {
+		if !behaviorTickerPattern.MatchString(stock.Ticker) || seen[stock.Ticker] {
+			return nil, fmt.Errorf("invalid or duplicate behavior ticker")
+		}
+		seen[stock.Ticker] = true
+	}
+	now := time.Now()
+	inputs := make([]behavior.StudyInput, total)
+	failures := make([]error, total)
 	if prog != nil {
 		prog(0, total, "сбор дневных баров (кэш / RAW-поминутки)")
 	}
@@ -141,22 +160,43 @@ func runBehaviorStudy(stocks []Stock, prog studyProgress, cancelled func() bool)
 			if cancelled != nil && cancelled() {
 				return
 			}
-			var bars []behavior.Bar
-			raw := false
-			if b := loadBehaviorCache(st.Ticker); len(b) > 0 {
-				bars = b
-			} else {
-				bars = rawDailyBars(simRawRoot, st.Ticker)
-				raw = len(bars) > 0
+			bars, err := readBehaviorCacheFile(filepath.Join(paths.cacheDir(), st.Ticker+".json"))
+			if err != nil {
+				failures[i] = fmt.Errorf("daily cache unavailable or invalid for %s", st.Ticker)
+				return
 			}
-			if raw {
-				_ = saveBehaviorCache(st.Ticker, bars) // производный кэш дневных
+			raw := false
+			source := "DAILY_CACHE"
+			if len(bars) == 0 {
+				bars = rawDailyBars(paths.Raw, st.Ticker)
+				raw = len(bars) > 0
+				source = "RAW_AGGREGATE_UNATTESTED"
+			}
+			bars, err = mergeBehaviorCandles(bars, nil, now)
+			if err != nil {
+				failures[i] = fmt.Errorf("daily observations invalid or future-dated for %s", st.Ticker)
+				return
+			}
+			input := behavior.StudyInput{Source: source, Status: "MISSING", Rows: len(bars)}
+			if len(bars) > 0 {
+				encoded, e := json.Marshal(bars)
+				if e != nil {
+					failures[i] = fmt.Errorf("daily input encoding")
+					return
+				}
+				digest := sha256.Sum256(encoded)
+				input.SHA256 = hex.EncodeToString(digest[:])
+				input.First = bars[0].Date.Format("2006-01-02")
+				input.Last = bars[len(bars)-1].Date.Format("2006-01-02")
+				input.Status = "INSUFFICIENT"
 			}
 			mu.Lock()
 			fromRawFlags[i] = raw
 			if sb := behavior.Study(st.Ticker, bars); sb != nil {
 				results[i] = sb
+				input.Status = "STUDIED"
 			}
+			inputs[i] = input
 			mu.Unlock()
 			done := int(doneCount.Add(1))
 			if prog != nil {
@@ -167,6 +207,11 @@ func runBehaviorStudy(stocks []Stock, prog studyProgress, cancelled func() bool)
 	wg.Wait()
 	if cancelledNow || (cancelled != nil && cancelled()) {
 		return nil, ErrStudyCancelled
+	}
+	for _, err := range failures {
+		if err != nil {
+			return nil, err
+		}
 	}
 	var all []*behavior.StockBehavior
 	fromRaw := 0
@@ -184,28 +229,41 @@ func runBehaviorStudy(stocks []Stock, prog studyProgress, cancelled func() bool)
 	}
 
 	// Файл правил.
-	f := &behavior.File{Schema: behavior.Schema, Built: time.Now(), Tickers: map[string]*behavior.StockBehavior{}}
+	f := &behavior.File{Schema: behavior.Schema, Built: now, Tickers: map[string]*behavior.StockBehavior{}}
 	for _, sb := range all {
 		f.Tickers[sb.Ticker] = sb
 		f.Days += sb.Days
 	}
-	if err := behavior.Save(filepath.Dir(behaviorRulesPath()), f); err != nil {
-		return nil, err
-	}
 
 	// Глобальные агрегаты.
-	res := &studyResult{Characters: map[string]int{}, BuiltAt: time.Now().Format("02.01.2006 15:04")}
+	res := &studyResult{Characters: map[string]int{}, BuiltAt: now.Format(time.RFC3339), Status: "RESEARCH_ONLY"}
 	rules := 0
 	for _, sb := range all {
 		res.Characters[sb.Character]++
 		rules += countBehaviorRules(sb)
 	}
+	res.FromRaw = fromRaw
 	res.Studied = len(all)
 	res.Rules = rules
 	res.Global = globalSummary(all)
 	res.Top = topRulesList(all)
 
-	writeBehaviorMD(all, res)
+	inputMap := map[string]behavior.StudyInput{}
+	for i, stock := range stocks {
+		inputMap[stock.Ticker] = inputs[i]
+	}
+	if cancelled != nil && cancelled() {
+		return nil, ErrStudyCancelled
+	}
+	summary, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	receipt, err := behavior.SaveStudyDraft(paths.Data, f, inputMap, renderBehaviorMD(all, res), summary)
+	if err != nil {
+		return nil, err
+	}
+	res.Draft = &receipt
 	if prog != nil {
 		prog(len(all), total, "готово")
 	}
@@ -339,12 +397,12 @@ func globalSummary(all []*behavior.StockBehavior) []string {
 }
 
 // writeBehaviorMD — отчёт-файл.
-func writeBehaviorMD(all []*behavior.StockBehavior, res *studyResult) {
+func renderBehaviorMD(all []*behavior.StockBehavior, res *studyResult) []byte {
 	var b strings.Builder
-	b.WriteString("# Поведение бумаг за 10 лет (дневные свечи)\n\n")
-	b.WriteString(fmt.Sprintf("_Построено %s. Бумаг с профилем: %d (моментум %d / реверс %d / нейтральные %d). Активных правил: %d._\n\n",
+	b.WriteString("# Исследование поведения бумаг по доступным дневным свечам\n\n")
+	b.WriteString(fmt.Sprintf("_Построено %s. Бумаг с профилем: %d (моментум %d / реверс %d / нейтральные %d). Исследовательских правил-кандидатов: %d._\n\n",
 		res.BuiltAt, res.Studied, res.Characters["моментум"], res.Characters["реверс"], res.Characters["нейтральная"], res.Rules))
-	b.WriteString("Гейты правил: N ≥ 100 (гэпы) / 150 (серии) / 60 (просадки) событий, знак эффекта одинаков во всех трёх третях истории. Бумаги без устойчивого поведения остаются на общих порогах.\n\n")
+	b.WriteString("Статус RESEARCH_ONLY: активные правила не изменены; доходность после расходов и независимая проверка не подтверждены.\n\nГейты правил: N ≥ 100 (гэпы) / 150 (серии) / 60 (просадки) событий, знак эффекта одинаков во всех трёх третях истории. Бумаги без устойчивого поведения остаются на общих порогах.\n\n")
 	b.WriteString("## Сводка рынка\n\n")
 	for _, l := range res.Global {
 		b.WriteString("- " + l + "\n")
@@ -364,14 +422,13 @@ func writeBehaviorMD(all []*behavior.StockBehavior, res *studyResult) {
 		b.WriteString(fmt.Sprintf("| %s | %d | %s | %.2f | %.2f | %.2f |\n",
 			sb.Ticker, sb.Days, sb.Character, sb.Momentum, sb.RangeMed, sb.ADR))
 	}
-	if err := os.WriteFile("BEHAVIOR.md", []byte(b.String()), 0o644); err != nil {
-		fmt.Println("[behavior] BEHAVIOR.md:", err)
-	}
+	return []byte(b.String())
 }
 
 // runBehaviorStudyCLI — CLI-обёртка.
-func runBehaviorStudyCLI(stocks []Stock) {
-	res, err := runBehaviorStudy(stocks, func(done, total int, note string) {
+func runBehaviorStudyCLI(stocks []Stock) { runBehaviorStudyCLIAt(defaultBehaviorPaths(), stocks) }
+func runBehaviorStudyCLIAt(paths behaviorPaths, stocks []Stock) {
+	res, err := runBehaviorStudyAt(paths, stocks, func(done, total int, note string) {
 		if done%20 == 0 || done == total {
 			fmt.Printf("  [%d/%d] %s\n", done, total, note)
 		}
@@ -381,11 +438,11 @@ func runBehaviorStudyCLI(stocks []Stock) {
 		os.Exit(1)
 	}
 	fmt.Println()
-	fmt.Println("══════ ПОВЕДЕНЧЕСКИЙ ПАСПОРТ РЫНКА (10 лет дневных свечей) ══════")
+	fmt.Println("══════ ИССЛЕДОВАНИЕ ПОВЕДЕНИЯ РЫНКА (доступные дневные свечи) ══════")
 	fmt.Printf("бумаг с профилем: %d; из RAW-поминуток: %d\n", res.Studied, res.FromRaw)
 	fmt.Printf("характер: моментум %d / реверс %d / нейтральные %d / мало данных %d\n",
 		res.Characters["моментум"], res.Characters["реверс"], res.Characters["нейтральная"], res.Characters["мало данных"])
-	fmt.Printf("активных правил (гейты N + стабильность по третям): %d\n", res.Rules)
+	fmt.Printf("кандидатов правил (гейты N + стабильность по третям; без OOS-допуска): %d\n", res.Rules)
 	for _, l := range res.Global {
 		fmt.Println("  " + l)
 	}
@@ -393,11 +450,21 @@ func runBehaviorStudyCLI(stocks []Stock) {
 	for _, l := range res.Top {
 		fmt.Println("  " + l)
 	}
-	fmt.Printf("\n[behavior] отчёт: BEHAVIOR.md; правила: %s — применятся при следующем старте движка\n", behaviorRulesPath())
+	fmt.Printf("\n[behavior] RESEARCH_ONLY: кандидат %s; отчёт внутри behavior/research-drafts. Активные правила не изменены.\n", res.Draft.ID)
 }
 
 // ErrStudyCancelled — исследование отменено пользователем.
 var ErrStudyCancelled = fmt.Errorf("исследование отменено")
 
 // behaviorRulesPath — файл правил поведенческого слоя.
-func behaviorRulesPath() string { return filepath.Join("data", "behavior", "stock-behavior.json") }
+func behaviorRulesPath() string { return defaultBehaviorPaths().rulesPath() }
+
+func behaviorSummaryID(result studyResult) string {
+	result.Draft = nil
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}

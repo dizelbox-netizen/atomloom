@@ -77,6 +77,11 @@ on run argv
         set winId to id of (first window whose its document is agentDoc)
         set agentWin to window id winId
         set myTab to make new tab at end of tabs of agentWin with properties {URL:substr}
+        -- 12.11: make new document оставляет пустую вкладку (favorites) —
+        -- именно из неё растут «пустые окна»; агентская вкладка всегда в конце.
+        try
+          if (count of tabs of agentWin) > 1 then close (tab 1 of agentWin)
+        end try
         try
           set miniaturized of agentWin to true
         end try

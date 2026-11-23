@@ -2,17 +2,15 @@ import { memo } from "react";
 import type { Task } from "../types";
 import { STATUS_LABEL } from "../types";
 import { capFirst, fmtMskShort } from "../utils";
+import { STATUS_STYLE } from "../ui/status";
 
-/** Палитра схемы по статусу: chip — бейдж, strip — акцент-полоса слева. */
-const statusColor: Record<string, { chip: string; dot: string; strip: string }> = {
-  open: { chip: "bg-sky-500/15 text-sky-300", dot: "bg-sky-400", strip: "from-sky-400/80 to-sky-500/40" },
-  in_progress: { chip: "bg-amber-500/15 text-amber-300", dot: "bg-amber-400", strip: "from-amber-400/80 to-amber-500/40" },
-  blocked: { chip: "bg-rose-500/15 text-rose-300", dot: "bg-rose-400", strip: "from-rose-400/80 to-rose-500/40" },
-  done: { chip: "bg-emerald-500/15 text-emerald-300", dot: "bg-emerald-400", strip: "from-emerald-400/80 to-emerald-500/40" },
-  dropped: { chip: "bg-slate-500/15 text-slate-400", dot: "bg-slate-400", strip: "from-slate-500/60 to-slate-500/30" },
-  scheduled: { chip: "bg-violet-500/15 text-violet-300", dot: "bg-violet-400", strip: "from-violet-400/80 to-violet-500/40" },
-  archived: { chip: "bg-zinc-500/15 text-zinc-400", dot: "bg-zinc-500", strip: "from-zinc-500/60 to-zinc-600/30" },
-};
+/** Палитра схемы по статусу (поручение владельца T527: карточка должна
+ *  читаться по цвету с первого взгляда — выполняющиеся оранжевым, ожидающие
+ *  голубым, готовые зелёным, проблемные красным):
+ *  chip — бейдж, strip — акцент-полоса слева, border/bg — рамка и фон карточки. */
+// Единая палитра статусов (Этап 10, T522): раньше карта дублировалась здесь,
+// в FilterBar и TaskDetailPanel с расхождениями; теперь источник — ui/status.ts.
+const statusColor: Record<string, { chip: string; dot: string; strip: string; border: string; tint: string }> = STATUS_STYLE;
 const runnerLabel: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
@@ -23,11 +21,6 @@ function fmtShort(iso?: string): string {
   return fmtMskShort(iso);
 }
 
-function prioClass(p: number): string {
-  if (p >= 0.8) return "bg-accent/15 text-accent-2 border-accent/30";
-  if (p >= 0.5) return "bg-sky-500/15 text-sky-300 border-sky-500/25";
-  return "bg-edge/60 text-muted border-edge";
-}
 
 /** Короткий номер задачи вида «T224» из id «2026-10-23-T224» (решение
  *  владельца T224: в карточке вместо веса приоритета — номер задачи). */
@@ -52,6 +45,7 @@ function TaskCardBase({
   subsDone,
   unread,
   onSelect,
+  onCancel,
 }: {
   task: Task;
   selected: boolean;
@@ -60,6 +54,9 @@ function TaskCardBase({
   /** Задача готова, но пользователь её ещё не открывал. */
   unread?: boolean;
   onSelect: (id: string) => void;
+  /** Отмена задачи прямо с карточки (07.11: у любой задачи очереди должна
+   *  быть кнопка отмены). Не задана — кнопка не рисуется. */
+  onCancel?: (id: string) => void;
 }) {
   const sc = statusColor[task.status] ?? statusColor.open;
   const children = task.children ?? [];
@@ -72,35 +69,77 @@ function TaskCardBase({
   const subDone = Math.min(subsDone ?? 0, subTotal);
   const subPct = subTotal > 0 ? Math.round((subDone / subTotal) * 100) : 0;
 
+  // Проблемные задачи (dead-letter — автоповтор остановлен) всегда красные,
+  // независимо от текущего статуса
+  const effective = task.dead_lettered ? statusColor.blocked : sc;
+  // Отмена показывается у живых задач очереди (решённые/архив не отменяют)
+  const cancellable =
+    Boolean(onCancel) &&
+    task.status !== "done" &&
+    task.status !== "dropped" &&
+    task.status !== "archived";
   return (
-    <button
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(task.id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(task.id);
+        }
+      }}
       className={`group relative w-full text-left rounded-xl overflow-hidden border flex flex-col
         bg-gradient-to-br from-surface/80 to-panel-2/30 transition-all
         ${selected
           ? "border-accent ring-1 ring-accent/30 shadow-lg shadow-accent/5"
           : unread
             ? "border-emerald-400/50 hover:border-emerald-300/70 hover:-translate-y-0.5 hover:shadow-md hover:shadow-black/20"
-            : "border-edge hover:border-accent-2/50 hover:-translate-y-0.5 hover:shadow-md hover:shadow-black/20"}`}
+            : `${effective.border} hover:border-accent-2/50 hover:-translate-y-0.5 hover:shadow-md hover:shadow-black/20 ${
+                task.status === "in_progress" ? "shadow-sm shadow-amber-500/10" : ""
+              }`}
+        ${task.status === "in_progress" && !selected ? "animate-[pulse-soft_3s_ease-in-out_infinite]" : ""}`}
     >
-      {/* Акцент-полоса статуса слева */}
+      {/* Кнопка отмены — в углу, видна на hover; сама карточка ниже остаётся
+          кнопкой открытия, поэтому отмену нельзя вложить в неё (div-обёртка). */}
+      {cancellable && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onCancel?.(task.id);
+          }}
+          title={
+            task.status === "scheduled"
+              ? "Отменить шаблон: экземпляры по расписанию больше не создаются"
+              : "Отменить задачу (статус «отменена»)"
+          }
+          aria-label="Отменить задачу"
+          className="absolute top-1.5 right-1.5 z-10 h-6 w-6 rounded-md border border-rose-500/30
+            bg-surface/85 text-rose-300 text-xs leading-none opacity-0 transition-opacity
+            hover:bg-rose-500/20 group-hover:opacity-100 focus-visible:opacity-100"
+        >
+          ✕
+        </button>
+      )}
+      {/* Тинт статуса поверх фона + акцент-полоса статуса слева */}
+      {effective.tint && (
+        <span className={`absolute inset-0 pointer-events-none ${effective.tint}`} aria-hidden="true" />
+      )}
       <span
-        className={`absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-b ${sc.strip}`}
+        className={`absolute left-0 top-0 bottom-0 w-1 bg-gradient-to-b ${effective.strip}`}
         aria-hidden="true"
       />
       <div className="p-3 pl-4 flex flex-col flex-1">
         {/* Шапка: статус, мелочи, приоритет */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium ${sc.chip}`}>
+          <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium ${effective.chip}`}>
             <span
-              className={`h-1.5 w-1.5 rounded-full ${sc.dot} ${
+              className={`h-1.5 w-1.5 rounded-full ${effective.dot} ${
                 task.status === "in_progress" ? "animate-pulse" : ""
               }`}
             />
             {STATUS_LABEL[task.status]}
-            {task.status === "in_progress" && task.assignee && (
-              <span className="font-semibold">· ⚡ {task.assignee}</span>
-            )}
+            {/* исполнителя здесь не дублируем — ниже есть бейдж «⚡ решает X» (T1038) */}
           </span>
           {unread && (
             <span
@@ -112,30 +151,30 @@ function TaskCardBase({
             </span>
           )}
           {task.status === "scheduled" && task.schedule && (
-            <span className="text-[11px] text-violet-300" title={`Расписание: ${task.schedule}`}>
+            <span className="text-[0.75rem] text-violet-300" title={`Расписание: ${task.schedule}`}>
               🔁 {task.schedule}
             </span>
           )}
           {(task.kind === "skill" || Boolean(task.skill)) && (
             <span
-              className="text-[11px] text-teal-300"
+              className="text-[0.75rem] text-teal-300"
               title="Типизированная задача (скил) — см. Skills"
             >
               🧩 {task.skill || "скил"}
             </span>
           )}
           {task.executor?.provider && (
-            <span className="text-[11px] text-muted" title="Исполнитель (подзадача)">
+            <span className="text-[0.75rem] text-muted" title="Исполнитель (подзадача)">
               🤖 {task.executor.provider}/{task.executor.model}
             </span>
           )}
           {task.runner && task.runner !== "any" && task.status !== "in_progress" && (
-            <span className="text-[11px] text-accent-2" title="Разрешённый исполнитель очереди">
+            <span className="text-[0.75rem] text-accent-2" title="Разрешённый исполнитель очереди">
               только {runnerLabel[task.runner] ?? task.runner}
             </span>
           )}
           {task.dead_lettered && (
-            <span className="text-[11px] text-rose-300" title="Автоповтор остановлен после лимита попыток">
+            <span className="text-[0.75rem] text-rose-300" title="Автоповтор остановлен после лимита попыток">
               📵 dead-letter
             </span>
           )}
@@ -153,17 +192,15 @@ function TaskCardBase({
           )}
         </div>
 
-        {/* Текст задачи: с заглавной буквы, ограничен 200 символами (высота
-            карточки фиксирована — длинные описания не растягивают панель) */}
-        <div className="mt-1.5 text-[15px] leading-snug line-clamp-3 text-text">
-          {clip(task.text)}
+        {/* Короткое название (T906): автогенерация из описания на сервере,
+            до 120 символов; у старых задач без title — прежний текст (клип 200).
+            Полное описание — вкладкой «Описание» в панели задачи (14.11). */}
+        <div className="mt-1.5 text-[0.9375rem] leading-snug line-clamp-3 text-text">
+          {clip(task.title ?? task.text)}
         </div>
-        {task.score_reason && (
-          <div className="mt-1 text-[11px] text-muted line-clamp-1">{task.score_reason}</div>
-        )}
 
         {/* Мета-строка: уточнения, вложения, подзадачи */}
-        <div className="mt-2 flex items-center gap-2 flex-wrap text-[11px] text-muted">
+        <div className="mt-2 flex items-center gap-2 flex-wrap text-[0.75rem] text-muted">
           {notesCount > 0 && (
             <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300/90" title="Уточнения к задаче">
               💬 {notesCount}
@@ -182,6 +219,22 @@ function TaskCardBase({
               ⬇ {subDone}/{subTotal}
             </span>
           )}
+          {/* T527: у дочерней задачи — бейдж родителя (карточка открывает
+              подзадачу, там кнопка «↖ Родительская задача» в шапке). */}
+          {task.parent && (
+            <span
+              className="px-1.5 py-0.5 rounded bg-accent-2/10 text-accent-2"
+              title={`Дочерняя задача: родитель ${task.parent} — откройте её, в шапке кнопка «↖ Родительская задача»`}
+            >
+              ↖ {shortTaskNo(task.parent)}
+            </span>
+          )}
+          {task.review_of && (
+            <span className="px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-300"
+              title={`Ревью результата задачи ${task.review_of}`}>
+              Ревью {shortTaskNo(task.review_of)}
+            </span>
+          )}
         </div>
 
         {/* Мини-прогресс подзадач */}
@@ -198,7 +251,7 @@ function TaskCardBase({
         {tags.length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-1">
             {tags.map((tg) => (
-              <span key={tg} className="px-1.5 py-0.5 rounded bg-edge text-[11px] text-muted">
+              <span key={tg} className="px-1.5 py-0.5 rounded bg-edge text-[0.75rem] text-muted">
                 #{tg}
               </span>
             ))}
@@ -208,19 +261,18 @@ function TaskCardBase({
         {/* Нижняя строка: дата слева, номер задачи (T…, T224) справа — прижата к низу
             карточки (mt-auto), чтобы выравнивать по колонке сетки; статус —
             всегда в шапке сверху. Имя агента здесь НЕ повторяется */}
-        <div className="mt-auto pt-1.5 border-t border-edge/60 flex items-center justify-between text-[11px] text-muted">
+        <div className="mt-auto pt-1.5 border-t border-edge/60 flex items-center justify-between text-[0.75rem] text-muted">
           <span className="tabular-nums" title={`Создана: ${task.created}`}>
             🕘 {fmtShort(task.created)}
           </span>
           <span
-            className={`shrink-0 px-1.5 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${prioClass(task.priority)}`}
-            title={`Задача ${task.id} · вес (приоритет): ${task.priority.toFixed(2)}`}
+            className="shrink-0 px-1.5 py-0.5 rounded-md border text-[0.75rem] font-semibold tabular-nums text-muted"
           >
             {shortTaskNo(task.id)}
           </span>
         </div>
       </div>
-    </button>
+    </div>
   );
 }
 

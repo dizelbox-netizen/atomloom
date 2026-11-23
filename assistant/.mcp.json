@@ -52,11 +52,8 @@
       ]
     },
     "playwright": {
-      "command": "npx",
+      "command": "/Users/edudorov/.npm/_npx/9833c18b2d85bc59/node_modules/.bin/playwright-mcp",
       "args": [
-        "-y",
-        "--prefer-offline",
-        "@playwright/mcp@latest",
         "--headless"
       ]
     },

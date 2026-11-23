@@ -23,6 +23,10 @@ import (
 
 // runTuneDiagCLI — CLI-обёрчка: собрать данные, прогнать Diagnose, напечатать отчёт.
 func runTuneDiagCLI(days, top, horizon int, ai *aistrat.AIStrategy) *backtest.DiagReport {
+	if e := requireBasketResearchDeclaration(); e != nil {
+		return &backtest.DiagReport{InputError: e.Error(), Warn: []string{e.Error()}}
+	}
+
 	cb, _ := os.ReadFile("config.json")
 	var stocks []struct {
 		Ticker string `json:"ticker"`
@@ -69,7 +73,7 @@ func runTuneDiagCLI(days, top, horizon int, ai *aistrat.AIStrategy) *backtest.Di
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, WarmupBars: 240})
 	}
 	if ai != nil {
 		for i := range bsp {
@@ -83,7 +87,7 @@ func runTuneDiagCLI(days, top, horizon int, ai *aistrat.AIStrategy) *backtest.Di
 		Risk:       risk.Config{PerTradeRisk: 0.01, MaxPosShare: 0.2, MaxShortShare: 0.05},
 		EvalWindow: 400, AIScoreMin: 0.6, MinScore: 0, RVOLMin: 0, MinTurnover: 0,
 	}
-	rep := backtest.Diagnose(ind, bsp, p, horizon)
+	rep := diagnoseBasketResearch(ind, bsp, p, horizon)
 	printDiagReport(rep, ai != nil)
 	saveDiagReport(rep)
 	return rep

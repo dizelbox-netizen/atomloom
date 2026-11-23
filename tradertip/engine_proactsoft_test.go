@@ -23,7 +23,7 @@ func TestDecidePlanDaySoftPass(t *testing.T) {
 	q.Score = 0.5
 	dec := func(c EngineConfig) []Action {
 		return decide(c, []Quote{q}, map[string]int{}, 10000, 10000, constLot(""),
-			nil, time.Now(), nil, nil, 0, nil, nil, nil)
+			nil, time.Date(2026, 10, 8, 11, 0, 0, 0, time.FixedZone("MSK", 3*60*60)), nil, nil, 0, nil, nil, nil)
 	}
 	acts := dec(cfg)
 	if len(acts) != 1 {

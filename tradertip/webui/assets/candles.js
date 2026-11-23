@@ -38,8 +38,8 @@
     const prefix = n != null ? `сделок за сегодня: ${n}` : `отметок: ${data.trades.length}`;
     return `${prefix} · ${days.join(", ")}`;
   }
-  function draw(points, trades, rangeName) {
-    const W = 924, H = 480, padL = 62, padR = 14, padT = 16, padB = 32;
+  function draw(points, trades, rangeName, width, height) {
+    const W = width || 924, H = height || 480, padL = 62, padR = 14, padT = 16, padB = 32;
     if (!points || !points.length) return '<div class="muted" style="padding:30px;text-align:center">нет данных</div>';
     const closes = points.map(p => p.close);
     const t0 = points[0].t, t1 = points[points.length - 1].t;
@@ -82,10 +82,21 @@
       else svg += `<path d="M${x.toFixed(1)} ${(y - 4).toFixed(1)} l${msz / 2} ${msz} h${-msz} z" class="mkr sell"/>`;
     }
     // Подписи времени по оси X.
-    const nl = 5;
-    for (let i = 0; i < nl; i++) {
-      const idx = Math.min(points.length - 1, Math.round(i * (points.length - 1) / (nl - 1)));
-      svg += `<text x="${X(points[idx].t)}" y="${H - 8}" class="tl" text-anchor="middle">${stamp(points[idx].t, intraday)}</text>`;
+    // Preserve the actual time scale across session gaps. Choose labels by their
+    // plotted distance: evenly spaced bar indices can fall in the same few pixels.
+    const tickGap = 44; // HH:MM or DD.MM at the chart's 10–11 px label size, plus spacing
+    const last = points.length - 1;
+    const right = X(points[last].t);
+    const ticks = [0];
+    for (let i = 1; i < 4 && last > 1; i++) {
+      const idx = Math.round(i * last / 4);
+      const x = X(points[idx].t);
+      if (x - X(points[ticks[ticks.length - 1]].t) >= tickGap && right - x >= tickGap + 12) ticks.push(idx);
+    }
+    if (last && right - X(points[0].t) >= tickGap + 12) ticks.push(last);
+    for (const idx of ticks) {
+      const anchor = idx === last ? "end" : "middle";
+      svg += `<text x="${X(points[idx].t)}" y="${H - 8}" class="tl" text-anchor="${anchor}">${stamp(points[idx].t, intraday)}</text>`;
     }
     svg += "</svg>";
     return svg;

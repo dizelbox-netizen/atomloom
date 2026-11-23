@@ -101,9 +101,9 @@ function EntriesTab() {
           >
             <span className="truncate block">
               {k.title || k.id}
-              {k.legacy ? <span className="text-[10px] text-muted ml-1">легаси</span> : null}
+              {k.legacy ? <span className="text-[0.6875rem] text-muted ml-1">легаси</span> : null}
             </span>
-            <span className="text-[11px] text-muted truncate block">
+            <span className="text-[0.75rem] text-muted truncate block">
               {k.scope} · {KIND_LABEL[k.kind] ?? k.kind} · {k.status}
             </span>
           </button>
@@ -114,7 +114,7 @@ function EntriesTab() {
           </div>
         )}
         <div className="pt-2 space-y-1">
-          <div className="text-[11px] text-muted">Память отклонённых:</div>
+          <div className="text-[0.75rem] text-muted">Память отклонённых:</div>
           <div className="flex gap-1">
             <input
               value={rejectedQ}
@@ -135,7 +135,7 @@ function EntriesTab() {
             <>
               <div className="flex items-center gap-2 flex-wrap mb-2">
                 <b className="text-sm">{sel.title || sel.id}</b>
-                <span className={"text-[11px] rounded border px-1.5 py-0.5 " + (STATUS_BADGE[sel.status]?.cls ?? "border-edge text-muted")}>
+                <span className={"text-[0.75rem] rounded border px-1.5 py-0.5 " + (STATUS_BADGE[sel.status]?.cls ?? "border-edge text-muted")}>
                   {STATUS_BADGE[sel.status]?.label ?? sel.status}
                 </span>
                 <span className="text-muted">{sel.scope} · {KIND_LABEL[sel.kind] ?? sel.kind}</span>
@@ -177,7 +177,7 @@ function EntriesTab() {
               className="px-2 py-0.5 rounded border border-edge text-muted text-xs hover:text-text">
               архив
             </button>
-            {msg && <span className="text-[11px] text-muted">{msg}</span>}
+            {msg && <span className="text-[0.75rem] text-muted">{msg}</span>}
           </div>
         )}
         {rejected !== null && (
@@ -264,7 +264,7 @@ export default function KnowledgeWindow({ onClose }: { onClose: () => void }) {
                   }`}
                 >
                   <span className="truncate block">{k.title || k.file}</span>
-                  <span className="text-[11px] text-muted truncate block">
+                  <span className="text-[0.75rem] text-muted truncate block">
                     {k.file}
                   </span>
                 </button>

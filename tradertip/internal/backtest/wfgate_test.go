@@ -64,3 +64,18 @@ func TestDeflatedSharpeBasics(t *testing.T) {
 		t.Fatal("NaN в deflated Sharpe")
 	}
 }
+
+func TestDeflatedSharpeUsesSkewAndPSRReference(t *testing.T) {
+	sr, n, skew, kurt := .1, 250., .7, 3.
+	z := sr * math.Sqrt(n-1) / math.Sqrt(1-skew*sr+(kurt-1)*sr*sr/4)
+	want := .5 * (1 + math.Erf(z/math.Sqrt2))
+	if got := DeflatedSharpe(sr, n, 1, skew, kurt); math.Abs(got-want) > 1e-12 {
+		t.Fatalf("PSR got %.12f want %.12f", got, want)
+	}
+	if DeflatedSharpe(sr, n, 1, -skew, kurt) == want {
+		t.Fatal("skew ignored")
+	}
+	if DeflatedSharpe(math.NaN(), n, 1, 0, 3) != 0 {
+		t.Fatal("non-finite accepted")
+	}
+}

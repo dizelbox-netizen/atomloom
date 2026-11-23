@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -56,6 +57,20 @@ func TestRawDailyBars(t *testing.T) {
 
 // TestBehaviorStudyFromRaw — исследование целиком из RAW: результат, файл правил.
 func TestBehaviorStudyFromRaw(t *testing.T) {
+	// runBehaviorStudy writes relative report/rule paths. Keep this sequential
+	// test outside the project directory so fixtures cannot overwrite live rules.
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(cwd); err != nil {
+			t.Error(err)
+		}
+	})
 	// Кэш отсутствует — дневные собираются из RAW (синтетика: 400 дней с сериями).
 	root := t.TempDir()
 	p := 100.0
@@ -67,7 +82,7 @@ func TestBehaviorStudyFromRaw(t *testing.T) {
 		}
 		np := p * (1 + r)
 		line := day.Format("2006-01-02T10:00:00+03:00") +
-			"\t" + f2(p) + "\t" + f2(np) + "\t" + f2(p*0.999) + "\t" + f2(np) + "\t1000.000000"
+			"\t" + f2(p) + "\t" + f2(math.Max(p, np)*1.001) + "\t" + f2(math.Min(p, np)*0.999) + "\t" + f2(np) + "\t1000.000000"
 		dir := filepath.Join(root, day.Format("2006"), day.Format("01"), day.Format("02"))
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -97,10 +112,16 @@ func TestBehaviorStudyFromRaw(t *testing.T) {
 	if res.Studied != 1 || res.FromRaw != 0 || res.Rules == 0 {
 		t.Fatalf("итог исследования неожиданен: %+v", res)
 	}
-	f := behavior.Load(filepath.Dir(behaviorRulesPath()))
-	if f == nil || f.Tickers["TESTB"] == nil {
-		t.Fatal("файл правил не записан или пуст")
+	if _, err := os.Stat(behaviorRulesPath()); !os.IsNotExist(err) {
+		t.Fatal("research published active rules")
 	}
+	if res.Status != "RESEARCH_ONLY" || res.Draft == nil {
+		t.Fatal("research receipt missing")
+	}
+	if _, err := behavior.InspectStudyDraft("data", res.Draft.ID); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 // TestAPIBehaviorState — GET /api/behavior/state: пусто без прогона и файлов.

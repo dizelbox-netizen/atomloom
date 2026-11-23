@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,23 @@ import (
 	"testing"
 	"time"
 )
+
+func TestAI2ExportLoopRetriesBusyRunBeforeTheNextExport(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	exports, launches := 0, 0
+	runAI2ExportLoop(ctx, func() time.Duration { return time.Hour }, time.Millisecond, func() { exports++ }, func() bool {
+		launches++
+		if launches == 1 {
+			return false
+		}
+		cancel()
+		return true
+	})
+	if exports != 1 || launches != 2 {
+		t.Fatalf("expected one export and two launch attempts, got %d and %d", exports, launches)
+	}
+}
 
 // TestHasAI2CSV — ожидание первого экспорта: CSV в каталоге есть/нет.
 func TestHasAI2CSV(t *testing.T) {

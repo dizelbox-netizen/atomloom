@@ -21,9 +21,11 @@ bridge (exec/fetch/llm/tools/mcp-реестр/audit), WebSocket (hello/pong/
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -106,6 +108,11 @@ def srv():
         env.pop(key)
     env.update(
         ASSISTANT_STATE_DIR=state_dir,
+        ASSISTANT_SETTINGS=os.path.join(state_dir, "settings.json"),
+        # Полный E2E проверяет sweep/scheduler; replay их намеренно выключает.
+        # При этом конфигурация и секреты рабочей машины не загружаются.
+        ASSISTANT_EVAL_REPLAY="0",
+        ASSISTANT_NO_DOTENV="1",
         ASSISTANT_AUTOPILOT_POLL_S="0",
         ASSISTANT_SCHEDULER_POLL_S="2",
         ASSISTANT_AGENT_LOOP_SUPERVISE_S="0",
@@ -118,13 +125,30 @@ def srv():
         ASSISTANT_LEASE_ACTIVITY_S="1",
         ASSISTANT_LEASE_MAX_ATTEMPTS="3",
         ASSISTANT_EXECUTOR="engine",
+        # T618: decompose добавляет штурм-подзадачу — детей может быть 5,
+        # лимит параллельности движка в e2e поднимаем (автопилот выключен,
+        # «хвостовые» дети иначе никогда не стартуют)
+        RUNNER_MAX_CONCURRENT="8",
         BRIDGE_FETCH_ALLOW_PRIVATE="1",
     )
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "server.main:app",
          "--host", "127.0.0.1", "--port", str(port)],
         cwd=ROOT, env=env,
-        stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
+        # Своя процессная группа (T619): если pytest убит жёстко (kill -9),
+        # обычный finally не выполнится и uvicorn оставался жить как зомби
+        # (инцидент 06.11: два сервера с ~44 ч CPU писали бэкапы параллельно).
+        # killpg в finally и в atexit снимает ВСЮ группу даже в этом случае.
+        stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
+        start_new_session=True)
+
+    def _kill_group():
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    atexit.register(_kill_group)
     base = f"http://127.0.0.1:{port}"
     s = Srv(port, base, state_dir, log_path)
     def _up():
@@ -136,12 +160,16 @@ def srv():
         poll(_up, timeout=60, desc="health живого сервера")
         yield s
     finally:
-        proc.terminate()
+        atexit.unregister(_kill_group)
         try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=10)
+            proc.terminate()
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+        finally:
+            _kill_group()  # страховка: снимаем всю группу (дети uvicorn)
         s.http.close()
         shutil.rmtree(state_dir, ignore_errors=True)
 
@@ -270,12 +298,16 @@ def test_02_task_full_lifecycle(srv):
                  json={"agent": AGENT, "lease_s": 600})
     assert r.status_code == 200, r.text
     assert r.json()["lease"]["agent"] == AGENT
+    run_id = r.json()["lease"]["run_id"]  # fencing (assistant-006)
     r = srv.post(f"/api/tasks/{tid}/claim", json={"agent": "codex#0"})
     assert r.status_code == 409
 
-    # heartbeat: свой продлевает, чужой — 409
-    r = srv.post(f"/api/tasks/{tid}/heartbeat", json={"agent": AGENT})
+    # heartbeat: свой продлевает, чужой — 409; без run_id — 409 (fencing)
+    r = srv.post(f"/api/tasks/{tid}/heartbeat",
+                 json={"agent": AGENT, "run_id": run_id})
     assert r.status_code == 200
+    r = srv.post(f"/api/tasks/{tid}/heartbeat", json={"agent": AGENT})
+    assert r.status_code == 409
     r = srv.post(f"/api/tasks/{tid}/heartbeat", json={"agent": "codex#0"})
     assert r.status_code == 409
 
@@ -295,19 +327,29 @@ def test_02_task_full_lifecycle(srv):
     items = data.get("results", []) if isinstance(data, dict) else data
     assert any(x["id"] == tid for x in items), f"задача не найдена: {data!r}"
 
-    # честный план (T428): release done с невыполненными пунктами — 409
-    r = srv.post(f"/api/tasks/{tid}/release",
-                 json={"agent": AGENT, "status": "done", "result": "готово"})
+    payload = {"agent": AGENT, "status": "done", "result": "готово", "run_id": run_id}
+    r = srv.post(f"/api/tasks/{tid}/release", json=payload)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "owner_updates_changed"
+    resume = srv.get(f"/api/tasks/{tid}/resume").json()
+    assert resume["owner_updates"][0]["text"] == "уточнение владельца"
+    payload["owner_updates_version"] = resume["owner_updates_version"]
+
+    # С актуальными уточнениями применяется проверка невыполненных пунктов.
+    r = srv.post(f"/api/tasks/{tid}/release", json=payload)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "owner_clarifications_incomplete"
+    for index, item in enumerate(srv.get(f"/api/tasks/{tid}").json()["plan"]):
+        if item["text"].startswith("Уточнение владельца: "):
+            assert srv.post(f"/api/tasks/{tid}/plan/toggle",
+                            json={"path": [index], "done": True}).status_code == 200
+    r = srv.post(f"/api/tasks/{tid}/release", json=payload)
     assert r.status_code == 409 and "невыполненных пунктов" in r.text
     # агент отмечает выполненные шаги через toggle
     for i in range(2):
         r = srv.post(f"/api/tasks/{tid}/plan/toggle",
                      json={"path": [i], "done": True})
         assert r.status_code == 200, r.text
-    # последний пункт (уточнение владельца) закрывается явным подтверждением
-    r = srv.post(f"/api/tasks/{tid}/release", json={
-        "agent": AGENT, "status": "done", "result": "готово",
-        "confirm_unchecked_plan": True})
+    # Остаток технического плана требует явного подтверждения.
+    r = srv.post(f"/api/tasks/{tid}/release", json={**payload, "confirm_unchecked_plan": True})
     assert r.status_code == 200, r.text
     card = srv.get(f"/api/tasks/{tid}").json()
     assert card["status"] == "done" and card["result"] == "готово"
@@ -329,28 +371,31 @@ def test_03_queue_next_priority_and_release_states(srv):
     got = r.json()
     assert got["id"] == hi_id, "next должен взять более приоритетную"
     assert got["lease"]["agent"] == AGENT
+    hi_run = got["lease"]["run_id"]
     assert srv.get(f"/api/tasks/{hi_id}").json()["status"] == "in_progress"
 
     # вернуть в очередь: снова open, можно взять заново
     r = srv.post(f"/api/tasks/{hi_id}/release",
-                 json={"agent": AGENT, "status": "open"})
+                 json={"agent": AGENT, "status": "open", "run_id": hi_run})
     assert r.status_code == 200
     assert srv.get(f"/api/tasks/{hi_id}").json()["status"] == "open"
 
-    # blocked с причиной
-    assert srv.post(f"/api/tasks/{hi_id}/claim",
-                    json={"agent": AGENT}).status_code == 200
+    # blocked с причиной (новый claim - новый run_id, fencing assistant-006)
+    rr = srv.post(f"/api/tasks/{hi_id}/claim", json={"agent": AGENT})
+    assert rr.status_code == 200
+    hi_run = rr.json()["lease"]["run_id"]
     r = srv.post(f"/api/tasks/{hi_id}/release",
                  json={"agent": AGENT, "status": "blocked",
-                       "result": "нужен доступ: X"})
+                       "result": "нужен доступ: X", "run_id": hi_run})
     assert r.status_code == 200
     assert srv.get(f"/api/tasks/{hi_id}").json()["status"] == "blocked"
 
     # dropped (отмена владельцем)
-    assert srv.post(f"/api/tasks/{lo_id}/claim",
-                    json={"agent": AGENT}).status_code == 200
+    rr = srv.post(f"/api/tasks/{lo_id}/claim", json={"agent": AGENT})
+    assert rr.status_code == 200
     r = srv.post(f"/api/tasks/{lo_id}/release",
-                 json={"agent": AGENT, "status": "dropped"})
+                 json={"agent": AGENT, "status": "dropped",
+                       "run_id": rr.json()["lease"]["run_id"]})
     assert r.status_code == 200
     assert srv.get(f"/api/tasks/{lo_id}").json()["status"] == "dropped"
 
@@ -389,7 +434,8 @@ def test_05_engine_solves_subtask_via_stub_llm(srv, stub_llm):
     body = "\n\n".join(
         f"## Часть {i}\n" + ("Сделать осмысленный шаг проверки, " * 40)
         for i in range(3))
-    assert len(body) > 1200
+    body += ("\n\nВыполни массово и параллельно по всем частям, каждая "
+             "часть независимо.")
     r = srv.post("/api/tasks",
                  json={"text": f"e2e: большая задача\n\n{body}",
                        "decompose": True})
@@ -415,11 +461,16 @@ def test_05_engine_solves_subtask_via_stub_llm(srv, stub_llm):
              timeout=90, desc=f"подзадача {c} решена движком")
         assert "e2e-заглушка" in (srv.get(f"/api/tasks/{c}").json()
                                   .get("result") or "")
-    # все дети закрыты -> родитель агрегирован
-    poll(lambda: srv.get(f"/api/tasks/{parent_id}").json()["status"] == "done",
-         timeout=60, desc="родитель агрегирован")
+    # все дети закрыты -> родитель агрегирован; T618 (мера 4): бета-гейт —
+    # статус beta, done только после подтверждения владельца
+    poll(lambda: srv.get(f"/api/tasks/{parent_id}").json()["status"] == "beta",
+         timeout=60, desc="родитель агрегирован (бета-гейт)")
     parent_card = srv.get(f"/api/tasks/{parent_id}").json()
     assert "e2e-заглушка" in (parent_card.get("result") or "")
+    # подтверждение владельцем закрывает бету
+    r = srv.post(f"/api/tasks/{parent_id}/confirm", json={})
+    assert r.status_code == 200, r.text
+    assert srv.get(f"/api/tasks/{parent_id}").json()["status"] == "done"
 
     # явный «Решать» на подзадаче тоже идёт движку: снимаем роль (дети не
     # стартуют сами), создаём вторую большую задачу, возвращаем роль
@@ -496,11 +547,12 @@ def test_07_skill_lifecycle(srv):
 
     # экземпляр решается штатно: claim -> release done -> результат в опыт
     iid = inst["id"]
-    assert srv.post(f"/api/tasks/{iid}/claim",
-                    json={"agent": AGENT}).status_code == 200
+    rr = srv.post(f"/api/tasks/{iid}/claim", json={"agent": AGENT})
+    assert rr.status_code == 200
     assert srv.post(f"/api/tasks/{iid}/release", json={
         "agent": AGENT, "status": "done",
-        "result": "опыт e2e-навыка зафиксирован"}).status_code == 200
+        "result": "опыт e2e-навыка зафиксирован",
+        "run_id": rr.json()["lease"]["run_id"]}).status_code == 200
     sk = srv.get(f"/api/skills/{name}").json()
     assert "опыт e2e-навыка" in (sk.get("experience") or "")
 
@@ -513,10 +565,11 @@ def test_07_skill_lifecycle(srv):
     r = srv.post(f"/api/skills/{name}/run", json={"force": True})
     assert r.status_code == 400, "второй активный экземпляр не должен запускаться"
     # закрыть второй экземпляр, чтобы не влиял на финальные проверки
-    assert srv.post(f"/api/tasks/{inst2['id']}/claim",
-                    json={"agent": AGENT}).status_code == 200
+    rr = srv.post(f"/api/tasks/{inst2['id']}/claim", json={"agent": AGENT})
+    assert rr.status_code == 200
     assert srv.post(f"/api/tasks/{inst2['id']}/release", json={
-        "agent": AGENT, "status": "done", "result": "второй запуск"}).status_code == 200
+        "agent": AGENT, "status": "done", "result": "второй запуск",
+        "run_id": rr.json()["lease"]["run_id"]}).status_code == 200
 
     # дополнение опыта вручную
     assert srv.post(f"/api/skills/{name}/experience",
@@ -640,12 +693,17 @@ def test_12_bridge(srv):
     body = r.json()
     assert body.get("ok") is False and body.get("error") == "blocked_by_security"
 
-    # DB-подключения: без секретов (в E2E-окружении их и нет)
+    # DB-подключения: псевдонимы с ЗАМАСКИРОВАННЫМ паролем (pgdb.connections
+    # отдаёт dsn вида postgres://user:***@host/db — сам DSN нужен агенту для
+    # диагностики, секрет в нём отсутствует)
     r = srv.get("/api/bridge/db/connections")
     assert r.status_code == 200
-    text = json.dumps(r.json()["connections"], ensure_ascii=False)
-    assert "postgres://" not in text and "postgresql://" not in text, \
-        "секреты DSN не должны попадать в список подключений"
+    conns = r.json()["connections"]
+    for c in conns:
+        dsn = str(c.get("dsn") or "")
+        if "://" in dsn:
+            assert ":***@" in dsn, \
+                f"пароль DSN не замаскирован: {c.get('alias')}"
 
     # реестр инструментов движка и аудит
     r = srv.get("/api/bridge/tools")

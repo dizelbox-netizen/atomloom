@@ -1,14 +1,19 @@
 package aistrat
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
 	"os"
+	"slices"
 	"sort"
 	"sync"
-	"time"
+
+	"tradertip/internal/durablefile"
+	"tradertip/internal/strictjson"
 )
 
 // TradingModel — Блок 3. Модель машинного обучения (табличная, чистый Go).
@@ -30,20 +35,21 @@ import (
 // Обучение инкрементальное: после анализа дня Train() дообучает на скользящем окне
 // (retrain_window_days) с отложенной валидацией (val_days).
 type TradingModel struct {
-	buyTrees  []*gbNode // бустер класса BUY
-	sellTrees []*gbNode // бустер класса SELL
-	buyBase   float64   // базовый перехват logit(mean) бустера BUY
-	sellBase  float64   // базовый перехват logit(mean) бустера SELL
-	cfg       ModelCfg
-	nFeatures int
-	// names — порядок стратегий для согласованного порядка признаков. Записывается из
-	// live-потока (makeRecordsWith → SetStrategyNames) и читается обучающими путями,
-	// идущими ВНЕ s.mu (trainAndValidate/Evaluate), поэтому защищён своим мьютексом
-	// (иначе формальная data race; значение детерминировано, но гоночный доступ —
-	// UB для slice header).
-	namesMu sync.RWMutex
-	names   []string
-	trained bool
+	buyTrees      []*gbNode // бустер класса BUY
+	sellTrees     []*gbNode // бустер класса SELL
+	buyBase       float64   // базовый перехват logit(mean) бустера BUY
+	sellBase      float64   // базовый перехват logit(mean) бустера SELL
+	cfg           ModelCfg
+	nFeatures     int
+	featureSchema string
+	fit           *FitLineage
+	// Trees are immutable after publication. One lock covers weights, names,
+	// calibration and diagnostics; fitting and file I/O happen on detached views.
+	mu                     sync.RWMutex
+	generation             uint64
+	recommendationSnapshot *recommendationModelCache // diagnostic-only immutable core, keyed by generation
+	names                  []string
+	trained                bool
 
 	// Храним последнюю оценку качества для UI.
 	LastEval *EvalResult
@@ -57,15 +63,20 @@ type TradingModel struct {
 // SetStrategyNames фиксирует порядок стратегий для построения признаков. Должен
 // вызываться до обучения (один и тот же порядок — и в обучении, и в прогнозе).
 func (m *TradingModel) SetStrategyNames(names []string) {
-	m.namesMu.Lock()
-	m.names = append([]string(nil), names...)
-	m.namesMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !slices.Equal(m.names, names) {
+		m.names = append([]string(nil), names...)
+		m.trained = false
+		m.LastEval = nil
+		m.fit = nil
+		m.generation++
+	}
 }
 
-// strategyNames — копия порядка стратегий под блокировкой.
 func (m *TradingModel) strategyNames() []string {
-	m.namesMu.RLock()
-	defer m.namesMu.RUnlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return append([]string(nil), m.names...)
 }
 
@@ -83,25 +94,31 @@ type Prediction struct {
 
 // EvalResult — метрики на отложенной выборке (Блок 3).
 type EvalResult struct {
-	N             int
-	PrecisionBuy  float64
-	RecallBuy     float64
-	F1Buy         float64
-	PrecisionSell float64
-	RecallSell    float64
-	F1Sell        float64
-	Confusion     [3][3]int // строки: покупка/продажа/hold
+	ModelID          string `json:"model_id,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+	ValidationSHA256 string `json:"validation_sha256,omitempty"`
+	N                int
+	PrecisionBuy     float64
+	RecallBuy        float64
+	F1Buy            float64
+	PrecisionSell    float64
+	RecallSell       float64
+	F1Sell           float64
+	Confusion        [3][3]int // строки: покупка/продажа/hold
 	// PerTicker — пер-тикерная точность направленных прогнозов на этой же
 	// отложенной выборке ([T320] пункт 5): прогноз BUY/SELL vs разметка.
 	// Копится AIStrategy в models/ticker_accuracy.json и весит размер байпасов.
-	PerTicker map[string]TickerAccStat `json:"-"`
+	PerTicker       map[string]TickerAccStat `json:"-"`
+	validationBound bool
+	replayedSamples *replayedClassifierSamples
 }
 
-// NetEval — ЧИСТАЯ (после вычета издержек) оценка прибыльности сигналов на
-// отложенной выборке. Отвечает на вопрос «следуя модели, что я заработаю/потеряю
-// за сигнал после комиссии+спреда+проскальзывания» — главный фильтр для выбора
-// интервала/сетапа, где gross-точность ещё перекрывает издержки.
+// NetEval retains the legacy diagnostic interface. Sparse class labels do not
+// establish execution returns; monetary fields are unavailable and JSON null.
 type NetEval struct {
+	Available  bool    `json:"available"`
+	Scope      string  `json:"scope"`
+	Reason     string  `json:"reason"`
 	BuyN       int     `json:"buy_n"`       // сколько раз модель дала BUY на валидации
 	BuyNetPct  float64 `json:"buy_net_pct"` // средний чистый возврат за BUY-сигнал, % (минус издержки)
 	BuyHitNet  float64 `json:"buy_hit_net"` // доля BUY-сигналов с чистым возвратом > 0 (0..1)
@@ -110,13 +127,33 @@ type NetEval struct {
 	SellHitNet float64 `json:"sell_hit_net"`
 }
 
+// Legacy Go fields remain readable for interface compatibility, but an absent
+// execution study is serialized as null rather than a numeric trading return.
+func (n NetEval) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Available bool     `json:"available"`
+		Scope     string   `json:"scope"`
+		Reason    string   `json:"reason"`
+		BuyN      int      `json:"buy_n"`
+		SellN     int      `json:"sell_n"`
+		BuyNet    *float64 `json:"buy_net_pct"`
+		SellNet   *float64 `json:"sell_net_pct"`
+		BuyHit    *float64 `json:"buy_hit_net"`
+		SellHit   *float64 `json:"sell_hit_net"`
+	}{Available: false, Scope: n.Scope, Reason: n.Reason, BuyN: n.BuyN, SellN: n.SellN})
+}
+
 // NewTradingModel создаёт модель под заданную конфигурацию и размер признаков.
 func NewTradingModel(cfg ModelCfg, nFeatures int) *TradingModel {
-	return &TradingModel{cfg: cfg, nFeatures: nFeatures, calibT: 1}
+	return &TradingModel{cfg: cfg, nFeatures: nFeatures, calibT: 1, featureSchema: DenseFeatureSchema}
 }
 
 // Trained сообщает, обучена ли модель (для режима «только сбор данных»).
-func (m *TradingModel) Trained() bool { return m.trained }
+func (m *TradingModel) Trained() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.trained
+}
 
 // ---- Признаки ----
 
@@ -125,6 +162,9 @@ func (m *TradingModel) Trained() bool { return m.trained }
 // Состав: 14 индикаторов + силы всех стратегий (stable order) + базовые OHLCV
 // (нормированные) + производные (возврат бара, размах, относительный объём).
 func BuildFeatures(cfg Config, rec BarRecord, prev *BarRecord) []float64 {
+	if rec.Observation.Schema == DenseFeatureSchema {
+		prev = rec.Observation.previous(rec.Ticker)
+	}
 	nStr := len(cfg.StrategyNames)
 	dim := indicatorCount() + nStr + 6 + 3 + 1
 	x := make([]float64, 0, dim)
@@ -138,8 +178,12 @@ func BuildFeatures(cfg Config, rec BarRecord, prev *BarRecord) []float64 {
 		x = append(x, score[name])
 	}
 	b := rec.Bar
+	volumeFeature := b.Volume // historical schema used the unnormalised volume
+	if rec.Observation.Schema == DenseFeatureSchema {
+		volumeFeature = relativeVolume(b, prev)
+	}
 	x = append(x, b.Open/b.Close, b.High/b.Close, b.Low/b.Close, b.Close,
-		b.Volume/maxF(1, prevVol(rec)),
+		volumeFeature,
 		(b.High-b.Low)/maxF(1e-9, b.Low))
 	if prev != nil && prev.Bar.Close > 0 {
 		x = append(x, (b.Close-prev.Bar.Close)/prev.Bar.Close,
@@ -172,7 +216,12 @@ func BuildFeatures(cfg Config, rec BarRecord, prev *BarRecord) []float64 {
 	return x
 }
 
-func prevVol(_ BarRecord) float64 { return 0 }
+func relativeVolume(bar Bar, previous *BarRecord) float64 {
+	if previous == nil || previous.Bar.Volume <= 0 {
+		return 0
+	}
+	return bar.Volume / previous.Bar.Volume
+}
 
 // ReturnVolume — относительное изменение объёма к предыдущему бару.
 func (b Bar) ReturnVolume(prev *BarRecord) float64 {
@@ -240,15 +289,23 @@ func softmax3(a, b, c float64) (float64, float64, float64) {
 // псевдо-остатках вокруг этого перехвата, поэтому в прогнозе его надо прибавлять обратно
 // (иначе вероятность теряет зависимость от базовой доли класса и насыщается).
 func fitBoost(samples []sample, trees int, depth int, lr, subsample float64, rng *rand.Rand) ([]*gbNode, float64) {
-	out := make([]*gbNode, 0, trees)
-	// Начальная инициализация: лог-ит F = logit(mean(y)).
-	mean, n := 0.0, 0
-	for _, s := range samples {
-		mean += s.y
-		n++
+	out, base, _ := fitBoostContext(context.Background(), samples, trees, depth, lr, subsample, rng)
+	return out, base
+}
+
+func fitBoostContext(ctx context.Context, samples []sample, trees int, depth int, lr, subsample float64, rng *rand.Rand) ([]*gbNode, float64, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, 0, err
 	}
-	if n > 0 {
-		mean /= float64(n)
+	out := make([]*gbNode, 0, trees)
+	// The intercept minimizes the same weighted logistic loss as the trees.
+	mean, totalWeight := 0.0, 0.0
+	for _, s := range samples {
+		mean += s.y * s.w
+		totalWeight += s.w
+	}
+	if totalWeight > 0 {
+		mean /= totalWeight
 	}
 	mean = clampF(mean, 0.01, 0.99)
 	base := math.Log(mean / (1 - mean))
@@ -260,11 +317,20 @@ func fitBoost(samples []sample, trees int, depth int, lr, subsample float64, rng
 	if len(samples) > 0 {
 		nFeat = len(samples[0].x)
 	}
+	orderCache, err := newBoostOrderCache(ctx, samples, depth)
+	if err != nil {
+		return nil, 0, err
+	}
 	for t := 0; t < trees; t++ {
+		if err := workCheck(ctx); err != nil {
+			return nil, 0, err
+		}
 		// Псевдо-остатки (отрицательный градиент логистики).
 		resid := make([]float64, len(samples))
 		for i, s := range samples {
-			resid[i] = (s.y - sigmoid(F[i])) * s.w
+			// buildTree applies s.w in its weighted squared-error loss. Applying
+			// it here too would silently square the observation/class weights.
+			resid[i] = s.y - sigmoid(F[i])
 		}
 		// Подвыборка данных.
 		idx := make([]int, len(samples))
@@ -273,11 +339,13 @@ func fitBoost(samples []sample, trees int, depth int, lr, subsample float64, rng
 		}
 		if subsample < 1 {
 			rng.Shuffle(len(idx), func(i, j int) { idx[i], idx[j] = idx[j], idx[i] })
-			idx = idx[:maxI(2, int(float64(len(idx))*subsample))]
+			idx = idx[:min(len(idx), maxI(2, int(float64(len(idx))*subsample)))]
 		}
 		subS := make([]sample, len(idx))
 		for k, ii := range idx {
 			subS[k] = samples[ii]
+			// A boosting tree fits the CURRENT negative gradient, not y again.
+			subS[k].y = resid[ii]
 		}
 		// Подвыборка фич: доля subsample от nFeat.
 		featMask := make([]bool, nFeat)
@@ -286,7 +354,14 @@ func fitBoost(samples []sample, trees int, depth int, lr, subsample float64, rng
 		for i := 0; i < nUse && i < len(perm); i++ {
 			featMask[perm[i]] = true
 		}
-		tree := buildTree(subS, depth, featMask)
+		orders, err := orderCache.subset(ctx, idx, featMask)
+		if err != nil {
+			return nil, 0, err
+		}
+		tree, err := buildTreeOrderedContext(ctx, subS, depth, featMask, orders)
+		if err != nil {
+			return nil, 0, err
+		}
 		// Leaf-значения уже средние по остаткам; масштабируем на lr.
 		scaleTreeLeaves(tree, lr)
 		out = append(out, tree)
@@ -295,7 +370,7 @@ func fitBoost(samples []sample, trees int, depth int, lr, subsample float64, rng
 			F[i] += predictTree(out[t], samples[i].x)
 		}
 	}
-	return out, base
+	return out, base, workCheck(ctx)
 }
 
 func clampF(v, lo, hi float64) float64 {
@@ -322,13 +397,25 @@ func maxI(a, b int) int {
 // чтобы SSE каждой половины считалось за O(1). Это даёт O(n log n) на фичу вместо
 // O(n²) при наивном пересчёте на каждый порог (см. weightedSSE).
 func buildTree(s []sample, depth int, featMask []bool) *gbNode {
+	node, _ := buildTreeContext(context.Background(), s, depth, featMask)
+	return node
+}
+
+func buildTreeContext(ctx context.Context, s []sample, depth int, featMask []bool) (*gbNode, error) {
+	return buildTreeOrderedContext(ctx, s, depth, featMask, nil)
+}
+
+func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMask []bool, orders [][]int) (*gbNode, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, err
+	}
 	if len(s) == 0 {
-		return &gbNode{Leaf: 0}
+		return &gbNode{Leaf: 0}, nil
 	}
 	// leaf: средний остаток (взвешенный).
 	node := &gbNode{Leaf: meanResid(s)}
 	if depth <= 0 || len(s) < 2 {
-		return node
+		return node, nil
 	}
 	nFeat := len(s[0].x)
 	// Совокупные суммы для правой половины после каждого префикса.
@@ -345,12 +432,24 @@ func buildTree(s []sample, depth int, featMask []bool) *gbNode {
 		ord[i] = i
 	}
 	for f := 0; f < nFeat; f++ {
+		if err := workCheck(ctx); err != nil {
+			return nil, err
+		}
 		if !featMask[f] {
 			continue
 		}
-		sort.Slice(ord, func(a, b int) bool { return s[ord[a]].x[f] < s[ord[b]].x[f] })
+		if orders != nil && orders[f] != nil {
+			copy(ord, orders[f])
+		} else {
+			sort.Slice(ord, func(a, b int) bool { return s[ord[a]].x[f] < s[ord[b]].x[f] })
+		}
 		var lW, lSum, lY2 float64
 		for i := 0; i < len(ord)-1; i++ {
+			if i%1024 == 0 {
+				if err := workCheck(ctx); err != nil {
+					return nil, err
+				}
+			}
 			e := s[ord[i]]
 			lW += e.w
 			lSum += e.y * e.w
@@ -372,13 +471,23 @@ func buildTree(s []sample, depth int, featMask []bool) *gbNode {
 		}
 	}
 	if bestFeat < 0 {
-		return node
+		return node, workCheck(ctx)
 	}
 	l, r := splitBy(s, bestFeat, bestThr)
+	leftOrders, rightOrders, err := partitionBoostOrders(ctx, s, bestFeat, bestThr, orders)
+	if err != nil {
+		return nil, err
+	}
 	node.Feat, node.Thr = bestFeat, bestThr
-	node.Left = buildTree(l, depth-1, featMask)
-	node.Right = buildTree(r, depth-1, featMask)
-	return node
+	node.Left, err = buildTreeOrderedContext(ctx, l, depth-1, featMask, leftOrders)
+	if err != nil {
+		return nil, err
+	}
+	node.Right, err = buildTreeOrderedContext(ctx, r, depth-1, featMask, rightOrders)
+	if err != nil {
+		return nil, err
+	}
+	return node, nil
 }
 
 func meanResid(s []sample) float64 {
@@ -421,14 +530,8 @@ func scaleTreeLeaves(n *gbNode, lr float64) {
 		return
 	}
 	n.Leaf *= lr
-	if n.Left != nil {
-		n.Left.Leaf *= lr
-		scaleTreeLeaves(n.Left, 1)
-	}
-	if n.Right != nil {
-		n.Right.Leaf *= lr
-		scaleTreeLeaves(n.Right, 1)
-	}
+	scaleTreeLeaves(n.Left, lr)
+	scaleTreeLeaves(n.Right, lr)
 }
 
 func predictTree(n *gbNode, x []float64) float64 {
@@ -451,27 +554,69 @@ func predictTree(n *gbNode, x []float64) float64 {
 // 1 (класс). Обучение идёт на скользящем окне (окно формирует вызывающий из датасета);
 // здесь обучаются два бустера: buy и sell. retrain=true — строим с нуля.
 func (m *TradingModel) train(data []LabeledBar, retrain bool) error {
+	return m.trainContext(context.Background(), data, retrain)
+}
+
+func (m *TradingModel) trainContext(ctx context.Context, data []LabeledBar, retrain bool) error {
+	if err := workCheck(ctx); err != nil {
+		return err
+	}
+	work := m.detached()
+	if err := work.fitDetachedContext(ctx, data, retrain); err != nil {
+		return err
+	}
+	lineage, err := fitLineage(ctx, data)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := workCheck(ctx); err != nil {
+		return err
+	}
+	if m.generation != work.generation {
+		return fmt.Errorf("aistrat: model changed during fit; candidate not published")
+	}
+	m.buyTrees, m.sellTrees, m.buyBase, m.sellBase = work.buyTrees, work.sellTrees, work.buyBase, work.sellBase
+	m.trained, m.calibT, m.LastEval = true, 1, nil
+	m.featureSchema = DenseFeatureSchema
+	m.fit = lineage
+	m.generation++
+	return nil
+}
+
+func (m *TradingModel) fitDetached(data []LabeledBar, retrain bool) error {
+	return m.fitDetachedContext(context.Background(), data, retrain)
+}
+
+func (m *TradingModel) fitDetachedContext(ctx context.Context, data []LabeledBar, retrain bool) error {
+	if err := workCheck(ctx); err != nil {
+		return err
+	}
 	if len(data) == 0 {
 		return fmt.Errorf("aistrat: нет размеченных данных для обучения")
 	}
+	if err := checkLabeledFeatures(data, m.strategyNames()); err != nil {
+		return fmt.Errorf("aistrat: %w", err)
+	}
 	buf := make([]LabeledBar, len(data))
 	copy(buf, data)
-	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	// Fixed sampling makes fitting the same data/configuration reproducible.
+	// This seed is an implementation identity, not a trading parameter search.
+	rng := rand.New(rand.NewSource(20261104))
 
 	buyS, sellS := m.samplesFor(buf)
 	// undersampling hold уже сделан в LabelBars (hold пропускаем): бустеры учатся
 	// на бинарных выборках buy-vs-rest и sell-vs-rest с авто-весами классов.
-	if retrain || !m.trained {
-		m.buyTrees, m.buyBase = fitBoost(buyS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
-		m.sellTrees, m.sellBase = fitBoost(sellS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
-	} else {
-		// Инкрементально: делаем дообучение поверх уже существующих деревьев — чтобы не
-		// терять накопленный опыт, лимит числа новых деревьев = Trees (переобучаем целиком,
-		// но на окне; инкрементально добавляем один «свежий» бустер к старому — здесь,
-		// для чистоты, переобучаем на окне и сохраняем). Для экономии считаем, что окно
-		// формирует вызывающий, а здесь идёт чистое переобучение на нём.
-		m.buyTrees, m.buyBase = fitBoost(buyS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
-		m.sellTrees, m.sellBase = fitBoost(sellS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
+	// Both historical branches rebuild the same window from the fixed seed.
+	var err error
+	m.buyTrees, m.buyBase, err = fitBoostContext(ctx, buyS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
+	if err != nil {
+		return err
+	}
+	m.sellTrees, m.sellBase, err = fitBoostContext(ctx, sellS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
+	if err != nil {
+		return err
 	}
 	m.trained = true
 	return nil
@@ -485,36 +630,18 @@ func (m *TradingModel) subsample() float64 {
 	return s
 }
 
-// samplesFor строит бинарные обучающие выборки для buy и sell с авто-весами классов.
-// forEachWithPrev — единый проход по размеченным барам в порядке (тикер, время) с
-// prev = ПРЕДЫДУЩИЙ РАЗМЕЧЕННЫЙ бар того же тикера (nil для первого). Это ОДНА семантика
-// prev для train (samplesFor), val (Evaluate/EvaluateNet) — валидационные метрики
-// считаются по тем же производным признакам, что и обучение (раньше Evaluate/EvaluateNet
-// передавали nil, и F1/precision/recall считались по ОБНУЛЁННЫМ производным, которых
-// модель в живом режиме никогда не увидела бы).
-//
-// Ограничение (зафиксировано, кандидат на решение): в live (OnTick/ProcessCandles) prev —
-// это ПЛОТНЫЙ соседний анализ-бар (кадры подряд), а в датасете хранятся только РАЗМЕЧЕННЫЕ
-// бары (разреженные, H1–H6 между ними). Производные признаки от разреженного prev имеют
-// другой масштаб, чем от плотного. Полное выравнивание потребовало бы хранения в датасете
-// плотного ряда бара — изменение формата и переобучение (не делаем без бэктест-обоснования).
+// forEachWithPrev sorts deterministically but obtains prior values from each
+// observation itself. Removing or adding other labels cannot change features.
 func forEachWithPrev(data []LabeledBar, fn func(lb *LabeledBar, prev *BarRecord)) {
-	if len(data) == 0 {
-		return
-	}
-	sorted := make([]LabeledBar, len(data))
-	copy(sorted, data)
-	sort.SliceStable(sorted, func(a, b int) bool {
-		if sorted[a].Ticker != sorted[b].Ticker {
-			return sorted[a].Ticker < sorted[b].Ticker
+	sorted := append([]LabeledBar(nil), data...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Ticker != sorted[j].Ticker {
+			return sorted[i].Ticker < sorted[j].Ticker
 		}
-		return sorted[a].Bar.Time.Before(sorted[b].Bar.Time)
+		return sorted[i].Bar.Time.Before(sorted[j].Bar.Time)
 	})
-	prevBy := map[string]*BarRecord{}
 	for i := range sorted {
-		fn(&sorted[i], prevBy[sorted[i].Ticker])
-		br := sorted[i].BarRecord
-		prevBy[sorted[i].Ticker] = &br
+		fn(&sorted[i], sorted[i].Observation.previous(sorted[i].Ticker))
 	}
 }
 
@@ -538,8 +665,7 @@ func (m *TradingModel) samplesFor(data []LabeledBar) (buy, sell []sample) {
 	wBuyNeg := weightFor(buyNeg, len(data))
 	wSellPos := weightFor(sellPos, len(data))
 	wSellNeg := weightFor(sellNeg, len(data))
-	// Признак «предыдущий бар» — та же семантика, что у валидации (forEachWithPrev);
-	// в live-prev это соседний бар, см. комментарий к forEachWithPrev про ограничение.
+	// Dense predecessor values are attached before label selection.
 	forEachWithPrev(data, func(lb *LabeledBar, prev *BarRecord) {
 		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
 		if m.nFeatures > 0 && len(x) > m.nFeatures {
@@ -573,11 +699,22 @@ func weightFor(pos, total int) float64 {
 
 // Predict (predict) — предсказание вероятностей и действие для одного бара.
 func (m *TradingModel) Predict(x []float64) Prediction {
-	if !m.trained || len(x) == 0 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.predictLocked(x)
+}
+
+func (m *TradingModel) predictLocked(x []float64) Prediction {
+	if !m.trained || len(x) == 0 || len(x) < m.nFeatures {
 		return Prediction{Action: "HOLD"}
 	}
 	if m.nFeatures > 0 && len(x) > m.nFeatures {
 		x = x[:m.nFeatures]
+	}
+	for _, value := range x {
+		if !coreFinite(value) {
+			return Prediction{Action: "HOLD"}
+		}
 	}
 	// Трёхклассовая вероятность: софтмакс по лог-оценкам двух бустеров (buy/sell)
 	// и нейтрального hold-базиса 0. Прибавляем базовый перехват каждого бустера
@@ -596,11 +733,11 @@ func (m *TradingModel) Predict(x []float64) Prediction {
 	//      тянется к порогу 0.5.
 	fb := boostLogit(m.buyTrees, x) + m.buyBase
 	fs := boostLogit(m.sellTrees, x) + m.sellBase
-	t := m.temperature()
+	t := m.temperatureLocked()
 	pb, ps, ph := softmax3(fb/t, fs/t, 0)
 	pb, ps, ph = mixPrior3(pb, ps, ph)
 	p := Prob{Buy: pb, Sell: ps, Hold: ph}
-	margin := m.decisionMargin()
+	margin := m.cfg.DecisionMargin
 	act, ap := "HOLD", ph
 	if pb >= ps && pb-ph >= margin && pb >= m.cfg.DecisionThreshold {
 		act, ap = "BUY", pb
@@ -612,6 +749,11 @@ func (m *TradingModel) Predict(x []float64) Prediction {
 
 // temperature — эффективная температура калибровки (0/не задана = 1).
 func (m *TradingModel) temperature() float64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.temperatureLocked()
+}
+func (m *TradingModel) temperatureLocked() float64 {
 	if m.calibT > 0.05 {
 		return m.calibT
 	}
@@ -621,6 +763,8 @@ func (m *TradingModel) temperature() float64 {
 // decisionMargin — минимальный отрыв ведущего класса от hold (в п.п. вероятности).
 // 0 — только порог DecisionThreshold (прежнее поведение).
 func (m *TradingModel) decisionMargin() float64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.cfg.DecisionMargin
 }
 
@@ -645,17 +789,21 @@ func (m *TradingModel) Calibrate(val []LabeledBar) float64 {
 	if len(val) < 30 {
 		return m.temperature()
 	}
+	work := m.detached()
+	if work.featureSchema != DenseFeatureSchema || checkLabeledFeatures(val, work.names) != nil {
+		return work.temperature()
+	}
 	type lg struct {
 		fb, fs float64
 		y      int
 	}
 	rows := make([]lg, 0, len(val))
 	forEachWithPrev(val, func(lb *LabeledBar, prev *BarRecord) {
-		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
-		if m.nFeatures > 0 && len(x) > m.nFeatures {
-			x = x[:m.nFeatures]
+		x := BuildFeatures(Config{StrategyNames: work.strategyNames()}, lb.BarRecord, prev)
+		if work.nFeatures > 0 && len(x) > work.nFeatures {
+			x = x[:work.nFeatures]
 		}
-		if !m.trained || len(x) == 0 {
+		if !work.trained || len(x) == 0 {
 			return
 		}
 		y := 2
@@ -666,8 +814,8 @@ func (m *TradingModel) Calibrate(val []LabeledBar) float64 {
 			y = 1
 		}
 		rows = append(rows, lg{
-			fb: boostLogit(m.buyTrees, x) + m.buyBase,
-			fs: boostLogit(m.sellTrees, x) + m.sellBase,
+			fb: boostLogit(work.buyTrees, x) + work.buyBase,
+			fs: boostLogit(work.sellTrees, x) + work.sellBase,
 			y:  y,
 		})
 	})
@@ -704,30 +852,85 @@ func (m *TradingModel) Calibrate(val []LabeledBar) float64 {
 			bestT, bestN = t, v
 		}
 	}
-	m.calibT = bestT
+	calibrationID, calibrationThrough, calibrationKnown := knownLabelDataset(val)
+	lineage := cloneFit(work.fit)
+	if lineage != nil && calibrationKnown {
+		lineage.CalibrationSHA256 = calibrationID
+		lineage.CalibrationThrough = calibrationThrough
+		lineage.CalibrationObservations = len(val)
+		lineage.Validation = nil
+	} else {
+		lineage = nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.generation != work.generation {
+		return m.temperatureLocked()
+	}
+	m.calibT, m.LastEval = bestT, nil
+	m.fit = lineage
+	m.generation++
 	return bestT
 }
 
 // Evaluate (evaluate) — оценка на отложенной выборке: precision/recall/F1 по классам
 // buy и sell + матрица ошибок.
 func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
-	if !m.trained {
-		return nil
+	v, _ := m.EvaluateContext(context.Background(), val)
+	return v
+}
+
+// evaluateCandidateContext binds the held-out partition before creating the
+// report's model identity. The caller owns an unpublished candidate.
+func (m *TradingModel) evaluateCandidateContext(ctx context.Context, val []LabeledBar) (*EvalResult, error) {
+	sample, err := describeClassifierSample(ctx, val)
+	if err != nil {
+		return nil, err
 	}
-	// Калибровка вероятностей по этой же отложенной выборке ДО оценки — метрики
-	// (precision/F1/матрица) отражают уже калиброванные вероятности и гейт
-	// DecisionMargin, т.е. то, как модель будет работать в live (T320, 29.10.2026).
-	m.Calibrate(val)
-	res := &EvalResult{N: len(val)}
+	if m.fit == nil || sample == nil || sample.FirstBar.Before(m.fit.Through) || sample.FirstBar.Before(m.fit.CalibrationThrough) {
+		return nil, fmt.Errorf("classifier validation is missing causal separation from training or calibration")
+	}
+	m.fit.Validation = sample
+	result, err := m.evaluateContext(ctx, val, sample.DatasetSHA256)
+	if err == nil && result == nil {
+		err = fmt.Errorf("classifier validation did not produce a report")
+	}
+	return result, err
+}
+
+func (m *TradingModel) EvaluateContext(ctx context.Context, val []LabeledBar) (*EvalResult, error) {
+	return m.evaluateContext(ctx, val, "")
+}
+
+func (m *TradingModel) evaluateContext(ctx context.Context, val []LabeledBar, validationSHA256 string) (*EvalResult, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, err
+	}
+	work := m.detached()
+	if !work.trained || work.featureSchema != DenseFeatureSchema || checkLabeledFeatures(val, work.names) != nil {
+		return nil, nil
+	}
+	// Scoring cannot fit its own labels. Calibrate explicitly on a separate,
+	// chronologically earlier calibration set before evaluating new observations.
+	core, err := snapshotModel(work)
+	if err != nil {
+		return nil, nil
+	}
+	res := &EvalResult{
+		N: len(val), ModelID: core.Info().ID, Scope: "classification_labels_only",
+		ValidationSHA256: validationSHA256, validationBound: validationSHA256 != "",
+	}
 	res.PerTicker = map[string]TickerAccStat{} // пер-тикерная точность ([T320] пункт 5)
-	_ = m
 	// Заполняем матрицу ошибок.
 	var tpB, fpB, fnB, tpS, fpS, fnS int
 	// Прогнозные классы получаем через Predict; prev — как при обучении (forEachWithPrev),
 	// чтобы производные признаки валидации совпадали с тренировочными (а не обнулялись).
 	forEachWithPrev(val, func(lb *LabeledBar, prev *BarRecord) {
-		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
-		p := m.Predict(x)
+		if workCheck(ctx) != nil {
+			return
+		}
+		x := BuildFeatures(Config{StrategyNames: work.strategyNames()}, lb.BarRecord, prev)
+		p := work.Predict(x)
 		pred := classOfAction(p.Action)
 		truth := lb.Target // 1/-1/0
 		ti := (truth + 1)  // 2,0,1
@@ -779,61 +982,56 @@ func (m *TradingModel) Evaluate(val []LabeledBar) *EvalResult {
 	res.PrecisionSell = precRec(tpS, fpS)
 	res.RecallSell = precRec(tpS, fnS)
 	res.F1Sell = f1(res.PrecisionSell, res.RecallSell)
-	m.LastEval = res
-	return res
+	if err := catchUpLock(ctx, m.mu.TryLock); err != nil {
+		return nil, err
+	}
+	if m.generation == work.generation {
+		m.LastEval = copyEvalResult(res)
+	}
+	m.mu.Unlock()
+	return res, workCheck(ctx)
 }
 
-// EvaluateNet — чистая оценка прибыльности (net) на отложенной выборке после
-// вычета полных издержек круглой сделки costPct (в % от цены: 2×спред/скольжение
-// + 2×комиссия). Для каждого сигнала модели BUY/SELL: если разметка подтверждает
-// направление, возврат = достижимый ход (GainPct) минус издержки; если модель
-// ошиблась направлением — возврат = −costPct (вошли и вышли впустую, издержки
-// списаны). BuyNetPct/SellNetPct — среднее по всем сигналам направления; >0 значит
-// сигналы в среднем перекрывают издержки.
+// EvaluateNet cannot infer trading P/L from sparse oracle labels. GainPct is a
+// future labeling target, not an entry, executable exit or loss observation.
+// Keep signal counts as classification diagnostics; require a separate causal
+// execution/backtest study for economic returns.
 func (m *TradingModel) EvaluateNet(val []LabeledBar, costPct float64) *NetEval {
-	ne := &NetEval{}
-	var bSum, sSum float64
-	// prev — как при обучении (forEachWithPrev), а не nil: иначе производные признаки
-	// net-метрики не соответствуют ни train, ни live.
+	result, _ := m.EvaluateNetContext(context.Background(), val, costPct)
+	return result
+}
+
+func (m *TradingModel) EvaluateNetContext(ctx context.Context, val []LabeledBar, costPct float64) (*NetEval, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, err
+	}
+	ne := &NetEval{Scope: "label_diagnostic_only", Reason: "execution_outcomes_missing"}
+	if math.IsNaN(costPct) || math.IsInf(costPct, 0) || costPct < 0 {
+		ne.Reason = "invalid_cost_assumption"
+		return ne, nil
+	}
+	work := m.detached()
+	var cause error
 	forEachWithPrev(val, func(lb *LabeledBar, prev *BarRecord) {
-		x := BuildFeatures(Config{StrategyNames: m.strategyNames()}, lb.BarRecord, prev)
-		p := m.Predict(x)
+		if cause != nil {
+			return
+		}
+		if cause = workSpend(ctx, "", 0, 1); cause != nil {
+			return
+		}
+		x := BuildFeatures(Config{StrategyNames: work.strategyNames()}, lb.BarRecord, prev)
+		p := work.Predict(x)
 		switch p.Action {
 		case "BUY":
 			ne.BuyN++
-			net := -costPct // неверное направление — теряем минимум издержки
-			if lb.Target == TargetBuy {
-				net = lb.GainPct - costPct
-				if net > 0 {
-					ne.BuyHitNet++
-				}
-			}
-			bSum += net
 		case "SELL":
 			ne.SellN++
-			net := -costPct
-			if lb.Target == TargetSell {
-				net = lb.GainPct - costPct
-				if net > 0 {
-					ne.SellHitNet++
-				}
-			}
-			sSum += net
 		}
 	})
-	if ne.BuyN > 0 {
-		ne.BuyNetPct = bSum / float64(ne.BuyN)
-		ne.BuyHitNet = ne.BuyHitNet / float64(ne.BuyN)
-	} else {
-		ne.BuyHitNet = 0
+	if cause != nil {
+		return nil, cause
 	}
-	if ne.SellN > 0 {
-		ne.SellNetPct = sSum / float64(ne.SellN)
-		ne.SellHitNet = ne.SellHitNet / float64(ne.SellN)
-	} else {
-		ne.SellHitNet = 0
-	}
-	return ne
+	return ne, workCheck(ctx)
 }
 
 // classOfAction переводит строку действия в индекс класса {0:buy, 1:sell, 2:hold}.
@@ -865,42 +1063,107 @@ func f1(p, r float64) float64 {
 // ---- Сериализация ----
 
 type savedModel struct {
-	Cfg       ModelCfg    `json:"cfg"`
-	NFeatures int         `json:"nFeatures"`
-	Trained   bool        `json:"trained"`
-	BuyTrees  []*gbNode   `json:"buyTrees"`
-	SellTrees []*gbNode   `json:"sellTrees"`
-	BuyBase   float64     `json:"buyBase,omitempty"`  // базовый перехват бустера BUY (обратная совм.: 0 у старых моделей)
-	SellBase  float64     `json:"sellBase,omitempty"` // базовый перехват бустера SELL
-	CalibT    float64     `json:"calibT,omitempty"`   // kalibrovka temperature (1 - starye modeli)
-	LastEval  *EvalResult `json:"lastEval,omitempty"`
+	Fit           *FitLineage `json:"fit,omitempty"`
+	FeatureSchema string      `json:"featureSchema,omitempty"`
+	StrategyNames []string    `json:"strategyNames,omitempty"`
+	Cfg           ModelCfg    `json:"cfg"`
+	NFeatures     int         `json:"nFeatures"`
+	Trained       bool        `json:"trained"`
+	BuyTrees      []*gbNode   `json:"buyTrees"`
+	SellTrees     []*gbNode   `json:"sellTrees"`
+	BuyBase       float64     `json:"buyBase,omitempty"`  // базовый перехват бустера BUY (обратная совм.: 0 у старых моделей)
+	SellBase      float64     `json:"sellBase,omitempty"` // базовый перехват бустера SELL
+	CalibT        float64     `json:"calibT,omitempty"`   // kalibrovka temperature (1 - starye modeli)
+	LastEval      *EvalResult `json:"lastEval,omitempty"`
 }
 
 // SaveModel (save_model) — сохранить модель в JSON.
 func (m *TradingModel) SaveModel(path string) error {
-	sm := savedModel{
-		Cfg: m.cfg, NFeatures: m.nFeatures, Trained: m.trained,
-		BuyTrees: m.buyTrees, SellTrees: m.sellTrees,
-		BuyBase: m.buyBase, SellBase: m.sellBase, LastEval: m.LastEval,
-		CalibT: m.calibT,
-	}
-	b, err := json.Marshal(sm)
+	b, err := m.modelBytes()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	if err := verifyClassifierModelInputs(context.Background(), classifierModelFileConfig(path), b); err != nil {
+		return err
+	}
+	return durablefile.Write(path, b, 0o600)
+}
+
+func (m *TradingModel) modelBytes() ([]byte, error) {
+	work := m.detached()
+	sm := savedModel{
+		Cfg: work.cfg, NFeatures: work.nFeatures, Trained: work.trained, FeatureSchema: work.featureSchema,
+		StrategyNames: append([]string(nil), work.names...), Fit: cloneFit(work.fit),
+		BuyTrees: work.buyTrees, SellTrees: work.sellTrees,
+		BuyBase: work.buyBase, SellBase: work.sellBase, LastEval: work.LastEval,
+		CalibT: work.calibT,
+	}
+	if err := validateModelCore(sm); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(sm)
+	if err == nil && len(raw) > maxCoreArtifactBytes {
+		return nil, fmt.Errorf("model file exceeds byte budget")
+	}
+	return raw, err
 }
 
 // LoadModel (load_model) — загрузить модель из JSON.
 func (m *TradingModel) LoadModel(path string) error {
-	b, err := os.ReadFile(path)
+	m.mu.RLock()
+	generation := m.generation
+	m.mu.RUnlock()
+	f, err := os.Open(path)
 	if err != nil {
 		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxCoreArtifactBytes {
+		return fmt.Errorf("aistrat: model file outside byte budget")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxCoreArtifactBytes+1))
+	if err != nil {
+		return err
+	}
+	if err := verifyClassifierModelInputs(context.Background(), classifierModelFileConfig(path), b); err != nil {
+		return err
+	}
+	return m.applyModelBytes(b, generation)
+}
+
+func (m *TradingModel) loadModelBytes(b []byte) error {
+	m.mu.RLock()
+	generation := m.generation
+	m.mu.RUnlock()
+	return m.applyModelBytes(b, generation)
+}
+
+func (m *TradingModel) applyModelBytes(b []byte, generation uint64) error {
+	if len(b) == 0 || len(b) > maxCoreArtifactBytes || strictjson.Check(b) != nil {
+		return fmt.Errorf("aistrat: invalid model file")
 	}
 	var sm savedModel
 	if err := json.Unmarshal(b, &sm); err != nil {
 		return err
 	}
+	if err := validateModelCore(sm); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.generation != generation {
+		return fmt.Errorf("aistrat: model changed during load; candidate not published")
+	}
+	m.generation++
+	m.featureSchema = sm.FeatureSchema
+	if m.featureSchema == "" {
+		m.featureSchema = LegacyFeatureSchema
+	}
+	if m.featureSchema == DenseFeatureSchema {
+		m.names = append([]string(nil), sm.StrategyNames...)
+	}
+	m.fit = cloneFit(sm.Fit)
 	m.cfg = sm.Cfg
 	m.nFeatures = sm.NFeatures
 	m.buyTrees = sm.BuyTrees
@@ -913,5 +1176,6 @@ func (m *TradingModel) LoadModel(path string) error {
 	if m.calibT <= 0.05 {
 		m.calibT = 1
 	}
+	m.bindSavedEvaluationLocked()
 	return nil
 }

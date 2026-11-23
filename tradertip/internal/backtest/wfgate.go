@@ -98,12 +98,12 @@ const eulerMascheroni = 0.5772156649015329
 // асимметрия и эксцесс доходностей; для нормального: 0 и 3).
 // По Bailey, Borwein, López de Prado, Zhu (2014–2017).
 func DeflatedSharpe(sr, n, trials, skew, kurt float64) float64 {
-	if n < 2 || trials < 1 {
+	if n < 2 || trials < 1 || math.IsNaN(sr+n+trials+skew+kurt) || math.IsInf(sr+n+trials+skew+kurt, 0) || kurt < 1 {
 		return 0
 	}
 	T := trials
 	// Дисперсия оценок Sharpe по перебираемым конфигурациям.
-	vSR := (1 - eulerMascheroni*sr + (kurt-1)/4*sr*sr) / (n - 1)
+	vSR := (1 - skew*sr + (kurt-1)/4*sr*sr) / (n - 1)
 	if vSR < 0 {
 		vSR = 0
 	}
@@ -114,7 +114,7 @@ func DeflatedSharpe(sr, n, trials, skew, kurt float64) float64 {
 		sr0 = math.Sqrt(vSR) * ((1-eulerMascheroni)*normInv(1-1/T) + eulerMascheroni*normInv(1-1/(T*math.E)))
 	}
 	// Вероятностный Sharpe против порога sr0.
-	den := 1 - eulerMascheroni*sr + (kurt-1)/4*sr*sr
+	den := 1 - skew*sr + (kurt-1)/4*sr*sr
 	if den <= 0 {
 		return 0
 	}

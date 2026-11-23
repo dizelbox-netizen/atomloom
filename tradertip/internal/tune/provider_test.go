@@ -2,6 +2,7 @@ package tune
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,142 +55,72 @@ func lowEvidence(t *testing.T, n int) {
 	t.Cleanup(func() { EvidenceMinTrades = old })
 }
 
-func TestBanditTightenLadder(t *testing.T) {
-	lowEvidence(t, MinCellN)
+func TestBanditTightenHypothesisDoesNotPublish(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
-	// Контекст варьируется по ликв/воле/режиму: точная ячейка не набирает N=20
-	// (иначе ранг уйдёт ей, а не часовой оси), час 13 — постоянен.
-	variedCtx := func(i int) EntryCtx {
-		return EntryCtx{Hour: 10, Regime: "боковик", Turnover: float64(20000 + (i%3)*300000), Vol: 0.8 + 0.4*float64(i%2)}
+	p.globalN, p.globalWins = 100, 70
+	st := &CellState{N: 100, SinceChange: 100}
+	p.tbl.Axes["час 10"] = st
+	if !p.maybeAct(st, "час 10", base) {
+		t.Fatal("expected one research hypothesis")
 	}
-	ctx := EntryCtx{Hour: 10, Regime: "боковик", Turnover: 20000, Vol: 0.8} // для Active()
-	// 20 убыточных сделок ячейки; глобально тоже 20 убыточных — UCB ячейки (низкий)
-	// должен быть ниже бенчмарка 0%? Бенчмарк 0%: UCB(0,20)>0 → НЕ ниже.
-	// Проверяем правило честно: бенчмарок 50% (глобально половина в плюс),
-	// ячейка 0% → UCB 0.16 < 0.5 → ужесточение.
-	for i := 0; i < 10; i++ {
-		p.Observe(EntryCtx{Hour: 15, Regime: "тренд", Turnover: 900000, Vol: 1.0}, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
-		p.Observe(EntryCtx{Hour: 15, Regime: "тренд", Turnover: 900000, Vol: 1.0}, Outcome{TradeID: "g", PnL: -50, Win: false}, base)
+	first := readPolicyProposal(t, p)
+	var delta PolicyDelta
+	if err := json.Unmarshal(first.Payload, &delta); err != nil {
+		t.Fatal(err)
 	}
-	p.Observe(ctx, Outcome{TradeID: "b1", PnL: -100, Win: false}, base)
-	st := p.tbl.Axes["час 10"]
-	if st == nil || st.MinScoreSteps != 0 {
-		t.Fatalf("до N=MinCellN ячейка не должна трогаться: %+v", st)
+	if delta.Before.MinScoreSteps != 0 || delta.After.MinScoreSteps != 1 || st.MinScoreSteps != 0 || p.tbl.Version != 0 {
+		t.Fatal("hypothesis lost its single planned step or changed execution")
 	}
-	// Доводим до порога (контекст варьируем — ячейки разрежаются).
-	for i := 0; i < 19; i++ {
-		p.Observe(variedCtx(i), Outcome{TradeID: "b", PnL: -100, Win: false}, base)
+	if p.maybeAct(st, "час 10", base.Add(time.Hour)) {
+		t.Fatal("observation window did not suppress repeated proposal")
 	}
-	st = p.tbl.Axes["час 10"]
-	if st == nil || st.MinScoreSteps != 1 {
-		t.Fatalf("после 20 убыточных ожидали первый ранг min-score на часовой оси, got %+v", st)
+	if !p.maybeAct(st, "час 10", base.Add(73*time.Hour)) {
+		t.Fatal("next research window not observed")
 	}
-	if th := p.Active(ctx); th.MinScoreAdd != StepMinScore {
-		t.Fatalf("Active должен вернуть добавку %.2f, got %+v", StepMinScore, th)
+	next := readPolicyProposal(t, p)
+	if err := json.Unmarshal(next.Payload, &delta); err != nil {
+		t.Fatal(err)
 	}
-	// Окно наблюдения: 10 сделок сразу — второй ранг рано.
-	p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(time.Hour))
-	if st.MinScoreSteps != 1 {
-		t.Fatalf("окно наблюдения нарушено: steps=%d", st.MinScoreSteps)
-	}
-	// Через 72 часа и 5 сделок — следующий ранг: лестница исчерпывает min-score
-	// (по одному рангу за окно наблюдения) и лишь потом переходит к rvol.
-	for i := 0; i < 5; i++ {
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(73*time.Hour))
-	}
-	st = p.tbl.Axes["час 10"]
-	if st.MinScoreSteps != 2 {
-		t.Fatalf("после окна ожидали второй ранг min-score, got %+v", st)
+	if delta.After.MinScoreSteps != 1 || st.MinScoreSteps != 0 {
+		t.Fatal("unreleased hypothesis was used as a new trading baseline")
 	}
 }
 
 // TestBanditBoundsAndForbidden — лестница не выходит за границы; запрет —
 // последний ранг; запрещённая ячейка блокирует вход в Active.
 
-func TestBanditBoundsAndForbidden(t *testing.T) {
-	lowEvidence(t, MinCellN)
-	p := newTestProvider(t, ModeApply)
-	ctx := EntryCtx{Hour: 13, Regime: "волатильность", Turnover: 25000, Vol: 0.9}
-	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
-	for i := 0; i < 20; i++ {
-		p.Observe(bench, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
+func TestBanditPlannerBoundsAndForbidden(t *testing.T) {
+	p := newTestProvider(t, ModeObserve)
+	planned := &CellState{}
+	for i := 0; i < 100 && !planned.Forbidden; i++ {
+		p.tighten(planned)
 	}
-	// Прогоняем лестницу до дна: каждый цикл — окно наблюдения (73 часа, 5 сделок).
-	step := 0
-	for {
-		for i := 0; i < MinTradesObs; i++ {
-			p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(time.Duration(step+1)*73*time.Hour))
-		}
-		step++
-		st := p.tbl.Axes["час 13"]
-		if st == nil {
-			t.Fatal("состояние ячейки не создано")
-		}
-		if st.Forbidden {
-			break
-		}
-		if step > 30 {
-			t.Fatalf("лестница не дошла до запрета за 30 шагов: %+v", st)
-		}
+	if !planned.Forbidden || math.Abs(float64(planned.MinScoreSteps)*StepMinScore-HardMinScoreAdd) > 1e-12 || math.Abs(float64(planned.RVOLSteps)*StepRVOL-HardRVOLAdd) > 1e-12 || math.Abs(turnMult(planned.TurnSteps)-MaxTurnMult) > 1e-12 {
+		t.Fatalf("planner bounds: %+v", planned)
 	}
-	th := p.Active(ctx)
-	if !th.Forbidden {
-		t.Fatal("запрещённая ячейка должна блокировать вход")
+	before := *planned
+	if _, _, _, ok := p.tighten(planned); ok || planned.MinScoreSteps != before.MinScoreSteps || planned.RVOLSteps != before.RVOLSteps || planned.TurnSteps != before.TurnSteps {
+		t.Fatal("planner passed the last rung")
 	}
-	if th.MinScoreAdd != HardMinScoreAdd || th.RVOLAdd != HardRVOLAdd || th.TurnMult != MaxTurnMult {
-		t.Fatalf("к моменту запрета все пороги должны быть на «жёстком» максимуме, got %+v", th)
-	}
-	// Дно лестницы: дальнейшие плохие сделки не ломают границ — ЭТОТ контекст
-	// остаётся на дне (запрет + жёсткий максимум порогов). Версия профиля при
-	// этом может расти: на усиленном темпе продолжают учиться другие состояния
-	// иерархии (ликвидность/волатильность), делящие те же сделки, — их лестницы
-	// не на дне.
-	for i := 0; i < MinTradesObs; i++ {
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(time.Duration(step+10)*73*time.Hour))
-	}
-	if th := p.Active(ctx); !th.Forbidden || th.MinScoreAdd != HardMinScoreAdd ||
-		th.RVOLAdd != HardRVOLAdd || th.TurnMult != MaxTurnMult {
-		t.Fatalf("на дне лестницы Active должен остаться на жёстком максимуме, got %+v", th)
+	if len(p.tbl.Axes) != 0 || p.tbl.Version != 0 {
+		t.Fatal("planning published an execution policy")
 	}
 }
 
 // TestBanditTTLRelax — 21 день без нового ужесточения → ослабление на один ранг.
 
-func TestBanditTTLRelax(t *testing.T) {
-	lowEvidence(t, MinCellN)
+func TestBanditTTLRetainsLegacyRank(t *testing.T) {
 	p := newTestProvider(t, ModeApply)
-	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
-	for i := 0; i < 20; i++ {
-		p.Observe(bench, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
+	p.globalN, p.globalWins = 100, 30
+	st := &CellState{MinScoreSteps: 1, N: 100, Wins: 80, SinceChange: 10, LastTighten: base.Format(time.RFC3339)}
+	p.tbl.Axes["час 21"] = st
+	p.maybeAct(st, "час 21", base.Add(22*24*time.Hour))
+	if st.MinScoreSteps != 1 || p.tbl.Version != 0 {
+		t.Fatal("TTL changed a legacy policy")
 	}
-	// Один ранг ужесточения (контекст варьируем — ранг уходит часовой оси).
-	variedCtx := func(i int) EntryCtx {
-		return EntryCtx{Hour: 21, Regime: "боковик", Turnover: float64(20000 + (i%3)*300000), Vol: 0.8 + 0.4*float64(i%2)}
-	}
-	for i := 0; i < MinCellN; i++ {
-		p.Observe(variedCtx(i), Outcome{TradeID: "b", PnL: -100, Win: false}, base)
-	}
-	st := p.tbl.Axes["час 21"]
-	if st.MinScoreSteps != 1 {
-		t.Fatalf("ожидали 1 ранг, got %+v", st)
-	}
-	// Ячейка выздоравливает: час спустя — серия прибыльных сделок, WR 60%,
-	// UCB не хуже бенчмарка → новых ужесточений нет (но окно наблюдения ещё
-	// не прошло — ослабления тоже нет).
-	for i := 0; i < 30; i++ {
-		p.Observe(variedCtx(100+i), Outcome{TradeID: "b", PnL: 100, Win: true}, base.Add(time.Hour))
-	}
-	if st.MinScoreSteps != 1 {
-		t.Fatalf("в окне наблюдения ранги не меняются, got %+v", st)
-	}
-	// 22 дня спустя (TTL 21 день без нового ужесточения истёк) — система
-	// ОСЛАБЛЯЕТ ранг обратно: рынок сместился, порог больше не подтверждён.
-	day22 := base.Add(22 * 24 * time.Hour)
-	for i := 0; i < MinTradesObs; i++ {
-		p.Observe(variedCtx(200+i), Outcome{TradeID: "b", PnL: 100, Win: true}, day22)
-	}
-	if st.MinScoreSteps != 0 {
-		t.Fatalf("после TTL-ослабления ожидали 0 рангов, got %+v", st)
+	proposal := readPolicyProposal(t, p)
+	if proposal.Source != "bandit-ttl" {
+		t.Fatal("TTL proposal missing")
 	}
 }
 
@@ -202,10 +133,10 @@ func TestObserveModeProposesOnly(t *testing.T) {
 	ctx := EntryCtx{Hour: 10, Regime: "боковик", Turnover: 20000, Vol: 0.8}
 	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
 	for i := 0; i < 20; i++ {
-		p.Observe(bench, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
+		observeSourceFixture(t, p, bench, 100, base)
 	}
 	for i := 0; i < MinCellN; i++ {
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base)
+		observeSourceFixture(t, p, ctx, -100, base)
 	}
 	st := p.tbl.Axes["час 10"]
 	if st.MinScoreSteps != 0 {
@@ -214,8 +145,8 @@ func TestObserveModeProposesOnly(t *testing.T) {
 	if th := p.Active(ctx); th.MinScoreAdd != 0 || th.Forbidden {
 		t.Fatalf("observe не должен менять активные пороги, got %+v", th)
 	}
-	if v := p.Version(); v != "observe" {
-		t.Fatalf("версия в observe должна быть \"observe\", got %q", v)
+	if v := p.Version(); v != "t0" {
+		t.Fatalf("observe должен сохранять идентичность профиля t0, got %q", v)
 	}
 	// В журнале есть предложение.
 	p.Close()
@@ -223,8 +154,24 @@ func TestObserveModeProposesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("журнал не найден: %v", err)
 	}
-	if !strings.Contains(string(data), `"proposed"`) || !strings.Contains(string(data), `"час 10"`) {
-		t.Fatalf("в журнале нет предложения для час 10:\n%s", data)
+	// One observation may propose only one context: the full cell is first.
+	// Insufficient-evidence messages must not delay it after reaching MinCellN.
+	key := ctxKeys(ctx)[0]
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var entry JournalEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Cell == key && entry.Status == "proposed" && entry.Param == "min-score-add" {
+			found = true
+		}
+		if entry.Cell == "час 10" && entry.Param == "min-score-add" {
+			t.Fatal("one outcome produced a second tightening hypothesis")
+		}
+	}
+	if !found {
+		t.Fatalf("в журнале нет предложения для %s:\n%s", key, data)
 	}
 }
 
@@ -255,42 +202,29 @@ func TestOffModeIgnoresPersistedTightening(t *testing.T) {
 
 func TestJournalAndPersistence(t *testing.T) {
 	dir := t.TempDir()
-	p, err := NewLiveProvider(dir, ModeApply, false)
+	p, err := NewLiveProvider(dir, ModeObserve, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 20000, Vol: 0.8}
-	bench := EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}
-	for i := 0; i < 20; i++ {
-		p.Observe(bench, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base)
-	}
-	if p.tbl.Version == 0 {
-		t.Fatal("версия профиля должна расти с каждым применённым изменением")
-	}
-	steps := p.tbl.Axes["час 13"].MinScoreSteps
+	p.tbl.Axes["час 13"] = &CellState{MinScoreSteps: 1, N: 100}
+	p.globalN, p.globalWins = 100, 70
+	p.maybeAct(p.tbl.Axes["час 13"], "час 13", base)
+	proposal := readPolicyProposal(t, p)
 	p.Close()
-
-	// Перезапуск: состояние восстановлено.
-	p2, err := NewLiveProvider(dir, ModeApply, false)
+	r, err := NewLiveProvider(dir, ModeObserve, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p2.Close()
-	if got := p2.tbl.Axes["час 13"].MinScoreSteps; got != steps {
-		t.Fatalf("после перезапуска ступени потеряны: %d != %d", got, steps)
+	defer r.Close()
+	if r.tbl.Axes["час 13"].MinScoreSteps != 1 || r.tbl.PolicyReview == nil || r.tbl.PolicyReview.ID != proposal.ID {
+		t.Fatal("restart lost fixed restriction or proposal identity")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "tune", "param_journal.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"applied"`) {
-		t.Fatalf("в журнале нет applied-записей:\n%s", data)
-	}
-	var entry JournalEntry
-	line := strings.Split(strings.TrimSpace(string(data)), "\n")[0]
-	if json.Unmarshal([]byte(line), &entry) != nil || entry.Param == "" || entry.Cell == "" {
-		t.Fatalf("запись журнала не разбирается: %q", line)
+	if !strings.Contains(string(data), "proposed") {
+		t.Fatal("proposal decision missing from journal")
 	}
 }
 
@@ -314,14 +248,18 @@ func TestSeedFromBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	st := p.tbl.Axes["час 10"]
-	if st == nil || !st.Forbidden {
-		t.Fatalf("правило bootstrap не засеяно: %+v", st)
+	if len(p.tbl.Axes) != 0 || p.Active(EntryCtx{Hour: 10}).Forbidden {
+		t.Fatal("bootstrap cannot silently seed active trading rules")
 	}
-	ctx := EntryCtx{Hour: 10, Regime: "боковик", Turnover: 500000, Vol: 1.0}
-	if !p.Active(ctx).Forbidden {
-		t.Fatal("засеянный запрет должен блокировать вход")
+	p.Close()
+	data, err := os.ReadFile(filepath.Join(dir, "tune", "param_journal.jsonl"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !strings.Contains(string(data), "review_required") {
+		t.Fatalf("bootstrap review must be journaled at startup: %s", data)
+	}
+
 }
 
 // TestGateLadderTightenRelax — расширенная лестница гейтов: базовая тройка идёт
@@ -440,7 +378,7 @@ func TestProviderApplyGridCells(t *testing.T) {
 		{Key: "ALRS 12ч тренд", Ticker: "ALRS", Hour: 12, Regime: "тренд", BestTh: 0.9, KeptN: 3},
 		{Key: "GAZP 15ч тренд", Ticker: "GAZP", Hour: 15, Regime: "тренд", BestTh: 0.6, KeptN: 5}, // слабее базы — не применяется
 	}
-	n := p.ApplyGridCells(rules, base, time.Now())
+	n := planGridCells(p.tbl, rules, base)
 	if n == 0 {
 		t.Fatal("правила должны примениться")
 	}
@@ -454,7 +392,7 @@ func TestProviderApplyGridCells(t *testing.T) {
 		t.Fatalf("SBER: ступени %d, ожидалось 6", st.MinScoreSteps)
 	}
 	// Повтор — без изменений.
-	if n2 := p.ApplyGridCells(rules, base, time.Now()); n2 != 0 {
+	if n2 := planGridCells(p.tbl, rules, base); n2 != 0 {
 		t.Fatalf("повторное применение должно быть идемпотентным, изменилось %d", n2)
 	}
 	// Активные пороги тикера SBER несут добавку +0.30.
@@ -474,11 +412,11 @@ func TestEvidenceMoratorium(t *testing.T) {
 	ctx := EntryCtx{Hour: 13, Regime: "боковик", Turnover: 20000, Vol: 0.8}
 	// Бенчмарк-группа (половина в плюс), чтобы UCB убыточной ячейки был ниже.
 	for i := 0; i < 30; i++ {
-		p.Observe(EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}, Outcome{TradeID: "g", PnL: 100, Win: true}, base)
+		observeSourceFixture(t, p, EntryCtx{Hour: 16, Regime: "тренд", Turnover: 900000, Vol: 1.0}, 100, base)
 	}
 	// 30 убыточных сделок — раньше порога сработало бы ужесточение, теперь нет.
 	for i := 0; i < 30; i++ {
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base)
+		observeSourceFixture(t, p, ctx, -100, base)
 	}
 	if st := p.tbl.Cells["час 13|боковик|ликв 2|вол 2"]; st != nil && st.MinScoreSteps != 0 {
 		t.Fatalf("мораторий нарушен: правило принято на %d сделках: %+v", st.N, st)
@@ -490,11 +428,14 @@ func TestEvidenceMoratorium(t *testing.T) {
 	}
 	// На ≥50 сделках с устойчиво плохим исходом правило принимается.
 	for i := 0; i < 25; i++ {
-		p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base)
+		observeSourceFixture(t, p, ctx, -100, base)
 	}
 	before := p.tbl.Version
-	p.Observe(ctx, Outcome{TradeID: "b", PnL: -100, Win: false}, base.Add(13*time.Hour))
-	if p.tbl.Version <= before {
-		t.Fatal("на ≥50 сделках мораторий не должен блокировать обоснованное ужесточение")
+	observeSourceFixture(t, p, ctx, -100, base.Add(13*time.Hour))
+	if p.tbl.Version != before {
+		t.Fatal("evidence threshold cannot publish execution policy")
+	}
+	if p.tbl.PolicyReview == nil || p.tbl.PolicyReview.Source != "bandit-tighten" {
+		t.Fatal("evidence threshold did not produce a research candidate")
 	}
 }

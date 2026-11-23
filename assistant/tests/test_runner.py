@@ -45,7 +45,7 @@ def test_runner_finish_done(tmp_path, monkeypatch):
                 llm.ToolCall("log", {"line": "шаг 1"}),
                 llm.ToolCall("finish", {"ok": True, "result": "сделано"}),
             ])]))
-    r = runner.Runner(tid).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"]).run()
     assert r["ok"] is True and r["status"] == "done"
     t = store.read_task(tid)
     assert t["status"] == "done" and t["result"] == "сделано"
@@ -60,7 +60,7 @@ def test_runner_step_limit_blocks(tmp_path, monkeypatch):
     # модель всё время возвращает текст вместо finish — лимит исчерпается
     monkeypatch.setattr(runner.llm, "chat",
                         _fake_chat([llm.LLMResponse(text="думаю…")]))
-    r = runner.Runner(tid, max_steps=3).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"], max_steps=3).run()
     assert r["ok"] is False and r["error"] == "step_limit"
     assert store.read_task(tid)["status"] == "blocked"
 
@@ -75,7 +75,7 @@ def test_runner_stop_event_blocks(tmp_path, monkeypatch):
         return llm.LLMResponse(calls=[llm.ToolCall("log", {"line": "x"})])
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    r = runner.Runner(tid, stop_event=stop).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"], stop_event=stop).run()
     assert r["ok"] is False and r["error"] == "stopped"
     assert store.read_task(tid)["status"] == "blocked"
     assert "Остановлено" in store.read_task(tid)["result"]
@@ -88,7 +88,7 @@ def test_runner_engine_error_blocks(tmp_path, monkeypatch):
         raise ValueError("провайдер недоступен")
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    r = runner.Runner(tid).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"]).run()
     assert r["ok"] is False and r["error"] in ("engine_error",)
     assert store.read_task(tid)["status"] == "blocked"
     assert "провайдер недоступен" in (store.read_task(tid)["result"] or "")
@@ -107,7 +107,7 @@ def test_runner_uses_assigned_executor(tmp_path, monkeypatch):
         return llm.LLMResponse(text="думаю…")
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    r = runner.Runner(tid, executor={"provider": "openai", "model": "auto"},
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"], executor={"provider": "openai", "model": "auto"},
                       max_steps=2).run()
     assert r["ok"] is False  # лимит шагов — не важно
     assert seen["provider"] == "openai" and seen["model"] == "auto"
@@ -130,7 +130,7 @@ def test_runner_falls_back_to_configured_exec_roles(tmp_path, monkeypatch):
         return llm.LLMResponse(text="думаю…")
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    r = runner.Runner(tid, max_steps=2).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"], max_steps=2).run()
     assert r["ok"] is False  # лимит шагов — проверяем только выбор модели
     assert seen["provider"] == "openai" and seen["model"] == "auto"
     assert "openai/auto" in store.read_log(tid)
@@ -168,7 +168,7 @@ def test_runner_includes_notes_in_context(tmp_path, monkeypatch):
         return llm.LLMResponse(text="думаю…")
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    runner.Runner(tid, max_steps=1).run()
+    runner.Runner(tid, run_id=leases.info(tid)["run_id"], max_steps=1).run()
     assert "зелёной" in seen["content"]
 
 
@@ -197,7 +197,7 @@ def test_runner_builds_provider_history_with_tool_turns(tmp_path, monkeypatch):
             llm.ToolCall("finish", {"ok": True, "result": "г"})])
 
     monkeypatch.setattr(runner.llm, "chat", chat)
-    r = runner.Runner(tid).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"]).run()
     assert r["ok"] is True
     h = seen[1]  # история второго вызова
     assert [m["role"] for m in h] == ["user", "assistant", "tool"]
@@ -219,7 +219,7 @@ def test_runner_respects_timeout_s(tmp_path, monkeypatch):
         return llm.LLMResponse(text="долго думаю…")
 
     monkeypatch.setattr(runner.llm, "chat", slow_chat)
-    r = runner.Runner(tid, max_steps=50, timeout_s=0.05).run()
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"], max_steps=50, timeout_s=0.05).run()
     assert r["ok"] is False and r["error"] == "timeout"
     t = store.read_task(tid)
     assert t["status"] == "blocked" and "таймаут" in (t["result"] or "").lower()
@@ -248,8 +248,11 @@ def test_start_stop_activity_registry(tmp_path, monkeypatch):
     assert r2["ok"] is False and r2["error"] == "already_running"
     assert runner.stop(tid) is True
     blocker.set()  # отпустить цикл
-    time.sleep(0.2)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and (runner.active(tid) or leases.info(tid)):
+        time.sleep(0.01)
     assert runner.active(tid) is False
+    assert leases.info(tid) is None
 
 
 def test_tool_brief_humanizes_common_tools():
@@ -282,3 +285,41 @@ def test_tool_brief_fallbacks():
     # без ключевых полей — первые пары ключ=значение; не-словарь — one_line
     assert runner._tool_brief("Weird", dict(foo="bar", baz=1)) == "foo=bar baz=1"
     assert runner._tool_brief("NoArgs", None) == "NoArgs"
+
+
+def test_runner_passes_task_to_router(tmp_path, monkeypatch):
+    """assistant-008: при автоматическом выборе исполнителя Runner передаёт
+    task в chat_with_fallback (task-based routing / shadow)."""
+    tid = _prep(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "LLM_MAX_STEPS", 10)
+    captured = []
+
+    def fake_cf(model, messages, *, role="exec", preferred=None, system=None,
+                tools=None, temperature=None, task=None):
+        captured.append(task)
+        return llm.LLMResponse(calls=[
+            llm.ToolCall("finish", dict(ok=True, result="готово"))])
+
+    monkeypatch.setattr(runner.llm, "chat_with_fallback", fake_cf)
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"]).run()
+    assert r["ok"] is True and r["status"] == "done"
+    assert captured and captured[0] and captured[0].get("id") == tid
+
+
+def test_runner_pinned_executor_skips_router(tmp_path, monkeypatch):
+    """assistant-008: явный исполнитель (pinned) — task в роутер не идёт."""
+    tid = _prep(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "LLM_MAX_STEPS", 10)
+    captured = []
+
+    def fake_cf(model, messages, *, role="exec", preferred=None, system=None,
+                tools=None, temperature=None, task=None):
+        captured.append(task)
+        return llm.LLMResponse(calls=[
+            llm.ToolCall("finish", dict(ok=True, result="готово"))])
+
+    monkeypatch.setattr(runner.llm, "chat_with_fallback", fake_cf)
+    r = runner.Runner(tid, run_id=leases.info(tid)["run_id"],
+                      executor=dict(provider="openai", model="auto")).run()
+    assert r["ok"] is True
+    assert captured == [None]

@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-bs-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tradertip — Документация</title>
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
-<link rel="stylesheet" href="/assets/custom.css?v=29">
+<link rel="stylesheet" href="/assets/custom.css?v=44">
 <style>
 /* ===== Стили страницы «Документация» ===== */
 .doc-toc{position:sticky;top:14px;max-height:calc(100vh - 28px);overflow-y:auto;font-size:.85rem}
@@ -68,17 +68,6 @@
         </button>
         <a class="blog-header-logo link-light text-decoration-none text-nowrap" href="/">TraderTip</a>
         <span class="small theme-muted text-nowrap d-none d-md-inline">Документация · как устроена программа</span>
-      </div>
-      <!-- Кнопки навигации в одну строку (как на /ai-forecast): правый блок nowrap,
-           левый — динамический, чтобы ссылки не «ехали» в несколько строк. -->
-      <div class="col-auto ms-auto d-flex justify-content-end align-items-center gap-2 text-nowrap">
-        <a class="btn btn-outline-light btn-sm" href="/"><i class="bi bi-grid-1x2 me-1"></i>Карта</a>
-        <a class="btn btn-outline-light btn-sm" href="/analytics"><i class="bi bi-bar-chart-line me-1"></i>Аналитика</a>
-        <a class="btn btn-outline-light btn-sm" href="/ai-strategy"><i class="bi bi-cpu me-1"></i>ИИ-модуль</a>
-        <a class="btn btn-outline-light btn-sm" href="/ai-forecast"><i class="bi bi-activity me-1"></i>ИИ-прогноз</a>
-        <a class="btn btn-outline-light btn-sm" href="/proactive"><i class="bi bi-signpost-2 me-1"></i>Проактивная</a>
-        <a class="btn btn-light btn-sm fw-semibold" href="/docs"><i class="bi bi-book me-1"></i>Документация</a>
-        <a class="btn btn-outline-light btn-sm" href="/auto-tune"><i class="bi bi-sliders2 me-1"></i>Автонастройка</a>
       </div>
     </div>
   </div>
@@ -180,7 +169,7 @@
               Рекомендации видны на web-странице (дашборде) в обычном браузере.</p>
 
             <p>Если включить автоторговлю, программа сама выставляет заявки через брокера.
-              По умолчанию работает «бумажный» брокер — это тренировочный счёт с виртуальными деньгами:
+              По умолчанию используется песочница Т-Инвестиций — виртуальный счёт брокера:
               реальных денег он не тратит. Реальный счёт включается отдельно и требует явного
               подтверждения (файл <code>main.go</code>, флаги <code>--live --live-confirm</code>).</p>
 
@@ -201,7 +190,7 @@
                 <div class="col-12 text-center arrow"><i class="bi bi-arrow-down"></i></div>
                 <div class="col-12"><div class="blk engine"><span class="ic bi bi-gear"></span>tradertip<br><span style="font-weight:400;font-size:.72rem">считает показатели, решает «купить / продать / ждать», следит за риском</span></div></div>
                 <div class="col-12 text-center arrow"><i class="bi bi-arrow-down"></i><span class="ms-1">заявка</span></div>
-                <div class="col-12"><div class="blk broker"><span class="ic bi bi-bank"></span>Брокер (бумажный или Т-Инвестиции)<br><span style="font-weight:400;font-size:.72rem">исполняет заявку на счёте</span></div></div>
+                <div class="col-12"><div class="blk broker"><span class="ic bi bi-bank"></span>Брокер Т-Инвестиции (SANDBOX / LIVE)<br><span style="font-weight:400;font-size:.72rem">исполняет заявку на счёте</span></div></div>
                 <div class="col-12 text-center arrow"><i class="bi bi-arrow-down"></i></div>
                 <div class="col-12"><div class="blk trades"><span class="ic bi bi-journal-check"></span>Результат<br><span style="font-weight:400;font-size:.72rem">сделки, история и прибыль — снова на дашборде</span></div></div>
               </div>
@@ -242,7 +231,7 @@
               <div class="col-6 col-md-4"><div class="blk strategy"><span class="ic bi bi-graph-up-arrow"></span>Стратегии<br><span style="font-weight:400;font-size:.72rem">14 индикаторов → балл · internal/strategy</span></div></div>
               <div class="col-6 col-md-4"><div class="blk engine"><span class="ic bi bi-gear"></span>Движок<br><span style="font-weight:400;font-size:.72rem">цикл и решения · engine_cycle.go</span></div></div>
               <div class="col-6 col-md-4"><div class="blk risk"><span class="ic bi bi-shield-exclamation"></span>Риск<br><span style="font-weight:400;font-size:.72rem">стопы, лимиты, дневной стоп · internal/risk</span></div></div>
-              <div class="col-6 col-md-4"><div class="blk broker"><span class="ic bi bi-bank"></span>Брокер<br><span style="font-weight:400;font-size:.72rem">бумажный / Т-Инвестиции · internal/broker</span></div></div>
+              <div class="col-6 col-md-4"><div class="blk broker"><span class="ic bi bi-bank"></span>Брокер<br><span style="font-weight:400;font-size:.72rem">Т-Инвестиции · internal/broker</span></div></div>
               <div class="col-6 col-md-4"><div class="blk ml"><span class="ic bi bi-cpu"></span>Самообучение<br><span style="font-weight:400;font-size:.72rem">нейросети на сделках · internal/model</span></div></div>
               <div class="col-6 col-md-4"><div class="blk web"><span class="ic bi bi-window"></span>Дашборд<br><span style="font-weight:400;font-size:.72rem">страница в браузере · web.go, webui/</span></div></div>
             </div>
@@ -322,14 +311,14 @@
               плитки 112 бумаг с ценой и рекомендацией (покупать/продавать/ждать). Карта обновляется сама.</p>
 
             <h3 class="fw-bold mt-4 mb-2">Шаг 3. Автоторговля на тренировочном счёте</h3>
-            <pre style="font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#212529;color:#e9ecef;padding:12px 16px;border-radius:.5rem;overflow-x:auto">go run . --account main --web --trade --broker paper --rvol 1.0 --min-price 2.5</pre>
-            <p><code>--trade</code> включает автоторговлю, <code>--broker paper</code> — «бумажный» брокер:
-              виртуальные деньги, реальных трат нет. Портфель хранится в <code>data/main/portfolio.json</code>.
+            <pre style="font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#212529;color:#e9ecef;padding:12px 16px;border-radius:.5rem;overflow-x:auto">go run . --account main --web --trade --broker tinkoff --sandbox --rvol 1.0 --min-price 2.5</pre>
+            <p><code>--trade</code> включает автоторговлю, <code>--broker tinkoff --sandbox</code> — песочница брокера. Требуется токен песочницы.
+              Локальный PAPER удалён. Позиции хранятся у брокера, кэш — <code>data/main/broker_portfolio.json</code>.
               В дашборде появится блок «Заявки и автоторговля» — там видно каждую заявку и её статус
               («в работе», «исполнена», «отклонена»). Останов: <b>Ctrl+C</b> — сделки и позиции сохраняются
               автоматически и переживут перезапуск (файл <code>engine_state.json</code>).</p>
 
-            <h3 class="fw-bold mt-4 mb-2">Шаг 4. Песочница Т-Инвестиций (по желанию)</h3>
+            <h3 class="fw-bold mt-4 mb-2">Шаг 4. Подключение токена песочницы Т-Инвестиций</h3>
             <pre style="font-family:ui-monospace,Menlo,monospace;font-size:.82rem;background:#212529;color:#e9ecef;padding:12px 16px;border-radius:.5rem;overflow-x:auto">go run . --account main --web --trade --broker tinkoff --sandbox --token-file token.txt</pre>
             <p>Это те же виртуальные деньги, но на серверах брокера — заявки идут по настоящим правилам биржи.
               Токен (длинный секретный ключ) создаётся в личном кабинете Т-Инвестиций в разделе «Песочница»
@@ -488,18 +477,16 @@ go run . --walk-forward                 # скользящая проверка 
           <!-- 5.6 Брокеры -->
           <section class="sec" id="blk-broker2" style="scroll-margin-top:90px">
             <h3 class="fw-bold mt-4 mb-2">5.6. Брокеры</h3>
-            <p><b>Зачем.</b> Исполняет заявки: «бумажный» тренажёр или настоящий счёт Т-Инвестиций.</p>
+            <p><b>Зачем.</b> Исполняет заявки через Т-Инвестиции: песочница или отдельно разрешённый LIVE.</p>
             <p><b>На экране.</b> Статусы заявок: «предложена» → «в работе» → «исполнена» (или «отклонена»).</p>
             <p><b>Под капотом.</b> Интерфейс <code>Broker</code> (файл <code>internal/broker</code>): позиции,
-              баланс, купить/продать, статус заявки. <b>paper</b> — исполняет мгновенно поверх файла
-              <code>portfolio.json</code>. <b>tinkoff</b> — официальный SDK; программа переводит тикеры в
+              баланс, купить/продать, статус заявки. Локального исполнения нет. <b>tinkoff</b> — официальный SDK; программа переводит тикеры в
               коды брокера (FIGI) и кэширует их в <code>figi_cache.json</code>, штуки переводит в лоты.
               Журнал всех событий автоторговли — <code>journal.json</code> (последние 500 записей).</p>
             <p class="small mb-1"><b>Крайние случаи.</b> Отказы брокера обрабатываются особо: «дубль» защиты
               не выставляется второй раз, эскалация в рыночную продажу — только в торговую сессию,
               «фантомная» позиция (движок числит, брокер — нет) блокирует тикер до сверке.</p>
-            <p class="small mb-0"><b>Проверить руками.</b> На бумажном счёте нажмите «Купить» в карточке — сделка
-              исполнится мгновенно и появится в портфеле.</p>
+            <p class="small mb-0"><b>Проверить руками.</b> Проверяйте исполнение в песочнице брокера. Статус заявки и фактическое исполнение сверяются отдельно.</p>
           </section>
 
           <!-- 5.7 Модель сделок -->
@@ -697,9 +684,9 @@ go run . --walk-forward                 # скользящая проверка 
               <tr><td><b>Position</b> (ledgerPos)</td><td><code>engine_state.json</code></td>
                 <td>средняя цена входа, количество, пик прибыли, время докупки, стоп</td>
                 <td>закрывается → Trade</td></tr>
-              <tr><td><b>Portfolio</b></td><td><code>portfolio.json</code></td>
-                <td>депозит, позиции бумажного счёта</td>
-                <td>реализация Broker=paper</td></tr>
+              <tr><td><b>Portfolio</b></td><td><code>broker_portfolio.json</code></td>
+                <td>капитал и позиции брокерского счёта</td>
+                <td>кэш синхронизации, без исполнения</td></tr>
               <tr><td><b>Journal</b> — лента событий</td><td><code>journal.json</code></td>
                 <td>последние 500 событий автоторговли</td>
                 <td>источник фактического времени входа после рестарта</td></tr>
@@ -791,7 +778,7 @@ go run . --walk-forward                 # скользящая проверка 
           <div class="table-responsive"><table class="table tt-table mb-3">
             <thead><tr><th>Путь</th><th>Что лежит</th><th>Как часто пишется</th></tr></thead>
             <tbody>
-              <tr><td><code>data/&lt;акк&gt;/portfolio.json</code></td><td>бумажный портфель: депозит, позиции</td><td>после каждой сделки</td></tr>
+              <tr><td><code>data/&lt;акк&gt;/broker_portfolio.json</code></td><td>кэш брокера: капитал, позиции</td><td>после каждой сделки</td></tr>
               <tr><td><code>data/&lt;акк&gt;/ГГГГ/ММ/ДД.json</code></td><td>закрытые сделки дня</td><td>после закрытия сделки</td></tr>
               <tr><td><code>data/&lt;акк&gt;/engine_state.json</code></td><td>позиции, стопы, заявки, кулдауны</td><td>каждый цикл</td></tr>
               <tr><td><code>data/&lt;акк&gt;/journal.json</code></td><td>лента событий автоторговли (500 записей)</td><td>каждое событие</td></tr>
@@ -824,7 +811,7 @@ go run . --walk-forward                 # скользящая проверка 
               <code>--token-file</code> или переменной окружения <code>TINKOFF_TOKEN</code>. В файлы данных
               не пишется, в репозиторий не попадает (в <code>.gitignore</code>).</li>
             <li><b>Реальные деньги защищены двойным ключом</b>: флаги <code>--live --live-confirm</code> вместе.
-              По умолчанию — песочница или бумажный счёт.</li>
+              По умолчанию — песочница брокера; локальный PAPER удалён.</li>
             <li><b>Дашборд доступен только с вашего компьютера</b> (адрес 127.0.0.1) — снаружи его не открыть,
               если не запустить с другим <code>--addr</code> намеренно.</li>
             <li><b>Локальные файлы не шифруются</b> (<code>data/</code>) — доступ к диску = доступ к данным.
@@ -930,7 +917,7 @@ curl -s localhost:8080/api/agent/universe | jq '[.universe[] | select(.tradeBloc
 curl -s localhost:8080/api/agent/stock?ticker=OZON | jq '.quote.stratsMap, .behavior.character'
 curl -s -X POST localhost:8080/api/agent/precheck -d '{"ticker":"OZON","side":"buy","budget":50000}'
 curl -s -X POST localhost:8080/api/agent/order -d '{"ticker":"OZON","side":"buy","qty":5,"price":3200,"reason":"пробой уровня, RVOL 1.8"}'
-# защита позиции агента (движок не ведёт её сам)
+# дополнительные условия позиции агента; независимые защиты движка сохраняются
 curl -s -X POST localhost:8080/api/agent/protect -d '{"ticker":"OZON","stop":3150,"take":3350}'</pre>
 
           <h3 class="fw-bold mb-2">Ограждения</h3>
@@ -959,7 +946,7 @@ curl -s -X POST localhost:8080/api/agent/protect -d '{"ticker":"OZON","stop":315
               <tr><td><code>internal/moex</code></td><td>клиент биржи</td></tr>
               <tr><td><code>internal/strategy</code></td><td>индикаторы и 15 стратегий</td></tr>
               <tr><td><code>internal/risk, intraday, regime, execution</code></td><td>риски, сессия, режим, издержки</td></tr>
-              <tr><td><code>internal/broker</code></td><td>бумажный брокер и Т-Инвестиции</td></tr>
+              <tr><td><code>internal/broker</code></td><td>Т-Инвестиции: SANDBOX / LIVE</td></tr>
               <tr><td><code>internal/model, news</code></td><td>нейросети сделок и новостей</td></tr>
               <tr><td><code>internal/aistrat</code></td><td>ИИ-модуль и жёлтый прогноз</td></tr>
               <tr><td><code>internal/backtest</code></td><td>бэктест, корзина, Monte Carlo</td></tr>

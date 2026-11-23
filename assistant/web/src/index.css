@@ -36,6 +36,19 @@
   /* --- тени/elevation --- */
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.28), 0 2px 8px rgb(0 0 0 / 0.18);
   --shadow-pop: 0 8px 30px rgb(0 0 0 / 0.35);
+  /* --- motion (T967, фаза D1): согласованные длительности переходов --- */
+  --dur-fast: 120ms;
+  --dur-med: 180ms;
+  --dur-slow: 240ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Масштаб текста (T967, фаза D3): базовый размер корня меняется настройкой
+   (90–125 %, localStorage «assistant.textScale», хук usePrefs). Все rem-размеры
+   (Tailwind text-*, отступы) масштабируются вместе — настройка влияет на весь
+   интерфейс, а не только на шрифты. */
+html {
+  font-size: calc(16px * var(--app-text-scale, 1));
 }
 
 /* --- Светлая тема: мягкие поверхности, достаточно тёмный текст,
@@ -141,6 +154,13 @@ body {
 
 @keyframes mic-dot-blink {
   to { visibility: hidden; }
+}
+
+/* T527 06.11: мягкая пульсация карточки решающейся задачи (in_progress) —
+   заметная, но не раздражающая подсветка выполнения */
+@keyframes pulse-soft {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.15); }
 }
 
 /* T237 24.10: поля в модальных окнах не должны выезжать за пределы окна
@@ -277,10 +297,10 @@ html.light select {
 }
 
 /* Плавные интерактивные переходы по умолчанию для кнопок/ссылок
-   (быстро и предсказуемо, без блокировки работы). */
+   (быстро и предсказуемо, без блокировки работы; длительность — токен D1). */
 button, a, [role="button"], input, select, textarea {
-  transition: background-color 120ms ease, border-color 120ms ease,
-    color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, opacity var(--dur-fast) ease;
 }
 
 /* Заголовки/числа — балансировка кириллицы и латиницы */

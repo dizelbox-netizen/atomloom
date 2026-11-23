@@ -16,7 +16,18 @@ func TestBasesPinPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	p1.SetBases(flags)
-	p1.PinBases(Bases{MinScore: 0.9, RVOLMin: 0.85})
+	if err := p1.PinBases(Bases{MinScore: .9, RVOLMin: .85}); err != nil {
+		t.Fatal(err)
+	}
+	if p1.Bases() != flags {
+		t.Fatal("proposal changed active bases")
+	}
+	// Explicit legacy fixture: importing a restriction is not validating it.
+	if err := saveBasesPin(p1.basesPath, basesPin{Pinned: Bases{MinScore: .9, RVOLMin: .85, MinTurnover: 20000}, Flags: flags}); err != nil {
+		t.Fatal(err)
+	}
+	p1.savedPinned, p1.savedFlags, p1.hasSavedPin = Bases{MinScore: .9, RVOLMin: .85, MinTurnover: 20000}, flags, true
+	p1.SetBases(flags)
 	if got := p1.Bases(); got.MinScore != 0.9 || got.RVOLMin != 0.85 {
 		t.Fatalf("pin не применился: %+v", got)
 	}
@@ -42,10 +53,10 @@ func TestBasesPinPersist(t *testing.T) {
 	defer p3.Close()
 	newFlags := Bases{MinScore: 0.5, RVOLMin: 0.5, MinTurnover: 20000}
 	p3.SetBases(newFlags)
-	if got := p3.Bases(); got.MinScore != 0.5 || got.RVOLMin != 0.5 {
-		t.Fatalf("смена флагов не сбросила закрепление: %+v", got)
+	if got := p3.Bases(); got.MinScore != 0.9 || got.RVOLMin != 0.85 {
+		t.Fatalf("смена флагов не должна снимать закреплённое ограничение: %+v", got)
 	}
-	if _, err := os.Stat(p3.basesPath); !os.IsNotExist(err) {
-		t.Fatalf("файл закрепления не удалён при смене флагов: %v", err)
+	if _, err := os.Stat(p3.basesPath); err != nil {
+		t.Fatalf("файл закрепления должен сохраниться: %v", err)
 	}
 }

@@ -49,8 +49,8 @@ func TestMetricsHandlerBody(t *testing.T) {
 
 func TestMetricsHandlerAdaptiveSection(t *testing.T) {
 	a := NewAdaptive(adaptiveConfig{Streak: 2, Scale: 0.5, BlockWR: 0.35, MinTrades: 3})
-	a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
-	a.account(trades.Trade{Ticker: "GAZP", PnL: -10})
+	a.account(trustedAdaptiveFixture(trades.Trade{Ticker: "GAZP", PnL: -10}))
+	a.account(trustedAdaptiveFixture(trades.Trade{Ticker: "GAZP", PnL: -10}))
 	eng := &Engine{ad: a}
 	d := &dashboard{mtr: &sessionMetrics{}, eng: eng}
 

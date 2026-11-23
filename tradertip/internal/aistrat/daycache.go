@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"tradertip/internal/rawdata"
 )
 
 // tkDayCacheTTL — срок жизни записи кэша дневного файла тикера. Свежесть данных при
@@ -80,7 +81,7 @@ func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecor
 	// Свежий кэш и файл не менялся (размер совпадает с разобранным) — копия из памяти.
 	r.tkDayCacheMu.Lock()
 	e := r.tkDayCache[path]
-	if e != nil && e.size == st.Size() && time.Since(e.at) < tkDayCacheTTL {
+	if e != nil && e.size == st.Size() && e.modTime.Equal(st.ModTime()) && time.Since(e.at) < tkDayCacheTTL {
 		out := append([]BarRecord(nil), e.data...)
 		r.tkDayCacheMu.Unlock()
 		return out
@@ -89,7 +90,7 @@ func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecor
 
 	// Файл не вырос с прошлого разбора (новых полных строк нет) — просто продлеваем
 	// запись кэша: stat на каждый вызов уже сделан, перечитывать файл не нужно.
-	if e != nil && st.Size() == e.parsedTo {
+	if e != nil && st.Size() == e.parsedTo && e.modTime.Equal(st.ModTime()) {
 		r.tkDayCacheMu.Lock()
 		e.size, e.modTime, e.at = st.Size(), st.ModTime(), time.Now()
 		out := append([]BarRecord(nil), e.data...)
@@ -108,8 +109,19 @@ func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecor
 				if strings.TrimSpace(line) == "" {
 					continue
 				}
+				if _, err := rawdata.SourceInterval(strings.Split(line, "\t")); err != nil {
+					r.tkDayCacheMu.Lock()
+					delete(r.tkDayCache, path)
+					r.tkDayCacheMu.Unlock()
+					return nil
+				}
 				if rec, ok := decodeLineSlim(ticker, line); ok {
 					recs = append(recs, rec)
+				} else {
+					r.tkDayCacheMu.Lock()
+					delete(r.tkDayCache, path)
+					r.tkDayCacheMu.Unlock()
+					return nil
 				}
 			}
 			r.tkDayCacheMu.Lock()
@@ -144,9 +156,18 @@ func (r *DataRecorder) getTickerDayData(day time.Time, ticker string) []BarRecor
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		if _, err := rawdata.SourceInterval(strings.Split(line, "\t")); err != nil {
+			r.tkDayCacheMu.Lock()
+			delete(r.tkDayCache, path)
+			r.tkDayCacheMu.Unlock()
+			return nil
+		}
 		rec, ok := decodeLineSlim(ticker, line)
 		if !ok {
-			continue
+			r.tkDayCacheMu.Lock()
+			delete(r.tkDayCache, path)
+			r.tkDayCacheMu.Unlock()
+			return nil
 		}
 		key := ticker + "\x00" + rec.Bar.Time.UTC().Format(time.RFC3339Nano)
 		if seen[key] {
