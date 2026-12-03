@@ -223,9 +223,47 @@ def _agent_cli(base: str) -> str:
     return {"opencode": "opencode", "claude": "claude", "codex": "codex"}.get(base, base)
 
 
+def _slot_lease_held(base: str) -> bool:
+    """Есть ли у агента живая аренда: начатая задача дорешивается, слот
+    выключенного агента с арендой не трогаем (T365)."""
+    leases = config.LEASES
+    if not leases.exists():
+        return False
+    for d in leases.iterdir():
+        try:
+            owner = json.loads((d / "owner.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        oa = str(owner.get("agent") or "").strip()
+        if oa == base or oa.startswith(base + "#"):
+            return True
+    return False
+
+
+def _stop_slot(base: str, slot: int, script: Path) -> bool:
+    """Гасит дремлющий слот выключенного агента штатным stop-режимом цикла.
+
+    Выключение владельца (T365) не убивало живые слоты: цикл оставался
+    дремать (или зомби от старой версии — codex-цикл 22.11 полнил 403
+    6 суток после выключения). Начатая задача дорешивается: слот с живой
+    арендой не трогаем, гаснем только при свободных руках."""
+    aid = agent_id(base, slot)
+    if not slot_alive(aid) or _slot_lease_held(base):
+        return False
+    env = os.environ.copy()
+    env["ASSISTANT_AGENT_SLOT"] = str(slot)
+    subprocess.run(["bash", str(script), base, "stop"], env=env,
+                   capture_output=True, text=True, timeout=30,
+                   cwd=str(config.ROOT))
+    store.append_log("agent-loop",
+                     f"⏹ оркестратор: слот {aid} остановлен (агент выключен)")
+    return True
+
+
 def autoscale_tick() -> dict:
-    """Запускает недостающие слоты; масштабирование выключается env-ом."""
-    result: dict[str, Any] = {"started": []}
+    """Запускает недостающие слоты и гасит слоты выключенных агентов;
+    масштабирование выключается env-ом."""
+    result: dict[str, Any] = {"started": [], "stopped": []}
     if not (config.ORCHESTRATOR_ENABLED and config.AGENT_AUTOSCALE_ENABLED):
         return result
     script = config.ROOT / "scripts" / "agent-loop.sh"
@@ -239,6 +277,10 @@ def autoscale_tick() -> dict:
             for slot in sorted(target_slots - current):
                 if _start_slot(base, slot, script):
                     result["started"].append(agent_id(base, slot))
+            if not info["enabled"]:
+                for slot in sorted(current):
+                    if _stop_slot(base, slot, script):
+                        result["stopped"].append(agent_id(base, slot))
     return result
 
 

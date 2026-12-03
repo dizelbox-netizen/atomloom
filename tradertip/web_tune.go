@@ -98,6 +98,7 @@ type tuneStateResp struct {
 	Mode                      string                     `json:"mode"`
 	Version                   int                        `json:"version"`
 	Sustain                   *tune.SustainState         `json:"sustain,omitempty"`
+	FinancialIntake           *tuneFinancialIntake       `json:"financialIntake,omitempty"`
 	Rolling                   tune.Metrics               `json:"rolling"`
 	AvgR                      float64                    `json:"avgR"`
 	Global                    *tune.CellState            `json:"global,omitempty"`
@@ -193,7 +194,9 @@ func (d *dashboard) apiTuneStateHandler(w http.ResponseWriter, r *http.Request) 
 	resp.Candidate = tbl.Candidate
 	resp.Relax = tbl.Relax
 	if d.tune != nil {
-		resp.Rolling, resp.AvgR = d.tune.Rolling()
+		financial := d.tune.SnapshotFinancials()
+		resp.Rolling, resp.AvgR = financial.Rolling, financial.AvgR
+		resp.FinancialIntake = d.tuneFinancialIntake(financial, time.Now())
 	} else {
 		resp.Rolling = tune.Metrics{}
 	}
@@ -645,10 +648,14 @@ func (d *dashboard) apiTuneOptStartHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		Days int `json:"days"`
-		Top  int `json:"top"`
+		Days       int       `json:"days"`
+		Top        int       `json:"top"`
+		Strategies *[]string `json:"strategies"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "неверные параметры запуска оптимизатора", http.StatusBadRequest)
+		return
+	}
 	if body.Top <= 0 && d.optArchive == nil {
 		body.Top = 12
 	}
@@ -657,6 +664,13 @@ func (d *dashboard) apiTuneOptStartHandler(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		http.Error(w, "optimizer configuration unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return
+	}
+	if body.Strategies != nil {
+		cfg.Strategies = *body.Strategies
+		if err := validateOptCfg(cfg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	if cfg.Mode == "legacy" {
 		if d.optArchive != nil || d.optArchiveIssue != "" {
@@ -703,7 +717,9 @@ func (d *dashboard) apiTuneOptStateHandler(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "optimizer report unavailable: "+err.Error(), code)
 		return
 	}
+	var technicalStrategies []string
 	if id == "" {
+		technicalStrategies = optimizerStrategySet(nil).Names()
 		if d.optArchive != nil {
 			st.StartSource = &d.optArchive.view
 		}
@@ -713,9 +729,51 @@ func (d *dashboard) apiTuneOptStateHandler(w http.ResponseWriter, r *http.Reques
 	}
 	_ = json.NewEncoder(w).Encode(struct {
 		optState
-		CapitalComparison *optCapitalComparison `json:"capitalComparison,omitempty"`
-		CandidateReview   optCandidateReview    `json:"candidateReview"`
-	}{st, optimizerCapitalComparison(st), optimizerCandidateReview(st)})
+		CapitalComparison   *optCapitalComparison `json:"capitalComparison,omitempty"`
+		CandidateReview     optCandidateReview    `json:"candidateReview"`
+		TechnicalStrategies []string              `json:"technicalStrategies,omitempty"`
+		CanRetry            bool                  `json:"canRetry,omitempty"`
+	}{st, optimizerCapitalComparison(st), optimizerCandidateReview(st), technicalStrategies,
+		id == "" && st.Interrupted && st.StartError == "" && st.Source != nil && st.StartSource != nil &&
+			st.Source.ID == st.StartSource.ID && st.Configuration != nil && st.Configuration.RandomSeed != ""})
+}
+
+func (d *dashboard) apiTuneOptRetryHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		RunID string `json:"runId"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	if err != nil || decodeOptimizerRun(raw, &body) != nil || !validOptimizerRunID(body.RunID) {
+		http.Error(w, "некорректная версия прерванного расчёта", http.StatusBadRequest)
+		return
+	}
+	if err := d.requireOptimizerResearch(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	job, ctx, err := d.claimOptimizer(optimizerRunStart{RetryOf: body.RunID})
+	if errors.Is(err, errOptimizerReportRecovered) {
+		writeJSON(w, struct {
+			RunID     string `json:"runId"`
+			Recovered bool   `json:"recovered"`
+		}{body.RunID, true})
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	start := job.runStore.start
+	go job.runConfigured(ctx, d, start.Days, start.Top, start.Configuration)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]string{"runId": start.ID})
 }
 
 func (d *dashboard) apiTuneOptRunsHandler(w http.ResponseWriter, r *http.Request) {
@@ -758,8 +816,8 @@ func (d *dashboard) optimizerView(id string) (optState, error) {
 	if err != nil || stored == nil {
 		return st, err
 	}
-	if stored.RunID == st.RunID && st.Error != "" && stored.Error != st.Error {
-		return st, nil // this process still has the exact persistence error
+	if stored.Interrupted && stored.RunID == st.RunID && st.Error != "" {
+		stored.Error = st.Error
 	}
 	return *stored, nil
 }
@@ -857,6 +915,17 @@ func (d *dashboard) startOptConfigured(days, top int, cfg optCfg) error {
 // A proposal binds the version the user reviewed. Concurrent starts cannot
 // substitute a different report or make an interrupted run look finished.
 func (d *dashboard) applyOpt(expectedRun string) (string, error) {
+	return d.saveOptProposal(expectedRun, "")
+}
+
+func (d *dashboard) saveOptProposal(expectedRun, expectedReport string) (string, error) {
+	var archiveID string
+	if expectedReport != "" {
+		if !validOptimizerRunID(expectedRun) || !decisionValidHash(expectedReport) {
+			return "", fmt.Errorf("некорректная версия отчёта")
+		}
+		archiveID = expectedRun
+	}
 	d.optMu.Lock()
 	defer d.optMu.Unlock()
 	var memory optState
@@ -865,7 +934,7 @@ func (d *dashboard) applyOpt(expectedRun string) (string, error) {
 		if memory.Running {
 			return "", fmt.Errorf("исследование ещё выполняется")
 		}
-		if job.runStore == nil && (memory.Error != "" || memory.Cancelled) {
+		if archiveID == "" && job.runStore == nil && (memory.Error != "" || memory.Cancelled) {
 			return "", fmt.Errorf("исследование не завершено успешно")
 		}
 	}
@@ -874,7 +943,7 @@ func (d *dashboard) applyOpt(expectedRun string) (string, error) {
 		return "", err
 	}
 	defer lock.Close()
-	st, err := readStoredOptimizerRun(d.tuneDataDir, "")
+	st, err := readStoredOptimizerRun(d.tuneDataDir, archiveID)
 	if err != nil {
 		return "", err
 	}
@@ -884,7 +953,10 @@ func (d *dashboard) applyOpt(expectedRun string) (string, error) {
 	if (st.ReportSHA256 != "" || expectedRun != "") && expectedRun != st.RunID {
 		return "", fmt.Errorf("версия отчёта изменилась, обновите данные")
 	}
-	if st.RunID == memory.RunID && memory.Error != "" {
+	if expectedReport != "" && st.ReportSHA256 != expectedReport {
+		return "", fmt.Errorf("контрольная сумма отчёта не совпала, откройте версию повторно")
+	}
+	if st.Interrupted && st.RunID == memory.RunID && memory.Error != "" {
 		return "", fmt.Errorf("исследование не завершено успешно: %s", memory.Error)
 	}
 	if st.Error != "" {
@@ -916,20 +988,28 @@ func (d *dashboard) applyOpt(expectedRun string) (string, error) {
 
 // apiTuneOptApplyHandler — POST /api/tune/opt/apply.
 func (d *dashboard) apiTuneOptApplyHandler(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
 	if r.Method != http.MethodPost {
 		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
 		return
 	}
 	var body struct {
-		RunID string `json:"runId"`
+		RunID        string `json:"runId"`
+		ReportSHA256 string `json:"reportSha256"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1025))
 	if err != nil || len(raw) > 1024 || len(bytes.TrimSpace(raw)) > 0 && decodeOptimizerRun(raw, &body) != nil ||
-		body.RunID != "" && !validOptimizerRunID(body.RunID) {
+		body.RunID != "" && !validOptimizerRunID(body.RunID) ||
+		body.ReportSHA256 != "" && (body.RunID == "" || !decisionValidHash(body.ReportSHA256)) {
 		http.Error(w, "некорректная версия отчёта", http.StatusBadRequest)
 		return
 	}
-	msg, err := d.applyOpt(body.RunID)
+	var msg string
+	if body.ReportSHA256 == "" {
+		msg, err = d.applyOpt(body.RunID)
+	} else {
+		msg, err = d.saveOptProposal(body.RunID, body.ReportSHA256)
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return

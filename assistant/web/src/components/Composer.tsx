@@ -177,10 +177,13 @@ export default function Composer({
 
   const isComment = Boolean(taskId);
   // Ждём статусы, которые сервер возобновляет уточнением (main.py note_task:
-  // done/blocked/dropped/waits_owner/review); waits_owner пропущен — уточнение
-  // владельца к ждущей ответа задаче не возвращало её в работу (17.11).
+  // done/blocked/dropped/waits_owner/review); waits_owner был пропущен —
+  // уточнение владельца к ждущей ответа задаче не возвращало её в работу
+  // (17.11); dropped тоже был пропущен — уточнения на отменённой задаче
+  // не возобновляли её (инцидент 03.12, T2866: «Продолжай» после отмены).
   const canResume = isComment &&
     (taskStatus === "done" || taskStatus === "blocked" ||
+     taskStatus === "dropped" ||
      taskStatus === "waits_owner" || taskStatus === "review");
 
   useEffect(() => {

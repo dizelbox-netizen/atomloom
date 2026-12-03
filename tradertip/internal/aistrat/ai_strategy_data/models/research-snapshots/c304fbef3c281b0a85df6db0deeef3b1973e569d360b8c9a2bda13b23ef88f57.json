@@ -1,0 +1,1 @@
+{"schema":"calibration-research-request-v1","mode":"calibration_network","raw_root":"/private/tmp/tradertip-calendar-integrity-VoUKf9/TestWalkForwardSelfTrain962492391/001","root_kind":"declared_raw","as_of":"2026-11-18T16:59:56.464297+03:00","days":730,"warmup_days":2,"retrain_window":10,"block_days":3}

@@ -188,7 +188,9 @@ func (s *Store) Add(t Trade) error {
 			if oldErr != nil || newErr != nil || !bytes.Equal(oldJSON, newJSON) {
 				return fmt.Errorf("trades: conflicting content for existing trade ID %s", t.ID)
 			}
-			return nil
+			// A retry can see the new file after rename succeeded and the
+			// directory sync failed. Confirm it before acknowledging the ID.
+			return durablefile.SyncDir(filepath.Dir(path))
 		}
 	}
 	day = append(day, t)

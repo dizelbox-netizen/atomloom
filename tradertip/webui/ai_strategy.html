@@ -44,8 +44,9 @@
 
   <!-- Отчёт по акции: график точек входа/выхода -->
   <div class="card shadow-sm mb-4">
-    <div class="card-header bg-transparent fw-semibold">Отчёт по акции — оптимальные точки входа/выхода</div>
+    <div class="card-header bg-transparent fw-semibold">Историческая разметка входов и выходов</div>
     <div class="card-body">
+      <p class="small text-secondary">Метки рассчитаны задним числом по закрытым свечам и последующим ценам. Рекомендации модели на текущий момент показаны ниже.</p>
       <div class="row g-3 align-items-end mb-3">
         <div class="col-auto">
           <label class="form-label small text-secondary mb-1" for="ticker">Акция</label>
@@ -67,7 +68,13 @@
       <div id="reversalInputStatus" aria-live="polite"></div>
       <div id="classifierArchive" class="small text-secondary mb-2" style="white-space: pre-line" aria-live="polite" hidden></div>
       <div id="ai2Status" class="small text-secondary mb-2" aria-live="polite" hidden></div>
+      <details id="ai2Quality" class="model-diagnostics small mb-2" hidden>
+        <summary>Точность по горизонтам ИИ2</summary>
+        <div class="table-responsive"></div>
+      </details>
       <div id="ai2Outcomes" class="table-responsive" hidden></div>
+      <section id="ai2RangeObservation" class="table-responsive small my-3" aria-label="Проверка диапазона ИИ2" aria-live="polite" hidden></section>
+      <div id="aiObservations"></div>
       <div id="chartBox"><div class="muted">Выберите акцию и день, чтобы увидеть график точек входа/выхода.</div></div>
       <div id="pointsBox" class="table-responsive"></div>
     </div>
@@ -107,8 +114,8 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=70"></script>
-<script src="/assets/cycle_decision.js?v=36"></script>
+<script src="/assets/ai_forecast.js?v=80"></script>
+<script src="/assets/cycle_decision.js?v=47"></script>
 <script src="/assets/ai_model_state.js"></script>
 <script src="/assets/candles.js"></script>
 <script src="/assets/price_history.js"></script>
@@ -128,6 +135,8 @@ const today = () => {
 // Для тултипа цены/времени при наведении на линию графика.
 let chartBars = [];   // [{t,b,c}]: время и цена закрытия по каждому бару
 let chartTipBound = false;
+let chartMarkup = "";
+let observationsMarkup = "";
 
 async function api(path){
   const res = await fetch(path, {signal: AbortSignal.timeout(15000), cache: "no-store"});
@@ -193,7 +202,7 @@ function bindChartHover(){
 
 function pointsTable(pts){
   if(!pts || !pts.length) return "";
-  let h=`<table class="table table-sm mt-3"><thead><tr><th>Акция</th><th>Время</th><th>Цена</th><th>Точка</th><th>Гипот. прибыль</th><th>Тейк-профиты</th></tr></thead><tbody>`;
+  let h=`<table class="table table-sm mt-3"><thead><tr><th>Акция</th><th>Начало свечи</th><th>Цена закрытия</th><th>Метка</th><th>Потенциал движения</th><th>Последующие вершины</th></tr></thead><tbody>`;
   pts.forEach(p=>{
     let side=`<span class="hold">hold</span>`;
     if(p.Target===1) side=`<span class="buy">покупка</span>`;
@@ -232,7 +241,7 @@ function renderRecs(d){
   tbody.innerHTML = rows || `<tr><td colspan="9" class="muted text-center">Нет данных</td></tr>`;
 }
 
-function renderAIObservations(t){
+function renderAIObservations(t, alternative){
   if(!t) return "";
   const model = t.model, fc = t.forecast||{}, en = t.engine||{};
   const fmtdir = d=> d==="up" ? "вверх ▲" : (d==="down" ? "вниз ▼" : "флэт");
@@ -245,6 +254,11 @@ function renderAIObservations(t){
       </div>
       <p class="small text-body-secondary mb-0" data-cycle-note role="status">Нет данных завершённого торгового цикла.</p>
       <dl class="cycle-decision-stages mt-2 mb-0" hidden></dl>
+      <details class="small mt-2" data-cycle-ai hidden>
+        <summary>Расчёты ИИ в этом цикле</summary>
+        <p class="text-body-secondary mb-0">Для этого цикла в журнале нет разбивки по компонентам ИИ.</p>
+        <ul class="mb-0 mt-1"></ul>
+      </details>
     </section>`;
   h += `<table class="table table-sm mt-2 mb-0 small" style="width:auto"><tbody>`;
   h += `<tr><td class="text-secondary">Рекомендация ИИ-модуля</td><td>`+
@@ -286,10 +300,21 @@ function renderAIObservations(t){
       h+=`<tr data-classifier-results><td class="text-secondary">Проверка через час</td><td>${esc(message)}${metrics}</td></tr>`;
     }
   }
-  h += `<tr><td class="text-secondary">Сценарий цены</td><td>`+
-       (fc.points ? `${fmt2(fc.current)} → <b>${fmt2(fc.end_of_day)}</b> <span ${upCls}>${fmtdir(fc.direction)}</span> `+
-                   `<span class="muted">(${(fc.change_pct>=0?"+":"")+fc.change_pct.toFixed(2)}%, диапазон ${fmt2(fc.range_low)}…${fmt2(fc.range_high)}, ${fc.points} точек)</span>`
-        : `<span class="muted">нет прогноза</span>`) + `</td></tr>`;
+  const target = aiForecastChart.mskLabel(fc.targetAt);
+  const anchor = aiForecastChart.mskLabel(fc.anchorAt);
+  let priceScenario = alternative?.points?.length >= 2
+    ? "На графике показан сравнительный сценарий." : "Расчёт недоступен.";
+  if(fc.method==="price_range_research" && fc.points){
+    const rub = new Intl.NumberFormat("ru-RU", {style:"currency",currency:"RUB",maximumFractionDigits:4});
+    const calculated = aiForecastChart.mskLabel(fc.calculatedAt);
+    const at = calculated!=="—" && calculated!==anchor ? `Расчёт в ${esc(calculated)} МСК. ` : "";
+    priceScenario = `<b data-price-range-summary>На ${esc(target)} МСК · ${rub.format(fc.range_low)} – ${rub.format(fc.range_high)}</b>`+
+      `<div class="muted">${at}Опорное закрытие в ${esc(anchor)} МСК · ${rub.format(fc.current)}</div>`;
+  }else if(fc.points){
+    priceScenario = `${fmt2(fc.current)} → <b>${fmt2(fc.end_of_day)}</b> <span ${upCls}>${fmtdir(fc.direction)}</span> `+
+      `<span class="muted">(${(fc.change_pct>=0?"+":"")+fc.change_pct.toFixed(2)}% к ${esc(target)} МСК)</span>`;
+  }
+  h += `<tr><td class="text-secondary">Сценарий цены</td><td>${priceScenario}</td></tr>`;
   h += `<tr><td class="text-secondary">Модель сделок (MLP+опыт)</td><td>`+
        (en.enabled && en.model_factor > 0 ? `bias <b>${fmt2(en.bias)}</b> · edge <b>${fmt2(en.edge)}</b> · размер входа ×${fmt2(en.model_factor)}`
         : `<span class="muted">нет опыта/обучения</span>`) + `</td></tr>`;
@@ -298,16 +323,21 @@ function renderAIObservations(t){
 }
 
 let modelEpoch=0;
+let renderedReportSelection="";
 function selectedReport(){return JSON.stringify([$("#ticker").value,$("#day").value||today()]);}
 function clearReport(message){
+  renderedReportSelection="";
   renderPreviousAISession($("#dayNotice"),null);
   $("#strategyDetails").hidden=true;
   renderForecastSource($("#forecastSourceStatus"),null);
   renderPriceRangeEvidence($("#rangeEvidence"),null);
   renderForecastSource($("#reversalInputStatus"),null);
   renderClassifierArchive($("#classifierArchive"),null);
-  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"));
+  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"),$("#ai2Quality"));
+  renderAI2RangeObservation($("#ai2RangeObservation"),null);
   chartBars=[];
+  observationsMarkup="";
+  $("#aiObservations").replaceChildren();
   $("#chartBox").innerHTML=`<div class="text-secondary text-break">${esc(message)}</div>`;
   $("#pointsBox").innerHTML="";
 }
@@ -317,7 +347,7 @@ function showUnavailable(){
   TraderTipAIState.render($("#modelBox"),state);
   $("#recsTable thead").hidden=true;
   $("#recsTable tbody").innerHTML=`<tr><td colspan="9" class="text-secondary text-wrap text-center py-3">${esc(state.message)}</td></tr>`;
-  clearReport(state.message);
+  if(renderedReportSelection!==selectedReport())clearReport("Не удалось загрузить отчёт по выбранной акции.");
 }
 async function readModel(url){
   const token=++modelEpoch,selection=selectedReport();
@@ -328,7 +358,6 @@ async function readModel(url){
     $("#sub").textContent=state.label;
     $("#modelBox").innerHTML=modelHTML(d?.info,d?.enabled,d?.catchup,d?.daily_research);
     renderRecs(d);
-    if(!d?.ai2Configured&&(d?.enabled!==true||state.code==='UNAVAILABLE')){clearReport(state.message);return null;}
     return d;
   }catch(error){
     if(token===modelEpoch&&selection===selectedReport())showUnavailable();
@@ -360,17 +389,31 @@ function renderReport(d,ticker,day){
   renderForecastDiagnostics($("#forecastSourceStatus"),$("#reversalInputStatus"),d);
   renderPriceRangeEvidence($("#rangeEvidence"),d);
   renderClassifierArchive($("#classifierArchive"),d.classifierArchive);
-  renderAI2Status($("#ai2Status"),d,$("#ai2Outcomes"));
+  renderAI2Status($("#ai2Status"),d,$("#ai2Outcomes"),$("#ai2Quality"));
+  renderAI2RangeObservation($("#ai2RangeObservation"),d.rangeObservation,d.eveningRangeObservation);
   renderPreviousAISession($("#dayNotice"),d.previousSession,date=>{
     $("#day").value = date;
     loadSelectedReport();
   }, openedArchive ? () => { $("#day").value = today(); loadSelectedReport(); } : null);
   chartBars=(d.bars||[]).map(b=>({t:b.closedAt||b.bar.Time,c:b.bar.Close}));
   const box=$("#chartBox");
-  box.innerHTML=renderAIObservations(d.tickerAI)+
-    `<div id="aiWrap" style="position:relative">`+
-    chartSVG(d.bars,d.points,d.forecast,ticker,day,d.forecast2,d.forecast3,d.forecastDivergence,d.no_buy_periods,box.clientWidth,!!d.ai2?.forecast_quality,d.forecastAlternative,d.rangeObservation)+
-    `<div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div></div>`;
+  const chart = chartSVG(d.bars,d.points,d.forecast,ticker,day,aiForecastChart.ai2Path(d),d.forecast3,d.forecastDivergence,
+    d.no_buy_periods,box.clientWidth,!!(d.ai2Comparison || d.ai2?.forecast_quality),
+    d.forecastAlternative,aiForecastChart.latestAI2RangeObservation(d),!!d.ai2Comparison);
+  if (chart !== chartMarkup || !$("#aiWrap")) {
+    chartMarkup = chart;
+    box.innerHTML = `<div id="aiWrap" style="position:relative">${chart}
+      <div id="aiTip" style="display:none;position:absolute;pointer-events:none;background:#11151b;border:1px solid #2a3039;color:#e8edf4;padding:3px 9px;border-radius:6px;font-size:11px;line-height:1.4;z-index:5;white-space:nowrap;"></div></div>`;
+  }
+  const observations = renderAIObservations(d.tickerAI, d.forecastAlternative);
+  if (observations !== observationsMarkup) {
+    const host = $("#aiObservations");
+    const keepOpen = renderedReportSelection === selectedReport() && host.querySelector("[data-cycle-ai]")?.open;
+    observationsMarkup = observations;
+    host.innerHTML = observations;
+    const components = host.querySelector("[data-cycle-ai]");
+    if (keepOpen && components) components.open = true;
+  }
   const decision = $("#aiCycleDecision");
   if(decision)window.TraderTipCycleDecision?.render(decision,d.tickerAI?.decision,ticker,
     {observation:d.tickerAI?.cycle,message:d.tickerAI?.cycleMessage});
@@ -380,10 +423,13 @@ function renderReport(d,ticker,day){
   $("#pointsBox").innerHTML+=noBuyLegend(d);
 }
 let activeReport;
-let followReportToday = true;
-let openLatest = true;
-let openedArchive = false;
-const preferredPriceTicker = new URLSearchParams(location.search).get("ticker");
+const linkedReport = new URLSearchParams(location.search);
+const preferredPriceTicker = linkedReport.get("ticker");
+const requestedReportDay = linkedReport.get("day") || "";
+const linkedReportDay = /^\d{4}-\d{2}-\d{2}$/.test(requestedReportDay) && requestedReportDay <= today() ? requestedReportDay : "";
+let followReportToday = !linkedReportDay || linkedReportDay === today();
+let openLatest = !linkedReportDay;
+let openedArchive = Boolean(linkedReportDay && linkedReportDay < today());
 function refreshPrice(){
   return TraderTipPrices.showSelection($("#actualPriceBox"),$("#ticker"),$("#day"),today,preferredPriceTicker);
 }
@@ -419,6 +465,8 @@ async function loadReport(){
   // остаются только состояние модели и таблица рекомендаций.
   if(!ticker){
     renderPriceRangeEvidence($("#rangeEvidence"),null);
+    observationsMarkup="";
+    $("#aiObservations").replaceChildren();
     $("#chartBox").innerHTML = `<div class="muted">Выберите акцию, чтобы увидеть график точек входа/выхода.</div>`;
     $("#pointsBox").innerHTML = "";
     return;
@@ -431,6 +479,7 @@ async function loadReport(){
     refreshPrice();
   }
   renderReport(d,ticker,d.day || day);
+  renderedReportSelection=selectedReport();
 }
 
 // Клик по тикеру в таблице рекомендаций выбирает акцию для отчёта.
@@ -444,7 +493,7 @@ document.addEventListener("click", e=>{
 $("#apply").addEventListener("click", loadSelectedReport);
 $("#ticker").addEventListener("change", loadSelectedReport);
 $("#day").addEventListener("change", loadSelectedReport);
-$("#day").value = today();
+$("#day").value = linkedReportDay || today();
 
 // Кнопка «Переразметить и переобучить»: принудительно размечает все сырые данные
 // в raw по точкам покупки/продажи и переобучает нейросеть.

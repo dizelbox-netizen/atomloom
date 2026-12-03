@@ -502,3 +502,11 @@ class PathQuantiles:
             e10, e90 = self.band[h]
             out[h] = (med + min(e10, 0.0), med, med + max(e90, 0.0))
         return out
+
+    def predict_market_nodes(self, x_last: np.ndarray, calibrated: dict) -> dict:
+        """Reuse calibrated medians and evaluate the remaining fitted horizons."""
+        nodes = dict(calibrated)
+        for horizon in self.models.keys() - calibrated.keys():
+            median = float(self.models[horizon].predict(x_last)[0])
+            nodes[horizon] = (median, median, median)
+        return nodes

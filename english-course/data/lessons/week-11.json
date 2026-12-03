@@ -1,0 +1,232 @@
+{
+  "week": 11,
+  "level": "A2",
+  "title": "Погода и одежда. Что происходит сейчас",
+  "goal": "Научиться описывать погоду и одежду, различать Present Continuous и Present Simple и говорить о том, что происходит прямо сейчас.",
+  "lessons": [
+    {
+      "id": "w11-l1",
+      "title": "Урок 1. Present Continuous: что происходит сейчас",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Посмотри в окно: что происходит там прямо сейчас? Идёт дождь? Солнце светит? Сегодня учим время для момента — Present Continuous, и на его примере — погодные слова."},
+        {"type": "vocab", "items": [
+          {"en": "weather", "ru": "погода", "ipa": "ˈweðə", "example": "The weather is changing.", "example_ru": "Погода меняется."},
+          {"en": "sunny", "ru": "солнечный", "ipa": "ˈsʌni", "example": "It's sunny today.", "example_ru": "Сегодня солнечно."},
+          {"en": "cloudy", "ru": "облачный", "ipa": "ˈklaʊdi", "example": "It's cloudy, but warm.", "example_ru": "Облачно, но тепло."},
+          {"en": "rainy", "ru": "дождливый", "ipa": "ˈreɪni", "example": "It's rainy in autumn.", "example_ru": "Осенью дождливо."},
+          {"en": "windy", "ru": "ветреный", "ipa": "ˈwɪndi", "example": "It's windy near the sea.", "example_ru": "У моря ветрено."},
+          {"en": "snowy", "ru": "снежный", "ipa": "ˈsnəʊi", "example": "It's snowy in January.", "example_ru": "В январе снежно."},
+          {"en": "warm", "ru": "тёплый", "ipa": "wɔːm", "example": "It's warm outside.", "example_ru": "На улице тепло."},
+          {"en": "cold", "ru": "холодный", "ipa": "kəʊld", "example": "My hands are cold.", "example_ru": "У меня холодные руки."},
+          {"en": "storm", "ru": "гроза, буря", "ipa": "stɔːm", "example": "The storm started at night.", "example_ru": "Гроза началась ночью."}
+        ]},
+        {"type": "grammar", "title": "Present Continuous: am/is/are + глагол-ing", "explanation": "Present Continuous описывает действие в момент речи: I am reading now, It is raining. Образуется просто: am/is/are + глагол с -ing. Короткие ответы тоже через be: Yes, it is. / No, I'm not. Запомни: не путай с Present Simple — там привычки, здесь — прямо сейчас.", "table": [["Шаблон", "Пример"], ["I am + V-ing", "I am watching the rain."], ["He/She/It is + V-ing", "The sun is shining."], ["You/We/They are + V-ing", "People are running home."], ["Вопрос", "Is it raining? — Yes, it is."]]},
+        {"type": "dialog", "title": "Разговор о погоде", "lines": [
+          {"speaker": "Anna", "en": "What's the weather like there?", "ru": "Какая у тебя там погода?"},
+          {"speaker": "Max", "en": "It's raining again. The sky is grey.", "ru": "Опять идёт дождь. Небо серое."},
+          {"speaker": "Anna", "en": "Same here! I'm looking out of the window now.", "ru": "У меня так же! Я сейчас смотрю в окно."},
+          {"speaker": "Max", "en": "What are the people doing outside?", "ru": "Что люди делают на улице?"},
+          {"speaker": "Anna", "en": "They are running with umbrellas. One man isn't wearing one — he's laughing.", "ru": "Они бегут с зонтами. Один мужчина без зонта — он смеётся."},
+          {"speaker": "Max", "en": "Ha! And here the sun is shining. I'm sitting in the garden.", "ru": "Ха! А у нас светит солнце. Я сижу в саду."},
+          {"speaker": "Anna", "en": "Lucky you. It's cold and windy here.", "ru": "Везёт тебе. А тут холодно и ветрено."},
+          {"speaker": "Max", "en": "Don't worry — the forecast says it's getting better tomorrow.", "ru": "Не переживай — по прогнозу завтра улучшается."}
+        ]},
+        {"type": "tip", "text": "Вопрос о погоде — What's the weather like? (Какая погода?). Слово like здесь не «нравится», а «какой». Ответ: It's sunny / It's raining."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную форму: Listen! The wind ___ harder.", "options": ["blow", "is blowing", "blows", "blowing"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верную форму: Look! It ___ to snow.", "options": ["start", "starts", "is starting", "started"], "answer": 2},
+        {"type": "gap", "prompt": "It ___ raining right now. (be)", "options": null, "answer": "is"},
+        {"type": "gap", "prompt": "The children ___ in the garden at the moment. (play)", "options": null, "answer": "are playing"},
+        {"type": "type", "prompt": "Переведи: Сегодня солнечно, но ветрено.", "answer": ["it is sunny but windy today", "it's sunny but windy today"]},
+        {"type": "order", "words": ["is", "the", "shining", "sun"], "answer": "The sun is shining"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "sunny", "ru": "солнечный"},
+          {"en": "cloudy", "ru": "облачный"},
+          {"en": "windy", "ru": "ветреный"},
+          {"en": "snowy", "ru": "снежный"},
+          {"en": "storm", "ru": "гроза"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "It is raining again today", "options": ["It is raining again today", "It is reading again today", "It is raining again today?"], "answer": 0},
+        {"type": "choice", "prompt": "Выберите предложение о моменте речи:", "options": ["It often rains here.", "It is raining now.", "It rains every day.", "It rained yesterday."], "answer": 1},
+        {"type": "gap", "prompt": "___ it snowing outside?", "options": null, "answer": "is"}
+      ]
+    },
+    {
+      "id": "w11-l2",
+      "title": "Урок 2. Continuous vs Simple: привычка или момент?",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня главный вопрос недели: I read или I am reading? Разница — между тем, что человек делает обычно, и тем, что он делает прямо сейчас. И заодно — одежда."},
+        {"type": "vocab", "items": [
+          {"en": "jacket", "ru": "куртка", "ipa": "ˈdʒækɪt", "example": "Take a jacket — it's windy.", "example_ru": "Возьми куртку — ветрено."},
+          {"en": "coat", "ru": "пальто", "ipa": "kəʊt", "example": "My coat is too warm for May.", "example_ru": "Моё пальто слишком тёплое для мая."},
+          {"en": "sweater", "ru": "свитер", "ipa": "ˈswetə", "example": "I am wearing my grey sweater today.", "example_ru": "Я сегодня в своём сером свитере."},
+          {"en": "boots", "ru": "ботинки, сапоги", "ipa": "buːts", "example": "She is wearing rubber boots.", "example_ru": "Она в резиновых сапогах."},
+          {"en": "scarf", "ru": "шарф", "ipa": "skɑːf", "example": "I never wear a scarf indoors.", "example_ru": "Я никогда не ношу шарф в помещении."},
+          {"en": "gloves", "ru": "перчатки", "ipa": "ɡlʌvz", "example": "Buy warm gloves for winter.", "example_ru": "Купи тёплые перчатки на зиму."},
+          {"en": "T-shirt", "ru": "футболка", "ipa": "ˈtiːʃɜːt", "example": "In summer I usually wear a T-shirt.", "example_ru": "Летом я обычно ношу футболку."},
+          {"en": "jeans", "ru": "джинсы", "ipa": "dʒiːnz", "example": "These jeans don't fit me.", "example_ru": "Эти джинсы мне не по размеру."},
+          {"en": "hat", "ru": "шляпа, шапка", "ipa": "hæt", "example": "Wear a hat in the sun.", "example_ru": "Носи шапку на солнце."}
+        ]},
+        {"type": "grammar", "title": "Present Simple vs Present Continuous", "explanation": "Present Simple — это привычки и общие факты: I wear jeans every day, It often rains here. Present Continuous — то, что происходит сейчас или в этот период: I am wearing jeans today, Look — it's raining! Маркеры-подсказки: always, usually, often, every day — это Simple; now, at the moment, today, Look!, Listen! — это Continuous.", "table": [["Маркер", "Время", "Пример"], ["usually, every day", "Present Simple", "She usually wears boots."], ["now, at the moment", "Present Continuous", "She is wearing boots now."], ["Look! Listen!", "Present Continuous", "Look! It's snowing!"]]},
+        {"type": "dialog", "title": "Что надеть?", "lines": [
+          {"speaker": "Anna", "en": "What are you wearing today? It's freezing!", "ru": "Во что ты сегодня одета? Дубак!"},
+          {"speaker": "Nina", "en": "A sweater and a warm coat. And you?", "ru": "Свитер и тёплое пальто. А ты?"},
+          {"speaker": "Anna", "en": "A T-shirt and a light jacket. I'm standing near the heater now.", "ru": "Футболка и лёгкая куртка. Я сейчас стою у обогревателя."},
+          {"speaker": "Nina", "en": "You always forget your scarf!", "ru": "Ты вечно забываешь свой шарф!"},
+          {"speaker": "Anna", "en": "True. I wear it maybe twice a winter.", "ru": "Правда. Я надеваю его раза два за зиму."},
+          {"speaker": "Nina", "en": "And what are you doing this evening?", "ru": "А что ты делаешь сегодня вечером?"},
+          {"speaker": "Anna", "en": "I'm meeting Olga at six. We're going to buy gloves.", "ru": "Встречаюсь с Ольгой в шесть. Мы собираемся купить перчатки."},
+          {"speaker": "Nina", "en": "Good plan. Buy boots too — the snow is coming.", "ru": "Хорошая идея. Купи ещё ботинки — идёт снег."}
+        ]},
+        {"type": "tip", "text": "Одежда в английском — «wear + вещь»: I am wearing a red hat (я в красной шапке). Не говори I am in a red hat по-английски — это калька с русского."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную форму: She usually ___ a coat in winter.", "options": ["is wearing", "wears", "wear", "wearing"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верную форму: Be quiet! The baby ___ upstairs.", "options": ["sleeps", "sleep", "is sleeping", "sleeping"], "answer": 2},
+        {"type": "gap", "prompt": "I ___ jeans today. (wear)", "options": null, "answer": "am wearing"},
+        {"type": "gap", "prompt": "He ___ a scarf in cold weather. (wear — habitual)", "options": null, "answer": "wears"},
+        {"type": "type", "prompt": "Переведи: Она носит перчатки зимой. (habitual)", "answer": ["she wears gloves in winter", "she wears gloves in the winter"]},
+        {"type": "order", "words": ["is", "wearing", "she", "warm", "boots"], "answer": "She is wearing warm boots"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "jacket", "ru": "куртка"},
+          {"en": "sweater", "ru": "свитер"},
+          {"en": "scarf", "ru": "шарф"},
+          {"en": "gloves", "ru": "перчатки"},
+          {"en": "jeans", "ru": "джинсы"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I am wearing my grey sweater", "options": ["I am wearing my grey sweater", "I am wearing my grey scarf", "I am washing my grey sweater"], "answer": 0},
+        {"type": "choice", "prompt": "Какое предложение говорит о привычке?", "options": ["I am reading a book now.", "I read news every morning.", "Look! The bus is leaving.", "We are having dinner."], "answer": 1},
+        {"type": "gap", "prompt": "Look! It ___ (rain) again.", "options": null, "answer": "is raining"}
+      ]
+    },
+    {
+      "id": "w11-l3",
+      "title": "Урок 3. Сезоны и вопросы о погоде",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Учимся спрашивать о погоде и одежде, говорить о временах года и понимать прогноз — очень полезно в поездках."},
+        {"type": "vocab", "items": [
+          {"en": "season", "ru": "время года, сезон", "ipa": "ˈsiːzn", "example": "Autumn is my favourite season.", "example_ru": "Осень — моё любимое время года."},
+          {"en": "spring", "ru": "весна", "ipa": "sprɪŋ", "example": "Flowers appear in spring.", "example_ru": "Цветы появляются весной."},
+          {"en": "summer", "ru": "лето", "ipa": "ˈsʌmə", "example": "We swim a lot in summer.", "example_ru": "Летом мы много плаваем."},
+          {"en": "autumn", "ru": "осень", "ipa": "ˈɔːtəm", "example": "It often rains in autumn.", "example_ru": "Осенью часто идут дожди."},
+          {"en": "winter", "ru": "зима", "ipa": "ˈwɪntə", "example": "Winter here is long and cold.", "example_ru": "Зима здесь долгая и холодная."},
+          {"en": "umbrella", "ru": "зонт", "ipa": "ʌmˈbrelə", "example": "Take an umbrella — it's cloudy.", "example_ru": "Возьми зонт — облачно."},
+          {"en": "raincoat", "ru": "дождевик", "ipa": "ˈreɪnkəʊt", "example": "A raincoat is better than an umbrella in wind.", "example_ru": "В ветреную погоду дождевик лучше зонта."},
+          {"en": "forecast", "ru": "прогноз", "ipa": "ˈfɔːkɑːst", "example": "The forecast says rain tomorrow.", "example_ru": "По прогнозу завтра дождь."}
+        ]},
+        {"type": "grammar", "title": "Вопросы в Present Continuous", "explanation": "Вопрос в Continuous строится перестановкой be: Is it raining? What are you wearing? Where are you going? В Present Simple нужен вспомогательный do/does: What do you usually wear in summer? Сравни: What are you wearing now? (сейчас) — What do you wear in summer? (обычно).", "table": [["Вопрос", "Ответ"], ["What's the weather like?", "It's warm and sunny."], ["What are you wearing?", "I'm wearing a raincoat."], ["What do you wear in winter?", "I usually wear a sweater and boots."]]},
+        {"type": "dialog", "title": "Прогноз на выходные", "lines": [
+          {"speaker": "Anna", "en": "What's the forecast for Saturday?", "ru": "Какой прогноз на субботу?"},
+          {"speaker": "Max", "en": "Rain in the morning, sun in the afternoon.", "ru": "Дождь утром, солнце днём."},
+          {"speaker": "Anna", "en": "Are you still going to the park?", "ru": "Ты всё равно идёшь в парк?"},
+          {"speaker": "Max", "en": "Yes, we are. We're taking a picnic and two umbrellas.", "ru": "Да. Берём пикник и два зонта."},
+          {"speaker": "Anna", "en": "What are you wearing if it's cold?", "ru": "Во что оденешься, если будет холодно?"},
+          {"speaker": "Max", "en": "My raincoat and boots. I don't wear my new sneakers in rain.", "ru": "Дождевик и кеды. Не ношу новые кроссовки в дождь."},
+          {"speaker": "Anna", "en": "Which season do you like most?", "ru": "Какое время года ты любишь больше всего?"},
+          {"speaker": "Max", "en": "Autumn. It's not too hot, and the colours are beautiful.", "ru": "Осень. Не слишком жарко, и цвета красивые."}
+        ]},
+        {"type": "reading", "title": "Four seasons in my city", "text": "People often ask me about the weather in my city. In spring it is getting warmer every week, and everything is green again. Summer is hot — usually about thirty degrees — and we spend our weekends near the lake. Autumn is my favourite season: it's cool, the leaves are yellow and red, and it smells like rain and apples. Winter is long, and it snows a lot. Right now I'm looking out of the window: it's snowing, and my neighbours are making a snowman. In half an hour I'm going outside too, in my warm boots and a new scarf. Every season has something special, and that's why I love living here.", "ru": "Рассказ о четырёх временах года в родном городе: тёплая весна, жаркое лето у озера, золотая осень и снежная зима. Сейчас за окном идёт снег."},
+        {"type": "tip", "text": "Говори It's + прилагательное: It's rainy, It's cold. Не говори It's a rain — погода идёт через it, а не через артикль."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный вопрос о погоде сейчас:", "options": ["What does it rain?", "What's the weather like?", "What is it raining?", "How is weather?"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верный вопрос:", "options": ["What do you wearing?", "What are you wear?", "What are you wearing?", "What you are wearing?"], "answer": 2},
+        {"type": "gap", "prompt": "___ it snowing in your city now?", "options": null, "answer": "is"},
+        {"type": "gap", "prompt": "What ___ you usually wear in winter? (do)", "options": null, "answer": "do"},
+        {"type": "type", "prompt": "Переведи: По прогнозу завтра дождь.", "answer": ["the forecast says rain tomorrow", "the forecast says it will rain tomorrow"]},
+        {"type": "order", "words": ["is", "getting", "the", "colder", "weather"], "answer": "The weather is getting colder"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "spring", "ru": "весна"},
+          {"en": "summer", "ru": "лето"},
+          {"en": "autumn", "ru": "осень"},
+          {"en": "winter", "ru": "зима"},
+          {"en": "umbrella", "ru": "зонт"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Take an umbrella, it's cloudy", "options": ["Take an umbrella, it's cloudy", "Take an umbrella, it's crowded", "Take my umbrella, it's cloudy"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: какое время года любит автор?", "options": ["весну", "лето", "осень", "зиму"], "answer": 2},
+        {"type": "type", "prompt": "Переведи: Осенью часто идут дожди.", "answer": ["it often rains in autumn", "in autumn it often rains"]}
+      ]
+    },
+    {
+      "id": "w11-l4",
+      "title": "Урок 4. Картинка момента: описываем фото",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня учимся описывать, что происходит на картинке или в момент наблюдения — навык, который нужен и в разговоре, и на экзаменах."},
+        {"type": "vocab", "items": [
+          {"en": "wear", "ru": "носить, быть одетым", "ipa": "weə", "example": "He is wearing a blue hat.", "example_ru": "На нём синяя шапка."},
+          {"en": "carry", "ru": "нести", "ipa": "ˈkæri", "example": "She is carrying a big bag.", "example_ru": "Она несёт большую сумку."},
+          {"en": "hold", "ru": "держать", "ipa": "həʊld", "example": "The boy is holding an umbrella.", "example_ru": "Мальчик держит зонт."},
+          {"en": "shine", "ru": "светить", "ipa": "ʃaɪn", "example": "The sun is shining brightly.", "example_ru": "Солнце светит ярко."},
+          {"en": "blow", "ru": "дуть (о ветре)", "ipa": "bləʊ", "example": "The wind is blowing hard.", "example_ru": "Ветер сильно дует."},
+          {"en": "fall", "ru": "падать", "ipa": "fɔːl", "example": "The leaves are falling.", "example_ru": "Листья падают."},
+          {"en": "hurry", "ru": "спешить", "ipa": "ˈhʌri", "example": "Everyone is hurrying home.", "example_ru": "Все спешат домой."},
+          {"en": "smile", "ru": "улыбаться", "ipa": "smaɪl", "example": "She is smiling at the camera.", "example_ru": "Она улыбается в камеру."}
+        ]},
+        {"type": "grammar", "title": "Описание картинки: что видим", "explanation": "Чтобы описать картинку, используем Present Continuous почти для каждого действия: In the picture, a woman is carrying a bag. Люди — they are walking, погода — the sun is shining. Полезные фразы: In the picture... (На картинке...), On the left / on the right (слева / справа), in the background (на заднем плане).", "table": [["Фраза", "Пример"], ["In the picture", "In the picture, it's raining."], ["On the left / right", "On the right, a man is hurrying."], ["In the background", "In the background, the sun is shining."]]},
+        {"type": "dialog", "title": "Обсуждаем фотографию", "lines": [
+          {"speaker": "Anna", "en": "Look at this photo from my trip. What do you see?", "ru": "Посмотри на это фото из поездки. Что ты видишь?"},
+          {"speaker": "Max", "en": "A street market. It's raining, but people are smiling.", "ru": "Уличный рынок. Идёт дождь, но люди улыбаются."},
+          {"speaker": "Anna", "en": "Right. The woman in the red raincoat is buying apples.", "ru": "Верно. Женщина в красном дождевике покупает яблоки."},
+          {"speaker": "Max", "en": "And the boy is holding an umbrella over the fruit. Smart!", "ru": "А мальчик держит зонт над фруктами. Умно!"},
+          {"speaker": "Anna", "en": "In the background, the sun is shining between the clouds.", "ru": "На заднем плане солнце светит между облаками."},
+          {"speaker": "Max", "en": "Where are you in this picture?", "ru": "А где ты на этом фото?"},
+          {"speaker": "Anna", "en": "On the left — I'm carrying two bags and laughing.", "ru": "Слева — несу две сумки и смеюсь."},
+          {"speaker": "Max", "en": "It looks like a good day despite the rain.", "ru": "Похоже на хороший день, несмотря на дождь."}
+        ]},
+        {"type": "reading", "title": "A picture of my street", "text": "This is a photo of my street on a rainy October morning. In the picture, the sky is grey, and light rain is falling. On the left, a woman is hurrying to the bus stop. She is wearing a long coat and carrying a big red umbrella. On the right, two boys are jumping in a puddle, and their dog is running around them. In the background, you can see the café where I usually have breakfast — but at this moment nobody is sitting outside because of the wind. The trees are almost empty: the leaves are falling and covering the road. I took this photo from my window with a cup of hot tea in my hands, and I still like looking at it.", "ru": "Описание фото дождливого утра: серое небо, женщина спешит к остановке, мальчики прыгают по лужам, пустое кафе и падающие листья."},
+        {"type": "tip", "text": "Не забывай be в Continuous: I going — ошибка, нужно I am going. Короткая проверка: в каждом Continuous-предложении есть am/is/are."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную форму: On the left, a man ___ a bike.", "options": ["ride", "is riding", "rides", "riding"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верную форму: In the background, birds ___ over the lake.", "options": ["fly", "are flying", "flies", "flying"], "answer": 1},
+        {"type": "gap", "prompt": "The girl ___ a big yellow umbrella. (hold)", "options": null, "answer": "is holding"},
+        {"type": "gap", "prompt": "The wind ___ the leaves off the trees. (blow)", "options": null, "answer": "is blowing"},
+        {"type": "type", "prompt": "Переведи: Солнце светит ярко.", "answer": ["the sun is shining brightly"]},
+        {"type": "order", "words": ["is", "carrying", "she", "a", "bag", "heavy"], "answer": "She is carrying a heavy bag"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "wear", "ru": "носить"},
+          {"en": "carry", "ru": "нести"},
+          {"en": "hold", "ru": "держать"},
+          {"en": "hurry", "ru": "спешить"},
+          {"en": "smile", "ru": "улыбаться"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "The boy is holding an umbrella", "options": ["The boy is holding an umbrella", "The boy is holding an umbrella?", "The boy is throwing an umbrella"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что делают мальчики на фото?", "options": ["спешат на автобус", "прыгают по лужам", "сидят в кафе", "держат зонт"], "answer": 1},
+        {"type": "type", "prompt": "Переведи: Ветер сильно дует.", "answer": ["the wind is blowing hard", "the wind is blowing strongly"]}
+      ]
+    },
+    {
+      "id": "w11-l5",
+      "title": "Урок 5. Повторение: погода, одежда, два времени",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Пятница — повторение! Сегодня смешиваем всё: погоду, одежду и оба времени — Simple и Continuous."},
+        {"type": "reading", "title": "A winter walk", "text": "It is Sunday morning, and I am sitting by the window with my tea. Outside, it is snowing lightly, and the whole street is white. My neighbours are walking their dog — the dog loves snow and is jumping like a puppy. My friend Vera usually comes at ten, but today she is late. She is probably choosing warm clothes: a sweater, boots, a scarf and gloves. In winter I don't go out without a hat — the wind is usually cold here. When Vera arrives, we are going to make snowmen in the park and drink hot tea at the café after. The forecast says it will stop snowing at noon. Winter days like this are simple, but they are my favourite ones.", "ru": "Рассказ о зимнем воскресенье: за окном идёт снег, сосед выгуливает собаку, подруга задерживается, а впереди — снеговики и горячий чай."},
+        {"type": "tip", "text": "Самопроверка: если действие происходит прямо сейчас — am/is/are + -ing; если это привычка — Present Simple без -ing у глагола (кроме he/she/it + -s)."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "По тексту: что делает автор утром?", "options": ["гуляет с собакой", "пьёт чай у окна", "выбирает одежду", "делает снеговика"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери предложение о моменте:", "options": ["It often snows here.", "It is snowing outside.", "I wear a hat in winter.", "She comes at ten."], "answer": 1},
+        {"type": "gap", "prompt": "My neighbours ___ their dog right now. (walk)", "options": null, "answer": "are walking"},
+        {"type": "gap", "prompt": "She ___ warm clothes every winter. (choose)", "options": null, "answer": "chooses"},
+        {"type": "type", "prompt": "Переведи: За окном идёт снег.", "answer": ["it is snowing outside", "it is snowing"]},
+        {"type": "order", "words": ["usually", "comes", "at", "she", "ten"], "answer": "She usually comes at ten"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "forecast", "ru": "прогноз"},
+          {"en": "raincoat", "ru": "дождевик"},
+          {"en": "season", "ru": "время года"},
+          {"en": "boots", "ru": "ботинки"},
+          {"en": "shine", "ru": "светить"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "The dog is jumping in the snow", "options": ["The dog is jumping in the snow", "The dog is running in the snow", "The dog is jumping in the show"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери предложение без ошибок:", "options": ["She is wear a scarf now.", "She wearing a scarf now.", "She is wearing a scarf now.", "She wears a scarf now."], "answer": 2},
+        {"type": "type", "prompt": "Переведи: Мы обычно пьём чай после прогулки.", "answer": ["we usually drink tea after a walk", "we usually drink tea after the walk"]}
+      ]
+    }
+  ]
+}

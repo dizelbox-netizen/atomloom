@@ -5,6 +5,8 @@ autoscale не поднимают его циклы, orchestrator.status отд�
 desired_slots=[]; claude при этом работает как обычно.
 """
 import json
+import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -93,3 +95,51 @@ def test_orchestrator_status_respects_flag(client):
     # autoscale не стартует слоты выключенного агента
     started = orchestrator.autoscale_tick().get("started") or []
     assert not any(str(s).startswith("opencode") for s in started)
+
+
+def test_autoscale_stops_disabled_agent_slots(tmp_path, monkeypatch):
+    """Выключение агента гасит его дремлющие слоты (зомби codex 22.11: цикл
+    6 суток полнил 403-поллинг после выключения владельцем). Слот с живой
+    арендой не трогается — начатая задача дорешивается (T365)."""
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    for d in (config.META, config.LEASES, config.RUNTIME):
+        d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "is_sandboxed", lambda: False)
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "agent-loop.sh").write_text("#", encoding="utf-8")
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((Path(cmd[1]).name, cmd[2], cmd[3]))  # (script, agent, mode)
+        return subprocess.CompletedProcess(cmd, 0, "остановлен", "")
+
+    monkeypatch.setattr(orchestrator.subprocess, "run", fake_run)
+    monkeypatch.setattr(orchestrator, "slot_alive", lambda aid: True)
+    monkeypatch.setattr(orchestrator.shutil, "which", lambda name: "/usr/bin/" + name)
+
+    # выключенный claude с двумя живыми слотами и без аренд — оба гасятся
+    agents.set_enabled("claude", False)
+    fake_status = {"agents": {
+        "claude": {"enabled": False, "desired_slots": [],
+                   "alive_slots": [0, 1]},
+        "opencode": {"enabled": True, "desired_slots": [0],
+                     "alive_slots": []},
+    }}
+    monkeypatch.setattr(orchestrator, "status", lambda *a, **kw: fake_status)
+    res = orchestrator.autoscale_tick()
+    assert res["stopped"] == ["claude", "claude#1"]
+    assert res["started"] == ["opencode"]
+    assert calls == [("agent-loop.sh", "claude", "stop"),
+                     ("agent-loop.sh", "claude", "stop")]
+
+    # живая аренда claude — слоты выключенного агента сохраняются
+    calls.clear()
+    lease = config.LEASES / "t1"
+    lease.mkdir()
+    (lease / "owner.json").write_text('{"agent": "claude#1"}', encoding="utf-8")
+    res = orchestrator.autoscale_tick()
+    assert res["stopped"] == [] and calls == []

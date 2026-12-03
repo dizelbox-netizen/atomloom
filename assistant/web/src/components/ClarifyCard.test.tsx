@@ -527,6 +527,22 @@ describe("ClarifyCard: плашка предлагаемого кода (T1232)"
     expect(screen.queryByRole("button", { name: /Показать предлагаемый код/ })).toBeNull();
   });
 
+  it("строки «>» в тексте вопроса рендерятся цитатой без маркеров (уточнение 13:35, T2879)", () => {
+    const json = JSON.stringify({
+      title: "Публикация ответа",
+      questions: [{
+        text: "Опубликовать текст?\n\n> Первая строка цитаты\n>\n> **Вторая** строка",
+        type: "single",
+        options: ["Да", "Нет"],
+      }],
+    });
+    render(<ClarifyCard json={json} />);
+    expect(screen.getByText(/Первая строка цитаты/)).toBeTruthy();
+    expect(screen.getByText(/Вторая/)).toBeTruthy();
+    // маркеры цитаты не видны как текст
+    expect(screen.queryByText(/^[>≥]/)).toBeNull();
+  });
+
   it("parseClarifyPayload: code принимается строкой, не-строка отбрасывает payload", () => {
     const ok = parseClarifyPayload(JSON_CODE);
     expect(ok?.questions[0].code).toContain("parseAttributes");

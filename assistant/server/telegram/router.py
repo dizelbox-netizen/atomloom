@@ -13,8 +13,16 @@ import re
 
 from server.telegram import auth, state, stt, views
 from server.telegram.client import TgClient
+from server import config, digests as digests_mod, voice
 
 log = logging.getLogger("telegram")
+
+_INTENT_LABEL = {
+    "new_task": "новая задача",
+    "add_note": "уточнение к задаче",
+    "show_status": "статус задачи",
+    "draft_response": "черновик ответа",
+}
 
 NOTE_RE = re.compile(
     r"^([A-Za-z]?\d{4}-\d{1,2}-\S+|T[\w-]+)\s*[:\-–]\s*(.+)$", re.S)
@@ -45,7 +53,7 @@ async def _note_receipt(chat: str, tid: str, text: str, cl: TgClient) -> None:
         state.bind_message(chat, sent["message_id"], tid)
 
 
-async def handle_message(msg: dict, cl: TgClient) -> None:
+async def handle_message(msg: dict, cl: TgClient, update_id: int = 0) -> None:
     """Обычное сообщение: команды, флоу ввода, «ID: текст»."""
     chat = str((msg.get("chat") or {}).get("id") or "")
     text = str(msg.get("text") or "").strip()
@@ -59,7 +67,7 @@ async def handle_message(msg: dict, cl: TgClient) -> None:
         return
     voice = msg.get("voice") or msg.get("audio")
     if voice and not text:
-        await _voice_input(chat, voice, cl)
+        await _voice_input(chat, voice, cl, user=user, update_id=update_id)
         return
     photo = msg.get("photo") or []
     doc = msg.get("document")
@@ -247,9 +255,20 @@ async def _photo_input(chat: str, m: dict, cl: TgClient) -> None:
               "задачу с этим фото.")
 
 
-async def _voice_input(chat: str, voice: dict, cl: TgClient) -> None:
-    """Голосовое/аудио сообщение: STT -> подтверждение -> задача (ТЗ п.19).
-    Без настроенного STT — честный отказ, а не молчание."""
+async def _voice_input(chat: str, voice_msg: dict, cl: TgClient,
+                       user: str = "", update_id: int = 0) -> None:
+    """Голосовое/аудио сообщение: конвейер voice (T1512) — STT -> интент ->
+    подтверждение -> исполнение. Без настроенного STT — честный отказ,
+    а не молчание. Повторная доставка update не создаёт вторую задачу
+    (idempotency_key = tg update_id, подтверждение идемпотентно)."""
+    actor = f"telegram:{user or 'owner'}"
+    vcfg = voice.voice_settings()
+    if not vcfg["enabled"]:
+        await cl.send_message(
+            chat, "🎙 Голосовой ввод отключён настройкой "
+                  "<code>voice_input.enabled</code>.\n\nПришлите задачу "
+                  "<b>текстом</b> — её я понимаю.")
+        return
     if not stt.stt_command():
         await cl.send_message(
             chat, "🎙 Голосовые сообщения пока не распознаю: механизм STT "
@@ -259,25 +278,72 @@ async def _voice_input(chat: str, voice: dict, cl: TgClient) -> None:
                   "whisper-cli).")
         return
     await cl.send_message(chat, "🎙 Распознаю голосовое сообщение…")
-    name, data = await cl.get_file(str(voice.get("file_id") or ""))
+    name, data = await cl.get_file(str(voice_msg.get("file_id") or ""))
     if not data:
         await cl.send_message(
             chat, "⚠️ Не удалось скачать файл из Telegram. "
                   "Пришлите текстом.")
         return
     suffix = ("." + str(name).rsplit(".", 1)[-1]) if "." in str(name) else ".ogg"
-    text = await stt.transcribe(data, suffix=suffix)
-    if not text:
+    mime = str(voice_msg.get("mime_type") or "")
+    duration = voice_msg.get("duration")
+    try:
+        media = voice.validate_media(len(data), duration, mime, suffix)
+        req = voice.create_request(
+            source="telegram", actor=actor, media=media, chat=chat,
+            idempotency_key=f"tg-update:{update_id}" if update_id else "")
+    except voice.VoiceError as e:
+        await cl.send_message(chat, f"⚠️ {views.esc(e.message)} "
+                                    "Пришлите текстом.")
+        return
+    if req.get("status") == "confirmed":
+        # повторная доставка уже обработанного голосового — дубля не будет
+        tid = str(req.get("task_id") or "")
+        await cl.send_message(
+            chat, "ℹ️ Это голосовое уже обработано"
+                  + (f" — задача {views.short_id(tid)}."
+                     if tid else "."),
+            views.kb([[("📂 Открыть задачу", f"b:task:{tid}")]] if tid else []))
+        return
+    if req.get("status") == "failed":
         await cl.send_message(
             chat, "⚠️ Не получилось распознать речь. Попробуйте ещё раз "
                   "или пришлите текстом.")
         return
-    state.set(chat, mode="confirm_task", text=text)
+    if req.get("status") != "transcribed":
+        req = await voice.transcribe_request(req, data)
+    if req["status"] != "transcribed":
+        await cl.send_message(
+            chat, "⚠️ Не получилось распознать речь. Попробуйте ещё раз "
+                  "или пришлите текстом.")
+        return
+    intent = req.get("intent") or {}
+    if not intent.get("requires_confirmation"):
+        # например «статус T123» — безопасный интент, исполняем сразу
+        try:
+            req = voice.confirm(req["request_id"], actor)
+        except voice.VoiceError as e:
+            await cl.send_message(chat, f"⚠️ {views.esc(e.message)}")
+            return
+        res = req.get("result") or {}
+        if req["status"] == "confirmed" and intent.get("kind") == "show_status":
+            await cl.send_message(
+                chat, f"🗣 {views.esc(req['transcript'][:200])}\n\n"
+                      f"📋 Задача {views.short_id(str(res.get('task_id') or ''))}"
+                      f" — статус: <b>{views.STATUS_RU.get(res.get('status'), res.get('status'))}</b>",
+                views.kb([[("📂 Открыть задачу",
+                            f"b:task:{res.get('task_id')}")]]))
+        else:
+            await cl.send_message(chat, "⚠️ Не получилось выполнить.")
+        return
+    state.set(chat, mode="confirm_task", text=req["transcript"],
+              voice_request_id=req["request_id"])
+    label = _INTENT_LABEL.get(intent.get("kind"), "новая задача")
     await cl.send_message(
-        chat, f"🗣 <b>Распознано:</b>\n«{views.esc(text[:600])}»\n\n"
-              "Создать задачу с этим текстом?",
-        views.kb([[("✅ Создать задачу", "b:confirm")],
-                  [("❌ Отмена", "b:cancel")]]))
+        chat, f"🗣 <b>Распознано</b> ({views.esc(label)}):\n"
+              f"«{views.esc(req['transcript'][:600])}»\n\n"
+              "Выполнить?",
+        views.kb([[("✅ Да", "b:confirm")], [("❌ Отмена", "b:cancel")]]))
 
 
 async def _legacy_command(text: str) -> str:
@@ -422,6 +488,21 @@ async def _command(text: str, chat: str, cl: TgClient) -> None:
         await cl.send_message(chat, t, kb_)
     elif cmd == "agents":
         t, kb_ = await views.agents_view()
+        await cl.send_message(chat, t, kb_)
+    elif cmd == "digest":
+        # Умные дайджесты (промпт 12/30, T1508): свежий preview в чат
+        # владельца (владелец запрашивает сам — нового действия нет)
+        if not config.DIGESTS_ENABLED:
+            await cl.send_message(chat, "Дайджесты выключены.")
+        else:
+            try:
+                dig = await _digest_preview()
+                await cl.send_message(chat, dig)
+            except Exception as exc:
+                await cl.send_message(chat, views.esc("Дайджест не удался: " + str(exc)))
+    elif cmd == "dayplan":
+        # Автопланировщик дня (промпт 14/30, T1510): короткий план «Сегодня»
+        t, kb_ = await _dayplan_view()
         await cl.send_message(chat, t, kb_)
     elif cmd == "status":
         t, kb_ = await views.system_view()
@@ -667,6 +748,12 @@ async def handle_callback(cb: dict, cl: TgClient) -> None:
             await _chief_command("/affair_status " + parts[2], chat, "", cl)
         elif key == "chief_decide" and len(parts) == 5:
             await _chief_command("/affair_decide " + " ".join(parts[2:]), chat, "", cl)
+    elif key in ("dayplan_replan", "dayplan_skip", "dayplan_accept"):
+        if not auth.is_owner(user, chat, cfg):
+            await cl.send_message(chat, "План дня доступен владельцу.")
+        else:
+            t, kb_ = await _dayplan_action(key, chat)
+            await cl.send_message(chat, t, kb_)
     elif key == "help":
         await cl.edit_message(chat, msg_id, views.HELP,
                               views.kb([[("🏠 Меню", "b:menu")]]))
@@ -685,8 +772,37 @@ async def handle_callback(cb: dict, cl: TgClient) -> None:
             views.kb([[("❌ Отмена", "b:cancel")]]))
     elif key == "confirm":
         st_ = state.get(chat)
+        vid = str(st_.get("voice_request_id") or "")
         text = str(st_.get("text") or "")
         state.clear(chat)
+        if vid:
+            actor = f"telegram:{user or 'owner'}"
+            try:
+                req = voice.confirm(vid, actor)
+            except voice.VoiceError as e:
+                await cl.edit_message(
+                    chat, msg_id, f"⚠️ {views.esc(e.message)}",
+                    views.kb([[("🏠 Меню", "b:menu")]]))
+                return
+            res = req.get("result") or {}
+            tid = str(res.get("task_id") or "")
+            if req["status"] != "confirmed" or not tid:
+                await cl.edit_message(
+                    chat, msg_id, "Не получилось выполнить. Пришлите "
+                    "сообщение ещё раз.",
+                    views.kb([[("🏠 Меню", "b:menu")]]))
+                return
+            if res.get("already_done"):
+                await cl.edit_message(
+                    chat, msg_id, "ℹ️ Уже выполнено ранее — дубль не создан.",
+                    views.kb([[("📂 Открыть задачу", f"b:task:{tid}")],
+                              [("🏠 Меню", "b:menu")]]))
+                return
+            await cl.edit_message(
+                chat, msg_id, f"✅ Готово.\nЗадача {views.short_id(tid)}.",
+                views.kb([[("📂 Открыть задачу", f"b:task:{tid}")],
+                          [("🏠 Меню", "b:menu")]]))
+            return
         if not text:
             await cl.edit_message(chat, msg_id,
                                   "Распознанный текст устарел — пришлите "
@@ -695,6 +811,14 @@ async def handle_callback(cb: dict, cl: TgClient) -> None:
             return
         await _quick_create(chat, text, cl)
     elif key == "cancel":
+        st_ = state.get(chat)
+        vid = str(st_.get("voice_request_id") or "")
+        if vid:
+            try:
+                voice.confirm(vid, f"telegram:{user or 'owner'}",
+                              action="cancel")
+            except voice.VoiceError:
+                pass
         state.clear(chat)
         await cl.edit_message(chat, msg_id, "Ок, отменил.",
                               views.kb([[("🏠 Меню", "b:menu")]]))
@@ -773,7 +897,7 @@ async def handle_update(upd: dict, cl: TgClient) -> None:
         if cbq:
             await handle_callback(cbq, cl)
         elif upd.get("message"):
-            await handle_message(upd["message"], cl)
+            await handle_message(upd["message"], cl, update_id=uid)
     except Exception as e:
         # имя типа обязательно: str(TimeoutError) и str(httpx.ConnectTimeout)
         # пусты (T953) — «telegram update: » без причины вводит в заблуждение
@@ -796,3 +920,59 @@ async def handle_update(upd: dict, cl: TgClient) -> None:
                     pass
     if uid:
         state.set_offset(uid)
+
+async def _dayplan_view() -> tuple[str, dict | None]:
+    """План «Сегодня»: нет плана — собирается автоматически."""
+    http, data = await views.api("GET", "/api/day-plan")
+    if http != 200:
+        return "Не удалось получить план (HTTP %s)." % http, None
+    plan = (data or {}).get("plan")
+    if not plan:
+        http, data = await views.api("POST", "/api/day-plan/generate",
+                                     dict(by="telegram"))
+        if http != 200:
+            return "Не удалось собрать план (HTTP %s)." % http, None
+        plan = (data or {}).get("plan")
+    return _dayplan_render(plan), _dayplan_kb()
+
+
+def _dayplan_render(plan: dict) -> str:
+    from server import day_planner
+    text = day_planner.summary_text(plan or dict())
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return text
+
+
+def _dayplan_kb() -> dict:
+    return views.kb([[("🔄 Перестроить", "b:dayplan_replan"),
+                      ("✅ Принять план", "b:dayplan_accept")]])
+
+
+async def _dayplan_action(key: str, chat: str) -> tuple[str, dict | None]:
+    http, data = await views.api("GET", "/api/day-plan")
+    plan = (data or {}).get("plan")
+    if http != 200 or not plan:
+        return "Плана на сегодня нет — сформируйте: /dayplan", None
+    rev = plan.get("revision")
+    if key == "dayplan_replan":
+        http, data = await views.api("POST", "/api/day-plan/%s/replan" % plan["day"],
+                                     dict(revision=rev, reason="кнопка Telegram",
+                                          by="owner"))
+    elif key == "dayplan_accept":
+        http, data = await views.api("POST", "/api/day-plan/%s/accept" % plan["day"],
+                                     dict(revision=rev, by="owner"))
+    if http != 200:
+        detail = ""
+        try:
+            detail = str((data or {}).get("detail") or "")
+        except Exception:
+            pass
+        return "Не удалось: HTTP %s %s" % (http, detail), _dayplan_kb()
+    plan = (data or {}).get("plan") or plan
+    return _dayplan_render(plan), _dayplan_kb()
+
+
+async def _digest_preview() -> str:
+    import asyncio
+    return await asyncio.to_thread(digests_mod.render_text, digests_mod.preview(24))
+

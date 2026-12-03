@@ -25,9 +25,11 @@ import (
 // свободный капитал. Позволяет сразу показать карту рынка после рестарта, пока MOEX
 // ещё не вернул свечи заново.
 type dashboardSnapshot struct {
-	SavedAt     time.Time `json:"savedAt"`
-	FreeCapital float64   `json:"freeCapital"`
-	Quotes      []Quote   `json:"quotes"`
+	SavedAt            time.Time                    `json:"savedAt"`
+	FreeCapital        float64                      `json:"freeCapital"`
+	Quotes             []Quote                      `json:"quotes"`
+	MapPrices          map[string]marketMapPrice    `json:"mapPrices,omitempty"`
+	MarketCalculations map[string]marketCalculation `json:"marketCalculations,omitempty"`
 }
 
 // SaveSnapshot атомарно пишет снапшот дашборда. При path == "" — no-op.
@@ -41,11 +43,15 @@ func SaveSnapshot(path string, quotes []Quote, free float64) error {
 // меняется только с ценами/индикаторами: ночью и в затишье это убирает десятки тысяч
 // лишних записей в сутки. Штамп времени ставится в момент РЕАЛЬНОЙ записи (stamp-колбэк).
 func SaveSnapshotIfChanged(path string, quotes []Quote, free float64, last *[]byte) error {
+	return saveDashboardSnapshot(path, dashboardSnapshot{FreeCapital: free, Quotes: quotes}, last)
+}
+
+func saveDashboardSnapshot(path string, snapshot dashboardSnapshot, last *[]byte) error {
 	if path == "" {
 		return nil
 	}
 	build := func(stamp bool) interface{} {
-		s := dashboardSnapshot{FreeCapital: free, Quotes: quotes}
+		s := snapshot
 		if stamp {
 			s.SavedAt = time.Now()
 		}
@@ -240,6 +246,7 @@ type tickerStatJSON struct {
 // сработавшую стратегию — это признак модели.
 type pendingOrderJSON struct {
 	PilotFlags           pilotEntryFlags       `json:"pilotFlags,omitempty"`
+	StatusReadPending    bool                  `json:"statusReadPending,omitempty"`
 	CycleID              string                `json:"cycleId,omitempty"`
 	DecisionActionID     string                `json:"decisionActionId,omitempty"`
 	ProactMCID           string                `json:"proactMcId,omitempty"`

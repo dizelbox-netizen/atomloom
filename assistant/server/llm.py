@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import threading
 import time as _time
@@ -367,12 +368,25 @@ def chat_with_fallback(model: str, messages: list[dict], *, role: str = "exec",
     # runner) приоритетен и не пересортировывается. Недоступные
     # (UNAVAILABLE) в конец не прыгают — список ролей не расширяется.
     ranked: list[dict] = []
+    canary = False
     if task:
         try:
             ranked = model_router.rank(task, role)
         except Exception:
             ranked = []  # сбой роутера не должен ломать вызов модели
-    if task and model_router.enabled() and len(roles) > 1:
+        # фича 26 (T1500): canary — перестановка по скорингу роутера для
+        # канареечной доли задач (server/routing.canary_active), независимо
+        # от глобального флага ASSISTANT_MODEL_ROUTER; rollback —
+        # routing.maybe_rollback при регрессии ok-rate. RouteDecision
+        # задачи сохраняется best-effort (GET /api/routing/decisions/<id>).
+        try:
+            from server import routing  # локальный импорт: без цикла зависимостей
+            canary = routing.canary_active(str(task.get("id") or ""))
+            if task.get("id"):
+                routing.decide(task, role, persist=True)
+        except Exception:
+            canary = False
+    if task and (model_router.enabled() or canary) and len(roles) > 1:
         try:
             score = {f"{c['provider']}/{c['model']}": c["score"]
                      for c in ranked}
@@ -384,12 +398,27 @@ def chat_with_fallback(model: str, messages: list[dict], *, role: str = "exec",
             roles = head + tail
         except Exception:
             pass  # сбой роутера не должен ломать вызов модели
+    # фича 26 (T1500, п.6): запрет молчаливого fallback на fake/test
+    # провайдера в production — такой кандидат пропускается с записью
+    # причины в fallback-журнал вызова. В тестах (PYTEST) не применяется:
+    # тестовые провайдеры — штатный механизм изоляции.
+    allow_test = os.environ.get(
+        "ASSISTANT_ALLOW_TEST_PROVIDERS", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+    test_providers = ("fake", "test", "mock")
+    fallbacks: list[dict] = []
     started = _time.monotonic()
     last_error: Exception | None = None
     for candidate in roles:
         provider = str(candidate.get("provider") or "")
         cand_model = str(candidate.get("model") or model)
         if not provider or _circuit_open(provider, cand_model):
+            continue
+        if (provider.strip().lower() in test_providers
+                and not allow_test and "PYTEST_CURRENT_TEST" not in os.environ):
+            fallbacks.append(dict(
+                provider=provider,
+                error="fallback на тестового провайдера запрещён в бою"))
             continue
         try:
             resp = chat(cand_model, messages, provider=provider, system=system,
@@ -398,14 +427,19 @@ def chat_with_fallback(model: str, messages: list[dict], *, role: str = "exec",
                 task=task, role=role, order=roles, used=provider,
                 model=cand_model, suggested=ranked[0] if ranked else None,
                 ok=True,
-                duration_ms=int((_time.monotonic() - started) * 1000))
+                duration_ms=int((_time.monotonic() - started) * 1000),
+                mode="canary" if canary else "shadow",
+                fallbacks=fallbacks or None)
             return resp
         except Exception as e:
             last_error = e
+            fallbacks.append(dict(provider=provider, error=str(e)[:200]))
     model_router.shadow_record(
         task=task, role=role, order=roles, used="", model="",
         suggested=ranked[0] if ranked else None, ok=False,
-        duration_ms=int((_time.monotonic() - started) * 1000))
+        duration_ms=int((_time.monotonic() - started) * 1000),
+        mode="canary" if canary else "shadow",
+        fallbacks=fallbacks or None)
     raise ValueError(f"нет доступных LLM для роли {role!r}: {last_error}")
 
 

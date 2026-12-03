@@ -20,6 +20,7 @@ import (
 	"tradertip/internal/sessioncalendar"
 	"tradertip/internal/sessionstrategy"
 	"tradertip/internal/strategy"
+	tradehistory "tradertip/internal/trades"
 )
 
 // BasketStock — одна бумага корзины с историей свечей.
@@ -54,6 +55,8 @@ type BasketNetForecast struct {
 // BasketParams — параметры корзинного прогона (зеркало настроек движка).
 type BasketParams struct {
 	EvaluationWindow         *BasketEvaluationWindow   `json:",omitempty"`
+	PositionDeadlines        []BasketPositionDeadline  `json:",omitempty"`
+	RecordSessionEquity      bool                      `json:",omitempty"`
 	SessionCalendar          *sessioncalendar.Calendar `json:",omitempty"`
 	RequireSessionCalendar   bool                      `json:",omitempty"`
 	Initial                  float64                   // стартовый капитал
@@ -61,6 +64,7 @@ type BasketParams struct {
 	Risk                     risk.Config               // риск-размер позиции (PerTradeRisk, MaxPosShare, MaxShortShare)
 	MaxLongOrderCapitalShare float64                   `json:",omitempty"` // optional separate capital cap on each buy request
 	MaxAcceptedEntriesDay    int                       `json:",omitempty"` // counts admitted requests, including cancelled remainders
+	MaxDailyLosingCloses     int                       `json:",omitempty"` // cap on new entries after net losing position closures
 	Trailing                 bool                      // скользящий стоп вверх за ценой
 	MinStopPct               float64                   // нижняя граница стопа (против ложных стопов)
 	EntryJournal             bool                      // retain entry and exit decisions for offline diagnostics
@@ -119,15 +123,18 @@ type BasketParams struct {
 	// GrindPct/GrindMins — «медленное сползание» в контроле прибыли (зеркало
 	// движка --grind-pct/--grind-mins): падение ≥ GrindPct за GrindMins минут
 	// под контролем прибыли фиксирует остаток, даже если откат от пика в допуске.
-	GrindPct      float64
-	GrindMins     int
-	ScaleOut      bool
-	ScaleFirst    float64
-	Intraday      bool     // внутридневной выход к закрытию дня
-	HoldOvernight []string // тикеры, разрешённые держать через ночь
-	BuyBias       float64  // запас выше рынка для покупки (маркетибельная лимитка)
-	SellBias      float64  // запас ниже рынка для продажи
-	Cooldown      int      // minimum own-instrument bar indices between actual entry fills
+	GrindPct          float64
+	GrindMins         int
+	ScaleOut          bool
+	ScaleFirst        float64
+	Intraday          bool          // внутридневной выход к закрытию дня
+	HoldOvernight     []string      // тикеры, разрешённые держать через ночь
+	BuyBias           float64       // запас выше рынка для покупки (маркетибельная лимитка)
+	SellBias          float64       // запас ниже рынка для продажи
+	Cooldown          int           // minimum own-instrument bar indices between actual entry fills
+	EntryCooldownTime time.Duration `json:",omitempty"` // wall time from the last observed fill
+	LossCooldownTime  time.Duration `json:",omitempty"` // wall time from the last observed losing close
+	LossRecoverPct    float64       `json:",omitempty"` // with a timed loss pause, negative disables the price condition
 	// Actual new position fills per ticker/MSK date; 0 retains the legacy API.
 	// Failed/zero IOC fills do not consume this research limit; exits bypass it.
 	MaxEntriesPerTickerDay int `json:",omitempty"`
@@ -162,8 +169,8 @@ type BasketParams struct {
 	// LastEntryMinute — дедлайн новых входов (минуты от 0:00 МСК, 930 = 15:30); после него
 	// входы не открываются (живое правило --last-entry). 0 — выключено.
 	LastEntryMinute int
-	// NoEntryFirstMin — утренний гейт (зеркало live --no-entry-first): не входить первые
-	// N минут основной сессии МСК (10:00+N) — входы на открытии систематически убыточны.
+	// NoEntryFirstMin delays entries after the confirmed extended-hours opening
+	// or the regular 10:00 MSK opening when no reviewed phase applies.
 	// 0 — выключено.
 	NoEntryFirstMin int
 	// MinEntryPrice — минимальная цена бумаги (₽) для НОВЫХ входов (зеркало --min-price):
@@ -402,8 +409,15 @@ type BasketAttempt struct {
 	Recorded                        bool
 }
 
+type BasketSessionEquity struct {
+	Date  string
+	Open  float64
+	Close float64
+}
+
 type BasketResult struct {
 	Evaluation         *BasketEvaluationAudit   `json:",omitempty"`
+	SessionEquity      []BasketSessionEquity    `json:",omitempty"`
 	ReversalExit       *BasketReversalExitAudit `json:",omitempty"`
 	ExitProgress       *BasketExitProgress      `json:",omitempty"`
 	Admission          *BasketAdmissionAudit    `json:",omitempty"`
@@ -468,8 +482,12 @@ type bpos struct {
 	lastBuyLocal  int
 	lastLossLocal int
 	lastLoss      int // индекс шага последнего убыточного закрытия (для after-loss cooldown), -1 = нет
+	lastEntryFill time.Time
+	lastLossClose time.Time
+	lastLossPrice float64
 	openBar       int // глобальный индекс бара входа (для атрибуции), -1 = нет
 	signalBar     int // the originating signal; openBar is the actual execution bar
+	exitAt        time.Time
 	lastBar       int // last fully observed instrument bar, for causal exit decisions
 	openT         int // ПЕР-ТИКЕРНЫЙ счётчик баров на входе (len(st.candles)),
 	// для MaxHoldBars-горизонта фазы 8.4: глобальный индекс рядов всех бумаг
@@ -492,6 +510,16 @@ type bpos struct {
 	nTr    int     // закрытых сделок
 	winsTr int     // non-losing complete outcomes, matching existing live adaptation
 	pnlAll float64 // суммарный реализованный P/L
+}
+
+func (st *bpos) elapsedCooldown(at time.Time, entry, loss time.Duration) string {
+	if entry > 0 && !st.lastEntryFill.IsZero() && at.Sub(st.lastEntryFill) < entry {
+		return "entry_cooldown"
+	}
+	if loss > 0 && !st.lastLossClose.IsZero() && at.Sub(st.lastLossClose) < loss {
+		return "loss_cooldown"
+	}
+	return ""
 }
 
 // regimeTail — regime.Detect по последним ~400 барам (Detect строит реализованную
@@ -532,6 +560,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		p.Liquidity = &cfg
 	}
 	inputAudit := ValidateBasketInputs(stocks, p)
+	positionDeadlines := basketPositionDeadlines(stocks, p.PositionDeadlines, &inputAudit)
 	if _, market := ind.(marketstrategy.Evaluator); market && p.Signals == nil {
 		inputAudit.note("", -1, "market_strategy_requires_bound_cache", true)
 	}
@@ -605,7 +634,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	liquidityAudit := newBasketLiquidityAudit(p.Liquidity)
 	var entryEvents []BasketEntryEvent
 	exitAudit := newBasketExitAudit()
+	var windowLimit basketVolumeLimit
 	if p.Liquidity != nil {
+		windowLimit = newBasketVolumeLimit(p.Liquidity.Participation, p.Liquidity.Availability)
 		entryAudit.Scope = "closed_window_capacity_entries_diagnostic"
 		exitAudit.Scope = "closed_window_partial_exits_diagnostic"
 	}
@@ -795,6 +826,15 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			warmOf[s.Ticker] = s.WarmupBars
 		}
 	}
+	var breadthDecisionAt time.Time
+	var breadthAllowed bool
+	breadthAt := func(at time.Time) bool {
+		if !at.Equal(breadthDecisionAt) {
+			breadthDecisionAt = at
+			breadthAllowed = breadthOK(stocks, at, p.BreadthMin)
+		}
+		return breadthAllowed
+	}
 	belowTurnoverFloor := func(st *bpos) bool {
 		if p.MinTurnover <= 0 {
 			return false
@@ -859,6 +899,29 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		return true, ""
 	}
+	configuredClockDenial := func(ticker string, at time.Time) string {
+		if signalIntervalOf[ticker] >= 1440 {
+			return ""
+		}
+		local := at.In(msk)
+		minute := local.Hour()*60 + local.Minute()
+		if p.LastEntryMinute > 0 && minute >= p.LastEntryMinute {
+			return "last_entry"
+		}
+		if p.NoEntryFirstMin > 0 {
+			opening := time.Date(local.Year(), local.Month(), local.Day(), 10, 0, 0, 0, msk)
+			if p.SessionCalendar != nil {
+				decision := p.SessionCalendar.WindowFor(ticker, at, at.Add(time.Nanosecond), at)
+				if reviewed := intraday.ReviewedOpening(decision.PhaseFrom, at); decision.Allowed && !reviewed.IsZero() {
+					opening = reviewed
+				}
+			}
+			if at.Sub(opening).Minutes() < float64(p.NoEntryFirstMin) {
+				return "first_minutes"
+			}
+		}
+		return ""
+	}
 	intradayHardExitZone := func(at time.Time) bool {
 		if p.SessionCalendar == nil {
 			return iday.ExitZone(at)
@@ -902,16 +965,23 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		for _, s := range stocks {
 			dayAggs[s.Ticker] = proactive.DayAggs(s.Candles)
 		}
-		pl.SetBudget(p.Risk.MaxDailyLoss, p.Initial)
-		// Rankings are refreshed from completed prior dates on each rollover.
 	}
-	// Счётчик серии убытков подряд (анти-мартингейл адаптации).
+	// Adaptation uses the Moscow date when the execution becomes known.
+	feedbackDay := ""
 	lossStreak := 0
+	streakAt := func(at time.Time) int {
+		if dayOf(at) != feedbackDay {
+			return 0
+		}
+		return lossStreak
+	}
+	dailyLosingCloses := make(map[string]int)
 	cash := p.Initial
 	var trades []Trade
 	turnover := 0.0
 
 	var eqSeries []float64
+	var equityDates []string
 	lastEvaluationDay := ""
 	var evaluation *BasketEvaluationAudit
 	if p.EvaluationWindow != nil {
@@ -921,8 +991,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	peak, maxDD := p.Initial, 0.0
 	curDay := ""
 	dayStartEquity := p.Initial
-	lastDayStart := 0.0
-	lastDayWasEvaluated := false
+	proactiveBasis := p.Initial
 	dayHalted := false
 	drawdownHalted := false
 	riskAt := time.Time{}
@@ -1069,7 +1138,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	}
 	// close — закрытие позиции по цене fill; фиксирует сделку и прибыль. Позиция
 	// знаковая: qty>0 — лонг (продажа), qty<0 — шорт (покрытие, прибыль при падении).
-	settleClose := func(st *bpos, fill float64, barIdx int) {
+	settleClose := func(st *bpos, fill float64, barIdx int, observedAt time.Time) {
 		if st.qty == 0 {
 			return
 		}
@@ -1128,12 +1197,25 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		})
 		st.nTr++
 		st.pnlAll += totalRealized
+		closedDay := dayOf(observedAt)
+		if closedDay > feedbackDay {
+			feedbackDay = closedDay
+			lossStreak = 0
+		}
 		if totalRealized < 0 {
-			lossStreak++
+			if closedDay == feedbackDay {
+				lossStreak++
+			}
+			if p.MaxDailyLosingCloses > 0 {
+				dailyLosingCloses[closedDay]++
+			}
 			st.lastLoss = barIdx
 			st.lastLossLocal = bars[barIdx].instrumentIndex
+			st.lastLossClose, st.lastLossPrice = observedAt, st.avg
 		} else {
-			lossStreak = 0
+			if closedDay == feedbackDay {
+				lossStreak = 0
+			}
 			st.winsTr++ // existing live adaptation treats breakeven as non-loss
 		}
 		// Проактивный контур: учёт закрытия (дневной P/L, статистика ветки и
@@ -1143,7 +1225,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		st.branchID, st.branch, st.planMul = "", nil, 1
 		st.qty, st.avg, st.stop, st.take, st.scaled, st.winPeak, st.s2Scaled, st.s2Peak = 0, 0, 0, 0, false, 0, false, 0
-		st.opened, st.realized, st.comm = 0, 0, 0
+		st.opened, st.realized, st.comm, st.exitAt = 0, 0, 0, time.Time{}
 		st.reversal = basketReversalState{}
 	}
 	queueExit := func(st *bpos, target int, reason string, decisionBar, extraSignalBars int) {
@@ -1206,6 +1288,17 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	}
 	observeEquity := func() {
 		e := equityTotal()
+		if pl != nil {
+			// Match the broker's bound at each observed valuation.
+			basis := math.Max(0, math.Min(dayStartEquity, e))
+			if math.IsInf(e, 0) {
+				basis = 0
+			}
+			if basis != proactiveBasis {
+				pl.SetSessionBudget(curDay, p.Risk.MaxDailyLoss, basis)
+				proactiveBasis = basis
+			}
+		}
 		if e > peak {
 			peak = e
 		} else if peak > 0 {
@@ -1376,11 +1469,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	// trimPos режет позицию до targetQty (по знаку направления) частичным закрытием
 	// избытка по худшей цене исполнения; реализованную прибыль/убыток не считаем
 	// отдельной сделкой (чтобы не засорять win rate триммингом), но учитываем в P/L.
-	settleTrim := func(st *bpos, targetQty, fill float64, barIdx int) {
+	settleTrim := func(st *bpos, targetQty, fill float64, barIdx int, observedAt time.Time) {
 		// Если ребаланс ужимает позицию до нуля, это фактическое закрытие:
 		// фиксируем сделку и сбрасываем состояние, как при обычном выходе.
 		if targetQty <= 0 && st.qty != 0 {
-			settleClose(st, fill, barIdx)
+			settleClose(st, fill, barIdx, observedAt)
 			return
 		}
 		if st.qty > 0 && targetQty < float64(st.qty) && targetQty >= 0 {
@@ -1483,11 +1576,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		return true, false
 	}
-	entryScale := func() float64 {
+	entryScale := func(at time.Time) float64 {
 		if p.FixedEntryScale > 0 {
 			return p.FixedEntryScale
 		}
-		if p.AdvStreak > 0 && lossStreak >= p.AdvStreak && p.AdvScale > 0 && p.AdvScale < 1 {
+		if p.AdvStreak > 0 && p.AdvScale > 0 && p.AdvScale < 1 && streakAt(at) >= p.AdvStreak {
 			return p.AdvScale
 		}
 		return 1
@@ -1540,6 +1633,16 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		reservedCash                     float64
 		additionalFill                   bool
 	}
+	entryDeadline := func(cand pendingEntry) time.Time {
+		if len(positionDeadlines) == 0 {
+			return time.Time{}
+		}
+		return positionDeadlines[basketDeadlineKey{cand.ticker, barReady(cand.signalBar, 0).UTC()}]
+	}
+	entryDeadlineReached := func(cand pendingEntry, at time.Time) bool {
+		due := entryDeadline(cand)
+		return !due.IsZero() && !at.Before(due)
+	}
 	// takeDistOf — расстояние цели от цены входа: ATRTakeK·ATR(14) при включённой
 	// ATR-нормализации, иначе 2× стопа (соглашение «цель/стоп ≥ 2:1»).
 	takeDistOf := func(cand pendingEntry) float64 {
@@ -1576,12 +1679,64 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		order.audit.Status, order.audit.Reason, order.audit.ClosedAt = "CANCELLED", reason, at
 		delete(workingEntries, ticker)
 	}
+	recheckWorkingEntryRisk := func(at time.Time) {
+		if len(workingEntries) == 0 {
+			return
+		}
+		var reason string
+		switch {
+		case dayHalted || drawdownHalted:
+			reason = "risk_halt_cancelled_entry"
+		case pl != nil && pl.WorkingEntryRiskReason() != "":
+			reason = "proactive_working_entry_budget"
+		}
+		equity := equityTotal()
+		scale := entryScale(at)
+		for _, pos := range positions {
+			order := workingEntries[pos.ticker]
+			if order == nil {
+				continue
+			}
+			if reason != "" {
+				cancelWorkingEntry(pos.ticker, reason, at)
+				continue
+			}
+			// Test every commitment at the observed portfolio valuation. A
+			// position cap includes fills, while an order cap covers the remainder.
+			remaining := float64(order.audit.Remaining)
+			price := order.audit.PriceBound
+			notional := remaining * price
+			if (remaining+float64(pos.qty))*price > p.Risk.MaxPosShare*equity+1e-8 ||
+				p.MaxLongOrderCapitalShare > 0 && notional > p.MaxLongOrderCapitalShare*equity {
+				cancelWorkingEntry(pos.ticker, "remaining_entry_exceeds_current_limits", at)
+				continue
+			}
+			// A settled loss on any ticker can shrink the budget for this
+			// remainder, including when its own tape has no new candle.
+			remainingScale := scale
+			if order.candidate.trial {
+				remainingScale *= p.AdvTrialSize
+			}
+			if scale < order.candidate.executionScale && notional > equity*longOrderShare*remainingScale {
+				cancelWorkingEntry(pos.ticker, "loss_streak_reduced_entry_budget", at)
+			} else if sealedScale := order.candidate.capitalScale; sealedScale < 1 && notional > equity*longOrderShare*sealedScale {
+				cancelWorkingEntry(pos.ticker, "remaining_entry_exceeds_current_limits", at)
+			}
+		}
+	}
 	entryCounts := map[string]int{}
 	entryDayKey := func(cand pendingEntry) string { return cand.ticker + "|" + dayOf(bars[cand.barIdx].t) }
 	acceptedEntries := map[string]int{}
 	recordEntryAdmission := func(cand pendingEntry) {
+		if p.MaxAcceptedEntriesDay <= 0 && pl == nil {
+			return
+		}
+		day := dayOf(bars[cand.barIdx].t)
 		if p.MaxAcceptedEntriesDay > 0 {
-			acceptedEntries[dayOf(bars[cand.barIdx].t)]++
+			acceptedEntries[day]++
+		}
+		if pl != nil {
+			pl.RecordAdmission(day, cand.ticker, cand.branch, true)
 		}
 	}
 	noteEntry := func(cand pendingEntry, reason string, shares int) {
@@ -1590,7 +1745,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				entryCounts[entryDayKey(cand)]++
 				entryAudit.Filled++
 			}
-			priceAudit.record(cand.priceEvidence)
+			priceAudit.record(cand.priceEvidence, shares)
 		} else {
 			entryAudit.Rejected[reason]++
 		}
@@ -1614,6 +1769,28 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			entryEvents = append(entryEvents, e)
 		}
+	}
+	turnoverDay := func(at time.Time) time.Time {
+		if p.ObservedTurnoverCurrency != "" {
+			return basketObservedTurnoverDay(at)
+		}
+		return at.Truncate(24 * time.Hour)
+	}
+	entryFitsTurnover := func(cand pendingEntry, price float64) bool {
+		if p.MaxOrderShare <= 0 {
+			return true
+		}
+		st := stOf[cand.ticker]
+		var daily float64
+		if turnoverDay(bars[cand.barIdx].t).Equal(st.lastDay) {
+			daily = st.dayTurn
+		}
+		// Use the sized order and only turnover observed before submission.
+		if basketOrderTurnoverBlocked(p, daily, float64(cand.shares)*price) {
+			noteEntry(cand, "order_turnover_share", 0)
+			return false
+		}
+		return true
 	}
 	// Submission and observation are separate phases on the already-validated
 	// aligned source clock. Current H/L/C/V are never read by reserveEntry.
@@ -1646,6 +1823,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	}
 	settleEntry := func(cand pendingEntry) {
 		st := stOf[cand.ticker]
+		st.lastEntryFill = bars[cand.barIdx].t
+		if p.Liquidity != nil {
+			st.lastEntryFill = barReady(cand.barIdx, 0)
+		}
 		notional := cand.fill * float64(cand.shares)
 		fee := notional * p.Cost.CommissionPct
 		if cand.additionalFill {
@@ -1673,6 +1854,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		turnover += notional
 		st.avg, st.lastBuy, st.openBar, st.signalBar = cand.fill, cand.barIdx, cand.barIdx, cand.signalBar
+		st.exitAt = entryDeadline(cand)
 		st.lastBuyLocal = bars[cand.barIdx].instrumentIndex
 		st.openT = len(st.candles)
 		st.opened, st.realized, st.comm = cand.shares, 0, fee
@@ -1686,7 +1868,6 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		st.scaled, st.winPeak, st.s2Scaled, st.s2Peak = false, 0, false, 0
 		st.entryScore, st.entryAI, st.planMul = cand.score, cand.aiScore != 0, cand.planMul
 		if pl != nil {
-			pl.OnEntry(cand.ticker, cand.branch)
 			pl.OnRealized(-fee)
 		}
 		if cand.branch != nil {
@@ -1705,7 +1886,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if participationBudget != nil {
 			forecast, _ = participationBudget.ForecastCapacity(cand.ticker, ob.t)
 		} else if st.lastBar >= 0 && bars[st.lastBar].t.Add(time.Duration(intervalOf[cand.ticker])*time.Minute).Equal(ob.t) {
-			forecast = basketWindowCapacity(float64(bars[st.lastBar].volume), c, lot)
+			forecast = windowLimit.shares(float64(bars[st.lastBar].volume), lot)
 		}
 		if cand.shares > forecast {
 			cand.shares = forecast
@@ -1754,8 +1935,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			noteEntry(cand, "liquidity_prior_capacity_or_reserved_risk", 0)
 			return false
 		}
-		if p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
+		// The minimum applies to the rounded order at submission. An
+		// execution may fill fewer shares or at a better price.
+		if p.MinPositionRub > 0 && cand.priceBound*float64(cand.shares) < p.MinPositionRub {
 			noteEntry(cand, "minimum_position", 0)
+			return false
+		}
+		if !entryFitsTurnover(cand, cand.priceBound) {
 			return false
 		}
 		cand.reservedCash = float64(cand.shares) * perShare
@@ -1846,6 +2032,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				noteEntry(cand, "daily_accepted_entry_limit", 0)
 				continue
 			}
+			if p.MaxDailyLosingCloses > 0 && dailyLosingCloses[dayOf(bars[cand.barIdx].t)] >= p.MaxDailyLosingCloses {
+				noteEntry(cand, "daily_losing_closes_limit", 0)
+				continue
+			}
 			if dayHalted {
 				noteEntry(cand, "daily_loss_halt", 0)
 				continue
@@ -1859,6 +2049,10 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 			local := bars[cand.barIdx].instrumentIndex
+			if reason := st.elapsedCooldown(bars[cand.barIdx].t, p.EntryCooldownTime, p.LossCooldownTime); reason != "" {
+				noteEntry(cand, reason, 0)
+				continue
+			}
 			if p.Cooldown > 0 && st.lastBuyLocal >= 0 && local-st.lastBuyLocal < p.Cooldown {
 				noteEntry(cand, "entry_cooldown", 0)
 				continue
@@ -1892,7 +2086,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			if cand.shares > cap {
 				cand.shares = cap
 			}
-			nowScale := entryScale()
+			nowScale := entryScale(bars[cand.barIdx].t)
 			priorScale := cand.signalScale
 			if priorScale <= 0 {
 				priorScale = 1
@@ -1911,7 +2105,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			cand.executionScale = math.Min(nowScale, priorScale)
 			cand.capitalScale = cand.executionScale
-			if trialNow || cand.trial {
+			cand.trial = trialNow || cand.trial
+			if cand.trial {
 				cand.capitalScale *= p.AdvTrialSize
 			}
 
@@ -1945,7 +2140,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					noteEntry(cand, "risk_cash_or_lot_limit", 0)
 					continue
 				}
-				if p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
+				if p.Liquidity == nil && p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
 					noteEntry(cand, "minimum_position", 0)
 					continue
 				}
@@ -1960,7 +2155,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					if reserveEntry(cand) {
 						shortUsed++
 					}
-				} else {
+				} else if entryFitsTurnover(cand, cand.fill) {
 					recordEntryAdmission(cand)
 					settleEntry(cand)
 					shortUsed++
@@ -1994,7 +2189,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				noteEntry(cand, "risk_cash_or_lot_limit", 0)
 				continue
 			}
-			if p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
+			if p.Liquidity == nil && p.MinPositionRub > 0 && cand.fill*float64(cand.shares) < p.MinPositionRub {
 				noteEntry(cand, "minimum_position", 0)
 				continue
 			}
@@ -2006,7 +2201,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				if reserveEntry(cand) {
 					longUsed++
 				}
-			} else {
+			} else if entryFitsTurnover(cand, cand.fill) {
 				recordEntryAdmission(cand)
 				settleEntry(cand)
 				longUsed++
@@ -2154,8 +2349,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			if q > 0 {
 				price = pricing.Price
-				settleTrim(st, float64(before-q), price, executionBar)
-				priceAudit.record(pricing)
+				settleTrim(st, float64(before-q), price, executionBar, end)
+				priceAudit.record(pricing, q)
 				exitAudit.Filled++
 			}
 			remaining := int(math.Abs(float64(st.qty)))
@@ -2224,12 +2419,16 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		if decisionBar >= 0 {
 			event.DecisionBarBegin = barBegin(decisionBar)
 		}
-		if _, ok := pendingExits[st.ticker]; ok && decisionBar < 0 {
+		if old, ok := pendingExits[st.ticker]; ok && decisionBar < 0 && (old.DecisionBar >= 0 || old.Reason != reason) {
 			exitAudit.Superseded++
 		}
-		settleTrim(st, float64(target), fill, executionBar)
+		observedAt := ob.t
+		if event.Phase == "intrabar" {
+			observedAt = end
+		}
+		settleTrim(st, float64(target), fill, executionBar, observedAt)
 		exitProgress.attempt(st.ticker, entryBar, before, target, known, "filled")
-		priceAudit.record(pricing)
+		priceAudit.record(pricing, before-target)
 		observeEquity()
 		delete(pendingExits, st.ticker)
 		exitAudit.Filled++
@@ -2238,10 +2437,46 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 		}
 		updateDayHalted()
 	}
+	activatePositionDeadlines := func(at time.Time) {
+		if len(positionDeadlines) == 0 {
+			return
+		}
+		for _, pos := range positions {
+			if order := workingEntries[pos.ticker]; order != nil && entryDeadlineReached(order.candidate, at) {
+				cancelWorkingEntry(pos.ticker, "position_deadline_before_entry", at)
+			}
+			if pos.qty == 0 || pos.exitAt.IsZero() || at.Before(pos.exitAt) {
+				continue
+			}
+			if old, exists := pendingExits[pos.ticker]; exists && old.EntryBar == pos.openBar {
+				if old.Reason == basketDeadlineExitReason {
+					continue
+				}
+				exitAudit.Superseded++
+			}
+			if dualClock {
+				cancelWorkingEntry(pos.ticker, basketDeadlineExitReason, at)
+			}
+			pendingExits[pos.ticker] = BasketPendingExit{Ticker: pos.ticker, EntryBar: pos.openBar,
+				DecisionBar: -1, Reason: basketDeadlineExitReason, ReadyAt: pos.exitAt}
+			exitProgress.request(pos.ticker, pos.openBar, 0, max(pos.qty, -pos.qty), basketDeadlineExitReason, at, at)
+			exitAudit.Queued++
+			if p.EntryJournal {
+				exitEvents = append(exitEvents, BasketExitEvent{Ticker: pos.ticker, EntryBar: pos.openBar,
+					DecisionBar: -1, ExecutionBar: -1, RequestAt: at, AvailableAt: at, Remaining: max(pos.qty, -pos.qty),
+					Status: "queued", Reason: basketDeadlineExitReason, Phase: "clock"})
+			}
+		}
+	}
 	// Open the entire timestamp group before exposing any of its close/high/low
 	// or volume values. A foreign ticker's timestamp cannot execute a candidate.
 	barTime := time.Time{}
 	for i, b := range bars {
+		if i > 0 && !b.t.Equal(barTime) {
+			// All fills and marks from the preceding window are now visible.
+			// Recheck risk before this opening can revalue the account.
+			recheckWorkingEntryRisk(barReady(i-1, 0))
+		}
 		evaluated := evaluationContains(p.EvaluationWindow, b.t)
 		if evaluation != nil {
 			if evaluated {
@@ -2270,31 +2505,27 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			trimPortfolio()
 			dayStartEquity = equityTotal()
 			dayHalted = false
-			lossStreak = 0
 			for _, pos := range positions {
 				if p.Intraday && pos.qty != 0 && !hold[pos.ticker] && dayOf(bars[pos.openBar].t) != day {
 					exitAudit.OvernightCarryViolations++
 					dayHalted = true
 				}
 			}
-			// Стык дня для контура: вчерашний P/L портфеля → фактор суженного режима.
 			if pl != nil {
 				rejected.expire("session_rollover")
-				if lastDayStart > 0 && lastDayWasEvaluated {
-					pl.RollDay(dayStartEquity - lastDayStart)
-				}
-				pl.SetBudget(p.Risk.MaxDailyLoss, dayStartEquity)
-				pl.BeginDay(day)
+				// Carry forward settled execution P/L for the next session's plan.
+				proactiveBasis = dayStartEquity
+				pl.SetSessionBudget(day, p.Risk.MaxDailyLoss, proactiveBasis)
 				pl.SetPriorities(prioritiesBefore(day, dayAggs))
 			}
-			lastDayStart = dayStartEquity
-			lastDayWasEvaluated = evaluated
 			curDay = day
 		}
 		if evaluated {
-			lastDayWasEvaluated = true
 			if day != lastEvaluationDay {
 				eqSeries = append(eqSeries, equityTotal())
+				if p.RecordSessionEquity {
+					equityDates = append(equityDates, day)
+				}
 				if evaluation != nil {
 					evaluation.ObservedDays++
 				}
@@ -2332,6 +2563,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				windowUsed = map[int]int{}
 				exitObserved = map[int]bool{}
 			}
+			activatePositionDeadlines(b.t)
 			opens := map[string]int{}
 			for j := i; j < len(bars) && bars[j].t.Equal(b.t); j++ {
 				ob := bars[j]
@@ -2398,7 +2630,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					exitAudit.Invalidated++
 					continue
 				}
-				if mins := intervalOf[ob.k]; mins < 0 || mins > 0 && ob.t.Before(barReady(intent.DecisionBar, 0)) {
+				if mins := intervalOf[ob.k]; intent.DecisionBar >= 0 && (mins < 0 || mins > 0 && ob.t.Before(barReady(intent.DecisionBar, 0))) {
 					exitAudit.Deferred["decision_candle_not_closed"]++
 					continue
 				}
@@ -2415,6 +2647,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				finishExit(pos, intent.Target, ob.open, j, intent.DecisionBar, intent.Reason)
 			}
 			if dualClock {
+				recheckWorkingEntryRisk(b.t)
 				// Carry the sealed remainder; physical H/L/C/V are still hidden.
 				// A changed known risk state can cancel risk, never enlarge it.
 				for j := i; j < len(bars) && bars[j].t.Equal(b.t); j++ {
@@ -2426,27 +2659,23 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					ob, pos := bars[j], stOf[ticker]
 					eq := equityTotal()
 					total := order.audit.Remaining + pos.qty
-					// Position risk includes filled shares. The adaptive order cap
-					// only applies to the commitment that can still be cancelled.
-					remainingNotional := float64(order.audit.Remaining) * order.audit.PriceBound
-					scale := entryScale()
+					sourceBegin, sourceEnd := barBegin(order.candidate.signalBar), barReady(order.candidate.signalBar, 0)
 					reason := ""
-					if dayHalted || drawdownHalted {
-						reason = "risk_halt_cancelled_entry"
+					if entryDeadlineReached(order.candidate, barReady(j, 0)) {
+						reason = "position_deadline_before_entry"
 					} else if guard := exitProgress.check(ob.t, stOf, "working_remainder"); !guard.Allow {
 						reason = guard.Reason
 					} else if issue := priceModel.workingLimitIssue(ticker, ob.t, order.audit.PriceBound); issue != "" {
 						reason = issue
-					} else if float64(total)*order.audit.PriceBound > p.Risk.MaxPosShare*eq+1e-8 || float64(total)*(order.audit.PriceBound-order.audit.Stop) > p.Risk.PerTradeRisk*eq+1e-8 || reservedCash > cash+1e-8 {
+					} else if float64(total)*(order.audit.PriceBound-order.audit.Stop) > p.Risk.PerTradeRisk*eq+1e-8 || reservedCash > cash+1e-8 {
 						reason = "remaining_entry_exceeds_current_limits"
-					} else if scale < order.candidate.executionScale && remainingNotional > eq*longOrderShare*scale {
-						reason = "loss_streak_reduced_entry_budget"
-					} else if sealedScale := order.candidate.capitalScale; (sealedScale < 1 || p.MaxLongOrderCapitalShare > 0) && remainingNotional > eq*longOrderShare*sealedScale {
-						reason = "remaining_entry_exceeds_current_limits"
+					} else if d := basketCalendarSignalAt(p, ticker, sourceBegin, sourceEnd, ob.t); !d.Allowed {
+						reason = d.Reason
+						calendarAudit.note(ticker, "working_entry_source_recheck", sourceBegin, sourceEnd, ob.t, d)
 					} else if d := basketCalendarEntry(p, ticker, ob.t, barReady(j, 0), ob.t); !d.Allowed {
 						reason = d.Reason
 						calendarAudit.note(ticker, "working_entry_cancelled", ob.t, barReady(j, 0), ob.t, d)
-					} else if ok, _ := intradayEntryAllowed(ob.t); !ok || p.LastEntryMinute > 0 && ob.t.In(msk).Hour()*60+ob.t.In(msk).Minute() >= p.LastEntryMinute || !p.EntryPolicy.timeAllowed(ob.t) {
+					} else if ok, _ := intradayEntryAllowed(ob.t); !ok || configuredClockDenial(ticker, ob.t) != "" || !p.EntryPolicy.timeAllowed(ob.t) {
 						reason = "remaining_entry_outside_entry_window"
 					}
 					if reason != "" {
@@ -2473,19 +2702,38 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				}
 				cand.barIdx = j
 				ob := bars[j]
-				if p.Liquidity != nil && ob.t.Before(barReady(cand.signalBar, p.Liquidity.ExtraSignalDelayBars)) {
-					waiting = append(waiting, cand)
+				readyAt := barReady(cand.signalBar, 0)
+				if p.Liquidity != nil {
+					readyAt = barReady(cand.signalBar, p.Liquidity.ExtraSignalDelayBars)
+					if ob.t.Before(readyAt) {
+						waiting = append(waiting, cand)
+						continue
+					}
+				}
+				if mins := intervalOf[cand.ticker]; mins < 0 || mins > 0 && ob.t.Before(readyAt) {
+					noteEntry(cand, "signal_candle_not_closed", 0)
 					continue
 				}
-				if mins := intervalOf[cand.ticker]; mins < 0 || mins > 0 && ob.t.Before(barReady(cand.signalBar, 0)) {
-					noteEntry(cand, "signal_candle_not_closed", 0)
+				fillAt := ob.t
+				if p.Liquidity != nil {
+					fillAt = barReady(j, 0)
+				}
+				if entryDeadlineReached(cand, fillAt) {
+					noteEntry(cand, "position_deadline_before_entry", 0)
+					continue
+				}
+				// A gap in the execution tape must not turn an expired intraday
+				// signal into a new entry. A configured research delay defines
+				// the first eligible time for that scenario.
+				if mins := signalIntervalOf[cand.ticker]; p.Intraday && mins > 0 && mins < 1440 && ob.t.After(readyAt.Add(tradehistory.EntrySignalTTL)) {
+					noteEntry(cand, "intraday_signal_stale", 0)
 					continue
 				}
 				if ob.open <= 0 || math.IsNaN(ob.open) || math.IsInf(ob.open, 0) {
 					noteEntry(cand, "missing_or_invalid_open", 0)
 					continue
 				}
-				if ok, _ := intradayEntryAllowed(ob.t); !ok || p.LastEntryMinute > 0 && ob.t.In(msk).Hour()*60+ob.t.In(msk).Minute() >= p.LastEntryMinute {
+				if ok, _ := intradayEntryAllowed(ob.t); !ok || configuredClockDenial(cand.ticker, ob.t) != "" {
 					noteEntry(cand, "execution_outside_entry_window", 0)
 					continue
 				}
@@ -2495,8 +2743,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				}
 				if calendarAudit != nil {
 					from, until := barBegin(cand.signalBar), barReady(cand.signalBar, 0)
-					d := basketCalendarWindow(p, cand.ticker, from, until, until)
-					calendarAudit.note(cand.ticker, "source_recheck", from, until, until, d)
+					knownAt := until
+					if p.Intraday {
+						knownAt = ob.t
+					}
+					d := basketCalendarSignalAt(p, cand.ticker, from, until, knownAt)
+					calendarAudit.note(cand.ticker, "source_recheck", from, until, knownAt, d)
 					if !d.Allowed {
 						noteEntry(cand, d.Reason, 0)
 						continue
@@ -2535,11 +2787,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				// current H/L/C/V. At this point every aligned source closes.
 				for j := i; j < len(bars) && bars[j].t.Equal(b.t); j++ {
 					ob := bars[j]
-					windowCapacity[j] = basketWindowCapacity(float64(ob.volume), p.Liquidity, lotOf[ob.k])
 					observedVolume := ob.volume
 					if d := basketExecutionWindow(p, ob.k, ob.t, barReady(j, 0)); !d.Allowed {
 						observedVolume = 0
-						windowCapacity[j] = 0
 						calendarAudit.UnsupportedVolumeWindows++
 						calendarAudit.note(ob.k, "execution_volume_excluded", ob.t, barReady(j, 0), barReady(j, 0), d)
 					}
@@ -2551,6 +2801,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 						} else {
 							windowCapacity[j] = window.Offered
 						}
+					} else {
+						windowCapacity[j] = windowLimit.shares(float64(observedVolume), lotOf[ob.k])
 					}
 					liquidityAudit.Windows++
 					if pos := stOf[ob.k]; pos != nil {
@@ -2669,6 +2921,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				}
 			}
 			observeEquity()
+			if dualClock {
+				updateDayHalted()
+			}
 		}
 		hasSignalClose := !dualClock || b.feature != nil
 		featureBar := b
@@ -2694,9 +2949,8 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			// Оборот дня и шаг бара (поля ликвидности, зеркало q.TurnoverPM/q.DayTurnover):
 			// смена календарного дня этой бумаги обнуляет счётчик оборота; шаг —
 			// минимальный положительный интервал между барами (гэпы сессии не портят).
-			bday, turn := b.t.Truncate(24*time.Hour), b.p*float64(b.volume)
+			bday, turn := turnoverDay(b.t), b.p*float64(b.volume)
 			if p.ObservedTurnoverCurrency != "" {
-				bday = basketObservedTurnoverDay(b.t)
 				turn = turnoverSource[b.k][len(st.candles)].TradedValue
 			}
 			if !bday.Equal(st.lastDay) {
@@ -3215,7 +3469,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				noteAdmission("long", "pending_exit_guard", guard.Reason)
 				continue
 			}
-			if ok, _ := intradayEntryAllowed(b.t); !ok {
+			if ok, _ := intradayEntryAllowed(barReady(i, 0)); !ok {
 				noteAdmission("long", "intraday_clock")
 				continue
 			}
@@ -3390,26 +3644,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					}
 				}
 			}
-			// Дедлайн новых входов (как --last-entry): после него не входим, чтобы
-			// не закрываться принудительно к закрытию дня («жёсткий рез»). На ДНЕВНОМ
-			// ТФ (фаза 8.4, свинг 1440) бар начинается в 00:00 МСК — внутридневные
-			// временные гейты тут бессмысленны и заблокировали бы ВСЕ входы; они
-			// применяются только к внутридневным шагам (stepMins < 1440).
-			if p.LastEntryMinute > 0 && st.stepMins < 1440 {
-				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
-				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
-					noteAdmission("long", "last_entry")
-					continue
-				}
-			}
-			// Утренний гейт (зеркало --no-entry-first): не входить в первые N минут сессии.
-			// На дневном ТФ не применяется (тот же бар покрывает всю сессию; см. выше).
-			if p.NoEntryFirstMin > 0 && st.stepMins < 1440 {
-				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
-				if tt.Hour()*60+tt.Minute() < 600+p.NoEntryFirstMin {
-					noteAdmission("long", "first_minutes")
-					continue
-				}
+			// The source candle is first usable at its close. A later open also
+			// needs to satisfy the configured entry window.
+			if reason := configuredClockDenial(b.k, barReady(i, 0)); reason != "" {
+				noteAdmission("long", reason)
+				continue
 			}
 			// Копеечные бумаги (зеркало --min-price): спред/комиссия съедают ход.
 			if p.MinEntryPrice > 0 && b.p < p.MinEntryPrice {
@@ -3441,6 +3680,15 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				continue
 			}
 			// Пауза после последнего убыточного закрытия.
+			if reason := st.elapsedCooldown(barReady(i, 0), p.EntryCooldownTime, p.LossCooldownTime); reason != "" {
+				noteAdmission("long", reason)
+				continue
+			}
+			if p.LossCooldownTime > 0 && p.LossRecoverPct >= 0 && st.lastLossPrice > 0 &&
+				b.p*(1+p.BuyBias) <= st.lastLossPrice*(1+p.LossRecoverPct) {
+				noteAdmission("long", "loss_price_not_recovered")
+				continue
+			}
 			if p.LossCooldown > 0 && st.lastLossLocal >= 0 && b.instrumentIndex-st.lastLossLocal < p.LossCooldown-1 {
 				noteAdmission("long", "loss_cooldown")
 				continue
@@ -3480,7 +3728,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			// Рыночная широта (risk-off): лонг только если достаточно много бумаг корзины
 			// выше своего тренда (SMA20). В массовом падении индивидуальный отскок — «нож».
-			if p.BreadthMin > 0 && !breadthOK(stOf, p.BreadthMin) {
+			if p.BreadthMin > 0 && !breadthAt(barReady(i, 0)) {
 				noteAdmission("long", "breadth")
 				continue
 			}
@@ -3568,18 +3816,12 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				noteAdmission("long", "zero_risk_or_lot_size")
 				continue
 			}
-			// Кап доли дневного оборота (зеркало live --max-order-share, NKNC 02.10):
-			// ордер крупнее доли дневного оборота двигает цену сам — вход отменяем.
-			if basketOrderTurnoverBlocked(p, st.dayTurn, float64(shares)*b.p) {
-				noteAdmission("long", "order_turnover_share")
-				continue
-			}
-			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
+			if p.Liquidity == nil && p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
 				noteAdmission("long", "min_position_value")
 				continue
 			}
 			// Адаптация: серия убытков мельчит вход, пробный вход — урезанный размер.
-			signalScale := entryScale()
+			signalScale := entryScale(barReady(i, 0))
 			if signalScale < 1 {
 				shares = int(float64(shares) * signalScale)
 			}
@@ -3643,7 +3885,7 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				noteAdmission("short", "pending_exit_guard", guard.Reason)
 				continue
 			}
-			if ok, _ := intradayEntryAllowed(b.t); !ok {
+			if ok, _ := intradayEntryAllowed(barReady(i, 0)); !ok {
 				noteAdmission("short", "intraday_clock")
 				continue
 			}
@@ -3706,26 +3948,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 					}
 				}
 			}
-			// Дедлайн новых входов (как --last-entry): после него не входим, чтобы
-			// не закрываться принудительно к закрытию дня («жёсткий рез»). На ДНЕВНОМ
-			// ТФ (фаза 8.4, свинг 1440) бар начинается в 00:00 МСК — внутридневные
-			// временные гейты тут бессмысленны и заблокировали бы ВСЕ входы; они
-			// применяются только к внутридневным шагам (stepMins < 1440).
-			if p.LastEntryMinute > 0 && st.stepMins < 1440 {
-				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
-				if tt.Hour()*60+tt.Minute() >= p.LastEntryMinute {
-					noteAdmission("short", "last_entry")
-					continue
-				}
-			}
-			// Утренний гейт (зеркало --no-entry-first): не входить в первые N минут сессии.
-			// На дневном ТФ не применяется (тот же бар покрывает всю сессию; см. выше).
-			if p.NoEntryFirstMin > 0 && st.stepMins < 1440 {
-				tt := b.t.In(time.FixedZone("MSK", 3*60*60))
-				if tt.Hour()*60+tt.Minute() < 600+p.NoEntryFirstMin {
-					noteAdmission("short", "first_minutes")
-					continue
-				}
+			if reason := configuredClockDenial(b.k, barReady(i, 0)); reason != "" {
+				noteAdmission("short", reason)
+				continue
 			}
 			// Копеечные бумаги (зеркало --min-price): спред/комиссия съедают ход.
 			if p.MinEntryPrice > 0 && b.p < p.MinEntryPrice {
@@ -3749,6 +3974,15 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			}
 			if p.KnifePct > 0 && drop >= p.KnifePct {
 				noteAdmission("short", "rising_knife")
+				continue
+			}
+			if reason := st.elapsedCooldown(barReady(i, 0), p.EntryCooldownTime, p.LossCooldownTime); reason != "" {
+				noteAdmission("short", reason)
+				continue
+			}
+			if p.LossCooldownTime > 0 && p.LossRecoverPct >= 0 && st.lastLossPrice > 0 &&
+				b.p*(1-p.SellBias) > st.lastLossPrice*(1+p.LossRecoverPct) {
+				noteAdmission("short", "loss_price_not_recovered")
 				continue
 			}
 			if p.LossCooldown > 0 && st.lastLossLocal >= 0 && b.instrumentIndex-st.lastLossLocal < p.LossCooldown-1 {
@@ -3848,16 +4082,11 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 				noteAdmission("short", "zero_risk_or_lot_size")
 				continue
 			}
-			if p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
+			if p.Liquidity == nil && p.MinPositionRub > 0 && float64(shares)*b.p < p.MinPositionRub {
 				noteAdmission("short", "min_position_value")
 				continue
 			}
-			// Кап доли дневного оборота для шорта (зеркало лонга, NKNC 02.10).
-			if basketOrderTurnoverBlocked(p, st.dayTurn, float64(shares)*b.p) {
-				noteAdmission("short", "order_turnover_share")
-				continue
-			}
-			signalScale := entryScale()
+			signalScale := entryScale(barReady(i, 0))
 			if signalScale < 1 {
 				shares = int(float64(shares) * signalScale)
 			}
@@ -3888,6 +4117,9 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 			noteAdmission("short", "scheduled")
 		}
 	}
+	finalAt := barReady(len(bars)-1, 0)
+	activatePositionDeadlines(finalAt)
+	recheckWorkingEntryRisk(finalAt)
 	// Кандидаты последнего бара не исполняем: их сигнал рассчитан по уже
 	// известному close, а исполнение в этот же close было бы скрытым lookahead.
 	// В live такая рекомендация ушла бы на следующий бар/сессию.
@@ -3936,7 +4168,13 @@ func RunBasket(ind interface{}, stocks []BasketStock, p BasketParams) *BasketRes
 	// и Calmar схлопывается в ноль.
 	rep.Calmar = calmar(p.Initial, eq, len(eqSeries)-1, maxDD)
 	res := &BasketResult{Evaluation: evaluation, ReversalExit: reversalAudit, Admission: admissionAudit, Compatibility: compatibility, SessionCalendar: calendarAudit, EntryPolicy: policyAudit, EntryQuality: qualityAudit, Full: rep, Trades: trades, Dates: len(bars), Cash: cash, InputAudit: inputAudit,
-		EntryExecution: entryAudit, EntryEvents: entryEvents, ExitExecution: exitAudit, ExitEvents: exitEvents, PriceExecution: priceAudit, LiquidityExecution: liquidityAudit, RiskExecution: riskAudit, Accounting: accounting, Feedback: basketFeedback(lossStreak, stOf)}
+		EntryExecution: entryAudit, EntryEvents: entryEvents, ExitExecution: exitAudit, ExitEvents: exitEvents, PriceExecution: priceAudit, LiquidityExecution: liquidityAudit, RiskExecution: riskAudit, Accounting: accounting, Feedback: basketFeedback(streakAt(finalAt), stOf)}
+	if len(equityDates) > 0 {
+		res.SessionEquity = make([]BasketSessionEquity, len(equityDates))
+		for i, date := range equityDates {
+			res.SessionEquity[i] = BasketSessionEquity{Date: date, Open: eqSeries[i], Close: eqSeries[i+1]}
+		}
+	}
 	res.ExitProgress = exitProgress.snapshot(barReady(len(bars)-1, 0))
 	if participationBudget != nil {
 		audit := participationBudget.Snapshot()
@@ -4002,24 +4240,33 @@ func shortLeverageOf(p BasketParams) float64 {
 	return p.Leverage
 }
 
-// breadthOK — рыночная широта корзины: доля бумаг (с данными) выше своего тренда
-// SMA(20) ≥ порога. true при недостатке данных (гейт не блокирует).
-func breadthOK(stOf map[string]*bpos, min float64) bool {
+// Use the signal candles closed by the decision. The execution loop updates
+// each ticker separately, even when multiple candles close at the same time.
+func breadthOK(stocks []BasketStock, at time.Time, minimum float64) bool {
+	const window = 20
 	var tot, up int
-	for _, st := range stOf {
-		if len(st.prices) < 21 {
+	for _, stock := range stocks {
+		// An unspecified interval retains the legacy observation timestamp.
+		cutoff := at.Add(-time.Duration(stock.IntervalMinutes) * time.Minute)
+		end := sort.Search(len(stock.Candles), func(i int) bool {
+			return stock.Candles[i].Begin.After(cutoff)
+		})
+		if end <= window {
 			continue
 		}
 		tot++
-		p := st.prices
-		if sma := strategy.SMA(p, 20); !math.IsNaN(sma) && p[len(p)-1] > sma {
+		var prices [window]float64
+		for i, candle := range stock.Candles[end-window : end] {
+			prices[i] = candle.Close
+		}
+		if prices[window-1] > strategy.SMA(prices[:], window) {
 			up++
 		}
 	}
 	if tot == 0 {
 		return true
 	}
-	return float64(up)/float64(tot) >= min
+	return float64(up)/float64(tot) >= minimum
 }
 
 // momUp — бычья структура по стратегии «моментум» (как in analyze.go/Quote.MomUp):

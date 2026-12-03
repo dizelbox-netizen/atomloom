@@ -1,9 +1,10 @@
 import { render, screen, act, fireEvent, within } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import TaskDetailPanel from "./TaskDetailPanel";
 import PhotoLightbox from "./Lightbox";
 import { clarifyKey } from "./ClarifyCard";
 import type { Task } from "../types";
+import { resetTasksEventsForTests } from "../tasksEvents";
 
 // Регрессия уточнения владельца 30.10 (T331): промежуточные шаги/мысли агента
 // видны в «Чате исполнения» только на время решения. После публикации
@@ -11,7 +12,13 @@ import type { Task } from "../types";
 // открытая панель обязана очистить блок шагов (уточнения и заметки остаются).
 
 vi.mock("../api", () => ({
+  getTaskRouting: vi.fn().mockRejectedValue(new Error("нет записи маршрутизации для задачи")),
   tasksWebSocketUrl: () => "ws://localhost/ws/tasks",
+  listResearchRuns: vi.fn().mockResolvedValue({ runs: [] }),
+  getResearchRun: vi.fn().mockResolvedValue(null),
+  continueResearchRun: vi.fn(),
+  stopResearchRun: vi.fn(),
+  createResearchRun: vi.fn(),
   getTask: vi.fn(),
   getTaskNotes: vi.fn(),
   getHealth: vi.fn().mockResolvedValue({ adviser_ready: false }),
@@ -35,6 +42,23 @@ vi.mock("../api", () => ({
   setPlan: vi.fn(),
   // T740: блок стоимости в шапке панели
   getTaskCost: vi.fn().mockResolvedValue({ ok: false }),
+  // T1494/T1495: карта доказательств и «Не подтверждено» — в этих тестах пусто
+  getTaskClaims: vi.fn().mockResolvedValue({
+    task_id: 't1', claims: [], summary: { total: 0, supported: 0,
+      unverified: 0, contradicted: 0, stale: 0, gaps: [] },
+  }),
+  getTaskUncertainties: vi.fn().mockResolvedValue({
+    task_id: 't1', items: [], summary: { total: 0, unresolved: 0,
+      resolved: 0, by_type: {}, by_impact: {}, blocking: [],
+      allow_auto: true, policy_action: 'disclose' },
+  }),
+  detectUncertainties: vi.fn(),
+  resolveUncertainty: vi.fn(),
+  // T1519: живая карта проектов — в этих тестах пусто
+  graphNeighbors: vi.fn().mockResolvedValue({ center: null, nodes: [], edges: [] }),
+  graphImpact: vi.fn().mockResolvedValue({ center: null, nodes: [], edges: [], total_weight: 0 }),
+  // T1503: совет экспертов — в этих тестах прогона нет (панель молчит)
+  getCouncil: vi.fn().mockResolvedValue(null),
   // Реестр результата (assistant-012): панель запрашивает контракт и артефакты
   // для завершённых задач; в этих тестах — пусто
   getTaskResult: vi.fn().mockResolvedValue(null),
@@ -71,6 +95,12 @@ const flushSteps = async () => {
     await new Promise((r) => window.requestAnimationFrame(() => r(null)));
   });
 };
+
+afterEach(() => {
+  // общий менеджер /ws/tasks: сбрасываем singleton между тестами
+  resetTasksEventsForTests();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   // jsdom не реализует scrollIntoView — панель скроллит блок лога вниз

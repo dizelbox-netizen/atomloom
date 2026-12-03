@@ -265,7 +265,7 @@ func TestEODExitClosesShortHard(t *testing.T) {
 	eng.ledger["SBER"] = &ledgerPos{qty: -5, opened: 5, avg: 100, entryTime: now.Add(-time.Hour)}
 	eng.mu.Unlock()
 
-	acts := eng.eodExit(now, map[string]int{"SBER": -5}, nil, nil)
+	acts := eng.mandatoryScheduledExits(now, map[string]int{"SBER": -5}, nil, nil)
 	found := false
 	for _, a := range acts {
 		if a.Ticker == "SBER" && a.IsBuy && a.Shares == 5 {
@@ -292,12 +292,12 @@ func TestEODExitHardCut(t *testing.T) {
 	eng.ledger["LKOH"] = &ledgerPos{qty: 3, avg: 200}
 	eng.mu.Unlock()
 	pos := map[string]int{"SBER": 10, "GAZP": 5, "LKOH": 3}
-	// GAZP уже закрывается по сигналу — принудительно дублировать не надо.
+	// A pending strategy choice does not satisfy the mandatory exit.
 	acts := []Action{{Ticker: "GAZP", IsBuy: false, Shares: 5, Reason: "сигнал продажи"}}
 
-	out := eng.eodExit(now, pos, nil, acts)
-	if len(out) != 2 {
-		t.Fatalf("ожидали 2 действия (GAZP уже + принудительный LKOH), got %d: %+v", len(out), out)
+	out := eng.mandatoryScheduledExits(now, pos, nil, acts)
+	if len(out) != 2 || out[0].Ticker != "GAZP" || !out[0].EODExit || out[0].Reason == acts[0].Reason {
+		t.Fatalf("expected mandatory closes for GAZP and LKOH, got %+v", out)
 	}
 	last := out[1]
 	// SBER в HoldOvernight — не трогаем; LKOH закрываем рыночной ценой.
@@ -327,7 +327,7 @@ func TestEODExitAfterClose(t *testing.T) {
 	eng.ledger["SBER"] = &ledgerPos{qty: 10, avg: 100}
 	eng.mu.Unlock()
 	pos := map[string]int{"GAZP": 5, "SBER": 10}
-	out := eng.eodExit(now, pos, nil, nil)
+	out := eng.mandatoryScheduledExits(now, pos, nil, nil)
 	if len(out) != 1 {
 		t.Fatalf("после закрытия должна продаться только GAZP (SBER — HoldOvernight), got %d: %+v", len(out), out)
 	}
@@ -357,10 +357,10 @@ func TestEODProfitSweep(t *testing.T) {
 		"LKOH": {Price: 110, Basis: "source_bar"},
 		"SBER": {Price: 100.5, Basis: "source_bar"}, // Half-spread still applies to a bar.
 	}
-	if early := eng.eodExit(now.Add(-4*time.Hour), pos, marks, nil); len(early) != 0 {
+	if early := eng.sessionProfitExits(now.Add(-4*time.Hour), pos, marks, nil); len(early) != 0 {
 		t.Fatalf("ordinary session swept before its profit window: %+v", early)
 	}
-	out := eng.eodExit(now, pos, marks, nil)
+	out := eng.sessionProfitExits(now, pos, marks, nil)
 	if len(out) != 1 {
 		t.Fatalf("в зоне прибыли сметаем только прибыльную позицию, got %d: %+v", len(out), out)
 	}
@@ -374,7 +374,7 @@ func TestEODProfitSweep(t *testing.T) {
 func TestEODExitNilSession(t *testing.T) {
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	pos := map[string]int{"LKOH": 3}
-	if out := eng.eodExit(time.Now(), pos, nil, nil); len(out) != 0 {
+	if out := eng.mandatoryScheduledExits(time.Now(), pos, nil, nil); len(out) != 0 {
 		t.Fatalf("nil-сессия не должна добавлять действий, got %+v", out)
 	}
 }
@@ -388,9 +388,9 @@ func TestEODExitDoesNotDuplicateShortCover(t *testing.T) {
 		nil, execution.CostModel{}, false)
 	eng.SetIntraday(intraday.New(cfg))
 	pos := map[string]int{"SBER": -5}
-	acts := []Action{{Ticker: "SBER", IsBuy: true, Shares: 5, Reason: "стоп шорта"}}
-	out := eng.eodExit(now, pos, nil, acts)
-	if len(out) != 1 || !out[0].IsBuy || out[0].Shares != 5 {
+	acts := []Action{{Ticker: "SBER", IsBuy: true, Cover: true, Shares: 5, Reason: "стоп шорта"}}
+	out := eng.mandatoryScheduledExits(now, pos, nil, acts)
+	if len(out) != 1 || !out[0].EODExit || !out[0].IsBuy || out[0].Shares != 5 || out[0].Reason != acts[0].Reason {
 		t.Fatalf("ожидали одно покрытие 5 шт, got %+v", out)
 	}
 }
@@ -672,23 +672,18 @@ func TestExitActionsSortBeforePriorityEntries(t *testing.T) {
 	}
 }
 
-// TestEODExitCoversRemainderAfterPartialScaleOut проверяет, что частичный тейк
-// не блокирует жесткий EOD-рез: закрывается именно остаток позиции.
-func TestEODExitCoversRemainderAfterPartialScaleOut(t *testing.T) {
+func TestEODExitUsesConfirmedRemainder(t *testing.T) {
 	cfg := intraday.DefaultConfig()
 	now := time.Date(2026, 9, 11, 22, 41, 0, 0, risk.MSK)
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng.SetIntraday(intraday.New(cfg))
-	pos := map[string]int{"SBER": 10}
-	acts := []Action{{Ticker: "SBER", IsBuy: false, Shares: 5, Reason: "тейк (частично)"}}
-	out := eng.eodExit(now, pos, nil, acts)
-	if len(out) != 2 {
-		t.Fatalf("ожидали частичный тейк и EOD-рез остатка, got %+v", out)
-	}
-	last := out[len(out)-1]
-	if last.Ticker != "SBER" || last.IsBuy || last.Shares != 5 || last.Price != 0 {
-		t.Fatalf("EOD должен закрывать остаток 5 шт, got %+v", last)
+	acts := []Action{{Ticker: "SBER", Shares: 5, Price: 105, Reason: "тейк (частично)", Protect: true}}
+	for _, qty := range []int{10, 5} {
+		out := eng.mandatoryScheduledExits(now, map[string]int{"SBER": qty}, nil, acts)
+		if len(out) != 1 || out[0].Ticker != "SBER" || out[0].IsBuy || out[0].Shares != qty || out[0].Price != 0 || !out[0].EODExit {
+			t.Fatalf("expected one close for the observed position of %d, got %+v", qty, out)
+		}
 	}
 }
 
@@ -706,12 +701,12 @@ func TestEODExitDoesNotDuplicateMarketStop(t *testing.T) {
 	eng.mu.Unlock()
 	addWorking(eng, "p1", "LENT", false, 40, 1775)
 	acts := []Action{{Ticker: "LENT", IsBuy: false, Shares: 40, Price: 0, Reason: "стоп-лосс"}}
-	out := eng.eodExit(now, pos, nil, acts)
-	if hasEODAction(out) {
+	out := eng.mandatoryScheduledExits(now, pos, nil, acts)
+	if len(out) != 1 || !out[0].EODExit || out[0].Reason != acts[0].Reason {
 		t.Fatalf("market stop already closes position: %+v", out)
 	}
 	limitActs := []Action{{Ticker: "LENT", Shares: 40, Price: 1770}}
-	if out := eng.eodExit(now, pos, nil, limitActs); !hasEODAction(out) {
+	if out := eng.mandatoryScheduledExits(now, pos, nil, limitActs); len(out) != 1 || !out[0].EODExit || out[0].Price != 0 {
 		t.Fatal("ordinary limit close still needs EOD exit")
 	}
 
@@ -723,7 +718,7 @@ func TestEODExitDoesNotDuplicateMarketStop(t *testing.T) {
 	eng2.prevPrice["LENT"] = 1770
 	eng2.mu.Unlock()
 	addWorking(eng2, "p2", "LENT", false, 40, 1873)
-	if out := eng2.eodExit(now, pos, nil, acts); hasEODAction(out) {
+	if out := eng2.mandatoryScheduledExits(now, pos, nil, acts); len(out) != 1 || !out[0].EODExit || out[0].Reason != acts[0].Reason {
 		t.Fatalf("стале-выход надёжен — рез не дублируется, got %+v", out)
 	}
 
@@ -731,19 +726,9 @@ func TestEODExitDoesNotDuplicateMarketStop(t *testing.T) {
 	eng3 := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""),
 		nil, execution.CostModel{}, false)
 	eng3.SetIntraday(intraday.New(intraday.DefaultConfig()))
-	if out := eng3.eodExit(now, pos, nil, acts); hasEODAction(out) {
+	if out := eng3.mandatoryScheduledExits(now, pos, nil, acts); len(out) != 1 || !out[0].EODExit || out[0].Reason != acts[0].Reason {
 		t.Fatalf("без рабочей заявки рез не дублируется, got %+v", out)
 	}
-}
-
-// hasEODAction — есть ли в списке действие жёсткого реза (EODExit).
-func hasEODAction(acts []Action) bool {
-	for _, a := range acts {
-		if a.EODExit {
-			return true
-		}
-	}
-	return false
 }
 
 // TestTrailStopsDirectionChangeRebuildsStop проверяет, что при развороте позиции
@@ -813,7 +798,7 @@ func TestTimeStopExit(t *testing.T) {
 	eng.ledger["LKOH"] = &ledgerPos{qty: -4, opened: 4, avg: 200, entryTime: now.Add(-5 * time.Hour)}   // просроченный шорт
 	eng.mu.Unlock()
 	pos := map[string]int{"GAZP": 5, "SBER": 3, "LKOH": -4}
-	out := eng.timeStopExit(now, pos, nil, nil)
+	out := eng.mandatoryScheduledExits(now, pos, nil, nil)
 	byTicker := map[string]Action{}
 	for _, a := range out {
 		byTicker[a.Ticker] = a
@@ -846,8 +831,11 @@ func TestTimeStopExitPrioritizesControl(t *testing.T) {
 	eng.ledger["MGNT"] = &ledgerPos{qty: 2, opened: 2, avg: 100, entryTime: now.Add(-3 * time.Hour)}  // просрочен в минусе — режется
 	eng.mu.Unlock()
 	pos := map[string]int{"GAZP": 5, "SBER": 4, "LKOH": -3, "MGNT": 2}
-	quotes := []Quote{{Ticker: "GAZP", Price: 100.2}, {Ticker: "SBER", Price: 101}, {Ticker: "LKOH", Price: 198}, {Ticker: "MGNT", Price: 99}}
-	out := eng.timeStopExit(now, pos, quotes, nil)
+	marks := map[string]positionPriceObservation{
+		"GAZP": {Price: 100.2, Basis: "source_bar"}, "SBER": {Price: 101, Basis: "source_bar"},
+		"LKOH": {Price: 198, Basis: "source_bar"}, "MGNT": {Price: 99, Basis: "source_bar"},
+	}
+	out := eng.mandatoryScheduledExits(now, pos, marks, nil)
 	byTicker := map[string]Action{}
 	for _, a := range out {
 		byTicker[a.Ticker] = a
@@ -880,15 +868,14 @@ func TestTimeStopHoldFromLastAdd(t *testing.T) {
 	// Шорт: открытие 3ч назад, догруппа 10м назад.
 	eng.applyFill("SBER", false, 4, 200, 0, "шорт", "", nil, now.Add(-3*time.Hour), true)
 	eng.applyFill("SBER", false, 2, 200, 0, "докупка шорта", "", nil, now.Add(-10*time.Minute), true)
-	quotes := []Quote{{Ticker: "GAZP", Price: 99}, {Ticker: "SBER", Price: 201}} // в минусе — «доведение» не спасает, только lastAdd
-	out := eng.timeStopExit(now, map[string]int{"GAZP": 8, "SBER": -6}, quotes, nil)
+	out := eng.mandatoryScheduledExits(now, map[string]int{"GAZP": 8, "SBER": -6}, nil, nil)
 	if len(out) != 0 {
 		t.Fatalf("докупка должна начинать срок time-stop заново (лонг и шорт), получили %+v", out)
 	}
 	// Без догруппы просроченный лонг режется как раньше.
 	eng2 := NewEngine(EngineConfig{TimeStop: 2 * time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng2.applyFill("MGNT", true, 5, 100, 0, "вход", "", nil, now.Add(-3*time.Hour), true)
-	out = eng2.timeStopExit(now, map[string]int{"MGNT": 5}, []Quote{{Ticker: "MGNT", Price: 99}}, nil)
+	out = eng2.mandatoryScheduledExits(now, map[string]int{"MGNT": 5}, nil, nil)
 	if len(out) != 1 || out[0].IsBuy {
 		t.Fatalf("позиция без догрупп должна резаться по сроку, получили %+v", out)
 	}
@@ -899,14 +886,14 @@ func TestTimeStopHoldFromLastAdd(t *testing.T) {
 func TestTimeStopExitGuards(t *testing.T) {
 	now := time.Now()
 	eng := NewEngine(EngineConfig{}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
-	if out := eng.timeStopExit(now, map[string]int{"A": 5}, nil, nil); len(out) != 0 {
+	if out := eng.mandatoryScheduledExits(now, map[string]int{"A": 5}, nil, nil); len(out) != 0 {
 		t.Fatalf("при TimeStop=0 никаких действий не должно быть, got %+v", out)
 	}
 	eng2 := NewEngine(EngineConfig{TimeStop: time.Hour}, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
 	eng2.mu.Lock()
 	eng2.ledger["B"] = &ledgerPos{qty: 5, opened: 5, avg: 10} // entryTime не задан
 	eng2.mu.Unlock()
-	if out := eng2.timeStopExit(now, map[string]int{"B": 5}, nil, nil); len(out) != 0 {
+	if out := eng2.mandatoryScheduledExits(now, map[string]int{"B": 5}, nil, nil); len(out) != 0 {
 		t.Fatalf("позиция с неизвестным временем входа не должна закрываться, got %+v", out)
 	}
 }

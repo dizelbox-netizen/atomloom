@@ -287,7 +287,7 @@ func TestGridFlagArgs(t *testing.T) {
 	c := gridBaseCombo()
 	c.MinScore, c.RVOLMin, c.CompGate, c.TrendBars, c.Trailing = 0.5, 0.5, 0, 60, false
 	args := gridFlagArgs(c, tune.Bases{MinScore: 0.65, RVOLMin: 0.7, MinTurnover: 20000})
-	for _, want := range []string{"--min-score=0.50", "--rvol=0.50", "--composite-gate=0.00", "--trend-filter=60", "--trailing=false"} {
+	for _, want := range []string{"--min-score=0.50", "--rvol=0.50", "--composite-gate=0.00", "--trend-filter=60", "--trail=false"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("нет %s в %q", want, args)
 		}

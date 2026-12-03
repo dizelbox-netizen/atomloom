@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"testing"
@@ -121,10 +122,14 @@ func TestEnginePlaceTracksRealOrder(t *testing.T) {
 
 func TestEngineRefreshWorkingFillsOrder(t *testing.T) {
 	wb := &workingBroker{}
-	eng := newExecutionTestEngine(EngineConfig{Manual: false}, wb, broker.NewJournal(""), nil, execution.CostModel{}, false)
+	journal := broker.NewJournal("")
+	eng := newExecutionTestEngine(EngineConfig{Manual: false}, wb, journal, nil, execution.CostModel{CommissionPct: .001, SlippagePct: .001}, false)
 	eng.place(context.Background(), Action{Ticker: "GAZP", IsBuy: true, Shares: 10, Price: 200, Reason: "x"}, nil)
 	if got := eng.Orders()[0].Status; got != statusWorking {
 		t.Fatalf("лимитная заявка должна быть «в работе», got %q", got)
+	}
+	if entries := journal.Snapshot(); len(entries) != 1 || entries[0].FillPrice != 0 || entries[0].Commission != 0 {
+		t.Fatalf("working order published an estimated fill or fee: %+v", entries)
 	}
 	eng.refreshWorking(context.Background()) // когда брокер сообщит об исполнении
 	if got := eng.Orders()[0].Status; got != statusFilled {
@@ -1104,10 +1109,14 @@ func TestPlaceScalesCommissionToPartialFill(t *testing.T) {
 		t.Fatalf("trades.NewStore: %v", err)
 	}
 	fb := &partialBuyBroker{}
-	eng := newExecutionTestEngine(EngineConfig{}, fb, broker.NewJournal(""), nil,
+	journal := broker.NewJournal("")
+	eng := newExecutionTestEngine(EngineConfig{}, fb, journal, nil,
 		execution.CostModel{CommissionPct: 0.0005}, false)
 	eng.SetTrades(sts)
 	eng.place(context.Background(), Action{Ticker: "SBER", IsBuy: true, Shares: 10, Price: 100, Reason: "вход"}, nil)
+	if entries := journal.Snapshot(); len(entries) != 1 || entries[0].Shares != 5 || entries[0].Commission != .25 || entries[0].CommissionSource != "estimated" {
+		t.Fatalf("partial fill lost its estimated commission source: %+v", entries)
+	}
 	eng.applyFill("SBER", false, 5, 110, execution.CostModel{CommissionPct: 0.0005}.Commission(110*5), "выход", "", nil, time.Now(), false)
 
 	all, err := sts.All()
@@ -1448,6 +1457,73 @@ func TestPlaceCancelsStaleProtectBeforeBuy(t *testing.T) {
 	}
 	if fb.cancels != 1 {
 		t.Fatalf("старая защита должна быть снята, cancels=%d", fb.cancels)
+	}
+}
+
+type protectedAdditionBroker struct {
+	*snapshotBroker
+}
+
+func (b *protectedAdditionBroker) CancelOrder(id string) error {
+	if id != "current-protect" {
+		return fmt.Errorf("unexpected cancellation: %s", id)
+	}
+	b.cancels++
+	b.working = nil
+	return nil
+}
+
+func (b *protectedAdditionBroker) OrderState(id string) (*broker.OrderState, error) {
+	if id != "current-protect" {
+		return nil, fmt.Errorf("unexpected order lookup: %s", id)
+	}
+	status := statusWorking
+	if b.cancels != 0 {
+		status = statusCanceled
+	}
+	return &broker.OrderState{Status: status, Price: 105}, nil
+}
+
+func TestPlaceBuyAdditionKeepsCurrentProtect(t *testing.T) {
+	for _, rejected := range []bool{true, false} {
+		name := "filled"
+		if rejected {
+			name = "account read failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			b := &protectedAdditionBroker{snapshotBroker: validSnapshotBroker()}
+			b.snapshot.Equity, b.snapshot.Cash, b.snapshot.AvailableCash = 100000, 99000, 99000
+			b.snapshot.Positions = []broker.Position{{Ticker: "SBER", Qty: 10, AvgPrice: 100}}
+			b.working = []broker.Order{{ID: "current-protect", Ticker: "SBER", Shares: 10, Price: 105, Status: broker.StatusWorking}}
+			fee := 0.2
+			b.reportedCommission = &fee
+			outage := errors.New("account read temporarily unavailable")
+			if rejected {
+				b.snapshotErr = outage
+			}
+			e := recoveryEngine(t, "", b, nil)
+			e.ledger["SBER"] = &ledgerPos{qty: 10, opened: 10, avg: 100}
+			protect := &PendingOrder{ID: "protect", OrderID: "current-protect", Ticker: "SBER", Shares: 10, Price: 105, Status: statusWorking, Protect: true}
+			e.pending = append(e.pending, protect)
+			entry := freshnessAction(t, Action{Ticker: "SBER", IsBuy: true, Shares: 2, Price: 100.1}, time.Now())
+			err := e.place(context.Background(), entry, nil)
+			if rejected && !errors.Is(err, outage) || !rejected && err != nil {
+				t.Fatalf("addition got wrong outcome: %v", err)
+			}
+			if b.cancels != 0 || protect.Status != statusWorking || len(b.working) != 1 {
+				t.Fatalf("addition removed the existing position's protection: cancellations=%d status=%q", b.cancels, protect.Status)
+			}
+			wantBuys, wantShares := 1, 12
+			if rejected {
+				wantBuys, wantShares = 0, 10
+			}
+			if b.buys != wantBuys || e.heldShares("SBER") != wantShares {
+				t.Fatalf("buys=%d, shares=%d", b.buys, e.heldShares("SBER"))
+			}
+			if !rejected && e.ledger["SBER"].commission != fee {
+				t.Fatal("confirmed addition commission missing from the ledger")
+			}
+		})
 	}
 }
 

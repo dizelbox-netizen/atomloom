@@ -47,11 +47,24 @@ _DECISION_STATUS = dict(validate="validated", reject="rejected",
                         supersede="superseded", stale="stale",
                         archive="archived")
 
-# Поля записи, доступные при создании/обновлении (body/history служебные)
+# Поля записи, доступные при создании/обновлении (body/history служебные).
+# Реестр решений (промпт 20/30, T1496): decision_type/topic/problem/
+# alternatives/choice/rejected_options/related_tasks/revisits/acl/topic_norm —
+# заполняются через server/decisions.py поверх kind=decision/rejected.
+# Свежесть (промпт 19/30, T1497): provenance_ref (путь к исходнику),
+# observed_at/last_checked_at (когда видели/проверяли), source_hash (sha256
+# исходника на момент проверки), valid_from/validity_conditions,
+# dependency_refs, current_state, supersedes (связь с заменённой записью).
 _FIELDS = ("scope", "kind", "status", "title", "service", "code_ref",
            "applies_to", "refs", "source", "source_task", "decided_by",
            "decided_at", "revisit_if", "superseded_by", "tags", "reviewed",
-           "checked_at", "valid_until", "constraints")
+           "checked_at", "valid_until", "constraints",
+           "decision_type", "topic", "topic_norm", "problem", "alternatives",
+           "choice", "rejected_options", "related_tasks", "revisits",
+           "acl", "normative",
+           "provenance_ref", "observed_at", "last_checked_at", "source_hash",
+           "valid_from", "validity_conditions", "dependency_refs",
+           "current_state", "supersedes")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _LOCK = threading.RLock()
@@ -179,7 +192,8 @@ def context_view(entry: dict) -> dict:
     dated = str(item.get("checked_at") or item.get("reviewed")
                 or item.get("decided_at") or item.get("created") or "")
     sourced = bool((source and not source.casefold().startswith("memory:"))
-                   or refs or source_task or code_ref)
+                   or refs or source_task or code_ref
+                   or str(item.get("provenance_ref") or "").strip())
     now = datetime.now(timezone.utc)
     dated_at = _date(dated)
     date_verified = dated_at is not None and dated_at <= now
@@ -204,11 +218,20 @@ def context_view(entry: dict) -> dict:
         warnings.append("неверный срок актуальности")
     if effective == "stale":
         warnings.append("истёк срок актуальности" if expired else "знание устарело")
+    # свежесть (T1497): причина пометки видна читателю — устаревшее знание
+    # нельзя принять за подтверждённый факт
+    fresh = freshness(item)
+    for reason in fresh["reasons"]:
+        warnings.append(reason)
+    stale_by_source = bool(fresh["reasons"])
+    if fresh["last_checked_at"]:
+        item["freshness"] = fresh
     if effective == "proposed":
         warnings.append("запись ещё не подтверждена")
     item.update(
         status=status, effective_status=effective, confidence=confidence,
-        requires_verification=confidence != "validated",
+        requires_verification=confidence != "validated" or stale_by_source,
+        stale_by_source=stale_by_source,
         provenance={"source": source, "refs": refs, "refs_total": refs_total,
                     "source_task": source_task,
                     "code_ref": code_ref, "recorded_at": str(item.get("created") or ""),
@@ -257,13 +280,25 @@ def validate(payload: dict) -> list:
                       % (status, ", ".join(STATUSES)))
     if not str(payload.get("title") or "").strip():
         errors.append("title не может быть пустым")
-    for f in ("applies_to", "tags", "constraints"):
+    for f in ("applies_to", "tags", "constraints", "alternatives",
+              "rejected_options", "related_tasks", "acl"):
         if f in payload and not isinstance(payload[f], (list, tuple)):
             errors.append("%s: список" % f)
+    for f in ("topic", "problem", "choice", "revisits", "topic_norm"):
+        if f in payload and not isinstance(payload[f], str):
+            errors.append("%s: строка" % f)
     errors.extend(_provenance_errors(payload))
-    for f in ("checked_at", "reviewed", "valid_until"):
+    for f in ("checked_at", "reviewed", "valid_until", "observed_at",
+              "last_checked_at", "valid_from"):
         if payload.get(f) and _date(payload[f]) is None:
             errors.append("%s: дата ISO 8601" % f)
+    for f in ("provenance_ref", "source_hash", "validity_conditions",
+              "current_state", "supersedes"):
+        if f in payload and payload[f] is not None and not isinstance(payload[f], str):
+            errors.append("%s: строка" % f)
+    if "dependency_refs" in payload and not isinstance(
+            payload["dependency_refs"], (list, tuple)):
+        errors.append("dependency_refs: список строк")
     # память отклонённой рекомендации без решения владельца бессмысленна (§10.2)
     if str(payload.get("kind") or "") == "rejected":
         if not str(payload.get("decided_by") or "").strip():
@@ -362,6 +397,27 @@ def decide(kid: str, decision: str, comment: str = "", by: str = "owner") -> dic
         return entry
 
 
+def annotate(kid: str, action: str, by: str = "agent",
+             comment: str = "") -> dict:
+    """Аудиторская пометка в истории записи без смены статуса (реестр
+    решений, T1496: «предложение пересмотра» связывается со старым решением,
+    само решение не меняется). Версия растёт — история остаётся в файле."""
+    action = str(action or "").strip()
+    if not action:
+        raise ValueError("action обязателен")
+    with _LOCK:
+        entry = get(kid)
+        if entry is None or entry.get("legacy"):
+            raise ValueError("знание не найдено: %s" % kid)
+        entry["updated"] = _now()
+        entry["version"] = int(entry.get("version") or 1) + 1
+        entry.setdefault("history", []).append(dict(
+            at=entry["updated"], action=action, by=str(by or "agent"),
+            comment=str(comment or "")))
+        _write(entry)
+        return entry
+
+
 def get(kid: str) -> dict | None:
     kid = str(kid or "").strip()
     if not kid or not _ID_RE.match(kid):
@@ -373,6 +429,243 @@ def get(kid: str) -> dict | None:
         if e["id"] == kid:
             return e
     return None
+
+
+# --- Свежесть знаний (промпт 19/30, волна P0, T1497) -------------------------
+# Правило stale — ТОЛЬКО по фактам изменения источника: хэш provenance_ref
+# отличается от записанного source_hash, исходник недоступен, истёк
+# valid_until. Возраст записи сам по себе знание НЕ устаревает.
+
+_SCHEMA_VERSION = 1
+
+
+def resolve_ref(ref: str) -> Path | None:
+    """Путь к исходнику: абсолютный или относительно корня репозитория."""
+    ref = str(ref or "").strip()
+    if not ref:
+        return None
+    p = Path(ref)
+    if not p.is_absolute():
+        p = config.ROOT / ref
+    return p
+
+
+def _hash_file(p: Path) -> str | None:
+    import hashlib
+    try:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
+def freshness(entry: dict) -> dict:
+    """Состояние свежести записи (чистая функция, без записи в файлы).
+    source_state: tracked (исходник совпадает), changed (изменился),
+    missing (недоступен), untracked (provenance_ref не задан).
+    stale: True, если найдено основание пометки (не возраст!)."""
+    ref = resolve_ref(entry.get("provenance_ref"))
+    recorded = str(entry.get("source_hash") or "").strip()
+    reasons: list = []
+    if ref is None:
+        source_state = "untracked"
+    elif not ref.exists():
+        source_state = "missing"
+        if recorded:
+            reasons.append("исходник недоступен: %s" % entry.get("provenance_ref"))
+    else:
+        current = _hash_file(ref)
+        if current is None:
+            source_state = "missing"
+            if recorded:
+                reasons.append("исходник не читается: %s" % ref)
+        elif not recorded:
+            source_state = "unverified"
+        elif current != recorded:
+            source_state = "changed"
+            reasons.append("исходник изменился: %s" % entry.get("provenance_ref"))
+        else:
+            source_state = "tracked"
+    now = datetime.now(timezone.utc)
+    until = _date(entry.get("valid_until"))
+    if until is not None and until <= now:
+        reasons.append("истёк срок актуальности (valid_until)")
+    observed = _date(entry.get("observed_at"))
+    if observed is not None and observed > now:
+        reasons.append("дата наблюдения ещё не наступила")
+    is_stale = bool(reasons) and str(entry.get("status") or "") in VISIBLE_STATUSES
+    return {"schema_version": _SCHEMA_VERSION,
+            "source_state": source_state,
+            "stale": is_stale,
+            "reasons": reasons,
+            "provenance_ref": str(entry.get("provenance_ref") or ""),
+            "source_hash": recorded,
+            "last_checked_at": str(entry.get("last_checked_at") or ""),
+            "observed_at": str(entry.get("observed_at") or "")}
+
+
+def mark_stale(entry: dict, reason: str, by: str = "freshness-scan") -> dict:
+    """Пометить запись stale по конкретному основанию: статус + история."""
+    with _LOCK:
+        fresh = get(entry["id"])
+        if fresh is None or fresh.get("legacy"):
+            return entry
+        if str(fresh.get("status") or "") not in VISIBLE_STATUSES:
+            return fresh
+        fresh["status"] = "stale"
+        fresh["current_state"] = str(reason)[:200]
+        fresh["updated"] = _now()
+        fresh["version"] = int(fresh.get("version") or 1) + 1
+        fresh.setdefault("history", []).append(dict(
+            at=fresh["updated"], action="stale", by=str(by or "freshness-scan"),
+            comment=reason))
+        _write(fresh)
+        return fresh
+
+
+def scan_freshness() -> dict:
+    """Проверка источников всех записей: изменившиеся/пропавшие исходники
+    помечаются stale (kind=rejected — только пометка в истории: решение
+    владельца не переворачивается автоматически). Возврат — сводка."""
+    marked: list = []
+    rejected_needs_revisit: list = []
+    for e in list_entries(include_legacy=False):
+        f = freshness(e)
+        if not f["reasons"]:
+            continue
+        reason = "; ".join(f["reasons"])
+        if str(e.get("kind") or "") == "rejected":
+            # память отклонённых: статус решён владельцем, но пересмотр
+            # открываем только по факту изменения условий (не по возрасту)
+            if f["source_state"] in ("changed", "missing"):
+                with _LOCK:
+                    annotate(e["id"], "needs_revisit", by="freshness-scan",
+                             comment=reason)
+                rejected_needs_revisit.append(dict(id=e["id"], reason=reason))
+            continue
+        if f["stale"]:
+            mark_stale(e, reason)
+            marked.append(dict(id=e["id"], reason=reason))
+    return {"schema_version": _SCHEMA_VERSION,
+            "marked_stale": marked,
+            "rejected_needs_revisit": rejected_needs_revisit}
+
+
+def revalidate(kid: str, by: str = "owner") -> dict:
+    """«Проверить актуальность»: сверить исходник, зафиксировать факт
+    проверки (last_checked_at, source_hash, история). Статус не меняет —
+    решение (validate/обновление) остаётся за владельцем; возврат —
+    рекомендация по результату сверки. Повторный вызов идемпотентен:
+    повторная сверка того же исходника даёт тот же результат."""
+    kid = str(kid or "").strip()
+    with _LOCK:
+        entry = get(kid)
+        if entry is None or entry.get("legacy"):
+            raise ValueError("знание не найдено: %s" % kid)
+        ref = resolve_ref(entry.get("provenance_ref"))
+        if ref is None:
+            raise ValueError("у записи нет provenance_ref — проверять нечего")
+        if not ref.exists():
+            state, recommendation = "missing", "исходник недоступен: проверьте вручную"
+        else:
+            current = _hash_file(ref)
+            recorded = str(entry.get("source_hash") or "")
+            if current is None:
+                state, recommendation = "missing", "исходник не читается"
+            elif not recorded:
+                state = "unverified"
+                recommendation = "исходник впервые зафиксирован"
+            elif current == recorded:
+                state = "tracked"
+                recommendation = "исходник не менялся с последней проверки"
+            else:
+                state, recommendation = "changed", "исходник изменился — требуется обновление знания"
+        now = _now()
+        entry["last_checked_at"] = now
+        if state in ("tracked", "changed", "unverified"):
+            entry["source_hash"] = _hash_file(ref)
+        if state == "changed" and not entry.get("observed_at"):
+            entry["observed_at"] = now
+        entry["current_state"] = state
+        entry["updated"] = now
+        entry["version"] = int(entry.get("version") or 1) + 1
+        entry.setdefault("history", []).append(dict(
+            at=now, action="revalidated", by=str(by or "owner"),
+            comment="source_state=%s" % state))
+        _write(entry)
+        return {"schema_version": _SCHEMA_VERSION, "id": entry["id"],
+                "source_state": state, "recommendation": recommendation,
+                "last_checked_at": now,
+                "status": str(entry.get("status") or "")}
+
+
+def supersede(kid: str, payload: dict, by: str = "owner") -> dict:
+    """Заменить знание новой версией: новая запись (supersedes=старая),
+    старая — superseded + superseded_by=новая. История старой не стирается."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload должен быть объектом")
+    kid = str(kid or "").strip()
+    with _LOCK:
+        old = get(kid)
+        if old is None or old.get("legacy"):
+            raise ValueError("знание не найдено: %s" % kid)
+        patch = dict(payload)
+        patch.setdefault("scope", old.get("scope") or "global")
+        patch.setdefault("kind", old.get("kind") or "reference")
+        patch["supersedes"] = old["id"]
+        patch["actor"] = str(by or "owner")
+        new = create(patch)
+        new_id = new["id"]
+        old["status"] = "superseded"
+        old["superseded_by"] = new_id
+        old["updated"] = _now()
+        old["version"] = int(old.get("version") or 1) + 1
+        old.setdefault("history", []).append(dict(
+            at=old["updated"], action="supersede", by=str(by or "owner"),
+            comment="заменена записью %s" % new_id))
+        _write(old)
+        return get(new_id) or new
+
+
+def stale_report() -> dict:
+    """GET /api/knowledge/stale: записи, требующие проверки, с причинами
+    и метриками (доля stale, время проверки). Статусы файлов не меняет."""
+    entries: list = []
+    scanned = 0
+    stale_count = 0
+    for e in list_entries(include_legacy=False):
+        scanned += 1
+        f = freshness(e)
+        view = context_view(e)
+        reasons = f["reasons"]
+        effective_stale = (str(view.get("effective_status") or "") == "stale"
+                           or bool(reasons))
+        if effective_stale:
+            stale_count += 1
+            entries.append(dict(
+                id=e["id"], title=str(e.get("title") or ""),
+                scope=e.get("scope"), kind=e.get("kind"),
+                status=view.get("status"),
+                effective_status=view.get("effective_status"),
+                reasons=reasons or ["истёк срок актуальности"],
+                source_state=f["source_state"],
+                provenance_ref=f["provenance_ref"],
+                last_checked_at=f["last_checked_at"],
+                observed_at=f["observed_at"],
+                superseded_by=e.get("superseded_by") or "",
+                revisit_if=e.get("revisit_if") or ""))
+    checked = [e for e in list_entries(include_legacy=False)
+               if e.get("last_checked_at") and e.get("observed_at")]
+    ttr: list = []
+    for e in checked:
+        a, b = _date(e["observed_at"]), _date(e["last_checked_at"])
+        if a and b and b >= a:
+            ttr.append((b - a).total_seconds())
+    return {"schema_version": _SCHEMA_VERSION,
+            "entries": entries,
+            "metrics": {"scanned": scanned, "stale": stale_count,
+                        "stale_share": round(stale_count / scanned, 3) if scanned else 0.0,
+                        "checked_total": len(checked),
+                        "time_to_revalidate_s": round(sum(ttr) / len(ttr), 1) if ttr else None}}
 
 
 def list_entries(scope: str = "", kind: str = "", status: str = "",
@@ -488,7 +781,11 @@ def collect(scopes, query: str = "", limit: int = 12, *, actor: str = "agent") -
     mandatory = [x for x in out if x.get("mandatory")]
     refs = [x for x in out if not x.get("mandatory")]
     mandatory.sort(key=lambda x: x["scope_rank"])
-    refs.sort(key=lambda x: x["scope_rank"])
+    # свежесть (T1497): stale-записи не выбрасываются (история важна),
+    # но уходят в конец — читатель сначала видит актуальное
+    refs.sort(key=lambda x: (x["scope_rank"],
+                             1 if x.get("stale_by_source")
+                             or x.get("effective_status") == "stale" else 0))
     if query:
         q = set(context._tokens(query))
         refs.sort(key=lambda x: -len(q & set(context._tokens(
@@ -533,5 +830,7 @@ def recall(text: str, limit: int = 5) -> list[dict]:
                 "provenance": view["provenance"], "warning": view["warning"],
                 "constraints": e.get("constraints") or [],
                 "score": round(len(ov) / len(q_tokens), 3)}))
-    scored.sort(key=lambda x: -x[0])
+    # свежесть (T1497): stale опускается ниже равных по релевантности
+    scored.sort(key=lambda x: -(x[0] - (0.5 if x[1].get("requires_verification")
+                                        and x[1].get("confidence") == "stale" else 0)))
     return [h for _, h in scored[:max(1, limit)]]

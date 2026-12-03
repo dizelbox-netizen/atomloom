@@ -294,10 +294,33 @@ func fitBoost(samples []sample, trees int, depth int, lr, subsample float64, rng
 }
 
 func fitBoostContext(ctx context.Context, samples []sample, trees int, depth int, lr, subsample float64, rng *rand.Rand) ([]*gbNode, float64, error) {
-	if err := workCheck(ctx); err != nil {
+	fit, err := newBoostFit(ctx, samples, trees, depth)
+	if err != nil {
 		return nil, 0, err
 	}
-	out := make([]*gbNode, 0, trees)
+	if err := fit.advance(ctx, trees, depth, lr, subsample, rng); err != nil {
+		return nil, 0, err
+	}
+	return fit.trees, fit.base, nil
+}
+
+type boostFit struct {
+	samples []sample
+	logits  []float64
+	trees   []*gbNode
+	base    float64
+	orders  *boostOrderCache
+
+	// The pending tree keeps its original sample and feature selection across
+	// an interrupted build, so continuing never advances the RNG twice.
+	selected []int
+	features []bool
+}
+
+func newBoostFit(ctx context.Context, samples []sample, trees, depth int) (*boostFit, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, err
+	}
 	// The intercept minimizes the same weighted logistic loss as the trees.
 	mean, totalWeight := 0.0, 0.0
 	for _, s := range samples {
@@ -309,68 +332,69 @@ func fitBoostContext(ctx context.Context, samples []sample, trees int, depth int
 	}
 	mean = clampF(mean, 0.01, 0.99)
 	base := math.Log(mean / (1 - mean))
-	F := make([]float64, len(samples))
-	for i := range F {
-		F[i] = math.Log(mean / (1 - mean))
+	fit := &boostFit{samples: samples, logits: make([]float64, len(samples)), trees: make([]*gbNode, 0, trees), base: base}
+	for i := range fit.logits {
+		fit.logits[i] = base
 	}
+	orders, err := newBoostOrderCache(ctx, samples, depth)
+	if err != nil {
+		return nil, err
+	}
+	fit.orders = orders
+	return fit, nil
+}
+
+func (fit *boostFit) advance(ctx context.Context, trees, depth int, lr, subsample float64, rng *rand.Rand) error {
+	samples := fit.samples
 	nFeat := 0
 	if len(samples) > 0 {
 		nFeat = len(samples[0].x)
 	}
-	orderCache, err := newBoostOrderCache(ctx, samples, depth)
-	if err != nil {
-		return nil, 0, err
-	}
-	for t := 0; t < trees; t++ {
+	var scratch boostTreeScratch
+	for len(fit.trees) < trees {
 		if err := workCheck(ctx); err != nil {
-			return nil, 0, err
+			return err
 		}
-		// Псевдо-остатки (отрицательный градиент логистики).
-		resid := make([]float64, len(samples))
-		for i, s := range samples {
-			// buildTree applies s.w in its weighted squared-error loss. Applying
-			// it here too would silently square the observation/class weights.
-			resid[i] = s.y - sigmoid(F[i])
+		if fit.selected == nil {
+			idx := make([]int, len(samples))
+			for i := range idx {
+				idx[i] = i
+			}
+			if subsample < 1 {
+				rng.Shuffle(len(idx), func(i, j int) { idx[i], idx[j] = idx[j], idx[i] })
+				idx = idx[:min(len(idx), maxI(2, int(float64(len(idx))*subsample)))]
+			}
+			fit.selected = idx
+			fit.features = make([]bool, nFeat)
+			perm := rng.Perm(nFeat)
+			nUse := maxI(1, int(float64(nFeat)*subsample))
+			for i := 0; i < nUse && i < len(perm); i++ {
+				fit.features[perm[i]] = true
+			}
 		}
-		// Подвыборка данных.
-		idx := make([]int, len(samples))
-		for i := range idx {
-			idx[i] = i
+		subS := make([]sample, len(fit.selected))
+		for k, i := range fit.selected {
+			subS[k] = samples[i]
+			// The tree applies weights in its loss. Here it receives only the
+			// unweighted negative gradient at the current logits.
+			subS[k].y -= sigmoid(fit.logits[i])
 		}
-		if subsample < 1 {
-			rng.Shuffle(len(idx), func(i, j int) { idx[i], idx[j] = idx[j], idx[i] })
-			idx = idx[:min(len(idx), maxI(2, int(float64(len(idx))*subsample)))]
-		}
-		subS := make([]sample, len(idx))
-		for k, ii := range idx {
-			subS[k] = samples[ii]
-			// A boosting tree fits the CURRENT negative gradient, not y again.
-			subS[k].y = resid[ii]
-		}
-		// Подвыборка фич: доля subsample от nFeat.
-		featMask := make([]bool, nFeat)
-		perm := rng.Perm(nFeat)
-		nUse := maxI(1, int(float64(nFeat)*subsample))
-		for i := 0; i < nUse && i < len(perm); i++ {
-			featMask[perm[i]] = true
-		}
-		orders, err := orderCache.subset(ctx, idx, featMask)
+		orders, err := fit.orders.subset(ctx, fit.selected, fit.features)
 		if err != nil {
-			return nil, 0, err
+			return err
 		}
-		tree, err := buildTreeOrderedContext(ctx, subS, depth, featMask, orders)
+		tree, err := buildTreeOrderedContext(ctx, subS, depth, fit.features, orders, &scratch)
 		if err != nil {
-			return nil, 0, err
+			return err
 		}
-		// Leaf-значения уже средние по остаткам; масштабируем на lr.
 		scaleTreeLeaves(tree, lr)
-		out = append(out, tree)
-		// Обновляем F(t+1) = F(t) + lr * tree(x).
-		for i := range F {
-			F[i] += predictTree(out[t], samples[i].x)
+		for i := range fit.logits {
+			fit.logits[i] += predictTree(tree, samples[i].x)
 		}
+		fit.trees = append(fit.trees, tree)
+		fit.selected, fit.features = nil, nil
 	}
-	return out, base, workCheck(ctx)
+	return workCheck(ctx)
 }
 
 func clampF(v, lo, hi float64) float64 {
@@ -402,20 +426,23 @@ func buildTree(s []sample, depth int, featMask []bool) *gbNode {
 }
 
 func buildTreeContext(ctx context.Context, s []sample, depth int, featMask []bool) (*gbNode, error) {
-	return buildTreeOrderedContext(ctx, s, depth, featMask, nil)
+	return buildTreeOrderedContext(ctx, s, depth, featMask, nil, &boostTreeScratch{})
 }
 
-func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMask []bool, orders [][]int) (*gbNode, error) {
+type boostTreeScratch struct {
+	order  []int
+	values []float64
+}
+
+func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMask []bool, orders [][]int, scratch *boostTreeScratch) (*gbNode, error) {
 	if err := workCheck(ctx); err != nil {
 		return nil, err
 	}
 	if len(s) == 0 {
 		return &gbNode{Leaf: 0}, nil
 	}
-	// leaf: средний остаток (взвешенный).
-	node := &gbNode{Leaf: meanResid(s)}
 	if depth <= 0 || len(s) < 2 {
-		return node, nil
+		return &gbNode{Leaf: meanResid(s)}, nil
 	}
 	nFeat := len(s[0].x)
 	// Совокупные суммы для правой половины после каждого префикса.
@@ -425,9 +452,18 @@ func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMas
 		totSum += e.y * e.w
 		totY2 += e.y * e.y * e.w
 	}
+	node := &gbNode{}
+	if totW != 0 {
+		node.Leaf = totSum / totW
+	}
 	bestFeat, bestThr := -1, 0.0
 	bestLoss := totY2 - totSum*totSum/totW // = sse(s)
-	ord := make([]int, len(s))
+	if cap(scratch.order) < len(s) {
+		scratch.order = make([]int, len(s))
+		scratch.values = make([]float64, len(s))
+	}
+	ord := scratch.order[:len(s)]
+	values := scratch.values[:len(s)]
 	for i := range ord {
 		ord[i] = i
 	}
@@ -438,10 +474,13 @@ func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMas
 		if !featMask[f] {
 			continue
 		}
+		for i, row := range s {
+			values[i] = row.x[f]
+		}
 		if orders != nil && orders[f] != nil {
 			copy(ord, orders[f])
 		} else {
-			sort.Slice(ord, func(a, b int) bool { return s[ord[a]].x[f] < s[ord[b]].x[f] })
+			sort.Slice(ord, func(a, b int) bool { return values[ord[a]] < values[ord[b]] })
 		}
 		var lW, lSum, lY2 float64
 		for i := 0; i < len(ord)-1; i++ {
@@ -454,7 +493,8 @@ func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMas
 			lW += e.w
 			lSum += e.y * e.w
 			lY2 += e.y * e.y * e.w
-			if s[ord[i]].x[f] == s[ord[i+1]].x[f] {
+			lower, upper := values[ord[i]], values[ord[i+1]]
+			if lower == upper {
 				continue
 			}
 			rW := totW - lW
@@ -466,7 +506,7 @@ func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMas
 			if loss := left + right; loss < bestLoss {
 				bestLoss = loss
 				bestFeat = f
-				bestThr = (s[ord[i]].x[f] + s[ord[i+1]].x[f]) / 2
+				bestThr = (lower + upper) / 2
 			}
 		}
 	}
@@ -474,16 +514,22 @@ func buildTreeOrderedContext(ctx context.Context, s []sample, depth int, featMas
 		return node, workCheck(ctx)
 	}
 	l, r := splitBy(s, bestFeat, bestThr)
-	leftOrders, rightOrders, err := partitionBoostOrders(ctx, s, bestFeat, bestThr, orders)
-	if err != nil {
-		return nil, err
+	var leftOrders, rightOrders [][]int
+	var err error
+	if depth > 1 {
+		leftOrders, rightOrders, err = partitionBoostOrders(ctx, s, bestFeat, bestThr, orders)
+		if err != nil {
+			return nil, err
+		}
 	}
 	node.Feat, node.Thr = bestFeat, bestThr
-	node.Left, err = buildTreeOrderedContext(ctx, l, depth-1, featMask, leftOrders)
+	// The split has consumed the parent order. Both children can reuse the
+	// scratch space while keeping their own sample order and feature caches.
+	node.Left, err = buildTreeOrderedContext(ctx, l, depth-1, featMask, leftOrders, scratch)
 	if err != nil {
 		return nil, err
 	}
-	node.Right, err = buildTreeOrderedContext(ctx, r, depth-1, featMask, rightOrders)
+	node.Right, err = buildTreeOrderedContext(ctx, r, depth-1, featMask, rightOrders, scratch)
 	if err != nil {
 		return nil, err
 	}
@@ -513,7 +559,14 @@ func sse(s []sample) float64 {
 }
 
 func splitBy(s []sample, f int, thr float64) ([]sample, []sample) {
-	var l, r []sample
+	leftCount := 0
+	for _, e := range s {
+		if e.x[f] <= thr {
+			leftCount++
+		}
+	}
+	partition := make([]sample, len(s))
+	l, r := partition[:0:leftCount], partition[leftCount:leftCount]
 	for _, e := range s {
 		if e.x[f] <= thr {
 			l = append(l, e)
@@ -590,36 +643,63 @@ func (m *TradingModel) fitDetached(data []LabeledBar, retrain bool) error {
 }
 
 func (m *TradingModel) fitDetachedContext(ctx context.Context, data []LabeledBar, retrain bool) error {
-	if err := workCheck(ctx); err != nil {
+	fit, err := m.newClassifierFit(ctx, data)
+	if err != nil {
 		return err
+	}
+	return fit.advance(ctx, m)
+}
+
+type classifierFit struct {
+	samples  [2][]sample
+	boosters [2]*boostFit
+	rng      *rand.Rand
+}
+
+func (m *TradingModel) newClassifierFit(ctx context.Context, data []LabeledBar) (*classifierFit, error) {
+	if err := workCheck(ctx); err != nil {
+		return nil, err
 	}
 	if len(data) == 0 {
-		return fmt.Errorf("aistrat: нет размеченных данных для обучения")
+		return nil, fmt.Errorf("aistrat: нет размеченных данных для обучения")
 	}
 	if err := checkLabeledFeatures(data, m.strategyNames()); err != nil {
-		return fmt.Errorf("aistrat: %w", err)
+		return nil, fmt.Errorf("aistrat: %w", err)
 	}
-	buf := make([]LabeledBar, len(data))
-	copy(buf, data)
+	buy, sell := m.samplesFor(data)
 	// Fixed sampling makes fitting the same data/configuration reproducible.
-	// This seed is an implementation identity, not a trading parameter search.
-	rng := rand.New(rand.NewSource(20261104))
+	return &classifierFit{samples: [2][]sample{buy, sell}, rng: rand.New(rand.NewSource(20261104))}, workCheck(ctx)
+}
 
-	buyS, sellS := m.samplesFor(buf)
-	// undersampling hold уже сделан в LabelBars (hold пропускаем): бустеры учатся
-	// на бинарных выборках buy-vs-rest и sell-vs-rest с авто-весами классов.
-	// Both historical branches rebuild the same window from the fixed seed.
-	var err error
-	m.buyTrees, m.buyBase, err = fitBoostContext(ctx, buyS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
-	if err != nil {
-		return err
+func (fit *classifierFit) advance(ctx context.Context, m *TradingModel) error {
+	for i := range fit.boosters {
+		if fit.boosters[i] == nil {
+			booster, err := newBoostFit(ctx, fit.samples[i], m.cfg.Trees, m.cfg.Depth)
+			if err != nil {
+				return err
+			}
+			fit.boosters[i] = booster
+		}
+		if err := fit.boosters[i].advance(ctx, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), fit.rng); err != nil {
+			return err
+		}
+		fit.samples[i] = nil
+		fit.boosters[i].samples, fit.boosters[i].logits, fit.boosters[i].orders = nil, nil, nil
 	}
-	m.sellTrees, m.sellBase, err = fitBoostContext(ctx, sellS, m.cfg.Trees, m.cfg.Depth, m.cfg.LearnRate, m.subsample(), rng)
-	if err != nil {
-		return err
-	}
+	m.buyTrees, m.buyBase = fit.boosters[0].trees, fit.boosters[0].base
+	m.sellTrees, m.sellBase = fit.boosters[1].trees, fit.boosters[1].base
 	m.trained = true
 	return nil
+}
+
+func (fit *classifierFit) treeCount() int {
+	count := 0
+	for _, booster := range fit.boosters {
+		if booster != nil {
+			count += len(booster.trees)
+		}
+	}
+	return count
 }
 
 func (m *TradingModel) subsample() float64 {

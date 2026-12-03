@@ -1,0 +1,102 @@
+[
+  {
+    "orderId": "195f31d5-7f00-4768-9131-3a14eddebacd",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+    "lotsRequested": "32",
+    "lotsExecuted": "3200",
+    "initialOrderPrice": {
+      "currency": "rub",
+      "units": "29254",
+      "nano": 400000000
+    },
+    "executedOrderPrice": {
+      "currency": "rub",
+      "units": "29254",
+      "nano": 400000000
+    },
+    "totalOrderAmount": {
+      "currency": "rub",
+      "units": "29254",
+      "nano": 400000000
+    },
+    "averagePositionPrice": {
+      "currency": "rub",
+      "units": "9",
+      "nano": 142000000
+    },
+    "initialCommission": {
+      "currency": "rub",
+      "units": "14",
+      "nano": 627200000
+    },
+    "executedCommission": {
+      "currency": "rub",
+      "units": "14",
+      "nano": 627200000
+    },
+    "figi": "BBG004S68614",
+    "direction": "ORDER_DIRECTION_SELL",
+    "initialSecurityPrice": {
+      "currency": "rub",
+      "units": "9",
+      "nano": 142000000
+    },
+    "serviceCommission": {
+      "currency": "rub"
+    },
+    "currency": "rub",
+    "orderType": "ORDER_TYPE_LIMIT",
+    "orderDate": "2026-11-13T07:37:52.263678Z",
+    "instrumentUid": "53b67587-96eb-4b41-8e0c-d2e3c0bdd234",
+    "orderRequestId": "e172f207-5850-491d-8097-848a94e02436"
+  },
+  {
+    "orderId": "33af4620-86a5-4272-ba1e-080c13b0c38f",
+    "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+    "lotsRequested": "1",
+    "lotsExecuted": "100",
+    "initialOrderPrice": {
+      "currency": "rub",
+      "units": "913",
+      "nano": 900000000
+    },
+    "executedOrderPrice": {
+      "currency": "rub",
+      "units": "913",
+      "nano": 900000000
+    },
+    "totalOrderAmount": {
+      "currency": "rub",
+      "units": "913",
+      "nano": 900000000
+    },
+    "averagePositionPrice": {
+      "currency": "rub",
+      "units": "9",
+      "nano": 139000000
+    },
+    "initialCommission": {
+      "currency": "rub",
+      "nano": 456950000
+    },
+    "executedCommission": {
+      "currency": "rub",
+      "nano": 456950000
+    },
+    "figi": "BBG004S68614",
+    "direction": "ORDER_DIRECTION_SELL",
+    "initialSecurityPrice": {
+      "currency": "rub",
+      "units": "9",
+      "nano": 139000000
+    },
+    "serviceCommission": {
+      "currency": "rub"
+    },
+    "currency": "rub",
+    "orderType": "ORDER_TYPE_MARKET",
+    "orderDate": "2026-11-13T07:41:32.427172Z",
+    "instrumentUid": "53b67587-96eb-4b41-8e0c-d2e3c0bdd234",
+    "orderRequestId": "c3a77365-6848-4407-a13c-fb7d1d155a2e"
+  }
+]

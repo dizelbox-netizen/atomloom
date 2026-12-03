@@ -13,7 +13,6 @@ import (
 
 	"tradertip/internal/aistrat"
 	"tradertip/internal/backtest"
-	"tradertip/internal/strategy"
 )
 
 func (g *optJob) run(ctx context.Context, d *dashboard, days, top int) {
@@ -99,7 +98,7 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 	if ai == nil && d.eng != nil {
 		ai = d.eng.ai
 	}
-	if d.optArchive != nil {
+	if d.optArchive != nil || len(cfg.Strategies) > 0 || limits != nil && limits.SimulationVersion != 0 {
 		ai = nil
 	}
 
@@ -119,7 +118,7 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 	}
 	bsp := make([]backtest.BasketStock, 0, len(uni))
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: optimizerCandleMinutes, AI: u.aiArr, WarmupBars: 240})
 	}
 	dayList, _ := optTimeline(bsp)
 	g.mu.Lock()
@@ -143,18 +142,19 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 	}
 	bsp = nil
 	for _, u := range uni {
-		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240})
+		bsp = append(bsp, backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: optimizerCandleMinutes, AI: u.aiArr, WarmupBars: 240})
 	}
 	g.mu.Lock()
 	g.st.Folds = folds
 	g.mu.Unlock()
 
-	// Диагностика (п.2 ТЗ): пороги, не оставляющие N_MIN сигналов, — стоп.
+	// Fixed-horizon labels are diagnostic. A shorter exit can settle trades
+	// even when the diagnostic horizon does not fit before the session close.
 	g.setPhase("диагностика сигналов", fmt.Sprintf("фолд %s…%s", folds[0].OptStart, folds[0].OptEnd))
 	if ctx.Err() != nil {
 		return
 	}
-	sigInd := strategy.NewSet(strategy.SetConfig{Enabled: nil})
+	sigInd := optimizerStrategySet(cfg.Strategies)
 	fold0 := optFoldSlice(bsp, folds[0], 240)
 	if len(fold0) == 0 {
 		g.fail("фолд 0 пуст — данных мало")
@@ -172,20 +172,9 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 		return
 	}
 	if diag.Signals < cfg.Fit.NMin {
-		g.fail(fmt.Sprintf("НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ: кандидатов входа %d < N_MIN %d — сигнал не проходит фильтры/выборка мала", diag.Signals, cfg.Fit.NMin))
-		return
-	}
-	anyTh := false
-	for _, f := range diag.Filters {
-		for _, lv := range f.Levels {
-			if lv.Passed >= cfg.Fit.NMin {
-				anyTh = true
-			}
-		}
-	}
-	if !anyTh {
-		g.fail("НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ: ни один порог не оставляет ≥ N_MIN сигналов")
-		return
+		g.mu.Lock()
+		g.st.Warn = append(g.st.Warn, fmt.Sprintf("В диагностике оценено %d из %d сигналов. Подбор проверит минимум %d полных закрытий по результатам симуляции.", diag.Signals, diag.Candidates, cfg.Fit.NMin))
+		g.mu.Unlock()
 	}
 
 	// Майнинг прибыльных ячеек (шаг 0, 07.10.2026): глобальный оптимум при
@@ -206,8 +195,8 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 		g.fail(mineReport.InputError)
 		return
 	}
-	costPct := 2 * (baseParams.Cost.CommissionPct + baseParams.Cost.SpreadPct + baseParams.Cost.SlippagePct) * 100
-	mine := backtest.MineCells(minePts, cfg.Fit.NMin/3, 1.0, costPct)
+	mine := backtest.MineCells(minePts, cfg.Fit.NMin/3, 1.0, mineReport.CostPct)
+	mine.Warn = append(mine.Warn, mineReport.Warn...)
 	mineText := miningTextReport(mine, ai != nil)
 	g.mu.Lock()
 	g.st.Mining, g.st.MiningText = mine, mineText
@@ -225,8 +214,8 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 	budgetLeft := int32(resource.plan.Development)
 	deadline := started.Add(time.Duration(cfg.MaxMinutes) * time.Minute)
 
-	ec := &evalCtx{stocks: fold0, sigCache: optimizerSignals(ctx, "development_signals", sigInd, fold0, baseParams), initialCapital: cfg.InitialCapital, limits: limits,
-		dayTimes: optDayOfTimes(fold0), fit: cfg.Fit, window: folds[0]}
+	ec := &evalCtx{stocks: fold0, sigCache: optimizerSignals(ctx, "development_signals", sigInd, fold0, baseParams), initialCapital: cfg.InitialCapital, limits: limits, strategies: cfg.Strategies,
+		dayTimes: optDayOfTimes(fold0), fit: cfg.Fit, searchObjective: cfg.SearchObjective, validationShortlist: cfg.ValidationShortlist, window: folds[0]}
 	pool := startEvalPool(ctx, ec)
 	defer pool.close()
 
@@ -234,26 +223,68 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 	var valids []optRes
 	var histMu histLock
 	hist := map[string][]optHistItem{}
-	best := base
-	baseRes := pool.submit(best, "base")
-	memo.results[optComboKey(best)] = baseRes
+	baseRes := pool.submit(base, "base")
+	memo.results[optComboKey(base)] = baseRes
 	atomic.AddInt32(&budgetLeft, -1)
 	if ctx.Err() != nil {
 		return
 	}
-	if baseRes.Valid {
-		bestRes := baseRes
-		bestPtr.Store(&bestRes)
-		valids = append(valids, baseRes)
-	}
-	bestFit := baseRes.Fitness
-	bestCfg := best
+	budgetedTPE := cfg.Engine == "tpe" && cfg.SearchObjective == optSearchNetCapital && cfg.TPESampler == optBudgetedTPE
+	initial := optimizerInitialCapital(cfg.InitialCapital)
+	bestFit, bestCfg := float64(FitInvalid), base
+	bestExploration, hasExploration := 0.0, false
 	g.mu.Lock()
 	g.st.Best = &baseRes
 	g.mu.Unlock()
+	keepResult := func(result optRes) {
+		if !result.Valid {
+			if budgetedTPE && bestPtr.Load() == nil {
+				if score, ok := optimizerTPEExplorationScore(result, cfg.Fit, initial); ok && (!hasExploration || score > bestExploration) {
+					bestExploration, bestCfg, hasExploration = score, result.Cfg, true
+					g.mu.Lock()
+					g.st.Exploration = &optExploration{NetRub: result.CapitalPnL, Closed: result.N, Required: cfg.Fit.NMin, Drawdown: result.DD, Desc: result.Desc}
+					g.mu.Unlock()
+				}
+			}
+			return
+		}
+		valids = append(valids, result)
+		if bestPtr.Load() == nil || result.Fitness > bestFit {
+			bestFit, bestCfg = result.Fitness, result.Cfg
+			bestPtr.Store(&result)
+			g.mu.Lock()
+			g.st.Exploration = nil
+			g.st.Best = &result
+			g.mu.Unlock()
+		}
+	}
+	keepResult(baseRes)
 	log.Printf("[opt] база: фитнес %.0f, сделок %d, валид %v (%s)", baseRes.Fitness, baseRes.N, baseRes.Valid, baseRes.Reason)
 
-	chunks := optChunks(limits.axes(optApplyATRRanges(gridAxesAll(false), cfg)), cfg.ChunkSize)
+	axes := limits.axes(optApplyATRRanges(gridAxesAll(false), cfg))
+	if earlier := optEarlierExitCandidates(baseRes, axes); len(earlier) > 0 && atomic.LoadInt32(&budgetLeft) > 0 {
+		g.setPhase("проверка обязательного выхода", "в базовом расчёте остались позиции на следующую сессию")
+		checks := []optExitTiming{optExitTimingResult(baseRes)}
+		for _, candidate := range earlier {
+			if ctx.Err() != nil || resource.error() != "" || atomic.LoadInt32(&budgetLeft) <= 0 {
+				break
+			}
+			result, fresh := memo.evaluate(candidate, func() optRes { return pool.submit(candidate, "exit_timing") })
+			if ctx.Err() != nil {
+				break
+			}
+			if !fresh {
+				continue
+			}
+			atomic.AddInt32(&budgetLeft, -1)
+			checks = append(checks, optExitTimingResult(result))
+			keepResult(result)
+		}
+		g.mu.Lock()
+		g.st.ExitTiming = checks
+		g.mu.Unlock()
+	}
+	chunks := optChunks(axes, cfg.ChunkSize)
 	g.mu.Lock()
 	g.st.Total, g.st.Done = len(chunks), 0
 	g.mu.Unlock()
@@ -271,6 +302,7 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 	sensByCombo := map[string][]string{}
 
 	evalC := func(ch optChunk, c gridCombo) optRes {
+		c = limits.combo(c)
 		layer, chunkIdx := ch.Layer, ch.Idx
 		r, fresh := memo.evaluate(c, func() optRes { return pool.submit(c) })
 		if !fresh {
@@ -285,24 +317,20 @@ func (g *optJob) runConfigured(ctx context.Context, d *dashboard, days, top int,
 		for _, d := range ch.Defs {
 			vals[d.Name] = optGet(c, d)
 		}
+		score := r.Fitness
+		if budgetedTPE && bestPtr.Load() == nil {
+			if diagnostic, ok := optimizerTPEExplorationScore(r, cfg.Fit, initial); ok {
+				score = diagnostic
+			}
+		}
 		histMu.Lock()
-		hist[chKey(layer, chunkIdx)] = append(hist[chKey(layer, chunkIdx)], optHistItem{vals: vals, fitness: r.Fitness, valid: r.Valid})
+		hist[chKey(layer, chunkIdx)] = append(hist[chKey(layer, chunkIdx)], optHistItem{vals: vals, fitness: score, valid: r.Valid})
 		histMu.Unlock()
 		if resource.error() != "" {
 			atomic.StoreInt32(&budgetLeft, 0)
 			return optRes{Fitness: FitInvalid, Reason: resource.error()}
 		}
-		if r.Valid {
-			valids = append(valids, r)
-			if r.Fitness > bestFit {
-				bestFit, bestCfg = r.Fitness, c
-				br := r
-				bestPtr.Store(&br)
-				g.mu.Lock()
-				g.st.Best = &br
-				g.mu.Unlock()
-			}
-		}
+		keepResult(r)
 		return r
 	}
 
@@ -334,6 +362,10 @@ layers:
 			}
 		} else {
 			// TPE: сиды, далее сэмплы суррогата по независимым осям.
+			warmup := optimizerTPEWarmup(cfg.SeedRandom, min(chunkRuns, int(atomic.LoadInt32(&budgetLeft))))
+			if budgetedTPE {
+				layerLog.TPE = &optimizerTPESummary{}
+			}
 			for runs < chunkRuns {
 				if ctx.Err() != nil {
 					stop = "отменено"
@@ -345,6 +377,14 @@ layers:
 				}
 				var vals map[string]float64
 				switch {
+				case budgetedTPE:
+					var guided bool
+					vals, guided = optimizerObservedTPE(ch, hist[chKey(ch.Layer, ch.Idx)], warmup, bestPtr.Load() != nil, rnd)
+					if guided {
+						layerLog.TPE.Guided++
+					} else {
+						layerLog.TPE.Random++
+					}
 				case runs < cfg.SeedRandom:
 					vals = optRandomCombo(ch, rnd)
 				case runs < cfg.SeedRandom+cfg.SeedTop:
@@ -352,7 +392,17 @@ layers:
 				default:
 					vals = tpeSample(ch, hist[chKey(ch.Layer, ch.Idx)], 0.15, rnd)
 				}
-				evalC(ch, applyVals(bestCfg, ch, vals))
+				candidate := applyVals(bestCfg, ch, vals)
+				if budgetedTPE {
+					for replacement := 0; replacement < 16; replacement++ {
+						if _, seen := memo.results[optComboKey(limits.combo(candidate))]; !seen {
+							break
+						}
+						candidate = applyVals(bestCfg, ch, optRandomCombo(ch, rnd))
+						layerLog.TPE.Replacements++
+					}
+				}
+				evalC(ch, candidate)
 				runs++
 			}
 		}
@@ -364,9 +414,16 @@ layers:
 		if layerLog.GA != nil {
 			layerLog.Detail += fmt.Sprintf("; GA: целевая популяция %d, размеры поколений %v, предложений %d", layerLog.GA.PopulationTarget, layerLog.GA.PopulationSizes, layerLog.GA.Proposals)
 		}
+		if summary := layerLog.TPE; summary != nil {
+			if layerLog.Detail != "" {
+				layerLog.Detail += " · "
+			}
+			layerLog.Detail += fmt.Sprintf("Случайных предложений %d, по результатам расчётов %d, замен повторов %d", summary.Random, summary.Guided, summary.Replacements)
+		}
 		// Чувствительность/плато по активным осям (п.7 ТЗ).
 		if b := bestPtr.Load(); b != nil && b.Valid && ctx.Err() == nil && atomic.LoadInt32(&budgetLeft) > 0 {
 			newCfg, flagged := optSensitivity(pool, b, ch, &budgetLeft, cfg)
+			newCfg = limits.combo(newCfg)
 			if len(flagged) > 0 {
 				layerLog.Detail += fmt.Sprintf("; переобученные оси (сдвиг ±1 роняет фитнес >%.0f%%): %s — сужено к плато", cfg.SensPct, strings.Join(flagged, ", "))
 				sensByCombo[optComboKey(newCfg)] = append(sensByCombo[optComboKey(newCfg)], flagged...)
@@ -409,7 +466,7 @@ layers:
 		return
 	}
 
-	valids = optForwardCandidates(valids, cfg.TopK)
+	valids = optForwardCandidates(valids, cfg.TopK, cfg.ValidationShortlist)
 	g.setPhase("последовательная проверка", fmt.Sprintf("кандидатов %d, фолдов %d", len(valids), len(folds)))
 	if ctx.Err() != nil {
 		return
@@ -434,6 +491,10 @@ layers:
 		return
 	}
 	finalRes.Sens = dedupStr(sensByCombo[optComboKey(finalRes.Cfg)])
+	if finalRes.Stable {
+		g.setPhase("проверка расходов", "двойная комиссия, спред и проскальзывание")
+		finalRes.CostStress = optEvaluateCostStress(ctx, cfg, bsp, folds, finalRes, sigInd, optimizerBasketRun(ctx))
+	}
 
 	var profiles []optProfile
 	if cfg.Stratify && ctx.Err() == nil && finalRes.Valid {
@@ -465,6 +526,35 @@ layers:
 	st.Phase = "готово"
 	st.BuiltAt = time.Now().Format("02.01.2006 15:04")
 	g.mu.Unlock()
+}
+
+func optEarlierExitCandidates(base optRes, axes []gridAxisDef) []gridCombo {
+	if !base.Cfg.Intraday || base.OvernightCarryViolations == 0 {
+		return nil
+	}
+	for _, axis := range axes {
+		if axis.Name != gridHardExitAxis {
+			continue
+		}
+		var candidates []gridCombo
+		for _, minutes := range axis.Ints {
+			if minutes > base.Cfg.IntradayExitMin {
+				candidate := base.Cfg
+				candidate.IntradayExitMin = minutes
+				candidates = append(candidates, optimizerIntradayMargins(candidate))
+			}
+		}
+		return candidates
+	}
+	return nil
+}
+
+func optExitTimingResult(result optRes) optExitTiming {
+	check := optExitTiming{MinutesBeforeClose: result.Cfg.IntradayExitMin, OvernightCarries: result.OvernightCarryViolations, Reason: result.Reason}
+	if optCapitalMeasured(result.Research, result.ResearchArtifact) && fillNumber(result.CapitalPnL) {
+		check.NetRub = &result.CapitalPnL
+	}
+	return check
 }
 
 func topN(valids []optRes, n int) []optRes {

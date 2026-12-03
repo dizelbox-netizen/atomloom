@@ -193,7 +193,7 @@ func (d *dashboard) agentMarketHandler(w http.ResponseWriter, r *http.Request) {
 	buy, sell, hold, aboveTrend, valid := 0, 0, 0, 0, 0
 	rvolSum, n := 0.0, 0
 	for _, q := range quotes {
-		if q.Error != "" || q.Price <= 0 {
+		if signalCalculationIssue(q) != "" {
 			continue
 		}
 		valid++
@@ -453,6 +453,11 @@ func (d *dashboard) agentPrecheckBody(ctx context.Context, body []byte) (any, er
 	if d.eng != nil && suggested > 0 {
 		var reason string
 		entryAdmissionDecision, reason = d.eng.agentEntryAdmissionPreview(action, reduction, time.Now())
+		if entryAdmissionDecision == "no_known_veto" {
+			if reason = d.eng.agentAdaptiveEntryPreview(ctx, action); reason != "" {
+				entryAdmissionDecision = "adaptive_entry"
+			}
+		}
 		if reason != "" {
 			reasons = append(reasons, reason)
 		}

@@ -1,6 +1,8 @@
 import base64
 import json
 import xml.etree.ElementTree as ET
+
+import pytest
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
@@ -156,3 +158,81 @@ def test_microsoft_device_login_requires_mailbox_match_before_saving(monkeypatch
     assert refresh_uses == ["private-refresh"]
     assert settings["email_accounts"][0]["token"] == "renewed-refresh"
     assert "renewed-refresh" not in client.get(path).text
+
+
+def test_ews_mark_read_finds_by_internet_message_id(monkeypatch):
+    ns = exchange_mail._EWS_NS
+
+    def reply(body):
+        return (f'<s:Envelope xmlns:s="{ns["s"]}" xmlns:m="{ns["m"]}" xmlns:t="{ns["t"]}">'
+                f'<s:Body>{body}</s:Body></s:Envelope>').encode()
+
+    def request(url, *, body, headers):
+        request = ET.fromstring(body).find("s:Body/*", ns)
+        if request.tag.endswith("FindItem"):
+            equal = request.find("m:Restriction/t:IsEqualTo", ns)
+            assert equal.find("t:FieldURI", ns).get("FieldURI") == "message:InternetMessageId"
+            assert equal.find("t:FieldURIOrConstant/t:Constant", ns).get("Value") == "m-1@x"
+            assert request.find("m:ParentFolderIds/*", ns).get("Id") == "inbox"
+            return reply("<m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage>"
+                         "<m:ResponseCode>NoError</m:ResponseCode><m:RootFolder><t:Items>"
+                         '<t:Message><t:ItemId Id="abc"/></t:Message>'
+                         "</t:Items></m:RootFolder></m:FindItemResponseMessage>"
+                         "</m:ResponseMessages></m:FindItemResponse>")
+        assert request.tag.endswith("UpdateItem")
+        assert request.get("MessageDisposition") == "SaveOnly"
+        change = request.find("m:ItemChanges/t:ItemChange", ns)
+        assert change.find("t:ItemId", ns).get("Id") == "abc"
+        field = change.find("m:Updates/t:SetItemField", ns)
+        assert field.find("t:FieldURI", ns).get("FieldURI") == "message:IsRead"
+        assert field.find("t:Message/t:IsRead", ns).text == "true"
+        return reply("<m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage>"
+                     "<m:ResponseCode>NoError</m:ResponseCode>"
+                     "</m:UpdateItemResponseMessage></m:ResponseMessages></m:UpdateItemResponse>")
+
+    monkeypatch.setattr(exchange_mail, "_request", request)
+    account = {"provider": "exchange", "login": "pilot@ozon.ru",
+               "ews_url": exchange_mail.OZON_EWS, "password": "app-code:domain-password"}
+    assert exchange_mail.mark_read(account, "m-1@x") == {"marked": True, "message_id": "m-1@x"}
+
+
+def test_ews_mark_read_requires_message_id_and_rejects_graph(monkeypatch):
+    account = {"provider": "exchange", "login": "pilot@ozon.ru",
+               "ews_url": exchange_mail.OZON_EWS, "password": "p"}
+    with pytest.raises(exchange_mail.MailError):
+        exchange_mail.mark_read(account, " ")
+    graph = {"provider": "microsoft365", "login": "p@x", "tenant": "t", "client_id": "c"}
+    with pytest.raises(exchange_mail.MailError):
+        exchange_mail.mark_read(graph, "m-1@x")
+
+
+def test_ews_calendar_events_read_calendar_folder(monkeypatch):
+    ns = exchange_mail._EWS_NS
+
+    def reply(body):
+        return (f'<s:Envelope xmlns:s="{ns["s"]}" xmlns:m="{ns["m"]}" xmlns:t="{ns["t"]}">'
+                f'<s:Body>{body}</s:Body></s:Envelope>').encode()
+
+    def request(url, *, body, headers):
+        request = ET.fromstring(body).find("s:Body/*", ns)
+        assert request.tag.endswith("FindItem")
+        view = request.find("m:CalendarView", ns)
+        assert view is not None and view.get("MaxEntriesReturned") == "50"
+        assert request.find("m:ParentFolderIds/*", ns).get("Id") == "calendar"
+        return reply("<m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage>"
+                     "<m:ResponseCode>NoError</m:ResponseCode><m:RootFolder><t:Items>"
+                     '<t:CalendarItem><t:ItemId Id="ev1"/><t:Subject>Созвон</t:Subject>'
+                     "<t:Start>2026-12-04T10:00:00Z</t:Start><t:End>2026-12-04T11:00:00Z</t:End>"
+                     "<t:Location>Zoom</t:Location>"
+                     '<t:Organizer><t:Mailbox><t:EmailAddress>boss@ozon.ru</t:EmailAddress>'
+                     "</t:Mailbox></t:Organizer></t:CalendarItem>"
+                     "</t:Items></m:RootFolder></m:FindItemResponseMessage>"
+                     "</m:ResponseMessages></m:FindItemResponse>")
+
+    monkeypatch.setattr(exchange_mail, "_request", request)
+    account = {"provider": "exchange", "login": "pilot@ozon.ru",
+               "ews_url": exchange_mail.OZON_EWS, "password": "app-code:domain-password"}
+    events = exchange_mail.calendar_events(account, days=7)
+    assert len(events) == 1
+    assert events[0]["uid"] == "ev1" and events[0]["start"] == "2026-12-04T10:00:00Z"
+    assert events[0]["organizer"] == "boss@ozon.ru" and events[0]["location"] == "Zoom"

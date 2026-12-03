@@ -39,6 +39,7 @@ import (
 	"tradertip/internal/backtest"
 	"tradertip/internal/moex"
 	"tradertip/internal/regime"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/tune"
 )
@@ -208,7 +209,7 @@ func gridAxesAll(full bool) []gridAxisDef {
 			SetI: func(c *gridCombo, v int) { c.IntradayCutoffMin = v }},
 		{Name: "фиксация прибыли до закрытия, мин", Ints: []int{15, 20, 40},
 			SetI: func(c *gridCombo, v int) { c.IntradayProfitMin = v }},
-		{Name: "жёсткий выход до закрытия, мин", Ints: []int{5, 10, 20},
+		{Name: gridHardExitAxis, Ints: []int{5, 10, 20},
 			SetI: func(c *gridCombo, v int) { c.IntradayExitMin = v }},
 	}
 }
@@ -1239,31 +1240,28 @@ func aggregate5mBars(all []aistrat.Bar) []moex.Candle {
 	return out
 }
 
-// aiSignalsFromMinutes — реплей нейросети по минуткам тикера (живой путь
-// инференса: aistrat.ReplayBars агрегирует до интервала анализа и прогоняет
-// модель как в реальном времени) с выравниванием сигналов на 5-минутные свечи:
-// для каждой свечи — последний сигнал ≤ времени свечи (ас-оф, без заглядывания)
-// ТОГО ЖЕ дня и не старше 15 минут (иначе сигнал прошлой сессии «протекает»).
+// aiSignalsFromMinutes aligns the classifier replay with M5 decision clocks.
+// ReplayBars reports when the model inputs could first be known.
 func aiSignalsFromMinutes(ai *aistrat.AIStrategy, ticker string, minutes []aistrat.Bar, candles []moex.Candle) []float64 {
 	if len(minutes) == 0 || len(candles) == 0 {
 		return nil
 	}
-	sigs := ai.ReplayBars(ticker, minutes)
+	return alignAIReplaySignals(ai.ReplayBars(ticker, minutes), candles)
+}
+
+func alignAIReplaySignals(sigs []aistrat.DaySignal, candles []moex.Candle) []float64 {
 	out := make([]float64, len(candles))
-	if len(sigs) == 0 {
-		return out
-	}
 	sigIdx := 0
 	var best aistrat.DaySignal
 	for i, c := range candles {
-		for sigIdx < len(sigs) && !sigs[sigIdx].T.After(c.Begin) {
+		decision := c.Begin.Add(5 * time.Minute)
+		for sigIdx < len(sigs) && !sigs[sigIdx].T.After(decision) {
 			best = sigs[sigIdx]
 			sigIdx++
 		}
-		// Свежесть: тот же день и не старше 15 минут (интервал анализа).
-		if best.Prob >= 0.6 && best.Dir != 0 &&
-			best.T.In(time.FixedZone("MSK", 3*60*60)).Format("2006-01-02") == c.Begin.In(time.FixedZone("MSK", 3*60*60)).Format("2006-01-02") &&
-			c.Begin.Sub(best.T) <= 15*time.Minute {
+		if best.Reason == "" && best.Prob >= 0.6 && best.Prob <= 1 && (best.Dir == 1 || best.Dir == -1) &&
+			decision.Before(best.ValidUntil) &&
+			best.BarBegin.In(risk.MSK).Format(time.DateOnly) == decision.In(risk.MSK).Format(time.DateOnly) {
 			out[i] = best.Prob * float64(best.Dir)
 		}
 	}
@@ -1567,7 +1565,7 @@ func gridFlagArgs(c gridCombo, bases tune.Bases) string {
 	addB("vwap-filter", base.VWAPFilter, c.VWAPFilter)
 	addB("rvol-comp-gate", base.RvolCompGate, c.RvolCompGate)
 	addB("takeprofit", base.TakeProfit, c.TakeProfit)
-	addB("trailing", base.Trailing, c.Trailing)
+	addB("trail", base.Trailing, c.Trailing)
 	addF("min-stop-pct", base.MinStopPct, c.MinStopPct, f3)
 	addB("manage-winners", base.ManageWinners, c.ManageWinners)
 	addF("manage-win-pct", base.ManageWinPct, c.ManageWinPct, f3)
@@ -1635,7 +1633,7 @@ func gridFlagRecommendations(c gridCombo) []string {
 	addB("vwap-filter", base.VWAPFilter, c.VWAPFilter)
 	addB("rvol-comp-gate", base.RvolCompGate, c.RvolCompGate)
 	addB("takeprofit", base.TakeProfit, c.TakeProfit)
-	addB("trailing", base.Trailing, c.Trailing)
+	addB("trail", base.Trailing, c.Trailing)
 	addF("min-stop-pct", base.MinStopPct, c.MinStopPct, f3)
 	addB("manage-winners", base.ManageWinners, c.ManageWinners)
 	addF("manage-win-pct", base.ManageWinPct, c.ManageWinPct, f3)

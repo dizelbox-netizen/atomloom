@@ -1,0 +1,10 @@
+{
+  "datasetSHA256": "4a8108e7753ca3e12136fb72080a3969699bf0e8ba0512c8190d2e4386c1b9d8",
+  "days": 14,
+  "fittingDays": 5,
+  "points": 268,
+  "retrainWindowDays": 730,
+  "schema": "lwb1-calendar-old-control-v1",
+  "train": 57,
+  "val": 121
+}

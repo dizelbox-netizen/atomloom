@@ -15,13 +15,14 @@ import (
 
 // DaySignal — сигнал модели на одном анализ-баре (результат реплея).
 type DaySignal struct {
-	T        time.Time // earliest theoretical availability, after all source bars close
-	BarBegin time.Time
-	ModelID  string
-	Reason   string
-	Min      int     // минута дня МСК (0..1439)
-	Dir      int     // +1 BUY, -1 SELL, 0 HOLD
-	Prob     float64 // уверенность модели в действии (ActionProb)
+	T          time.Time // earliest theoretical availability, after all source bars close
+	ValidUntil time.Time // exclusive end of the recommendation's analysis-bar lifetime
+	BarBegin   time.Time
+	ModelID    string
+	Reason     string
+	Min        int     // минута дня МСК (0..1439)
+	Dir        int     // +1 BUY, -1 SELL, 0 HOLD
+	Prob       float64 // уверенность модели в действии (ActionProb)
 }
 
 // ReplayBars — реплей модели по серии сырых баров тикера (весь период сразу).
@@ -54,6 +55,7 @@ func (s *AIStrategy) ReplayBars(ticker string, bars []Bar) []DaySignal {
 	}
 	out := make([]DaySignal, 0, len(recs))
 	loc := time.FixedZone("MSK", 3*60*60)
+	step := time.Duration(cfg.AnalysisIntervalMin) * time.Minute
 	for i := range recs {
 		rec := &recs[i]
 		// Гейт «покупка только у минимума» — как в live (recommendFrom/OnTick):
@@ -66,8 +68,9 @@ func (s *AIStrategy) ReplayBars(ticker string, bars []Bar) []DaySignal {
 		if issue == "" {
 			pred, _ = s.applyMinGate(*rec, pred)
 		}
-		available := rec.Bar.Time.Add(time.Duration(cfg.AnalysisIntervalMin) * time.Minute)
-		sig := DaySignal{Prob: pred.ActionProb, T: available, BarBegin: rec.Bar.Time, Reason: issue, ModelID: core.Info().ID}
+		available := rec.Bar.Time.Add(step)
+		sig := DaySignal{Prob: pred.ActionProb, T: available, ValidUntil: available.Add(step),
+			BarBegin: rec.Bar.Time, Reason: issue, ModelID: core.Info().ID}
 		if t := available.In(loc); !t.IsZero() {
 			sig.Min = t.Hour()*60 + t.Minute()
 		}

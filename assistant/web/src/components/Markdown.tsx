@@ -13,6 +13,7 @@ import { openLightbox } from "./Lightbox";
 import ThreadRegistry from "./ThreadRegistry";
 import ClarifyCard from "./ClarifyCard";
 import CodeBlock from "./CodeBlock";
+import ResultBlocks from "./ResultBlocks";
 import "katex/dist/katex.min.css";
 
 const URL_RE_G = /(https?:\/\/[^\s<>"']+)/g;
@@ -573,6 +574,135 @@ export function scrollToAnchor(e: React.MouseEvent, url: string): void {
   if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+/** План этапа (:::plan … :::, T2885, уточнение владельца 03.12 15:56): чек-лист
+ *  в стиле вкладки «План» — карточка с прогрессом, нумерация путей (1.2),
+ *  вложенность отступами, длинные детали пункта — в свёртке <details>. */
+type PlanEntry = {
+  done: boolean;
+  text: string;
+  children: PlanEntry[];
+  details: string[];
+};
+
+/** Разбор тела :::plan: строки «- [x] текст» с отступами — вложенность
+ *  (2 пробела = уровень), прочие строки — детали последнего пункта
+ *  (рендерятся в свёртке) или вступление до первого пункта. */
+function parsePlanBody(body: string): { intro: string; items: PlanEntry[] } {
+  const lines = (body ?? "").replace(/\r\n/g, "\n").split("\n");
+  const intro: string[] = [];
+  const items: PlanEntry[] = [];
+  const stack: { indent: number; entry: PlanEntry }[] = [];
+  let codeLang = "";
+  let codeLines: string[] | null = null;
+  const flushCode = () => {
+    if (codeLines === null) return;
+    const block = "```" + codeLang + "\n" + codeLines.join("\n") + "\n```";
+    if (stack.length) stack[stack.length - 1].entry.details.push(block);
+    else intro.push(block);
+    codeLines = null;
+    codeLang = "";
+  };
+  for (const raw of lines) {
+    if (codeLines !== null) {
+      if (/^```/.test(raw.trim())) flushCode();
+      else codeLines.push(raw);
+      continue;
+    }
+    const t = raw.trim();
+    if (t.startsWith("```")) {
+      codeLang = t.slice(3).trim();
+      codeLines = [];
+      continue;
+    }
+    const m = raw.match(/^(\s*)[-*•]\s+\[([ xX])\]\s+(.*)$/);
+    if (m) {
+      const indent = Math.floor((m[1] ?? "").replace(/\t/g, "  ").length / 2);
+      const entry: PlanEntry = { done: m[2] !== " ", text: m[3], children: [], details: [] };
+      while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+      if (stack.length) stack[stack.length - 1].entry.children.push(entry);
+      else items.push(entry);
+      stack.push({ indent, entry });
+      continue;
+    }
+    if (!t) continue;
+    if (stack.length) stack[stack.length - 1].entry.details.push(raw);
+    else intro.push(raw);
+  }
+  flushCode();
+  return { intro: intro.join("\n"), items };
+}
+
+function planTotalsOf(items: PlanEntry[]): { done: number; total: number } {
+  let done = 0, total = 0;
+  for (const it of items) {
+    total += 1;
+    if (it.done) done += 1;
+    const sub = planTotalsOf(it.children);
+    done += sub.done;
+    total += sub.total;
+  }
+  return { done, total };
+}
+
+/** Пункт плана этапа: чекбокс + нумерация пути + вложенность — как PlanRow
+ *  вкладки «План»; детали пункта (код, длинный текст) — свёртка. */
+function PlanCheckRow({ entry, path, full }: { entry: PlanEntry; path: number[]; full: string }) {
+  const details = entry.details.join("\n").trim();
+  return (
+    <div>
+      <div className="flex items-start gap-1.5 py-0.5">
+        <input type="checkbox" checked={entry.done} readOnly
+               className="mt-0.5 accent-emerald-500" />
+        <span className="font-mono text-[0.6875rem] text-muted/80 pt-0.5 tabular-nums shrink-0">
+          {path.map((i) => i + 1).join(".")}
+        </span>
+        <span className={"min-w-0 break-words " + (entry.done ? "text-muted" : "text-text")}>
+          {inline(entry.text, `pc${path.join("-")}`, full)}
+        </span>
+      </div>
+      {details && (
+        <details className="ml-6 mb-1 rounded border border-edge bg-panel/40 px-2 py-1">
+          <summary className="cursor-pointer text-muted hover:text-text text-[0.75rem]">детали</summary>
+          <div className="mt-1">
+            <MarkdownImpl text={details} />
+          </div>
+        </details>
+      )}
+      {entry.children.length > 0 && (
+        <div className="ml-4 border-l border-edge pl-2">
+          {entry.children.map((ch, i) => (
+            <PlanCheckRow key={i} entry={ch} path={[...path, i]} full={full} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Карточка плана этапа: заголовок 📋 + прогресс «выполнено X/Y» + чек-лист. */
+function PlanCard({ body, title, full }: { body: string; title?: string; full: string }) {
+  const { intro, items } = parsePlanBody(body);
+  const tot = planTotalsOf(items);
+  return (
+    <div className="my-1 rounded-lg border border-edge bg-panel-2/60 p-2.5">
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <span className="text-muted font-medium text-[0.8125rem]">
+          📋 {title || "План этапа"}
+        </span>
+        <span className="text-[0.75rem] text-muted tabular-nums">
+          выполнено {tot.done}/{tot.total}
+        </span>
+      </div>
+      {intro.trim() && <div className="mb-1.5">{inlineML(intro, "pcintro", full)}</div>}
+      <div className="space-y-0.5">
+        {items.map((e, i) => (
+          <PlanCheckRow key={i} entry={e} path={[i]} full={full} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const BLOCK_RE = /^(#{1,3})\s+(.*)$/;
 const UL_RE = /^\s*[-*•]\s+(.*)$/;
 const OL_RE = /^\s*\d+[.)]\s+(.*)$/;
@@ -726,7 +856,11 @@ function splitBlocks(src: string): Block[] {
       continue;
     }
     // callout-блок: :::warn … ::: — цветная панель с иконкой
-    const co = line.match(CALLOUT_OPEN_RE);
+    // Авторский префикс заметки перед ::: (T2885, по образцу T674 для
+    // ```-фенса): сервер дописывает «[агент] », план этапа из заметки
+    // агента без срезания префикса рендерился сырым текстом.
+    const coLine = line.replace(/^(\[[^\]\n]{1,24}\])(?:\s+\1)*\s+(?=:::)/, "");
+    const co = coLine.match(CALLOUT_OPEN_RE);
     if (co) {
       endPar();
       if (callout === null) {
@@ -886,6 +1020,12 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
               // владелец отвечает прямо в чате, ответ уходит заметкой задачи
               return <ClarifyCard key={key} json={b.text || ""} />;
             }
+            if (b.lang === "result-blocks") {
+              // T1520: интерактивные блоки результата (таблица/diff/chart/
+              // approval) — серверная истина, решения владельца сохраняются
+              // на сервере; неизвестный тип/ошибка — безопасный фолбэк
+              return <ResultBlocks key={key} json={b.text || ""} />;
+            }
             if (b.lang === "mermaid") {
               return <MermaidBlock key={key} code={b.text || ""} />;
             }
@@ -924,6 +1064,12 @@ function MarkdownImpl({ text }: { text?: string }): JSX.Element {
             const body = b.text || "";
             // :::details <заголовок> — свёртываемая секция (первая строка —
             // заголовок-саммари, остальное скрыто до раскрытия)
+            // :::plan <заголовок> — план этапа в стиле вкладки «План»
+            // (T2885): карточка с прогрессом, чекбоксы, нумерация, вложенные
+            // пункты, детали — в свёртке
+            if (b.type === "plan") {
+              return <PlanCard key={key} body={b.text || ""} title={b.title} full={full} />;
+            }
             if (b.type === "details") {
               const nl = body.indexOf("\n");
               // title теперь приходит из парсера (:::details Ответ);

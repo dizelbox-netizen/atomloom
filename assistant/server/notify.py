@@ -430,6 +430,82 @@ def notify_review_blocked(task: dict, review_id: str, reason: str = "") -> None:
         log.warning("notify_review_blocked: %s", e)
 
 
+# --- уведомления автопилота целей (фаза 7 задания T2594) ----------------------
+
+# Значимые переходы цели (§7.3): работа началась, препятствие, план
+# изменён, требуется решение, цель достигнута, лимит исчерпан. На каждый
+# внутренний тик сообщение НЕ отправляется: GOAL_STAGE_CHANGED между
+# рабочими стадиями и повторные однотипные события одной цели гасятся.
+_GOAL_NOTIFIED: dict[str, set[str]] = {}
+
+_GOAL_STAGE_TEXT = dict(
+    achieved="✅ <b>Цель достигнута</b>",
+    not_achieved="🏁 <b>Цель закрыта как не достигнутая</b>")
+
+
+def _goal_event_text(kind: str, payload: dict) -> str | None:
+    """Человекопонятный текст значимого перехода или None (не значимое)."""
+    goal_id = str(payload.get("goal_id") or "")
+    seen = _GOAL_NOTIFIED.setdefault(goal_id, set())
+    if kind == "GOAL_PLANNED":
+        if "planned" in seen:
+            return None  # работа уже анонсирована — тики не дублируем
+        seen.add("planned")
+        return (f"▶ <b>Работа над целью началась</b>\n"
+                f"<code>{_esc(goal_id)}</code>")
+    if kind in ("GOAL_NEEDS_OWNER", "GOAL_ITERATION_BLOCKED"):
+        reason = str(payload.get("reason") or "")[:300]
+        sig = f"needs_owner:{reason[:80]}"
+        if sig in seen:
+            return None  # та же причина уже отправлена
+        seen.add(sig)
+        return (f"⚠ <b>Цель требует вашего решения</b>\n"
+                f"<code>{_esc(goal_id)}</code>\n{_esc(reason)}")
+    if kind == "GOAL_PLAN_CHANGED":
+        reason = str(payload.get("reason") or "")[:300]
+        return (f"🔄 <b>План цели изменён</b> "
+                f"(версия {payload.get('plan_version')})\n"
+                f"<code>{_esc(goal_id)}</code>\n{_esc(reason)}")
+    if kind == "GOAL_STAGE_CHANGED":
+        to = str(payload.get("to") or "")
+        frm = str(payload.get("from") or "")
+        if to == frm:
+            return None
+        if to in _GOAL_STAGE_TEXT:
+            return (f"{_GOAL_STAGE_TEXT[to]}\n"
+                    f"<code>{_esc(goal_id)}</code>")
+        if to == "needs_owner":
+            return (f"⏸ <b>Цель ждёт решения</b> (лимит/бюджет)\n"
+                    f"<code>{_esc(goal_id)}</code>")
+        return None  # рабочие переходы (executing/verifying) — не спамим
+    return None
+
+
+def on_goal_event(ev: dict) -> None:
+    """Подписка events.on_event (main): Telegram-уведомления о значимых
+    переходах целей. Fire-and-forget; вне живого event-loop уходит в
+    общий цикл сервера (run_coroutine_threadsafe), как notify_final_answer
+    из фоновых потоков."""
+    kind = str(ev.get("type") or "")
+    if not kind.startswith("GOAL_"):
+        return
+    text = _goal_event_text(kind, ev.get("payload") or {})
+    if not text:
+        return
+    coro = _safe(tg_send(text))
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(coro)
+    except RuntimeError:
+        try:
+            from server import main as server_main
+            loop = getattr(server_main, "_MAIN_LOOP", None)
+            if loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(coro, loop)
+        except Exception as e:  # noqa: BLE001
+            log.warning("notify_goal: %s", e)
+
+
 # --- команды ------------------------------------------------------------------
 
 async def _api(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:

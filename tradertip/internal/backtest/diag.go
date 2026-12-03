@@ -5,7 +5,9 @@ import (
 	"sort"
 	"time"
 
+	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
+	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -37,7 +39,7 @@ type DiagPoint struct {
 	VwapD             float64 // цена/VWAP − 1
 	TrendD            float64 // цена/SMA(TrendBars) − 1
 	Brdth             float64 // рыночная широта: доля бумаг корзины выше SMA20
-	Fwd               float64 // сырой результат горизонта, % (с издержками)
+	Fwd               float64 // от следующего открытия до закрытия горизонта, % после расходов
 }
 
 // DiagLevel — один уровень порога фильтра.
@@ -79,8 +81,10 @@ type DiagReport struct {
 	Tickers      int            `json:"tickers"`
 	Bars         int            `json:"bars"`
 	Signals      int            `json:"signals"`
+	Candidates   int            `json:"candidates"`
+	LabelIssues  map[string]int `json:"labelIssues,omitempty"`
 	HorizonBars  int            `json:"horizon_bars"`
-	CostPct      float64        `json:"cost_pct"` // круг издержек, % (вход+выход)
+	CostPct      float64        `json:"cost_pct"` // порог роста цены до округления по тику, %
 	RawExpect    float64        `json:"raw_expect"`
 	RawMedian    float64        `json:"raw_median"`
 	Wins         int            `json:"wins"`
@@ -106,7 +110,7 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 	if horizonBars <= 0 {
 		horizonBars = 30 // 2.5 часа на 5-минутках
 	}
-	cost := 2 * (p.Cost.CommissionPct + p.Cost.SpreadPct + p.Cost.SlippagePct) // доля
+	cost, _ := BasketRoundTripCostFloor(p.Cost, p.BuyBias, p.SellBias)
 	cache := p.Signals
 	if cache == nil {
 		cache = PrecomputeSignals(ind, stocks, p)
@@ -135,8 +139,12 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 		tickers = append(tickers, s.Ticker)
 	}
 	rep.Tickers = len(tickers)
-	mskZone := time.FixedZone("MSK", 3*60*60)
-	rep.Tickers = len(tickers)
+	pricing := newBasketPrices(stocks, p)
+	intradaySession := intraday.New(intraday.Config{Enabled: p.Intraday, HoldOvernight: p.HoldOvernight})
+	exitLead := intraday.DefaultExitBefore
+	if p.IntradayExitMin > 0 {
+		exitLead = time.Duration(p.IntradayExitMin) * time.Minute
+	}
 	// Рыночная широта: доля бумаг выше SMA(20) на каждом штампе времени.
 	brdSum := map[int64]int{}
 	brdCnt := map[int64]int{}
@@ -184,7 +192,8 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 		stepMins := stepMinutes(s.Candles)
 		arr := cache.ByTk[s.Ticker]
 		aiArr := s.AI
-		for i := 1; i < n-horizonBars; i++ {
+		staysIntraday := p.Intraday && !intradaySession.HoldOvernight(s.Ticker)
+		for i := 1; i < n; i++ {
 			if i < s.WarmupBars {
 				continue
 			}
@@ -203,27 +212,30 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 			if p.EvalWindow > 0 && i < p.EvalWindow {
 				continue // прогрев окна оценки, как в эмуляции
 			}
+			rep.Candidates++
+			signalAt, labelAt, fwd, issue := diagnosticForward(s, i, horizonBars, staysIntraday, exitLead, p, pricing)
+			if issue != "" {
+				if rep.LabelIssues == nil {
+					rep.LabelIssues = make(map[string]int)
+				}
+				rep.LabelIssues[issue]++
+				continue
+			}
+			clock := signalAt
+			if clock.IsZero() {
+				clock = s.Candles[i].Begin
+			}
+			lt := clock.In(risk.MSK)
 			pt := DiagPoint{
-				Ticker: s.Ticker,
-				Day:    s.Candles[i].Begin.In(mskZone).Format("2006-01-02"),
-				Score:  float64(cb.Score),
-				AI:     ai,
-				Price:  s.Candles[i].Close,
-				RVOL:   rvolAt(s.Candles, i),
-				Vol:    strategy.RecentVol(pr[:i+1]),
-				Brdth:  -1,
+				Ticker: s.Ticker, SignalAt: signalAt, LabelAt: labelAt,
+				Day: lt.Format(time.DateOnly), Min: lt.Hour()*60 + lt.Minute(),
+				Score: float64(cb.Score), AI: ai, Price: s.Candles[i].Close,
+				RVOL: rvolAt(s.Candles, i), Vol: strategy.RecentVol(pr[:i+1]), Brdth: -1, Fwd: fwd,
 			}
 			pt.EntryScore = pt.Score
 			if p.AIScoreMin > 0 && ai >= p.AIScoreMin && ai > pt.EntryScore {
 				pt.EntryScore = ai
 			}
-			if s.IntervalMinutes > 0 && s.IntervalMinutes <= 1440 {
-				interval := time.Duration(s.IntervalMinutes) * time.Minute
-				pt.SignalAt = s.Candles[i].Begin.Add(interval).UTC()
-				pt.LabelAt = s.Candles[i+horizonBars].Begin.Add(interval).UTC()
-			}
-			lt := s.Candles[i].Begin.In(mskZone)
-			pt.Min = lt.Hour()*60 + lt.Minute()
 			if k, ok := brdCnt[s.Candles[i].Begin.Unix()]; ok && k > 0 {
 				pt.Brdth = float64(brdSum[s.Candles[i].Begin.Unix()]) / float64(k)
 			}
@@ -245,15 +257,18 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 				}
 			}
 			pt.Confl = -float64(cb.MinOppSell) // ≥0: сила противоположного консенсуса
-			fwd := (s.Candles[i+horizonBars].Close/s.Candles[i].Close - 1) * 100
-			pt.Fwd = fwd - cost*100
 			pts = append(pts, pt)
 		}
 	}
 	rep.From, rep.To = from.Format("2006-01-02"), to.Format("2006-01-02")
 	rep.Signals = len(pts)
+	if rep.Candidates != rep.Signals {
+		rep.Warn = append(rep.Warn, fmt.Sprintf("Оценены %d из %d сигналов. Для остальных недоступна цена или полный допустимый горизонт.", rep.Signals, rep.Candidates))
+	}
 	if len(pts) == 0 {
-		rep.Warn = append(rep.Warn, "кандидатов входа нет вообще — проверьте набор стратегий/данные")
+		if rep.Candidates == 0 {
+			rep.Warn = append(rep.Warn, "Стратегии не дали сигналов покупки в проверенном окне.")
+		}
 		return rep, pts
 	}
 	sort.Slice(pts, func(i, j int) bool { return pts[i].Day < pts[j].Day })
@@ -387,15 +402,60 @@ func DiagnoseFull(ind interface{}, stocks []BasketStock, p BasketParams, horizon
 		}
 	}
 	if !anyOK && len(rep.Filters) > 0 {
-		rep.Warn = append(rep.Warn, fmt.Sprintf("ни один порог не оставляет ≥ %d сигналов — оптимизацию остановить (сигналов всего %d)", nmin, rep.Signals))
+		rep.Warn = append(rep.Warn, fmt.Sprintf("Ни один порог диагностики не оставил %d оценённых сигналов.", nmin))
 	}
 	if rep.Signals < nmin {
-		rep.Warn = append(rep.Warn, fmt.Sprintf("кандидатов %d < N_MIN %d — валидных конфигураций не будет", rep.Signals, nmin))
+		rep.Warn = append(rep.Warn, fmt.Sprintf("Оценённых сигналов меньше %d.", nmin))
 	}
 	if rep.Days > 0 && rep.Days < 15 {
 		rep.Warn = append(rep.Warn, fmt.Sprintf("торговых дней %d < 15 — выборка нерепрезентативна", rep.Days))
 	}
 	return rep, pts
+}
+
+func diagnosticForward(s BasketStock, index, horizon int, staysIntraday bool, exitLead time.Duration, p BasketParams, prices basketPrices) (signalAt, labelAt time.Time, fwd float64, issue string) {
+	if horizon >= len(s.Candles)-index {
+		return signalAt, labelAt, 0, "target_unavailable"
+	}
+	signal, entry, target := s.Candles[index], s.Candles[index+1], s.Candles[index+horizon]
+	interval := time.Duration(s.IntervalMinutes) * time.Minute
+	if interval > 0 && interval <= 24*time.Hour {
+		signalAt, labelAt = signal.Begin.Add(interval).UTC(), target.Begin.Add(interval).UTC()
+	}
+	if staysIntraday && interval < 24*time.Hour {
+		if signalAt.IsZero() || !entry.Begin.Equal(signalAt) {
+			return signalAt, labelAt, 0, "entry_bar_unavailable"
+		}
+		marketDate := signalAt.In(risk.MSK)
+		at := labelAt.In(risk.MSK)
+		cutoff := time.Date(marketDate.Year(), marketDate.Month(), marketDate.Day(), 0, 0, 0, 0, risk.MSK).
+			Add(time.Duration(intraday.DefaultCloseMinutes)*time.Minute - exitLead)
+		if at.After(cutoff) {
+			return signalAt, labelAt, 0, "target_after_intraday_exit"
+		}
+		if labelAt.Sub(signalAt) != time.Duration(horizon)*interval {
+			return signalAt, labelAt, 0, "incomplete_horizon"
+		}
+		if !basketExecutionWindow(p, s.Ticker, signal.Begin, labelAt).Allowed ||
+			basketCalendarExitDue(p, s.Ticker, labelAt.Add(-time.Nanosecond)) {
+			return signalAt, labelAt, 0, "target_outside_continuous_phase"
+		}
+	}
+	buy, reason := prices.at(s.Ticker, entry.Begin, entry.Open, true)
+	if reason != "" {
+		return signalAt, labelAt, 0, reason
+	}
+	sell, reason := prices.at(s.Ticker, target.Begin, target.Close, false)
+	if reason != "" {
+		return signalAt, labelAt, 0, reason
+	}
+	debit := buy.Price + p.Cost.Commission(buy.Price)
+	credit := sell.Price - p.Cost.Commission(sell.Price)
+	fwd = 100 * (credit/debit - 1)
+	if !finiteBasketValue(fwd) {
+		return signalAt, labelAt, 0, "nonfinite_forward_return"
+	}
+	return signalAt, labelAt, fwd, ""
 }
 
 // filterVal — значение конкретного фильтра у точки (для подсчёта уровней).

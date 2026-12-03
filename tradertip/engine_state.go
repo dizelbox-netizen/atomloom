@@ -52,6 +52,7 @@ func (e *Engine) RestoreState() {
 		return
 	}
 	e.mu.Lock()
+	e.verifyRestoredStartupReadSourcesLocked()
 	_ = e.restoreAccountingSafetyLocked(st)
 	_ = e.restoreAccountingOriginLocked(st)
 	_ = e.restoreFillCheckpointLocked(st)
@@ -77,7 +78,7 @@ func (e *Engine) RestoreState() {
 	e.mu.Lock()
 	defer func() {
 		e.mu.Unlock()
-		// Replaying history is idempotent. Never repeat model learning on recovery.
+		// Replay only the idempotent financial intake from the committed outbox.
 		if !e.fillRecoveryBlocked() {
 			e.flushClosedOutboxOriginSerial("RECOVERY")
 		}
@@ -340,8 +341,8 @@ func (e *Engine) RestoreState() {
 			id = e.nextPendingIDLocked()
 		}
 		e.pending = append(e.pending, &PendingOrder{
-			pilotFlags: j.PilotFlags,
-			CycleID:    j.CycleID, DecisionActionID: j.DecisionActionID,
+			pilotFlags: j.PilotFlags, statusReadPending: j.StatusReadPending,
+			CycleID: j.CycleID, DecisionActionID: j.DecisionActionID,
 			ProactExit:    proactive.CopyEntryExit(j.ProactExit),
 			EntryDecision: trades.CopyEntryDecision(j.EntryDecision), PolicyID: j.PolicyID, PolicyContextID: j.PolicyContextID,
 			PortfolioSelectionID: j.PortfolioSelectionID,
@@ -397,6 +398,9 @@ func (e *Engine) updateRiskCheckpointObserved(snapshot broker.AccountSnapshot, n
 func (e *Engine) updateRiskCheckpointWithClock(snapshot broker.AccountSnapshot, now time.Time, observed *risk.UpdateObservation, clock func() time.Time) (risk.State, error) {
 	e.fillMu.Lock()
 	defer e.fillMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// The snapshot can expire while waiting to update the engine state.
 	checkedAt := clock()
 	if err := snapshot.Validate(checkedAt); err != nil {
 		return e.rk.State(), err
@@ -415,8 +419,14 @@ func (e *Engine) updateRiskCheckpointWithClock(snapshot broker.AccountSnapshot, 
 	} else {
 		state, *observed = e.rk.UpdateObserved(equity, now)
 	}
+	if err := e.saveStateLocked(false, nil); err != nil {
+		// Preserve any newly observed risk halt. Withhold the valuation from
+		// the entry budget until the risk checkpoint is durable.
+		e.updateProactiveBudgetBasis(state, 0, now)
+		return state, err
+	}
 	e.updateProactiveBudgetBasis(state, equity, now)
-	return state, e.saveStateSerial()
+	return state, nil
 }
 
 // Later equity gains cannot increase the realized loss allowance. A lower
@@ -446,6 +456,15 @@ func (e *Engine) saveStateSerialWithControl(ownerModeRelease bool) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.saveStateLocked(ownerModeRelease, nil)
+}
+
+// Caller holds fillMu and mu. A prepared adaptive reset is written before it
+// becomes visible to the running controller, whose lock remains held.
+func (e *Engine) saveStateLocked(ownerModeRelease bool, preparedReset *adaptiveStateJSON) error {
+	if e.statePath == "" {
+		return nil
+	}
 	if err := e.checkPendingStateLocked(); err != nil {
 		return err
 	}
@@ -578,7 +597,9 @@ func (e *Engine) saveStateSerialWithControl(ownerModeRelease bool) error {
 		st.RiskState = &rs
 	}
 	st.AdaptiveRequired = e.adaptiveRequired
-	if ad := e.adaptiveSource(); ad != nil {
+	if preparedReset != nil {
+		st.Adaptive = preparedReset
+	} else if ad := e.adaptiveSource(); ad != nil {
 		ad.mu.Lock()
 		ad.bindSourceLocked(e.statePath)
 		failed := ad.sourceErr

@@ -51,5 +51,8 @@ func gridParamsOf(c gridCombo) backtest.BasketParams {
 		AIMinRvolEarly: c.AIMinRvolEarly,
 		// «Явный консенсус против» — зеркало live --ai-early-conflict-n 2 (GAZP 06.10).
 		AIHardConflictN: 2,
+		ATRStopK:        c.ATRStopK, ATRTakeK: c.ATRTakeK, ATRTrailK: c.ATRTrailK,
+		MarketRegimeGate: c.MarketRegimeGate, AIEarlyRelaxSize: c.AIEarlyRelaxSize,
+		ExitSignalStrong: c.ExitSignalStrong, ExitSignalProfit: c.ExitSignalProfit,
 	}
 }

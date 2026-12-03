@@ -89,10 +89,11 @@ type AIStrategy struct {
 	// shapesLock — отдельный мьютекс под картой профилей: чтение профиля (Forecast)
 	// и его подмена (refreshShapes) идут часто и не должны блокировать рекомендации.
 	shapesLock          sync.RWMutex
-	shapeRefreshMu      sync.Mutex          // serialize detached profile builds
-	shapeHistoryID      string              // protected by shapesLock; a read receipt, not fit provenance
-	shapeHistoryError   string              // protected by shapesLock
-	shapeHistoryQuality ShapeHistoryQuality // protected by shapesLock
+	shapeRefreshMu      sync.Mutex           // serialize detached profile builds
+	startupShapes       *startupShapeRefresh // guarded by shapeRefreshMu
+	shapeHistoryID      string               // protected by shapesLock; a read receipt, not fit provenance
+	shapeHistoryError   string               // protected by shapesLock
+	shapeHistoryQuality ShapeHistoryQuality  // protected by shapesLock
 
 	// forecastMu — мьютекс ПРОГНОЗНОГО состояния (fnet + recs). Прогнозные чтения
 	// (ForecastAt/ReversalPlanAt/ForecastTradePlan* — страницы /ai-strategy и /ai-forecast)
@@ -126,9 +127,11 @@ type AIStrategy struct {
 	sandboxAdmissionMu     sync.RWMutex
 	sandboxAdmission       *sandboxModelGeneration
 	sandboxRecommendations map[string]*RecommendationObservation
-	labelMu                sync.Mutex // destructive relabelling is single-flight
-	catchUpMu              sync.Mutex // whole background workflow, including phase recovery
-	lifecycleMu            sync.Mutex // recorder Open/reopen/flush and complete EOD ownership
+	labelMu                sync.Mutex              // destructive relabelling is single-flight
+	catchUpClassifier      *catchUpClassifierStage // guarded by labelMu
+	catchUpMu              sync.Mutex              // whole background workflow, including phase recovery
+	catchUpHistory         *catchUpHistory         // guarded by catchUpMu
+	lifecycleMu            sync.Mutex              // recorder Open/reopen/flush and complete EOD ownership
 	finalizationMu         sync.RWMutex
 	finalizationState      FinalizationStatus
 	// последний бар на тикер (нужен как prev для признаков).
@@ -759,7 +762,7 @@ func (s *AIStrategy) Open() {
 		return
 	}
 	defer cancel()
-	_, err = s.openResearchContext(ctx, work, "legacy_open", true)
+	_, err = s.openResearchContext(ctx, work, "legacy_open", true, false)
 	if err != nil {
 		s.log(fmt.Sprintf("[aistrat] ERROR запуск не завершён: %v", err))
 	}
@@ -1125,6 +1128,7 @@ type ModelInfo struct {
 	Trained              bool                    `json:"trained"`
 	ClassifierTraining   *ClassifierTrainingInfo `json:"classifier_training,omitempty"`
 	ForecastNetwork      bool                    `json:"forecast_network"`
+	ForecastNetworkIssue string                  `json:"forecast_network_issue,omitempty"`
 	ForecastTraining     *ForecastTrainingInfo   `json:"forecast_training,omitempty"`
 	Dataset              int                     `json:"dataset_size"`
 	EODRuns              int                     `json:"eod_runs"`
@@ -1143,8 +1147,12 @@ func (s *AIStrategy) Info() ModelInfo {
 	defer s.shapesLock.RUnlock()
 	schema, ready := s.mdl.featureInputStatus(s.cfg.StrategyNames)
 	var forecastTraining *ForecastTrainingInfo
+	var forecastNetworkIssue string
 	if s.forecastStoreError == "" && s.fnet != nil {
 		forecastTraining = s.fnet.Fit.trainingInfo()
+		if s.fnet.failedPriceCheck(time.Now()) {
+			forecastNetworkIssue = ForecastNetworkFailedPriceCheck
+		}
 	}
 	classifierTraining, evaluation := s.mdl.classifierDiagnostics()
 	if s.storageError != "" {
@@ -1159,15 +1167,16 @@ func (s *AIStrategy) Info() ModelInfo {
 		StorageError: s.storageError, ForecastStorageID: s.forecastStoreID, ForecastStorageError: s.forecastStoreError,
 		AccuracyStorageError: s.accStore.IntegrityIssue(),
 		FeatureSchema:        schema, FeatureInputReady: ready,
-		Trained:            s.mdl.Trained(),
-		ClassifierTraining: classifierTraining,
-		ForecastNetwork:    s.forecastStoreError == "" && s.fnet != nil,
-		ForecastTraining:   forecastTraining,
-		Dataset:            len(s.dataset),
-		EODRuns:            s.eodRuns,
-		LastEval:           evaluation,
-		DecisionThr:        s.cfg.Model.DecisionThreshold,
-		Algorithm:          s.cfg.Model.Algorithm,
+		Trained:              s.mdl.Trained(),
+		ClassifierTraining:   classifierTraining,
+		ForecastNetwork:      s.forecastStoreError == "" && s.fnet != nil,
+		ForecastNetworkIssue: forecastNetworkIssue,
+		ForecastTraining:     forecastTraining,
+		Dataset:              len(s.dataset),
+		EODRuns:              s.eodRuns,
+		LastEval:             evaluation,
+		DecisionThr:          s.cfg.Model.DecisionThreshold,
+		Algorithm:            s.cfg.Model.Algorithm,
 	}
 }
 

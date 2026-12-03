@@ -1,0 +1,24 @@
+{
+  "name": "Текущие внутридневные ограничения риска",
+  "description": "Значения из текущих параметров запуска. Доли капитала: 0.008 = 0.8%. Нулевые необязательные лимиты остаются незаданными и не разрешают LIVE. Изменения читаются при следующем запуске.",
+  "flags": {
+    "risk-per-trade": "0.008",
+    "risk-max-pos-share": "0.05",
+    "risk-use-vol-stop": "true",
+    "risk-stop-pct": "0.01",
+    "risk-take-pct": "0.15",
+    "risk-max-daily-loss": "0.02",
+    "risk-max-drawdown": "0",
+    "max-share": "0.005",
+    "max-positions": "0",
+    "max-entries-day": "50",
+    "max-entry-attempts-day": "0",
+    "min-entry-interval": "0s",
+    "max-daily-losers": "8",
+    "cooldown": "10m0s",
+    "after-loss-cooldown": "1h0m0s",
+    "max-order-errors": "3",
+    "order-error-cooldown": "5m0s",
+    "max-order-share": "0.10"
+  }
+}

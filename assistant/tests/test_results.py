@@ -593,3 +593,163 @@ def test_api_review_findings_endpoint(client):
         finding_ids=["F001"], comment="исправить"))
     assert rw.status_code == 200
     assert rw.json()["result"]["outcome"] == "needs_rework"
+
+
+# --- Промпт 02/30 (Proof of Work): waive / verify / evidence stale ----------
+
+def test_waive_owner_only_and_audit(tmp_path, monkeypatch):
+    """Право waive отсутствует — API отказывает; waive владельцем пишет
+    reason и аудит (by, checked_at, событие)."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="Задача")
+    cs = quality.add_check(t["id"], dict(type="human", title="одобрение"))
+    cid = cs[-1]["id"]
+    # не-владелец не может прощать гейт
+    with pytest.raises(PermissionError):
+        quality.waive_check(t["id"], cid, "не нужно", by="claude")
+    with pytest.raises(PermissionError):
+        quality.waive_check(t["id"], cid, "не нужно", by="claude#1")
+    # без причины — отказ
+    with pytest.raises(ValueError):
+        quality.waive_check(t["id"], cid, "  ", by="owner")
+    # владелец прощает с причиной
+    t2 = quality.waive_check(t["id"], cid, "риск принят, исправление не требуется",
+                             by="owner")
+    check = next(c for c in t2["quality"] if c["id"] == cid)
+    assert check["status"] == "waived"
+    assert check["by"] == "owner"
+    assert "риск принят" in check["result"]
+    assert check["checked_at"]
+    assert "waived (владельцем)" in (config.RUNTIME / (t["id"] + ".log")).read_text(encoding="utf-8")
+    # waived не блокирует завершение, но и не passed
+    assert quality.blocking(t2) == []
+    assert not quality.all_passed(t2)
+    assert quality.all_resolved(t2)
+
+
+def test_waive_unknown_check_and_disabled(tmp_path, monkeypatch):
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="Задача")
+    with pytest.raises(KeyError):
+        quality.waive_check(t["id"], "q-99", "причина", by="owner")
+    monkeypatch.setattr(config, "QUALITY_ENABLED", False)
+    with pytest.raises(PermissionError):
+        quality.waive_check(t["id"], "q-1", "причина", by="owner")
+
+
+def test_verify_evidence_stale(tmp_path, monkeypatch):
+    """«Источник изменился после проверки — evidence stale»: изменение файла
+    артефакта ломает sha256; POST verify понижает outcome до needs_rework,
+    в том числе после независимого ревью (verified)."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="Задача")
+    art_file = config.RUNTIME / "report.txt"
+    art_file.write_text("первая версия", encoding="utf-8")
+    art = results.register_artifact(t["id"], "file", path=str(art_file),
+                                    attempt_id="run-001", scope="code")
+    assert art["attempt_id"] == "run-001" and art["scope"] == "code"
+    r = results.save_result(t["id"], _minimal_result(
+        checks=[dict(name="тесты прошли", status="passed",
+                     evidence_refs=[art["id"]])]), by="claude")
+    # первый verify: артефакт цел — проблем нет, outcome не завышается
+    out = results.verify_result(t["id"], by="system")
+    assert out["problems"] == [] and out["lowered"] is False
+    assert out["outcome"] == "completed_unverified"
+    assert out["evidence"]["artifacts"][art["id"]] == "intact"
+    # источник изменился после проверки — evidence stale
+    art_file.write_text("изменённая версия", encoding="utf-8")
+    out2 = results.verify_result(t["id"], by="system")
+    assert out2["lowered"] is True
+    assert out2["outcome"] == "needs_rework"
+    assert any("целостность" in p for p in out2["problems"])
+    meta = results.read_result_full(t["id"])["meta"]
+    assert meta["last_verify"]["lowered"] is True and meta["last_verify"]["problems"]
+    # повторный verify идемпотентен (уже needs_rework — не понижается дважды)
+    out3 = results.verify_result(t["id"], by="system")
+    assert out3["outcome"] == "needs_rework"
+
+
+def test_verify_without_protocol_is_inconclusive(tmp_path, monkeypatch):
+    """Агент написал «тесты прошли», но протокола (проверки/доказательств)
+    нет — verified не выставляется, гейты остаются непройденными."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="Задача")
+    store.update_task(t["id"], risk="high")
+    results.save_result(t["id"], _minimal_result(
+        summary="исправил баг, тесты прошли"), by="claude")
+    v = results.verification(t["id"])
+    assert v["verified"] is False
+    assert v["correctness"] == "not_claimed_by_engine"
+    # без findings/checks уровень не поднимается выше L1-L2
+    assert v["achieved"] in (None, "L1", "L2")
+
+
+def test_rework_cycle_limit_regular_task(tmp_path, monkeypatch):
+    """Промпт 02/30 п.7: число rework-циклов обычной задачи ограничено —
+    после max_rework автопереоткрытие прекращается."""
+    _prep(tmp_path, monkeypatch)
+    t = store.create_task(text="Задача")
+    results.save_result(t["id"], _minimal_result(findings=[
+        dict(id="F001", title="Проблема")]), by="claude")
+    store.update_task(t["id"], status="done", assignee="")
+    limit = quality.max_rework(t)
+    for i in range(limit):
+        results.request_rework(t["id"], ["F001"], comment="цикл %d" % i)
+        store.update_task(t["id"], status="done", assignee="")
+    # следующий rework не переоткрывает задачу
+    out = results.request_rework(t["id"], ["F001"], comment="сверх предела")
+    assert out["result"]["outcome"] == "needs_rework"
+    assert store.read_task(t["id"])["status"] == "done"
+    assert any("Предел доработок" in n
+               for n in store.read_task(t["id"]).get("notes") or [])
+
+
+def test_api_waive_outcome_evidence_verify(client):
+    """API контракты: waive (403 не-владельцу), /outcome разделяет
+    исполнение и проверку, /evidence показывает артефакты и статусы,
+    /verify — серверная перевалидация."""
+    tid = client.post("/api/tasks", json=dict(text="Задача")).json()["id"]
+    client.post("/api/tasks/%s/result" % tid,
+                json=dict(result=_minimal_result(), by="claude"))
+    resp = client.post("/api/tasks/%s/quality" % tid,
+                       json=dict(type="human", title="одобрение"))
+    assert resp.status_code == 200
+    cid = resp.json()["checks"][-1]["id"]
+    # право waive отсутствует — API отказывает
+    resp = client.post("/api/tasks/%s/quality/%s/waive" % (tid, cid),
+                       json=dict(reason="хочу", by="claude"))
+    assert resp.status_code == 403
+    # без причины — 400
+    resp = client.post("/api/tasks/%s/quality/%s/waive" % (tid, cid),
+                       json=dict(reason=" ", by="owner"))
+    assert resp.status_code == 400
+    # владелец прощает
+    resp = client.post("/api/tasks/%s/quality/%s/waive" % (tid, cid),
+                       json=dict(reason="риск принят владельцем", by="owner"))
+    assert resp.status_code == 200
+    assert resp.json()["quality"][-1]["status"] == "waived"
+    # /outcome: исполнение и проверка раздельно
+    resp = client.get("/api/tasks/%s/outcome" % tid)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["execution_status"] in ("open", "done")
+    assert body["outcome"] == "completed_unverified"
+    # независимое ревью не проводилось — verified движком не выставляется
+    assert body["verification"]["independent_review"] is False
+    # /evidence: реестр + статусы ссылок
+    resp = client.get("/api/tasks/%s/evidence" % tid)
+    assert resp.status_code == 200
+    assert resp.json()["artifacts"] == []
+    assert resp.json()["evidence"]["problems"] == []
+    # /verify идемпотентен и не завышает outcome
+    resp = client.post("/api/tasks/%s/verify" % tid, json=dict(by="system"))
+    assert resp.status_code == 200
+    assert resp.json()["outcome"] == "completed_unverified"
+    assert resp.json()["problems"] == []
+    # несуществующая задача — 404
+    assert client.get("/api/tasks/nope/outcome").status_code == 404
+    # старая задача без структурированного результата по-прежнему отображается
+    tid2 = client.post("/api/tasks", json=dict(text="Без результата")).json()["id"]
+    resp = client.get("/api/tasks/%s/outcome" % tid2)
+    assert resp.status_code == 200 and resp.json()["outcome"] is None
+    assert client.get("/api/tasks/%s/evidence" % tid2).status_code == 200

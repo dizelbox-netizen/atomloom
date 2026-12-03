@@ -109,6 +109,257 @@ export const revokeGrant = (id: string, comment = "") =>
     body: JSON.stringify({ comment }),
   });
 
+// Предпросмотр последствий (Dry Run, фича 21/30, T1499): ActionPlan с
+// preview/approve/apply; approve — только владелец.
+export type ActionPlan = {
+  plan_id: string;
+  schema_version: number;
+  status: string; // preview | approved | applied | partial | stale | cancelled | expired
+  tool_id: string;
+  title?: string;
+  requester?: string;
+  task_id?: string;
+  hash: string;
+  hash_ok: boolean;
+  targets: { task_id: string; rev: number; title?: string; fields?: Record<string, unknown> }[];
+  targets_count: number;
+  diff: Record<string, unknown>[];
+  warnings: string[];
+  risk: string;
+  rollback: string | null;
+  supported: boolean;
+  created_at?: string;
+  expires_at?: string;
+  approved_by?: string;
+  approved_at?: string;
+  result?: {
+    applied: { task_id: string }[];
+    failed: { task_id: string | null; reason: string }[];
+    conflicts: { task_id: string; reason: string }[];
+    applied_count: number;
+    failed_count: number;
+  } | null;
+};
+export type ApplyOutcome = {
+  already_applied: boolean;
+  status: string;
+  result: ActionPlan["result"];
+  plan: ActionPlan;
+};
+export const previewActions = (payload: {
+  tool_id: string;
+  actions: Record<string, unknown>[];
+  title?: string;
+  task_id?: string;
+  ttl_s?: number;
+}) =>
+  api<ActionPlan>("/api/actions/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const listActionPlans = () =>
+  api<{ plans: ActionPlan[] }>("/api/actions");
+export const approveActionPlan = (id: string, comment = "") =>
+  api<ActionPlan>(`/api/actions/${id}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ comment }),
+  });
+export const cancelActionPlan = (id: string, comment = "") =>
+  api<ActionPlan>(`/api/actions/${id}/cancel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ comment }),
+  });
+export const applyActionPlan = (id: string, idempotencyKey: string) =>
+  api<ApplyOutcome>(`/api/actions/${id}/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idempotency_key: idempotencyKey }),
+  });
+
+// Автопилот целей (фича 01/30, T1501): Goal над Task — измеримый критерий,
+// итерации через обычные задачи, оценки с доказательствами, needs_owner.
+export type GoalTimelineEntry = {
+  ts: string;
+  actor: string;
+  event: string;
+  detail?: string;
+};
+// Фаза 7 (T2594): ход прогона цели — стратегия, бюджет, подтверждённые
+// результаты, неудачные гипотезы, причины перепланирования, решения
+export type GoalView = {
+  goal_id: string;
+  strategy?: {
+    mode: string;
+    mode_label: string;
+    skills: string[];
+    agents: string[];
+    plan_version?: number;
+  };
+  budget?: {
+    iterations_used: number;
+    max_iterations: number;
+    max_tasks?: number;
+    elapsed_s: number;
+    wallclock_limit_s?: number;
+  };
+  confirmed_results?: { task_id: string; summary: string }[];
+  failed_attempts?: {
+    observed: number;
+    target: number;
+    note: string;
+    checked_at?: string;
+  }[];
+  replan_reasons?: {
+    kind: string;
+    reason: string;
+    from_version: number;
+    to_version: number;
+  }[];
+  decisions_needed?: string[];
+};
+export type GoalRun = {
+  run_id: string;
+  goal_id: string;
+  stage: string; // planned | executing | verifying | needs_owner | achieved | not_achieved
+  iteration: number;
+  task_ids: string[];
+  evidence_refs: string[];
+  next_action: string;
+  started_at?: string;
+};
+export type Goal = {
+  goal_id: string;
+  revision: number;
+  title: string;
+  success_metric: { criterion_id: string; direction: string; unit: string };
+  baseline: number;
+  target: number;
+  deadline?: string;
+  risk_class: string;
+  scope?: string;
+  max_iterations: number;
+  allowed_actions: string[];
+  status: string; // draft | active | paused | achieved | not_achieved | cancelled
+  run: GoalRun | null;
+  progress: number | null;
+  last_evaluation: {
+    criterion_id: string;
+    observed_value: number;
+    evidence_refs: string[];
+    passed: boolean;
+    checked_at: string;
+    note?: string;
+  } | null;
+  created_at?: string;
+  updated_at?: string;
+};
+export const createGoal = (payload: Record<string, unknown>) =>
+  api<Goal>("/api/goals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const listGoals = () => api<{ goals: Goal[] }>("/api/goals");
+export const getGoal = (id: string) => api<Goal>(`/api/goals/${id}`);
+export const goalAction = (id: string, action: string) =>
+  api<Goal>(`/api/goals/${id}/${action}`, { method: "POST" });
+export const goalNextIteration = (id: string) =>
+  api<Goal>(`/api/goals/${id}/next-iteration`, { method: "POST" });
+export const goalEvaluate = (
+  id: string,
+  observed_value: number,
+  evidence_refs: string[],
+) =>
+  api<Goal>(`/api/goals/${id}/evaluate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ observed_value, evidence_refs }),
+  });
+export const goalTimeline = (id: string) =>
+  api<{ goal_id: string; timeline: GoalTimelineEntry[] }>(
+    `/api/goals/${id}/timeline`,
+  );
+export const goalView = (id: string) =>
+  api<GoalView>(`/api/goals/${id}/view`);
+
+// Фабрика тестов (фича 28/30, T1518): TestPlan по диффу, прогоны,
+// приёмка (только владелец) и сводка в Quality.
+export type TestScenario = {
+  kind: string;
+  title: string;
+  hits: string[];
+  duplicates: string[];
+  generatable: boolean;
+};
+export type TestArtifact = {
+  artifact_id: string;
+  scenario: string;
+  kind: string;
+  requirement_ref: string;
+  file_ref: string;
+  review_status: string; // pending | accepted | rejected
+  reviewed_by?: string | null;
+  accepted_path?: string | null;
+  baseline_result: string; // passed | failed | error | timeout | not_run
+  after_result?: string | null;
+};
+export type TestRunRow = {
+  artifact_id: string;
+  attempt: number;
+  environment: string;
+  status: string;
+  output_tail?: string;
+  actor: string;
+  at?: string;
+};
+export type TestPlan = {
+  plan_id: string;
+  schema_version: number;
+  task_id: string;
+  diff_ref: string;
+  requirements: string[];
+  risk_class: string;
+  commands: string[];
+  affected_files: string[];
+  changed_symbols: string[];
+  scenarios: TestScenario[];
+  artifacts: TestArtifact[];
+  runs: TestRunRow[];
+  status: string;
+  actor: string;
+  created_at: string;
+};
+export type TestReport = {
+  task_id: string;
+  summary: {
+    plans: number;
+    artifacts: number;
+    passed: number;
+    failed: number;
+    not_run: number;
+    accepted: number;
+    rejected: number;
+  };
+  plans: TestPlan[];
+  quality: { checks: Record<string, unknown>[]; rework_count: number };
+};
+export const listTestPlans = () =>
+  api<{ plans: TestPlan[] }>("/api/test-factory");
+export const acceptTestArtifact = (
+  taskId: string,
+  planId: string,
+  artifactId: string,
+  decision: "accepted" | "rejected",
+) =>
+  api<TestPlan>(`/api/tasks/${taskId}/tests/accept`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: planId, artifact_id: artifactId, decision }),
+  });
+
 export const listTasks = (params?: { status?: string; tag?: string; q?: string }) => {
   const qs = new URLSearchParams();
   if (params?.status) qs.set("status", params.status);
@@ -177,6 +428,57 @@ export type TaskResultFull = {
 export const getTaskResult = (id: string) =>
   api<TaskResultFull | null>(`/api/tasks/${id}/result`).catch(() => null);
 
+/** Проект из результата (промпт 30/30, T1516): черновик конвертации. */
+export type ProjectDraftNode = {
+  key: string;
+  title: string;
+  text?: string;
+  decision: "approved" | "proposed" | "excluded";
+  severity?: string;
+  verification_status?: string;
+  origin?: string;
+  provenance?: { finding_id?: string; source_task?: string;
+    source_attempt?: string; source_result_version?: number;
+    source_result_hash?: string };
+};
+export type ProjectDraft = {
+  schema_version: string;
+  draft_id: string;
+  status: string;
+  source_task: string;
+  source_attempt?: string;
+  source_result_hash: string;
+  source_result_version?: number;
+  idempotency_key: string;
+  title: string;
+  goal: string;
+  criteria: string[];
+  risks?: string[];
+  task_nodes: ProjectDraftNode[];
+  duplicates?: Array<{ task_id?: string; match?: string; idempotency_key?: string }>;
+};
+export type ProjectConversion = {
+  reused?: boolean;
+  run: { run_id?: string; status: string; parent_id?: string;
+    created_task_ids: string[]; idempotency_key?: string; error?: string };
+  parent?: { id: string; text?: string };
+  stages?: string[];
+};
+export const previewProjectDraft = (id: string) =>
+  api<ProjectDraft>(`/api/tasks/${id}/to-project/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const confirmProjectDraft = (id: string, payload: Record<string, unknown>) =>
+  api<ProjectConversion>(`/api/tasks/${id}/to-project/confirm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const getProjectDraft = (draftId: string) =>
+  api<ProjectDraft>(`/api/project-drafts/${draftId}`);
+
 /** Зарегистрированные артефакты задачи (Artifact Registry, §28). */
 export type TaskArtifact = {
   id: string;
@@ -194,6 +496,221 @@ export const getTaskArtifacts = (id: string) =>
 /** Ссылка на содержимое артефакта (raw=true — как файл, открывается в новой вкладке). */
 export const artifactUrl = (taskId: string, artifactId: string) =>
   `/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}?raw=1`;
+
+/** Карта доказательств (промпт 17/30, T1494): claims + пробелы. */
+export type EvidenceMapClaim = {
+  claim_id: string; text?: string; kind?: string; status?: string;
+  effective_status?: string; severity?: string; source?: string;
+  verification?: { method?: string; by?: string; llm?: boolean; note?: string };
+  evidence: Array<{ evidence_id: string; artifact_id?: string; source_type?: string; relation?: string }>;
+};
+export type TaskEvidenceMap = {
+  task_id: string; claims: EvidenceMapClaim[];
+  gaps: Array<{ claim_id: string; text?: string; reason?: string }>;
+};
+export const getTaskClaims = (id: string) =>
+  api<TaskEvidenceMap>(`/api/tasks/${encodeURIComponent(id)}/claims`);
+
+/** Превью подтверждения (источник, sha256, excerpt содержимого). */
+export type EvidencePreview = {
+  evidence_id: string; task_id: string; claim_id?: string;
+  source_type?: string; relation?: string; integrity?: string;
+  artifact?: { id?: string; name?: string; type?: string; sha256?: string; origin?: string; access?: string };
+  excerpt?: string; truncated?: boolean;
+};
+export const evidencePreview = (evidenceId: string) =>
+  api<EvidencePreview>(`/api/evidence/${encodeURIComponent(evidenceId)}/preview`);
+
+/** Совет экспертов (промпт 05/30, T1503): независимые варианты, сравнение
+ * reviewer по рубрике, решение. 404 (совет не запускался) -> null. */
+export type CouncilExpert = {
+  candidate_id: string; provider: string; model: string;
+  status: string; error?: string; reason?: string; workspace?: string;
+};
+export type CouncilOpinion = {
+  candidate_id: string; provider: string; model: string;
+  proposal: string; assumptions: string[]; evidence_refs: string[];
+  tests: string[]; failure_modes: string[]; confidence_description: string;
+  cost?: { chars?: number }; workspace?: string;
+};
+export type CouncilDecision = {
+  status: string; selected: string; selected_by?: string; comment?: string;
+  criteria?: Record<string, unknown>; unresolved: string[];
+  verified_by: Array<{ kind?: string; ref?: string }>;
+  verified?: boolean;
+};
+export type CouncilRun = {
+  schema_version: string; task_id: string; run_id: string;
+  status: string;
+  experts: CouncilExpert[]; experts_independent: boolean;
+  opinions: CouncilOpinion[];
+  comparison: null | {
+    summary?: string;
+    scores?: Record<string, Record<string, string>>;
+    selected: string; selected_status: string; unresolved: string[];
+    reviewer?: { provider: string; model: string };
+    reviewer_independent?: boolean;
+  };
+  decision: CouncilDecision | null;
+  created_at?: string; updated_at?: string;
+};
+export const getCouncil = (id: string) =>
+  api<CouncilRun>(`/api/tasks/${encodeURIComponent(id)}/council`).catch(() => null);
+export const runCouncil = (
+  id: string,
+  payload: { criteria?: string[]; max_experts?: number; timeout_s?: number; budget?: number; idempotency_key?: string },
+) =>
+  api<CouncilRun>(`/api/tasks/${encodeURIComponent(id)}/council/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const councilDecision = (
+  id: string,
+  payload: { selected: string; comment?: string; verified_by?: Array<{ kind: string; ref: string }> },
+) =>
+  api<CouncilRun>(`/api/tasks/${encodeURIComponent(id)}/council/decision`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+/** Живая карта проектов (промпт 23/30, T1519): связи task/skill/knowledge/
+ * decision/service/code_ref/doc и радиус влияния. */
+export type GraphEntityRef = { kind: string; id: string; scope?: string };
+export type GraphEdgeView = {
+  edge_id: string; from_: GraphEntityRef; to: GraphEntityRef;
+  relation: string; status: string; confidence?: number;
+  direction: "in" | "out"; source_ref?: string;
+  from_label?: string; to_label?: string;
+  target_missing?: boolean; source_missing?: boolean;
+};
+export type GraphNeighbors = {
+  entity: GraphEntityRef; label: string; exists: boolean;
+  edges: GraphEdgeView[];
+  counts?: { total: number; confirmed: number; proposed: number };
+};
+export type GraphImpactAffected = {
+  kind: string; id: string; label: string; depth: number;
+  relation: string; status: string; via?: string;
+  edge_id?: string; exists: boolean;
+};
+export type GraphImpact = {
+  entity: GraphEntityRef; label: string; exists: boolean;
+  affected: GraphImpactAffected[]; truncated: boolean;
+  counts?: { nodes: number; max_depth: number; max_nodes: number };
+};
+export const graphNeighbors = (kind: string, id: string, viewer = "owner") =>
+  api<GraphNeighbors>(`/api/graph/neighbors?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}&viewer=${encodeURIComponent(viewer)}`);
+export const graphImpact = (kind: string, id: string, depth = 3, maxNodes = 200, viewer = "owner") =>
+  api<GraphImpact>(`/api/graph/impact?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}&depth=${depth}&max_nodes=${maxNodes}&viewer=${encodeURIComponent(viewer)}`);
+
+/** Детектор неопределённости (промпт 18/30, T1495): что не удалось
+ * подтвердить, конфликт/устаревание источников и риск-политика. */
+export type UncertaintyItem = {
+  uncertainty_id: string; statement: string; type: string;
+  impact: "low" | "medium" | "high"; policy: string;
+  claim_ref?: string; evidence_refs?: string[];
+  verification_action?: string; unresolved: boolean;
+  resolution?: { outcome: string; note?: string; by?: string; at?: string } | null;
+  source?: string; created_by?: string; created_at?: string; updated_at?: string;
+};
+export type UncertaintySummary = {
+  total: number; unresolved: number; resolved: number;
+  by_type: Record<string, number>; by_impact: Record<string, number>;
+  blocking: string[]; allow_auto: boolean; policy_action: string;
+};
+export type TaskUncertainties = {
+  schema_version?: string; task_id: string; items: UncertaintyItem[];
+  summary?: UncertaintySummary; updated_at?: string;
+};
+export const getTaskUncertainties = (id: string) =>
+  api<TaskUncertainties>(`/api/tasks/${encodeURIComponent(id)}/uncertainties`);
+export const detectUncertainties = (id: string) =>
+  api<TaskUncertainties>(`/api/tasks/${encodeURIComponent(id)}/uncertainties/detect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const resolveUncertainty = (
+  id: string, uncertaintyId: string, outcome: string, note = "",
+) =>
+  api<UncertaintyItem>(
+    `/api/tasks/${encodeURIComponent(id)}/uncertainties/${encodeURIComponent(uncertaintyId)}/resolve`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ outcome, note }),
+    },
+  );
+
+/** Автоматический исследователь (промпт 22/30, T1504): гипотезы ->
+ * проверки -> выводы, бюджет и причина остановки. */
+export type ResearchHypothesis = {
+  hypothesis_id: string; claim: string; prediction?: string;
+  evidence_needed?: string;
+  status: "untested" | "supported" | "rejected" | "inconclusive";
+  observation_ids?: string[]; problems?: string[];
+  created_by?: string; created_at?: string; updated_at?: string;
+};
+export type ResearchRun = {
+  run_id: string; task_id: string; question: string; scope?: string;
+  prohibited_sources?: string[]; hypothesis_limit: number;
+  experiment_budget: number; deadline?: string; expected_evidence?: string;
+  status: "active" | "completed" | "stopped"; stop_reason?: string;
+  plan?: { kind: string; title: string; status: string }[];
+  hypotheses: ResearchHypothesis[];
+  observations: {
+    observation_id: string; hypothesis_id: string; source_type: string;
+    artifact_id: string; relation: string; text?: string;
+    judge?: string; created_by?: string; created_at?: string;
+  }[];
+  budget?: { steps_used: number; experiments_used: number };
+  report?: {
+    facts?: { observation_id: string; source_type: string; artifact_id: string;
+      relation: string; text?: string }[];
+    supported?: string[]; rejected?: string[]; uncertain?: string[];
+    gaps?: { hypothesis_id: string; claim: string }[];
+    next_experiment?: string[]; stop_reason?: string; disclaimer?: string;
+  } | null;
+  created_at?: string; updated_at?: string;
+};
+export type ResearchRunSummary = {
+  run_id: string; task_id: string; question: string;
+  status: "active" | "completed" | "stopped"; stop_reason?: string;
+  hypotheses: number; observations: number;
+  budget?: { steps_used: number; experiments_used: number };
+  created_at?: string; updated_at?: string;
+};
+export const listResearchRuns = (taskId: string) =>
+  api<{ runs: ResearchRunSummary[] }>(
+    `/api/research/runs?task_id=${encodeURIComponent(taskId)}`);
+export const getResearchRun = (runId: string) =>
+  api<ResearchRun>(`/api/research/runs/${encodeURIComponent(runId)}`);
+export const createResearchRun = (taskId: string, question: string,
+  scope = "", experimentBudget = 5, by = "agent") =>
+  api<ResearchRun>(`/api/research/runs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task_id: taskId, question, scope,
+      experiment_budget: experimentBudget, by }),
+  });
+export const continueResearchRun = (runId: string, by = "owner") =>
+  api<{ run_id: string; step: string; action: string; message: string;
+    run: ResearchRun }>(
+    `/api/research/runs/${encodeURIComponent(runId)}/continue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ by }),
+    });
+export const stopResearchRun = (runId: string, reason = "human_decision",
+  by = "owner") =>
+  api<{ run_id: string; action: string; run: ResearchRun }>(
+    `/api/research/runs/${encodeURIComponent(runId)}/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason, by }),
+    });
 
 /** Полная стоимость и скорость поручения (assistant-013, T740): фазы времени
  * из истории задач + токены/кэш/повторы/ошибки из логов o3-прокси.
@@ -254,6 +771,86 @@ export const setExecutionBudget = (id: string, budget: ExecutionBudget) =>
 
 export const getTaskCost = (id: string) =>
   api<TaskCost>(`/api/tasks/${id}/cost`);
+
+// Умная экономия моделей (T1500, промпт 26/30): последнее RouteDecision
+// задачи — «почему выбрана модель» (hard-фильтры, кандидаты, reason).
+export type RoutingCandidate = {
+  provider: string;
+  model: string;
+  readiness?: string;
+  score: number | null;
+  reason?: string;
+  blocked?: string[];
+};
+
+export type TaskRoutingDecision = {
+  schema_version: number;
+  task_id: string;
+  role?: string;
+  mode?: string;
+  policy_version: string;
+  task_class: string;
+  created_at?: string;
+  selected: RoutingCandidate | null;
+  reason: string;
+  candidates: RoutingCandidate[];
+};
+
+export const getTaskRouting = (id: string) =>
+  api<TaskRoutingDecision>(`/api/routing/decisions/${encodeURIComponent(id)}`);
+
+// Машина времени выполнения (T1498, промпт 16/30): append-only хроника
+// попыток с курсорной пагинацией, список попыток и их сравнение.
+export type TimelineEvent = {
+  event_id: string;
+  parent_event_id?: string | null;
+  type: string;
+  at: string;
+  actor: string;
+  task_id: string;
+  attempt_id?: string | null;
+  summary: string;
+  source: string;
+  payload?: Record<string, unknown>;
+};
+
+export type TimelinePage = {
+  task_id: string;
+  schema_version: string;
+  events: TimelineEvent[];
+  total: number;
+  cursor: number;
+  next_cursor?: number | null;
+};
+
+export type TaskAttempt = {
+  attempt_id: string;
+  agent: string;
+  started?: string | null;
+  finished?: string | null;
+  status?: string | null;
+  result_summary?: string | null;
+  result_status?: string | null;
+  usage?: Record<string, number | null> | null;
+};
+
+export type AttemptsCompare = {
+  task_id: string;
+  schema_version: string;
+  left: TaskAttempt;
+  right: TaskAttempt;
+  differences: { field: string; label: string; left: unknown; right: unknown }[];
+  same: boolean;
+};
+
+export const getTaskTimeline = (id: string, cursor = 0, limit = 50, kind = "all") =>
+  api<TimelinePage>(`/api/tasks/${id}/timeline?cursor=${cursor}&limit=${limit}&kind=${encodeURIComponent(kind)}`);
+
+export const getTaskAttempts = (id: string) =>
+  api<{ task_id: string; attempts: TaskAttempt[]; count: number }>(`/api/tasks/${id}/attempts`);
+
+export const compareTaskAttempts = (id: string, left: string, right: string) =>
+  api<AttemptsCompare>(`/api/tasks/${id}/attempts/compare?left=${encodeURIComponent(left)}&right=${encodeURIComponent(right)}`);
 
 
 export const createTask = (payload: {
@@ -513,6 +1110,65 @@ export const aiDraftSkill = (prompt: string) =>
       body: JSON.stringify({ prompt }),
     });
 
+/** Фабрика навыков (P1-06, T1514): предложения из повторяемых done-задач. */
+export type SkillOpportunityInput = {
+  name: string;
+  type?: "string" | "number";
+  required?: boolean;
+  description?: string;
+  secret_filtered?: boolean;
+};
+
+export type SkillOpportunity = {
+  cluster_id: string;
+  task_ids: string[];
+  size: number;
+  common_keywords: string[];
+  common_tags: string[];
+  score: number;
+  verified_quality: boolean;
+  kind: "new" | "improvement";
+  similar_existing_skills: Array<{ name: string; title?: string; similarity: number }>;
+  suggested_name: string;
+  suggested_title: string;
+  template: string;
+  inputs: SkillOpportunityInput[];
+  success_criteria: string[];
+  needs_review: boolean;
+  status: "proposed" | "drafted" | "dismissed";
+  draft_id?: string;
+  evidence?: { tasks?: Array<{ id: string; quality_confirmed: boolean }>; param_samples?: Array<{ name: string; sample?: string; secret_filtered?: boolean }> };
+};
+
+export type SkillFactoryDraft = {
+  schema_version: number;
+  draft_id: string;
+  cluster_id: string;
+  name: string;
+  title: string;
+  template: string;
+  inputs: SkillOpportunityInput[];
+  success_criteria: string[];
+  source_tasks: string[];
+  validation_errors: string[];
+  needs_review: boolean;
+};
+
+export const listSkillOpportunities = () =>
+  api<{ enabled: boolean; min_cluster: number; opportunities: SkillOpportunity[] }>(
+    "/api/skills/opportunities",
+  );
+export const createSkillOpportunityDraft = (clusterId: string) =>
+  api<{ draft: SkillFactoryDraft; duplicate: boolean }>(
+    `/api/skills/opportunities/${encodeURIComponent(clusterId)}/draft`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
+  );
+export const dismissSkillOpportunity = (clusterId: string) =>
+  api<{ ok: boolean }>(
+    `/api/skills/opportunities/${encodeURIComponent(clusterId)}/dismiss`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
+  );
+
 export const patchTask = (id: string, patch: Record<string, unknown>) =>
   api<Task>(`/api/tasks/${id}`, {
     method: "PATCH",
@@ -689,6 +1345,63 @@ export type LlmMetrics = {
 };
 
 export const getLlmMetrics = () => api<LlmMetrics>("/api/llm/metrics");
+
+/** Compute-кластер (фича 24, T1521): воркеры, очередь заданий, операции. */
+export type ComputeWorker = {
+  id: string;
+  host: string;
+  os_name: string;
+  work_types: string[];
+  caps: string[];
+  max_jobs: number;
+  active: number;
+  last_seen: number;
+  registered: number;
+  online: boolean;
+};
+
+export type ComputeJob = {
+  id: string;
+  type: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  operation?: string;
+  op_version?: string;
+  workflow_ref?: string;
+  progress?: { value?: number; message?: string; at?: number } | null;
+  result?: unknown;
+  error?: string | null;
+  created: number;
+  started?: number | null;
+  finished?: number | null;
+  worker?: string | null;
+};
+
+export type ComputeOperation = {
+  version: string;
+  description?: string;
+  required: string[];
+};
+
+export type ComputeStatus = {
+  workers: ComputeWorker[];
+  jobs_by_status: Record<string, number>;
+  jobs_total: number;
+  limits: {
+    jobs_per_worker: number;
+    payload_max_bytes: number;
+    artifact_max_bytes: number;
+    worker_stale_s: number;
+  };
+  work_types: string[];
+};
+
+export const getComputeStatus = () => api<ComputeStatus>("/api/compute/status");
+export const getComputeJobs = (limit = 20) =>
+  api<{ jobs: ComputeJob[] }>(`/api/compute/jobs?limit=${limit}`);
+export const getComputeOperations = () =>
+  api<{ operations: Record<string, ComputeOperation> }>(
+    "/api/compute/operations",
+  );
 
 /** Дашборд качества очереди (T427/P4-17) */
 export type QualityDashboard = {
@@ -1328,6 +2041,111 @@ export const searchRejectedKnowledge = (f: { service?: string; code_ref?: string
     "/api/knowledge/entries/rejected" + (s ? `?${s}` : ""));
 };
 
+/** Свежесть знаний (промпт 19/30, T1497): записи, требующие проверки. */
+export type StaleKnowledgeItem = {
+  id: string;
+  title?: string;
+  scope?: string;
+  kind?: string;
+  status?: string;
+  effective_status?: string;
+  reasons: string[];
+  source_state?: string;
+  provenance_ref?: string;
+  last_checked_at?: string;
+  observed_at?: string;
+  superseded_by?: string;
+  revisit_if?: string;
+};
+
+export type StaleKnowledgeView = {
+  schema_version: number;
+  entries: StaleKnowledgeItem[];
+  metrics: {
+    scanned: number;
+    stale: number;
+    stale_share: number;
+    checked_total: number;
+    time_to_revalidate_s?: number | null;
+  };
+};
+
+export const getStaleKnowledge = () =>
+  api<StaleKnowledgeView>("/api/knowledge/stale");
+
+/** «Проверить актуальность»: сверить исходник с записанным хэшем. */
+export const revalidateKnowledgeEntry = (kid: string) =>
+  api<{ ok: boolean; source_state: string; recommendation: string; status: string }>(
+    `/api/knowledge/entries/item/revalidate?kid=${encodeURIComponent(kid)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ by: "owner" }),
+    });
+
+/** Реестр решений (промпт 20/30, T1496): DecisionRecord поверх Knowledge Engine. */
+export type DecisionRecord = {
+  id: string;
+  scope: string;
+  decision_type: string;
+  status: string;
+  title?: string;
+  topic?: string;
+  problem?: string;
+  body?: string;
+  service?: string;
+  alternatives?: string[];
+  rejected_options?: string[];
+  choice?: string;
+  reason?: string;
+  revisit_if?: string;
+  related_tasks?: string[];
+  decided_by?: string;
+  decided_at?: string;
+  decision_summary?: string;
+  already_decided?: boolean;
+  match_reason?: string[];
+  updated?: string;
+  version?: number;
+  [key: string]: unknown;
+};
+
+export type DecisionHistory = {
+  entry: DecisionRecord;
+  history: { at: string; action: string; by: string; comment?: string }[];
+  revisions: DecisionRecord[];
+};
+
+export const searchDecisions = (f: { scope?: string; q?: string; type?: string; status?: string; service?: string; limit?: number } = {}) => {
+  const qs = new URLSearchParams();
+  if (f.scope) qs.set("scope", f.scope);
+  if (f.q) qs.set("q", f.q);
+  if (f.type) qs.set("type", f.type);
+  if (f.status) qs.set("status", f.status);
+  if (f.service) qs.set("service", f.service);
+  if (f.limit) qs.set("limit", String(f.limit));
+  const s = qs.toString();
+  return api<{ entries: DecisionRecord[]; types: string[] }>("/api/decisions" + (s ? `?${s}` : ""));
+};
+
+export const createDecision = (payload: Record<string, unknown>) =>
+  api<{ ok: boolean; entry: DecisionRecord }>("/api/decisions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+/** Предложение пересмотра: новая proposed-запись, старое решение не меняется. */
+export const proposeDecisionRevisit = (id: string, payload: { conditions: string; reason?: string }) =>
+  api<{ ok: boolean; entry: DecisionRecord }>(
+    `/api/decisions/${encodeURIComponent(id)}/propose-revisit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+export const getDecisionHistory = (id: string) =>
+  api<DecisionHistory>(`/api/decisions/${encodeURIComponent(id)}/history`);
+
 /** Табло «Мой клон» (вкладка «Дела», уточнение владельца 18.11): состояние
  *  дел на рабочих источниках — что кому отвечено, какие задачи в работе.
  *  Данные пишет clone_status.py навыка при прогоне; сервер только читает. */
@@ -1472,3 +2290,1222 @@ export const writeChiefRule = (data: {
   id?: string; version?: number; title: string; body: string; source: string;
   area: ChiefArea; category: string; retire?: boolean;
 }) => chiefWrite<ChiefRule>("/rules", "POST", data);
+
+
+// --- Умные дайджесты (промпт 12/30, T1508) -----------------------------------
+
+export type DigestItem = { text: string; ref?: string };
+export type DigestRun = {
+  digest_id: string;
+  scope?: string;
+  window?: { start?: string; end?: string };
+  sections?: {
+    main?: DigestItem[];
+    done?: DigestItem[];
+    attention?: DigestItem[];
+    next?: DigestItem[];
+  };
+  counts?: Record<string, number>;
+  confidence?: "full" | "partial" | string;
+  warnings?: string[];
+  empty?: boolean;
+  delivery_status?: string;
+  delivered_at?: string | null;
+  created_at?: string;
+};
+export type DigestSettings = {
+  frequency: string;
+  timezone: string;
+  send_hour: number;
+  quiet_start: number;
+  quiet_end: number;
+  max_items: number;
+  send_enabled: boolean;
+  test_chat_id: string;
+};
+export const getDigestPreview = (hours = 24) =>
+  api<DigestRun>(`/api/digests/preview?hours=${hours}`);
+export const getDigestSettings = () =>
+  api<{ settings: DigestSettings; enabled: boolean }>("/api/digests/settings");
+export const patchDigestSettings = (patch: Partial<DigestSettings>) =>
+  api<{ settings: DigestSettings }>("/api/digests/settings", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+export const getDigestHistory = (limit = 20) =>
+  api<{ runs: DigestRun[] }>(`/api/digests/history?limit=${limit}`);
+export const testDigestSend = (hours = 24) =>
+  api<{ ok: boolean; digest: DigestRun }>("/api/digests/test-send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hours }),
+  });
+
+
+/** Ревизор ненужной работы (промпт 29/30, T1515): WasteFinding —
+ * кандидаты оптимизации; решение всегда за владельцем (assistant-013). */
+export type WasteFinding = {
+  schema_version: string; id: string; kind: string;
+  object_refs: string[]; similar_refs: string[]; evidence: string[];
+  usage: Record<string, unknown>; last_execution?: string;
+  dependencies: string[]; risk: "low" | "medium" | "high";
+  proposed_action: "keep" | "merge" | "archive" | "disable" | "review";
+  status: "proposed" | "dismissed" | "approved";
+  reason: string; expected_gain_basis: string;
+  revisit_if?: string | null; created_at: string; updated_at: string;
+  actor?: string;
+};
+export type OptimizationAnalyzeSummary = {
+  schema_version: string; at: string; actor: string;
+  created: number; updated: number; suppressed: number;
+  by_kind: Record<string, number>; total: number;
+};
+export type OptimizationPreview = {
+  schema_version: string; finding_id: string; proposed_action: string;
+  affected: Array<{ ref: string; kind: string }>;
+  rollback: Array<{ ref: string; step: string }>;
+  warnings: string[]; executable: boolean; note: string;
+};
+export const getOptimizationFindings = (kind = "", status = "") => {
+  const q = new URLSearchParams();
+  if (kind) q.set("kind", kind);
+  if (status) q.set("status", status);
+  const qs = q.toString();
+  return api<WasteFinding[]>(`/api/optimization/findings${qs ? "?" + qs : ""}`);
+};
+export const analyzeOptimization = () =>
+  api<OptimizationAnalyzeSummary>("/api/optimization/analyze", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const decideOptimizationFinding = (
+  id: string, decision: string, reason = "", revisitIf = "",
+) =>
+  api<WasteFinding>(
+    `/api/optimization/findings/${encodeURIComponent(id)}/decision`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        decision, reason, revisit_if: revisitIf || undefined,
+      }),
+    },
+  );
+export const previewOptimizationFinding = (id: string) =>
+  api<OptimizationPreview>(
+    `/api/optimization/findings/${encodeURIComponent(id)}/preview`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+
+export const getOptimizationDecisions = (id: string) =>
+  api<Array<{
+    finding_id: string; actor: string; reason: string;
+    approved_action: string; at: string; decision: string;
+  }>>(`/api/optimization/findings/${encodeURIComponent(id)}/decisions`);
+
+// --- Протоколы встреч (промпт 10/30, T1511) -----------------------------------
+
+export type MeetingFinding = {
+  finding_id: string;
+  kind: "agenda" | "decision" | "action" | "open_question";
+  text: string;
+  speaker?: string | null;
+  timestamp?: string | null;
+  source_span?: { line_start: number; line_end: number; excerpt: string } | null;
+  owner?: string | null;
+  due_at?: string | null;
+  verification: "pending" | "confirmed" | "edited" | "rejected";
+  edited_text?: string | null;
+  action_task_id?: string | null;
+};
+
+export type MeetingMinutes = {
+  version: number;
+  status: "draft" | "approved";
+  approved_by?: string | null;
+  approved_at?: string | null;
+  findings: MeetingFinding[];
+};
+
+export type MeetingSummary = {
+  meeting_id: string;
+  title: string;
+  occurred_at?: string | null;
+  timezone: string;
+  status: "draft" | "approved";
+  participants: string[];
+  minutes_version: number;
+  minutes_status: string;
+  findings_total: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MeetingRecord = MeetingSummary & {
+  transcript: string;
+  source_ref?: string | null;
+  minutes: MeetingMinutes;
+  revisions?: MeetingMinutes[];
+};
+
+export const listMeetings = () =>
+  api<{ meetings: MeetingSummary[] }>("/api/meetings");
+export const getMeeting = (id: string) =>
+  api<MeetingRecord>(`/api/meetings/${encodeURIComponent(id)}`);
+export const importMeeting = (payload: {
+  transcript_text: string; title?: string; occurred_at?: string;
+  participants?: string[]; source_ref?: string;
+}) =>
+  api<{ meeting_id: string; created: boolean; meeting: MeetingSummary }>(
+    "/api/meetings/import",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+export const updateMeetingMinutes = (
+  id: string,
+  findings: Array<Partial<MeetingFinding> & { finding_id: string }>,
+) =>
+  api<{ meeting_id: string; minutes: MeetingMinutes; status: MeetingRecord["status"] }>(
+    `/api/meetings/${encodeURIComponent(id)}/minutes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ findings }),
+    },
+  );
+export const approveMeetingMinutes = (id: string, approvedBy = "owner") =>
+  api<{ meeting_id: string; changed: boolean; minutes: MeetingMinutes }>(
+    `/api/meetings/${encodeURIComponent(id)}/minutes/approve`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ approved_by: approvedBy }),
+    },
+  );
+export const createMeetingActions = (id: string) =>
+  api<{ meeting_id: string; created_count: number; created: Array<{ task_id: string }> }>(
+    `/api/meetings/${encodeURIComponent(id)}/create-actions`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    },
+  );
+export const meetingMinutesMdUrl = (id: string) =>
+  `/api/meetings/${encodeURIComponent(id)}/minutes.md`;
+
+// --- Автопланировщик дня (промпт 14/30, T1510) -------------------------------
+
+export type DayPlanBlock = {
+  block_id: string;
+  start: string;
+  end: string;
+  kind: "meeting" | "focus" | "break";
+  label?: string;
+};
+
+export type DayPlanItem = {
+  item_id: string;
+  title: string;
+  linked_task_id: string | null;
+  kind: string;
+  owner: "agent" | "owner";
+  earliest: string | null;
+  latest: string | null;
+  est_lo: number;
+  est_hi: number;
+  est_basis: string;
+  priority: number;
+  deadline_kind: "hard" | "desirable" | "none";
+  blocking: boolean;
+  status: "planned" | "accepted" | "done" | "skipped" | "moved";
+  slot: { start: string; end: string } | null;
+  note?: string;
+};
+
+export type DayPlan = {
+  schema_version: string;
+  day: string;
+  timezone: string;
+  revision: number;
+  status: "draft" | "accepted" | "done";
+  availability: DayPlanBlock[];
+  top_outcomes: Array<{ title: string; item_id: string; reason: string }>;
+  items: DayPlanItem[];
+  buffer_min: number;
+  load: {
+    required_min: number; available_min: number; accepted_min: number;
+    buffer_min: number; overloaded: boolean;
+  };
+  conflicts: string[];
+  assumptions: string[];
+  history: Array<{ at: string; revision: number; action: string; actor: string; reason: string; changes: string[] }>;
+  created_at: string;
+  updated_at: string;
+};
+
+export const getDayPlan = (date: string) =>
+  api<{ plan: DayPlan | null }>(
+    `/api/day-plan?date=${encodeURIComponent(date)}`,
+  );
+export const generateDayPlan = (date: string, reason = "") =>
+  api<{ plan: DayPlan }>("/api/day-plan/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ date, reason, by: "owner" }),
+  });
+export const patchDayPlan = (
+  date: string,
+  revision: number,
+  patch: { availability?: DayPlanBlock[]; item?: { item_id: string; action: "move" | "skip" | "complete" | "reopen"; start?: string; end?: string } },
+) =>
+  api<{ plan: DayPlan }>(`/api/day-plan/${encodeURIComponent(date)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, by: "owner", ...patch }),
+  });
+export const acceptDayPlan = (date: string, revision: number) =>
+  api<{ plan: DayPlan }>(`/api/day-plan/${encodeURIComponent(date)}/accept`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, by: "owner" }),
+  });
+export const replanDayPlan = (date: string, revision: number, reason = "") =>
+  api<{ plan: DayPlan }>(`/api/day-plan/${encodeURIComponent(date)}/replan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, reason, by: "owner" }),
+  });
+
+// --- Обучение на действиях владельца (промпт 04/30, T1513) -------------------
+
+export type LearningScope = { tags: string[]; project?: string };
+export type LearningExample = {
+  event_id: string;
+  task_id: string;
+  actor: string;
+  original_ref: string;
+  edited_ref: string;
+  user_instruction: string;
+  context_scope: LearningScope & { task_type?: string };
+  created_at: string;
+  rule_id: string | null;
+};
+export type LearningRule = {
+  rule_id: string;
+  text: string;
+  condition: { task_type?: string; keywords?: string[] };
+  scope: LearningScope;
+  examples: string[];
+  priority: number;
+  status: "proposed" | "approved" | "rejected" | "disabled";
+  version: number;
+  approved_by: string | null;
+  revisit_if: string | null;
+  created_at: string;
+  updated_at: string;
+};
+export type LearningStats = {
+  enabled: boolean;
+  schema_version: number;
+  examples: number;
+  rules: number;
+  by_status: Record<string, number>;
+  usage_total: number;
+};
+export type LearningUsageEntry = {
+  rule_id: string;
+  task_id: string;
+  run_id: string;
+  reason: string;
+  applied_at: string;
+};
+export const getLearningProposals = () =>
+  api<{ proposals: Array<{ rule: LearningRule; example: LearningExample }>; enabled: boolean }>(
+    "/api/learning/proposals",
+  );
+export const getLearningRules = (status = "") =>
+  api<{ rules: LearningRule[]; stats: LearningStats }>(
+    `/api/learning/rules${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+  );
+export const approveLearningRule = (id: string, patch: { text?: string; scope?: LearningScope }) =>
+  api<{ rule: LearningRule }>(`/api/learning/rules/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+export const rejectLearningRule = (id: string) =>
+  api<{ rule: LearningRule }>(`/api/learning/rules/${encodeURIComponent(id)}/reject`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const disableLearningRule = (id: string) =>
+  api<{ rule: LearningRule }>(`/api/learning/rules/${encodeURIComponent(id)}/disable`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const enableLearningRule = (id: string) =>
+  api<{ rule: LearningRule }>(`/api/learning/rules/${encodeURIComponent(id)}/enable`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const getLearningRuleUsage = (id: string) =>
+  api<{ rule: LearningRule; usage: LearningUsageEntry[]; total: number }>(
+    `/api/learning/rules/${encodeURIComponent(id)}/usage`,
+  );
+
+/** Проактивный радар событий (промпт 03/30, T1502): сигналы, детекторы,
+ *  здоровье источников. Внешних отправок радар не делает. */
+export type RadarSignal = {
+  schema_version: string;
+  signal_id: string;
+  source: string;
+  source_event_id: string;
+  event_type: string;
+  category: string;
+  subject_ref: string;
+  severity: "informational" | "needs_investigation" | "urgent";
+  observed_at: string;
+  detected_at: string;
+  evidence_refs: string[];
+  confidence: number;
+  permission_scope: string;
+  dedupe_key: string;
+  status: "open" | "snoozed" | "dismissed" | "resolved";
+  task_id: string;
+  snooze_until: string;
+  count: number;
+  route: string;
+  decisions: Array<{
+    decision_id: string;
+    action: string;
+    actor: string;
+    reason: string;
+    at: string;
+    task_id?: string;
+  }>;
+};
+export type RadarSignalsPage = {
+  schema_version: string;
+  total: number;
+  items: RadarSignal[];
+};
+export type RadarDetector = {
+  source: string;
+  scope: string;
+  threshold: number;
+  cooldown_s: number;
+  enabled: boolean;
+};
+export type RadarSourceHealth = {
+  source: string;
+  last_event_at: string;
+  age_s: number | null;
+  degraded: boolean;
+};
+export type RadarStatus = {
+  schema_version: string;
+  detectors: RadarDetector[];
+  sources: RadarSourceHealth[];
+  checked_at: string;
+};
+export const getRadarSignals = (
+  filters: { status?: string; severity?: string; source?: string; limit?: number } = {},
+) => {
+  const p = new URLSearchParams();
+  if (filters.status) p.set("status", filters.status);
+  if (filters.severity) p.set("severity", filters.severity);
+  if (filters.source) p.set("source", filters.source);
+  p.set("limit", String(filters.limit ?? 100));
+  return api<RadarSignalsPage>(`/api/radar/signals?${p.toString()}`);
+};
+export const postRadarDetect = () =>
+  api<{ created: string[]; ran_at: string }>("/api/radar/detect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+export const dismissRadarSignal = (id: string, reason = "") =>
+  api<RadarSignal>(`/api/radar/signals/${encodeURIComponent(id)}/dismiss`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason }),
+  });
+export const snoozeRadarSignal = (id: string, minutes: number) =>
+  api<RadarSignal>(`/api/radar/signals/${encodeURIComponent(id)}/snooze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ minutes }),
+  });
+export const createTaskFromRadarSignal = (id: string, taskText = "") =>
+  api<{ signal: RadarSignal; task: { id: string } }>(
+    `/api/radar/signals/${encodeURIComponent(id)}/create-task`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_text: taskText }),
+    },
+  );
+export const getRadarStatus = () => api<RadarStatus>("/api/radar/detectors/status");
+export const updateRadarDetector = (patch: {
+  source: string;
+  scope: string;
+  threshold?: number;
+  enabled?: boolean;
+}) =>
+  api<{ detectors: RadarDetector[] }>("/api/radar/detectors", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+
+/** Центр «Нужен ты» (промпт 09/30, T1505): единый агрегатор блокирующих
+ *  решений владельца — уточнения задач (waits_owner), приостановленные
+ *  (blocked), гейты качества, заявки на гранты policy. */
+export type AttentionChoice = {
+  id: string;
+  title: string;
+  requires_text?: boolean;
+};
+export type AttentionRanking = {
+  score: number;
+  base: number;
+  blocking: number;
+  risk: number;
+  wait: number;
+  waiting_hours: number;
+  explanation: string;
+};
+export type AttentionItem = {
+  schema_version: string;
+  attention_id: string;
+  origin_type: "task_clarify" | "task_blocked" | "quality_gate" | "policy_grant";
+  origin_id: string;
+  origin_revision: number;
+  task_id: string;
+  title: string;
+  reason: string;
+  urgency: string;
+  blocking: string;
+  risk: string;
+  recommended_action: string;
+  choices: AttentionChoice[];
+  status: string;
+  ranking: AttentionRanking;
+};
+export type AttentionCount = {
+  pending: number;
+  urgent: number;
+  by_origin: Record<string, number>;
+};
+export type AttentionPage = {
+  schema_version: string;
+  filter: string;
+  items: AttentionItem[];
+  count: number;
+  summary: AttentionCount;
+  groups?: Array<{ task_id: string; count: number; items: AttentionItem[] }>;
+};
+export const getAttention = (
+  filter: "pending" | "urgent" | "all" = "pending",
+  groupBy = "",
+) => {
+  const p = new URLSearchParams({ filter });
+  if (groupBy) p.set("group_by", groupBy);
+  return api<AttentionPage>(`/api/attention?${p.toString()}`);
+};
+export const getAttentionCount = () => api<AttentionCount>("/api/attention/count");
+export const attentionAct = (
+  id: string,
+  choice: string,
+  note = "",
+  expectedRevision?: number,
+) =>
+  api<{ decision: { attention_id: string; choice: string; at: string }; repeated: boolean }>(
+    `/api/attention/${encodeURIComponent(id)}/act`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        choice,
+        note,
+        expected_revision: expectedRevision,
+      }),
+    },
+  );
+export const attentionSnooze = (id: string, untilS = 3600) =>
+  api<{ attention_id: string; until: string }>(
+    `/api/attention/${encodeURIComponent(id)}/snooze`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ until_s: untilS }),
+    },
+  );
+export const getAttentionDigest = () =>
+  api<{ text: string; count: number }>("/api/attention/digest");
+
+
+/** Диспетчер обязательств (промпт 07/30, T1506): кто, что и до какого
+ *  срока обещал; напоминание — только черновик, отправки нет. */
+export interface CommitmentEvent {
+  at: string;
+  action: string;
+  by: string;
+  note?: string;
+  was?: string;
+  became?: string;
+  reason?: string;
+  score?: number;
+  sender?: string;
+  added_refs?: string[];
+  fields?: string[];
+  [key: string]: unknown;
+}
+
+export interface CommitmentSourceRef {
+  kind: string;
+  ref: string;
+  at: string;
+}
+
+export interface Commitment {
+  commitment_id: string;
+  schema_version: number;
+  subject: string;
+  owner?: string;
+  other_party: string;
+  due_at?: string | null;
+  time_zone?: string | null;
+  scope: string;
+  status: "proposed" | "waiting" | "reply_detected" | "resolved" | "cancelled";
+  next_check?: string | null;
+  snooze_until?: string | null;
+  source_refs: CommitmentSourceRef[];
+  related_task_ids?: string[];
+  confidence: string;
+  reviewed: boolean;
+  reminder_draft?: { to: string; text: string; reason: string; created_at: string } | null;
+  created: string;
+  updated: string;
+  version: number;
+  history: CommitmentEvent[];
+  body?: string;
+}
+
+export interface CommitmentSummary {
+  total: number;
+  waiting: number;
+  overdue: number;
+  proposed: number;
+}
+
+export interface CommitmentPage {
+  schema_version: number;
+  filter: string;
+  items: Commitment[];
+  count: number;
+  summary: CommitmentSummary;
+}
+
+export const getCommitments = (filter: "all" | "proposed" | "waiting" | "overdue" = "all") =>
+  api<CommitmentPage>(`/api/commitments?filter=${encodeURIComponent(filter)}`);
+
+export const getCommitmentsWaiting = () => api<CommitmentPage>("/api/commitments/waiting");
+
+export const getCommitmentsCount = () => api<CommitmentSummary>("/api/commitments/count");
+
+export const getCommitment = (id: string) =>
+  api<Commitment>(`/api/commitments/${encodeURIComponent(id)}`);
+
+export const createCommitment = (payload: {
+  subject: string;
+  other_party: string;
+  owner?: string;
+  due_at?: string;
+  time_zone?: string;
+  scope?: string;
+  source_refs: Array<{ kind?: string; ref: string; at?: string } | string>;
+  related_task_ids?: string[];
+  confidence?: string;
+  body?: string;
+}) =>
+  api<{ commitment: Commitment; repeated: boolean; merged: boolean }>(
+    "/api/commitments",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const patchCommitment = (
+  id: string,
+  fields: Partial<Pick<Commitment, "subject" | "owner" | "other_party" | "due_at" | "time_zone" | "scope" | "next_check" | "related_task_ids" | "confidence">>,
+  expectedRevision?: number,
+) =>
+  api<{ commitment: Commitment; repeated: boolean }>(
+    `/api/commitments/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, expected_revision: expectedRevision }),
+    },
+  );
+
+export const commitAction = (
+  id: string,
+  action: "confirm" | "resolve" | "cancel" | "snooze" | "propose-reminder",
+  payload: Record<string, unknown> = {},
+) =>
+  api<Record<string, unknown>>(
+    `/api/commitments/${encodeURIComponent(id)}/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const matchCommitmentReply = (
+  id: string,
+  payload: { subject: string; sender: string; text: string; source_ref?: string },
+) =>
+  api<{ matched: boolean; score: number }>(
+    `/api/commitments/${encodeURIComponent(id)}/match-reply`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+
+
+/** Универсальный Inbox (промпт 08/30, T1507): очередь triage событий из
+ *  почты, чатов, документов и задач. Элемент классифицируется
+ *  автоматически (с обоснованием), решения — за владельцем. */
+export interface InboxEvent {
+  at: string;
+  action: string;
+  by: string;
+  [key: string]: unknown;
+}
+
+export interface InboxItem {
+  item_id: string;
+  schema_version: number;
+  source: string;
+  external_id: string;
+  content_version?: string;
+  thread_ref?: string | null;
+  item_type: string;
+  sender?: string;
+  received_at: string;
+  title: string;
+  preview: string;
+  content_ref?: string | null;
+  permissions?: string;
+  scope: string;
+  classification: "unclassified" | "task" | "idea" | "event" | "reference" | "ignore";
+  confidence: string;
+  rationale?: string;
+  evidence?: string[];
+  processing_status: "new" | "triaged" | "archived";
+  linked_task_ids?: string[];
+  created_task_id?: string | null;
+  account?: string;
+  channel?: string;
+  created: string;
+  updated: string;
+  version: number;
+  history: InboxEvent[];
+  body?: string;
+  snoozed_until?: string | null;
+}
+
+export interface InboxSummary {
+  total: number;
+  new: number;
+  triaged: number;
+  archived: number;
+  snoozed: number;
+  unclassified: number;
+}
+
+export interface InboxPage {
+  schema_version: number;
+  filter: string;
+  scope: string;
+  items: InboxItem[];
+  count: number;
+  summary: InboxSummary;
+}
+
+export interface InboxSource {
+  source: string;
+  ok: boolean;
+  error: string;
+  at: string;
+  watermark: string;
+}
+
+export interface InboxLinkSuggestion {
+  task_id: string;
+  task_title: string;
+  score: number;
+}
+
+export const getInboxItems = (
+  filter: "new" | "triaged" | "archived" | "snoozed" | "all" = "new",
+  scope: "all" | "personal" | "work" = "all",
+) =>
+  api<InboxPage>(
+    `/api/inbox/items?filter=${encodeURIComponent(filter)}&scope=${encodeURIComponent(scope)}`,
+  );
+
+export const getInboxCount = () => api<{ new: number; unclassified: number; total: number }>("/api/inbox/count");
+
+export const getInboxSources = () => api<{ sources: InboxSource[] }>("/api/inbox/sources");
+
+export const ingestInboxItem = (payload: {
+  source: string;
+  external_id: string;
+  title?: string;
+  text?: string;
+  sender?: string;
+  received_at?: string;
+  thread_ref?: string;
+  item_type?: string;
+  content_ref?: string;
+  scope?: string;
+  content_version?: string;
+}) =>
+  api<{ item: InboxItem; repeated: boolean; created: boolean }>("/api/inbox/ingest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const getInboxLinks = (id: string) =>
+  api<{ suggestions: InboxLinkSuggestion[] }>(
+    `/api/inbox/${encodeURIComponent(id)}/links`,
+  );
+
+export const inboxAction = (
+  id: string,
+  action: "classify" | "link" | "unlink" | "create-task" | "archive" | "undo",
+  payload: Record<string, unknown> = {},
+) =>
+  api<Record<string, unknown>>(
+    `/api/inbox/${encodeURIComponent(id)}/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const bulkInbox = (
+  ids: string[],
+  action: "archive" | "classify" | "email-seen",
+  value = "",
+) =>
+  api<{ action: string; results: Array<{ item_id: string; ok: boolean; repeated?: boolean; error?: string }>; ok_count: number }>(
+    "/api/inbox/bulk",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids, action, value }),
+    },
+  );
+
+/** Пометить письмо прочитанным (EWS IsRead=true) прямо из карточки. */
+export const inboxEmailSeen = (id: string) =>
+  api<{ marked: boolean }>(`/api/inbox/${encodeURIComponent(id)}/email-seen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+
+/** Ответить в чатзон из карточки входящего (MCP send_post в тред/канал). */
+export const inboxReply = (id: string, message: string) =>
+  api<{ sent: boolean; channel: string }>(
+    `/api/inbox/${encodeURIComponent(id)}/reply`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    },
+  );
+
+/** Отложить элемент до срока (ISO) или снять отложение (until=""). */
+export const inboxSnooze = (id: string, until: string) =>
+  api<{ item: InboxItem; repeated: boolean }>(
+    `/api/inbox/${encodeURIComponent(id)}/snooze`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ until }),
+    },
+  );
+
+/** Настройки коллектора «Входящих» + правила (каналы чатзона, JIT-выборка). */
+export interface InboxCollectorSettings {
+  enabled: boolean;
+  poll_s: number;
+  lookback_h: number;
+  max_per_pass: number;
+  owner_handle: string;
+  jit: boolean;
+  jit_jql: string;
+  jit_limit: number;
+  calendar: boolean;
+  calendar_days: number;
+  chatzone: {
+    enabled: boolean;
+    channels: string[];
+    mention_only_in: string[];
+    poll_s: number;
+  };
+}
+
+export interface InboxRule {
+  id: string;
+  enabled: boolean;
+  source: string;
+  field: string;
+  op: string;
+  value: string;
+  action: string;
+}
+
+export const getInboxSettings = () =>
+  api<{ settings: InboxCollectorSettings; rules: InboxRule[] }>("/api/inbox/settings");
+
+export const saveInboxSettings = (payload: Partial<InboxCollectorSettings>) =>
+  api<{ settings: InboxCollectorSettings }>("/api/inbox/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const addInboxRule = (rule: Omit<InboxRule, "id">) =>
+  api<{ rule: InboxRule }>("/api/inbox/rules", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(rule),
+  });
+
+export const deleteInboxRule = (id: string) =>
+  api<{ deleted: string }>("/api/inbox/rules/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+
+
+/** Контакты (Relationship Context, промпт 11/30, T1509): ContactRef,
+ * факт и агрегат-карточка. Карточка показывает только факты с источниками. */
+export interface Contact {
+  id: string;
+  scope: string;
+  identifiers: string[];
+  display_name: string;
+  merged_into?: string | null;
+  merge_history?: Array<Record<string, unknown>>;
+  acl?: string[];
+  version: number;
+  updated: string;
+}
+
+export interface ContactFactEntry {
+  fact_id: string;
+  kind: string;
+  text: string;
+  source_ref: string;
+  observed_at: string;
+  status: string;
+  availability?: "ok" | "stale" | "unavailable";
+}
+
+export interface ContactContextCard {
+  contact: Contact;
+  commitments: ContactTaskEntry[];
+  topics: ContactTaskEntry[];
+  questions: ContactTaskEntry[];
+  facts: ContactFactEntry[];
+  active_facts: ContactFactEntry[];
+  schema_version: number;
+  generated_at: string;
+  actor: string;
+}
+
+export interface ContactTaskEntry {
+  task_id: string;
+  title: string;
+  status: string;
+  updated: string;
+}
+
+export const listContacts = (q = "", scope = "") =>
+  api<{ entries: Contact[]; enabled: boolean }>(
+    `/api/contacts?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`,
+  );
+export const getContactContext = (id: string) =>
+  api<ContactContextCard>(`/api/contacts/${encodeURIComponent(id)}/context`);
+export const createContact = (payload: {
+  display_name: string;
+  identifiers: string[];
+  scope?: string;
+  acl?: string[];
+}) =>
+  api<{ contact: Contact }>("/api/contacts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const splitContact = (id: string, identifiers: string[]) =>
+  api<{ contact: Contact }>(`/api/contacts/${encodeURIComponent(id)}/split`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identifiers, confirm: true }),
+  });
+
+
+/** Внешние AI-команды (промпт 25/30, T1522): реестр внешних агентных
+ *  служб и делегирование задач. MVP — mock-провайдер без сети, флаг
+ *  по умолчанию выключен. */
+export interface RemoteAgent {
+  agent_id: string;
+  schema_version: number;
+  contract_version: number;
+  name: string;
+  provider: "mock" | "http";
+  endpoint: string;
+  description?: string;
+  capabilities: string[];
+  supported_contract_version: number;
+  allowed_scopes: string[];
+  trust_policy: { data_classification: string[] };
+  auth_ref?: string;
+  approved: boolean;
+  enabled: boolean;
+  health: { state: string; checked_at: string };
+  created: string;
+  updated: string;
+  version: number;
+  history: Array<{ at: string; action: string; by: string; [key: string]: unknown }>;
+}
+
+export interface DelegationArtifact {
+  name: string;
+  kind: string;
+  content: string;
+}
+
+export interface Delegation {
+  delegation_id: string;
+  schema_version: number;
+  contract_version: number;
+  agent_id: string;
+  idempotency_key?: string;
+  task_ref?: string;
+  objective: string;
+  context_refs: Array<{ ref: string; classification: string }>;
+  output_schema: { type: string; required: string[]; properties: Record<string, { type: string }> };
+  time_budget_s?: number | null;
+  allowed_tools: string[];
+  trace_id: string;
+  mock_scenario?: string;
+  status: "pending" | "running" | "completed" | "failed" | "blocked" | "cancelled";
+  actor: string;
+  result?: {
+    rejected: boolean;
+    artifacts?: DelegationArtifact[];
+    summary?: string;
+    provider_identity?: { provider: string; agent_id: string; contract_version: number };
+    schema_valid?: boolean;
+    completed_at?: string;
+    suggested_actions?: Array<Record<string, unknown>>;
+    actions_executed: boolean;
+    errors?: string[];
+    raw?: unknown;
+  } | null;
+  error?: string | null;
+  created: string;
+  updated: string;
+  version: number;
+  history: Array<{ at: string; action: string; by: string; [key: string]: unknown }>;
+}
+
+export interface ExternalAgentsStatus {
+  enabled: boolean;
+  contract_version: number;
+  providers: string[];
+  executable_providers: string[];
+  agents: number;
+  delegations: number;
+  active_delegations: number;
+}
+
+export const getExternalAgents = () =>
+  api<{ items: RemoteAgent[]; status: ExternalAgentsStatus }>("/api/external-agents");
+
+export const getExternalAgentsStatus = () =>
+  api<ExternalAgentsStatus>("/api/external-agents/status");
+
+export const createExternalAgent = (payload: {
+  name: string;
+  provider?: "mock" | "http";
+  endpoint: string;
+  description?: string;
+  capabilities: string[];
+  allowed_scopes: string[];
+  trust_policy: { data_classification: string[] };
+  auth_ref?: string;
+}) =>
+  api<RemoteAgent>("/api/external-agents", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const patchExternalAgent = (
+  id: string,
+  fields: Partial<Pick<RemoteAgent, "approved" | "enabled" | "description" | "capabilities">> & {
+    allowed_scopes?: string[];
+    trust_policy?: { data_classification: string[] };
+  },
+) =>
+  api<RemoteAgent>(`/api/external-agents/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fields),
+  });
+
+export const getDelegations = (filter: string = "all") =>
+  api<{ items: Delegation[]; status: ExternalAgentsStatus }>(
+    `/api/delegations?filter=${encodeURIComponent(filter)}`,
+  );
+
+export const getDelegation = (id: string) =>
+  api<Delegation>(`/api/delegations/${encodeURIComponent(id)}`);
+
+export const createDelegation = (payload: {
+  agent_id: string;
+  objective: string;
+  context_refs: Array<{ ref: string; classification: string }>;
+  output_schema?: { type: string; required: string[]; properties: Record<string, { type: string }> };
+  idempotency_key?: string;
+  task_ref?: string;
+  time_budget_s?: number;
+  allowed_tools?: string[];
+  trace_id?: string;
+  mock_scenario?: string;
+}) =>
+  api<{ delegation: Delegation; repeated: boolean }>("/api/delegations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+
+export const delegationAction = (
+  id: string,
+  action: "cancel" | "execute",
+  payload: Record<string, unknown> = {},
+) =>
+  api<{ delegation: Delegation }>(
+    `/api/delegations/${encodeURIComponent(id)}/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+
+// Воспроизводитель ошибок (фича 27/30, T1517): BugCase → прогон теста в
+// изолированном git-worktree до/после фикса → верификация исправления.
+export type BugRunRow = {
+  event?: string;
+  case_id: string;
+  phase: string; // repro | verify | regression
+  run_id: string;
+  ref?: string;
+  status: string; // reproduced | passed | failed | inconclusive | error | timeout
+  signature?: string;
+  output_tail?: string;
+  attempt?: number;
+  actor: string;
+  at?: string;
+};
+export type BugVerification = {
+  event?: string;
+  case_id: string;
+  diff_ref: string;
+  before_status: string;
+  after_status: string;
+  regression_status?: string | null;
+  flaky: boolean;
+  verified: boolean;
+  actor: string;
+  at?: string;
+};
+export type BugCase = {
+  case_id: string;
+  schema_version: number;
+  task_id: string;
+  title: string;
+  observed_behavior: string;
+  expected_behavior: string;
+  repro_environment: string;
+  affected_version?: string;
+  code_refs?: string[];
+  safety_constraints?: string[];
+  regression_glob?: string;
+  base_ref: string;
+  actor: string;
+  created_at: string;
+  status: string;
+  runs: BugRunRow[];
+  verifications: BugVerification[];
+};
+export const listBugCases = () =>
+  api<{ cases: BugCase[] }>("/api/bug-reproducer");
+export const createBugCase = (payload: {
+  task_id: string;
+  title: string;
+  observed_behavior: string;
+  expected_behavior: string;
+  test: string;
+  regression_glob?: string;
+  environment?: string;
+}) =>
+  api<BugCase>("/api/bugs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+export const reproduceBug = (caseId: string, attempts?: number) =>
+  api<BugRunRow>("/api/bugs/reproduce", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ case_id: caseId, attempts }),
+  });
+export const verifyBugFix = (caseId: string, fixDiff: string, force?: boolean) =>
+  api<BugVerification>(`/api/bugs/${caseId}/verify-fix`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fix_diff: fixDiff, force }),
+  });

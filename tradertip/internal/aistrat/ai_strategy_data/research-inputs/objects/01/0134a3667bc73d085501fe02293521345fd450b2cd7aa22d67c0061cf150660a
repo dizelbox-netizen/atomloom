@@ -1,0 +1,1 @@
+{"schema":"aistrat-read-inputs-v1","scope":"aistrat_context_file_and_directory_reads","complete":true,"reads":1,"entries":[{"path":"models/historical-import/active.json","kind":"file","versions":[{"state":"absent","bytes":0,"reads":1}]}]}

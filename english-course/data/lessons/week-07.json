@@ -1,0 +1,217 @@
+{
+  "week": 7,
+  "level": "A1",
+  "title": "Город и навигация",
+  "goal": "Научиться говорить о местах в городе (There is/are), описывать расположение предметов и спрашивать дорогу.",
+  "lessons": [
+    {
+      "id": "w07-l1",
+      "title": "Урок 1. Есть ли город? There is...",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня говорим о городе: что в нём есть. Новая конструкция There is — «есть, имеется» — нужна в каждом разговоре о местах."},
+        {"type": "vocab", "items": [
+          {"en": "City", "ru": "город", "ipa": "ˈsɪti", "example": "Moscow is a big city.", "example_ru": "Москва — большой город."},
+          {"en": "Street", "ru": "улица", "ipa": "striːt", "example": "Our street is quiet.", "example_ru": "Наша улица тихая."},
+          {"en": "Park", "ru": "парк", "ipa": "pɑːrk", "example": "There is a park here.", "example_ru": "Здесь есть парк."},
+          {"en": "Shop", "ru": "магазин", "ipa": "ʃɒp", "example": "The shop is open.", "example_ru": "Магазин открыт."},
+          {"en": "School", "ru": "школа", "ipa": "skuːl", "example": "My school is near.", "example_ru": "Моя школа рядом."},
+          {"en": "Hospital", "ru": "больница", "ipa": "ˈhɒspɪtəl", "example": "The hospital is big.", "example_ru": "Больница большая."},
+          {"en": "Station", "ru": "станция, вокзал", "ipa": "ˈsteɪʃən", "example": "The station is near the park.", "example_ru": "Вокзал рядом с парком."}
+        ]},
+        {"type": "grammar", "title": "There is: «есть, имеется»", "explanation": "There is означает «есть где-то»: There is a park here — «Здесь есть парк». Не путай с it is! There is сообщает о наличии, it is — описывает. В единственном числе — there is, сокращение: there's.", "table": [
+          ["Шаблон", "Пример", "Перевод"],
+          ["There is + a + место", "There is a shop here.", "Здесь есть магазин."],
+          ["There's", "There's a park near my house.", "Возле дома есть парк."]
+        ]},
+        {"type": "dialog", "title": "Новый район", "lines": [
+          {"speaker": "Anna", "en": "Tom, you have a new flat! Where is it?", "ru": "Том, у тебя новая квартира! Где она?"},
+          {"speaker": "Tom", "en": "On Green Street. It is a good street.", "ru": "На Грин-стрит. Хорошая улица."},
+          {"speaker": "Anna", "en": "Is there a park near your house?", "ru": "Рядом с твоим домом есть парк?"},
+          {"speaker": "Tom", "en": "Yes, there is. And there is a small shop too.", "ru": "Да, есть. И есть маленький магазин."},
+          {"speaker": "Anna", "en": "Nice! Is there a station near?", "ru": "Отлично! А станция рядом есть?"},
+          {"speaker": "Tom", "en": "No, but there is a bus stop.", "ru": "Нет, но есть автобусная остановка."}
+        ]},
+        {"type": "tip", "text": "Не путай «There is a book on the table» (на столе ЕСТЬ книга) и «It is a book» (ЭТО — книга). There — о наличии, it — о предмете."}
+      ],
+      "exercises": [
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "City", "ru": "Город"},
+          {"en": "Street", "ru": "Улица"},
+          {"en": "Park", "ru": "Парк"},
+          {"en": "Hospital", "ru": "Больница"},
+          {"en": "Station", "ru": "Вокзал"}
+        ]},
+        {"type": "choice", "prompt": "Выбери верное предложение", "options": ["There is a park here.", "There a park is here.", "Is there a park here? — as statement", "It is a park here."], "answer": 0},
+        {"type": "gap", "prompt": "___ is a shop near my house.", "options": null, "answer": ["there", "there's"]},
+        {"type": "order", "words": ["is", "there", "school", "a", "here"], "answer": "There is a school here"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "There is a park near the station", "options": ["There is a park near the station", "There is a park near the school", "There is a shop near the station"], "answer": 0},
+        {"type": "type", "prompt": "Переведи: Здесь есть магазин.", "answer": ["there is a shop here", "there's a shop here", "there is a shop here."]},
+        {"type": "gap", "prompt": "The hospital ___ big.", "options": null, "answer": "is"},
+        {"type": "choice", "prompt": "В диалоге урока: что есть возле дома Тома?", "options": ["A station", "A park and a shop", "A hospital", "A school"], "answer": 1},
+        {"type": "choice", "prompt": "Как спросить «Есть здесь парк?»", "options": ["Is there a park here?", "There is a park here?", "Is it a park here?", "Has there a park here?"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w07-l2",
+      "title": "Урок 2. Есть ли город? There are...",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Продолжаем тему города: учимся говорить о многих местах сразу — There are и вопросы с Is there / Are there."},
+        {"type": "vocab", "items": [
+          {"en": "Cafe", "ru": "кафе", "ipa": "ˈkæfeɪ", "example": "There are two cafes here.", "example_ru": "Здесь два кафе."},
+          {"en": "Bank", "ru": "банк", "ipa": "bæŋk", "example": "The bank is closed.", "example_ru": "Банк закрыт."},
+          {"en": "Museum", "ru": "музей", "ipa": "mjuˈziːəm", "example": "The museum is free today.", "example_ru": "Музей сегодня бесплатный."},
+          {"en": "Bridge", "ru": "мост", "ipa": "brɪdʒ", "example": "The bridge is old.", "example_ru": "Мост старый."},
+          {"en": "Square", "ru": "площадь", "ipa": "skweər", "example": "There is a fountain on the square.", "example_ru": "На площади есть фонтан."},
+          {"en": "Restaurant", "ru": "ресторан", "ipa": "ˈrestrɒnt", "example": "There are many restaurants here.", "example_ru": "Здесь много ресторанов."}
+        ]},
+        {"type": "grammar", "title": "There are и вопросы", "explanation": "Для множественного числа: There are two cafes. Вопрос: Are there two cafes? Ответ: Yes, there are / No, there aren't. Для единственного: Is there a bank? — Yes, there is / No, there isn't.", "table": [
+          ["Тип", "Пример", "Перевод"],
+          ["утверждение (мн.ч.)", "There are two banks.", "Есть два банка."],
+          ["вопрос (ед.ч.)", "Is there a bank?", "Есть банк?"],
+          ["отрицание", "There isn't a bank.", "Банка нет."]
+        ]},
+        {"type": "dialog", "title": "Что посмотреть в городе?", "lines": [
+          {"speaker": "Kate", "en": "Tom, are there any museums in your city?", "ru": "Том, в твоём городе есть музеи?"},
+          {"speaker": "Tom", "en": "Yes, there are three museums. One is very old.", "ru": "Да, есть три музея. Один очень старый."},
+          {"speaker": "Kate", "en": "Are there any good cafes?", "ru": "А хорошие кафе есть?"},
+          {"speaker": "Tom", "en": "Yes! There are many cafes on the square.", "ru": "Да! На площади много кафе."},
+          {"speaker": "Kate", "en": "Is there a bridge in the city?", "ru": "А мост в городе есть?"},
+          {"speaker": "Tom", "en": "Yes, there is a big bridge. It is beautiful at night!", "ru": "Да, есть большой мост. Ночью он красивый!"}
+        ]},
+        {"type": "tip", "text": "После There are существительное во множественном: «There are many cafes», не «There are many cafe»."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: «Здесь два банка»", "options": ["There is two banks.", "There are two banks.", "There are two bank.", "There is two bank."], "answer": 1},
+        {"type": "gap", "prompt": "There ___ three museums here.", "options": null, "answer": "are"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "Cafe", "ru": "Кафе"},
+          {"en": "Bank", "ru": "Банк"},
+          {"en": "Museum", "ru": "Музей"},
+          {"en": "Bridge", "ru": "Мост"},
+          {"en": "Square", "ru": "Площадь"}
+        ]},
+        {"type": "choice", "prompt": "Выбери верный вопрос", "options": ["Are there any cafes?", "Is there any cafes?", "Are there some cafes?", "There are cafes?"], "answer": 0},
+        {"type": "order", "words": ["are", "many", "there", "cafes", "here"], "answer": "There are many cafes here"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "There are two bridges in the city", "options": ["There are two bridges in the city", "There are three bridges in the city", "There are two bridges in the street"], "answer": 0},
+        {"type": "gap", "prompt": "There isn't ___ bank near here. (артикль)", "options": null, "answer": "a"},
+        {"type": "type", "prompt": "Переведи: Здесь много ресторанов.", "answer": ["there are many restaurants here", "there are a lot of restaurants here", "there are many restaurants here."]},
+        {"type": "choice", "prompt": "В диалоге урока: сколько музеев в городе Тома?", "options": ["One", "Two", "Three", "Four"], "answer": 2},
+        {"type": "choice", "prompt": "Ответ на «Is there a bank?»", "options": ["Yes, there are.", "Yes, there is.", "Yes, it is there.", "Yes, there has."], "answer": 1}
+      ]
+    },
+    {
+      "id": "w07-l3",
+      "title": "Урок 3. Где что находится: предлоги места",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Сегодня учимся отвечать на вопрос «где?»: в, на, под, рядом, между. Предлоги места — это как GPS-навигатор в языке."},
+        {"type": "vocab", "items": [
+          {"en": "In", "ru": "в", "ipa": "ɪn", "example": "The keys are in the bag.", "example_ru": "Ключи в сумке."},
+          {"en": "On", "ru": "на", "ipa": "ɒn", "example": "The book is on the table.", "example_ru": "Книга на столе."},
+          {"en": "Under", "ru": "под", "ipa": "ˈʌndər", "example": "The cat is under the bed.", "example_ru": "Кот под кроватью."},
+          {"en": "Near", "ru": "рядом, возле", "ipa": "nɪər", "example": "The shop is near the school.", "example_ru": "Магазин возле школы."},
+          {"en": "Between", "ru": "между", "ipa": "bɪˈtwiːn", "example": "The bank is between the shop and the park.", "example_ru": "Банк между магазином и парком."},
+          {"en": "Behind", "ru": "позади, за", "ipa": "bɪˈhaɪnd", "example": "The garden is behind the house.", "example_ru": "Сад за домом."},
+          {"en": "In front of", "ru": "перед", "ipa": "ɪn frʌnt ɒv", "example": "A car is in front of the school.", "example_ru": "Машина перед школой."}
+        ]},
+        {"type": "grammar", "title": "Предлоги места", "explanation": "Предлог стоит между глаголом be и местом: The book is ON the table. Внимание: in — внутри, on — на поверхности. «In the street» — на улице (внутри её пространства), «on the table» — на поверхности.", "table": [
+          ["Предлог", "Перевод", "Пример"],
+          ["in", "в", "in the box"],
+          ["on", "на", "on the table"],
+          ["under", "под", "under the bed"],
+          ["near", "возле", "near the park"]
+        ]},
+        {"type": "reading", "title": "Our little town", "text": "Hello! My town is small, but it is nice. There is a square in the center. There is a fountain on the square. The museum is near the square, and there is a small park behind the museum. There are two cafes between the bank and the park. There is a big tree in front of my house, and there are many flowers under the tree. I love my town!", "ru": "Рассказ о маленьком городке: площадь с фонтаном в центре, парк за музеем, два кафе между банком и парком, большое дерево перед домом и цветы под ним."},
+        {"type": "tip", "text": "Ошибка русскоговорящих: «in the picture» (внутри картинки) и «on the picture» означают разное. «На картинке» — in the picture."}
+      ],
+      "exercises": [
+        {"type": "match", "prompt": "Соедини предлог и перевод", "pairs": [
+          {"en": "Under", "ru": "Под"},
+          {"en": "Near", "ru": "Возле"},
+          {"en": "Between", "ru": "Между"},
+          {"en": "Behind", "ru": "За"},
+          {"en": "In front of", "ru": "Перед"}
+        ]},
+        {"type": "gap", "prompt": "The book is ___ the table. (на)", "options": null, "answer": "on"},
+        {"type": "gap", "prompt": "The cat is ___ the bed. (под)", "options": null, "answer": "under"},
+        {"type": "choice", "prompt": "Выбери верное предложение «Банк между магазином и парком»", "options": ["The bank is between the shop and the park.", "The bank is between the shop or the park.", "The bank is between of the shop and the park.", "The bank is between the shop with the park."], "answer": 0},
+        {"type": "order", "words": ["is", "the", "shop", "near", "the", "school"], "answer": "The shop is near the school"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "The garden is behind the house", "options": ["The garden is behind the house", "The garden is in front of the house", "The garden is under the house"], "answer": 0},
+        {"type": "gap", "prompt": "The bank is ___ the shop and the park. (между)", "options": null, "answer": "between"},
+        {"type": "type", "prompt": "Переведи: Кот под кроватью.", "answer": ["the cat is under the bed", "the cat is under the bed."]},
+        {"type": "choice", "prompt": "В тексте урока: что за музеем?", "options": ["A bank", "A park", "Two cafes", "A fountain"], "answer": 1},
+        {"type": "choice", "prompt": "«В сумке» по-английски:", "options": ["on the bag", "in the bag", "at the bag", "under the bag"], "answer": 1}
+      ]
+    },
+    {
+      "id": "w07-l4",
+      "title": "Урок 4. Как пройти? Повелительное наклонение",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Как объяснить дорогу? Сегодня учим Imperative — повелительное наклонение: «идите прямо», «поверните налево». Без подлежащего, коротко и ясно."},
+        {"type": "vocab", "items": [
+          {"en": "Turn", "ru": "поворачивать", "ipa": "tɜːrn", "example": "Turn left, please.", "example_ru": "Поверните налево, пожалуйста."},
+          {"en": "Go", "ru": "идти", "ipa": "ɡoʊ", "example": "Go straight ahead.", "example_ru": "Идите прямо."},
+          {"en": "Left", "ru": "налево; левый", "ipa": "left", "example": "The bank is on the left.", "example_ru": "Банк слева."},
+          {"en": "Right", "ru": "направо; правый", "ipa": "raɪt", "example": "Turn right at the shop.", "example_ru": "Поверните направо у магазина."},
+          {"en": "Straight", "ru": "прямо", "ipa": "streɪt", "example": "Go straight for two minutes.", "example_ru": "Идите прямо две минуты."},
+          {"en": "Stop", "ru": "останавливаться", "ipa": "stɒp", "example": "Stop here, please.", "example_ru": "Остановитесь здесь, пожалуйста."},
+          {"en": "Map", "ru": "карта", "ipa": "mæp", "example": "Look at the map!", "example_ru": "Посмотри на карту!"}
+        ]},
+        {"type": "grammar", "title": "Imperative: команды и указания", "explanation": "Повелительное наклонение — это просто начальная форма глагола без подлежащего: Turn left! Look! Listen! Вежливо добавить please. Отрицание — Don't + глагол: Don't turn left.", "table": [
+          ["Команда", "Отрицание", "Перевод"],
+          ["Go straight.", "Don't go straight.", "Идите прямо. / Не идите прямо."],
+          ["Turn right.", "Don't turn right.", "Поверните направо. / Не поворачивайте направо."]
+        ]},
+        {"type": "reading", "title": "How to get to the museum", "text": "Excuse me, how do I get to the museum? It is easy! Go straight along this street for about five minutes. Then turn left at the cafe. Go past the bank and turn right at the square. Don't cross the bridge! The museum is in front of you, next to the park. You can't miss it. Have a good walk!", "ru": "Инструкция: идти прямо ~5 минут, у кафе налево, пройти мимо банка, у площади направо, мост НЕ переходить — музей будет прямо перед вами, рядом с парком."},
+        {"type": "tip", "text": "Вежливое начало просьбы: «Excuse me» — так начинают вопрос о дороге. Не говори просто «Hey!» — это грубо."}
+      ],
+      "exercises": [
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "Turn left", "ru": "Поверните налево"},
+          {"en": "Go straight", "ru": "Идите прямо"},
+          {"en": "Right", "ru": "Направо"},
+          {"en": "Stop", "ru": "Остановитесь"},
+          {"en": "Map", "ru": "Карта"}
+        ]},
+        {"type": "choice", "prompt": "Выберите команду «Идите прямо»", "options": ["You go straight.", "Go straight.", "Do go straight.", "To go straight."], "answer": 1},
+        {"type": "gap", "prompt": "___ left at the bank. (поверните)", "options": null, "answer": "turn"},
+        {"type": "choice", "prompt": "Как сказать «Не переходи улицу!»", "options": ["Not cross the street!", "Don't cross the street!", "No cross the street!", "You don't cross the street!"], "answer": 1},
+        {"type": "order", "words": ["straight", "go", "please"], "answer": "Go straight please"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Turn right at the square", "options": ["Turn right at the square", "Turn left at the square", "Turn right at the school"], "answer": 0},
+        {"type": "gap", "prompt": "The museum is on the ___. (слева)", "options": null, "answer": "left"},
+        {"type": "type", "prompt": "Переведи: Остановитесь здесь, пожалуйста.", "answer": ["stop here, please", "stop here please", "stop here, please."]},
+        {"type": "choice", "prompt": "В тексте урока: чего делать НЕ надо?", "options": ["Turn left", "Cross the bridge", "Go straight", "Turn right"], "answer": 1},
+        {"type": "choice", "prompt": "Как вежливо начать вопрос о дороге?", "options": ["Hey!", "Listen!", "Excuse me!", "You!"], "answer": 2}
+      ]
+    },
+    {
+      "id": "w07-l5",
+      "title": "Урок 5. Повторение: город и навигация",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Неделя города завершена! Повторяем There is/are, предлоги места и команды-указания. Теперь ты не заблудишься в любом английском городе!"},
+        {"type": "reading", "title": "A walk in the city", "text": "Yesterday Anna visited Tom's city. There is a station near his house. They went to the square: there are three cafes and a museum there. Then they walked to the park behind the museum. There is a small lake in the park, and there are many birds on it. After that they bought some juice at a shop near the bridge. It was a good day!", "ru": "Анна гостила у Тома: от станции пошли на площадь (три кафе и музей), потом в парк за музеем с озером и птицами, купили сок в магазине у моста. Хороший день!"}
+      ],
+      "exercises": [
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "Square", "ru": "Площадь"},
+          {"en": "Bridge", "ru": "Мост"},
+          {"en": "Near", "ru": "Возле"},
+          {"en": "Behind", "ru": "За"},
+          {"en": "Between", "ru": "Между"}
+        ]},
+        {"type": "gap", "prompt": "There ___ two cafes on the square.", "options": null, "answer": "are"},
+        {"type": "gap", "prompt": "Turn ___ at the bank. (направо)", "options": null, "answer": "right"},
+        {"type": "choice", "prompt": "Выбери верное предложение", "options": ["There is many birds.", "There are many birds.", "There are much birds.", "There is a many birds."], "answer": 1},
+        {"type": "order", "words": ["is", "there", "park", "a", "here"], "answer": "There is a park here"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Go straight and turn left", "options": ["Go straight and turn left", "Go straight and turn right", "Go and turn left"], "answer": 0},
+        {"type": "type", "prompt": "Переведи: Магазин возле моста.", "answer": ["the shop is near the bridge", "the shop is near the bridge."]},
+        {"type": "choice", "prompt": "В тексте урока: где парк?", "options": ["Near the station", "Behind the museum", "Near the bridge", "On the square"], "answer": 1},
+        {"type": "gap", "prompt": "___ cross the street! (не переходи)", "options": null, "answer": "don't"}
+      ]
+    }
+  ]
+}

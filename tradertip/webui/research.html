@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru" data-bs-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TraderTip · Лаборатория</title>
+<link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
+<link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
+<link rel="stylesheet" href="/assets/custom.css?v=44">
+<link rel="stylesheet" href="/assets/research.css?v=63">
+<script defer src="/assets/research_questions.js"></script>
+<script defer src="/assets/research.js?v=79"></script>
+<script defer src="/assets/research_archive.js"></script>
+<script defer src="/assets/research_volume.js"></script>
+<script defer src="/assets/research_activity.js"></script>
+<script defer src="/assets/research_quotes.js"></script>
+<script defer src="/assets/research_runs.js"></script>
+<script defer src="/assets/research_prospective_quality.js?v=2"></script>
+<script defer src="/assets/research_orb.js?v=7"></script>
+<script defer src="/assets/research_forward_collection.js"></script>
+</head>
+<body class="sidebar-on lab-page">
+<!--SIDEBAR-->
+<main class="lab-main">
+<header class="lab-header"><div><div class="lab-mobile-nav"><a class="lab-back" href="/">← TraderTip</a><button class="lab-button lab-menu" type="button" data-bs-toggle="offcanvas" data-bs-target="#sidebarCanvas" aria-controls="sidebarCanvas">Разделы</button></div><p class="lab-eyebrow">RESEARCH LAB</p><h1>Преимущество нужно доказать.</h1><p class="lab-subtitle">История, издержки и независимая проверка — в одном рабочем пространстве.</p></div><button id="refreshResearch" class="lab-button" type="button">Обновить отчёт <span aria-hidden="true">↻</span></button></header>
+<div id="researchNotice" role="status" class="lab-notice">Загружаем сохранённые результаты…</div>
+<section class="lab-panel" aria-labelledby="forwardCollectionHeading">
+<div class="lab-panel-heading"><h2 id="forwardCollectionHeading">Независимая проверка стратегии с резервом места</h2><span id="forwardCollectionPhase" class="lab-pill">Загрузка</span></div>
+<p id="forwardCollectionPeriod" class="lab-note"></p>
+<div class="lab-metrics lab-daily">
+<article><span>Сессии с полным комплектом</span><strong id="forwardCollectionSessions">—</strong><small>Утреннее решение, лоты и минутная лента</small></article>
+<article><span>Даты без торгов</span><strong id="forwardCollectionClosed">—</strong><small>Подтверждены календарём Мосбиржи</small></article>
+<article><span>Календарные даты с подтверждением</span><strong id="forwardCollectionCoverage">—</strong><small>Сессии и даты без торгов за весь период</small></article>
+</div>
+<p id="forwardCollectionHeartbeat" class="lab-note mt-3" role="status">Загружаем статус сбора…</p>
+<p id="forwardCollectionIndex" class="lab-note" hidden></p>
+<div id="forwardCollectionDiagnostics" hidden>
+<h3 class="h6">Состояние данных по датам</h3>
+<ul id="forwardCollectionDays" class="lab-note mb-0"></ul>
+</div>
+</section>
+<section id="sandboxORBPanel" class="lab-panel" aria-labelledby="sandboxORBHeading" hidden>
+<div class="lab-panel-heading"><h2 id="sandboxORBHeading">Пробой диапазона открытия</h2><span class="lab-pill">Наблюдение в Sandbox</span></div>
+<p id="sandboxORBNote" class="lab-note" role="status"></p>
+<div class="lab-table-scroll"><table class="lab-table"><thead><tr><th scope="col">Акция</th><th scope="col">Закрытые M1</th><th scope="col">Последнее закрытие, МСК</th><th scope="col">Решение стратегии</th></tr></thead><tbody id="sandboxORBRows"></tbody></table></div>
+<h3>Проверка доходности</h3>
+<p id="sandboxORBEvaluationNote" class="lab-note" role="status"></p>
+<div id="sandboxORBEvaluationResults" class="lab-table-scroll" hidden><table class="lab-table">
+<thead><tr><th scope="col">Вариант</th><th scope="col">После расходов, ₽</th><th scope="col">В годовом пересчёте</th><th scope="col">Макс. просадка</th><th scope="col">Закрытые сделки</th><th scope="col">Худшая сессия</th><th scope="col">Худший месяц</th></tr></thead>
+<tbody id="sandboxORBDevelopmentRows"></tbody><tbody id="sandboxORBEvaluationRows"></tbody></table></div>
+<details id="sandboxORBArchive">
+<summary>Архив решений по входу</summary>
+<p class="lab-note">Выберите акцию и дату. Без указания минуты откроется последнее сохранённое решение за день.</p>
+<form id="sandboxORBArchiveForm" class="lab-filters">
+<label>Акция<select name="ticker" required></select></label>
+<label>Дата<input name="day" type="date" required></label>
+<label>Минута закрытия, МСК<input name="minute" type="time"></label>
+<label>Сигнальная свеча<select name="signalMinutes"><option value="">Любая</option><option value="5">M5</option><option value="1">M1</option></select></label>
+<button type="submit" class="lab-button">Проверить решение</button>
+</form>
+<p id="sandboxORBArchiveNote" class="lab-note" role="status"></p>
+<div id="sandboxORBArchiveResult" class="lab-detail" hidden></div>
+</details>
+</section>
+<section class="lab-panel" aria-labelledby="publicQuotesHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">НАБЛЮДЕНИЕ MOEX</p><h2 id="publicQuotesHeading">Котировки для проверки издержек</h2></div><div class="lab-filters"><span id="publicQuotesState" class="lab-pill">Неизвестно</span><button id="publicQuotesRefresh" class="lab-button" type="button">Обновить котировки</button></div></div>
+<p id="publicQuotesNote" class="lab-note" role="status">Ожидаем сохранённый ответ источника…</p>
+<div class="lab-table-scroll"><table class="lab-table"><thead><tr><th>Акция</th><th>Bid, ₽</th><th>Ask, ₽</th><th>Спред, ₽</th><th>Возраст на момент захвата, с</th><th>Качество</th></tr></thead><tbody id="publicQuotesTable"></tbody></table></div>
+<p class="lab-muted">Читается последний сохранённый публичный ответ. Обновление панели не отправляет запрос MOEX или брокеру. HTTP RTT и возраст биржевой записи измеряют разные величины; задержка исполнения и доступная ликвидность ещё не проверены.</p>
+<p id="publicQuotesProvenance" class="lab-detail" style="overflow-wrap:anywhere"></p>
+</section>
+<section id="researchContent" hidden>
+<div class="lab-metrics">
+<article><span>Прогоны в отчёте</span><strong id="experimentCount">—</strong><small>Сохранённые варианты и точные повторы</small></article>
+<article><span>Решение исследования</span><strong id="researchDecision">—</strong><small>Допуска к реальной торговле нет</small></article>
+<article><span>Минутные свечи</span><strong id="captureRows">—</strong><small id="captureJobs">—</small></article>
+<article><span>Состояние учёта</span><strong id="accountingState">—</strong><small>Локальные признаки, без запроса брокеру</small></article>
+</div>
+<p id="researchCoverageNote" class="lab-note"></p>
+<section id="continuousResearchPanel" class="lab-panel lab-continuous" hidden aria-labelledby="continuousResearchHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">НЕПРЕРЫВНОЕ ИСПЫТАНИЕ</p><h2 id="continuousResearchHeading">Десять лет на одном счёте</h2></div><span id="continuousResearchOutcome" class="lab-pill"></span></div>
+<p id="continuousResearchPeriod" class="lab-note"></p>
+<div id="continuousResearchMetrics" class="lab-metrics"></div>
+<p id="continuousResearchVerification" class="lab-note"></p>
+<p id="continuousResearchScope" class="lab-muted"></p>
+<button id="continuousResearchShow" class="lab-button" type="button">Показать расчёты ниже ↓</button>
+<details class="lab-continuous-provenance"><summary>Версии и область проверки</summary><p id="continuousResearchProvenance" class="lab-detail"></p></details>
+</section>
+<div class="lab-stage" aria-label="Этапы допуска"><span class="done">01 · Код</span><span class="done">02 · Тесты</span><span>03 · Новые данные</span><span>04 · Песочница</span><span>05 · Решение владельца</span></div>
+<section class="lab-panel" aria-labelledby="evidenceHeading"><div class="lab-panel-heading"><div><p class="lab-eyebrow">ДОКАЗАТЕЛЬСТВА</p><h2 id="evidenceHeading">Что проверено, а что ещё нет</h2></div><span class="lab-pill">Без автоматического допуска</span></div><div id="researchChecks" class="lab-checks" aria-live="polite"></div>
+<section id="studyResults" class="lab-panel" hidden aria-labelledby="studyHeading"><p class="lab-eyebrow">ПРОВЕРЕННЫЕ ГИПОТЕЗЫ</p><h2 id="studyHeading">Что выяснили исследования</h2><div id="studyCards"></div></section></section>
+<section class="lab-panel"><div class="lab-panel-heading"><div><p class="lab-eyebrow">ЭКСПЕРИМЕНТЫ</p><h2>Результат после всех расходов</h2></div><div class="lab-filters"><label>Исследование<select id="researchCycle"></select></label><label>Период<select id="researchPhase"></select></label><label>Исполнение<select id="researchScenario"><option value="base">Основной сценарий</option><option value="double_cost">Двойные издержки</option><option value="delay_1h">Дополнительная задержка</option></select></label></div></div>
+<p id="researchBasis" class="lab-muted"></p><p id="researchPeriodRange" class="lab-note" aria-live="polite"></p><p id="validationNote" class="lab-note"></p>
+<div id="researchChart" class="lab-bars" aria-label="Доходность за выбранный период"></div>
+<div class="lab-table-scroll"><table class="lab-table"><thead><tr><th>Кандидат</th><th>Net, ₽</th><th>Доходность</th><th>Просадка</th><th>Сделки</th><th>Оборот, ₽</th><th>Комиссия, ₽</th><th>Проверка</th></tr></thead><tbody id="researchTable"></tbody></table></div>
+<p class="lab-muted">A / M — канальный ориентир и фильтры; P / L — паузы; B / ORB — пробой начального диапазона; C / VW — возврат к VWAP; MCLK15 — минутный сигнал с редкими входами; S15 — канал на 15-минутных свечах; Q1 — фильтр качества; QC1–QC3 — контроль случайного сокращения входов. Канальный ориентир не является полным историческим воспроизведением рабочего движка. Нажмите строку для диагностики.</p>
+<p id="qualityLearningNote" class="lab-muted" hidden></p>
+<div id="experimentDetail" class="lab-detail" role="status">Выберите прогон, чтобы увидеть издержки, ожидание сделки и причины отклонения.</div>
+</section>
+<section class="lab-panel" aria-labelledby="dailyObservationHeading"><p class="lab-eyebrow">ЕЖЕДНЕВНОЕ НАБЛЮДЕНИЕ</p><h2 id="dailyObservationHeading">Новые данные рынка</h2><div class="lab-metrics lab-daily"><article><span>Дата данных</span><strong id="dailyObservationDate">—</strong><small id="dailyObservationFreshness">Неизвестна</small></article><article><span>Сбор свечей</span><strong id="dailyObservationState">Неизвестно</strong><small id="dailyObservationJobs">—</small></article><article><span>Получено строк</span><strong id="dailyObservationRows">—</strong><small id="dailyObservationReceipt">—</small></article></div><p id="dailyObservationNote" class="lab-note"></p></section>
+<div class="lab-columns"><section class="lab-panel"><p class="lab-eyebrow">ДАННЫЕ И ИССЛЕДОВАНИЯ</p><h2>Состояние исследований в снимке</h2><div id="researchRoles" class="lab-roles"></div><p class="lab-muted">Это сохранённые результаты ролей. Они не подтверждают, что фоновый исполнитель работает сейчас.</p><p id="captureCoverage" class="lab-note"></p></section><section class="lab-panel"><p class="lab-eyebrow">КРИТЕРИИ ДОПУСКА</p><h2>Что ещё нужно подтвердить</h2><p id="researchTarget"></p><ul class="lab-limitations"><li>Результат на действительно новых данных.</li><li>Исторические спреды, ликвидность и торговые режимы.</li><li>Согласованность сделок, комиссий и портфеля.</li><li>Устойчивость в длительной песочнице брокера.</li></ul><p class="lab-note">Положительный бэктест сам по себе не разрешает торговлю. Исследовательский исполнитель не меняет работающие стратегии и лимиты.</p></section></div>
+</section>
+<section class="lab-panel activity-panel" aria-labelledby="activityHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">ЖУРНАЛ ПРОВЕРЕННЫХ ИСТОЧНИКОВ</p><h2 id="activityHeading">Последние результаты</h2></div><button id="activityRefresh" class="lab-button" type="button">Обновить журнал ↻</button></div>
+<p class="lab-muted">Новые результаты хранятся отдельно от прежнего каталога. Дата импорта не означает дату испытания или свежесть рыночных данных.</p>
+<div class="lab-filters"><label>Тип результата<select id="activityKind"><option value="">Все результаты</option><option value="ENGINEERING">Программные проверки</option><option value="DIAGNOSTIC">Диагностика убытков</option><option value="BACKTEST">Финансовые прогоны</option></select></label></div>
+<p id="activityNotice" class="lab-note" role="status" aria-live="polite">Загружаем журнал…</p>
+<p id="activityCoverage" class="lab-muted"></p>
+<div id="activityCards" class="activity-cards"></div>
+<div class="lab-archive-pagination"><button id="activityPrevious" class="lab-button" type="button" disabled>← Назад</button><span id="activityPage" class="lab-muted"></span><button id="activityNext" class="lab-button" type="button" disabled>Далее →</button></div>
+<p class="lab-note">Программные тесты и разбор прежних сделок не добавляют новых финансовых прогонов. Результаты этой страницы не дают допуска к торговле.</p>
+</section>
+<section class="lab-panel" aria-labelledby="executionStatusHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">ТОРГОВЫЙ ПРОЦЕСС</p><h2 id="executionStatusHeading">Ограничения на новые входы</h2></div>
+<form id="executionStatusFilter" class="lab-filters"><label>Тикер<input id="executionStatusTicker" type="search" placeholder="Весь список" maxlength="32" autocomplete="off" spellcheck="false"></label><button id="executionStatusRefresh" class="lab-button" type="submit">Обновить состояние ↻</button></form></div>
+<p id="executionStatusNotice" class="lab-note" role="status" aria-live="polite">Состояние не проверено.</p>
+<p id="executionStatusEnvironment" class="lab-muted">Среда неизвестна.</p>
+<ul id="executionStatusRestrictions" class="lab-limitations"></ul>
+<p class="lab-muted">Здесь показаны локальные ограничения. Перед каждой заявкой отдельно проверяются брокер, деньги, цены и риск. Обновление не снимает запреты.</p>
+</section>
+<section class="lab-panel" aria-labelledby="rejectedEntryHeading">
+<div class="lab-panel-heading"><h2 id="rejectedEntryHeading">Исходы отклонённых входов</h2><button id="rejectedEntryRefresh" class="lab-button" type="button">Обновить ↻</button></div>
+<p class="lab-muted">На одной пятиминутной свече проверяем не больше одного отклонённого сигнала. Повторяем решение без исходного фильтра. Если движок предлагает покупку, оцениваем исполнение по стаканам Sandbox с учётом комиссии, спреда и проскальзывания.</p>
+<p id="rejectedEntryNotice" class="lab-note" role="status">Читаем исходы…</p>
+<p id="rejectedEntryLearning" class="lab-note" hidden></p>
+<div id="rejectedFilterTable" class="lab-table-scroll" hidden><table class="lab-table"><thead><tr><th>Фильтр</th><th>Наблюдения</th><th>Исходы отказов</th><th>Проверка подобранного правила</th></tr></thead><tbody id="rejectedFilterRows"></tbody></table></div>
+<div id="rejectedEntryTable" class="lab-table-scroll" hidden><table class="lab-table"><thead><tr><th>Время сигнала, МСК</th><th>Акция</th><th>Стратегия</th><th>Отказ и повтор решения</th><th>Оценка по лимиту сигнала</th><th>Результат по лимиту сигнала</th></tr></thead><tbody id="rejectedEntryRows"></tbody></table></div>
+<div id="rejectedBreadth" hidden>
+<h3>Совместная проверка фильтров</h3>
+<p id="rejectedBreadthNotice" class="lab-note" role="status"></p>
+<div id="rejectedBreadthTable" class="lab-table-scroll" hidden><table class="lab-table"><thead><tr><th>Время сигнала, МСК</th><th>Акция</th><th>Два условия отказа</th><th>Лимит покупки</th><th>Исход по стаканам</th></tr></thead><tbody id="rejectedBreadthRows"></tbody></table></div>
+</div>
+</section>
+<section class="lab-panel" aria-labelledby="dailyQualityHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">КАЧЕСТВО ИСТОЧНИКОВ</p><h2 id="dailyQualityHeading">Пропуски минутных данных</h2></div><span id="dailyQualityState" class="lab-pill">Неизвестно</span></div>
+<p id="dailyQualityNote" class="lab-note" role="status">Проверяем сохранённый отчёт…</p>
+<div class="lab-table-scroll"><table class="lab-table"><thead><tr><th>Акция</th><th>Строки</th><th>Внутри ряда</th><th>Отличия от других акций</th><th>Источник</th></tr></thead><tbody id="dailyQualityTable"></tbody></table></div>
+<div id="dailyQualityDetail" class="lab-detail">Отсутствующая свеча сама по себе не объясняет причину пропуска.</div>
+</section>
+<section class="lab-panel" aria-labelledby="prospectiveQualityHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">НОВЫЕ ДАННЫЕ · ORB-CF1</p><h2 id="prospectiveQualityHeading">Готовность завершённых дат</h2></div><button id="prospectiveQualityRefresh" class="lab-button" type="button">Обновить проверку ↻</button></div>
+<p id="prospectiveQualityNotice" class="lab-note" role="status" aria-live="polite" data-state="loading">Читаем отчёт независимого наблюдателя…</p>
+<div id="prospectiveQualityContent" hidden>
+<div class="lab-metrics"><article><span>Завершено дат из 30</span><strong id="prospectiveQualityEligible">—</strong><small>Подбор 30 ноября – 25 декабря 2026<br>Проверка 11–22 января 2027</small></article><article><span>Окно наблюдалось</span><strong id="prospectiveQualityChecked">—</strong><small>Каждая акция: 520 минут</small></article><article><span>Нужна проверка</span><strong id="prospectiveQualityReview">—</strong><small>Пропуски, метаданные или источник</small></article><article><span>Ожидают данных</span><strong id="prospectiveQualityPending">—</strong><small>Завершённые даты без полной проверки</small></article></div>
+<div class="lab-table-scroll"><table class="lab-table"><thead><tr><th>Дата</th><th>Результат</th><th>Минуты окна</th><th>Пропуски вне окна</th><th>Последняя проверка даты</th></tr></thead><tbody id="prospectiveQualityTable"></tbody></table></div>
+<p id="prospectiveQualityProvenance" class="lab-muted"></p>
+</div>
+<p class="lab-muted">Сохранённые наблюдения окна 10:00–18:40 МСК, правая граница исключена. Один день проверяется за проход; время проверки каждой даты указано отдельно. Полный ряд не подтверждает торговый календарь, ликвидность или исполнимость. Свечи не восстанавливаются. Финансовая оценка зарегистрированного периода начнётся после его завершения; допуска к обучению и торговле здесь нет.</p>
+</section>
+<section class="lab-panel" aria-labelledby="workflowHeading"><div class="lab-panel-heading"><div><p class="lab-eyebrow">АВТОНОМНЫЕ ИССЛЕДОВАНИЯ</p><h2 id="workflowHeading">Работа исследовательского цикла</h2></div><span id="workflowState" class="lab-pill">Неизвестно</span></div><p id="workflowNote" class="lab-note">Ожидаем проверенный статус фонового исполнителя.</p><div id="workflowTasks" class="lab-roles"></div><p class="lab-muted">Результаты и ошибки сохраняются. Новые финансовые эксперименты требуют зарегистрированного бюджета; исследовательские задачи не меняют торговые разрешения.</p></section>
+<details class="lab-panel" id="runLedgerPanel">
+<summary><strong>Реестр портфельных запусков</strong> · результаты, ошибки и незапущенные задачи</summary>
+<p id="runLedgerNotice" class="lab-note" role="status" aria-live="polite" data-state="loading">Проверяем закреплённый реестр…</p>
+<p class="lab-muted">Только именованные зарегистрированные серии. Это снимок учёта, а не весь когда-либо выполненный поиск и не допуск к торговле. Повторы, CASH и версии анализа не являются независимыми подтверждениями.</p>
+<div class="lab-filters"><button id="runLedgerRefresh" class="lab-button" type="button">Обновить реестр</button><button id="runLedgerExport" class="lab-button" type="button" disabled>Скачать все строки CSV</button></div>
+<div id="runLedgerContent" hidden>
+<p id="runLedgerCounts" class="lab-note"></p>
+<div class="lab-filters lab-archive-filters"><label>Поиск<input id="runLedgerSearch" type="search" maxlength="200" placeholder="Кандидат, серия или ID"></label><label>Состояние<select id="runLedgerStatus"><option value="">Все строки</option><option value="TESTED">Результаты</option><option value="FAILED">Ошибки</option><option value="NOT_RUN">Не запускались</option><option value="SUPERSEDED">Прежние версии</option></select></label><label>Публикация<select id="runLedgerPublished"><option value="">Все</option><option value="yes">В сводке</option><option value="no">Вне сводки</option></select></label></div>
+<p class="lab-muted">Net за сохранённый период на весь выделенный капитал, после модельных расходов и до налогов. Старые ошибки симулятора не исправляются показом старого P/L. Отсутствующий результат обозначен «—».</p>
+<div class="lab-table-scroll"><table class="lab-table"><thead><tr><th>Кандидат</th><th>Серия</th><th>Состояние</th><th>Net, ₽</th><th>Сделки</th><th>В сводке</th></tr></thead><tbody id="runLedgerTable"></tbody></table></div>
+<div class="lab-archive-pagination"><button id="runLedgerPrevious" class="lab-button" type="button" disabled>← Назад</button><span id="runLedgerPage" class="lab-muted"></span><button id="runLedgerNext" class="lab-button" type="button" disabled>Далее →</button></div>
+<div id="runLedgerDetail" class="lab-detail" role="status">Выберите строку: версия, источник и область проверки входных данных.</div>
+</div>
+</details>
+<section class="lab-panel" aria-labelledby="archiveHeading">
+<div class="lab-panel-heading"><div><p class="lab-eyebrow">ПАМЯТЬ ИССЛЕДОВАНИЙ</p><h2 id="archiveHeading">Архив, включая отклонённые попытки</h2></div><span class="lab-pill">Только чтение</span></div>
+<p id="archiveSummary" class="lab-note">Загружаем отдельный каталог доказательств…</p>
+<p id="archiveReviewSummary" class="lab-review-summary" role="status">Проверка исполнений ещё не загружена.</p>
+<p id="archiveLotSummary" class="lab-review-summary" role="status">Проверка исторических лотов ещё не загружена.</p>
+<p id="archivePriceSummary" class="lab-review-summary" role="status">Проверка шага архивных цен ещё не загружена.</p>
+<p class="lab-muted">Записи разных типов и точные повторы не являются независимыми подтверждениями. Каталог сохраняет опыт, но не допускает его автоматически к обучению или торговле. Полнота всего исторического архива ещё не подтверждена.</p>
+<form id="archiveFilters" class="lab-filters lab-archive-filters">
+<label>Поиск<input id="archiveQuery" type="search" maxlength="200" placeholder="Стратегия, инструмент, причина…"></label>
+<label>Тип записи<select id="archiveKind"><option value="">Все типы</option></select></label>
+<label>Состояние<select id="archiveStatus"><option value="">Все состояния</option></select></label>
+<label>Проверка исполнений<select id="archiveExecutionStatus"><option value="">Все результаты проверки</option><option value="UNKNOWN">Неизвестно</option></select></label>
+<label>Исторические лоты<select id="archiveLotStatus"><option value="">Все результаты проверки</option><option value="UNKNOWN">Неизвестно</option></select></label>
+<label>Шаг архивных цен<select id="archivePriceStatus"><option value="">Все результаты проверки</option><option value="UNKNOWN">Неизвестно</option></select></label>
+<label>Состав<select id="archiveView"><option value="all">Весь каталог</option><option value="canonical">Основные портфельные прогоны</option><option value="unpublished">Портфельные вне прежнего отчёта</option><option value="published">Связанные с прежним отчётом</option></select></label>
+<button id="archiveSearch" class="lab-button" type="submit">Найти</button>
+</form>
+<p id="archiveNotice" class="lab-note" role="status" aria-live="polite"></p>
+<div class="lab-table-scroll"><table class="lab-table lab-archive-table"><thead><tr><th>Кандидат или запись</th><th>Тип</th><th>Период данных</th><th>Исходное состояние</th><th>Проверка исполнений</th><th>Исторические лоты</th><th>Шаг архивных цен</th><th>В прежнем отчёте</th></tr></thead><tbody id="archiveTable"></tbody></table></div>
+<div class="lab-archive-pagination"><button id="archivePrevious" class="lab-button" type="button" disabled>← Назад</button><span id="archivePage" class="lab-muted"></span><button id="archiveNext" class="lab-button" type="button" disabled>Далее →</button></div>
+<div id="archiveDetail" class="lab-detail" role="status">Выберите запись: источник, исходные причины отклонения и доступные доказательства.</div>
+</section>
+<section class="lab-panel"><div class="lab-panel-heading"><div><p class="lab-eyebrow">ИСПОЛНЕНИЕ</p><h2>Сверка заявок и комиссий</h2></div><div class="lab-filters"><label>Какие заявки<select id="submissionScope"><option value="all">Все</option><option value="completed">Завершённые</option><option value="pending">Незавершённые</option></select></label><button id="inspectSubmissions" class="lab-button" type="button">Сверить с брокером</button></div></div><p class="lab-note">По кнопке запрашивается текущий статус до 20 заявок и проверяются сохранённые расчёты перед входом. Сверка ничего не отправляет, не меняет учёт и не снимает блокировки.</p><p id="submissionNotice" role="status">Сверка ещё не запускалась.</p><div class="lab-table-scroll"><table class="lab-table"><thead><tr><th>Инструмент</th><th>Заявка</th><th>Намерение</th><th>Результат сверки</th><th>Расчёты перед входом</th></tr></thead><tbody id="submissionTable"></tbody></table></div><button id="nextSubmissions" class="lab-button" type="button" hidden>Следующие 20</button>
+</section>
+<section id="dayOrders" class="lab-panel" aria-labelledby="dayOrdersTitle">
+  <div class="lab-panel-heading">
+    <h2 id="dayOrdersTitle">Заявки песочницы за день</h2>
+    <button id="inspectDayOrders" class="lab-button" type="button">Сравнить с журналом</button>
+  </div>
+  <p class="lab-muted">Запрос охватывает заявки, созданные с полуночи по Москве, включая отменённые. Брокер может вернуть неполную историю.</p>
+  <p id="dayOrdersNotice" role="status" class="lab-note">Сверка ещё не запускалась.</p>
+  <div id="dayOrdersDetails" class="lab-table-scroll" hidden>
+    <table class="lab-table"><caption class="visually-hidden">Сверка заявок за день</caption>
+      <thead><tr><th>Инструмент</th><th>ID заявки</th><th>Статус брокера</th><th>Исполнено, шт.</th><th>Сравнение</th></tr></thead>
+      <tbody id="dayOrdersTable"></tbody>
+    </table>
+    <button id="moreDayOrders" type="button" class="lab-button" hidden>Показать ещё</button>
+  </div>
+</section>
+<footer class="lab-footer"><span id="researchStamp">Снимок недоступен</span><a href="/analytics">Аналитика фактических сделок ↗</a></footer>
+</main>
+<script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+</body></html>

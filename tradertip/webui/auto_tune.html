@@ -96,6 +96,83 @@
     </div>
   </section>
 
+  <section class="card mb-3" id="rejectedEntries" aria-labelledby="rejectedPolicyHeading">
+    <div class="card-header" id="rejectedPolicyHeading">Подбор по отклонённым входам</div>
+    <div class="card-body">
+      <p id="rejectedPolicyStatus" class="small mb-2" role="status">Проверяем сохранённый отчёт.</p>
+      <div id="rejectedPolicyContents" hidden>
+        <dl class="row g-2 mb-2 small">
+          <div class="col-6 col-lg-3"><dt>Наблюдения Sandbox</dt><dd id="rejectedPolicySamples" class="mb-0"></dd></div>
+          <div class="col-6 col-lg-3"><dt>Сессии для подбора</dt><dd id="rejectedPolicyDevelopment" class="mb-0"></dd></div>
+          <div class="col-6 col-lg-3"><dt>Сессии для проверки правила</dt><dd id="rejectedPolicyTest" class="mb-0"></dd></div>
+          <div class="col-6 col-lg-3"><dt>Модельный капитал</dt><dd id="rejectedPolicyCapital" class="mb-0"></dd></div>
+        </dl>
+        <p id="rejectedPolicyTraining" class="small mb-2" hidden></p>
+        <div id="rejectedPolicyDecisionOutcomes" hidden>
+          <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+            <label class="small" for="rejectedPolicyDay">День, МСК</label>
+            <select id="rejectedPolicyDay" class="form-select form-select-sm w-auto">
+              <option value="">Все дни</option>
+            </select>
+            <label class="small" for="rejectedPolicyTicker">Акция</label>
+            <select id="rejectedPolicyTicker" class="form-select form-select-sm w-auto">
+              <option value="">Все акции</option>
+            </select>
+          </div>
+          <p id="rejectedPolicyVerdict" class="mb-1"></p>
+          <p id="rejectedPolicyEvidence" class="small text-body-secondary mb-2"></p>
+          <details class="mb-3">
+            <summary class="small">Проверенные сигналы по акциям</summary>
+            <p id="rejectedPolicyDecisionCount" class="small text-body-secondary mt-2 mb-1" role="status"></p>
+            <div class="table-responsive">
+              <table class="table table-sm small mb-2">
+                <caption>Повтор снимает один фильтр и проверяет результат в том же цикле. Итог в рублях оценивает условное исполнение по сохранённым стаканам. Первый расчёт выхода делается через пять минут. Снимок через десять минут используется для остатка или пропущенного выхода.</caption>
+                <thead><tr><th scope="col">Решение, МСК</th><th scope="col">Тикер</th><th scope="col">Первый отказ</th><th scope="col">Результат повтора</th><th scope="col" class="text-end">Акций в повторе</th><th scope="col" class="text-end">Итог повтора</th><th id="rejectedPolicyBookModelHeading" scope="col" class="text-end" hidden>Модель по стаканам после расходов</th></tr></thead>
+                <tbody id="rejectedPolicyDecisionRows"></tbody>
+              </table>
+            </div>
+            <div id="rejectedPolicyPagination" class="mb-2" hidden>
+              <button id="rejectedPolicyPrev" type="button" class="btn btn-outline-secondary btn-sm">Назад</button>
+              <button id="rejectedPolicyNext" type="button" class="btn btn-outline-secondary btn-sm">Дальше</button>
+            </div>
+          </details>
+        </div>
+        <details id="rejectedPolicyFilters" class="mb-2" hidden>
+          <summary class="small">Движение по стаканам без проверки остальных фильтров</summary>
+          <div class="table-responsive">
+          <table class="table table-sm small mb-2">
+            <caption class="caption-top">Все дни отчёта. Каждый вход моделируется отдельно с выходом через пять минут.</caption>
+            <thead><tr><th scope="col">Фильтр</th><th scope="col" class="text-end">Наблюдения</th><th scope="col" class="text-end">Прибыльные · убыточные · в ноль</th><th scope="col" class="text-end">Прибыль после расходов</th><th scope="col" class="text-end">Убыток после расходов</th><th scope="col" class="text-end">Без входа</th><th scope="col" class="text-end">Исход неизвестен</th></tr></thead>
+            <tbody id="rejectedPolicyFilterRows"></tbody>
+          </table>
+          </div>
+        </details>
+        <details id="rejectedPolicyCosts" class="mb-2" hidden>
+          <summary class="small">Чувствительность к расходам на общем капитале</summary>
+          <div class="table-responsive">
+            <table class="table table-sm small mb-2">
+              <caption id="rejectedPolicyCostSample" class="caption-top"></caption>
+              <thead><tr><th scope="col">Расходы</th><th scope="col" class="text-end">Закрыто</th><th scope="col" class="text-end">По закрытым сделкам</th><th scope="col" class="text-end">По частичным продажам</th><th scope="col" class="text-end">Итог счёта</th><th scope="col" class="text-end">Просадка по снимкам</th></tr></thead>
+              <tbody id="rejectedPolicyCostRows"></tbody>
+            </table>
+          </div>
+        </details>
+        <p id="rejectedPolicyCoverage" class="small mb-2" hidden></p>
+        <p id="rejectedPolicyReplay" class="small mb-2" hidden></p>
+        <p id="rejectedPolicyCandidate" class="small mb-2" hidden></p>
+        <div id="rejectedPolicyComparison" class="table-responsive" hidden>
+          <table class="table table-sm small mb-2">
+            <caption class="caption-top">Результаты проверки по размеру позиции</caption>
+            <thead><tr><th scope="col">Размер</th><th scope="col" class="text-end">Закрыто</th><th scope="col" class="text-end">После расходов</th><th scope="col" class="text-end">Просадка по снимкам</th></tr></thead>
+            <tbody id="rejectedPolicyModes"></tbody>
+          </table>
+        </div>
+        <p id="rejectedPolicyCaptured" class="small text-body-secondary mb-2"></p>
+      </div>
+      <a class="small" href="/research#rejectedEntryHeading">Сигналы и причины отказов</a>
+    </div>
+  </section>
+
   <div class="row g-3 mb-3">
     <div class="col-12 col-xl-4">
       <div class="card h-100" id="cardMode">
@@ -114,11 +191,13 @@
     </div>
     <div class="col-12 col-xl-4">
       <div class="card h-100" id="cardSustain">
-        <div class="card-header"><i class="bi bi-heart-pulse me-1"></i>Закрытые сделки за 20 торговых дней</div>
+        <div class="card-header"><i class="bi bi-heart-pulse me-1"></i>Итог закрытых сделок</div>
         <div class="card-body">
           <div id="sustainLine" class="fw-semibold mb-1">—</div>
           <div class="small" id="sustainMetrics">—</div>
           <div class="small theme-muted mt-1" id="sustainReason"></div>
+          <div class="small theme-muted mt-2" id="financialIntakeSummary"></div>
+          <div class="small theme-muted mt-1" id="financialIntakeIssues"></div>
           <details class="small mt-2">
             <summary>Источники и симуляция</summary>
             <div class="mt-2 text-break" id="banditEvidenceLine">Источник статистики обучения ещё не проверен.</div>
@@ -265,7 +344,9 @@
       <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
         <label class="small">Календарных дней <input id="optDays" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="90" min="20" max="3660"></label>
         <label class="small">Число бумаг: <input id="optTop" type="number" class="form-control form-control-sm d-inline-block" style="width:90px" value="12" min="5" max="112"></label>
+        <label class="small">Стратегии <select id="optStrategy" class="form-select form-select-sm d-inline-block w-auto" disabled><option value="">Из настроек подбора</option></select></label>
         <button class="btn btn-sm btn-warning" id="btnOptStart"><i class="bi bi-play-fill"></i> Запустить расширенный подбор</button>
+        <button type="button" class="btn btn-sm btn-outline-primary" id="btnOptRetry" hidden>Повторить прерванный расчёт</button>
         <button class="btn btn-sm btn-outline-secondary" id="btnOptCancel" style="display:none"><i class="bi bi-x-lg"></i> Отменить</button>
       </div>
       <p class="small theme-muted mb-2" id="optSource" hidden></p>
@@ -294,6 +375,10 @@
       <div id="optResult" style="display:none">
         <div id="optVerdict" class="alert alert-warning py-2 small"></div>
         <p id="optAdmission" class="small mb-2" role="status" hidden></p>
+        <p id="optReportStrategies" class="small text-body-secondary mb-2" hidden></p>
+        <p id="optReportObjective" class="small text-body-secondary mb-2" hidden></p>
+        <p id="optExitTiming" class="small text-body-secondary mb-2" hidden></p>
+        <p id="optCostStress" class="small text-body-secondary mb-2" hidden></p>
         <p id="optSandboxLimits" class="small text-body-secondary mb-2" hidden></p>
         <section id="optCapital" class="mb-3" aria-labelledby="optCapitalTitle" hidden>
           <h3 class="msub" id="optCapitalTitle">Результат на всём капитале</h3>
@@ -305,6 +390,26 @@
             </table>
           </div>
           <p id="optWorstValidation" class="small text-body-secondary mt-2 mb-0" hidden></p>
+          <details id="optEntryDecisions" class="mt-2" hidden>
+            <summary>Что произошло с сигналами</summary>
+            <p class="small text-body-secondary mt-2 mb-1">Считаются только сигналы, по которым симулятор проверял новый вход. Для каждого отказа показана первая сработавшая проверка.</p>
+            <div class="table-responsive">
+              <table class="table table-sm align-middle mb-1">
+                <thead class="small"><tr><th scope="col">Период</th><th scope="col" class="text-end">Проверено</th><th scope="col" class="text-end">Допущено</th><th scope="col" class="text-end">Открыто</th><th scope="col" class="text-end">Закрыто</th><th scope="col">Причины отказов</th></tr></thead>
+                <tbody id="optEntryDecisionRows"></tbody>
+              </table>
+            </div>
+          </details>
+          <details id="optExecution" class="mt-2" hidden>
+            <summary>Исполнения и расходы</summary>
+            <div class="table-responsive mt-2">
+              <table class="table table-sm align-middle mb-1">
+                <thead class="small"><tr><th scope="col">Период</th><th scope="col" class="text-end">Номинал входов</th><th scope="col" class="text-end">Оборот</th><th scope="col" class="text-end">Движение цены</th><th scope="col" class="text-end">Поправка цены</th><th scope="col" class="text-end">Комиссия</th></tr></thead>
+                <tbody id="optExecutionRows"></tbody>
+              </table>
+            </div>
+            <p class="small text-body-secondary mb-0">Номинал входов суммируется за окно. Поправка цены учитывает модельные спред, проскальзывание и округление до шага.</p>
+          </details>
         </section>
         <h3 class="msub">Набор параметров из отчёта</h3>
         <div class="row g-2 mb-3" id="optBestCards"></div>
@@ -334,7 +439,7 @@
             <tbody id="optProfiles"><tr><td colspan="3" class="text-center theme-muted py-2">нет данных</td></tr></tbody>
           </table>
         </div>
-        <h3 class="msub">Топ валидных прогонов (сортировка по фитнесу)</h3>
+        <h3 class="msub">Проверенные конфигурации</h3>
         <div class="table-responsive">
           <table class="table table-sm table-hover align-middle mb-0">
             <thead class="small theme-muted">
@@ -471,6 +576,6 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/auto_tune.js?v=36"></script>
+<script src="/assets/auto_tune.js?v=48"></script>
 </body>
 </html>

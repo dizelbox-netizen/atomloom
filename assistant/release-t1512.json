@@ -1,0 +1,1 @@
+{"agent": "claude#2", "status": "open", "run_id": "c0a44dfc6e37", "result": "СТОП-условие не выполнено: блокирующие задачи T1493-T1498 не в done (T1493 in_progress, T1494 open, T1495 open, T1496 in_progress, T1497 in_progress, T1498 in_progress). Задача возвращена в очередь без начала решения по стоп-условию из постановки."}

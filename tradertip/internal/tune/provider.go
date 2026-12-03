@@ -146,8 +146,8 @@ type ParamProvider interface {
 	Close()
 }
 
-// FinancialTradeReporter receives the provenance that the legacy numeric
-// Report method cannot verify. Production learning uses this interface.
+// FinancialTradeReporter receives the provenance that the numeric Report
+// method cannot verify. Retrying the same confirmed outcome must be idempotent.
 type FinancialTradeReporter interface {
 	ReportTrade(trades.Trade, time.Time) error
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"math"
 	"os"
 	"strings"
 	"sync"
@@ -15,7 +14,6 @@ import (
 	"tradertip/internal/moex"
 	"tradertip/internal/release"
 	"tradertip/internal/researchstore"
-	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 )
 
@@ -25,8 +23,8 @@ import (
 type AI2Rec struct {
 	executionProof         *ai2ReleaseProof
 	publishedAt            time.Time
-	marketHorizon          int
 	archived               bool
+	marketPath             []AI2Point
 	ExecutionReleaseID     string                 `json:"execution_release_id,omitempty"`
 	ExecutionReleaseReason string                 `json:"execution_release_reason,omitempty"`
 	SchemaVersion          string                 `json:"schema_version"`
@@ -40,9 +38,11 @@ type AI2Rec struct {
 	NoBuyReason            string                 `json:"no_buy_reason"`
 	Regime                 string                 `json:"regime"`
 	HistoricalNoBuyPeriods []AI2NoBuyPeriod       `json:"historical_no_buy_periods,omitempty"`
-	Direction              int                    `json:"direction"`          // 1 buy | -1 sell | 0 hold
-	Confidence             float64                `json:"confidence"`         // 0..1 уверенность мета-модели
-	ExpectedReturn         float64                `json:"expected_return"`    // ожидаемая доходность за гор., доля
+	Direction              int                    `json:"direction"`       // 1 buy | -1 sell | 0 hold
+	Confidence             float64                `json:"confidence"`      // 0..1 уверенность мета-модели
+	ExpectedReturn         float64                `json:"expected_return"` // ожидаемая доходность за гор., доля
+	ExpectedHorizonMinutes int                    `json:"expected_return_horizon_minutes,omitempty"`
+	SourceClose            float64                `json:"source_close,omitempty"`
 	RiskScore              float64                `json:"risk_score"`         // 0..1
 	PositionSizeHint       float64                `json:"position_size_hint"` // 0..1 подсказка размера
 	SignalAgreement        bool                   `json:"signal_agreement"`   // подмодели согласны
@@ -54,28 +54,8 @@ type AI2Rec struct {
 	Models                 map[string]float64     `json:"models,omitempty"` // прогнозы подмоделей
 }
 
-type AI2ForecastQuality struct {
-	Status          string                            `json:"status"`
-	InputContract   string                            `json:"input_contract,omitempty"`
-	IntervalMinutes int                               `json:"interval_minutes"`
-	Horizons        map[int]AI2ForecastHorizonQuality `json:"horizons"`
-}
-
-type AI2ForecastHorizonQuality struct {
-	Status    string   `json:"status"`
-	Samples   int      `json:"samples"`
-	Sessions  int      `json:"sessions"`
-	ModelRMSE *float64 `json:"model_rmse,omitempty"`
-	FlatRMSE  float64  `json:"flat_rmse,omitempty"`
-	Skill     float64  `json:"skill,omitempty"`
-	Coverage  float64  `json:"coverage,omitempty"`
-}
-
-func (q AI2ForecastHorizonQuality) passed() bool {
-	return q.Status == "passed" && q.Samples >= 20 && q.Sessions >= 4 &&
-		q.FlatRMSE > 0 && !math.IsInf(q.FlatRMSE, 0) && q.ModelRMSE != nil && *q.ModelRMSE >= 0 &&
-		1-*q.ModelRMSE/q.FlatRMSE >= 0.02 && q.Coverage >= 0.65 && q.Coverage <= 1
-}
+type AI2ForecastQuality = ai2runtime.ForecastQuality
+type AI2ForecastHorizonQuality = ai2runtime.ForecastHorizonQuality
 
 // AI2NoBuyPeriod records decisions computed on held-out historical timestamps.
 type AI2NoBuyPeriod struct {
@@ -93,12 +73,7 @@ func (r *AI2Rec) entryEligible(now time.Time) bool {
 // AI2Point — точка прогнозного пути ИИ2-прогноз (для графика). Lo/Hi — конус
 // неопределённости (квантили 10/90% будущей доходности) — рисуется полосой
 // вокруг розовой линии; 0 — старый прогноз без конуса.
-type AI2Point struct {
-	Time  time.Time `json:"time"`
-	Price float64   `json:"price"`
-	Lo    float64   `json:"lo,omitempty"`
-	Hi    float64   `json:"hi,omitempty"`
-}
+type AI2Point = ai2runtime.Point
 
 // ai2File — корень данных ИИ2 (predictions.json и csv/).
 type ai2File struct {
@@ -113,7 +88,7 @@ type ai2File struct {
 type AI2 struct {
 	mu            sync.Mutex
 	release       *ai2ReleaseTrust
-	chartResearch *AI2 // configured at startup and read only by chartForecast
+	chartResearch *AI2 // optional alternative publication for charts
 	sandboxRange  string
 	path          string
 	maxUnc        float64 // гейт входов по ширине конуса (0 — выкл)
@@ -174,58 +149,46 @@ func (a *AI2) uncertain(r *AI2Rec) bool {
 
 // forecastAt screens point estimates at their original prices and timestamps.
 func (r *AI2Rec) forecastAt(at time.Time) ([]AI2Point, string) {
-	if r == nil || r.SchemaVersion != "causal-v2" || r.AsOf.IsZero() || r.AsOf.After(at) ||
-		!at.Before(r.ValidUntil) || at.Sub(r.AsOf) > 30*time.Minute {
-		return nil, "forecast_observation_unavailable"
-	}
-	q := r.ForecastQuality
-	if q == nil {
-		return nil, "forecast_evidence_missing"
-	}
-	research := r.sandboxResearch()
-	if (q.InputContract != ai2.CompleteM15Contract && !research) || q.IntervalMinutes != 15 {
-		return nil, "input_coverage_unconfirmed"
-	}
-	switch q.Status {
-	case "no_verified_horizons", "outside_observation_day", "invalid_forecast_values":
-		return nil, q.Status
-	case "passed":
-	default:
-		return nil, "forecast_evidence_invalid"
-	}
-	day := at.In(risk.MSK).Format(time.DateOnly)
-	step := 15 * time.Minute
-	if r.SourceBar.IsZero() || !r.SourceBar.Equal(r.SourceBar.Truncate(step)) ||
-		!r.SourceBar.Add(step).Equal(r.AsOf) || r.SourceBar.In(risk.MSK).Format(time.DateOnly) != day {
-		return nil, "forecast_source_clock_invalid"
-	}
-	if len(r.Forecast) == 0 {
-		return nil, "forecast_points_missing"
-	}
-	out := make([]AI2Point, 0, len(r.Forecast))
-	previous := r.AsOf
-	for _, p := range r.Forecast {
-		if !p.Time.After(previous) || !(p.Lo > 0 && p.Lo <= p.Price && p.Price <= p.Hi) || math.IsInf(p.Hi, 0) {
-			return nil, "invalid_forecast_values"
-		}
-		horizon := p.Time.Sub(r.AsOf)
-		if horizon%step != 0 || !q.Horizons[int(horizon/step)].passed() {
-			return nil, "forecast_horizon_unverified"
-		}
-		previous = p.Time
-		if p.Time.In(risk.MSK).Format(time.DateOnly) == day {
-			out = append(out, p)
-		}
-	}
-	if len(out) == 0 {
-		return nil, "outside_observation_day"
-	}
-	return out, ""
+	return ai2RuntimeRecord(r).ForecastAt(at, r.sandboxResearch())
 }
 
 func (r *AI2Rec) sandboxResearch() bool {
 	return r != nil && r.ForecastQuality != nil && r.ForecastQuality.InputContract == ai2.SandboxHistoryContract &&
 		r.ValidationStatus == "unvalidated" && r.ExecutionApproval == "research_only" && r.ExecutionReleaseID == ""
+}
+
+// The research producer publishes these model estimates separately from the
+// screened forecast. Only a market chart may consume them.
+func (a *AI2) marketResearchPath(ticker string, at time.Time, phase chartTradingPhase, closes chartCloseSeries) []AI2Point {
+	if a == nil || phase.issue != "" || !phase.until.After(at) {
+		return nil
+	}
+	source := a.chartResearch
+	if source == nil && a.sandboxRange != "" {
+		source = a
+	}
+	r, _ := source.chartRecommendation(ticker, at)
+	const step = 15 * time.Minute
+	if !r.sandboxResearch() || r.ForecastQuality.IntervalMinutes != 15 ||
+		!r.SourceBar.Equal(r.SourceBar.Truncate(step)) || !r.SourceBar.Add(step).Equal(r.AsOf) ||
+		r.SourceBar.Before(phase.from) || !fillNumber(r.SourceClose) || r.SourceClose <= 0 || r.chartSourceIssue(closes) != "" {
+		return nil
+	}
+	points := []AI2Point{{Time: r.AsOf, Price: r.SourceClose}}
+	previous := r.AsOf
+	for _, point := range r.marketPath {
+		if !point.Time.After(previous) || point.Time.Sub(r.AsOf)%step != 0 || !fillNumber(point.Price) || point.Price <= 0 {
+			return nil
+		}
+		previous = point.Time
+		if point.Time.After(at) && !point.Time.After(phase.until) {
+			points = append(points, AI2Point{Time: point.Time, Price: point.Price})
+		}
+	}
+	if len(points) < 2 {
+		return nil
+	}
+	return points
 }
 
 // load перечитывает predictions.json, если файл обновился. Ошибки не фатальны:
@@ -258,21 +221,39 @@ func (a *AI2) load() *ai2File {
 		log.Printf("[ai2] predictions.json: некорректный или неоднозначный JSON")
 		return a.data
 	}
-	var f ai2File
-	if err := json.Unmarshal(raw, &f); err != nil {
+	var publication struct {
+		ai2File
+		Tickers map[string]struct {
+			AI2Rec
+			MarketPath json.RawMessage `json:"market_research_path"`
+		} `json:"tickers"`
+	}
+	if err := json.Unmarshal(raw, &publication); err != nil {
 		// Возможно, файл в момент записи частично не дописан — не портим старые данные.
 		a.fails++
 		a.loadIssue = "prediction_file_invalid"
 		log.Printf("[ai2] predictions.json не читается: %v", err)
 		return a.data
 	}
-	if len(f.Tickers) == 0 {
+	if len(publication.Tickers) == 0 {
 		// Файл без тикеров (мусор вроде «{}» от прерванного/неудавшегося прогона) — прежние
 		// прогнозы НЕ затираем: лучше немного устаревшие данные, чем молчащие стратегии.
 		a.fails++
 		a.loadIssue = "prediction_file_empty"
 		log.Printf("[ai2] predictions.json без тикеров — игнорирую, держу прежние прогнозы")
 		return a.data
+	}
+	f := publication.ai2File
+	f.Tickers = make(map[string]AI2Rec, len(publication.Tickers))
+	for ticker, decoded := range publication.Tickers {
+		record := decoded.AI2Rec
+		if record.sandboxResearch() && len(decoded.MarketPath) > 0 {
+			var points []AI2Point
+			if json.Unmarshal(decoded.MarketPath, &points) == nil {
+				record.marketPath = points
+			}
+		}
+		f.Tickers[ticker] = record
 	}
 	f.sourceRaw = string(raw)
 	a.data, a.mtime, a.fails = &f, st.ModTime(), 0
@@ -309,10 +290,8 @@ func (a *AI2) recommendationObservedAt(ticker string, at time.Time, capture bool
 			r.PublishedAt = &stamp
 		}
 		r.publishedAt = ai2runtime.RecordPublicationAt(f.GeneratedAt, r.AsOf, r.PublishedAt)
-		if f.Timeframe == "15min" {
-			r.marketHorizon = f.Horizon
-		}
 		r.Forecast = append([]AI2Point(nil), r.Forecast...)
+		r.marketPath = append([]AI2Point(nil), r.marketPath...)
 		if r.EntryCheck != nil {
 			check := *r.EntryCheck
 			r.EntryCheck = &check
@@ -364,8 +343,12 @@ func (a *AI2) chartRecommendation(ticker string, at time.Time) (*AI2Rec, string)
 	}
 	r := a.RecommendationByTickerAt(ticker, at)
 	if r == nil {
-		if archived := a.archivedChartRecommendation(ticker, at); archived != nil {
+		archived, archiveIssue := a.findArchivedChartRecommendation(ticker, at, nil)
+		if archived != nil {
 			return archived, ""
+		}
+		if archiveIssue != "" {
+			return nil, archiveIssue
 		}
 		a.mu.Lock()
 		issue := a.loadIssue
@@ -385,8 +368,15 @@ func (a *AI2) chartRecommendation(ticker string, at time.Time) (*AI2Rec, string)
 	case "":
 		return r, ""
 	case "prediction_after_selected_time", "prediction_clock_invalid":
-		if archived := a.archivedChartRecommendation(ticker, at); archived != nil {
+		archived, archiveIssue := a.findArchivedChartRecommendation(ticker, at, nil)
+		if archived != nil {
 			return archived, ""
+		}
+		if archiveIssue != "" {
+			return nil, archiveIssue
+		}
+		if issue == "prediction_after_selected_time" && r.AsOf.After(at) {
+			return nil, "prediction_archive_gap"
 		}
 	case "prediction_expired":
 		if inputIssue := a.producerInputIssue(ticker, at); inputIssue != "" {
@@ -412,13 +402,17 @@ func chartRecommendationIssue(r *AI2Rec, at time.Time) string {
 
 type ai2ChartRecord struct {
 	*AI2Rec
-	EntryAssessment string       `json:"entry_assessment,omitempty"`
-	Archived        bool         `json:"archived,omitempty"`
-	Outcomes        []ai2Outcome `json:"outcomes,omitempty"`
+	phase               chartTradingPhase
+	SourceIssue         string            `json:"source_issue,omitempty"`
+	EntryAssessment     string            `json:"entry_assessment,omitempty"`
+	Archived            bool              `json:"archived,omitempty"`
+	Outcomes            []ai2Outcome      `json:"outcomes,omitempty"`
+	ModuleOutcome       *ai2ModuleOutcome `json:"module_outcome,omitempty"`
+	ForecastPublication *ai2ChartRecord   `json:"forecast_publication,omitempty"`
 }
 
 func (a *AI2) chartForecast(ticker string, at time.Time) (*ai2ChartRecord, []AI2Point, string, string) {
-	return a.chartForecastInPhase(ticker, at, chartTradingPhase{})
+	return a.chartForecastInPhase(ticker, at, chartTradingPhase{}, nil)
 }
 
 // A publication with a remaining target takes precedence. A publication with
@@ -435,17 +429,29 @@ func ai2ChartRemainingTargets(points []AI2Point, at time.Time) ([]AI2Point, int)
 	return nil, 0
 }
 
-func (a *AI2) chartForecastInPhase(ticker string, at time.Time, phase chartTradingPhase) (*ai2ChartRecord, []AI2Point, string, string) {
+func (a *AI2) chartForecastInPhase(ticker string, at time.Time, phase chartTradingPhase, closes chartCloseSeries) (*ai2ChartRecord, []AI2Point, string, string) {
+	project := func(rec *AI2Rec) ([]AI2Point, []AI2Point, int, string) {
+		points, issue := phase.ai2PointsAt(rec, at)
+		if sourceIssue := rec.chartSourceIssue(closes); sourceIssue != "" {
+			return points, nil, 0, sourceIssue
+		}
+		remaining, priority := ai2ChartRemainingTargets(points, at)
+		if priority == 1 {
+			issue = "forecast_targets_elapsed_at_selection"
+		}
+		return points, remaining, priority, issue
+	}
 	r, issue := a.chartRecommendation(ticker, at)
-	points, forecastIssue := phase.ai2PointsAt(r, at)
-	remaining, priority := ai2ChartRemainingTargets(points, at)
+	source := a
+	points, remaining, priority, forecastIssue := project(r)
+	module, modulePoints := r, points
 	if a != nil && a.chartResearch != nil {
 		research, publicationIssue := a.chartResearch.chartRecommendation(ticker, at)
 		if research.sandboxResearch() {
-			researchPoints, researchIssue := phase.ai2PointsAt(research, at)
-			researchRemaining, researchPriority := ai2ChartRemainingTargets(researchPoints, at)
+			researchPoints, researchRemaining, researchPriority, researchIssue := project(research)
 			if r == nil || researchPriority > priority || researchPriority == priority && research.AsOf.After(r.AsOf) {
 				r, points, issue, forecastIssue = research, researchPoints, "", researchIssue
+				source = a.chartResearch
 				remaining = researchRemaining
 			}
 		} else if r == nil {
@@ -460,16 +466,42 @@ func (a *AI2) chartForecastInPhase(ticker string, at time.Time, phase chartTradi
 	if r == nil {
 		return nil, nil, issue, ""
 	}
-	view := &ai2ChartRecord{AI2Rec: r, Archived: r.archived}
-	if r.sandboxResearch() {
+	if module == nil {
+		module = r
+	}
+	view := &ai2ChartRecord{AI2Rec: module, Archived: module.archived, phase: phase}
+	if module.sandboxResearch() {
 		view.EntryAssessment = "допуск к сделкам ещё не подтверждён"
-	} else if r.EntryCheck != nil {
-		module, _ := ai2runtime.Signals(ai2RuntimeRecord(r), a.maxUnc, r.hasExecutionRelease(at), at)
-		view.EntryAssessment = strings.TrimPrefix(module.Detail, "ИИ2-модуль: ")
+	} else if module.EntryCheck != nil {
+		result, _ := ai2runtime.BuiltinPolicy(a.maxUnc).Signals(ai2RuntimeRecord(module), module.hasExecutionRelease(at), at)
+		view.EntryAssessment = strings.TrimPrefix(result.Detail, "ИИ2-модуль: ")
+	}
+	if module != r {
+		// The chart can select another publication without changing the module's recommendation.
+		module.Forecast = modulePoints
+		view.ForecastPublication = &ai2ChartRecord{AI2Rec: r, Archived: r.archived, phase: phase}
 	}
 	r.Forecast = points
-	if len(points) > 0 && len(remaining) == 0 {
-		forecastIssue = "forecast_targets_elapsed_at_selection"
+	if phase.issue == "" && !phase.until.IsZero() && len(remaining) == 0 {
+		// Keep the latest module direction and look only within the same
+		// provider's still-valid archived publications for the plotted path.
+		var archivedPoints []AI2Point
+		archived, _ := source.findArchivedChartRecommendation(ticker, at, func(rec *AI2Rec) bool {
+			if !rec.AsOf.Before(r.AsOf) {
+				return false
+			}
+			points, future, _, _ := project(rec)
+			if len(future) == 0 {
+				return false
+			}
+			archivedPoints, remaining = points, future
+			return true
+		})
+		if archived != nil {
+			archived.Forecast = archivedPoints
+			view.ForecastPublication = &ai2ChartRecord{AI2Rec: archived, phase: phase, Archived: true}
+			forecastIssue = ""
+		}
 	}
 	return view, remaining, "", forecastIssue
 }
@@ -530,7 +562,7 @@ func ai2ResultsAt(a *AI2, ticker string, at time.Time, trace *ai2ProviderTrace) 
 			}
 		}
 	}
-	m, p := ai2runtime.Signals(ai2RuntimeRecord(r), max, r.hasExecutionRelease(at), at)
+	m, p := ai2runtime.BuiltinPolicy(max).Signals(ai2RuntimeRecord(r), r.hasExecutionRelease(at), at)
 	if trace != nil {
 		trace.Module, trace.Forecast = m, p
 	}

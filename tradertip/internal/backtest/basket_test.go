@@ -907,33 +907,35 @@ func TestMomUp(t *testing.T) {
 }
 
 func TestBreadthOK(t *testing.T) {
-	mk := func(prices []float64) *bpos { return &bpos{prices: prices} }
-	up := func(n int) []float64 {
-		p := make([]float64, n)
-		for i := range p {
-			p[i] = 100 + float64(i)
+	at := time.Date(2026, 1, 12, 10, 0, 0, 0, msk)
+	stock := func(start float64, change float64, interval int) BasketStock {
+		s := BasketStock{IntervalMinutes: interval}
+		for i := 0; i < 30; i++ {
+			price := start + float64(i)*change
+			s.Candles = append(s.Candles, entryCausalCandle(at.Add(time.Duration(i*interval)*time.Minute), price, price))
 		}
-		return p
+		return s
 	}
-	down := func(n int) []float64 {
-		p := make([]float64, n)
-		for i := range p {
-			p[i] = 200 - float64(i)
-		}
-		return p
-	}
-	// все бумаги выше тренда → true.
-	stOf := map[string]*bpos{"a": mk(up(30)), "b": mk(up(30))}
-	if !breadthOK(stOf, 0.5) {
+	decision := at.Add(30 * time.Minute)
+	up := stock(100, 1, 1)
+	down := stock(200, -1, 1)
+	if !breadthOK([]BasketStock{up, up}, decision, .5) {
 		t.Fatalf("ожидали true при всей восходящей корзине")
 	}
-	// большинство ниже тренда → false (risk-off).
-	stOf = map[string]*bpos{"a": mk(down(30)), "b": mk(down(30)), "c": mk(up(30))}
-	if breadthOK(stOf, 0.5) {
+	if breadthOK([]BasketStock{down, down, up}, decision, .5) {
 		t.Fatalf("ожидали false при 1/3 бумаг выше тренда")
 	}
-	// нет данных → true (гейт не блокирует).
-	if !breadthOK(map[string]*bpos{}, 0.5) {
+	if !breadthOK(nil, decision, .5) {
 		t.Fatalf("пустая корзина не должна блокировать входы")
+	}
+
+	slow := stock(200, -1, 5)
+	bar := &slow.Candles[29]
+	bar.Close = 220
+	// The newest M5 cannot count just because it opened before the decision.
+	cutoff := bar.Begin.Add(5 * time.Minute)
+	stocks := []BasketStock{slow, up}
+	if breadthOK(stocks, cutoff.Add(-time.Minute), 1) || !breadthOK(stocks, cutoff, 1) {
+		t.Fatal("M5 entered the breadth snapshot before its close or remained missing at the close")
 	}
 }

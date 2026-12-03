@@ -169,6 +169,37 @@ func (p *LiveProvider) rollingMetrics() (Metrics, float64) {
 	return m, avgR
 }
 
+// FinancialSnapshot is a read-only copy for reconciliation with the dashboard's
+// selected-account history. The rolling metrics and the records share a lock.
+type FinancialSnapshot struct {
+	Rolling      Metrics
+	AvgR         float64
+	Outcomes     []trades.Trade
+	ObservedDays int
+	Unreconciled bool
+}
+
+func (p *LiveProvider) SnapshotFinancials() FinancialSnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := FinancialSnapshot{Outcomes: make([]trades.Trade, 0, len(p.ledger))}
+	s.Rolling, s.AvgR = p.rollingMetrics()
+	s.Unreconciled = p.tbl.BanditEvidence != nil && p.tbl.BanditEvidence.Status == "unreconciled"
+	days := make(map[string]bool, RollingWindow)
+	for _, row := range p.ledger {
+		if row.outcome == nil {
+			s.Unreconciled = true
+			continue
+		}
+		s.Outcomes = append(s.Outcomes, trades.CopyTrade(*row.outcome))
+		if len(days) < RollingWindow {
+			days[row.day] = true
+		}
+	}
+	s.ObservedDays = len(days)
+	return s
+}
+
 // sustainableNow — порог самоокупаемости (4.1): PF ≥ 1, P/L ≥ 0, Sharpe ≥ флоора.
 // PF == 0 — это окно БЕЗ убыточных сделок (делить не на что): лучший исход,
 // а не провал. Раньше такое окно (одни победы, PF 0.00 < 1) опускало систему

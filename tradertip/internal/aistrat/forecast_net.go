@@ -335,15 +335,9 @@ func (s *AIStrategy) buildForecastNetContext(ctx context.Context, rawDir string,
 	return samples, err
 }
 
-// The automatic workflow supplies the input receipt it scanned. The explicit
-// offline training entry point can still produce a model for research.
+// Explicit offline training may pass a pinned input ID to use automatic review.
 func (s *AIStrategy) fitForecastNetContext(ctx context.Context, rawDir string, cutBefore time.Time, expectedInputID string) (int, *ForecastUpdateReview, error) {
-	if filepath.Clean(rawDir) == filepath.Join(s.cfg.BaseDir(), "raw") {
-		if err := s.rawHistoryReadyContext(ctx); err != nil {
-			return 0, nil, err
-		}
-	}
-	update, err := s.beginForecastUpdateContext(ctx)
+	update, err := s.beginForecastFitContext(ctx, rawDir)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -355,27 +349,68 @@ func (s *AIStrategy) fitForecastNetContext(ctx context.Context, rawDir string, c
 	if expectedInputID != "" && expectedInputID != inputs.ID() {
 		return 0, nil, fmt.Errorf("forecast source changed across phase")
 	}
-	if len(days) == 0 && expectedInputID == "" {
+	return update.fitInputsContext(ctx, rawDir, days, inputs, expectedInputID != "")
+}
+
+// Fit the exact series already parsed for this work item. The source can
+// change while the fit runs, so verify it again before accepting the result.
+func (s *AIStrategy) fitForecastInputsContext(ctx context.Context, rawDir string, days []wfDay, inputs HistoricalInputReport, automatic bool) (int, *ForecastUpdateReview, error) {
+	update, err := s.beginForecastFitContext(ctx, rawDir)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer update.close()
+	return update.fitInputsContext(ctx, rawDir, days, inputs, automatic)
+}
+
+func (s *AIStrategy) beginForecastFitContext(ctx context.Context, rawDir string) (*forecastUpdate, error) {
+	if filepath.Clean(rawDir) == filepath.Join(s.cfg.BaseDir(), "raw") {
+		if err := s.rawHistoryReadyContext(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.beginForecastUpdateContext(ctx)
+}
+
+func (update *forecastUpdate) fitInputsContext(ctx context.Context, rawDir string, days []wfDay, inputs HistoricalInputReport, automatic bool) (int, *ForecastUpdateReview, error) {
+	verifyInputs := verifyHistoricalInputs
+	if automatic {
+		verifyInputs = verifyForecastSelection
+	}
+	return update.fitVerifiedInputsContext(ctx, rawDir, days, inputs, automatic, verifyInputs)
+}
+
+func (update *forecastUpdate) fitVerifiedInputsContext(ctx context.Context, rawDir string, days []wfDay, inputs HistoricalInputReport, automatic bool, verifyInputs func(context.Context, string, HistoricalInputReport) error) (int, *ForecastUpdateReview, error) {
+	s := update.s
+	if len(days) == 0 && !automatic {
 		return 0, nil, fmt.Errorf("нет завершённых непрерывных серий для обучения прогноза")
 	}
 	series := make([]fSeries, 0, len(days))
 	for _, d := range days {
 		series = append(series, fSeries{closes: d.closes, mins: d.mins, date: d.date})
 	}
-	trainSeries, valSeries := splitForecastSeries(series)
+	var trainSeries, valSeries []fSeries
+	method := "chronological_85_15_dates"
+	if automatic {
+		trainSeries, valSeries = splitForecastReviewSeries(series, s.cfg.AnalysisIntervalMin)
+		method = automaticForecastFitMethod
+	} else {
+		trainSeries, valSeries = splitForecastSeries(series)
+	}
 	s.log(fmt.Sprintf("[forecast-net] завершённых непрерывных серий: train=%d val=%d; разделение по датам MSK", len(trainSeries), len(valSeries)))
 	m := newFnet()
 	if err := m.trainContext(ctx, trainSeries, s.log); err != nil {
 		return 0, nil, err
 	}
 	var review *ForecastUpdateReview
-	if expectedInputID != "" {
-		review, err = reviewForecastCandidate(ctx, m, valSeries, s.cfg.AnalysisIntervalMin, expectedInputID)
+	if automatic {
+		var err error
+		review, err = reviewForecastCandidate(ctx, m, valSeries, s.cfg.AnalysisIntervalMin, inputs.ID())
 		if err != nil {
 			return 0, nil, err
 		}
 		if review.keepCurrent() {
-			if err := verifyHistoricalInputs(ctx, rawDir, inputs); err != nil {
+			if err := verifyInputs(ctx, rawDir, inputs); err != nil {
 				return 0, nil, err
 			}
 			review.StoreID = update.base.id
@@ -402,12 +437,12 @@ func (s *AIStrategy) fitForecastNetContext(ctx context.Context, rawDir string, c
 		}
 	}
 	// A newly trained network cannot inherit a calibration for older weights.
-	fit, err := captureForecastFit(m, "chronological_85_15_dates", forecastAlgorithmHash(), inputs, days[:len(trainSeries)], days[len(trainSeries):])
+	fit, err := captureForecastFit(m, method, forecastAlgorithmHash(), inputs, days[:len(trainSeries)], days[len(trainSeries):])
 	if err != nil {
 		return 0, nil, err
 	}
 	m.Fit = fit
-	if err := verifyHistoricalInputs(ctx, rawDir, inputs); err != nil {
+	if err := verifyInputs(ctx, rawDir, inputs); err != nil {
 		return 0, nil, err
 	}
 	stored, err := update.commitContext(ctx, m, nil, update.base.shapeCalibration)

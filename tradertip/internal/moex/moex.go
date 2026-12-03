@@ -78,6 +78,51 @@ func NewUsingHTTPClient(client *http.Client, retry datacenter.RetryOpts, rps flo
 	return c, nil
 }
 
+// LatestMinuteCandle reports the last minute in the public TQBR archive.
+// It can locate a display date when a paper has stopped trading.
+func (c *Client) LatestMinuteCandle(ctx context.Context, ticker string) (time.Time, error) {
+	if !referenceTicker(ticker) {
+		return time.Time{}, fmt.Errorf("invalid MOEX reference ticker")
+	}
+	if err := referenceRequest(ctx, ticker); err != nil {
+		return time.Time{}, err
+	}
+	resp, err := c.get(ctx, "securities/"+ticker+"/candleborders.json", url.Values{"iss.meta": {"off"}})
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer resp.Body.Close()
+	doc, err := decodeReferenceResponse(resp.Body)
+	if err != nil {
+		return time.Time{}, err
+	}
+	columns, err := referenceColumns(doc.Borders, "interval", "begin", "end")
+	if err != nil {
+		return time.Time{}, err
+	}
+	var latest time.Time
+	for _, row := range doc.Borders.Data {
+		interval, err := toInt(row[columns["interval"]])
+		if err != nil || interval <= 0 {
+			return time.Time{}, fmt.Errorf("invalid MOEX candle interval")
+		}
+		if interval != 1 {
+			continue
+		}
+		const exchangeClock = "2006-01-02 15:04:05"
+		begin, _ := row[columns["begin"]].(string)
+		end, _ := row[columns["end"]].(string)
+		first, firstErr := time.ParseInLocation(exchangeClock, begin, moscowLoc)
+		last, lastErr := time.ParseInLocation(exchangeClock, end, moscowLoc)
+		if !latest.IsZero() || firstErr != nil || lastErr != nil || last.Before(first) ||
+			first.Format(exchangeClock) != begin || last.Format(exchangeClock) != end {
+			return time.Time{}, fmt.Errorf("invalid MOEX minute candle borders")
+		}
+		latest = last
+	}
+	return latest, nil
+}
+
 // LotSizes возвращает размеры лотов всех бумаг доски TQBR одним запросом ISS.
 // Некорректная или неоднозначная строка отклоняет весь ответ: пропущенный лот
 // нельзя молча заменять единицей. Историческую применимость текущий справочник

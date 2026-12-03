@@ -344,7 +344,7 @@ func (t *Tinkoff) SubmitOrderContext(parent context.Context, input OrderRequest)
 	}
 	defer cancel()
 	if err := t.tradeMu.LockContext(ctx); err != nil {
-		return nil, err
+		return nil, &UnsentSubmissionError{Cause: err}
 	}
 	defer t.tradeMu.Unlock()
 	if !t.sandbox && (!t.liveAuthorized || !(t.liveCapitalLimit > 0) || math.IsInf(t.liveCapitalLimit, 0)) {
@@ -390,14 +390,14 @@ func (t *Tinkoff) SubmitOrderContext(parent context.Context, input OrderRequest)
 	if !t.sandbox {
 		view = &submissionView{Tinkoff: t, ctx: ctx, started: time.Now()}
 		if err := checkConstructedOrderCapital(view, t.liveCapitalLimit, input, req); err != nil {
-			return nil, err
+			return nil, markUnsentSubmissionContextError(err)
 		}
 	}
 	if err := t.checkTradingStatusContext(ctx, info, req.OrderType); err != nil {
-		return nil, err
+		return nil, markUnsentSubmissionContextError(err)
 	}
 	if err := t.waitRateLimit(ctx); err != nil {
-		return nil, err
+		return nil, &UnsentSubmissionError{Cause: err}
 	}
 	if err := CheckSubmissionGuard(ctx, input); err != nil {
 		return nil, err
@@ -408,7 +408,7 @@ func (t *Tinkoff) SubmitOrderContext(parent context.Context, input OrderRequest)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, &UnsentSubmissionError{Cause: err}
 	}
 	resp, err := t.submission.post(ctx, req)
 	if err != nil {
@@ -416,7 +416,7 @@ func (t *Tinkoff) SubmitOrderContext(parent context.Context, input OrderRequest)
 			// A lost Sandbox acknowledgement can be recovered within this
 			// transaction by reading the exact request, without another post.
 			if t.sandbox && t.lookupOrderState != nil && ctx.Err() == nil {
-				observed, lookupErr := t.lookupSubmission(ctx, input, &orderInstrumentReference{ticker: ticker, info: info})
+				observed, lookupErr := t.lookupSandboxSubmissionAfterPost(ctx, input, &orderInstrumentReference{ticker: ticker, info: info})
 				if lookupErr == nil {
 					order := observed.Order
 					if order.Status != StatusRejected {
@@ -517,7 +517,16 @@ func (t *Tinkoff) workingOrdersFromResponse(resp *investgo.GetOrdersResponse) ([
 		if (o.Status != StatusWorking && o.Status != StatusPartial) || o.FilledShares == o.Shares {
 			continue
 		}
-		if o.Price <= 0 {
+		switch state.OrderType {
+		case pb.OrderType_ORDER_TYPE_LIMIT:
+			o.ExecutionType = OrderTypeLimit
+		case pb.OrderType_ORDER_TYPE_MARKET:
+			o.ExecutionType = OrderTypeMarket
+		}
+		// Market sells can have no limit price. Their outstanding shares are
+		// needed for reduction safety, while entry admission checks cash and
+		// margin reservations separately.
+		if o.Price <= 0 && (o.IsBuy || o.ExecutionType != OrderTypeMarket) {
 			return nil, fmt.Errorf("cannot reserve an unpriced working order")
 		}
 		out = append(out, o)

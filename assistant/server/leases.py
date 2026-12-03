@@ -193,7 +193,26 @@ def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
                 raise LeaseHeld(
                     f"навык {skill} достиг лимита параллельных запусков "
                     f"({active}/{max_concurrent})")
-        if int(task.get("attempts") or 0) >= config.LEASE_MAX_ATTEMPTS:
+        # Явный release open — добровольный возврат (передача между сессиями,
+        # СТОП-гейт постановки), а не краш попытки: компенсируем инкремент
+        # этого claim'а независимо от паузы до следующего взятия. Раньше окно
+        # было только 120 c — задачи с гейтами, чьи попытки разнесены на
+        # минуты, выжигали лимит без единой реальной работы (волна P1/P2
+        # 30.11, T1536: 20 задач в dead_lettered).
+        # Компенсация стоит ДО проверки лимита (30.11, T1539): иначе задача,
+        # выжженная СТОП-гейтами до появления компенсации (dead_lettered при
+        # attempts>=MAX и установленном released_open_at), заблокирована
+        # навсегда — claim не проходит, компенсация не наступает.
+        # Краш-петли это не прячет: sweep при истечении lease
+        # released_open_at не ставит — attempts там растёт как прежде.
+        attempts = int(task.get("attempts") or 0)
+        if str(task.get("released_open_at") or "").strip():
+            try:
+                store.parse_dt(str(task.get("released_open_at")))
+                attempts = max(0, attempts - 1)  # компенсируем этот claim
+            except (ValueError, TypeError):
+                pass
+        if attempts >= config.LEASE_MAX_ATTEMPTS:
             # краш-цикл: задача брошена MAX раз — честно блокируем, чтобы не
             # висела открытой, которую никто не может взять
             store.update_task(task_id, status="blocked",
@@ -249,16 +268,8 @@ def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
         }
         if managed_loop and owner["pid"] > 0:
             owner["loop_pid"] = owner["pid"]
-        # защита от «быстрых перехватов»: если задачу только что (<=120 c)
-        # отпустили со status=open, это передача между сессиями, а не краш —
-        # attempts не растёт (иначе 5 мгновенных claims блокировали задачу)
-        attempts = int(task.get("attempts") or 0)
-        try:
-            released_at = store.parse_dt(str(task.get("released_open_at") or ""))
-            if (now - released_at).total_seconds() <= 120:
-                attempts = max(0, attempts - 1)  # компенсируем этот claim
-        except (ValueError, TypeError):
-            pass
+        # attempts уже вычислены выше — с компенсацией добровольного
+        # release open, ДО проверки лимита (T1539).
         try:
             _write_owner(task_id, owner)
             store.update_task(task_id, status="in_progress", assignee=agent,
@@ -398,6 +409,32 @@ def release(task_id: str, agent: str, *, run_id: str | None = None) -> bool:
             pass
         t = store.read_task(task_id)
         if t and t.get("assignee") == agent:
+            store.update_task(task_id, assignee="", lease_until="")
+        return True
+
+
+def force_release(task_id: str) -> bool:
+    """Снимает аренду без владельца — отменой задачи (cancel владельца).
+    Инцидент 03.12 (T2870, T2869): cancel на задаче с живой арендой ставил
+    dropped, но каталог аренды оставался; реоупен уточнением возвращал
+    задачу в open, а next/claim отказывали («занята живым владельцем») до
+    истечения lease_until — очередь молчала. Счётчик попыток и историю не
+    трогает: решение задачи не завершалось."""
+    with _LOCK:
+        d = _dir(task_id)
+        if not d.exists():
+            return False
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+        # assistant-006: заявленные задачей пути (workspace-реестр)
+        # освобождаются вместе с арендой — этапы-конкуренты снова runnable
+        try:
+            from server import workspace as _ws
+            _ws.release_paths(task_id)
+        except Exception:
+            pass
+        t = store.read_task(task_id)
+        if t:
             store.update_task(task_id, assignee="", lease_until="")
         return True
 
@@ -590,6 +627,53 @@ _PROBE_STALL_GAP_S = max(config.PROBE_STALL_TAKEOVER_S, 6 * 3600) // 2
 # Ниже этого окна бэкофф считается обычным ретраем (макс. 600 с + пинг 150 с),
 # выше — квотным (21600 с); takeover квоту не включает (ревью F001).
 _PROBE_QUOTA_MIN_S = 1800
+
+
+def longest_probe_stall(agents=None, now: float | None = None) -> tuple[str, float]:
+    """Самый долгий ТЕКУЩИЙ probe-простой среди агентов цикла: (агент, сек).
+    Пустая строка и 0.0 — простоя нет ни у кого. Признаки простоя — те же,
+    что в probe_stall_s (артефакты agent-loop.sh, T1059)."""
+    now = time.time() if now is None else now
+    best_agent, best_s = "", 0.0
+    for a in (agents or config.AGENT_LOOP_AGENTS):
+        s = probe_stall_s(a, now=now)
+        if s > best_s:
+            best_agent, best_s = a, s
+    return best_agent, best_s
+
+
+def probe_storm_alert(now: float | None = None) -> str:
+    """Разовый алерт о probe-шторме (2026-11-25-T1418, из анализа T1417).
+
+    Простой очереди из-за probe-бэкоффа невидим в health: loop_alive=True,
+    а задачи не берутся часами (ночь 24→25.11 — 13 ч 22 мин). Возвращает
+    текст уведомления владельцу, когда какой-то агент стоит в непрерывном
+    probe-простое дольше config.PROBE_STORM_ALERT_AFTER_S, иначе "".
+    Спам гасится маркером state/runtime/probe-storm-alert.last: повторное
+    уведомление не раньше чем через config.PROBE_STORM_ALERT_COOLDOWN_S —
+    шторм, начавшийся после паузы длиннее кулдауна, алертуется заново.
+    Квотный бэкофф (известная дата сброса квоты) штормом не считается:
+    probe_stall_s его уже исключает (ревью F001 к T1058). Отправку делает
+    супервизор (_probe_storm_alert_loop в main.py) через notify.notify_all.
+    """
+    now = time.time() if now is None else now
+    agent, stall = longest_probe_stall(now=now)
+    if stall < config.PROBE_STORM_ALERT_AFTER_S:
+        return ""
+    marker = config.RUNTIME / "probe-storm-alert.last"
+    try:
+        last = float(marker.read_text().strip() or 0)
+    except (OSError, ValueError):
+        last = 0.0
+    if now - last < config.PROBE_STORM_ALERT_COOLDOWN_S:
+        return ""
+    marker.write_text(str(now), encoding="utf-8")
+    mins = int(stall // 60)
+    return (f"🚨 Probe-шторм o3-шлюза: агент {agent} не проходит probe уже "
+            f"{mins} мин подряд — цикл в бэкоффе, задачи из очереди не "
+            f"берутся. Журнал: state/runtime/agent-loop-probe-fails.log. "
+            f"Повтор этого алерта — не раньше чем через "
+            f"{config.PROBE_STORM_ALERT_COOLDOWN_S // 3600} ч.")
 
 
 def eligible(task: dict, agent: str, caps) -> bool:

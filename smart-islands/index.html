@@ -1,0 +1,2130 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Умные Острова — 3000 интерактивных уроков</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, 'Segoe UI', system-ui, sans-serif;
+    background: linear-gradient(160deg, #7ec8ff 0%, #b3e5ff 45%, #d8f3ff 100%);
+    overflow: hidden; user-select: none;
+  }
+  .screen { position: absolute; inset: 0; display: none; flex-direction: column; padding: 14px; overflow-y: auto; }
+  .screen.active { display: flex; }
+  .topbar { display: flex; align-items: center; gap: 10px; padding: 4px 4px 12px; }
+  .back-btn {
+    width: 52px; height: 52px; border: none; border-radius: 18px; font-size: 26px;
+    background: #fff; box-shadow: 0 4px 0 rgba(0,0,0,.12); cursor: pointer; flex: 0 0 auto;
+  }
+  .back-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0,0,0,.12); }
+  .title { font-size: 24px; font-weight: 800; color: #123; flex: 1; text-align: center; }
+  .stars-chip {
+    background: #fff; border-radius: 999px; padding: 10px 16px; font-weight: 800; font-size: 18px;
+    color: #b8860b; box-shadow: 0 4px 0 rgba(0,0,0,.12); white-space: nowrap;
+  }
+  .hero { text-align: center; color: #123456; margin: 2px 0 14px; }
+  .hero h1 { font-size: 34px; font-weight: 900; letter-spacing: -0.5px; }
+  .hero p { font-size: 17px; font-weight: 600; opacity: .75; margin-top: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; max-width: 860px; width: 100%; margin: 0 auto; }
+  .card {
+    border: none; border-radius: 28px; padding: 22px 18px 18px; cursor: pointer; text-align: center;
+    color: #fff; box-shadow: 0 8px 0 rgba(0,0,0,.18); transition: transform .08s;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  .card:active { transform: translateY(5px); box-shadow: 0 3px 0 rgba(0,0,0,.18); }
+  .card .emoji { font-size: 64px; line-height: 1; filter: drop-shadow(0 6px 8px rgba(0,0,0,.25)); animation: bob 2.6s ease-in-out infinite; }
+  .card h2 { font-size: 24px; font-weight: 900; }
+  .card p { font-size: 14px; font-weight: 600; opacity: .92; }
+  .card.en { background: linear-gradient(160deg, #ff9a3d, #ff6b6b); }
+  .card.ph { background: linear-gradient(160deg, #7c6bff, #4a90ff); }
+  .card.ch { background: linear-gradient(160deg, #19c98c, #0fa3b1); }
+  .card.locked { background: linear-gradient(160deg, #9aa7b8, #6f7d90); }
+  @keyframes bob { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-8px) } }
+  .lesson-list { display: flex; flex-direction: column; gap: 14px; max-width: 640px; width: 100%; margin: 0 auto; }
+  .lesson-btn {
+    border: none; border-radius: 24px; padding: 16px 18px; font-size: 19px; font-weight: 800; color: #fff;
+    cursor: pointer; text-align: left; display: flex; align-items: center; gap: 14px;
+    box-shadow: 0 6px 0 rgba(0,0,0,.18);
+  }
+  .lesson-btn:active { transform: translateY(4px); box-shadow: 0 2px 0 rgba(0,0,0,.18); }
+  .lesson-btn .ic { font-size: 34px; }
+  .lesson-btn .sub { display: block; font-size: 13px; font-weight: 600; opacity: .9; margin-top: 2px; }
+  .done-badge { margin-left: auto; font-size: 24px; }
+  .cont-btn {
+    border: none; border-radius: 999px; padding: 14px 26px; font-size: 19px; font-weight: 900; color: #fff;
+    background: linear-gradient(160deg, #2ed573, #1eaa5c); cursor: pointer;
+    box-shadow: 0 6px 0 rgba(0,0,0,.2); margin: 0 auto 14px; display: block;
+  }
+  .cont-btn:active { transform: translateY(4px); box-shadow: 0 2px 0 rgba(0,0,0,.2); }
+  .page-nav { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 4px auto 16px; }
+  .page-btn {
+    border: none; border-radius: 16px; padding: 12px 20px; font-size: 18px; font-weight: 900; color: #234;
+    background: #fff; cursor: pointer; box-shadow: 0 4px 0 rgba(0,0,0,.12);
+  }
+  .page-btn:active { transform: translateY(3px); }
+  .page-btn:disabled { opacity: .4; }
+  .page-info { font-size: 15px; font-weight: 800; color: #345; min-width: 150px; text-align: center; }
+  .stage {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    gap: 14px; width: 100%; max-width: 720px; margin: 0 auto;
+  }
+  .prompt-bubble {
+    background: #fff; border-radius: 22px; padding: 14px 20px; font-size: 21px; font-weight: 800; color: #123;
+    box-shadow: 0 5px 0 rgba(0,0,0,.12); text-align: center; min-height: 58px; display: flex; align-items: center; justify-content: center;
+    max-width: 640px; width: 100%;
+  }
+  .cards-row { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; width: 100%; }
+  .game-btn {
+    width: 150px; height: 150px; border: none; border-radius: 26px; background: #fff; cursor: pointer;
+    box-shadow: 0 6px 0 rgba(0,0,0,.15); display: flex; align-items: center; justify-content: center;
+    font-size: 68px; transition: transform .1s;
+  }
+  .game-btn:active { transform: scale(.94); }
+  .big-btn {
+    border: none; border-radius: 999px; padding: 16px 30px; font-size: 20px; font-weight: 900; color: #fff;
+    background: linear-gradient(160deg, #ffb03d, #ff7b54); cursor: pointer; box-shadow: 0 6px 0 rgba(0,0,0,.2);
+  }
+  .big-btn:active { transform: translateY(4px); box-shadow: 0 2px 0 rgba(0,0,0,.2); }
+  .big-btn.green { background: linear-gradient(160deg, #2ed573, #1eaa5c); }
+  .big-btn.purple { background: linear-gradient(160deg, #8e7cff, #6a5df0); }
+  canvas.sim { border-radius: 24px; box-shadow: 0 8px 24px rgba(0,0,0,.25); background: #fff; touch-action: none; max-width: 100%; }
+  .hint { font-size: 14px; font-weight: 700; color: #345; opacity: .7; text-align: center; }
+  .progress-dots { display: flex; gap: 8px; }
+  .progress-dots span { width: 14px; height: 14px; border-radius: 50%; background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 2px rgba(0,0,0,.08); }
+  .progress-dots span.on { background: #ffd54a; }
+  .quiz-btn {
+    min-width: 200px; max-width: 300px; border: none; border-radius: 24px; padding: 18px 20px;
+    font-size: 17px; font-weight: 800; color: #123; background: #fff; cursor: pointer;
+    box-shadow: 0 6px 0 rgba(0,0,0,.15); transition: transform .1s; text-align: center;
+  }
+  .quiz-btn:active { transform: translateY(4px); }
+  .quiz-btn.wrong { animation: shake .4s; }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-8px)} 75%{transform:translateX(8px)} }
+  .fact-box {
+    background: rgba(255,255,255,.92); border-radius: 20px; padding: 14px 18px; max-width: 640px; width: 100%;
+    font-size: 15px; font-weight: 600; color: #234; line-height: 1.45; display: none;
+  }
+</style>
+</head>
+<body>
+
+<!-- ГЛАВНАЯ -->
+<div class="screen active" id="scr-home">
+  <div class="hero">
+    <h1>🏝️ Умные Острова</h1>
+    <p>3000 живых уроков! Играй, слушай, узнавай — каждый урок как вулкан 🌋</p>
+  </div>
+  <div style="display:flex;justify-content:center;margin-bottom:14px">
+    <button class="big-btn purple" onclick="soundTest()">🔊 Проверить звук</button>
+  </div>
+  <div class="grid">
+    <button class="card en" onclick="openCourse('en')">
+      <span class="emoji">🐣</span><h2>English</h2><p>1000 уроков: сафари, шарики, счёт!<br>3–8 лет</p>
+    </button>
+    <button class="card ph" onclick="openCourse('ph')">
+      <span class="emoji">⚡</span><h2>Физика</h2><p>1000 уроков: молнии, магнит, радуга!<br>5–8 лет</p>
+    </button>
+    <button class="card ch" onclick="openCourse('ch')">
+      <span class="emoji">🧪</span><h2>Химия</h2><p>1000 уроков: вулканы, краски, фонтаны!<br>5–8 лет</p>
+    </button>
+    <button class="card locked" onclick="parentGate()">
+      <span class="emoji">🔒</span><h2>Математика</h2><p>Скоро! Спроси маму<br>открыть 🎁</p>
+    </button>
+  </div>
+  <div style="height:18px"></div>
+</div>
+
+<!-- КУРС (универсальный) -->
+<div class="screen" id="scr-course">
+  <div class="topbar">
+    <button class="back-btn" onclick="show('home')">⬅️</button>
+    <div class="title" id="course-title">Курс</div>
+    <div class="stars-chip">⭐ <span class="stars-val">0</span></div>
+  </div>
+  <button class="cont-btn" id="cont-btn" onclick="continueLesson()">▶ Продолжить</button>
+  <div class="page-nav">
+    <button class="page-btn" id="pg-prev" onclick="pageShift(-1)">◀</button>
+    <div class="page-info" id="page-info"></div>
+    <button class="page-btn" id="pg-next" onclick="pageShift(1)">▶</button>
+  </div>
+  <div class="lesson-list" id="lesson-list"></div>
+  <div style="height:18px"></div>
+</div>
+
+<!-- УРОК (универсальный) -->
+<div class="screen" id="scr-lesson">
+  <div class="topbar">
+    <button class="back-btn" onclick="backToCourse()">⬅️</button>
+    <div class="title" id="lesson-title">Урок</div>
+    <div id="lesson-sub" style="display:none;font-size:15px;font-weight:700;color:rgba(255,255,255,.9);padding:2px 10px"></div>
+    <div class="progress-dots" id="dots-main"></div>
+  </div>
+  <div class="stage" id="stage-main"></div>
+</div>
+
+<!-- МОДАЛКА: НАГРАДА -->
+<div class="screen" id="scr-reward" style="background:rgba(20,40,80,.75); align-items:center; justify-content:center; backdrop-filter:blur(4px)">
+  <div style="background:#fff;border-radius:32px;padding:34px 40px;text-align:center;max-width:420px">
+    <div style="font-size:88px;animation:bob 1s ease-in-out infinite">🎉</div>
+    <h2 style="font-size:30px;font-weight:900;color:#123;margin:10px 0 6px">Урок пройден!</h2>
+    <p style="font-size:18px;font-weight:700;color:#567;margin-bottom:22px">Ты заработал <b style="color:#e8a200">⭐ +1</b></p>
+    <button class="big-btn green" style="width:100%" onclick="closeReward()">Дальше! 🚀</button>
+  </div>
+</div>
+
+<!-- МОДАЛКА: PARENT GATE -->
+<div class="screen" id="scr-gate" style="background:rgba(20,40,80,.75); align-items:center; justify-content:center; backdrop-filter:blur(4px)">
+  <div style="background:#fff;border-radius:32px;padding:30px 34px;text-align:center;max-width:440px">
+    <div style="font-size:64px">🔐</div>
+    <h2 style="font-size:24px;font-weight:900;color:#123;margin:8px 0 6px">Только для родителей</h2>
+    <p style="font-size:16px;font-weight:700;color:#567;margin-bottom:14px">Чтобы открыть, реши вместе: <b style="color:#e8a200">3 × 4 = ?</b></p>
+    <div id="gate-pad" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px"></div>
+    <p id="gate-msg" style="font-size:15px;font-weight:800;min-height:20px;color:#c92a2a"></p>
+    <button class="big-btn" style="width:100%" onclick="show('home')">Закрыть</button>
+  </div>
+</div>
+
+<canvas id="fx" style="position:fixed;inset:0;pointer-events:none;z-index:99"></canvas>
+<script>
+
+'use strict';
+// ================= ЯДРО: экраны, звёзды, звук, озвучка, конфетти =================
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+let currentScreen = 'home';
+
+function show(id) {
+  $$('.screen').forEach(s => s.classList.remove('active'));
+  $('#scr-' + id).classList.add('active');
+  currentScreen = id;
+  refreshStars();
+  if (id === 'home') say('Куда полетим?', 'ru');
+}
+
+// ---------- Звёзды и прогресс ----------
+let stars = +(localStorage.getItem('si_stars') || 0);
+function refreshStars() { $$('.stars-val').forEach(e => e.textContent = stars); }
+function addStar(n = 1) { stars += n; localStorage.setItem('si_stars', stars); refreshStars(); }
+function isDone(course, n) { return localStorage.getItem('si_done_' + course + '_' + n) === '1'; }
+function markDone(course, n) { localStorage.setItem('si_done_' + course + '_' + n, '1'); }
+function courseDoneCount(course) {
+  let c = 0;
+  for (let i = 1; i <= LESSONS_PER_COURSE; i++) if (isDone(course, i)) c++;
+  return c;
+}
+function nextUndone(course) {
+  for (let i = 1; i <= LESSONS_PER_COURSE; i++) if (!isDone(course, i)) return i;
+  return 1;
+}
+
+// ---------- Звук (Web Audio) ----------
+let AC = null;
+function ac() { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); return AC; }
+function beep(freq, dur = 0.12, type = 'sine', vol = 0.18, when = 0) {
+  try {
+    const a = ac(), o = a.createOscillator(), g = a.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, a.currentTime + when);
+    g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + when + dur);
+    o.connect(g); g.connect(a.destination);
+    o.start(a.currentTime + when); o.stop(a.currentTime + when + dur);
+  } catch (e) {}
+}
+const sndTap   = () => beep(660, .08, 'triangle');
+const sndGood  = () => { beep(523, .12, 'triangle'); beep(659, .12, 'triangle', .18, .1); beep(784, .2, 'triangle', .18, .2); };
+const sndWow   = () => { [392, 523, 659, 784, 1047].forEach((f, i) => beep(f, .16, 'sine', .16, i * .08)); };
+const sndOops  = () => { beep(220, .18, 'sawtooth', .1); beep(180, .2, 'sawtooth', .1, .12); };
+const sndPop   = () => { beep(760, .05, 'square', .22); beep(240, .09, 'square', .16, .04); };
+
+// ---------- Озвучка (Web Speech API) ----------
+let voiceEn = null, voiceRu = null;
+function pickVoices() {
+  try {
+    const vs = speechSynthesis.getVoices();
+    if (!vs || !vs.length) return;
+    const score = v => (v.lang === 'en-US' ? 4 : 0) + (/^en(-|_)/.test(v.lang) ? 2 : 0) + (v.localService ? 1 : 0);
+    voiceEn = vs.filter(v => /^en(-|_)/.test(v.lang)).sort((a, b) => score(b) - score(a))[0] || null;
+    voiceRu = vs.filter(v => /^ru(-|_)/.test(v.lang))[0] || null;
+  } catch (e) {}
+}
+if (window.speechSynthesis) {
+  pickVoices();
+  speechSynthesis.onvoiceschanged = pickVoices;
+  setTimeout(pickVoices, 400); setTimeout(pickVoices, 1200);
+}
+function say(text, lang = 'en', rate = null) {
+  try {
+    if (!window.speechSynthesis || !text) return;
+    const isEn = lang === 'en';
+    speechSynthesis.cancel();
+    const speak = () => {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = isEn ? 'en-US' : 'ru-RU';
+      const v = isEn ? voiceEn : voiceRu;
+      if (v) u.voice = v;
+      u.rate = rate !== null ? rate : (isEn ? 0.72 : 0.95);
+      u.pitch = 1.15; u.volume = 1;
+      speechSynthesis.speak(u);
+    };
+    setTimeout(speak, 70);
+  } catch (e) {}
+}
+
+// ---------- Конфетти ----------
+const fx = $('#fx'), fctx = fx.getContext('2d');
+let parts = [], fxRunning = false;
+function fxResize() { fx.width = innerWidth; fx.height = innerHeight; }
+addEventListener('resize', fxResize); fxResize();
+function confetti(n = 90) {
+  const colors = ['#ffd54a','#ff6b6b','#4ade80','#60a5fa','#c084fc','#fb923c'];
+  for (let i = 0; i < n; i++) parts.push({
+    x: innerWidth/2 + (Math.random()-.5)*220, y: innerHeight*0.35,
+    vx: (Math.random()-.5)*11, vy: -6 - Math.random()*9,
+    g: .28 + Math.random()*.12, s: 6 + Math.random()*7,
+    c: colors[i % colors.length], rot: Math.random()*Math.PI, vr: (Math.random()-.5)*.3, life: 110
+  });
+  if (!fxRunning) { fxRunning = true; fxLoop(); }
+}
+function fxLoop() {
+  fctx.clearRect(0, 0, fx.width, fx.height);
+  parts = parts.filter(p => p.life-- > 0 && p.y < innerHeight + 40);
+  for (const p of parts) {
+    p.x += p.vx; p.y += p.vy; p.vy += p.g; p.rot += p.vr;
+    fctx.save(); fctx.translate(p.x, p.y); fctx.rotate(p.rot);
+    fctx.fillStyle = p.c; fctx.fillRect(-p.s/2, -p.s/2, p.s, p.s*0.62);
+    fctx.restore();
+  }
+  if (parts.length) requestAnimationFrame(fxLoop); else fxRunning = false;
+}
+
+// ---------- Награда / parent gate / звук-тест ----------
+function lessonComplete(course, n) {
+  markDone(course, n); addStar(1); sndWow(); confetti();
+  show('reward');
+}
+function closeReward() { show('home'); }
+const GATE_ANSWER = 12;
+function parentGate() { buildGatePad(); $('#gate-msg').textContent = ''; show('gate'); }
+function buildGatePad() {
+  const pad = $('#gate-pad'); pad.innerHTML = '';
+  [1,2,3,4,5,6,7,8,9,'Стереть',0,'⬅'].forEach(k => {
+    const b = document.createElement('button');
+    b.textContent = k; b.style.cssText = 'border:none;border-radius:14px;padding:14px 0;font-size:20px;font-weight:900;background:#eef3ff;color:#234;cursor:pointer;box-shadow:0 3px 0 rgba(0,0,0,.12)';
+    b.onclick = () => gatePress(k);
+    pad.appendChild(b);
+  });
+}
+function gatePress(k) {
+  const msg = $('#gate-msg');
+  if (k === 'Стереть') { msg.textContent = ''; return; }
+  if (k === '⬅') { msg.textContent = (msg.textContent || '').slice(0, -1); return; }
+  const val = (msg.textContent + k);
+  if (val.length > 3) return;
+  msg.textContent = val; msg.style.color = '#234';
+  if (val === String(GATE_ANSWER)) {
+    msg.style.color = '#1eaa5c'; msg.textContent = '12 — верно! 🔓';
+    sndGood(); confetti(60);
+    setTimeout(() => {
+      msg.style.color = '#567';
+      msg.textContent = 'Демо: здесь откроется платный курс (parent-gate + подписка). Пока закрыто 🔐';
+    }, 900);
+  }
+}
+function soundTest() {
+  sndGood();
+  say('Привет! Звук работает!', 'ru');
+  setTimeout(() => say('Hello!', 'en'), 1600);
+}
+
+// ---------- Хелперы уроков ----------
+function buildDots(id, total, onIdx) {
+  const d = $('#' + id); if (!d) return;
+  d.innerHTML = '';
+  for (let i = 0; i < total; i++) {
+    const s = document.createElement('span');
+    if (i < onIdx) s.classList.add('on');
+    d.appendChild(s);
+  }
+}
+function canvasPos(cv, e, W, H) {
+  const r = cv.getBoundingClientRect();
+  const p = e.touches ? e.touches[0] : e;
+  return { x: (p.clientX - r.left) * (W / r.width), y: (p.clientY - r.top) * (H / r.height) };
+}
+function polly(html) { const m = $('#lesson-msg'); if (m) m.innerHTML = '\u{1F99C} ' + html; }
+function drawEmoji(ctx, ch, x, y, px, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+  ctx.font = px + 'px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(ch, x, y);
+  ctx.restore();
+}
+function drawWord(ctx, txt, x, y, color) {
+  ctx.save();
+  ctx.font = '900 24px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(255,255,255,.95)';
+  ctx.strokeText(txt, x, y);
+  ctx.fillStyle = color; ctx.fillText(txt, x, y);
+  ctx.restore();
+}
+function runQuiz(question, opts, correct, onRight) {
+  const st = $('#stage-main');
+  st.innerHTML = `
+    <div class="prompt-bubble">🧠 ${question}</div>
+    <div class="cards-row">
+      ${opts.map((o, i) => `<button class="quiz-btn" data-i="${i}">${o}</button>`).join('')}
+    </div>`;
+  st.querySelectorAll('.quiz-btn').forEach(b => {
+    b.onclick = () => {
+      if (+b.dataset.i === correct) {
+        b.style.background = 'linear-gradient(160deg,#2ed573,#1eaa5c)';
+        b.style.color = '#fff';
+        sndGood(); confetti(40);
+        setTimeout(onRight, 900);
+      } else {
+        sndOops(); b.classList.add('wrong');
+        setTimeout(() => b.classList.remove('wrong'), 450);
+      }
+    };
+  });
+}
+
+// ---------- Детерминированный RNG (seed = номер урока) ----------
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function() {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function pickN(rng, arr, n) {
+  const pool = arr.slice();
+  const out = [];
+  while (out.length < n && pool.length) out.push(pool.splice(Math.floor(rng() * pool.length), 1)[0]);
+  return out;
+}
+function pickOne(rng, arr) { return arr[Math.floor(rng() * arr.length)]; }
+
+// ---------- Движок урока ----------
+let activeLesson = null;
+let mainCanvas = null, mainCtx = null;
+function lessonLoop() {
+  requestAnimationFrame(lessonLoop);
+  if (currentScreen !== 'lesson' || !activeLesson) return;
+  activeLesson.t += .016;
+  try { activeLesson.loop(activeLesson.t); } catch (e) {}
+}
+function bindCanvas() {
+  mainCanvas = $('#cv-main');
+  if (!mainCanvas) { mainCtx = null; return; }
+  mainCtx = mainCanvas.getContext('2d');
+  mainCanvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (!activeLesson) return;
+    const p = canvasPos(mainCanvas, e, 640, 430);
+    if (activeLesson.tap) activeLesson.tap(p.x, p.y);
+  });
+  mainCanvas.addEventListener('pointermove', e => {
+    if (!activeLesson) return;
+    const p = canvasPos(mainCanvas, e, 640, 430);
+    if (activeLesson.move) activeLesson.move(p.x, p.y);
+  });
+  const end = () => { if (activeLesson && activeLesson.up) activeLesson.up(); };
+  mainCanvas.addEventListener('pointerleave', end);
+  mainCanvas.addEventListener('pointerup', end);
+}
+function setStage(html) {
+  $('#stage-main').innerHTML = html;
+  bindCanvas();
+}
+function toggleFact(id) {
+  const f = $('#' + id); if (f) f.style.display = f.style.display === 'block' ? 'none' : 'block';
+  sndTap();
+}
+
+// ---------- КУРС: список 1000 уроков с пагинацией ----------
+const LESSONS_PER_COURSE = 1000;
+const PAGE_SIZE = 20;
+let curCourse = 'en', curPage = 0;
+const COURSE_META = {
+  en: { title: '🐣 English для детей', grad: 'linear-gradient(160deg,#ff9a3d,#ff6b6b)' },
+  ph: { title: '⚡ Физика: вау!',    grad: 'linear-gradient(160deg,#7c6bff,#4a90ff)' },
+  ch: { title: '🧪 Химия: волшебство', grad: 'linear-gradient(160deg,#19c98c,#0fa3b1)' },
+};
+function openCourse(id) {
+  curCourse = id; curPage = Math.floor((nextUndone(id) - 1) / PAGE_SIZE);
+  show('course');
+  renderCourse();
+  say(id === 'en' ? 'English!' : id === 'ph' ? 'Физика — вау!' : 'Химия — волшебство!', 'ru');
+}
+function renderCourse() {
+  const meta = COURSE_META[curCourse];
+  $('#course-title').textContent = meta.title;
+  const list = $('#lesson-list');
+  const start = curPage * PAGE_SIZE + 1;
+  const end = Math.min(start + PAGE_SIZE - 1, LESSONS_PER_COURSE);
+  let html = '';
+  for (let i = start; i <= end; i++) {
+    const info = lessonInfo(curCourse, i);
+    const done = isDone(curCourse, i);
+    html += `
+      <button class="lesson-btn" style="background:${meta.grad}" onclick="openGenerated('${curCourse}', ${i})">
+        <span class="ic">${info.icon}</span>
+        <span>Урок ${i}. ${info.title}<span class="sub">${info.sub}</span></span>
+        <span class="done-badge">${done ? '✅' : ''}</span>
+      </button>`;
+  }
+  list.innerHTML = html;
+  $('#page-info').textContent = 'Уроки ' + start + '–' + end + ' из ' + LESSONS_PER_COURSE;
+  $('#pg-prev').disabled = curPage === 0;
+  $('#pg-next').disabled = end >= LESSONS_PER_COURSE;
+  const nd = nextUndone(curCourse);
+  const btn = $('#cont-btn');
+  if (courseDoneCount(curCourse) < LESSONS_PER_COURSE) {
+    btn.style.display = 'block';
+    btn.textContent = '▶ Продолжить — урок ' + nd;
+  } else btn.style.display = 'none';
+}
+function pageShift(d) {
+  const maxPage = Math.floor((LESSONS_PER_COURSE - 1) / PAGE_SIZE);
+  curPage = Math.max(0, Math.min(maxPage, curPage + d));
+  sndTap();
+  renderCourse();
+  $('#scr-course').scrollTop = 0;
+}
+function continueLesson() { openGenerated(curCourse, nextUndone(curCourse)); }
+function backToCourse() { show('course'); renderCourse(); }
+
+// ================= ДАННЫЕ: пулы контента для генерации =================
+// --- Английский: 6 сцен сафари x 6 животных ---
+const SAFARI_SCENES = [
+  { key: 'savanna', name: 'Саванна', icon: '🦁',
+    sky: ['#ffedb0', '#ffdd8f', '#ffcf70'], ground: ['#96d95f', '#5cae41'],
+    bush: ['#37a052', '#2a8440', '#2f8f46'],
+    animals: [
+      { en: 'lion',     ru: 'лев',      tr: 'ла́йэн',   e: '🦁' },
+      { en: 'elephant', ru: 'слон',     tr: 'э́лифэнт', e: '🐘' },
+      { en: 'zebra',    ru: 'зебра',    tr: 'зи́бра',   e: '🦓' },
+      { en: 'giraffe',  ru: 'жираф',    tr: 'джи́раф',  e: '🦒' },
+      { en: 'rhino',    ru: 'носорог',  tr: 'ра́йно',   e: '🦏' },
+      { en: 'hippo',    ru: 'бегемот',  tr: 'хи́по',    e: '🦛' },
+    ] },
+  { key: 'farm', name: 'Ферма', icon: '🐮',
+    sky: ['#cfe9ff', '#e0f2ff', '#eaf6ff'], ground: ['#8fd05f', '#5cae41'],
+    bush: ['#3a9d5c', '#2c8a4c', '#33935a'],
+    animals: [
+      { en: 'cow',     ru: 'корова', tr: 'ка́у',    e: '🐮' },
+      { en: 'pig',     ru: 'свинья', tr: 'пиг',     e: '🐷' },
+      { en: 'horse',   ru: 'лошадь', tr: 'хо́рс',   e: '🐴' },
+      { en: 'sheep',   ru: 'овца',   tr: 'шип',     e: '🐑' },
+      { en: 'chicken', ru: 'курица', tr: 'чи́кен',  e: '🐔' },
+      { en: 'goat',    ru: 'коза',   tr: 'го́ут',   e: '🐐' },
+    ] },
+  { key: 'forest', name: 'Лес', icon: '🦊',
+    sky: ['#bfe3ff', '#d4edff', '#e6f5ff'], ground: ['#6cbf5c', '#3f8f46'],
+    bush: ['#2c7d3f', '#236b34', '#2a7539'],
+    animals: [
+      { en: 'fox',      ru: 'лиса',    tr: 'фокс',      e: '🦊' },
+      { en: 'bear',     ru: 'медведь', tr: 'бэ́а',      e: '🐻' },
+      { en: 'owl',      ru: 'сова',    tr: 'а́ул',      e: '🦉' },
+      { en: 'squirrel', ru: 'белка',   tr: 'ску́йррел', e: '🐿️' },
+      { en: 'deer',     ru: 'олень',   tr: 'ди́а',      e: '🦌' },
+      { en: 'wolf',     ru: 'волк',    tr: 'вулф',      e: '🐺' },
+    ] },
+  { key: 'jungle', name: 'Джунгли', icon: '🐵',
+    sky: ['#a5e8c0', '#c2f0d2', '#d8f7e0'], ground: ['#3fae62', '#2a8a4a'],
+    bush: ['#1f7a3d', '#186a32', '#1c7238'],
+    animals: [
+      { en: 'monkey',    ru: 'обезьяна', tr: 'ма́нки',    e: '🐵' },
+      { en: 'tiger',     ru: 'тигр',     tr: 'та́йгер',   e: '🐯' },
+      { en: 'parrot',    ru: 'попугай',  tr: 'па́ррот',   e: '🦜' },
+      { en: 'snake',     ru: 'змея',     tr: 'снейк',     e: '🐍' },
+      { en: 'crocodile', ru: 'крокодил', tr: 'кро́кодаил', e: '🐊' },
+      { en: 'leopard',   ru: 'леопард',  tr: 'ле́опа',    e: '🐆' },
+    ] },
+  { key: 'ocean', name: 'Океан', icon: '🐬',
+    sky: ['#7fd4ff', '#a8e4ff', '#c8f0ff'], ground: ['#f0d9a8', '#e3c68a'],
+    bush: ['#2bb3a3', '#1f9e92', '#26a89b'],
+    animals: [
+      { en: 'fish',    ru: 'рыба',    tr: 'фиш',    e: '🐟' },
+      { en: 'dolphin', ru: 'дельфин', tr: 'до́лфин', e: '🐬' },
+      { en: 'whale',   ru: 'кит',     tr: 'уэйл',   e: '🐳' },
+      { en: 'octopus', ru: 'осьминог', tr: 'о́ктопус', e: '🐙' },
+      { en: 'crab',    ru: 'краб',    tr: 'краб',   e: '🦀' },
+      { en: 'shark',   ru: 'акула',   tr: 'шарк',   e: '🦈' },
+    ] },
+  { key: 'pets', name: 'Питомцы', icon: '🐱',
+    sky: ['#ffe9d6', '#fff0e0', '#fff6ea'], ground: ['#f2c894', '#e0ad74'],
+    bush: ['#c98d5f', '#b07a4e', '#bd845a'],
+    animals: [
+      { en: 'cat',     ru: 'кот',    tr: 'кэт',      e: '🐱' },
+      { en: 'dog',     ru: 'собака', tr: 'дог',      e: '🐶' },
+      { en: 'rabbit',  ru: 'кролик', tr: 'ра́ббит',  e: '🐰' },
+      { en: 'hamster', ru: 'хомяк',  tr: 'хэ́мстер', e: '🐹' },
+      { en: 'mouse',   ru: 'мышь',   tr: 'ма́ус',    e: '🐭' },
+      { en: 'turtle',  ru: 'черепаха', tr: 'то́тл',  e: '🐢' },
+    ] },
+];
+
+// --- Английский: наборы шариков ---
+const BALLOON_SETS = [
+  { key: 'colors', name: 'Цвета', icon: '🎨',
+    items: [
+      { en: 'red',    ru: 'красный',    tr: 'рэд',     css: '#e5484d' },
+      { en: 'blue',   ru: 'синий',      tr: 'блю',     css: '#3b82f6' },
+      { en: 'green',  ru: 'зелёный',    tr: 'грин',    css: '#22c55e' },
+      { en: 'yellow', ru: 'жёлтый',     tr: 'е́ллоу',   css: '#facc15' },
+      { en: 'purple', ru: 'фиолетовый', tr: 'пё́рпл',   css: '#a855f7' },
+      { en: 'orange', ru: 'оранжевый',  tr: 'о́риндж',  css: '#fb923c' },
+    ] },
+  { key: 'fruits', name: 'Фрукты', icon: '🍓',
+    items: [
+      { en: 'apple',      ru: 'яблоко',    tr: 'эпл',       e: '🍎' },
+      { en: 'banana',     ru: 'банан',     tr: 'бана́на',    e: '🍌' },
+      { en: 'grapes',     ru: 'виноград',  tr: 'грейпс',    e: '🍇' },
+      { en: 'strawberry', ru: 'земляника', tr: 'стро́берри', e: '🍓' },
+      { en: 'watermelon', ru: 'арбуз',     tr: 'во́термелон', e: '🍉' },
+      { en: 'cherry',     ru: 'вишня',     tr: 'че́рри',     e: '🍒' },
+    ] },
+  { key: 'transport', name: 'Транспорт', icon: '🚗',
+    items: [
+      { en: 'car',    ru: 'машина', tr: 'ка',    e: '🚗' },
+      { en: 'bus',    ru: 'автобус', tr: 'бас',   e: '🚌' },
+      { en: 'train',  ru: 'поезд',  tr: 'трейн', e: '🚂' },
+      { en: 'plane',  ru: 'самолёт', tr: 'плэйн', e: '✈️' },
+      { en: 'boat',   ru: 'лодка',  tr: 'боут',  e: '⛵' },
+      { en: 'rocket', ru: 'ракета', tr: 'ро́кит', e: '🚀' },
+    ] },
+];
+
+// --- Английский: счёт ---
+const NUMS = [
+  { n: 1, en: 'one',   ru: 'один',   tr: 'уан' },
+  { n: 2, en: 'two',   ru: 'два',    tr: 'ту' },
+  { n: 3, en: 'three', ru: 'три',    tr: 'сри' },
+  { n: 4, en: 'four',  ru: 'четыре', tr: 'фо' },
+  { n: 5, en: 'five',  ru: 'пять',   tr: 'файв' },
+  { n: 6, en: 'six',   ru: 'шесть',  tr: 'сикс' },
+];
+const COUNT_THEMES = [
+  { e: '⭐', ru: 'звёзды',   en: 'stars' },
+  { e: '🍎', ru: 'яблоки',   en: 'apples' },
+  { e: '🐟', ru: 'рыбки',    en: 'fish' },
+  { e: '🐞', ru: 'жучки',    en: 'bugs' },
+  { e: '🌸', ru: 'цветы',    en: 'flowers' },
+  { e: '🍪', ru: 'печенье',  en: 'cookies' },
+];
+const COUNT_MASCOTS = [
+  { e: '🐲', ru: 'дракончик Пуфф' },
+  { e: '👾', ru: 'монстрик Буба' },
+  { e: '🦛', ru: 'бегемотик Топа' },
+  { e: '🤖', ru: 'робот Клёпа' },
+  { e: '🐱', ru: 'котёнок Мур' },
+];
+const BUBBLE_POS = [
+  { x: 96, y: 122 }, { x: 216, y: 82 }, { x: 336, y: 126 },
+  { x: 456, y: 82 }, { x: 576, y: 122 }, { x: 336, y: 242 },
+];
+
+// ================= EN-АРХЕТИПЫ =================
+function makeStageHTML(msg, buttons, hint, dotsTotal) {
+  return `
+    <div class="prompt-bubble" id="lesson-msg">${msg}</div>
+    <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">${buttons}</div>
+    <div class="hint">${hint}</div>`;
+}
+
+// ---------- EN-САФАРИ: звери спрятались в кустах ----------
+function archSafari(course, n, rng) {
+  let scene;
+  if (n <= 3) scene = SAFARI_SCENES[0];
+  else scene = SAFARI_SCENES[Math.floor(rng() * SAFARI_SCENES.length)];
+  const animals = scene.animals;
+  const BUSHES = [
+    { x: 105 + Math.floor(rng() * 40) - 20, y: 336 },
+    { x: 320 + Math.floor(rng() * 40) - 20, y: 352 },
+    { x: 535 + Math.floor(rng() * 40) - 20, y: 336 },
+  ];
+  const st = {
+    phase: 'free', round: 0, target: null, lock: false, t: 0,
+    animals: [], pop: null, last: null,
+  };
+  const info = {
+    icon: scene.icon,
+    title: 'Сафари: ' + scene.name,
+    sub: 'Кто спрятался? Лови зверей по-английски!',
+  };
+  info.run = function() {
+    st.phase = 'free'; st.round = 0; st.target = null; st.lock = false; st.t = 0;
+    st.pop = null; st.last = null;
+    st.animals = animals.map((a, i) => {
+      const b = BUSHES[i % 3];
+      return {
+        a, i, bush: i % 3,
+        bx: b.x + (i < 3 ? -28 : 28), by: b.y,
+        walkX: 110 + (i % 3) * 210, walkY: (i < 3 ? 350 : 398) + (i % 2) * 8,
+        discovered: false, off: rng() * 7, hopT: 0, celebrate: 0, shake: 0, x: 0, y: 0,
+      };
+    });
+    setStage(makeStageHTML(
+      'Тапай кусты — кто там спрятался? 🌿',
+      `<button class="big-btn purple" id="btn-again" onclick="stAgain()">🔊 Кто это был?</button>
+       <button class="big-btn green" id="btn-play" style="display:none" onclick="stPlay()">Играть! 🎮</button>`,
+      'Звери спрятались в кустах! Открой всех шестерых — и на охоту 🎯'));
+    buildDots('dots-main', animals.length, 0);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,' + scene.sky[0] + ',' + scene.sky[2] + ')';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => safariLoop(t),
+      tap: (x, y) => safariTap(x, y),
+    };
+    polly('Привет! Я попугай <b>Полли</b>! Тапай кусты — кто там спрятался?');
+    say('Привет! Я попугай Полли! Тапай кусты — кто там спрятался?', 'ru');
+  };
+  function stAgain() {
+    if (st.phase === 'game' && st.target) { say('Find the ' + st.target.en + '!', 'en'); return; }
+    if (st.last) { sndTap(); say(st.last.a.en + '! ' + st.last.a.en, 'en'); }
+  }
+  window.stAgain = stAgain;
+  window.stPlay = function() { st.phase = 'game'; st.round = 0; const b = $('#btn-play'); if (b) b.style.display = 'none'; stGameRound(); };
+  function stGameRound() {
+    const pool = [...animals].sort(() => Math.random() - .5);
+    st.target = pool[0];
+    st.lock = false;
+    buildDots('dots-main', 5, st.round);
+    polly('Find the <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>! <button class="big-btn" style="padding:6px 12px;font-size:15px" onclick="stSayTarget()">🔊</button>');
+    say('Find the ' + st.target.en + '!', 'en');
+  }
+  window.stSayTarget = function() { if (st.target) say('Find the ' + st.target.en + '!', 'en'); };
+  function safariTap(x, y) {
+    if (st.lock) return;
+    let best = null, bd = 1e9;
+    if (st.phase === 'free') {
+      for (const an of st.animals) {
+        const d = Math.hypot(x - an.bx, y - an.by);
+        if (d < bd) { bd = d; best = an; }
+      }
+      if (best && bd < 90) safariReveal(best);
+      return;
+    }
+    for (const an of st.animals) {
+      const d = Math.hypot(x - an.x, y - an.y);
+      if (d < bd) { bd = d; best = an; }
+    }
+    if (best && bd < 58) safariPick(best);
+  }
+  function safariReveal(an) {
+    st.pop = an; an.hopT = 0;
+    sndTap();
+    say(an.a.en + '! ' + an.a.en, 'en');
+    st.last = an;
+    if (!an.discovered) {
+      an.discovered = true;
+      const num = st.animals.filter(a => a.discovered).length;
+      buildDots('dots-main', animals.length, num);
+      if (num === animals.length) {
+        polly('Всех нашёл! Жми <b>Играть! 🎮</b> — лови зверей по-английски!');
+        say('Всех нашёл! Теперь играть!', 'ru');
+        const b = $('#btn-play'); if (b) b.style.display = '';
+        confetti(40);
+      } else {
+        polly('<b style="color:#e8590c">' + an.a.en + '</b> [ ' + an.a.tr + ' ] — это ' + an.a.ru + '!');
+      }
+    } else {
+      polly('<b style="color:#e8590c">' + an.a.en + '</b> [ ' + an.a.tr + ' ] — ' + an.a.ru + '!');
+    }
+  }
+  function safariPick(an) {
+    if (an.a.en === st.target.en) {
+      st.lock = true;
+      an.celebrate = 1; an.hopT = 0;
+      sndGood(); confetti(30);
+      say(an.a.en + '! Great job!', 'en');
+      polly('🎉 Yes! <b style="color:#e8590c">' + st.target.en + '</b> — ' + st.target.ru + '! Молодец!');
+      st.round++;
+      if (st.round >= 5) lessonComplete(course, n);
+      else setTimeout(stGameRound, 1500);
+    } else {
+      an.shake = 1;
+      sndOops();
+      say('Это ' + an.a.ru + '. По-английски — ' + an.a.en, 'ru');
+      polly('Это <b>' + an.a.en + '</b> (' + an.a.ru + '). А нужен <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>!');
+      setTimeout(() => {
+        if (st.target) polly('Find the <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>! <button class="big-btn" style="padding:6px 12px;font-size:15px" onclick="stSayTarget()">🔊</button>');
+      }, 2000);
+    }
+  }
+  function safariLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430;
+    st.t = t;
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, scene.sky[0]); sky.addColorStop(.6, scene.sky[1]); sky.addColorStop(1, scene.sky[2]);
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+    ctx.beginPath(); ctx.arc(76, 66, 46, 0, 7); ctx.fillStyle = 'rgba(255,214,64,.4)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(76, 66, 32, 0, 7); ctx.fillStyle = '#ffde59'; ctx.fill();
+    const gr = ctx.createLinearGradient(0, 296, 0, H);
+    gr.addColorStop(0, scene.ground[0]); gr.addColorStop(1, scene.ground[1]);
+    ctx.fillStyle = gr; ctx.fillRect(0, 296, W, H - 296);
+    ctx.strokeStyle = 'rgba(46,125,50,.45)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 30; i++) {
+      const gx = (i * 71 + 40) % W, gy = 306 + ((i * 53) % 112);
+      ctx.beginPath(); ctx.moveTo(gx, gy + 9); ctx.quadraticCurveTo(gx + 3, gy, gx + 7, gy + 9); ctx.stroke();
+    }
+    if (st.phase === 'free') {
+      for (const an of st.animals) {
+        if (st.pop === an) continue;
+        const bob = Math.sin(t * 2.2 + an.off) * 3;
+        drawEmoji(ctx, an.a.e, an.bx, an.by - 16 + bob, 34, .96);
+      }
+    }
+    BUSHES.forEach((b, i) => {
+      ctx.beginPath(); ctx.ellipse(b.x - 42, b.y + 16, 46, 30, 0, 0, 7); ctx.fillStyle = scene.bush[0]; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(b.x + 44, b.y + 14, 50, 32, 0, 0, 7); ctx.fillStyle = scene.bush[1]; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(b.x, b.y + 8, 78, 46, 0, 0, 7); ctx.fillStyle = scene.bush[2]; ctx.fill();
+      const hidden = st.animals.filter(a => a.bush === i && !a.discovered).length;
+      if (hidden && !(st.pop && st.pop.bush === i) && st.phase === 'free') {
+        const fy = b.y - 52 - Math.abs(Math.sin(t * 2 + i)) * 10;
+        drawEmoji(ctx, '✨', b.x, fy, 30);
+      }
+    });
+    for (const an of st.animals) {
+      if (st.phase === 'game') {
+        an.x = an.walkX + Math.sin(t * 1.1 + an.off) * 20;
+        an.y = an.walkY - Math.abs(Math.sin(t * 3.2 + an.off)) * 7;
+        let wob = 0;
+        if (an.shake > 0) { an.shake -= .03; wob = Math.sin(t * 42) * 9 * an.shake; }
+        let hop = 0;
+        if (an.celebrate) {
+          an.hopT += .016;
+          hop = -Math.abs(Math.sin(an.hopT * 7)) * 34;
+          if (an.hopT > 1.4) an.celebrate = 0;
+        }
+        drawEmoji(ctx, an.a.e, an.x + wob, an.y + hop, 64);
+      } else if (st.pop === an) {
+        an.hopT += .016;
+        const T = an.hopT;
+        let k, yy = an.by - 106;
+        if (T < .32) { k = T / .32; yy -= Math.sin(T / .32 * Math.PI) * 14; }
+        else if (T < 2.05) { k = 1 + Math.sin((T - .32) * 7) * .05; yy -= Math.sin((T - .32) * 3) * 6; }
+        else { k = Math.max(0, 1 - (T - 2.05) / .4); }
+        if (T > 2.5) { st.pop = null; }
+        else {
+          drawEmoji(ctx, an.a.e, an.bx, yy, 78 * k);
+          if (k > .55) drawWord(ctx, an.a.en, an.bx, yy - 62, '#e8590c');
+        }
+      }
+    }
+  }
+  return info;
+}
+
+// ---------- EN-ШАРИКИ: лопни предмет ----------
+function archBalloons(course, n, rng) {
+  let set;
+  if (n <= 3) set = BALLOON_SETS[0];
+  else set = BALLOON_SETS[Math.floor(rng() * BALLOON_SETS.length)];
+  const items = set.items;
+  const st = {
+    phase: 'free', round: 0, target: null, lock: false, t: 0,
+    balloons: [], burst: [], found: {}, last: null,
+  };
+  const info = {
+    icon: set.icon,
+    title: 'Шарики: ' + set.name,
+    sub: 'Лопай шарики — учи слова!',
+  };
+  info.run = function() {
+    st.phase = 'free'; st.round = 0; st.target = null; st.lock = false; st.t = 0;
+    st.balloons = []; st.burst = []; st.found = {}; st.last = null;
+    setStage(makeStageHTML(
+      'Лопай шарики и слушай слова! 🎈',
+      `<button class="big-btn purple" id="btn-again" onclick="blAgain()">🔊 Ещё раз</button>
+       <button class="big-btn green" id="btn-play" style="display:none" onclick="blPlay()">Играть! 🎮</button>`,
+      'Лопни по шарику каждого — все шесть! 🎯'));
+    buildDots('dots-main', items.length, 0);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#fbc2eb,#a6c8ff)';
+    activeLesson = { course, n, t: 0, loop: t => blLoop(t), tap: (x, y) => blTap(x, y) };
+    for (let i = 0; i < 5; i++) blSpawn(true);
+    polly('Привет! Лопай шарики — я скажу, что на них!');
+    say('Лопай шарики! Я скажу, что на них!', 'ru');
+  };
+  function blSpawn(scatter, itemIdx) {
+    const c = itemIdx !== undefined ? items[itemIdx] : items[Math.floor(Math.random() * items.length)];
+    st.balloons.push({
+      c, bx: 56 + Math.random() * 528, x: 0,
+      y: scatter ? 120 + Math.random() * 240 : 470,
+      vy: .45 + Math.random() * .5, ph: Math.random() * 7, r: 30 + Math.random() * 9, defl: 0,
+    });
+  }
+  window.blAgain = function() {
+    if (st.phase === 'game' && st.target) { blSayTarget(); return; }
+    if (st.last) { sndTap(); say(st.last.en + '! ' + st.last.en, 'en'); }
+  };
+  window.blSayTarget = function() { if (st.target) say('Pop the ' + st.target.en + '!', 'en'); };
+  window.blPlay = function() { st.phase = 'game'; st.round = 0; const b = $('#btn-play'); if (b) b.style.display = 'none'; blGameRound(); };
+  function blTap(x, y) {
+    if (st.lock) return;
+    for (let i = st.balloons.length - 1; i >= 0; i--) {
+      const b = st.balloons[i];
+      if (!b.defl && Math.hypot(x - b.x, y - b.y) < b.r + 16) {
+        if (st.phase === 'free') { blPopFree(b, i); return; }
+        blPickGame(b, i); return;
+      }
+    }
+  }
+  function blFreeMark(c) {
+    if (st.found[c.en]) return;
+    st.found[c.en] = 1;
+    const cnt = Object.keys(st.found).length;
+    buildDots('dots-main', items.length, cnt);
+    if (cnt === items.length) {
+      polly('Всё знаешь! Жми <b>Играть! 🎮</b> — лопай по заданию!');
+      say('Всё знаешь! Теперь играть!', 'ru');
+      const b = $('#btn-play'); if (b) b.style.display = '';
+      confetti(40);
+    }
+  }
+  function blPopFree(b, i) {
+    blBurstFx(b); st.balloons.splice(i, 1);
+    sndPop();
+    st.last = b.c;
+    blFreeMark(b.c);
+    say(b.c.en + '! ' + b.c.en, 'en');
+    setTimeout(() => { if (st.phase === 'free' && st.last === b.c) say(b.c.ru, 'ru'); }, 1400);
+    polly('<b style="color:#e8590c">' + b.c.en + '</b> [ ' + b.c.tr + ' ] — ' + b.c.ru + '!');
+  }
+  function blGameRound() {
+    const pool = [...items].sort(() => Math.random() - .5);
+    st.target = pool[0];
+    st.lock = false;
+    buildDots('dots-main', items.length, st.round);
+    polly('Лопни <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>! <button class="big-btn" style="padding:6px 12px;font-size:15px" onclick="blSayTarget()">🔊</button>');
+    say('Pop the ' + st.target.en + '!', 'en');
+    if (!st.balloons.some(b => b.c.en === st.target.en && !b.defl)) blSpawn(false, items.indexOf(st.target));
+  }
+  function blPickGame(b, i) {
+    if (b.c.en === st.target.en) {
+      st.lock = true;
+      blBurstFx(b); st.balloons.splice(i, 1);
+      sndPop(); setTimeout(sndGood, 120);
+      confetti(30);
+      say(st.target.en + '! Great job!', 'en');
+      polly('🎉 Yes! <b style="color:#e8590c">' + st.target.en + '</b> — ' + st.target.ru + '! Молодец!');
+      st.round++;
+      if (st.round >= items.length) lessonComplete(course, n);
+      else setTimeout(blGameRound, 1500);
+    } else {
+      b.defl = 1;
+      sndOops();
+      say('Это ' + b.c.en, 'en');
+      polly('Это <b>' + b.c.en + '</b> (' + b.c.ru + '). А нужен <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>!');
+      setTimeout(() => {
+        if (st.target) polly('Лопни <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>! <button class="big-btn" style="padding:6px 12px;font-size:15px" onclick="blSayTarget()">🔊</button>');
+      }, 2000);
+    }
+  }
+  function blBurstFx(b) {
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * 7, sp = 2 + Math.random() * 3.5;
+      st.burst.push({ x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1.5,
+                      r: 3 + Math.random() * 4, c: b.c.css || '#ffd54a', life: 30 + Math.random() * 14 });
+    }
+  }
+  function drawBalloon(ctx, b) {
+    const r = b.r, x = b.x, y = b.y;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(90,90,110,.55)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(x, y + r * 1.16);
+    ctx.quadraticCurveTo(x + Math.sin(st.t * 3 + b.ph) * 9, y + r * 1.16 + 20, x, y + r * 1.16 + 38);
+    ctx.stroke();
+    const fill = b.defl ? 'rgba(120,120,140,.8)' : (b.c.css || 'rgba(255,255,255,.95)');
+    ctx.fillStyle = b.c.css || 'rgba(255,255,255,.95)';
+    ctx.beginPath(); ctx.ellipse(x, y, b.defl ? r * .62 : r, b.defl ? r * 1.02 : r * 1.16, 0, 0, 7); ctx.fill();
+    if (b.defl) { ctx.fillStyle = 'rgba(40,40,60,.25)'; ctx.fill(); }
+    ctx.beginPath(); ctx.moveTo(x - 5, y + r * 1.14); ctx.lineTo(x + 5, y + r * 1.14); ctx.lineTo(x, y + r * 1.14 + 9); ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+    ctx.beginPath(); ctx.ellipse(x - r * .35, y - r * .4, r * .24, r * .3, -.5, 0, 7);
+    ctx.fillStyle = 'rgba(255,255,255,.4)'; ctx.fill();
+    if (!b.defl) {
+      if (b.c.e) drawEmoji(ctx, b.c.e, x, y, r * 1.15);
+      else {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(x - r * .32, y - r * .08, r * .16, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.arc(x + r * .32, y - r * .08, r * .16, 0, 7); ctx.fill();
+        ctx.fillStyle = '#233';
+        ctx.beginPath(); ctx.arc(x - r * .3, y - r * .06, r * .07, 0, 7); ctx.fill();
+        ctx.beginPath(); ctx.arc(x + r * .34, y - r * .06, r * .07, 0, 7); ctx.fill();
+        ctx.strokeStyle = '#233'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y + r * .12, r * .22, .3, Math.PI - .3); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  function blLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430;
+    st.t = t;
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#9fdcff'); sky.addColorStop(1, '#eafaff');
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+    ctx.beginPath(); ctx.arc(584, 60, 40, 0, 7); ctx.fillStyle = 'rgba(255,214,64,.45)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(584, 60, 27, 0, 7); ctx.fillStyle = '#ffde59'; ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    for (let i = 0; i < 3; i++) {
+      const cx = ((i * 240 + t * 13) % (W + 180)) - 90;
+      const cy = 52 + i * 30;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 44, 16, 0, 0, 7);
+      ctx.ellipse(cx + 26, cy - 8, 28, 14, 0, 0, 7);
+      ctx.ellipse(cx - 28, cy - 6, 24, 12, 0, 0, 7);
+      ctx.fill();
+    }
+    if (st.balloons.length < 7 && Math.random() < .055) blSpawn(false);
+    if (st.phase === 'game' && st.target && !st.lock &&
+        !st.balloons.some(b => b.c.en === st.target.en && !b.defl) && Math.random() < .05) {
+      blSpawn(false, items.indexOf(st.target));
+    }
+    for (let i = st.balloons.length - 1; i >= 0; i--) {
+      const b = st.balloons[i];
+      if (b.defl) {
+        b.r -= 1.1; b.y += 2.6; b.x += Math.sin(t * 30) * 1.4;
+        if (b.r < 6) { st.balloons.splice(i, 1); continue; }
+        drawBalloon(ctx, b);
+        continue;
+      }
+      b.y -= b.vy;
+      b.x = b.bx + Math.sin(t * .9 + b.ph) * 26;
+      if (b.y < -70) { st.balloons.splice(i, 1); continue; }
+      drawBalloon(ctx, b);
+    }
+    for (let i = st.burst.length - 1; i >= 0; i--) {
+      const p = st.burst[i];
+      p.x += p.vx; p.y += p.vy; p.vy += .18; p.life--;
+      if (p.life <= 0) { st.burst.splice(i, 1); continue; }
+      ctx.globalAlpha = Math.min(1, p.life / 26);
+      ctx.fillStyle = p.c;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+  return info;
+}
+
+// ---------- EN-СЧЁТ: накорми маскота ----------
+function archCount(course, n, rng) {
+  let theme, mascot;
+  if (n <= 3) { theme = COUNT_THEMES[0]; mascot = COUNT_MASCOTS[0]; }
+  else { theme = pickOne(rng, COUNT_THEMES); mascot = pickOne(rng, COUNT_MASCOTS); }
+  const st = {
+    phase: 'free', found: {}, target: null, items: [], fed: 0, round: 0, t: 0, pop: null, last: null,
+  };
+  const info = {
+    icon: theme.e,
+    title: 'Счёт: ' + theme.ru,
+    sub: 'Накорми ' + mascot.ru.split(' ')[0] + ' — считай по-английски!',
+  };
+  info.run = function() {
+    st.phase = 'free'; st.found = {}; st.target = null; st.items = []; st.fed = 0; st.round = 0;
+    st.t = 0; st.pop = null; st.last = null;
+    setStage(makeStageHTML(
+      'Тапай пузыри — считаем по-английски! 🔢',
+      `<button class="big-btn purple" id="btn-again" onclick="cnAgain()">🔊 Ещё раз</button>
+       <button class="big-btn green" id="btn-play" style="display:none" onclick="cnPlay()">Играть! 🎮</button>`,
+      'Открой все шесть чисел — и маскот попросит перекусить! ' + mascot.e));
+    buildDots('dots-main', NUMS.length, 0);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#8ec5ff,#6fa8ff)';
+    activeLesson = { course, n, t: 0, loop: t => cnLoop(t), tap: (x, y) => cnTap(x, y) };
+    polly('Привет! Я ' + mascot.ru + '. Тапай пузыри — я скажу числа!');
+    say('Привет! Тапай пузыри — я скажу числа!', 'ru');
+  };
+  window.cnAgain = function() {
+    if (st.phase === 'game' && st.target) { cnSayTarget(); return; }
+    if (st.last) { sndTap(); say(st.last.en + '! ' + st.last.en, 'en'); }
+  };
+  window.cnPlay = function() { st.phase = 'game'; st.round = 0; const b = $('#btn-play'); if (b) b.style.display = 'none'; cnGameRound(); };
+  window.cnSayTarget = function() {
+    if (st.target) say('Feed me ' + st.target.en + ' ' + theme.en + '!', 'en');
+  };
+  function cnTap(x, y) {
+    if (st.phase === 'free') {
+      let best = null, bd = 1e9, bi = -1;
+      for (let i = 0; i < BUBBLE_POS.length; i++) {
+        const b = BUBBLE_POS[i];
+        const d = Math.hypot(x - b.x, y - b.y);
+        if (d < bd) { bd = d; best = b; bi = i; }
+      }
+      if (best && bd < 78) cnReveal(bi);
+      return;
+    }
+    let best = null, bi = -1, bd = 1e9;
+    for (let i = 0; i < st.items.length; i++) {
+      const it = st.items[i];
+      const d = Math.hypot(x - it.x, y - it.y);
+      if (d < bd) { bd = d; best = it; bi = i; }
+    }
+    if (best && bi >= 0 && bd < 46) cnFeed(bi);
+  }
+  function cnReveal(i) {
+    const num = NUMS[i];
+    st.pop = { i, num, t: 0 };
+    st.last = num;
+    sndTap();
+    if (!st.found[num.n]) {
+      st.found[num.n] = 1;
+      const cnt = Object.keys(st.found).length;
+      buildDots('dots-main', NUMS.length, cnt);
+      say(num.en + '! ' + num.en, 'en');
+      polly('<b style="color:#e8590c">' + num.en + '</b> [ ' + num.tr + ' ] — ' + num.ru + '!');
+      if (cnt === NUMS.length) {
+        polly('Все числа знаешь! Жми <b>Играть! 🎮</b> — накорми маскота!');
+        say('Все числа знаешь! Теперь играть!', 'ru');
+        const btn = $('#btn-play'); if (btn) btn.style.display = '';
+        confetti(40);
+      }
+    } else {
+      say(num.en + '! ' + num.en, 'en');
+      polly('<b style="color:#e8590c">' + num.en + '</b> [ ' + num.tr + ' ] — ' + num.ru + '!');
+    }
+  }
+  function cnGameRound() {
+    const pool = [...NUMS].sort(() => Math.random() - .5);
+    st.target = pool[0];
+    st.fed = 0; st.items = [];
+    buildDots('dots-main', 5, st.round);
+    for (let i = 0; i < 8; i++) cnSpawn();
+    cnSayTarget();
+  }
+  function cnSayTarget() {
+    if (!st.target) return;
+    polly('Накорми ' + mascot.ru + ' <b style="color:#e8590c">' + st.target.en.toUpperCase() + '</b>! <button class="big-btn" style="padding:6px 12px;font-size:15px" onclick="cnSayTarget()">🔊</button>');
+    say('Feed me ' + st.target.en + ' ' + theme.en + '!', 'en');
+  }
+  function cnSpawn() {
+    st.items.push({ x: 64 + Math.random() * 456, y: 72 + Math.random() * 268, ph: Math.random() * 7 });
+  }
+  function cnFeed(i) {
+    if (!st.target) return;
+    st.items.splice(i, 1);
+    st.fed++;
+    sndTap();
+    say(String(st.fed), 'en');
+    if (st.fed >= st.target.n) {
+      st.fed = 0;
+      st.round++;
+      sndGood(); confetti(30);
+      say(st.target.en + '! Great job!', 'en');
+      polly('🎉 Yes! <b style="color:#e8590c">' + st.target.en + '</b> — ' + st.target.ru + '! Молодец!');
+      if (st.round >= 5) lessonComplete(course, n);
+      else setTimeout(cnGameRound, 1500);
+    } else {
+      polly('Ммм! ' + st.fed + '... ещё ' + st.target.en + '!');
+      if (st.items.length < 4) cnSpawn();
+    }
+  }
+  function cnLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430;
+    st.t = t;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#9ed8ff'); bg.addColorStop(1, '#e7f6ff');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    for (let i = 0; i < 3; i++) {
+      const cx = ((i * 220 + t * 18) % (W + 180)) - 90;
+      const cy = 62 + i * 22;
+      ctx.beginPath(); ctx.ellipse(cx, cy, 38, 14, 0, 0, 7); ctx.ellipse(cx + 24, cy - 7, 24, 12, 0, 0, 7); ctx.fill();
+    }
+    if (st.phase === 'free') {
+      BUBBLE_POS.forEach((b, i) => {
+        const num = NUMS[i], found = st.found[num.n];
+        const bob = Math.sin(t * 2 + i) * 6;
+        const y = b.y + bob;
+        ctx.beginPath(); ctx.arc(b.x, y, 36, 0, 7);
+        ctx.fillStyle = found ? 'rgba(255,214,64,.95)' : 'rgba(255,255,255,.8)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(90,120,180,.4)'; ctx.lineWidth = 3; ctx.stroke();
+        drawEmoji(ctx, theme.e, b.x, y - 6, found ? 30 : 26);
+        if (found) drawWord(ctx, num.en, b.x, y + 30, '#e8590c');
+        else drawWord(ctx, '?', b.x, y + 2, '#7c8aa8');
+      });
+      if (st.pop) {
+        const b = BUBBLE_POS[st.pop.i], num = st.pop.num;
+        st.pop.t += .016;
+        const hop = -Math.abs(Math.sin(st.pop.t * 7)) * 16;
+        drawWord(ctx, num.en, b.x, b.y - 62 + hop, '#e8590c');
+        if (st.pop.t > .8) st.pop = null;
+      }
+    } else if (st.phase === 'game') {
+      const dx = 552, dy = 236, breathe = Math.sin(t * 3) * 4;
+      drawEmoji(ctx, mascot.e, dx, dy + breathe, 112);
+      ctx.beginPath(); ctx.ellipse(dx, dy - 98 + breathe, 72, 44, 0, 0, 7);
+      ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fill();
+      drawWord(ctx, st.target ? st.target.n : '', dx, dy - 98 + breathe, '#e8590c');
+      drawWord(ctx, st.fed + ' / ' + (st.target ? st.target.n : 0), dx, dy + 74 + breathe, '#0b7285');
+      for (const it of st.items) {
+        const fx2 = Math.sin(t * .8 + it.ph) * .8;
+        const fy2 = Math.cos(t * .9 + it.ph) * .7;
+        it.x += fx2; it.y += fy2;
+        drawEmoji(ctx, theme.e, it.x, it.y, 44 + Math.sin(t * 4 + it.ph) * 4);
+      }
+    }
+  }
+  return info;
+}
+
+const EN_ARCHS = [archSafari, archBalloons, archCount];
+
+// ================= PH-АРХЕТИПЫ =================
+// ---------- PH-ПЛАЗМЕННЫЙ ШАР (варианты цвета молний) ----------
+const PLASMA_KINDS = [
+  { name: 'фиолетовые молнии', hue: 265, core: '#ff7b3d', glow: '#ffb03d', icon: '🔮' },
+  { name: 'ледяные молнии',    hue: 195, core: '#7bd4ff', glow: '#9be2ff', icon: '❄️' },
+  { name: 'розовые молнии',    hue: 330, core: '#ff5d8f', glow: '#ff8fb3', icon: '💗' },
+  { name: 'изумрудные молнии', hue: 140, core: '#4ade80', glow: '#86efac', icon: '💚' },
+  { name: 'золотые молнии',    hue: 45,  core: '#ffd54a', glow: '#ffe082', icon: '🌟' },
+];
+function archPlasma(course, n, rng) {
+  let kind;
+  if (n <= 3) kind = PLASMA_KINDS[0];
+  else kind = pickOne(rng, PLASMA_KINDS);
+  const st = { target: null, touch: null, bolts: 5, power: false, done: false };
+  const info = {
+    icon: kind.icon,
+    title: 'Плазменный шар: ' + kind.name,
+    sub: 'Проводи пальцем — молнии летят!',
+  };
+  info.run = function() {
+    st.touch = null; st.power = false; st.done = false;
+    setStage(`
+      <div class="prompt-bubble" style="color:#fff;background:rgba(255,255,255,.14);box-shadow:none">Проводи пальцем по шару! ⚡</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn purple" id="btn-power" onclick="plPower()">Больше молний! 💥</button>
+        <button class="big-btn" onclick="toggleFact('fact-pl')">💡 Почему так?</button>
+        <button class="big-btn green" onclick="plQuiz()">Я всё посмотрел ✅</button>
+      </div>
+      <div class="fact-box" id="fact-pl">⚡ Внутри шара — <b>плазма</b>: газ из заряженных частичек. Электрод в центре «толкает» их, а твоя рука — удобный выход наружу, поэтому все молнии летят именно к пальцу!</div>
+      <div class="hint" style="color:#dbe6ff">Подвигай рукой — молнии бегут за пальцем. Кнопка «Больше молний» включает максимум!</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#2b3a99,#141a3d)';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => plasmaLoop(t),
+      move: (x, y) => { st.touch = { x, y }; },
+      up: () => { st.touch = null; },
+    };
+    say('Проводи пальцем по шару!', 'ru');
+  };
+  window.plPower = function() {
+    st.power = true; sndWow();
+    const b = $('#btn-power'); if (b) b.textContent = 'МАКСИМУМ! 🌟';
+    setTimeout(() => { st.power = false; const b2 = $('#btn-power'); if (b2) b2.textContent = 'Больше молний! 💥'; }, 4000);
+  };
+  window.plQuiz = function() {
+    runQuiz('Почему молнии летят к твоей руке?',
+      ['Рука — путь наружу для электричества: внутри светящийся газ-плазма', 'Молния любит тёплые руки', 'Шар сам магнитится'],
+      0, () => lessonComplete(course, n));
+  };
+  function plasmaLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430, cx = W/2, cy = H/2 + 6, R = 172;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#1a2350'); bg.addColorStop(1, '#101636');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#0e1230'; ctx.beginPath(); ctx.ellipse(cx, H-26, 210, 26, 0, 0, 7); ctx.fill();
+    const g = ctx.createRadialGradient(cx-50, cy-60, 20, cx, cy, R);
+    g.addColorStop(0, 'rgba(150,170,255,.28)'); g.addColorStop(.75, 'rgba(60,70,160,.16)'); g.addColorStop(1, 'rgba(20,25,70,.4)');
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fillStyle = g; ctx.fill();
+    let tx, ty;
+    if (st.touch) { tx = st.touch.x; ty = st.touch.y; }
+    else { tx = cx + Math.sin(t*1.3)*R*.62 + Math.sin(t*.61)*24; ty = cy + Math.cos(t*1.7)*R*.58; }
+    const nb = st.power ? 11 : 5;
+    for (let b = 0; b < nb; b++) {
+      const ang = b * (Math.PI*2/nb) + t*.5;
+      const ex = tx + Math.cos(ang)* (10 + Math.random()*26), ey = ty + Math.sin(ang)*(10 + Math.random()*26);
+      const segs = 14, hue = kind.hue + Math.random()*60;
+      ctx.beginPath(); ctx.moveTo(cx, cy);
+      for (let s = 1; s <= segs; s++) {
+        const tt = s/segs;
+        const px = cx + (ex-cx)*tt + (s<segs ? (Math.random()-.5)*44*(1-tt*.4) : 0);
+        const py = cy + (ey-cy)*tt + (s<segs ? (Math.random()-.5)*44*(1-tt*.4) : 0);
+        ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = 'hsla(' + hue + ',100%,72%,.9)';
+      ctx.lineWidth = 1.6 + Math.random()*1.4;
+      ctx.shadowColor = 'hsla(' + hue + ',100%,65%,.95)'; ctx.shadowBlur = 14;
+      ctx.stroke(); ctx.shadowBlur = 0;
+    }
+    ctx.beginPath(); ctx.arc(tx, ty, 16, 0, 7);
+    ctx.fillStyle = 'rgba(200,150,255,.5)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy, 20, 0, 7);
+    const eg = ctx.createRadialGradient(cx, cy, 2, cx, cy, 20);
+    eg.addColorStop(0, '#fff'); eg.addColorStop(1, kind.core);
+    ctx.fillStyle = eg; ctx.shadowColor = kind.glow; ctx.shadowBlur = 24; ctx.fill(); ctx.shadowBlur = 0;
+    ctx.fillStyle = '#23294f'; ctx.beginPath(); ctx.ellipse(cx, cy+R-8, 64, 18, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(cx-58, cy-84, 46, 26, -.6, 0, 7);
+    ctx.fillStyle = 'rgba(255,255,255,.16)'; ctx.fill();
+  }
+  return info;
+}
+
+// ---------- PH-МАГНИТ (варианты частиц) ----------
+const MAGNET_KINDS = [
+  { name: 'опилки',    mode: 'dashes', count: 620, e: null,        icon: '🧲' },
+  { name: 'звёздочки', mode: 'emoji',  count: 380, e: '⭐',        icon: '✨' },
+  { name: 'снежинки',  mode: 'emoji',  count: 300, e: '❄️',        icon: '❄️' },
+  { name: 'блёстки',   mode: 'beads',  count: 520, e: null,        icon: '💎' },
+];
+function archMagnet(course, n, rng) {
+  let kind;
+  if (n <= 3) kind = MAGNET_KINDS[0];
+  else kind = pickOne(rng, MAGNET_KINDS);
+  const st = { mx: 320, my: 215, tx: 320, ty: 215, dragging: false, filings: [] };
+  const info = {
+    icon: kind.icon,
+    title: 'Магнит: ' + kind.name,
+    sub: 'Води магнит — ' + kind.name + ' строят узор!',
+  };
+  info.run = function() {
+    st.filings = [];
+    for (let i = 0; i < kind.count; i++) {
+      st.filings.push({ x: 24 + Math.random()*592, y: 24 + Math.random()*382, a: Math.random()*Math.PI, len: 7 + Math.random()*5 });
+    }
+    st.dragging = false;
+    setStage(`
+      <div class="prompt-bubble" style="color:#fff;background:rgba(255,255,255,.14);box-shadow:none">Возьми магнит и води им! 🧲</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn" onclick="toggleFact('fact-mg')">💡 Почему так?</button>
+        <button class="big-btn green" onclick="mgQuiz()">Всё понятно! ✅</button>
+      </div>
+      <div class="fact-box" id="fact-mg">🧲 Магнитное поле — невидимые линии-дорожки между полюсами N и S. Каждая частичка поворачивается вдоль своей линии, поэтому вместе они рисуют узор поля — как стрелочки-компасы!</div>
+      <div class="hint" style="color:#dbe6ff">Возьми магнит (нажми и держи) и води — узор перестроится. Вверху N (красный), внизу S (синий).</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#334bc0,#101636)';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => magnetLoop(t),
+      move: (x, y) => { if (st.dragging) { st.tx = x; st.ty = y; } },
+      tap: (x, y) => { st.dragging = true; st.tx = x; st.ty = y; },
+      up: () => { st.dragging = false; },
+    };
+    say('Возьми магнит и води им!', 'ru');
+  };
+  window.mgQuiz = function() {
+    runQuiz('Что магнит притянет сильнее всего?',
+      ['🥄 Пластиковая ложка', '📎 Железный гвоздик', '✈️ Бумажный самолётик'],
+      1, () => lessonComplete(course, n));
+  };
+  function magnetLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430;
+    st.mx += (st.tx - st.mx) * .22;
+    st.my += (st.ty - st.my) * .22;
+    const L = 74, half = L/2;
+    const nx = st.mx, ny = st.my - half - 6;
+    const sx = st.mx, sy = st.my + half + 6;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#141a3d'); bg.addColorStop(1, '#0e1230');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    for (const f of st.filings) {
+      const d1x = f.x - nx, d1y = f.y - ny, r1 = Math.max(18, Math.hypot(d1x, d1y));
+      const d2x = f.x - sx, d2y = f.y - sy, r2 = Math.max(18, Math.hypot(d2x, d2y));
+      const fxv = d1x/(r1*r1) - d2x/(r2*r2);
+      const fyv = d1y/(r1*r1) - d2y/(r2*r2);
+      const target = Math.atan2(fyv, fxv);
+      let da = target - f.a;
+      while (da > Math.PI/2) da -= Math.PI;
+      while (da < -Math.PI/2) da += Math.PI;
+      f.a += da * .18;
+      const near = Math.min(r1, r2);
+      if (kind.mode === 'dashes') {
+        const dx = Math.cos(f.a)*f.len/2, dy = Math.sin(f.a)*f.len/2;
+        ctx.strokeStyle = near < 150 ? 'rgba(190,205,255,.95)' : 'rgba(150,165,210,.55)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(f.x-dx, f.y-dy); ctx.lineTo(f.x+dx, f.y+dy); ctx.stroke();
+      } else if (kind.mode === 'beads') {
+        const dx = Math.cos(f.a)*f.len/2, dy = Math.sin(f.a)*f.len/2;
+        ctx.fillStyle = near < 150 ? 'rgba(255,220,140,.95)' : 'rgba(180,190,230,.5)';
+        ctx.beginPath(); ctx.arc(f.x, f.y, 2.2, 0, 7); ctx.fill();
+        if (near < 150) {
+          ctx.strokeStyle = 'rgba(255,220,140,.35)'; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(f.x-dx, f.y-dy); ctx.lineTo(f.x+dx, f.y+dy); ctx.stroke();
+        }
+      } else {
+        const wob = Math.sin(t * 3 + f.x) * 2;
+        drawEmoji(ctx, kind.e, f.x + wob * .4, f.y, near < 150 ? 17 : 13, near < 150 ? 1 : .55);
+      }
+    }
+    ctx.save();
+    ctx.translate(st.mx, st.my);
+    const r = 16;
+    const rr = (x, y, w, h) => { ctx.beginPath(); ctx.moveTo(x+r, y); ctx.arcTo(x+w, y, x+w, y+h, r); ctx.arcTo(x+w, y+h, x, y+h, r); ctx.arcTo(x, y+h, x, y, r); ctx.arcTo(x, y, x+w, y, r); ctx.closePath(); };
+    rr(-26, -L/2, 52, L); ctx.clip();
+    ctx.fillStyle = '#ff5a4e'; ctx.fillRect(-26, -L/2, 52, L/2);
+    ctx.fillStyle = '#4a7dff'; ctx.fillRect(-26, 0, 52, L/2);
+    ctx.restore();
+    ctx.fillStyle = '#fff'; ctx.font = '900 22px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('N', st.mx, st.my - L/2 + 30);
+    ctx.fillText('S', st.mx, st.my + L/2 - 12);
+    ctx.strokeStyle = 'rgba(255,255,255,.25)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-26+st.mx, -L/2+st.my); ctx.lineTo(26+st.mx, -L/2+st.my); ctx.lineTo(26+st.mx, L/2+st.my); ctx.lineTo(-26+st.mx, L/2+st.my); ctx.closePath(); ctx.stroke();
+  }
+  return info;
+}
+
+// ---------- PH-ПРИЗМА (варианты палитр радуги) ----------
+const PRISM_KINDS = [
+  { name: 'классическая радуга', icon: '🌈',
+    colors: ['#ff5d5d', '#ffb03d', '#ffe066', '#4ade80', '#38bdf8', '#818cf8'] },
+  { name: 'пастельная радуга', icon: '🍬',
+    colors: ['#ffb3c1', '#ffd6a5', '#fdffb6', '#b5f0c0', '#a0e7ff', '#cdb4f6'] },
+  { name: 'неоновая радуга', icon: '💡',
+    colors: ['#ff006e', '#fb5607', '#ffbe0b', '#8ac926', '#00b4d8', '#8338ec'] },
+  { name: 'морская радуга', icon: '🌊',
+    colors: ['#ff7ab8', '#ffd166', '#8affc1', '#5bc8ff', '#5b8def', '#9b5de5'] },
+];
+function archPrism(course, n, rng) {
+  let kind;
+  if (n <= 3) kind = PRISM_KINDS[0];
+  else kind = pickOne(rng, PRISM_KINDS);
+  const st = { touch: null, power: 0 };
+  const info = {
+    icon: kind.icon,
+    title: 'Радуга: ' + kind.name,
+    sub: 'Води свет через призму — раскрась сцену!',
+  };
+  info.run = function() {
+    st.touch = null; st.power = 0;
+    setStage(`
+      <div class="prompt-bubble" style="color:#fff;background:rgba(255,255,255,.14);box-shadow:none">Проводи свет через призму! ${kind.icon}</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn purple" id="btn-power" onclick="prPower()">Больше света! ✨</button>
+        <button class="big-btn" onclick="toggleFact('fact-pr')">💡 Почему так?</button>
+        <button class="big-btn green" onclick="prQuiz()">Я всё посмотрел ✅</button>
+      </div>
+      <div class="fact-box" id="fact-pr">🌈 Белый свет — это коктейль из цветов. В стекле-призме каждый цвет изгибается по-своему, поэтому на стене появляется радуга!</div>
+      <div class="hint" style="color:#dbe6ff">Води пальцем по холсту — луч поворачивается и раскрашивает сцену!</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#24408c,#0f1a3c)';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => prismLoop(t),
+      move: (x, y) => { st.touch = { x, y }; },
+      up: () => { st.touch = null; },
+    };
+    say('Проводи свет через призму!', 'ru');
+  };
+  window.prPower = function() {
+    st.power = 1; sndWow();
+    const b = $('#btn-power'); if (b) b.textContent = 'МАКСИМУМ! 🌈';
+    setTimeout(() => { st.power = 0; const b2 = $('#btn-power'); if (b2) b2.textContent = 'Больше света! ✨'; }, 4000);
+  };
+  window.prQuiz = function() {
+    runQuiz('Что делает белый свет в призме?',
+      ['Распадается на цвета радуги', 'Становится чёрным', 'Превращается в стекло'],
+      0, () => lessonComplete(course, n));
+  };
+  function prismLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430, cx = W / 2, cy = H / 2 + 8;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#1b2c64'); bg.addColorStop(1, '#0f1a3c');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#0c1230'; ctx.beginPath(); ctx.ellipse(cx, H - 24, 240, 24, 0, 0, 7); ctx.fill();
+    const tx = st.touch ? st.touch.x : cx + Math.cos(t * .8) * 180;
+    const ty = st.touch ? st.touch.y : cy + Math.sin(t * .6) * 70;
+    ctx.beginPath(); ctx.moveTo(0, 58); ctx.lineTo(cx, cy);
+    ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.lineWidth = 5;
+    ctx.shadowColor = 'rgba(255,255,255,.5)'; ctx.shadowBlur = 18; ctx.stroke(); ctx.shadowBlur = 0;
+    ctx.beginPath(); ctx.moveTo(cx, cy - 78); ctx.lineTo(cx + 68, cy + 54); ctx.lineTo(cx - 68, cy + 54); ctx.closePath();
+    const pg = ctx.createLinearGradient(cx - 60, cy - 60, cx + 60, cy + 60);
+    pg.addColorStop(0, 'rgba(190,220,255,.55)'); pg.addColorStop(1, 'rgba(90,140,255,.35)');
+    ctx.fillStyle = pg; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 3; ctx.stroke();
+    const spread = st.power ? 54 : 30;
+    for (let i = 0; i < kind.colors.length; i++) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + 10);
+      ctx.quadraticCurveTo((cx + W) / 2, ty - 30 + i * spread, W - 12, 58 + i * (spread / 2) + Math.sin(t + i) * 6);
+      ctx.strokeStyle = kind.colors[i];
+      ctx.globalAlpha = st.power ? .95 : .62;
+      ctx.lineWidth = 6; ctx.shadowColor = kind.colors[i]; ctx.shadowBlur = 16; ctx.stroke(); ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+    }
+    if (st.touch) {
+      ctx.beginPath(); ctx.arc(tx, ty, 16, 0, 7); ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.fill();
+    }
+  }
+  return info;
+}
+
+// ---------- PH-ГОРКА (новый архетип: бросай шары и устраивай гонки) ----------
+const SLOPE_KINDS = [
+  { name: 'двор', sky1: '#9fdcff', sky2: '#eafaff', ground: '#8fd05f', hill: '#b98455', stars: false, icon: '🎾' },
+  { name: 'лёд',  sky1: '#cfeaff', sky2: '#eef8ff', ground: '#e8f4ff', hill: '#a8d8f0', stars: false, icon: '🧊' },
+  { name: 'марс', sky1: '#2a1a4a', sky2: '#4a2a6a', ground: '#c26b45', hill: '#a54d30', stars: true,  icon: '🔴' },
+];
+const SLOPE_BALLS = [
+  { c: '#ff6b6b', ru: 'красный' }, { c: '#ffd54a', ru: 'жёлтый' }, { c: '#4ade80', ru: 'зелёный' },
+  { c: '#4a90ff', ru: 'синий' },  { c: '#c084fc', ru: 'фиолетовый' }, { c: '#fb923c', ru: 'оранжевый' },
+];
+function archSlope(course, n, rng) {
+  let kind;
+  if (n <= 3) kind = SLOPE_KINDS[0];
+  else kind = pickOne(rng, SLOPE_KINDS);
+  const picks = pickN(rng, SLOPE_BALLS, 3);
+  const sizes = [22, 28, 34].sort(() => rng() - .5);
+  const st = { balls: [], drag: null, racing: false, winner: -1 };
+  function newBalls(onSlope) {
+    st.balls = picks.map((b, i) => ({
+      x: onSlope ? 90 + i * 34 : 150 + i * 160, y: onSlope ? 128 + i * 6 : 380,
+      vx: 0, vy: 0, r: sizes[i], c: b.c, ru: b.ru, i,
+      s: 0, sv: 0, launched: false, done: false,
+    }));
+    st.racing = false; st.winner = -1;
+  }
+  const info = {
+    icon: kind.icon,
+    title: 'Горка: ' + kind.name,
+    sub: 'Бросай шары и устраивай гонки!',
+  };
+  info.run = function() {
+    newBalls(false);
+    setStage(`
+      <div class="prompt-bubble" id="lesson-msg">Хватай шары и бросай! Или жми «Гонка!» 🎳</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn purple" id="btn-race" onclick="slRace()">Гонка! 🏁</button>
+        <button class="big-btn" onclick="toggleFact('fact-sl')">💡 Почему так?</button>
+        <button class="big-btn green" onclick="slQuiz()">Я всё понял ✅</button>
+      </div>
+      <div class="fact-box" id="fact-sl">⚽ Земля тянет всё вниз — это <b>сила тяжести</b>. Чем круче горка, тем быстрее разгоняются шары. Какой шар первым приедет? Проверь гонкой!</div>
+      <div class="hint">В свободной игре шар можно схватить и швырнуть — он упруго подпрыгивает!</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,' + kind.sky1 + ',' + kind.sky2 + ')';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => slopeLoop(t),
+      tap: (x, y) => {
+        if (st.racing) return;
+        for (const b of st.balls) {
+          if (Math.hypot(x - b.x, y - b.y) < b.r + 14) { st.drag = b; return; }
+        }
+      },
+      move: (x, y) => {
+        if (!st.drag || st.racing) return;
+        st.drag.x = x; st.drag.y = y; st.drag.vx = 0; st.drag.vy = 0;
+      },
+      up: () => {
+        if (st.drag) {
+          st.drag.vx = (Math.random() - .5) * 6;
+          st.drag.vy = -2 - Math.random() * 3;
+          sndTap();
+          st.drag = null;
+        }
+      },
+    };
+    say('Хватай шары и бросай!', 'ru');
+  };
+  window.slRace = function() {
+    if (st.racing) return;
+    newBalls(true);
+    st.racing = true;
+    sndWow();
+    const m = $('#lesson-msg');
+    if (m) m.innerHTML = '🏁 Гонка! Кто первым до финиша?';
+    say('Три, два, один — го!', 'ru');
+  };
+  window.slQuiz = function() {
+    runQuiz('Почему шары скатываются с горки?',
+      ['Земля тянет их вниз — сила тяжести', 'Шары сами хотят домой', 'Их толкает ветер'],
+      0, () => lessonComplete(course, n));
+  };
+  function slopeLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, kind.sky1); bg.addColorStop(1, kind.sky2);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    if (kind.stars) {
+      for (let i = 0; i < 14; i++) {
+        const sx = (i * 137 + 30) % W, sy = (i * 83 + 20) % 200;
+        ctx.fillStyle = 'rgba(255,255,255,.7)';
+        ctx.beginPath(); ctx.arc(sx, sy, 1.6, 0, 7); ctx.fill();
+      }
+    }
+    ctx.fillStyle = kind.ground; ctx.fillRect(0, 392, W, H - 392);
+    const x0 = 40, y0 = 120, x1 = 420, y1 = 392;
+    ctx.beginPath(); ctx.moveTo(x0 - 40, y0 - 14); ctx.lineTo(x1 + 30, y1); ctx.lineTo(x0 - 60, y1); ctx.closePath();
+    ctx.fillStyle = kind.hill; ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 3; ctx.setLineDash([8, 8]);
+    ctx.beginPath(); ctx.moveTo(600, 340); ctx.lineTo(600, 392); ctx.stroke();
+    ctx.setLineDash([]);
+    drawEmoji(ctx, '🏁', 600, 318, 30);
+    const g = .34;
+    const slopeLen = Math.hypot(x1 - x0, y1 - y0);
+    for (const b of st.balls) {
+      if (st.drag === b) { /* держим в руке */ }
+      else if (st.racing) {
+        if (!b.launched) {
+          b.sv += g * Math.sin(.42) * .9;
+          b.s += b.sv;
+          if (b.s < slopeLen) {
+            const k = b.s / slopeLen;
+            b.x = x0 + (x1 - x0) * k;
+            b.y = y0 + (y1 - y0) * k - b.r * .9;
+          } else { b.launched = true; b.vx = b.sv * Math.cos(.42); b.vy = -1; }
+        } else {
+          b.vy += g;
+          b.x += b.vx; b.y += b.vy;
+          if (b.y > 392 - b.r) { b.y = 392 - b.r; b.vy *= -.35; if (Math.abs(b.vy) < 1) b.vy = 0; }
+          if (b.x > W - b.r) { b.x = W - b.r; b.vx *= -.5; }
+          if (!b.done && b.x >= 596 - b.r) {
+            b.done = true;
+            if (st.winner < 0) {
+              st.winner = b.i;
+              sndGood(); confetti(50);
+              const m = $('#lesson-msg');
+              if (m) m.innerHTML = '🏆 Победил <b>' + b.ru + '</b> шар! Жми «Гонка!» ещё раз';
+              say('Победа! ' + b.ru + ' шар первый!', 'ru');
+            }
+          }
+        }
+      } else {
+        b.vy += g;
+        b.x += b.vx; b.y += b.vy;
+        if (b.y > 392 - b.r) {
+          b.y = 392 - b.r;
+          if (Math.abs(b.vy) > 2) sndTap();
+          b.vy *= -.55; b.vx *= .995;
+          if (Math.abs(b.vy) < .8) b.vy = 0;
+        }
+        if (b.x < b.r) { b.x = b.r; b.vx *= -.6; }
+        if (b.x > W - b.r) { b.x = W - b.r; b.vx *= -.6; }
+        if (b.y >= 391 - b.r) b.vx *= .985;
+      }
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 4;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7);
+      ctx.fillStyle = b.c; ctx.fill();
+      ctx.restore();
+      ctx.beginPath(); ctx.arc(b.x - b.r * .3, b.y - b.r * .35, b.r * .22, 0, 7);
+      ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.fill();
+      if (st.winner === b.i) drawEmoji(ctx, '👑', b.x, b.y - b.r - 18, 26);
+    }
+  }
+  return info;
+}
+
+const PH_ARCHS = [archPlasma, archMagnet, archPrism, archSlope];
+
+// ================= CH-АРХЕТИПЫ =================
+// ---------- CH-ВУЛКАН (варианты лавы, гор, времени суток) ----------
+const VOLCANO_LAVAS = [
+  { name: 'огненная лава',    rgb: '255,120,40',  crater: '#ff7b3d', icon: '🌋' },
+  { name: 'изумрудная лава',  rgb: '80,230,140',  crater: '#34d399', icon: '💚' },
+  { name: 'розовая лава',     rgb: '255,105,180', crater: '#ff69b4', icon: '💗' },
+  { name: 'ледяная лава',     rgb: '120,200,255', crater: '#78c8ff', icon: '🧊' },
+  { name: 'золотая лава',     rgb: '255,200,60',  crater: '#ffc83c', icon: '🌟' },
+];
+const VOLCANO_SKIES = [
+  { name: '', sky: ['#0d3b4c', '#14535e'], stars: false, icon: '🌋' },
+  { name: 'закат', sky: ['#6a2c4a', '#b4552e'], stars: false, icon: '🌅' },
+  { name: 'ночь',  sky: ['#0a1030', '#1c2450'], stars: true,  icon: '🌙' },
+];
+const VOLCANO_ROCKS = [
+  { name: '', g1: '#8a5a3b', g2: '#6b4226' },
+  { name: 'серая гора', g1: '#7a7f8a', g2: '#565b66' },
+  { name: 'снежная вершина', g1: '#8a5a3b', g2: '#6b4226', snow: true },
+];
+function archVolcano(course, n, rng) {
+  let lava, sky, rock, power;
+  if (n <= 3) {
+    lava = VOLCANO_LAVAS[0]; sky = VOLCANO_SKIES[0]; rock = VOLCANO_ROCKS[0]; power = 2;
+  } else {
+    lava = pickOne(rng, VOLCANO_LAVAS);
+    sky = pickOne(rng, VOLCANO_SKIES);
+    rock = pickOne(rng, VOLCANO_ROCKS);
+    power = 1 + Math.floor(rng() * 3);
+  }
+  const st = { soda: false, vinegar: false, erupting: 0, particles: [], steam: [], shake: 0, flash: 0 };
+  const nameSuffix = (sky.name ? ' — ' + sky.name : '') + (rock.name ? ', ' + rock.name : '');
+  const info = {
+    icon: lava.icon,
+    title: 'Вулкан: ' + lava.name + nameSuffix,
+    sub: 'Налей и смотри, как извергается!',
+  };
+  info.run = function() {
+    st.soda = false; st.vinegar = false; st.erupting = 0;
+    st.particles = []; st.steam = []; st.shake = 0; st.flash = 0;
+    setStage(`
+      <div class="prompt-bubble" style="color:#fff;background:rgba(255,255,255,.14);box-shadow:none">Сначала сода, потом уксус — что будет? 🌋</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn" id="btn-soda" onclick="vcAdd(0)">Насыпать соду 🥄</button>
+        <button class="big-btn purple" id="btn-vinegar" onclick="vcAdd(1)">Налить уксус 🧴</button>
+        <button class="big-btn green" id="btn-done" style="display:none" onclick="vcQuiz()">Проверь себя! 🧠</button>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn" onclick="toggleFact('fact-vc')">💡 Почему так?</button>
+      </div>
+      <div class="fact-box" id="fact-vc">🌋 Сода и уксус — «друзья-непоседы»: при встрече они рождают <b>углекислый газ</b>. Пузырьков становится всё больше — и пена убегает из жерла, как лава!</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,' + sky.sky[0] + ',' + sky.sky[1] + ')';
+    activeLesson = { course, n, t: 0, loop: t => volcanoLoop(t) };
+    say('Сначала сода, потом уксус — что будет?', 'ru');
+  };
+  window.vcAdd = function(which) {
+    if (st.erupting) return;
+    if (which === 0) {
+      if (st.soda) return;
+      st.soda = true; sndTap(); say('Сода! Сыпь-сыпь', 'ru');
+      const b = $('#btn-soda'); if (b) b.style.display = 'none';
+    } else {
+      if (!st.soda) { say('Сначала насыпь соду!', 'ru'); sndOops(); return; }
+      if (st.vinegar) return;
+      st.vinegar = true; sndTap(); say('Уксус... Приготовься!', 'ru');
+      const b = $('#btn-vinegar'); if (b) b.style.display = 'none';
+      setTimeout(() => {
+        st.erupting = 1; sndWow();
+        say('Извержение! Сода и уксус делают много пузырьков!', 'ru');
+        const d = $('#btn-done'); if (d) d.style.display = '';
+      }, 900);
+    }
+  };
+  window.vcQuiz = function() {
+    runQuiz('Что за пузырьки убегают из вулкана?',
+      ['Углекислый газ 💨', 'Воздух из комнаты', 'Дым от огня'],
+      0, () => lessonComplete(course, n));
+  };
+  function volcanoLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430, cx = W/2, baseY = H-40;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, sky.sky[0]); bg.addColorStop(1, sky.sky[1]);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    if (sky.stars) {
+      for (let i = 0; i < 18; i++) {
+        const sx = (i * 149 + 24) % W, sy = (i * 97 + 14) % 160;
+        ctx.fillStyle = 'rgba(255,255,255,' + (.4 + .3 * Math.sin(t * 2 + i)) + ')';
+        ctx.beginPath(); ctx.arc(sx, sy, 1.8, 0, 7); ctx.fill();
+      }
+      drawEmoji(ctx, '🌙', 560, 60, 40);
+    }
+    ctx.save();
+    if (st.erupting) {
+      st.shake = Math.max(0, st.shake - .02);
+      ctx.translate((Math.random()-.5)*6*st.shake, (Math.random()-.5)*4*st.shake);
+    }
+    ctx.fillStyle = sky.sky[1]; ctx.fillRect(0, baseY, W, H-baseY);
+    ctx.beginPath();
+    ctx.moveTo(cx-150, baseY); ctx.lineTo(cx-44, 130); ctx.lineTo(cx+44, 130); ctx.lineTo(cx+150, baseY); ctx.closePath();
+    const vg = ctx.createLinearGradient(0, 130, 0, baseY);
+    vg.addColorStop(0, rock.g1); vg.addColorStop(1, rock.g2);
+    ctx.fillStyle = vg; ctx.fill();
+    if (rock.snow) {
+      ctx.beginPath(); ctx.moveTo(cx-72, 168); ctx.lineTo(cx-44, 130); ctx.lineTo(cx+44, 130); ctx.lineTo(cx+72, 168);
+      ctx.quadraticCurveTo(cx, 152, cx-72, 168); ctx.closePath();
+      ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+    }
+    ctx.beginPath(); ctx.ellipse(cx, 132, 44, 13, 0, 0, 7);
+    ctx.fillStyle = st.erupting ? lava.crater : (st.vinegar ? '#c9a2ff' : (st.soda ? '#f2f2f2' : '#3c2a1e'));
+    ctx.fill();
+    if (st.soda && !st.erupting) {
+      ctx.fillStyle = '#fff';
+      for (let i = 0; i < 26; i++) {
+        const a = Math.random()*7, rr = Math.random()*34;
+        ctx.beginPath(); ctx.arc(cx + Math.cos(a)*rr*.9, 130 + Math.sin(a)*5, 2.4, 0, 7); ctx.fill();
+      }
+    }
+    if (st.erupting) {
+      st.shake = Math.min(1, st.shake + .01);
+      const per = 3 + power * 2;
+      if (st.particles.length < 120 + power * 60) {
+        for (let i = 0; i < per; i++) {
+          const side = Math.random() < .5 ? -1 : 1;
+          st.particles.push({
+            x: cx + (Math.random()-.5)*56, y: 126 + Math.random()*10,
+            vx: side*(1 + Math.random()*3.4), vy: -5 - Math.random()*(3 + power),
+            r: 5 + Math.random()*9, kind: Math.random() < .6 ? 'foam' : 'lava', life: 240,
+          });
+        }
+        if (Math.random() < .4) st.steam.push({ x: cx + (Math.random()-.5)*60, y: 120, r: 10 + Math.random()*14, vy: -1 - Math.random()*1.6, a: .55 });
+      }
+      if (sky.stars && Math.random() < .02) st.flash = 1;
+    }
+    if (st.flash > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,' + (st.flash * .18) + ')';
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+      st.flash -= .08;
+    }
+    st.particles = st.particles.filter(p => p.life-- > 0 && p.y < baseY + 10);
+    for (const p of st.particles) {
+      p.x += p.vx; p.y += p.vy;
+      if (p.y > 150) { p.vy += .12; p.vx *= .985; }
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7);
+      if (p.kind === 'foam') ctx.fillStyle = 'rgba(255,240,250,' + Math.min(1, p.life/120) + ')';
+      else ctx.fillStyle = 'rgba(' + lava.rgb + ',' + Math.min(1, p.life/120) + ')';
+      ctx.fill();
+    }
+    st.steam = st.steam.filter(s => s.a > .02);
+    for (const s of st.steam) {
+      s.y += s.vy; s.r += .5; s.a -= .008;
+      ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7);
+      ctx.fillStyle = 'rgba(230,240,255,' + s.a + ')'; ctx.fill();
+    }
+    ctx.restore();
+    if (st.erupting) {
+      ctx.fillStyle = '#fff'; ctx.font = '900 20px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('ИЗВЕРЖЕНИЕ! 🌋', cx, 44);
+    }
+  }
+  return info;
+}
+
+// ---------- CH-ИНДИКАТОР (варианты наборов веществ) ----------
+const INDICATOR_SETS = [
+  { name: 'капустный детектив', icon: '🫐',
+    cups: [
+      { e: '🍋', name: 'Лимон',  result: '#ff5d8f', label: 'КИСЛОТА!',   say: 'Лимон — кислота! Сок стал розовым' },
+      { e: '💧', name: 'Вода',   result: '#8d6bd8', label: 'НЕЙТРАЛЬНО', say: 'Вода — ничего не поменялось' },
+      { e: '🧼', name: 'Мыло',   result: '#2fbf9b', label: 'ЩЁЛОЧЬ!',    say: 'Мыло — щёлочь! Сок стал зелёным' },
+    ] },
+  { name: 'на кухне', icon: '🍽️',
+    cups: [
+      { e: '🥤', name: 'Газировка', result: '#ff5d8f', label: 'КИСЛОТА!',   say: 'Газировка — кислота! Сок стал розовым' },
+      { e: '🧂', name: 'Солёная вода', result: '#8d6bd8', label: 'НЕЙТРАЛЬНО', say: 'Соль — ничего не поменялось' },
+      { e: '🥣', name: 'Сода',    result: '#2fbf9b', label: 'ЩЁЛОЧЬ!',    say: 'Сода — щёлочь! Сок стал зелёным' },
+    ] },
+  { name: 'в саду', icon: '🌳',
+    cups: [
+      { e: '🍎', name: 'Яблоко', result: '#ff5d8f', label: 'КИСЛОТА!',   say: 'Яблоко — кислота! Сок стал розовым' },
+      { e: '🥛', name: 'Молоко', result: '#8d6bd8', label: 'НЕЙТРАЛЬНО', say: 'Молоко — почти ничего не поменялось' },
+      { e: '🌿', name: 'Зола',   result: '#2fbf9b', label: 'ЩЁЛОЧЬ!',    say: 'Зола — щёлочь! Сок стал зелёным' },
+    ] },
+];
+function archIndicator(course, n, rng) {
+  let set;
+  if (n <= 3) set = INDICATOR_SETS[0];
+  else set = pickOne(rng, INDICATOR_SETS);
+  const cups = set.cups;
+  const st = { tapped: {} };
+  const info = {
+    icon: set.icon,
+    title: 'Индикатор: ' + set.name,
+    sub: 'Одна капля — и цвет меняется!',
+  };
+  info.run = function() {
+    st.tapped = {};
+    const rowHtml = cups.map(c => `
+        <button class="game-btn" style="width:170px;height:190px;flex-direction:column;gap:8px" id="cup-${c.name}" onclick="inTap('${c.name}')">
+          <span style="font-size:44px">${c.e}</span>
+          <span style="width:64px;height:74px;border-radius:12px 12px 20px 20px;background:#8d6bd8;border:3px solid rgba(0,0,0,.15);transition:background 1.2s" class="liq"></span>
+          <span style="font-size:15px;font-weight:900;color:#123">${c.name}</span>
+        </button>`).join('');
+    setStage(`
+      <div class="prompt-bubble">В кружках — фиолетовый сок красной капусты. Нажимай! 🫐</div>
+      <div class="cards-row" id="in-row">${rowHtml}</div>
+      <div class="prompt-bubble" id="lesson-msg" style="min-height:52px">Нажми на ${cups[0].e} ${cups[0].name}</div>
+      <button class="big-btn" onclick="toggleFact('fact-in')">💡 Почему так?</button>
+      <div class="fact-box" id="fact-in">🫐 Сок красной капусты — <b>волшебный детектив</b>: он меняет цвет рядом с кислотой (розовый) и со щёлочью (зелёный). Так химики узнают, кислое вещество или нет!</div>
+      <button class="big-btn green" id="btn-done" style="display:none" onclick="inQuiz()">Проверь себя! 🧠</button>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#0ea5a5,#0b7e8c)';
+    activeLesson = { course, n, t: 0, loop: () => {} };
+    say('В кружках фиолетовый сок капусты. Нажимай на кружки!', 'ru');
+  };
+  window.inTap = function(name) {
+    if (st.tapped[name]) return;
+    const c = cups.find(x => x.name === name);
+    if (!c) return;
+    st.tapped[name] = true;
+    const liq = document.querySelector('#cup-' + name + ' .liq');
+    if (liq) liq.style.background = c.result;
+    sndWow(); confetti(30);
+    say(c.say, 'ru');
+    const msg = $('#lesson-msg');
+    if (msg) msg.innerHTML = c.e + ' ' + c.name + ': <b style="color:' + c.result + '">' + c.label + '</b>';
+    if (Object.keys(st.tapped).length === cups.length) {
+      const d = $('#btn-done'); if (d) d.style.display = '';
+      if (msg) msg.innerHTML = 'Капустный сок — волшебный детектив кислот! 🕵️';
+    }
+  };
+  window.inQuiz = function() {
+    runQuiz('Что будет с капустным соком, если добавить соду?',
+      ['Станет зелёным — сода щёлочь', 'Станет розовым', 'Не изменится'],
+      0, () => lessonComplete(course, n));
+  };
+  return info;
+}
+
+// ---------- CH-СЕКРЕТНЫЕ ЧЕРНИЛА (варианты проявления) ----------
+const INK_KINDS = [
+  { name: 'лимонные чернила', heat: 'Прогреть секрет 🔥', heatSay: 'Прогреваем!', secret: '⭐',
+    fact: '🫐 Лимонный сок прозрачный, пока холодный. При нагревании он темнеет — так проявляются секретные письма!', icon: '✍️' },
+  { name: 'молочные чернила', heat: 'Прогреть секрет 💡', heatSay: 'Нагреваем лампой!',
+    fact: '🥛 Молоко слегка светится и темнеет при нагреве — так можно писать тайные письма!', icon: '🥛' },
+  { name: 'солнечные чернила', heat: 'Положить на солнце ☀️', heatSay: 'Солнце, проявляй!',
+    fact: '☀️ Некоторые чернила появляются только на ярком свету — солнце проявляет секрет!', icon: '☀️' },
+];
+const INK_SECRETS = ['🐢', '⭐', '🚀', '🌸', '🐙', '🦋'];
+function archInk(course, n, rng) {
+  let kind, secret;
+  if (n <= 3) { kind = INK_KINDS[0]; secret = '⭐'; }
+  else { kind = pickOne(rng, INK_KINDS); secret = pickOne(rng, INK_SECRETS); }
+  const st = { drawing: false, strokes: [], heated: false, lastPoint: null };
+  const info = {
+    icon: kind.icon,
+    title: 'Секретные чернила: ' + kind.name,
+    sub: 'Нарисуй тайну — потом прояви!',
+  };
+  info.run = function() {
+    st.strokes = []; st.heated = false; st.drawing = false;
+    setStage(`
+      <div class="prompt-bubble">Нарисуй секрет, а потом прояви его! ${kind.icon}</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn purple" id="btn-heat" onclick="ikHeat()">${kind.heat}</button>
+        <button class="big-btn" onclick="toggleFact('fact-ik')">💡 Почему так?</button>
+        <button class="big-btn green" id="btn-done" style="display:none" onclick="ikQuiz()">Проверь себя! 🧠</button>
+      </div>
+      <div class="fact-box" id="fact-ik">${kind.fact}</div>
+      <div class="hint">Веди пальцем по бумаге. Не видно? Это и есть секрет! Потом нажми кнопку проявления.</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,#fff8e6,#ffe8c2)';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => inkLoop(t),
+      tap: (x, y) => { st.drawing = true; st.lastPoint = { x, y }; ikStroke({ x, y }); },
+      move: (x, y) => { if (st.drawing) ikStroke({ x, y }); },
+      up: () => { st.drawing = false; },
+    };
+    say('Нарисуй секрет пальцем, а потом прояви!', 'ru');
+  };
+  function ikStroke(pt) {
+    const last = st.strokes.length ? st.strokes[st.strokes.length - 1] : null;
+    if (last && !last.end && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+    st.strokes.push({ x: pt.x, y: pt.y, end: false });
+    sndTap();
+  }
+  window.ikHeat = function() {
+    if (st.heated || !st.strokes.length) { sndOops(); say('Сначала нарисуй секрет пальцем!', 'ru'); return; }
+    st.heated = true; sndWow();
+    say('Секрет проявился!', 'ru');
+    const h = $('#btn-heat'); if (h) h.style.display = 'none';
+    const d = $('#btn-done'); if (d) d.style.display = '';
+    confetti(36);
+  };
+  window.ikQuiz = function() {
+    runQuiz('Почему секрет проявляется при нагревании?',
+      ['Чернила темнеют от нагрева', 'Бумага меняет цвет сама', 'Это магия'],
+      0, () => lessonComplete(course, n));
+  };
+  function inkLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#fff8e6'); bg.addColorStop(1, '#ffe8c2');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      const y = 52 + i * 56;
+      ctx.beginPath(); ctx.moveTo(24, y); ctx.lineTo(W - 24, y); ctx.stroke();
+    }
+    for (let i = 1; i < st.strokes.length; i++) {
+      const a = st.strokes[i - 1], b = st.strokes[i];
+      if (Math.hypot(a.x - b.x, a.y - b.y) > 80) continue;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = st.heated ? 'rgba(120,72,20,.95)' : 'rgba(160,190,220,.18)';
+      ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.stroke();
+    }
+    if (st.heated) {
+      ctx.save();
+      ctx.globalAlpha = .25 + Math.sin(t * 4) * .1;
+      ctx.fillStyle = '#ffb03d';
+      ctx.beginPath(); ctx.ellipse(W / 2, H - 18, W * .65, 24, 0, 0, 7); ctx.fill();
+      ctx.restore();
+      ctx.save();
+      ctx.globalAlpha = .5 + Math.sin(t * 3) * .2;
+      drawEmoji(ctx, secret, W - 90, 90, 64);
+      ctx.restore();
+      drawWord(ctx, 'секрет проявлен!', W - 90, 150, '#b8860b');
+    }
+  }
+  return info;
+}
+
+// ---------- CH-ГЕЙЗЕР (газировка + мятная конфета) ----------
+const SODA_KINDS = [
+  { name: 'кола',        e: '🥤', liquid: '#3a2416', jet: '#c9a06a', power: 1.0, sky: ['#ffe3b3', '#ffd08a'] },
+  { name: 'лимонад',     e: '🍋', liquid: '#d9e94f', jet: '#f3f79a', power: 1.15, sky: ['#eaf7d0', '#d7ef9f'] },
+  { name: 'апельсин',    e: '🍊', liquid: '#f59a23', jet: '#ffd08a', power: 1.25, sky: ['#ffeccf', '#ffdca8'] },
+  { name: 'ягодный',     e: '🫐', liquid: '#7b3fa0', jet: '#c79ae0', power: 1.35, sky: ['#f0e0fa', '#e2ccf2'] },
+];
+const SODA_HEIGHTS = [
+  { name: 'стакан',   h: 150, icon: '🥛' },
+  { name: 'бутылка',  h: 240, icon: '🍾' },
+  { name: 'башня',    h: 330, icon: '🗼' },
+];
+function archSoda(course, n, rng) {
+  let kind, height;
+  if (n <= 3) { kind = SODA_KINDS[0]; height = SODA_HEIGHTS[0]; }
+  else {
+    kind = pickOne(rng, SODA_KINDS);
+    height = pickOne(rng, SODA_HEIGHTS);
+  }
+  const st = { parts: [], soda: null, erupting: false };
+  const info = {
+    icon: kind.e,
+    title: 'Мятный гейзер: ' + kind.name,
+    sub: 'Брось конфету — и будет фонтан!',
+  };
+  info.run = function() {
+    st.parts = []; st.erupting = false; st.soda = null;
+    setStage(`
+      <div class="prompt-bubble">Газировка ждёт конфету! Брось мятную конфету 🍬</div>
+      <canvas id="cv-main" class="sim" width="640" height="430"></canvas>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center">
+        <button class="big-btn purple" id="btn-drop" onclick="sdDrop()">🍬 Бросить конфету!</button>
+        <button class="big-btn" onclick="toggleFact('fact-sd')">💡 Почему так?</button>
+        <button class="big-btn green" id="btn-done" style="display:none" onclick="sdQuiz()">Проверь себя! 🧠</button>
+      </div>
+      <div class="fact-box" id="fact-sd">🍬 В газировке живёт <b>углекислый газ</b> — пузырьки. Поверхность конфеты вся в микроямках: пузырьки цепляются за них и мгновенно выталкивают всю газировку вверх — получается гейзер!</div>
+      <div class="hint">Газировка + мятная конфета = фонтан. Делай это только с разрешения взрослых — и лучше на улице!</div>`);
+    show('lesson');
+    $('#lesson-title').textContent = info.title;
+    $('#scr-lesson').style.background = 'linear-gradient(160deg,' + kind.sky[0] + ',' + kind.sky[1] + ')';
+    activeLesson = {
+      course, n, t: 0,
+      loop: t => sodaLoop(t),
+      tap: (x, y) => { sdDrop(); },
+    };
+    say('Брось мятную конфету в газировку!', 'ru');
+  };
+  window.sdDrop = function() {
+    if (st.erupting) { sndPop(); return; }
+    st.erupting = true; sndWow();
+    const W = 640, baseY = 385, cx = 320;
+    const total = Math.round(46 * height.h / 150 * kind.power);
+    for (let i = 0; i < total; i++) {
+      const a = -Math.PI / 2 + (rng() - .5) * 1.1;
+      const sp = (5 + rng() * 7) * kind.power;
+      st.parts.push({
+        x: cx + (rng() - .5) * 46, y: baseY - rng() * 10,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp * 1.25,
+        r: 3 + rng() * 5,
+      });
+    }
+    say('Гейзер! Вся газировка летит вверх!', 'ru');
+    confetti(30);
+    const h = $('#btn-drop'); if (h) h.style.display = 'none';
+    const d = $('#btn-done'); if (d) d.style.display = '';
+  };
+  window.sdQuiz = function() {
+    runQuiz('Почему конфета устроила фонтан?',
+      ['Пузырьки газа цепляются за неё и толкают жидкость вверх', 'Конфета взрывается', 'Газировка закипает'],
+      0, () => lessonComplete(course, n));
+  };
+  function sodaLoop(t) {
+    if (!mainCtx) return;
+    const ctx = mainCtx, W = 640, H = 430, cx = 320, baseY = 385;
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, kind.sky[0]); bg.addColorStop(1, kind.sky[1]);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    // стол
+    ctx.fillStyle = '#b98a56'; ctx.fillRect(0, baseY, W, H - baseY);
+    ctx.fillStyle = '#a3763f'; ctx.fillRect(0, baseY, W, 8);
+    // бутылка/стакан
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 34, baseY); ctx.lineTo(cx - 34, baseY - 90);
+    ctx.quadraticCurveTo(cx - 34, baseY - 110, cx - 14, baseY - 118);
+    ctx.lineTo(cx - 14, baseY - 140); ctx.lineTo(cx + 14, baseY - 140);
+    ctx.lineTo(cx + 14, baseY - 118);
+    ctx.quadraticCurveTo(cx + 34, baseY - 110, cx + 34, baseY - 90);
+    ctx.lineTo(cx + 34, baseY); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = kind.liquid;
+    ctx.fillRect(cx - 30, baseY - 66, 60, 66);
+    ctx.fillStyle = kind.jet;
+    ctx.fillRect(cx - 30, baseY - 78, 60, 14);
+    ctx.restore();
+    drawWord(ctx, kind.e + ' ' + kind.name, cx, baseY - 172, '#123');
+    // частицы
+    for (const pt of st.parts) {
+      pt.x += pt.vx; pt.y += pt.vy; pt.vy += .3;
+      if (pt.y > baseY - 4 && pt.vy > 0) { pt.vy *= -.35; pt.y = baseY - 4; pt.vx *= .8; }
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, 7);
+      ctx.fillStyle = kind.jet; ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.12)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    if (st.parts.length && st.parts.length < 200) {
+      // пенка у горлышка
+      for (let i = 0; i < 3; i++) {
+        st.parts.push({ x: cx + (rng() - .5) * 24, y: baseY - 150, vx: (rng() - .5) * 2, vy: -3 - rng() * 2, r: 2 + rng() * 3 });
+      }
+    }
+    if (st.parts.length > 260) st.parts.splice(0, st.parts.length - 260);
+    // конфета до извержения
+    if (!st.erupting) drawEmoji(ctx, '🍬', cx, baseY - 40 + Math.sin(t * 3) * 4, 40);
+  }
+  return info;
+}
+const CH_ARCHS = [archVolcano, archIndicator, archInk, archSoda];
+
+// ================= РЕЕСТР АРХЕТИПОВ И ГЕНЕРАЦИЯ УРОКОВ =================
+const ARCHS = { en: EN_ARCHS, ph: PH_ARCHS, ch: CH_ARCHS };
+const COURSE_TITLES = { en: 'Английский', ph: 'Физика', ch: 'Химия' };
+
+function lessonInfo(course, n) {
+  const list = ARCHS[course];
+  const rng = mulberry32(n * 7919 + course.length * 104729 + 5);
+  const a = list[n <= 3 ? (n - 1) % list.length : (n - 1) % list.length];
+  const info = a(course, n, rng);
+  const num = '#' + n;
+  return {
+    icon: info.icon,
+    title: num + ' · ' + info.title,
+    sub: info.sub,
+    run: info.run,
+  };
+}
+function openGenerated(course, n) {
+  const info = lessonInfo(course, n);
+  $('#lesson-title').textContent = info.title;
+  $('#lesson-sub').textContent = info.sub;
+  $('#lesson-sub').style.display = '';
+  show('lesson');
+  info.run();
+}
+
+// ================= СТАРТ =================
+lessonLoop();
+document.addEventListener('pointerdown', () => { try { ac(); } catch (e) {} }, { once: true });
+</script>
+</body>
+</html>

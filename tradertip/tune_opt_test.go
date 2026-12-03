@@ -288,3 +288,44 @@ func TestOptApplyATRRanges(t *testing.T) {
 	}
 	t.Fatal("ось стоп ×ATR не найдена")
 }
+
+func TestOptimizerPassesSignalAndExitSettingsToSimulator(t *testing.T) {
+	combo := gridCombo{
+		ATRStopK: 1.5, ATRTakeK: 3, ATRTrailK: 2,
+		MarketRegimeGate: 2, AIEarlyRelaxSize: .35,
+		ExitSignalStrong: .9, ExitSignalProfit: .012,
+	}
+	params := optimizerParams(combo, 1e6)
+	if params.ATRStopK != combo.ATRStopK || params.ATRTakeK != combo.ATRTakeK || params.ATRTrailK != combo.ATRTrailK ||
+		params.MarketRegimeGate != combo.MarketRegimeGate || params.AIEarlyRelaxSize != combo.AIEarlyRelaxSize ||
+		params.ExitSignalStrong != combo.ExitSignalStrong || params.ExitSignalProfit != combo.ExitSignalProfit {
+		t.Fatalf("optimizer settings were lost before simulation: %+v", params)
+	}
+}
+
+func TestOptimizerEarlierExitChecksOnlyAfterOvernightCarry(t *testing.T) {
+	axes := gridAxesAll(false)
+	base := optRes{Cfg: optimizerIntradayMargins(gridBaseCombo())}
+	if checks := optEarlierExitCandidates(base, axes); len(checks) != 0 {
+		t.Fatalf("flat base spends budget on exit timing: %+v", checks)
+	}
+	base.OvernightCarryViolations = 4
+	checks := optEarlierExitCandidates(base, axes)
+	if len(checks) != 2 {
+		t.Fatalf("want two earlier values from the exit axis, got %d", len(checks))
+	}
+	for i, minutes := range []int{10, 20} {
+		expected := base.Cfg
+		expected.IntradayExitMin = minutes
+		if checks[i] != optimizerIntradayMargins(expected) {
+			t.Fatalf("earlier exit changed another setting: %+v", checks[i])
+		}
+	}
+	base.Cfg.Intraday = false
+	if checks := optEarlierExitCandidates(base, axes); len(checks) != 0 {
+		t.Fatalf("overnight profile entered intraday search: %+v", checks)
+	}
+	if check := optExitTimingResult(base); check.NetRub != nil || check.OvernightCarries != 4 {
+		t.Fatalf("unverified calculation projected a financial result: %+v", check)
+	}
+}

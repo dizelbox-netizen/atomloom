@@ -5,7 +5,9 @@ package main
 // статистика по каждому тикеру) для дашборда (/api/adaptive).
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -101,6 +103,13 @@ func adaptiveAdmissionNote(admission trades.LearningAdmission) string {
 		return ""
 	}
 	note := fmt.Sprintf(" Для адаптации принято %d из %d записей выбранного счёта.", admission.Accepted, admission.InputRecords)
+	if parts := learningExclusionSummary(admission.Excluded); len(parts) > 0 {
+		note += " Не приняты: " + strings.Join(parts, "; ") + "."
+	}
+	return note
+}
+
+func learningExclusionSummary(excluded map[string]int) []string {
 	labels := map[string]string{
 		"accounting_issue":             "не сверены исполнения",
 		"unconfirmed_commission":       "комиссия не подтверждена брокером",
@@ -119,7 +128,7 @@ func adaptiveAdmissionNote(admission trades.LearningAdmission) string {
 		"rebuild_required":             "ожидает проверенной пересборки",
 	}
 	var keys []string
-	for reason, count := range admission.Excluded {
+	for reason, count := range excluded {
 		if count > 0 {
 			keys = append(keys, reason)
 		}
@@ -135,12 +144,9 @@ func adaptiveAdmissionNote(admission trades.LearningAdmission) string {
 		if label == "" {
 			label = "непригодная запись"
 		}
-		parts = append(parts, fmt.Sprintf("%s — %d", label, admission.Excluded[reason]))
+		parts = append(parts, fmt.Sprintf("%s — %d", label, excluded[reason]))
 	}
-	if len(parts) > 0 {
-		note += " Не приняты: " + strings.Join(parts, "; ") + "."
-	}
-	return note
+	return parts
 }
 
 // apiAdaptiveUnblockHandler — POST /api/adaptive/unblock {"ticker":"ALRS"}:
@@ -162,9 +168,13 @@ func (d *dashboard) apiAdaptiveUnblockHandler(w http.ResponseWriter, r *http.Req
 		http.Error(w, "движок не запущен", http.StatusConflict)
 		return
 	}
-	msg, err := d.eng.UnblockTicker(body.Ticker)
+	msg, err := d.eng.unblockTicker(r.Context(), body.Ticker)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		status := http.StatusConflict
+		if errors.Is(err, errAdaptiveResetUnavailable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

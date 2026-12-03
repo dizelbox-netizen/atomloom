@@ -1,0 +1,19 @@
+{
+  "name": "Умные Острова — обучение 4–8 лет",
+  "short_name": "Умные Острова",
+  "description": "Игровые курсы для детей 4–8 лет: английский, математика, окружающий мир, программирование, творчество, музыка, чтение, безопасность, эмоции, движение, экология, физика, химия.",
+  "lang": "ru",
+  "start_url": "index.html?source=pwa",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#2f80ed",
+  "theme_color": "#2f80ed",
+  "categories": ["education", "kids", "games"],
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+    {"src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

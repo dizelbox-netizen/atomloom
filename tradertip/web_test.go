@@ -24,6 +24,7 @@ import (
 	"tradertip/internal/risk"
 	"tradertip/internal/strategy"
 	"tradertip/internal/trades"
+	"tradertip/internal/tune"
 )
 
 func mq(ticker string, sig strategy.Signal, score float64) Quote {
@@ -175,6 +176,54 @@ func TestPrepListReadyBuy(t *testing.T) {
 	}
 	if len(p.Gates) != 0 {
 		t.Fatalf("при прохождении гейтов причины блокировки должны быть пусты, got %v", p.Gates)
+	}
+}
+
+func TestPrepListAgreesWithEngineOnLongBreadth(t *testing.T) {
+	at := scheduleTestDay(11, 0)
+	buy := mkQuote("SBER", 100, 0, 0, strategy.Buy)
+	up := mq("GAZP", strategy.Hold, 0)
+	up.Indicators, up.TrendOK = []float64{1}, true
+	down := mq("LKOH", strategy.Hold, 0)
+	down.Indicators, down.TrendOK, down.TrendDown = []float64{1}, true, true
+	for _, tc := range []struct {
+		name    string
+		quotes  []Quote
+		base    float64
+		add     float64
+		breadth trendBreadth
+		refusal string
+	}{
+		{"no indicators", []Quote{buy}, .5, 0, trendBreadth{}, "Для расчёта широты рынка нет бумаг с индикаторами"},
+		{"below minimum", []Quote{buy, up, down}, .51, 0, trendBreadth{1, 2}, "Условие тренда для покупки прошли 1 из 2 бумаг (50.0%) при минимуме 51.0%"},
+		{"tuned minimum", []Quote{buy, up, down}, .5, .1, trendBreadth{1, 2}, "Условие тренда для покупки прошли 1 из 2 бумаг (50.0%) при минимуме 60.0%"},
+		{"exact minimum", []Quote{buy, up, down}, .5, 0, trendBreadth{1, 2}, ""},
+		{"disabled", []Quote{buy}, 0, .1, trendBreadth{}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var decisionReason string
+			cfg := EngineConfig{MaxShare: .2, BreadthMin: tc.base, NoteReject: func(_, _, reason string) { decisionReason = reason }}
+			eng := NewEngine(cfg, &fakeBroker{}, broker.NewJournal(""), nil, execution.CostModel{}, false)
+			eng.tuneP = &fakeTuneProvider{th: tune.Thresholds{BreadthAdd: tc.add}}
+			actions := decide(cfg, tc.quotes, nil, 100_000, 100_000, eng.br.Lot, nil, at, nil, nil, 1.003, nil, nil, eng.tuneP)
+			wantEntry := tc.refusal == ""
+			if (len(actions) > 0) != wantEntry || decisionReason != tc.refusal {
+				t.Fatalf("engine actions=%+v reason=%q, want entry=%v reason=%q", actions, decisionReason, wantEntry, tc.refusal)
+			}
+			row := prepList(tc.quotes, 100_000, eng, at)[0]
+			var prepReason string
+			for _, gate := range row.Gates {
+				if gate.Name == "широта" {
+					prepReason = gate.Detail
+				}
+			}
+			if row.EnterOK != wantEntry || prepReason != decisionReason {
+				t.Fatalf("dashboard row=%+v, want entry=%v reason=%q", row, wantEntry, decisionReason)
+			}
+			if got := marketSummary(tc.quotes, 0, nil).TrendBreadth; got != tc.breadth {
+				t.Fatalf("dashboard breadth=%+v, want %+v", got, tc.breadth)
+			}
+		})
 	}
 }
 
@@ -745,9 +794,8 @@ func TestAITickerForecastComputeFallsBackToLastDay(t *testing.T) {
 	}
 }
 
-// TestAPIMarketAI2 — блок «подготовка заявок» несёт прогнозы python-ансамбля ИИ2:
-// «ИИ2-модуль» (направление мета-модели из predictions.json) и «ИИ2-прогноз»
-// (ожидаемая доходность за горизонт, срабатывает при meta_pass и |ER| ≥ 0.25%).
+// A module recommendation without a verified price point must not advertise
+// an executable price forecast in the market view.
 func TestAPIMarketAI2(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "predictions.json")
@@ -757,13 +805,13 @@ func TestAPIMarketAI2(t *testing.T) {
 		"timeframe":    "15min",
 		"horizon":      10,
 		"tickers": map[string]any{
-			// BUY мета-модели + прогнозный BUY (ER 0.6% ≥ 0.25%).
+			// BUY мета-модели без подтверждённого горизонта цены.
 			"SBER": map[string]any{"direction": 1, "confidence": 0.8, "expected_return": 0.006,
 				"risk_score": 0.3, "meta_pass": true},
 			// SELL, но мета отсекла — и модуль, и прогноз молчат (HOLD/нет действия).
 			"GAZP": map[string]any{"direction": -1, "confidence": 0.9, "expected_return": -0.005,
 				"meta_pass": false},
-			// meta_pass есть, но |ER| < порога — HOLD без прогнозного действия.
+			// Мета-модель допущена и выбрала HOLD.
 			"LKOH": map[string]any{"direction": 0, "confidence": 0.5, "expected_return": 0.001,
 				"meta_pass": true},
 			"T": map[string]any{"direction": 1, "confidence": 0.9, "expected_return": 0.05,
@@ -818,18 +866,18 @@ func TestAPIMarketAI2(t *testing.T) {
 	if !s.AI2On || s.AI2Action != "BUY" || !s.AI2MetaPass || s.AI2Confidence != 0.8 || s.AI2Risk != 0.3 {
 		t.Fatalf("SBER «ИИ2-модуль»: %+v", s)
 	}
-	if s.AI2ProgAction != "BUY" || s.AI2ProgReturnPct < 0.599 || s.AI2ProgReturnPct > 0.601 || s.AI2ProgHorizon != 10 {
+	if s.AI2ProgAction != "" || s.AI2ProgReturnPct != nil || s.AI2ProgHorizon != 0 || s.AI2ProgIssue == "" {
 		t.Fatalf("SBER «ИИ2-прогноз»: %+v", s)
 	}
 	g := by["GAZP"]
-	if !g.AI2On || g.AI2Action != "HOLD" || g.AI2ProgAction != "" || g.AI2MetaPass || g.AI2ProgReturnPct != 0 {
+	if !g.AI2On || g.AI2Action != "HOLD" || g.AI2ProgAction != "" || g.AI2MetaPass || g.AI2ProgReturnPct != nil {
 		t.Fatalf("GAZP: мета отсекла — HOLD без прогнозного действия: %+v", g)
 	}
 	l := by["LKOH"]
-	if l.AI2Action != "HOLD" || l.AI2ProgAction != "" || l.AI2ProgReturnPct != 0.1 {
+	if l.AI2Action != "HOLD" || l.AI2ProgAction != "" || l.AI2ProgReturnPct != nil {
 		t.Fatalf("LKOH: слабый ER — HOLD: %+v", l)
 	}
-	if expired := by["T"]; expired.AI2On || expired.AI2Issue != "prediction_expired" || expired.AI2ProgReturnPct != 0 {
+	if expired := by["T"]; expired.AI2On || expired.AI2Issue != "prediction_expired" || expired.AI2ProgReturnPct != nil {
 		t.Fatalf("expired estimate presented as fresh: %+v", expired)
 	}
 }

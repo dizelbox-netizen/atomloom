@@ -318,4 +318,11 @@ def _tick_locked(now: datetime | None = None) -> list[str]:
         workflow.maintenance_tick()
     except Exception:
         observability.record_fail("workflow", "сбой тика workflow-этапов")
+    # Автономный контур целей (2026-12-02-T2397, фаза 0): наблюдение за
+    # итерациями, автопроверка результата, адаптация при блокировке.
+    try:
+        from server import goal_loop
+        goal_loop.tick_goals()
+    except Exception:
+        observability.record_fail("goals", "сбой тика целей")
     return created

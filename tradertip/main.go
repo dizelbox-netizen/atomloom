@@ -328,6 +328,15 @@ func runTraderTip() (exitCode int) {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--collect-entry-orders" {
+		ctx, stop := applicationSignalContext()
+		defer stop()
+		if err := runCollectEntryOrders(ctx, os.Args[2:], os.Stdout, os.Stderr); err != nil && err != flag.ErrHelp {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--accounting-journal-check" {
 		if err := runAccountingOriginalCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -435,6 +444,13 @@ func runTraderTip() (exitCode int) {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--behavior-decision-check" {
 		if err := runBehaviorDecisionCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--orb-observation-check" {
+		if err := runSandboxORBObservationCheck(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -609,6 +625,7 @@ func runTraderTip() (exitCode int) {
 	aiStrategy := flag.Bool("ai-strategy", true, "включить ИИ-модуль: сбор данных, обучение модели, рекомендации и страница отчёта /ai-strategy")
 	aiConfigPath := flag.String("ai-config", "", "конфигурация ИИ: только чтение JSON; явный отсутствующий/непригодный файл блокирует запуск. Создание defaults отдельно: go run ./cmd/aiconfig defaults --out NEW_FILE")
 	aiChartResearchFlag := flag.Bool("ai-chart-research", false, "показывать исследовательские модели прогноза цены и классификации")
+	sandboxORBObservation := flag.Bool("sandbox-orb-observe", false, "наблюдать сигналы ORB по закрытым M5 из подтверждённых M1 в Sandbox")
 	aiRefresh := flag.Int("ai-refresh", 30, "период обновления ИИ-модуля, сек (для бар-интервала 1м ставьте ≤30, чтобы не пропускать закрытые бары)")
 	aiInterval := flag.Int("ai-interval", 1, "бар-интервал ИИ-модуля, мин (своя гранулярность сбора/разметки: 1 — сбор каждую минуту)")
 	noAICatchup := flag.Bool("no-ai-catchup", false, "отключить фоновую стартовую сверку недоученных дней и дообучение нейросетей (разметка+обучение на старте)")
@@ -617,6 +634,7 @@ func runTraderTip() (exitCode int) {
 	// подставляет его как 14-ю/15-ю стратегии набора («ИИ2-модуль»/«ИИ2-прогноз»).
 	ai2Flag := flag.Bool("ai2", true, "включить ИИ2: экспорт CSV для python-ансамбля и стратегии «ИИ2-модуль»/«ИИ2-прогноз» из predictions.json (если файла нет — стратегии молчат)")
 	ai2Dir := flag.String("ai2-dir", "./ai_strategy_data/ai2", "каталог ИИ2: csv-complete/ (закрытые интервалы M15) и predictions.json")
+	ai2SharedRead := flag.Bool("ai2-shared-read", false, "показывать общие прогнозы ИИ2 из predictions.sandbox.json без экспорта, обучения и подключения к торговле")
 	ai2ExportDays := flag.Int("ai2-export-days", 400, "глубина экспорта CSV для ИИ2, календарных дней")
 	ai2MaxUnc := flag.Float64("ai2-max-unc", 0.10, "гейт входов по ширине конуса неопределённости ИИ2 (path_uncertainty — полоса 10–90% на гор.сигнала, доля цены): прогноз с более широким конусом «не видит» ход и не ведёт к входам «ИИ2-модуль»/«ИИ2-прогноз» (0 — выкл)")
 	// Автозапуск питон-ансамбля ИИ2: Go сам гоняет trading_system/main.py фоном
@@ -688,7 +706,7 @@ func runTraderTip() (exitCode int) {
 	oscVetoThr := flag.Float64("osc-veto-thr", 0.6, "порог силы защитного вето осциллятора (0..1): блок входа, если осциллятор отклонился против направления на |балл| >= порог")
 	// 🎯 Состав набора стратегий: по умолчанию включены все; --strategy — только
 	// перечисленные, --no-strategy — исключить (имена см. в логе на старте).
-	strategyInclude := flag.String("strategy", "", "включить только перечисленные стратегии (через запятую; неизвестное имя — ошибка). По умолчанию весь набор. Имена: "+strings.Join(strategy.NameSet(), ", "))
+	strategyInclude := flag.String("strategy", "", "включить только перечисленные стратегии (через запятую; неизвестное имя — ошибка). Имена: "+strings.Join(strategy.AvailableNames(), ", "))
 	strategyExclude := flag.String("no-strategy", "", "исключить перечисленные стратегии, в том числе из --strategy (через запятую; неизвестное имя — ошибка)")
 	// 💰 Топ-N ротация, ребаланс и RVOL-подтверждение (Trade Ideas/Scanz/TrendSpider).
 	maxPositions := flag.Int("max-positions", 0, "лимит одновременных длинных позиций (топ-N по силе); 0 — без ограничения")
@@ -800,7 +818,8 @@ func runTraderTip() (exitCode int) {
 	recordStream := flag.Bool("record-stream", true, "записывать «поток решений» (снимки котировок и решений каждого цикла) в data/<акк>/quotes/ — сырьё для детерминистического реплея и перебора конфигураций; плюс часовые снимки model.json/predictions.json/tune-live.json")
 	decisionAuditDir := flag.String("decision-audit-dir", "", "новый каталог полного журнала решений v2; выключено по умолчанию, только песочница")
 	decisionCodeID := flag.String("decision-code-id", "", "SHA256 манифеста исходников для полного журнала решений")
-	decisionAuditMiB := flag.Int("decision-audit-mib", 256, "лимит полного журнала решений на запуск, MiB (1–1024)")
+	decisionAuditMiB := flag.Int("decision-audit-mib", 256, "лимит полного журнала решений, MiB (1–1024)")
+	decisionAuditRotate := flag.Bool("decision-audit-rotate", false, "новый сегмент журнала Sandbox при смене даты МСК или приближении к лимиту")
 	decisionBookTickers := flag.String("decision-book-tickers", "", "тикеры через запятую для записи стакана в журнал решений Sandbox")
 	replayStream := flag.String("replay-stream", "", "диагностика legacy-потока за ГГГГ-ММ-ДД или диапазон дней: сравнение направления и количества; неполные снимки не подтверждают точный replay")
 	replayCfg := flag.String("replay-config", "", "JSON-пороги для диагностического --replay-stream: {\"MinEntryScore\":0.9,\"RVOLMin\":1.2}; изменение решений и цены через 4ч, не P/L портфеля")
@@ -941,8 +960,20 @@ func runTraderTip() (exitCode int) {
 		fmt.Fprintln(os.Stderr, strategyErr)
 		os.Exit(2)
 	}
+	openingRangeMode := false
+	for name, enabled := range strategyEnabled {
+		openingRangeMode = openingRangeMode || (enabled && strategy.IsOpeningRange(name))
+	}
+	if openingRangeMode && (selectedPortfolio == nil || *interval != 1 || *candleVolumeConfig == "" || (*execConfirm > 0 && *execHold > 0)) {
+		fmt.Fprintln(os.Stderr, "Для ORB нужен выбранный проверенный профиль Sandbox с закрытыми M1 и выключенным повторным подтверждением входа")
+		os.Exit(2)
+	}
 	if err := validateDecisionAuditOptions(*decisionAuditDir, *decisionCodeID, *sandbox, *live, *tradeFlag, *brokerKind, *decisionAuditMiB); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *decisionAuditRotate && (*decisionAuditDir == "" || *decisionAuditMiB > runtimeChainMaxBytes>>20) {
+		fmt.Fprintln(os.Stderr, "--decision-audit-rotate требует --decision-audit-dir и лимит сегмента до 256 MiB")
 		os.Exit(2)
 	}
 	if *decisionBookTickers != "" && *decisionAuditDir == "" {
@@ -1556,6 +1587,9 @@ func runTraderTip() (exitCode int) {
 
 	// Список акций грузим всегда: по нему работают web-дашборд, автоторговля и бэктест.
 	stocks, err := loadStocks(*configPath)
+	if err == nil && openingRangeMode {
+		stocks, err = portfolioStocks(stocks, selectedPortfolio.Universe())
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -1632,6 +1666,7 @@ func runTraderTip() (exitCode int) {
 		defer ownership.Close()
 		if *tradeFlag {
 			tradingSchedule = openAccountSessionSchedule(*sessionScheduleFile, accountPath)
+			tradingSchedule.orbAbsoluteClock = openingRangeMode
 			// A signed portfolio keeps the window used for its financial evaluation.
 			tradingSchedule.reviewedSessionHours = *sandbox && !*live && *candleVolumeConfig != "" && selectedPortfolio == nil
 			tradingSchedule.refresh()
@@ -2159,6 +2194,9 @@ func runTraderTip() (exitCode int) {
 	// прогноза. Создаём только в автоторговле, чтобы не менять поведение дашборда без движка.
 	var fbuf *forecastBuffer
 	var ai2Store *AI2
+	if *ai2Flag && *ai2SharedRead && wantDash {
+		ai2Store = newSandboxAI2(filepath.Join(*ai2Dir, "predictions.json"), *ai2MaxUnc)
+	}
 	if (*aiStrategy || *sandboxObservers) && (wantDash || (*tradeFlag && br != nil)) {
 		aiCfg, aierr := startupAI.Load()
 		if aierr != nil {
@@ -2202,7 +2240,7 @@ func runTraderTip() (exitCode int) {
 		// мета-модели) и 15-я «ИИ2-прогноз» (ожидаемая доходность + путь прогноза для
 		// розовой линии на графиках). Прогнозы читаются из predictions.json; если файла
 		// нет или --ai2=false, стратегии молчат. Экспорт CSV запускается фоном.
-		if *ai2Flag {
+		if *ai2Flag && !*ai2SharedRead {
 			predictionPath := filepath.Join(*ai2Dir, "predictions.json")
 			ai2Store = NewAI2(predictionPath, *ai2MaxUnc)
 
@@ -2239,7 +2277,7 @@ func runTraderTip() (exitCode int) {
 							supplement(ctx)
 						}
 						exportAI2Candles(rawDir, csvDir, *ai2ExportDays, tickers)
-					}, rangeCalendar)
+					}, rangeCalendar, tradingSource)
 			} else {
 				go runAI2Export(ctx, rawDir, csvDir, *ai2ExportDays, tickers)
 			}
@@ -2262,7 +2300,7 @@ func runTraderTip() (exitCode int) {
 		if *aiStrategy {
 			ind.SetNativeAISignal(aiStrategySignal(aiMod, captureTradeAI))
 			ind.SetNativeAIProgSignal(aiProgSignal(aiMod, fbuf, captureTradeAI), fbuf != nil)
-			if ai2Store != nil {
+			if ai2Store != nil && !*ai2SharedRead {
 				ind.SetNativeAI2Signals(ai2Signals(ai2Store, captureTradeAI))
 			}
 		}
@@ -2288,6 +2326,10 @@ func runTraderTip() (exitCode int) {
 			if err := eng.configureDecisionBookSamples(*decisionAuditDir, *decisionBookTickers); err != nil {
 				log.Fatal(err)
 			}
+			eng.enableRejectedEntryLearning(accountPath)
+			if *decisionAuditRotate {
+				eng.decisionAudit.enableRotation(*decisionAuditDir, time.Now())
+			}
 			defer func() {
 				if err := eng.closeDecisionAudit(); err != nil {
 					log.Printf("[decision-audit] %v", err)
@@ -2312,6 +2354,7 @@ func runTraderTip() (exitCode int) {
 			// Провайдер самонастройки создаётся ВСЕГДА (и в off — инертен):
 			// страница /auto-tune дашборда им управляет без рестарта, режим
 			// переключается на горячую (SetMode), статистика копится с нуля.
+			eng.policyRequired = true
 			if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
 				eng.HoldNewEntries("cannot initialize trading policy: " + terr.Error())
 				log.Printf("[auto-tune] policy unavailable: %v; entries held, position reductions remain available", terr)
@@ -2374,7 +2417,7 @@ func runTraderTip() (exitCode int) {
 			}
 			if fbuf != nil {
 				eng.SetForecastBuffer(fbuf) // буфер заявок ИИ-прогноза (отложенные вход/выход)
-				if ai2Store != nil {
+				if ai2Store != nil && !*ai2SharedRead {
 					eng.SetAI2Store(ai2Store) // ИИ2-планы — второй источник буфера
 				}
 			}
@@ -2392,11 +2435,17 @@ func runTraderTip() (exitCode int) {
 		// в конце дня) и передаём дашборду ссылку — страница /ai-strategy читает
 		// рекомендации/метрики модели, а блок «подготовка заявок» показывает сигнал ИИ.
 		if aiMod != nil {
+			aiSources.reuseSandboxM5(eng, *aiInterval, aiMod.Config().AnalysisIntervalMin)
 			stopAI := startAIPolling(ctx, aiSources, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second, aiCatchUpOnStart)
 			defer stopAI()
 		}
 		d := newDashboard(stocks, src, ind, pf, br, jn, eng, *account, *refresh, *interval, *daysBack, *trendFilter, *htfFilter, *minStopPct, *inverseVol, *intradayFlag, *buyBuffer, *sellBuffer, appAddr)
 		d.tuneDataDir = *dataDir
+		if runID, err := recoverOptimizerRun(*dataDir); err != nil {
+			log.Printf("[tune-opt] проверка прерванного отчёта: %v", err)
+		} else if runID != "" {
+			log.Printf("[tune-opt] восстановлен отчёт %s", runID)
+		}
 		d.optMarket = optMarket
 		d.optMarket.lotCache = figiCacheFile
 		if archive, err := loadOptimizerArchive(*tuneOptArchive, *decisionCodeID, time.Now()); err != nil {
@@ -2466,12 +2515,20 @@ func runTraderTip() (exitCode int) {
 				defer tp.Close()
 			}
 		}
-		// Персистентность дашборда: восстанавливаем снапшот (котировки/баллы/индикаторы)
-		// из прошлого запуска, чтобы карта была заполнена сразу, до первого цикла.
+		// Карта может показать цены прошлого запуска до первого торгового цикла.
 		d.SetSnapshotPath(snapPath)
 		if _, split := tradingSource.(*sandboxTradingCandles); split && eng != nil {
-			d.sandboxCycleQuotes = make(chan []Quote, 1)
+			d.sandboxCycleQuotes = make(chan sandboxQuoteSnapshot, 1)
 			eng.onSandboxCycleQuotes = d.enqueueSandboxCycleQuotes
+			if *sandboxORBObservation && executionEnvironment(br) == "SANDBOX" {
+				d.sandboxORB = newSandboxORBFeed(tradingSource, eng.sessionSchedule, d.tradingStocks(), filepath.Join(accountPath, "orb-observations-v1"))
+				if d.sandboxORB != nil {
+					d.sandboxORB.archive, _ = loadSandboxORBReceiptArchive(*candleVolumeConfig)
+					d.sandboxORB.bookReader, _ = br.(researchSandboxBookReader)
+					stop := d.sandboxORB.start(ctx)
+					defer stop()
+				}
+			}
 			if aiChartResearch != nil && aiMod != nil && executionEnvironment(br) == "SANDBOX" {
 				d.m5RangeJournal = newM5RangeJournal(filepath.Join(*dataDir, "m5-range-journal"), aiChartResearch, aiMod, eng.sessionSchedule)
 				d.m5RangeJournal.closeRecovery = &m5RangeCloseRecovery{
@@ -2486,13 +2543,21 @@ func runTraderTip() (exitCode int) {
 						},
 					}
 				}
-				eng.onSandboxRangeCandles = d.m5RangeJournal.enqueue
+				share := eng.onSandboxRangeCandles
+				eng.onSandboxRangeCandles = func(quotes []Quote, candles map[string][]moex.Candle) {
+					if share != nil {
+						share(quotes, candles)
+					}
+					d.m5RangeJournal.enqueue(quotes, candles)
+				}
 				stop := d.m5RangeJournal.start(ctx)
 				defer stop()
 			}
-		} else {
-			d.LoadSnapshot()
+			if *sandboxObservers && !*aiStrategy && !*proactiveOn && !*behaviorOn && *interval == 5 {
+				d.startSandboxDashboardObservers(ctx, tradingSource, tradingSchedule != nil && tradingSchedule.reviewedSessionHours)
+			}
 		}
+		d.LoadSnapshot()
 		var trade func(context.Context)
 		if eng != nil {
 			trade = func(ctx context.Context) {
@@ -2525,6 +2590,10 @@ func runTraderTip() (exitCode int) {
 		if err := eng.configureDecisionBookSamples(*decisionAuditDir, *decisionBookTickers); err != nil {
 			log.Fatal(err)
 		}
+		eng.enableRejectedEntryLearning(accountPath)
+		if *decisionAuditRotate {
+			eng.decisionAudit.enableRotation(*decisionAuditDir, time.Now())
+		}
 		defer func() {
 			if err := eng.closeDecisionAudit(); err != nil {
 				log.Printf("[decision-audit] %v", err)
@@ -2539,6 +2608,7 @@ func runTraderTip() (exitCode int) {
 		}
 		eng.SetSignalTracker(NewSignalTracker(filepath.Join(*dataDir, sanitizeAccount(*account), "signals.json")))
 		// Провайдер самонастройки создаётся ВСЕГДА (см. комментарий в web-ветке).
+		eng.policyRequired = true
 		if tp, terr := tune.NewLiveProvider(*dataDir, *autoTune, true); terr != nil {
 			eng.HoldNewEntries("cannot initialize trading policy: " + terr.Error())
 			log.Printf("[auto-tune] policy unavailable: %v; entries held, position reductions remain available", terr)
@@ -2578,12 +2648,13 @@ func runTraderTip() (exitCode int) {
 		}
 		if aiMod != nil {
 			eng.SetAI(aiMod) // рекомендации ИИ видны в debug-логе движка
+			aiSources.reuseSandboxM5(eng, *aiInterval, aiMod.Config().AnalysisIntervalMin)
 			stopAI := startAIPolling(ctx, aiSources, stocks, aiMod, *aiInterval, time.Duration(*aiRefresh)*time.Second, aiCatchUpOnStart)
 			defer stopAI()
 		}
 		if fbuf != nil {
 			eng.SetForecastBuffer(fbuf)
-			if ai2Store != nil {
+			if ai2Store != nil && !*ai2SharedRead {
 				eng.SetAI2Store(ai2Store)
 			}
 		}

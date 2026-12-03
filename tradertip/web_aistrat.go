@@ -4,9 +4,12 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -75,12 +78,25 @@ type aiReportBar struct {
 	GapBefore bool      `json:"gapBefore,omitempty"`
 }
 
+func aiDashboardModelInfo(info aistrat.ModelInfo, job aistrat.DailyResearchStatus) aistrat.ModelInfo {
+	if job.State != "review_required" || job.Issue == "" || info.Finalization.Policy.Mode != "previous_civil_day" {
+		return info
+	}
+	v := &info.Finalization
+	if job.BlockedByDay != "" && job.BlockedByDay != v.TargetDay {
+		v.TargetDay, v.ArchiveFiles = job.BlockedByDay, 0
+	}
+	v.State, v.Issue = job.State, job.Issue
+	v.SuccessfulPolls, v.QuietSince, v.NotBefore = 0, time.Time{}, time.Time{}
+	return info
+}
+
 // apiAIStrategyHandler — JSON-ответ для страницы: рекомендации + метрики + точки.
 func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	noStore(w)
 	requestView := r.URL.Query().Get("view")
-	if d.ai == nil {
+	if d.ai == nil && requestView != "report" {
 		if d.ai2 == nil || requestView == "jobs" {
 			_, _ = w.Write([]byte(`{"enabled":false}`))
 			return
@@ -105,6 +121,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if requestView == "status" {
 		work := d.ai.CatchUpWorkStatus(r.Context())
+		job := d.ai.LatestResearchStatus(r.Context())
 		_ = json.NewEncoder(w).Encode(struct {
 			Enabled       bool                        `json:"enabled"`
 			AI2Configured bool                        `json:"ai2Configured"`
@@ -112,7 +129,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 			Stocks        []Stock                     `json:"stocks"`
 			CatchUp       aistrat.WorkStatus          `json:"catchup"`
 			DailyResearch aistrat.DailyResearchStatus `json:"daily_research"`
-		}{true, d.ai2 != nil, d.ai.Info(), d.tradingStocks(), work, d.ai.LatestResearchStatus(r.Context())})
+		}{true, d.ai2 != nil, aiDashboardModelInfo(d.ai.Info(), job), d.tradingStocks(), work, job})
 		return
 	}
 	ticker := r.URL.Query().Get("ticker")
@@ -146,6 +163,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		ForecastAlternative *aistrat.ForecastAlternative `json:"forecastAlternative,omitempty"`
 		RangeChecks         []aiRangeCheck               `json:"rangeChecks,omitempty"`
 		RangeObservation    *ai2RangeObservation         `json:"rangeObservation,omitempty"`
+		EveningRange        *ai2RangeObservation         `json:"eveningRangeObservation,omitempty"`
 		ClassifierArchive   *classifierChartObservation  `json:"classifierArchive,omitempty"`
 		ReversalInput       *aistrat.ForecastInputIssue  `json:"reversalInput,omitempty"`
 		Forecast            []aistrat.ForecastPoint      `json:"forecast,omitempty"`           // прогноз цены на оставшуюся часть сессии (жёлтая линия)
@@ -153,6 +171,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		Forecast3           []AI2Point                   `json:"forecast3,omitempty"`          // консенсус «ИИ + ИИ2» (циановая линия)
 		ForecastDivergence  float64                      `json:"forecastDivergence,omitempty"` // среднее расхождение моделей, п.п.
 		AI2Rec              *ai2ChartRecord              `json:"ai2,omitempty"`                // направление/уверенность ИИ2
+		AI2Comparison       *ai2ChartRecord              `json:"ai2Comparison,omitempty"`
 		AI2Configured       bool                         `json:"ai2Configured"`
 		AI2Issue            string                       `json:"ai2Issue,omitempty"`
 		AI2ForecastIssue    string                       `json:"ai2ForecastIssue,omitempty"`
@@ -169,7 +188,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 	}
 	if d.ai != nil {
 		resp.DailyResearch = d.ai.LatestResearchStatus(r.Context())
-		resp.Info = d.ai.Info()
+		resp.Info = aiDashboardModelInfo(d.ai.Info(), resp.DailyResearch)
 		resp.CatchUp = d.ai.CatchUpWorkStatus(r.Context())
 		cfg := d.ai.Config()
 		resp.Recommendations = slices.DeleteFunc(d.ai.Recommendations(), func(r aistrat.Recommendation) bool {
@@ -194,25 +213,24 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		resp.ForecastSource, resp.AI2Issue = unavailableFutureAIForecasts(day, resp.AI2Configured)
 	} else if hasSelection {
 		ai2At := chartObservationTime(dayStr, history.bars, now)
-		view := d.aiChartForecast(r.Context(), day, ticker, time.Time{}, ai2At, true)
-		view, comparisonAt := d.closedPhaseComparison(r.Context(), day, ticker, history.bars, ai2At, view)
+		view := d.aiChartForecast(r.Context(), day, ticker, time.Time{}, ai2At, history.closes, true)
+		view, _ = d.closedPhaseComparison(r.Context(), day, ticker, history, ai2At, view)
 		if d.aiChartResearch == nil && len(view.ChartBars) > 0 {
-			history = mergeChartHistory(history.bars, view.ChartBars, ticker, dayStr, now)
+			history = history.withBrokerBars(view.ChartBars, ticker, dayStr, now)
 		}
 		ai2At = chartObservationTime(dayStr, history.bars, now)
-		if !comparisonAt.IsZero() {
-			ai2At = comparisonAt
-		}
 		if len(history.bars) >= 2 {
 			resp.PreviousSession = ""
 		}
+		resp.RangeChecks = view.rangeChecks(history.closes, now)
 		resp.Forecast, resp.ForecastSource = view.Forecast, &view.Source
 		resp.ForecastAlternative = view.Alternative
-		resp.RangeChecks = aiRangeChecks(view.Alternative, history.closes, now)
 		resp.ReversalInput = view.ReversalInput
-		resp.AI2Rec, resp.Forecast2, resp.AI2Issue, resp.AI2ForecastIssue = d.ai2ForecastForChart(ticker, ai2At)
-		resp.AI2Rec.setOutcomes(history.closes, now)
-		resp.RangeObservation = d.ai2RangeForChart(ticker, day, ai2At, now)
+		resp.AI2Rec, resp.Forecast2, resp.AI2Issue, resp.AI2ForecastIssue = d.ai2ForecastForChart(ticker, ai2At, history.closes, now)
+		resp.AI2Comparison = d.ai2ClosedComparison(r.Context(), ticker, ai2At, history, now)
+		// The archived range has its own publication clock. The comparison
+		// for the Go forecast can start earlier in the same session.
+		resp.RangeObservation, resp.EveningRange = d.ai2ChartRanges(ticker, day, time.Time{}, now, history.closes)
 		resp.ClassifierArchive = d.classifierForDay(ticker, day, now)
 	}
 	for _, bar := range history.bars {
@@ -221,7 +239,8 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 			resp.Bars = append(resp.Bars, aiReportBar{BarRecord: bar, ClosedAt: closedAt, GapBefore: history.gaps[closedAt.UnixNano()]})
 		}
 	}
-	resp.TickerAI = d.aiTickerConsensus(ticker, history.bars, resp.Forecast, dayStr)
+	resp.TickerAI = d.aiTickerConsensus(ticker, dayStr)
+	resp.TickerAI.Forecast = aiPriceForecastSummary(history.bars, resp.Forecast, resp.ForecastAlternative, resp.ForecastSource)
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
@@ -232,13 +251,16 @@ func (d *dashboard) aiChartSession(ctx context.Context, day time.Time, ticker st
 	if !day.After(now) {
 		history = d.aiChartHistory(ctx, day, ticker, now)
 	}
-	if len(history.bars) >= 2 || d.ai == nil || ticker == "" {
+	if len(history.bars) >= 2 || ticker == "" {
 		return day, history, ""
 	}
 	today := now.In(risk.MSK).Format(time.DateOnly)
-	days := d.ai.AvailableDays(ticker)
+	var days []string
+	if d.ai != nil {
+		days = d.ai.AvailableDays(ticker)
+	}
 	previous := previousAISession(days, day.Format(time.DateOnly), today)
-	if latest && previous != "" && day.Format(time.DateOnly) == today {
+	if latest && day.Format(time.DateOnly) == today {
 		archiveCtx, stop := context.WithTimeout(ctx, 3*time.Second)
 		defer stop()
 		for i := len(days) - 1; i >= 0 && archiveCtx.Err() == nil; i-- {
@@ -247,6 +269,17 @@ func (d *dashboard) aiChartSession(ctx context.Context, day time.Time, ticker st
 			}
 			archived, err := time.ParseInLocation(time.DateOnly, days[i], risk.MSK)
 			if err == nil {
+				if historical := d.aiChartHistory(archiveCtx, archived, ticker, now); len(historical.bars) >= 2 {
+					return archived, historical, ""
+				}
+			}
+		}
+		if source, ok := d.historyClient().(interface {
+			LatestMinuteCandle(context.Context, string) (time.Time, error)
+		}); ok && slices.ContainsFunc(d.tradingStocks(), func(stock Stock) bool { return stock.Ticker == ticker }) {
+			if last, err := source.LatestMinuteCandle(archiveCtx, ticker); err == nil && !last.IsZero() &&
+				last.In(risk.MSK).Format(time.DateOnly) < today {
+				archived := behaviorMidnight(last)
 				if historical := d.aiChartHistory(archiveCtx, archived, ticker, now); len(historical.bars) >= 2 {
 					return archived, historical, ""
 				}
@@ -265,9 +298,6 @@ func (d *dashboard) aiChartHistory(ctx context.Context, day time.Time, ticker st
 		var brokerBars []aistrat.BarRecord
 		if d.aiChartResearch != nil || len(bars) < 2 {
 			brokerBars = d.readAISandboxChartBars(ctx, d.ai, day, ticker, time.Time{})
-		}
-		if len(bars) < 2 && len(brokerBars) > len(bars) {
-			bars, brokerBars = brokerBars, nil
 		}
 		return mergeChartHistory(bars, brokerBars, ticker, dayKey, now)
 	}
@@ -301,7 +331,108 @@ func ai2DisplayBars(hist histResp, day string, now time.Time) []aistrat.BarRecor
 	return bars
 }
 
-func (d *dashboard) aiChartForecast(ctx context.Context, day time.Time, ticker string, at, observation time.Time, allowEarlier bool) aistrat.ForecastView {
+type aiChartRange struct {
+	aistrat.ForecastView
+	publication *m5ChartPublication
+}
+
+type m5ChartPublication struct {
+	row      m5RangePublication
+	path, id string
+}
+
+func (j *m5RangeJournal) chartPublication(day time.Time, ticker string, at time.Time) *m5ChartPublication {
+	if j == nil || at.IsZero() || at.After(j.clock()) || !behaviorMidnight(at).Equal(day) ||
+		!m5RangeEligibleTicker(ticker, day) {
+		return nil
+	}
+	for _, schema := range []string{m5RangePublicationSchema, m5RangePhaseSchema} {
+		path := filepath.Join(j.directory(day, ticker), m5RangePublicationName(at, schema))
+		row, id, err := j.readPublication(path, day, ticker)
+		if os.IsNotExist(err) {
+			continue
+		}
+		// Use the same hourly precedence as the research report. The saved
+		// range is the one visible after capture until the next M5 closes.
+		if err != nil || row.CapturedAt.After(at) || !row.Anchor.Equal(at.Truncate(m5RangeStep)) {
+			return nil
+		}
+		return &m5ChartPublication{row: row, path: path, id: id}
+	}
+	return nil
+}
+
+func (p *m5ChartPublication) view(at time.Time) aiChartRange {
+	row := p.row
+	points := make([]aistrat.ForecastPoint, 1, 1+len(row.Targets))
+	points[0] = aistrat.ForecastPoint{Time: row.Anchor.In(risk.MSK).Format(time.RFC3339),
+		Price: row.Price, Lo: row.Price, Hi: row.Price}
+	for _, target := range row.Targets {
+		points = append(points, aistrat.ForecastPoint{Time: target.At.In(risk.MSK).Format(time.RFC3339),
+			Price: row.Price, Lo: target.Candidate[0], Hi: target.Candidate[1]})
+	}
+	published := row.CapturedAt.In(risk.MSK)
+	detail := "Сохранённый диапазон ИИ-прогноза. Опубликован в " + published.Format("15:04:05") + " МСК."
+	return aiChartRange{publication: p, ForecastView: aistrat.ForecastView{
+		Source: aistrat.ForecastSource{Method: aistrat.PriceRangeMethod, At: at, Scope: "research_chart_published_m5",
+			InputsAvailableThrough: row.ObservedAt, InputBoundKnown: true, Detail: detail,
+			PublicationSHA256: p.id, PublishedAt: &published},
+		Alternative: &aistrat.ForecastAlternative{Method: aistrat.PriceRangeMethod, Points: points},
+		Plan:        &aistrat.ForecastTradePlan{Signal: "HOLD", Reason: detail},
+	}}
+}
+
+func (p *m5ChartPublication) sourceCloseMismatch(closes chartCloseSeries) (float64, bool) {
+	price, present := closes[p.row.Anchor.UnixNano()]
+	return price, present && !sameChartClose(price, p.row.Price)
+}
+
+func (v *aiChartRange) rangeChecks(closes chartCloseSeries, now time.Time) []aiRangeCheck {
+	var sourceIssue string
+	if p := v.publication; p != nil {
+		// Score from the journal only. A disagreement with the chart
+		// withholds the score until the close can be reconciled.
+		checked := make(chartCloseSeries)
+		var detail string
+		if chartPrice, disputed := p.sourceCloseMismatch(closes); disputed {
+			sourceIssue = forecastSourceCloseConflict
+			anchor := p.row.Anchor.In(risk.MSK).Format("15:04")
+			detail = fmt.Sprintf("Опорная цена на %s МСК расходится между источниками.", anchor)
+			if chartPrice > 0 {
+				detail = fmt.Sprintf("Опорная цена прогноза на %s МСК составляет %.8g ₽, на графике %.8g ₽.", anchor, p.row.Price, chartPrice)
+			}
+		}
+		if outcome, err := readM5RangeLatest(p.path, p.id, p.row, now); err == nil && outcome != nil {
+			if outcome.Issue == m5RangeCorrectedInputs {
+				if sourceIssue == "" {
+					sourceIssue = m5RangeCorrectedInputs
+					detail = "Брокер уточнил исходные свечи после публикации."
+				}
+			} else {
+				for i, close := range outcome.Closes {
+					if close > 0 {
+						checked[p.row.Targets[i].At.UnixNano()] = close
+					}
+				}
+			}
+		}
+		if sourceIssue != "" {
+			v.Source.Issue = sourceIssue
+			v.Source.Detail += " " + detail + " Точность по этой публикации не рассчитана."
+			v.Plan.Issue, v.Plan.Reason = v.Source.Issue, v.Source.Detail
+		}
+		for _, target := range p.row.Targets {
+			key := target.At.UnixNano()
+			if chartPrice, present := closes[key]; present && (chartPrice == 0 || checked[key] > 0 && !sameChartClose(chartPrice, checked[key])) {
+				checked[key] = 0
+			}
+		}
+		closes = checked
+	}
+	return aiRangeChecks(v.Alternative, closes, now, sourceIssue)
+}
+
+func (d *dashboard) aiChartForecast(ctx context.Context, day time.Time, ticker string, at, observation time.Time, closes chartCloseSeries, allowEarlier bool) aiChartRange {
 	if d.ai != nil {
 		if d.aiChartResearch != nil {
 			if at.IsZero() {
@@ -310,7 +441,10 @@ func (d *dashboard) aiChartForecast(ctx context.Context, day time.Time, ticker s
 					at = end
 				}
 			}
-			return d.aiPriceRange(ctx, day, ticker, at, allowEarlier)
+			if published := d.m5RangeJournal.chartPublication(day, ticker, at); published != nil {
+				return published.view(at)
+			}
+			return aiChartRange{ForecastView: d.aiPriceRange(ctx, day, ticker, at, closes, allowEarlier)}
 		}
 		model := d.ai
 		view := model.ForecastChartAt(day, ticker, at)
@@ -327,15 +461,19 @@ func (d *dashboard) aiChartForecast(ctx context.Context, day time.Time, ticker s
 			}
 			view.Plan = &aistrat.ForecastTradePlan{Signal: "HOLD", Issue: view.Source.Issue, Reason: view.Source.Detail}
 		}
-		return view
+		return aiChartRange{ForecastView: view}
 	}
-	return aistrat.ForecastView{Source: aistrat.ForecastSource{
+	detail := "ИИ-прогноз отключён. Доступна история цен."
+	if d.ai2 != nil {
+		detail = "ИИ-прогноз отключён. История цен и публикация ИИ2 доступны отдельно."
+	}
+	return aiChartRange{ForecastView: aistrat.ForecastView{Source: aistrat.ForecastSource{
 		At: observation, Method: "unavailable", Issue: "forecast_provider_disabled",
-		Detail: "ИИ-прогноз отключён. История цен и публикация ИИ2 доступны отдельно.", Scope: "diagnostic_current_parameters",
-	}}
+		Detail: detail, Scope: "diagnostic_current_parameters",
+	}}}
 }
 
-func (d *dashboard) aiPriceRange(ctx context.Context, day time.Time, ticker string, at time.Time, allowEarlier bool) aistrat.ForecastView {
+func (d *dashboard) aiPriceRange(ctx context.Context, day time.Time, ticker string, at time.Time, closes chartCloseSeries, allowEarlier bool) aistrat.ForecastView {
 	phase := d.forecastPhase(ticker, at)
 	if phase.issue != "" {
 		detail := forecastCalendarMessage(phase.issue)
@@ -343,19 +481,26 @@ func (d *dashboard) aiPriceRange(ctx context.Context, day time.Time, ticker stri
 			Scope: "research_chart_price_range", Issue: phase.issue, Detail: detail},
 			Plan: &aistrat.ForecastTradePlan{Signal: "HOLD", Issue: phase.issue, Reason: detail}}
 	}
-	local := phase.rangeBars(d.ai.DayBars(day, ticker))
+	if close := at.Truncate(m5RangeStep); closes.conflictsAt(close) {
+		detail := fmt.Sprintf("Локальный архив и данные брокера расходятся по цене закрытия в %s МСК. Диапазон на это время недоступен.", close.In(risk.MSK).Format("15:04"))
+		return aistrat.ForecastView{Source: aistrat.ForecastSource{At: at, Method: "unavailable",
+			Scope: "research_chart_price_range", Issue: forecastSourceCloseConflict, Detail: detail},
+			Plan: &aistrat.ForecastTradePlan{Signal: "HOLD", Issue: forecastSourceCloseConflict, Reason: detail}}
+	}
+	local := closes.withoutConflicts(phase.rangeBars(d.ai.DayBars(day, ticker)))
 	view, ok := d.aiChartResearch.PriceRange(d.ai, day, at, local, false)
 	if ok || view.Source.Issue != "forecast_range_window_unavailable" {
 		return phase.limitRange(view)
 	}
 	bars := d.readAISandboxChartBars(ctx, d.ai, day, ticker, at)
-	phaseBars := phase.rangeBars(bars)
+	phaseBars := closes.withoutConflicts(phase.rangeBars(bars))
 	brokerView := func(candidate aistrat.ForecastView) aistrat.ForecastView {
 		candidate.ChartBars = bars
 		candidate.Source.Detail += " Закрытые свечи Т-Инвестиций."
 		return phase.limitRange(candidate)
 	}
-	if complete, ready := d.aiChartResearch.PriceRange(d.ai, day, at, phaseBars, false); ready {
+	complete, ready := d.aiChartResearch.PriceRange(d.ai, day, at, phaseBars, false)
+	if ready {
 		return brokerView(complete)
 	}
 	if shorter, ready := d.aiChartResearch.GapPriceRange(d.ai, day, at, phaseBars); ready {
@@ -363,6 +508,14 @@ func (d *dashboard) aiPriceRange(ctx context.Context, day time.Time, ticker stri
 	}
 	if shorter, ready := d.aiChartResearch.GapPriceRange(d.ai, day, at, local); ready {
 		return phase.limitRange(shorter)
+	}
+	if len(complete.ChartBars) != 0 {
+		dayKey := day.Format(time.DateOnly)
+		brokerClose := lastAIChartClose(dayKey, complete.ChartBars, at)
+		localClose := lastAIChartClose(dayKey, view.ChartBars, at)
+		if brokerClose.After(localClose) || brokerClose.Equal(localClose) && len(complete.ChartBars) > len(view.ChartBars) {
+			view = brokerView(complete)
+		}
 	}
 	if !allowEarlier {
 		return view
@@ -401,10 +554,15 @@ func chartObservationTime(day string, bars []aistrat.BarRecord, now time.Time) t
 	if day == now.In(risk.MSK).Format(time.DateOnly) {
 		return now
 	}
+	return lastAIChartClose(day, bars, now)
+}
+
+func lastAIChartClose(day string, bars []aistrat.BarRecord, through time.Time) time.Time {
 	var latest time.Time
 	for _, bar := range bars {
 		closedAt := aiChartClosedAt(bar)
-		if closedAt.After(latest) && closedAt.In(risk.MSK).Format(time.DateOnly) == day {
+		if closedAt.After(latest) && closedAt.In(risk.MSK).Format(time.DateOnly) == day &&
+			(through.IsZero() || !closedAt.After(through)) && bar.Bar.Close > 0 && fillNumber(bar.Bar.Close) {
 			latest = closedAt
 		}
 	}
@@ -438,7 +596,7 @@ func chartPriceGaps(local, broker []aistrat.BarRecord, ticker, day string, now t
 		add(bar, aiChartClosedAt(bar))
 	}
 	for _, bar := range broker {
-		add(bar, confirmedChartClose(bar, ticker))
+		add(bar, aiChartClosedAt(bar))
 	}
 	slices.SortFunc(spans, func(a, b span) int { return a.begin.Compare(b.begin) })
 	var firstCloses []time.Time
@@ -488,15 +646,65 @@ type aiStrategySnapshot struct {
 	ObservedAt time.Time          `json:"observedAt"`
 }
 
-// aiForecastSummary — сжатая сводка прогноза цены на день по выбранной акции.
+// A range reports the bounds at TargetAt. A point forecast also reports the
+// change from the last closed candle available at its calculation time.
 type aiForecastSummary struct {
-	Current   float64 `json:"current"`    // последняя реальная цена
-	EndOfDay  float64 `json:"end_of_day"` // последняя прогнозная (≈ конец дня)
-	ChangePct float64 `json:"change_pct"` // ожидаемое изменение к концу дня, %
-	Direction string  `json:"direction"`  // "up"/"down"/"flat"
-	RangeLow  float64 `json:"range_low"`  // минимум прогноза
-	RangeHigh float64 `json:"range_high"` // максимум прогноза
-	Points    int     `json:"points"`     // число точек прогноза
+	Method       string  `json:"method,omitempty"`
+	AnchorAt     string  `json:"anchorAt,omitempty"`
+	TargetAt     string  `json:"targetAt,omitempty"`
+	CalculatedAt string  `json:"calculatedAt,omitempty"`
+	Current      float64 `json:"current"`    // опорное закрытие
+	EndOfDay     float64 `json:"end_of_day"` // последняя прогнозная (≈ конец дня)
+	ChangePct    float64 `json:"change_pct"` // ожидаемое изменение к концу дня, %
+	Direction    string  `json:"direction"`  // "up"/"down"/"flat"
+	RangeLow     float64 `json:"range_low"`  // минимум прогноза
+	RangeHigh    float64 `json:"range_high"` // максимум прогноза
+	Points       int     `json:"points"`     // число точек прогноза
+}
+
+func aiPriceForecastSummary(bars []aistrat.BarRecord, curve []aistrat.ForecastPoint, alternative *aistrat.ForecastAlternative, source *aistrat.ForecastSource) aiForecastSummary {
+	if len(curve) == 0 && alternative != nil && alternative.Method == aistrat.PriceRangeMethod && len(alternative.Points) >= 2 {
+		anchor, target := alternative.Points[0], alternative.Points[len(alternative.Points)-1]
+		summary := aiForecastSummary{Method: alternative.Method, AnchorAt: anchor.Time, TargetAt: target.Time,
+			Current: anchor.Price, RangeLow: target.Lo, RangeHigh: target.Hi, Points: len(alternative.Points) - 1}
+		if source != nil && !source.At.IsZero() {
+			summary.CalculatedAt = source.At.Format(time.RFC3339)
+		}
+		return summary
+	}
+	if len(curve) == 0 {
+		return aiForecastSummary{}
+	}
+	first, err := time.Parse(time.RFC3339, curve[0].Time)
+	if err != nil {
+		return aiForecastSummary{}
+	}
+	anchorPrice, anchorAt := 0.0, time.Time{}
+	for _, bar := range bars {
+		at := aiChartClosedAt(bar)
+		if at.Before(first) && at.After(anchorAt) && (source == nil || source.At.IsZero() || !at.After(source.At)) &&
+			fillNumber(bar.Bar.Close) && bar.Bar.Close > 0 {
+			anchorPrice, anchorAt = bar.Bar.Close, at
+		}
+	}
+	if anchorAt.IsZero() {
+		return aiForecastSummary{}
+	}
+	target := curve[len(curve)-1]
+	summary := aiForecastSummary{AnchorAt: anchorAt.Format(time.RFC3339), TargetAt: target.Time,
+		Current: anchorPrice, EndOfDay: target.Price, RangeLow: curve[0].Price, RangeHigh: curve[0].Price,
+		Points: len(curve), ChangePct: (target.Price/anchorPrice - 1) * 100, Direction: "flat"}
+	for _, pt := range curve[1:] {
+		summary.RangeLow = math.Min(summary.RangeLow, pt.Price)
+		summary.RangeHigh = math.Max(summary.RangeHigh, pt.Price)
+	}
+	switch {
+	case summary.ChangePct > 0.15:
+		summary.Direction = "up"
+	case summary.ChangePct < -0.15:
+		summary.Direction = "down"
+	}
+	return summary
 }
 
 // aiEngineSignal — пер-тикерный сигнал движковой нейросети сделок.
@@ -511,41 +719,8 @@ type aiEngineSignal struct {
 // (эийи handler /api/ai-strategy?ticker=…). Движковый сигнал берём из последних
 // котировок дашборда (traceModel/traceEdge — уже посчитаны в refreshOnce), чтобы не
 // пересобирать признаки модели.
-func (d *dashboard) aiTickerConsensus(ticker string, bars []aistrat.BarRecord, fc []aistrat.ForecastPoint, day string) aiTickerConsensus {
+func (d *dashboard) aiTickerConsensus(ticker, day string) aiTickerConsensus {
 	c := aiTickerConsensus{Ticker: ticker}
-	// 2) прогноз цены: текущая реальная цена (последний бар дня) + прогноз к концу дня.
-	lastClose := 0.0
-	for _, b := range bars {
-		if b.Bar.Close > 0 {
-			lastClose = b.Bar.Close // бары идут по возрастанию времени — остаётся последний
-		}
-	}
-	c.Forecast.Points = len(fc)
-	if len(fc) > 0 {
-		lo, hi := fc[0].Price, fc[0].Price
-		for i := 1; i < len(fc); i++ {
-			if fc[i].Price < lo {
-				lo = fc[i].Price
-			}
-			if fc[i].Price > hi {
-				hi = fc[i].Price
-			}
-		}
-		c.Forecast.Current = lastClose
-		c.Forecast.EndOfDay = fc[len(fc)-1].Price
-		c.Forecast.RangeLow, c.Forecast.RangeHigh = lo, hi
-		if lastClose > 0 {
-			c.Forecast.ChangePct = (c.Forecast.EndOfDay/lastClose - 1) * 100
-		}
-		switch {
-		case c.Forecast.ChangePct > 0.15:
-			c.Forecast.Direction = "up"
-		case c.Forecast.ChangePct < -0.15:
-			c.Forecast.Direction = "down"
-		default:
-			c.Forecast.Direction = "flat"
-		}
-	}
 	now := time.Now()
 	today := now.In(risk.MSK).Format(time.DateOnly)
 	if d.ai != nil && ticker != "" {
@@ -679,16 +854,22 @@ type aiLeanBar struct {
 // по прогнозной кривой точки входа/выхода (стратегия «ИИ-прогноз»).
 type aiTickerForecast struct {
 	ai2HistoricalAt     time.Time
+	chartCloses         chartCloseSeries
 	ForecastSource      *aistrat.ForecastSource      `json:"forecastSource,omitempty"`
 	ForecastAlternative *aistrat.ForecastAlternative `json:"forecastAlternative,omitempty"`
 	RangeChecks         []aiRangeCheck               `json:"rangeChecks,omitempty"`
 	RangeObservation    *ai2RangeObservation         `json:"rangeObservation,omitempty"`
+	EveningRange        *ai2RangeObservation         `json:"eveningRangeObservation,omitempty"`
 	ClassifierArchive   *classifierChartObservation  `json:"classifierArchive,omitempty"`
 	ReversalInput       *aistrat.ForecastInputIssue  `json:"reversalInput,omitempty"`
 	Bars                []aiLeanBar                  `json:"bars,omitempty"`     // реальные бары дня (синяя линия)
 	IndN                []string                     `json:"indN,omitempty"`     // имена 14 индикаторов (для сетки графиков)
 	Forecast            []aistrat.ForecastPoint      `json:"forecast,omitempty"` // прогноз ИИ на остаток сессии (жёлтая линия)
-	Plan                *aistrat.ForecastTradePlan   `json:"plan,omitempty"`     // точки входа/выхода «ИИ-прогноз»
+	MarketResearchPath  []aistrat.ForecastPoint      `json:"marketResearchPath,omitempty"`
+	MarketAI2Path       []AI2Point                   `json:"marketAI2Path,omitempty"`
+	TrajectoryInfo      *chartTrajectoryInfo         `json:"trajectoryInfo,omitempty"`
+	MarketWindowEnd     *time.Time                   `json:"marketWindowEnd,omitempty"`
+	Plan                *aistrat.ForecastTradePlan   `json:"plan,omitempty"` // точки входа/выхода «ИИ-прогноз»
 	// Forecast2 — путь прогноза python-ансамбля ИИ2 («ИИ2-прогноз») на гор. баров
 	// (розовая пунктирная линия на тех же графиках, что и жёлтый ИИ-прогноз).
 	Forecast2 []AI2Point `json:"forecast2,omitempty"`
@@ -699,6 +880,7 @@ type aiTickerForecast struct {
 	Forecast3          []AI2Point      `json:"forecast3,omitempty"`
 	ForecastDivergence float64         `json:"forecastDivergence,omitempty"`
 	AI2Rec             *ai2ChartRecord `json:"ai2,omitempty"` // направление/уверенность/ожид. доходность ИИ2
+	AI2Comparison      *ai2ChartRecord `json:"ai2Comparison,omitempty"`
 	AI2Configured      bool            `json:"ai2Configured"`
 	AI2Issue           string          `json:"ai2Issue,omitempty"`
 	AI2ForecastIssue   string          `json:"ai2ForecastIssue,omitempty"`
@@ -748,11 +930,12 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 		Day:           dayStr,
 		Forecasts:     map[string]aiTickerForecast{},
 	}
-	if resp.Enabled || resp.AI2Configured {
+	detail := r.URL.Query().Get("detail")
+	if resp.Enabled || resp.AI2Configured || detail != "" {
 		now := time.Now().In(risk.MSK)
 		for _, t := range strings.Split(r.URL.Query().Get("tickers"), ",") {
 			t = strings.TrimSpace(t)
-			if t == "" {
+			if t == "" || !resp.Enabled && !resp.AI2Configured && t != detail {
 				continue
 			}
 			switch {
@@ -760,7 +943,7 @@ func (d *dashboard) apiAIForecastsHandler(w http.ResponseWriter, r *http.Request
 				source, issue := unavailableFutureAIForecasts(day, resp.AI2Configured)
 				resp.Forecasts[t] = aiTickerForecast{Day: dayStr, Ticker: t, AI2Configured: resp.AI2Configured,
 					ForecastSource: source, AI2Issue: issue}
-			case t == r.URL.Query().Get("detail"):
+			case t == detail:
 				resp.Forecasts[t] = d.aiMarketDetail(r.Context(), day, t, now, latest)
 			case d.ai != nil:
 				resp.Forecasts[t] = d.aiTickerForecastCached(day, t)
@@ -782,21 +965,38 @@ func (d *dashboard) aiMarketDetail(ctx context.Context, day time.Time, ticker st
 		f.DayShown = shownDate
 	}
 	at := chartObservationTime(shownDate, history.bars, now)
-	view := d.aiChartForecast(ctx, shown, ticker, time.Time{}, at, true)
-	view, comparisonAt := d.closedPhaseComparison(ctx, shown, ticker, history.bars, at, view)
+	view := d.aiChartForecast(ctx, shown, ticker, time.Time{}, at, history.closes, true)
+	view, _ = d.closedPhaseComparison(ctx, shown, ticker, history, at, view)
 	if d.aiChartResearch == nil && len(view.ChartBars) > 0 {
-		history = mergeChartHistory(history.bars, view.ChartBars, ticker, shownDate, now)
+		history = history.withBrokerBars(view.ChartBars, ticker, shownDate, now)
 		at = chartObservationTime(shownDate, history.bars, now)
 	}
-	if !comparisonAt.IsZero() {
-		at = comparisonAt
-	}
+	f.RangeChecks = view.rangeChecks(history.closes, now)
 	f.Forecast, f.ForecastSource, f.Plan = view.Forecast, &view.Source, view.Plan
 	f.ForecastAlternative, f.ReversalInput = view.Alternative, view.ReversalInput
-	f.RangeChecks = aiRangeChecks(view.Alternative, history.closes, now)
-	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at)
-	f.AI2Rec.setOutcomes(history.closes, now)
-	f.RangeObservation = d.ai2RangeForChart(ticker, shown, at, now)
+	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at, history.closes, now)
+	f.AI2Comparison = d.ai2ClosedComparison(ctx, ticker, at, history, now)
+	f.RangeObservation, f.EveningRange = d.ai2ChartRanges(ticker, shown, time.Time{}, now, history.closes)
+	if shownDate == now.In(risk.MSK).Format(time.DateOnly) {
+		phase := d.forecastPhase(ticker, at)
+		if phase.issue == "" && phase.until.After(at) {
+			f.MarketWindowEnd = &phase.until
+			f.MarketAI2Path = d.ai2.marketResearchPath(ticker, at, phase, history.closes)
+			if d.aiChartResearch != nil && d.ai != nil {
+				local := history.closes.withoutConflicts(phase.rangeBars(d.ai.DayBars(shown, ticker)))
+				f.MarketResearchPath = d.aiChartResearch.MarketPath(d.ai, shown, at, phase.until, local)
+				if len(f.MarketResearchPath) == 0 {
+					bars := view.ChartBars
+					if len(bars) == 0 {
+						bars = d.readAISandboxChartBars(ctx, d.ai, shown, ticker, at)
+					}
+					broker := history.closes.withoutConflicts(phase.rangeBars(bars))
+					f.MarketResearchPath = d.aiChartResearch.MarketPath(d.ai, shown, at, phase.until, broker)
+				}
+			}
+		}
+	}
+	d.addChartTrajectories(ctx, &f, ticker, at, now, history)
 	f.ClassifierArchive = d.classifierForDay(ticker, shown, now)
 	f.setChartBars(history, d.aiChartResearch != nil, now)
 	d.addMarketChartTrades(&f, shown)
@@ -819,11 +1019,10 @@ func (d *dashboard) ai2MarketChart(day time.Time, ticker string, now time.Time) 
 	}
 	at := chartObservationTime(date, bars, now)
 	f := aiTickerForecast{Day: date, Ticker: ticker, AI2Configured: true}
-	view := d.aiChartForecast(context.Background(), day, ticker, time.Time{}, at, true)
+	view := d.aiChartForecast(context.Background(), day, ticker, time.Time{}, at, nil, true)
 	f.ForecastSource = &view.Source
-	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at)
 	f.setBars(bars)
-	f.AI2Rec.outcomesFromLeanBars(f.Bars, now)
+	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at, f.ai2ChartCloses(date, now), now)
 	return f
 }
 
@@ -905,8 +1104,7 @@ func (d *dashboard) withMarketAI2(f aiTickerForecast) aiTickerForecast {
 	if day == now.In(risk.MSK).Format(time.DateOnly) {
 		at = now
 	}
-	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(f.Ticker, at)
-	f.AI2Rec.outcomesFromLeanBars(f.Bars, now)
+	f.AI2Rec, f.Forecast2, f.AI2Issue, f.AI2ForecastIssue = d.ai2ForecastForChart(f.Ticker, at, f.ai2ChartCloses(day, now), now)
 	return f
 }
 
@@ -991,6 +1189,7 @@ func (f *aiTickerForecast) setBars(bars []aistrat.BarRecord) {
 }
 
 func (f *aiTickerForecast) setChartBars(history aiChartData, atClose bool, now time.Time) {
+	f.chartCloses = history.closes
 	shown := f.Day
 	if f.DayShown != "" {
 		shown = f.DayShown
@@ -1020,24 +1219,72 @@ func (f *aiTickerForecast) setChartBars(history aiChartData, atClose bool, now t
 // aiForecastAtResp содержит наблюдения за сессию и оценки на момент At (HH:MM МСК).
 type aiForecastAtResp struct {
 	aiTickerForecast
-	Enabled         bool   `json:"enabled"`
-	At              string `json:"at"`     // HH:MM (МСК) точки прогноза
-	MaxBar          string `json:"maxBar"` // верхняя граница ползунка (HH:MM МСК)
-	PreviousSession string `json:"previousSession,omitempty"`
+	Enabled           bool   `json:"enabled"`
+	At                string `json:"at"`                      // HH:MM (МСК) точки прогноза
+	ObservationAt     string `json:"observationAt,omitempty"` // HH:MM (МСК) наблюдения при автоматическом сравнении
+	MaxBar            string `json:"maxBar"`                  // время последнего закрытия (HH:MM МСК)
+	SelectableThrough string `json:"selectableThrough,omitempty"`
+	PreviousSession   string `json:"previousSession,omitempty"`
+}
+
+func (resp *aiForecastAtResp) setTimeBounds(lastClose, now time.Time) {
+	if lastClose.IsZero() {
+		return
+	}
+	resp.MaxBar = lastClose.In(risk.MSK).Format("15:04")
+	latest := lastClose
+	include := func(published time.Time) {
+		// A manual selection reads at the start of its minute.
+		minute := published.Truncate(time.Minute)
+		if minute.Before(published) {
+			minute = minute.Add(time.Minute)
+		}
+		if minute.After(latest) && !minute.After(now) && minute.In(risk.MSK).Format(time.DateOnly) == resp.Day {
+			latest = minute
+		}
+	}
+	if source := resp.ForecastSource; source != nil && source.PublishedAt != nil {
+		include(*source.PublishedAt)
+	}
+	if rec := resp.AI2Rec; rec != nil {
+		if rec.PublishedAt != nil {
+			include(*rec.PublishedAt)
+		}
+		if publication := rec.ForecastPublication; publication != nil && publication.PublishedAt != nil {
+			include(*publication.PublishedAt)
+		}
+	}
+	for _, observation := range []*ai2RangeObservation{resp.RangeObservation, resp.EveningRange} {
+		if observation != nil && observation.Publication != nil {
+			include(observation.Publication.PublishedAt)
+		}
+	}
+	if classifier := resp.ClassifierArchive; classifier != nil && classifier.Publication != nil {
+		include(classifier.Publication.CapturedAt)
+	}
+	if latest.After(lastClose) {
+		resp.SelectableThrough = latest.In(risk.MSK).Format("15:04")
+	}
 }
 
 type aiRangeCheck struct {
-	Minutes int      `json:"minutes"`
-	Time    string   `json:"time"`
-	Low     float64  `json:"low"`
-	High    float64  `json:"high"`
-	Status  string   `json:"status"`
-	Actual  float64  `json:"actual,omitempty"`
-	Inside  *bool    `json:"inside,omitempty"`
-	Miss    *float64 `json:"miss,omitempty"` // signed distance to the nearest bound; zero inside
+	Minutes    int                        `json:"minutes"`
+	Time       string                     `json:"time"`
+	Low        float64                    `json:"low"`
+	High       float64                    `json:"high"`
+	Status     string                     `json:"status"`
+	Actual     float64                    `json:"actual,omitempty"`
+	Inside     *bool                      `json:"inside,omitempty"`
+	Miss       *float64                   `json:"miss,omitempty"` // signed distance to the nearest bound; zero inside
+	Comparison *aiRangeIntervalComparison `json:"intervalComparison,omitempty"`
 }
 
-func aiRangeChecks(alt *aistrat.ForecastAlternative, closes chartCloseSeries, now time.Time) []aiRangeCheck {
+type aiRangeIntervalComparison struct {
+	ModelScoreBP     float64 `json:"modelScoreBP"`
+	LastCloseScoreBP float64 `json:"lastCloseScoreBP"`
+}
+
+func aiRangeChecks(alt *aistrat.ForecastAlternative, closes chartCloseSeries, now time.Time, sourceIssue string) []aiRangeCheck {
 	if alt == nil || alt.Method != aistrat.PriceRangeMethod || len(alt.Points) < 2 {
 		return nil
 	}
@@ -1045,26 +1292,37 @@ func aiRangeChecks(alt *aistrat.ForecastAlternative, closes chartCloseSeries, no
 	if err != nil {
 		return nil
 	}
-	var checks []aiRangeCheck
-	for i, point := range alt.Points[1:] {
+	price := alt.Points[0].Price
+	checks := make([]aiRangeCheck, 0, len(alt.Points)-1)
+	for _, point := range alt.Points[1:] {
 		target, err := time.Parse(time.RFC3339, point.Time)
-		if err != nil || !target.After(anchor) {
+		if err != nil || !target.After(anchor) || !fillNumber(point.Lo) || !fillNumber(point.Hi) || point.Lo <= 0 || point.Hi < point.Lo {
 			continue
 		}
 		minutes := int(target.Sub(anchor) / time.Minute)
-		if i != 0 && minutes != 30 && i != len(alt.Points)-2 {
-			continue
-		}
 		row := aiRangeCheck{Minutes: minutes, Time: target.In(risk.MSK).Format("15:04"), Low: point.Lo, High: point.Hi}
 		switch actual := closes[target.UnixNano()]; {
 		case target.After(now):
 			row.Status = "pending"
-		case actual <= 0:
+		case sourceIssue != "":
+			row.Status = sourceIssue
+		case closes.conflictsAt(anchor):
+			row.Status = forecastSourceCloseConflict
+		case closes.conflictsAt(target):
+			row.Status = forecastOutcomeCloseConflict
+		case !fillNumber(actual) || actual <= 0:
 			row.Status = "close_unavailable"
 		default:
 			inside := point.Lo <= actual && actual <= point.Hi
 			miss := actual - math.Min(math.Max(actual, point.Lo), point.Hi)
 			row.Status, row.Actual, row.Inside, row.Miss = "observed", actual, &inside, &miss
+			if price > 0 && fillNumber(price) {
+				_, score := forecastIntervalScore(price, actual, [2]float64{point.Lo, point.Hi})
+				lastClose := forecastLastCloseIntervalScore(price, actual, point.Hi-point.Lo)
+				if fillNumber(score) && fillNumber(lastClose) {
+					row.Comparison = &aiRangeIntervalComparison{ModelScoreBP: score, LastCloseScoreBP: lastClose}
+				}
+			}
 		}
 		checks = append(checks, row)
 	}
@@ -1106,23 +1364,15 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 		}
 		at = day.Add(time.Duration(clock.Hour())*time.Hour + time.Duration(clock.Minute())*time.Minute)
 	}
+	rangeAt := at
 
 	resp := aiForecastAtResp{Enabled: d.ai != nil, At: "", MaxBar: ""}
 	resp.aiTickerForecast = aiTickerForecast{Day: dayStr, Ticker: ticker, AI2Configured: d.ai2 != nil}
-	if d.ai == nil && d.ai2 == nil {
-		_ = json.NewEncoder(w).Encode(resp)
-		return
-	}
-
 	day, history, previous := d.aiChartSession(r.Context(), day, ticker, now, latestSession)
 	dayStr = day.Format(time.DateOnly)
 	resp.Day, resp.PreviousSession = dayStr, previous
-	end := chartObservationTime(dayStr, history.bars, now)
-	if len(history.bars) > 0 && !end.IsZero() {
-		resp.MaxBar = end.In(risk.MSK).Format("15:04")
-	}
 	if at.IsZero() {
-		at = end
+		at = chartObservationTime(dayStr, history.bars, now)
 	}
 	if at.IsZero() && day.After(now) {
 		at = day
@@ -1133,38 +1383,53 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	if at.After(now) {
 		resp.ForecastSource, resp.AI2Issue = unavailableFutureAIForecasts(at, resp.AI2Configured)
 	} else {
-		view := d.aiChartForecast(r.Context(), day, ticker, at, at, tStr == "")
+		view := d.aiChartForecast(r.Context(), day, ticker, at, at, history.closes, tStr == "")
+		pathAt := at
 		if tStr == "" {
 			var comparisonAt time.Time
-			view, comparisonAt = d.closedPhaseComparison(r.Context(), day, ticker, history.bars, at, view)
+			view, comparisonAt = d.closedPhaseComparison(r.Context(), day, ticker, history, at, view)
 			if !comparisonAt.IsZero() {
-				at, resp.At = comparisonAt, comparisonAt.In(risk.MSK).Format("15:04")
+				resp.At = comparisonAt.In(risk.MSK).Format("15:04")
+				pathAt = comparisonAt
 			}
 		}
 		if d.aiChartResearch == nil && len(view.ChartBars) > 0 {
-			history = mergeChartHistory(history.bars, view.ChartBars, ticker, dayStr, now)
+			history = history.withBrokerBars(view.ChartBars, ticker, dayStr, now)
 		}
 		if len(history.bars) >= 2 {
 			resp.PreviousSession = ""
 		}
-		if len(history.bars) > 0 {
-			if end := chartObservationTime(dayStr, history.bars, now); !end.IsZero() {
-				resp.MaxBar = end.In(risk.MSK).Format("15:04")
-				if at.IsZero() {
-					at, resp.At = end, resp.MaxBar
-				}
+		if at.IsZero() {
+			at = chartObservationTime(dayStr, history.bars, now)
+			if !at.IsZero() {
+				resp.At = at.In(risk.MSK).Format("15:04")
 			}
 		}
-		resp.AI2Rec, resp.Forecast2, resp.AI2Issue, resp.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at)
-		resp.AI2Rec.setOutcomes(history.closes, now)
-		resp.ForecastSource = &view.Source
-		resp.ReversalInput = view.ReversalInput
-		if len(history.bars) > 0 {
+		resp.AI2Rec, resp.Forecast2, resp.AI2Issue, resp.AI2ForecastIssue = d.ai2ForecastForChart(ticker, at, history.closes, now)
+		resp.AI2Comparison = d.ai2ClosedComparison(r.Context(), ticker, at, history, now)
+		if len(history.bars) > 0 || view.publication != nil {
+			resp.RangeChecks = view.rangeChecks(history.closes, now)
 			resp.Forecast, resp.Plan, resp.ForecastAlternative = view.Forecast, view.Plan, view.Alternative
-			if view.Alternative != nil && view.Alternative.Method == aistrat.PriceRangeMethod && view.Source.At.Before(at) {
+			if tStr == "" && view.Alternative != nil && view.Alternative.Method == aistrat.PriceRangeMethod && view.Source.At.Before(at) {
 				resp.At = view.Source.At.In(risk.MSK).Format("15:04")
 			}
-			resp.RangeChecks = aiRangeChecks(view.Alternative, history.closes, now)
+		}
+		resp.ForecastSource = &view.Source
+		resp.ReversalInput = view.ReversalInput
+		if pathAt.IsZero() {
+			pathAt = at
+		}
+		d.addChartTrajectories(r.Context(), &resp.aiTickerForecast, ticker, pathAt, now, history)
+		if tStr == "" && resp.TrajectoryInfo == nil && !at.IsZero() && !sameChartDay(at, now) {
+			// A completed session has no future points at its final close.
+			// Show a comparison from an earlier close on the selected day.
+			earlier := at.Add(-30 * time.Minute)
+			if sameChartDay(earlier, at) {
+				d.addChartTrajectories(r.Context(), &resp.aiTickerForecast, ticker, earlier, now, history)
+				if resp.TrajectoryInfo != nil {
+					resp.At = resp.TrajectoryInfo.At.In(risk.MSK).Format("15:04")
+				}
+			}
 		}
 	}
 
@@ -1173,8 +1438,18 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	// at лишь указывает, от какой точки истории строить прогноз и точки BUY/SELL — реальный
 	// график остаётся полным (для завершённого прошлого дня — всё до конца сессии, для
 	// текущего — до последнего реального бара). Имена индикаторов — один раз на тикер.
-	resp.RangeObservation = d.ai2RangeForChart(ticker, day, at, now)
-	resp.ClassifierArchive = d.classifierForChart(ticker, day, at, now)
+	resp.RangeObservation, resp.EveningRange = d.ai2ChartRanges(ticker, day, rangeAt, now, history.closes)
+	if tStr == "" {
+		resp.ClassifierArchive = d.classifierForDay(ticker, day, now)
+		if !at.IsZero() {
+			if clock := at.In(risk.MSK).Format("15:04"); clock != resp.At {
+				resp.ObservationAt = clock
+			}
+		}
+	} else {
+		resp.ClassifierArchive = d.classifierForChart(ticker, day, at, now)
+	}
+	resp.setTimeBounds(lastAIChartClose(dayStr, history.bars, now), now)
 	resp.setChartBars(history, d.aiChartResearch != nil, now)
 	_ = json.NewEncoder(w).Encode(resp)
 }

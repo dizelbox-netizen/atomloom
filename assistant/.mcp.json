@@ -52,7 +52,7 @@
       ]
     },
     "playwright": {
-      "command": "/Users/edudorov/.npm/_npx/9833c18b2d85bc59/node_modules/.bin/playwright-mcp",
+      "command": "/Users/edudorov/.nvm/versions/node/v24.22.2/bin/playwright-mcp",
       "args": [
         "--headless"
       ]

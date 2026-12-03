@@ -17,15 +17,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, FastAPI, File, Header, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from server import chief_api, chief_of_staff
-from server import (agent, agents, audit, backup, checkpoints, clarify, cost, flow, workflow, knowledge as knowledge_engine, quality_dash, bridge, compute_api, cache, config, harness, profiles, quality, evals, improve, context as context_search, leases,
+from server import (actions_api, agent, test_factory_api, bug_reproducer_api, digests, agents, audit, backup, checkpoints, clarify, cost, flow, workflow, goals, goals_api, knowledge as knowledge_engine, quality_dash, bridge, compute_api, cache, config, harness, profiles, quality, evals, improve, context as context_search, leases,
+                    decisions,
+                    contacts as contacts_mod,
                     email as email_mod, llm, llm_health, mcp, model_registry, model_router,
+                    routing,
                     notify, orchestrator, observability, plan,
                     queue_service, resources, review, procs, runner, scheduler, search_index,
                     results, settings, store, system, learning, watch, execution_api, security as security_mod,
+                    preferences,
+                    skill_factory,
+                    feedback as feedback_mod,
                     events as events_mod, policy, note_kind)
 
 _PROC_START = time.time()  # рестарт-детектор (T427/P0-2): mtime кода vs старт процесса
@@ -60,12 +66,15 @@ def _patch_uvicorn_log_ts() -> None:
     # 370 предупреждений 502 посчитаны «0 ошибок за день»). Подвешиваем
     # готовый handler uvicorn.error (уже с датированным форматтером выше).
     uv = logging.getLogger("uvicorn.error")
-    bridge = logging.getLogger("bridge")
-    if uv.handlers and not bridge.handlers:
-        for h in uv.handlers:
-            bridge.addHandler(h)
-        bridge.setLevel(logging.INFO)
-        bridge.propagate = False
+    for name in ("bridge", "telegram"):
+        # telegram: poll-ошибки без даты (анализ 29.11, T1473: ~19 700 строк
+        # за день недатируемы — анализатор считает «0 ошибок»)
+        lg = logging.getLogger(name)
+        if uv.handlers and not lg.handlers:
+            for h in uv.handlers:
+                lg.addHandler(h)
+            lg.setLevel(logging.INFO)
+            lg.propagate = False
 
 
 _patch_uvicorn_log_ts()
@@ -605,6 +614,23 @@ async def _safari_windows_cleanup_loop() -> None:
             pass
 
 
+async def _digest_loop() -> None:
+    """Умные дайджесты (промпт 12/30, T1508): раз в DIGEST_POLL_S проверяет
+    созревшую утреннюю отправку (окно 24 ч, settings дайджеста). Prod-рассылка
+    только при settings.send_enabled; skipped/empty/postponed не шлют."""
+    interval = max(30, getattr(config, "DIGEST_POLL_S", 60))
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            run = await asyncio.to_thread(digests.tick)
+            if run and run.get("delivery_status") == "pending":
+                # send_enabled выключен/тихие часы не дают здесь pending:
+                # осталась только неудавшаяся доставка — повтор на след. тике
+                pass
+        except Exception:
+            observability.record_fail("digests", "сбой тика дайджестов")
+
+
 @asynccontextmanager
 async def _lifespan(_app):
     global _MAIN_LOOP
@@ -635,13 +661,19 @@ async def _lifespan(_app):
         if config.AGENT_LOOP_SUPERVISE_S > 0 else None
     lease_sweeper = asyncio.create_task(_lease_sweep_loop())
     safari_cleanup = asyncio.create_task(_safari_windows_cleanup_loop())
+    digest_loop = asyncio.create_task(_digest_loop()) \
+        if config.DIGESTS_ENABLED and config.DIGEST_POLL_S > 0 else None
     backup_task = None
     if config.BACKUP_INTERVAL_S > 0:
         backup_task = asyncio.create_task(_backup_loop())
     log_rotation = asyncio.create_task(_log_rotation_loop())
     self_probe = asyncio.create_task(_self_probe_loop())
+    probe_storm_watcher = asyncio.create_task(_probe_storm_alert_loop()) \
+        if config.PROBE_STORM_CHECK_INTERVAL_S > 0 else None
     llm_prober = asyncio.create_task(_llm_probe_loop()) \
         if config.LLM_PROBE_INTERVAL_S > 0 else None
+    # retention голосовых запросов (T1512): раз в час чистит state/voice
+    voice_retention = asyncio.create_task(voice_mod.retention_loop())
     # каналы уведомлений/управления (T040): Telegram long-poll + email poller;
     # конфиг читается на каждом тике — включение в «Подключениях» без рестарта
     notify.start()
@@ -649,6 +681,11 @@ async def _lifespan(_app):
     # «собирать почту» — новые письма от разрешённых отправителей становятся
     # задачами, письма с T<n> в теме — уточнениями к задачам
     email_mod.start_poller()
+    # живые входящие (T2916, этап 1): Exchange-ящики с галочкой «собирать»
+    # текут в универсальный Inbox (server/inbox.py); конфиг — ключ «inbox»
+    # в settings.json, читается на каждом тике
+    from server import inbox_collector
+    inbox_collector.start()
     if config.is_sandboxed():
         # честное предупреждение: сервер работает, но headless-агенты из него
         # не стартуют; лечится перезапуском вне песочницы (scripts/fix-net.sh)
@@ -661,6 +698,8 @@ async def _lifespan(_app):
     _MAIN_LOOP = loop
     stop_watcher = threading.Event()
     watcher = watch.start(lambda ev: _post_event(loop, ev), stop=stop_watcher)
+    # фаза 7 (T2594): значимые переходы целей — в Telegram (events.on_event)
+    events_mod.on_event(notify.on_goal_event)
     # прогрев context-индекса в фоне (T776): холодная сборка корпуса
     # (~6 с) уходит в daemon-поток — первый поиск владельца после
     # рестарта не ждёт её
@@ -680,13 +719,19 @@ async def _lifespan(_app):
             backup_task.cancel()
         log_rotation.cancel()
         self_probe.cancel()
+        if probe_storm_watcher:
+            probe_storm_watcher.cancel()
         if llm_prober:
             llm_prober.cancel()
+        if digest_loop:
+            digest_loop.cancel()
+        voice_retention.cancel()
         # assistant-014 (аудит 12.11): lifecycle не отменял safari_cleanup,
         # email-поллер и фоновые задачи _spawn_bg — оставались запущенными
         # при остановке сервера
         safari_cleanup.cancel()
         email_mod.stop_poller()
+        inbox_collector.stop()
         for bg in list(_BG_TASKS):
             bg.cancel()
         notify.stop()
@@ -736,6 +781,33 @@ async def _llm_probe_loop() -> None:
         await asyncio.sleep(max(60, config.LLM_PROBE_INTERVAL_S))
 
 
+async def _probe_storm_alert_loop() -> None:
+    """Разовый алерт о probe-шторме (2026-11-25-T1418): раз в
+    PROBE_STORM_CHECK_INTERVAL_S супервизор проверяет непрерывный probe-простой
+    агентов (leases.probe_storm_alert по артефактам agent-loop.sh, T1059) и
+    шлёт владельцу одно уведомление — не чаще раза в PROBE_STORM_ALERT_COOLDOWN_S.
+    Простой очереди из-за сбоев o3-шлюза иначе невидим: health показывает
+    loop_alive=True, а задачи не берутся часами (ночь 24→25.11 — 13 ч 22 мин).
+    От алерта по чужому старому шторму при рестарте защищает не задержка
+    старта, а probe_stall_s: шторм засчитывается только при активном
+    бэкоффе (probe-until в будущем, протухший игнорируется), а кулдаун-маркер
+    state/runtime/probe-storm-alert.last переживает рестарт.
+    Первый тик — через 2 мин после старта, как у соседних циклов
+    (_llm_probe_loop): дать сервису подняться."""
+    await asyncio.sleep(120)
+    while True:
+        try:
+            text = await asyncio.to_thread(leases.probe_storm_alert)
+            if text:
+                await notify.notify_all(text)
+            observability.record_ok("probe_storm")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            observability.record_fail("probe_storm", e)
+        await asyncio.sleep(max(60, config.PROBE_STORM_CHECK_INTERVAL_S))
+
+
 async def _backup_loop() -> None:
     # Первый тик — через 10 мин, не сразу при старте (T687): 11.11 каждый из
     # 10 рестартов порождал полный бэкап 752 МБ, а промежуточный сервер
@@ -780,7 +852,15 @@ app.include_router(settings.router)
 app.include_router(system.router)
 app.include_router(compute_api.router)
 app.include_router(execution_api.router)
+app.include_router(actions_api.router)
+app.include_router(goals_api.router)
+app.include_router(test_factory_api.router)
+app.include_router(test_factory_api.list_router)
+app.include_router(bug_reproducer_api.router)
+app.include_router(bug_reproducer_api.list_router)
 app.include_router(chief_api.router)
+from server import voice as voice_mod
+app.include_router(voice_mod.router)
 
 
 @app.middleware("http")
@@ -1571,6 +1651,103 @@ def learning_promote_shadow():
     return learning.promote_shadow()
 
 
+# --- Обучение на действиях владельца (промпт 04/30, T1513) ------------------
+
+@app.post("/api/learning/feedback")
+def learning_feedback(payload: dict):
+    """Захват исправления владельца как FeedbackExample + proposed-правило."""
+    if not preferences.enabled():
+        raise HTTPException(403, "learning-by-demonstration выключен (ASSISTANT_PREFERENCES=0)")
+    task_id = str(payload.get("task_id") or "").strip()
+    instruction = str(payload.get("user_instruction") or "").strip()
+    if not task_id or not instruction:
+        raise HTTPException(400, "task_id и user_instruction обязательны")
+    res = preferences.capture_feedback(
+        task_id=task_id,
+        user_instruction=instruction,
+        original=str(payload.get("original") or ""),
+        edited=str(payload.get("edited") or ""),
+        context_scope=payload.get("context_scope") or {},
+        event_id=str(payload.get("event_id") or "") or None,
+        actor=str(payload.get("actor") or "owner"),
+    )
+    if res.get("error"):
+        raise HTTPException(422, res["error"])
+    return res
+
+
+@app.get("/api/learning/proposals")
+def learning_proposals():
+    """Предложенные правила, ожидающие решения владельца."""
+    return {"proposals": preferences.list_proposals(),
+            "enabled": preferences.enabled()}
+
+
+@app.get("/api/learning/rules")
+def learning_rules(status: str = ""):
+    return {"rules": preferences.list_rules(status=status),
+            "stats": preferences.stats()}
+
+
+@app.get("/api/learning/rules/for-task/{task_id}")
+def learning_rules_for_task(task_id: str):
+    """Правила, применимые к задаче (scope по тегам) + лог применений."""
+    t = store.read_task(task_id)
+    if not t:
+        raise HTTPException(404, "task not found")
+    m = preferences.match_rules(tags=t.get("tags") or [],
+                                task_type=str(t.get("category") or ""))
+    for r in m["applied"]:
+        try:
+            preferences.record_usage(r["rule_id"], task_id,
+                                     reason="matched by scope",
+                                     run_id="")
+        except KeyError:
+            continue
+    return m
+
+
+@app.post("/api/learning/rules/{rule_id}/approve")
+def learning_rule_approve(rule_id: str, payload: dict):
+    try:
+        r = preferences.decide_rule(
+            rule_id, "approve", by=str(payload.get("by") or "owner"),
+            text=payload.get("text"), scope=payload.get("scope"))
+    except KeyError:
+        raise HTTPException(404, "rule not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"rule": r}
+
+
+@app.post("/api/learning/rules/{rule_id}/reject")
+def learning_rule_reject(rule_id: str, payload: dict):
+    try:
+        r = preferences.decide_rule(rule_id, "reject",
+                                    by=str(payload.get("by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "rule not found")
+    return {"rule": r}
+
+
+@app.post("/api/learning/rules/{rule_id}/disable")
+def learning_rule_disable(rule_id: str, payload: dict):
+    try:
+        r = preferences.decide_rule(rule_id, "disable",
+                                    by=str(payload.get("by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "rule not found")
+    return {"rule": r}
+
+
+@app.get("/api/learning/rules/{rule_id}/usage")
+def learning_rule_usage(rule_id: str):
+    try:
+        return preferences.rule_usage(rule_id)
+    except KeyError:
+        raise HTTPException(404, "rule not found")
+
+
 @app.post("/api/model-router/rank")
 def model_router_rank(payload: dict):
     """Диагностика роутера: упорядоченные кандидаты под задачу (без вызовов)."""
@@ -1578,6 +1755,60 @@ def model_router_rank(payload: dict):
     role = str(payload.get("role") or "exec")
     return {"enabled": model_router.enabled(),
             "candidates": model_router.rank(task, role)}
+
+
+# --- Умная экономия моделей (фича 26/30, T1500) ------------------------------
+
+@app.get("/api/models/capabilities")
+def models_capabilities():
+    """Возможности моделей: паспортные и проверенные свойства пар
+    (расширение /api/llm/registry контрактом schema_version фичи 26)."""
+    return {"schema_version": routing.SCHEMA_VERSION,
+            "models": model_registry.read_all()}
+
+
+@app.post("/api/routing/simulate")
+def routing_simulate(payload: dict):
+    """RouteDecision без выполнения и без записи: hard-фильтры, ранжирование,
+    selected + reason (симуляция «что выберет роутер»)."""
+    task = payload.get("task") or {}
+    role = str(payload.get("role") or "exec")
+    return routing.decide(task, role, persist=False)
+
+
+@app.get("/api/routing/decisions/{task_id}")
+def routing_decision(task_id: str):
+    """Последнее RouteDecision задачи («почему выбрана модель» для UI)."""
+    decision = routing.load_decision(task_id)
+    if not decision:
+        raise HTTPException(404, "нет записи маршрутизации для задачи")
+    return decision
+
+
+@app.get("/api/routing/config")
+def routing_config():
+    """Canary-конфиг и статистика; при регрессии ok-rate canary против
+    базы — автоматический rollback (фиксируется actor=auto-rollback)."""
+    return {"config": routing.get_config(),
+            "rollback": routing.maybe_rollback()}
+
+
+@app.post("/api/routing/config/canary")
+def routing_canary_config(request: Request, payload: dict):
+    """Canary-режим: доля задач на перестановку роутером. Только владелец
+    (require_owner_decision): агенты и UI-кнопки согласием не являются."""
+    security_mod.require_owner_decision(request, "routing.canary")
+    enabled = payload.get("enabled")
+    percent = payload.get("canary_percent")
+    actor = (request.headers.get("x-assistant-agent") or "owner").strip() or "owner"
+    try:
+        cfg = routing.save_config(
+            enabled=bool(enabled) if enabled is not None else None,
+            canary_percent=int(percent) if percent is not None else None,
+            actor=actor)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return {"config": cfg}
 
 
 def _caps(payload_or_param) -> set[str]:
@@ -2262,6 +2493,52 @@ def create_task(payload: dict):
             store.append_log(t["id"],
                              "⚠ Распараллеливание не запущено: %s" % e)
     return t
+
+
+# --- Фабрика навыков (P1-06, T1514): предложения из повторяемых задач ---
+# Роуты регистрируются ДО /api/skills/{name}: иначе name="opportunities"
+# перехватит GET.
+
+@app.get("/api/skills/opportunities")
+def skill_opportunities():
+    """Предложения новых навыков из кластеров повторяемых done-задач."""
+    if not skill_factory.enabled():
+        raise HTTPException(400, "фабрика навыков выключена "
+                                 "(ASSISTANT_SKILL_FACTORY=0)")
+    return skill_factory.list_opportunities()
+
+
+@app.post("/api/skills/opportunities/{cluster_id}/draft")
+def skill_opportunity_draft(cluster_id: str):
+    """Черновик навыка из предложения (idempotency по cluster_id).
+    Навык НЕ создаётся — владелец проверяет и сохраняет в редакторе."""
+    if not skill_factory.enabled():
+        raise HTTPException(400, "фабрика навыков выключена "
+                                 "(ASSISTANT_SKILL_FACTORY=0)")
+    try:
+        res = skill_factory.create_draft(cluster_id, actor="owner")
+    except KeyError:
+        raise HTTPException(404, "opportunity not found")
+    audit.record("skill_factory.draft", actor="owner",
+                 resource=cluster_id, result="drafted")
+    loop = _event_loop()
+    _post_event(loop, {"type": "skill:updated",
+                       "name": res["draft"].get("name")})
+    return res
+
+
+@app.post("/api/skills/opportunities/{cluster_id}/dismiss")
+def skill_opportunity_dismiss(cluster_id: str):
+    """Скрыть предложение навыка (решение владельца)."""
+    if not skill_factory.enabled():
+        raise HTTPException(400, "фабрика навыков выключена "
+                                 "(ASSISTANT_SKILL_FACTORY=0)")
+    o = skill_factory.dismiss_opportunity(cluster_id)
+    if not o:
+        raise HTTPException(404, "opportunity not found")
+    audit.record("skill_factory.dismiss", actor="owner", resource=cluster_id,
+                 result="dismissed")
+    return {"ok": True}
 
 
 # --- Типизированные задачи (навыки): сводки и накопление опыта ---
@@ -2989,6 +3266,281 @@ def decide_knowledge_entry(kid: str, payload: dict):
     return dict(ok=True, entry=entry)
 
 
+# --- Свежесть знаний (промпт 19/30, волна P0, T1497) -------------------------
+
+@app.get("/api/knowledge/stale")
+def list_stale_knowledge():
+    """Записи, требующие проверки: изменившийся/недоступный исходник
+    (provenance_ref), истёкший valid_until. Возраст сам по себе знание
+    не помечает. Возвращает причины и метрики (stale share, время проверки)."""
+    if not knowledge_engine.enabled():
+        raise HTTPException(403, "knowledge engine выключен")
+    return knowledge_engine.stale_report()
+
+
+@app.post("/api/knowledge/scan-freshness")
+def scan_knowledge_freshness():
+    """Скан всех записей: изменившиеся/пропавшие исходники помечаются
+    stale (с историей); rejected — только пометка needs_revisit."""
+    if not knowledge_engine.enabled():
+        raise HTTPException(403, "knowledge engine выключен")
+    return knowledge_engine.scan_freshness()
+
+
+@app.post("/api/knowledge/entries/item/revalidate")
+def revalidate_knowledge_entry(kid: str, payload: dict | None = None):
+    """«Проверить актуальность»: сверить исходник с записанным хэшем,
+    зафиксировать last_checked_at/историю. Статус не меняет — решение
+    за владельцем. Повторный вызов идемпотентен."""
+    if not knowledge_engine.enabled():
+        raise HTTPException(403, "knowledge engine выключен")
+    try:
+        result = knowledge_engine.revalidate(
+            kid, by=str((payload or {}).get("by") or "owner"))
+    except ValueError as exc:
+        status = 404 if "не найдено" in str(exc) else 400
+        raise HTTPException(status, str(exc))
+    return dict(ok=True, **result)
+
+
+@app.post("/api/knowledge/entries/item/supersede")
+def supersede_knowledge_entry(kid: str, payload: dict):
+    """Заменить знание новой версией: новая запись (supersedes), старая —
+    superseded + superseded_by. История старой записи сохраняется."""
+    if not knowledge_engine.enabled():
+        raise HTTPException(403, "knowledge engine выключен")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    try:
+        entry = knowledge_engine.supersede(
+            kid, payload, by=str(payload.get("actor") or "owner"))
+    except ValueError as exc:
+        status = 404 if "не найдено" in str(exc) else 400
+        raise HTTPException(status, str(exc))
+    return dict(ok=True, entry=entry)
+
+
+# --- Умные дайджесты (промпт 12/30, волна P1, T1508) -------------------------
+# Персональные обзоры изменений из events.outbox + снимка задач:
+# server/digests.py. Prod-рассылка выключена по умолчанию (send_enabled),
+# test-send только в разрешённый тестовый чат.
+
+@app.get("/api/digests/preview")
+def digests_preview(hours: int = 24):
+    """Dry-run сборка дайджеста за окно (run не пишется, ничего не шлётся)."""
+    if not config.DIGESTS_ENABLED:
+        raise HTTPException(403, "дайджесты выключены (ASSISTANT_DIGESTS_ENABLED=0)")
+    try:
+        return digests.preview(hours=hours)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/digests/settings")
+def digests_get_settings():
+    return dict(settings=digests.read_settings(),
+                enabled=config.DIGESTS_ENABLED)
+
+
+@app.patch("/api/digests/settings")
+def digests_patch_settings(payload: dict):
+    """DigestDefinition: frequency/timezone/send_hour/quiet_*/max_items/
+    send_enabled/test_chat_id. Производственная рассылка включается только
+    осознанно владельцем (send_enabled)."""
+    try:
+        s = digests.write_settings(payload or dict(), actor="owner")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return dict(settings=s)
+
+
+@app.get("/api/digests/history")
+def digests_history(limit: int = 20):
+    return dict(runs=digests.list_runs(limit=limit))
+
+
+@app.post("/api/digests/test-send")
+def digests_test_send(payload: dict | None = None):
+    """Тестовая отправка дайджеста ТОЛЬКО в разрешённый тестовый чат
+    (settings.test_chat_id); не настроен -> 400. Production-канал не
+    затрагивается."""
+    if not config.DIGESTS_ENABLED:
+        raise HTTPException(403, "дайджесты выключены (ASSISTANT_DIGESTS_ENABLED=0)")
+    try:
+        dig = digests.test_send(hours=(payload or dict()).get("hours", 24))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return dict(ok=dig.get("delivery_status") == "sent",
+                digest=dig)
+
+
+# --- Реестр решений (промпт 20/30, волна P0, T1496) --------------------------
+# Управляемое хранилище существенных решений поверх Knowledge Engine:
+# server/decisions.py — фасад над kind=decision/rejected записями.
+
+@app.get("/api/decisions")
+def list_decisions(scope: str = "", q: str = "", type: str = "",
+                   status: str = "", service: str = "", code_ref: str = "",
+                   actor: str = "owner", limit: int = 50):
+    """Поиск по реестру решений: гибрид (service/code_ref/тема/текст).
+    Перед выдачей рекомендации агент вызывает search по соответствующему
+    scope — повтор старого отклонённого предложения помечается
+    already_decided с причиной и условием пересмотра."""
+    try:
+        entries = decisions.search(scope=scope, query=q, service=service,
+                                   code_ref=code_ref, d_type=type,
+                                   status=status, actor=actor, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return dict(entries=entries, types=list(decisions.TYPES),
+                enabled=knowledge_engine.enabled())
+
+
+@app.post("/api/decisions")
+def create_decision(payload: dict):
+    """Создать запись реестра решений. Запись от агента всегда остаётся
+    proposed: неподтверждённое предложение агента — не решение владельца."""
+    if not knowledge_engine.enabled():
+        raise HTTPException(403, "knowledge engine выключен")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    try:
+        entry = decisions.create(payload, actor=str(payload.get("actor") or "owner"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return dict(ok=True, entry=entry)
+
+
+@app.post("/api/decisions/{decision_id}/propose-revisit")
+def propose_decision_revisit(decision_id: str, payload: dict):
+    """Предложение пересмотра: новая proposed-запись, связанная со старым
+    решением (revisits). Старое решение не отменяется автоматически."""
+    if not knowledge_engine.enabled():
+        raise HTTPException(403, "knowledge engine выключен")
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    try:
+        entry = decisions.propose_revisit(decision_id, payload,
+                                          actor=str(payload.get("actor") or "owner"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return dict(ok=True, entry=entry)
+
+
+@app.get("/api/decisions/{decision_id}/history")
+def decision_history(decision_id: str, actor: str = "owner"):
+    """История решения: версии, статусы, связанные предложения пересмотра."""
+    try:
+        return decisions.history(decision_id, actor=actor)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+
+
+# server/contacts.py — Relationship Context (промпт 11/30, T1509).
+
+def _contacts_or_403():
+    if not contacts_mod.enabled():
+        raise HTTPException(403, "contacts выключен")
+    if not config.CONTACTS_ENABLED:
+        raise HTTPException(403, "contacts выключены")
+
+
+@app.get("/api/contacts")
+def list_contacts(q: str = "", scope: str = "", actor: str = "owner"):
+    """Поиск контактов по идентификаторам/имени. Личное (personal) видно
+    только владельцу; одинаковое имя не объединяет контакты."""
+    _contacts_or_403()
+    return dict(entries=contacts_mod.list_contacts(q=q, scope=scope, actor=actor),
+                enabled=contacts_mod.enabled())
+
+
+@app.post("/api/contacts")
+def create_contact(payload: dict):
+    """Создать контакт: identifiers (email:/handle:), scope, display_name.
+    Имя не является ключом идентичности — только identifiers."""
+    _contacts_or_403()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    try:
+        contact = contacts_mod.create_contact(
+            payload, actor=str(payload.get("actor") or "owner"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return dict(ok=True, entry=contact)
+
+
+@app.get("/api/contacts/{contact_id}/context")
+def contact_context(contact_id: str, actor: str = "owner"):
+    """Контекстная карточка: обязательства, последние темы, открытые вопросы,
+    факты с источниками. Только факты с источниками; stale/удалённые
+    источники помечены и активными не считаются."""
+    _contacts_or_403()
+    try:
+        return contacts_mod.context_card(contact_id, actor=actor)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/api/contacts/{contact_id}/facts")
+def add_contact_fact(contact_id: str, payload: dict):
+    """Добавить факт с обязательным source_ref (task:<id>)."""
+    _contacts_or_403()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    try:
+        fact = contacts_mod.add_fact(contact_id, payload,
+                                     actor=str(payload.get("actor") or "owner"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    return dict(ok=True, entry=fact)
+
+
+@app.post("/api/contacts/{contact_id}/merge")
+def merge_contact(contact_id: str, payload: dict):
+    """Объединение контактов только вручную и с подтверждением
+    (confirm=true); повторное объединение уже объединённого — 409."""
+    _contacts_or_403()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    other_id = str(payload.get("other_id") or "").strip()
+    if not other_id:
+        raise HTTPException(400, "other_id обязателен")
+    try:
+        contact = contacts_mod.merge_contacts(
+            contact_id, other_id, actor=str(payload.get("actor") or "owner"),
+            confirm=bool(payload.get("confirm")))
+    except ValueError as exc:
+        if "уже объединён" in str(exc):
+            raise HTTPException(409, str(exc))
+        raise HTTPException(400, str(exc))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    return dict(ok=True, entry=contact)
+
+
+@app.post("/api/contacts/{contact_id}/split")
+def split_contact(contact_id: str, payload: dict):
+    """Разделение ошибочно объединённого контакта с подтверждением;
+    история merge/split сохраняется у обеих записей."""
+    _contacts_or_403()
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "payload должен быть объектом")
+    try:
+        contact = contacts_mod.split_contact(
+            contact_id, list(payload.get("identifiers") or []),
+            actor=str(payload.get("actor") or "owner"),
+            confirm=bool(payload.get("confirm")))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    return dict(ok=True, entry=contact)
+
+
 @app.post("/api/skills/{name}/publish")
 def publish_skill(name: str, payload: dict | None = None):
     """Опубликовать версию навыка: текущий черновик фиксируется как
@@ -3278,6 +3830,29 @@ def task_quality_result(task_id: str, check_id: str, payload: dict):
     _post_event(loop, {"type": "task:updated", "task": t})
     return t
 
+@app.post("/api/tasks/{task_id}/quality/{check_id}/waive")
+def task_quality_waive(task_id: str, check_id: str, payload: dict):
+    """Промпт 02/30 (Proof of Work): прощение гейта — ТОЛЬКО владелец,
+    с обязательной причиной и аудитом. waived не блокирует завершение,
+    но и не считается пройденным (уровень проверки не поднимает).
+    Тело: {"reason": "...", "by"?} — by != owner даёт 403."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    try:
+        t = quality.waive_check(
+            task_id, check_id, str(payload.get("reason") or ""),
+            by=str(payload.get("by") or "owner"))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "проверка не найдена")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, {"type": "task:updated", "task": t})
+    return t
+
+
 # --- Структурированные результаты (этап 03, T515) -------------------------
 
 @app.post("/api/tasks/{task_id}/result")
@@ -3305,6 +3880,69 @@ def task_result_submit(task_id: str, payload: dict):
                 verification=results_engine.verification(task_id))
 
 
+@app.get("/api/tasks/{task_id}/results/structured")
+def task_result_blocks_get(task_id: str):
+    """Интерактивные блоки результата чата (T1520): зарегистрированные на
+    сервере блоки (table/diff/chart/approval) с текущими ревизиями и
+    решениями владельца."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import result_blocks
+    return result_blocks.list_blocks(task_id)
+
+
+@app.post("/api/tasks/{task_id}/results/blocks")
+def task_result_blocks_publish(task_id: str, payload: dict):
+    """Прямая публикация блоков (без заметки): payload.blocks — список
+    валидных блоков; повторная публикация с изменёнными данными — rev+1."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import result_blocks
+    raw = payload.get("blocks")
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(400, "blocks: непустой массив")
+    try:
+        blocks = [result_blocks.validate_block(b) for b in raw]
+        doc = result_blocks.publish(task_id, blocks,
+                                    actor=str(payload.get("actor") or "agent"),
+                                    attempt_id=payload.get("attempt_id"))
+    except result_blocks.ResultBlockError as e:
+        raise HTTPException(422, str(e))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    _post_event(_event_loop(), {"type": "task:updated", "task": store.read_task(task_id)})
+    return {"task_id": task_id, "blocks": doc["blocks"]}
+
+
+@app.post("/api/tasks/{task_id}/results/blocks/{block_id}/actions/{action_id}")
+def task_result_block_action(task_id: str, block_id: str, action_id: str,
+                             payload: dict):
+    """Применить решение владельца к approval-действию блока. Ревизия
+    проверяется сервером: устаревший блок (409) требует перечитать
+    актуальную версию; повторный вызов идемпотентен."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import result_blocks
+    try:
+        out = result_blocks.apply_action(
+            task_id, block_id, action_id,
+            decision=str(payload.get("decision") or ""),
+            actor=str(payload.get("actor") or "owner"),
+            expected_revision=payload.get("expected_revision"),
+            comment=payload.get("comment"))
+    except result_blocks.ResultRevisionConflict as e:
+        raise HTTPException(409, {"code": "result_block_revision",
+                                  "block_id": e.block_id,
+                                  "revision": e.revision})
+    except result_blocks.ResultBlockError as e:
+        raise HTTPException(422, str(e))
+    except KeyError as e:
+        raise HTTPException(404, f"не найдено: {e.args[0]}")
+    _post_event(_event_loop(), {"type": "task:updated", "task": store.read_task(task_id)})
+    return {"task_id": task_id, "block": out["block"],
+            "already_applied": out["already_applied"]}
+
+
 @app.get("/api/tasks/{task_id}/result")
 def task_result_get(task_id: str):
     """Структурированный результат + доказательства, приёмка (Acceptance
@@ -3322,12 +3960,1674 @@ def task_result_get(task_id: str):
                 evidence=evidence)
 
 
+@app.get("/api/tasks/{task_id}/outcome")
+def task_outcome_get(task_id: str):
+    """Промпт 02/30: исход задачи раздельно — исполнение (статус задачи,
+    результат реестра) и проверка (уровни L1-L5, гейты, evidence)."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    from server import uncertainty as uncertainty_engine
+    t = store.read_task(task_id)
+    data = results_engine.read_result_full(task_id)
+    return dict(
+        task_id=task_id,
+        execution_status=str(t.get("status") or ""),
+        execution_result=str(t.get("result") or "")[:2000],
+        outcome=results_engine.get_outcome(task_id) or None,
+        verification=results_engine.verification(task_id),
+        uncertainties=uncertainty_engine.summary(task_id),
+        saved_by=(data.get("meta") or dict()).get("saved_by") if data else None,
+        last_verify=(data.get("meta") or dict()).get("last_verify") if data else None,
+    )
+
+
+@app.get("/api/tasks/{task_id}/evidence")
+def task_evidence_get(task_id: str):
+    """Промпт 02/30: EvidenceRegistry задачи — зарегистрированные артефакты
+    (sha256, попытка-производитель, scope) + статусы проверки ссылок
+    evidence_refs результата. Наличие ссылки само по себе не делает её
+    доказательством: целостность и существование проверяются фактическим
+    чтением артефакта."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    data = results_engine.read_result_full(task_id)
+    evidence = results_engine.validate_evidence(
+        task_id, data["result"] if data else None)
+    return dict(task_id=task_id,
+                artifacts=results_engine.artifacts(task_id),
+                evidence=evidence,
+                last_verify=(data.get("meta") or dict()).get("last_verify")
+                if data else None)
+
+
+@app.post("/api/tasks/{task_id}/verify")
+def task_verify(task_id: str, payload: dict):
+    """Промпт 02/30: серверная перевалидация результата — L1-схема,
+    целостность evidence, приёмка. При проблемах outcome понижается до
+    needs_rework (в т.ч. после verified — evidence stale). Движок НЕ
+    выставляет verified: правильность подтверждают независимое ревью (L4)
+    и владелец (L5). Тело: {"by"?}."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import results as results_engine
+    from server import uncertainty as uncertainty_engine
+    try:
+        out = results_engine.verify_result(
+            task_id, by=str(payload.get("by") or "system"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    # детектор неопределённости: дешёвый прогон при каждой перевалидации;
+    # verdict информативный — решение о блокировке принимает risk-policy
+    uncertainty_engine.detect(task_id, by="system")
+    out = dict(out, uncertainties=uncertainty_engine.summary(task_id))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return out
+
+
 @app.get("/api/results")
 def results_registry(category: str = "", outcome: str = ""):
     """Result Registry: сохранённые типизированные результаты (опционально
     ?category=development|audit|research|oms_answer|calculation|general)."""
     from server import results as results_engine
     return dict(results=results_engine.registry(category or None, outcome or None))
+
+
+
+
+# --- Карта доказательств (промпт 17/30, T1494) -------------------------------
+
+def _find_claim(claim_id):
+    """Claim по id в любом файле state/claims/ (id уникальны в пределах
+    задачи; при коллизии между задачами — ошибка неоднозначности)."""
+    from server import evidence_map
+    matches = []
+    if config.CLAIMS.exists():
+        for p in sorted(config.CLAIMS.glob("*.json")):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            for c in (data or dict()).get("claims") or []:
+                if c.get("claim_id") == claim_id:
+                    matches.append((data.get("task_id") or p.stem, c))
+    if not matches:
+        return None, None
+    if len(matches) > 1:
+        raise HTTPException(400, "claim_id неоднозначен: укажите task_id")
+    return matches[0]
+
+
+@app.get("/api/tasks/{task_id}/claims")
+def task_claims_get(task_id: str, include_owner: bool = True):
+    """Карта доказательств задачи (промпт 17/30): ручные claims, claims из
+    находок результата и явные пробелы (gaps). include_owner=False —
+    владелец-only артефакты скрыты (агенты)."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import evidence_map
+    return evidence_map.claims_map(task_id, include_owner=include_owner)
+
+
+@app.post("/api/tasks/{task_id}/claims")
+def task_claim_create(task_id: str, payload: dict):
+    """Добавить утверждение с опциональными подтверждениями: {"text", "kind"?,
+    "attempt_id"?, "by"?, "evidence"?: [{"source_type", "artifact_id",
+    "relation"?, "note"?, "origin"?}]}. Новый claim всегда unverified —
+    статус меняет только POST /api/claims/<claim_id>/verify."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import evidence_map
+    try:
+        claim = evidence_map.add_claim(
+            task_id, payload.get("text"),
+            kind=str(payload.get("kind") or "assertion"),
+            attempt_id=str(payload.get("attempt_id") or ""),
+            by=str(payload.get("by") or "owner"),
+            evidence=payload.get("evidence"))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return claim
+
+
+@app.get("/api/claims/{claim_id}/evidence")
+def claim_evidence_get(claim_id: str, include_owner: bool = True):
+    """Подтверждения утверждения (промпт 17/30): записи Evidence с
+    источником, sha256 и статусом целостности. Владелец-only артефакты
+    от не-владельца скрываются без раскрытия содержимого."""
+    from server import evidence_map
+    task_id, claim = _find_claim(claim_id)
+    if claim is None:
+        raise HTTPException(404, "claim not found")
+    records, restricted = [], []
+    for rec in claim.get("evidence_records") or []:
+        art, integrity = evidence_map._artifact_state(task_id, rec.get("artifact_id"))
+        art_full = store.read_artifact(task_id, rec.get("artifact_id")) or dict()
+        hidden = art_full.get("access") == "owner" and not include_owner
+        item = dict(rec, integrity=integrity, artifact=dict(
+            id=art_full.get("id"), name=art_full.get("name"),
+            type=art_full.get("type"), sha256=art_full.get("sha256"),
+            origin=art_full.get("origin"), access=art_full.get("access")))
+        if hidden:
+            item = dict(evidence_id=rec.get("evidence_id"),
+                        restricted=True, reason="доступен только владельцу")
+            restricted.append(rec.get("evidence_id"))
+        records.append(item)
+    return dict(claim_id=claim_id, task_id=task_id,
+                text=claim.get("text"), status=claim.get("status"),
+                verification=claim.get("verification"),
+                evidence=records, restricted=restricted)
+
+
+@app.post("/api/claims/{claim_id}/verify")
+def claim_verify(claim_id: str, payload: dict):
+    """Перевалидация связки claim→evidence (промпт 17/30): целостность
+    sha256 источников, противоречия, актуальность. Идемпотентна; supported
+    присваивается только при суждении (method=human|llm), детерминированная
+    проверка фиксирует факты. Тело: {"by"?, "method"?, "note"?}."""
+    from server import evidence_map
+    task_id, claim = _find_claim(claim_id)
+    if claim is None:
+        raise HTTPException(404, "claim not found")
+    try:
+        updated = evidence_map.verify_claim(
+            task_id, claim_id,
+            by=str(payload.get("by") or "owner"),
+            method=str(payload.get("method") or "deterministic"),
+            note=str(payload.get("note") or ""))
+    except KeyError:
+        raise HTTPException(404, "claim not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return dict(claim_id=claim_id, task_id=task_id,
+                status=updated.get("status"),
+                checked_at=updated.get("checked_at"),
+                verification=updated.get("verification"))
+
+
+@app.get("/api/evidence/{evidence_id}/preview")
+def evidence_preview_endpoint(evidence_id: str, viewer: str = "owner"):
+    """Компактное превью подтверждения (промпт 17/30): источник, sha256,
+    excerpt содержимого артефакта. viewer=agent и owner-only артефакт —
+    403 без содержимого (отказ без утечки)."""
+    from server import evidence_map
+    try:
+        return evidence_map.evidence_preview(evidence_id, viewer=viewer)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+
+# --- Совет экспертов (AI Council, промпт 05/30, T1503) ------------------------
+
+@app.get("/api/tasks/{task_id}/council")
+def task_council_get(task_id: str):
+    """Совет экспертов задачи (промпт 05/30): прогон, мнения экспертов,
+    сравнение reviewer и решение. 404, если совет не запускался."""
+    from server import council
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    run = council.council_get(task_id)
+    if run is None:
+        raise HTTPException(404, "council not found: прогон не запускался")
+    return run
+
+
+@app.post("/api/tasks/{task_id}/council/run")
+def task_council_run(task_id: str, payload: dict):
+    """Запустить совет экспертов (промпт 05/30): независимые варианты от
+    разных пар provider/model по общему брифу, сравнение reviewer по рубрике.
+    Тело: {"max_experts"?, "criteria"?, "timeout_s"?, "budget"?,
+    "idempotency_key"?, "actor"?}. Повторный вызов с тем же
+    idempotency_key возвращает существующий прогон. Исполнение фоновое —
+    статус смотрите в GET /api/tasks/{task_id}/council."""
+    from server import council
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    try:
+        run = council.run_council(
+            task_id,
+            max_experts=int(payload.get("max_experts") or council.DEFAULT_MAX_EXPERTS),
+            criteria=payload.get("criteria"),
+            timeout_s=int(payload.get("timeout_s") or council.DEFAULT_TIMEOUT_S),
+            budget=int(payload.get("budget") or council.DEFAULT_BUDGET),
+            idempotency_key=str(payload.get("idempotency_key") or ""),
+            actor=str(payload.get("by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return run
+
+
+@app.post("/api/tasks/{task_id}/council/decision")
+def task_council_decision(task_id: str, payload: dict):
+    """Решение владельца по совету: {"selected", "comment"?, "by"?,
+    "verified_by"?: [{"kind", "ref"}]}. verified_by — только фактические
+    проверки (тесты/артефакты); предпочтение reviewer проверкой не является
+    и в UI помечается отдельно."""
+    from server import council
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    try:
+        run = council.owner_decision(
+            task_id, str(payload.get("selected") or ""),
+            comment=str(payload.get("comment") or ""),
+            by=str(payload.get("by") or "owner"),
+            verified_by=payload.get("verified_by"))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return run
+
+
+# --- Живая карта проектов (промпт 23/30, T1519) -------------------------------
+
+@app.get("/api/graph/neighbors")
+def graph_neighbors(kind: str, id: str, viewer: str = "owner"):
+    """Рёбра сущности карты (промпт 23/30): производные из frontmatter state/
+    + подтверждённые/предложенные ручные. viewer=agent — personal/acl-записи
+    знаний скрыты до выборок (рёбра к ним не возвращаются, даже идентификатор)."""
+    if not config.GRAPH_ENABLED:
+        raise HTTPException(404, "карта проектов выключена")
+    from server import graph_map
+    if kind not in graph_map.KINDS:
+        raise HTTPException(400, "kind — одно из %s" % "|".join(graph_map.KINDS))
+    return graph_map.neighbors(kind, id, viewer=viewer)
+
+
+@app.get("/api/graph/impact")
+def graph_impact(kind: str, id: str, depth: int = 3, max_nodes: int = 200,
+                 viewer: str = "owner"):
+    """Радиус влияния сущности (промпт 23/30): обратная достижимость с
+    ограничением глубины и числа узлов. Что затронет изменение сущности —
+    задачи, решения, документация, скилы. Только чтение, ничего не меняет."""
+    if not config.GRAPH_ENABLED:
+        raise HTTPException(404, "карта проектов выключена")
+    from server import graph_map
+    if kind not in graph_map.KINDS:
+        raise HTTPException(400, "kind — одно из %s" % "|".join(graph_map.KINDS))
+    try:
+        return graph_map.impact(kind, id, depth=depth, max_nodes=max_nodes,
+                                viewer=viewer)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/graph/edges/propose")
+def graph_edge_propose(payload: dict):
+    """Предложить ручное ребро карты: {"from": {kind,id}, "to": {kind,id},
+    "relation", "note"?, "by"?, "source_ref"?}. Независимо от автора ребро
+    создаётся status=proposed — подтверждает владелец (approve)."""
+    if not config.GRAPH_ENABLED:
+        raise HTTPException(404, "карта проектов выключена")
+    from server import graph_map
+    try:
+        edge = graph_map.propose_edge(
+            payload.get("from"), payload.get("to"),
+            str(payload.get("relation") or ""),
+            note=str(payload.get("note") or ""),
+            by=str(payload.get("by") or "agent"),
+            source_ref=str(payload.get("source_ref") or "manual"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return edge
+
+
+@app.post("/api/graph/edges/{edge_id}/approve")
+def graph_edge_approve(edge_id: str, payload: dict):
+    """Решение владельца по proposed-ребру: {"approve": true|false, "by"?} —
+    confirmed либо rejected. Только владелец."""
+    if not config.GRAPH_ENABLED:
+        raise HTTPException(404, "карта проектов выключена")
+    from server import graph_map
+    if str(payload.get("by") or "owner") != "owner":
+        raise HTTPException(403, "подтверждение связи — решение владельца")
+    try:
+        edge = graph_map.approve_edge(edge_id, by="owner",
+                                      approve=bool(payload.get("approve", True)))
+    except KeyError:
+        raise HTTPException(404, "edge not found")
+    return edge
+
+
+# --- Протоколы встреч (промпт 10/30, T1511) -----------------------------------
+
+@app.post("/api/meetings/import")
+def meeting_import(payload: dict):
+    """Импорт стенограммы встречи (промпт 10/30): {"transcript_text",
+    "title"?, "occurred_at"?, "timezone"?, "participants"?, "source_ref"?,
+    "by"?}. Разрешён только текст (аудио/видео отклоняются явно — STT
+    недоступен, молчаливой конвертации нет). Повторный импорт той же
+    стенограммы (sha256) возвращает существующую запись без дублей."""
+    from server import meetings
+    if payload.get("audio_base64") or payload.get("audio_url") or payload.get("video_url"):
+        raise HTTPException(
+            422, "STT недоступен: распознавание аудио не подключено. "
+                 "Передайте текстовую стенограмму (транскрипт встречи).")
+    try:
+        rec, created = meetings.import_meeting(
+            payload.get("transcript_text"),
+            title=str(payload.get("title") or ""),
+            occurred_at=payload.get("occurred_at"),
+            timezone=str(payload.get("timezone") or "Europe/Moscow"),
+            participants=payload.get("participants"),
+            source_ref=str(payload.get("source_ref") or ""),
+            permissions_note=str(payload.get("permissions_note") or ""),
+            by=str(payload.get("by") or "owner"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="meetings:changed", meeting_id=rec["meeting_id"]))
+    return dict(meeting_id=rec["meeting_id"], created=created,
+                meeting=meetings.meeting_summary(rec))
+
+
+@app.get("/api/meetings")
+def meetings_list(viewer: str = "owner"):
+    """Список импортированных встреч (промпт 10/30) со статусом протокола."""
+    from server import meetings
+    return dict(meetings=meetings.list_meetings(viewer=viewer))
+
+
+@app.get("/api/meetings/{meeting_id}")
+def meeting_get(meeting_id: str, viewer: str = "owner"):
+    """Запись встречи с черновиком протокола. viewer, не входящий в список
+    участников (и не владелец), получает 403 без содержимого."""
+    from server import meetings
+    try:
+        rec = meetings.get_meeting(meeting_id, viewer=viewer)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "meeting not found")
+    return dict(rec, minutes=meetings._minutes(rec))
+
+
+@app.post("/api/meetings/{meeting_id}/minutes")
+def meeting_minutes_update(meeting_id: str, payload: dict):
+    """Правка пунктов протокола: {"findings": [{"finding_id", "text"?,
+    "owner"?, "due_at"?, "verification"?, "action_task_id"?}], "by"?}.
+    Черновик правится на месте; правка после approve создаёт новую ревизию."""
+    from server import meetings
+    try:
+        rec = meetings.update_findings(meeting_id, payload.get("findings"),
+                                       by=str(payload.get("by") or "owner"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except KeyError:
+        raise HTTPException(404, "meeting not found")
+    loop = _event_loop()
+    _post_event(loop, dict(type="meetings:changed", meeting_id=meeting_id))
+    return dict(meeting_id=meeting_id,
+                minutes=meetings._minutes(rec), status=rec.get("status"))
+
+
+@app.post("/api/meetings/{meeting_id}/minutes/approve")
+def meeting_minutes_approve(meeting_id: str, payload: dict = None):
+    """Утвердить протокол: {"approved_by"?}. Только из черновика; до approve
+    внешние обязательства не создаются. Идемпотентен."""
+    from server import meetings
+    try:
+        rec, changed = meetings.approve_minutes(
+            meeting_id, approved_by=str((payload or {}).get("approved_by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "meeting not found")
+    loop = _event_loop()
+    _post_event(loop, dict(type="meetings:changed", meeting_id=meeting_id))
+    return dict(meeting_id=meeting_id, changed=changed,
+                minutes=meetings._minutes(rec), status=rec.get("status"))
+
+
+@app.post("/api/meetings/{meeting_id}/create-actions")
+def meeting_create_actions(meeting_id: str, payload: dict = None):
+    """Создать задачи из ПОДТВЕРЖДЁННЫХ поручений (только из утверждённого
+    протокола; повторный вызов дублей не создаёт). {"by"?}."""
+    from server import meetings
+    try:
+        created = meetings.create_actions(meeting_id,
+                                          by=str((payload or {}).get("by") or "owner"))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    except KeyError:
+        raise HTTPException(404, "meeting not found")
+    loop = _event_loop()
+    _post_event(loop, dict(type="meetings:changed", meeting_id=meeting_id))
+    return dict(meeting_id=meeting_id, created=created, created_count=len(created))
+
+
+@app.get("/api/meetings/{meeting_id}/minutes.md")
+def meeting_minutes_export(meeting_id: str, viewer: str = "owner"):
+    """Экспорт протокола в Markdown (промпт 10/30, п.7)."""
+    from server import meetings
+    try:
+        rec = meetings.get_meeting(meeting_id, viewer=viewer)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "meeting not found")
+    return PlainTextResponse(meetings.minutes_markdown(rec),
+                             media_type="text/markdown; charset=utf-8")
+
+
+# --- Проект из результата (промпт 30/30, T1516) ------------------------------
+
+@app.post("/api/tasks/{task_id}/to-project/preview")
+def task_to_project_preview(task_id: str):
+    """Черновик проекта из результата завершённой задачи (промпт 30/30):
+    подтверждённые рекомендации (confirmed/evidence_ok) становятся одобренными
+    этапами, refuted исключаются, unverified — proposed (требуют явного решения
+    владельца). Задачи НЕ создаются — только предложение для предпросмотра
+    и правок; подтверждение — POST .../to-project/confirm."""
+    from server import project_draft
+    try:
+        draft = project_draft.build_draft(task_id)
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return draft
+
+
+@app.post("/api/tasks/{task_id}/to-project/confirm")
+def task_to_project_confirm(task_id: str, payload: dict):
+    """Создать проект из черновика: {"draft_id", "idempotency_key"?,
+    "nodes"?: [{key, decision?, title?, text?}], "title"?, "goal"?,
+    "confirm_duplicate"?, "by"?}. Идемпотентно: повторный вызов с тем же
+    idempotency_key возвращает существующий проект, второй не создаётся.
+    Отклонённая (refuted) рекомендация одобрена быть не может."""
+    from server import project_draft
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    try:
+        out = project_draft.confirm_draft(
+            task_id, payload,
+            actor=str((payload or dict()).get("by") or "owner"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return out
+
+
+@app.get("/api/project-drafts/{draft_id}")
+def project_draft_get(draft_id: str):
+    """Черновик проекта по id (повторный предпросмотр после обновления
+    страницы; сохранённые правки владельца возвращаются)."""
+    from server import project_draft
+    draft = project_draft.get_draft(draft_id)
+    if not draft:
+        raise HTTPException(404, "draft not found")
+    return draft
+
+
+# --- Детектор неопределённости (промпт 18/30, T1495) --------------------------
+
+@app.get("/api/tasks/{task_id}/uncertainties")
+def task_uncertainties_get(task_id: str, detect: bool = False,
+                           unresolved: bool = False):
+    """Элементы неопределённости задачи (промпт 18/30): таксономия
+    (missing_source, stale_source, conflict, ambiguous_intent,
+    weak_evidence, uncertain_tool_outcome), impact и risk-policy. ?detect=1
+    сначала запускает дешёвый детерминированный валидатор (идемпотентный):
+    конфликты/stale из карты доказательств, находки и ограничения без
+    источников, непроверенные контрольные точки, открытые уточнения."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import uncertainty
+    if detect:
+        uncertainty.detect(task_id)
+    return uncertainty.list_uncertainties(
+        task_id, unresolved=True if unresolved else None)
+
+
+@app.post("/api/tasks/{task_id}/uncertainties")
+def task_uncertainty_create(task_id: str, payload: dict):
+    """Добавить элемент неопределённости вручную: {"statement", "type"?,
+    "impact"?, "claim_ref"?, "evidence_refs"?, "verification_action"?,
+    "by"?}. Новый элемент всегда unresolved — закрывает его только
+    POST .../uncertainties/<id>/resolve."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import uncertainty
+    try:
+        item = uncertainty.add_uncertainty(
+            task_id, payload.get("statement"),
+            utype=str(payload.get("type") or "weak_evidence"),
+            impact=str(payload.get("impact") or "medium"),
+            claim_ref=str(payload.get("claim_ref") or ""),
+            evidence_refs=payload.get("evidence_refs"),
+            verification_action=str(payload.get("verification_action") or ""),
+            by=str(payload.get("by") or "owner"),
+            attempt_id=str(payload.get("attempt_id") or ""))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return item
+
+
+@app.post("/api/tasks/{task_id}/uncertainties/detect")
+def task_uncertainty_detect(task_id: str, payload: dict = None):
+    """Запустить дешёвый валидатор неопределённости (идемпотентный):
+    сигналы → элементы, исчезнувшие сигналы закрываются. Возвращает карту
+    со сводкой и risk-policy verdict (allow_auto=false при нерешённом
+    high-impact элементе)."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import uncertainty
+    try:
+        return uncertainty.detect(
+            task_id, by=str((payload or {}).get("by") or "agent"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+
+
+@app.post("/api/tasks/{task_id}/uncertainties/{uncertainty_id}/resolve")
+def task_uncertainty_resolve(task_id: str, uncertainty_id: str,
+                             payload: dict):
+    """Закрыть элемент неопределённости: {"outcome": "resolved"|
+    "inconclusive"|"waived", "note"?, "by"?}. inconclusive — проверка не
+    дала основания: исход честно остаётся неподтверждённым (п. 7 промпта),
+    без выдуманных оснований. Идемпотентно."""
+    if not store.read_task(task_id):
+        raise HTTPException(404, "task not found")
+    from server import uncertainty
+    try:
+        item = uncertainty.resolve_uncertainty(
+            task_id, uncertainty_id,
+            outcome=str(payload.get("outcome") or "resolved"),
+            note=str(payload.get("note") or ""),
+            by=str(payload.get("by") or "owner"))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated", task=store.read_task(task_id)))
+    return item
+
+
+# --- Автоматический исследователь (промпт 22/30, T1504) -----------------------
+
+@app.get("/api/research/runs")
+def research_runs_list(task_id: str = ""):
+    """Список ResearchRun (новые сверху); ?task_id= — фильтр по задаче."""
+    from server import research
+    return dict(runs=research.list_runs(task_id or None))
+
+
+@app.post("/api/research/runs")
+def research_run_create(payload: dict):
+    """Создать ResearchRun по брифу: {"task_id", "question", "scope"?,
+    "prohibited_sources"?, "hypothesis_limit"?, "experiment_budget"?,
+    "deadline"?, "expected_evidence"?, "by"?}. Связь с задачей
+    обязательна; бюджеты ограничивают автономность цикла."""
+    from server import research
+    try:
+        run = research.create_run(
+            str(payload.get("task_id") or ""), payload.get("question"),
+            scope=str(payload.get("scope") or ""),
+            prohibited_sources=payload.get("prohibited_sources"),
+            hypothesis_limit=payload.get("hypothesis_limit")
+            or research.DEFAULT_HYPOTHESIS_LIMIT,
+            experiment_budget=payload.get("experiment_budget")
+            or research.DEFAULT_EXPERIMENT_BUDGET,
+            deadline=str(payload.get("deadline") or ""),
+            expected_evidence=str(payload.get("expected_evidence") or ""),
+            by=str(payload.get("by") or "agent"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated",
+                           task=store.read_task(run["task_id"])))
+    return run
+
+
+@app.get("/api/research/runs/{run_id}")
+def research_run_get(run_id: str):
+    """Полное состояние ResearchRun: бриф, гипотезы с наблюдениями,
+    бюджет, отчёт (после завершения)."""
+    from server import research
+    try:
+        return research.read_run(run_id)
+    except KeyError:
+        raise HTTPException(404, "research not found")
+
+
+@app.post("/api/research/runs/{run_id}/hypotheses")
+def research_hypothesis_add(run_id: str, payload: dict):
+    """Добавить гипотезу вручную: {"claim", "prediction"?,
+    "evidence_needed"?, "by"?}. Новый статус всегда untested."""
+    from server import research
+    try:
+        return research.add_hypothesis(
+            run_id, payload.get("claim"),
+            prediction=str(payload.get("prediction") or ""),
+            evidence_needed=str(payload.get("evidence_needed") or ""),
+            by=str(payload.get("by") or "agent"))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/research/runs/{run_id}/observations")
+def research_observation_add(run_id: str, payload: dict):
+    """Привязать наблюдение к гипотезе: {"hypothesis_id", "source_type",
+    "artifact_id", "relation"?, "text"?, "by"?, "judge"?}. judge=human|llm —
+    суждение о поддержке; без него наблюдение статус гипотезы не меняет.
+    Запрещённые брифом источники и дубликаты отклоняются."""
+    from server import research
+    try:
+        return research.add_observation(
+            run_id, str(payload.get("hypothesis_id") or ""),
+            str(payload.get("source_type") or ""),
+            str(payload.get("artifact_id") or ""),
+            relation=str(payload.get("relation") or "supports"),
+            text=str(payload.get("text") or ""),
+            by=str(payload.get("by") or "agent"),
+            judge=str(payload.get("judge") or ""))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/research/runs/{run_id}/continue")
+def research_run_continue(run_id: str, payload: dict = None):
+    """Один шаг цикла исследования (генерация гипотез / reconcile /
+    критерии остановки). Возвращает структурированный результат шага;
+    завершение run — через отчёт в ответе (HTTP не удерживается)."""
+    from server import research
+    try:
+        return research.continue_run(
+            run_id, by=str((payload or {}).get("by") or "agent"))
+    except KeyError:
+        raise HTTPException(404, "research not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/research/runs/{run_id}/stop")
+def research_run_stop(run_id: str, payload: dict):
+    """Остановить исследование: {"reason"?, "by"?}. Частичный итог —
+    честный: нерешённые гипотезы остаются uncertain."""
+    from server import research
+    try:
+        return research.stop_run(
+            run_id, reason=str(payload.get("reason") or "human_decision"),
+            by=str(payload.get("by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "research not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# --- Центр «Нужен ты» (промпт 09/30, T1505) ------------------------------------
+
+@app.get("/api/attention")
+def attention_list(filter: str = "pending", group_by: str = ""):
+    """Единый агрегатор блокирующих решений владельца: уточнения задач
+    (waits_owner), приостановленные (blocked), гейты качества, заявки
+    на гранты policy. filter: pending|urgent|all; group_by=task — группы
+    по задачам. Ранжирование прозрачное (item.ranking)."""
+    from server import attention
+    try:
+        return attention.list_items(filter=filter, group_by=group_by)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/attention/count")
+def attention_count():
+    """Счётчик для бейджа «Нужен ты»: {pending, urgent, by_origin}."""
+    from server import attention
+    return attention.count()
+
+
+@app.get("/api/attention/digest")
+def attention_digest(limit: int = 10):
+    """Компактная подборка открытых пунктов для Telegram/почты."""
+    from server import attention
+    return attention.digest(limit=min(int(limit or 10), 20))
+
+
+@app.post("/api/attention/{attention_id}/act")
+def attention_act(attention_id: str, payload: dict, request: Request):
+    """Решение владельца: {"choice": "answer|resume|drop|waive|approve|
+    reject", "note"?, "expected_revision"?}. Действие агента от имени
+    владельца отклоняется (403, проверка на сервере по X-Assistant-Agent,
+    а не по полю by из payload); повторный вызов с тем же выбором при той
+    же ревизии не повторяет внешний эффект; устаревшая ревизия — 409."""
+    security_mod.require_owner_decision(request, "attention.act")
+    from server import attention
+    try:
+        out = attention.act(
+            attention_id, str((payload or {}).get("choice") or ""),
+            by=str((payload or {}).get("by") or "owner"),
+            note=str((payload or {}).get("note") or ""),
+            expected_revision=payload.get("expected_revision"))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except store.RevisionConflict as e:
+        raise HTTPException(409, str(e))
+    except KeyError:
+        raise HTTPException(404, "пункт не найден: %s" % attention_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    effect = (out.get("decision") or dict()).get("effect") or dict()
+    if effect.get("task_id"):
+        task = store.read_task(effect["task_id"])
+        if task:
+            loop = _event_loop()
+            _post_event(loop, dict(type="task:updated", task=task))
+    return out
+
+
+@app.post("/api/attention/{attention_id}/snooze")
+def attention_snooze(attention_id: str, payload: dict, request: Request):
+    """Спрятать пункт до срока: {"until_s": 60..604800}. Истёкший snooze
+    гаснет сам; повторный snooze перезаписывает срок. Решение владельца —
+    агентам запрещено (403, проверка на сервере)."""
+    security_mod.require_owner_decision(request, "attention.snooze")
+    from server import attention
+    raw_until = (payload or {}).get("until_s")
+    try:
+        return attention.snooze(
+            attention_id,
+            3600 if raw_until is None else int(raw_until),
+            by=str((payload or {}).get("by") or "owner"))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError:
+        raise HTTPException(404, "пункт не найден: %s" % attention_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# --- Универсальный Inbox (промпт 08/30, T1507) ---------------------------------
+# ВАЖНО: роуты /api/inbox/* зарегистрированы ДО catch-all
+# GET /api/inbox/{file:path} (каталог загруженных файлов) — FastAPI матчит
+# в порядке регистрации. Элементы triage — state/inbox_items/.
+
+@app.get("/api/inbox/items")
+def inbox_items(filter: str = "new", scope: str = "all"):
+    """Очередь triage: filter — new|triaged|archived|all; scope —
+    all|personal|work (рабочая выборка не видит личные элементы)."""
+    from server import inbox
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    try:
+        return inbox.list_items(filter, scope)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/inbox/count")
+def inbox_count():
+    """Компактный счётчик для бейджа UI: сколько новых, сколько без класса."""
+    from server import inbox
+    return inbox.count()
+
+
+@app.get("/api/inbox/sources")
+def inbox_sources():
+    """Реестр источников: живость (degraded) и watermark каждого канала."""
+    from server import inbox
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    return dict(sources=inbox.get_sources())
+
+
+@app.post("/api/inbox/sources/status")
+def inbox_source_status(payload: dict):
+    """Heartbeat/отказ источника (degraded) + watermark (переживает рестарт)."""
+    from server import inbox
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    try:
+        return inbox.set_source_status(
+            str((payload or {}).get("source") or ""),
+            ok=bool((payload or {}).get("ok")),
+            error=str((payload or {}).get("error") or ""),
+            watermark=str((payload or {}).get("watermark") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/ingest")
+def inbox_ingest(payload: dict):
+    """Идемпотентный ingest события: source + external_id + content_version.
+    Повтор — существующий элемент без дубля; автоклассификация с
+    обоснованием; uncertain действий не создаёт."""
+    from server import inbox
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    try:
+        return inbox.ingest(payload or {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+_INBOX_SETTINGS_KEYS = ("enabled", "poll_s", "lookback_h", "max_per_pass",
+                        "owner_handle", "jit", "jit_jql", "jit_limit",
+                        "calendar", "calendar_days")
+
+
+@app.get("/api/inbox/settings")
+def inbox_settings_get():
+    """Настройки коллектора «Входящих» + правила (уточнение владельца
+    03.12: список каналов чатзона и JIT-выборка настраиваются в UI)."""
+    from server import inbox_collector, inbox_rules
+    return dict(settings=inbox_collector.config(),
+                rules=inbox_rules.load_rules())
+
+
+@app.post("/api/inbox/settings")
+def inbox_settings_set(payload: dict, request: Request):
+    """Обновить ключ «inbox» в settings.json (подхватывается коллектором
+    на следующем тике, без рестарта). Решение владельца."""
+    security_mod.require_owner_decision(request, "inbox.settings")
+    from server import inbox_collector
+    from server.settings import read_settings, write_settings
+    payload = payload or {}
+    data = read_settings()
+    cfg = dict(data.get("inbox") or {})
+    for key in _INBOX_SETTINGS_KEYS:
+        if key in payload:
+            cfg[key] = payload[key]
+    cz_in = payload.get("chatzone")
+    cz = dict(cfg.get("chatzone") or {})
+    if isinstance(cz_in, dict):
+        for key in ("enabled", "channels", "mention_only_in", "poll_s"):
+            if key in cz_in:
+                cz[key] = cz_in[key]
+    cfg["chatzone"] = cz
+    data["inbox"] = cfg
+    write_settings(data)
+    return dict(settings=inbox_collector.config())
+
+
+@app.get("/api/inbox/rules")
+def inbox_rules_list():
+    """Правила входящих (Outlook-подобные): что делать с типовыми
+    письмами/постами автоматически."""
+    from server import inbox_rules
+    return dict(rules=inbox_rules.load_rules())
+
+
+@app.post("/api/inbox/rules")
+def inbox_rules_add(payload: dict, request: Request):
+    """Добавить правило (решение владельца; применяется при сборе)."""
+    security_mod.require_owner_decision(request, "inbox.rules")
+    from server import inbox_rules
+    try:
+        return dict(rule=inbox_rules.add_rule(payload or {}))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/rules/delete")
+def inbox_rules_delete(payload: dict, request: Request):
+    """Удалить правило по id."""
+    security_mod.require_owner_decision(request, "inbox.rules")
+    from server import inbox_rules
+    try:
+        return inbox_rules.delete_rule(str((payload or {}).get("id") or ""))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/inbox/{item_id}")
+def inbox_get(item_id: str, scope: str = "all"):
+    """Элемент очереди; рабочая выборка (scope=work) не видит личные."""
+    from server import inbox
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    try:
+        return inbox.get_scoped(item_id, scope)
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+
+
+@app.get("/api/inbox/{item_id}/links")
+def inbox_links(item_id: str):
+    """Кандидаты на присоединение (пересечение с открытыми задачами)."""
+    from server import inbox
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    try:
+        return dict(suggestions=inbox.suggest_links(item_id))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+
+
+@app.post("/api/inbox/{item_id}/classify")
+def inbox_classify(item_id: str, payload: dict, request: Request):
+    """Классификация владельцем: task|idea|event|reference|ignore."""
+    security_mod.require_owner_decision(request, "inbox.classify")
+    from server import inbox
+    try:
+        return inbox.classify_item(
+            item_id, str((payload or {}).get("classification") or ""),
+            actor=str((payload or {}).get("by") or "owner"),
+            rationale=str((payload or {}).get("rationale") or ""))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/{item_id}/link")
+def inbox_link(item_id: str, payload: dict, request: Request):
+    """Присоединить элемент к существующей задаче."""
+    security_mod.require_owner_decision(request, "inbox.link")
+    from server import inbox
+    try:
+        return inbox.link(item_id, str((payload or {}).get("task_id") or ""),
+                          actor=str((payload or {}).get("by") or "owner"))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/{item_id}/unlink")
+def inbox_unlink(item_id: str, payload: dict, request: Request):
+    """Отвязать задачу от элемента."""
+    security_mod.require_owner_decision(request, "inbox.unlink")
+    from server import inbox
+    try:
+        return inbox.unlink(item_id, str((payload or {}).get("task_id") or ""),
+                            actor=str((payload or {}).get("by") or "owner"))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+
+
+@app.post("/api/inbox/{item_id}/create-task")
+def inbox_create_task(item_id: str, payload: dict, request: Request):
+    """Создать задачу из элемента через штатный Task API с трассировкой
+    первоисточника; повторный вызов дубль не плодит."""
+    security_mod.require_owner_decision(request, "inbox.create_task")
+    from server import inbox
+    try:
+        return inbox.create_task(item_id,
+                                 actor=str((payload or {}).get("by")
+                                           or "owner"))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+
+
+@app.post("/api/inbox/{item_id}/archive")
+def inbox_archive(item_id: str, payload: dict, request: Request):
+    """Архивировать элемент (safe bulk-совместимо, undo доступен)."""
+    security_mod.require_owner_decision(request, "inbox.archive")
+    from server import inbox
+    try:
+        return inbox.archive(item_id,
+                             actor=str((payload or {}).get("by") or "owner"))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+
+
+@app.post("/api/inbox/{item_id}/undo")
+def inbox_undo(item_id: str, payload: dict, request: Request):
+    """Отмена последнего действия владельца над элементом (один уровень)."""
+    security_mod.require_owner_decision(request, "inbox.undo")
+    from server import inbox
+    try:
+        return inbox.undo(item_id,
+                          actor=str((payload or {}).get("by") or "owner"))
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+
+
+@app.post("/api/inbox/{item_id}/snooze")
+def inbox_snooze(item_id: str, payload: dict, request: Request):
+    """Отложить элемент до срока (уточнение владельца 03.12: «отложить
+    на 60 минут или до определённой даты»): until — ISO-дата возврата
+    в «Новые», пусто — снять отложение. Решение владельца."""
+    security_mod.require_owner_decision(request, "inbox.snooze")
+    from server import inbox
+    try:
+        return inbox.snooze(item_id, str((payload or {}).get("until") or ""),
+                            actor="owner")
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/bulk")
+def inbox_bulk(payload: dict, request: Request):
+    """Массовое безопасное действие: archive | classify (value — класс).
+    Лимит 100 id, результат по-элементный, undo — по каждому элементу."""
+    security_mod.require_owner_decision(request, "inbox.bulk")
+    from server import inbox
+    try:
+        return inbox.bulk(list((payload or {}).get("ids") or []),
+                          str((payload or {}).get("action") or ""),
+                          str((payload or {}).get("value") or ""),
+                          actor=str((payload or {}).get("by") or "owner"))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/inbox/{item_id}/email-seen")
+def inbox_email_seen(item_id: str, payload: dict, request: Request):
+    """Пометить письмо прочитанным (EWS UpdateItem IsRead=true). Элемент
+    обязан быть source=email с известным аккаунтом; решение владельца."""
+    security_mod.require_owner_decision(request, "inbox.email_seen")
+    from server import exchange_mail, inbox
+    try:
+        return inbox.email_seen(item_id, actor="owner")
+    except LookupError as e:
+        raise HTTPException(404, "элемент не найден: %s" % e)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except exchange_mail.MailError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/inbox/{item_id}/reply")
+def inbox_reply(item_id: str, payload: dict, request: Request):
+    """Ответить в чатзон прямо из карточки входящего (MCP send_post).
+    Элемент обязан быть source=chatzone; текст — message (1..4000 знаков);
+    тред — reply_to, иначе пост в канал. Решение владельца."""
+    security_mod.require_owner_decision(request, "inbox.reply")
+    from server import inbox
+    from server import mcp as mcp_mod
+    entry = inbox.get(item_id)
+    if entry is None:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    if entry.get("source") != "chatzone":
+        raise HTTPException(400, "элемент не из чатзона: source=%s"
+                            % entry.get("source"))
+    message = str((payload or {}).get("message") or "").strip()
+    if not message:
+        raise HTTPException(400, "message обязателен")
+    arguments = dict(message=message[:4000])
+    thread_ref = str(entry.get("thread_ref") or "").strip()
+    if thread_ref:
+        arguments["reply_to"] = thread_ref
+    else:
+        channel = str(entry.get("channel") or "").strip()
+        if not channel:
+            raise HTTPException(400, "у элемента нет ни треда, ни канала")
+        arguments["channel"] = channel
+    try:
+        result = mcp_mod.call("chatzone", "send_post", arguments, timeout_s=30)
+    except mcp_mod.MCPError as e:
+        raise HTTPException(502, "чатзон недоступен: %s" % e)
+    if not result.get("ok"):
+        raise HTTPException(502, "чатзон отклонил публикацию")
+    return dict(sent=True, item_id=item_id,
+                channel=str(entry.get("channel") or ""),
+                thread_ref=thread_ref)
+
+
+# --- Диспетчер обязательств (промпт 07/30, T1506) -----------------------------
+
+@app.get("/api/commitments")
+def commitments_list(filter: str = "all"):
+    """Список обязательств: filter — all|proposed|waiting|overdue.
+    Просроченные — первыми, затем по ближайшему сроку."""
+    from server import commitments
+    if not commitments.enabled():
+        raise HTTPException(404, "диспетчер обязательств выключен")
+    try:
+        return commitments.list_commitments(filter)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/commitments/waiting")
+def commitments_waiting():
+    """Живые обязательства (waiting/reply_detected) со сводкой:
+    сколько ждём, сколько просрочено."""
+    from server import commitments
+    if not commitments.enabled():
+        raise HTTPException(404, "диспетчер обязательств выключен")
+    return commitments.list_commitments("waiting")
+
+
+@app.get("/api/commitments/count")
+def commitments_count():
+    """Компактный счётчик для бейджа UI."""
+    from server import commitments
+    return commitments.count()
+
+
+@app.get("/api/commitments/extract")
+def commitments_extract(text: str, other_party: str = "", source_ref: str = ""):
+    """Предложение обязательства из текста (без сохранения): действие,
+    участник, срок, уверенность. Неоднозначная фраза — confidence=low,
+    без срока; фактом не становится."""
+    from server import commitments
+    try:
+        return commitments.extract_proposal(
+            text, other_party=other_party, source_ref=source_ref)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments")
+def commitments_create(payload: dict):
+    """Сохранить предложение обязательства. Тот же (subject, other_party)
+    не создаёт дубль: пополняются source_refs, перенос срока — событием
+    rescheduled (идемпотентно)."""
+    from server import commitments
+    if not commitments.enabled():
+        raise HTTPException(404, "диспетчер обязательств выключен")
+    try:
+        return commitments.propose(payload or {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/commitments/{commitment_id}")
+def commitments_get(commitment_id: str):
+    from server import commitments
+    entry = commitments.get(commitment_id)
+    if entry is None:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    return entry
+
+
+@app.patch("/api/commitments/{commitment_id}")
+def commitments_patch(commitment_id: str, payload: dict, request: Request):
+    """Правка полей с оптимистичной блокировкой: {"expected_revision": N}.
+    Чужая ревизия — 409; повтор тех же значений — идемпотентен."""
+    security_mod.require_owner_decision(request, "commitments.patch")
+    from server import commitments
+    try:
+        return commitments.patch(
+            commitment_id, payload or {},
+            actor=str((payload or {}).get("by") or "owner"),
+            expected_revision=(payload or {}).get("expected_revision"))
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except store.RevisionConflict as e:
+        raise HTTPException(409, str(e))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/{commitment_id}/confirm")
+def commitments_confirm(commitment_id: str, payload: dict, request: Request):
+    """Подтвердить предложение владельцем: proposed/reply_detected → waiting.
+    Решение владельца — агентам запрещено (403)."""
+    security_mod.require_owner_decision(request, "commitments.confirm")
+    from server import commitments
+    try:
+        return dict(commitment=commitments.confirm(
+            commitment_id, actor=str((payload or {}).get("by") or "owner")),
+            repeated=False)
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/{commitment_id}/resolve")
+def commitments_resolve(commitment_id: str, payload: dict, request: Request):
+    """Закрыть обязательство (владелец): waiting/reply_detected → resolved."""
+    security_mod.require_owner_decision(request, "commitments.resolve")
+    from server import commitments
+    try:
+        return dict(commitment=commitments.resolve(
+            commitment_id,
+            actor=str((payload or {}).get("by") or "owner"),
+            note=str((payload or {}).get("note") or "")),
+            repeated=False)
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/{commitment_id}/cancel")
+def commitments_cancel(commitment_id: str, payload: dict, request: Request):
+    """Отменить обязательство (владелец): → cancelled."""
+    security_mod.require_owner_decision(request, "commitments.cancel")
+    from server import commitments
+    try:
+        return dict(commitment=commitments.cancel(
+            commitment_id,
+            actor=str((payload or {}).get("by") or "owner"),
+            note=str((payload or {}).get("note") or "")),
+            repeated=False)
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/{commitment_id}/snooze")
+def commitments_snooze(commitment_id: str, payload: dict, request: Request):
+    """Отложить контроль: {"until_s": 60..604800}. Истёкший snooze сам
+    возвращает запись в контроль сроков."""
+    security_mod.require_owner_decision(request, "commitments.snooze")
+    from server import commitments
+    raw_until = (payload or {}).get("until_s")
+    try:
+        return dict(commitment=commitments.snooze(
+            commitment_id,
+            3600 if raw_until is None else int(raw_until),
+            actor=str((payload or {}).get("by") or "owner")),
+            repeated=False)
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/{commitment_id}/propose-reminder")
+def commitments_propose_reminder(commitment_id: str, payload: dict,
+                                 request: Request):
+    """Подготовить черновик напоминания: адресат, текст, основание видны
+    целиком. Отправки НЕТ (нет внешнего канала/политики) — черновик ждёт
+    решения владельца. Повторный вызов — тот же черновик."""
+    security_mod.require_owner_decision(request, "commitments.propose-reminder")
+    from server import commitments
+    try:
+        return commitments.propose_reminder(
+            commitment_id, actor=str((payload or {}).get("by") or "owner"))
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/{commitment_id}/match-reply")
+def commitments_match_reply(commitment_id: str, payload: dict):
+    """Сопоставить входящее сообщение с обязательством: {"subject",
+    "sender", "text", "source_ref"?}. Достаточная релевантность →
+    reply_detected (НЕ resolved: подтверждение за владельцем); сомнение —
+    только событие reply_unmatched, автозакрытия нет."""
+    from server import commitments
+    data = payload or {}
+    try:
+        return commitments.match_reply(
+            commitment_id, subject=str(data.get("subject") or ""),
+            sender=str(data.get("sender") or ""),
+            text=str(data.get("text") or ""),
+            source_ref=str(data.get("source_ref") or ""))
+    except LookupError:
+        raise HTTPException(404, "обязательство не найдено: %s" % commitment_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/commitments/sweep")
+def commitments_sweep():
+    """Плановый контроль сроков: записи с наступившим next_check/сроком
+    получают черновик-эскалацию в самой записи (без внешней отправки).
+    Повторный вызов до нового next_check — идемпотентен."""
+    from server import commitments
+    return dict(escalated=[e["commitment_id"] for e in commitments.due_sweep()])
+
+
+# --- Внешние AI-команды (промпт 25/30, T1522) ---------------------------------
+# Локальный MVP (решение владельца 30.11, вариант 1): реестр внешних агентных
+# служб с ручным апрувом и делегирование через mock-провайдер без сети.
+# Флаг EXTERNAL_AGENTS_ENABLED по умолчанию выключен.
+
+@app.get("/api/external-agents/status")
+def external_agents_status():
+    """Статус фичи: флаг, контракт, провайдеры. Доступен и при выключенном
+    флаге — UI показывает честный disabled-статус."""
+    from server import external_agents
+    return external_agents.status()
+
+
+@app.get("/api/external-agents")
+def external_agents_list():
+    from server import external_agents
+    return dict(items=external_agents.list_agents(),
+                status=external_agents.status())
+
+
+@app.post("/api/external-agents")
+def external_agents_create(payload: dict, request: Request):
+    """Регистрация внешней агентной службы — решение владельца (403 агенту)."""
+    security_mod.require_owner_decision(request, "external-agents.create")
+    from server import external_agents
+    try:
+        return external_agents.create_agent(payload or {}, actor="owner")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.patch("/api/external-agents/{agent_id}")
+def external_agents_patch(agent_id: str, payload: dict, request: Request):
+    """Апрув/выключение агента и правка доверия — решение владельца."""
+    security_mod.require_owner_decision(request, "external-agents.patch")
+    from server import external_agents
+    try:
+        return external_agents.patch_agent(agent_id, payload or {},
+                                           actor="owner")
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/delegations")
+def delegations_list(filter: str = "all"):
+    from server import external_agents
+    if not external_agents.enabled():
+        raise HTTPException(404, "внешние AI-команды выключены")
+    return dict(items=external_agents.list_delegations(filter),
+                status=external_agents.status())
+
+
+@app.post("/api/delegations")
+def delegations_create(payload: dict):
+    """Делегировать задачу одобренному внешнему агенту. Повторный submit
+    с тем же idempotency_key возвращает существующую делегацию."""
+    from server import external_agents
+    if not external_agents.enabled():
+        raise HTTPException(404, "внешние AI-команды выключены")
+    try:
+        res = external_agents.create_delegation(payload or {})
+        return dict(delegation=res["delegation"],
+                    repeated=res["repeated"])
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/delegations/{delegation_id}")
+def delegations_get(delegation_id: str):
+    from server import external_agents
+    entry = external_agents.get_delegation(delegation_id)
+    if entry is None:
+        raise HTTPException(404, "делегация не найдена: %s" % delegation_id)
+    return entry
+
+
+@app.post("/api/delegations/{delegation_id}/cancel")
+def delegations_cancel(delegation_id: str, payload: dict):
+    """Отменить делегацию (pending/running/blocked)."""
+    from server import external_agents
+    data = payload or {}
+    try:
+        return dict(delegation=external_agents.cancel_delegation(
+            delegation_id,
+            actor=str(data.get("by") or "owner"),
+            note=str(data.get("note") or "")))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/delegations/{delegation_id}/execute")
+def delegations_execute(delegation_id: str, payload: dict):
+    """Исполнить делегацию через mock-провайдер (MVP, без сети). Результат
+    провайдера валидируется схемой; команды из результата не исполняются."""
+    from server import external_agents
+    if not external_agents.enabled():
+        raise HTTPException(404, "внешние AI-команды выключены")
+    try:
+        entry = external_agents.execute_delegation(
+            delegation_id, actor=str((payload or {}).get("by") or "agent"))
+        return dict(delegation=entry)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# --- Проактивный радар событий (промпт 03/30, T1502) --------------------------
+
+@app.get("/api/radar/signals")
+def radar_signals_get(status: str = "", severity: str = "", source: str = "",
+                      include_hidden: bool = False, limit: int = 100,
+                      offset: int = 0, include_dismissed: bool = False):
+    """Сигналы радара с фильтрацией по статусу/важности/источнику и
+    пагинацией. Истёкший snooze возвращается в open автоматически.
+    include_hidden — показать также скрытые (dismissed/активный snooze);
+    прежний include_dismissed принят для совместимости (ревью T1932 R003а)."""
+    from server import radar
+    try:
+        return radar.list_signals(
+            status=status, severity=severity, source=source,
+            include_hidden=include_hidden or include_dismissed,
+            limit=max(1, min(500, limit)), offset=max(0, offset))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/radar/ingest")
+def radar_ingest(payload: dict, request: Request):
+    """Идемпотентный приём события: {"source", "event_type",
+    "source_event_id"?, "subject_ref"?, "severity"?, "evidence"?,
+    "observed_at"?, "permission_scope"?}. Тот же (source, event_id) или
+    fingerprint не создаёт вторую карточку; шторм группируется.
+    permission_scope="external" разрешён только владельцу (не-агентный
+    loopback, ADR-0002): атрибуция X-Assistant-Agent права не даёт —
+    ревью T1932 R001."""
+    from server import radar
+    try:
+        sig = radar.ingest(
+            str(payload.get("source") or ""), str(payload.get("event_type") or ""),
+            source_event_id=str(payload.get("source_event_id") or ""),
+            subject_ref=str(payload.get("subject_ref") or ""),
+            severity=str(payload.get("severity") or "informational"),
+            evidence=payload.get("evidence"),
+            observed_at=str(payload.get("observed_at") or ""),
+            permission_scope=str(payload.get("permission_scope") or "read"),
+            confidence=float(payload.get("confidence") or 0.6),
+            category=str(payload.get("category") or ""),
+            actor=str(payload.get("actor") or "owner"),
+            allow_external=not (request.headers.get("x-assistant-agent")
+                                or "").strip())
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    if sig.get("severity") == "urgent":
+        _post_event(loop, dict(type="radar:signal", signal=sig))
+    return sig
+
+
+@app.post("/api/radar/metrics")
+def radar_metric(payload: dict):
+    """Точка метрики аномалий: {"source", "name", "value", "ts"?}.
+    Аномалия против измеримого baseline (mean + z*std окна) — карточка
+    needs_investigation."""
+    from server import radar
+    try:
+        return radar.record_metric(
+            str(payload.get("source") or ""), str(payload.get("name") or ""),
+            float(payload.get("value")), ts=str(payload.get("ts") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/radar/detect")
+def radar_detect(payload: dict = None):
+    """Прогон детекторов (идемпотентный): overdue_wait, status_change.
+    Возвращает id созданных сигналов."""
+    from server import radar
+    return radar.run_detectors(by=str((payload or {}).get("by") or "system"))
+
+@app.post("/api/radar/backfill")
+def radar_backfill(payload: dict, request: Request):
+    """Повторный приём пропущенного окна (п.4 постановки): события за окно
+    после простоя источника подаются повторно; дедуп делает прогон
+    идемпотентным. Внешний источник разрешён только владельцу (не-агентный
+    loopback, ADR-0002) — ревью T1932 R001."""
+    from server import radar
+    try:
+        return radar.backfill(
+            str(payload.get("source") or ""), payload.get("events") or [],
+            actor=str(payload.get("by") or "owner"),
+            allow_external=not (request.headers.get("x-assistant-agent")
+                                or "").strip())
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+
+
+@app.post("/api/radar/correlate")
+def radar_correlate(payload: dict):
+    """Ответ из рабочего чата: {"task_id", "text", "source"?}. Связывает
+    событие с задачей в waits_owner, пишет в лог дела и закрывает сигнал
+    overdue_wait."""
+    from server import radar
+    try:
+        out = radar.correlate_reply(
+            str(payload.get("task_id") or ""), str(payload.get("text") or ""),
+            source=str(payload.get("source") or "chatzone"),
+            by=str(payload.get("by") or "owner"))
+    except KeyError:
+        raise HTTPException(404, "task not found")
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    loop = _event_loop()
+    _post_event(loop, dict(type="task:updated",
+                           task=store.read_task(str(payload.get("task_id")))))
+    return out
+
+
+@app.post("/api/radar/signals/{signal_id}/dismiss")
+def radar_signal_dismiss(signal_id: str, payload: dict = None):
+    """Ложная тревога: {"reason"?, "by"?}. Тот же контент не создаёт новую
+    карточку, пока сигнал не изменится (fingerprint)."""
+    from server import radar
+    try:
+        return radar.dismiss(
+            signal_id, by=str((payload or {}).get("by") or "owner"),
+            reason=str((payload or {}).get("reason") or ""))
+    except KeyError:
+        raise HTTPException(404, "signal not found")
+
+
+@app.post("/api/radar/signals/{signal_id}/snooze")
+def radar_signal_snooze(signal_id: str, payload: dict):
+    """Отложить сигнал: {"minutes", "reason"?, "by"?}. После snooze_until
+    сигнал снова виден."""
+    from server import radar
+    try:
+        return radar.snooze(
+            signal_id, int(payload.get("minutes") or 0),
+            by=str(payload.get("by") or "owner"),
+            reason=str(payload.get("reason") or ""))
+    except KeyError:
+        raise HTTPException(404, "signal not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/radar/signals/{signal_id}/create-task")
+def radar_signal_create_task(signal_id: str, payload: dict = None):
+    """Сигнал → задача ассистента: {"task_text"?, "by"?}. Повторный вызов
+    по тому же сигналу — 409 (одно событие — одна задача)."""
+    from server import radar
+    try:
+        return radar.create_task_from_signal(
+            signal_id, by=str((payload or {}).get("by") or "owner"),
+            task_text=str((payload or {}).get("task_text") or ""))
+    except KeyError:
+        raise HTTPException(404, "signal not found")
+    except FileExistsError as e:
+        raise HTTPException(409, "задача уже создана: %s" % (e,))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/radar/detectors/status")
+def radar_detectors_status():
+    """Статус детекторов и здоровья источников (без секретов): пороги,
+    cooldown, включённость; degraded у источников старше окна свежести."""
+    from server import radar
+    return radar.detectors_status()
+
+
+@app.post("/api/radar/detectors")
+def radar_detectors_update(payload: dict):
+    """Правка чувствительности детектора: {"source", "scope", "threshold"?,
+    "cooldown_s"?, "enabled"?, "by"?} — управление шумом из UI."""
+    from server import radar
+    try:
+        return {"detectors": radar.update_detector(
+            str(payload.get("source") or ""), str(payload.get("scope") or ""),
+            threshold=payload.get("threshold"),
+            cooldown_s=payload.get("cooldown_s"),
+            enabled=payload.get("enabled"))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
 
 
 @app.post("/api/tasks/{task_id}/review")
@@ -3875,6 +6175,14 @@ def _post_status_note(task_id: str, t: dict) -> None:
 def note_task(task_id: str, payload: dict):
     with store._WRITE_LOCK:
         t = _append_task_note(task_id, payload)
+    # T1520: фенсы ```result-blocks в заметке — регистрация интерактивных
+    # блоков как серверной истины; ошибки валидации не ломают заметку
+    try:
+        from server import result_blocks
+        result_blocks.register_from_note(task_id, str(payload.get("text") or ""),
+                                         actor=str(payload.get("actor") or "owner"))
+    except Exception:
+        pass
     _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
                                "status": t.get("status")})
     return _brief_card(t)
@@ -3939,6 +6247,26 @@ def _append_task_note(task_id: str, payload: dict):
             })
     t = store.append_note(task_id, text, attachments=attachments,
                           registry_tag=registry_tag)
+    # Обучение на действиях владельца (P1-04, T1513): уточнение с
+    # предпочтением («для этой команды отвечай кратко») — источник
+    # FeedbackExample и proposed-правила. Захват на сервере, безопасный:
+    # ошибка извлечения не ломает заметку.
+    if not is_agent_note and preferences.enabled():
+        try:
+            fb_cat = feedback_mod.classify_note(text)["category"]
+            if fb_cat == "preference" or kind == "preference":
+                preferences.capture_feedback(
+                    task_id=task_id,
+                    user_instruction=note_kind.content(text) or owner_text,
+                    original="",
+                    edited="",
+                    context_scope={"tags": list(t.get("tags") or []),
+                                   "task_type": str(t.get("category") or "")},
+                    event_id="note:" + task_id + ":"
+                             + hashlib.sha1(owner_text.encode("utf-8")).hexdigest()[:12],
+                    actor="owner")
+        except Exception:
+            pass
     # T021: уточнение по задаче-навыку — в опыт навыка. Тогда последующие
     # запуски (новые экземпляры) уже идут с учётом замечаний владельца.
     if t.get("skill") and not is_agent_note and kind in _NOTE_ACTS:
@@ -4003,6 +6331,12 @@ def _append_task_note(task_id: str, payload: dict):
         store.append_log(task_id, "▶ Возобновлено пользователем: добавлено "
                                   "уточнение — задача снова в работе")
         updates["status"] = "open"
+        # ghost-аренда (T2870): реоупен при живом каталоге аренды оставлял
+        # задачу невидимой для next до истечения lease_until — снимаем
+        try:
+            leases.force_release(task_id)
+        except Exception:
+            pass
         if t.get("children") and plan.owner_question_root(t) != task_id:
             # T529: родитель из очереди не берётся (is_parent) — реоупненный
             # уточнением родитель висел open вечно: агенты его пропускают,
@@ -4027,6 +6361,10 @@ def _append_task_note(task_id: str, payload: dict):
                                      reason="отмена владельца (kind=cancel)")
         store.append_log(task_id,
                          "🛑 Задача отменена владельцем — решатель остановлен")
+        try:
+            leases.force_release(task_id)
+        except Exception:
+            pass
     t = store.update_task(task_id, **updates)
     if not is_agent_note and kind in _NOTE_ACTS:
         try:
@@ -4238,6 +6576,12 @@ def _edit_task_note(task_id: str, index: int, payload: dict):
                          "▶ Возобновлено пользователем: уточнение изменено "
                          "— задача снова в работе")
         updates["status"] = "open"
+        # ghost-аренда (T2870): реоупен при живом каталоге аренды оставлял
+        # задачу невидимой для next до истечения lease_until — снимаем
+        try:
+            leases.force_release(task_id)
+        except Exception:
+            pass
     if kind == "status":
         try:
             _post_status_note(task_id, t)
@@ -4249,6 +6593,10 @@ def _edit_task_note(task_id: str, index: int, payload: dict):
                                      to_status="dropped", actor="owner",
                                      reason="отмена владельца (kind=cancel)")
         store.append_log(task_id, "🛑 Задача отменена владельцем — решатель остановлен")
+        try:
+            leases.force_release(task_id)
+        except Exception:
+            pass
     if updates:
         t = store.update_task(task_id, **updates)
     previous_text = note_kind.content(notes[index])
@@ -4391,6 +6739,178 @@ async def inbox_file(file: str):
     return FileResponse(p, media_type=media_type, filename=p.name)
 
 
+# --- Ревизор ненужной работы (промпт 29/30, T1515): waste findings ---
+
+@app.get("/api/optimization/findings")
+def optimization_findings(kind: str | None = None,
+                          status: str | None = None):
+    """Список находок WasteFinding (сортировка по риску). Фильтры kind/status."""
+    from server import optimization
+    try:
+        return optimization.list_findings(kind=kind, status=status)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/optimization/analyze")
+def optimization_analyze():
+    """Read-only прогон ревизора: реестр задач/скиллов/скриптов, upsert
+    находок по key (отклонённое до revisit_if подавляется). Состояние
+    задач/скиллов НЕ меняет; идемпотентен."""
+    from server import optimization
+    return optimization.analyze()
+
+
+@app.post("/api/optimization/findings/{finding_id}/decision")
+def optimization_decision(finding_id: str, payload: dict):
+    """Решение владельца: {"decision": keep|merge_later|dismiss|approve,
+    "reason"?, "revisit_if"?}. Автоисполнения нет — статус находки + запись
+    OptimizationDecision в историю."""
+    from server import optimization
+    try:
+        return optimization.decide(
+            finding_id, str(payload.get("decision") or ""),
+            actor=str(payload.get("actor") or "owner"),
+            reason=str(payload.get("reason") or ""),
+            revisit_if=payload.get("revisit_if"))
+    except KeyError:
+        raise HTTPException(404, "finding not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/optimization/findings/{finding_id}/decisions")
+def optimization_decisions(finding_id: str):
+    """История исключений по находке (OptimizationDecision)."""
+    from server import optimization
+    return optimization.list_decisions(finding_id)
+
+
+@app.post("/api/optimization/findings/{finding_id}/preview")
+def optimization_preview(finding_id: str):
+    """Dry run: affected resources + план отката. Файлы и состояние НЕ меняет."""
+    from server import optimization
+    try:
+        return optimization.preview(finding_id)
+    except KeyError:
+        raise HTTPException(404, "finding not found")
+
+
+# --- Автопланировщик дня (промпт 14/30, T1510) ---------------------------------
+
+@app.get("/api/day-plan")
+def day_plan_get(date: str = ""):
+    """План на дату (промпт 14/30). Без date — сегодня по Europe/Moscow.
+    Плана на дату может не быть — это empty state, а не ошибка."""
+    from server import day_planner
+    day = date or day_planner.today()
+    try:
+        day = day_planner._check_day(day)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return dict(plan=day_planner.get_plan(day), day=day)
+
+
+@app.post("/api/day-plan/generate")
+def day_plan_generate(payload: dict):
+    try:
+        """Собрать/пересобрать план дня из активных задач: {"date"?, "reason"?,
+        "by"?}. Детерминирован: повторный вызов с теми же задачами даёт тот же
+        план (ревизия растёт, история сохраняется)."""
+        from server import day_planner
+        plan = day_planner.generate(
+            str(payload.get("date") or day_planner.today()),
+            actor=str(payload.get("by") or "owner"),
+            reason=str(payload.get("reason") or ""))
+        loop = _event_loop()
+        _post_event(loop, dict(type="dayplan:changed", day=plan["day"]))
+        return dict(plan=plan)
+
+
+    except chief_of_staff.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+@app.patch("/api/day-plan/{day}")
+def day_plan_patch(day: str, payload: dict):
+    try:
+        """Правка плана с ревизией: {"revision", "availability"?, "item"?} —
+        доступность целиком или одно действие над пунктом (move/skip/complete/
+        reopen). Расхождение ревизии — 409."""
+        from server import day_planner
+        revision = payload.get("revision")
+        if revision is None:
+            raise HTTPException(400, "нужна ревизия плана (revision)")
+        actor = str(payload.get("by") or "owner")
+        if "availability" in payload:
+            plan = day_planner.set_availability(day, revision,
+                                                payload.get("availability"), actor)
+        elif payload.get("item"):
+            item = payload.get("item") or dict()
+            plan = day_planner.patch_item(
+                day, revision, str(item.get("item_id") or ""),
+                str(item.get("action") or ""),
+                start=item.get("start"), end=item.get("end"), actor=actor)
+        else:
+            raise HTTPException(400, "нужен availability или item")
+        loop = _event_loop()
+        _post_event(loop, dict(type="dayplan:changed", day=day))
+        return dict(plan=plan)
+
+
+    except chief_of_staff.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+@app.post("/api/day-plan/{day}/accept")
+def day_plan_accept(day: str, payload: dict):
+    try:
+        """Подтверждение плана владельцем. Календарь и внешние встречи не
+        затрагиваются — меняется только статус плана."""
+        from server import day_planner
+        revision = payload.get("revision")
+        if revision is None:
+            raise HTTPException(400, "нужна ревизия плана (revision)")
+        plan = day_planner.accept(day, revision, str(payload.get("by") or "owner"))
+        loop = _event_loop()
+        _post_event(loop, dict(type="dayplan:changed", day=day))
+        return dict(plan=plan)
+
+
+    except chief_of_staff.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+@app.post("/api/day-plan/{day}/replan")
+def day_plan_replan(day: str, payload: dict):
+    try:
+        """Инкрементальная перестройка: {"revision", "reason"?}. Остаются
+        done/skipped/accepted, оставшиеся пересчитываются; история ревизий —
+        в плане."""
+        from server import day_planner
+        revision = payload.get("revision")
+        if revision is None:
+            raise HTTPException(400, "нужна ревизия плана (revision)")
+        plan = day_planner.replan(day, revision,
+                                  reason=str(payload.get("reason") or ""),
+                                  actor=str(payload.get("by") or "owner"))
+        loop = _event_loop()
+        _post_event(loop, dict(type="dayplan:changed", day=day))
+        return dict(plan=plan)
+
+
+    except chief_of_staff.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 @app.websocket("/ws/tasks")
 async def ws_tasks(websocket: WebSocket):
     if not _origin_ok(websocket.headers.get("origin")):

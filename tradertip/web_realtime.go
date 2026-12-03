@@ -50,6 +50,12 @@ func (h *realtimeHub) remove(c chan sseEvent) {
 	h.mu.Unlock()
 }
 
+func (h *realtimeHub) hasSubscribers() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.clients) != 0
+}
+
 // publish рассылает событие всем подписчикам (без блокировки на медленных).
 func (h *realtimeHub) publish(ev sseEvent) {
 	h.mu.Lock()
@@ -127,7 +133,7 @@ func (d *dashboard) publishStatusContext(ctx context.Context) {
 		return
 	}
 	st := statusEvent{Time: time.Now()}
-	if account, err := d.portfolioResponseContext(ctx); err == nil {
+	if account, err := d.portfolioResponseContext(ctx, true); err == nil {
 		count := len(account.Positions)
 		st.AccountAvailable = true
 		st.Deposit, st.FreeCapital, st.OpenPositions = &account.Deposit, &account.FreeCapital, &count
@@ -201,7 +207,9 @@ func (d *dashboard) startRealtime(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				d.publishStatusContext(ctx)
+				if d.hub.hasSubscribers() {
+					d.publishStatusContext(ctx)
+				}
 			}
 		}
 	}()

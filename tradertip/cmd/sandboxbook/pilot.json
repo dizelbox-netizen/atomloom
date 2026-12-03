@@ -1,0 +1,20 @@
+{
+  "id": "FESH-L1-1",
+  "endpoint": "sandbox-invest-public-api.tbank.ru:443",
+  "board": "TQBR",
+  "ticker": "FESH",
+  "figi": "BBG000QF1Q17",
+  "instrumentUid": "11bc2246-6fde-4478-93f1-4ab90ceb4a51",
+  "lot": 1,
+  "tickNanoRub": 10000000,
+  "metadataEvidenceSHA256": "badd820afee7789bfec3f6a91a8c722722a2811815769d2efdbbedc78b0a3426",
+  "firstSlot": "2026-11-18T10:14:55+03:00",
+  "slots": 61,
+  "intervalSeconds": 10,
+  "timeoutSeconds": 4,
+  "firstDecisionMark": "2026-11-18T10:15:00+03:00",
+  "marks": 5,
+  "markSpacingSeconds": 60,
+  "horizonSeconds": 300,
+  "maxAgeSeconds": 15
+}

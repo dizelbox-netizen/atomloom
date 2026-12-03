@@ -100,6 +100,18 @@ func lambdaOf(cfg FitCfg, initial float64) float64 {
 	return 40 * ref / (soft * initial)
 }
 
+func optimizerDrawdownPenalty(cfg FitCfg, initial, drawdown float64) float64 {
+	excess := drawdown - cfg.DDSoft
+	if excess > 0 {
+		return lambdaOf(cfg, initial) * excess * initial
+	}
+	return 0
+}
+
+func optimizerMinimumTradesReason(count, minimum int) string {
+	return fmt.Sprintf("сделок %d < N_MIN %d", count, minimum)
+}
+
 // fitnessOf — оценка одного изолированного прогона. dayOf — дата доступности исхода (для дневного
 // лимита и тестового окна; nil — обе проверки выключены); testCutDay — первый
 // день тестового окна ("" — счётчик тестовых сделок не ведётся).
@@ -131,7 +143,7 @@ func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.
 		return out
 	}
 	if n < cfg.NMin {
-		out.Reason = fmt.Sprintf("сделок %d < N_MIN %d", n, cfg.NMin)
+		out.Reason = optimizerMinimumTradesReason(n, cfg.NMin)
 	}
 	if cfg.MinFreqWindow > 0 && n < cfg.MinFreqWindow {
 		out.Reason = fmt.Sprintf("частота ниже бюджета: %d сделок на окно < %d", n, cfg.MinFreqWindow)
@@ -216,15 +228,9 @@ func fitnessOf(res *backtest.BasketResult, initial float64, dayOf func(backtest.
 		return out
 	}
 	out.Valid = true
-	lambda := lambdaOf(cfg, initial)
-	excess := out.DD - cfg.DDSoft
-	penalty := 0.0
-	if excess > 0 {
-		penalty = lambda * excess * initial
-	}
 	// Фитнес — на БРУТТО-эдже (фаза 2): частота (√n) остаётся бюджетом в той же
 	// формуле, издержки в цель не входят — их проверка отдельным нетто-вердиктом.
-	out.Fitness = out.GrossExpect*math.Sqrt(float64(n)) - penalty
+	out.Fitness = out.GrossExpect*math.Sqrt(float64(n)) - optimizerDrawdownPenalty(cfg, initial, out.DD)
 	return out
 }
 

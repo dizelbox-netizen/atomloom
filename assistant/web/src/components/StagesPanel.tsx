@@ -40,6 +40,7 @@ const CHECK_STATUS_STYLE: Record<string, { label: string; cls: string }> = {
   pending: { label: "не проверено", cls: "text-muted border-edge" },
   passed: { label: "passed", cls: "text-emerald-400 border-emerald-500/40" },
   failed: { label: "failed", cls: "text-bad border-rose-500/40" },
+  waived: { label: "waived (владельцем)", cls: "text-muted border-edge" },
   needs_rework: { label: "на доработку", cls: "text-amber-400 border-amber-500/40" },
   blocked: { label: "blocked", cls: "text-bad border-rose-500/40" },
   inconclusive: { label: "неясно", cls: "text-amber-400 border-amber-500/40" },

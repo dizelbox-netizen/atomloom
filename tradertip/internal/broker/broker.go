@@ -56,12 +56,18 @@ const (
 	StatusRejected = "отклонена"
 )
 
+const (
+	OrderTypeLimit  = "limit"
+	OrderTypeMarket = "market"
+)
+
 // Order — результат (или намерение) выставления заявки.
 type Order struct {
 	ReferencePriceConvention string   `json:"referencePriceConvention,omitempty"`
 	QuantityConvention       string   `json:"quantityConvention,omitempty"` // explicit, validated Sandbox protocol correction
 	FilledPrice              float64  `json:"filledPrice,omitempty"`        // cumulative executed unit price when Price is working limit
 	Commission               *float64 `json:"commission,omitempty"`         // broker cumulative fee; nil = unknown
+	ExecutionType            string   `json:"executionType,omitempty"`      // broker-confirmed type of a working order
 	ID                       string   `json:"id"`
 	Ticker                   string   `json:"ticker"`
 	IsBuy                    bool     `json:"isBuy"`

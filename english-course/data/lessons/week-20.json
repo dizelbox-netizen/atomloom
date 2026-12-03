@@ -1,0 +1,187 @@
+{
+  "week": 20,
+  "level": "B2",
+  "title": "Фразовые глаголы. Итоги 5-го месяца",
+  "goal": "Освоить частотные фразовые глаголы get/take/put и конструкции so/such; закрепить материал пятого месяца.",
+  "lessons": [
+    {
+      "id": "w20-l1",
+      "title": "Урок 1. Фразовые глаголы с GET",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Неделя живого английского: фразовые глаголы. Начнём с get — самого многоликого глагола языка. Сегодня усвоишь шесть его значений."},
+        {"type": "vocab", "items": [
+          {"en": "get up", "ru": "вставать (утром)", "ipa": "ɡet ʌp", "example": "I get up at seven.", "example_ru": "Я встаю в семь."},
+          {"en": "get along (with)", "ru": "ладить (с кем-то)", "ipa": "ɡet əˈlɒŋ", "example": "I get along with my colleagues.", "example_ru": "Я хорошо лажу с коллегами."},
+          {"en": "get over", "ru": "пережить, оправиться", "ipa": "ɡet ˈəʊvər", "example": "She got over the flu quickly.", "example_ru": "Она быстро оправилась от гриппа."},
+          {"en": "get used to", "ru": "привыкать к", "ipa": "ɡet juːst tuː", "example": "I got used to the noise.", "example_ru": "Я привык к шуму."},
+          {"en": "get rid of", "ru": "избавляться от", "ipa": "ɡet rɪd ɒv", "example": "We got rid of the old sofa.", "example_ru": "Мы избавились от старого дивана."},
+          {"en": "get back", "ru": "возвращаться", "ipa": "ɡet bæk", "example": "We got back late last night.", "example_ru": "Мы вернулись поздно вчера."}
+        ]},
+        {"type": "grammar", "title": "Фразовые глаголы: что это", "explanation": "Фразовый глагол = глагол + предлог/наречие, где смысл часто не выводится из частей: 'give up' — не «дать вверх», а «сдаться». Их надо учить как отдельные слова. Разделяемые фразовые глаголы допускают объект внутри: 'turn the light off' = 'turn off the light'. Но если объект — местоимение, он всегда внутри: 'turn it off', никогда 'turn off it'.", "table": [["Шаблон", "Пример"], ["разделяемый", "Turn off the light = turn the light off"], ["с местоимением", "Turn it off (НЕ turn off it)"], ["неразделяемый", "I get along with him (НЕ get him along with)"]]},
+        {"type": "dialog", "title": "Первый день в новом офисе", "lines": [
+          {"speaker": "Tom", "en": "How's the new job?", "ru": "Как новая работа?"},
+          {"speaker": "Sara", "en": "Great, but I'm still getting used to the schedule. I get up at six now.", "ru": "Классно, но я ещё привыкаю к графику. Встаю теперь в шесть."},
+          {"speaker": "Tom", "en": "Do you get along with the team?", "ru": "Ладишь с командой?"},
+          {"speaker": "Sara", "en": "Yes, everyone helped me get over the first stressful week.", "ru": "Да, все помогли пережить первую стрессовую неделю."},
+          {"speaker": "Tom", "en": "And the commute?", "ru": "А дорога?"},
+          {"speaker": "Sara", "en": "Long. I get back home around eight, but I'll get rid of the car soon.", "ru": "Долгая. Возвращаюсь около восьми, но скоро избавлюсь от машины."}
+        ]},
+        {"type": "tip", "text": "Не переводи get дословно. В фразовых глаголах смысл — в предлоге: up = начало действия, over = «через/позади», rid = «прочь»."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный фразовый глагол: '___ from the flu took a week.'", "options": ["Getting over", "Getting up", "Getting along", "Getting back"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери правильный порядок слов", "options": ["turn off it", "turn it off", "turn off she", "it turn off"], "answer": 1},
+        {"type": "gap", "prompt": "I ___ up at seven every day.", "options": null, "answer": "get"},
+        {"type": "gap", "prompt": "We ___ rid of the old sofa last week.", "options": null, "answer": ["got", "get"]},
+        {"type": "type", "prompt": "Переведи: Я привык к шуму.", "answer": ["i got used to the noise"]},
+        {"type": "order", "words": ["along", "I", "with", "get", "my", "colleagues"], "answer": "I get along with my colleagues"},
+        {"type": "match", "prompt": "Соедини фразовый глагол и перевод", "pairs": [
+          {"en": "get up", "ru": "вставать"},
+          {"en": "get over", "ru": "пережить"},
+          {"en": "get rid of", "ru": "избавиться от"},
+          {"en": "get back", "ru": "возвращаться"},
+          {"en": "get used to", "ru": "привыкнуть к"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "She got over the flu quickly", "options": ["She got over the flu quickly", "She got over the flew quickly"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w20-l2",
+      "title": "Урок 2. Фразовые глаголы с TAKE и PUT",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Продолжаем копилку: take и put. Эти глаголы покрывают десятки бытовых и рабочих ситуаций."},
+        {"type": "vocab", "items": [
+          {"en": "take off", "ru": "снимать; взлетать", "ipa": "teɪk ɒf", "example": "The plane takes off at noon.", "example_ru": "Самолёт взлетает в полдень."},
+          {"en": "take on", "ru": "браться за; нанимать", "ipa": "teɪk ɒn", "example": "We took on two new developers.", "example_ru": "Мы наняли двух новых разработчиков."},
+          {"en": "take back", "ru": "забирать; возвращать (в магазин)", "ipa": "teɪk bæk", "example": "I took the shoes back.", "example_ru": "Я вернул обувь в магазин."},
+          {"en": "put off", "ru": "откладывать", "ipa": "pʊt ɒf", "example": "Don't put off the meeting.", "example_ru": "Не откладывай встречу."},
+          {"en": "put up with", "ru": "терпеть, мириться с", "ipa": "pʊt ʌp wɪð", "example": "I can't put up with the noise.", "example_ru": "Я не могу терпеть этот шум."},
+          {"en": "put on", "ru": "надевать; набирать (вес)", "ipa": "pʊt ɒn", "example": "Put your coat on, it's cold.", "example_ru": "Надень пальто, холодно."}
+        ]},
+        {"type": "grammar", "title": "Take/put: разделяемость", "explanation": "Большинство take/put глаголов разделяемые: 'put the meeting off' = 'put off the meeting'. С местоимением — только вариант внутри: 'put it off'. Значение меняет предлог: take on (браться за/нанимать), take off (снимать/взлетать), take back (забирать/брать слова назад). Учи пары цельными chunk'ами.", "table": [["Шаблон", "Пример"], ["разделяемые", "Put off the meeting = put the meeting off"], ["местоимение внутри", "Put it off. Take them back."], ["предлог меняет смысл", "take on staff ≠ take off shoes"]]},
+        {"type": "dialog", "title": "Возврат в магазин", "lines": [
+          {"speaker": "Assistant", "en": "Good morning! How can I help?", "ru": "Доброе утро! Чем помочь?"},
+          {"speaker": "Egor", "en": "I'd like to take these headphones back. They don't work.", "ru": "Я хотел бы вернуть эти наушники. Они не работают."},
+          {"speaker": "Assistant", "en": "Sure. Do you have the receipt?", "ru": "Конечно. Есть чек?"},
+          {"speaker": "Egor", "en": "Yes. Can I take on a different model instead?", "ru": "Да. Могу взять вместо них другую модель?"},
+          {"speaker": "Assistant", "en": "Of course. Don't put off the decision — the offer ends today.", "ru": "Разумеется. Не откладывайте решение — акция до конца дня."}
+        ]},
+        {"type": "tip", "text": "Русскоговорящие путают put on (надеть) и take off (снять) с русским порядком слов. Запомни пару через одежду: put on a coat ↔ take off a coat."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: 'Самолёт взлетает в полдень.'", "options": ["The plane puts off at noon", "The plane takes off at noon", "The plane takes on at noon", "The plane puts up at noon"], "answer": 1},
+        {"type": "choice", "prompt": "Правильный порядок: 'Я не могу это терпеть.'", "options": ["I can't put up it with", "I can't put with it up", "I can't put up with it", "I can't it put up with"], "answer": 2},
+        {"type": "gap", "prompt": "Don't ___ off the meeting again.", "options": null, "answer": "put"},
+        {"type": "gap", "prompt": "We ___ on two new developers last month.", "options": null, "answer": ["took", "take"]},
+        {"type": "type", "prompt": "Переведи: Я вернул обувь в магазин.", "answer": ["i took the shoes back", "i took back the shoes"]},
+        {"type": "order", "words": ["coat", "it's", "your", "Put", "on", "cold"], "answer": "Put your coat on, it's cold"},
+        {"type": "match", "prompt": "Соедини фразовый глагол и перевод", "pairs": [
+          {"en": "take off", "ru": "снимать; взлетать"},
+          {"en": "take on", "ru": "нанимать; браться за"},
+          {"en": "take back", "ru": "возвращать"},
+          {"en": "put off", "ru": "откладывать"},
+          {"en": "put up with", "ru": "терпеть"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Don't put off the decision", "options": ["Don't put off the decision", "Don't pull off the decision"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w20-l3",
+      "title": "Урок 3. So и such",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Как усилить эмоцию в английском? so и such — две самые частые усилительные конструкции. Today разбираемся, где какая."},
+        {"type": "vocab", "items": [
+          {"en": "so", "ru": "так, настолько (перед прилагательным)", "ipa": "səʊ", "example": "The flat is so cosy.", "example_ru": "Квартира такая уютная."},
+          {"en": "such", "ru": "такой (перед существительным)", "ipa": "sʌtʃ", "example": "It's such a cosy flat.", "example_ru": "Это такая уютная квартира."},
+          {"en": "impressive", "ru": "впечатляющий", "ipa": "ɪmˈpresɪv", "example": "The view is so impressive.", "example_ru": "Вид такой впечатляющий."},
+          {"en": "messy", "ru": "неопрятный, беспорядочный", "ipa": "ˈmesi", "example": "His room is so messy.", "example_ru": "Его комната такая неубранная."},
+          {"en": "waste of time", "ru": "трата времени", "ipa": "weɪst ɒv taɪm", "example": "That meeting was such a waste of time.", "example_ru": "То собрание было такой тратой времени."},
+          {"en": "delightful", "ru": "восхитительный", "ipa": "dɪˈlaɪtfəl", "example": "What a delightful evening!", "example_ru": "Какой восхитительный вечер!"}
+        ]},
+        {"type": "grammar", "title": "So vs such", "explanation": "So усиливает прилагательное или наречие: 'so good', 'so fast'. Such усиливает существительное (часто с прилагательным): 'such a good day', 'such fast cars'. Запомни схему: so + adj, но such + (a/an) + adj + noun. После such с исчисляемым единственным обязателен артикль: 'such a mess'. Усиление количества: so much/so many (несч./сч.), such a lot of.", "table": [["Шаблон", "Пример"], ["so + adj", "The city is so beautiful."], ["such + a/an + adj + noun", "It's such a beautiful city."], ["so much/many + noun", "There's so much traffic. So many people!"]]},
+        {"type": "reading", "title": "Moving day", "text": "We finally moved into our new flat on Saturday, and I can't stop saying 'so' and 'such'. The living room is so spacious that our old sofa looks tiny in it. It's such a bright place that we don't switch the lights on until evening. Our neighbour, Mrs. Grey, brought us a cake — such a kind gesture from someone we'd met five minutes earlier. The only problem is the traffic: there's so much noise from the main road that we may need better windows. Still, unpacking was fun — my sister is such a fast worker that the kitchen was ready in two hours. We were so tired by midnight that we slept on the mattress right on the floor. Best night in the new home so far.", "ru": "Переехали в субботу: просторная светлая гостиная, добрая соседка с тортом, шумная дорога — но распаковка с быстрой сестрой прошла весело."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: 'Это такая уютная квартира.'", "options": ["It's so a cosy flat", "It's such a cosy flat", "It's a such cosy flat", "It's so cosy flat"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное: 'The view is ___ impressive.'", "options": ["such", "so", "such a", "so much"], "answer": 1},
+        {"type": "gap", "prompt": "There's ___ much traffic here.", "options": null, "answer": "so"},
+        {"type": "gap", "prompt": "It's ___ a bright place.", "options": null, "answer": "such"},
+        {"type": "type", "prompt": "Переведи: Город такой красивый.", "answer": ["the city is so beautiful", "the town is so beautiful"]},
+        {"type": "order", "words": ["a", "It's", "bright", "such", "place"], "answer": "It's such a bright place"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "messy", "ru": "неопрятный"},
+          {"en": "impressive", "ru": "впечатляющий"},
+          {"en": "waste of time", "ru": "трата времени"},
+          {"en": "delightful", "ru": "восхитительный"},
+          {"en": "spacious", "ru": "просторный"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "It's such a beautiful city", "options": ["It's such a beautiful city", "It's such a beautiful see tea"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что было единственной проблемой?", "options": ["тесная гостиная", "шум с главной дороги", "медленная сестра", "старые соседи"], "answer": 1}
+      ]
+    },
+    {
+      "id": "w20-l4",
+      "title": "Урок 4. Больше фразовых глаголов: повседневные и рабочие",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Добираем словарь фразовых глаголов: come, give, look, run. Эти шесть входят в топ самых частотных в живой речи."},
+        {"type": "vocab", "items": [
+          {"en": "give up", "ru": "сдаваться; бросать", "ipa": "ɡɪv ʌp", "example": "Don't give up after one try.", "example_ru": "Не сдавайся после одной попытки."},
+          {"en": "come up with", "ru": "придумать (решение)", "ipa": "kʌm ʌp wɪð", "example": "She came up with a great idea.", "example_ru": "Она придумала отличное решение."},
+          {"en": "look forward to", "ru": "с нетерпением ждать", "ipa": "lʊk ˈfɔːwəd tuː", "example": "I look forward to the trip.", "example_ru": "Я с нетерпением жду поездку."},
+          {"en": "run out of", "ru": "заканчиваться (о запасах)", "ipa": "rʌn aʊt ɒv", "example": "We ran out of milk.", "example_ru": "У нас закончилось молоко."},
+          {"en": "turn out", "ru": "оказываться", "ipa": "tɜːn aʊt", "example": "The party turned out great.", "example_ru": "Вечеринка оказалась отличной."},
+          {"en": "figure out", "ru": "разобраться, понять", "ipa": "ˈfɪɡər aʊt", "example": "I'll figure out the schedule.", "example_ru": "Я разберусь с расписанием."}
+        ]},
+        {"type": "grammar", "title": "look forward to + -ing", "explanation": "Обрати внимание: после look forward to стоит глагол с -ing, потому что to здесь предлог: 'I look forward to hearing from you' — классика деловых писем. Сравни: 'I want to hear' (want to + инфинитив) vs 'look forward to hearing' (to + -ing). Так же ведут себя be used to и object to.", "table": [["Шаблон", "Пример"], ["look forward to + -ing", "We look forward to seeing you."], ["come up with + noun", "He came up with an idea."], ["run out of + noun", "We've run out of time."]]},
+        {"type": "reading", "title": "The startup weekend", "text": "Last month I joined a startup weekend: fifty-four hours to build a product from zero. On Friday night, my team ran out of ideas fast — every obvious app already existed. Then Maria came up with a tool that plans shared grocery shopping, and everything turned out surprisingly well. We didn't give up when the first demo crashed; instead, we stayed up and figured out the bug by 3 a.m. The judges' feedback was so detailed that we rewrote the pitch twice. I look forward to seeing where the project goes — three investors asked for a follow-up meeting, and honestly, I'm so tired but so excited at the same time. If you ever get the chance to join one, take it.", "ru": "Стартап-уикенд: закончились идеи — Мария придумала инструмент для общих закупок, доделали ночью, судьи дали детальный фидбек, инвесторы заинтересовались."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: 'I look forward to ___ from you.'", "options": ["hear", "hearing", "heard", "to hear"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери: 'У нас закончилось молоко.'", "options": ["We ran out of milk", "We ran out milk of", "We gave up milk", "We put off milk"], "answer": 0},
+        {"type": "gap", "prompt": "Don't ___ up after one try.", "options": null, "answer": "give"},
+        {"type": "gap", "prompt": "She ___ up with a great idea.", "options": null, "answer": "came"},
+        {"type": "type", "prompt": "Переведи: Я разберусь с расписанием.", "answer": ["i'll figure out the schedule", "i will figure out the schedule"]},
+        {"type": "order", "words": ["forward", "I", "to", "the", "look", "trip"], "answer": "I look forward to the trip"},
+        {"type": "match", "prompt": "Соедини фразовый глагол и перевод", "pairs": [
+          {"en": "give up", "ru": "сдаваться"},
+          {"en": "come up with", "ru": "придумать"},
+          {"en": "run out of", "ru": "закончиться (о запасах)"},
+          {"en": "turn out", "ru": "оказаться"},
+          {"en": "figure out", "ru": "разобраться"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "We've run out of time", "options": ["We've run out of time", "We've run about of time"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что придумала Мария?", "options": ["приложение для планирования закупок", "новое судейское правило", "способ не спать", "письмо инвесторам"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w20-l5",
+      "title": "Урок 5. Повторение: итоги 5-го месяца",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Итоги месяца: условные предложения из прошлой недели + фразовые глаголы и so/such этой. Читаем и решаем большой микс."},
+        {"type": "reading", "title": "One year in English", "text": "A year ago I could barely order coffee in English. I made a simple deal with myself: if I studied thirty minutes a day, I'd reward myself at the end of each month. Unless I finished the daily lesson, I put off the evening film in English — that rule turned out to be surprisingly effective. At first I got so frustrated that I almost gave up; phrasal verbs looked like a wall. But I got used to writing down three new chunks a day, and I've run out of excuses by spring. Now I can put up with fast native speech, figure out meaning from context, and even come up with jokes. My advice: don't put off learning until you 'have time' — such a day never comes. Look forward to small wins instead, and the big ones will follow.", "ru": "Год ежедневных 30 минут: правило без отговорок, три новых chunk в день — и от «заказать кофе» до шуток на английском."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "По тексту: что героиня делала, если пропускала урок?", "options": ["откладывала вечерний фильм на английском", "платила штраф", "переставала учиться", "переписывала правила"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери верное предложение с so/such", "options": ["It was so a long day", "It was such a long day", "It was a such long day", "It was so long day"], "answer": 1},
+        {"type": "gap", "prompt": "If I studied every day, I ___ myself a small reward.", "options": null, "answer": "rewarded"},
+        {"type": "gap", "prompt": "I've ___ out of excuses.", "options": null, "answer": "run"},
+        {"type": "type", "prompt": "Переведи: Не откладывай учёбу.", "answer": ["don't put off learning", "do not put off learning"]},
+        {"type": "order", "words": ["up", "so", "I", "gave", "almost", "frustrated"], "answer": "I almost gave up, so frustrated"},
+        {"type": "match", "prompt": "Соедини фразу и значение", "pairs": [
+          {"en": "get used to", "ru": "привыкнуть к"},
+          {"en": "put up with", "ru": "терпеть"},
+          {"en": "figure out", "ru": "разобраться"},
+          {"en": "look forward to", "ru": "с нетерпением ждать"},
+          {"en": "turn out", "ru": "оказаться"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Such a day never comes", "options": ["Such a day never comes", "Such the day never comes"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери верное условное предложение", "options": ["If I will study, I will progress", "If I study, I will progress", "If I study, I progress will", "Unless I study, I will progress"], "answer": 1}
+      ]
+    }
+  ]
+}

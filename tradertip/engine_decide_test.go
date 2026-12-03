@@ -310,7 +310,7 @@ func TestDecideReportsMarketContextRefusals(t *testing.T) {
 		{"sideways short score", "режим", "Боковик. Сила сигнала 0.60 при повышенном пороге 0.75", true, func(cfg *EngineConfig, q *Quote) {
 			cfg.RangeGuard, cfg.RangeMinScore, q.Regime = true, .75, "боковик"
 		}},
-		{"breadth", "широта", "Выше своего тренда 0 из 1 бумаг (0.0%) при минимуме 25.0%", false, func(cfg *EngineConfig, q *Quote) {
+		{"breadth", "широта", "Условие тренда для покупки прошли 0 из 1 бумаг (0.0%) при минимуме 25.0%", false, func(cfg *EngineConfig, q *Quote) {
 			cfg.BreadthMin, q.Indicators, q.TrendOK = .25, []float64{1}, false
 		}},
 		{"breadth unavailable", "широта", "Для расчёта широты рынка нет бумаг с индикаторами", false, func(cfg *EngineConfig, q *Quote) {
@@ -886,6 +886,28 @@ func TestDecideManageWinnersDoesNotSellBelowEntryOnPullback(t *testing.T) {
 	}
 	if len(wp) != 0 {
 		t.Fatalf("контроль должен сняться (позиция передаётся стопу/сигналу), получили %v", wp)
+	}
+}
+
+func TestDecideManageWinnersReleasesLossWithinConfiguredTrail(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		held        int
+		price, peak float64
+	}{
+		{"long", 30, 164.17, 164.73},
+		{"short", -30, 164.63, 164.07},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := EngineConfig{Short: true, TakeProfit: true, ManageWinners: true, ManageWinPct: .009}
+			quote := mkQuote("MOEX", tc.price, 160, 170, strategy.Hold)
+			peak := map[string]float64{"MOEX": tc.peak}
+			actions := decide(cfg, []Quote{quote}, map[string]int{"MOEX": tc.held}, 100000, 100000,
+				constLot(""), nil, time.Now(), map[string]float64{"MOEX": 164.40}, nil, 1.003, peak, nil, nil)
+			if _, stillTrusted := peak["MOEX"]; stillTrusted || len(actions) != 0 {
+				t.Fatalf("a losing position should return to ordinary exit rules: peak=%v actions=%+v", peak, actions)
+			}
+		})
 	}
 }
 

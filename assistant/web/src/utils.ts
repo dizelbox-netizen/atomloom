@@ -183,3 +183,10 @@ function flatSplit(s: string): string[] {
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
 }
+
+
+/** Сегодняшняя дата ГГГГ-ММ-ДД по московским настенным часам (правило T674). */
+export function todayMskIso(): string {
+  const p = mskParts(new Date());
+  return p.year + "-" + p.month + "-" + p.day;
+}

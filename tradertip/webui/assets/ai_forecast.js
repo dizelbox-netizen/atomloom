@@ -53,8 +53,20 @@
       return start ? 'M' + position + 'h0' : 'L' + position;
     }).join(' ');
   }
+  function forecastPricePath(points, x, y, dense, breaks) {
+    const phases = new Set((breaks || []).map(toMin));
+    let previous;
+    return points.map(point => {
+      const minute = toMin(point.time);
+      const position = x(minute).toFixed(1) + ',' + y(point.price).toFixed(1);
+      const start = previous === undefined || phases.has(minute) || (dense && minute - previous > 5);
+      previous = minute;
+      return start ? 'M' + position + 'h0' : 'L' + position;
+    }).join(' ');
+  }
   const forecastPrices = values => (values || []).filter(f => f && Number.isFinite(Date.parse(f.time)) && validPrice(f.price));
   const forecastInterval = f => validPrice(f.lo) && validPrice(f.hi) && f.lo <= f.hi;
+  const marketForecastLines = [['ai', '#ffd54f', 'ИИ-прогноз'], ['ai2', '#ff5ec7', 'ИИ2-прогноз']];
   const alternativeLabels = new Map([
     ['flat_baseline', 'неизменная цена'],
     ['network_uncalibrated', 'сценарий сети без поправки'],
@@ -62,7 +74,7 @@
     ['network_sandbox_candles', 'сценарий на свечах Т-Инвестиций'],
     ['network_archived', 'сценарий архивной модели'],
     ['network_research', 'исследовательский прогноз ИИ'],
-    ['price_range_research', 'диапазон цены'],
+    ['price_range_research', 'ИИ-прогноз · диапазон цены'],
   ]);
   function displayForecast(primary, alternative) {
     const points = forecastPrices(primary);
@@ -88,7 +100,7 @@
     return start;
   }
   function chartEndMinute(start, bars, forecasts, axisThrough) {
-    let last = Number.isFinite(axisThrough) ? Math.max(start, axisThrough) : start;
+    let last = start;
     for (const bar of bars) {
       const time = barTime(bar);
       if (Number.isFinite(Date.parse(time))) last = Math.max(last, toMin(time));
@@ -98,6 +110,7 @@
         if (Number.isFinite(Date.parse(point.time))) last = Math.max(last, toMin(point.time));
       }
     }
+    if (Number.isFinite(axisThrough)) return Math.min(24 * 60, Math.max(start + 1, last, axisThrough));
     return Math.min(24 * 60, Math.max(start + 1, (Math.floor(last / 30) + 1) * 30));
   }
   function axisPrecision(step) {
@@ -120,11 +133,11 @@
   // chartSVG — линия цены за торговый день на временнóй оси (10:00–00:00):
   // реальные бары — синяя линия, прогноз ИИ на оставшуюся часть сессии — жёлтая,
   // прогноз ИИ2 — розовая пунктирная, консенсус «ИИ+ИИ2» — циановая сплошная.
-  function ai2AnchorMarkup(points, x, y, min, max) {
+  function ai2AnchorMarkup(points, x, y, min, max, historical = false) {
     return points.map(p => {
       const cx = x(p.m).toFixed(1);
       const clipped = p.lo < min || p.hi > max;
-      const label = `${p.t} МСК · ИИ2 ${fmt2(p.v)} ₽ · интервал ${fmt2(p.lo)}–${fmt2(p.hi)} ₽` +
+      const label = `${p.t} МСК · ${historical ? 'Архив ИИ2' : 'ИИ2'} ${fmt2(p.v)} ₽ · интервал ${fmt2(p.lo)}–${fmt2(p.hi)} ₽` +
         (clipped ? ' · часть интервала вне шкалы' : '');
       const interval = p.lo <= max && p.hi >= min
         ? `<line x1="${cx}" x2="${cx}" y1="${y(Math.max(min, p.lo)).toFixed(1)}" y2="${y(Math.min(max, p.hi)).toFixed(1)}" stroke="#ff5ec7"/>` : '';
@@ -134,15 +147,24 @@
 
   function archivedAI2Range(observation, ticker, day) {
     const row = observation?.publication;
-    if (!row || !['pending', 'observed', 'close_unavailable'].includes(observation.state) ||
+    if (!row || !['pending', 'observed', 'close_unavailable', 'target_close_revision_pending', 'outcome_close_conflict'].includes(observation.state) ||
         row.schema !== 'ai2-sandbox-range-observation-v1' || row.scope !== 'research_only' || row.ticker !== ticker ||
         !Array.isArray(row.scaled) || row.scaled.length !== 2) return null;
     const [from, published, target] = [row.asOf, row.publishedAt, row.targetAt].map(Date.parse);
     const [lo, hi] = row.scaled;
+    const minutes = row.rangeMethod === 'evening_m15' ? 15 : 30;
     if (![from, published, target].every(Number.isFinite) || from > published || published >= target ||
-        target - from !== 30 * 60000 || !validPrice(lo) || !validPrice(hi) || lo > hi ||
+        target - from !== minutes * 60000 || !validPrice(lo) || !validPrice(hi) || lo > hi ||
         [from, target].some(ms => unixToMskStr(ms / 1000, true).slice(0, 10) !== day)) return null;
-    return {time: row.targetAt, lo, hi, publishedAt: row.publishedAt};
+    return {time: row.targetAt, from, lo, hi, minutes, publishedAt: row.publishedAt, morning: row.rangeMethod === 'morning_rolling'};
+  }
+
+  function latestAI2RangeObservation(view) {
+    if (!view) return null;
+    const day = view.dayShown || view.day;
+    const regular = archivedAI2Range(view.rangeObservation, view.ticker, day);
+    const evening = archivedAI2Range(view.eveningRangeObservation, view.ticker, day);
+    return evening && (!regular || evening.from >= regular.from) ? view.eveningRangeObservation : view.rangeObservation;
   }
 
   function ai2ArchiveMarkup(range, x, y, min, max, width) {
@@ -154,19 +176,26 @@
     const labelX = cx + (placeLeft ? -7 : 7);
     const labelY = Math.max(y(max) + 12, top - 4);
     const goal = mskLabel(range.time);
-    const title = `ИИ2 · ${outcomePrice(range.lo)}–${outcomePrice(range.hi)} ₽ · публикация ${mskLabel(range.publishedAt)}, цель ${goal} МСК` +
+    const short = range.minutes === 15;
+    const description = short ? 'ИИ2 · вечерний исследовательский диапазон, 15 мин' : range.morning ? 'ИИ2 · ранний диапазон' : 'ИИ2';
+    const title = `${description} · ${outcomePrice(range.lo)}–${outcomePrice(range.hi)} ₽ · публикация ${mskLabel(range.publishedAt)}, цель ${goal} МСК` +
       (range.lo < min || range.hi > max ? ' · часть диапазона вне шкалы' : '');
-    return `<g data-ai2-range-target="${esc(range.time)}" role="img" aria-label="${esc(title)}"><title>${esc(title)}</title>
+    return `<g data-ai2-range-target="${esc(range.time)}" data-ai2-range-minutes="${range.minutes}" role="img" aria-label="${esc(title)}"><title>${esc(title)}</title>
       <path d="M ${cx-4} ${top} h 8 M ${cx} ${top} V ${bottom} M ${cx-4} ${bottom} h 8" stroke="#ff97db" stroke-width="2" fill="none"/>
-      <text x="${labelX}" y="${labelY}" fill="#ff97db" font-size="10" text-anchor="${placeLeft ? 'end' : 'start'}">ИИ2 · ${goal}</text></g>`;
+      <text x="${labelX}" y="${labelY}" fill="#ff97db" font-size="10" text-anchor="${placeLeft ? 'end' : 'start'}">${short ? 'ИИ2 · 15 мин' : `ИИ2 · ${goal}`}</text></g>`;
   }
 
   function distinctAI2Range(observation, ticker, day, points) {
     const range = archivedAI2Range(observation, ticker, day);
-    return range && !points.some(p => Date.parse(p.time) === Date.parse(range.time)) ? range : null;
+    return range && (range.minutes === 15 || !points.some(p => Date.parse(p.time) === Date.parse(range.time))) ? range : null;
   }
 
-  function chartSVG(bars, points, forecast, ticker, dayStr, forecast2, forecast3, divergence, noBuyPeriods, width = 900, screenedAI2 = false, alternative, rangeObservation) {
+  function ai2Path(view) {
+    return view?.forecast2?.length ? view.forecast2
+      : view?.ai2Comparison?.source_issue ? undefined : view?.ai2Comparison?.forecast;
+  }
+
+  function chartSVG(bars, points, forecast, ticker, dayStr, forecast2, forecast3, divergence, noBuyPeriods, width = 900, screenedAI2 = false, alternative, rangeObservation, historicalAI2 = false) {
     if (!bars || bars.length < 2) return `<div class="muted">Нет данных за этот день.</div>`;
     const observed = bars.map((bar, index) => ({bar, index})).filter(row => validBar(row.bar));
     if (observed.length < 2) return '<div class="muted">Недостаточно свечей для графика.</div>';
@@ -261,7 +290,7 @@
        `<tspan fill="#4da3ff">реальная цена</tspan>` + (fcPts.length ? ` · <tspan fill="${displayed.color}">${displayed.label}</tspan>` : ``) + ` · ` +
        `<tspan fill="#2ecc71">вход</tspan> → <tspan fill="#e74c3c">выход</tspan> · ` +
        `<tspan fill="#ff9800">продажа</tspan> (точки разметки)` +
-       (fc2Pts.length ? ` · <tspan fill="#ff5ec7">прогноз ИИ2</tspan>` : ``) +
+       (fc2Pts.length ? ` · <tspan fill="#ff5ec7">${historicalAI2 ? 'архив ИИ2' : 'прогноз ИИ2'}</tspan>` : ``) +
        (fc3Pts.length ? ` · <tspan fill="#4dd0e1">консенсус</tspan>` + (divergence ? ` (расх. ${Number(divergence).toFixed(2)}%)` : ``) : ``) + `</text>`);
     // The axis follows the observed data and the available forecast.
     const xTicks = narrow ? 4 : 6;
@@ -306,7 +335,7 @@
       s += `<polygon fill="#ff5ec7" fill-opacity="0.09" stroke="none" points="${band}"/>`;
     }
     if (screenedAI2) {
-      s += ai2AnchorMarkup(fc2raw.filter(f => forecastInterval(f) && inDay(f)).map(f => ({m: toMin(f.time), t: mskLabel(f.time), v: f.price, lo: f.lo, hi: f.hi})), x, y, minC, maxC);
+      s += ai2AnchorMarkup(fc2raw.filter(f => forecastInterval(f) && inDay(f)).map(f => ({m: toMin(f.time), t: mskLabel(f.time), v: f.price, lo: f.lo, hi: f.hi})), x, y, minC, maxC, historicalAI2);
     } else if (fc2Pts.length >= 1) {
       s += `<polyline points="${pts(fc2Pts)}" fill="none" stroke="#ff5ec7" stroke-width="1.5" stroke-dasharray="5,4" opacity="0.9"/>`;
     }
@@ -445,10 +474,13 @@
     forecast = displayed.points;
     const forecast2 = forecastPrices(opts.forecast2);
     const forecast3 = forecastPrices(opts.forecast3);
+    const marketPaths = [forecastPrices(opts.marketResearchPath), forecastPrices(opts.marketAI2Path)];
+    const marketLabels = marketForecastLines.map(([key, , label]) =>
+      key === 'ai2' && opts.historicalScenario ? 'Исторический сценарий M15' : label);
     const archive = distinctAI2Range(opts.rangeObservation, ticker, day, forecast2);
     const planPoints = forecastPrices(plan?.points);
     const OPEN = Math.min(chartStartMinute(bars), archive ? toMin(archive.time) : 1440);
-    const CLOSE = chartEndMinute(OPEN, bars, [forecast, forecast2, forecast3, archive ? [archive] : []], opts.axisThrough);
+    const CLOSE = chartEndMinute(OPEN, bars, [forecast, forecast2, forecast3, ...marketPaths, archive ? [archive] : []], opts.axisThrough);
     // Индексы индикаторов по именам (ряд из барной записи ind/indN).
     const idx = {};
     (indN && indN.length ? indN : (bars[0] && bars[0].indN) || []).forEach((n, i) => idx[n] = i);
@@ -566,6 +598,10 @@
     // и выглядят «рандомными». Конусы (lo/hi) по-прежнему в шкалу не входят: шире хода
     // в разы, рисуются с обрезкой по краям шкалы.
     foreObj.forEach(o => { if (isFinite(o.v)) { if (o.v < lo) lo = o.v; if (o.v > hi) hi = o.v; } });
+    for (const path of marketPaths) for (const point of path) {
+      lo = Math.min(lo, point.price);
+      hi = Math.max(hi, point.price);
+    }
     if (displayed.priceRange) forecast.filter(forecastInterval).forEach(f => { lo = Math.min(lo, f.lo); hi = Math.max(hi, f.hi); });
     planPoints.forEach(pt => { lo = Math.min(lo, pt.price); hi = Math.max(hi, pt.price); });
     const pad = Math.max((hi - lo) * 0.06, hi * 1e-8);
@@ -592,6 +628,14 @@
       el.appendChild(svg);
       const pl = () => document.createElementNS(NS, 'polyline');
       const poly = (p, color, width) => { p.setAttribute('fill', 'none'); p.setAttribute('stroke', color); p.setAttribute('stroke-width', width); return p; };
+      const marketLines = marketForecastLines.map(([key, color]) => {
+        const line = poly(document.createElementNS(NS, 'path'), color, 1.7);
+        line.setAttribute('data-market-forecast', key);
+        line.setAttribute('stroke-linecap', 'round');
+        const title = document.createElementNS(NS, 'title');
+        line.appendChild(title);
+        return line;
+      });
       const price = poly(document.createElementNS(NS, 'path'), '#4da3ff', 1.5);
       price.setAttribute('data-observed-price', '');
       price.setAttribute('stroke-linecap', 'round');
@@ -612,7 +656,7 @@
              fore2Anchors: document.createElementNS(NS, 'g'),
              fore2Band: (() => { const p = document.createElementNS(NS, 'polygon'); p.setAttribute('fill', '#ff5ec7'); p.setAttribute('fill-opacity', '0.09'); p.setAttribute('stroke', 'none'); return p; })(),
              fore3: poly(pl(), '#4dd0e1', 1.8),
-             oscKey, osc: {}, yLabel: [], hGrid: [], guide: null, dot: null, tip: null,
+             marketLines, oscKey, osc: {}, yLabel: [], hGrid: [], guide: null, dot: null, tip: null,
              markers: document.createElementNS(NS, 'g') };
       // Заголовок.
       const title = text(W / 2, 14, '#8b93a3', 11, 'middle');
@@ -640,7 +684,7 @@
         gl.setAttribute('x1', xv); gl.setAttribute('x2', xv); gl.setAttribute('y1', TITLE + 4); gl.setAttribute('y2', H - 6);
         gl.setAttribute('stroke', '#1c2026');
         svg.appendChild(gl);
-        const lb = text(xv, TITLE + PRICE_H + 8, '#8b93a3', 10, 'middle');
+        const lb = text(xv, TITLE + PRICE_H + 8, '#8b93a3', 10, i === xticks ? 'end' : 'middle');
         lb.textContent = fmtHM(m);
         svg.appendChild(lb);
       }
@@ -715,6 +759,7 @@
       svg.appendChild(mc.sma);
       svg.appendChild(mc.ema);
       svg.appendChild(mc.foreBand);
+      for (const line of mc.marketLines) svg.appendChild(line);
       svg.appendChild(mc.fore3); // консенсус — под розовой и жёлтой линиями
       svg.appendChild(mc.fore2Band);
       svg.appendChild(mc.fore2);
@@ -769,6 +814,8 @@
       mc.foreBand.setAttribute('stroke-opacity', '0.65');
       mc.foreBand.setAttribute('stroke-width', '1');
       mc.foreBand.toggleAttribute('data-price-range', !!displayed.priceRange);
+      if (displayed.priceRange) mc.foreBand.setAttribute('aria-label', displayed.label);
+      else mc.foreBand.removeAttribute('aria-label');
       const clF = v => Math.max(lo, Math.min(hi, v));
       const bpF = foreLo.length > 1
         ? foreHi.map(o => o.x.toFixed(1) + ',' + Y(clF(o.v)).toFixed(1)).join(' ') + ' ' +
@@ -779,7 +826,20 @@
     }
     mc.fore2.setAttribute('points', screenedAI2 ? '' : fore2Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' '));
     mc.fore2.setAttribute('visibility', !screenedAI2 && fore2Obj.length ? 'visible' : 'hidden');
-    mc.fore2Anchors.innerHTML = ai2AnchorMarkup(fore2Anchors, x => x, Y, lo, hi) + ai2ArchiveMarkup(archive, X, Y, lo, hi, W);
+    mc.fore2Anchors.innerHTML = ai2AnchorMarkup(fore2Anchors, x => x, Y, lo, hi, opts.historicalAI2) + ai2ArchiveMarkup(archive, X, Y, lo, hi, W);
+    for (const [index, line] of mc.marketLines.entries()) {
+      const path = marketPaths[index];
+      line.firstElementChild.textContent = marketLabels[index];
+      line.setAttribute('d', forecastPricePath(path, X, Y, opts.denseForecast, opts.forecastBreaks));
+      if (path.length) {
+        line.setAttribute('data-forecast-start', path[0].time);
+        line.setAttribute('data-forecast-end', path[path.length - 1].time);
+      } else {
+        line.removeAttribute('data-forecast-start');
+        line.removeAttribute('data-forecast-end');
+      }
+      line.setAttribute('visibility', path.length >= 2 ? 'visible' : 'hidden');
+    }
     // Консенсус «ИИ + ИИ2» — циановая линия (атрибуты обновляются на месте, как у прочих).
     if (mc.fore3) {
       mc.fore3.setAttribute('points', fore3Obj.map(o => o.x.toFixed(1) + ',' + Y(o.v).toFixed(1)).join(' ') || '');
@@ -830,7 +890,7 @@
       if (mc.foreStartLabel) {
         mc.foreStartLabel.setAttribute('text-anchor', fsx > W / 2 ? 'end' : 'start');
         mc.foreStartLabel.setAttribute('x', fsx);
-        mc.foreStartLabel.textContent = (displayed.priceRange ? 'диапазон от ' : displayed.alternative ? 'ориентир от ' : 'прогноз от ') + (foreObj[0].t || '');
+        mc.foreStartLabel.textContent = (displayed.priceRange ? 'ИИ-прогноз от ' : displayed.alternative ? 'ориентир от ' : 'прогноз от ') + (foreObj[0].t || '');
         mc.foreStartLabel.setAttribute('visibility', 'visible');
       }
     } else if (mc.foreStart) {
@@ -955,6 +1015,10 @@
         range, rangeY: range ? [Y(o.high), Y(o.low)] : null, actual: closeByTime.get(o.t) };
     });
     mc.hoverFore.push(...fore2Anchors.map(o => ({ x: o.m, y: Y(o.v), t: o.t + ' · ИИ2', v: o.v, isFore: true })));
+    mc.hoverMarket = marketPaths.flatMap((path, index) => path.slice(1).map(point => ({
+      x: X(toMin(point.time)), y: Y(point.price), t: mskLabel(point.time), v: point.price,
+      isFore: true, forecastLabel: marketLabels[index]
+    })));
   }
 
   // onMarketMove — показ значения (время · цена, в т.ч. на прогнозе) при наведении на график.
@@ -965,17 +1029,18 @@
     const sp = mc.svg.createSVGPoint(); sp.x = ev.clientX; sp.y = ev.clientY;
     const p = sp.matrixTransform(CTM.inverse()); // в координаты viewBox
     let best = null, bd = 1e18;
-    const consider = list => (list || []).forEach(o => {
-      const d = Math.abs(o.x - p.x);
+    const consider = (list, includeHeight = false) => (list || []).forEach(o => {
+      const d = includeHeight ? Math.hypot(o.x - p.x, o.y - p.y) : Math.abs(o.x - p.x);
       if (d < bd) { bd = d; best = o; }
     });
     if (p.y < mc.TITLE + mc.PRICE_H) {
       // On a full day several points can share a screen pixel. Inside the
       // shaded interval, prefer its tooltip to a nearby price candle.
       const padX = 4 / Math.abs(CTM.a), padY = 4 / Math.abs(CTM.d);
-      consider(mc.hoverFore.filter(o => o.rangeY && Math.abs(o.x - p.x) <= padX &&
+      consider(mc.hoverMarket.filter(o => Math.abs(o.x - p.x) <= padX && Math.abs(o.y - p.y) <= padY), true);
+      if (!best) consider(mc.hoverFore.filter(o => o.rangeY && Math.abs(o.x - p.x) <= padX &&
         p.y >= o.rangeY[0] - padY && p.y <= o.rangeY[1] + padY));
-      if (!best) { consider(mc.hoverPrice); consider(mc.hoverFore); consider(mc.hoverTrades); }
+      if (!best) { consider(mc.hoverPrice); consider(mc.hoverFore); consider(mc.hoverMarket); consider(mc.hoverTrades); }
     } else consider(mc.hoverOsc);
     if (!best) { mc.tip.style.display = 'none'; return; }
     // Текст: время · значение (для прогноза — пометка; для сделки — дата/время + сторона).
@@ -983,8 +1048,8 @@
     if (best.isTrade) txt = best.t + ' ₽';
     else if (best.name) txt = best.t + ' · ' + best.name + ': ' + best.v.toFixed(2);
     else if (best.range) {
-      txt = best.t + ' · ' + best.range.map(fmt2).join('–') + ' ₽';
-      if (validPrice(best.actual)) txt += ' · факт ' + fmt2(best.actual) + ' ₽';
+      txt = best.t + ' · ' + best.range.map(outcomePrice).join('–') + ' ₽';
+      if (validPrice(best.actual)) txt += ' · факт ' + outcomePrice(best.actual) + ' ₽';
     }
     else if (best.isFore) txt = best.t + ' · ' + best.v.toFixed(2) + ' ₽ (' + (best.forecastLabel || 'прогноз') + ')';
     else txt = best.t + ' · ' + best.v.toFixed(2) + ' ₽';
@@ -1016,6 +1081,7 @@
       prediction_ticker_missing: 'по этой бумаге расчёт ещё не опубликован',
       prediction_clock_invalid: 'не удалось подтвердить время расчёта',
       prediction_after_selected_time: 'расчёт опубликован позже выбранного времени',
+      prediction_archive_gap: 'в архиве нет действующего расчёта на выбранное время',
       prediction_after_current_time: 'выбранное время ещё не наступило',
       prediction_observation_time_unavailable: 'нет времени наблюдения за выбранную сессию',
       prediction_expired: 'срок действия расчёта истёк',
@@ -1030,14 +1096,18 @@
   };
 
   const outcomePrice = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 2, maximumFractionDigits: 4}).format;
-  function renderAI2Outcomes(el, outcomes) {
+  const modulePercent = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 4, signDisplay: "exceptZero"}).format;
+  function renderAI2Outcomes(el, outcomes, comparison) {
     if (!el) return;
     el.hidden = !outcomes?.length;
     const price = value => Number.isFinite(value) ? outcomePrice(value) : "—";
     const unavailable = {
       pending: "Свеча ещё не закрылась",
       close_unavailable: "Нет подтверждённого закрытия",
-      late_publication: "Прогноз опоздал"
+      late_publication: "Прогноз опоздал",
+      source_close_conflict: "Источники расходятся по исходной цене. Ошибка прогноза не рассчитана.",
+      outcome_close_conflict: "Источники расходятся по цене целевого закрытия",
+      source_revised: "Исходная свеча исправлена. Ошибка не рассчитана."
     };
     const comparisons = {
       lower_error: "Ошибка ИИ2 меньше",
@@ -1050,18 +1120,25 @@
       const fact = observed ? price(row.actual) : unavailable[row.status] || "Факт недоступен";
       const error = price(row.error);
       const flat = Number.isFinite(row.flatError)
-        ? `<span class="text-body-secondary d-block">Неизменная цена · ${price(row.flatError)}</span>` : "";
+        ? `<span class="text-body-secondary d-block">Неизменная цена с исходной M15 · ${price(row.flatError)}</span>` : "";
       const comparison = observed ? comparisons[row.flatComparison] ||
-        (flat ? "" : "Для сравнения нет опорной цены") : "";
+        (flat ? "" : "Нет закрытия исходной M15") : "";
+      const reference = row.publicationReference;
+      const referenceComparison = observed && Number.isFinite(reference?.price) &&
+        Number.isFinite(reference.error) && Number.isFinite(Date.parse(reference.closedAt)) && comparisons[reference.comparison]
+        ? `<span class="text-body-secondary d-block" data-ai2-publication-reference="${esc(reference.comparison)}">Закрытие к публикации по архиву · ${esc(mskLabel(reference.closedAt))} МСК · ${price(reference.price)} ₽<br>Ошибка ориентира ${price(reference.error)} ₽ · ${esc(comparisons[reference.comparison])}</span>` : "";
       const interval = observed ? (row.inside ? "В диапазоне" : "Вне диапазона") : "";
       return `<tr data-ai2-outcome="${esc(row.status)}">
         <th scope="row">${esc(row.minutes)} мин · ${esc(time)}</th>
         <td>${price(row.price)}<span class="text-body-secondary d-block">${price(row.lo)}–${price(row.hi)}</span></td>
         <td>${fact}<span class="text-body-secondary d-block">${interval}</span></td>
-        <td>${error}${flat}${comparison ? `<span class="d-block" data-flat-comparison="${esc(row.flatComparison || "")}">${comparison}</span>` : ""}</td></tr>`;
+        <td>${error}${flat}${comparison ? `<span class="d-block" data-flat-comparison="${esc(row.flatComparison || "")}">${comparison}</span>` : ""}${referenceComparison}</td></tr>`;
     }).join("");
+    const caption = comparison?.published_at
+      ? `ИИ2 · архивный прогноз, опубликован в ${mskLabel(comparison.published_at)} МСК`
+      : "ИИ2 · прогноз и фактическое закрытие";
     const html = rows ? `<table class="table table-sm tt-table small mb-2">
-      <caption class="caption-top">ИИ2 · прогноз и фактическое закрытие</caption>
+      <caption class="caption-top">${esc(caption)}</caption>
       <thead><tr><th>Горизонт, МСК</th><th>Прогноз, ₽</th><th>Факт, ₽</th><th>Ошибка, ₽</th></tr></thead>
       <tbody>${rows}</tbody></table>` : "";
     if (el._ai2Outcomes !== html) {
@@ -1088,17 +1165,20 @@
       ];
       const outcome = view.outcome;
       const target = mskLabel(row.targetAt) + ' МСК';
+      const observedAt = Date.parse(outcome?.observedAt);
+      const confirmation = Number.isFinite(observedAt) ? ' · сверено ' + unixToMskStr(observedAt / 1000, true) + ' МСК' : '';
       if (outcome?.status === 'observed' && validPrice(outcome.targetClose)) {
         const net = (name, value) => Number.isFinite(value) ? `${name} ${value > 0 ? '+' : ''}${fmt2(value)}%` : '';
         const scores = [net('штатная', outcome.referenceNetPct), net('десятилетняя', outcome.candidateNetPct)].filter(Boolean);
-        parts.push(`Закрытие в ${target} · ${outcomePrice(outcome.targetClose)} ₽` +
+        parts.push(`Закрытие в ${target} · ${outcomePrice(outcome.targetClose)} ₽` + confirmation +
+          (outcome.targetRevised === true ? ' · цена уточнена' : '') +
           (scores.length ? ` · результат с условными расходами ${fmt2(outcome.hypotheticalCostPct)}% · ${scores.join(' · ')}` : ''));
       } else if (outcome?.status === 'pending') {
         parts.push('Целевая свеча к ' + target + ' ещё не закрылась.');
       } else if (outcome?.status === 'close_unavailable') {
         parts.push('Подтверждённое закрытие к ' + target + ' недоступно на выбранное время.');
       } else if (outcome?.status === 'revised') {
-        parts.push('Источник исправил исходную свечу. Результат исключён из оценки.');
+        parts.push('Источник исправил исходную свечу. Результат исключён из оценки' + confirmation + '.');
       } else if (outcome?.status === 'unavailable') {
         parts.push('Запись о результате требует сверки.');
       }
@@ -1114,8 +1194,108 @@
     host.dataset.capturedAt = row?.capturedAt || '';
   };
 
-  global.renderAI2Status = function(el, view, outcomesEl) {
-    renderAI2Outcomes(outcomesEl, view?.ai2?.outcomes);
+  function describeAI2ModuleOutcome(outcome) {
+    if (!outcome) return "";
+    const sourceDisputed = outcome.status === "source_revised" || outcome.status === "source_close_conflict";
+    const estimate = !sourceDisputed && Number.isFinite(outcome.expectedReturnPct)
+      ? `оценка ${modulePercent(outcome.expectedReturnPct)}% за ${outcome.minutes} мин`
+      : "";
+    const reasons = {
+      metadata_unavailable: "в публикации нет опорной цены или горизонта сигнала",
+      metadata_unverified: "опорная свеча или горизонт сигнала не подтверждены",
+      pending: "целевая свеча ещё не закрылась",
+      anchor_unavailable: "исходное закрытие недоступно для сверки",
+      source_close_conflict: "источники расходятся по исходной цене",
+      outcome_close_conflict: "источники расходятся по цене одной из свечей до цели",
+      source_revised: "источник исправил исходную цену",
+      close_unavailable: "не хватает подтверждённых закрытий до цели",
+      late_publication: "цель наступила до публикации",
+      forecast_calendar_unavailable: "расписание торгов для исходной свечи не подтверждено",
+      forecast_instrument_phase_unconfirmed: "фаза TQBR подтверждена, статус торгов по акции ожидает подтверждения",
+      forecast_outside_confirmed_phase: "публикация вне подтверждённой фазы торгов",
+      forecast_range_no_remaining_time: "горизонт выходит за подтверждённую фазу или дату"
+    };
+    const fact = outcome.status === "observed" && Number.isFinite(outcome.actualReturnPct)
+      ? `изменение цены ${modulePercent(outcome.actualReturnPct)}%`
+      : reasons[outcome.status] || "факт недоступен";
+    const direction = outcome.directionMatches === true ? "направление совпало"
+      : outcome.directionMatches === false ? "направление не совпало" : "";
+    return [estimate, fact, direction].filter(Boolean).join(" · ");
+  }
+
+  const horizonQualityLabels = {
+    passed: "Проверка пройдена",
+    no_baseline_improvement: "Ошибка не снизилась на 2%",
+    insufficient_interval_coverage: "Покрытие ниже 65%",
+    insufficient_training: "Мало данных для обучения",
+    insufficient_calibration: "Мало данных для калибровки",
+    insufficient_evaluation: "Мало данных для оценки",
+    invalid_evaluation: "Ошибка не поддаётся сравнению"
+  };
+
+  function ai2QualityRows(record) {
+    const quality = record?.forecast_quality;
+    if (quality?.interval_minutes !== 15) return [];
+    return Object.entries(quality.horizons || {}).flatMap(([steps, metrics]) => {
+      const n = Number(steps);
+      return metrics && Number.isSafeInteger(n) && n > 0 && n < 96 ? [{minutes: n * 15, metrics}] : [];
+    }).sort((a, b) => a.minutes - b.minutes);
+  }
+
+  function renderAI2Quality(host, record, rows) {
+    if (!host) return;
+    host.hidden = rows.length === 0;
+    const target = host.querySelector(".table-responsive");
+    const errors = value => Number.isFinite(value) && value >= 0 ? outcomePrice(value * 10000) : "—";
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : "—";
+    const publicationTime = Date.parse(record?.published_at);
+    const caption = Number.isFinite(publicationTime) ? `Публикация в ${mskLabel(record.published_at)} МСК` : "Проверка публикации";
+    const markup = rows.length ? `<table class="table table-sm tt-table small mb-2">
+      <caption class="caption-top">${esc(caption)}. Ошибка RMSE в базисных пунктах, меньшая ошибка лучше.</caption>
+      <thead><tr><th>Горизонт</th><th>ИИ2</th><th>Неизменная цена</th><th>Окон / сессий</th><th>Покрытие</th><th>Итог проверки</th></tr></thead>
+      <tbody>${rows.map(({minutes, metrics}) => {
+        const coverage = Number.isFinite(metrics.coverage) && metrics.coverage >= 0 && metrics.coverage <= 1
+          ? fmt2(metrics.coverage * 100) + "%" : "—";
+        const label = Object.hasOwn(horizonQualityLabels, metrics.status) ? horizonQualityLabels[metrics.status] : "Статус недоступен";
+        return `<tr data-ai2-horizon="${minutes}"><th scope="row">${minutes} мин</th><td>${errors(metrics.model_rmse)}</td>
+          <td>${errors(metrics.flat_rmse)}</td><td>${count(metrics.samples)} / ${count(metrics.sessions)}</td><td>${coverage}</td><td>${label}</td></tr>`;
+      }).join("")}</tbody></table>` : "";
+    if (target._ai2Quality !== markup) {
+      target.innerHTML = markup;
+      target._ai2Quality = markup;
+    }
+  }
+
+  const ai2ForecastReasons = {
+    no_verified_horizons: 'ни один горизонт не подтверждён проверкой точности',
+    forecast_evidence_missing: 'нет подтверждения точности прогноза',
+    forecast_evidence_invalid: 'не удалось проверить отчёт о точности',
+    forecast_observation_unavailable: 'прогноз недоступен на выбранное время',
+    forecast_source_clock_invalid: 'время расчёта расходится со временем закрытия свечи',
+    forecast_points_missing: 'в расчёте отсутствуют прогнозные точки',
+    forecast_horizon_unverified: 'данные не подтверждают точность опубликованного горизонта',
+    input_coverage_unconfirmed: 'полнота исходных 15-минутных свечей не подтверждена',
+    outside_observation_day: 'проверенные горизонты выходят за дату наблюдения',
+    source_close_conflict: 'источники расходятся по исходной цене',
+    source_revised: 'прогноз рассчитан до исправления исходной свечи',
+    forecast_calendar_unavailable: 'расписание торгов на выбранное время не подтверждено',
+    forecast_instrument_phase_unconfirmed: 'фаза TQBR подтверждена, статус торгов по акции ожидает подтверждения',
+    forecast_outside_confirmed_phase: 'выбранное время вне подтверждённой непрерывной фазы торгов',
+    forecast_range_no_remaining_time: 'до закрытия фазы нет полного горизонта прогноза',
+    forecast_targets_passed_before_publication: 'горизонты завершились до публикации расчёта',
+    forecast_targets_elapsed_at_selection: 'к выбранному времени все цели этой публикации уже наступили',
+    invalid_forecast_values: 'расчёт времени, цены или границ интервала некорректен'
+  };
+  global.ai2ForecastReason = issue => Object.hasOwn(ai2ForecastReasons, issue) ? ai2ForecastReasons[issue] : 'ценовой прогноз недоступен';
+
+  global.renderAI2Status = function(el, view, outcomesEl, qualityEl) {
+    const comparison = view?.ai2Comparison;
+    const publication = view?.ai2?.forecast_publication;
+    const forecastModel = publication || view?.ai2;
+    const shownForecast = view?.forecast2?.length ? forecastModel : comparison || forecastModel;
+    const qualityRows = ai2QualityRows(shownForecast);
+    renderAI2Quality(qualityEl, shownForecast, qualityRows);
+    renderAI2Outcomes(outcomesEl, comparison?.outcomes || (publication || view?.ai2)?.outcomes, comparison || publication);
     if (!el) return;
     el.hidden = !view?.ai2Configured;
     if (el.hidden) {
@@ -1123,55 +1303,32 @@
       return;
     }
     const model = view.ai2;
-    const archived = archivedAI2Range(view.rangeObservation, view.ticker, view.dayShown || view.day);
-    const rangeText = archived ? `сохранённый диапазон к ${mskLabel(archived.time)} МСК` : '';
+    const archived = archivedAI2Range(latestAI2RangeObservation(view), view.ticker, view.dayShown || view.day);
+    const rangeText = comparison && !comparison.source_issue ? `архивный прогноз от ${mskLabel(comparison.as_of)} МСК`
+      : archived ? `сохранённый диапазон к ${mskLabel(archived.time)} МСК` : '';
     if (!model) {
       el.textContent = 'ИИ2-модуль · ' + global.ai2PublicationReason(view.ai2Issue) +
         (rangeText ? ' · ИИ2-прогноз · ' + rangeText : '');
       return;
     }
-    const action = model.entry_assessment || (model.validation_status !== 'complete' ? 'историческая проверка не завершена'
+    const direction = model.source_issue ? '' : model.direction === 1 ? 'модель ожидает рост'
+      : model.direction === -1 ? 'модель ожидает снижение'
+      : model.direction === 0 ? 'модель не выделила направление' : 'направление недоступно';
+    const admission = model.source_issue ? '' : model.entry_assessment || (model.validation_status !== 'complete' ? 'историческая проверка не завершена'
       : !model.meta_pass || (model.direction > 0 && model.no_buy) ? 'сигнал не прошёл условия отбора'
-      : model.direction === 1 ? 'сигнал на покупку' : model.direction === -1 ? 'сигнал на продажу' : 'ждать');
+      : model.direction === 0 ? 'нет сигнала на сделку' : 'торговый допуск не указан');
     const count = view.forecast2?.length || 0;
-    const quality = model.forecast_quality;
-    const forecastReasons = {
-      forecast_evidence_missing: 'нет подтверждения точности прогноза',
-      forecast_evidence_invalid: 'не удалось проверить отчёт о точности',
-      forecast_observation_unavailable: 'прогноз недоступен на выбранное время',
-      forecast_source_clock_invalid: 'время расчёта расходится со временем закрытия свечи',
-      forecast_points_missing: 'в расчёте отсутствуют прогнозные точки',
-      forecast_horizon_unverified: 'данные не подтверждают точность опубликованного горизонта',
-      input_coverage_unconfirmed: 'полнота исходных 15-минутных свечей не подтверждена',
-      outside_observation_day: 'проверенные горизонты выходят за дату наблюдения',
-      forecast_calendar_unavailable: 'расписание торгов на выбранное время не подтверждено',
-      forecast_outside_confirmed_phase: 'выбранное время вне подтверждённой непрерывной фазы торгов',
-      forecast_range_no_remaining_time: 'до закрытия фазы нет полного горизонта прогноза',
-      forecast_targets_passed_before_publication: 'горизонты завершились до публикации расчёта',
-      forecast_targets_elapsed_at_selection: 'к выбранному времени все цели этой публикации уже наступили',
-      invalid_forecast_values: 'расчёт времени, цены или границ интервала некорректен'
-    };
+    const quality = forecastModel.forecast_quality;
     let forecast;
     if (view.ai2ForecastIssue === 'no_verified_horizons') {
-      const reasons = {
-        no_baseline_improvement: 'ошибка не снизилась на требуемые 2%',
-        insufficient_interval_coverage: 'фактическое покрытие интервала ниже 65%',
-        insufficient_training: 'мало данных для обучения',
-        insufficient_calibration: 'мало данных для калибровки интервала',
-        insufficient_evaluation: 'мало данных для проверки точности',
-        invalid_evaluation: 'ошибка прогноза не поддаётся сравнению'
-      };
-      const horizons = Object.entries(quality.horizons || {});
-      const checked = horizons.filter(([, h]) => Number.isFinite(h.flat_rmse) && h.flat_rmse > 0);
-      const rejected = horizons.map(([steps, h]) => `${Number(steps) * quality.interval_minutes} мин — ${reasons[h.status] || 'проверка не пройдена'}`);
-      forecast = checked.length
-        ? `0 из ${checked.length} оценённых горизонтов прошли проверку · ${rejected.join(' · ')}`
-        : rejected.join(' · ') || 'мало данных для проверки горизонтов';
+      const evaluated = ai2QualityRows(forecastModel).filter(({metrics}) => Number.isFinite(metrics.model_rmse) &&
+        metrics.model_rmse >= 0 && Number.isFinite(metrics.flat_rmse) && metrics.flat_rmse > 0);
+      forecast = evaluated.length ? `0 из ${evaluated.length} оценённых горизонтов прошли проверку` : 'мало данных для проверки горизонтов';
     } else if (view.ai2ForecastIssue) {
-      forecast = forecastReasons[view.ai2ForecastIssue] || 'кривая недоступна';
+      forecast = global.ai2ForecastReason(view.ai2ForecastIssue);
     } else if (count && quality?.status === 'passed') {
       const horizonsShown = view.forecast2.map(p => {
-        const minutes = (Date.parse(p.time) - Date.parse(model.as_of)) / 60000;
+        const minutes = (Date.parse(p.time) - Date.parse(forecastModel.as_of)) / 60000;
         const metrics = quality.horizons[minutes / quality.interval_minutes];
         const skill = 1 - metrics.model_rmse / metrics.flat_rmse;
         return `${minutes} мин, RMSE на ${fmt2(skill * 100)}% ниже прогноза неизменной цены, покрытие ${fmt2(metrics.coverage * 100)}% (${metrics.samples} окон)`;
@@ -1180,6 +1337,11 @@
     } else {
       forecast = 'кривая недоступна';
     }
+    if (publication) {
+      const source = publication.forecast_quality?.input_contract === 'sandbox-iss-m15-v1'
+        ? 'исследовательская публикация' : 'публикация';
+      forecast = `${source} в ${mskLabel(publication.published_at)} МСК · ${forecast}`;
+    }
     if (rangeText && !count) forecast = rangeText + ' · ' + forecast;
     const detail = [];
     if (model.execution_approval === 'research_only') detail.push('исследовательский расчёт');
@@ -1187,7 +1349,8 @@
     const clock = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit', minute:'2-digit', timeZone:'Europe/Moscow'});
     if (Number.isFinite(Date.parse(model.as_of))) detail.push(`закрытие M15 в ${clock.format(new Date(model.as_of))} МСК`);
     if (Number.isFinite(Date.parse(model.published_at))) detail.push(`публикация в ${clock.format(new Date(model.published_at))} МСК`);
-    const text = [`ИИ2-модуль · ${action}`, `ИИ2-прогноз · ${forecast}`, ...detail].join(' · ');
+    const outcome = describeAI2ModuleOutcome(model.module_outcome);
+    const text = ['ИИ2-модуль', direction, outcome, admission, `ИИ2-прогноз · ${forecast}`, ...detail].filter(Boolean).join(' · ');
     if (el.textContent !== text) el.textContent = text;
   };
 
@@ -1201,13 +1364,20 @@
     el.dataset.issue = source?.issue || "";
   };
 
-  global.renderForecastDiagnostics = function (forecast, reversal, view) {
+  global.renderForecastDiagnostics = function (forecast, reversal, view, rangeStatus) {
     const source = view?.forecastSource;
     const issue = view?.reversalInput;
     const sameGap = issue?.issue === "forecast_reversal_window_short" &&
       ["forecast_network_window_short", "forecast_no_closed_input"].includes(source?.issue);
     const sameDelay = issue?.issue === "forecast_reversal_input_stale" && source?.issue === "forecast_network_input_stale";
-    global.renderForecastSource(forecast, source);
+    const path = rangeStatus && view?.trajectoryInfo;
+    global.renderForecastSource(forecast, path ? {
+      detail: `Линия по истории ${view.ticker} · похожих сессий ${path.priorSessions} · цена закрытия в ${mskLabel(path.at)} МСК`,
+    } : source);
+    if (rangeStatus) {
+      global.renderForecastSource(rangeStatus, path ? source : null);
+      rangeStatus.closest('details').hidden = !path && !view?.rangeChecks?.length;
+    }
     global.renderForecastSource(reversal, sameGap || sameDelay ? null : issue);
   };
 
@@ -1230,12 +1400,17 @@
       closed_candle_too_old: 'Последняя доступная свеча закрылась более получаса назад.',
       forecast_crosses_date: 'Исходная и целевая свечи приходятся на разные даты.',
       forecast_calendar_unavailable: 'Для этой бумаги нет актуального подтверждённого расписания торгов.',
+      forecast_instrument_phase_unconfirmed: 'Фаза TQBR подтверждена. Статус торгов по этой акции ожидает подтверждения.',
       forecast_outside_confirmed_phase: 'Исходная свеча и публикация должны быть в одной непрерывной фазе торгов.',
       forecast_range_no_remaining_time: 'Подтверждённое окно торгов заканчивается раньше цели прогноза.',
       forecast_finished_before_publication: 'Цель закрылась до записи диапазона.',
+      outside_evening_range_window: 'Для вечернего расчёта нужна свеча, закрытая с 21:00 до 23:30 МСК.',
       publication_before_source_close: 'Время записи расходится со временем закрытия свечи.',
       pending: 'Целевая свеча ещё не закрылась.',
-      close_unavailable: 'Для сверки нужны три последовательные закрытые свечи.',
+      close_unavailable: 'Для сверки не хватает подтверждённых закрытых свечей.',
+      source_close_conflict: 'Источники расходятся по цене исходного закрытия.',
+      outcome_close_conflict: 'Источники расходятся по цене целевого закрытия.',
+      target_close_revision_pending: 'Цена закрытия отличается от сохранённой. Ждём сверку.',
       source_close_corrected: 'После публикации источник исправил цену исходной свечи.'
   });
 
@@ -1243,13 +1418,15 @@
     return Object.hasOwn(ai2RangeStatus, state) ? ai2RangeStatus[state] : '';
   }
 
-  global.renderAI2RangeObservation = function (host, observation) {
-    if (!host) return;
+  function ai2RangeTable(observation, evening) {
     let html = '';
     if (observation) {
       const row = observation.publication, outcome = observation.outcome;
       const pooled = row?.rangeMethod === 'pooled_flat';
-      html = '<div class="fw-semibold">ИИ2 · проверка 30-минутного диапазона</div>';
+      const morning = row?.rangeMethod === 'morning_rolling';
+      const label = evening ? 'ИИ2 · вечерний исследовательский диапазон на 15 минут' :
+        morning ? 'ИИ2 · ранний исследовательский диапазон' : 'ИИ2 · проверка 30-минутного диапазона';
+      html = `<div class="fw-semibold">${label}</div>`;
       if (row) {
         const line = (name, band, inside) => `<tr><th scope="row">${name}</th>
           <td>${outcomePrice(band[0])}–${outcomePrice(band[1])}</td>
@@ -1258,22 +1435,34 @@
           ? `${observation.archivedClose ? 'Сохранённое закрытие' : 'Фактическое закрытие'} ${outcomePrice(outcome.actual)} ₽.`
           : ai2RangeMessage(observation.state) || 'Фактическая цена пока недоступна.';
         html += `<div class="text-body-secondary">Исходное закрытие ${mskLabel(row.asOf)}, публикация ${mskLabel(row.publishedAt)},
-          цель ${mskLabel(row.targetAt)} МСК. ${verdict}</div>
-          <table class="table table-sm mb-0 small">
+          цель ${mskLabel(row.targetAt)} МСК. ${verdict}</div>`;
+        if (morning && Number.isFinite(Date.parse(row.calibrationBefore))) {
+          const cutoff = unixToMskStr(Date.parse(row.calibrationBefore) / 1000, true).slice(0, 10);
+          html += `<div class="text-body-secondary">Калибровка по данным до ${esc(cutoff)}.</div>`;
+        }
+        const issue = ai2RangeMessage(observation.publicationIssue);
+        if (issue) html += `<div class="text-body-secondary">Новый диапазон в ${mskLabel(observation.checkedAt)} МСК недоступен. ${issue}</div>`;
+        html += `<table class="table table-sm mb-0 small">
             <thead><tr><th>Расчёт диапазона</th><th>Диапазон, ₽</th><th>Фактическая цена</th></tr></thead>
-            <tbody>${line(pooled ? 'От исходной цены · общие коэффициенты' : 'ИИ2 · по волатильности', row.scaled, outcome?.scaledInside)}
-              ${line(pooled ? 'От исходной цены · нормальная модель' : 'ИИ2 · фиксированная ширина', row.fixed, outcome?.fixedInside)}
+            <tbody>${line(morning ? 'Калибровка по 20 архивным сессиям' : pooled ? 'От исходной цены · общие коэффициенты' : 'ИИ2 · по волатильности', row.scaled, outcome?.scaledInside)}
+              ${line(morning ? 'Исходная калибровка' : pooled ? 'От исходной цены · нормальная модель' : 'ИИ2 · фиксированная ширина', row.fixed, outcome?.fixedInside)}
               ${observation.flatScaled ? line('От исходной цены · та же ширина', observation.flatScaled, outcome?.flatScaledInside) : ''}</tbody>
           </table>`;
       } else {
         html += `<div class="text-body-secondary">${ai2RangeMessage(observation.state) || 'Публикация недоступна.'}</div>`;
       }
     }
+    return html;
+  }
+
+  global.renderAI2RangeObservation = function (host, observation, evening) {
+    if (!host) return;
+    const html = ai2RangeTable(observation, false) + (evening ? `<div class="mt-3">${ai2RangeTable(evening, true)}</div>` : '');
     if (host.renderedAI2Range !== html) {
       host.innerHTML = html;
       host.renderedAI2Range = html;
     }
-    host.hidden = !observation;
+    host.hidden = !observation && !evening;
   };
 
   global.renderPriceRangeEvidence = function (host, view) {
@@ -1286,6 +1475,15 @@
     if (show) {
       const closed = mskLabel(anchor.time), calculated = mskLabel(view.forecastSource?.at);
       const at = calculated !== "—" && calculated !== closed ? `Расчёт на ${calculated} МСК. ` : "";
+      const unavailable = {
+        pending: "Свеча ещё не закрылась",
+        source_candles_corrected: "Брокер уточнил исходные свечи",
+        source_close_conflict: "Источники расходятся по исходной цене",
+        outcome_close_conflict: "Источники расходятся по цене целевого закрытия"
+      };
+      const comparable = row => row.status === "observed" && Number.isFinite(row.intervalComparison?.modelScoreBP) &&
+        Number.isFinite(row.intervalComparison.lastCloseScoreBP);
+      const showComparison = checks.some(comparable);
       const rows = checks.map(row => {
         let verdict = row.inside ? "В диапазоне" : "Вне диапазона";
         if (!row.inside && Number.isFinite(row.miss) && row.miss !== 0) {
@@ -1296,25 +1494,45 @@
         }
         const fact = row.status === "observed"
           ? `${outcomePrice(row.actual)} <span class="text-body-secondary d-block">${verdict}</span>`
-          : row.status === "pending" ? "Свеча ещё не закрылась" : "Нет подтверждённого закрытия";
+          : unavailable[row.status] || "Нет подтверждённого закрытия";
+        let comparison = "";
+        if (showComparison) {
+          if (comparable(row)) {
+            const {modelScoreBP, lastCloseScoreBP} = row.intervalComparison;
+            comparison = `<td data-interval-comparison>Прогноз ${journalPoints.format(modelScoreBP)}<span class="text-body-secondary d-block">Ориентир ${journalPoints.format(lastCloseScoreBP)}</span></td>`;
+          } else {
+            comparison = '<td>—</td>';
+          }
+        }
         return `<tr data-range-outcome="${esc(row.status)}" data-target="${esc(row.time)}">
           <th scope="row">${esc(row.time)} · +${esc(row.minutes)} мин</th>
-          <td>${outcomePrice(row.low)}–${outcomePrice(row.high)}</td><td>${fact}</td></tr>`;
+          <td>${outcomePrice(row.low)}–${outcomePrice(row.high)}</td><td>${fact}</td>${comparison}</tr>`;
       }).join("");
       const rowsID = host.id === "rangeEvidence" ? ' id="rangeEvidenceRows"' : "";
-      html = `<table class="table table-sm small">
-        <caption class="caption-top">${at}Опорное закрытие ${closed} МСК, ${outcomePrice(anchor.price)} ₽.</caption>
-        <thead><tr><th>Цель от опорного закрытия</th><th>Диапазон, ₽</th><th>Факт, ₽</th></tr></thead>
-        <tbody${rowsID}>${rows}</tbody></table>`;
+      html = `<div><table class="table table-sm small mb-0">
+        <caption class="caption-top">${at}Опорное закрытие ${closed} МСК, ${outcomePrice(anchor.price)} ₽.${showComparison ? ' Ориентир сохраняет ширину диапазона и ставит в центр опорную цену. Меньшая ошибка лучше.' : ''}</caption>
+        <thead><tr><th>Цель от опорного закрытия</th><th>Диапазон, ₽</th><th>Факт, ₽</th>${showComparison ? '<th>Ошибка, б. п.</th>' : ''}</tr></thead>
+        <tbody${rowsID}>${rows}</tbody></table></div>`;
     }
     if (host.renderedRange !== html) {
       host.innerHTML = html;
       host.renderedRange = html;
+      const scrollable = !!show && checks.length > 3;
+      host.classList.toggle("forecast-range-scroll", scrollable);
+      if (scrollable) {
+        host.tabIndex = 0;
+        host.setAttribute("role", "region");
+        host.setAttribute("aria-label", "Сверка диапазона по горизонтам");
+      } else {
+        host.removeAttribute("tabindex");
+        host.removeAttribute("role");
+        host.removeAttribute("aria-label");
+      }
     }
     host.hidden = !show;
   };
 
-  function connectRangeJournal(host, selected, route, scoreTable, emptyMessage) {
+  function connectRangeJournal(host, selected, route, scoreTable, emptyMessage, query = {}) {
     const status = host.querySelector('[role="status"]');
     const scores = host.querySelector('.table-responsive');
     let key = '', active = null, lastRead = -Infinity, report = null;
@@ -1336,12 +1554,16 @@
         return render((emptyMessage(data) || 'За выбранный день сохранённых публикаций пока нет.') + failure);
       }
       const partial = data.partiallyObserved ?? 0;
-      const labels = [`${partial ? 'Полностью сверено' : 'Сверено'} ${data.observed} из ${data.publications} публикаций.`];
+      const progress = data.progressObserved ?? 0;
+      const labels = [`${partial || progress ? 'Полностью сверено' : 'Сверено'} ${data.observed} из ${data.publications} публикаций.`];
+      if (data.shortWindows) labels.push(`С горизонтом меньше часа — ${data.shortWindows}.`);
       if (partial) labels.push(`Частично сверено ${partial}.`);
       if (data.pending) labels.push(`Ждут закрытия последней свечи — ${data.pending}.`);
+      if (progress) labels.push(`Первые цели сверены — ${progress}.`);
       if (data.closesUnavailable > partial) labels.push(`Нет подтверждённых закрытий — ${data.closesUnavailable - partial}.`);
+      if (data.targetRevisionsPending) labels.push(`Ждут сверки цены закрытия — ${data.targetRevisionsPending}.`);
       if (data.correctedInputs) labels.push(`Исходные свечи исправлены — ${data.correctedInputs}.`);
-      render(labels.join(' ') + failure, data.observed + partial > 0 ? scoreTable(data) : '');
+      render(labels.join(' ') + failure, data.observed + partial + progress > 0 ? scoreTable(data) : '');
     }
 
     async function refresh() {
@@ -1363,16 +1585,20 @@
       let failure = 'Не удалось обновить журнал прогнозов.';
       if (!report) render('Читаем журнал прогнозов…');
       try {
-        const q = new URLSearchParams({ticker, day});
+        const q = new URLSearchParams({...query, ticker, day});
         const response = await fetch(route + '?' + q, {signal: controller.signal, cache: 'no-store'});
         if (!response.ok) throw new Error('range journal ' + response.status);
         const data = await response.json();
         const partial = data.partiallyObserved ?? 0;
-        if (data.status !== 'disabled' && (data.day !== day || data.ticker !== ticker ||
-            ![data.publications, data.observed, data.pending, data.closesUnavailable, data.correctedInputs, partial]
+        const progress = data.progressObserved ?? 0;
+        const shortWindows = data.shortWindows ?? 0;
+        const revisions = data.targetRevisionsPending ?? 0;
+        if ((query.horizon && data.horizonMinutes !== Number(query.horizon)) ||
+            (data.status !== 'disabled' && (data.day !== day || data.ticker !== ticker ||
+            ![data.publications, data.observed, data.pending, data.closesUnavailable, data.correctedInputs, partial, progress, shortWindows, revisions]
               .every(value => Number.isInteger(value) && value >= 0) ||
-            partial > data.closesUnavailable ||
-            data.observed + data.pending + data.closesUnavailable + data.correctedInputs !== data.publications)) {
+            partial > data.closesUnavailable || progress > data.pending || shortWindows > data.publications ||
+            data.observed + data.pending + data.closesUnavailable + data.correctedInputs + revisions !== data.publications))) {
           throw new Error('range journal selection or counts');
         }
         if (active === controller) {
@@ -1407,7 +1633,7 @@
   global.connectM5RangeJournal = function (host, selected) {
     const percent = new Intl.NumberFormat('ru', {style: 'percent', maximumFractionDigits: 1});
     return connectRangeJournal(host, selected, '/api/research/m5-range', data => {
-      const observed = data.observed + (data.partiallyObserved ?? 0);
+      const observed = data.observed + (data.partiallyObserved ?? 0) + (data.progressObserved ?? 0);
       const scores = Array.isArray(data.horizonScores) ? data.horizonScores
         : (Array.isArray(data.scores) ? data.scores : []).map(row => ({...row, observed: data.observed}));
       const rows = scores.filter((row, i) =>
@@ -1415,35 +1641,45 @@
         Number.isInteger(row.observed) && row.observed >= 0 && row.observed <= observed &&
         [row.candidateCoverage, row.controlCoverage].every(value => journalScoreValid(value) && value <= 1) &&
         [row.candidateScoreBP, row.controlScoreBP].every(journalScoreValid));
+      const lastClose = Array.isArray(data.lastCloseScores) ? data.lastCloseScores : [];
+      const compareLastClose = rows.length > 0 && rows.every(row => {
+        const comparison = lastClose[row.minutes / 5 - 1];
+        return comparison?.minutes === row.minutes && comparison.observed === row.observed && journalScoreValid(comparison.scoreBP);
+      });
       return rows.length ? `<table class="table table-sm small mb-0">
-        <caption class="caption-top">На каждом горизонте учитываются только подтверждённые закрытия. Ошибка включает ширину диапазона и размер промаха.</caption>
+        <caption class="caption-top">Ошибка учитывает ширину диапазона и размер промаха. Меньше — лучше.${compareLastClose ? ' Для сравнения берём ту же ширину с центром на последнем закрытии.' : ''}</caption>
         <thead><tr><th scope="col">Горизонт, мин</th><th scope="col">Свечей</th><th scope="col">Попадания</th>
           <th scope="col">Попадания ранее</th><th scope="col">Ошибка, б. п.</th>
-          <th scope="col">Ошибка ранее, б. п.</th></tr></thead><tbody>${rows.map(row => `<tr>
+          <th scope="col">Ошибка ранее, б. п.</th>${compareLastClose ? '<th scope="col">От последней цены, б. п.</th>' : ''}</tr></thead><tbody>${rows.map(row => `<tr>
             <th scope="row">${row.minutes}</th><td>${row.observed}</td>${row.observed > 0 ? `<td>${percent.format(row.candidateCoverage)}</td>
             <td>${percent.format(row.controlCoverage)}</td><td>${journalPoints.format(row.candidateScoreBP)}</td>
-            <td>${journalPoints.format(row.controlScoreBP)}</td>` : '<td colspan="4">Нет закрытий</td>'}</tr>`).join('')}</tbody></table>` : '';
+            <td>${journalPoints.format(row.controlScoreBP)}</td>${compareLastClose ? `<td>${journalPoints.format(lastClose[row.minutes / 5 - 1].scoreBP)}</td>` : ''}`
+            : `<td colspan="${compareLastClose ? 5 : 4}">Нет закрытий</td>`}</tr>`).join('')}</tbody></table>` : '';
     }, data => {
       if (!Number.isFinite(Date.parse(data.checkAnchor))) return '';
-      return `Журнал проверяет закрытие в ${mskLabel(data.checkAnchor)} МСК. Для записи нужны девять закрытых пятиминутных свечей подряд.`;
+      return `Ближайшая точка записи — ${mskLabel(data.checkAnchor)} МСК. Для прогноза нужны девять закрытых пятиминутных свечей подряд.`;
     });
   };
 
-  global.connectAI2RangeJournal = function (host, selected) {
+  global.connectAI2RangeJournal = function (host, selected, horizon = 30) {
+    const evening = horizon === 15;
+    const methods = evening ? ['evening_m15'] : ['volatility', 'pooled_flat', 'morning_rolling'];
     const validBand = (band, count) => Number.isInteger(band?.hits) && band.hits >= 0 &&
       band.hits <= count && journalScoreValid(band.meanScoreBP);
     return connectRangeJournal(host, selected, '/api/research/ai2-range', data => {
       const rows = (Array.isArray(data.groups) ? data.groups : []).filter(row =>
-        /^[a-f0-9]{64}$/.test(row?.modelSHA256) && ['volatility', 'pooled_flat'].includes(row.method) &&
+        /^[a-f0-9]{64}$/.test(row?.modelSHA256) && methods.includes(row.method) &&
         Number.isInteger(row.observed) && row.observed > 0 &&
         [row.scaled, row.fixed].every(band => validBand(band, row.observed)));
       if (rows.reduce((total, row) => total + row.observed, 0) !== data.observed) return '';
       return `<table class="table table-sm small mb-0">
-        <caption class="caption-top">Горизонт 30 минут. Интервальная ошибка учитывает ширину диапазона и размер промаха. Меньшее значение лучше.</caption>
+        <caption class="caption-top">Горизонт ${horizon} минут. Интервальная ошибка учитывает ширину диапазона и размер промаха. Меньшее значение лучше.</caption>
         <thead><tr><th scope="col">Расчёт</th><th scope="col">Попадания</th><th scope="col">Ошибка, б. п.</th></tr></thead>
         ${rows.map(row => {
-          const scaled = row.method === 'volatility' ? 'С поправкой на волатильность' : 'От исходной цены · общие коэффициенты';
-          const fixed = row.method === 'volatility' ? 'Фиксированная ширина' : 'От исходной цены · нормальная модель';
+          const scaled = row.method === 'morning_rolling' ? 'Ранний диапазон · 20 архивных сессий' :
+            row.method === 'volatility' || evening ? 'С поправкой на волатильность' : 'От исходной цены · общие коэффициенты';
+          const fixed = row.method === 'morning_rolling' ? 'Ранний диапазон · исходная калибровка' :
+            row.method === 'volatility' || evening ? 'Фиксированная ширина' : 'От исходной цены · нормальная модель';
           const line = (label, band, count = row.observed) => `<tr><th scope="row">${label}</th><td>${band.hits} из ${count}</td>
             <td>${journalPoints.format(band.meanScoreBP)}</td></tr>`;
           const paired = row.centerComparison;
@@ -1460,12 +1696,15 @@
         }).join('')}</table>`;
     }, data => {
       const {state, checkedAt} = data.inputStatus || {};
+      if (evening && (!state || state === 'journal_unavailable' || state === 'no_publication')) {
+        return 'Вечерние публикации появляются после 21:00 МСК.';
+      }
       if (state === 'no_publication') return '';
       const message = ai2RangeMessage(state);
       return message && Number.isFinite(Date.parse(checkedAt))
         ? `${message} Последняя проверка в ${mskLabel(checkedAt)} МСК.`
         : message;
-    });
+    }, evening ? {horizon: '15'} : {});
   };
 
   global.renderPreviousAISession = function(el, previous, select, showToday) {
@@ -1489,5 +1728,5 @@
   global.marketChart = marketChart;
   global.toMin = toMin;
   global.fmtHM = fmtHM;
-  global.aiForecastChart = { svg: chartSVG, indicators: indicatorChart, market: marketChart, startMinute: chartStartMinute, archivedAI2Range, mskLabel, toMin, fmtHM };
+  global.aiForecastChart = { svg: chartSVG, indicators: indicatorChart, market: marketChart, startMinute: chartStartMinute, ai2Path, archivedAI2Range, latestAI2RangeObservation, mskLabel, toMin, fmtHM };
 })(window);

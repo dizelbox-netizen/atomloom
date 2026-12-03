@@ -110,12 +110,17 @@
             <th scope="col">Решение плана</th>
             <th scope="col">Ветка</th>
             <th scope="col">Размер по плану</th>
-            <th scope="col">Причина</th>
+            <th scope="col">Причина решения плана</th>
+            <th scope="col">Итог входа в цикле</th>
           </tr>
         </thead>
         <tbody id="sessionPlanRows"></tbody>
       </table>
     </div>
+    <details class="px-3 py-2 small border-top" id="sessionBuySignals" hidden>
+      <summary class="fw-semibold"></summary>
+      <ul class="list-unstyled d-grid gap-2 mt-2 mb-0"></ul>
+    </details>
   </section>
 
   <!-- ═══ A/B-окна ═══ -->
@@ -261,6 +266,7 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/cycle_decision.js?v=47"></script>
 <script>
 "use strict";
 const $id = (i) => document.getElementById(i);
@@ -308,13 +314,27 @@ function cfgRow(k, v, cls) {
   return `<tr><td class="theme-muted">${esc(k)}</td><td class="${cls || ""} text-end">${esc(v)}</td></tr>`;
 }
 
-function renderController(live) {
+function renderController(live, observation) {
   if (typeof live?.connected !== "boolean") {
     $id("liveBadge").textContent = "Нет данных";
     $id("liveBadge").className = "badge text-bg-secondary";
     $id("liveNote").textContent = "Ожидаем подтверждение состояния модуля от движка.";
     $id("hdrStatus").textContent = "статус недоступен";
     $id("liveStats").replaceChildren();
+    return;
+  }
+  if (!live.connected && observation) {
+    const waiting = observation.state === "waiting";
+    const available = observation.state === "plans";
+    const failed = observation.state === "calculation_failed";
+    const label = available || waiting ? "Исследовательский режим" : failed ? "Расчёт прерван" : "Источник недоступен";
+    $id("liveBadge").textContent = label;
+    $id("liveBadge").className = "badge text-bg-secondary";
+    $id("hdrStatus").textContent = label;
+    const at = available ? new Date(observation.at).toLocaleString("ru-RU", {timeZone:"Europe/Moscow"}) + " МСК" : "";
+    $id("liveNote").textContent = available ? `Планы сессии рассчитаны для ${observation.ready ?? 0} из ${observation.total ?? 0} бумаг. ${at}.` :
+      waiting ? "Расчёт начнётся после получения закрытых свечей." : failed ? "Расчёт повторится после следующего обновления свечей." : "Требуется проверить источник настроек проактивного контура.";
+    $id("liveStats").textContent = "Решения по заявкам принимает текущий торговый профиль.";
     return;
   }
   $id("liveBadge").textContent = live.connected ? "ВКЛЮЧЁН" : "ВЫКЛЮЧЕН";
@@ -349,6 +369,7 @@ function renderController(live) {
 
 function renderSessionPlan(cycle, error = false) {
   const status = $id("sessionPlanStatus"), table = $id("sessionPlanTable"), body = $id("sessionPlanRows");
+  TraderTipCycleDecision.renderBuySignals($id("sessionBuySignals"), cycle);
   const revision = JSON.stringify([cycle?.completedAt, cycle?.restored, error]);
   if (status.dataset.revision === revision) return;
   status.dataset.revision = revision;
@@ -370,7 +391,8 @@ function renderSessionPlan(cycle, error = false) {
     status.textContent = stamp + " · ни один сигнал не дошёл до проверки плана.";
     return;
   }
-  status.textContent = stamp + " · после плана движок отдельно проверяет риск и заявку.";
+  status.textContent = stamp + " · проверок плана " + checks.length.toLocaleString("ru-RU");
+  const decisions = new Map((cycle.symbols || []).map(row => [row.ticker, row]));
   for (const check of checks) {
     const row = body.insertRow();
     const reduced = check.multiplier > 0 && check.multiplier < 1;
@@ -380,13 +402,15 @@ function renderSessionPlan(cycle, error = false) {
     const values = [check.ticker, dirName(check.direction), result,
       check.branch ? kindName(check.branchKind) : check.allowed ? "Без ветки" : "—", size, check.reason || "—"];
     for (const value of values) row.insertCell().textContent = value;
+    row.insertCell().textContent = check.allowed ?
+      TraderTipCycleDecision.entryResult(decisions.get(check.ticker), check.direction) : "Остановлен планом";
     if (check.branch) row.cells[3].title = check.branch;
   }
   table.hidden = false;
 }
 
 function renderState(st) {
-  renderController(st.live);
+  renderController(st.live, st.observation);
   renderSessionPlan(st.lastCycle);
   // ── Вердикт A/B ──
   const vb = $id("verdictBody"), vm = $id("verdictMeta");

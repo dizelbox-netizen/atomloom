@@ -21,72 +21,14 @@ import (
 	"time"
 )
 
-// ai2RunLockStale — замок прогона старше этого срока считается зависшим и
-// перехватывается даже при «живом» PID (штатный прогон занимает ~1-1.5 ч).
-const ai2RunLockStale = 3 * time.Hour
-
 // ai2RunLockPath — файл-замок прогона питона: <каталог predictions.json>/py-run.lock.
 func ai2RunLockPath(outPath string) string {
 	return filepath.Join(filepath.Dir(outPath), "py-run.lock")
 }
 
-// ai2TryRunLock — атомарный захват замка прогона. Возвращает (PID владельца, удалось ли).
-// Замок с ЖИВЫМ PID не даёт стартовать второй прогон параллельно: питон переживает
-// рестарт движка (см. runAI2PythonOnce — запуск БЕЗ привязки к контексту), дорабатывает
-// и атомарно дописывает predictions.json, а новый движок не плодит дубли. Замок с
-// мёртвым PID (жёсткое убийство питона) или старше ai2RunLockStale — перехватывается.
-func ai2TryRunLock(path string) (int, bool) {
-	if data, err := os.ReadFile(path); err == nil {
-		pid, at := parseAI2RunLock(data)
-		if pid > 0 && ai2ProcessAlive(pid) && time.Since(at) < ai2RunLockStale {
-			return pid, false
-		}
-		_ = os.Remove(path) // мёртвый/зависший владелец — перехватываем
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return 0, false // проиграли гонку за замок
-	}
-	fmt.Fprintf(f, "%d %s\n", os.Getpid(), time.Now().Format(time.RFC3339))
-	f.Close()
-	return os.Getpid(), true
-}
-
-// ai2UpdateRunLock — переписать замок PID'ом питон-процесса: дальше замок держит
-// именно питон — движок может перезапуститься, а прогон доработает под своим замком.
-func ai2UpdateRunLock(path string, pid int) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	fmt.Fprintf(f, "%d %s\n", pid, time.Now().Format(time.RFC3339))
-	f.Close()
-}
-
-// ai2ReleaseRunLock — снять замок прогона (по завершении питон-процесса).
-func ai2ReleaseRunLock(path string) { _ = os.Remove(path) }
-
-// parseAI2RunLock — PID и время старта из файла замка («PID RFC3339»).
-func parseAI2RunLock(data []byte) (int, time.Time) {
-	fields := strings.Fields(string(data))
-	if len(fields) == 0 {
-		return 0, time.Time{}
-	}
-	pid, err := strconv.Atoi(fields[0])
-	if err != nil {
-		return 0, time.Time{}
-	}
-	if len(fields) > 1 {
-		if at, err := time.Parse(time.RFC3339, fields[1]); err == nil {
-			return pid, at
-		}
-	}
-	return pid, time.Time{}
-}
-
 // Run the exporter before requesting inference. A file-level publication
 // timestamp cannot establish which tickers have a new closed candle.
-func runAI2PythonLoop(ctx context.Context, pyDir, csvDir, supplementalDir, outPath string, period time.Duration, extraArgs string, export func(), rangeCalendar func() ai2RangeCalendar) {
+func runAI2PythonLoop(ctx context.Context, pyDir, csvDir, supplementalDir, outPath string, period time.Duration, extraArgs string, export func(), rangeCalendar func() ai2RangeCalendar, closeSource CandleSource) {
 	if period <= 0 {
 		period = 5 * time.Minute
 	}
@@ -105,92 +47,189 @@ func runAI2PythonLoop(ctx context.Context, pyDir, csvDir, supplementalDir, outPa
 	rangeEnabled := slices.Contains(args, "--sandbox-range")
 	if rangeEnabled && supplementalDir != "" {
 		root := strings.TrimSuffix(outPath, filepath.Ext(outPath)) + ".sandbox.range"
+		recoveries := []ai2RangeCloseRecovery{{root: root, csvDir: supplementalDir, source: closeSource, clock: time.Now}}
+		if info, err := os.Lstat(filepath.Join(pyDir, "range-evening.json")); err == nil && info.Mode().IsRegular() {
+			recoveries = append(recoveries, ai2RangeCloseRecovery{root: root + "-evening", csvDir: supplementalDir, source: closeSource, clock: time.Now})
+		}
 		update := export
 		first := true
-		settle := func() {
-			count, err := settleAI2RangeArchive(ctx, root, supplementalDir, time.Now())
-			if err != nil && ctx.Err() == nil {
-				log.Printf("[ai2-py] журнал закрытий требует сверки: %v", err)
-			} else if count > 0 {
-				log.Printf("[ai2-py] записана сверка %d опубликованных диапазонов", count)
+		settle := func(days int) {
+			for _, journal := range recoveries {
+				count, err := settleAI2RangeArchive(ctx, journal.root, supplementalDir, time.Now(), days)
+				if err != nil && ctx.Err() == nil {
+					log.Printf("[ai2-py] журнал %s требует сверки: %v", filepath.Base(journal.root), err)
+				} else if count > 0 {
+					log.Printf("[ai2-py] журнал %s: записана сверка %d диапазонов", filepath.Base(journal.root), count)
+				}
 			}
 		}
 		export = func() {
 			if first {
 				first = false
-				settle()
+				settle(ai2RangeStartupSettlementDays)
 			}
 			update()
-			settle()
-		}
-	}
-	exportDelay := func() time.Duration { return period }
-	if supplementalDir != "" {
-		exportDelay = func() time.Duration { return sandboxAI2ExportDelay(time.Now(), period) }
-	}
-	lastBusyPID := -1
-	runAI2ExportLoop(ctx, exportDelay, 10*time.Second, export, func() bool {
-		if !hasAI2CSV(csvDir) && (supplementalDir == "" || !hasAI2CSV(supplementalDir)) {
-			return true
-		}
-		if py == "" {
-			ready, err := ensureAI2Venv(ctx, pyDir)
-			if err != nil {
-				log.Printf("[ai2-py] python-окружение недоступно: %v", err)
-				return true
-			}
-			py = ready
-			log.Printf("[ai2-py] автозапуск python-ансамбля включён: %s main.py (обновление свечей каждые %s)", py, period)
-		}
-		if ctx.Err() != nil {
-			return true
-		}
-		pid, acquired := ai2TryRunLock(lockPath)
-		if !acquired {
-			if pid != lastBusyPID {
-				lastBusyPID = pid
-				log.Printf("[ai2-py] прогон питона уже идёт (PID %d)", pid)
-			}
-			return false
-		}
-		lastBusyPID = -1
-		var extraEnv []string
-		if rangeEnabled {
-			snapshot := ""
-			if rangeCalendar != nil {
-				if raw, err := json.Marshal(rangeCalendar()); err == nil {
-					snapshot = string(raw)
+			settle(ai2RangeSettlementDays)
+			if closeSource != nil && rangeCalendar != nil && !rangeCalendar().hasOpenPhase() {
+				for i := range recoveries {
+					journal := &recoveries[i]
+					if count := journal.run(ctx); count > 0 {
+						log.Printf("[ai2-py] журнал %s: восстановлены закрытия %d диапазонов по квитанциям брокера", filepath.Base(journal.root), count)
+					}
 				}
 			}
-			extraEnv = []string{"TRADERTIP_AI2_RANGE_CALENDAR=" + snapshot}
 		}
-		go runAI2PythonOnce(py, pyDir, args, lockPath, extraEnv...)
-		return true
-	})
+	}
+	exportDelay := func(time.Time) time.Duration { return period }
+	wallCheck := time.Duration(0)
+	if supplementalDir != "" {
+		exportDelay = func(now time.Time) time.Duration { return sandboxAI2ExportDelay(now, period) }
+		wallCheck = 2 * time.Second
+	}
+	waitingForCandle := false
+	readForecastCalendar := func() (ai2RangeCalendar, bool) {
+		if rangeCalendar == nil {
+			return ai2RangeCalendar{}, true
+		}
+		snapshot := rangeCalendar()
+		ready := snapshot.readyForPrediction()
+		if waiting := !ready; waiting != waitingForCandle {
+			waitingForCandle = waiting
+			if waiting {
+				log.Print("[ai2-py] публикации ожидают закрытую M15 в подтверждённой фазе торгов")
+			} else {
+				log.Print("[ai2-py] подтверждённая фаза допускает расчёт по закрытой M15")
+			}
+		}
+		return snapshot, ready
+	}
+	launch := func(lock string, command []string, hasInput func() bool, withRangeCalendar bool) func() bool {
+		lastBusyPID := -1
+		return func() bool {
+			snapshot, ready := readForecastCalendar()
+			if !ready || !hasInput() {
+				return true
+			}
+			if py == "" {
+				interpreter, err := ensureAI2Venv(ctx, pyDir)
+				if err != nil {
+					log.Printf("[ai2-py] python-окружение недоступно: %v", err)
+					return true
+				}
+				py = interpreter
+				log.Printf("[ai2-py] автозапуск ИИ2 включён: %s main.py (обновление свечей каждые %s)", py, period)
+				if snapshot, ready = readForecastCalendar(); !ready {
+					return true
+				}
+			}
+			if ctx.Err() != nil {
+				return true
+			}
+			lease, pid, err := ai2TryRunLock(lock)
+			if err != nil {
+				log.Printf("[ai2-py] замок прогона %s недоступен: %v", filepath.Base(lock), err)
+				return false
+			}
+			if lease == nil {
+				if pid != lastBusyPID {
+					lastBusyPID = pid
+					if pid > 0 {
+						log.Printf("[ai2-py] прогон %s уже идёт (PID %d)", filepath.Base(lock), pid)
+					} else {
+						log.Printf("[ai2-py] прогон %s уже идёт", filepath.Base(lock))
+					}
+				}
+				return false
+			}
+			lastBusyPID = -1
+			var extraEnv []string
+			if withRangeCalendar && rangeCalendar != nil {
+				if raw, err := json.Marshal(snapshot); err == nil {
+					extraEnv = []string{"TRADERTIP_AI2_RANGE_CALENDAR=" + string(raw)}
+				}
+			}
+			go runAI2PythonOnce(py, pyDir, command, lease, extraEnv...)
+			return true
+		}
+	}
+
+	var launchers []func() bool
+	if rangeEnabled && supplementalDir != "" {
+		// A long ensemble fit can span the next M15. The range needs its
+		// own run lock to publish before its target closes.
+		rangeArgs := append(slices.Clone(args), "--sandbox-range-only")
+		args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--sandbox-range" })
+		rangeLock := filepath.Join(filepath.Dir(outPath), "py-range-run.lock")
+		launchers = append(launchers, launch(rangeLock, rangeArgs, func() bool { return hasAI2CSV(supplementalDir) }, true))
+	}
+	launchers = append(launchers, launch(lockPath, args, func() bool {
+		return hasAI2CSV(csvDir) || (supplementalDir != "" && hasAI2CSV(supplementalDir))
+	}, false))
+	runAI2ExportLoop(ctx, exportDelay, 10*time.Second, wallCheck, time.Now, export, launchers...)
 }
 
-// A false launch result means an earlier process still holds the run lock.
-// Retry the prepared snapshot without another broker sweep.
-func runAI2ExportLoop(ctx context.Context, exportDelay func() time.Duration, busyRetry time.Duration, export func(), launch func() bool) {
-	nextExport := time.After(0)
+// A false result means a producer is busy. Retry that producer without
+// repeating the broker sweep or restarting producers that already accepted it.
+func runAI2ExportLoop(ctx context.Context, exportDelay func(time.Time) time.Duration,
+	busyRetry, wallCheck time.Duration, clock func() time.Time, export func(), launchers ...func() bool) {
+	nextExport := time.NewTimer(0)
+	defer nextExport.Stop()
+	resetExport := func(delay time.Duration) {
+		if wallCheck > 0 && delay > wallCheck {
+			delay = wallCheck
+		}
+		nextExport.Reset(delay)
+	}
+	var due time.Time
 	var retry <-chan time.Time
+	pending := make([]bool, len(launchers))
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
-		case <-nextExport:
+		case <-nextExport.C:
+			if ctx.Err() != nil {
+				return
+			}
+			if wallCheck > 0 {
+				// Some hosts stop their monotonic clock during sleep. Compare the
+				// scheduled sweep with wall time soon after the host resumes.
+				if remaining := due.Sub(clock().Round(0)); remaining > 0 {
+					resetExport(remaining)
+					continue
+				}
+			}
 			export()
-			nextExport = time.After(exportDelay())
+			now := clock()
+			delay := exportDelay(now)
+			if wallCheck > 0 {
+				due = now.Round(0).Add(delay)
+			}
+			resetExport(delay)
+			for i := range pending {
+				pending[i] = true
+			}
 		case <-retry:
 			retry = nil
+			if wallCheck > 0 && !clock().Round(0).Before(due) {
+				resetExport(0)
+				continue
+			}
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if launch() {
-			retry = nil
-		} else if retry == nil {
+		waiting := false
+		for i, launch := range launchers {
+			if pending[i] && ctx.Err() == nil {
+				pending[i] = !launch()
+			}
+			waiting = waiting || pending[i]
+		}
+		if waiting && retry == nil {
 			retry = time.After(busyRetry)
+		} else if !waiting {
+			retry = nil
 		}
 	}
 }
@@ -221,10 +260,11 @@ func hasAI2CSV(dir string) bool {
 // допишет predictions.json (реплей якоря делает уровень прогноза актуальным в любом
 // случае). Отсюда два следствия: вывод питона идёт в ФАЙЛ (сломанная труба убила бы
 // осиротевший питон), а движковый лог строкится хвост-сканером, пока движок жив;
-// замок py-run.lock в начале держит движок, после cmd.Start() — PID питона.
-func runAI2PythonOnce(py, pyDir string, args []string, lockPath string, extraEnv ...string) {
+// Python наследует дескриптор замка при запуске и удерживает его до выхода.
+func runAI2PythonOnce(py, pyDir string, args []string, lease *ai2RunLease, extraEnv ...string) {
+	defer lease.release()
 	t0 := time.Now()
-	logPath := strings.TrimSuffix(lockPath, ".lock") + ".log"
+	logPath := strings.TrimSuffix(lease.ownerPath, ".lock") + ".log"
 	var startOff int64
 	if st, err := os.Stat(logPath); err == nil {
 		startOff = st.Size()
@@ -233,34 +273,30 @@ func runAI2PythonOnce(py, pyDir string, args []string, lockPath string, extraEnv
 	if err != nil {
 		log.Printf("[ai2-py] лог прогона недоступен (%v) — вывод питона теряется", err)
 	}
+	if lf != nil {
+		defer lf.Close()
+	}
 	cmd := exec.Command(py, args...)
 	cmd.Dir = pyDir
 	cmd.Env = append(cmd.Environ(), "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "VECLIB_MAXIMUM_THREADS=1")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	ai2DetachChild(cmd)
+	ai2InheritRunLease(cmd, lease.file)
 	if lf != nil {
 		cmd.Stdout, cmd.Stderr = lf, lf
 	}
 	if err := cmd.Start(); err != nil {
 		log.Printf("[ai2-py] прогон не запустился: %v", err)
-		ai2ReleaseRunLock(lockPath)
-		if lf != nil {
-			lf.Close()
-		}
 		return
 	}
-	// Замок теперь держит питон: движок может перезапуститься — прогон доработает,
-	// а новый движок увидит живой PID и не стартует второй параллельный прогон.
-	ai2UpdateRunLock(lockPath, cmd.Process.Pid)
+	if err := lease.writeOwner(cmd.Process.Pid); err != nil {
+		log.Printf("[ai2-py] не удалось обновить PID владельца замка: %v", err)
+	}
 	log.Printf("[ai2-py] прогон запущен (PID %d, переживает рестарт движка; лог %s): %s",
 		cmd.Process.Pid, filepath.Base(logPath), strings.Join(args, " "))
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	err = tailAI2RunLog(logPath, startOff, done)
-	if lf != nil {
-		lf.Close()
-	}
-	ai2ReleaseRunLock(lockPath)
 	if err != nil {
 		log.Printf("[ai2-py] прогон с ошибкой за %s: %v", time.Since(t0).Round(time.Second), err)
 	} else {

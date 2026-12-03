@@ -984,6 +984,7 @@ type EngineConfig struct {
 // состояние заявки на бирже
 type PendingOrder struct {
 	pilotFlags           pilotEntryFlags
+	statusReadPending    bool                  // retryable read failure for this broker order
 	legacyPilotEntry     bool                  // restored pre-upgrade proposal without pilot classification
 	CycleID              string                `json:"cycleId,omitempty"`
 	DecisionActionID     string                `json:"decisionActionId,omitempty"`
@@ -1090,6 +1091,7 @@ type Engine struct {
 	orderMu                operationMutex // serialises competing submissions, with cancellable admission
 	fillMu                 sync.Mutex     // pending progress and position checkpoint are one transition
 	uncertainTickers       map[string]bool
+	workingSyncPending     bool                          // startup read is temporarily unavailable, guarded by mu
 	submissionRecovery     map[string]submissionRecovery // account-bound checkpoint receipts, guarded by mu
 	nextSubmissionRecovery time.Time
 	accountingIssues       map[string]string          // persistent reconciliation holds; guarded by mu
@@ -1237,10 +1239,8 @@ type Engine struct {
 	prevBreadth   float64            // широта рынка последнего цикла [0..1]
 	prevBreadthOK bool               // широта посчитана (в цикле были бумаги с индикаторами)
 	prevTurnover  map[string]float64 // тикер → медианный оборот ленты ₽/мин последнего цикла
-	// sanityFails — тикер → сколько ЦИКЛОВ ПОДРЯД котировка признана «фантомной»
-	// (гэп больше QuoteJumpPct от последней валидной цены). После QuoteJumpAdaptCycles
-	// циклов новый уровень принимается (сплит/реальный гэп) — см. sanityQuotes.
-	sanityFails map[string]int
+	// Only tickers currently held by the quote guard have an entry here.
+	sanityFails map[string]quoteJumpRun
 	// entryCount/entryCountDay — дневной счётчик успешно размещённых НОВЫХ входов
 	// (MaxEntriesDay): день (МСК) → счётчик, сброс на смене даты.
 	entryCount        int
@@ -1317,10 +1317,10 @@ type Engine struct {
 	stream        *replay.Writer         // запись «потока решений» (nil — выключено)
 	decisionAudit *engineDecisionAudit   // startup-only, nil unless sandbox recording explicitly requested
 
-	ad                    *adaptive                               // адаптивная обратная связь (рефлексия), nil → выключена
-	onClosed              func(trades.Trade)                      // колбэк при закрытии сделки (SSE/метрики), nil → нет
-	onSandboxCycleQuotes  func([]Quote)                           // Optional observer, set before starting the cycle loop.
-	onSandboxRangeCandles func([]Quote, map[string][]moex.Candle) // set before running the cycle
+	ad                    *adaptive                                // адаптивная обратная связь (рефлексия), nil → выключена
+	onClosed              func(trades.Trade)                       // колбэк при закрытии сделки (SSE/метрики), nil → нет
+	onSandboxCycleQuotes  func([]Quote, map[string]marketMapPrice) // Optional observer, set before starting the cycle loop.
+	onSandboxRangeCandles func([]Quote, map[string][]moex.Candle)  // set before running the cycle
 
 	// sessionOpen — текущая торговая сессия открыта? Рыночная эскалация защитной продажи
 	// (застревание выхода) не шлётся вне сессии. По умолчанию risk.MarketOpen; тесты могут
@@ -1442,7 +1442,7 @@ func NewEngine(cfg EngineConfig, br broker.Broker, jn *broker.Journal, rk *risk.
 		prevHTFDown:        map[string]bool{},
 		prevPrice:          map[string]float64{},
 		prevTurnover:       map[string]float64{},
-		sanityFails:        map[string]int{},
+		sanityFails:        map[string]quoteJumpRun{},
 		scaled:             map[string]bool{},
 		winPeak:            map[string]float64{},
 		protectScaled:      map[string]bool{},
@@ -1501,6 +1501,9 @@ func (e *Engine) reentryActive(ticker string, price float64, now time.Time) bool
 func (e *Engine) SetParamProvider(p tune.ParamProvider) {
 	e.orderMu.Lock()
 	defer e.orderMu.Unlock()
+	// A close is delivered to the same provider through its checkpoint and live callback.
+	e.fillMu.Lock()
+	defer e.fillMu.Unlock()
 	e.mu.Lock()
 	old := e.tuneP
 	e.tuneP = p
@@ -1750,22 +1753,4 @@ func (e *Engine) Rejections() []RejLog {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out
-}
-
-// UnblockTicker — ручная разблокировка тикера адаптацией (кнопка UI): статистика
-// тикера сбрасывается, блокировка пересоберётся на свежих доказательствах.
-// Возвращает человекочитаемый итог; состояние сохраняется на диск сразу.
-func (e *Engine) UnblockTicker(ticker string) (string, error) {
-	source := e.adaptiveSource()
-	if source == nil {
-		return "", fmt.Errorf("адаптивный контур не включён (--adaptive)")
-	}
-	if !source.unblock(ticker) {
-		return "", fmt.Errorf("тикер %s не найден в статистике адаптации", ticker)
-	}
-	e.saveState() // персистентность адаптации (engine_state.go)
-
-	msg := fmt.Sprintf("Тикер %s разблокирован: статистика адаптации сброшена, блокировка пересоберётся на свежих сделках", ticker)
-	log.Printf("[адаптация] %s (ручная разблокировка из UI)", msg)
-	return msg, nil
 }

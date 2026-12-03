@@ -1,0 +1,232 @@
+{
+  "week": 12,
+  "level": "A2",
+  "title": "Планы. Итоги 3-го месяца",
+  "goal": "Научиться говорить о планах с going to, строить вопросы и отрицания о будущем и закрепить грамматику третьего месяца.",
+  "lessons": [
+    {
+      "id": "w12-l1",
+      "title": "Урок 1. Планы: going to",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Третий месяц подходит к концу, и пора говорить о будущем — не абстрактном, а о конкретных планах: что ты собираешься делать в выходные, на каникулах, в этом году."},
+        {"type": "vocab", "items": [
+          {"en": "plan", "ru": "план; планировать", "ipa": "plæn", "example": "I have a plan for Saturday.", "example_ru": "У меня есть план на субботу."},
+          {"en": "tomorrow", "ru": "завтра", "ipa": "təˈmɒrəʊ", "example": "Tomorrow I'm going to clean my room.", "example_ru": "Завтра я собираюсь убраться в комнате."},
+          {"en": "evening", "ru": "вечер", "ipa": "ˈiːvnɪŋ", "example": "What are you doing this evening?", "example_ru": "Что ты делаешь сегодня вечером?"},
+          {"en": "free", "ru": "свободный", "ipa": "friː", "example": "Are you free on Friday?", "example_ru": "Ты свободен в пятницу?"},
+          {"en": "invite", "ru": "приглашать", "ipa": "ɪnˈvaɪt", "example": "We're going to invite the whole class.", "example_ru": "Мы собираемся пригласить весь класс."},
+          {"en": "decide", "ru": "решать", "ipa": "dɪˈsaɪd", "example": "I decided to stay at home.", "example_ru": "Я решил остаться дома."},
+          {"en": "celebrate", "ru": "праздновать", "ipa": "ˈselɪbreɪt", "example": "We're going to celebrate at a café.", "example_ru": "Мы собираемся отметить в кафе."},
+          {"en": "join", "ru": "присоединяться", "ipa": "dʒɔɪn", "example": "Do you want to join us?", "example_ru": "Хочешь присоединиться к нам?"},
+          {"en": "meet", "ru": "встречаться", "ipa": "miːt", "example": "I'm going to meet Nina at five.", "example_ru": "Я собираюсь встретиться с Ниной в пять."}
+        ]},
+        {"type": "grammar", "title": "going to: планы и намерения", "explanation": "Конструкция going to (собираюсь) показывает планы и намерения: I am going to visit my granny (я собираюсь навестить бабушку). Образование: am/is/are + going to + начальная форма глагола. Форма going to не меняется — меняется только be: He is going to..., We are going to....", "table": [["Шаблон", "Пример"], ["I am going to + V", "I am going to buy a new phone."], ["He/She is going to", "She is going to start a course."], ["We/They are going to", "They are going to celebrate on Sunday."]]},
+        {"type": "dialog", "title": "Планы на выходные", "lines": [
+          {"speaker": "Anna", "en": "What are you going to do this weekend?", "ru": "Что ты собираешься делать в эти выходные?"},
+          {"speaker": "Max", "en": "On Saturday I'm going to help my dad in the garden.", "ru": "В субботу я собираюсь помочь отцу в саду."},
+          {"speaker": "Anna", "en": "And in the evening?", "ru": "А вечером?"},
+          {"speaker": "Max", "en": "We're going to watch a film and order pizza. Join us!", "ru": "Мы собираемся посмотреть фильм и заказать пиццу. Присоединяйся!"},
+          {"speaker": "Anna", "en": "I'd love to! Are you free on Sunday too?", "ru": "С удовольствием! А в воскресенье вы свободны?"},
+          {"speaker": "Max", "en": "Yes. We're going to ride our bikes in the park.", "ru": "Да. Мы собираемся покататься на велосипедах в парке."},
+          {"speaker": "Anna", "en": "Great, I'm going to take my new bike then.", "ru": "Тогда я возьму свой новый велосипед."},
+          {"speaker": "Max", "en": "Perfect. Let's meet at the park gate at ten.", "ru": "Отлично. Встретимся у входа в парк в десять."}
+        ]},
+        {"type": "tip", "text": "В разговоре going to часто звучит как gonna, но в письме и в учебном английском всегда пишем going to."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную форму: She ___ going to start a new job.", "options": ["am", "is", "are", "be"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное продолжение: I am going to ___ a cake.", "options": ["baking", "bakes", "bake", "baked"], "answer": 2},
+        {"type": "gap", "prompt": "We ___ going to invite our friends.", "options": null, "answer": "are"},
+        {"type": "gap", "prompt": "What ___ you going to do tomorrow?", "options": null, "answer": "are"},
+        {"type": "type", "prompt": "Переведи: Я собираюсь купить новые книги.", "answer": ["i am going to buy new books", "i'm going to buy new books"]},
+        {"type": "order", "words": ["going", "to", "we", "celebrate", "are", "Saturday", "on"], "answer": "We are going to celebrate on Saturday"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "invite", "ru": "приглашать"},
+          {"en": "decide", "ru": "решать"},
+          {"en": "celebrate", "ru": "праздновать"},
+          {"en": "join", "ru": "присоединяться"},
+          {"en": "free", "ru": "свободный"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I am going to meet my friends", "options": ["I am going to meet my friends", "I am going to eat my friends", "I am going to meet my parents"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери предложение о плане:", "options": ["I visit my granny every week.", "I visited my granny yesterday.", "I am going to visit my granny on Sunday.", "I am visiting granny right now."], "answer": 2},
+        {"type": "gap", "prompt": "She ___ going to meet us at five.", "options": null, "answer": "is"}
+      ]
+    },
+    {
+      "id": "w12-l2",
+      "title": "Урок 2. Цели: going to — вопросы и отрицания",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "План — это не всегда про выходные: это и цели на год. Сегодня учимся спрашивать о планах, отказываться от них и обещать новые."},
+        {"type": "vocab", "items": [
+          {"en": "goal", "ru": "цель", "ipa": "ɡəʊl", "example": "My goal is to read more.", "example_ru": "Моя цель — больше читать."},
+          {"en": "save", "ru": "копить, экономить", "ipa": "seɪv", "example": "I'm going to save money for a trip.", "example_ru": "Я собираюсь копить деньги на поездку."},
+          {"en": "learn", "ru": "учить, учиться", "ipa": "lɜːn", "example": "She is going to learn Spanish.", "example_ru": "Она собирается учить испанский."},
+          {"en": "move", "ru": "переезжать", "ipa": "muːv", "example": "They are going to move to a new flat.", "example_ru": "Они собираются переехать в новую квартиру."},
+          {"en": "start", "ru": "начинать", "ipa": "stɑːt", "example": "I'm going to start running in spring.", "example_ru": "Я собираюсь начать бегать весной."},
+          {"en": "finish", "ru": "заканчивать", "ipa": "ˈfɪnɪʃ", "example": "We are going to finish the project soon.", "example_ru": "Мы скоро закончим проект."},
+          {"en": "change", "ru": "менять, изменять", "ipa": "tʃeɪndʒ", "example": "I'm going to change my habits.", "example_ru": "Я собираюсь изменить свои привычки."},
+          {"en": "choose", "ru": "выбирать", "ipa": "tʃuːz", "example": "Help me choose a present.", "example_ru": "Помоги мне выбрать подарок."},
+          {"en": "improve", "ru": "улучшать", "ipa": "ɪmˈpruːv", "example": "I want to improve my English.", "example_ru": "Я хочу улучшить свой английский."}
+        ]},
+        {"type": "grammar", "title": "going to: вопросы и отрицания", "explanation": "Вопрос: ставим be перед подлежащим — Are you going to travel this summer? Отрицание: be + not — I am not going to work at the weekend, We aren't going to stay at a hotel. Короткие ответы: Yes, I am. / No, we aren't.", "table": [["Форма", "Пример"], ["Вопрос", "Are you going to move house?"], ["Отрицание", "I'm not going to save money this month."], ["Короткий ответ", "Is she going to learn French? — Yes, she is."]]},
+        {"type": "dialog", "title": "Цели на год", "lines": [
+          {"speaker": "Nina", "en": "So, what are your goals for this year?", "ru": "Итак, какие у тебя цели на этот год?"},
+          {"speaker": "Tim", "en": "I'm going to improve my English and save some money.", "ru": "Я собираюсь подтянуть английский и накопить денег."},
+          {"speaker": "Nina", "en": "Are you going to take an exam?", "ru": "Ты собираешься сдавать экзамен?"},
+          {"speaker": "Tim", "en": "Maybe. First I'm going to finish this course.", "ru": "Возможно. Сначала я закончу этот курс."},
+          {"speaker": "Nina", "en": "And are you going to move to a bigger flat?", "ru": "А ты собираешься переехать в квартиру побольше?"},
+          {"speaker": "Tim", "en": "No, we aren't. Not this year. It's too expensive.", "ru": "Нет, не собираемся. Не в этом году. Слишком дорого."},
+          {"speaker": "Nina", "en": "What about sport?", "ru": "А спорт?"},
+          {"speaker": "Tim", "en": "I'm not going to run every day — I know myself. Twice a week is enough!", "ru": "Я не собираюсь бегать каждый день — я себя знаю. Двух раз в неделю хватит!"}
+        ]},
+        {"type": "tip", "text": "Не путай I'm going to travel (собираюсь, план) и I travel (езжу обычно). О цели говорят going to + начальная форма, без -ing после to."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный вопрос:", "options": ["Are you going to travel?", "Do you going to travel?", "Are you going travel?", "You are going to travel?"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери верное отрицание:", "options": ["I not going to change it.", "I'm not going to change it.", "I'm not going change it.", "I aren't going to change it."], "answer": 1},
+        {"type": "gap", "prompt": "They ___ going to move this year. (not)", "options": null, "answer": "aren't"},
+        {"type": "gap", "prompt": "___ she going to learn the guitar?", "options": null, "answer": "is"},
+        {"type": "type", "prompt": "Переведи: Я собираюсь копить деньги.", "answer": ["i am going to save money", "i'm going to save money"]},
+        {"type": "order", "words": ["going", "are", "you", "to", "what", "improve"], "answer": "What are you going to improve"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "goal", "ru": "цель"},
+          {"en": "save", "ru": "копить"},
+          {"en": "move", "ru": "переезжать"},
+          {"en": "improve", "ru": "улучшать"},
+          {"en": "choose", "ru": "выбирать"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "We are not going to stay at a hotel", "options": ["We are not going to stay at a hotel", "We are going to stay at a hotel", "We are not going to eat at a hotel"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери короткий ответ: Are they going to start in May?", "options": ["Yes, they are going.", "Yes, they are.", "Yes, they do.", "Yes, they is."], "answer": 1},
+        {"type": "gap", "prompt": "I ___ going to finish the book tonight. (not)", "options": null, "answer": ["am not", "'m not"]}
+      ]
+    },
+    {
+      "id": "w12-l3",
+      "title": "Урок 3. Вечеринка и подарки: подробные планы",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня планы становятся конкретными: день рождения, подарки, украшения. Учим слова праздника и тренируем going to в живой речи."},
+        {"type": "vocab", "items": [
+          {"en": "birthday", "ru": "день рождения", "ipa": "ˈbɜːθdeɪ", "example": "Her birthday is on Saturday.", "example_ru": "У неё день рождения в субботу."},
+          {"en": "party", "ru": "вечеринка", "ipa": "ˈpɑːti", "example": "We're going to have a party at home.", "example_ru": "Мы собираемся устроить вечеринку дома."},
+          {"en": "gift", "ru": "подарок", "ipa": "ɡɪft", "example": "I'm going to buy a small gift.", "example_ru": "Я собираюсь купить небольшой подарок."},
+          {"en": "cake", "ru": "торт", "ipa": "keɪk", "example": "Mum is going to make a chocolate cake.", "example_ru": "Мама собирается сделать шоколадный торт."},
+          {"en": "decorate", "ru": "украшать", "ipa": "ˈdekəreɪt", "example": "We're going to decorate the room with balloons.", "example_ru": "Мы собираемся украсить комнату шариками."},
+          {"en": "balloon", "ru": "воздушный шар", "ipa": "bəˈluːn", "example": "The kids are going to love the balloons.", "example_ru": "Детям понравятся шары."},
+          {"en": "surprise", "ru": "сюрприз; удивлять", "ipa": "səˈpraɪz", "example": "Don't tell her — it's a surprise!", "example_ru": "Не говори ей — это сюрприз!"},
+          {"en": "candle", "ru": "свеча", "ipa": "ˈkændl", "example": "There are twelve candles on the cake.", "example_ru": "На торте двенадцать свечей."}
+        ]},
+        {"type": "grammar", "title": "going to + Present Continuous: два способа сказать о планах", "explanation": "О договорённостях англичане часто говорят Present Continuous: I'm meeting Nina at five (я встречаюсь с Ниной в пять — уже договорились). Going to — про намерение: I'm going to buy her a gift. Оба варианта про будущее; выбираем тот, что звучит естественнее.", "table": [["Конструкция", "Пример"], ["be going to", "I'm going to visit Olga on Friday."], ["Present Continuous", "I'm visiting Olga on Friday."], ["Вопрос о планах", "What are you doing at the weekend?"]]},
+        {"type": "dialog", "title": "Секретная подготовка", "lines": [
+          {"speaker": "Anna", "en": "What are you doing on Saturday evening?", "ru": "Что ты делаешь в субботу вечером?"},
+          {"speaker": "Nina", "en": "We're organising a surprise party for Kate. It's her birthday!", "ru": "Мы устраиваем вечеринку-сюрприз для Кейт. У неё день рождения!"},
+          {"speaker": "Anna", "en": "What a nice idea! What are you going to buy?", "ru": "Отличная идея! Что вы собираетесь купить?"},
+          {"speaker": "Nina", "en": "A big cake and some candles. And Max is going to make music.", "ru": "Большой торт и свечи. А Макс займётся музыкой."},
+          {"speaker": "Anna", "en": "Are you going to decorate the flat?", "ru": "Вы собираетесь украсить квартиру?"},
+          {"speaker": "Nina", "en": "Yes, we are — balloons everywhere. Come at six, not later!", "ru": "Да — шары повсюду. Приходи в шесть, не позже!"},
+          {"speaker": "Anna", "en": "I'm going to be there at half past five.", "ru": "Я буду там в половине шестого."},
+          {"speaker": "Nina", "en": "Perfect. And remember — not a word to Kate!", "ru": "Отлично. И помни — ни слова Кейт!"}
+        ]},
+        {"type": "reading", "title": "Party preparations", "text": "Next Saturday is my sister Kate's birthday, and we are going to surprise her. My parents are going to book a table at her favourite café, and I am going to buy a gift — a warm scarf and a book about travelling. In the morning we are going to decorate the living room: balloons on the walls, a big banner and twelve candles on the cake. Kate doesn't know anything yet, so we are meeting at four to get everything ready. My friend Max is going to play the guitar, and grandma is going to make her famous apple pie. I think Kate is going to be very happy. And I hope the weather is going to be fine, because we also want to take her to the park.", "ru": "Рассказ о подготовке сюрприза на день рождения сестры: подарок, украшения, торт со свечами, гитара и яблочный пирог."},
+        {"type": "tip", "text": "Вопрос What are you doing on Saturday? — это не «что ты делаешь прямо сейчас», а «какие планы на субботу». Контекст решает."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную форму: We ___ a party next Friday.", "options": ["have", "are having", "has", "having"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верную форму: Look at those clouds! It ___ to rain.", "options": ["is going", "goes", "go", "going"], "answer": 0},
+        {"type": "gap", "prompt": "I ___ going to buy her a present. (be)", "options": null, "answer": "am"},
+        {"type": "gap", "prompt": "We ___ meeting at six o'clock. (be)", "options": null, "answer": "are"},
+        {"type": "type", "prompt": "Переведи: Мы собираемся украсить комнату.", "answer": ["we are going to decorate the room", "we're going to decorate the room"]},
+        {"type": "order", "words": ["going", "buy", "to", "a", "I'm", "gift"], "answer": "I'm going to buy a gift"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "birthday", "ru": "день рождения"},
+          {"en": "gift", "ru": "подарок"},
+          {"en": "candle", "ru": "свеча"},
+          {"en": "surprise", "ru": "сюрприз"},
+          {"en": "decorate", "ru": "украшать"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "We are going to make a big cake", "options": ["We are going to make a big cake", "We are going to buy a big cake", "We are going to take a big cake"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что автор купит в подарок?", "options": ["яблочный пирог", "шарф и книгу", "гитару", "шары и свечи"], "answer": 1},
+        {"type": "gap", "prompt": "She ___ going to tell Kate about the party. (not)", "options": null, "answer": ["isn't", "is not"]}
+      ]
+    },
+    {
+      "id": "w12-l4",
+      "title": "Урок 4. Итоги месяца: три времени в одном тексте",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "За три месяца вы выучили Present Simple, Past Simple и Present Continuous, а теперь и going to. Сегодня — день, когда все они живут в одном рассказе."},
+        {"type": "vocab", "items": [
+          {"en": "busy", "ru": "занятой", "ipa": "ˈbɪzi", "example": "I'm busy this week.", "example_ru": "Я занят на этой неделе."},
+          {"en": "difficult", "ru": "трудный", "ipa": "ˈdɪfɪkəlt", "example": "The test wasn't difficult.", "example_ru": "Тест был несложный."},
+          {"en": "easy", "ru": "лёгкий, простой", "ipa": "ˈiːzi", "example": "Speaking is getting easier.", "example_ru": "Говорить становится легче."},
+          {"en": "boring", "ru": "скучный", "ipa": "ˈbɔːrɪŋ", "example": "The film was boring.", "example_ru": "Фильм был скучным."},
+          {"en": "exciting", "ru": "захватывающий", "ipa": "ɪkˈsaɪtɪŋ", "example": "The trip sounds exciting!", "example_ru": "Поездка звучит захватывающе!"},
+          {"en": "useful", "ru": "полезный", "ipa": "ˈjuːsfl", "example": "This lesson is useful.", "example_ru": "Этот урок полезный."},
+          {"en": "important", "ru": "важный", "ipa": "ɪmˈpɔːtnt", "example": "Practice is important.", "example_ru": "Практика важна."},
+          {"en": "progress", "ru": "прогресс", "ipa": "ˈprəʊɡres", "example": "You're making good progress.", "example_ru": "Ты делаешь хорошие успехи."}
+        ]},
+        {"type": "grammar", "title": "Времена вместе: как выбрать", "explanation": "Спрашивай себя: это привычка? — Present Simple (I study English every day). Это прошлое? — Past Simple (I studied yesterday). Это сейчас? — Present Continuous (I am studying now). Это план? — going to (I am going to study tonight). Ключевые слова-маркеры помогают: usually, yesterday, now, tomorrow.", "table": [["Маркер", "Время", "Пример"], ["usually, every day", "Present Simple", "I usually study in the evening."], ["yesterday, last week", "Past Simple", "I studied a lot last week."], ["now, at the moment", "Present Continuous", "I am studying right now."], ["tomorrow, next week", "going to", "I'm going to study tomorrow."]]},
+        {"type": "dialog", "title": "Как идёт учёба?", "lines": [
+          {"speaker": "Max", "en": "How is your English course going?", "ru": "Как продвигается твой курс английского?"},
+          {"speaker": "Anna", "en": "Well. I study three times a week, and it's getting easier.", "ru": "Нормально. Я занимаюсь три раза в неделю, и становится легче."},
+          {"speaker": "Max", "en": "Did you have a test last week?", "ru": "У тебя был тест на прошлой неделе?"},
+          {"speaker": "Anna", "en": "Yes, I did. It was difficult, but I got a good mark.", "ru": "Да. Он был сложный, но я получила хорошую оценку."},
+          {"speaker": "Max", "en": "What are you learning at the moment?", "ru": "Что ты сейчас учишь?"},
+          {"speaker": "Anna", "en": "Present Continuous. I'm doing exercises right now!", "ru": "Present Continuous. Я как раз делаю упражнения!"},
+          {"speaker": "Max", "en": "And what are you going to do after the course?", "ru": "А что будешь делать после курса?"},
+          {"speaker": "Anna", "en": "I'm going to watch films in English without subtitles.", "ru": "Буду смотреть фильмы на английском без субтитров."}
+        ]},
+        {"type": "reading", "title": "Three months of English", "text": "Three months ago I started an English course, and I want to write about my progress. In the first month, everything was difficult: I didn't understand fast speech, and I made a lot of mistakes. But I studied every day — usually in the evening, after work. Now I am writing this text in English, and it isn't so hard! Last weekend I talked to a tourist in the street and helped her find the museum. It was my first real conversation! Next month I am going to start reading short stories, and in summer I'm going to travel to Scotland. My teacher says I'm making good progress, and I believe her. Learning a language is slow work, but it's exciting — every week something becomes possible.", "ru": "Рассказ о трёх месяцах изучения английского: трудное начало, ежедневные занятия, первая настоящая беседа с туристом и планы на будущее."},
+        {"type": "tip", "text": "Ошибки-маркеры: yesterday + Present Simple — нельзя (нужно Past); now + going to — лишнее (нужен Present Continuous). Сверяй время с маркером."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное время: I ___ to the cinema yesterday.", "options": ["go", "am going", "went", "goes"], "answer": 2},
+        {"type": "choice", "prompt": "Выбери верное время: Listen! Someone ___ the guitar.", "options": ["plays", "is playing", "played", "play"], "answer": 1},
+        {"type": "gap", "prompt": "She usually ___ tea in the morning. (drink)", "options": null, "answer": "drinks"},
+        {"type": "gap", "prompt": "We ___ going to visit Scotland in summer.", "options": null, "answer": "are"},
+        {"type": "type", "prompt": "Переведи: Вчера я много занимался.", "answer": ["i studied a lot yesterday"]},
+        {"type": "order", "words": ["am", "I", "to", "going", "start", "reading"], "answer": "I am going to start reading"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "busy", "ru": "занятой"},
+          {"en": "difficult", "ru": "трудный"},
+          {"en": "boring", "ru": "скучный"},
+          {"en": "useful", "ru": "полезный"},
+          {"en": "progress", "ru": "прогресс"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I am making good progress", "options": ["I am making good progress", "I am taking good progress", "I am making good promises"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что случилось в первые выходные автора?", "options": ["он сдал экзамен", "он поговорил с туристом", "он поехал в Шотландию", "он начал читать рассказы"], "answer": 1},
+        {"type": "type", "prompt": "Переведи: Я занимаюсь английским каждый вечер.", "answer": ["i study english every evening", "i do english every evening"]}
+      ]
+    },
+    {
+      "id": "w12-l5",
+      "title": "Урок 5. Итоги 3-го месяца: большое повторение",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Финал месяца! Сегодня — большое повторение: прошлое, настоящее, планы и вся лексика третьего месяца. Читаем финальный текст и смешиваем всё в упражнениях."},
+        {"type": "reading", "title": "Plans for the summer", "text": "Last summer I didn't travel at all: I was busy with my new job and didn't have free time. But this year is going to be different. In June my friend Lena and I are going to visit Scotland. We booked the tickets yesterday — they weren't cheap, but the trip is going to be exciting. We are staying in a small guesthouse near a lake for five nights. Lena usually plans everything, but this time I am making the plan: castles, mountains and one boat trip. I am studying some Scottish words now — well, I am trying to! My goal is to take a lot of photos and write a diary in English every evening. My English is much better than last year, so I'm not worried about speaking. Summer, we are ready for you!", "ru": "Рассказ о планах на лето: в прошлом году не получилось поехать, а в этом — билеты в Шотландию куплены, гостиный дом у озера забронирован, цель — дневник на английском."},
+        {"type": "tip", "text": "Прочитай текст ещё раз и подчеркни три Past Simple, три Present Continuous и три going to — быстрая проверка, что ты различаешь времена."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "По тексту: почему автор не путешествовал в прошлом году?", "options": ["была плохая погода", "был занят новой работой", "не было денег", "болел"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное предложение о прошлом:", "options": ["I am going to the sea last summer.", "I didn't travel last summer.", "I don't travel last summer.", "I going to travel last summer."], "answer": 1},
+        {"type": "gap", "prompt": "We ___ the tickets yesterday. (book)", "options": null, "answer": "booked"},
+        {"type": "gap", "prompt": "This year ___ going to be different.", "options": null, "answer": "is"},
+        {"type": "type", "prompt": "Переведи: Летом я собираюсь путешествовать.", "answer": ["in summer i am going to travel", "this summer i am going to travel", "i am going to travel in summer"]},
+        {"type": "order", "words": ["is", "the", "getting", "weather", "warmer"], "answer": "The weather is getting warmer"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "exciting", "ru": "захватывающий"},
+          {"en": "guesthouse", "ru": "гостевой дом"},
+          {"en": "goal", "ru": "цель"},
+          {"en": "busy", "ru": "занятой"},
+          {"en": "important", "ru": "важный"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "We are going to visit Scotland in June", "options": ["We are going to visit Scotland in June", "We are going to visit Scotland in July", "We went to Scotland in June"], "answer": 0},
+        {"type": "choice", "prompt": "Какое время нужно: She ___ a cake right now.", "options": ["makes", "made", "is making", "is going to make"], "answer": 2},
+        {"type": "type", "prompt": "Переведи: Моя цель — говорить лучше.", "answer": ["my goal is to speak better"]}
+      ]
+    }
+  ]
+}

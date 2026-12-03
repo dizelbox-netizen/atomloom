@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"tradertip/internal/proactive"
+	"tradertip/internal/risk"
+	"tradertip/internal/strategy"
 )
 
 //go:embed webui/proactive.html
@@ -50,6 +52,24 @@ type proactiveLiveState struct {
 	Rejected int            `json:"rejected,omitempty"`
 	Reasons  map[string]int `json:"reasons,omitempty"`
 	MCRun    int            `json:"mcRun,omitempty"`
+}
+
+// Read the current budget without rolling the controller's accounting forward.
+func proactiveBudgetForDisplay(eng *Engine, now time.Time) (*proactive.BudgetState, string) {
+	if eng == nil || eng.cfg.Proactive == nil {
+		return nil, ""
+	}
+	budget, reason := eng.cfg.Proactive.BudgetStatus()
+	today := now.In(risk.MSK).Format(time.DateOnly)
+	switch {
+	case budget.Date > today:
+		return nil, "дата учёта опережает текущую сессию"
+	case budget.Date < today:
+		return nil, "дневной бюджет за текущую дату ожидает сверки"
+	case budget.Validate() != nil:
+		return nil, "текущая сессия бюджета ещё не подтверждена"
+	}
+	return &budget, reason
 }
 
 // proactiveVerdict — вердикт последнего A/B (зеркало verdictAB из
@@ -106,6 +126,7 @@ type proactiveRegLine struct {
 
 // proactiveStateResp — ответ GET /api/proactive/state: всё, что рисует страница.
 type proactiveStateResp struct {
+	Observation      *componentActivity         `json:"observation,omitempty"`
 	LastCycle        *proactiveCycleState       `json:"lastCycle,omitempty"`
 	RegistryEvidence proactive.RegistryHistory  `json:"registryEvidence"`
 	RegistrySource   string                     `json:"registrySource"`
@@ -124,9 +145,36 @@ type proactiveStateResp struct {
 }
 
 type proactiveCycleState struct {
-	CompletedAt time.Time         `json:"completedAt"`
-	Restored    bool              `json:"restored,omitempty"`
-	PlanChecks  *[]cyclePlanCheck `json:"planChecks,omitempty"`
+	CompletedAt time.Time             `json:"completedAt"`
+	Restored    bool                  `json:"restored,omitempty"`
+	PlanChecks  *[]cyclePlanCheck     `json:"planChecks,omitempty"`
+	Observation *cycleObservation     `json:"observation,omitempty"`
+	Symbols     []cycleSymbolDecision `json:"symbols"`
+}
+
+func proactiveCycleForDisplay(report *cycleDecisionReport) *proactiveCycleState {
+	view := &proactiveCycleState{
+		CompletedAt: report.CompletedAt, Restored: report.Restored, PlanChecks: report.PlanChecks,
+		Observation: report.Observation, Symbols: []cycleSymbolDecision{},
+	}
+	checked := make(map[string]bool)
+	if report.PlanChecks != nil {
+		for _, check := range *report.PlanChecks {
+			checked[check.Ticker] = true
+		}
+	}
+	for _, row := range report.Symbols {
+		countedBuy := row.AdjustedSignal == strategy.Buy && row.InputsIssue == ""
+		if row.CountedBuy != nil {
+			countedBuy = *row.CountedBuy
+		}
+		if !countedBuy && !checked[row.Ticker] {
+			continue
+		}
+		row.MarketBars, row.FreshM5ExpiredAt, row.AIComponents = nil, nil, nil
+		view.Symbols = append(view.Symbols, row)
+	}
+	return view
 }
 
 // apiProactiveStateHandler — GET /api/proactive/state.
@@ -142,9 +190,9 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "proactive state accepts no parameters", 400)
 		return
 	}
-	resp := proactiveStateResp{}
+	resp := proactiveStateResp{Observation: d.sandboxObservers.activity("proactive")}
 	if _, last := d.eng.cycleStatusSnapshot(); last != nil {
-		resp.LastCycle = &proactiveCycleState{CompletedAt: last.CompletedAt, Restored: last.Restored, PlanChecks: last.PlanChecks}
+		resp.LastCycle = proactiveCycleForDisplay(last)
 	}
 	dir := d.proactiveDataDirOr()
 	settings, settingsErr := proactive.LoadSettings(filepath.Join(dir, "tune", "proactive.json"), false)
@@ -181,9 +229,9 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 			resp.CfgSource = "unavailable"
 		}
 		st := d.eng.cfg.Proactive.Stats()
-		budget, budgetReason := d.eng.cfg.Proactive.BudgetStatus()
+		budget, budgetReason := proactiveBudgetForDisplay(d.eng, time.Now())
 		resp.Live = proactiveLiveState{
-			Budget:       &budget,
+			Budget:       budget,
 			BudgetReason: budgetReason,
 			Connected:    true,
 			Approved:     st.Approved,
@@ -195,10 +243,6 @@ func (d *dashboard) apiProactiveStateHandler(w http.ResponseWriter, r *http.Requ
 				fmt.Sprintf("кандидате входа, мягкая подстройка размера (вне веток ×%.2f), ", currentCfg.SoftSizeMul) +
 				"риск-бюджет дня, exit-правила веток (флет-выход, всплеск объёма против позиции), " +
 				"MC-гейт. Счётчики — с момента старта движка; история срабатываний — реестр веток.",
-		}
-		if budget.Validate() != nil {
-			resp.Live.Budget = nil
-			resp.Live.BudgetReason = "текущая сессия бюджета ещё не подтверждена"
 		}
 	case d.eng != nil:
 		resp.Live = proactiveLiveState{

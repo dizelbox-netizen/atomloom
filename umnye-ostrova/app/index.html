@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Умные Острова — 1055 тем, 7353 урока-приключения</title>
+<meta name="theme-color" content="#2f80ed">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Умные Острова">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ГЛАВНАЯ -->
+  <div class="screen active" id="scr-home">
+    <header class="home-head">
+      <div class="logo-row">
+        <div class="logo">🏝️ Умные Острова</div>
+        <div class="head-right">
+          <div class="pill pill-star">⭐ <b class="stars-val">0</b></div>
+          <div class="pill pill-fire" id="streak-pill" title="Дни подряд">🔥 <b id="streak-val">0</b></div>
+        </div>
+      </div>
+      <p class="tagline">Игровые курсы для детей 4–8 лет — играй, учись, собирай звёзды!</p>
+      <button id="btn-install" class="install-btn" hidden>📲 Установить приложение</button>
+    </header>
+    <div class="course-grid" id="course-grid"></div>
+    <footer class="home-foot">
+      <button class="parent-link" onclick="openParent()">👨‍👩‍👧 Для родителей</button>
+    </footer>
+  </div>
+
+  <!-- КУРС -->
+  <div class="screen" id="scr-course">
+    <header class="topbar course-top" id="course-top">
+      <button class="back-btn" onclick="show('home')">⬅️</button>
+      <div class="title" id="course-title">Курс</div>
+      <div class="pill pill-star">⭐ <b class="stars-val">0</b></div>
+    </header>
+    <div class="course-body" id="course-body"></div>
+  </div>
+
+  <!-- УРОК -->
+  <div class="screen" id="scr-lesson">
+    <header class="topbar">
+      <button class="back-btn" id="lesson-back" onclick="quitLesson()">⬅️</button>
+      <div class="title" id="lesson-title">Урок</div>
+      <div class="progress-dots" id="lesson-dots"></div>
+    </header>
+    <div class="stage" id="stage"></div>
+  </div>
+
+  <!-- НАГРАДА -->
+  <div class="screen overlay" id="scr-reward">
+    <div class="reward-card">
+      <div class="reward-emoji" id="reward-emoji">🏆</div>
+      <h2 id="reward-title">Урок пройден!</h2>
+      <div class="reward-stars" id="reward-stars"></div>
+      <p class="reward-msg" id="reward-msg"></p>
+      <button class="big-btn" id="reward-next" onclick="nextAfterReward()">Дальше! ▶️</button>
+    </div>
+  </div>
+
+  <!-- PARENT GATE -->
+  <div class="screen overlay" id="scr-gate">
+    <div class="gate-card">
+      <h3>🔒 Только для родителей</h3>
+      <p>Реши пример, чтобы продолжить: <b id="gate-q">3 × 4 = ?</b></p>
+      <div id="gate-pad" class="gate-pad"></div>
+      <p id="gate-msg" class="gate-msg"></p>
+      <button class="ghost-btn" onclick="closeGate()">Вернуться</button>
+    </div>
+  </div>
+
+  <!-- РОДИТЕЛЯМ -->
+  <div class="screen" id="scr-parent">
+    <header class="topbar">
+      <button class="back-btn" onclick="show('home')">⬅️</button>
+      <div class="title">Для родителей</div>
+      <span></span>
+    </header>
+    <div class="parent-body" id="parent-body"></div>
+  </div>
+
+  <div id="toast"></div>
+  <div id="mascot" class="mascot" title="Клёпа"></div>
+</div>
+<canvas id="fx"></canvas>
+<script src="engine.js"></script>
+<script src="packs.js"></script>
+<script src="topics.js"></script>
+<script src="courses.js"></script>
+<script src="templates.js"></script>
+  <script src="scenes.js"></script>
+<script>boot();</script>
+</body>
+</html>

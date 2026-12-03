@@ -7,6 +7,7 @@ import (
 
 	"tradertip/internal/execution"
 	"tradertip/internal/strategy"
+	"tradertip/internal/trades"
 )
 
 // engine_guard_test.go — тесты защитных механик по результатам разбора сделок
@@ -136,15 +137,81 @@ func TestSanityQuotesGuardAndAdapt(t *testing.T) {
 		t.Fatal("prevPrice не должен меняться внутри sanityQuotes (обновит Cycle)")
 	}
 	// возврат цены к валидной сбрасывает счётчик
-	e.sanityFails["SBER"] = 2
+	e.sanityFails["SBER"] = quoteJumpRun{confirmed: 2}
 	e.prevPrice["SBER"] = 100
 	qs := []Quote{{Ticker: "SBER", Price: 101}}
 	e.sanityQuotes(qs)
 	if qs[0].SanityBad {
 		t.Fatal("нормальная цена не должна помечаться фантомной")
 	}
-	if e.sanityFails["SBER"] != 0 {
-		t.Fatalf("счётчик фантомных циклов должен сбрасываться, получил %d", e.sanityFails["SBER"])
+	if _, stillBlocked := e.sanityFails["SBER"]; stillBlocked {
+		t.Fatal("в счётчике заблокированных осталась восстановившаяся бумага")
+	}
+}
+
+func TestSanityQuotesCountsAClosedCandleOnce(t *testing.T) {
+	e := NewEngine(EngineConfig{QuoteJumpPct: .3}, validSnapshotBroker(), nil, nil, execution.CostModel{}, false)
+	e.prevPrice["SBER"] = 100
+	const step = 5 * time.Minute
+	begin := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	run := func(bar, observed time.Time, price float64) Quote {
+		qs := []Quote{{Ticker: "SBER", Price: price, EntryMarket: &trades.EntryMarketData{
+			BarBegin: bar, ObservedAt: observed, IntervalMinutes: 5,
+		}}}
+		e.sanitizeSourceQuotes(qs, observed)
+		e.sanityQuotes(qs)
+		return qs[0]
+	}
+	for cycle := 0; cycle < 8; cycle++ {
+		observed := begin.Add(step + time.Duration(cycle)*time.Second)
+		q := run(begin, observed, 50)
+		if !q.SanityBad || q.Price != 100 || sourceQuotePriceIssue(q, observed, true) != "source_price_sanity_guard" {
+			t.Fatalf("repeat %d of one M5 passed: %+v", cycle, q)
+		}
+	}
+	if evidence := e.sanityFails["SBER"]; evidence.confirmed != 1 || !evidence.barBegin.Equal(begin) {
+		t.Fatalf("repeated broker replies became separate observations: %+v", evidence)
+	}
+	forming := begin.Add(step)
+	if q := run(forming, forming.Add(time.Minute), 51); !q.SanityBad || e.sanityFails["SBER"].confirmed != 1 {
+		t.Fatalf("the incomplete M5 was counted: %+v", q)
+	}
+	older := begin.Add(-step)
+	if q := run(older, older.Add(step), 51); !q.SanityBad || e.sanityFails["SBER"].confirmed != 1 {
+		t.Fatalf("an older observation advanced the sequence: %+v", q)
+	}
+	for i := 1; i < quoteJumpConfirmations; i++ {
+		bar := begin.Add(time.Duration(i) * step)
+		q := run(bar, bar.Add(step+time.Second), 50+float64(i))
+		if wantHeld := i < quoteJumpConfirmations-1; q.SanityBad != wantHeld {
+			t.Fatalf("wrong decision after %d distinct closes: %+v", i+1, q)
+		}
+	}
+	if _, blocked := e.sanityFails["SBER"]; blocked {
+		t.Fatal("the consistent four-bar sequence did not release the quote")
+	}
+}
+
+func TestSanityQuotesRestartsConfirmationAfterGapOrUnstablePrice(t *testing.T) {
+	e := NewEngine(EngineConfig{QuoteJumpPct: .3}, validSnapshotBroker(), nil, nil, execution.CostModel{}, false)
+	e.prevPrice["SBER"] = 100
+	begin := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	for _, sample := range []struct {
+		minute    int
+		price     float64
+		confirmed int
+	}{
+		{0, 50, 1}, {5, 49, 2}, {15, 50, 1}, {20, 51, 2},
+		{25, 160, 1}, {30, 162, 2}, {35, 300, 1},
+	} {
+		bar := begin.Add(time.Duration(sample.minute) * time.Minute)
+		quotes := []Quote{{Ticker: "SBER", Price: sample.price, EntryMarket: &trades.EntryMarketData{
+			BarBegin: bar, ObservedAt: bar.Add(5 * time.Minute), IntervalMinutes: 5,
+		}}}
+		e.sanityQuotes(quotes)
+		if run := e.sanityFails["SBER"]; !quotes[0].SanityBad || run.confirmed != sample.confirmed {
+			t.Fatalf("minute %d: expected %d confirming bars, got %+v, quote %+v", sample.minute, sample.confirmed, run, quotes[0])
+		}
 	}
 }
 

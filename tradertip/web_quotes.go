@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"strings"
@@ -29,42 +30,88 @@ func (d *dashboard) refreshLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case quotes := <-d.sandboxCycleQuotes:
-			d.refreshFromSandboxCycle(quotes)
+		case snapshot := <-d.sandboxCycleQuotes:
+			if snapshot.quotes == nil {
+				d.publishDashboardSnapshot(nil, 0, snapshot.mapPrices, snapshot.calculations)
+				continue
+			}
+			sanitizePriceQuotes(snapshot.quotes, time.Now(), true)
+			d.storeDashboardQuotes(snapshot.quotes, snapshot.mapPrices, snapshot.calculations)
 		case <-t.C:
 			d.refreshOnce(ctx)
 		}
 	}
 }
 
-// The engine sends only completed cycle observations. Keep the last pending
-// snapshot without making the next cycle wait for publication or disk writes.
-func (d *dashboard) enqueueSandboxCycleQuotes(quotes []Quote) {
-	quotes = publishedQuotes(quotes, time.Now())
+type sandboxQuoteSnapshot struct {
+	quotes       []Quote
+	mapPrices    map[string]marketMapPrice
+	calculations map[string]marketCalculation
+}
+
+// A cycle that stops after reading verified closes supplies map prices only.
+// Keep the latest pending publication without blocking the trading cycle.
+func (d *dashboard) enqueueSandboxCycleQuotes(quotes []Quote, prices map[string]marketMapPrice) {
+	snapshot := sandboxQuoteSnapshot{mapPrices: prices}
+	if quotes != nil {
+		now := time.Now()
+		snapshot.calculations = marketCalculationsAt(quotes, now)
+		snapshot.quotes = publishedQuotes(quotes, now)
+	}
 	select {
-	case <-d.sandboxCycleQuotes:
+	case pending := <-d.sandboxCycleQuotes:
+		if snapshot.quotes == nil {
+			snapshot.quotes = pending.quotes
+		}
+		snapshot.mapPrices = mergeMapCloses(pending.mapPrices, prices)
+		if pending.calculations != nil {
+			mergeMarketCalculations(pending.calculations, snapshot.calculations)
+			snapshot.calculations = pending.calculations
+		}
 	default:
 	}
 	select {
-	case d.sandboxCycleQuotes <- quotes:
+	case d.sandboxCycleQuotes <- snapshot:
 	default:
 	}
 }
 
-func (d *dashboard) refreshFromSandboxCycle(quotes []Quote) {
-	prices := make(map[string]marketMapPrice, len(quotes))
-	now := time.Now()
-	for _, q := range quotes {
-		if sourceQuotePriceIssue(q, now, true) == "" && decisionValidHash(q.EntryMarket.VolumeReceiptID) {
-			market := q.EntryMarket
-			closeAt := market.BarBegin.Add(time.Duration(market.IntervalMinutes) * time.Minute)
-			if !closeAt.After(market.ObservedAt) {
-				prices[q.Ticker] = marketMapPrice{Price: q.Price, BarBegin: market.BarBegin, ClosedAt: &closeAt}
-			}
+func mergeMapCloses(pending, next map[string]marketMapPrice) map[string]marketMapPrice {
+	if len(pending) == 0 {
+		return next
+	}
+	merged := maps.Clone(pending)
+	for ticker, price := range next {
+		if !price.BarBegin.Before(merged[ticker].BarBegin) {
+			merged[ticker] = price
 		}
 	}
-	sanitizePriceQuotes(quotes, now, true)
-	d.storeDashboardQuotes(quotes, prices)
+	return merged
+}
+
+// The map can show a recorded close after it has expired for trading.
+func sandboxMapCloses(quotes []Quote, candlesBy map[string][]moex.Candle, now time.Time) map[string]marketMapPrice {
+	prices := make(map[string]marketMapPrice, len(quotes))
+	for _, q := range quotes {
+		issue := sourceQuotePriceIssue(q, now, true)
+		if q.SanityBad || issue != "" && issue != "entry_source_bar_expired" && issue != "entry_data_observation_expired" {
+			continue
+		}
+		market := q.EntryMarket
+		bars := candlesBy[q.Ticker]
+		if market == nil || market.Validate() != nil || market.ObservedAt.After(now) ||
+			market.IntervalMinutes != 5 || !decisionValidHash(market.VolumeReceiptID) || len(bars) == 0 {
+			continue
+		}
+		last := bars[len(bars)-1]
+		closeAt := last.Begin.Add(5 * time.Minute)
+		if !last.Begin.Equal(market.BarBegin) || !last.Begin.Equal(last.Begin.Truncate(5*time.Minute)) ||
+			closeAt.After(market.ObservedAt) || !fillNumber(last.Close) || last.Close <= 0 {
+			continue
+		}
+		prices[q.Ticker] = marketMapPrice{Price: last.Close, BarBegin: last.Begin, ClosedAt: &closeAt}
+	}
+	return prices
 }
 
 func (d *dashboard) refreshOnce(ctx context.Context) {
@@ -151,10 +198,10 @@ func (d *dashboard) refreshOnce(ctx context.Context) {
 			prices[stock.Ticker] = price
 		}
 	}
-	d.storeDashboardQuotes(quotes, prices)
+	d.storeDashboardQuotes(quotes, prices, nil)
 }
 
-func (d *dashboard) storeDashboardQuotes(quotes []Quote, mapPrices map[string]marketMapPrice) {
+func (d *dashboard) storeDashboardQuotes(quotes []Quote, mapPrices map[string]marketMapPrice, calculations map[string]marketCalculation) {
 	// Вне торговых часов рекомендации не предлагают новых входов (лонг-покупку и
 	// шорт-продажу) — см. finalize. Плечо берем из риск-движка: это один источник
 	// истины для маржи и размеров шортов.
@@ -181,9 +228,22 @@ func (d *dashboard) storeDashboardQuotes(quotes []Quote, mapPrices map[string]ma
 		shortShareLimit = 1
 	}
 	allocateShorts(quotes, d.pf.GetDeposit(), freeCapital, leverage, shortShareLimit, d.inverseVol)
+	d.publishDashboardSnapshot(quotes, freeCapital, mapPrices, calculations)
+}
+
+// A map-only update keeps the last completed cycle's quotes and capital.
+func (d *dashboard) publishDashboardSnapshot(quotes []Quote, freeCapital float64, mapPrices map[string]marketMapPrice, calculations map[string]marketCalculation) {
+	finalized := marketCalculationsAt(quotes, time.Now())
 	d.mu.Lock()
-	d.quotes = quotes
-	d.freeCapital = freeCapital
+	if quotes != nil {
+		d.quotes = quotes
+		d.freeCapital = freeCapital
+	}
+	if d.lastMarketCalculations == nil {
+		d.lastMarketCalculations = make(map[string]marketCalculation, len(quotes))
+	}
+	mergeMarketCalculations(d.lastMarketCalculations, calculations)
+	mergeMarketCalculations(d.lastMarketCalculations, finalized)
 	if d.mapPrices == nil {
 		d.mapPrices = make(map[string]marketMapPrice, len(d.stocks))
 	}
@@ -192,13 +252,18 @@ func (d *dashboard) storeDashboardQuotes(quotes []Quote, mapPrices map[string]ma
 			d.mapPrices[ticker] = price
 		}
 	}
+	var snapshot dashboardSnapshot
+	if d.snapPath != "" {
+		snapshot = dashboardSnapshot{FreeCapital: d.freeCapital, Quotes: d.quotes, MapPrices: maps.Clone(d.mapPrices),
+			MarketCalculations: maps.Clone(d.lastMarketCalculations)}
+	}
 	d.mu.Unlock()
 	d.publishQuotes() // real-time: обновление котировок/рекомендаций подписчикам
 	if d.snapPath != "" {
 		// Персистентность: промежуточные значения (цены, баллы, индикаторы, стоп/тейк,
 		// режим) сохраняются после каждого цикла, чтобы переживали рестарт. Запись —
 		// только при изменении содержимого (в затишье снапшот идентичен прошлому).
-		if err := SaveSnapshotIfChanged(d.snapPath, quotes, freeCapital, &d.snapCache); err != nil {
+		if err := saveDashboardSnapshot(d.snapPath, snapshot, &d.snapCache); err != nil {
 			log.Printf("[web] сохранение снапшота: %v", err)
 		}
 	}
@@ -256,6 +321,7 @@ type portfolioResp struct {
 	FreeCapital        float64                          `json:"freeCapital"`
 	Reserved           float64                          `json:"reserved"` // зарезервировано заявками на покупку «в работе»
 	Positions          []Position                       `json:"positions"`
+	MarketPricesRUB    map[string]float64               `json:"marketPricesRub,omitempty"`
 	Live               bool                             `json:"live"`    // broker-backed account (including sandbox)
 	Sandbox            bool                             `json:"sandbox"` // explicit false distinguishes LIVE from missing state
 	Name               string                           `json:"name,omitempty"`
@@ -332,7 +398,7 @@ func (d *dashboard) positionMarketValue(ps []broker.Position) float64 {
 func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	noStore(w)
-	resp, err := d.portfolioResponseContext(r.Context())
+	resp, err := d.portfolioResponseContext(r.Context(), dashboardAccountPoll(r))
 	if err != nil {
 		writeAccountUnavailable(w)
 		return
@@ -343,30 +409,27 @@ func (d *dashboard) apiPortfolioHandler(w http.ResponseWriter, r *http.Request) 
 // REST and SSE share the same verified account valuation and cash calculation.
 // No fallback to persisted portfolio/freeCapital is permitted after a failure.
 func (d *dashboard) portfolioResponse() (portfolioResp, error) {
-	return d.portfolioResponseContext(context.Background())
+	return d.portfolioResponseContext(context.Background(), false)
 }
 
-func (d *dashboard) portfolioResponseContext(ctx context.Context) (portfolioResp, error) {
-	if _, ok := d.br.(broker.AccountSnapshotter); !ok {
-		return portfolioResp{}, fmt.Errorf("broker disconnected")
-	}
-	var basis map[string]positionBasis
-	if d.eng != nil {
-		basis = d.eng.positionPublicationBasis()
-	}
-	snapshot, err := broker.ReadAccountSnapshotContext(ctx, d.br)
+func (d *dashboard) portfolioResponseContext(ctx context.Context, poll bool) (portfolioResp, error) {
+	account, err := d.readDashboardAccount(ctx, poll)
 	if err != nil {
 		return portfolioResp{}, err
 	}
+	snapshot := account.snapshot
 	resp := portfolioResp{Deposit: snapshot.Equity, Positions: toMainPositions(snapshot.Positions), Live: true,
 		ValidUntil: snapshot.RetrievedAt.Add(broker.AccountSnapshotTTL),
 		Name:       d.br.Name(), RetrievedAt: snapshot.RetrievedAt, Valuation: snapshot.Valuation}
+	if snapshot.ReconcileMarkedEquity() {
+		resp.MarketPricesRUB = snapshot.MarketPricesRUB
+	}
 	if tb, ok := d.br.(*broker.Tinkoff); ok {
 		resp.Sandbox = !tb.Live()
 	}
 	reserved := 0.0
 	if d.eng != nil {
-		resp.PositionReferences = d.eng.publishPositionReferences(snapshot, basis, time.Now())
+		resp.PositionReferences = d.eng.publishPositionReferences(snapshot, account.basis, time.Now())
 		resp.Buyers = d.eng.EntryBuyersAll()
 		reserved = d.eng.Reserved()
 	}

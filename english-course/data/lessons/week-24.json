@@ -1,0 +1,188 @@
+{
+  "week": 24,
+  "level": "B2+",
+  "title": "Финал: свободное общение",
+  "goal": "Финальная неделя: small talk, собеседование и сводная отработка всех времён курса.",
+  "lessons": [
+    {
+      "id": "w24-l1",
+      "title": "Урок 1. Small talk: лёгкая беседа",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Финальная неделя! Учимся свободному общению: small talk — лёгкая беседа на нейтральные темы, без которой не обходятся ни лифт, ни конференция."},
+        {"type": "vocab", "items": [
+          {"en": "catch up", "ru": "наверстать, узнать новости", "ipa": "kætʃ ʌp", "example": "We should catch up over coffee.", "example_ru": "Надо бы пересечься за кофе и поговорить."},
+          {"en": "small talk", "ru": "светская беседа", "ipa": "smɔːl tɔːk", "example": "Small talk opens every business meeting.", "example_ru": "Светская беседа открывает любую деловую встречу."},
+          {"en": "weekend plans", "ru": "планы на выходные", "ipa": "ˈwiːkend plænz", "example": "Any weekend plans?", "example_ru": "Есть планы на выходные?"},
+          {"en": "commute", "ru": "дорога на работу", "ipa": "kəˈmjuːt", "example": "How's your commute these days?", "example_ru": "Как дорога на работу в последнее время?"},
+          {"en": "networking", "ru": "нетворкинг, знакомства", "ipa": "ˈnetwɜːkɪŋ", "example": "Networking is easier than it looks.", "example_ru": "Нетворкинг проще, чем кажется."},
+          {"en": "icebreaker", "ru": "лёгкое начало разговора", "ipa": "ˈaɪsbreɪkər", "example": "A good icebreaker saves the conversation.", "example_ru": "Хорошее начало спасает разговор."}
+        ]},
+        {"type": "grammar", "title": "Вопросы для small talk: Present/Present Perfect", "explanation": "Small talk держится на открытых вопросах в настоящем и перфектных временах: 'How's it going?', 'What have you been up to lately?', 'Have you been anywhere interesting recently?' Отвечай коротко + встречный вопрос: 'Pretty good, and you?' Правило пары: реплика-реакция (Nice! Really?) + вопрос — так разговор не умирает.", "table": [["Классика small talk", "Пример ответа"], ["How's it going?", "Not bad! Busy week, though. And you?"], ["What have you been up to?", "Mostly work — we've been launching a product."], ["Any plans for the weekend?", "Might visit my parents. How about you?"]]},
+        {"type": "dialog", "title": "У кофемашины", "lines": [
+          {"speaker": "Tim", "en": "Morning! How's it going?", "ru": "Привет! Как дела?"},
+          {"speaker": "Lena", "en": "Not bad — it's almost Friday, right?", "ru": "Нормально! Пятница почти, да?"},
+          {"speaker": "Tim", "en": "Almost. Any weekend plans?", "ru": "Почти. Есть планы на выходные?"},
+          {"speaker": "Lena", "en": "Might catch up with old friends. You?", "ru": "Может, встречусь со старыми друзьями. А ты?"},
+          {"speaker": "Tim", "en": "Same old — football with the neighbours. By the way, how was your trip?", "ru": "Как обычно — футбол с соседями. Кстати, как съездила?"},
+          {"speaker": "Lena", "en": "Loved it! Tell you over lunch — I have a call in five.", "ru": "Понравилось! Расскажу за обедом — через пять минут созвон."}
+        ]},
+        {"type": "tip", "text": "Русскоговорящие отвечают на 'How are you?' слишком честно и подробно. Small talk — это обмен любезностями, а не отчёт: 'Not bad, thanks — and you?'"}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери лучший ответ на 'How's it going?'", "options": ["My grandfather is ill, and my cat is sick", "Not bad, thanks — and you?", "Why do you ask?", "It is going by bus"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери правильное Small talk-продолжение", "options": ["Nice! Any plans for the weekend?", "Please explain your weekend in detail", "Your weekend plans are irrelevant", "Weekends are statistically short"], "answer": 0},
+        {"type": "gap", "prompt": "We should ___ up over coffee sometime.", "options": null, "answer": "catch"},
+        {"type": "gap", "prompt": "What have you been up ___ lately?", "options": null, "answer": "to"},
+        {"type": "type", "prompt": "Переведи: Есть планы на выходные?", "answer": ["any weekend plans", "any plans for the weekend"]},
+        {"type": "order", "words": ["been", "What", "you", "have", "up", "to"], "answer": "What have you been up to"},
+        {"type": "match", "prompt": "Соедини фразу small talk и её роль", "pairs": [
+          {"en": "How's it going?", "ru": "открытие разговора"},
+          {"en": "Nice!", "ru": "реакция"},
+          {"en": "And you?", "ru": "встречный вопрос"},
+          {"en": "Tell you over lunch", "ru": "перенос разговора"},
+          {"en": "Catch up later", "ru": "завершение встречи"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "We should catch up over coffee", "options": ["We should catch up over coffee", "We should cough up over coffee"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w24-l2",
+      "title": "Урок 2. Собеседование: рассказ о себе",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Собеседование на английском — это не только словарь, но и правильные времена. Сегодня: самопрезентация, опыт и сильные стороны."},
+        {"type": "vocab", "items": [
+          {"en": "strength", "ru": "сильная сторона", "ipa": "streŋθ", "example": "My main strength is attention to detail.", "example_ru": "Моя главная сильная сторона — внимание к деталям."},
+          {"en": "achievement", "ru": "достижение", "ipa": "əˈtʃiːvmənt", "example": "I'm proud of this achievement.", "example_ru": "Я горжусь этим достижением."},
+          {"en": "background", "ru": "профессиональный опыт, бэкграунд", "ipa": "ˈbækɡraʊnd", "example": "My background is in logistics.", "example_ru": "Мой опыт — в логистике."},
+          {"en": "responsibility", "ru": "зона ответственности", "ipa": "rɪˌspɒnsəˈbɪləti", "example": "My responsibility was the whole pipeline.", "example_ru": "Моей зоной ответственности был весь пайплайн."},
+          {"en": "candidate", "ru": "кандидат", "ipa": "ˈkændɪdət", "example": "The candidate impressed the panel.", "example_ru": "Кандидат впечатлил комиссию."},
+          {"en": "hiring manager", "ru": "нанимающий менеджер", "ipa": "ˈhaɪər ˈmænɪdʒər", "example": "The hiring manager asked about my motivation.", "example_ru": "Нанимающий менеджер спросил о мотивации."}
+        ]},
+        {"type": "grammar", "title": "Времена в рассказе о себе", "explanation": "У каждого вопроса собеседования своё время. 'Tell me about your background' → Present Perfect для опыта, который продолжается: 'I've been working in IT for six years'. Конкретные прошлые проекты → Past Simple: 'I led a team of five last year'. Достижения с видимым результатом → Present Perfect: 'I've reduced costs by 15%'. Структура ответа STAR: Situation, Task, Action, Result.", "table": [["Вопрос", "Время ответа"], ["What do you do?", "Present Simple: I manage a team."], ["What have you achieved?", "Present Perfect: I've launched two products."], ["Tell me about a project", "Past Simple: We built it in six months."], ["How long have you...?", "Present Perfect Continuous: I've been leading teams since 2021."]]},
+        {"type": "dialog", "title": "Интервью", "lines": [
+          {"speaker": "HM", "en": "So, tell me a bit about your background.", "ru": "Итак, расскажите немного о вашем опыте."},
+          {"speaker": "Max", "en": "I've been working in fintech for five years, mostly on payments.", "ru": "Я работаю в финтехе пять лет, в основном на платежах."},
+          {"speaker": "HM", "en": "What's the achievement you're most proud of?", "ru": "Каким достижением вы гордитесь больше всего?"},
+          {"speaker": "Max", "en": "Last year we rebuilt the billing system — downtime dropped by ninety percent.", "ru": "В прошлом году мы перестроили биллинг — простой упал на девяносто процентов."},
+          {"speaker": "HM", "en": "And why this role?", "ru": "А почему эта позиция?"},
+          {"speaker": "Max", "en": "I want a bigger scale, and your product is growing fast.", "ru": "Хочу больший масштаб, а ваш продукт быстро растёт."}
+        ]},
+        {"type": "tip", "text": "Не отвечай 'How long have you worked in X?' формой 'I work here for 5 years'. Только: 'I've been working/I've worked for 5 years'."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный ответ", "options": ["I work in IT for five years", "I've been working in IT for five years", "I am working in IT for five years", "I worked in IT for five years now"], "answer": 1},
+        {"type": "choice", "prompt": "Рассказ о завершённом проекте — какое время?", "options": ["Present Continuous", "Past Simple", "Future Perfect", "Present Simple"], "answer": 1},
+        {"type": "gap", "prompt": "I've ___ working in fintech for five years.", "options": null, "answer": "been"},
+        {"type": "gap", "prompt": "My ___ is in logistics. (опыт/бэкграунд)", "options": null, "answer": "background"},
+        {"type": "type", "prompt": "Переведи: Мы запустили два продукта.", "answer": ["we've launched two products", "we have launched two products"]},
+        {"type": "order", "words": ["been", "I've", "leading", "teams", "since", "2021"], "answer": "I've been leading teams since 2021"},
+        {"type": "match", "prompt": "Соедини вопрос и нужное время ответа", "pairs": [
+          {"en": "What do you do?", "ru": "Present Simple"},
+          {"en": "What have you achieved?", "ru": "Present Perfect"},
+          {"en": "Tell me about a project", "ru": "Past Simple"},
+          {"en": "How long have you...?", "ru": "Present Perfect Continuous"},
+          {"en": "What would you do if...?", "ru": "Second Conditional"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Tell me about your background", "options": ["Tell me about your background", "Tell me about your back ground floor"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w24-l3",
+      "title": "Урок 3. Итоговое повторение: настоящие и прошлые времена",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Половина финального экзамена: сводим воедино Present Simple/Continuous, Past Simple/Continuous. Читаем рассказ, где работают все времена сразу."},
+        {"type": "vocab", "items": [
+          {"en": "habit", "ru": "привычка", "ipa": "ˈhæbɪt", "example": "It's a lifelong habit.", "example_ru": "Это пожизненная привычка."},
+          {"en": "meanwhile", "ru": "тем временем", "ipa": "ˈmiːnwaɪl", "example": "Meanwhile, the city was waking up.", "example_ru": "Тем временем город просыпался."},
+          {"en": "eventually", "ru": "в конце концов", "ipa": "ɪˈventʃuəli", "example": "Eventually, everything worked out.", "example_ru": "В конце концов всё сложилось."},
+          {"en": "typical", "ru": "типичный", "ipa": "ˈtɪpɪkəl", "example": "A typical Monday for me.", "example_ru": "Типичный понедельник для меня."},
+          {"en": "incident", "ru": "происшествие", "ipa": "ˈɪnsɪdənt", "example": "It was a funny incident.", "example_ru": "Это было забавное происшествие."},
+          {"en": "look back", "ru": "оглядываться назад (в мыслях)", "ipa": "lʊk bæk", "example": "When I look back, I smile.", "example_ru": "Когда я оглядываюсь назад, я улыбаюсь."}
+        ]},
+        {"type": "grammar", "title": "Все настоящие и прошлые времена за один раз", "explanation": "Карта времён. Present Simple — привычки и факты: 'I drink coffee every morning'. Present Continuous — сейчас: 'I'm drinking coffee right now'. Past Simple — завершённые факты: 'I drank three cups yesterday'. Past Continuous — процесс в прошлом: 'At 8 a.m. I was drinking coffee'. Present Perfect — результат к настоящему: 'I've already drunk my coffee'. Present Perfect Continuous — процесс с длительностью: 'I've been drinking coffee since 2015'.", "table": [["Время", "Маркер"], ["Present Simple", "every day, usually, always"], ["Present Continuous", "now, at the moment"], ["Past Simple", "yesterday, in 2020, last week"], ["Past Continuous", "while, at that moment"], ["Present Perfect", "already, just, yet, ever"], ["Present Perfect Continuous", "for, since, all day"]]},
+        {"type": "reading", "title": "My coffee story", "text": "I drink too much coffee — that's just a fact of my life. Right now, as I write this, I'm drinking my second cup, and my head is pleasantly buzzing. It all started twenty years ago, when I was working night shifts at a radio station. At 3 a.m. the coffee machine was the only thing alive in the building. Eventually I moved to a normal job, but the habit stayed. I've been drinking three cups a day ever since, and I've tried to quit at least five times. When I look back at those long nights, I don't regret them: I met my best friend in that kitchen, and we've been gossiping over coffee for twenty years now. So no, I'm not planning to give it up. Some habits are worth keeping.", "ru": "История про кофе: ночные смены, привычка на всю жизнь, лучший друг из кухоньки — и осознание, что некоторые привычки стоит сохранять."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное время: 'At 3 a.m. the coffee machine ___ the only thing alive.'", "options": ["is", "was", "has been", "is being"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное: 'I ___ coffee since 2015.'", "options": ["have been drinking", "drink", "am drinking", "drank"], "answer": 0},
+        {"type": "gap", "prompt": "Right now I ___ (drink) my second cup.", "options": null, "answer": "am drinking"},
+        {"type": "gap", "prompt": "I ___ (try) to quit at least five times.", "options": null, "answer": "have tried"},
+        {"type": "type", "prompt": "Переведи: Тем временем город просыпался.", "answer": ["meanwhile, the city was waking up", "meanwhile the city was waking up"]},
+        {"type": "order", "words": ["been", "I've", "gossiping", "over", "coffee", "for", "twenty", "years"], "answer": "I've been gossiping over coffee for twenty years"},
+        {"type": "match", "prompt": "Соедини время и маркер", "pairs": [
+          {"en": "Present Simple", "ru": "every day"},
+          {"en": "Present Continuous", "ru": "at the moment"},
+          {"en": "Past Simple", "ru": "last week"},
+          {"en": "Past Continuous", "ru": "at 3 a.m. yesterday"},
+          {"en": "Present Perfect", "ru": "already"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I've been drinking coffee since 2015", "options": ["I've been drinking coffee since 2015", "I've been thinking coffee since 2015"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: где автор встретил лучшего друга?", "options": ["в университете", "на кухне с кофемашиной в ночные смены", "в спортзале", "в офисе"], "answer": 1}
+      ]
+    },
+    {
+      "id": "w24-l4",
+      "title": "Урок 4. Итоговое повторение: перфекты и условные",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Вторая половина экзамена: Present Perfect, Past Perfect, все условные и wishes. Один текст — все ключевые структуры пятого семестра."},
+        {"type": "vocab", "items": [
+          {"en": "milestone", "ru": "веха, важная отметка", "ipa": "ˈmaɪlstəʊn", "example": "It's a real milestone.", "example_ru": "Это настоящая веха."},
+          {"en": "journey", "ru": "путь (в т.ч. о развитии)", "ipa": "ˈdʒɜːni", "example": "Learning is a long journey.", "example_ru": "Обучение — долгий путь."},
+          {"en": "confident", "ru": "уверенный", "ipa": "ˈkɒnfɪdənt", "example": "I feel confident now.", "example_ru": "Теперь я чувствую уверенность."},
+          {"en": "mistake", "ru": "ошибка", "ipa": "mɪˈsteɪk", "example": "Mistakes are part of learning.", "example_ru": "Ошибки — часть обучения."},
+          {"en": "achieve", "ru": "достигать", "ipa": "əˈtʃiːv", "example": "We've achieved more than we planned.", "example_ru": "Мы достигли большего, чем планировали."},
+          {"en": "keep going", "ru": "продолжать, не сдаваться", "ipa": "kiːp ˈɡəʊɪŋ", "example": "Keep going, it works.", "example_ru": "Продолжай, это работает."}
+        ]},
+        {"type": "grammar", "title": "Перфекты, условные и wishes — карта", "explanation": "Шесть структур финального контроля. Present Perfect: 'I've learned 1500 words this year'. Past Perfect: 'Before the course, I had never spoken English'. First Conditional: 'If I practise daily, I'll keep the level'. Second Conditional: 'If I started earlier, I'd be fluent by now'. wish + Past Simple: 'I wish I had started sooner'. wish + Past Perfect: 'I wish I hadn't missed those lessons'.", "table": [["Структура", "Пример"], ["Present Perfect", "I've finished all 24 weeks."], ["Past Perfect", "I had never studied regularly before."], ["First Conditional", "If I keep practising, I won't forget it."], ["Second Conditional", "If I had more time, I'd read novels in English."], ["wish (настоящее)", "I wish I were more consistent."], ["wish (прошлое)", "I wish I had started at school."]]},
+        {"type": "reading", "title": "Twenty-four weeks later", "text": "Twenty-four weeks ago, many of us couldn't order coffee without translating in our heads first. Now look at the difference: we've been writing emails in English for months, we've survived grammar drills on conditionals, and last week one student gave a whole interview in English — her dream job. Has it been easy? No. Did we make mistakes? Constantly. But by the time the course ends, everyone here has achieved something real: some passed a job interview, others have been watching films without subtitles since spring. If you continue the way you've been going, you won't lose the level. And if I could say one thing to my past self, it would be this: 'Don't worry about being perfect — just keep going.' Six months ago that sentence would have taken me a minute to build. Now it takes three seconds. That's the whole journey in one example.", "ru": "Итог 24 недель: письма на английском, собеседование на мечту, фильмы без субтитров. Совет себе прошлому: не стремись к идеалу — просто продолжай."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери Second Conditional", "options": ["If I had more time, I'd read novels", "If I have more time, I'd read novels", "If I had more time, I read novels", "If I would have more time, I read novels"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери Past Perfect", "options": ["I had never studied regularly before", "I have never studied regularly before", "I never studied regularly before that", "I was never studying regularly before"], "answer": 0},
+        {"type": "gap", "prompt": "By May, we ___ (watch) films without subtitles since spring. (продолжающийся процесс)", "options": null, "answer": "have been watching"},
+        {"type": "gap", "prompt": "I wish I ___ (not/worry) so much at the start. (прошлое)", "options": null, "answer": "hadn't worried"},
+        {"type": "type", "prompt": "Переведи: Если я продолжу практиковаться, я не забуду язык.", "answer": ["if i keep practising, i won't forget the language", "if i keep practicing, i won't forget the language", "if i keep practising, i will not forget the language"]},
+        {"type": "order", "words": ["I", "achieved", "have", "more", "than", "we", "planned"], "answer": "I have achieved more than we planned"},
+        {"type": "match", "prompt": "Соедини структуру и пример", "pairs": [
+          {"en": "Present Perfect", "ru": "I've finished all 24 weeks"},
+          {"en": "Past Perfect", "ru": "I had never spoken before"},
+          {"en": "First Conditional", "ru": "If I practise, I'll keep it"},
+          {"en": "Second Conditional", "ru": "If I had time, I'd read more"},
+          {"en": "Present Perfect Continuous", "ru": "I've been going for months"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Don't worry about being perfect", "options": ["Don't worry about being perfect", "Don't worry about bee in perfect"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что бы автор сказал себе прошлому?", "options": ["учи грамматику больше", "не стремись к идеалу — просто продолжай", "начни с разговорных клубов", "перестань пить кофе"], "answer": 1}
+      ]
+    },
+    {
+      "id": "w24-l5",
+      "title": "Урок 5. Финальный экзамен: свободное общение",
+      "duration_min": 30,
+      "sections": [
+        {"type": "intro", "text": "Финал курса! Большой смешанный тест: все времена, условные, wishes, пассив, фразовые глаголы. Читаем прощальный текст и сдаём экзамен."},
+        {"type": "reading", "title": "The interview that worked", "text": "Last Thursday, Anna had the interview she had been preparing for since autumn. The night before, she wished she had slept better, but by morning her nerves had settled. The hiring manager asked how long she had been leading projects — three years, she answered, and she had launched four products in that time. Then came the classic: 'What would you do if the team disagreed with your plan?' Anna smiled: 'I'd listen first. If I still disagreed, I'd bring data, not opinions.' The manager said that the answer was exactly what the role needed. Two days later, the offer arrived — and while reading it, Anna realised she had been reading contract terms in English without a single dictionary check. Twenty-four weeks of daily practice had quietly turned into confidence. If she could sum up the course in one line, she'd say: 'Fluency isn't talent — it's a habit that has been built, one day at a time.'", "ru": "Собеседование, к которому готовились с осени: уверенные ответы через условные, оффер через два дня — и осознание, что 24 недели практики стали привычкой."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: 'How long ___ leading projects?'", "options": ["have you been", "you have been", "did you been", "are you being"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери верный пассив", "options": ["The offer arrived two days later", "The offer was arrived two days later", "The offer did arrive to two days later", "The offer has arrive two days later"], "answer": 0},
+        {"type": "gap", "prompt": "I wish I ___ slept better. (had)", "options": null, "answer": "had"},
+        {"type": "gap", "prompt": "She has been preparing ___ autumn.", "options": null, "answer": "since"},
+        {"type": "type", "prompt": "Переведи: Я бы сначала выслушал.", "answer": ["i'd listen first", "i would listen first"]},
+        {"type": "order", "words": ["practice", "had", "Twenty-four", "weeks", "of", "daily", "turned", "into", "a", "habit", "quietly"], "answer": "Twenty-four weeks of daily practice had quietly turned into a habit"},
+        {"type": "match", "prompt": "Соедини структуру и пример из курса", "pairs": [
+          {"en": "be + V3", "ru": "The contract was signed"},
+          {"en": "have been + -ing", "ru": "I've been working since May"},
+          {"en": "If + Past, would", "ru": "If I won, I'd travel"},
+          {"en": "wish + had + V3", "ru": "I wish I had known"},
+          {"en": "get along", "ru": "ладить с кем-то"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Fluency isn't talent, it's a habit", "options": ["Fluency isn't talent, it's a habit", "Fluency isn't talent, it's a rabbit"], "answer": 0},
+        {"type": "choice", "prompt": "Итоговый вопрос: 'I ___ English for twenty-four weeks now.'", "options": ["have been learning", "am learning since", "learn", "was learning"], "answer": 0}
+      ]
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -153,10 +154,12 @@ type dashboard struct {
 	submissionInspectionMu sync.Mutex
 	sandboxBookReadMu      sync.Mutex
 	stocks                 []Stock
-	mapPrices              map[string]marketMapPrice // under mu, display observations only
+	mapPrices              map[string]marketMapPrice    // under mu, display observations only
+	lastMarketCalculations map[string]marketCalculation // under mu, display only
 	marketMap              marketMapFeed
-	sandboxCycleQuotes     chan []Quote // set before launch, one producer and one dashboard consumer
+	sandboxCycleQuotes     chan sandboxQuoteSnapshot // set before launch, one producer and one dashboard consumer
 	m5RangeJournal         *m5RangeJournal
+	sandboxORB             *sandboxORBFeed
 	client                 CandleSource
 	// histClient — отдельный источник для графика истории (/api/history). НЕ разделяет
 	// rate-limiter с циклом опроса: иначе при опросе всех бумаг каждые --refresh секунд
@@ -167,12 +170,16 @@ type dashboard struct {
 	pf         *Portfolio
 
 	// Брокер, журнал и движок автоторговли (nil, если автоторговля не включена).
-	br      broker.Broker
-	jn      *broker.Journal
-	eng     *Engine
-	tr      *trades.Store // хранилище сделок запущенного аккаунта для «Аналитики» (nil — недоступна)
-	allTr   *trades.Store // хранилище сделок ВСЕХ аккаунтов для обучения модели (nil — fallback на tr)
-	modelAn *model.Analyzer
+	br               broker.Broker
+	jn               *broker.Journal
+	eng              *Engine
+	tr               *trades.Store // хранилище сделок запущенного аккаунта для «Аналитики» (nil — недоступна)
+	allTr            *trades.Store // хранилище сделок ВСЕХ аккаунтов для обучения модели (nil — fallback на tr)
+	modelAn          *model.Analyzer
+	sandboxObservers *sandboxDashboardObservers
+
+	accountReadMu sync.Mutex
+	accountRead   *dashboardAccountRead
 
 	account string // идентификатор счёта --account, с которым работает программа
 
@@ -209,9 +216,11 @@ type dashboard struct {
 	// сбор баров дня (чтение файла + индикаторы), сделок и позиций дорог, а запрос идёт на
 	// каждый 5-секундный опрос для всех бумаг. Ключ "день|тикер", TTL chartCacheTTL;
 	// chartRefreshing — single-flight фонового освежения (одна горутина на ключ).
-	chartCacheMu    sync.Mutex
-	chartCache      map[string]aiTickerCacheItem
-	chartRefreshing map[string]bool
+	chartCacheMu           sync.Mutex
+	chartCache             map[string]aiTickerCacheItem
+	chartRefreshing        map[string]bool
+	chartTrajectoryMu      sync.Mutex
+	chartTrajectoryHistory map[string]chartTrajectoryHistory
 
 	// agentOrdMu / agentOrdRecent — дедупликация агентских ордеров через
 	// /api/agent/order: тот же тикер+сторона в окне 120 с отклоняется как
@@ -250,7 +259,7 @@ type dashboard struct {
 
 	snapPath string // файл снапшота дашборда ("", если персистентность выключена)
 	// snapCache — сериализованные байты последней записанной записи снапшота:
-	// SaveSnapshotIfChanged сравнивает с ними и пропускает запись без изменений.
+	// Сохранение сравнивает с ними и пропускает запись без изменений.
 	snapCache []byte
 	ai2       *AI2 // прогнозы python-ансамбля ИИ2 (predictions.json), nil — выключен
 }
@@ -312,6 +321,12 @@ func (d *dashboard) historyClient() CandleSource {
 }
 
 func (d *dashboard) LoadSnapshot() {
+	now := time.Now()
+	if d.snapPath != "" && d.marketMap.client != nil {
+		if err := d.marketMap.restore(filepath.Join(filepath.Dir(d.snapPath), "market-map-v1.json"), d.tradingStocks(), now); err != nil {
+			log.Printf("[market-map] восстановление среза MOEX: %v", err)
+		}
+	}
 	s, err := LoadSnapshot(d.snapPath)
 	if err != nil {
 		log.Printf("[web] восстановление снапшота: %v", err)
@@ -319,6 +334,29 @@ func (d *dashboard) LoadSnapshot() {
 	}
 	if s == nil {
 		return
+	}
+	cycleOnly := d.sandboxCycleQuotes != nil
+	prices := make(map[string]marketMapPrice, len(d.stocks))
+	for _, stock := range d.stocks {
+		if price, ok := s.MapPrices[stock.Ticker]; ok && price.validAt(now, cycleOnly) {
+			prices[stock.Ticker] = price
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.mapPrices = prices
+	legacyCalculations := marketCalculationsAt(s.Quotes, now)
+	d.lastMarketCalculations = make(map[string]marketCalculation, len(d.stocks))
+	for _, stock := range d.stocks {
+		if calc, ok := s.MarketCalculations[stock.Ticker]; ok && calc.validAt(now) {
+			d.lastMarketCalculations[stock.Ticker] = calc
+		}
+		if calc, ok := legacyCalculations[stock.Ticker]; ok {
+			d.lastMarketCalculations[stock.Ticker] = newerMarketCalculation(d.lastMarketCalculations[stock.Ticker], calc)
+		}
+	}
+	if cycleOnly {
+		return // Sandbox trading quotes and budgets come from completed cycles.
 	}
 	// Строим восстановленную карту ровно под ТЕКУЩИЙ рабочий список бумаг, а не
 	// под снапшот «как есть»: список могли дополнить/изменить после сохранения
@@ -337,10 +375,8 @@ func (d *dashboard) LoadSnapshot() {
 			quotes[i] = Quote{Ticker: st.Ticker, Name: st.Name, Sector: st.Sector}
 		}
 	}
-	d.mu.Lock()
 	d.quotes = quotes
 	d.freeCapital = s.FreeCapital
-	d.mu.Unlock()
 	debugf("[персистентность] снапшот дашборда восстановлен: %d котировок (рабочий список — %d), свободный капитал %.0f (карта покажет данные до первого цикла)",
 		len(quotes), len(d.stocks), s.FreeCapital)
 }
@@ -356,6 +392,9 @@ type brokerStatusResp struct {
 	LaunchAccount string            `json:"launchAccount,omitempty"` // --account запущенной программы
 	Balance       float64           `json:"balance"`
 	MarketValue   float64           `json:"marketValue"` // стоимость счёта «по рынку»: свободные + рыночная стоимость позиций
+	Cash          float64           `json:"cash"`
+	BlockedCash   float64           `json:"blockedCash"`
+	AvailableCash float64           `json:"availableCash"`
 	Positions     []broker.Position `json:"positions"`
 	Journal       []broker.Entry    `json:"journal"`
 	Error         string            `json:"error,omitempty"`
@@ -364,21 +403,27 @@ type brokerStatusResp struct {
 func (d *dashboard) apiBrokerStatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	noStore(w)
-	if _, ok := d.br.(broker.AccountSnapshotter); !ok {
-		writeAccountUnavailable(w)
-		return
-	}
-	snapshot, err := broker.ReadAccountSnapshotContext(r.Context(), d.br)
+	observation, err := d.readDashboardAccount(r.Context(), dashboardAccountPoll(r))
 	if err != nil {
 		writeAccountUnavailable(w)
 		return
 	}
+	snapshot := observation.snapshot
 	resp := brokerStatusResp{Mode: "broker", Name: d.br.Name(), LaunchAccount: d.account,
 		Account: snapshot.AccountID, Balance: snapshot.Equity, MarketValue: snapshot.Equity,
+		Cash: snapshot.Cash, BlockedCash: snapshot.BlockedCash, AvailableCash: snapshot.AvailableCash,
 		Positions: snapshot.Positions, RetrievedAt: snapshot.RetrievedAt, Valuation: snapshot.Valuation,
 		ValidUntil: snapshot.RetrievedAt.Add(broker.AccountSnapshotTTL)}
 	if d.jn != nil {
 		resp.Journal = d.jn.Snapshot()
+		for i := range resp.Journal {
+			entry := &resp.Journal[i]
+			// Older working and rejected entries stored the planned fill and fee.
+			// Preserve the journal on disk and hide those estimates in the account view.
+			if entry.Status == statusWorking || entry.Status == statusError {
+				entry.FillPrice, entry.Commission, entry.CommissionSource = 0, 0, ""
+			}
+		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -431,10 +476,14 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/analytics", d.analyticsHandler)
 	mux.HandleFunc("/research", d.researchPageHandler)
 	mux.HandleFunc("/api/research", d.apiResearchHandler)
+	mux.HandleFunc("/api/research/forward-collection", d.apiResearchForwardCollection)
 	mux.HandleFunc("/api/research/archive", d.apiResearchArchiveHandler)
 	mux.HandleFunc("/api/research/activity", d.apiResearchActivityHandler)
 	mux.HandleFunc("/api/research/quotes", d.apiResearchQuotesHandler)
 	mux.HandleFunc("/api/research/sandbox-book", d.apiResearchSandboxBookHandler)
+	mux.HandleFunc("/api/research/sandbox-orb", d.apiSandboxORB)
+	mux.HandleFunc("/api/research/sandbox-orb/archive", d.apiSandboxORBArchive)
+	mux.HandleFunc("/api/research/rejected-entry-outcomes", d.apiRejectedEntryOutcomes)
 	mux.HandleFunc("/api/research/prospective-quality", d.apiResearchProspectiveQualityHandler)
 	mux.HandleFunc("/api/research/m5-range", d.apiResearchM5RangeHandler)
 	mux.HandleFunc("/api/research/ai2-range", d.apiResearchAI2RangeHandler)
@@ -455,7 +504,7 @@ func (d *dashboard) handler() http.Handler {
 		_, _ = w.Write([]byte(customCSS))
 	})
 	// Serve graphs with the scripts from the same release as their HTML.
-	for _, name := range []string{"ai_model_state.js", "ai_forecast.js", "auto_tune.js", "candles.js", "price_history.js", "market_map.js"} {
+	for _, name := range []string{"ai_model_state.js", "ai_forecast.js", "auto_tune.js", "candles.js", "price_history.js", "market_map.js", "cycle_decision.js"} {
 		name := name
 		mux.HandleFunc("/assets/"+name, func(w http.ResponseWriter, r *http.Request) {
 			noStore(w)
@@ -484,6 +533,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/positions/reduce", d.apiPostHandler(d.handleReducePosition))
 	mux.HandleFunc("/api/accounting/reconcile-quantity", d.apiPostHandler(d.handleReconcileQuantity))
 	mux.HandleFunc("/api/accounting/reconcile-adaptive-attribution", d.apiPostHandler(d.handleReconcileAdaptiveAttribution))
+	mux.HandleFunc("/api/accounting/reconcile-startup-read", d.apiPostHandler(d.handleReconcileStartupRead))
 	mux.HandleFunc("/api/accounting/verify-imported-quantity", d.apiPostHandler(d.handleVerifyImportedQuantity))
 	mux.HandleFunc("/api/broker", d.apiBrokerStatusHandler)
 	mux.HandleFunc("/api/risk", d.apiRiskHandler)
@@ -514,6 +564,7 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("/api/mode", d.apiModeHandler)
 	// Контур самонастройки (страница /auto-tune).
 	mux.HandleFunc("/api/tune/state", d.apiTuneStateHandler)
+	mux.HandleFunc("/api/tune/rejected-policy", d.apiScheduledRejectedPolicy)
 	mux.HandleFunc("/api/tune/mode", d.apiTuneModeHandler)
 	mux.HandleFunc("/api/tune/rollback", d.apiTuneRollbackHandler)
 	mux.HandleFunc("/api/tune/enrich", d.apiTuneEnrichHandler)
@@ -531,6 +582,7 @@ func (d *dashboard) handler() http.Handler {
 	// Слоёный оптимизатор (06.10.2026): слои TPE/ГА + walk-forward + профили.
 	mux.HandleFunc("/api/tune/opt", d.apiTuneOptStartHandler)
 	mux.HandleFunc("/api/tune/opt/state", d.apiTuneOptStateHandler)
+	mux.HandleFunc("/api/tune/opt/retry", d.apiTuneOptRetryHandler)
 	mux.HandleFunc("/api/tune/opt/runs", d.apiTuneOptRunsHandler)
 	mux.HandleFunc("/api/tune/opt/cancel", d.apiTuneOptCancelHandler)
 	mux.HandleFunc("/api/tune/opt/cfg", d.apiTuneOptCfgHandler)
@@ -652,6 +704,7 @@ func serveDashboard(ctx context.Context, d *dashboard, listener net.Listener, tr
 // (execution layer) и ключевыми гейтами входа. Отдаётся фронтенду GET /api/startup
 // для цветной строки статуса в веб-интерфейсе (dup консольного отчёта из main.go).
 type startupInfo struct {
+	AccountMode string  `json:"accountMode"`
 	Enabled     bool    `json:"enabled"`     // движок автоторговли запущен (--trade); иначе строку скрыть
 	ExecLayer   bool    `json:"execLayer"`   // включён ли слой наблюдения (exec-confirm/hold > 0)
 	ExecConfirm int     `json:"execConfirm"` // сколько циклов подряд решение держится от decide()
@@ -669,6 +722,7 @@ type startupInfo struct {
 // Работает и без автоторговли (выключенный движок → пустой/выключенный статус).
 func (d *dashboard) apiStartupHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	noStore(w)
 	info := startupInfo{}
 	if d.eng != nil {
 		cfg := d.eng.cfg
@@ -688,6 +742,16 @@ func (d *dashboard) apiStartupHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.eng.isManual() {
 			info.ExecMode = "manual"
+		}
+	}
+	info.AccountMode = "unknown"
+	switch environment := executionEnvironment(d.br); environment {
+	case "DISCONNECTED":
+		info.AccountMode = "disconnected"
+	case "SANDBOX", "LIVE":
+		selected := submissionAccountSHA256(d.br)
+		if selected != "" && (d.account == "" || selected == adaptiveSourceHash([]byte(d.account))) {
+			info.AccountMode = strings.ToLower(environment)
 		}
 	}
 	_ = json.NewEncoder(w).Encode(info)

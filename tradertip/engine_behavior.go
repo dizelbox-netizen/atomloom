@@ -18,7 +18,7 @@ import (
 )
 
 type behaviorRuntime struct {
-	contextArtifact string
+	contextSnapshot *behavior.ContextSnapshot
 	contextIssue    string
 	Ticker          string                `json:"ticker"`
 	Status          string                `json:"status"`
@@ -140,7 +140,7 @@ func (e *Engine) behaviorUpdateWithHistoryContext(ctx context.Context, candlesBy
 								value := history.records[ticker]
 								sourceHistory = &value
 							}
-							r.contextArtifact, r.contextIssue = captureBehaviorContext(passport, candlesBy[ticker], sourceHistory, r.Evidence)
+							r.contextSnapshot, r.contextIssue = captureBehaviorContext(passport, candlesBy[ticker], sourceHistory, r.Evidence)
 							priors[ticker] = p
 						}
 					}

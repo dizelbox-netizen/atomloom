@@ -8,6 +8,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 EWS_PROVIDER = "exchange"
@@ -272,6 +273,101 @@ def _graph_messages(access_token: str, limit: int, include_body: bool) -> list[d
             "files_omitted": message.get("hasAttachments") is True,
         })
     return rows
+
+
+def _ews_item_id_by_message_id(account: dict, message_id: str) -> str:
+    """EWS ItemId письма по InternetMessageId (Restriction IsEqualTo во
+    «Входящих»). Пустой message_id — MailError."""
+    message_id = str(message_id or "").strip()
+    if not message_id:
+        raise MailError("У письма нет InternetMessageId — пометка невозможна.")
+
+    def find(request):
+        request.set("Traversal", "Shallow")
+        _item_shape(request, include_body=False)
+        restriction = _element(request, "m", "Restriction")
+        equal = _element(restriction, "t", "IsEqualTo")
+        _element(equal, "t", "FieldURI", FieldURI="message:InternetMessageId")
+        constant = _element(equal, "t", "FieldURIOrConstant")
+        _element(constant, "t", "Constant", Value=message_id)
+        _element(_element(request, "m", "ParentFolderIds"), "t",
+                 "DistinguishedFolderId", Id="inbox")
+
+    root = _ews_request(account, "FindItem", find)
+    node = root.find(".//t:Items/t:Message/t:ItemId", _EWS_NS)
+    if node is None or not node.get("Id"):
+        raise MailError("Письмо с таким InternetMessageId не найдено во «Входящих».")
+    return node.get("Id")
+
+
+def mark_read(account: dict, message_id: str) -> dict:
+    """Пометить письмо прочитанным. EWS: поиск по InternetMessageId +
+    UpdateItem (IsRead=true). Microsoft 365 (Graph) не поддерживается —
+    пометка требует Mail.ReadWrite, у read-only флоу его нет."""
+    if account["provider"] != EWS_PROVIDER:
+        raise MailError("Пометка прочитанной поддержана для Exchange (EWS); "
+                        "для Microsoft 365 подключите ящик через EWS.")
+    item_id = _ews_item_id_by_message_id(account, message_id)
+
+    def build(request):
+        request.set("MessageDisposition", "SaveOnly")
+        request.set("ConflictResolution", "AutoResolve")
+        changes = _element(request, "m", "ItemChanges")
+        change = _element(changes, "t", "ItemChange")
+        _element(change, "t", "ItemId", Id=item_id)
+        updates = _element(change, "m", "Updates")
+        field = _element(updates, "t", "SetItemField")
+        _element(field, "t", "FieldURI", FieldURI="message:IsRead")
+        message = _element(field, "t", "Message")
+        _element(message, "t", "IsRead").text = "true"
+
+    _ews_request(account, "UpdateItem", build)
+    return dict(marked=True, message_id=message_id)
+
+
+_CAL_FIELDS = ("item:Subject", "calendar:Start", "calendar:End", "calendar:Location",
+               "item:Organizer", "item:DateTimeCreated")
+
+
+def calendar_events(account: dict, days: int = 7, limit: int = 50) -> list[dict]:
+    """События календаря EWS за ближайшие days дней (FindItem + CalendarView,
+    только чтение). Recurring-встречи разворачиваются сервером: у каждого
+    вхождения свой Start."""
+    days = max(1, min(30, int(days)))
+    start = datetime.now(timezone.utc)
+    end = start + timedelta(days=days)
+
+    def find(request):
+        request.set("Traversal", "Shallow")
+        shape = _element(request, "m", "ItemShape")
+        _element(shape, "t", "BaseShape").text = "IdOnly"
+        properties = _element(shape, "t", "AdditionalProperties")
+        for field in _CAL_FIELDS:
+            _element(properties, "t", "FieldURI", FieldURI=field)
+        _element(request, "m", "CalendarView", StartDate=start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 EndDate=end.strftime("%Y-%m-%dT%H:%M:%SZ"), MaxEntriesReturned=str(limit))
+        _element(_element(request, "m", "ParentFolderIds"), "t",
+                 "DistinguishedFolderId", Id="calendar")
+
+    root = _ews_request(account, "FindItem", find)
+    events = []
+    for node in root.findall(".//t:Items/*", _EWS_NS):
+        item_id = node.find("t:ItemId", _EWS_NS)
+
+        def get(path: str) -> str:
+            return node.findtext(path, default="", namespaces=_EWS_NS)
+
+        organizer = node.find("t:Organizer/t:Mailbox", _EWS_NS)
+        events.append({
+            "uid": item_id.get("Id", "") if item_id is not None else "",
+            "subject": get("t:Subject"),
+            "start": get("t:Start"),
+            "end": get("t:End"),
+            "location": get("t:Location"),
+            "organizer": organizer.findtext("t:EmailAddress", default="", namespaces=_EWS_NS)
+            if organizer is not None else "",
+        })
+    return [e for e in events if e["uid"] and e["start"]]
 
 
 def messages(account: dict, folder: str, limit: int, *, include_body: bool = False,

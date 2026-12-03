@@ -192,11 +192,12 @@ func (a *adaptive) accountLocked(t trades.Trade) {
 	a.accountLockedOrigin(t, "DIRECT")
 }
 
-func (a *adaptive) accountLockedOrigin(t trades.Trade, origin string) {
+func (a *adaptive) accountLockedOrigin(t trades.Trade, origin string) string {
 	at := time.Now()
 	p := a.beginSourceLocked("OUTCOME", t, at, origin)
 	reason := a.applyAccountLocked(t, at)
 	a.endSourceLocked(p, reason)
+	return reason
 }
 
 func (a *adaptive) applyAccountLocked(t trades.Trade, at time.Time) string {
@@ -357,13 +358,17 @@ func (a *adaptive) unblock(ticker string) bool {
 		float64(st.wins)/float64(st.n) < a.cfg.BlockWR
 	at := time.Now()
 	p := a.beginSourceLocked("TICKER_RESET", ticker, at, "OWNER")
+	a.applyTickerResetLocked(ticker, at)
+	a.endSourceLocked(p, adaptiveResetCommitted)
+	return wasBlocked || ok
+}
+
+func (a *adaptive) applyTickerResetLocked(ticker string, at time.Time) {
 	delete(a.tickers, ticker)
 	if a.tickerResets == nil {
 		a.tickerResets = map[string]time.Time{}
 	}
 	a.tickerResets[ticker] = at
-	a.endSourceLocked(p, "ticker_reset")
-	return wasBlocked || ok
 }
 
 // blockReason — человекочитаемая причина блокировки тикера (для UI):

@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+import ActionPlansPanel from "./ActionPlansPanel";
+import GoalsPanel from "./GoalsPanel";
+import TestFactoryPanel from "./TestFactoryPanel";
+import BugReproPanel from "./BugReproPanel";
 import Page from "./ui/Page";
 import TaskOpenPerformance from "./TaskOpenPerformance";
 import {
@@ -494,6 +498,22 @@ export default function DiagnosticsPanel({ onClose, onOpenTask }: {
               </div>
             </section>
           )}
+
+          {/* Автопилот целей (фича 01/30, T1501): цели с измеримым
+              критерием, итерации, оценки по доказательствам */}
+          <GoalsPanel />
+
+          {/* Предпросмотр последствий (фича 21/30, T1499): планы изменений
+              агентов — approve/apply владельцем */}
+          <ActionPlansPanel />
+
+          {/* Фабрика тестов (фича 28/30, T1518): планы тестов по диффу,
+              прогоны, приёмка владельцем */}
+          <TestFactoryPanel />
+
+          {/* Воспроизводитель ошибок (фича 27/30, T1517): кейсы багов,
+              воспроизведение в worktree, верификация исправлений */}
+          <BugReproPanel />
 
           <section className="rounded-xl border border-edge bg-panel-2/30 p-3">
             <h3 className="text-sm font-semibold mb-2">Голосовые уведомления</h3>

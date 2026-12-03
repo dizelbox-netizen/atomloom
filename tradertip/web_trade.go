@@ -181,6 +181,19 @@ func (d *dashboard) handleReconcileAdaptiveAttribution(ctx context.Context, body
 	return d.eng.ReconcileAdaptiveAttribution(ctx, in.Account, in.TradeID)
 }
 
+func (d *dashboard) handleReconcileStartupRead(ctx context.Context, body []byte) error {
+	var in struct {
+		Account string `json:"account"`
+	}
+	if err := decodePositionBody(body, &in); err != nil {
+		return err
+	}
+	if d.eng == nil {
+		return fmt.Errorf("движок недоступен")
+	}
+	return d.eng.ReconcileStartupRead(ctx, in.Account)
+}
+
 func (d *dashboard) reduceObservedPosition(ctx context.Context, ticker string, qty int, side, reference string) error {
 	if !d.liveBroker() {
 		return fmt.Errorf("брокер не подключён: локальное исполнение удалено")

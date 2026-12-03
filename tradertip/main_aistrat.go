@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -154,6 +155,7 @@ func runAIStartupClock(ctx context.Context, sources aiCollector, stocks []Stock,
 	if needBars > 490 {
 		needBars = 490
 	}
+	stopShared := sources.startSharedM5(ctx, ai, interval, time.Duration(needBars*interval+1440)*time.Minute, clock)
 	log.Printf("[ai-strategy] цикл: %d тикеров, сбор=%dм, анализ=%dм, окно=%d 1-м баров, интервал=%s",
 		len(stocks), interval, anMin, needBars, refresh)
 
@@ -162,14 +164,16 @@ func runAIStartupClock(ctx context.Context, sources aiCollector, stocks []Stock,
 	var recDay string // МСК-день, на который открыта запись ИИ-модуля
 	var eod aiDayWorker
 	var startup aiDayWorker
-	startup.start(ctx, clock(), func(ctx context.Context, _ time.Time) error {
+	startupTask := func(ctx context.Context, _ time.Time) error {
 		return ai.StartupResearchContext(ctx, catchUpOnStart)
-	})
+	}
+	startup.start(ctx, clock(), startupTask)
 
 	tick := time.NewTicker(refresh)
 	defer tick.Stop()
 	stop := func() {
 		log.Printf("[ai-strategy] остановка цикла")
+		stopShared()
 		if result, ok := startup.stop(); ok && result.err != nil {
 			log.Printf("[ai-strategy] стартовая обработка остановлена до flush: %v", result.err)
 		}
@@ -190,6 +194,10 @@ func runAIStartupClock(ctx context.Context, sources aiCollector, stocks []Stock,
 		now := clock()
 		if result, ok := startup.poll(); ok && result.err != nil {
 			log.Printf("[ai-strategy] стартовая обработка не завершена: %v", result.err)
+			if (errors.Is(result.err, aistrat.ErrShapeRefreshPending) || errors.Is(result.err, aistrat.ErrHistoricalReadPending)) &&
+				!errors.Is(result.err, aistrat.ErrDailyResearchReview) {
+				startup.start(ctx, now, startupTask)
+			}
 		}
 		if result, ok := eod.poll(); ok {
 			finalizer.finished(result)
@@ -204,18 +212,28 @@ func runAIStartupClock(ctx context.Context, sources aiCollector, stocks []Stock,
 			recDay = reopenAIRecordingDayContext(ctx, ai, now.In(risk.MSK).Format("2006-01-02"), recDay)
 		}
 
-		complete := sources.poll(ctx, stocks, ai, interval, needBars, 6, time.Now)
 		target, enabled := policy.TargetAt(now)
 		if policyErr != nil {
 			ai.SetFinalizationStatus(aistrat.FinalizationStatus{State: "invalid_policy", Issue: "invalid_finalization_policy", ObservedAt: now.UTC()})
 		} else {
-			observation := ai.RawDayObservation(target)
-			if eod.done != nil && finalizer.invalidateWork(ai.RawDayObservation(finalizer.workDay), complete) {
-				eod.cancel()
+			var observation aistrat.ArchivedDayObservation
+			if enabled {
+				observation = ai.ObserveArchivedDay(ctx, target)
 			}
-			status, ready := finalizer.observe(now, complete, observation)
+			if eod.done != nil {
+				workObservation := observation
+				if !target.Equal(finalizer.workDay) {
+					workObservation = ai.ObserveArchivedDay(ctx, finalizer.workDay)
+				}
+				if finalizer.invalidateWork(workObservation) {
+					eod.cancel()
+				}
+			}
+			status, ready := finalizer.observe(now, observation)
 			if enabled && ready && startup.done == nil && eod.done == nil && ctx.Err() == nil {
-				if eod.start(ctx, target, ai.ResearchDayContext) {
+				if eod.start(ctx, target, func(ctx context.Context, day time.Time) error {
+					return ai.ResearchObservedDayContext(ctx, day, observation)
+				}) {
 					finalizer.started(target, observation)
 					status.State = "running"
 				}
@@ -224,6 +242,7 @@ func runAIStartupClock(ctx context.Context, sources aiCollector, stocks []Stock,
 			}
 			ai.SetFinalizationStatus(status)
 		}
+		sources.poll(ctx, stocks, ai, interval, needBars, 6, clock)
 
 		select {
 		case <-ctx.Done():
@@ -259,6 +278,7 @@ type aiCollector struct {
 	raw         CandleSource
 	sandbox     CandleSource // verified exchange analysis candles with volume receipts
 	sandboxGate *aiSandboxFallbackGate
+	sandboxM5   *aiSandboxM5Windows
 }
 
 // The native fallback shares the broker's candle journal with the trade loop.
@@ -314,6 +334,12 @@ dispatch:
 	}
 	close(jobs)
 	active.Wait()
+	if s.sandboxM5 != nil {
+		reused, direct := s.sandboxM5.reusedReads.Swap(0), s.sandboxM5.directReads.Swap(0)
+		if reused+direct != 0 {
+			log.Printf("[ai-strategy] свечи Sandbox M5: из торгового цикла=%d, отдельные запросы=%d", reused, direct)
+		}
+	}
 	return ctx.Err() == nil && !slices.Contains(complete, false)
 }
 
@@ -322,15 +348,20 @@ func (s aiCollector) pollTicker(ctx context.Context, ticker string, ai *aistrat.
 	if ctx.Err() != nil {
 		return false
 	}
-	if len(raw.Bars) == 0 {
-		ai.InvalidateObservationWithVolumeReceipt(ticker, raw.At, raw.ReceiptID)
-		return false
-	}
 	var fallback func() aistrat.CandleWindow
 	if s.sandbox != nil && interval < analysis {
 		fallback = func() aistrat.CandleWindow {
-			if s.sandboxGate != nil && !s.sandboxGate.reserve(ticker, time.Duration(analysis)*time.Minute, clock()) {
+			at := clock()
+			if s.sandboxM5 != nil {
+				if window, direct := s.readSandboxM5(ticker, at, lookback); !direct {
+					return window
+				}
+			}
+			if s.sandboxGate != nil && !s.sandboxGate.reserve(ticker, time.Duration(analysis)*time.Minute, at) {
 				return aistrat.CandleWindow{}
+			}
+			if s.sandboxM5 != nil {
+				s.sandboxM5.directReads.Add(1)
 			}
 			call, cancel := context.WithTimeout(ctx, 3*time.Second)
 			defer cancel()
@@ -338,6 +369,19 @@ func (s aiCollector) pollTicker(ctx context.Context, ticker string, ai *aistrat.
 		}
 	}
 	closed, _, err := aistrat.ResampleClosed(raw.Bars, interval, interval, raw.Through)
+	if s.sandboxM5 != nil {
+		state := s.sandboxM5.reconciliation(ticker)
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if ctx.Err() != nil {
+			return false
+		}
+		if at := clock(); at.After(raw.At) {
+			raw.At = at
+		}
+		state.remember(raw, closed, err != nil)
+		raw.KnownClose = state.minuteClose
+	}
 	ai.ProcessCandleWindow(ticker, raw, fallback)
 	return err == nil && len(closed) > 0
 }
@@ -349,12 +393,17 @@ func readAICandleWindow(ctx context.Context, source CandleSource, ticker string,
 	if err != nil || ctx.Err() != nil || moex.ShareVolumeIssue(candles) != "" {
 		return window
 	}
-	window.Bars = make([]aistrat.Bar, 0, len(candles))
+	window.Bars = aiWindowBars(candles)
+	return window
+}
+
+func aiWindowBars(candles []moex.Candle) []aistrat.Bar {
+	bars := make([]aistrat.Bar, 0, len(candles))
 	for _, candle := range candles {
-		window.Bars = append(window.Bars, aistrat.Bar{
+		bars = append(bars, aistrat.Bar{
 			Time: candle.Begin, Open: candle.Open, High: candle.High,
 			Low: candle.Low, Close: candle.Close, Volume: float64(candle.Volume),
 		})
 	}
-	return window
+	return bars
 }

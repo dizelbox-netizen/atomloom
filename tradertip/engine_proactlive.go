@@ -26,13 +26,7 @@ func (e *Engine) proactiveCycle(quotes []Quote, candlesBy map[string][]moex.Cand
 	if pl == nil {
 		return
 	}
-	step := interval
-	if step <= 0 {
-		step = 5
-	}
-	local := now.In(risk.MSK)
-	day := local.Format("2006-01-02")
-	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, risk.MSK)
+	day := now.In(risk.MSK).Format(time.DateOnly)
 	e.mu.Lock()
 	if e.proactFed == nil {
 		e.proactFed = map[string]time.Time{}
@@ -42,6 +36,16 @@ func (e *Engine) proactiveCycle(quotes []Quote, candlesBy map[string][]moex.Cand
 		e.proactDay = day
 	}
 	e.mu.Unlock()
+	feedProactivePlans(pl, e.proactFed, newDay, quotes, candlesBy, interval, now)
+}
+
+func feedProactivePlans(pl *proactive.Controller, fedBars map[string]time.Time, newDay bool, quotes []Quote, candlesBy map[string][]moex.Candle, interval int, now time.Time) {
+	if interval <= 0 {
+		interval = 5
+	}
+	local := now.In(risk.MSK)
+	day := local.Format(time.DateOnly)
+	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, risk.MSK)
 	pl.BeginSession(day)
 	if newDay {
 		// Стык дня: результат вчерашнего дня — в суженный режим; приоритеты
@@ -56,7 +60,7 @@ func (e *Engine) proactiveCycle(quotes []Quote, candlesBy map[string][]moex.Cand
 	}
 	// Кормим ЗАВЕРШЁННЫЕ бары (Begin + шаг ≤ now); дедупликация по времени бара —
 	// циклы идут чаще бара ТФ. После рестарта хвост дня докармливается заново.
-	stepD := time.Duration(step) * time.Minute
+	stepD := time.Duration(interval) * time.Minute
 	for _, q := range quotes {
 		cs := candlesBy[q.Ticker]
 		if len(cs) == 0 || q.Price <= 0 {
@@ -73,11 +77,11 @@ func (e *Engine) proactiveCycle(quotes []Quote, candlesBy map[string][]moex.Cand
 			aggs = proactive.DayAggs(cs[:start])
 		}
 		for _, c := range cs[start:end] {
-			if fed := e.proactFed[q.Ticker]; c.Begin.Before(fed) || c.Begin.Equal(fed) && !needsPlan {
+			if fed := fedBars[q.Ticker]; c.Begin.Before(fed) || c.Begin.Equal(fed) && !needsPlan {
 				continue
 			}
 			pl.Feed(q.Ticker, day, c.Begin.Add(stepD), c.Close, float64(c.Volume), aggs)
-			e.proactFed[q.Ticker] = c.Begin
+			fedBars[q.Ticker] = c.Begin
 		}
 	}
 }

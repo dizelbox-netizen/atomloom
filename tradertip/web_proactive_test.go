@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"tradertip/internal/broker"
 	"tradertip/internal/execution"
@@ -43,24 +44,34 @@ func TestProactivePageRenders(t *testing.T) {
 }
 
 func TestProactiveStateUsesCompletedPlanChecks(t *testing.T) {
-	for _, mode := range []string{"soft", "forbidden", "no-candidate"} {
+	for _, mode := range []string{"soft", "budget", "before-plan", "after-plan", "no-candidate"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			br := &cycleCheckpointBroker{workflowTestBroker: &workflowTestBroker{cash: 10000}, account: "fixture"}
 			cfg := proactive.DefaultCfg()
 			cfg.SoftMode, cfg.SoftSizeMul = true, .75
 			cfg.Forbidden = nil
-			if mode == "forbidden" {
-				cfg.Forbidden = []proactive.ForbiddenWin{{From: 0, To: 1440, Reason: "проверка окна"}}
+			if mode == "budget" {
+				cfg.MaxTradesPerDay = 1
 			}
 			open := func() *Engine {
 				config := EngineConfig{MaxShare: .1, Proactive: proactive.NewIsolated(cfg), ProactiveCfg: &cfg}
+				if mode == "after-plan" {
+					config.BypassStackMax = 1
+				}
+				if mode == "before-plan" {
+					config.MinEntryScore = 1
+				}
 				e := newExecutionTestEngine(config, br, broker.NewJournal(""), nil, execution.CostModel{}, false)
 				e.SetStatePath(filepath.Join(dir, "engine.json"))
 				e.SetManual(true)
 				return e
 			}
 			e := open()
+			if mode == "budget" {
+				e.cfg.Proactive.BeginSession(behaviorMidnight(time.Now()).Format(time.DateOnly))
+				e.cfg.Proactive.OnEntry("IRAO", nil)
+			}
 			signal := strategy.Buy
 			if mode == "no-candidate" {
 				signal = strategy.Hold
@@ -71,7 +82,7 @@ func TestProactiveStateUsesCompletedPlanChecks(t *testing.T) {
 				t.Fatalf("missing plan checks from completed cycle: %+v %+v", state, report)
 			}
 			checks := *report.PlanChecks
-			if mode == "no-candidate" {
+			if mode == "no-candidate" || mode == "before-plan" {
 				if len(checks) != 0 {
 					t.Fatalf("no signal reached the plan: %+v", checks)
 				}
@@ -79,11 +90,11 @@ func TestProactiveStateUsesCompletedPlanChecks(t *testing.T) {
 				if len(checks) != 1 || checks[0].Ticker != "FESH" || checks[0].Direction != 1 {
 					t.Fatalf("wrong check identity: %+v", checks)
 				}
-				if check := checks[0]; mode == "soft" {
+				if check := checks[0]; mode == "soft" || mode == "after-plan" {
 					if !check.Allowed || check.Multiplier != .75 || check.Branch != "" || check.Reason != "" {
 						t.Fatalf("soft decision did not reach the report: %+v", check)
 					}
-				} else if check.Allowed || check.Multiplier != 0 || check.Reason != "окно запрещено: проверка окна" {
+				} else if check.Allowed || check.Multiplier != 0 || check.Reason != "лимит сделок дня" {
 					t.Fatalf("refusal did not reach the report: %+v", check)
 				}
 			}
@@ -101,6 +112,36 @@ func TestProactiveStateUsesCompletedPlanChecks(t *testing.T) {
 			want, _ := json.Marshal(report.PlanChecks)
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("restored plan checks = %s, want %s (%v)", got, want, err)
+			}
+			if response.LastCycle.Observation == nil ||
+				response.LastCycle.Observation.BuySignals != report.Observation.BuySignals {
+				t.Fatalf("missing same-cycle signal totals: %+v", response.LastCycle)
+			}
+			if output := os.Getenv("TRADERTIP_PROACTIVE_CYCLE_FIXTURES"); output != "" {
+				if err := os.WriteFile(filepath.Join(output, mode+".json"), w.Body.Bytes(), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "no-candidate" {
+				if len(response.LastCycle.Symbols) != 0 {
+					t.Fatal("hold-only paper was included in plan outcomes")
+				}
+				return
+			}
+			rows := response.LastCycle.Symbols
+			if len(rows) != 1 || rows[0].Ticker != "FESH" || rows[0].CountedBuy == nil || !*rows[0].CountedBuy {
+				t.Fatalf("missing same-cycle decision for FESH: %+v", rows)
+			}
+			if mode == "soft" && (len(rows[0].Execution) != 1 || rows[0].Execution[0].Outcome != "proposal_published") {
+				t.Fatalf("test expected a proposal after the plan: %+v", rows[0])
+			}
+			if got := rows[0].Rejections; mode == "after-plan" &&
+				(len(got) != 1 || got[0].Gate != "стек-обходов" || len(rows[0].Execution) != 0) {
+				t.Fatalf("test expected a veto after plan approval: %+v", rows[0])
+			}
+			if got := rows[0].Rejections; mode == "before-plan" &&
+				(len(got) != 1 || got[0].Gate != "min-score" || len(rows[0].Execution) != 0) {
+				t.Fatalf("test expected a veto before plan was reached: %+v", rows[0])
 			}
 		})
 	}

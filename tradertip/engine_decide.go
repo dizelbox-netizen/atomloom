@@ -497,13 +497,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 		if tp == nil {
 			return gt
 		}
-		th := tp.Active(tune.EntryCtx{
-			Hour:     now.In(time.FixedZone("MSK", 3*60*60)).Hour(),
-			Regime:   q.Regime,
-			Turnover: q.TurnoverPM,
-			Vol:      q.Volatility,
-			Ticker:   q.Ticker,
-		})
+		th := tp.Active(decisionTuneContext(q, now))
 		if err := tune.ValidateThresholds(th); err != nil {
 			gt.forbidden = true
 			return gt
@@ -556,18 +550,9 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 	// торгующихся выше своего тренда (q.TrendOK). Считаем один раз за цикл (счётчики:
 	// порог применяется в buy-ветке с учётом ужесточения самонастройки). Если порог
 	// включён и большинство рынка падает — risk-off: новые лонги гасятся в buy-ветке.
-	var upCnt, totCnt int
+	var breadth trendBreadth
 	if cfg.BreadthMin > 0 {
-		for i := range quotes {
-			q := &quotes[i]
-			if len(q.Indicators) == 0 {
-				continue // нет данных по бумаге — не считаем в широту
-			}
-			totCnt++
-			if q.TrendOK && !q.TrendDown {
-				upCnt++
-			}
-		}
+		breadth = measureTrendBreadth(quotes)
 	}
 	defer func() {
 		for i := range acts {
@@ -756,7 +741,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			if base := avgp[q.Ticker]; base > 0 {
 				trail = capTrailByProfit(trail, wp[q.Ticker]/base-1)
 			}
-			if q.Price >= wp[q.Ticker]*(1-trail) {
+			if q.Price > avgp[q.Ticker] && q.Price >= wp[q.Ticker]*(1-trail) {
 				continue // держим: рост продолжается или колебания в допустимых пределах
 			}
 			// Рост завершён: откат от пика превысил допустимые колебания — фиксируем прибыль.
@@ -977,15 +962,19 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 				if base := avgp[q.Ticker]; base > 0 {
 					trail = capTrailByProfit(trail, 1-wp[q.Ticker]/base)
 				}
-				if q.Price <= wp[q.Ticker]*(1+trail) {
+				average := avgp[q.Ticker]
+				if average > 0 && q.Price >= average {
+					delete(wp, q.Ticker)
+				} else if q.Price <= wp[q.Ticker]*(1+trail) {
 					continue // держим: падение или отскок в допустимых пределах
+				} else {
+					// Падение завершилось: отскок от дна превысил допустимые колебания — покрываем.
+					trough := wp[q.Ticker]
+					delete(wp, q.Ticker)
+					acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
+						Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: падение завершено (отскок от дна %.2f, колебания %.1f%%)", trough, trail*100)})
+					continue
 				}
-				// Падение завершилось: отскок от дна превысил допустимые колебания — покрываем.
-				trough := wp[q.Ticker]
-				delete(wp, q.Ticker)
-				acts = append(acts, Action{Ticker: q.Ticker, IsBuy: true, Cover: true, Shares: -held,
-					Price: q.BuyLimit, Reason: fmt.Sprintf("контроль прибыли шорта: падение завершено (отскок от дна %.2f, колебания %.1f%%)", trough, trail*100)})
-				continue
 			}
 			if cfg.TakeProfit && q.ShortCover > 0 && q.Price <= q.ShortCover {
 				// При «контроле прибыли» цель шорта — не повод закрывать: берём на контроль
@@ -1277,7 +1266,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			// повторный вход после прибыльного выхода, когда цена вернулась выше цены
 			// выхода (q.ReentryAbove): выход был преждевременным, ход продолжился
 			// (UWGN 13.10: grind-выход в ноль при пике +0.86%, затем +3.6% к вечеру).
-			if cfg.AvoidSideways && q.Regime == "боковик" {
+			if cfg.AvoidSideways && q.Regime == "боковик" && !dependencies.replayRejection.skips(q.Ticker, "hard-sideways") {
 				if aiEarly {
 					debugf("[ai-early] лонг %s: боковик пропущен — сильный BUY ИИ-модуля, размер ×%.0f%%", q.Ticker, cfg.AIEarlyEntry*100)
 				} else if aiConfirm {
@@ -1308,7 +1297,8 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			// Для раннего входа по ИИ порог не повышаем — снимаем вместе с боковик-запретом.
 			// Re-entry выше цены прибыльного выхода тоже снимает (см. AvoidSideways выше).
 			if cfg.RangeGuard && q.Regime == "боковик" && cfg.RangeMinScore > 0 && q.Score < cfg.RangeMinScore && !aiEarly &&
-				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) && !pilotSide {
+				!(q.ReentryAbove > 0 && q.Price >= q.ReentryAbove) && !pilotSide &&
+				!dependencies.replayRejection.skips(q.Ticker, "range-score") {
 				// Без rec("wall") — макро-режим не питает «горячий контекст» (T020).
 				debugf("[режим] лонг %s отклонён: боковик — score=%.2f ниже повышенного порога %.2f", q.Ticker, q.Score, cfg.RangeMinScore)
 				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Боковик. Сила сигнала %.2f при повышенном пороге %.2f", q.Score, cfg.RangeMinScore))
@@ -1393,7 +1383,8 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			// Порог силы сигнала: слабые входы не открываем (экономим комиссии и
 			// отсекаем мелкие стопы — см. MinEntryScore). Для реверса порог заменяет
 			// собственный MinReturnPct фильтра + стоп под экстремумом.
-			if cfg.MinEntryScore > 0 && q.Score < tu.minScore && !revL {
+			if cfg.MinEntryScore > 0 && q.Score < tu.minScore && !revL &&
+				(pilotTrend || !dependencies.replayRejection.skips(q.Ticker, "min-score")) {
 				if pilotTrend {
 					// Каскад размеров (24.10.2026): балл решает размер пилота.
 					// score ≥ softFloor → обычный пилот ×TrendPilotSize;
@@ -1402,7 +1393,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 					// 23.10: 84 сетапа с score 0.21–0.46 при пороге 0.80);
 					// score < nanoFloor — шум, не входит вовсе.
 					if cfg.TrendPilotNanoSize > 0 && q.Score < cfg.TrendPilotSoftFloor {
-						if q.Score < cfg.TrendPilotNanoFloor {
+						if q.Score < cfg.TrendPilotNanoFloor && !dependencies.replayRejection.skips(q.Ticker, "pilot-score") {
 							rec(q.Ticker, "wall") // контекст: wall
 							debugf("[пилот-тренд] лонг %s отклонён: score=%.2f ниже нано-порога %.2f — шум не торгуем", q.Ticker, q.Score, cfg.TrendPilotNanoFloor)
 							noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Сила сигнала %.3f при минимуме для пилотного входа %.3f", q.Score, cfg.TrendPilotNanoFloor))
@@ -1488,7 +1479,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 					if contrarianOK {
 						contrarian = true
 						debugf("[конфликт] лонг %s ПРОТИВОФОНОВЫЙ: противоположный балл %.2f ≥ %.2f, но сильный сигнал ИИ — вход с размером ×%.0f%%", q.Ticker, opp, oppThr, cfg.AIEarlyRelaxSize*100)
-					} else {
+					} else if !dependencies.replayRejection.skips(q.Ticker, "конфликт") {
 						rec(q.Ticker, "wall") // контекст: wall
 						debugf("[конфликт] лонг %s отклонён: стратегии набора дают противоположный сигнал (|балл| %.2f ≥ %.2f)", q.Ticker, opp, oppThr)
 						noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("«%s» даёт сигнал на продажу. Сила %.2f при пороге %.2f", opposing, opp, oppThr))
@@ -1540,9 +1531,9 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 				// (27.10: breadth 0.81, SBER −0.31 → вето при +1.2% хода). Ослабляем порог, только
 				// если это ДЕЙСТВИТЕЛЬНО ослабление (CompositeGateBreadth больше текущего gate).
 				if !relax && cfg.CompositeBreadthMin > 0 && cfg.CompositeGateBreadth > gate &&
-					safePct(upCnt, totCnt) >= cfg.CompositeBreadthMin*100 {
+					safePct(breadth.LongOK, breadth.Total) >= cfg.CompositeBreadthMin*100 {
 					gate = cfg.CompositeGateBreadth
-					debugf("[композит-гейт] %s: breadth %.1f%% ≥ %.0f%% — порог ослаблен до %.2f", q.Ticker, safePct(upCnt, totCnt), cfg.CompositeBreadthMin*100, gate)
+					debugf("[композит-гейт] %s: breadth %.1f%% ≥ %.0f%% — порог ослаблен до %.2f", q.Ticker, safePct(breadth.LongOK, breadth.Total), cfg.CompositeBreadthMin*100, gate)
 				}
 				if cs := compositeScore(q); cs <= -gate {
 					if contrarianOK && !relax {
@@ -1630,7 +1621,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			// 163 тыс.). В бумагу с медианным оборотом ниже порога не входим вовсе:
 			// движение там диктует спред, наш ордер двигает цену. Гейт безусловный —
 			// реверсы/ai-early не байпасят (это вопрос ИСПОЛНЕНИЯ, не фона).
-			if cfg.MinTurnover > 0 && q.TurnoverPM < tu.turnMin {
+			if cfg.MinTurnover > 0 && q.TurnoverPM < tu.turnMin && !dependencies.replayRejection.skips(q.Ticker, "обороты") {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[обороты] лонг %s отклонён: медианный оборот %.0f ₽/мин < %.0f ₽/мин — пустая лента (RVOL %.1f — фантом от нулевой базы)", q.Ticker, q.TurnoverPM, tu.turnMin, q.RVOL)
 				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Медианный оборот %.0f ₽/мин при минимуме %.0f ₽/мин", q.TurnoverPM, tu.turnMin))
@@ -1642,7 +1633,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			// отскок от дна, для него фильтр снимается. Ранний вход по ИИ тоже снимает:
 			// в боковике у нижней границы цена закономерно ниже SMA — это точка входа
 			// перед ростом, а не нож (резкий имнульс отдельно гасит страж ножа).
-			if cfg.TrendBars > 0 && !q.TrendOK && !revL && !aiEarly {
+			if cfg.TrendBars > 0 && !q.TrendOK && !revL && !aiEarly && !dependencies.replayRejection.skips(q.Ticker, "фильтр-тренд") {
 				rec(q.Ticker, "wall") // контекст: wall
 				debugf("[фильтр-тренд] вход %s отклонён: цена ниже SMA(%d) — «падающий нож»", q.Ticker, cfg.TrendBars)
 				noteRej(cfg, q.Ticker, "лонг", fmt.Sprintf("Цена ниже или равна средней за %d свечей", cfg.TrendBars))
@@ -1694,22 +1685,13 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 			// Рыночная широта (risk-off): если большинство бумаг ниже своих трендов, новый
 			// лонг в «массовое падение» — почти всегда «покупка ножа», гасим все входы.
 			// Порог — флаг + ужесточение самонастройки (сравнение по посчитанным счётчикам).
-			if cfg.BreadthMin > 0 {
-				breadthThr := cfg.BreadthMin + tu.th.BreadthAdd
-				if breadthThr > 1 {
-					breadthThr = 1
-				}
-				if breadth := safePct(upCnt, totCnt); breadth < breadthThr*100 {
-					rec(q.Ticker, "wall") // контекст: wall
-					debugf("[широта] лонг %s отклонён: рыночная широта %.1f%% < %.0f%% (risk-off)", q.Ticker, breadth, breadthThr*100)
-					reason := "Для расчёта широты рынка нет бумаг с индикаторами"
-					if totCnt > 0 {
-						reason = fmt.Sprintf("Выше своего тренда %d из %d бумаг (%.1f%%) при минимуме %.1f%%", upCnt, totCnt, breadth, breadthThr*100)
-					}
-					noteRej(cfg, q.Ticker, "лонг", reason)
-					candJournalWrite(q, "long", "широта", now) // журнал кандидатов (этап 0 проактивного модуля)
-					continue
-				}
+			if reason := breadth.longRefusal(cfg.BreadthMin, tu.th.BreadthAdd); reason != "" &&
+				!dependencies.replayRejection.skipsBreadth(q.Ticker, breadth) {
+				rec(q.Ticker, "wall") // контекст: wall
+				debugf("[широта] лонг %s отклонён: %s", q.Ticker, reason)
+				noteRej(cfg, q.Ticker, "лонг", reason)
+				candJournalWrite(q, "long", rejectedBreadthRule, now) // журнал кандидатов (этап 0 проактивного модуля)
+				continue
 			}
 			// RVOL (Scanz/TrendSpider): вход только при повышенном относительном объёме.
 			// Для реверса объём не обязателен — ловим сам отскок от свежего дна.
@@ -1732,7 +1714,7 @@ func decideWithDependencies(cfg EngineConfig, quotes []Quote, pos map[string]int
 					if contrarianOK {
 						contrarian = true
 						debugf("[RVOL] вход %s ПРОТИВОФОНОВЫЙ: RVOL=%.2f ниже %.2f, но сильный сигнал ИИ — вход с размером ×%.0f%%", q.Ticker, q.RVOL, tu.rvolMin, cfg.AIEarlyRelaxSize*100)
-					} else {
+					} else if !dependencies.replayRejection.skips(q.Ticker, "RVOL") {
 						rec(q.Ticker, "wall") // контекст: wall
 						debugf("[RVOL] вход %s отклонён: %s", q.Ticker, relativeVolumeRefusal(q, tu.rvolMin))
 						noteLowRelativeVolume(cfg, q, "лонг", tu.rvolMin)
@@ -2441,6 +2423,43 @@ func safePct(a, b int) float64 {
 		return 0
 	}
 	return float64(a) / float64(b) * 100
+}
+
+type trendBreadth struct {
+	LongOK int `json:"longOK"`
+	Total  int `json:"total"`
+}
+
+const trendBreadthRefusalPrefix = "Условие тренда для покупки прошли "
+
+func measureTrendBreadth(quotes []Quote) trendBreadth {
+	var breadth trendBreadth
+	for i := range quotes {
+		q := &quotes[i]
+		if len(q.Indicators) == 0 {
+			continue
+		}
+		breadth.Total++
+		if q.TrendOK && !q.TrendDown {
+			breadth.LongOK++
+		}
+	}
+	return breadth
+}
+
+func (b trendBreadth) longRefusal(base, add float64) string {
+	if !(base > 0) {
+		return ""
+	}
+	minimum := math.Min(1, base+add) * 100
+	pct := safePct(b.LongOK, b.Total)
+	if !(pct < minimum) {
+		return ""
+	}
+	if b.Total == 0 {
+		return "Для расчёта широты рынка нет бумаг с индикаторами"
+	}
+	return fmt.Sprintf(trendBreadthRefusalPrefix+"%d из %d бумаг (%.1f%%) при минимуме %.1f%%", b.LongOK, b.Total, pct, minimum)
 }
 
 // strongOppositionCount — число противоположных стратегий с баллом ≥ порога

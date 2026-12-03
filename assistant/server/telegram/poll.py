@@ -32,6 +32,11 @@ async def tg_poll() -> None:
     """Цикл long-poll: getUpdates с offset из персистентного состояния."""
     log.info("telegram poll: старт (router v2)")
     registered = False
+    # Бэкофф при затяжном сетевом сбое (анализ 29.11, T1473): при
+    # недоступности сети цикл молотил с паузой 3 с — ~20 000 ошибок/день
+    # (26-29.11, максимум 21 932) и столько же строк мусора в server.log. Пауза растёт
+    # геометрически до 5 мин, успех сбрасывает счётчик.
+    transport_fails = 0
     while True:
         c = tg_cfg()
         if not cfg_ready(c):
@@ -44,6 +49,7 @@ async def tg_poll() -> None:
         try:
             offset = state.get_offset() + 1
             st, data = await _get_updates(cl, offset)
+            transport_fails = 0
             if st != 200:
                 await asyncio.sleep(10)
                 continue
@@ -63,12 +69,14 @@ async def tg_poll() -> None:
             # str(TimeoutError) пуст — имя типа обязательно (T953, 14.11)
             log.warning("telegram poll: %s: %s", type(e).__name__, str(e)[:160])
             if isinstance(e, httpx.TransportError):
-                # T981: сетевой сбой (умерший прокси) — retry через 3 c, а не
-                # 10; keep-alive клиент сбрасывается, следующая попытка ставит
-                # свежее соединение
+                # T981/T1485: сетевой сбой — bot_post уже перепробовал прокси
+                # и прямое, оба недоступны; keep-alive клиент сбрасывается,
+                # следующая попытка ставит свежее соединение; пауза растёт
+                # с каждой подряд идущей ошибкой (T1473) — регулярные попытки
                 from server.telegram.client import drop_shared_client
                 await drop_shared_client()
-                await asyncio.sleep(3)
+                transport_fails += 1
+                await asyncio.sleep(min(3 * 2 ** (transport_fails - 1), 300))
             else:
                 await asyncio.sleep(10)
 

@@ -266,9 +266,15 @@ def sufficient_path(task: dict) -> dict:
                 reason="короткий запрос — прямой ответ без многоагентного цикла")
 
 
-def shadow_record(task, role, order, used, model, suggested, ok, duration_ms):
+def shadow_record(task, role, order, used, model, suggested, ok, duration_ms,
+                  mode: str = "shadow", fallbacks: list[dict] | None = None):
     """Shadow-запись (assistant-008, шаг 3): предложение router против
-    фактического пути. Best-effort: сбой записи не ломает вызов модели."""
+    фактического пути. Best-effort: сбой записи не ломает вызов модели.
+
+    mode (фича 26, T1500): shadow — совет без изменения поведения;
+    canary — перестановка для канареечной доли задач (server/routing).
+    fallbacks (фича 26, п.6): причины переключения на следующего
+    кандидата — [(provider, error)], без текста задачи и секретов."""
     if not task or not shadow_enabled():
         return
     try:
@@ -292,7 +298,14 @@ def shadow_record(task, role, order, used, model, suggested, ok, duration_ms):
             used=(used + "/" + str(model) if used else ""),
             ok=bool(ok),
             duration_ms=int(duration_ms),
+            mode=str(mode or "shadow"),
         )
+        if fallbacks:
+            # причины fallback: провайдер + класс ошибки, без секретов
+            row["fallbacks"] = [
+                dict(provider=str(f.get("provider") or "")[:80],
+                     error=str(f.get("error") or "")[:200])
+                for f in (fallbacks or [])]
         config.META.mkdir(parents=True, exist_ok=True)
         with _shadow_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")

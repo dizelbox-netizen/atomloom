@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { getTask, listTasks, tasksWebSocketUrl } from "../api";
+import { getTask, listTasks } from "../api";
+import { subscribeTasksEvents } from "../tasksEvents";
 import type { Task, WsEvent } from "../types";
 import { byNewest } from "../taskSort";
 
@@ -73,8 +74,6 @@ export function useLiveTasks(): Task[] {
 
   useEffect(() => {
     let closed = false;
-    let attempts = 0;
-    let ws: WebSocket | null = null;
     let loading = false;
     const changed = new Set<string>();
     const taskRequests = new Map<string, symbol>();
@@ -110,61 +109,36 @@ export function useLiveTasks(): Task[] {
     };
     heal();
 
-    // таймер переподключения держим: при размонтировании гасим, иначе
-    // отложенный connect() создавал новый сокет после unmount
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    const scheduleReconnect = () => {
+    const handleEvent = (raw: unknown) => {
       if (closed) return;
-      reconnectTimer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 10_000));
-    };
-    const connect = () => {
-      if (closed) return;
-      reconnectTimer = null;
-      let socket: WebSocket;
-      try {
-        socket = new WebSocket(tasksWebSocketUrl());
-      } catch {
-        scheduleReconnect();
-        return;
-      }
-      ws = socket;
-      socket.onmessage = (ev) => {
-        if (closed) return;
-        let e: WsEvent;
-        try { e = JSON.parse(ev.data) as WsEvent; } catch { return; }
-        if (!e || typeof e !== "object") return;
-        if (e.type === "task:created" || e.type === "task:updated") {
-          if (!e.task?.id) return;
-          markChanged(e.task.id);
-          setTasks((prev) => upsert(prev, e.task));
-        } else if (e.type === "task:deleted") {
-          markChanged(e.task_id);
-          setTasks((prev) => prev.filter((t) => t.id !== e.task_id));
-        } else if (
-          (e.type === "agent:done" || e.type === "task:status") &&
-          e.task_id !== "harvest"
-        ) {
-          // сервер шлёт полную карточку в самом событии — без лишнего GET
-          const t = e.task;
-          if (t?.id) {
-            markChanged(t.id);
-            setTasks((prev) => upsert(prev, t));
-          }
-          else refreshTask(e.task_id);
+      let e: WsEvent;
+      try { e = raw as WsEvent; } catch { return; }
+      if (!e || typeof e !== "object") return;
+      if (e.type === "task:created" || e.type === "task:updated") {
+        if (!e.task?.id) return;
+        markChanged(e.task.id);
+        setTasks((prev) => upsert(prev, e.task));
+      } else if (e.type === "task:deleted") {
+        markChanged(e.task_id);
+        setTasks((prev) => prev.filter((t) => t.id !== e.task_id));
+      } else if (
+        (e.type === "agent:done" || e.type === "task:status") &&
+        e.task_id !== "harvest"
+      ) {
+        // сервер шлёт полную карточку в самом событии — без лишнего GET
+        const t = e.task;
+        if (t?.id) {
+          markChanged(t.id);
+          setTasks((prev) => upsert(prev, t));
         }
-      };
-      socket.onopen = () => {
-        if (closed) return;
-        attempts = 0;
-        heal();
-      };
-      socket.onclose = () => {
-        if (closed || ws !== socket) return;
-        ws = null;
-        scheduleReconnect();
-      };
+        else refreshTask(e.task_id);
+      }
     };
-    connect();
+    // onOpen: (пере)соединение общего менеджера — немедленная сверка списка
+    const unsubscribe = subscribeTasksEvents(handleEvent, () => {
+      if (closed) return;
+      heal();
+    });
 
     // периодическая сверка с сервером: лечит пропущенные WS-события
     // (фон-вкладка, тихий разрыв сокета) — иначе список мог навсегда
@@ -174,26 +148,14 @@ export function useLiveTasks(): Task[] {
       if (document.visibilityState === "visible") heal();
     };
     document.addEventListener("visibilitychange", onVis);
-    const onOnline = () => {
-      heal();
-      if (!ws) {
-        if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-        connect();
-      }
-    };
+    // переподключение при возврате сети делает общий менеджер;
+    // здесь только немедленная сверка списка
+    const onOnline = () => heal();
     window.addEventListener("online", onOnline);
 
     return () => {
       closed = true;
-      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-      // снимаем обработчики до close(): onclose мёртвого сокета не должен
-      // запланировать новый connect после размонтирования
-      if (ws) {
-        ws.onclose = null;
-        ws.onmessage = null;
-        ws.onopen = null;
-        ws.close();
-      }
+      unsubscribe();
       clearInterval(iv);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("online", onOnline);

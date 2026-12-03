@@ -63,5 +63,26 @@ else
   echo "⚠ нет $src — вотч дежурства не установлен"
 fi
 
+# рестарт-вотчдог (T1543): контролируемый рестарт при лаге деплоя —
+# действует только с гейт-файлом state/meta/restart-watchdog.enabled
+plist="restart-watchdog.plist"
+src="$(pwd)/${plist}"
+dst="${LAUNCH_DIR}/o3.assistant.restart-watchdog.plist"
+if [ -f "$src" ]; then
+  mkdir -p "$LAUNCH_DIR"
+  cp -f "$src" "$dst"
+  launchctl unload "$dst" 2>/dev/null || true
+  launchctl load "$dst"
+  # скрипт работает из scripts/ — гейт-файл ищем в корне репозитория
+  ROOT="$(cd .. && pwd)"
+  if [ -f "$ROOT/state/meta/restart-watchdog.enabled" ]; then
+    echo "✔ restart-watchdog: launchd загружен, гейт-файл есть — АКТИВЕН"
+  else
+    echo "✔ restart-watchdog: launchd загружен, гейт-файла нет — спит (активация: touch state/meta/restart-watchdog.enabled)"
+  fi
+else
+  echo "⚠ нет $src — рестарт-вотчдог не установлен"
+fi
+
 echo "Проверка:"
-launchctl list 2>/dev/null | grep -E 'assistant\.(agent-loop|duty-watch)' || true
+launchctl list 2>/dev/null | grep -E 'assistant\.(agent-loop|duty-watch|restart-watchdog)' || true

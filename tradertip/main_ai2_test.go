@@ -16,11 +16,12 @@ import (
 )
 
 // TestAI2Providers — стратегии «ИИ2-модуль»/«ИИ2-прогноз» из predictions.json:
-// направление/уверенность мета-модели и нормированная ожидаемая доходность.
+// направление и уверенность мета-модели и изменение подтверждённой цены.
 func TestAI2Providers(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "predictions.json")
-	now := time.Now().Truncate(time.Minute).Format(time.RFC3339)
+	at := time.Date(2026, 11, 27, 16, 1, 0, 0, risk.MSK)
+	now := at.Format(time.RFC3339)
 	raw := map[string]any{
 		"generated_at": now,
 		"timeframe":    "15min",
@@ -39,7 +40,7 @@ func TestAI2Providers(t *testing.T) {
 			"LKOH": map[string]any{"direction": 1, "confidence": 0.9, "expected_return": 0.01, "meta_pass": false},
 		},
 	}
-	authorizeAI2Fixture(raw)
+	authorizeAI2Fixture(raw, at)
 	b, err := json.Marshal(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -47,9 +48,12 @@ func TestAI2Providers(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ai2 := newSignedAI2Fixture(t, path, 0, time.Now())
+	ai2 := newSignedAI2Fixture(t, path, 0, at)
 
-	mod := ai2StrategySignal(ai2)
+	mod := func(ticker string) strategy.Result {
+		m, _ := ai2ResultsAt(ai2, ticker, at, nil)
+		return m
+	}
 	r := mod("SBER")
 	if r.Signal != strategy.Buy || !r.Fired || r.Score != 0.72 {
 		t.Fatalf("ИИ2-модуль: ожидали BUY 0.72, got %+v", r)
@@ -65,7 +69,10 @@ func TestAI2Providers(t *testing.T) {
 		t.Fatalf("ИИ2-модуль SELL: %+v", rs)
 	}
 
-	prog := ai2ProgSignal(ai2)
+	prog := func(ticker string) strategy.Result {
+		_, p := ai2ResultsAt(ai2, ticker, at, nil)
+		return p
+	}
 	p := prog("SBER")
 	if p.Signal != strategy.Buy || !p.Fired {
 		t.Fatalf("ИИ2-прогноз: ожидали BUY, got %+v", p)
@@ -140,7 +147,8 @@ func TestAI2EntryAssessmentFollowsTheConsumedRecord(t *testing.T) {
 func TestAI2UncertaintyGate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "predictions.json")
-	now := time.Now().Truncate(time.Minute).Format(time.RFC3339)
+	at := time.Date(2026, 11, 27, 16, 1, 0, 0, risk.MSK)
+	now := at.Format(time.RFC3339)
 	raw := map[string]any{
 		"generated_at": now, "timeframe": "15min", "horizon": 10,
 		"tickers": map[string]any{
@@ -155,7 +163,7 @@ func TestAI2UncertaintyGate(t *testing.T) {
 			},
 		},
 	}
-	authorizeAI2Fixture(raw)
+	authorizeAI2Fixture(raw, at)
 	b, err := json.Marshal(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -163,21 +171,23 @@ func TestAI2UncertaintyGate(t *testing.T) {
 	if err := os.WriteFile(path, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ai2 := newSignedAI2Fixture(t, path, 0.10, time.Now())
-	if r := ai2StrategySignal(ai2)("SBER"); r.Fired {
-		t.Fatalf("ИИ2-модуль: конус 15%% > 10%% должен гейтить вход: %+v", r)
+	ai2 := newSignedAI2Fixture(t, path, 0.10, at)
+	module, forecast := ai2ResultsAt(ai2, "SBER", at, nil)
+	if module.Fired {
+		t.Fatalf("ИИ2-модуль: конус 15%% > 10%% должен гейтить вход: %+v", module)
 	}
-	if r := ai2ProgSignal(ai2)("SBER"); r.Fired {
-		t.Fatalf("ИИ2-прогноз: конус 15%% > 10%% должен гейтить сигнал: %+v", r)
+	if forecast.Fired {
+		t.Fatalf("ИИ2-прогноз: конус 15%% > 10%% должен гейтить сигнал: %+v", forecast)
 	}
-	if r := ai2StrategySignal(ai2)("GAZP"); !r.Fired || r.Signal != strategy.Buy {
-		t.Fatalf("ИИ2-модуль: узкий конус 3%% не должен мешать входу: %+v", r)
+	module, forecast = ai2ResultsAt(ai2, "GAZP", at, nil)
+	if !module.Fired || module.Signal != strategy.Buy {
+		t.Fatalf("ИИ2-модуль: узкий конус 3%% не должен мешать входу: %+v", module)
 	}
-	if r := ai2ProgSignal(ai2)("GAZP"); !r.Fired {
-		t.Fatalf("ИИ2-прогноз: узкий конус не должен мешать сигналу: %+v", r)
+	if !forecast.Fired {
+		t.Fatalf("ИИ2-прогноз: узкий конус не должен мешать сигналу: %+v", forecast)
 	}
 	// maxUnc=0 — гейт выключен, широкий конус не мешает.
-	if r := ai2StrategySignal(newSignedAI2Fixture(t, path, 0, time.Now()))("SBER"); !r.Fired {
+	if r, _ := ai2ResultsAt(newSignedAI2Fixture(t, path, 0, at), "SBER", at, nil); !r.Fired {
 		t.Fatalf("ИИ2-модуль: гейт выключен (--ai2-max-unc=0) — вход должен пройти: %+v", r)
 	}
 }
@@ -448,15 +458,18 @@ func TestAI2ForecastDisplaysOnlyHorizonsWithVerifiedEvidence(t *testing.T) {
 
 // Producer metadata only. Positive execution tests also pin a separate signed
 // synthetic review using newSignedAI2Fixture; these labels grant no authority.
-func authorizeAI2Fixture(raw map[string]any) {
+func authorizeAI2Fixture(raw map[string]any, at time.Time) {
 	if tickers, ok := raw["tickers"].(map[string]any); ok {
 		for _, value := range tickers {
 			if rec, ok := value.(map[string]any); ok {
 				rec["schema_version"] = "causal-v2"
 				rec["validation_status"] = "complete"
 				rec["execution_approval"] = "approved"
-				rec["as_of"] = time.Now().Add(-time.Minute).Format(time.RFC3339)
-				rec["valid_until"] = time.Now().Add(20 * time.Minute).Format(time.RFC3339)
+				change, _ := rec["expected_return"].(float64)
+				point := ai2PriceFixture(releaseAuthorityRecord(at), at, change)
+				rec["source_bar"], rec["as_of"], rec["valid_until"] = point.SourceBar, point.AsOf, point.ValidUntil
+				rec["source_close"], rec["expected_return_horizon_minutes"] = point.SourceClose, point.ExpectedHorizonMinutes
+				rec["forecast"], rec["forecast_quality"] = point.Forecast, point.ForecastQuality
 			}
 		}
 	}

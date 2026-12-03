@@ -63,7 +63,7 @@
       </div>
 
       <p id="dayNotice" class="small text-secondary mb-2" role="status" hidden></p>
-      <div id="chartBox" class="market-chart position-relative">
+      <div id="chartBox">
         <div class="muted d-flex align-items-center justify-content-center">Выберите акцию и день, чтобы увидеть свечи и расчёт на выбранное время.</div>
       </div>
 
@@ -79,7 +79,11 @@
         <p class="small text-secondary mt-1 mb-0" id="atInfo" style="min-block-size: 2lh" role="status">—</p>
       </div>
       <div id="forecastSourceStatus" aria-live="polite"></div>
-      <div id="rangeEvidence" class="table-responsive" hidden></div>
+      <details id="forecastRangeDetails" class="model-diagnostics my-2" hidden>
+        <summary>Диапазоны и публикации моделей</summary>
+        <div id="forecastRangeStatus"></div>
+        <div id="rangeEvidence" class="table-responsive" hidden></div>
+      </details>
       <details id="m5RangeJournal" class="model-diagnostics my-3">
         <summary>Проверка опубликованных прогнозов M5</summary>
         <div id="m5RangeJournalStatus" class="small text-body-secondary mt-2" role="status"></div>
@@ -88,10 +92,19 @@
       <div id="reversalInputStatus" aria-live="polite"></div>
       <div id="classifierArchive" class="small text-secondary mb-2" style="white-space: pre-line" aria-live="polite" hidden></div>
       <div id="ai2Status" class="small text-secondary mt-3 mb-2" aria-live="polite" hidden></div>
+      <details id="ai2Quality" class="model-diagnostics small mb-2" hidden>
+        <summary>Точность по горизонтам ИИ2</summary>
+        <div class="table-responsive"></div>
+      </details>
       <div id="ai2Outcomes" class="table-responsive" hidden></div>
       <section id="ai2RangeObservation" class="table-responsive small my-3" aria-label="Проверка диапазона ИИ2" aria-live="polite" hidden></section>
       <details id="ai2RangeJournal" class="model-diagnostics my-3">
         <summary>Проверка опубликованных прогнозов ИИ2 за день</summary>
+        <div class="small text-body-secondary mt-2" role="status"></div>
+        <div class="table-responsive" hidden></div>
+      </details>
+      <details id="ai2EveningRangeJournal" class="model-diagnostics my-3">
+        <summary>Проверка вечерних диапазонов ИИ2 · 15 минут</summary>
         <div class="small text-body-secondary mt-2" role="status"></div>
         <div class="table-responsive" hidden></div>
       </details>
@@ -106,7 +119,7 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
-<script src="/assets/ai_forecast.js?v=71"></script>
+<script src="/assets/ai_forecast.js?v=84"></script>
 <script src="/assets/ai_model_state.js"></script>
 <script src="/assets/candles.js"></script>
 <script src="/assets/price_history.js"></script>
@@ -119,12 +132,19 @@ const today = () => {
   const p=Object.fromEntries(new Intl.DateTimeFormat('en',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 };
+const linkedSelection = new URLSearchParams(location.search);
+const dayInput = $("#day");
+dayInput.value = linkedSelection.get("day") || "";
+const linkedDay = /^\d{4}-\d{2}-\d{2}$/.test(dayInput.value) && dayInput.value <= today() ? dayInput.value : "";
+dayInput.value = linkedDay || today();
 const journalSelection = () => ({ticker: $("#ticker").value, day: $("#day").value || today()});
 const rangeJournal = connectM5RangeJournal($("#m5RangeJournal"), journalSelection);
 const ai2RangeJournal = connectAI2RangeJournal($("#ai2RangeJournal"), journalSelection);
+const ai2EveningRangeJournal = connectAI2RangeJournal($("#ai2EveningRangeJournal"), journalSelection, 15);
 function refreshRangeJournals(){
   rangeJournal.refresh();
   ai2RangeJournal.refresh();
+  ai2EveningRangeJournal.refresh();
 }
 
 function hm(min){ min = Math.round(min || 0); const h = Math.floor(min/60)%24, m = min%60;
@@ -171,29 +191,88 @@ function drawChart(d, selectedMinute = null){
     box.innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">${message}</div>`;
     return;
   }
-  marketChart(box, $("#ticker").value, $("#day").value, d.bars, d.indN, d.forecast, d.plan, [],
-    {osc:false, forecast2: d.forecast2, forecast3: d.forecast3, forecastAlternative: d.forecastAlternative,
-      rangeChecks: d.rangeChecks, screenedAI2: !!d.ai2?.forecast_quality, rangeObservation: d.rangeObservation,
-      selectedMinute, axisThrough: d.maxBar ? minuteOf(d.maxBar) + 60 : null});
+  if(!box.querySelector("#primaryForecastChart")){
+    box.innerHTML = `<div class="row g-3 mx-0">
+      <section class="col-12 col-xl-6" aria-labelledby="primaryForecastHeading">
+        <h2 class="h6" id="primaryForecastHeading">ИИ-прогноз</h2><div id="primaryForecastChart"></div>
+      </section>
+      <section class="col-12 col-xl-6" aria-labelledby="ai2ForecastHeading">
+        <h2 class="h6" id="ai2ForecastHeading">ИИ2-прогноз</h2><div id="ai2ForecastChart"></div>
+      </section>
+    </div>`;
+  }
+  const ticker = $("#ticker").value, day = d.day || $("#day").value;
+  const opts = {osc:false, selectedMinute, denseForecast:!!d.trajectoryInfo,
+    forecastBreaks:d.trajectoryInfo?.breakBefore,
+    axisThrough: d.marketWindowEnd ? minuteOf(aiForecastChart.mskLabel(d.marketWindowEnd)) : null};
+  const show = (target, available, message, forecast, plan, extra) => {
+    target.className = available ? "market-chart" : "small text-secondary border rounded-3 p-3";
+    if(available){
+      marketChart(target,ticker,day,d.bars,d.indN,forecast,plan,[],{...opts,...extra});
+    }else{
+      marketChart(target,ticker,day,[]);
+      target.textContent = message;
+    }
+  };
+  if (forecastSessionClosed(d)) {
+    show($("#primaryForecastChart"),true,"",undefined,undefined);
+    show($("#ai2ForecastChart"),true,"",undefined,undefined);
+    return;
+  }
+  const pricePath = d.marketResearchPath?.length >= 2;
+  const primary = pricePath || d.forecast?.length >= 2 || d.forecastAlternative?.points?.length >= 2;
+  show($("#primaryForecastChart"),primary,d.forecastSource?.detail || "На выбранное время расчёта нет.",pricePath ? undefined : d.forecast,d.plan,
+    {forecast3:pricePath ? undefined : d.forecast3, marketResearchPath:d.marketResearchPath,
+      forecastAlternative:pricePath ? undefined : d.forecastAlternative, rangeChecks:d.rangeChecks});
+  const forecast2 = selectedMinute == null ? aiForecastChart.ai2Path(d) : d.forecast2;
+  const rangeObservation = aiForecastChart.latestAI2RangeObservation(d);
+  const ai2PricePath = d.marketAI2Path?.length >= 2;
+  const historicalScenario = ai2PricePath && d.trajectoryInfo?.ai2Method === "historical_m15";
+  const ai2 = ai2PricePath || forecast2?.length || aiForecastChart.archivedAI2Range(rangeObservation,ticker,day);
+  const ai2Message = d.ai2ForecastIssue ? ai2ForecastReason(d.ai2ForecastIssue) : ai2PublicationReason(d.ai2Issue);
+  show($("#ai2ForecastChart"),ai2,"На выбранное время график недоступен. " + ai2Message + ".",undefined,undefined,
+    {marketAI2Path:d.marketAI2Path, historicalScenario, forecast2:ai2PricePath ? undefined : forecast2,
+      rangeObservation:ai2PricePath ? undefined : rangeObservation, historicalAI2:!!d.ai2Comparison,
+      screenedAI2:!!(d.ai2Comparison || d.ai2?.forecast_quality)});
 }
 
 let lastView = null;
+
+function forecastSessionClosed(view) {
+  return !!view?.marketWindowEnd && !view.trajectoryInfo &&
+    minuteOf(view.at) >= minuteOf(aiForecastChart.mskLabel(view.marketWindowEnd));
+}
 
 function draw(d){
   lastView = d;
   $("#chartBox").removeAttribute("aria-busy");
   refreshRangeJournals();
-  renderForecastDiagnostics($("#forecastSourceStatus"),$("#reversalInputStatus"),d);
+  renderForecastDiagnostics($("#forecastSourceStatus"),$("#reversalInputStatus"),d,$("#forecastRangeStatus"));
   renderClassifierArchive($("#classifierArchive"),d?.classifierArchive);
-  renderAI2Status($("#ai2Status"),d,$("#ai2Outcomes"));
-  renderAI2RangeObservation($("#ai2RangeObservation"),d?.rangeObservation);
+  renderAI2Status($("#ai2Status"),d,$("#ai2Outcomes"),$("#ai2Quality"));
+  renderAI2RangeObservation($("#ai2RangeObservation"),d?.rangeObservation,d?.eveningRangeObservation);
   renderPriceRangeEvidence($("#rangeEvidence"),d);
-  const primary = d?.forecast?.length >= 2 || d?.forecastAlternative?.points?.length >= 2;
-  const available = primary || d?.forecast2?.length > 0;
-  const label = !primary ? "ИИ2 на " : d.forecastAlternative?.method === "price_range_research" ? "Диапазон на " : "Прогноз на ";
-  const archived = aiForecastChart.archivedAI2Range(d?.rangeObservation, d?.ticker, d?.day);
-  $("#atInfo").textContent = !d?.at ? "—" : available ? label + d.at + " МСК" :
-    archived ? "Цель диапазона ИИ2 · " + aiForecastChart.mskLabel(archived.time) + " МСК" : "На " + d.at + " МСК прогноза нет";
+  const path = d?.trajectoryInfo;
+  const primary = d?.marketResearchPath?.length >= 2 || d?.forecast?.length >= 2 || d?.forecastAlternative?.points?.length >= 2;
+  const available = primary || d?.marketAI2Path?.length >= 2 || d?.forecast2?.length > 0;
+  const label = !primary ? "ИИ2 на " : !path && d.forecastAlternative?.method === "price_range_research" ? "Диапазон на " : "Прогноз на ";
+  const primaryAt = path?.selectedAt ? aiForecastChart.mskLabel(path.selectedAt) : d.forecastSource?.at ? aiForecastChart.mskLabel(d.forecastSource.at) : d.at;
+  const observationAt = d?.observationAt || d?.at;
+  const archived = aiForecastChart.archivedAI2Range(aiForecastChart.latestAI2RangeObservation(d), d?.ticker, d?.day);
+  const comparedAt = d?.ai2Comparison && aiForecastChart.mskLabel(d.ai2Comparison.as_of);
+  $("#atInfo").textContent = !observationAt ? "—" : available ? label + (primary ? primaryAt : observationAt) + " МСК" :
+    comparedAt ? "Архивный прогноз ИИ2 от " + comparedAt + " МСК" :
+    archived ? "Цель диапазона ИИ2 · " + aiForecastChart.mskLabel(archived.time) + " МСК" : "На " + observationAt + " МСК прогноза нет";
+  if(path){
+    if(d.marketWindowEnd) $("#atInfo").textContent += " · до " + aiForecastChart.mskLabel(d.marketWindowEnd) + " МСК";
+    const close = aiForecastChart.mskLabel(path.at);
+    if(close !== primaryAt) $("#atInfo").textContent += " · опорное закрытие " + close + " МСК";
+    if(path.ai2Method === "historical_m15") $("#atInfo").textContent += " · ИИ2 восстановлен по истории M15";
+    if(path.plannedEvening) $("#atInfo").textContent += " · вечерняя сессия по расписанию";
+  }
+  if(forecastSessionClosed(d)){
+    $("#atInfo").textContent = "Сессия завершилась в " + aiForecastChart.mskLabel(d.marketWindowEnd) + " МСК.";
+  }
   renderPreviousAISession($("#dayNotice"),d?.previousSession,day=>{
     $("#day").value = day;
     loadDay();
@@ -202,18 +281,17 @@ function draw(d){
   drawChart(d, point ? minuteOf(point.time) : null);
 }
 
-let followToday = true;
-let openLatest = true;
-let openedArchive = false;
+let followToday = !linkedDay;
+let openLatest = !linkedDay;
+let openedArchive = Boolean(linkedDay && linkedDay < today());
 let dayToken=0;
 function selectedForecast(){return JSON.stringify([$("#ticker").value,$("#day").value||today()]);}
 function forecastError(error,disable=false){
   lastView = null;
   renderPriceRangeEvidence($("#rangeEvidence"),null);
-  renderForecastSource($("#forecastSourceStatus"),null);
-  renderForecastSource($("#reversalInputStatus"),null);
+  renderForecastDiagnostics($("#forecastSourceStatus"),$("#reversalInputStatus"),null,$("#forecastRangeStatus"));
   renderClassifierArchive($("#classifierArchive"),null);
-  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"));
+  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"),$("#ai2Quality"));
   renderAI2RangeObservation($("#ai2RangeObservation"),null);
   $("#chartBox").innerHTML=`<div class="warn d-flex align-items-center justify-content-center h-100">Ошибка прогноза: ${esc(error?.message||error)}</div>`;
   chartNeedsRetry = true;
@@ -225,19 +303,31 @@ function labelSlider(time){
   $("#slider").setAttribute("aria-valuetext", time + " МСК");
 }
 
+let sliderPublication = null;
 function setupSlider(d, initVal){
   const s = $("#slider");
   const openMin = aiForecastChart.startMinute(d.bars);
-  const endMin = Math.max(openMin, minuteOf(d.maxBar || d.at));
+  const start = d.trajectoryInfo?.selectedAt;
+  const point = minuteOf(start ? aiForecastChart.mskLabel(start) : d.observationAt || d.at);
+  // An earlier snapshot omits later publications. Keep the time already
+  // offered by the slider while reading within the same ticker and day.
+  const prior = initVal != null && sliderPublication?.ticker === d.ticker && sliderPublication.day === d.day
+    ? sliderPublication.minute : 0;
+  const publication = Math.max(prior, minuteOf(d.selectableThrough));
+  sliderPublication = {ticker: d.ticker, day: d.day, minute: publication};
+  const endMin = Math.max(openMin, minuteOf(d.maxBar || d.at), point, publication, initVal ?? 0);
   s.min = openMin; s.max = endMin;
   $("#sliderStart").textContent = hm(openMin);
-  const v = initVal != null ? Math.min(Math.max(initVal, openMin), endMin) : endMin;
+  const initial = start ? point : Math.max(point, publication);
+  const v = Math.min(Math.max(initVal ?? initial, openMin), endMin);
   s.value = v; s.disabled = false;
   labelSlider(hm(v));
 }
 
 function usefulArchiveForecast(view){
-  if(aiForecastChart.archivedAI2Range(view.rangeObservation,view.ticker,view.day)) return true;
+  if(view.marketResearchPath?.length >= 2 || view.marketAI2Path?.length >= 2) return true;
+  if(view.ai2Comparison?.forecast?.length && !view.ai2Comparison.source_issue) return true;
+  if(aiForecastChart.archivedAI2Range(aiForecastChart.latestAI2RangeObservation(view),view.ticker,view.day)) return true;
   if(view.forecastAlternative?.method === "price_range_research"){
     return view.rangeChecks?.some(check => check.minutes >= 30);
   }
@@ -255,16 +345,16 @@ function loadDay(){
   return loadForecastDay();
 }
 
-async function loadForecastDay(metadata){
+async function loadForecastDay(){
   refreshPrice();
   refreshRangeJournals();
-  const task = readDay(metadata);
+  const task = readDay();
   activeDayRead = task;
   try { await task; }
   finally { if (activeDayRead === task) activeDayRead = null; }
 }
 
-async function readDay(metadata){
+async function readDay(){
   chartNeedsRetry = false;
   lastView = null;
   renderPriceRangeEvidence($("#rangeEvidence"),null);
@@ -272,7 +362,7 @@ async function readDay(metadata){
   renderForecastSource($("#forecastSourceStatus"),null);
   renderForecastSource($("#reversalInputStatus"),null);
   renderClassifierArchive($("#classifierArchive"),null);
-  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"));
+  renderAI2Status($("#ai2Status"),null,$("#ai2Outcomes"),$("#ai2Quality"));
   renderAI2RangeObservation($("#ai2RangeObservation"),null);
   const mine=++dayToken;invalidateSlider();
   $("#slider").disabled=true;
@@ -286,8 +376,6 @@ async function readDay(metadata){
   }
   $("#chartBox").innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">загрузка…</div>`;
   try{
-    if (!metadata) metadata=await load();
-    if(!current()||!metadata)return;
     const retryPoint = requestedPoint?.selection === selection ? requestedPoint.time : "";
     const day = $("#day").value || today();
     const latest = openLatest && !retryPoint;
@@ -312,7 +400,7 @@ async function readDay(metadata){
       refreshPrice();
     }
     draw(d);
-    if(d.bars&&d.bars.length>=2)setupSlider(d, minuteOf(d.at));
+    if(d.bars&&d.bars.length>=2)setupSlider(d, retryPoint ? minuteOf(retryPoint) : null);
   }catch(e){
     if(current())forecastError(e,true);
   }
@@ -336,11 +424,7 @@ async function load(){
     $("#sub").textContent=state.label;
     $("#forecastModelLabel").textContent=state.label;
     TraderTipAIState.render($("#forecastModelStatus"),state);
-    if(!lastView?.bars?.length){
-      invalidateForecastView();
-      forecastError(error,true);
-    }
-    return null;
+    return;
   }
   if(token!==metadataEpoch)return null;
   const state=TraderTipAIState.describe(d);
@@ -353,12 +437,6 @@ async function load(){
   $("#forecastModelStatus").insertAdjacentHTML('beforeend',TraderTipAIState.workHTML(d.catchup));
   $("#forecastModelStatus").insertAdjacentHTML('beforeend',TraderTipAIState.rawHTML(d.info?.raw_recording));
   $("#forecastModelStatus").insertAdjacentHTML('beforeend',TraderTipAIState.finalizationHTML(d.info?.finalization));
-  if(!d?.ai2Configured&&(d?.enabled!==true||state.code==='UNAVAILABLE')){
-    invalidateForecastView();
-    $("#chartBox").innerHTML=`<div class="text-secondary text-break d-flex align-items-center justify-content-center h-100">${esc(state.message)}</div>`;
-    return null;
-  }
-  return d;
 }
 
 let sliderToken = 0, sliderTimer = null;
@@ -370,24 +448,27 @@ function invalidateSlider(){
   $("#chartBox").removeAttribute("aria-busy");
 }
 
-async function updateAt(point, token){
+async function updateAt(point, token, background = false){
   const current = () => token === sliderToken && point.selection === selectedForecast();
   if(!current()) return;
   chartNeedsRetry = false;
-  showPointRequest(point);
+  if(!background) showPointRequest(point);
   try {
     const d = await fetchAt(point.time);
     if(!current()) return;
     draw(d);
+    if(d.bars?.length >= 2) setupSlider(d, minuteOf(point.time));
   } catch {
     if(!current()) return;
-    showPointRequest(point, true);
+    if(background) showForecastStatus("Обновление задержалось.");
+    else showPointRequest(point, true);
     chartNeedsRetry = true;
   }
 }
 
 function showForecastStatus(message){
-  const shown = lastView?.at ? " Показан срез на " + lastView.at + " МСК." : "";
+  const at = lastView?.observationAt || lastView?.at;
+  const shown = at ? " Показан срез на " + at + " МСК." : "";
   const status = $("#atInfo");
   if(status.textContent !== message + shown) status.textContent = message + shown;
 }
@@ -421,13 +502,12 @@ $("#slider").addEventListener("change", ()=>{
 $("#apply").addEventListener("click", loadDay);
 $("#ticker").addEventListener("change", loadDay);
 $("#day").addEventListener("change", loadDay);
-$("#day").value = today();
 let initialTicker = true;
-const linkedTicker = new URLSearchParams(location.search).get("ticker");
+const linkedTicker = linkedSelection.get("ticker");
 function refreshPrice(){
   return TraderTipPrices.showSelection($("#actualPriceBox"),$("#ticker"),$("#day"),today,linkedTicker);
 }
-let checkingStatus = false;
+let refreshingChart = false;
 // Update an unpinned chart without clearing it between polls. A later selection
 // wins even if the earlier HTTP response is still in flight.
 async function refreshLatest(){
@@ -438,7 +518,7 @@ async function refreshLatest(){
     if (!current()) return;
     $("#day").value = day;
     draw(d);
-    if (d.bars && d.bars.length >= 2) setupSlider(d, minuteOf(d.at));
+    if (d.bars && d.bars.length >= 2) setupSlider(d);
     else $("#slider").disabled = true;
   } catch (error) {
     if (!current()) return;
@@ -457,21 +537,24 @@ async function refreshForecast(){
   }
   const priceSelection = refreshPrice();
   refreshRangeJournals();
-  if (checkingStatus || activeDayRead) return;
-  checkingStatus = true;
+  void load();
+  if (refreshingChart || activeDayRead) return;
+  refreshingChart = true;
   try {
-    const [metadata] = await Promise.all([load(), priceSelection]);
-    if (!metadata || !$("#ticker").value || activeDayRead) return;
+    await priceSelection;
+    if (!$("#ticker").value || activeDayRead || activeForecastRead || sliderTimer !== null) return;
     if (initialTicker) {
       initialTicker = false;
       chartNeedsRetry = true;
     }
-    if (chartNeedsRetry && requestedPoint?.selection === selectedForecast()) {
-      await updateAt(requestedPoint, sliderToken);
-    } else if (chartNeedsRetry) await loadForecastDay(metadata);
-    else if (followToday && !requestedPoint) await refreshLatest();
+    const currentDay = $("#day").value === day;
+    const point = requestedPoint?.selection === selectedForecast() ? requestedPoint : null;
+    if (point && (currentDay || chartNeedsRetry)) {
+      await updateAt(point, sliderToken, lastView?.at === point.time);
+    } else if (chartNeedsRetry) await loadForecastDay();
+    else if (currentDay && !point) await refreshLatest();
   } finally {
-    checkingStatus = false;
+    refreshingChart = false;
   }
 }
 refreshForecast();

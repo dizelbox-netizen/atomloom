@@ -257,6 +257,10 @@ type Quote struct {
 // mtf — мультитаймфреймовые данные для MTF-стратегий (трёхшаговый «пробой-ретест»): при
 // наличии Daily/M15/M5 сигнал набора считается через EvaluateMTFResult, иначе — как раньше.
 func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, h1Bars int, h1Closes []float64, minStopPct float64, mtf strategy.MTFCandles, vwapContexts ...intraday.VWAPContext) Quote {
+	return baseQuoteWithMarket(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, h1Bars, h1Closes, minStopPct, mtf, nil, vwapContexts...)
+}
+
+func baseQuoteWithMarket(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf float64, trendBars, htfBars int, htfCloses []float64, h1Bars int, h1Closes []float64, minStopPct float64, mtf strategy.MTFCandles, market *trades.EntryMarketData, vwapContexts ...intraday.VWAPContext) Quote {
 	q := Quote{Ticker: s.Ticker, Name: s.Name, Sector: s.Sector, Priority: s.Priority}
 	if len(candles) == 0 {
 		q.Error = "нет данных"
@@ -350,13 +354,19 @@ func baseQuote(ind interface{}, s Stock, candles []moex.Candle, buyBuf, sellBuf 
 		// Оценка набора по тикеру: сигнал ИИ-модуля подставляется именно для этой бумаги
 		// (безтикерный EvaluateAll не знает тикера и вернул бы для ИИ всегда Hold).
 		var rs []strategy.Result
-		if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
+		orb, timed := set.EvaluateOpeningRange(candles, market)
+		if timed {
+			rs = []strategy.Result{orb}
+		} else if len(mtf.Daily)+len(mtf.M15)+len(mtf.M5) > 0 {
 			rs = set.EvaluateAllMTFForTicker(cs, mtf, s.Ticker)
 		} else {
 			rs = set.EvaluateAllForTicker(cs, s.Ticker)
 		}
 		selection = set.SelectFrom(rs)
 		q.Raw, q.Score, q.Reason, q.Strategy = selection.Signal, selection.Score, selection.Reason, selection.Winner
+		if timed && q.Raw == strategy.Hold {
+			q.Reason = orb.Name + " · " + orb.Detail
+		}
 		q.Indicators = set.ComponentsFrom(rs, cs)
 		q.Strats = set.ScoresFrom(rs)
 		q.StratsMap = set.ScoreMapFrom(rs)

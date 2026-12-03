@@ -51,8 +51,9 @@ func strategyFlagSet(include, exclude string) (map[string]bool, error) {
 		return nil, nil
 	}
 	names := strategy.NameSet()
-	known := make(map[string]bool, len(names))
-	for _, name := range names {
+	available := strategy.AvailableNames()
+	known := make(map[string]bool, len(available))
+	for _, name := range available {
 		known[name] = true
 	}
 	parse := func(value, flagName string) ([]string, error) {
@@ -69,7 +70,7 @@ func strategyFlagSet(include, exclude string) (map[string]bool, error) {
 				return nil, fmt.Errorf("%s: пустое имя стратегии", flagName)
 			}
 			if !known[name] {
-				return nil, fmt.Errorf("%s: неизвестная стратегия %q; допустимы: %s", flagName, name, strings.Join(names, ", "))
+				return nil, fmt.Errorf("%s: неизвестная стратегия %q; допустимы: %s", flagName, name, strings.Join(available, ", "))
 			}
 			parts[i] = name
 		}
@@ -91,7 +92,18 @@ func strategyFlagSet(include, exclude string) (map[string]bool, error) {
 		selected[name] = true
 	}
 	for _, name := range exc {
-		selected[name] = false
+		if _, listed := selected[name]; listed {
+			selected[name] = false
+		}
+	}
+	var enabled []string
+	for name, on := range selected {
+		if on {
+			enabled = append(enabled, name)
+		}
+	}
+	if _, err := strategy.OpeningRangeSelection(enabled); err != nil {
+		return nil, err
 	}
 	return selected, nil
 }

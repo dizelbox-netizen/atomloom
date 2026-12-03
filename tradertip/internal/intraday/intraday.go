@@ -80,6 +80,30 @@ func (s *Session) Config() Config {
 // HoldOvernight — держать ли тикер через ночь (исключён из принудительного выхода).
 func (s *Session) HoldOvernight(ticker string) bool { return s.holds[strings.ToUpper(ticker)] }
 
+// ReviewedOpening supplies the start of a confirmed phase for extended hours.
+// The weekday main phase can begin before 10:00 and continue past that time.
+func ReviewedOpening(phaseFrom, at time.Time) time.Time {
+	if phaseFrom.IsZero() {
+		return time.Time{}
+	}
+	local := at.In(risk.MSK)
+	weekday := local.Weekday() != time.Saturday && local.Weekday() != time.Sunday
+	if weekday && (phaseFrom.In(risk.MSK).Hour() >= 10 || local.Hour() >= 10 && !risk.MarketOpen(at)) {
+		return time.Time{}
+	}
+	return phaseFrom
+}
+
+// MissedExit detects a position that survived its Moscow trading date while
+// the process was down, even when the current session permits entries again.
+func (s *Session) MissedExit(ticker string, openedAt, now time.Time) bool {
+	if s == nil || !s.cfg.Enabled || openedAt.IsZero() || s.HoldOvernight(ticker) {
+		return false
+	}
+	year, month, day := now.In(risk.MSK).Date()
+	return openedAt.Before(time.Date(year, month, day, 0, 0, 0, 0, risk.MSK))
+}
+
 // EntryAllowed проверяет, можно ли открывать новую позицию сейчас. Внутридневной
 // режим не даёт входить и когда рынок закрыт, и в зоне перед закрытием (EntryCutoff).
 func (s *Session) EntryAllowed(now time.Time) (bool, string) {
@@ -113,18 +137,21 @@ func (s *Session) ProfitExitZone(now time.Time) bool {
 	return mins >= DefaultCloseMinutes-int(s.cfg.ProfitExitBefore.Minutes())
 }
 
+// HardExitAt is the configured Moscow cutoff before exchange phase adjustments.
+func (s *Session) HardExitAt(now time.Time) time.Time {
+	if s == nil || !s.cfg.Enabled {
+		return time.Time{}
+	}
+	year, month, day := now.In(risk.MSK).Date()
+	minute := DefaultCloseMinutes - int(s.cfg.ExitBefore/time.Minute)
+	return time.Date(year, month, day, 0, minute, 0, 0, risk.MSK)
+}
+
 // ExitZone — пора ли принудительно закрывать ВСЕ внутридневные позиции (жёсткий
 // рез за ExitBefore до закрытия, в торговый день), чтобы не тащить через ночь.
 func (s *Session) ExitZone(now time.Time) bool {
-	if s == nil || !s.cfg.Enabled {
-		return false
-	}
-	if !risk.MarketOpen(now) {
-		return false
-	}
-	msk := now.In(risk.MSK)
-	mins := msk.Hour()*60 + msk.Minute()
-	return mins >= DefaultCloseMinutes-int(s.cfg.ExitBefore.Minutes())
+	cutoff := s.HardExitAt(now)
+	return !cutoff.IsZero() && risk.MarketOpen(now) && !now.Before(cutoff)
 }
 
 // ExitOverdue — пора ли принудительно закрыть все внутридневные позиции, и уже
@@ -133,15 +160,8 @@ func (s *Session) ExitZone(now time.Time) bool {
 // или при ночном рестарте) — чтобы невыкупленные вовремя позиции были гарантированно
 // проданы, а не ушли через ночь. В отличие от ExitZone, не требует MarketOpen.
 func (s *Session) ExitOverdue(now time.Time) bool {
-	if s == nil || !s.cfg.Enabled {
-		return false
-	}
-	msk := now.In(risk.MSK)
-	mins := msk.Hour()*60 + msk.Minute()
-	if mins >= DefaultCloseMinutes-int(s.cfg.ExitBefore.Minutes()) {
-		return true
-	}
-	return !risk.MarketOpen(now)
+	cutoff := s.HardExitAt(now)
+	return !cutoff.IsZero() && (!now.Before(cutoff) || !risk.MarketOpen(now))
 }
 
 // Summary — человекочитаемая строка режима для карточки «Риски».

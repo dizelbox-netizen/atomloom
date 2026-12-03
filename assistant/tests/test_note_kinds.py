@@ -146,11 +146,17 @@ def test_cancel_dropped_is_stop_state(client):
                 json={"text": "отмени", "kind": "cancel"})
     assert client.get("/api/tasks/%s" % tid).json()["status"] == "dropped"
 
-    tid2 = _mk_task(client)
-    client.patch("/api/tasks/%s" % tid2, json={"status": "in_progress"})
+    tid2 = _mk_task(client, text="вторая задача")
+    # T2870: cancel при живой аренде обязан снять её — иначе реоупен
+    # уточнением оставляет задачу невидимой для next до lease_until
+    from server import leases as leases_mod
+    leases_mod.claim(tid2, "claude")  # open -> in_progress, аренда жива
     client.post("/api/tasks/%s/note" % tid2,
                 json={"text": "закрой задачу", "kind": "cancel"})
-    assert client.get("/api/tasks/%s" % tid2).json()["status"] == "dropped"
+    t2 = client.get("/api/tasks/%s" % tid2).json()
+    assert t2["status"] == "dropped"
+    assert leases_mod.info(tid2) is None
+    assert t2["assignee"] == ""
     hist = client.get("/api/tasks/%s" % tid2).json()["history"]
     assert any("отмена" in h.get("reason", "") for h in hist)
 

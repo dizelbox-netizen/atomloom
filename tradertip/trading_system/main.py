@@ -34,6 +34,7 @@ from fit_cache import fit_models
 from filters import FilterManager
 from meta_model import MetaModel
 from models import PathQuantiles, build_models, set_seed
+from path_fit_cache import fit_path_models
 from walk_forward import WalkForwardValidator
 from validation import split_training, predict_at
 from entry_regimes import EntryRegimeFilter
@@ -182,7 +183,10 @@ def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None, ticker: str = "
     history_closes = fit_history["close"].to_numpy(dtype=float)
     history_features = X[:len(fit_history)]
     evaluation_cut = int(fit_history.index.searchsorted(calibration.index[0]))
-    pq.fit(history_features, history_closes, cut)
+    path_cache = None
+    if fit_cache is not None and input_contract == SANDBOX_ISS_M15_CONTRACT:
+        path_cache = fit_cache.with_suffix(".quantiles")
+    fit_path_models(pq, feats, history_features, history_closes, cut, path_cache)
     pq.calibrate_bands(history_features, history_closes, cut, evaluation_cut)
     quality = pq.validate(history_features, history_closes, evaluation_cut)
 
@@ -233,7 +237,8 @@ def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None, ticker: str = "
     step_minutes = int(step / pd.Timedelta(minutes=1))
     screened = {h: node for h, node in nodes.items() if quality[h]["status"] == "passed"}
     same_day = known_at.tz_convert(MSK).date() == features.index[-1].tz_convert(MSK).date()
-    path, issue = build_path_from_nodes(known_at, float(df["close"].iloc[-1]), screened, step_minutes)
+    source_close = float(df["close"].iloc[-1])
+    path, issue = build_path_from_nodes(known_at, source_close, screened, step_minutes)
     if not same_day and issue == "passed":
         path, issue = [], "outside_observation_day"
     verified_input = input_contract == COMPLETE_M15_CONTRACT and step_minutes == 15
@@ -261,6 +266,8 @@ def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None, ticker: str = "
         "direction": int(final["direction"]),
         "confidence": round(float(last["confidence"]), 4),
         "expected_return": round(float(last["expected_return"]), 6),
+        "expected_return_horizon_minutes": cfg.FORECAST_HORIZON * step_minutes,
+        "source_close": source_close,
         "risk_score": round(float(last["risk_score"]), 4),
         "position_size_hint": round(float(final["position_size_hint"]), 4),
         "signal_agreement": bool(last["signal_agreement"]),
@@ -274,6 +281,11 @@ def predict_ticker(cfg: Config, df: pd.DataFrame, index_df=None, ticker: str = "
         "filters": flags_dict,
         "walk_forward": report.get("aggregate", {}),
     }
+    if verified_chart and not verified_input and same_day:
+        market_nodes = pq.predict_market_nodes(X[-1:], nodes)
+        market_path, _ = build_path_from_nodes(known_at, source_close, market_nodes, step_minutes)
+        if market_path:
+            rec["market_research_path"] = [{"time": p["time"], "price": p["price"]} for p in market_path]
     return rec
 
 
@@ -299,6 +311,8 @@ def main() -> int:
                     help="использовать сохранённые веса ИИ2 для графиков Sandbox при совпадении входов обучения")
     ap.add_argument("--sandbox-range", action="store_true",
                     help="сохранять проверочные диапазоны цены по новым свечам Sandbox")
+    ap.add_argument("--sandbox-range-only", action="store_true",
+                    help="опубликовать диапазоны Sandbox без расчёта сигналов ансамбля")
     ap.add_argument("--seed", type=int, default=CONFIG.SEED, help="seed")
     args = ap.parse_args()
     if args.follow_closed and (args.synthetic or args.data):
@@ -309,6 +323,8 @@ def main() -> int:
         ap.error("--sandbox-reuse-fit требует --sandbox-research-dir")
     if args.sandbox_range and not args.sandbox_research_dir:
         ap.error("--sandbox-range требует --sandbox-research-dir")
+    if args.sandbox_range_only and not args.sandbox_range:
+        ap.error("--sandbox-range-only требует --sandbox-range")
 
     cfg = copy.deepcopy(CONFIG)
     cfg.CONTINUOUS_LABELS = True
@@ -343,6 +359,22 @@ def main() -> int:
         tickers = {t.strip().upper() for t in args.tickers.split(",") if t.strip()}
         if sandbox is not None:
             if args.sandbox_range:
+                evening_path = Path(__file__).resolve().parent / "range-evening.json"
+                if evening_path.is_file():
+                    try:
+                        from evening_range import EveningRange
+                        from prospective_range import observe, read_calendar_snapshot
+
+                        evening = EveningRange(evening_path.read_bytes())
+                        if evening.active(pd.Timestamp.now(tz=MSK)):
+                            calendar = read_calendar_snapshot(os.getenv("TRADERTIP_AI2_RANGE_CALENDAR", ""))
+                            selected = tickers & evening.coefficients.keys() if tickers else set(evening.coefficients)
+                            if selected:
+                                check = observe(evening, sandbox, out_path.with_suffix(".sandbox.range-evening"), selected, calendar)
+                                logger.info("Вечерний диапазон ИИ2: %d новых публикаций, %d причин пропуска",
+                                            check["published"], len(check["issues"]))
+                    except Exception:
+                        logger.exception("Не удалось сохранить вечерний диапазон ИИ2")
                 try:
                     from prospective_range import Candidate, observe, read_calendar_snapshot
 
@@ -353,6 +385,10 @@ def main() -> int:
                                 check["published"], len(check["issues"]))
                 except Exception:
                     logger.exception("Не удалось сохранить проверочные диапазоны ИИ2")
+                    if args.sandbox_range_only:
+                        return 1
+                if args.sandbox_range_only:
+                    return 0
             chart_path = out_path.with_suffix(".sandbox.json")
             cache_dir = chart_path.with_suffix(".fit") if args.sandbox_reuse_fit else None
             if args.sandbox_workers > 1:

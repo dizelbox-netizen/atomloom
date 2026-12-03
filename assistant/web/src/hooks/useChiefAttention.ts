@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getChiefAttention, tasksWebSocketUrl, type ChiefEntry } from "../api";
+import { getChiefAttention, type ChiefEntry } from "../api";
 import { chiefSoundEnabled } from "./usePrefs";
+import { isRecord, subscribeTasksEvents } from "../tasksEvents";
 
 // Короткий двойной сигнал (WebAudio, без файлов): срабатывает, когда дело
 // переходит в «⏳ готово к вашему решению» и переключатель звука включён
@@ -36,6 +37,8 @@ export type ChiefNotice = { id: string; title: string; at: number };
  * Живое состояние реестра дел для бейджа, тоста и звука (редизайн реестра,
  * апрув владельца 20.11): слушает WS-события chief:updated, держит счётчик
  * дел, ждущих решения, и показывает всплывающую карточку при новом деле.
+ * События приходят через общий менеджер tasksEvents (R002, аудит T2212:
+ * одно WS-соединение на страницу вместо дублей в каждом хуке).
  */
 export function useChiefAttention(): {
   pending: number;
@@ -60,55 +63,26 @@ export function useChiefAttention(): {
   useEffect(() => {
     refresh();
     const iv = window.setInterval(refresh, 60_000);
-    let closed = false;
-    let attempts = 0;
-    let ws: WebSocket | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const connect = () => {
-      if (closed) return;
-      let socket: WebSocket;
-      try {
-        socket = new WebSocket(tasksWebSocketUrl());
-      } catch {
-        timer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 10_000));
-        return;
+    const onEvent = (raw: unknown) => {
+      if (!isRecord(raw) || raw.type !== "chief:updated") return;
+      const entry = raw.entry as ChiefEntry | undefined;
+      if (!entry?.id || !entry.status) return;
+      setSignal((s) => s + 1);
+      refresh();
+      const prevRev = seen.current.get(entry.id);
+      seen.current.set(entry.id, entry.revision);
+      const needsOwner = !entry.task_id && entry.status === "WAITING_OWNER";
+      if (!needsOwner || (prevRev !== undefined && prevRev >= entry.revision)) return;
+      if (!first.current) {
+        setNotice({ id: entry.id, title: entry.title || entry.id, at: Date.now() });
+        if (chiefSoundEnabled()) chiefBeep();
       }
-      ws = socket;
-      socket.onmessage = (ev) => {
-        if (closed) return;
-        let e: unknown;
-        try { e = JSON.parse(ev.data); } catch { return; }
-        if (!e || typeof e !== "object" || (e as { type?: string }).type !== "chief:updated") return;
-        const entry = (e as { entry?: ChiefEntry }).entry;
-        if (!entry?.id || !entry.status) return;
-        setSignal((s) => s + 1);
-        refresh();
-        const prevRev = seen.current.get(entry.id);
-        seen.current.set(entry.id, entry.revision);
-        const needsOwner = !entry.task_id && entry.status === "WAITING_OWNER";
-        if (!needsOwner || (prevRev !== undefined && prevRev >= entry.revision)) return;
-        if (!first.current) {
-          setNotice({ id: entry.id, title: entry.title || entry.id, at: Date.now() });
-          if (chiefSoundEnabled()) chiefBeep();
-        }
-        first.current = false;
-      };
-      socket.onclose = () => {
-        if (closed || ws !== socket) return;
-        ws = null;
-        timer = setTimeout(connect, Math.min(1000 * 2 ** attempts++, 10_000));
-      };
+      first.current = false;
     };
-    connect();
+    const unsubscribe = subscribeTasksEvents(onEvent);
     return () => {
-      closed = true;
+      unsubscribe();
       window.clearInterval(iv);
-      if (timer) clearTimeout(timer);
-      if (ws) {
-        ws.onclose = null;
-        ws.onmessage = null;
-        ws.close();
-      }
     };
   }, [refresh]);
 

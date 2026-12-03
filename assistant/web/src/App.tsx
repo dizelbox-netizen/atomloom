@@ -10,18 +10,33 @@ import SearchPage from "./components/SearchPage";
 import DocsPage from "./components/DocsPage";
 import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import { useChiefAttention } from "./hooks/useChiefAttention";
+import { useRadarAttention } from "./hooks/useRadarAttention";
 import PhotoLightbox from "./components/Lightbox";
+import StaleBundleBanner from "./components/StaleBundleBanner";
 import { useLiveTasks } from "./hooks/useLiveTasks";
+import { getAttentionCount, getCommitmentsCount, getInboxCount } from "./api";
 import { OPEN_TASK_EVENT } from "./components/Markdown";
 import CommandPalette from "./components/CommandPalette";
 import HomePage from "./components/HomePage";
 import AgentsPanel from "./components/AgentsPanel";
+import ComputePanel from "./components/ComputePanel";
 import { shortTaskNo } from "./components/TaskCard";
 import { beginDirectTaskOpen, beginTaskOpen, cancelTaskOpen, installTaskOpenMetrics,
   type TaskOpenSource } from "./taskOpenMetrics";
 
 const SkillsPanel = lazy(() => import("./components/SkillsPanel"));
+const DigestsPanel = lazy(() => import("./components/DigestsPanel"));
+const RadarPanel = lazy(() => import("./components/RadarPanel"));
+const AttentionCenter = lazy(() => import("./components/AttentionCenter"));
+const CommitmentsPage = lazy(() => import("./components/CommitmentsPage"));
+const InboxPage = lazy(() => import("./components/InboxPage"));
+const OptimizationPanel = lazy(() => import("./components/OptimizationPanel"));
 const ChiefOfStaffPage = lazy(() => import("./components/ChiefOfStaffPage"));
+const MeetingsPage = lazy(() => import("./components/MeetingsPage"));
+const DayPlanPage = lazy(() => import("./components/DayPlanPage"));
+const LearningWindow = lazy(() => import("./components/LearningWindow"));
+const ContactsPanel = lazy(() => import("./components/ContactsPanel"));
+const ExternalAgentsPage = lazy(() => import("./components/ExternalAgentsPage"));
 
 /** Разделы, открываемые ПОЛНЫМИ СТРАНИЦАМИ (T407v4, уточнение владельца
  *  16:38: «настройки — не всплывающее окно, а полностью страница на всю
@@ -36,8 +51,20 @@ export type PageId =
   | "diagnostics"
   | "knowledge"
   | "skills"
+  | "digests"
+  | "radar"
+  | "attention"
+  | "optimization"
   | "search"
-  | "docs";
+  | "docs"
+  | "meetings"
+  | "learning"
+  | "dayplan"
+  | "contacts"
+  | "commitments"
+  | "inbox"
+  | "external"
+  | "compute";
 
 /** Заголовки страниц для хлебных крошках шапки (фаза B1). */
 export const PAGE_TITLES: Record<PageId, string> = {
@@ -48,8 +75,20 @@ export const PAGE_TITLES: Record<PageId, string> = {
   diagnostics: "Диагностика",
   knowledge: "Знания",
   skills: "Скилы",
+  digests: "Дайджесты",
+  radar: "Радар",
+  attention: "Нужен ты",
+  optimization: "Оптимизация",
   search: "Поиск",
   docs: "Документация",
+  meetings: "Встречи",
+  learning: "Чему я научился",
+  dayplan: "План дня",
+  contacts: "Контакты",
+  commitments: "Обязательства",
+  inbox: "Inbox",
+  external: "Внешние исполнители",
+  compute: "Компьютеры",
 };
 
 /** Ключи localStorage для ширины/свёрнутости колонки «список задач» (T036). */
@@ -96,6 +135,50 @@ export default function App() {
   // Редизайн реестра (апрув 20.11): живой счётчик дел, ждущих решения,
   // WS-события реестра + звук/тост при новом деле.
   const chief = useChiefAttention();
+  // Радар (ревью T1502, F001): немедленный тост urgent-сигнала по WS.
+  const radarAlert = useRadarAttention();
+
+  // Центр «Нужен ты» (промпт 09/30): глобальный счётчик дел, ждущих решения.
+  const [attentionCount, setAttentionCount] = useState(0);
+  useEffect(() => {
+    let closed = false;
+    const load = () => {
+      getAttentionCount()
+        .then((c) => { if (!closed) setAttentionCount(c.pending); })
+        .catch(() => {});
+    };
+    load();
+    const iv = window.setInterval(load, 60_000);
+    return () => { closed = true; window.clearInterval(iv); };
+  }, []);
+
+  // Диспетчер обязательств (промпт 07/30): счётчик просрочки для бейджа.
+  const [overdueCount, setOverdueCount] = useState(0);
+  useEffect(() => {
+    let closed = false;
+    const load = () => {
+      getCommitmentsCount()
+        .then((c) => { if (!closed) setOverdueCount(c.overdue); })
+        .catch(() => {});
+    };
+    load();
+    const iv = window.setInterval(load, 60_000);
+    return () => { closed = true; window.clearInterval(iv); };
+  }, []);
+
+  // Универсальный Inbox (промпт 08/30): счётчик новых/неясных для бейджа.
+  const [inboxCount, setInboxCount] = useState(0);
+  useEffect(() => {
+    let closed = false;
+    const load = () => {
+      getInboxCount()
+        .then((c) => { if (!closed) setInboxCount(c.new + c.unclassified); })
+        .catch(() => {});
+    };
+    load();
+    const iv = window.setInterval(load, 60_000);
+    return () => { closed = true; window.clearInterval(iv); };
+  }, []);
 
   // Command Palette (Этап 10, T522): Cmd/Ctrl+K открывает палитру команд;
   // раньше это сочетание вело сразу на страницу поиска — поиск остался
@@ -142,7 +225,9 @@ export default function App() {
       w === "knowledge" ||
       w === "skills" ||
       w === "search" ||
-      w === "docs"
+      w === "docs" ||
+      w === "learning" ||
+      w === "attention"
     ) {
       setPage(w as PageId);
     }
@@ -320,6 +405,33 @@ export default function App() {
                 ✕ {page === "home" ? "К списку задач" : "Закрыть"}
               </button>
             )}
+            {attentionCount > 0 && (
+              <button
+                onClick={() => openPage("attention")}
+                className="rounded-md border border-amber-500/60 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 hover:bg-amber-500/20"
+                title={`Нужен ты: ждут решения — ${attentionCount}. Открыть центр`}
+              >
+                ⏳ {attentionCount}
+              </button>
+            )}
+            {overdueCount > 0 && (
+              <button
+                onClick={() => openPage("commitments")}
+                className="rounded-md border border-red-500/60 bg-red-500/10 px-2 py-0.5 text-xs font-medium text-red-500 hover:bg-red-500/20"
+                title={`Обязательства: просрочено — ${overdueCount}. Открыть диспетчер`}
+              >
+                ⏰ {overdueCount}
+              </button>
+            )}
+            {inboxCount > 0 && (
+              <button
+                onClick={() => openPage("inbox")}
+                className="rounded-md border border-link/60 bg-link/10 px-2 py-0.5 text-xs font-medium text-link hover:bg-link/20"
+                title={`Inbox: новых/неясных — ${inboxCount}. Открыть очередь`}
+              >
+                📥 {inboxCount}
+              </button>
+            )}
             {(!page || page !== "home") && (
               <button
                 onClick={() => {
@@ -378,6 +490,26 @@ export default function App() {
                 <ChiefOfStaffPage onClose={closePage} onOpenTask={openTask} chiefSignal={chief.signal} />
               </Suspense>
             )}
+            {page === "digests" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю дайджесты…</div>}>
+                <DigestsPanel onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "attention" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю центр…</div>}>
+                <AttentionCenter onClose={closePage} onOpenTask={openTask} />
+              </Suspense>
+            )}
+            {page === "radar" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю радар…</div>}>
+                <RadarPanel onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "optimization" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю оптимизацию…</div>}>
+                <OptimizationPanel onClose={closePage} onOpenTask={openTask} />
+              </Suspense>
+            )}
             {page === "knowledge" && <KnowledgeWindow onClose={closePage} />}
             {page === "skills" && (
               <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю скилы…</div>}>
@@ -385,6 +517,42 @@ export default function App() {
               </Suspense>
             )}
             {page === "docs" && <DocsPage onClose={closePage} />}
+            {page === "learning" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю правила…</div>}>
+                <LearningWindow onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "dayplan" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю план дня…</div>}>
+                <DayPlanPage onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "contacts" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю контакты…</div>}>
+                <ContactsPanel onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "commitments" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю обязательства…</div>}>
+                <CommitmentsPage onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "inbox" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю Inbox…</div>}>
+                <InboxPage onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "external" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю внешних исполнителей…</div>}>
+                <ExternalAgentsPage onClose={closePage} />
+              </Suspense>
+            )}
+            {page === "compute" && <ComputePanel onClose={closePage} />}
+            {page === "meetings" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю встречи…</div>}>
+                <MeetingsPage onClose={closePage} />
+              </Suspense>
+            )}
             {page === "search" && (
               <SearchPage
                 seed={searchSeed}
@@ -445,6 +613,9 @@ export default function App() {
         )}
         {/* Редизайн реестра (апрув 20.11): всплывающая карточка о деле,
             готовом к решению владельца. Клик открывает «Мои дела». */}
+        {/* T2879: плашка устаревшего бандла — открытая вкладка рисует новые
+           заметки старым кодом после пересборки фронта. */}
+        <StaleBundleBanner />
         {chief.notice && page !== "clone" && (
           <div
             role="alert"
@@ -469,6 +640,38 @@ export default function App() {
               }}
             >
               Открыть «Мои дела»
+            </button>
+          </div>
+        )}
+        {/* Радар (ревью T1502, F001): немедленный тост срочного сигнала —
+            WS radar:signal, только urgent; остальные ждут на странице «Радар». */}
+        {radarAlert.notice && page !== "clone" && (
+          <div
+            role="alert"
+            className="fixed bottom-4 left-4 z-50 w-80 rounded-xl border border-edge bg-panel p-4 shadow-lg"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-sm font-semibold">🚨 Радар: срочный сигнал</p>
+              <button
+                onClick={radarAlert.dismissNotice}
+                aria-label="Скрыть"
+                className="shrink-0 text-xs text-muted hover:text-text"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="mt-1 truncate text-sm">{radarAlert.notice.title}</p>
+            {radarAlert.notice.evidence && (
+              <p className="mt-1 truncate text-xs text-muted">{radarAlert.notice.evidence}</p>
+            )}
+            <button
+              className="mt-3 rounded-lg border border-edge px-3 py-2 text-sm hover:bg-panel-2"
+              onClick={() => {
+                radarAlert.dismissNotice();
+                openPage("radar");
+              }}
+            >
+              Открыть «Радар»
             </button>
           </div>
         )}

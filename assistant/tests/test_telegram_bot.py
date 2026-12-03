@@ -16,6 +16,10 @@ def tg_env(tmp_path, monkeypatch):
     локальный API. Возвращает dict с реестром вызовов API."""
     monkeypatch.setattr(config, "META", tmp_path / "meta")
     (tmp_path / "meta").mkdir(parents=True, exist_ok=True)
+    # голосовой конвейер (T1512) пишет VoiceRequest в state/voice —
+    # изолируем, иначе тесты копят запросы (и idempotency-дубли) в боевой state
+    monkeypatch.setattr(config, "VOICE", tmp_path / "voice")
+    (tmp_path / "voice").mkdir(parents=True, exist_ok=True)
     # F001 (инцидент T893): write_settings пишет в config.SETTINGS_JSON —
     # без патча прогон тестов затирал боевой state/settings.json;
     # apply_settings вдобавок мутирует глобальный конфиг (LLM_DISABLED и др.)
@@ -453,6 +457,231 @@ def test_shared_client_reused_and_reset(tg_env, monkeypatch):
         lambda r: hx.Response(200)), None) is None
     asyncio.run(tg_client.drop_shared_client())
     assert tg_client._shared is None
+
+
+def _stub_transport(monkeypatch, order, fail_mode):
+    """Подменить общий клиент bot_post заглушкой: пишет порядок режимов в
+    order, валится на режиме fail_mode (None — прямое, строка — прокси)."""
+    import httpx as hx
+
+    class Stub:
+        def __init__(self, mode):
+            order.append(mode)
+            self.mode = mode
+
+        async def post(self, url, json=None, timeout=None):
+            if self.mode == fail_mode:
+                raise hx.ConnectTimeout("t")
+            return hx.Response(200, json={"ok": True})
+
+    async def noop_drop():
+        return None
+
+    monkeypatch.setattr(tg_client, "_shared_client",
+                        lambda c, transport, mode: Stub(mode))
+    monkeypatch.setattr(tg_client, "drop_shared_client", noop_drop)
+
+
+def test_bot_post_proxy_fallback_to_direct(tg_env, monkeypatch):
+    """T1485: при сбое прокси вызов повторяется напрямую; рабочий режим
+    запоминается и следующим пробуется первым."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", None)
+    order: list = []
+    _stub_transport(monkeypatch, order, fail_mode="socks5://p")
+    tmo = hx.Timeout(15, connect=10)
+    r = asyncio.run(tg_client.bot_post("https://x", dict(), tmo,
+                                       token="t", proxy="socks5://p"))
+    assert r.status_code == 200
+    assert order == ["socks5://p", None]
+    assert tg_client._proxy_ok is False
+    order.clear()
+    r = asyncio.run(tg_client.bot_post("https://x", dict(), tmo,
+                                       token="t", proxy="socks5://p"))
+    assert r.status_code == 200
+    assert order == [None]
+
+
+def test_bot_post_direct_recovery_to_proxy(tg_env, monkeypatch):
+    """T1485: работали напрямую, прямое упало — успех через прокси возвращает
+    прокси первым режимом."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", False)
+    order: list = []
+    _stub_transport(monkeypatch, order, fail_mode=None)
+    tmo = hx.Timeout(15, connect=10)
+    r = asyncio.run(tg_client.bot_post("https://x", dict(), tmo,
+                                       token="t", proxy="socks5://p"))
+    assert r.status_code == 200
+    assert order == [None, "socks5://p"]
+    assert tg_client._proxy_ok is True
+    order.clear()
+    r = asyncio.run(tg_client.bot_post("https://x", dict(), tmo,
+                                       token="t", proxy="socks5://p"))
+    assert r.status_code == 200
+    assert order == ["socks5://p"]
+
+
+def test_bot_post_all_modes_fail_raises(tg_env, monkeypatch):
+    """T1485: полный отказ (прокси и прямое) — исключение после всех трёх
+    попыток [прокси, прямо, прокси]; поллер поймает и повторит по бэкоффу."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", None)
+    order: list = []
+
+    class Stub:
+        def __init__(self, mode):
+            order.append(mode)
+
+        async def post(self, url, json=None, timeout=None):
+            raise hx.ConnectTimeout("t")
+
+    async def noop_drop():
+        return None
+
+    monkeypatch.setattr(tg_client, "_shared_client",
+                        lambda c, transport, mode: Stub(mode))
+    monkeypatch.setattr(tg_client, "drop_shared_client", noop_drop)
+    with pytest.raises(hx.ConnectTimeout):
+        asyncio.run(tg_client.bot_post(
+            "https://x", dict(), hx.Timeout(15, connect=10),
+            token="t", proxy="socks5://p"))
+    assert order == ["socks5://p", None, "socks5://p"]
+
+
+def test_bot_post_no_proxy_single_retry(tg_env, monkeypatch):
+    """T1485: без прокси поведение T981 сохранено — один повтор на свежем
+    соединении, никаких переключений режимов."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", None)
+    order: list = []
+
+    class Flaky:
+        """Первый post валится, второй (свежее соединение) проходит."""
+
+        def __init__(self, mode):
+            order.append(mode)
+
+        async def post(self, url, json=None, timeout=None):
+            if len(order) == 1:
+                raise hx.ConnectTimeout("t")
+            return hx.Response(200, json={"ok": True})
+
+    async def noop_drop():
+        return None
+
+    monkeypatch.setattr(tg_client, "_shared_client",
+                        lambda c, transport, mode: Flaky(mode))
+    monkeypatch.setattr(tg_client, "drop_shared_client", noop_drop)
+    r = asyncio.run(tg_client.bot_post("https://x", dict(),
+                                       hx.Timeout(15, connect=10),
+                                       token="t", proxy=None))
+    assert r.status_code == 200
+    assert order == [None, None]
+
+
+def test_bot_post_proxy_error_falls_back(tg_env, monkeypatch):
+    """T1485 rework F001: ProxyError/ReadError/WriteError — тоже транспортные
+    сбои; при ProxyError на прокси вызов повторяется напрямую, а не падает
+    с первой попытки."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", None)
+    order: list = []
+
+    class ProxyDead:
+        def __init__(self, mode):
+            order.append(mode)
+            self.mode = mode
+
+        async def post(self, url, json=None, timeout=None):
+            if self.mode:
+                raise hx.ProxyError("403 Forbidden")
+            return hx.Response(200, json=dict(ok=True))
+
+    async def noop_drop():
+        return None
+
+    monkeypatch.setattr(tg_client, "_shared_client",
+                        lambda c, transport, mode: ProxyDead(mode))
+    monkeypatch.setattr(tg_client, "drop_shared_client", noop_drop)
+    r = asyncio.run(tg_client.bot_post("https://x", dict(),
+                                       hx.Timeout(15, connect=10),
+                                       token="t", proxy="socks5://p"))
+    assert r.status_code == 200
+    assert order == ["socks5://p", None]
+    assert tg_client._proxy_ok is False
+
+
+def test_get_file_http_error_switches_mode(tg_env, monkeypatch):
+    """T1485 rework F002: HTTP-ошибка скачивания через прокси — пробуется
+    прямое; прокси запоминается рабочим только после фактического успеха
+    (раньше _remember_mode стоял до проверки статуса)."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", None)
+    responses = [hx.Response(500), hx.Response(200, content=b"voice")]
+    modes_used: list = []
+
+    class FakeHttp:
+        """Подмена AsyncClient в get_file: помнит режим, отдаёт ответы."""
+        def __init__(self, timeout=None, proxy=None, transport=None):
+            modes_used.append(proxy)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url):
+            return responses.pop(0)
+
+    monkeypatch.setattr(tg_client.httpx, "AsyncClient", FakeHttp)
+    cl = tg_client.TgClient(token="t", proxy="socks5://p")
+
+    async def fake_call(method, payload=None, timeout=15.0):
+        return 200, dict(result=dict(file_path="voice/msg.ogg"))
+
+    monkeypatch.setattr(cl, "call", fake_call)
+    name, data = asyncio.run(cl.get_file("fid"))
+    assert name == "msg.ogg" and data == b"voice"
+    assert modes_used == ["socks5://p", None]
+    assert not responses
+    assert tg_client._proxy_ok is False
+
+
+def test_get_file_http_error_both_modes_fail(tg_env, monkeypatch):
+    """T1485 rework F002: HTTP-ошибки в обоих режимах — (None, None), режим
+    не запомнен вовсе (ни прокси, ни прямое)."""
+    import httpx as hx
+    monkeypatch.setattr(tg_client, "_proxy_ok", None)
+    responses = [hx.Response(500), hx.Response(502)]
+    modes_used: list = []
+
+    class FakeHttp:
+        def __init__(self, timeout=None, proxy=None, transport=None):
+            modes_used.append(proxy)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url):
+            return responses.pop(0)
+
+    monkeypatch.setattr(tg_client.httpx, "AsyncClient", FakeHttp)
+    cl = tg_client.TgClient(token="t", proxy="socks5://p")
+
+    async def fake_call(method, payload=None, timeout=15.0):
+        return 200, dict(result=dict(file_path="voice/msg.ogg"))
+
+    monkeypatch.setattr(cl, "call", fake_call)
+    name, data = asyncio.run(cl.get_file("fid"))
+    assert name is None and data is None
+    assert modes_used == ["socks5://p", None]
+    assert not responses
+    assert tg_client._proxy_ok is None
 
 
 def test_task_card_missing_shows_stale_message(tg_env):
@@ -936,9 +1165,13 @@ def test_voice_with_stt_confirms_then_creates(tg_env, monkeypatch):
     assert not [c for c in tg_env["calls"]
                 if c[0] == "POST" and c[1] == "/api/tasks"]
     asyncio.run(router.handle_update(upd_callback("b:confirm", uid=16), cl))
-    created = [c for c in tg_env["calls"]
-               if c[0] == "POST" and c[1] == "/api/tasks"]
-    assert created and created[0][2]["text"] == "Погода в Шарм-эль-Шейхе по часам"
+    # T1512: подтверждение исполняется через голосовой конвейер
+    # (store.create_task), а не POST /api/tasks — проверяем факт создания
+    from server import store as store_mod
+    tasks = [t for p in config.TASKS.rglob("*.md")
+             if (t := store_mod.read_task(p.stem))]
+    assert len(tasks) == 1
+    assert tasks[0]["title"].startswith("Погода в Шарм-эль-Шейхе")
 
 
 def test_voice_stt_failure_reports(tg_env, monkeypatch):

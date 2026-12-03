@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"tradertip/internal/broker"
-	"tradertip/internal/risk"
 )
 
 // Файл web_orders.go — заявки и режимы: список заявок, переключение авто/ручного,
@@ -41,7 +40,8 @@ type ordersResp struct {
 
 type orderView struct {
 	*PendingOrder
-	PfAvg float64 `json:"pfAvg,omitempty"` // средняя цена покупки тикера в портфеле
+	PfAvg              float64  `json:"pfAvg,omitempty"` // средняя цена покупки тикера в портфеле
+	RemainingExitGross *float64 `json:"remainingExitGross,omitempty"`
 	// DeltaTotal/DeltaPct без omitempty: при значении 0 поле не должно пропадать из JSON —
 	// JS берёт их как числа (иначе undefined ломал рендер блока «Заявки» через fmtNum).
 	DeltaTotal float64 `json:"deltaTotal"` // дельта общей суммы (цена заявки − портфель) × кол-во
@@ -52,6 +52,10 @@ type orderView struct {
 }
 
 func enrichOrders(orders []*PendingOrder, positions []Position, protectPct float64) []*orderView {
+	byTicker := make(map[string]Position, len(positions))
+	for _, position := range positions {
+		byTicker[position.Ticker] = position
+	}
 	out := make([]*orderView, 0, len(orders))
 	for _, p := range orders {
 		v := &orderView{PendingOrder: p}
@@ -59,11 +63,19 @@ func enrichOrders(orders []*PendingOrder, positions []Position, protectPct float
 			v.ProtectPct = protectPct
 		}
 		if p.Price > 0 && p.StateIssue == "" {
-			avg := avgFor(positions, p.Ticker)
+			position := byTicker[p.Ticker]
+			avg := position.AvgPrice
 			if avg > 0 {
 				v.PfAvg = avg
 				v.DeltaTotal = (p.Price - avg) * float64(p.Shares)
 				v.DeltaPct = (p.Price/avg - 1) * 100
+				remaining := p.Shares - p.Filled
+				if !p.IsBuy && !p.Short && p.ExecutionType == "limit" &&
+					(p.Status == statusWorking || p.Status == statusPartial) && p.Filled >= 0 &&
+					remaining > 0 && remaining <= position.Qty {
+					gross := (p.Price - avg) * float64(remaining)
+					v.RemainingExitGross = &gross
+				}
 			}
 		}
 		out = append(out, v)
@@ -154,17 +166,7 @@ func entryProfileObservation(eng *Engine, at time.Time) (state, hold string, beh
 // The submission path rolls accounting forward. A dashboard read must never
 // advance the session or apply yesterday's loss limit to today's entries.
 func currentProactiveBudgetReason(eng *Engine, now time.Time) string {
-	if eng == nil || eng.cfg.Proactive == nil {
-		return ""
-	}
-	budget, reason := eng.cfg.Proactive.BudgetStatus()
-	today := now.In(risk.MSK).Format("2006-01-02")
-	if budget.Date > today {
-		return "дата учёта опережает текущую сессию"
-	}
-	if budget.Date != today {
-		return ""
-	}
+	_, reason := proactiveBudgetForDisplay(eng, now)
 	return reason
 }
 
@@ -172,7 +174,16 @@ func tradeSessionStatus(eng *Engine, marketOpen bool, cycle cycleObservation, no
 	switch {
 	case eng == nil:
 		return "автоторговля не запущена — добавьте --trade, чтобы заявки создавались"
+	case eng.needsWorkingOrderSync():
+		return "Движок ждёт повторной сверки рабочих заявок с брокером"
 	case eng.requiresReconciliation():
+		eng.mu.Lock()
+		issues, uncertain := eng.accountingOrderViewLocked()
+		pendingClose := len(issues) == 1 && issues["*"] == closedTradePublicationPendingReason && len(uncertain) == 0
+		eng.mu.Unlock()
+		if pendingClose {
+			return "Новые входы ждут записи закрытой сделки в историю"
+		}
 		return "новые входы запрещены — требуется сверка заявок и учёта с брокером"
 	}
 	eng.mu.Lock()
@@ -182,17 +193,14 @@ func tradeSessionStatus(eng *Engine, marketOpen bool, cycle cycleObservation, no
 	venue := schedule.decision(session, "", now)
 	if !marketOpen {
 		if schedule != nil && !venue.EntryAllowed {
-			return "Новые входы закрыты · " + venue.entryError().Error()
+			return "Новые входы закрыты · " + venue.displayEntryWindowReason(window, now)
 		}
 		return "Движок ожидает начала своего торгового окна"
 	}
 	if code, reason, _ := eng.entryRiskForDisplay(now, venue); code != "" {
 		return "пауза по риску: " + reason
 	}
-	if err := venue.entryError(); err != nil {
-		return "Новые входы закрыты · " + err.Error()
-	}
-	if reason := venue.configuredWindowReason(window, now); reason != "" {
+	if reason := venue.displayEntryWindowReason(window, now); reason != "" {
 		return "Новые входы закрыты · " + reason
 	}
 	if reason := restingLimitReason(schedule, session, now); reason != "" {
@@ -211,7 +219,7 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 	if d.eng != nil {
 		resp.TradeOn = true
 		if audit := d.eng.decisionAudit; audit != nil && audit.journal != nil {
-			status := audit.journal.recordingStatus()
+			status := audit.recordingStatus()
 			resp.DecisionAudit = &status
 		}
 		resp.Manual = d.eng.Manual()
@@ -225,9 +233,9 @@ func (d *dashboard) apiOrdersHandler(w http.ResponseWriter, r *http.Request) {
 		// supply a current average when the broker account is unavailable.
 		visible := recentOrders(d.eng.Orders(), time.Now())
 		var positions []Position
-		if _, ok := d.br.(broker.AccountSnapshotter); ok && len(visible) > 0 {
-			if snapshot, err := broker.ReadAccountSnapshotContext(r.Context(), d.br); err == nil {
-				positions = toMainPositions(snapshot.Positions)
+		if len(visible) > 0 {
+			if account, err := d.readDashboardAccount(r.Context(), dashboardAccountPoll(r)); err == nil {
+				positions = toMainPositions(account.snapshot.Positions)
 			}
 		}
 		resp.Orders = enrichOrders(visible, positions, d.eng.ProtectPct())
@@ -392,6 +400,7 @@ func (d *dashboard) apiOrderClearHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (d *dashboard) handleOrderAction(w http.ResponseWriter, r *http.Request, cancel bool) {
+	noStore(w)
 	if r.Method != http.MethodPost {
 		http.Error(w, "ожидается POST", http.StatusMethodNotAllowed)
 		return
@@ -411,8 +420,11 @@ func (d *dashboard) handleOrderAction(w http.ResponseWriter, r *http.Request, ca
 		return
 	}
 	var err error
+	var outcome orderCancelResult
 	if cancel {
-		err = d.eng.CancelObservedContext(r.Context(), in.ID, in.BrokerOrderID, in.Revision)
+		outcome, err = d.eng.cancelObservedContext(r.Context(), in.ID, &orderCancelObservation{
+			BrokerID: in.BrokerOrderID, Revision: in.Revision,
+		})
 	} else {
 		if len(in.Revision) != 64 {
 			http.Error(w, "обновите список заявок: нужна версия показанного предложения", http.StatusBadRequest)
@@ -425,5 +437,12 @@ func (d *dashboard) handleOrderAction(w http.ResponseWriter, r *http.Request, ca
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if cancel {
+		_ = json.NewEncoder(w).Encode(struct {
+			OK bool `json:"ok"`
+			orderCancelResult
+		}{true, outcome})
+		return
+	}
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }

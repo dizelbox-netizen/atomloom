@@ -184,7 +184,7 @@ func ownerOnlyProfileFlag(name string) bool {
 	switch name {
 	case "live", "live-confirm", "live-capital-limit", "sandbox", "trade", "broker", "account", "dashboard-lock-fd",
 		"token", "token-file", "data", "journal", "portfolio", "profile", "risk-config", "show-risk-config",
-		"portfolio-profile", "portfolio-profile-key":
+		"portfolio-profile", "portfolio-profile-key", "ai2-shared-read":
 		return true
 	}
 	return false

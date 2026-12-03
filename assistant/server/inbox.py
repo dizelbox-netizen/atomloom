@@ -1,0 +1,754 @@
+"""Универсальный Inbox (промпт 08/30, волна P1, задача T1507).
+
+Единая очередь triage разрешённых событий из почты, рабочих чатов,
+Telegram, документов и задач: элемент попадает в очередь идемпотентным
+ingest'ом, классифицируется детерминированной эвристикой (task/idea/
+event/reference/ignore; неоднозначное — uncertain без действий),
+владелец решает судьбу элемента в UI: классифицирует, привязывает к
+существующим задачам, создаёт задачу с трассировкой первоисточника
+или архивирует.
+
+Хранилище — markdown+frontmatter в state/inbox_items/ (state/ — источник
+истины, паттерн contacts.py/commitments.py: файл — правды носитель,
+атомарная запись, история событий в frontmatter). state/inbox/ НЕ трогаем:
+это каталог загруженных файлов владельца; элементы ссылаются на него
+через content_ref.
+
+Правила владельца (server/inbox_rules.py, уточнение 03.12) применяются
+сразу при ingest'е: типовое письмо/пост автоматически помечается
+прочитанным (EWS IsRead), уходит в архив или и то и другое.
+
+Ключевые правила:
+- Стабильный item_id = хэш (source + external_id + content_version):
+  повторный ingest того же события не создаёт дубль (п. 4 промпта).
+- Классификатор — детерминированная эвристика по лексическим маркерам,
+  без LLM (проверяемость в тестах). uncertain никаких действий не
+  создаёт (п. 6): карточка ждёт решения владельца.
+- Скоуп-изоляция (п. 3): элемент имеет scope personal|work; элемент с
+  scope=personal не виден при выборке work (личное письмо недоступно
+  рабочей роли).
+- Ссылки (linking) — предложение по пересечению токенов с открытыми
+  задачами (store.list_tasks); присоединение — явное решение владельца.
+- Создание задачи — через штатный store.create_task + append_note с
+  трассировкой; повторный вызов не плодит задач (created_task_id).
+- Bulk triage — только безопасные действия (archive/classify) с undo
+  из history и audit-событиями (п. 9).
+- Недоступный источник фиксируется в реестре источников как degraded,
+  watermark источника переживает рестарт (п. 10).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from server import config
+from server.store import _parse_frontmatter, atomic_write_text
+
+SCHEMA_VERSION = 1
+
+SOURCES = ("email", "telegram", "chat", "document", "task", "manual",
+           "chatzone", "jira", "calendar")
+ITEM_TYPES = ("message", "document", "attachment")
+SCOPES = ("personal", "work")
+CLASSES = ("task", "idea", "event", "reference", "ignore")
+CLASSIFICATIONS = ("unclassified",) + CLASSES
+STATUSES = ("new", "triaged", "archived")
+CONFIDENCE = ("high", "medium", "low")
+
+_LOCK = threading.RLock()
+
+_MAX_TEXT = 20_000      # тело события в записи (согласовано с коллектором)
+_MAX_INGEST_TEXT = 200_000  # контролируемый отказ на чрезмерном тексте
+_MAX_ATTACHMENTS = 10
+_MAX_BULK = 100
+
+ITEM_FIELDS = ("source", "external_id", "content_version", "thread_ref",
+               "item_type", "sender", "received_at", "title", "preview",
+               "content_ref", "permissions", "scope", "classification",
+               "confidence", "rationale", "evidence", "processing_status",
+               "linked_task_ids", "created_task_id", "account", "channel",
+               "snoozed_until")
+
+
+def enabled() -> bool:
+    return bool(getattr(config, "INBOX_ENABLED", True))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _parse_ts(value) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _dir() -> Path:
+    p = Path(config.STATE) / "inbox_items"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+# --- frontmatter-хранилище (паттерн contacts.py/commitments.py) ----------------
+
+def _encode(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int):
+        return str(value)
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _dump(entry: dict) -> None:
+    order = ["item_id", "schema_version"] + list(ITEM_FIELDS) + [
+        "created", "updated", "version", "history"]
+    lines = ["---"]
+    for key in order:
+        if key in entry and entry[key] is not None:
+            lines.append("%s: %s" % (key, _encode(entry[key])))
+    lines.append("---")
+    atomic_write_text(
+        _dir() / (str(entry["item_id"]) + ".md"),
+        "\n".join(lines) + "\n\n" + str(entry.get("body") or "") + "\n")
+
+
+def _read(p: Path) -> dict | None:
+    if p.name.startswith("_"):
+        return None
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    meta, body = _parse_frontmatter(raw)
+    if not meta.get("item_id"):
+        return None
+    entry = dict(meta)
+    entry["body"] = body.strip()
+    try:
+        entry["version"] = int(meta.get("version") or 1)
+    except (TypeError, ValueError):
+        entry["version"] = 1
+    return entry
+
+
+def _bump(entry: dict, action: str, actor: str, extra: dict | None = None) -> None:
+    """Событие InboxAction в истории + ревизия (audit для bulk/undo)."""
+    entry["updated"] = _now()
+    entry["version"] = int(entry.get("version") or 1) + 1
+    rec = dict(at=entry["updated"], action=action, by=str(actor or "agent"))
+    if extra:
+        rec.update(extra)
+    entry.setdefault("history", []).append(rec)
+
+
+def _list_all() -> list:
+    out = []
+    for p in sorted(_dir().glob("*.md")):
+        entry = _read(p)
+        if entry is not None:
+            out.append(entry)
+    return out
+
+
+def get(item_id: str) -> dict | None:
+    p = _dir() / (str(item_id) + ".md")
+    if not p.exists():
+        return None
+    return _read(p)
+
+
+def item_id(source: str, external_id: str, content_version: str = "1") -> str:
+    raw = "\x00".join((str(source), str(external_id), str(content_version)))
+    return "inb-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+
+
+# --- валидация ----------------------------------------------------------------
+
+def validate(payload: dict) -> list:
+    errors = []
+    source = str(payload.get("source") or "").strip()
+    if source not in SOURCES:
+        errors.append("source: разрешены %s" % ", ".join(SOURCES))
+    if not str(payload.get("external_id") or "").strip():
+        errors.append("external_id не может быть пустым")
+    if not (str(payload.get("title") or "").strip()
+            or str(payload.get("text") or "").strip()):
+        errors.append("нужен title или text: пустое событие не сохраняется")
+    scope = str(payload.get("scope") or "work")
+    if scope not in SCOPES:
+        errors.append("scope: разрешены %s" % ", ".join(SCOPES))
+    item_type = str(payload.get("item_type") or "message")
+    if item_type not in ITEM_TYPES:
+        errors.append("item_type: разрешены %s" % ", ".join(ITEM_TYPES))
+    if payload.get("received_at") and _parse_ts(payload["received_at"]) is None:
+        errors.append("received_at: дата ISO 8601")
+    cls = str(payload.get("classification") or "")
+    if cls and cls not in CLASSIFICATIONS:
+        errors.append("classification: разрешены %s"
+                      % ", ".join(CLASSIFICATIONS))
+    return errors
+
+
+# --- классификатор (детерминированный, п. 5) ------------------------------------
+
+_URL_RE = re.compile(r"https?://[^\s)>\]]+", re.IGNORECASE)
+
+MARKERS = dict(
+    task=("сделай", "сделать", "нужно", "надо", "срочно", "дедлайн",
+          "срок", "напомни", "подготовь", "подготовить", "прислать",
+          "пришли", "проверь", "исправь", "добавь", "обнови", "задача",
+          "поручение", "требуется", "прошу", "выполни"),
+    idea=("идея", "идею", "идеи", "предлагаю", "предложение", "давай",
+          "а что если", "мысль", "концепция", "почему бы не"),
+    event=("встреча", "созвон", "митап", "приглашение",
+           "календарь", "встретимся", "собрание", "вебинар",
+           "созвонимся"),
+    reference=("ссылка", "документ", "документация", "статья", "спека",
+               "спецификация", "инструкция", "гайд", "confluence",
+               "вики", "презентация", "прочти", "почитать"),
+    ignore=("реклама", "спам", "рассылка", "уведомление", "уведомляем",
+            "промо", "акция", "подписка", "отписаться"),
+)
+
+
+def _markers_for(low: str) -> dict:
+    found = dict()
+    for cls, words in MARKERS.items():
+        hits = []
+        for w in words:
+            if re.search(r"(?<![a-zа-яё])%s" % re.escape(w), low):
+                hits.append(w)
+        if hits:
+            found[cls] = hits
+    if _URL_RE.search(low):
+        found.setdefault("reference", []).append("url")
+    return found
+
+
+def classify_text(title: str, text: str) -> dict:
+    """Классификация события по лексическим маркерам (п. 5 промпта):
+    возвращает classification, confidence, rationale, evidence. Ноль
+    маркеров или ничья классов → uncertain: classification остаётся
+    unclassified, confidence=low — неоднозначное не превращается в факт
+    (п. 6), карточку решает владелец."""
+    low = (str(title or "") + "\n" + str(text or "")).lower()
+    found = _markers_for(low)
+    if not found:
+        return dict(classification="unclassified", confidence="low",
+                    rationale="лексические маркеры не найдены — требуется "
+                              "решение владельца",
+                    evidence=[])
+    ranked = sorted(found.items(), key=lambda kv: -len(kv[1]))
+    top_cls, top_hits = ranked[0]
+    tie = len(ranked) > 1 and len(ranked[1][1]) == len(top_hits)
+    if tie:
+        classes = ", ".join(sorted(found))
+        return dict(classification="unclassified", confidence="low",
+                    rationale="равные сигналы разных классов (%s) — "
+                              "требуется решение владельца" % classes,
+                    evidence=sorted(sum(found.values(), [])))
+    confidence = "high" if len(top_hits) >= 2 else "medium"
+    return dict(
+        classification=top_cls, confidence=confidence,
+        rationale="лексика класса «%s»: %s" % (top_cls, ", ".join(top_hits)),
+        evidence=top_hits)
+
+
+# --- ingest (идемпотентный, п. 4) -----------------------------------------------
+
+def ingest(payload: dict, actor: str = "agent") -> dict:
+    """Сохранить событие в очереди (идемпотентно): source + external_id +
+    content_version → стабильный item_id. Повторный ingest того же
+    события возвращает существующий элемент без дубля. Чрезмерный текст —
+    контролируемая ошибка ValueError. Автоклассификация — сразу при
+    ingest'е (uncertain остаётся unclassified без действий)."""
+    errs = validate(payload)
+    if errs:
+        raise ValueError("; ".join(errs))
+    text = str(payload.get("text") or "")
+    if len(text) > _MAX_INGEST_TEXT:
+        raise ValueError(
+            "text превышает %s знаков (%s) — контролируемый отказ: "
+            "сохраните содержимое во вложение (state/inbox/) и передайте "
+            "content_ref" % (_MAX_INGEST_TEXT, len(text)))
+    with _LOCK:
+        iid = item_id(payload["source"], payload["external_id"],
+                      payload.get("content_version") or "1")
+        existing = get(iid)
+        if existing is not None:
+            return dict(item=existing, repeated=True, created=False)
+        cls = classify_text(payload.get("title"), text)
+        entry = dict(item_id=iid, schema_version=SCHEMA_VERSION)
+        for f in ITEM_FIELDS:
+            v = payload.get(f)
+            if v is not None:
+                entry[f] = v
+        entry.setdefault("content_version", "1")
+        entry.setdefault("item_type", "message")
+        entry.setdefault("permissions", "owner")
+        entry.setdefault("scope", "work")
+        entry.setdefault("classification", cls["classification"])
+        entry.setdefault("confidence", cls["confidence"])
+        entry["rationale"] = str(payload.get("rationale") or cls["rationale"])
+        entry["evidence"] = cls["evidence"]
+        entry.setdefault("processing_status", "new")
+        entry["linked_task_ids"] = [
+            str(t).strip() for t in (payload.get("linked_task_ids") or [])
+            if str(t).strip()][:10]
+        entry.setdefault("title", text[:120])
+        entry["preview"] = str(payload.get("preview")
+                               or text[:200] or entry["title"])
+        entry.setdefault("received_at", _now())
+        entry["created"] = _now()
+        entry["updated"] = entry["created"]
+        entry["version"] = 1
+        entry["history"] = [dict(at=entry["created"], action="ingested",
+                                 by=str(actor or "agent"),
+                                 source=entry["source"],
+                                 classification=entry["classification"],
+                                 confidence=entry["confidence"])]
+        entry["body"] = text[:_MAX_TEXT]
+        _dump(entry)
+        # Правила владельца (уточнение 03.12, «как в Outlook») применяются
+        # сразу при ingest'е — на любом пути поступления (коллектор, API,
+        # вручную). Правило — заранее данное владельцем поручение; сбой
+        # правила не отменяет созданный элемент.
+        try:
+            from server import inbox_rules
+            applied = inbox_rules.apply_rules(iid, dict(
+                source=entry["source"],
+                sender=str(entry.get("sender") or ""),
+                subject=str(entry.get("title") or ""),
+                channel=str(entry.get("channel") or "")))
+            if applied:
+                fresh = get(iid)
+                if fresh is not None:
+                    entry = fresh
+        except Exception:
+            pass
+        return dict(item=entry, repeated=False, created=True)
+
+
+# --- скоуп-изоляция ---------------------------------------------------------------
+
+def get_scoped(item_id: str, scope: str = "all") -> dict:
+    """Элемент с учётом скоупа: рабочая выборка (scope=work) не видит
+    личные элементы (п. 3 промпта) — LookupError → 404 на уровне API."""
+    entry = get(item_id)
+    if entry is None:
+        raise LookupError(item_id)
+    if scope not in ("all", "", None) \
+            and str(entry.get("scope") or "work") != scope:
+        raise LookupError(item_id)
+    return entry
+
+
+# --- действия владельца ------------------------------------------------------------
+
+def _undo_snapshot(entry: dict) -> dict:
+    return dict(processing_status=str(entry.get("processing_status") or "new"),
+                classification=str(entry.get("classification")
+                                   or "unclassified"),
+                snoozed_until=str(entry.get("snoozed_until") or ""))
+
+
+def _is_snoozed(entry: dict, *, now: datetime | None = None) -> bool:
+    """Элемент отложен: snoozed_until в будущем (до срока не показывается
+    в «Новых», уточнение владельца 03.12 — «отложить на 60 минут»)."""
+    until = _parse_ts(entry.get("snoozed_until"))
+    if until is None:
+        return False
+    now = now or datetime.now(timezone.utc)
+    return until > now
+
+
+def snooze(item_id: str, until: str, *, actor: str = "owner") -> dict:
+    """Отложить элемент (уточнение владельца 03.12): until — ISO-дата
+    возврата в «Новые» (пусто — снять отложение). Решение владельца."""
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("отложить — решение владельца")
+        until = str(until or "").strip()
+        if until:
+            if _parse_ts(until) is None:
+                raise ValueError("until: дата ISO 8601")
+            if _parse_ts(until) <= datetime.now(timezone.utc):
+                raise ValueError("until: дата в прошлом")
+        if str(entry.get("snoozed_until") or "") == until:
+            return dict(item=entry, repeated=True)
+        before = _undo_snapshot(entry)
+        entry["snoozed_until"] = until or None
+        if not until:
+            entry.pop("snoozed_until", None)
+        _bump(entry, "snoozed" if until else "unsnoozed", actor,
+              dict(until=until or "", undo=before))
+        _dump(entry)
+        return dict(item=entry, repeated=False)
+
+
+def classify_item(item_id: str, classification: str, *, actor: str = "owner",
+                  rationale: str = "") -> dict:
+    if classification not in CLASSIFICATIONS:
+        raise ValueError("classification: разрешены %s"
+                         % ", ".join(CLASSIFICATIONS))
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("классификация — решение владельца")
+        before = _undo_snapshot(entry)
+        if str(entry.get("classification")) == classification \
+                and str(entry.get("processing_status")) == "triaged":
+            return dict(item=entry, repeated=True)
+        entry["classification"] = classification
+        entry["confidence"] = "high"
+        if rationale:
+            entry["rationale"] = str(rationale)[:300]
+        entry["processing_status"] = "triaged"
+        _bump(entry, "classified", actor, dict(classification=classification,
+                                               undo=before))
+        _dump(entry)
+        return dict(item=entry, repeated=False)
+
+
+def link(item_id: str, task_id: str, *, actor: str = "owner") -> dict:
+    """Присоединение к существующей задаче (п. 7): задача должна
+    существовать (store.read_task); повторный link — no-op."""
+    from server import store
+    task_id = str(task_id or "").strip()
+    if not task_id:
+        raise ValueError("task_id обязателен")
+    if store.read_task(task_id) is None:
+        raise ValueError("задача не найдена: %s" % task_id)
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("связывание — решение владельца")
+        have = [str(t) for t in (entry.get("linked_task_ids") or [])]
+        if task_id in have:
+            return dict(item=entry, repeated=True)
+        entry["linked_task_ids"] = (have + [task_id])[:10]
+        _bump(entry, "linked", actor, dict(task_id=task_id))
+        _dump(entry)
+        return dict(item=entry, repeated=False)
+
+
+def unlink(item_id: str, task_id: str, *, actor: str = "owner") -> dict:
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("связывание — решение владельца")
+        have = [str(t) for t in (entry.get("linked_task_ids") or [])]
+        if task_id not in have:
+            return dict(item=entry, repeated=True)
+        entry["linked_task_ids"] = [t for t in have if t != task_id]
+        _bump(entry, "unlinked", actor, dict(task_id=task_id))
+        _dump(entry)
+        return dict(item=entry, repeated=False)
+
+
+def suggest_links(item_id: str, limit: int = 5) -> list:
+    """Кандидаты на присоединение (п. 7): пересечение токенов (≥4 символа)
+    заголовка и тела с текстом открытых задач. Только предложение —
+    присоединение делает владелец."""
+    entry = get(item_id)
+    if entry is None:
+        raise LookupError(item_id)
+    from server import store
+    text = str(entry.get("title") or "") + "\n" + str(entry.get("body") or "")
+    tokens = set(w for w in re.findall(r"[a-zа-яё0-9]{4,}", text.lower()))
+    if not tokens:
+        return []
+    out = []
+    for t in store.list_tasks():
+        tid = str(t.get("id") or "")
+        if not tid or tid in (entry.get("linked_task_ids") or []):
+            continue
+        if str(t.get("status")) in ("done", "blocked"):
+            continue
+        ttext = str(t.get("text") or "").lower()
+        inter = sum(1 for w in tokens if w in ttext)
+        if inter >= max(1, len(tokens) // 5):
+            out.append(dict(task_id=tid, task_title=ttext[:120],
+                            score=inter))
+    out.sort(key=lambda c: -c["score"])
+    return out[:max(1, int(limit))]
+
+
+def create_task(item_id: str, *, actor: str = "owner") -> dict:
+    """Создать задачу из элемента (п. 8) через штатный store.create_task
+    с трассировкой первоисточника (append_note). Повторный вызов не
+    плодит задач: возвращает уже созданную (repeated=True)."""
+    from server import store
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("создание задачи — решение владельца")
+        created = str(entry.get("created_task_id") or "")
+        if created and store.read_task(created) is not None:
+            return dict(item=entry, task_id=created, repeated=True)
+        text = ("Inbox: %s\n%s" % (str(entry.get("title") or ""),
+                                    str(entry.get("preview") or ""))).strip()
+        task = store.create_task(text=text, source="inbox",
+                                 tags=["inbox"])
+        tid = str(task.get("id") or "")
+        store.append_note(tid, "Источник (inbox-triage): item %s, канал %s, "
+                               "external_id %s, первоисточник %s"
+                          % (entry["item_id"], entry.get("source"),
+                             entry.get("external_id"),
+                             str(entry.get("content_ref") or "-")))
+        have = [str(t) for t in (entry.get("linked_task_ids") or [])]
+        if tid not in have:
+            entry["linked_task_ids"] = (have + [tid])[:10]
+        entry["created_task_id"] = tid
+        if str(entry.get("processing_status")) == "new":
+            entry["processing_status"] = "triaged"
+        _bump(entry, "task_created", actor,
+              dict(task_id=tid,
+                   undo=dict(processing_status="new",
+                             classification=str(
+                                 entry.get("classification")))))
+        _dump(entry)
+        return dict(item=entry, task_id=tid, repeated=False)
+
+
+def email_seen(item_id: str, *, actor: str = "owner") -> dict:
+    """Пометить письмо прочитанным в ящике (EWS UpdateItem IsRead=true):
+    решение владельца; элемент обязан быть source=email с известным
+    аккаунтом. Факт фиксируется в истории элемента; сетевой вызов —
+    без удержания общего замка. Возвращает ответ exchange_mail."""
+    from server import email as email_mod
+    from server import exchange_mail
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("пометить прочитанным — решение владельца")
+        if entry.get("source") != "email":
+            raise ValueError("элемент не из почты: source=%s"
+                             % entry.get("source"))
+        ref = str(entry.get("account") or "").strip()
+        account = None
+        for a in email_mod._accounts():
+            if ref and ref in (str(a.get("name") or ""),
+                               str(a.get("login") or ""),
+                               str(a.get("id") or "")):
+                account = a
+                break
+        if account is None:
+            raise ValueError("аккаунт письма не найден в настройках: %s" % ref)
+    result = exchange_mail.mark_read(account, str(entry.get("external_id") or ""))
+    with _LOCK:
+        entry = get(item_id) or entry
+        _bump(entry, "email_seen", actor,
+              dict(external_id=str(entry.get("external_id") or "")))
+        _dump(entry)
+    return result
+
+
+def archive(item_id: str, *, actor: str = "owner") -> dict:
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("архивация — решение владельца")
+        if str(entry.get("processing_status")) == "archived":
+            return dict(item=entry, repeated=True)
+        before = _undo_snapshot(entry)
+        entry["processing_status"] = "archived"
+        _bump(entry, "archived", actor, dict(undo=before))
+        _dump(entry)
+        return dict(item=entry, repeated=False)
+
+
+def undo(item_id: str, *, actor: str = "owner") -> dict:
+    """Отмена последнего действия владельца (один уровень): из history
+    восстанавливается предшествующее состояние. Повторный undo без нового
+    действия — no-op."""
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if str(actor or "") != "owner":
+            raise PermissionError("отмена — решение владельца")
+        for rec in reversed(entry.get("history") or []):
+            snap = (rec.get("undo") or dict()) if isinstance(rec, dict) \
+                else dict()
+            if snap:
+                entry["processing_status"] = snap.get(
+                    "processing_status", entry.get("processing_status"))
+                entry["classification"] = snap.get(
+                    "classification", entry.get("classification"))
+                if "snoozed_until" in snap:
+                    if snap["snoozed_until"]:
+                        entry["snoozed_until"] = snap["snoozed_until"]
+                    else:
+                        entry.pop("snoozed_until", None)
+                _bump(entry, "undo", actor,
+                      dict(reverted=rec.get("action"),
+                           at_of_reverted=rec.get("at")))
+                _dump(entry)
+                return dict(item=entry, reverted=rec.get("action"),
+                            repeated=False)
+        return dict(item=entry, reverted=None, repeated=True)
+
+
+# --- bulk triage (п. 9) --------------------------------------------------------------
+
+BULK_ACTIONS = ("archive", "classify", "email-seen")
+
+
+def bulk(ids: list, action: str, value="", *, actor: str = "owner") -> dict:
+    """Массовое безопасное действие (п. 9): archive, classify (value —
+    класс) или email-seen (пометить выбранные письма прочитанными).
+    Лимит _MAX_BULK id; результат по-элементный; каждое действие
+    undo-способно (undo по элементу)."""
+    if action not in BULK_ACTIONS:
+        raise ValueError("action: разрешены %s" % ", ".join(BULK_ACTIONS))
+    ids = [str(i).strip() for i in (ids or []) if str(i).strip()]
+    if not ids:
+        raise ValueError("ids не может быть пустым")
+    if len(ids) > _MAX_BULK:
+        raise ValueError("bulk ограничен %s элементами, получено %s"
+                         % (_MAX_BULK, len(ids)))
+    if action == "classify" and value not in CLASSES:
+        raise ValueError("classify: value — один из %s" % ", ".join(CLASSES))
+    results = []
+    for iid in ids:
+        try:
+            if action == "archive":
+                res = archive(iid, actor=actor)
+            elif action == "email-seen":
+                res = email_seen(iid, actor=actor)
+            else:
+                res = classify_item(iid, value, actor=actor)
+            results.append(dict(item_id=iid, ok=True,
+                                repeated=bool(res.get("repeated"))))
+        except (LookupError, ValueError, PermissionError) as e:
+            results.append(dict(item_id=iid, ok=False, error=str(e)))
+    return dict(action=action, results=results,
+                ok_count=sum(1 for r in results if r["ok"]))
+
+
+# --- список и счётчики --------------------------------------------------------------
+
+def list_items(filter: str = "new", scope: str = "all",
+               *, now: datetime | None = None) -> dict:
+    """Очередь triage: filter — new|triaged|archived|snoozed|all; scope —
+    all|personal|work (рабочая выборка не видит личные элементы).
+    Отложенные (snoozed_until в будущем) скрыты из «new» и видны
+    в «snoozed» и «all» (уточнение владельца 03.12 — кнопка «Отложить»)."""
+    if filter not in ("new", "triaged", "archived", "snoozed", "all"):
+        raise ValueError("filter — new|triaged|archived|snoozed|all")
+    if scope not in ("all", "personal", "work"):
+        raise ValueError("scope — all|personal|work")
+    entries = _list_all()
+    if filter == "snoozed":
+        entries = [e for e in entries if _is_snoozed(e, now=now)]
+    elif filter != "all":
+        entries = [e for e in entries
+                   if e.get("processing_status") == filter
+                   and not _is_snoozed(e, now=now)]
+    if scope != "all":
+        entries = [e for e in entries
+                   if str(e.get("scope") or "work") == scope]
+
+    def _key(e: dict):
+        ts = _parse_ts(e.get("received_at"))
+        return ts.timestamp() if ts else 0.0
+
+    entries.sort(key=_key, reverse=True)
+    all_items = _list_all()
+    return dict(schema_version=SCHEMA_VERSION, filter=filter, scope=scope,
+                items=entries, count=len(entries),
+                summary=dict(
+                    total=len(all_items),
+                    new=sum(1 for e in all_items
+                            if e.get("processing_status") == "new"),
+                    triaged=sum(1 for e in all_items
+                                if e.get("processing_status") == "triaged"),
+                    archived=sum(1 for e in all_items
+                                 if e.get("processing_status") == "archived"),
+                    snoozed=sum(1 for e in all_items if _is_snoozed(e)),
+                    unclassified=sum(
+                        1 for e in all_items
+                        if e.get("classification") == "unclassified"
+                        and e.get("processing_status") == "new")))
+
+
+def count() -> dict:
+    entries = _list_all()
+    return dict(
+        new=sum(1 for e in entries if e.get("processing_status") == "new"),
+        unclassified=sum(
+            1 for e in entries
+            if e.get("classification") == "unclassified"
+            and e.get("processing_status") == "new"),
+        total=len(entries))
+
+
+# --- источники: degraded и watermark (п. 10) ------------------------------------------
+
+def _sources_path() -> Path:
+    return _dir() / "_sources.json"
+
+
+def _load_sources() -> dict:
+    p = _sources_path()
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict()
+
+
+def _save_sources(data: dict) -> None:
+    atomic_write_text(_sources_path(),
+                      json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def set_source_status(source: str, *, ok: bool, error: str = "",
+                      watermark: str = "") -> dict:
+    """Heartbeat/degraded источника (п. 10): недоступность фиксируется,
+    watermark сохраняется и переживает рестарт. Неизвестный источник —
+    ValueError."""
+    if source not in SOURCES:
+        raise ValueError("source: разрешены %s" % ", ".join(SOURCES))
+    with _LOCK:
+        data = _load_sources()
+        prev = data.get(source) or dict()
+        rec = dict(ok=bool(ok), error=str(error or "")[:300],
+                   at=_now(),
+                   watermark=str(watermark or prev.get("watermark") or ""))
+        data[source] = rec
+        _save_sources(data)
+        return dict(source=source, **rec,
+                    degraded_changed=bool(prev.get("ok", True)) != bool(ok))
+
+
+def get_sources() -> list:
+    data = _load_sources()
+    known = dict((s, data.get(s)
+                  or dict(ok=True, error="", at="", watermark=""))
+                 for s in SOURCES)
+    return [dict(source=s, **known[s]) for s in sorted(known)]

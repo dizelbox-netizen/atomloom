@@ -7,6 +7,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"math/rand"
@@ -25,14 +28,17 @@ const optUnplannedCarryReason = "внутридневная позиция пе�
 // ─── Контекст оценки ─────────────────────────────────────────────────────────
 
 type evalCtx struct {
-	limits         *optimizerSandboxLimits
-	initialCapital float64
-	runner         optBasketRunner
-	stocks         []backtest.BasketStock
-	sigCache       *backtest.SignalCache
-	dayTimes       []optOutcomeTime
-	fit            FitCfg
-	window         wfFold
+	limits              *optimizerSandboxLimits
+	initialCapital      float64
+	searchObjective     string
+	validationShortlist string
+	runner              optBasketRunner
+	strategies          []string
+	stocks              []backtest.BasketStock
+	sigCache            *backtest.SignalCache
+	dayTimes            []optOutcomeTime
+	fit                 FitCfg
+	window              wfFold
 }
 
 func (ec *evalCtx) dayOf(tr backtest.Trade) string {
@@ -63,11 +69,53 @@ func optEvalWith(ec *evalCtx, c gridCombo, run optBasketRunner) optRes {
 	c = ec.limits.combo(c)
 	p := ec.limits.params(c, ec.initialCapital)
 	p.Signals = ec.sigCache
-	ind := strategy.NewSet(strategy.SetConfig{Enabled: nil})
+	p.RecordSessionEquity = true
+	ind := optimizerStrategySet(ec.strategies)
 	r := run(ind, slice, p)
 	out := fitToOptRes(r, p.Initial, (&evalCtx{dayTimes: optDayOfTimes(slice)}).dayOf, "", ec.fit)
+	out.CapitalHorizon = optObservedCapitalHorizon(r, ec.window.OptStart, ec.window.OptEnd, p.Initial)
+	if ec.validationShortlist == optDistinctTradePaths && out.Execution.matches(out.CapitalPnL) && out.OvernightCarryViolations == 0 {
+		out.DevelopmentPathSHA256 = optimizerDevelopmentPath(r)
+	}
+	if out.Valid && ec.searchObjective == optSearchNetCapital {
+		score := out.CapitalPnL - optimizerDrawdownPenalty(ec.fit, p.Initial, out.DD)
+		if !fillNumber(score) {
+			out.Valid, out.Fitness, out.Reason = false, FitInvalid, "не удалось оценить чистый результат капитала"
+		} else {
+			out.Fitness = score
+		}
+	}
 	out.Cfg, out.Desc = c, describeCfg(c)
 	return out
+}
+
+// Per-trade economics and session equity characterize a funded outcome without
+// including strategy scores, inactive parameters or run-specific metadata.
+func optimizerDevelopmentPath(r *backtest.BasketResult) string {
+	if len(r.Trades) == 0 || len(r.SessionEquity) == 0 {
+		return ""
+	}
+	type settlement struct {
+		Ticker              string
+		EntryTime, ExitTime int
+		Short               bool
+		Economics           backtest.TradeFinancials
+	}
+	trades := make([]settlement, 0, len(r.Trades))
+	for _, trade := range r.Trades {
+		if trade.Ticker == "" || trade.Financials == nil || trade.Financials.Shares <= 0 {
+			return ""
+		}
+		trades = append(trades, settlement{trade.Ticker, trade.EntryTime, trade.ExitTime, trade.Short, *trade.Financials})
+	}
+	encoded, err := json.Marshal(struct {
+		Trades []settlement
+		Equity []backtest.BasketSessionEquity
+	}{trades, r.SessionEquity})
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
 func fitToOptRes(r *backtest.BasketResult, initial float64, dayOf func(backtest.Trade) string, testCutDay string, cfg FitCfg) optRes {
@@ -99,6 +147,8 @@ func fitToOptRes(r *backtest.BasketResult, initial float64, dayOf func(backtest.
 	out.PFState = r.Full.ProfitFactorState
 	out.Research, out.ResearchArtifact = r.Full.Research, r.Full.ResearchArtifact
 	out.CapitalPnL = r.Full.Capital - initial
+	out.Execution = optExecutionTotals(r, out.CapitalPnL)
+	out.EntryDecisions = optObservedEntryDecisions(r)
 	out.OpenPositions = append([]backtest.BasketPosition(nil), r.Positions...)
 	out.PendingExits = append([]backtest.BasketPendingExit(nil), r.ExitExecution.Pending...)
 	out.OvernightCarryViolations = r.ExitExecution.OvernightCarryViolations
@@ -230,14 +280,56 @@ func applyVals(base gridCombo, chunk optChunk, vals map[string]float64) gridComb
 	return c
 }
 
+type optimizerTPESummary struct {
+	Random       int `json:"random"`
+	Guided       int `json:"guided"`
+	Replacements int `json:"replacements"`
+}
+
+// A reconciled run with too few trades can guide parameter proposals. Only
+// the ordinary fitness checks decide whether to send it to forward validation.
+func optimizerTPEExplorationScore(result optRes, fit FitCfg, initial float64) (float64, bool) {
+	if result.Valid || result.N <= 0 || result.N >= fit.NMin ||
+		result.Reason != optimizerMinimumTradesReason(result.N, fit.NMin) ||
+		result.Research == nil || !result.Research.BindingsConsistent || len(result.ResearchArtifact) == 0 ||
+		!result.Execution.matches(result.CapitalPnL) || !fillNumber(result.DD) || result.DD < 0 || result.DD > fit.DDMax {
+		return 0, false
+	}
+	penaltyPerMissingTrade := 15 * (initial / 1_000_000)
+	score := result.CapitalPnL - optimizerDrawdownPenalty(fit, initial, result.DD) - penaltyPerMissingTrade*float64(fit.NMin-result.N)
+	return score, fillNumber(score)
+}
+
+func optimizerTPEWarmup(requested, available int) int {
+	return maxInt(3, min(requested, maxInt(4, available/3)))
+}
+
+func optimizerObservedTPE(chunk optChunk, history []optHistItem, warmup int, hasValid bool, rnd *rand.Rand) (map[string]float64, bool) {
+	if len(history) >= warmup {
+		observations := make([]optHistItem, 0, len(history))
+		for _, item := range history {
+			if item.fitness != FitInvalid && (!hasValid || item.valid) {
+				observations = append(observations, item)
+			}
+		}
+		if len(observations) >= warmup {
+			return tpeSample(chunk, observations, 0.15, rnd), true
+		}
+	}
+	return optRandomCombo(chunk, rnd), false
+}
+
 // ─── Чувствительность и плато (анти-переобучение, п.7 ТЗ) ───────────────────
 
 // optSensitivity — для каждой активной оси сдвиг лучшего значения на ±1 ступень
-// с пересчётом фитнеса. Падение > sensPct% → ось переобучена: ищем плато
-// (отрезок домена с фитнесом ≥ plateauPct% от максимума) и берём его середину.
+// с пересчётом фитнеса. При сильном падении ищем плато около лучшей оценки
+// и берём середину этого отрезка. Для чистого результата отступ считаем
+// от абсолютной величины оценки, чтобы обработать нулевой и убыточный результат.
 func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *int32, cfg optCfg) (gridCombo, []string) {
 	out := best.Cfg
 	var flagged []string
+	netSearch := cfg.SearchObjective == optSearchNetCapital
+	fitScale := math.Abs(best.Fitness)
 	for _, d := range chunk.Defs {
 		if atomic.LoadInt32(budgetLeft) <= 0 {
 			break
@@ -253,7 +345,7 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 				idx = i
 			}
 		}
-		drop := 0.0
+		sensitive := false
 		for _, dir := range []int{-1, 1} {
 			j := idx + dir
 			if j < 0 || j >= len(vals) || atomic.LoadInt32(budgetLeft) <= 0 {
@@ -263,13 +355,13 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 			optSetAxis(&nc, d, vals[j])
 			r := pool.submit(nc, "sensitivity")
 			atomic.AddInt32(budgetLeft, -1)
-			if best.Fitness > 0 && r.Fitness > math.Inf(-1) {
-				if dp := (best.Fitness - r.Fitness) / best.Fitness * 100; dp > drop {
-					drop = dp
-				}
+			if netSearch {
+				sensitive = sensitive || !r.Valid || best.Fitness-r.Fitness > fitScale*cfg.SensPct/100
+			} else if best.Fitness > 0 && r.Fitness > math.Inf(-1) {
+				sensitive = sensitive || (best.Fitness-r.Fitness)/best.Fitness*100 > cfg.SensPct
 			}
 		}
-		if drop <= cfg.SensPct {
+		if !sensitive {
 			continue
 		}
 		flagged = append(flagged, d.Name)
@@ -284,9 +376,16 @@ func optSensitivity(pool *evalPool, best *optRes, chunk optChunk, budgetLeft *in
 			optSetAxis(&nc, d, v)
 			r := pool.submit(nc, "sensitivity")
 			atomic.AddInt32(budgetLeft, -1)
-			fitByVal[v] = r.Fitness
+			if netSearch && !r.Valid {
+				fitByVal[v] = math.Inf(-1)
+			} else {
+				fitByVal[v] = r.Fitness
+			}
 		}
 		thr := best.Fitness * cfg.PlateauPct / 100
+		if netSearch && best.Fitness < 0 {
+			thr = best.Fitness - fitScale*(100-cfg.PlateauPct)/100
+		}
 		bs, bl, rs, rl := 0, 0, -1, 0
 		for i, v := range vals {
 			f := fitByVal[v]
@@ -455,7 +554,7 @@ func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, s
 		if optimizerContextErr(ctx) != nil {
 			return nil
 		}
-		sliced, err := optWindowSlice([]backtest.BasketStock{{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5}}, folds[0].OptStart, folds[0].OptEnd, 0)
+		sliced, err := optWindowSlice([]backtest.BasketStock{{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: optimizerCandleMinutes}}, folds[0].OptStart, folds[0].OptEnd, 0)
 		if err != nil {
 			return nil
 		}
@@ -502,7 +601,7 @@ func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, s
 		}
 		full := make([]backtest.BasketStock, len(uniSub))
 		for i, u := range uniSub {
-			full[i] = backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: 5, AI: u.aiArr, WarmupBars: 240}
+			full[i] = backtest.BasketStock{Ticker: u.ticker, Lot: u.lot, Candles: u.candles, IntervalMinutes: optimizerCandleMinutes, AI: u.aiArr, WarmupBars: 240}
 		}
 		slice := optFoldSlice(full, folds[0], 240)
 		if len(slice) < 2 {
@@ -513,7 +612,7 @@ func optStratify(cfg optCfg, uni []optLoaded, folds []wfFold, final gridCombo, s
 		if cache == nil {
 			continue
 		}
-		ec := &evalCtx{stocks: slice, sigCache: cache, dayTimes: optDayOfTimes(slice), fit: cfg.Fit, window: folds[0], initialCapital: cfg.InitialCapital, limits: limits}
+		ec := &evalCtx{stocks: slice, sigCache: cache, dayTimes: optDayOfTimes(slice), fit: cfg.Fit, window: folds[0], initialCapital: cfg.InitialCapital, limits: limits, strategies: cfg.Strategies}
 		if optimizerContextErr(ctx) != nil {
 			return out
 		}

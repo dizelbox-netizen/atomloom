@@ -447,7 +447,8 @@ def artifacts(task_id):
 
 
 def register_artifact(task_id, kind, path=None, content=None,
-                      origin="", note="", by="agent"):
+                      origin="", note="", by="agent", attempt_id="",
+                      scope=""):
     """Зарегистрировать артефакт результата: ровно одно из path (файл
     внутри рабочего каталога) или content (строка/байты). Запись содержит
     происхождение (origin) и sha256 (считает store.add_artifact)."""
@@ -476,7 +477,9 @@ def register_artifact(task_id, kind, path=None, content=None,
     return store.add_artifact(
         task_id, atype=atype, text=text, file_path=file_path,
         name="artifact-%s" % kind, created_by=str(by or "agent"),
-        origin=str(origin or "")[:500], note=str(note or "")[:1000])
+        origin=str(origin or "")[:500], note=str(note or "")[:1000],
+        attempt_id=str(attempt_id or "").strip() or None,
+        scope=str(scope or "").strip() or None)
 
 
 def verify_artifact(task_id, artifact_id):
@@ -818,6 +821,60 @@ def add_review_findings(task_id, findings, by="reviewer", expected_version=None,
     return res
 
 
+# --- Verify Flow (промпт 02/30, Proof of Work) -------------------------------
+
+@_locked
+def verify_result(task_id, by="system"):
+    """Серверная перевалидация результата (POST /api/tasks/<id>/verify):
+    L1-схема, целостность evidence-артефактов, приёмка (Acceptance Engine).
+    Движок никогда не поднимает outcome до verified (это только независимое
+    ревью / L5) — verify лишь фиксирует факты: при проблемах с доказательствами
+    outcome понижается до needs_rework, даже если ранее был verified
+    («источник изменился после проверки — evidence stale»). Проход фиксируется
+    в meta.last_verify с временем и исполнителем."""
+    data = _read_file(task_id)
+    if not data:
+        raise ValueError("структурированный результат не сохранён")
+    res = dict(data["result"])
+    errs = validate_result(res)
+    evidence = validate_evidence(task_id, res)
+    problems = list(errs) + list(evidence["problems"])
+    acc = acceptance(task_id, res)
+    outcome = str(res.get("outcome") or "")
+    lowered = False
+    if problems and outcome not in ("needs_rework", "rejected"):
+        res["outcome"] = "needs_rework"
+        lowered = True
+        store.append_log(task_id,
+                         "Verify: проблема доказательств — outcome понижен "
+                         "до needs_rework: %s" % "; ".join(problems)[:300])
+        try:
+            events_mod.emit("RESULT_VERIFY_FAILED", task_id=task_id,
+                            payload=dict(problems=problems[:5],
+                                         by=str(by or "system")))
+        except Exception:
+            pass
+        # карточка задачи не должна противоречить пониженному outcome
+        try:
+            store.update_task(task_id, verification="pending")
+        except Exception:  # noqa: BLE001 — verify не блокируем
+            pass
+    meta = dict(data.get("meta") or {})
+    meta["last_verify"] = dict(at=store.now_iso(), by=str(by or "system"),
+                               problems=list(problems)[:20],
+                               accepted=bool(acc.get("covered")),
+                               lowered=lowered)
+    data["result"] = res
+    data["meta"] = meta
+    _write_file(task_id, data)
+    store.append_log(task_id, "Verify: перевалидация результата "
+                     "(проблем: %d, outcome=%s)" % (len(problems),
+                                                    res.get("outcome")))
+    return dict(task_id=task_id, outcome=res.get("outcome"),
+                problems=problems, evidence=evidence,
+                acceptance=acc, lowered=lowered)
+
+
 # --- Independent Reviewer / Rework Controller -------------------------------
 
 def request_independent_review(task_id, reviewer="", by="owner"):
@@ -892,6 +949,19 @@ def request_rework(task_id, finding_ids, comment="", by="reviewer",
                  result=str(comment or "")[:500]),
             by=str(by or "reviewer"))
     elif t.get("status") in ("done", "review") and not t.get("assignee"):
-        store.update_task(task_id, status="open",
-                          released_open_at=store.now_iso())
+        from server import quality as quality_mod
+        limit = quality_mod.max_rework(t)
+        if len(log) > limit:
+            # промпт 02/30, п.7: ограничить число rework-циклов — после
+            # предела автопереоткрытие прекращается, решает владелец
+            store.append_note(
+                task_id, "[rework] Предел доработок (%d) исчерпан — задача "
+                "не переоткрывается автоматически, требуется решение "
+                "владельца" % limit)
+            store.append_log(task_id,
+                             "Rework Controller: предел доработок (%d) — "
+                             "автопереоткрытие отключено" % limit)
+        else:
+            store.update_task(task_id, status="open",
+                              released_open_at=store.now_iso())
     return dict(task=store.read_task(task_id), result=res, rework_log=log)

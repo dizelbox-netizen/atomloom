@@ -1,0 +1,233 @@
+{
+  "week": 13,
+  "level": "A2+",
+  "title": "Здоровье и тело",
+  "goal": "Научиться называть части тела и симптомы, давать советы с should/shouldn't и говорить об обязанностях с have to и must.",
+  "lessons": [
+    {
+      "id": "w13-l1",
+      "title": "Урок 1. Части тела и совет: should",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Начинаем новую тему — здоровье. Сначала выучим части тела, а затем научимся давать советы: тебе следует отдохнуть, не следует пить холодное."},
+        {"type": "vocab", "items": [
+          {"en": "head", "ru": "голова", "ipa": "hed", "example": "My head hurts a little.", "example_ru": "У меня немного болит голова."},
+          {"en": "throat", "ru": "горло", "ipa": "θrəʊt", "example": "My throat is sore.", "example_ru": "У меня болит горло."},
+          {"en": "back", "ru": "спина", "ipa": "bæk", "example": "My back hurts after the gym.", "example_ru": "Спина болит после спортзала."},
+          {"en": "stomach", "ru": "живот", "ipa": "ˈstʌmək", "example": "I have a stomach ache.", "example_ru": "У меня болит живот."},
+          {"en": "tooth", "ru": "зуб", "ipa": "tuːθ", "example": "One tooth hurts when I eat.", "example_ru": "Один зуб болит, когда я ем."},
+          {"en": "knee", "ru": "колено", "ipa": "niː", "example": "I hurt my knee running.", "example_ru": "Я ушиб колено, когда бежал."},
+          {"en": "shoulder", "ru": "плечо", "ipa": "ˈʃəʊldə", "example": "My shoulder feels stiff.", "example_ru": "Плечо как будто затекло."},
+          {"en": "chest", "ru": "грудь", "ipa": "tʃest", "example": "The doctor listened to my chest.", "example_ru": "Врач прослушал мою грудь."},
+          {"en": "hurt", "ru": "болеть, причинять боль", "ipa": "hɜːt", "example": "Does your leg hurt?", "example_ru": "Нога болит?"}
+        ]},
+        {"type": "grammar", "title": "should / shouldn't: советы", "explanation": "Should — это совет: тебе следует, стоит. После should глагол без частицы to: You should rest. Отрицание — shouldn't (не следует): You shouldn't drink cold water. Вопрос: Should I see a doctor? Форма не меняется ни для кого: I/you/he — should.", "table": [["Форма", "Пример"], ["Совет", "You should drink warm tea."], ["Предостережение", "You shouldn't go out in the rain."], ["Вопрос", "Should I take a day off?"]]},
+        {"type": "dialog", "title": "Что-то не так", "lines": [
+          {"speaker": "Anna", "en": "You don't look well. What's wrong?", "ru": "Ты плохо выглядишь. Что случилось?"},
+          {"speaker": "Max", "en": "My throat hurts, and my head too.", "ru": "У меня болит горло и голова."},
+          {"speaker": "Anna", "en": "Since when?", "ru": "С каких пор?"},
+          {"speaker": "Max", "en": "Since yesterday evening. I was outside in the cold.", "ru": "Со вчера вечера. Я был на улице в холод."},
+          {"speaker": "Anna", "en": "You should drink something warm and go to bed early.", "ru": "Тебе следует выпить что-нибудь тёплое и пораньше лечь спать."},
+          {"speaker": "Max", "en": "Should I go to the doctor?", "ru": "Мне сходить к врачу?"},
+          {"speaker": "Anna", "en": "Not yet. But you shouldn't go to work tomorrow.", "ru": "Пока нет. Но тебе не стоит идти завтра на работу."},
+          {"speaker": "Max", "en": "Good advice. I'm going to rest, then.", "ru": "Хороший совет. Тогда я отдохну."}
+        ]},
+        {"type": "tip", "text": "Не говори I am should или You don't should. Should — самостоятельный помощник: I should rest, You shouldn't worry."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный совет: I have a sore throat.", "options": ["You should eat ice cream.", "You should drink warm tea.", "You should run faster.", "You shouldn't rest."], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верную форму: You ___ worry so much.", "options": ["shouldn't to", "shouldn't", "don't should", "not should"], "answer": 1},
+        {"type": "gap", "prompt": "You ___ see a doctor if the pain continues. (advice: yes)", "options": null, "answer": "should"},
+        {"type": "gap", "prompt": "My ___ hurts when I walk. (колено)", "options": null, "answer": "knee"},
+        {"type": "type", "prompt": "Переведи: Тебе следует отдохнуть.", "answer": ["you should rest"]},
+        {"type": "order", "words": ["should", "drink", "you", "warm", "tea"], "answer": "You should drink warm tea"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "head", "ru": "голова"},
+          {"en": "throat", "ru": "горло"},
+          {"en": "back", "ru": "спина"},
+          {"en": "knee", "ru": "колено"},
+          {"en": "chest", "ru": "грудь"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "My throat hurts in the morning", "options": ["My throat hurts in the morning", "My throat hurts in the evening", "My foot hurts in the morning"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери предложение без ошибок:", "options": ["You should to rest.", "You should resting.", "You should rest.", "You shoulds rest."], "answer": 2},
+        {"type": "gap", "prompt": "___ I take this medicine with food?", "options": null, "answer": "should"}
+      ]
+    },
+    {
+      "id": "w13-l2",
+      "title": "Урок 2. Симптомы: how do you feel?",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня — слова, которые нужны в аптеке и на приёме у врача: симптомы. А грамматика — советы при разных недомоганиях."},
+        {"type": "vocab", "items": [
+          {"en": "fever", "ru": "жар, температура", "ipa": "ˈfiːvə", "example": "He has a fever of thirty-nine.", "example_ru": "У него температура тридцать девять."},
+          {"en": "cough", "ru": "кашель; кашлять", "ipa": "kɒf", "example": "This cough keeps me awake.", "example_ru": "Этот кашель не даёт мне спать."},
+          {"en": "headache", "ru": "головная боль", "ipa": "ˈhedeɪk", "example": "I have a headache after the screen.", "example_ru": "У меня болит голова после экрана."},
+          {"en": "sore throat", "ru": "боль в горле", "ipa": "sɔː θrəʊt", "example": "A sore throat often comes with a cold.", "example_ru": "Боль в горле часто приходит с простудой."},
+          {"en": "dizzy", "ru": "головокружение; ощущать головокружение", "ipa": "ˈdɪzi", "example": "I feel dizzy when I stand up.", "example_ru": "У меня кружится голова, когда я встаю."},
+          {"en": "ache", "ru": "боль (ноющая, продолжительная)", "ipa": "eɪk", "example": "I have an ache in my back.", "example_ru": "У меня ноет спина."},
+          {"en": "sneeze", "ru": "чихать; чихание", "ipa": "sniːz", "example": "I sneeze every morning in spring.", "example_ru": "Я чихаю каждое утро весной."},
+          {"en": "ill", "ru": "больной", "ipa": "ɪl", "example": "She feels ill today.", "example_ru": "Она сегодня плохо себя чувствует."},
+          {"en": "sick", "ru": "плохо себя чувствовать; тошнить", "ipa": "sɪk", "example": "I feel sick after the food.", "example_ru": "Мне плохо после этой еды."}
+        ]},
+        {"type": "grammar", "title": "have a headache / feel dizzy: как сказать о симптомах", "explanation": "Для симптомов есть два шаблона. Первый — have + существительное: I have a headache, a fever, a cough. Второй — feel + прилагательное: I feel dizzy, I feel ill, I don't feel well. Запомни артикль: have a headache, но have fever тоже допустимо в разговоре; в учебном английском ставь a.", "table": [["Шаблон", "Пример"], ["have a ...", "I have a headache and a cough."], ["feel + прилаг.", "She feels dizzy and tired."], ["Вопрос", "How do you feel? — Not great."]]},
+        {"type": "dialog", "title": "Звонок в клинику", "lines": [
+          {"speaker": "Reception", "en": "Good morning, City Clinic. How can I help?", "ru": "Доброе утро, городская клиника. Чем могу помочь?"},
+          {"speaker": "Anna", "en": "I'd like to see a doctor today, please. I don't feel well.", "ru": "Я бы хотела попасть к врачу сегодня. Я плохо себя чувствую."},
+          {"speaker": "Reception", "en": "What are your symptoms?", "ru": "Какие у вас симптомы?"},
+          {"speaker": "Anna", "en": "I have a fever, a cough and a sore throat. I feel very tired.", "ru": "У меня жар, кашель и боль в горле. Я очень устала."},
+          {"speaker": "Reception", "en": "How long have you felt like this?", "ru": "Как долго вы так себя чувствуете?"},
+          {"speaker": "Anna", "en": "Since Monday. Should I come in the morning?", "ru": "С понедельника. Мне прийти утром?"},
+          {"speaker": "Reception", "en": "Yes, we have a slot at ten. Drink water and rest until then.", "ru": "Да, есть окно в десять. Пейте воду и отдыхайте до приёма."},
+          {"speaker": "Anna", "en": "Thank you. See you at ten.", "ru": "Спасибо. До встречи в десять."}
+        ]},
+        {"type": "tip", "text": "Headache, stomach ache, back ache — всё с have: I have a stomach ache. Не говорю My head has a pain — это калька."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную фразу: У меня болит голова.", "options": ["I am headache.", "I have headache.", "I have a headache.", "My head is headache."], "answer": 2},
+        {"type": "choice", "prompt": "Выбери верный совет при простуде:", "options": ["You should drink cold milk.", "You should stay in bed and rest.", "You should run in the park.", "You should eat a lot of sweets."], "answer": 1},
+        {"type": "gap", "prompt": "I ___ a cough and a fever. (have)", "options": null, "answer": "have"},
+        {"type": "gap", "prompt": "How do you ___ today? (feel)", "options": null, "answer": "feel"},
+        {"type": "type", "prompt": "Переведи: У меня болит горло.", "answer": ["i have a sore throat", "i have a pain in my throat"]},
+        {"type": "order", "words": ["feel", "I", "dizzy", "today"], "answer": "I feel dizzy today"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "fever", "ru": "жар"},
+          {"en": "cough", "ru": "кашель"},
+          {"en": "headache", "ru": "головная боль"},
+          {"en": "sneeze", "ru": "чихать"},
+          {"en": "ill", "ru": "больной"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I have a headache and a fever", "options": ["I have a headache and a fever", "I have a toothache and a fever", "I have a headache and a cough"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери верное предложение:", "options": ["He have a fever.", "He has a fever.", "He is have a fever.", "He a fever has."], "answer": 1},
+        {"type": "gap", "prompt": "You ___ go to work with a fever. (advice: no)", "options": null, "answer": "shouldn't"}
+      ]
+    },
+    {
+      "id": "w13-l3",
+      "title": "Урок 3. У врача: have to и must",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Советы — это одно, а обязанности — другое: must take the medicine, have to wait. Сегодня учимся говорить о том, что делать обязательно."},
+        {"type": "vocab", "items": [
+          {"en": "medicine", "ru": "лекарство", "ipa": "ˈmedsn", "example": "Take this medicine twice a day.", "example_ru": "Принимайте это лекарство дважды в день."},
+          {"en": "tablet", "ru": "таблетка", "ipa": "ˈtæblət", "example": "One tablet in the morning.", "example_ru": "Одна таблетка утром."},
+          {"en": "prescription", "ru": "рецепт", "ipa": "prɪˈskrɪpʃn", "example": "You need a prescription for this.", "example_ru": "Для этого нужен рецепт."},
+          {"en": "pharmacy", "ru": "аптека", "ipa": "ˈfɑːməsi", "example": "The pharmacy is open till nine.", "example_ru": "Аптека открыта до девяти."},
+          {"en": "appointment", "ru": "приём, запись", "ipa": "əˈpɔɪntmənt", "example": "My appointment is at half past two.", "example_ru": "Мой приём в половине третьего."},
+          {"en": "patient", "ru": "пациент", "ipa": "ˈpeɪʃnt", "example": "The patient feels better today.", "example_ru": "Пациенту сегодня лучше."},
+          {"en": "doctor", "ru": "врач, доктор", "ipa": "ˈdɒktə", "example": "The doctor listened to my lungs.", "example_ru": "Врач послушал мои лёгкие."},
+          {"en": "nurse", "ru": "медсестра", "ipa": "nɜːs", "example": "The nurse took my temperature.", "example_ru": "Медсестра измерила мне температуру."}
+        ]},
+        {"type": "grammar", "title": "have to / must: обязательства", "explanation": "Must — сильная обязанность или правила: You must take the medicine (это важно). Have to — необходимость из обстоятельств: I have to work tomorrow (работа требует). Отрицания разные: mustn't — запрещено, don't have to — не обязательно. You mustn't take two pills at once (запрещено!). I don't have to go — можно не идти.", "table": [["Форма", "Пример"], ["must (обязательно)", "You must rest for two days."], ["have to (нужно)", "I have to buy the medicine."], ["mustn't (запрещено)", "You mustn't take it with alcohol."], ["don't have to (не обязательно)", "You don't have to pay now."]]},
+        {"type": "dialog", "title": "На приёме у врача", "lines": [
+          {"speaker": "Doctor", "en": "Good afternoon. What brings you here?", "ru": "Добрый день. Что вас привело?"},
+          {"speaker": "Patient", "en": "I have a cough and a fever. And I feel weak.", "ru": "У меня кашель и температура. И я чувствую слабость."},
+          {"speaker": "Doctor", "en": "Let me listen to your chest... It's a chest infection.", "ru": "Давайте послушаю грудь... Это инфекция в груди."},
+          {"speaker": "Patient", "en": "Is it serious?", "ru": "Это серьёзно?"},
+          {"speaker": "Doctor", "en": "No, but you must take this medicine for five days.", "ru": "Нет, но вы должны принимать это лекарство пять дней."},
+          {"speaker": "Patient", "en": "Do I have to stay at home?", "ru": "Мне нужно оставаться дома?"},
+          {"speaker": "Doctor", "en": "Yes, you have to rest. And you mustn't smoke.", "ru": "Да, вам нужно отдыхать. И вам нельзя курить."},
+          {"speaker": "Patient", "en": "OK. Do I have to come back?", "ru": "Хорошо. Мне нужно прийти снова?"},
+          {"speaker": "Doctor", "en": "You don't have to, unless you feel worse. Here is your prescription.", "ru": "Не обязательно, если не станет хуже. Вот ваш рецепт."}
+        ]},
+        {"type": "reading", "title": "At the doctor's", "text": "Last week I didn't feel well: I had a fever and a bad cough, so I made an appointment with Doctor Wells. At the clinic, a nurse took my temperature and asked about my symptoms. Then the doctor listened to my chest and said it was a chest infection. He explained what I had to do: I had to take the medicine twice a day and drink a lot of water. I mustn't go running, and I mustn't drink coffee at night. I don't have to stay in bed all day, but I have to rest more than usual. I bought the medicine at the pharmacy near my house. After four days I felt much better, and now the cough is almost gone. Next time I will not wait a week before I go to the doctor!", "ru": "Рассказ о визите к врачу: инфекция, лекарства дважды в день, запреты на бег и кофе, восстановление за четыре дня."},
+        {"type": "tip", "text": "Разница для русского уха тонкая: must — от говорящего/правил, have to — от обстоятельств. В разговоре have to звучит чаще."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: Take the medicine — это обязательно.", "options": ["You don't have to take it.", "You must take it.", "You shouldn't take it.", "You can take it."], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное: курить при кашле запрещено.", "options": ["You don't have to smoke.", "You mustn't smoke.", "You should smoke.", "You have to smoke."], "answer": 1},
+        {"type": "gap", "prompt": "I ___ to work on Saturday — it's my shift. (necessity)", "options": null, "answer": ["have", "must go", "have to go"]},
+        {"type": "gap", "prompt": "You ___ take two tablets at once. (запрещено)", "options": null, "answer": "mustn't"},
+        {"type": "type", "prompt": "Переведи: Мне нужно принять лекарство.", "answer": ["i have to take the medicine", "i must take the medicine"]},
+        {"type": "order", "words": ["have", "to", "you", "rest", "more"], "answer": "You have to rest more"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "medicine", "ru": "лекарство"},
+          {"en": "prescription", "ru": "рецепт"},
+          {"en": "pharmacy", "ru": "аптека"},
+          {"en": "appointment", "ru": "запись к врачу"},
+          {"en": "nurse", "ru": "медсестра"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "You must take the medicine twice a day", "options": ["You must take the medicine twice a day", "You mustn't take the medicine twice a day", "You must take the medicine three times a day"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: сколько дней было принимать лекарство?", "options": ["два дня", "четыре дня", "пять дней", "неделю"], "answer": 2},
+        {"type": "gap", "prompt": "You don't ___ to pay now.", "options": null, "answer": "have"}
+      ]
+    },
+    {
+      "id": "w13-l4",
+      "title": "Урок 4. Здоровые привычки: mustn't и don't have to",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня — о здоровом образе жизни: что стоит делать, что запрещено, а что не обязательно. Тонкая разница между mustn't и don't have to."},
+        {"type": "vocab", "items": [
+          {"en": "rest", "ru": "отдых; отдыхать", "ipa": "rest", "example": "You need more rest.", "example_ru": "Тебе нужно больше отдыхать."},
+          {"en": "avoid", "ru": "избегать", "ipa": "əˈvɔɪd", "example": "Avoid sugar late at night.", "example_ru": "Избегай сахара поздно вечером."},
+          {"en": "exercise", "ru": "упражнение; заниматься спортом", "ipa": "ˈeksəsaɪz", "example": "I exercise three times a week.", "example_ru": "Я тренируюсь три раза в неделю."},
+          {"en": "recover", "ru": "восстанавливаться", "ipa": "rɪˈkʌvə", "example": "You recover faster when you sleep.", "example_ru": "Ты восстанавливаешься быстрее, когда спишь."},
+          {"en": "treatment", "ru": "лечение", "ipa": "ˈtriːtmənt", "example": "The treatment lasts two weeks.", "example_ru": "Лечение длится две недели."},
+          {"en": "emergency", "ru": "чрезвычайная ситуация, неотложка", "ipa": "ɪˈmɜːdʒənsi", "example": "Call the emergency number!", "example_ru": "Звони в неотложку!"},
+          {"en": "ambulance", "ru": "скорая помощь", "ipa": "ˈæmbjələns", "example": "Someone called an ambulance.", "example_ru": "Кто-то вызвал скорую."},
+          {"en": "healthy", "ru": "здоровый", "ipa": "ˈhelθi", "example": "A healthy diet helps a lot.", "example_ru": "Здоровое питание очень помогает."}
+        ]},
+        {"type": "grammar", "title": "mustn't vs don't have to: запрет и необязательность", "explanation": "Это разные вещи! Mustn't = запрещено: You mustn't take antibiotics without a doctor (нельзя). Don't have to = можно не делать, необязательно: You don't have to buy vitamins — они не нужны обязательно. Сравни: You mustn't run with a fever (запрет) и You don't have to run every day (необязательно).", "table": [["Смысл", "Форма", "Пример"], ["Запрет", "mustn't", "You mustn't lift heavy boxes."], ["Необязательно", "don't have to", "You don't have to train every day."], ["Обязанность", "must / have to", "You must follow the treatment."]]},
+        {"type": "dialog", "title": "Разговор о здоровье", "lines": [
+          {"speaker": "Nina", "en": "How is your knee after the fall?", "ru": "Как колено после падения?"},
+          {"speaker": "Tim", "en": "Better, thanks. The doctor said I have to rest it for a week.", "ru": "Лучше, спасибо. Врач сказал, что мне нужен покой на неделю."},
+          {"speaker": "Nina", "en": "And can you run?", "ru": "А бегать можно?"},
+          {"speaker": "Tim", "en": "No, I mustn't run for ten days. And I mustn't lift heavy things.", "ru": "Нет, нельзя бегать десять дней. И нельзя поднимать тяжести."},
+          {"speaker": "Nina", "en": "Do you have to take any pills?", "ru": "Тебе нужно принимать таблетки?"},
+          {"speaker": "Tim", "en": "I don't have to — just ice and rest. Simple treatment.", "ru": "Не обязательно — просто лёд и покой. Простое лечение."},
+          {"speaker": "Nina", "en": "And what should you eat to recover faster?", "ru": "А что тебе стоит есть, чтобы восстановиться?"},
+          {"speaker": "Tim", "en": "Healthy food, a lot of protein. And I should sleep more.", "ru": "Здоровую еду, много белка. И мне надо больше спать."}
+        ]},
+        {"type": "reading", "title": "My winter health rules", "text": "Every winter I get ill at least once, so this year I made some rules for myself. First, I have to sleep at least seven hours — my body recovers at night. Second, I mustn't leave the house without a hat when it's freezing. Third, I should drink more water and avoid too much sugar. My doctor also says I have to move more: I don't have to go to the gym every day, but a short walk is a must. When I feel a headache or a sore throat coming, I take a hot drink and rest instead of running around the city. It is not a perfect system, but last month I stayed healthy even when my whole office was sneezing. Small rules really work.", "ru": "Правила здоровья на зиму: спать не меньше семи часов, не выходить без шапки, больше воды и меньше сахара, ходить пешком."},
+        {"type": "tip", "text": "Проверка на слух: mustn't [ˈmʌsnt] — там практически нет «ти», а don't have to часто звучит как don hafta. Слушай контекст."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: бегать с температурой запрещено.", "options": ["You don't have to run.", "You mustn't run.", "You should run.", "You have to run."], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное: в спортзал ходить необязательно.", "options": ["You mustn't go to the gym.", "You should go to the gym.", "You don't have to go to the gym.", "You have to go to the gym."], "answer": 2},
+        {"type": "gap", "prompt": "You ___ drink cold water after a hot meal. (не рекомендуется)", "options": null, "answer": "shouldn't"},
+        {"type": "gap", "prompt": "I ___ sleep seven hours a night. (обязанность)", "options": null, "answer": "must"},
+        {"type": "type", "prompt": "Переведи: Тебе не нужно ходить в зал каждый день.", "answer": ["you don't have to go to the gym every day"]},
+        {"type": "order", "words": ["mustn't", "you", "lift", "things", "heavy"], "answer": "You mustn't lift heavy things"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "rest", "ru": "отдых"},
+          {"en": "avoid", "ru": "избегать"},
+          {"en": "recover", "ru": "восстанавливаться"},
+          {"en": "ambulance", "ru": "скорая помощь"},
+          {"en": "healthy", "ru": "здоровый"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "You should drink more water", "options": ["You should drink more water", "You should drink warm water", "You shouldn't drink more water"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: сколько часов спит автор?", "options": ["пять", "шесть", "семь", "девять"], "answer": 2},
+        {"type": "gap", "prompt": "Call an ___ if the pain is strong. (скорая)", "options": null, "answer": "ambulance"}
+      ]
+    },
+    {
+      "id": "w13-l5",
+      "title": "Урок 5. Повторение: здоровье и советы",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Пятница — повторение недели здоровья: части тела, симптомы, should, must и have to. Читаем финальный текст и закрепляем всё в упражнениях."},
+        {"type": "reading", "title": "Oleg's bad week", "text": "On Monday Oleg woke up with a sore throat and a headache. He thought it was nothing and went to work, but by the evening he had a fever and felt dizzy. His wife said he should see a doctor, and this time he agreed. The appointment was quick: the doctor listened to his chest and said it was a cold, not a chest infection. Oleg had to take a tablet three times a day and drink a lot of warm tea. He mustn't go to the office for four days, and he mustn't drink strong coffee — it makes a fever worse. He didn't have to stay in bed all day, but rest was important. By Friday he felt much better, and on Saturday he went for a short walk. His wife says the main lesson is simple: you shouldn't wait when your body asks you to stop.", "ru": "История Олега: сначала игнорировал простуду, потом пошёл к врачу, принимал таблетки, соблюдал запреты и к субботе пошёл на прогулку."},
+        {"type": "tip", "text": "Мини-формула на каждый день: совет — should, обязанность — must/have to, запрет — mustn't, необязательно — don't have to."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "По тексту: когда Олег пошёл к врачу?", "options": ["сразу в понедельник", "после совета жены", "в пятницу", "в субботу"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное для запрета:", "options": ["You don't have to smoke here.", "You should smoke here.", "You mustn't smoke here.", "You must smoke here."], "answer": 2},
+        {"type": "gap", "prompt": "He ___ a tablet three times a day. (обязанность)", "options": null, "answer": ["had to take", "must take", "has to take"]},
+        {"type": "gap", "prompt": "You ___ go to the office with a fever. (запрет)", "options": null, "answer": "mustn't"},
+        {"type": "type", "prompt": "Переведи: У меня болит голова.", "answer": ["i have a headache"]},
+        {"type": "order", "words": ["should", "rest", "you", "and", "drink", "water"], "answer": "You should rest and drink water"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "sore throat", "ru": "боль в горле"},
+          {"en": "fever", "ru": "жар"},
+          {"en": "treatment", "ru": "лечение"},
+          {"en": "patient", "ru": "пациент"},
+          {"en": "emergency", "ru": "неотложная ситуация"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Take this medicine after meals", "options": ["Take this medicine after meals", "Take this medicine after sleeping", "Take this medicine before meals"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери предложение без ошибок:", "options": ["You should to drink tea.", "You should drinking tea.", "You should drink tea.", "You shoulds drink tea."], "answer": 2},
+        {"type": "type", "prompt": "Переведи: Мне нужно отдохнуть.", "answer": ["i have to rest", "i must rest"]}
+      ]
+    }
+  ]
+}

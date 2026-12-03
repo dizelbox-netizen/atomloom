@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { getContext, getHealth, readContext, runHarvest, tasksWebSocketUrl } from "../api";
+import { getContext, getHealth, readContext, runHarvest } from "../api";
 import type { Health } from "../api";
 import type { ContextDoc, Task } from "../types";
 import { parseTs } from "../utils";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
+import { isRecord, subscribeTasksEvents } from "../tasksEvents";
 import { useTextScale, useDensity } from "../hooks/usePrefs";
 
 // T030: штамп сборки (диагностика устаревшего бандла Safari) — только в консоли.
@@ -109,13 +110,23 @@ export const PRIMARY_NAV: Array<{
 
 /** Служебные разделы — второй уровень (меню «Ещё»). */
 export const MORE_NAV: Array<{
-  id: "settings" | "diagnostics" | "docs";
+  id: "settings" | "diagnostics" | "digests" | "docs" | "optimization" | "meetings" | "learning" | "radar" | "dayplan" | "contacts" | "commitments" | "inbox" | "compute";
   icon: string;
   label: string;
 }> = [
   { id: "settings", icon: "⚙", label: "Подключения" },
   { id: "diagnostics", icon: "🩺", label: "Диагностика" },
+  { id: "digests", icon: "📰", label: "Дайджесты" },
+  { id: "radar", icon: "📡", label: "Радар" },
+  { id: "dayplan", icon: "📅", label: "План дня" },
+  { id: "meetings", icon: "🗣", label: "Встречи" },
+  { id: "optimization", icon: "♻️", label: "Оптимизация" },
   { id: "docs", icon: "📖", label: "Документация" },
+  { id: "learning", icon: "🎓", label: "Чему я научился" },
+  { id: "contacts", icon: "👤", label: "Контакты" },
+  { id: "commitments", icon: "🤝", label: "Обязательства" },
+  { id: "inbox", icon: "📥", label: "Inbox" },
+  { id: "compute", icon: "💻", label: "Компьютеры" },
 ];
 
 /** Совместимость со старым импортам: прежний плоский список разделов. */
@@ -192,7 +203,7 @@ export default function ContextSidebar({
   onOpenTask: (id: string) => void;
   /** T967 фаза B3: открыть раздел (PageId) или null — вернуться к задачам. */
   onOpenPage: (
-    w: "home" | "agents" | "clone" | "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search" | null,
+    w: "home" | "agents" | "clone" | "settings" | "diagnostics" | "digests" | "radar" | "knowledge" | "skills" | "docs" | "search" | "optimization" | "meetings" | "learning" | "dayplan" | "contacts" | "commitments" | "inbox" | "compute" | null,
   ) => void;
   /** Редизайн реестра (апрув 20.11): дел, ждущих решения владельца. */
   chiefAttention?: number;
@@ -246,28 +257,30 @@ export default function ContextSidebar({
         .catch(() => {});
     };
     refresh();
-    const ws = new WebSocket(tasksWebSocketUrl());
-    ws.onopen = () => setWsAlive(true);
-    ws.onclose = () => setWsAlive(false);
-    ws.onerror = () => setWsAlive(false);
-    ws.onmessage = (ev) => {
-      const e = JSON.parse(ev.data);
-      if (e.type === "harvest:done") {
-        setHarvesting(false);
-        setHarvestNote(e.ok ? "Обновлено ✓" : "Ошибка сбора (см. лог)");
-        refresh();
-      } else if (e.type === "context:changed" || e.type === "knowledge:changed") {
-        // watcher заметил правку state/context|knowledge — обновляем мгновенно
-        refresh();
-      }
-    };
+    // Общий менеджер /ws/tasks (R002, ревью T1502): одно соединение на
+    // страницу вместо личного сокета сайдбара; переподключение — общее.
+    const unsubscribe = subscribeTasksEvents(
+      (raw) => {
+        if (!isRecord(raw)) return;
+        if (raw.type === "harvest:done") {
+          setHarvesting(false);
+          setHarvestNote(raw.ok ? "Обновлено ✓" : "Ошибка сбора (см. лог)");
+          refresh();
+        } else if (raw.type === "context:changed" || raw.type === "knowledge:changed") {
+          // watcher заметил правку state/context|knowledge — обновляем мгновенно
+          refresh();
+        }
+      },
+      () => setWsAlive(true),
+      () => setWsAlive(false),
+    );
     // регулярный запасной опрос, если WS-событие потерялось
     const timer = window.setInterval(refresh, 60_000);
     // часовой тик: штамп «обновлено … с назад» двигается каждую секунду
     const ticker = window.setInterval(() => setNow(new Date()), 1_000);
     return () => {
       closed = true;
-      ws.close();
+      unsubscribe();
       clearInterval(timer);
       clearInterval(ticker);
     };

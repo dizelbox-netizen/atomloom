@@ -67,8 +67,40 @@ def _drop(cl: "httpx.AsyncClient") -> None:
         pass
 
 
-TRANSIENT = (httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout,
-             httpx.RemoteProtocolError, httpx.PoolTimeout)
+# --- чередование «прокси ↔ прямое» (T1485, 30.11) ------------------------------
+# Поручение владельца: пробовать подключение и через прокси, и без него,
+# при неудаче — регулярные попытки. Все вызовы Bot API (поллер, кнопки,
+# notify) сходятся в bot_post, поэтому fallback живёт здесь: настроенный
+# прокси — основной режим, при сетевом сбое вызов повторяется напрямую,
+# затем ещё раз через прокси на свежем соединении (intermittent-случай
+# T981). Последний успешный режим запоминается и пробуется первым — когда
+# прокси лежит долго, бот не теряет connect-таймаут на каждый вызов.
+
+_proxy_ok: bool | None = None  # True — прокси, False — напрямую, None — ещё не знаем
+
+
+def _modes(proxy: str | None) -> list["str | None"]:
+    """Порядок попыток: рабочий режим первым. Без прокси — два раза прямо
+    (retry на свежем соединении, T981); с прокси — прокси/прямо/прокси
+    (или наоборот, если напрямую уже получалось)."""
+    if not proxy:
+        return [None, None]
+    if _proxy_ok is False:
+        return [None, proxy, None]
+    return [proxy, None, proxy]
+
+
+def _remember_mode(proxy: "str | None", mode: "str | None") -> None:
+    """Зафиксировать удачный режим и залогировать переключение (без секретов)."""
+    global _proxy_ok
+    if not proxy:
+        return
+    ok = mode is not None
+    if _proxy_ok != ok:
+        log.info("telegram transport: %s",
+                 "вернулся на прокси" if ok
+                 else "прокси недоступен — работаю напрямую")
+        _proxy_ok = ok
 
 
 async def bot_post(url: str, payload: dict, timeout: "httpx.Timeout",
@@ -77,22 +109,23 @@ async def bot_post(url: str, payload: dict, timeout: "httpx.Timeout",
     """POST к Bot API через общий keep-alive клиент (T981 rework F002):
     единый транспорт поллера, кнопок и уведомлений notify — соединение
     переиспользуется, а не открывается заново на каждый вызов. Ключ клиента —
-    (токен, прокси); сетевой сбой сбрасывает клиент (переподключение).
-    Транс-сбой — ОДИН повтор на свежем соединении (уточнение владельца
-    14.11): прокси владельца intermittently не принимает новое соединение
-    (ConnectTimeout с пустым сообщением), без повтора нажатие кнопки
-    терялось молча — update уже потреблён, answer не отправлен."""
-    shared = _shared_client(dict(bot_token=token), None, proxy)
-    try:
-        return await shared.post(url, json=payload, timeout=timeout)
-    except TRANSIENT:
-        await drop_shared_client()
-        shared = _shared_client(dict(bot_token=token), None, proxy)
+    (токен, режим); сетевой сбой сбрасывает клиент (переподключение).
+    Режимы чередуются (T1485): настроен прокси — при сбое повтор напрямую и
+    ещё раз через прокси на свежем соединении; рабочий режим запоминается.
+    Без прокси — один повтор на свежем соединении (уточнение владельца
+    14.11): update уже потреблён, без повтора нажатие кнопки терялось молча."""
+    last: Exception | None = None
+    for mode in _modes(proxy):
+        shared = _shared_client(dict(bot_token=token), None, mode)
         try:
-            return await shared.post(url, json=payload, timeout=timeout)
-        except TRANSIENT:
+            r = await shared.post(url, json=payload, timeout=timeout)
+            _remember_mode(proxy, mode)
+            return r
+        except httpx.TransportError as e:  # любой транс-сбой (F001, T1487)
+            last = e
             await drop_shared_client()
-            raise
+    assert last is not None
+    raise last
 
 
 async def drop_shared_client() -> None:
@@ -232,16 +265,29 @@ class TgClient:
         c = tg_cfg()
         url = f"{API_BASE}/file/bot{self._token or c.get('bot_token') or ''}/{path}"
         proxy = self._proxy if self._proxy is not None else c.get("proxy")
-        try:
-            async with httpx.AsyncClient(timeout=60, proxy=proxy,
-                                         transport=self._transport) as cl:
-                r = await cl.get(url)
-        except Exception as e:
-            log.warning("telegram get_file: %s: %s",
-                        type(e).__name__, str(e)[:160])
-            return None, None
-        if r.status_code != 200 or not r.content:
-            log.warning("telegram get_file: HTTP %s", r.status_code)
+        # T1485: скачивание тоже чередует режимы (прокси → прямое), но без
+        # третьего повтора — файл не критичен, следующий запрос догрузит.
+        # Режим запоминается только при фактическом успехе (HTTP 200) —
+        # rework F002 (T1487): HTTP-ошибка через прокси не фиксирует его
+        # рабочим, вместо этого пробуется другой режим.
+        r = None
+        for mode in _modes(proxy)[:2]:
+            try:
+                async with httpx.AsyncClient(timeout=60, proxy=mode,
+                                             transport=self._transport) as cl:
+                    r = await cl.get(url)
+            except Exception as e:
+                log.warning("telegram get_file: %s: %s",
+                            type(e).__name__, str(e)[:160])
+                continue
+            if r.status_code == 200 and r.content:
+                _remember_mode(proxy, mode)
+                break
+            log.warning("telegram get_file: HTTP %s (%s)",
+                        r.status_code,
+                        "через прокси" if mode else "напрямую")
+            r = None
+        if r is None:
             return None, None
         name = path.rsplit("/", 1)[-1]
         return name, r.content
@@ -257,6 +303,7 @@ class TgClient:
             dict(command="skills", description="Навыки"),
             dict(command="agents", description="Агенты"),
             dict(command="status", description="Состояние системы"),
+            dict(command="digest", description="Дайджест за сутки"),
             dict(command="settings", description="Настройки уведомлений"),
             dict(command="help", description="Справка"),
             dict(command="cancel", description="Отменить текущий ввод"),

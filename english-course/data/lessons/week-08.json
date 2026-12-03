@@ -1,0 +1,216 @@
+{
+  "week": 8,
+  "level": "A1",
+  "title": "Итоги 2-го месяца: могу и умею",
+  "goal": "Научиться говорить об умениях и способностях (can/could), использовать объектные местоимения и закрепить материал месяца.",
+  "lessons": [
+    {
+      "id": "w08-l1",
+      "title": "Урок 1. Я умею: can",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Последняя неделя месяца — итоговая. Учимся говорить, что мы умеем и можем: I can swim, I can cook. Простой глагол — огромные возможности!"},
+        {"type": "vocab", "items": [
+          {"en": "Can", "ru": "могу, умею", "ipa": "kæn", "example": "I can swim.", "example_ru": "Я умею плавать."},
+          {"en": "Swim", "ru": "плавать", "ipa": "swɪm", "example": "Fish can swim.", "example_ru": "Рыбы умеют плавать."},
+          {"en": "Run", "ru": "бегать", "ipa": "rʌn", "example": "I can run fast.", "example_ru": "Я умею быстро бегать."},
+          {"en": "Sing", "ru": "петь", "ipa": "sɪŋ", "example": "She can sing well.", "example_ru": "Она хорошо поёт."},
+          {"en": "Draw", "ru": "рисовать", "ipa": "drɔː", "example": "He can draw animals.", "example_ru": "Он умеет рисовать животных."},
+          {"en": "Drive", "ru": "водить машину", "ipa": "draɪv", "example": "I can drive a car.", "example_ru": "Я умею водить машину."},
+          {"en": "Hobby", "ru": "хобби", "ipa": "ˈhɒbi", "example": "My hobby is music.", "example_ru": "Моё хобби — музыка."}
+        ]},
+        {"type": "grammar", "title": "Can: умение и возможность", "explanation": "Can — модальный глагол: после него глагол БЕЗ частицы to и БЕЗ окончания -s: I can swim, She can sing. Can не меняется по лицам: everyone can. Значения: «умею» и «могу» (возможность).", "table": [
+          ["Шаблон", "Пример", "Перевод"],
+          ["can + глагол", "I can swim.", "Я умею плавать."],
+          ["can + глагол (he/she)", "She can drive.", "Она умеет водить."]
+        ]},
+        {"type": "dialog", "title": "Что ты умеешь?", "lines": [
+          {"speaker": "Anna", "en": "Tom, what can you do?", "ru": "Том, что ты умеешь?"},
+          {"speaker": "Tom", "en": "I can swim and drive a car. And you?", "ru": "Я умею плавать и водить машину. А ты?"},
+          {"speaker": "Anna", "en": "I can sing, but not very well.", "ru": "Я умею петь, но не очень хорошо."},
+          {"speaker": "Tom", "en": "Can you cook?", "ru": "А готовить умеешь?"},
+          {"speaker": "Anna", "en": "Yes, I can cook pasta and soup.", "ru": "Да, умею готовить пасту и суп."},
+          {"speaker": "Tom", "en": "Great! You can cook for us!", "ru": "Отлично! Можешь готовить для нас!"}
+        ]},
+        {"type": "tip", "text": "Ошибка: «I can to swim» и «She can swims». После can — голый глагол: «I can swim», «She can swim»."}
+      ],
+      "exercises": [
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "Swim", "ru": "Плавать"},
+          {"en": "Run", "ru": "Бегать"},
+          {"en": "Sing", "ru": "Петь"},
+          {"en": "Draw", "ru": "Рисовать"},
+          {"en": "Drive", "ru": "Водить машину"}
+        ]},
+        {"type": "choice", "prompt": "Выбери верное предложение", "options": ["I can to swim.", "I can swim.", "I can swimming.", "I cans swim."], "answer": 1},
+        {"type": "gap", "prompt": "She can ___ well. (петь)", "options": null, "answer": "sing"},
+        {"type": "order", "words": ["can", "drive", "I", "a", "car"], "answer": "I can drive a car"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I can run very fast", "options": ["I can run very fast", "I can swim very fast", "I can't run very fast"], "answer": 0},
+        {"type": "type", "prompt": "Переведи: Я умею плавать.", "answer": ["i can swim", "i can swim."]},
+        {"type": "gap", "prompt": "Fish can ___ in water.", "options": null, "answer": "swim"},
+        {"type": "choice", "prompt": "В диалоге урока: что умеет Анна?", "options": ["Swim", "Drive", "Sing", "Draw"], "answer": 2},
+        {"type": "choice", "prompt": "Правильная форма после he:", "options": ["He can swims.", "He can swim.", "He cans swim.", "He can swims."], "answer": 1}
+      ]
+    },
+    {
+      "id": "w08-l2",
+      "title": "Урок 2. Не умею: can't. Вопросы с can",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Учимся говорить о том, чего мы НЕ умеем, и спрашивать об умениях: Can you swim? Can't — одно из самых лёгких отрицаний в английском."},
+        {"type": "vocab", "items": [
+          {"en": "Can't", "ru": "не могу, не умею", "ipa": "kɑːnt", "example": "I can't drive.", "example_ru": "Я не умею водить."},
+          {"en": "Dance", "ru": "танцевать", "ipa": "dæns", "example": "He can't dance.", "example_ru": "Он не умеет танцевать."},
+          {"en": "Play", "ru": "играть", "ipa": "pleɪ", "example": "She can play tennis.", "example_ru": "Она умеет играть в теннис."},
+          {"en": "Guitar", "ru": "гитара", "ipa": "ɡɪˈtɑːr", "example": "I can play the guitar.", "example_ru": "Я умею играть на гитаре."},
+          {"en": "Piano", "ru": "пианино", "ipa": "piˈænoʊ", "example": "She plays the piano.", "example_ru": "Она играет на пианино."},
+          {"en": "Football", "ru": "футбол", "ipa": "ˈfʊtbɔːl", "example": "They play football on Sunday.", "example_ru": "Они играют в футбол в воскресенье."},
+          {"en": "Speak", "ru": "говорить (на языке)", "ipa": "spiːk", "example": "I can speak English.", "example_ru": "Я умею говорить по-английски."}
+        ]},
+        {"type": "grammar", "title": "Отрицание и вопрос с can", "explanation": "Отрицание: can + not = can't (I can't swim). Вопрос: can ставим в начало: Can you swim? — Yes, I can / No, I can't. В вопросе к he/she тоже can: Can she dance?", "table": [
+          ["Тип", "Пример", "Перевод"],
+          ["отрицание", "I can't dance.", "Я не умею танцевать."],
+          ["вопрос", "Can you swim?", "Ты умеешь плавать?"],
+          ["ответ", "Yes, I can. / No, I can't.", "Да. / Нет."]
+        ]},
+        {"type": "dialog", "title": "Талант-шоу", "lines": [
+          {"speaker": "Kate", "en": "Anna, can you play the piano?", "ru": "Анна, ты умеешь играть на пианино?"},
+          {"speaker": "Anna", "en": "No, I can't. But I can play the guitar a little.", "ru": "Нет, не умею. Но умею играть на гитаре."},
+          {"speaker": "Kate", "en": "Wow! Can you play at the party?", "ru": "Ух ты! Можешь сыграть на вечеринке?"},
+          {"speaker": "Anna", "en": "I can try! Can you sing?", "ru": "Могу попробовать! А ты петь умеешь?"},
+          {"speaker": "Kate", "en": "Yes, I can. We can play together!", "ru": "Да, умею. Мы можем выступить вместе!"},
+          {"speaker": "Anna", "en": "Great idea!", "ru": "Отличная идея!"}
+        ]},
+        {"type": "tip", "text": "С игрой на инструменте нужен артикль the: «play the guitar», «play the piano». Но со спортом — без: «play football», «play tennis»."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: «Я не умею танцевать»", "options": ["I don't can dance.", "I can't dance.", "I can not to dance.", "I no can dance."], "answer": 1},
+        {"type": "gap", "prompt": "___ you swim? (умеешь ли)", "options": null, "answer": "can"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "Dance", "ru": "Танцевать"},
+          {"en": "Guitar", "ru": "Гитара"},
+          {"en": "Piano", "ru": "Пианино"},
+          {"en": "Football", "ru": "Футбол"},
+          {"en": "Speak", "ru": "Говорить"}
+        ]},
+        {"type": "choice", "prompt": "Выбери верный вопрос", "options": ["Can she plays?", "She can play?", "Can she play?", "Does she can play?"], "answer": 2},
+        {"type": "order", "words": ["play", "can", "the", "guitar", "I"], "answer": "I can play the guitar"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "She can't speak French", "options": ["She can't speak French", "She can speak French", "She can't read French"], "answer": 0},
+        {"type": "type", "prompt": "Переведи: Я не умею водить машину.", "answer": ["i can't drive", "i cannot drive", "i can not drive", "i can't drive a car", "i can't drive."]},
+        {"type": "choice", "prompt": "Верно ли: «play the football»?", "options": ["Да", "Нет — правильно «play football»", "Да, если это матч", "Только в Британии"], "answer": 1},
+        {"type": "gap", "prompt": "I can't ___ English well yet. (говорить)", "options": null, "answer": "speak"}
+      ]
+    },
+    {
+      "id": "w08-l3",
+      "title": "Урок 3. Вежливые просьбы: Could you...?",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Could — это «сестра» глагола can, но вежливее. «Could you help me?» звучит учтивее, чем «Can you help me?». Учимся просить красиво."},
+        {"type": "vocab", "items": [
+          {"en": "Could", "ru": "мог бы (вежливо)", "ipa": "kʊd", "example": "Could you help me?", "example_ru": "Не могли бы вы мне помочь?"},
+          {"en": "Help", "ru": "помогать", "ipa": "help", "example": "Can you help me, please?", "example_ru": "Помогите мне, пожалуйста."},
+          {"en": "Open", "ru": "открывать", "ipa": "ˈoʊpən", "example": "Could you open the window?", "example_ru": "Не могли бы вы открыть окно?"},
+          {"en": "Close", "ru": "закрывать", "ipa": "kloʊz", "example": "Close the door, please.", "example_ru": "Закройте дверь, пожалуйста."},
+          {"en": "Give", "ru": "давать", "ipa": "ɡɪv", "example": "Could you give me the map?", "example_ru": "Не могли бы вы дать мне карту?"},
+          {"en": "Take", "ru": "брать", "ipa": "teɪk", "example": "Take my pen.", "example_ru": "Возьми мою ручку."},
+          {"en": "Show", "ru": "показывать", "ipa": "ʃoʊ", "example": "Could you show me the way?", "example_ru": "Не могли бы вы показать дорогу?"}
+        ]},
+        {"type": "grammar", "title": "Could you...? — вежливая просьба", "explanation": "Could you + глагол — очень вежливая просьба: Could you open the window, please? Отвечаем: Of course / Sure / No problem. Could также означает «мог (в прошлом)»: When I was five, I could swim.", "table": [
+          ["Шаблон", "Пример", "Перевод"],
+          ["Could you + глагол?", "Could you help me?", "Не поможете ли мне?"],
+          ["can в прошлом", "I could swim at five.", "Я умел плавать в пять лет."]
+        ]},
+        {"type": "reading", "title": "A helpful day", "text": "Hello! My name is Ben. Today is a good day. In the morning, my sister asks me: \"Could you open the window? It is hot.\" Of course, I can! Then Mom says: \"Ben, could you help me in the kitchen?\" I help her cook breakfast. At school, my friend Tom can't find his pen, and I give him mine. When I was a small boy, I couldn't help anyone — I was too little. Now I can!", "ru": "У Бена день помощи: открыл сестре окно, помог маме готовить завтрак, отдал другу ручку. Маленьким он никому не мог помогать — теперь может."},
+        {"type": "tip", "text": "Could — не «прошлое can» во всех случаях. В просьбах это просто вежливая форма настоящего: «Could you pass the salt?» = просьба сейчас."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Самая вежливая просьба помочь:", "options": ["Help me!", "Can you help me?", "Could you help me, please?", "You help me."], "answer": 2},
+        {"type": "gap", "prompt": "___ you open the window, please?", "options": null, "answer": "could"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "Help", "ru": "Помогать"},
+          {"en": "Open", "ru": "Открывать"},
+          {"en": "Close", "ru": "Закрывать"},
+          {"en": "Give", "ru": "Давать"},
+          {"en": "Show", "ru": "Показывать"}
+        ]},
+        {"type": "order", "words": ["you", "could", "the", "door", "open"], "answer": "Could you open the door"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Could you give me the map?", "options": ["Could you give me the map?", "Could you give me the cap?", "Can you give me the map?"], "answer": 0},
+        {"type": "gap", "prompt": "When I was five, I ___ swim. (умел)", "options": null, "answer": "could"},
+        {"type": "type", "prompt": "Переведи: Не могли бы вы мне помочь?", "answer": ["could you help me", "could you help me?"]},
+        {"type": "choice", "prompt": "В тексте урока: что просила мама?", "options": ["Open the window", "Help in the kitchen", "Find a pen", "Cook lunch"], "answer": 1},
+        {"type": "choice", "prompt": "Вежливый ответ на просьбу:", "options": ["No!", "Of course!", "Why?", "Not now."], "answer": 1}
+      ]
+    },
+    {
+      "id": "w08-l4",
+      "title": "Урок 4. Объектные местоимения: me, him, her",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Мы знаем «я, ты, он, она». Но как сказать «дай МНЕ», «вижу ЕГО»? Сегодня — объектные местоимения: me, you, him, her, it, us, them."},
+        {"type": "vocab", "items": [
+          {"en": "Me", "ru": "мне, меня", "ipa": "miː", "example": "Give me the book, please.", "example_ru": "Дай мне книгу, пожалуйста."},
+          {"en": "You", "ru": "тебе, вас", "ipa": "juː", "example": "I see you.", "example_ru": "Я вижу тебя."},
+          {"en": "Him", "ru": "его, ему", "ipa": "hɪm", "example": "I know him well.", "example_ru": "Я хорошо знаю его."},
+          {"en": "Her", "ru": "её, ей", "ipa": "hɜːr", "example": "Tell her the truth.", "example_ru": "Скажи ей правду."},
+          {"en": "It", "ru": "это, ему (о предмете)", "ipa": "ɪt", "example": "I like it!", "example_ru": "Мне это нравится!"},
+          {"en": "Us", "ru": "нам, нас", "ipa": "ʌs", "example": "Help us, please!", "example_ru": "Помогите нам, пожалуйста!"},
+          {"en": "Them", "ru": "им, их", "ipa": "ðem", "example": "I often meet them.", "example_ru": "Я часто встречаю их."}
+        ]},
+        {"type": "grammar", "title": "Объектные местоимения", "explanation": "Когда местоимение — не подлежащее, а дополнение («вижу КОГО? дай КОМУ?»), используем объектную форму: I → me, he → him, she → her, we → us, they → them. Сравни: She loves him — «она любит ЕГО».", "table": [
+          ["Подлежащее", "Объектное", "Пример"],
+          ["I", "me", "Help me, please."],
+          ["he", "him", "I see him."],
+          ["she", "her", "Give her the pen."],
+          ["they", "them", "We like them."]
+        ]},
+        {"type": "reading", "title": "Kind words", "text": "Hello! Let me tell you about my friends. My friend Tom helps me with English, and I help him with math. Anna is very kind: she always helps her grandma, and her grandma tells her interesting stories. We have a small club, and we help people in our street. Old Mr. Black lives near us, and we often visit him. He likes us a lot. Do you help people too? It makes them happy!", "ru": "Том помогает герою с английским, а герой — Тому с математикой; Анна помогает бабушке, которая рассказывает ей истории; их клуб навещает старика мистера Блэка — он их любит. Помощь делает людей счастливее."},
+        {"type": "tip", "text": "Ошибка: «Give it to I» и «I see she». Только объектные формы: «Give it to me», «I see her»."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: «Дай МНЕ книгу»", "options": ["Give I the book.", "Give me the book.", "Give my the book.", "Give mine the book."], "answer": 1},
+        {"type": "gap", "prompt": "I know ___ well. (его)", "options": null, "answer": "him"},
+        {"type": "match", "prompt": "Соедини местоимение и перевод", "pairs": [
+          {"en": "Me", "ru": "Мне / меня"},
+          {"en": "Him", "ru": "Его / ему"},
+          {"en": "Her", "ru": "Её / ей"},
+          {"en": "Us", "ru": "Нам / нас"},
+          {"en": "Them", "ru": "Им / их"}
+        ]},
+        {"type": "choice", "prompt": "Объектная форма от «they»:", "options": ["they", "their", "them", "theirs"], "answer": 2},
+        {"type": "order", "words": ["help", "could", "me", "you"], "answer": "Could you help me"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Tell her the truth", "options": ["Tell her the truth", "Tell him the truth", "Tell her a story"], "answer": 0},
+        {"type": "gap", "prompt": "I like it! It is for ___. (нам)", "options": null, "answer": "us"},
+        {"type": "type", "prompt": "Переведи: Я вижу её.", "answer": ["i see her", "i see her."]},
+        {"type": "choice", "prompt": "В тексте урока: с чем Том помогает герою?", "options": ["With math", "With English", "With sports", "With music"], "answer": 1}
+      ]
+    },
+    {
+      "id": "w08-l5",
+      "title": "Урок 5. Повторение месяца: могу и умею",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Поздравляем — второй месяц пройден! Сегодня большой урок повторения: can/could, объектные местоимения и весь материал недель 5–8. Проверь свой прогресс!"},
+        {"type": "reading", "title": "What I can do now", "text": "Hello! My name is Anna, and I want to tell you about my progress. Two months ago I couldn't speak English at all. Now I can! I can tell you about my day: I get up at seven o'clock and go to work. I can order food: I'd like some tea and a sandwich, please. I can ask about places: Excuse me, where is the station? Go straight and turn left. I can't play the guitar, but I can play the piano a little. My teacher helps me, and I help her too. English is not so hard. You can do it too!", "ru": "Анна подводит итоги: два месяца назад не говорила по-английски, теперь может рассказать о дне, заказать еду, спросить дорогу; немного играет на пианино; помогает учителю, и он ей. Английский не так сложен — у тебя тоже получится!"}
+      ],
+      "exercises": [
+        {"type": "match", "prompt": "Соедини фразу и перевод", "pairs": [
+          {"en": "Can you help me?", "ru": "Ты можешь мне помочь?"},
+          {"en": "I can swim", "ru": "Я умею плавать"},
+          {"en": "She can't dance", "ru": "Она не умеет танцевать"},
+          {"en": "Could you open it?", "ru": "Не могли бы вы это открыть?"},
+          {"en": "Give them the map", "ru": "Дай им карту"}
+        ]},
+        {"type": "gap", "prompt": "Two months ago I ___ speak English at all. (не мог)", "options": null, "answer": ["couldn't", "could not"]},
+        {"type": "gap", "prompt": "I'd like ___ tea, please. (немного)", "options": null, "answer": "some"},
+        {"type": "choice", "prompt": "Выбери верное предложение", "options": ["I can to play the piano.", "I can play the piano.", "I can plays the piano.", "I can the piano play."], "answer": 1},
+        {"type": "order", "words": ["me", "help", "you", "can"], "answer": "Can you help me"},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Excuse me, where is the station?", "options": ["Excuse me, where is the station?", "Excuse me, where is the museum?", "Excuse me, when is the station?"], "answer": 0},
+        {"type": "type", "prompt": "Переведи: Я умею говорить по-английски.", "answer": ["i can speak english", "i can speak english."]},
+        {"type": "choice", "prompt": "В тексте урока: что Анна умеет немного?", "options": ["Play the guitar", "Play the piano", "Dance", "Draw"], "answer": 1},
+        {"type": "gap", "prompt": "I often visit ___. (его — Mr. Black)", "options": null, "answer": "him"},
+        {"type": "choice", "prompt": "Выбери верное указание", "options": ["Straight go and left turn.", "Go straight and turn left.", "Go straightly and turn left.", "You go straight and turning left."], "answer": 1}
+      ]
+    }
+  ]
+}

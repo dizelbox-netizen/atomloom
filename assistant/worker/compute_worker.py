@@ -9,8 +9,11 @@
     python compute_worker.py --server http://<центральный-сервер>:8700 \
         --name win-box-1 --work-types calc,data,files,inference
 
-Разрешённые типы работы (этап 09.2):
-  calc/data   — python-сниппет из payload["code"] в отдельном процессе
+Разрешённые типы работы (этап 09.2, hardening S2 — аудит T2212):
+  calc/data   — python-сниппет из payload["code"] в отдельном процессе,
+                ТОЛЬКО по --allow-code (сырой код запрещён по умолчанию;
+                whitelisted-операции math.calculate/statistics.summary
+                работают всегда)
   files       — обработка файлов: hash/write_text/read_text/list (workdir)
   inference   — локальный inference (ollama HTTP)
   build_test  — сборка/тесты: shell-команда, только с --allow-shell
@@ -20,13 +23,16 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import hashlib
 import json
+import math
 import os
 import platform
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -42,14 +48,18 @@ MAX_OUTPUT_BYTES = 262144
 
 
 class Client:
-    def __init__(self, server: str):
+    def __init__(self, server: str, token: str = ""):
         self.base = server.rstrip("/")
+        self.token = token
 
     def post(self, path: str, payload: dict, timeout: float = 60) -> dict:
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["X-Worker-Token"] = self.token
         req = urllib.request.Request(
             self.base + path,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -63,14 +73,31 @@ class Client:
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+# S2/S3 (аудит T2212): код задания не должен видеть секреты воркера
+# (токены, DSN, ключи) — передаём минимальное окружение по allowlist.
+_MIN_ENV_KEYS = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
+                 "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL",
+                 "PYTHONUTF8", "PYTHONIOENCODING")
+
+
+def job_env() -> dict:
+    """Минимальное окружение процесса задания (allowlist, не os.environ)."""
+    env = {k: os.environ[k] for k in _MIN_ENV_KEYS if k in os.environ}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
 def run_python(code: str, workdir: str, timeout_s: int) -> dict:
-    """calc/data: python-сниппет в отдельном процессе с таймаутом."""
+    """calc/data: python-сниппет в отдельном процессе с таймаутом.
+
+    Изоляция: python -I (без user site/окружения), минимальный env
+    (job_env), cwd=workdir — секреты воркера коду задания недоступны."""
     script = os.path.join(workdir, "job_script.py")
     with open(script, "w", encoding="utf-8") as f:
         f.write(code)
     try:
         p = subprocess.run(
-            [sys.executable, "-I", script], cwd=workdir,
+            [sys.executable, "-I", script], cwd=workdir, env=job_env(),
             capture_output=True, timeout=min(timeout_s, EXEC_TIMEOUT_S))
         return {"exit_code": p.returncode,
                 "stdout": p.stdout.decode("utf-8", "replace")[:MAX_OUTPUT_BYTES],
@@ -128,15 +155,116 @@ def op_inference(payload: dict) -> dict:
     return {"response": d.get("response", ""), "model": d.get("model")}
 
 
+def _pow_overflows(l, r) -> bool:
+    a = abs(l)
+    if a <= 1:
+        if r >= 0 or a == 0 or a == 1:
+            return False
+        a, r = 1 / a, -r
+    elif r <= 0:
+        return False
+    try:
+        return r * math.log10(a) > 308.25
+    except (ValueError, OverflowError):
+        return True
+
+
+def op_math_calculate(payload: dict) -> dict:
+    """math.calculate (фича 24): безопасная арифметика, AST без exec."""
+    expr = str(payload.get("expression") or "")
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as e:
+        return {"error": f"syntax error: {e.msg}"}
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.BinOp):
+            l, r = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Add):
+                return l + r
+            if isinstance(n.op, ast.Sub):
+                return l - r
+            if isinstance(n.op, ast.Mult):
+                return l * r
+            if isinstance(n.op, ast.Div):
+                return l / r
+            if isinstance(n.op, ast.FloorDiv):
+                return l // r
+            if isinstance(n.op, ast.Mod):
+                return l % r
+            if isinstance(n.op, ast.Pow):
+                if _pow_overflows(l, r):
+                    raise ValueError("overflow")
+                return l ** r
+        if isinstance(n, ast.UnaryOp):
+            v = ev(n.operand)
+            return -v if isinstance(n.op, ast.USub) else v
+        raise ValueError(f"unsupported node: {type(n).__name__}")
+
+    try:
+        res = ev(tree.body)
+    except (ValueError, ZeroDivisionError, OverflowError) as e:
+        return {"error": str(e)}
+    if not math.isfinite(res):
+        return {"error": "result is not finite"}
+    return {"expression": expr, "value": res}
+
+
+def op_statistics_summary(payload: dict) -> dict:
+    """statistics.summary (фича 24): описательная статистика по числам."""
+    nums = payload.get("numbers")
+    if not isinstance(nums, list) or not nums or not all(
+            isinstance(x, (int, float)) and not isinstance(x, bool)
+            for x in nums):
+        return {"error": "numbers must be a non-empty numeric list"}
+    out = {
+        "count": len(nums),
+        "sum": math.fsum(nums),
+        "min": min(nums),
+        "max": max(nums),
+        "mean": statistics.fmean(nums),
+        "median": statistics.median(nums),
+    }
+    if len(nums) >= 2:
+        out["stdev"] = statistics.stdev(nums)
+    return out
+
+
 def execute(job: dict, workdir: str, *, allow_shell: bool,
-            allow_browser: bool) -> tuple[bool, object, str, list]:
+            allow_browser: bool, allow_code: bool = False) \
+        -> tuple[bool, object, str, list]:
     """Выполнить задание. Возвращает (ok, result, error, artifacts).
 
     artifacts — [(имя, bytes)] файлы из workdir, созданные заданием.
+    Whitelisted-операции (фича 24) исполняются предустановленными
+    обработчиками — произвольный код от LLM не запускается.
     """
     jt = job["type"]
     payload = job.get("payload") or {}
+    op = job.get("operation")
+    if op == "math.calculate":
+        res = op_math_calculate(payload)
+        ok = "error" not in res
+        return ok, res, None if ok else res["error"], []
+    if op == "statistics.summary":
+        res = op_statistics_summary(payload)
+        ok = "error" not in res
+        return ok, res, None if ok else res["error"], []
+    if op == "files.process":
+        res = op_files(payload, workdir)
+        ok = "error" not in res
+        return ok, res, None if ok else res["error"], []
+    if op is not None:
+        return False, None, f"unknown operation: {op}", []
     if jt in ("calc", "data"):
+        # S2 (аудит T2212): сырой код — только по явному --allow-code владельца
+        # воркера; whitelisted-операции обработаны выше и не проходят здесь.
+        if not allow_code:
+            return False, None, ("worker запущен без --allow-code: "
+                                 "произвольный код не разрешён владельцем "
+                                 "(используйте whitelisted-операции)"), []
         code = str(payload.get("code") or "")
         if not code:
             return False, None, "payload.code is empty", []
@@ -197,8 +325,14 @@ def main():
     ap.add_argument("--max-jobs", type=int, default=1)
     ap.add_argument("--allow-shell", action="store_true",
                     help="разрешить build_test (shell-команды)")
+    ap.add_argument("--allow-code", action="store_true",
+                    help="разрешить сырой код calc/data (изолированный "
+                         "процесс; без флага принимаются только "
+                         "whitelisted-операции)")
     ap.add_argument("--allow-browser", action="store_true",
                     help="разрешить browser (контролируемая автоматизация)")
+    ap.add_argument("--token", default=os.environ.get("ASSISTANT_COMPUTE_WORKER_TOKEN", ""),
+                    help="общий секрет воркеров, если задан на сервере")
     ap.add_argument("--once", action="store_true",
                     help="выполнить одно задание и выйти (для экспериментов)")
     args = ap.parse_args()
@@ -210,7 +344,9 @@ def main():
         caps.append("shell")
     if args.allow_browser:
         caps.append("browser")
-    client = Client(args.server)
+    if args.allow_code:
+        caps.append("code")
+    client = Client(args.server, token=args.token)
 
     reg = client.post("/api/compute/workers", dict(
         worker_id=worker_id, host=socket.gethostname(),
@@ -240,13 +376,14 @@ def main():
                 time.sleep(idle_sleep)
                 continue
             job = r["job"]
-            print(f"[{worker_id}] задание {job['id']} ({job['type']})")
+            print(f"[{worker_id}] задание {job['id']} ({job.get('operation') or job['type']})")
             t0 = time.time()
             workdir = tempfile.mkdtemp(prefix=f"job-{job['id']}-")
             try:
                 ok, result, error, _ = execute(
                     job, workdir, allow_shell=args.allow_shell,
-                    allow_browser=args.allow_browser)
+                    allow_browser=args.allow_browser,
+                    allow_code=args.allow_code)
                 for name, data in collect_artifacts(workdir):
                     up = dict(worker_id=worker_id, name=name,
                               data_b64=base64.b64encode(data).decode("ascii"))
@@ -255,7 +392,7 @@ def main():
                 shutil.rmtree(workdir, ignore_errors=True)
             dt = time.time() - t0
             done = dict(worker_id=worker_id, ok=ok, result=result,
-                        error=error)
+                        error=error, attempt_token=job.get("attempt_token"))
             client.post(f"/api/compute/jobs/{job['id']}/result", done)
             print(f"[{worker_id}] {job['id']}: "
                   f"{'ok' if ok else 'ошибка: ' + str(error)} за {dt:.2f} с")

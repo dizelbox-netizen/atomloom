@@ -14,8 +14,11 @@ jobs/<id>.json (очередь заданий), artifacts/<job_id>/ (артеф�
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import math
+import os
 import re
 import threading
 import time
@@ -31,12 +34,60 @@ ARTIFACTS_DIR = COMPUTE_DIR / "artifacts"
 
 WORK_TYPES = ("calc", "data", "build_test", "browser", "inference", "files")
 
-PAYLOAD_MAX_BYTES = 1 << 20          # 1 МБ — лимит payload задания
-ARTIFACT_MAX_BYTES = 8 << 20         # 8 МБ — лимит одного артефакта
+PAYLOAD_MAX_BYTES = 1 << 20          # лимит payload задания
+ARTIFACT_MAX_BYTES = 8 << 20         # лимит одного артефакта
 JOBS_PER_WORKER = 4                  # Resource Limits: активных заданий на воркера
 JOB_TIMEOUT_S = 600                  # дефолтный таймаут задания
 WORKER_STALE_S = 90                  # воркер без heartbeat дольше — протух
 JOB_MAX_ATTEMPTS = 2                 # retry после протухшей аренды задания
+
+# Опциональный общий секрет воркеров (фича 24, T1521): если задан (env), все
+# worker-ручки требуют заголовок X-Worker-Token (проверка в compute_api).
+WORKER_TOKEN = os.environ.get("ASSISTANT_COMPUTE_WORKER_TOKEN", "")
+# Аутентификация отправителей заданий (S2, аудит T2212): отдельный секрет.
+# Разграничение прав: отправитель ставит задания (X-Submit-Token), исполнитель
+# забирает и отчитывается (X-Worker-Token) — разные токены, воркер не может
+# ставить задания, отправитель не может выдавать себя за воркера.
+# Не-loopback клиенты дополнительно закрыты api_access (loopback или
+# bridge-токен); этот токен — второй рубеж для постановки заданий.
+SUBMIT_TOKEN = os.environ.get("ASSISTANT_COMPUTE_SUBMIT_TOKEN", "")
+
+# --- Реестр операций (фича 24, T1521): whitelisted обработчики с версиями ----
+# Произвольный код от LLM не выполняется: операция обязана быть в реестре,
+# параметры проверяются сервером по схеме, воркер исполняет предустановленный
+# обработчик. Новые операции добавляются сюда, а не кодом на воркере.
+
+OPERATIONS: dict[str, dict] = {
+    "math.calculate": {
+        "version": "1.0.0",
+        "work_type": "calc",
+        "security": "read",
+        "summary": "безопасная арифметика: числа, + - * / ** % ( ), без exec",
+        "params": {"expression": "string"},
+        "required": ("expression",),
+    },
+    "statistics.summary": {
+        "version": "1.0.0",
+        "work_type": "data",
+        "security": "read",
+        "summary": "описательная статистика (count/sum/min/max/mean/median/stdev)",
+        "params": {"numbers": "array<number>"},
+        "required": ("numbers",),
+    },
+    "files.process": {
+        "version": "1.0.0",
+        "work_type": "files",
+        "security": "modify",
+        "summary": "файл в workdir воркера: hash/write_text/read_text/list",
+        "params": {"op": "string", "name": "string", "text": "string"},
+        "required": ("op",),
+    },
+}
+
+# Лимит длины арифметического выражения (anti-DoS)
+MATH_EXPR_MAX_LEN = 1000
+# Лимит размера списка чисел для statistics.summary
+STATS_NUMBERS_MAX = 100_000
 
 # Оверхед обмена заданием (выдача+результат): мелкие задачи выгоднее делать
 # локально — стратегия Planner учитывает его и скорость передачи payload.
@@ -260,6 +311,126 @@ def list_workers() -> list[dict]:
 # --- Очередь заданий (Compute Coordinator) -----------------------------------
 
 
+def _validate_operation(operation: str, payload: dict) -> str | None:
+    """Проверка параметров whitelisted-операции; None — ок, иначе текст ошибки."""
+    spec = OPERATIONS.get(operation)
+    if spec is None:
+        return (f"unknown operation: {operation} "
+                f"(allowed: {', '.join(sorted(OPERATIONS))})")
+    for key in spec["required"]:
+        if key not in payload:
+            return f"operation {operation}: missing required param: {key}"
+    if operation == "math.calculate":
+        expr = payload.get("expression")
+        if not isinstance(expr, str) or not expr.strip():
+            return "operation math.calculate: expression must be non-empty string"
+        if len(expr) > MATH_EXPR_MAX_LEN:
+            return ("operation math.calculate: expression too long: "
+                    f"{len(expr)} > {MATH_EXPR_MAX_LEN}")
+        bad = _unsafe_math_expr(expr)
+        if bad:
+            return f"operation math.calculate: unsafe expression: {bad}"
+    if operation == "statistics.summary":
+        nums = payload.get("numbers")
+        if not isinstance(nums, list) or not nums:
+            return "operation statistics.summary: numbers must be non-empty list"
+        if len(nums) > STATS_NUMBERS_MAX:
+            return ("operation statistics.summary: too many numbers: "
+                    f"{len(nums)} > {STATS_NUMBERS_MAX}")
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                   for x in nums):
+            return "operation statistics.summary: numbers must be numeric"
+    if operation == "files.process":
+        op = payload.get("op")
+        if op not in ("hash", "write_text", "read_text", "list"):
+            return (f"operation files.process: unknown op: {op} "
+                    "(allowed: hash, write_text, read_text, list)")
+        if op in ("hash", "write_text", "read_text") and not str(
+                payload.get("name") or "").strip():
+            return "operation files.process: name required for this op"
+    return None
+
+
+_MATH_ALLOWED_NODES = (ast.Expression, ast.Constant, ast.BinOp, ast.UnaryOp,
+                       ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod,
+                       ast.FloorDiv, ast.USub, ast.UAdd)
+
+
+def _unsafe_math_expr(expr: str) -> str | None:
+    """Разбор выражения по белому списку AST-узлов (без exec/eval строк)."""
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError as e:
+        return f"syntax error: {e.msg}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            if not isinstance(node.value, (int, float)):
+                return f"constant {node.value!r} is not a number"
+            continue
+        if not isinstance(node, _MATH_ALLOWED_NODES):
+            return f"node {type(node).__name__} is not allowed"
+        # деление/остаток на ноль отклоняем на этапе валидации (без исполнения)
+        if isinstance(node, ast.BinOp) and isinstance(
+                node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            if isinstance(node.right, ast.Constant) and node.right.value == 0:
+                return "division by zero"
+    return None
+
+
+def _pow_overflows(l, r) -> bool:
+    a = abs(l)
+    if a <= 1:
+        if r >= 0 or a == 0 or a == 1:
+            return False
+        a, r = 1 / a, -r
+    elif r <= 0:
+        return False
+    try:
+        return r * math.log10(a) > 308.25
+    except (ValueError, OverflowError):
+        return True
+
+
+def safe_math_eval(expr: str) -> float:
+    """Вычисление проверенного выражения (используется после _unsafe_math_expr)."""
+    tree = ast.parse(expr, mode="eval")
+
+    def _ev(n) -> float:
+        if isinstance(n, ast.Constant):
+            return n.value
+        if isinstance(n, ast.BinOp):
+            l, r = _ev(n.left), _ev(n.right)
+            if isinstance(n.op, ast.Add):
+                return l + r
+            if isinstance(n.op, ast.Sub):
+                return l - r
+            if isinstance(n.op, ast.Mult):
+                return l * r
+            if isinstance(n.op, ast.Div):
+                return l / r
+            if isinstance(n.op, ast.FloorDiv):
+                return l // r
+            if isinstance(n.op, ast.Mod):
+                return l % r
+            if isinstance(n.op, ast.Pow):
+                if _pow_overflows(l, r):
+                    raise ValueError("overflow")
+                return l ** r
+        if isinstance(n, ast.UnaryOp):
+            v = _ev(n.operand)
+            if isinstance(n.op, ast.USub):
+                return -v
+            if isinstance(n.op, ast.UAdd):
+                return v
+        raise ValueError(f"unsupported node: {type(n).__name__}")
+
+    res = _ev(tree.body)
+    if isinstance(res, complex) or (isinstance(res, float) and not
+                                    math.isfinite(res)):
+        raise ValueError("result is not a finite number")
+    return res
+
+
 def _job_path(job_id: str):
     return JOBS_DIR / f"{job_id}.json"
 
@@ -281,8 +452,50 @@ def submit_job(work_type: str, payload: dict, *, priority: float = 0.5,
                timeout_s: int = JOB_TIMEOUT_S,
                max_attempts: int = JOB_MAX_ATTEMPTS,
                required_caps: list[str] | None = None,
-               submitter: str = "owner") -> dict:
-    """Поставить вычислительное задание в очередь (Compute Coordinator)."""
+               submitter: str = "owner",
+               operation: str | None = None,
+               op_version: str | None = None,
+               idempotency_key: str | None = None,
+               workflow_ref: str | None = None,
+               code_authorized: bool = False,
+               policy: dict | None = None) -> dict:
+    """Поставить вычислительное задание в очередь (Compute Coordinator).
+
+    Фича 24 (T1521): operation — whitelisted-операция из OPERATIONS с
+    серверной валидацией параметров; idempotency_key — повторный submit
+    возвращает существующее задание без дублирования.
+    """
+    # Идемпотентность: повторная постановка с тем же ключом не создаёт дубль
+    if idempotency_key:
+        with _LOCK:
+            for p in JOBS_DIR.glob("*.json"):
+                j = _load_job(p.stem)
+                if j and j.get("idempotency_key") == idempotency_key:
+                    return {"ok": True, "job": j, "idempotent_replay": True}
+    # Security hardening (S2, аудит T2212): сырой payload.code в обычных
+    # calc/data-заданиях — RCE на воркере через легальный API. Публичный
+    # submit принимает только whitelisted-операции из OPERATIONS; произвольный
+    # код — через отдельную owner-процедуру submit_code_job (POST
+    # /api/compute/jobs/code) с серверной проверкой полномочий владельца.
+    if operation is None and work_type in ("calc", "data") and not code_authorized:
+        return {"ok": False,
+                "error": ("raw code jobs are disabled (S2): submit a whitelisted "
+                          "operation (GET /api/compute/operations) or use "
+                          "POST /api/compute/jobs/code (owner-only)")}
+
+    if operation is not None:
+        err = _validate_operation(operation, payload)
+        if err:
+            return {"ok": False, "error": err}
+        if op_version is None:
+            op_version = OPERATIONS[operation]["version"]
+        elif op_version != OPERATIONS[operation]["version"]:
+            return {"ok": False,
+                    "error": (f"unsupported {operation} version {op_version} "
+                              f"(server has {OPERATIONS[operation]['version']})")}
+        work_type = OPERATIONS[operation]["work_type"]
+    else:
+        work_type = work_type
     if work_type not in WORK_TYPES:
         return {"ok": False, "error": f"unknown work_type: {work_type}",
                 "allowed": list(WORK_TYPES)}
@@ -293,26 +506,59 @@ def submit_job(work_type: str, payload: dict, *, priority: float = 0.5,
         return {"ok": False,
                 "error": f"payload too large: {size} > {PAYLOAD_MAX_BYTES}"}
     job = {
+        "schema_version": 1,
         "id": f"job-{uuid.uuid4().hex[:10]}",
         "type": work_type,
+        "operation": operation,
+        "op_version": op_version,
         "payload": payload,
         "requirements": {"caps": list(required_caps or [])},
+        "policy": dict(policy or {}),
         "priority": max(0.0, min(1.0, float(priority))),
         "timeout_s": max(5, int(timeout_s)),
         "max_attempts": max(1, int(max_attempts)),
+        "idempotency_key": idempotency_key,
+        "workflow_ref": workflow_ref,
         "status": "queued",
         "worker": None,
+        "attempt_token": None,
         "attempts": 0,
         "created": time.time(),
         "started": None,
         "finished": None,
         "result": None,
         "error": None,
+        "progress": None,
         "artifacts": [],
         "submitter": submitter,
     }
     _save_job(job)
     return {"ok": True, "job": job}
+
+
+def submit_code_job(work_type: str, payload: dict, *,
+                    timeout_s: int = JOB_TIMEOUT_S,
+                    max_attempts: int = JOB_MAX_ATTEMPTS,
+                    submitter: str = "owner",
+                    idempotency_key: str | None = None) -> dict:
+    """Отдельная явно разрешённая процедура для произвольного кода (S2).
+
+    Вызывается ТОЛЬКО из API-ручки POST /api/compute/jobs/code после
+    серверной проверки полномочий владельца (require_owner_decision): агентам
+    запрещено, не-loopback — только с owner-токеном. Задание помечается
+    policy.raw_code и требует воркер с capability "code" (--allow-code):
+    обычным отправителям и воркерам по умолчанию сырой код недоступен.
+    """
+    if work_type not in ("calc", "data"):
+        return {"ok": False,
+                "error": ("code jobs allow work types calc and data only, "
+                          "got: %s" % work_type)}
+    r = submit_job(work_type, payload, timeout_s=timeout_s,
+                   max_attempts=max_attempts, submitter=submitter,
+                   required_caps=["code"], code_authorized=True,
+                   idempotency_key=idempotency_key,
+                   policy=dict(raw_code=True, code_authorized_by="owner"))
+    return r
 
 
 def _job_matches_worker(job: dict, w: Worker, now: float) -> bool:
@@ -360,6 +606,10 @@ def next_job(worker_id: str, work_types: list[str] | None = None,
                 j["worker"] = worker_id
                 j["attempts"] += 1
                 j["started"] = now
+                # Fencing token (фича 24): новая попытка — новый токен; отчёты
+                # старого воркера с прошлым токеном отклоняются
+                j["attempt_token"] = uuid.uuid4().hex[:16]
+                j["progress"] = None
                 w.active += 1
                 _save_workers(workers)
                 _save_job(j)
@@ -371,8 +621,14 @@ def next_job(worker_id: str, work_types: list[str] | None = None,
 
 
 def complete_job(job_id: str, worker_id: str, *, ok: bool, result=None,
-                 error: str | None = None) -> dict:
-    """Воркер отчитался о выполнении (или ошибке) — снимаем счётчик, пишем итог."""
+                 error: str | None = None,
+                 attempt_token: str | None = None) -> dict:
+    """Воркер отчитался о выполнении (или ошибке) — снимаем счётчик, пишем итог.
+
+    Fencing (фича 24): если у задания есть attempt_token, отчёт принимается
+    только с совпадающим токеном — протухший воркер после переназначения
+    задания не может перезаписать результат.
+    """
     with _LOCK:
         workers = _load_workers()
         w = workers.get(worker_id)
@@ -381,6 +637,10 @@ def complete_job(job_id: str, worker_id: str, *, ok: bool, result=None,
             return {"ok": False, "error": "unknown_job"}
         if job.get("worker") != worker_id:
             return {"ok": False, "error": "job_not_yours"}
+        if job.get("attempt_token") and attempt_token != job["attempt_token"]:
+            return {"ok": False, "error": "stale_attempt"}
+        if job.get("status") == "cancelled":
+            return {"ok": False, "error": "job_cancelled"}
         if w is not None and w.active > 0:
             w.active -= 1
             w.last_seen = time.time()
@@ -401,6 +661,54 @@ def complete_job(job_id: str, worker_id: str, *, ok: bool, result=None,
             job["error"] = error or "worker failed"
         _save_job(job)
         return {"ok": True, "job_id": job_id, "status": job["status"]}
+
+
+def progress_job(job_id: str, worker_id: str, *, attempt_token: str | None,
+                 progress: float | None = None,
+                 message: str | None = None) -> dict:
+    """Воркер сообщил прогресс (фича 24): статус без удержания HTTP-запроса."""
+    with _LOCK:
+        job = _load_job(job_id)
+        if job is None:
+            return {"ok": False, "error": "unknown_job"}
+        if job.get("worker") != worker_id:
+            return {"ok": False, "error": "job_not_yours"}
+        if job.get("attempt_token") and attempt_token != job["attempt_token"]:
+            return {"ok": False, "error": "stale_attempt"}
+        if job["status"] != "running":
+            return {"ok": False, "error": f"job_not_running: {job['status']}"}
+        entry: dict = {"at": time.time()}
+        if progress is not None:
+            entry["value"] = max(0.0, min(1.0, float(progress)))
+        if message:
+            entry["message"] = str(message)[:500]
+        job["progress"] = entry
+        _save_job(job)
+        return {"ok": True, "job_id": job_id, "progress": job["progress"]}
+
+
+def cancel_job(job_id: str, *, actor: str = "owner") -> dict:
+    """Отменить задание (фича 24): queued/running → cancelled.
+
+    Отчёт воркера по отменённому заданию отклоняется (job_cancelled), протухшая
+    попытка sweep'ом не возобновляется.
+    """
+    with _LOCK:
+        job = _load_job(job_id)
+        if job is None:
+            return {"ok": False, "error": "unknown_job"}
+        if job["status"] in ("done", "failed", "cancelled"):
+            return {"ok": False, "error": f"job_already_finished: {job['status']}"}
+        job["status"] = "cancelled"
+        job["finished"] = time.time()
+        job["error"] = f"cancelled by {actor}"
+        workers = _load_workers()
+        w = workers.get(job.get("worker") or "")
+        if w is not None and w.active > 0:
+            w.active -= 1
+            _save_workers(workers)
+        _save_job(job)
+        return {"ok": True, "job_id": job_id, "status": "cancelled"}
 
 
 def list_jobs(status: str | None = None, limit: int = 50) -> list[dict]:
@@ -569,6 +877,7 @@ def cluster_status() -> dict:
     return {"workers": list_workers(), "jobs_by_status": by_status,
             "jobs_total": len(jobs),
             "limits": {"jobs_per_worker": JOBS_PER_WORKER,
+                       "submit_token_required": bool(SUBMIT_TOKEN),
                        "payload_max_bytes": PAYLOAD_MAX_BYTES,
                        "artifact_max_bytes": ARTIFACT_MAX_BYTES,
                        "worker_stale_s": WORKER_STALE_S},

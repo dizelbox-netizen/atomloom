@@ -6,7 +6,7 @@ import os
 явная очистка)."""
 import pytest
 
-from server import config, llm, model_router, search_index
+from server import config, llm, model_router, routing, search_index
 
 
 @pytest.fixture(autouse=True)
@@ -36,6 +36,13 @@ def _reset_role_state(monkeypatch, tmp_path):
     # state/meta/router-shadow.jsonl (изоляция как у llm-метрик, T505).
     monkeypatch.setattr(model_router, "_shadow_path",
                         lambda: tmp_path / "router-shadow.jsonl")
+    # RouteDecision и canary-конфиг (фича 26, T1500) — те же глобальные
+    # пути config.META: изолируем, чтобы тестовые task id не писали боевые
+    # state/meta/routing-decisions/ и не включали canary владельца.
+    monkeypatch.setattr(routing, "_decisions_dir",
+                        lambda: tmp_path / "routing-decisions")
+    monkeypatch.setattr(routing, "_config_path",
+                        lambda: tmp_path / "routing-config.json")
     # BACKUPS_DIR — четвёртый глобальный путь: тесты с `with TestClient(app)`
     # запускают startup-события (_backup_loop), и без изоляции каждый такой
     # тест писал боевой 341-МБ архив в state/backups (08.11, T619: 3 архива

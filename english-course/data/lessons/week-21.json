@@ -1,0 +1,182 @@
+{
+  "week": 21,
+  "level": "B2",
+  "title": "Мечты и гипотезы",
+  "goal": "Научиться говорить о воображаемых ситуациях и сожалениях: Second Conditional и I wish.",
+  "lessons": [
+    {
+      "id": "w21-l1",
+      "title": "Урок 1. Second Conditional: воображаемое настоящее",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Эта неделя — про мечты и фантазии. Second Conditional описывает нереальные или маловероятные ситуации: 'If I won the lottery, I would travel'."},
+        {"type": "vocab", "items": [
+          {"en": "dream", "ru": "мечта; мечтать", "ipa": "driːm", "example": "If I had a choice, my dream would be simple.", "example_ru": "Если бы у меня был выбор, моя мечта была бы простой."},
+          {"en": "hypothetical", "ru": "гипотетический", "ipa": "ˌhaɪpəˈθetɪkəl", "example": "That's a hypothetical question.", "example_ru": "Это гипотетический вопрос."},
+          {"en": "imagine", "ru": "представлять", "ipa": "ɪˈmædʒɪn", "example": "Imagine you lived abroad.", "example_ru": "Представь, что ты жил за границей."},
+          {"en": "lottery", "ru": "лотерея", "ipa": "ˈlɒtəri", "example": "If I won the lottery, I'd buy a house.", "example_ru": "Если бы я выиграл в лотерею, я бы купил дом."},
+          {"en": "unrealistic", "ru": "нереалистичный", "ipa": "ˌʌnrɪəˈlɪstɪk", "example": "That plan sounds unrealistic.", "example_ru": "Этот план звучит нереалистично."},
+          {"en": "possibility", "ru": "возможность", "ipa": "ˌpɒsəˈbɪləti", "example": "There's a small possibility.", "example_ru": "Есть небольшая возможность."}
+        ]},
+        {"type": "grammar", "title": "Second Conditional", "explanation": "Second Conditional = воображаемое настоящее или будущее. Структура: If + Past Simple, would + инфинитив. 'If I had more time, I would learn Japanese' — у меня нет времени, ситуация нереальна. После I/he/she с was/be используй preferred 'were': 'If I were you'. Не путай с First Conditional: там реальное будущее (will), здесь — фантазия (would).", "table": [["Шаблон", "Пример"], ["If + Past Simple, would + V", "If I won the lottery, I'd travel."], ["were для всех лиц", "If I were rich, I'd live by the sea."], ["вопрос", "What would you do if you lost your job?"]]},
+        {"type": "dialog", "title": "Мечты за кофе", "lines": [
+          {"speaker": "Ilya", "en": "What would you do if you won the lottery?", "ru": "Что бы ты сделал, если бы выиграл в лотерею?"},
+          {"speaker": "Masha", "en": "Honestly? I'd quit and open a bakery. And you?", "ru": "Честно? Уволилась бы и открыла пекарню. А ты?"},
+          {"speaker": "Ilya", "en": "I'd buy a van and travel for a year.", "ru": "Я бы купил фургон и путешествовал год."},
+          {"speaker": "Masha", "en": "If I were you, I'd just rent one first.", "ru": "На твоём месте я бы сначала просто арендовала."},
+          {"speaker": "Ilya", "en": "True. But if money were no problem, I'd still want my own.", "ru": "Верно. Но если бы деньги не были проблемой, всё равно хотел бы свой."}
+        ]},
+        {"type": "tip", "text": "Не говори 'If I would win'. Would живёт только в результатной части; в if-части — Past Simple."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный вариант", "options": ["If I will win, I'd travel", "If I won, I'd travel", "If I won, I'd travelled", "If I win, I'd travel"], "answer": 1},
+        {"type": "choice", "prompt": "___ I you, I'd take the job.", "options": ["If I be", "If I were", "If I was being", "If I am"], "answer": 1},
+        {"type": "gap", "prompt": "If I ___ (have) more time, I'd learn guitar.", "options": null, "answer": "had"},
+        {"type": "gap", "prompt": "What ___ you do if you lost your job?", "options": null, "answer": "would"},
+        {"type": "type", "prompt": "Переведи: Я бы купил дом.", "answer": ["i'd buy a house", "i would buy a house"]},
+        {"type": "order", "words": ["lottery", "If", "won", "the", "I", "travel", "I'd"], "answer": "If I won the lottery, I'd travel"},
+        {"type": "match", "prompt": "Соедини условие и результат", "pairs": [
+          {"en": "If I were rich,", "ru": "I'd live by the sea."},
+          {"en": "If she spoke French,", "ru": "she'd work in Paris."},
+          {"en": "If we had a car,", "ru": "we'd drive there."},
+          {"en": "If he exercised more,", "ru": "he'd feel better."}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "If I were you, I'd rent one first", "options": ["If I were you, I'd rent one", "If I were you, I'd went one"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w21-l2",
+      "title": "Урок 2. I wish: сожаления и желания",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "I wish + Past Simple — способ сказать «жаль, что не так». Сегодня учимся выражать сожаления по-английски грамматически красиво."},
+        {"type": "vocab", "items": [
+          {"en": "regret", "ru": "сожаление; сожалеть", "ipa": "rɪˈɡret", "example": "I regret not travelling more.", "example_ru": "Я жалею, что не путешествовал больше."},
+          {"en": "complain", "ru": "жаловаться", "ipa": "kəmˈpleɪn", "example": "He always complains about traffic.", "example_ru": "Он всегда жалуется на пробки."},
+          {"en": "pointless", "ru": "бессмысленный", "ipa": "ˈpɔɪntləs", "example": "Arguing is pointless.", "example_ru": "Спорить бессмысленно."},
+          {"en": "sincerely", "ru": "искренне", "ipa": "sɪnˈsɪəli", "example": "I sincerely wish things were different.", "example_ru": "Я искренне жалею, что всё не иначе."},
+          {"en": "annoying", "ru": "раздражающий", "ipa": "əˈnɔɪɪŋ", "example": "The noise is so annoying.", "example_ru": "Шум такой раздражающий."},
+          {"en": "someday", "ru": "когда-нибудь", "ipa": "ˈsʌmdeɪ", "example": "Someday I'll move closer to the sea.", "example_ru": "Когда-нибудь я перееду ближе к морю."}
+        ]},
+        {"type": "grammar", "title": "wish + Past Simple", "explanation": "I wish + Past Simple означает сожаление о настоящем: 'I wish I had a car' — жаль, что у меня нет машины (у меня её нет). Правило то же, что в Second Conditional: Past Simple описывает нереальное настоящее. Для желаний о себе часто I wish I could + V: 'I wish I could fly'. Внимание: NOT 'I wish I would have' — это о будущем-раздражителе, отдельная структура (см. урок 4).", "table": [["Шаблон", "Пример"], ["wish + Past Simple", "I wish it were Friday."], ["wish + could", "I wish I could swim."], ["сравни с фактом", "Факт: It isn't Friday. → I wish it were Friday."]]},
+        {"type": "dialog", "title": "Понедельничное настроение", "lines": [
+          {"speaker": "Denis", "en": "You look tired. Long weekend?", "ru": "Ты выглядишь уставшей. Долгие выходные?"},
+          {"speaker": "Katya", "en": "Great weekend, awful Monday. I wish it were still Sunday.", "ru": "Отличные выходные, ужасный понедельник. Жаль, что не воскресенье."},
+          {"speaker": "Denis", "en": "Same. I wish I could work from home today.", "ru": "То же самое. Жаль, что не могу сегодня работать из дома."},
+          {"speaker": "Katya", "en": "And I wish our office weren't so far away.", "ru": "А я жалею, что наш офис не так далеко."},
+          {"speaker": "Denis", "en": "Well, someday we'll both find something closer.", "ru": "Ну, когда-нибудь мы оба найдём что-то ближе."}
+        ]},
+        {"type": "tip", "text": "После wish используй were для всех лиц в формальном стиле: 'I wish I were there'. В разговорной речи встречается was, но were — безопасный выбор."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: 'Жаль, что сегодня не пятница.'", "options": ["I wish it is Friday", "I wish it were Friday", "I wish it will be Friday", "I wish it be Friday"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери: 'I wish I ___ speak Japanese.'", "options": ["can", "will", "could", "would"], "answer": 2},
+        {"type": "gap", "prompt": "I wish I ___ a car. (have)", "options": null, "answer": "had"},
+        {"type": "gap", "prompt": "I wish the office ___ so far. (не был — be)", "options": null, "answer": "weren't"},
+        {"type": "type", "prompt": "Переведи: Жаль, что не воскресенье.", "answer": ["i wish it were still sunday", "i wish it was still sunday"]},
+        {"type": "order", "words": ["wish", "I", "I", "fly", "could"], "answer": "I wish I could fly"},
+        {"type": "match", "prompt": "Соедини wish-фразу и её смысл", "pairs": [
+          {"en": "I wish I had money", "ru": "у меня нет денег"},
+          {"en": "I wish I could swim", "ru": "я не умею плавать"},
+          {"en": "I wish it weren't cold", "ru": "сейчас холодно"},
+          {"en": "I wish I lived here", "ru": "я тут не живу"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I wish I could work from home", "options": ["I wish I could work from home", "I wish I could walk from home"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w21-l3",
+      "title": "Урок 3. If I were you: советы и гипотезы о людях",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Second Conditional — главный инструмент вежливых советов и вопросов «а что бы ты сделал?». Today: ролевые ситуации и reading."},
+        {"type": "vocab", "items": [
+          {"en": "advice", "ru": "совет", "ipa": "ədˈvaɪs", "example": "If I were you, I'd take her advice.", "example_ru": "На твоём месте я бы послушал её совет."},
+          {"en": "opportunity", "ru": "возможность", "ipa": "ˌɒpəˈtjuːnəti", "example": "If I got this opportunity, I'd take it.", "example_ru": "Если бы у меня была такая возможность, я бы её взял."},
+          {"en": "risk", "ru": "риск; рисковать", "ipa": "rɪsk", "example": "I wouldn't risk it.", "example_ru": "Я бы не рисковал."},
+          {"en": "trust", "ru": "доверие; доверять", "ipa": "trʌst", "example": "If they trusted me, they'd delegate more.", "example_ru": "Если бы они мне доверяли, они бы больше делегировали."},
+          {"en": "settle", "ru": "осесть; довольствоваться", "ipa": "ˈsetəl", "example": "If I moved there, I'd settle down quickly.", "example_ru": "Если бы я переехал туда, я бы быстро осел."},
+          {"en": "ambitious", "ru": "амбициозный", "ipa": "æmˈbɪʃəs", "example": "She's very ambitious.", "example_ru": "Она очень амбициозная."}
+        ]},
+        {"type": "grammar", "title": "Советы через If I were you", "explanation": "Конструкция 'If I were you, I'd...' — вежливый способ дать совет, мягче чем 'You should'. Варианты: 'I wouldn't do that if I were you' (предостережение), 'What would you do if...?' (просьба о совете). В ответах часто сокращение: 'I'd just talk to her'.", "table": [["Шаблон", "Пример"], ["If I were you, I'd + V", "If I were you, I'd apologize."], ["I wouldn't + V if I were you", "I wouldn't quit if I were you."], ["What would you do if...?", "What would you do in my place?"]]},
+        {"type": "reading", "title": "Should I move to Lisbon?", "text": "My friend Lena is choosing between two lives. Option A: stay in her hometown, keep a stable job, and quietly complain about winters. Option B: move to Lisbon, where she got an offer from a small design studio. 'What would you do if you were me?' she asked. I'd answer honestly: if I were her, I'd take the opportunity. She's ambitious, she speaks decent Portuguese, and she'd settle in fast. If she stayed, she'd probably regret it — people regret things they didn't do far more than risky attempts. Of course, Lisbon isn't perfect: rent is rising, and if the studio closed, she'd need savings for at least four months. But in my view, the possibility of a better life outweighs the risk. I told her: 'If I were you, I'd book the ticket today.'", "ru": "Подруга выбирает: стабильность дома или оффер в Лиссабон. Совет: бери возможность — жалеют чаще о не сделанном, чем о риске."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери вежливый совет", "options": ["If I were you, I'd apologize", "If I am you, I apologize", "If I were you, I apologize", "If I would be you, I'd apologize"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: почему автор советует ехать?", "options": ["Лиссабон идеален", "возможность лучшей жизни важнее риска", "работа дома плохая", "аренда дешёвая"], "answer": 1},
+        {"type": "gap", "prompt": "If I were her, I'd ___ the opportunity. (воспользоваться — take)", "options": null, "answer": "take"},
+        {"type": "gap", "prompt": "I wouldn't ___ it. (рисковать)", "options": null, "answer": "risk"},
+        {"type": "type", "prompt": "Переведи: На твоём месте я бы извинился.", "answer": ["if i were you, i'd apologize", "if i were you, i would apologize", "if i was you, i'd apologize"]},
+        {"type": "order", "words": ["you", "what", "do", "would", "if", "you", "lost", "your", "job"], "answer": "What would you do if you lost your job"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "advice", "ru": "совет"},
+          {"en": "opportunity", "ru": "возможность"},
+          {"en": "ambitious", "ru": "амбициозный"},
+          {"en": "settle down", "ru": "осесть"},
+          {"en": "trust", "ru": "доверие"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "If I were you, I'd book the ticket today", "options": ["If I were you, I'd book the ticket today", "If I were you, I'd book the ticket to day"], "answer": 0}
+      ]
+    },
+    {
+      "id": "w21-l4",
+      "title": "Урок 4. wish + would: раздражение и сожаления о прошлом",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Финальный слой wishes: wish + would для раздражающих привычек и wish + Past Perfect для сожалений о прошлом."},
+        {"type": "vocab", "items": [
+          {"en": "constantly", "ru": "постоянно", "ipa": "ˈkɒnstəntli", "example": "He constantly checks his phone.", "example_ru": "Он постоянно проверяет телефон."},
+          {"en": "complaint", "ru": "жалоба", "ipa": "kəmˈpleɪnt", "example": "I have a complaint about the service.", "example_ru": "У меня жалоба на сервис."},
+          {"en": "hesitate", "ru": "колебаться, сомневаться", "ipa": "ˈhezɪteɪt", "example": "Don't hesitate to call.", "example_ru": "Не стесняйся позвонить."},
+          {"en": "outcome", "ru": "итог, результат", "ipa": "ˈaʊtkʌm", "example": "The outcome was better than expected.", "example_ru": "Итог оказался лучше ожидаемого."},
+          {"en": "leave behind", "ru": "оставлять позади", "ipa": "liːv bɪˈhaɪnd", "example": "I wish I could leave that job behind.", "example_ru": "Жаль, что не могу оставить ту работу позади."},
+          {"en": "make up for", "ru": "компенсировать", "ipa": "meɪk ʌp fɔːr", "example": "Nothing makes up for lost sleep.", "example_ru": "Ничто не компенсирует недосып."}
+        ]},
+        {"type": "grammar", "title": "wish + would и wish + Past Perfect", "explanation": "wish + would — раздражение чужим поведением (о будущем, которое ты не контролируешь): 'I wish you would stop smoking'. С собой would не используют: 'I wish I would' — ошибка. wish + Past Perfect — сожаление о прошлом: 'I wish I had studied harder' — жалею, что не учился усерднее. Формула: настояще-будущее раздражение → would; прошлое → had + V3.", "table": [["Шаблон", "Пример"], ["wish + would", "I wish he would call me back."], ["wish + Past Perfect", "I wish I had booked earlier."], ["сравни", "Настоящее: wish I knew. Прошлое: wish I had known."]]},
+        {"type": "reading", "title": "The missed flight", "text": "Last summer I missed my flight to Tokyo, and I still wish I had left home earlier. The morning started calmly: I wished my alarm had rung an hour before, but in fact I had simply ignored it. At the airport, the gate agent said the boarding was closed. I stood there wishing the airline would make an exception, but rules are rules. What annoyed me most was myself — I kept thinking, 'I wish I weren't so careless with schedules.' In the end, the story had a good outcome: I took a flight the next morning, and the extra day in Tokyo turned out to be the best part of the trip. Still, I learned my lesson. Now I wish planes would wait for people like me — but since they don't, I just arrive three hours early and drink expensive coffee.", "ru": "Опоздал на рейс: сначала раздражение (хотел бы, чтобы авиакомпания сделала исключение), потом хороший исход — лишний день в Токио. Вывод: приезжать заранее."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: 'Жаль, что ты так много куришь.' (раздражение)", "options": ["I wish you smoke less", "I wish you would smoke less", "I wish you had smoked less", "I wish you smoke would less"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери сожаление о прошлом", "options": ["I wish I had studied harder", "I wish I would study harder", "I wish I study harder", "I wish I studied harder yesterday"], "answer": 0},
+        {"type": "gap", "prompt": "I wish I ___ earlier. (уехать в прошлом — leave)", "options": null, "answer": "had left"},
+        {"type": "gap", "prompt": "I wish he ___ call me back. (раздражение)", "options": null, "answer": "would"},
+        {"type": "type", "prompt": "Переведи: Жаль, что я не забронировал раньше.", "answer": ["i wish i had booked earlier"]},
+        {"type": "order", "words": ["wish", "I", "he", "stop", "would", "smoking"], "answer": "I wish he would stop smoking"},
+        {"type": "match", "prompt": "Соедини структуру и смысл", "pairs": [
+          {"en": "wish + Past Simple", "ru": "сожаление о настоящем"},
+          {"en": "wish + would", "ru": "раздражение чужим поведением"},
+          {"en": "wish + Past Perfect", "ru": "сожаление о прошлом"},
+          {"en": "wish + could", "ru": "нереальная способность"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I wish the airline would make an exception", "options": ["I wish the airline would make an exception", "I wish the airline would make an exaction"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: чем закончилась история с рейсом?", "options": ["потерял деньги", "хорошим итогом — лишний день в Токио", "отменой поездки", "сорвался отпуск"], "answer": 1}
+      ]
+    },
+    {
+      "id": "w21-l5",
+      "title": "Урок 5. Повторение: мечты и гипотезы",
+      "duration_min": 25,
+      "sections": [
+        {"type": "intro", "text": "Закрепляем условные миры: Second Conditional, все виды wish. Читаем финальный текст недели и решаем микс."},
+        {"type": "reading", "title": "If money grew on trees", "text": "If money grew on trees, what would you change first? I asked my colleagues this hypothetical question last Friday. Anna said she would buy a farmhouse in the mountains and never check work chats again. Pavel wished he had started saving years ago — his regret was past-oriented. My answer surprised everyone: I wouldn't quit my job. I like what I do; I just wish the meetings were shorter. If I were truly rich, I'd hire an assistant, take longer holidays, and fund a small library in my old school. Everyone agreed on one thing: if we suddenly became millionaires, most problems would stay, because money doesn't fix habits. So we made a bet: unless at least one of us changes one bad habit this year, no hypothetical lottery wins will save us.", "ru": "Гипотетический вопрос коллегам: кто бы что менял при богатстве. Вывод: деньги не чинят привычки — договорились менять по одной привычке."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "По тексту: что ответил автор?", "options": ["уволился бы", "не уволился бы, но нанял бы ассистента", "купил бы ферму", "начал бы копить"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное предложение", "options": ["If money grew on trees, what would you change", "If money would grow, what you change", "If money grows, what would you change", "If money grew, what you would changed"], "answer": 0},
+        {"type": "gap", "prompt": "I wish I ___ saving years ago. (start — прошлое)", "options": null, "answer": "had started"},
+        {"type": "gap", "prompt": "If I were truly rich, I'd ___ an assistant. (нанять — hire)", "options": null, "answer": "hire"},
+        {"type": "type", "prompt": "Переведи: Жаль, что совещания не короче.", "answer": ["i wish the meetings were shorter", "i wish meetings were shorter"]},
+        {"type": "order", "words": ["money", "If", "grew", "on", "trees", "what", "would", "you", "change"], "answer": "If money grew on trees, what would you change"},
+        {"type": "match", "prompt": "Соедини фразу и перевод", "pairs": [
+          {"en": "If I won the lottery", "ru": "если бы я выиграл в лотерею"},
+          {"en": "I wish I had known", "ru": "жаль, что я не знал"},
+          {"en": "wish + would", "ru": "раздражение"},
+          {"en": "hypothetical question", "ru": "гипотетический вопрос"},
+          {"en": "make up for", "ru": "компенсировать"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Money doesn't fix habits", "options": ["Money doesn't fix habits", "Money doesn't fix rabbits"], "answer": 0},
+        {"type": "choice", "prompt": "Исправь: 'I wish I would have more time.'", "options": ["I wish I had more time", "I wish I would had more time", "I wish I have more time", "I wish I would more time"], "answer": 0}
+      ]
+    }
+  ]
+}

@@ -336,6 +336,58 @@ def test_probe_stall_takeover_not_for_engine(prep):
                            "engine", ["bash", "web", "mcp"]) is True
 
 
+# --- Разовый алерт о probe-шторме (2026-11-25-T1418) -------------------------
+
+def test_probe_storm_alert_fires_once_per_storm(prep):
+    """Шторм (непрерывный probe-простой дольше порога): алерт приходит
+    РОВНО ОДИН — повторные вызовы в пределах кулдауна молчат, шторм после
+    паузы длиннее кулдауна алертуется заново."""
+    now = _set_probe_stall(streak_s=45 * 60)
+    text = leases.probe_storm_alert(now=now)
+    assert "claude" in text
+    # повторные тики в кулдаун — тишина (не спамить)
+    assert leases.probe_storm_alert(now=now + 60) == ""
+    assert leases.probe_storm_alert(now=now + 30 * 60) == ""
+    # шторм после паузы длиннее кулдауна: свежая полоса сбоев (старая давно
+    # оборвана — ретраи не шли) — снова один алерт
+    now2 = _set_probe_stall(streak_s=45 * 60, now=now + 5 * 3600)
+    text2 = leases.probe_storm_alert(now=now2)
+    assert "claude" in text2
+    assert leases.probe_storm_alert(now=now2 + 60) == ""
+
+
+def test_probe_storm_alert_silent_on_clean_day(prep):
+    """Чистый день (нет журнала сбоев) и короткая полоса ниже порога —
+    тишина, маркер не пишется."""
+    assert leases.probe_storm_alert() == ""
+    assert not (config.RUNTIME / "probe-storm-alert.last").exists()
+    now = _set_probe_stall(streak_s=10 * 60)  # меньше порога 30 мин
+    assert leases.probe_storm_alert(now=now) == ""
+    assert not (config.RUNTIME / "probe-storm-alert.last").exists()
+
+
+def test_probe_storm_alert_picks_longest_agent(prep):
+    """Шторм у нескольких агентов — алерт называет самого простаивающего."""
+    now_ = time.time()
+    _set_probe_stall(streak_s=45 * 60, agent="claude#1",
+                     base="claude", now=now_)
+    _set_probe_stall(streak_s=90 * 60, agent="opencode#1",
+                     base="opencode", now=now_)
+    text = leases.probe_storm_alert(now=now_)
+    assert "opencode" in text
+
+
+def test_probe_storm_alert_respects_quota_backoff(prep):
+    """Квотный бэкофф штормом не считается: у простоя есть дата сброса
+    квоты (ревью F001), алерт по нему не нужен."""
+    now = time.time()
+    _set_probe_stall(streak_s=3 * 3600, now=now)
+    (config.RUNTIME / "agent-loop-claude.probe-until").write_text(
+        str(now + 21600), encoding="utf-8")
+    assert leases.probe_storm_alert(now=now) == ""
+    assert not (config.RUNTIME / "probe-storm-alert.last").exists()
+
+
 def test_claim_respects_too_many_attempts(prep, monkeypatch):
     monkeypatch.setattr(config, "LEASE_MAX_ATTEMPTS", 3)
     t = _task()
@@ -344,6 +396,28 @@ def test_claim_respects_too_many_attempts(prep, monkeypatch):
         leases.claim(t["id"], "opencode")
     # краш-цикл: задача честно блокируется, не висит открытой
     assert store.read_task(t["id"])["status"] == "blocked"
+
+
+def test_claim_revives_gate_burned_dead_letter(prep, monkeypatch):
+    """СТОП-гейты постановки до появления компенсации выжигали attempts без
+    единой реальной работы (волна P1/P2 30.11, T1539): dead_lettered задача
+    с установленным released_open_at возрождается — компенсация считается
+    ДО проверки лимита. Краш-цикл (без released_open_at) блокируется как
+    прежде — см. test_claim_respects_too_many_attempts."""
+    monkeypatch.setattr(config, "LEASE_MAX_ATTEMPTS", 3)
+    t = _task()
+    store.update_task(t["id"], attempts=3,
+                      released_open_at=store.now_iso())
+    owner = leases.claim(t["id"], "opencode")
+    task = store.read_task(t["id"])
+    assert task["status"] == "in_progress"
+    # 3 → компенсация 2 → +1 = 3: счётчик зажат на месте, не растёт
+    assert task["attempts"] == 3
+    leases.release(t["id"], "opencode", run_id=owner["run_id"])
+    store.update_task(t["id"], status="open",
+                      released_open_at=store.now_iso())
+    leases.claim(t["id"], "claude")
+    assert store.read_task(t["id"])["attempts"] == 3
 
 
 # --- Гонки: параллельные claim/heartbeat/sweep ------------------------------
@@ -549,6 +623,29 @@ def test_file_fallback_without_run_id_still_works(prep):
     assert leases.info(t["id"]) is None
 
 
+def test_force_release_removes_lease_of_cancelled_task(prep):
+    """T2870: cancel владельца на задаче с живой арендой оставлял каталог
+    аренды; реоупен уточнением возвращал задачу в open, но next/claim
+    отказывали до истечения lease_until. force_release снимает такую
+    аренду и чистит assignee/lease_until."""
+    t = _task()
+    leases.claim(t["id"], "claude")
+    # владелец отменяет задачу: status=dropped при живой аренде
+    store.update_task(t["id"], status="dropped")
+    assert leases.info(t["id"]) is not None
+
+    assert leases.force_release(t["id"]) is True
+    assert leases.info(t["id"]) is None
+    task = store.read_task(t["id"])
+    assert task["status"] == "dropped"  # статус force_release не меняет
+    assert task["assignee"] == ""
+    assert task["lease_until"] == ""
+    # реоупен уточнением → задача снова берётся в работу
+    store.update_task(t["id"], status="open")
+    lease = leases.claim(t["id"], "opencode")
+    assert lease["agent"] == "opencode"
+
+
 def test_sweep_renews_activity_with_owner_run_id(prep):
     """Sweep продлевает аренду работающего агента С его run_id: иначе строгий
     fencing сам бы отклонил продление живой работе."""
@@ -627,3 +724,29 @@ def test_starved_open_tasks_reports_unreachable_routing(prep):
     t2 = _task(text="достижимая", runner="claude", needs="bash,mcp")
     _sv = queue_service.starved_open_tasks()
     assert not any(s["id"] == t2["id"] for s in _sv), _sv
+
+
+def test_release_open_compensates_attempt_after_long_gap(prep):
+    """Явный release open — добровольный возврат, а не краш попытки:
+    компенсация attempts не ограничена 120 c. Раньше СТОП-гейты, чьи
+    попытки разнесены на минуты, выжигали лимит без работы — 20 задач
+    волны P1/P2 ушли в dead_lettered за день (30.11, T1536)."""
+    from datetime import datetime, timedelta, timezone
+    t = _task()
+    for _ in range(6):
+        claim = leases.claim(t["id"], "claude")
+        # release open (как роут /release): метка времени + снятие аренды
+        store.update_task(t["id"], status="open",
+                          released_open_at=store.now_iso())
+        assert leases.release(t["id"], "claude",
+                              run_id=claim["run_id"]) is True
+        # пауза 10 минут до следующего взятия — раньше выжигала попытку
+        back = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        store.update_task(t["id"], released_open_at=back)
+    task = store.read_task(t["id"])
+    assert task["status"] == "open"
+    assert not task.get("dead_lettered")
+    assert int(task.get("attempts") or 0) <= 1
+    # задача по-прежнему берётся очередью
+    got = leases.claim(t["id"], "opencode")
+    assert got["task_id"] == t["id"]

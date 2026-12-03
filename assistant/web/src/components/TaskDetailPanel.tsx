@@ -1,6 +1,9 @@
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { addNote, confirmBeta, createTask, editNote, getTask, getTaskArtifacts, getTaskCost, getTaskLog, getTaskNotes, getTaskResult, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, tasksWebSocketUrl, togglePlan, uploadFiles } from "../api";
+import { addNote, confirmBeta, createTask, editNote, getTask, getTaskArtifacts, getTaskCost, getTaskLog, getTaskNotes, getTaskResult, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, togglePlan, uploadFiles } from "../api";
+import { subscribeTasksEvents } from "../tasksEvents";
+import ProjectDraftPanel from "./ProjectDraftPanel";
 import type { TaskArtifact, TaskCost, TaskResultFull } from "../api";
+import RoutingExplain from "./RoutingExplain";
 import type { PlanItem, Task, WsEvent } from "../types";
 import { STATUS_LABEL } from "../types";
 import Markdown, { InlineLog } from "./Markdown";
@@ -21,7 +24,13 @@ import TaskBlockerNotice from "./TaskBlockerNotice";
 import TaskRelations from "./TaskRelations";
 import TaskArtifacts from "./TaskArtifacts";
 import ResultEvidence from "./ResultEvidence";
+import EvidenceMap from "./EvidenceMap";
+import GraphLinks from "./GraphLinks";
+import UncertaintyList from "./UncertaintyList";
+import CouncilPanel from "./CouncilPanel";
+import ResearchPanel from "./ResearchPanel";
 import ThreadRegistry from "./ThreadRegistry";
+import ExecutionTimeline from "./ExecutionTimeline";
 import { shortTaskNo } from "./TaskCard";
 import { capFirst, fmtMskHM, fmtMskHMS, fmtMskShort, nowMskHMS, parseTs, prettyResult, taskDescription } from "../utils";
 import { getTaskOpenRecorder } from "../taskOpenMetrics";
@@ -81,7 +90,7 @@ export function extractFinalAnswer(notes: string[]): string | null {
 
 /** A1 (T967, Фаза A): вкладки панели задачи (мастер-промпт §11.2) —
  *  состав зависит от задачи, пустые не показываются. */
-type DetailTab = "result" | "dialog" | "registry" | "description" | "plan" | "stages" | "files" | "log";
+type DetailTab = "result" | "dialog" | "registry" | "description" | "plan" | "stages" | "files" | "log" | "timeline";
 
 const TAB_LABEL: Record<DetailTab, string> = {
   result: "Результат",
@@ -92,6 +101,7 @@ const TAB_LABEL: Record<DetailTab, string> = {
   stages: "Этапы",
   files: "Файлы",
   log: "Журнал",
+  timeline: "⏱ Хроника",
 };
 
 /** План задачи (вложенный чек-лист): агент составляет его сразу после взятия
@@ -738,6 +748,7 @@ export default function TaskDetailPanel({
       const resume =
         task?.status === "done" ||
         task?.status === "blocked" ||
+        task?.status === "dropped" ||
         task?.status === "waits_owner" ||
         task?.status === "review";
       window.dispatchEvent(
@@ -944,14 +955,12 @@ export default function TaskDetailPanel({
     // баг T228 24.10: открытая задача «не обновляется как будто старая».
     // Причины: 1) WS умирал (рестарт сервера/сон ноутбука) и не
     // переподключался — панель молчала до переключения задач; 2) не было
-    // страховочного опроса. Теперь: авто-реконнект с бэкоффом + перечитывание
-    // задачи при обрыве + мягкий опрос раз в 10 с.
-    let ws: WebSocket | null = null;
-    let retry = 0;
-    let reconnectTimer: number | undefined;
-    const onMsg = (ev: MessageEvent) => {
+    // страховочного опроса. Теперь: общий менеджер /ws/tasks с авто-реконнектом
+    // и бэкоффом (R002, ревью T1502) + перечитывание задачи при обрыве +
+    // мягкий опрос раз в 10 с.
+    const onMsg = (raw: unknown) => {
       if (closed) return;
-      const e = JSON.parse(ev.data) as WsEvent;
+      const e = raw as WsEvent;
       if (e.type === "agent:step" && e.task_id === taskId) {
         const buf = stepBufRef.current;
         const prev = buf.length ? buf[buf.length - 1] : logRef.current[logRef.current.length - 1];
@@ -989,23 +998,12 @@ export default function TaskDetailPanel({
         else void refreshTask();
       }
     };
-    const connect = () => {
+    // при обрыве сразу перечитываем — могли пропустить события;
+    // переподключение делает общий менеджер
+    const unsubscribe = subscribeTasksEvents(onMsg, undefined, () => {
       if (closed) return;
-      try {
-        ws = new WebSocket(tasksWebSocketUrl());
-        ws.onmessage = onMsg;
-        ws.onclose = () => {
-          if (closed) return;
-          retry += 1;
-          // при обрыве сразу перечитываем — могли пропустить события
-          void refreshTask();
-          reconnectTimer = window.setTimeout(connect, Math.min(15000, 1000 * retry));
-        };
-      } catch {
-        reconnectTimer = window.setTimeout(connect, 3000);
-      }
-    };
-    connect();
+      void refreshTask();
+    });
     const pollTimer = window.setInterval(() => {
       if (document.visibilityState !== "hidden") {
         void refreshTask();
@@ -1013,16 +1011,15 @@ export default function TaskDetailPanel({
     }, 10000);
     return () => {
       closed = true;
+      unsubscribe();
       for (const controller of reads) controller.abort();
       reads.clear();
-      window.clearTimeout(reconnectTimer);
       window.clearInterval(pollTimer);
       if (stepFlushRef.current != null) {
         window.cancelAnimationFrame(stepFlushRef.current);
         stepFlushRef.current = null;
         stepBufRef.current = [];
       }
-      ws?.close();
     };
   }, [taskId, applyTask, refreshTask]);
 
@@ -1582,6 +1579,8 @@ export default function TaskDetailPanel({
     ...(descText ? (["description"] as DetailTab[]) : []),
     ...(((task.plan?.length ?? 0) > 0 ? ["plan"] : []) as DetailTab[]),
     ...(stagesTabAvail ? (["stages"] as DetailTab[]) : []),
+    // Машина времени выполнения (T1498): хроника попыток и их сравнение
+    ...(logTabAvail ? (["timeline"] as DetailTab[]) : []),
     "files",
     ...(logTabAvail ? (["log"] as DetailTab[]) : []),
   ];
@@ -1976,6 +1975,22 @@ export default function TaskDetailPanel({
                   <p className="text-amber-300/90">{contract.meta.verification_warning}</p>
                 )}
                 <ResultEvidence contract={contract} artifacts={arts} />
+                <EvidenceMap taskId={taskId} />
+                {/* Живая карта проектов (промпт 23/30, T1519): связи задачи
+                    с знаниями, решениями, сервисами, навыками и документами;
+                    радиус влияния — по запросу. */}
+                <GraphLinks taskId={taskId} onSelect={onSelect} />
+                <UncertaintyList taskId={taskId} />
+                {/* Автоматический исследователь (промпт 22/30, T1504):
+                    гипотезы -> проверки -> выводы, бюджет и остановка. */}
+                <ResearchPanel taskId={taskId} />
+                {/* Совет экспертов (промпт 05/30, T1503):
+                    варианты, сравнение reviewer, решение. */}
+                <CouncilPanel taskId={taskId} />
+                {/* Проект из результата (промпт 30/30, T1516): черновик
+                    конвертации — подтверждённые рекомендации этапами,
+                    неподтверждённые только решением владельца. */}
+                <ProjectDraftPanel taskId={taskId} done={task.status === "done"} />
                 {(contract.result.limitations?.length ?? 0) > 0 && (
                   <div className="text-amber-300/90">
                     <span className="text-muted">⚠ Ограничения: </span>
@@ -2459,8 +2474,12 @@ export default function TaskDetailPanel({
           </div>
         )}
 
+        {activeTab === "timeline" && (
+          <ExecutionTimeline taskId={task.id} />
+        )}
         {activeTab === "log" && (
           <>
+            <RoutingExplain taskId={task.id} />
             {/* Полная стоимость и скорость (assistant-013, T740): фазы времени
                 (очередь / решение / модель / инструменты / владелец) + unknown.
                 A1: технический блок переехал из шапки на вкладку «Журнал» —

@@ -21,59 +21,86 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"tradertip/internal/backtest"
 	"tradertip/internal/durablefile"
+	"tradertip/internal/strategy"
 )
 
 // ─── Конфиг (data/tune/optimizer.json) ───────────────────────────────────────
 
 type optCfg struct {
-	InitialCapital float64 `json:"initial_capital,omitempty"`
-	ProfileRuns    int     `json:"profile_runs"`
-	RandomSeed     string  `json:"random_seed,omitempty"`
-	Mode           string  `json:"mode"`       // layered (дефолт) | legacy — прежний картезианский грид
-	Engine         string  `json:"engine"`     // tpe | ga
-	Fit            FitCfg  `json:"fit"`        // пороги валидности и штрафы
-	OptDays        int     `json:"opt_days"`   // окно оптимизации, торговых дней
-	ValDays        int     `json:"val_days"`   // валидационное окно, дней
-	ShiftDays      int     `json:"shift_days"` // сдвиг окна walk-forward
-	Folds          int     `json:"folds"`      // число walk-forward фолдов
-	MinDays        int     `json:"min_days"`   // репрезентативность (меньше — запрет «production»)
-	MaxRuns        int     `json:"max_total_runs"`
-	MaxMinutes     int     `json:"max_time_minutes"`
-	PopSize        int     `json:"ga_population"`
-	Elitism        int     `json:"ga_elitism"`
-	Generations    int     `json:"ga_generations"`
-	SeedRandom     int     `json:"seed_random"`   // случайных стартовых точек в чанке
-	SeedTop        int     `json:"seed_top"`      // сидов из ТОПа прежних прогонов (ненулевые сделки)
-	ChunkSize      int     `json:"chunk_size"`    // активных осей на чанк (≤ 8)
-	TopK           int     `json:"top_k"`         // кандидатов на walk-forward
-	Finalize       string  `json:"finalize"`      // vote (медиана/большинство) | best
-	SensPct        float64 `json:"sens_pct"`      // падение фитнеса при сдвиге ±1 шаг → переобучен
-	PlateauPct     float64 `json:"plateau_pct"`   // плато: фитнес ≥ N% от максимума
-	Stratify       bool    `json:"stratify"`      // профили «акция × период» (обороты+ATR%)
-	MinTestFrac    float64 `json:"min_test_frac"` // доля фолдов с положительным test P/L (0.6)
-	WFMinTrades    int     `json:"wf_min_trades"` // мин. сделок на окно WF для валидного вердикта (фаза 2, дефолт 5)
+	Strategies          []string `json:"strategies,omitempty"`
+	InitialCapital      float64  `json:"initial_capital,omitempty"`
+	ProfileRuns         int      `json:"profile_runs"`
+	RandomSeed          string   `json:"random_seed,omitempty"`
+	SearchObjective     string   `json:"search_objective,omitempty"`
+	TPESampler          string   `json:"tpe_sampler,omitempty"`
+	ValidationShortlist string   `json:"validation_shortlist,omitempty"`
+	Mode                string   `json:"mode"`       // layered (дефолт) | legacy — прежний картезианский грид
+	Engine              string   `json:"engine"`     // tpe | ga
+	Fit                 FitCfg   `json:"fit"`        // пороги валидности и штрафы
+	OptDays             int      `json:"opt_days"`   // окно оптимизации, торговых дней
+	ValDays             int      `json:"val_days"`   // валидационное окно, дней
+	ShiftDays           int      `json:"shift_days"` // сдвиг окна walk-forward
+	Folds               int      `json:"folds"`      // число walk-forward фолдов
+	MinDays             int      `json:"min_days"`   // репрезентативность (меньше — запрет «production»)
+	MaxRuns             int      `json:"max_total_runs"`
+	MaxMinutes          int      `json:"max_time_minutes"`
+	PopSize             int      `json:"ga_population"`
+	Elitism             int      `json:"ga_elitism"`
+	Generations         int      `json:"ga_generations"`
+	SeedRandom          int      `json:"seed_random"`   // случайных стартовых точек в чанке
+	SeedTop             int      `json:"seed_top"`      // сидов из ТОПа прежних прогонов (ненулевые сделки)
+	ChunkSize           int      `json:"chunk_size"`    // активных осей на чанк (≤ 8)
+	TopK                int      `json:"top_k"`         // кандидатов на walk-forward
+	Finalize            string   `json:"finalize"`      // vote (медиана/большинство) | best
+	SensPct             float64  `json:"sens_pct"`      // падение фитнеса при сдвиге ±1 шаг → переобучен
+	PlateauPct          float64  `json:"plateau_pct"`   // плато: фитнес ≥ N% от максимума
+	Stratify            bool     `json:"stratify"`      // профили «акция × период» (обороты+ATR%)
+	MinTestFrac         float64  `json:"min_test_frac"` // доля фолдов с положительным test P/L (0.6)
+	WFMinTrades         int      `json:"wf_min_trades"` // мин. сделок на окно WF для валидного вердикта (фаза 2, дефолт 5)
 	// Диапазоны ATR-осей (ТЗ п.2: «диапазоны вынести в конфиг»); пусто — дефолт осей.
 	ATRStopKs  []float64 `json:"atr_stop_ks"`
 	ATRTakeKs  []float64 `json:"atr_take_ks"`
 	ATRTrailKs []float64 `json:"atr_trail_ks"`
 }
 
+const (
+	optSearchNetCapital   = "net_capital"
+	optSearchGrossEdge    = "gross_edge"
+	optBudgetedTPE        = "budgeted_v1"
+	optDistinctTradePaths = "distinct_trades_v1"
+)
+
+func optimizerStrategySet(names []string) *strategy.Set {
+	enabled := make(map[string]bool, len(names))
+	for _, name := range names {
+		enabled[name] = true
+	}
+	return strategy.NewSet(strategy.SetConfig{Enabled: enabled})
+}
+
 func optimizerParams(c gridCombo, initial float64) backtest.BasketParams {
 	p := gridParamsOf(c)
 	p.IntradayCalendarMargins = true
-	if initial > 0 {
-		p.Initial = initial
-	}
+	p.Initial = optimizerInitialCapital(initial)
 	return p
+}
+
+func optimizerInitialCapital(initial float64) float64 {
+	if initial > 0 {
+		return initial
+	}
+	return gridPortfolio
 }
 
 func defaultOptCfg() optCfg {
 	return optCfg{
-		Mode: "layered", Engine: "tpe", Fit: defaultFitCfg(),
-		OptDays: 30, ValDays: 7, ShiftDays: 7, Folds: 3, MinDays: 25,
+		Mode: "layered", Engine: "tpe", Fit: defaultFitCfg(), SearchObjective: optSearchNetCapital, TPESampler: optBudgetedTPE,
+		ValidationShortlist: optDistinctTradePaths,
+		OptDays:             30, ValDays: 7, ShiftDays: 7, Folds: 3, MinDays: 25,
 		MaxRuns: 900, MaxMinutes: 90, ProfileRuns: 60,
 		PopSize: 30, Elitism: 5, Generations: 40,
 		SeedRandom: 24, SeedTop: 8, ChunkSize: 6, TopK: 10,
@@ -94,6 +121,10 @@ func saveOptCfg(cfg optCfg, roots ...string) error {
 
 // ─── Слои осей (имена — из gridAxesAll) ──────────────────────────────────────
 
+const gridHardExitAxis = "жёсткий выход до закрытия, мин"
+const optimizerCandleMinutes = 5
+const optimizerCandleDuration = optimizerCandleMinutes * time.Minute
+
 var optLayerNames = [][]string{
 	// Слой 1 — входные фильтры (ВСЕ модули перебираются категориально,
 	// включая выключенные в прежнем гриде momentum/vwap/rvol-композит).
@@ -109,7 +140,7 @@ var optLayerNames = [][]string{
 		"допуск контроля прибыли", "первый тейк", "сползание", "окно сползания, мин",
 		"мин-прибыль выхода", "ранний убыток выхода", "совет при стопе",
 		"внутридневной режим", "запрет входов до закрытия, мин",
-		"фиксация прибыли до закрытия, мин", "жёсткий выход до закрытия, мин",
+		"фиксация прибыли до закрытия, мин", gridHardExitAxis,
 		"выход по сильному сигналу", "порог прибыли вых-сигнала"},
 	// Слой 3 — риск.
 	{"риск на сделку", "дневной лимит убытка", "кап позиции от капитала",
@@ -231,7 +262,7 @@ func optGet(c gridCombo, d gridAxisDef) float64 {
 		return float64(c.IntradayCutoffMin)
 	case "фиксация прибыли до закрытия, мин":
 		return float64(c.IntradayProfitMin)
-	case "жёсткий выход до закрытия, мин":
+	case gridHardExitAxis:
 		return float64(c.IntradayExitMin)
 	}
 	return 0
@@ -535,11 +566,16 @@ func optRegistrySeen(roots ...string) map[string]bool {
 type optRes struct {
 	PFState                  string                       `json:"pfState,omitempty"`
 	ValidationScope          string                       `json:"validationScope,omitempty"`
+	DevelopmentPathSHA256    string                       `json:"developmentPathSha256,omitempty"`
 	CapitalPnL               float64                      `json:"capitalPnl"`
+	Execution                *optCapitalExecution         `json:"execution,omitempty"`
+	EntryDecisions           *optEntryDecisions           `json:"entryDecisions,omitempty"`
+	CapitalHorizon           *optCapitalHorizon           `json:"capitalHorizon,omitempty"`
 	OpenPositions            []backtest.BasketPosition    `json:"openPositions,omitempty"`
 	PendingExits             []backtest.BasketPendingExit `json:"pendingExits,omitempty"`
 	OvernightCarryViolations int                          `json:"overnightCarryViolations,omitempty"`
 	Validation               []optFoldResult              `json:"validation,omitempty"`
+	CostStress               *optCostStress               `json:"costStress,omitempty"`
 	Research                 *backtest.BasketResearchInfo `json:"research,omitempty"`
 	ResearchArtifact         json.RawMessage              `json:"researchArtifact,omitempty"`
 	Cfg                      gridCombo                    `json:"cfg"`
@@ -588,20 +624,36 @@ func (r optRes) MarshalJSON() ([]byte, error) {
 }
 
 type optLayerLog struct {
-	GA     *optimizerGASummary `json:"ga,omitempty"`
-	Layer  int                 `json:"layer"`
-	Chunk  int                 `json:"chunk"`
-	Names  string              `json:"names"`
-	Runs   int                 `json:"runs"`
-	Best   string              `json:"best,omitempty"`   // краткое описание лучшей
-	Detail string              `json:"detail,omitempty"` // фитнес/ожидание
-	Stop   string              `json:"stop,omitempty"`   // причина остановки слоя
+	GA     *optimizerGASummary  `json:"ga,omitempty"`
+	TPE    *optimizerTPESummary `json:"tpe,omitempty"`
+	Layer  int                  `json:"layer"`
+	Chunk  int                  `json:"chunk"`
+	Names  string               `json:"names"`
+	Runs   int                  `json:"runs"`
+	Best   string               `json:"best,omitempty"`   // краткое описание лучшей
+	Detail string               `json:"detail,omitempty"` // фитнес/ожидание
+	Stop   string               `json:"stop,omitempty"`   // причина остановки слоя
 }
 
 type optProfile struct {
 	Name    string             `json:"name"`
 	Tickers []string           `json:"tickers"`
 	Th      map[string]float64 `json:"th,omitempty"` // подобранные пороги входа профиля
+}
+
+type optExitTiming struct {
+	MinutesBeforeClose int      `json:"minutesBeforeClose"`
+	NetRub             *float64 `json:"netRub,omitempty"`
+	OvernightCarries   int      `json:"overnightCarries"`
+	Reason             string   `json:"reason,omitempty"`
+}
+
+type optExploration struct {
+	NetRub   float64 `json:"netRub"`
+	Closed   int     `json:"closed"`
+	Required int     `json:"required"`
+	Drawdown float64 `json:"drawdown"`
+	Desc     string  `json:"desc"`
 }
 
 type optState struct {
@@ -611,6 +663,7 @@ type optState struct {
 	StartError     string                  `json:"startError,omitempty"`
 	ResearchBudget *optimizerBudgetView    `json:"researchBudget,omitempty"`
 	RunID          string                  `json:"runId,omitempty"`
+	RetryOf        string                  `json:"retryOf,omitempty"`
 	ReportSHA256   string                  `json:"reportSha256,omitempty"`
 	Configuration  *optCfg                 `json:"configuration,omitempty"`
 	Running        bool                    `json:"running"`
@@ -628,8 +681,10 @@ type optState struct {
 	Cancelled      bool                    `json:"cancelled,omitempty"`
 	Verdict        string                  `json:"verdict,omitempty"` // «НЕТ ВАЛИДНОЙ КОНФИГУРАЦИИ: …» или итог
 	Best           *optRes                 `json:"best,omitempty"`
+	Exploration    *optExploration         `json:"exploration,omitempty"`
 	Top            []optRes                `json:"top,omitempty"`
 	Layers         []optLayerLog           `json:"layers,omitempty"`
+	ExitTiming     []optExitTiming         `json:"exitTiming,omitempty"`
 	Profiles       []optProfile            `json:"profiles,omitempty"`
 	Folds          []wfFold                `json:"folds,omitempty"`
 	Warn           []string                `json:"warn,omitempty"`

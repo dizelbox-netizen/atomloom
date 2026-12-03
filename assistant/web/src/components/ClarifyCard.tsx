@@ -45,10 +45,13 @@ import CodeBlock, { guessLang, splitCodeByFile } from "./CodeBlock";
 /**
  * Текст clarify-вопроса с секциями (T1158, уточнение владельца 13:42):
  * переносы строк сохраняются (whitespace-pre-wrap), **жирные** метки секций
- * («Сейчас в треде», «Предлагаю») подсвечиваются. Локальный мини-рендер —
- * без импорта Markdown.tsx, который сам импортирует ClarifyCard (цикл).
+ * («Сейчас в треде», «Предлагаю») подсвечиваются. Строки, начинающиеся
+ * с «>», рендерятся блоком цитаты (уточнение владельца 13:35, задача
+ * T2879: текст предполагаемого ответа должен выглядеть цитатой,
+ * а не псевдокодом). Локальный мини-рендер — без импорта Markdown.tsx,
+ * который сам импортирует ClarifyCard (цикл).
  */
-function QuestionText({ text }: { text: string }): JSX.Element {
+function renderPlain(text: string): JSX.Element {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
   return (
     <span className="whitespace-pre-wrap">
@@ -56,6 +59,30 @@ function QuestionText({ text }: { text: string }): JSX.Element {
         p.startsWith("**") && p.endsWith("**") && p.length > 4
           ? <strong key={j}>{p.slice(2, -2)}</strong>
           : <span key={j}>{p}</span>,
+      )}
+    </span>
+  );
+}
+
+function QuestionText({ text }: { text: string }): JSX.Element {
+  const segments: Array<{ kind: "text" | "quote"; lines: string[] }> = [];
+  for (const line of text.split("\n")) {
+    const isQuote = line.trimStart().startsWith(">");
+    const body = isQuote ? line.replace(/^\s*>\s?/, "") : line;
+    const last = segments[segments.length - 1];
+    if (isQuote && last?.kind === "quote") last.lines.push(body);
+    else segments.push({ kind: isQuote ? "quote" : "text", lines: [body] });
+  }
+  return (
+    <span>
+      {segments.map((seg, k) =>
+        seg.kind === "quote" ? (
+          <span key={k} className="block my-1 border-l-2 border-accent/60 pl-3 text-muted italic">
+            {seg.lines.map((ln, j) => <span key={j} className="block">{renderPlain(ln)}</span>)}
+          </span>
+        ) : (
+          <span key={k} className="block">{renderPlain(seg.lines.join("\n"))}</span>
+        ),
       )}
     </span>
   );
@@ -713,7 +740,7 @@ export default function ClarifyCard({ json, cardId }: { json: string; cardId?: s
             role="dialog"
             aria-modal="true"
             aria-label="Предлагаемый код"
-            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border
+            className="w-full max-w-[min(95vw,100rem)] max-h-[85vh] flex flex-col rounded-2xl border
               border-edge bg-surface shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >

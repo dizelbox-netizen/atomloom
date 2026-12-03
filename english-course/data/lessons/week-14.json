@@ -1,0 +1,232 @@
+{
+  "week": 14,
+  "level": "B1",
+  "title": "Работа и карьера",
+  "goal": "Освоить Present Perfect (have done, ever/never) и научиться говорить о работе, навыках и опыте — в том числе на собеседовании.",
+  "lessons": [
+    {
+      "id": "w14-l1",
+      "title": "Урок 1. Present Perfect: что-то уже сделано",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Новый месяц и новое время! Present Perfect связывает прошлое с настоящим: я сделал, результат есть. Начнём с офисной лексики."},
+        {"type": "vocab", "items": [
+          {"en": "job", "ru": "работа, должность", "ipa": "dʒɒb", "example": "She has found a new job.", "example_ru": "Она нашла новую работу."},
+          {"en": "colleague", "ru": "коллега", "ipa": "ˈkɒliːɡ", "example": "My colleagues have finished the report.", "example_ru": "Мои коллеги закончили отчёт."},
+          {"en": "deadline", "ru": "крайний срок", "ipa": "ˈdedlaɪn", "example": "We have met the deadline.", "example_ru": "Мы уложились в срок."},
+          {"en": "meeting", "ru": "встреча, совещание", "ipa": "ˈmiːtɪŋ", "example": "The meeting has already started.", "example_ru": "Встреча уже началась."},
+          {"en": "project", "ru": "проект", "ipa": "ˈprɒdʒekt", "example": "I have worked on this project for a month.", "example_ru": "Я работаю над этим проектом месяц."},
+          {"en": "salary", "ru": "зарплата", "ipa": "ˈsæləri", "example": "They have raised his salary.", "example_ru": "Ему подняли зарплату."},
+          {"en": "manager", "ru": "руководитель, менеджер", "ipa": "ˈmænɪdʒə", "example": "The manager has approved our plan.", "example_ru": "Руководитель одобрил наш план."},
+          {"en": "report", "ru": "отчёт; отчёт", "ipa": "rɪˈpɔːt", "example": "I have sent the report.", "example_ru": "Я отправил отчёт."},
+          {"en": "office", "ru": "офис", "ipa": "ˈɒfɪs", "example": "Our office has moved to a new building.", "example_ru": "Наш офис переехал в новое здание."}
+        ]},
+        {"type": "grammar", "title": "Present Perfect: have/has + третья форма", "explanation": "Present Perfect образуется так: have/has + третья форма глагола (для правильных — с -ed, для неправильных — своя). I have finished the report. He has written an email. Это время показывает результат сейчас: работа сделана, письмо отправлено. Короткие ответы: Yes, I have. / No, he hasn't.", "table": [["Форма", "Пример"], ["I/you/we/they have + V3", "They have finished the project."], ["he/she/it has + V3", "She has sent the report."], ["Отрицание", "I haven't seen the new office."], ["Вопрос", "Have you read the email?"], ["V3: go-went-gone", "He has gone to a meeting."]]},
+        {"type": "dialog", "title": "Утро в офисе", "lines": [
+          {"speaker": "Anna", "en": "Morning! Has the manager arrived yet?", "ru": "Доброе утро! Менеджер уже пришёл?"},
+          {"speaker": "Max", "en": "Yes, he has. He has already called a meeting.", "ru": "Да. Он уже созвал встречу."},
+          {"speaker": "Anna", "en": "About the new project?", "ru": "По поводу нового проекта?"},
+          {"speaker": "Max", "en": "Yes. I have prepared some numbers for it.", "ru": "Да. Я подготовил для него цифры."},
+          {"speaker": "Anna", "en": "Great. I have updated the presentation, but I haven't sent it yet.", "ru": "Отлично. Я обновила презентацию, но ещё не отправила её."},
+          {"speaker": "Max", "en": "Send it now — we have ten minutes.", "ru": "Отправляй сейчас — у нас десять минут."},
+          {"speaker": "Anna", "en": "Done. Has Olga come to the office?", "ru": "Готово. Ольга пришла в офис?"},
+          {"speaker": "Max", "en": "No, she hasn't. She is working from home today.", "ru": "Нет. Она сегодня работает из дома."}
+        ]},
+        {"type": "tip", "text": "Не путай have finished и finished: I finished it yesterday (указание на прошлое — Past Simple) и I have finished it (результат важен сейчас, без указания времени)."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную форму: She ___ the report.", "options": ["have finished", "has finished", "has finish", "have finish"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верную форму: I ___ the email.", "options": ["has sent", "have sent", "have send", "has send"], "answer": 1},
+        {"type": "gap", "prompt": "They ___ finished the project. (be — have)", "options": null, "answer": "have"},
+        {"type": "gap", "prompt": "He ___ approved the plan. (be — has)", "options": null, "answer": "has"},
+        {"type": "type", "prompt": "Переведи: Я отправил отчёт.", "answer": ["i have sent the report"]},
+        {"type": "order", "words": ["our", "office", "has", "moved"], "answer": "Our office has moved"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "job", "ru": "работа"},
+          {"en": "colleague", "ru": "коллега"},
+          {"en": "deadline", "ru": "крайний срок"},
+          {"en": "salary", "ru": "зарплата"},
+          {"en": "manager", "ru": "руководитель"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I have sent the report", "options": ["I have sent the report", "I have seen the report", "I have sent the receipt"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери третью форму глагола go:", "options": ["goed", "gone", "went", "going"], "answer": 1},
+        {"type": "gap", "prompt": "___ you read the new email?", "options": null, "answer": "have"}
+      ]
+    },
+    {
+      "id": "w14-l2",
+      "title": "Урок 2. ever и never: опыт в жизни",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня — Present Perfect для опыта: ever (когда-нибудь) и never (никогда). Эти слова незаменимы на собеседовании и в разговорах о жизни."},
+        {"type": "vocab", "items": [
+          {"en": "experience", "ru": "опыт", "ipa": "ɪkˈspɪəriəns", "example": "She has a lot of work experience.", "example_ru": "У неё большой опыт работы."},
+          {"en": "skill", "ru": "навык", "ipa": "skɪl", "example": "Teamwork is an important skill.", "example_ru": "Работа в команде — важный навык."},
+          {"en": "interview", "ru": "собеседование", "ipa": "ˈɪntəvjuː", "example": "I have an interview tomorrow.", "example_ru": "У меня завтра собеседование."},
+          {"en": "apply", "ru": "подавать заявку", "ipa": "əˈplaɪ", "example": "I have applied for three jobs this week.", "example_ru": "Я подал заявку на три работы на этой неделе."},
+          {"en": "position", "ru": "должность", "ipa": "pəˈzɪʃn", "example": "They have opened a new position.", "example_ru": "Они открыли новую должность."},
+          {"en": "company", "ru": "компания", "ipa": "ˈkʌmpəni", "example": "This company has grown fast.", "example_ru": "Эта компания быстро выросла."},
+          {"en": "hire", "ru": "нанять", "ipa": "ˈhaɪə", "example": "We have hired two new designers.", "example_ru": "Мы наняли двух новых дизайнеров."},
+          {"en": "CV", "ru": "резюме", "ipa": "ˌsiːˈviː", "example": "I have updated my CV.", "example_ru": "Я обновил резюме."},
+          {"en": "qualification", "ru": "квалификация", "ipa": "ˌkwɒlɪfɪˈkeɪʃn", "example": "She has a qualification in design.", "example_ru": "У неё квалификация по дизайну."}
+        ]},
+        {"type": "grammar", "title": "Present Perfect с ever и never", "explanation": "Ever — «когда-либо» — стоит в вопросах: Have you ever worked abroad? Never — «никогда» — в утверждениях: I have never worked abroad. Оба говорят о жизненном опыте, время не важно — важен факт. Никогда не используй never вместе с not: I haven't never — ошибка, просто I have never.", "table": [["Форма", "Пример"], ["Вопрос с ever", "Have you ever used this program?"], ["Ответ", "Yes, I have. / No, I haven't."], ["Утверждение с never", "I have never worked in a bank."]]},
+        {"type": "dialog", "title": "Перед собеседованием", "lines": [
+          {"speaker": "Max", "en": "Nervous about tomorrow?", "ru": "Волнуешься перед завтрашним?"},
+          {"speaker": "Anna", "en": "A little. Have you ever had an interview in English?", "ru": "Немного. У тебя было собеседование на английском?"},
+          {"speaker": "Max", "en": "Yes, I have. Last year. And I have never been so scared!", "ru": "Да, в прошлом году. И я никогда не был так напуган!"},
+          {"speaker": "Anna", "en": "Thanks, that helps!", "ru": "Спасибо, это помогает!"},
+          {"speaker": "Max", "en": "Seriously — have you ever answered questions about your weaknesses?", "ru": "Серьёзно — тебя спрашивали про слабые стороны?"},
+          {"speaker": "Anna", "en": "No, I haven't. What should I say?", "ru": "Нет. Что говорить?"},
+          {"speaker": "Max", "en": "Say something true and show that you are working on it.", "ru": "Скажи что-то честное и покажи, что работаешь над этим."},
+          {"speaker": "Anna", "en": "OK. I have prepared examples of my projects — that should help.", "ru": "Хорошо. Я подготовила примеры своих проектов — это должно помочь."}
+        ]},
+        {"type": "tip", "text": "Русскоговорящие часто говорят I never worked abroad. Для жизненного опыта носитель скажет I have never worked abroad. Past Simple — с конкретным временем: I didn't work there last year."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верный вопрос:", "options": ["Did you ever work abroad?", "Have you ever worked abroad?", "Have you ever work abroad?", "You have ever worked abroad?"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное утверждение:", "options": ["I have never worked in a bank.", "I haven't never worked in a bank.", "I never have worked in a bank?", "I have ever worked in a bank."], "answer": 0},
+        {"type": "gap", "prompt": "___ she ever used this program?", "options": null, "answer": "has"},
+        {"type": "gap", "prompt": "I have ___ worked in a bank. (никогда)", "options": null, "answer": "never"},
+        {"type": "type", "prompt": "Переведи: Я никогда не работал в офисе.", "answer": ["i have never worked in an office", "i have never worked in the office", "i have never worked in office"]},
+        {"type": "order", "words": ["ever", "you", "have", "a", "led", "team"], "answer": "Have you ever led a team?"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "interview", "ru": "собеседование"},
+          {"en": "skill", "ru": "навык"},
+          {"en": "CV", "ru": "резюме"},
+          {"en": "apply", "ru": "подавать заявку"},
+          {"en": "company", "ru": "компания"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "Have you ever worked in a team?", "options": ["Have you ever worked in a team?", "Have you ever walked in a team?", "Have you never worked in a team?"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери короткий ответ: Have you ever led a project?", "options": ["Yes, I have.", "Yes, I did.", "Yes, I have led.", "Yes, I am."], "answer": 0},
+        {"type": "gap", "prompt": "He has ___ finished a project on time. (никогда)", "options": null, "answer": "never"}
+      ]
+    },
+    {
+      "id": "w14-l3",
+      "title": "Урок 3. just, already, yet: свежие результаты",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "В офисе важно говорить о свежих делах: я только что отправил, я уже проверил, ещё не готово. Сегодня — три маленьких слова для Present Perfect."},
+        {"type": "vocab", "items": [
+          {"en": "career", "ru": "карьера", "ipa": "kəˈrɪə", "example": "She has built a strong career in IT.", "example_ru": "Она построила сильную карьеру в IT."},
+          {"en": "promotion", "ru": "повышение", "ipa": "prəˈməʊʃn", "example": "He has just got a promotion.", "example_ru": "Его только что повысили."},
+          {"en": "training", "ru": "обучение, тренинг", "ipa": "ˈtreɪnɪŋ", "example": "I have finished the training course.", "example_ru": "Я закончил тренинг."},
+          {"en": "achievement", "ru": "достижение", "ipa": "əˈtʃiːvmənt", "example": "Tell me about your achievements.", "example_ru": "Расскажите о своих достижениях."},
+          {"en": "team", "ru": "команда", "ipa": "tiːm", "example": "Our team has won a contract.", "example_ru": "Наша команда выиграла контракт."},
+          {"en": "customer", "ru": "клиент, покупатель", "ipa": "ˈkʌstəmə", "example": "The customer has already signed the papers.", "example_ru": "Клиент уже подписал бумаги."},
+          {"en": "product", "ru": "продукт", "ipa": "ˈprɒdʌkt", "example": "We have launched a new product.", "example_ru": "Мы выпустили новый продукт."},
+          {"en": "successful", "ru": "успешный", "ipa": "səkˈsesfl", "example": "The launch has been successful.", "example_ru": "Запуск прошёл успешно."}
+        ]},
+        {"type": "grammar", "title": "just, already, yet с Present Perfect", "explanation": "Just — «только что»: I have just sent it. Already — «уже» — в утверждениях: She has already finished. Yet — «ещё/уже» — в вопросах и отрицаниях и стоит в конце: Have you finished yet? I haven't finished yet. Эти слова показывают, что действие связано с настоящим моментом.", "table": [["Слово", "Место", "Пример"], ["just", "перед V3", "I have just checked the email."], ["already", "перед V3", "He has already left the office."], ["yet", "конец фразы", "Have you checked it yet?"]]},
+        {"type": "dialog", "title": "Статус проекта", "lines": [
+          {"speaker": "Manager", "en": "Anna, where are we with the presentation?", "ru": "Анна, как там с презентацией?"},
+          {"speaker": "Anna", "en": "I have just finished the final version.", "ru": "Я только что закончила финальную версию."},
+          {"speaker": "Manager", "en": "Great. Have you sent it to the client yet?", "ru": "Отлично. Ты уже отправила её клиенту?"},
+          {"speaker": "Anna", "en": "Not yet. I have already asked Max to check the numbers.", "ru": "Ещё нет. Я уже попросила Макса проверить цифры."},
+          {"speaker": "Manager", "en": "Has he replied?", "ru": "Он ответил?"},
+          {"speaker": "Anna", "en": "Yes, he has. He has checked everything — we are ready.", "ru": "Да. Он всё проверил — мы готовы."},
+          {"speaker": "Manager", "en": "Perfect. Has Olga booked the meeting room?", "ru": "Прекрасно. Ольга забронировала переговорку?"},
+          {"speaker": "Anna", "en": "She hasn't booked it yet, but I have just reminded her.", "ru": "Она ещё не забронировала, но я только что ей напомнила."}
+        ]},
+        {"type": "reading", "title": "A message from work", "text": "Hi team! I have some news before the weekend. First, we have signed a contract with a new customer — they have already paid the first invoice. Second, our new product has just passed its final tests, so we can announce the launch date on Monday. Third, I have booked a room for the review meeting: it has not started yet, but please prepare your slides. Lena has already updated the marketing plan, and Tom has added the latest numbers to the dashboard. If you have any questions, write in the chat. You have done a great job this month — thank you! See you on Monday, Kate", "ru": "Сообщение от руководителя: подписан контракт с новым клиентом, продукт прошёл тесты, встреча запланирована,slides и план обновлены."},
+        {"type": "tip", "text": "Already укрепляет утверждение (уже!), а yet делает вопрос нетерпеливым (уже?) — Have you finished yet? звучит как «ну что, готово?»."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верную фразу: Я только что отправил письмо.", "options": ["I have sent the email yet.", "I have just sent the email.", "I just have sent the email.", "I have already send the email."], "answer": 1},
+        {"type": "choice", "prompt": "Выбери верное предложение:", "options": ["Have you finished the report yet?", "Have you finished yet the report?", "You have finished the report yet?", "Have you yet finished report?"], "answer": 0},
+        {"type": "gap", "prompt": "She has ___ finished the training. (уже)", "options": null, "answer": "already"},
+        {"type": "gap", "prompt": "I haven't checked the report ___.", "options": null, "answer": "yet"},
+        {"type": "type", "prompt": "Переведи: Мы только что запустили продукт.", "answer": ["we have just launched the product"]},
+        {"type": "order", "words": ["has", "he", "just", "got", "a", "promotion"], "answer": "He has just got a promotion"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "career", "ru": "карьера"},
+          {"en": "promotion", "ru": "повышение"},
+          {"en": "achievement", "ru": "достижение"},
+          {"en": "customer", "ru": "клиент"},
+          {"en": "launch", "ru": "запуск"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "The customer has already signed the papers", "options": ["The customer has already signed the papers", "The customer has already seen the papers", "The customer has already signed the parcel"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что с новым продуктом?", "options": ["ещё в тестах", "прошёл финальные тесты", "уже в продаже", "отложен"], "answer": 1},
+        {"type": "gap", "prompt": "They have ___ signed the contract. (только что)", "options": null, "answer": "just"}
+      ]
+    },
+    {
+      "id": "w14-l4",
+      "title": "Урок 4. Собеседование: рассказ о себе",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Сегодня — целый урок собеседования: сильные стороны, слабые стороны, вопросы о опыте. Present Perfect — твой главный инструмент."},
+        {"type": "vocab", "items": [
+          {"en": "responsibility", "ru": "обязанность, ответственность", "ipa": "rɪˌspɒnsəˈbɪləti", "example": "My main responsibility is the budget.", "example_ru": "Моя главная обязанность — бюджет."},
+          {"en": "confident", "ru": "уверенный", "ipa": "ˈkɒnfɪdənt", "example": "I feel confident about this task.", "example_ru": "Я уверен в этой задаче."},
+          {"en": "strength", "ru": "сильная сторона", "ipa": "streŋθ", "example": "One of my strengths is planning.", "example_ru": "Одна из моих сильных сторон — планирование."},
+          {"en": "weakness", "ru": "слабая сторона", "ipa": "ˈwiːknəs", "example": "My weakness is saying no.", "example_ru": "Моя слабая сторона — неумение отказывать."},
+          {"en": "offer", "ru": "предложение (о работе)", "ipa": "ˈɒfə", "example": "They have made me an offer.", "example_ru": "Они сделали мне предложение."},
+          {"en": "full-time", "ru": "полный рабочий день", "ipa": "ˌfʊlˈtaɪm", "example": "It is a full-time position.", "example_ru": "Это позиция с полной занятостью."},
+          {"en": "benefit", "ru": "льгота, преимущество", "ipa": "ˈbenɪfɪt", "example": "The benefits include health insurance.", "example_ru": "Льготы включают медицинскую страховку."},
+          {"en": "hire", "ru": "нанимать", "ipa": "ˈhaɪə", "example": "They have hired a new designer.", "example_ru": "Они наняли нового дизайнера."}
+        ]},
+        {"type": "grammar", "title": "Present Perfect и Past Simple вместе", "explanation": "На собеседовании оба времени работают в паре: Present Perfect — общий опыт и результаты, Past Simple — конкретные факты с временем. Сравни: I have worked in marketing for three years (общий опыт) и I joined this company in 2022 (конкретный факт). О деталях спрашивают в Past: What did you do there?", "table": [["Время", "Когда", "Пример"], ["Present Perfect", "опыт без даты", "I have managed a small team."], ["Past Simple", "факт с датой", "I managed a team in 2023."], ["Вопрос о деталях", "Past Simple", "What did you do there?"]]},
+        {"type": "dialog", "title": "Собеседование", "lines": [
+          {"speaker": "HR", "en": "Tell me about your experience.", "ru": "Расскажите о своём опыте."},
+          {"speaker": "Anna", "en": "I have worked in marketing for four years. I have managed two big projects.", "ru": "Я работаю в маркетинге четыре года. Я вела два крупных проекта."},
+          {"speaker": "HR", "en": "Where did you work before?", "ru": "А где вы работали раньше?"},
+          {"speaker": "Anna", "en": "At a small agency. I joined them in 2021 and left last spring.", "ru": "В небольшом агентстве. Я пришла туда в 2021-м и ушла в прошлом году."},
+          {"speaker": "HR", "en": "What are your strengths?", "ru": "Какие у вас сильные стороны?"},
+          {"speaker": "Anna", "en": "I am organised and calm under pressure. My team has never missed a deadline with me.", "ru": "Я организованная и спокойная под давлением. С моей командой мы ни разу не сорвали срок."},
+          {"speaker": "HR", "en": "And a weakness?", "ru": "А слабая сторона?"},
+          {"speaker": "Anna", "en": "I take too much on myself, but I have learned to delegate more.", "ru": "Беру слишком много на себя, но я научилась больше делегировать."}
+        ]},
+        {"type": "reading", "title": "How I got my job", "text": "Two years ago I applied for a job at a software company. I have always liked technology, but I had never worked in IT before. The first interview was online: the HR manager asked me about my experience and my achievements. I told her I had worked in customer support for three years and had learned to stay calm with difficult clients. A week later they invited me to the office. The team lead asked hard questions, but I had prepared examples of my projects, so I felt confident. They offered me a full-time position with good benefits. I have worked here ever since, and I have already been promoted once. My advice: prepare real examples — they are worth more than beautiful words.", "ru": "История о поиске работы: отклик, онлайн-собеседование, приглашение в офис, оффер и повышение через год. Совет — готовить конкретные примеры."},
+        {"type": "tip", "text": "Фраза-спасение на собеседовании: I have experience in... (у меня есть опыт в...). Она звучит профессионально и легко запоминается."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "Выбери верное: общий опыт без даты.", "options": ["I managed a team in 2023.", "I have managed a team.", "I manage a team yesterday.", "I am managing a team last year."], "answer": 1},
+        {"type": "choice", "prompt": "Выберите Past Simple с датой:", "options": ["I have joined them in 2021.", "I joined them in 2021.", "I have ever joined them.", "I am joining them in 2021."], "answer": 1},
+        {"type": "gap", "prompt": "I have worked in sales ___ 2019. (for/since)", "options": null, "answer": "since"},
+        {"type": "gap", "prompt": "She has worked here ___ three years. (for/since)", "options": null, "answer": "for"},
+        {"type": "type", "prompt": "Переведи: Я работаю в маркетинге четыре года.", "answer": ["i have worked in marketing for four years"]},
+        {"type": "order", "words": ["have", "they", "made", "me", "an", "offer"], "answer": "They have made me an offer"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "responsibility", "ru": "обязанность"},
+          {"en": "strength", "ru": "сильная сторона"},
+          {"en": "weakness", "ru": "слабая сторона"},
+          {"en": "full-time", "ru": "полный день"},
+          {"en": "benefit", "ru": "льгота"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "I have worked in this company for two years", "options": ["I have worked in this company for two years", "I have worked in this company for ten years", "I worked in this company for two years"], "answer": 0},
+        {"type": "choice", "prompt": "По тексту: что помогло автору на втором собеседовании?", "options": ["красивые слова", "готовые примеры проектов", "знакомые в компании", "удача"], "answer": 1},
+        {"type": "type", "prompt": "Переведи: Они наняли нового дизайнера.", "answer": ["they have hired a new designer"]}
+      ]
+    },
+    {
+      "id": "w14-l5",
+      "title": "Урок 5. Повторение: работа и Present Perfect",
+      "duration_min": 20,
+      "sections": [
+        {"type": "intro", "text": "Пятница — закрепляем Present Perfect и всю рабочую лексику месяца. Читаем и решаем смешанные упражнения."},
+        {"type": "reading", "title": "Anna's first month at work", "text": "Anna has worked at her new company for a month now, and she has already learned a lot. In the first week she met all her colleagues and read the project documents. Her manager has given her two projects: a small one and a big one. She has just finished the small project, and the customer has already sent a thank-you email. With the big project things are slower: the team hasn't finished the research yet, and Anna hasn't written the plan yet. But she has booked a meeting for next Monday, and everyone has agreed to help. Has she made mistakes? Yes, she has — everyone does in a new job. But she has never felt bored, and that is the most important thing. Work, in her opinion, should be interesting — and this job is.", "ru": "Рассказ о первом месяце Анны на новой работе: знакомство с коллегами, один проект закрыт, второй в работе, ошибки — это нормально."},
+        {"type": "tip", "text": "Проверь себя: если в предложении есть yesterday, last year, in 2019 — нужно Past Simple; если just, already, yet, ever, never — Present Perfect."}
+      ],
+      "exercises": [
+        {"type": "choice", "prompt": "По тексту: что с маленьким проектом?", "options": ["ещё не начат", "только что завершён", "отменён", "заморожен"], "answer": 1},
+        {"type": "choice", "prompt": "Выбери правильное время: I ___ him yesterday.", "options": ["have seen", "has seen", "saw", "have see"], "answer": 2},
+        {"type": "gap", "prompt": "She ___ worked at the company for a month. (be)", "options": null, "answer": "has"},
+        {"type": "gap", "prompt": "They haven't finished the research ___.", "options": null, "answer": "yet"},
+        {"type": "type", "prompt": "Переведи: Я никогда не пропускал крайний срок.", "answer": ["i have never missed a deadline"]},
+        {"type": "order", "words": ["have", "I", "the", "updated", "CV", "just"], "answer": "I have just updated the CV"},
+        {"type": "match", "prompt": "Соедини слово и перевод", "pairs": [
+          {"en": "experience", "ru": "опыт"},
+          {"en": "position", "ru": "должность"},
+          {"en": "salary", "ru": "зарплата"},
+          {"en": "skill", "ru": "навык"},
+          {"en": "team", "ru": "команда"}
+        ]},
+        {"type": "listen", "prompt": "Прослушай и выбери, что услышал", "audio_text": "She has just finished the small project", "options": ["She has just finished the small project", "She has almost finished the small project", "She has just started the small project"], "answer": 0},
+        {"type": "choice", "prompt": "Выбери предложение без ошибок:", "options": ["Have you ever worked in IT?", "Have you ever work in IT?", "Did you have ever worked in IT?", "You have ever worked in IT?"], "answer": 0},
+        {"type": "type", "prompt": "Переведи: Мы уже подписали контракт.", "answer": ["we have already signed the contract"]}
+      ]
+    }
+  ]
+}

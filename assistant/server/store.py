@@ -3054,7 +3054,9 @@ def _save_artifacts(task_id: str, arts: list) -> None:
 def add_artifact(task_id: str, *, atype: str, text: str | None = None,
                  file_path: str | None = None, name: str | None = None,
                  created_by: str = "system", access: str = "agents",
-                 origin: str | None = None, note: str | None = None) -> dict:
+                 origin: str | None = None, note: str | None = None,
+                 attempt_id: str | None = None,
+                 scope: str | None = None) -> dict:
     """Создать артефакт задачи: тип + содержимое (текст или путь к файлу
     в inbox/). Считает sha256, ведёт версии по имени. Права access:
     agents (видят все исполнители) | owner (только владелец).
@@ -3111,6 +3113,12 @@ def add_artifact(task_id: str, *, atype: str, text: str | None = None,
             ap = adir / (aid + ".txt")
             ap.write_text(str(text), encoding="utf-8")
             art["path"] = str(ap)
+        # промпт 02/30: EvidenceRegistry-атрибуты — попытка-производитель
+        # (produced_by_attempt) и область действия (scope)
+        if attempt_id:
+            art["attempt_id"] = str(attempt_id).strip()[:100]
+        if scope:
+            art["scope"] = str(scope).strip()[:200]
         arts.append(art)
         _save_artifacts(task_id, arts)
     return art

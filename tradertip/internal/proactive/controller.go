@@ -142,6 +142,16 @@ func (c *Controller) RollDay(prevDayPnL float64) {
 // BeginDay must run before opening executions; the first subsequent Feed must
 // not erase their entry count or realized cash-budget changes.
 func (c *Controller) BeginDay(date string) { c.mu.Lock(); defer c.mu.Unlock(); c.beginDayLocked(date) }
+
+// EffectiveEntryLimit combines the separate daily caps enforced at submission.
+// A disabled cap does not reduce a positive cap from the other component.
+func EffectiveEntryLimit(engine int, planEnabled bool, plan int) int {
+	if planEnabled && plan > 0 && (engine <= 0 || plan < engine) {
+		return plan
+	}
+	return engine
+}
+
 func (c *Controller) beginDayLocked(date string) {
 	if !validRuntimeDate(date) || c.curDate != "" && date < c.curDate {
 		return

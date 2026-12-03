@@ -150,7 +150,7 @@ export interface QualityCheck {
   type: "script" | "human" | "agent";
   title?: string;
   script?: string;
-  status: "pending" | "passed" | "failed" | "needs_rework" | "blocked" | "inconclusive";
+  status: "pending" | "passed" | "failed" | "needs_rework" | "blocked" | "inconclusive" | "waived";
   result?: string;
   evidence?: { kind: string; ref: string }[];
   by?: string;

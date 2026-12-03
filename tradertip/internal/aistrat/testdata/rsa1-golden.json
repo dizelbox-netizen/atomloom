@@ -1,0 +1,12 @@
+{
+  "network": {
+    "calibrationSHA256": "4c5dda384304004c561179d4c92e2003d9598d057141c3261b92405bd405fe52",
+    "modelSHA256": "35b6faf15476e8a320f410bcb2ee4a12db17f39e86fe111891288bf71b755cf1",
+    "reportSHA256": "44e41b97b27d6dc8834d8223096da8e74c90b8aa787c64de3037516e4f61b4c2"
+  },
+  "shape": {
+    "calibrationSHA256": "e528de2a88a81d6a9b462cb7a5bac1bc380580a7b939ff3dac31b0cb6e87d704",
+    "modelSHA256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "reportSHA256": "30ff61fad056615a761df35472c5ed6ab1dd1ef475ba1ee232ea9908fdff5562"
+  }
+}

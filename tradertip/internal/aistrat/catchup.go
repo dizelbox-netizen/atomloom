@@ -43,6 +43,7 @@ type CatchUpReport struct {
 	RawSourceSHA256       string
 	RawSourceFiles        int
 	Error                 string
+	workError             error
 	From, To              string // период недоученных дней (пусто, если их нет)
 	Days                  int    // сколько недоученных дней разметили
 	Labeled               int    // сколько всего размеченных точек добавлено

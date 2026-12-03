@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isNewer, mergeHeal, upsert, useLiveTasks } from "./useLiveTasks";
 import { getTask, listTasks, tasksWebSocketUrl } from "../api";
 import { byNewest } from "../taskSort";
+import { resetTasksEventsForTests } from "../tasksEvents";
 import type { Task } from "../types";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -146,6 +147,7 @@ describe("useLiveTasks — связь и задержанные ответы", (
     vi.mocked(listTasks).mockResolvedValue([]);
   });
   afterEach(() => {
+    resetTasksEventsForTests();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });

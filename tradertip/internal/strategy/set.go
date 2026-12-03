@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"tradertip/internal/openingrange"
 )
 
 // Result — результат оценки одной стратегии по свечам.
@@ -96,8 +98,8 @@ const AIProgName = "ИИ-прогноз"
 // Set.SetAI2Signal.
 const AI2StrategyName = "ИИ2-модуль"
 
-// AI2ProgName — имя 15-й стратегии набора: «ИИ2-прогноз» — нормированная ожидаемая
-// доходность гор.10 баров от python-ансамбля + путь прогноза для графика (розовый).
+// AI2ProgName — имя стратегии «ИИ2-прогноз». Сигнал считает изменение цены
+// по проверенной точке на заявленном горизонте Python-модели.
 const AI2ProgName = "ИИ2-прогноз"
 
 // NStrategies — число стратегий набора (стабильный размер признакового вектора модели).
@@ -171,6 +173,16 @@ func NewSet(cfg SetConfig) *Set {
 		}
 		list = append(list, s)
 	}
+	for _, name := range openingrange.Names() {
+		if cfg.Enabled[name] {
+			variant, _ := openingrange.DefaultConfig().ForVariant(name)
+			rule, err := openingrange.New(variant)
+			if err != nil {
+				panic(err)
+			}
+			list = append(list, openingRangeNamed{name: name, rule: rule})
+		}
+	}
 	ret.list = list
 	if len(cfg.Enabled) == 0 || cfg.Enabled["пробой-ретест"] {
 		ret.breakout = bk
@@ -212,10 +224,40 @@ func (s *Set) Names() []string {
 	return out
 }
 
-// NameSet возвращает имена всех стратегий (включая отключённые) — для валидации флагов.
+// TechnicalNames returns the requested candle strategies in evaluation order.
+// An empty selection uses all candle strategies.
+func TechnicalNames(selection []string) ([]string, error) {
+	names := NewSet(SetConfig{}).Names()
+	if len(selection) == 0 {
+		return names, nil
+	}
+	if _, err := OpeningRangeSelection(selection); err != nil {
+		return nil, err
+	}
+	names = append(names, openingrange.Names()...)
+	requested := make(map[string]bool, len(selection))
+	for _, name := range selection {
+		requested[name] = true
+	}
+	var selected []string
+	for _, name := range names {
+		if requested[name] {
+			selected = append(selected, name)
+		}
+	}
+	if len(selected) != len(selection) {
+		return nil, fmt.Errorf("укажите уникальные имена свечных стратегий")
+	}
+	return selected, nil
+}
+
+// NameSet lists the standard strategies in the fixed model feature order.
 func NameSet() []string {
 	return append([]string(nil), defaultOrder...)
 }
+
+// AvailableNames also includes the variants that need an explicit profile.
+func AvailableNames() []string { return append(NameSet(), openingrange.Names()...) }
 
 // EvaluateAll оценивает каждую включённую стратегию и возвращает результаты
 // в порядке набора.

@@ -349,7 +349,21 @@ func (e *Engine) refreshFinalFillContext(ctx context.Context, p *PendingOrder) e
 	if p == nil || p.OrderID == "" {
 		return nil
 	}
-	os, err := e.readOrderStateContext(ctx, p.OrderID)
+	var os *broker.OrderState
+	var err error
+	if b, ok := e.br.(broker.ContextPostCancelOrderBroker); ok {
+		var order *broker.Order
+		order, err = b.OrderStateAfterCancelContext(ctx, p.OrderID)
+		if err == nil && order != nil {
+			if order.ID != p.OrderID || order.Ticker != p.Ticker || order.IsBuy != p.IsBuy || order.Shares != p.Shares {
+				err = fmt.Errorf("cancellation state differs from the recorded order")
+			} else {
+				os = &broker.OrderState{Status: order.Status, FilledShares: order.FilledShares, Price: order.FilledPrice, Commission: order.Commission}
+			}
+		}
+	} else {
+		os, err = e.readOrderStateContext(ctx, p.OrderID)
+	}
 	if err != nil || os == nil {
 		e.mu.Lock()
 		e.uncertainExecutionLocked(p.Ticker, p.OrderID)
@@ -365,24 +379,39 @@ func (e *Engine) refreshFinalFillContext(ctx context.Context, p *PendingOrder) e
 // Caller holds orderMu. A terminal observation must be accounted for and
 // checkpointed before the broker adapter can release an ambiguous cancel.
 func (e *Engine) applyFinalFillObservation(p *PendingOrder, os *broker.OrderState) error {
+	return e.applyPreflightFillObservation(p, os, 0)
+}
+
+// A positive listedFill allows a still-active order to advance its checkpoint.
+// An unlisted order or a cancellation requires a terminal observation.
+func (e *Engine) applyPreflightFillObservation(p *PendingOrder, os *broker.OrderState, listedFill int) error {
 	e.fillMu.Lock()
 	defer e.fillMu.Unlock()
 	var newly int
 	var fillPrice float64
 	e.mu.Lock()
-	terminal, observationErr := checkedEngineObservation(p, os)
+	status, observationErr := checkedEngineObservation(p, os)
+	if observationErr == nil && os.FilledShares < listedFill {
+		observationErr = fmt.Errorf("addressed observation precedes the listed cumulative fill")
+	}
 	if observationErr != nil {
-		e.rejectOrderObservationLocked(p, os, "final_fill", observationErr)
+		source := "final_fill"
+		if listedFill > 0 {
+			source = "exit_preflight"
+		}
+		e.rejectOrderObservationLocked(p, os, source, observationErr)
 		e.mu.Unlock()
-		return fmt.Errorf("cannot confirm final fill for %s: %w", p.OrderID, observationErr)
+		return fmt.Errorf("cannot confirm fill for %s: %w", p.OrderID, observationErr)
 	}
 	filled := os.FilledShares
 	newly, fillPrice = e.advanceFillLocked(p, filled, os.Price)
 	commission, feeSource := e.cumulativeFeeLocked(p, newly, fillPrice, os.Commission)
 	observedAt := time.Now()
-	confirmed := p.Filled == filled && (terminal == statusFilled || terminal == statusCanceled || terminal == statusError)
+	terminal := status == statusFilled || status == statusCanceled || status == statusError
+	confirmed := p.Filled == filled && (listedFill > 0 || terminal)
 	if confirmed {
-		p.Status, p.Updated = terminal, observedAt
+		p.Status, p.Updated = status, observedAt
+		p.statusReadPending = false
 		e.settleExitContinuationLocked(p)
 	} else {
 		// The unresolved remainder needs a durable hold before a new fill
@@ -427,6 +456,29 @@ func (e *Engine) refreshWorkingSerial(ctx context.Context) {
 	e.refreshWorkingOrdersSerial(ctx, nil)
 }
 
+// Caller holds orderMu. Retry only on the path that can recover cumulative fills.
+func (e *Engine) recordDetailedOrderReadFailure(p *PendingOrder, err error) {
+	account := submissionAccountSHA256(e.br)
+	retryable := transientBrokerReadError(err) || sandboxWorkingReadUnavailable(e.br, err)
+	e.fillMu.Lock()
+	defer e.fillMu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.checkpointedOrderHoldLocked(p, account) {
+		return
+	}
+	if retryable {
+		if p.statusReadPending {
+			return
+		}
+		p.statusReadPending = true
+		if e.saveStateLocked(false, nil) == nil {
+			return
+		}
+	}
+	e.uncertainExecutionLocked(p.Ticker, p.OrderID)
+}
+
 // A non-nil subset limits reads to the selected working orders.
 func (e *Engine) refreshWorkingOrdersSerial(ctx context.Context, selectedRequests map[string]broker.OrderRequest) {
 	e.mu.Lock()
@@ -468,12 +520,7 @@ func (e *Engine) refreshWorkingOrdersSerial(ctx context.Context, selectedRequest
 			os, err := e.readOrderStateContext(ctx, p.OrderID)
 			if err != nil || os == nil {
 				log.Printf("[engine] расширенный статус заявки %s: %v", p.OrderID, err)
-				account := submissionAccountSHA256(e.br)
-				e.mu.Lock()
-				if !e.checkpointedOrderHoldLocked(p, account) {
-					e.uncertainExecutionLocked(p.Ticker, p.OrderID)
-				}
-				e.mu.Unlock()
+				e.recordDetailedOrderReadFailure(p, err)
 				continue
 			}
 			observation = os
@@ -526,6 +573,8 @@ func (e *Engine) refreshWorkingOrdersSerial(ctx context.Context, selectedRequest
 		}
 		p.Status = internal
 		commission, feeSource := e.cumulativeFeeLocked(p, newly, fillPrice, reportedFee)
+		readRecovered := p.statusReadPending
+		p.statusReadPending = false
 		evidence := orderFillEvidenceLocked(p)
 		// Every newly observed fill starts the pause, including a partial fill
 		// or a fill discovered with cancellation. Status-only changes do not.
@@ -543,7 +592,7 @@ func (e *Engine) refreshWorkingOrdersSerial(ctx context.Context, selectedRequest
 		e.mu.Lock()
 		e.settleExitContinuationLocked(p)
 		e.mu.Unlock()
-		if p.ExitIntentID != "" || (newly == 0 && internal != oldStatus) {
+		if p.ExitIntentID != "" || (newly == 0 && (internal != oldStatus || readRecovered)) {
 			// A status-only observation can release a reservation. Persist it
 			// here because there is no new fill to trigger a checkpoint.
 			if err := e.saveStateSerial(); err != nil {
@@ -974,6 +1023,9 @@ func (e *Engine) proposeContext(ctx context.Context, a Action) (result error) {
 		if err := e.checkHistoricalRegime(a, time.Now()); err != nil {
 			return err
 		}
+		if err := e.checkAIEntryTarget(a, held); err != nil {
+			return err
+		}
 	}
 	e.mu.Lock()
 	if lp := e.ledger[a.Ticker]; lp != nil && !manualEntry(a, lp.qty) && a.PositionLifeID == "" {
@@ -1230,28 +1282,36 @@ func (e *Engine) validateConfirmed(a Action, held int) (Action, error) {
 	return a, nil
 }
 
-// Cancel cancels one local proposal or one broker-backed working order.
+type orderCancelResult struct {
+	Status          string `json:"status"`
+	RequestedShares int    `json:"requestedShares"`
+	FilledShares    int    `json:"filledShares"`
+	Proposal        bool   `json:"proposal"`
+}
 
+// Cancel cancels one local proposal or one broker-backed working order.
 func (e *Engine) Cancel(id string) error {
 	return e.CancelContext(context.Background(), id)
 }
 
 func (e *Engine) CancelContext(ctx context.Context, id string) error {
-	return e.cancelObservedContext(ctx, id, nil)
+	_, err := e.cancelObservedContext(ctx, id, nil)
+	return err
 }
 
 func (e *Engine) CancelObservedContext(ctx context.Context, id, brokerID, revision string) error {
-	return e.cancelObservedContext(ctx, id, &orderCancelObservation{BrokerID: brokerID, Revision: revision})
+	_, err := e.cancelObservedContext(ctx, id, &orderCancelObservation{BrokerID: brokerID, Revision: revision})
+	return err
 }
 
-func (e *Engine) cancelObservedContext(ctx context.Context, id string, observed *orderCancelObservation) error {
+func (e *Engine) cancelObservedContext(ctx context.Context, id string, observed *orderCancelObservation) (orderCancelResult, error) {
 	ctx, cancel, err := engineOperationContext(ctx)
 	if err != nil {
-		return err
+		return orderCancelResult{}, err
 	}
 	defer cancel()
 	if err := e.orderMu.LockContext(ctx); err != nil {
-		return err
+		return orderCancelResult{}, err
 	}
 	defer e.orderMu.Unlock()
 	// The broker cancellation path owns its own fill checkpoints. Do not hold
@@ -1259,14 +1319,14 @@ func (e *Engine) cancelObservedContext(ctx context.Context, id string, observed 
 	e.mu.Lock()
 	if err := e.checkPendingStateLocked(); err != nil {
 		e.mu.Unlock()
-		return err
+		return orderCancelResult{}, err
 	}
 	var working *PendingOrder
 	suspended := false
 	for _, p := range e.pending {
 		if p.ID == id && observed != nil && !observed.matches(p) {
 			e.mu.Unlock()
-			return fmt.Errorf("заявка изменилась; обновите список перед отменой")
+			return orderCancelResult{}, fmt.Errorf("заявка изменилась; обновите список перед отменой")
 		}
 		if p.ID == id && (p.Status == statusWorking || p.Status == statusPartial) {
 			working = p
@@ -1284,10 +1344,16 @@ func (e *Engine) cancelObservedContext(ctx context.Context, id string, observed 
 			err := e.saveStateSerial()
 			e.fillMu.Unlock()
 			if err != nil {
-				return err
+				return orderCancelResult{}, err
 			}
 		}
-		return e.cancelOrderSerialContext(ctx, working, "ручная отмена одной рабочей заявки")
+		if err := e.cancelOrderSerialContext(ctx, working, "ручная отмена одной рабочей заявки"); err != nil {
+			return orderCancelResult{}, err
+		}
+		e.mu.Lock()
+		result := orderCancelResult{Status: working.Status, RequestedShares: working.Shares, FilledShares: working.Filled}
+		e.mu.Unlock()
+		return result, nil
 	}
 	e.fillMu.Lock()
 	defer e.fillMu.Unlock()
@@ -1299,19 +1365,23 @@ func (e *Engine) cancelObservedContext(ctx context.Context, id string, observed 
 		if p.ID == id {
 			if p.Status != statusProposed {
 				e.mu.Unlock()
-				return fmt.Errorf("заявка %s уже обработана (%s)", id, p.Status)
+				return orderCancelResult{}, fmt.Errorf("заявка %s уже обработана (%s)", id, p.Status)
 			}
 			p.Status = statusCanceled
 			p.Updated = time.Now()
 			if p.ExitIntentID != "" {
 				e.suspendExitLocked(p.Ticker, "owner canceled proposed continuation")
 			}
+			result := orderCancelResult{Status: p.Status, RequestedShares: p.Shares, Proposal: true}
 			e.mu.Unlock()
-			return e.saveStateSerial()
+			if err := e.saveStateSerial(); err != nil {
+				return orderCancelResult{}, err
+			}
+			return result, nil
 		}
 	}
 	e.mu.Unlock()
-	return fmt.Errorf("заявка %s не найдена", id)
+	return orderCancelResult{}, fmt.Errorf("заявка %s не найдена", id)
 }
 
 // CancelAllWorking отменяет и удаляет ВСЕ неисполненные заявки (кнопка «Очистить»):
@@ -1342,7 +1412,7 @@ func (e *Engine) CancelTickerContext(ctx context.Context, ticker string) (int, e
 // выставленные на счёт, и учитывает зарезервированные ими средства. Уже известные
 // заявки (по OrderID) не дублируются.
 
-func (e *Engine) SyncWorking(ctx context.Context) (result error) {
+func (e *Engine) SyncWorking(ctx context.Context) error {
 	ctx, cancel, err := engineOperationContext(ctx)
 	if err != nil {
 		return err
@@ -1352,26 +1422,50 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 		return err
 	}
 	defer e.orderMu.Unlock()
+	return e.syncWorkingSerial(ctx)
+}
+
+func (e *Engine) needsWorkingOrderSync() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.workingSyncPending
+}
+
+// Caller holds orderMu from the first read through checkpoint publication.
+func (e *Engine) syncWorkingSerial(ctx context.Context) (result error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	defer func() {
 		if result == nil {
 			e.reconcileCheckpointedSubmissions(ctx, true)
+			e.mu.Lock()
+			e.workingSyncPending = false
+			e.mu.Unlock()
 		}
 	}()
 	fail := func(err error) error {
 		e.mu.Lock()
+		e.workingSyncPending = false
 		e.uncertainExecutionLocked("*", "working-order reconciliation: "+err.Error())
+		e.mu.Unlock()
+		return err
+	}
+	readFailed := func(err error) error {
+		if !transientBrokerReadError(err) && !sandboxWorkingReadUnavailable(e.br, err) {
+			return fail(err)
+		}
+		e.mu.Lock()
+		e.workingSyncPending = true
 		e.mu.Unlock()
 		return err
 	}
 	ords, err := broker.ReadWorkingOrders(ctx, e.br)
 	if err != nil {
-		return fail(err)
+		return readFailed(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return fail(err)
+		return readFailed(err)
 	}
 	// Validate the complete list before adopting anything. A malformed suffix
 	// must not leave apparently valid but incomplete reservations in the engine.
@@ -1395,11 +1489,15 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 			math.IsNaN(o.Price) || math.IsInf(o.Price, 0) || o.Price < 0 || (st != statusWorking && st != statusPartial)) {
 			validationErr = fmt.Errorf("invalid or duplicate working-order identity, price or status")
 		}
+		if validationErr == nil && o.ExecutionType != "" && o.ExecutionType != broker.OrderTypeLimit && o.ExecutionType != broker.OrderTypeMarket {
+			validationErr = fmt.Errorf("invalid working order execution type")
+		}
 		if known := existing[o.ID]; validationErr == nil && known != nil {
 			p = known
 			if known.Ticker != o.Ticker || known.IsBuy != o.IsBuy || known.Shares != o.Shares ||
+				(known.ExecutionType != "" && o.ExecutionType != "" && known.ExecutionType != o.ExecutionType) ||
 				(known.Status != statusWorking && known.Status != statusPartial) {
-				validationErr = fmt.Errorf("working order contradicts local identity or terminal state")
+				validationErr = fmt.Errorf("working order contradicts local identity, execution type or terminal state")
 			} else {
 				_, validationErr = checkedEngineObservation(known, os)
 			}
@@ -1413,6 +1511,9 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 		o.Status = st
 	}
 	e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return readFailed(err)
+	}
 	if len(ords) == 0 {
 		return nil
 	}
@@ -1421,10 +1522,7 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 	// шорта и должна резервировать маржу.
 	posList, posErr := broker.ReadPositions(ctx, e.br)
 	if posErr != nil {
-		return fail(fmt.Errorf("positions unavailable during order reconciliation: %w", posErr))
-	}
-	if err := ctx.Err(); err != nil {
-		return fail(err)
+		return readFailed(fmt.Errorf("positions unavailable during order reconciliation: %w", posErr))
 	}
 	heldBy := map[string]int{}
 	for _, p := range posList {
@@ -1435,8 +1533,25 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 		heldBy[p.Ticker] = p.Qty
 	}
 	e.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return readFailed(err)
+	}
+	const restoredOrderReason = "заявка в работе на счёте"
+	const restoredProtectionReason = "защитный тейк-профит (восстановлено после рестарта)"
 	for _, o := range ords {
-		if existing[o.ID] != nil {
+		if known := existing[o.ID]; known != nil {
+			// Older checkpoints did not keep the execution type of orders
+			// recovered from the broker. Use only the broker's explicit type.
+			if known.ExecutionType == "" && o.ExecutionType != "" {
+				known.ExecutionType = o.ExecutionType
+				if known.ExecutionType == broker.OrderTypeMarket && known.Protect {
+					known.Protect = false
+					if known.Reason == restoredProtectionReason {
+						known.Reason = restoredOrderReason
+					}
+				}
+			}
 			continue
 		}
 		pendingID := e.nextPendingIDLocked()
@@ -1445,7 +1560,7 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 		po := &PendingOrder{
 			ID: pendingID, Created: time.Now(),
 			Ticker: o.Ticker, IsBuy: o.IsBuy, Shares: requested, Filled: filled, FilledNotional: float64(filled) * o.FilledPrice, Price: o.Price,
-			Reason: "заявка в работе на счёте", Status: mapStatus(o.Status),
+			Reason: restoredOrderReason, Status: mapStatus(o.Status), ExecutionType: o.ExecutionType,
 			OrderID: o.ID, Updated: time.Now(),
 		}
 		if filled > 0 {
@@ -1471,12 +1586,12 @@ func (e *Engine) SyncWorking(ctx context.Context) (result error) {
 		// заявка. Восстанавливаем её признак: если это лимитная продажа по цене ≈ цене
 		// входа × (1+ProtectPct) текущей длинной позиции — это защитный тейк-профит, и его
 		// движок не должен снимать по времени и мешать дедупликации настоящих выходов.
-		if !o.IsBuy && e.cfg.ProtectTake && e.cfg.ProtectPct > 0 {
+		if !o.IsBuy && o.ExecutionType != broker.OrderTypeMarket && e.cfg.ProtectTake && e.cfg.ProtectPct > 0 {
 			if lp := e.ledger[o.Ticker]; lp != nil && lp.qty > 0 && lp.avg > 0 && o.Price > 0 {
 				target := lp.avg * (1 + e.cfg.ProtectPct)
 				if math.Abs(o.Price-target)/target < 0.002 {
 					po.Protect = true
-					po.Reason = "защитный тейк-профит (восстановлено после рестарта)"
+					po.Reason = restoredProtectionReason
 				}
 			}
 		}
@@ -1770,7 +1885,7 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return unsentReductionError(a, err)
 	}
 	if err := e.validateOrderInput(a); err != nil {
 		return err
@@ -1784,8 +1899,12 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		return err
 	}
 	heldBefore := 0
+	var beforeExitPreparation positionObservationBasis
 	if p := e.ledger[a.Ticker]; p != nil {
 		heldBefore = p.qty
+		if a.ExitIntentID != "" {
+			beforeExitPreparation = positionObservationBasis{quantity: p.qty, average: p.avg}
+		}
 	}
 	if err := e.checkAutomaticManualControlLocked(a, heldBefore); err != nil {
 		e.mu.Unlock()
@@ -1821,7 +1940,7 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return unsentReductionError(a, err)
 	}
 	if urgentMarketExit(a) {
 		skip, err := e.prepareUrgentExitSerial(ctx, &a, ref)
@@ -1833,6 +1952,9 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 	// (иначе она опустилась бы до best bid и тут же исполнилась). Обычные заявки — лифтим.
 	if !a.Protect {
 		a = e.livePriceLiftContext(ctx, a)
+	}
+	if err := e.checkAIEntryTarget(a, heldBefore); err != nil {
+		return err
 	}
 	// Для рынка без стакана и для учетного fallback рыночной live-заявки берем
 	// последнюю расчетную цену ДЛЯ ЛЕДЖЕРА (оценка стоимости и комиссии).
@@ -1864,10 +1986,10 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 			return err
 		}
 	}
-	// Перед новым входом снимаем старую защитную продажу. Иначе заявка от
-	// предыдущей позиции могла остаться в стакане (например после ошибки отмены)
-	// и исполниться сразу после новой покупки.
-	if a.IsBuy && !a.Protect {
+	// Remove orphaned sell protection before a buy without a long position.
+	// For an addition, the current position owns its protection until the
+	// maintenance pass can resize it against confirmed fills.
+	if a.IsBuy && !a.Protect && heldBefore <= 0 {
 		if err := e.checkPositionAction(a); err != nil {
 			return err
 		}
@@ -1908,17 +2030,15 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		}
 	}
 	debugf("создаю заявку на %s %s %d шт по %.2f (причина: %s)", a.Ticker, arrow(a.IsBuy), a.Shares, a.Price, a.Reason)
-	// Блок исполнения: цена исполнения с учётом спреда/скольжения и комиссия.
-	fill, fung := e.cost.TotalCost(a.Price, a.Shares, a.IsBuy)
 	ent := broker.Entry{Ticker: a.Ticker, IsBuy: a.IsBuy, Short: a.Short, Shares: a.Shares, Price: a.Price,
-		FillPrice: fill, Commission: fung, Message: a.Reason}
+		Message: a.Reason}
 	var o *broker.Order
 	var err error
 	if err := e.checkAccountingOrder(a); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return unsentReductionError(a, err)
 	}
 	if err := e.validateOrderInput(a); err != nil {
 		return err
@@ -1926,9 +2046,19 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 	if err := e.checkSubmissionRisk(a, ref, time.Now()); err != nil {
 		return err
 	}
+	// Cancellation may have confirmed additional entry fills and expanded a
+	// full exit. Classify and account for submission against the new position.
+	heldBeforeSubmission := e.heldShares(a.Ticker)
+	entry := manualEntry(a, heldBeforeSubmission)
+	if a.ExitIntentID != "" && entry {
+		return fmt.Errorf("%s: automatic exit would increase exposure", a.Ticker)
+	}
 	brokerObservedAt := time.Now()
-	brokerBasis, err := e.checkBrokerAccountEvidenceContext(ctx, a, market)
+	brokerBasis, err := e.checkBrokerAccountEvidenceContext(ctx, a, market, beforeExitPreparation)
 	if err != nil {
+		if entry && e.openingRangeRequestID(a) != "" {
+			return unsentOpeningRangeReadError(err)
+		}
 		return err
 	}
 	// Account/quote reads may have taken time while another worker recorded a
@@ -1940,9 +2070,10 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return unsentReductionError(a, err)
 	}
-	if manualEntry(a, heldBefore) {
+	var requestID string
+	if entry {
 		if err := e.checkAdaptiveCapital(a, brokerBasis, time.Now()); err != nil {
 			return err
 		}
@@ -1952,11 +2083,15 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		if err := e.checkEntryTimeWithClock(a.Ticker, brPrice > 0, time.Now); err != nil {
 			return err
 		}
+		requestID, err = e.openingRangeSubmissionID(ctx, a, time.Now())
+		if err != nil {
+			return err
+		}
 		if err := e.reserveEntryAttempt(time.Now()); err != nil {
 			return err
 		}
 	}
-	request, intentErr := e.beginSubmission(a, brPrice, ctx)
+	request, intentErr := e.beginSubmissionWithID(a, brPrice, requestID, a.decisionOrigin)
 	if intentErr != nil {
 		return intentErr
 	}
@@ -1977,10 +2112,10 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 	// The current attempt is already reserved: rechecking its rate limit would
 	// reject itself. A locally rejected intent is completed without an order;
 	// its conservative spent attempt is retained.
-	o, adapterCalled, err = e.dispatchOrder(ctx, a, request, ref, heldBefore, brokerBasis, brokerObservedAt)
+	o, adapterCalled, err = e.dispatchOrder(ctx, a, request, ref, heldBeforeSubmission, brokerBasis, brokerObservedAt)
 	if !adapterCalled {
 		e.finishSubmission(submissionID, a.Ticker, "")
-		return err
+		return e.unsentSubmissionError(a, prepared, err)
 	}
 	responseAt = time.Now()
 	if o != nil {
@@ -1992,7 +2127,10 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		// The adapter's final local guard refused before PostOrder. Complete
 		// this intent without inventing a broker reject or penalising exits.
 		e.finishSubmission(submissionID, a.Ticker, "")
-		return err
+		if o == nil {
+			return e.unsentSubmissionError(a, prepared, err)
+		}
+		return unsentReductionError(a, err)
 	}
 	var st string
 	if err == nil {
@@ -2053,7 +2191,7 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 	ent.OrderID = o.ID
 	// Count once at the serialized submission boundary, before any fill/checkpoint
 	// can be saved. Manual, agent and confirmed requests share this boundary.
-	if brokerID != "" && (st == statusWorking || st == statusPartial || st == statusFilled || st == statusCanceled) && manualEntry(a, heldBefore) {
+	if brokerID != "" && (st == statusWorking || st == statusPartial || st == statusFilled || st == statusCanceled) && entry {
 		e.fillMu.Lock()
 		admittedAt := responseAt
 		e.mu.Lock()
@@ -2085,6 +2223,7 @@ func (e *Engine) placeSerial(ctx context.Context, a Action, ref *PendingOrder) e
 		// заявки при частичном филле завышала бы P/L и обучала модель на ложных убытках.
 		ent.FillPrice = fillPrice
 		ent.Commission = filledCommission
+		ent.CommissionSource = feeSource
 		ent.Shares = filledShares // журнал и сделка должны относиться к фактическому филлу
 		tracked := e.recordExecution(a, ref, st, brokerID, "", executionType)
 		if tracked != nil {

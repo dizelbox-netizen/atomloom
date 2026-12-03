@@ -48,7 +48,7 @@ func fmtWinExp(w []float64) string {
 func miningTextReport(rep *backtest.MiningReport, hasAI bool) string {
 	var b strings.Builder
 	fmt.Fprintln(&b, "════════ ИССЛЕДОВАНИЕ ЯЧЕЕК СИГНАЛОВ (диагностика) ════════")
-	fmt.Fprintf(&b, "кандидатов %d, дней %d (%s … %s), издержки круга %.2f%%, глобальное ожидание %+.3f%% (ИИ %v)\n",
+	fmt.Fprintf(&b, "оценено сигналов %d, дней %d (%s … %s), порог безубыточности до округления %.2f%%, среднее после расходов %+.3f%% (ИИ %v)\n",
 		rep.Signals, rep.Days, rep.From, rep.To, rep.CostPct, rep.RawExpect, hasAI)
 	fmt.Fprintf(&b, "правил-ячеек всего %d; с положительной оценкой %d, с отрицательной оценкой %d; n≥%d\n",
 		len(rep.Cells), len(rep.Positive), len(rep.Negative), rep.NMin)
@@ -84,7 +84,7 @@ func miningTextReport(rep *backtest.MiningReport, hasAI bool) string {
 		}
 		fmt.Fprintln(&b)
 	}
-	fmt.Fprintln(&b, "Это форвард-изменения цен после модельных расходов, без исполнения и общего капитала.")
+	fmt.Fprintln(&b, "Оценка использует следующее открытие и закрытие горизонта, цены с модельными расходами и обе комиссии. Изменение капитала и исполнение проверяются в симуляции.")
 	fmt.Fprintln(&b, "Правила остаются гипотезами; нужны отдельные испытания исполнения и независимая проверка.")
 	for _, w := range rep.Warn {
 		fmt.Fprintf(&b, "⚠ %s\n", w)
@@ -183,8 +183,8 @@ func runTuneMineCLI(days, top, horizon int, ai *aistrat.AIStrategy) {
 	if len(pts) == 0 {
 		log.Fatalf("[tune-mine] кандидатов входа нет — майнинг невозможен")
 	}
-	costPct := 2 * (base.Cost.CommissionPct + base.Cost.SpreadPct + base.Cost.SlippagePct) * 100
-	rep := backtest.MineCells(pts, 30, 1.0, costPct)
+	rep := backtest.MineCells(pts, 30, 1.0, diag.CostPct)
+	rep.Warn = append(rep.Warn, diag.Warn...)
 	text := miningTextReport(rep, ai != nil)
 	fmt.Println(text)
 	saveMiningReport("data", rep, text)
@@ -302,9 +302,8 @@ func (j *mineJob) run(ctx context.Context, d *dashboard, days, top, horizon int)
 		return
 	}
 	j.setPhase("майнинг ячеек", fmt.Sprintf("кандидатов %d", len(pts)))
-	jobBase := gridParamsOf(gridBaseCombo())
-	costPct := 2 * (jobBase.Cost.CommissionPct + jobBase.Cost.SpreadPct + jobBase.Cost.SlippagePct) * 100
-	rep := backtest.MineCells(pts, 30, 1.0, costPct)
+	rep := backtest.MineCells(pts, 30, 1.0, diag.CostPct)
+	rep.Warn = append(rep.Warn, diag.Warn...)
 	text := miningTextReport(rep, ai != nil)
 	log.Printf("[mine] готово за %.0f с: прибыльных ячеек %d, убыточных %d", time.Since(started).Seconds(), len(rep.Positive), len(rep.Negative))
 	j.mu.Lock()

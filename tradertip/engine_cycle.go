@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 	"tradertip/internal/broker"
-	"tradertip/internal/execution"
 	"tradertip/internal/intraday"
 	"tradertip/internal/moex"
 	"tradertip/internal/proactive"
@@ -57,12 +56,16 @@ func isExit(a Action, held int) bool {
 		(held < 0 && a.IsBuy && a.Shares <= -held)
 }
 
-// sortActionsForExecution ставит выходы перед входами, а внутри входов поднимает
-// приоритетные («голубые фишки»). Сортировка стабильная, чтобы сохранять исходный
-// порядок внутри групп и повторяемость решений.
-
+// Срочные рыночные выходы идут первыми. Остальные выходы предшествуют входам.
+// Внутри каждой группы сохраняются приоритет и порядок исходных действий.
 func sortActionsForExecution(acts []Action, pos map[string]int) {
+	urgent := func(a Action) bool {
+		return urgentMarketExit(a) && automaticRiskReduction(a, pos[a.Ticker])
+	}
 	sort.SliceStable(acts, func(i, j int) bool {
+		if urgentI, urgentJ := urgent(acts[i]), urgent(acts[j]); urgentI != urgentJ {
+			return urgentI
+		}
 		exitI, exitJ := isExitAction(acts[i], pos), isExitAction(acts[j], pos)
 		if exitI != exitJ {
 			return exitI
@@ -71,54 +74,77 @@ func sortActionsForExecution(acts []Action, pos map[string]int) {
 	})
 }
 
-// quoteJumpAdaptCycles — сколько ЦИКЛОВ ПОДРЯД котировка должна оставаться «фантомной»,
-// чтобы движок принял новый уровень цены (сплит/легитимный гэп): иначе защита заперла бы
-// торговлю тикером навсегда после односторонней коррекции данных. При интервале ~60с
-// 3 цикла ≈ 3 минуты задержки на принятие легитимного нового уровня.
-const quoteJumpAdaptCycles = 3
+// Keep the existing four confirmations, but count consecutive closed candles
+// on the new price level. A broker retry of the same candle adds no evidence.
+const quoteJumpConfirmations = 4
 
-// sanityQuotes — гард «фантомных» котировок (EngineConfig.QuoteJumpPct): цена, отличающаяся
-// от последней валидной больше порога, считается битой (glitch источника/смешение
-// пре- и пост-сплит цен в данных). Инциденты сентября 2026: KMAZ выход 0.10₽ при входе
-// 53.5₽ (−99.8% = −27.8k₽), PHOR и LKOH −49% (−10.3k₽) — фантомные убытки из-за плохих
-// котировок. Поведение для битой котировки: Price подменяется последней валидной
-// (решения и исполнения идут по валидной цене), SanityBad=true — decide() не откроет
-// новых входов. Если бита длится quoteJumpAdaptCycles циклов подряд — новый уровень
-// ПРИНИМАЕТСЯ (иначе сплит запер бы тикер навсегда).
+type quoteJumpRun struct {
+	confirmed int
+	barBegin  time.Time
+	step      time.Duration
+	price     float64
+}
+
+func (run quoteJumpRun) observe(q Quote, baseline, threshold float64, requireTiming bool) quoteJumpRun {
+	var begin time.Time
+	var step time.Duration
+	if q.EntryMarket == nil {
+		if requireTiming {
+			return run
+		}
+	} else {
+		market := *q.EntryMarket
+		market.Dependencies = nil
+		step = time.Duration(market.IntervalMinutes) * time.Minute
+		begin = market.BarBegin
+		if market.Validate() != nil || begin.Add(step).After(market.ObservedAt) || !begin.After(run.barBegin) {
+			return run
+		}
+	}
+	count := run.confirmed
+	if count > 0 && (step != run.step || !begin.Equal(run.barBegin.Add(step)) ||
+		(q.Price > baseline) != (run.price > baseline) || math.Abs(q.Price/run.price-1) > threshold) {
+		count = 0
+	}
+	return quoteJumpRun{confirmed: count + 1, barBegin: begin, step: step, price: q.Price}
+}
+
+// Reject a jump until consecutive closes confirm the new level. Keep the last
+// valid price for existing fallbacks and mark the quote unusable for decisions.
 func (e *Engine) sanityQuotes(quotes []Quote) {
 	if e.cfg.QuoteJumpPct <= 0 {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	requireTiming := e.entryFreshnessRequired()
 	for i := range quotes {
 		q := &quotes[i]
-		if q.Price <= 0 {
+		if !(q.Price > 0) || math.IsInf(q.Price, 0) || q.SanityBad || q.PriceDataIssue != "" || q.Error != "" {
 			continue
 		}
 		prev := e.prevPrice[q.Ticker]
 		if prev <= 0 {
 			continue // первой валидной цены ещё нет — запоминаем как есть
 		}
-		jump := q.Price/prev - 1
-		if jump < 0 {
-			jump = -jump
-		}
+		jump := math.Abs(q.Price/prev - 1)
 		if jump <= e.cfg.QuoteJumpPct {
-			e.sanityFails[q.Ticker] = 0 // цена вернулась в норму
-			continue
-		}
-		e.sanityFails[q.Ticker]++
-		n := e.sanityFails[q.Ticker]
-		if n > quoteJumpAdaptCycles {
-			// Устойчивый новый уровень: принимаем (сплит/реальный гэп), снимаем бэд-марку.
-			log.Printf("[quote-гард] %s: %.2f₽ стабильно отличается от %.2f₽ %d циклов — принимаю новый уровень (сплит/гэп)",
-				q.Ticker, q.Price, prev, n-1)
 			delete(e.sanityFails, q.Ticker)
 			continue
 		}
-		log.Printf("[engine] %s: фантомная котировка %.2f₽ (последняя валидная %.2f₽, гэп %.0f%%) — цикл решаю по последней валидной цене, входы заблокированы",
-			q.Ticker, q.Price, prev, jump*100)
+		previous, held := e.sanityFails[q.Ticker]
+		run := previous.observe(*q, prev, e.cfg.QuoteJumpPct, requireTiming)
+		if run.confirmed >= quoteJumpConfirmations {
+			log.Printf("[quote-гард] %s: %.2f₽ вместо %.2f₽, новый уровень подтверждён %d наблюдениями",
+				q.Ticker, q.Price, prev, run.confirmed)
+			delete(e.sanityFails, q.Ticker)
+			continue
+		}
+		e.sanityFails[q.Ticker] = run
+		if !held || run != previous {
+			log.Printf("[quote-гард] %s: скачок цены %.2f₽ от %.2f₽ (%.0f%%), подтверждений %d из %d",
+				q.Ticker, q.Price, prev, jump*100, run.confirmed, quoteJumpConfirmations)
+		}
 		q.Price = prev // решения и исполнения — по последней валидной цене
 		q.SanityBad = true
 	}
@@ -152,29 +178,37 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 		return
 	}
 	defer e.cycleMu.Unlock()
+	profileEntryRestriction := e.portfolioProfile.cycleEntryRestriction(ind, stocks, interval, daysBack, buyBuf, sellBuf)
+	cycleAudit := e.decisionAudit.beginCycle(time.Now())
 	_, closedSandboxCandles := src.(*sandboxTradingCandles)
 	sandboxConfirmation := closedSandboxCandles && e.execLayerEnabled()
 	confirmationsEvaluated := false
+	var retryConfirmationBars map[string]sandboxExecBar
+	var retryConfirmationBegin time.Time
 	if sandboxConfirmation {
 		defer func() {
 			if !confirmationsEvaluated {
-				e.clearSandboxExecObservations()
+				e.pruneSandboxExecObservations(retryConfirmationBars, retryConfirmationBegin)
 			}
 		}()
 	}
 	observation := e.beginCycleObservation()
 	if closedSandboxCandles {
-		observation.update(func(s *cycleObservation) { s.ClosedSandboxCandles = true })
+		observation.update(func(s *cycleObservation) {
+			s.ClosedSandboxCandles = true
+			s.closedIntervalMinutes = interval
+		})
 	}
 	defer observation.end(ctx)
 
+	e.retryPendingClosedTrades()
 	e.sessionSchedule.refreshWithClock(clock)
 	cycleStart := time.Now() // для длительности цикла в сайдбаре TUI
 	observation.stage("account_precheck")
 	if e.hasActiveWorkingEntries() {
 		// An existing entry can fill while the candle source is busy. Observe
 		// closing fills and apply the current expiry and budget before fetching.
-		if _, err := e.readCycleAccount(ctx, nil, clock); err != nil {
+		if _, err := e.readCycleAccount(ctx, nil, clock, time.Time{}); err != nil {
 			stage := "account_precheck"
 			if errors.Is(err, errWorkingEntryCancellation) {
 				stage = "entry_cancellation"
@@ -188,8 +222,9 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	quoteStart := time.Now()
 	e.prefetchBehaviorHistory(owner, src, stocks, quoteStart)
 	var entryQuoteUntil time.Time
-	if closedSandboxCandles && interval == int(sandboxConfirmationInterval/time.Minute) {
-		entryQuoteUntil = e.sandboxEntryQuoteUntil(quoteStart)
+	timing := candleCycleTiming(src)
+	if timing.step != 0 && timing.step == sandboxSignalStep(interval) {
+		entryQuoteUntil = e.sandboxEntryQuoteUntil(quoteStart, timing)
 	}
 	quoteCtx, cancelQuotes := engineQuoteContext(ctx, quoteStart, entryQuoteUntil)
 	cancelExitQuotes := func() {}
@@ -215,9 +250,30 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 		e.onSandboxRangeCandles(quotes, candlesBy)
 	}
 	e.sanitizeSourceQuotes(quotes, time.Now())
+	if closedSandboxCandles && sandboxSignalStep(interval) != 0 {
+		candleCheckAt := clock()
+		for i := range quotes {
+			q := &quotes[i]
+			if q.EntryDataIssue == "" && (!e.sessionSchedule.entryCandleAllowed(q.Ticker, q.EntryMarket, candleCheckAt) ||
+				strategy.IsOpeningRange(q.Strategy) && !e.sessionSchedule.openingRangePhaseAllowed(q.Ticker, q.EntryMarket, candleCheckAt)) {
+				q.EntryDataIssue = entrySourceOutsideConfirmedSession
+				stripUnusableSignal(q)
+			}
+		}
+	}
 	// Гард фантомных котировок ДО использования цен: битая свеча источника (глюк/сплит)
 	// не должна ни исполняться, ни двигать стопы/оценку позиций.
 	e.sanityQuotes(quotes)
+	var mapPrices map[string]marketMapPrice
+	if closedSandboxCandles && interval == 5 && e.onSandboxCycleQuotes != nil {
+		mapPrices = sandboxMapCloses(quotes, candlesBy, time.Now())
+		defer func() {
+			if len(mapPrices) > 0 && owner.Err() == nil {
+				// A verified candle close is independent of account or decision availability.
+				e.onSandboxCycleQuotes(nil, mapPrices)
+			}
+		}()
+	}
 	e.rememberEntryMarkets(quotes)
 	observation.quotes(quotes, time.Now(), e.entryFreshnessRequired())
 	// Observe fills and compare positions under the local submission boundary.
@@ -225,13 +281,26 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	observation.stage("account")
 	var accountObservation *cycleAccountObservation
 	var accountTarget **cycleAccountObservation
-	if e.decisionAudit != nil {
+	if cycleAudit != nil {
 		accountTarget = &accountObservation
 	}
+	accountStartedAt := time.Now()
 	accountCtx, cancelAccount := context.WithTimeout(ctx, broker.OperationTimeout)
-	snapshot, err := e.readCycleAccount(accountCtx, accountTarget, clock)
+	snapshot, err := e.readCycleAccount(accountCtx, accountTarget, clock, entryQuoteUntil)
 	cancelAccount()
+	observation.update(func(s *cycleObservation) {
+		s.AccountElapsedMS = time.Since(accountStartedAt).Milliseconds()
+	})
 	if err != nil {
+		if !entryQuoteUntil.IsZero() && ctx.Err() == nil && retryableCycleAccountRead(err) && !errors.Is(err, errWorkingEntryCancellation) {
+			observation.update(func(s *cycleObservation) { s.accountRetryUntil = entryQuoteUntil })
+			failedAt := time.Now()
+			if sandboxConfirmation && profileEntryRestriction == "" && !e.busyTrading() && !e.requiresReconciliation() &&
+				!sandboxCandleRetryAt(timing, cycleStart, failedAt).IsZero() {
+				retryConfirmationBars = e.sandboxExecBars(failedAt, quotes, "", nil, nil)
+				retryConfirmationBegin = failedAt.Truncate(timing.step).Add(-timing.step)
+			}
+		}
 		observation.finish("blocked", "account")
 		log.Printf("[engine] состояние счёта не подтверждено: %v", err)
 		return
@@ -317,12 +386,35 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	} else if changed {
 		// A late fill changes both cash and positions. Plan and record this
 		// cycle using the reconciled account after the cancellation.
-		snapshot, err = e.readCycleAccount(ctx, accountTarget, clock)
+		snapshot, err = e.readCycleAccount(ctx, accountTarget, clock, time.Time{})
 		if err != nil {
 			observation.finish("blocked", "account_after_entry_cancellation")
 			log.Printf("[engine] сверка после отмены: %v", err)
 			return
 		}
+	}
+	// Behavior calculation and the schedule refresh can outlast the first
+	// account observation. Reconcile again before consuming the balance.
+	if time.Since(snapshot.RetrievedAt) > broker.AccountSnapshotTTL {
+		observation.stage("account_refresh")
+		refreshCtx, cancelRefresh := context.WithTimeout(ctx, broker.OperationTimeout)
+		snapshot, err = e.readCycleAccount(refreshCtx, accountTarget, clock, entryQuoteUntil)
+		cancelRefresh()
+		if err != nil {
+			observation.finish("blocked", "account_refresh")
+			log.Printf("[engine] повторное чтение счёта перед расчётом риска: %v", err)
+			return
+		}
+		checkedAt := time.Now()
+		e.sanitizeSourceQuotes(quotes, checkedAt)
+		e.rememberEntryMarkets(quotes)
+		for _, q := range quotes {
+			if sourceQuotePriceIssue(q, checkedAt, e.entryFreshnessRequired()) != "" {
+				delete(priceBy, q.Ticker)
+				delete(candlesBy, q.Ticker)
+			}
+		}
+		observation.quotes(quotes, checkedAt, e.entryFreshnessRequired())
 	}
 	posList := snapshot.Positions
 	free := snapshot.AvailableCash
@@ -340,7 +432,7 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	}
 
 	var cycleInputs *cycleInputsObservation
-	if e.decisionAudit != nil {
+	if cycleAudit != nil {
 		cycleInputs = &cycleInputsObservation{Schema: cycleInputsSchema, Account: accountObservation}
 	}
 	reserved := 0.0
@@ -502,7 +594,7 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	// trailing иначе q.StopLoss из baseQuote пересчитывался бы от текущей цены и
 	// фактически «уезжал» вниз вместе с убытком.
 	e.trailStops(quotes, pos, avgp)
-	// Порог «прибыли после издержек» — тот же, что в eodExit (комиссия+спред+скольжение).
+	// Порог «прибыли после издержек» — тот же, что при фиксации прибыли к закрытию дня.
 	hurdle := 1 + 2*(e.cost.CommissionPct+e.cost.SpreadPct+e.cost.SlippagePct)
 	if hurdle < 1.001 {
 		hurdle = 1.001
@@ -601,11 +693,6 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	var decisionPolicy *tune.ExecutionSnapshot
 	var policyErr error
 	effCfg, decisionProvider, decisionPolicy, policyErr = prepareDecisionProfile(effCfg, decisionProvider)
-	if cycleVenue.ReviewedOpen != nil && cycleVenue.configuredWindowReason(effCfg, now) == "" {
-		// The reviewed opening delay has elapsed. Capture the effective
-		// configuration so replay makes the same proposal at this clock.
-		effCfg.NoEntryFirstMin = 0
-	}
 	if policyErr != nil {
 		e.HoldNewEntries("cannot capture execution profile: " + policyErr.Error())
 	}
@@ -614,9 +701,14 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 		s.DecisionAfterQuotesMS = decisionObservedAt.Sub(quotesFinishedAt).Milliseconds()
 	})
 	e.sanitizeSourceQuotes(quotes, decisionObservedAt)
-	observation.quotes(quotes, decisionObservedAt, e.entryFreshnessRequired())
-	decisions := newCycleDecisionBuilder(quotes, now)
+	var aiProviders []string
+	if set, ok := ind.(*strategy.Set); ok && set != nil {
+		aiProviders = set.ActiveProviderNames()
+	}
+	decisions := newCycleDecisionBuilder(quotes, now, aiProviders...)
+	decisions.configuredEntryCutoff = configuredEntryDeadline(effCfg.LastEntryMinute, now)
 	observation.decisions = decisions
+	observation.quotes(quotes, decisionObservedAt, e.entryFreshnessRequired())
 	effCfg.NoteReject = func(ticker, direction, reason string) {
 		decisions.reject(ticker, direction, reason)
 		e.noteReject(ticker, direction, reason)
@@ -637,12 +729,16 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	entryInputs := e.entryDecisionInputs(quotes, now, decisionPolicy)
 	var acts []Action
 	var decisionTrace *decisionCycleAudit
-	if e.decisionAudit == nil {
-		acts = decideWithDependencies(effCfg, quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk, e.gateCtx, dependencies, decisionProvider)
+	decision := decisionArguments{At: now, Config: effCfg, Quotes: quotes,
+		Positions: pos, Average: avgp, LastTrade: lastTrade, Scaled: scaled, Peak: winPk, Gates: e.gateCtx,
+		Free: spendable, Equity: total, Hurdle: hurdle}
+	if cycleVenue.ReviewedOpen != nil {
+		decision.ReviewedSession = &cycleVenue
+	}
+	if cycleAudit == nil {
+		acts = decideWithDependencies(decision.effectiveConfig(), quotes, pos, spendable, total, e.br.Lot, lastTrade, now, avgp, scaled, hurdle, winPk, e.gateCtx, dependencies, decisionProvider)
 	} else {
-		acts, decisionTrace = e.decisionAudit.decide(decisionArguments{At: now, Config: effCfg, Quotes: quotes,
-			Positions: pos, Average: avgp, LastTrade: lastTrade, Scaled: scaled, Peak: winPk, Gates: e.gateCtx,
-			Free: spendable, Equity: total, Hurdle: hurdle}, e.br.Lot, dependencies, decisionProvider, cycleInputs)
+		acts, decisionTrace = cycleAudit.decide(decision, e.br.Lot, dependencies, decisionProvider, cycleInputs)
 	}
 	if decisionPolicy != nil {
 		e.mu.Lock()
@@ -682,29 +778,16 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 
 	priceCtx := ctx
 	cancelPrices := func() {}
-	if e.mandatoryCycleExitsDue(now) {
+	if e.mandatoryCycleExitsDue(clock()) {
 		priceCtx, cancelPrices = context.WithTimeout(ctx, mandatoryExitPriceReadBudget)
 	}
 	positionMarks := e.positionPriceObservations(priceCtx, quotes, pos)
 	cancelPrices()
 
-	// Внутридневной режим «максимального выхода до закрытия дня»: в зоне фиксации
-	// прибыли сметаем рыночной ценой прибыльные позиции (убыточным даём шанс), а с
-	// наступлением жёсткого реза закрываем все удерживаемые позиции, кроме разрешённых
-	// держать через ночь и тех, что уже закрываются в этом цикле.
-	// ExitOverdue дополнительно срабатывает и ВНЕ торговой сессии (после 22:45 либо
-	// при рестарте после закрытия): невыкупленные вовремя внутридневные позиции —
-	// гарантированно продаём, а не оставляем через ночь.
+	// The optional profit sweep precedes model exits. The mandatory hard cut
+	// is applied after the final strategy and protective actions are available.
 	if len(pos) != 0 && e.iday != nil {
-		acts = e.eodExit(now, pos, positionMarks, acts)
-	}
-
-	// Time-stop (топ-500: выход по времени удержания): позиция, открытая дольше
-	// cfg.TimeStop, принудительно закрывается рыночной ценой — независимо от сигнала
-	// и не дожидаясь стопа. Срезает «зависшие» позиции без хода, не выпуская из капитала.
-	// Включён только явным флагом --time-stop (по умолч. выключен — поведение не меняется).
-	if e.cfg.TimeStop > 0 {
-		acts = e.timeStopExit(now, pos, quotes, acts)
+		acts = e.sessionProfitExits(now, pos, positionMarks, acts)
 	}
 
 	// Буфер заявок ИИ-прогноза (см. engine_aibuf.go): отложенные вход/выход по РЕКОМЕНДОВАННОМУ
@@ -744,6 +827,9 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	// Agent conditions add reduce-only market exits to the same durable pipeline.
 	acts = e.agentProtectionActionsFromPrices(positionMarks, pos, acts)
 	acts = e.positionPriceStopActions(positionMarks, pos, avgp, acts)
+	// The holding or session deadline can pass during the position price read.
+	exitAt := clock()
+	acts = e.mandatoryScheduledExits(exitAt, pos, positionMarks, acts)
 
 	// «Слой наблюдения» (trade execution layer): дискреционные рекомендации (новые
 	// лонг/шорт, сигнальные выходы) не исполняем сразу, а берём под наблюдение и
@@ -753,13 +839,27 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	observedAt := now
 	if sandboxConfirmation {
 		observedAt = clock()
-		sandboxBars = e.sandboxExecBars(observedAt, quotes, canEnter.Allow && policyErr == nil && ctx.Err() == nil, blocked, seenActive)
+		var refusal string
+		switch {
+		case profileEntryRestriction != "":
+			refusal = confirmationProfileBlocked
+		case ctx.Err() != nil:
+			refusal = confirmationCycleCancelled
+		case policyErr != nil:
+			refusal = confirmationPolicyUnavailable
+		case !canEnter.Allow:
+			refusal = confirmationRiskDenied
+		}
+		sandboxBars = e.sandboxExecBars(observedAt, quotes, refusal, blocked, seenActive)
 	}
 	beforeConfirmation := acts
-	acts = e.applyExecObservation(observedAt, pos, acts, sandboxBars, decisions)
+	acts = e.applyExecObservation(observedAt, pos, acts, sandboxBars, decisions, profileEntryRestriction != "")
 	confirmationsEvaluated = true
 	waitingEntries := e.observedSnapshot(observedAt)
-	e.sampleCandidateBooks(decisionTrace, observedAt, sandboxBars, beforeConfirmation, waitingEntries, decisions.confirmedEntries)
+	if interval == 5 {
+		e.sampleCandidateBooks(decisionTrace, observedAt, sandboxBars, beforeConfirmation, waitingEntries,
+			decisions.confirmedEntries, decisions.windowBlockedEntries)
+	}
 	for _, waiting := range waitingEntries {
 		symbol := decisions.symbol(waiting.Ticker)
 		symbol.Awaiting = append(symbol.Awaiting, waiting)
@@ -770,7 +870,7 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	// приоритетная покупка могла обогнать неприоритетный стоп/тейк и временно
 	// увеличить экспозицию вместо сокращения.
 	sortActionsForExecution(acts, pos)
-	decisionTrace.executionCandidates(e, now, acts)
+	decisionTrace.executionCandidates(e, exitAt, acts, decisions)
 	recordExecutionOutcome := func(index int, action Action, outcome string) {
 		decisionTrace.action(index, action, outcome)
 		decisions.execution(action, pos[action.Ticker], outcome, nil)
@@ -798,9 +898,15 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	// шорта. Покупка при held<0 — это покрытие шорта, а не новый лонг: раньше такой
 	// выход ошибочно проходил через гейты и риск-размер новых входов и мог быть
 	// заблокирован дневным circuit breaker.
+	adaptive := e.adaptiveSource()
+	workingEntryScale := adaptive.scale()
 	observation.stage("execution")
 	for i := range acts {
 		a := &acts[i]
+		if profileEntryRestriction != "" && manualEntry(*a, pos[a.Ticker]) {
+			recordExecutionOutcome(i, *a, profileEntryRestriction)
+			continue
+		}
 		if !e.filterAgentOwned(*a) {
 			recordExecutionOutcome(i, *a, "agent_owned_entry")
 			continue
@@ -1145,7 +1251,25 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 			observation.update(func(s *cycleObservation) { s.PlacementAttempts++ })
 			placeErr := decisionTrace.place(ctx, e, i, *a)
 			observation.placement(placeErr)
+			// A fill in this cycle can confirm the loss that shrinks the entry
+			// allowance. Reconcile resting commitments before processing more risk.
+			scale := adaptive.scale()
+			if scale < workingEntryScale && e.hasActiveWorkingEntries() {
+				recheck, cancelRecheck := context.WithTimeout(ctx, broker.OperationTimeout)
+				_, err := e.readCycleAccount(recheck, nil, clock, time.Time{})
+				cancelRecheck()
+				if err != nil {
+					canEnter = risk.EntryResult{Reason: "не подтверждена сверка рабочих заявок после уменьшения размера"}
+					log.Printf("[engine] сверка рабочих входов после уменьшения размера: %v", err)
+				}
+				scale = adaptive.scale()
+			}
+			workingEntryScale = scale
 			if err := placeErr; err != nil { // создаём заявку на счёте через API
+				if errors.Is(err, errOpeningRangeNotSent) && ctx.Err() == nil &&
+					a.EntryDecision.Market.BarValidUntil().Equal(entryQuoteUntil) && time.Now().Before(entryQuoteUntil) {
+					observation.update(func(s *cycleObservation) { s.orbRetryUntil = entryQuoteUntil })
+				}
 				if errIsInsufficientFunds(err) {
 					// Кратковременный кулдаун тикера: не перевыставлять эту же покупку в
 					// каждом следующем цикле (см. entryDeniedUntil/denyEntry).
@@ -1260,11 +1384,14 @@ func (e *Engine) cycleWithDecisionClock(owner context.Context, src CandleSource,
 	if ctx.Err() == nil {
 		observation.finish("completed", "finished")
 		if closedSandboxCandles && e.onSandboxCycleQuotes != nil {
-			e.onSandboxCycleQuotes(quotes)
+			e.onSandboxCycleQuotes(quotes, mapPrices)
+			mapPrices = nil
 		}
-		if len(waitingEntries)+len(decisions.confirmedEntries) == 0 && len(sandboxBars) != 0 {
+		if len(sandboxBars) != 0 {
 			decisionTrace.end()
-			e.sampleRejectedBook(decisionTrace, time.Now(), sandboxBars)
+			if interval == 5 {
+				e.sampleRejectedBook(decisionTrace, time.Now(), sandboxBars)
+			}
 		}
 	}
 }
@@ -1556,25 +1683,12 @@ func (e *Engine) trailStops(quotes []Quote, pos map[string]int, avgp map[string]
 	}
 }
 
-// eodExit дополняет список действий выходом к закрытию дня. В зоне фиксации прибыли
-// (ProfitExitBefore) сметает рыночной ценой внутридневные позиции, прибыльные после
-// издержек: убыточным даёт шанс до жёсткого реза. При наступлении жёсткого реза
-// (ExitZone, последние ExitBefore минут) закрывает ВСЕ удерживаемые позиции, кроме
-// разрешённых держать через ночь и тех, что уже закрываются в этом цикле.
-
-func (e *Engine) eodExit(now time.Time, pos map[string]int, marks map[string]positionPriceObservation, acts []Action) []Action {
-	if e.iday == nil || (e.sessionSchedule == nil && !e.iday.ProfitExitZone(now) && !e.iday.ExitOverdue(now)) {
+// The profit window can close qualified positions before the mandatory cut.
+func (e *Engine) sessionProfitExits(now time.Time, pos map[string]int, marks map[string]positionPriceObservation, acts []Action) []Action {
+	if e.iday == nil || (e.sessionSchedule == nil && !e.iday.ProfitExitZone(now)) {
 		return acts
 	}
-	// Считаем не только факт «тикер уже закрывается», но и фактически
-	// запланированный объем. Частичный выход (например первый каскадный тейк)
-	// не должен отменять жесткий EOD-рез остатка, иначе позиция уйдет через ночь.
-	// Закрывающим считаем только НАДЁЖНОЕ действие: дедупликация (dedupeWorking)
-	// глотает выход, если по тикеру уже висит рабочая продажа, «покрывающая» всю
-	// позицию и не стале-выше рынка. Раньше рез доверял стоп-лоссу из acts, который
-	// потом проглатывался висящей лимиткой выше рынка (LENT 01.10: стоп-выход каждый
-	// цикл съедала защитная заявка +1.8% без признака Protect, а жёсткий рез считал
-	// позицию уже закрывающейся — позиция ушла в ночь с −3.7%).
+	// Sweep only the portion without a competing close that can reach submission.
 	closingShares := map[string]int{}
 	for _, a := range acts {
 		qty := pos[a.Ticker]
@@ -1606,13 +1720,9 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, marks map[string]pos
 			continue
 		}
 		window := e.sessionDecision(t, now)
-		if !window.HardExit && !window.ProfitExit {
+		if window.HardExit || !window.ProfitExit {
 			continue
 		}
-		// Диагностика рассогласования брокер/леджер: жёсткий рез идёт по брокерской стороне
-		// (pos), но если леджер движка считает позицию по этому тикеру противоположной или
-		// пустой — это признак «фантомной» позиции (напр. остаточный шорт SBER 24.09, который
-		// движок за день не открывал, но брокер считал открытым и пришлось закрывать на резе).
 		e.mu.Lock()
 		edQty := 0
 		var avg, bookedNet float64
@@ -1621,23 +1731,6 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, marks map[string]pos
 			avg, bookedNet = lp.avg, lp.realized-lp.commission
 		}
 		e.mu.Unlock()
-		if (qty > 0 && edQty <= 0) || (qty < 0 && edQty >= 0) {
-			debugf("[интрадей] %s: брокерская позиция %d противоречит леджеру движка (%d) — жёсткий рез по стороне брокера (возможна фантомная/унаследованная позиция)", t, qty, edQty)
-		}
-		remaining := absQty - closingShares[t]
-		if window.HardExit {
-			if qty < 0 {
-				debugf("[интрадей] %s: жёсткий рез до закрытия дня — покрываю шорт %d шт", t, remaining)
-				// Шорт закрывается до конца дня без исключений: покрываем заёмные бумаги.
-				acts = append(acts, Action{Ticker: t, IsBuy: true, Cover: true, Short: qty < 0,
-					Shares: remaining, Price: 0, EODExit: true, Reason: "выход до закрытия дня (жёсткий рез, шорт)"})
-			} else {
-				debugf("[интрадей] %s: жёсткий рез до закрытия дня — продаю %d шт (позиция не для овернайта)", t, remaining)
-				acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: remaining,
-					Price: 0, EODExit: true, Reason: "выход до закрытия дня (жёсткий рез)"})
-			}
-			continue
-		}
 		mark := marks[t]
 		if edQty != qty || avg <= 0 || !usablePositionObservation(mark, qty, time.Now(), e.entryFreshnessRequired()) {
 			continue
@@ -1646,13 +1739,7 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, marks map[string]pos
 		if (short && mark.Price >= avg/hurdle) || (!short && mark.Price <= avg*hurdle) {
 			continue
 		}
-		cost := e.cost
-		if mark.Basis != "source_bar" {
-			// Bid and ask already incorporate the spread.
-			cost.SpreadPct = 0
-		}
-		exitPrice, exitFee := cost.TotalCost(mark.Price, absQty, short)
-		net, profitable := execution.ProjectedExitNet(qty, avg, bookedNet, exitPrice, exitFee)
+		net, profitable := e.projectedPositionExitNet(mark, qty, avg, bookedNet)
 		if !profitable {
 			continue
 		}
@@ -1661,7 +1748,7 @@ func (e *Engine) eodExit(now time.Time, pos map[string]int, marks map[string]pos
 			reason = "фиксация прибыли шорта к закрытию дня"
 		}
 		debugf("[интрадей] %s: %s, %s %.4f, расчётный итог %.2f ₽", t, reason, mark.Basis, mark.Price, net)
-		acts = append(acts, Action{Ticker: t, IsBuy: short, Cover: short, Short: short, Shares: remaining,
+		acts = append(acts, Action{Ticker: t, IsBuy: short, Cover: short, Short: short, Shares: absQty - closingShares[t],
 			Reason: fmt.Sprintf("%s (расчётный итог %.2f ₽)", reason, net)})
 	}
 	return acts
@@ -1697,105 +1784,6 @@ func (e *Engine) filterFreshRebalance(acts []Action, now time.Time) []Action {
 		out = append(out, a)
 	}
 	return out
-}
-
-// timeStopExit дополняет список действий принудительным выходом из позиций, открытых
-// дольше cfg.TimeStop (time-stop). Читает entryTime из леджера (момент открытия последней
-// ноги); позиции с неизвестным временем входа (например унаследованные на реконсиле) не
-// трогает. Выход — рыночный с EODExit-семантикой (гарантированно, с отменой конфликтующей
-// рабочей заявки) — по образцу жёсткого реза. По умолчанию cfg.TimeStop = 0 → ничего не делает.
-func (e *Engine) timeStopExit(now time.Time, pos map[string]int, quotes []Quote, acts []Action) []Action {
-	if e.cfg.TimeStop <= 0 {
-		return acts
-	}
-	// Тикеры, которые уже закрываются в этом цикле полностью, не дублируем (частичный
-	// каскадный тейк не отменяет time-stop остатка).
-	closingShares := map[string]int{}
-	for _, a := range acts {
-		qty := pos[a.Ticker]
-		if (qty > 0 && !a.IsBuy) || (qty < 0 && a.IsBuy) {
-			limit := qty
-			if limit < 0 {
-				limit = -limit
-			}
-			shares := a.Shares
-			if shares > limit {
-				shares = limit
-			}
-			if shares > 0 {
-				closingShares[a.Ticker] += shares
-			}
-		}
-	}
-	e.mu.Lock()
-	for t, lp := range e.ledger {
-		if lp == nil || lp.qty == 0 || lp.entryTime.IsZero() {
-			continue
-		}
-		absQty := lp.qty
-		if absQty < 0 {
-			absQty = -absQty
-		}
-		if closingShares[t] >= absQty {
-			continue
-		}
-		// Срок удержания считается от ПОСЛЕДНЕЙ ДОГРУППЫ (усреднения позиции): докупка
-		// начинает свой срок заново и не умирает через минуты после исполнения
-		// (ALRS 01.10: докупки 14:14/14:24 унаследовали вход 11:26 и были срезаны
-		// time-stop'ом в 14:26). Аналитике входа остаётся lp.entryTime.
-		holdStart := lp.entryTime
-		if lp.lastAdd.After(holdStart) {
-			holdStart = lp.lastAdd
-		}
-		if !now.After(holdStart.Add(e.cfg.TimeStop)) {
-			continue // ещё не вышел срок удержания
-		}
-		// «Доведение важнее time-stop»: time-stop — срез позиций БЕЗ хода, он не
-		// должен перебивать контроль прибыли и срезать ход в худшей точке плато
-		// (ALRS 01.10: контроль по пику держал позицию с откатом в пределах
-		// колебаний, time-stop на 3-м часу закрыл её в −0.23%, включая докупки,
-		// унаследовавшие время входа). Пропускаем позиции: (а) под контролем
-		// прибыли (winPeak>0 — трейлинг сам продаст при откате от пика), (б)
-		// прибыльных после издержек (их к закрытию заберёт фиксация прибыли).
-		// Позиция в минусе без контроля режется как раньше.
-		if wp, ok := e.winPeak[t]; ok && wp > 0 {
-			if debugEnabled {
-				debugf("[time-stop] %s: срок удержания %v превышен, но позиция под контролем прибыли (пик %.2f) — time-stop пропущен", t, now.Sub(holdStart).Round(time.Minute), wp)
-			}
-			continue
-		}
-		price, avg := 0.0, lp.avg
-		for _, q := range quotes {
-			if q.Ticker == t && q.Price > 0 {
-				price = q.Price
-				break
-			}
-		}
-		hurdle := 1 + 2*(e.cost.CommissionPct+e.cost.SpreadPct+e.cost.SlippagePct)
-		if hurdle < 1.001 {
-			hurdle = 1.001
-		}
-		if price > 0 && avg > 0 &&
-			((lp.qty > 0 && price > avg*hurdle) || (lp.qty < 0 && price < avg/hurdle)) {
-			if debugEnabled {
-				debugf("[time-stop] %s: срок удержания %v превышен, но позиция в прибыли после издержек — time-stop пропущен", t, now.Sub(holdStart).Round(time.Minute))
-			}
-			continue
-		}
-		remaining := absQty - closingShares[t]
-		hold := now.Sub(holdStart).Round(time.Minute)
-		if lp.qty < 0 {
-			debugf("[time-stop] %s: время удержания %v превышено — покрываю шорт %d шт", t, hold, remaining)
-			acts = append(acts, Action{Ticker: t, IsBuy: true, Cover: true, Short: true,
-				Shares: remaining, Price: 0, EODExit: true, Reason: "time-stop: превышено время удержания (шорт)"})
-		} else {
-			debugf("[time-stop] %s: время удержания %v превышено — закрываю лонг %d шт", t, hold, remaining)
-			acts = append(acts, Action{Ticker: t, IsBuy: false, Shares: remaining,
-				Price: 0, EODExit: true, Reason: "time-stop: превышено время удержания"})
-		}
-	}
-	e.mu.Unlock()
-	return acts
 }
 
 // isNewEntry отличает открытие новой позиции от защитного выхода/покрытия. Покупка
@@ -1904,7 +1892,7 @@ func capEntryToRisk(e *Engine, a *Action, deposit, adaptiveScale float64) *adapt
 	if a.Short {
 		fraction = rc.MaxShortShare
 	}
-	return adaptiveEntryLimitBelow(deposit, entryCapitalFraction(e.cfg.MaxShare, fraction), adaptiveScale, math.Max(minimum, float64(lot)*a.Price))
+	return adaptiveEntryMinimumBelow(deposit, entryCapitalFraction(e.cfg.MaxShare, fraction), adaptiveScale, minimum, lot, a.Price)
 }
 
 // entryCashReserve оценивает и при необходимости ужимает заявку до свободных средств.
@@ -2125,19 +2113,16 @@ func applyRiskToBuyObserved(e *Engine, a Action, quotes []Quote, free, deposit f
 			shares = maxSharesPerOrder
 		}
 		limit := entryCapitalFraction(e.cfg.MaxShare, rc.MaxPosShare)
-		if sizing.limit = adaptiveEntryLimitBelow(deposit, limit, sizing.scale, e.cfg.MinPositionValue); sizing.limit != nil {
+		lot := e.br.Lot(a.Ticker)
+		if sizing.limit = adaptiveEntryMinimumBelow(deposit, limit, sizing.scale, e.cfg.MinPositionValue, lot, entryPrice); sizing.limit != nil {
 			a.Shares, a.Price = 0, entryPrice
 			return a, sizing, "adaptive_cap_below_minimum"
 		}
 		shares = constrainAdaptiveEntryQuantity(shares, deposit, limit, sizing.scale, entryPrice)
 		// Количество должно быть кратно лоту — иначе брокер отклонит заявку
 		// как «меньше одного лота». Округляем вниз после всех множителей.
-		if lot := e.br.Lot(a.Ticker); lot > 0 {
+		if lot > 0 {
 			shares = (shares / lot) * lot
-			if sizing.limit = adaptiveEntryLimitBelow(deposit, limit, sizing.scale, float64(lot)*entryPrice); sizing.limit != nil {
-				a.Shares, a.Price = 0, entryPrice
-				return a, sizing, "adaptive_cap_below_minimum"
-			}
 		}
 		// Кап доли дневного оборота (NKNC 02.10): ордер, крупнее доли дневного
 		// оборота бумаги, сам становится рынком — после входа цену диктует наш
@@ -2260,18 +2245,15 @@ func applyRiskToShortObserved(e *Engine, a Action, quotes []Quote, free, deposit
 			}
 		}
 		limit := entryCapitalFraction(e.cfg.MaxShare, rc.MaxShortShare)
-		if sizing.limit = adaptiveEntryLimitBelow(deposit, limit, sizing.scale, e.cfg.MinPositionValue); sizing.limit != nil {
+		lot := e.br.Lot(a.Ticker)
+		if sizing.limit = adaptiveEntryMinimumBelow(deposit, limit, sizing.scale, e.cfg.MinPositionValue, lot, entryPrice); sizing.limit != nil {
 			a.Shares, a.Price = 0, entryPrice
 			return a, sizing, "adaptive_cap_below_minimum"
 		}
 		shares = constrainAdaptiveEntryQuantity(shares, deposit, limit, sizing.scale, entryPrice)
 		// Шорт тоже обязан быть кратен лоту после всех множителей размера.
-		if lot := e.br.Lot(a.Ticker); lot > 0 {
+		if lot > 0 {
 			shares = (shares / lot) * lot
-			if sizing.limit = adaptiveEntryLimitBelow(deposit, limit, sizing.scale, float64(lot)*entryPrice); sizing.limit != nil {
-				a.Shares, a.Price = 0, entryPrice
-				return a, sizing, "adaptive_cap_below_minimum"
-			}
 		}
 		// Кап доли дневного оборота для шорта (зеркало лонга, NKNC 02.10).
 		if e.cfg.MaxOrderShare > 0 && q.DayTurnover > 0 &&
@@ -2379,6 +2361,19 @@ func quoteHistoryStart(at time.Time, interval, daysBack int, shareM5 bool) time.
 	return from
 }
 
+// Keep the preceding weekday reachable for the session plan when the short
+// M5 window falls within a weekend. Any actual weekend bars stay in the read.
+func sandboxM5ContextStart(at, from time.Time) time.Time {
+	day := behaviorMidnight(at).AddDate(0, 0, -1)
+	for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+		day = day.AddDate(0, 0, -1)
+	}
+	if day.Before(from) {
+		return day
+	}
+	return from
+}
+
 // fetchAllQuotes параллельно грузит свечи по всем бумагам и считает Quote для каждой.
 // useMTF — дополнительно догружать три таймфрейма (дневной/15м/5м) для трёхшагового
 // «пробой-ретеста» (breakout.EvaluateMTF); в этом случае дневную выборку берём из
@@ -2412,6 +2407,10 @@ func fetchAllQuotesForWindow(ctx context.Context, windowAt time.Time, src Candle
 	mtfIntraFrom := windowAt.AddDate(0, 0, -3)
 	shareM5 := closedSandboxCandles && interval == 5 && useMTF
 	readFrom := quoteHistoryStart(windowAt, interval, daysBack, shareM5)
+	contextFrom := readFrom
+	if closedSandboxCandles && interval == 5 {
+		contextFrom = sandboxM5ContextStart(windowAt, readFrom)
+	}
 	// Дневную выборку конвертируем один раз на бумагу (за пределами MTF-окна она всё
 	// равно приходит той же выборкой 1440): когда включён старший ТФ — широкое окно
 	// ~400 дней для его длинной SMA (в нём есть и вчерашний завершённый бар для MTF),
@@ -2422,7 +2421,12 @@ func fetchAllQuotesForWindow(ctx context.Context, windowAt time.Time, src Candle
 		wg.Add(1)
 		go func(i int, s Stock) {
 			defer wg.Done()
-			observation, volumeReceiptID, err := readQuoteCandles(ctx, src, s.Ticker, interval, readFrom, time.Now())
+			observation, volumeReceiptID, err := readQuoteCandles(ctx, src, s.Ticker, interval, contextFrom, time.Now())
+			widerContext := contextFrom.Before(readFrom) && err == nil
+			if contextFrom.Before(readFrom) && err != nil && ctx.Err() == nil {
+				// Missing older metadata still allows the original window and its current price.
+				observation, volumeReceiptID, err = readQuoteCandles(ctx, src, s.Ticker, interval, readFrom, time.Now())
+			}
 			missingBreakoutM5 := err != nil && shareM5 && readFrom.Before(from)
 			if missingBreakoutM5 && ctx.Err() == nil {
 				// A wider history can fail on an old candle. Preserve an
@@ -2434,17 +2438,19 @@ func fetchAllQuotesForWindow(ctx context.Context, windowAt time.Time, src Candle
 				return
 			}
 			candles, receivedAt := observation.Candles, observation.ObservedAt
-			if shareM5 && readFrom.Before(from) {
-				// Keep the primary window and the breakout window distinct.
-				// Both come from the same durable, closed observation.
+			if widerContext || shareM5 && readFrom.Before(from) {
+				// Keep strategy inputs on the existing primary window.
 				candles = candlesStartingAt(candles, from)
 			}
 			contextBars := candles
+			if widerContext {
+				contextBars = observation.Candles
+			}
 			if observation.Reused {
 				// A cached partial bar cannot become a closed observation merely because the clock advanced.
 				cutoff := receivedAt.Add(-time.Duration(interval) * time.Minute)
-				n := sort.Search(len(candles), func(i int) bool { return candles[i].Begin.After(cutoff) })
-				contextBars = candles[:n]
+				n := sort.Search(len(contextBars), func(i int) bool { return contextBars[i].Begin.After(cutoff) })
+				contextBars = contextBars[:n]
 			}
 			// candlesBy заполняется из 112 параллельных горутин — запись только
 			// под мьютексом (иначе fatal error: concurrent map writes, инцидент
@@ -2464,6 +2470,11 @@ func fetchAllQuotesForWindow(ctx context.Context, windowAt time.Time, src Candle
 			marketData, marketIssue := entryMarketFromCandles(candles, interval, receivedAt)
 			if marketData != nil {
 				marketData.VolumeReceiptID = volumeReceiptID
+				if marketIssue == "" && volumeReceiptID != "" {
+					if err := marketData.ValidateFreshness(receivedAt); err != nil {
+						marketIssue = err.Error()
+					}
+				}
 			}
 			priceIssue := marketIssue
 			if closedSandboxCandles && priceIssue != "" {
@@ -2541,7 +2552,7 @@ func fetchAllQuotesForWindow(ctx context.Context, windowAt time.Time, src Candle
 					mtf.M5 = toStrategyCandles(m5)
 				}
 			}
-			quotes[i] = baseQuote(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, h1Bars, h1Closes, minStopPct, mtf,
+			quotes[i] = baseQuoteWithMarket(ind, s, candles, buyBuf, sellBuf, trendBars, htfBars, htfCloses, h1Bars, h1Closes, minStopPct, mtf, marketData,
 				intraday.VWAPContext{IntervalMinutes: interval, AsOf: receivedAt})
 			quotes[i].EntryMarket = marketData
 			if marketIssue != "" || quotes[i].EntryDataIssue == "" {
@@ -2656,12 +2667,22 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 	refresh time.Duration, interval, daysBack int, buyBuf, sellBuf float64) {
 
 	log.Printf("[engine] автоторговля запущена: брокер %s, цикл %v", e.br.Name(), refresh)
+	path, scope := e.confirmationHandoff(src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+	if path != "" {
+		e.restoreConfirmationHandoff(path, scope, time.Now())
+		defer func() {
+			path, finalScope := e.confirmationHandoff(src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
+			if finalScope == scope {
+				e.saveConfirmationHandoff(path, finalScope, time.Now())
+			}
+		}()
+	}
 	e.restoreBehaviorHistory(ctx, src, stocks, time.Now())
 	var preparedDaily sandboxDailyQuoteBatch
 	nightSkipLogged := false
 	nightCycles := 0
 	var metadataWarmup sandboxMetadataWarmup
-	for {
+	for firstPass := true; ; firstPass = false {
 		select {
 		case <-ctx.Done():
 			log.Printf("[engine] остановка")
@@ -2680,11 +2701,7 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 		// стоят, входы/выходы невозможны. При необходимости сверяем счёт и
 		// до открытия читаем дневную историю. При появлении позиции или заявки
 		// обычный цикл возобновляется немедленно.
-		now := time.Now()
-		if s := e.sessionSchedule; s != nil && s.reviewedSessionHours && !risk.MarketOpen(now) {
-			s.refreshWithClock(time.Now)
-			now = time.Now()
-		}
+		now := e.refreshTradeScheduleBeforePoll(time.Now)
 		if e.maintainClosedMarket(ctx, src, stocks, now) {
 			metadataWarmup.prepare(ctx, src, now, interval, daysBack, e.cfg.MTFBreakout, e.sessionSchedule.behaviorPreparationWindow(now))
 			nightCycles++
@@ -2695,11 +2712,9 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 				log.Printf("[engine] нет открытого торгового окна и позиций — полные циклы оценки возобновятся при открытии окна или появлении позиции/заявки")
 				nightSkipLogged = true
 			}
-			select {
-			case <-ctx.Done():
+			if !waitTradeUntil(ctx, e.sessionSchedule.nextClosedMarketPoll(now, time.Now().Add(refresh))) {
 				log.Printf("[engine] остановка")
 				return
-			case <-time.After(refresh):
 			}
 			continue
 		}
@@ -2726,7 +2741,7 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 					os.Exit(1)
 				}
 			}()
-			if !e.maintainSandboxCandleGap(cycleCtx, src, time.Now) {
+			if !e.maintainSandboxCandleGap(cycleCtx, src, time.Now, firstPass) {
 				e.Cycle(cycleCtx, src, ind, stocks, interval, daysBack, buyBuf, sellBuf)
 			}
 		}()
@@ -2744,9 +2759,8 @@ func runTrade(ctx context.Context, src CandleSource, ind interface{}, stocks []S
 			os.Exit(1)
 		}
 		sp.Stop(fmt.Sprintf("● анализ рынка — готово за %.1fs", time.Since(started).Seconds()))
-		busy := e.busyTrading() || e.requiresReconciliation()
-		now = time.Now()
-		delay := tradeCycleDelay(src, refresh, started, now, busy, e.tradingMarketOpen(now), e.CycleObservation())
-		preparedDaily = waitForTradeCycle(ctx, src, stocks, now.Add(delay), interval, e.cfg.HTFBars, e.cfg.MTFBreakout)
+		next := e.nextTradeCycleAt(src, refresh, started, time.Now())
+		e.expireORBBeforeTradeCycle(ctx, next, time.Now)
+		preparedDaily = waitForTradeCycle(ctx, src, stocks, next, interval, e.cfg.HTFBars, e.cfg.MTFBreakout)
 	}
 }

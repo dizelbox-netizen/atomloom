@@ -87,6 +87,20 @@ func TestExitOverdue(t *testing.T) {
 	}
 }
 
+func TestMissedExitUsesMoscowDateAndOvernightPolicy(t *testing.T) {
+	now := thu(1, 0).UTC()
+	yesterday := thu(23, 30).AddDate(0, 0, -1).UTC()
+	today := thu(0, 30).UTC()
+	s := defaultSess("SBER")
+	if !s.MissedExit("GAZP", yesterday, now) {
+		t.Fatal("an intraday position crossed midnight in Moscow")
+	}
+	if s.MissedExit("GAZP", today, now) || s.MissedExit("GAZP", time.Time{}, now) ||
+		s.MissedExit("sber", yesterday, now) || New(Config{}).MissedExit("GAZP", yesterday, now) {
+		t.Fatal("a same-day, undated or permitted overnight position was marked overdue")
+	}
+}
+
 func TestProfitExitZone(t *testing.T) {
 	s := defaultSess()
 	// До зоны прибыли (22:25) — не сметаем (вечерняя сессия).

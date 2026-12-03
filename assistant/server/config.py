@@ -50,7 +50,19 @@ LEASES = STATE / "leases"  # аренды задач (мультиагентна
 SKILLS = STATE / "skills"  # типизированные задачи (навыки): skill.md + experience.md
 RESULTS = STATE / "results"  # структурированные результаты задач (этап 03, T515)
 ARTIFACTS = STATE / "artifacts"  # реестр артефактов с sha256 (этап 03, T515)
+RESULT_BLOCKS = STATE / "result_blocks"  # интерактивные блоки чата (T1520)
+CLAIMS = STATE / "claims"  # карта доказательств: claims задач (промпт 17/30, T1494)
+COUNCILS = STATE / "councils"  # совет экспертов: прогоны AI Council (промпт 05/30, T1503)
+UNCERTAINTY = STATE / "uncertainty"  # детектор неопределённости: элементы задач (промпт 18/30, T1495)
+RESEARCH = STATE / "research"  # автоматический исследователь: ResearchRun (промпт 22/30, T1504)
+RADAR = STATE / "radar"  # проактивный радар событий: сигналы/водяные знаки/метрики (промпт 03/30, T1502)
 WORKSPACES = STATE / "workspaces"  # изолированные рабочие пространства задач с кодом (T516)
+VOICE = STATE / "voice"  # голосовой конвейер: запросы VoiceRequest (промпт 13/30, T1512)
+DIGESTS = STATE / "digests"  # умные дайджесты: settings/runs/watermark (промпт 12/30, T1508)
+OPTIMIZATION = STATE / "optimization"  # ревизор ненужной работы: WasteFinding/decisions (промпт 29/30, T1515)
+MEETINGS = STATE / "meetings"  # протоколы встреч: MeetingRecord/Minutes (промпт 10/30, T1511)
+ATTENTION = STATE / "attention"  # центр «Нужен ты»: решения и snooze пунктов (промпт 09/30, T1505)
+DAY_PLANS = STATE / "day-plans"  # автопланировщик дня: DailyPlan (промпт 14/30, T1510)
 AGENT_DIR = ROOT / "agent"
 AGENT_SYSTEM = AGENT_DIR / "system.md"
 AGENT_SOLVE = AGENT_DIR / "solve.md"
@@ -98,6 +110,19 @@ AGENT_LOOP_AGENTS = [a.strip() for a in os.environ.get(
 PROBE_STALL_TAKEOVER_S = int(os.environ.get(
     "ASSISTANT_PROBE_STALL_TAKEOVER_S", str(2 * 3600)))
 
+# Разовый алерт о probe-шторме (2026-11-25-T1418): простой очереди из-за
+# probe-бэкоффа невидим в health (loop_alive=True, задачи не берутся часами).
+# Шторм = непрерывный probe-простой любого агента дольше ALERT_AFTER_S;
+# уведомление владельцу — не чаще раза в ALERT_COOLDOWN_S (маркер в runtime),
+# проверка супервизором раз в CHECK_INTERVAL_S (0 отключает цикл — гейт
+# старта в main.py, как у BACKUP_INTERVAL_S и LLM_PROBE_INTERVAL_S).
+PROBE_STORM_ALERT_AFTER_S = int(os.environ.get(
+    "ASSISTANT_PROBE_STORM_ALERT_AFTER_S", str(30 * 60)))
+PROBE_STORM_ALERT_COOLDOWN_S = int(os.environ.get(
+    "ASSISTANT_PROBE_STORM_ALERT_COOLDOWN_S", str(4 * 3600)))
+PROBE_STORM_CHECK_INTERVAL_S = int(os.environ.get(
+    "ASSISTANT_PROBE_STORM_CHECK_INTERVAL_S", "300"))
+
 # --- Мультиагентный оркестратор ------------------------------------------
 # Динамическое распределение: очередь выбирает не «первую попавшуюся» задачу,
 # а задачу с учётом приоритета, прогноза успешности и истории агента.
@@ -126,6 +151,27 @@ AGENT_MCP_CONFIG: Path | None = Path(_AGENT_MCP) if _AGENT_MCP else None
 KNOWLEDGE_ENGINE_ENABLED = os.environ.get("ASSISTANT_KNOWLEDGE_ENABLED", "1") \
     != "0"
 
+# --- Contacts / Relationship Context (промпт 11/30, T1509) -------------------
+# Контекстная карточка контакта. Выключение флага скрывает API и UI-раздел
+# (откат без удаления данных state/contacts/).
+CONTACTS_ENABLED = os.environ.get("ASSISTANT_CONTACTS_ENABLED", "1") != "0"
+COMMITMENTS_ENABLED = os.environ.get("ASSISTANT_COMMITMENTS_ENABLED", "1") != "0"  # диспетчер обязательств (промпт 07/30, T1506)
+INBOX_ENABLED = os.environ.get("ASSISTANT_INBOX_ENABLED", "1") != "0"  # универсальный inbox (промпт 08/30, T1507)
+# --- Внешние AI-команды (промпт 25/30, T1522) --------------------------------
+# Реестр внешних агентных служб и делегирование задач. По решению владельца
+# (30.11, вариант 1) — локальный MVP с mock-провайдером: флаг по умолчанию
+# ВЫКЛЮЧЕН, реальных внешних запросов нет (исполняется только mock).
+EXTERNAL_AGENTS_ENABLED = os.environ.get("ASSISTANT_EXTERNAL_AGENTS_ENABLED", "0") == "1"
+# Факт старше этого срока (дней) без подтверждения помечается stale.
+CONTACTS_FACT_TTL_DAYS = int(os.environ.get("ASSISTANT_CONTACTS_FACT_TTL_DAYS",
+                                            "90"))
+
+# --- Живая карта проектов (промпт 23/30, T1519) ------------------------------
+# Навигационная карта связей task/skill/knowledge/decision/service/code_ref.
+# Выключение флага скрывает API и UI-панель (откат без удаления данных).
+GRAPH = STATE / "graph"  # ручные рёбра карты (edges.json); производные рёбра не хранятся
+GRAPH_ENABLED = os.environ.get("ASSISTANT_GRAPH_ENABLED", "1") != "0"
+
 # --- Quality Engine (Фаза 6, T384) ----------------------------------------
 # Проверки качества этапов (quality[]: script/human/agent, статусы
 # passed|failed|needs_rework|blocked|inconclusive, evidence, rework-циклы
@@ -138,6 +184,18 @@ QUALITY_ENABLED = os.environ.get("ASSISTANT_QUALITY_ENABLED", "1") \
 # Метрики навыков (runs.jsonl + задачи) и эталонный набор (evals.jsonl).
 # Выключен -> запуск эталонов даёт 403, метрики (чтение) работают.
 EVALS_ENABLED = os.environ.get("ASSISTANT_EVALS_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
+# --- Фабрика тестов (фича 28/30, T1518) ------------------------------------
+# Генерация/прогон/приёмка тестов по диффу задачи. Выключен -> suggest/run/
+# accept/gate дают 403, чтение отчёта работает.
+TEST_FACTORY_ENABLED = os.environ.get("ASSISTANT_TEST_FACTORY_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+
+# --- Воспроизводитель ошибок (фича 27/30, T1517) ----------------------------
+# Превращение бага/инцидента в безопасный воспроизводимый тест: worktree-прогон
+# до/после фикса. Выключен -> create/reproduce/verify дают 403, чтение работает.
+BUG_REPRODUCER_ENABLED = os.environ.get("ASSISTANT_BUG_REPRODUCER_ENABLED", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
 
 # --- Self-Improvement Engine (§36, T384, проход 15) ------------------------
@@ -155,7 +213,13 @@ IMPROVE_ENABLED = os.environ.get("ASSISTANT_IMPROVE_ENABLED", "1") \
 REVIEW_ENABLED = os.environ.get("ASSISTANT_REVIEW_ENABLED", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
 
-STATE_DIRS = [STATE, TASKS, INBOX, KNOWLEDGE, CONTEXT, META, RUNTIME, LEASES, SKILLS, RESULTS, ARTIFACTS, WORKSPACES, AGENT_DIR]
+# Умные дайджесты (промпт 12/30, T1508): фоновый цикл утренней сборки+
+# доставки; send_enabled в настройках дайджеста управляет prod-рассылкой.
+DIGESTS_ENABLED = os.environ.get("ASSISTANT_DIGESTS_ENABLED", "1") \
+    .strip().lower() in ("1", "true", "yes", "on")
+DIGEST_POLL_S = int(os.environ.get("ASSISTANT_DIGEST_POLL_S", "60"))
+
+STATE_DIRS = [STATE, TASKS, INBOX, KNOWLEDGE, CONTEXT, META, RUNTIME, LEASES, SKILLS, RESULTS, ARTIFACTS, RESULT_BLOCKS, CLAIMS, COUNCILS, RESEARCH, UNCERTAINTY, RADAR, WORKSPACES, VOICE, DIGESTS, OPTIMIZATION, MEETINGS, DAY_PLANS, AGENT_DIR, ATTENTION, GRAPH]
 
 # --- Автономный движок и хаб инструментов (v2) ---------------------------
 # Исполнитель и советник — разные модели/провайдеры.
@@ -270,6 +334,17 @@ CACHE_DB = STATE / "meta" / "cache.db"
 CACHE_DEFAULT_TTL_S = int(os.environ.get("ASSISTANT_CACHE_TTL_S", "900"))
 CACHE_MAX_ENTRIES = int(os.environ.get("ASSISTANT_CACHE_MAX_ENTRIES", "5000"))
 LEARNING_DB = STATE / "meta" / "learning.json"
+# Обучение на действиях владельца (P1-04, T1513): правила предпочтений.
+# Фича-флаг: 1 = включено (по умолчанию), 0 = захват и применение выключены.
+PREFERENCES_DB = STATE / "meta" / "preferences.json"
+PREFERENCES_ENABLED = os.environ.get("ASSISTANT_PREFERENCES", "1") == "1"
+# Фабрика навыков (P1-06, промпт 06/30, задача T1514): предложения новых
+# навыков из повторяемых выполненных задач. Минимум похожих done-задач,
+# чтобы считать процесс повторяемым.
+SKILL_FACTORY_DB = STATE / "meta" / "skill_opportunities.json"
+SKILL_FACTORY_ENABLED = os.environ.get("ASSISTANT_SKILL_FACTORY", "1") == "1"
+SKILL_FACTORY_MIN_CLUSTER = int(
+    os.environ.get("ASSISTANT_SKILL_FACTORY_MIN", "3"))
 BACKUPS_DIR = STATE / "backups"
 BACKUP_INTERVAL_S = int(os.environ.get("ASSISTANT_BACKUP_INTERVAL_S", "21600"))
 BACKUP_KEEP = int(os.environ.get("ASSISTANT_BACKUP_KEEP", "12"))

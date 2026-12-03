@@ -320,6 +320,58 @@ describe("Markdown: однострочная display-формула $$…$$ (T10
  *  CALLOUT_OPEN_RE матчил только тип без заголовка: строка
  *  «:::details Ответ» уходила в абзац сырым текстом, ответ карточки не
  *  сворачивался, закрывающий маркер тоже светился сырым текстом. */
+/** T2885: план этапа :::plan — карточка в стиле вкладки «План»:
+ *  заголовок с прогрессом, чекбоксы, нумерация, вложенность,
+ *  детали пункта в свёртке. */
+describe("Markdown: план этапа :::plan (T2885)", () => {
+  it("рендерит карточку с прогрессом, чекбоксами и нумерацией путей", () => {
+    const text = [
+      ":::plan",
+      "- [ ] Первый шаг;",
+      "  - [ ] Подпункт;",
+      "- [x] Второй шаг.",
+      ":::",
+    ].join("\n");
+    render(<Markdown text={text} />);
+    expect(screen.getByText(/План этапа/)).toBeTruthy();
+    expect(screen.getByText(/выполнено 1\/3/)).toBeTruthy();
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes.length).toBe(3);
+    expect((boxes[0] as HTMLInputElement).checked).toBe(false);
+    expect((boxes[2] as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText("1")).toBeTruthy();
+    expect(screen.getByText("1.1")).toBeTruthy();
+    expect(screen.getByText("2")).toBeTruthy();
+    expect(screen.queryByText(/:::/)).toBeNull();
+  });
+
+  it("строки после пункта с отступом уходят в свёртку «детали»", () => {
+    const text = [
+      ":::plan",
+      "- [ ] Обход шардов;",
+      "  ```sql",
+      "  SELECT * FROM posting LIMIT 10",
+      "  ```",
+      ":::",
+    ].join("\n");
+    render(<Markdown text={text} />);
+    const details = document.querySelector("details");
+    expect(details).toBeTruthy();
+    expect(details!.textContent).toContain("SELECT * FROM posting LIMIT 10");
+  });
+
+  it("префикс «[агент]» перед ::: не ломает карточку", () => {
+    const text = [
+      "[агент] :::plan",
+      "- [ ] Коммит и пуш;",
+      ":::",
+    ].join("\n");
+    render(<Markdown text={text} />);
+    expect(screen.getByText(/План этапа/)).toBeTruthy();
+    expect(screen.getAllByRole("checkbox").length).toBe(1);
+  });
+});
+
 describe("Markdown: callout-блоки с заголовком (T1076)", () => {
   it("details Ответ — свёртываемая секция, сырых ::: в тексте нет", () => {
     const text = [

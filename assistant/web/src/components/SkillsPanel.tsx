@@ -17,13 +17,16 @@ import {
   exportSkill,
   importSkill,
   aiDraftSkill,
+  listSkillOpportunities,
+  createSkillOpportunityDraft,
+  dismissSkillOpportunity,
   listSkillVersions,
   getSkillMetrics,
   listSkillImprovements,
   analyzeSkillImprovements,
   decideSkillImprovement,
 } from "../api";
-import type { SkillMetrics, SkillImprovement } from "../api";
+import type { SkillMetrics, SkillImprovement, SkillOpportunity } from "../api";
 import type { SkillDoc } from "../api";
 import WorkflowEditor from "./WorkflowEditor";
 import SkillServiceTabs from "./SkillServiceTabs";
@@ -213,6 +216,11 @@ export default function SkillsPanel({
   const [aiBusy, setAiBusy] = useState(false);
   // §8.2: в редакторе черновик от советника — «Сохранить» создаёт скил
   const [aiDraftOpen, setAiDraftOpen] = useState(false);
+  // Фабрика навыков (P1-06, T1514): предложения из повторяемых done-задач
+  const [opps, setOpps] = useState<SkillOpportunity[] | null>(null);
+  const [oppsOpen, setOppsOpen] = useState(false);
+  const [oppsBusy, setOppsBusy] = useState(false);
+  const [oppsErr, setOppsErr] = useState<string | null>(null);
   // Советник настроен? — нет моделей: кнопку AI-черновика не показываем
   // (раньше она падала 502 «нет доступных LLM ... None»)
   const [adviserReady, setAdviserReady] = useState(false);
@@ -776,6 +784,26 @@ export default function SkillsPanel({
                 {aiBusy ? "…" : "✨ AI-черновик"}
               </button>
               )}
+              {/* Фабрика навыков (P1-06, T1514): предложения из истории */}
+              <button
+                className={btnGhost + " shrink-0"}
+                title="Предложения новых скилов из повторяемых выполненных задач"
+                onClick={async () => {
+                  setOppsOpen(true);
+                  setOppsErr(null);
+                  setOppsBusy(true);
+                  try {
+                    const r = await listSkillOpportunities();
+                    setOpps(r.opportunities);
+                  } catch (e) {
+                    setOppsErr(String((e as Error)?.message || e));
+                  } finally {
+                    setOppsBusy(false);
+                  }
+                }}
+              >
+                💡 Предложения
+              </button>
               {/* §7: импорт пакета скила из файла */}
               <label className={btnGhost + " cursor-pointer shrink-0"} title="Импортировать скил из .skill-pack.json (sha256 проверяется сервером)">
                 ⬆ Импорт
@@ -2031,6 +2059,166 @@ export default function SkillsPanel({
             )}
         </div>
       </div>
+      {oppsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setOppsOpen(false)}>
+          <div
+            className="max-h-[85vh] w-full max-w-3xl overflow-auto rounded-xl border border-edge bg-panel p-4 space-y-3 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-text">
+                💡 Предложения навыков
+              </h3>
+              <button className={btnGhost} onClick={() => setOppsOpen(false)} title="Закрыть">
+                ✖
+              </button>
+            </div>
+            <p className={lblDesc}>
+              Повторяемые процессы из выполненных задач. Создание черновика не
+              публикует навык — вы проверяете шаблон и параметры, сохранение в
+              редакторе = подтверждение.
+            </p>
+            {oppsErr && <div className="text-xs text-red-500">✖ {oppsErr}</div>}
+            {oppsBusy && <div className={lblDesc}>Загрузка…</div>}
+            {!oppsBusy && !oppsErr && opps && opps.length === 0 && (
+              <div className={lblDesc}>
+                Пока нет повторяемых процессов: предложения появятся, когда
+                похожие выполненные задачи наберутся минимум{" "}
+                {3} раза.
+              </div>
+            )}
+            {!oppsBusy && !oppsErr && opps && opps.map((o) => (
+              <div key={o.cluster_id} className={cardCls}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-medium text-text">
+                    {o.suggested_title || o.suggested_name}
+                  </span>
+                  {o.kind === "improvement" && (
+                    <span className={chipCls} title="Похожий навык уже есть — предлагаем улучшение, а не дубль">
+                      ↔ улучшение {o.similar_existing_skills[0]?.name ? "«" + o.similar_existing_skills[0].name + "»" : ""}
+                    </span>
+                  )}
+                  {o.verified_quality
+                    ? <span className={chipCls}>✓ качество подтверждено</span>
+                    : <span className={chipCls} title="У части задач нет результата — предложение требует проверки">⚠ гипотеза</span>}
+                  <span className={chipCls}>повтор: {o.size}</span>
+                  <span className={chipCls}>схожесть: {Math.round(o.score * 100)}%</span>
+                  <span className="ml-auto flex items-center gap-1.5">
+                    <button
+                      className={btnPrimary}
+                      disabled={oppsBusy || o.status === "drafted"}
+                      title={o.status === "drafted" ? "Черновик уже создан" : "Открыть черновик в редакторе навыка"}
+                      onClick={async () => {
+                        setOppsBusy(true);
+                        setSkillMsg(null);
+                        try {
+                          const r = await createSkillOpportunityDraft(o.cluster_id);
+                          const d = r.draft;
+                          setOppsOpen(false);
+                          setSkillForm({
+                            name: d.name,
+                            text: d.template || "",
+                            enabled: true,
+                            run_mode: "manual",
+                            schedule_text: "",
+                            duration_min: "",
+                            until: "",
+                            update_interval_min: "",
+                            email_result: false,
+                            auto_send_first: false,
+                            auto_dialog: false,
+                            runner: "any",
+                            inputs_json: JSON.stringify(d.inputs || [], null, 2),
+                            success_criteria_text: (d.success_criteria || []).join("\n"),
+                            max_concurrent: "1",
+                            misfire_policy: "skip",
+                          });
+                          setSel({
+                            name: d.name,
+                            skill: d.template || "",
+                            experience: "",
+                            runs: 0,
+                            last: "",
+                          } as SkillDoc);
+                          setTab("настройки");
+                          setSkillMsg(
+                            r.duplicate
+                              ? "Черновик уже был создан — открыл его"
+                              : MSG_AI_DRAFT,
+                          );
+                        } catch (e) {
+                          setOppsErr(String((e as Error)?.message || e));
+                        } finally {
+                          setOppsBusy(false);
+                        }
+                      }}
+                    >
+                      {o.status === "drafted" ? "Черновик готов" : "Создать черновик"}
+                    </button>
+                    <button
+                      className={btnGhost}
+                      disabled={oppsBusy}
+                      title="Скрыть предложение"
+                      onClick={async () => {
+                        setOppsBusy(true);
+                        try {
+                          await dismissSkillOpportunity(o.cluster_id);
+                          setOpps((prev) => (prev || []).filter((x) => x.cluster_id !== o.cluster_id));
+                        } catch (e) {
+                          setOppsErr(String((e as Error)?.message || e));
+                        } finally {
+                          setOppsBusy(false);
+                        }
+                      }}
+                    >
+                      Скрыть
+                    </button>
+                  </span>
+                </div>
+                <div className={lblDesc}>
+                  <b>Почему предлагается:</b> {o.size} похожих выполненных задач
+                  {o.common_tags.length ? " с общим тегом «" + o.common_tags.join(", ") + "»" : ""},
+                  общие слова: {o.common_keywords.slice(0, 6).join(", ") || "—"}.
+                </div>
+                <div className={lblDesc}>
+                  <b>Источники:</b>{" "}
+                  {o.task_ids.map((tid) => (
+                    <span key={tid} className="mr-1.5">{tid}</span>
+                  ))}
+                </div>
+                {o.inputs.length > 0 && (
+                  <div className={lblDesc}>
+                    <b>Параметры:</b>{" "}
+                    {o.inputs.map((i) => (
+                      <span key={i.name} className="mr-1.5" title={i.description}>
+                        <code>{i.name}</code>
+                        {i.secret_filtered ? " (секрет скрыт)" : ""}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className={lblDesc}>
+                  <b>Риски:</b>{" "}
+                  {o.kind === "improvement"
+                    ? "похожий навык уже есть — проверить, не дубль ли"
+                    : "новый навык"}
+                  {o.needs_review
+                    ? "; требует проверки шаблона и качества перед публикацией"
+                    : ""}
+                  .
+                </div>
+                <div className={lblDesc}>
+                  <b>Тесты:</b>{" "}
+                  {o.success_criteria.length
+                    ? o.success_criteria.join("; ")
+                    : "критерии готовности не извлечены — дополните в редакторе перед публикацией"}
+                  .
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </Page>
   );
 }

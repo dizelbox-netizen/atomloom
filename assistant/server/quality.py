@@ -41,8 +41,10 @@ from server import config, store
 from server import events as events_mod
 
 CHECK_TYPES = ("script", "human", "agent")
+# waived (промпт 02/30, Proof of Work): гейт прощён владельцем — не блокирует
+# завершение и не считается пройденным (уровень проверки не поднимает)
 CHECK_STATUSES = ("pending", "passed", "failed", "needs_rework", "blocked",
-                  "inconclusive")
+                  "inconclusive", "waived")
 # статус, который выставляет проверяющий (pending не выставляется руками)
 RESULT_STATUSES = ("passed", "failed", "needs_rework", "blocked",
                    "inconclusive")
@@ -65,13 +67,21 @@ def checks(task: dict) -> list:
 
 def blocking(task: dict) -> list:
     """Непройденные проверки (pending тоже блокирует: отсутствие проверки —
-    не успех, §19.1)."""
-    return [c for c in checks(task) if c.get("status") != "passed"]
+    не успех, §19.1). waived не блокирует: гейт явно прощён владельцем."""
+    return [c for c in checks(task)
+            if c.get("status") not in ("passed", "waived")]
 
 
 def all_passed(task: dict) -> bool:
     cs = checks(task)
     return bool(cs) and all(c.get("status") == "passed" for c in cs)
+
+
+def all_resolved(task: dict) -> bool:
+    """Все проверки закрыты: passed или waived (промпт 02/30)."""
+    cs = checks(task)
+    return bool(cs) and all(c.get("status") in ("passed", "waived")
+                            for c in cs)
 
 
 def max_rework(task: dict) -> int:
@@ -233,13 +243,51 @@ def set_result(task_id: str, check_id: str, status: str, result: str = "",
         # human/agent-проверка пройдена: если это была последняя непройденная —
         # этап возвращается из ожидания (blocked/approval) в done
         fresh = store.read_task(task_id) or {}
-        if (all_passed(fresh)
+        if (all_resolved(fresh)
                 and fresh.get("status") == "blocked"
                 and fresh.get("approval_required")):
             store.update_task(task_id, status="done", approval_required=False)
             store.append_log(task_id, "Все проверки пройдены — этап завершён")
             from server import workflow
             workflow.on_step_done(task_id)
+    return store.read_task(task_id)
+
+
+def waive_check(task_id: str, check_id: str, reason: str,
+                by: str = "owner") -> dict:
+    """Промпт 02/30 (Proof of Work): явное прощение гейта владельцем.
+    Требует reason; записывает аудит (by, checked_at, reason в журнал и
+    событие QUALITY_GATE_WAIVED). Не-владелец получает отказ."""
+    if not enabled():
+        raise PermissionError("Quality Engine выключен "
+                              "(ASSISTANT_QUALITY_ENABLED)")
+    if str(by or "").strip().lower() != "owner":
+        raise PermissionError("waive доступен только владельцу "
+                              "(by=owner), получено: %r" % (by,))
+    if not str(reason or "").strip():
+        raise ValueError("waive требует причину (reason)")
+    t = store.read_task(task_id)
+    if not t:
+        raise KeyError(task_id)
+    cs = checks(t)
+    target = next((c for c in cs if c.get("id") == check_id), None)
+    if not target:
+        raise KeyError(check_id)
+    target["status"] = "waived"
+    target["result"] = str(reason).strip()[:2000]
+    target["by"] = "owner"
+    target["checked_at"] = store.now_iso()
+    store.update_task(task_id, quality=cs)
+    store.append_log(task_id, "Проверка «%s»: waived (владельцем): %s"
+                     % (target.get("title"), str(reason).strip()[:200]))
+    try:
+        events_mod.emit("QUALITY_GATE_WAIVED", task_id=task_id,
+                        payload=dict(check_id=check_id,
+                                     title=target.get("title"),
+                                     reason=str(reason).strip()[:300],
+                                     by="owner"))
+    except Exception:
+        pass
     return store.read_task(task_id)
 
 

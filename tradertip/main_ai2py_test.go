@@ -2,11 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -15,7 +16,7 @@ func TestAI2ExportLoopRetriesBusyRunBeforeTheNextExport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	exports, launches := 0, 0
-	runAI2ExportLoop(ctx, func() time.Duration { return time.Hour }, time.Millisecond, func() { exports++ }, func() bool {
+	runAI2ExportLoop(ctx, func(time.Time) time.Duration { return time.Hour }, time.Millisecond, 0, time.Now, func() { exports++ }, func() bool {
 		launches++
 		if launches == 1 {
 			return false
@@ -26,6 +27,171 @@ func TestAI2ExportLoopRetriesBusyRunBeforeTheNextExport(t *testing.T) {
 	if exports != 1 || launches != 2 {
 		t.Fatalf("expected one export and two launch attempts, got %d and %d", exports, launches)
 	}
+}
+
+func TestAI2ExportLoopPublishesRangesWhileEnsembleIsBusy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	exports, ranges, ensemble := 0, 0, 0
+	runAI2ExportLoop(ctx, func(time.Time) time.Duration { return time.Hour }, time.Millisecond, 0, time.Now, func() { exports++ },
+		func() bool { ranges++; return true }, func() bool {
+			ensemble++
+			if ensemble < 3 {
+				return false
+			}
+			cancel()
+			return true
+		})
+	if exports != 1 || ranges != 1 || ensemble != 3 {
+		t.Fatalf("expected one sweep, one range launch and three ensemble attempts, got %d/%d/%d", exports, ranges, ensemble)
+	}
+}
+
+func TestAI2ExportLoopResumesAtWallClockDeadlineAfterSleep(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var wall atomic.Int64
+	start := time.Date(2026, 11, 27, 6, 26, 30, 0, time.UTC)
+	wall.Store(start.UnixNano())
+	clock := func() time.Time { return time.Unix(0, wall.Load()) }
+	exports := make(chan time.Time, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		runAI2ExportLoop(ctx, func(now time.Time) time.Duration { return sandboxAI2ExportDelay(now, 5*time.Minute) },
+			time.Hour, 5*time.Millisecond, clock, func() {
+				select {
+				case exports <- clock():
+				case <-ctx.Done():
+				}
+			})
+	}()
+	defer func() { cancel(); <-finished }()
+	next := func() time.Time {
+		t.Helper()
+		select {
+		case at := <-exports:
+			return at
+		case <-ctx.Done():
+			t.Fatal("sweep did not run before the old monotonic deadline")
+			return time.Time{}
+		}
+	}
+	if at := next(); !at.Equal(start) {
+		t.Fatalf("startup sweep at %v", at)
+	}
+	select {
+	case <-exports:
+		t.Fatal("wall-clock probe repeated the sweep before the deadline")
+	case <-time.After(20 * time.Millisecond):
+	}
+	wake := start.Add(4*time.Hour + 17*time.Minute)
+	wall.Store(wake.UnixNano())
+	if at := next(); !at.Equal(wake) {
+		t.Fatalf("sweep at %v after wake %v", at, wake)
+	}
+	select {
+	case <-exports:
+		t.Fatal("missed sweeps were repeated after wake")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestSandboxAI2LoopKeepsSweepingWhilePublishersWaitForTheSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses the test producer's POSIX shell")
+	}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	python := filepath.Join(dir, ".venv", "bin", "python")
+	for _, p := range []string{source, filepath.Dir(python)} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(source, "FESH.csv"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(python, []byte(`#!/bin/sh
+case " $* " in
+  *" --sandbox-range-only "*) printf '%s\n' "$TRADERTIP_AI2_RANGE_CALENDAR" > range.tmp; mv range.tmp range-done.json ;;
+  *) : > ensemble-done ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const period = 20 * time.Millisecond
+	start := scheduleTestDay(10, 0)
+	open := make(chan struct{})
+	sweeps := make(chan struct{}, 8)
+	checks := make(chan struct{}, 8)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runAI2PythonLoop(ctx, dir, source, source, filepath.Join(dir, "predictions.json"), period,
+			"--quick --sandbox-range", func() {
+				select {
+				case sweeps <- struct{}{}:
+				default:
+				}
+			}, func() ai2RangeCalendar {
+				select {
+				case <-open:
+					return ai2RangeCalendar{CalendarID: "verified", CapturedAt: start.Add(sandboxAI2Step + sandboxAI2CloseWait),
+						ValidUntil: start.Add(time.Hour), Phases: map[string]*ai2RangePhase{"FESH": {From: start, Until: start.Add(time.Hour)}}}
+				default:
+					select {
+					case checks <- struct{}{}:
+					default:
+					}
+					return ai2RangeCalendar{}
+				}
+			}, nil)
+	}()
+	defer func() { cancel(); <-done }()
+
+	for checked := 0; checked < 4; checked++ {
+		select {
+		case <-checks:
+		case <-ctx.Done():
+			t.Fatal("scheduler stopped checking the calendar")
+		}
+	}
+	if len(sweeps) < 2 {
+		t.Fatal("the collection and settlement loop stopped while the market was closed")
+	}
+	for _, name := range []string{"range-done.json", "ensemble-done", "py-range-run.lock", "py-run.lock"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("producer started without an eligible phase: %s: %v", name, err)
+		}
+	}
+	close(open)
+	for ctx.Err() == nil {
+		body, err := os.ReadFile(filepath.Join(dir, "range-done.json"))
+		_, modelErr := os.Stat(filepath.Join(dir, "ensemble-done"))
+		if err == nil && modelErr == nil {
+			var snapshot ai2RangeCalendar
+			if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.CalendarID != "verified" || !snapshot.readyForPrediction() {
+				t.Fatalf("range producer did not receive its verified phase: %s (%v)", body, err)
+			}
+			cancel()
+			<-done
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				_, rangeLock := os.Stat(filepath.Join(dir, "py-range-run.lock"))
+				_, modelLock := os.Stat(filepath.Join(dir, "py-run.lock"))
+				if os.IsNotExist(rangeLock) && os.IsNotExist(modelLock) {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatal("test producers did not release their run locks")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("publishers did not wake after the first eligible candle")
 }
 
 // TestHasAI2CSV — ожидание первого экспорта: CSV в каталоге есть/нет.
@@ -80,66 +246,4 @@ func TestParsePyVersion(t *testing.T) {
 	if _, _, ok := parsePyVersion("3"); ok {
 		t.Fatal("версия без minor не должна разбираться")
 	}
-}
-
-// TestAI2RunLock — файл-замок прогона питона (py-run.lock): живой владелец
-// блокирует второй прогон, мёртвый (жёстко убитый) — перехватывается, после
-// Release замок снова свободен. Так прогон питона переживает рестарт движка
-// (питон не привязан к его контексту), а новый движок не плодит дубли.
-func TestAI2RunLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "py-run.lock")
-	// Живой владелец (наш PID) — захват и отказ в повторном.
-	if pid, ok := ai2TryRunLock(path); !ok || pid != os.Getpid() {
-		t.Fatalf("свободный замок должен захватываться нашим PID, got %d %v", pid, ok)
-	}
-	if _, ok := ai2TryRunLock(path); ok {
-		t.Fatal("повторный захват живого замка должен отказывать")
-	}
-	// Чужой живой PID в замке — тоже отказ.
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().Format(time.RFC3339))), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := ai2TryRunLock(path); ok {
-		t.Fatal("чужой живой замок должен отказывать")
-	}
-	// Мёртвый PID — перехват: запускаем и дожидаемся процесс, его PID мёртв.
-	cmd := exec.Command("true")
-	if err := cmd.Run(); err != nil {
-		t.Skipf("не удалось запустить тестовый процесс: %v", err)
-	}
-	dead := cmd.Process.Pid
-	if ai2ProcessAlive(dead) {
-		t.Skip("PID переработан системой — проверка живости ненадёжна в этом окружении")
-	}
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", dead, time.Now().Format(time.RFC3339))), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if pid, ok := ai2TryRunLock(path); !ok {
-		t.Fatalf("замок мёртвого PID %d должен перехватываться (got pid=%d ok=%v)", dead, pid, ok)
-	}
-	// Освобождение: файл удалён, замок снова свободен.
-	ai2ReleaseRunLock(path)
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("после Release файла замка быть не должно")
-	}
-	if _, ok := ai2TryRunLock(path); !ok {
-		t.Fatal("после Release замок должен захватываться")
-	}
-	// Зависший замок (старше ai2RunLockStale) — перехват даже с живым PID.
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().Add(-4*time.Hour).Format(time.RFC3339))), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := ai2TryRunLock(path); !ok {
-		t.Fatal("замок старше ai2RunLockStale должен перехватываться")
-	}
-	ai2ReleaseRunLock(path)
-	// Битое содержимое без времени — парсится с нулевым временем; живой PID свежего
-	// битого замка всё равно блокирует (сталк-защита от двойного прогона).
-	if err := os.WriteFile(path, []byte("9999999999"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if pid, at := parseAI2RunLock([]byte("9999999999")); pid == 0 || !at.IsZero() {
-		t.Fatalf("битый замок: ожидали PID без времени, got %d %v", pid, at)
-	}
-	ai2ReleaseRunLock(path)
 }

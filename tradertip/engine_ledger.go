@@ -345,9 +345,8 @@ func (e *Engine) applyFillRecordedSerial(ticker string, isBuy bool, shares int, 
 	if lp.qty != 0 && (prevQty == 0 || (prevQty < 0) != (lp.qty < 0)) && order != nil {
 		lp.entryPolicyID, lp.entryPolicyContextID = order.PolicyID, order.PolicyContextID
 	}
-	if lp.qty != 0 && prevQty != 0 && (prevQty < 0) == (lp.qty < 0) && ((isBuy && prevQty > 0 && lp.qty > prevQty) || (!isBuy && prevQty < 0 && lp.qty < prevQty)) && lp.entryDecision != nil && (decision == nil || decision.ID != lp.entryDecision.ID) {
-		lp.entryCaptured = false
-		lp.entryDecisionIssue = "multiple_entry_decisions"
+	if (isBuy && prevQty > 0 && lp.qty > prevQty) || (!isBuy && prevQty < 0 && lp.qty < prevQty) {
+		lp.recordAdditionDecision(ticker, isBuy, t, decision, order)
 	}
 	if isBuy && lp.qty > 0 {
 		e.recordInitialLongRiskLocked(ticker, lp, prevQty, shares, price, t, order)
@@ -363,13 +362,15 @@ func (e *Engine) applyFillRecordedSerial(ticker string, isBuy bool, shares int, 
 		}
 		pl.ObserveCash(t.In(risk.MSK).Format("2006-01-02"), delta)
 	}
-	if closed != nil && e.trades != nil {
+	closeQueued := closed != nil && e.trades != nil
+	if closeQueued {
 		e.closedOutbox = append(e.closedOutbox, *closed)
 		e.invalidateKellyControlLocked()
 	}
 	if closed != nil && closed.PnL < 0 {
 		e.recordLosingCloseLocked(closed, t)
 	}
+	policyProvider := e.tuneP
 	e.mu.Unlock()
 
 	if closed != nil {
@@ -391,7 +392,7 @@ func (e *Engine) applyFillRecordedSerial(ticker string, isBuy bool, shares int, 
 		// Cash was recorded once above, including partial fills and entry fees.
 		// Completed outcomes update strategy statistics without another cash delta.
 		if pl := e.cfg.Proactive; pl != nil {
-			if prevMul > 0 && learningEligible {
+			if prevMul > 0 && learningEligible && closed.ContextSource != multipleConfirmedEntryDecisions {
 				// Мягкий вход (ветки нет) — только статистика Full/Soft; веточный —
 				// ещё и строка реестра (OnClose пишет в branches.jsonl сам).
 				if prevExit != nil {
@@ -404,27 +405,25 @@ func (e *Engine) applyFillRecordedSerial(ticker string, isBuy bool, shares int, 
 		if e.saveStateSerial() != nil || !e.flushClosedOutboxSerial() {
 			return // no learning from a trade whose history is not committed
 		}
-		// Самоокупаемость (этап 6): каждая закрытая сделка идёт в роллинг-метрики
-		// (окно 20 торговых дней: P/L, PF, Sharpe, DD, R) — при потере
-		// самоокупаемости контур запрещает новые входы, сохраняя ограничения.
+		// With a history store the durable reporter consumed this close before
+		// acknowledgement. Keep compatibility for numeric reporters and engines
+		// without a store on the live fill path.
 		tuneEligible := learningEligible
-		if e.tuneP != nil && learningEligible {
-			if reporter, ok := e.tuneP.(tune.FinancialTradeReporter); ok {
-				if err := reporter.ReportTrade(*closed, t); err != nil {
-					log.Printf("[auto-tune] trade outcome rejected: %v", err)
-					tuneEligible = false
-					e.HoldNewEntries("financial outcome reporter rejected history: " + err.Error())
+		if policyProvider != nil && learningEligible {
+			if reporter, ok := policyProvider.(tune.FinancialTradeReporter); ok {
+				if !closeQueued {
+					tuneEligible = e.reportPolicyTrade(reporter, *closed, t)
 				}
 			} else {
-				e.tuneP.Report(t, closed.PnL, closed.RMultiple)
+				policyProvider.Report(t, closed.PnL, closed.RMultiple)
+				e.latchPolicyFailure(policyProvider)
 			}
-			e.latchPolicyFailure(e.tuneP)
 		}
 		// Контур самонастройки (этап 4): исход сделки учитывается бандитом ячеек
 		// контекста (--auto-tune observe|apply). Только сделки с ЖИВЫМ снимком
 		// контекста входа (setEntry): восстановленные постфактум (raw-replay) и
 		// принятые от брокера ("") в обучение не идут — не выдумывать данные.
-		if e.tuneP != nil && closed.ContextSource == "snapshot" && tuneEligible {
+		if policyProvider != nil && closed.ContextSource == "snapshot" && tuneEligible {
 			if et := trades.DecisionTime(*closed); !et.IsZero() {
 				ctx := tune.EntryCtx{
 					Hour:     et.In(risk.MSK).Hour(),
@@ -437,7 +436,7 @@ func (e *Engine) applyFillRecordedSerial(ticker string, isBuy bool, shares int, 
 				}
 				out := tune.Outcome{TradeID: closed.ID, PnL: closed.PnL, Win: closed.Win,
 					Notional: closed.EntryPrice * float64(closed.Qty)}
-				e.tuneP.Observe(ctx, out, t)
+				policyProvider.Observe(ctx, out, t)
 			}
 		}
 		if researcher := e.Model(); researcher != nil && learningEligible && closed.ContextSource == "snapshot" {
@@ -450,7 +449,7 @@ func (e *Engine) applyFillRecordedSerial(ticker string, isBuy bool, shares int, 
 		// Configured history stores deliver admission from the durable outbox
 		// before acknowledgement. Do not deliver it a second time here. Keep
 		// the existing in-memory controller API for engines without a store.
-		if e.trades == nil {
+		if !closeQueued {
 			e.accountAdaptiveOutcome(*closed)
 		}
 		if learningEligible {
@@ -583,16 +582,24 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		}
 		accountingIssue += "account: " + accountIssue
 	}
-	score := meanOf(lp.entryInd)
-	if lp.entryDecision != nil {
-		score = lp.entryDecision.Score
+	entry := lp
+	contextSource := snapshotSource(lp.entryCaptured && lp.entryDecision != nil && lp.entryDecisionIssue == "")
+	if lp.entryDecisionIssue == multipleConfirmedEntryDecisions && lp.entryDecision != nil && lp.entryDecision.Validate() == nil {
+		// Cash and initial risk still come from the entire position. Individual
+		// entry contexts remain attached to their original executions.
+		entry = &ledgerPos{}
+		contextSource = multipleConfirmedEntryDecisions
+	}
+	score := meanOf(entry.entryInd)
+	if entry.entryDecision != nil {
+		score = entry.entryDecision.Score
 	}
 	return &trades.Trade{
 		CashFlow:      trades.CopyLifecycleCash(lp.cashFlow),
 		PnLPctBasis:   basis,
 		InitialRisk:   trades.CopyInitialRisk(lp.initialRisk),
-		EntryDecision: trades.CopyEntryDecision(lp.entryDecision), EntryDecisionIssue: lp.entryDecisionIssue,
-		PolicyID: lp.entryPolicyID, PolicyContextID: lp.entryPolicyContextID,
+		EntryDecision: trades.CopyEntryDecision(entry.entryDecision), EntryDecisionIssue: entry.entryDecisionIssue,
+		PolicyID: entry.entryPolicyID, PolicyContextID: entry.entryPolicyContextID,
 		ID:               fmt.Sprintf("%s-%d", ticker, time.Now().UnixNano()),
 		Ticker:           ticker,
 		Qty:              lp.opened,
@@ -607,21 +614,21 @@ func makeClosedTrade(e *Engine, ticker string, lp *ledgerPos, exitPrice float64,
 		Commission:       lp.commission,
 		RMultiple:        rMult,
 		Reason:           reason,
-		Regime:           lp.entryRegime,
+		Regime:           entry.entryRegime,
 		Score:            score, // actual decision score when its sealed record exists
-		Vol:              lp.entryVol,
-		Ind:              lp.entryInd,
-		EntryRvol:        lp.entryRvol, EntryDrop: lp.entryDrop,
-		EntryVwap: lp.entryVwap, EntryVwapPct: lp.entryVwapPct,
-		EntryTrendOK: lp.entryTrendOK, EntryHTFOK: lp.entryHTFOK, EntryHTFDown: lp.entryHTFDown,
-		EntryGatePeak: lp.entryGatePeak, EntryGateKnife: lp.entryGateKnife, EntryGateWall: lp.entryGateWall,
-		EntryStrats: lp.entryStrats,
+		Vol:              entry.entryVol,
+		Ind:              entry.entryInd,
+		EntryRvol:        entry.entryRvol, EntryDrop: entry.entryDrop,
+		EntryVwap: entry.entryVwap, EntryVwapPct: entry.entryVwapPct,
+		EntryTrendOK: entry.entryTrendOK, EntryHTFOK: entry.entryHTFOK, EntryHTFDown: entry.entryHTFDown,
+		EntryGatePeak: entry.entryGatePeak, EntryGateKnife: entry.entryGateKnife, EntryGateWall: entry.entryGateWall,
+		EntryStrats: entry.entryStrats,
 		// Only a captured original decision supplies snapshot context.
-		EntryTurnover:  lp.entryTurnover,
-		EntryBreadth:   lp.entryBreadth,
-		ContextSource:  snapshotSource(lp.entryCaptured && lp.entryDecision != nil && lp.entryDecisionIssue == ""),
-		ProfileVersion: lp.entryTuneVer,
-		Strategy:       lp.entryStrat,
+		EntryTurnover:  entry.entryTurnover,
+		EntryBreadth:   entry.entryBreadth,
+		ContextSource:  contextSource,
+		ProfileVersion: entry.entryTuneVer,
+		Strategy:       entry.entryStrat,
 		Win:            pnl > 0,
 		IsShort:        isShort,
 		// Выход искажён ошибками брокера, если по тикеру к моменту закрытия брокер уже
