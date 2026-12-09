@@ -224,7 +224,9 @@ def test_iteration_number_no_off_by_one(env):
                         actor="owner")
     again = goals.next_iteration(goal_id, actor="owner")
     second_task = again["run"]["task_ids"][-1]
-    assert "Итерация 2" in store.read_task(second_task)["text"]
+    assert "итерация 2" in store.read_task(second_task)["text"]
+    # T3490: заголовок задачи-итерации без хэша цели
+    assert "[Goal" not in store.read_task(second_task)["text"]
 
 
 def test_next_iteration_replans(env):

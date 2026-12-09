@@ -34,6 +34,7 @@ const AGENT_LABELS: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
   opencode: "OpenCode",
+  "gpt-oss": "GPT-OSS",
 };
 
 function fmtClaimDate(raw?: string): string {
@@ -95,13 +96,22 @@ export function cleanMd(s: string): string {
  *  Знания, Агенты, Поиск); служебные разделы — в меню «Ещё». «Мои дела» —
  *  на первом уровне (уточнение владельца 20.11, T1314: не прятать за «Ещё»). */
 export const PRIMARY_NAV: Array<{
-  id: "home" | null | "skills" | "knowledge" | "agents" | "search" | "clone";
+  id:
+    | "home"
+    | null
+    | "skills"
+    | "knowledge"
+    | "agents"
+    | "search"
+    | "clone"
+    | "goals";
   icon: string;
   label: string;
 }> = [
   { id: "home", icon: "🏠", label: "Главная" },
   { id: null, icon: "📋", label: "Задачи" },
   { id: "clone", icon: "🗂", label: "Мои дела" },
+  { id: "goals", icon: "🎯", label: "Цели" },
   { id: "skills", icon: "🧩", label: "Скилы" },
   { id: "knowledge", icon: "🧠", label: "Знания" },
   { id: "agents", icon: "🤖", label: "Агенты" },
@@ -555,7 +565,7 @@ export default function ContextSidebar({
             Агенты · запущено {agentSlots} · занято {agentActive} ▾
           </summary>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {health ? ["claude", "codex", "opencode"].map((name) => {
+            {health ? ["claude", "codex", "opencode", "gpt-oss"].map((name) => {
               const info = health?.orchestrator?.agents?.[name];
               const count = info?.alive_slots?.length ?? 0;
               const active = info?.active ?? 0;

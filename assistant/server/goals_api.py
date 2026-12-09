@@ -7,6 +7,7 @@ POST /api/goals/{id}/start|pause|resume|cancel — управление цикл
 POST /api/goals/{id}/evaluate        — привилегированный вызов оценки
 POST /api/goals/{id}/next-iteration  — следующая итерация (решение владельца)
 POST /api/goals/{id}/close-not-achieved — закрыть как недостигнутую (владелец)
+PUT  /api/goals/{id}                  — отредактировать цель (только черновик)
 
 Права: мутации и evaluate — владелец либо агент с живой арендой
 (policy.context_for); чтение — всем локальным.
@@ -79,6 +80,16 @@ def goal_view(goal_id: str):
     try:
         from server import goal_loop
         return goal_loop.goal_view(goal_id)
+    except goals.GoalError as e:
+        raise _err(e)
+
+
+@router.put("/{goal_id}")
+def goal_update(goal_id: str, payload: dict, request: Request):
+    """Редактирование цели: разрешено только черновику (см. goals.update_goal)."""
+    actor = _actor(request)
+    try:
+        return goals.update_goal(goal_id, payload or {}, actor=actor)
     except goals.GoalError as e:
         raise _err(e)
 

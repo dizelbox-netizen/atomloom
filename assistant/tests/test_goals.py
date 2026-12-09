@@ -97,6 +97,58 @@ def test_validation_rejects_bad_payloads(client):
         assert r.json()["detail"]["code"] == code, over
 
 
+def test_update_draft_goal(client):
+    """PUT по черновику правит поля; после правки цель стартует с новыми."""
+    r = client.post("/api/goals", json=_goal_payload())
+    gid = r.json()["goal_id"]
+    r = client.put(f"/api/goals/{gid}", json=_goal_payload(
+        title="Уменьшить p95 на 30%", baseline=500.0, target=350.0))
+    assert r.status_code == 200, r.text
+    doc = r.json()
+    assert doc["title"] == "Уменьшить p95 на 30%"
+    assert doc["baseline"] == 500.0 and doc["target"] == 350.0
+    assert doc["revision"] == 2
+    # timeline хранит событие правки
+    tl = client.get(f"/api/goals/{gid}/timeline").json()["timeline"]
+    assert any(e["event"] == "updated" for e in tl)
+    # после правки цель стартует с новыми значениями
+    r = client.post(f"/api/goals/{gid}/start")
+    assert r.status_code == 200
+    assert r.json()["baseline"] == 500.0
+
+
+def test_update_rejected_for_non_draft(client):
+    """Редактировать можно только черновик: у активной цели метрика
+    зафиксирована — иначе baseline обесценивается."""
+    gid, _ = _create_active(client)
+    r = client.put(f"/api/goals/{gid}", json=_goal_payload(baseline=1.0))
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "bad_status"
+
+
+def test_update_validates_like_create(client):
+    gid = client.post("/api/goals", json=_goal_payload()).json()["goal_id"]
+    r = client.put(f"/api/goals/{gid}", json=_goal_payload(baseline="много"))
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]["code"] == "bad_number"
+
+
+def test_iteration_task_title_has_no_goal_id_hash(client):
+    """Уточнение владельца (T3490): в заголовке задачи-итерации не должно
+    быть хэша вида [Goal g-…] — только человекопонятная формулировка."""
+    payload = _goal_payload()
+    payload.pop("allowed_actions", None)  # дефолт ["task.create"]
+    r = client.post("/api/goals", json=payload)
+    gid = r.json()["goal_id"]
+    r = client.post(f"/api/goals/{gid}/start")
+    task_id = r.json()["run"]["task_ids"][0]
+    task = store.read_task(task_id)
+    assert "[Goal" not in task["text"]
+    assert task["text"].startswith("🎯 Цель: ")
+    # goal_id доступен исполнителю служебно — в тегах задачи
+    assert gid in (task.get("tags") or [])
+
+
 def test_goal_not_found_404(client):
     assert client.get("/api/goals/g-00000000").status_code == 404
     assert client.get("/api/goals/g-00000000/timeline").status_code == 404

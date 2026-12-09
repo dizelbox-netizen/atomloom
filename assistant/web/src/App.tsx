@@ -37,6 +37,7 @@ const DayPlanPage = lazy(() => import("./components/DayPlanPage"));
 const LearningWindow = lazy(() => import("./components/LearningWindow"));
 const ContactsPanel = lazy(() => import("./components/ContactsPanel"));
 const ExternalAgentsPage = lazy(() => import("./components/ExternalAgentsPage"));
+const GoalsPage = lazy(() => import("./components/GoalsPage"));
 
 /** Разделы, открываемые ПОЛНЫМИ СТРАНИЦАМИ (T407v4, уточнение владельца
  *  16:38: «настройки — не всплывающее окно, а полностью страница на всю
@@ -62,6 +63,7 @@ export type PageId =
   | "dayplan"
   | "contacts"
   | "commitments"
+  | "goals"
   | "inbox"
   | "external"
   | "compute";
@@ -86,6 +88,7 @@ export const PAGE_TITLES: Record<PageId, string> = {
   dayplan: "План дня",
   contacts: "Контакты",
   commitments: "Обязательства",
+  goals: "Цели",
   inbox: "Inbox",
   external: "Внешние исполнители",
   compute: "Компьютеры",
@@ -227,6 +230,7 @@ export default function App() {
       w === "search" ||
       w === "docs" ||
       w === "learning" ||
+      w === "goals" ||
       w === "attention"
     ) {
       setPage(w as PageId);
@@ -484,7 +488,12 @@ export default function App() {
               <AgentsPanel onClose={closePage} onOpenDiagnostics={() => openPage("diagnostics")} />
             )}
             {page === "settings" && <SettingsPanel onClose={closePage} />}
-            {page === "diagnostics" && <DiagnosticsPanel onClose={closePage} onOpenTask={openTask} />}
+            {page === "diagnostics" && <DiagnosticsPanel onClose={closePage} onOpenTask={openTask} onOpenGoals={() => openPage("goals")} />}
+            {page === "goals" && (
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю цели…</div>}>
+                <GoalsPage />
+              </Suspense>
+            )}
             {page === "clone" && (
               <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю дела…</div>}>
                 <ChiefOfStaffPage onClose={closePage} onOpenTask={openTask} chiefSignal={chief.signal} />

@@ -256,6 +256,27 @@ def create_goal(payload: dict, actor: str = "owner") -> dict:
     return _view(doc)
 
 
+def update_goal(goal_id: str, payload: dict, actor: str = "owner") -> dict:
+    """Редактирование цели. Разрешено только черновику: после старта метрика
+    зафиксирована — менять её «на ходу» значило бы обесценить baseline."""
+    doc = get_goal(goal_id)
+    if doc["status"] != GOAL_DRAFT:
+        raise GoalError(
+            f"редактировать можно только черновик (статус цели «{doc['status']}»)",
+            "bad_status")
+    fields = _validate(payload or {})
+    doc.update(fields)
+    doc["revision"] += 1
+    try:
+        from server import goal_spec
+        doc["spec"] = goal_spec.build_spec(payload or {}, fields)
+    except Exception:
+        pass  # UNDERSTAND не блокирует правку цели
+    _append(doc, "updated", actor, f"baseline={doc['baseline']}, "
+            f"target={doc['target']}")
+    return _view(doc)
+
+
 def _require_active(doc: dict) -> None:
     if doc["status"] == GOAL_ACTIVE and doc.get("run"):
         return
@@ -324,10 +345,10 @@ def _create_iteration_task(doc: dict, actor: str,
     n = len((doc.get("run") or {}).get("task_ids") or []) + 1
     unit = doc["success_metric"].get("unit") or ""
     text = (
-        f"[Goal {doc['goal_id']}] Итерация {n}: двигать метрику "
-        f"«{doc['title']}» с {doc['baseline']} к {doc['target']} {unit}".strip()
-        + f". По завершении измерить метрику и вызвать evaluate цели "
-          f"{doc['goal_id']} с доказательствами.")
+        f"🎯 Цель: «{doc['title']}» — итерация {n}: двигать метрику "
+        f"с {doc['baseline']} к {doc['target']} {unit}".strip()
+        + f". По завершении измерить метрику и вызвать evaluate этой цели "
+          f"с доказательствами (goal_id — в тегах задачи).")
     if plan_doc:
         try:
             from server import goal_planner

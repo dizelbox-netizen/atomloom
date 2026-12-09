@@ -86,6 +86,14 @@ export function CommandPaletteInner({
         run: () => onOpenPage('knowledge'),
       },
       {
+        id: 'goals',
+        label: 'Цели',
+        hint: 'долгоживущие цели с измеримой метрикой',
+        icon: '🎯',
+        keywords: 'цели goals автопилот метрика итерации',
+        run: () => onOpenPage('goals'),
+      },
+      {
         id: 'skills',
         label: 'Скилы',
         icon: '🧩',

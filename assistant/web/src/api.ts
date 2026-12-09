@@ -262,6 +262,12 @@ export const createGoal = (payload: Record<string, unknown>) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+export const updateGoal = (id: string, payload: Record<string, unknown>) =>
+  api<Goal>(`/api/goals/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 export const listGoals = () => api<{ goals: Goal[] }>("/api/goals");
 export const getGoal = (id: string) => api<Goal>(`/api/goals/${id}`);
 export const goalAction = (id: string, action: string) =>

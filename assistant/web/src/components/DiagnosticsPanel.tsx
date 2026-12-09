@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import ActionPlansPanel from "./ActionPlansPanel";
-import GoalsPanel from "./GoalsPanel";
 import TestFactoryPanel from "./TestFactoryPanel";
 import BugReproPanel from "./BugReproPanel";
 import Page from "./ui/Page";
@@ -56,9 +55,11 @@ function fmtRate(v?: number | null): string {
   return v == null ? "нет данных" : `${(v * 100).toFixed(1)} %`;
 }
 
-export default function DiagnosticsPanel({ onClose, onOpenTask }: {
+export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
   onClose: () => void;
   onOpenTask?: (id: string) => void;
+  /** T3490: открыть раздел «Цели» (панель целей из диагностики убрана). */
+  onOpenGoals?: () => void;
 }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [metrics, setMetrics] = useState<LlmMetrics | null>(null);
@@ -501,9 +502,20 @@ export default function DiagnosticsPanel({ onClose, onOpenTask }: {
             </section>
           )}
 
-          {/* Автопилот целей (фича 01/30, T1501): цели с измеримым
-              критерием, итерации, оценки по доказательствам */}
-          <GoalsPanel />
+          {/* Автопилот целей (T3490): панель переехала в раздел «Цели» */}
+          <section className="rounded-xl border border-edge bg-panel-2/30 p-3">
+            <h3 className="text-sm font-semibold mb-1">Цели</h3>
+            <p className="text-xs text-muted mb-2">
+              Автопилот целей вынесен в отдельный раздел: карточки с
+              прогрессом, типизированные формы создания и редактирования.
+            </p>
+            <button
+              className="text-xs px-2 py-1 rounded-lg border border-accent text-accent hover:bg-accent/10"
+              onClick={onOpenGoals}
+            >
+              Открыть «Цели» →
+            </button>
+          </section>
 
           {/* Предпросмотр последствий (фича 21/30, T1499): планы изменений
               агентов — approve/apply владельцем */}
