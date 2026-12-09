@@ -220,6 +220,22 @@ def amend_plan(items: list, previous: str, text: str, kind: str) -> list | None:
     return out if changed else None
 
 
+# Капы intent-карточки (T3469, 09.12): amend_intent копирует ВСЕ уточнения
+# владельца в requirements/changes при каждом сообщении — без капы карточка
+# растёт неограниченно (T3174: intent = 2 МБ, файл 7.9 МБ, парсится при
+# каждом обращении). Полная история остаётся в notes/журнале; в intent —
+# компактная карточка: последние N записей, каждая не длиннее лимита.
+INTENT_MAX_ENTRIES = 50
+_INTENT_MAX_LEN = 2000
+
+
+def _cap_intent_strings(items: list[str], *, max_entries: int = INTENT_MAX_ENTRIES,
+                        max_len: int = _INTENT_MAX_LEN) -> list[str]:
+    """Последние max_entries строк, каждая обрезана до max_len (маркер «…»)."""
+    kept = [s if len(s) <= max_len else s[:max_len] + "…" for s in items]
+    return kept[-max_entries:]
+
+
 def amend_intent(task: dict, text: str, kind: str, *, at: str,
                  previous: str | None = None, explicit: dict | None = None) -> dict | None:
     """Уточнение обновляет карточку, сохраняя исходные ограничения и источник."""
@@ -252,8 +268,8 @@ def amend_intent(task: dict, text: str, kind: str, *, at: str,
         if requirement not in requirements:
             requirements.append(requirement)
         changes.append(f"{change_prefix}{update['at'] or at}, {update['kind']}): {update['text']}")
-    current["requirements"] = requirements
-    current["changes"] = changes
+    current["requirements"] = _cap_intent_strings(requirements)
+    current["changes"] = _cap_intent_strings(changes)
     if constraints or "constraints" in current:
         current["constraints"] = constraints
     return current

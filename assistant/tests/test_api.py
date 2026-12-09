@@ -1676,6 +1676,45 @@ def test_list_brief_strips_heavy_fields(client):
     assert len(full["text"]) > 1000
 
 
+def test_list_brief_drops_intent_and_handoff(client):
+    """T3469 (09.12): intent и handoff уходят из brief-списка — борда их не
+    читает, а на больших карточках они больше половины payload (T3174:
+    intent 2 МБ). Панель задачи берёт их из GET /api/tasks/{id}."""
+    tid = client.post("/api/tasks", json={"text": "задача с intent"}).json()["id"]
+    client.patch(f"/api/tasks/{tid}", json=dict(
+        intent={"mode": "execute", "goal": "цель",
+                "requirements": ["требование"], "changes": ["источник"]}))
+    store.update_task(tid, handoff={"goal": "цель", "done": "сделано"})
+    lst = client.get("/api/tasks", params={"brief": "1"}).json()
+    row = next(x for x in lst if x["id"] == tid)
+    assert "intent" not in row
+    assert "handoff" not in row
+    # полная карточка и WS-вариант карточки intent сохраняют
+    full = client.get(f"/api/tasks/{tid}").json()
+    assert full["intent"]["mode"] == "execute"
+    assert full["handoff"]["goal"] == "цель"
+
+
+def test_amend_intent_capped(client):
+    """T3469 (09.12): intent-карточка не растёт неограниченно — amend_intent
+    копил ВСЕ уточнения владельца в requirements/changes (T3174: intent
+    = 2 МБ). Капа: последние 50 записей, каждая не длиннее 2000 знаков."""
+    from server import note_kind
+    task = {"id": "2026-12-09-T1", "text": "задача", "title": "задача",
+            "notes": []}
+    long_text = "уточнение " * 500  # 5000 знаков
+    for i in range(60):
+        task["notes"].append(f"2026-12-09T10:00:{i:02d}: {long_text}")
+    intent = note_kind.amend_intent(task, "", "clarify", at="2026-12-09T10:00:00")
+    assert intent is not None
+    assert len(intent["requirements"]) <= note_kind.INTENT_MAX_ENTRIES
+    assert len(intent["changes"]) <= note_kind.INTENT_MAX_ENTRIES
+    assert all(len(r) <= note_kind._INTENT_MAX_LEN + 1 for r in intent["requirements"])
+    assert all(len(c) <= note_kind._INTENT_MAX_LEN + 1 for c in intent["changes"])
+    # последние записи сохранены (свежий контекст не теряется)
+    assert any("10:00:59" in c for c in intent["changes"])
+
+
 def test_get_task_etag_304(client):
     """T442: повторный GET с If-None-Match по тому же updated — 304 без тела;
     после уточнения updated меняется — снова 200."""
@@ -2076,6 +2115,22 @@ def test_patch_task_intent(client):
                         json=dict(intent="не словарь")).status_code == 400
 
 
+def test_patch_task_intent_capped(client):
+    """T3469 (09.12): PATCH intent режет списки requirements/changes до
+    капы — intent-карточка компактна, архив остаётся в notes/журнале."""
+    from server import note_kind
+    tid = client.post("/api/tasks", json=dict(text="задача")).json()["id"]
+    big = ["x" * 3000] * 60
+    client.patch(f"/api/tasks/{tid}", json=dict(
+        intent={"mode": "execute", "goal": "цель",
+                "requirements": big, "changes": big}))
+    saved = client.get(f"/api/tasks/{tid}").json()["intent"]
+    assert len(saved["requirements"]) == note_kind.INTENT_MAX_ENTRIES
+    assert len(saved["changes"]) == note_kind.INTENT_MAX_ENTRIES
+    assert all(len(v) <= note_kind._INTENT_MAX_LEN + 1
+               for v in saved["requirements"] + saved["changes"])
+
+
 def test_subtask_parent_link(client):
     """T789 (13.11): структурная связь «дочерняя задача → родитель» через API.
     POST /api/tasks с parent связывает сразу; PATCH /api/tasks/<id> с parent
@@ -2174,6 +2229,27 @@ def test_note_edit_replaces_text_and_resume(client):
     r = client.patch(f"/api/tasks/{tid}/note/0", json={"text": "Фон темнее, уже и синее"})
     assert r.status_code == 200
     assert r.json()["status"] == "open"
+
+
+def test_note_edit_agent_note_by_agent(client):
+    """T2885 (поручение владельца 03.12): агент правит СВОЮ заметку
+    (галочки плана этапа в карточке :::plan) — PATCH с actor="agent".
+    Только замена текста с префиксом «[агент] », без семантики уточнения
+    владельца: план, попытки и статус не меняются. Без actor — 400."""
+    tid = client.post("/api/tasks", json={"text": "этап с планом"}).json()["id"]
+    client.post(f"/api/tasks/{tid}/note", json={"text": ":::plan\n- [ ] Шаг один\n- [ ] Шаг два\n:::", "actor": "agent"})
+    notes = client.get(f"/api/tasks/{tid}").json()["notes"]
+    idx = next(i for i, n in enumerate(notes) if "[агент]" in n)
+    updated = ":::plan\n- [x] Шаг один\n- [ ] Шаг два\n:::"
+    r = client.patch(f"/api/tasks/{tid}/note/{idx}", json={"text": updated, "actor": "agent"})
+    assert r.status_code == 200
+    notes = client.get(f"/api/tasks/{tid}").json()["notes"]
+    assert any("[агент]" in n and "- [x] Шаг один" in n for n in notes)
+    card = client.get(f"/api/tasks/{tid}").json()
+    assert card["plan"] == []
+    assert card["status"] in ("open", "in_progress")
+    r = client.patch(f"/api/tasks/{tid}/note/{idx}", json={"text": "подделка"})
+    assert r.status_code == 400
 
 
 def test_clone_status_board(client):

@@ -79,7 +79,15 @@ case "$AGENT" in
   # его через шлюз o3 (config в ~/.o3-cli/o3_plugin_agent/codex) — проверено,
   # отвечает. Абсолютный путь: launchd PATH не содержит ~/.o3-cli/bin.
   # --json (T331): JSONL-события (reasoning/команды) → живой чат задачи.
-  codex)    CAPS="bash,web,files"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent codex exec --json) ;;
+  codex)
+    CAPS="bash,web,files,mcp"
+    CLI=(/Users/edudorov/.o3-cli/bin/o3 agent codex exec --json)
+    # Рабочие репозитории Mole и других сервисов лежат рядом с soft.
+    CODEX_WORKDIR="$(pwd -P)"
+    if [[ "$CODEX_WORKDIR" == */oms/go/soft/assistant ]]; then
+      CLI+=(--add-dir "${CODEX_WORKDIR%/soft/assistant}")
+    fi
+    ;;
   # claude тоже через o3-обёртку (25.10, вечер): голый `claude -p` в headless
   # берёт модель claude-agentllm-default[1m], шлюз её не распознаёт →
   # «Request timed out» → rc=1 → задача по кругу десятки раз за день.
@@ -87,6 +95,20 @@ case "$AGENT" in
   # --output-format stream-json --verbose (T331): мысли/инструменты claude
   # стримятся JSONL-событиями → живой чат задачи (проверено пробой 30.10).
   claude)   CAPS="bash,web,files,mcp"; CLI=(/Users/edudorov/.o3-cli/bin/o3 agent claude -p "${LIGHT_FLAGS[@]+"${LIGHT_FLAGS[@]}"}" --output-format stream-json --verbose) ;;
+  # gpt-oss (T3414): локальная модель Qwen3.5-9B-MLX-4bit через omlx launch
+  # claude — omlx выставляет ANTHROPIC_BASE_URL на локальный omlx-сервер
+  # (порт 8000) и пробрасывает лишние аргументы в claude. Абсолютный путь:
+  # launchd PATH не содержит /opt/homebrew/bin. MCP-задачи не берём
+  # (консервативно, как opencode) — мост доступен и без caps mcp.
+  gpt-oss)  CAPS="bash,web,files"
+            # Бюджет thinking (T3414, апрув владельца 08.12 - "мягче - 4096"):
+            # без лимита 20B-модель надумывает ~32К токенов на шаг (замер:
+            # 34,2 ток/с, ~16 мин только на рассуждения). Claude передаёт
+            # бюджет в omlx - тот принудительно закрывает канал рассуждений
+            # (omlx 0.8.6rc1: server.py _resolve_thinking_budget ->
+            # scheduler.py ThinkingBudgetProcessor).
+            export MAX_THINKING_TOKENS=4096
+            CLI=(/opt/homebrew/bin/omlx launch claude --model Qwen3.5-9B-MLX-4bit -p "${LIGHT_FLAGS[@]+"${LIGHT_FLAGS[@]}"}" --output-format stream-json --verbose) ;;
   *)        CAPS="${AGENT_LOOP_CAPS:-bash,web,files}"; CLI=() ;;
 esac
 
@@ -196,6 +218,7 @@ trap cleanup EXIT
 echo $$ > "$PIDFILE"
 printf '%s\n' "$SCRIPT_INODE" > "state/runtime/agent-loop-${AGENT_ID}.script-inode"
 log "▶ цикл $AGENT_ID запущен (pid $$, caps=$CAPS)"
+rm -f "state/runtime/agent-loop-${AGENT}.parked" 2>/dev/null || true
 
 # heartbeat-файл цикла: супервизор и /api/health судят о живости по mtime
 # (ps/kill могут быть запрещены песочницей — mtime честнее процесса).
@@ -243,6 +266,7 @@ case "$AGENT" in
   opencode) PROBE_DIR="$HOME/.local/share/opencode/log" ;;
   codex)    PROBE_DIR="$HOME/.codex" ;;
   claude)   PROBE_DIR="$HOME/.claude" ;;
+  gpt-oss)  PROBE_DIR="$HOME/.claude" ;;
   *)        PROBE_DIR="$HOME" ;;
 esac
 if ! { mkdir -p "$PROBE_DIR" 2>/dev/null && ( : > "$PROBE_DIR/.rw-probe-$$" ) 2>/dev/null; }; then
@@ -287,10 +311,12 @@ agent_ok() {
     # 150 с: o3-обёртка отвечает за ~60–90 с, 90 с было впритык
     opencode) run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent opencode run --auto 'Ответь ровно одним словом: пинг' </dev/null ;;
     # 150 с: o3-обёртка с шлюзом отвечает за 60–100 с, 90 с было впритык
-    codex)    run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent codex exec 'Ответь ровно одним словом: пинг' </dev/null ;;
+    codex)    run_with_timeout 150 "${CLI[@]}" 'Ответь ровно одним словом: пинг' </dev/null ;;
     # 25.10: и claude пингуем — день голый `claude -p` молча висел по 15 мин
     # (модель default не распознавалась шлюзом, rc=1, задача по кругу).
     claude)   run_with_timeout 150 /Users/edudorov/.o3-cli/bin/o3 agent claude -p 'Ответь ровно одним словом: пинг' </dev/null ;;
+    # gpt-oss: локальная модель отвечает за секунды, 150 с — с запасом
+    gpt-oss)  run_with_timeout 150 /opt/homebrew/bin/omlx launch claude --model Qwen3.5-9B-MLX-4bit -p 'Ответь ровно одним словом: пинг' </dev/null ;;
     *)        return 0 ;;
   esac
   local PROBE_RC=$?
@@ -439,15 +465,29 @@ while true; do
   if ! python3 -c 'import json,sys
 try:
     sys.exit(0 if json.load(open("state/meta/agents.json")).get(sys.argv[1], True) else 1)
-except Exception:
-    sys.exit(0)' "$AGENT" 2>/dev/null; then
+except Exception as exc:
+    # Дефект 1 (T3447): молчаливый fail-open — повреждённый agents.json
+    # неотличим от «файла нет». Пишем причину в лог цикла.
+    try:
+        open(sys.argv[2], "a").write(
+            "%s agents.json не читается (%s) — считаю агента включённым\n"
+            % (sys.argv[3], exc))
+    except Exception:
+        pass
+    sys.exit(0)' "$AGENT" "$LOG" "$(date -u +%H:%M:%S)" 2>/dev/null; then
     if [ "${DISABLED_LOGGED:-0}" != "1" ]; then
       log "⏸ агент ${AGENT} выключен владельцем (state/meta/agents.json) — новые задачи не беру"
       DISABLED_LOGGED=1
     fi
     [ "$MODE" = "once" ] && { rm -f "$PIDFILE"; exit 0; }
+    # маркер паузы (03.12, T3094): autoscale не гасит спящий цикл выключенного
+    # агента — launchd KeepAlive (assistant.agent-loop.<agent>.plist) поднимал
+    # убитый снова, пара «stop - respawn» давала ~5400 циклов за 4 суток.
+    # Спящий цикл сам не берёт задачи; маркер снимается ниже при включении.
+    printf '%s\n' "$$" > "state/runtime/agent-loop-${AGENT}.parked" 2>/dev/null || true
     sleep "$POLL_S"; continue
   elif [ "${DISABLED_LOGGED:-0}" = "1" ]; then
+    rm -f "state/runtime/agent-loop-${AGENT}.parked" 2>/dev/null || true
     log "▶ агент ${AGENT} снова включён — продолжаю разбор очереди"
     DISABLED_LOGGED=0
   fi
@@ -1045,7 +1085,7 @@ spawn_agent
         log "🔔 уточнения владельца изменились на $TASK_ID — перезапускаю агента ($RESTARTS/$MAX_RESTARTS)"
         kill_tree "$AG_PID"
         wait "$AG_PID" 2>/dev/null || true
-        spawn_agent "Уточнения владельца изменились. Сверь их полный список в секции «Уточнения», обнови результат и продолжи с подтверждённых шагов. СНАЧАЛА опубликуй в чат задачи план этапа — чек-лист в :::plan-блоке (рендер как вкладка «План»: чекбоксы - [ ]/x, нумерация, вложенность, детали в свёртке; конкретные действия: название ветки и текст коммита для пуша, полный текст публикаций, SQL-запросы, списки значений — см. LOOP_PROMPT.md п. 4), ПОТОМ выполняй."
+        spawn_agent "Уточнения владельца изменились. Сверь их полный список в секции «Уточнения», обнови результат и продолжи с подтверждённых шагов. СНАЧАЛА опубликуй в чат задачи план этапа — чек-лист в :::plan-блоке (рендер как вкладка «План»: чекбоксы - [ ]/x, нумерация, вложенность, детали в свёртке; конкретные действия: название ветки и текст коммита для пуша, полный текст публикаций, SQL-запросы, списки значений — см. LOOP_PROMPT.md п. 4); выполненный пункт помечай галочкой - [x] ПРАВКОЙ САМОЙ КАРТОЧКИ: PATCH /api/tasks/<id>/note/<index> с actor=agent и полным новым текстом карточки (index = notes_count-1; при 400 «не редактируется» — короткая отметка в чат), ПОТОМ выполняй."
         continue
       fi
       if [ "${CAP_NOTED:-}" != "$N" ]; then

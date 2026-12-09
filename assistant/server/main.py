@@ -329,18 +329,26 @@ async def _autopilot_loop() -> None:
 
 
 _ORPHAN_HB_RE = re.compile(r"while true.*?/api/tasks/([\w-]+)/heartbeat")
+# (T3424, 08.12) Второй класс зомби: долгоживущий Python-цикл ФАЙЛОМ
+# (state/runtime/<id>-hb-loop.py): cmdline — 'Python …/x-hb-loop.py',
+# без 'while true', поэтому bash-регулярка его не видит (шторм T3174:
+# осиротевший pid 11 часов молотил 409 раз в минуту). Признаки ищем в
+# САМОМ файле скрипта: URL heartbeat-ручки и бесконечный цикл.
+_PY_HB_RE = re.compile(r"/api/tasks/([\w-]+)/heartbeat")
+_PY_LOOP_RE = re.compile(r"while\s+(?:True|1|true)\b", re.IGNORECASE)
 _orphan_hb_tick = 0
 
 
 def _reap_orphan_heartbeats() -> list[int]:
-    """Гасит осиротевшие БЕСКОНЕЧНЫЕ heartbeat-циклы агентов — `bash -c
-    'while true; do sleep 60; curl …/tasks/<id>/heartbeat; done' &`:
-    агент запустил такой цикл для продления аренды и забыл убить перед
-    release — цикл живёт днями и молотит 409 по решённой задаче (T307:
-    утечка с 28.10, 972×409 за один 30.10; T336: 155×). Убиваем ТОЛЬКО
-    процессы, чья задача сейчас БЕЗ аренды (их удары всё равно 409);
-    продлеватели живых аренд и компаньонов agent-loop.sh не трогаем
-    (их cmdline не содержит 'while true')."""
+    """Гасит осиротевшие БЕСКОНЕЧНЫЕ heartbeat-циклы агентов. Два класса:
+    1) `bash -c 'while true; do sleep 60; curl …/tasks/<id>/heartbeat; done' &`
+       — признак прямо в cmdline (T307: утечка с 28.10, 972×409 за 30.10);
+    2) долгоживущий Python-цикл файлом (state/runtime/<id>-hb-loop.py),
+       cmdline без 'while true' — признаки ищем в самом файле скрипта
+       (T3424: шторм T3174, 617×409 за 11 ч, reap его не видел).
+    Убиваем ТОЛЬКО процессы, чья задача сейчас БЕЗ аренды (их удары всё
+    равно 409); продлеватели живых аренд и компаньонов agent-loop.sh не
+    трогаем."""
     try:
         out = subprocess.run(["ps", "-axo", "pid=,command="],
                              capture_output=True, text=True, timeout=10)
@@ -348,17 +356,39 @@ def _reap_orphan_heartbeats() -> list[int]:
         return []
     killed: list[int] = []
     for line in out.stdout.splitlines():
-        m = _ORPHAN_HB_RE.search(line)
-        if not m:
-            continue
-        tid = m.group(1)
-        if leases.info(tid):
-            continue  # аренда жива — это легальный продлеватель
         pid_s = line.strip().split(None, 1)[0]
         try:
             pid = int(pid_s)
         except ValueError:
             continue
+        if pid == os.getpid():
+            continue
+        tid = None
+        m = _ORPHAN_HB_RE.search(line)
+        if m:
+            tid = m.group(1)
+        else:
+            # Python-скрипт файлом: cmdline без 'while true' — признаки
+            # зомби ищем в самом файле (T3424: класс t3174-hb-loop.py).
+            # ТОЛЬКО скрипты из рабочих каталогов ассистента (state/):
+            # без этого ограничения реап убивал любой процесс, читающий
+            # .py со строками heartbeat (кейс: pytest по тесту самого
+            # реапа был убит живым сервером).
+            for tok in line.split():
+                if not tok.endswith(".py") or "state/" not in tok:
+                    continue
+                try:
+                    src = Path(tok).read_text(errors="ignore")
+                except OSError:
+                    continue
+                m2 = _PY_HB_RE.search(src)
+                if m2 and _PY_LOOP_RE.search(src):
+                    tid = m2.group(1)
+                    break
+        if not tid:
+            continue
+        if leases.info(tid):
+            continue  # аренда жива — это легальный продлеватель
         try:
             os.kill(pid, signal.SIGKILL)
             killed.append(pid)
@@ -382,6 +412,13 @@ async def _lease_sweep_loop() -> None:
             if _orphan_hb_tick % 5 == 0:
                 await asyncio.to_thread(_reap_orphan_heartbeats)
             await asyncio.to_thread(resources.sweep)
+            # Сторож дедлока ревью (T3349): открытая задача-ревью, которую
+            # никто не берёт, а проверяемая висит в review
+            for tid_stalled in await asyncio.to_thread(review.sweep_stalled):
+                t_stalled = store.read_task(tid_stalled) or {}
+                _post_event(_event_loop(), {
+                    "type": "task:status", "task_id": tid_stalled,
+                    "status": t_stalled.get("status", "open")})
             loop = _event_loop()
             for tid in touched:
                 t = store.read_task(tid) or {}
@@ -472,7 +509,7 @@ async def _agent_loop_supervisor() -> None:
         await asyncio.sleep(supervise_s)
 
 
-_LOOP_CLI = {"opencode": "opencode", "claude": "claude", "codex": "codex"}
+_LOOP_CLI = {"opencode": "opencode", "claude": "claude", "codex": "codex", "gpt-oss": "/opt/homebrew/bin/omlx"}
 
 
 def _pid_is_agent_loop(pid: int, agent_name: str) -> bool:
@@ -1091,10 +1128,16 @@ _BRIEF_RESULT_LIMIT = 300
 def _list_brief(card: dict, *, verification_normalized: bool = False) -> dict:
     """Ещё более лёгкая карточка для СПИСКА задач (T442): без notes_tail,
     plan, body-дубля; result — превью. Доска использует только статус/текст/
-    счётчики; план и полный результат панель задачи берёт из GET детали."""
+    счётчики; план и полный результат панель задачи берёт из GET детали.
+    T3469 (09.12): intent и handoff тоже уходят из списка — борда их не
+    читает, а на больших карточках они стоят больше половины payload
+    (5.8 МБ списка: intent 2.7 МБ + handoff 0.7 МБ); панель задачи берёт
+    их из GET /api/tasks/{id}."""
     out = _brief_card(card, tail=False, verification_normalized=verification_normalized)
     out.pop("plan", None)
     out.pop("body", None)
+    out.pop("intent", None)
+    out.pop("handoff", None)
     r = out.get("result")
     if r and len(r) > _BRIEF_RESULT_LIMIT:
         out["result"] = r[:_BRIEF_RESULT_LIMIT] + "…"
@@ -1115,6 +1158,16 @@ _zombie_notified: set[tuple[str, str]] = set()
 # письмо шлём только если отправитель ИГНОРИРУЕТ 409 и стучит повторно
 # (T466: письмо на каждый release — 9 с после release T465 в 11:37:06)
 _zombie_409: dict[tuple[str, str], int] = {}
+
+
+def _zombie_health() -> dict:
+    """Осиротевшие продлеватели (409-heartbeat по задачам без аренды) для
+    /api/health: top-виновники и сумма. Шторм T3174 (08.12, 617×409 за 11 ч)
+    был виден только грепом access-лога — теперь виден в health сразу."""
+    top = sorted(_zombie_409.items(), key=lambda kv: -kv[1])[:5]
+    return {"total": sum(_zombie_409.values()),
+            "top": [{"task_id": t, "agent": a, "count": n} for (t, a), n in top
+                    if n >= 2]}
 
 
 def _agent_heartbeat_age() -> float | None:
@@ -4956,6 +5009,26 @@ def inbox_get(item_id: str, scope: str = "all"):
         raise HTTPException(404, "элемент не найден: %s" % item_id)
 
 
+@app.get("/api/inbox/{item_id}/thread")
+def inbox_thread(item_id: str, cursor: str = "", limit: int = 30):
+    """Полный тред чатзона для карточки (уточнение владельца 03.12 19:33:
+    «отображать полный тред сообщений с функциями подгрузить ещё»).
+    cursor — next_cursor предыдущей страницы (более старые ответы).
+    Чтение, решения владельца не требует."""
+    from server import inbox, inbox_collector
+    if not inbox.enabled():
+        raise HTTPException(404, "универсальный inbox выключен")
+    try:
+        return inbox_collector.chatzone_thread(item_id, cursor=cursor,
+                                               limit=limit)
+    except LookupError:
+        raise HTTPException(404, "элемент не найден: %s" % item_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # MCPError/RuntimeError — чатзон недоступен
+        raise HTTPException(502, "чатзон недоступен: %s" % e)
+
+
 @app.get("/api/inbox/{item_id}/links")
 def inbox_links(item_id: str):
     """Кандидаты на присоединение (пересечение с открытыми задачами)."""
@@ -5078,8 +5151,9 @@ def inbox_snooze(item_id: str, payload: dict, request: Request):
 
 @app.post("/api/inbox/bulk")
 def inbox_bulk(payload: dict, request: Request):
-    """Массовое безопасное действие: archive | classify (value — класс).
-    Лимит 100 id, результат по-элементный, undo — по каждому элементу."""
+    """Массовое безопасное действие: archive | classify (value — класс) |
+    email-seen (письма: прочитанным в ящике best effort + карточка в архив,
+    T3437). Лимит 100 id, результат по-элементный, undo — по каждому."""
     security_mod.require_owner_decision(request, "inbox.bulk")
     from server import inbox
     try:
@@ -5105,10 +5179,12 @@ def inbox_email_seen(item_id: str, payload: dict, request: Request):
         raise HTTPException(404, "элемент не найден: %s" % e)
     except PermissionError as e:
         raise HTTPException(403, str(e))
+    except exchange_mail.MailError as e:
+        # MailError - наследник ValueError: ветка должна идти раньше,
+        # иначе сбой почтового сервера отдаётся как 400 (бага T3182)
+        raise HTTPException(502, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
-    except exchange_mail.MailError as e:
-        raise HTTPException(502, str(e))
 
 
 @app.post("/api/inbox/{item_id}/reply")
@@ -5889,6 +5965,12 @@ def patch_task(task_id: str, payload: dict):
             raise HTTPException(400, "intent должен быть словарём")
         if isinstance(it, dict):
             fields["intent"] = {k: it[k] for k in store.INTENT_KEYS if k in it}
+            # капа списков (T3469): intent — компактная карточка, а не архив;
+            # без капы карточка растёт неограниченно (T3174: intent = 2 МБ)
+            for key in ("requirements", "constraints", "changes"):
+                if isinstance(fields["intent"].get(key), list):
+                    fields["intent"][key] = note_kind._cap_intent_strings(
+                        fields["intent"][key])
     # T789: parent — не сырая правка поля, а структурная связка
     # (_link_subtask/_unlink_subtask: children родителя, trace_id, логи);
     # null/"" снимает связь. parent-only PATCH тоже валиден.
@@ -6209,7 +6291,11 @@ def _post_status_note(task_id: str, t: dict) -> None:
 
 @app.post("/api/tasks/{task_id}/note")
 def note_task(task_id: str, payload: dict):
-    with store._WRITE_LOCK:
+    # Канонический порядок локов leases._LOCK -> store._WRITE_LOCK (как в
+    # claim/heartbeat/commit_release): внутри _append_task_note на
+    # resume/cancel зовётся leases.force_release (T2870) — при обратном
+    # порядке это ABBA-дедлок с heartbeat (T3241, 04.12).
+    with leases._LOCK, store._WRITE_LOCK:
         t = _append_task_note(task_id, payload)
     # T1520: фенсы ```result-blocks в заметке — регистрация интерактивных
     # блоков как серверной истины; ошибки валидации не ломают заметку
@@ -6535,7 +6621,8 @@ def _delete_task_note(task_id: str, index: int):
 
 @app.patch("/api/tasks/{task_id}/note/{index}")
 def edit_note(task_id: str, index: int, payload: dict):
-    with store._WRITE_LOCK:
+    # Канонический порядок локов — см. note_task (T3241).
+    with leases._LOCK, store._WRITE_LOCK:
         t = _edit_task_note(task_id, index, payload)
     _post_event(_event_loop(), {"type": "task:status", "task_id": task_id,
                                "status": t.get("status")})
@@ -6552,7 +6639,14 @@ def _edit_task_note(task_id: str, index: int, payload: dict):
     попыток, пункт в план, зеркало в живой лог для решающейся задачи, resume
     done/blocked → open («после редактирования уточнение снова в работу»).
     Заметки агентов ([агент]) и заметки-реестры ([registry:*]) не
-    редактируются — это отчёты исполнителя, а не постановка владельца."""
+    редактируются владельцем — это отчёты исполнителя, а не постановка
+    владельца.
+
+    Исключение (поручение владельца 03.12, T2885): агент может править СВОЮ
+    заметку — PATCH с actor="agent" (галочки плана этапа в карточке :::plan
+    по факту выполнения пунктов). Только замена текста с сохранением
+    префикса «[агент] »; семантика уточнения владельца (intent, сброс
+    попыток, пункт в план, реоупен) не применяется."""
     t = store.read_task(task_id)
     if not t:
         raise HTTPException(404, "task not found")
@@ -6564,10 +6658,24 @@ def _edit_task_note(task_id: str, index: int, payload: dict):
         raise HTTPException(404, "note index out of range")
     old_head = notes[index].split("\n", 1)[0]
     old_body = old_head.split(": ", 1)[-1]
-    if old_body.startswith("[агент]"):
+    agent_edit = (old_body.startswith("[агент]")
+                  and str(payload.get("actor") or "") == "agent")
+    if old_body.startswith("[агент]") and not agent_edit:
         raise HTTPException(400, "заметка агента не редактируется")
     if old_body.startswith("[registry:"):
         raise HTTPException(400, "заметка-реестр не редактируется")
+    if agent_edit:
+        if not text.startswith("[агент]"):
+            text = "[агент] " + text
+        try:
+            t = store.edit_note(task_id, index, text)
+        except IndexError:
+            raise HTTPException(404, "note index out of range")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        store.append_log(task_id, "✏ Заметка агента изменена ("
+                         + old_head[:120] + ")")
+        return t
     kind = str(payload.get("kind") or "").strip() or None
     if kind and kind not in note_kind.KINDS:
         raise HTTPException(400, "kind: " + "|".join(note_kind.KINDS))
