@@ -36,10 +36,11 @@ def normalize_path(path: str) -> str:
 
 def _new_stat() -> dict:
     return {"count": 0, "errors": 0, "total_s": 0.0, "max_s": 0.0,
-            "lat": deque(maxlen=_LAT_SAMPLE)}
+            "lat": deque(maxlen=_LAT_SAMPLE), "long_poll": False}
 
 
-def record(name: str, status_code: int, duration_s: float) -> None:
+def record(name: str, status_code: int, duration_s: float,
+           long_poll: bool = False) -> None:
     try:
         with _lock:
             st = _routes.get(name)
@@ -53,6 +54,7 @@ def record(name: str, status_code: int, duration_s: float) -> None:
             st["total_s"] += duration_s
             if duration_s > st["max_s"]:
                 st["max_s"] = duration_s
+            st["long_poll"] = st["long_poll"] or bool(long_poll)
             st["lat"].append(duration_s)
     except Exception:
         pass  # телеметрия не ломает обработку запроса
@@ -65,24 +67,33 @@ def _pct(sorted_lat: list[float], q: float) -> float:
     return sorted_lat[idx]
 
 
+def _stat_row(name: str, st: dict) -> dict:
+    lats = sorted(st["lat"])
+    count = st["count"]
+    return {
+        "route": name,
+        "count": count,
+        "errors": st["errors"],
+        "avg_ms": round(1000 * st["total_s"] / count, 1) if count else 0.0,
+        "p50_ms": round(1000 * _pct(lats, 0.50), 1),
+        "p95_ms": round(1000 * _pct(lats, 0.95), 1),
+        "max_ms": round(1000 * st["max_s"], 1),
+        "total_s": round(st["total_s"], 2),
+    }
+
+
 def snapshot(limit: int = 20) -> dict:
-    """Сводка по маршрутам: топ по суммарному времени (total_s) — именно он
-    показывает, куда уходит CPU/время сервера."""
-    out = []
+    """Сводка по маршрутам: топ по суммарному времени (total_s) — где сервер
+    проводит время обработки. Long-poll маршруты (ручка очереди держит
+    соединение в ожидании задачи, rework F001) в топ не попадают: их total_s —
+    это время ожидания клиента, а не работы сервера; они отдаются отдельным
+    списком `long_poll`."""
+    regular, long_poll = [], []
     with _lock:
         for name, st in _routes.items():
-            lats = sorted(st["lat"])
-            count = st["count"]
-            out.append({
-                "route": name,
-                "count": count,
-                "errors": st["errors"],
-                "avg_ms": round(1000 * st["total_s"] / count, 1) if count else 0.0,
-                "p50_ms": round(1000 * _pct(lats, 0.50), 1),
-                "p95_ms": round(1000 * _pct(lats, 0.95), 1),
-                "max_ms": round(1000 * st["max_s"], 1),
-                "total_s": round(st["total_s"], 2),
-            })
-    out.sort(key=lambda x: (-x["total_s"], -x["count"]))
+            (long_poll if st.get("long_poll") else regular).append(
+                _stat_row(name, st))
+    regular.sort(key=lambda x: (-x["total_s"], -x["count"]))
+    long_poll.sort(key=lambda x: (-x["total_s"], -x["count"]))
     return {"since": _since, "window_s": round(time.time() - _since, 1),
-            "routes": out[:limit]}
+            "routes": regular[:limit], "long_poll": long_poll[:limit]}

@@ -923,8 +923,17 @@ async def _trace_http_middleware(request, call_next):
         raise
     finally:
         try:
-            _reqmetrics.record(sp.get("name") or request.url.path, status_code,
-                               time.perf_counter() - _t0)
+            name = sp.get("name") or request.url.path
+            # rework F001 (T3469): long-poll держит соединение в ожидании —
+            # его total_s это время ожидания клиента, а не работа сервера,
+            # в топе по total_s он дезинформирует; помечаем для отдельной секции
+            is_long_poll = (
+                name == "/api/tasks/next"
+                and request.query_params.get("wait_s", "0").isdigit()
+                and int(request.query_params.get("wait_s", "0")) > 0)
+            _reqmetrics.record(name, status_code,
+                               time.perf_counter() - _t0,
+                               long_poll=is_long_poll)
         except Exception:
             pass
         try:
@@ -1986,13 +1995,16 @@ async def next_task(agent: str, caps: str = "", lease_s: int | None = None,
         pid=pid, peek=bool(peek))
     if not task and wait_s > 0:
         deadline = time.time() + min(wait_s, 120)
+        # Эскалация интервала пустого long-poll (T3469): каждый ждущий агент
+        # сканирует каталог задач целиком (~1900 карточек, ~30 мс CPU на скан),
+        # фиксированная 1 с давала 2–3 полных скана/с круглосуточно (~10% ядра)
+        # даже при пустой очереди. Растём 1→3 с: задержка взятия новой задачи
+        # не превышает 3 с — на фоне медианного ожидания в очереди (минуты)
+        # это незаметно. Первый тик остаётся 1 с — короткие ожидания не меняются.
+        poll = 1.0
         while time.time() < deadline and not task:
-            # Интервал 1.0 с (было 0.5 с, 23.11): каждый ждущий агент сканирует
-            # каталог задач каждые полсекунды, при ~9 ждущих циклах это ~18
-            # полных сканов/с (~50-60% ядра сервера круглосуточно). Задержка
-            # взятия задачи растёт до 1 с — на фоне медианного ожидания в
-            # очереди (минуты) это незаметно.
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(poll)
+            poll = min(3.0, poll + 1.0)
             task = await asyncio.to_thread(
                 queue_service.next_for, agent, caps_set, lease_s=lease_s,
                 exclude=skip, pid=pid, peek=bool(peek))

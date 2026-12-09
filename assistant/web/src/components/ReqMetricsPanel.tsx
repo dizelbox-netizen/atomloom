@@ -23,6 +23,7 @@ export default function ReqMetricsPanel() {
     return () => { closed = true; window.clearInterval(timer); };
   }, []);
   const routes = data?.routes ?? [];
+  const longPoll = data?.long_poll ?? [];
   return (
     <section aria-label="Метрики запросов" className="rounded-xl border border-edge bg-panel-2/30 p-3 space-y-3" data-testid="diag-reqmetrics">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -31,9 +32,10 @@ export default function ReqMetricsPanel() {
       </div>
       {err ? (
         <p className="text-xs text-rose-300">Не удалось загрузить: {err}</p>
-      ) : !routes.length ? (
+      ) : !routes.length && !longPoll.length ? (
         <p className="text-xs text-muted">Запросов пока не было.</p>
       ) : (
+        <>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead><tr className="text-muted">
@@ -54,9 +56,36 @@ export default function ReqMetricsPanel() {
             </tbody>
           </table>
         </div>
+        {longPoll.length > 0 && (
+          <div className="space-y-1">
+            <h4 className="text-xs font-semibold text-muted">Long-poll (ожидание в запросе, не работа сервера)</h4>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead><tr className="text-muted">
+                  <th>Маршрут</th><th>Запросов</th><th>Ошибок</th><th>Средняя</th><th>P95</th><th>Максимум</th><th>Всего ожидания</th>
+                </tr></thead>
+                <tbody>
+                  {longPoll.map((r) => (
+                    <tr key={r.route} className="border-t border-edge/50">
+                      <td className="py-1.5 font-mono truncate max-w-[280px]" title={r.route}>{r.route}</td>
+                      <td>{r.count}</td>
+                      <td className={r.errors ? "text-rose-300" : undefined}>{r.errors}</td>
+                      <td>{fmtMs(r.avg_ms)}</td>
+                      <td>{fmtMs(r.p95_ms)}</td>
+                      <td>{fmtMs(r.max_ms)}</td>
+                      <td>{fmtTotal(r.total_s)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        </>
       )}
-      <p className="text-xs text-muted">Агрегат с последнего рестарта сервера, в памяти процесса. Топ — по суммарному времени:
-        строка наверху отняла больше всего времени у сервера. Обновление каждые 10 секунд.</p>
+      <p className="text-xs text-muted">Агрегат с последнего рестарта сервера, в памяти процесса. Топ — по суммарному времени обработки:
+        строка наверху отняла больше всего времени у сервера. Long-poll показан отдельно — там соединение просто ждёт.
+        Обновление каждые 10 секунд.</p>
     </section>
   );
 }

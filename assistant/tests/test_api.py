@@ -2314,3 +2314,37 @@ def test_reqmetrics_route_cap():
     snap = reqmetrics.snapshot(limit=reqmetrics._MAX_ROUTES + 10)
     assert len(reqmetrics._routes) == reqmetrics._MAX_ROUTES
     assert len(snap["routes"]) == reqmetrics._MAX_ROUTES
+
+
+def test_reqmetrics_long_poll_separate_section():
+    """T3469, rework F001: long-poll маршрут (ручка очереди, ожидание клиента)
+    не попадает в топ total_s — он там дезинформирует разбор CPU-виновника;
+    отдаётся отдельной секцией long_poll."""
+    from server import reqmetrics
+    reqmetrics._routes.clear()
+    reqmetrics.record("/api/tasks/next", 200, 48.0, long_poll=True)
+    reqmetrics.record("/api/health", 200, 0.02)
+    snap = reqmetrics.snapshot()
+    top_names = [x["route"] for x in snap["routes"]]
+    assert "/api/tasks/next" not in top_names
+    assert "/api/health" in top_names
+    lp = {x["route"]: x for x in snap["long_poll"]}
+    assert "/api/tasks/next" in lp
+    assert lp["/api/tasks/next"]["count"] == 1
+    assert lp["/api/tasks/next"]["total_s"] == 48.0
+
+
+def test_reqmetrics_long_poll_flag_via_middleware(client):
+    """T3469, rework F001: middleware помечает /api/tasks/next?wait_s>0 как
+    long-poll, обычный вызов без wait_s остаётся в обычном топе."""
+    from server import reqmetrics
+    reqmetrics._routes.clear()
+    r = client.get("/api/tasks/next?agent=probe-lp&wait_s=0")
+    assert r.status_code in (200, 404)
+    r = client.get("/api/tasks/next?agent=probe-lp")
+    assert r.status_code in (200, 404)
+    data = client.get("/api/reqmetrics").json()
+    top = {x["route"]: x for x in data["routes"]}
+    assert "/api/tasks/next" in top
+    # wait_s=0 и отсутствие wait_s — не long-poll: в секции long_poll пусто
+    assert not data.get("long_poll")

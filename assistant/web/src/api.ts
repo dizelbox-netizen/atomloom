@@ -1362,6 +1362,7 @@ export type ReqMetricsView = {
   since?: number;
   window_s?: number;
   routes?: ReqMetric[];
+  long_poll?: ReqMetric[];
 };
 
 export const getReqMetrics = () => api<ReqMetricsView>("/api/reqmetrics");
