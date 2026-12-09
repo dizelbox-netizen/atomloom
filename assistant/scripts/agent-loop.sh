@@ -467,8 +467,11 @@ except Exception:
     rm -f "$PROBE_FILE"   # окно истекло — перепроверим при следующем claim'е
   fi
 
-  # сервер жив?
-  if ! curl -sf -m 3 "$BASE/api/health" >/dev/null 2>&1; then
+  # сервер жив? (T3174 09.12: таймаут 3 с меньше фактической задержки
+  # /api/health под нагрузкой (до ~10 с) — циклы вечно видели «сервер не
+  # отвечает» и не брали задачи. 20 с даёт запас и не мешает: probe раз в
+  # POLL_S, а не в цикле ожидания.)
+  if ! curl -sf -m 20 "$BASE/api/health" >/dev/null 2>&1; then
     log "⏳ сервер не отвечает — подожду ${POLL_S}s"
     [ "$MODE" = "once" ] && exit 0
     sleep "$POLL_S"; continue

@@ -1216,6 +1216,91 @@ def _disk_stats() -> dict:
         return {"error": True}
 
 
+# T3174 (09.12): тяжёлая часть /api/health — stuck-скан каталога задач и
+# статус оркестратора (оба читают все ~1900 карточек). Health поллят все
+# циклы (каждые 8–60 с), вотчдог и UI; под нагрузкой скан растягивался до
+# 10 с, probe-таймаут циклов (curl -m 3) не проходил — агенты считали
+# сервер мёртвым, не брали задачи и очередь стояла часами. Кэш 10 с
+# (double-checked под lock'ом): первый запрос считает, остальные получают
+# готовое. Дешёвые поля (mcp.stats, llm-метрики) остаются живыми.
+_HEALTH_HEAVY_TTL_S = 10.0
+_health_heavy_cache: dict = {"ts": 0.0, "open_count": None, "stuck": None, "orchestrator": None}
+_HEALTH_HEAVY_LOCK = threading.Lock()
+
+
+def _health_heavy(open_count: int) -> tuple[dict, dict]:
+    """Stuck-детект и статус оркестратора с кэшем 10 с (см. комментарий выше)."""
+    c = _health_heavy_cache
+    now_ts = time.time()
+    if (c["stuck"] is not None and c["open_count"] == open_count
+            and now_ts - c["ts"] < _HEALTH_HEAVY_TTL_S):
+        return c["stuck"], c["orchestrator"]
+    with _HEALTH_HEAVY_LOCK:
+        now_ts = time.time()
+        if (c["stuck"] is not None and c["open_count"] == open_count
+                and now_ts - c["ts"] < _HEALTH_HEAVY_TTL_S):
+            return c["stuck"], c["orchestrator"]
+        # Подозрения на зависание (T623, P3 из анализа T460): in_progress с
+        # протухшей арендой, in_progress вовсе без аренды, задачи в backoff
+        # (attempts>=3 или next_claim_after ещё не наступил). Помогает замечать
+        # залипшие задачи без ручного grep по state/tasks.
+        now_utc = datetime.now(timezone.utc)
+        stuck = {
+            "total": 0,
+            "expired_lease": [],   # in_progress, аренда есть, но lease_until в прошлом
+            "no_lease": [],        # in_progress, аренды нет вовсе
+            "backoff": [],         # attempts>=3 или ждёт next_claim_after
+            "starved": [],         # open, недоступные ни одному включённому агенту (runner/needs)
+        }
+        try:
+            active_lease_ids = set(leases.active().keys())
+            for t in store.list_tasks(status="in_progress"):
+                tid = t.get("id") or ""
+                if not tid:
+                    continue
+                if tid not in active_lease_ids:
+                    stuck["no_lease"].append(tid)
+                    continue
+                info = (leases.active().get(tid) or {})
+                raw_until = info.get("lease_until") or t.get("lease_until") or ""
+                try:
+                    if info.get("stale") or (
+                            raw_until and store.parse_dt(str(raw_until)) < now_utc):
+                        stuck["expired_lease"].append(tid)
+                except (ValueError, TypeError):
+                    stuck["expired_lease"].append(tid)
+            for t in store.list_tasks(status="open"):
+                tid = t.get("id") or ""
+                if not tid:
+                    continue
+                try:
+                    attempts = int(t.get("attempts") or 0)
+                except (TypeError, ValueError):
+                    attempts = 0
+                raw_after = str(t.get("next_claim_after") or "")
+                waiting = False
+                if raw_after:
+                    try:
+                        waiting = store.parse_dt(raw_after) > now_utc
+                    except (ValueError, TypeError):
+                        waiting = False
+                if attempts >= 3 or waiting:
+                    stuck["backoff"].append(tid)
+            try:
+                starved = queue_service.starved_open_tasks()
+            except Exception:  # диагностика не должна ломать health
+                starved = []
+            stuck["starved"] = [s["id"] for s in starved]
+            stuck["total"] = (len(stuck["expired_lease"]) + len(stuck["no_lease"])
+                              + len(stuck["backoff"]) + len(stuck["starved"]))
+        except Exception:  # диагностика не должна ломать health
+            stuck = {"total": 0, "expired_lease": [], "no_lease": [], "backoff": [],
+                     "starved": [], "error": True}
+        orch_status = orchestrator.status(open_count)
+        c["ts"], c["stuck"], c["orchestrator"], c["open_count"] = now_ts, stuck, orch_status, open_count
+        return stuck, orch_status
+
+
 @app.get("/api/health")
 def health():
     """Живой честный статус: не «сервер отвечает», а реально ли ассистент
@@ -1279,62 +1364,12 @@ def health():
         pass
     restart_needed = bool(code_newest) and code_newest > _PROC_START + 5
 
-    # Подозрения на зависание (T623, P3 из анализа T460): in_progress с
-    # протухшей арендой, in_progress вовсе без аренды, задачи в backoff
-    # (attempts>=3 или next_claim_after ещё не наступил). Помогает замечать
-    # залипшие задачи без ручного grep по state/tasks.
-    now_utc = datetime.now(timezone.utc)
-    stuck = {
-        "total": 0,
-        "expired_lease": [],   # in_progress, аренда есть, но lease_until в прошлом
-        "no_lease": [],        # in_progress, аренды нет вовсе
-        "backoff": [],         # attempts>=3 или ждёт next_claim_after
-        "starved": [],         # open, недоступные ни одному включённому агенту (runner/needs)
-    }
     try:
-        active_lease_ids = set(active_leases.keys())
-        for t in store.list_tasks(status="in_progress"):
-            tid = t.get("id") or ""
-            if not tid:
-                continue
-            if tid not in active_lease_ids:
-                stuck["no_lease"].append(tid)
-                continue
-            info = active_leases.get(tid) or {}
-            raw_until = info.get("lease_until") or t.get("lease_until") or ""
-            try:
-                if info.get("stale") or (
-                        raw_until and store.parse_dt(str(raw_until)) < now_utc):
-                    stuck["expired_lease"].append(tid)
-            except (ValueError, TypeError):
-                stuck["expired_lease"].append(tid)
-        for t in store.list_tasks(status="open"):
-            tid = t.get("id") or ""
-            if not tid:
-                continue
-            try:
-                attempts = int(t.get("attempts") or 0)
-            except (TypeError, ValueError):
-                attempts = 0
-            raw_after = str(t.get("next_claim_after") or "")
-            waiting = False
-            if raw_after:
-                try:
-                    waiting = store.parse_dt(raw_after) > now_utc
-                except (ValueError, TypeError):
-                    waiting = False
-            if attempts >= 3 or waiting:
-                stuck["backoff"].append(tid)
-        try:
-            starved = queue_service.starved_open_tasks()
-        except Exception:  # диагностика не должна ломать health
-            starved = []
-        stuck["starved"] = [s["id"] for s in starved]
-        stuck["total"] = (len(stuck["expired_lease"]) + len(stuck["no_lease"])
-                          + len(stuck["backoff"]) + len(stuck["starved"]))
+        stuck, orch_status = _health_heavy(open_count)
     except Exception:  # диагностика не должна ломать health
         stuck = {"total": 0, "expired_lease": [], "no_lease": [], "backoff": [], "starved": [],
                  "error": True}
+        orch_status = orchestrator.status(open_count)
 
     return {
         "ok": True,
@@ -1380,9 +1415,10 @@ def health():
         },
         "llm_metrics": llm.llm_metrics(limit=20),
         "mcp": mcp.stats(),
-        "orchestrator": orchestrator.status(open_count),
+        "orchestrator": orch_status,
         "cache": _safe_stats(cache.stats),
         "disk": _disk_stats(),
+        "zombie_heartbeats": _zombie_health(),
         "learning": learning.stats(),
         "resources": resources.active(),
     }
