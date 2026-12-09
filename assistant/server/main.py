@@ -898,27 +898,35 @@ app.include_router(bug_reproducer_api.list_router)
 app.include_router(chief_api.router)
 from server import voice as voice_mod
 app.include_router(voice_mod.router)
+from server import reqmetrics as _reqmetrics
 
 
 @app.middleware("http")
 async def _trace_http_middleware(request, call_next):
     """HTTP-спан на каждый запрос (T520): имя = шаблон маршрута (низкая
-    кардинальность), статус, длительность. Тела запросов не пишутся."""
+    кардинальность), статус, длительность. Тела запросов не пишутся.
+    T3469: параллельно агрегируем метрики (GET /api/reqmetrics, диагностика)."""
     sp = observability.start_span("http", level="api")
     status_code = 500
     err = None
+    _t0 = time.perf_counter()
     try:
         response = await call_next(request)
         status_code = response.status_code
         route = request.scope.get("route")
-        sp["name"] = getattr(route, "path", "") or request.url.path
+        sp["name"] = getattr(route, "path", "") or _reqmetrics.normalize_path(request.url.path)
         return response
     except Exception as exc:
         route = request.scope.get("route")
-        sp["name"] = getattr(route, "path", "") or request.url.path
+        sp["name"] = getattr(route, "path", "") or _reqmetrics.normalize_path(request.url.path)
         err = exc
         raise
     finally:
+        try:
+            _reqmetrics.record(sp.get("name") or request.url.path, status_code,
+                               time.perf_counter() - _t0)
+        except Exception:
+            pass
         try:
             sp["attrs"]["http_status"] = status_code
             observability.finish_span(sp, status=str(status_code), error=err)
@@ -1699,6 +1707,14 @@ def search_context(q: str, limit: int = 8):
 @app.get("/api/llm/metrics")
 def llm_metrics():
     return llm.llm_metrics(limit=200)
+
+
+@app.get("/api/reqmetrics")
+def req_metrics(limit: int = 20):
+    """Метрики HTTP-запросов (T3469): агрегат по шаблонам маршрутов с
+    рестарта сервера — счётчики, ошибки, средняя/p95/max латентность,
+    суммарное время. Топ по total_s показывает, куда уходит время сервера."""
+    return _reqmetrics.snapshot(limit=limit)
 
 
 # --- Этап 05 (T517): готовность моделей, registry, router, learning ---------

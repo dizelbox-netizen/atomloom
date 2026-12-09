@@ -2268,3 +2268,49 @@ def test_clone_status_board(client):
     assert r2.status_code == 200 and r2.json()["ok"] is True
     assert r2.json()["board"]["summary"]["chats_total"] == 1
     assert r2.json()["board"]["tasks"][0]["key"] == "OMS-10142"
+
+
+def test_reqmetrics_records_requests(client):
+    """T3469: метрики запросов агрегируются по маршрутам — счётчик растёт,
+    ручка отдаёт топ с латентностями, ошибки 5xx считаются отдельно."""
+    from server import reqmetrics
+    reqmetrics._routes.clear()
+    client.post("/api/tasks", json={"text": "задача для метрик"})
+    r = client.get("/api/reqmetrics")
+    assert r.status_code == 200
+    data = r.json()
+    assert "window_s" in data and "routes" in data
+    routes = {x["route"]: x for x in data["routes"]}
+    posted = routes.get("/api/tasks")
+    assert posted and posted["count"] >= 1
+    assert posted["errors"] == 0
+    assert posted["max_ms"] >= posted["avg_ms"] >= 0
+    # 404 попадает с нормализованным путём, не ломает агрегацию
+    client.get("/api/tasks/2026-01-01-T0000/nonexistent")
+    data2 = client.get("/api/reqmetrics").json()
+    names = [x["route"] for x in data2["routes"]]
+    assert all("<id>" not in n or "/<id>" in n for n in names)
+    assert len(names) <= reqmetrics._MAX_ROUTES
+
+
+def test_reqmetrics_counts_server_errors():
+    """T3469: ответ 5xx увеличивает счётчик ошибок маршрута, не падая."""
+    from server import reqmetrics
+    reqmetrics._routes.clear()
+    reqmetrics.record("/api/health", 500, 0.4)
+    reqmetrics.record("/api/health", 200, 0.1)
+    data = reqmetrics.snapshot()
+    health = next(x for x in data["routes"] if x["route"] == "/api/health")
+    assert health["count"] == 2 and health["errors"] == 1
+    assert health["max_ms"] == 400.0 and health["p50_ms"] > 0
+
+
+def test_reqmetrics_route_cap():
+    """T3469: капа числа маршрутов — агрегация не растёт бесконечно."""
+    from server import reqmetrics
+    reqmetrics._routes.clear()
+    for i in range(reqmetrics._MAX_ROUTES + 10):
+        reqmetrics.record(f"/route-{i}", 200, 0.01)
+    snap = reqmetrics.snapshot(limit=reqmetrics._MAX_ROUTES + 10)
+    assert len(reqmetrics._routes) == reqmetrics._MAX_ROUTES
+    assert len(snap["routes"]) == reqmetrics._MAX_ROUTES

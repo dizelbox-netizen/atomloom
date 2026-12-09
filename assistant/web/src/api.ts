@@ -1346,6 +1346,26 @@ export type LlmMetrics = {
 
 export const getLlmMetrics = () => api<LlmMetrics>("/api/llm/metrics");
 
+/** Метрики HTTP-запросов сервера (T3469): агрегат по маршрутам с рестарта. */
+export type ReqMetric = {
+  route: string;
+  count: number;
+  errors: number;
+  avg_ms: number;
+  p50_ms: number;
+  p95_ms: number;
+  max_ms: number;
+  total_s: number;
+};
+
+export type ReqMetricsView = {
+  since?: number;
+  window_s?: number;
+  routes?: ReqMetric[];
+};
+
+export const getReqMetrics = () => api<ReqMetricsView>("/api/reqmetrics");
+
 /** Compute-кластер (фича 24, T1521): воркеры, очередь заданий, операции. */
 export type ComputeWorker = {
   id: string;
@@ -3148,6 +3168,30 @@ export const inboxReply = (id: string, message: string) =>
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
     },
+  );
+
+/** Полный тред чатзона для карточки (уточнение владельца 03.12 19:33). */
+export interface InboxThreadMessage {
+  id: string;
+  author: string;
+  at: string;
+  text: string;
+}
+
+export interface InboxThread {
+  item_id: string;
+  thread_id: string;
+  channel: string;
+  reply_count: number;
+  root: InboxThreadMessage | null;
+  replies: InboxThreadMessage[];
+  next_cursor: string;
+}
+
+export const getInboxThread = (id: string, cursor = "") =>
+  api<InboxThread>(
+    `/api/inbox/${encodeURIComponent(id)}/thread`
+      + (cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""),
   );
 
 /** Отложить элемент до срока (ISO) или снять отложение (until=""). */

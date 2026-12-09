@@ -5,6 +5,7 @@ import TestFactoryPanel from "./TestFactoryPanel";
 import BugReproPanel from "./BugReproPanel";
 import Page from "./ui/Page";
 import TaskOpenPerformance from "./TaskOpenPerformance";
+import ReqMetricsPanel from "./ReqMetricsPanel";
 import {
   decideGrant,
   getHealth,
@@ -221,6 +222,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask }: {
     >
       <div className="p-4 space-y-4">
         <TaskOpenPerformance onOpenTask={onOpenTask} />
+        <ReqMetricsPanel />
         {error && (
           <div className="rounded-lg border border-rose-400/30 bg-rose-500/15 p-3 text-sm text-rose-200">
             {error}
@@ -403,7 +405,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask }: {
                         {t.id} · {(t.text || "").slice(0, 60)}
                       </span>
                       <span className="flex items-center gap-1 text-xs">
-                        {(t.runner ? [t.runner, "any", "claude", "codex", "opencode"] : ["any", "claude", "codex", "opencode"])
+                        {(t.runner ? [t.runner, "any", "claude", "codex", "opencode", "gpt-oss"] : ["any", "claude", "codex", "opencode", "gpt-oss"])
                           .filter((v, i, a) => a.indexOf(v) === i)
                           .map((r) => (
                             <button key={r}
