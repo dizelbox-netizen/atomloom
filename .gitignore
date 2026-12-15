@@ -4,3 +4,19 @@
 *.json
 *.jsonb
 *.txt
+
+# Исключения: критичные файлы возвращены в отслеживание (решение владельца, 15.12.2026)
+!assistant/web/package.json
+!assistant/web/package-lock.json
+!assistant/web/tsconfig.json
+!assistant/.mcp.json
+!assistant/config-router.json
+!assistant/tokenizer.json
+!assistant/agent-prompt.txt
+!assistant/server/schemas/task_result.schema.json
+!tradertip/config.json
+!tradertip/ai_config.json
+!tradertip/risk_config.json
+!tradertip/forecast_net_config.json
+!tradertip/profiles/swing.json
+!tradertip/**/testdata/**
