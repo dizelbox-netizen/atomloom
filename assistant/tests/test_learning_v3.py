@@ -13,7 +13,7 @@ from server import config, learning
 
 def _prep(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "META", tmp_path / "meta")
-    monkeypatch.setattr(config, "LEARNING_DB", tmp_path / "meta" / "learning.json")
+    monkeypatch.setattr(config, "LEARNING_DB", config.MODELS / "learning.json")
     config.META.mkdir(parents=True, exist_ok=True)
     learning.reset()
 
@@ -45,7 +45,7 @@ def test_quality_soft_labels_shadow(tmp_path, monkeypatch):
     st = learning.stats()
     assert st["shadow"]["events"] == 20
     # журнал событий: качество записано
-    ev = json.loads((config.META / "learning-events.jsonl")
+    ev = json.loads((config.MODELS / "learning-events.jsonl")
                     .read_text(encoding="utf-8").splitlines()[-1])
     assert ev["quality"] == 0.05
 

@@ -11,6 +11,15 @@ from server import config, llm, model_router, routing, search_index
 
 @pytest.fixture(autouse=True)
 def _reset_role_state(monkeypatch, tmp_path):
+    # Фоновые тики тестового приложения не должны читать рабочий архив
+    # или создавать модели по временной очереди.
+    from server import goal_learning, research_archive, research_models
+    async def no_background_training():
+        return None
+    monkeypatch.setattr(goal_learning, "run_loop", no_background_training)
+    monkeypatch.setattr(research_models, "directory", lambda: tmp_path / "models" / "research")
+    monkeypatch.setattr(research_archive, "path", lambda: tmp_path / "experiments.sqlite3")
+    monkeypatch.setattr(research_archive, "source_path", lambda: tmp_path / "lab.sqlite3")
     config._ROLE_SET = {"exec": False, "adviser": False}
     config._ROLE_PROVIDERS = {"exec": [], "adviser": []}
     config._role_idx = {}
@@ -19,6 +28,14 @@ def _reset_role_state(monkeypatch, tmp_path):
     # индекс рабочего state/ и пересекающиеся task id.
     monkeypatch.setattr(search_index, "DB", tmp_path / "tasks.index.db")
     monkeypatch.setattr(config, "CACHE_DB", tmp_path / "cache.db")
+    monkeypatch.setattr(config, "DATABASES", tmp_path / "databases")
+    monkeypatch.setattr(config, "ASSISTANT_DB_DIR", config.DATABASES / "assistant")
+    monkeypatch.setattr(config, "MODELS", tmp_path / "models")
+    monkeypatch.setattr(config, "LEARNING_DB", config.MODELS / "learning.json")
+    monkeypatch.setattr(config, "GRAPH", tmp_path / "indexes/graph")
+    monkeypatch.setattr(config, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(config, "AUDIT", config.LOGS / "audit")
+    config.AUDIT.mkdir(parents=True, exist_ok=True)
     llm.reset_circuit_breakers()
     # Аренды — та же история, что и индекс: тестовые задачи получают id вида
     # <день>-T001…, совпадающий с живыми задачами рабочего state/leases/, и
@@ -26,14 +43,14 @@ def _reset_role_state(monkeypatch, tmp_path):
     # (тесты test_queue_history_and_backoff, test_agents — 04.11, T408).
     monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
     # LLM-метрики — третий глобальный путь: server/llm.py пишет в
-    # config.META/llm-metrics.jsonl (продовый state/meta/), и pytest-прогоны
+    # config.AUDIT/llm-metrics.jsonl (продовый state/logs/audit/), и pytest-прогоны
     # оставляли там эхо тестов (fake/fb-on, «ollama 401» в /api/health) —
     # искажали observability. Изолируем в tmp_path, как индекс и аренды выше
     # (найдено 06.11, T505).
     monkeypatch.setattr(llm, "_metrics_path", lambda: tmp_path / "llm-metrics.jsonl")
     # Shadow-журнал model_router (assistant-008) — шестой глобальный путь:
     # тесты с task в chat_with_fallback не должны писать боевой
-    # state/meta/router-shadow.jsonl (изоляция как у llm-метрик, T505).
+    # state/logs/audit/router-shadow.jsonl (изоляция как у llm-метрик, T505).
     monkeypatch.setattr(model_router, "_shadow_path",
                         lambda: tmp_path / "router-shadow.jsonl")
     # RouteDecision и canary-конфиг (фича 26, T1500) — те же глобальные

@@ -118,10 +118,10 @@ def test_artifacts_register_and_verify(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
     t = store.create_task(text="Задача")
     a1 = results.register_artifact(t["id"], "log", content="лог прогона",
-                                   origin="state/runtime/x.log")
+                                   origin="state/logs/x.log")
     assert a1["type"] == "log" and a1["size"] == len("лог прогона".encode())
     assert len(a1["sha256"]) == 64
-    assert a1["origin"] == "state/runtime/x.log"
+    assert a1["origin"] == "state/logs/x.log"
     src = tmp_path / "report.md"
     src.write_text("отчёт", encoding="utf-8")
     a2 = results.register_artifact(t["id"], "report", path=src,
@@ -488,7 +488,7 @@ def test_save_cli_result_registers_attempt_artifacts(tmp_path, monkeypatch):
     к нужной попытке (sha256 проверяется)."""
     _prep(tmp_path, monkeypatch)
     t = store.create_task(text="Задача")
-    (config.RUNTIME / (t["id"] + ".log")).write_text(
+    (config.LOGS / (t["id"] + ".log")).write_text(
         "шаг 1\nшаг 2\n", encoding="utf-8")
     (config.RUNTIME / (t["id"] + "-report.md")).write_text(
         "# Отчёт\n", encoding="utf-8")
@@ -564,7 +564,7 @@ def test_release_done_saves_cli_result(client):
         text="код правки", tags=["development"])).json()["id"]
     lease = client.post(f"/api/tasks/{tid}/claim",
                         json=dict(agent="opencode")).json()["lease"]
-    (config.RUNTIME / (tid + ".log")).write_text("шаги\n", encoding="utf-8")
+    (config.LOGS / (tid + ".log")).write_text("шаги\n", encoding="utf-8")
     r = client.post(f"/api/tasks/{tid}/release", json=dict(
         agent="opencode", status="done", result="готово",
         run_id=lease["run_id"],
@@ -620,7 +620,7 @@ def test_waive_owner_only_and_audit(tmp_path, monkeypatch):
     assert check["by"] == "owner"
     assert "риск принят" in check["result"]
     assert check["checked_at"]
-    assert "waived (владельцем)" in (config.RUNTIME / (t["id"] + ".log")).read_text(encoding="utf-8")
+    assert "waived (владельцем)" in (config.LOGS / (t["id"] + ".log")).read_text(encoding="utf-8")
     # waived не блокирует завершение, но и не passed
     assert quality.blocking(t2) == []
     assert not quality.all_passed(t2)
@@ -753,3 +753,17 @@ def test_api_waive_outcome_evidence_verify(client):
     resp = client.get("/api/tasks/%s/outcome" % tid2)
     assert resp.status_code == 200 and resp.json()["outcome"] is None
     assert client.get("/api/tasks/%s/evidence" % tid2).status_code == 200
+
+
+def test_comparison_and_conflicting_checks(tmp_path, monkeypatch):
+    _prep(tmp_path, monkeypatch)
+    task = store.create_task(text="Сверить доказательства")
+    r = _minimal_result(summary="См. 2026-10-10-T99999 и https://example.org/test",
+        checks=[dict(name="Сверка", status=status) for status in ["passed", "failed"]])
+    for i in range(2):
+        results.save_result(task["id"], dict(r, attempt_id="run-%d" % i))
+    data = results.read_result_full(task["id"])
+    assert data["versions"][-1]["text"] == r["summary"]
+    info = results.assessment(task, data, {})
+    assert len(info["warnings"]) == 2 and info["external"] == 1
+    assert info["refs"] == [dict(id="2026-10-10-T99999", found=False)]

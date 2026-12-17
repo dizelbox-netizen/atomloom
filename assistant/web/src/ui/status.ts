@@ -1,5 +1,16 @@
 import type { TaskStatus } from '../types';
 import { STATUS_LABEL } from '../types';
+import type { Health } from '../api';
+
+/** Одинаковая разбивка в боковой панели и в диагностике. */
+export function stuckReasons(stuck: Health['stuck_tasks']) {
+  return [
+    { key: 'expired_lease', label: 'Аренда истекла', ids: stuck?.expired_lease ?? [] },
+    { key: 'no_lease', label: 'Без аренды', ids: stuck?.no_lease ?? [] },
+    { key: 'backoff', label: 'Повторные попытки', ids: stuck?.backoff ?? [] },
+    { key: 'starved', label: 'Нет исполнителя', ids: stuck?.starved ?? [] },
+  ].filter(({ ids }) => ids.length > 0);
+}
 
 /**
  * ЕДИНАЯ палитра статусов задач (Этап 10, T522).
@@ -113,6 +124,7 @@ export function agentAvatarCls(name: string): string {
   if (n.startsWith('claude')) return 'bg-amber-500/25 text-amber-300';
   if (n.startsWith('codex')) return 'bg-sky-500/25 text-sky-300';
   if (n.startsWith('opencode')) return 'bg-violet-500/25 text-violet-300';
+  if (n.startsWith('gpt-oss')) return 'bg-rose-500/25 text-rose-300';
   if (n.startsWith('engine')) return 'bg-zinc-500/25 text-zinc-300';
   return 'bg-emerald-500/25 text-emerald-300';
 }

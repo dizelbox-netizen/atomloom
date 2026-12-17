@@ -26,8 +26,8 @@ agent-loop.sh (claude#1, codex, opencode) ──> GET /api/tasks/next (lease) �
 |---|---|
 | Backend | Python 3, FastAPI (server/main.py ~1664 строк + 4 роутера), threading (не asyncio-приложение), uvicorn |
 | Frontend | React 18.3 + TypeScript 5.6, Vite 6, Tailwind 4, без роутера (SPA с модалками), mermaid/katex лениво, vitest |
-| Хранение | Файловая система: `state/tasks/**.md` (frontmatter), `state/skills/<имя>/`, `state/knowledge/*.md`, `state/leases/<id>/`, `state/runtime/*.log`, `state/meta/*.json(l)` |
-| Индекс | SQLite/WAL + FTS5 только для задач (`state/meta/tasks.index.db`); поиск по знаниям — in-memory TF-IDF-подобный (context.py) |
+| Хранение | Файловая система: `state/tasks/**.md` (frontmatter), `state/skills/<имя>/`, `state/knowledge/*.md`, `state/leases/<id>/`, `state/logs/*.log`, `state/meta/*.json(l)` |
+| Индекс | SQLite/WAL + FTS5 только для задач (`state/databases/assistant/tasks.index.db`); поиск по знаниям — in-memory TF-IDF-подобный (context.py) |
 | Внешняя БД | pgdb.py — SQL-клиент к внешним PostgreSQL (oms-шарды через warden), read-only по умолчанию |
 | Интеграции | MCP o3 (чатзон, jira, gitlab, confluence, monitoring...), bridge HTTP/exec, email, TTS |
 | Тесты | pytest 17 файлов (~4800 строк), scripts/check.sh = pytest+build+ruff+mypy, scripts/smoke.sh E2E |

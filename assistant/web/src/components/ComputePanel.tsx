@@ -71,11 +71,7 @@ export default function ComputePanel({ onClose }: { onClose: () => void }) {
   const opNames = Object.keys(operations ?? {}).sort();
 
   return (
-    <Page
-      title="Компьютеры"
-      icon="💻"
-      subtitle="Вычислительные узлы и очередь заданий (compute-кластер)"
-      onClose={onClose}
+    <Page id="compute" onClose={onClose}
     >
       <div className="mx-auto flex max-w-4xl flex-col gap-6 p-4 sm:p-6">
         {error && (

@@ -254,3 +254,30 @@ describe("byNewest", () => {
     expect([noDate, a].sort(byNewest).map((x) => x.id)).toEqual(["a", "z"]);
   });
 });
+
+it("переиспользует неизменившийся список и принимает правку без новой ревизии", () => {
+  const prev = [t("a", "2026-10-23T10:00:00", { rev: 4, title: "Старое" })];
+  expect(mergeHeal(prev, [{ ...prev[0] }])).toBe(prev);
+  expect(mergeHeal(prev, [{ ...prev[0], title: "Правка" }])[0].title).toBe("Правка");
+});
+
+it("не опрашивает сервер в скрытой вкладке и сверяется при возврате", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeWS);
+  vi.mocked(listTasks).mockReset().mockResolvedValue([]);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const view = renderHook(() => useLiveTasks());
+  try {
+    await act(async () => vi.advanceTimersByTime(60_000));
+    expect(listTasks).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(listTasks).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    hidden.mockRestore();
+    resetTasksEventsForTests();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

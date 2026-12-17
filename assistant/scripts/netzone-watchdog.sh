@@ -4,9 +4,11 @@
 #   1. Найти unix-сокет службы Netzone (netzone.sock в $TMPDIR/netzone-*).
 #   2. GET /state — если не "connected" ИЛИ GET /ping недоступен 2 раза подряд —
 #      POST /connect (тот же вызов, что кнопка Connect в приложении).
-#   3. Лог: ~/Library/Logs/netzone-watchdog.log (ротация не нужна: строки короткие).
+#   3. Лог: state/logs/netzone-watchdog.log (ротация не нужна: строки короткие).
 set -u
-LOG="$HOME/Library/Logs/netzone-watchdog.log"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG="${ASSISTANT_STATE_DIR:-$ROOT/state}/logs/netzone-watchdog.log"
+mkdir -p "$(dirname "$LOG")"
 PING_FAILS=0
 log() { printf '%s %s\n' "$(date '+%F %T')" "$1" >> "$LOG"; }
 

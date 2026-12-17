@@ -179,3 +179,23 @@ def test_e2e_scenario(client):
     client.post(f"/api/learning/rules/{rule_id}/disable", json={})
     m = client.get(f"/api/learning/rules/for-task/{tid}").json()
     assert m["applied"] == []
+
+
+def test_explicit_preference_scoped_and_removable(prefs_state):
+    rule = preferences.remember("Пиши коротко", ["дежурство"])
+    assert not preferences.match_rules([])["applied"]
+    assert preferences.match_rules(["дежурство"])["applied"] == [rule]
+    preferences.delete_rule(rule["rule_id"])
+    assert not preferences.match_rules(["дежурство"])["applied"]
+    with pytest.raises(ValueError):
+        preferences.remember("password = xxx", [])
+
+
+def test_preference_included_only_when_applicable_and_enabled(prefs_state, monkeypatch):
+    rule = preferences.remember("Приложи ссылку на задачу", ["дежурство"])
+    task = {"id": "T001", "tags": ["дежурство"]}
+    assert not preferences.prompt_context({"id": "T002", "tags": []})
+    assert rule["text"] in preferences.prompt_context(task, "run-1")
+    assert preferences.rule_usage(rule["rule_id"])["usage"][0]["run_id"] == "run-1"
+    monkeypatch.setattr(config, "PREFERENCES_ENABLED", False)
+    assert not preferences.prompt_context(task)

@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -43,6 +44,35 @@ class MCPTimeoutError(MCPError):
 
 class MCPTransportError(MCPError):
     pass
+
+
+# 16.12 (T3949): 429 rate limit внешних систем (jit/jira/confluence/chatzone)
+# уходит в 502 агенту, который повторяет вручную — за день 39 таких 502.
+# Один автоповтор с учётом Retry-After снимает большинство (короткие окна 1 c).
+_RATE_LIMIT_RE = re.compile(r"\b429\b.*?Retry-After:\s*(\d+)", re.I)
+_RATE_LIMIT_MAX_WAIT_S = 10.0
+
+
+def _retry_after_s(msg: str) -> float | None:
+    m = _RATE_LIMIT_RE.search(msg)
+    if not m:
+        return None
+    try:
+        wait = float(m.group(1))
+    except ValueError:
+        return None
+    return max(1.0, min(wait, _RATE_LIMIT_MAX_WAIT_S))
+
+
+def _retry_rate_limit(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except MCPError as e:
+        wait = _retry_after_s(str(e))
+        if wait is None:
+            raise
+        time.sleep(wait)
+        return fn(*args, **kwargs)
 
 
 _sessions: dict[str, _StdioSession] = {}
@@ -289,9 +319,11 @@ def list_tools(server: str, timeout_s: int | None = None) -> list[dict]:
         raise MCPError(f"неизвестный MCP-сервер: {server!r}")
     timeout_s = min(timeout_s or config.BRIDGE_MCP_TIMEOUT_S, 120)
     if cfg["transport"] == "http":
-        data = _http_rpc(cfg["url"], cfg.get("headers"), "tools/list", {}, timeout_s)
+        data = _retry_rate_limit(_http_rpc, cfg["url"], cfg.get("headers"),
+                                 "tools/list", {}, timeout_s)
         return data.get("tools") or []
-    result = _stdio_rpc(server, cfg, "tools/list", {}, timeout_s)
+    result = _retry_rate_limit(_stdio_rpc, server, cfg, "tools/list", {},
+                               timeout_s)
     return result.get("tools") or []
 
 
@@ -304,13 +336,14 @@ def call(server: str, tool: str, arguments: dict | None = None,
         raise MCPError("tool required")
     timeout_s = min(timeout_s or config.BRIDGE_MCP_TIMEOUT_S, 120)
     if cfg["transport"] == "http":
-        result = _http_rpc(cfg["url"], cfg.get("headers"), "tools/call",
-                           {"name": tool, "arguments": arguments or {}}, timeout_s)
+        result = _retry_rate_limit(
+            _http_rpc, cfg["url"], cfg.get("headers"), "tools/call",
+            {"name": tool, "arguments": arguments or {}}, timeout_s)
         return {"ok": not result.get("isError"), "text": _content_text(result),
                 "raw": result}
-    result = _stdio_rpc(server, cfg, "tools/call",
-                        {"name": tool, "arguments": arguments or {}},
-                        timeout_s)
+    result = _retry_rate_limit(_stdio_rpc, server, cfg, "tools/call",
+                               {"name": tool, "arguments": arguments or {}},
+                               timeout_s)
     return {"ok": not result.get("isError"), "text": _content_text(result), "raw": result}
 
 
@@ -326,7 +359,10 @@ def _http_rpc(url: str, headers: dict, method: str, params: dict,
     except httpx.HTTPError as e:
         raise MCPError(f"MCP http: {str(e)[:300]}")
     if r.status_code >= 400:
-        raise MCPError(f"MCP http {method}: HTTP {r.status_code}: {r.text[:300]}")
+        retry_after = r.headers.get("retry-after")
+        extra = f" Retry-After: {retry_after}" if retry_after else ""
+        raise MCPError(f"MCP http {method}: HTTP {r.status_code}: "
+                       f"{r.text[:300]}{extra}")
     try:
         data = r.json()
     except ValueError:

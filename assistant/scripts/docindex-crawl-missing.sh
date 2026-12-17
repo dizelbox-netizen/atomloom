@@ -8,12 +8,14 @@
 # Запускать ВНЕ песочницы: POST /api/bridge/exec.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-DX="$DIR/state/knowledge/docindex"
+export ASSISTANT_STATE_DIR="${ASSISTANT_STATE_DIR:-$DIR/state}"
+mkdir -p "$ASSISTANT_STATE_DIR/indexes/documents" "$ASSISTANT_STATE_DIR/logs/docindex"
+DX="$ASSISTANT_STATE_DIR/indexes/documents"
 W="${1:-1}"
 N="${2:-1}"
 CORPUS="$DX/full-w$((W+3)).jsonl"
 PROGRESS="$DX/_missing-progress-w$W.json"
-LOG="$DX/_missing-run-w$W.log"
+LOG="$ASSISTANT_STATE_DIR/logs/docindex/_missing-run-w$W.log"
 
 touch "$CORPUS"
 [ -f "$PROGRESS" ] || echo '{}' > "$PROGRESS"

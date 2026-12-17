@@ -29,7 +29,7 @@ def _weights_path() -> Path:
 
 
 def _events_path() -> Path:
-    return config.META / "learning-events.jsonl"
+    return config.LEARNING_DB.with_name("learning-events.jsonl")
 
 
 def _load() -> dict:
@@ -173,7 +173,7 @@ def record_outcome(task: dict, agent: str, status: str,
 
 def _log_event(task: dict, agent: str, status: str, feats: dict[str, float],
                y: float, quality: float | None) -> None:
-    """Журнал исходов для holdout-оценки и калибровки (state/meta/)."""
+    """Журнал исходов для holdout-оценки и калибровки (state/models/)."""
     row = {"at": store.now_iso(), "task_id": task.get("id"),
            "agent": agent, "status": status, "y": y}
     if quality is not None:
@@ -181,7 +181,7 @@ def _log_event(task: dict, agent: str, status: str, feats: dict[str, float],
     row["features"] = {k: v for k, v in sorted(feats.items())
                        if not k.startswith("tok_")}
     try:
-        config.META.mkdir(parents=True, exist_ok=True)
+        _events_path().parent.mkdir(parents=True, exist_ok=True)
         with _events_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:

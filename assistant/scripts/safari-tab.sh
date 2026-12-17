@@ -144,7 +144,7 @@ on run argv
 				try
 					set miniaturized of agentWin to true
 				end try
-				do shell script "echo $(( $(date +%s) + 1800 )) " & newId & " >> state/runtime/safari-agent-windows.log"
+				do shell script "echo $(( $(date +%s) + 1800 )) " & newId & " >> state/logs/safari-agent-windows.log"
 				do shell script "echo " & newId & " > " & quoted form of regfile
 				set agentTab to tab (count of tabs of agentWin) of agentWin
 				try
@@ -203,7 +203,7 @@ on run argv
 				try
 					set miniaturized of agentWin to true
 				end try
-				do shell script "echo $(( $(date +%s) + 1800 )) " & newId & " >> state/runtime/safari-agent-windows.log"
+				do shell script "echo $(( $(date +%s) + 1800 )) " & newId & " >> state/logs/safari-agent-windows.log"
 				do shell script "echo " & newId & " > " & quoted form of regfile
 				-- старый контракт: ключ является URL первой страницы
 				if substr starts with "http" then

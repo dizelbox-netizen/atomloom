@@ -13,20 +13,24 @@
   docindex.py stats                            — статистика
   docindex.py clear                            — очистить
 
-Индекс: state/knowledge/docindex/docindex.db
+Индекс: state/databases/confluence/docindex.db
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import sys
 from pathlib import Path
 
-DB = Path(__file__).resolve().parent.parent / "state/knowledge/docindex/docindex.db"
+STATE = Path(os.environ.get("ASSISTANT_STATE_DIR") or Path(__file__).resolve().parents[1] / "state").expanduser()
+DB = STATE / "databases" / "confluence" / "docindex.db"
 
 
 def connect() -> sqlite3.Connection:
+    if (STATE / "knowledge/docindex/docindex.db").exists():
+        raise RuntimeError("Сначала перенесите старый индекс через scripts/data-layout.py")
     DB.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB)
     con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS pages USING fts5("

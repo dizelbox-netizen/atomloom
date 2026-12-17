@@ -69,9 +69,17 @@ def _cfg(**over):
     return cfg
 
 
+class _CollectorClock(datetime):
+    # Время первого опроса относительно писем и постов в тестовых выборках.
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 12, 3, 13, tzinfo=timezone.utc).astimezone(tz)
+
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
+    monkeypatch.setattr(inbox_collector, "datetime", _CollectorClock)
     monkeypatch.setattr(email_mod, "_accounts", lambda: [_account()])
     monkeypatch.setattr(inbox_collector, "_cz_identity",
                         lambda: dict(user_id="me-id", username="edudorov"))
@@ -91,6 +99,48 @@ def test_new_letters_ingested_and_visible(env):
     assert items[0]["source"] == "email"
     assert items[0]["sender"] == "ivanov@example.com"
     assert items[0]["title"] == "Спецификация фичи"
+
+
+@pytest.mark.parametrize("subject,body", [
+    ("s2s: заявка одобрена", "Результат проверки"),
+    ("Заявка одобрена", "Подробности " * 30 + "S2S"),
+    pytest.param("Заявка", "Детали. " * 2600 + "S2S", id="match-after-storage-limit"),
+])
+def test_s2s_rules_archive_before_exchange_even_on_failure(env, subject, body):
+    from server import inbox_rules
+    rule = inbox_rules.add_rule(dict(source="email", field="subject", op="contains",
+                                      value="s2s", action="seen_archive"))
+    other = inbox_rules.add_rule(dict(source="email", field="sender", op="starts",
+                                       value="ivanov@", action="seen"))
+    row = _row("uid", "2026-12-03T10:00:00Z", subject=subject, body=body, mid="s2s@x")
+    env.setattr(exchange_mail, "messages", _page([row]))
+    writes, attempts = [], []
+    dump = inbox._dump
+
+    def record_write(entry):
+        writes.append(entry["processing_status"])
+        dump(entry)
+
+    def fail(account, mid):
+        attempts.append((mid, inbox.count()["new"], inbox.list_items("archived")["count"]))
+        raise exchange_mail.MailError("HTTP 500")
+
+    env.setattr(inbox, "_dump", record_write)
+    env.setattr(exchange_mail, "mark_read", fail)
+    stats = inbox_collector.poll_once(_cfg())
+    assert stats["ingested"] == 1 and stats["errors"] == 0
+    assert attempts == [("s2s@x", 0, 1)]
+    assert writes == ["archived", "archived"]
+    assert inbox.list_items("new")["items"] == [] and inbox.count()["new"] == 0
+    item, = _items()
+    assert len(item["body"]) <= inbox._MAX_TEXT
+    assert [h["action"] for h in item["history"]] == ["ingested", "archived", "email_seen_failed"]
+    assert item["history"][1]["rule_ids"] == [rule["id"], other["id"]]
+    assert item["history"][2]["error"] == "HTTP 500"
+    inbox.undo(item["item_id"])
+    row["date"] = "2026-12-03T10:10:00Z"
+    assert inbox_collector.poll_once(_cfg())["duplicates"] == 1
+    assert inbox.count()["new"] == 1 and len(attempts) == 1
 
 
 def test_second_poll_no_duplicates(env):
@@ -136,7 +186,7 @@ def test_max_per_pass_pickup_next_run(env):
 
 
 def test_first_run_without_watermark_lookback(env):
-    now = datetime.now(timezone.utc)
+    now = _CollectorClock.now(timezone.utc)
     fmt = "%Y-%m-%dT%H:%M:%S+00:00"
     old = (now - timedelta(days=5)).strftime(fmt)
     fresh = (now - timedelta(minutes=5)).strftime(fmt)
@@ -224,6 +274,22 @@ def test_chatzone_mention_filter_and_own_threads(env):
     assert st["filtered"] == 1 and st["ingested"] == 3
     ids = sorted(i["external_id"] for i in _items() if i["source"] == "chatzone")
     assert ids == ["p-mention", "p-noise", "p-own"]
+
+
+def test_chatzone_post_markdown_cleaned(env):
+    """Пост бота MR-approval с markdown-экранированием и автолинком:
+    заголовок без URL и без бэкслешей, текст без экранирования."""
+    post = _post("p-md", "2026-12-03T12:00:00.000Z",
+                 "\\[core\\] Фиск автоинкрементных полей при разрахивировании\n"
+                 "<https://gitlab.ozon.ru/oms/go/service/core/-/merge_requests/1725/diffs>")
+    assert inbox_collector._ingest_post(post, "oms-mr-approval") is True
+    items = [i for i in _items() if i["source"] == "chatzone"]
+    assert len(items) == 1
+    assert items[0]["title"].startswith("[core] Фиск автоинкрементных полей")
+    assert "https://" not in items[0]["title"]
+    assert "\\[" not in items[0]["body"]
+    assert "<https://" not in items[0]["body"]
+    assert "gitlab.ozon.ru/oms/go/service/core" in items[0]["body"]
 
 
 def test_chatzone_ingest_idempotent(env):
@@ -431,3 +497,213 @@ def test_jit_jql_and_limit_configurable(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_mod, "call", fake_call)
     assert inbox_collector._jira_issues() == []
     assert seen["jql"].endswith("updated >= -30d") and seen["limit"] == 100
+
+
+# --- чистка текста письма и треды чатзона (уточнение владельца 03.12 19:33) ----
+
+def test_email_clean_text_strips_utm_and_logo_links():
+    """Ozon-рассылка: `[logo]<url utm>` отбрасывается, текстовая ссылка
+    превращается в `[текст](url)` без UTM, пустые строки схлопываются."""
+    raw = ("[logo]<https://www.ozon.ru/?utm_mid=123&utm_content=header>        "
+           "[logo] <https://www.ozon.ru/?utm_mid=456>\n\n\n"
+           "Запланированы работы\n"
+           "[MSSQL][LOZON] Плановое переключение кластера"
+           "<https://s.ozon.ru/r/abc?utm_source=mail>\n"
+           "Критичное       2026-12-03 20:05\n")
+    out = inbox_collector._email_clean_text(raw)
+    assert "utm_" not in out and "logo" not in out
+    assert "[MSSQL][LOZON] Плановое переключение кластера](https://s.ozon.ru/r/abc)" in out
+    assert "\n\n\n" not in out
+    assert "Запланированы работы" in out and "Критичное" in out
+
+
+def test_email_clean_text_strips_icon_tokens_keeps_text_brackets():
+    """Иконко-подобные токены HTML-письма (icon-*, hand-*, *.png, [✖])
+    вычищаются; текстовые скобки ([GitLab], [core], [OMS-10091]) остаются."""
+    raw = ("[icon-user]     Координатор\n"
+           "[icon-settings] Затрагиваемые сервисы\n"
+           "[hand-warning]\n"
+           "[information.png]\n"
+           "[\u2716] [\u2713]\n"
+           "[Avatar]<https://x.ru/a>\n"
+           "[GitLab] merge request [core]\n"
+           "[OMS-10091] закрыта\n")
+    out = inbox_collector._email_clean_text(raw)
+    for bad in ("icon-", "hand-", "information.png", "\u2716", "\u2713", "Avatar"):
+        assert bad not in out, bad
+    for good in ("Координатор", "Затрагиваемые сервисы", "[GitLab] merge request [core]", "[OMS-10091] закрыта"):
+        assert good in out, good
+    # идемпотентность
+    assert inbox_collector._email_clean_text(out) == out
+
+
+def test_email_letter_cleaned_on_ingest(env):
+    body = "[logo]<https://x.ru/?utm_mid=1>\nТекст письма [Спека]<https://x.ru/doc>"
+    env.setattr(exchange_mail, "messages",
+                _page([_row("u1", "2026-12-03T10:00:00Z", mid="m1@x", body=body)]))
+    st = inbox_collector.poll_once(_cfg())
+    assert st["ingested"] == 1
+    item = _items()[0]
+    assert "[logo]" not in item["body"] and "utm_" not in item["body"]
+    assert "[Спека](https://x.ru/doc)" in item["body"]
+
+
+def _thread_payload():
+    return {
+        "next_cursor": "cur-2",
+        "participants": [
+            {"id": "a1", "full_name": "Иван Иванов", "username": "iivanov"},
+            {"id": "a2", "full_name": "", "username": "petrov"},
+        ],
+        "posts": [
+            {"id": "r1", "author_id": "a1", "create_at": "2026-12-03T11:05:00.000Z",
+             "message": "первый ответ"},
+            {"id": "r2", "author_id": "a2", "create_at": "2026-12-03T11:06:00.000Z",
+             "message": "второй <https://gitlab.ozon.ru/x/diffs>"},
+        ],
+        "root_post": {"id": "p1", "author_id": "a1",
+                      "create_at": "2026-12-03T11:00:00.000Z",
+                      "message": "корневой пост", "reply_count": 5},
+    }
+
+
+def test_chatzone_thread_returns_root_replies_and_names(env):
+    """Полный тред: имена из participants, чистка текста, next_cursor и
+    счётчик ответов — для «Подгрузить ещё» (уточнение 03.12 19:33)."""
+    assert inbox_collector._ingest_post(
+        _post("p1", "2026-12-03T11:00:00.000Z", "корневой пост"), "oms-local") is True
+    item = [i for i in _items() if i["source"] == "chatzone"][0]
+    seen = {}
+
+    def fake_call(server, tool, arguments, timeout_s=30):
+        seen["server"], seen["tool"] = server, tool
+        seen["arguments"] = dict(arguments)
+        return dict(ok=True, text=json.dumps(_thread_payload()))
+
+    from server import mcp as mcp_mod
+    env.setattr(mcp_mod, "call", fake_call)
+    th = inbox_collector.chatzone_thread(item["item_id"])
+    assert seen["tool"] == "get_thread"
+    assert seen["arguments"]["thread_id"] == "p1" and "next" not in seen["arguments"]
+    assert th["channel"] == "oms-local" and th["reply_count"] == 5
+    assert th["root"]["author"] == "Иван Иванов" and th["root"]["id"] == "p1"
+    assert [m["author"] for m in th["replies"]] == ["Иван Иванов", "petrov"]
+    assert "gitlab.ozon.ru/x/diffs" in th["replies"][1]["text"]
+    assert "<https://" not in th["replies"][1]["text"]
+    assert th["next_cursor"] == "cur-2"
+
+
+def test_chatzone_thread_cursor_pagination(env):
+    assert inbox_collector._ingest_post(
+        _post("p1", "2026-12-03T11:00:00.000Z", "корневой"), "oms-local") is True
+    item = [i for i in _items() if i["source"] == "chatzone"][0]
+    seen = []
+
+    def fake_call(server, tool, arguments, timeout_s=30):
+        seen.append(dict(arguments))
+        return dict(ok=True, text=json.dumps(
+            dict(posts=[], root_post=dict(id="p1", reply_count=2))))
+
+    from server import mcp as mcp_mod
+    env.setattr(mcp_mod, "call", fake_call)
+    first = inbox_collector.chatzone_thread(item["item_id"])
+    second = inbox_collector.chatzone_thread(item["item_id"], cursor="cur-2")
+    assert "next" not in first or not first["next_cursor"]
+    assert seen[1]["next"] == "cur-2"
+    assert second["replies"] == []
+
+
+def test_chatzone_thread_guards(env):
+    # не чатзон → ValueError; несуществующий элемент → LookupError
+    inbox.ingest(dict(source="email", external_id="m9", title="Письмо",
+                      text="текст", sender="a@b.c",
+                      received_at="2026-12-03T10:00:00+00:00", scope="work"),
+                 actor="collector")
+    email_item = [i for i in _items() if i["source"] == "email"][0]
+    with pytest.raises(ValueError):
+        inbox_collector.chatzone_thread(email_item["item_id"])
+    with pytest.raises(LookupError):
+        inbox_collector.chatzone_thread("inb-nosuch00")
+
+
+def test_channel_rate_limit_retries_read_once(env):
+    from server import mcp
+    waits = []
+    attempts = []
+
+    def limited(server, tool, arguments, timeout_s):
+        attempts.append(tool)
+        if len(attempts) == 1:
+            raise mcp.MCPError("HTTP Error 429: Too Many Requests Retry-After: 12")
+        return {"ok": True, "text": '{"posts":[{"id":"one"}]}'}
+
+    env.setattr(mcp, "call", limited)
+    env.setattr(inbox_collector.time, "sleep", waits.append)
+    assert inbox_collector._cz_posts("channel") == [{"id": "one"}]
+    assert waits == [12]
+    assert attempts == ["get_channel_posts", "get_channel_posts"]
+
+
+def test_missing_channel_keeps_cursor_and_error_until_next_poll(env):
+    before = "2026-12-03T09:00:00+00:00"
+    inbox.set_source_status("chatzone", ok=True, watermark=before)
+    first = _post("one", "2026-12-03T10:00:00Z", "@edudorov вопрос")
+    second = _post("two", "2026-12-03T11:00:00Z", "Ответ")
+
+    def partial(channel):
+        if channel == "oms-public":
+            raise RuntimeError("Канал недоступен")
+        return [second]
+
+    env.setattr(inbox_collector, "_cz_posts", partial)
+    assert inbox_collector.poll_chatzone(_cfg())["ingested"] == 1
+    source = next(s for s in inbox.get_sources() if s["source"] == "chatzone")
+    assert not source["ok"] and source["watermark"] == before
+    env.setattr(inbox_collector, "_cz_posts", lambda c: [first] if c == "oms-public" else [second])
+    assert inbox_collector.poll_chatzone(_cfg())["ingested"] == 1
+    assert len(_items()) == 2
+    assert next(s for s in inbox.get_sources() if s["source"] == "chatzone")["ok"]
+
+
+def test_email_links_after_avatar_and_inline_preserve_targets():
+    raw = ("[Avatar] Автор письма<https://example.org/user?utm_source=mail&id=42#card>\n"
+           "Запрос !12<https://example.org/12> одобрен")
+    cleaned = inbox_collector._email_clean_text(raw)
+    assert cleaned == ("[Автор письма](https://example.org/user?id=42#card)\n"
+                       "Запрос !12 https://example.org/12 одобрен")
+    assert inbox_collector._email_clean_text(cleaned) == cleaned
+
+
+def test_channel_short_rate_limit_backs_off_then_recovers(env):
+    from server import mcp
+    waits = []
+
+    def limited(*args, **kwargs):
+        if len(waits) < 2:
+            raise mcp.MCPError("MCP tools/call: HTTP Error 429: Retry-After: 1")
+        return {"ok": True, "text": '{"posts":[{"id":"ok"}]}'}
+
+    env.setattr(mcp, "call", limited)
+    env.setattr(inbox_collector.time, "sleep", waits.append)
+    assert inbox_collector._cz_posts("channel") == [{"id": "ok"}]
+    assert waits == [1, 4]
+
+
+def test_persistent_rate_limit_stops_pass_without_advancing_watermark(env):
+    from server import mcp
+    before = "2026-12-03T09:00:00+00:00"
+    inbox.set_source_status("chatzone", ok=True, watermark=before)
+    calls = []
+    waits = []
+
+    def limited(server, tool, arguments, timeout_s):
+        calls.append(arguments["channel"])
+        raise mcp.MCPError("HTTP Error 429: Retry-After: 45")
+
+    env.setattr(mcp, "call", limited)
+    env.setattr(inbox_collector.time, "sleep", waits.append)
+    cfg = _cfg(chatzone=dict(enabled=True, channels=["a", "b"], mention_only_in=[]))
+    assert inbox_collector.poll_chatzone(cfg)["errors"] == 1
+    assert waits == [45] and calls == ["a", "a"]
+    src = next(s for s in inbox.get_sources() if s["source"] == "chatzone")
+    assert not src["ok"] and src["watermark"] == before

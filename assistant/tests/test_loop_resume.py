@@ -18,6 +18,35 @@ LOCK_HELPER = ROOT / "scripts" / "agent-loop-lock.py"
 compact_resume = runpy.run_path(str(HELPER))["compact_resume"]
 
 
+@pytest.mark.parametrize(
+    "agent, checkout, shared_root",
+    [
+        ("codex", "oms/go/soft/assistant", "oms/go"),
+        ("codex", "standalone/assistant", None),
+        ("claude", "oms/go/soft/assistant", None),
+    ],
+)
+def test_loop_cli_workspace(tmp_path, agent, checkout, shared_root):
+    checkout_root = tmp_path / "with spaces" / checkout
+    script = checkout_root / "scripts" / "agent-loop.sh"
+    script.parent.mkdir(parents=True)
+    source = (ROOT / "scripts" / "agent-loop.sh").read_text()
+    setup, _ = source.split("\nlog() {", 1)
+    script.write_text(setup + '\nprintf "%s\\0" "${CLI[@]}"\n')
+
+    result = subprocess.run(
+        ["bash", str(script), agent], text=True, capture_output=True, check=True, timeout=8
+    )
+    args = result.stdout.rstrip("\0").split("\0")
+
+    if shared_root:
+        assert args[-2:] == [
+            "--add-dir", str((tmp_path / "with spaces" / shared_root).resolve())
+        ]
+    else:
+        assert "--add-dir" not in args
+
+
 def test_duplicate_loop_start_does_not_stop_current_owner(tmp_path):
     loop = tmp_path / "agent-loop.sh"
     lock = tmp_path / "codex.lock"
@@ -148,7 +177,8 @@ def test_spawn_agent_fail_closed_without_changing_child_pid_flow(tmp_path, http_
     (scripts / "LOOP_PROMPT.md").write_text("ORDINARY_SOLVING {{TASK_ID}}")
     runtime = tmp_path / "state" / "runtime"
     runtime.mkdir(parents=True)
-    (runtime / "T-QA.log").touch()
+    (runtime.parent / "logs").mkdir()
+    (runtime.parent / "logs/T-QA.log").touch()
     response = tmp_path / "response.json"
     response.write_text(payload)
     capture = tmp_path / "prompt.txt"
@@ -159,7 +189,7 @@ def test_spawn_agent_fail_closed_without_changing_child_pid_flow(tmp_path, http_
 set -euo pipefail
 TASK_ID=T-QA AGENT=codex AGENT_ID=codex RUN_ID=run-QA CAPS=bash,files
 BASE=http://unused.invalid LEASE_S=1800 MAX_TASK_MIN=1 AGENT_LOOP_THOUGHTS=0
-LOG=state/runtime/loop.log PIDFILE=state/runtime/loop.pid
+LOG=state/logs/loop.log PIDFILE=state/runtime/loop.pid
 CLI=(/bin/sh -c 'printf "%s" "$1" > "$CAPTURED"' capture)
 curl() { cat "$RESPONSE"; return "$HTTP_RC"; }
 log() { printf '%s\n' "$*" >> "$LOG"; }

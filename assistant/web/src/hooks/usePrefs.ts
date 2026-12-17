@@ -61,8 +61,13 @@ export function useDensity(): {
   setDensity: (d: Density) => void;
 } {
   const [density, setDensityState] = useState<Density>(loadDensity);
+  useEffect(() => {
+    const sync = (e: Event) => setDensityState((e as CustomEvent<Density>).detail);
+    window.addEventListener("assistant:density", sync);
+    return () => window.removeEventListener("assistant:density", sync);
+  }, []);
   const setDensity = useCallback((d: Density) => {
-    setDensityState(d);
+    window.dispatchEvent(new CustomEvent("assistant:density", { detail: d }));
     try {
       localStorage.setItem(DENSITY_KEY, d);
     } catch {

@@ -543,6 +543,90 @@ describe("ClarifyCard: плашка предлагаемого кода (T1232)"
     expect(screen.queryByText(/^[>≥]/)).toBeNull();
   });
 
+  it("заголовки #/## в тексте вопроса рендерятся заголовками без сырых решёток (T3378)", () => {
+    const json = JSON.stringify({
+      title: "Публикация",
+      questions: [{
+        text: "# Кратко\nВопрос: публиковать?\n## Детали\nтекст деталей",
+        type: "single",
+        options: ["Да", "Нет"],
+      }],
+    });
+    const { container } = render(<ClarifyCard json={json} />);
+    expect(screen.getByText("Кратко")).toBeTruthy();
+    expect(screen.getByText("Кратко").closest(".font-semibold")?.textContent).toContain("Кратко");
+    expect(screen.getByText("Детали").closest(".font-semibold")?.textContent).toContain("Детали");
+    expect(screen.getByText("Вопрос: публиковать?")).toBeTruthy();
+    // сырые решётки не видны как текст
+    expect(container.textContent).not.toContain("# Кратко");
+    expect(container.textContent).not.toContain("## Детали");
+  });
+
+  it("таблица в тексте вопроса рендерится настоящей таблицей (T3378)", () => {
+    const json = JSON.stringify({
+      title: "Сравнение",
+      questions: [{
+        text: "Какой вариант?\n\n| Вариант | Цена |\n|---|---|\n| А | 10 |\n| Б | 20 |",
+        type: "single",
+        options: ["А", "Б"],
+      }],
+    });
+    const { container } = render(<ClarifyCard json={json} />);
+    const tbl = container.querySelector("table");
+    expect(tbl).toBeTruthy();
+    expect(tbl?.querySelectorAll("thead th").length).toBe(2);
+    expect(tbl?.querySelectorAll("tbody tr").length).toBe(2);
+    expect(container.textContent).toContain("Цена");
+    expect(container.textContent).toContain("20");
+    expect(container.textContent).not.toContain("|---|");
+  });
+
+  it("списки в тексте вопроса рендерятся пунктами (T3378)", () => {
+    const json = JSON.stringify({
+      title: "Уточнение",
+      questions: [{
+        text: "Что сделать?\n- пункт один\n- пункт два\n1. шаг первый\n2. шаг второй",
+        type: "text",
+      }],
+    });
+    const { container } = render(<ClarifyCard json={json} />);
+    expect(screen.getByText(/пункт один/)).toBeTruthy();
+    expect(screen.getByText(/шаг второй/)).toBeTruthy();
+    // сырые маркеры «- » не видны как текст пункта
+    expect(container.textContent).not.toContain("- пункт один");
+  });
+
+  it("радио и чекбоксы фиксированного размера, одинакового во всех строках (T3378)", () => {
+    const json = JSON.stringify({
+      title: "Выбор",
+      questions: [{
+        text: "Что включить?",
+        type: "multi",
+        options: ["Опция 1", "Опция 2", "Опция 3"],
+      }],
+    });
+    const { container } = render(<ClarifyCard json={json} />);
+    const inputs = container.querySelectorAll("input");
+    expect(inputs.length).toBeGreaterThan(0);
+    inputs.forEach((inp) => {
+      expect(inp.className).toContain("w-4");
+      expect(inp.className).toContain("h-4");
+    });
+  });
+
+  it("вариант ответа со структурой рендерится тем же рендером (жирный)", () => {
+    const json = JSON.stringify({
+      title: "Варианты",
+      questions: [{
+        text: "Как поступить?",
+        type: "single",
+        options: ["Применяем **как предложено**", "Откладываем"],
+      }],
+    });
+    render(<ClarifyCard json={json} />);
+    expect(screen.getByText("как предложено").tagName).toBe("STRONG");
+  });
+
   it("parseClarifyPayload: code принимается строкой, не-строка отбрасывает payload", () => {
     const ok = parseClarifyPayload(JSON_CODE);
     expect(ok?.questions[0].code).toContain("parseAttributes");
@@ -614,5 +698,48 @@ describe(`ClarifyCard: всплывающий код по файлам (T1235)`,
     expect(dlg.textContent).toContain(`parseAttributes`);
     // ни один файловый заголовок не появился
     expect(dlg.textContent).not.toContain(`// file:`);
+  });
+});
+
+describe(`рендер текста вопроса с фенсами и inline-кодом (T3277)`, () => {
+  const JSON_FENCE = JSON.stringify({
+    title: `Публикация треда`,
+    questions: [
+      {
+        text: [
+          `Тред 1 — \`internal/app/a.go:130\`.`,
+          ``,
+          `**Итоговый текст треда — будет опубликован дословно:**`,
+          ``,
+          `\`\`\`\``,
+          `Связка \`hex.Encode(buf[:])\` работает без аллокаций, но читается с трудом.`,
+          `Добавь комментарий над строкой:`,
+          ``,
+          `\`\`\`go`,
+          `// Sum дописывает хеш в sum — buf не укорачивать.`,
+          `\`\`\``,
+          `\`\`\`\``,
+          ``,
+          `Опубликовать тред в MR?`,
+        ].join(`\n`),
+        type: `single`,
+        options: [`Опубликовать тред`, `Не публиковать`],
+      },
+    ],
+  });
+
+  it(`фенс-обёртка рендерится вложенно: текст читаем, go-блок — код, без сырых бэктиков`, () => {
+    render(<ClarifyCard json={JSON_FENCE} />);
+    const q = screen.getByText(/Тред 1 —/).closest(`.rounded-md`) as HTMLElement;
+    expect(q).toBeTruthy();
+    // inline-бэктики стали <code>, сырой фенс не показывается
+    expect(q.querySelector(`code`)).toBeTruthy();
+    expect(q.textContent).toContain(`hex.Encode(buf[:])`);
+    expect(q.textContent).toContain(`Опубликовать тред в MR?`);
+    // ```go-блок отрисовался внутри обёртки с подсветкой
+    expect(q.textContent).toContain(`Sum дописывает хеш`);
+    // сырых закрывающих фенсов в тексте нет
+    expect(q.textContent).not.toContain(`\`\`\`\``);
+    expect(q.textContent).not.toMatch(/```go/);
   });
 });

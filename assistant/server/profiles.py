@@ -236,7 +236,7 @@ def pick_agent(name, exclude_disabled=True) -> str | None:
     need = set(prof.get("caps") or [])
     for a in preferred(name):
         if a not in ADAPTERS[:3]:
-            continue  # engine/fastpath — не агенты очереди
+            continue  # engine/fastpath — не агенты очереди (первые три — claude/codex/opencode)
         if exclude_disabled and not agents.is_enabled(a):
             continue
         if need and not need <= orchestrator.caps_for(a):

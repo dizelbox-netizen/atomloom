@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Проактивный радар событий (промпт 03/30, T1502): очередь сигналов с
  *  фильтрами, здоровье источников (degraded виден явно), действия
  *  «Создать задачу / Отложить / Ложная тревога», статус детекторов. */
@@ -103,16 +104,8 @@ export default function RadarPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Радар событий</h2>
-          <p className="text-xs text-muted">
-            Изменения в разрешённых источниках, связанные с делами. Внешних отправок нет.
-            {status && ` Источников: ${status.sources.length}, деградировало: ${status.sources.filter((s) => s.degraded).length}.`}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="radar">
+      <SectionHeader id="radar" onClose={onClose} subtitle={<>Изменения, которые касаются ваших дел.{status && ` Источников — ${status.sources.length}, недоступно — ${status.sources.filter(s => s.degraded).length}.`}</>}>
           <button onClick={() => void detect()} disabled={busy === "detect"}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2 disabled:opacity-50">
             Проверить сейчас
@@ -120,10 +113,8 @@ export default function RadarPanel({ onClose }: { onClose: () => void }) {
           <button onClick={() => void reload()} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">
             Обновить
           </button>
-          <button onClick={onClose} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {loading && <p className="text-muted" role="status">Загрузка…</p>}
         {error && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs" role="alert">{error}</p>}
         {notice && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{notice}</p>}

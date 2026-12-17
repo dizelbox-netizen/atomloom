@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { graphNeighbors, graphImpact, type GraphNeighbors, type GraphImpact, type GraphEdgeView } from "../api";
+import { graphNeighbors, graphImpact, type GraphNeighbors, type GraphImpact } from "../api";
 
 const relationLabels: Record<string, string> = {
   attachment: "вложение", relates: "связана с", duplicate_of: "дубль",

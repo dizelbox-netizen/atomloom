@@ -36,11 +36,7 @@ export default function CloneStatusPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Page
-      icon="🗂"
-      title="Дела"
-      subtitle="Табло «Мой клон»: что кому отвечено, какая задача в работе"
-      onClose={onClose}
+    <Page id="clone" title="Снимок источников" subtitle="Ответы в чатах и задачи, которые взял в работу ассистент." onClose={onClose}
     >
       <div className="p-4 space-y-4">
         {error && (

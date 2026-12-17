@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from server import agents, audit, config, leases, orchestrator, plan, store, workflow
 
 
-def open_tasks() -> list[dict]:
+def open_tasks(snapshot: list[dict] | None = None) -> list[dict]:
     # is_parent — по уже распарсенной карточке: раньше на каждую открытую
     # задачу файл перечитывался заново (двойной скан на каждый тик health/
     # автопилота; фикс 23.10). Родитель с завершёнными подзадачами очереди
@@ -19,8 +19,9 @@ def open_tasks() -> list[dict]:
     # зависал open навсегда — циклы его пропускали, а новых подзадач нет.
     # Фаза 2 (T384): этапы workflow с невыполненными зависимостями
     # (stage_deps) очереди не выдаются — эквивалент BLOCKED.
-    return [t for t in store.list_tasks(status="open")
-            if not (plan.is_parent(t) and plan.has_live_children(t))
+    tasks = snapshot if snapshot is not None else store.list_tasks(status="open")
+    return [t for t in tasks
+            if t.get("status") == "open" and not (plan.is_parent(t) and plan.has_live_children(t))
             and workflow.is_runnable(t)]
 
 
@@ -50,7 +51,9 @@ def _lease_live_held(task_id: str) -> bool:
 
 def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
     skip = exclude or set()
-    tasks = store.list_tasks()
+    tasks = [t for t in store.list_tasks(queue_order=False)
+             if t.get("status") in ("open", "in_progress")]
+    tasks.sort(key=lambda t: (store.scoring.compute_score(t)[0], t.get("created", "")), reverse=True)
     active_by_skill: dict[str, int] = {}
     for task in tasks:
         skill = str(task.get("skill") or "")
@@ -77,15 +80,18 @@ def ready_tasks(exclude: set[str] | None = None) -> list[dict]:
             and workflow.is_runnable(t)]
 
 
-def starved_open_tasks() -> list[dict]:
+def starved_open_tasks(snapshot: list[dict] | None = None) -> list[dict]:
     """Открытые задачи-«голодранцы» (анализ 20.11, T1346): ни один включённый
     агент не может взять задачу по роутингу runner/needs — например,
-    runner=codex + needs=mcp (у codex нет нативного mcp). Такая задача висит
+    runner=opencode + needs=mcp. Такая задача висит
     open неограниченно долго: её нельзя даже claim-нуть, чтобы отдать
     release blocked. Диагностика для health; решение (снять needs или
     сменить runner) — за владельцем."""
     out = []
-    for t in store.list_tasks(status="open"):
+    tasks = snapshot if snapshot is not None else store.list_tasks(status="open")
+    for t in tasks:
+        if t.get("status") != "open":
+            continue
         tid = str(t.get("id") or "")
         if not tid or (plan.is_parent(t) and plan.has_live_children(t)):
             continue

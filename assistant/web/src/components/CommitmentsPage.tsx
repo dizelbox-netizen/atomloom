@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Диспетчер обязательств (промпт 07/30, T1506): кто, что и до какого
  *  срока обещал, из какого источника; фильтр просрочки; черновик
  *  напоминания показывается целиком, кнопки отправки нет — отправка
@@ -5,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Commitment,
-  commitAction,
+  commitAction, createCommitment,
   getCommitments,
 } from "../api";
 import { fmtMskShort } from "../utils";
@@ -43,9 +44,31 @@ export default function CommitmentsPage({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
-  const [draftFor, setDraftFor] = useState<string | null>(null);
   const [resolveFor, setResolveFor] = useState<string | null>(null);
   const [resolveText, setResolveText] = useState("");
+  const [mine, setMine] = useState(true);
+  const [direction, setDirection] = useState("all");
+  const visible = items?.filter(c => direction === "all" ||
+    (["я", "me", "owner", "self", "владелец"].includes(c.other_party.trim().toLowerCase()) === (direction === "mine")));
+
+  async function add(form: HTMLFormElement) {
+    const fields = new FormData(form);
+    const due = String(fields.get("due") || "");
+    const subject = String(fields.get("subject") || "").trim();
+    const who = mine ? "Я" : String(fields.get("who") || "").trim();
+    if (!subject || !who) return;
+    setBusy("create"); setError(""); setNotice("");
+    try {
+      const {commitment} = await createCommitment({
+        subject, other_party:who, scope:"work", due_at:due ? due + ":00+03:00" : undefined,
+        time_zone:"Europe/Moscow", source_refs:[{kind:"manual",ref:"Запись владельца"}],
+      });
+      if (commitment.status === "proposed") await commitAction(commitment.commitment_id, "confirm", {});
+      setNotice(["cancelled","resolved"].includes(commitment.status) ? "Такое обещание уже закрыто." : "Обещание сохранено.");
+      setDirection("all"); setFilter("all"); form.reset(); await reload();
+    } catch (e) { setError("Не удалось записать обещание. " + String(e)); }
+    finally { setBusy(""); }
+  }
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -92,26 +115,32 @@ export default function CommitmentsPage({ onClose }: { onClose: () => void }) {
     c.status === "proposed" || c.status === "waiting" || c.status === "reply_detected";
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Обязательства</h2>
-          <p className="text-xs text-muted">
-            Кто, что и до какого срока обещал. Напоминание — черновик, без отправки.
-            {summary.overdue > 0 && ` Просрочено: ${summary.overdue}.`} Ждём: {summary.waiting}.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="commitments">
+      <SectionHeader id="commitments" onClose={onClose} subtitle={<>Кто что обещал и к какому сроку. Ждём ответа — {summary.waiting}, просрочено — {summary.overdue}.</>}>
           <button onClick={() => void reload()} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">Обновить</button>
-          <button onClick={onClose} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {loading && <p className="text-muted" role="status">Загрузка…</p>}
         {error && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs" role="alert">{error}</p>}
         {notice && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs" role="status">{notice}</p>}
 
-        <section aria-label="Фильтр" className="mt-2 flex items-center gap-2 text-xs">
+        <details className="mb-4 rounded-xl border border-edge bg-panel p-3 text-sm">
+          <summary>Записать обещание</summary>
+          <form className="mt-3 flex flex-wrap items-center gap-2 [&_input]:min-w-0 [&_input]:max-w-full [&_input]:rounded-lg [&_input]:border [&_input]:border-edge [&_input]:bg-panel-2 [&_input]:p-2"
+            onSubmit={e => { e.preventDefault(); void add(e.currentTarget); }}>
+            <select aria-label="Кто обещал" className="rounded-lg border border-edge bg-panel-2 p-2" value={mine ? "me" : "them"} onChange={e => setMine(e.target.value==="me")}>
+              <option value="me">Я обещал</option><option value="them">Мне обещали</option>
+            </select>
+            {!mine && <input name="who" required aria-label="Имя" placeholder="Кто обещал" />}
+            <input className="grow" name="subject" required aria-label="Что обещали" placeholder="Что нужно сделать" />
+            <label className="text-xs">Срок в Москве <input name="due" type="datetime-local" /></label>
+            <button disabled={!!busy} className="rounded-lg bg-accent px-3 py-2 text-white">Записать</button>
+          </form>
+        </details>
+        <section aria-label="Фильтр" className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+          <select aria-label="Чьи обещания" className="rounded-lg border border-edge bg-panel-2 px-2 py-1.5" value={direction} onChange={e=>setDirection(e.target.value)}>
+            <option value="all">Все обещания</option><option value="mine">Я обещал</option><option value="others">Мне обещали</option>
+          </select>
           <select aria-label="Показать" value={filter}
             onChange={(e) => setFilter(e.target.value as Filter)}
             className="rounded-lg border border-edge bg-panel-2 px-2 py-1.5">
@@ -122,12 +151,12 @@ export default function CommitmentsPage({ onClose }: { onClose: () => void }) {
           </select>
         </section>
 
-        {!loading && items && items.length === 0 && (
-          <p className="mt-4 text-muted">Пусто — обязательств с этим фильтром нет.</p>
+        {!loading && visible && visible.length === 0 && (
+          <p className="mt-4 text-muted">По этому фильтру обязательств нет. Попробуйте выбрать другой статус.</p>
         )}
 
         <ul className="mt-3 space-y-3">
-          {items?.map((c) => {
+          {visible?.map((c) => {
             const overdue = isOverdue(c);
             return (
               <li key={c.commitment_id} className={`rounded-xl border bg-panel p-4 ${overdue ? "border-red-500/50" : "border-edge"}`}>

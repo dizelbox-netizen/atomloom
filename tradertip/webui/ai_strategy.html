@@ -46,7 +46,7 @@
   <div class="card shadow-sm mb-4">
     <div class="card-header bg-transparent fw-semibold">Историческая разметка входов и выходов</div>
     <div class="card-body">
-      <p class="small text-secondary">Метки рассчитаны задним числом по закрытым свечам и последующим ценам. Рекомендации модели на текущий момент показаны ниже.</p>
+      <p class="small text-secondary">Метки рассчитаны задним числом по закрытым свечам и последующим ценам. Зелёный круг отмечает покупку по цене закрытия. Красные ромбы показывают возможные выходы из этого лонга по максимумам свечей. Оранжевый круг показывает продажу в паре, которую алгоритм выбрал за день. Фактические цены исполнения могут отличаться.</p>
       <div class="row g-3 align-items-end mb-3">
         <div class="col-auto">
           <label class="form-label small text-secondary mb-1" for="ticker">Акция</label>
@@ -202,19 +202,25 @@ function bindChartHover(){
 
 function pointsTable(pts){
   if(!pts || !pts.length) return "";
-  let h=`<table class="table table-sm mt-3"><thead><tr><th>Акция</th><th>Начало свечи</th><th>Цена закрытия</th><th>Метка</th><th>Потенциал движения</th><th>Последующие вершины</th></tr></thead><tbody>`;
+  const rub = n=>Number.isFinite(n) ? n.toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:8}) : "—";
+  let h=`<table class="table table-sm mt-3"><thead><tr><th>Акция</th><th>Начало свечи</th><th>Цена закрытия</th><th>Метка</th><th>Потенциал движения</th><th>Выходы из лонга · МСК, ₽</th></tr></thead><tbody>`;
   pts.forEach(p=>{
     let side=`<span class="hold">hold</span>`;
     if(p.Target===1) side=`<span class="buy">покупка</span>`;
-    else if(p.Target===-1) side=`<span class="sell">продажа</span>`;
-    // Список тейк-профитов (свинг-хаи после покупки): время@цена. Если их нет, но
-    // есть лучший выход — показываем его; пусто для продаж/hold.
+    else if(p.Target===-1) side=`<span class="sell">продажа в паре</span>`;
     let tps="—";
     if(p.Target===1){
-      const list=(p.take_profits||[]).map(t=>esc(aiForecastChart.mskLabel(t.time))+"@"+fmt2(t.price)).join(", ");
-      tps = list || (p.exit_time ? esc(aiForecastChart.mskLabel(p.exit_time))+"@"+fmt2(p.exit_price) : "—");
+      const exits=[...(p.take_profits||[])];
+      if(p.exit_time && p.exit_price>0 && !exits.some(t=>t.time===p.exit_time)){
+        exits.push({time:p.exit_time,price:p.exit_price});
+      }
+      exits.sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
+      tps=exits.map(t=>{
+        const text=esc(aiForecastChart.mskLabel(t.time))+" · "+rub(t.price);
+        return t.time===p.exit_time ? "<strong>"+text+" (максимум)</strong>" : text;
+      }).join("<br>") || "—";
     }
-    h+=`<tr><td class="text-body-secondary">${esc(p.ticker||"")}</td><td>${esc(aiForecastChart.mskLabel(p.bar.Time))}</td><td>${fmt2(p.bar.Close)}</td><td>${side}</td><td>${fmt2(p.GainPct)}%</td><td class="text-body-secondary">${tps}</td></tr>`;
+    h+=`<tr><td class="text-body-secondary">${esc(p.ticker||"")}</td><td>${esc(aiForecastChart.mskLabel(p.bar.Time))}</td><td>${rub(p.bar.Close)}</td><td>${side}</td><td>${fmt2(p.GainPct)}%</td><td class="text-body-secondary">${tps}</td></tr>`;
   });
   return h+"</tbody></table>";
 }
@@ -418,8 +424,17 @@ function renderReport(d,ticker,day){
   if(decision)window.TraderTipCycleDecision?.render(decision,d.tickerAI?.decision,ticker,
     {observation:d.tickerAI?.cycle,message:d.tickerAI?.cycleMessage});
   if(!chartTipBound){chartTipBound=true;bindChartHover();}
-  $("#pointsBox").innerHTML=(d.points||[]).length?pointsTable(d.points):
-    ((d.bars||[]).length>=2?`<div class="small text-secondary mt-2">Данные за день есть, но размеченных точек BUY/SELL нет. Показана линия цены.</div>`:"");
+  const issue=d.annotationIssue || (!d.enabled ? "ИИ-модуль выключен. Разметка недоступна." : "");
+  $("#pointsBox").innerHTML=issue ? `<div class="small text-secondary mt-2" role="status">${esc(issue)}</div>` :
+    (d.points||[]).length ? pointsTable(d.points) :
+    ((d.bars||[]).length>=2 ? '<div class="small text-secondary mt-2">По закрытым свечам за этот день алгоритм не нашёл точек входа и выхода.</div>' : "");
+  if(!issue && d.bars?.length){
+    const steps=[...new Set(d.bars.map(b=>Number(b.bar?.durationMinutes)).filter(n=>Number.isInteger(n)&&n>0))].sort((a,b)=>a-b);
+    if(steps.length){
+      const source=steps.map(n=>"M"+n).join(" и ");
+      $("#pointsBox").insertAdjacentHTML("afterbegin",`<p class="small text-secondary mt-2">Разметка по свечам ${source} этого графика. Состав меток зависит от интервала и пропусков в истории.</p>`);
+    }
+  }
   $("#pointsBox").innerHTML+=noBuyLegend(d);
 }
 let activeReport;

@@ -5,13 +5,15 @@
 # на вкладку — ищется заново по маркеру). Запускать ВНЕ песочницы: POST /api/bridge/exec.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
+export ASSISTANT_STATE_DIR="${ASSISTANT_STATE_DIR:-$DIR/state}"
+mkdir -p "$ASSISTANT_STATE_DIR/indexes/documents" "$ASSISTANT_STATE_DIR/logs/docindex"
 CHUNK="${CHUNK:-100}"
 OUT="${1:-}"
 
 # Ключи одним JS-массивом
 KEYS_JS=$(python3 -c "
-import json
-d = json.load(open('$DIR/state/knowledge/doc-spaces-top500.json'))
+import json, os
+d = json.load(open(os.environ['ASSISTANT_STATE_DIR'] + '/knowledge/doc-spaces-top500.json'))
 print(json.dumps([s['key'] for s in d['spaces']], ensure_ascii=False))
 ")
 
@@ -55,7 +57,7 @@ on runInner(argv)
       try
         set miniaturized of agentWin to true
       end try
-      do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
+      do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/logs/safari-agent-windows.log"
       repeat 30 times
         delay 1
         try
@@ -130,7 +132,7 @@ keys = json.loads('''$KEYS_JS''')
 c = int('$CHUNK')
 for i in range(0, len(keys), c):
     print(json.dumps(keys[i:i+c], ensure_ascii=False))
-" > "$DIR/state/knowledge/docindex/_count-chunks.txt"
+" > "$ASSISTANT_STATE_DIR/indexes/documents/_count-chunks.txt"
 
 while IFS= read -r CH; do
   [ -z "$CH" ] && continue
@@ -143,7 +145,7 @@ while IFS= read -r CH; do
     TABLOST*|*execution\ error*) echo "CHUNKFAIL $CH" >&2; continue ;;
   esac
   if [ -n "$OUT" ]; then printf '%s\n' "$RES" >> "$OUT"; else printf '%s\n' "$RES"; fi
-done < "$DIR/state/knowledge/docindex/_count-chunks.txt"
+done < "$ASSISTANT_STATE_DIR/indexes/documents/_count-chunks.txt"
 
 # закрыть вкладку краулера
 osascript <<'AS' 2>/dev/null

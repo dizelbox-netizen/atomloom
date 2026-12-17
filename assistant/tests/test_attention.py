@@ -82,6 +82,27 @@ def test_clarify_task_becomes_single_card(tmp_path, monkeypatch):
     assert again["items"][0]["attention_id"] == item["attention_id"]
 
 
+def test_clarify_reason_is_human_readable(tmp_path, monkeypatch):
+    """T3272 (владелец 04.12): в «Нужен ты» вопросы формы видны строками
+    с вариантами, а не сырым фенсом clarify с JSON."""
+    _prep(tmp_path, monkeypatch)
+    card = dict(title="Группировка доработок",
+                questions=[dict(text="Согласовать порядок?", type="single",
+                                options=["Согласовать", "Изменить"]),
+                           dict(text="Комментарий", type="text", optional=True)])
+    note = "[агент] Нужен ваш ответ.\n\n" + store.CLARIFY_FENCE + "\n" \
+        + __import__("json").dumps(card, ensure_ascii=False) + "\n```"
+    t = store.create_task(text="Задача с формой")
+    store.append_note(t["id"], note)
+    store.update_task(t["id"], status="waits_owner")
+    item = attention.list_items()["items"][0]
+    assert item["origin_type"] == "task_clarify"
+    assert "```" not in item["reason"]
+    assert "Группировка доработок" in item["reason"]
+    assert "1. Согласовать порядок? (варианты: Согласовать / Изменить)" in item["reason"]
+    assert "2. Комментарий (необязательно)" in item["reason"]
+
+
 def test_two_sources_two_distinct_cards_and_count(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
     _clarify_task()

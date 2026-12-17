@@ -14,7 +14,7 @@ const typeLabels: Record<string, string> = {
   calculation: "расчёт", human_decision: "решение человека",
 };
 
-function EvidenceLink({ taskId, ev }: { taskId: string; ev: EvidenceMapClaim["evidence"][number] }) {
+function EvidenceLink({ ev }: { ev: EvidenceMapClaim["evidence"][number] }) {
   const [preview, setPreview] = useState<EvidencePreview | null>(null);
   const [err, setErr] = useState("");
   const load = () => {
@@ -69,7 +69,7 @@ export default function EvidenceMap({ taskId }: { taskId: string }) {
             </span>
           </div>
           {c.evidence?.length > 0 && <ul className="ml-4 space-y-0.5">
-            {c.evidence.map((ev) => <EvidenceLink key={ev.evidence_id} taskId={taskId} ev={ev} />)}
+            {c.evidence.map((ev) => <EvidenceLink key={ev.evidence_id} ev={ev} />)}
           </ul>}
         </li>;
       })}

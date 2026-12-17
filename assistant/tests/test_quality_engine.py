@@ -119,7 +119,7 @@ def test_set_result_and_evidence(tmp_path, monkeypatch):
         quality.set_result(t["id"], "q-2", "passed")  # script — не вручную
     st = quality.set_result(t["id"], "q-1", "passed", result="ок",
                             evidence=[{"kind": "log",
-                                       "ref": "state/runtime/x.log"},
+                                       "ref": "state/logs/x.log"},
                                       {"kind": "commit", "ref": "abc123"}])
     c = st["quality"][0]
     assert c["status"] == "passed" and c["checked_at"]

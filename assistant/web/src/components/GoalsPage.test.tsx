@@ -8,6 +8,7 @@ import type { Goal } from "../api";
 
 const listMock = vi.fn();
 const actionMock = vi.fn();
+const continueMock = vi.fn();
 const createMock = vi.fn();
 const updateMock = vi.fn();
 
@@ -15,6 +16,7 @@ vi.mock("../api", async (importOriginal) => {
   const orig = await importOriginal<typeof import("../api")>();
   return {
     ...orig,
+    goalNextIteration: (...a: unknown[]) => continueMock(...a),
     listGoals: (...a: unknown[]) => listMock(...(a as [])),
     goalAction: (...a: unknown[]) => actionMock(...(a as [])),
     createGoal: (...a: unknown[]) => createMock(...(a as [])),
@@ -158,4 +160,77 @@ describe("GoalsPage", () => {
     await waitFor(() => expect(screen.getByText("Пауза")).toBeTruthy());
     expect(screen.queryByText("Редактировать")).toBeNull();
   });
+});
+
+it("показывает последний отчёт и передаёт ответ вместо слепого повтора", async () => {
+  const waiting = { ...GOAL,
+    run: { ...GOAL.run!, stage: "needs_owner", iteration: 8, next_action: "observed=0; ASK_OWNER" },
+    max_iterations: 10,
+    search: {
+      used: 7, remaining: 3, window_expired: true, window_hours: 168, max_iterations: 20,
+      warning: "", focus: "", current_step: "", completed_steps: 0, history: [], options: [],
+      latest: "Новый расчёт изменил знак", suggestion: "Проверить контрольную выборку",
+      reason: "Срок работы истёк.", question: "Какую выборку использовать?",
+    },
+  };
+  listMock.mockResolvedValue({ goals: [waiting] });
+  render(<GoalsPage />);
+  expect(await screen.findByText("Новый расчёт изменил знак")).toBeInTheDocument();
+  expect(screen.getByText(/Проверок 7\/10/)).toBeInTheDocument();
+  expect(screen.queryByText(/Ещё попытка|ASK_OWNER|1 в работе/)).toBeNull();
+  const button = screen.getByRole("button", { name: "Продлить срок и продолжить поиск" });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox", { name: /Какую выборку/ }), { target: { value: "Данные декабря" } });
+  fireEvent.click(button);
+  await waitFor(() => expect(continueMock).toHaveBeenCalledWith(GOAL.goal_id,
+    { answer: "Данные декабря", revision: 2, renew_window: true }));
+});
+
+it("сохраняет параметры программы и лимит за семь дней в черновик", async () => {
+  listMock.mockResolvedValue({ goals: [DRAFT] });
+  render(<GoalsPage />);
+  fireEvent.click(await screen.findByText("Черновая цель"));
+  fireEvent.click(await screen.findByText("Редактировать"));
+  fireEvent.click(screen.getByLabelText("Долгосрочная программа"));
+  fireEvent.change(screen.getByLabelText(/Горизонт/), { target: { value: "121" } });
+  expect(screen.getByText("Сохранить")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/Горизонт/), { target: { value: "36" } });
+  fireEvent.change(screen.getByLabelText(/Мин. чистая прибыль/), { target: { value: "1000000" } });
+  fireEvent.change(screen.getByLabelText(/Задач за 7 дней/), { target: { value: "8" } });
+  fireEvent.click(screen.getByText("Сохранить"));
+  await waitFor(() => expect(updateMock).toHaveBeenCalledWith(DRAFT.goal_id, expect.objectContaining({
+    program: { months: 36, monthly_profit: 1000000, daily_tasks: 2 }, max_iterations: 8,
+  })));
+});
+
+it("показывает данные лаборатории и запрашивает явное подтверждение перехода", async () => {
+  continueMock.mockReset().mockResolvedValue({});
+  listMock.mockResolvedValue({ goals: [{ ...GOAL, run: { ...GOAL.run, stage: "needs_owner" },
+    search: { used: 3, remaining: 0, max_iterations: 20, window_expired: true, window_hours: 168,
+      history: [], options: [], suggestion: "Сверить два набора данных", question: "Продолжить исследование?",
+      pilot: { start: "2026-12-09", end: "2026-12-15", days: 7, empty: true, counts: [0, 0, 0] } } }] });
+  render(<GoalsPage />);
+  expect(await screen.findByText(/За 7 отчётных дней/)).toBeTruthy();
+  fireEvent.click(screen.getByText("Вставить предложение в ответ"));
+  fireEvent.click(screen.getByLabelText("Долгосрочная программа"));
+  expect(continueMock).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Запустить программу с этим ответом"));
+  await waitFor(() => expect(continueMock).toHaveBeenCalledWith(GOAL.goal_id, {
+    answer: "Проверьте предложенный вариант. Сверить два набора данных", program: { months: 12, daily_tasks: 2 },
+    max_iterations: 3, revision: GOAL.revision,
+  }));
+});
+
+it("отделяет бэктест от фактической прибыли и ожидание от работы", async () => {
+  listMock.mockResolvedValue({ goals: [{ ...GOAL, run: { ...GOAL.run, stage: "planned", waiting_until: "2027-01-22T10:00:00Z" },
+    program: { months: 24, daily_tasks: 2 }, portfolio: { stats: { reviewed: 3, rejected: 2 },
+      queue: [], roadmap: [], tools: [], summaries: [], window_used: 2, day_used: 2, method: "research",
+      economics: { backtest: { net: 150, revenue: 155, costs: 5, month: "2026-10" } } },
+    search: { used: 13, history: [], options: [] } }] });
+  render(<GoalsPage />);
+  expect(await screen.findByText(/ждут по плану 1/)).toBeTruthy();
+  expect(screen.queryByText(/1 в работе/)).toBeNull();
+  expect(screen.getByText(/Бэктест · 2026-10 · чистый результат 150/)).toBeTruthy();
+  expect(screen.getByText(/Фактическая прибыль за закрытый месяц не подтверждена/)).toBeTruthy();
+  expect(screen.getByText(/Проверю снова/)).toBeTruthy();
 });

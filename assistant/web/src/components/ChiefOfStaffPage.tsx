@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import {
   addChiefEntry, chiefKinds, decideChiefEntry, editChiefEntry, getChiefBoard, getChiefDetails,
   getChiefHistory, getChiefRules, getChiefUnlinkedTasks, getEmailAccounts, listAgentProfiles,
-  listSkills, recordChiefFeedback, reworkChiefEntry,
+  listGoals, listSkills, recordChiefFeedback, reworkChiefEntry, type Goal,
   updateChiefPolicy, updateChiefSchedule, verifyChiefEmail, writeChiefRule,
   type ChiefArea, type ChiefBoard, type ChiefCapture, type ChiefDraft, type ChiefEntry,
   type ChiefHistory, type ChiefRule, type ChiefUnlinkedTask, type EmailAccount, type SkillDoc,
 } from "../api";
 import Page from "./ui/Page";
+import { fmtMskShort, parseTs } from "../utils";
 import CloneStatusPanel from "./CloneStatusPanel";
 import ChiefDayPlan from "./ChiefDayPlan";
 import type { AgentProfile } from "../types";
@@ -40,7 +41,7 @@ const button = "rounded-lg border border-edge px-3 py-2 text-sm hover:bg-panel-2
 const primary = "rounded-lg bg-accent-2/20 px-3 py-2 text-sm font-semibold text-text hover:bg-accent-2/30 disabled:opacity-50";
 const card = "rounded-xl border border-edge bg-panel-2/40 p-4";
 const emptyDraft = { account: "", to: "", subject: "", body: "" };
-const formatDate = (value: string) => new Date(value).toLocaleString("ru-RU");
+const formatDate = fmtMskShort;
 
 function errorText(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
@@ -493,7 +494,8 @@ function Learning({ area }: { area: ChiefArea }) {
   </div>;
 }
 
-export default function ChiefOfStaffPage({ onClose, onOpenTask, chiefSignal = 0 }: {
+export default function ChiefOfStaffPage({ onClose, onOpenTask, onOpenGoals, chiefSignal = 0 }: {
+  onOpenGoals?: () => void;
   onClose: () => void; onOpenTask: (id: string) => void;
   /** Редизайн реестра (апрув 20.11): счётчик WS-событий реестра —
    *  каждое событие мгновенно освежает доску без ожидания опроса. */
@@ -502,6 +504,22 @@ export default function ChiefOfStaffPage({ onClose, onOpenTask, chiefSignal = 0 
   const [area, setArea] = useState<ChiefArea>("work");
   const [section, setSection] = useState<Section>("Сегодня");
   const [board, setBoard] = useState<ChiefBoard | null>(null);
+  const [queue, setQueue] = useState<ChiefUnlinkedTask[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [partial, setPartial] = useState(false);
+  useEffect(() => {
+    if (!board || !["Сегодня", "Требует решения"].includes(section)) return;
+    let closed = false;
+    Promise.allSettled([getChiefUnlinkedTasks(area),
+      area === "work" && onOpenGoals ? listGoals() : Promise.resolve({ goals: [] as Goal[] }),
+    ]).then(([tasks, active]) => {
+      if (closed) return;
+      setPartial(tasks.status === "rejected" || active.status === "rejected");
+      setQueue(tasks.status === "fulfilled" && Array.isArray(tasks.value) ? tasks.value : []);
+      setGoals(active.status === "fulfilled" ? (active.value.goals ?? []).filter((g) => g.status === "active") : []);
+    });
+    return () => { closed = true; };
+  }, [area, board, section, onOpenGoals]);
   const [history, setHistory] = useState<ChiefHistory[]>([]);
   const [form, setForm] = useState<ChiefEntry | "new" | null>(null);
   // Форма рендерится над доской: при открытии из прокрученного списка скроллим
@@ -553,14 +571,32 @@ export default function ChiefOfStaffPage({ onClose, onOpenTask, chiefSignal = 0 
     entry.status !== "DEFERRED" && (entry.status !== "INBOX" || entry.type !== "Idea"));
   const working = entries.filter((entry) => entry.status === "IN_PROGRESS" ||
     (entry.status === "VERIFYING" && entry.task_id));
-  const now = board ? new Date(board.now) : new Date();
-  const endOfDay = new Date(now); endOfDay.setHours(23, 59, 59, 999);
-  const important = entries.filter((entry) => !terminal.has(entry.status) &&
-    (entry.priority === "urgent" || entry.priority === "high" ||
-      (entry.due_at && new Date(entry.due_at) <= endOfDay)));
+  const now = parseTs(board?.now) ?? new Date();
+  const dayKey = (date: Date) => date.toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
+  const today = dayKey(now);
+  const openEntries = entries.filter((e) => !terminal.has(e.status) && e.status !== "DEFERRED");
+  const overdue = openEntries.filter((e) => {
+    const due = parseTs(e.due_at);
+    return due && dayKey(due) < today && !needsOwner.includes(e) && !working.includes(e);
+  });
+  const important = openEntries.filter((e) => {
+    const due = parseTs(e.due_at);
+    return !overdue.includes(e) && (e.priority === "urgent" || e.priority === "high" ||
+      (due && dayKey(due) === today));
+  });
+  const waitingGoals = goals.filter((g) => g.run?.stage === "needs_owner" || g.search?.warning);
+  const responding = new Set(["WAITING_OWNER", "NEEDS_CLARIFICATION"]);
+  const linkedQuestions = entries.filter((e) => e.task_id && responding.has(e.status));
+  const linked = new Set([...entries.map((e) => e.task_id), ...waitingGoals.map((g) => g.run?.task_ids.at(-1))]);
+  const live = queue.filter((t) => !linked.has(t.id) && t.source_status !== "scheduled" &&
+    t.source_status !== "beta" && t.title);
+  const questions = live.filter((t) => responding.has(t.status));
+  const activeTasks = live.filter((t) => !responding.has(t.status));
+  const decisions = [...needsOwner, ...linkedQuestions];
+  const decisionCount = decisions.length + questions.length + waitingGoals.length;
   const groups: Partial<Record<Section, ChiefEntry[]>> = {
-    "Сегодня": Array.from(new Map([...important, ...working, ...needsOwner].map((e) => [e.id, e])).values()),
-    "Требует решения": needsOwner, "Все дела": entries,
+    "Сегодня": Array.from(new Map([...decisions, ...important, ...working].map((e) => [e.id, e])).values()),
+    "Требует решения": decisions, "Все дела": entries,
     "Проекты": entries.filter((e) => e.type === "Project"),
     "Ожидаю других": entries.filter((e) => e.status === "WAITING_EXTERNAL" ||
       (e.type === "WaitingFor" && e.status === "VERIFYING")),
@@ -587,14 +623,14 @@ export default function ChiefOfStaffPage({ onClose, onOpenTask, chiefSignal = 0 
     await requestBoard();
   }
 
-  return <Page title="Мои дела" subtitle="Личный управляющий" icon="🗂" onClose={onClose}>
+  return <Page id="clone" onClose={onClose}>
     <div className="mx-auto max-w-5xl space-y-4 px-4 py-5 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex gap-1" aria-label="Область">
           {(["work", "personal"] as const).map((next) => <button className={next === area ? primary : button}
             aria-pressed={next === area} key={next} onClick={() => {
               if (next !== area) {
-                setArea(next); setBoard(null); setHistory([]); setForm(null); setLinkedTask(null); setUnlinked(null);
+                setArea(next); setQueue([]); setGoals([]); setPartial(false); setBoard(null); setHistory([]); setForm(null); setLinkedTask(null); setUnlinked(null);
               }
             }}>{next === "work" ? "Работа" : "Личное"}</button>)}
         </div>
@@ -604,9 +640,16 @@ export default function ChiefOfStaffPage({ onClose, onOpenTask, chiefSignal = 0 
         </div>
       </div>
       <nav className="flex flex-wrap gap-1 border-b border-edge pb-3" aria-label="Мои дела">
-        {sections.filter((name) => area === "work" || name !== "Снимок источников").map((name) =>
+        {sections.slice(0, 5).map((name) =>
           <button key={name} aria-pressed={section === name} className={section === name ? primary : button}
             onClick={() => setSection(name)}>{name}</button>)}
+        <select className={button + " bg-panel"} aria-label="Другие разделы дел"
+          value={sections.slice(5).includes(section) ? section : ""}
+          onChange={(e) => setSection(e.target.value as Section)}>
+          <option value="" disabled>Ещё</option>
+          {sections.slice(5).filter((name) => area === "work" || name !== "Снимок источников")
+            .map((name) => <option key={name}>{name}</option>)}
+        </select>
       </nav>
       {error && <p className="text-sm text-danger" role="alert">{error}</p>}
       {!error && !board && <p className="text-sm text-muted">Загрузка дел…</p>}
@@ -615,20 +658,39 @@ export default function ChiefOfStaffPage({ onClose, onOpenTask, chiefSignal = 0 
           entry={form === "new" ? null : form} projects={groups["Проекты"] || []} task={linkedTask}
           onSave={save} onClose={() => { setForm(null); setLinkedTask(null); }} />
       </div>}
-      {board && section === "Сегодня" && <ChiefDayPlan key={area} area={area}
-        today={now.toLocaleDateString("sv-SE", { timeZone: board.schedule.zone || "Europe/Moscow" })}
-        onOpenTask={onOpenTask} />}
-      {board && section === "Сегодня" && <div className="grid grid-cols-3 gap-2">
-        {[["Важно сегодня", important.length], ["В работе", working.length], ["Требует решения", needsOwner.length]]
-          .map(([label, value]) => <div key={label} className={card}>
-            <div className="text-xs text-muted">{label}</div><strong className="text-xl">{value}</strong>
-          </div>)}
-      </div>}
+      {board && (section === "Сегодня" || section === "Требует решения") && <>
+        {partial && <p className="text-sm text-warn">Часть источников недоступна. Сводка неполная.</p>}
+        <section className={card + " space-y-3"}>
+          <h3 className="font-semibold">{decisionCount ? "Нужно ваше внимание · " + decisionCount :
+            partial ? "Доступные дела" : "Вопросов к вам сейчас нет"}</h3>
+          {waitingGoals.map((g) => <button key={g.goal_id} className="block w-full text-left text-sm"
+            onClick={onOpenGoals}>
+            <span className="font-medium text-accent">{g.title} ↗</span>
+            <span className="mt-1 block text-muted">{g.search?.reason || g.search?.warning || "Цель ждёт решения"}</span>
+            {g.search?.question && <span className="block">{g.search.question}</span>}
+          </button>)}
+          {questions.map((t) => <button key={t.id} className="block text-left text-sm hover:text-accent"
+            onClick={() => onOpenTask(t.id)}><span className="text-warn">{status[t.status]} · </span>
+            {t.question || t.title} ↗</button>)}
+          {section === "Сегодня" && !!activeTasks.length && <details open={activeTasks.length <= 5}>
+            <summary className="cursor-pointer text-sm font-medium">Задачи ассистента ({activeTasks.length})</summary>
+            {activeTasks.map((t) => <button key={t.id} className="mt-2 block text-left text-sm hover:text-accent"
+              onClick={() => onOpenTask(t.id)}><span className="text-muted">{status[t.status]} · </span>{t.title} ↗</button>)}
+          </details>}
+        </section>
+      </>}
       {board && groups[section] && <div className="space-y-3">
-        {!groups[section]?.length && <p className="text-sm text-muted">В этом представлении пока нет дел.</p>}
+        {!groups[section]?.length && section !== "Сегодня" && section !== "Требует решения" && <p className="text-sm text-muted">В этом представлении пока нет дел.</p>}
         {groups[section]?.map((entry) => <EntryCard key={entry.id} entry={entry} onOpenTask={onOpenTask}
           onEdit={() => { setLinkedTask(null); setForm(entry); }} onRefresh={requestBoard} />)}
       </div>}
+      {board && section === "Сегодня" && !!overdue.length && <details className={card}>
+        <summary className="cursor-pointer text-sm">Срок прошёл · {overdue.length}</summary>
+        {overdue.map((entry) => <EntryCard key={entry.id} entry={entry} onOpenTask={onOpenTask}
+          onEdit={() => { setLinkedTask(null); setForm(entry); }} onRefresh={requestBoard} />)}
+      </details>}
+      {board && section === "Сегодня" && <ChiefDayPlan key={area + today} area={area}
+        today={today} onOpenTask={onOpenTask} />}
       {board && section === "Все дела" && <section className={card}>
         <button className={button} onClick={() => {
           if (unlinked) { setUnlinked(null); return; }

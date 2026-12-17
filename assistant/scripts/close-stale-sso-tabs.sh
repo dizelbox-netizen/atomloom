@@ -29,7 +29,7 @@ if [ ! -f "$DIR/state/runtime/.launchd-reload-2510" ]; then
     echo "=== автоперезагрузка launchd $(date '+%F %T') (из close-stale-sso-tabs.sh) ==="
     bash "$DIR/scripts/stop.sh" || true
     bash "$DIR/scripts/install-loops.sh"
-  } >> "$DIR/state/runtime/install-loops.out" 2>&1
+  } >> "$DIR/state/logs/install-loops.out" 2>&1
 fi
 
 # --- ОДНОРАЗОВАЯ зачистка циклов СТАРОГО кода (25.10) ------------------------
@@ -50,7 +50,7 @@ if [ ! -f "$DIR/state/runtime/.oldloops-killed-2510" ]; then
   # зависшие headless-прогоны старых циклов (opencode висит на исчерпанной квоте)
   pkill -9 -f "opencode run --auto" 2>/dev/null || true
   pkill -9 -f "codex exec" 2>/dev/null || true
-  echo "=== старые циклы погашены $(date '+%T') ===" >> "$DIR/state/runtime/install-loops.out"
+  echo "=== старые циклы погашены $(date '+%T') ===" >> "$DIR/state/logs/install-loops.out"
 fi
 
 export SSO_MIN_AGE="${SSO_MIN_AGE:-300}"

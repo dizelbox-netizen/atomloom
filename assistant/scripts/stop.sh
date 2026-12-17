@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/server-process.sh
 PIDFILE=state/runtime/server.pid
 SVCLOCK=state/runtime/service.lock
+mkdir -p state/runtime
 
 # Мультиагентность: стоп — под тем же service.lock, что и старт (см. start.sh).
 acquire_svc_lock() {
@@ -15,30 +17,50 @@ acquire_svc_lock() {
   done
   return 1
 }
-release_svc_lock() { rm -rf "$SVCLOCK" 2>/dev/null || true; }
-trap release_svc_lock EXIT
+release_svc_lock() {
+  if [ "$(cat "$SVCLOCK/owner" 2>/dev/null)" = "$$" ]; then
+    rm -f "$SVCLOCK/owner"
+    rmdir "$SVCLOCK" 2>/dev/null || true
+  fi
+}
 
 if ! acquire_svc_lock; then
   echo "✖ сервис уже стартует/останавливается другим агентом (service.lock) — повторите позже"
   exit 1
 fi
+trap release_svc_lock EXIT
 
-if [ ! -f "$PIDFILE" ]; then
-  # pidfile может не совпадать с реальным владельцем порта — гасим и его
-  OWNER="$(lsof -tnP -i :8700 -sTCP:LISTEN 2>/dev/null | head -1)"
-  if [ -n "$OWNER" ]; then
-    kill "$OWNER" 2>/dev/null || true
-    echo "сервис остановлен (владелец порта 8700: pid $OWNER)"
-  else
-    echo "сервис не запущен (нет $PIDFILE)"
+# Проверяем занятость уже под замком, после ожидания других операций.
+if [ "${1:-}" = "--if-idle" ]; then
+  if ! curl -fsS -m 5 http://127.0.0.1:8700/api/health | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if d.get("ok") and d.get("running") == 0 and d.get("in_progress") == 0
+         and (d.get("search_index") or {}).get("status") not in ("warming", "warming_context", "error")
+         and d.get("leases") == {} else 1)'; then
+    echo "Сервер занят или не подтвердил готовность к остановке"
+    exit 75
   fi
-  exit 0
 fi
-PID="$(cat "$PIDFILE")"
-kill "$PID" 2>/dev/null || true
+
+# Между ответом health и остановкой launchd может сменить процесс.
+# Работаем только с одним подтверждённым слушателем. Переходить на
+# другой PID после отправки сигнала нельзя.
+PID="$(assistant_listener)"
+if [ -z "$PID" ]; then
+  if [ "${1:-}" = "--if-idle" ]; then
+    echo "Сервер сменился после проверки готовности"
+    exit 75
+  fi
+  PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if ! assistant_process "$PID"; then
+    echo "Сервис не запущен"
+    exit 0
+  fi
+elif ! assistant_process "$PID"; then
+  echo "Не удалось подтвердить владельца порта 8700. Остановка отменена"
+  exit 1
+fi
+kill "$PID" || exit 1
 rm -f "$PIDFILE"
-# подстраховка: если порт всё ещё занят другим экземпляром — гасим его
-sleep 0.5
-OWNER="$(lsof -tnP -i :8700 -sTCP:LISTEN 2>/dev/null | head -1)"
-[ -n "$OWNER" ] && [ "$OWNER" != "$PID" ] && kill "$OWNER" 2>/dev/null || true
-echo "сервис остановлен (pid $PID)"
+echo "Сервис завершает работу (pid $PID)"

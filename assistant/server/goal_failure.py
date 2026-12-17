@@ -199,12 +199,9 @@ def analyze_failure(goal_id: str) -> dict:
         except Exception:
             pass
 
-    # повтор идентичной попытки: одинаковый observed в двух последних
-    # оценках — стратегия не меняется, повтор бессмысленен (§5.3)
-    if _progress(doc).get("same_as_previous"):
-        add("bad_plan",
-            "две последние оценки дали одинаковый результат — "
-            "идентичная попытка не меняет исход")
+    # Одинаковая метрика не означает, что повторилась гипотеза.
+    if _progress(doc).get("same_as_previous") and last_eval.get("progress_kind") == "flat":
+        add("bad_plan", "нет улучшения метрики и нового подтверждённого вывода")
 
     ranked = sorted(
         ((cat, obs) for cat, obs in candidates.items()),
@@ -244,7 +241,7 @@ def apply_repeat_guard(analysis: dict, action: str,
     детерминированному выбору, и к валидированному LLM-предложению:
     идентичная попытка при подтверждённом отсутствии прогресса
     (same_as_previous) не повторяется; одно и то же действие с той же
-    причиной дважды подряд - эскалация владельцу вместо третьего повтора."""
+    причиной дважды подряд — смена метода поиска либо консультация."""
     if action == "RETRY_SAME_STEP" and (analysis.get("progress") or {}).get(
             "same_as_previous"):
         action = "CHANGE_TOOL"
@@ -257,7 +254,6 @@ def choose_action(analysis: dict, doc: dict | None = None) -> dict:
     """Выбор следующего действия (§5.3) по анализу. Детерминированно;
     без установленной причины — RESEARCH (собрать данные), а не повтор."""
     cat = (analysis.get("primary") or {}).get("category") or "unknown"
-    progress = analysis.get("progress") or {}
     action = _CATEGORY_ACTION.get(cat, "RESEARCH")
     if cat == "unknown":
         action = "RESEARCH"
@@ -287,8 +283,7 @@ _CATEGORY_ACTION = {
 
 
 def _escalate_repeats(analysis: dict, action: str, doc: dict) -> str:
-    """Защита от циклов: одно и то же действие с той же причиной дважды
-    подряд — эскалация владельцу вместо третьего повтора."""
+    """Для поисковых задач сначала меняем метод. Блокировки не обходим."""
     run = doc.get("run") or {}
     hist = run.get("adapt_actions") or []
     if len(hist) < 2:
@@ -298,6 +293,11 @@ def _escalate_repeats(analysis: dict, action: str, doc: dict) -> str:
             and hist[-2].get("action") == action
             and hist[-1].get("category") == cat
             and hist[-2].get("category") == cat):
+        if cat in ("metric_not_met", "bad_plan", "insufficient_data", "wrong_hypothesis"):
+            from server import goal_search
+            step = goal_search.direction(doc, action)
+            if step:
+                return step["action"]
         return "ASK_OWNER"
     return action
 

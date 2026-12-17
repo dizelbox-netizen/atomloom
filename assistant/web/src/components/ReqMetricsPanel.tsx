@@ -30,6 +30,12 @@ export default function ReqMetricsPanel() {
         <h3 className="text-sm font-semibold">Метрики запросов сервера</h3>
         <span className="text-xs text-muted">окно {fmtWindow(data?.window_s)}</span>
       </div>
+      {data?.pressure && <div className="space-y-1 text-xs text-muted">
+        <p>Поиск · {data.index === "ready" ? "готов" : data.index?.startsWith("warming") ? "обновляется индекс" : "ошибка индекса"} ·
+          Нагрузка на ядро {data.pressure.load_per_cpu} · Доступная память {data.pressure.available_mb == null ? "неизвестна" : data.pressure.available_mb + " МБ"}</p>
+        {data.pressure.limited && <p className="text-warn">Дополнительные исполнители ограничены. {data.pressure.reasons.join(", ")}.</p>}
+        {data.slow?.map(r => <p className="text-warn break-words" key={r.route}>{r.route} · P95 {fmtMs(r.p95_ms)} при цели {fmtMs(r.target_ms)} · запросов {r.count}</p>)}
+      </div>}
       {err ? (
         <p className="text-xs text-rose-300">Не удалось загрузить: {err}</p>
       ) : !routes.length && !longPoll.length ? (

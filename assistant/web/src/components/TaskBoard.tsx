@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Task } from "../types";
 import { parseTs } from "../utils";
 import { patchTask } from "../api";
+import { Icon } from "../ui/Icon";
+import type { SyncState } from "../hooks/useLiveTasks";
 import { useDensity } from "../hooks/usePrefs";
 import { EmptyState } from "../ui/primitives";
 import FilterBar, { type Filter } from "./FilterBar";
@@ -9,21 +11,17 @@ import TaskCard, { shortTaskNo } from "./TaskCard";
 import TaskListRow from "./TaskListRow";
 import { taskGroups, byGroupOrder } from "../taskGroups";
 import type { TaskGroup } from "../taskGroups";
+import { useFavorites } from "../favorites";
 
-/** Просмотренные задачи: taskId -> updated на момент просмотра (localStorage). */
-function loadViewed(): Record<string, string> {
-  try {
-    return JSON.parse(localStorage.getItem("assistant.viewed") || "{}") || {};
-  } catch {
-    return {};
-  }
-}
+import { loadViewed, viewKey, unreadResult } from "../viewedTasks";
 
 export default function TaskBoard({
   tasks,
   selected,
   onSelect,
+  sync = "ready",
 }: {
+  sync?: SyncState;
   tasks: Task[];
   selected: string | null;
   onSelect: (id: string) => void;
@@ -42,10 +40,16 @@ export default function TaskBoard({
     } catch { return "list"; }
   });
   useEffect(() => {
-    localStorage.setItem("assistant.taskGroups.v2", mode);
+    try { localStorage.setItem("assistant.taskGroups.v2", mode); } catch { /* режим без хранения */ }
   }, [mode]);
   // Плотность списка (T967, фаза D5): Comfortable/Compact
   const { density, setDensity } = useDensity();
+  // Избранное (T3530): папка избранных задач — фильтр + звёзды в строках
+  const { favorites, toggle: toggleFavorite } = useFavorites();
+  const isFavorite = useCallback(
+    (t: Task) => favorites.includes(t.id),
+    [favorites],
+  );
   // Поиск и сортировка (T967, фаза E) убраны (поручение владельца 16.11):
   // контролы выглядели избыточно; остался только сброс фильтра одной кнопкой.
   // отметки «просмотрено» для готовых задач: бейдж «не просмотрено», пока не открыли
@@ -53,33 +57,33 @@ export default function TaskBoard({
   // отмена задачи прямо с карточки (07.11): dropped; обновление доски придёт
   // по WS task:status, здесь перечитывание не нужно
   const cancelling = useRef(false);
+  const [cancelError, setCancelError] = useState(false);
   const cancelTask = useCallback(async (id: string) => {
     if (cancelling.current) return;
     cancelling.current = true;
+    setCancelError(false);
     try {
       await patchTask(id, { status: "dropped" });
+    } catch {
+      setCancelError(true);
     } finally {
       cancelling.current = false;
     }
   }, []);
   useEffect(() => {
-    localStorage.setItem("assistant.viewed", JSON.stringify(viewed));
+    try { localStorage.setItem("assistant.viewed", JSON.stringify(viewed)); } catch { /* режим без хранения */ }
   }, [viewed]);
-  /** Ключ версии просмотра: сбрасывается при новом результате по задаче. */
-  const viewKey = (t: Task) => t.updated || "1";
-  /** Задача готова (done), но пользователь её ещё не открывал после готовности.
-   *  Архив (archived) в «новые/не просмотрено» не попадает — он не про это. */
-  const isUnread = (t: Task) =>
-    t.status === "done" && viewed[t.id] !== viewKey(t);
+  const isUnread = (t: Task) => unreadResult(t, viewed);
   const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
-  const relations = useMemo(() => taskGroups(tasks), [tasks]);
+  const grouped = mode === "groups" || !!selected;
+  const relations = useMemo(() => grouped ? taskGroups(tasks) : null, [grouped, tasks]);
   // Открытие задачи помечает просмотренной всю её группу (T1048): владелец
   // смотрит основную задачу — ревью/подзадачи не должны оставаться
   // «не просмотренными». Эффект на selected покрывает открытие из любого
   // места (доска, поиск, домашняя, недавние).
   useEffect(() => {
     if (!selected) return;
-    const group = relations.byTask.get(selected);
+    const group = relations?.byTask.get(selected);
     const members = group?.related ? group.tasks : byId.get(selected) ? [byId.get(selected)!] : [];
     setViewed((v) => {
       const next = { ...v };
@@ -97,16 +101,28 @@ export default function TaskBoard({
     // групп или данных задач (новый результат → updated меняется)
   }, [selected, relations, byId]);
   /** «Актуальное» окно: обновлено не старше одних суток. Архив не актуален. */
+  // При 304 массив сохраняет ссылку. Окно актуальности всё равно сдвигается.
+  const [minute, setMinute] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => { if (!document.hidden) setMinute(Date.now()); };
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
   const FRESH_MS = 24 * 60 * 60 * 1000;
   const isFresh = (t: Task) => {
     if (t.status === "archived") return false;
     // T347: метки сервера — наивный UTC; голый Date.parse принял бы их за
     // локальную зону и на МСК «старил» задачи на 3 ч.
     const ts = parseTs(t.updated || t.created || "")?.getTime() ?? Number.NaN;
-    return Number.isFinite(ts) && Date.now() - ts <= FRESH_MS;
+    return Number.isFinite(ts) && minute - ts <= FRESH_MS;
   };
   const visibleAll = useMemo(() => {
     if (filter === "all") return tasks;
+    if (filter === "favorites") return tasks.filter(isFavorite);
     if (filter === "fresh") return tasks.filter(isFresh);
     // архивированные скилы во вкладке «Скилы» не показываем (T028):
     // вернуть их можно в боковой панели «Типизированные (скилы)» → «↩ Из архива»
@@ -128,12 +144,13 @@ export default function TaskBoard({
       );
     if (filter === "finished") return tasks.filter((t) => t.status === "done");
     return tasks.filter((t) => t.status === filter);
-  }, [tasks, filter, viewed]);
+  }, [tasks, filter, viewed, isFavorite, minute]);
   const visibleFiltered = visibleAll;
   const visible = useMemo(() => visibleFiltered.slice(0, visibleCount), [visibleFiltered, visibleCount]);
   const filtersDirty = filter !== "fresh";
   const resetFilters = () => setFilter("fresh");
   const displayGroups = useMemo(() => {
+    if (!relations || mode !== "groups") return [];
     const out = new Map<string, { group: TaskGroup; visible: Task[] }>();
     for (const t of visible) {
       const group = relations.byTask.get(t.id)!;
@@ -164,7 +181,11 @@ export default function TaskBoard({
     }
     return [...out.values()];
   }, [visible, relations, selected, mode]);
-  useEffect(() => setVisibleCount(100), [filter]);
+  const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setVisibleCount(100);
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [filter]);
   /** Счётчики задач по статусам и группам для легенды-фильтра. */
   const counts = useMemo(() => {
     const c: Partial<Record<Filter, number>> = {
@@ -172,9 +193,11 @@ export default function TaskBoard({
       fresh: 0,
       skills: 0,
       unread: 0,
+      favorites: 0,
     };
     for (const t of tasks) {
       c[t.status] = (c[t.status] ?? 0) + 1;
+      if (favorites.includes(t.id)) c.favorites = (c.favorites ?? 0) + 1;
       if (
         t.status === "open" ||
         t.status === "in_progress" ||
@@ -189,14 +212,11 @@ export default function TaskBoard({
       if (isUnread(t)) c.unread = (c.unread ?? 0) + 1;
     }
     return c;
-  }, [tasks, viewed]);
+  }, [tasks, viewed, favorites, minute]);
   /** Сколько подзадач готово у родителя (resolves детей из общего списка). */
   const subsDone = (t: Task) =>
     (t.children ?? []).filter((cid) => byId.get(cid)?.status === "done").length;
 
-  const openCount = tasks.filter(
-    (t) => t.status === "open" || t.status === "in_progress",
-  ).length;
 
   /** Скилы в архиве — во вкладке «Скилы» скрыты; подсказываем, где они. */
   const archivedSkills = tasks.filter(
@@ -206,83 +226,65 @@ export default function TaskBoard({
   const renderCard = (t: Task) => (
     <TaskCard key={t.id} task={t} selected={selected === t.id}
       subsDone={subsDone(t)} unread={isUnread(t)}
+      favorite={favorites.includes(t.id)} onToggleFavorite={toggleFavorite}
       onSelect={onSelect} onCancel={cancelTask} />
   );
   const renderRow = (t: Task) => (
     <TaskListRow key={t.id} task={t} selected={selected === t.id}
+      reviewTitle={t.review_of ? byId.get(t.review_of)?.title : undefined}
       subsDone={subsDone(t)} unread={isUnread(t)} dense={density === "compact"}
+      favorite={favorites.includes(t.id)} onToggleFavorite={toggleFavorite}
       onSelect={onSelect} onCancel={cancelTask} />
   );
-  const viewBtnCls = (active: boolean) =>
-    `rounded-md border px-2 py-1 ${active ? "border-accent-2/40 bg-accent-2/10 text-accent-2" : "border-edge text-muted"}`;
+  const modes = { list: "Список", groups: "Группы", cards: "Карточки" } as const;
+  const loading = sync === "loading" && tasks.length === 0;
 
   return (
-    <div className="p-4 overflow-auto flex-1">
-      <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-        <div>
-          <h2 className="text-lg font-semibold">
+    <div ref={scroll} className="task-board min-h-0 flex-1 overflow-y-auto">
+      <div className="board-tools">
+        <div className="board-heading flex flex-wrap items-center gap-2">
+          <h2 className="flex items-baseline gap-2 text-xl font-semibold tracking-tight">
             Задачи
-            {(counts.unread ?? 0) > 0 && (
-              <button
-                onClick={() => setFilter("unread")}
-                className="ml-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[0.75rem] font-medium bg-emerald-500/15 text-emerald-300 align-middle hover:bg-emerald-500/25"
-                title="Показать задачи, готовые и ещё не просмотренные"
-              >
-                ✨ {counts.unread} готово, не просмотрено
-              </button>
-            )}
+
           </h2>
-          <div className="text-xs text-muted">
-            {openCount} в работе ·{" "}
-            <span className="text-fuchsia-300/80">{(counts.fresh ?? 0)} актуальных</span>
+          {(counts.unread ?? 0) > 0 && (
+            <button onClick={() => setFilter("unread")} className="board-unread text-xs text-muted hover:text-accent-2"
+              title="Показать непросмотренные результаты">
+              {counts.unread} готово, не просмотрено
+            </button>
+          )}
+          <div className="ml-auto flex items-center gap-2">
+            <div role="group" aria-label="Вид задач" className="view-switch">
+              {(Object.keys(modes) as (keyof typeof modes)[]).map(key => (
+                <button key={key} aria-pressed={mode === key} aria-label={modes[key]} title={modes[key]} onClick={() => setMode(key)}>
+                  <Icon name={key} size={16} /><span>{modes[key]}</span>
+                </button>
+              ))}
+            </div>
+            <button className="density-toggle" aria-pressed={density === "compact"}
+              onClick={() => setDensity(density === "compact" ? "comfortable" : "compact")}
+              title={density === "compact" ? "Увеличить интервалы" : "Уплотнить список"}
+              aria-label="Компактный список">
+              <Icon name={density === "compact" ? "comfortable" : "compact"} size={17} />
+            </button>
           </div>
         </div>
-        <FilterBar value={filter} onChange={setFilter} counts={counts} />
+        <div className="mt-3 flex items-center gap-2">
+          <FilterBar value={filter} onChange={setFilter} counts={counts} />
+          {filtersDirty && (
+            <button onClick={resetFilters} className="ml-auto shrink-0 text-xs text-accent-2 hover:underline"
+              title="Вернуть фильтр «Актуальные»">Сбросить</button>
+          )}
+        </div>
       </div>
-      <div className="flex items-center gap-2 mb-3 text-xs flex-wrap">
-        <span className="text-muted">Вид:</span>
-        <button aria-pressed={mode === "list"} onClick={() => setMode("list")}
-          className={viewBtnCls(mode === "list")}>
-          Список
-        </button>
-        <button aria-pressed={mode === "groups"} onClick={() => setMode("groups")}
-          className={viewBtnCls(mode === "groups")}>
-          Группы
-        </button>
-        <button aria-pressed={mode === "cards"} onClick={() => setMode("cards")}
-          className={viewBtnCls(mode === "cards")}>
-          Карточки
-        </button>
-        <span className="mx-1 h-4 w-px bg-edge" aria-hidden="true" />
-        {/* Плотность (фаза D5): свободная компоновка или больше задач на экране */}
-        <button aria-pressed={density === "comfortable"} onClick={() => setDensity("comfortable")}
-          className={viewBtnCls(density === "comfortable")}
-          title="Свободная компоновка списка">
-          Свободно
-        </button>
-        <button aria-pressed={density === "compact"} onClick={() => setDensity("compact")}
-          className={viewBtnCls(density === "compact")}
-          title="Компактный список — больше задач на экране">
-          Компактно
-        </button>
-        <span className="flex-1" />
-        {filtersDirty && (
-          <button
-            onClick={resetFilters}
-            className="rounded-md border border-edge px-2 py-1 text-muted hover:text-text hover:border-accent-2/50"
-            title="Вернуть фильтр «Актуальные»"
-          >
-            Сбросить
-          </button>
-        )}
-        <span className="text-muted tabular-nums" title="Задач в текущем фильтре">
-          {visibleFiltered.length}
-        </span>
-      </div>
+      {cancelError && <div role="alert" className="p-3 text-sm text-bad">Не удалось отменить задачу. Попробуйте ещё раз.</div>}
+      {loading && <div role="status" className="board-loading"><span>Загружаю задачи…</span>
+        {[1, 2, 3, 4, 5].map(i => <div key={i} aria-hidden="true" />)}
+      </div>}
       {/* Адаптивная сетка карточек: min 210px, чтобы при любой ширине
           панели (даже относительно узкой средней колонки) было ≥2 колонки */}
       <div
-        className={mode === "list" ? "space-y-0.5" : "grid gap-2"}
+        className={mode === "list" ? "task-list" : "grid gap-2"}
         style={mode === "list" ? undefined : { gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))" }}
       >
         {mode === "list" ? (
@@ -324,7 +326,7 @@ export default function TaskBoard({
             </section>
           ) : renderCard(members[0]),
         )}
-        {visible.length === 0 && (
+        {visible.length === 0 && sync === "ready" && (
           <div className="col-span-full">
             <EmptyState
               icon={
@@ -332,29 +334,35 @@ export default function TaskBoard({
                   ? "🌤"
                   : filter === "unread"
                     ? "✨"
-                    : filter === "skills"
-                      ? "🧩"
-                      : "🗒"
+                    : filter === "favorites"
+                      ? "⭐"
+                      : filter === "skills"
+                        ? "🧩"
+                        : "🗒"
               }
               title={
                 filter === "fresh"
                     ? "Актуальных задач нет"
                     : filter === "unread"
                       ? "Все готовые задачи просмотрены"
-                      : filter === "skills"
-                        ? "Активных скилов нет"
-                        : "Задач пока нет"
+                      : filter === "favorites"
+                        ? "В избранном пока нет задач"
+                        : filter === "skills"
+                          ? "Активных скилов нет"
+                          : "Задач пока нет"
               }
               hint={
                 filter === "fresh"
-                    ? "Не старше суток ничего не обновлялось — посмотрите «Все» или другой фильтр."
+                    ? "За последние сутки задачи не обновлялись. Выберите «Все», чтобы посмотреть остальные."
                     : filter === "unread"
                       ? "Новых готовых результатов нет — отметка «не просмотрено» снимается открытием задачи."
-                      : filter === "skills"
-                        ? archivedSkills > 0
-                          ? `${archivedSkills} скилов в архиве — вернуть можно в боковой панели «Скилы» → «↩ Из архива».`
-                          : "Шаблоны скилов видны в разделе «Скилы» (сайдбар слева) — запустите оттуда (▶)."
-                        : "Напишите новую задачу в поле внизу экрана или надиктуйте её микрофоном."
+                      : filter === "favorites"
+                        ? "Добавьте задачу в избранное звездой — в строке списка, карточке или шапке задачи."
+                        : filter === "skills"
+                          ? archivedSkills > 0
+                            ? `${archivedSkills} скилов в архиве — вернуть можно в боковой панели «Скилы» → «↩ Из архива».`
+                            : "Шаблоны скилов видны в разделе «Скилы» (сайдбар слева) — запустите оттуда (▶)."
+                          : "Напишите новую задачу в поле внизу экрана или надиктуйте её микрофоном."
               }
             />
           </div>

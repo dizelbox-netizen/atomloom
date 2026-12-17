@@ -1,3 +1,4 @@
+import ResultReview from "./ResultReview";
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { addNote, confirmBeta, createTask, editNote, getTask, getTaskArtifacts, getTaskCost, getTaskLog, getTaskNotes, getTaskResult, inboxUrl, patchTask, runTask, sendTaskFeedback, stopTask, togglePlan, uploadFiles } from "../api";
 import { subscribeTasksEvents } from "../tasksEvents";
@@ -19,6 +20,7 @@ import { agentAvatarCls, statusDotCls, statusText } from "../ui/status";
 import { hasExtraTab, isExtraTabText } from "../ui/extraTabs";
 import { taskCapabilities } from "../capabilities";
 import TaskResultSpeech from "./TaskResultSpeech";
+import { Icon } from "../ui/Icon";
 import ExecutionSummary from "./ExecutionSummary";
 import TaskBlockerNotice from "./TaskBlockerNotice";
 import TaskRelations from "./TaskRelations";
@@ -32,6 +34,7 @@ import ResearchPanel from "./ResearchPanel";
 import ThreadRegistry from "./ThreadRegistry";
 import ExecutionTimeline from "./ExecutionTimeline";
 import { shortTaskNo } from "./TaskCard";
+import { useFavorites } from "../favorites";
 import { capFirst, fmtMskHM, fmtMskHMS, fmtMskShort, nowMskHMS, parseTs, prettyResult, taskDescription } from "../utils";
 import { getTaskOpenRecorder } from "../taskOpenMetrics";
 import { useTaskOpenPaint } from "../hooks/useTaskOpenPaint";
@@ -366,11 +369,14 @@ export default function TaskDetailPanel({
   const [runningAll, setRunningAll] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [feedbackSending, setFeedbackSending] = useState(false);
+  // Избранное (T3530): звезда в шапке — быстрый доступ из любой вкладки панели
+  const { favorites, toggle: toggleFavorite } = useFavorites();
   // Действия кнопок статуса (решать/остановить/архив): busy + видимая ошибка.
   // (бага 04.11: run/stop уходили fire-and-forget — при молчащем WS клик
   // «проглатывался», состояние на экране не менялось и выглядело как баг)
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [moreActions, setMoreActions] = useState(false);
   // Полное описание задачи (T906) — вкладкой «Описание» (уточнение владельца
   // 14.11 17:25: «вместо кнопки вынести тоже в отдельную вкладку»); в шапке
   // всегда короткое название.
@@ -445,6 +451,10 @@ export default function TaskDetailPanel({
   // завершённой задачи и «Диалог» у активной (мастер-промпт §11.1: набор и
   // фокус меняются по статусу). Пустые вкладки не показываются — см. tabs.
   const [tab, setTab] = useState<DetailTab>("dialog");
+  const linkedThread = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get("task") === taskId ? params.get("thread") || undefined : undefined;
+  }, [taskId]);
   const tabInitRef = useRef<string | null>(null);
   const prevStatusRef = useRef<string | null>(null);
   // Умное обновление (уточнение владельца 19.11, T1188 — «не знаешь как на
@@ -537,8 +547,11 @@ export default function TaskDetailPanel({
     const hasRes =
       Boolean(task.result || finalAnswer) ||
       (task.children ?? []).some((id) => tasks.find((t) => t.id === id)?.result);
-    setTab(finished && hasRes ? "result" : "dialog");
-  }, [task, tasks, finalAnswer]);
+    if (linkedThread && hasExtraTab(task, "registry")) {
+      userTabRef.current = true;
+      setTab("registry");
+    } else setTab(finished && hasRes ? "result" : "dialog");
+  }, [task, tasks, finalAnswer, linkedThread]);
 
   // A3: задача дорешалась при открытой панели — вкладка сама переключается
   // на «Результат», чтобы итог был перед глазами (мастер-промпт §11.1:
@@ -1236,10 +1249,11 @@ export default function TaskDetailPanel({
   }, [task, log, pendingNotes]);
 
   const executionSpeechText = useMemo(
-    () => timeline
+    () => (tab === "dialog" ? timeline
       .map((event) => `${event.kind === "step" ? "Ход выполнения" : "Уточнение владельца"}. ${event.text}`)
-      .join("\n"),
-    [timeline],
+      .join("\n")
+      : ""),
+    [timeline, tab],
   );
 
   // Серверная истина для clarify-карточек (T961, уточнение владельца 14.11):
@@ -1589,9 +1603,9 @@ export default function TaskDetailPanel({
   tabRef.current = activeTab;
 
   return (<>
-    <aside className="border-l border-edge bg-panel flex flex-1 min-h-0 flex-col overflow-hidden min-w-0 relative">
+    <aside className="task-detail border-l border-edge bg-panel flex flex-1 min-h-0 flex-col overflow-hidden min-w-0 relative">
       {/* Заголовок и описание */}
-      <div className="p-3 pb-2 border-b border-edge shrink-0">
+      <div className="detail-header p-3 pb-2 border-b border-edge shrink-0" data-expanded={moreActions}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[0.75rem] text-muted flex items-center gap-2 flex-wrap">
@@ -1600,7 +1614,7 @@ export default function TaskDetailPanel({
             {/* Короткое название (T906) — мелкое (12px), шапка не «отъедает»
                 место под переписку (T016); полное описание — вкладкой
                 «Описание». */}
-            <h2 className="text-xs font-medium leading-tight text-text">
+            <h2 className="text-xs font-semibold leading-snug text-text" title={shortTitle}>
               {shortTitle}
             </h2>
             <TaskRelations task={task} tasks={tasks} onSelect={onSelect} />
@@ -1618,6 +1632,21 @@ export default function TaskDetailPanel({
                 (очередь / решение / модель / инструменты / владелец) + unknown.
                 Блок «Потребление ИИ» (T620) удалён — дублировал токены здесь
                 (уточнение владельца, T753, 12.11). */}
+            {/* Избранное (T3530): звезда рядом с кнопкой закрытия */}
+            <button
+              onClick={() => toggleFavorite(task.id)}
+              title={favorites.includes(task.id) ? "Убрать из избранного" : "В избранное"}
+              aria-label={favorites.includes(task.id) ? `Убрать ${task.id} из избранного` : `Добавить ${task.id} в избранное`}
+              aria-pressed={favorites.includes(task.id)}
+              className={
+                "w-6 h-6 rounded-md flex items-center justify-center text-sm " +
+                (favorites.includes(task.id)
+                  ? "text-amber-300 hover:bg-edge"
+                  : "text-muted hover:text-accent-2 hover:bg-edge")
+              }
+            >
+              {favorites.includes(task.id) ? "★" : "☆"}
+            </button>
             <button
               onClick={onClose}
               title="Закрыть задачу (вернуться к списку)"
@@ -1639,7 +1668,7 @@ export default function TaskDetailPanel({
             Раньше отдельный блок «Живой статус» занимал 3-4 строки над
             кнопками; теперь метка статуса стоит слева в той же строке,
             а детали (кто решает, аренда, исполнитель) — тонкой строкой ниже. */}
-        <div className="mt-2 flex flex-wrap items-stretch gap-1.5">
+        <div className="detail-actions mt-2 flex flex-wrap items-stretch gap-1.5">
           <span
             className="shrink-0 flex items-center gap-1.5 rounded-lg border border-edge
               bg-panel-2 px-2.5 text-xs font-medium text-text whitespace-nowrap"
@@ -1687,18 +1716,24 @@ export default function TaskDetailPanel({
                   : isParent ? "▸ Решать все" : "▶ Решать"}
             </button>
           )}
+          <button type="button" aria-expanded={moreActions} aria-label="Дополнительные действия с задачей"
+            className="detail-more items-center justify-center rounded-lg border border-edge text-muted"
+            onClick={() => setMoreActions((open) => !open)}>
+            <Icon name="more" />
+          </button>
           {/* Отмена — у любой живой задачи очереди (open/blocked/scheduled/
               in_progress); у решённых (done/dropped/archived) не нужна. */}
           {task.status !== "done" && task.status !== "dropped" && task.status !== "archived" && (
             <button
               onClick={doCancel}
               disabled={actionBusy !== null}
+              aria-label="Отменить задачу"
               title={
                 task.status === "scheduled"
                   ? "Отменить шаблон: экземпляры по расписанию больше не создаются"
                   : "Отменить задачу (статус «отменена»)"
               }
-              className="shrink-0 px-3 rounded-lg border border-rose-500/30 text-rose-300 text-sm
+              className="detail-secondary shrink-0 px-3 rounded-lg border border-rose-500/30 text-rose-300 text-sm
                 hover:bg-rose-500/15 disabled:opacity-40"
             >
               {actionBusy === "cancel" ? "…" : "✕"}
@@ -1706,7 +1741,7 @@ export default function TaskDetailPanel({
           )}
           {/* Архив и оценка — прижаты вправо (ml-auto), когда основной кнопки
               нет (задача уже решена — статус показывает чип слева). */}
-          <div className="ml-auto flex items-stretch gap-1.5">
+          <div className="detail-secondary ml-auto flex flex-wrap items-stretch gap-1.5">
             {task.status !== "in_progress" && (
               <button
                 onClick={doArchive}
@@ -1764,8 +1799,8 @@ export default function TaskDetailPanel({
           </div>
         )}
 
-        {task.kind !== "skill" && <div className="mt-1 flex items-center gap-2 text-[0.75rem] text-muted">
-          <label className="flex items-center gap-1.5">
+        {task.kind !== "skill" && <div className="detail-secondary mt-1 flex items-center gap-2 text-[0.75rem] text-muted">
+          <label className="flex flex-wrap items-center gap-1.5">
             <span>Кто может взять:</span>
             <select
               value={(["any", "claude", "codex", "opencode"].includes(task.runner ?? "")
@@ -1810,8 +1845,7 @@ export default function TaskDetailPanel({
           onExplain={doExplainBlocker} onResume={doResume} />
         {task.status === "review" && (
           <div className="mt-1 text-xs text-cyan-300">
-            🔍 Результат ревьюит другой агент — итоговый ответ появится после
-            цикла ревью
+            Другой агент проверяет результат. Ответ появится после проверки.
           </div>
         )}
       </div>
@@ -1821,16 +1855,19 @@ export default function TaskDetailPanel({
       <div
         role="tablist"
         aria-label="Разделы задачи"
-        className="shrink-0 border-b border-edge px-3 flex flex-wrap gap-x-1 gap-y-0.5"
+        className="detail-tabs shrink-0 border-b border-edge px-3 flex gap-x-1 overflow-x-auto"
       >
         {tabs.map((t) => (
           <button
             key={t}
             role="tab"
             aria-selected={activeTab === t}
-            onClick={() => switchTab(t)}
+            onClick={(event) => {
+              switchTab(t);
+              event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            }}
             className={
-              "shrink-0 px-2.5 py-1.5 text-xs border-b-2 -mb-px transition-colors " +
+              "shrink-0 px-2.5 py-2 text-xs border-b-2 transition-colors " +
               (activeTab === t
                 ? "border-accent text-text font-medium"
                 : "border-transparent text-muted hover:text-text")
@@ -1859,11 +1896,11 @@ export default function TaskDetailPanel({
                 копировать, создать связанную задачу, озвучить. */}
             {(finalAnswer || task.result || contract?.result.summary || children.length > 0) && (
               <div ref={resultRef} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
-                <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="text-xs text-muted">
                     {finalAnswer ? "📌 Ответ по задаче" : "📌 Итог / результат"}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     {(finalAnswer || task.result || contract?.result.summary) && (
                       <button
                         onClick={copyResult}
@@ -1881,15 +1918,16 @@ export default function TaskDetailPanel({
                     >
                       {actionBusy === "related" ? "…" : "Связанная задача"}
                     </button>
-                    {(finalAnswer || task.result || contract?.result.summary) && (
-                      <TaskResultSpeech
-                        text={finalAnswer ?? (task.result ? prettyResult(task.result) : contract?.result.summary ?? "")}
-                        label="Прослушать итог"
-                        compact
-                      />
-                    )}
                   </div>
                 </div>
+                {(finalAnswer || task.result || contract?.result.summary) && (
+                  <div className="mb-3">
+                    <TaskResultSpeech
+                      text={finalAnswer ?? (task.result ? prettyResult(task.result) : contract?.result.summary ?? "")}
+                      label="Прослушать итог" hideCopy
+                    />
+                  </div>
+                )}
                 {children.length > 0 && (
                   <div className="space-y-2 mb-3">
                     <div className="text-[0.75rem] text-muted">
@@ -1901,7 +1939,7 @@ export default function TaskDetailPanel({
                         key={c.id}
                         className="rounded-lg bg-panel-2 border border-edge p-2"
                       >
-                        <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="speech-line speech-stage mb-1">
                           <div className="text-[0.75rem] text-muted min-w-0 truncate">
                             {c.id} · {STATUS_LABEL[c.status]} ·{" "}
                             {c.executor?.provider || "исполнитель"}/
@@ -1947,6 +1985,7 @@ export default function TaskDetailPanel({
                 )}
               </div>
             )}
+            {contract?.assessment && <ResultReview contract={contract} />}
             {/* Реестр контракта — рядом с итогом на той же вкладке (проверки,
                 ограничения и артефакты попытки видны рядом с текстом итога). */}
             {contract && (
@@ -2017,7 +2056,7 @@ export default function TaskDetailPanel({
             отдельной вкладкой, полноразмерным (вся ширина панели, без рамки
             чат-колонки); данные — снимок заметки-реестра + живой threads.json. */}
         {activeTab === "registry" && registryEvent && (
-          <ThreadRegistry json={registryJson} />
+          <ThreadRegistry json={registryJson} linkedThread={linkedThread} />
         )}
 
         {/* Уточнение владельца 14.11 17:25: полное описание задачи — вкладкой
@@ -2065,13 +2104,14 @@ export default function TaskDetailPanel({
             {/* Чат исполнения — уточнения пользователя и шаги агента. A5:
                 фильтр «Все / Сообщения / Ход работы» отделяет переписку от
                 технических шагов (мастер-промпт §11.4). */}
-            <div className="rounded-lg border border-edge bg-surface/60 p-3">
-              <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
-                <div className="text-xs text-muted">
-                  💬 Чат исполнения (уточнения + шаги агента)
+            <div className="execution-chat rounded-lg border border-edge bg-surface/60 p-3">
+              <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-medium">Чат исполнения</h3>
+                  <span className="text-xs text-muted">Событий — {timeline.length}</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1" role="group" aria-label="Фильтр чата">
+                <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Фильтр чата">
                     {(
                       [
                         ["all", "Все"],
@@ -2094,9 +2134,6 @@ export default function TaskDetailPanel({
                       </button>
                     ))}
                   </div>
-                  <span className="text-[0.75rem] text-muted">
-                    событий: {timeline.length}
-                  </span>
                   {executionSpeechText && (
                     <TaskResultSpeech text={executionSpeechText} label="Прослушать ход" />
                   )}
@@ -2164,10 +2201,10 @@ export default function TaskDetailPanel({
                       </button>
                     </div>
                   ) : (
-                    <div key={e.key} className="flex flex-col items-end gap-0.5 pl-10 min-w-0">
+                    <div key={e.key} className="speech-message flex flex-col items-end gap-0.5 pl-10 min-w-0">
                       {/* Унифицированное размещение (T348): кнопка озвучивания у каждого
                           блока чата — справа вверху, рядом с временем. */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="speech-line speech-message-head">
                         <span className="text-[0.6875rem] text-muted/70 tabular-nums select-none">
                           {e.ts || (e.pending ? "отправляется…" : "…")}
                         </span>

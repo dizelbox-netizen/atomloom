@@ -220,6 +220,7 @@ type dashboard struct {
 	chartCache             map[string]aiTickerCacheItem
 	chartRefreshing        map[string]bool
 	chartTrajectoryMu      sync.Mutex
+	forecastCache          forecastDayCache
 	chartTrajectoryHistory map[string]chartTrajectoryHistory
 
 	// agentOrdMu / agentOrdRecent — дедупликация агентских ордеров через
@@ -504,7 +505,7 @@ func (d *dashboard) handler() http.Handler {
 		_, _ = w.Write([]byte(customCSS))
 	})
 	// Serve graphs with the scripts from the same release as their HTML.
-	for _, name := range []string{"ai_model_state.js", "ai_forecast.js", "auto_tune.js", "candles.js", "price_history.js", "market_map.js", "cycle_decision.js"} {
+	for _, name := range []string{"ai_model_state.js", "ai_forecast.js", "forecast_history.js", "auto_tune.js", "candles.js", "price_history.js", "market_map.js", "cycle_decision.js"} {
 		name := name
 		mux.HandleFunc("/assets/"+name, func(w http.ResponseWriter, r *http.Request) {
 			noStore(w)

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./workspace.css";
 
 /* ============================================================
    ДИЗАЙН-ТОКЕНЫ (единый источник визуальной системы)
@@ -12,16 +13,16 @@
    ============================================================ */
 @theme {
   /* --- поверхности --- */
-  --color-surface: #0f1115;
-  --color-panel: #161a21;
-  --color-panel-2: #1d232c;
-  --color-edge: #2a3240;
+  --color-surface: #10131b;
+  --color-panel: #181d28;
+  --color-panel-2: #212938;
+  --color-edge: #30394b;
   /* --- текст --- */
   --color-text: #e7ebf0;
-  --color-muted: #9aa5b1;
+  --color-muted: #a2aec2;
   /* --- акценты и статусы --- */
   --color-accent: #4f8cff;
-  --color-accent-2: #7aa8ff;
+  --color-accent-2: #92b5ff;
   --color-ok: #37c06d;
   --color-warn: #e0a83c;
   --color-bad: #ef6363;
@@ -56,10 +57,10 @@ html {
 html.light {
   color-scheme: light;
   /* поверхности */
-  --color-surface: #f4f6f9;
+  --color-surface: #f5f7fb;
   --color-panel: #ffffff;
   --color-panel-2: #eceff4;
-  --color-edge: #d7dde6;
+  --color-edge: #dbe1eb;
   /* текст */
   --color-text: #1c2430;
   --color-muted: #5c6777;
@@ -75,6 +76,8 @@ html.light {
   --color-emerald-200: #065f46;
   --color-emerald-300: #047857;
   --color-rose-200: #9f1239;
+  --color-cyan-300: #0e6890;
+  --color-orange-300: #a8460d;
   --color-rose-300: #be123c;
   --color-amber-200: #92400e;
   --color-amber-300: #b45309;
@@ -92,7 +95,7 @@ html.light {
   --shadow-pop: 0 8px 30px rgb(15 23 42 / 0.16);
 }
 
-html.dark {
+html.dark:not(.light) {
   color-scheme: dark;
 }
 
@@ -194,7 +197,7 @@ select:focus {
 /* T407: базовый вид полей ввода в токенах темы. Компоненты, задающие свои
    bg/border утилитами, перекрывают этот слой — сырые поля (Настройки и др.)
    больше не выглядят системными белыми прямоугольниками в тёмной теме. */
-input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]):not([type=file]),
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]):not([type=file]):not(.palette-input),
 textarea,
 select {
   background: var(--color-panel-2);

@@ -46,6 +46,13 @@ def test_bridge_exec_rejects_cwd_outside_workspace(tmp_path):
     assert result["error"] == "cwd must be inside the workspace root"
 
 
+def test_bridge_exec_rejects_null_byte(client):
+    # 04.12 (T3288): null-байт раньше ронял Popen до 500 «embedded null byte»
+    r = client.post("/api/bridge/exec", json={"cmd": "echo\x00 hi"})
+    assert r.status_code == 400
+    assert "null byte" in r.json()["detail"]
+
+
 def test_bridge_fetch_rejects_non_http(client):
     r = client.post("/api/bridge/fetch", json={"url": "file:///etc/passwd"})
     assert r.status_code == 200 and r.json()["ok"] is False

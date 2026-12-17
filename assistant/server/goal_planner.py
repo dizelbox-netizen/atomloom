@@ -43,7 +43,7 @@ _CAPABILITY_MAP: tuple[tuple[str, str], ...] = (
 )
 _CAP_TO_AGENTS: dict[str, tuple[str, ...]] = dict(
     bash=("claude", "opencode", "codex"),
-    mcp=("claude",),
+    mcp=("claude", "codex"),
     compute=("claude", "opencode", "codex"),
     web=("claude", "opencode", "codex"))
 
@@ -150,7 +150,7 @@ def build_plan(doc: dict) -> dict:
         warnings.append(
             f"предыдущая итерация не достигла метрики "
             f"(observed={last_eval.get('observed_value')}, "
-            f"note={str(last_eval.get('note') or '') or '—'}): "
+            f"note={str(last_eval.get('note') or '')[:240] or '—'}): "
             "скорректируйте подход — не повторяйте идентичные действия "
             "без новой информации")
 
@@ -165,7 +165,7 @@ def build_plan(doc: dict) -> dict:
             "в allowed_actions заявлено только task.create: любые внешние "
             "действия (коммиты, публикации, чужие системы) — по решению "
             "владельца (assistant-013)")
-    if doc.get("max_iterations") and doc["max_iterations"] <= 2:
+    if not doc.get("program") and doc.get("max_iterations") and doc["max_iterations"] <= 2:
         approval_points.append(
             f"лимит итераций {doc['max_iterations']}: исчерпание — решение "
             "владельца (needs_owner)")

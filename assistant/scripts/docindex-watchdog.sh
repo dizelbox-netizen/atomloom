@@ -6,8 +6,10 @@
 # После перезагрузки Mac — запустить заново той же командой.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-DOC="$DIR/state/knowledge/docindex"
-WLOG="$DOC/_watchdog.log"
+export ASSISTANT_STATE_DIR="${ASSISTANT_STATE_DIR:-$DIR/state}"
+mkdir -p "$ASSISTANT_STATE_DIR/indexes/documents" "$ASSISTANT_STATE_DIR/logs/docindex"
+DOC="$ASSISTANT_STATE_DIR/indexes/documents"
+WLOG="$ASSISTANT_STATE_DIR/logs/docindex/_watchdog.log"
 BASE="http://127.0.0.1:8700"
 TASK="2026-10-23-T221"
 STALL_MIN="${STALL_MIN:-240}"
@@ -33,7 +35,7 @@ while true; do
   # 1) супервизор
   if ! pgrep -f "docindex-supervisor.sh" >/dev/null 2>&1; then
     say "супервизор умер — поднимаю"
-    nohup bash "$DIR/scripts/docindex-supervisor.sh" 2 >> "$DOC/_supervisor.err" &
+    nohup bash "$DIR/scripts/docindex-supervisor.sh" 2 >> "$ASSISTANT_STATE_DIR/logs/docindex/_supervisor.err" &
     sleep 5
   fi
 

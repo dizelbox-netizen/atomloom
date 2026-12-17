@@ -37,7 +37,7 @@ ENABLE_FLAG="$ROOT/state/meta/restart-watchdog.enabled"
 LAG_S="${ASSISTANT_RESTART_LAG_S:-86400}"
 DRY_RUN="${ASSISTANT_RESTART_DRY_RUN:-0}"
 LOCK="$ROOT/state/runtime/restart-watchdog.lock"
-LOG="$ROOT/state/runtime/restart-watchdog.log"
+LOG="$ROOT/state/logs/restart-watchdog.log"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 

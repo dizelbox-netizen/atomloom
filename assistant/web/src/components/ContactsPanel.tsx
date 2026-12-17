@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Контакты (Relationship Context, промпт 11/30, T1509): поиск контактов и
  * компактная карточка — «Обязательства», «Последние темы», «Открытые
  * вопросы», факты со ссылками на задачи-источники; кнопка «Этот контакт
@@ -252,19 +253,9 @@ export default function ContactsPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-auto p-4" data-testid="contacts-panel">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold">Контакты</h2>
-        <button
-          type="button"
-          className="rounded border px-2 py-1 text-sm hover:bg-muted"
-          onClick={onClose}
-          aria-label="Закрыть контакты"
-        >
-          ✕ Закрыть
-        </button>
-      </div>
-
+    <div className="section-view" data-section="contacts" data-testid="contacts-panel">
+      <SectionHeader id="contacts" onClose={onClose} />
+      <div className="section-feed">
       {notice && (
         <div role="status" className="mb-2 rounded bg-ok/10 p-2 text-sm">
           {notice}
@@ -363,6 +354,7 @@ export default function ContactsPanel({ onClose }: { onClose: () => void }) {
           }}
         />
       )}
+      </div>
     </div>
   );
 }

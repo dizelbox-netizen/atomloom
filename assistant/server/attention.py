@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
-from server import config, quality, store
+from server import config, quality, scoring, store
 
 SCHEMA_VERSION = "1.0"
 
@@ -151,7 +151,12 @@ def _items_from_tasks(tasks: list) -> list:
                 pending = store.pending_clarify_text(tid)
             except Exception:
                 pending = None
-            question = (pending or str(t.get("owner_question") or "")).strip()
+            # T3272 (владелец 04.12): сырой фенс clarify в «Нужен ты»
+            # выглядел битым кодом — показываем человекочитаемые вопросы;
+            # не разобрался блок — прежнее поведение.
+            from server import clarify
+            question = (clarify.question_text(pending or "").strip()
+                        or (pending or str(t.get("owner_question") or "")).strip())
             if question:
                 items.append(_make_item(
                     origin_type="task_clarify",
@@ -285,9 +290,11 @@ def _rank(item: dict, waiting_hours: float) -> dict:
                        item["risk"], risk, waiting_hours, wait))
 
 
-def _open_items() -> list:
+def _open_items(*, use_snapshot=False) -> list:
     """Живые открытые пункты всех источников, отсортированные по score."""
-    tasks = store.list_tasks()
+    tasks = [t for t in store.list_tasks(queue_order=False, use_snapshot=use_snapshot)
+             if t.get("status") not in ("done", "dropped", "archived")]
+    tasks.sort(key=lambda t: (scoring.compute_score(t)[0], t.get("created", "")), reverse=True)
     by_id = dict((str(t.get("id")), t) for t in tasks)
     items = (_items_from_tasks(tasks) + _items_from_quality(tasks)
              + _items_from_grants())
@@ -344,7 +351,7 @@ def count() -> dict:
     """Компактный счётчик для бейджа UI и Telegram-подборок: открытые
     пункты без активного snooze."""
     snoozes = _read_snoozes()
-    return _summary([it for it in _open_items()
+    return _summary([it for it in _open_items(use_snapshot=True)
                      if not _snooze_active(snoozes.get(it["attention_id"]))])
 
 

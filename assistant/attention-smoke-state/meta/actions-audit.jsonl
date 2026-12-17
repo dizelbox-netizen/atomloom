@@ -1,6 +1,0 @@
-{"at":"2026-11-30T20:19:16","action":"task.create","actor":"owner","resource":"2026-11-30-T001","result":"created"}
-{"at":"2026-11-30T20:19:16","action":"task.create","actor":"owner","resource":"2026-11-30-T002","result":"created"}
-{"at":"2026-11-30T20:19:16","action":"task.release","actor":"claude","resource":"2026-11-30-T001","result":"waits_owner","metadata":{"reason":"нужно решение по письму"}}
-{"at":"2026-11-30T20:19:16","action":"task.release","actor":"claude","resource":"2026-11-30-T002","result":"blocked","metadata":{"reason":"нет доступа к стенду"}}
-{"at":"2026-11-30T20:19:16","action":"task.create","actor":"owner","resource":"2026-11-30-T003","result":"created"}
-{"at":"2026-11-30T20:19:16","action":"task.release","actor":"claude","resource":"2026-11-30-T003","result":"blocked","metadata":{"reason":"ждём внешнюю систему"}}

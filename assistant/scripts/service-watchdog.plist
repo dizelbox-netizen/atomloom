@@ -14,6 +14,6 @@
     <key>RunAtLoad</key>
     <true/>
     <key>StandardErrorPath</key>
-    <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/watchdog.launchd.err</string>
+    <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/watchdog.launchd.err</string>
 </dict>
 </plist>

@@ -1,72 +1,43 @@
 import { useEffect, type ReactNode } from "react";
+import { Icon } from "../../ui/Icon";
+import { groups, sections, type SectionId } from "../../sections";
 
-/**
- * Оболочка полных страниц (T407v4, уточнение владельца 16:38: настройки —
- * не всплывающее окно, а полностью страница на всю площадь браузера).
- * Пришла на смену ui/Window (модальный оверлей): страница занимает всё
- * рабочее поле справа от сайдбара, шапка закреплена, прокручивается только
- * тело. Esc тоже закрывает. Пропсы совпадают с Window (кроме size/height) —
- * конверсия панелей механическая.
- */
-export default function Page({
-  title,
-  subtitle,
-  icon,
-  headerExtra,
-  onClose,
-  bodyClass = "flex-1 min-h-0 overflow-y-auto",
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  icon?: string;
-  headerExtra?: ReactNode;
-  onClose: () => void;
-  bodyClass?: string;
-  children: ReactNode;
+export function SectionHeader({ id, title, subtitle, onClose, children }: {
+  id?: SectionId; title?: string; subtitle?: ReactNode; onClose?: () => void; children?: ReactNode;
+}) {
+  const info = id && sections[id];
+  return <header className="section-head">
+    {id && info && <span className="section-symbol" data-tone={groups[info.group].tone}><Icon name={id} size={20} /></span>}
+    <div className="section-heading">
+      <h2>{title ?? info?.label}</h2>
+      <p>{subtitle ?? info?.description}</p>
+    </div>
+    {children && <div className="section-actions">{children}</div>}
+    {onClose && <button className="section-close" aria-label="Закрыть страницу" title="Закрыть (Esc)" onClick={onClose}>
+      <Icon name="close" size={19} />
+    </button>}
+  </header>;
+}
+
+export default function Page({ id, title, subtitle, headerExtra, onClose,
+  bodyClass = "flex-1 min-h-0 overflow-y-auto", children }: {
+  id?: SectionId; title?: string; subtitle?: string; headerExtra?: ReactNode;
+  onClose: () => void; bodyClass?: string; children: ReactNode;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.defaultPrevented || e.key !== "Escape" || e.isComposing ||
+        (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable=true], [role=dialog]")) ||
+        document.querySelector('[role=dialog][aria-modal=true]')) return;
+      e.preventDefault();
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return (
-    <section
-      aria-label={title}
-      className="flex h-full min-h-0 flex-col overflow-hidden bg-panel"
-    >
-      <header className="flex shrink-0 items-center gap-3 border-b border-edge px-4 py-3 sm:px-6">
-        <button
-          onClick={onClose}
-          title="Вернуться к задачам (Esc)"
-          aria-label="Вернуться к задачам"
-          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-edge bg-panel-2/60 px-2.5 text-xs text-muted transition-colors hover:border-accent-2/50 hover:text-text"
-        >
-          ← К задачам
-        </button>
-        <div className="min-w-0 flex-1">
-          <h2 className="flex items-center gap-2 truncate text-[0.9375rem] font-semibold">
-            {icon && <span aria-hidden="true">{icon}</span>}
-            <span className="truncate">{title}</span>
-            {headerExtra}
-          </h2>
-          {subtitle && (
-            <p className="mt-0.5 truncate text-xs text-muted">{subtitle}</p>
-          )}
-        </div>
-        <button
-          onClick={onClose}
-          aria-label="Закрыть страницу"
-          title="Закрыть (Esc)"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-panel-2 hover:text-text"
-        >
-          ✕
-        </button>
-      </header>
-      <div className={bodyClass}>{children}</div>
-    </section>
-  );
+  return <section aria-label={title ?? (id && sections[id].label)} className="section-view" data-section={id}>
+    <SectionHeader id={id} title={title} subtitle={subtitle} onClose={onClose}>{headerExtra}</SectionHeader>
+    <div className={bodyClass}>{children}</div>
+  </section>;
 }

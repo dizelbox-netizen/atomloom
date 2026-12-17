@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { bridgeExec } from "../api";
+import DutyEvidence from "./DutyEvidence";
+import { bridgeExec, getDutyThreads } from "../api";
 import { parseTs } from "../utils";
 import Markdown from "./Markdown";
 
@@ -40,7 +41,12 @@ export type DutyThread = {
   reply_count: number;
   needs_reply?: boolean;
   status: "active" | "sent" | "answered" | "resolved" | string;
+  evidence?: {question:string; request:string; answer:string; unknown:string; steps:string[]; task:string; artifacts:{id:string; name:string; reply?:boolean}[]};
+  draft_history?: import("./VersionDiff").Revision[];
+  facts?: string;
+  link_check?: {results:{url:string; status:string}[]};
   draft?: string;
+  drafted_at?: string | null;
   solution?: string;
   /** Двухэтапное формирование ответа (T663): ревью вторым ИИ-агентом. */
   review_verdict?: "ok" | "fail" | null;
@@ -61,6 +67,97 @@ export type DutyThread = {
 type Registry = {
   updated_at?: string | null;
   threads: DutyThread[];
+};
+
+/* Дёрганье реестра (уточнение владельца 08.12, T3399 — «реестр всё ещё
+ * дрыгается»): в истории чата накапливается много заметок-реестров, и КАЖДЫЙ
+ * смонтированный экземпляр раньше держал свой 20-секундный опрос
+ * threads.json и перерисовывался на каждом шаге duty.mjs — во время работы
+ * вотча дёргалась вся лента чата. Теперь опрос один на вкладку (хаб ниже),
+ * а живой — только ПОСЛЕДНИЙ смонтированный экземпляр своего источника
+ * (верхний реестр в ленте); исторические рендерят встроенный снимок своей
+ * заметки и не перерисовываются. */
+type SnapshotSink = (r: Registry) => void;
+const registryHub = {
+  seq: 0,
+  sinks: new Map<string, Map<number, SnapshotSink>>(),
+  timers: new Map<string, ReturnType<typeof setInterval>>(),
+  lastRaw: new Map<string, string>(),
+  // T3423: слушатель visibilitychange — один на источник, снимается вместе
+  // с опросником (раньше каждый register добавлял новый, и они копились).
+  visHandlers: new Map<string, () => void>(),
+  // T3423: защита от параллельных опросов (таймер + visibilitychange).
+  inFlight: new Set<string>(),
+
+  register(source: string, sink: SnapshotSink): number {
+    const id = ++this.seq;
+    let bySource = this.sinks.get(source);
+    if (!bySource) {
+      bySource = new Map();
+      this.sinks.set(source, bySource);
+    }
+    bySource.set(id, sink);
+    this.start(source);
+    return id;
+  },
+
+  unregister(source: string, id: number): void {
+    const bySource = this.sinks.get(source);
+    bySource?.delete(id);
+    if (!bySource || bySource.size === 0) {
+      const t = this.timers.get(source);
+      if (t) clearInterval(t);
+      this.timers.delete(source);
+      const h = this.visHandlers.get(source);
+      if (h) document.removeEventListener("visibilitychange", h);
+      this.visHandlers.delete(source);
+      this.inFlight.delete(source);
+    }
+  },
+
+  isLatest(source: string, id: number): boolean {
+    const bySource = this.sinks.get(source);
+    if (!bySource) return false;
+    let max = 0;
+    for (const k of bySource.keys()) if (k > max) max = k;
+    return id === max;
+  },
+
+  start(source: string): void {
+    if (this.timers.has(source)) return;
+    this.lastRaw.delete(source); // новая сессия опроса — не пропустить первый снимок
+    const tick = () => {
+      if (document.visibilityState !== "hidden") void this.poll(source);
+    };
+    this.timers.set(source, setInterval(tick, 20000));
+    document.addEventListener("visibilitychange", tick);
+    this.visHandlers.set(source, tick);
+    void this.poll(source);
+  },
+
+  async poll(source: string): Promise<void> {
+    const bySource = this.sinks.get(source);
+    if (!bySource || bySource.size === 0 || this.inFlight.has(source)) return;
+    this.inFlight.add(source);
+    try {
+      const reg = SCRIPTS[source as keyof typeof SCRIPTS].reg;
+      const res = await bridgeExec("cat '" + reg + "'", 30);
+      if (res.exit_code !== 0) return;
+      const out = res.stdout || "";
+      if (out === this.lastRaw.get(source)) return; // без изменений — никого не дёргаем
+      this.lastRaw.set(source, out);
+      // живой определяется на момент ДОСТАВКИ: пока снимок летел по мосту,
+      // смонтироваться мог более поздний экземпляр — доставлять надо ему
+      let max = 0;
+      for (const k of bySource.keys()) if (k > max) max = k;
+      const parsed = JSON.parse(out || "{}") as Registry;
+      bySource.get(max)?.({ updated_at: parsed.updated_at ?? null, threads: parsed.threads || [] });
+    } catch {
+      /* фоновый сбой опроса — без ошибки в UI (как прежний silent reload) */
+    } finally {
+      this.inFlight.delete(source);
+    }
+  },
 };
 
 /** Chatzone-разметка → markdown: <url|label> и <url> → ссылки. */
@@ -170,13 +267,19 @@ const FALLBACK_STYLE = {
    выше — включается прокрутка (поручение владельца 05.11 T438). */
 const TA_MIN_H = 96;
 const TA_MAX_H = 420;
+function pendingDraft(t: DutyThread) {
+  if (!t.draft || t.status === "resolved") return false;
+  if (!t.sent_at) return true;
+  const drafted = t.drafted_at || t.review_requested_at;
+  return drafted ? Date.parse(drafted) > Date.parse(t.sent_at) : t.status !== "sent";
+}
 const REPLY_NEEDED = (t: DutyThread) =>
-  ["active", "preparing", "review", "waiting_owner"].includes(t.status);
+  ["active", "preparing", "review", "waiting_owner"].includes(t.status) || pendingDraft(t);
 
 const FILTERS: { key: string; label: string; match: (t: DutyThread) => boolean }[] = [
   { key: "all", label: "Все", match: () => true },
   { key: "active", label: "🔴 Активные", match: REPLY_NEEDED },
-  { key: "sent", label: "📤 Отправлено", match: (t) => t.status === "sent" },
+  { key: "sent", label: "📤 Отправлено", match: (t) => t.status === "sent" && !pendingDraft(t) },
   { key: "resolved", label: "✅ Решённые", match: (t) => t.status === "resolved" },
 ];
 
@@ -219,12 +322,27 @@ function short(text: string, n = 320): string {
 
 /** Треды реестра → новый массив с переиспользованием НЕизменных тредов по
  *  ссылке. null — список не изменился (ре-рендер не нужен). */
+/* Канонический JSON: ключи объектов отсортированы — сравнение двух снимков
+ * не зависит от порядка полей (лёгкий снимок заметки-реестра и полный из
+ * threads.json собираются duty.mjs с разными наборами полей, T3423). */
+const OPEN_BRACE = String.fromCharCode(123);
+const CLOSE_BRACE = String.fromCharCode(125);
+function canon(v: unknown): string {
+  if (Array.isArray(v)) return "[" + v.map(canon).join(",") + "]";
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const parts = Object.keys(o).sort().map((k) => JSON.stringify(k) + ":" + canon(o[k]));
+    return OPEN_BRACE + parts.join(",") + CLOSE_BRACE;
+  }
+  return JSON.stringify(v);
+}
+
 function mergeThreads(prev: DutyThread[], next: DutyThread[]): DutyThread[] | null {
-  if (JSON.stringify(prev) === JSON.stringify(next)) return null;
+  if (canon(prev) === canon(next)) return null;
   const byId = new Map(prev.map((t) => [t.id, t]));
   return next.map((nt) => {
     const pt = byId.get(nt.id);
-    return pt && JSON.stringify(pt) === JSON.stringify(nt) ? pt : nt;
+    return pt && canon(pt) === canon(nt) ? pt : nt;
   });
 }
 
@@ -232,6 +350,7 @@ function mergeThreads(prev: DutyThread[], next: DutyThread[]): DutyThread[] | nu
  *  отрисовки (useLayoutEffect) и ТОЛЬКО при смене текста — ре-рендеры карточки
  *  по другим причинам не трогают макет, scroll anchoring не дёргает позицию. */
 function AutoTextarea(props: {
+  id: string;
   value: string;
   onChange: (v: string) => void;
   placeholder: string;
@@ -247,6 +366,7 @@ function AutoTextarea(props: {
   }, [props.value]);
   return (
     <textarea
+      id={props.id}
       ref={ref}
       value={props.value}
       onChange={(e) => props.onChange(e.target.value)}
@@ -274,6 +394,7 @@ export type CardApi = {
 };
 
 type CardProps = {
+  standalone?: boolean;
   t: DutyThread;
   open: boolean;
   idx: number;
@@ -288,6 +409,7 @@ type CardProps = {
 
 export const ThreadCard = memo(
   function ThreadCard({
+    standalone,
     t,
     open,
     idx,
@@ -303,8 +425,9 @@ export const ThreadCard = memo(
     // видно в самой карточке, а не только в доске вотча и временной плашке
     // после кнопки. Черновик без ревью = «ответ подготовлен», с ревью ok =
     // «готов к отправке»; иначе — служебный статус треда как раньше.
+    const hasDraft = pendingDraft(t);
     const effStatus =
-      !t.draft
+      !hasDraft
         ? t.status
         : t.review_verdict === "ok"
           ? "ready_send"
@@ -316,7 +439,7 @@ export const ThreadCard = memo(
     const msgs = t.messages || [];
     const lastOther = [...msgs].reverse().find((m) => m.author !== "@edudorov") || msgs[msgs.length - 1];
     // Действующий текст формы: редактируемый (если открыта) или черновик
-    const effective = open ? (text ?? "") : (t.draft || "");
+    const effective = open ? (text ?? "") : (hasDraft ? t.draft ?? "" : "");
     return (
       // Подзадача-карточка: слева акцентная полоса статуса, как у задач.
       <div
@@ -333,10 +456,10 @@ export const ThreadCard = memo(
           <div className="flex items-start gap-2 flex-wrap">
             <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium ${st.chip}`}>
               <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-              {st.label}
+              {standalone && t.evidence && hasDraft ? "Есть уточнённый ответ в задаче" : st.label}
             </span>
             <span className="text-[0.75rem] text-muted">
-              {t.author} · {msgs.length} сообщ. · последняя {fmt(t.last_at)} ({t.last_author})
+              {t.author} · ответов {t.reply_count} · {fmt(t.last_at)} ({t.last_author})
             </span>
             <span className="ml-auto text-[0.75rem] text-muted tabular-nums" title="Порядковый номер треда в реестре">
               #{idx}
@@ -356,7 +479,7 @@ export const ThreadCard = memo(
 
           {/* Первичное сообщение — всегда видно (замечание владельца 21.10).
               Рендер markdown'ом: ссылки и переносы — как в истории треда. */}
-          {msgs[0]?.text && (
+          {!standalone && msgs[0]?.text && (
             <div className="mt-1.5 text-[0.75rem] text-text/90 border-l-2 border-accent/40 pl-2 break-words">
               <b>Первичное</b> · {msgs[0].author}:
               <div className="mt-0.5 [&_p]:my-0.5 [&_pre]:my-1 [&_ul]:my-0.5">
@@ -365,7 +488,15 @@ export const ThreadCard = memo(
             </div>
           )}
 
-          {lastOther && lastOther.text && msgs.length > 1 && (
+          {standalone && <DutyEvidence thread={t} disabled={!!busy || preparingThis || t.status === "resolved"}
+            insert={body => {
+              api.current.onEdit(t, body);
+              requestAnimationFrame(() => document.getElementById("answer-" + t.id)?.focus());
+            }} preset={v => {
+            api.current.onRefineEdit(t, [refineText, v].filter(Boolean).join("\n"));
+            requestAnimationFrame(() => document.getElementById("refine-" + t.id)?.focus());
+          }} />}
+          {!standalone && lastOther && lastOther.text && msgs.length > 1 && (
             <div className="mt-1.5 text-[0.75rem] text-muted border-l-2 border-edge pl-2 break-words">
               {lastOther.author}:
               <div className="mt-0.5 [&_p]:my-0.5 [&_pre]:my-1 [&_ul]:my-0.5">
@@ -378,10 +509,11 @@ export const ThreadCard = memo(
               Сообщения рендерятся markdown'ом (ссылки, переносы, код); картинки —
               плашкой с именем файла (chatzone не отдаёт прямых ссылок на файлы). */}
           {msgs.length > 0 && (
-            <div className="mt-1.5 rounded-md border border-edge/60 bg-surface/50 px-2 py-1.5">
-              <div className="text-[0.75rem] text-muted mb-1">🧵 История: первичное + {Math.min(5, Math.max(0, msgs.length - 1))} последних</div>
+            <details open={standalone ? undefined : true} className="mt-1.5 rounded-md border border-edge/60 bg-surface/50 px-2 py-1.5">
+              <summary className="text-[0.75rem] text-muted mb-1">{standalone ? "История обсуждения · сохранено сообщений " + msgs.length :
+                "🧵 История: первичное + " + Math.min(5, Math.max(0, msgs.length - 1)) + " последних"}</summary>
               <div className="space-y-2">
-                {[...msgs.slice(0, 1), ...msgs.slice(-5)]
+                {(standalone ? msgs : [...msgs.slice(0, 1), ...msgs.slice(-5)])
                   .filter((m, i, a) => a.findIndex((x) => x.id === m.id) === i)
                   .map((m) => (
                     <div key={m.id} className="text-[0.75rem] text-muted border-l-2 border-edge pl-2 break-words">
@@ -406,10 +538,10 @@ export const ThreadCard = memo(
                     </div>
                   ))}
               </div>
-            </div>
+            </details>
           )}
 
-          {t.solution && (
+          {!standalone && t.solution && (
             <div className="mt-2 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-1.5 text-[0.75rem] text-text break-words">
               💡 <b>Решение:</b> {t.solution}
             </div>
@@ -450,7 +582,7 @@ export const ThreadCard = memo(
                 ? "✕ Свернуть"
                 : t.status === "waiting_owner"
                   ? "✍ Отредактировать ответ"
-                  : t.draft
+                  : hasDraft
                     ? "✍ Редактировать ответ"
                     : "✍ Ответить"}
             </button>
@@ -473,7 +605,7 @@ export const ThreadCard = memo(
                 ✅ Решено
               </button>
             )}
-            {t.draft && (
+            {hasDraft && (
               <button
                 onClick={() => api.current.copyDraft(t)}
                 disabled={Boolean(busy)}
@@ -491,7 +623,9 @@ export const ThreadCard = memo(
             >
               🔗 Открыть тред
             </a>
-            {t.sent_at && <span className="text-[0.75rem] text-muted">отправлено {fmt(t.sent_at)}</span>}
+            {t.sent_at && <span className="text-[0.75rem] text-muted">
+              {hasDraft ? "Предыдущий ответ отправлен" : "Ответ отправлен"} {fmt(t.sent_at)}
+            </span>}
           </div>
 
           {/* Форма ответа: видимая всегда, когда есть подготовленный ответ
@@ -499,10 +633,10 @@ export const ThreadCard = memo(
               Отдельный блок «Превью ответа» убран (уточнение владельца 19.11,
               T1188: дубль — предпросмотр есть внутри формы и показывает
               тот же текст черновика). */}
-          {(open || Boolean(t.draft)) && (
+          {(open || hasDraft) && (
             <div className="mt-2.5 rounded-lg border border-edge bg-panel-2/70 p-2 space-y-2">
               <div className="flex flex-wrap items-center gap-2 text-[0.75rem] text-muted">
-                <span>Форма ответа в тред · markdown · уйдёт от имени дежурного (edudorov)</span>
+                <span>{standalone && t.evidence ? (open ? "Текст в этой вкладке. Проверьте его перед отправкой." : "Черновик из реестра. Проверьте его по уточнённому ответу из задачи.") : "Форма ответа в тред · markdown · уйдёт от имени дежурного (edudorov)"}</span>
                 {preparingThis && (
                   <span className="text-accent-2 animate-pulse">🤖 ИИ-агент готовит ответ…</span>
                 )}
@@ -512,6 +646,7 @@ export const ThreadCard = memo(
                   при смене текста (T1188: без «auto → измерить» на каждом
                   рендере список не дёргается при прокрутке). */}
               <AutoTextarea
+                    id={"answer-" + t.id}
                     value={effective}
                     onChange={(v) => api.current.onEdit(t, v)}
                     placeholder="Текст ответа в тред (markdown). Проверьте и нажмите «Отправить в тред»."
@@ -573,7 +708,7 @@ export const ThreadCard = memo(
                     Уточнение у агента: «{short(t.owner_refine, 160)}» — готовится новая версия ответа.
                   </div>
                 )}
-                <textarea
+                <textarea id={standalone ? "refine-" + t.id : undefined}
                   value={open ? (refineText ?? "") : ""}
                   onChange={(e) => api.current.onRefineEdit(t, e.target.value)}
                   placeholder="Например: «добавь, что окно дежурства до 20:00 МСК» или «короче, без нумерованных пунктов»"
@@ -616,7 +751,10 @@ export const ThreadCard = memo(
 // двух уровнях: сам реестр — memo по json (перерендер родителя на каждом
 // WS-событии не трогает его), а внутри — ThreadCard memo + переиспользование
 // неизменных тредов по ссылке (см. mergeThreads выше).
-const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string }): JSX.Element {
+const ThreadRegistry = memo(function ThreadRegistry({ json, linkedThread, standalone }: {
+  standalone?: boolean;
+  json?: string; linkedThread?: string;
+}): JSX.Element {
   const source: "duty" | "personal" = useMemo(() => {
     try {
       return JSON.parse(json || "{}").registry === "personal" ? "personal" : "duty";
@@ -634,6 +772,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
       return { threads: [] };
     }
   }, [json]);
+  const [query, setQuery] = useState("");
   const [reg, setReg] = useState<Registry>(fallback);
   // Время обновления реестра — отдельно от списка: перезапись updated_at
   // в threads.json (каждый шаг duty.mjs) не перерисовывает карточки (T1188).
@@ -645,29 +784,80 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
   const [text, setText] = useState<string>("");
   // По умолчанию — «🔴 Активные» (поручение владельца 22.10): нерешённые треды
   // сразу в лицо, «Все» и прочее — по клику.
-  const [filter, setFilter] = useState<string>("active");
+  const [filter, setFilter] = useState<string>(linkedThread ? "linked" : "active");
 
-  const reload = useCallback(async (silent = false) => {
+  // Владелец читает реестр/ответ (уточнение 08.12, T3399: «постоянно
+  // перерисовывает и дёргается»): пока открыта карточка, обновления реестра
+  // заморожены — снимки и перечитывания буферизуются и догоняют одним
+  // переключением при закрытии карточки (эффект после json-обновления).
+  const openIdRef = useRef("");
+  const instIdRef = useRef(0);
+  openIdRef.current = openId;
+  const regRef = useRef(reg);
+  regRef.current = reg;
+
+  // Применение снимка (из заметки-реестра или буфера) — без дёрганья:
+  // список меняется только при реальном отличии тредов (mergeThreads),
+  // «обновлён» тикает вместе со списком, а не с каждым шагом duty.mjs.
+  // (уточнение владельца 08.12, T3399 «реестр всё ещё дёргается»: дата
+  // «обновлён» менялась на каждом снимке — duty.mjs перезаписывает
+  // updated_at при каждом шаге — и перерисовывала шапку без изменения
+  // тредов; теперь она обновляется только вместе со списком.)
+  const applyFallback = useCallback((fb: Registry) => {
+    const merged = mergeThreads(regRef.current.threads, fb.threads);
+    if (merged) {
+      const next = { updated_at: fb.updated_at ?? null, threads: merged };
+      regRef.current = next; // свежий ref для второго снимка в том же тике
+      setReg(next);
+      setUpdatedAt(fb.updated_at ?? null);
+    }
+  }, []);
+
+  const reload = useCallback(async (silent = false): Promise<boolean> => {
+    // T3423: true — файл прочитан (или читать не требуется), false — мост
+    // недоступен и вызывающий json-эффект применяет встроенный снимок.
+    if (openIdRef.current) return true; // чтение ответа — реестр заморожен
+    if (!standalone && !registryHub.isLatest(source, instIdRef.current)) return true; // исторический экземпляр статичен (T3399)
     if (!silent) setError("");
     try {
+      if (standalone) {
+        const next = await getDutyThreads();
+        if (!openIdRef.current) applyFallback(next);
+        return true;
+      }
       const res = await bridgeExec(`cat '${REG}'`, 30);
       if (res.exit_code !== 0) throw new Error(res.stderr || res.error || "cat: ошибка");
       const parsed = JSON.parse(res.stdout || "{}");
       const nextThreads: DutyThread[] = parsed.threads || [];
       const nextUpdated = parsed.updated_at ?? null;
-      // Без дёрганья (уточнение владельца 19.11, T1188): перезапись updated_at
-      // не перерисовывает список; треды сравниваем отдельно, неизменные
-      // переиспользуем по ссылке — memo карточек бейлаутит их без рендера.
-      setUpdatedAt((u) => (u === nextUpdated ? u : nextUpdated));
-      setReg((prev) => {
-        const merged = mergeThreads(prev.threads, nextThreads);
-        return merged ? { updated_at: nextUpdated, threads: merged } : prev;
-      });
+      // Без дёрганья (уточнение владельца 19.11, T1188): треды сравниваем,
+      // неизменные переиспользуем по ссылке — memo карточек бейлаутит их
+      // без рендера. «Обновлён» тикает только с реальным изменением списка.
+      const merged = mergeThreads(regRef.current.threads, nextThreads);
+      if (merged) {
+        setReg({ updated_at: nextUpdated, threads: merged });
+        setUpdatedAt(nextUpdated);
+      }
+      return true;
     } catch (e) {
       if (!silent)
         setError(`Не удалось прочитать реестр: ${String((e as Error).message || e)}`);
+      return false;
     }
-  }, []);
+  }, [source, standalone, applyFallback]);
+
+  // Регистрация в хабе опроса (T3399): хаб сам опрашивает threads.json
+  // раз в 20 с и присылает снимок только живому (последнему) экземпляру.
+  useEffect(() => {
+    if (standalone) {
+      const tick = () => { if (!document.hidden) void reload(true); };
+      const timer = window.setInterval(tick, 20000);
+      document.addEventListener("visibilitychange", tick);
+      return () => { clearInterval(timer); document.removeEventListener("visibilitychange", tick); };
+    }
+    instIdRef.current = registryHub.register(source, applyFallback);
+    return () => registryHub.unregister(source, instIdRef.current);
+  }, [source, applyFallback, standalone, reload]);
 
   useEffect(() => {
     reload();
@@ -684,6 +874,9 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
   //    от агента) → мягкий опрос раз в 20 с, пока вкладка видима, плюс
   //    перечитывание при возврате на вкладку; фоновые сбои ошибку не показывают.
   const jsonRef = useRef(json);
+  // Снимок заметки-реестра, прилетевший при открытой карточке: применяется
+  // при закрытии карточки (эффект ниже), не перестраивая список под читателем.
+  const pendingFallbackRef = useRef<Registry | null>(null);
   useEffect(() => {
     if (jsonRef.current === json) return;
     jsonRef.current = json;
@@ -691,27 +884,38 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
     // свежий источник, подменяем. Без дёрганья (уточнение владельца 19.11,
     // T1188): подмена только если снимок отличается от показанного (при
     // успешном reload файл уже совпадает с заметкой — перерисовки нет).
-    setUpdatedAt(fallback.updated_at ?? null);
-    setReg((prev) => {
-      const merged = mergeThreads(prev.threads, fallback.threads);
-      return merged ? { updated_at: fallback.updated_at ?? null, threads: merged } : prev;
+    if (openIdRef.current) {
+      pendingFallbackRef.current = fallback;
+      return;
+    }
+    if (!registryHub.isLatest(source, instIdRef.current)) return; // исторический — встроенный снимок не меняется
+    // T3423 (дёрганье при отрисовке реестра): живые данные из threads.json
+    // приоритетнее встроенного снимка заметки. Раньше на каждом репаблише
+    // заметки вотчем сначала применялся усечённый снимок (сообщения до
+    // 500 знаков, без части полей), затем полные данные файла — карточки
+    // схлопывались и распахивались. Снимок — запасной путь при недоступном
+    // мосте (регрессия T317).
+    void reload(true).then((ok) => {
+      if (!ok) applyFallback(fallback);
     });
-    void reload(true);
-  }, [json, fallback, reload]);
+  }, [json, fallback, reload, applyFallback, source]);
 
+  // Догон после закрытия карточки: применяем отложенный снимок одним
+  // переключением и тихо перечитываем threads.json (обновления, накопленные
+  // за время чтения, видны сразу, но без поштучного дёрганья).
+  const prevOpenRef = useRef<string | null>(null);
   useEffect(() => {
-    const iv = setInterval(() => {
-      if (document.visibilityState !== "hidden") void reload(true);
-    }, 20000);
-    const onVis = () => {
-      if (document.visibilityState === "visible") void reload(true);
-    };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      clearInterval(iv);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, [reload]);
+    const was = prevOpenRef.current;
+    prevOpenRef.current = openId;
+    if (was !== null && !openId) {
+      const fb = pendingFallbackRef.current;
+      pendingFallbackRef.current = null;
+      // T3423: сначала файл, снимок заметки — только если мост недоступен.
+      void reload(true).then((ok) => {
+        if (!ok && fb) applyFallback(fb);
+      });
+    }
+  }, [openId, applyFallback, reload]);
 
   const run = useCallback(
     async (label: string, cmd: string) => {
@@ -834,14 +1038,12 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
 
   const startReply = (t: DutyThread) => {
     setOpenId(t.id);
-    setText(t.draft || "");
+    setText(pendingDraft(t) ? t.draft || "" : "");
     setRefineText("");
     setNotice("");
     setError("");
-    // Любая попытка ответить — запрос решения ИИ-агентом по треду (замечание
-    // владельца 21.10 18:34): тред → preparing, экземпляр скила → в очередь.
-    // Существующий черновик не стирается — агент обновит его по итогам поиска.
-    if (t.status !== "resolved" && t.status !== "preparing" && !preparing) {
+    // Ручная правка готового ответа не должна запускать повторную генерацию.
+    if (!pendingDraft(t) && t.status !== "resolved" && t.status !== "preparing" && !preparing) {
       void prepare(t);
     }
   };
@@ -870,7 +1072,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
 
   const copyDraft = async (t: DutyThread) => {
     try {
-      await navigator.clipboard.writeText(t.draft || "");
+      await navigator.clipboard.writeText(openId === t.id ? text : t.draft || "");
       setNotice(`Ответ треда «${short(t.title, 40)}» скопирован.`);
     } catch {
       setError("Не удалось скопировать в буфер обмена.");
@@ -893,6 +1095,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
     onRefineEdit: (t, v) => {
       if (openId !== t.id) {
         setOpenId(t.id);
+        setText(t.draft || "");
         setRefineText(v);
       } else {
         setRefineText(v);
@@ -925,15 +1128,22 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
     for (const t of threads) {
       if (REPLY_NEEDED(t)) c.active += 1;
       else if (t.status === "resolved") c.resolved += 1;
-      else c.sent += 1;
+      else if (t.status === "sent") c.sent += 1;
     }
     return c;
   }, [threads]);
 
   const shown = useMemo(() => {
+    const words = query.toLowerCase().trim().split(/\s+/);
+    const found = threads.filter(t => {
+      if (!query.trim()) return true;
+      const text = [t.title, t.id, t.author, t.draft, t.solution, t.facts, ...(t.messages || []).map(m => m.text)].join(" ").toLowerCase();
+      return words.every(w => text.includes(w));
+    });
+    if (filter === "linked") return found.filter(t => t.id === linkedThread);
     const f = FILTERS.find((x) => x.key === filter) || FILTERS[0];
-    return threads.filter(f.match);
-  }, [threads, filter]);
+    return found.filter(f.match);
+  }, [threads, filter, linkedThread, query]);
 
   return (
     <div className="rounded-xl border border-edge bg-panel-2/40 overflow-hidden">
@@ -959,6 +1169,10 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
 
       {/* Фильтры по статусу */}
       <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-edge/60">
+        {standalone && <input className="min-w-0 grow rounded-lg border border-edge bg-panel px-3 py-2 text-sm" type="search"
+          value={query} onChange={e => setQuery(e.target.value)} placeholder="Тема, номер постинга, автор или фраза" aria-label="Поиск по тредам" />}
+        {linkedThread && <button className="text-xs px-2 py-1 rounded-md aria-pressed:bg-accent/20 aria-pressed:text-accent-2"
+          aria-pressed={filter === "linked"} onClick={() => setFilter("linked")}>Тред по ссылке</button>}
         {FILTERS.map((f) => {
           const n = threads.filter(f.match).length;
           const on = filter === f.key;
@@ -988,7 +1202,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
       <div className="p-3 space-y-2.5">
         {shown.length === 0 && (
           <div className="text-sm text-muted">
-            {threads.length === 0
+            {filter === "linked" ? "Треда нет в текущем реестре. Проверьте вкладку «Все» или откройте переписку в Чатзоне." : threads.length === 0
               ? "Тредов нет — нажмите «Синхронизировать»."
               : "В этой группе тредов нет."}
           </div>
@@ -997,7 +1211,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
         {shown.map((t) => (
           <ThreadCard
             key={t.id}
-            t={t}
+            t={t} standalone={standalone}
             open={openId === t.id}
             idx={threads.indexOf(t) + 1}
             busy={busy}
@@ -1012,7 +1226,7 @@ const ThreadRegistry = memo(function ThreadRegistry({ json }: { json?: string })
     </div>
   );
   },
-  (a, b) => a.json === b.json,
+  (a, b) => a.json === b.json && a.linkedThread === b.linkedThread && a.standalone === b.standalone,
 );
 
 export default ThreadRegistry;

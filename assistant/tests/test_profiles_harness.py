@@ -86,9 +86,8 @@ def test_pick_agent_respects_enabled_and_caps(tmp_path, monkeypatch):
     _prep(tmp_path, monkeypatch)
     # knowledge_curator: preferred только claude
     assert profiles.pick_agent("knowledge_curator") == "claude"
-    # caps: профиль с mcp не попадёт на агента без mcp
-    profiles.save("strict", dict(caps=("mcp",), preferred_agents=("codex", "claude")))
-    assert profiles.pick_agent("strict") == "claude"
+    profiles.save("strict", dict(caps=("mcp",), preferred_agents=("opencode", "codex", "claude")))
+    assert profiles.pick_agent("strict") == "codex"
     # выключенный владелец агент пропускается
     monkeypatch.setattr(agents, "is_enabled", lambda a: a != "claude")
     assert profiles.pick_agent("knowledge_curator") is None
@@ -163,7 +162,8 @@ def test_list_adapters_honest_caps():
     assert set(ads) == dict.fromkeys(
         ("claude", "codex", "opencode", "engine", "fastpath")).keys()
     assert ads["claude"]["supports"]["mcp"] is True
-    assert ads["codex"]["supports"]["mcp"] is False
+    assert ads["codex"]["supports"]["mcp"] is True
+    assert ads["opencode"]["supports"]["mcp"] is False
     assert ads["engine"]["supports"]["subtasks_only"] is True
     assert ads["engine"]["supports"]["launch"] is False
     assert ads["fastpath"]["supports"]["llm"] is False
@@ -177,7 +177,8 @@ def test_resolve_adapters():
     assert harness.resolve(dict(stage_type="approval"))["adapter"] == "human"
     assert harness.resolve(dict(runner="claude"))["adapter"] == "claude"
     assert harness.resolve(dict(runner="claude#2"))["adapter"] == "claude"
-    assert harness.resolve(dict(needs=["mcp"]))["adapter"] == "claude"
+    assert harness.resolve(dict(runner="codex", needs=["mcp"]))["adapter"] == "codex"
+    assert harness.resolve(dict(needs=["mcp"]))["adapter"] == "queue"
     assert harness.resolve(dict())["adapter"] == "queue"
     r = harness.resolve(dict(needs="mcp"))
-    assert r["adapter"] == "claude" and r["reason"]
+    assert r["adapter"] == "queue" and r["reason"]

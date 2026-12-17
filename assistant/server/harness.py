@@ -6,7 +6,7 @@
 
 - claude / codex / opencode — агенты очереди: захват через аренды (claim),
   события — runtime-лог задачи, результат — release, отмена — release
-  open/dropped. Свои caps (orchestrator._AGENT_CAPS), у claude есть MCP.
+  open/dropped. Возможности берутся из orchestrator.caps_for().
 - engine — встроенный движок сервера: решает ТОЛЬКО подзадачи
   распараллеленных больших задач (планировщик -> параллельные исполнители);
   очередь задач не обслуживает, MCP — через bridge.
@@ -23,10 +23,11 @@ _QUEUE_AGENTS = ("claude", "codex", "opencode")
 
 
 def _adapter(name: str) -> dict:
+    caps = orchestrator.caps_for(name)
     base = dict(
         name=name,
         kind="queue-agent" if name in _QUEUE_AGENTS else "builtin",
-        caps=sorted(orchestrator.caps_for(name)) if name in _QUEUE_AGENTS else [],
+        caps=sorted(caps),
         supports=dict(
             launch=name in _QUEUE_AGENTS,      # сам забирает из очереди
             events=name in _QUEUE_AGENTS,      # стрим логов задачи
@@ -35,7 +36,7 @@ def _adapter(name: str) -> dict:
             artifacts=name in _QUEUE_AGENTS,   # файлы в state/
             subtasks_only=name == "engine",    # только подзадачи распараллеленных
             llm=name != "fastpath",
-            mcp=name == "claude",              # нативный MCP только у claude
+            mcp="mcp" in caps,
         ),
     )
     if name == "engine":
@@ -73,14 +74,5 @@ def resolve(task: dict) -> dict:
     if runner in _QUEUE_AGENTS:
         return dict(adapter=runner,
                     reason="runner закреплён владельцем/навыком")
-    needs = set()
-    raw = task.get("needs")
-    if isinstance(raw, str):
-        raw = [raw]
-    for n in (raw or []):
-        needs.add(str(n).strip().lower())
-    if "mcp" in needs:
-        return dict(adapter="claude",
-                    reason="needs: mcp — из агентов очереди MCP только у claude")
     return dict(adapter="queue",
                 reason="общая очередь: любой совместимый агент по скорингу")

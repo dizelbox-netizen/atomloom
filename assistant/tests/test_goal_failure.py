@@ -80,6 +80,8 @@ def test_no_identical_retry_after_two_equal_evaluations(env):
     goal_id = _latency_goal()["goal_id"]
     _start(goal_id)
     goals.evaluate_goal(goal_id, 380.0, evidence_refs=["grafana:p95"])
+    current = goals.next_iteration(goal_id)["run"]["task_ids"][-1]
+    store.update_task(current, status="done", result="метрика не изменилась")
     goals.evaluate_goal(goal_id, 380.0, evidence_refs=["grafana:p95"])
 
     analysis = gf.analyze_failure(goal_id)
@@ -308,6 +310,8 @@ def test_llm_proposal_respects_same_as_previous_guard(env, monkeypatch):
     goal_id = _latency_goal()["goal_id"]
     _start(goal_id)
     goals.evaluate_goal(goal_id, 380.0, evidence_refs=["grafana:p95"])
+    current = goals.next_iteration(goal_id)["run"]["task_ids"][-1]
+    store.update_task(current, status="done", result="метрика не изменилась")
     goals.evaluate_goal(goal_id, 380.0, evidence_refs=["grafana:p95"])
     monkeypatch.setattr(
         gf, "llm_proposal",
@@ -322,10 +326,8 @@ def test_llm_proposal_respects_same_as_previous_guard(env, monkeypatch):
     assert hist[-1]["category"] == "execution_error"
 
 
-def test_llm_action_escalates_after_two_identical_repeats(env):
-    """F001 (ревью T2623): одно и то же действие с той же причиной дважды
-    подряд — эскалация владельцу (ASK_OWNER) вместо третьего повтора,
-    в том числе для LLM-предложения."""
+def test_llm_action_changes_method_after_two_identical_repeats(env):
+    """После двух перестроений плана есть ещё независимый поиск."""
     goal_id = _latency_goal()["goal_id"]
     doc = goals.get_goal(goal_id)
     doc["run"] = doc["run"] or {}
@@ -335,7 +337,7 @@ def test_llm_action_escalates_after_two_identical_repeats(env):
     ]
     analysis = dict(primary=dict(category="bad_plan"), progress={})
 
-    assert gf.apply_repeat_guard(analysis, "REPLAN", doc) == "ASK_OWNER"
+    assert gf.apply_repeat_guard(analysis, "REPLAN", doc) == "RESEARCH"
     # детерминированный путь не регрессировал
     assert gf.apply_repeat_guard(dict(primary=dict(category="bad_plan"),
                                       progress={}), "RESEARCH", doc) == \

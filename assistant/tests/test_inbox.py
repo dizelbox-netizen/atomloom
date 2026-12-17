@@ -11,6 +11,8 @@
 с трассировкой (и повтор без дубля), bulk archive/classify с undo, 403
 агенту, переживание рестарта, валидация API.
 """
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -81,6 +83,7 @@ def test_personal_letter_hidden_from_work_scope(client):
     inbox.ingest(_letter(external_id="work@mail", scope="work"))
     page = inbox.list_items("all", "work")
     assert page["count"] == 1
+    assert page["summary"]["total"] == page["summary"]["new"] == 1
     pid = inbox.item_id("email", "priv@mail")
     # прямой доступ с чужим скоупом — как 404
     with pytest.raises(LookupError):
@@ -257,6 +260,46 @@ def test_api_validation_and_filters(client):
     assert page["count"] == 1 and page["scope"] == "work"
 
 
+def test_literal_routes_not_shadowed_by_file_route(client):
+    """T3616: файловый роут /api/inbox/{file:path}, перенесённый в начало
+    секции, затенял литеральные GET-роуты — UI получал 404 "file not
+    found" на count/items (бейдж и triage-панель)."""
+    for path in ("/api/inbox/items", "/api/inbox/count", "/api/inbox/sources",
+                 "/api/inbox/settings", "/api/inbox/rules"):
+        r = client.get(path)
+        assert r.status_code == 200, path
+    # файлы по-прежнему отдаются файловым роутом
+    (config.INBOX / "t3616-attachment.txt").write_bytes(b"hello")
+    r = client.get("/api/inbox/t3616-attachment.txt")
+    assert r.status_code == 200 and r.content == b"hello"
+
+
+def test_item_routes_and_nested_attachments(client):
+    iid = inbox.ingest(_letter(scope="personal"))["item"]["item_id"]
+    url = "/api/inbox/" + iid
+    assert client.get(url).json()["item_id"] == iid
+    assert client.get(url + "?scope=work").status_code == 404
+    assert client.get(url + "/links").json() == {"suggestions": []}
+    # Письмо доходит до проверки типа в обработчике треда, без вызова MCP.
+    assert client.get(url + "/thread").status_code == 400
+    (config.INBOX / "docs").mkdir()
+    (config.INBOX / "docs" / "a.txt").write_bytes(b"test")
+    assert client.get("/api/inbox/docs/a.txt").content == b"test"
+
+
+def test_archive_snoozed_item_and_undo(client):
+    iid = inbox.ingest(dict(source="manual", external_id="one", title="Заметка"))["item"]["item_id"]
+    inbox.snooze(iid, _SNOOZE_UNTIL_S)
+    inbox.archive(iid)
+    assert inbox.list_items("archived")["count"] == 1
+    assert inbox.list_items("snoozed")["count"] == 0
+    inbox.undo(iid)
+    assert inbox.list_items("snoozed")["count"] == 1
+    inbox.classify_item(iid, "idea")
+    assert inbox.list_items("triaged")["count"] == 1
+    assert inbox.list_items("snoozed")["count"] == 0
+
+
 def test_disabled_flag_hides_api(client, monkeypatch):
     monkeypatch.setattr(inbox, "enabled", lambda: False)
     assert client.get("/api/inbox/items").status_code == 404
@@ -332,6 +375,26 @@ def test_email_seen_endpoint_marks_letter_read(client, monkeypatch):
                        json={}).status_code == 400
 
 
+def test_email_seen_mail_error_is_502(client, monkeypatch):
+    """Сбой почтового сервера (MailError) - 502 с текстом, а не 400:
+    MailError - наследник ValueError, ветка 502 должна идти раньше
+    (бага T3182: владелец получал бессмысленный 400)."""
+    from server import email as email_mod
+    from server import exchange_mail as em
+    monkeypatch.setattr(email_mod, "_accounts", lambda: [dict(
+        id="f25f760f", provider="exchange", login="edudorov@ozon.ru",
+        collect=True, password="p", ews_url=em.OZON_EWS)])
+
+    def boom(account, message_id):
+        raise em.MailError("Почтовый сервер вернул HTTP 500.")
+
+    monkeypatch.setattr(em, "mark_read", boom)
+    item = client.post("/api/inbox/ingest", json=_letter(
+        account="edudorov@ozon.ru")).json()["item"]
+    r = client.post("/api/inbox/%s/email-seen" % item["item_id"], json={})
+    assert r.status_code == 502 and "HTTP 500" in r.json()["detail"]
+
+
 def test_email_seen_unknown_account(client):
     item = client.post("/api/inbox/ingest", json=_letter(
         account="ghost@ozon.ru")).json()["item"]
@@ -340,8 +403,9 @@ def test_email_seen_unknown_account(client):
 
 
 def test_bulk_email_seen_marks_letters_read(client, monkeypatch):
-    """Bulk email-seen: выбранные письма помечены прочитанными в ящике,
-    не-почтовые элементы дают по-элементную ошибку, история фиксируется."""
+    """Bulk email-seen: выбранные письма помечены прочитанными в ящике и
+    убраны в архив (T3437 — карточки исчезают из «Новых»), не-почтовые
+    элементы дают по-элементную ошибку, история фиксируется."""
     from server import email as email_mod
     from server import exchange_mail as em
     monkeypatch.setattr(email_mod, "_accounts", lambda: [dict(
@@ -365,10 +429,13 @@ def test_bulk_email_seen_marks_letters_read(client, monkeypatch):
     assert res["ok_count"] == 2
     ok_ids = {r["item_id"] for r in res["results"] if r["ok"]}
     assert ok_ids == {a, b}
+    assert all(r["mailbox_seen"] for r in res["results"] if r["ok"])
     assert sorted(marked) == sorted(["bulk-1@imap", "bulk-2@imap"])
     for iid in (a, b):
-        actions = [h["action"] for h in inbox.get(iid)["history"]]
-        assert "email_seen" in actions
+        entry = inbox.get(iid)
+        assert entry["processing_status"] == "archived"
+        actions = [h["action"] for h in entry["history"]]
+        assert "email_seen" in actions and "archived" in actions
     bad = [r for r in res["results"] if not r["ok"]]
     assert len(bad) == 1 and "не из почты" in bad[0]["error"]
     # неизвестное bulk-действие по-прежнему отклоняется
@@ -376,13 +443,133 @@ def test_bulk_email_seen_marks_letters_read(client, monkeypatch):
         inbox.bulk([a], "wipe", actor="owner")
 
 
+def test_bulk_email_seen_mailbox_failure_still_archives(client, monkeypatch):
+    """Сбой ящика (шлюз read-only, T3182/T3437): bulk email-seen всё равно
+    архивирует карточки, в истории — email_seen_failed с причиной."""
+    from server import email as email_mod
+    from server import exchange_mail as em
+    monkeypatch.setattr(email_mod, "_accounts", lambda: [dict(
+        id="f25f760f", provider="exchange", login="edudorov@ozon.ru",
+        collect=True, password="p", ews_url=em.OZON_EWS)])
+
+    def boom(account, message_id):
+        raise em.MailError("Почтовый сервер вернул HTTP 500.")
+
+    monkeypatch.setattr(em, "mark_read", boom)
+    a = inbox.ingest(_letter(external_id="bulk-fail@imap",
+                             account="edudorov@ozon.ru"))["item"]["item_id"]
+    res = inbox.bulk([a], "email-seen", actor="owner")
+    assert res["ok_count"] == 1
+    assert res["results"][0]["mailbox_seen"] is False
+    entry = inbox.get(a)
+    assert entry["processing_status"] == "archived"
+    actions = [h["action"] for h in entry["history"]]
+    assert "email_seen_failed" in actions and "email_seen" not in actions
+
+
+# --- счётчики и синхронизация с ящиком (уточнение владельца 04.12, T3182) -----
+
+def test_new_counts_exclude_snoozed(client):
+    """Счётчик «Новых» совпадает с фильтром «new»: отложенные (snoozed_until
+    в будущем) не считаются новыми — иначе «46 сообщений» при пустом списке."""
+    item = inbox.ingest(_letter(external_id="cnt-1@imap"))["item"]
+    until = (datetime.now(timezone.utc)
+             + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    inbox.snooze(item["item_id"], until, actor="owner")
+    page = inbox.list_items("new")
+    assert page["items"] == []
+    assert page["summary"]["new"] == 0
+    assert page["summary"]["snoozed"] == 1
+    assert inbox.count()["new"] == 0
+
+
+def _mailbox_client(monkeypatch, marked):
+    from server import email as email_mod
+    from server import exchange_mail as em
+    monkeypatch.setattr(email_mod, "_accounts", lambda: [dict(
+        id="f25f760f", provider="exchange", login="edudorov@ozon.ru",
+        collect=True, password="p", ews_url=em.OZON_EWS)])
+
+    def fake_mark_read(account, message_id):
+        marked.append(message_id)
+        return dict(marked=True, message_id=message_id)
+
+    monkeypatch.setattr(em, "mark_read", fake_mark_read)
+
+
+def test_archive_email_marks_read_in_mailbox(client, monkeypatch):
+    """«Решено»/«Архив» у письма помечает его прочитанным в ящике (синхро-
+    низация), факт — в истории элемента; не-почтовые элементы не трогаются."""
+    marked: list = []
+    _mailbox_client(monkeypatch, marked)
+    item = inbox.ingest(_letter(external_id="arch-1@imap",
+                                account="edudorov@ozon.ru"))["item"]
+    res = inbox.archive(item["item_id"], actor="owner")
+    assert marked == ["arch-1@imap"]
+    actions = [h["action"] for h in res["item"]["history"]]
+    assert "email_seen" in actions
+    # повторный архив не дёргает ящик
+    inbox.archive(item["item_id"], actor="owner")
+    assert marked == ["arch-1@imap"]
+    # чатзон-пост: синхронизации нет
+    post = inbox.ingest(dict(source="chatzone", external_id="post-11",
+                             title="тред", text="текст",
+                             channel="oms-local"))["item"]
+    inbox.archive(post["item_id"], actor="owner")
+    assert marked == ["arch-1@imap"]
+
+
+def test_snooze_email_marks_read_unsnooze_does_not(client, monkeypatch):
+    """«Отложено» у письма помечает прочитанным в ящике; снятие отложки
+    повторно письмо не трогает."""
+    marked: list = []
+    _mailbox_client(monkeypatch, marked)
+    item = inbox.ingest(_letter(external_id="snz-1@imap",
+                                account="edudorov@ozon.ru"))["item"]
+    until = (datetime.now(timezone.utc)
+             + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    inbox.snooze(item["item_id"], until, actor="owner")
+    assert marked == ["snz-1@imap"]
+    actions = [h["action"] for h in inbox.get(item["item_id"])["history"]]
+    assert "email_seen" in actions
+    inbox.snooze(item["item_id"], "", actor="owner")
+    assert marked == ["snz-1@imap"]
+
+
+def test_mailbox_sync_failure_recorded_in_history(client, monkeypatch):
+    """Ящик недоступен: решение владельца (архив) не откатывается,
+    в истории появляется email_seen_failed с причиной."""
+    from server import email as email_mod
+    from server import exchange_mail as em
+    monkeypatch.setattr(email_mod, "_accounts", lambda: [dict(
+        id="f25f760f", provider="exchange", login="edudorov@ozon.ru",
+        collect=True, password="p", ews_url=em.OZON_EWS)])
+
+    def boom(account, message_id):
+        raise em.MailError("EWS недоступен")
+
+    monkeypatch.setattr(em, "mark_read", boom)
+    item = inbox.ingest(_letter(external_id="fail-1@imap",
+                                account="edudorov@ozon.ru"))["item"]
+    res = inbox.archive(item["item_id"], actor="owner")
+    assert res["item"]["processing_status"] == "archived"
+    actions = [h["action"] for h in res["item"]["history"]]
+    assert "email_seen_failed" in actions and "email_seen" not in actions
+
+
 # --- отложенные (snooze, уточнение владельца 03.12) ---------------------------
+
+# до захардкоженной даты тест доживает: дата в прошлом даёт ValueError
+# («until: дата в прошлом»), поэтому срок всегда в будущем
+_SNOOZE_UNTIL = (datetime.now(timezone.utc) + timedelta(hours=1))
+_SNOOZE_UNTIL_S = _SNOOZE_UNTIL.strftime("%Y-%m-%dT%H:00:00+00:00")
+
 
 def test_snooze_hides_from_new_and_returns(client):
     item = inbox.ingest(_letter())["item"]
     iid = item["item_id"]
     # отложено на час — скрыто из «Новых», видно в «snoozed» и «all»
-    until = "2026-12-03T18:00:00+00:00"
+    until = _SNOOZE_UNTIL_S
     res = inbox.snooze(iid, until, actor="owner")
     assert res["repeated"] is False
     assert inbox.get(iid)["snoozed_until"] == until
@@ -393,9 +580,9 @@ def test_snooze_hides_from_new_and_returns(client):
     # повтор с тем же сроком — no-op
     assert inbox.snooze(iid, until, actor="owner")["repeated"] is True
     # срок прошёл — снова виден в «Новых»
-    past = inbox.list_items("new", now=__import__("datetime").datetime(
-        2026, 12, 3, 19, 0, tzinfo=__import__("datetime").timezone.utc))
+    past = inbox.list_items("new", now=_SNOOZE_UNTIL + timedelta(minutes=1))
     assert iid in {i["item_id"] for i in past["items"]}
+    assert past["summary"]["new"] == 1 and past["summary"]["snoozed"] == 0
     # снятие отложения
     inbox.snooze(iid, "", actor="owner")
     assert "snoozed_until" not in inbox.get(iid)
@@ -405,27 +592,28 @@ def test_snooze_hides_from_new_and_returns(client):
 def test_snooze_validation_and_permissions(client):
     iid = inbox.ingest(_letter())["item"]["item_id"]
     with pytest.raises(PermissionError):
-        inbox.snooze(iid, "2026-12-03T18:00:00+00:00", actor="agent")
+        inbox.snooze(iid, _SNOOZE_UNTIL_S, actor="agent")
     with pytest.raises(ValueError):
         inbox.snooze(iid, "не-дата", actor="owner")
     with pytest.raises(ValueError):
         inbox.snooze(iid, "2020-01-01T00:00:00+00:00", actor="owner")
     with pytest.raises(LookupError):
-        inbox.snooze("inb-unknown", "2026-12-03T18:00:00+00:00", actor="owner")
+        inbox.snooze("inb-unknown", _SNOOZE_UNTIL_S, actor="owner")
 
 
 def test_snooze_api_and_undo(client):
     iid = inbox.ingest(_letter())["item"]["item_id"]
     r = client.post("/api/inbox/%s/snooze" % iid,
-                    json={"until": "2026-12-03T18:00:00+00:00"})
+                    json={"until": _SNOOZE_UNTIL_S})
     assert r.status_code == 200 and r.json()["item"]["snoozed_until"]
     # фильтр «snoozed» в API
     r = client.get("/api/inbox/items?filter=snoozed")
     assert r.status_code == 200 and r.json()["count"] == 1
     # undo возвращает элемент без отложения
     client.post("/api/inbox/%s/undo" % iid, json={})
-    assert "snoozed_until" not in client.get(
-        "/api/inbox/%s" % iid).json()
+    restored = client.get("/api/inbox/%s" % iid)
+    assert restored.status_code == 200
+    assert "snoozed_until" not in restored.json()
     # кривая дата — 400
     r = client.post("/api/inbox/%s/snooze" % iid, json={"until": "вчера"})
     assert r.status_code == 400
@@ -471,6 +659,103 @@ def test_rules_matching(client):
                                         sender="noreply@ozon.ru"))
     assert not inbox_rules.matches(eq, dict(source="email",
                                             sender="x-noreply@ozon.ru"))
+
+
+def test_rule_ids_distinguish_legacy_and_new_collisions(client):
+    from server import inbox_rules
+    first = inbox_rules.add_rule(dict(source="email", field="subject", op="contains",
+                                      value="один", action="archive"))
+    # Раньше все три значения получали id «rule-----».
+    inbox_rules._save([first, dict(first, value="пять")])
+    second = inbox_rules.load_rules()[1]
+    third = inbox_rules.add_rule(dict(first, value="ноль"))
+    assert len({r["id"] for r in (first, second, third)}) == 3
+    inbox_rules.delete_rule(first["id"])
+    assert inbox_rules.load_rules() == [second, third]
+
+
+def test_invalid_rules_cannot_archive_everything(client):
+    from server import inbox_rules
+    rule = dict(source="any", field="subject", op="contains", value="s2s", action="archive")
+    inbox_rules._save([None, dict(rule, value=" "), dict(rule, enabled="false"),
+                       dict(rule, value=["s2s"]), dict(rule, op="broken")])
+    assert inbox.ingest(_letter(title="s2s"))["item"]["processing_status"] == "new"
+    inbox_rules._path().write_text('{"rules":null}', encoding="utf-8")
+    assert inbox_rules.load_rules() == []
+
+
+@pytest.mark.parametrize("op,needle,matched", [
+    ("contains", "ЗАЯВКА", True), ("starts", "s2s", True),
+    ("starts", "заявка", False), ("equals", "S2S: заявка", True),
+    ("equals", "s2s", False), ("equals", "Тема", True),
+    ("contains", "", False), ("invalid", "s2s", False),
+])
+def test_subject_rule_checks_title_and_body_separately(op, needle, matched):
+    from server import inbox_rules
+    rule = dict(source="email", field="subject", op=op, value=needle, action="archive")
+    for fields in (dict(body="s2s: заявка", preview="s2s"),
+                   dict(text="s2s: заявка"), dict(preview="s2s: заявка")):
+        assert inbox_rules.matches(rule, dict(source="email", title="Тема", **fields)) is matched
+
+
+def test_seen_only_and_non_email_rules(client, monkeypatch):
+    from server import email, exchange_mail, inbox_rules
+    monkeypatch.setattr(email, "_accounts", lambda: [dict(id="test")])
+    marked = []
+    monkeypatch.setattr(exchange_mail, "mark_read", lambda a, mid: marked.append(mid))
+    rule = inbox_rules.add_rule(dict(source="email", field="subject", op="contains",
+                                      value="s2s", action="seen"))
+    item = inbox.ingest(_letter(title="S2S", account="test"))["item"]
+    assert item["processing_status"] == "new" and marked == [item["external_id"]]
+    assert item["history"][-2]["rule_ids"] == [rule["id"]]
+    assert item["history"][-1]["action"] == "email_seen"
+    chat = _letter(source="chatzone", title="s2s")
+    assert inbox.ingest(chat)["item"]["processing_status"] == "new"
+    inbox_rules.add_rule(dict(rule, source="any", action="seen_archive"))
+    chat["external_id"] = "post2"
+    assert inbox.ingest(chat)["item"]["processing_status"] == "archived"
+    assert len(marked) == 1
+
+
+def test_slow_exchange_does_not_block_other_incoming_items(client, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from server import email, exchange_mail, inbox_rules
+    entered, resume = Event(), Event()
+
+    def mark_read(account, mid):
+        entered.set()
+        resume.wait(timeout=10)
+        return dict(marked=True, message_id=mid)
+
+    monkeypatch.setattr(email, "_accounts", lambda: [dict(id="test")])
+    monkeypatch.setattr(exchange_mail, "mark_read", mark_read)
+    inbox_rules.add_rule(dict(source="email", field="subject", op="contains",
+                              value="s2s", action="seen_archive"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(inbox.ingest, _letter(title="s2s", account="test"))
+        try:
+            assert entered.wait(timeout=3)
+            second = pool.submit(inbox.ingest, _letter(external_id="other"))
+            assert second.result(timeout=3)["created"]
+            assert inbox.count()["new"] == 1
+        finally:
+            resume.set()
+        assert first.result(timeout=3)["item"]["processing_status"] == "archived"
+
+
+def test_pending_rule_only_replays_matching_untouched_items(client):
+    from server import inbox_rules
+    payload = _letter(source="chatzone", title="s2s")
+    iid = inbox.ingest(payload)["item"]["item_id"]
+    rule = inbox_rules.add_rule(dict(source="chatzone", field="subject", op="contains",
+                                      value="s2s", action="archive"))
+    assert inbox.apply_pending_rule(iid, dict(rule, value="s2"))["repeated"]
+    assert inbox.apply_pending_rule(iid, rule)["item"]["processing_status"] == "archived"
+    assert inbox.apply_pending_rule(iid, rule)["repeated"]
+    inbox.undo(iid)
+    assert inbox.apply_pending_rule(iid, rule)["repeated"]
+    assert inbox.ingest(payload)["item"]["processing_status"] == "new"
 
 
 def test_rule_applied_on_ingest_sees_and_archives(client, monkeypatch):
@@ -540,3 +825,95 @@ def test_inbox_settings_api_roundtrip(client, monkeypatch, tmp_path):
     cfg = client.get("/api/inbox/settings").json()["settings"]
     assert cfg["poll_s"] == 240
     assert cfg["owner_handle"] == "dudorov"
+
+
+def test_badge_reads_only_changed_files_and_honours_snooze_expiry(client, monkeypatch):
+    item = inbox.ingest(_letter(source="manual"))["item"]
+    other = inbox.ingest(_letter(source="manual", external_id="second"))["item"]
+    now = datetime.now(timezone.utc)
+    inbox.snooze(item["item_id"], (now + timedelta(hours=1)).isoformat())
+    reads = []
+    read = inbox._read
+
+    def track(path):
+        reads.append(path.name)
+        return read(path)
+
+    monkeypatch.setattr(inbox, "_read", track)
+    assert inbox.count(now=now)["new"] == 1
+    assert len(reads) == 2
+    assert inbox.count(now=now + timedelta(hours=2))["new"] == 2
+    assert len(reads) == 2
+    inbox.archive(other["item_id"])
+    reads.clear()
+    assert inbox.count(now=now)["new"] == 0
+    assert reads == [other["item_id"] + ".md"]
+    (inbox._dir() / (item["item_id"] + ".md")).unlink()
+    assert inbox.count()["total"] == 1
+
+
+def test_inbox_page_revalidates_and_keeps_scopes_separate(client):
+    work = inbox.ingest(_letter(source="manual", text="Подробности " * 500))["item"]
+    inbox.ingest(_letter(source="manual", external_id="private", scope="personal"))
+    url = "/api/inbox/items?filter=all&scope=work"
+    response = client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert response.status_code == 200
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["cache-control"] == "no-store"
+    assert [m["item_id"] for m in response.json()["items"]] == [work["item_id"]]
+    headers = {"If-None-Match": response.headers["etag"], "Accept-Encoding": "identity"}
+    same = client.get(url, headers=headers)
+    assert same.status_code == 304 and not same.content
+    personal = client.get(url.replace("work", "personal"), headers=headers)
+    assert personal.status_code == 200
+    assert [m["scope"] for m in personal.json()["items"]] == ["personal"]
+    path = inbox._dir() / (work["item_id"] + ".md")
+    path.write_text(path.read_text(encoding="utf-8").replace("Подробности", "Дополнения"),
+                    encoding="utf-8")
+    changed = client.get(url, headers=headers)
+    assert changed.status_code == 200 and "content-encoding" not in changed.headers
+    assert "Дополнения" in changed.json()["items"][0]["body"]
+
+
+def test_inbox_list_and_badge_share_reads_but_not_mutable_results(client, monkeypatch):
+    inbox.ingest(_letter(source="manual"))
+    assert inbox.count()["new"] == 1
+    monkeypatch.setattr(inbox, "_read", lambda path: pytest.fail("повторное чтение файла"))
+    first = inbox.list_items()["items"][0]
+    first["history"].clear()
+    first["processing_status"] = "archived"
+    second = inbox.list_items()["items"][0]
+    assert second["processing_status"] == "new"
+    assert second["history"][0]["action"] == "ingested"
+
+
+def test_history_preview_and_versioned_apply(client, monkeypatch):
+    from server import inbox_rules
+    calls = []
+    monkeypatch.setattr(inbox, "_sync_read_if_needed", lambda e, actor: calls.append(e) or e)
+    first, second, personal = [inbox.ingest(_letter(title="S2S: заявка одобрена",
+        scope="personal" if i == 2 else "work", external_id="test-%s" % i))["item"] for i in range(3)]
+    rule = dict(source="email", field="subject", op="contains", value="s2s", action="archive")
+    preview = client.post("/api/inbox/rules/preview", json=dict(rule=rule, scope="work")).json()
+    assert preview["matches"] == len(preview["targets"]) == 2
+    assert inbox.get(first["item_id"])["version"] == 1
+    saved = inbox_rules.add_rule(rule)
+    target = "/api/inbox/" + first["item_id"]
+    assert "Сейчас подходит" in client.get(target + "/rules").json()["rows"][0]["reason"]
+    client.post("/api/inbox/" + second["item_id"] + "/classify", json={"classification": "task"}).raise_for_status()
+    body = dict(rule=saved, scope="work", targets=preview["targets"])
+    path = "/api/inbox/rules/apply"
+    assert client.post(path, json=body, headers=_agent_headers()).status_code == 403
+    assert client.post(path, json=dict(body, targets=preview["targets"] * 51)).status_code == 400
+    assert client.post(path, json=dict(body, rule=dict(saved, action="seen"))).status_code == 400
+    res = client.post(path, json=body).json()
+    assert res["applied"] == res["skipped"] == 1
+    assert not calls and inbox.get(personal["item_id"])["processing_status"] == "new"
+    assert "Сработало" in client.get(target + "/rules").json()["rows"][0]["reason"]
+    assert client.post(path, json=body).json()["applied"] == 0
+    assert client.post(target + "/undo", json=dict(expected_version=1)).json()["repeated"]
+    assert not client.post(target + "/undo", json=dict(expected_version=res["reversible"][0]["version"])).json()["repeated"]
+    assert client.post(target + "/undo", json={}).json()["repeated"]
+    assert inbox.get(first["item_id"])["processing_status"] == "new"
+    assert inbox.ingest(_letter(title="s2s", external_id="new"))["item"]["processing_status"] == "archived"
+    assert not calls

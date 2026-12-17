@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { addNote, createSkill, createTask, runTask, uploadFiles } from "../api";
+import { Icon } from "../ui/Icon";
 import type { TaskRunner, TaskStatus } from "../types";
 import { browserName, useSpeech } from "../hooks/useSpeech";
 import { useDraft } from "../hooks/useDraft";
@@ -375,7 +376,7 @@ export default function Composer({
   return (
     <div
       ref={dropRef}
-      className="border-t border-edge bg-panel p-3"
+      className="task-composer shrink-0 border-t border-edge bg-panel"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -383,15 +384,12 @@ export default function Composer({
       }}
     >
       {isComment && (
-        <div className="mb-2 flex items-center gap-2 flex-wrap text-[0.75rem] text-muted">
-          <span>
-            ✏️ Сообщение по задаче{" "}
-            <span className="text-accent-2 font-medium">{taskId}</span> — тип
-            определяет, как ассистент его обработает.
-          </span>
+        <div className="comment-options mb-2 flex items-center gap-2 flex-wrap text-[0.75rem] text-muted">
+          <span className="font-medium">Тип сообщения</span>
           {/* assistant-002: тип сообщения — статус/объём/решение/отмена/
               обсуждение обрабатываются иначе, чем уточнение */}
           <select
+            aria-label="Тип сообщения"
             value={noteKind}
             onChange={(e) => setNoteKind(e.target.value)}
             className="px-2 py-0.5 rounded-md bg-panel-2 border border-edge text-[0.75rem] text-text outline-none focus:border-accent"
@@ -406,24 +404,25 @@ export default function Composer({
             <option value="cancel">🛑 Отмена</option>
           </select>
           {noteKind === "status" && (
-            <span>Ответ о текущем состоянии задачи; работа не запускается заново.</span>
+            <span>Агент сообщит статус без перезапуска задачи.</span>
           )}
           {noteKind === "chat" && (
-            <span>обсуждение: задача не возобновляется, решатель не трогается</span>
+            <span>Обсуждение не возобновит задачу.</span>
           )}
           {noteKind === "cancel" && (
             <span className="text-bad">
-              задача будет отменена (dropped), решатель остановлен
+              Агент остановится, задача будет отменена.
             </span>
           )}
           {canResume && !["status", "chat", "cancel"].includes(noteKind) && (
             <span className="text-warn">
               Задача {taskStatus === "done" ? "решена"
+                : taskStatus === "dropped" ? "отменена"
                 : taskStatus === "waits_owner" ? "ждёт вашего ответа"
                 : taskStatus === "review" ? "на ревью"
                 : "заблокирована"}
               {noteKind === "auto"
-                ? ". Новые требования вернут её в очередь. Вопрос о статусе и обсуждение её не возобновляют."
+                ? ". Новые требования вернут её в очередь, а вопрос о статусе или обсуждение — нет."
                 : ". Сообщение вернёт её в очередь."}
             </span>
           )}
@@ -506,16 +505,16 @@ export default function Composer({
       )}
 
       {!isComment && (
-        <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="composer-options mb-2 flex flex-wrap items-center">
           <ModeChip
             active={skillMode}
             onClick={() => setSkillMode((v) => !v)}
             title="Типизированная задача: скил с контекстом и накоплением опыта"
           >
-            🧩 Скил
+            <span className="inline-flex items-center gap-1.5 align-middle"><Icon name="skills" size={14} />Скил</span>
           </ModeChip>
           <label className="flex items-center gap-1.5 text-xs text-muted">
-            <span>Кто может взять:</span>
+            <span>Агент</span>
             <select
               value={taskRunner}
               onChange={(e) => setTaskRunner(e.target.value as TaskRunner)}
@@ -534,15 +533,15 @@ export default function Composer({
           >
             <input type="checkbox" checked={emailResult}
                    onChange={(e) => setEmailResult(e.target.checked)} />
-            ✉ результат на e-mail
+            Итог на почту
           </label>
           <label
             className={`flex items-center gap-1 text-xs cursor-pointer ${parallelize ? "text-accent-2" : "text-muted"}`}
-            title="Советник проанализирует промт, составит план и создаст флоу этапов: независимые пойдут параллельно, зависящие — последовательно"
+            title="Разделить задачу на этапы и выполнить независимые этапы одновременно"
           >
             <input type="checkbox" checked={parallelize}
                    onChange={(e) => setParallelize(e.target.checked)} />
-            ⚡ распараллелить
+            Параллельно
           </label>
           {skillMode && (
             <>
@@ -638,6 +637,8 @@ export default function Composer({
       <div className="composer-field min-w-0 min-h-[44px] flex-1 flex items-center gap-2 rounded-xl border border-edge bg-panel-2/60 px-3.5 py-1 shadow-raise transition-colors focus-within:border-accent">
           <textarea
             ref={taRef}
+            aria-label={isComment ? "Сообщение по задаче" : "Описание задачи"}
+            title="Enter — отправить, Shift + Enter — новая строка"
             value={text}
             onChange={onChange}
             onKeyDown={(e) => {
@@ -692,36 +693,16 @@ export default function Composer({
           </div>
         </div>
 
-        {isComment ? (
-          <button
-            type="submit"
-            disabled={busy || !text.trim()}
-            title="Отправить уточнение к задаче"
-            className="shrink-0 h-11 px-3.5 rounded-xl text-sm font-medium bg-accent
-              text-white hover:bg-accent-2 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {busy ? "…" : "Отправить"}
-          </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={busy || (!text.trim() && files.length === 0)}
-            className="shrink-0 h-11 px-4 rounded-xl bg-accent text-white font-medium hover:bg-accent-2 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {busy ? "…" : "Отправить"}
-          </button>
-        )}
+        <button type="submit" disabled={busy || (!text.trim() && (isComment || files.length === 0))}
+          className="app-primary composer-send flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium disabled:cursor-not-allowed"
+          aria-label="Отправить" title={isComment ? "Отправить уточнение к задаче" : "Отправить задачу (Enter)"}>
+          {busy ? "…" : <><span>Отправить</span><Icon name="send" size={18} /></>}
+        </button>
       </form>
 
       {noteOk && <div className="mt-2 text-sm text-ok">{noteOk}</div>}
       {sentOk && <div className="mt-2 text-sm text-ok">{sentOk}</div>}
       {error && <div className="mt-2 text-sm text-warn">{error}</div>}
-      {!isComment && (
-        <div className="mt-1.5 text-xs text-muted">
-          Можно 🎤 голосом, 📄 файлами (pdf, xlsx, картинки…) и 🧩 скилом
-          (вручную или по расписанию)
-        </div>
-      )}
     </div>
   );
 }

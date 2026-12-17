@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="/assets/custom.css?v=44">
+<link rel="stylesheet" href="/assets/forecast_history.css?v=8">
 </head>
 <body class="bg-body-tertiary sidebar-on">
 
@@ -63,9 +64,139 @@
       </div>
 
       <p id="dayNotice" class="small text-secondary mb-2" role="status" hidden></p>
-      <div id="chartBox">
-        <div class="muted d-flex align-items-center justify-content-center">Выберите акцию и день, чтобы увидеть свечи и расчёт на выбранное время.</div>
-      </div>
+      <section id="historyForecast" aria-labelledby="hfTitle" hidden>
+        <div id="hfMessage" role="status"></div>
+        <div id="hfBody" hidden>
+          <div class="hf-head">
+            <div><h2 id="hfTitle"></h2><span id="hfSource"></span></div>
+            <div id="hfControls" role="group" aria-label="Горизонт прогноза и сравнение">
+              <button type="button" id="hfDay" data-lead="day">Сутки</button>
+              <button type="button" id="hfEnd" data-lead="end">До закрытия</button>
+              <button type="button" data-lead="5">5 мин</button>
+              <button type="button" data-lead="15">15 мин</button>
+              <button type="button" data-lead="30">30 мин</button>
+              <button type="button" data-lead="60">60 мин</button>
+              <button type="button" data-lead="120">120 мин</button>
+              <button type="button" id="hfCompare" aria-pressed="false">Показать факт</button>
+            </div>
+          </div>
+          <p id="hfScope" class="small mt-2 mb-1"></p>
+          <div id="hfModes" role="group" aria-label="Модель траектории" hidden>
+            <button type="button" data-mode="smooth">Прогноз</button>
+            <button type="button" data-mode="adaptive">Сдержанный</button>
+            <button type="button" data-mode="skill">С учётом ошибок</button>
+            <button type="button" data-mode="classic">Прежняя модель</button>
+            <button type="button" data-mode="median">Медиана</button>
+          </div>
+          <div id="hfSignal" hidden></div>
+          <dl class="hf-stats" id="hfStats">
+            <div><dt>Цена на срезе</dt><dd id="hfAnchor"></dd></div>
+            <div><dt id="hfTarget"></dt><dd><span id="hfMedian"></span> <small id="hfMove"></small></dd></div>
+            <div><dt>Разброс похожих сессий</dt><dd id="hfBand"></dd></div>
+            <div><dt>Рост в похожих сессиях</dt><dd><span id="hfUp"></span> <small id="hfShare"></small></dd></div>
+          </dl>
+          <p id="hfNext" hidden></p>
+          <div id="hfReview" hidden>
+            <button id="hfRolling" type="button" aria-pressed="false" aria-controls="hfPlot hfStepScore">Сравнить с прогнозами на 5 минут</button>
+            <span id="hfStepScore" hidden></span>
+          </div>
+          <section id="hfForms" aria-label="Фигуры технического анализа" hidden>
+            <div class="hf-form-head">
+              <h3>Фигуры и тренды</h3>
+              <button type="button" id="hfCandles" aria-pressed="true">Свечи M5</button>
+              <button type="button" id="hfShapes" aria-pressed="true">Фигуры</button>
+              <button type="button" id="hfRibbon" aria-pressed="true">Диапазон</button>
+              <button type="button" id="hfZoom" aria-pressed="false" disabled>Фигура крупно</button>
+            </div>
+            <div id="hfStudies">
+              <div class="hf-picks">
+                <select id="hfFamily" aria-label="Тип фигуры">
+                  <option value="">Все типы</option><option>Разворот</option><option>Тренд</option><option>Консолидация</option><option>Свечи</option>
+                </select>
+                <select id="hfScale" aria-label="Интервал фигур"><option value="0">Все интервалы</option></select>
+                <select id="hfChoice" aria-label="Найденные фигуры"></select>
+                <div id="hfScrub">
+                  <button type="button" id="hfEarlier" aria-label="Назад на 5 минут">−5</button>
+                  <label for="hfMoment" id="hfTime">Срез</label>
+                  <input type="range" step="5" id="hfMoment" aria-label="Последняя свеча для анализа фигур">
+                  <button type="button" id="hfLater" aria-label="Вперёд на 5 минут">+5</button>
+                  <button type="button" id="hfReset">К срезу</button>
+                </div>
+              </div>
+              <section id="hfConsensus" aria-label="Общий вывод по всем фигурам">
+                <div class="pt-summary-line" role="status" aria-atomic="true">
+                  <strong id="hfConclusion"></strong>
+                  <span id="hfAtCut"></span>
+                </div>
+                <div id="hfBreakdown" aria-label="Подтверждённые фигуры вверх и вниз">
+                  <span id="hfQuick"></span><span id="hfSlow"></span>
+                </div>
+                <div id="hfGuidance"></div>
+                <div id="hfExamples" hidden>
+                  <span>Показать пример</span>
+                  <button id="hfBull" type="button"></button>
+                  <button id="hfBear" type="button"></button>
+                </div>
+              </section>
+              <div class="pt-row">
+                <div id="hfSetup" role="status"></div>
+                <button id="hfPin" type="button" aria-pressed="false" hidden>Закрепить фигуру</button>
+              </div>
+              <div id="hfLevels" role="status" hidden></div>
+              <div id="hfScorecard" hidden></div>
+            </div>
+            <div id="hfBarsMessage" hidden></div>
+          </section>
+          <div id="hfLensKey" hidden></div>
+          <div class="hf-key" id="hfKey">
+            <span>Цена до среза</span><span id="hfLineKey">Прогноз</span><span>Диапазон</span>
+            <span id="hfBaseKey" hidden>Медиана</span>
+            <span id="hfStrongKey">Медиана точнее на истории</span><span id="hfNextKey" hidden>Модель M5</span>
+            <span id="hfSeen" hidden>Факт после среза</span>
+            <span id="hfStepKey" hidden>За 5 минут до каждой точки</span>
+            <span id="hfCandleKey" hidden>Свечи M5</span>
+          </div>
+          <div id="hfStrength" class="small text-secondary mb-1" hidden></div>
+          <div class="pt-view" role="group" aria-label="Масштаб графика">
+            <button id="hfSmaller" type="button" aria-label="Уменьшить график">−</button>
+            <button id="hfNormal" type="button" title="Сбросить масштаб" aria-label="Сбросить масштаб">1×</button>
+            <button id="hfBigger" type="button" aria-label="Увеличить график">+</button>
+            <span id="hfWindow"></span>
+            <input id="hfPan" type="range" step="5" aria-label="Переместить увеличенный участок по времени" hidden>
+            <button id="hfTall" type="button" aria-pressed="false">Выше</button>
+          </div>
+          <div id="hfInspect" hidden></div>
+          <div id="hfPlot" tabindex="0" role="group" aria-describedby="hfReadout"></div>
+          <div id="hfReadout" aria-live="polite"></div>
+          <div id="hfPath" hidden></div>
+          <p id="hfDirection" class="small mt-1 mb-2" hidden></p>
+          <div id="hfQuality" class="hf-quality">
+            <strong id="hfVerdict"></strong><span id="hfScore"></span><span id="hfCoverage"></span>
+          </div>
+          <details id="hfGuide" class="hf-method">
+            <summary>Справочник фигур и правила подтверждения</summary>
+            <p id="hfCount"></p>
+            <p>Прогноз по фигуре показывает предполагаемое направление после пробоя. Оно может отличаться от прогноза модели. Плюс и минус меняют масштаб вокруг выбранной точки, увеличенный график можно перетаскивать или передвигать ползунком. В режиме «Фигура крупно» видны опорные цены. Номера отмечают опорные точки. Пунктирный контур показывает возможную фигуру, сплошной — подтверждённую закрытием свечи за отмеченным уровнем. Используем только закрытые свечи M5 с пятью минутными закрытиями внутри диапазона и совпадающей конечной ценой. Свечи на границах сессий пропускаем. Значок ≈ отмечает округление расчётного уровня. Экстремум становится известен только после одной или двух следующих свечей. Наклонную границу продолжаем до очередного закрытия. После пробоя фиксируем уровень и цель. У симметричных фигур до пробоя возможны оба направления.</p>
+            <p>Стрелка намечает возможное направление после пробоя. Высоту фигуры, импульса или диапазона свечей откладываем от уровня пробоя. У AB=CD ориентир соответствует длине последней волны от разворота. Длина стрелки по времени условна. Цель и отмену проверяем по закрытиям. Подтверждение формы не гарантирует достижения цели. При пересечении границ сценарий отменяется. Фигуры не меняют прогноз и не отправляют заявки.</p>
+            <p>Перемещайте время анализа с шагом пять минут, чтобы посмотреть, когда сформировалась фигура. Время основного прогноза останется прежним. После среза доступны только уже известные фактические свечи, пока включён показ факта. Стрелками на самом графике можно прочитать цены.</p>
+            <p>Статистика охватывает будни с 1 августа по 30 ноября 2026 года по 112 бумагам. Показываем её на более поздних датах для той же фигуры, направления и интервала от 50 примеров за 15 дней как минимум по 10 бумагам. Сравниваем цену через 30 минут с закрытием пробоя. Нулевое изменение не считаем совпадением. Пропускаем разрывы, пробой сразу за целью и повтор одной фигуры на той же бумаге в течение 30 минут. Сделки и комиссии не моделируем.</p>
+            <p>Достижение цели считаем отдельно по завершённым примерам. После пробоя даём от 6 до 14 свечей выбранного интервала. Сценарий завершается по первому закрытию у цели или за ней, при выходе за уровень отмены либо по истечении срока. Если ряд оборвался, исход неизвестен. Историческая частота не даёт гарантии и не оценивает вероятность конкретной сделки.</p>
+            <div id="hfDictionary"></div>
+          </details>
+          <details class="hf-method" id="hfMethod">
+            <summary>Как читать прогноз и проверку</summary>
+            <p id="hfExplanation"></p>
+            <p>«Прогноз» учитывает последние закрытия акции на интервалах от минуты до четырёх часов. Модель оценивает изменение цены для 16 сроков от 5 минут до 16 часов. В основной линии смешиваем поровну прежнюю модель и отдельный расчёт от текущей цены. В нём учитываем первую пятиминутную цену дня, среднюю цену закрытий, достигнутые минимум и максимум, фазу сессии и волатильность. Все признаки фиксируем на момент среза.</p>
+            <p>В варианте «С учётом ошибок» для каждого срока проверяем, насколько историческая медиана была точнее последней цены. Берём до четырёх соседних сроков с каждой стороны без перехода через перерывы. Если в среднем преимущества нет, оставляем краткосрочную оценку. При преимуществе от 10% используем прежнюю модель целиком. Для сравнения нужны 40 прошлых наблюдений на срок. В прежней модели с увеличением срока вес медианы стремился к 100% независимо от её ошибок.</p>
+            <p>Пунктир фиксирует расчёт на выбранное время. Кнопка сравнения добавляет отдельные точки. Каждую из них рассчитываем заново по ценам, известным за пять минут до неё. Совпадение с движением в течение дня может объясняться обновлением исходной цены. Для проверки сравниваем с последним закрытием перед каждым шагом. Точки восстановлены по архиву и не подтверждают публикацию в реальном времени.</p>
+            <p>«Сдержанный» оставляет историческому сценарию от 32 до 80% исходного веса. «Медиана» показывает исходную линию без этих поправок. Под графиком сравниваем выбранную линию с фактом. При подсчёте направления пропускаем изменения, невидимые при показанной точности цены. Полоса, доля роста и проверка на прошлых днях относятся к медиане. Если данных для моделей не хватает, доступна только медиана.</p>
+            <p>Ромбы отмечают точки, где средняя ошибка медианы на прошлых проверках была хотя бы на 5% ниже ошибки последней цены. Нужно минимум 40 проверок того же горизонта. Толстая линия соединяет соседние такие точки. Это сравнение с простой моделью, оно не гарантирует направление или прибыль.</p>
+            <p>Треугольник показывает прогноз на ближайшие пять минут по последним закрытиям этой акции. Модель обучена по 30 ноября 2026 включительно. На более ранних датах прогноз скрыт. При нехватке минутных закрытий остаются признаки M5. Полоса и ромбы относятся к исторической медиане.</p>
+            <p>Сутки показывают выбранную дату с первого доступного закрытия. Режим «До закрытия» оставляет последний час до среза и прогноз. Время указано по Москве. Пропуски и перерывы остаются пустыми. Шаг прогноза составляет 5 минут. Полоса показывает разброс исторических исходов от 10-го до 90-го процентиля. Если прошлые ошибки были велики, полоса расширяется. Цель — охватить 80% закрытий на каждом шаге. Фактическая доля указана выше. Весь путь цены может выйти за границы полосы.</p>
+            <p>Ошибку считаем в процентах от цены на срезе. Для сравнения берём сценарий без изменения цены. Небольшая разница ошибок может быть случайной. Это исследовательский расчёт по ценам из минутного архива. Он не подаёт торговых заявок.</p>
+          </details>
+        </div>
+      </section>
 
       <!-- Ползунок «на всю длину графика»: перемещение выбирает время дня, на которое
            пересчитывается прогноз (как если бы «сейчас» была эта минута). -->
@@ -78,6 +209,14 @@
         </div>
         <p class="small text-secondary mt-1 mb-0" id="atInfo" style="min-block-size: 2lh" role="status">—</p>
       </div>
+      <details id="hfLegacy">
+        <summary>Другие модели и их сравнение с ценой</summary>
+        <p id="hfOtherTime" class="small text-secondary mt-2"></p>
+      <div id="chartBox">
+        <div class="muted d-flex align-items-center justify-content-center">Выберите акцию и день, чтобы увидеть свечи и расчёт на выбранное время.</div>
+      </div>
+
+      </details>
       <div id="forecastSourceStatus" aria-live="polite"></div>
       <details id="forecastRangeDetails" class="model-diagnostics my-2" hidden>
         <summary>Диапазоны и публикации моделей</summary>
@@ -119,10 +258,12 @@
 </main>
 
 <script src="/assets/bootstrap/bootstrap.bundle.min.js"></script>
+<script src="/assets/forecast_patterns.js?v=1"></script>
+<script src="/assets/forecast_history.js?v=9"></script>
 <script src="/assets/ai_forecast.js?v=84"></script>
 <script src="/assets/ai_model_state.js"></script>
 <script src="/assets/candles.js"></script>
-<script src="/assets/price_history.js"></script>
+<script src="/assets/price_history.js?v=2"></script>
 <script>
 // Общий сайдбар: якорей-разделов на странице нет — убираем блок, оставляя ссылки на разделы.
 document.querySelectorAll(".sidebar-sections").forEach(el => el.remove());
@@ -152,7 +293,7 @@ function hm(min){ min = Math.round(min || 0); const h = Math.floor(min/60)%24, m
 function minuteOf(s){ const m=(s||"").match(/^(\d{1,2}):(\d{2})$/); return m ? (+m[1])*60 + (+m[2]) : 0; }
 
 function readForecast(url, signal){
-  const timeout = AbortSignal.timeout(15000);
+  const timeout = AbortSignal.timeout(45000);
   return fetch(url, {signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: "no-store"});
 }
 
@@ -215,10 +356,14 @@ function drawChart(d, selectedMinute = null){
     }
   };
   if (forecastSessionClosed(d)) {
+    $("#primaryForecastHeading").textContent = "Цена за сессию";
+    $("#ai2ForecastHeading").textContent = "Сессия завершена";
     show($("#primaryForecastChart"),true,"",undefined,undefined);
     show($("#ai2ForecastChart"),true,"",undefined,undefined);
     return;
   }
+  $("#primaryForecastHeading").textContent = d.marketResearchPath?.length ? "Исторический сценарий M5" : "ИИ-прогноз";
+  $("#ai2ForecastHeading").textContent = d.trajectoryInfo?.ai2Method === "historical_m15" ? "Исторический сценарий M15" : "ИИ2-прогноз";
   const pricePath = d.marketResearchPath?.length >= 2;
   const primary = pricePath || d.forecast?.length >= 2 || d.forecastAlternative?.points?.length >= 2;
   show($("#primaryForecastChart"),primary,d.forecastSource?.detail || "На выбранное время расчёта нет.",pricePath ? undefined : d.forecast,d.plan,
@@ -237,6 +382,12 @@ function drawChart(d, selectedMinute = null){
 }
 
 let lastView = null;
+$("#hfLegacy").addEventListener("toggle", () => {
+  if ($("#hfLegacy").open && lastView) {
+    const point = requestedPoint?.selection === selectedForecast() ? requestedPoint : null;
+    drawChart(lastView, point ? minuteOf(point.time) : null);
+  }
+});
 
 function forecastSessionClosed(view) {
   return !!view?.marketWindowEnd && !view.trajectoryInfo &&
@@ -244,6 +395,7 @@ function forecastSessionClosed(view) {
 }
 
 function draw(d){
+  TraderTipHistory.draw(d);
   lastView = d;
   $("#chartBox").removeAttribute("aria-busy");
   refreshRangeJournals();
@@ -267,18 +419,32 @@ function draw(d){
     if(d.marketWindowEnd) $("#atInfo").textContent += " · до " + aiForecastChart.mskLabel(d.marketWindowEnd) + " МСК";
     const close = aiForecastChart.mskLabel(path.at);
     if(close !== primaryAt) $("#atInfo").textContent += " · опорное закрытие " + close + " МСК";
-    if(path.ai2Method === "historical_m15") $("#atInfo").textContent += " · ИИ2 восстановлен по истории M15";
+    if(path.ai2Method === "historical_m15") $("#atInfo").textContent += " · сценарий M15 по истории без ИИ2";
     if(path.plannedEvening) $("#atInfo").textContent += " · вечерняя сессия по расписанию";
   }
   if(forecastSessionClosed(d)){
     $("#atInfo").textContent = "Сессия завершилась в " + aiForecastChart.mskLabel(d.marketWindowEnd) + " МСК.";
+  }
+  $("#hfOtherTime").textContent = $("#atInfo").textContent;
+  if (d.historyForecast?.points?.length) {
+    const origin=aiForecastChart.mskLabel(d.historyForecast.at);
+    $("#atInfo").textContent = "Срез на " + primaryAt + " МСК · закрытие M5 в " + origin + " МСК. Передвиньте ползунок для пересчёта на другое время.";
+  } else if (d.historyForecast) {
+    $("#atInfo").textContent = "Время среза " + (primaryAt || "—") + " МСК";
+  }
+  if (requestedPoint?.selection === selectedForecast()) {
+    const url=new URL(location.href);
+    url.searchParams.set("ticker",d.ticker);
+    url.searchParams.set("day",d.day);
+    url.searchParams.set("t",requestedPoint.time);
+    if(url.href!==location.href) history.replaceState(null,"",url);
   }
   renderPreviousAISession($("#dayNotice"),d?.previousSession,day=>{
     $("#day").value = day;
     loadDay();
   }, openedArchive ? () => { $("#day").value = today(); loadDay(); } : null);
   const point = requestedPoint?.selection === selectedForecast() ? requestedPoint : null;
-  drawChart(d, point ? minuteOf(point.time) : null);
+  if ($("#hfLegacy").open) drawChart(d, point ? minuteOf(point.time) : null);
 }
 
 let followToday = !linkedDay;
@@ -287,6 +453,8 @@ let openedArchive = Boolean(linkedDay && linkedDay < today());
 let dayToken=0;
 function selectedForecast(){return JSON.stringify([$("#ticker").value,$("#day").value||today()]);}
 function forecastError(error,disable=false){
+  $("#hfOtherTime").textContent = "";
+  TraderTipHistory.clear("Прогноз не загрузился. Нажмите «Показать», чтобы повторить.");
   lastView = null;
   renderPriceRangeEvidence($("#rangeEvidence"),null);
   renderForecastDiagnostics($("#forecastSourceStatus"),$("#reversalInputStatus"),null,$("#forecastRangeStatus"));
@@ -325,6 +493,7 @@ function setupSlider(d, initVal){
 }
 
 function usefulArchiveForecast(view){
+  if(view.historyForecast?.points?.length)return true;
   if(view.marketResearchPath?.length >= 2 || view.marketAI2Path?.length >= 2) return true;
   if(view.ai2Comparison?.forecast?.length && !view.ai2Comparison.source_issue) return true;
   if(aiForecastChart.archivedAI2Range(aiForecastChart.latestAI2RangeObservation(view),view.ticker,view.day)) return true;
@@ -337,7 +506,15 @@ function usefulArchiveForecast(view){
 let activeDayRead;
 let chartNeedsRetry = false;
 let requestedPoint = null;
+let linkedTime = linkedDay && /^([01]\d|2[0-3]):[0-5]\d$/.test(linkedSelection.get("t")) ? linkedSelection.get("t") : "";
 function loadDay(){
+  linkedTime = "";
+  const url=new URL(location.href);
+  url.searchParams.delete("t");
+  url.searchParams.set("ticker",$("#ticker").value);
+  if($("#day").value)url.searchParams.set("day",$("#day").value);
+  else url.searchParams.delete("day");
+  history.replaceState(null,"",url);
   openLatest = false;
   openedArchive = false;
   followToday = !$("#day").value || $("#day").value === today();
@@ -355,6 +532,8 @@ async function loadForecastDay(){
 }
 
 async function readDay(){
+  $("#hfOtherTime").textContent = "";
+  TraderTipHistory.clear($("#ticker").value ? "Ищем похожие сессии…" : "Выберите акцию и дату.");
   chartNeedsRetry = false;
   lastView = null;
   renderPriceRangeEvidence($("#rangeEvidence"),null);
@@ -369,6 +548,10 @@ async function readDay(){
   const selection=selectedForecast();
   const current=()=>mine===dayToken&&selection===selectedForecast();
   const tkr = $("#ticker").value;
+  if(linkedTime && tkr && tkr === linkedTicker && $("#day").value === linkedDay){
+    requestedPoint = {selection, time: linkedTime};
+    linkedTime = "";
+  }
   if(!tkr){
     const s = $("#slider"); s.disabled = true;
     $("#chartBox").innerHTML = `<div class="muted d-flex align-items-center justify-content-center h-100">Выберите акцию и день, нажмите «Показать».</div>`;
@@ -408,6 +591,7 @@ async function readDay(){
 
 let metadataEpoch=0;
 function invalidateForecastView(){
+  TraderTipHistory.clear();
   chartNeedsRetry = true;
   ++dayToken;invalidateSlider();$("#slider").disabled=true;
 }

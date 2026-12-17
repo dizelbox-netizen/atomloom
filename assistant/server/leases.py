@@ -104,6 +104,10 @@ def stale(task_id: str) -> bool:
     owner = _read_owner(task_id)
     if not owner:
         return True  # каталог без owner.json — мусор, считаем протухшим
+    return _owner_stale(owner)
+
+
+def _owner_stale(owner: dict) -> bool:
     raw = owner.get("lease_until") or ""
     try:
         if _now() > store.parse_dt(str(raw)):
@@ -184,7 +188,7 @@ def _claim_lease(task_id: str, agent: str, lease_s: int | None, pid: int | None,
             except (TypeError, ValueError):
                 max_concurrent = 1
             active = sum(
-                1 for item in store.list_tasks()
+                1 for item in store.list_tasks(status="in_progress", queue_order=False)
                 if item.get("skill") == skill
                 and item.get("status") == "in_progress"
                 and item.get("id") != task_id
@@ -445,16 +449,16 @@ def info(task_id: str) -> dict | None:
     owner = _read_owner(task_id)
     if not owner:
         return {"agent": "?", "stale": True, "task_id": task_id}
-    return {**owner, "stale": stale(task_id), "task_id": task_id}
+    return {**owner, "stale": _owner_stale(owner), "task_id": task_id}
 
 
 def _recent_activity(task_id: str) -> bool:
-    """Задача реально в работе: живой лог (state/runtime/<id>.log) обновлялся
+    """Задача реально в работе: живой лог (state/logs/<id>.log) обновлялся
     недавно. Агент пишет в лог на каждом шаге — это честный признак жизни,
     даже если агент забыл heartbeat (поручение владельца 23.10: задача,
     взятая в работу, блокируется от других процессов; возвращать в очередь
     только если работы НЕТ)."""
-    p = config.RUNTIME / f"{task_id}.log"
+    p = config.LOGS / f"{task_id}.log"
     try:
         return (time.time() - p.stat().st_mtime) < config.LEASE_ACTIVITY_S
     except OSError:
@@ -583,7 +587,7 @@ def probe_stall_s(agent: str, now: float | None = None) -> float:
         return 0.0
 
     entries: list[float] = []  # эпохи сбоев этого агента (любой слот), по возрастанию
-    fails = config.RUNTIME / "agent-loop-probe-fails.log"
+    fails = config.LOGS / "agent-loop-probe-fails.log"
     try:
         for line in fails.read_text(encoding="utf-8", errors="replace").splitlines():
             parts = line.split(" ", 2)
@@ -671,7 +675,7 @@ def probe_storm_alert(now: float | None = None) -> str:
     mins = int(stall // 60)
     return (f"🚨 Probe-шторм o3-шлюза: агент {agent} не проходит probe уже "
             f"{mins} мин подряд — цикл в бэкоффе, задачи из очереди не "
-            f"берутся. Журнал: state/runtime/agent-loop-probe-fails.log. "
+            f"берутся. Журнал: state/logs/agent-loop-probe-fails.log. "
             f"Повтор этого алерта — не раньше чем через "
             f"{config.PROBE_STORM_ALERT_COOLDOWN_S // 3600} ч.")
 

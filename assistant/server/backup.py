@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from server import audit, config, store
+from server import audit, config, data_layout, store
 
 # Ключи настроек с секретными значениями (маскируются при бэкапе).
 # api_key — ключи llm.* в настройках (assistant-014, аудит 12.11:
@@ -33,7 +33,8 @@ SECRET_KEYS = frozenset(("imap_pass", "smtp_pass", "bot_token", "password",
 # исчез посреди архивации — бэкап упал уже после записи tar и оставил
 # осиротевший архив на ~920 МБ без манифеста на 6 ч (до следующего prune).
 _SQLITE_SIDECAR_SUFFIXES = (".db-shm", ".db-wal", ".db-journal",
-                            ".sqlite-shm", ".sqlite-wal", ".sqlite-journal")
+                            ".sqlite-shm", ".sqlite-wal", ".sqlite-journal",
+                            ".sqlite3-shm", ".sqlite3-wal", ".sqlite3-journal")
 
 
 def _skip_sqlite_sidecars(ti: tarfile.TarInfo):
@@ -105,7 +106,12 @@ def _cross_process_lock():
 
 def _include() -> list[Path]:
     return [config.TASKS, config.SKILLS, config.KNOWLEDGE, config.CONTEXT,
-            config.INBOX, config.META]
+            config.INBOX, config.META, config.STATE / "models",
+            config.STATE / "logs/audit", config.STATE / "indexes/graph",
+            config.STATE / "logs/chief-of-staff-backfill.log", config.STATE / "logs/duty-refine.log",
+            config.STATE / "indexes/documents",
+            *(config.STATE / "databases" / name for name in
+              ("assistant", "confluence", "duty", "jira-oms"))]
 
 
 def backups_dir() -> Path:
@@ -397,8 +403,18 @@ def restore(name: str, *, confirm: bool = False) -> dict:
             dest = (extract_root / member.name).resolve()
             if extract_root not in dest.parents and dest != extract_root:
                 continue
+            if not member.isfile() or not dest.is_relative_to(config.STATE):
+                continue
+            # Старые архивы содержат БД в meta/ и skills/. Сначала точные
+            # имена, затем перенос каталога с остальными файлами индекса.
+            rel = dest.relative_to(config.STATE)
+            for old, new in data_layout.FILES.items():
+                if rel.is_relative_to(old):
+                    dest = config.STATE / new / rel.relative_to(old)
+                    member.name = str(dest.relative_to(extract_root))
+                    break
             if dest != config.SETTINGS_JSON and not any(
-                    str(dest).startswith(str(folder)) for folder in _include()):
+                    dest.resolve().is_relative_to(folder) for folder in _include()):
                 continue
             tar.extract(member, path=extract_root)
     audit.record("backup.restore", actor="owner", resource=safe,

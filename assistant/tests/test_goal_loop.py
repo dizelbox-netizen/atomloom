@@ -148,8 +148,10 @@ def test_tick_does_not_evaluate_metric(env):
     goal_loop.tick_goals()
 
     assert goal_loop.goal_view(goal_id)["status"] == goals.GOAL_ACTIVE
+    with pytest.raises(goals.GoalError, match="источник измерения"):
+        goals.evaluate_goal(goal_id, 280.0, ["task:" + task_id])
     goals.evaluate_goal(goal_id, observed_value=280.0,
-                        evidence_refs=["task:" + task_id], actor="owner")
+                        evidence_refs=["task:" + task_id, "metrics:p95"], actor="owner")
     assert goals._view(goals.get_goal(goal_id))["status"] == \
         goals.GOAL_ACHIEVED
 
@@ -308,3 +310,328 @@ def test_adapt_failure_context_in_replan(env):
         goal_loop.goal_view(goal_id)["run"]["task_ids"][-1])
     assert "не достигла метрики" in new_task["text"]
     assert "подход A не подтвердился" in new_task["text"]
+
+
+def test_search_continues_on_evidence_and_never_repeats_a_candidate(env):
+    gid, first = _active_goal(env, max_iterations=8)
+    _done_with_result(first, "verified")
+    goals.evaluate_goal(gid, 400, ["metrics:cache"], task_id=first, report=dict(
+        hypothesis="Кэш", finding="При прогреве экономия 0 мс",
+        alternatives=["Кэш!", "Сжатие", "Пакетная загрузка"]))
+    goal_loop.tick_goals()
+    run = goals.get_goal(gid)["run"]
+    assert run["focus"] == "Сжатие"
+    second = run["task_ids"][-1]
+    _done_with_result(second, "verified")
+    goals.evaluate_goal(gid, 400, ["metrics:zip"], task_id=second, report=dict(
+        hypothesis="Сжатие", finding="CPU вырос на 12%", alternatives=["сжатие."]))
+    goal_loop.tick_goals()
+    view = goal_loop.goal_view(gid)
+    assert view["run"]["focus"] == "Пакетная загрузка"
+    assert view["progress"] == 0
+    assert [e["progress_kind"] for e in view["search"]["history"]] == ["finding", "finding"]
+    task = store.read_task(view["run"]["task_ids"][-1])
+    assert "При прогреве экономия" in task["text"] and "CPU вырос" in task["text"]
+    assert "публичные источники" in task["text"]
+
+
+def test_two_empty_checks_prompt_consultation_before_budget_runs_out(env):
+    gid, first = _active_goal(env, max_iterations=9)
+    _done_with_result(first, "verified")
+    goals.evaluate_goal(gid, 400, ["task:" + first])
+    goal_loop.tick_goals()
+    run = goals.get_goal(gid)["run"]
+    assert run["adapt_actions"][-1]["action"] == "RESEARCH"
+    second = run["task_ids"][-1]
+    _done_with_result(second, "verified")
+    goals.evaluate_goal(gid, 400, ["task:" + second], note="повтор")
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    view = goal_loop.goal_view(gid)
+    assert view["search"]["used"] == 2
+    assert view["run"]["stage"] == goals.RUN_NEEDS_OWNER
+    assert "Две проверки" in view["search"]["reason"]
+    assert "?" in view["search"]["question"]
+
+
+def test_live_task_is_not_duplicated_after_evaluate_or_silent_heartbeat(env):
+    gid, first = _active_goal(env)
+    store.update_task(first, status="in_progress")
+    doc = goals.get_goal(gid)
+    doc["run"]["step_started_at"] = "2001-01-01T00:00:00+00:00"
+    goals._save(doc)
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    assert [e["event"] for e in goals.timeline(gid)].count("progress_delayed") == 1
+    goals.evaluate_goal(gid, 400, ["metrics:first"], task_id=first)
+    goal_loop.tick_goals()
+    assert goals.get_goal(gid)["run"]["task_ids"] == [first]
+    _done_with_result(first, "verified")
+    goal_loop.tick_goals()
+    assert len(goals.get_goal(gid)["run"]["task_ids"]) == 2
+
+
+def test_missing_measurement_gets_one_independent_check(env):
+    gid, first = _active_goal(env, max_iterations=6)
+    _done_with_result(first, "verified")
+    goal_loop.tick_goals()
+
+    def delay():
+        doc = goals.get_goal(gid)
+        doc["run"]["stage_since"] = "2001-01-01T00:00:00+00:00"
+        goals._save(doc)
+        goal_loop.tick_goals()
+        return goals.get_goal(gid)["run"]
+
+    run = delay()
+    assert run["adapt_actions"][-1]["action"] == "MEASURE"
+    _done_with_result(run["task_ids"][-1], "verified")
+    goal_loop.tick_goals()
+    stopped = delay()
+    assert stopped["stage"] == goals.RUN_NEEDS_OWNER
+    assert len(stopped["task_ids"]) == 2 and not stopped["last_evaluation"]
+
+
+def _submit_research(gid, tid, *, value=380, refs=None, **details):
+    store.update_task(tid, status="in_progress")
+    report = dict(hypothesis="Гипотеза " + tid, finding="Наблюдение " + tid, verdict="supported")
+    report.update(details)
+    return goals.evaluate_goal(gid, value, refs or ["metrics:" + tid], task_id=tid,
+                               actor="codex", report=report)
+
+
+def _review_research(tid, monkeypatch, *, approve=True):
+    from server import review
+    monkeypatch.setattr(review, "pick_reviewer", lambda author: "claude")
+    monkeypatch.setattr(config, "REVIEW_ENABLED", True)
+    store.update_task(tid, status="done", result="Измерение 380")
+    results.save_result(tid, {"summary": "Измерение 380"}, by="codex")
+    rt = review.maybe_auto_review(store.read_task(tid), "codex")
+    assert rt and rt.get("goal_report_hash")
+    if approve:
+        store.update_task(rt["id"], status="done")
+        review.on_review_done(store.read_task(rt["id"]), "claude")
+        assert results.get_outcome(tid) == "verified"
+    return rt
+
+
+def test_program_reviews_before_progress_then_builds_and_reuses_tool(env, monkeypatch):
+    from server import goal_program
+    gid, tid = _active_goal(env, program={"daily_tasks": 3})
+    idea = dict(kind="tool", title="Парсер закупок", ref="metrics:" + tid, reason="Сравнить цены")
+    submitted = _submit_research(gid, tid, opportunities=[idea])
+    assert submitted["progress"] is None and not submitted["last_evaluation"]
+    with pytest.raises(goals.GoalError, match="ожидает"):
+        _submit_research(gid, tid)
+    _review_research(tid, monkeypatch)
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    assert doc["run"]["stage"] == goals.RUN_PLANNED
+    assert doc["evaluations"][0]["observed_value"] == 380
+    assert goal_program.history(doc)[0]["verified_by"] == "claude"
+    goal_loop.tick_goals()
+    second = goals.get_goal(gid)["run"]["task_ids"][-1]
+    assert second != tid and store.read_task(second)["runner"] == "codex"
+    assert "Парсер закупок" in store.read_task(second)["text"]
+    with pytest.raises(goals.GoalError, match="файл с кодом"):
+        _submit_research(gid, second)
+    tool = env / "tool.py"
+    tool.write_text("print(123)")
+    ref = "file:" + str(tool)
+    _submit_research(gid, second, refs=[ref], artifact=ref)
+    _review_research(second, monkeypatch)
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    assert doc["run"]["program"]["stats"]["tools"] == 1
+    assert len(doc["run"]["task_ids"]) == 3
+    assert ref in store.read_task(doc["run"]["task_ids"][-1])["text"]
+    assert not doc["run"]["program"]["queue"]
+
+
+def test_program_rejects_modified_report_and_late_evaluate(env, monkeypatch):
+    gid, tid = _active_goal(env, program={})
+    _submit_research(gid, tid, value=299)
+    _review_research(tid, monkeypatch)
+    doc = goals.get_goal(gid)
+    doc["run"]["pending"]["evaluation"]["observed_value"] = 5
+    goals._save(doc)
+    with pytest.raises(goals.GoalError, match="до завершения"):
+        goals.evaluate_goal(gid, 301, ["metrics:late"], task_id=tid,
+                            report=dict(hypothesis="x", finding="y", verdict="rejected"))
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    assert doc["run"]["stage"] == goals.RUN_NEEDS_OWNER and not doc["evaluations"]
+
+
+def test_program_rework_supersedes_first_report(env, monkeypatch):
+    gid, tid = _active_goal(env, program={})
+    _submit_research(gid, tid, value=290)
+    first = _review_research(tid, monkeypatch, approve=False)
+    goal_loop.tick_goals()
+    assert goals.get_goal(gid)["run"]["stage"] == goals.RUN_VERIFYING
+    store.update_task(tid, status="in_progress", attempts=2)
+    _submit_research(gid, tid, value=380, verdict="rejected")
+    second = _review_research(tid, monkeypatch)
+    assert second["goal_report_hash"] != first["goal_report_hash"]
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    assert doc["status"] == "active" and doc["run"]["program"]["stats"]["rejected"] == 1
+    assert [e["observed_value"] for e in doc["evaluations"]] == [380]
+
+
+@pytest.mark.parametrize("basis,achieved", [("sandbox", False), ("backtest", False), ("actual", True)])
+def test_program_profit_requires_real_measurement(env, monkeypatch, basis, achieved):
+    from server import economic_evaluator
+    gid, tid = _active_goal(env, program=dict(monthly_profit=100))
+    _submit_research(gid, tid, value=300, economics=dict(
+        basis=basis, month=economic_evaluator.closed_month(), revenue="101.15", costs="1.15", ref="metrics:" + tid))
+    _review_research(tid, monkeypatch)
+    goal_loop.tick_goals()
+    view = goal_loop.goal_view(gid)
+    assert (view["status"] == "achieved") is achieved
+    assert (view["progress"] == 1) is achieved
+    assert view["portfolio"]["economics"][basis]["net"] == 100
+
+
+def test_program_wait_and_consultation_preserve_daily_and_weekly_limits(env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    gid, tid = _active_goal(env, program={"daily_tasks": 1}, max_iterations=1)
+    _submit_research(gid, tid, question="Какой период взять?")
+    _review_research(tid, monkeypatch)
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    assert doc["run"]["stage"] == goals.RUN_NEEDS_OWNER
+    goals.next_iteration(gid, note="Проверить 2024 год", revision=doc["revision"])
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    state = doc["run"]["program"]
+    assert len(doc["run"]["task_ids"]) == 1
+    assert (datetime.fromisoformat(doc["run"]["waiting_until"]) -
+            datetime.fromisoformat(state["window_start"])).days == 7
+    before = datetime.now(timezone.utc) - timedelta(days=8)
+    state.update(day_start=before.isoformat(), window_start=before.isoformat())
+    goals._save(doc)
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    run = goals.get_goal(gid)["run"]
+    assert len(run["task_ids"]) == 2 and "waiting_until" not in run
+    assert run["program"]["window_used"] == run["program"]["day_used"] == 1
+    assert "Проверить 2024 год" in store.read_task(run["task_ids"][-1])["text"]
+
+
+def test_program_monthly_checkpoint_once_during_cooldown(env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    gid, tid = _active_goal(env, program={"months": 1})
+    future = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    _submit_research(gid, tid, not_before=future)
+    _review_research(tid, monkeypatch)
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    doc["run"]["program"]["roadmap"][0]["at"] = goals._now_iso()
+    goals._save(doc)
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    run = goals.get_goal(gid)["run"]
+    assert run["waiting_until"] == future
+    assert [m["reviewed"] for m in run["program"]["summaries"]] == [1]
+    assert len(run["task_ids"]) == 1
+
+
+def test_program_and_reviewer_cannot_mutate_external_systems(env, monkeypatch):
+    from server import policy
+    gid, tid = _active_goal(env, program={})
+    _submit_research(gid, tid)
+    rt = _review_research(tid, monkeypatch, approve=False)
+    for task_id in (tid, rt["id"]):
+        ctx = policy.Context(kind="agent", task_id=task_id, agent="codex")
+        policy.check_http_method(ctx, "GET")
+        with pytest.raises(policy.PolicyDenied, match="Долгосрочная программа"):
+            policy.check_http_method(ctx, "POST")
+        with pytest.raises(policy.PolicyDenied):
+            policy.check_mcp(ctx, "remote", "create_order", confirm=True)
+        with pytest.raises(policy.PolicyDenied):
+            policy.check(ctx, policy.CLASS_HIGH_RISK)
+
+
+def test_program_prompts_after_three_inconclusive_reviews(env, monkeypatch):
+    gid, tid = _active_goal(env, program={"daily_tasks": 5}, max_iterations=8)
+    for i in range(3):
+        _submit_research(gid, tid, verdict="inconclusive")
+        _review_research(tid, monkeypatch)
+        goal_loop.tick_goals()
+        goal_loop.tick_goals()
+        run = goals.get_goal(gid)["run"]
+        tid = run["task_ids"][-1]
+    assert run["stage"] == "needs_owner"
+    assert len(run["task_ids"]) == 3
+    assert "Три проверки" in goal_loop.goal_view(gid)["search"]["question"]
+
+
+def test_program_review_failure_does_not_wait_forever(env):
+    gid, tid = _active_goal(env, program={})
+    _submit_research(gid, tid)
+    store.update_task(tid, status="done")
+    doc = goals.get_goal(gid)
+    doc["run"]["stage_since"] = "2001-01-01T00:00:00+00:00"
+    goals._save(doc)
+    goal_loop.tick_goals()
+    assert goals.get_goal(gid)["run"]["stage"] == "needs_owner"
+    assert not goals.get_goal(gid)["evaluations"]
+
+
+def test_program_deferred_answer_can_resume_after_a_blocked_task(env):
+    gid, tid = _active_goal(env, program={"daily_tasks": 1})
+    store.update_task(tid, status="blocked", result="Нужен доступ к данным")
+    goal_loop.tick_goals()
+    goals.next_iteration(gid, note="Взять открытые данные")
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    assert doc["run"]["stage"] == "planned"
+    assert doc["run"]["waiting_until"]
+    doc["run"]["program"]["day_start"] = "2001-01-01T00:00:00+00:00"
+    goals._save(doc)
+    goal_loop.tick_goals()
+    run = goals.get_goal(gid)["run"]
+    assert run["stage"] == "executing" and len(run["task_ids"]) == 2
+    assert "Взять открытые данные" in store.read_task(run["task_ids"][-1])["text"]
+
+
+def test_verified_program_labels_feed_models_without_changing_goal_profit(env, monkeypatch):
+    from server import goal_learning, goal_program, research_models
+    gid, tid = _active_goal(env, program={"daily_tasks": 3})
+    idea = dict(kind="algorithm", title="A", ref="metrics:" + tid, reason="Сравнить")
+    with pytest.raises(goals.GoalError, match="выберите"):
+        _submit_research(gid, tid, advance=True)
+    _submit_research(gid, tid, opportunities=[idea])
+    _review_research(tid, monkeypatch)
+    goal_loop.tick_goals()
+    goal_loop.tick_goals()
+    doc = goals.get_goal(gid)
+    second = doc["run"]["task_ids"][-1]
+    source = "metrics:statement"
+    ref = "metrics:bank"
+    money = dict(basis="actual", month="2025-04", revenue=1000, costs=1100, ref=ref)
+    with pytest.raises(goals.GoalError, match="два разных"):
+        _submit_research(gid, second, refs=[ref],
+                         source_checks=[dict(source=ref, ref=ref, confirmed=True)])
+    with pytest.raises(goals.GoalError, match="фактическая"):
+        _submit_research(gid, second, refs=[ref], candidate_economics=dict(money, basis="sandbox"))
+    _submit_research(gid, second, refs=[source, ref], advance=False, candidate_economics=money,
+                     source_checks=[dict(source=source, ref=ref, confirmed=True)])
+    goal_learning.refresh()
+    assert research_models.load(gid)["models"]["profit"]["samples"] == 0
+    _review_research(second, monkeypatch)
+    goal_loop.tick_goals()
+    goal_learning.refresh()
+    doc = goals.get_goal(gid)
+    summary = goal_learning.snapshot(doc)
+    labels = {m["key"]: m["samples"] for m in summary["models"]}
+    assert labels["profit"] == labels["loss"] == labels["opportunity"] == labels["source"] == 1
+    assert labels["stall"] == 2 and labels["sequence"] == 1
+    assert not doc["run"]["program"]["economics"]
+    assert goal_program.history(doc)[-1]["candidate_economics"]["net"] == -100
+    revision = research_models.load(gid)["revision"]
+    goal_learning.refresh()
+    assert revision == research_models.load(gid)["revision"]

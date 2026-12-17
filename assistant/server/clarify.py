@@ -140,3 +140,34 @@ def pending_text(notes: list[str]) -> str | None:
 def pending_view(notes: list[str], task_id: str) -> dict | None:
     card = pending_card(notes, task_id)
     return {key: value for key, value in card.items() if key != "block"} if card else None
+
+
+def question_text(block: str) -> str:
+    """Человекочитаемый текст clarify-формы из её сырого фенса.
+
+    Бага T3272 (владелец 04.12): центр «Нужен ты» получает из
+    store.pending_clarify_text сырой фенс с JSON и показывает его битым
+    кодом. Здесь блок разбирается обратно в заголовок и нумерованные
+    вопросы с вариантами; пустая строка, если блок не разбирается."""
+    for raw, _ in _cards(block or ""):
+        payload = parse_payload(raw)
+        if payload is None:
+            continue
+        lines = []
+        title = str(payload.get("title") or "").strip()
+        if title:
+            lines.append(title)
+        for number, question in enumerate(payload["questions"], 1):
+            line = "%d. %s" % (number, question["text"].strip())
+            bits = []
+            options = [option.strip() for option in question.get("options") or []
+                       if option.strip()]
+            if options:
+                bits.append("варианты: " + " / ".join(options))
+            if question.get("optional"):
+                bits.append("необязательно")
+            if bits:
+                line += " (" + "; ".join(bits) + ")"
+            lines.append(line)
+        return "\n".join(lines)
+    return ""

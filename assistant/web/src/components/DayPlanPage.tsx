@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Автопланировщик дня (промпт 14/30, T1510): план «Сегодня» из задач и
  *  ручной доступности. Календарь не подключён — свободные слоты не
  *  выдумываются, встречи вводятся вручную (kind=meeting). План — черновик
@@ -35,12 +36,6 @@ const ITEM_STATUS_CLS: Record<DayPlanItem["status"], string> = {
   done: "text-emerald-300",
   skipped: "text-muted line-through",
   moved: "text-sky-300",
-};
-
-const BLOCK_KIND_LABEL: Record<DayPlanBlock["kind"], string> = {
-  meeting: "встреча",
-  focus: "фокус",
-  break: "перерыв",
 };
 
 function estLabel(it: DayPlanItem) {
@@ -202,15 +197,14 @@ export default function DayPlanPage({ onClose }: { onClose: () => void }) {
     : "";
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-edge px-4 py-2">
-        <h2 className="text-sm font-semibold">План дня</h2>
-        <input type="date" value={day} onChange={(e) => setDay(e.target.value)}
+    <div className="section-view" data-section="dayplan">
+      <SectionHeader id="dayplan" onClose={onClose}>
+        <input aria-label="Дата плана" type="date" value={day} onChange={(e) => setDay(e.target.value)}
                className="rounded border border-edge bg-panel px-2 py-0.5 text-xs" />
         <span className="text-[0.7rem] text-muted">
           { plan ? "ревизия " + plan.revision + " · " + PLAN_STATUS_LABEL[plan.status] + " · " + plan.timezone : "" }
         </span>
-        <div className="ml-auto flex gap-1.5 text-[0.7rem]">
+        <div className="flex flex-wrap gap-1.5 text-xs">
           <button disabled={ busy } onClick={ doGenerate }
                   className="rounded border border-edge px-2 py-0.5 hover:bg-panel-2 disabled:opacity-50">
             Сформировать
@@ -224,8 +218,8 @@ export default function DayPlanPage({ onClose }: { onClose: () => void }) {
             Принять план
           </button>
         </div>
-      </div>
-      <div className="flex-1 overflow-auto px-4 py-3 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         { phase === "loading" && <p className="text-muted">Загрузка…</p> }
         { phase === "error" && <p className="text-rose-300">Ошибка: { error }</p> }
         { phase === "ok" && !plan && (

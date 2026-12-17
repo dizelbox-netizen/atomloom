@@ -25,8 +25,8 @@
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/server.log</string>
+  <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/server.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/server.log</string>
+  <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/server.log</string>
 </dict>
 </plist>

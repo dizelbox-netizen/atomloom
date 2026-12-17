@@ -172,7 +172,7 @@ def test_parallelize_no_paragraph_split_without_llm(_prep, monkeypatch):
     assert "planning" in kid["tags"] and kid["parent"] == t["id"]
     # в тексте подзадачи — адрес родителя и способ создания этапов
     assert t["id"] in kid["text"] and "/stages" in kid["text"]
-    log = (config.RUNTIME / (t["id"] + ".log")).read_text(encoding="utf-8")
+    log = (config.LOGS / (t["id"] + ".log")).read_text(encoding="utf-8")
     assert "план составит ИИ-агент" in log
 
 
@@ -432,7 +432,7 @@ def test_parallelize_spawns_planner_when_no_adviser(_prep, monkeypatch):
     assert parent["status"] == "open" and not parent["assignee"]
     kid = store.read_task(out["planning"])
     assert "planning" in kid["tags"]
-    log = (config.RUNTIME / (t["id"] + ".log")).read_text(encoding="utf-8")
+    log = (config.LOGS / (t["id"] + ".log")).read_text(encoding="utf-8")
     assert "план составит ИИ-агент" in log
 
 

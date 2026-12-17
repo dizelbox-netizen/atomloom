@@ -27,12 +27,13 @@ export default function TaskOpenPerformance({ onOpenTask }: { onOpenTask?: (id: 
       <p className="text-xs text-muted">От открытия до первого кадра с содержимым карточки, включая повторы.
         Статистика ниже — только для вкладки, видимой всё время. Фон и неподтверждённая видимость считаются отдельно.</p>
       <div className="overflow-x-auto">
-        <table className="w-full text-xs text-left">
+        <table className="open-times w-full text-xs text-left">
           <thead><tr className="text-muted"><th>Открытие</th><th>Замеров</th><th>Медиана</th><th>P95</th><th>Максимум</th></tr></thead>
           <tbody>{(["click", "direct", "created"] as const).map((kind) => {
             const summary = taskOpenSummary(rows, kind);
             return <tr key={kind}><th className="py-1.5 font-medium">{kind === "click" ? "Клики и навигация" : kind === "direct" ? "Прямые ссылки" : "После создания"}</th>
-              <td>{summary.count}</td><td>{duration(summary.p50)}</td><td>{duration(summary.p95)}</td><td>{duration(summary.max)}</td></tr>;
+              <td data-label="Замеров">{summary.count}</td><td data-label="Медиана">{duration(summary.p50)}</td>
+              <td data-label="P95">{duration(summary.p95)}</td><td data-label="Максимум">{duration(summary.max)}</td></tr>;
           })}</tbody>
         </table>
       </div>

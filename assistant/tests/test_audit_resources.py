@@ -28,14 +28,14 @@ def test_audit_record_and_rows(state):
 
 
 def test_audit_rows_skips_broken_lines(state):
-    p = config.META / "actions-audit.jsonl"
+    p = config.AUDIT / "actions-audit.jsonl"
     p.write_text('{"at": "x", "action": "ok"}\nНЕ-JSON-МУСОР\n', encoding="utf-8")
     rows = audit.rows()
     assert len(rows) == 1 and rows[0]["action"] == "ok"
 
 
 def test_audit_rows_limit(state):
-    p = config.META / "actions-audit.jsonl"
+    p = config.AUDIT / "actions-audit.jsonl"
     p.write_text("\n".join(json.dumps({"at": "x", "action": f"a{i}"})
                            for i in range(10)) + "\n", encoding="utf-8")
     assert len(audit.rows(limit=3)) == 3

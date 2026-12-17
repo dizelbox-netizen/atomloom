@@ -10,6 +10,24 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+mkdir -p state/runtime || exit 1
+source scripts/server-process.sh
+
+# Защита от гонки двух одновременных перезапусков (12.12, T3664: два
+# «Started server process» в 3 с + Errno 48 bind + 10x telegram getUpdates
+# Conflict). Lock аналогичен service.lock из start.sh; протухший (старше
+# 10 мин — рестарт укладывается в ~90 с) считаем мёртвым и забираем.
+FNETLOCK="$ROOT/state/runtime/fix-net.lock"
+if ! mkdir "$FNETLOCK" 2>/dev/null; then
+  if [ -n "$(find "$FNETLOCK" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then
+    rmdir "$FNETLOCK" 2>/dev/null
+    mkdir "$FNETLOCK" 2>/dev/null || { echo "✖ fix-net.lock занят — повторите позже"; exit 1; }
+  else
+    echo "✖ уже выполняется другой fix-net.sh — выхожу"
+    exit 0
+  fi
+fi
+trap 'rmdir "$FNETLOCK" 2>/dev/null' EXIT
 
 SERVICE_TARGET="gui/$(id -u)/o3.assistant.server"
 USE_LAUNCHD=false
@@ -17,52 +35,35 @@ if command -v launchctl >/dev/null 2>&1 && launchctl print "$SERVICE_TARGET" >/d
   USE_LAUNCHD=true
 fi
 
-listener_pids() { lsof -nP -tiTCP:8700 -sTCP:LISTEN 2>/dev/null || true; }
-
-# --- 1/2 остановить старый сервер --------------------------------------------
-# ВАЖНО: uvicorn при SIGTERM закрывает порт сразу, но умирает ещё 30+ с
-# (graceful shutdown ждёт фоновые задачи). Если ждать только освобождения
-# порта, start.sh увидит живой pidfile и выйдет с «сервис уже запущен» —
-# рестарт «срабатывал» лишь с 5-6-й попытки (бага 04.11). Поэтому: убиваем и
-# по pidfile, и по порту, ждём СМЕРТИ процесса до 10 с, потом SIGKILL.
-echo "== останавливаю процессы :8700 =="
-PIDFILE="$ROOT/state/runtime/server.pid"
-P=""
-[ -f "$PIDFILE" ] && P="$(cat "$PIDFILE" 2>/dev/null)"
-[ -n "$P" ] && kill "$P" 2>/dev/null || true
-pids="$(listener_pids)"
-[ -n "$pids" ] && kill $pids 2>/dev/null || true
-for _ in $(seq 1 10); do
-  port="$(listener_pids)"
-  if { [ -z "$P" ] || ! kill -0 "$P" 2>/dev/null; } && [ -z "$port" ]; then
-    break
-  fi
-  sleep 1
-done
-# не умер за 10 с (graceful shutdown завис на фоновых задачах) — добиваем
-port="$(listener_pids)"
-{ [ -n "$P" ] && kill -0 "$P" 2>/dev/null; } && kill -9 "$P" 2>/dev/null || true
-[ -n "$port" ] && kill -9 $port 2>/dev/null || true
-rm -f "$PIDFILE"
-
-# --- 2/2 старт сервера -------------------------------------------------------
-echo "== стартую сервер ассистента =="
+# launchd сам заменяет только свой процесс. Повторный kill по порту
+# после остановки мог оборвать уже прогревающийся новый экземпляр.
+echo "== перезапускаю сервер ассистента =="
 if [ "$USE_LAUNCHD" = true ]; then
   if ! launchctl kickstart -k "$SERVICE_TARGET"; then
     echo "✖ launchd не смог перезапустить сервис: $SERVICE_TARGET"
     exit 1
   fi
+  rm -f state/runtime/server.pid
 else
+  P="$(assistant_listener)"
+  [ -n "$P" ] || P="$(cat state/runtime/server.pid 2>/dev/null || true)"
+  bash "$ROOT/scripts/stop.sh" || exit 1
+  for _ in $(seq 1 30); do
+    assistant_process "$P" || break
+    sleep 1
+  done
+  if assistant_process "$P"; then
+    echo "Старый экземпляр ещё завершает работу. Второй не запущен"
+    exit 1
+  fi
   bash "$ROOT/scripts/start.sh" || exit 1
 fi
 
 echo
-# 11.11: uvicorn стартует 9-30 с («Waiting for application startup»), а
-# проверка ниже била один раз с таймаутом 3 с — гонка, «health: нет» при
-# рабочем сервере. Ждём готовности до 40 с.
-echo "== жду health (до 40 с) =="
+# Время холодного старта зависит от размера поискового индекса.
+echo "== жду готовности сервера =="
 HEALTH='нет'
-for _ in $(seq 1 20); do
+for _ in $(seq 1 120); do
   HEALTH="$(curl -sf -m 3 http://127.0.0.1:8700/api/health)" && break
   sleep 2
 done
@@ -72,3 +73,5 @@ if [ -z "$HEALTH" ] || [ "$HEALTH" = 'нет' ]; then
   echo "✖ health не отвечает после перезапуска"
   exit 1
 fi
+PID="$(assistant_listener)"
+[ -z "$PID" ] || echo "Сервер слушает порт 8700 (pid $PID)"

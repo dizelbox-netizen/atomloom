@@ -9,6 +9,7 @@ from server import agents, config, llm, main
 
 @pytest.fixture(autouse=True)
 def isolated_health(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "STATE", tmp_path)
     for name in ("TASKS", "META", "RUNTIME", "LEASES", "SKILLS", "BACKUPS_DIR"):
         path = tmp_path / name.lower()
         path.mkdir()
@@ -16,7 +17,7 @@ def isolated_health(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "_ROLE_SET", {"exec": True, "adviser": True})
     monkeypatch.setattr(config, "_ROLE_PROVIDERS", {"exec": [], "adviser": []})
     monkeypatch.setattr(config, "AGENT_LOOP_AGENTS", [])
-    monkeypatch.setattr(llm, "_metrics_path", lambda: config.META / "llm-metrics.jsonl")
+    monkeypatch.setattr(llm, "_metrics_path", lambda: config.AUDIT / "llm-metrics.jsonl")
     monkeypatch.setitem(llm.PROVIDERS, "health-test", lambda *a, **kw: llm.LLMResponse())
 
 

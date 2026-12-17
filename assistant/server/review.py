@@ -21,8 +21,9 @@ import pathlib
 import hashlib
 import re
 import threading
+import time
 
-from server import agents, config, results, store
+from server import agents, config, leases, results, store
 
 # research/audit-тип (анализ кода, отчёты) — по тегам задачи.
 _RESEARCH_TAG_RE = re.compile(
@@ -59,6 +60,10 @@ def is_eligible(task: dict) -> bool:
     if not task:
         return False
     tags = [str(x) for x in (task.get("tags") or [])]
+    if (str(task.get("category") or "") in {"research", "audit", "incident", "analysis"}
+            or re.search(r"\b(?:расслед\w+|первопричин\w+|противореч\w+|root cause)\b",
+                         str(task.get("text") or ""), re.I)):
+        return True
     if any(_RESEARCH_TAG_RE.search(t) for t in tags):
         return True
     if str(task.get("importance") or "").strip().lower() in ("high", "critical"):
@@ -101,15 +106,41 @@ def _review_matches(rt: dict, full: dict) -> bool:
     return meta.get("version") == 1 and created_after_result
 
 
+def _busy_agents() -> set[str]:
+    """Агенты, которые прямо сейчас держат in_progress-задачу."""
+    busy: set[str] = set()
+    for t in store.list_tasks(status="in_progress"):
+        base = _agent_base(t.get("assignee"))
+        if base:
+            busy.add(base)
+    return busy
+
+
+def _flags_unreadable() -> bool:
+    """Флаги агентов не читаются (повреждённый agents.json, T3447):
+    назначать ревьювера нельзя — им может оказаться выключенный агент."""
+    return agents.flags_error() is not None
+
+
 def pick_reviewer(author: str) -> str:
-    """Другой включённый агент очереди (не автор). Порядок кандидатов —
-    как в ASSISTANT_AGENT_LOOP_AGENTS; нет кандидата — пустая строка."""
+    """Другой включённый агент очереди (не автор). Свободные агенты (без
+    in_progress-задач) приоритетнее занятых: ревьюер, чей единственный слот
+    занят задачей, которая сама ждёт это ревью, замыкал дедлок (инцидент
+    07.12, T3349: T3174 держала слот claude и ждала вердикт ревью, пинованого
+    на claude). Порядок кандидатов — как в ASSISTANT_AGENT_LOOP_AGENTS;
+    нет кандидата — пустая строка."""
+    if _flags_unreadable():
+        # Ревью пропускается с внятной причиной в логе вместо риска
+        # назначить выключенного агента (инцидент T3445).
+        return ""
     base = str(author or "").strip().lower().split("#", 1)[0]
-    for name in config.AGENT_LOOP_AGENTS:
-        if name not in agents.KNOWN_AGENTS or name == base:
-            continue
-        if agents.is_enabled(name):
-            return name
+    candidates = [name for name in config.AGENT_LOOP_AGENTS
+                  if name in agents.KNOWN_AGENTS and name != base
+                  and agents.is_enabled(name)]
+    busy = _busy_agents()
+    for name in ([c for c in candidates if c not in busy]
+                 + [c for c in candidates if c in busy]):
+        return name
     return ""
 
 
@@ -126,6 +157,13 @@ def _review_text(task: dict, author: str, full: dict | None = None) -> str:
         "Независимое кросс-агентное ревью результата задачи " + tid + " "
         "(авто-создано на release done; автор: " + (author or "—") + ").",
         "",
+        *(["Сверь run.pending из GET /api/goals/" +
+           next((t for t in task.get("tags", []) if t.startswith("g-")), "") +
+           " с первичными источниками. Проверь расчёт прибыли и статус симуляции. "
+           "Проверь основания advance, принадлежность candidate_economics выбранному варианту, "
+           "закрытый месяц, независимость и вывод каждой сверки source_checks. "
+           "Воспроизведи тесты инструмента до его допуска. При расхождении верни на доработку."]
+          if "goal-program" in task.get("tags", []) else []),
         "1. Прочитай файл задачи целиком (find state/tasks -name "
         "'" + tid + ".md'): постановка, раздел Уточнения (отчёт автора — в чате "
         "задачи), план, result.",
@@ -135,16 +173,40 @@ def _review_text(task: dict, author: str, full: dict | None = None) -> str:
         "Структурированный результат автора: GET /api/tasks/" + tid + "/result "
         "(версия attempt_id=" + attempt + ") — сверяй утверждения с "
         "контрактом и артефактами попытки.",
-        "3. Находки опубликуй в ЧАТЕ исходной задачи "
-        "(POST /api/tasks/" + tid + "/note, actor=agent): что подтверждено, что "
-        "неверно, что не проверено. Публикуй только НАХОДКИ и подтверждения — "
+        "Сравни ответ и доказательства с предыдущей версией. Разбери каждое "
+        "замечание, возможные противоречия и оставшиеся вопросы. Если текст "
+        "повторился, укажи, какие проверки добавлены и изменился ли вывод.",
+        "3. ПРОТОКОЛ ПРУФОВ (поручение владельца 15.12, T3900 — ревью обязано "
+        "подтверждать догадки доказательствами, для ЛЮБЫХ задач, не только "
+        "дежурства): разбей утверждения автора на три класса — "
+        "«подтверждено» (у автора есть команда/первоисточник, и ты "
+        "воспроизвёл проверку сам), «догадка» (вывод без независимого "
+        "подтверждения: «похоже», «вероятно», «судя по названию», "
+        "экстраполяция с одного места на все), «не проверено». "
+        "КАЖДУЮ догадку доведи до пруфа: запусти проверку сам (команда, "
+        "SQL, запрос к первоисточнику, чтение конкретного места кода) — "
+        "подтвердилась или опроверглась. Догадка, которую нельзя проверить "
+        "доступными инструментами, — находка: автор обязан был либо "
+        "проверить, либо явно вынести её в «Риски и ограничения»; догадка, "
+        "выданная за факт без пометки, — минимум medium. Собственные "
+        "самопроверки автора пруфом НЕ считаются: перепроверь независимо.",
+        "4. Находки опубликуй в ЧАТЕ исходной задачи "
+        "(POST /api/tasks/" + tid + "/note, actor=agent): что подтверждено "
+        "(с пруфом — чем проверено и что увидел), что неверно, что не "
+        "проверено. Публикуй только НАХОДКИ и подтверждения — "
         "НЕ перевыдай отчёт целиком (T960): актуальный отчёт автора — "
         "state/runtime/" + tid + "-report.md, сервер сам опубликует один "
-        "итоговый ответ после цикла ревью. "
-        "4. Конкретные замечания добавь в структурированный результат "
+        "итоговый ответ после цикла ревью.",
+        "5. Конкретные замечания добавь в структурированный результат "
         "(assistant-004): POST /api/tasks/" + tid + "/review-findings "
         "с телом {\"findings\": [{\"title\": \"...\", \"severity\": \"medium\", \"details\": \"...\"}]} "
-        "(title обязателен), затем верни адресный rework: POST /api/tasks/"
+        "(title обязателен). КАЖДОЕ замечание обязано нести доказательство: "
+        "в details — что именно проверял (команда/запрос/первоисточник), "
+        "что ожидалось по отчёту автора, что получилось фактически; "
+        "evidence_refs — ссылки на артефакты/файлы/места кода, "
+        "подтверждающие находку. Замечание без пруфа («кажется, неверно») "
+        "недопустимо: сначала добудь доказательство, потом заводи находку. "
+        "Затем верни адресный rework: POST /api/tasks/"
         + tid + "/rework с телом {\"finding_ids\": [\"F00X\"], \"comment\": \"...\"} "
         "— автор исправит конкретные замечания (обновив файл отчёта БЕЗ "
         "повторной публикации полного текста в чат), новая версия результата "
@@ -174,6 +236,33 @@ def _maybe_auto_review(task: dict, author: str) -> dict | None:
     release не блокируется."""
     try:
         if not enabled():
+            # T3657 (владелец, 12.12): release done любой задачи финализирует
+            # ЕДИНЫЙ «Итоговый ответ» в чате — даже когда ревью отключено,
+            # иначе у задач вне ревью полного ответа в чате нет вовсе
+            # (агент по промпту шлёт туда только короткое резюме).
+            # T3657 (находка F002 кросс-ревью, 12.12): ветка повторяет
+            # защиту основной ветки — перечитывание задачи (T1046),
+            # антицикл для задач-ревью и дедуп по ключу ДО перезаписи
+            # верификации (иначе повторный release гасит verified).
+            task = task or dict()
+            tid = str(task.get("id") or "").strip()
+            if not tid or task.get("stage_name") or task.get("stage_type"):
+                return None
+            task = store.read_task(tid) or task
+            if task.get("status") != "done":
+                return None
+            tags = [str(x) for x in (task.get("tags") or [])]
+            if (task.get("source") == "review" or task.get("review_of")
+                    or REVIEW_TAG in tags):
+                return None
+            full = results.read_result_full(tid) or {}
+            meta = full.get("meta") or {}
+            if (full and task.get("final_answer_key") == str(meta.get("version") or 0)
+                    + ":" + str(meta.get("attempt_id") or "")):
+                return None
+            results.mark_completed_unverified(tid, "кросс-ревью отключено настройкой")
+            _finalize_final_answer(store.read_task(tid) or task,
+                                   "кросс-ревью отключено")
             return None
         task = task or dict()
         tid = str(task.get("id") or "").strip()
@@ -210,6 +299,12 @@ def _maybe_auto_review(task: dict, author: str) -> dict | None:
         if task.get("stage_name") or task.get("stage_type"):
             return None  # этап workflow агрегируется родителем
         if not is_eligible(task):
+            # T3657 (владелец, 12.12): задача вне критерия охвата ревью всё
+            # равно получает финальный «Итоговый ответ» в чате — иначе полный
+            # отчёт негде прочитать (в чат агент шлёт только короткое резюме).
+            results.mark_completed_unverified(tid, "вне критерия охвата ревью")
+            _finalize_final_answer(store.read_task(tid) or task,
+                                   "ревью не применимо (вне критерия охвата)")
             return None
         reviewer = pick_reviewer(author)
         if not reviewer:
@@ -236,11 +331,16 @@ def _maybe_auto_review(task: dict, author: str) -> dict | None:
                                    "ревью недоступно")
             return None
         full = results.read_result_full(tid) or {}
+        review_tags = [REVIEW_TAG] + (["goal-program"] if "goal-program" in tags else [])
         rt = store.create_task(text=_review_text(task, author, full),
-                               source="review", tags=[REVIEW_TAG],
+                               source="review", tags=review_tags,
                                runner=reviewer, allow_duplicate=True)
         meta = full.get("meta") or {}
-        store.update_task(rt["id"], review_of=tid,
+        extra = {}
+        if "goal-program" in tags:
+            from server import goal_program
+            extra["goal_report_hash"] = goal_program.review_fingerprint(task)
+        store.update_task(rt["id"], review_of=tid, **extra,
                           review_attempt_id=meta.get("attempt_id") or "",
                           review_result_version=meta.get("version") or 0)
         count = int(task.get("auto_review_count") or 0) + 1
@@ -272,6 +372,71 @@ def _maybe_auto_review(task: dict, author: str) -> dict | None:
         except Exception:
             pass
         return None
+
+
+# --- сторож дедлока ревью (инцидент 07.12, T3349) ----------------------------
+
+def _review_open_age(rt: dict) -> float:
+    """Сколько секунд задача-ревью лежит open без аренды; нет данных — 0."""
+    started = (rt.get("released_open_at") or rt.get("updated")
+               or rt.get("created") or "")
+    try:
+        return max(0.0, time.time() - store.parse_dt(str(started)).timestamp())
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def sweep_stalled() -> list[str]:
+    """Размониторивание дедлока ревью: задача-ревью лежит open без аренды,
+    а проверяемая задача висит в review — её вердикт ждёт родитель, который,
+    возможно, сам держит слот единственного возможного ревьюера. Вызывается
+    из sweep-цикла сервера. Возвращает id затронутых задач."""
+    if not enabled():
+        return []
+    touched: list[str] = []
+    try:
+        open_reviews = [t for t in store.list_tasks(status="open")
+                        if t.get("source") == "review" and t.get("review_of")]
+    except Exception:  # noqa: BLE001 — сторож не должен ломать sweep
+        return []
+    for snapshot in open_reviews:
+        rid = str(snapshot.get("id") or "")
+        tid = str(snapshot.get("review_of") or "")
+        if not rid or not tid:
+            continue
+        rt = store.read_task(rid)
+        if not rt or rt.get("status") != "open" or leases._dir(rid).exists():
+            continue
+        age = _review_open_age(rt)
+        if age < config.REVIEW_STALL_UNPIN_S:
+            continue
+        # 1) Снять пин runner — ревью может взять любой включённый агент.
+        if str(rt.get("runner") or "").strip():
+            store.update_task(rid, runner="")
+            store.append_log(rid, "Сторож ревью: пин runner снят (задача "
+                             + str(int(age // 60)) + " мин не берётся в "
+                             "работу, проверяемая " + tid + " ждёт в review) "
+                             "— теперь ревью доступно любому агенту очереди")
+            store.append_note(
+                rid, "[агент] [review] Сторож: пин runner снят (ревью не "
+                "брали " + str(int(age // 60)) + " мин) — задача доступна "
+                "любому включённому агенту.")
+            touched.append(rid)
+        # 2) Совсем никому недоступно — финализировать проверяемую задачу,
+        #    чтобы цепочка (родитель ждёт вердикт) не висела вечно.
+        if age >= config.REVIEW_STALL_FINAL_S:
+            t2 = store.read_task(tid)
+            if t2 and t2.get("status") == "review":
+                store.append_log(tid, "Сторож ревью: ревью " + rid + " не "
+                                 "взято в работу за " + str(int(age // 60))
+                                 + " мин — финализирую результат как "
+                                 "completed_unverified (дедлок ревью)")
+                results.mark_completed_unverified(tid, "ревью " + rid
+                                                  + " не взято в работу "
+                                                  "(дедлок ревью)")
+                _finalize_final_answer(t2, "дедлок ревью — ревьюер недоступен")
+                touched.append(tid)
+    return touched
 
 
 # --- финализация: один итоговый ответ и одно уведомление (T960, 14.11) ------
@@ -348,8 +513,16 @@ def _publish_final_answer(task: dict, reason: str = "") -> None:
     except (TypeError, ValueError):
         version = 1
     confirmed = (full.get("result") or {}).get("outcome") == "verified"
-    review_state = ("независимое ревью текущей версии завершено" if confirmed
-                    else "независимая проверка текущей версии не подтверждена")
+    # T3657: для задач, завершённых без ревью по своей природе (вне критерия
+    # охвата / ревью отключено), формулировка «проверка не подтверждена»
+    # вводит в заблуждение — проверки и не предполагалось.
+    no_review_due = any(m in reason for m in ("не применимо", "отключено"))
+    if confirmed:
+        review_state = "независимое ревью текущей версии завершено"
+    elif no_review_due:
+        review_state = "задача завершена без кросс-ревью"
+    else:
+        review_state = ("независимая проверка текущей версии не подтверждена")
     header = ("[агент] [review] **Итоговый ответ** — " + review_state
               + (" (" + reason + ")" if reason else "")
               + ". Версия результата: **" + str(version) + "**. Это "
@@ -420,8 +593,19 @@ def _on_review_done(review_task: dict, author: str = "") -> dict | None:
             return None
         meta = full.get("meta") or {}
         if not author or _agent_base(author) == _agent_base(meta.get("saved_by")):
-            store.append_log(tid, "Ревью не подтверждено: ревьюер совпадает с автором или не указан")
-            return None
+            if not author:
+                store.append_log(tid, "Ревью не подтверждено: ревьюер не указан")
+                return None
+            # Ревью выполнил сам автор (после снятия пина сторожем):
+            # независимой проверки не было. Финализируем честно как
+            # completed_unverified, чтобы задача не висела в review
+            # вечно (T3441, 08.12: 4 зависших задачи за день).
+            store.append_log(tid, "Ревью выполнено автором задачи — "
+                             "финализирую как completed_unverified")
+            results.mark_completed_unverified(tid, "ревью выполнено автором задачи")
+            _finalize_final_answer(store.read_task(tid) or t,
+                                   "ревью выполнено автором — независимой проверки не было")
+            return store.read_task(tid)
         outcome = results.get_outcome(tid)
         if outcome and outcome != "verification_pending":
             return None  # needs_rework — ждём доработку; verified — уже финализировано

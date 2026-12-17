@@ -68,7 +68,7 @@ describe("CommitmentsPage", () => {
   it("empty-состояние", async () => {
     listMock.mockResolvedValue(page([], { total: 0, waiting: 0, overdue: 0, proposed: 0 }));
     render(<CommitmentsPage onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByText(/обязательств с этим фильтром нет/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/По этому фильтру обязательств нет/)).toBeTruthy());
   });
 
   it("error-состояние", async () => {

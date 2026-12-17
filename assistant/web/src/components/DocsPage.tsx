@@ -50,11 +50,7 @@ export default function DocsPage({ onClose }: { onClose: () => void }) {
   }, [text]);
 
   return (
-    <Page
-      title="Документация"
-      icon="📖"
-      subtitle="Руководство пользователя: задачи, скилы, workflow, исполнители, API"
-      onClose={onClose}
+    <Page id="docs" onClose={onClose}
     >
       {error ? <p className="p-6 text-sm text-muted">{error}</p> : null}
       {!error && text === null ? (

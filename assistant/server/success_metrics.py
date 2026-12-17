@@ -4,12 +4,12 @@
 T510 §6). Все метрики считаются из СУЩЕСТВУЮЩИХ данных, ничего нового
 не собирается:
 
-- история статусов задач (state/meta/tasks.index.db, поле history) —
+- история статусов задач (state/databases/assistant/tasks.index.db, поле history) —
   Verified/False Completion/First Pass/Rework/P50-P95/Lease Failure/Recovery;
-- state/meta/bridge-audit.jsonl — Tool Reliability (мост);
-- state/meta/llm-metrics.jsonl — Tool Reliability (LLM) и Cost per Verified
+- state/logs/audit/bridge-audit.jsonl — Tool Reliability (мост);
+- state/logs/audit/llm-metrics.jsonl — Tool Reliability (LLM) и Cost per Verified
   Task (токены; локальные провайдеры дают фактическую стоимость 0 ₽);
-- state/meta/actions-audit.jsonl — Security Policy Violations
+- state/logs/audit/actions-audit.jsonl — Security Policy Violations
   (policy.deny/policy.violation — это СРАБАТЫВАНИЕ защиты, а не обход).
 
 Определения (baseline-методика v1):
@@ -246,8 +246,8 @@ def compute() -> dict:
                 resumed_done += 1
 
     # --- Tool Reliability (мост + LLM) ---
-    bridge = _tool_reliability(config.META / "bridge-audit.jsonl")
-    llm = _tool_reliability(config.META / "llm-metrics.jsonl")
+    bridge = _tool_reliability(config.AUDIT / "bridge-audit.jsonl")
+    llm = _tool_reliability(config.AUDIT / "llm-metrics.jsonl")
     rel_total_ok = bridge["ok"] + llm["ok"]
     rel_total = bridge["total"] + llm["total"]
 
@@ -255,7 +255,7 @@ def compute() -> dict:
     sec = _security_violations()
 
     # --- Cost ---
-    tokens_ok = _llm_tokens_ok(config.META / "llm-metrics.jsonl")
+    tokens_ok = _llm_tokens_ok(config.AUDIT / "llm-metrics.jsonl")
     cost = {
         "llm_tokens_ok_total": tokens_ok,
         "verified_tasks": verified_proxy,
@@ -443,7 +443,7 @@ def _llm_tokens_ok(path: Path) -> int:
 
 def _security_violations() -> dict:
     denies = violations = 0
-    for item in _iter_jsonl(config.META / "actions-audit.jsonl"):
+    for item in _iter_jsonl(config.AUDIT / "actions-audit.jsonl"):
         action = str(item.get("action") or "")
         if action == "policy.deny":
             denies += 1

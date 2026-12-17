@@ -339,7 +339,10 @@ async def patch_account(acc_id: str, payload: dict) -> dict:
     accs = _accounts()
     acc = _find(accs, acc_id)
     if acc.get("provider") in exchange_mail.PROVIDERS:
-        if payload.get("collect") or payload.get("send") or payload.get("password"):
+        # collect разрешён: EWS-сбор только для чтения (FindItem/GetItem),
+        # его ждёт inbox_collector. send/password для exchange по-прежнему
+        # только через повторное подключение.
+        if payload.get("send") or payload.get("password"):
             raise HTTPException(400, "Этот ящик доступен для ручного чтения. Для смены входа подключите его заново.")
     if payload.get("send") and not acc.get("smtp_host"):
         raise HTTPException(400, "для отправки нужен smtp_host")

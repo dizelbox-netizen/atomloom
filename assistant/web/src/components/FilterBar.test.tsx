@@ -38,3 +38,9 @@ describe("FilterBar (уточнения владельца T967, 14.11 17:12)", 
     expect(row.className).not.toContain("overflow-x-auto");
   });
 });
+
+it("отражает выбранный дополнительный статус в обеих версиях фильтра", () => {
+  const { getByLabelText } = render(<FilterBar value="blocked" onChange={() => {}} counts={{ blocked: 4 }} />);
+  expect(getByLabelText("Другие фильтры задач")).toHaveValue("blocked");
+  expect(getByLabelText("Фильтр задач")).toHaveValue("blocked");
+});

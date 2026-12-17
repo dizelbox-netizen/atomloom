@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** «Чему я научился» (промпт 04/30, T1513): подтверждение правил,
  *  извлечённых из исправлений владельца. Карточка предложения «до/после/
  *  где применять», правка текста и scope перед утверждением, история
@@ -6,7 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   disableLearningRule,
-  enableLearningRule,
+  enableLearningRule, savePreference, removePreference,
   approveLearningRule,
   getLearningProposals,
   getLearningRuleUsage,
@@ -75,6 +76,8 @@ function parseTags(s: string): string[] {
 }
 
 export default function LearningWindow({ onClose }: { onClose: () => void }) {
+  const [preference, setPreference] = useState("");
+  const [tags, setTags] = useState("");
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [rules, setRules] = useState<LearningRule[]>([]);
   const [stats, setStats] = useState<LearningStats | null>(null);
@@ -149,31 +152,42 @@ export default function LearningWindow({ onClose }: { onClose: () => void }) {
     : "";
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Чему я научился</h2>
-          <p className="text-xs text-muted">
-            Правила из ваших исправлений. Действуют только после подтверждения. {statsLine}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="learning">
+      <SectionHeader id="learning" onClose={onClose} subtitle={<>Правила из ваших исправлений действуют только после подтверждения. {statsLine}</>}>
           <button onClick={() => void reload()} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">
             Обновить
           </button>
-          <button onClick={onClose} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {loading && <p role="status" className="text-muted">Загрузка…</p>}
         {error && <p role="alert" className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{error}</p>}
         {notice && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{notice}</p>}
         {!enabled && (
           <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">
-            Обучение выключено (флаг ASSISTANT_PREFERENCES=0) — правила не предлагаются и не применяются.
+            Обучение отключено. Ассистент пока не предлагает и не применяет правила.
           </p>
         )}
 
+        {enabled && <form className="mb-5 space-y-2 rounded-xl border border-edge bg-panel p-4 text-sm" onSubmit={e => {
+          e.preventDefault();
+          void run("Предпочтение сохранено", async () => {
+            await savePreference(preference, parseTags(tags)); setPreference(""); setTags("");
+          });
+        }}>
+          <h3 className="font-semibold">Мои предпочтения</h3>
+          <input className="w-full rounded-lg border border-edge bg-panel-2 p-2" value={preference} onChange={e => setPreference(e.target.value)}
+            aria-label="Предпочтение" maxLength={1000} placeholder="Например, начинай ответ в треде с причины и ссылки на источник" />
+          <div className="flex flex-wrap gap-2"><input className="min-w-0 grow rounded-lg border border-edge bg-panel-2 p-2" value={tags}
+            aria-label="Теги предпочтения" placeholder="Теги через запятую. Без тегов — для всех задач" onChange={e => setTags(e.target.value)} />
+            <button className="rounded-lg bg-accent px-4 py-2 text-white" disabled={!preference.trim() || loading}>Запомнить</button></div>
+          <p className="text-xs text-muted">Правило получат исполнители подходящих задач. Не указывайте пароли и личные данные.</p>
+          <details className="text-xs"><summary>Удалить сохранённое правило</summary>
+            {rules.map(r => <div className="my-2 flex justify-between gap-2" key={r.rule_id}><span>{r.text}</span>
+              <button type="button" className="text-bad" onClick={() => {
+                if (confirm("Удалить правило «" + r.text + "»?")) void run("Правило удалено", () => removePreference(r.rule_id));
+              }}>Удалить</button></div>)}
+          </details>
+        </form>}
         <section aria-label="Предложения правил">
           <h3 className="text-xs font-semibold text-muted">Ждут вашего решения</h3>
           {!loading && proposals.length === 0 && (

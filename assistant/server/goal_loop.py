@@ -25,9 +25,10 @@ scheduler.tick (после maintenance_tick workflow), сбой не валит 
 """
 from __future__ import annotations
 
-from server import events, goals, results, store
+from datetime import datetime, timezone
 
-_VERIFY_OUTCOMES = ("verified", "completed_unverified")
+from server import events, goal_program, goal_search, goals, results, store
+
 
 
 def _emit(etype: str, goal_id: str, payload: dict) -> None:
@@ -51,7 +52,7 @@ def _quality_blocking(task_id: str) -> list:
     """Незакрытые блокирующие проверки качества задачи-итерации."""
     try:
         from server import quality
-        return quality.blocking(task_id)
+        return quality.blocking(store.read_task(task_id) or {})
     except Exception:
         return []
 
@@ -69,6 +70,7 @@ def goal_view(goal_id: str) -> dict:
                        "current_step": "", "result_outcome": "",
                        "verified": None, "blockers": []}
     if task:
+        iteration["result"] = str(task.get("result") or "")[:2000]
         iteration["status"] = str(task.get("status") or "")
         iteration["assignee"] = str(task.get("assignee") or "")
         plan = task.get("plan") or []
@@ -134,7 +136,7 @@ def goal_view(goal_id: str) -> dict:
 
     # решения владельца (§7.1): что именно нужно от владельца
     view["decisions_needed"] = (
-        [str(run.get("next_action") or "")]
+        [view["search"]["reason"], view["search"]["question"]]
         if run.get("stage") == goals.RUN_NEEDS_OWNER else [])
     return view
 
@@ -145,10 +147,12 @@ def _adapt_needs_owner(doc: dict, next_action: str, detail: str,
         doc["goal_id"], stage=goals.RUN_NEEDS_OWNER,
         next_action=next_action, event="adapt_needs_owner", detail=detail)
     if changed:
-        _emit("GOAL_NEEDS_OWNER", doc["goal_id"], payload)
+        _emit("GOAL_NEEDS_OWNER", doc["goal_id"], {
+            **payload, "title": doc["title"],
+            "reason": f"{next_action[:155]} {goal_search.question(doc)[:140]}"})
 
 
-def _adapt_goal(doc: dict) -> None:
+def _adapt_goal(doc: dict, *, measure: bool = False) -> None:
     """ADAPT (фазы 3/5): цель не достигнута, лимиты итераций и бюджета
     ещё есть (evaluate уже проверил) — интеллектуальный анализ неудачи
     (goal_failure.analyze_failure: причины с наблюдениями) и выбор
@@ -174,18 +178,37 @@ def _adapt_goal(doc: dict) -> None:
             from server import uncertainty
             summary = uncertainty.summary(task_id)
             if not summary.get("allow_auto"):
-                blocking = ", ".join(summary.get("blocking") or [])
+                blocking = ", ".join(
+                    item["statement"] for item in
+                    uncertainty.list_uncertainties(task_id, unresolved=True)["items"]
+                    if item.get("impact") == "high")[:250]
                 _adapt_needs_owner(
                     doc,
-                    f"нерешённые high-impact неопределённости ({blocking}): "
-                    "авто-адаптация заблокирована — нужны факты или решение "
-                    "владельца",
+                    f"Осталась существенная неопределённость. {blocking}",
                     f"task={task_id}",
                     {"reason": "uncertainty blocking", "task_id": task_id,
                      "blocking": summary.get("blocking") or []})
                 return
-        except Exception:
-            pass  # реестр неопределённостей недоступен — не блокируем адаптацию
+        except Exception as exc:
+            _adapt_needs_owner(doc, "Не удалось проверить ограничения задачи.",
+                               str(exc)[:200], {})
+            return
+
+    if measure:
+        if (not doc.get("program") and len(run["task_ids"]) >= doc["max_iterations"]) or goals._limit_stop(doc, run):
+            _adapt_needs_owner(doc, "Нет измерения. Исчерпан лимит на дополнительную проверку.",
+                               f"task={task_id}", {})
+            return
+        focus = "Восстановить измерение по артефактам завершённой задачи и независимо проверить его"
+        goals.observe_run(goal_id, stage=goals.RUN_PLANNED, next_action=focus,
+                          event="measurement_missing", detail=f"task={task_id}")
+        try:
+            goals.next_iteration(goal_id, actor="goal-loop", note=f"Нет оценки задачи {task_id}",
+                                 choice=dict(action="MEASURE", focus=focus))
+        except Exception as exc:
+            _adapt_needs_owner(doc, "Не удалось поставить задачу проверки измерения.",
+                               str(exc)[:200], {})
+        return
 
     # Фаза 5: анализ неудачи с наблюдениями + выбор действия
     action = None
@@ -225,29 +248,12 @@ def _adapt_goal(doc: dict) -> None:
     except Exception:
         pass  # анализ недоступен — прежнее поведение (контекст неудачи)
 
-    note_parts: list[str] = []
     last = run.get("last_evaluation") or {}
-    if last:
-        note_parts.append(f"observed={last.get('observed_value')}"
-                          + (f"; {str(last.get('note'))}"
-                             if last.get("note") else ""))
-    if action:
-        primary = (analysis.get("primary") or {}) if analysis else {}
-        ev = "; ".join((primary.get("observations")
-                        or action.get("evidence") or [])[:2])
-        note_parts.append(
-            f"причина: {primary.get('label') or 'не установлена'}"
-            + (f" ({ev[:200]})" if ev else "")
-            + f"; действие: {action['action']} — {action['reason']}")
-        try:
-            run_doc = goals.get_goal(goal_id)
-            run_doc["run"].setdefault("adapt_actions", []).append(dict(
-                action=action["action"],
-                category=action.get("category") or "",))
-            goals._save(run_doc)
-        except Exception:
-            pass
-    note = "; ".join(note_parts)
+    action = action or dict(action="RESEARCH", category="unknown")
+    cat = action.get("category") or "unknown"
+    primary = analysis.get("primary") or {}
+    note = (f"observed={last.get('observed_value')}. {str(last.get('note') or '')[:300]} "
+            f"причина: {primary.get('label') or 'не установлена'}")
     # Фаза 6 (§6.2): опыт значимой итерации — в долговременную память
     # (pitfall, status=proposed: неподтверждённый вывод не становится
     # «проверенным знанием»)
@@ -261,7 +267,8 @@ def _adapt_goal(doc: dict) -> None:
             strategy=", ".join(tools) or str(plan_doc.get("mode") or
                                               "базовый воркфлоу"),
             outcome="failed",
-            hypothesis=(doc.get("spec") or {}).get("expected_result") or "",
+            hypothesis=(last.get("report") or {}).get("hypothesis") or
+                       (doc.get("spec") or {}).get("expected_result") or "",
             observed=last.get("observed_value"),
             target=doc.get("target"),
             cause=(analysis.get("primary") or {}) if analysis else None,
@@ -272,24 +279,75 @@ def _adapt_goal(doc: dict) -> None:
             actor="goal-loop")
     except Exception:
         pass  # запись опыта не блокирует адаптацию
-    if action and action["action"] in ("ASK_OWNER", "STOP"):
-        label = ("требуется решение владельца" if action["action"] == "ASK_OWNER"
-                 else "выполнение остановлено как нецелесообразное")
-        _adapt_needs_owner(
-            doc, f"{note} → {label}", note[:200],
-            {"reason": action["action"], "analysis": {
-                k: analysis.get(k) for k in ("determined", "progress")
-                if k in analysis}})
+    # Исполнитель может предложить несколько опытов. Проверяем один за раз,
+    # сохраняя неиспользованные варианты на случай опровержения гипотезы.
+    checks = doc["evaluations"]
+    empty = last.get("progress_kind") == "flat"
+    twice = empty and len(checks) >= 2 and checks[-2].get("progress_kind") == "flat"
+    owner_input = (run.get("adapt_actions") or [{}])[-1].get("action") == "OWNER_INPUT"
+    reason = ""
+    if (last.get("report") or {}).get("question"):
+        reason = "Для следующего шага исполнителю нужен ваш ответ."
+    elif action["action"] == "STOP" or (action["action"] == "ASK_OWNER" and (
+            not doc.get("program") or cat == "needs_human")):
+        reason = str(action.get("reason") or "Дальше нужен ваш выбор.")
+    elif twice and not owner_input:
+        reason = "Две проверки подряд не улучшили показатель и не дали нового вывода с доказательствами."
+    method = action["action"]
+    if empty and cat in ("metric_not_met", "insufficient_data", "bad_plan", "unknown"):
+        method = "RESEARCH"
+    step = (goal_program.choose(doc) if doc.get("program")
+            else goal_search.direction(doc, method))
+    if reason or not step:
+        _adapt_needs_owner(doc, reason or "Все предложенные подходы уже проверены.",
+                           note[:200], {"reason": cat})
         return
+    step["category"] = cat
+    note += f". действие: {step['focus']}"
     try:
-        goals.next_iteration(goal_id, actor="goal-loop", note=note)
+        goals.next_iteration(goal_id, actor="goal-loop", note=note, choice=step)
         _emit("GOAL_ADAPTED", goal_id,
               {"iteration": run.get("iteration"), "note": note[:200],
-               "action": (action or {}).get("action", "")})
-    except Exception as e:  # noqa: BLE001 — сбой адаптации не валит тик
-        _adapt_needs_owner(
-            doc, f"авто-адаптация не удалась: {e}. Решение владельца",
-            str(e)[:200], {"reason": "adapt_failed", "error": str(e)[:200]})
+               "action": step["action"]})
+    except goals.GoalError as exc:
+        if exc.code not in ("bad_status", "bad_stage", "stale_iteration"):
+            _adapt_needs_owner(doc, exc.message, exc.code, {})
+    except Exception as exc:
+        _adapt_needs_owner(doc, "Не удалось запустить следующий шаг.",
+                           str(exc)[:200], {})
+
+
+def _watch_progress(doc: dict, task: dict) -> None:
+    """Heartbeat говорит о живом процессе, но не доказывает сделанную работу."""
+    run = doc["run"]
+    done = sum(1 for step in task.get("plan") or [] if isinstance(step, dict) and step.get("done"))
+    checkpoint = run.get("checkpoint") or {}
+    if done > checkpoint.get("done", 0):
+        run["checkpoint"] = dict(done=done, at=goals._now_iso())
+        run.pop("warning", None)
+        goals._save(doc)
+        return
+    start = checkpoint.get("at") or run.get("step_started_at") or doc["updated_at"]
+    if run.get("warning") or goals._run_elapsed_s(dict(started_at=start)) < 1800:
+        return
+    warning = "За 30 минут нет нового измерения или завершённого пункта плана. Проверьте ход задачи."
+    run["warning"] = warning
+    doc["revision"] += 1
+    goals._append(doc, "progress_delayed", "goal-loop", warning)
+    _emit("GOAL_PROGRESS_DELAYED", doc["goal_id"],
+          {"title": doc["title"], "reason": warning, "task_id": task["id"]})
+
+
+@goals._locked
+def _observe_current(goal_id: str) -> None:
+    doc = goals.get_goal(goal_id)
+    if doc["status"] == goals.GOAL_ACTIVE:
+        try:
+            if doc.get("program"):
+                goal_program.checkpoint(doc)
+            _observe_goal(doc)
+        except goals.GoalError as exc:
+            _adapt_needs_owner(doc, exc.message, exc.code, {})
 
 
 def _observe_goal(doc: dict) -> None:
@@ -312,25 +370,62 @@ def _observe_goal(doc: dict) -> None:
     status = str(task.get("status") or "")
     outcome = results.get_outcome(task_id)
 
-    # ADAPT: итерация заблокирована — цель не продолжает молча
-    if status == "blocked":
-        reason = str(task.get("result") or "")[:300] or "причина не указана"
-        goals.observe_run(
-            goal_id, stage=goals.RUN_NEEDS_OWNER,
-            next_action=(f"итерация заблокирована: {reason}. Решение "
-                         "владельца — возобновить задачу, скорректировать "
-                         "цель или закрыть как не достигнутую"),
-            event="iteration_blocked", detail=f"task={task_id}")
-        _emit("GOAL_ITERATION_BLOCKED", goal_id,
-              {"task_id": task_id, "reason": reason})
-        _emit("GOAL_NEEDS_OWNER", goal_id,
-              {"reason": "iteration blocked", "task_id": task_id})
+    if run.get("deferred_answer") and doc.get("program"):
+        if stop := goals._limit_stop(doc, run):
+            _adapt_needs_owner(doc, stop, task_id, {})
+        elif not goal_program.due(doc, datetime.now(timezone.utc)):
+            goals.next_iteration(goal_id, actor="owner", note=run["deferred_answer"])
         return
 
-    # ADAPT (фаза 3): после неудачной оценки (лимиты есть, задача не
-    # заблокирована) — тик сам запускает следующую ограниченную итерацию
-    if run.get("stage") == goals.RUN_PLANNED:
-        _adapt_goal(doc)
+    # ADAPT: итерация заблокирована — цель не продолжает молча
+    if status in ("blocked", "failed", "dropped", "archived"):
+        reason = str(task.get("result") or "Исполнитель не смог завершить проверку.")[:250]
+        _adapt_needs_owner(doc, reason, f"task={task_id}", {"task_id": task_id})
+        return
+
+    if status == "waits_owner":
+        return  # вопрос уже задан в задаче, не создавать конкурирующую итерацию
+    if status != "done":
+        _watch_progress(doc, task)
+        if run.get("pending") and status in ("review", "in_progress"):
+            return
+        if run.get("stage") == goals.RUN_PLANNED:
+            return  # evaluate до release: дождаться завершения и ревью
+    elif doc.get("program") and run.get("pending"):
+        if _quality_blocking(task_id):
+            _adapt_needs_owner(doc, "Остались замечания к качеству отчёта.", task_id, {})
+        elif outcome == "verified":
+            try:
+                goal_program.accept(doc, task)
+            except goals.GoalError as exc:
+                _adapt_needs_owner(doc, exc.message, exc.code, {})
+        elif outcome in ("rejected", "needs_rework", "completed_unverified"):
+            _adapt_needs_owner(doc, "Отчёт не прошёл независимую проверку.", task_id, {})
+        elif goals._run_elapsed_s(dict(started_at=run.get("stage_since"))) >= 1800:
+            _adapt_needs_owner(doc, "Задача завершена, но за 30 минут независимая проверка отчёта не началась.",
+                               task_id, {})
+        else:
+            _watch_progress(doc, task)
+        return
+    elif run.get("stage") == goals.RUN_PLANNED:
+        if doc.get("program") and (stop := goals._limit_stop(doc, run)):
+            _adapt_needs_owner(doc, stop, task_id, {})
+            return
+        if doc.get("program") and not (
+                (run.get("last_evaluation") or {}).get("report") or {}).get("question"):
+            when = goal_program.due(doc, datetime.now(timezone.utc))
+            if when:
+                if run.get("waiting_until") != when:
+                    run["waiting_until"] = when
+                    run["next_action"] = "Жду новых данных или следующего периода работы"
+                    doc["revision"] += 1
+                    goals._append(doc, "waiting_until", "goal-loop", when)
+                return
+        if outcome in ("needs_rework", "rejected") or _quality_blocking(task_id):
+            _adapt_needs_owner(doc, "Проверка качества отклонила результат шага.",
+                               f"task={task_id}", {})
+        else:
+            _adapt_goal(doc)
         return
 
     if status == "done":
@@ -354,12 +449,21 @@ def _observe_goal(doc: dict) -> None:
             if changed:
                 _emit("GOAL_ITERATION_REWORK", goal_id,
                       {"task_id": task_id, "outcome": outcome})
-        elif outcome in _VERIFY_OUTCOMES or outcome == "verification_pending":
+        else:
+            if (run.get("stage") == goals.RUN_VERIFYING and
+                    goals._run_elapsed_s(dict(started_at=run.get("stage_since")
+                                              or doc["updated_at"])) >= 600):
+                # Одна независимая проверка вместо бесконечного ожидания evaluate.
+                prior = run.get("adapt_actions") or []
+                if (prior and prior[-1]["action"] == "MEASURE") or _quality_blocking(task_id):
+                    _adapt_needs_owner(doc, "Не удалось получить проверяемое измерение.",
+                                       f"task={task_id}", {})
+                else:
+                    _adapt_goal(doc, measure=True)
+                return
             changed = goals.observe_run(
                 goal_id, stage=goals.RUN_VERIFYING,
-                next_action=("итерация завершена и проверена: требуется "
-                             f"измерение метрики — evaluate цели {goal_id} "
-                             "с доказательствами"),
+                next_action="Жду измерение метрики. Через 10 минут проверю, поступил ли отчёт.",
                 event="awaiting_evaluation", detail=f"task={task_id}")
             if changed:
                 _emit("GOAL_WAITING_EVALUATION", goal_id,
@@ -379,13 +483,15 @@ def tick_goals() -> list[str]:
     целей, по которым зафиксировано изменение. Сбой одной цели не
     останавливает остальные."""
     touched: list[str] = []
-    for doc in goals.goals_list():
+    # Если осталось мало общих слотов, сначала оцениваем варианты с большей отдачей.
+    # Наблюдение и ревью ни одной цели при этом не пропускаем.
+    for doc in sorted(goals.goals_list(), key=goal_program.priority, reverse=True):
         goal_id = str(doc.get("goal_id") or "")
         if doc.get("status") != goals.GOAL_ACTIVE:
             continue
         try:
             before = (doc.get("run") or {}).get("stage")
-            _observe_goal(goals.get_goal(goal_id))
+            _observe_current(goal_id)
             after = (goals.get_goal(goal_id).get("run") or {}).get("stage")
             if before != after:
                 touched.append(goal_id)

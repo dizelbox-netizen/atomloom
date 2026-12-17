@@ -1,8 +1,8 @@
 """Файловый watcher: превращает прямые правки state/ в WS-события.
 
 Зачем: интерактивный o3-агент (исполнитель) пишет статус/результат прямо в
-state/tasks/*.md и шаги в state/runtime/*.log — сервер об этом не узнаёт и UI не
-обновляется. Watcher следит за state/tasks, state/runtime, state/context и
+state/tasks/*.md и шаги в state/logs/*.log — сервер об этом не узнаёт и UI не
+обновляется. Watcher следит за state/tasks, state/logs, state/context и
 state/knowledge и пушит события клиентам, чтобы всё в ассистенте обновлялось
 динамично, без перезагрузки страницы.
 
@@ -11,6 +11,7 @@ state/knowledge и пушит события клиентам, чтобы всё
 задач, которые сейчас НЕ исполняются runner'ом/агентом (они исполняются только
 в задачном режиме; для интерактивного агента — нет).
 """
+import os
 import threading
 from pathlib import Path
 
@@ -41,8 +42,8 @@ def _is_running(task_id: str) -> bool:
 
 # --- состояния и диффы (чистые функции, покрыты тестами) --------------------
 
-def tasks_diff(old: dict[str, tuple[int, int]],
-               new: dict[str, tuple[int, int]]) -> tuple[list[str], list[str], list[str]]:
+def tasks_diff(old: dict[str, tuple[int, ...]],
+               new: dict[str, tuple[int, ...]]) -> tuple[list[str], list[str], list[str]]:
     """Возвращает (созданные, изменённые, удалённые) id по снапшотам
     {id: (mtime_ns, size)}."""
     created = [t for t in new if t not in old]
@@ -51,16 +52,12 @@ def tasks_diff(old: dict[str, tuple[int, int]],
     return created, changed, removed
 
 
-def task_snapshot() -> dict[str, tuple[int, int]]:
-    snap: dict[str, tuple[int, int]] = {}
+def task_snapshot() -> dict[str, tuple[int, ...]]:
+    snap: dict[str, tuple[int, ...]] = {}
     if not config.TASKS.exists():
         return snap
-    for p in config.TASKS.rglob("*.md"):
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        snap[p.stem] = (st.st_mtime_ns, st.st_size)
+    for p, st in store.task_files():
+        snap[p.stem] = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
     return snap
 
 
@@ -72,13 +69,14 @@ def log_delta(path: Path, offset: int) -> tuple[int, list[str]]:
     строку с новой строкой.
     """
     try:
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            size = stream.seek(0, 2)
+            if size <= offset:
+                return size, []
+            stream.seek(offset)
+            raw = stream.read(size - offset)
     except OSError:
         return offset, []
-    size = len(data)
-    if size <= offset:
-        return size, []
-    raw = data[offset:]
     if not raw.endswith(b"\n"):
         cut = raw.rfind(b"\n")
         if cut == -1:
@@ -91,30 +89,42 @@ def log_delta(path: Path, offset: int) -> tuple[int, list[str]]:
     return offset + len(raw), lines
 
 
-def _fingerprint(dir_path: Path) -> tuple[int, int]:
+def _fingerprint(dir_path: Path) -> tuple[int, ...]:
     """Лёгкий отпечаток каталога: (макс. mtime_ns, сумма размеров) по файлам."""
     if not dir_path.exists():
         return (0, 0)
     mtime = 0
     total = 0
-    for p in dir_path.iterdir():
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        if not p.is_file():
-            continue
-        mtime = max(mtime, st.st_mtime_ns)
-        total += st.st_size
+    with os.scandir(dir_path) as entries:
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            mtime = max(mtime, st.st_mtime_ns)
+            total += st.st_size
     return (mtime, total)
 
 
 # --- тик и жизненный цикл ---------------------------------------------------
 
 def make_state() -> dict:
+    tasks = store.observe_task_files()
+    # Existing logs are history (served by /log), not new WebSocket events.
+    logs = {}
+    for p in config.LOGS.glob("*.log"):
+        if p.stem in tasks and not p.is_symlink():
+            try:
+                logs[p.stem] = p.stat().st_size
+            except OSError:
+                continue
     return {
-        "tasks": task_snapshot(),
-        "logs": {},
+        "tasks": tasks,
+        "logs": logs,
         "context": _fingerprint(config.CONTEXT),
         "knowledge": _fingerprint(config.KNOWLEDGE),
     }
@@ -123,7 +133,7 @@ def make_state() -> dict:
 def tick(emit, state: dict) -> None:
     """Один проход watcher'а. emit(event) вызывается для каждого WS-события."""
     # задачи: новый файл / изменение / удаление
-    snap = task_snapshot()
+    snap = store.observe_task_files()
     created, changed, removed = tasks_diff(state["tasks"], snap)
     for tid in created:
         with store._WRITE_LOCK:
@@ -145,6 +155,8 @@ def tick(emit, state: dict) -> None:
                 store._index_upsert(card)
             else:
                 try:
+                    from server import board_cache
+                    board_cache.invalidate()
                     search_index.remove_task(tid)
                 except Exception:
                     pass  # Markdown/UI stay usable when the optional index fails.
@@ -158,27 +170,29 @@ def tick(emit, state: dict) -> None:
     # Горячий путь (лог без нового вывода) — один stat на файл: раньше здесь
     # на КАЖДЫЙ .log делались read_task (парс md) + agent_running каждые 0.4 с
     # (50 полных чтений задач в секунду при 20 логах, фикс 23.10).
-    if config.RUNTIME.exists():
-        for p in sorted(config.RUNTIME.glob("*.log")):
-            tid = p.stem
+    if config.LOGS.exists():
+        with os.scandir(config.LOGS) as entries:
+            logs = [e for e in entries if e.name.endswith(".log") and not e.name.startswith(".")]
+        for entry in logs:
+            tid = entry.name[:-4]
+            if tid not in snap:
+                state["logs"].pop(tid, None)
+                continue
             try:
-                size = p.stat().st_size
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                size = entry.stat(follow_symlinks=False).st_size
             except OSError:
                 continue
             off = state["logs"].get(tid, 0)
             if size < off:
                 off = 0  # файл пересоздан — читаем заново
-            off_new, lines = log_delta(p, off)
-            if off_new == off and not lines:
-                continue  # нет нового вывода — дальше не тратимся
-            if tid not in state["tasks"]:
-                # служебные логи (server.log) — без файла задачи, не стримим
-                state["logs"].pop(tid, None)
+            if size == off:
                 continue
             if _is_running(tid):
-                # движок сам шлёт шаги; просто не отстаём от файла
-                state["logs"].pop(tid, None)
+                state["logs"][tid] = size
                 continue
+            off_new, lines = log_delta(Path(entry.path), off)
             state["logs"][tid] = off_new
             for line in lines:
                 emit({"type": "agent:step", "task_id": tid, "line": line})

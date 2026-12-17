@@ -23,14 +23,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it("открывает прямую ссылку до получения списка", () => {
+it("открывает прямую ссылку до получения списка", async () => {
   vi.mocked(useLiveTasks).mockReturnValue([]);
   window.history.replaceState(null, "", `/?task=${task.id}`);
   render(<App />);
-  expect(screen.getByRole("article", { name: task.id })).toBeInTheDocument();
+  expect(await screen.findByRole("article", { name: task.id })).toBeInTheDocument();
 });
 
-it("открывает ссылку со старым идентификатором, когда задача появилась в списке", () => {
+it("открывает ссылку со старым идентификатором, когда задача появилась в списке", async () => {
   const id = "legacy-task";
   window.history.replaceState(null, "", `/?task=${id}`);
   vi.mocked(useLiveTasks).mockReturnValue([]);
@@ -38,15 +38,28 @@ it("открывает ссылку со старым идентификатор
   expect(screen.queryByRole("article")).toBeNull();
   vi.mocked(useLiveTasks).mockReturnValue([{ ...task, id }]);
   view.rerender(<App />);
-  expect(screen.getByRole("article", { name: id })).toBeInTheDocument();
+  expect(await screen.findByRole("article", { name: id })).toBeInTheDocument();
 });
 
-it("клик по недавнему результату на главной открывает карточку", () => {
+it("клик по недавнему результату на главной открывает карточку", async () => {
   vi.mocked(useLiveTasks).mockReturnValue([task]);
   window.history.replaceState(null, "", "/?page=home");
   render(<App />);
   const recent = screen.getByRole("region", { name: "Недавние результаты" });
   fireEvent.click(within(recent).getByRole("button", { name: /Проверка карточки/ }));
-  expect(screen.getByRole("article", { name: task.id })).toBeInTheDocument();
+  expect(await screen.findByRole("article", { name: task.id })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Чем займёмся?" })).toBeNull();
+});
+
+it("сохраняет адрес открытой задачи и восстанавливает раздел по истории браузера", () => {
+  vi.mocked(useLiveTasks).mockReturnValue([task]);
+  window.history.replaceState(null, "", "/?page=home&theme=light");
+  render(<App />);
+  fireEvent.click(within(screen.getByRole("region", { name: "Недавние результаты" }))
+    .getByRole("button", { name: /Проверка карточки/ }));
+  expect(location.search).toBe(`?theme=light&task=${task.id}`);
+  window.history.replaceState(null, "", "/?page=home&theme=light");
+  fireEvent(window, new PopStateEvent("popstate"));
+  expect(screen.getByRole("heading", { name: "Работа агентов" })).toBeInTheDocument();
+  expect(screen.queryByRole("article")).toBeNull();
 });

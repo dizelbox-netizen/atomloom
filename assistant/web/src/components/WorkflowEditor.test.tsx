@@ -640,7 +640,7 @@ describe("WorkflowEditor", () => {
       { name: "b", deps: ["a"] },
       { name: "c", deps: ["a"] },
     ]);
-    const { container } = render(
+    render(
       <WorkflowEditor wf={g} onChange={vi.fn()} />,
     );
     await waitFor(() =>

@@ -36,4 +36,22 @@ describe("TaskBoard — фильтры и сброс", () => {
     fireEvent.click(screen.getByText("Сбросить"));
     expect(screen.queryByText("Сбросить")).toBeNull();
   });
+
+  it("папка «Избранное» (T3530): показывает только избранные задачи", () => {
+    localStorage.setItem("assistant.pinned", JSON.stringify(["2026-11-14-T102"]));
+    render(<TaskBoard tasks={tasks} selected={null} onSelect={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Избранное/ }));
+    expect(screen.getByText("Анализ погоды")).toBeTruthy();
+    expect(screen.queryByText("Починить композер")).toBeNull();
+    // пустое избранное — понятная заглушка, а не «Задач пока нет»
+    localStorage.setItem("assistant.pinned", "[]");
+  });
+});
+
+it("отличает загрузку и сбой от пустого списка", () => {
+  const view = render(<TaskBoard tasks={[]} sync="loading" selected={null} onSelect={vi.fn()} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Загружаю задачи");
+  expect(screen.queryByText("Актуальных задач нет")).toBeNull();
+  view.rerender(<TaskBoard tasks={[]} sync="error" selected={null} onSelect={vi.fn()} />);
+  expect(screen.queryByText("Актуальных задач нет")).toBeNull();
 });

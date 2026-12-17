@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Умные дайджесты (промпт 12/30, T1508): свежий обзор, история и настройки.
  *  Prod-рассылка выключена по умолчанию; тестовая отправка — только в
  *  разрешённый тестовый чат. */
@@ -89,23 +90,13 @@ export default function DigestsPanel({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Умные дайджесты</h2>
-          <p className="text-xs text-muted">
-            Обзор изменений за окно. Рассылка: {enabled ? "флаг включён, " : "флаг выключен, "}
-            prod-отправка {settings?.send_enabled ? "включена" : "выключена по умолчанию"}.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="digests">
+      <SectionHeader id="digests" onClose={onClose} subtitle={<>Что изменилось за сутки. {enabled && settings?.send_enabled ? "Рассылка включена." : "Рассылка выключена."}</>}>
           <button onClick={() => void reload()} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">
             Обновить
           </button>
-          <button onClick={onClose} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {loading && <p className="text-muted">Загрузка…</p>}
         {error && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{error}</p>}
         {notice && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{notice}</p>}
@@ -115,10 +106,10 @@ export default function DigestsPanel({ onClose }: { onClose: () => void }) {
               <h3 className="font-semibold">Дайджест за сутки</h3>
               <span className="text-xs text-muted">{fmtMskShort(digest.created_at || "")}</span>
             </div>
-            {digest.empty && <p className="mt-2 text-muted">За окно значимых изменений нет.</p>}
+            {digest.empty && <p className="mt-2 text-muted">За сутки значимых изменений нет.</p>}
             {digest.confidence === "partial" && (
               <p className="mt-2 rounded-lg bg-panel-2 p-2 text-xs">
-                ⚠ Данные могут быть неполными (confidence: partial)
+                Получены данные не из всех источников
                 {digest.warnings && digest.warnings.length > 0 && (
                   <span>: {digest.warnings.join("; ")}</span>
                 )}

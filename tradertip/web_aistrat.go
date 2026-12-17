@@ -158,6 +158,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		AvailableDays       []string                     `json:"available_days,omitempty"` // даты с сырыми данными по выбранной акции
 		PreviousSession     string                       `json:"previousSession,omitempty"`
 		Bars                []aiReportBar                `json:"bars,omitempty"`
+		AnnotationIssue     string                       `json:"annotationIssue,omitempty"`
 		Points              []aistrat.LabeledBar         `json:"points,omitempty"` // размеченные BUY/SELL точки
 		ForecastSource      *aistrat.ForecastSource      `json:"forecastSource,omitempty"`
 		ForecastAlternative *aistrat.ForecastAlternative `json:"forecastAlternative,omitempty"`
@@ -201,7 +202,7 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		day, history, resp.PreviousSession = d.aiChartSession(r.Context(), day, ticker, now, latestSession)
 		dayStr = day.Format(time.DateOnly)
 		resp.Day = dayStr
-		if d.ai != nil && !day.After(now) {
+		if d.ai != nil && !day.After(now) && (ticker == "" || requestView != "report") {
 			resp.Points = d.ai.DayPoints(day, ticker)
 			resp.NoBuyPeriods = d.ai.DayNoBuyPeriods(day, ticker)
 		}
@@ -238,6 +239,17 @@ func (d *dashboard) apiAIStrategyHandler(w http.ResponseWriter, r *http.Request)
 		if !closedAt.After(now) && closedAt.Format(time.DateOnly) == dayStr {
 			resp.Bars = append(resp.Bars, aiReportBar{BarRecord: bar, ClosedAt: closedAt, GapBefore: history.gaps[closedAt.UnixNano()]})
 		}
+	}
+	if requestView == "report" && ticker != "" && d.ai != nil && !day.After(now) {
+		// Use the final chart after any fallback. Reading the entire archive
+		// here made an unrelated ticker's bad volume erase valid annotations.
+		observed := make([]aistrat.BarRecord, 0, len(resp.Bars))
+		for _, row := range resp.Bars {
+			if !history.closes.conflictsAt(row.ClosedAt) {
+				observed = append(observed, row.BarRecord)
+			}
+		}
+		resp.Points, resp.NoBuyPeriods, resp.AnnotationIssue = d.ai.ChartLabels(day, ticker, observed, now)
 	}
 	resp.TickerAI = d.aiTickerConsensus(ticker, dayStr)
 	resp.TickerAI.Forecast = aiPriceForecastSummary(history.bars, resp.Forecast, resp.ForecastAlternative, resp.ForecastSource)
@@ -1218,6 +1230,7 @@ func (f *aiTickerForecast) setChartBars(history aiChartData, atClose bool, now t
 
 // aiForecastAtResp содержит наблюдения за сессию и оценки на момент At (HH:MM МСК).
 type aiForecastAtResp struct {
+	HistoryForecast *historyForecast `json:"historyForecast,omitempty"`
 	aiTickerForecast
 	Enabled           bool   `json:"enabled"`
 	At                string `json:"at"`                      // HH:MM (МСК) точки прогноза
@@ -1449,6 +1462,11 @@ func (d *dashboard) apiAIForecastAtHandler(w http.ResponseWriter, r *http.Reques
 	} else {
 		resp.ClassifierArchive = d.classifierForChart(ticker, day, at, now)
 	}
+	historyAt := at
+	if resp.TrajectoryInfo != nil {
+		historyAt = resp.TrajectoryInfo.SelectedAt
+	}
+	resp.HistoryForecast = d.historicalForecast(r.Context(), ticker, historyAt, now, history)
 	resp.setTimeBounds(lastAIChartClose(dayStr, history.bars, now), now)
 	resp.setChartBars(history, d.aiChartResearch != nil, now)
 	_ = json.NewEncoder(w).Encode(resp)

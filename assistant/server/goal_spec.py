@@ -102,7 +102,7 @@ def build_spec(payload: dict, validated: dict) -> dict:
     if not unit:
         unknowns.append("единица метрики не указана — критерий проверяется "
                         "по числу без размерности")
-    if not validated.get("deadline"):
+    if not validated.get("deadline") and not validated.get("program"):
         unknowns.append("срок достижения не указан — лимит итераций "
                         "остаётся единственной временной границей")
 

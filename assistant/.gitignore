@@ -20,3 +20,25 @@ state/leases/
 web/tsconfig.tsbuildinfo
 /.claude-mcp.json
 /.venv-cian/*
+
+# --- данные и разовые артефакты (03.12.2026, задача T3064) ---
+/-o
+/o.json
+/release-t1512.json
+/plan.json
+/config.json
+/experience.md
+/*.png
+/*.m3u8
+/attention-smoke-state/
+/commitments-smoke-state/
+/graphify-out/cache/
+/graphify-out/.graphify_*
+/graphify-out/reflections/
+/scripts/docindex.db
+
+# Локальные ссылки и производные файлы
+/output
+/.playwright-mcp
+/graphify-out
+/screenagent/.install.log

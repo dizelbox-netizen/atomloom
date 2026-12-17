@@ -71,8 +71,9 @@ def _create_active(client, **over):
 
 
 def _evaluate(client, gid, observed, evidence=("metrics:dashboard-1",)):
+    current = goals.get_goal(gid)["run"]["task_ids"][-1]
     return client.post(f"/api/goals/{gid}/evaluate", json=dict(
-        observed_value=observed,
+        task_id=current, observed_value=observed,
         evidence_refs=list(evidence),
         note="снято с дашборда stg"))
 
@@ -217,6 +218,8 @@ def test_metric_not_improved_goal_not_closed(client):
 def test_three_failures_needs_owner_no_infinite_loop(client):
     gid, _ = _create_active(client, max_iterations=3)
     for i, observed in enumerate([380.0, 360.0, 340.0], start=1):
+        if i > 1:
+            assert client.post(f"/api/goals/{gid}/next-iteration").status_code == 200
         r = _evaluate(client, gid, observed=observed)
         assert r.status_code == 200, r.text
         view = r.json()
@@ -231,8 +234,10 @@ def test_three_failures_needs_owner_no_infinite_loop(client):
     r = _evaluate(client, gid, observed=300.0)
     assert r.status_code == 409
     assert r.json()["detail"]["code"] == "bad_status"
-    # решение владельца — расширить лимит и продолжить
-    r = client.post(f"/api/goals/{gid}/next-iteration")
+    # Расширение лимита только с явным ответом владельца.
+    assert client.post(f"/api/goals/{gid}/next-iteration").status_code == 400
+    r = client.post(f"/api/goals/{gid}/next-iteration",
+                    json=dict(answer="Измерить без кэша", max_iterations=4))
     assert r.status_code == 200, r.text
     view = r.json()
     assert view["run"]["stage"] == "executing"
@@ -358,6 +363,7 @@ def test_old_task_api_unaffected(client):
 def test_close_not_achieved_owner_decision(client):
     gid, _ = _create_active(client, max_iterations=2)
     _evaluate(client, gid, observed=390.0)
+    client.post(f"/api/goals/{gid}/next-iteration")
     _evaluate(client, gid, observed=385.0)  # лимит исчерпан
     view = client.get(f"/api/goals/{gid}").json()
     assert view["run"]["stage"] == "needs_owner"
@@ -460,3 +466,89 @@ def test_expired_deadline_needs_owner(client):
     view = r.json()
     assert view["run"]["stage"] == "needs_owner"
     assert "deadline" in view["run"]["next_action"]
+
+
+def test_evaluation_is_bound_to_current_iteration(client):
+    gid, g = _create_active(client)
+    tid = g["run"]["task_ids"][0]
+    data = dict(task_id=tid, observed_value=400, evidence_refs=["metrics:first"])
+    path = f"/api/goals/{gid}/evaluate"
+    assert client.post(path, json=data).status_code == 200
+    assert client.post(path, json=data).status_code == 409
+    client.post(f"/api/goals/{gid}/next-iteration")
+    assert client.post(path, json=data).status_code == 409
+    assert client.post(path, json=dict(observed_value=300, evidence_refs=["metrics:first"])).status_code == 409
+    assert len(goals.get_goal(gid)["evaluations"]) == 1
+
+
+def test_consultation_renews_only_expired_window_and_carries_answer(client):
+    gid, g = _create_active(client)
+    doc = goals.get_goal(gid)
+    doc["run"]["started_at"] = "2024-01-01T00:00:00+00:00"
+    goals._save(doc)
+    _evaluate(client, gid, 400)
+    path = f"/api/goals/{gid}/next-iteration"
+    assert client.post(path, json=dict(answer="Изучить профили")).status_code == 400
+    data = dict(answer="Изучить профили", renew_window=True)
+    assert client.post(path, json={**data, "revision": 1}).status_code == 409
+    r = client.post(path, json=data)
+    assert r.status_code == 200
+    run = r.json()["run"]
+    assert run["started_at"].startswith("2024") and run["window_started_at"]
+    assert "Изучить профили" in store.read_task(run["task_ids"][-1])["text"]
+    assert client.post(path, json=data).status_code == 409
+
+
+def test_all_declared_checks_need_measurement_sources(client):
+    gid, _ = _create_active(client, success_criteria=["Суд", "Проверка в Sandbox"])
+    path = f"/api/goals/{gid}/evaluate"
+    data = dict(observed_value=290, evidence_refs=["metrics:test", "metrics:sandbox"])
+    assert client.post(path, json=data).status_code == 400
+    assert client.post(path, json={**data, "report": {"checks": ["metrics:test", "missing"]}}).status_code == 400
+    data["report"] = {"checks": data["evidence_refs"]}
+    assert client.post(path, json=data).json()["status"] == "achieved"
+
+
+def test_enroll_legacy_goal_requires_owner_revision_and_preserves_criteria(client, monkeypatch):
+    from server import goals_api
+    gid, current = _create_active(client, max_iterations=1, success_criteria=["Отдельная проверка"])
+    store.update_task(current["run"]["task_ids"][0], status="done")
+    waiting = _evaluate(client, gid, 380).json()
+    url = f"/api/goals/{gid}/next-iteration"
+    body = dict(answer="Проверить на новых данных", max_iterations=6,
+                program={"months": 24, "daily_tasks": 2}, revision=waiting["revision"])
+    assert client.post(url, json={**body, "revision": 0}).status_code == 409
+    assert client.post(url, json={**body, "answer": ""}).status_code == 400
+    with monkeypatch.context() as mp:
+        mp.setattr(goals_api, "_actor", lambda req: "codex")
+        assert client.post(url, json=body).status_code == 403
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["program"]["months"] == 24
+    assert result["portfolio"]["day_used"] == result["portfolio"]["window_used"] == 1
+    assert len(result["run"]["task_ids"]) == 2
+    assert result["spec"] == current["spec"] and result["baseline"] == current["baseline"]
+    assert result["last_evaluation"] == waiting["last_evaluation"]
+    assert client.post(url, json=body).status_code == 409
+    assert client.get(f"/api/goals/{gid}/research").json() == {"items": [], "total": 0}
+
+
+@pytest.mark.parametrize("settings", [
+    {"months": True}, {"months": 121}, {"daily_tasks": 0}, {"monthly_profit": "NaN"},
+    {"daily_tasks": 3.1}, {"monthly_profit": -1}, {"monthly_profit": "0.009"},
+])
+def test_program_settings_validation(client, settings):
+    assert client.post("/api/goals", json=_goal_payload(program=settings)).status_code == 400
+
+
+def test_learning_snapshot_does_not_train_on_get(client, monkeypatch):
+    from server import research_archive
+    monkeypatch.setattr(research_archive, "train", lambda: pytest.fail("GET запустил импорт"))
+    doc = client.post("/api/goals", json=_goal_payload(title="Проверить TraderTip")).json()
+    result = client.get("/api/goals/" + doc["goal_id"] + "/learning")
+    assert result.status_code == 200
+    data = result.json()
+    assert data["applied"] == 0 and len(data["models"]) == 10
+    assert data["archive"] is None
+    assert client.get("/api/goals/bad-id/learning").status_code == 404

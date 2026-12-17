@@ -3,8 +3,8 @@
 // Синтезаторы речи плохо читают сокращения и символы: «~1-2 с» звучит как
 // «тильда один два эс», «пауза/стоп» — как «пауза слэш стоп». Модуль
 // разворачивает такие конструкции в естественные слова («примерно одну-две
-// секунды», «пауза или стоп»), возвращает ё и — только для нейроголоса
-// edge-tts — расставляет знаки ударения (U+0301): движок их учитывает
+// секунды», «пауза или стоп»), возвращает ё и — для Piper и Microsoft
+// — расставляет знаки ударения (U+0301): движок их учитывает
 // и меняет произношение (проверено на живом синтезе: за́мок/замо́к дают
 // разный звук).
 
@@ -83,7 +83,7 @@ export function numberToWords(
   gender: SpeechGender = "m",
   cs: NumberCase = "nom",
 ): string {
-  if (!Number.isFinite(n) || n < 0 || n >= 1e9) return String(n);
+  if (!Number.isSafeInteger(n) || n < 0 || n >= 1e9) return String(n);
   const millions = Math.floor(n / 1e6);
   const thousands = Math.floor((n % 1e6) / 1000);
   const rest = n % 1000;
@@ -109,6 +109,12 @@ type UnitDef = {
 };
 
 const UNITS: Record<string, UnitDef> = {
+  "руб": { forms: ["рубль", "рубля", "рублей"], gender: "m" },
+  "₽": { forms: ["рубль", "рубля", "рублей"], gender: "m" },
+  "млрд": { forms: ["миллиард", "миллиарда", "миллиардов"], gender: "m" },
+  "кг": { forms: ["килограмм", "килограмма", "килограммов"], gender: "m" },
+  "км": { forms: ["километр", "километра", "километров"], gender: "m" },
+  "минут": { forms: ["минута", "минуты", "минут"], gender: "f" },
   "мкс": { forms: ["микросекунда", "микросекунды", "микросекунд"], gender: "f" },
   "мс": { forms: ["миллисекунда", "миллисекунды", "миллисекунд"], gender: "f" },
   "сек": { forms: ["секунда", "секунды", "секунд"], gender: "f" },
@@ -152,40 +158,114 @@ export function wordRe(word: string, flags = "giu"): RegExp {
   return new RegExp(`${WB_L}${word}${WB_R}`, flags);
 }
 
-// Число (возможно диапазон и ~) + единица: «~1-2 с» → «примерно одну-две секунды».
-// Числа при единицах проговариваются словами: синтезатор читает цифры
-// в именительном падеже («2 секунды» → «два секунды»), а для 1/2 нужен род.
-const NUM_UNIT_RE = /(~\s*)?(\d+)(?:\s*[-–—]\s*(\d+))?\s*([а-яёa-z%]*)/gi;
+const MONTHS = ["", "января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+  "сентября", "октября", "ноября", "декабря"];
+const ORDINAL = ["", "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого",
+  "восьмого", "девятого", "десятого", "одиннадцатого", "двенадцатого", "тринадцатого",
+  "четырнадцатого", "пятнадцатого", "шестнадцатого", "семнадцатого", "восемнадцатого",
+  "девятнадцатого", "двадцатого"];
+const ORDINAL_TENS = ["", "", "двадцатого", "тридцатого", "сорокового", "пятидесятого", "шестидесятого",
+  "семидесятого", "восьмидесятого", "девяностого"];
 
+function ordinal(n: number) {
+  if (n <= 20) return ORDINAL[n];
+  if (n % 10 === 0) return ORDINAL_TENS[n / 10];
+  return numberToWords(n - n % 10) + " " + ORDINAL[n % 10];
+}
+
+function spokenDate(raw: string, year: number, month: number, day: number) {
+  if (!MONTHS[month] || !day || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return raw;
+  let y: string;
+  if (year === 2000) y = "двухтысячного";
+  else if (year % 100) y = numberToWords(year - year % 100) + " " + ordinal(year % 100);
+  else {
+    const centuries = ["", "сотого", "двухсотого", "трёхсотого", "четырёхсотого", "пятисотого",
+      "шестисотого", "семисотого", "восьмисотого", "девятисотого"];
+    y = numberToWords(year - year % 1000) + " " + centuries[(year % 1000) / 100];
+  }
+  return ordinal(day) + " " + MONTHS[month] + " " + y + " года";
+}
+
+function spokenTime(h: number, m: number, s: number | undefined, genitive: boolean) {
+  const part = (value: number, unit: UnitDef) => {
+    const form = genitive ? unit.forms[pluralClass(value) === 0 ? 1 : 2] : unitForm(value, unit);
+    return numberToWords(value, unit.gender, genitive ? "gen" : "nom") + " " + form;
+  };
+  const parts = [part(h, UNITS.ч)];
+  if (m || s) parts.push(part(m, UNITS.мин));
+  if (s) parts.push(part(s, UNITS.с));
+  return parts.join(" ");
+}
+
+const digits = (value: string) => [...value].map(n => numberToWords(Number(n))).join(" ");
+function integer(raw: string, gender: SpeechGender = "m", cs: NumberCase = "nom") {
+  if (/^0\d/.test(raw) || raw.length > 12) return digits(raw);
+  if (raw.length < 10) return numberToWords(Number(raw), gender, cs);
+  const billions = Number(raw.slice(0, -9));
+  const rest = Number(raw.slice(-9));
+  const unit = cs === "gen" ? ["миллиарда", "миллиардов", "миллиардов"] : UNITS.млрд.forms;
+  return numberToWords(billions, "m", cs) + " " + unit[pluralClass(billions)]
+    + (rest ? " " + numberToWords(rest, gender, cs) : "");
+}
+
+function decimal(raw: string) {
+  const [a, b] = raw.split(/[.,]/);
+  if (!b) return integer(a);
+  if (b.length > 4) return integer(a) + " запятая " + digits(b);
+  const one = pluralClass(Number(b)) === 0;
+  const fractions = one ? ["", "десятая", "сотая", "тысячная", "десятитысячная"]
+    : ["", "десятых", "сотых", "тысячных", "десятитысячных"];
+  return integer(a, "f") + (pluralClass(Number(a)) === 0 ? " целая " : " целых ")
+    + numberToWords(Number(b), "f") + " " + fractions[b.length];
+}
+
+const FEMININE = /^(?:задач|заявок|заявк|попыт|запис|ошиб|проверок|проверк|минут|секунд|страниц|проблем|команд|строк|ссыл|недел|нагрузк|посыл|отгруз|причин|верси|машин|публик|операци|папк|очеред|штук|тысяч|копи|смен|таблиц|цифр)/iu;
+const NEUTER = /^(?:писем|письм|сообщени|уведомлени|подтверждени|изменени|окн|событи|решени|вложени|совпадени|правил|задани|место|обновлени)/iu;
+const ACC = /(?:^|\s)(?:за|через|на|про|спустя|нашли|проверили|выполнили|обработали|открыли|обновили|обновил|отправили|отправил|занял[аои]?|закрыли|закрыл|нашёл|проверил|выполнил|обработал|открыл)\s*$/iu;
+const GEN = /(?:^|\s)(?:до|после|около|из|от|более|менее|свыше|без|порядка|против)\s*$/iu;
 function expandNumbersWithUnits(text: string): string {
-  return text.replace(NUM_UNIT_RE, (match, tilde: string | undefined, num1: string, num2: string, unitRaw: string) => {
-    const prefix = tilde ? "примерно " : "";
-    const unitKey = (unitRaw || "").toLowerCase().replace(/\.$/, "");
-    const unit = unitKey ? UNITS[unitKey] : undefined;
-    const n1 = parseInt(num1, 10);
-    if (unit) {
-      if (num2) {
-        const n2 = parseInt(num2, 10);
-        // «одну-две секунды»: после «через/за» нужен винительный,
-        // у неодушевлённых ж.р. от номинатива отличается только «одна».
-        const first = unit.gender === "f" && n1 === 1
-          ? "одну"
-          : numberToWords(n1, unit.gender);
-        return `${prefix}${first}-${numberToWords(n2, unit.gender)} ${unitForm(n2, unit)}`;
-      }
-      // «за 1 секунду»: после предлогов чаще винительный — для ж.р. 1
-      if (unit.gender === "f" && n1 === 1) {
-        const acc = unit.forms[0].replace(/а$/, "у").replace(/я$/, "ю");
-        return `${prefix}одну ${acc}`;
-      }
-      return `${prefix}${numberToWords(n1, unit.gender)} ${unitForm(n1, unit)}`;
+  text = text.replace(/(\d\s*(?:руб|сек|мин|тыс|млн|шт))\.(?=\s+[а-яё])/gu, "$1");
+  const re = /(?<![\p{L}\p{N}_])(~\s*)?([−+-]?)(\d+(?:[.,]\d+)?)(?:\s*[-–—]\s*(\d+(?:[.,]\d+)?))?(?:\s*(%|₽|[а-яёa-z]+)(?![\p{L}\p{N}_]))?/giu;
+  return text.replace(re, (match, approx, sign, first, last, word, at: number) => {
+    const before = text.slice(Math.max(0, at - 40), at);
+    const acc = ACC.test(before);
+    const fromRange = /(?:^|\s)с\s*$/iu.test(before)
+      && (word?.toLowerCase() === "до" || /^\s+до\s+\d/iu.test(text.slice(at + match.length)));
+    const cs = GEN.test(before) || fromRange ? "gen" : "nom";
+    const prefix = (approx ? "примерно " : "") + (sign === "+" ? "плюс " : sign ? "минус " : "");
+    const key = word?.toLowerCase();
+    // «5 с ошибками» — предлог, «5 с.» — единица.
+    const preposition = key === "с" && /^\s+[а-яё]/iu.test(text.slice(at + match.length))
+      && !/^(?:\s+)(?:после|до|на|за|при|и|в|для|вместо|сейчас)(?!\p{L})/iu.test(text.slice(at + match.length));
+    const unit = !preposition && Object.hasOwn(UNITS, key) ? UNITS[key] : undefined;
+    if (!last && cs === "nom" && (key === "руб" || key === "₽") && /^\d+[.,]\d{1,2}$/.test(first)) {
+      const [rubles, fraction] = first.split(/[.,]/);
+      const coins = Number(fraction.padEnd(2, "0"));
+      const amount = Number(rubles) || !coins ? integer(rubles) + " " + unitForm(Number(rubles), UNITS.руб) : "";
+      const change = coins ? numberToWords(coins, "f") + " " + ["копейка", "копейки", "копеек"][pluralClass(coins)] : "";
+      return prefix + [amount, change].filter(Boolean).join(" ");
     }
-    if (num2) {
-      const n2 = parseInt(num2, 10);
-      return `${prefix}от ${numberToWords(n1, "m", "gen")} до ${numberToWords(n2, "m", "gen")}`;
+    const gender = unit?.gender ?? (word && FEMININE.test(word)
+      || /(?:^|\s)(?:выполнена|готова|осталась|найдена|создана|закрыта)\s*$/iu.test(before) ? "f" : "m");
+    const quantity = (value: string) => {
+      if (/[.,]/.test(value)) return decimal(value);
+      let result = integer(value, gender, cs);
+      if (cs === "nom" && acc && gender === "f") result = result.replace(/одна$/, "одну");
+      if (!unit && word && NEUTER.test(word)) result = result.replace(/один$/, "одно");
+      return result;
+    };
+    let quantityText = quantity(first);
+    if (last) {
+      if (unit || word || /[.,]/.test(first + last)) quantityText += "-" + quantity(last);
+      else quantityText = "от " + integer(first, gender, "gen") + " до " + integer(last, gender, "gen");
     }
-    if (tilde) return `примерно ${num1}`;
-    return match;
+    if (!unit) return prefix + quantityText + (word ? " " + word : "");
+    const n = Number(last || first);
+    let suffix = unitForm(n, unit);
+    if (/[.,]/.test(last || first)) suffix = unit.forms[1];
+    else if (cs === "gen") suffix = unit.forms[pluralClass(n) === 0 ? 1 : 2];
+    else if (acc && gender === "f" && pluralClass(n) === 0) suffix = suffix.replace(/а$/, "у").replace(/я$/, "ю");
+    return prefix + quantityText + " " + suffix;
   });
 }
 
@@ -255,32 +335,23 @@ const VARIATION_RE = /\uFE0F/g;
 
 // --- Защита дат, времени и версий -----------------------------------------
 
-// Спаны, которые нельзя трогать числовыми правилами: иначе «2026-11-01»
-// превратится в «от 2026 до 11 до 01».
-const PROTECT_RE = [
-  /\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?/g, // даты и метки времени
-  /\b\d{1,2}:\d{2}(?::\d{2})?\b/g, // время 18:12:50
-  /\d+(?:[.,]\d+)+/g, // версии и десятичные: 7.3.1, 0.93
-  /\b[0-9a-f]{8,}\b/gi, // hex-хэши
-  /\b[\w-]{8,}\.[a-z]{1,4}\b/g, // имена файлов: index-CxDV8LbU.js
-];
-
-function protectSpans(text: string): { text: string; spans: string[] } {
-  const spans: string[] = [];
-  let out = text;
-  for (const re of PROTECT_RE) {
-    out = out.replace(re, (span) => {
-      spans.push(span);
-      return `\uE000${spans.length - 1}\uE000`;
-    });
-  }
-  return { text: out, spans };
+function expandSpecial(text: string): string {
+  return text
+    .replace(/(?<!\d)(\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?!\d)/g, n => n.replace(/\s/g, ""))
+    .replace(/(?<![\p{L}\p{N}])(?:\d{4}-\d\d-\d\d-)?[ТT](\d+)(?![\p{L}\p{N}])/gu,
+      (_, id) => "тэ " + integer(id))
+    .replace(/(?<!\d)(\d{4})-(\d\d)-(\d\d)T?(?=\d{2}:|\D|$)/g,
+      (m, y, mo, d) => spokenDate(m, +y, +mo, +d) + (m.endsWith("T") ? ", " : ""))
+    .replace(/(?<![\d.])(\d{1,2})\.(\d{1,2})\.((?:19|20)\d{2})(?![\d.]\d)/g,
+      (m, d, mo, y) => spokenDate(m, +y, +mo, +d))
+    .replace(/(?<!\d)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?!\d)/g,
+      (_, h, m, s, at: number, line: string) => spokenTime(+h, +m, s === undefined ? undefined : +s,
+        /(?:^|\s)(?:с|до|от|после|около)\s*$/iu.test(line.slice(Math.max(0, at - 20), at))))
+    .replace(/(?<![\p{L}\p{N}])(?:v(?=\d+\.\d+)|(?=\d+\.\d+\.\d+))(\d+(?:\.\d+)+)(?!\d)/giu,
+      (m, v: string) => (/^v/i.test(m) ? "версия " : "") + v.split(".").map(n => integer(n)).join(" точка "))
+    .replace(/(?<!\p{L})(p)(50|90|95|99)(?!\d)/giu, (_, _p, n) => "пэ " + integer(n))
+    .replace(/(ПОЧТА)(\d{6})(?!\d)/gu, (_, name, code) => name + " " + digits(code));
 }
-
-function restoreSpans(text: string, spans: string[]): string {
-  return text.replace(/\uE000(\d+)\uE000/g, (_m, i: string) => spans[parseInt(i, 10)] ?? "");
-}
-
 
 // --- Ё и ударения ----------------------------------------------------------
 
@@ -328,7 +399,7 @@ const YO_RULES: Rule[] = [
   [/четк/giu, reword("четк", "чётк")],
   [/жестк/giu, reword("жестк", "жёстк")],
   [/желт/giu, reword("желт", "жёлт")],
-  [/звезд/giu, reword("звезд", "звёзд")],
+  [wordRe("звезд(ы|ный|ная|ное|ные)?"), reword("звезд", "звёзд")],
   [/щелк/giu, reword("щелк", "щёлк")],
   [/объем/giu, reword("объем", "объём")],
   [/самолет/giu, reword("самолет", "самолёт")],
@@ -364,8 +435,30 @@ const STRESS_RULES: Rule[] = [
   [wordRe("отменена\\u0301?"), "отменена" + STRESS],
   [wordRe("изменена\\u0301?"), "изменена" + STRESS],
   // омонимы, исключённые из ассета
+  [wordRe("готов"), "гото́в"],
+  [wordRe("часа"), "часа́"],
+  [wordRe("минута"), "мину́та"],
+  [wordRe("минуты"), "мину́ты"],
+  [wordRe("заняты"), "за́няты"],
+  [wordRe("созвон"), "созво́н"],
+  [wordRe("оценена"), "оценена́"],
+  [wordRe("создана"), "создана́"],
+  [wordRe("начата"), "начата́"],
+  [wordRe("запущена"), "запу́щена"],
+  [wordRe("обновлена"), "обновлена́"],
+  [wordRe("принято"), "при́нято"],
+  [wordRe("сервисы"), "се́рвисы"],
+  [wordRe("договоры"), "догово́ры"],
+  [wordRe("договор"), "догово́р"],
+  [wordRe("каталог"), "катало́г"],
+  [wordRe("квартал"), "кварта́л"],
+  [wordRe("унифицирована"), "унифици́рована"],
+  [wordRe("проверена"), "прове́рена"],
   [wordRe("времени"), "вре" + STRESS + "мени"],
 ];
+
+const manualStress = new Set(STRESS_RULES.flatMap(([, to]) =>
+  typeof to === "string" ? [to.replace(/\u0301/g, "")] : []));
 
 // --- Словарь ударений (T478) ----------------------------------------------
 
@@ -384,7 +477,9 @@ let stressDictLoad: Promise<void> | null = null;
 /** Лениво загружает словарь ударений (идемпотентно; ошибки глушатся). */
 export function loadStressDictionary(url = "/stress-ru.txt"): Promise<void> {
   if (stressDictLoad) return stressDictLoad;
-  stressDictLoad = fetch(url)
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  stressDictLoad = fetch(url, { signal: controller.signal })
     .then((res) => (res.ok ? res.text() : ""))
     .then((text) => {
       for (const line of text.split("\n")) {
@@ -405,7 +500,10 @@ export function loadStressDictionary(url = "/stress-ru.txt"): Promise<void> {
       }
     })
     .catch(() => {
-      /* словарь недоступен — остаются только ручные правила ударений */
+      /* При следующем запуске повторим загрузку. */
+    }).finally(() => {
+      clearTimeout(timer);
+      if (!stressDict.size) stressDictLoad = null;
     });
   return stressDictLoad;
 }
@@ -414,9 +512,6 @@ export function loadStressDictionary(url = "/stress-ru.txt"): Promise<void> {
 export function stressDictionarySize(): number {
   return stressDict.size;
 }
-
-/** Морфология -ирован-/-ировани-: ударение на «и» перед -ров- (регулярно для всего ряда). */
-const STRESS_IRVAN_RE = /(\p{L}*и)рова(?=(нн|ни|н))/giu;
 
 /**
  * Ставит ударение из словаря на слова без него (U+0301).
@@ -448,6 +543,8 @@ function normalizeExistingStress(text: string): string {
     if (total < 2) return stripped;
     // «ё» всегда ударна — метка не нужна
     if (lower.includes("ё")) return stripped;
+    // Для спорных форм явные правила ниже приоритетнее частотного словаря.
+    if (manualStress.has(lower)) return stripped;
     const pos = stressDict.get(lower);
     // слова нет в словаре: позицию автора не трогаем, но порядок наводим
     if (pos === undefined) return word.replace(/\u0301+/g, "\u0301");
@@ -498,8 +595,9 @@ function applyStressDictionary(text: string): string {
 // --- Главная функция ------------------------------------------------------
 
 export type NormalizeOptions = {
-  /** Расставлять знаки ударения (U+0301) — только для нейроголоса edge-tts. */
+  /** Расставлять знаки ударения (U+0301) — для Piper и Microsoft. */
   stress?: boolean;
+  dictionary?: string;
 };
 
 /**
@@ -509,22 +607,52 @@ export type NormalizeOptions = {
  * - «100 Мбит/с» → «сто мегабит в секунду», «24/7» → «круглосуточно»;
  * - символы → слова (→, №, ±, ≈, ≤, ≥), эмодзи убираются;
  * - возвращает ё («отчеты» → «отчёты»), по opts.stress — ставит ударения.
- * Даты, время и версии не трогает («2026-11-01», «18:12:50», «7.3.1»).
+ * Даты, время, номера задач и версии читаются до обработки диапазонов.
  */
 export function normalizeRussianSpeech(raw: string, opts: NormalizeOptions = {}): string {
   if (!raw) return raw;
-  const { text, spans } = protectSpans(raw);
-  let out = text;
-  // тысячи с пробелом: «1 000 000» → «1000000», иначе прочитается по цифрам
-  for (let i = 0; i < 4; i += 1) {
-    const next = out.replace(/(\d) (\d{3})(?!\d)/g, "$1$2");
-    if (next === out) break;
-    out = next;
+  // Сначала защищаем словарные замены от автоматического пересмотра ударения.
+  const custom = new Map<string, string>();
+  for (const line of (opts.dictionary ?? "").split("\n").slice(0, 100)) {
+    const pos = line.indexOf("=");
+    if (pos <= 0) continue;
+    const key = line.slice(0, pos).trim().toLowerCase();
+    const value = line.slice(pos + 1).trim();
+    if (!key || key.length > 64 || !value || value.length > 120) continue;
+    const pronounced = value.replace(/[а-яё]+/giu, w => {
+      if (!/[а-яё]/u.test(w) || w.includes("ё") || !/[а-яё].*[АЕИОУЫЭЮЯ]|^[АЕИОУЫЭЮЯ][а-яё]/u.test(w)) return w;
+      return w.replace(/[АЕИОУЫЭЮЯ]/u, ch => ch.toLowerCase() + STRESS);
+    });
+    custom.set(key, pronounced);
   }
+  const substitutions: string[] = [];
+  if (custom.size) {
+    const keys = [...custom.keys()].sort((a, b) => b.length - a.length)
+      .map(key => key.replace(/[.*+?^$()|[\]{}\\]/g, "\\$&"));
+    raw = raw.replace(wordRe("(?:" + keys.join("|") + ")"), match => {
+      const replacement = custom.get(match.toLowerCase());
+      if (!replacement || substitutions.length >= 4000) return match;
+      substitutions.push(replacement);
+      return String.fromCharCode(0xe000 + substitutions.length - 1);
+    });
+  }
+  // Не разрываем хеши и другие буквенно-цифровые коды в начале числа.
+  raw = expandSpecial(raw).replace(/(?<![\p{L}\p{N}_])\d+[a-z][a-z0-9_]*(?![\p{L}\p{N}_])/giu, code => {
+    if (Object.hasOwn(UNITS, code.replace(/^\d+/, "").toLowerCase()) || substitutions.length >= 4000) return code;
+    substitutions.push(code);
+    return String.fromCharCode(0xe000 + substitutions.length - 1);
+  });
+  let out = raw
+    .replace(wordRe("OMS", "gu"), "о эм эс")
+    .replace(wordRe("API", "gu"), "эй пи ай")
+    .replace(wordRe("SQL", "gu"), "эс кью эль")
+    .replace(wordRe("HTTP", "gu"), "эйч ти ти пи")
+    .replace(wordRe("ИИ", "gu"), "и и")
+    .replace(wordRe("МСК", "gu"), "по московскому времени");
   // скорости первыми: иначе «5 КБ/с» разберётся как «5 килобайт» + «/с»
   out = expandRates(out);
-  out = expandNumbersWithUnits(out);
   out = expandSlashes(out);
+  out = expandNumbersWithUnits(out);
   for (const [re, to] of SYMBOL_RULES) out = out.replace(re, to);
   out = out.replace(NOISE_RE, " ").replace(VARIATION_RE, "");
   out = applyRules(out, YO_RULES);
@@ -533,10 +661,17 @@ export function normalizeRussianSpeech(raw: string, opts: NormalizeOptions = {})
     // (отчёты цитируют «о́бновлена»/«обновлена́́») — иначе неверные и
     // сдвоенные метки уходят в синтез как есть
     out = normalizeExistingStress(out);
-    out = out.replace(STRESS_IRVAN_RE, (_m, pre: string) => `${pre}\u0301рова`);
     out = applyRules(out, STRESS_RULES);
+    out = out.replace(/(?<!\p{L})([Пп]о|[Вв]|[Зз]а|[Нн]а) среду(?!\p{L})/gu,
+        (_, pre) => pre + " сре́ду")
+      .replace(/(?<!\p{L})([Сс])тоит(?=\s+(?:проверить|сделать|обновить|уточнить|посмотреть|учесть|ли)(?!\p{L}))/gu,
+        (_, first) => first + "то́ит")
+      .replace(/(?<!\p{L})([Пп])исьма(?=\s+(?:пришли|отправлены|удалены|прочитаны|сохранены)(?!\p{L}))/gu,
+        (_, first) => first + "и́сьма");
     out = applyStressDictionary(out);
+    out = out.replace(/([а-яё])\u0301{2,}/giu, "$1" + STRESS);
   }
   out = out.replace(/\s+/g, " ").replace(/\s+([.,;:!?])/g, "$1").trim();
-  return restoreSpans(out, spans);
+  if (substitutions.length) out = out.replace(/[\ue000-\uef9f]/g, ch => substitutions[ch.charCodeAt(0) - 0xe000] ?? ch);
+  return opts.stress ? out : out.replace(/\u0301/g, "");
 }

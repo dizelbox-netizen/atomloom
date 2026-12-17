@@ -5,3 +5,9 @@
 **/.env.*
 .idea/
 **/.idea/
+
+# Локальные данные и точки входа внешних инструментов
+state/
+output/
+graphify-out/
+.playwright-mcp/

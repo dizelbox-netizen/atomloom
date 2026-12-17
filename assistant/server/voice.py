@@ -430,13 +430,41 @@ async def retention_loop(interval_s: int = 3600) -> None:
 
 # --- HTTP API ----------------------------------------------------------------
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from pydantic import BaseModel, Field
+from server import speech_output
 
 router = APIRouter(prefix="/api/voice", tags=["voice"])
 
 
 def _http(e: VoiceError) -> HTTPException:
     return HTTPException(e.status, e.message)
+
+
+class SpeechRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=700)
+    voice: str = Field(max_length=64)
+
+
+@router.get("/voices")
+def api_voices():
+    """Локальные голоса, для которых установлены движок, модель и её описание."""
+    return {"local": speech_output.installed_voices()}
+
+
+@router.post("/speech")
+def api_speech(payload: SpeechRequest, request: Request):
+    """Один фрагмент для плеера владельца. Сеть используется только для голосов Microsoft."""
+    security.require_owner_decision(request, "voice/speech")
+    voice, text = payload.voice, payload.text.strip()
+    if not text or voice not in (*speech_output.LOCAL_MODELS, *speech_output.EDGE):
+        raise HTTPException(422, "Проверьте текст и выбранный голос")
+    try:
+        audio = speech_output.synthesize(text, voice)
+    except speech_output.SynthesisError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return Response(audio, media_type="audio/wav" if voice in speech_output.LOCAL_MODELS else "audio/mpeg",
+                    headers={"Cache-Control": "private, no-store", "X-Speech-Voice": voice})
 
 
 @router.post("/transcribe")

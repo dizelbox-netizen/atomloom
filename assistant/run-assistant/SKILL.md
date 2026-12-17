@@ -76,7 +76,7 @@ curl -sf http://127.0.0.1:8700/api/health
 `/api/orchestrator/status`:
 
 1. Для отсутствующего или нездорового цикла проверь
-   `state/runtime/agent-loop-<agent>.log`. Супервизор перезапускает настроенные
+   `state/logs/agent-loop-<agent>.log`. Супервизор перезапускает настроенные
    циклы автоматически. Не запускай второй экземпляр того же агента.
 2. `loop_alive:true` подтверждает heartbeat цикла; готовность конкретного
    исполнителя и caps проверь через `/api/orchestrator/status`.
@@ -103,7 +103,7 @@ bash scripts/install-loops.sh
 ## Если после fix-net.sh что-то не так
 
 - `loop_alive:false` дольше 2 минут — смотри
-  `state/runtime/agent-loop-<agent>.log`: там точная причина (скрипт цикла
+  `state/logs/agent-loop-<agent>.log`: там точная причина (скрипт цикла
   сам пишет ✖-строки).
 - Порт занят чужим процессом — `! bash scripts/stop.sh`, затем снова
   `! bash scripts/fix-net.sh`.

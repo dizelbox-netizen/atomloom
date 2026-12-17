@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Goal,
   GoalTimelineEntry,
+  type GoalProgram,
   GoalView,
   createGoal,
   goalAction,
@@ -11,7 +12,9 @@ import {
   listGoals,
   updateGoal,
 } from "../api";
-import { fmtMskHMS } from "../utils";
+import GoalLearningPanel from "./GoalLearningPanel";
+import { ProgramSettings, ProgramResults, validProgram } from "./GoalProgram";
+import { fmtMskShort } from "../utils";
 
 // Раздел «Цели» (T3490): полноценная страница вместо панели в «Диагностике».
 // Формы создания и редактирования — типизированные, поля сгруппированы
@@ -42,6 +45,27 @@ const STATUS_BADGE: Record<string, string> = {
 
 const MAX_ITERATIONS_LIMIT = 20;
 
+// Стадии прогона по-человечески (T3539): владелец должен видеть этап цели,
+// не раскрывая карточку — «активна» сама по себе не отвечает «что происходит».
+const STAGE_LABEL: Record<string, string> = {
+  planned: "готовится следующая итерация",
+  executing: "выполняется",
+  verifying: "идёт проверка результата",
+  needs_owner: "нужен ваш ответ",
+  achieved: "достигнута",
+  not_achieved: "завершена",
+};
+
+/** Короткая формулировка длинного машинного next_action: обрезка по слову,
+ * полный текст остаётся в свёртке «подробности». */
+function shortReason(s: string | null | undefined, max = 220): string {
+  const text = (s || "").trim();
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max * 0.6 ? cut.slice(0, sp) : cut).trimEnd() + "…";
+}
+
 type FormValues = {
   title: string;
   scope: string;
@@ -51,6 +75,7 @@ type FormValues = {
   target: string;
   unit: string;
   maxIterations: number;
+  program: GoalProgram | null;
 };
 
 const EMPTY_FORM: FormValues = {
@@ -61,7 +86,8 @@ const EMPTY_FORM: FormValues = {
   baseline: "",
   target: "",
   unit: "",
-  maxIterations: 3,
+  maxIterations: 8,
+  program: null,
 };
 
 /** Черновик цели → значения формы (для редактирования). */
@@ -75,6 +101,7 @@ function toForm(g: Goal): FormValues {
     target: String(g.target),
     unit: g.success_metric.unit || "",
     maxIterations: g.max_iterations,
+    program: g.program ?? null,
   };
 }
 
@@ -100,6 +127,7 @@ function formErrors(v: FormValues): Record<string, string> {
     v.maxIterations > MAX_ITERATIONS_LIMIT
   )
     errors.maxIterations = "от 1 до " + MAX_ITERATIONS_LIMIT;
+  if (!validProgram(v.program)) errors.program = "Проверьте настройки программы";
   return errors;
 }
 
@@ -155,6 +183,145 @@ function Progress({ g }: { g: Goal }) {
       <span className="text-[0.7rem] tabular-nums text-muted">{pct}%</span>
     </div>
   );
+}
+
+/** Стадия прогона рядом со статусом цели: этап виден и на свёрнутой карточке. */
+function StageBadge({ g }: { g: Goal }) {
+  if (g.status !== "active" || !g.run) return null;
+  const label = g.run.waiting_until ? "ждёт по плану" : g.search?.task_status === "waits_owner" ? "вопрос в задаче"
+    : g.run.stage === "executing" && g.search?.task_status === "open" ? "в очереди"
+    : STAGE_LABEL[g.run.stage];
+  if (!label) return null;
+  const warn = g.run.stage === "needs_owner";
+  return (
+    <span
+      data-testid="goal-stage"
+      className={`shrink-0 rounded-full border px-2 py-0.5 text-[0.65rem] ${
+        warn ? "border-warn bg-warn/10 text-warn" : "border-edge text-muted"
+      }`}
+    >
+      {label}
+    </span>
+  );
+}
+
+export function Consultation({ g, run }: {
+  g: Goal;
+  run: (fn: () => Promise<unknown>, ok: string) => Promise<void>;
+}) {
+  const [answer, setAnswer] = useState("");
+  const [program, setProgram] = useState<GoalProgram | null>(null);
+  const [weekly, setWeekly] = useState(g.max_iterations);
+  const [limit, setLimit] = useState(Math.min(g.max_iterations + 3, MAX_ITERATIONS_LIMIT));
+  const [pending, setPending] = useState(false);
+  if (g.status !== "active" || g.run?.stage !== "needs_owner") return null;
+  const search = g.search;
+  const atLimit = !program && !g.program && search?.remaining === 0;
+  const max = search?.max_iterations ?? MAX_ITERATIONS_LIMIT;
+  const expired = !program && search?.window_expired;
+  const disabled = search?.global_remaining === 0 || pending || !answer.trim() || !search || !validProgram(program) ||
+    (!!program && (!Number.isInteger(weekly) || weekly < 1 || weekly > max)) ||
+    (atLimit && (!Number.isInteger(limit) || limit <= g.max_iterations || limit > max));
+  return (
+    <section data-testid="goal-needs-owner" className="mt-4 space-y-2 rounded-xl border border-warn/40 bg-warn/5 p-3">
+      <p className="text-sm text-warn">{search?.reason || "Поиск приостановлен. Обновите страницу для консультации."}</p>
+      {search?.suggestion && <p className="text-sm"><b>Предложение для следующей проверки</b><br />{search.suggestion}</p>}
+      {search && <form className="space-y-2" onSubmit={async (e) => {
+        e.preventDefault();
+        if (disabled) return;
+        setPending(true);
+        try {
+          await run(() => goalNextIteration(g.goal_id, {
+            answer: answer.trim(), revision: g.revision,
+            ...(program ? { program, max_iterations: weekly } : {}),
+            ...(expired ? { renew_window: true } : {}),
+            ...(atLimit ? { max_iterations: limit } : {}),
+          }), program ? "Программа запущена. История цели сохранена." : "Ответ сохранён. Поиск продолжится с учётом лимитов.");
+        } finally { setPending(false); }
+      }}>
+        {search.suggestion && <button className="text-xs text-accent hover:underline" type="button"
+          onClick={() => setAnswer("Проверьте предложенный вариант. " + search.suggestion)}>
+          Вставить предложение в ответ
+        </button>}
+        <label className="block text-sm font-medium">{search.question}
+          <textarea className={inputCls + " mt-2 block font-normal"} rows={2} maxLength={2000}
+            value={answer} onChange={(e) => setAnswer(e.target.value)}
+            placeholder="Уточните условие, предложите источник или выберите вариант" />
+        </label>
+        {!g.program && <ProgramSettings value={program} change={setProgram} weekly={weekly} setWeekly={setWeekly} />}
+        {search.global_remaining != null && <p className="text-xs text-muted">Общий остаток для всех целей — {search.global_remaining} задач. После исчерпания потребуется пересмотреть общий лимит.</p>}
+        {atLimit && g.max_iterations < max && <label className="block text-xs">
+          Новый лимит проверок
+          <input className="ml-2 w-16 rounded border border-edge bg-surface p-1" type="number"
+            value={limit} min={g.max_iterations + 1} max={max}
+            onChange={(e) => setLimit(Number(e.target.value))} />
+        </label>}
+        {atLimit && g.max_iterations >= max && <p className="text-xs">Достигнут предельный лимит проверок.</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          <button disabled={disabled} className="rounded-lg bg-accent px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+            {pending ? "Передаю ответ…" : program ? "Запустить программу с этим ответом" : expired ? "Продлить срок и продолжить поиск" : "Ответить и продолжить поиск"}
+          </button>
+          <span className="text-xs text-muted">
+            {expired && <>Новый срок — {search.window_hours % 24 === 0 ? search.window_hours / 24 + " дн." : search.window_hours + " ч."} · </>}
+            {program ? "Прежние проверки и условия допуска сохранятся" : g.program
+              ? "При исчерпанном лимите ответ сохранится до следующего периода"
+              : "Осталось проверок — " + (atLimit ? Math.max(0, limit - search.used) : search.remaining)}
+          </span>
+        </div>
+      </form>}
+    </section>
+  );
+}
+
+const PROGRESS_KIND: Record<string, string> = {
+  improved: "Показатель улучшился", finding: "Новый вывод с источником",
+  flat: "Нет подтверждённого продвижения", legacy: "Замер",
+};
+
+function SearchSummary({ g, onOpenTask }: { g: Goal; onOpenTask?: (id: string) => void }) {
+  const s = g.search;
+  if (!s || !g.run) return null;
+  const current = g.run.task_ids.at(-1);
+  const last = s.history.at(-1);
+  const waiting = g.run.stage === "needs_owner";
+  const latest = last?.hypothesis && last.finding ? last.finding : s.latest || last?.finding;
+  return <div className="mt-3 space-y-3 break-words text-sm">
+    {s.warning && g.status === "active" && <p role="status" className="rounded-lg bg-warn/10 p-2 text-warn">{s.warning}</p>}
+    {s.pilot && <div className="rounded-lg bg-panel-2/50 p-3">
+      <p className="font-medium">Лаборатория TraderTip · {s.pilot.start} — {s.pilot.end}</p>
+      <p>{s.pilot.empty ? `За ${s.pilot.days} отчётных дней на этапах S3, S4 и S5 не зарегистрировано ни одной модели.`
+        : `В последнем отчёте зарегистрировано моделей на S3, S4, S5 соответственно — ${s.pilot.counts.join(", ")}.`}</p>
+      {s.pilot.recheck && <p className="mt-1">В последнем отчёте результат сменил знак у {s.pilot.recheck.changed} вариантов после исправления учёта позиций. Для повторной проверки отобраны {s.pilot.recheck.candidates.join(" и ")}.</p>}
+      <details className="mt-1 text-xs text-muted"><summary className="cursor-pointer">Источники данных</summary>
+        {s.pilot.recheck && <p className="break-all">{s.pilot.recheck.source}</p>}
+        <p className="break-all">{s.pilot.source}</p>
+      </details>
+    </div>}
+    {latest && !s.pilot?.recheck && <div>
+      <p className="mb-1 text-xs font-medium text-muted">{last?.hypothesis ? PROGRESS_KIND[last.progress_kind] : "Из последнего отчёта"}</p>
+      <p>{shortReason(latest, 340)}</p>
+    </div>}
+    {!waiting && g.status === "active" && <div className="rounded-lg bg-accent/5 p-3">
+      <p className="mb-1 text-xs font-medium text-accent">{g.run.stage === "executing" ? "Сейчас" : "Дальше"}</p>
+      <p>{g.run.stage === "executing" ? s.focus || g.run.next_action : g.run.next_action}</p>
+      {g.run.waiting_until && <p>Проверю снова {fmtMskShort(g.run.waiting_until)} МСК</p>}
+      {!g.run.waiting_until && s.current_step && <p className="mt-1 text-xs text-muted">{s.current_step}</p>}
+      {s.completed_steps > 0 && <p className="mt-1 text-xs text-muted">Выполнено пунктов плана — {s.completed_steps}</p>}
+    </div>}
+    {!!s.criteria?.length && <details>
+      <summary className="cursor-pointer text-accent">Условия достижения ({s.criteria.length})</summary>
+      <ul className="ml-5 mt-2 list-disc space-y-1">{s.criteria.map((c, i) => <li key={i}>{c}</li>)}</ul>
+    </details>}
+    {s.options.length > 0 && <details>
+      <summary className="cursor-pointer text-accent">Ещё не проверено ({s.options.length})</summary>
+      <ol className="ml-5 mt-2 list-decimal space-y-1">{s.options.map((o) => <li key={o}>{o}</li>)}</ol>
+    </details>}
+    <div className="flex flex-wrap gap-4 text-xs">
+      {current && onOpenTask && <button onClick={() => onOpenTask(current)} className="text-accent hover:underline">
+        {s.task_status === "waits_owner" ? "Ответить на вопрос в задаче" : "Открыть последнюю задачу"}
+      </button>}
+    </div>
+  </div>;
 }
 
 /** Типизированная форма цели: создание и редактирование черновика. */
@@ -283,9 +450,10 @@ function GoalForm({
         <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted">
           Как работать
         </h3>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <ProgramSettings value={v.program} change={program => setV({ ...v, program })} />
+        <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
           <Field
-            label="Лимит итераций"
+            label={v.program ? "Задач за 7 дней" : "Лимит итераций"}
             hint={"каждая итерация — задача в очереди (1–" + MAX_ITERATIONS_LIMIT + ")"}
             error={errFor("maxIterations", true)}
           >
@@ -325,7 +493,7 @@ function GoalForm({
   );
 }
 
-export default function GoalsPage() {
+export default function GoalsPage({ onOpenTask }: { onOpenTask?: (id: string) => void } = {}) {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<GoalTimelineEntry[]>([]);
@@ -364,29 +532,29 @@ export default function GoalsPage() {
       setMsg(ok);
       await load(false);
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
+      const raw = e instanceof Error ? e.message : String(e);
+      try { setMsg(JSON.parse(raw).detail?.message || raw); } catch { setMsg(raw); }
+      await load(false);
     }
   };
 
-  const toggle = async (id: string) => {
-    if (open === id) {
-      setOpen(null);
-      return;
-    }
-    setOpen(id);
+  const revision = goals.find((g) => g.goal_id === open)?.revision;
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    goalTimeline(open).then((out) => {
+      if (!cancelled) setTimeline(out.timeline ?? []);
+    }).catch(() => { if (!cancelled) setTimeline([]); });
+    goalView(open).then((v) => {
+      if (!cancelled) setView(v);
+    }).catch(() => { if (!cancelled) setView(null); });
+    return () => { cancelled = true; };
+  }, [open, revision]);
+
+  const toggle = (id: string) => {
+    setOpen(open === id ? null : id);
     setTimeline([]);
     setView(null);
-    try {
-      const out = await goalTimeline(id);
-      setTimeline(out.timeline ?? []);
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : String(e));
-    }
-    try {
-      setView(await goalView(id));
-    } catch {
-      // вид прогона недоступен — карточка цели остаётся рабочей
-    }
   };
 
   const submitForm = async (v: FormValues) => {
@@ -399,6 +567,7 @@ export default function GoalsPage() {
         target: Number(v.target.replace(",", ".")),
         unit: v.unit.trim(),
         max_iterations: v.maxIterations,
+        program: v.program,
         scope: v.scope.trim(),
         deadline: v.deadline,
       };
@@ -430,12 +599,15 @@ export default function GoalsPage() {
     setEditing(null);
   };
 
-  const activeCount = goals.filter((g) => g.status === "active").length;
+  const active = goals.filter((g) => g.status === "active");
+  const waiting = active.filter((g) => g.run?.stage === "needs_owner" || g.search?.task_status === "waits_owner").length;
+  const scheduled = active.filter(g => !!g.run?.waiting_until && g.run.stage !== "needs_owner").length;
+  const activeCount = active.length - waiting - scheduled;
 
   return (
     <div className="h-full overflow-y-auto" data-testid="goals-page">
-      <div className="mx-auto max-w-3xl p-4 pb-10">
-        <div className="mb-4 flex items-start justify-between gap-3">
+      <div className="mx-auto max-w-5xl p-4 pb-10 md:p-6">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold">
               Цели{" "}{activeCount > 0 && (
@@ -443,11 +615,11 @@ export default function GoalsPage() {
                   — {activeCount} в работе
                 </span>
               )}
+              {scheduled > 0 && <span className="text-sm font-normal text-muted"> · ждут по плану {scheduled}</span>}
+              {waiting > 0 && <span className="text-sm font-normal text-warn"> · ждут ответа {waiting}</span>}
             </h2>
             <p className="mt-1 max-w-xl text-xs text-muted">
-              Долгоживущие цели над задачами: измеримый критерий, ограниченные
-              итерации, оценка метрики по внешним доказательствам. При
-              исчерпании лимита итераций цель ждёт вашего решения.
+              Ассистент проверяет гипотезы и выбирает следующий шаг по результатам измерений.
             </p>
           </div>
           <button
@@ -489,37 +661,59 @@ export default function GoalsPage() {
             return (
               <div
                 key={g.goal_id}
-                className="rounded-xl border border-edge bg-surface/70 p-3"
+                className="rounded-xl border border-edge bg-surface/70 p-4 [overflow-wrap:anywhere]"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <button
-                    className="min-w-0 flex-1 truncate text-left text-sm font-medium hover:text-accent"
+                    className="min-w-0 flex-auto basis-64 text-left text-base font-semibold hover:text-accent"
+                    aria-expanded={isOpen}
                     onClick={() => toggle(g.goal_id)}
                     title={isOpen ? "Свернуть" : "Развернуть цель"}
                   >
                     {g.title}
                   </button>
-                  <span
+                  <StageBadge g={g} />
+                  {(g.status !== "active" || !g.search) && <span
                     className={`shrink-0 rounded-full border px-2 py-0.5 text-[0.65rem] ${STATUS_BADGE[g.status] ?? "border-edge text-muted"}`}
                   >
                     {STATUS_LABEL[g.status] ?? g.status}
+                  </span>}
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="text-sm font-semibold tabular-nums">
+                    {g.last_evaluation?.observed_value ?? g.baseline} → {g.target} {g.success_metric.unit}
+                  </span>
+                  <Progress g={g} />
+                  <span className="text-xs text-muted">
+                    {g.program ? "Всего задач " + (g.search?.used ?? 0) :
+                      (g.search ? "Проверок " + g.search.used : "итерация " + (g.run?.iteration ?? 0)) + "/" + g.max_iterations}
+                    {g.updated_at && <> · {fmtMskShort(g.updated_at)} МСК</>}
                   </span>
                 </div>
-                <div className="mt-2">
-                  <Progress g={g} />
-                </div>
-                <div className="mt-1 text-[0.7rem] text-muted">
-                  метрика: {g.baseline} → {g.target} {g.success_metric.unit || ""} ·
-                  итерация {g.run?.iteration ?? 0}/{g.max_iterations}
-                  {g.run?.stage === "needs_owner" && (
-                    <span className="text-warn"> · ждёт вашего решения</span>
-                  )}
-                </div>
+                <ProgramResults g={g} onOpenTask={onOpenTask} />
+                <SearchSummary g={g} onOpenTask={onOpenTask} />
+                {(g.program || /tradertip/i.test(g.title) || /^tradertip/i.test(g.scope ?? "")) &&
+                  <GoalLearningPanel id={g.goal_id} revision={g.revision} enrolled={!!g.program} />}
+                <Consultation key={g.run?.run_id} g={g} run={run} />
+                <button className="mt-3 text-xs font-medium text-muted hover:text-accent" aria-expanded={isOpen}
+                  onClick={() => toggle(g.goal_id)}>{isOpen ? "Свернуть подробности" : "Проверки и управление"}</button>
                 {isOpen && (
-                  <div className="mt-2 space-y-1.5">
-                    <div className="text-[0.7rem]">
-                      следующий шаг: {g.run?.next_action || "старт цели"}
-                    </div>
+                  <div className="mt-3 space-y-3 border-t border-edge pt-3">
+                    {!!g.search?.history.length && <ol className="space-y-3">
+                      {g.search.history.slice().reverse().map((item, index) => <li key={index} className="border-l-2 border-edge pl-3 text-sm">
+                        <p className="text-xs text-muted">{fmtMskShort(item.checked_at)} МСК · {PROGRESS_KIND[item.progress_kind]} · {item.observed} {g.success_metric.unit}</p>
+                        {item.hypothesis && <p className="mt-1 font-medium">{item.hypothesis}</p>}
+                        <p>{item.finding}</p>
+                        <div className="mt-1 flex flex-wrap gap-3 text-xs text-accent">
+                          {item.task_id && onOpenTask && <button onClick={() => onOpenTask(item.task_id!)}>Открыть задачу</button>}
+                          <details className="min-w-0"><summary className="cursor-pointer">Источники ({item.evidence_refs.length})</summary>
+                            {item.evidence_refs.map((ref, i) => <p key={i} className="mt-1 break-all text-muted">{ref}</p>)}
+                          </details>
+                        </div>
+                      </li>)}
+                    </ol>}
+                    <details className="space-y-2 text-xs">
+                      <summary className="cursor-pointer text-muted">План и журнал работы</summary>
                     {view && view.strategy && (view.strategy.mode_label || view.strategy.skills?.length) && (
                       <div className="text-[0.7rem] text-muted">
                         стратегия: {view.strategy.mode_label || view.strategy.mode}
@@ -530,28 +724,44 @@ export default function GoalsPage() {
                           ? ` · агенты: ${view.strategy.agents.join(", ")}`
                           : ""}
                         {view.strategy.plan_version
-                          ? ` · план v{view.strategy.plan_version}`
+                          ? ` · план v${view.strategy.plan_version}`
                           : ""}
                       </div>
                     )}
-                    {view?.budget && (
+                    {view?.iteration?.task_id && (
+                      <div className="text-[0.7rem] text-muted">
+                        текущая итерация:{" "}
+                        <code>{view.iteration.task_id}</code>
+                        {view.iteration.status
+                          ? ` — статус ${view.iteration.status}`
+                          : ""}
+                        {view.iteration.result_outcome
+                          ? `, результат: ${view.iteration.result_outcome}`
+                          : ""}
+                        {view.iteration.current_step
+                          ? ` · шаг: ${shortReason(view.iteration.current_step, 120)}`
+                          : ""}
+                      </div>
+                    )}
+                    {view?.iteration?.blockers?.length ? (
+                      <div className="text-[0.7rem] text-warn">
+                        блокеры проверки качества:{" "}
+                        {view.iteration.blockers.map((b) => b.title).join("; ")}
+                      </div>
+                    ) : null}
+                    {view?.budget && !g.program && (
                       <div className="text-[0.7rem] text-muted">
                         бюджет: итераций {view.budget.iterations_used}/
                         {view.budget.max_iterations}
                         {view.budget.max_tasks
-                          ? ` · задач {view.budget.iterations_used}/{view.budget.max_tasks}`
+                          ? ` · задач ${view.budget.iterations_used}/${view.budget.max_tasks}`
                           : ""}{" "}
                         · время {Math.round(view.budget.elapsed_s / 60)} мин
                         {view.budget.wallclock_limit_s
-                          ? ` / {Math.round(view.budget.wallclock_limit_s / 60)} мин`
+                          ? ` / ${Math.round(view.budget.wallclock_limit_s / 60)} мин`
                           : ""}
                       </div>
                     )}
-                    {view?.decisions_needed?.length ? (
-                      <div className="text-[0.7rem] text-warn">
-                        от вас требуется: {view.decisions_needed[0]}
-                      </div>
-                    ) : null}
                     {view?.confirmed_results?.length ? (
                       <details className="text-[0.7rem]">
                         <summary className="cursor-pointer text-ok">
@@ -561,22 +771,6 @@ export default function GoalsPage() {
                           {view.confirmed_results.map((c) => (
                             <li key={c.task_id}>
                               <code>{c.task_id}</code> — {c.summary}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    ) : null}
-                    {view?.failed_attempts?.length ? (
-                      <details className="text-[0.7rem]">
-                        <summary className="cursor-pointer text-bad">
-                          Неудачные гипотезы ({view.failed_attempts.length})
-                        </summary>
-                        <ul className="ml-4 mt-1 list-disc">
-                          {view.failed_attempts.map((f, i) => (
-                            <li key={i}>
-                              {String(f.observed)} {g.success_metric.unit} против
-                              цели {String(f.target)}
-                              {f.note ? ` — ${f.note}` : ""}
                             </li>
                           ))}
                         </ul>
@@ -601,7 +795,7 @@ export default function GoalsPage() {
                         последняя оценка: {String(g.last_evaluation.observed_value)}{" "}
                         {g.success_metric.unit} —{" "}
                         {g.last_evaluation.passed ? "критерий выполнен" : "не выполнен"}{" "}
-                        ({fmtMskHMS(g.last_evaluation.checked_at)})
+                        ({fmtMskShort(g.last_evaluation.checked_at)})
                       </div>
                     )}
                     {g.run?.evidence_refs?.length ? (
@@ -619,7 +813,7 @@ export default function GoalsPage() {
                       </details>
                     ) : null}
                     {timeline.length > 0 && open === g.goal_id && (
-                      <details className="text-[0.7rem]" open>
+                      <details className="text-[0.7rem]">
                         <summary className="cursor-pointer text-muted">
                           История ({timeline.length})
                         </summary>
@@ -629,7 +823,7 @@ export default function GoalsPage() {
                             .reverse()
                             .map((t, i) => (
                               <li key={i}>
-                                <span className="text-muted">{fmtMskHMS(t.ts)}</span>{" "}
+                                <span className="text-muted">{fmtMskShort(t.ts)}</span>{" "}
                                 {t.event}
                                 {t.detail ? ` — ${t.detail}` : ""}
                               </li>
@@ -637,6 +831,7 @@ export default function GoalsPage() {
                         </ul>
                       </details>
                     )}
+                    </details>
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {g.status === "draft" && (
                         <>
@@ -677,41 +872,11 @@ export default function GoalsPage() {
                           Продолжить
                         </button>
                       )}
-                      {g.run?.stage === "planned" && g.status === "active" && (
-                        <button
-                          className="rounded-lg border border-accent px-2 py-0.5 text-[0.7rem] text-accent"
-                          onClick={() =>
-                            run(
-                              () => goalNextIteration(g.goal_id),
-                              "следующая итерация запущена",
-                            )
-                          }
-                        >
-                          Следующая итерация
+                      {["active", "paused"].includes(g.status) && (
+                        <button className="rounded-lg border border-edge px-2 py-1 text-xs text-muted"
+                          onClick={() => run(() => goalAction(g.goal_id, "close-not-achieved"), "Цель закрыта без достижения результата")}>
+                          Завершить без результата
                         </button>
-                      )}
-                      {g.run?.stage === "needs_owner" && (
-                        <>
-                          <button
-                            className="rounded-lg border border-accent px-2 py-0.5 text-[0.7rem] text-accent"
-                            onClick={() =>
-                              run(
-                                () => goalNextIteration(g.goal_id),
-                                "следующая итерация запущена",
-                              )
-                            }
-                          >
-                            Ещё попытка
-                          </button>
-                          <button
-                            className="rounded-lg border border-bad px-2 py-0.5 text-[0.7rem] text-bad"
-                            onClick={() =>
-                              run(() => goalAction(g.goal_id, "cancel"), "цель отменена")
-                            }
-                          >
-                            Закрыть как не достигнутую
-                          </button>
-                        </>
                       )}
                       {["active", "paused"].includes(g.status) && (
                         <button

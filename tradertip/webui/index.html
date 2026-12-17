@@ -7,6 +7,32 @@
 <link rel="stylesheet" href="/assets/bootstrap/bootstrap.min.css">
 <link rel="stylesheet" href="/assets/bootstrap-icons/bootstrap-icons.min.css">
 <link rel="stylesheet" href="/assets/custom.css?v=49">
+<link rel="stylesheet" href="/assets/profit_watch.css">
+<link rel="stylesheet" href="/assets/terminal.css?v=7">
+<script>
+// Reserve the previously measured space before the browser restores the scroll position.
+// Only the fixed selectors below and validated pixel heights can enter the style sheet.
+(() => {
+  const keys=[".desk-overview",".session-status","#portfolioSec","#ordersSec","#mapSec","#marketSec",
+    ".dark-hero","#marketSec>.card-header","#signalOverview",".signal-head","#riskSec","#adaptSec"];
+  const storage="tt.desk.sizes.v2";
+  const style=document.createElement("style");
+  const layout=()=>[innerWidth,document.documentElement.clientWidth,getComputedStyle(document.documentElement).fontSize].join("/");
+  const valid=n=>Number.isFinite(n)&&n>=0&&n<=6000;
+  const sizes={};
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(storage));
+    const [width,,font]=saved.width.split("/");
+    if(+width===innerWidth&&font===getComputedStyle(document.documentElement).fontSize&&
+       Date.now()>=saved.at&&Date.now()-saved.at<3600000){
+      for(const key of keys)if(valid(saved.sizes?.[key]))sizes[key]=saved.sizes[key];
+      style.textContent=keys.filter(key=>key in sizes).map(key=>key+"{--desk-space:"+sizes[key]+"px}").join("");
+      document.head.appendChild(style);
+    }
+  }catch{}
+  window.TraderTipGeometry={keys,storage,layout,valid,sizes,style};
+})();
+</script>
 </head>
 <body class="d-flex flex-column min-vh-100 bg-body-tertiary sidebar-on">
 
@@ -68,6 +94,42 @@
 </header>
 
 <main class="container-xl py-3 flex-grow-1 w-100">
+  <div class="pulse-grid desk-overview">
+    <section class="pulse-panel session-profit" aria-label="Закрытые сделки сегодня">
+      <div class="pulse-head">
+        <h2>Сегодня · после комиссий</h2>
+        <a href="/analytics?days=1">Аналитика ↗</a>
+      </div>
+      <div class="pulse-head">
+        <strong class="pulse-total" id="sessionTotal">—</strong>
+        <span class="pulse-caption" id="sessionCounts">Загружаем сделки…</span>
+      </div>
+      <canvas class="pulse-chart" id="sessionChart" role="img" aria-label="Результат по сделкам"></canvas>
+      <div class="pulse-legend" id="sessionLegend"></div>
+      <div class="pulse-caption" id="sessionStamp"></div>
+    </section>
+    <section class="pulse-panel compute" aria-label="Лаборатория и автонастройка">
+      <div class="pulse-head"><h2>Пересчёт стратегий</h2><a href="/research#strategyQueue">Очередь ↗</a></div>
+      <div class="pulse-head"><strong id="labState">Загружаем очередь…</strong><span class="pulse-caption" id="labTime"></span></div>
+      <div class="queue-readout">
+        <div id="labData" hidden>
+          <div class="queue-summary">
+            <div class="progress-head"><span>С итоговым статусом</span><b id="labFinished"></b></div>
+            <progress id="labBar" aria-label="Задания с итоговым статусом"></progress>
+            <div id="labSub" class="pulse-caption"></div>
+          </div>
+          <div id="labCurrent" hidden>
+            <div class="progress-head"><span>Сессии текущих этапов</span><b id="labSessions"></b></div>
+            <progress id="labSessionBar" aria-label="Сессии текущих этапов"></progress>
+            <div class="pulse-caption" id="labSteps"></div>
+          </div>
+          <div id="labAlert" role="status" hidden></div>
+        </div>
+      </div>
+      <a href="/auto-tune" class="tuning-link"><span>Оптимизация</span><b id="tuneMode">Проверяем…</b><span aria-hidden="true">↗</span></a>
+    </section>
+  </div>
+
   <section class="workspace-status" aria-label="Состояние платформы">
     <div><span class="workspace-label">Среда исполнения</span><strong id="workspaceMode" data-mode="unknown">Проверяется</strong><span class="workspace-detail" id="workspaceModeNote">Ожидание ответа сервера</span></div>
     <a href="#riskSec"><span class="workspace-label">Контроль риска</span><strong id="workspaceRisk">Проверяется</strong><span class="workspace-detail">Лимиты и причины остановки <i class="bi bi-arrow-up-right" aria-hidden="true"></i></span></a>
@@ -95,7 +157,27 @@
       <button id="clearWorking" class="btn btn-outline-secondary btn-sm"
         title="Снять неисполненные заявки и приостановить автоматическое завершение выходов. Открытые позиции останутся на счёте.">Очистить в работе</button>
     </div>
+    <div class="desk-controls" hidden>
+      <div class="pulse-options" role="group" aria-label="Подробности автоторговли">
+        <button data-desk="now" aria-pressed="true">Сейчас</button>
+        <button data-desk="decisions" aria-pressed="false">Решения</button>
+        <button data-desk="watch" aria-pressed="false">Сопровождение</button>
+        <button data-desk="history" aria-pressed="false">История</button>
+      </div>
+      <span id="deskOrders" class="pulse-caption"></span>
+    </div>
+    <div class="decision-rail" hidden>
+      <div id="decisionStamp" class="pulse-caption"></div>
+      <div id="decisionMetrics">
+        <button data-show="decisions"><b id="deskStrategies">—</b>Стратегии</button>
+        <button data-show="decisions"><b id="deskSignals">—</b>Сигналы покупки</button>
+        <button data-show="decisions"><b id="deskCandidates">—</b>Решения</button>
+        <button data-show="decisions"><b id="deskAttempts">—</b>Попытки размещения</button>
+      </div>
+    </div>
+
     <div class="px-3 py-2 small border-bottom" id="orderCycle" role="status">Ожидаем сведения о торговом цикле</div>
+    <section id="profitWatch" class="px-3 py-3 border-bottom" aria-label="Проактивная фиксация прибыли" hidden></section>
     <div class="px-3 py-2 small border-bottom" id="orderLastCycle" aria-live="polite" hidden></div>
     <details class="px-3 py-2 small border-bottom" id="orderBuySignals" hidden>
       <summary class="fw-semibold"></summary>
@@ -105,7 +187,7 @@
     <div class="px-3 py-2 small border-bottom text-warning-emphasis" id="orderDecisionAudit" role="status" hidden></div>
     <details class="px-3 py-2 small border-bottom" id="orderDiagnostics">
       <summary class="fw-semibold">Последние отказы и ошибки решений</summary>
-      <div id="orderRejects" class="mt-2 text-break">Ожидаем данные движка</div>
+      <div id="orderRejects" class="mt-2 text-break" tabindex="0" role="region" aria-label="Последние отказы и ошибки решений">Ожидаем данные движка</div>
     </details>
     <div id="exitContinuations" class="px-3 py-2 small border-bottom text-break" role="status" hidden></div>
     <div id="ordersList" class="table-responsive compact-table-region px-3 py-2"><div class="ldr"><i></i>Загрузка заявок…</div></div>
@@ -125,14 +207,22 @@
     <header class="market-map-header">
       <div>
         <h2>Карта рынка</h2>
-        <p>Изменение цены к предыдущему закрытию</p>
+        <p>Цена в ₽ · чем сильнее изменение к прошлому закрытию, тем ярче цвет</p>
       </div>
-      <select id="mapFilter" class="form-select form-select-sm" aria-label="Фильтр карты рынка">
-        <option value="all">Все акции</option>
-        <option value="up">Растут</option>
-        <option value="down">Падают</option>
-        <option value="missing">Без цены</option>
-      </select>
+      <div class="map-controls">
+        <span id="mapVisible"></span>
+        <select id="mapSector" class="form-select form-select-sm" aria-label="Отрасль">
+          <option value="">Все отрасли</option>
+        </select>
+        <select id="mapFilter" class="form-select form-select-sm" aria-label="Фильтр карты рынка">
+          <option value="all">Все акции</option>
+          <option value="up">Растут</option>
+          <option value="down">Падают</option>
+          <option value="flat">Без изменений</option>
+          <option value="unknown">Без динамики</option>
+          <option value="missing">Без цены</option>
+        </select>
+      </div>
     </header>
     <div class="market-map-summary" aria-live="polite">
       <strong id="mapDirection">Загружаем срез MOEX…</strong>
@@ -140,20 +230,21 @@
       <span id="mapSources" hidden></span>
       <div id="mapBreadth" class="market-map-breadth" aria-hidden="true" hidden>
         <span data-direction="up" hidden></span><span data-direction="down" hidden></span>
-        <span data-direction="flat" hidden></span><span data-direction="unknown" hidden></span>
+        <span data-direction="flat" hidden></span><span data-direction="unknown" hidden></span><span data-direction="missing" hidden></span>
       </div>
       <div id="mapCounts" class="market-map-counts" hidden>
         <span data-direction="up"></span><span data-direction="down"></span>
-        <span data-direction="flat"></span><span data-direction="unknown"></span>
+        <span data-direction="flat"></span><span data-direction="unknown"></span><span data-direction="missing"></span>
       </div>
     </div>
-    <div id="map" data-state="empty"><div class="ldr justify-content-center align-items-center"><i></i>Загрузка карты рынка…</div></div>
+    <div id="mapInspection" class="map-inspection"></div>
+    <div id="map" data-state="empty" tabindex="0" role="region" aria-label="Котировки акций"><div class="ldr justify-content-center align-items-center"><i></i>Загрузка карты рынка…</div></div>
   </div>
 
   <!-- Рынок · подготовка заявок -->
   <div class="card shadow-sm mb-4" id="marketSec">
     <div class="card-header py-2">
-      <span class="fw-semibold"><i class="bi bi-graph-up-arrow me-1 text-secondary"></i>Рынок · подготовка заявок</span>
+      <span class="fw-semibold"><i class="bi bi-graph-up-arrow me-1 text-secondary"></i>Сигналы и подготовка заявок</span>
       <span class="text-secondary fw-normal small">Сигналы движка и условия по каждой бумаге</span>
     </div>
     <div class="card-body py-3 d-flex gap-4 flex-wrap align-items-center">
@@ -178,7 +269,27 @@
       <div class="strat-head"><i class="bi bi-calendar-event me-1"></i>ИИ-прогноз · буферные заявки — вход/выход по времени прогноза</div>
       <div id="bufBody" class="d-flex flex-wrap gap-2 mt-1"></div>
     </div>
-    <div class="table-responsive">
+    <div id="signalOverview" aria-label="Сигналы по всем акциям">
+      <div class="signal-head">
+        <strong id="signalTotals">Загружаем бумаги…</strong>
+        <span id="signalStamp" role="status">Ждём расчёт движка</span>
+      </div>
+      <div id="signalActive" class="signal-grid"></div>
+      <div id="signalOthers" hidden>
+        <div id="signalOtherLabel"></div>
+        <div id="signalOther" class="signal-grid"></div>
+      </div>
+    </div>
+    <div class="desk-pager" id="prepPager">
+      <label class="desk-stock-select">График и решение
+        <select id="prepTicker" class="form-select form-select-sm" aria-controls="prepRegion" disabled>
+          <option value="">Все акции</option>
+        </select>
+      </label>
+      <button id="prepTable" type="button" aria-expanded="false" aria-controls="prepRegion" class="btn btn-sm btn-outline-secondary">Подробная таблица</button>
+      <button id="prepClose" type="button" class="btn btn-sm btn-outline-secondary" hidden>К обзору</button>
+    </div>
+    <div class="table-responsive compact-table-region" id="prepRegion" tabindex="0" role="region" aria-label="Подготовка заявок" hidden>
       <table class="table tt-table mb-0">
         <thead><tr>
           <th>Тикер</th><th>Сигнал</th><th class="text-end">Скор</th><th>Режим</th><th class="text-end">Волат</th>
@@ -282,7 +393,7 @@
       <div class="dataset-summary" aria-live="polite">
         <div class="d-flex flex-wrap justify-content-between gap-2"><strong id="mEligibility">Проверяем обучающую выборку…</strong><span id="mRejected" class="text-secondary small"></span></div>
         <meter id="mDataCoverage" min="0" max="100" value="0" aria-label="Доля записей, допущенных в обучение"></meter>
-        <details id="mExclusionDetails" hidden><summary>Почему записи не допущены</summary><ul id="mExclusions" class="exclusion-list"></ul></details>
+        <div class="model-exclusions"><details id="mExclusionDetails" hidden><summary>Почему записи не допущены</summary><ul id="mExclusions" class="exclusion-list"></ul></details></div>
         <details class="mt-2"><summary>Версия данных</summary><p class="small text-secondary mt-2 mb-1">Контрольная сумма принятой выборки позволяет сопоставить повторные эксперименты.</p><code id="mDatasetHash" class="dataset-hash">Нет данных</code></details>
         <p id="mPersistence" class="text-danger small mt-2 mb-0" hidden></p>
       </div>
@@ -300,7 +411,7 @@
       </div>
     </div>
     <h3 class="msub mb-0">Исследовательская оценка накопленного опыта</h3>
-    <div class="table-responsive compact-table-region">
+    <div class="table-responsive compact-table-region model-results" tabindex="0" role="region" aria-label="Оценки модели по акциям">
       <table class="table tt-table mb-0">
         <thead><tr><th>Тикер</th><th class="text-end">Балл</th><th class="text-end">Смещение</th><th>Эффект</th>
           <th class="text-end">Win rate</th><th class="text-end">EV, п.п.</th></tr></thead>
@@ -327,10 +438,12 @@
   <div class="card shadow-sm mb-4" id="candidateProfileCard" hidden>
     <div class="card-header py-2"><span class="fw-semibold">Торговые компоненты</span></div>
     <div class="card-body py-3">
+      <div class="profile-readout">
       <strong id="candidateProfileState">Проверяем состав профиля…</strong>
       <p id="candidateProfileNote" class="small text-secondary mt-2 mb-2">Исследовательский снимок связывает настройки и зафиксированные модели.</p>
       <p id="candidateProfilePerformance" class="small mb-2 text-break" hidden></p>
       <div class="table-responsive compact-table-region"><table class="table tt-table mb-2"><thead><tr><th>Компонент</th><th>Работа модуля</th><th>Торговый снимок</th></tr></thead><tbody id="candidateProfileRows"></tbody></table></div>
+      </div>
       <details><summary>Версия и условия выпуска</summary><code id="candidateProfileHash" class="dataset-hash mt-2">Нет данных</code><ul id="candidateProfileMissing" class="exclusion-list mt-2"></ul></details>
     </div>
   </div>
@@ -399,10 +512,13 @@
 <script src="/assets/ai_model_state.js"></script>
 <script src="/assets/provider_status.js"></script>
 <script src="/assets/position_protection.js"></script>
+<script src="/assets/profit_watch.js?v=3"></script>
 <script src="/assets/buy_order.js"></script>
 <script src="/assets/candles.js"></script>
 <script src="/assets/price_history.js"></script>
-<script src="/assets/market_map.js?v=7"></script>
+<script src="/assets/market_map.js?v=9"></script>
+<script src="/assets/session_chart.js?v=1"></script>
+<script src="/assets/terminal.js?v=4"></script>
 <script src="/assets/cycle_decision.js?v=46"></script>
 <script>
 "use strict";
@@ -491,7 +607,7 @@ function renderMap(){
   renderPrepPrices(now);
 }
 
-$("#mapFilter").addEventListener("change", renderMap);
+for(const id of ["mapFilter","mapSector"])document.getElementById(id).addEventListener("change", renderMap);
 
 async function loadBoardMap(){
   if(boardMapBusy) return;
@@ -589,7 +705,12 @@ function renderPositionControls(row,p,observed,reference,canReduce,price){
   setViewText(row.line.cells[8].querySelector(".reduce-issue"),issue);
 }
 
+function renderProfitWatch(now=Date.now()){
+  window.TraderTipProfitWatch?.render(document.getElementById("profitWatch"),portfolio,
+    portfolioAvailable&&portfolioFresh(portfolio,now),positionReferenceCurrent,now);
+}
 function renderPositions(){
+  renderProfitWatch();
   const tb=$("#posRows");
   setViewText($("#posEmpty"),portfolioAvailable ? "Открытых позиций нет" : "Состояние счёта не подтверждено. Позиции и средства недоступны.");
   $("#posEmpty").hidden = portfolioAvailable && portfolio.positions.length>0;
@@ -656,7 +777,7 @@ function renderPositions(){
         let s=`<b>${esc(b.who)}</b>`;
         if(b.strat) s+=` · ${esc(b.strat)}`;
         if(b.qty) s+=` (${b.qty} шт)`;
-        const t=fmtWhen(b.at);
+        const t=b.at?fmtWhenMSK(b.at):"";
         if(t) s+=` <span class="text-secondary">${t}</span>`;
         return s;
       });
@@ -674,14 +795,6 @@ function renderPositions(){
   setViewText($("#invested"),!valuationComplete ? "Нет полной оценки" : positionAmount.format(invested)+" ₽");
 }
 
-// fmtWhen — «ДД.ММ ЧЧ:ММ» из RFC3339 (время входа в позицию).
-function fmtWhen(iso){
-  if(!iso) return "";
-  const d=new Date(iso);
-  if(isNaN(d)) return "";
-  const p=n=>String(n).padStart(2,"0");
-  return `${p(d.getDate())}.${p(d.getMonth()+1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 const mskDateTime=new Intl.DateTimeFormat("ru-RU",{timeZone:"Europe/Moscow",day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
 function fmtWhenMSK(value){
   const timestamp=new Date(value).getTime();
@@ -888,6 +1001,7 @@ function quotePriceFresh(q, now=Date.now()){
     Number.isFinite(until)&&now<=until&&until<=now+120000+1000;
 }
 function expireDashboardViews(now=Date.now()){
+  renderProfitWatch(now);
   let changed=false;
   if(portfolioAvailable&&!portfolioFresh(portfolio,now)){clearPortfolio();changed=true;}
   if(adaptiveEntryUntil&&now>adaptiveEntryUntil){
@@ -1101,8 +1215,15 @@ function renderAdaptiveEntryLimit(now=Date.now()){
       text+=` Обычный размер вернётся после подтверждённого закрытия без убытка или при обработке новой даты${date}.`;
     }
   }
+  // Remove expired amounts immediately and keep the row in place during the read.
+  const pending=!text&&!node.hidden&&(!a||now>adaptiveEntryUntil);
+  if(pending){
+    const h=node.getBoundingClientRect().height;
+    if(h>0)node.style.setProperty("--limit-space",h+"px");
+    text="Лимит покупки требует сверки. Обновляем данные.";
+  }else node.style.removeProperty("--limit-space");
   setViewText(node,text);
-  node.hidden=text==="";
+  node.hidden=!text;
 }
 async function loadAdaptive(){
   const el=$("#adaptSec"); if(!el) return;
@@ -1220,7 +1341,71 @@ setInterval(loadBoardMap, 5000);
 setInterval(loadWatchlist, 60000);
 
 let marketReadSequence = 0;
+let marketUsesLab = false;
+let marketSessionNote = "";
 const forecastReads = new Map();
+const prepTickerSelect = $("#prepTicker");
+let prepTableOpen = false, prepRows = null, prepAvailable = false;
+
+function updatePrepTickerOptions() {
+  const options = prepTickerSelect.options;
+  const selected = prepTickerSelect.value;
+  const labels = prepRows.map(({ticker, name}) => name ? `${ticker} · ${name}` : ticker);
+  prepTickerSelect.disabled = prepRows.length === 0;
+  if (options.length === prepRows.length + 1 && prepRows.every(({ticker}, index) =>
+    options[index + 1].value === ticker && options[index + 1].text === labels[index])) return;
+
+  prepTickerSelect.replaceChildren(options[0], ...prepRows.map(({ticker}, index) => new Option(labels[index], ticker)));
+  prepTickerSelect.value = prepRows.some(row => row.ticker === selected) ? selected : "";
+}
+
+function updateSignalOverview(){
+  // A market response may arrive before the first decision. Avoid painting a
+  // temporary grid of all tickers that changes shape on receipt of /api/orders.
+  if(prepAvailable&&marketUsesLab&&!cycleDecisionActivity)return;
+  window.TraderTipSignals.show(prepRows,prepTickerSelect.value,cycleDecisionReport,cycleDecisionActivity,marketUsesLab,prepAvailable);
+}
+function showPrepRows(){
+  updateSignalOverview();
+  if(!prepRows)return;
+  const ticker=prepTickerSelect.value;
+  const shown=ticker?prepRows.filter(p=>p.ticker===ticker):prepTableOpen?prepRows:[];
+  $("#prepRegion").hidden=!ticker&&!prepTableOpen;
+  $("#prepTable").setAttribute("aria-expanded",String(prepTableOpen));
+  setViewText($("#prepTable"),prepTableOpen?"Скрыть таблицу":"Подробная таблица");
+  $("#prepClose").hidden=!ticker;
+  const body=$("#prepBody");
+  if(shown.length||body.querySelector(".prep-row")||prepTableOpen)drawPrepRows(body,shown);
+  for(const button of body.querySelectorAll("button[data-buy]"))button.disabled=!prepAvailable;
+}
+function clearPrepChoice(){
+  linkedPrepTicker=null;
+  prepTickerSelect.value="";
+  prepTableOpen=false;
+  showPrepRows();
+}
+prepTickerSelect.addEventListener("change",()=>{
+  linkedPrepTicker=null;
+  if(prepTickerSelect.value)openPrepTicker(prepTickerSelect.value);
+  else clearPrepChoice();
+});
+$("#prepTable").addEventListener("click",()=>{
+  linkedPrepTicker=null;
+  prepTickerSelect.value="";
+  prepTableOpen=!prepTableOpen;
+  showPrepRows();
+});
+$("#prepClose").addEventListener("click",()=>{
+  const selected=prepTickerSelect.value;
+  clearPrepChoice();
+  const target=[...$("#signalOverview").querySelectorAll("[data-paper]")].find(n=>n.dataset.paper===selected);
+  (target||prepTickerSelect).focus({preventScroll:true});
+  (target||prepTickerSelect).scrollIntoView({block:"nearest",behavior:"instant"});
+});
+$("#signalOverview").addEventListener("click",event=>{
+  const button=event.target.closest("button[data-paper]");
+  if(button){linkedPrepTicker=null;openPrepTicker(button.dataset.paper)}
+});
 
 function cancelPrepForecast(ticker){
   forecastReads.get(ticker)?.abort();
@@ -1260,6 +1445,7 @@ async function loadMarket(){
     if(sequence!==marketReadSequence) return;
     if(!m || !Array.isArray(m.prep) || !m.breadth) throw Error("invalid market response");
     ai2Enabled = !!m.ai2Enabled;
+    marketUsesLab = m.strategySource === "laboratory";
     const aiHost=$("#marketAIStatus");
     aiHost.hidden=!m.aiModel;
     if(m.aiModel)TraderTipAIState.render(aiHost,TraderTipAIState.describe({enabled:true,info:m.aiModel}));
@@ -1343,17 +1529,19 @@ async function loadMarket(){
     }
 
     // подготовка заявок: алфавитный порядок тикеров (по требованию пользователя).
-    const prep=(m.prep||[]).slice();
-    prep.sort((a,b)=> (a.ticker||"").localeCompare(b.ticker||""));
-
-    const tb=$("#prepBody"); if(!tb) return;
-    drawPrepRows(tb, prep);
+    prepRows = m.prep.filter(row => typeof row?.ticker === "string").sort((a,b) => a.ticker.localeCompare(b.ticker));
+    prepAvailable = true;
+    updatePrepTickerOptions();
+    showPrepRows();
     if(linkedPrepTicker&&openPrepTicker(linkedPrepTicker))linkedPrepTicker=null;
-    tb.querySelectorAll("button[data-buy]:disabled").forEach(button=>button.disabled=false);
-    for(const {ticker} of prep) void refreshPrepForecast(ticker);
+    for(const row of Object.values(mktCharts)) {
+      if (row._open) void refreshPrepForecast(row.prep.ticker);
+    }
   }catch(e){
     if(sequence!==marketReadSequence) return;
     cancelPrepForecasts();
+    prepAvailable = false;
+    updateSignalOverview();
     ai2Enabled = false;
     mood.textContent = "Сигналы недоступны";
     met.textContent = "Ожидаем расчёт стратегий.";
@@ -1531,6 +1719,7 @@ function setCycleDecisionReport(report,activity){
   const readFailed = cycleDecisionActivity?.readFailed;
   cycleDecisionReport = report;
   cycleDecisionActivity = activity;
+  updateSignalOverview();
   const changed = previous !== (report?.completedAt || report?.at) || wasRestored !== report?.restored || readFailed !== activity?.readFailed;
   for(const rc of Object.values(mktCharts)){
     if(changed) renderPrepStage(rc);
@@ -1651,11 +1840,15 @@ function drawPrepRows(tb, prep, emptyText="Нет бумаг в подготов
 }
 
 function openPrepTicker(ticker){
+  if(!prepRows?.some(row => row.ticker === ticker))return false;
+  prepTickerSelect.value=ticker;
+  prepTableOpen=false;
+  showPrepRows();
   const row=mktCharts[ticker];
   const toggle=row?.tr.querySelector(".prep-toggle");
   if(!toggle)return false;
   if(!row._open)toggle.click();
-  row.tr.scrollIntoView({block:"start"});
+  $("#prepPager").scrollIntoView({block:"start",behavior:"instant"});
   toggle.focus({preventScroll:true});
   return true;
 }
@@ -1858,6 +2051,8 @@ function prepDetailHTML(p){
 
 // Машинное обучение и рекомендации: что выучила нейросеть, насколько точна, какие
 // даёт рекомендации в настоящий момент.
+const modelHelp='Модель учится только на пригодных закрытых сделках текущего счёта. Исключённые записи остаются в финансовой истории. Совпадение с историей сравнивает исход сделки со статистикой остальных сделок, включая более поздние. Это не проверка точности новых прогнозов. Допуск к торговле требует отдельного испытания.';
+setViewText($("#modelNote"),modelHelp);
 let modelReadGeneration=0;
 async function loadModel(){
   const card=$("#modelCard"); if(!card) return;
@@ -1905,24 +2100,20 @@ async function loadModel(){
     $("#mEV").textContent = g.count>0 && g.ev!=null ? ((g.ev>=0?"+":"")+g.ev.toFixed(2)+" п.п.") : "—";
     $("#learnBtn").disabled = !en;
     $("#learnBtn").title = !en ? "Модель выключена (запустите с флагом --model)" : "Проверить и переобучить на истории текущего счёта";
-    $("#modelNote").textContent = en
-      ? "Модель учится только на пригодных закрытых сделках текущего счёта. Исключённые записи остаются в финансовой истории. Совпадение с историей сравнивает исход сделки со статистикой остальных сделок, включая более поздние. Это не проверка точности новых прогнозов. Допуск к торговле требует отдельного испытания."
-      : "";
+    setViewText($("#modelNote"),en?modelHelp:"");
     const rows=$("#modelRows");
     const recs = m.recs||[];
-    rows.innerHTML="";
-    if(!recs.length){ rows.innerHTML='<tr><td colspan="6"><div class="ordempty">Рекомендаций пока нет. Для проверки модели используйте историю и виртуальную торговлю.</div></td></tr>'; return; }
-    for(const it of recs){
+    if(!recs.length){ setViewMarkup(rows,'<tr><td colspan="6"><div class="ordempty">Рекомендаций пока нет. Для проверки модели используйте историю и виртуальную торговлю.</div></td></tr>'); return; }
+    const html=recs.map(it=>{
       const bCls = Math.abs(it.bias)>0.2 ? (it.bias>0?"bias-pos":"bias-neg") : "bias-0";
-      rows.insertAdjacentHTML("beforeend",
-        `<tr><td><b>${esc(it.ticker)}</b></td>`+
+      return `<tr><td><b>${esc(it.ticker)}</b></td>`+
         `<td class="text-end">${it.score!=null?((it.score>=0?"+":"")+it.score.toFixed(2)):"—"}</td>`+
         `<td class="text-end ${bCls}">${it.bias!=null?((it.bias>=0?"+":"")+it.bias.toFixed(2)):"0.00"}</td>`+
         `<td>${esc(it.effect||"")}</td>`+
         `<td class="text-end">${it.winRate!=null?(it.winRate*100).toFixed(0)+"%":"—"}</td>`+
-        `<td class="text-end">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`);
-    }
-    labelCompactRows(rows);
+        `<td class="text-end">${it.ev!=null?((it.ev>=0?"+":"")+it.ev.toFixed(2)):"—"}</td></tr>`;
+    }).join("");
+    if(setViewMarkup(rows,html))labelCompactRows(rows);
   }catch(e){
     if(generation!==modelReadGeneration) return;
     card.hidden=false;
@@ -1946,7 +2137,7 @@ async function loadModel(){
     $("#mWR").textContent="—";
     $("#mEV").textContent="—";
     $("#learnBtn").disabled=true;
-    $("#modelRows").innerHTML='<tr><td colspan="6"><div class="ordempty">Нет актуальных исследовательских оценок</div></td></tr>';
+    setViewMarkup($("#modelRows"),'<tr><td colspan="6"><div class="ordempty">Нет актуальных исследовательских оценок</div></td></tr>');
     $("#modelNote").textContent="ошибка загрузки /api/model: "+e.message;
   }
 }
@@ -2182,6 +2373,9 @@ const executionControls=(()=>{
   return {epoch:()=>epoch,hasPending,render,accept,unavailable,bind};
 })();
 function clearOrderDetails(message){
+  window.TraderTipDesk?.update(null);
+  window.TraderTipProfitWatch?.receive(null);
+  renderProfitWatch();
   for(const id of ["orderCycle","orderRejects","ordersEvents","recordedOrderHistory"]){
     const node=document.getElementById(id);if(node)node.textContent=message;
   }
@@ -2400,6 +2594,9 @@ async function loadOrders(poll=false){
       '<th>Статус</th><th class="text-end">Действие</th></tr></thead><tbody>';
     const list = o.orders ?? [];
     const recordedRows=renderRecordedOrderHistory(o.recordedHistory,list);
+    window.TraderTipProfitWatch?.receive(o,recordedRows,tradingStatusValidUntil);
+    renderProfitWatch();
+    window.TraderTipDesk?.update(o,tradingStatusValidUntil);
     if(list.length){
       for(const it of list){
         const cls = it.isBuy ? "buy" : "sell";
@@ -2458,13 +2655,10 @@ async function loadOrders(poll=false){
           html += `<tr class="ord-err"><td colspan="9">⚠ ${esc(it.stateIssue)}</td></tr>`;
       }
     } else {
-      const hint = o.tradeOn
-        ? ' Движок включён. Причины ожидания и отказов — в разделах «Рынок · подготовка заявок» и «Риски».'
-        : ' Движок автоторговли не запущен (--trade).';
-      html += `<tr><td colspan="9"><div class="ordempty">Заявок нет.${hint}</div></td></tr>`;
+      html = '<div class="pulse-caption">Текущих заявок нет</div>';
     }
-    html += '</tbody></table>';
-    if(setViewMarkup(box,html))labelCompactRows(box.querySelector("tbody"));
+    if(list.length)html += '</tbody></table>';
+    if(setViewMarkup(box,html)&&list.length)labelCompactRows(box.querySelector("tbody"));
     // Bounded journal history, including failures. Text is never trusted HTML.
     const evBox = $("#ordersEvents");
     if(evBox){
@@ -2500,12 +2694,12 @@ async function loadOrders(poll=false){
 function fmtTimeCell(raw, full){
   const d = parseTS(raw);
   if(!d) return `<td class="text-end">—</td>`;
-  const title = full ? ` title="${d.toLocaleString("ru-RU")}"` : "";
-  return `<td class="text-end"${title}>${d.toLocaleTimeString("ru-RU")}</td>`;
+  const title = full ? ` title="${d.toLocaleString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК"}"` : "";
+  return `<td class="text-end"${title}>${d.toLocaleTimeString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК"}</td>`;
 }
 function fmtTime(raw, full){
   const d = parseTS(raw);
-  return d ? d.toLocaleTimeString("ru-RU") : "";
+  return d ? d.toLocaleTimeString("ru-RU",{timeZone:"Europe/Moscow"})+" МСК" : "";
 }
 function parseTS(raw){
   if(!raw) return null;
@@ -2758,9 +2952,9 @@ const componentLabels={configuration:"Настройки",experienceModel:"Мо�
 const componentSnapshotLabels={CAPTURED:"Снимок получен",DISABLED:"Вне торгового профиля",UNAVAILABLE:"Снимок недоступен",UNSUPPORTED:"Фиксация ещё не реализована"};
 function renderCandidateComponents(components,activities){
   const body=$("#candidateProfileRows");
-  body.replaceChildren();
+  const next=document.createElement("tbody");
   for(const component of components){
-    const row=body.insertRow();
+    const row=next.insertRow();
     row.insertCell().textContent=componentLabels[component.name];
     row.insertCell().textContent=componentActivityText(activities?.[component.name],component.state);
     const snapshot=row.insertCell();
@@ -2772,16 +2966,22 @@ function renderCandidateComponents(components,activities){
       snapshot.appendChild(id);
     }
   }
+  // Build off-screen. Preserve unchanged rows and the reader's selection.
+  const signature=next.innerHTML;
+  if(body._profileMarkup===signature&&body.childElementCount)return;
+  body._profileMarkup=signature;
+  body.replaceChildren(...next.children);
   labelCompactRows(body);
 }
 function clearCandidateProfile(message="Профиль недоступен"){
   const card=$("#candidateProfileCard");if(!card)return;
   candidateProfileValidUntil=0;card.hidden=false;
   $("#candidateProfileState").textContent=message;
-  $("#candidateProfileNote").textContent="Нет актуального снимка компонентов. Независимый торговый выпуск не подтверждён.";
+  $("#candidateProfileNote").textContent="Данные компонентов устарели. Допуск к торговле не подтверждён.";
   $("#candidateProfilePerformance").textContent="";$("#candidateProfilePerformance").hidden=true;
   $("#candidateProfileHash").textContent="Нет актуальных данных";
-  $("#candidateProfileRows").replaceChildren();$("#candidateProfileMissing").replaceChildren();
+  renderCandidateComponents(Object.keys(componentLabels).map(name=>({name})),null);
+  $("#candidateProfileMissing").replaceChildren();
 }
 function expireCandidateProfile(now=Date.now()){
   if(candidateProfileValidUntil&&now>=candidateProfileValidUntil)clearCandidateProfile("Снимок компонентов устарел");
@@ -2796,7 +2996,7 @@ async function loadCandidateProfile(){
     if(generation!==candidateProfileReadGeneration)return;
     if(response.status===503&&state.available===false&&state.activity){
       clearCandidateProfile("Торговый снимок обновляется");
-      $("#candidateProfileNote").textContent="Расчёты модулей видны ниже. Версия торговых настроек появится после обновления снимка.";
+      $("#candidateProfileNote").textContent="Сверяем торговые настройки. Состояние модулей показано ниже.";
       renderCandidateComponents(Object.keys(componentLabels).map(name=>({name})),state.activity);
       return;
     }

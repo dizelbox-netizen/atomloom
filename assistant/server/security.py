@@ -24,7 +24,7 @@ _AUDIT_LOCK = threading.Lock()
 
 
 def _audit_path():
-    return config.META / "bridge-audit.jsonl"
+    return config.AUDIT / "bridge-audit.jsonl"
 
 
 def bridge_expected_token() -> str:
@@ -183,7 +183,7 @@ def audit(tool: str, *, ok: bool = True, status_code: int | None = None,
     if error:
         row["error"] = error[:300]
     try:
-        config.META.mkdir(parents=True, exist_ok=True)
+        config.AUDIT.mkdir(parents=True, exist_ok=True)
         with _AUDIT_LOCK, _audit_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:

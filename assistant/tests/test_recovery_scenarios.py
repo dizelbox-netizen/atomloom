@@ -28,6 +28,10 @@ def prep(tmp_path, monkeypatch):
     # относительно state.parent — иначе drill/restore не находят задачи
     state = tmp_path / "state"
     monkeypatch.setattr(config, "STATE", state)
+    monkeypatch.setattr(config, "LOGS", state / "logs")
+    monkeypatch.setattr(config, "AUDIT", state / "logs/audit")
+    monkeypatch.setattr(config, "ASSISTANT_DB_DIR", state / "databases/assistant")
+    config.ASSISTANT_DB_DIR.mkdir(parents=True)
     monkeypatch.setattr(config, "TASKS", state / "tasks")
     monkeypatch.setattr(config, "META", state / "meta")
     monkeypatch.setattr(config, "RUNTIME", state / "runtime")
@@ -38,7 +42,7 @@ def prep(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "INBOX", state / "inbox")
     monkeypatch.setattr(config, "SETTINGS_JSON", state / "settings.json")
     monkeypatch.setattr(config, "BACKUPS_DIR", state / "backups")
-    for d in (config.TASKS, config.META, config.RUNTIME, config.LEASES,
+    for d in (config.TASKS, config.META, config.RUNTIME, config.LOGS, config.LEASES,
               config.BACKUPS_DIR):
         d.mkdir(parents=True)
 
@@ -242,7 +246,7 @@ def test_sweep_extends_lease_of_working_agent(prep, monkeypatch):
     monkeypatch.setattr(config, "LEASE_MAX_ATTEMPTS", 5)
     t = _task()
     leases.claim(t["id"], "claude", lease_s=1)
-    log = config.RUNTIME / (t["id"] + ".log")
+    log = config.LOGS / (t["id"] + ".log")
     log.write_text("работа идёт\n", encoding="utf-8")
     owner = leases._read_owner(t["id"])
     owner["lease_until"] = "2000-01-01T00:00:00"
@@ -448,15 +452,15 @@ def test_backup_excludes_sqlite_sidecars(prep):
     """T1273: транзиентные sidecar-файлы SQLite (.db-shm/.db-wal/.db-journal)
     не попадают в архив — 19.11 tasks.index.db-shm исчез посреди архивации
     и снёс весь бэкап; sidecar и без того бессмыслен без основного .db."""
-    (config.META / "tasks.index.db").write_bytes(b"db")
-    (config.META / "tasks.index.db-shm").write_bytes(b"shm")
-    (config.META / "tasks.index.db-wal").write_bytes(b"wal")
+    (config.ASSISTANT_DB_DIR / "tasks.index.db").write_bytes(b"db")
+    (config.ASSISTANT_DB_DIR / "tasks.index.db-shm").write_bytes(b"shm")
+    (config.ASSISTANT_DB_DIR / "tasks.index.db-wal").write_bytes(b"wal")
     created = backup.create_backup("test")
     with tarfile.open(config.BACKUPS_DIR / created["file"], "r:gz") as t:
         names = t.getnames()
-    assert "state/meta/tasks.index.db" in names
-    assert "state/meta/tasks.index.db-shm" not in names
-    assert "state/meta/tasks.index.db-wal" not in names
+    assert "state/databases/assistant/tasks.index.db" in names
+    assert "state/databases/assistant/tasks.index.db-shm" not in names
+    assert "state/databases/assistant/tasks.index.db-wal" not in names
 
 
 def test_backup_failure_removes_partial_archive(prep, monkeypatch):
@@ -469,3 +473,54 @@ def test_backup_failure_removes_partial_archive(prep, monkeypatch):
     with pytest.raises(OSError):
         backup.create_backup("test")
     assert list(config.BACKUPS_DIR.glob("assistant-state-*.tar.gz")) == []
+
+
+def test_backup_contains_research_models_but_not_rebuildable_index(prep):
+    models = config.STATE / "models/research"
+    models.mkdir(parents=True)
+    (models / "routing.json").write_text('{"schema":1}')
+    index = config.STATE / "databases/experiments"
+    index.mkdir(parents=True)
+    (index / "experiments.sqlite3").write_bytes(b"derived")
+    (config.ASSISTANT_DB_DIR / "chief-of-staff.sqlite3-wal").write_bytes(b"transient")
+    created = backup.create_backup("test")
+    with tarfile.open(created["path"]) as tar:
+        assert "state/models/research/routing.json" in tar.getnames()
+        assert not any("experiments.sqlite3" in n or n.endswith("-wal") for n in tar.getnames())
+    (models / "routing.json").unlink()
+    backup.restore(created["file"], confirm=True)
+    assert (models / "routing.json").read_text() == '{"schema":1}'
+
+
+def test_backup_and_restore_physical_data_dirs(prep):
+    names = ["databases/confluence/docindex.db", "databases/jira-oms/registry.db",
+             "databases/duty/qa-fts.db", "indexes/graph/edges.json", "logs/audit/traces.jsonl",
+             "indexes/documents/full.jsonl", "models/learning.json"]
+    for name in names:
+        path = config.STATE / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
+    created = backup.create_backup("test")
+    for name in names:
+        (config.STATE / name).unlink()
+    backup.restore(created["file"], confirm=True)
+    for name in names:
+        assert (config.STATE / name).read_text() == name
+
+
+def test_old_backup_restores_db_and_corpus_to_current_paths(prep):
+    old = config.KNOWLEDGE / "docindex"
+    old.mkdir(parents=True)
+    (old / "docindex.db").write_bytes(b"docs")
+    (old / "raw.jsonl").write_bytes(b"corpus")
+    (config.META / "cache.db").write_bytes(b"cache")
+    created = backup.create_backup("previous")
+    (old / "docindex.db").unlink()
+    (old / "raw.jsonl").unlink()
+    old.rmdir()
+    (config.META / "cache.db").unlink()
+    backup.restore(created["file"], confirm=True)
+    assert (config.STATE / "databases/confluence/docindex.db").read_bytes() == b"docs"
+    assert (config.STATE / "indexes/documents/raw.jsonl").read_bytes() == b"corpus"
+    assert (config.STATE / "databases/assistant/cache.db").read_bytes() == b"cache"
+    assert not old.exists() and not (config.META / "cache.db").exists()

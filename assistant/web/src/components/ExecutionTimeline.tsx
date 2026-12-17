@@ -3,7 +3,6 @@ import {
   AttemptsCompare,
   TaskAttempt,
   TimelineEvent,
-  TimelinePage,
   compareTaskAttempts,
   getTaskAttempts,
   getTaskTimeline,

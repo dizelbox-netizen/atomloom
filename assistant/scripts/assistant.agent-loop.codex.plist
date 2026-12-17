@@ -14,8 +14,8 @@
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>30</integer>
-  <key>StandardOutPath</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/agent-loop-codex.log</string>
-  <key>StandardErrorPath</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/agent-loop-codex.log</string>
+  <key>StandardOutPath</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/agent-loop-codex.log</string>
+  <key>StandardErrorPath</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/agent-loop-codex.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/Users/edudorov/.nvm/versions/node/v24.22.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>

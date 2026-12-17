@@ -16,7 +16,7 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>state/runtime/duty-watch-launchd.log</string>
-  <key>StandardErrorPath</key><string>state/runtime/duty-watch-launchd.log</string>
+  <key>StandardOutPath</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/duty-watch-launchd.log</string>
+  <key>StandardErrorPath</key><string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/duty-watch-launchd.log</string>
 </dict>
 </plist>

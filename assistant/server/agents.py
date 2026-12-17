@@ -1,21 +1,16 @@
-"""Вкл/выкл ИИ-агентов очереди (T365).
-
-Владелец может выключить агента (например opencode): супервизор и autoscale
-не запускают его циклы, API next/claim отказывает ему в аренде, а живой цикл
-agent-loop.sh сам читает файл флагов и не берёт задачи — поэтому выключение
-работает сразу, даже пока сервер ещё не перезапущен на новом коде.
-
-Флаги живут в state/meta/agents.json: {"opencode": false, "claude": true}.
-Неизвестный агент считается включённым (файла/записи нет — включён).
-Текущая задача выключенного агента дорешается: блокируются только НОВЫЕ
-захваты (claim/next), heartbeat/release работают как обычно.
-"""
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 from server import config
+
+log = logging.getLogger(__name__)
+
+# Ошибка последнего чтения agents.json (повреждённый файл — T3447):
+# непустая строка означает, что флаги владельца недостоверны.
+_flags_error: str | None = None
 
 # Агенты, известных очереди (совпадает с _AGENT_CAPS в orchestrator.py).
 KNOWN_AGENTS = ("opencode", "claude", "codex")
@@ -31,10 +26,19 @@ def _norm(name: str) -> str:
 
 
 def read_flags() -> dict[str, bool]:
+    global _flags_error
     try:
         raw = json.loads(_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        global _flags_error
+        _flags_error = f"{type(exc).__name__}: {exc}"
+        log.warning("state/meta/agents.json не читается (%s) — флаги владельца "
+                    "недоступны, все агенты считаются включёнными; исправьте файл "
+                    "или переключите агента через UI (Диагностика)", _flags_error)
+        return {}
+    _flags_error = None  # файл снова читается — флаги достоверны
     if not isinstance(raw, dict):
         return {}
     return {str(k).lower(): bool(v) for k, v in raw.items() if isinstance(v, bool)}
@@ -45,6 +49,11 @@ def is_enabled(agent: str) -> bool:
     return read_flags().get(_norm(agent), True)
 
 
+def flags_error() -> str | None:
+    """Непустая строка — agents.json повреждён, флаги недостоверны (T3447)."""
+    return _flags_error
+
+
 def set_enabled(agent: str, enabled: bool) -> dict[str, bool]:
     """Включить/выключить агента; возвращает все флаги после записи."""
     name = _norm(agent)
@@ -52,6 +61,15 @@ def set_enabled(agent: str, enabled: bool) -> dict[str, bool]:
         raise ValueError(f"неизвестный агент: {agent!r} "
                          f"(доступны: {', '.join(KNOWN_AGENTS)})")
     flags = read_flags()
+    if _flags_error is not None:
+        # Дефект 3 (T3447): на повреждённом файле read_flags() вернёт {} —
+        # запись затёрла бы флаги остальных агентов единственным ключом.
+        # Проверка ПОСЛЕ read_flags(): починенный файл перечитается и
+        # сбросит _flags_error, отказ снимается без рестарта.
+        raise RuntimeError(
+            f"state/meta/agents.json повреждён ({_flags_error}) — переключение "
+            f"отклонено, чтобы не потерять флаги остальных агентов; "
+            f"исправьте файл вручную и повторите")
     flags[name] = bool(enabled)
     config.META.mkdir(parents=True, exist_ok=True)
     tmp = _path().with_suffix(".json.tmp")

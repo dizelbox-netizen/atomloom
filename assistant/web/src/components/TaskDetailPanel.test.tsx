@@ -12,6 +12,7 @@ import { resetTasksEventsForTests } from "../tasksEvents";
 // открытая панель обязана очистить блок шагов (уточнения и заметки остаются).
 
 vi.mock("../api", () => ({
+  listSpeechVoices: vi.fn().mockResolvedValue({ local: ["piper-dmitri", "piper-irina"] }),
   getTaskRouting: vi.fn().mockRejectedValue(new Error("нет записи маршрутизации для задачи")),
   tasksWebSocketUrl: () => "ws://localhost/ws/tasks",
   listResearchRuns: vi.fn().mockResolvedValue({ runs: [] }),
@@ -114,6 +115,20 @@ beforeEach(() => {
 });
 
 describe("Сохранённые результаты и файлы", () => {
+  it("можно открыть и закрыть дополнительные действия, не запуская задачу", async () => {
+    const task = mk({ status: "open" });
+    vi.mocked(getTask).mockResolvedValue(task);
+    render(<TaskDetailPanel taskId={task.id} tasks={[task]} onSelect={vi.fn()} onClose={vi.fn()} />);
+    const toggle = await screen.findByRole("button", { name: "Дополнительные действия с задачей" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Отменить задачу" })).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(runTask).not.toHaveBeenCalled();
+  });
+
   it("показывает артефакты во вкладке Файлы без контракта, включая активную задачу", async () => {
     vi.mocked(getTaskArtifacts).mockResolvedValue({ artifacts: [
       { id: "a-1", name: "Отчёт.md", version: 2 },

@@ -34,16 +34,16 @@ describe("OptimizationPanel", () => {
   it("empty state без находок", async () => {
     vi.spyOn(api, "getOptimizationFindings").mockResolvedValue([]);
     render(<OptimizationPanel onClose={() => {}} />);
-    expect(await screen.findByText(/Предложений пока нет/)).toBeInTheDocument();
+    expect(await screen.findByText(/Предложений по текущей очереди нет/)).toBeInTheDocument();
   });
 
   it("карточка с риском и кнопками решения", async () => {
     render(<OptimizationPanel onClose={() => {}} />);
     expect(await screen.findByText("Устаревшая задача")).toBeInTheDocument();
     expect(screen.getByText(/риск: низкий/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Сохранить" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Объединить позже" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Отклонить" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Оставить как есть" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Напомнить через 30 дней" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Скрыть на 90 дней" })).toBeInTheDocument();
   });
 
   it("решение отправляется на сервер", async () => {
@@ -51,7 +51,7 @@ describe("OptimizationPanel", () => {
       .mockResolvedValue({ ...finding, status: "dismissed" });
     render(<OptimizationPanel onClose={() => {}} />);
     await screen.findByText("Устаревшая задача");
-    await userEvent.click(screen.getByRole("button", { name: "Отклонить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Скрыть на 90 дней" }));
     await waitFor(() => expect(decide).toHaveBeenCalledWith("wf-test1234", "dismiss"));
   });
 

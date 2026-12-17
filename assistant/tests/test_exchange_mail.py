@@ -39,7 +39,11 @@ def test_exchange_checks_old_account_before_replacing_it(monkeypatch):
     assert view["id"] == "existing-id" and view["provider"] == "exchange"
     assert not {"password", "token"}.intersection(view)
     assert view["collect"] is view["send"] is False
-    assert client.patch(f"{path}/{view['id']}", json={"collect": True}).status_code == 400
+    assert client.patch(f"{path}/{view['id']}", json={"collect": True}).is_success
+    assert client.patch(f"{path}/{view['id']}", json={"send": True}).status_code == 400
+    assert client.patch(f"{path}/{view['id']}", json={"password": "x:y"}).status_code == 400
+    assert settings["email_accounts"][0]["collect"] is True
+    settings["email_accounts"][0]["collect"] = False
     assert client.post(f"{path}/{view['id']}/send", json={}).status_code == 403
     assert client.post(f"{path}/{view['id']}/check").json()["ok"]
     assert client.get(f"{path}/{view['id']}/messages").json()["messages"] == []
@@ -176,14 +180,16 @@ def test_ews_mark_read_finds_by_internet_message_id(monkeypatch):
             assert request.find("m:ParentFolderIds/*", ns).get("Id") == "inbox"
             return reply("<m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage>"
                          "<m:ResponseCode>NoError</m:ResponseCode><m:RootFolder><t:Items>"
-                         '<t:Message><t:ItemId Id="abc"/></t:Message>'
+                         '<t:Message><t:ItemId Id="abc" ChangeKey="v2"/>'
+                         '<t:IsRead>false</t:IsRead></t:Message>'
                          "</t:Items></m:RootFolder></m:FindItemResponseMessage>"
                          "</m:ResponseMessages></m:FindItemResponse>")
         assert request.tag.endswith("UpdateItem")
         assert request.get("MessageDisposition") == "SaveOnly"
         change = request.find("m:ItemChanges/t:ItemChange", ns)
         assert change.find("t:ItemId", ns).get("Id") == "abc"
-        field = change.find("m:Updates/t:SetItemField", ns)
+        assert change.find("t:ItemId", ns).get("ChangeKey") == "v2"
+        field = change.find("t:Updates/t:SetItemField", ns)
         assert field.find("t:FieldURI", ns).get("FieldURI") == "message:IsRead"
         assert field.find("t:Message/t:IsRead", ns).text == "true"
         return reply("<m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage>"
@@ -194,6 +200,21 @@ def test_ews_mark_read_finds_by_internet_message_id(monkeypatch):
     account = {"provider": "exchange", "login": "pilot@ozon.ru",
                "ews_url": exchange_mail.OZON_EWS, "password": "app-code:domain-password"}
     assert exchange_mail.mark_read(account, "m-1@x") == {"marked": True, "message_id": "m-1@x"}
+
+
+def test_ews_mark_read_skips_update_for_read_message(monkeypatch):
+    ns = exchange_mail._EWS_NS
+    actions = []
+
+    def request(account, action, build):
+        actions.append(action)
+        return ET.fromstring(
+            f'<root xmlns:t="{ns["t"]}"><t:Items><t:Message><t:ItemId Id="abc"/>'
+            '<t:IsRead>true</t:IsRead></t:Message></t:Items></root>')
+
+    monkeypatch.setattr(exchange_mail, "_ews_request", request)
+    assert exchange_mail.mark_read({"provider": "exchange"}, "m-1@x")["marked"]
+    assert actions == ["FindItem"]
 
 
 def test_ews_mark_read_requires_message_id_and_rejects_graph(monkeypatch):

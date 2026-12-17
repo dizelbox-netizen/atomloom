@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import difflib
 import logging
 import os
 import re
@@ -128,6 +129,12 @@ def _run_exec(req: ExecReq) -> dict:
         security.audit("exec", ok=False, error=reason)
         return {"ok": False, "error": reason, "exit_code": -1,
                 "stdout": "", "stderr": reason, "timed_out": False}
+    # 04.12 (T3288): null-байт в cmd ронял Popen ValueError'ом до 500
+    # («embedded null byte») — проверяем вход заранее и отдаём чистый 400.
+    if "\x00" in req.cmd or "\x00" in (req.cwd or ""):
+        reason = "cmd contains null byte"
+        security.audit("exec", ok=False, error=reason)
+        raise HTTPException(400, reason)
     security.audit("exec", ok=True)
     if not _EXEC_SLOTS.acquire(blocking=False):
         return {"ok": False, "error": "exec busy", "exit_code": -1,
@@ -486,12 +493,27 @@ def bridge_mcp_call(req: MCPReq, request: Request) -> dict:
         if "unknown tool" in msg.lower():
             try:
                 names = [t.get("name") or "?" for t in
-                         mcp.list_tools(req.server, timeout_s=15)][:40]
+                         mcp.list_tools(req.server, timeout_s=15)]
                 if names:
+                    # 03.12: одного списка мало — агенты продолжали звать
+                    # неверное имя (get_job_log 4 раза за 14 с при реальном
+                    # get_job_log_errors). Ближайшие по диффу имена — первыми,
+                    # полный список — следом.
+                    close = difflib.get_close_matches(req.tool, names, n=2,
+                                                      cutoff=0.6)
+                    if close:
+                        msg += (" | возможно, имелся в виду: %s"
+                                % ", ".join(close))
                     msg += (" | доступные инструменты сервера %s: %s"
-                            % (req.server, ", ".join(names)))
+                            % (req.server, ", ".join(names[:40])))
             except Exception:
                 pass  # подсказка не должна ломать сам 502
+        elif "http error 429" in msg.lower():
+            # 07.12: 4 из 6 MCP-502 дня — jit «HTTP Error 429: Too Many
+            # Requests» при разовых вызовах в разных задачах. Подсказываем
+            # бэкофф прямо в 502, чтобы агент не долбил повторами.
+            msg += (" | HTTP 429 (rate limit внешней системы) — повторите "
+                    "с бэкоффом (например, через 60 с), не сразу")
         raise HTTPException(502, msg)
     res["policy_class"] = cls
     res["grant_op"] = grant_op

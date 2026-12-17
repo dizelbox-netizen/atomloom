@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getTask, listTasks } from "../api";
 import { subscribeTasksEvents } from "../tasksEvents";
 import type { Task, WsEvent } from "../types";
@@ -40,6 +40,7 @@ export function upsert(list: Task[], next: Task): Task[] {
 export function mergeHeal(prev: Task[], srvList: Task[], changed = new Set<string>()): Task[] {
   const byId = new Map(srvList.map((s) => [s.id, s]));
   let orderChanged = false;
+  let dataChanged = false;
   const out: Task[] = [];
   for (const p of prev) {
     if (changed.has(p.id)) {
@@ -51,7 +52,15 @@ export function mergeHeal(prev: Task[], srvList: Task[], changed = new Set<strin
       orderChanged = true;
       continue;
     }
-    if (isNewer(p, s)) {
+    // Правки Markdown и независимая проверка могут не менять rev.
+    // При равной версии принимаем исправления из авторитетного снимка.
+    if (isNewer(p, s) || (!isNewer(s, p) && (
+      p.title !== s.title || p.status !== s.status || p.verification !== s.verification ||
+      p.notes_count !== s.notes_count || p.text !== s.text || p.updated !== s.updated ||
+      p.result_agent !== s.result_agent || p.assignee !== s.assignee || p.runner !== s.runner ||
+      p.result !== s.result || p.review_of !== s.review_of
+    ))) {
+      dataChanged = true;
       if (s.status !== p.status) orderChanged = true;
       out.push(s);
     } else {
@@ -66,10 +75,15 @@ export function mergeHeal(prev: Task[], srvList: Task[], changed = new Set<strin
       orderChanged = true;
     }
   }
-  return orderChanged ? out.sort(byNewest) : out;
+  if (orderChanged) return out.sort(byNewest);
+  return dataChanged ? out : prev;
 }
 
-export function useLiveTasks(): Task[] {
+export type SyncState = "loading" | "ready" | "error";
+
+export function useLiveTasks(onSync?: (state: SyncState) => void): Task[] {
+  const notify = useRef(onSync);
+  notify.current = onSync;
   const [tasks, setTasks] = useState<Task[]>([]);
 
   useEffect(() => {
@@ -98,14 +112,18 @@ export function useLiveTasks(): Task[] {
       });
     };
     const heal = () => {
-      if (closed || loading) return;
+      if (closed || loading || document.hidden) return;
       loading = true;
       changed.clear();
       listTasks().then((srv) => {
-        if (closed || !Array.isArray(srv)) return;
+        if (closed) return;
+        if (!Array.isArray(srv)) throw new Error("Некорректный список задач");
+        notify.current?.("ready");
         const protectedIds = new Set(changed);
         setTasks((prev) => mergeHeal(prev, sanitize(srv), protectedIds));
-      }).catch(() => {}).finally(() => { loading = false; });
+      }).catch(() => {
+        if (!closed) notify.current?.("error");
+      }).finally(() => { loading = false; });
     };
     heal();
 
@@ -135,15 +153,24 @@ export function useLiveTasks(): Task[] {
       }
     };
     // onOpen: (пере)соединение общего менеджера — немедленная сверка списка
+    let connected = false;
+    let lastCheck = 0;
     const unsubscribe = subscribeTasksEvents(handleEvent, () => {
+      connected = true;
+      lastCheck = Date.now();
       if (closed) return;
       heal();
-    });
+    }, () => { connected = false; });
 
     // периодическая сверка с сервером: лечит пропущенные WS-события
     // (фон-вкладка, тихий разрыв сокета) — иначе список мог навсегда
     // показывать устаревший статус, отличный от статуса в открытой задаче
-    const iv = setInterval(heal, 20_000);
+    const iv = setInterval(() => {
+      if (!connected || Date.now() - lastCheck >= 120_000) {
+        lastCheck = Date.now();
+        heal();
+      }
+    }, 20_000);
     const onVis = () => {
       if (document.visibilityState === "visible") heal();
     };
@@ -152,6 +179,7 @@ export function useLiveTasks(): Task[] {
     // здесь только немедленная сверка списка
     const onOnline = () => heal();
     window.addEventListener("online", onOnline);
+    window.addEventListener("assistant:refresh-tasks", heal);
 
     return () => {
       closed = true;
@@ -159,6 +187,7 @@ export function useLiveTasks(): Task[] {
       clearInterval(iv);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("assistant:refresh-tasks", heal);
     };
   }, []);
 

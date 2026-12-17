@@ -83,3 +83,25 @@ test("saves and runs a dated plan from Сегодня and opens the current stag
   fireEvent.click(screen.getByRole("button", { name: "Открыть задачу 2026-11-20-T001" }));
   expect(openTask).toHaveBeenCalledWith("2026-11-20-T001");
 });
+
+test("вопросы из очереди и целей видны сразу, рабочие данные не переходят в личные", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path.includes("day-plans")) return Response.json({ state: "draft", steps: [] });
+    if (path.includes("unlinked-tasks")) return Response.json(path.includes("personal") ? [] :
+      [{ id: "t", title: "Уточнить отчёт", status: "WAITING_OWNER", question: "Какой период?" }]);
+    if (path === "/api/goals") return Response.json({ goals: [
+      { goal_id: "g", title: "Снизить задержку", status: "active",
+        run: { stage: "needs_owner", task_ids: ["a"] }, search: { question: "Какую среду выбрать?" } },
+    ] });
+    return Response.json({ entries: [], schedule: {}, now: "2026-12-16T09:00:00Z" });
+  }));
+  const openTask = vi.fn(), openGoals = vi.fn();
+  render(<ChiefOfStaffPage onClose={vi.fn()} onOpenTask={openTask} onOpenGoals={openGoals} />);
+  fireEvent.click(await screen.findByText("Какую среду выбрать?"));
+  expect(openGoals).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText(/Какой период/));
+  expect(openTask).toHaveBeenCalledWith("t");
+  fireEvent.click(screen.getByRole("button", { name: "Личное" }));
+  expect(await screen.findByText("Вопросов к вам сейчас нет")).toBeInTheDocument();
+  expect(screen.queryByText(/Какой период|Какую среду/)).toBeNull();
+});

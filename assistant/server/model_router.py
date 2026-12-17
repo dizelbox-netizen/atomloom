@@ -231,7 +231,7 @@ SHADOW_ENV = "ASSISTANT_ROUTER_SHADOW"
 
 def _shadow_path():
     """Файл shadow-журнала (как llm-metrics.jsonl — рост хвостом)."""
-    return config.META / "router-shadow.jsonl"
+    return config.AUDIT / "router-shadow.jsonl"
 
 
 def shadow_enabled() -> bool:
@@ -306,7 +306,7 @@ def shadow_record(task, role, order, used, model, suggested, ok, duration_ms,
                 dict(provider=str(f.get("provider") or "")[:80],
                      error=str(f.get("error") or "")[:200])
                 for f in (fallbacks or [])]
-        config.META.mkdir(parents=True, exist_ok=True)
+        config.AUDIT.mkdir(parents=True, exist_ok=True)
         with _shadow_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except Exception:

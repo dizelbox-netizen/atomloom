@@ -7,7 +7,11 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
+from collections import Counter
+from functools import lru_cache
 import os
+import sqlite3
 import threading
 import time
 import re
@@ -41,6 +45,7 @@ def _task_rel_path(task_id: str) -> str:
 # md-файлы, а сервер пишет в задачи постоянно — поиск регулярно ловил
 # полную пересборку на 6.5 с.
 _UNIT_CACHE: dict = {}
+_UNIT_KEYS: dict = {}
 _UNIT_CACHE_MAX = 4000
 _BUILD_LOCK = threading.Lock()
 _BG_STATE: dict = dict(running=False)
@@ -54,12 +59,26 @@ def _tokenize_unit(doc: dict) -> tuple:
         if s not in c:
             rep[s] = t
         c[s] = c.get(s, 0) + 1
+    # Упорядоченные основы позволяют искать префикс без обхода всего текста.
+    doc["sorted_stems"] = sorted(c)
+    doc["title_stems"] = _stems(_tokens(doc["title"]))
     return (doc, c, set(c), rep)
 
 
 def _unit_cache_put(key, unit) -> None:
-    if len(_UNIT_CACHE) > _UNIT_CACHE_MAX:
-        _UNIT_CACHE.clear()
+    # Инвалидация по (kind, id) (T3598, 11.12): ключ юнита задачи включает
+    # updated/rev/хэш тела — каждая запись задачи создавала НОВУЮ запись
+    # кэша, а прежние версии одного и того же юнита копились до очистки по
+    # MAX (утечка памяти: ~1-2 ГБ за сутки, рост RSS сервера до 2.4 ГБ).
+    identity = key[:2]
+    previous = _UNIT_KEYS.get(identity)
+    if previous is not None:
+        _UNIT_CACHE.pop(previous, None)
+    if len(_UNIT_CACHE) >= _UNIT_CACHE_MAX:
+        oldest = next(iter(_UNIT_CACHE))
+        _UNIT_CACHE.pop(oldest)
+        _UNIT_KEYS.pop(oldest[:2], None)
+    _UNIT_KEYS[identity] = key
     _UNIT_CACHE[key] = unit
 
 
@@ -76,7 +95,7 @@ def _task_unit(t: dict) -> tuple:
     parts.extend(str(n) for n in (t.get("notes") or []))
     body = "\n".join(parts)
     text = str(t.get("text") or "")
-    title = text.strip().splitlines()[0] if text.strip() else t.get("id")
+    title = t.get("title") or (text.strip().splitlines()[0] if text.strip() else t.get("id"))
     doc = dict(
         kind="task",
         path=_task_rel_path(str(t.get("id") or "")),
@@ -88,7 +107,7 @@ def _task_unit(t: dict) -> tuple:
     # updated/rev меняются при каждой серверной записи; хэш тела ловит
     # прямые правки файла в обход API при той же длине
     key = ("task", doc["task_id"], str(t.get("updated") or ""),
-           int(t.get("rev") or 0), hash(text + "\x00" + body))
+           int(t.get("rev") or 0), hash(str(title) + "\x00" + body))
     doc["task_fingerprint"] = str(key[-1])
     return key, doc
 
@@ -105,12 +124,30 @@ def _file_roots() -> tuple:
     )
 
 
+def _markdown_entries(root):
+    """Общий обход для проверки версий и сборки корпуса."""
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        yield from _markdown_entries(entry.path)
+                    elif entry.name.endswith(".md") and entry.is_file(follow_symlinks=False):
+                        yield entry
+                except OSError:
+                    continue
+    except OSError:
+        return
+
+
 def _markdown_files(root: Path):
-    for directory, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for name in files:
-            if name.endswith(".md") and not name.startswith("."):
-                yield Path(directory) / name
+    return (Path(e.path) for e in _markdown_entries(root))
+
+
+def _file_stamp(st):
+    return st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns
 
 
 def _file_unit(p: Path, kind: str) -> tuple | None:
@@ -119,7 +156,7 @@ def _file_unit(p: Path, kind: str) -> tuple | None:
         st = p.stat()
     except OSError:
         return None
-    key = ("file", str(p), st.st_mtime_ns, st.st_size)
+    key = ("file", str(p), *_file_stamp(st))
     unit = _UNIT_CACHE.get(key)
     if unit is None:
         try:
@@ -212,7 +249,19 @@ _RU_SUFFIXES = (
 )
 
 
+# Слова встречаются в тысячах документов. Сохраняем только короткие
+# основы, чтобы в кэше не оставались длинные строки из журналов.
+_RU_BY_END = {end: tuple(s for s in _RU_SUFFIXES if s[-1] == end)
+              for end in {suffix[-1] for suffix in _RU_SUFFIXES}}
+
+
 def _stem(tok: str) -> str:
+    if tok.isascii() or len(tok) > 64:
+        return _stem_word(tok)
+    return _cached_stem(tok)
+
+
+def _stem_word(tok: str) -> str:
     """Основа токена для сопоставления морфологии (ru/en, без словарей)."""
     if tok.isascii():
         if len(tok) > 4 and tok.endswith("ing"):
@@ -224,13 +273,16 @@ def _stem(tok: str) -> str:
     for _ in range(2):
         if len(t) <= 4:
             break
-        for suf in _RU_SUFFIXES:
+        for suf in _RU_BY_END.get(t[-1], ()):
             if t.endswith(suf) and len(t) - len(suf) >= 4:
                 t = t[: len(t) - len(suf)]
                 break
         else:
             break
     return t
+
+
+_cached_stem = lru_cache(maxsize=32768)(_stem_word)
 
 
 def _stems(tokens: list[str]) -> set[str]:
@@ -252,51 +304,65 @@ def _parse_updated(v) -> datetime | None:
         return None
 
 
-def _snippet(body: str, query_tokens: list[str], limit: int = 420) -> str:
+def _snippet(body: str, query_tokens: list[str], limit: int = 420, *, lower: str | None = None) -> str:
+    words = tuple(dict.fromkeys(w for w in query_tokens if w))
+    # Журнал может занимать несколько мегабайт. Разметку разбираем
+    # только вокруг совпадения, сохраняя запас на ссылки и заголовки.
+    cut = 0
+    if len(body) > 8192:
+        cut = max(0, _match_start(lower if lower is not None else body.lower(), words, limit) - 1024)
+        body = body[cut:cut + 2048 + 2 * limit]
     body = _clean_md(body)
     if not body:
         return ""
-    lower = body.lower()
-    best, best_score = 0, -1
-    step = 120
-    for i in range(0, max(1, len(body) - 1), step):
-        chunk = lower[i:i + limit]
-        score = sum(1 for tok in set(query_tokens) if tok in chunk)
-        if score > best_score:
-            best, best_score = i, score
-    return body[best:best + limit]
+    start = _match_start(body.lower(), words, limit)
+    if start:
+        boundary = body.find(" ", start, start + 42)
+        if boundary >= 0:
+            start = boundary + 1
+    return ("…" if cut or start else "") + body[start:start + limit]
+
+
+def _match_start(lower: str, words: tuple[str, ...], limit: int) -> int:
+    # Ставим совпадение в начало видимой части, даже если интерфейс
+    # показывает всего две строки. Выбираем самое полное окно по словам.
+    start, best = 0, 0
+    for word in words:
+        pos = lower.find(word)
+        if pos < 0:
+            continue
+        left = max(0, pos - 54)
+        score = sum(w in lower[left:left + limit] for w in words)
+        if score > best:
+            best, start = score, left
+        if best == len(words):
+            break
+    return start
 
 
 def _fingerprint() -> tuple:
-    """Отпечаток корпусов без чтения содержимого: для справок — путь,
-    mtime_ns и размер каждого файла, для задач — число и max mtime. Изменение справки
+    """Отпечаток корпусов без чтения содержимого. Версии отдельных задач
+    позволяют обновить только изменённые документы до подсчёта совпадений. Изменение справки
     инвалидирует кэш индекса (578 мс → стат-обход ~10-20 мс на запрос).
 
     Возвращается (strict, lazy): strict — knowledge/context/inbox/skills
     (редко меняются, инвалидируют кэш сразу); lazy — задачи (сервер пишет
     в них постоянно, инвалидируют с зазором _CACHE_REBUILD_GAP_S)."""
-    strict_parts, lazy_parts = [], []
-    for root, strict in ((config.TASKS, False), (config.KNOWLEDGE, True),
-                         (config.CONTEXT, True), (config.INBOX, True),
-                         (config.SKILLS, True)):
-        n, mx = 0, 0.0
+    from server import store
+    strict_parts = []
+    observed = store.observed_tasks()
+    lazy_parts = observed.versions if observed else {
+        path.stem: (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+        for path, st in store.task_files()}
+    for root in (config.KNOWLEDGE, config.CONTEXT, config.INBOX, config.SKILLS):
         files = []
-        if root.exists():
-            for p in _markdown_files(root):
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                n += 1
-                if strict:
-                    files.append((str(p.relative_to(root)), st.st_mtime_ns, st.st_size))
-                if st.st_mtime > mx:
-                    mx = st.st_mtime
-        if strict:
-            strict_parts.append((str(root), tuple(sorted(files))))
-        else:
-            lazy_parts.append((str(root), n, round(mx, 3)))
-    return tuple(strict_parts), tuple(lazy_parts)
+        for entry in _markdown_entries(root):
+            try:
+                files.append((entry.path, *_file_stamp(entry.stat(follow_symlinks=False))))
+            except OSError:
+                continue
+        strict_parts.append((str(root), tuple(sorted(files))))
+    return tuple(strict_parts), lazy_parts
 
 
 _DOC_CACHE: dict = dict(fp=None, docs=None, built=0.0,
@@ -314,7 +380,7 @@ def _assemble() -> tuple:
     stem_sets: list = []
     stem_tokens: list = []
     try:
-        tasks = store.list_tasks()
+        tasks = store.list_tasks(queue_order=False)
     except Exception:
         tasks = []
     for t in tasks:
@@ -323,7 +389,7 @@ def _assemble() -> tuple:
         if unit is None:
             unit = _tokenize_unit(doc)
             _unit_cache_put(key, unit)
-        docs.append(doc)
+        docs.append(unit[0])
         stems_tf.append(unit[1])
         stem_sets.append(unit[2])
         stem_tokens.append(unit[3])
@@ -348,7 +414,40 @@ def _cache_put(fp: tuple, assembled: tuple) -> None:
                       built=time.time())
 
 
-def _docs_cached() -> tuple:
+def _live_corpus(corpus: tuple, previous: dict, current: dict, *, publish=False) -> tuple:
+    """Apply task edits to this request without mutating the shared snapshot."""
+    from server import store
+    changed = {tid for tid in previous.keys() | current.keys()
+               if previous.get(tid) != current.get(tid)}
+    if not changed:
+        return corpus
+    updates = {}
+    for tid in sorted(changed & current.keys()):
+        task = store.read_task(tid)
+        if not task:
+            if publish:
+                # Не закрепляем временную ошибку чтения в общем индексе.
+                raise FileNotFoundError(tid)
+            continue
+        key, doc = _task_unit(task)
+        unit = _UNIT_CACHE.get(key)
+        if unit is None:
+            unit = _tokenize_unit(doc)
+            if publish:
+                _unit_cache_put(key, unit)
+        updates[tid] = unit
+    rows = []
+    for unit in zip(*corpus):
+        tid = unit[0].get("task_id")
+        if tid not in changed:
+            rows.append(unit)
+        elif tid in updates:
+            rows.append(updates.pop(tid))
+    rows.extend(updates.values())
+    return tuple(zip(*rows)) if rows else ([], [], [], [])
+
+
+def _docs_cached(*, live: bool = False) -> tuple:
     """Документы + предвычисленные (stem → tf) и стем-множества.
 
     Двухуровневый кэш (T776): юниты не пересчитываются для неизменённых
@@ -357,18 +456,18 @@ def _docs_cached() -> tuple:
     поиска не зависит от объёма корпусов. Синхронно строим только холодный
     старт и изменения strict-корпусов (knowledge/context/inbox/skills)."""
     fp_strict, fp_lazy = _fingerprint()
-    cached = _DOC_CACHE.get("fp") or ((), ())
-    fresh = (cached == (fp_strict, fp_lazy) and _DOC_CACHE["docs"] is not None)
-    if fresh:
-        return (_DOC_CACHE["docs"], _DOC_CACHE["stems_tf"],
-                _DOC_CACHE["stems"], _DOC_CACHE["stem_tokens"])
-    strict_changed = cached[0] != fp_strict
-    if _DOC_CACHE["docs"] is not None and not strict_changed:
+    # Документы и их версии относятся к одному снимку даже при фоновой сборке.
+    snapshot = _DOC_CACHE.copy()
+    cached = snapshot.get("fp") or ((), {})
+    if snapshot["docs"] is not None and cached[0] == fp_strict:
+        corpus = (snapshot["docs"], snapshot["stems_tf"],
+                  snapshot["stems"], snapshot["stem_tokens"])
+        if cached[1] == fp_lazy:
+            return corpus
         # stale-выдача + фоновая пересборка (зазор против трэша от записей)
-        if (time.time() - _DOC_CACHE["built"]) >= _CACHE_REBUILD_GAP_S:
+        if (time.time() - snapshot["built"]) >= _CACHE_REBUILD_GAP_S:
             _kick_rebuild()
-        return (_DOC_CACHE["docs"], _DOC_CACHE["stems_tf"],
-                _DOC_CACHE["stems"], _DOC_CACHE["stem_tokens"])
+        return _live_corpus(corpus, cached[1], fp_lazy) if live else corpus
     with _BUILD_LOCK:
         cached = _DOC_CACHE.get("fp") or ((), ())
         if not (cached == (fp_strict, fp_lazy)
@@ -391,9 +490,13 @@ def _kick_rebuild() -> None:
                 cached = _DOC_CACHE.get("fp") or ((), ())
                 if cached == fp and _DOC_CACHE["docs"] is not None:
                     return
-                if cached[0] == fp[0] and (time.time() - _DOC_CACHE["built"]) < _CACHE_REBUILD_GAP_S:
-                    return  # анти-трэш: следующий поиск после зазора пнёт снова
-                _cache_put(fp, _assemble())
+                if cached[0] == fp[0] and _DOC_CACHE["docs"] is not None:
+                    if (time.time() - _DOC_CACHE["built"]) < _CACHE_REBUILD_GAP_S:
+                        return
+                    corpus = tuple(_DOC_CACHE[k] for k in ("docs", "stems_tf", "stems", "stem_tokens"))
+                    _cache_put(fp, _live_corpus(corpus, cached[1], fp[1], publish=True))
+                else:
+                    _cache_put(fp, _assemble())
         except Exception:
             pass
         finally:
@@ -415,10 +518,27 @@ def warmup() -> None:
 
 def search(query: str, *, limit: int = 8,
            exclude_task_id: str | None = None, for_agent: bool = False) -> list[dict]:
+    ranked = _ranked(query, exclude_task_id=exclude_task_id, for_agent=for_agent)
+    return _render_hits(ranked[:max(1, limit)], query, for_agent=for_agent)
+
+
+_last_ranking = None
+
+
+def _ranked(query: str, *, exclude_task_id: str | None = None, for_agent: bool = False,
+            live: bool = False) -> list:
+    """Сначала ранжируем лёгкие ссылки, текст извлекаем только для страницы."""
     query = (query or "").strip()
     if not query:
         return []
-    docs, stems_tf, doc_stems, stem_tokens = _docs_cached()
+    global _last_ranking
+    docs, stems_tf, doc_stems, stem_tokens = _docs_cached(live=live)
+    # One bounded cache, shared by pages of the owner's search only.
+    cacheable = live and not for_agent and not exclude_task_id
+    last = _last_ranking
+    if (cacheable and last and last[0] is docs and last[1] == query
+            and time.monotonic() < last[2]):
+        return last[3]
     if not docs:
         return []
     q_tokens = _tokens(query)
@@ -431,9 +551,8 @@ def search(query: str, *, limit: int = 8,
     n_docs = len(docs)
     df: dict[str, int] = {}
     for stems in doc_stems:
-        for s in stems:
-            if s in q_stems:
-                df[s] = df.get(s, 0) + 1
+        for s in q_stems & stems:
+            df[s] = df.get(s, 0) + 1
     avg_len = (sum(len(s) for s in doc_stems) / n_docs) or 1.0
     k1, b = 1.2, 0.8
 
@@ -449,19 +568,24 @@ def search(query: str, *, limit: int = 8,
         # Т209: задача не подсказывается сама к себе как «релевантный контекст»
         if exclude_task_id and doc.get("task_id") == exclude_task_id:
             continue
-        title_stems = {_stem(t) for t in _tokens(doc["title"])}
+        title_stems = doc["title_stems"]
         # 1) точное совпадение основ
         stem_matches = q_stems & stem_set
         # 2) префиксное (морфология/усечение/опечатки): bidirectional,
         #    минимальная длина основы 4 («шард» ⊂ «шардинг», «вклад» ⊂ «вкладк»)
-        prefix_hits: set[str] = set()
-        if len(q_stems) > len(stem_matches):
-            for qs in q_stems - stem_matches:
-                if len(qs) >= 4:
-                    for ds in stem_set:
-                        if ds.startswith(qs) or qs.startswith(ds):
-                            prefix_hits.add(qs)
-                            break
+        prefix_hits = {}
+        for qs in q_stems - stem_matches:
+            if len(qs) < 4 or qs[-1].isdigit():
+                continue
+            stems = doc["sorted_stems"]
+            pos = bisect_left(stems, qs)
+            if pos < len(stems) and stems[pos].startswith(qs):
+                prefix_hits[qs] = stems[pos]
+            else:
+                for size in range(min(len(qs) - 1, 32), 3, -1):
+                    if qs[:size] in stem_set:
+                        prefix_hits[qs] = qs[:size]
+                        break
         if not stem_matches and not prefix_hits:
             continue
         # BM25 по точным основам + половинный вклад префиксных.
@@ -496,13 +620,21 @@ def search(query: str, *, limit: int = 8,
             1.0, bm25) + title_bonus + kind_bonus + recency
         # Сниппет/подсветка — по реальным токенам документа (основа запроса
         # может не встречаться в тексте буквально: «шард» ≠ «шардинг»)
-        want = stem_matches | prefix_hits
+        want = stem_matches | set(prefix_hits.values())
         doc_side = sorted({stem_tokens[i].get(s, s) for s in want if s in tf_map} |
-                          (set(tf_map) & q_set))
+                          (stem_set & q_set))
         scored.append((score, doc, doc_side[:8]))
     scored.sort(key=lambda x: x[0], reverse=True)
+    if cacheable:
+        _last_ranking = (docs, query, time.monotonic() + 30, scored)
+    return scored
+
+
+def _render_hits(scored: list, query: str, *, for_agent: bool = False) -> list[dict]:
+    now = _now_utc()
+    q_tokens = _tokens(query)
     out = []
-    for score, doc, matched in scored[:max(1, limit)]:
+    for score, doc, matched in scored:
         upd = doc.get("updated")
         age_d = ((now - upd).total_seconds() / 86400) if upd else None
         if age_d is None:
@@ -533,7 +665,7 @@ def search(query: str, *, limit: int = 8,
             "fact_status": fact_status,
             "score": round(score, 4),
             "matched": matched,
-            "snippet": _snippet(doc["body"], q_tokens),
+            "snippet": _snippet(doc["body"], q_tokens + matched),
         }
         if doc.get("knowledge"):
             from server import knowledge
@@ -585,12 +717,38 @@ def fts_task_hits(query: str, *, limit: int = 10) -> list[dict]:
         tasks = search_index.search(query, limit=limit)
     except Exception:
         return out
+    return _fts_hits(tasks, query)
+
+
+def _fts_hits(tasks: list[dict], query: str, *, indexed_journals: bool = False) -> list[dict]:
+    from server import search_index
     q_tokens = _tokens(query)
+    # Длинные журналы нужны только для совпадений вне постановки,
+    # заметок и результата. Извлекаем их одним запросом на страницу.
+    brief = {}
+    missing = []
     for t in tasks:
-        text = search_index.searchable_text(t)
+        text = search_index.searchable_text(t, include_journal=False)
+        lower = text.lower()
+        if all(tok in lower for tok in q_tokens):
+            brief[t["id"]] = (text, lower)
+        else:
+            missing.append(t["id"])
+    texts = {}
+    if missing and indexed_journals:
+        try:
+            texts = search_index.page_texts(missing)
+        except (OSError, sqlite3.Error):
+            pass
+    out = []
+    for t in tasks:
+        if t["id"] in brief:
+            text, body_lower = brief[t["id"]]
+        else:
+            text = texts.get(t["id"]) or search_index.searchable_text(t)
+            body_lower = text.lower()
         statement = str(t.get("text") or "")
         title = str(t.get("title") or "") or (statement.strip().splitlines()[0] if statement.strip() else str(t.get("id") or ""))
-        body_lower = text.lower()
         matched = [tok for tok in dict.fromkeys(q_tokens) if tok in body_lower][:8]
         hit = dict(
             kind="task",
@@ -603,7 +761,7 @@ def fts_task_hits(query: str, *, limit: int = 10) -> list[dict]:
             fact_status="результат прошлой задачи (агентский вывод, не факт)",
             score=2.0,  # дословное совпадение по FTS — выше размытого скоринга
             matched=matched,
-            snippet=_snippet(text, q_tokens),
+            snippet=_snippet(text, q_tokens, lower=body_lower),
             task_id=str(t.get("id") or ""),
             ref="task:" + str(t.get("id") or ""),
         )
@@ -666,6 +824,66 @@ def current_task_hits(hits: list[dict], query: str) -> list[dict]:
         out.append({**hit, "snippet": _snippet(sample, tokens),
                     "task_fingerprint": doc["task_fingerprint"]})
     return out
+
+
+def search_page(query: str, *, kind: str = "all", order: str = "relevance",
+                offset: int = 0, limit: int = 50) -> dict:
+    """Одна страница поиска владельца. Счётчики и фильтр учитывают весь индекс."""
+    from server import search_index, store
+
+    query = query.strip()
+    if not _tokens(query):
+        return dict(items=[], counts={}, next_offset=None)
+    direct = re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}-)?t\d+", query, re.I)
+    needle = query.casefold()
+    mention = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)") if direct else None
+    # Ссылки FTS дополняют обычный поиск совпадениями в журнале и свежими
+    # записями. До выбора страницы не читаем файлы всех найденных задач.
+    try:
+        refs = dict(search_index.search_refs(query, limit=-1))
+    except (OSError, sqlite3.Error):
+        refs = {}
+    candidates = []
+    for score, doc, matched in _ranked(query, live=True):
+        tid = doc.get("task_id")
+        title = doc["title"].removeprefix(f"{tid} · ") if tid else doc["title"]
+        label = title.casefold()
+        updated = doc.get("updated")
+        date = updated.isoformat() if updated else ""
+        exact = bool(tid and (tid.casefold() == needle or tid.split("-")[-1].casefold() == needle))
+        # Для номера задачи совпадения по году, месяцу или префиксу номера
+        # нерелевантны. Оставляем саму задачу и прямые упоминания.
+        if mention and not exact and tid not in refs and needle not in label:
+            lower = doc["body"].lower()
+            if needle not in lower or not mention.search(lower):
+                continue
+        title_rank = 3 if exact or label == needle else 2 if label.startswith(needle) else 1 if needle in label else 0
+        full_text = tid in refs
+        if full_text:
+            date = refs.pop(tid) or date
+        rank = (title_rank, full_text, score)
+        candidates.append((doc["kind"], date, rank, (score, doc, matched), tid if full_text else None))
+    for tid, updated in refs.items():
+        exact = tid.casefold() == needle or tid.split("-")[-1].casefold() == needle
+        candidates.append(("task", updated or "", (3 if exact else 0, True, 0), None, tid))
+
+    counts = Counter(c[0] for c in candidates)
+    if kind != "all":
+        candidates = [c for c in candidates if c[0] == kind]
+    candidates.sort(key=lambda c: (c[1], c[2]) if order == "newest" else (c[2], c[1]), reverse=True)
+    page = candidates[offset:offset + limit]
+    hits = []
+    full_tasks = [t for *_, tid in page if tid and (t := store.read_task(tid))]
+    full_hits = {hit["task_id"]: hit for hit in _fts_hits(full_tasks, query, indexed_journals=True)}
+    for _, _, _, ranked, full_id in page:
+        if full_id:
+            if full_id in full_hits:
+                hits.append(full_hits[full_id])
+        else:
+            hits.extend(current_task_hits(_render_hits([ranked], query), query))
+    end = offset + len(page)
+    return dict(items=hits, counts=dict(counts),
+                next_offset=end if end < len(candidates) else None)
 
 
 def relevant_for_task(task: dict, *, limit: int = 4) -> list[dict]:

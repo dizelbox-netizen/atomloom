@@ -80,7 +80,7 @@ describe("AttentionCenter", () => {
       summary: { pending: 0, urgent: 0, by_origin: {} },
     });
     render(<AttentionCenter onClose={() => {}} onOpenTask={() => {}} />);
-    await waitFor(() => expect(screen.getByText(/Пусто — все решения приняты/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Сейчас нет вопросов/)).toBeTruthy());
   });
 
   it("error-состояние при сбое загрузки", async () => {

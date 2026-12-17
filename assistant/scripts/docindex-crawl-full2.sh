@@ -3,37 +3,39 @@
 # Генерация 2 (T221): глубокий обход НЕДОБРАННЫХ страниц крупных пространств
 # (space-counts.total − записанные в _full-progress-* страницы) через
 # docindex-crawl-space3.sh — пагинация живёт внутри вкладки Safari и не умирает
-# на глубоких офсетах. Корпус: state/knowledge/docindex/full2-w<id>.jsonl.
+# на глубоких офсетах. Корпус: state/indexes/documents/full2-w<id>.jsonl.
 # Чекпойнт: _full2-progress-w<id>.json. Инжест — прямо из воркера (offsets).
 # Запускать ВНЕ песочницы: POST /api/bridge/exec (nohup ... &).
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
+export ASSISTANT_STATE_DIR="${ASSISTANT_STATE_DIR:-$DIR/state}"
+mkdir -p "$ASSISTANT_STATE_DIR/indexes/documents" "$ASSISTANT_STATE_DIR/logs/docindex"
 W="${1:-1}"
 N="${2:-2}"
-CORPUS="$DIR/state/knowledge/docindex/full2-w$W.jsonl"
-PROGRESS="$DIR/state/knowledge/docindex/_full2-progress-w$W.json"
-LOG="$DIR/state/knowledge/docindex/_full2-run-w$W.log"
-OFFS="$DIR/state/knowledge/docindex/_ingest2-offsets.json"
+CORPUS="$ASSISTANT_STATE_DIR/indexes/documents/full2-w$W.jsonl"
+PROGRESS="$ASSISTANT_STATE_DIR/indexes/documents/_full2-progress-w$W.json"
+LOG="$ASSISTANT_STATE_DIR/logs/docindex/_full2-run-w$W.log"
+OFFS="$ASSISTANT_STATE_DIR/indexes/documents/_ingest2-offsets.json"
 
 touch "$CORPUS"
 [ -f "$PROGRESS" ] || echo '{}' > "$PROGRESS"
 [ -f "$OFFS" ] || echo '{}' > "$OFFS"
 
-python3 - "$PROGRESS" "$W" "$N" "$DIR" > "$DIR/state/knowledge/docindex/_full2-queue-w$W.txt" <<'PY'
-import json, sys, glob, zlib
+python3 - "$PROGRESS" "$W" "$N" "$DIR" > "$ASSISTANT_STATE_DIR/indexes/documents/_full2-queue-w$W.txt" <<'PY'
+import json, sys, glob, zlib, os
 prog_path, w, total, base = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 progress = {}
 try:
     progress = json.load(open(prog_path))
 except Exception:
     pass
-for p in glob.glob(base + '/state/knowledge/docindex/_full-progress-*.json'):
+for p in glob.glob(os.environ['ASSISTANT_STATE_DIR'] + '/indexes/documents/_full-progress-*.json'):
     try:
         progress.update(json.load(open(p)))
     except Exception:
         pass
 cnt = {}
-for line in open(base + '/state/knowledge/docindex/space-counts.txt', errors='replace'):
+for line in open(os.environ['ASSISTANT_STATE_DIR'] + '/indexes/documents/space-counts.txt', errors='replace'):
     try:
         r = json.loads(line)
         if 'total' in r:
@@ -65,7 +67,7 @@ spec.loader.exec_module(di)
 con = di.connect()
 offs = json.load(open(offsp))
 added = 0
-for path in sorted(glob.glob(base + '/state/knowledge/docindex/full2-w*.jsonl')):
+for path in sorted(glob.glob(os.environ['ASSISTANT_STATE_DIR'] + '/indexes/documents/full2-w*.jsonl')):
     key = os.path.basename(path)
     done = offs.get(key, 0)
     try:
@@ -99,7 +101,7 @@ PY
 }
 
 ingest || true
-TOTAL=$(wc -l < "$DIR/state/knowledge/docindex/_full2-queue-w$W.txt" | tr -d ' ')
+TOTAL=$(wc -l < "$ASSISTANT_STATE_DIR/indexes/documents/_full2-queue-w$W.txt" | tr -d ' ')
 echo "queue=$TOTAL $(date -u +%FT%TZ)" >> "$LOG"
 
 while IFS= read -r KEY; do
@@ -133,6 +135,6 @@ json.dump(d, open(p, "w"), ensure_ascii=False, indent=1)
 PY
   echo "done $KEY pages=$NPG $(date -u +%FT%TZ)" >> "$LOG"
   sleep 1
-done < "$DIR/state/knowledge/docindex/_full2-queue-w$W.txt"
+done < "$ASSISTANT_STATE_DIR/indexes/documents/_full2-queue-w$W.txt"
 
 echo "WORKER $W DONE $(date -u +%FT%TZ)" >> "$LOG"

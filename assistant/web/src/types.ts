@@ -1,5 +1,5 @@
 export type TaskStatus = "open" | "in_progress" | "review" | "blocked" | "waits_owner" | "beta" | "done" | "dropped" | "scheduled" | "archived";
-export type TaskRunner = "any" | "claude" | "codex" | "opencode";
+export type TaskRunner = "any" | "claude" | "codex" | "opencode" | "gpt-oss";
 
 /** Intent-карточка цели (assistant-001): что на самом деле нужно от задачи —
  *  ожидаемый результат, требования и ограничения; заполняется агентом после
@@ -46,6 +46,7 @@ export interface Task {
   interval_s?: number;
   schedule_next?: string;
   schedule_parent?: string;
+  progress_at?: string;
   /** Планировщик подзадач: родитель и подзадачи (разбиение большой задачи). */
   parent?: string;
   children?: string[];
@@ -63,6 +64,8 @@ export interface Task {
   executor?: { provider: string; model: string };
   /** Агент, взявший задачу в работу (lease): opencode/claude/codex/engine. */
   assignee?: string;
+  /** Исполнитель, сдавший результат до освобождения аренды. */
+  result_agent?: string;
   /** Кто может взять задачу из очереди; отсутствие значения означает любого. */
   runner?: string;
   /** До какого времени действует аренда агента (ISO), продлевается heartbeat. */

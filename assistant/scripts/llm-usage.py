@@ -4,7 +4,7 @@
 Источник данных — логи локального o3-прокси ~/.o3-cli/o3_plugin_agent/proxy*.jsonl:
 каждый запрос к модели несёт модель, токены (input/output/cache), CLI
 (User-Agent) и launch_id. Привязка к задачам ассистента — по окнам
-claim→release из state/runtime/agent-loop-*.log.
+claim→release из state/logs/agent-loop-*.log.
 
 Команды:
   summary [days]   — сводка по дням и CLI (по умолчанию 7 дней)

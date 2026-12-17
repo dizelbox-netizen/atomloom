@@ -418,32 +418,9 @@ def test_speak_owner_action_defaults(notify_cfg, monkeypatch):
     assert calls == [("Требуется ручное действие по задаче Тэ 42", "Milena", 200)]
 
 
-def test_speak_neural_male_fallback_ostap(notify_cfg, monkeypatch):
-    """T684: Дмитрий выборочно отклоняется Microsoft (NoAudioReceived на
-    отдельных текстах, ретраи не помогают) — уведомление уходит мужским
-    запасным нейроголосом Остап (укр. голос читает русский текст)."""
-    import subprocess as sp
-    import pathlib as pl
-
-    def fake_run(cmd, **kwargs):
-        if cmd[0] == "afplay":
-            return sp.CompletedProcess(cmd, 0)
-        voice = cmd[cmd.index("--voice") + 1]
-        media = cmd[cmd.index("--write-media") + 1]
-        if voice == "ru-RU-DmitryNeural":
-            return sp.CompletedProcess(cmd, 1)
-        pl.Path(media).write_bytes(b"mp3-bytes")
-        return sp.CompletedProcess(cmd, 0)
-
-    edge = config.RUNTIME / "tts-venv" / "bin" / "edge-tts"
-    edge.parent.mkdir(parents=True, exist_ok=True)
-    edge.write_text("#!/bin/sh\n")
-    monkeypatch.setattr(sp, "run", fake_run)
-    notify._speak_neural("проверка фолбэка", "ru-RU-DmitryNeural")
-
-
-def test_speak_neural_female_keeps_voice(notify_cfg, monkeypatch):
-    """T684: женский голос при полном провале фолбэкит на say (не на Остапа)."""
+@pytest.mark.parametrize("selected", ["ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"])
+def test_speak_neural_keeps_voice(notify_cfg, monkeypatch, selected):
+    """Даже при повторе Microsoft должен получить ровно выбранный голос."""
     import subprocess as sp
 
     used = []
@@ -460,8 +437,8 @@ def test_speak_neural_female_keeps_voice(notify_cfg, monkeypatch):
     edge.write_text("#!/bin/sh\n")
     monkeypatch.setattr(sp, "run", fake_run)
     with pytest.raises(RuntimeError):
-        notify._speak_neural("проверка", "ru-RU-SvetlanaNeural")
-    assert used == ["ru-RU-SvetlanaNeural"] * notify._NEURAL_TTS_ATTEMPTS
+        notify._speak_neural("проверка", selected)
+    assert used == [selected] * notify._NEURAL_TTS_ATTEMPTS
 
 
 def test_speak_owner_action_prefers_neural(notify_cfg, monkeypatch):

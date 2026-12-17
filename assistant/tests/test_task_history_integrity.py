@@ -88,3 +88,61 @@ def test_conditional_get_sees_direct_markdown_edit(task):
         assert response.status_code == 200 and response.headers["etag"] != tag
         assert "_file_version" not in response.text
     assert response.json()["notes"][0].endswith("Ответ Б")
+
+
+def test_board_changes_and_fallback(task):
+    client = TestClient(main.app)
+    url = "/api/tasks?brief=1&changes=1"
+    other = store.create_task(text="Не меняется")["id"]
+    first = client.get(url)
+    tag = first.headers["etag"]
+    assert first.headers["cache-control"] == "no-store"
+    assert {t["id"] for t in first.json()} == {task, other}
+    assert client.get(url, headers={"If-None-Match": tag}).status_code == 304
+    path = store._task_path(task)
+    path.write_text(path.read_text().replace("Исходная постановка", "Правка без rev"))
+    delta = client.get(url, headers={"If-None-Match": tag})
+    assert delta.json()["base"] == tag
+    assert delta.json()["removed"] == []
+    assert [t["text"] for t in delta.json()["changed"]] == ["Правка без rev"]
+    assert "_file_version" not in delta.text
+    path.unlink()
+    added = store.create_task(text="Добавлена")["id"]
+    change = client.get(url, headers={"If-None-Match": delta.headers["etag"]}).json()
+    assert change["removed"] == [task]
+    assert [t["id"] for t in change["changed"]] == [added]
+    for target, base in [(url, 'W/"missing"'), ("/api/tasks?brief=1", tag)]:
+        assert {t["id"] for t in client.get(target, headers={"If-None-Match": base}).json()} == {other, added}
+
+
+def test_board_gzip_and_unchanged_queue_order(task, monkeypatch):
+    for i in range(10):
+        store.create_task(text=f"{i} " + "Длинная задача " * 60)
+    monkeypatch.setattr(store.scoring, "compute_score", lambda _: pytest.fail("лишний скоринг"))
+    client = TestClient(main.app)
+    url = "/api/tasks?brief=1&changes=1"
+    plain = client.get(url, headers={"Accept-Encoding": "gzip;q=0"})
+    packed = client.get(url, headers={"Accept-Encoding": "br,gzip"})
+    assert "content-encoding" not in plain.headers
+    assert packed.headers["content-encoding"] == "gzip"
+    assert packed.json() == plain.json() and len(packed.json()) == 11
+
+
+def test_health_checks_active_and_open_tasks_in_one_scan(task, monkeypatch):
+    store.update_task(task, status="in_progress")
+    pending = store.create_task(text="Ждёт повторной попытки")["id"]
+    store.update_task(pending, attempts=4)
+    calls = []
+    original = store.list_tasks
+
+    def scan(*args, **kwargs):
+        calls.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "list_tasks", scan)
+    monkeypatch.setattr(main, "_health_heavy_cache", {"stuck": None})
+    stuck, status = main._health_heavy(1)
+    assert calls == [{"queue_order": False}]
+    assert status["open_tasks"] == 1
+    assert stuck["no_lease"] == [task] and stuck["backoff"] == [pending]
+    assert task not in stuck["starved"]

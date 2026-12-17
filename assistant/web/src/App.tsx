@@ -2,28 +2,36 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import TaskBoard from "./components/TaskBoard";
 import Composer from "./components/Composer";
 import ContextSidebar from "./components/ContextSidebar";
-import TaskDetailPanel from "./components/TaskDetailPanel";
-import SettingsPanel from "./components/SettingsPanel";
-import DiagnosticsPanel from "./components/DiagnosticsPanel";
-import KnowledgeWindow from "./components/KnowledgeWindow";
-import SearchPage from "./components/SearchPage";
-import DocsPage from "./components/DocsPage";
+import SearchPage, { type SearchSnapshot } from "./components/SearchPage";
+import SectionsPage from "./components/SectionsPage";
+import { sections, ids, pageFor, loadPins, pinsKey, titles as PAGE_TITLES, type PageId, type SectionId } from "./sections";
+import "./sections.css";
+export type { PageId } from "./sections";
+export { PAGE_TITLES };
 import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import { useChiefAttention } from "./hooks/useChiefAttention";
 import { useRadarAttention } from "./hooks/useRadarAttention";
 import PhotoLightbox from "./components/Lightbox";
 import StaleBundleBanner from "./components/StaleBundleBanner";
-import { useLiveTasks } from "./hooks/useLiveTasks";
+import { Icon } from "./ui/Icon";
+import { useVisiblePoll } from "./hooks/useVisiblePoll";
+import { useLiveTasks, type SyncState } from "./hooks/useLiveTasks";
 import { getAttentionCount, getCommitmentsCount, getInboxCount } from "./api";
+import type { InboxSnapshot } from "./components/InboxPage";
 import { OPEN_TASK_EVENT } from "./components/Markdown";
 import CommandPalette from "./components/CommandPalette";
-import HomePage from "./components/HomePage";
-import AgentsPanel from "./components/AgentsPanel";
-import ComputePanel from "./components/ComputePanel";
-import { shortTaskNo } from "./components/TaskCard";
+import HomePage, { type HomeSnapshot } from "./components/HomePage";
 import { beginDirectTaskOpen, beginTaskOpen, cancelTaskOpen, installTaskOpenMetrics,
   type TaskOpenSource } from "./taskOpenMetrics";
 
+const DutyPage = lazy(() => import("./components/DutyPage"));
+const TaskDetailPanel = lazy(() => import("./components/TaskDetailPanel"));
+const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
+const DiagnosticsPanel = lazy(() => import("./components/DiagnosticsPanel"));
+const KnowledgeWindow = lazy(() => import("./components/KnowledgeWindow"));
+const DocsPage = lazy(() => import("./components/DocsPage"));
+const AgentsPanel = lazy(() => import("./components/AgentsPanel"));
+const ComputePanel = lazy(() => import("./components/ComputePanel"));
 const SkillsPanel = lazy(() => import("./components/SkillsPanel"));
 const DigestsPanel = lazy(() => import("./components/DigestsPanel"));
 const RadarPanel = lazy(() => import("./components/RadarPanel"));
@@ -38,61 +46,6 @@ const LearningWindow = lazy(() => import("./components/LearningWindow"));
 const ContactsPanel = lazy(() => import("./components/ContactsPanel"));
 const ExternalAgentsPage = lazy(() => import("./components/ExternalAgentsPage"));
 const GoalsPage = lazy(() => import("./components/GoalsPage"));
-
-/** Разделы, открываемые ПОЛНЫМИ СТРАНИЦАМИ (T407v4, уточнение владельца
- *  16:38: «настройки — не всплывающее окно, а полностью страница на всю
- *  площадь браузера», «поиск — как в Google»). Раньше это были модальные
- *  окна-оверлеи поверх списка задач. «home»/«agents» (T967, фазы B/C):
- *  главная «Чем займёмся?» и раздел агентов. */
-export type PageId =
-  | "home"
-  | "agents"
-  | "settings"
-  | "clone"
-  | "diagnostics"
-  | "knowledge"
-  | "skills"
-  | "digests"
-  | "radar"
-  | "attention"
-  | "optimization"
-  | "search"
-  | "docs"
-  | "meetings"
-  | "learning"
-  | "dayplan"
-  | "contacts"
-  | "commitments"
-  | "goals"
-  | "inbox"
-  | "external"
-  | "compute";
-
-/** Заголовки страниц для хлебных крошках шапки (фаза B1). */
-export const PAGE_TITLES: Record<PageId, string> = {
-  home: "Главная",
-  agents: "Агенты",
-  settings: "Подключения",
-  clone: "Мои дела",
-  diagnostics: "Диагностика",
-  knowledge: "Знания",
-  skills: "Скилы",
-  digests: "Дайджесты",
-  radar: "Радар",
-  attention: "Нужен ты",
-  optimization: "Оптимизация",
-  search: "Поиск",
-  docs: "Документация",
-  meetings: "Встречи",
-  learning: "Чему я научился",
-  dayplan: "План дня",
-  contacts: "Контакты",
-  commitments: "Обязательства",
-  goals: "Цели",
-  inbox: "Inbox",
-  external: "Внешние исполнители",
-  compute: "Компьютеры",
-};
 
 /** Ключи localStorage для ширины/свёрнутости колонки «список задач» (T036). */
 const BOARD_W_KEY = "assistant.boardWidth";
@@ -124,16 +77,39 @@ function loadBoardWidth(): number {
   }
 }
 
+function readRoute() {
+  const params = new URLSearchParams(location.search);
+  const name = params.get("page") ?? params.get("window");
+  const query = params.get("q") ?? "";
+  const page: PageId | null = query ? "search" :
+    name && name !== "tasks" && Object.hasOwn(PAGE_TITLES, name) ? name as PageId :
+    !name && !params.get("task") ? "home" : null;
+  return { page, query, task: params.get("task") };
+}
+
 export default function App() {
-  const tasks = useLiveTasks();
+  const [route] = useState(readRoute);
+  const [sync, setSync] = useState<SyncState>("loading");
+  const tasks = useLiveTasks(setSync);
+  const [pendingTask, setPendingTask] = useState(route.task);
   const [selected, setSelected] = useState<string | null>(null);
   // Активная страница-раздел (null = обычный вид: список задач + чат задачи)
-  const [page, setPage] = useState<PageId | null>(null);
+  const [page, setPage] = useState<PageId | null>(route.page);
   const view = useRef({ selected, page });
   view.current = { selected, page };
   useLayoutEffect(() => installTaskOpenMetrics(), []);
   // Начальный запрос страницы поиска (?q=; сам поиск открывается пунктом меню)
-  const [searchSeed, setSearchSeed] = useState("");
+  const [searchSeed, setSearchSeed] = useState(route.query);
+  const homeSnapshot = useRef<HomeSnapshot | null>(null);
+  const searchSnapshot = useRef<SearchSnapshot | null>(null);
+  const [pins, setPins] = useState(loadPins);
+  const [compose, setCompose] = useState(false);
+  const changePins = (next: SectionId[]) => {
+    setPins(next);
+    try { localStorage.setItem(pinsKey, JSON.stringify(next)); } catch { /* доступно в этой вкладке */ }
+  };
+  const [origin, setOrigin] = useState<PageId | null>(() => history.state?.origin ?? null);
+  const newTask = () => { closeTask(); openPage("home"); setCompose(true); };
   useTaskNotifications(tasks);
   // Редизайн реестра (апрув 20.11): живой счётчик дел, ждущих решения,
   // WS-события реестра + звук/тост при новом деле.
@@ -141,53 +117,20 @@ export default function App() {
   // Радар (ревью T1502, F001): немедленный тост urgent-сигнала по WS.
   const radarAlert = useRadarAttention();
 
-  // Центр «Нужен ты» (промпт 09/30): глобальный счётчик дел, ждущих решения.
   const [attentionCount, setAttentionCount] = useState(0);
-  useEffect(() => {
-    let closed = false;
-    const load = () => {
-      getAttentionCount()
-        .then((c) => { if (!closed) setAttentionCount(c.pending); })
-        .catch(() => {});
-    };
-    load();
-    const iv = window.setInterval(load, 60_000);
-    return () => { closed = true; window.clearInterval(iv); };
-  }, []);
-
-  // Диспетчер обязательств (промпт 07/30): счётчик просрочки для бейджа.
   const [overdueCount, setOverdueCount] = useState(0);
-  useEffect(() => {
-    let closed = false;
-    const load = () => {
-      getCommitmentsCount()
-        .then((c) => { if (!closed) setOverdueCount(c.overdue); })
-        .catch(() => {});
-    };
-    load();
-    const iv = window.setInterval(load, 60_000);
-    return () => { closed = true; window.clearInterval(iv); };
-  }, []);
-
-  // Универсальный Inbox (промпт 08/30): счётчик новых/неясных для бейджа.
   const [inboxCount, setInboxCount] = useState(0);
-  useEffect(() => {
-    let closed = false;
-    const load = () => {
-      getInboxCount()
-        .then((c) => { if (!closed) setInboxCount(c.new + c.unclassified); })
-        .catch(() => {});
-    };
-    load();
-    const iv = window.setInterval(load, 60_000);
-    return () => { closed = true; window.clearInterval(iv); };
-  }, []);
+  const inboxSnapshot = useRef<InboxSnapshot | null>(null);
+  useVisiblePoll(getAttentionCount, c => setAttentionCount(c.pending), 60_000);
+  useVisiblePoll(getCommitmentsCount, c => setOverdueCount(c.overdue), 60_000);
+  useVisiblePoll(getInboxCount, c => setInboxCount(c.new), 60_000);
 
   // Command Palette (Этап 10, T522): Cmd/Ctrl+K открывает палитру команд;
   // раньше это сочетание вело сразу на страницу поиска — поиск остался
   // первым пунктом палитры, плюс добавились все разделы и действия.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const closeTask = useCallback(() => {
+    setPendingTask(null);
     cancelTaskOpen();
     view.current = { ...view.current, selected: null };
     setSelected(null);
@@ -196,6 +139,7 @@ export default function App() {
     cancelTaskOpen();
     view.current = { ...view.current, page: next };
     setPage(next);
+    if (next !== "home") setCompose(false);
   }, []);
   const closePage = useCallback(() => {
     if (view.current.selected && view.current.page !== null) beginTaskOpen(view.current.selected, "navigation");
@@ -205,8 +149,10 @@ export default function App() {
   const openTask = useCallback((id: string, source: TaskOpenSource = "navigation") => {
     if (view.current.selected === id && view.current.page === null) return;
     beginTaskOpen(id, source);
+    setPendingTask(null);
     view.current = { selected: id, page: null };
     pushRecent(id);
+    setCompose(false);
     setSelected(id);
     setPage(null);
   }, []);
@@ -214,39 +160,32 @@ export default function App() {
   const openFromSearch = useCallback((id: string) => openTask(id, "search"), [openTask]);
   const openCreated = useCallback((id: string) => openTask(id, "created"), [openTask]);
 
-  // Глубокие ссылки (T407): ?page=… и старый ?window=… открывают раздел
-  // сразу после загрузки; ?q=<запрос> — страницу поиска с префильтром.
+  // Ссылка остаётся пригодной после перехода в другой раздел и перезагрузки.
+  // Состояние задачи за страницей восстанавливаем при возврате браузером.
   useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
-    const w = sp.get("page") ?? sp.get("window");
-    if (
-      w === "home" ||
-      w === "agents" ||
-      w === "settings" ||
-      w === "clone" ||
-      w === "diagnostics" ||
-      w === "knowledge" ||
-      w === "skills" ||
-      w === "search" ||
-      w === "docs" ||
-      w === "learning" ||
-      w === "goals" ||
-      w === "attention"
-    ) {
-      setPage(w as PageId);
-    }
-    const q = sp.get("q");
-    if (q) {
-      setSearchSeed(q);
-      setPage("search");
-    }
+    const restore = () => {
+      const next = readRoute();
+      cancelTaskOpen();
+      const task = next.task || null;
+      if (task && !next.page) beginTaskOpen(task, "navigation");
+      setPendingTask(null);
+      setOrigin(history.state?.origin ?? null);
+      setCompose(false);
+      setPage(next.page);
+      setSelected(task);
+      setSearchSeed(next.query);
+      setPaletteOpen(false);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
   }, []);
 
   // Cmd/Ctrl+K — палитра команд (Этап 10, T522; ранее — сразу поиск T407 §18).
   // Esc вне полей ввода закрывает открытую задачу (возврат к списку).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (e.defaultPrevented) return;
+      if ((e.metaKey || e.ctrlKey) && (e.code === "KeyK" || e.key.toLowerCase() === "k")) {
         e.preventDefault();
         setPaletteOpen(true);
         return;
@@ -259,27 +198,47 @@ export default function App() {
             t.tagName === "TEXTAREA" ||
             t.tagName === "SELECT" ||
             t.isContentEditable);
-        if (!typing) {
-          closeTask();
+        if (!typing && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+          if (view.current.page) closePage();
+          else if (view.current.selected) closeTask();
         }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, closeTask]);
+  }, [paletteOpen, closeTask, closePage]);
 
   // Датированную задачу можно запросить напрямую. Старые произвольные
   // идентификаторы сначала сверяем со списком.
-  const [pendingTask, setPendingTask] = useState(
-    () => new URLSearchParams(window.location.search).get("task"),
-  );
+  useEffect(() => {
+    const current = readRoute();
+    const query = page === "search" ? searchSeed : "";
+    const task = selected || pendingTask;
+    if (page === current.page && task === current.task && query === current.query) return;
+    const url = new URL(location.href);
+    if (task !== current.task || page) url.searchParams.delete("thread");
+    if (page !== "inbox") url.searchParams.delete("item");
+    for (const name of ["page", "window", "q", "task", "bt"]) url.searchParams.delete(name);
+    if (page) url.searchParams.set("page", page);
+    else if (!task) url.searchParams.set("page", "tasks");
+    if (query) url.searchParams.set("q", query);
+    if (task) url.searchParams.set("task", task);
+    if (page === "search" && current.page === "search" && task === current.task) {
+      window.history.replaceState(history.state, "", url);
+      return;
+    }
+    const from = current.page === "sections" || (!page && task &&
+      (current.page === "search" || current.page === "home" || current.page === "agents" || current.page === "duty")) ? current.page : null;
+    setOrigin(from);
+    window.history.pushState({ origin: from }, "", url);
+  }, [page, selected, pendingTask, searchSeed]);
   const directTracked = useRef(false);
   useEffect(() => {
-    if (pendingTask && !directTracked.current) {
+    if (pendingTask && !page && !directTracked.current) {
       directTracked.current = true;
       beginDirectTaskOpen(pendingTask);
     }
-  }, [pendingTask]);
+  }, [pendingTask, page]);
   useEffect(() => {
     if (!pendingTask) return;
     const standardId = /^\d{4}-\d{2}-\d{2}-T\d+$/.test(pendingTask);
@@ -327,7 +286,7 @@ export default function App() {
   /** Активный драг-хендл: стартовая ширина и X мыши при захвате границы. */
   const drag = useRef<{ startX: number; startW: number } | null>(null);
   const onDividerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     // при захвате из свёрнутого состояния стартуем с удобной ширины
     drag.current = { startX: e.clientX, startW: boardCollapsed ? MIN_W : boardW };
@@ -343,7 +302,11 @@ export default function App() {
     drag.current = null;
   };
 
-  const selectedTask = tasks.find((t) => t.id === selected) ?? null;
+  const backTitle = origin === "duty" ? "К дежурству" : origin === "agents" ? "К агентам" : origin === "search" ? "К поиску" : origin === "sections" ? "Все разделы"
+    : origin === "home" ? "На главную" : page && selected ? "К задаче" : "К задачам";
+  const selectedTask = selected ? tasks.find(t => t.id === selected) : null;
+  const title = page ? PAGE_TITLES[page] : selectedTask?.title || "Задачи";
+  useEffect(() => { document.title = title + " · Ассистент"; }, [title]);
 
   return (
     <>
@@ -352,6 +315,7 @@ export default function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         onOpenPage={(p: PageId | null) => {
+          if (p === null) closeTask();
           if (p === "search") setSearchSeed("");
           openPage(p);
         }}
@@ -360,104 +324,65 @@ export default function App() {
           openPage("search");
         }}
         hasSelectedTask={selected !== null}
+        onNewTask={newTask}
         onCloseTask={closeTask}
       />
 
-      <div className="h-screen flex flex-col overflow-hidden">
-        {/* Шапка приложения (фаза B1): хлебные крошки + главное действие */}
-        <header className="flex h-10 shrink-0 items-center gap-3 border-b border-edge bg-panel px-3">
-          <nav aria-label="Хлебные крошки" className="flex min-w-0 items-center gap-1.5 text-xs">
-            <button
-              onClick={() => openPage("home")}
-              className={
-                "rounded-md px-1.5 py-0.5 transition-colors " +
-                (page === "home" && !selected
-                  ? "bg-panel-2 font-medium text-text"
-                  : "text-muted hover:text-text")
-              }
-              title="Главная — «Чем займёмся?»"
-            >
-              🏠
+      <div className="flex h-dvh flex-col overflow-hidden">
+        <header className="app-header flex shrink-0 items-center gap-3 border-b border-edge bg-panel">
+          <button onClick={() => openPage("home")} aria-label="Главная" title="Главная"
+            className="app-brand flex shrink-0 items-center gap-2.5 font-semibold tracking-tight">
+            <img alt="" src="/assistant-mark.svg" width="30" height="30" />
+            <span className="hidden md:inline">Личный ассистент</span>
+          </button>
+          {(page || selected) && (page !== "home" || selected || origin) && (
+            <button className="app-back flex min-w-0 items-center gap-2 text-sm text-muted hover:text-text"
+              onClick={origin ? () => history.back() : page ? closePage : closeTask}
+              title={backTitle} aria-label={backTitle}>
+              <Icon name="back" size={17} />
+              <span className="hidden truncate lg:inline">{backTitle}</span>
             </button>
-            <span className="text-muted/60" aria-hidden="true">/</span>
-            {page ? (
-              <span className="truncate font-medium text-text">{PAGE_TITLES[page]}</span>
-            ) : selectedTask ? (
-              <>
-                <span className="text-muted">Задачи</span>
-                <span className="text-muted/60" aria-hidden="true">/</span>
-                <span className="flex min-w-0 items-center gap-1.5 truncate">
-                  <span className="font-mono text-muted">{shortTaskNo(selectedTask.id)}</span>
-                  <span className="truncate font-medium text-text">
-                    {selectedTask.title || "(без названия)"}
-                  </span>
-                </span>
-              </>
-            ) : (
-              <span className="font-medium text-text">Задачи</span>
-            )}
-          </nav>
+          )}
+          <button onClick={() => setPaletteOpen(true)} className="app-search" aria-label="Поиск и команды" title="Поиск и команды (⌘K или Ctrl+K)">
+            <Icon name="search" size={17} />
+            <span className="truncate">Поиск и команды</span>
+            <kbd className="ml-auto rounded border border-edge bg-panel px-1.5 text-xs">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</kbd>
+          </button>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
-            {/* T1087: кнопка есть и на главной — раньше с главной не было
-                выхода в список задач, кроме ссылки в самом низу страницы */}
-            {page && (
-              <button
-                onClick={closePage}
-                className="rounded-md border border-edge px-2 py-0.5 text-xs text-muted hover:text-text hover:border-accent-2/50"
-                title={page === "home" ? "Вернуться к списку задач" : "Закрыть раздел (Esc)"}
-              >
-                ✕ {page === "home" ? "К списку задач" : "Закрыть"}
-              </button>
-            )}
             {attentionCount > 0 && (
-              <button
-                onClick={() => openPage("attention")}
-                className="rounded-md border border-amber-500/60 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 hover:bg-amber-500/20"
-                title={`Нужен ты: ждут решения — ${attentionCount}. Открыть центр`}
-              >
-                ⏳ {attentionCount}
+              <button onClick={() => openPage("attention")} className="app-counter text-warn"
+                title="Ждут решения" aria-label={`Ждут решения · ${attentionCount}`}>
+                <Icon name="attention" /> {attentionCount}
               </button>
             )}
             {overdueCount > 0 && (
-              <button
-                onClick={() => openPage("commitments")}
-                className="rounded-md border border-red-500/60 bg-red-500/10 px-2 py-0.5 text-xs font-medium text-red-500 hover:bg-red-500/20"
-                title={`Обязательства: просрочено — ${overdueCount}. Открыть диспетчер`}
-              >
-                ⏰ {overdueCount}
+              <button onClick={() => openPage("commitments")} className="app-counter text-bad"
+                title="Просроченные обязательства" aria-label={`Просроченные обязательства · ${overdueCount}`}>
+                <Icon name="commitments" /> {overdueCount}
               </button>
             )}
-            {inboxCount > 0 && (
-              <button
-                onClick={() => openPage("inbox")}
-                className="rounded-md border border-link/60 bg-link/10 px-2 py-0.5 text-xs font-medium text-link hover:bg-link/20"
-                title={`Inbox: новых/неясных — ${inboxCount}. Открыть очередь`}
-              >
-                📥 {inboxCount}
-              </button>
-            )}
-            {(!page || page !== "home") && (
-              <button
-                onClick={() => {
-                  closeTask();
-                  openPage("home");
-                }}
-                className="rounded-md border border-accent bg-accent/90 px-2 py-0.5 text-xs font-medium text-white hover:bg-accent"
-                title="Новая задача — на главной"
-              >
-                ＋ Задача
+            <button onClick={() => openPage("inbox")} className="app-counter text-accent-2"
+              title={`Входящие · новых сообщений ${inboxCount}`} aria-label={`Входящие · новых сообщений ${inboxCount}`}>
+              <Icon name="inbox" size={19} /> {inboxCount > 0 && inboxCount}
+            </button>
+            {(page !== "home" || !compose) && (
+              <button onClick={newTask}
+                className="app-primary ml-1 flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium"
+                title="Новая задача" aria-label="Новая задача">
+                <Icon name="plus" size={17} /><span className="hidden sm:inline">Новая задача</span>
               </button>
             )}
           </div>
         </header>
 
         <div className="flex min-h-0 flex-1 items-stretch overflow-hidden">
-        {/* Мобильная версия (T038 + T030): сайдбар с поиском виден и на телефоне —
-            по умолчанию свёрнут в полоску 44px (это состояние уже умеет
-            ContextSidebar), разворачивается для поиска по задачам. Ресайз-граница
-            по-прежнему только на широких экранах. */}
-        <div className="flex items-stretch">
+        <div className="flex shrink-0 items-stretch">
           <ContextSidebar
+            pins={pins}
+            attentionCount={attentionCount}
+            overdueCount={overdueCount}
+            page={page}
+            inboxCount={inboxCount}
             tasks={tasks}
             selected={selected}
             chiefAttention={chief.pending}
@@ -475,28 +400,47 @@ export default function App() {
         {page ? (
           /* Страница-раздел занимает ВСЁ поле справа от сайдбара (T407v4):
               настройки/скилы/знания/диагностика/поиск — не попапы, а страницы */
-          <main className="min-w-0 flex-1 overflow-hidden">
+          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {page !== "sections" && page !== "duty" && <nav className="section-tabs" aria-label="Смежные разделы">
+              {ids.filter(id => sections[id].group === sections[page].group).map(id =>
+                <button key={id} aria-current={id === page ? "page" : undefined} onClick={() => {
+                  if (id === "tasks") closeTask();
+                  openPage(pageFor(id));
+                }}>{sections[id].label}</button>)}
+            </nav>}
+            <div className="min-h-0 flex-1 overflow-hidden">
+            <Suspense fallback={<div role="status" className="p-5 text-sm text-muted">Загружаю раздел…</div>}>
+            {page === "sections" && <SectionsPage pins={pins} onPins={changePins} navigate={next => {
+              if (!next) closeTask();
+              openPage(next);
+            }} />}
             {page === "home" && (
               <HomePage
+                snapshot={homeSnapshot}
+                sync={sync}
+                compose={compose}
+                onCompose={setCompose}
+                onOpenPage={openPage}
                 tasks={tasks}
                 onOpenTask={openTask}
-                onOpenTasks={closePage}
+                onOpenTasks={() => { closeTask(); openPage(null); }}
                 onCreated={openCreated}
               />
             )}
+            {page === "duty" && <DutyPage tasks={tasks} onOpenTask={openTask} />}
             {page === "agents" && (
-              <AgentsPanel onClose={closePage} onOpenDiagnostics={() => openPage("diagnostics")} />
+              <AgentsPanel tasks={tasks} onOpenTask={openTask} onClose={closePage} onOpenDiagnostics={() => openPage("diagnostics")} />
             )}
             {page === "settings" && <SettingsPanel onClose={closePage} />}
             {page === "diagnostics" && <DiagnosticsPanel onClose={closePage} onOpenTask={openTask} onOpenGoals={() => openPage("goals")} />}
             {page === "goals" && (
               <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю цели…</div>}>
-                <GoalsPage />
+                <GoalsPage onOpenTask={openTask} />
               </Suspense>
             )}
             {page === "clone" && (
               <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю дела…</div>}>
-                <ChiefOfStaffPage onClose={closePage} onOpenTask={openTask} chiefSignal={chief.signal} />
+                <ChiefOfStaffPage onClose={closePage} onOpenTask={openTask} onOpenGoals={() => openPage("goals")} chiefSignal={chief.signal} />
               </Suspense>
             )}
             {page === "digests" && (
@@ -547,8 +491,8 @@ export default function App() {
               </Suspense>
             )}
             {page === "inbox" && (
-              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю Inbox…</div>}>
-                <InboxPage onClose={closePage} />
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Загружаю входящие…</div>}>
+                <InboxPage onClose={closePage} onCount={setInboxCount} snapshot={inboxSnapshot} />
               </Suspense>
             )}
             {page === "external" && (
@@ -565,21 +509,37 @@ export default function App() {
             {page === "search" && (
               <SearchPage
                 seed={searchSeed}
+                onQuery={setSearchSeed}
+                snapshot={searchSnapshot}
+                tasks={tasks}
                 onOpenTask={openFromSearch}
                 onClose={closePage}
               />
             )}
+            </Suspense>
+            </div>
           </main>
         ) : (
           <>
         <div
           className={
-            "flex flex-col overflow-hidden " +
+            "board-pane flex min-w-0 flex-col overflow-hidden " +
             (selected ? "shrink-0 max-md:hidden" : "flex-1")
           }
-          style={selected ? { width: boardCollapsed ? COLLAPSED_W : boardW, maxWidth: "100vw" } : undefined}
+          data-collapsed={!!selected && boardCollapsed}
+          style={selected ? { width: boardCollapsed ? COLLAPSED_W : boardW, maxWidth: "min(48%, calc(100% - 360px))" } : undefined}
         >
-          <TaskBoard tasks={tasks} selected={selected} onSelect={openFromList} />
+          {selected && boardCollapsed && (
+            <button onClick={() => setBoardCollapsed(false)} className="mx-auto my-3 flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-panel-2"
+              title="Показать список задач" aria-label="Показать список задач"><Icon name="tasks" /></button>
+          )}
+          {sync === "error" && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 bg-warn/10 px-4 py-2 text-sm text-warn">
+              {tasks.length ? "Не удалось обновить задачи. Показаны последние данные." : "Не удалось загрузить задачи."}
+              <button className="underline" onClick={() => window.dispatchEvent(new Event("assistant:refresh-tasks"))}>Повторить</button>
+            </div>
+          )}
+          <TaskBoard tasks={tasks} selected={selected} onSelect={openFromList} sync={sync} />
           {!selected && <Composer onCreated={openCreated} />}
         </div>
         {selected && (
@@ -606,6 +566,7 @@ export default function App() {
               </button>
             </div>
             <div key={selected} className="flex flex-col overflow-hidden min-w-0 flex-1">
+              <Suspense fallback={<div role="status" className="p-4 text-sm text-muted">Открываю задачу…</div>}>
               <TaskDetailPanel
                 taskId={selected}
                 tasks={tasks}
@@ -615,6 +576,7 @@ export default function App() {
                   <Composer onCreated={openCreated} taskId={selected} taskStatus={status} />
                 )}
               />
+              </Suspense>
             </div>
           </>
         )}

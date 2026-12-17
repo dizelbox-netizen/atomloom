@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ротация логов state/runtime (поручение 23.10: 44 МБ без ротации за неделю).
+# Ротация логов state/logs (поручение 23.10: 44 МБ без ротации за неделю).
 #   bash scripts/rotate-logs.sh            # применить
 #   bash scripts/rotate-logs.sh dry        # только показать, что будет сделано
 # Вызывается сервером раз в сутки; вручную можно запускать в любое время.
@@ -7,7 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MODE="${1:-apply}"
-RT="state/runtime"
+STATE="${ASSISTANT_STATE_DIR:-state}"
+RT="$STATE/logs"
 ARCH="$RT/archive"
 KEEP_DAYS="${ROTATE_LOG_DAYS:-14}"
 MAX_LOG_BYTES="${ROTATE_LOG_MAX_BYTES:-5242880}"   # 5 МБ на лог цикла
@@ -56,7 +57,7 @@ if [ -f "$LJ" ]; then
 fi
 
 # 4) серые артефакты задач в runtime старше KEEP_DAYS (json/txt/md/png-мусор)
-find "$RT" -maxdepth 1 -type f \( -name "*.json" -o -name "*.png" -o -name "*.err" \) \
+find "$STATE/runtime" -maxdepth 1 -type f \( -name "*.json" -o -name "*.png" -o -name "*.err" \) \
   -mtime +"$KEEP_DAYS" | while IFS= read -r f; do
   case "$(basename "$f")" in
     server.pid|service.lock|*.heartbeat|*.auth-until|*.last|suppress) continue ;;

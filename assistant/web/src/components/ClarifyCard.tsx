@@ -45,47 +45,206 @@ import CodeBlock, { guessLang, splitCodeByFile } from "./CodeBlock";
 /**
  * Текст clarify-вопроса с секциями (T1158, уточнение владельца 13:42):
  * переносы строк сохраняются (whitespace-pre-wrap), **жирные** метки секций
- * («Сейчас в треде», «Предлагаю») подсвечиваются. Строки, начинающиеся
- * с «>», рендерятся блоком цитаты (уточнение владельца 13:35, задача
- * T2879: текст предполагаемого ответа должен выглядеть цитатой,
- * а не псевдокодом). Локальный мини-рендер — без импорта Markdown.tsx,
- * который сам импортирует ClarifyCard (цикл).
+ * («Сейчас в треде», «Предлагаю») подсвечиваются, inline-бэктики — кодом.
+ * Строки, начинающиеся с «>», рендерятся блоком цитаты (уточнение
+ * владельца 13:35, задача T2879: текст предполагаемого ответа должен
+ * выглядеть цитатой, а не псевдокодом). Фенс-блоки (T3277, жалоба
+ * владельца 04.12: дословный текст комментария в ````-обёртке с ```go
+ * внутри отображался сырыми бэктиками, «сломанный блок кода») рендерятся
+ * CodeBlock'ом; ````-обёртка — рамкой «дословный текст», внутри которой
+ * вложенные ```-блоки и inline-код отрисовываются как в чате.
+ * Структурированный контент (уточнение владельца 07.12, T3378: заголовок
+ * отображался сырыми «#», «битая вёрстка») — заголовки #/##/###
+ * стилизованными заголовками, таблицы |…| настоящими таблицами, списки
+ * - / 1. списками. Локальный
+ * мини-рендер — без импорта Markdown.tsx, который сам импортирует
+ * ClarifyCard (цикл).
  */
 function renderPlain(text: string): JSX.Element {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`\n]+`)/g);
   return (
     <span className="whitespace-pre-wrap">
       {parts.map((p, j) =>
         p.startsWith("**") && p.endsWith("**") && p.length > 4
           ? <strong key={j}>{p.slice(2, -2)}</strong>
-          : <span key={j}>{p}</span>,
+          : p.length > 2 && p.startsWith("`") && p.endsWith("`")
+            ? <code key={j} className="px-0.5 rounded bg-panel-2 border border-edge
+                font-mono text-[0.9em]">{p.slice(1, -1)}</code>
+            : <span key={j}>{p}</span>,
       )}
     </span>
   );
 }
 
-function QuestionText({ text }: { text: string }): JSX.Element {
-  const segments: Array<{ kind: "text" | "quote"; lines: string[] }> = [];
+type QTextSeg =
+  | { kind: "text" | "quote"; lines: string[] }
+  | { kind: "code"; fence: number; lang: string; lines: string[] }
+  | { kind: "heading"; level: number; text: string }
+  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "table"; head: string[]; rows: string[][] };
+
+const QTEXT_FENCE_OPEN_RE = /^\s*(`{3,})([A-Za-z0-9_-]*)\s*$/;
+const QTEXT_FENCE_CLOSE_RE = /^\s*(`{3,})\s*$/;
+const QTEXT_HEADING_RE = /^(#{1,3})\s+(.*)$/;
+const QTEXT_UL_RE = /^\s*[-*•]\s+(.*)$/;
+const QTEXT_OL_RE = /^\s*\d+[.)]\s+(.*)$/;
+const QTEXT_ROW_RE = /^\s*\|/;
+const QTEXT_SEP_RE = /^[\s:|-]+$/;
+
+/** Разбор текста вопроса на сегменты: абзацы, цитаты («>») и фенс-блоки
+ *  кода. Закрывающий фенс — только бэктики без языка (CommonMark):
+ *  иначе строка «```go» закрыла бы блок на строке открытия. */
+function parseQText(text: string): QTextSeg[] {
+  const segs: QTextSeg[] = [];
+  let fence = 0;
+  let fenceLang = "";
+  let codeLines: string[] | null = null;
   for (const line of text.split("\n")) {
+    if (codeLines !== null) {
+      const close = line.match(QTEXT_FENCE_CLOSE_RE);
+      if (close && close[1].length >= fence) {
+        segs.push({ kind: "code", fence, lang: fenceLang, lines: codeLines });
+        codeLines = null;
+      } else {
+        codeLines.push(line);
+      }
+      continue;
+    }
+    const open = line.match(QTEXT_FENCE_OPEN_RE);
+    if (open) {
+      fence = open[1].length;
+      fenceLang = open[2] ?? "";
+      codeLines = [];
+      continue;
+    }
+    const hm = line.match(QTEXT_HEADING_RE);
+    if (hm) {
+      segs.push({ kind: "heading", level: hm[1].length, text: hm[2].trim() });
+      continue;
+    }
+    if (QTEXT_ROW_RE.test(line)) {
+      // таблица: первая строка — шапка, разделитель |---| пропускается
+      const cells = line.trim().replace(/^\|/, "").replace(/\|$/, "")
+        .split("|").map((c) => c.trim());
+      const last = segs[segs.length - 1];
+      if (last?.kind === "table") {
+        if (QTEXT_SEP_RE.test(line) && line.includes("-") && last.rows.length === 0) continue;
+        last.rows.push(cells);
+      } else {
+        segs.push({ kind: "table", head: cells, rows: [] });
+      }
+      continue;
+    }
+    const ulm = line.match(QTEXT_UL_RE);
+    const olm = line.match(QTEXT_OL_RE);
+    if (ulm || olm) {
+      const ordered = Boolean(olm);
+      const item = (ulm ?? olm)![1];
+      const last = segs[segs.length - 1];
+      if (last?.kind === "list" && last.ordered === ordered) last.items.push(item);
+      else segs.push({ kind: "list", ordered, items: [item] });
+      continue;
+    }
     const isQuote = line.trimStart().startsWith(">");
     const body = isQuote ? line.replace(/^\s*>\s?/, "") : line;
-    const last = segments[segments.length - 1];
+    const last = segs[segs.length - 1];
     if (isQuote && last?.kind === "quote") last.lines.push(body);
-    else segments.push({ kind: isQuote ? "quote" : "text", lines: [body] });
+    else segs.push({ kind: isQuote ? "quote" : "text", lines: [body] });
   }
+  // незакрытый фенс — не прячем текст: остаток уходит в код-блок
+  if (codeLines !== null) {
+    segs.push({ kind: "code", fence, lang: fenceLang, lines: codeLines });
+  }
+  return segs;
+}
+
+function renderQSegments(segs: QTextSeg[], depth: number): JSX.Element {
   return (
     <span>
-      {segments.map((seg, k) =>
-        seg.kind === "quote" ? (
-          <span key={k} className="block my-1 border-l-2 border-accent/60 pl-3 text-muted italic">
-            {seg.lines.map((ln, j) => <span key={j} className="block">{renderPlain(ln)}</span>)}
-          </span>
-        ) : (
-          <span key={k} className="block">{renderPlain(seg.lines.join("\n"))}</span>
-        ),
-      )}
+      {segs.map((seg, k) => {
+        if (seg.kind === "code") {
+          const content = seg.lines.join("\n");
+          if (seg.fence >= 4 && depth < 2) {
+            // ````-обёртка дословного текста (T3277): внутри — цельный
+            // текст с ```-блоками и inline-кодом, рендерим вложенно
+            return (
+              <span key={k} className="block my-1 border-l-2 border-edge pl-3">
+                {renderQSegments(parseQText(content), depth + 1)}
+              </span>
+            );
+          }
+          return (
+            <span key={k} className="block my-1">
+              <CodeBlock lang={seg.lang || guessLang(content)} code={content} />
+            </span>
+          );
+        }
+        if (seg.kind === "heading") {
+          const size = seg.level === 1
+            ? "text-[0.9375rem]"
+            : seg.level === 2 ? "text-[0.875rem]" : "text-[0.8125rem]";
+          return (
+            <span key={k} className={size + " block font-semibold mt-1.5 mb-0.5"}>
+              {renderPlain(seg.text)}
+            </span>
+          );
+        }
+        if (seg.kind === "list") {
+          return (
+            <span key={k} className="block my-0.5 pl-3">
+              {seg.items.map((it, j) => (
+                <span key={j} className="block">
+                  {seg.ordered ? String(j + 1) + ". " : "• "}{renderPlain(it)}
+                </span>
+              ))}
+            </span>
+          );
+        }
+        if (seg.kind === "table") {
+          const head = seg.head;
+          return (
+            <span key={k} className="block my-1 overflow-x-auto max-w-full rounded-lg border border-edge">
+              <table className="w-full text-[0.8125rem] border-collapse">
+                <thead>
+                  <tr className="bg-panel-2">
+                    {head.map((h, j) => (
+                      <th key={j} className="px-2 py-1 text-left font-medium border-b
+                        border-edge break-words">{renderPlain(h)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {seg.rows.map((r, j) => (
+                    <tr key={j} className={j % 2 ? "bg-panel" : ""}>
+                      {r.map((c, m) => (
+                        <td key={m} className="px-2 py-1 border-b border-edge align-top break-words">
+                          {renderPlain(c)}
+                        </td>
+                      ))}
+                      {Array.from({ length: Math.max(0, head.length - r.length) })
+                        .map((_, m) => <td key={head.length + m} />)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </span>
+          );
+        }
+        if (seg.kind === "quote") {
+          return (
+            <span key={k} className="block my-1 border-l-2 border-accent/60 pl-3 text-muted italic">
+              {seg.lines.map((ln, j) => <span key={j} className="block">{renderPlain(ln)}</span>)}
+            </span>
+          );
+        }
+        return <span key={k} className="block">{renderPlain(seg.lines.join("\n"))}</span>;
+      })}
     </span>
   );
+}
+
+function QuestionText({ text }: { text: string }): JSX.Element {
+  return renderQSegments(parseQText(text), 0);
 }
 
 export type ClarifyQuestion = {
@@ -626,9 +785,9 @@ export default function ClarifyCard({ json, cardId }: { json: string; cardId?: s
                             return { ...prev, [i]: opt };
                           });
                         }}
-                        className="mt-0.5 accent-accent"
+                        className="mt-0.5 w-4 h-4 shrink-0 accent-accent"
                       />
-                      <span className="min-w-0 break-words whitespace-pre-wrap">{opt}</span>
+                      <span className="min-w-0 break-words"><QuestionText text={opt} /></span>
                     </label>
                   );
                 })}
@@ -654,7 +813,7 @@ export default function ClarifyCard({ json, cardId }: { json: string; cardId?: s
                             return { ...prev, [i]: OTHER };
                           });
                         }}
-                        className="mt-0.5 accent-accent"
+                        className="mt-0.5 w-4 h-4 shrink-0 accent-accent"
                       />
                       <span className="min-w-0 break-words">Другое…</span>
                     </label>

@@ -117,6 +117,8 @@ def test_autoscale_stops_disabled_agent_slots(tmp_path, monkeypatch):
         calls.append((Path(cmd[1]).name, cmd[2], cmd[3]))  # (script, agent, mode)
         return subprocess.CompletedProcess(cmd, 0, "остановлен", "")
 
+    # Проверяем команду управления циклом отдельно от системного vm_stat.
+    monkeypatch.setattr("server.runtime_control.pressure", lambda: {"limited": False})
     monkeypatch.setattr(orchestrator.subprocess, "run", fake_run)
     monkeypatch.setattr(orchestrator, "slot_alive", lambda aid: True)
     monkeypatch.setattr(orchestrator.shutil, "which", lambda name: "/usr/bin/" + name)
@@ -143,3 +145,47 @@ def test_autoscale_stops_disabled_agent_slots(tmp_path, monkeypatch):
     (lease / "owner.json").write_text('{"agent": "claude#1"}', encoding="utf-8")
     res = orchestrator.autoscale_tick()
     assert res["stopped"] == [] and calls == []
+
+def test_autoscale_spares_parked_disabled_loop(tmp_path, monkeypatch):
+    """03.12 (T3094): спящий цикл выключенного агента (маркер parked от
+    agent-loop.sh) не гасится — иначе launchd KeepAlive поднимает убитый
+    цикл снова, и пара «stop - respawn» молотит ~1 спавн/мин (5400 циклов
+    за 4 суток на выключенном codex)."""
+    monkeypatch.setattr(config, "META", tmp_path / "meta")
+    monkeypatch.setattr(config, "LEASES", tmp_path / "leases")
+    monkeypatch.setattr(config, "RUNTIME", tmp_path / "runtime")
+    for d in (config.META, config.LEASES, config.RUNTIME):
+        d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "is_sandboxed", lambda: False)
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "agent-loop.sh").write_text("#", encoding="utf-8")
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd[3])  # режим stop
+        return subprocess.CompletedProcess(cmd, 0, "остановлен", "")
+
+    # Проверяем команду управления циклом отдельно от системного vm_stat.
+    monkeypatch.setattr("server.runtime_control.pressure", lambda: {"limited": False})
+    monkeypatch.setattr(orchestrator.subprocess, "run", fake_run)
+    monkeypatch.setattr(orchestrator, "slot_alive", lambda aid: True)
+    monkeypatch.setattr(orchestrator.shutil, "which", lambda name: "/usr/bin/" + name)
+    agents.set_enabled("codex", False)
+    fake_status = dict(agents=dict(
+        codex=dict(enabled=False, desired_slots=[], alive_slots=[0]),
+        opencode=dict(enabled=True, desired_slots=[0], alive_slots=[]),
+    ))
+    monkeypatch.setattr(orchestrator, "status", lambda *a, **kw: fake_status)
+
+    # маркер паузы стоит - codex-цикл не гасится
+    marker = config.RUNTIME / "agent-loop-codex.parked"
+    marker.write_text("123", encoding="utf-8")
+    res = orchestrator.autoscale_tick()
+    assert res["stopped"] == [] and calls == []
+
+    # маркера нет - штатное гашение работает как раньше
+    marker.unlink()
+    res = orchestrator.autoscale_tick()
+    assert res["stopped"] == ["codex"] and calls == ["stop"]

@@ -329,6 +329,14 @@ def on_task_event(ev: dict) -> None:
             from server import review as review_mod
             if review_mod.requires_review(task):
                 return
+            # T3657 (владелец, 12.12): release done от агента всегда
+            # финализируется хуком review (в т.ч. задачи вне критерия ревью)
+            # — уведомление шлёт notify_final_answer, здесь не дублируем.
+            # Ручные закрытия владельцем (PATCH/beta) идут без actor-агента
+            # и уведомляются как раньше.
+            if ev.get("actor") and not task.get("stage_name") \
+                    and not task.get("stage_type"):
+                return
             res = str(ev.get("result") or "")[:400]
             text = f"✅ <b>Задача решена</b> <code>{_esc(tid)}</code>\n{_esc(res)}"
             if from_telegram:
@@ -453,6 +461,20 @@ def _goal_event_text(kind: str, payload: dict) -> str | None:
         seen.add("planned")
         return (f"▶ <b>Работа над целью началась</b>\n"
                 f"<code>{_esc(goal_id)}</code>")
+    if kind == "GOAL_MONTHLY_REPORT":
+        net = ((payload.get("economics") or {}).get("actual") or {}).get("net")
+        profit = "нет подтверждённых данных" if net is None else f"{net:,.2f} ₽"
+        return (f"<b>{_esc(str(payload.get('title') or 'Цель'))}</b> · отчёт за месяц\n"
+                f"Возможностей — {payload.get('opportunities')}, проверок — {payload.get('reviewed')}, "
+                f"отклонено — {payload.get('rejected')}, инструментов — {payload.get('tools')}.\n"
+                f"Чистая прибыль — {profit}.")
+    if kind == "GOAL_PROGRESS_DELAYED":
+        sig = f"delayed:{payload.get('task_id')}"
+        if sig in seen:
+            return None
+        seen.add(sig)
+        return (f"⏱ <b>{_esc(str(payload.get('title') or 'Цель'))}</b>\n"
+                f"{_esc(str(payload.get('reason') or 'Нет новых результатов'))}")
     if kind in ("GOAL_NEEDS_OWNER", "GOAL_ITERATION_BLOCKED"):
         reason = str(payload.get("reason") or "")[:300]
         sig = f"needs_owner:{reason[:80]}"
@@ -460,12 +482,12 @@ def _goal_event_text(kind: str, payload: dict) -> str | None:
             return None  # та же причина уже отправлена
         seen.add(sig)
         return (f"⚠ <b>Цель требует вашего решения</b>\n"
-                f"<code>{_esc(goal_id)}</code>\n{_esc(reason)}")
+                f"{_esc(str(payload.get('title') or goal_id))}\n{_esc(reason)}")
     if kind == "GOAL_PLAN_CHANGED":
         reason = str(payload.get("reason") or "")[:300]
         return (f"🔄 <b>План цели изменён</b> "
                 f"(версия {payload.get('plan_version')})\n"
-                f"<code>{_esc(goal_id)}</code>\n{_esc(reason)}")
+                f"{_esc(str(payload.get('title') or goal_id))}\n{_esc(reason)}")
     if kind == "GOAL_STAGE_CHANGED":
         to = str(payload.get("to") or "")
         frm = str(payload.get("from") or "")
@@ -474,7 +496,7 @@ def _goal_event_text(kind: str, payload: dict) -> str | None:
         if to in _GOAL_STAGE_TEXT:
             return (f"{_GOAL_STAGE_TEXT[to]}\n"
                     f"<code>{_esc(goal_id)}</code>")
-        if to == "needs_owner":
+        if to == "needs_owner" and not any(s.startswith("needs_owner:") for s in seen):
             return (f"⏸ <b>Цель ждёт решения</b> (лимит/бюджет)\n"
                     f"<code>{_esc(goal_id)}</code>")
         return None  # рабочие переходы (executing/verifying) — не спамим
@@ -915,21 +937,19 @@ _NEURAL_TTS_ATTEMPTS = 3    # edge-tts отвечает NoAudioReceived при �
 
 
 def _speak_neural(text: str, voice: str) -> None:
-    """Озвучивает текст нейроголосом edge-tts через динамики машины (afplay).
-
-    Тот же синтезатор, голос и темп, что при чтении чата задачи (T677):
-    voice — имя edge-tts (ru-RU-DmitryNeural/SvetlanaNeural), venv собирается
-    веб-клиентом при первой озвучке; --rate не передаём — с ним этот edge-tts
-    стабильно получает NoAudioReceived (проверено 11.11), рабочий путь чата
-    (api.ts) темп тоже не задаёт. Синтез синхронный — вызывающий поток и так
-    фоновый. Ретраи — как в браузерном пути (api.ts synthesizeSpeech):
-    NoAudioReceived при троттлинге Microsoft лечится короткой паузой.
-    Любая ошибка (нет venv, сеть) уходит наверх: speak_owner_action
-    откатится на системный say.
-    """
+    """Озвучивает уведомление выбранным голосом Piper или Microsoft через afplay."""
     import subprocess
     import time
     import uuid
+    from server import speech_output
+    if voice in speech_output.LOCAL_MODELS:
+        import tempfile
+        audio = speech_output.synthesize(text, voice)
+        with tempfile.NamedTemporaryFile(suffix=".wav", dir=config.RUNTIME) as f:
+            f.write(audio)
+            f.flush()
+            subprocess.run(["afplay", f.name], capture_output=True, timeout=120, check=True)
+        return
     edge = pathlib.Path(config.RUNTIME) / "tts-venv" / "bin" / "edge-tts"
     if not edge.is_file():
         raise FileNotFoundError(f"нет {edge}")
@@ -950,31 +970,7 @@ def _speak_neural(text: str, voice: str) -> None:
             except subprocess.TimeoutExpired as e:
                 last = f"edge-tts timeout: {e}"
         else:
-            # T684: Дмитрий выборочно отклоняется Microsoft (NoAudioReceived
-            # на отдельных текстах — «правок», «Да, окончательно»; проверено
-            # живыми прогонами 11.11), ретраи того же голоса не помогают —
-            # падение зависит от текста, а не от времени. Мужской запасной
-            # нейроголос: украинский Остап читает русский текст — уведомление
-            # остаётся мужским, пока жив хотя бы один из двух голосов.
-            if voice.lower().startswith(("ru-ru-dmitry", "ru-ru-dmytro")):
-                mp3.unlink(missing_ok=True)
-                for attempt in range(2):
-                    if attempt > 0:
-                        time.sleep(1.5)
-                    try:
-                        res = subprocess.run(
-                            [str(edge), "--voice", "uk-UA-OstapNeural",
-                             "--text", text, "--write-media", str(mp3)],
-                            capture_output=True, timeout=_NEURAL_TTS_TIMEOUT_S)
-                        if res.returncode == 0 and mp3.is_file() and mp3.stat().st_size > 0:
-                            break
-                        last = (res.stderr or b"edge-tts failed").decode(errors="replace")
-                    except subprocess.TimeoutExpired as e:
-                        last = f"edge-tts timeout: {e}"
-                else:
-                    raise RuntimeError(last[:200])
-            else:
-                raise RuntimeError(last[:200])
+            raise RuntimeError(last[:200])
         subprocess.run(["afplay", str(mp3)], capture_output=True, timeout=120)
     finally:
         mp3.unlink(missing_ok=True)

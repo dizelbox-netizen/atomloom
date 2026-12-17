@@ -5,11 +5,10 @@
 Inbox): {id, enabled, source, field, op, value, action, created}.
 Коллектор применяет правила сразу при сборе (poll_once/poll_chatzone):
 
-- действие «seen» — письмо помечается прочитанным в ящике (EWS IsRead
-  через inbox.email_seen) — заранее данное владельцем поручение: правило
-  владелец настроил сам, поэтому действия выполняются от actor="owner";
+- действие «seen» — письмо помечается прочитанным в ящике (EWS IsRead).
+  Правила настраивает владелец, это его заранее данное поручение;
 - «archive» — элемент сразу уходит в архив (не показывается в «Новых»);
-- «seen_archive» — оба шага (пометить прочитанным и скрыть в архив).
+- «seen_archive» — архив и синхронизация прочтения с ящиком.
 
 Сопоставление: field sender|subject|channel против значения элемента,
 op contains|equals|starts (регистронезависимо). Источник правила:
@@ -44,7 +43,31 @@ def load_rules() -> list:
         data = json.loads(_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    return data.get("rules") if isinstance(data, dict) else []
+    rules = data.get("rules") if isinstance(data, dict) else None
+    if not isinstance(rules, list):
+        return []
+    rules = [r for r in rules if isinstance(r, dict)]
+    # Старые id строились из первых 24 символов с заменой кириллицы на
+    # дефисы. При совпадении удаление по id затрагивало сразу два правила.
+    reserved = {str(r.get("id") or "") for r in rules}
+    used = set()
+    for rule in rules:
+        rid = str(rule.get("id") or "")
+        if not rid or rid in used:
+            rid = _unique_id(rid or "rule", reserved)
+            reserved.add(rid)
+            rule["id"] = rid
+        used.add(rid)
+    return rules
+
+
+def _unique_id(base: str, reserved: set) -> str:
+    rid = base
+    suffix = 2
+    while rid in reserved:
+        rid = f"{base}-{suffix}"
+        suffix += 1
+    return rid
 
 
 def _save(rules: list) -> None:
@@ -56,13 +79,15 @@ def _save(rules: list) -> None:
 
 def validate(rule: dict) -> list:
     errors = []
+    if "enabled" in rule and not isinstance(rule["enabled"], bool):
+        errors.append("enabled должно быть логическим значением")
     if str(rule.get("source") or "") not in SOURCES:
         errors.append("source: разрешены %s" % ", ".join(SOURCES))
     if str(rule.get("field") or "") not in FIELDS:
         errors.append("field: разрешены %s" % ", ".join(FIELDS))
     if str(rule.get("op") or "") not in OPS:
         errors.append("op: разрешены %s" % ", ".join(OPS))
-    if not str(rule.get("value") or "").strip():
+    if not isinstance(rule.get("value"), str) or not rule["value"].strip():
         errors.append("value не может быть пустым")
     if len(str(rule.get("value") or "")) > _MAX_VALUE:
         errors.append("value длиннее %s знаков" % _MAX_VALUE)
@@ -82,15 +107,15 @@ def add_rule(rule: dict) -> dict:
         if len(rules) >= _MAX_RULES:
             raise ValueError("правил не больше %s" % _MAX_RULES)
         key = (str(rule["source"]), str(rule["field"]), str(rule["op"]),
-               str(rule["value"]).strip().lower())
+               str(rule["value"]).strip().casefold())
         if any((str(r.get("source")), str(r.get("field")),
                 str(r.get("op")),
-                str(r.get("value")).strip().lower()) == key for r in rules):
+                str(r.get("value")).strip().casefold()) == key for r in rules):
             raise ValueError("такое правило уже есть")
         rid = "rule-" + re.sub(r"[^a-z0-9]", "-",
                                str(rule.get("value") or "").lower())[:24]
         saved = dict(
-            id=rid,
+            id=_unique_id(rid, {str(r.get("id")) for r in rules}),
             enabled=bool(rule.get("enabled", True)),
             source=str(rule["source"]),
             field=str(rule["field"]),
@@ -115,53 +140,30 @@ def delete_rule(rule_id: str) -> dict:
 
 def matches(rule: dict, item: dict) -> bool:
     """Совпадение правила с элементом: источник, поле, операция."""
-    if not rule.get("enabled", True):
+    if not rule.get("enabled", True) or validate(rule):
         return False
-    src = str(rule.get("source") or "any")
-    if src != "any" and src != str(item.get("source") or ""):
+    if rule["source"] not in ("any", item.get("source")):
         return False
-    field = str(rule.get("field") or "")
-    value = str(item.get(field) or "")
-    needle = str(rule.get("value") or "").strip().lower()
-    hay = value.lower()
-    op = str(rule.get("op") or "contains")
-    if op == "equals":
-        return hay == needle
-    if op == "starts":
-        return hay.startswith(needle)
-    return needle in hay
+    field = rule["field"]
+    if field == "subject":
+        # «Тема/текст»: «равно» и «начинается с» применяются к каждому
+        # полю отдельно. Короткий preview не заменяет доступное тело.
+        values = (item.get("subject") or item.get("title"),
+                  item.get("body") or item.get("text") or item.get("preview"))
+    else:
+        values = (item.get(field),)
+    needle = rule["value"].strip().casefold()
+    for value in values:
+        hay = str(value or "").casefold()
+        if rule["op"] == "equals" and hay == needle:
+            return True
+        if rule["op"] == "starts" and hay.startswith(needle):
+            return True
+        if rule["op"] == "contains" and needle in hay:
+            return True
+    return False
 
 
-def _do_action(item_id: str, action: str) -> dict:
-    """Действие правила от имени владельца: правило — заранее данное
-    владельцем поручение (настройка правил — его решение в UI), поэтому
-    actor="owner". seen = письмо прочитано в ящике (EWS IsRead)."""
-    from server import inbox
-    done = dict(seen=False, archived=False)
-    if action in ("seen", "seen_archive"):
-        inbox.email_seen(item_id, actor="owner")
-        done["seen"] = True
-    if action in ("archive", "seen_archive"):
-        res = inbox.archive(item_id, actor="owner")
-        done["archived"] = bool(not res.get("repeated"))
-    return done
-
-
-def apply_rules(item_id: str, item: dict) -> list:
-    """Применить подходящие правила к только что собранному элементу.
-    Возвращает список сработавших правил; сбой одного правила не валит
-    остальные (ошибка фиксируется в результате элемента)."""
-    from server import inbox
-    applied = []
-    for rule in load_rules():
-        if not matches(rule, item):
-            continue
-        try:
-            done = _do_action(item_id, str(rule.get("action") or ""))
-        except Exception as ex:  # noqa: BLE001 — один сбой не валит очередь
-            applied.append(dict(rule_id=str(rule.get("id")),
-                                error="%s: %s" % (type(ex).__name__,
-                                                  str(ex)[:200])))
-            continue
-        applied.append(dict(rule_id=str(rule.get("id")), **done))
-    return applied
+def matching_rules(item: dict) -> list:
+    """Только подбор. Inbox объединит действия до первой записи элемента."""
+    return [rule for rule in load_rules() if matches(rule, item)]

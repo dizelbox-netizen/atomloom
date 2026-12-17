@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # safari-agent-windows-cleanup.sh — серверная страховка от забытых окон Safari.
-# Журнал state/runtime/safari-agent-windows.log: "<expire_epoch> <window_id>"
+# Журнал state/logs/safari-agent-windows.log: "<expire_epoch> <window_id>"
 # на каждое окно агента (T445). Скрипт (сервер: после каждого release И
 # периодически, main.py; вручную — POST /api/bridge/exec) закрывает окна
 # из журнала с истёкшим expire — ТОЛЬКО миниатюризированные.
@@ -8,7 +8,7 @@
 # неприкосновенно); сироты с URL вне журнала — только WARNING в server.log.
 # Запускать ВНЕ песочницы (osascript): сервером или POST /api/bridge/exec.
 set -uo pipefail
-LOGFILE="state/runtime/safari-agent-windows.log"
+LOGFILE="state/logs/safari-agent-windows.log"
 [ -f "$LOGFILE" ] || exit 0
 
 NOW=$(date +%s)

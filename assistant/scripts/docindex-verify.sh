@@ -10,7 +10,9 @@
 # Запускать ВНЕ песочницы: POST /api/bridge/exec.
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-DX="$DIR/state/knowledge/docindex"
+export ASSISTANT_STATE_DIR="${ASSISTANT_STATE_DIR:-$DIR/state}"
+mkdir -p "$ASSISTANT_STATE_DIR/indexes/documents" "$ASSISTANT_STATE_DIR/logs/docindex"
+DX="$ASSISTANT_STATE_DIR/indexes/documents"
 
 python3 - "$DX" > "$DX/_verify-spaces.txt" <<'PY'
 import json, sys
@@ -92,7 +94,7 @@ on runInner(argv)
     try
       set miniaturized of agentWin to true
     end try
-    do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
+    do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/logs/safari-agent-windows.log"
     set ok to false
     repeat 45 times
       delay 1

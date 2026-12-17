@@ -112,13 +112,13 @@ def test_tool_reliability_and_cost(env, tmp_path):
     rows = [{"at": "2026-11-06T10:00:00+00:00", "tool": "exec", "ok": True},
             {"at": "2026-11-06T10:01:00+00:00", "tool": "exec", "ok": False},
             {"at": "2026-11-06T10:02:00+00:00", "tool": "fetch", "ok": True}]
-    (config.META / "bridge-audit.jsonl").write_text(
+    (config.AUDIT / "bridge-audit.jsonl").write_text(
         "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
     llm_rows = [{"ok": True, "usage": {"total_tokens": 100}},
                 {"ok": False, "usage": {"total_tokens": 999}}]
-    (config.META / "llm-metrics.jsonl").write_text(
+    (config.AUDIT / "llm-metrics.jsonl").write_text(
         "\n".join(json.dumps(r) for r in llm_rows) + "\n", encoding="utf-8")
-    (config.META / "actions-audit.jsonl").write_text(
+    (config.AUDIT / "actions-audit.jsonl").write_text(
         json.dumps({"at": "x", "action": "policy.deny"}) + "\n"
         + json.dumps({"at": "x", "action": "policy.violation"}) + "\n",
         encoding="utf-8")

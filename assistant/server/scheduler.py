@@ -186,7 +186,7 @@ def due_scheduled(now: datetime | None = None) -> list[dict]:
     """Задачи-шаблоны, у которых наступило время очередного запуска."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     out: list[dict] = []
-    for t in store.list_tasks():
+    for t in store.list_tasks(status="scheduled", queue_order=False):
         if t.get("status") != "scheduled" or not t.get("schedule"):
             continue
         # навык может быть выключен (T015): планирование не генерируем

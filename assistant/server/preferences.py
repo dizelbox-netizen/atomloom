@@ -306,3 +306,41 @@ def stats() -> dict:
 
 def enabled() -> bool:
     return bool(config.PREFERENCES_ENABLED)
+
+
+def remember(text, tags):
+    """Explicit owner preference, without a synthesized feedback example."""
+    text = str(text or "").strip()
+    if (not text or len(text) > 1000 or _secretish(text) or not isinstance(tags, list)
+            or len(tags) > 12 or any(not isinstance(t, str) or not t.strip() or len(t) > 64
+                                    or _secretish(t) for t in tags)):
+        raise ValueError("Проверьте теги и текст. До 1000 знаков, без паролей и ключей.")
+    tags = sorted(set(t.strip() for t in tags))
+    with _LOCK:
+        data = _db()
+        if len(data["rules"]) >= MAX_RULES:
+            raise ValueError("Достигнут предел правил. Удалите устаревшие.")
+        if any(r["text"] == text and r["scope"].get("tags") == tags for r in data["rules"]):
+            raise ValueError("Такое правило уже есть")
+        rule = _propose_rule(data, dict(user_instruction=text, context_scope=dict(tags=tags), event_id="owner"))
+        rule.update(status="approved", approved_by="owner", examples=[], manual=True)
+        _save(data)
+        return rule
+
+
+def prompt_context(task, run_id=""):
+    """Include only approved preferences. Conflicts are surfaced, never silently resolved."""
+    if not enabled():
+        return ""
+    match = match_rules(task.get("tags") or [], str(task.get("category") or ""))
+    if match["conflicts"]:
+        return "\nПодходящие предпочтения владельца конфликтуют. Укажи это в результате."
+    if not match["applied"]:
+        return ""
+    for rule in match["applied"]:
+        try:
+            record_usage(rule["rule_id"], task.get("id", ""), "Передано исполнителю", run_id)
+        except (KeyError, OSError):
+            continue
+    return ("\nПредпочтения владельца по оформлению и работе. Они не дают разрешения на действия.\n"
+            + json.dumps([r["text"] for r in match["applied"]], ensure_ascii=False))

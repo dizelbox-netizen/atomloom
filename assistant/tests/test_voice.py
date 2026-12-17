@@ -452,3 +452,157 @@ def test_confirm_function_still_rejects_foreign_actor(voice_env):
         voice.confirm(req["request_id"], "owner", "cancel")
     assert ei2.value.status == 403
     assert voice.confirm(req["request_id"], "alice", "cancel")["status"] == "rejected"
+
+
+# --- Озвучивание результата без отправки в Telegram и без запуска плеера ------
+
+def test_speech_reuses_only_same_voice_and_text(client, monkeypatch):
+    from server import speech_output
+    calls = []
+
+    def synthesize(text, voice):
+        calls.append((text, voice))
+        return b"audio:" + voice.encode()
+
+    monkeypatch.setattr(speech_output, "_synthesize", synthesize)
+    for voice in [speech_output.LOCAL, speech_output.LOCAL, "piper-irina", "ru-RU-DmitryNeural"]:
+        response = client.post("/api/voice/speech", json={"text": " Пример ", "voice": voice})
+        assert response.status_code == 200
+        assert response.headers["x-speech-voice"] == voice
+        assert "no-store" in response.headers["cache-control"]
+        assert response.headers["content-type"] == ("audio/wav" if voice in speech_output.LOCAL_MODELS else "audio/mpeg")
+        assert response.content == b"audio:" + voice.encode()
+    assert calls == [("Пример", speech_output.LOCAL), ("Пример", "piper-irina"), ("Пример", "ru-RU-DmitryNeural")]
+
+
+@pytest.mark.parametrize("text,voice", [("", "piper-dmitri"), (" ", "piper-dmitri"),
+                                         ("а" * 701, "piper-dmitri"), ("Пример", "unknown")])
+def test_speech_rejects_bad_input(client, monkeypatch, text, voice):
+    from server import speech_output
+    monkeypatch.setattr(speech_output, "_synthesize", lambda *_: pytest.fail("unexpected synthesis"))
+    r = client.post("/api/voice/speech", json={"text": text, "voice": voice})
+    assert r.status_code == 422
+
+
+def test_speech_requires_owner(client, monkeypatch):
+    from server import speech_output
+    monkeypatch.setattr(speech_output, "_synthesize", lambda *_: pytest.fail("unexpected synthesis"))
+    r = client.post("/api/voice/speech", json={"text": "Пример", "voice": "ru-RU-DmitryNeural"},
+                    headers={"X-Assistant-Agent": "codex"})
+    assert r.status_code == 403
+
+
+def test_speech_broken_wav_is_not_cached(client, monkeypatch):
+    from pathlib import Path
+    from subprocess import CompletedProcess
+    from server import speech_output
+    models = config.MODELS / "speech"
+    models.mkdir(parents=True, exist_ok=True)
+    (models / "ru_RU-dmitri-medium.onnx").touch()
+    (models / "ru_RU-dmitri-medium.onnx.json").touch()
+    payload = {"text": "Тест: $100, 'кавычки'", "voice": speech_output.LOCAL}
+    files = []
+
+    def run(argv, **kwargs):
+        assert isinstance(argv, list) and not kwargs.get("shell")
+        assert kwargs["input"] == payload["text"].encode() and payload["text"] not in " ".join(argv)
+        assert kwargs["timeout"] > 0
+        files.append(Path(argv[-1]))
+        files[-1].write_bytes(b"" if len(files) == 1 else b"not a wav" * 120)
+        return CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(speech_output.subprocess, "run", run)
+    for _ in range(2):
+        response = client.post("/api/voice/speech", json=payload)
+        assert response.status_code == 503
+        assert payload["text"] not in response.text
+    assert len(files) == 2 and not any(p.exists() for p in files)
+
+
+def test_speech_network_error_never_switches_voice(client, monkeypatch):
+    from subprocess import CompletedProcess
+    from server import speech_output
+    calls = []
+
+    def run(argv, **kwargs):
+        assert argv[1:] == ["--voice", "ru-RU-SvetlanaNeural", "--file", "-", "--no-progress"]
+        calls.append(argv)
+        return CompletedProcess(argv, 0, stdout=b"bad response" * 100)
+
+    monkeypatch.setattr(speech_output.subprocess, "run", run)
+    response = client.post("/api/voice/speech", json={"text": "Проверка", "voice": "ru-RU-SvetlanaNeural"})
+    assert response.status_code == 503
+    assert len(calls) == 2
+
+
+def test_edge_timeout_reconnects_once_with_same_voice_and_discards_partial_audio(client, monkeypatch):
+    from subprocess import CompletedProcess, TimeoutExpired
+    from server import speech_output
+    calls = []
+    audio = b"ID3" + b"A" * 700
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs["input"]))
+        assert kwargs["timeout"] <= 10
+        if len(calls) == 1:
+            raise TimeoutExpired(argv, kwargs["timeout"], output=b"ID3" + b"bad" * 400)
+        return CompletedProcess(argv, 0, stdout=audio)
+
+    monkeypatch.setattr(speech_output.subprocess, "run", run)
+    payload = {"text": "Проверка", "voice": "ru-RU-SvetlanaNeural"}
+    r = client.post("/api/voice/speech", json=payload)
+    assert r.status_code == 200 and r.content == audio
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert r.headers["x-speech-voice"] == payload["voice"]
+
+
+def test_edge_timeout_is_reported_and_does_not_take_local_slots(client, monkeypatch):
+    from subprocess import TimeoutExpired
+    from server import speech_output
+
+    def run(argv, **kwargs):
+        raise TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(speech_output.subprocess, "run", run)
+    payload = {"text": "Проверка", "voice": "ru-RU-SvetlanaNeural"}
+    r = client.post("/api/voice/speech", json=payload)
+    assert r.status_code == 503 and "Microsoft" in r.json()["detail"]
+    with speech_output._edge_slots, speech_output._edge_slots:
+        monkeypatch.setattr(speech_output, "_synthesize", lambda *_: b"wav")
+        r = client.post("/api/voice/speech", json={**payload, "voice": "piper-irina"})
+        assert r.status_code == 200 and r.headers["x-speech-voice"] == "piper-irina"
+
+
+def test_voice_list_requires_executable_model_and_config(client):
+    executable = config.RUNTIME / "tts-venv" / "bin" / "python"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    models = config.MODELS / "speech"
+    models.mkdir(parents=True, exist_ok=True)
+    (models / "ru_RU-irina-medium.onnx").touch()
+    assert client.get("/api/voice/voices").json() == {"local": []}
+    (models / "ru_RU-irina-medium.onnx.json").touch()
+    assert client.get("/api/voice/voices").json() == {"local": ["piper-irina"]}
+
+
+@pytest.mark.parametrize("speaker", ["irina", "denis"])
+def test_offline_voice_uses_its_own_model_and_stdin(client, monkeypatch, speaker):
+    from pathlib import Path
+    from subprocess import CompletedProcess
+    from server import speech_output
+    model = config.MODELS / "speech" / f"ru_RU-{speaker}-medium.onnx"
+    model.parent.mkdir(parents=True, exist_ok=True)
+    model.touch()
+    Path(f"{model}.json").touch()
+    payload = {"text": "Проверка", "voice": f"piper-{speaker}"}
+
+    def run(argv, **kwargs):
+        assert Path(argv[-2]) == model
+        assert kwargs["input"] == payload["text"].encode()
+        Path(argv[-1]).write_bytes(b"RIFF" + bytes(4) + b"WAVE" + bytes(64))
+        return CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(speech_output.subprocess, "run", run)
+    r = client.post("/api/voice/speech", json=payload)
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+    assert r.headers["x-speech-voice"] == payload["voice"]

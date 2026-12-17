@@ -15,6 +15,7 @@ const runnerLabel: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
   opencode: "OpenCode",
+  "gpt-oss": "GPT-OSS",
 };
 
 function fmtShort(iso?: string): string {
@@ -46,6 +47,8 @@ function TaskCardBase({
   unread,
   onSelect,
   onCancel,
+  favorite,
+  onToggleFavorite,
 }: {
   task: Task;
   selected: boolean;
@@ -54,9 +57,12 @@ function TaskCardBase({
   /** Задача готова, но пользователь её ещё не открывал. */
   unread?: boolean;
   onSelect: (id: string) => void;
-  /** Отмена задачи прямо с карточки (07.11: у любой задачи очереди должна
+  /** Отмена задачи прямо с карточки (07.11): у любой задачи очереди должна
    *  быть кнопка отмены). Не задана — кнопка не рисуется. */
   onCancel?: (id: string) => void;
+  /** Избранное (T3530): звезда в углу карточки. */
+  favorite?: boolean;
+  onToggleFavorite?: (id: string) => void;
 }) {
   const sc = statusColor[task.status] ?? statusColor.open;
   const children = task.children ?? [];
@@ -100,8 +106,25 @@ function TaskCardBase({
               }`}
         ${task.status === "in_progress" && !selected ? "animate-[pulse-soft_3s_ease-in-out_infinite]" : ""}`}
     >
-      {/* Кнопка отмены — в углу, видна на hover; сама карточка ниже остаётся
+      {/* Кнопки в углу — видны на hover; сама карточка ниже остаётся
           кнопкой открытия, поэтому отмену нельзя вложить в неё (div-обёртка). */}
+      {onToggleFavorite && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite(task.id);
+          }}
+          title={favorite ? "Убрать из избранного" : "В избранное"}
+          aria-label={favorite ? `Убрать ${task.id} из избранного` : `Добавить ${task.id} в избранное`}
+          aria-pressed={favorite}
+          className={`absolute top-1.5 z-10 h-6 w-6 rounded-md border text-xs leading-none transition-opacity
+            ${favorite
+              ? "right-8 border-amber-400/40 bg-surface/85 text-amber-300 opacity-100"
+              : "right-8 border-edge bg-surface/85 text-muted opacity-0 hover:text-accent-2 group-hover:opacity-100 focus-visible:opacity-100"}`}
+        >
+          {favorite ? "★" : "☆"}
+        </button>
+      )}
       {cancellable && (
         <button
           onClick={(e) => {

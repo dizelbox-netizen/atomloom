@@ -275,9 +275,8 @@ def _graph_messages(access_token: str, limit: int, include_body: bool) -> list[d
     return rows
 
 
-def _ews_item_id_by_message_id(account: dict, message_id: str) -> str:
-    """EWS ItemId письма по InternetMessageId (Restriction IsEqualTo во
-    «Входящих»). Пустой message_id — MailError."""
+def _ews_message_by_id(account: dict, message_id: str) -> ET.Element:
+    """Письмо из «Входящих» вместе с актуальным ChangeKey и флагом IsRead."""
     message_id = str(message_id or "").strip()
     if not message_id:
         raise MailError("У письма нет InternetMessageId — пометка невозможна.")
@@ -294,10 +293,10 @@ def _ews_item_id_by_message_id(account: dict, message_id: str) -> str:
                  "DistinguishedFolderId", Id="inbox")
 
     root = _ews_request(account, "FindItem", find)
-    node = root.find(".//t:Items/t:Message/t:ItemId", _EWS_NS)
-    if node is None or not node.get("Id"):
+    message = root.find(".//t:Items/t:Message", _EWS_NS)
+    if message is None:
         raise MailError("Письмо с таким InternetMessageId не найдено во «Входящих».")
-    return node.get("Id")
+    return message
 
 
 def mark_read(account: dict, message_id: str) -> dict:
@@ -307,15 +306,24 @@ def mark_read(account: dict, message_id: str) -> dict:
     if account["provider"] != EWS_PROVIDER:
         raise MailError("Пометка прочитанной поддержана для Exchange (EWS); "
                         "для Microsoft 365 подключите ящик через EWS.")
-    item_id = _ews_item_id_by_message_id(account, message_id)
+    item = _ews_message_by_id(account, message_id)
+    if item.findtext("t:IsRead", default="", namespaces=_EWS_NS).lower() == "true":
+        return dict(marked=True, message_id=message_id)
+    node = item.find("t:ItemId", _EWS_NS)
+    if node is None or not node.get("Id"):
+        raise MailError("Exchange не вернул идентификатор письма.")
+    identity = {"Id": node.get("Id")}
+    if node.get("ChangeKey"):
+        identity["ChangeKey"] = node.get("ChangeKey")
 
     def build(request):
         request.set("MessageDisposition", "SaveOnly")
         request.set("ConflictResolution", "AutoResolve")
         changes = _element(request, "m", "ItemChanges")
         change = _element(changes, "t", "ItemChange")
-        _element(change, "t", "ItemId", Id=item_id)
-        updates = _element(change, "m", "Updates")
+        _element(change, "t", "ItemId", **identity)
+        # В схеме EWS Updates описан в types.xsd, как и сам ItemChange.
+        updates = _element(change, "t", "Updates")
         field = _element(updates, "t", "SetItemField")
         _element(field, "t", "FieldURI", FieldURI="message:IsRead")
         message = _element(field, "t", "Message")
@@ -326,7 +334,7 @@ def mark_read(account: dict, message_id: str) -> dict:
 
 
 _CAL_FIELDS = ("item:Subject", "calendar:Start", "calendar:End", "calendar:Location",
-               "item:Organizer", "item:DateTimeCreated")
+               "calendar:Organizer", "item:DateTimeCreated")
 
 
 def calendar_events(account: dict, days: int = 7, limit: int = 50) -> list[dict]:

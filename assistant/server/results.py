@@ -412,7 +412,14 @@ def save_result(task_id, data, by="agent", attempt_id=None):
                 attempt_id=r["attempt_id"], version=version,
                 supersedes=(old_meta.get("attempt_id") or None) if version > 1 else None,
                 evidence_problems=ev["problems"])
-    out = dict(task_id=task_id, result=r, meta=meta,
+    history = list(old.get("versions") or [])
+    if old.get("result"):
+        previous = old["result"]
+        history.append(dict(text=str(previous.get("summary") or "")[:8000],
+                            at=old_meta.get("saved_at"), version=old_meta.get("version"),
+                            evidence=_evidence_key(previous),
+                            feedback=((old.get("rework_log") or [{}])[-1].get("comment") or "")[:2000]))
+    out = dict(task_id=task_id, result=r, meta=meta, versions=history[-6:],
                rework_log=old.get("rework_log") or [])
     _write_file(task_id, out)
     store.append_log(task_id, "Структурированный результат сохранён "
@@ -687,7 +694,7 @@ def _intent_constraints(task):
 
 def _register_attempt_artifacts(task_id):
     """Артефакты попытки CLI-пути: runtime-лог и отчёт агента
-    (state/runtime/<id>.log, <id>-report.md — конвенция LOOP_PROMPT).
+    (state/logs/<id>.log, <id>-report.md — конвенция LOOP_PROMPT).
     Регистрируется СНАПШОТ содержимого, а не ссылка на файл: runtime-лог
     живой — дописывается после регистрации (save_result и release сами
     пишут в него), ссылка на файл дала бы ложный sha256 при первой же
@@ -696,7 +703,7 @@ def _register_attempt_artifacts(task_id):
     ids = []
     for kind, note, suffix in (("log", "runtime-лог попытки", ".log"),
                                ("report", "отчёт попытки", "-report.md")):
-        p = config.RUNTIME / (task_id + suffix)
+        p = (config.LOGS if kind == "log" else config.RUNTIME) / (task_id + suffix)
         try:
             if not p.is_file() or p.stat().st_size == 0:
                 continue
@@ -965,3 +972,35 @@ def request_rework(task_id, finding_ids, comment="", by="reviewer",
             store.update_task(task_id, status="open",
                               released_open_at=store.now_iso())
     return dict(task=store.read_task(task_id), result=res, rework_log=log)
+
+
+def _evidence_key(result):
+    fields = {k: result.get(k) or [] for k in ("checks", "findings", "artifacts", "limitations", "next_actions")}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def assessment(task, data, evidence):
+    """Deterministic checks, separate from the reviewer's verdict."""
+    result = data.get("result") or {}
+    text = str(result.get("summary") or "")
+    warnings = list(evidence.get("problems") or [])
+    checks = {}
+    for check in result.get("checks") or []:
+        name = str(check.get("name") or "").strip().casefold()
+        if name:
+            checks.setdefault(name, set()).add(check.get("status"))
+    for name, states in checks.items():
+        if {"passed", "failed"} <= states:
+            warnings.append("Противоречивые результаты проверки «%s»" % name)
+    if any("failed" in states for states in checks.values()) and result.get("outcome") == "verified":
+        warnings.append("Есть неуспешная проверка при подтверждённом результате")
+    prior = (data.get("versions") or [None])[-1]
+    if prior and prior["text"].strip() == text.strip() and prior["evidence"] == _evidence_key(result):
+        warnings.append("Последняя доработка повторяет вывод и набор доказательств")
+    references = []
+    for tid in list(dict.fromkeys(re.findall(r"\b\d{4}-\d{2}-\d{2}-T\d+\b", text)))[:20]:
+        references.append(dict(id=tid, found=bool(store.read_task(tid))))
+    return dict(question=str(task.get("text") or task.get("title") or "")[:1200],
+                warnings=warnings, refs=references,
+                external=len(set(re.findall(r"https?://[^\s<>]+", text))),
+                proof_count=sum(v == "intact" for v in evidence.get("artifacts", {}).values()))

@@ -16,7 +16,7 @@
 # Безопасность:
 #   - живые запуски пропускаются: задача с арендой (state/leases/*/owner.json,
 #     lease_until не истёк) не чистится, даже если срок хранения вышел;
-#   - системные файлы runtime (server.pid, server.log, agent-loop-*.log,
+#   - системные файлы и логи (server.pid, server.log, agent-loop-*.log,
 #     agent-loop.suppress, service.lock, safari-agent-windows.log) не трогаются никогда;
 #   - ошибки очистки печатаются, а не глотаются; повторный запуск безопасен.
 set -uo pipefail
@@ -97,10 +97,10 @@ done < <(find . -name __pycache__ -type d \
 [ -d .pytest_cache ] && act .pytest_cache "кэш pytest (пересоздаётся)"
 
 # --- playwright: диагн. логи и snapshot старше RET_PW ------------------------
-if [ -d .playwright-mcp ]; then
+if [ -d state/output/playwright-mcp ]; then
   while IFS= read -r -d '' f; do
     act "$f" "выходные файлы playwright старше $RET_PW д"
-  done < <(find .playwright-mcp -type f -mtime +"$RET_PW" -print0 2>/dev/null)
+  done < <(find state/output/playwright-mcp -type f -mtime +"$RET_PW" -print0 2>/dev/null)
 fi
 
 # --- state/runtime: scratch-каталоги прогонов --------------------------------
@@ -124,8 +124,8 @@ for d in state/runtime/*/; do
   esac
 done
 
-# --- state/runtime: логи задач в терминальном статусе -------------------------
-for f in state/runtime/*.log; do
+# --- state/logs: логи задач в терминальном статусе -------------------------
+for f in state/logs/*.log; do
   [ -e "$f" ] || continue
   name="$(basename "$f")"
   case "$name" in

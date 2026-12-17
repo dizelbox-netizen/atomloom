@@ -18,7 +18,7 @@ set -u
 BASE_URL="${ASSISTANT_BASE_URL:-http://127.0.0.1:8700}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="$ROOT/state/runtime/watchdog.state"
-LOG="$ROOT/state/runtime/watchdog.log"
+LOG="$ROOT/state/logs/watchdog.log"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 

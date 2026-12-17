@@ -11,7 +11,7 @@ _LOCK = threading.RLock()
 
 
 def _path() -> Path:
-    return config.META / "actions-audit.jsonl"
+    return config.AUDIT / "actions-audit.jsonl"
 
 
 def record(action: str, *, actor: str = "system", resource: str = "",
@@ -23,7 +23,7 @@ def record(action: str, *, actor: str = "system", resource: str = "",
     if metadata:
         row["metadata"] = metadata
     try:
-        config.META.mkdir(parents=True, exist_ok=True)
+        config.AUDIT.mkdir(parents=True, exist_ok=True)
         with _LOCK, _path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:

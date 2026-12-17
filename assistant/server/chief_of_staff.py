@@ -155,8 +155,8 @@ def _json(value) -> str:
 
 @contextmanager
 def _db(*, write: bool = False):
-    config.META.mkdir(parents=True, exist_ok=True)
-    path = config.META / "chief-of-staff.sqlite3"
+    config.ASSISTANT_DB_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.ASSISTANT_DB_DIR / "chief-of-staff.sqlite3"
     try:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
@@ -442,7 +442,9 @@ def unlinked_tasks(limit: int = 100, *, area: str = "work") -> list[dict]:
         linked = {json.loads(raw).get("task_id") for (raw,) in conn.execute("SELECT data FROM entries")}
     tasks = store.list_tasks()
     return [
-        {"id": t["id"], "title": t.get("title", ""), "status": _task_state(t)}
+        {"id": t["id"], "title": t.get("title") or str(t.get("text") or "")[:150],
+         "status": _task_state(t), "source_status": t.get("status"),
+         "question": str(t.get("owner_question") or "")[:300]}
         for t in tasks if t["id"] not in linked and _task_state(t) not in TERMINAL
         and _task_in_area(t, area, include_unscoped=area == "work")
     ][:limit]
@@ -914,7 +916,7 @@ def tick(now: datetime | None = None) -> tuple[list[dict], list[dict]]:
 
     from server import chief_day_plan
 
-    if not (config.META / "chief-of-staff.sqlite3").exists():
+    if not (config.ASSISTANT_DB_DIR / "chief-of-staff.sqlite3").exists():
         return [], []
     tasks = chief_day_plan.tick()
     for entry_id in pending_internal():

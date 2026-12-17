@@ -8,7 +8,7 @@
 - verified — результаты реальных проверок в системе: пробы (llm.probe),
   статистика вызовов (ok-rate, средняя скорость) из llm-метрик.
 
-Хранение: state/meta/model-registry.json — только verified-оверрайды и
+Хранение: state/models/model-registry.json — только verified-оверрайды и
 ручные пометки; паспортные свойства — встроенные дефолты PASSPORT.
 
 Потребитель — model_router: выбор модели учитывает и паспорт, и проверенное.
@@ -53,7 +53,7 @@ PASSPORT: dict[str, dict] = {
 
 
 def _path() -> Path:
-    return config.META / "model-registry.json"
+    return config.MODELS / "model-registry.json"
 
 
 def _read_file() -> dict:

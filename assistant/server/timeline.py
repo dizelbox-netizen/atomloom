@@ -67,7 +67,7 @@ def _valid_task_id(task_id: str) -> str:
 
 
 def _runtime_log_path(task_id: str) -> Path:
-    return config.RUNTIME / (task_id + ".log")
+    return config.LOGS / (task_id + ".log")
 
 
 def _history_events(task_id: str, task: dict) -> list[dict]:

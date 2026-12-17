@@ -1,3 +1,4 @@
+import Markdown from "./Markdown";
 import { useCallback, useEffect, useState } from "react";
 import Page from "./ui/Page";
 import {
@@ -98,22 +99,22 @@ function EntriesTab() {
   };
 
   return (
-    <div className="grid grid-cols-[240px_1fr] gap-3 min-h-0 flex-1">
+    <div className="knowledge-entries grid grid-cols-[240px_1fr] gap-3 min-h-0 flex-1">
       <div className="space-y-1 overflow-auto min-h-0 pr-1">
         <div className="flex flex-wrap gap-1 pb-1">
           <select value={scope} onChange={(e) => setScope(e.target.value)}
-            className="rounded-md border border-edge bg-panel px-1.5 py-0.5 text-xs" title="Скоуп">
-            <option value="">scope: все</option>
+            className="rounded-md border border-edge bg-panel px-1.5 py-0.5 text-xs" aria-label="Область знаний">
+            <option value="">Все области</option>
             {dicts.scopes.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
           <select value={kind} onChange={(e) => setKind(e.target.value)}
             className="rounded-md border border-edge bg-panel px-1.5 py-0.5 text-xs" title="Тип">
-            <option value="">kind: все</option>
+            <option value="">Все типы</option>
             {dicts.kinds.map((k) => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}
           </select>
           <select value={status} onChange={(e) => setStatus(e.target.value)}
             className="rounded-md border border-edge bg-panel px-1.5 py-0.5 text-xs" title="Статус">
-            <option value="">status: все</option>
+            <option value="">Все статусы</option>
             {dicts.statuses.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         </div>
@@ -132,7 +133,7 @@ function EntriesTab() {
                 <span className="text-amber-400 mr-1" title="требует проверки актуальности">●</span>
               )}
               {k.title || k.id}
-              {k.legacy ? <span className="text-[0.6875rem] text-muted ml-1">легаси</span> : null}
+              {k.legacy ? <span className="text-[0.6875rem] text-muted ml-1">из файла</span> : null}
             </span>
             <span className="text-[0.75rem] text-muted truncate block">
               {k.scope} · {KIND_LABEL[k.kind] ?? k.kind} · {k.status}
@@ -141,7 +142,7 @@ function EntriesTab() {
         ))}
         {entries.length === 0 && (
           <div className="text-xs text-muted px-2">
-            Записей нет — создаются агентами через /api/knowledge/entries
+            Подходящих записей пока нет. Проверьте фильтры.
           </div>
         )}
         <div className="pt-2 space-y-1">
@@ -150,10 +151,10 @@ function EntriesTab() {
             <input
               value={rejectedQ}
               onChange={(e) => setRejectedQ(e.target.value)}
-              placeholder="поиск..."
+              aria-label="Поиск отклонённых предложений" placeholder="Найти предложение"
               className="flex-1 min-w-0 rounded-md border border-edge bg-panel px-1.5 py-0.5 text-xs"
             />
-            <button onClick={runRejected}
+            <button aria-label="Искать отклонённые предложения" onClick={runRejected}
               className="px-2 py-0.5 rounded-md border border-edge text-xs hover:border-accent-2/40 hover:text-text">
               →
             </button>
@@ -466,28 +467,26 @@ export default function KnowledgeWindow({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<"files" | "entries" | "decisions">("files");
   const [knowledge, setKnowledge] = useState<KnowledgeDoc[]>([]);
   const [sel, setSel] = useState<KnowledgeDoc | null>(null);
+  const [query, setQuery] = useState("");
+  const [attempt, retry] = useState(0);
+  const [status, setStatus] = useState("loading");
+  const needle = query.trim().toLowerCase();
+  const files = knowledge.filter(k => !needle || [k.title, k.file, k.body].some(s => s?.toLowerCase().includes(needle)));
+  const current = files.find(k => k.file === sel?.file) ?? files[0];
 
   useEffect(() => {
     let closed = false;
-    getKnowledge()
-      .then((k) => {
-        if (closed) return;
-        setKnowledge(k);
-        if (k[0]) setSel(k[0]);
-      })
-      .catch(() => {});
-    return () => {
-      closed = true;
-    };
-  }, []);
-
+    setStatus("loading");
+    getKnowledge().then(k => {
+      if (closed) return;
+      setKnowledge(k);
+      setStatus("ready");
+    }).catch(() => { if (!closed) setStatus("error"); });
+    return () => { closed = true; };
+  }, [attempt]);
 
   return (
-    <Page
-      icon="🧠"
-      title="Знания обо мне"
-      subtitle="Файлы state/knowledge/ и структурированные записи Knowledge Engine"
-      onClose={onClose}
+    <Page id="knowledge" onClose={onClose}
       headerExtra={
         <div className="flex items-center gap-1">
           <button
@@ -524,14 +523,18 @@ export default function KnowledgeWindow({ onClose }: { onClose: () => void }) {
           <DecisionsTab />
         </div>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[220px_1fr] gap-3">
+        <div className="knowledge-files grid min-h-0 flex-1 grid-cols-[minmax(15rem,26%)_minmax(0,1fr)] gap-4">
             <div className="space-y-1 overflow-auto min-h-0 pr-1">
-              {knowledge.map((k) => (
+              <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+                aria-label="Поиск по файлам знаний" placeholder="Название или текст" className="sticky top-0 mb-2 w-full text-sm" />
+              {status === "loading" && <p role="status">Загрузка…</p>}
+              {status === "error" && <p role="alert">Не удалось загрузить файлы. <button className="text-accent-2" onClick={() => retry(n => n + 1)}>Повторить</button></p>}
+              {files.map((k) => (
                 <button
                   key={k.file}
                   onClick={() => setSel(k)}
                   className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-sm transition-colors ${
-                    sel?.file === k.file
+                    current?.file === k.file
                       ? "border-accent bg-panel-2"
                       : "border-edge bg-surface/50 hover:border-accent-2/40"
                   }`}
@@ -542,14 +545,12 @@ export default function KnowledgeWindow({ onClose }: { onClose: () => void }) {
                   </span>
                 </button>
               ))}
-              {knowledge.length === 0 && (
-                <div className="text-xs text-muted px-2">
-                  Знания появятся после первого harvest
-                </div>
-              )}
+              {status === "ready" && !files.length && <p className="p-2 text-sm text-muted">
+                {query ? "Нет совпадений. Попробуйте другое слово." : "Пока нет сохранённых файлов."}
+              </p>}
             </div>
-            <div className="rounded-lg border border-edge bg-surface p-3 text-xs whitespace-pre-wrap break-words [overflow-wrap:anywhere] overflow-auto min-h-0">
-              {sel ? sel.body || "«нет содержимого»" : "Выберите файл слева"}
+            <div key={current?.file} className="min-h-0 overflow-auto rounded-xl border border-edge bg-panel p-4 text-sm [overflow-wrap:anywhere] sm:p-6">
+              {current && <Markdown text={current.body || "Файл пуст."} />}
             </div>
           </div>
       )}

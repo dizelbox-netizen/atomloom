@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Протоколы встреч (промпт 10/30, T1511): импорт стенограммы, черновик
  *  протокола рядом со стенограммой, подтверждение/правка пунктов, утверждение
  *  и создание задач только из подтверждённых поручений. Аудио не
@@ -22,13 +23,6 @@ const KIND_LABEL: Record<MeetingFinding["kind"], string> = {
   decision: "решение",
   action: "поручение",
   open_question: "вопрос",
-};
-
-const KIND_ICON: Record<MeetingFinding["kind"], string> = {
-  agenda: "📋",
-  decision: "✅",
-  action: "🎯",
-  open_question: "❓",
 };
 
 const VERIF_LABEL: Record<MeetingFinding["verification"], string> = {
@@ -280,23 +274,13 @@ export default function MeetingsPage({ onClose }: { onClose: () => void }) {
   const approved = minutes?.status === "approved";
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Встречи и протоколы</h2>
-          <p className="text-xs text-muted">
-            Стенограмма → черновик протокола → подтверждение → задачи из поручений.
-            Аудио не распознаётся (STT недоступен) — вставьте текст стенограммы.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="meetings">
+      <SectionHeader id="meetings" onClose={onClose} >
           <button onClick={() => void reloadList()} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">
             Обновить
           </button>
-          <button onClick={onClose} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {state === "loading" && <p className="text-muted">Загрузка…</p>}
         {state === "error" && (
           <p role="alert" className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">
@@ -337,7 +321,7 @@ export default function MeetingsPage({ onClose }: { onClose: () => void }) {
         </section>
 
         {meetings && meetings.length === 0 && state === "ok" && (
-          <p className="mt-4 text-xs text-muted">Встреч пока нет — импортируйте первую стенограмму выше.</p>
+          <p className="mt-4 text-xs text-muted">Вставьте текст первой встречи в форму выше. Распознавание аудио пока недоступно.</p>
         )}
 
         {meetings && meetings.length > 0 && (

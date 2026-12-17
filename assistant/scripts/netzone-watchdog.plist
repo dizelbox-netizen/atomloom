@@ -14,8 +14,8 @@
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/tmp/netzone-watchdog.out</string>
+  <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/netzone-watchdog.out</string>
   <key>StandardErrorPath</key>
-  <string>/tmp/netzone-watchdog.err</string>
+  <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/netzone-watchdog.err</string>
 </dict>
 </plist>

@@ -30,7 +30,8 @@ beforeEach(() => {
 });
 afterEach(() => { window.history.replaceState(null, "", "/"); localStorage.clear(); });
 
-it("records list selection once and cancels it when closed", () => {
+it("records list selection once and cancels it when closed", async () => {
+  window.history.replaceState(null, "", "/?page=tasks");
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "Задача списка" }));
   expect(beginTaskOpen).toHaveBeenCalledWith("T-list", "list");
@@ -38,30 +39,39 @@ it("records list selection once and cancels it when closed", () => {
   expect(beginTaskOpen).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Вторая задача" }));
   expect(beginTaskOpen).toHaveBeenLastCalledWith("T-second", "list");
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть карточку" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть карточку" }));
   expect(cancelTaskOpen).toHaveBeenCalledTimes(1);
 });
 
-it("identifies search, navigation and creation separately", () => {
+it("identifies search, navigation and creation separately", async () => {
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: "Открыть поиск" }));
   fireEvent.click(screen.getByRole("button", { name: "Найденная задача" }));
   expect(beginTaskOpen).toHaveBeenLastCalledWith("T-search", "search");
   fireEvent.click(screen.getByRole("button", { name: "Недавняя задача" }));
   expect(beginTaskOpen).toHaveBeenLastCalledWith("T-nav", "navigation");
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть карточку" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть карточку" }));
   fireEvent.click(screen.getByRole("button", { name: "Создать тестовую задачу" }));
   expect(beginTaskOpen).toHaveBeenLastCalledWith("T-created", "created");
 });
 
-it("keeps a direct link separate under StrictMode and includes legacy list waiting", () => {
+it("keeps a direct link separate under StrictMode and includes legacy list waiting", async () => {
   window.history.replaceState(null, "", "/?task=legacy-task");
   const view = render(<StrictMode><App /></StrictMode>);
   expect(beginDirectTaskOpen).toHaveBeenCalledExactlyOnceWith("legacy-task");
   expect(screen.queryByRole("article")).toBeNull();
   vi.mocked(useLiveTasks).mockReturnValue([{ id: "legacy-task", status: "done", text: "Старая задача", title: "Старая задача" } as Task]);
   view.rerender(<StrictMode><App /></StrictMode>);
-  expect(screen.getByRole("article", { name: "legacy-task" })).toBeInTheDocument();
+  expect(await screen.findByRole("article", { name: "legacy-task" })).toBeInTheDocument();
   expect(beginDirectTaskOpen).toHaveBeenCalledTimes(1);
   expect(beginTaskOpen).not.toHaveBeenCalled();
+});
+
+it("не записывает поиск со ссылкой возврата как медленное открытие задачи", () => {
+  window.history.replaceState(null, "", "/?page=search&q=docindex&task=2026-12-15-T3758");
+  render(<App />);
+  expect(screen.getByRole("button", { name: "Найденная задача" })).toBeVisible();
+  expect(beginDirectTaskOpen).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "К задаче" }));
+  expect(beginTaskOpen).toHaveBeenCalledWith("2026-12-15-T3758", "navigation");
 });

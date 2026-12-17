@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getContext, getHealth, readContext, runHarvest } from "../api";
 import type { Health } from "../api";
 import type { ContextDoc, Task } from "../types";
@@ -6,9 +6,12 @@ import { parseTs } from "../utils";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { isRecord, subscribeTasksEvents } from "../tasksEvents";
 import { useTextScale, useDensity } from "../hooks/usePrefs";
+import { useFavorites } from "../favorites";
 
-// T030: штамп сборки (диагностика устаревшего бандла Safari) — только в консоли.
-console.info("ассистент: сборка 04.11");
+import { defaultPins, menuTitle, pageFor, type PageId, type SectionId } from "../sections";
+import { Icon } from "../ui/Icon";
+import { stuckReasons } from "../ui/status";
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
 
 /** Метки времени с сервера — наивный UTC: парсим только через parseTs,
  *  иначе Date.parse примет строку за локальную зону браузера и на МСК
@@ -91,71 +94,6 @@ export function cleanMd(s: string): string {
     .trim();
 }
 
-/** ИА навигации (T967, фаза B3, п.6/7 мастер-промпта): первый уровень —
- *  только ключевые пользовательские направления (Главная, Задачи, Скилы,
- *  Знания, Агенты, Поиск); служебные разделы — в меню «Ещё». «Мои дела» —
- *  на первом уровне (уточнение владельца 20.11, T1314: не прятать за «Ещё»). */
-export const PRIMARY_NAV: Array<{
-  id:
-    | "home"
-    | null
-    | "skills"
-    | "knowledge"
-    | "agents"
-    | "search"
-    | "clone"
-    | "goals";
-  icon: string;
-  label: string;
-}> = [
-  { id: "home", icon: "🏠", label: "Главная" },
-  { id: null, icon: "📋", label: "Задачи" },
-  { id: "clone", icon: "🗂", label: "Мои дела" },
-  { id: "goals", icon: "🎯", label: "Цели" },
-  { id: "skills", icon: "🧩", label: "Скилы" },
-  { id: "knowledge", icon: "🧠", label: "Знания" },
-  { id: "agents", icon: "🤖", label: "Агенты" },
-  { id: "search", icon: "🔎", label: "Поиск" },
-];
-
-/** Служебные разделы — второй уровень (меню «Ещё»). */
-export const MORE_NAV: Array<{
-  id: "settings" | "diagnostics" | "digests" | "docs" | "optimization" | "meetings" | "learning" | "radar" | "dayplan" | "contacts" | "commitments" | "inbox" | "compute";
-  icon: string;
-  label: string;
-}> = [
-  { id: "settings", icon: "⚙", label: "Подключения" },
-  { id: "diagnostics", icon: "🩺", label: "Диагностика" },
-  { id: "digests", icon: "📰", label: "Дайджесты" },
-  { id: "radar", icon: "📡", label: "Радар" },
-  { id: "dayplan", icon: "📅", label: "План дня" },
-  { id: "meetings", icon: "🗣", label: "Встречи" },
-  { id: "optimization", icon: "♻️", label: "Оптимизация" },
-  { id: "docs", icon: "📖", label: "Документация" },
-  { id: "learning", icon: "🎓", label: "Чему я научился" },
-  { id: "contacts", icon: "👤", label: "Контакты" },
-  { id: "commitments", icon: "🤝", label: "Обязательства" },
-  { id: "inbox", icon: "📥", label: "Inbox" },
-  { id: "compute", icon: "💻", label: "Компьютеры" },
-];
-
-/** Совместимость со старым импортам: прежний плоский список разделов. */
-export const WINDOW_NAV = [...PRIMARY_NAV.filter((i) => i.id !== null && i.id !== "home" && i.id !== "agents"), ...MORE_NAV] as Array<{
-  id: "settings" | "diagnostics" | "knowledge" | "skills" | "docs" | "search";
-  icon: string;
-  label: string;
-}>;
-
-/** Группы результатов поиска в порядке показа (переделка T407): сначала то,
- *  что чаще всего ищет владелец. */
-export const SEARCH_GROUPS: [string, string][] = [
-  ["task", "Задачи"],
-  ["skill", "Скилы"],
-  ["knowledge", "Знания"],
-  ["context", "Контекст"],
-  ["inbox", "Файлы"],
-];
-
 function _escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -163,7 +101,7 @@ function _escapeRe(s: string): string {
 /** Подсветка совпавших токенов в заголовке/сниппете: <mark> вокруг слова —
  *  глаз сразу видит, ПОЧЕМУ этот хит найден (раньше сплошной серый текст). */
 export function hl(text: string, matched: string[]): ReactNode {
-  const toks = (matched || []).filter((t) => t.length >= 3);
+  const toks = (matched || []).filter((t) => t.length >= 2);
   if (!toks.length || !text) return text;
   let re: RegExp;
   try {
@@ -192,7 +130,7 @@ const THEME_LABEL: Record<ThemeMode, string> = {
   light: "Светлая тема",
   system: "Системная тема",
 };
-const THEME_ICON: Record<ThemeMode, string> = { dark: "🌙", light: "☀️", system: "🖥" };
+const THEME_ICON = { dark: "dark", light: "light", system: "compute" } as const;
 const THEME_NEXT: Record<ThemeMode, string> = {
   dark: "включить светлую",
   light: "включить системную",
@@ -202,43 +140,77 @@ const THEME_NEXT: Record<ThemeMode, string> = {
 export default function ContextSidebar({
   tasks,
   selected,
-  onOpenTask,
-  onOpenPage,
+  onOpenTask: selectTask,
+  onOpenPage: navigate,
+  page,
+  inboxCount = 0,
   chiefAttention = 0,
+  attentionCount = 0,
+  overdueCount = 0,
+  pins = defaultPins,
 }: {
   tasks: Task[];
   /** Активная задача — для подсветки в «Недавних/Закреплённых» (фаза B4). */
   selected?: string | null;
   /** T030: хит поиска-задача открывает просмотр задачи (панель деталей). */
   onOpenTask: (id: string) => void;
-  /** T967 фаза B3: открыть раздел (PageId) или null — вернуться к задачам. */
-  onOpenPage: (
-    w: "home" | "agents" | "clone" | "settings" | "diagnostics" | "digests" | "radar" | "knowledge" | "skills" | "docs" | "search" | "optimization" | "meetings" | "learning" | "dayplan" | "contacts" | "commitments" | "inbox" | "compute" | null,
-  ) => void;
+  onOpenPage: (page: PageId | null) => void;
+  page: PageId | null;
+  inboxCount?: number;
+  pins?: SectionId[];
+  attentionCount?: number;
+  overdueCount?: number;
   /** Редизайн реестра (апрув 20.11): дел, ждущих решения владельца. */
   chiefAttention?: number;
 }) {
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
-  // Сворачивание сайдбара (T033): узкая полоска 44px вместо панели.
-  // Состояние запоминается в localStorage — переживает перезагрузку.
-  const [collapsed, setCollapsed] = useState(() => {
+  // На узком экране открываем панель по запросу. Настройку широкой
+  // версии сохраняем отдельно, чтобы она не перекрывала входящие на телефоне.
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1024);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [desktopCollapsed, setDesktopCollapsed] = useState(() => {
     try {
-      const saved = localStorage.getItem("assistant.sidebarCollapsed");
-      if (saved !== null) return saved === "1";
+      return localStorage.getItem("assistant.sidebarCollapsed") === "1";
     } catch {
-      /* localStorage недоступен — считаем экран */
+      return false;
     }
-    // T030: на телефоне поиск нужен тоже — стартуем свёрнутым в полоску,
-    // разворот по клику открывает поиск/контекст.
-    return typeof window !== "undefined" && window.innerWidth < 768;
   });
+  const collapsed = narrow ? !mobileOpen : desktopCollapsed;
+  const onOpenTask = (id: string) => {
+    setMobileOpen(false);
+    selectTask(id);
+  };
+  const onOpenPage = (page: PageId | null) => {
+    setMobileOpen(false);
+    navigate(page);
+  };
+  useEffect(() => {
+    const resize = () => {
+      setNarrow(window.innerWidth < 1024);
+      if (window.innerWidth >= 1024) setMobileOpen(false);
+    };
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
   useEffect(() => {
     try {
-      localStorage.setItem("assistant.sidebarCollapsed", collapsed ? "1" : "0");
+      localStorage.setItem("assistant.sidebarCollapsed", desktopCollapsed ? "1" : "0");
     } catch {
-      /* localStorage недоступен — состояние не запомнится, не мешаем */
+      /* localStorage недоступен */
     }
-  }, [collapsed]);
+  }, [desktopCollapsed]);
+  useEffect(() => {
+    if (!mobileOpen || !narrow) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setMobileOpen(false);
+      }
+    };
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [mobileOpen, narrow]);
+
   const [context, setContext] = useState<ContextDoc[]>([]);
   // Блок «Типизированные (скилы)» перенесён в отдельное окно SkillsPanel
   // (кнопка «🧩 Скилы» внизу слева, как «Знания»/«Диагностика»/«Подключения»).
@@ -249,24 +221,27 @@ export default function ContextSidebar({
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [wsAlive, setWsAlive] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
-  // тикает каждую секунду — «возраст» данных виден в реальном времени
+  const [healthFailed, setHealthFailed] = useState(false);
   const [now, setNow] = useState(() => new Date());
-  // «Знания обо мне» (T036) убраны из сайдбара и вынесены в отдельное окно —
-  // открывается кнопкой «🧠 Знания» внизу слева (компонент KnowledgeWindow).
+
 
   useEffect(() => {
     let closed = false;
     // свежая перекачка дайджестов и знаний + штамп времени последнего обновления
+    let pending = false;
     const refresh = () => {
+      if (pending || document.hidden) return;
+      pending = true;
       getContext()
         .then((c) => {
           if (closed) return;
           setContext(c);
           setLastUpdate(new Date());
         })
-        .catch(() => {});
+        .catch(() => {}).finally(() => { pending = false; });
     };
     refresh();
+    document.addEventListener("visibilitychange", refresh);
     // Общий менеджер /ws/tasks (R002, ревью T1502): одно соединение на
     // страницу вместо личного сокета сайдбара; переподключение — общее.
     const unsubscribe = subscribeTasksEvents(
@@ -286,63 +261,47 @@ export default function ContextSidebar({
     );
     // регулярный запасной опрос, если WS-событие потерялось
     const timer = window.setInterval(refresh, 60_000);
-    // часовой тик: штамп «обновлено … с назад» двигается каждую секунду
-    const ticker = window.setInterval(() => setNow(new Date()), 1_000);
+    const ticker = window.setInterval(() => { if (!document.hidden) setNow(new Date()); }, 15_000);
     return () => {
       closed = true;
       unsubscribe();
       clearInterval(timer);
       clearInterval(ticker);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, []);
 
-  // честный статус работы: движок/агент, кто решает и на связи ли агент
-  useEffect(() => {
-    let closed = false;
-    const load = () =>
-      getHealth()
-        .then((h) => {
-          if (!closed) setHealth(h);
-        })
-        .catch(() => {});
-    load();
-    const t = window.setInterval(load, 15_000);
-    return () => {
-      closed = true;
-      clearInterval(t);
-    };
-  }, []);
+  useVisiblePoll(getHealth, h => {
+    setHealth(h);
+    setHealthFailed(false);
+    setNow(new Date());
+  }, 15_000, () => setHealthFailed(true));
 
   const agentAlive = Boolean(health?.agent_alive);
   const workInProgress = health?.in_progress ?? 0;
   // Подозрения на зависание (T623): протухшая/отсутствующая аренда, backoff
   const stuckTotal = health?.stuck_tasks?.total ?? 0;
-  const stuckDetail = [
-    (health?.stuck_tasks?.expired_lease?.length ?? 0) &&
-      `аренда истекла: ${health?.stuck_tasks?.expired_lease?.length}`,
-    (health?.stuck_tasks?.no_lease?.length ?? 0) &&
-      `без аренды: ${health?.stuck_tasks?.no_lease?.length}`,
-    (health?.stuck_tasks?.backoff?.length ?? 0) &&
-      `backoff: ${health?.stuck_tasks?.backoff?.length}`,
-  ].filter(Boolean).join(" · ");
+  const reasons = stuckReasons(health?.stuck_tasks);
   // Цвет точки «данные/обновление» — по СВЕЖЕСТИ данных, а не по WebSocket
   // (T049): WS временами отваливается, но данные обновляются опросом каждые
   // 15–60 с; красным точка горит только когда реально устарело.
   const updateAgeSec = lastUpdate
     ? Math.max(0, Math.floor((now.getTime() - lastUpdate.getTime()) / 1000))
     : Infinity;
-  const contextStale = updateAgeSec > 600; // 10 мин
+  const contextStale = !!lastUpdate && updateAgeSec > 600; // 10 мин
 
+  const docRequest = useRef(0);
   const openDoc = (doc: ContextDoc) => {
+    const request = ++docRequest.current;
+    if (doc.file === open?.file) { setOpen(null); return; }
     setOpen(doc);
+    setContent("");
     readContext(doc.file)
-      .then((r) => setContent(r.content))
-      .catch(() => setContent(""));
+      .then(r => { if (request === docRequest.current) setContent(r.content || "Дайджест пуст."); })
+      .catch(() => { if (request === docRequest.current) setContent("Не удалось открыть дайджест."); });
   };
 
-  const openCount = tasks.filter(
-    (t) => t.status === "open" || t.status === "in_progress",
-  ).length;
+  const openCount = useMemo(() => tasks.filter(t => t.status === "open").length, [tasks]);
   // Сводка по агентам для свёрнутой секции (T967, п.7): вместо постоянного
   // списка слотов — одна строка «запущено X · занято Y».
   const agentSlots = health
@@ -356,17 +315,13 @@ export default function ContextSidebar({
       (health.orchestrator?.agents?.opencode?.active ?? 0)
     : 0;
 
-  // --- Недавние и закреплённые задачи (T967, фаза B4) ---
-  // Недавние пишет App (pushRecent при выборе); закреплённые — звёздочкой
-  // прямо здесь. Оба списка — id; названия резолвим из tasks.
+  // --- Избранные и недавние задачи (T967, фаза B4; T3530) ---
+  // Недавние пишет App (pushRecent при выборе); избранное — звёздочкой
+  // в списках, карточках и шапке задачи (T3530). Оба списка — id; названия
+  // резолвим из tasks, задачу вне загруженного списка показываем по id —
+  // клик всё равно откроет карточку.
   const [recentVersion, setRecentVersion] = useState(0);
-  const [pinned, setPinned] = useState<string[]>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("assistant.pinned") || "[]");
-    } catch {
-      return [];
-    }
-  });
+  const { favorites, toggle: toggleFavorite } = useFavorites();
   useEffect(() => {
     // подписка на изменение «Недавних» (тот же таб): перечитать список
     const onStorage = () => setRecentVersion((v) => v + 1);
@@ -385,143 +340,59 @@ export default function ContextSidebar({
       return [];
     }
   })();
-  const togglePinned = (id: string) =>
-    setPinned((p) => {
-      const next = p.includes(id) ? p.filter((x) => x !== id) : [id, ...p].slice(0, 12);
-      try {
-        localStorage.setItem("assistant.pinned", JSON.stringify(next));
-      } catch {
-        /* не запомнится, не мешаем */
-      }
-      return next;
-    });
   const byId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const recentTasks = recentIds
     .map((id) => byId.get(id))
     .filter((t): t is Task => Boolean(t))
     .slice(0, 5);
-  const pinnedTasks = pinned
-    .map((id) => byId.get(id))
-    .filter((t): t is Task => Boolean(t));
+  const favoriteTasks = favorites.map((id) => ({ id, task: byId.get(id) }));
 
   // --- Настройки представления (T967, фазы D3/D5/G) ---
   const { scale, setScale } = useTextScale();
   const { density, setDensity } = useDensity();
 
-  return (
-    <aside
-      className={
-        "border-r border-edge bg-panel flex flex-col min-h-0 shrink-0 overflow-hidden " +
-        (collapsed ? "w-11 p-2" : "w-72 p-4")
-      }
-    >
-      {/* В свёрнутом рейле навигация остаётся доступной иконками (T407) */}
-      {collapsed && (
-        <div className="flex flex-1 flex-col items-center gap-1.5 pt-1">
-            {PRIMARY_NAV.map((item) => (
-              <button
-                key={item.label}
-                onClick={() => onOpenPage(item.id as Parameters<typeof onOpenPage>[0])}
-                title={item.label}
-                aria-label={item.label}
-                className="relative w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
-              >
-                {item.icon}
-                {item.id === "clone" && chiefAttention > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-1.5 -right-1.5 rounded-full bg-accent-2 px-1 text-[0.625rem] font-semibold leading-4 text-white"
-                  >
-                    {chiefAttention}
-                  </span>
-                )}
-              </button>
-            ))}
-            <div className="my-1 h-px w-6 bg-edge" aria-hidden="true" />
-            {MORE_NAV.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => onOpenPage(item.id)}
-                title={item.label}
-                aria-label={item.label}
-                className="w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
-              >
-                {item.icon}
-              </button>
-            ))}
-            <button
-              onClick={() =>
-                setThemeMode(
-                  themeMode === "dark" ? "light" : themeMode === "light" ? "system" : "dark",
-                )
-              }
-              title={`Тема: ${THEME_LABEL[themeMode]} (${THEME_NEXT[themeMode]})`}
-              aria-label={`Переключить тему (сейчас: ${THEME_LABEL[themeMode]})`}
-              className="w-7 h-7 rounded-md border border-edge bg-panel-2/60 text-sm flex items-center justify-center hover:border-accent-2/50 hover:bg-panel-2"
-            >
-              {THEME_ICON[themeMode]}
-            </button>
-        </div>
-      )}
-      <div className={collapsed ? "hidden" : "space-y-4 overflow-y-auto overflow-x-hidden min-h-0 flex-1"}>
-      {/* T030: штамп сборки перенесён из UI в console.info (уточнение владельца
-          04.11: строка «сборка …» на экране лишняя) — если в консоли не последняя
-          дата, Safari держит старый бандл: нужно Cmd+Shift+R. */}
-      <div className="flex items-start justify-between gap-2">
-        <h1 className="text-lg font-semibold">Личный ассистент</h1>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Полная дата-время последнего обновления — в подсказке при наведении
-              на зелёную пиктограмму статуса; в строке виден только тикающий возраст. */}
-          <span
-            title={
-              contextStale
-                ? "Данные устарели: последнее обновление " +
-                  (lastUpdate ? relAge(lastUpdate, now) : "неизвестно") +
-                  ". Нажмите ⟳, чтобы собрать заново."
-                : wsAlive
-                  ? "Данные (дайджесты/знания) свежие, обновление по WebSocket."
-                  : "Данные свежие, но WebSocket-соединение временно прервано — обновление идёт опросом."
-            }
-            className={
-              "h-2 w-2 rounded-full shrink-0 cursor-help " +
-              (contextStale
-                ? "bg-rose-400"
-                : wsAlive
-                  ? "bg-emerald-400"
-                  : "bg-amber-400")
-            }
-          />
-          <span className="text-[0.75rem] text-muted tabular-nums whitespace-nowrap">
-            {lastUpdate ? relAge(lastUpdate, now) : "…"}
-          </span>
-          <button
-            onClick={async () => {
-              setHarvesting(true);
-              setHarvestNote(null);
-              try {
-                await runHarvest();
-              } catch {
-                setHarvestNote("нет соединения");
-                setHarvesting(false);
-              }
-            }}
-            disabled={harvesting}
-            title="Собрать дайджесты и знания заново"
-            className="ml-1 text-xs hover:text-accent-2 transition-colors disabled:opacity-40"
-          >
-            {harvesting ? "…" : "⟳"}
-          </button>
-        </div>
-      </div>
-      {harvestNote && <div className="text-xs text-muted">{harvestNote}</div>}
+  const renderLink = (key: SectionId | "sections") => {
+    const id = key === "sections" ? key : pageFor(key);
+    const label = key === "sections" ? "Все разделы" : menuTitle(key);
+    const count = id === "clone" ? chiefAttention : id === "inbox" ? inboxCount :
+      id === "attention" ? attentionCount : id === "commitments" ? overdueCount : 0;
+    return (
+      <button key={key} onClick={() => onOpenPage(id)}
+        className={"nav-link" + (key === "sections" ? " nav-directory" : "")}
+        title={label} aria-label={label} aria-current={page === id ? "page" : undefined}>
+        <Icon name={key} />
+        {!collapsed && <span className="truncate">{label}</span>}
+        {count > 0 && <span className="nav-count">{count}</span>}
+      </button>
+    );
+  };
+  const themeButton = (
+    <button onClick={() => setThemeMode(themeMode === "dark" ? "light" : themeMode === "light" ? "system" : "dark")}
+      title={`Тема · ${THEME_LABEL[themeMode]} (${THEME_NEXT[themeMode]})`}
+      aria-label={`Переключить тему (сейчас: ${THEME_LABEL[themeMode]})`} className="nav-tool">
+      <Icon name={THEME_ICON[themeMode]} />
+    </button>
+  );
 
+  return (
+    <>
+    {narrow && mobileOpen && <button className="fixed inset-0 z-40 bg-black/40"
+      aria-label="Закрыть меню" onClick={() => setMobileOpen(false)} />}
+    <aside className={`app-sidebar ${collapsed ? "is-collapsed" : ""} ${narrow && mobileOpen ? "is-drawer" : ""}`}>
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+        <nav aria-label="Разделы ассистента" className="nav-sections">
+          {pins.map(renderLink)}
+          {page && page !== "sections" && !pins.includes(page) && renderLink(page)}
+          {renderLink("sections")}
+        </nav>
+        {!collapsed && <div className="space-y-4 px-3 pb-4">
       {/* Честный статус: кто и реально ли работает */}
-      <div className="rounded-lg border border-edge bg-panel-2/70 px-3 py-2 text-xs space-y-1">
+      <div className="space-y-1.5 rounded-xl border border-edge bg-surface/60 p-3 text-xs">
         <div className="flex items-center gap-1.5">
           <span
             className={
               "h-2 w-2 rounded-full shrink-0 " +
-              (agentAlive ? "bg-emerald-400 animate-pulse" : "bg-amber-400")
+              (healthFailed ? "bg-bad" : !health ? "bg-muted" : agentAlive ? "bg-emerald-400" : "bg-amber-400")
             }
             title={
               health?.agent_last_seen != null
@@ -530,42 +401,50 @@ export default function ContextSidebar({
             }
           />
           <span className={agentAlive ? "text-text font-medium" : "text-warn"}>
-            {agentAlive
-              ? "ИИ-агент на связи — следит за очередью"
-              : "ИИ-агент не на связи"}
+            {healthFailed ? "Нет связи с сервером" : !health ? "Проверяю связь…" :
+              agentAlive ? "Агенты на связи" : "Нет активных агентов"}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
-          <span>открыто: <span className="text-accent-2 font-semibold">
+          <span>В очереди <span className="text-accent-2 font-semibold">
             {health?.open_tasks ?? openCount}
           </span></span>
-          <span>в работе: <span className="font-semibold text-text">{workInProgress}</span></span>
+          <span>в работе <span className="font-semibold text-text">{health ? workInProgress : "…"}</span></span>
         </div>
         {stuckTotal > 0 && (
           <button
             onClick={() => onOpenPage("diagnostics")}
-            title={`Подозрения на зависание — ${stuckDetail}. Открыть диагностику`}
-            className="flex items-center gap-1.5 rounded-md border border-bad/40 bg-bad/10 px-2 py-1 text-left text-bad transition-colors hover:bg-bad/20"
+            title="Открыть диагностику"
+            className="grid w-full min-w-0 gap-1 rounded-lg border border-bad/30 bg-bad/5 px-2.5 py-2 text-left tabular-nums transition-colors hover:bg-bad/10"
           >
-            <span aria-hidden="true">⏸</span>
-            <span className="font-semibold">зависло: {stuckTotal}</span>
-            <span className="truncate text-bad/80">{stuckDetail}</span>
+            <span className="flex items-center gap-1.5 font-semibold text-bad">
+              <Icon name="pause" size={15} />
+              Зависло
+              <span className="ml-auto">{stuckTotal}</span>
+            </span>
+            {reasons.map(({ key, label, ids }) => (
+              <span key={key} className="flex min-w-0 items-baseline justify-between gap-2 text-muted">
+                <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+                <span className="shrink-0 font-medium text-text">{ids.length}</span>
+              </span>
+            ))}
+            <span className="sr-only">Открыть диагностику</span>
           </button>
         )}
-        {health && !health.agent_alive && health.open_tasks > 0 && (
+        {health && !healthFailed && !health.agent_alive && health.open_tasks > 0 && (
           <div className="text-bad">
             ⚠ есть открытые задачи, но никто их сейчас не берёт
           </div>
         )}
-        <details className="pt-1">
+        {health && <details className="pt-1">
           <summary
             className="cursor-pointer select-none list-none text-[0.75rem] text-muted hover:text-text"
             title="Запущенные слоты агентов и занятость — раскрыть"
           >
-            Агенты · запущено {agentSlots} · занято {agentActive} ▾
+            Слотов {agentSlots} · задач {agentActive} ▾
           </summary>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {health ? ["claude", "codex", "opencode", "gpt-oss"].map((name) => {
+            {health ? ["claude", "codex", "opencode"].map((name) => {
               const info = health?.orchestrator?.agents?.[name];
               const count = info?.alive_slots?.length ?? 0;
               const active = info?.active ?? 0;
@@ -583,29 +462,29 @@ export default function ContextSidebar({
               );
             }) : <span className="text-[0.75rem] text-muted">Статус циклов недоступен</span>}
           </div>
-        </details>
+        </details>}
 
         {/* Активные аренды: агент, задача, время claim и длительность. */}
-        {(() => {
+        {health && (() => {
           const leases = Object.entries(health?.leases ?? {}).filter(
             ([, l]) => l.agent && !l.stale,
           );
           return (
-            <div className="pt-1">
-              <div className="mb-1 text-[0.6875rem] uppercase tracking-wide text-muted/80">
-                Сейчас в работе · {leases.length}
-              </div>
+            <details>
+              <summary className="cursor-pointer text-muted hover:text-text">
+                Активные задачи · {leases.length}
+              </summary>
               {leases.length ? (
                 <div className="space-y-1.5">
                   {leases.map(([tid, lease]) => {
-                    const task = tasks.find((item) => item.id === tid);
+                    const task = byId.get(tid);
                     const summary = taskPreview(task);
                     const label = AGENT_LABELS[lease.agent ?? ""] ?? lease.agent;
                     return (
-                      <div key={tid} className="rounded-md border border-amber-400/20 bg-amber-400/5 px-2 py-1.5">
+                      <div key={tid} className="mt-1.5 border-t border-edge py-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <button
-                            className="min-w-0 text-left text-amber-200 hover:text-amber-100"
+                            className="min-w-0 text-left text-text hover:text-accent-2"
                             onClick={() => onOpenTask(tid)}
                             title={`${tid} · открыть задачу`}
                           >
@@ -624,82 +503,32 @@ export default function ContextSidebar({
               ) : (
                 <div className="text-[0.75rem] text-muted">Пока никто не взял задачу.</div>
               )}
-            </div>
+            </details>
           );
         })()}
       </div>
 
-      {/* Основная навигация (фаза B3): ключевые направления — первый уровень,
-          служебные разделы — в меню «Ещё»; компактный индикатор агентов (фаза C). */}
-      <nav aria-label="Разделы ассистента" className="space-y-1">
-        {PRIMARY_NAV.map((item) => (
-            <button
-              key={item.label}
-              onClick={() => onOpenPage(item.id as Parameters<typeof onOpenPage>[0])}
-              title={item.label}
-              className="flex w-full min-w-0 items-center gap-2.5 px-2.5 py-2 rounded-lg border border-edge bg-surface/50 text-sm text-text transition-colors hover:border-accent-2/40 hover:bg-panel-2"
-            >
-              <span aria-hidden="true" className="shrink-0">{item.icon}</span>
-              <span className="truncate">{item.label}</span>
-              {item.id === "clone" && chiefAttention > 0 && (
-                <span className="ml-auto shrink-0 rounded-md bg-accent-2/20 px-1.5 text-[0.6875rem] font-semibold tabular-nums text-text">
-                  {chiefAttention}
-                </span>
-              )}
-              {item.id === null && openCount > 0 && (
-                <span className="ml-auto shrink-0 rounded-md border border-edge bg-panel-2/60 px-1.5 text-[0.6875rem] tabular-nums text-muted">
-                  {openCount}
-                </span>
-              )}
-            </button>
-        ))}
-        {/* «Агенты» — один пункт из PRIMARY_NAV выше (уточнение владельца 15.11,
-            T1007: дублирующий индикатор «Агенты: X работают · Y доступно» убран,
-            живые счётчики — в статус-блоке и разделе «Агенты») */}
-        <details className="pt-0.5">
-          <summary
-            className="cursor-pointer select-none list-none flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-sm text-muted hover:text-text"
-            title="Служебные разделы"
-          >
-            <span aria-hidden="true">⋯</span> Ещё ▾
-          </summary>
-          <div className="mt-1 space-y-1">
-            {MORE_NAV.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => onOpenPage(item.id)}
-                title={item.label}
-                className="flex w-full min-w-0 items-center gap-2.5 px-2.5 py-2 rounded-lg border border-edge bg-surface/50 text-sm text-text transition-colors hover:border-accent-2/40 hover:bg-panel-2"
-              >
-                <span aria-hidden="true" className="shrink-0">{item.icon}</span>
-                <span className="truncate">{item.label}</span>
-              </button>
-            ))}
-          </div>
-        </details>
-      </nav>
-
-      {/* Контекстная часть (фаза B4): закреплённые и недавние задачи */}
-      {(pinnedTasks.length > 0 || recentTasks.length > 0) && (
-        <section aria-label="Закреплённые и недавние задачи" className="space-y-2">
-          {pinnedTasks.length > 0 && (
+      {/* Контекстная часть (фаза B4): избранные и недавние задачи (T3530) */}
+      {(favoriteTasks.length > 0 || recentTasks.length > 0) && (
+        <section aria-label="Избранные и недавние задачи" className="space-y-2">
+          {favoriteTasks.length > 0 && (
             <div>
               <h2 className="mb-1 text-xs uppercase tracking-wider text-muted">
-                Закреплённые
+                ⭐ Избранное
               </h2>
-              {pinnedTasks.map((t) => (
-                <div key={t.id} className="group flex min-w-0 items-center gap-1">
+              {favoriteTasks.map(({ id, task: t }) => (
+                <div key={id} className="group flex min-w-0 items-center gap-1">
                   <button
-                    onClick={() => onOpenTask(t.id)}
+                    onClick={() => onOpenTask(id)}
                     className="min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left text-xs text-text hover:bg-panel-2/70"
-                    title={t.title || t.text}
+                    title={t ? t.title || t.text : id}
                   >
-                    📌 {(t.title ?? t.text ?? "").trim().slice(0, 60) || t.id}
+                    ★ {(t ? t.title ?? t.text ?? "" : "").trim().slice(0, 60) || id}
                   </button>
                   <button
-                    onClick={() => togglePinned(t.id)}
-                    title="Открепить"
-                    aria-label={`Открепить ${t.id}`}
+                    onClick={() => toggleFavorite(id)}
+                    title="Убрать из избранного"
+                    aria-label={`Убрать ${id} из избранного`}
                     className="shrink-0 px-1 text-xs text-muted hover:text-bad"
                   >
                     ✕
@@ -726,12 +555,17 @@ export default function ContextSidebar({
                     {(t.title ?? t.text ?? "").trim().slice(0, 60) || t.id}
                   </button>
                   <button
-                    onClick={() => togglePinned(t.id)}
-                    title="Закрепить задачу"
-                    aria-label={`Закрепить ${t.id}`}
-                    className="shrink-0 px-1 text-xs text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-accent-2"
+                    onClick={() => toggleFavorite(t.id)}
+                    title={favorites.includes(t.id) ? "Убрать из избранного" : "В избранное"}
+                    aria-label={`${favorites.includes(t.id) ? "Убрать" : "Добавить"} ${t.id} ${favorites.includes(t.id) ? "из избранного" : "в избранное"}`}
+                    className={
+                      "shrink-0 px-1 text-xs transition-opacity group-hover:opacity-100 " +
+                      (favorites.includes(t.id)
+                        ? "text-amber-300 opacity-100"
+                        : "text-muted opacity-0 hover:text-accent-2")
+                    }
                   >
-                    ★
+                    {favorites.includes(t.id) ? "★" : "☆"}
                   </button>
                 </div>
               ))}
@@ -741,7 +575,8 @@ export default function ContextSidebar({
       )}
 
       {/* Настройки представления (фазы D3/D5/G): масштаб текста и плотность */}
-      <section aria-label="Настройки представления" className="space-y-1.5">
+      <details className="space-y-2 border-t border-edge pt-3">
+        <summary className="cursor-pointer text-sm text-muted hover:text-text">Внешний вид</summary>
         <label className="flex items-center gap-2 text-xs text-muted">
           <span className="shrink-0">Масштаб</span>
           <select
@@ -794,17 +629,60 @@ export default function ContextSidebar({
                   : "text-muted hover:text-text")
               }
             >
-              <span aria-hidden="true">{THEME_ICON[m]}</span>
+              <Icon name={THEME_ICON[m]} size={14} />
               <span className="truncate">{THEME_LABEL[m].replace(" тема", "")}</span>
             </button>
           ))}
         </div>
-      </section>
+      </details>
 
       <section>
-        <h2 className="text-xs uppercase tracking-wider text-muted mb-2">
-          В курсе (дайджесты)
-        </h2>
+        <div className="mb-2 flex items-center justify-between gap-1">
+          <h2 className="text-xs font-semibold text-muted">Дайджесты</h2>
+          <div className="flex items-center gap-1">
+          <span
+            title={
+              contextStale
+                ? "Данные устарели: последнее обновление " +
+                  (lastUpdate ? relAge(lastUpdate, now) : "неизвестно") +
+                  ". Нажмите ⟳, чтобы собрать заново."
+                : wsAlive
+                  ? "Данные (дайджесты/знания) свежие, обновление по WebSocket."
+                  : "Данные свежие, но WebSocket-соединение временно прервано — обновление идёт опросом."
+            }
+            className={
+              "h-2 w-2 rounded-full shrink-0 cursor-help " +
+              (contextStale
+                ? "bg-rose-400"
+                : wsAlive
+                  ? "bg-emerald-400"
+                  : "bg-amber-400")
+            }
+          />
+          <span className="text-[0.75rem] text-muted tabular-nums whitespace-nowrap">
+            {lastUpdate ? relAge(lastUpdate, now) : "…"}
+          </span>
+          <button
+            onClick={async () => {
+              setHarvesting(true);
+              setHarvestNote(null);
+              try {
+                await runHarvest();
+              } catch {
+                setHarvestNote("нет соединения");
+                setHarvesting(false);
+              }
+            }}
+            disabled={harvesting}
+            title="Собрать дайджесты и знания заново"
+            className="ml-1 text-base hover:text-accent-2 transition-colors disabled:opacity-40"
+          >
+            {harvesting ? "…" : "⟳"}
+          </button>
+        </div>
+      </div>
+      {harvestNote && <div className="text-xs text-muted">{harvestNote}</div>}
+
         <div className="space-y-1">
           {context.map((c) => (
             <button
@@ -824,8 +702,7 @@ export default function ContextSidebar({
           ))}
           {context.length === 0 && (
             <div className="text-xs text-muted px-2">
-              Дайджестов от harvest ещё нет. Запустите сбор кнопкой ⟳ вверху —
-              а обзор текущей работы ассистента виден в блоке статуса выше.
+              Пока нет дайджестов. Нажмите ⟳, чтобы собрать их.
             </div>
           )}
         </div>
@@ -835,19 +712,20 @@ export default function ContextSidebar({
           </div>
         )}
       </section>
+      </div>}
       </div>
-      {/* Кнопка сворачивания/разворота — в самом низу панели (уточнение
-          владельца, T417; была в шапке — T033) */}
-      <div className={"flex shrink-0 pt-2 " + (collapsed ? "justify-center" : "justify-end")}>
-        <button
-          onClick={() => setCollapsed((c) => !c)}
+      <div className="nav-footer">
+        {themeButton}
+        {!collapsed && !pins.includes("settings") && <button className="nav-tool flex-1 gap-2 text-xs" onClick={() => onOpenPage("settings")}>
+          <Icon name="settings" size={16} />Подключения
+        </button>}
+        <button className="nav-tool" onClick={() => narrow ? setMobileOpen(v => !v) : setDesktopCollapsed(v => !v)}
           title={collapsed ? "Развернуть панель контекста" : "Свернуть панель контекста"}
-          aria-label={collapsed ? "Развернуть панель контекста" : "Свернуть панель контекста"}
-          className="px-1.5 py-0.5 rounded-md border border-edge text-muted hover:text-text hover:border-accent-2/40 text-xs"
-        >
-          {collapsed ? "»" : "«"}
+          aria-label={collapsed ? "Развернуть панель контекста" : "Свернуть панель контекста"}>
+          <Icon name={collapsed ? "expand" : "collapse"} />
         </button>
       </div>
     </aside>
+    </>
   );
 }

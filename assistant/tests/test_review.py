@@ -310,8 +310,12 @@ def test_review_is_bound_to_result_version_and_attempt(monkeypatch):
 
 def test_same_agent_slots_are_not_independent_reviewers(monkeypatch):
     tid, rt = _bound_review(monkeypatch)
-    assert review.on_review_done(rt, "claude#2") is None
-    assert results.get_outcome(tid) == "verification_pending"
+    # T3441 (08.12): ревью того же агента (другой слот) — не независимая
+    # проверка; чтобы задача не висела в review вечно, финализируется
+    # честно как completed_unverified.
+    finalized = review.on_review_done(rt, "claude#2")
+    assert finalized is not None and finalized["status"] == "done"
+    assert results.get_outcome(tid) == "completed_unverified"
     with pytest.raises(ValueError, match="совпадать"):
         results.request_independent_review(tid, reviewer="claude#2")
 
@@ -883,3 +887,121 @@ def test_release_done_after_owner_answer_is_done(client):
     assert r.status_code == 200
     parent = client.get("/api/tasks/" + tid).json()
     assert parent["status"] in ("done", "review")
+
+
+# --- дедлок ревью (инцидент 07.12, T3349): свободный ревьюер + сторож -------
+
+def test_pick_reviewer_prefers_free_agent(monkeypatch):
+    """Ревьюер не должен пиниться на занятого агента, если есть свободный:
+    занятый ревьюер — единственный кандидат на ревью задачи, которую держит
+    его слот, — замыкал дедлок (T3349)."""
+    monkeypatch.setattr(agents, "read_flags", lambda: {})
+    monkeypatch.setattr(config, "AGENT_LOOP_AGENTS",
+                        ["opencode", "claude", "codex"])
+    monkeypatch.setattr(store, "list_tasks",
+                        lambda *a, **kw: [{"id": "p1", "status": "in_progress",
+                                           "assignee": "opencode"}])
+    assert review.pick_reviewer("claude") == "codex"
+    # все кандидаты заняты — назначаем первого по порядку (не "")
+    monkeypatch.setattr(store, "list_tasks",
+                        lambda *a, **kw: [
+                            {"id": "p1", "status": "in_progress",
+                             "assignee": "opencode"},
+                            {"id": "p2", "status": "in_progress",
+                             "assignee": "codex"}])
+    assert review.pick_reviewer("claude") in ("opencode", "codex")
+    monkeypatch.setattr(store, "list_tasks", lambda *a, **kw: [])
+    assert review.pick_reviewer("claude") == "opencode"
+
+
+def test_desired_replicas_pinned_review_gets_slot():
+    """Пинованная открытая задача (кросс-ревью) даёт агенту допслот, даже
+    если очередь почти пуста — иначе задача вечно ждёт слот, занятый
+    родителем, который ждёт её же (T3349)."""
+    from server import orchestrator
+    assert orchestrator.desired_replicas(0, 1, pinned=0) == 1
+    assert orchestrator.desired_replicas(1, 1, pinned=1) == 2
+    # лимит реплик уважается
+    assert orchestrator.desired_replicas(50, 3, pinned=1) == 3
+
+
+def _mk_review_stall(monkeypatch, final_s):
+    """Родитель (audit) + его авто-ревью в статусе open."""
+    monkeypatch.setattr(config, "REVIEW_STALL_UNPIN_S", 0)
+    monkeypatch.setattr(config, "REVIEW_STALL_FINAL_S", final_s)
+    monkeypatch.setattr(agents, "read_flags", lambda: {})
+    t = _mk_parent(tags=["audit"])
+    store.update_task(t["id"], status="done",
+                      result="Разобрано, 34 пути в 12 файлах")
+    rt = review.maybe_auto_review(store.read_task(t["id"]), "claude")
+    assert rt is not None
+    assert store.read_task(t["id"])["status"] == "review"
+    return t, rt
+
+
+def test_sweep_stalled_unpins_runner(monkeypatch):
+    """Залипшее ревью: пин runner снимается, ревью становится доступно
+    любому агенту; проверяемая задача остаётся в review (финализация —
+    только по жёсткому таймауту)."""
+    t, rt = _mk_review_stall(monkeypatch, final_s=3600)
+    assert store.read_task(rt["id"]).get("runner")  # пин был
+    touched = review.sweep_stalled()
+    assert rt["id"] in touched
+    assert store.read_task(rt["id"]).get("runner") == ""
+    assert store.read_task(t["id"])["status"] == "review"
+
+
+def test_sweep_stalled_finalizes_after_hard_timeout(monkeypatch):
+    """Ревью недоступно совсем (жёсткий таймаут) — результат проверяемой
+    задачи финализируется как completed_unverified, цепочка не висит вечно."""
+    t, rt = _mk_review_stall(monkeypatch, final_s=0)
+    touched = review.sweep_stalled()
+    assert t["id"] in touched
+    t2 = store.read_task(t["id"])
+    assert t2["status"] == "done"
+    # структурированного результата в тесте нет — исход виден в карточке
+    assert t2.get("verification") == "completed_unverified"
+
+
+# --- T3657 rework F002: ветка отключённого ревью ----------------------------
+
+def test_maybe_auto_review_disabled_replay_keeps_verification(monkeypatch):
+    """T3657 F002 (б): повторный release уже финализированной задачи при
+    отключённом ревью НЕ перезаписывает верификацию — дедуп по ключу
+    срабатывает до mark_completed_unverified."""
+    monkeypatch.setattr(config, "REVIEW_ENABLED", False)
+    t = _mk_parent(tags=["audit"])
+    store.update_task(t["id"], status="done", result="готово")
+    _mk_result(t["id"])
+    assert review.maybe_auto_review(store.read_task(t["id"]), "opencode") is None
+    assert store.read_task(t["id"])["final_answer_key"]
+    # независимая верификация (например, ревью прошло до отключения настройки)
+    results.mark_verified(t["id"], by="codex", note="подтверждено")
+    # повторный release той же версии: ключ совпал — верификация остаётся
+    assert review.maybe_auto_review(store.read_task(t["id"]), "opencode") is None
+    assert results.read_result_full(t["id"])["result"]["outcome"] == "verified"
+
+
+def test_maybe_auto_review_disabled_skips_review_tasks(monkeypatch):
+    """T3657 F002 (а): при отключённом ревью завершённая задача-ревью сама
+    не финализируется — «Итоговый ответ» не уходит в её чат."""
+    monkeypatch.setattr(config, "REVIEW_ENABLED", False)
+    rt = _mk_parent(text="ревью", source="review", tags=["review"],
+                    allow_duplicate=True)
+    store.update_task(rt["id"], status="done", result="проверено")
+    _mk_result(rt["id"])
+    assert review.maybe_auto_review(store.read_task(rt["id"]), "codex") is None
+    assert not store.read_task(rt["id"]).get("final_answer_key")
+
+
+def test_maybe_auto_review_disabled_rereads_owner_reopened_task(monkeypatch):
+    """T3657 F002: ветка отключённого ревью перечитывает задачу (T1046) —
+    уточнение владельца, вернувшее задачу в работу до фонового хука,
+    не получает финализацию по устаревшему снимку."""
+    monkeypatch.setattr(config, "REVIEW_ENABLED", False)
+    t = _mk_parent(tags=["audit"])
+    store.update_task(t["id"], status="done", result="готово")
+    snapshot = store.read_task(t["id"])
+    store.update_task(t["id"], status="open")  # владелец вернул уточнением
+    assert review.maybe_auto_review(snapshot, "opencode") is None
+    assert not store.read_task(t["id"]).get("final_answer_key")

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { useSpeechVoices } from "../hooks/useSpeechVoices";
 import ActionPlansPanel from "./ActionPlansPanel";
 import TestFactoryPanel from "./TestFactoryPanel";
 import BugReproPanel from "./BugReproPanel";
 import Page from "./ui/Page";
 import TaskOpenPerformance from "./TaskOpenPerformance";
 import ReqMetricsPanel from "./ReqMetricsPanel";
+import { stuckReasons } from "../ui/status";
 import {
   decideGrant,
   getHealth,
@@ -35,7 +37,7 @@ import type { AgentProfile, Task } from "../types";
 // T684 (уточнение): выбор нейроголоса в диагностике — тот же список и та же
 // синхронизация (localStorage + voice.neural на сервере), что у селектора
 // озвучки чата задачи.
-import { NEURAL_VOICES, VOICE_STORAGE_KEY, VOICE_ID_BROWSER, DEFAULT_VOICE } from "./TaskResultSpeech";
+import { NEURAL_VOICES, VOICE_STORAGE_KEY, VOICE_ID_BROWSER, DEFAULT_VOICE, saveSpeechSetting } from "../speechPlayer";
 
 type LoopStatus = {
   ok?: boolean;
@@ -71,6 +73,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
   // Голосовые уведомления о ручных действиях (T415): голос, темп, вкл/выкл
   const [voice, setVoiceCfg] = useState<VoiceSettings | null>(null);
   // T684 (уточнение): выбранный нейроголос (тот же, что в озвучке чата)
+  const availableVoices = useSpeechVoices();
   const [neuralVoice, setNeuralVoice] = useState<string>(DEFAULT_VOICE);
   const [voiceMsg, setVoiceMsg] = useState<string | null>(null);
   const [editProf, setEditProf] = useState<{ name: string; profile: AgentProfile } | null>(null);
@@ -215,11 +218,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
   };
 
   return (
-    <Page
-      icon="🩺"
-      title="Диагностика"
-      subtitle="Состояние очереди, оркестратора, фоновых циклов и моделей"
-      onClose={onClose}
+    <Page id="diagnostics" onClose={onClose}
     >
       <div className="p-4 space-y-4">
         <TaskOpenPerformance onOpenTask={onOpenTask} />
@@ -361,36 +360,25 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
                 ⏸ Подозрения на зависание — {health?.stuck_tasks?.total}
               </h3>
               <div className="space-y-1 text-xs">
-                {[
-                  { key: "expired_lease", label: "в работе, аренда истекла" },
-                  { key: "no_lease", label: "в работе, аренды нет" },
-                  { key: "backoff", label: "в backoff/ожидании (attempts ≥ 3)" },
-                ].map(({ key, label }) => {
-                  const ids =
-                    key === "expired_lease" ? health?.stuck_tasks?.expired_lease ?? []
-                    : key === "no_lease" ? health?.stuck_tasks?.no_lease ?? []
-                    : health?.stuck_tasks?.backoff ?? [];
-                  if (!ids.length) return null;
-                  return (
-                    <div key={key}>
-                      <div className="font-medium text-text/90">
-                        {label}: <span className="font-semibold">{ids.length}</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1 pt-0.5">
-                        {ids.map((tid) => (
-                          <button
-                            key={tid}
-                            onClick={() => onOpenTask?.(tid)}
-                            title={tid + " · открыть задачу"}
-                            className="rounded-md border border-edge bg-surface/70 px-1.5 py-0.5 font-mono text-[0.75rem] hover:border-accent-2/40"
-                          >
-                            {tid}
-                          </button>
-                        ))}
-                      </div>
+                {stuckReasons(health?.stuck_tasks).map(({ key, label, ids }) => (
+                  <div key={key}>
+                    <div className="font-medium text-text/90">
+                      {label} <span className="font-semibold">{ids.length}</span>
                     </div>
-                  );
-                })}
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {ids.map((tid) => (
+                        <button
+                          key={tid}
+                          onClick={() => onOpenTask?.(tid)}
+                          title={tid + " · открыть задачу"}
+                          className="rounded-md border border-edge bg-surface/70 px-1.5 py-0.5 font-mono text-[0.75rem] hover:border-accent-2/40"
+                        >
+                          {tid}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
             </section>
           )}
@@ -406,7 +394,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
                         {t.id} · {(t.text || "").slice(0, 60)}
                       </span>
                       <span className="flex items-center gap-1 text-xs">
-                        {(t.runner ? [t.runner, "any", "claude", "codex", "opencode", "gpt-oss"] : ["any", "claude", "codex", "opencode", "gpt-oss"])
+                        {(t.runner ? [t.runner, "any", "claude", "codex", "opencode"] : ["any", "claude", "codex", "opencode"])
                           .filter((v, i, a) => a.indexOf(v) === i)
                           .map((r) => (
                             <button key={r}
@@ -535,7 +523,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
               Когда задача требует ручного действия (approval-этап workflow, предел
               доработок, агент вернул задачу как заблокированную) — голосом:
               «Требуется ручное действие по задаче Т номер». Голос — тот же
-              нейроголос edge-tts, что и при чтении чата (выбирается здесь или
+              нейроголос, что и при чтении чата (выбирается здесь или
               в селекторе озвучки задачи — выбор синхронизирован); недоступен —
               системный голос macOS (say).
             </p>
@@ -555,7 +543,7 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
                   data-testid="diag-voice-neural"
                   className="w-44 rounded-md border border-edge bg-panel px-2 py-1 text-sm"
                   value={neuralVoice}
-                  title="Нейроголос уведомлений (edge-tts) — тот же селектор, что в озвучке чата задачи; выбор синхронизирован"
+                  title="Нейроголос уведомлений — тот же селектор, что в озвучке чата задачи; выбор синхронизирован"
                   onChange={(e) => {
                     const next = e.target.value;
                     setNeuralVoice(next);
@@ -565,12 +553,10 @@ export default function DiagnosticsPanel({ onClose, onOpenTask, onOpenGoals }: {
                         .then((sv) => setVoiceCfg(sv.voice ?? null))
                         .catch(() => {});
                     }
-                    try {
-                      window.localStorage.setItem(VOICE_STORAGE_KEY, next);
-                    } catch { /* без localStorage — выбор живёт до перезагрузки */ }
+                    saveSpeechSetting(VOICE_STORAGE_KEY, next);
                   }}
                 >
-                  {NEURAL_VOICES.map((o) => (
+                  {availableVoices.map((o) => (
                     <option key={o.id} value={o.id}>{o.label}</option>
                   ))}
                 </select>

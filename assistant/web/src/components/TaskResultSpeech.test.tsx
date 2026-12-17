@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TaskResultSpeech, { plainSpeechText, speechChunks } from "./TaskResultSpeech";
 import { synthesizeSpeech } from "../api";
 import * as speechRu from "../speechRu";
@@ -9,7 +9,7 @@ it("словарь не грузится при открытии; закрыти
   window.localStorage.clear();
   let finish!: () => void;
   const dictionary = vi.spyOn(speechRu, "loadStressDictionary").mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
-  const synthesize = vi.spyOn(api, "synthesizeSpeech").mockResolvedValue("unused.mp3");
+  const synthesize = vi.spyOn(api, "synthesizeSpeech").mockResolvedValue(new Blob(["unused"]));
   try {
     const { unmount } = render(<TaskResultSpeech text="Текст результата" label="Прослушать результат" />);
     expect(dictionary).not.toHaveBeenCalled();
@@ -58,117 +58,20 @@ describe("plainSpeechText — подготовка текста к озвучи�
 });
 
 describe("speechChunks — деление длинного текста (T348)", () => {
+  it("берёт короткую первую фразу и сохраняет всё продолжение", () => {
+    const sentence = "В каталоге есть результаты проверки. ";
+    const content = sentence.repeat(20).trim();
+    const chunks = speechChunks(content, 290, 120);
+    expect(chunks[0].length).toBeLessThanOrEqual(120);
+    expect(chunks[1].length).toBeGreaterThan(120);
+    expect(chunks.every(chunk => chunk.length <= 290)).toBe(true);
+    expect(chunks.join(" ")).toBe(content);
+  });
   it("режет по предложениям", () => {
     const chunks = speechChunks("Первое предложение. Второе предложение. Третье!", 30);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join(" ")).toContain("Третье");
     expect(chunks.every((c) => c.length <= 40)).toBe(true);
-  });
-});
-
-describe("synthesizeSpeech — синтез на сервере (T348)", () => {
-  beforeEach(() => {
-    vi.unstubAllGlobals();
-    window.localStorage.clear();
-  });
-
-  it("кодирует текст в hex и возвращает mp3 из state/inbox", async () => {
-    const bodies: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (_path: unknown, init?: RequestInit) => {
-      if (init && typeof init.body === "string") bodies.push(init.body);
-      return new Response(
-        JSON.stringify({ exit_code: 0, stdout: "", stderr: "", timed_out: false }),
-        { status: 200 },
-      );
-    }));
-    const file = await synthesizeSpeech("Привет", "ru-RU-DmitryNeural");
-    expect(file).toMatch(/^tts-ru-RU-DmitryNeural-[0-9a-f]+-c[.]mp3$/);
-    const body = JSON.parse(bodies[0] || "{}");
-    expect(body.cmd).toContain("xxd -r -p");
-    expect(body.cmd).toContain("edge-tts --voice ru-RU-DmitryNeural");
-    expect(body.cmd).toContain("d09fd180d0b8d0b2d0b5d182");
-    expect(body.cmd).toContain("--write-media state/inbox/" + file);
-    // T478 v3: непустой mp3 гарантируется (0-байтовый файл = провал попытки)
-    expect(body.cmd).toContain("test -s state/inbox/" + file);
-  });
-
-  it("падение edge-tts после пяти попыток — исключение с stderr", async () => {
-    let calls = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      calls += 1;
-      return new Response(
-        JSON.stringify({ exit_code: 1, stdout: "", stderr: "NoAudioReceived", timed_out: false }),
-        { status: 200 },
-      );
-    }));
-    vi.useFakeTimers();
-    const promise = synthesizeSpeech("тест", "ru-RU-SvetlanaNeural");
-    const assertion = expect(promise).rejects.toThrow("NoAudioReceived");
-    // T684: пять попыток, паузы 1+2.5+5+8 = 16.5 с суммарно
-    await vi.advanceTimersByTimeAsync(17000);
-    await assertion;
-    vi.useRealTimers();
-    expect(calls).toBe(5);
-  });
-
-  it("фланговый NoAudioReceived — до трёх попыток, вторая успешна", async () => {
-    let calls = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      calls += 1;
-      const ok = calls >= 2;
-      return new Response(JSON.stringify({
-        exit_code: ok ? 0 : 1,
-        stdout: "",
-        stderr: ok ? "" : "NoAudioReceived",
-        timed_out: false,
-      }), { status: 200 });
-    }));
-    vi.useFakeTimers();
-    const promise = synthesizeSpeech("фраза", "ru-RU-DmitryNeural");
-    await vi.advanceTimersByTimeAsync(2600);
-    const file = await promise;
-    vi.useRealTimers();
-    expect(file).toMatch(/^tts-ru-RU-DmitryNeural-/);
-    expect(calls).toBe(2);
-  });
-
-  it("Дмитрий отклонён Microsoft — фолбэк на мужской Остап (T684)", async () => {
-    let calls = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      calls += 1;
-      const ok = calls > 5; // первые пять — Дмитрий, шестая — Остап
-      return new Response(JSON.stringify({
-        exit_code: ok ? 0 : 1,
-        stdout: "",
-        stderr: ok ? "" : "NoAudioReceived",
-        timed_out: false,
-      }), { status: 200 });
-    }));
-    vi.useFakeTimers();
-    const promise = synthesizeSpeech("фраза", "ru-RU-DmitryNeural");
-    // паузы Дмитрия 16.5 с + попытки Остапа
-    await vi.advanceTimersByTimeAsync(25000);
-    const file = await promise;
-    vi.useRealTimers();
-    expect(file).toMatch(/^tts-uk-UA-OstapNeural-/);
-    expect(calls).toBe(6);
-  });
-
-  it("Светлана отклонена — Остап не подключается (только ретраи)", async () => {
-    let calls = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      calls += 1;
-      return new Response(JSON.stringify({
-        exit_code: 1, stdout: "", stderr: "NoAudioReceived", timed_out: false,
-      }), { status: 200 });
-    }));
-    vi.useFakeTimers();
-    const assertion = expect(synthesizeSpeech("фраза", "ru-RU-SvetlanaNeural"))
-      .rejects.toThrow("NoAudioReceived");
-    await vi.advanceTimersByTimeAsync(17000);
-    await assertion;
-    vi.useRealTimers();
-    expect(calls).toBe(5);
   });
 });
 
@@ -207,184 +110,213 @@ describe("TaskResultSpeech — compact-режим для блоков чата (
   });
 });
 
-// Потоковое озвучивание (T348): фразы синтезируются по одной, воспроизведение
-// стартует с первого готового фрагмента — следующий готовится в фоне.
-const STREAM_LABEL = "Прослушать итог";
-const STREAM_ROLE_BUTTON = "button";
-const STREAM_NAME_OPT = { name: STREAM_LABEL };
-const STREAM_EMPTY = "";
-const STREAM_SENT = "Первое предложение потока. ";
-const STREAM_OK = { exit_code: 0, stdout: STREAM_EMPTY, stderr: STREAM_EMPTY, timed_out: false };
-const STREAM_G_FETCH = "fetch";
-const STREAM_G_AUDIO = "Audio";
-const STREAM_INBOX_PREFIX = "/api/inbox/tts-";
-const STREAM_TEST_TITLE = "TaskResultSpeech — потоковое озвучивание на лету (T348)";
-const STREAM_TEST_NAME = "синтезирует фразы по одной и играет первую, не дожидаясь всего текста";
-
-describe(STREAM_TEST_TITLE, () => {
+describe("Синтез и воспроизведение результата", () => {
+  const long = "Первое длинное предложение потока. ".repeat(38);
+  const blob = () => new Blob(["voice"], { type: "audio/wav" });
+  const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  class Player {
+    static all: Player[] = [];
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onplaying: (() => void) | null = null;
+    pause = vi.fn();
+    removeAttribute = vi.fn();
+    playbackRate = 1;
+    constructor(public src: string) { Player.all.push(this); }
+    play = async () => { this.onplaying?.(); };
+  }
   beforeEach(() => {
     window.localStorage.clear();
+    Player.all = [];
+    vi.stubGlobal("Audio", Player);
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = vi.fn(() => "blob:utterance");
+      static revokeObjectURL = vi.fn();
+    });
+    vi.spyOn(speechRu, "loadStressDictionary").mockResolvedValue();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
-
-  it(STREAM_TEST_NAME, async () => {
-    const bodies: string[] = [];
-    vi.stubGlobal(STREAM_G_FETCH, vi.fn(async (_path: unknown, init?: RequestInit) => {
-      if (init && init.body) bodies.push(String(init.body));
-      return new Response(JSON.stringify(STREAM_OK), { status: 200 });
-    }));
-    class FakeAudio {
-      static instances: FakeAudio[] = [];
-      onended: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      constructor(public src: string) {
-        FakeAudio.instances.push(this);
-      }
-      play = async () => {};
-      pause = () => {};
-      removeAttribute = () => {};
-    }
-    vi.stubGlobal(STREAM_G_AUDIO, FakeAudio);
-
-    const long = STREAM_SENT.repeat(40);
-    render(<TaskResultSpeech text={long} label={STREAM_LABEL} />);
-    await act(async () => {
-      screen.getByRole(STREAM_ROLE_BUTTON, STREAM_NAME_OPT).click();
-    });
-
-    // Первый фрагмент уже звучит, а следующий синтезируется в фоне —
-    // прослушивание не ждёт озвучки всего текста.
-    await waitFor(() => expect(FakeAudio.instances.length).toBe(1));
-    expect(bodies.length).toBeGreaterThanOrEqual(2);
-    expect(FakeAudio.instances[0].src).toContain(STREAM_INBOX_PREFIX);
-
-    await act(async () => {
-      FakeAudio.instances[0].onended?.();
-    });
-    await waitFor(() => expect(FakeAudio.instances.length).toBe(2));
-    // Фрагменты идут по порядку текста, а не одним большим файлом
-    expect(speechChunks(long.trim(), 400).length).toBeGreaterThan(2);
+  it("передаёт только голос и текст, получает аудио без shell и временных вложений", async () => {
+    const fetch = vi.fn(async (_path: string, _init: RequestInit) =>
+      new Response(new Uint8Array([1, 2]), { headers: { "X-Speech-Voice": "piper-dmitri", "Content-Type": "audio/wav" } }));
+    vi.stubGlobal("fetch", fetch);
+    expect((await synthesizeSpeech("Привет", "piper-dmitri")).size).toBe(2);
+    expect(fetch.mock.calls[0][0]).toBe("/api/voice/speech");
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({ text: "Привет", voice: "piper-dmitri" });
+    await expect(synthesizeSpeech("Фраза", "ru-RU-SvetlanaNeural")).rejects.toThrow("другой голос");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
-
-  it("нормализует текст перед синтезом: единицы и слэши — словами", async () => {
-    const bodies: string[] = [];
-    vi.stubGlobal(STREAM_G_FETCH, vi.fn(async (_path: unknown, init?: RequestInit) => {
-      if (init && init.body) bodies.push(String(init.body));
-      return new Response(JSON.stringify(STREAM_OK), { status: 200 });
-    }));
-    class FakeAudio2 {
-      onended: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      play = async () => {};
-      pause = () => {};
-      removeAttribute = () => {};
-      constructor(_src: string) {}
-    }
-    vi.stubGlobal(STREAM_G_AUDIO, FakeAudio2);
-    const hex = (s: string) =>
-      Array.from(new TextEncoder().encode(s))
-        .map((b) => b.toString(16).padStart(2, "0")).join("");
-
-    render(<TaskResultSpeech text="Звук через ~1-2 с после нажатия. Пауза/стоп работают." label={STREAM_LABEL} />);
-    await act(async () => {
-      screen.getByRole(STREAM_ROLE_BUTTON, STREAM_NAME_OPT).click();
-    });
-    await waitFor(() => expect(bodies.length).toBeGreaterThan(0));
-    // в синтез уходят развёрнутые единицы и «или» вместо слэша
-    expect(bodies[0]).toContain(hex("примерно одну-две секунды"));
-    expect(bodies[0]).toContain(hex("Пауза или стоп работают"));
+  it("не принимает пустые записи и не делает запросы с подменой голоса", async () => {
+    const fetch = vi.fn(async () => new Response(null, { headers: {
+      "X-Speech-Voice": "ru-RU-DmitryNeural", "Content-Type": "audio/mpeg",
+    } }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(synthesizeSpeech("Привет", "ru-RU-DmitryNeural")).rejects.toThrow("Пустая");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
-
-  // T478 v3: сломанный фрагмент (ошибка до старта звучания) — не тихий
-  // пропуск, а переход на браузерный голос для остатка текста.
-  it("сломанный фрагмент без старта — остаток дочитывает браузерный голос", async () => {
-    const bodies: string[] = [];
-    vi.stubGlobal(STREAM_G_FETCH, vi.fn(async (_path: unknown, init?: RequestInit) => {
-      if (init && init.body) bodies.push(String(init.body));
-      return new Response(JSON.stringify(STREAM_OK), { status: 200 });
-    }));
+  it("следующая фраза готовится заранее и воспроизводится без повторного запроса", async () => {
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockResolvedValue(blob());
+    render(<TaskResultSpeech text={long} />);
+    click("Прослушать");
+    await waitFor(() => expect(Player.all).toHaveLength(1));
+    expect(synth).toHaveBeenCalledTimes(2);
+    await act(async () => Player.all[0].onended?.());
+    expect(Player.all).toHaveLength(2);
+    expect(synth).toHaveBeenCalledTimes(3);
+    await act(async () => { click("Остановить озвучивание"); });
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(Player.all[1].pause).toHaveBeenCalled();
+  });
+  it("сбой второго фрагмента сохраняет голос и точку повтора", async () => {
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockResolvedValueOnce(blob())
+      .mockRejectedValueOnce(new Error("Сеть недоступна")).mockResolvedValue(blob());
     const speak = vi.fn();
-    vi.stubGlobal("speechSynthesis", {
-      speak,
-      cancel: vi.fn(),
-      pause: vi.fn(),
-      resume: vi.fn(),
-      speaking: false,
-      pending: false,
-      getVoices: () => [],
-    });
-    vi.stubGlobal("SpeechSynthesisUtterance", class {
-      text: string;
-      lang = "";
-      rate = 1;
-      onstart: (() => void) | null = null;
-      onend: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      constructor(t: string) { this.text = t; }
-    });
-    class BrokenAudio {
-      onended: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      onplaying: (() => void) | null = null;
-      duration = Number.NaN;
-      constructor(public src: string) {}
-      play = async () => { this.onerror?.(); };
-      pause = () => {};
-      removeAttribute = () => {};
-    }
-    vi.stubGlobal(STREAM_G_AUDIO, BrokenAudio);
-
-    const long = STREAM_SENT.repeat(40);
-    render(<TaskResultSpeech text={long} label={STREAM_LABEL} />);
-    await act(async () => {
-      screen.getByRole(STREAM_ROLE_BUTTON, STREAM_NAME_OPT).click();
-    });
-    await waitFor(() => expect(speak).toHaveBeenCalled());
-    // Браузерный голос дочитывает С ПЕРВОГО (сломанного) фрагмента
-    const spoken = speak.mock.calls[0][0].text as string;
-    expect(spoken.length).toBeGreaterThan(0);
+    vi.stubGlobal("speechSynthesis", { speak });
+    render(<TaskResultSpeech text={"Начало. ".repeat(38) + "Продолжение текста. ".repeat(18)} />);
+    click("Прослушать");
+    await waitFor(() => expect(Player.all).toHaveLength(1));
+    await act(async () => Player.all[0].onended?.());
+    expect(screen.getByText("Сеть недоступна")).toBeTruthy();
+    click("Повторить фрагмент");
+    await waitFor(() => expect(Player.all).toHaveLength(2));
+    expect(synth.mock.calls[2].slice(0, 2)).toEqual(synth.mock.calls[1].slice(0, 2));
+    expect(synth.mock.calls[2][0]).not.toBe(synth.mock.calls[0][0]);
+    expect(speak).not.toHaveBeenCalled();
   });
-
-  // T478 v3: зависшее воспроизведение (onplaying был, onended не пришёл)
-  // не может остановить поток навсегда — watchdog конца двигает поток дальше.
-  it("фрагмент без onended пропускается watchdog-ом конца, поток идёт дальше", async () => {
-    const bodies: string[] = [];
-    vi.stubGlobal(STREAM_G_FETCH, vi.fn(async (_path: unknown, init?: RequestInit) => {
-      if (init && init.body) bodies.push(String(init.body));
-      return new Response(JSON.stringify(STREAM_OK), { status: 200 });
-    }));
-    class StickyAudio {
-      static instances: StickyAudio[] = [];
-      onended: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      onplaying: (() => void) | null = null;
-      duration = Number.NaN;
-      constructor(public src: string) {
-        StickyAudio.instances.push(this);
-      }
-      play = async () => {
-        queueMicrotask(() => this.onplaying?.());
-      };
-      pause = () => {};
-      removeAttribute = () => {};
-    }
-    vi.stubGlobal(STREAM_G_AUDIO, StickyAudio);
-
-    const long = "Предложение потока для проверки зависания. ".repeat(30);
-    render(<TaskResultSpeech text={long} label={STREAM_LABEL} />);
+  it("закрытие ошибки возвращает кнопку чтения и сохраняет выбранный голос", async () => {
+    const key = "assistant.taskSpeech.neuralVoice";
+    localStorage.setItem(key, "ru-RU-DmitryNeural");
+    const failure = "Сервис Microsoft не ответил за две попытки";
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockRejectedValueOnce(new Error(failure));
+    render(<TaskResultSpeech text={long} label="Прослушать блок" compact />);
+    await act(async () => { click("Прослушать блок"); });
+    expect(screen.getByRole("status").textContent).toBe("Microsoft не ответил");
+    expect(screen.getByRole("status").title).toBe(failure);
+    expect(screen.getByRole("button", { name: "Повторить фрагмент" })).toBeTruthy();
+    click("Закрыть сообщение об озвучивании");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Повторить фрагмент" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Прослушать блок" })).toBeTruthy();
+    expect(localStorage.getItem(key)).toBe("ru-RU-DmitryNeural");
+    expect(synth).toHaveBeenCalledTimes(1);
+  });
+  it("пауза не заканчивается сама и зависший звук не пропускает текст", async () => {
     vi.useFakeTimers();
-    await act(async () => {
-      screen.getByRole(STREAM_ROLE_BUTTON, STREAM_NAME_OPT).click();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
-    });
-    expect(StickyAudio.instances.length).toBe(1);
-    // 60 с (нет метаданных длительности) + запас
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(62000);
-    });
-    expect(StickyAudio.instances.length).toBeGreaterThanOrEqual(2);
-    vi.useRealTimers();
+    vi.spyOn(api, "synthesizeSpeech").mockResolvedValue(blob());
+    render(<TaskResultSpeech text={long} />);
+    await act(async () => { click("Прослушать"); });
+    click("Поставить озвучивание на паузу");
+    await act(async () => vi.advanceTimersByTimeAsync(95000));
+    expect(Player.all).toHaveLength(1);
+    click("Продолжить озвучивание");
+    await act(async () => vi.advanceTimersByTimeAsync(16000));
+    expect(screen.getByRole("button", { name: "Повторить фрагмент" })).toBeTruthy();
+    expect(Player.all).toHaveLength(1);
+  });
+  it("новый блок отменяет подготовку старого и не допускает обратного захвата плеера", async () => {
+    let finish!: (value: Blob) => void;
+    const synth = vi.spyOn(api, "synthesizeSpeech")
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(blob());
+    render(<><TaskResultSpeech text="Первый" label="Один" /><TaskResultSpeech text="Второй" label="Два" /></>);
+    await act(async () => { click("Один"); });
+    await act(async () => { click("Два"); });
+    await act(async () => finish(blob()));
+    expect(synth.mock.calls[0][2]?.aborted).toBe(true);
+    expect(Player.all).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Один" })).toBeTruthy();
+  });
+  it("браузер читает весь ответ одним и тем же голосом", async () => {
+    localStorage.setItem("assistant.taskSpeech.neuralVoice", "browser");
+    const voice = { name: "Первый", lang: "ru-RU" };
+    const speak = vi.fn();
+    const getVoices = vi.fn().mockReturnValueOnce([voice]).mockReturnValue([{ name: "Второй", lang: "ru" }]);
+    vi.stubGlobal("speechSynthesis", { speak, cancel: vi.fn(), getVoices });
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
+    render(<TaskResultSpeech text={long} />);
+    await act(async () => { click("Прослушать"); });
+    await act(async () => speak.mock.calls[0][0].onend());
+    expect(speak.mock.calls.map(([u]) => u.voice)).toEqual([voice, voice]);
+    expect(getVoices).toHaveBeenCalledTimes(1);
+  });
+  it("при зависании Microsoft можно включить локальную озвучку, поздний ответ не запустится", async () => {
+    vi.useFakeTimers();
+    const key = "assistant.taskSpeech.neuralVoice";
+    localStorage.setItem(key, "ru-RU-DmitryNeural");
+    let finish!: (value: Blob) => void;
+    const synth = vi.spyOn(api, "synthesizeSpeech")
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValue(blob());
+    render(<TaskResultSpeech text="Договор готов." />);
+    await act(async () => { click("Прослушать"); });
+    await act(async () => vi.advanceTimersByTimeAsync(3100));
+    await act(async () => { click("Слушать локально · Денис"); });
+    expect(synth.mock.calls[0][2]?.aborted).toBe(true);
+    expect(synth.mock.calls[1].slice(0, 2)).toEqual([synth.mock.calls[0][0], "piper-denis"]);
+    await act(async () => finish(blob()));
+    expect(Player.all).toHaveLength(1);
+    await act(async () => Player.all[0].onended?.());
+    expect(localStorage.getItem(key)).toBe("ru-RU-DmitryNeural");
+    expect((screen.getByLabelText("Выбрать голос для озвучивания") as HTMLSelectElement).value)
+      .toBe("ru-RU-DmitryNeural");
+  });
+  it("ожидание словаря не даёт подменить пример проверки текстом результата", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem("assistant.taskSpeech.neuralVoice", "ru-RU-DmitryNeural");
+    let ready!: () => void;
+    vi.mocked(speechRu.loadStressDictionary).mockReturnValue(new Promise(resolve => { ready = resolve; }));
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockReturnValueOnce(new Promise(() => {})).mockResolvedValue(blob());
+    render(<TaskResultSpeech text="Текст результата не отправлять." />);
+    click("Произношение");
+    fireEvent.change(screen.getByLabelText("Пример для проверки"), { target: { value: "Два слова" } });
+    await act(async () => { click("Проверить голос"); });
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(screen.queryByText(/Слушать локально/)).toBeNull();
+    await act(async () => ready());
+    await act(async () => vi.advanceTimersByTimeAsync(3100));
+    await act(async () => { click("Слушать локально · Денис"); });
+    expect(synth.mock.calls.map(args => args[0])).toEqual(["Два слова", "Два слова"]);
+  });
+  it("после ошибки читает локально с места обрыва, без повтора начала и подмены настроек", async () => {
+    const key = "assistant.taskSpeech.neuralVoice";
+    localStorage.setItem(key, "ru-RU-DmitryNeural");
+    const save = vi.spyOn(api, "setVoice");
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockResolvedValueOnce(blob())
+      .mockRejectedValueOnce(new Error("Microsoft не ответил")).mockResolvedValue(blob());
+    render(<TaskResultSpeech text={"Начало. ".repeat(14) + "Середина. ".repeat(32)} />);
+    await act(async () => { click("Прослушать"); });
+    await act(async () => Player.all[0].onended?.());
+    expect(Player.all).toHaveLength(1);
+    await act(async () => { click("Продолжить локально · Денис"); });
+    expect(synth.mock.calls[2].slice(0, 2)).toEqual([synth.mock.calls[1][0], "piper-denis"]);
+    expect(synth.mock.calls[3][1]).toBe("piper-denis");
+    expect(synth.mock.calls[2][0]).not.toBe(synth.mock.calls[0][0]);
+    expect(localStorage.getItem(key)).toBe("ru-RU-DmitryNeural");
+    expect(save).not.toHaveBeenCalled();
+  });
+  it("проверяет голос и словарь на примере без отправки текста результата", async () => {
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockResolvedValue(blob());
+    render(<TaskResultSpeech text="Это личный результат." />);
+    click("Произношение");
+    fireEvent.change(screen.getByLabelText("Словарь произношения"), { target: { value: "замок = зАмок" } });
+    fireEvent.change(screen.getByLabelText("Пример для проверки"), { target: { value: "Замок, 2 задачи." } });
+    await act(async () => { click("Проверить голос"); });
+    expect(synth.mock.calls[0].slice(0, 2)).toEqual(["за́мок, две задачи.", "piper-denis"]);
+    await act(async () => Player.all[0].onended?.());
+    expect(screen.getByLabelText("Словарь произношения")).toBeTruthy();
+    await act(async () => { click("Прослушать"); });
+    expect(synth.mock.calls[1][0]).toBe("Это личный результат.");
+  });
+  it("озвучивает единицы, личные замены и скорость из настроек", async () => {
+    const synth = vi.spyOn(api, "synthesizeSpeech").mockResolvedValue(blob());
+    render(<TaskResultSpeech text="Звук через ~1-2 с. OMS." />);
+    click("Произношение");
+    fireEvent.change(screen.getByLabelText("Словарь произношения"), { target: { value: "OMS = омс" } });
+    fireEvent.change(screen.getByLabelText("Скорость чтения"), { target: { value: "1.25" } });
+    await act(async () => { click("Прослушать"); });
+    expect(synth.mock.calls[0][0]).toContain("примерно одну-две секунды. омс.");
+    expect(Player.all[0].playbackRate).toBe(1.25);
   });
 });

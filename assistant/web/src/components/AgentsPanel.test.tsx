@@ -29,3 +29,14 @@ describe("AgentsPanel (фаза C)", () => {
     expect(screen.getByText("Новые задачи не берёт")).toBeTruthy();
   });
 });
+
+it("открывает текущую задачу по названию", async () => {
+  const open = vi.fn();
+  vi.mocked(getHealth).mockResolvedValue({ leases: {
+    "2026-12-15-T123": { agent: "claude#1", started: "2026-12-15T11:00:00", stale: false },
+  }} as never);
+  render(<AgentsPanel onClose={vi.fn()} onOpenDiagnostics={vi.fn()} onOpenTask={open}
+    tasks={[{ id: "2026-12-15-T123", text: "Сверить данные", status: "in_progress", tags: [] }]} />);
+  (await screen.findByRole("button", { name: /Сверить данные/ })).click();
+  expect(open).toHaveBeenCalledWith("2026-12-15-T123");
+});

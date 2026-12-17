@@ -1,3 +1,4 @@
+import { byNewest } from "./taskSort";
 import type {
   AgentProfile,
   ContextDoc,
@@ -27,7 +28,7 @@ try {
 // задачи прежних данных у панели нет (mount делает setTask(null)) — панель
 // навсегда оставалась на «Загрузка…», пока владелец не перезагружал страницу
 // (баг 06.11, T467).
-const etagCache = new Map<string, { etag: string; data: unknown }>();
+const etagCache = new Map<string, CachedResponse>();
 const ETAG_CACHE_MAX = 300;
 
 export function tasksWebSocketUrl(): string {
@@ -36,7 +37,11 @@ export function tasksWebSocketUrl(): string {
   return url.toString();
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+type CachedResponse = { etag: string; data: unknown };
+
+async function api<T>(
+  path: string, init?: RequestInit, decode?: (body: unknown, cached?: CachedResponse) => T,
+): Promise<T> {
   // T503: весь /api/* на не-loopback требует токен (middleware сервера) —
   // шлём его на любой /api/*, не только /api/bridge/*.
   if (path.startsWith("/api/")) {
@@ -62,8 +67,9 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) throw new Error((await res.text()) || res.statusText);
   if (!isGet) return res.json() as Promise<T>;
   const etag = res.headers.get("ETag");
-  if (!etag) return res.json() as Promise<T>;
-  const data = await res.json();
+  const body = await res.json();
+  const data = decode ? decode(body, cached) : body;
+  if (!etag) return data as T;
   if (etagCache.has(path)) etagCache.delete(path);
   etagCache.set(path, { etag, data });
   // LRU: при переполнении вытесняем самые старые записи
@@ -219,8 +225,55 @@ export type GoalView = {
     to_version: number;
   }[];
   decisions_needed?: string[];
+  // текущая итерация: задача, её статус и исход верификации (goal_loop.goal_view)
+  iteration?: {
+    task_id: string | null;
+    status: string;
+    assignee: string;
+    current_step: string;
+    result_outcome: string;
+    result?: string;
+    verified: boolean | null;
+    blockers: { id: string; title: string; status: string }[];
+  };
 };
+export type GoalProgram = { months: number; daily_tasks: number; monthly_profit?: number | null };
+export type GoalIdea = { title: string; reason: string; kind: string; ref: string; rejected: boolean;
+  score?: number | null; factor?: number; risk: string; gain?: number; hours?: number };
+export type GoalLearning = {
+  applied: number;
+  reports: number;
+  sources: Record<string, { at?: string; error?: string; revision?: string }>;
+  models: { key: string; name: string; state: "active" | "waiting" | "diversity" | "quarantined";
+    samples: number; minimum: number; validation?: number; loss?: number; baseline?: number; metric: string }[];
+  archive?: {
+    screens: number; ideas: number; portfolios: number; updated: string; rejected: number;
+    counts: Record<string, number>; source: string;
+    reasons: { text: string; count: number }[];
+    candidates: { idea: string; title?: string; trial: string; version: string; sessions: number; trades: number;
+      base: number; stress: number; drawdown: number; estimate?: number | null }[];
+  } | null;
+};
+export const goalLearning = (id: string) => api<GoalLearning>(`/api/goals/${id}/learning`);
+export type GoalResearch = { task_id: string; hypothesis: string; finding: string;
+  method: string; verdict: string; refs: string[]; verified_by: string; opportunities: GoalIdea[] };
+type MonthlyResult = { month: string; revenue: number; costs: number; net: number; ref: string };
+export type GoalPortfolio = {
+  window_used: number; day_used: number; method: string;
+  roadmap: { at: string; objective: string }[];
+  queue: GoalIdea[];
+  tools: { title: string; artifact: string; task_id: string }[];
+  economics: Partial<Record<"actual" | "sandbox" | "backtest", MonthlyResult>>;
+  stats: { reviewed?: number; explored?: number; discarded?: number; rejected?: number;
+    algorithms?: number; tools?: number; prototypes?: number; sales?: number; pending?: number;
+    model?: { validation: number; loss: number; baseline: number } | null };
+  summaries: { at: string; reviewed: number; rejected: number; tools: number;
+    opportunities: number; algorithms: number; prototypes: number; sales: number }[];
+};
+export const goalResearch = (id: string, offset = 0) =>
+  api<{ items: GoalResearch[]; total: number }>(`/api/goals/${id}/research?offset=${offset}`);
 export type GoalRun = {
+  waiting_until?: string;
   run_id: string;
   goal_id: string;
   stage: string; // planned | executing | verifying | needs_owner | achieved | not_achieved
@@ -230,7 +283,26 @@ export type GoalRun = {
   next_action: string;
   started_at?: string;
 };
+export type GoalSearch = {
+  global_remaining?: number;
+  pilot?: { start: string; end: string; days: number; counts: number[]; empty: boolean;
+    source: string; suggestion: string;
+    recheck?: { source: string; changed: number; candidates: string[] } | null } | null;
+  criteria?: string[];
+  used: number; remaining: number; focus: string; warning: string;
+  window_expired: boolean; window_hours: number; max_iterations: number;
+  latest: string; suggestion: string; task_status?: string;
+  completed_steps: number; current_step: string;
+  reason: string; question: string; options: string[];
+  history: {
+    hypothesis: string; finding: string; progress_kind: string; observed: number;
+    task_id?: string; checked_at: string; evidence_refs: string[];
+  }[];
+};
 export type Goal = {
+  program?: GoalProgram | null;
+  portfolio?: GoalPortfolio | null;
+  search?: GoalSearch | null;
   goal_id: string;
   revision: number;
   title: string;
@@ -272,17 +344,23 @@ export const listGoals = () => api<{ goals: Goal[] }>("/api/goals");
 export const getGoal = (id: string) => api<Goal>(`/api/goals/${id}`);
 export const goalAction = (id: string, action: string) =>
   api<Goal>(`/api/goals/${id}/${action}`, { method: "POST" });
-export const goalNextIteration = (id: string) =>
-  api<Goal>(`/api/goals/${id}/next-iteration`, { method: "POST" });
+export const goalNextIteration = (id: string, answer: {
+  answer: string; revision: number; renew_window?: boolean; max_iterations?: number; program?: GoalProgram;
+}) => api<Goal>(`/api/goals/${id}/next-iteration`, {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(answer),
+});
 export const goalEvaluate = (
   id: string,
   observed_value: number,
   evidence_refs: string[],
+  task_id: string,
+  report?: Record<string, unknown>,
 ) =>
   api<Goal>(`/api/goals/${id}/evaluate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ observed_value, evidence_refs }),
+    body: JSON.stringify({ observed_value, evidence_refs, task_id, report }),
   });
 export const goalTimeline = (id: string) =>
   api<{ goal_id: string; timeline: GoalTimelineEntry[] }>(
@@ -366,6 +444,28 @@ export const acceptTestArtifact = (
     body: JSON.stringify({ plan_id: planId, artifact_id: artifactId, decision }),
   });
 
+// Сохраняем полный снимок вместе с ETag. Старый сервер, первый запрос
+// и истёкшая база возвращают обычный массив. Дельту отдельно не кэшируем.
+function decodeBoard(body: unknown, cached?: CachedResponse): Task[] {
+  if (Array.isArray(body)) return body;
+  const patch = body as { base: string; changed: Task[]; removed: string[] };
+  if (!cached || !Array.isArray(cached.data) || patch?.base !== cached.etag ||
+      !Array.isArray(patch.changed) || !Array.isArray(patch.removed)) {
+    throw new Error("Не удалось сверить список задач");
+  }
+  const tasks = new Map<string, Task>(cached.data.map((t: Task) => [t.id, t]));
+  for (const id of patch.removed) tasks.delete(id);
+  for (const task of patch.changed) tasks.set(task.id, task);
+  return [...tasks.values()].sort(byNewest);
+}
+
+let boardRequest: Promise<Task[]> | undefined;
+
+// Старые версии сервера очищали assignee при освобождении задачи и
+// не передавали автора результата в краткой карточке.
+export const listResultAuthors = () =>
+  api<{ results: { task_id: string; saved_by: string }[] }>("/api/results");
+
 export const listTasks = (params?: { status?: string; tag?: string; q?: string }) => {
   const qs = new URLSearchParams();
   if (params?.status) qs.set("status", params.status);
@@ -373,7 +473,12 @@ export const listTasks = (params?: { status?: string; tag?: string; q?: string }
   if (params?.q) qs.set("q", params.q);
   // brief=1: лёгкие карточки без notes/history (T442) — список 24.5 МБ -> ~1 МБ
   qs.set("brief", "1");
-  return api<Task[]>("/api/tasks?" + qs.toString());
+  if (qs.size > 1) return api<Task[]>("/api/tasks?" + qs.toString());
+  qs.set("changes", "1");
+  // Доска, диагностика и повторное монтирование могут запросить один снимок.
+  boardRequest ??= api<Task[]>("/api/tasks?" + qs.toString(), { cache: "no-store" }, decodeBoard)
+    .finally(() => { boardRequest = undefined; });
+  return boardRequest;
 };
 
 /** Карточка задачи целиком; null почти не встречается (только если 304
@@ -422,6 +527,9 @@ export type TaskResultContract = {
   attempt_id?: string;
 };
 export type TaskResultFull = {
+  versions?: import("./components/VersionDiff").Revision[];
+  rework_log?: {at:string; comment:string}[];
+  assessment?: {question:string; warnings:string[]; refs:{id:string; found:boolean}[]; external:number; proof_count:number};
   task_id: string;
   result: TaskResultContract;
   evidence?: { artifacts?: Record<string, "intact" | "missing" | "invalid"> };
@@ -1257,6 +1365,7 @@ export const getContext = () => api<ContextDoc[]>("/api/context");
 
 export type ContextHit = {
   kind: string;
+  updated?: string | null;
   path: string;
   title: string;
   score: number;
@@ -1266,12 +1375,28 @@ export type ContextHit = {
   task_id?: string;
 };
 
-export const searchContext = (query: string, limit = 8, opts?: { signal?: AbortSignal }) =>
-  api<ContextHit[]>(`/api/context/search?q=${encodeURIComponent(query)}&limit=${limit}`, { signal: opts?.signal });
+export type SearchResults = {
+  items: ContextHit[];
+  counts: Record<string, number>;
+  next_offset: number | null;
+};
 
-export const readContext = (file: string) =>
+export const searchContext = (query: string, limit = 8,
+  opts?: { signal?: AbortSignal; kind?: string; order?: string; offset?: number }) => {
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  if (opts?.kind) {
+    params.set("browse", "1");
+    params.set("kind", opts.kind);
+    params.set("order", opts.order ?? "relevance");
+    params.set("offset", String(opts.offset ?? 0));
+  }
+  return api<ContextHit[] | SearchResults>(`/api/context/search?${params}`, { signal: opts?.signal });
+};
+
+export const readContext = (file: string, signal?: AbortSignal) =>
   api<{ content: string }>(
     `/api/context/${file.split("/").map(encodeURIComponent).join("/")}`,
+    { signal },
   );
 
 export const inboxUrl = (file: string) =>
@@ -1318,6 +1443,7 @@ export type Health = {
     expired_lease?: string[];
     no_lease?: string[];
     backoff?: string[];
+    starved?: string[];
     error?: boolean;
   };
   /** Живые аренды: task_id -> агент, время claim и срок аренды. */
@@ -1365,6 +1491,9 @@ export type ReqMetric = {
 };
 
 export type ReqMetricsView = {
+  index?: string;
+  pressure?: {load_per_cpu: number; available_mb: number | null; reasons: string[]; limited: boolean};
+  slow?: {route:string; target_ms:number; p95_ms:number; count:number}[];
   since?: number;
   window_s?: number;
   routes?: ReqMetric[];
@@ -1780,106 +1909,27 @@ export const sendEmail = (id: string, p: { to: string; subject: string; body: st
     body: JSON.stringify(p),
   });
 
-// --- Озвучивание результатов (T348): живой нейроголос edge-tts ---------
-// Синтез идёт на машине сервера: bridge exec собирает текст из hex и
-// запускает edge-tts, mp3 кладётся в state/inbox и проигрывывается
-// браузером как обычный <audio> — пауза и стоп работают нативно.
+export const listSpeechVoices = () => api<{ local: string[] }>("/api/voice/voices");
 
-const TTS_TEXT_LIMIT = 15000;
-
-/** Текст в hex: сервер собирает его обратно через xxd -r -p. */
-function textToHex(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let hex = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    hex += bytes[i].toString(16).padStart(2, "0");
-  }
-  return hex;
-}
-
-// T684 (уточнение «до сих пор голос не мужской»): Дмитрий выборочно
-// отклоняется Microsoft — NoAudioReceived на отдельных текстах («правок»,
-// «Да, окончательно»; проверено живыми прогонами 11.11), Светлана и Остап
-// те же фразы читают. Мужской запасной нейроголос: украинский Остап читает
-// русский текст — озвучка остаётся мужской, пока жив хотя бы один из двух.
-const MALE_RU_NEURAL_RE = /^ru-RU-(Dmitry|Dmytro)/i;
-const MALE_NEURAL_FALLBACK = "uk-UA-OstapNeural";
-
-/** Синтез речи нейроголосом: возвращает имя mp3 в state/inbox. */
-export const synthesizeSpeech = async (text: string, voice: string): Promise<string> => {
-  const safeVoice = /^[A-Za-z0-9-]+$/.test(voice) ? voice : "ru-RU-DmitryNeural";
-  const clipped = text.length > TTS_TEXT_LIMIT ? text.slice(0, TTS_TEXT_LIMIT) : text;
-  const bytes = new TextEncoder().encode(clipped);
-  let hash = 5381;
-  for (let i = 0; i < bytes.length; i += 1) {
-    hash = ((hash * 33) ^ bytes[i]) >>> 0;
-  }
-  const id = safeVoice + "-" + hash.toString(16) + "-" + bytes.length.toString(16);
-  const file = "tts-" + id + ".mp3";
-  const reqFile = "state/runtime/tts-req-" + id + ".txt";
-  const synth = (voiceId: string, out: string, attempts: number): Promise<string> => {
-    const cmd = [
-      // T684: готовый фрагмент не пересинтезируем — повторное прослушивание
-      // не тратит квоту Microsoft, и троттлинг реже застаёт фолбэк.
-      "test -s state/inbox/" + out,
-      "printf %s " + textToHex(clipped) + " | xxd -r -p > " + reqFile,
-      "state/runtime/tts-venv/bin/edge-tts --voice " + voiceId + " --file " + reqFile
-        + " --write-media state/inbox/" + out,
-      "rm -f " + reqFile,
-      // T478 v3: edge-tts при NoAudioReceived успевает создать ПУСТОЙ mp3 и
-      // упасть; гарантируем непустой файл — иначе браузер получил бы битый
-      // фрагмент (молчаливый пропуск в плеере).
-      "test -s state/inbox/" + out,
-    ].join(" && ");
-    // edge-tts периодически отвечает NoAudioReceived (троттлинг Microsoft) —
-    // без повтора каждая такая фраза сбрасывала озвучку на роботизированный
-    // запасной голос браузера. Окна троттлинга короткие и непредсказуемые:
-    // пять попыток с растущей паузой, паузы 19.5 с суммарно — в пределах
-    // клиентского потолка 45 с.
-    const run = async (): Promise<string> => {
-      const result = await api<BridgeExecResult>("/api/bridge/exec", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // T478: edge-tts при сетевом ступоре висит молча - 240 с на попытку
-        // означали до ~12 минут тишины в озвучке. 20 с хватает короткой фразе
-        // с запасом (живые провалы NoAudioReceived приходят за 1-2 с),
-        // зависший синтез обрывается и идёт следующая попытка.
-        body: JSON.stringify({ cmd, timeout_s: 20 }),
-      });
-      if (result.exit_code === 0 && !result.timed_out) return out;
-      throw new Error(
-        (result.stderr || result.stdout || "edge-tts failed").slice(0, 200),
-      );
-    };
-    const chain = async (): Promise<string> => {
-      let lastError: Error | null = null;
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
-        if (attempt > 0) {
-          await new Promise((resolve) => setTimeout(resolve, [1000, 2500, 5000, 8000][attempt - 1]));
-        }
-        try {
-          return await run();
-        } catch (e) {
-          lastError = e instanceof Error ? e : new Error(String(e));
-        }
-      }
-      throw lastError ?? new Error("edge-tts failed");
-    };
-    return chain();
-  };
-
+// Плеер получает готовый звук. Текст не попадает в команды и каталог вложений.
+export async function synthesizeSpeech(text: string, voice: string, signal?: AbortSignal): Promise<Blob> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
   try {
-    return await synth(safeVoice, file, 5);
-  } catch (err) {
-    // T684: у Дмитрия падение зависит от текста, а не от времени (проверено
-    // живыми прогонами) — ретраи того же голоса не помогают. Мужской
-    // запасной: Остап, чтобы озвучка не срывалась в женский голос браузера.
-    if (!MALE_RU_NEURAL_RE.test(safeVoice)) throw err;
-    const maleFile = "tts-" + MALE_NEURAL_FALLBACK + "-"
-      + hash.toString(16) + "-" + bytes.length.toString(16) + ".mp3";
-    return await synth(MALE_NEURAL_FALLBACK, maleFile, 3);
+    const token = localStorage.getItem("assistant.bridgeToken");
+    if (token) headers["x-assistant-token"] = token;
+  } catch { /* локальная вкладка без постоянного хранилища */ }
+  const response = await fetch("/api/voice/speech", {
+    method: "POST", headers, signal, body: JSON.stringify({ text, voice }),
+  });
+  if (!response.ok) {
+    const info = await response.json().catch(() => null);
+    throw new Error(typeof info?.detail === "string" ? info.detail : "Не удалось получить аудио");
   }
-};
+  if (response.headers.get("X-Speech-Voice") !== voice) throw new Error("Сервер вернул другой голос");
+  const audio = await response.blob();
+  if (!audio.size || !audio.type.startsWith("audio/")) throw new Error("Пустая аудиозапись");
+  return audio;
+}
 
 // --- Workflow / этапы / качество / профили / знания (Фазы 2-6, T384) ---
 
@@ -2286,7 +2336,9 @@ export const saveChiefDayPlan = (area: ChiefArea, day: string, revision: number,
   chiefWrite<ChiefDayPlan>(dayPlanPath(area, day), "PUT", { revision, text });
 export const controlChiefDayPlan = (area: ChiefArea, day: string, revision: number, action: ChiefDayPlanAction) =>
   chiefWrite<ChiefDayPlan>(dayPlanPath(area, day), "POST", { revision, action });
-export type ChiefUnlinkedTask = { id: string; title: string; status: string };
+export type ChiefUnlinkedTask = {
+  id: string; title: string; status: string; source_status?: string; question?: string;
+};
 export const getChiefUnlinkedTasks = (area: ChiefArea) =>
   api<ChiefUnlinkedTask[]>(`${chiefApi}/unlinked-tasks?area=${area}`);
 export const getChiefDetails = (id: string) =>
@@ -2378,7 +2430,7 @@ export type WasteFinding = {
   usage: Record<string, unknown>; last_execution?: string;
   dependencies: string[]; risk: "low" | "medium" | "high";
   proposed_action: "keep" | "merge" | "archive" | "disable" | "review";
-  status: "proposed" | "dismissed" | "approved";
+  status: "proposed" | "dismissed" | "approved" | "stale";
   reason: string; expected_gain_basis: string;
   revisit_if?: string | null; created_at: string; updated_at: string;
   actor?: string;
@@ -2395,7 +2447,7 @@ export type OptimizationPreview = {
   warnings: string[]; executable: boolean; note: string;
 };
 export const getOptimizationFindings = (kind = "", status = "") => {
-  const q = new URLSearchParams();
+  const q = new URLSearchParams({ live: "true" });
   if (kind) q.set("kind", kind);
   if (status) q.set("status", status);
   const qs = q.toString();
@@ -3149,7 +3201,7 @@ export const bulkInbox = (
   action: "archive" | "classify" | "email-seen",
   value = "",
 ) =>
-  api<{ action: string; results: Array<{ item_id: string; ok: boolean; repeated?: boolean; error?: string }>; ok_count: number }>(
+  api<{ action: string; results: Array<{ item_id: string; ok: boolean; repeated?: boolean; mailbox_seen?: boolean; error?: string }>; ok_count: number }>(
     "/api/inbox/bulk",
     {
       method: "POST",
@@ -3560,3 +3612,26 @@ export const verifyBugFix = (caseId: string, fixDiff: string, force?: boolean) =
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fix_diff: fixDiff, force }),
   });
+
+export type InboxTarget = { id: string; version: number };
+export type InboxPreview = { matches: number; targets: InboxTarget[]; examples: {title: string; eligible: boolean}[] };
+const ownerPost = <T,>(url: string, body: unknown) => api<T>(url, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+export const previewRule = (rule: Omit<InboxRule, "id">, scope: string) =>
+  ownerPost<InboxPreview>("/api/inbox/rules/preview", { rule, scope });
+export const applyRule = (rule: InboxRule, scope: string, targets: InboxTarget[]) =>
+  ownerPost<{applied: number; skipped: number; read_failed: number; reversible: InboxTarget[]}>("/api/inbox/rules/apply", {rule, scope, targets});
+export const explainInbox = (id: string, scope: string) =>
+  api<{rows: {id: string; value: string; reason: string}[]}>("/api/inbox/" + encodeURIComponent(id) + "/rules?scope=" + scope);
+
+export const savePreference = (text: string, tags: string[]) => ownerPost("/api/learning/rules", {text,tags});
+export const removePreference = (id: string) => ownerPost("/api/learning/rules/" + encodeURIComponent(id) + "/delete", {});
+export type DailyOverview = {
+  promises: {mine:boolean; who:string; text:string; due?:string}[];
+  waiting_count: number; registry_ok: boolean;
+  waiting: {title:string; at:string; source:"inbox"|"duty"; id?:string}[];
+  events: {title:string; at:string; host?:string; tasks:string[]; history:{title:string; at:string; findings:number}[]}[];
+};
+export const getDayOverview = () => api<DailyOverview>("/api/overview/day");
+export const getDutyThreads = () => api<{threads: import("./components/ThreadRegistry").DutyThread[]; updated_at?:string}>("/api/duty/threads");

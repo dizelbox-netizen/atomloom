@@ -294,3 +294,23 @@ def test_api_findings_analyze_decision_preview(tmp_path, monkeypatch):
     assert r.status_code == 200
     assert r.json()["executable"] is False
     assert (config.TASKS / "api-1.md").read_text(encoding="utf-8") == before
+
+
+def test_live_queue_detects_new_and_resolved_without_full_scan(tmp_path, monkeypatch):
+    _prep(tmp_path, monkeypatch)
+    a = _write_task("a", text="Проверить планирование очереди уведомлений")
+    _write_task("b", text="Проверить планирование очереди уведомлений")
+    fresh = optimization.list_findings(kind="duplicate-task", status="proposed", live=True)
+    assert len(fresh) == 1 and optimization.load_findings() == []
+    assert optimization.preview(fresh[0]["id"])["executable"] is False
+    optimization.decide(fresh[0]["id"], "dismiss")
+    assert not optimization.list_findings(kind="duplicate-task", status="proposed", live=True)
+    optimization.analyze()
+    a.write_text(a.read_text().replace("status: open", "status: done"))
+    live = optimization.list_findings(status="proposed", live=True)
+    assert not any("a" in f["object_refs"] for f in live)
+
+
+def test_one_failure_is_not_a_repeated_failure():
+    assert optimization._find_repeated_failures([
+        dict(id="a", status="open", attempts=1, agent_fail_at={"codex": "2026-01-01"})]) == []

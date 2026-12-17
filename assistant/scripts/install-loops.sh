@@ -13,6 +13,7 @@ fi
 SERVER_ONLY=false
 [ "${1:-}" = --server-only ] && SERVER_ONLY=true
 cd "$(dirname "$0")"
+mkdir -p ../state/logs ../state/runtime
 LAUNCH_DIR="${ASSISTANT_LAUNCH_DIR:-$HOME/Library/LaunchAgents}"
 
 # сам сервер (o3.assistant.server) — тоже launchd: переживает сессии и перезагрузку

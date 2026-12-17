@@ -39,13 +39,18 @@ if not EVAL_REPLAY and os.environ.get("ASSISTANT_NO_DOTENV", "0") != "1":
 # Все пути ниже вычисляются от STATE, поэтому переменная действует на весь
 # каталог (задачи, аренды, skills, knowledge, settings.json, кэши).
 _state_dir = os.environ.get("ASSISTANT_STATE_DIR", "")
-STATE = Path(_state_dir) if _state_dir else ROOT / "state"
+STATE = Path(_state_dir).expanduser().absolute() if _state_dir else ROOT / "state"
 TASKS = STATE / "tasks"
 INBOX = STATE / "inbox"
 KNOWLEDGE = STATE / "knowledge"
 CONTEXT = STATE / "context"
 META = STATE / "meta"
 RUNTIME = STATE / "runtime"
+LOGS = STATE / "logs"
+AUDIT = LOGS / "audit"
+DATABASES = STATE / "databases"
+ASSISTANT_DB_DIR = DATABASES / "assistant"
+MODELS = STATE / "models"
 LEASES = STATE / "leases"  # аренды задач (мультиагентная координация)
 SKILLS = STATE / "skills"  # типизированные задачи (навыки): skill.md + experience.md
 RESULTS = STATE / "results"  # структурированные результаты задач (этап 03, T515)
@@ -169,7 +174,7 @@ CONTACTS_FACT_TTL_DAYS = int(os.environ.get("ASSISTANT_CONTACTS_FACT_TTL_DAYS",
 # --- Живая карта проектов (промпт 23/30, T1519) ------------------------------
 # Навигационная карта связей task/skill/knowledge/decision/service/code_ref.
 # Выключение флага скрывает API и UI-панель (откат без удаления данных).
-GRAPH = STATE / "graph"  # ручные рёбра карты (edges.json); производные рёбра не хранятся
+GRAPH = STATE / "indexes" / "graph"  # ручные рёбра карты (edges.json); производные рёбра не хранятся
 GRAPH_ENABLED = os.environ.get("ASSISTANT_GRAPH_ENABLED", "1") != "0"
 
 # --- Quality Engine (Фаза 6, T384) ----------------------------------------
@@ -212,6 +217,14 @@ IMPROVE_ENABLED = os.environ.get("ASSISTANT_IMPROVE_ENABLED", "1") \
 # порождает задач-ревью.
 REVIEW_ENABLED = os.environ.get("ASSISTANT_REVIEW_ENABLED", "1") \
     .strip().lower() in ("1", "true", "yes", "on")
+
+# Сторож дедлока ревью (инцидент 07.12, T3349): задача-ревью лежит open,
+# а проверяемая висит в review (ревьюер пинован на агента, чей слот занят
+# родителем, ждущим это же ревью). Через UNPIN снимаем пин runner (ревью
+# может взять любой включённый агент), через FINAL финализируем результат
+# проверяемой задачи как completed_unverified — цепочка не висит вечно.
+REVIEW_STALL_UNPIN_S = int(os.environ.get("ASSISTANT_REVIEW_STALL_UNPIN_S", "900"))
+REVIEW_STALL_FINAL_S = int(os.environ.get("ASSISTANT_REVIEW_STALL_FINAL_S", "3600"))
 
 # Умные дайджесты (промпт 12/30, T1508): фоновый цикл утренней сборки+
 # доставки; send_enabled в настройках дайджеста управляет prod-рассылкой.
@@ -330,10 +343,10 @@ LEASE_BACKOFF_MAX_S = int(os.environ.get("ASSISTANT_LEASE_BACKOFF_MAX_S", "3600"
 AGENT_FAIL_COOLDOWN_S = int(os.environ.get("ASSISTANT_AGENT_FAIL_COOLDOWN_S", "60"))
 
 # --- Кэш, обучение, бэкапы ------------------------------------------------
-CACHE_DB = STATE / "meta" / "cache.db"
+CACHE_DB = ASSISTANT_DB_DIR / "cache.db"
 CACHE_DEFAULT_TTL_S = int(os.environ.get("ASSISTANT_CACHE_TTL_S", "900"))
 CACHE_MAX_ENTRIES = int(os.environ.get("ASSISTANT_CACHE_MAX_ENTRIES", "5000"))
-LEARNING_DB = STATE / "meta" / "learning.json"
+LEARNING_DB = MODELS / "learning.json"
 # Обучение на действиях владельца (P1-04, T1513): правила предпочтений.
 # Фича-флаг: 1 = включено (по умолчанию), 0 = захват и применение выключены.
 PREFERENCES_DB = STATE / "meta" / "preferences.json"
@@ -488,6 +501,8 @@ MCP_DISABLED: set[str] = set()
 
 
 def ensure_layout() -> None:
+    from server import data_layout
+    data_layout.ensure_directories(STATE)
     for d in STATE_DIRS:
         d.mkdir(parents=True, exist_ok=True)
 

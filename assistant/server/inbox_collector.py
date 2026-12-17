@@ -35,6 +35,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
+import time
 from datetime import datetime, timedelta, timezone
 
 from server import exchange_mail, inbox
@@ -171,7 +173,8 @@ def _ingest_row(row: dict, account: str = "") -> bool:
         source=_SOURCE,
         external_id=_external_id(row),
         title=(row.get("subject") or "").strip()[:250] or "(без темы)",
-        text=(row.get("body") or "")[:_MAX_TEXT],
+        # Правила проверяют текст до обрезки для хранения в карточке.
+        text=_email_clean_text(row.get("body") or "")[:inbox._MAX_INGEST_TEXT],
         sender=row.get("from_addr") or row.get("from_name") or "",
         received_at=received.isoformat(),
         scope="work",
@@ -270,8 +273,24 @@ def _mcp_json(result: dict) -> dict | list:
 
 def _cz_posts(channel: str) -> list[dict]:
     from server import mcp as mcp_mod
-    result = mcp_mod.call("chatzone", "get_channel_posts",
-                          {"channel": channel}, timeout_s=30)
+    # Иногда Чатзон снова отвечает 429 через указанную им секунду.
+    # Повторяем только чтение, с растущим интервалом и общим лимитом
+    # ожидания. Длинную паузу обработает следующий проход коллектора.
+    remaining = 60
+    for attempt in range(3):
+        try:
+            result = mcp_mod.call("chatzone", "get_channel_posts",
+                                  {"channel": channel}, timeout_s=30)
+            break
+        except mcp_mod.MCPError as ex:
+            if attempt == 2 or not re.search(r"HTTP (?:Error )?429\b", str(ex)):
+                raise
+            retry = re.search(r"Retry-After:\s*(\d+)", str(ex), re.IGNORECASE)
+            delay = max(4 ** attempt, int(retry.group(1)) if retry else 60)
+            if delay > remaining:
+                raise
+            time.sleep(delay)
+            remaining -= delay
     if not result.get("ok"):
         raise RuntimeError("chatzone get_channel_posts: not ok")
     data = _mcp_json(result)
@@ -292,6 +311,98 @@ def _cz_identity() -> dict:
                 username=str(user.get("username") or ""))
 
 
+# Посты ботов (MR-approval и др.) несут markdown-экранирование (\\[тег\\])
+# и автолинки <https://...>; в карточке это выглядит «псевдоэкранированным»
+# (уточнение владельца 03.12, T2916) — чистим при сборе.
+_CZ_ESCAPE_RE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!<>])")
+_CZ_AUTOLINK_RE = re.compile(r"<(https?://[^>\s]+)>")
+
+
+def _cz_clean_text(message: str) -> str:
+    """Снятие markdown-экранирования и распаковка автолинков <url>."""
+    cleaned = _CZ_AUTOLINK_RE.sub(r"\1", message)
+    return _CZ_ESCAPE_RE.sub(r"\1", cleaned)
+
+
+def _cz_title(message: str) -> str:
+    """Кандидат в заголовок: первая содержательная строка поста без URL
+    (строка-ссылка пропускается, URL внутри строки отрезается)."""
+    for raw in message.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if re.fullmatch(r"<https?://\S+>|https?://\S+", line):
+            continue
+        line = re.sub(r"<?https?://\S*>?", "", line).strip()
+        if line:
+            return _CZ_ESCAPE_RE.sub(r"\1", line)[:120]
+    return "(без текста)"
+
+
+# --- чистка текста письма (уточнение владельца 03.12 19:33, T2916) ---------------
+# Exchange отдаёт Text-версию HTML-письма: картинки-логотипы превращаются
+# в `[logo]<url>`, ссылки — в `[текст]<url>`, UTM-трекинг остаётся в URL.
+# Чистим при сборе; те же правила в рендере фронта (cleanEmailText) —
+# для уже собранных писем.
+
+_E_MD_LINK_RE = re.compile(r"\[([^\[\]\n]*)\][ \t]*<((?:https?://)[^>\s]+)>")
+_E_AUTOLINK_RE = re.compile(r"<((?:https?://)[^>\s]+)>")
+# иконко-подобный токен/метка письма: логотипы, icon-*, *.png, [hand-*],
+# одиночные значки [✓]/[✖] — мусор HTML-письма, а не текст; текстовые
+# скобки ([GitLab], [MSSQL], [core]) сохраняются
+_E_ICON_INNER = (
+    r"[^\]\n]*(?:logo|icon|avatar)[^\]\n]*"
+    r"|hand-[^\]\n]*"
+    r"|[^\]\n]*\.(?:png|jpe?g|gif)"
+    r"|[\u2713\u2716\u2714\u2715]+"
+    r"|image[^\]\n]*|img[^\]\n]*")
+_E_IMG_TOKEN_RE = re.compile(r"\[(?:%s)\]" % _E_ICON_INNER, re.IGNORECASE)
+_UTM_RE = re.compile(r"^(?:utm_[a-z_]+|mc_[a-z]+)=", re.IGNORECASE)
+_ALT_IMAGE_RE = re.compile(r"^(?:%s)$" % _E_ICON_INNER, re.IGNORECASE)
+
+
+def _strip_utm(url: str) -> str:
+    base, marker, fragment = url.partition("#")
+    path, _, query = base.partition("?")
+    kept = [pair for pair in query.split("&") if pair and not _UTM_RE.match(pair)]
+    return path + ("?" + "&".join(kept) if kept else "") + marker + fragment
+
+
+def _email_clean_text(text: str) -> str:
+    """Текст письма без трекинга: `[текст]<url>` превращается в `[текст](url)`
+    (кликабельная ссылка во фронте), ссылки-картинки (`[logo]<url>`, `[logo]`)
+    отбрасываются, UTM-параметры вырезаются, пустые строки схлопываются."""
+    if not text:
+        return ""
+
+    def repl(match: re.Match) -> str:
+        label = match.group(1).strip()
+        url = _strip_utm(match.group(2))
+        if _ALT_IMAGE_RE.match(label):
+            return ""
+        return "[%s](%s)" % (label, url)
+
+    cleaned = _E_MD_LINK_RE.sub(repl, text)
+    # Удаляем аватары до обрамления строки в Markdown. Иначе удаление
+    # «[[Avatar]» захватывает открывающую скобку ссылки с именем автора.
+    cleaned = _E_IMG_TOKEN_RE.sub("", cleaned)
+
+    # строка вида «Текст ссылки<url>» (теги перед ссылкой, как в рассылках
+    # Ozon) — текст до URL становится меткой кликабельной ссылки
+    cleaned = re.sub(
+        r"^(.+?)[ \t]*<((?:https?://)[^>\s]+)>[ \t]*$",
+        lambda m: "[%s](%s)" % (m.group(1).strip(), _strip_utm(m.group(2)))
+        if "http" not in m.group(1) else m.group(0),
+        cleaned, flags=re.MULTILINE)
+
+    # Ссылки посередине строки не должны склеиваться с именем или номером.
+    cleaned = _E_AUTOLINK_RE.sub(
+        lambda m: (" " if m.start() and m.string[m.start() - 1].isalnum() else "")
+        + _strip_utm(m.group(1)), cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
 def _ingest_post(post: dict, channel: str) -> bool:
     """Один пост/тред в Inbox. Дедуп по id поста; content_version «1» —
     тред не переingest'ится на каждый новый ответ (ограничение v1)."""
@@ -302,8 +413,8 @@ def _ingest_post(post: dict, channel: str) -> bool:
     payload = dict(
         source=_SOURCE_CZ,
         external_id=str(post.get("id") or "").strip(),
-        title=(message[:120] or "(без текста)") + " · ~" + channel,
-        text=message[:_MAX_TEXT],
+        title=(_cz_title(message) or "(без текста)") + " · ~" + channel,
+        text=_cz_clean_text(message)[:_MAX_TEXT],
         sender=str(post.get("author_id") or "")[:300],
         received_at=created.isoformat(),
         scope="work",
@@ -337,17 +448,21 @@ def poll_chatzone(cfg: dict | None = None) -> dict:
     watermark = _source_watermark(_SOURCE_CZ)
     if watermark is None:
         watermark = datetime.now(timezone.utc) - timedelta(hours=cfg["lookback_h"])
+    # У каналов общая граница выборки. Если один из них недоступен,
+    # следующий проход должен охватить пропущенные сообщения в нём.
+    source_error = ""
+    last = watermark
     for channel in channels:
         stats["channels"] += 1
         try:
             posts = _cz_posts(channel)
         except Exception as ex:
             stats["errors"] += 1
-            try:
-                inbox.set_source_status(_SOURCE_CZ, ok=False,
-                                        error="%s: %s" % (type(ex).__name__, str(ex)[:200]))
-            except ValueError:
-                pass
+            source_error = "%s: %s" % (type(ex).__name__, str(ex)[:200])
+            if re.search(r"HTTP (?:Error )?429\b", str(ex)):
+                # Лимит действует на клиента. Не повторяем ту же серию
+                # запросов для каждого из оставшихся каналов.
+                break
             continue
         stats["fetched"] += len(posts)
         # старые сначала: watermark двигаем к последнему успешно
@@ -356,8 +471,6 @@ def poll_chatzone(cfg: dict | None = None) -> dict:
                         if (d := _parse_date(p.get("create_at") or ""))
                         and d > watermark),
                        key=lambda p: _parse_date(p.get("create_at") or ""))
-        ingested = 0
-        last = watermark
         for post in posts:
             created = _parse_date(post.get("create_at") or "")
             if channel in mention_only:
@@ -377,20 +490,68 @@ def poll_chatzone(cfg: dict | None = None) -> dict:
             except ValueError:
                 stats["errors"] += 1
                 continue
-            ingested += 1
-            last = created
-        if ingested:
-            try:
-                inbox.set_source_status(_SOURCE_CZ, ok=True,
-                                        watermark=last.isoformat())
-            except ValueError:
-                pass
-        elif not stats["errors"]:
-            try:
-                inbox.set_source_status(_SOURCE_CZ, ok=True)
-            except ValueError:
-                pass
+            last = max(last, created)
+    inbox.set_source_status(
+        _SOURCE_CZ, ok=not source_error, error=source_error,
+        watermark=last.isoformat() if last > watermark and not source_error else "")
     return stats
+
+
+def chatzone_thread(item_id: str, cursor: str = "", limit: int = 30) -> dict:
+    """Полный тред чатзона для карточки (уточнение владельца 03.12 19:33:
+    «отображать полный тред сообщений с функцией подгрузить ещё»).
+    MCP get_thread: корневой пост + ответы; имена авторов берём из
+    participants (сырые id не показываем); next_cursor — следующая
+    (более старая) страница ответов для «Подгрузить ещё»."""
+    entry = inbox.get(item_id)
+    if entry is None:
+        raise LookupError(item_id)
+    if entry.get("source") != _SOURCE_CZ:
+        raise ValueError("элемент не из чатзона: source=%s" % entry.get("source"))
+    thread_id = str(entry.get("thread_ref") or "").strip()
+    if not thread_id:
+        raise ValueError("у элемента нет треда")
+    from server import mcp as mcp_mod
+    arguments = dict(thread_id=thread_id, limit=max(1, min(30, int(limit))))
+    if cursor:
+        arguments["next"] = cursor.strip()
+    result = mcp_mod.call("chatzone", "get_thread", arguments, timeout_s=30)
+    if not result.get("ok"):
+        raise RuntimeError("chatzone get_thread: not ok")
+    data = _mcp_json(result)
+    names = {}
+    for person in (data.get("participants") or [] if isinstance(data, dict) else []):
+        if isinstance(person, dict) and person.get("id"):
+            names[str(person["id"])] = str(person.get("full_name")
+                                            or person.get("username") or "")
+
+    def _msg(post: dict) -> dict:
+        when = _parse_date(str(post.get("create_at") or ""))
+        author_id = str(post.get("author_id") or "")
+        return dict(
+            id=str(post.get("id") or ""),
+            author=names.get(author_id, author_id),
+            at=when.isoformat() if when else "",
+            text=_cz_clean_text(str(post.get("message") or ""))[:_MAX_TEXT],
+        )
+
+    root = data.get("root_post") if isinstance(data, dict) else None
+    replies = [ _msg(p) for p in (data.get("posts") or [])
+                if isinstance(p, dict) ]
+    try:
+        reply_count = int(root.get("reply_count") or len(replies)) \
+            if isinstance(root, dict) else len(replies)
+    except (TypeError, ValueError):
+        reply_count = len(replies)
+    return dict(
+        item_id=item_id,
+        thread_id=thread_id,
+        channel=str(entry.get("channel") or ""),
+        reply_count=reply_count,
+        root=_msg(root) if isinstance(root, dict) and root.get("id") else None,
+        replies=replies,
+        next_cursor=str((data or {}).get("next_cursor") or ""),
+    )
 
 
 # --- JIT (этап 2б): задачи OMS на владельце ---------------------------------------

@@ -44,7 +44,7 @@ on runInner(argv)
     try
       set miniaturized of agentWin to true
     end try
-    do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/runtime/safari-agent-windows.log"
+    do shell script "echo $(( $(date +%s) + 1800 )) " & winId & " >> state/logs/safari-agent-windows.log"
     set ok to false
     repeat 45 times
       delay 1

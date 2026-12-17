@@ -78,8 +78,6 @@ const btnGhost =
   "px-2.5 py-1 rounded-lg border border-edge text-xs font-medium hover:border-accent-2/40 hover:text-text disabled:opacity-40 transition-colors";
 const btnPrimary =
   "px-2.5 py-1 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent-2 disabled:opacity-40 transition-colors shadow-sm";
-const btnDanger =
-  "px-2.5 py-1 rounded-lg border border-rose-500/40 text-bad hover:bg-rose-500/10 text-xs font-medium disabled:opacity-40 transition-colors";
 
 // сообщения UI и строковые литералы — константами верхнего уровня,
 // чтобы многострочные скобочные блоки оставались без кавычек
@@ -255,7 +253,7 @@ export default function SkillsPanel({
     return () => {
       closed = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, []);
 
   // §23.5: автосохранение черновика при каждой правке формы (дебаунс 800 мс).
@@ -273,7 +271,7 @@ export default function SkillsPanel({
       }
     }, 800);
     return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [skillForm, sel?.name]);
 
 
@@ -586,7 +584,7 @@ export default function SkillsPanel({
     if (tab === "workflow" && sel && wfLoaded !== sel.name) {
       openWorkflow(sel.name);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [tab, sel, wfLoaded]);
 
   // вкладки Версии/Метрики грузятся лениво (§23.2), при смене скила — заново
@@ -610,7 +608,7 @@ export default function SkillsPanel({
         .then((r) => setImprovements(r.proposals || []))
         .catch(() => setImprovements([]));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [tab, sel, versionsLoaded, metricsLoaded, improveLoaded]);
 
   // Self-Improvement (§36): анализ и решения по предложениям
@@ -710,15 +708,11 @@ export default function SkillsPanel({
   const running = inst.filter((t) => t.status === "in_progress");
 
   return (
-    <Page
-      icon="🧩"
-      title="Скилы — типизированные задачи"
-      subtitle="Шаблон задачи + настройки запуска + накопленный опыт"
-      onClose={onClose}
+    <Page id="skills" onClose={onClose}
       headerExtra={<span className={chipCls}>{activeSkills.length} активн. · {archivedSkills.length} в архиве</span>}
       bodyClass="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <div className={"grid min-h-0 flex-1 " + (tab === "workflow" ? "grid-cols-1" : "grid-cols-[280px_1fr]")}>
+      <div className={"skills-layout grid min-h-0 flex-1 " + (tab === "workflow" ? "grid-cols-1" : "grid-cols-[280px_minmax(0,1fr)]")}>
           {/* левая колонка: поиск + список скилов + архив (на вкладке
               workflow скрывается — канвас занимает всё поле, T415) */}
           <div className={"flex flex-col min-h-0 " + (tab === "workflow" ? "hidden" : "border-r border-edge")}>
@@ -988,7 +982,7 @@ export default function SkillsPanel({
                 <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-edge shrink-0">
                   <div className="min-w-0">
                     <h4 className="text-sm font-semibold truncate">
-                      🧩 {sel.title || sel.name}
+                      {sel.title || sel.name}
                       <span className={chipCls + " ml-2"}>
                         {sel.runs} прогон{sel.runs === 1 ? "" : "ов"}
                       </span>

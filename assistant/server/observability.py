@@ -2,7 +2,7 @@
 
 Фоновые циклы не должны ронять сервер, но их сбои нельзя терять. Здесь
 хранится последнее состояние цикла (ok/error/at/age) и пишется JSONL-журнал
-в state/runtime/loops.jsonl. Секреты сюда не логируются.
+в state/logs/loops.jsonl. Секреты сюда не логируются.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ _STATE: dict[str, dict[str, Any]] = {}
 
 
 def _log_path() -> Path:
-    return config.RUNTIME / "loops.jsonl"
+    return config.LOGS / "loops.jsonl"
 
 
 def _now() -> float:
@@ -35,7 +35,7 @@ def _iso(ts: float) -> str:
 
 def _append(event: dict[str, Any]) -> None:
     try:
-        config.RUNTIME.mkdir(parents=True, exist_ok=True)
+        config.LOGS.mkdir(parents=True, exist_ok=True)
         with _log_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:
@@ -115,17 +115,18 @@ def read_events(kind: str | None = None, limit: int = 200) -> list[dict[str, Any
 # Цепочка Task -> Workflow -> Stage -> AgentRun -> ModelCall -> ToolCall ->
 # Artifact -> QualityCheck покрывается спанами: trace_id = корень цепочки
 # задач, span_id/parent_span_id (вложенность через contextvars), статус,
-# длительность, атрибуты. Файл: state/meta/traces.jsonl. Тексты промптов и
+# длительность, атрибуты. Файл: state/logs/audit/traces.jsonl. Тексты промптов и
 # чувствительные результаты НЕ пишутся — только идентификаторы, статусы,
 # длительности и счётчики (tokens — только количества).
 
 _current_span: ContextVar = ContextVar("obs_current_span", default=None)
 _TRACES_LOCK = threading.Lock()
 TRACES_MAX_LINES = 5000
+TRACES_MAX_BYTES = 2_000_000
 
 
 def _traces_path() -> Path:
-    return config.META / "traces.jsonl"
+    return config.AUDIT / "traces.jsonl"
 
 
 def start_span(name: str, *, level: str = "step", trace_id: str | None = None,
@@ -186,12 +187,29 @@ def _write_span(span: dict) -> None:
     if attrs:
         row["attrs"] = attrs
     try:
-        config.META.mkdir(parents=True, exist_ok=True)
+        config.AUDIT.mkdir(parents=True, exist_ok=True)
+        _rotate_traces_if_needed()
         with _TRACES_LOCK, _traces_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False,
                                separators=(",", ":")) + "\n")
     except OSError:
         pass  # телеметрия не должна ломать основной поток
+
+
+def _rotate_traces_if_needed() -> None:
+    """Ротация traces.jsonl по размеру (T3598, 11.12): append был O(1), но
+    ротации не было вовсе — файл рос безгранично (322 МБ за сутки, спан на
+    каждый HTTP-запрос). Паттерн — events.outbox_append: оставляем вторую
+    половину окна TRACES_MAX_LINES."""
+    p = _traces_path()
+    try:
+        if p.exists() and p.stat().st_size >= TRACES_MAX_BYTES:
+            keep = tail_lines(p, TRACES_MAX_LINES // 2)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text("".join(l + "\n" for l in keep), encoding="utf-8")
+            tmp.replace(p)
+    except OSError:
+        pass  # неудавшаяся ротация не теряет текущий спан
 
 
 class _SpanCtx:

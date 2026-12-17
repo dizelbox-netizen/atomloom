@@ -1,281 +1,315 @@
-import { useEffect, useRef, useState } from "react";
-import { readContext, searchContext } from "../api";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent, MutableRefObject } from "react";
+import { readContext, searchContext, type ContextHit } from "../api";
+import { STATUS_LABEL, type Task } from "../types";
+import { Icon, type IconName } from "../ui/Icon";
 import Markdown from "./Markdown";
-import Page from "./ui/Page";
-import { cleanMd, hl, SEARCH_GROUPS } from "./ContextSidebar";
+import { cleanMd, hl } from "./ContextSidebar";
+import { excerpt, groupHits, hitTitle, legacyResults, pageSize, quickTaskHits, sources, terms,
+  type Results, type Sort, type Source } from "./searchResults";
+import "./search.css";
 
-/**
- * Поиск как полноценная страница (T407v4, уточнение владельца: «сделать поиск
- * полноценной страницей, как в Google»). Большое поле по центру с автофокусом,
- * честные состояния (ищем / ошибка + повторить / пусто / нужно >=2 символов),
- * группировка результатов по типам, подсветка совпадений <mark> и предпросмотр
- * содержимого файлов-хитов прямо под найденной карточкой.
- */
-export default function SearchPage({
-  seed,
-  onOpenTask,
-  onClose,
-}: {
+const labels: Record<string, [IconName, string]> = {
+  task: ["tasks", "Задача"], skill: ["skills", "Скил"], knowledge: ["knowledge", "Знания"],
+  context: ["digests", "Дайджест"], inbox: ["docs", "Файл"],
+};
+const date = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", year: "numeric" });
+const empty: Results = { items: [], counts: {}, next_offset: null };
+type Preview = { path: string; text?: string; failed?: boolean };
+export type SearchSnapshot = {
+  query: string; kind: Source; order: Sort; results: Results;
+  expanded: Set<string>; top: number; saved: number; pending?: boolean; localOnly?: boolean;
+};
+
+export default function SearchPage({ seed, onOpenTask, onClose, onQuery, tasks, snapshot }: {
   seed: string;
-  /** Хит-задача: открыть просмотр задачи (страница закрывается). */
   onOpenTask: (id: string) => void;
   onClose: () => void;
+  onQuery?: (query: string) => void;
+  tasks?: Task[];
+  snapshot?: MutableRefObject<SearchSnapshot | null>;
 }) {
+  const [saved] = useState(() => {
+    const last = snapshot?.current;
+    return last && last.query === seed.trim() && Date.now() - last.saved < 60_000 ? last : null;
+  });
+  const [localOnly, setLocalOnly] = useState(saved?.localOnly ?? false);
   const [query, setQuery] = useState(seed);
-  const [hits, setHits] = useState<Awaited<ReturnType<typeof searchContext>>>([]);
+  const [kind, setKind] = useState<Source>(saved?.kind ?? "all");
+  const [order, setOrder] = useState<Sort>(saved?.order ?? "relevance");
+  const [results, setResults] = useState(saved?.results ?? empty);
+  const [expanded, setExpanded] = useState(saved?.expanded ?? new Set<string>());
+  const [composing, setComposing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
-  // Safari/IME: не трогаем value посреди композиции ввода (кириллица, T048)
-  const composingRef = useRef(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const previewRead = useRef(0);
-  // Раскрытый предпросмотр файла (T048): клик по хиту — аккордеон под карточкой
-  const [preview, setPreview] = useState<{
-    title: string;
-    kind: string;
-    path: string;
-    content: string;
-  } | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const previewRequest = useRef<AbortController>();
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const flush = useRef<(() => void) | null>(null);
+  const legacy = useRef<{ q: string; items: ContextHit[] }>();
+  const q = query.trim();
+  const restored = useRef(!!saved && !saved.pending);
+  const byId = useMemo(() => new Map(tasks?.map(t => [t.id, t])), [tasks]);
+  const groups = useMemo(() => groupHits(results.items, q), [results, q]);
+  const quick = useMemo(() => tasks && !offset && !composing && (localOnly || busy || error)
+    && (kind === "all" || kind === "task") && !groups.length
+    ? quickTaskHits(tasks, q, order, localOnly ? 50 : 4) : [],
+  [tasks, offset, composing, busy, error, kind, groups, q, order, localOnly]);
+  const total = Object.values(results.counts).reduce((sum, n) => sum + n, 0);
 
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-
-  useEffect(() => setQuery(seed), [seed]);
-  useEffect(() => () => { previewRead.current += 1; }, []);
-
-  // Дебаунс 250 мс: запрос уходит после паузы в наборе, а не на каждый символ
-  useEffect(() => {
-    const q = query.trim();
-    previewRead.current += 1;
-    let active = true;
-    const controller = new AbortController();
+  function closePreview() {
+    previewRequest.current?.abort();
     setPreview(null);
-    setHits([]);
-    setError(null);
-    if (!q || q.length < 2) {
+  }
+
+  function showHit(hit: ContextHit, reload = false) {
+    closePreview();
+    if (hit.kind === "task" && hit.task_id) {
+      if (snapshot) snapshot.current = { query: q, kind, order, results, expanded, localOnly,
+        top: list.current?.scrollTop ?? 0, saved: Date.now(), pending: !groups.length };
+      onOpenTask(hit.task_id);
+      return;
+    }
+    if (!reload && preview?.path === hit.path) return;
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    setPreview({ path: hit.path });
+    readContext(hit.path, controller.signal).then(({ content }) => {
+      if (!controller.signal.aborted) setPreview({ path: hit.path, text: content });
+    }).catch(() => {
+      if (!controller.signal.aborted) setPreview({ path: hit.path, failed: true });
+    });
+  }
+
+  useLayoutEffect(() => {
+    if (saved && list.current) list.current.scrollTop = saved.top;
+    if (!saved && !window.matchMedia?.("(pointer: coarse)").matches) input.current?.focus();
+  }, [saved]);
+  useEffect(() => () => previewRequest.current?.abort(), []);
+  useEffect(() => {
+    setQuery(seed);
+    setOffset(0);
+  }, [seed]);
+
+  useEffect(() => {
+    if (restored.current && saved?.query === q && saved.kind === kind && saved.order === order && !retry && !offset) return;
+    restored.current = false;
+    if (composing) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError(false);
+    if (!offset) {
+      closePreview();
+      setExpanded(new Set());
+      setResults(empty);
+      if (list.current) list.current.scrollTop = 0;
+    }
+    if (localOnly || q.length < 2) { setBusy(false); return; }
+    if (legacy.current?.q === q && !retry) {
+      setResults(legacyResults(legacy.current.items, q, kind, order));
       setBusy(false);
       return;
     }
     setBusy(true);
-    const t = window.setTimeout(() => {
-      searchContext(q, 30, { signal: controller.signal })
-        .then((r) => {
-          if (!active) return;
-          setHits(r);
-          setError(null);
-        })
-        .catch((e) => {
-          if (!active) return;
-          setHits([]);
-          setError(String((e as Error)?.message || e).slice(0, 120));
-        })
-        .finally(() => { if (active) setBusy(false); });
-    }, 250);
+    function run() {
+      window.clearTimeout(timer);
+      flush.current = null;
+      searchContext(q, pageSize, { signal, kind, order, offset }).then(data => {
+        if (signal.aborted) return;
+        if (Array.isArray(data)) {
+          legacy.current = { q, items: data };
+          setResults(legacyResults(data, q, kind, order));
+        } else {
+          legacy.current = undefined;
+          setResults(prev => {
+            if (!offset) return data;
+            const existing = new Set(prev.items.map(hit => hit.path));
+            return { ...data, items: [...prev.items, ...data.items.filter(hit => !existing.has(hit.path))] };
+          });
+        }
+      }).catch(() => { if (!signal.aborted) setError(true); })
+        .finally(() => { if (!signal.aborted) setBusy(false); });
+    }
+    const timer = window.setTimeout(run, offset || retry ? 0 : 200);
+    flush.current = run;
     return () => {
-      active = false;
       controller.abort();
-      window.clearTimeout(t);
+      window.clearTimeout(timer);
+      flush.current = null;
     };
-  }, [query, retry]);
+  }, [q, kind, order, offset, retry, saved, composing, localOnly]);
 
-  const q = query.trim();
+  function setSource(next: Source) {
+    if (next !== "task") setLocalOnly(false);
+    if (next === kind) return;
+    setKind(next);
+    setOffset(0);
+    setRetry(0);
+  }
 
-  return (
-    <Page
-      icon="🔎"
-      title="Поиск"
-      subtitle="Задачи, скилы, знания, дайджесты и файлы — на одной странице"
-      onClose={onClose}
-    >
-      <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:py-12">
-        {/* Большое поле, как в Google: крупный ввод, автофокус, очистка */}
-        <div className="relative">
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(e) => {
-              if (composingRef.current) return;
-              setQuery(e.target.value);
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={(e) => {
-              composingRef.current = false;
-              setQuery((e.target as HTMLInputElement).value);
-            }}
-            onKeyDown={(e) => {
-              // Esc: сначала очищает запрос, на пустом — закрывает страницу
-              if (e.key === "Escape") {
-                if (query) setQuery("");
-                else onClose();
-              }
-            }}
-            placeholder="Найти задачу, знание, скил или файл…"
-            aria-label="Поиск по задачам, результатам, контексту и знаниям"
-            className="w-full rounded-2xl border border-edge bg-surface px-5 py-3.5 pr-12 text-base shadow-pop placeholder:text-muted/70 focus:border-accent sm:text-lg"
-          />
-          {query && (
-            <button
-              onClick={() => {
-                setQuery("");
-                inputRef.current?.focus();
-              }}
-              title="Очистить"
-              aria-label="Очистить поиск"
-              className="absolute right-4 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-edge bg-surface text-xs leading-none text-muted hover:border-accent-2/60 hover:text-text"
-            >
-              ✕
-            </button>
-          )}
-        </div>
-        <div className="mt-2 text-[0.75rem] text-muted">
-          «редиз» найдёт «редизайн» — префиксы и опечатки работают; клик по задаче
-          открывает её, по файлу — содержимое под карточкой
-        </div>
+  function change(value: string) {
+    setQuery(value);
+    setOffset(0);
+    setRetry(0);
+    onQuery?.(value);
+    if (!value && !localOnly) setKind("all");
+  }
 
-        {/* Честные состояния */}
-        {busy && <div className="mt-6 text-sm text-muted">⏳ ищем…</div>}
-        {error && (
-          <div className="mt-6 flex items-center gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-bad">
-            <span className="min-w-0 flex-1 truncate">✖ поиск не сработал: {error}</span>
-            <button
-              onClick={() => setRetry((n) => n + 1)}
-              className="shrink-0 rounded-lg border border-rose-500/40 px-2 py-1 text-bad hover:bg-rose-500/10"
-            >
-              повторить
-            </button>
-          </div>
-        )}
-        {!busy && !error && q.length > 0 && q.length < 2 && (
-          <div className="mt-6 text-sm text-muted">— нужно не меньше 2 символов —</div>
-        )}
-        {!busy && !error && q.length >= 2 && hits.length === 0 && (
-          <div className="mt-6 rounded-xl border border-edge bg-panel-2/50 p-6 text-center">
-            <div className="mb-1 text-2xl" aria-hidden="true">🧭</div>
-            <div className="text-sm text-text">Ничего не нашлось</div>
-            <div className="mt-1 text-xs text-muted">
-              Поиск идёт по задачам, скилам, знаниям, дайджестам и файлам.
-              Попробуйте короче или другими словами.
-            </div>
-          </div>
-        )}
-        {q.length === 0 && (
-          <div className="mt-10 text-center text-sm text-muted">
-            Начните набирать — результаты появятся здесь. Поиск смотрит в задачи,
-            скилы, знания, дайджесты и файлы ассистента.
-          </div>
-        )}
-        {q.length >= 2 && hits.length > 0 && (
-          <div className="mt-4 text-xs text-muted">
-            Найдено: <span className="font-semibold text-text">{hits.length}</span>
-          </div>
-        )}
+  function keys(e: KeyboardEvent<HTMLElement>) {
+    if (e.nativeEvent.isComposing || composing) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (preview) closePreview();
+      else if (query) change("");
+      else onClose();
+      input.current?.focus();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const rows = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("[data-hit]") ?? []);
+    const index = rows.indexOf(e.target as HTMLButtonElement);
+    if (e.target !== input.current && index < 0) return;
+    e.preventDefault();
+    if (e.key === "ArrowUp" && index <= 0) input.current?.focus();
+    else rows[index + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
+  }
 
-        {/* Группы результатов: задачи, скилы, знания, контекст, файлы */}
-        {hits.length > 0 &&
-          SEARCH_GROUPS.map(([kind, label]) => {
-            const group = hits.filter((h) => h.kind === kind);
-            if (group.length === 0) return null;
-            return (
-              <section key={kind} className="mt-6">
-                <h2 className="mb-2 text-xs uppercase tracking-wider text-muted">{label}</h2>
-                <div className="space-y-1.5">
-                  {group.map((hit) => {
-                    const open = preview?.path === hit.path;
-                    return (
-                      <div key={hit.path}>
-                        <button
-                          onClick={() => {
-                            const readId = ++previewRead.current;
-                            if (hit.kind === "task" && hit.task_id) {
-                              onOpenTask(hit.task_id);
-                              return;
-                            }
-                            if (open) {
-                              setPreview(null);
-                              return;
-                            }
-                            setPreview({
-                              title: hit.title,
-                              kind: hit.kind,
-                              path: hit.path,
-                              content: "⏳ читаю…",
-                            });
-                            readContext(hit.path)
-                              .then((r) => {
-                                if (previewRead.current !== readId) return;
-                                setPreview((pv) =>
-                                  pv && pv.path === hit.path
-                                    ? { ...pv, content: r.content || "«нет содержимого»" }
-                                    : pv,
-                                );
-                              })
-                              .catch(() => {
-                                if (previewRead.current !== readId) return;
-                                setPreview((pv) =>
-                                  pv && pv.path === hit.path
-                                    ? { ...pv, content: hit.snippet || "не удалось прочитать" }
-                                    : pv,
-                                );
-                              });
-                          }}
-                          title={
-                            hit.kind === "task"
-                              ? "Клик — открыть просмотр задачи"
-                              : open
-                                ? "Клик — свернуть содержимое"
-                                : "Клик — показать содержимое"
-                          }
-                          className={
-                            "block w-full rounded-xl border p-3 text-left transition-colors " +
-                            (hit.kind === "task"
-                              ? "border-sky-400/30 bg-sky-500/10 hover:border-sky-400/60"
-                              : open
-                                ? "border-accent bg-panel-2"
-                                : "border-edge bg-surface/50 hover:border-accent-2/40")
-                          }
-                        >
-                          <div className="truncate text-[0.9375rem]">
-                            {hit.kind === "task"
-                              ? "📋"
-                              : hit.kind === "knowledge"
-                                ? "🧠"
-                                : hit.kind === "skill"
-                                  ? "🧩"
-                                  : "📄"}{" "}
-                            {hl(hit.title, hit.matched)}
-                          </div>
-                          <div
-                            className="overflow-hidden break-words text-xs text-muted"
-                            style={{
-                              display: "-webkit-box",
-                              WebkitLineClamp: 2,
-                              WebkitBoxOrient: "vertical",
-                              maxHeight: "2.7em",
-                              lineHeight: "1.35",
-                              wordBreak: "break-word",
-                            }}
-                          >
-                            {hl(cleanMd(hit.snippet) || hit.title, hit.matched)}
-                          </div>
-                          <div className="mt-0.5 truncate text-[0.75rem] text-muted/80">{hit.path}</div>
-                        </button>
-                        {open && (
-                          <div className="mt-1 max-h-[60vh] overflow-auto rounded-xl border border-edge bg-surface/60 p-3 text-[0.8125rem] text-text">
-                            <Markdown text={preview.content} />
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
+  function result(hit: ContextHit, nested = false) {
+    const [icon, label] = labels[hit.kind] ?? labels.inbox;
+    const task = hit.task_id ? byId.get(hit.task_id) : null;
+    const tokens = terms(hit, q);
+    const snippet = excerpt(cleanMd(hit.snippet || ""), hit, tokens);
+    const title = hitTitle(hit);
+    const open = preview?.path === hit.path;
+    const when = hit.updated || task?.updated;
+    return <div key={hit.path} className={nested ? "sr-related" : undefined}>
+      <button type="button" data-hit={hit.path} className="sr-hit" onClick={() => showHit(hit)}
+        aria-expanded={hit.kind === "task" ? undefined : open} title={title}>
+        <span className="sr-symbol" data-kind={hit.kind}><Icon name={icon} size={19} /></span>
+        <span className="sr-body">
+          <span className="sr-meta">
+            <span>{label}</span>
+            {hit.task_id && <span className="sr-id">{hit.task_id.split("-").at(-1)}</span>}
+            {task && <span>{STATUS_LABEL[task.status]}</span>}
+            {when && Number.isFinite(Date.parse(when)) && <time dateTime={when}>{date.format(new Date(when))}</time>}
+          </span>
+          {!nested && <span className="sr-title">{hl(title, tokens)}</span>}
+          {snippet && <span className="sr-snippet">{hl(snippet, tokens)}</span>}
+        </span>
+        <Icon name={hit.kind === "task" ? "go" : open ? "up" : "down"} size={17} />
+      </button>
+      {open && <div className="sr-preview">
+        <div className="sr-path"><span>{hit.path}</span><button onClick={closePreview}>Свернуть</button></div>
+        {preview.failed ? <div role="alert">Не удалось открыть файл. <button onClick={() => showHit(hit, true)}>Повторить</button></div>
+          : preview.text === undefined ? <p role="status">Открываю файл…</p>
+          : <Markdown text={preview.text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "") || "Файл пуст."} />}
+      </div>}
+    </div>;
+  }
+
+  return <section className="search-view" onKeyDown={keys} aria-label="Поиск">
+    <div className="sr-head sr-width">
+      <div className="sr-heading">
+        <h1>Поиск</h1>
+        <label className="flex items-center gap-1.5 text-xs text-muted"><input type="checkbox" checked={localOnly}
+          onChange={e => { setLocalOnly(e.target.checked); setKind(e.target.checked ? "task" : "all"); setOffset(0); }} />
+          Только загруженные задачи</label>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> Выбор <kbd>Enter</kbd> Открыть <kbd>Esc</kbd> Сбросить</span>
       </div>
-    </Page>
-  );
+      <form role="search" className="sr-form" onSubmit={e => {
+        e.preventDefault();
+        if (composing || q.length < 2) return;
+        if (localOnly && quick[0]) { showHit(quick[0]); return; }
+        if (flush.current) flush.current();
+        else if (!busy) { setOffset(0); setRetry(n => n + 1); }
+      }}>
+        <Icon name="search" size={21} />
+        <input ref={input} className="palette-input" value={query} autoComplete="off"
+          onChange={e => composing ? setQuery(e.target.value) : change(e.target.value)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={e => { setComposing(false); change(e.currentTarget.value); }}
+          onKeyDown={e => {
+            const first = !busy && groups.length ? groups[0][1][0] : quick.find(hit => hit.score === 4);
+            if (e.key === "Enter" && !composing && !e.nativeEvent.isComposing && first) {
+              e.preventDefault();
+              showHit(first);
+            }
+          }}
+          placeholder="Название, номер задачи или фраза"
+          aria-label="Поиск по задачам, результатам, контексту и знаниям" />
+        {query && <button type="button" className="sr-clear" onClick={() => { change(""); input.current?.focus(); }}
+          aria-label="Очистить поиск"><Icon name="close" /></button>}
+        <button type="submit" className="app-primary" disabled={q.length < 2 || busy}>Найти</button>
+      </form>
+      <div className="sr-filters">
+        <div role="group" aria-label="Где искать" className="sr-tabs">
+          {sources.map(([key, label]) => {
+            const count = key === "all" ? total : results.counts[key] || 0;
+            return <button key={key} aria-pressed={key === kind} onClick={() => setSource(key)}>{label}{count > 0 && <span>{count}</span>}</button>;
+          })}
+        </div>
+        <select className="sr-source" aria-label="Где искать" value={kind}
+          onChange={e => setSource(e.target.value as Source)}>
+          {sources.map(([key, label]) => {
+            const count = key === "all" ? total : results.counts[key] || 0;
+            return <option key={key} value={key}>{label}{count ? " · " + count : ""}</option>;
+          })}
+        </select>
+        <label className="sr-order"><Icon name="sort" size={16} />
+          <select aria-label="Сортировка" value={order} onChange={e => {
+            setOrder(e.target.value as Sort); setOffset(0); setRetry(0);
+          }}>
+            <option value="relevance">По точности</option><option value="newest">По дате</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div ref={list} className="sr-list" aria-busy={busy}>
+      <div className="sr-width">
+        {q.length < 2 && <div className="sr-state">
+          <Icon name="search" size={30} />
+          <h2>{q ? "Введите ещё один символ" : "Начните набирать запрос"}</h2>
+          <p>Можно искать по результатам задач, тексту файлов и заметкам. Выберите раздел, чтобы сузить поиск.</p>
+        </div>}
+        {localOnly && <p className="sr-message">Быстрый поиск по заголовкам и превью · до 50 разных тем. <button className="text-accent-2" onClick={() => setSource("all")}>Искать в полном тексте и журналах</button></p>}
+        {!busy && !error && q.length >= 2 && !groups.length && !quick.length && <div className="sr-state">
+          <Icon name="search" size={30} /><h2>Совпадений нет</h2>
+          {kind !== "all" ? <button onClick={() => { setKind("all"); setOffset(0); }}>Искать во всех разделах</button>
+            : <p>Проверьте написание или оставьте часть слова.</p>}
+        </div>}
+        {results.limited && <p className="sr-limit">Показаны первые {pageSize} совпадений. Уточните запрос, чтобы сузить список.</p>}
+        {groups.length > 0 && <div className="sr-results">
+          {groups.map(([key, [first, ...rest]]) => <article key={key}>
+            {result(first)}
+            {rest.length > 0 && <>
+              <button className="sr-more" aria-expanded={expanded.has(key)} onClick={() => setExpanded(prev => {
+                const next = new Set(prev);
+                if (next.has(key)) next.delete(key); else next.add(key);
+                return next;
+              })}>
+                <Icon name={expanded.has(key) ? "up" : "down"} size={15} />
+                {expanded.has(key) ? "Скрыть похожие задачи" : "С таким же названием · " + rest.length}
+              </button>
+              {expanded.has(key) && rest.map(hit => result(hit, true))}
+            </>}
+          </article>)}
+        </div>}
+        {busy && <p className="sr-message" role="status">{quick.length
+          ? "Ищем по полному индексу…" : "Ищем совпадения…"}</p>}
+        {error && <p role="alert" className="sr-message">Не удалось загрузить результаты. <button onClick={() => setRetry(n => n + 1)}>Повторить</button></p>}
+        {quick.length > 0 && <section aria-label="Быстрые совпадения">
+          <h2 className="sr-limit">В загруженных задачах</h2>
+          <div className="sr-results">
+            {quick.map(hit => <article key={hit.path}>{result(hit)}</article>)}
+          </div>
+        </section>}
+        {!busy && !error && results.next_offset != null &&
+          <button className="sr-next" onClick={() => setOffset(results.next_offset!)}>Показать ещё</button>}
+      </div>
+    </div>
+  </section>;
 }

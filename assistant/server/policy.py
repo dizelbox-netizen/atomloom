@@ -164,12 +164,25 @@ def context_for(request=None, *, agent: str = "", task_id: str = "") -> Context:
 
 # --- Проверки по классам -----------------------------------------------------
 
+def _program_read_only(ctx: Context) -> None:
+    """Для исследовательской аренды внешние изменения не входят в поручение."""
+    if ctx.kind != "agent" or not ctx.task_id:
+        return
+    from server import store
+    task = store.read_task(ctx.task_id) or {}
+    if "goal-program" in (task.get("tags") or []):
+        raise PolicyDenied("Долгосрочная программа не разрешает внешние изменения. "
+                           "Передайте предложение владельцу.", "goal_program_read_only")
+
+
 def check(ctx: Context, op_class: str, *, what: str = "") -> None:
     """Проверяет право актора на операцию класса op_class.
 
     Read — всем; Modify/External/High Risk — владельцу и агенту с живой
     арендой; unattributed — только exec по compat-флагу, остальное отказ.
     """
+    if op_class in (CLASS_EXTERNAL, CLASS_HIGH_RISK):
+        _program_read_only(ctx)
     if mode() == "permissive":
         return
     if ctx.kind in ("owner", "agent"):
@@ -198,9 +211,11 @@ def check_mcp(ctx: Context, server_name: str, tool: str, *,
               confirm: bool = False) -> str:
     """Классифицирует MCP-инструмент и проверяет право вызова.
     Возвращает класс (read|write|destructive)."""
+    cls = mcp_tool_class(server_name, tool)
+    if cls != CLASS_READ or is_publish_tool(tool):
+        _program_read_only(ctx)
     if mode() == "permissive":
         return "read"
-    cls = mcp_tool_class(server_name, tool)
     blocked = {str(x).strip().lower() for x in _policy_list("mcp", "block")}
     key = str(server_name).strip().lower() + ":" + str(tool).strip().lower()
     if key in blocked:

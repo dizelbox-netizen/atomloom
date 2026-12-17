@@ -106,6 +106,7 @@ const RUNNER_LABEL: Record<string, string> = {
   claude: "claude",
   codex: "codex",
   opencode: "opencode",
+  "gpt-oss": "gpt-oss",
   any: "любой агент",
 };
 
@@ -707,13 +708,11 @@ function FlowCanvas({
   rfEdges,
   onConnect,
   onNodesMove,
-  onEdgeRemove,
 }: {
   rfNodes: WfFlowNode[];
   rfEdges: WfFlowEdge[];
   onConnect: (c: Connection) => void;
   onNodesMove: (changes: NodeChange<WfFlowNode>[]) => void;
-  onEdgeRemove: (source: string, target: string) => void;
 }) {
   return (
     <div
@@ -946,10 +945,6 @@ function WorkflowEditorInner({
       .map((n) => String(n.name || ""));
     const posOf = (nm: string) =>
       positions.get(nm) || auto.get(nm) || { x: 0, y: 0 };
-    const avgY = (arr: string[]) =>
-      arr.length
-        ? arr.reduce((sm, nm) => sm + posOf(nm).y, 0) / arr.length
-        : 0;
     const avgX = (arr: string[]) =>
       arr.length
         ? arr.reduce((sm, nm) => sm + posOf(nm).x, 0) / arr.length
@@ -1269,11 +1264,6 @@ function WorkflowEditorInner({
     });
     if (sel === oldName) setSel(name);
   };
-
-  // «Вписать»: зум, при котором граф целиком виден (React Flow fitView).
-  const fitView = useCallback(() => {
-    rf.fitView({ padding: 0.15, duration: 300 });
-  }, [rf]);
 
   // «Авто-раскладка»: сбросить ручные позиции, вернуть слоёную раскладку.
   const autoLayout = () => {
@@ -1681,7 +1671,6 @@ function WorkflowEditorInner({
             rfEdges={rfEdges}
             onConnect={onConnect}
             onNodesMove={onNodesMove}
-            onEdgeRemove={onEdgeRemove}
           />
           {/* легенда типов */}
           <div className="mt-2 flex shrink-0 items-center gap-3 flex-wrap text-[0.75rem] text-muted">

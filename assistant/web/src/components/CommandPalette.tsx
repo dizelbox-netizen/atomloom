@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PageId } from '../App';
+import { sections, ids, pageFor, type PageId } from '../sections';
+import { Icon, type IconName } from '../ui/Icon';
 import { useTheme } from '../hooks/useTheme';
 
 /**
@@ -18,7 +19,7 @@ export interface Command {
   id: string;
   label: string;
   hint?: string;
-  icon: string;
+  icon: IconName;
   keywords?: string;
   run: () => void;
 }
@@ -29,6 +30,7 @@ export function CommandPaletteInner({
   onOpenPage,
   onSearchQuery,
   onCloseTask,
+  onNewTask,
   hasSelectedTask,
 }: {
   open: boolean;
@@ -36,6 +38,7 @@ export function CommandPaletteInner({
   onOpenPage: (page: PageId | null) => void;
   onSearchQuery: (q: string) => void;
   onCloseTask: () => void;
+  onNewTask?: () => void;
   hasSelectedTask: boolean;
 }) {
   const [query, setQuery] = useState('');
@@ -46,160 +49,29 @@ export function CommandPaletteInner({
 
   const commands = useMemo<Command[]>(() => {
     const base: Command[] = [
-      {
-        id: 'new-task',
-        label: 'Новая задача',
-        hint: 'главная — «Чем займёмся?»',
-        icon: '＋',
-        keywords: 'создать новая задача home',
-        run: () => onOpenPage('home'),
-      },
-      {
-        id: 'tasks-list',
-        label: 'Список задач',
-        hint: 'вернуться к задачам',
-        icon: '📋',
-        keywords: 'задачи список board',
-        run: () => onOpenPage(null),
-      },
-      {
-        id: 'agents',
-        label: 'Агенты',
-        hint: 'состояния и нагрузка',
-        icon: '🤖',
-        keywords: 'агенты claude codex opencode',
-        run: () => onOpenPage('agents'),
-      },
-      {
-        id: 'search',
-        label: 'Поиск',
-        hint: 'по задачам, скилам и знаниям',
-        icon: '🔎',
-        keywords: 'найти search',
-        run: () => onOpenPage('search'),
-      },
-      {
-        id: 'knowledge',
-        label: 'Знания',
-        icon: '🧠',
-        keywords: 'knowledge база',
-        run: () => onOpenPage('knowledge'),
-      },
-      {
-        id: 'goals',
-        label: 'Цели',
-        hint: 'долгоживущие цели с измеримой метрикой',
-        icon: '🎯',
-        keywords: 'цели goals автопилот метрика итерации',
-        run: () => onOpenPage('goals'),
-      },
-      {
-        id: 'skills',
-        label: 'Скилы',
-        icon: '🧩',
-        keywords: 'skills навыки workflow',
-        run: () => onOpenPage('skills'),
-      },
-      {
-        id: 'digests',
-        label: 'Дайджесты',
-        hint: 'обзор изменений и настройки рассылки',
-        icon: '📰',
-        keywords: 'дайджест digest обзор рассылка',
-        run: () => onOpenPage('digests'),
-      },
-      {
-        id: 'attention',
-        label: 'Нужен ты',
-        hint: 'решения, без которых работа стоит',
-        icon: '⏳',
-        keywords: 'нужен ты attention решения уточнения гейты гранты',
-        run: () => onOpenPage('attention'),
-      },
-      {
-        id: 'commitments',
-        label: 'Обязательства',
-        hint: 'кто, что и до какого срока обещал',
-        icon: '🤝',
-        keywords: 'обязательства commitment жду ответ срок обещал напомнить',
-        run: () => onOpenPage('commitments'),
-      },
-      {
-        id: 'inbox',
-        label: 'Inbox',
-        hint: 'почта, чаты и документы в одной очереди triage',
-        icon: '📥',
-        keywords: 'inbox входящие почта triage разобрать классифицировать',
-        run: () => onOpenPage('inbox'),
-      },
-      {
-        id: 'external',
-        label: 'Внешние исполнители',
-        hint: 'реестр внешних агентных служб и делегирование задач',
-        icon: '🛰️',
-        keywords: 'внешние исполнители external агенты делегирование delegation',
-        run: () => onOpenPage('external'),
-      },
-      {
-        id: 'optimization',
-        label: 'Оптимизация',
-        hint: 'предложения: дубли, устаревшие задачи, мёртвые скрипты',
-        icon: '♻️',
-        keywords: 'optimization оптимизация waste дубли скрипты ревизор',
-        run: () => onOpenPage('optimization'),
-      },
-      {
-        id: 'theme',
-        label: 'Переключить тему',
-        hint: `сейчас: ${themeResolved === 'light' ? 'светлая' : 'тёмная'}`,
-        icon: '🌗',
-        keywords: 'тема dark light тема тема',
-        run: () => cycleTheme(),
-      },
-      {
-        id: 'settings',
-        label: 'Подключения',
-        icon: '⚙',
-        keywords: 'модели провайдеры настройки',
-        run: () => onOpenPage('settings'),
-      },
-      {
-        id: 'diagnostics',
-        label: 'Диагностика',
-        icon: '🩺',
-        keywords: 'агенты health сервис',
-        run: () => onOpenPage('diagnostics'),
-      },
-      {
-        id: 'learning',
-        label: 'Чему я научился',
-        hint: 'правила из ваших исправлений',
-        icon: '🎓',
-        keywords: 'обучение правила предпочтения feedback learning',
-        run: () => onOpenPage('learning'),
-      },
-      {
-        id: 'docs',
-        label: 'Документация',
-        icon: '📖',
-        keywords: 'справка help',
-        run: () => onOpenPage('docs'),
-      },
+      { id: 'new-task', label: 'Новая задача', icon: 'plus', keywords: 'создать поручение',
+        run: onNewTask ?? (() => onOpenPage("home")) },
+      { id: 'sections', label: 'Все разделы', icon: 'sections', hint: 'Настроить боковое меню',
+        run: () => onOpenPage('sections') },
+      ...ids.map(id => ({ id, icon: id, label: sections[id].label,
+        hint: sections[id].description, keywords: sections[id].tags, run: () => onOpenPage(pageFor(id)) })),
+      { id: 'theme', label: 'Переключить тему', hint: themeResolved === "light" ? "Светлая" : "Тёмная",
+        icon: themeResolved === "light" ? "light" : "dark", keywords: 'тема dark light', run: cycleTheme },
     ];
     if (hasSelectedTask) {
       base.push({
         id: 'close-task',
         label: 'Закрыть задачу',
         hint: 'вернуться к списку',
-        icon: '↩',
+        icon: 'back',
         keywords: 'закрыть назад',
         run: onCloseTask,
       });
     }
     return base;
-  }, [hasSelectedTask, onCloseTask, onOpenPage, cycleTheme, themeResolved]);
+  }, [hasSelectedTask, onCloseTask, onNewTask, onOpenPage, cycleTheme, themeResolved]);
 
-  const filtered = useMemo(() => {
+  const filtered = useMemo<Command[]>(() => {
     const q = query.trim().toLowerCase();
     if (!q) return commands;
     const hit = commands.filter((c) =>
@@ -207,20 +79,12 @@ export function CommandPaletteInner({
         .toLowerCase()
         .includes(q),
     );
-    // Запрос не совпал ни с одной командой — предлагаем поиск по ассистенту
-    if (hit.length === 0 && q.length > 0) {
-      return [
-        {
-          id: 'search-fallback',
-          label: `Найти «${query.trim()}»`,
-          hint: 'полный поиск по ассистенту',
-          icon: '🔎',
-          run: () => onSearchQuery(query.trim()),
-        },
-      ];
-    }
-    return hit;
-  }, [commands, onOpenPage, query]);
+    const search: Command = { id: 'search-query', label: `Найти «${query.trim()}»`,
+      hint: 'Искать по задачам и документам', icon: 'search', run: () => onSearchQuery(query.trim()) };
+    if (q.length < 2) return hit;
+    const exact = hit.find(c => c.label.toLowerCase() === q);
+    return exact ? [exact, search, ...hit.filter(c => c !== exact)] : [search, ...hit];
+  }, [commands, onSearchQuery, query]);
 
   // Сброс состояния при открытии + фокус в поле
   useEffect(() => {
@@ -235,6 +99,10 @@ export function CommandPaletteInner({
   useEffect(() => {
     setActive(0);
   }, [query]);
+
+  useEffect(() => {
+    if (open) listRef.current?.children[active]?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, active]);
 
   if (!open) return null;
 
@@ -254,7 +122,7 @@ export function CommandPaletteInner({
       onClick={onClose}
     >
       <div
-        className='modal-root w-full max-w-xl overflow-hidden rounded-xl border border-edge bg-panel shadow-pop'
+        className='modal-root flex max-h-[78dvh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-pop'
         onClick={(e) => e.stopPropagation()}
       >
         <input
@@ -264,7 +132,7 @@ export function CommandPaletteInner({
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') {
               e.preventDefault();
-              setActive((a) => Math.min(a + 1, filtered.length - 1));
+              setActive((a) => Math.max(0, Math.min(a + 1, filtered.length - 1)));
             } else if (e.key === 'ArrowUp') {
               e.preventDefault();
               setActive((a) => Math.max(a - 1, 0));
@@ -277,28 +145,27 @@ export function CommandPaletteInner({
               onClose();
             }
           }}
-          placeholder='Команда или раздел… (Enter — выполнить)'
+          placeholder='Найти задачу, документ или раздел'
           aria-label='Поиск команды'
-          className='w-full border-0 border-b border-edge bg-transparent px-4 py-3 text-sm outline-none focus:border-edge'
+          className='palette-input w-full shrink-0 text-sm'
         />
-        <ul ref={listRef} role='listbox' aria-label='Команды'>
+        <ul ref={listRef} role='listbox' className='min-h-0 overflow-y-auto' aria-label='Команды'>
           {filtered.map((cmd, i) => (
             <li key={cmd.id} role='option' aria-selected={i === active}>
               <button
                 type='button'
                 onMouseMove={() => setActive(i)}
+                onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
                 onClick={() => runAt(i)}
                 className={
                   'flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm ' +
                   (i === active ? 'bg-accent/15 text-text' : 'text-muted')
                 }
               >
-                <span aria-hidden='true' className='w-5 text-center'>
-                  {cmd.icon}
-                </span>
-                <span className='flex-1 text-text'>{cmd.label}</span>
+                <Icon name={cmd.icon} size={17} />
+                <span className='min-w-0 flex-1 truncate text-text'>{cmd.label}</span>
                 {cmd.hint && (
-                  <span className='text-xs text-muted'>{cmd.hint}</span>
+                  <span className='hidden max-w-[55%] truncate text-xs text-muted sm:block'>{cmd.hint}</span>
                 )}
               </button>
             </li>

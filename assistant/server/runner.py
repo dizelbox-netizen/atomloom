@@ -202,7 +202,8 @@ class Runner:
         notes = note_kind.owner_updates(task)
         if notes:
             body += "\n\n## Уточнения пользователя\n" + "\n".join(f"- {n['text']}" for n in notes)
-        system = self.system or self._make_system_prompt(body)
+        from server import preferences
+        system = (self.system or self._make_system_prompt(body)) + preferences.prompt_context(task, self.run_id)
         try:
             resume = checkpoints.resume_context(self.task_id)
         except checkpoints.CheckpointConflict as error:

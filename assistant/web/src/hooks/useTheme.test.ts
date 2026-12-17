@@ -1,5 +1,5 @@
 import { renderHook, act } from "@testing-library/react";
-import { describe, expect, it, beforeEach, vi } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import { useTheme } from "./useTheme";
 
 /** jsdom не умеет matchMedia — минимальная заглушка. */
@@ -52,4 +52,13 @@ describe("useTheme", () => {
     expect(result.current.mode).toBe("light");
     expect(document.documentElement.classList.contains("light")).toBe(true);
   });
+});
+
+it("меняет тему одновременно в меню и палитре", () => {
+  localStorage.setItem("assistant.theme", "dark");
+  const { result } = renderHook(() => [useTheme(), useTheme()]);
+  act(() => result.current[0].cycle());
+  expect(result.current[1].mode).toBe("light");
+  act(() => result.current[1].setMode("dark"));
+  expect(result.current[0].mode).toBe("dark");
 });

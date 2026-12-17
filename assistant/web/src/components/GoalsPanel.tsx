@@ -5,12 +5,11 @@ import {
   GoalView,
   createGoal,
   goalAction,
-  goalEvaluate,
-  goalNextIteration,
   goalTimeline,
   goalView,
   listGoals,
 } from "../api";
+import { Consultation } from "./GoalsPage";
 import { fmtMskHMS } from "../utils";
 
 // Автопилот целей (фича 01/30, T1501): владелец заводит цель с измеримым
@@ -243,7 +242,7 @@ export default function GoalsPanel() {
               {isOpen && (
                 <div className="mt-2 space-y-1.5">
                   <div className="text-[0.7rem]">
-                    следующий шаг: {g.run?.next_action || "старт цели"}
+                    следующий шаг: {g.search?.reason || g.run?.next_action || "старт цели"}
                   </div>
                   {view && view.strategy && (view.strategy.mode_label || view.strategy.skills?.length) && (
                     <div className="text-[0.7rem] text-muted">
@@ -396,45 +395,7 @@ export default function GoalsPanel() {
                         Продолжить
                       </button>
                     )}
-                    {g.run?.stage === "planned" && g.status === "active" && (
-                      <button
-                        className="text-[0.7rem] px-2 py-0.5 rounded-lg border border-accent text-accent"
-                        onClick={() =>
-                          run(
-                            () => goalNextIteration(g.goal_id),
-                            "следующая итерация запущена",
-                          )
-                        }
-                      >
-                        Следующая итерация
-                      </button>
-                    )}
-                    {g.run?.stage === "needs_owner" && (
-                      <>
-                        <button
-                          className="text-[0.7rem] px-2 py-0.5 rounded-lg border border-accent text-accent"
-                          onClick={() =>
-                            run(
-                              () => goalNextIteration(g.goal_id),
-                              "следующая итерация запущена",
-                            )
-                          }
-                        >
-                          Ещё попытка
-                        </button>
-                        <button
-                          className="text-[0.7rem] px-2 py-0.5 rounded-lg border border-bad text-bad"
-                          onClick={() =>
-                            run(
-                              () => goalAction(g.goal_id, "cancel"),
-                              "цель отменена",
-                            )
-                          }
-                        >
-                          Закрыть как не достигнутую
-                        </button>
-                      </>
-                    )}
+                    <Consultation g={g} run={run} />
                     {["active", "paused"].includes(g.status) && (
                       <button
                         className="text-[0.7rem] px-2 py-0.5 rounded-lg border border-edge"

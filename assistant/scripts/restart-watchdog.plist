@@ -19,6 +19,6 @@
         <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
     <key>StandardErrorPath</key>
-    <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/restart-watchdog.launchd.err</string>
+    <string>/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/state/logs/restart-watchdog.launchd.err</string>
 </dict>
 </plist>

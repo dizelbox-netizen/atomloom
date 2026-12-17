@@ -14,6 +14,7 @@ import threading
 import time as _time
 import uuid
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Callable
 
 import httpx
@@ -51,7 +52,7 @@ _METRICS_FRESH_S = 24 * 3600
 
 
 def _metrics_path():
-    return config.META / "llm-metrics.jsonl"
+    return config.AUDIT / "llm-metrics.jsonl"
 
 
 def _key(provider: str, model: str) -> str:
@@ -143,19 +144,24 @@ _DEGRADE_WINDOW_S = 1800  # окно наблюдения для свежест�
 
 def _metrics_tail() -> list[dict]:
     """Хвост metrics.jsonl (одно чтение на вызов readiness/llm_metrics)."""
-    rows: list[dict] = []
-    if not _metrics_path().exists():
-        return rows
+    path = _metrics_path()
     try:
-        with _metrics_path().open("rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            window = min(size, 512 * 1024)
-            f.seek(size - window)
-            tail = f.read().decode("utf-8", errors="replace").splitlines()
+        st = path.stat()
+        rows = _parse_metrics_tail(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     except OSError:
-        return rows
+        return []
     cutoff = _time.time() - _METRICS_FRESH_S
+    return [row for row in rows if row["at"] >= cutoff]
+
+
+@lru_cache(maxsize=1)
+def _parse_metrics_tail(path, inode, mtime_ns, ctime_ns, size):
+    """Повторно используем разбор той же версии, срок свежести проверяется при чтении."""
+    rows: list[dict] = []
+    with path.open("rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - 512 * 1024))
+        tail = f.read().decode("utf-8", errors="replace").splitlines()
     for line in tail[-200:]:
         try:
             row = json.loads(line)
@@ -163,7 +169,7 @@ def _metrics_tail() -> list[dict]:
             continue
         if (not isinstance(row, dict)
                 or not isinstance(row.get("at"), (int, float))
-                or not math.isfinite(row["at"]) or row["at"] < cutoff
+                or not math.isfinite(row["at"])
                 or not isinstance(row.get("provider"), str)
                 or not isinstance(row.get("model"), str)
                 or not isinstance(row.get("duration_ms", 0), (int, float))
@@ -304,7 +310,7 @@ def _metric(provider: str, model: str, *, ok: bool, duration_ms: int,
     if usage:
         row["usage"] = usage
     try:
-        config.META.mkdir(parents=True, exist_ok=True)
+        config.AUDIT.mkdir(parents=True, exist_ok=True)
         with _METRICS_LOCK, _metrics_path().open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:

@@ -18,7 +18,7 @@ def _prep(tmp_path, monkeypatch):
 
 def _log_writer_proc(task_id):
     """Псевдо-агент: спит, затем дописывает шаг в файл лога задачи."""
-    log = str(config.RUNTIME / f"{task_id}.log")
+    log = str(config.LOGS / f"{task_id}.log")
     return lambda tid, prompt: subprocess.Popen(
         [sys.executable, "-c",
          f"import time; time.sleep(0.2); "

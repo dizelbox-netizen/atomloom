@@ -1,3 +1,4 @@
+import { SectionHeader } from "./ui/Page";
 /** Внешние AI-команды (промпт 25/30, T1522): реестр внешних агентных
  *  служб и делегирование задач. Локальный MVP с mock-провайдером —
  *  без сети, флаг по умолчанию выключен (честный disabled-статус).
@@ -182,31 +183,18 @@ export default function ExternalAgentsPage({ onClose }: { onClose: () => void })
   const approvedAgents = (agents ?? []).filter((a) => a.approved && a.enabled);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Внешние исполнители</h2>
-          <p className="text-xs text-muted">
-            Делегирование задач доверенным внешним агентным службам. MVP:
-            mock-провайдер, реальных запросов наружу нет.
-            {status && ` Агентов: ${status.agents}, делегаций: ${status.delegations} (активных: ${status.active_delegations}).`}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="external">
+      <SectionHeader id="external" onClose={onClose} subtitle={<>Тестовый режим без передачи данных наружу.{status && ` Исполнителей — ${status.agents}, активных поручений — ${status.active_delegations}.`}</>}>
           <button onClick={() => void reload()} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">Обновить</button>
-          <button onClick={onClose} className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {loading && <p className="text-muted" role="status">Загрузка…</p>}
         {error && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs" role="alert">{error}</p>}
         {notice && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs" role="status">{notice}</p>}
 
         {status && !status.enabled && (
           <p className="mt-2 rounded-lg border border-amber-500/50 bg-panel-2 p-3 text-xs" role="note">
-            Фича выключена: флаг EXTERNAL_AGENTS_ENABLED не включён. Создание
-            делегаций и исполнение недоступны; включение — решение владельца
-            (в MVP реальные внешние вызовы не выполняются ни при каком флаге).
+            Передача задач отключена. Можно посмотреть список исполнителей и историю поручений.
           </p>
         )}
 

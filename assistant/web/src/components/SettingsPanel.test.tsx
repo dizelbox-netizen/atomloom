@@ -39,6 +39,7 @@ describe("Почта Exchange и Microsoft 365", () => {
       ok: true, account: { ...existing, provider: "exchange" },
     });
     render(<SettingsPanel onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Почта" }));
     fireEvent.change(await screen.findByLabelText("Тип почты"), { target: { value: "exchange" } });
     fireEvent.change(screen.getByPlaceholderText("почтовый адрес"), { target: { value: existing.login } });
     expect(await screen.findByDisplayValue("https://mailsec.o3t.ru/EWS/Exchange.asmx")).toBeTruthy();
@@ -59,6 +60,7 @@ describe("Почта Exchange и Microsoft 365", () => {
       pending: false, account: { ...existing, provider: "microsoft365" },
     });
     render(<SettingsPanel onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Почта" }));
     fireEvent.change(await screen.findByLabelText("Тип почты"), { target: { value: "microsoft365" } });
     fireEvent.change(screen.getByPlaceholderText("почтовый адрес"), { target: { value: "person@example.com" } });
     fireEvent.change(screen.getByPlaceholderText("Application (client) ID"), { target: { value: "client-id" } });

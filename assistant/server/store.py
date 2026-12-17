@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import threading
+import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,6 +43,8 @@ def atomic_write_text(path: Path, text: str, *, fsync: bool = True) -> None:
                 f.flush()
                 os.fsync(f.fileno())
         os.replace(tmp, path)
+        if path.suffix == ".md" and path.is_relative_to(config.TASKS):
+            invalidate_catalog()
     except OSError:
         # обрывок tmp удаляем: следующий вызов не должен найти чужой мусор
         try:
@@ -290,7 +294,8 @@ def _index_upsert(task: dict | None) -> None:
     if not task:
         return
     try:
-        from server import search_index
+        from server import board_cache, search_index
+        board_cache.invalidate()
         search_index.upsert_task(task)
     except Exception:
         pass
@@ -471,6 +476,7 @@ def delete_task(task_id: str) -> dict:
     if not p.exists():
         raise FileNotFoundError(task_id)
     p.unlink(missing_ok=True)
+    invalidate_catalog()
     # подчищаем пустые каталоги дня (2026/10/22), если ничего не осталось
     try:
         d = p.parent
@@ -503,16 +509,26 @@ def find_task_by_short_id(short_id: str) -> str | None:
 # вправе мутировать поля, кэш от этого не страдает.
 _TASK_FILE_CACHE: dict[str, tuple[tuple[int, ...], dict, str]] = {}
 _TASK_FILE_CACHE_MAX = 4000
+_PARSE_LOCKS = [threading.Lock() for _ in range(64)]
 
 
-def _parse_task_cached(p, *, file_version=False) -> dict:
+def _parse_task_cached(p, *, file_version=False, stat=None) -> dict:
     """Возвращает копию карточки. HTTP может запросить отпечаток прочитанных байтов."""
     path = str(p)
-    st = p.stat()
+    st = stat or p.stat()
     key = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     hit = _TASK_FILE_CACHE.get(path)
     if hit and hit[0] == key:
         return dict(hit[1], _file_version=hit[2]) if file_version else dict(hit[1])
+    # Multiple startup readers often meet the same uncached file.
+    with _PARSE_LOCKS[hash(path) % len(_PARSE_LOCKS)]:
+        hit = _TASK_FILE_CACHE.get(path)
+        if hit and hit[0] == key:
+            return dict(hit[1], _file_version=hit[2]) if file_version else dict(hit[1])
+        return _read_uncached(p, path, key, file_version)
+
+
+def _read_uncached(p, path, key, file_version):
     raw = p.read_bytes()
     version = hashlib.sha256(raw).hexdigest()[:24]
     meta, body = _parse_frontmatter(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
@@ -561,15 +577,83 @@ def read_task(task_id: str, *, file_version=False) -> dict | None:
         return None
 
 
+# Последний полный обход watcher. Подходит для чтения интерфейсом.
+# Решения о записи и выдаче аренды всегда используют свежие файлы.
+@dataclass(frozen=True)
+class TaskCatalog:
+    root: Path
+    epoch: object
+    observed_at: float
+    files: tuple[tuple[Path, os.stat_result], ...]
+    versions: dict[str, tuple[int, ...]]
+
+
+_catalog_epoch = object()
+_catalog: TaskCatalog | None = None
+
+
+def invalidate_catalog():
+    global _catalog_epoch
+    _catalog_epoch = object()
+    from server import board_cache
+    board_cache.invalidate()
+
+
+def observe_task_files():
+    """Один обход на всех читателей. Запись во время сканирования отменяет публикацию."""
+    global _catalog
+    root, epoch, started = config.TASKS, _catalog_epoch, time.monotonic()
+    files = tuple(task_files())
+    versions = {p.stem: (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+                for p, st in files}
+    previous = _catalog
+    if (previous and previous.root == root and previous.epoch is epoch
+            and previous.versions == versions and len(versions) == len(files)):
+        files, versions = previous.files, previous.versions
+    _catalog = TaskCatalog(root, epoch, started, files, versions)
+    return versions
+
+
+def observed_tasks() -> TaskCatalog | None:
+    """Остановленный наблюдатель или смена хранилища не оставляют вечный снимок."""
+    row = _catalog
+    if (row and row.root == config.TASKS and row.epoch is _catalog_epoch
+            and time.monotonic() - row.observed_at < 2.0):
+        return row
+    return None
+
+
+def task_files():
+    """Sorted task paths with stat data shared by the board, queue and watcher."""
+    def scan(path):
+        try:
+            with os.scandir(path) as entries:
+                items = sorted(entries, key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in items:
+            if entry.name.startswith("."):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    yield from scan(entry.path)
+                elif entry.name.endswith(".md") and entry.is_file(follow_symlinks=False):
+                    yield Path(entry.path), entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+    return scan(config.TASKS)
+
+
 def list_tasks(status: str | None = None, tag: str | None = None,
-               q: str | None = None, *, file_version=False) -> list[dict]:
+               q: str | None = None, *, file_version=False, queue_order=True, use_snapshot=False) -> list[dict]:
     if not config.TASKS.exists():
         return []
     result = []
-    for p in sorted(config.TASKS.rglob("*.md")):
+    catalog = observed_tasks() if use_snapshot else None
+    for p, stat in (catalog.files if catalog else task_files()):
         try:
             # T442: парсинг с кэшем — см. _parse_task_cached
-            meta = _parse_task_cached(p, file_version=file_version)
+            meta = _parse_task_cached(p, file_version=file_version, stat=stat)
         except (FileNotFoundError, PermissionError, IsADirectoryError, OSError):
             # файл удалён/недоступен между rglob и чтением (гонка архивации
             # или чистки): 25.10 — FileNotFoundError T093.md ронял list_tasks
@@ -598,6 +682,8 @@ def list_tasks(status: str | None = None, tag: str | None = None,
             if q.lower() not in hay:
                 continue
         result.append(meta)
+    if not queue_order:  # HTTP-доска сама сортирует по времени изменения
+        return result
     # очередь задач идёт по весу, вычисленному на лету (T984: параметр
     # priority убран; next берёт первую); порядок «по времени обновления»
     # для UI применяется в /api/tasks (main.py)
@@ -1075,7 +1161,8 @@ def _fmt_plan(items: list[dict]) -> str:
     def walk(nodes: list[dict], lvl: int) -> None:
         for n in nodes:
             mark = "x" if n.get("done") else " "
-            lines.append("  " * lvl + f"- [{mark}] {n['text']}")
+            text = re.sub(r"\s+", " ", str(n["text"])).strip()
+            lines.append("  " * lvl + f"- [{mark}] {text}")
             walk(n.get("children") or [], lvl + 1)
     walk(items, 0)
     return "\n".join(lines)
@@ -2762,8 +2849,8 @@ def bump_skill_schedule(name: str, after: datetime) -> str | None:
 # --- Лог агента ------------------------------------------------------------
 
 def append_log(task_id: str, line: str) -> None:
-    config.RUNTIME.mkdir(parents=True, exist_ok=True)
-    p = config.RUNTIME / f"{task_id}.log"
+    config.LOGS.mkdir(parents=True, exist_ok=True)
+    p = config.LOGS / f"{task_id}.log"
     with p.open("a", encoding="utf-8") as f:
         f.write(line.rstrip("\n") + "\n")
 
@@ -2772,7 +2859,7 @@ def read_log(task_id: str, tail: int | None = None) -> str:
     """Лог задачи; tail=N — только последние N строк (для тяжёлых хвостов).
     Полный лог в карточку задачи НЕ включается с 23.10 (read_task больше не
     читает лог — list_tasks(N) не делает N чтений логов)."""
-    p = config.RUNTIME / f"{task_id}.log"
+    p = config.LOGS / f"{task_id}.log"
     if not p.exists():
         return ""
     if tail is None:
@@ -2784,7 +2871,7 @@ def read_log(task_id: str, tail: int | None = None) -> str:
 
 def merge_log(task_id: str) -> None:
     with _WRITE_LOCK:
-        p = config.RUNTIME / f"{task_id}.log"
+        p = config.LOGS / f"{task_id}.log"
         if not p.exists():
             return
         content = p.read_text(encoding="utf-8").rstrip("\n")
@@ -2806,16 +2893,16 @@ def merge_log(task_id: str) -> None:
 
 def archive_log(task_id: str) -> None:
     """Завершение прогона: сырой лог шагов уходит в архив
-    (state/runtime/archive/<id>.log) и «## Журнал» задачи, живой лог
+    (state/logs/archive/<id>.log) и «## Журнал» задачи, живой лог
     удаляется. Промежуточные ходы рассуждений нужны в чате задачи только
     на время решения — после публикации готового ответа чат очищается
     (уточнение владельца 30.10, T331)."""
-    p = config.RUNTIME / f"{task_id}.log"
+    p = config.LOGS / f"{task_id}.log"
     if not p.exists():
         return
     content = p.read_text(encoding="utf-8").rstrip("\n")
     if content:
-        arch = config.RUNTIME / "archive"
+        arch = config.LOGS / "archive"
         arch.mkdir(parents=True, exist_ok=True)
         with (arch / f"{task_id}.log").open("a", encoding="utf-8") as f:
             ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
@@ -2882,31 +2969,46 @@ def activity_digest() -> dict:
     read_context_file()."""
     now = datetime.now(timezone.utc)
     done_rows, work_rows, blocked_rows, sched_count = [], [], [], 0
-    for t in list_tasks():
-        status = t.get("status") or "open"
-        updated = parse_dt(str(t.get("updated") or t.get("created") or ""))
-        title = _digest_line(t.get("text") or "", 90)
-        tid = (t.get("id") or "").rsplit("-", 1)[-1] or (t.get("id") or "?")
-        if status == "done":
-            if updated and (now - updated).total_seconds() <= 48 * 3600:
-                res = _digest_line(t.get("result") or "", 140)
-                done_rows.append(f"- ✅ **{tid}**: {title}" + (f" — {res}" if res else ""))
-        elif status == "in_progress":
-            who = t.get("assignee") or "агент"
-            work_rows.append(f"- 🔄 **{tid}** ({who}): {title}")
-        elif status == "blocked":
-            blocked_rows.append(f"- ⛔ **{tid}**: {title}")
-        elif status == "scheduled":
+    # Не сортируем историю по приоритету очереди и не разбираем тексты
+    # тысяч старых карточек ради шести последних строк в боковой панели.
+    groups = {"done": done_rows, "in_progress": work_rows, "blocked": blocked_rows}
+    cutoff = now - timedelta(hours=48)
+    for t in list_tasks(queue_order=False, use_snapshot=True):
+        status = t.get("status")
+        if status == "scheduled":
             sched_count += 1
+        if status not in groups:
+            continue
+        try:
+            updated = parse_dt(str(t.get("updated") or t.get("created") or ""))
+        except ValueError:
+            updated = datetime.min.replace(tzinfo=timezone.utc)
+        if status != "done" or updated >= cutoff:
+            groups[status].append((updated, t))
+
+    def lines(status):
+        rows = groups[status]
+        rows.sort(key=lambda row: row[0], reverse=True)
+        for _, t in rows[:6]:
+            title = _digest_line(t.get("text") or "", 90)
+            tid = (t.get("id") or "?").rsplit("-", 1)[-1]
+            if status == "done":
+                res = _digest_line(t.get("result") or "", 140)
+                yield f"- ✅ **{tid}**: {title}" + (f" — {res}" if res else "")
+            elif status == "in_progress":
+                yield f"- 🔄 **{tid}** ({t.get('assignee') or 'агент'}): {title}"
+            else:
+                yield f"- ⛔ **{tid}**: {title}"
+
     parts = [f"# Обзор активности · {now.astimezone().strftime('%d.%m %H:%M')}", ""]
     parts.append(f"## Сделано за 48 ч · {len(done_rows)}")
-    parts.extend(done_rows[:6] or ["- за последние двое суток завершённых задач нет"])
+    parts.extend(lines("done") if done_rows else ["- за последние двое суток завершённых задач нет"])
     if work_rows:
         parts.append(f"## В работе · {len(work_rows)}")
-        parts.extend(work_rows[:6])
+        parts.extend(lines("in_progress"))
     if blocked_rows:
         parts.append(f"## Заблокировано · {len(blocked_rows)}")
-        parts.extend(blocked_rows[:6])
+        parts.extend(lines("blocked"))
     if sched_count:
         parts.append(f"## По расписанию · {sched_count} ждут запуска")
     if not (done_rows or work_rows or blocked_rows or sched_count):

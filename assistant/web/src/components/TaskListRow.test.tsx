@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import TaskListRow from "./TaskListRow";
 import type { Task } from "../types";
@@ -85,5 +85,34 @@ describe("TaskListRow (T967: компактный список)", () => {
     );
     getByRole("button").click();
     expect(onSelect).toHaveBeenCalledWith("2026-11-14-T967");
+  });
+
+  it("избранное (T3530): звезда вызывает toggle и не открывает задачу", () => {
+    const onSelect = vi.fn();
+    const onToggleFavorite = vi.fn();
+    const { getByTitle } = render(
+      <TaskListRow
+        task={base}
+        selected={false}
+        onSelect={onSelect}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+    fireEvent.click(getByTitle("В избранное"));
+    expect(onToggleFavorite).toHaveBeenCalledWith("2026-11-14-T967");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("избранное (T3530): избранная задача помечена звёздой", () => {
+    const { getByTitle } = render(
+      <TaskListRow
+        task={base}
+        selected={false}
+        onSelect={() => {}}
+        favorite
+        onToggleFavorite={() => {}}
+      />,
+    );
+    expect(getByTitle("Убрать из избранного").textContent).toBe("★");
   });
 });

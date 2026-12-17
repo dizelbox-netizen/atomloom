@@ -1,37 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p state/runtime
+mkdir -p state/runtime state/logs
+source scripts/server-process.sh
 PIDFILE=state/runtime/server.pid
-LOGFILE=state/runtime/server.log
+LOGFILE=state/logs/server.log
 SVCLOCK=state/runtime/service.lock
 
-# уже запущен — ничего не делаем (идемпотентно). Живой pid при нерабочем
-# health — это умирающий graceful shutdown или зависший экземпляр: ждём до
-# 15 с исхода (health поднялся → «уже запущен»; pid умер → стартуем).
-# (бага 04.11: старый сервер умирал 30+ с, и все рестарты в этом окне
-# выходили с «уже запущен», не стартовав ничего — рестарт «с 5-6-го раза»)
-if [ -f "$PIDFILE" ] && P="$(cat "$PIDFILE" 2>/dev/null)" && [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then
-  for _ in $(seq 1 15); do
-    if curl -sf -m 2 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
-      echo "сервис уже запущен (pid $P): http://127.0.0.1:8700"
-      exit 0
-    fi
-    kill -0 "$P" 2>/dev/null || break
-    sleep 1
-  done
-  if kill -0 "$P" 2>/dev/null && ! curl -sf -m 2 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
-    echo "pid $P жив, но health не отвечает 15 с — считаю зависшим, перезапускаю"
-    kill -9 "$P" 2>/dev/null || true
+# KeepAlive запускает uvicorn сам. До первого ответа health он уже
+# строит индекс и читает каналы. Второй start.sh в это время не должен
+# запускать ещё один набор сборщиков или убивать прогревающийся сервер.
+SERVICE_TARGET="gui/$(id -u)/o3.assistant.server"
+if command -v launchctl >/dev/null && launchctl print "$SERVICE_TARGET" >/dev/null 2>&1; then
+  if curl -sf -m 3 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
+    echo "сервис уже отвечает на http://127.0.0.1:8700"
+    exit 0
   fi
-fi
-# порт может держать процесс без pidfile (перезапуск чужим агентом) — тогда
-# новый экземпляр не сможет привязаться: считаем сервис запущенным
-if curl -sf -m 2 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
-  echo "сервис уже отвечает на http://127.0.0.1:8700 (pidfile не совпадает) — перезапуск не нужен"
+  # Без -k: уже работающий экземпляр останется на месте.
+  launchctl kickstart "$SERVICE_TARGET"
+  echo "сервис запускается через launchd: http://127.0.0.1:8700"
   exit 0
 fi
-rm -f "$PIDFILE"
 
 # Мультиагентность: старт/стоп сервиса — под service.lock (атомарный mkdir),
 # чтобы два ИИ-агента не перезапускали сервер одновременно. Протухший лок
@@ -46,19 +35,27 @@ acquire_svc_lock() {
   done
   return 1
 }
-release_svc_lock() { rm -rf "$SVCLOCK" 2>/dev/null || true; }
-trap release_svc_lock EXIT
+release_svc_lock() {
+  if [ "$(cat "$SVCLOCK/owner" 2>/dev/null)" = "$$" ]; then
+    rm -f "$SVCLOCK/owner"
+    rmdir "$SVCLOCK" 2>/dev/null || true
+  fi
+}
 
 if ! acquire_svc_lock; then
   echo "✖ сервис уже стартует/останавливается другим агентом (service.lock) — повторите позже"
   exit 1
 fi
+trap release_svc_lock EXIT
 
-# повторная проверка под локом: могли успеть запустить, пока ждали лока
-if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-  echo "сервис уже запущен (pid $(cat "$PIDFILE")): http://127.0.0.1:8700"
+# Проверка и удаление протухшего pidfile должны происходить под одним
+# замком. На холодном старте uvicorn ещё не принимает соединения.
+P="$(cat "$PIDFILE" 2>/dev/null || true)"
+if assistant_process "$P" || curl -sf -m 3 http://127.0.0.1:8700/api/health >/dev/null 2>&1; then
+  echo "Сервис уже запущен или готовится к работе на http://127.0.0.1:8700"
   exit 0
 fi
+rm -f "$PIDFILE"
 
 # Защита от «живого, но бесполезного» сервера: из песочницы ИИ-агента запись
 # в $HOME запрещена (EPERM) — поднятый там сервер не сможет запускать
@@ -116,6 +113,18 @@ if [ -z "$ASSISTANT_BRIDGE_TOKEN" ]; then
     chmod 600 "$TOKEN_FILE" 2>/dev/null || true
   fi
   export ASSISTANT_BRIDGE_TOKEN
+fi
+# (T3424) Двойной спавн в деплой-окнах (3 из 3 батчей 08.12): старый
+# uvicorn умирает 30+ с (graceful shutdown) и ещё держит порт — новый
+# падал с «address already in use». Ждём освобождения порта до 30 с.
+for _ in $(seq 1 60); do
+  lsof -nP -tiTCP:8700 -sTCP:LISTEN >/dev/null 2>&1 || break
+  sleep 0.5
+done
+
+if [ -n "$(assistant_listener)" ]; then
+  echo "Порт 8700 занят. Второй экземпляр не запущен"
+  exit 1
 fi
 nohup $PY server.main:app --host "$ASSISTANT_HOST" --port 8700 >> "$LOGFILE" 2>&1 &
 echo $! > "$PIDFILE"

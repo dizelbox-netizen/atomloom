@@ -272,6 +272,11 @@ def _find_duplicate_tasks(tasks: list) -> list:
     for i in range(len(tasks)):
         for j in range(i + 1, len(tasks)):
             a, b = tasks[i], tasks[j]
+            # Общий шаблон постановки или требования ревью не делают
+            # задачи дублями, если они посвящены разным объектам.
+            titles = [_tokens(t.get("title")) for t in (a, b)]
+            if all(titles) and _jaccard(*titles) < 0.25:
+                continue
             sim = _task_similarity(a, b, common)
             if sim < SIMILAR_THRESHOLD:
                 continue
@@ -327,16 +332,16 @@ def _find_repeated_failures(tasks: list) -> list:
             continue
         attempts = int(t.get("attempts") or 0)
         fails = t.get("agent_fail_at") or {}
-        if attempts < FAIL_ATTEMPTS and not fails:
+        if attempts < FAIL_ATTEMPTS:
             continue
         agents = ", ".join(sorted(fails)) or "?"
         out.append(_finding(
             "repeated-failing-check", [t["id"]],
-            evidence=["неудачных попыток: %d (порог %d)" % (attempts, FAIL_ATTEMPTS),
+            evidence=["запусков: %d (порог %d)" % (attempts, FAIL_ATTEMPTS),
                       "агенты с провалами: %s" % agents],
             proposed_action="review", risk="medium",
-            reason="повторные неудачные попытки — проверка повторяется без результата",
-            expected_gain_basis="%d попыток без результата" % attempts,
+            reason="задача всё ещё открыта после нескольких запусков",
+            expected_gain_basis="Сверьте ошибки последних запусков перед следующим повтором.",
             usage=dict(attempts=attempts, status=t.get("status"))))
     return out
 
@@ -471,12 +476,49 @@ def list_decisions(finding_id: str) -> list:
     return out
 
 
-def list_findings(kind=None, status=None) -> list:
+_QUEUE_KINDS = {"duplicate-task", "stale-task", "repeated-failing-check"}
+
+
+def _queue_findings(tasks: list, now: datetime) -> list:
+    active = [t for t in tasks if t.get("status") in _ACTIVE_STATUSES]
+    fresh = (_find_duplicate_tasks(active) + _find_stale_tasks(active, now)
+             + _find_repeated_failures(active))
+    names = {t["id"]: str(t.get("title") or t.get("text") or "").split("\n")[0][:150]
+             for t in active}
+    for item in fresh:
+        item["usage"]["titles"] = {tid: names[tid] for tid in item["object_refs"]}
+    return fresh
+
+
+def _live_findings(saved: list) -> list:
+    """Пересчитать очередь без записи. История решений сохраняет приоритет."""
+    now = _now()
+    fresh = _queue_findings(store.list_tasks(queue_order=False), now)
+    current = {item["id"]: item for item in fresh}
+    out = []
+    for old in saved:
+        if old["kind"] not in _QUEUE_KINDS:
+            out.append(old)
+            continue
+        item = current.pop(old["id"], None)
+        revisit = _parse_dt(old.get("revisit_if"))
+        if old["status"] == "approved" or (old["status"] == "dismissed" and revisit and revisit > now):
+            out.append(old)
+        elif item:
+            out.append(dict(item, created_at=old["created_at"]))
+        else:
+            out.append(dict(old, status="stale"))
+    return out + list(current.values())
+
+
+def list_findings(kind=None, status=None, *, live=False) -> list:
     if kind and kind not in WASTE_KINDS:
         raise ValueError("неизвестный kind: %r" % (kind,))
     if status and status not in STATUSES:
         raise ValueError("неизвестный status: %r" % (status,))
     items = load_findings()
+    if live:
+        items = _live_findings(items)
     if kind:
         items = [f for f in items if f.get("kind") == kind]
     if status:
@@ -500,10 +542,7 @@ def analyze(now=None, actor: str = "system") -> dict:
     now = now or _now()
     registry = build_registry()
     refs = scan_references(registry)
-    fresh = []
-    fresh += _find_duplicate_tasks(registry["active_tasks"])
-    fresh += _find_stale_tasks(registry["tasks"], now)
-    fresh += _find_repeated_failures(registry["tasks"])
+    fresh = _queue_findings(registry["tasks"], now)
     fresh += _find_redundant_skills(registry["skills"])
     fresh += _find_unused_scripts(registry, refs)
     existing = load_findings()
@@ -523,6 +562,8 @@ def analyze(now=None, actor: str = "system") -> dict:
     for f in fresh:
         ex = by_key.get(f["key"])
         if ex:
+            if ex.get("status") == "stale":
+                ex["status"] = "proposed"
             if ex.get("status") == "dismissed":
                 rv = _parse_dt(ex.get("revisit_if"))
                 if rv and now < rv:
@@ -560,6 +601,11 @@ def decide(finding_id: str, decision: str, actor: str = "owner",
     if revisit_if and not _parse_dt(revisit_if):
         raise ValueError("некорректный revisit_if: %r" % (revisit_if,))
     findings = load_findings()
+    # Новые предложения текущей очереди существуют до решения только в памяти.
+    current = next((i for i in _live_findings(findings) if i["id"] == finding_id), None)
+    if current is None or current["status"] == "stale":
+        raise KeyError(finding_id)
+    findings = [f for f in findings if f["id"] != finding_id] + [current]
     for f in findings:
         if f.get("id") != finding_id:
             continue
@@ -605,7 +651,7 @@ def preview(finding_id: str) -> dict:
     """Dry run: affected resources + план отката. ФАЙЛЫ И СОСТОЯНИЕ НЕ МЕНЯЕТ.
     Применение в MVP не автоматизировано (assistant-013: мутации — по явному
     решению владельца); preview описывает план и откат."""
-    findings = load_findings()
+    findings = _live_findings(load_findings())
     f = next((x for x in findings if x.get("id") == finding_id), None)
     if not f:
         raise KeyError(finding_id)

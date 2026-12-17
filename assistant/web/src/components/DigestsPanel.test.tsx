@@ -57,7 +57,7 @@ describe("DigestsPanel", () => {
   it("показывает секции свежего дайджеста и состояние prod-рассылки", async () => {
     render(<DigestsPanel onClose={() => {}} />);
     await waitFor(() => expect(screen.getByText(/Завершена: Починить дайджесты/)).toBeTruthy());
-    expect(screen.getByText(/выключена по умолчанию/)).toBeTruthy();
+    expect(screen.getByText(/Рассылка выключена/)).toBeTruthy();
     expect(screen.getByText(/окно 29\.11/)).toBeTruthy();
   });
 
@@ -80,7 +80,7 @@ describe("DigestsPanel", () => {
       warnings: ["источник событий (events.outbox) недоступен"],
     });
     render(<DigestsPanel onClose={() => {}} />);
-    await waitFor(() => expect(screen.getByText(/неполными/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Получены данные не из всех источников/)).toBeTruthy());
     expect(screen.getByText(/недоступен/)).toBeTruthy();
   });
 });

@@ -188,7 +188,7 @@ def test_dead_pid_with_live_log_keeps_lease(prep, monkeypatch):
     proc.wait()  # pid уже мёртв
     leases.claim(t["id"], "opencode", lease_s=600, pid=proc.pid)
     # живой агент пишет в runtime-лог прямо сейчас
-    log = config.RUNTIME / f"{t['id']}.log"
+    log = config.LOGS / f"{t['id']}.log"
     log.write_text("работа идёт", encoding="utf-8")
     assert leases.stale(t["id"]) is False
     touched = leases.sweep()
@@ -246,7 +246,7 @@ def _set_probe_stall(streak_s: float, gap_s: int = 600,
         lines.append(time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(t))
                      + f" {agent} Error: Unexpected error")
         t += gap_s
-    (config.RUNTIME / "agent-loop-probe-fails.log").write_text(
+    (config.LOGS / "agent-loop-probe-fails.log").write_text(
         "\n".join(lines) + "\n", encoding="utf-8")
     if in_backoff:
         (config.RUNTIME / f"agent-loop-{base}.probe-until").write_text(
@@ -652,7 +652,7 @@ def test_sweep_renews_activity_with_owner_run_id(prep):
     t = _task()
     lease = leases.claim(t["id"], "opencode", lease_s=1)
     time.sleep(1.1)
-    (config.RUNTIME / (t["id"] + ".log")).write_text(
+    (config.LOGS / (t["id"] + ".log")).write_text(
         "работа идёт", encoding="utf-8")  # свежая активность
     touched = leases.sweep()
     assert t["id"] not in touched
@@ -714,16 +714,15 @@ def test_competing_claim_at_attempt_limit_preserves_live_task(prep, monkeypatch)
 
 
 def test_starved_open_tasks_reports_unreachable_routing(prep):
-    """Анализ 20.11 (T1346): open-задача runner=codex + needs=mcp недостижима
-    ни для одного агента и висела в очереди 7+ ч — health обязан её показывать."""
-    from server import queue_service
-    t = _task(runner="codex", needs="bash,mcp")
-    starved = queue_service.starved_open_tasks()
-    assert any(s["id"] == t["id"] for s in starved)
-    # достижимая задача (needs покрыт caps назначенного агента) не голодает
-    t2 = _task(text="достижимая", runner="claude", needs="bash,mcp")
-    _sv = queue_service.starved_open_tasks()
-    assert not any(s["id"] == t2["id"] for s in _sv), _sv
+    from server import orchestrator, queue_service
+
+    blocked = _task("MCP для агента без MCP", runner="opencode", needs="bash,mcp")
+    runnable = _task("MCP для Codex", runner="codex", needs="bash,mcp")
+
+    assert {task["id"] for task in queue_service.starved_open_tasks()} == {blocked["id"]}
+    selected = queue_service.next_for("codex", orchestrator.caps_for("codex"), peek=True)
+    assert selected["id"] == runnable["id"]
+    assert leases.info(runnable["id"]) is None
 
 
 def test_release_open_compensates_attempt_after_long_gap(prep):

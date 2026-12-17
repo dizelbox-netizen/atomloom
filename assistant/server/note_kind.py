@@ -133,9 +133,17 @@ def stored_kind(note: str) -> str | None:
 
 
 def is_owner_note(note: str) -> bool:
-    """Явные агентские и системные отчёты не являются словами владельца."""
+    """Явные агентские и системные отчёты не являются словами владельца.
+    Заметка-реестр (тег [registry:…] в любом месте — у живых реестров маркер
+    в конце текста) — системная публикация: без этой проверки реестр
+    дежурства, опубликованный без маркера [агент], считался уточнением
+    владельца, целиком копировался в intent.requirements и ломал файл
+    задачи (T3718: незакрытый fence из текста реестра делал заметки
+    непарсимыми — вкладка реестра исчезала)."""
     head = re.sub(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}:\s*", "", str(note)).strip()
-    return not head.startswith(("[агент]", "[registry:", "[rework]"))
+    if head.startswith(("[агент]", "[registry:", "[rework]")):
+        return False
+    return "[registry:" not in head
 
 
 def validate_intent(value: object) -> dict:
@@ -231,9 +239,20 @@ _INTENT_MAX_LEN = 2000
 
 def _cap_intent_strings(items: list[str], *, max_entries: int = INTENT_MAX_ENTRIES,
                         max_len: int = _INTENT_MAX_LEN) -> list[str]:
-    """Последние max_entries строк, каждая обрезана до max_len (маркер «…»)."""
-    kept = [s if len(s) <= max_len else s[:max_len] + "…" for s in items]
-    return kept[-max_entries:]
+    """Последние max_entries строк, каждая — однострочная и не длиннее
+    max_len (маркер «…»). Переносы схлопываются (T3718): многострочное
+    уточнение владельца в requirements при рендере плана ломает структуру
+    файла задачи (незакрытый fence из текста реестра делает заметки
+    непарсимыми — вкладка реестра исчезает). Полный текст остаётся в notes.
+    Не-строковые элементы (словари/числа из PATCH intent) сериализуются
+    в одну строку — 14.12 четыре 500 на PATCH из-за dict в списке."""
+    kept = []
+    for s in items:
+        if not isinstance(s, str):
+            s = json.dumps(s, ensure_ascii=False)
+        kept.append(re.sub(r"\s+", " ", s).strip())
+    kept = [s if len(s) <= max_len else s[:max_len] + "…" for s in kept]
+    return [s for s in kept if s][-max_entries:]
 
 
 def amend_intent(task: dict, text: str, kind: str, *, at: str,

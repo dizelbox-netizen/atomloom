@@ -12,7 +12,7 @@
 - извлекаются только ПРЯМЫЕ структурные связи (confirmed); упоминание
   известного сервиса в тегах — inferred (пониженная уверенность);
   ручные LLM/человеческие связи — proposed до подтверждения владельцем;
-- ручные рёбра хранятся в state/graph/edges.json (schema_version, атомарно);
+- ручные рёбра хранятся в state/indexes/graph/edges.json (schema_version, атомарно);
 - фильтрация скоупов ДО любых выборок: personal- и acl-записи знаний не
   видны не-владельцу — вместе с рёбрами, ведущими к ним (даже id).
 """
@@ -257,7 +257,7 @@ def invalidate_cache():
 # --- ручные рёбра ------------------------------------------------------------
 
 def _edges_path():
-    p = config.STATE / "graph"
+    p = config.GRAPH
     p.mkdir(parents=True, exist_ok=True)
     return p / "edges.json"
 

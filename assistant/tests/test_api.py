@@ -1079,6 +1079,31 @@ def test_checkpoint_api_fencing_and_roundtrip(client):
     assert rows["last"]["verified"] is True
 
 
+def test_release_parent_child_single_status_event(client, monkeypatch):
+    """T3657 F001: release подзадачи с parent шлёт ОДНО событие task:status
+    (с actor). Дубль без actor дедуп уведомлений принимал за ручное закрытие
+    владельцем — подзадача вне критерия ревью получала второй пуш
+    «Задача решена» к финальному «Итоговый ответ готов»."""
+    from server import review as review_mod
+    monkeypatch.setattr(review_mod, "maybe_auto_review", lambda *a, **k: None)
+    events = []
+    monkeypatch.setattr(main, "_post_event", lambda loop, ev: events.append(ev))
+    parent = client.post("/api/tasks", json={"text": "родитель"}).json()["id"]
+    child = client.post("/api/tasks", json={"text": "подзадача"}).json()["id"]
+    store.update_task(parent, children=[child])
+    store.update_task(child, parent=parent)
+    rid = client.post(f"/api/tasks/{child}/claim",
+                      json={"agent": "opencode"}).json()["lease"]["run_id"]
+    r = client.post(f"/api/tasks/{child}/release",
+                    json={"agent": "opencode", "status": "done",
+                          "run_id": rid, "result": "готово"})
+    assert r.status_code == 200
+    evs = [e for e in events if e.get("type") == "task:status"
+           and e.get("task_id") == child and e.get("status") == "done"]
+    assert len(evs) == 1, evs
+    assert evs[0].get("actor")
+
+
 def test_release_handoff_stored_and_visible(client):
     """assistant-006: release с handoff фиксирует передачу (цель, сделанное,
     доказательства, незавершённое, решения, следующий шаг) — новый исполнитель
@@ -1205,7 +1230,7 @@ def test_release_open_returns_to_queue(client):
 def test_release_done_clears_intermediate_log(client):
     """Уточнение владельца 30.10 (T331): после release done промежуточные
     шаги/мысли исчезают из чата (живой лог пуст), но сохраняются в архиве
-    state/runtime/archive/<id>.log и «## Журнале» задачи."""
+    state/logs/archive/<id>.log и «## Журнале» задачи."""
     tid = client.post("/api/tasks", json={"text": "шаги в чате"}).json()["id"]
     rid = client.post(f"/api/tasks/{tid}/claim",
                       json={"agent": "opencode"}).json()["lease"]["run_id"]
@@ -1215,10 +1240,13 @@ def test_release_done_clears_intermediate_log(client):
                     json={"agent": "opencode", "status": "done",
                           "run_id": rid, "result": "готово"})
     assert r.status_code == 200
-    # живой лог пуст — из чата шаги исчезли
-    assert client.get(f"/api/tasks/{tid}/log").json()["log"] == ""
+    # живой лог пуст — из чата шаги исчезли. T3657: может остаться одна
+    # системная строка финализации итогового ответа (шлёт её фон-хук
+    # review после архивации); промежуточных шагов агента быть не должно
+    log = client.get(f"/api/tasks/{tid}/log").json()["log"]
+    assert "💭" not in log and "🔧" not in log
     # сырое содержимое — в архиве
-    arch = config.RUNTIME / "archive" / f"{tid}.log"
+    arch = config.LOGS / "archive" / f"{tid}.log"
     assert arch.exists() and "💭 промежуточная мысль" in arch.read_text()
     # и в «## Журнале» файла задачи
     tf = store._task_path(tid).read_text()
@@ -1713,6 +1741,84 @@ def test_amend_intent_capped(client):
     assert all(len(c) <= note_kind._INTENT_MAX_LEN + 1 for c in intent["changes"])
     # последние записи сохранены (свежий контекст не теряется)
     assert any("10:00:59" in c for c in intent["changes"])
+
+
+def test_cap_intent_strings_singleline():
+    """T3718: капа intent-строк схлопывает переносы — многострочное
+    уточнение (реестр дежурства с fence) в requirements при рендере
+    плана раньше ломало структуру файла задачи."""
+    from server import note_kind
+    out = note_kind._cap_intent_strings(["а\n\nб\nв", "  г  "])
+    assert out == ["а б в", "г"]
+
+
+def test_cap_intent_strings_non_string_entries():
+    """14.12: PATCH intent со словарём в requirements/changes ронял
+    PATCH ошибкой 500 (re.sub на dict в _cap_intent_strings); элементы
+    не-строки сериализуются в одну строку вместо падения."""
+    from server import note_kind
+    out = note_kind._cap_intent_strings([{"a": 1, "b": "два"}, 5, "ок"])
+    assert out == ['{"a": 1, "b": "два"}', "5", "ок"]
+
+
+def test_plan_intent_singleline_keeps_notes_parseable(client):
+    """T3718: многострочный текст в требованиях intent и пунктах плана
+    при записи плана в файл задачи создавал col-0 заголовки и незакрытый
+    fence — парсер «Уточнений» переставал видеть заметки (API
+    notes_total=0, вкладка реестра дежурства исчезала). Теперь пункт
+    плана и intent-строка всегда однострочные, заметки парсятся."""
+    t = client.post("/api/tasks", json={"text": "задача T3718"}).json()
+    tid = t["id"]
+    bad = ("## 🔔 требует внимания\n\n---\n\n## 🧵 реестр\n\n"
+           "```threads\n{\"threads\": [\n")
+    # уточнение владельца с fence и заголовками
+    client.post(f"/api/tasks/{tid}/note", json={"text": bad})
+    # intent с многострочным требованием (эндпоинт капит строки сам)
+    r = client.patch(f"/api/tasks/{tid}", json={"intent": {
+        "goal": "починить вкладку реестра",
+        "requirements": ["Уточнение владельца: " + bad]}})
+    assert r.status_code == 200, r.text
+    intent = r.json()["intent"]
+    assert all("\n" not in req for req in intent["requirements"])
+    # план с многострочным пунктом
+    r = client.put(f"/api/tasks/{tid}/plan", json={"plan": [
+        {"text": "Шаг\n## лишний заголовок\n```", "children": []}]})
+    assert r.status_code == 200, r.text
+    full = client.get(f"/api/tasks/{tid}").json()
+    # заметки парсятся — чат задачи не потерян
+    assert len(full["notes"]) == 1
+    assert "требует внимания" in full["notes"][0]
+    # пункты плана однострочные
+    def walk(nodes):
+        for n in nodes:
+            assert "\n" not in n["text"], n["text"]
+            walk(n.get("children") or [])
+    walk(full["plan"])
+
+
+def test_registry_tag_at_end_of_long_note_is_not_owner_word(client):
+    """T3718 (кросс-ревью F001): реальный реестр дежурства — длинная
+    многострочная заметка без маркера [агент], тег [registry:…] в КОНЦЕ
+    текста. Раньше такая заметка считалась уточнением владельца, целиком
+    копировалась в intent.requirements и ломала файл задачи. Тег в конце
+    должен исключать заметку из слов владельца так же, как в начале."""
+    from server import note_kind
+    registry = ("## 🔔 дежурство OMS: требует внимания\n\n---\n\n"
+                "## 🧵 Реестр тредов\n\n```threads\n"
+                '{"threads": [{"id": "t1", "title": "Тред 1"}]}\n```\n\n'
+                "Контакты: дежурный смены.\n\n"
+                "[registry:oms-duty-registry]")
+    assert not note_kind.is_owner_note(registry)
+    tid = client.post("/api/tasks", json={"text": "дежурство"}).json()["id"]
+    store.update_task(tid, status="in_progress", run_id="same-run",
+                      intent={"goal": "дежурство смены"})
+    r = client.post(f"/api/tasks/{tid}/note", json={"text": registry})
+    assert r.status_code == 200, r.text
+    counts = client.get(f"/api/tasks/{tid}/notes-count").json()
+    assert counts["owner_notes"] == 0
+    task = client.get(f"/api/tasks/{tid}").json()
+    assert not any("[registry:" in req
+                   for req in task["intent"].get("requirements", []))
 
 
 def test_get_task_etag_304(client):
@@ -2348,3 +2454,19 @@ def test_reqmetrics_long_poll_flag_via_middleware(client):
     assert "/api/tasks/next" in top
     # wait_s=0 и отсутствие wait_s — не long-poll: в секции long_poll пусто
     assert not data.get("long_poll")
+
+
+def test_result_author_survives_release_and_review():
+    from server import main
+    card = {"id": "T1", "assignee": "", "runner": "any", "status": "done",
+            "history": [{"actor": "codex", "to": "done"},
+                        {"actor": "claude#2", "to": "done"},
+                        {"actor": "system", "to": "review"},
+                        {"actor": "system", "to": "done"}]}
+    for render in (main._list_brief, main._brief_card):
+        brief = render(card)
+        assert brief["result_agent"] == "claude#2"
+        assert "history" not in brief and not brief["assignee"]
+        assert "result_agent" not in render(dict(card, status="open"))
+        assert "result_agent" not in render(dict(card, history=[None, {"to": "done", "actor": "owner"}]))
+    assert len(card["history"]) == 4 and "result_agent" not in card

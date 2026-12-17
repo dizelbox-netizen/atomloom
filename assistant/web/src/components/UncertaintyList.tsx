@@ -4,7 +4,6 @@ import {
   getTaskUncertainties,
   resolveUncertainty,
   type TaskUncertainties,
-  type UncertaintyItem,
 } from "../api";
 
 const typeLabels: Record<string, string> = {
@@ -47,7 +46,7 @@ export default function UncertaintyList({ taskId }: { taskId: string }) {
   };
   useEffect(() => {
     load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [taskId]);
 
   const runDetect = () => {

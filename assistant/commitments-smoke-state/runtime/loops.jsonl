@@ -1,4 +1,0 @@
-{"kind":"loop","name":"autopilot","ok":true,"at":"2026-11-30T20:58:05.315217+00:00","age_s":0.0}
-{"kind":"loop","name":"orchestrator","ok":true,"at":"2026-11-30T20:58:05.316119+00:00","age_s":0.0,"detail":{"autoscale":"tick"}}
-{"kind":"loop","name":"lease_sweep","ok":true,"at":"2026-11-30T20:58:05.325808+00:00","age_s":0.0}
-{"kind":"loop","name":"self_probe","ok":true,"at":"2026-11-30T20:58:05.328549+00:00","age_s":0.0}

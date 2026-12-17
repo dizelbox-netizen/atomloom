@@ -205,7 +205,7 @@ function QualityTab({
         )
         .catch(() => {});
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, [key]);
   return (
     <div className={cardCls} data-testid="skill-tab-quality">

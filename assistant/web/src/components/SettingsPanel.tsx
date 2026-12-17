@@ -14,7 +14,7 @@ function InterfaceSoundSection() {
   const { enabled, setEnabled } = useChiefSound();
   return (
     <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
-      <h3 className="text-sm font-medium text-muted">🔔 Уведомления интерфейса</h3>
+      <h3 className="text-sm font-medium text-muted">Уведомления интерфейса</h3>
       <label className="block text-sm">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />{" "}
         Звук, когда дело в «Моих делах» готово к вашему решению
@@ -121,7 +121,7 @@ function EmailSection() {
   };
   return (
     <section className="rounded-xl border border-edge bg-panel p-4 space-y-3">
-      <h3 className="text-sm font-medium text-muted">✉ Почта (email-аккаунты)</h3>
+      <h3 className="text-sm font-medium text-muted">Почтовые ящики</h3>
       <div className="text-xs text-muted">
         Подключите ящики (mail.ru / Gmail — нужен «пароль приложения»: mail.ru → Безопасность →
         Пароли для внешних приложений; Gmail → 2FA + App Password). Галочками выберите,
@@ -302,9 +302,9 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
   // Форма предзаполняется значениями с сервера (баг 24.10: инициализировалась
   // пустыми строками — владелец видел «ничего не заполнено», а повторное
   // «сохранить» пустой формы затирало сохранённые настройки пустыми паролями).
-  const [em, setEm] = useState<any>(() => ({ imap_pass: "", smtp_pass: "", ...(n?.email as any) || {} }));
+  const [em, setEm] = useState(() => ({ imap_pass: "", smtp_pass: "", ...n?.email }));
   useEffect(() => {
-    setEm((p: any) => ({ imap_pass: p.imap_pass, smtp_pass: p.smtp_pass, ...((n?.email as any) || {}) }));
+    setEm(p => ({ imap_pass: p.imap_pass, smtp_pass: p.smtp_pass, ...n?.email }));
   }, [n?.email]);
   const [status, setStatus] = useState("");
   if (!n) {
@@ -322,7 +322,7 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
     // а форма не показывает сохранённые пароли (has_pass) — повторное «сохранить»
     // иначе стирало бы пароль без ведома владельца.
     const { imap_pass, smtp_pass, ...rest } = em;
-    const payload: any = { ...rest };
+    const payload: Record<string, unknown> = { ...rest };
     if ((imap_pass || "").trim()) payload.imap_pass = imap_pass;
     if ((smtp_pass || "").trim()) payload.smtp_pass = smtp_pass;
     save({ email: payload });
@@ -330,7 +330,7 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
   const save = (payload: Parameters<typeof saveNotify>[0]) => {
     setStatus("сохранение…");
     saveNotify(payload)
-      .then((upd) => { onSaved(upd); setStatus("сохранено ✓"); setTok(""); setEm((p: any) => ({ ...p, imap_pass: "", smtp_pass: "" })); })
+      .then((upd) => { onSaved(upd); setStatus("сохранено ✓"); setTok(""); setEm(p => ({ ...p, imap_pass: "", smtp_pass: "" })); })
       .catch((e) => setStatus("ошибка: " + e));
   };
   const test = (channel: "telegram" | "email") => {
@@ -393,16 +393,16 @@ function NotifySection({ s, onSaved }: { s: Settings; onSaved: (s: Settings) => 
              ["imap_pass", "пароль приложения"], ["smtp_host", "SMTP-сервер"], ["smtp_port", "порт (587)"],
              ["smtp_user", "SMTP-логин"], ["smtp_pass", "SMTP-пароль"],
              ["poll_s", "опрос почты, сек (60)"]] as const).map(([k, ph]) => (
-            <input key={k} placeholder={ph} value={(em as any)[k]}
-                   onChange={(e) => setEm((p: any) => ({ ...p, [k]: e.target.value }))}
+            <input key={k} placeholder={ph} value={em[k] ?? ""}
+                   onChange={(e) => setEm(p => ({ ...p, [k]: e.target.value }))}
                    type={k.includes("pass") ? "password" : "text"}
                    className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm" />
           ))}
-          <input placeholder="управление только с адресов (через запятую)" value={em.allow_from}
-                 onChange={(e) => setEm((p: any) => ({ ...p, allow_from: e.target.value }))}
+          <input placeholder="управление только с адресов (через запятую)" value={em.allow_from ?? ""}
+                 onChange={(e) => setEm(p => ({ ...p, allow_from: e.target.value }))}
                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm col-span-2" />
-          <input placeholder="Куда слать результат задачи (через пробел/запятую/точку с запятой)" value={(em as any).task_result_recipients || ""}
-                 onChange={(e) => setEm((p: any) => ({ ...p, task_result_recipients: e.target.value }))}
+          <input placeholder="Куда слать результат задачи (через пробел/запятую/точку с запятой)" value={em.task_result_recipients || ""}
+                 onChange={(e) => setEm(p => ({ ...p, task_result_recipients: e.target.value }))}
                  className="px-2 py-1 rounded-lg bg-panel-2 border border-edge text-sm col-span-2" />
         </div>
         <button onClick={saveEmail}
@@ -469,6 +469,8 @@ const PROVIDER_LABEL: Record<string, string> = {
 
 export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<Settings | null>(null);
+  const tabs = ["Модели", "Почта", "Уведомления", "Инструменты", "Телефон"] as const;
+  const [tab, setTab] = useState<typeof tabs[number]>("Модели");
   const [error, setError] = useState("");
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<Record<string, string>>({});
@@ -657,11 +659,7 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
 
   if (!s) {
     return (
-      <Page
-        icon="🔌"
-        title="Подключения"
-        subtitle="Модели, роли движка, MCP-мост и внешние интеграции"
-        onClose={onClose}
+      <Page id="settings" onClose={onClose}
       >
         <div className="p-6 text-sm text-muted">{error || "Загрузка…"}</div>
       </Page>
@@ -669,16 +667,20 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Page
-      icon="🔌"
-      title="Подключения"
-      subtitle="Модели, роли движка, MCP-мост и внешние интеграции"
-      onClose={onClose}
-      bodyClass="flex-1 min-h-0 overflow-y-auto"
+    <Page id="settings" onClose={onClose}
+      bodyClass="flex min-h-0 flex-1 flex-col"
     >
-      <div className="p-6 space-y-6">
+      <div role="group" aria-label="Категории подключений" className="settings-tabs">
+        {tabs.map(t => <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>{t}</button>)}
+      </div>
+      {error && <div role="alert" className="px-4 py-2 text-sm text-bad">{error}</div>}
+      <div className="min-h-0 flex-1 overflow-y-auto" ref={el => {
+        if (el && el.dataset.tab !== tab) { el.dataset.tab = tab; el.scrollTop = 0; }
+      }}>
+      <div className="settings-inner p-6">
+        <div hidden={tab !== "Модели"} className="space-y-6">
         <section className="space-y-3">
-          <h3 className="text-sm font-medium text-muted">LLM-провайдеры</h3>
+          <h3 className="text-sm font-medium text-muted">Модели и ключи доступа</h3>
           {Object.keys(s.providers).map((name) => {
             const p = s.providers[name];
             return (
@@ -824,17 +826,21 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           </div>
         </section>
 
-        <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
-          <h3 className="text-sm font-medium text-muted">📱 Мобильная версия (локальная сеть)</h3>
-          <MobileQr />
-        </section>
-
-        <InterfaceSoundSection />
-
-        <NotifySection s={s} onSaved={setS} />
-
-        <EmailSection />
-
+        </div>
+        <div hidden={tab !== "Телефон"}>
+          {tab === "Телефон" && <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
+            <h3>Подключение телефона в локальной сети</h3>
+            <MobileQr />
+          </section>}
+        </div>
+        <div hidden={tab !== "Уведомления"} className="space-y-6">
+          <InterfaceSoundSection />
+          <NotifySection s={s} onSaved={setS} />
+        </div>
+        <div hidden={tab !== "Почта"}>
+          <EmailSection />
+        </div>
+        <div hidden={tab !== "Инструменты"} className="space-y-6">
         <section className="rounded-xl border border-edge bg-panel p-4 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-medium text-muted">MCP-серверы (мост инструментов)</h3>
@@ -962,7 +968,8 @@ export default function SettingsPanel({ onClose }: { onClose: () => void }) {
           </div>
         </section>
 
-        {error && <div className="text-xs text-bad">✖ {error}</div>}
+        </div>
+      </div>
       </div>
     </Page>
   );

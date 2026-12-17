@@ -25,7 +25,7 @@ _LOCK = threading.RLock()
 _AGENT_CAPS = {
     "opencode": {"bash", "web", "files"},
     "claude": {"bash", "web", "files", "mcp"},
-    "codex": {"bash", "web", "files"},
+    "codex": {"bash", "web", "files", "mcp"},
 }
 
 
@@ -80,6 +80,13 @@ def _pid_is_loop_process(pid: int) -> bool:
 
 def slot_alive(agent: str) -> bool:
     prefix = _loop_prefix(agent)
+    # Свежий heartbeat уже достаточен. Без него проверяем процесс по PID.
+    try:
+        hb = config.RUNTIME / f"agent-loop-{prefix}.heartbeat"
+        if time.time() - hb.stat().st_mtime < 180:
+            return True
+    except OSError:
+        pass
     for rel in (f"agent-loop-{prefix}.lock/pid", f"agent-loop-{prefix}.pid"):
         p: Path = config.RUNTIME / rel
         try:
@@ -93,11 +100,7 @@ def slot_alive(agent: str) -> bool:
             return True
         except OSError:
             continue
-    try:
-        hb = config.RUNTIME / f"agent-loop-{prefix}.heartbeat"
-        return time.time() - hb.stat().st_mtime < 180
-    except OSError:
-        return False
+    return False
 
 
 def active_by_base() -> dict[str, int]:
@@ -130,6 +133,8 @@ def rank_task(task: dict, agent: str, caps: set[str]) -> float:
     from server import learning
     base = scoring.compute_score(task)[0]
     success = learning.predict_success(task, agent)
+    from server import research_models
+    base += research_models.task_bonus(task, base_agent(agent))
     attempts = int(task.get("attempts") or 0)
     tags = {str(t).lower() for t in (task.get("tags") or [])}
     skill_bonus = 0.12 if task.get("skill") else 0.0
@@ -158,29 +163,44 @@ def select_task(tasks: list[dict], agent: str, caps: set[str]) -> dict | None:
     return next(iter(ranked_tasks(tasks, agent, caps)), None)
 
 
-def desired_replicas(open_count: int, active: int) -> int:
+def desired_replicas(open_count: int, active: int, pinned: int = 0) -> int:
     """Сколько слотов нужно базовому агенту: 1 базовый + допслоты при наплыве.
     2-й слот — с AGENT_SCALE_UP_QUEUE открытых задач, 3-й — только при
-    большом наплыве AGENT_SCALE_UP_QUEUE_2 (07.11: 3-й слот при open>15)."""
+    большом наплыве AGENT_SCALE_UP_QUEUE_2 (07.11: 3-й слот при open>15).
+    `pinned` — открытые задачи, запиненные на этого агента (runner): ревью
+    к маленькой задаче достаточно одного допслота, иначе пинованная задача
+    вечно ждёт слот, занятый родителем, который ждёт её же (дедлок,
+    инцидент 07.12, T3349)."""
     threshold = max(1, config.AGENT_SCALE_UP_QUEUE)
     extra = 0
     if open_count >= threshold:
         extra += 1
     if open_count >= config.AGENT_SCALE_UP_QUEUE_2:
         extra = min(config.AGENT_MAX_REPLICAS - 1, extra + 1)
+    if pinned:
+        extra = min(config.AGENT_MAX_REPLICAS - 1, max(extra, 1))
     return min(config.AGENT_MAX_REPLICAS, max(1, active, 1 + extra))
 
 
-def status(open_tasks_count: int | None = None) -> dict:
+def status(open_tasks_count: int | None = None, *, snapshot: list[dict] | None = None) -> dict:
+    from server import queue_service
+    open_tasks = queue_service.open_tasks(snapshot) if snapshot is not None else queue_service.open_tasks()
     if open_tasks_count is None:
-        from server import queue_service
-        open_tasks_count = len(queue_service.open_tasks())
+        open_tasks_count = len(open_tasks)
+    # Открытые задачи, запиненные на конкретного агента (runner): каждая
+    # требует своего слота, иначе висит, пока слот занят (T3349).
+    pinned: dict[str, int] = {}
+    for t in open_tasks:
+        r = base_agent(t.get("runner"))
+        if r:
+            pinned[r] = pinned.get(r, 0) + 1
     rows: dict[str, dict] = {}
     active = active_by_base()
     alive = alive_slots()
     for a in known_agents():
         enabled = agents.is_enabled(a)
-        desired = desired_replicas(open_tasks_count, active[a]) \
+        desired = desired_replicas(open_tasks_count, active[a],
+                                   pinned.get(a, 0)) \
             if config.AGENT_AUTOSCALE_ENABLED else 1
         # выключенный владельцем агент не масштабируется и не поднимается
         # супервизором/autoscale (T365); живой цикл сам прекращает брать задачи
@@ -190,6 +210,7 @@ def status(open_tasks_count: int | None = None) -> dict:
             "active": active[a],
             "alive_slots": alive[a],
             "desired_slots": list(range(desired)),
+            "pinned": pinned.get(a, 0),
             "caps": sorted(caps_for(a)),
             "load": active[a] / max(1, desired) if enabled else 0.0,
         }
@@ -250,6 +271,12 @@ def _stop_slot(base: str, slot: int, script: Path) -> bool:
     aid = agent_id(base, slot)
     if not slot_alive(aid) or _slot_lease_held(base):
         return False
+    # Цикл сам в режиме паузы (агент выключен, маркер ставит agent-loop.sh):
+    # он не берёт задачи, и гасить его нечем — launchd KeepAlive поднимет
+    # снова. Пара «stop - respawn» давала шторм ~5400 циклов за 4 суток
+    # (codex-плайст с 25.10, раскрыто 03.12 T3094).
+    if (config.RUNTIME / ("agent-loop-%s.parked" % base)).exists():
+        return False
     env = os.environ.copy()
     env["ASSISTANT_AGENT_SLOT"] = str(slot)
     subprocess.run(["bash", str(script), base, "stop"], env=env,
@@ -269,12 +296,17 @@ def autoscale_tick() -> dict:
     script = config.ROOT / "scripts" / "agent-loop.sh"
     if not script.exists() or config.is_sandboxed():
         return result
+    from server.runtime_control import pressure
     st = status()
+    limited = pressure()["limited"] and not config.EVAL_REPLAY
     with _LOCK:
         for base, info in st["agents"].items():
             target_slots = set(info["desired_slots"])
             current = set(info["alive_slots"])
             for slot in sorted(target_slots - current):
+                # A pinned review must still get a second slot to unblock its parent.
+                if limited and slot > 0 and not (slot == 1 and info.get("pinned")):
+                    continue
                 if _start_slot(base, slot, script):
                     result["started"].append(agent_id(base, slot))
             if not info["enabled"]:
@@ -286,14 +318,14 @@ def autoscale_tick() -> dict:
 
 def record_result(agent: str, task: dict, status: str) -> None:
     """Обновляет статистику оркестратора в JSONL (для дашборда и обучения)."""
-    path = config.META / "orchestrator-events.jsonl"
+    path = config.AUDIT / "orchestrator-events.jsonl"
     row = {
         "at": store.now_iso(), "agent": str(agent), "task_id": task.get("id"),
         "skill": task.get("skill"), "tags": task.get("tags") or [],
         "status": status,
     }
     try:
-        config.META.mkdir(parents=True, exist_ok=True)
+        config.AUDIT.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:

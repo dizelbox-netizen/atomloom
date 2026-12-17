@@ -158,7 +158,7 @@ def _state_fingerprint() -> dict:
             tasks.append(p.stem)
             versions[str(p.relative_to(config.TASKS))] = [stat.st_mtime_ns, stat.st_size]
         tasks.sort()
-    ba = config.META / "bridge-audit.jsonl"
+    ba = config.AUDIT / "bridge-audit.jsonl"
     return dict(tasks=tasks, task_versions=versions,
                 bridge_audit_bytes=(ba.stat().st_size if ba.exists() else 0))
 

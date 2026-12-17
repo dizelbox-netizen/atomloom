@@ -49,6 +49,15 @@ export function useTheme(): {
     document.documentElement.classList.contains("light") ? "light" : "dark",
   );
 
+  const setMode = (next: ThemeMode) => {
+    window.dispatchEvent(new CustomEvent("assistant:theme", { detail: next }));
+  };
+  useEffect(() => {
+    const sync = (event: Event) => setModeState((event as CustomEvent<ThemeMode>).detail);
+    window.addEventListener("assistant:theme", sync);
+    return () => window.removeEventListener("assistant:theme", sync);
+  }, []);
+
   useEffect(() => {
     applyMode(mode);
     setResolved(
@@ -62,16 +71,18 @@ export function useTheme(): {
     if (mode !== "system") return;
     // system: следим за сменой темы ОС
     const mq = window.matchMedia("(prefers-color-scheme: light)");
-    const onChange = () => applyMode("system");
+    const onChange = () => {
+      applyMode("system");
+      setResolved(mq.matches ? "light" : "dark");
+    };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, [mode]);
 
   return {
     mode,
-    setMode: setModeState,
-    cycle: () =>
-      setModeState((m) => (m === "dark" ? "light" : m === "light" ? "system" : "dark")),
+    setMode,
+    cycle: () => setMode(mode === "dark" ? "light" : mode === "light" ? "system" : "dark"),
     resolved,
   };
 }

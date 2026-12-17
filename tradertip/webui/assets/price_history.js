@@ -188,5 +188,5 @@
     void show(host, select.value, date.value || fallbackDay());
     return select.value;
   }
-  window.TraderTipPrices = {show, clear, showSelection};
+  window.TraderTipPrices = {show, clear, showSelection, history};
 })();

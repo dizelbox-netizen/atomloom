@@ -40,12 +40,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
+from copy import deepcopy
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
-from server import config
+from server import config, inbox_rules
 from server.store import _parse_frontmatter, atomic_write_text
 
 SCHEMA_VERSION = 1
@@ -150,12 +153,38 @@ def _bump(entry: dict, action: str, actor: str, extra: dict | None = None) -> No
     entry.setdefault("history", []).append(rec)
 
 
+def _file_version(path: Path) -> tuple[int, ...]:
+    st = path.stat()
+    return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+
+
+def _read_entry(path: Path, version: tuple[int, ...]) -> dict:
+    """Только для чтения. Ошибки чтения не кэшируем."""
+    item = _read(path)
+    if item is None:
+        raise ValueError("нет данных сообщения")
+    return item
+
+
+_cached_entry = lru_cache(maxsize=2048)(_read_entry)
+
+
+def _entry_for_list(path: Path, version: tuple[int, ...]) -> dict:
+    # Не удерживаем в памяти нетипично объёмные сообщения с длинной историей.
+    if version[-1] > 64 * 1024:
+        return _read_entry(path, version)
+    return _cached_entry(path, version)
+
+
 def _list_all() -> list:
     out = []
-    for p in sorted(_dir().glob("*.md")):
-        entry = _read(p)
-        if entry is not None:
-            out.append(entry)
+    for path in sorted(_dir().glob("*.md")):
+        if path.name.startswith(("_", ".")) or path.is_symlink():
+            continue
+        try:
+            out.append(_entry_for_list(path, _file_version(path)))
+        except (OSError, ValueError):
+            continue
     return out
 
 
@@ -316,26 +345,42 @@ def ingest(payload: dict, actor: str = "agent") -> dict:
                                  source=entry["source"],
                                  classification=entry["classification"],
                                  confidence=entry["confidence"])]
+        rules = inbox_rules.matching_rules(dict(entry, text=text))
         entry["body"] = text[:_MAX_TEXT]
-        _dump(entry)
-        # Правила владельца (уточнение 03.12, «как в Outlook») применяются
-        # сразу при ingest'е — на любом пути поступления (коллектор, API,
-        # вручную). Правило — заранее данное владельцем поручение; сбой
-        # правила не отменяет созданный элемент.
-        try:
-            from server import inbox_rules
-            applied = inbox_rules.apply_rules(iid, dict(
-                source=entry["source"],
-                sender=str(entry.get("sender") or ""),
-                subject=str(entry.get("title") or ""),
-                channel=str(entry.get("channel") or "")))
-            if applied:
-                fresh = get(iid)
-                if fresh is not None:
-                    entry = fresh
-        except Exception:
-            pass
-        return dict(item=entry, repeated=False, created=True)
+        _store_incoming(entry, rules)
+    # Даже при медленном Exchange карточка уже в нужной вкладке, а
+    # обработка других входящих не ждёт ответа почтового сервера.
+    if any(r["action"] in ("seen", "seen_archive") for r in rules):
+        entry = _sync_read_if_needed(entry, "owner")
+    return dict(item=entry, repeated=False, created=True)
+
+
+def _store_incoming(entry: dict, rules: list) -> None:
+    """Под _LOCK сохраняем итог сразу, без промежуточной записи в «Новые»."""
+    if rules:
+        rule_ids = [rule["id"] for rule in rules]
+        if any(r["action"] in ("archive", "seen_archive") for r in rules):
+            _archive_entry(entry, "owner", rule_ids=rule_ids)
+        elif entry["source"] == "email":
+            _bump(entry, "rules_applied", "owner", dict(rule_ids=rule_ids))
+    _dump(entry)
+
+
+def apply_pending_rule(item_id: str, rule: dict) -> dict:
+    """Повторить пропущенное сохранённое правило только для нетронутой карточки."""
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if (entry.get("processing_status") != "new" or entry.get("snoozed_until")
+                or entry["version"] != 1
+                or [h.get("action") for h in entry.get("history", [])] != ["ingested"]
+                or rule not in inbox_rules.matching_rules(entry)):
+            return dict(item=entry, repeated=True)
+        _store_incoming(entry, [rule])
+    if rule["action"] in ("seen", "seen_archive"):
+        entry = _sync_read_if_needed(entry, "owner")
+    return dict(item=entry, repeated=False)
 
 
 # --- скоуп-изоляция ---------------------------------------------------------------
@@ -395,7 +440,12 @@ def snooze(item_id: str, until: str, *, actor: str = "owner") -> dict:
         _bump(entry, "snoozed" if until else "unsnoozed", actor,
               dict(until=until or "", undo=before))
         _dump(entry)
-        return dict(item=entry, repeated=False)
+    # Синхронизация с ящиком (уточнение владельца 04.12, T3182): «Отложено»
+    # у письма помечает его прочитанным (снятие отложки — не помечает);
+    # ошибка сети не откатывает решение — фиксируется в истории элемента.
+    if until:
+        entry = _sync_read_if_needed(entry, actor)
+    return dict(item=entry, repeated=False)
 
 
 def classify_item(item_id: str, classification: str, *, actor: str = "owner",
@@ -418,6 +468,7 @@ def classify_item(item_id: str, classification: str, *, actor: str = "owner",
         if rationale:
             entry["rationale"] = str(rationale)[:300]
         entry["processing_status"] = "triaged"
+        entry.pop("snoozed_until", None)
         _bump(entry, "classified", actor, dict(classification=classification,
                                                undo=before))
         _dump(entry)
@@ -520,24 +571,74 @@ def create_task(item_id: str, *, actor: str = "owner") -> dict:
         if tid not in have:
             entry["linked_task_ids"] = (have + [tid])[:10]
         entry["created_task_id"] = tid
+        before = _undo_snapshot(entry)
         if str(entry.get("processing_status")) == "new":
             entry["processing_status"] = "triaged"
-        _bump(entry, "task_created", actor,
-              dict(task_id=tid,
-                   undo=dict(processing_status="new",
-                             classification=str(
-                                 entry.get("classification")))))
+            entry.pop("snoozed_until", None)
+        _bump(entry, "task_created", actor, dict(task_id=tid, undo=before))
         _dump(entry)
         return dict(item=entry, task_id=tid, repeated=False)
+
+
+def _mailbox_seen(entry: dict) -> bool:
+    """Письмо уже помечено прочитанным в ящике (в истории есть email_seen):
+    повторная пометка (правило seen_archive, Прочитано → Решено) не нужна."""
+    return any(str(h.get("action")) == "email_seen"
+               for h in entry.get("history") or [])
+
+
+def _sync_mailbox_read(entry: dict, actor: str) -> dict:
+    """Пометить письмо прочитанным в ящике (EWS UpdateItem IsRead=true).
+    Внутренний помощник синхронизации: вызывается после решения владельца
+    (email-seen, архив/Решено, отложка). Сетевой вызов — без удержания
+    общего замка; факт фиксируется в истории элемента. Возвращает ответ
+    exchange_mail."""
+    from server import email as email_mod
+    from server import exchange_mail
+    ref = str(entry.get("account") or "").strip()
+    account = None
+    for a in email_mod._accounts():
+        if ref and ref in (str(a.get("name") or ""),
+                           str(a.get("login") or ""),
+                           str(a.get("id") or "")):
+            account = a
+            break
+    if account is None:
+        raise ValueError("аккаунт письма не найден в настройках: %s" % ref)
+    result = exchange_mail.mark_read(account, str(entry.get("external_id") or ""))
+    with _LOCK:
+        cur = get(entry["item_id"]) or entry
+        _bump(cur, "email_seen", actor,
+              dict(external_id=str(cur.get("external_id") or "")))
+        _dump(cur)
+    return result
+
+
+def _sync_mailbox_failed(entry: dict, actor: str, error: Exception) -> None:
+    """Неуспешная синхронизация с ящиком: решение владельца не откатывается,
+    причина фиксируется в истории элемента (email_seen_failed)."""
+    with _LOCK:
+        cur = get(entry["item_id"]) or entry
+        _bump(cur, "email_seen_failed", actor, dict(error=str(error)[:200]))
+        _dump(cur)
+
+
+def _sync_read_if_needed(entry: dict, actor: str) -> dict:
+    """Сбой Exchange оставляет локальное решение в силе и попадает в историю."""
+    if entry.get("source") != "email" or _mailbox_seen(entry):
+        return entry
+    try:
+        _sync_mailbox_read(entry, actor)
+    except Exception as exc:
+        _sync_mailbox_failed(entry, actor, exc)
+    return get(entry["item_id"]) or entry
 
 
 def email_seen(item_id: str, *, actor: str = "owner") -> dict:
     """Пометить письмо прочитанным в ящике (EWS UpdateItem IsRead=true):
     решение владельца; элемент обязан быть source=email с известным
-    аккаунтом. Факт фиксируется в истории элемента; сетевой вызов —
-    без удержания общего замка. Возвращает ответ exchange_mail."""
-    from server import email as email_mod
-    from server import exchange_mail
+    аккаунтом. Факт фиксируется в истории элемента. Возвращает ответ
+    exchange_mail."""
     with _LOCK:
         entry = get(item_id)
         if entry is None:
@@ -547,23 +648,16 @@ def email_seen(item_id: str, *, actor: str = "owner") -> dict:
         if entry.get("source") != "email":
             raise ValueError("элемент не из почты: source=%s"
                              % entry.get("source"))
-        ref = str(entry.get("account") or "").strip()
-        account = None
-        for a in email_mod._accounts():
-            if ref and ref in (str(a.get("name") or ""),
-                               str(a.get("login") or ""),
-                               str(a.get("id") or "")):
-                account = a
-                break
-        if account is None:
-            raise ValueError("аккаунт письма не найден в настройках: %s" % ref)
-    result = exchange_mail.mark_read(account, str(entry.get("external_id") or ""))
-    with _LOCK:
-        entry = get(item_id) or entry
-        _bump(entry, "email_seen", actor,
-              dict(external_id=str(entry.get("external_id") or "")))
-        _dump(entry)
-    return result
+    return _sync_mailbox_read(entry, actor)
+
+
+def _archive_entry(entry: dict, actor: str, *, rule_ids: list | None = None) -> None:
+    extra = dict(undo=_undo_snapshot(entry))
+    if rule_ids:
+        extra["rule_ids"] = rule_ids
+    entry["processing_status"] = "archived"
+    entry.pop("snoozed_until", None)
+    _bump(entry, "archived", actor, extra)
 
 
 def archive(item_id: str, *, actor: str = "owner") -> dict:
@@ -575,14 +669,12 @@ def archive(item_id: str, *, actor: str = "owner") -> dict:
             raise PermissionError("архивация — решение владельца")
         if str(entry.get("processing_status")) == "archived":
             return dict(item=entry, repeated=True)
-        before = _undo_snapshot(entry)
-        entry["processing_status"] = "archived"
-        _bump(entry, "archived", actor, dict(undo=before))
+        _archive_entry(entry, actor)
         _dump(entry)
-        return dict(item=entry, repeated=False)
+    return dict(item=_sync_read_if_needed(entry, actor), repeated=False)
 
 
-def undo(item_id: str, *, actor: str = "owner") -> dict:
+def undo(item_id: str, *, actor: str = "owner", expected_version: int | None = None) -> dict:
     """Отмена последнего действия владельца (один уровень): из history
     восстанавливается предшествующее состояние. Повторный undo без нового
     действия — no-op."""
@@ -592,7 +684,11 @@ def undo(item_id: str, *, actor: str = "owner") -> dict:
             raise LookupError(item_id)
         if str(actor or "") != "owner":
             raise PermissionError("отмена — решение владельца")
+        if expected_version is not None and entry["version"] != expected_version:
+            return dict(item=entry, reverted=None, repeated=True)
         for rec in reversed(entry.get("history") or []):
+            if isinstance(rec, dict) and rec.get("action") == "undo":
+                break
             snap = (rec.get("undo") or dict()) if isinstance(rec, dict) \
                 else dict()
             if snap:
@@ -623,7 +719,10 @@ def bulk(ids: list, action: str, value="", *, actor: str = "owner") -> dict:
     """Массовое безопасное действие (п. 9): archive, classify (value —
     класс) или email-seen (пометить выбранные письма прочитанными).
     Лимит _MAX_BULK id; результат по-элементный; каждое действие
-    undo-способно (undo по элементу)."""
+    undo-способно (undo по элементу).
+    email-seen (уточнение владельца 08.12, T3437): письмо помечается
+    прочитанным в ящике (best effort — сбой шлюза фиксируется в истории,
+    T3182) и карточка уходит в архив — из «Новых» она должна исчезать."""
     if action not in BULK_ACTIONS:
         raise ValueError("action: разрешены %s" % ", ".join(BULK_ACTIONS))
     ids = [str(i).strip() for i in (ids or []) if str(i).strip()]
@@ -640,11 +739,21 @@ def bulk(ids: list, action: str, value="", *, actor: str = "owner") -> dict:
             if action == "archive":
                 res = archive(iid, actor=actor)
             elif action == "email-seen":
-                res = email_seen(iid, actor=actor)
+                entry = get(iid)
+                if entry is None:
+                    raise LookupError(iid)
+                if entry.get("source") != "email":
+                    raise ValueError("элемент не из почты: source=%s"
+                                     % entry.get("source"))
+                res = archive(iid, actor=actor)
             else:
                 res = classify_item(iid, value, actor=actor)
-            results.append(dict(item_id=iid, ok=True,
-                                repeated=bool(res.get("repeated"))))
+            row = dict(item_id=iid, ok=True, repeated=bool(res.get("repeated")))
+            item = res["item"]
+            if action in ("archive", "email-seen") and item.get("source") == "email":
+                # Локальный архив успешен даже при отказе Exchange.
+                row["mailbox_seen"] = _mailbox_seen(item)
+            results.append(row)
         except (LookupError, ValueError, PermissionError) as e:
             results.append(dict(item_id=iid, ok=False, error=str(e)))
     return dict(action=action, results=results,
@@ -663,49 +772,61 @@ def list_items(filter: str = "new", scope: str = "all",
         raise ValueError("filter — new|triaged|archived|snoozed|all")
     if scope not in ("all", "personal", "work"):
         raise ValueError("scope — all|personal|work")
-    entries = _list_all()
-    if filter == "snoozed":
-        entries = [e for e in entries if _is_snoozed(e, now=now)]
-    elif filter != "all":
-        entries = [e for e in entries
-                   if e.get("processing_status") == filter
-                   and not _is_snoozed(e, now=now)]
-    if scope != "all":
-        entries = [e for e in entries
-                   if str(e.get("scope") or "work") == scope]
+    # Список и счётчики строим по одному снимку и на один момент времени.
+    # Отложенное сообщение относится только к одной вкладке до срока возврата.
+    now = now or datetime.now(timezone.utc)
+    summary = dict(total=0, new=0, triaged=0, archived=0, snoozed=0, unclassified=0)
+    entries = []
+    for entry in _list_all():
+        if scope != "all" and (entry.get("scope") or "work") != scope:
+            continue
+        status = "snoozed" if _is_snoozed(entry, now=now) else entry.get("processing_status")
+        summary["total"] += 1
+        if status in (*STATUSES, "snoozed"):
+            summary[status] += 1
+        if status == "new" and entry.get("classification") == "unclassified":
+            summary["unclassified"] += 1
+        if filter == "all" or status == filter:
+            # Не отдаём вызывающему кэшированные списки истории и связей.
+            entries.append(deepcopy(entry))
 
     def _key(e: dict):
         ts = _parse_ts(e.get("received_at"))
         return ts.timestamp() if ts else 0.0
 
     entries.sort(key=_key, reverse=True)
-    all_items = _list_all()
     return dict(schema_version=SCHEMA_VERSION, filter=filter, scope=scope,
-                items=entries, count=len(entries),
-                summary=dict(
-                    total=len(all_items),
-                    new=sum(1 for e in all_items
-                            if e.get("processing_status") == "new"),
-                    triaged=sum(1 for e in all_items
-                                if e.get("processing_status") == "triaged"),
-                    archived=sum(1 for e in all_items
-                                 if e.get("processing_status") == "archived"),
-                    snoozed=sum(1 for e in all_items if _is_snoozed(e)),
-                    unclassified=sum(
-                        1 for e in all_items
-                        if e.get("classification") == "unclassified"
-                        and e.get("processing_status") == "new")))
+                items=entries, count=len(entries), summary=summary)
 
 
-def count() -> dict:
-    entries = _list_all()
-    return dict(
-        new=sum(1 for e in entries if e.get("processing_status") == "new"),
-        unclassified=sum(
-            1 for e in entries
-            if e.get("classification") == "unclassified"
-            and e.get("processing_status") == "new"),
-        total=len(entries))
+@lru_cache(maxsize=8192)
+def _count_fields(path: Path, file_key: tuple[int, ...]):
+    """Для больших архивов сохраняем три поля дольше, чем полные записи."""
+    item = _entry_for_list(path, file_key)
+    return (item.get("processing_status"), item.get("classification"),
+            _parse_ts(item.get("snoozed_until")))
+
+
+def count(*, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    total = fresh = unclassified = 0
+    with os.scandir(_dir()) as entries:
+        for entry in entries:
+            if entry.name.startswith(("_", ".")) or not entry.name.endswith(".md"):
+                continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                version = st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+                status, classification, until = _count_fields(Path(entry.path), version)
+            except (OSError, ValueError):
+                continue
+            total += 1
+            if status == "new" and (not until or until <= now):
+                fresh += 1
+                unclassified += classification == "unclassified"
+    return dict(new=fresh, unclassified=unclassified, total=total)
 
 
 # --- источники: degraded и watermark (п. 10) ------------------------------------------
@@ -752,3 +873,79 @@ def get_sources() -> list:
                   or dict(ok=True, error="", at="", watermark=""))
                  for s in SOURCES)
     return [dict(source=s, **known[s]) for s in sorted(known)]
+
+
+def _eligible(entry, rule):
+    if entry.get("processing_status") != "new" or entry.get("snoozed_until"):
+        return False
+    if rule["action"] == "seen":
+        return entry["source"] == "email" and not _mailbox_seen(entry)
+    return True
+
+
+def preview_rule(rule, scope):
+    if not isinstance(rule, dict) or inbox_rules.validate(rule):
+        raise ValueError("Проверьте источник, условие и действие правила")
+    matches, targets, examples = 0, [], []
+    for item in list_items(filter="all", scope=scope)["items"]:
+        if not inbox_rules.matches(rule, item):
+            continue
+        matches += 1
+        can_apply = _eligible(item, rule)
+        if can_apply:
+            targets.append(dict(id=item["item_id"], version=item["version"]))
+        if len(examples) < 5:
+            examples.append(dict(title=item.get("title", "")[:150], eligible=can_apply))
+    return dict(matches=matches, targets=targets, examples=examples)
+
+
+def apply_history(rule, scope, targets):
+    """Only act on saved rules and the exact versions selected in preview."""
+    if scope not in ("all", "work", "personal") or not isinstance(targets, list) or not 1 <= len(targets) <= 100:
+        raise ValueError("Выберите от 1 до 100 сообщений в указанной области")
+    if (not isinstance(rule, dict) or rule not in inbox_rules.load_rules()
+            or not rule.get("enabled", True)):
+        raise ValueError("Правило изменилось. Повторите проверку")
+    if not all(isinstance(t, dict) and re.fullmatch(r"inb-[0-9a-f]{10}", str(t.get("id")))
+               and type(t.get("version")) is int for t in targets):
+        raise ValueError("Неверный список сообщений")
+    applied, failed, reversible = 0, 0, []
+    for target in targets:
+        with _LOCK:
+            try:
+                item = get_scoped(target["id"], scope)
+            except LookupError:
+                continue
+            if (item["version"] != target["version"] or not _eligible(item, rule)
+                    or rule not in inbox_rules.matching_rules(item)):
+                continue
+            _store_incoming(item, [rule])
+            applied += 1
+        if rule["action"] in ("seen", "seen_archive") and item["source"] == "email":
+            item = _sync_read_if_needed(item, "owner")
+            failed += int(not _mailbox_seen(item))
+        if rule["action"] != "seen":
+            reversible.append(dict(id=target["id"], version=item["version"]))
+    return dict(applied=applied, skipped=len(targets)-applied, read_failed=failed, reversible=reversible)
+
+
+def explain_rules(item_id, scope):
+    item = get_scoped(item_id, scope)
+    applied = {rid for event in item.get("history", []) for rid in event.get("rule_ids", [])}
+    rows = []
+    for rule in inbox_rules.load_rules():
+        if rule["id"] in applied:
+            reason = "Сработало при обработке. Последующие действия видны в истории."
+        elif not rule.get("enabled", True):
+            reason = "Правило отключено."
+        elif rule["source"] not in ("any", item["source"]):
+            reason = "Другой источник."
+        elif not inbox_rules.matches(rule, item):
+            reason = {"subject": "Тема и сохранённый текст не совпали.", "sender": "Отправитель не совпал.",
+                      "channel": "Канал не совпал."}[rule["field"]]
+        elif _eligible(item, rule):
+            reason = "Сейчас подходит. В истории нет применения этого правила."
+        else:
+            reason = "Условие совпало. Для текущего состояния действие недоступно."
+        rows.append(dict(id=rule["id"], value=rule["value"], reason=reason))
+    return dict(rows=rows)

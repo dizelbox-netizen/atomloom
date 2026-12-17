@@ -1,7 +1,8 @@
+import { SectionHeader } from "./ui/Page";
 /** Ревизор ненужной работы (промпт 29/30, T1515): предложения оптимизации
  *  — дубли, устаревшие задачи, избыточные скиллы, мёртвые скрипты. Анализ
  *  read-only, решение всегда за владельцем; автоисполнения нет. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   analyzeOptimization,
   decideOptimizationFinding,
@@ -18,8 +19,8 @@ const KIND_LABEL: Record<string, string> = {
   "duplicate-task": "Дубли задач",
   "stale-task": "Устаревшая задача",
   "redundant-skill": "Избыточные скиллы",
-  "repeated-failing-check": "Повторные неудачные попытки",
-  "unused-script": "Неиспользуемый скрипт",
+  "repeated-failing-check": "Повторные запуски",
+  "unused-script": "Скрипт без подтверждённых ссылок",
   "excess-tool-calls": "Избыточные вызовы инструментов",
   "oversized-context": "Перегруженный контекст",
 };
@@ -72,20 +73,28 @@ export default function OptimizationPanel({
   const [showDismissed, setShowDismissed] = useState(false);
   const [expanded, setExpanded] = useState("");
 
-  const reload = useCallback(async () => {
-    setLoading(true);
+  const latest = useRef(0);
+  const reload = useCallback(async (silent = false) => {
+    const request = ++latest.current;
+    if (!silent) setLoading(true);
     setError("");
     try {
-      setFindings(await getOptimizationFindings());
+      const next = await getOptimizationFindings();
+      if (request === latest.current) setFindings(next);
     } catch (e) {
+      if (request !== latest.current) return;
       setError("Не удалось загрузить предложения: " + (e instanceof Error ? e.message : String(e)));
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void reload();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void reload(true);
+    }, 60000);
+    return () => { ++latest.current; window.clearInterval(timer); };
   }, [reload]);
 
   const analyze = async () => {
@@ -140,7 +149,7 @@ export default function OptimizationPanel({
     }
   };
 
-  const visible = findings.filter((f) => showDismissed || f.status === "proposed");
+  const visible = findings.filter((f) => f.status !== "stale" && (showDismissed || f.status === "proposed"));
 
   return render({
     onClose, onOpenTask, visible, findings, loading, error, notice, busy,
@@ -172,55 +181,56 @@ type RenderProps = {
 };
 
 function render(p: RenderProps) {
+  const technical = (f: WasteFinding) => ["unused-script", "redundant-skill"].includes(f.kind);
+  const queue = p.visible.filter((f) => !technical(f));
+  const checks = p.visible.filter(technical);
+  const date = checks.map((f) => f.updated_at).sort().at(-1);
+  const resolved = p.findings.filter((f) => f.status === "stale").length;
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 items-center justify-between border-b border-edge px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold">Предложения оптимизации работы</h2>
-          <p className="text-xs text-muted">
-            Дубли, устаревшие задачи, избыточные скиллы и мёртвые скрипты.
-            Ничего не удаляется автоматически — решение за вами.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="section-view" data-section="optimization">
+      <SectionHeader id="optimization" onClose={p.onClose} >
           <button onClick={() => void p.analyze()} disabled={p.busy === "analyze"}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2 disabled:opacity-50">
-            {p.busy === "analyze" ? "Анализирую…" : "Анализировать"}
+            {p.busy === "analyze" ? "Проверяю…" : "Проверить также навыки и скрипты"}
           </button>
           <button onClick={() => void p.reload()}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">
             Обновить
           </button>
-          <button onClick={p.onClose}
-            className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">✕</button>
-        </div>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm">
+      </SectionHeader>
+      <div className="section-feed">
         {p.loading && <p className="text-muted">Загрузка…</p>}
         {p.error && (
           <p role="alert" className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{p.error}</p>
         )}
         {p.notice && <p className="rounded-lg border border-edge bg-panel-2 p-3 text-xs">{p.notice}</p>}
-        {!p.loading && !p.error && p.findings.length === 0 && (
-          <p className="text-muted">
-            Предложений пока нет. Запустите «Анализировать» — ревизор соберёт
-            реестр задач, скиллов и скриптов и предложит кандидатов.
+        {!p.loading && !p.error && <div className="rounded-xl border border-edge bg-panel p-4">
+          <h3 className="font-semibold">{queue.length ? "В очереди · " + queue.length :
+            "Предложений по текущей очереди нет"}</h3>
+          <p className="mt-1 text-sm text-muted">
+            Каждую минуту проверяю дубли, повторные запуски и задачи без обновлений дольше 30 дней.
+            {resolved > 0 && <> Скрыто устаревших предложений — {resolved}.</>}
           </p>
-        )}
+        </div>}
         <label className="mb-3 mt-3 flex items-center gap-2 text-xs text-muted">
           <input type="checkbox" checked={p.showDismissed}
             onChange={(e) => p.setShowDismissed(e.target.checked)} />
           Показывать отклонённые и сохранённые
         </label>
         <ul className="flex flex-col gap-3">
-          {p.visible.map((f) => (
-            <FindingCard key={f.id} f={f} p={p} />
-          ))}
+          {queue.map((f) => <FindingCard key={f.id} f={f} p={p} />)}
         </ul>
+        {!!checks.length && <details className="mt-4 rounded-xl border border-edge p-4">
+          <summary className="cursor-pointer text-sm font-medium">
+            Навыки и скрипты · {checks.length} {date && "· данные на " + fmtMskShort(date) + " МСК"}
+          </summary>
+          <p className="my-3 text-xs text-muted">Отсутствие ссылок в коде не исключает запуск по расписанию. Эти предположения требуют проверки.</p>
+          <ul className="space-y-3">{checks.map((f) => <FindingCard key={f.id} f={f} p={p} />)}</ul>
+        </details>}
         {p.summary && (
           <p className="mt-4 text-xs text-muted">
-            Последний анализ: {fmtMskShort(p.summary.at)}; по типам:{" "}
-            {Object.entries(p.summary.by_kind).map(([k, v]) => k + "=" + v).join(", ") || "—"}.
+            Полная проверка {fmtMskShort(p.summary.at)} МСК ·{" "}
+            {Object.entries(p.summary.by_kind).map(([k, v]) => (KIND_LABEL[k] || k) + " — " + v).join(", ") || "предложений нет"}.
           </p>
         )}
       </div>
@@ -231,6 +241,7 @@ function render(p: RenderProps) {
 function FindingCard({ f, p }: { f: WasteFinding; p: RenderProps }) {
   const pv = p.previews[f.id];
   const hist = p.history[f.id] || [];
+  const titles = f.usage.titles as Record<string, string> | undefined;
   return (
     <li aria-label={KIND_LABEL[f.kind] || f.kind}
       className="rounded-xl border border-edge bg-panel p-4">
@@ -254,7 +265,7 @@ function FindingCard({ f, p }: { f: WasteFinding; p: RenderProps }) {
                 <span>скилл «{r}»</span>
               ) : isTask && p.onOpenTask ? (
                 <button onClick={() => p.onOpenTask!(taskId)}
-                  className="underline hover:opacity-80">задача {taskId}</button>
+                  className="underline hover:opacity-80">{titles?.[taskId] || "Открыть задачу " + taskId}</button>
               ) : (
                 <code>{taskId}</code>
               )}
@@ -268,7 +279,7 @@ function FindingCard({ f, p }: { f: WasteFinding; p: RenderProps }) {
       </p>
       {f.status !== "proposed" && (
         <p className="mt-1 text-xs text-muted">
-          Статус: {f.status}
+          {f.status === "dismissed" ? "Отложено" : "Решение принято"}
           {f.revisit_if ? ", вернётся после " + fmtMskShort(f.revisit_if) : ""}
         </p>
       )}
@@ -277,17 +288,17 @@ function FindingCard({ f, p }: { f: WasteFinding; p: RenderProps }) {
           <button disabled={p.busy.startsWith(f.id)}
             onClick={() => void p.decide(f, "keep")}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2 disabled:opacity-50">
-            Сохранить
+            Оставить как есть
           </button>
           <button disabled={p.busy.startsWith(f.id)}
             onClick={() => void p.decide(f, "merge_later")}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2 disabled:opacity-50">
-            Объединить позже
+            Напомнить через 30 дней
           </button>
           <button disabled={p.busy.startsWith(f.id)}
             onClick={() => void p.decide(f, "dismiss")}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2 disabled:opacity-50">
-            Отклонить
+            Скрыть на 90 дней
           </button>
           <button onClick={() => void p.toggleExpand(f.id)}
             className="rounded-lg border border-edge px-3 py-1.5 text-xs hover:bg-panel-2">
@@ -301,7 +312,7 @@ function FindingCard({ f, p }: { f: WasteFinding; p: RenderProps }) {
           <ul className="mt-1 list-disc pl-5 text-muted">
             {(pv ? pv.warnings : f.evidence).map((e, i) => <li key={i}>{e}</li>)}
           </ul>
-          <h4 className="mt-2 font-semibold">Dry run — ничего не изменено</h4>
+          <h4 className="mt-2 font-semibold">Что затронет изменение</h4>
           {pv === undefined && <p className="text-muted">Загрузка…</p>}
           {pv && (
             <ul className="mt-1 list-disc pl-5 text-muted">
