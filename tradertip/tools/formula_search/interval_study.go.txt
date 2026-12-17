@@ -1,0 +1,178 @@
+// Offline D1 portfolio experiment. Compiled only into the isolated research CLI.
+package formulamarket
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"tradertip/internal/backtest"
+	"tradertip/internal/moex"
+	"tradertip/internal/strategyformula"
+)
+
+type intervalChoice struct {
+	reserved          map[string]bool
+	omit              string
+	chosen            string
+	skipped           string
+	minutes           int
+	cap, debit, value decimal.Decimal
+	next              int
+}
+
+func (x *intervalChoice) selectEntry(a *minuteAccount, ex minuteExecution, i *minuteInstrument, fraction float64) {
+	if x.chosen != "" || x.reserved[i.ticker] || fraction != 0.125 || a.short || a.quantity != 0 || x.minutes != 1 && x.minutes != 5 {
+		panic("invalid interval entry")
+	}
+	x.chosen = i.ticker
+	x.reserved[i.ticker] = true
+	x.cap = decimal.Min(a.spendableCash(), ex.orderLimit).Mul(decimal.NewFromFloat(fraction))
+}
+
+// Each child reuses the regular minute fill, limit on participation, lot and
+// adverse price. Cash that is not yet scheduled is unavailable to the child.
+func (a *minuteAccount) intervalFill(row moex.Candle, at time.Time, ex minuteExecution, volume *backtest.BasketParticipationBudget) error {
+	x := a.studyChoice
+	if x == nil || x.minutes == 1 || x.chosen == "" {
+		return a.fill(row, at, ex, volume)
+	}
+	if !row.Begin.Equal(a.orderAt.Add(time.Duration(x.next)*time.Minute)) || x.next >= x.minutes || a.active.ticker != x.chosen || a.entryLimit.IsPositive() {
+		return fmt.Errorf("invalid interval clock")
+	}
+	x.next++
+	allowed := x.cap.Mul(decimal.NewFromInt(int64(x.next))).DivRound(decimal.NewFromInt(int64(x.minutes)), 30)
+	funds := allowed.Sub(x.debit)
+	if funds.IsNegative() || funds.GreaterThan(a.spendableCash()) {
+		return fmt.Errorf("negative balance or overdraft")
+	}
+	child := minuteAccount{cash: funds, active: a.active, orderAt: a.orderAt, traceFill: a.traceFill}
+	if err := child.fill(row, at, ex, volume); err != nil {
+		return err
+	}
+	if child.quantity > 0 {
+		if a.quantity == 0 {
+			a.opened = child.opened
+			a.entries++
+			a.lastMark = decimal.Zero
+			a.peakNetReturn = math.Inf(-1)
+		}
+		used := funds.Sub(child.cash)
+		a.cash = a.cash.Sub(used)
+		x.debit = x.debit.Add(used)
+		x.value = x.value.Add(child.openingPrice.Mul(decimal.NewFromInt(int64(child.quantity))))
+		a.quantity += child.quantity
+		n := decimal.NewFromInt(int64(a.quantity))
+		a.openingPrice = x.value.DivRound(n, 28)
+		a.openingCostPerShare = x.debit.DivRound(n, 28)
+	}
+	if x.next == x.minutes {
+		a.clearOrder()
+	}
+	return nil
+}
+
+type intervalPoint struct {
+	Slot                 int
+	Day                  string
+	Scenario             string
+	Slots, Minutes       int
+	Chosen, Skipped      string
+	Limit, Cash, Balance decimal.Decimal
+	Fills                []MinutePortfolioFill
+	Score                MinuteScore
+}
+
+type intervalGroup struct {
+	slots, minutes int
+	books          [][]minuteCarryPair
+}
+
+func newIntervalGroups(q MinutePortfolioRequest, carry []minuteCarryPair) []intervalGroup {
+	if !q.Policy.CarryPositions || q.Policy.AllowShort || q.Policy.CapitalRub != 1e6 || q.Policy.OrderRub != 1e6 || q.Policy.EntryFrom != 605 ||
+		q.Policy.EntryUntil != 605 || len(q.Days)-q.WarmupSessions != 158 || q.Policy.RestingEntry != nil || q.Checkpoint != nil || len(carry) == 0 {
+		panic("unrecognized research protocol")
+	}
+	var groups []intervalGroup
+	for _, slots := range []int{1, 2, 4, 5} {
+		for _, minutes := range []int{1, 5} {
+			if os.Getenv("SKIP_base") != "" && (slots != 5 || minutes != 5) {
+				continue
+			}
+			g := intervalGroup{slots: slots, minutes: minutes}
+			for k := 0; k < slots; k++ {
+				book := newMinuteCarryPairs(q.Policy.CapitalRub / float64(slots))
+				bindMinuteDividends(book, carry[0].formula.account.dividends.calendar)
+				g.books = append(g.books, book)
+			}
+			groups = append(groups, g)
+		}
+	}
+	return groups
+}
+
+func intervalSession(ctx context.Context, groups []intervalGroup, s *strategyformula.Strategy, day string, p MinutePolicy,
+	inputs []minuteTape, issue string, memo *minuteReplayMemo) error {
+	if issue != "" || s.Minutes() != DailyFormulaMinutes || !s.Directional() || !p.AllowEntryOmissions {
+		return fmt.Errorf("invalid interval session %s: %s", day, issue)
+	}
+	// Daily frames were prepared by the ordinary replay. Cache entry decisions
+	// across all partitions. Held decisions are always position-specific.
+	eligible, unavailable := eligibleMinuteTapes(inputs, true, p.DailyHistorySessions)
+	cache := &minuteReplayCache{unavailable: unavailable, entries: make(map[int]minuteEntryEvaluation), memo: memo}
+	defer cache.close()
+	encoder := json.NewEncoder(os.Stderr)
+	for _, g := range groups {
+		policy := p
+		policy.CapitalRub = p.CapitalRub / float64(g.slots)
+		policy.OrderRub = policy.CapitalRub
+		for j, stress := range minuteScenarios {
+			reserved := map[string]bool{}
+			for _, book := range g.books {
+				a := &book[j].formula.account
+				if a.quantity > 0 {
+					if a.active == nil || reserved[a.active.ticker] {
+						return fmt.Errorf("duplicate carried ticker")
+					}
+					reserved[a.active.ticker] = true
+				}
+			}
+			for k, book := range g.books {
+				account := &book[j].formula
+				x := intervalChoice{minutes: g.minutes, reserved: reserved, omit: os.Getenv("SKIP_" + stress.id)}
+				row := intervalPoint{Slot: k, Slots: g.slots, Minutes: g.minutes, Day: day, Scenario: stress.id}
+				a := &account.account
+				a.studyChoice = &x
+				a.traceFill = func(f MinutePortfolioFill) {
+					f.Scenario = stress.id
+					f.Arm = "formula"
+					row.Fills = append(row.Fills, f)
+				}
+				score, err := account.replay(ctx, s, day, policy, stress, eligible, issue, false, nil, cache)
+				if err != nil {
+					return err
+				}
+				if score.NetRub == nil || account.stopped || a.spendableCash().IsNegative() || !a.orderAt.IsZero() && x.chosen != "" ||
+					x.minutes > 1 && x.chosen != "" && x.next != x.minutes {
+					return fmt.Errorf("incomplete replay %s %d/%d/%d %s: %s", day, k, g.slots, g.minutes, stress.id, score.Reason)
+				}
+				row.Score = score
+				row.Limit = x.cap
+				row.Chosen = x.chosen
+				row.Skipped = x.skipped
+				row.Cash = a.cash
+				row.Balance = account.realized()
+				if err := encoder.Encode(row); err != nil {
+					return err
+				}
+				a.studyChoice = nil
+				a.traceFill = nil
+			}
+		}
+	}
+	return nil
+}

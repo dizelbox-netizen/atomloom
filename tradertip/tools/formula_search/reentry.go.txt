@@ -1,0 +1,125 @@
+// Research only. No order transport or access to the live strategy roster.
+package formulamarket
+
+import "time"
+
+type retryKey struct {
+	symbol string
+	number uint64
+}
+type retryObservation struct {
+	At                         time.Time
+	Ticker                     string
+	Number                     uint64
+	Structural                 bool
+	Reset, Exit, LastProtected int64
+}
+type retryGap struct {
+	At                    time.Time
+	Ticker, Stage, Reason string
+	Number                uint64
+}
+
+func (r *retryBook) missing(at time.Time, ticker, stage string, number uint64, reason string) {
+	if r.counts != nil {
+		r.counts.Gaps = append(r.counts.Gaps, retryGap{at, ticker, stage, reason, number})
+	}
+}
+
+type retryCounts struct {
+	Gaps                              []retryGap `json:",omitempty"`
+	Protected, Closed, Seen, Rejected int
+	Decisions                         []retryObservation
+}
+type retryBook struct {
+	mode   string
+	counts *retryCounts
+	exits  map[string]time.Time
+	reset  map[retryKey]time.Time
+	edge   map[retryKey]time.Time
+	last   time.Time
+}
+
+func validRetryMode(mode, exit string) bool {
+	switch mode {
+	case "", "all_reset", "edge":
+		return true
+	case "same_15", "account_15", "profit_reset":
+		return exit == "limit"
+	}
+	return false
+}
+func (r *retryBook) record(ticker string, at time.Time, locked bool) {
+	if r.counts == nil {
+		return
+	}
+	r.counts.Closed++
+	if locked {
+		r.last = at
+		r.counts.Protected++
+	}
+	if !locked && r.mode != "all_reset" {
+		return
+	}
+	if r.exits == nil {
+		r.exits = map[string]time.Time{}
+	}
+	r.exits[ticker] = at
+}
+func (r *retryBook) allow(k retryKey, at time.Time, positive, structural bool) bool {
+	if r.counts == nil {
+		return true
+	}
+	last := r.exits[k.symbol]
+	if !positive {
+		if !structural && at.After(last) {
+			if r.reset == nil {
+				r.reset = map[retryKey]time.Time{}
+			}
+			r.reset[k] = at
+		}
+		return true
+	}
+	r.counts.Seen++
+	allowed := true
+	switch r.mode {
+	case "same_15":
+		allowed = !at.Before(last.Add(15 * time.Minute))
+	case "account_15":
+		allowed = !at.Before(r.last.Add(15 * time.Minute))
+	case "profit_reset", "all_reset":
+		allowed = structural || last.IsZero() || r.reset[k].After(last) && r.reset[k].Before(at)
+	case "edge":
+		allowed = structural || !r.reset[k].IsZero() && r.reset[k].Before(at)
+		if !structural {
+			if allowed {
+				if r.edge == nil {
+					r.edge = make(map[retryKey]time.Time)
+				}
+				r.edge[k] = r.reset[k]
+			}
+			delete(r.reset, k)
+		}
+	}
+	if !allowed {
+		r.counts.Rejected++
+	}
+	return allowed
+}
+func retryStamp(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+func (r *retryBook) decision(k retryKey, at time.Time, structural bool) {
+	if r.counts == nil {
+		return
+	}
+	reset := r.reset[k]
+	if r.mode == "edge" {
+		reset = r.edge[k]
+	}
+	r.counts.Decisions = append(r.counts.Decisions, retryObservation{At: at, Ticker: k.symbol, Number: k.number, Structural: structural,
+		Reset: retryStamp(reset), Exit: retryStamp(r.exits[k.symbol]), LastProtected: retryStamp(r.last)})
+}

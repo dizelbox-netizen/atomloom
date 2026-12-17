@@ -1,0 +1,101 @@
+// Package replaycancel lets an interrupted Lab replay save a complete session.
+// No broker or trade context passes through this package.
+package replaycancel
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"sync/atomic"
+	"time"
+)
+
+// Gate only defers cancellation between session reports. An absolute deadline
+// always wins. A request stuck in a session still has a bounded stop latency.
+type Gate struct {
+	parent    context.Context
+	Context   context.Context
+	stop      context.CancelFunc
+	detach    func() bool
+	inSession atomic.Bool
+}
+
+func New(parent context.Context) *Gate { return newGate(parent, 4*time.Second) }
+
+func newGate(parent context.Context, grace time.Duration) *Gate {
+	gate := &Gate{parent: parent}
+	base := context.WithoutCancel(parent)
+	if deadline, ok := parent.Deadline(); ok {
+		gate.Context, gate.stop = context.WithDeadline(base, deadline)
+	} else {
+		gate.Context, gate.stop = context.WithCancel(base)
+	}
+	gate.detach = context.AfterFunc(parent, func() {
+		if gate.inSession.Load() {
+			timer := time.NewTimer(grace)
+			defer timer.Stop()
+			select {
+			case <-gate.Context.Done():
+				return
+			case <-timer.C:
+			}
+		}
+		gate.stop()
+	})
+	if parent.Err() != nil {
+		gate.stop()
+	}
+	return gate
+}
+
+func (g *Gate) Close() { g.detach(); g.stop() }
+
+// The replay checks ctx.Err immediately after its progress callback and
+// serializes the account before mutating it for the next day.
+func (g *Gate) boundary(more bool) {
+	g.inSession.Store(more)
+	if g.parent.Err() != nil {
+		g.stop()
+	}
+}
+
+func (g *Gate) Progress(next func(string, int, int)) func(string, int, int) {
+	return func(ticker string, done, total int) {
+		g.boundary(done < total)
+		if next != nil && g.Context.Err() == nil {
+			next(ticker, done, total)
+		}
+		if g.parent.Err() != nil {
+			g.stop()
+		}
+	}
+}
+
+type stream struct {
+	gate *Gate
+	dest io.Writer
+}
+
+// RunWorker emits one complete JSON value per Write using json.Encoder.
+// Keep the exact bytes of every update and receipt. No changes to the
+// version-pinned minutetrial package are needed for old plans.
+func (g *Gate) Stream(w io.Writer) io.Writer { return stream{g, w} }
+func (s stream) Write(b []byte) (int, error) {
+	more := false
+	if bytes.Contains(b, []byte("\"session\":")) {
+		var msg struct{ Session *struct{ Done, Total int } }
+		if json.Unmarshal(b, &msg) == nil && msg.Session != nil {
+			more = msg.Session.Done < msg.Session.Total
+		}
+	}
+	s.gate.boundary(more)
+	if err := s.gate.Context.Err(); err != nil {
+		return 0, err
+	}
+	n, err := s.dest.Write(b)
+	if s.gate.parent.Err() != nil {
+		s.gate.stop()
+	}
+	return n, err
+}

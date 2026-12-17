@@ -1,0 +1,58 @@
+package formulamarket
+
+import (
+	"github.com/shopspring/decimal"
+	"testing"
+	"time"
+	"tradertip/internal/moex"
+)
+
+func TestReplayProtection(t *testing.T) {
+	at := time.Date(2026, 11, 5, 11, 0, 0, 0, moscow)
+	one := decimal.NewFromInt(1)
+	x := minuteExecution{debitFactor: one, creditFactor: one}
+	a := minuteAccount{active: &minuteInstrument{}, opened: at, quantity: 5, openingPrice: decimal.NewFromInt(100), openingCostPerShare: decimal.NewFromInt(100)}
+	a.active.tick = .01
+	a.probe.trace = &protectionTrace{Mode: "limit"}
+	step := func(n int, hi, close float64, v int, priority, want bool) {
+		b := at.Add(time.Duration(n) * time.Minute)
+		r := moex.Candle{Begin: b, High: hi, Close: close, Volume: v}
+		a.active.rows = []moex.Candle{r}
+		got, err := a.protect(0, b.Add(time.Minute), x, 2*time.Minute, 1120, priority)
+		if err != nil || got != want {
+			t.Fatalf("%d: %v %v", n, got, err)
+		}
+	}
+	step(-1, 200, 101, 100, false, false)
+	step(0, 300, 101, 0, false, false)
+	step(1, 100.99, 100.80, 100, false, false)
+	step(2, 101, 101, 100, false, false)
+	step(3, 101, 100.05, 100, false, false)
+	step(4, 101, 100.99, 100, true, false)
+	step(5, 101, 100.99, 100, false, true)
+	if len(a.probe.trace.Events) != 2 || a.probe.peak != 101 {
+		t.Fatal(a.probe)
+	}
+	for j, c := range []struct {
+		open    float64
+		qty     int
+		expired bool
+	}{{100.98, 5, true}, {101, 4, true}, {100.99, 5, false}} {
+		b := at.Add(time.Duration(8+3*j) * time.Minute)
+		a.orderAt = b
+		a.active.offered = c.qty
+		expired, err := a.expiredProtection(moex.Candle{Begin: b, Open: c.open, Volume: 100}, x)
+		if err != nil || expired != c.expired || expired != a.orderAt.IsZero() {
+			t.Fatal(j, err)
+		}
+		if expired {
+			step(8+3*j, 101, 100.99, 100, false, true)
+		}
+	}
+	a.clearOrder()
+	a.opened = at.Add(18 * time.Minute)
+	step(18, 100.9, 100.8, 50, false, false)
+	step(457, 101, 100.9, 50, false, false)
+	a.probe.trace.Mode = "formula"
+	step(458, 101, 100.9, 50, false, false)
+}

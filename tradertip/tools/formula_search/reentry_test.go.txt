@@ -1,0 +1,67 @@
+package formulamarket
+
+import (
+	"testing"
+	"time"
+)
+
+func TestReplayRetryAfterSale(t *testing.T) {
+	at := time.Date(2026, 10, 16, 12, 30, 0, 0, moscow)
+	a, b, c := retryKey{"A", 1}, retryKey{"A", 2}, retryKey{"B", 1}
+	for _, mode := range []string{"same_15", "account_15", "profit_reset", "all_reset"} {
+		r := retryBook{mode: mode, counts: &retryCounts{}}
+		if !r.allow(a, at, true, false) {
+			t.Fatal(mode)
+		}
+		r.record("A", at, false)
+		if r.allow(a, at, true, false) == (mode == "all_reset") {
+			t.Fatal("wrong flat exit scope", mode)
+		}
+		r.record("A", at, true)
+		if r.allow(a, at.Add(time.Minute), true, false) || r.allow(c, at.Add(time.Minute), true, false) == (mode == "account_15") {
+			t.Fatal(mode)
+		}
+		if mode == "same_15" || mode == "account_15" {
+			if r.allow(a, at.Add(15*time.Minute-time.Second), true, true) || !r.allow(a, at.Add(15*time.Minute), true, false) {
+				t.Fatal(mode)
+			}
+		} else {
+			r.allow(a, at, false, false)
+			if r.allow(a, at.Add(time.Minute), true, false) {
+				t.Fatal("sale minute counted as reset")
+			}
+			r.allow(a, at.Add(5*time.Minute), false, false)
+			if !r.allow(a, at.Add(10*time.Minute), true, false) || r.allow(b, at.Add(10*time.Minute), true, false) {
+				t.Fatal("reset crossed rules")
+			}
+			r.record("A", at.Add(15*time.Minute), true)
+			if r.allow(a, at.Add(20*time.Minute), true, false) {
+				t.Fatal("stale reset")
+			}
+			if !r.allow(a, at.Add(20*time.Minute), true, true) {
+				t.Fatal("structural eligibility")
+			}
+		}
+	}
+	if validRetryMode("unknown", "") || validRetryMode("profit_reset", "") || !validRetryMode("edge", "limit") {
+		t.Fatal("bad mode")
+	}
+}
+func TestReplayRetryEdge(t *testing.T) {
+	a := retryKey{"A", 1}
+	at := time.Now()
+	r := retryBook{mode: "edge", counts: &retryCounts{}}
+	for j, positive := range []bool{true, true, false, true, true, false, true} {
+		expected := j == 3 || j == 6 || !positive
+		if r.allow(a, at.Add(time.Duration(j)*time.Minute), positive, false) != expected {
+			t.Fatal(j)
+		}
+	}
+	r.decision(a, at.Add(6*time.Minute), false)
+	if r.counts.Decisions[0].Reset != at.Add(5*time.Minute).Unix() {
+		t.Fatal("lost signal transition")
+	}
+	if r.counts.Rejected != 3 || r.counts.Seen != 5 {
+		t.Fatal(r.counts)
+	}
+}

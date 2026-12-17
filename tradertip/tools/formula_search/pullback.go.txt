@@ -1,0 +1,115 @@
+// Offline only. The decision sees the last completely observed M1. The
+// execution path sees the subsequent fill minute and never its high or low.
+package formulamarket
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/shopspring/decimal"
+	"tradertip/internal/moex"
+	"tradertip/internal/proactive/profitlock"
+)
+
+type protectionTrace struct {
+	Mode   string
+	Events []protectionEvent
+}
+
+type protectionEvent struct {
+	Action, Ticker                  string
+	Opened, At, PeakAt              time.Time
+	Entry, High, Close, Tick, Limit float64
+}
+
+type observedPullback struct {
+	trace         *protectionTrace
+	start, peakAt time.Time
+	peak          float64
+	armed         bool
+	pending       decimal.Decimal
+}
+
+func (a *minuteAccount) protect(i int, at time.Time, x minuteExecution, delay time.Duration, end int, priority bool) (bool, error) {
+	t := &a.probe
+	if t.trace == nil || a.short || a.quantity <= 0 || a.active == nil || a.active.noTrades || !a.orderAt.IsZero() {
+		return false, nil
+	}
+	r := a.active.rows[i]
+	if !r.Begin.Add(time.Minute).Equal(at) {
+		return false, fmt.Errorf("misaligned minute")
+	}
+	if r.Begin.Before(a.opened) || r.Volume <= 0 {
+		return false, nil
+	}
+	if !a.opened.Equal(t.start) {
+		*t = observedPullback{trace: t.trace, start: a.opened}
+	}
+	if !(r.High >= r.Close && r.Close > 0 && a.active.tick > 0 && a.openingPrice.IsPositive()) {
+		return false, fmt.Errorf("invalid observed candle or position")
+	}
+	if r.High > t.peak {
+		t.peak, t.peakAt = r.High, at
+	}
+	entry := a.openingPrice.InexactFloat64()
+	if t.peak < entry*(1+profitlock.ArmMove)-a.active.tick*1e-8 {
+		return false, nil
+	}
+	mark, err := x.price(a.active.tick, r.Close, false)
+	if err != nil {
+		return false, err
+	}
+	net := x.netReturn(a.openingPrice, a.openingCostPerShare, mark, false)
+	state := profitlock.Pullback(entry, t.peak, r.Close, a.active.tick, net)
+	if state == profitlock.Unavailable {
+		return false, fmt.Errorf("invalid pullback state")
+	}
+	log := func(action string) {
+		t.trace.Events = append(t.trace.Events, protectionEvent{action, a.active.ticker, a.opened, at, t.peakAt, entry, t.peak, r.Close, a.active.tick, mark.InexactFloat64()})
+	}
+	if !t.armed {
+		log("armed")
+		t.armed = true
+	}
+	local := at.In(moscow)
+	if priority || t.trace.Mode == "formula" || state != profitlock.Triggered ||
+		local.Hour()*60+local.Minute()+int(delay/time.Minute) >= end {
+		return false, nil
+	}
+	log("signal")
+	switch t.trace.Mode {
+	case "limit":
+		t.pending = mark
+	case "market":
+	default:
+		return false, fmt.Errorf("invalid pullback mode")
+	}
+	return true, nil
+}
+
+// One chance to fill the entire protected sale at a compliant open. In the
+// absence of a matching print or volume the account is still holding stock.
+func (a *minuteAccount) expiredProtection(row moex.Candle, x minuteExecution) (bool, error) {
+	t := &a.probe
+	if !t.pending.IsPositive() {
+		return false, nil
+	}
+	if a.quantity <= 0 || a.short || a.orderAt.IsZero() || row.Begin.Before(a.orderAt) || !t.start.Equal(a.opened) {
+		return false, fmt.Errorf("unbound sale")
+	}
+	ok := row.Begin.Equal(a.orderAt) && row.Volume > 0 && a.active.offered >= a.quantity
+	if ok {
+		price, err := x.price(a.active.tick, row.Open, false)
+		if err != nil {
+			return false, err
+		}
+		ok = !price.LessThan(t.pending)
+	}
+	t.pending = decimal.Zero
+	if ok {
+		return false, nil
+	}
+	t.trace.Events = append(t.trace.Events, protectionEvent{Action: "expired", Ticker: a.active.ticker, Opened: a.opened, At: row.Begin.Add(time.Minute)})
+	a.clearOrder()
+	return true, nil
+}

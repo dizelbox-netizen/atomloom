@@ -20,3 +20,5 @@
 !tradertip/forecast_net_config.json
 !tradertip/profiles/swing.json
 !tradertip/**/testdata/**
+/go-mediaserver/*
+/tradertip/docs/

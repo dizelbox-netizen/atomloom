@@ -1,0 +1,16 @@
+
+func riskLimitedLots(equity, fraction, price, stop, lot, requested, minimum decimal.Decimal) decimal.Decimal {
+    if !stop.IsPositive() || !price.GreaterThan(stop) || !equity.IsPositive() || !lot.IsPositive() ||
+        !fraction.IsPositive() || fraction.GreaterThan(decimal.NewFromInt(1)) || !requested.IsPositive() {
+        return decimal.Zero
+    }
+    ceiling, _ := equity.Mul(fraction).QuoRem(price.Sub(stop).Mul(lot), 0)
+    result := decimal.Min(ceiling, requested)
+    if price.Mul(lot).Mul(result).LessThan(minimum) {return decimal.Zero}
+    return result
+}
+
+func (a *minuteAccount) boundStructureLots(x minuteExecution, price, stop decimal.Decimal, lot int, requested decimal.Decimal) decimal.Decimal {
+    return riskLimitedLots(a.equityCash(), decimal.NewFromFloat(__FRACTION__), price, stop, decimal.NewFromInt(int64(lot)), requested, x.minimumEntry)
+}
+

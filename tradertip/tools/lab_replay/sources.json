@@ -1,0 +1,45 @@
+{
+  "base": "r780",
+  "baseSourceSHA256": "7d474ed0ea8cfeca446f4f85a1a2869f22daf8a3b4a5cf6386ddffa9ca158eb8",
+  "changes": {
+    "internal/formulamarket/minute_entry_reuse.go": "d2a9f4ffa8643ebdf200d75484eff07dbc37ebdf30585da142b2ef9bdeaae40c",
+    "internal/formulamarket/minute_entry_reuse_test.go": "9b43e7742179cff42be332b096b79294d71d4b2df2f46754fffc6b20fe5d564a",
+    "internal/formulamarket/minute_history.go": "0e32844342c601c4dde1c63000d32d26158847a25db7d54d3323f8b030377682",
+    "internal/formulamarket/minute_portfolio.go": "3870c42cc8fff84fa152088f3141283449e003a2a10d96309a689bd60026fbeb",
+    "internal/formulamarket/minute_reuse.go": "7e4cfd62aa081a0eba5497152f0bb306ce1bfa8a9f167733e46969c397d35fa9",
+    "internal/formulamarket/minute_reuse_test.go": "c6fc275d65e8e34c0ef047326a2cbc97908bdbf445ccdf95662d75a24d4a6443",
+    "internal/formulamarket/minute_screen.go": "bc0ad07f5f31e22a07fb265a0cd93e44f4859a23c8ab59df9bd5d101c1839e2c",
+    "internal/formulamarket/minute_session.go": "10f8244667bf10007bd6e1686739f5e692c2efbfe0c8e2b7ec80658493359cab",
+    "internal/formulamarket/minute_session_test.go": "2b19fdc917e83a6651d5081163d2e600fa8f454f16c5be9398a2030088ca3d3d",
+    "internal/formulamarket/minute_terms.go": "150c0a18a287ab876810cc7384c336b715b6499ab26885025b7767350c66988f",
+    "internal/marketmeta/monthly_tqbr.go": "da5560b95ad24b08c3eb3c37b698d941116145547daa1bcd2e56f5fd553e3fe2",
+    "internal/minutetrial/persistence.go": "45800d6d3fee921c0f5c1986e7ffa412a157ad876a8e6539cd9bf27c9835ce9b",
+    "internal/strategyformula/closed_bar_priority_test.go": "cefc2efb887282416ad5cb98f47735b2597c75150a93bd80459332fe3e4faa17",
+    "internal/strategyformula/closed_bar_replay.go": "9e2f96a8de078cc15fefd26229c6b2532c777a1fbf6322303deae8291236d6b5",
+    "internal/strategyformula/shared_lab_entries.go": "e4006348b21fa9cd3e0ab8655565c5558c4b850c895aa5c54b41ad61605ff188",
+    "internal/strategyformula/shared_lab_entries_test.go": "fd4f098e690ad7eb5f730bcdf3bfaae5849937e35a65312a54ffa3794bf4f092",
+    "web_research_history.go": "24f0da080c240ecdbef4cbae1c9484623f850bae1e96c88dcc8f08877f309016",
+    "web_research_queue_rank_test.go": "98fef1b1b4b30ea966b95c6e64e0e1f9c72c145924eb9c8f58891c88e5d894db",
+    "web_research_queue_replay.go": "b426ee7534fac223fb2f456b9af51e6adfb17252d4a217b99da2534acd610bbd"
+  },
+  "files": 2304,
+  "patches": [
+    {
+      "path": "docs/ui-audit/evidence/replay-speed-2026-12-16/replay-r780.patch",
+      "sha256": "f720c9045b0897a7c6b91316cba67d7f4885c2925c30ccc112becaa02bf58ff2"
+    },
+    {
+      "path": "docs/ui-audit/evidence/session-inputs-2026-12-16/session-r780-speed.patch",
+      "sha256": "2bab30c69197a22f62665f14f5c9842e04a3266fa95ba7674177c7521b17ad31"
+    },
+    {
+      "path": "docs/ui-audit/evidence/opening-confirmation-2026-12-16/rank-r780.patch",
+      "sha256": "625095a73740336c31f726a9f5bc5e36293b7a6b1fa3df506088410c1a8d3873"
+    },
+    {
+      "path": "tools/lab_replay/statistics.patch",
+      "sha256": "f36fd69b02ab46507b2a25bcfb316806debd6cdc842ca0fcb11d7120dbc76d3c"
+    }
+  ],
+  "sourceSHA256": "72f92a32a63bbf3c240d90a9fc0b08b82f887c579ffb84b462a5c81c8c911943"
+}

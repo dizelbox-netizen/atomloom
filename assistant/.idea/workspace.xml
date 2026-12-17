@@ -1,0 +1,284 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="ALL" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="e7204595-a3f8-4360-a570-6d7d74653d57" name="Changes" comment="v44">
+      <change beforePath="$PROJECT_DIR$/.mcp.json" beforeDir="false" afterPath="$PROJECT_DIR$/.mcp.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/AGENTS.md" beforeDir="false" afterPath="$PROJECT_DIR$/AGENTS.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/graphify-out/cache/last_query_stamp" beforeDir="false" afterPath="$PROJECT_DIR$/graphify-out/cache/last_query_stamp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/scripts/LOOP_PROMPT.md" beforeDir="false" afterPath="$PROJECT_DIR$/scripts/LOOP_PROMPT.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/scripts/agent-loop.sh" beforeDir="false" afterPath="$PROJECT_DIR$/scripts/agent-loop.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/scripts/install-loops.sh" beforeDir="false" afterPath="$PROJECT_DIR$/scripts/install-loops.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/compute.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/compute.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/compute_api.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/compute_api.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/config.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/events.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/events.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/exchange_mail.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/exchange_mail.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/execution_api.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/execution_api.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/feedback.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/feedback.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/knowledge.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/knowledge.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/leases.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/leases.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/llm.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/llm.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/main.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/model_router.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/model_router.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/notify.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/notify.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/orchestrator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/quality.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/quality.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/results.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/results.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/scheduler.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/scheduler.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/schemas/task_result.schema.json" beforeDir="false" afterPath="$PROJECT_DIR$/server/schemas/task_result.schema.json" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/store.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/store.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/telegram/client.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/telegram/client.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/telegram/poll.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/telegram/poll.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/telegram/router.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/telegram/router.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/server/telegram/views.py" beforeDir="false" afterPath="$PROJECT_DIR$/server/telegram/views.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/state/skills/oms-audit-flow/experience.md" beforeDir="false" afterPath="$PROJECT_DIR$/state/skills/oms-audit-flow/experience.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/state/skills/oms-audit-flow/skill.md" beforeDir="false" afterPath="$PROJECT_DIR$/state/skills/oms-audit-flow/skill.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/conftest.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/conftest.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_agents.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_agents.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_compute.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_compute.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_exchange_mail.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_exchange_mail.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_leases.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_leases.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_note_kinds.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_note_kinds.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_results.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_results.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_telegram_bot.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_telegram_bot.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/App.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/App.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/api.ts" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/api.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/ClarifyCard.test.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/ClarifyCard.test.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/ClarifyCard.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/ClarifyCard.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/CommandPalette.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/CommandPalette.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/Composer.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/Composer.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/ContextSidebar.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/ContextSidebar.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/DiagnosticsPanel.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/DiagnosticsPanel.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/KnowledgeWindow.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/KnowledgeWindow.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/Markdown.test.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/Markdown.test.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/Markdown.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/Markdown.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/SkillsPanel.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/SkillsPanel.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/StagesPanel.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/StagesPanel.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/TaskDetailPanel.test.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/TaskDetailPanel.test.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/components/TaskDetailPanel.tsx" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/components/TaskDetailPanel.tsx" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/hooks/useChiefAttention.ts" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/hooks/useChiefAttention.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/hooks/useLiveTasks.test.ts" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/hooks/useLiveTasks.test.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/hooks/useLiveTasks.ts" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/hooks/useLiveTasks.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/types.ts" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/types.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/src/utils.ts" beforeDir="false" afterPath="$PROJECT_DIR$/web/src/utils.ts" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/web/tsconfig.tsbuildinfo" beforeDir="false" afterPath="$PROJECT_DIR$/web/tsconfig.tsbuildinfo" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/worker/compute_worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/worker/compute_worker.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/adapt.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/adapt.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/analyze.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/analyze.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_behavior.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_behavior.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_cycle.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_cycle.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_cycle_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_cycle_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_decide.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_decide.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_decide_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_decide_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_exec.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_exec.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_exec_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_exec_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_guard_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_guard_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_ledger.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_ledger.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_orders.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_orders.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_orders_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_orders_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_proactlive.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_proactlive.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/engine_state.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/engine_state.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/go.sum" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/go.sum" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/aistrat/catchup.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/aistrat/catchup.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/aistrat/forecast_net.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/aistrat/forecast_net.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/aistrat/model.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/aistrat/model.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/aistrat/replay_grid.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/aistrat/replay_grid.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/aistrat/strategy.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/aistrat/strategy.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/backtest/basket.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/backtest/basket.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/backtest/basket_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/backtest/basket_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/backtest/diag.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/backtest/diag.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/broker/broker.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/broker/broker.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/broker/journal.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/broker/journal.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/broker/tinkoff.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/broker/tinkoff.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/intraday/intraday.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/intraday/intraday.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/intraday/intraday_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/intraday/intraday_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/moex/moex.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/moex/moex.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/proactive/controller.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/proactive/controller.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/strategy/set.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/strategy/set.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/trades/store.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/trades/store.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/tune/provider.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/tune/provider.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/internal/tune/sustain.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/internal/tune/sustain.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_ai2.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_ai2.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_ai2_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_ai2_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_ai2py.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_ai2py.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_ai2py_alive_unix.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_ai2py_alive_unix.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_ai2py_alive_windows.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_ai2py_alive_windows.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_ai2py_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_ai2py_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_aistrat.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_aistrat.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_flags.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_flags.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/main_profile.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/main_profile.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/persist.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/persist.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/trading_system/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/trading_system/main.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/trading_system/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/trading_system/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_fitness.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_fitness.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_grid_web.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_grid_web.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_mine.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_mine.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_opt_run.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_opt_run.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_opt_search.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_opt_search.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_opt_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_opt_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_optimizer.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_optimizer.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/tune_params.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/tune_params.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_adaptive.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_adaptive.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_agent.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_agent.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_aistrat.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_aistrat.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_market.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_market.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_orders.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_orders.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_proactive.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_proactive.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_proactive_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_proactive_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_quotes.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_quotes.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_realtime.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_realtime.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_trade.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_trade.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_tune.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_tune.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/web_tune_test.go" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/web_tune_test.go" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/ai_forecast.html" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/ai_forecast.html" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/ai_strategy.html" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/ai_strategy.html" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/assets/ai_forecast.js" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/assets/ai_forecast.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/assets/auto_tune.js" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/assets/auto_tune.js" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/auto_tune.html" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/auto_tune.html" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/custom.css" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/custom.css" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/index.html" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/index.html" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../tradertip/webui/proactive.html" beforeDir="false" afterPath="$PROJECT_DIR$/../tradertip/webui/proactive.html" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="GOROOT" url="file:///opt/homebrew/Cellar/go/1.27.2/libexec" />
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$/.." />
+  </component>
+  <component name="GoLibraries">
+    <option name="indexEntireGoPath" value="true" />
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 6,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3Klh8FvgeW8YUyzKMTLUfG0KHuu" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent">{
+  &quot;keyToString&quot;: {
+    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.GoLinterPluginOnboardingV2&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.GoLinterPluginStorageMigration&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.GoOptimizationToolWindowEnableInLayout.v333333&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.go.analysis.ui.options.defaults&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.go.formatter.settings.were.checked&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.go.modules.go.list.on.any.changes.was.set&quot;: &quot;true&quot;,
+    &quot;RunOnceActivity.typescript.service.memoryLimit.init&quot;: &quot;true&quot;,
+    &quot;codeWithMe.voiceChat.enabledByDefault&quot;: &quot;false&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;v43&quot;,
+    &quot;go.sdk.automatically.set&quot;: &quot;true&quot;,
+    &quot;last_opened_file_path&quot;: &quot;/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant&quot;,
+    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
+    &quot;run.configurations.included.in.services&quot;: &quot;true&quot;,
+    &quot;ts.external.directory.path&quot;: &quot;/Users/edudorov/go/src/gitlab.ozon.ru/oms/go/soft/assistant/web/node_modules/typescript/lib&quot;
+  }
+}</component>
+  <component name="RunDashboard">
+    <option name="configurationTypes">
+      <set>
+        <option value="GoApplicationRunConfiguration" />
+      </set>
+    </option>
+  </component>
+  <component name="RunManager" selected="Go Build.go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-13-T788-auditchecks">
+    <configuration name="go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-13-T788-auditchecks" type="GoApplicationRunConfiguration" factoryName="Go Application" nameIsGenerated="true">
+      <module name="assistant" />
+      <working_directory value="$PROJECT_DIR$" />
+      <kind value="PACKAGE" />
+      <package value="gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-13-T788-auditchecks" />
+      <directory value="$PROJECT_DIR$" />
+      <auto_managed_config_id value="$PROJECT_DIR$/state/runtime/2026-11-13-T788-auditchecks" />
+      <method v="2" />
+    </configuration>
+    <configuration name="go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-13-T795-baseline/cmd/web-v2" type="GoApplicationRunConfiguration" factoryName="Go Application" nameIsGenerated="true">
+      <module name="assistant" />
+      <working_directory value="$PROJECT_DIR$" />
+      <kind value="PACKAGE" />
+      <package value="gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-13-T795-baseline/cmd/web-v2" />
+      <directory value="$PROJECT_DIR$" />
+      <auto_managed_config_id value="$PROJECT_DIR$/state/runtime/2026-11-13-T795-baseline/cmd/web-v2" />
+      <method v="2" />
+    </configuration>
+    <configuration name="go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-23-T1158-worktree/cmd/core-archive" type="GoApplicationRunConfiguration" factoryName="Go Application" nameIsGenerated="true">
+      <module name="assistant" />
+      <working_directory value="$PROJECT_DIR$" />
+      <kind value="PACKAGE" />
+      <package value="gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/2026-11-23-T1158-worktree/cmd/core-archive" />
+      <directory value="$PROJECT_DIR$" />
+      <auto_managed_config_id value="$PROJECT_DIR$/state/runtime/2026-11-23-T1158-worktree/cmd/core-archive" />
+      <method v="2" />
+    </configuration>
+    <configuration name="go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/t1158-oms-10151-followup/cmd/core-archive" type="GoApplicationRunConfiguration" factoryName="Go Application" nameIsGenerated="true">
+      <module name="assistant" />
+      <working_directory value="$PROJECT_DIR$" />
+      <kind value="PACKAGE" />
+      <package value="gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/t1158-oms-10151-followup/cmd/core-archive" />
+      <directory value="$PROJECT_DIR$" />
+      <auto_managed_config_id value="$PROJECT_DIR$/state/runtime/t1158-oms-10151-followup/cmd/core-archive" />
+      <method v="2" />
+    </configuration>
+    <configuration name="go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/t1194-wt/cmd/core-archive" type="GoApplicationRunConfiguration" factoryName="Go Application" nameIsGenerated="true">
+      <module name="assistant" />
+      <working_directory value="$PROJECT_DIR$" />
+      <kind value="PACKAGE" />
+      <package value="gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/t1194-wt/cmd/core-archive" />
+      <directory value="$PROJECT_DIR$" />
+      <auto_managed_config_id value="$PROJECT_DIR$/state/runtime/t1194-wt/cmd/core-archive" />
+      <method v="2" />
+    </configuration>
+    <configuration name="go build gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/t598/src" type="GoApplicationRunConfiguration" factoryName="Go Application" nameIsGenerated="true">
+      <module name="assistant" />
+      <working_directory value="$PROJECT_DIR$" />
+      <kind value="PACKAGE" />
+      <package value="gitlab.ozon.ru/oms/go/soft/assistant/state/runtime/t598/src" />
+      <directory value="$PROJECT_DIR$" />
+      <auto_managed_config_id value="$PROJECT_DIR$/state/runtime/t598/src" />
+      <method v="2" />
+    </configuration>
+  </component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-gosdk-63c95d513abe-08e7ff217c2b-org.jetbrains.plugins.go.sharedIndexes.bundled-GO-262.10968.67" />
+        <option value="bundled-js-predefined-d6986cc7102b-4abd2a77f808-JavaScript-GO-262.10968.67" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="e7204595-a3f8-4360-a570-6d7d74653d57" name="Changes" comment="" />
+      <created>1792137900315</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1792137900315</updated>
+    </task>
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+  <component name="VcsManagerConfiguration">
+    <MESSAGE value="v20261123" />
+    <MESSAGE value="v44" />
+    <option name="LAST_COMMIT_MESSAGE" value="v44" />
+  </component>
+  <component name="VgoProject">
+    <integration-enabled>false</integration-enabled>
+  </component>
+</project>

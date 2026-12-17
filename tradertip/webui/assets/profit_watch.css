@@ -1,0 +1,27 @@
+#profitWatch {container-type:inline-size; font-size:.875rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+#profitWatch h3 {font-size:.96rem; font-weight:650; margin:0 0 .55rem}
+#profitWatch article+article,.pw-sale {padding-top:.65rem; margin-top:.65rem; border-top:1px solid var(--bs-border-color)}
+#profitWatch small,.pw-values dt {color:var(--bs-secondary-color); font-size:.8rem; font-weight:400}
+.pw-head {display:flex; align-items:center; gap:.35rem .75rem; flex-wrap:wrap}
+.pw-head strong {font-size:1rem}
+.pw-head small {margin-left:auto}
+.pw-status {color:var(--bs-primary-text-emphasis); background:var(--bs-primary-bg-subtle); padding:.15rem .55rem; border-radius:.4rem; font-weight:600}
+.pw-active {color:var(--bs-success-text-emphasis);background:var(--bs-success-bg-subtle)}
+.pw-values {display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:.65rem; margin:.8rem 0 .4rem}
+.pw-values dd {font-size:1.04rem; font-weight:640; margin:0; line-height:1.5}
+.pw-scale {height:1.65rem; position:relative; margin:0 .35rem .35rem}
+.pw-scale i,.pw-scale:before {position:absolute; top:50%; transform:translate(-50%,-50%); background:var(--bs-body-color)}
+.pw-scale:before,.pw-scale .pw-run {content:""; height:4px; border-radius:2px; transform:translateY(-50%); background:var(--bs-secondary-bg); left:0; right:0}
+.pw-scale .pw-run {background:var(--bs-primary-border-subtle)}
+.pw-start {width:3px; height:12px}
+.pw-scale .pw-target {height:22px; border-left:2px dashed var(--bs-secondary-color); background:transparent}
+.pw-scale .pw-peak {top:14%; width:10px; height:7px; clip-path:polygon(0 0,100% 0,50% 100%)}
+.pw-scale .pw-now {height:13px; width:13px; background:var(--bs-primary); border:2px solid var(--bs-body-bg); border-radius:50%}
+.pw-values>div:nth-child(-n+4) dt:before {display:inline-block; width:1em; font-weight:650; color:var(--bs-body-color)}
+.pw-values>div:first-child dt:before {content:"│"}
+.pw-values>div:nth-child(2) dt:before {content:"●";color:var(--bs-primary)}
+.pw-values>div:nth-child(3) dt:before {content:"▼"}
+.pw-values>div:nth-child(4) dt:before {content:"┆"}
+.pw-action,.pw-sale {font-weight:600}
+@container (max-width:960px) {.pw-values {grid-template-columns:repeat(3,minmax(0,1fr))}}
+@container (max-width:530px) {.pw-values {grid-template-columns:repeat(2,minmax(0,1fr))}.pw-head small {margin-left:0; flex-basis:100%}}

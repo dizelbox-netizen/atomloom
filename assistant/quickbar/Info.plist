@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>local.assistant.quickbar</string>
+  <key>CFBundleName</key><string>AssistantBar</string>
+  <key>CFBundleDisplayName</key><string>Ассистент</string>
+  <key>CFBundleExecutable</key><string>AssistantBar</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSScreenCaptureUsageDescription</key><string>При вызове над Чатзоном ассистент один раз распознаёт текст окна на этом Mac. Снимок не сохраняется.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Ассистент распознаёт одну голосовую команду на этом Mac. Запись начинается по нажатию микрофона.</string>
+</dict>
+</plist>

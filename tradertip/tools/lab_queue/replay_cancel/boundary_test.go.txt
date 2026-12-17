@@ -1,0 +1,86 @@
+package replaycancel
+
+import (
+	"bytes"
+	"context"
+	"testing"
+	"time"
+)
+
+func TestReplayCancellationAtBoundary(t *testing.T) {
+	for _, wire := range []bool{true, false} {
+		parent, cancel := context.WithCancel(context.Background())
+		g := New(parent)
+		var dst bytes.Buffer
+		stream := g.Stream(&dst)
+		progress := g.Progress(nil)
+		first := []byte("{\"session\":{\"done\":15,\"total\":20}}\n")
+		if wire {
+			n, err := stream.Write(first)
+			if err != nil || n != len(first) || !bytes.Equal(first, dst.Bytes()) {
+				t.Fatal("wire changed")
+			}
+		} else {
+			progress("TEST", 15, 20)
+		}
+		cancel()
+		select {
+		case <-g.Context.Done():
+			t.Fatal("stopped mid-session")
+		case <-time.After(10 * time.Millisecond):
+		}
+		if wire {
+			if _, err := stream.Write([]byte("{\"session\":{\"done\":16,\"total\":20}}\n")); err == nil || !bytes.Equal(first, dst.Bytes()) {
+				t.Fatal("stream after cancellation")
+			}
+		} else {
+			progress("TEST", 16, 20)
+		}
+		if g.Context.Err() != context.Canceled {
+			t.Fatal("missed synchronous checkpoint")
+		}
+		g.Close()
+	}
+}
+func TestBoundedCancellation(t *testing.T) {
+	for _, mode := range []string{"before", "idle", "hung", "deadline", "final", "callback"} {
+		t.Run(mode, func(t *testing.T) {
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if mode == "before" {
+				cancel()
+			}
+			if mode == "deadline" {
+				ctx, end := context.WithTimeout(parent, 20*time.Millisecond)
+				defer end()
+				parent = ctx
+			}
+			grace := 4 * time.Second
+			if mode == "hung" {
+				grace = 20 * time.Millisecond
+			}
+			g := newGate(parent, grace)
+			defer g.Close()
+			switch mode {
+			case "deadline", "hung":
+				g.Progress(nil)("TEST", 1, 3)
+			case "final":
+				g.Progress(nil)("TEST", 1, 3)
+				g.Progress(nil)("TEST", 3, 3)
+			case "callback":
+				g.Progress(func(string, int, int) { cancel() })("TEST", 1, 3)
+			}
+			if mode != "deadline" {
+				cancel()
+			}
+			select {
+			case <-g.Context.Done():
+			case <-time.After(time.Second):
+				t.Fatal("did not stop")
+			}
+			if mode == "deadline" && g.Context.Err() != context.DeadlineExceeded {
+				t.Fatal("lost deadline")
+			}
+		})
+	}
+}
