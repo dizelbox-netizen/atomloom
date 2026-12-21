@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "name": "status-watch",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "changes",
+      "use": "monitor.changes@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "field": {
+          "value": "status"
+        },
+        "terminal": {
+          "value": "delivered"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "events": {
+      "ref": "steps.changes"
+    }
+  }
+}

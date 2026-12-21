@@ -1,0 +1,19 @@
+{
+  "results": [
+    {
+      "id": "A",
+      "value": true
+    },
+    {
+      "id": "B",
+      "error": "invalid_input"
+    },
+    {
+      "id": "C",
+      "value": true
+    }
+  ],
+  "errors": [
+    "B"
+  ]
+}

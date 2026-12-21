@@ -1,0 +1,17 @@
+{
+  "quote": {
+    "adults": 2,
+    "children": 1,
+    "direct": true,
+    "bags": 3,
+    "available": true,
+    "currency": "RUB",
+    "minor": 14500000,
+    "offer": "X"
+  },
+  "tickets": [
+    "X-1",
+    "X-2",
+    "X-3"
+  ]
+}

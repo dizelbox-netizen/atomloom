@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "name": "bulk-check",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "uniq",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "key": {
+          "value": "id"
+        },
+        "policy": {
+          "value": "first"
+        }
+      }
+    },
+    {
+      "id": "results",
+      "use": "sample.check@1.0.0",
+      "with": {
+        "items": {
+          "ref": "steps.uniq"
+        }
+      },
+      "control": {
+        "op": "map",
+        "workers": 3,
+        "batch": 2,
+        "collect": true
+      }
+    },
+    {
+      "id": "errors",
+      "use": "sample.errors@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.results"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "results": {
+      "ref": "steps.results"
+    },
+    "errors": {
+      "ref": "steps.errors"
+    }
+  }
+}

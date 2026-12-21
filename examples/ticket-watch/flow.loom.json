@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "name": "ticket-watch",
+  "inputs": {
+    "offers": "records",
+    "current": "object"
+  },
+  "steps": [
+    {
+      "id": "compare",
+      "use": "sample.compare@1.0.0",
+      "with": {
+        "offers": {
+          "ref": "inputs.offers"
+        },
+        "adults": {
+          "value": 2
+        },
+        "children": {
+          "value": 1
+        },
+        "bags": {
+          "value": 3
+        },
+        "direct": {
+          "value": true
+        },
+        "currency": {
+          "value": "RUB"
+        },
+        "limit": {
+          "value": 15000000
+        }
+      }
+    },
+    {
+      "id": "check",
+      "use": "sample.recheck@1.0.0",
+      "with": {
+        "quote": {
+          "ref": "steps.compare"
+        },
+        "current": {
+          "ref": "inputs.current"
+        }
+      }
+    },
+    {
+      "id": "book",
+      "use": "sample.book@1.0.0",
+      "with": {
+        "quote": {
+          "ref": "steps.check"
+        }
+      }
+    },
+    {
+      "id": "pay",
+      "use": "sample.pay@1.0.0",
+      "with": {
+        "quote": {
+          "ref": "steps.book"
+        }
+      }
+    },
+    {
+      "id": "issue",
+      "use": "sample.issue@1.0.0",
+      "with": {
+        "quote": {
+          "ref": "steps.pay"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "quote": {
+      "ref": "steps.compare"
+    },
+    "tickets": {
+      "ref": "steps.issue"
+    }
+  }
+}

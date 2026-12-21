@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "name": "approval-inbox",
+  "inputs": {
+    "rows": "records"
+  },
+  "steps": [
+    {
+      "id": "unique",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.rows"
+        },
+        "key": {
+          "value": "id"
+        },
+        "policy": {
+          "value": "error"
+        }
+      }
+    },
+    {
+      "id": "review",
+      "use": "sample.review@1.0.0",
+      "with": {
+        "items": {
+          "ref": "steps.unique"
+        }
+      },
+      "control": {
+        "op": "map",
+        "workers": 2,
+        "batch": 3
+      }
+    },
+    {
+      "id": "draft",
+      "use": "sample.draft@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.review"
+        }
+      }
+    },
+    {
+      "id": "eligible",
+      "use": "sample.eligible@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.unique"
+        },
+        "decisions": {
+          "ref": "steps.review"
+        }
+      }
+    },
+    {
+      "id": "apply",
+      "use": "sample.approve@1.0.0",
+      "with": {
+        "items": {
+          "ref": "steps.eligible"
+        }
+      },
+      "control": {
+        "op": "map",
+        "workers": 1,
+        "batch": 16
+      }
+    }
+  ],
+  "outputs": {
+    "decisions": {
+      "ref": "steps.review"
+    },
+    "draft": {
+      "ref": "steps.draft"
+    },
+    "accepted": {
+      "ref": "steps.apply"
+    }
+  }
+}

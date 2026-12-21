@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "name": "new-open-items",
+  "inputs": {
+    "before": "records",
+    "now": "records"
+  },
+  "steps": [
+    {
+      "id": "oldOpen",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.before"
+        },
+        "field": {
+          "value": "status"
+        },
+        "equals": {
+          "value": "open"
+        }
+      }
+    },
+    {
+      "id": "newOpen",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "inputs.now"
+        },
+        "field": {
+          "value": "status"
+        },
+        "equals": {
+          "value": "open"
+        }
+      }
+    },
+    {
+      "id": "delta",
+      "use": "records.difference_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.newOpen"
+        },
+        "exclude": {
+          "ref": "steps.oldOpen"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    },
+    {
+      "id": "size",
+      "use": "records.count@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.delta"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "items": {
+      "ref": "steps.delta"
+    },
+    "count": {
+      "ref": "steps.size"
+    }
+  }
+}

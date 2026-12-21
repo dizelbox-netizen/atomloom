@@ -1,0 +1,8 @@
+{
+  "alerts": [
+    {
+      "key": "timeout",
+      "count": 3
+    }
+  ]
+}

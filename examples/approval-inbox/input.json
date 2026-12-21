@@ -1,0 +1,19 @@
+{
+  "rows": [
+    {
+      "id": "A",
+      "minor": 10,
+      "resource": "office"
+    },
+    {
+      "id": "B",
+      "minor": 1000,
+      "resource": "office"
+    },
+    {
+      "id": "C",
+      "minor": 5,
+      "resource": "blocked"
+    }
+  ]
+}

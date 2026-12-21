@@ -1,0 +1,71 @@
+[
+  {
+    "case_id": "H01",
+    "input": {
+      "html": "<section id=\"feed\" data-complete=\"yes\" data-count=\"2\">\n<article class=\"tile\" data-id=\"C01\" data-service=\"HELP\" data-status=\"open\"></article>\n<article class=\"tile\" data-id=\"C02\" data-service=\"HELP\" data-status=\"open\"></article>\n</section>",
+      "seen": []
+    },
+    "expected": {
+      "decision": "review"
+    }
+  },
+  {
+    "case_id": "H02",
+    "input": {
+      "html": "<section id=\"feed\" data-view=\"current\" data-complete=\"yes\" data-count=\"2\">\n<div class=\"section\"><article class=\"box\" data-id=\"C03\" data-service=\"hElP\" data-status=\"Investigating\"></article>\n<article class=\"box\" data-id=\"C04\" data-service=\"HELP\" data-status=\"closed\"></article></div>\n</section>\n<aside><article class=\"ticket\" data-id=\"C05\" data-service=\"HELP\" data-status=\"open\"></article></aside>",
+      "seen": []
+    },
+    "expected": {
+      "decision": "ok",
+      "ids": [
+        "C03"
+      ]
+    }
+  },
+  {
+    "case_id": "H03",
+    "input": {
+      "html": "<section id=\"feed\" data-view=\"current\" data-complete=\"yes\" data-count=\"2\">\n<article class=\"ticket\" data-id=\"C06\" data-service=\"HELP\" data-status=\"open\"></article>\n<article class=\"ticket\" data-id=\"C06\" data-service=\"OTHER\" data-status=\"open\"></article>\n</section>",
+      "seen": []
+    },
+    "expected": {
+      "decision": "review"
+    }
+  },
+  {
+    "case_id": "H04",
+    "input": {
+      "html": "<section id=\"feed\" data-view=\"current\" data-complete=\"yes\" data-count=\"3\">\n<div class=\"section\"><article class=\"ticket\" data-id=\"C07\" data-service=\"HELP\" data-status=\" ACTIVE \"></article>\n<article class=\"ticket\" data-id=\"C07\" data-service=\"HELP\" data-status=\"active\"></article>\n<article class=\"ticket\" data-id=\"C08\" data-service=\"hELp\" data-status=\"active\"></article></div>\n</section>",
+      "seen": [
+        "C08"
+      ]
+    },
+    "expected": {
+      "decision": "ok",
+      "ids": [
+        "C07"
+      ]
+    }
+  },
+  {
+    "case_id": "H05",
+    "input": {
+      "html": "<section id=\"feed\" data-view=\"current\" data-complete=\"no\" data-count=\"0\">\n\n</section>",
+      "seen": []
+    },
+    "expected": {
+      "decision": "review"
+    }
+  },
+  {
+    "case_id": "H06",
+    "input": {
+      "html": "<section id=\"feed\" data-view=\"current\" data-complete=\"yes\" data-count=\"2\">\n<article class=\"ticket\" data-id=\"C09\" data-service=\"SALES\" data-status=\"open\"></article>\n<article class=\"ticket\" data-id=\"C10\" data-service=\"HELP\" data-status=\"resolved\"></article>\n</section>\n<aside><article class=\"ticket\" data-id=\"C11\" data-service=\"HELP\" data-status=\"open\"></article></aside>",
+      "seen": []
+    },
+    "expected": {
+      "decision": "ok",
+      "ids": []
+    }
+  }
+]

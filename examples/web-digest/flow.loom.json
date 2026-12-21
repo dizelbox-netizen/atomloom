@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "name": "web-digest",
+  "inputs": {
+    "first": "string",
+    "second": "string",
+    "old": "records"
+  },
+  "steps": [
+    {
+      "id": "a",
+      "use": "html.feed@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.first"
+        },
+        "page": {
+          "value": 1
+        },
+        "pages": {
+          "value": 2
+        }
+      }
+    },
+    {
+      "id": "b",
+      "use": "html.feed@1.0.0",
+      "with": {
+        "html": {
+          "ref": "inputs.second"
+        },
+        "page": {
+          "value": 2
+        },
+        "pages": {
+          "value": 2
+        }
+      }
+    },
+    {
+      "id": "all",
+      "use": "records.concat@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.a"
+        },
+        "more": {
+          "ref": "steps.b"
+        }
+      }
+    },
+    {
+      "id": "uniq",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.all"
+        },
+        "key": {
+          "value": "id"
+        },
+        "policy": {
+          "value": "first"
+        }
+      }
+    },
+    {
+      "id": "delta",
+      "use": "records.difference_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.uniq"
+        },
+        "exclude": {
+          "ref": "inputs.old"
+        },
+        "key": {
+          "value": "id"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "items": {
+      "ref": "steps.delta"
+    }
+  }
+}

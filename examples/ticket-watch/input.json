@@ -1,0 +1,34 @@
+{
+  "offers": [
+    {
+      "adults": 2,
+      "children": 1,
+      "direct": true,
+      "bags": 3,
+      "available": true,
+      "currency": "RUB",
+      "minor": 15900000,
+      "offer": "Y"
+    },
+    {
+      "adults": 2,
+      "children": 1,
+      "direct": true,
+      "bags": 3,
+      "available": true,
+      "currency": "RUB",
+      "minor": 14500000,
+      "offer": "X"
+    }
+  ],
+  "current": {
+    "adults": 2,
+    "children": 1,
+    "direct": true,
+    "bags": 3,
+    "available": true,
+    "currency": "RUB",
+    "minor": 14500000,
+    "offer": "X"
+  }
+}

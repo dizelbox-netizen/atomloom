@@ -1,0 +1,427 @@
+{
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "bool",
+          "int64",
+          "string",
+          "records",
+          "money",
+          "null",
+          "array",
+          "object"
+        ]
+      },
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+      },
+      "maxProperties": 128
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+          },
+          "use": {
+            "type": "string",
+            "pattern": "^(?=.{1,128}@)[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\\.[a-zA-Z][a-zA-Z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$"
+          },
+          "with": {
+            "type": "object",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string",
+                      "pattern": "^(inputs|steps)\\.[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+                    }
+                  },
+                  "required": [
+                    "ref"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "value": {
+                      "$ref": "#/$defs/data"
+                    }
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+            },
+            "maxProperties": 128
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+            },
+            "maxItems": 1024
+          },
+          "control": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "if",
+                      "fallback"
+                    ]
+                  },
+                  "cases": {
+                    "type": "object",
+                    "properties": {
+                      "else": {
+                        "type": "string",
+                        "pattern": "^(?=.{1,128}@)[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\\.[a-zA-Z][a-zA-Z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$"
+                      }
+                    },
+                    "required": [
+                      "else"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "op",
+                  "cases"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "call",
+                      "assert"
+                    ]
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "switch"
+                    ]
+                  },
+                  "cases": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 128,
+                    "properties": {
+                      "main": false
+                    },
+                    "propertyNames": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^(?=.{1,128}@)[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\\.[a-zA-Z][a-zA-Z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$"
+                    }
+                  }
+                },
+                "required": [
+                  "op",
+                  "cases"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "parallel"
+                    ]
+                  },
+                  "cases": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "maxProperties": 128,
+                    "properties": {
+                      "main": false
+                    },
+                    "propertyNames": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+                    },
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^(?=.{1,128}@)[a-zA-Z][a-zA-Z0-9_-]{0,63}(?:\\.[a-zA-Z][a-zA-Z0-9_-]{0,63})*@(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$"
+                    }
+                  },
+                  "workers": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 128
+                  }
+                },
+                "required": [
+                  "op",
+                  "cases",
+                  "workers"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "map",
+                      "foreach"
+                    ]
+                  },
+                  "workers": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 128
+                  },
+                  "batch": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10000
+                  },
+                  "collect": {
+                    "type": "boolean"
+                  },
+                  "rate": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000
+                  }
+                },
+                "required": [
+                  "op",
+                  "workers",
+                  "batch"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "retry"
+                    ]
+                  },
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10
+                  },
+                  "delay_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 60000
+                  }
+                },
+                "required": [
+                  "op",
+                  "attempts"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "use",
+          "with"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 1024
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string",
+                "pattern": "^(inputs|steps)\\.[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/data"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,63}$"
+      },
+      "maxProperties": 128,
+      "minProperties": 1
+    }
+  },
+  "required": [
+    "schema",
+    "name",
+    "inputs",
+    "steps",
+    "outputs"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "data": {
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "string",
+            "boolean"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/data"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/data"
+          }
+        }
+      ]
+    }
+  },
+  "examples": [
+    {
+      "schema": 1,
+      "name": "new-open-items",
+      "inputs": {
+        "before": "records",
+        "now": "records"
+      },
+      "steps": [
+        {
+          "id": "oldOpen",
+          "use": "records.where_equal@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "inputs.before"
+            },
+            "field": {
+              "value": "status"
+            },
+            "equals": {
+              "value": "open"
+            }
+          }
+        },
+        {
+          "id": "newOpen",
+          "use": "records.where_equal@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "inputs.now"
+            },
+            "field": {
+              "value": "status"
+            },
+            "equals": {
+              "value": "open"
+            }
+          }
+        },
+        {
+          "id": "delta",
+          "use": "records.difference_by@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.newOpen"
+            },
+            "exclude": {
+              "ref": "steps.oldOpen"
+            },
+            "key": {
+              "value": "id"
+            }
+          }
+        },
+        {
+          "id": "size",
+          "use": "records.count@1.0.0",
+          "with": {
+            "rows": {
+              "ref": "steps.delta"
+            }
+          }
+        }
+      ],
+      "outputs": {
+        "items": {
+          "ref": "steps.delta"
+        },
+        "count": {
+          "ref": "steps.size"
+        }
+      }
+    }
+  ]
+}

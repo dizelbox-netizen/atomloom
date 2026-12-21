@@ -1,0 +1,20 @@
+{
+  "rows": [
+    {
+      "id": "A",
+      "valid": true
+    },
+    {
+      "id": "A",
+      "valid": true
+    },
+    {
+      "id": "B",
+      "valid": false
+    },
+    {
+      "id": "C",
+      "valid": true
+    }
+  ]
+}

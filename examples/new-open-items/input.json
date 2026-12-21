@@ -1,0 +1,30 @@
+{
+  "before": [
+    {
+      "id": "A",
+      "status": "open"
+    },
+    {
+      "id": "B",
+      "status": "closed"
+    }
+  ],
+  "now": [
+    {
+      "id": "A",
+      "status": "open"
+    },
+    {
+      "id": "C",
+      "status": "open"
+    },
+    {
+      "id": "B",
+      "status": "open"
+    },
+    {
+      "id": "D",
+      "status": "closed"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "first": "<section id=\"feed\" data-view=\"current\" data-count=\"2\" data-page=\"1\" data-pages=\"2\" data-complete=\"yes\"><article data-id=\"A\"></article><article data-id=\"B\"></article></section>",
+  "second": "<section id=\"feed\" data-view=\"current\" data-count=\"2\" data-page=\"2\" data-pages=\"2\" data-complete=\"yes\"><article data-id=\"B\"></article><article data-id=\"C\"></article></section>",
+  "old": [
+    {
+      "id": "A"
+    }
+  ]
+}

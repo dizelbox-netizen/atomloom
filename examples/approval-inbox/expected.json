@@ -1,0 +1,23 @@
+{
+  "decisions": [
+    {
+      "id": "A",
+      "value": "allow"
+    },
+    {
+      "id": "B",
+      "value": "ask"
+    },
+    {
+      "id": "C",
+      "value": "deny"
+    }
+  ],
+  "draft": "Review request B",
+  "accepted": [
+    {
+      "id": "A",
+      "value": true
+    }
+  ]
+}

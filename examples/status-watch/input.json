@@ -1,0 +1,19 @@
+{
+  "rows": [
+    {
+      "status": "new"
+    },
+    {
+      "status": "new"
+    },
+    {
+      "status": "processing"
+    },
+    {
+      "status": "processing"
+    },
+    {
+      "status": "delivered"
+    }
+  ]
+}

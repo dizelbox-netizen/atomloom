@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "name": "log-watch",
+  "inputs": {
+    "text": "string",
+    "end": "int64"
+  },
+  "steps": [
+    {
+      "id": "logs",
+      "use": "jsonl.decode@1.0.0",
+      "with": {
+        "text": {
+          "ref": "inputs.text"
+        }
+      }
+    },
+    {
+      "id": "window",
+      "use": "time.window@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.logs"
+        },
+        "end": {
+          "ref": "inputs.end"
+        },
+        "seconds": {
+          "value": 300
+        }
+      }
+    },
+    {
+      "id": "service",
+      "use": "records.where_equal@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.window"
+        },
+        "field": {
+          "value": "service"
+        },
+        "equals": {
+          "value": "sample"
+        }
+      }
+    },
+    {
+      "id": "uniq",
+      "use": "records.unique_by@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.service"
+        },
+        "key": {
+          "value": "id"
+        },
+        "policy": {
+          "value": "first"
+        }
+      }
+    },
+    {
+      "id": "alerts",
+      "use": "monitor.alerts@1.0.0",
+      "with": {
+        "rows": {
+          "ref": "steps.uniq"
+        },
+        "field": {
+          "value": "signature"
+        },
+        "limit": {
+          "value": 3
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "alerts": {
+      "ref": "steps.alerts"
+    }
+  }
+}

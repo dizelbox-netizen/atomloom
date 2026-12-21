@@ -1,0 +1,4 @@
+{
+  "text": "{\"id\": \"0\", \"at\": 0, \"received\": 1, \"service\": \"sample\", \"signature\": \"boundary\"}\n{\"id\": \"1\", \"at\": 1, \"received\": 2, \"service\": \"sample\", \"signature\": \"timeout\"}\n{\"id\": \"2\", \"at\": 30, \"received\": 35, \"service\": \"sample\", \"signature\": \"timeout\"}\n{\"id\": \"2\", \"at\": 30, \"received\": 35, \"service\": \"sample\", \"signature\": \"timeout\"}\n{\"id\": \"3\", \"at\": 300, \"received\": 300, \"service\": \"sample\", \"signature\": \"timeout\"}\n{\"id\": \"4\", \"at\": 250, \"received\": 301, \"service\": \"sample\", \"signature\": \"timeout\"}",
+  "end": 300
+}

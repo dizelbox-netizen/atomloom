@@ -1,0 +1,12 @@
+{
+  "events": [
+    {
+      "from": "new",
+      "to": "processing"
+    },
+    {
+      "from": "processing",
+      "to": "delivered"
+    }
+  ]
+}
