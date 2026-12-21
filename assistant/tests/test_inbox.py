@@ -806,6 +806,7 @@ def test_inbox_settings_api_roundtrip(client, monkeypatch, tmp_path):
     r = client.get("/api/inbox/settings")
     assert r.status_code == 200
     base = r.json()["settings"]
+    assert base["chatzone"]["direct_messages"] and base["chatzone"]["mentions"]
     assert base["chatzone"]["channels"]  # дефолтный белый список на месте
     r = client.post("/api/inbox/settings", json=dict(
         chatzone=dict(channels=["~oms-local", "~oms-core"],
@@ -825,6 +826,70 @@ def test_inbox_settings_api_roundtrip(client, monkeypatch, tmp_path):
     cfg = client.get("/api/inbox/settings").json()["settings"]
     assert cfg["poll_s"] == 240
     assert cfg["owner_handle"] == "dudorov"
+    r = client.post("/api/inbox/settings", json={"chatzone": {
+        "channels": [], "direct_messages": False, "mentions": True}})
+    assert r.status_code == 200
+    cfg = client.get("/api/inbox/settings").json()["settings"]["chatzone"]
+    assert not cfg["channels"] and not cfg["direct_messages"] and cfg["mentions"]
+
+
+def _direct(post, minute, **overrides):
+    payload = dict(source="chatzone", channel_type="direct", external_id=post,
+                   sender="alice", scope="personal", thread_ref="root-" + post,
+                   title="Сообщение " + post, text="Текст " + post,
+                   classification="task", received_at=f"2026-12-01T10:{minute:02d}:00Z")
+    return inbox.ingest({**payload, **overrides})["item"]["item_id"]
+
+
+def test_direct_rows_preserve_posts_and_only_resolve_explicit_ids(client):
+    first = _direct("one", 1, author_name="Имя", classification="unclassified")
+    _direct("two", 2, is_mention=True, classification="unclassified")
+    last = _direct("three", 3, author_name="Другое имя")
+    page = client.get("/api/inbox/items").json()
+    assert page["count"] == page["summary"]["total"] == page["summary"]["new"] == 1
+    assert client.get("/api/inbox/count").json() == dict(total=1, new=1, unclassified=1)
+    row, = page["items"]
+    assert row["item_id"] == last and row["thread_ref"] == "root-three"
+    assert [p["external_id"] for p in row["direct_earlier"]] == ["two", "one"]
+    assert row["direct_earlier"][0]["is_mention"] is True
+    raw = client.get("/api/inbox/items?group_direct=false").json()
+    assert raw["count"] == raw["summary"]["new"] == 3
+    assert all("direct_earlier" not in item for item in raw["items"])
+    assert inbox.get(first)["thread_ref"] == "root-one"
+    assert client.get("/api/inbox/items?scope=work").json()["count"] == 0
+
+    # Решение отдельного MR, затем приход нового сообщения во время массового действия.
+    inbox.archive(last)
+    remaining, = client.get("/api/inbox/items").json()["items"]
+    assert remaining["external_id"] == "two" and len(remaining["direct_earlier"]) == 1
+    snapshot = [remaining["item_id"], first]
+    arriving = _direct("four", 4)
+    assert inbox.bulk(snapshot, "archive")["ok_count"] == 2
+    assert [i["item_id"] for i in client.get("/api/inbox/items").json()["items"]] == [arriving]
+    assert inbox.count() == dict(total=4, new=1, unclassified=0)
+    assert client.get("/api/inbox/items?filter=archived").json()["count"] == 3
+
+
+def test_direct_groups_respect_identity_scope_and_snooze_deadline(client):
+    now = datetime.now(timezone.utc)
+    _direct("one", 1)
+    _direct("two", 2)
+    later = _direct("later", 3, thread_ref="root-one")
+    inbox.snooze(later, (now + timedelta(hours=1)).isoformat())
+    for n, override in enumerate((dict(account="second"), dict(sender="bob"),
+                                  dict(scope="work"), dict(channel_type="group"),
+                                  dict(channel_type="open", is_mention=True),
+                                  dict(sender=""), dict(sender="")), 4):
+        _direct(str(n), n, **override)
+    page = inbox.list_items("all", now=now, group_direct=True)
+    assert page["count"] == page["summary"]["total"] == inbox.count(now=now)["total"] == 9
+    assert page["summary"]["snoozed"] == 1
+    assert page["summary"]["new"] == inbox.count(now=now)["new"] == 8
+    future = now + timedelta(hours=2)
+    page = inbox.list_items(now=future, group_direct=True)
+    assert page["count"] == page["summary"]["total"] == inbox.count(now=future)["total"] == 8
+    row, = [r for r in page["items"] if "direct_earlier" in r]
+    assert row["item_id"] == later and len(row["direct_earlier"]) == 2
 
 
 def test_badge_reads_only_changed_files_and_honours_snooze_expiry(client, monkeypatch):
@@ -917,3 +982,76 @@ def test_history_preview_and_versioned_apply(client, monkeypatch):
     assert inbox.get(first["item_id"])["processing_status"] == "new"
     assert inbox.ingest(_letter(title="s2s", external_id="new"))["item"]["processing_status"] == "archived"
     assert not calls
+
+
+# --- принудительный прогон правил (кнопка «Обработать по правилам») -----------
+
+def _skill_trigger(rule_id: str = "trigger-x") -> dict:
+    return {"id": rule_id, "rev": 1, "enabled": True, "name": "t",
+            "source": "chatzone", "action": "skill", "skill": "oms-mr-approve",
+            "since": "2099-01-01T00:00:00+00:00",
+            "groups": [[{"field": "channel_type", "op": "equals", "value": "direct"}]]}
+
+
+def test_apply_rules_now_applies_legacy_and_records_history(client):
+    from server import inbox, inbox_rules
+    # правило добавлено ПОСЛЕ сбора — как в реальном кейсе MR !200
+    iid = inbox.ingest(_letter(external_id="a@mail", sender="noreply@ozon.ru"))["item"]["item_id"]
+    inbox_rules.add_rule(dict(source="email", field="sender", op="contains",
+                              value="noreply@ozon.ru", action="archive"))
+    res = inbox.apply_rules_now(iid)
+    assert res["applied"] and not res["queued"]
+    entry = inbox.get(iid)
+    assert entry["processing_status"] == "archived"
+    assert any(h.get("action") == "rules_applied_forced" for h in entry["history"])
+
+
+def test_apply_rules_now_skill_queues_despite_since(client, monkeypatch):
+    from server import inbox, inbox_rules
+    monkeypatch.setattr(inbox_rules, "load_rules", lambda: [_skill_trigger()])
+    iid = inbox.ingest(_letter(source="chatzone", external_id="v-test",
+                               channel_type="direct", channel="A.T.",
+                               received_at="2026-12-21T18:00:00+00:00",
+                               text="https://gitlab.ozon.ru/g/p/-/merge_requests/1",
+                               title="MR"))["item"]["item_id"]
+    res = inbox.apply_rules_now(iid)
+    assert res["queued"] == ["trigger-x"]
+    entry = inbox.get(iid)
+    assert entry["processing_status"] == "new"  # скил сам решит исход
+
+
+def test_apply_rules_now_skill_dedup(client, monkeypatch):
+    """Повторный клик не ставит второй скил-эвент (дедуп capture)."""
+    from server import inbox, inbox_automation, inbox_rules
+    monkeypatch.setattr(inbox_rules, "load_rules", lambda: [_skill_trigger()])
+    iid = inbox.ingest(_letter(source="chatzone", external_id="v-dup",
+                               channel_type="direct", channel="A.T.",
+                               received_at="2026-12-21T18:00:00+00:00",
+                               text="https://gitlab.ozon.ru/g/p/-/merge_requests/2",
+                               title="MR"))["item"]["item_id"]
+    inbox.apply_rules_now(iid)
+    res2 = inbox.apply_rules_now(iid)
+    assert res2["queued"] == ["trigger-x"]
+    saved = inbox_automation.repo.get(
+        "incoming",
+        inbox_automation.repo.key("urn:assistant:chatzone", "v-dup", "trigger-x"),
+        optional=True)
+    assert saved and saved["status"] in ("queued", "processed")
+
+
+def test_apply_rules_now_skips_non_matching(client):
+    from server import inbox, inbox_rules
+    inbox_rules.add_rule(dict(source="email", field="sender", op="contains",
+                              value="other@x.ru", action="archive"))
+    iid = inbox.ingest(_letter(external_id="b@mail"))["item"]["item_id"]
+    res = inbox.apply_rules_now(iid)
+    assert not res["applied"] and not res["queued"]
+    assert res["skipped"] and inbox.get(iid)["processing_status"] == "new"
+
+
+def test_apply_rules_now_rejects_processed(client):
+    from server import inbox
+    iid = inbox.ingest(_letter(external_id="c@mail"))["item"]["item_id"]
+    inbox.archive(iid, actor="owner")
+    with pytest.raises(ValueError):
+        inbox.apply_rules_now(iid)

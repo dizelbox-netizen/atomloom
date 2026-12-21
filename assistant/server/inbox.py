@@ -74,7 +74,7 @@ ITEM_FIELDS = ("source", "external_id", "content_version", "thread_ref",
                "content_ref", "permissions", "scope", "classification",
                "confidence", "rationale", "evidence", "processing_status",
                "linked_task_ids", "created_task_id", "account", "channel",
-               "snoozed_until")
+               "snoozed_until", "channel_type", "is_mention", "author_name", "channel_id")
 
 
 def enabled() -> bool:
@@ -135,7 +135,14 @@ def _read(p: Path) -> dict | None:
     if not meta.get("item_id"):
         return None
     entry = dict(meta)
+    if "is_mention" in entry:
+        entry["is_mention"] = entry["is_mention"] in (True, "true")
     entry["body"] = body.strip()
+    if entry.get("source") == "chatzone" and str(entry.get("title", "")).startswith("(без текста)"):
+        from server.inbox_chatzone import link_title
+        label = link_title(entry["body"] or entry.get("preview") or "")
+        if label:
+            entry["title"] = entry["title"].replace("(без текста)", label, 1)
     try:
         entry["version"] = int(meta.get("version") or 1)
     except (TypeError, ValueError):
@@ -381,6 +388,44 @@ def apply_pending_rule(item_id: str, rule: dict) -> dict:
     if rule["action"] in ("seen", "seen_archive"):
         entry = _sync_read_if_needed(entry, "owner")
     return dict(item=entry, repeated=False)
+
+
+def apply_rules_now(item_id: str, *, actor: str = "owner") -> dict:
+    """Принудительный прогон правил по элементу (кнопка «Обработать по
+    правилам», дизайн 21.12): тот же пайплайн, что при первом сборе.
+    Скил-правила ставятся в очередь с обходом since — осознанное действие
+    владельца; дедуп capture не даёт второго события. Несовпавшее правило
+    не применяется. Только для элементов в статусе new."""
+    from server import inbox_automation, inbox_rules, inbox_triggers
+    with _LOCK:
+        entry = get(item_id)
+        if entry is None:
+            raise LookupError(item_id)
+        if entry.get("snoozed_until"):
+            raise ValueError("элемент отложен")
+        if entry.get("processing_status") != "new":
+            raise ValueError("элемент уже обработан")
+        rules = [r for r in inbox_rules.load_rules()
+                 if r.get("enabled", True)
+                 and r.get("source", "any") in ("any", entry.get("source"))]
+        matched_legacy = [r for r in rules
+                          if r.get("action") in inbox_rules.ACTIONS
+                          and inbox_rules.matches(r, entry)]
+        matched_skill = [r for r in rules
+                         if r.get("action") == "skill" and "groups" in r
+                         and inbox_triggers.evaluate(r, entry)["candidates"]]
+        # скил-очередь — пока элемент ещё new (capture требует этого статуса)
+        inbox_automation.capture(entry, ignore_since=True)
+        if matched_legacy:
+            _store_incoming(entry, matched_legacy)
+        applied = [r["id"] for r in matched_legacy]
+        queued = [r["id"] for r in matched_skill]
+        _bump(entry, "rules_applied_forced", actor,
+              dict(rule_ids=applied + queued))
+        _dump(entry)
+        skipped = [dict(id=r["id"], reason="условия не совпали")
+                   for r in rules if r["id"] not in applied + queued]
+        return dict(applied=applied, queued=queued, skipped=skipped)
 
 
 # --- скоуп-изоляция ---------------------------------------------------------------
@@ -762,12 +807,47 @@ def bulk(ids: list, action: str, value="", *, actor: str = "owner") -> dict:
 
 # --- список и счётчики --------------------------------------------------------------
 
+def _direct_key(item: dict) -> tuple[str, str, str] | None:
+    """Границы диалога задаёт ID автора, имя и корень треда могут меняться."""
+    if item.get("source") != "chatzone" or item.get("channel_type") != "direct":
+        return None
+    sender = item.get("sender")
+    if not isinstance(sender, str) or not sender.strip():
+        return None
+    return str(item.get("scope") or "work"), str(item.get("account") or ""), sender
+
+
+class _RowCounts:
+    """Одинаковый подсчёт строк для списка и лёгкого счётчика меню."""
+
+    def __init__(self):
+        self.summary = dict(total=0, new=0, triaged=0, archived=0, snoozed=0, unclassified=0)
+        self.dialogs = set()
+        self.unclassified = set()
+
+    def add(self, status, classification, dialog):
+        if status == "new":
+            # Достаточно одного сообщения без категории, в том числе более раннего.
+            if classification == "unclassified" and dialog not in self.unclassified:
+                self.summary["unclassified"] += 1
+                if dialog is not None:
+                    self.unclassified.add(dialog)
+            if dialog is not None:
+                if dialog in self.dialogs:
+                    return
+                self.dialogs.add(dialog)
+        self.summary["total"] += 1
+        if status in (*STATUSES, "snoozed"):
+            self.summary[status] += 1
+
+
 def list_items(filter: str = "new", scope: str = "all",
-               *, now: datetime | None = None) -> dict:
+               *, now: datetime | None = None, group_direct: bool = False) -> dict:
     """Очередь triage: filter — new|triaged|archived|snoozed|all; scope —
     all|personal|work (рабочая выборка не видит личные элементы).
     Отложенные (snoozed_until в будущем) скрыты из «new» и видны
-    в «snoozed» и «all» (уточнение владельца 03.12 — кнопка «Отложить»)."""
+    в «snoozed» и «all». В режиме group_direct у последнего нового сообщения
+    доступны direct_earlier с остальными постами. Правила работают с отдельными постами."""
     if filter not in ("new", "triaged", "archived", "snoozed", "all"):
         raise ValueError("filter — new|triaged|archived|snoozed|all")
     if scope not in ("all", "personal", "work"):
@@ -775,41 +855,44 @@ def list_items(filter: str = "new", scope: str = "all",
     # Список и счётчики строим по одному снимку и на один момент времени.
     # Отложенное сообщение относится только к одной вкладке до срока возврата.
     now = now or datetime.now(timezone.utc)
-    summary = dict(total=0, new=0, triaged=0, archived=0, snoozed=0, unclassified=0)
+    counts = _RowCounts()
     entries = []
     for entry in _list_all():
         if scope != "all" and (entry.get("scope") or "work") != scope:
             continue
         status = "snoozed" if _is_snoozed(entry, now=now) else entry.get("processing_status")
-        summary["total"] += 1
-        if status in (*STATUSES, "snoozed"):
-            summary[status] += 1
-        if status == "new" and entry.get("classification") == "unclassified":
-            summary["unclassified"] += 1
+        dialog = _direct_key(entry) if group_direct and status == "new" else None
+        counts.add(status, entry.get("classification"), dialog)
         if filter == "all" or status == filter:
-            # Не отдаём вызывающему кэшированные списки истории и связей.
-            entries.append(deepcopy(entry))
+            ts = _parse_ts(entry.get("received_at"))
+            entries.append((ts.timestamp() if ts else 0.0, dialog, entry))
 
-    def _key(e: dict):
-        ts = _parse_ts(e.get("received_at"))
-        return ts.timestamp() if ts else 0.0
-
-    entries.sort(key=_key, reverse=True)
+    rows = []
+    latest = {}
+    for _, dialog, entry in sorted(entries, key=lambda row: row[0], reverse=True):
+        # Группировку и изменения клиента не переносим в кэш исходных сообщений.
+        item = deepcopy(entry)
+        if dialog is not None:
+            if dialog in latest:
+                latest[dialog].setdefault("direct_earlier", []).append(item)
+                continue
+            latest[dialog] = item
+        rows.append(item)
     return dict(schema_version=SCHEMA_VERSION, filter=filter, scope=scope,
-                items=entries, count=len(entries), summary=summary)
+                items=rows, count=len(rows), summary=counts.summary)
 
 
 @lru_cache(maxsize=8192)
 def _count_fields(path: Path, file_key: tuple[int, ...]):
-    """Для больших архивов сохраняем три поля дольше, чем полные записи."""
+    """Для больших архивов сохраняем поля счётчика дольше, чем полные записи."""
     item = _entry_for_list(path, file_key)
     return (item.get("processing_status"), item.get("classification"),
-            _parse_ts(item.get("snoozed_until")))
+            _parse_ts(item.get("snoozed_until")), _direct_key(item))
 
 
 def count(*, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
-    total = fresh = unclassified = 0
+    counts = _RowCounts()
     with os.scandir(_dir()) as entries:
         for entry in entries:
             if entry.name.startswith(("_", ".")) or not entry.name.endswith(".md"):
@@ -819,14 +902,11 @@ def count(*, now: datetime | None = None) -> dict:
                     continue
                 st = entry.stat(follow_symlinks=False)
                 version = st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
-                status, classification, until = _count_fields(Path(entry.path), version)
+                status, classification, until, dialog = _count_fields(Path(entry.path), version)
             except (OSError, ValueError):
                 continue
-            total += 1
-            if status == "new" and (not until or until <= now):
-                fresh += 1
-                unclassified += classification == "unclassified"
-    return dict(new=fresh, unclassified=unclassified, total=total)
+            counts.add("snoozed" if until and until > now else status, classification, dialog)
+    return {key: counts.summary[key] for key in ("new", "unclassified", "total")}
 
 
 # --- источники: degraded и watermark (п. 10) ------------------------------------------
@@ -849,7 +929,7 @@ def _save_sources(data: dict) -> None:
 
 
 def set_source_status(source: str, *, ok: bool, error: str = "",
-                      watermark: str = "") -> dict:
+                      watermark: str = "", ingested: int = 0) -> dict:
     """Heartbeat/degraded источника (п. 10): недоступность фиксируется,
     watermark сохраняется и переживает рестарт. Неизвестный источник —
     ValueError."""
@@ -861,10 +941,22 @@ def set_source_status(source: str, *, ok: bool, error: str = "",
         rec = dict(ok=bool(ok), error=str(error or "")[:300],
                    at=_now(),
                    watermark=str(watermark or prev.get("watermark") or ""))
+        if ingested or "generation" in prev:
+            rec["generation"] = int(prev.get("generation", 0)) + int(ingested > 0)
         data[source] = rec
         _save_sources(data)
         return dict(source=source, **rec,
                     degraded_changed=bool(prev.get("ok", True)) != bool(ok))
+
+
+def notify_source_change(source: str) -> None:
+    """Notify an open inbox of a background resolution without clearing an error."""
+    with _LOCK:
+        data = _load_sources()
+        if source in data:
+            rec = data[source]
+            rec["generation"] = int(rec.get("generation", 0)) + 1
+            _save_sources(data)
 
 
 def get_sources() -> list:
@@ -903,7 +995,13 @@ def apply_history(rule, scope, targets):
     """Only act on saved rules and the exact versions selected in preview."""
     if scope not in ("all", "work", "personal") or not isinstance(targets, list) or not 1 <= len(targets) <= 100:
         raise ValueError("Выберите от 1 до 100 сообщений в указанной области")
-    if (not isinstance(rule, dict) or rule not in inbox_rules.load_rules()
+    if isinstance(rule, dict) and "groups" in rule:
+        from server.inbox_automation import _public
+        stored = next((r for r in inbox_rules.load_rules() if r["id"] == rule.get("id")), None)
+        if not stored or _public(stored) != rule:
+            raise ValueError("Правило изменилось. Повторите проверку")
+        rule = stored
+    if (not isinstance(rule, dict) or inbox_rules.validate(rule) or rule not in inbox_rules.load_rules()
             or not rule.get("enabled", True)):
         raise ValueError("Правило изменилось. Повторите проверку")
     if not all(isinstance(t, dict) and re.fullmatch(r"inb-[0-9a-f]{10}", str(t.get("id")))
@@ -940,6 +1038,14 @@ def explain_rules(item_id, scope):
             reason = "Правило отключено."
         elif rule["source"] not in ("any", item["source"]):
             reason = "Другой источник."
+        elif rule.get("action") == "skill":
+            from server.inbox_triggers import evaluate
+            result = evaluate(rule, item)
+            reason = ("Местные условия совпали. Участие в канале проверяется при обработке."
+                      if result["candidates"] and not result["matched"] else
+                      "Условия запуска скила совпадают." if result["matched"] else "Условия запуска не совпадают.")
+        elif "groups" in rule and not inbox_rules.matches(rule, item):
+            reason = "Условия не совпадают."
         elif not inbox_rules.matches(rule, item):
             reason = {"subject": "Тема и сохранённый текст не совпали.", "sender": "Отправитель не совпал.",
                       "channel": "Канал не совпал."}[rule["field"]]
@@ -947,5 +1053,5 @@ def explain_rules(item_id, scope):
             reason = "Сейчас подходит. В истории нет применения этого правила."
         else:
             reason = "Условие совпало. Для текущего состояния действие недоступно."
-        rows.append(dict(id=rule["id"], value=rule["value"], reason=reason))
+        rows.append(dict(id=rule["id"], value=rule.get("name") or rule.get("value"), reason=reason))
     return dict(rows=rows)
